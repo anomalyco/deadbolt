@@ -24,7 +24,7 @@ use crate::keys::shown;
 use crate::model::{App, Copy, Screen, has_code};
 use theme::CARD_TITLE;
 
-pub(crate) use notice::banner;
+pub(crate) use notice::{INFO, banner};
 pub use notice::{Notice, Severity};
 pub use theme::CHROME;
 pub(crate) use theme::{LIST_EDGE, NOTICE_W, instant, replace, rise, tnum};

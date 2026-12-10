@@ -45,12 +45,20 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
 ## Screens
 
 - **First run (`crates/app/src/onboarding.rs`):** Create or Join on a dedicated
-  worker thread. Create sets device name, vault name, and passphrase (checked
-  with `zxcvbn` via `deadbolt_proto::daemon::passphrase_strength`; `< 8`
-  characters refused). Each passphrase field has an eye that shows or hides
-  it. Join sets up the device first, then joins with the four-word code
-  another device's **Add device** shows (`Command::Join`), and syncs the
-  vault.
+  worker thread, one thing per step and one line under each title. The device
+  takes this computer's name and a first vault is `personal`; both are
+  renamed later. Create asks for a passphrase twice (a 3-bar strength meter
+  from `zxcvbn` via `deadbolt_proto::daemon::passphrase_strength`; `< 8`
+  characters refused), then shows the recovery kit once. Join takes the
+  four-word code another device's **Add device** (or `deadbolt devices add`)
+  shows, in one large field with Join inside it (a pasted whole code joins at
+  once), with App / Mobile / CLI tabs saying where to get one. The vault
+  arrives first and waits in the daemon's memory (`Command::Join` with no
+  passphrase; "Welcome & passphrase last" in docs/design.md) while this
+  device's passphrase is chosen, the same two fields and meter as Create;
+  cancelling before it saves nothing. A failure is one calm line under the
+  field, and a wrong code keeps its words. Each passphrase field has an eye
+  that shows or hides it.
 - **Unlock:** Passphrase field plus **Use Touch ID** or **Unlock with this Mac**
   when quick unlock is ready ([`docs/touch-id.md`](touch-id.md)). Auto-prompts
   once on focused launch, quick-panel summon, refocus after a background lock,

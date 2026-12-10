@@ -35,10 +35,13 @@ pub enum Progress {
     DeviceReady {
         set_up: bool,
     },
-    /// The other device admitted this one into `vault`.
+    /// The other device admitted this one into `vault`. With `passphrase`,
+    /// this device isn't set up and the vault waits, in the daemon's memory,
+    /// for the passphrase `Worker::passphrase` sends.
     Paired {
         vault: String,
         inviter: DeviceInfo,
+        passphrase: bool,
     },
     Created(Result<Created, Failure>),
     Joined(Result<VaultInfo, Failure>),
@@ -82,7 +85,8 @@ impl fmt::Debug for RecoveryKit {
     }
 }
 
-/// This device's name and passphrase, when it isn't set up yet.
+/// This device's name (this computer's, when empty) and passphrase, when it
+/// isn't set up yet.
 pub struct NewDevice {
     pub name: String,
     pub passphrase: Zeroizing<String>,
@@ -104,6 +108,8 @@ pub struct Worker {
     daemon: Option<(Paths, Launch)>,
     inbox: Inbox<(Option<u64>, Progress)>,
     cancel: Option<oneshot::Sender<()>>,
+    /// Where a join that's waiting for this device's passphrase takes it.
+    passphrase: Option<oneshot::Sender<Zeroizing<String>>>,
     /// The running request's thread, so one runs at a time and close can wait for it.
     thread: Option<JoinHandle<()>>,
     /// Progress to deliver at set times, for scenes (no daemon).
@@ -126,6 +132,7 @@ impl Worker {
             daemon: None,
             inbox: Inbox::new(),
             cancel: None,
+            passphrase: None,
             thread: None,
             script: Vec::new(),
             naming: false,
@@ -202,24 +209,36 @@ impl Worker {
         );
     }
 
-    /// Sets up this device if `device` is given, then joins the vault of the
-    /// device showing `code`.
-    pub fn join(&mut self, seq: u64, device: Option<NewDevice>, code: String) {
+    /// Joins the vault of the device showing `code`. A device that isn't set
+    /// up joins as `name` (this computer's, if `None`) and is set up only
+    /// once the vault has arrived and [`Worker::passphrase`] sends its
+    /// passphrase.
+    pub fn join(&mut self, seq: u64, name: Option<String>, code: String) {
         let (cancel, cancelled) = oneshot::channel();
+        let (passphrase, typed) = oneshot::channel();
         self.cancel = Some(cancel);
+        self.passphrase = Some(passphrase);
         self.start(
             seq,
             Progress::Joined,
             move |paths, launch, post| async move {
-                let result = join(&paths, &launch, device, code, cancelled, &post).await;
+                let result = join(&paths, &launch, name, code, cancelled, typed, &post).await;
                 post.send(Progress::Joined(result));
             },
         );
     }
 
+    /// The passphrase for a join waiting on one (`Progress::Paired`).
+    pub fn passphrase(&mut self, passphrase: Zeroizing<String>) {
+        if let Some(waiting) = self.passphrase.take() {
+            waiting.send(passphrase).ok();
+        }
+    }
+
     /// Hangs up a pending join. A device setup already sent finishes first:
     /// the daemon completes it either way, so the join stops after it.
     pub fn cancel(&mut self) {
+        self.passphrase = None;
         if let Some(cancel) = self.cancel.take() {
             cancel.send(()).ok();
         }
@@ -306,9 +325,15 @@ async fn set_up(
         }
         (false, Some(device)) => {
             post.send(Progress::Stage(Stage::Protecting));
+            // The name lookup may not have landed yet: look it up here.
+            let device_name = if device.name.trim().is_empty() {
+                super::default_device_name()
+            } else {
+                device.name
+            };
             let command = Command::Setup {
                 passphrase: device.passphrase.into(),
-                device_name: device.name,
+                device_name,
             };
             deadbolt_client::simple(paths, command).await?;
         }
@@ -340,16 +365,16 @@ async fn create(
     }
 }
 
-/// Sets up the device if needed, then joins until the other device finishes
-/// or `cancelled` fires (or its sender drops). A cancel during setup waits for
-/// it: the daemon finishes a setup it has started even if this hangs up, and
-/// the screen must know the device is set up.
+/// Joins until the other device finishes or `cancelled` fires (or its
+/// sender drops). A device that isn't set up gets the vault first and its
+/// passphrase after, from `typed`; hanging up before then saves nothing.
 async fn join(
     paths: &Paths,
     launch: &Launch,
-    device: Option<NewDevice>,
+    name: Option<String>,
     code: String,
     mut cancelled: oneshot::Receiver<()>,
+    typed: oneshot::Receiver<Zeroizing<String>>,
     post: &JobPoster,
 ) -> Result<VaultInfo, Failure> {
     let cancel = || Failure::new("cancelled");
@@ -357,37 +382,71 @@ async fn join(
         status = start(paths, launch, post) => status?,
         _ = &mut cancelled => return Err(cancel()),
     };
-    set_up(paths, &status, device, post).await?;
-    tokio::select! {
+    let fresh = !status.initialized;
+    if !fresh {
+        post.send(Progress::DeviceReady { set_up: false });
+    }
+    let device_name = fresh.then(|| name.unwrap_or_else(super::default_device_name));
+    let vault = tokio::select! {
         biased;
         // Dropping the request hangs up, which cancels the join in the daemon.
-        _ = &mut cancelled => Err(cancel()),
-        result = pair(paths, code, post) => result,
+        _ = &mut cancelled => return Err(cancel()),
+        result = pair(paths, code, device_name, typed, post) => result?,
+    };
+    if fresh {
+        post.send(Progress::DeviceReady { set_up: true });
     }
+    Ok(vault)
 }
 
-/// Joins the device showing `code` and receives the vault. The device is
-/// set up already, so the daemon never asks for a passphrase.
-async fn pair(paths: &Paths, code: String, post: &JobPoster) -> Result<VaultInfo, Failure> {
+/// Joins the device showing `code` and receives the vault, answering the
+/// daemon's ask for a passphrase with the one `typed` brings.
+async fn pair(
+    paths: &Paths,
+    code: String,
+    device_name: Option<String>,
+    typed: oneshot::Receiver<Zeroizing<String>>,
+    post: &JobPoster,
+) -> Result<VaultInfo, Failure> {
     post.send(Progress::Stage(Stage::Joining));
+    // Only a device this request found not set up has a passphrase to give:
+    // one set up elsewhere and then reset under us never sends one blind.
+    let mut typed = device_name.is_some().then_some(typed);
     let command = Command::Join {
         code,
-        device_name: None,
+        device_name,
         passphrase: None,
     };
-    let reply = deadbolt_client::call(paths, command, |event| {
-        Ok::<_, std::convert::Infallible>(match event {
+    let reply = deadbolt_client::converse(paths, command, |event| {
+        let waiting = match event {
             Event::Joined {
                 vault,
                 inviter,
                 passphrase,
             } => {
-                post.send(Progress::Paired { vault, inviter });
-                // Set up elsewhere and then reset under us: never send one blind.
-                passphrase.then(Answer::no)
+                let typed = if passphrase { typed.take() } else { None };
+                post.send(Progress::Paired {
+                    vault,
+                    inviter,
+                    passphrase: typed.is_some(),
+                });
+                passphrase.then_some(typed)
             }
             _ => None,
-        })
+        };
+        async move {
+            Ok::<_, std::convert::Infallible>(match waiting {
+                Some(Some(typed)) => match typed.await {
+                    Ok(passphrase) => {
+                        post.send(Progress::Stage(Stage::Protecting));
+                        Some(Answer::passphrase(passphrase.into()))
+                    }
+                    Err(_) => Some(Answer::no()),
+                },
+                Some(None) => Some(Answer::no()),
+                None => None,
+            })
+        }
     })
     .await?;
     match reply {

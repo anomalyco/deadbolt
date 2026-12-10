@@ -40,13 +40,6 @@ impl Device {
         }
     }
 
-    /// Production Argon2 instead of the fast test setting: seconds in a debug
-    /// build, long enough to act while it runs.
-    pub fn with_slow_kdf(mut self) -> Device {
-        self.vars.insert("DEADBOLT_KDF", "default".into());
-        self
-    }
-
     /// Sets `name` for this device's CLI and daemon.
     pub fn with_var(mut self, name: &'static str, value: &str) -> Device {
         self.vars.insert(name, value.into());

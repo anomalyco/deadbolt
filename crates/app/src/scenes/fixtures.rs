@@ -115,7 +115,7 @@ pub(super) fn panel_vault(s: &mut App) {
 
 pub(super) fn welcome(s: &mut App) {
     s.screen = Screen::Onboarding;
-    s.onboarding.device = rune::TextEdit::new("Alex's MacBook Pro");
+    s.onboarding.suggested_device = Some("Alex's MacBook Pro".into());
 }
 
 pub(super) fn form(s: &mut App, flow: Flow) {

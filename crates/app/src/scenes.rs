@@ -43,6 +43,24 @@ fn nudges(s: &mut App) {
     s.start_shortcut(false);
 }
 
+/// A join under way on a device that isn't set up.
+fn joining_from(s: &mut App) {
+    welcome(s);
+    s.onboarding.step = Step::Working(Flow::Join);
+    s.onboarding.plan = vec![Stage::Joining];
+    s.onboarding.stage = Some(Stage::Joining);
+}
+
+/// A join whose vault waits for this device's passphrase.
+fn join_passphrase(s: &mut App) {
+    joining_from(s);
+    s.onboarding.pairing = Some(Pairing {
+        vault: "personal".into(),
+        inviter: "studio".into(),
+    });
+    s.onboarding.step = Step::Passphrase;
+}
+
 fn failed(s: &mut App) {
     s.screen = Screen::Failed("connecting to the daemon: Connection refused (os error 61)".into());
 }
@@ -68,6 +86,7 @@ pub(crate) const SCENES: &[Scene] = &[
     ("connecting", |_| {}),
     ("vault-243", vault_243),
     ("welcome", welcome),
+    // Set up, but holding no vault: the same welcome.
     ("welcome-set-up", |s| {
         welcome(s);
         s.onboarding.device_ready = true;
@@ -80,13 +99,11 @@ pub(crate) const SCENES: &[Scene] = &[
         s.onboarding.passphrase.focused = false;
         s.onboarding.repeat.focused = true;
     }),
+    // The first typed, the repeat focused and still empty.
     ("create-ready", |s| {
         form(s, Flow::Create);
         s.onboarding
             .passphrase
-            .replace_text("correct horse battery staple");
-        s.onboarding
-            .repeat
             .replace_text("correct horse battery staple");
         s.onboarding.passphrase.focused = false;
         s.onboarding.repeat.focused = true;
@@ -105,16 +122,15 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("create-invalid", |s| {
         form(s, Flow::Create);
-        s.onboarding.vault = rune::TextEdit::new("My Vault");
         s.onboarding.passphrase.replace_text("hunter2");
         s.submit_create();
     }),
     ("create-failed", |s| {
         form(s, Flow::Create);
         s.onboarding.notice = Some(Notice::new(
-            Severity::Danger,
-            "Couldn’t create the vault",
-            "Connecting to the daemon: connection refused. Try again.",
+            Severity::Neutral,
+            "Couldn’t create the vault. Connecting to the daemon: connection refused.",
+            "",
         ));
     }),
     // Creating, then created at 1.2 s: the moment, then the empty vault at 2.7 s.
@@ -131,67 +147,92 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("recovery", recovery),
     ("join", |s| form(s, Flow::Join)),
-    // The join form's last field, the other device's code, typed.
+    // The other device's code, typed: Join lights up.
     ("code", |s| {
         form(s, Flow::Join);
         s.onboarding
             .code
             .replace_text(fixture_pairing_code().replace('-', " "));
-        s.onboarding.passphrase.focused = false;
-        s.onboarding.code.focused = true;
     }),
-    // The other device admitted this one: the vault is on its way.
+    // Where to get a code, from a terminal.
+    ("code-cli", |s| {
+        form(s, Flow::Join);
+        s.onboarding.source = crate::onboarding::Source::Cli;
+    }),
+    // Joining: the other device found.
     ("pairing", |s| {
-        welcome(s);
-        s.onboarding.device_ready = true;
-        s.onboarding.step = Step::Working(Flow::Join);
-        s.onboarding.plan = vec![Stage::Joining];
-        s.onboarding.stage = Some(Stage::Joining);
+        joining_from(s);
         s.onboarding.pairing = Some(Pairing {
             vault: "personal".into(),
             inviter: "studio".into(),
         });
     }),
+    // Joined: the vault waits for this device's passphrase.
+    ("join-passphrase", |s| {
+        join_passphrase(s);
+        s.onboarding
+            .passphrase
+            .replace_text("correct horse battery staple");
+        s.onboarding.passphrase.focused = false;
+        s.onboarding.repeat.focused = true;
+    }),
+    // The repeat doesn't match.
+    ("join-passphrase-wrong", |s| {
+        join_passphrase(s);
+        s.onboarding
+            .passphrase
+            .replace_text("correct horse battery staple");
+        s.onboarding
+            .repeat
+            .replace_text("correct horse battery stable");
+        s.onboarding.passphrase.focused = false;
+        s.onboarding.repeat.focused = true;
+    }),
     // The other device admits this one at 0.4 s; the vault arrives at 0.6 s.
     ("joining", |s| {
-        welcome(s);
-        s.onboarding.device_ready = true;
-        s.onboarding.step = Step::Working(Flow::Join);
-        s.onboarding.plan = vec![Stage::Joining];
-        s.onboarding.stage = Some(Stage::Joining);
+        joining_from(s);
         s.onboarding.worker = Worker::scripted(vec![
             (
                 0.4,
                 Progress::Paired {
                     vault: "personal".into(),
                     inviter: inviter(),
+                    passphrase: false,
                 },
             ),
             (0.6, Progress::Joined(Ok(vault_info("personal")))),
         ]);
     }),
+    // Joined personal from studio: the bolt thrown, before the vault opens.
+    ("joined", |s| {
+        joining_from(s);
+        s.onboarding.pairing = Some(Pairing {
+            vault: "personal".into(),
+            inviter: "studio".into(),
+        });
+        s.onboarding.worker =
+            Worker::scripted(vec![(0.0, Progress::Joined(Ok(vault_info("personal"))))]);
+    }),
     ("join-wrong-code", |s| {
-        join_notice(
-            s,
-            Severity::Neutral,
-            "No device is showing that code",
-            "Check it, or make a new one with Add device on the other device.",
-        );
+        join_notice(s, Severity::Neutral, "No device is showing that code.", "");
+        s.onboarding
+            .code
+            .replace_text(fixture_pairing_code().replace('-', " "));
     }),
     ("join-cancelled", |s| {
         join_notice(
             s,
             Severity::Neutral,
-            "Join cancelled",
-            "Nothing was shared. Make a new code when you’re ready.",
+            "Join cancelled. Nothing was saved.",
+            "",
         );
     }),
     ("join-failed", |s| {
         join_notice(
             s,
-            Severity::Danger,
-            "Couldn’t join",
-            "The daemon stopped. Try again.",
+            Severity::Neutral,
+            "Couldn’t join. The daemon stopped.",
+            "",
         );
     }),
     ("failed", failed),

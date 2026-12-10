@@ -4,7 +4,7 @@
 use rune::{Color, Curve, Cycle, Easing, El, Shadow, Spring, Transition, col, el, icon, row, text};
 use rune_kit::Kit;
 
-use super::view::{PANEL_W, bar, muted, page, title};
+use super::view::{PANEL_W, bar, muted, page, passphrase_form, title};
 use super::worker::Stage;
 use super::{Flow, Step};
 use crate::model::App;
@@ -25,93 +25,98 @@ const BREATHE: Cycle = Cycle {
 pub(super) fn progress(s: &App, k: &Kit, dark: bool, flow: Flow) -> Paged {
     let o = &s.onboarding;
     let done = matches!(o.step, Step::Done { .. });
-    let vault = o.vault.text.trim();
     let (heading, about) = match (&o.step, flow) {
         (Step::Done { vault, from, .. }, Flow::Join) => (
             format!("Joined {vault}"),
-            match from {
-                Some(from) => format!("Synced from {from}. Opening it now."),
-                None => "Opening it now.".to_owned(),
-            },
+            from.as_ref().map(|from| format!("Synced from {from}.")),
         ),
-        (Step::Done { vault, kit, .. }, Flow::Create) => (
-            "Vault created".to_owned(),
-            if kit.is_some() {
-                "Save its recovery kit next.".to_owned()
-            } else {
-                format!("Opening {vault} now.")
-            },
-        ),
-        (_, Flow::Create) => (
-            "Creating your vault".to_owned(),
-            "It lives on this device, encrypted with your passphrase.".to_owned(),
-        ),
-        // Cancelled while the device was being set up: that finishes first.
-        (_, Flow::Join) if o.stopping() => (
-            "Stopping".to_owned(),
-            if o.stage == Some(Stage::Protecting) {
-                "This device finishes setting up with the passphrase you chose, then the \
-                 join stops."
-            } else {
-                "Nothing was shared."
-            }
-            .to_owned(),
-        ),
-        (_, Flow::Join) => match &o.pairing {
-            Some(p) => (
-                format!("Joining {}", p.vault),
-                format!("Receiving it from {}.", p.inviter),
-            ),
-            None => (
-                "Joining".to_owned(),
-                "Finding the device showing the code.".to_owned(),
-            ),
-        },
+        (Step::Done { .. }, Flow::Create) => ("Vault created".to_owned(), None),
+        (_, Flow::Create) => ("Creating your vault".to_owned(), None),
+        // Cancelled: a passphrase already sent finishes setting up first.
+        (_, Flow::Join) if o.stopping() => ("Stopping".to_owned(), None),
+        (_, Flow::Join) => ("Joining".to_owned(), None),
     };
+    let mut head = col().key("head").w_full().gap(6.0).child(
+        title(k, &format!("title-{heading}"), heading).transition(Transition::blur_replace()),
+    );
+    if let Some(about) = about {
+        head = head.child(
+            muted(k, &format!("about-{about}"), about).transition(Transition::blur_replace()),
+        );
+    }
+    let mut panel = col()
+        .key("panel")
+        .w(PANEL_W)
+        .gap(24.0)
+        .items_start()
+        .child(bolt(k, dark, done, o.phase))
+        .child(head);
+    if !done {
+        panel = panel.child(steps(s, k, flow));
+    }
+    let key = match flow {
+        Flow::Create => "progress-create",
+        Flow::Join => "progress-join",
+    };
+    let cancel = (flow == Flow::Join && o.can_cancel())
+        .then(|| bar(k, "Cancel", k.glyph.close, |s| s.cancel_join()));
+    page(key, cancel, panel)
+}
+
+/// A join whose vault has arrived and waits for this device's passphrase:
+/// the bolt holds its place from the progress before it.
+pub(super) fn passphrase(s: &App, k: &Kit, dark: bool) -> Paged {
+    let o = &s.onboarding;
+    let panel = col()
+        .key("panel")
+        .w(PANEL_W)
+        .gap(24.0)
+        .items_start()
+        .child(bolt(k, dark, false, o.phase))
+        .child(passphrase_form(s, k, Flow::Join));
+    page(
+        "progress-join",
+        Some(bar(k, "Cancel", k.glyph.close, |s| s.cancel_join())),
+        panel,
+    )
+}
+
+/// What the running request has done and is doing. A join shows only the
+/// device it found, once it's found, then the passphrase being protected.
+fn steps(s: &App, k: &Kit, flow: Flow) -> El {
+    let o = &s.onboarding;
     let mut steps = col().key("steps").w_full().gap(10.0);
     let at = o
         .stage
         .and_then(|st| o.plan.iter().position(|p| *p == st))
         .unwrap_or(0);
     for (i, stage) in o.plan.iter().enumerate() {
-        let state = if done || i < at {
+        let state = if i < at {
             Mark::Done
         } else if i == at {
             Mark::Active
         } else {
             Mark::Pending
         };
-        steps = steps.child(step_row(k, *stage, state, vault));
+        let label = match (flow, stage) {
+            (Flow::Join, Stage::Joining) => match &o.pairing {
+                Some(p) => format!("Found {}", p.inviter),
+                None => continue,
+            },
+            (_, Stage::Starting) => "Starting Deadbolt".to_owned(),
+            (_, Stage::Protecting) => "Protecting your passphrase".to_owned(),
+            (_, Stage::CreatingVault) => format!("Creating {}", super::FIRST_VAULT),
+            (_, Stage::Joining) => "Getting the vault".to_owned(),
+        };
+        // A found device is found: no breathing for it.
+        let state = if flow == Flow::Join && *stage == Stage::Joining {
+            Mark::Found
+        } else {
+            state
+        };
+        steps = steps.child(step_row(k, *stage, state, label));
     }
-    let panel = col()
-        .key("panel")
-        .w(PANEL_W)
-        .gap(24.0)
-        .items_start()
-        .child(bolt(k, dark, done, o.phase))
-        .child(
-            col()
-                .key("head")
-                .w_full()
-                .gap(6.0)
-                .child(
-                    title(k, &format!("title-{heading}"), heading)
-                        .transition(Transition::blur_replace()),
-                )
-                .child(
-                    muted(k, &format!("about-{about}"), about)
-                        .transition(Transition::blur_replace()),
-                ),
-        )
-        .child(steps);
-    let key = match flow {
-        Flow::Create => "progress-create",
-        Flow::Join => "progress-join",
-    };
-    // Until the other device pairs, a join can stop.
-    let cancel = (flow == Flow::Join && !done && o.pairing.is_none() && !o.stopping())
-        .then(|| bar(k, "Cancel", k.glyph.close, |s| s.cancel_join()));
-    page(key, cancel, panel)
+    steps
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -119,18 +124,11 @@ enum Mark {
     Pending,
     Active,
     Done,
+    /// The other device, found: a still dot.
+    Found,
 }
 
-fn step_row(k: &Kit, stage: Stage, mark: Mark, vault: &str) -> El {
-    let (label, detail) = match stage {
-        Stage::Starting => ("Starting Deadbolt".to_owned(), None),
-        Stage::Protecting => (
-            "Protecting your passphrase".to_owned(),
-            Some("Argon2 makes it slow to guess, so this takes a moment."),
-        ),
-        Stage::CreatingVault => (format!("Creating {vault}"), None),
-        Stage::Joining => ("Getting the vault".to_owned(), None),
-    };
+fn step_row(k: &Kit, stage: Stage, mark: Mark, label: String) -> El {
     let glyph = match mark {
         Mark::Done => row()
             .key("done")
@@ -150,6 +148,12 @@ fn step_row(k: &Kit, stage: Stage, mark: Mark, vault: &str) -> El {
                     .fill(k.c.text_strong)
                     .cycle(BREATHE),
             ),
+        Mark::Found => row()
+            .key("found")
+            .size(16.0, 16.0)
+            .center()
+            .transition(Transition::blur_replace())
+            .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.text_strong)),
         Mark::Pending => row()
             .key("pending")
             .size(16.0, 16.0)
@@ -159,26 +163,14 @@ fn step_row(k: &Kit, stage: Stage, mark: Mark, vault: &str) -> El {
     };
     let ink = match mark {
         Mark::Done => k.c.text_muted,
-        Mark::Active => k.c.text_strong,
+        Mark::Active | Mark::Found => k.c.text_strong,
         Mark::Pending => k.c.text_faint,
     };
-    let mut words = col()
-        .key("words")
-        .grow(1.0)
-        .shrink()
-        .gap(2.0)
-        .child(text(label).key("label").font(k.ty.text_small).color(ink));
-    if let (Mark::Active, Some(detail)) = (mark, detail) {
-        words = words.child(
-            text(detail)
-                .key("detail")
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_faint)
-                .wrap()
-                .w_full()
-                .transition(Transition::opacity()),
-        );
-    }
+    let words = text(label)
+        .key(format!("label-{stage:?}"))
+        .font(k.ty.text_small)
+        .color(ink)
+        .transition(Transition::blur_replace());
     row()
         .key(format!("stage-{stage:?}"))
         .w_full()
