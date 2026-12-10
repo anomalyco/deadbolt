@@ -172,9 +172,10 @@ Maps to `Command::SiteSave` or (when `entry.signIn` is set) `Command::SiteLink`.
 - `entry.title`: 1–128 chars; `entry.url`: fillable URL `<= 2048` bytes on
   `origin`'s site (`domain_mismatch` otherwise).
 - Without `ref`: creates a login in the default vault (`password` or
-  `generated`), or with `entry.signIn: { provider, account }` creates a
-  passwordless `sign-in-with` / `sign-in-account` login in `account`'s vault
-  when `account` is saved at a known provider sign-in host.
+  `generated`), or with `entry.signIn: { provider, account? }` creates a
+  passwordless `sign-in-with` login (in `account`'s vault with
+  `sign-in-account` when `account` is given and saved at a known provider
+  sign-in host, or in the default vault when provider-only).
 - With `ref`: updates only that login's password (`created: false`).
 
 ### `forms`, `fill-form`, `save-form` — identities and payment cards

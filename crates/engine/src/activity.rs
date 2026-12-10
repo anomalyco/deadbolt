@@ -325,7 +325,11 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         } => (
             titled(title)
                 .into_iter()
-                .chain(login(&account.vault, &account.item, provider))
+                .chain(
+                    account
+                        .iter()
+                        .flat_map(|a| login(&a.vault, &a.item, provider)),
+                )
                 .collect(),
             vec!["sign-in-with".into()],
         ),

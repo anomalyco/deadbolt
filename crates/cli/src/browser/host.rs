@@ -645,7 +645,7 @@ impl Serial {
                             title: title.into(),
                             url: url.into(),
                             provider: link.provider,
-                            account: parse_ref(&link.account)?,
+                            account: link.account.as_deref().map(parse_ref).transpose()?,
                         },
                     )
                     .await?

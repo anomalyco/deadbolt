@@ -130,7 +130,7 @@ fn requests() {
                     generated: None,
                     sign_in: Some(EntrySignIn {
                         provider: s("google"),
-                        account: s(REF),
+                        account: Some(s(REF)),
                     }),
                 },
                 login: None,
@@ -138,6 +138,26 @@ fn requests() {
             json!({"type": "save", "origin": "https://github.com",
                    "entry": {"title": "GitHub", "url": "https://github.com/login",
                              "signIn": {"provider": "google", "account": REF}}}),
+        ),
+        (
+            Request::Save {
+                origin: origin(),
+                entry: Entry {
+                    title: s("GitHub"),
+                    url: s("https://github.com/login"),
+                    username: String::new(),
+                    password: None,
+                    generated: None,
+                    sign_in: Some(EntrySignIn {
+                        provider: s("apple"),
+                        account: None,
+                    }),
+                },
+                login: None,
+            },
+            json!({"type": "save", "origin": "https://github.com",
+                   "entry": {"title": "GitHub", "url": "https://github.com/login",
+                             "signIn": {"provider": "apple"}}}),
         ),
         (
             Request::Forms {

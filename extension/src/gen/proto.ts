@@ -87,12 +87,13 @@ export type FieldRules = {
 }
 
 /**
- * A save's provider link: the provider's id and the login (a ref) it signs
- * in with.
+ * A save's provider link: the provider's id, and optionally the login (a
+ * ref) it signs in with. When `account` is absent, the login records the
+ * sign-in provider alone (`sign-in-with`).
  */
 export type EntrySignIn = {
   provider: string
-  account: string
+  account?: string
 }
 
 /**
