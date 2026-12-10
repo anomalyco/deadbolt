@@ -77,7 +77,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         UIRequiredDeviceCapabilities: [arm64]
         NSFaceIDUsageDescription: Deadbolt uses Face ID to unlock your vaults and to approve requests from your other devices.
-        NSCameraUsageDescription: Deadbolt uses the camera only to scan the pairing code your Mac shows.
+        NSCameraUsageDescription: Deadbolt uses the camera to scan pairing and verification code QR codes.
         NSLocalNetworkUsageDescription: Deadbolt pairs with your Mac over your local network when the pairing code says so.
         # LAN pairing fetches http://<private IPv4>:<port>/ from the Mac; what it
         # carries is sealed under the QR code's 256-bit key. Remote stores stay HTTPS.
@@ -88,6 +88,13 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: anomaly.deadbolt.ios.pair
             CFBundleURLSchemes: [dbjoin1]
+          # Verification-code setup links: lists Deadbolt in Settings › General ›
+          # AutoFill & Passwords › Set Up Codes In, so the Camera opens a 2FA QR
+          # code here. The link waits for the user to pick a login; never saved alone.
+          - CFBundleURLName: anomaly.deadbolt.ios.otpauth
+            CFBundleURLSchemes: [otpauth, apple-otpauth]
+        # Credential Exchange: another app exports to Deadbolt (ASCredentialImportManager).
+        NSUserActivityTypes: [ASCredentialExchangeActivity]
         # Home Screen quick actions (Intents/QuickActions.swift). Each waits
         # for unlock, except Lock.
         UIApplicationShortcutItems:
@@ -161,6 +168,9 @@ targets:
               SupportsSavePasswordCredentials: true
               SupportsGeneratePasswordCredentials: true
               SupportsGeneratePasswordCredentialsWithUI: false
+              # Lists Deadbolt as a destination in other apps' credential export.
+              SupportsCredentialExchange: true
+              SupportedCredentialExchangeVersions: ["1.0"]
     entitlements:
       path: DeadboltAutoFill/DeadboltAutoFill.entitlements
       properties:

@@ -22,6 +22,7 @@ struct ItemDetailView: View {
     @State private var openedEditor = false
     /// Deleted or restored from here: on its way out, not missing.
     @State private var leaving = false
+    @State private var scanningCode = false
 
     init(itemId: String, vaultId: String, deleted: Bool = false, opensEditor: Bool = false) {
         self.itemId = itemId
@@ -83,6 +84,11 @@ struct ItemDetailView: View {
                     .environment(model)
             }
         }
+        .sheet(isPresented: $scanningCode) {
+            CodeScanSheet { addCode($0) }
+                .trackedSheet()
+                .environment(model)
+        }
         .task(id: model.revision) { await load() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { revealed = [] } }
     }
@@ -104,6 +110,8 @@ struct ItemDetailView: View {
                 OneTimeCodeRow(itemId: item.id, vaultId: vaultId) { code in
                     model.copy(code, label: "Code")
                 }
+            } else if item.kind == "login", !deleted {
+                Button("Set up verification code", systemImage: "qrcode.viewfinder") { scanningCode = true }
             }
         } footer: {
             if flags.rpUnknown {
@@ -236,6 +244,25 @@ struct ItemDetailView: View {
             if !leaving, !Task.isCancelled { dismiss() }
         } catch {
             model.report(error)
+        }
+    }
+
+    /// A scanned code for a login that had none.
+    private func addCode(_ link: OtpLink) {
+        let id = itemId, vault = vaultId
+        Task {
+            do {
+                item = try await model.mutate(vault: vault) {
+                    try $0.updateItem(
+                        vault: vault, itemId: id, name: nil,
+                        setFields: [MobileFieldInput(name: "otp", value: link.uri, kind: nil)], unsetFields: [],
+                        favorite: nil, addTags: [], removeTags: []
+                    )
+                }
+                model.show("Verification code added")
+            } catch {
+                model.report(error)
+            }
         }
     }
 

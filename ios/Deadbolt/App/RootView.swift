@@ -38,6 +38,8 @@ struct RootView: View {
                 .trackedSheet(yieldsToLinks: false)
                 .environment(model)
         }
+        // Verification-code links and Credential Exchange imports, after the pairing check.
+        .incomingSheets()
         // Waits for open sheets to close: UIKit can't stack it on them.
         .alert(
             "Deadbolt",
