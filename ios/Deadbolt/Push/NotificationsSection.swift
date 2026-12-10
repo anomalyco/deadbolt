@@ -78,7 +78,6 @@ struct NotificationsSection: View {
         .onAppear {
             if Demo.takes("notifications") || Demo.route == "push-rotate" {
                 drafting = true
-                Task { addressFocused = true }
             }
         }
         #endif
@@ -87,8 +86,9 @@ struct NotificationsSection: View {
     private func toggle(_ on: Bool) {
         error = nil
         if on {
+            // The field shows; the keyboard waits for a tap, so it never
+            // covers the section on its way up.
             drafting = true
-            Task { addressFocused = true }
         } else if registrar.isEnabled {
             turnOff(force: false)
         } else {
