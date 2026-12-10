@@ -84,6 +84,11 @@ struct MainTabs: View {
                 GeneratorSheet()
                     .trackedSheet()
                     .environment(model)
+            case .scanCode:
+                // A scanned link waits for the sheet to close, then opens Add verification code.
+                CodeScanSheet { model.receiveOtpLink($0.uri) }
+                    .trackedSheet()
+                    .environment(model)
             case .autofillOffer:
                 Group {
                     #if DEBUG
@@ -117,7 +122,7 @@ struct MainTabs: View {
         case .search:
             tab = .search
         case .scanCode:
-            tab = .items
+            actionSheet = .scanCode
         case .newItem:
             // The Items tab owns the editor (and opens the saved item).
             tab = .items
@@ -169,7 +174,7 @@ struct MainTabs: View {
 }
 
 private enum ActionSheet: String, Identifiable {
-    case generator, autofillOffer
+    case generator, scanCode, autofillOffer
 
     var id: String { rawValue }
 }

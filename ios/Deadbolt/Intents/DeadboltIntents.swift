@@ -61,20 +61,6 @@ struct NewItemIntent: AppIntent {
     }
 }
 
-/// There's no verification-code scanner yet: this opens Deadbolt's items,
-/// once unlocked, where a code's setup key can be pasted into an item.
-struct ScanVerificationCodeIntent: AppIntent {
-    static let title: LocalizedStringResource = "Scan Verification Code"
-    static let description: IntentDescription? = IntentDescription("Opens Deadbolt to add a verification code to an item.")
-    static let supportedModes: IntentModes = .foreground(.immediate)
-
-    @MainActor
-    func perform() async throws -> some IntentResult {
-        SystemActionInbox.deliver(.scanCode)
-        return .result()
-    }
-}
-
 /// What Siri and Spotlight show for a generated value: the value alone,
 /// in the code font. It is new, not from the vault, and never saved.
 struct GeneratedValueSnippet: View {
@@ -119,6 +105,12 @@ struct DeadboltShortcuts: AppShortcutsProvider {
             phrases: ["New \(.applicationName) item", "Add an item to \(.applicationName)"],
             shortTitle: "New Item",
             systemImageName: "plus"
+        )
+        AppShortcut(
+            intent: ScanVerificationCodeIntent(),
+            phrases: ["Scan a verification code with \(.applicationName)", "Add a verification code to \(.applicationName)"],
+            shortTitle: "Scan Code",
+            systemImageName: "qrcode.viewfinder"
         )
         AppShortcut(
             intent: LockDeadboltIntent(),

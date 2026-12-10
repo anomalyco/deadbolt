@@ -88,3 +88,19 @@ struct OpenGeneratorIntent: AppIntent {
         return .result()
     }
 }
+/// Opens Deadbolt's verification-code scanner, once unlocked: the camera, a
+/// photo or a pasted link, then the login the code belongs to.
+struct ScanVerificationCodeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Scan Verification Code"
+    static let description: IntentDescription? = IntentDescription("Opens Deadbolt's scanner to add a verification code to a login.")
+    static let supportedModes: IntentModes = .foreground(.immediate)
+
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        SystemActionInbox.deliver(.scanCode)
+        return .result()
+    }
+}
