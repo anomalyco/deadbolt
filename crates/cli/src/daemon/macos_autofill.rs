@@ -534,7 +534,7 @@ impl Daemon {
                     Ok((signed, identities_hash(s), confirmed))
                 })?;
                 if confirmed {
-                    self.sync_now.notify_one();
+                    self.push_changes();
                 }
                 Ok(Reply::AutofillPasskeyAssertion {
                     credential_id: signed.credential_id,
@@ -604,7 +604,7 @@ impl Daemon {
                     let passkey = login_ref(&vault, &id);
                     Ok((made, passkey, identities_hash(s)))
                 })?;
-                self.sync_now.notify_one();
+                self.push_changes();
                 Ok(Reply::AutofillPasskeyCreated {
                     passkey,
                     credential_id: made.credential_id,

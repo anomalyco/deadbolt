@@ -2,7 +2,7 @@ use super::*;
 use deadbolt_core::v2::{LogKind, MemberOp};
 use deadbolt_net::{Inviter, PairingContext, SyncHandler};
 
-fn actions(seed: u64) -> Vec<Action> {
+pub(super) fn actions(seed: u64) -> Vec<Action> {
     let mut rng = Rng(seed);
     let mut actions = vec![Action::Pair(1), Action::Pair(2), Action::Pair(3)];
     for _ in 0..48 {

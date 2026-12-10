@@ -14,6 +14,11 @@
 //! or writes a single byte. [`Node::enforce_membership`] immediately closes open sync
 //! connections to any peer that [`Membership::is_member`] no longer accepts.
 //!
+//! The one exception is an introduction ([`Membership::admits_introductions`]): an
+//! inbound sync connection from an unknown key may run one session, within its own
+//! small budget of connections, time and bytes, in which the handler accepts only the
+//! membership frames that admit that key.
+//!
 //! The caller is responsible for the rest of the membership rules, notably syncing
 //! membership with reachable peers on startup before serving data, and ordering
 //! membership entries before the data that depends on them.
@@ -113,6 +118,15 @@ pub trait Membership: Send + Sync {
     /// active members only, never removed sync-repair peers.
     fn can_approve(&self, id: &[u8; 32]) -> bool {
         self.is_member(id)
+    }
+
+    /// Whether a sync connection from a key [`Membership::is_member`]
+    /// doesn't admit may still present the membership frames that admit it
+    /// (a member whose `Add` hasn't reached this device). Such a connection
+    /// gets one short session under tight limits and is sent nothing but the
+    /// request to introduce itself. Off by default.
+    fn admits_introductions(&self) -> bool {
+        false
     }
 }
 

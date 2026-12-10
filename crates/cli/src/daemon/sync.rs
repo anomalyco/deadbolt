@@ -3,12 +3,22 @@
 //! The opaque heads blob is a JSON [`application::Hello`]: the sender's name and address,
 //! hints about other members, and the core `Heads` of each vault it shares
 //! with the receiver. Entries are sent for vaults both sides list and the
-//! receiver is a member of, all membership entries first. Until the startup
-//! round (membership with every reachable member) is done, only membership
-//! entries are sent.
+//! receiver is a member of, all membership entries first. Until this device's
+//! membership barrier opens (each reachable member's membership reconciled),
+//! only membership entries are sent.
+//!
+//! Each peer syncs on its own schedule ([`schedule`]): pushed to as soon as
+//! this device commits something it may lack, retried with its own backoff
+//! when it can't be reached, and checked every [`schedule::ANTI_ENTROPY`]
+//! otherwise. A peer whose transport key no held vault knows may introduce
+//! itself with the membership frames that admit it
+//! ([`application::introduce`]).
 
-use std::collections::{BTreeMap, HashSet};
+mod schedule;
+
+use std::collections::HashMap;
 use std::future::Future;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,31 +26,57 @@ use anyhow::Result;
 use deadbolt_client::telemetry::{self, Ctx, Span};
 use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_net::application;
-use deadbolt_net::{Blob, HandlerError, PeerId, SyncHandler};
+use deadbolt_net::{Blob, HandlerError, PeerAddr, PeerId, SyncConnection, SyncHandler};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use super::session::{Addr, Loaded};
 use super::{Daemon, short_id};
+use crate::lock;
 use crate::protocol::PeerSync;
+#[cfg(test)]
+pub(super) use schedule::Schedule;
 
-pub const SYNC_INTERVAL: Duration = Duration::from_secs(30);
+#[cfg(test)]
+pub(super) fn schedule_max_backoff() -> Duration {
+    schedule::MAX_BACKOFF
+}
+pub(crate) use schedule::Signals;
+
+/// How long one session may take, its dial included.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a dial may take while the membership barrier is closed: a peer
+/// that is online answers well within it, and one that isn't must not hold
+/// the barrier for a whole [`SYNC_TIMEOUT`].
+pub const STARTUP_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Best-effort startup membership refresh. At the deadline peer data resumes
-/// using the membership learned so far; normal background sync keeps retrying.
+/// using the membership learned so far; each peer's schedule keeps retrying.
 pub const STARTUP_TIMEOUT: Duration = SYNC_TIMEOUT.saturating_mul(2);
-const STARTUP_RETRY: Duration = Duration::from_secs(1);
 
 // Every frame core commits fits one sync frame, and a peer serving a session we
 // opened never gives up before we do.
 const _: () = assert!(deadbolt_core::MAX_FRAME_LEN <= deadbolt_net::DEFAULT_MAX_FRAME_LEN);
 const _: () = assert!(deadbolt_core::MAX_FRAME_LEN <= deadbolt_pack::log::MAX_RECORD);
 const _: () = assert!(SYNC_TIMEOUT.as_secs() * 2 <= deadbolt_net::INBOUND_SYNC_TIMEOUT.as_secs());
+const _: () = assert!(STARTUP_DIAL_TIMEOUT.as_secs() < SYNC_TIMEOUT.as_secs());
 
 pub struct Handler(pub Arc<Daemon>);
 
 fn handler_error(error: anyhow::Error) -> HandlerError {
     format!("{error:#}").into()
+}
+
+impl Daemon {
+    /// Tells the sync scheduler something and wakes it.
+    pub(crate) fn signal_sync(&self, f: impl FnOnce(&mut Signals)) {
+        f(&mut lock(&self.sync_signals));
+        self.sync_now.notify_one();
+    }
+
+    /// A local commit: push it to every peer.
+    pub(crate) fn push_changes(&self) {
+        self.signal_sync(|s| s.changed = true);
+    }
 }
 
 /// One incoming stream: removals it delivered, and whether item or label
@@ -61,7 +97,15 @@ impl SyncHandler for Handler {
 
     async fn heads(&self, peer: PeerId) -> Result<Vec<u8>, HandlerError> {
         self.0
-            .with(|s| hello(s, &s.device_of(&peer)?, Some(s.own_addr())))
+            .with(|s| {
+                let Ok(device) = s.device_of(&peer) else {
+                    return introduction_hello(s);
+                };
+                // It's there now: no need to wake for that alone, but the
+                // next push shouldn't wait out its backoff.
+                lock(&self.0.sync_signals).reachable.insert(device);
+                hello(s, &device, Some(s.own_addr()))
+            })
             .map_err(handler_error)
     }
 
@@ -74,8 +118,7 @@ impl SyncHandler for Handler {
             .0
             .with(|s| {
                 let ready = *self.0.ready.borrow();
-                let peer = s.device_of(&peer)?;
-                missing_for(s, &peer, &peer_heads, ready)
+                missing_for_net(s, &peer, &peer_heads, ready)
             })
             .map_err(handler_error)?;
         Ok(history.outgoing(|h| {
@@ -93,25 +136,39 @@ impl SyncHandler for Handler {
         done: bool,
     ) -> Result<(), HandlerError> {
         let daemon = &self.0;
-        let peer = daemon.with(|s| s.device_of(&peer)).map_err(handler_error)?;
         let Receiving {
             stream,
             pending_forward,
         } = state;
         daemon
             .with(|s| {
+                let Ok(device) = s.device_of(&peer) else {
+                    let introduced = application::introduce(&mut **s, &peer, entries, done, stream);
+                    daemon.refresh(s);
+                    if introduced.is_ok() {
+                        // A new member: the scheduler dials it.
+                        daemon.push_changes();
+                    }
+                    return introduced.map(drop);
+                };
                 let ready = *daemon.ready.borrow();
-                let received = receive(s, &peer, entries, ready, stream);
+                let received = receive(s, &device, entries, ready, stream);
                 // Even an errored batch may have committed an earlier vault's removal.
                 daemon.refresh(s);
                 // Defer only item and label forwarding, not watcher delivery, admission
                 // changes or enforcement. A sole sender already has its own delta.
                 *pending_forward |= s.changes.edits.iter().any(|id| {
                     let vault = s.vault(id);
-                    vault.members().any(|id| id != s.id && id != peer)
+                    vault.members().any(|id| id != s.id && id != device)
                 });
-                if !s.changes.devices.is_empty() || (done && received.is_ok() && *pending_forward) {
-                    daemon.sync_now.notify_one();
+                if !s.changes.devices.is_empty() {
+                    // Membership goes everywhere at once, the sender included:
+                    // what it brought may need this device's rewraps.
+                    daemon.push_changes();
+                } else if done && received.is_ok() && *pending_forward {
+                    daemon.signal_sync(|signals| {
+                        signals.forwarded.insert(device);
+                    });
                 }
                 received?;
                 if stream.from_removed_exhausted() {
@@ -128,6 +185,12 @@ pub(super) fn hello(s: &Loaded, peer: &DeviceId, addr: Option<Addr>) -> Result<V
     Ok(application::hello(s, peer, addr)?)
 }
 
+/// The heads blob for a transport key no held vault names.
+pub(super) fn introduction_hello(s: &Loaded) -> Result<Vec<u8>> {
+    s.ensure_usable()?;
+    Ok(application::introduction_hello(s)?)
+}
+
 pub(super) fn missing_for(
     s: &mut Loaded,
     peer: &DeviceId,
@@ -136,6 +199,23 @@ pub(super) fn missing_for(
 ) -> Result<application::OutgoingHistory> {
     s.ensure_usable()?;
     application::missing_for(s, peer, bytes, ready)
+}
+
+/// What the device behind transport key `net` is owed; nothing if no held
+/// vault names it (it may only introduce itself).
+pub(super) fn missing_for_net(
+    s: &mut Loaded,
+    net: &PeerId,
+    bytes: &[u8],
+    ready: bool,
+) -> Result<application::OutgoingHistory> {
+    s.ensure_usable()?;
+    match s.device_of(net) {
+        Ok(peer) => missing_for(s, &peer, bytes, ready),
+        Err(_) => Ok(application::OutgoingHistory::nothing(DeviceId::from_bytes(
+            *net,
+        ))),
+    }
 }
 
 pub(super) fn receive(
@@ -149,6 +229,24 @@ pub(super) fn receive(
     application::receive(s, peer, entries, ready, stream)
 }
 
+/// Entries from transport key `net`: a sync from the device it names, or
+/// an introduction if no held vault names it.
+#[cfg(test)]
+pub(super) fn receive_from(
+    s: &mut Loaded,
+    net: &PeerId,
+    entries: Vec<Blob>,
+    ready: bool,
+    done: bool,
+    stream: &mut application::ReceiveStream,
+) -> Result<usize> {
+    s.ensure_usable()?;
+    match s.device_of(net) {
+        Ok(peer) => application::receive(s, &peer, entries, ready, stream),
+        Err(_) => application::introduce(s, net, entries, done, stream),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Attempt {
     Complete,
@@ -156,9 +254,10 @@ pub(super) enum Attempt {
     Interrupted,
 }
 
+#[cfg(test)]
 pub(super) fn barrier_complete<Id: Eq + std::hash::Hash + Ord>(
-    members: &HashSet<Id>,
-    attempts: &BTreeMap<Id, Attempt>,
+    members: &std::collections::HashSet<Id>,
+    attempts: &std::collections::BTreeMap<Id, Attempt>,
 ) -> bool {
     members.iter().all(|peer| {
         matches!(
@@ -186,138 +285,172 @@ impl Failure {
     }
 }
 
-/// The dial and exchange share one deadline. A remote membership refusal is a
-/// completed contact; other post-connect errors leave the round interrupted.
+type Tried<C> = (
+    Attempt,
+    Option<C>,
+    std::result::Result<deadbolt_net::SyncOutcome, Failure>,
+);
+
+/// One session with a peer, on `kept` (a connection a previous session left
+/// open) or a fresh dial. The dial gets at most `dial`; dial and exchange
+/// share one [`SYNC_TIMEOUT`] deadline. A remote membership refusal is a
+/// completed contact; other post-connect errors leave the attempt
+/// interrupted. A completed session hands its connection back to be kept.
 async fn attempt<C, F, T>(
     peer: &str,
+    dial: Duration,
+    mut kept: Option<C>,
     connect: impl Fn() -> F,
     exchange: impl Fn(C) -> T,
-) -> (
-    Attempt,
-    std::result::Result<deadbolt_net::SyncOutcome, Failure>,
-)
+) -> Tried<C>
 where
     F: Future<Output = deadbolt_net::Result<C>>,
-    T: Future<Output = deadbolt_net::Result<deadbolt_net::SyncOutcome>>,
+    T: Future<Output = (deadbolt_net::Result<deadbolt_net::SyncOutcome>, C)>,
 {
-    let deadline = tokio::time::Instant::now() + SYNC_TIMEOUT;
+    let start = tokio::time::Instant::now();
+    let deadline = start + SYNC_TIMEOUT;
+    let dial_deadline = (start + dial).min(deadline);
     // A reset carries no reason at all: the peer had already dropped the
     // connection when its close (often a refusal) should have reached us, so
     // ours never heard why. Asking once more on a fresh connection gets the
     // answer; a peer that's really away costs one more dial.
     let mut again = true;
     loop {
-        let conn = match tokio::time::timeout_at(deadline, connect()).await {
-            Ok(Ok(conn)) => conn,
-            Ok(Err(deadbolt_net::Error::Reset)) if again => {
-                again = false;
-                continue;
-            }
-            // A peer at its inbound limit refuses the dial: it is there, so retry it.
-            Ok(Err(error @ deadbolt_net::Error::Rejected(_))) => {
-                return (
-                    Attempt::Interrupted,
-                    Err(Failure::new("rejected", error.to_string())),
-                );
-            }
-            Ok(Err(error)) => {
-                return (
-                    Attempt::Unreachable,
-                    Err(Failure::new("dial", error.to_string())),
-                );
-            }
-            Err(_) => {
-                return (
-                    Attempt::Unreachable,
-                    Err(Failure::new(
-                        "dial-timeout",
-                        format!("{peer}: dial timed out after {}s", SYNC_TIMEOUT.as_secs()),
-                    )),
-                );
-            }
+        let (conn, reused) = match kept.take() {
+            Some(conn) => (conn, true),
+            None => match tokio::time::timeout_at(dial_deadline, connect()).await {
+                Ok(Ok(conn)) => (conn, false),
+                Ok(Err(deadbolt_net::Error::Reset)) if again => {
+                    again = false;
+                    continue;
+                }
+                // A peer at its inbound limit refuses the dial: it is there, so retry it.
+                Ok(Err(error @ deadbolt_net::Error::Rejected(_))) => {
+                    return (
+                        Attempt::Interrupted,
+                        None,
+                        Err(Failure::new("rejected", error.to_string())),
+                    );
+                }
+                Ok(Err(error)) => {
+                    return (
+                        Attempt::Unreachable,
+                        None,
+                        Err(Failure::new("dial", error.to_string())),
+                    );
+                }
+                Err(_) => {
+                    return (
+                        Attempt::Unreachable,
+                        None,
+                        Err(Failure::new(
+                            "dial-timeout",
+                            format!("{peer}: dial timed out after {}s", dial.as_secs()),
+                        )),
+                    );
+                }
+            },
         };
-        match tokio::time::timeout_at(deadline, exchange(conn)).await {
-            Ok(Ok(outcome)) => return (Attempt::Complete, Ok(outcome)),
-            Ok(Err(deadbolt_net::Error::Reset)) if again => {
+        let failure = match tokio::time::timeout_at(deadline, exchange(conn)).await {
+            Ok((Ok(outcome), conn)) => return (Attempt::Complete, Some(conn), Ok(outcome)),
+            // A kept connection the peer has closed since (its idle timeout,
+            // a restart): dial afresh.
+            Ok((Err(_), _)) if reused => continue,
+            Ok((Err(deadbolt_net::Error::Reset), _)) if again => {
                 again = false;
                 continue;
             }
-            Ok(Err(error @ deadbolt_net::Error::MembershipRejected(_))) => {
-                return (
-                    Attempt::Complete,
-                    Err(Failure::new("refused", error.to_string())),
-                );
-            }
+            Ok((Err(error @ deadbolt_net::Error::MembershipRejected(_)), _)) => (
+                Attempt::Complete,
+                Failure::new("refused", error.to_string()),
+            ),
             // The peer answered and its handler refused: re-dialing the same
             // peer only stalls the startup barrier for a deterministic answer.
-            Ok(Err(error @ deadbolt_net::Error::Remote(_))) => {
-                return (
-                    Attempt::Complete,
-                    Err(Failure::new("refused", error.to_string())),
-                );
-            }
-            Ok(Err(error)) => {
-                return (
-                    Attempt::Interrupted,
-                    Err(Failure::new("sync", error.to_string())),
-                );
-            }
-            Err(_) => {
-                return (
-                    Attempt::Interrupted,
-                    Err(Failure::new(
-                        "sync-timeout",
-                        format!("{peer}: sync timed out after {}s", SYNC_TIMEOUT.as_secs()),
-                    )),
-                );
-            }
-        }
+            Ok((Err(error @ deadbolt_net::Error::Remote(_)), _)) => (
+                Attempt::Complete,
+                Failure::new("refused", error.to_string()),
+            ),
+            Ok((Err(error), _)) => (
+                Attempt::Interrupted,
+                Failure::new("sync", error.to_string()),
+            ),
+            Err(_) => (
+                Attempt::Interrupted,
+                Failure::new(
+                    "sync-timeout",
+                    format!("{peer}: sync timed out after {}s", SYNC_TIMEOUT.as_secs()),
+                ),
+            ),
+        };
+        return (failure.0, None, Err(failure.1));
     }
 }
 
-/// Returns false only when the total startup budget expires. Round errors and
-/// connected peers that fail mid-exchange are retried within the same budget.
-async fn wait_for_membership<F: Future<Output = Result<bool>>>(
-    mut round: impl FnMut() -> F,
-) -> bool {
-    tokio::time::timeout(STARTUP_TIMEOUT, async {
-        loop {
-            match round().await {
-                Ok(true) => return,
-                Ok(false) => {}
-                Err(error) => warn!("startup sync failed: {error:#}"),
-            }
-            tokio::time::sleep(STARTUP_RETRY).await;
+/// One session with `id`, under its own span.
+async fn peer_session(
+    node: deadbolt_net::Node,
+    id: DeviceId,
+    addr: Option<PeerAddr>,
+    kept: Option<SyncConnection>,
+    dial: Duration,
+    parent: Option<Ctx>,
+) -> Tried<SyncConnection> {
+    let mut span = parent.map_or_else(
+        || Span::root("daemon.sync.peer"),
+        |parent| Span::child_of(parent, "daemon.sync.peer"),
+    );
+    // Every member's `Add` signs its transport key in, so this only happens
+    // if no held vault resolves one for it any more.
+    let Some(addr) = addr else {
+        span.fail(Some("no-key"));
+        span.end();
+        return (
+            Attempt::Unreachable,
+            None,
+            Err(Failure::new("no-key", "no transport key to dial")),
+        );
+    };
+    let peer = short_id(id);
+    let tried = attempt(
+        &peer,
+        dial,
+        kept,
+        || node.connect(addr.clone()),
+        |conn| async move { (conn.sync().await, conn) },
+    )
+    .await;
+    match &tried.2 {
+        Ok(outcome) => {
+            span.set("sent", outcome.sent);
+            span.set("received", outcome.received);
+            span.ok();
         }
-    })
-    .await
-    .is_ok()
+        Err(failure) => span.fail(Some(failure.kind)),
+    }
+    span.end();
+    tried
 }
 
-/// One round with `vault`'s other members: whether any of them took this
-/// device's frames, or refused it as a device it already knows is removed.
+/// One session with each of `vault`'s other members, side by side: whether
+/// any of them took this device's frames, or refused it as a device it
+/// already knows is removed.
 pub(super) async fn hand_off(daemon: &Arc<Daemon>, vault: VaultId) -> Result<bool> {
-    let (_, attempts) = sync_round(daemon, Some(vault)).await?;
-    Ok(attempts.values().any(|a| *a == Attempt::Complete))
+    let (_, attempts) = sync_round(daemon, Some(vault), None).await?;
+    Ok(attempts.contains(&Attempt::Complete))
 }
 
-/// Syncs with every member of every vault, or only of `only`, concurrently.
+/// Syncs with every member of every vault, or only of `only`, concurrently,
+/// and reports on each: what `deadbolt sync` asks for. Background sync
+/// doesn't wait on anyone like this ([`run`]).
 pub async fn sync_all(daemon: &Arc<Daemon>, only: Option<VaultId>) -> Result<Vec<PeerSync>> {
-    Ok(sync_round(daemon, only).await?.0)
-}
-
-/// One round with its own span and one line about how it went: peers,
-/// outcomes and the time it took, never a vault's name or an address.
-async fn sync_round(
-    daemon: &Arc<Daemon>,
-    only: Option<VaultId>,
-) -> Result<(Vec<PeerSync>, BTreeMap<DeviceId, Attempt>)> {
     let mut span = telemetry::child("daemon.sync.round");
     let started = std::time::Instant::now();
-    let result = sync_round_inner(daemon, only, span.ctx()).await;
+    let result = sync_round(daemon, only, span.ctx())
+        .await
+        .map(|(peers, _)| peers);
     let elapsed_ms = started.elapsed().as_millis() as u64;
     match &result {
-        Ok((peers, _)) => {
+        Ok(peers) => {
             let ok = peers.iter().filter(|peer| peer.error.is_none()).count();
             let failed = peers.len() - ok;
             span.set("targets", peers.len());
@@ -327,36 +460,25 @@ async fn sync_round(
             let exchanged: usize = peers.iter().map(|peer| peer.sent + peer.received).sum();
             span.set("exchanged", exchanged);
             span.ok();
-            if failed > 0 {
-                warn!(
-                    targets = peers.len(),
-                    ok, failed, elapsed_ms, "sync round finished"
-                );
-            } else if exchanged > 0 {
-                // A quiet round has nothing to say; one that moved frames
-                // does, and the log stays readable over months.
-                info!(
-                    targets = peers.len(),
-                    ok, exchanged, elapsed_ms, "sync round finished"
-                );
-            } else {
-                debug!(targets = peers.len(), ok, elapsed_ms, "sync round finished");
-            }
+            info!(
+                targets = peers.len(),
+                ok, failed, exchanged, elapsed_ms, "sync finished"
+            );
         }
         Err(error) => {
             span.fail(Some(crate::daemon::error_code(error)));
-            warn!(elapsed_ms, "sync round failed");
+            warn!(elapsed_ms, "sync failed");
         }
     }
     span.end();
     result
 }
 
-async fn sync_round_inner(
+async fn sync_round(
     daemon: &Arc<Daemon>,
     only: Option<VaultId>,
     parent: Option<Ctx>,
-) -> Result<(Vec<PeerSync>, BTreeMap<DeviceId, Attempt>)> {
+) -> Result<(Vec<PeerSync>, Vec<Attempt>)> {
     let (node, targets) = daemon.with(|s| {
         let peers = match only {
             Some(id) => s
@@ -372,45 +494,12 @@ async fn sync_round_inner(
     let mut tasks = JoinSet::new();
     for (id, addr) in targets {
         let node = node.clone();
-        let peer = short_id(id);
         tasks.spawn(async move {
-            // One span per peer, under the round's.
-            let mut span = parent.map_or_else(
-                || Span::root("daemon.sync.peer"),
-                |parent| Span::child_of(parent, "daemon.sync.peer"),
-            );
-            // A member whose card hasn't arrived has no transport key to dial.
-            let Some(addr) = addr else {
-                span.fail(Some("no-card"));
-                span.end();
-                return (
-                    id,
-                    Attempt::Unreachable,
-                    Err(Failure::new(
-                        "no-card",
-                        "no device card yet, so no transport key to dial",
-                    )),
-                );
-            };
-            let (attempt, result) = attempt(
-                &peer,
-                || node.connect(addr.clone()),
-                |conn| async move {
-                    let result = conn.sync().await;
-                    conn.close();
-                    result
-                },
-            )
-            .await;
-            match &result {
-                Ok(outcome) => {
-                    span.set("sent", outcome.sent);
-                    span.set("received", outcome.received);
-                    span.ok();
-                }
-                Err(failure) => span.fail(Some(failure.kind)),
+            let (attempt, conn, result) =
+                peer_session(node, id, addr, None, SYNC_TIMEOUT, parent).await;
+            if let Some(conn) = conn {
+                conn.close();
             }
-            span.end();
             (id, attempt, result)
         });
     }
@@ -418,29 +507,25 @@ async fn sync_round_inner(
     while let Some(joined) = tasks.join_next().await {
         results.push(joined?);
     }
+    let attempts = results.iter().map(|(_, attempt, _)| *attempt).collect();
     daemon.with(|s| {
         let connected = s.connected_devices(node.connected_peers());
-        let attempts = results
-            .iter()
-            .map(|(id, attempt, _)| (*id, *attempt))
-            .collect();
         let mut peers: Vec<PeerSync> = results
             .into_iter()
             .map(|(id, _, result)| {
                 let device = s.device_info(&id, &connected);
                 // A removed device is told its removal and sent nothing
                 // else: say so, unless another vault is still shared.
-                let peer = id;
                 let removed: Vec<&str> = s
                     .vaults
                     .values()
-                    .filter(|v| !v.is_member(&s.id) && (v.is_member(&peer) || v.was_removed(&s.id)))
+                    .filter(|v| !v.is_member(&s.id) && (v.is_member(&id) || v.was_removed(&s.id)))
                     .map(|v| v.name())
                     .collect();
                 let shares = s
                     .vaults
                     .values()
-                    .any(|v| v.is_member(&s.id) && v.is_member(&peer));
+                    .any(|v| v.is_member(&s.id) && v.is_member(&id));
                 let result = match result {
                     Ok(_) if !shares && !removed.is_empty() => Err(Failure::new(
                         "removed",
@@ -481,45 +566,102 @@ async fn sync_round_inner(
     })
 }
 
-/// The background sync loop, running while unlocked: a membership round with
-/// every reachable member (bounded by [`STARTUP_TIMEOUT`]), then full syncs every [`SYNC_INTERVAL`] and
-/// whenever something changed.
+/// The background sync loop, running while unlocked: every peer on its own
+/// [`Schedule`], sessions running side by side, each committing and
+/// forwarding as it finishes. The membership barrier opens once each peer
+/// was reached or found unreachable (bounded by [`STARTUP_TIMEOUT`]).
 pub async fn run(daemon: Arc<Daemon>) {
-    if !*daemon.ready.borrow() {
-        let completed = wait_for_membership(|| async {
-            let (_, attempts) = sync_round(&daemon, None).await?;
-            // Include members learned during this round, not just its original targets.
-            daemon.with(|s| {
-                let complete = barrier_complete(&s.peer_set(), &attempts);
-                if complete {
-                    daemon.ready.send_replace(true);
-                }
-                Ok(complete)
-            })
-        })
-        .await;
-        if !completed {
-            warn!("startup membership deadline reached; continuing with known membership");
-            if daemon
-                .with(|_| {
-                    daemon.ready.send_replace(true);
-                    Ok(())
-                })
-                .is_err()
-            {
+    let epoch = tokio::time::Instant::now();
+    let now = || epoch.elapsed();
+    let seed = std::collections::hash_map::RandomState::new().hash_one(epoch);
+    let mut schedule = schedule::Schedule::new(seed, *daemon.ready.borrow());
+    let startup_deadline = epoch + STARTUP_TIMEOUT;
+    let mut sessions: JoinSet<Tried<SyncConnection>> = JoinSet::new();
+    let mut session_of: HashMap<tokio::task::Id, DeviceId> = HashMap::new();
+    // Connections to peers whose last session completed, reused until the
+    // peer closes them (its idle timeout) or leaves.
+    let mut kept: HashMap<DeviceId, SyncConnection> = HashMap::new();
+    loop {
+        let Ok((node, peers)) = daemon.with(|s| Ok((s.node.clone(), s.peer_set()))) else {
+            return;
+        };
+        kept.retain(|id, conn| peers.contains(id) && !conn.is_closed());
+        schedule.set_peers(peers, now());
+        schedule.apply(std::mem::take(&mut *lock(&daemon.sync_signals)), now());
+        if schedule.settle(now()) && !open_barrier(&daemon) {
+            return;
+        }
+        let dial = if schedule.starting() {
+            STARTUP_DIAL_TIMEOUT
+        } else {
+            SYNC_TIMEOUT
+        };
+        for id in schedule.take_due(now()) {
+            let Ok(addr) = daemon.with(|s| Ok(s.addr_of(&id))) else {
                 return;
+            };
+            let node = node.clone();
+            let conn = kept.remove(&id);
+            let task = sessions.spawn(peer_session(node, id, addr, conn, dial, None));
+            session_of.insert(task.id(), id);
+        }
+        let next = schedule.next_due().map(|at| epoch + at);
+        tokio::select! {
+            () = tokio::time::sleep_until(next.unwrap_or(epoch)), if next.is_some() => {}
+            () = tokio::time::sleep_until(startup_deadline), if schedule.starting() => {
+                warn!("startup membership deadline reached; continuing with known membership");
+                schedule.open(now());
+                if !open_barrier(&daemon) {
+                    return;
+                }
+            }
+            () = daemon.sync_now.notified() => {}
+            Some(joined) = sessions.join_next_with_id(), if !sessions.is_empty() => {
+                let (task, tried) = match joined {
+                    Ok((task, tried)) => (task, Some(tried)),
+                    Err(error) => (error.id(), None),
+                };
+                let Some(id) = session_of.remove(&task) else {
+                    continue;
+                };
+                // A session that panicked is retried like a broken one.
+                let (attempt, conn, result) = tried.unwrap_or((
+                    Attempt::Interrupted,
+                    None,
+                    Err(Failure::new("panic", "the sync session panicked")),
+                ));
+                schedule.finished(&id, attempt, now());
+                if let Some(conn) = conn {
+                    kept.insert(id, conn);
+                }
+                match result {
+                    Ok(outcome) if outcome.sent + outcome.received > 0 => debug!(
+                        peer = short_id(id),
+                        sent = outcome.sent,
+                        received = outcome.received,
+                        "synced"
+                    ),
+                    Ok(_) => {}
+                    Err(failure) if attempt == Attempt::Unreachable => {
+                        debug!(peer = short_id(id), kind = failure.kind, "peer unreachable");
+                    }
+                    Err(failure) => {
+                        warn!(peer = short_id(id), kind = failure.kind, "sync with a peer failed");
+                    }
+                }
             }
         }
     }
-    loop {
-        if let Err(error) = sync_all(&daemon, None).await {
-            warn!("sync failed: {error:#}");
-        }
-        tokio::select! {
-            _ = tokio::time::sleep(SYNC_INTERVAL) => {}
-            _ = daemon.sync_now.notified() => {}
-        }
-    }
+}
+
+/// Lets peer data flow; false if the session is gone or unusable.
+fn open_barrier(daemon: &Daemon) -> bool {
+    daemon
+        .with(|_| {
+            daemon.ready.send_replace(true);
+            Ok(())
+        })
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -527,35 +669,12 @@ mod tests {
     use super::*;
     use deadbolt_core::v2::{Frame, LogKind};
     use deadbolt_core::{Field, FieldType, Vault, VaultId};
+    use std::collections::BTreeMap;
 
     /// A peer's log line carries the start of its id, never the whole one.
     #[test]
     fn a_peer_id_is_short_in_a_log_line() {
         assert_eq!(short_id(DeviceId::from_bytes([0xab; 32])), "abababab");
-    }
-
-    #[test]
-    fn startup_requires_attempts_for_current_and_newly_discovered_peers() {
-        assert!(!barrier_complete(
-            &HashSet::from([[1; 32]]),
-            &BTreeMap::new()
-        ));
-        assert!(!barrier_complete(
-            &HashSet::from([[1; 32], [2; 32]]),
-            &BTreeMap::from([([1; 32], Attempt::Complete)])
-        ));
-        assert!(barrier_complete(
-            &HashSet::from([[1; 32]]),
-            &BTreeMap::from([([1; 32], Attempt::Complete)])
-        ));
-        assert!(barrier_complete(
-            &HashSet::from([[1; 32]]),
-            &BTreeMap::from([([1; 32], Attempt::Unreachable)])
-        ));
-        assert!(!barrier_complete(
-            &HashSet::from([[1; 32]]),
-            &BTreeMap::from([([1; 32], Attempt::Interrupted)])
-        ));
     }
 
     fn outcome() -> deadbolt_net::SyncOutcome {
@@ -565,18 +684,36 @@ mod tests {
         }
     }
 
+    /// `attempt` with a fresh dial each time and a plain exchange.
+    async fn try_once<F, T>(
+        connect: impl Fn() -> F,
+        exchange: impl Fn(()) -> T,
+    ) -> (
+        Attempt,
+        std::result::Result<deadbolt_net::SyncOutcome, Failure>,
+    )
+    where
+        F: Future<Output = deadbolt_net::Result<()>>,
+        T: Future<Output = deadbolt_net::Result<deadbolt_net::SyncOutcome>>,
+    {
+        let exchange = &exchange;
+        let (attempt, _, result) = attempt("peer", SYNC_TIMEOUT, None, connect, |c| async move {
+            (exchange(c).await, c)
+        })
+        .await;
+        (attempt, result)
+    }
+
     #[tokio::test(start_paused = true)]
     async fn dial_failures_and_timeouts_are_unreachable_but_exchange_failures_are_not() {
-        let failed_dial = attempt(
-            "peer",
+        let failed_dial = try_once(
             || async { Err::<(), _>(deadbolt_net::Error::Connect("offline".into())) },
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(failed_dial.0, Attempt::Unreachable);
         assert_eq!(failed_dial.1.unwrap_err().kind, "dial");
-        let dial_timeout = attempt(
-            "peer",
+        let dial_timeout = try_once(
             std::future::pending::<deadbolt_net::Result<()>>,
             |_| async { Ok(outcome()) },
         )
@@ -589,28 +726,24 @@ mod tests {
             "{}",
             timed_out.message
         );
-        let busy_dial = attempt(
-            "peer",
+        let busy_dial = try_once(
             || async { Err::<(), _>(deadbolt_net::Error::Rejected(deadbolt_net::Refusal::Busy)) },
             |_| async { Ok(outcome()) },
         )
         .await;
         assert_eq!(busy_dial.0, Attempt::Interrupted);
-        let failed_exchange = attempt(
-            "peer",
+        let failed_exchange = try_once(
             || async { Ok(()) },
             |_| async { Err(deadbolt_net::Error::Closed("broken stream".into())) },
         )
         .await;
         assert_eq!(failed_exchange.0, Attempt::Interrupted);
-        let exchange_timeout =
-            attempt("peer", || async { Ok(()) }, |_| std::future::pending()).await;
+        let exchange_timeout = try_once(|| async { Ok(()) }, |_| std::future::pending()).await;
         assert_eq!(exchange_timeout.0, Attempt::Interrupted);
         // A reset lost the peer's reason: one fresh dial asks again, and never
         // a third, so a peer that's really gone still ends the attempt.
         let dials = std::cell::Cell::new(0);
-        let retried = attempt(
-            "peer",
+        let retried = try_once(
             || {
                 dials.set(dials.get() + 1);
                 async { Err::<(), _>(deadbolt_net::Error::Reset) }
@@ -621,8 +754,7 @@ mod tests {
         assert_eq!(dials.get(), 2, "a reset is asked again once");
         assert_eq!(retried.0, Attempt::Unreachable);
         let resets = std::cell::Cell::new(0);
-        let twice = attempt(
-            "peer",
+        let twice = try_once(
             || async { Ok(()) },
             |_| {
                 resets.set(resets.get() + 1);
@@ -634,10 +766,64 @@ mod tests {
         assert_eq!(twice.0, Attempt::Interrupted);
     }
 
+    /// Before the barrier opens an offline peer costs the short startup dial
+    /// timeout, not a whole session's.
+    #[tokio::test(start_paused = true)]
+    async fn a_startup_dial_gives_up_early() {
+        let start = tokio::time::Instant::now();
+        let (tried, _, result) = attempt(
+            "peer",
+            STARTUP_DIAL_TIMEOUT,
+            None,
+            std::future::pending::<deadbolt_net::Result<()>>,
+            |c| async move { (Ok(outcome()), c) },
+        )
+        .await;
+        assert_eq!(tried, Attempt::Unreachable);
+        assert_eq!(result.unwrap_err().kind, "dial-timeout");
+        assert_eq!(start.elapsed(), STARTUP_DIAL_TIMEOUT);
+    }
+
+    /// A kept connection is reused; one the peer closed since is replaced by
+    /// a fresh dial within the same attempt.
+    #[tokio::test]
+    async fn a_kept_connection_is_reused_or_redialed() {
+        let dials = std::cell::Cell::new(0);
+        let (tried, kept, _) = attempt(
+            "peer",
+            SYNC_TIMEOUT,
+            Some(1),
+            || {
+                dials.set(dials.get() + 1);
+                async { Ok(2) }
+            },
+            |c| async move { (Ok(outcome()), c) },
+        )
+        .await;
+        assert_eq!((tried, kept, dials.get()), (Attempt::Complete, Some(1), 0));
+        let (tried, kept, _) = attempt(
+            "peer",
+            SYNC_TIMEOUT,
+            Some(1),
+            || {
+                dials.set(dials.get() + 1);
+                async { Ok(2) }
+            },
+            |c| async move {
+                if c == 1 {
+                    (Err(deadbolt_net::Error::Closed("idle".into())), c)
+                } else {
+                    (Ok(outcome()), c)
+                }
+            },
+        )
+        .await;
+        assert_eq!((tried, kept, dials.get()), (Attempt::Complete, Some(2), 1));
+    }
+
     #[tokio::test]
     async fn remote_membership_refusal_completes_startup_contact() {
-        let (result, error) = attempt(
-            "peer",
+        let (result, error) = try_once(
             || async { Ok(()) },
             |_| async {
                 Err(deadbolt_net::Error::MembershipRejected(
@@ -648,12 +834,7 @@ mod tests {
         .await;
         assert!(error.is_err());
         assert_eq!(result, Attempt::Complete);
-        assert!(barrier_complete(
-            &HashSet::from([[1; 32]]),
-            &BTreeMap::from([([1; 32], result)]),
-        ));
-        let (result, _) = attempt(
-            "peer",
+        let (result, _) = try_once(
             || async { Ok(()) },
             |_| async {
                 Err(deadbolt_net::Error::Rejected(
@@ -665,41 +846,13 @@ mod tests {
         assert_eq!(result, Attempt::Interrupted);
         // The peer answered and its handler refused: a third kind of refusal,
         // as final as a membership one.
-        let (result, error) = attempt(
-            "peer",
+        let (result, error) = try_once(
             || async { Ok(()) },
             |_| async { Err(deadbolt_net::Error::Remote("not a member".into())) },
         )
         .await;
         assert!(error.is_err());
         assert_eq!(result, Attempt::Complete);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn interrupted_round_retries_before_opening_and_flapping_has_a_total_bound() {
-        let rounds = std::cell::Cell::new(0);
-        assert!(
-            wait_for_membership(|| async {
-                rounds.set(rounds.get() + 1);
-                let result = if rounds.get() == 1 {
-                    Attempt::Interrupted
-                } else {
-                    Attempt::Complete
-                };
-                Ok(barrier_complete(
-                    &HashSet::from([[1; 32]]),
-                    &BTreeMap::from([([1; 32], result)]),
-                ))
-            })
-            .await
-        );
-        assert_eq!(rounds.get(), 2);
-        let start = tokio::time::Instant::now();
-        assert!(!wait_for_membership(|| async { Ok(false) }).await);
-        assert_eq!(start.elapsed(), STARTUP_TIMEOUT);
-        let start = tokio::time::Instant::now();
-        assert!(!wait_for_membership(std::future::pending::<Result<bool>>).await);
-        assert_eq!(start.elapsed(), STARTUP_TIMEOUT);
     }
 
     const FAST: crate::disk::KdfParams = crate::disk::KdfParams {
@@ -1221,6 +1374,7 @@ mod tests {
                 peers: BTreeMap::new(),
                 vaults: BTreeMap::new(),
                 members: BTreeMap::new(),
+                introduce: false,
             };
             Ok(serde_json::to_vec(&hello)?)
         }
@@ -1318,6 +1472,7 @@ mod tests {
             peers: BTreeMap::new(),
             vaults,
             members: BTreeMap::new(),
+            introduce: false,
         })
         .unwrap();
         (dir, source, author(2).id(), hello)
