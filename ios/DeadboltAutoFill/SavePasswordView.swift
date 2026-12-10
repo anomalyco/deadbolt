@@ -673,7 +673,7 @@ struct SavePasswordView: View {
             } label: {
                 Label("Use \(Biometrics.label)", systemImage: Biometrics.symbol)
             }
-            .buttonStyle(.glassProminent)
+            .prominentAction()
             .disabled(model.phase == .unlocking || model.isCompleting)
             .padding(.horizontal, 24)
         }
@@ -747,10 +747,8 @@ struct SavePasswordView: View {
                 model.save()
             } label: {
                 Text(model.existingMatch == nil ? "Save password" : "Update password")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
+            .primaryAction()
             .disabled(model.phase == .saving || model.isCompleting)
             .padding()
         }

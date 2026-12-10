@@ -191,7 +191,7 @@ struct ItemsView: View {
                     Text("Items from your other devices appear here once they sync.")
                 } actions: {
                     Button("New item") { creating = true }
-                        .buttonStyle(.glassProminent)
+                        .prominentAction()
                 }
             }
         }

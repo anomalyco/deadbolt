@@ -158,7 +158,7 @@ struct ImportReview: View {
             }
         } actions: {
             Button("Done", action: onDone)
-                .buttonStyle(.glassProminent)
+                .prominentAction()
         }
     }
 

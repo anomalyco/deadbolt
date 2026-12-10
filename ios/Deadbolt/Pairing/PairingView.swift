@@ -159,7 +159,7 @@ struct PairingView: View {
             } label: {
                 Label("Retry", systemImage: "arrow.clockwise")
             }
-            .buttonStyle(.glassProminent)
+            .prominentAction()
             .controlSize(.large)
             if issue.localNetworkHint, let settings = URL(string: UIApplication.openSettingsURLString) {
                 Button("Open Settings") { UIApplication.shared.open(settings) }

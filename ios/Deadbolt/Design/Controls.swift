@@ -22,16 +22,10 @@ import SwiftUI
 // - Motion is the system's. Respect Reduce Motion; no decorative animation.
 // - Copy is short and plain: say what a thing does once, sentence case.
 
-extension View {
-    /// The one prominent action of a full-screen step: a large Liquid Glass
-    /// capsule across the width, in the app's tint.
-    func primaryAction() -> some View {
-        modifier(PrimaryActionLabel())
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
-            .buttonSizing(.flexible)
-    }
+// `primaryAction()` and `prominentAction()` live in Shared/ProminentAction.swift,
+// shared with the AutoFill extension.
 
+extension View {
     /// A secondary action beside or under a `primaryAction()`.
     func secondaryAction() -> some View {
         buttonStyle(.glass)
@@ -43,16 +37,6 @@ extension View {
     /// copied through the edit menu, around the 30-second local-only clipboard.
     @ViewBuilder func selectable(_ enabled: Bool) -> some View {
         if enabled { textSelection(.enabled) } else { textSelection(.disabled) }
-    }
-}
-
-/// The tint is near-black in light mode and near-white in dark, where the
-/// system keeps the prominent glass label white: it goes black there.
-private struct PrimaryActionLabel: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        content.foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
     }
 }
 

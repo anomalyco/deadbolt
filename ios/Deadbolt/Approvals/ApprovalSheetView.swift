@@ -197,9 +197,6 @@ struct ApprovalSheetView: View {
                 BusyLabel(busy: inFlight == .allowOnce, busyAccessibilityLabel: "Verifying") {
                     Label("Allow once", systemImage: Biometrics.symbol)
                 }
-                // The accent is near-white in dark mode: the label takes the
-                // background's color so it reads on it in both.
-                .foregroundStyle(Color(uiColor: .systemBackground))
             }
             .primaryAction()
             .disabled(!canAllow || submitting)

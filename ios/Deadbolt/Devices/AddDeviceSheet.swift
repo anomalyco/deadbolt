@@ -53,7 +53,7 @@ struct AddDeviceSheet: View {
                         Text(message)
                     } actions: {
                         Button("New code") { start() }
-                            .buttonStyle(.glassProminent)
+                            .prominentAction()
                             .controlSize(.large)
                     }
                 }

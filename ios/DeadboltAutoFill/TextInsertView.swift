@@ -202,7 +202,7 @@ struct TextInsertView: View {
             } label: {
                 Label("Use \(Biometrics.label)", systemImage: Biometrics.symbol)
             }
-            .buttonStyle(.glassProminent)
+            .prominentAction()
             .disabled(model.phase == .unlocking || model.isCompleting)
             .padding(.horizontal, 24)
         }

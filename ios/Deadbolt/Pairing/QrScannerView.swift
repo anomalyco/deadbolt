@@ -38,7 +38,7 @@ struct QrScannerSheet: View {
                     } actions: {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             Button("Open Settings") { UIApplication.shared.open(url) }
-                                .buttonStyle(.glassProminent)
+                                .prominentAction()
                         }
                     }
                 case .unavailable:
