@@ -36,6 +36,6 @@ enum DeviceReach {
         let others = devices.filter { !$0.isThisDevice }
         guard !others.isEmpty, !results.isEmpty else { return nil }
         let reached = others.filter { reached($0, in: results) }.count
-        return "\(reached + 1) of \(others.count + 1) devices reachable"
+        return String(localized: "\(reached + 1) of \(others.count + 1) devices reachable")
     }
 }

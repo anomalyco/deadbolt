@@ -136,8 +136,9 @@ struct PairingIssue: Equatable {
     /// Probably iOS's Local Network permission, or not the same Wi-Fi.
     let localNetworkHint: Bool
 
-    static let localNetworkAdvice =
-        "Make sure your iPhone and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings."
+    @MainActor static var localNetworkAdvice: String {
+        String(localized: "Make sure your \(ThisDevice.kind) and Mac are on the same Wi-Fi, and Local Network is enabled for Deadbolt in Settings.")
+    }
 
     init(message: String, retryable: Bool, localNetworkHint: Bool) {
         self.message = message
@@ -173,7 +174,7 @@ struct PairingIssue: Equatable {
 enum PairingSummary {
     /// The toast after joining: "Added personal" or "Added 3 vaults".
     static func added(_ vaults: [MobileVaultInfo]) -> String {
-        vaults.count == 1 ? "Added \(vaults[0].name)" : "Added \(vaults.count) vaults"
+        vaults.count == 1 ? String(localized: "Added \(vaults[0].name)") : String(localized: "Added \(vaults.count) vaults")
     }
 }
 

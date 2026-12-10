@@ -3,9 +3,10 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// Model for the iOS 18+ long-press AutoFill "Insert text" menu.
+/// Model for the long-press AutoFill "Insert text" menu.
 /// Runs Face ID before opening any vault pack and reads secrets only when the
-/// user picks a field to insert.
+/// user picks a field to insert. Rust runs off the main actor; `finish`
+/// completes the request once.
 @MainActor
 @Observable
 final class TextInsertModel {
@@ -18,6 +19,8 @@ final class TextInsertModel {
 
     private(set) var phase = Phase.locked
     private(set) var isCompleting = false
+    /// A password or code is being read in the background.
+    private(set) var isWorking = false
     private(set) var entries: [AutoFillEntry] = []
     private(set) var vaults: [VaultManifest.Entry] = []
     private var handles: [String: ViewerHandle] = [:]
@@ -44,25 +47,24 @@ final class TextInsertModel {
     }
 
     func vaultName(_ id: String) -> String {
-        vaults.first { $0.id == id }?.name ?? "Vault"
+        vaults.first { $0.id == id }?.name ?? String(localized: "Vault")
     }
 
     func unlock() async {
         guard phase == .locked, !isCompleting else { return }
         phase = .unlocking
         do {
-            let opened = try await AutoFillVaultLoader.unlock(reason: "Insert from Deadbolt")
+            let opened = try await AutoFillVaultLoader.unlock(reason: String(localized: "Insert from Deadbolt"))
             guard !isCompleting else { return }
             vaults = opened.vaults
             handles = opened.handles
-            var loaded: [AutoFillEntry] = []
-            for vault in vaults {
-                guard let handle = handles[vault.id] else { continue }
-                let hits = try handle.list()
-                for hit in hits where Self.hasInsertableValue(hit) {
-                    loaded.append(AutoFillEntry(vaultId: vault.id, hit: hit))
+            let loaded = try await AutoFillVaultLoader.background {
+                try opened.vaults.flatMap { vault -> [AutoFillEntry] in
+                    guard let handle = opened.handles[vault.id] else { return [] }
+                    return try handle.list().filter(Self.hasInsertableValue).map { AutoFillEntry(vaultId: vault.id, hit: $0) }
                 }
             }
+            guard !isCompleting else { return }
             entries = loaded
             phase = .ready
         } catch AutoFillVaultLoadError.cancelled {
@@ -72,6 +74,7 @@ final class TextInsertModel {
             clearSensitiveState()
             phase = .unavailable(message)
         } catch {
+            guard !isCompleting else { return }
             clearSensitiveState()
             phase = .unavailable(AutoFillModel.describe(error))
         }
@@ -83,38 +86,44 @@ final class TextInsertModel {
     }
 
     func insertPassword(of entry: AutoFillEntry) {
-        guard !isCompleting else { return }
-        do {
-            let handle = try handle(for: entry)
-            guard let password = try handle.fillSecret(itemId: entry.hit.itemId).password(),
-                  !password.isEmpty
-            else {
-                throw ViewerError.InvalidInput(message: "This item has no password.")
+        insert(entry) { handle in
+            let itemId = entry.hit.itemId
+            guard let password = try handle.fillSecret(itemId: itemId).password(), !password.isEmpty else {
+                throw ViewerError.InvalidInput(message: String(localized: "This item has no password."))
             }
             let nowMs = AutoFillVaultLoader.nowMs
-            _ = try? handle.touchUsed(itemId: entry.hit.itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
-            finish(with: password)
-        } catch {
-            clearSensitiveState()
-            phase = .unavailable(AutoFillModel.describe(error))
-            navigationPath.removeAll()
+            _ = try? handle.touchUsed(itemId: itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
+            return password
         }
     }
 
     func insertOneTimeCode(of entry: AutoFillEntry) {
-        guard !isCompleting else { return }
-        do {
-            let handle = try handle(for: entry)
+        insert(entry) { handle in
             guard let totp = try handle.totpCode(itemId: entry.hit.itemId, nowUnix: AutoFillVaultLoader.nowUnix),
                   !totp.code.isEmpty
             else {
-                throw ViewerError.InvalidInput(message: "This item has no one-time code.")
+                throw ViewerError.InvalidInput(message: String(localized: "This item has no one-time code."))
             }
-            finish(with: totp.code)
-        } catch {
-            clearSensitiveState()
-            phase = .unavailable(AutoFillModel.describe(error))
-            navigationPath.removeAll()
+            return totp.code
+        }
+    }
+
+    /// Reads one value off the main actor and inserts it, once.
+    private func insert(_ entry: AutoFillEntry, read: @escaping @Sendable (ViewerHandle) throws -> String) {
+        guard !isCompleting, !isWorking else { return }
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                let handle = try handle(for: entry)
+                let text = try await AutoFillVaultLoader.background { try read(handle) }
+                finish(with: text)
+            } catch {
+                guard !isCompleting else { return }
+                clearSensitiveState()
+                phase = .unavailable(AutoFillModel.describe(error))
+                navigationPath.removeAll()
+            }
         }
     }
 
@@ -145,7 +154,7 @@ final class TextInsertModel {
         return handle
     }
 
-    private static func hasInsertableValue(_ hit: ViewerHit) -> Bool {
+    nonisolated private static func hasInsertableValue(_ hit: ViewerHit) -> Bool {
         let hasUsername = hit.username.map { !$0.isEmpty } ?? false
         return hasUsername || hit.hasPassword || hit.hasTotp
     }
@@ -191,7 +200,7 @@ struct TextInsertView: View {
             Button {
                 Task { await model.unlock() }
             } label: {
-                Label("Use Face ID", systemImage: "faceid")
+                Label("Use \(Biometrics.label)", systemImage: Biometrics.symbol)
             }
             .buttonStyle(.glassProminent)
             .disabled(model.phase == .unlocking || model.isCompleting)
@@ -300,7 +309,7 @@ private struct TextInsertFieldsView: View {
                     }
                 }
             }
-            .disabled(model.isCompleting || model.phase != .ready)
+            .disabled(model.isCompleting || model.isWorking || model.phase != .ready)
         }
         .listStyle(.insetGrouped)
         .navigationTitle(entry.hit.title)

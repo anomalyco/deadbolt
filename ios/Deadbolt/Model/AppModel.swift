@@ -135,6 +135,8 @@ final class AppModel {
     /// False in demo mode: the throwaway vault never reaches the Keychain or
     /// iOS's AutoFill suggestions.
     private let publishesAutoFill: Bool
+    /// The Face ID wrapping key's home: the Keychain, or memory in demo mode.
+    private let biometricKeys: BiometricKeyStore
     /// `AutoLock.now`, or a test's clock.
     private let clock: @Sendable () -> TimeInterval?
     /// Removed in `deinit`, which runs off the main actor.
@@ -142,7 +144,8 @@ final class AppModel {
 
     init(
         dataDir: URL? = nil, sharedDir: URL? = nil, preferences: SecurityPreferences = .standard,
-        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now, publishesAutoFill: Bool = true
+        clock: @escaping @Sendable () -> TimeInterval? = AutoLock.now, publishesAutoFill: Bool = true,
+        biometricKeys: BiometricKeyStore = .keychain
     ) {
         if let dataDir {
             self.dataDir = dataDir
@@ -153,6 +156,7 @@ final class AppModel {
         }
         self.preferences = preferences
         self.publishesAutoFill = publishesAutoFill
+        self.biometricKeys = biometricKeys
         self.clock = clock
         autoLock = preferences.autoLock
         start()
@@ -202,14 +206,14 @@ final class AppModel {
         if sharedDir.standardizedFileURL != dataDir.standardizedFileURL {
             AppGroup.protectDirectoryRecursively(at: sharedDir)
         }
-        KeychainStore.migrateBiometricKeyOnLaunch()
+        biometricKeys.migrateOnLaunch()
         refreshBiometricState()
         return true
     }
 
     private func refreshBiometricState() {
         let token = (try? mobileBiometricToken(dataDir: dataPath)) ?? nil
-        biometricEnrolled = token != nil && KeychainStore.biometricKeyExists()
+        biometricEnrolled = token != nil && biometricKeys.exists()
     }
 
     // MARK: - Running FFI calls
@@ -296,10 +300,12 @@ final class AppModel {
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
-        let changed = "\(Biometrics.label) changed on this iPhone. Unlock with your passphrase to turn \(Biometrics.label) back on."
+        let changed = String(
+            localized: "\(Biometrics.label) changed on this \(ThisDevice.kind). Unlock with your passphrase to turn \(Biometrics.label) back on."
+        )
         do {
-            let context = try await Biometrics.verify(reason: "Unlock your vaults")
-            guard let keyBox = try KeychainStore.readBiometricKeyMigrating(context: context) else {
+            let context = try await Biometrics.verify(reason: String(localized: "Unlock your vaults"))
+            guard let keyBox = try biometricKeys.read(context) else {
                 throw MobileError.InvalidBiometric
             }
             defer { keyBox.scrub() }
@@ -325,7 +331,7 @@ final class AppModel {
 
     private func forgetFaceID(reason: String) {
         _ = try? mobileClearBiometric(dataDir: dataPath)
-        try? KeychainStore.deleteBiometricKey()
+        try? biometricKeys.delete()
         biometricEnrolled = false
         alert = reason
     }
@@ -339,7 +345,7 @@ final class AppModel {
             if enabled {
                 let currentSession = session
                 let dir = dataPath
-                let context = try await Biometrics.verify(reason: "Turn on \(Biometrics.label) unlock")
+                let context = try await Biometrics.verify(reason: String(localized: "Turn on \(Biometrics.label) unlock"))
                 let token = context.evaluatedPolicyDomainState ?? Data()
                 var enrolled = try await run { try $0.enrollBiometric(token: token) }
                 defer {
@@ -355,12 +361,7 @@ final class AppModel {
                     return .interrupted
                 }
                 do {
-                    try KeychainStore.save(
-                        enrolled.wrappingKey,
-                        account: KeychainStore.Account.biometricKey,
-                        scope: .appPrivate,
-                        context: context
-                    )
+                    try biometricKeys.save(enrolled.wrappingKey, context)
                 } catch {
                     do {
                         _ = try await run { try $0.rollbackBiometric(slotId: slotId) }
@@ -378,10 +379,10 @@ final class AppModel {
                         try mobileCommitBiometric(dataDir: dir, slotId: slotId)
                     }
                 }
-                KeychainStore.deleteLegacySharedBiometricKey()
+                biometricKeys.deleteLegacyShared()
             } else {
                 _ = try await run { try $0.clearBiometric() }
-                try KeychainStore.deleteBiometricKey()
+                try biometricKeys.delete()
             }
             preferences.faceIDOptedOut = !enabled
             return .done
@@ -686,7 +687,7 @@ final class AppModel {
         guard url.scheme?.lowercased() == PairingLink.scheme, !isJoining else { return }
         guard let payload = PairingLink.payload(from: url) else {
             pairingLink = nil
-            alert = "That link isn't a Deadbolt pairing code. Make a new one on your Mac."
+            alert = String(localized: "That link isn't a Deadbolt pairing code. Make a new one on your Mac.")
             return
         }
         alert = nil
@@ -852,7 +853,9 @@ final class AppModel {
         _ approval: MobilePendingApproval, allow: Bool, allowSession: Bool = false, chosen: [MobileApprovalChoice] = []
     ) async throws {
         if allow {
-            _ = try await Biometrics.verify(reason: "Allow \(approval.originDeviceName) to use \(approval.vaultName)")
+            _ = try await Biometrics.verify(
+                reason: String(localized: "Allow \(approval.originDeviceName) to use \(approval.vaultName)")
+            )
         }
         let verified = allow
         try await run {
@@ -987,12 +990,18 @@ final class AppModel {
 
     // MARK: - Feedback
 
+    /// `label` names what was copied ("Password", a field's title).
     func copy(_ value: String, label: String, policy: ClipboardPolicy = .secret) {
         Clipboard.copy(value, policy: policy)
         show(policy == .secret ? "\(label) copied · clears in 30s" : "\(label) copied", symbol: "doc.on.doc.fill")
     }
 
-    func show(_ message: String, symbol: String = "checkmark.circle.fill") {
+    func show(_ message: LocalizedStringResource, symbol: String = "checkmark.circle.fill") {
+        show(verbatim: String(localized: message), symbol: symbol)
+    }
+
+    /// A message that's already localized (or comes from Rust).
+    func show(verbatim message: String, symbol: String = "checkmark.circle.fill") {
         let toast = Toast(message: message, symbol: symbol)
         self.toast = toast
         Task { [weak self] in
@@ -1050,16 +1059,17 @@ enum ErrorText {
 
     static func describe(_ error: MobileError) -> String {
         switch error {
-        case .Locked: "Deadbolt is locked."
-        case .NotInitialized: "This iPhone isn't set up yet."
-        case .AlreadyInitialized: "This iPhone is already set up."
-        case .WrongPassphrase: "That passphrase isn't right."
-        case .InvalidBiometric: "\(Biometrics.label) unlock needs to be turned on again."
-        case .VerificationRequired: "\(Biometrics.label) is required to allow this request."
+        case .Locked: String(localized: "Deadbolt is locked.")
+        case .NotInitialized: String(localized: "Deadbolt isn't set up here yet.")
+        case .AlreadyInitialized: String(localized: "Deadbolt is already set up here.")
+        case .WrongPassphrase: String(localized: "That passphrase isn't right.")
+        case .InvalidBiometric: String(localized: "\(Biometrics.label) unlock needs to be turned on again.")
+        case .VerificationRequired: String(localized: "\(Biometrics.label) is required to allow this request.")
+        // Rust's own words, as it wrote them.
         case let .NotFound(message), let .InvalidInput(message), let .Forbidden(message),
              let .Conflict(message), let .Expired(message), let .Corrupt(message), let .Io(message):
             message
-        case let .Network(message): "Network: \(message)"
+        case let .Network(message): String(localized: "Network: \(message)")
         }
     }
 }

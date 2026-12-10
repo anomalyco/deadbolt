@@ -13,6 +13,7 @@ struct DeadboltControlsBundle: WidgetBundle {
         LockControl()
         SearchControl()
         GeneratorControl()
+        ScanCodeControl()
     }
 }
 
@@ -24,7 +25,7 @@ struct LockControl: ControlWidget {
             }
         }
         .displayName("Lock Deadbolt")
-        .description("Locks your vaults on this iPhone.")
+        .description("Locks your vaults on this device.")
     }
 }
 
@@ -49,5 +50,16 @@ struct GeneratorControl: ControlWidget {
         }
         .displayName("Generate Password")
         .description("Opens Deadbolt's password generator.")
+    }
+}
+struct ScanCodeControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "anomaly.deadbolt.ios.controls.scan-code") {
+            ControlWidgetButton(action: ScanVerificationCodeIntent()) {
+                Label("Scan Verification Code", systemImage: "qrcode.viewfinder")
+            }
+        }
+        .displayName("Scan Verification Code")
+        .description("Opens Deadbolt's scanner to add a verification code.")
     }
 }

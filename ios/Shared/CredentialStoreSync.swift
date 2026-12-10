@@ -41,7 +41,7 @@ enum CredentialStoreSync {
                     recordIdentifier: record.itemId
                 )
             case let .oneTimeCode(host, label):
-                guard #available(iOS 18.0, *), !host.isEmpty else { return nil }
+                guard !host.isEmpty else { return nil }
                 return ASOneTimeCodeCredentialIdentity(
                     serviceIdentifier: ASCredentialServiceIdentifier(identifier: host, type: .domain),
                     label: label,

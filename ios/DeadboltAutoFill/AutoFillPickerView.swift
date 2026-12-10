@@ -16,7 +16,7 @@ struct AutoFillPickerView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .cancel) { model.cancel() }
-                            .disabled(model.isCompleting)
+                            .disabled(!model.canCancel)
                     }
                 }
         }
@@ -47,10 +47,10 @@ struct AutoFillPickerView: View {
 
     private var title: String {
         switch model.request {
-        case .passwords: "Passwords"
+        case .passwords: String(localized: "Passwords")
         case .passkeys(let rpId, _, _, _): rpId
-        case .registration: "Save passkey"
-        case .oneTimeCodes: "One-time codes"
+        case .registration: String(localized: "Save passkey")
+        case .oneTimeCodes: String(localized: "One-time codes")
         case .identity: "Deadbolt"
         }
     }
@@ -138,14 +138,14 @@ struct AutoFillPickerView: View {
             }
             .contentShape(Rectangle())
         }
-        .disabled(model.isCompleting)
+        .disabled(model.isCompleting || model.isWorking)
         .accessibilityElement(children: .combine)
     }
 
     private func detail(_ entry: AutoFillEntry) -> String? {
         let parts = [
             entry.hit.username,
-            entry.isPasskey ? "Passkey" : nil,
+            entry.isPasskey ? String(localized: "Passkey") : nil,
             model.vaults.count > 1 ? model.vaultName(entry.vaultId) : nil,
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -181,12 +181,17 @@ struct AutoFillPickerView: View {
                 model.register()
             } label: {
                 // On the monochrome accent, in both appearances.
-                Text("Save passkey").foregroundStyle(Color(uiColor: .systemBackground))
+                Text("Save passkey")
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .opacity(model.isWorking ? 0 : 1)
+                    .overlay {
+                        if model.isWorking { ProgressView().tint(Color(uiColor: .systemBackground)) }
+                    }
             }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .buttonSizing(.flexible)
-                .disabled(model.isCompleting)
+                .disabled(model.isCompleting || model.isWorking)
                 .frame(maxWidth: 640)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)

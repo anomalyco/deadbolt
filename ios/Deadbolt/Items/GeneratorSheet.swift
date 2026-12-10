@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Password and passphrase generator, as a medium sheet. Passwords come
+/// Password and passphrase generator, as a sheet just tall enough for its
+/// controls (or the whole screen when dragged up). Passwords come
 /// from Rust, following the site's own rules when it knows the website;
 /// passphrases are pronounceable words from the system CSPRNG. Remembers
 /// the last kind, length and symbols choice.
@@ -10,12 +11,15 @@ struct GeneratorSheet: View {
     var onUse: ((String) -> Void)?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("deadbolt.generator.mode") private var mode = Mode.password
-    @AppStorage(Self.lengthKey) private var length = Self.defaultLength
-    @AppStorage(Self.symbolsKey) private var symbols = true
-    @AppStorage("deadbolt.generator.words") private var words = 5.0
+    @AppStorage("deadbolt.generator.mode", store: AppDefaults.store) private var mode = Mode.password
+    @AppStorage(Self.lengthKey, store: AppDefaults.store) private var length = Self.defaultLength
+    @AppStorage(Self.symbolsKey, store: AppDefaults.store) private var symbols = true
+    @AppStorage("deadbolt.generator.words", store: AppDefaults.store) private var words = 5.0
     @State private var value = ""
     @State private var copied = false
+    /// The form's full height, nav bar included, once laid out.
+    @State private var fittedHeight: CGFloat?
+    @State private var detent = PresentationDetent.medium
 
     static let lengthKey = "deadbolt.generator.length"
     static let symbolsKey = "deadbolt.generator.symbols"
@@ -25,7 +29,12 @@ struct GeneratorSheet: View {
     enum Mode: String, CaseIterable, Identifiable {
         case password, passphrase
         var id: String { rawValue }
-        var title: String { rawValue.capitalizedFirst }
+        var title: String {
+            switch self {
+            case .password: String(localized: "Password")
+            case .passphrase: String(localized: "Passphrase")
+            }
+        }
     }
 
     init(site: String? = nil, onUse: ((String) -> Void)? = nil) {
@@ -101,6 +110,11 @@ struct GeneratorSheet: View {
                     }
                 }
             }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
+            } action: { _, height in
+                fit(height)
+            }
             .navigationTitle("Generate")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -118,13 +132,24 @@ struct GeneratorSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        // A fixed medium detent clipped the last row on small iPhones and at
+        // large text sizes: the first detent is the form's own height.
+        .presentationDetents(fittedHeight.map { [.height($0), .large] } ?? [.medium, .large], selection: $detent)
         .onAppear(perform: regenerate)
         .onChange(of: mode) { regenerate() }
         .onChange(of: length) { regenerate() }
         .onChange(of: symbols) { regenerate() }
         .onChange(of: words) { regenerate() }
         .sensoryFeedback(.selection, trigger: Int(mode == .password ? length : words))
+    }
+
+    /// Follows the form's height (it changes with the kind and the text
+    /// size), unless the sheet was dragged to full height.
+    private func fit(_ height: CGFloat) {
+        let rounded = height.rounded(.up)
+        guard rounded > 0, rounded != fittedHeight else { return }
+        fittedHeight = rounded
+        if detent != .large { detent = .height(rounded) }
     }
 
     /// Local-only, gone in 30 seconds, like every secret the app copies.

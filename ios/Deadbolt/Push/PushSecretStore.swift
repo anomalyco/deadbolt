@@ -8,7 +8,16 @@ import Security
 enum PushSecretStore {
     static let account = "push-registration-secret"
 
+    #if DEBUG
+    /// Demo mode: the secret stays in memory, never in the real Keychain.
+    nonisolated(unsafe) static var inMemory = false
+    nonisolated(unsafe) private static var memorySecret: String?
+    #endif
+
     static func save(_ secret: String) throws {
+        #if DEBUG
+        if inMemory { return memorySecret = secret }
+        #endif
         let data = Data(secret.utf8)
         var add = query()
         add[kSecValueData as String] = data
@@ -25,6 +34,9 @@ enum PushSecretStore {
     }
 
     static func read() throws -> String? {
+        #if DEBUG
+        if inMemory { return memorySecret }
+        #endif
         var match = query()
         match[kSecReturnData as String] = true
         match[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -38,6 +50,9 @@ enum PushSecretStore {
     }
 
     static func delete() throws {
+        #if DEBUG
+        if inMemory { return memorySecret = nil }
+        #endif
         let status = SecItemDelete(query() as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status, operation: "delete")

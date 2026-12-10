@@ -21,15 +21,15 @@ struct OtpLink: Identifiable, Equatable, Sendable {
     }
 
     /// Who the code is for, for titles: the issuer, else the account.
-    var title: String { issuer ?? account ?? "Verification code" }
+    var title: String { issuer ?? account ?? String(localized: "Verification code") }
 
     enum Failure: Error, Equatable {
         case hotp, malformed
 
         var message: String {
             switch self {
-            case .hotp: "Deadbolt supports time-based codes only. This one counts up each time it's used (HOTP)."
-            case .malformed: "That isn't a verification code link."
+            case .hotp: String(localized: "Deadbolt supports time-based codes only. This one counts up each time it's used (HOTP).")
+            case .malformed: String(localized: "That isn't a verification code link.")
             }
         }
     }

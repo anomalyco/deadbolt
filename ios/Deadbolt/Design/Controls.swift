@@ -60,7 +60,7 @@ private struct PrimaryActionLabel: ViewModifier {
 /// out, hidden, under a spinner, so the button never jumps.
 struct BusyLabel<Title: View>: View {
     let busy: Bool
-    var busyAccessibilityLabel: String?
+    var busyAccessibilityLabel: LocalizedStringKey?
     @ViewBuilder let title: () -> Title
 
     var body: some View {
@@ -74,7 +74,7 @@ struct BusyLabel<Title: View>: View {
 }
 
 extension BusyLabel where Title == Text {
-    init(_ title: String, busy: Bool, busyAccessibilityLabel: String? = nil) {
+    init(_ title: LocalizedStringKey, busy: Bool, busyAccessibilityLabel: LocalizedStringKey? = nil) {
         self.init(busy: busy, busyAccessibilityLabel: busyAccessibilityLabel) { Text(title) }
     }
 }
@@ -141,13 +141,16 @@ struct SecretField: View {
             .autocorrectionDisabled()
             .submitLabel(.go)
             .onSubmit(onSubmit)
+            // The prompt is a placeholder; VoiceOver reads the field by name.
+            .accessibilityLabel(title)
 
             Button {
                 revealed.toggle()
             } label: {
+                // Grows with Dynamic Type instead of spilling over the field.
                 Image(systemName: revealed ? "eye.slash" : "eye")
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
+                    .frame(minWidth: 32, minHeight: 32)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -196,6 +199,7 @@ struct SecretEditor: View {
                     .textContentType(nil)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .accessibilityLabel(title)
             } else {
                 Text(Self.masked(text))
                     .font(.code(.footnote))
@@ -472,7 +476,7 @@ private struct CaptureCurtain: ViewModifier {
 /// The notice in a secret's place while the screen is captured: plain text
 /// in the value's place (the row already has its own eye button).
 struct CaptureNotice: View {
-    static let message = "Hidden while recording or mirroring"
+    static let message: LocalizedStringResource = "Hidden while recording or mirroring"
     static let symbol = "eye.slash"
 
     var body: some View {

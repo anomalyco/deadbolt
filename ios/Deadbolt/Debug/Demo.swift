@@ -3,7 +3,9 @@ import Foundation
 
 /// Debug builds only: a throwaway device with a seeded vault, so every
 /// screen can be opened and photographed in the Simulator without tapping
-/// through setup. Nothing here touches the real App Group or Keychain data.
+/// through setup. Nothing here touches the real App Group, Keychain or
+/// UserDefaults data: the Face ID key and the push secret stay in memory,
+/// and every setting goes to the demo's own suite.
 ///
 ///     xcrun simctl launch <sim> anomaly.deadbolt.ios -demo unlocked -demoTab devices
 ///
@@ -51,8 +53,16 @@ enum Demo {
         // Its own preferences, emptied each launch: the demo's Face ID and
         // auto-lock choices never reach the real ones.
         UserDefaults.standard.removePersistentDomain(forName: demoDefaults)
-        let preferences = SecurityPreferences(defaults: UserDefaults(suiteName: demoDefaults)!)
-        let model = AppModel(dataDir: dir, preferences: preferences, publishesAutoFill: false)
+        let suite = UserDefaults(suiteName: demoDefaults)!
+        AppDefaults.store = suite
+        PushSecretStore.inMemory = true
+        let preferences = SecurityPreferences(defaults: suite)
+        // `-demoRoute autofill-offer[:on]` shows the first-run AutoFill offer;
+        // it stays out of every other screenshot.
+        preferences.autofillOffered = route?.hasPrefix("autofill-offer") != true
+        let model = AppModel(
+            dataDir: dir, preferences: preferences, publishesAutoFill: false, biometricKeys: .memory()
+        )
         guard mode != "welcome" else { return model }
         Task { await seed(model, mode: mode) }
         return model
@@ -79,8 +89,9 @@ enum Demo {
         } catch {
             model.report(error)
         }
-        // Vault settings as after a recovery kit was lost unconfirmed.
-        if route == "vault-settings:kit-unsaved", let id = model.selectedVault?.id {
+        // As after a recovery kit was lost unconfirmed: `kit-unsaved` (Settings),
+        // `vault-settings:kit-unsaved` (the vault's own page).
+        if route == "kit-unsaved" || route == "vault-settings:kit-unsaved", let id = model.selectedVault?.id {
             model.preferences.unsavedRecoveryKits.insert(id)
         }
         if mode == "locked" { model.lock(animated: false) }

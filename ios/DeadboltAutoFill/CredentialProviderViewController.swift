@@ -26,12 +26,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         ))
     }
 
-    @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         show(.oneTimeCodes(sites: Self.sites(serviceIdentifiers)))
     }
 
-    @available(iOS 18.0, *)
     override func prepareInterfaceForUserChoosingTextToInsert() {
         let model = TextInsertModel(
             complete: { [weak self] text in
@@ -64,12 +62,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             show(.identity(itemId: itemId, kind: .passkey(
                 rpId: identity.relyingPartyIdentifier, clientDataHash: request.clientDataHash
             )))
+        case .oneTimeCode:
+            show(.identity(itemId: itemId, kind: .oneTimeCode))
         default:
-            if #available(iOS 18.0, *), credentialRequest.type == .oneTimeCode {
-                show(.identity(itemId: itemId, kind: .oneTimeCode))
-            } else {
-                cancel(.failed)
-            }
+            cancel(.failed)
         }
     }
 
@@ -81,10 +77,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
               // An empty list means the site accepts the WebAuthn default, ES256.
               request.supportedAlgorithms.isEmpty || request.supportedAlgorithms.contains(.ES256)
         else { return cancel(.failed) }
-        var excluded: [Data] = []
-        if #available(iOS 18.0, *) {
-            excluded = request.excludedCredentials?.map(\.credentialID) ?? []
-        }
+        let excluded = request.excludedCredentials?.map(\.credentialID) ?? []
         show(.registration(OutboxPasskeyRequest(
             rpId: identity.relyingPartyIdentifier,
             username: identity.userName,
@@ -188,11 +181,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         case .registration(let credential):
             completeOnce { $0.completeRegistrationRequest(using: credential, completionHandler: nil) }
         case .oneTimeCode(let code):
-            if #available(iOS 18.0, *) {
-                completeOnce { $0.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil) }
-            } else {
-                cancel(.failed)
-            }
+            completeOnce { $0.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code), completionHandler: nil) }
         case .cancel(let code):
             cancel(code)
         }

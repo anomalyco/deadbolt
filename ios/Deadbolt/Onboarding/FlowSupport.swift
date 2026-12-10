@@ -9,8 +9,11 @@ extension View {
 
     /// A full-screen step's actions, floating over its content at the
     /// bottom: one `primaryAction()` and, at most, a quiet fallback under it.
+    /// The scroll view under them fades and blurs its content out beneath
+    /// the bar (the soft scroll edge effect), the way system bars do.
     func stepActions<Actions: View>(@ViewBuilder _ actions: () -> Actions) -> some View {
-        safeAreaBar(edge: .bottom) {
+        scrollEdgeEffectStyle(.soft, for: .bottom)
+        .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) { actions() }
                 .frame(maxWidth: 480)
                 .padding(.horizontal, 20)
@@ -39,10 +42,10 @@ private struct ReadableWidth: ViewModifier {
 /// A quiet text button under a step's `primaryAction()`: the fallback
 /// ("Use passphrase"), never a second main action.
 struct FallbackButton: View {
-    let title: String
+    let title: LocalizedStringKey
     let action: () -> Void
 
-    init(_ title: String, action: @escaping () -> Void) {
+    init(_ title: LocalizedStringKey, action: @escaping () -> Void) {
         self.title = title
         self.action = action
     }
@@ -61,7 +64,7 @@ struct FallbackButton: View {
 /// A `dbjoin1:` invite waits for setup or unlock: said quietly, with a way
 /// to forget it.
 struct PendingPairingNote: View {
-    let message: String
+    let message: LocalizedStringKey
     @Environment(AppModel.self) private var model
 
     var body: some View {

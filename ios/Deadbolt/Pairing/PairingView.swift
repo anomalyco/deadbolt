@@ -361,7 +361,7 @@ struct PairingView: View {
                 // List the new vaults before leaving, so nothing swaps under the sheet.
                 await model.vaultsAdded(joined)
                 guard attempt == mine, !Task.isCancelled, model.phase == .unlocked else { return }
-                model.show(PairingSummary.added(joined))
+                model.show(verbatim: PairingSummary.added(joined))
                 onJoined()
                 close()
             } catch MobileError.Locked {
@@ -440,12 +440,14 @@ struct PasteInviteSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    // The invite carries its key.
                     TextField("dbjoin1:…", text: $text, axis: .vertical)
                         .font(.code(.footnote))
                         .lineLimit(3...10)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel("Invite")
+                        .hiddenWhileCaptured()
                 } footer: {
                     Text("The dbjoin1: code your Mac shows under its QR code.")
                 }

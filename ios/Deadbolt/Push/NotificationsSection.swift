@@ -25,7 +25,7 @@ struct NotificationsSection: View {
     var body: some View {
         Section {
             Toggle(
-                "Notify me about approval requests",
+                "Approval requests",
                 isOn: Binding(get: { pending ?? showsDetails }, set: toggle)
             )
             .disabled(pending != nil)
@@ -60,15 +60,13 @@ struct NotificationsSection: View {
             if let error {
                 InlineError(message: error)
             }
-        } header: {
-            Text("Notifications")
         } footer: {
             if showsDetails {
                 Text("The relay wakes this \(UIDevice.current.model) when another device asks for a secret.")
             }
         }
         .confirmationDialog("Couldn't reach the relay", isPresented: $offerForcedOff, titleVisibility: .visible) {
-            Button("Turn Off Anyway", role: .destructive) { turnOff(force: true) }
+            Button("Turn off anyway", role: .destructive) { turnOff(force: true) }
         } message: {
             Text("Your other devices stop waking this \(UIDevice.current.model) once they sync.")
         }
@@ -78,9 +76,8 @@ struct NotificationsSection: View {
         }
         #if DEBUG
         .onAppear {
-            if Demo.takes("notifications") {
+            if Demo.takes("notifications") || Demo.route == "push-rotate" {
                 drafting = true
-                Task { addressFocused = true }
             }
         }
         #endif
@@ -89,8 +86,9 @@ struct NotificationsSection: View {
     private func toggle(_ on: Bool) {
         error = nil
         if on {
+            // The field shows; the keyboard waits for a tap, so it never
+            // covers the section on its way up.
             drafting = true
-            Task { addressFocused = true }
         } else if registrar.isEnabled {
             turnOff(force: false)
         } else {
@@ -109,6 +107,12 @@ struct NotificationsSection: View {
                 try await registrar.enable(relay: address, model: model)
                 drafting = false
                 denied = false
+                #if DEBUG
+                // `-demoRoute push-rotate`: as if a device was just removed from the selected vault.
+                if Demo.takes("push-rotate"), let vault = model.selectedVault?.id {
+                    await registrar.rotate(vault: vault, model: model)
+                }
+                #endif
             } catch PushFailure.notificationsOff {
                 denied = true
             } catch {

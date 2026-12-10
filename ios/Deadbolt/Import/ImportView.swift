@@ -32,7 +32,7 @@ struct ImportReview: View {
     }
 
     private var vaultName: String {
-        model.vaults.first { $0.id == vaultId }?.name ?? "this vault"
+        model.vaults.first { $0.id == vaultId }?.name ?? String(localized: "this vault")
     }
 
     var body: some View {
@@ -108,7 +108,6 @@ struct ImportReview: View {
                 }
             }
             .readableWidth()
-            .scrollEdgeEffectStyle(.hard, for: .bottom)
             .stepActions {
                 Button(importTitle) { start() }
                     .primaryAction()
@@ -119,7 +118,7 @@ struct ImportReview: View {
 
     private var importTitle: String {
         let count = chosen.count
-        return count == 1 ? "Import 1 item" : "Import \(count.formatted()) items"
+        return String(localized: "Import \(count) items")
     }
 
     private var skippedSummary: String {
@@ -146,12 +145,12 @@ struct ImportReview: View {
     private func finished(_ outcome: ImportOutcome) -> some View {
         ContentUnavailableView {
             Label(
-                outcome.imported == 1 ? "1 item imported" : "\(outcome.imported.formatted()) items imported",
+                String(localized: "\(outcome.imported) items imported"),
                 systemImage: outcome.failed == 0 ? "checkmark.circle" : "exclamationmark.triangle"
             )
         } description: {
             if outcome.failed > 0 {
-                Text("\(outcome.failed.formatted()) couldn't be imported: \(outcome.firstError ?? "unknown error")")
+                Text("\(outcome.failed) couldn't be imported: \(outcome.firstError ?? String(localized: "unknown error"))")
             } else {
                 Text("Into \(vaultName).")
             }
@@ -194,20 +193,25 @@ struct ImportReview: View {
 }
 
 /// Settings › Import: a password export from another app, read on this
-/// iPhone. The coordinator links it from Settings as `ImportView()`.
+/// device. Pushed from Settings (the back button leaves it); `inSheet`
+/// adds the sheet's own Close, and Cancel while reviewing.
 struct ImportView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    private let inSheet: Bool
     @State private var choosing = false
     @State private var reading = false
     @State private var plan: ImportPlan?
     @State private var error: String?
 
-    init() {}
+    init(inSheet: Bool = false) {
+        self.inSheet = inSheet
+    }
 
     #if DEBUG
-    /// Demo routes: opens on a plan, as if a file had been read.
+    /// Demo routes: opens on a plan, as if a file had been read, in a sheet.
     init(plan: ImportPlan?) {
+        inSheet = true
         _plan = State(initialValue: plan)
     }
     #endif
@@ -215,9 +219,16 @@ struct ImportView: View {
     var body: some View {
         Group {
             if let plan {
-                ImportReview(plan: plan, onDone: { dismiss() })
+                ImportReview(plan: plan, onCancel: inSheet ? { dismiss() } : nil, onDone: { dismiss() })
             } else {
                 chooser
+                    .toolbar {
+                        if inSheet {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(role: .close) { dismiss() }
+                            }
+                        }
+                    }
             }
         }
         .navigationTitle("Import")

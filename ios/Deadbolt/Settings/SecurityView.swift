@@ -55,10 +55,10 @@ struct SecurityView: View {
 
     private var subtitle: String {
         guard report != nil else { return category.title }
-        return "\(category.title) · \(Self.items(items.count))"
+        return String(localized: "\(category.title) · \(Self.items(items.count))")
     }
 
-    static func items(_ n: Int) -> String { "\(n) \(n == 1 ? "item" : "items")" }
+    static func items(_ n: Int) -> String { String(localized: "\(n) items") }
 
     private func count(_ category: SecurityCategory) -> Int {
         (report?.items ?? []).filter { !category.findings(of: $0).isEmpty }.count
@@ -137,8 +137,8 @@ struct SecurityView: View {
     /// "Change password" at the site's change-password page, or "Open
     /// website" when there isn't one. Web links only.
     private func siteAction(_ item: MobileHealthItem) -> (title: String, url: URL)? {
-        if let url = item.changeUrl.flatMap(Self.webURL) { return ("Change password", url) }
-        if let url = item.siteUrl.flatMap(Self.webURL) { return ("Open website", url) }
+        if let url = item.changeUrl.flatMap(Self.webURL) { return (String(localized: "Change password"), url) }
+        if let url = item.siteUrl.flatMap(Self.webURL) { return (String(localized: "Open website"), url) }
         return nil
     }
 
@@ -209,13 +209,13 @@ enum SecurityCategory: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .risks: "Risks"
-        case .breached: "Breached"
-        case .reused: "Reused"
-        case .weak: "Weak"
-        case .twoFactor: "2FA"
-        case .passkeys: "Passkeys"
-        case .ignored: "Ignored"
+        case .risks: String(localized: "Risks")
+        case .breached: String(localized: "Breached")
+        case .reused: String(localized: "Reused")
+        case .weak: String(localized: "Weak")
+        case .twoFactor: String(localized: "2FA")
+        case .passkeys: String(localized: "Passkeys")
+        case .ignored: String(localized: "Ignored")
         }
     }
 
@@ -233,13 +233,13 @@ enum SecurityCategory: String, CaseIterable, Identifiable {
 
     var empty: String {
         switch self {
-        case .risks: "No risks"
-        case .breached: "No breached passwords"
-        case .reused: "No reused passwords"
-        case .weak: "No weak passwords"
-        case .twoFactor: "No sites waiting for 2FA"
-        case .passkeys: "No sites waiting for passkeys"
-        case .ignored: "Nothing ignored"
+        case .risks: String(localized: "No risks")
+        case .breached: String(localized: "No breached passwords")
+        case .reused: String(localized: "No reused passwords")
+        case .weak: String(localized: "No weak passwords")
+        case .twoFactor: String(localized: "No sites waiting for 2FA")
+        case .passkeys: String(localized: "No sites waiting for passkeys")
+        case .ignored: String(localized: "Nothing ignored")
         }
     }
 

@@ -2,9 +2,8 @@ import Foundation
 import LocalAuthentication
 
 /// Opened pack handles for one AutoFill request, unlocked behind a single
-/// Face ID check. Mirrors `AutoFillModel`'s unlock path without sharing its
-/// picker-specific state.
-struct OpenedAutoFillVaults {
+/// Face ID check. Shared by the picker, Save password and Insert text.
+struct OpenedAutoFillVaults: Sendable {
     let vaults: [VaultManifest.Entry]
     let handles: [String: ViewerHandle]
 
@@ -13,7 +12,7 @@ struct OpenedAutoFillVaults {
     }
 
     func vaultName(_ id: String) -> String {
-        vaults.first { $0.id == id }?.name ?? "Vault"
+        vaults.first { $0.id == id }?.name ?? String(localized: "Vault")
     }
 }
 
@@ -24,9 +23,16 @@ enum AutoFillVaultLoadError: Error {
 
 @MainActor
 enum AutoFillVaultLoader {
-    static var nowMs: UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
-    static var nowUnix: UInt64 { UInt64(Date().timeIntervalSince1970) }
+    nonisolated static var nowMs: UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
+    nonisolated static var nowUnix: UInt64 { UInt64(Date().timeIntervalSince1970) }
 
+    /// Runs `work` off the main actor: every `ViewerHandle` call blocks
+    /// (disk, decryption, signing), like the app's `AppModel.background`.
+    nonisolated static func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated) { try work() }.value
+    }
+
+    /// Face ID on the main actor, then everything else off it.
     static func unlock(reason: String) async throws(AutoFillVaultLoadError) -> OpenedAutoFillVaults {
         let context: LAContext
         do {
@@ -36,14 +42,25 @@ enum AutoFillVaultLoader {
         } catch {
             throw .unavailable(AutoFillModel.describe(error))
         }
+        let evaluated = EvaluatedContext(context)
+        let result = await Task.detached(priority: .userInitiated) { open(with: evaluated) }.value
+        switch result {
+        case let .success(opened): return opened
+        case let .failure(error): throw error
+        }
+    }
 
+    /// The manifest, then each vault's bundle from the Keychain (one Face ID
+    /// context covers every read) and its pack. Each bundle is scrubbed as
+    /// soon as its pack is open.
+    nonisolated private static func open(with evaluated: EvaluatedContext) -> Result<OpenedAutoFillVaults, AutoFillVaultLoadError> {
         let dataDir: URL
         let manifest: VaultManifest
         do {
             dataDir = try AppGroup.dataDirectory()
             manifest = try VaultManifest.load(from: AppGroup.manifestURL(in: dataDir))
         } catch {
-            throw .unavailable(AutoFillModel.describe(error))
+            return .failure(.unavailable(AutoFillModel.describe(error)))
         }
 
         let now = nowUnix
@@ -57,7 +74,7 @@ enum AutoFillVaultLoader {
                 guard let read = try KeychainStore.readScrubbed(
                     account: KeychainStore.Account.viewerBundle(entry.id),
                     scope: .shared,
-                    context: context
+                    context: evaluated.context
                 ) else {
                     continue
                 }
@@ -75,12 +92,9 @@ enum AutoFillVaultLoader {
 
             let vaultPath = entry.directory(in: dataDir).path(percentEncoded: false)
             do {
-                let handle = try await Task.detached(priority: .userInitiated) {
-                    defer { bundleBox.scrub() }
-                    return try bundleBox.withData { data in
-                        try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
-                    }
-                }.value
+                let handle = try bundleBox.withData { data in
+                    try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
+                }
                 opened.append((entry, handle))
             } catch ViewerError.Expired {
                 expired = true
@@ -91,17 +105,17 @@ enum AutoFillVaultLoader {
 
         guard !opened.isEmpty else {
             if let firstError {
-                throw .unavailable(AutoFillModel.describe(firstError))
+                return .failure(.unavailable(AutoFillModel.describe(firstError)))
             }
-            throw .unavailable(
+            return .failure(.unavailable(
                 expired
-                    ? "AutoFill's keys expired. Open Deadbolt once to renew them."
-                    : "No vaults yet. Open Deadbolt to add one."
-            )
+                    ? String(localized: "AutoFill's keys expired. Open Deadbolt once to renew them.")
+                    : String(localized: "No vaults yet. Open Deadbolt to add one.")
+            ))
         }
 
         let vaults = opened.map(\.0)
         let handles = Dictionary(uniqueKeysWithValues: opened.map { ($0.0.id, $0.1) })
-        return OpenedAutoFillVaults(vaults: vaults, handles: handles)
+        return .success(OpenedAutoFillVaults(vaults: vaults, handles: handles))
     }
 }

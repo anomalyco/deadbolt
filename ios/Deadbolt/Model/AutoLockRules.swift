@@ -16,10 +16,10 @@ enum AutoLockTimeout: Int, CaseIterable, Identifiable, Codable, Sendable {
 
     var title: String {
         switch self {
-        case .immediately: "Immediately"
-        case .oneMinute: "1 minute"
-        case .fiveMinutes: "5 minutes"
-        case .fifteenMinutes: "15 minutes"
+        case .immediately: String(localized: "Immediately")
+        case .oneMinute: String(localized: "1 minute")
+        case .fiveMinutes: String(localized: "5 minutes")
+        case .fifteenMinutes: String(localized: "15 minutes")
         }
     }
 
@@ -30,9 +30,9 @@ enum AutoLockTimeout: Int, CaseIterable, Identifiable, Codable, Sendable {
     func footer(device: String = "iPhone") -> String {
         switch self {
         case .immediately:
-            return "Locks as soon as you leave Deadbolt."
+            return String(localized: "Locks as soon as you leave Deadbolt.")
         default:
-            return "Stays unlocked for \(title) after you leave Deadbolt. Locks at once if this \(device) locks while Deadbolt is open."
+            return String(localized: "Stays unlocked for \(title) after you leave Deadbolt. Locks at once if this \(device) locks while Deadbolt is open.")
         }
     }
 
@@ -86,11 +86,19 @@ enum FaceIDOffer {
     }
 }
 
+/// Where the app keeps its other non-secret settings (generator choices,
+/// notification routes): `.standard`, or in demo mode its throwaway suite,
+/// so a demo never changes the real ones. Set once, at launch.
+enum AppDefaults {
+    nonisolated(unsafe) static var store: UserDefaults = .standard
+}
+
 /// The non-secret security choices and state, kept in `UserDefaults`.
 struct SecurityPreferences: @unchecked Sendable {
     static let autoLockKey = "deadbolt.autoLockSeconds"
     static let faceIDOptedOutKey = "deadbolt.faceIdOptedOut"
     static let unsavedRecoveryKitsKey = "deadbolt.unsavedRecoveryKits"
+    static let autofillOfferedKey = "deadbolt.autofillOffered"
     static let standard = SecurityPreferences(defaults: .standard)
 
     let defaults: UserDefaults
@@ -103,6 +111,13 @@ struct SecurityPreferences: @unchecked Sendable {
     var faceIDOptedOut: Bool {
         get { defaults.bool(forKey: Self.faceIDOptedOutKey) }
         nonmutating set { defaults.set(newValue, forKey: Self.faceIDOptedOutKey) }
+    }
+
+    /// The first-run AutoFill offer was answered, or wasn't needed: it
+    /// never shows again.
+    var autofillOffered: Bool {
+        get { defaults.bool(forKey: Self.autofillOfferedKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.autofillOfferedKey) }
     }
 
     /// Vaults created here whose recovery kit was never confirmed stored:

@@ -22,9 +22,11 @@ struct CodeScanSheet: View {
             Group {
                 switch access {
                 case .authorized:
+                    // The QR code on screen carries the code's secret.
                     QrCameraView(accepts: accepts, onScan: scanned)
                         .ignoresSafeArea()
                         .overlay { viewfinder }
+                        .hiddenWhileCaptured(.block)
                         .overlay(alignment: .bottom) {
                             VStack(spacing: 16) {
                                 Text(message ?? "Point at the setup QR code")

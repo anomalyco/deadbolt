@@ -35,18 +35,21 @@ struct ItemRow: View {
     let item: MobileItemSummary
     /// Off inside the Favorites section, where the star would repeat its header.
     var showsFavorite = true
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// One line each, as Passwords does, until the text is too big to fit any of it.
+    private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 3 : 1 }
 
     var body: some View {
         HStack(spacing: 12) {
             KindTile(kind: item.kind, title: item.label)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.label)
-                    .lineLimit(1)
+                    .lineLimit(lines)
                 if let detail = item.detail, !detail.isEmpty {
                     Text(detail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(lines)
                 }
                 if item.rpUnknown {
                     Text("Removed by site").font(.caption).foregroundStyle(.red)
