@@ -88,7 +88,7 @@ struct DevicesView: View {
             // After the tab switch settles: a push made during it is dropped.
             try? await Task.sleep(for: .milliseconds(400))
             if Demo.takes("add-device") {
-                adding = true
+                await presentDemoSheet()
             } else if pushed == nil, let route = VaultFlow.demoRoute() {
                 pushed = route
             }
@@ -173,6 +173,19 @@ struct DevicesView: View {
     }
 
     #if DEBUG
+    /// UIKit drops a sheet asked for while the tab bar is still switching
+    /// tabs (longer on iPad's floating bar than the iPhone's): ask again
+    /// until it's up. The sheet counts itself in `openSheets`.
+    private func presentDemoSheet() async {
+        for _ in 0..<8 {
+            adding = true
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, model.openSheets == 0 else { return }
+            adding = false
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     /// Demo route `devices`: two made-up devices beside this one, to see
     /// every row. Removing one fails, since the vault never had it.
     private static var demoDevices: [MobileDeviceInfo] {
