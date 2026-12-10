@@ -320,6 +320,13 @@ enum KeychainStore {
     }
 }
 
+/// An evaluated `LAContext`, handed to the thread that reads the Keychain
+/// with it. Nothing changes it after Face ID; Keychain calls are thread-safe.
+final class EvaluatedContext: @unchecked Sendable {
+    let context: LAContext
+    init(_ context: LAContext) { self.context = context }
+}
+
 /// A fresh Face ID check. Every call makes a new `LAContext`, so no earlier
 /// success is ever reused, and the passcode fallback is hidden: approvals and
 /// fills need the enrolled face, not just the device passcode.

@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 /// What iOS asked the extension for.
-enum AutoFillRequest {
+enum AutoFillRequest: Sendable {
     /// The user opened the list from the QuickType bar or a password field.
     case passwords(sites: [String])
     /// A WebAuthn sign-in: passkeys for `rpId` (and passwords for the site).
@@ -14,7 +14,7 @@ enum AutoFillRequest {
     /// A site wants to create a passkey.
     case registration(OutboxPasskeyRequest)
 
-    enum IdentityKind {
+    enum IdentityKind: Sendable {
         case password
         case passkey(rpId: String, clientDataHash: Data)
         case oneTimeCode
@@ -41,6 +41,8 @@ struct AutoFillEntry: Identifiable, Hashable, Sendable {
 /// The extension's model. Every request starts locked: one fresh Face ID
 /// check releases the vaults' `ViewerKeyBundle`s from the Keychain, and Rust
 /// does the rest (no KDF, no network, and passkey keys never reach Swift).
+/// Every Rust call runs off the main actor; `finish` completes the request
+/// once, whichever call gets there first.
 @MainActor
 @Observable
 final class AutoFillModel {
@@ -52,6 +54,8 @@ final class AutoFillModel {
     let complete: (AutoFillResult) -> Void
     private(set) var phase = Phase.locked
     private(set) var isCompleting = false
+    /// A fill or a passkey save is running in the background.
+    private(set) var isWorking = false
     private(set) var suggested: [AutoFillEntry] = []
     private(set) var everything: [AutoFillEntry] = []
     private(set) var vaults: [VaultManifest.Entry] = []
@@ -74,6 +78,13 @@ final class AutoFillModel {
         }
     }
 
+    /// Saving a passkey writes to the vault's outbox: once it has started,
+    /// Cancel waits for it, so the site never misses a passkey that was saved.
+    var canCancel: Bool {
+        guard case .registration = request else { return !isCompleting }
+        return !isCompleting && !isWorking
+    }
+
     func vaultName(_ id: String) -> String { vaults.first { $0.id == id }?.name ?? "Vault" }
 
     // MARK: - Unlock
@@ -81,78 +92,43 @@ final class AutoFillModel {
     func unlock() async {
         guard phase == .locked, !isCompleting else { return }
         phase = .unlocking
+        let opened: OpenedAutoFillVaults
         do {
-            let context = try await Biometrics.verify(reason: reason)
-            guard !isCompleting else { return }
-            let dataDir = try AppGroup.dataDirectory()
-            let manifest = try VaultManifest.load(from: AppGroup.manifestURL(in: dataDir))
-            let now = UInt64(Date().timeIntervalSince1970)
-            var opened: [(VaultManifest.Entry, ViewerHandle)] = []
-            var expired = false
-            var firstError: Error?
-            for entry in manifest.vaults {
-                let bundleBox: ScrubbedData
-                do {
-                    guard let read = try KeychainStore.readScrubbed(
-                        account: KeychainStore.Account.viewerBundle(entry.id),
-                        scope: .shared,
-                        context: context
-                    ) else {
-                        continue
-                    }
-                    bundleBox = read
-                } catch {
-                    if firstError == nil { firstError = error }
-                    continue
-                }
-                defer { bundleBox.scrub() }
-                guard bundleBox.withData({ viewerBundleUsable(bundle: $0, nowUnix: now) }) else {
-                    expired = true
-                    continue
-                }
-                let vaultPath = entry.directory(in: dataDir).path(percentEncoded: false)
-                do {
-                    let handle = try await Task.detached(priority: .userInitiated) {
-                        defer { bundleBox.scrub() }
-                        return try bundleBox.withData { data in
-                            try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
-                        }
-                    }.value
-                    guard !isCompleting else { return }
-                    opened.append((entry, handle))
-                } catch ViewerError.Expired {
-                    expired = true
-                } catch {
-                    if firstError == nil { firstError = error }
-                }
-            }
-            vaults = opened.map(\.0)
-            handles = Dictionary(uniqueKeysWithValues: opened.map { ($0.0.id, $0.1) })
-            registrationVaultId = (vaults.first { $0.isDefault } ?? vaults.first)?.id
-            guard !handles.isEmpty else {
-                if let firstError {
-                    phase = .unavailable(Self.describe(firstError))
-                } else {
-                    phase = .unavailable(expired
-                        ? "AutoFill's keys expired. Open Deadbolt once to renew them."
-                        : "No vaults yet. Open Deadbolt to add one.")
-                }
-                return
-            }
-            guard !isCompleting else { return }
-            if try matchesExcludedCredential() {
-                if #available(iOS 18.0, *) {
-                    return finish(.cancel(.matchedExcludedCredential))
-                }
-                return finish(.cancel(.failed))
-            }
-            try load()
-            phase = .ready
-            try finishDirectRequest()
-        } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
-            phase = .locked
-            finish(.cancel(.userCanceled))
+            opened = try await AutoFillVaultLoader.unlock(reason: reason)
         } catch {
+            switch error {
+            case .cancelled:
+                phase = .locked
+                finish(.cancel(.userCanceled))
+            case .unavailable(let message):
+                clearSensitiveState()
+                phase = .unavailable(message)
+            }
+            return
+        }
+        guard !isCompleting else { return }
+        vaults = opened.vaults
+        handles = opened.handles
+        registrationVaultId = opened.defaultVaultId
+        let request = self.request
+        do {
+            let prepared = try await AutoFillVaultLoader.background { try Self.prepare(request, opened: opened) }
+            guard !isCompleting else { return }
+            switch prepared {
+            case .excluded:
+                return finish(.cancel(.matchedExcludedCredential))
+            case let .lists(suggested, everything):
+                self.suggested = suggested
+                self.everything = everything
+                phase = .ready
+            case let .direct(entry):
+                phase = .ready
+                // A QuickType pick needs no list: fill that item as soon as Face ID passes.
+                guard let entry else { return finish(.cancel(.credentialIdentityNotFound)) }
+                fill(entry)
+            }
+        } catch {
+            guard !isCompleting else { return }
             clearSensitiveState()
             phase = .unavailable(Self.describe(error))
         }
@@ -166,24 +142,20 @@ final class AutoFillModel {
         }
     }
 
-    /// WebAuthn's excludeCredentials: the site already has one of these
-    /// passkeys, in any vault, so registering another must stop.
-    private func matchesExcludedCredential() throws -> Bool {
-        guard case .registration(let req) = request, !req.excludeCredentials.isEmpty else { return false }
-        let excluded = Set(req.excludeCredentials)
-        for handle in handles.values {
-            if try handle.lookupRp(rpId: req.rpId).contains(where: { $0.passkeyCredentialId.map(excluded.contains) == true }) {
-                return true
-            }
-        }
-        return false
+    /// What the request needs once the packs are open, worked out off the
+    /// main actor.
+    private enum Prepared: Sendable {
+        /// The site already has one of these passkeys: registering must stop.
+        case excluded
+        case lists(suggested: [AutoFillEntry], everything: [AutoFillEntry])
+        /// A QuickType pick: its item, if it's still in a vault.
+        case direct(AutoFillEntry?)
     }
 
-    // MARK: - Lists
-
-    private func load() throws {
+    nonisolated private static func prepare(_ request: AutoFillRequest, opened: OpenedAutoFillVaults) throws -> Prepared {
+        let handles = opened.handles
         func each(_ body: (ViewerHandle) throws -> [ViewerHit]) throws -> [AutoFillEntry] {
-            try vaults.flatMap { vault in
+            try opened.vaults.flatMap { vault in
                 try handles[vault.id].map { try body($0).map { AutoFillEntry(vaultId: vault.id, hit: $0) } } ?? []
             }
         }
@@ -206,115 +178,159 @@ final class AutoFillModel {
         }
         switch request {
         case .passwords(let sites):
-            suggested = unique(try site(sites).filter(\.hit.hasPassword))
-            everything = try each { try $0.list() }.filter(\.hit.hasPassword)
+            return .lists(
+                suggested: unique(try site(sites).filter(\.hit.hasPassword)),
+                everything: try each { try $0.list() }.filter(\.hit.hasPassword)
+            )
         case let .passkeys(rpId, _, allowed, sites):
             let passkeys = try each { try $0.lookupRp(rpId: rpId) }.filter { entry in
                 allowed.isEmpty || entry.hit.passkeyCredentialId.map(allowed.contains) == true
             }
-            suggested = unique(passkeys + (try site(sites).filter(\.hit.hasPassword)))
-            everything = unique(passkeys + (try each { try $0.list() }.filter(\.hit.hasPassword)))
+            return .lists(
+                suggested: unique(passkeys + (try site(sites).filter(\.hit.hasPassword))),
+                everything: unique(passkeys + (try each { try $0.list() }.filter(\.hit.hasPassword)))
+            )
         case .oneTimeCodes(let sites):
-            suggested = unique(try site(sites).filter(\.hit.hasTotp))
-            everything = try each { try $0.list() }.filter(\.hit.hasTotp)
-        case .identity, .registration:
-            break
-        }
-    }
-
-    /// A QuickType pick needs no list: fill that item as soon as Face ID passes.
-    private func finishDirectRequest() throws {
-        guard case let .identity(itemId, kind) = request else { return }
-        var found: AutoFillEntry?
-        for vault in vaults where found == nil {
-            if let hit = try handles[vault.id]?.lookupItem(itemId: itemId) {
-                found = AutoFillEntry(vaultId: vault.id, hit: hit)
+            return .lists(
+                suggested: unique(try site(sites).filter(\.hit.hasTotp)),
+                everything: try each { try $0.list() }.filter(\.hit.hasTotp)
+            )
+        case let .identity(itemId, _):
+            for vault in opened.vaults {
+                if let hit = try handles[vault.id]?.lookupItem(itemId: itemId) {
+                    return .direct(AutoFillEntry(vaultId: vault.id, hit: hit))
+                }
             }
-        }
-        guard let entry = found else { return finish(.cancel(.credentialIdentityNotFound)) }
-        switch kind {
-        case .password: try fillPassword(entry)
-        case let .passkey(rpId, hash): try signPasskey(entry, rpId: rpId, clientDataHash: hash)
-        case .oneTimeCode: try fillCode(entry)
+            return .direct(nil)
+        case .registration(let req):
+            // WebAuthn's excludeCredentials: the site already has one of
+            // these passkeys, in any vault, so registering another must stop.
+            let excluded = Set(req.excludeCredentials)
+            guard !excluded.isEmpty else { return .lists(suggested: [], everything: []) }
+            for handle in handles.values {
+                if try handle.lookupRp(rpId: req.rpId).contains(where: { $0.passkeyCredentialId.map(excluded.contains) == true }) {
+                    return .excluded
+                }
+            }
+            return .lists(suggested: [], everything: [])
         }
     }
 
     // MARK: - Fills
 
     func choose(_ entry: AutoFillEntry) {
-        guard !isCompleting else { return }
-        do {
-            switch request {
-            case let .passkeys(rpId, hash, _, _) where entry.isPasskey:
-                try signPasskey(entry, rpId: rpId, clientDataHash: hash)
-            case .oneTimeCodes:
-                try fillCode(entry)
-            default:
-                try fillPassword(entry)
+        fill(entry)
+    }
+
+    /// What a fill hands back from Rust: values only, made into the
+    /// system's credential types on the main actor.
+    private enum Filled: Sendable {
+        case password(user: String, password: String)
+        case assertion(ViewerPasskeyAssertion, rpId: String, clientDataHash: Data)
+        case code(String)
+    }
+
+    private func fill(_ entry: AutoFillEntry) {
+        guard !isCompleting, !isWorking, let handle = handles[entry.vaultId] else { return }
+        let request = self.request
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                let filled = try await AutoFillVaultLoader.background { try Self.fill(entry, request: request, handle: handle) }
+                switch filled {
+                case let .password(user, password):
+                    finish(.password(ASPasswordCredential(user: user, password: password)))
+                case let .assertion(assertion, rpId, hash):
+                    finish(.assertion(ASPasskeyAssertionCredential(
+                        userHandle: assertion.userHandle, relyingParty: rpId, signature: assertion.signature,
+                        clientDataHash: hash, authenticatorData: assertion.authenticatorData,
+                        credentialID: assertion.credentialId
+                    )))
+                case let .code(code):
+                    finish(.oneTimeCode(code))
+                }
+            } catch {
+                guard !isCompleting else { return }
+                clearSensitiveState()
+                phase = .unavailable(Self.describe(error))
             }
-        } catch {
-            clearSensitiveState()
-            phase = .unavailable(Self.describe(error))
         }
     }
 
-    private func handle(_ entry: AutoFillEntry) throws -> ViewerHandle {
-        guard let handle = handles[entry.vaultId] else { throw ViewerError.NotFound }
-        return handle
-    }
+    nonisolated private static var nowMs: UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
 
-    private static var nowMs: UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
-
-    private func fillPassword(_ entry: AutoFillEntry) throws {
-        let handle = try handle(entry)
-        guard let password = try handle.fillSecret(itemId: entry.hit.itemId).password() else {
-            throw ViewerError.InvalidInput(message: "This item has no password.")
-        }
-        _ = try? handle.touchUsed(itemId: entry.hit.itemId, usedUnix: Self.nowMs / 1000, nowMs: Self.nowMs)
-        finish(.password(ASPasswordCredential(user: entry.hit.username ?? "", password: password)))
-    }
-
-    private func fillCode(_ entry: AutoFillEntry) throws {
-        guard let totp = try handle(entry).totpCode(itemId: entry.hit.itemId, nowUnix: Self.nowMs / 1000) else {
-            throw ViewerError.InvalidInput(message: "This item has no one-time code.")
-        }
-        finish(.oneTimeCode(totp.code))
-    }
-
+    /// The password, the code, or a passkey signature, by what was asked.
     /// Rust signs the client data hash with the passkey's private key; Swift
     /// only ever sees the signature and authenticator data. Rust also queues
     /// the use (`TouchUsed`), which confirms the passkey when the app merges
     /// it: its `unconfirmed` and `rp-unknown` flags clear.
-    private func signPasskey(_ entry: AutoFillEntry, rpId: String, clientDataHash: Data) throws {
-        let assertion = try handle(entry).signPasskey(
-            itemId: entry.hit.itemId, rpId: rpId, clientDataHash: clientDataHash, verified: true, nowMs: Self.nowMs
-        )
-        finish(.assertion(ASPasskeyAssertionCredential(
-            userHandle: assertion.userHandle, relyingParty: rpId, signature: assertion.signature,
-            clientDataHash: clientDataHash, authenticatorData: assertion.authenticatorData,
-            credentialID: assertion.credentialId
-        )))
+    nonisolated private static func fill(_ entry: AutoFillEntry, request: AutoFillRequest, handle: ViewerHandle) throws -> Filled {
+        let wantsPasskey: (rpId: String, hash: Data)?
+        let wantsCode: Bool
+        switch request {
+        case let .passkeys(rpId, hash, _, _) where entry.isPasskey:
+            wantsPasskey = (rpId, hash)
+            wantsCode = false
+        case let .identity(_, .passkey(rpId, hash)):
+            wantsPasskey = (rpId, hash)
+            wantsCode = false
+        case .oneTimeCodes, .identity(_, .oneTimeCode):
+            wantsPasskey = nil
+            wantsCode = true
+        default:
+            wantsPasskey = nil
+            wantsCode = false
+        }
+        let itemId = entry.hit.itemId
+        if let (rpId, hash) = wantsPasskey {
+            let assertion = try handle.signPasskey(
+                itemId: itemId, rpId: rpId, clientDataHash: hash, verified: true, nowMs: nowMs
+            )
+            return .assertion(assertion, rpId: rpId, clientDataHash: hash)
+        }
+        if wantsCode {
+            guard let totp = try handle.totpCode(itemId: itemId, nowUnix: nowMs / 1000) else {
+                throw ViewerError.InvalidInput(message: "This item has no one-time code.")
+            }
+            return .code(totp.code)
+        }
+        guard let password = try handle.fillSecret(itemId: itemId).password() else {
+            throw ViewerError.InvalidInput(message: "This item has no password.")
+        }
+        _ = try? handle.touchUsed(itemId: itemId, usedUnix: nowMs / 1000, nowMs: nowMs)
+        return .password(user: entry.hit.username ?? "", password: password)
     }
 
     /// Rust makes the key pair, seals it into the vault's outbox for the app
     /// to merge, and returns only the credential id and attestation.
     func register() {
-        guard !isCompleting,
+        guard !isCompleting, !isWorking,
               case let .registration(req) = request, let vaultId = registrationVaultId,
               let handle = handles[vaultId] else { return }
-        do {
-            let created = try handle.createPasskey(req: req, verified: true, nowMs: Self.nowMs)
-            finish(.registration(ASPasskeyRegistrationCredential(
-                relyingParty: req.rpId, clientDataHash: req.clientDataHash,
-                credentialID: created.credentialId, attestationObject: created.attestationObject
-            )))
-        } catch {
-            clearSensitiveState()
-            phase = .unavailable(Self.describe(error))
+        isWorking = true
+        Task {
+            defer { isWorking = false }
+            do {
+                let created = try await AutoFillVaultLoader.background {
+                    try handle.createPasskey(req: req, verified: true, nowMs: Self.nowMs)
+                }
+                finish(.registration(ASPasskeyRegistrationCredential(
+                    relyingParty: req.rpId, clientDataHash: req.clientDataHash,
+                    credentialID: created.credentialId, attestationObject: created.attestationObject
+                )))
+            } catch {
+                guard !isCompleting else { return }
+                clearSensitiveState()
+                phase = .unavailable(Self.describe(error))
+            }
         }
     }
 
-    func cancel() { finish(.cancel(.userCanceled)) }
+    func cancel() {
+        guard canCancel else { return }
+        finish(.cancel(.userCanceled))
+    }
 
     private func finish(_ result: AutoFillResult) {
         guard !isCompleting else { return }
@@ -327,7 +343,7 @@ final class AutoFillModel {
         handles.removeAll()
     }
 
-    static func describe(_ error: Error) -> String {
+    nonisolated static func describe(_ error: Error) -> String {
         switch error {
         case let error as ViewerError:
             switch error {

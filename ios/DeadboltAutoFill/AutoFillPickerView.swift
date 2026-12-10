@@ -16,7 +16,7 @@ struct AutoFillPickerView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .cancel) { model.cancel() }
-                            .disabled(model.isCompleting)
+                            .disabled(!model.canCancel)
                     }
                 }
         }
@@ -138,7 +138,7 @@ struct AutoFillPickerView: View {
             }
             .contentShape(Rectangle())
         }
-        .disabled(model.isCompleting)
+        .disabled(model.isCompleting || model.isWorking)
         .accessibilityElement(children: .combine)
     }
 
@@ -181,12 +181,17 @@ struct AutoFillPickerView: View {
                 model.register()
             } label: {
                 // On the monochrome accent, in both appearances.
-                Text("Save passkey").foregroundStyle(Color(uiColor: .systemBackground))
+                Text("Save passkey")
+                    .foregroundStyle(Color(uiColor: .systemBackground))
+                    .opacity(model.isWorking ? 0 : 1)
+                    .overlay {
+                        if model.isWorking { ProgressView().tint(Color(uiColor: .systemBackground)) }
+                    }
             }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
                 .buttonSizing(.flexible)
-                .disabled(model.isCompleting)
+                .disabled(model.isCompleting || model.isWorking)
                 .frame(maxWidth: 640)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)

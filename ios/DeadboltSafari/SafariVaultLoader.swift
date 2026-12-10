@@ -53,7 +53,8 @@ enum SafariVaultError: Error, Sendable {
 /// reads only the required `.biometryCurrentSet` `ViewerKeyBundle`(s) from the
 /// shared Keychain group, opens `ViewerHandle`(s) against the App Group packs,
 /// executes the bounded closure, and scrubs/drops all key material before
-/// returning. Nothing is cached between native messages.
+/// returning. Nothing is cached between native messages. Only Face ID runs
+/// on the main actor; the Keychain reads, the packs and `work` run off it.
 @MainActor
 enum SafariVaultLoader {
     nonisolated static var nowMs: UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
@@ -75,19 +76,36 @@ enum SafariVaultLoader {
             throw .failed(describe(error))
         }
 
+        let evaluated = EvaluatedContext(context)
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<T, SafariVaultError> in
+            switch open(evaluated, vaultId: vaultId) {
+            case let .success(opened): run(work, on: opened)
+            case let .failure(error): .failure(error)
+            }
+        }.value
+        switch result {
+        case let .success(value): return value
+        case let .failure(error): throw error
+        }
+    }
+
+    /// The manifest, then each wanted vault's bundle and pack.
+    nonisolated private static func open(
+        _ evaluated: EvaluatedContext, vaultId: String?
+    ) -> Result<[OpenedSafariVault], SafariVaultError> {
         let dataDir: URL
         let manifest: VaultManifest
         do {
             dataDir = try AppGroup.dataDirectory()
             manifest = try VaultManifest.load(from: AppGroup.manifestURL(in: dataDir))
         } catch {
-            throw .failed(describe(error))
+            return .failure(.failed(describe(error)))
         }
 
         let entries: [VaultManifest.Entry]
         if let vaultId {
             guard let target = manifest.vaults.first(where: { $0.id == vaultId }) else {
-                throw .notFound("That vault isn't available on this device.")
+                return .failure(.notFound("That vault isn't available on this device."))
             }
             entries = [target]
         } else {
@@ -95,7 +113,7 @@ enum SafariVaultLoader {
         }
 
         guard !entries.isEmpty else {
-            throw .noVaults("No vaults yet. Open Deadbolt to add one.")
+            return .failure(.noVaults("No vaults yet. Open Deadbolt to add one."))
         }
 
         let now = nowUnix
@@ -109,13 +127,13 @@ enum SafariVaultLoader {
                 guard let read = try KeychainStore.readScrubbed(
                     account: KeychainStore.Account.viewerBundle(entry.id),
                     scope: .shared,
-                    context: context
+                    context: evaluated.context
                 ) else {
                     continue
                 }
                 bundleBox = read
             } catch let error as KeychainError where error.status == errSecUserCanceled {
-                throw .cancelled
+                return .failure(.cancelled)
             } catch {
                 if firstError == nil { firstError = error }
                 continue
@@ -129,12 +147,9 @@ enum SafariVaultLoader {
 
             let vaultPath = entry.directory(in: dataDir).path(percentEncoded: false)
             do {
-                let handle = try await Task.detached(priority: .userInitiated) {
-                    defer { bundleBox.scrub() }
-                    return try bundleBox.withData { data in
-                        try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
-                    }
-                }.value
+                let handle = try bundleBox.withData { data in
+                    try ViewerHandle.open(vaultDir: vaultPath, bundle: data, nowUnix: now)
+                }
                 opened.append(OpenedSafariVault(entry: entry, handle: handle))
             } catch ViewerError.Expired {
                 expired = true
@@ -145,31 +160,33 @@ enum SafariVaultLoader {
 
         guard !opened.isEmpty else {
             if let firstError {
-                throw .failed(describe(firstError))
+                return .failure(.failed(describe(firstError)))
             }
             if expired {
-                throw .expired("Deadbolt's keys expired. Open Deadbolt once to renew them.")
+                return .failure(.expired("Deadbolt's keys expired. Open Deadbolt once to renew them."))
             }
-            throw .noVaults("No vaults yet. Open Deadbolt to add one.")
+            return .failure(.noVaults("No vaults yet. Open Deadbolt to add one."))
         }
+        return .success(opened)
+    }
 
-        let snapshot = opened
+    nonisolated private static func run<T>(
+        _ work: ([OpenedSafariVault]) throws -> T, on opened: [OpenedSafariVault]
+    ) -> Result<T, SafariVaultError> {
         do {
-            return try await Task.detached(priority: .userInitiated) {
-                try work(snapshot)
-            }.value
+            return .success(try work(opened))
         } catch let error as SafariVaultError {
-            throw error
+            return .failure(error)
         } catch ViewerError.Expired {
-            throw .expired("Deadbolt's keys expired. Open Deadbolt once to renew them.")
+            return .failure(.expired("Deadbolt's keys expired. Open Deadbolt once to renew them."))
         } catch ViewerError.NotFound {
-            throw .notFound("That login is no longer in this vault.")
+            return .failure(.notFound("That login is no longer in this vault."))
         } catch {
-            throw .failed(describe(error))
+            return .failure(.failed(describe(error)))
         }
     }
 
-    static func describe(_ error: Error) -> String {
+    nonisolated static func describe(_ error: Error) -> String {
         switch error {
         case let error as ViewerError:
             switch error {

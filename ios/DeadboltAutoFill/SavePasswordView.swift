@@ -260,6 +260,7 @@ enum SavePasswordSessionCache {
 
 /// Model for iOS 26.2 system password-save requests (`ASSavePasswordRequest`).
 /// Unlocks behind Face ID. Overwriting a matched login always requires confirmation.
+/// Rust runs off the main actor; the request completes once.
 @available(iOS 26.2, *)
 @MainActor
 @Observable
@@ -274,7 +275,7 @@ final class SavePasswordModel {
     private let completeAction: @MainActor () -> Void
     private let cancelAction: @MainActor (ASExtensionError.Code) -> Void
 
-    private struct SiteLogin {
+    private struct SiteLogin: Sendable {
         let hit: ViewerHit
         let site: String
     }
@@ -332,21 +333,26 @@ final class SavePasswordModel {
             priorTarget = cachedPrior.flatMap { handles[$0.vaultId] != nil ? $0 : nil }
 
             if !target.url.isEmpty, let requestHost = Self.normalizedHost(of: target.url) {
-                siteLogins = handles.mapValues { handle in
-                    let candidates = (try? handle.lookupSite(query: target.url))?.filter(\.hasPassword) ?? []
-                    var validDomainCache: [String: Bool] = [:]
-                    return candidates.compactMap { hit in
-                        guard let site = Self.matchingSite(
-                            for: hit,
-                            requestHost: requestHost,
-                            handle: handle,
-                            validDomainCache: &validDomainCache
-                        ) else {
-                            return nil
+                let url = target.url, handles = opened.handles
+                let found = try? await AutoFillVaultLoader.background {
+                    handles.mapValues { handle in
+                        let candidates = (try? handle.lookupSite(query: url))?.filter(\.hasPassword) ?? []
+                        var validDomainCache: [String: Bool] = [:]
+                        return candidates.compactMap { hit -> SiteLogin? in
+                            guard let site = Self.matchingSite(
+                                for: hit,
+                                requestHost: requestHost,
+                                handle: handle,
+                                validDomainCache: &validDomainCache
+                            ) else {
+                                return nil
+                            }
+                            return SiteLogin(hit: hit, site: site)
                         }
-                        return SiteLogin(hit: hit, site: site)
                     }
                 }
+                guard !isCompleting else { return }
+                siteLogins = found ?? [:]
                 if let prior = priorTarget,
                    let priorItemId = prior.targetItemId,
                    let priorLogin = siteLogins[prior.vaultId]?.first(where: { $0.hit.itemId == priorItemId })
@@ -405,17 +411,19 @@ final class SavePasswordModel {
             title: cleanTitle.isEmpty ? nil : cleanTitle,
             targetItemId: confirmedMatch?.itemId
         )
-        do {
-            _ = try handle.queueLogin(login: login, nowMs: AutoFillVaultLoader.nowMs)
-            SavePasswordSessionCache.recordSaved(
-                request: request,
-                vaultId: vaultId,
-                targetItemId: confirmedMatch?.itemId
-            )
-            finishSaved()
-        } catch {
-            clearSensitiveState()
-            phase = .unavailable(AutoFillModel.describe(error))
+        let targetItemId = confirmedMatch?.itemId
+        Task {
+            do {
+                _ = try await AutoFillVaultLoader.background {
+                    try handle.queueLogin(login: login, nowMs: AutoFillVaultLoader.nowMs)
+                }
+                SavePasswordSessionCache.recordSaved(request: request, vaultId: vaultId, targetItemId: targetItemId)
+                finishSaved()
+            } catch {
+                guard !isCompleting else { return }
+                clearSensitiveState()
+                phase = .unavailable(AutoFillModel.describe(error))
+            }
         }
     }
 
@@ -478,7 +486,7 @@ final class SavePasswordModel {
     /// Returns the matching host from `hit.urls` only when the login belongs to
     /// the same site as `requestHost`, excluding shared-credential sibling sites
     /// (e.g. `twitter.com` when saving on `x.com`).
-    private static func matchingSite(
+    nonisolated private static func matchingSite(
         for hit: ViewerHit,
         requestHost: String,
         handle: ViewerHandle,
@@ -498,7 +506,7 @@ final class SavePasswordModel {
         }
     }
 
-    private static func sameSite(
+    nonisolated private static func sameSite(
         hitHost: String,
         requestHost: String,
         handle: ViewerHandle,
@@ -520,7 +528,7 @@ final class SavePasswordModel {
         return valid
     }
 
-    private static func normalizedHost(of raw: String) -> String? {
+    nonisolated private static func normalizedHost(of raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
@@ -531,7 +539,7 @@ final class SavePasswordModel {
         return bare.isEmpty ? nil : bare
     }
 
-    private static func commonDomainSuffix(_ a: String, _ b: String) -> String? {
+    nonisolated private static func commonDomainSuffix(_ a: String, _ b: String) -> String? {
         guard !isIPAddress(a), !isIPAddress(b) else { return nil }
         let labelsA = a.split(separator: ".")
         let labelsB = b.split(separator: ".")
@@ -547,7 +555,7 @@ final class SavePasswordModel {
         return shared.reversed().joined(separator: ".")
     }
 
-    private static func isIPAddress(_ host: String) -> Bool {
+    nonisolated private static func isIPAddress(_ host: String) -> Bool {
         if host.contains(":") { return true }
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 4 && parts.allSatisfy { part in
