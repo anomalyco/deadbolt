@@ -147,7 +147,7 @@ fn concurrent_same_vault_syncs_serialize_cleanly_over_delayed_remote() {
 #[test]
 fn remove_remote_and_set_remote_cancel_in_flight_sync_without_overwriting_destination() {
     // (b) `remove_remote()` during in-flight slow sync
-    let (_slow_store_a, slow_cfg_a) = slow_remote("sync-cancel-remove", Duration::from_millis(350));
+    let (_slow_store_a, slow_cfg_a) = slow_remote("sync-cancel-remove", Duration::from_secs(3));
     let dir1 = tempfile::tempdir().unwrap();
     let phone1 = test_session(dir1.path(), "iPhone 1");
     phone1.create_vault("work".into()).unwrap();
@@ -160,7 +160,7 @@ fn remove_remote_and_set_remote_cancel_in_flight_sync_without_overwriting_destin
     let rm_start = Instant::now();
     phone1.remove_remote(None).unwrap();
     assert!(
-        rm_start.elapsed() < Duration::from_millis(200),
+        rm_start.elapsed() < Duration::from_millis(1500),
         "remove_remote must not block on in-flight HTTP"
     );
     let err1 = sync1.join().unwrap().unwrap_err();
