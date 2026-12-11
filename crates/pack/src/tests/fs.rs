@@ -344,8 +344,10 @@ mod windows_tests {
         );
         let raw = std::fs::read(&acl_file).unwrap();
         let units: Vec<u16> = raw
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         let text = String::from_utf16_lossy(&units);
         let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);

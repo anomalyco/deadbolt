@@ -126,19 +126,17 @@ pub fn rename_swap(_a: &Path, _b: &Path) -> io::Result<()> {
 /// moving the names aside. Any other error is the swap itself failing, with
 /// both names as they were, and must not be worked around.
 pub fn is_unsupported_swap(error: &io::Error) -> bool {
-    if error.kind() == io::ErrorKind::Unsupported {
-        return true;
-    }
     #[cfg(unix)]
     {
-        matches!(
-            error.raw_os_error(),
-            Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
-        )
+        error.kind() == io::ErrorKind::Unsupported
+            || matches!(
+                error.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
+            )
     }
     #[cfg(not(unix))]
     {
-        false
+        error.kind() == io::ErrorKind::Unsupported
     }
 }
 
