@@ -322,6 +322,9 @@ mod windows {
                 }
                 Err(err) => {
                     warn!("starting Windows sleep and screen-lock watcher failed: {err}");
+                    if events.send(SystemEvent::WatcherLost).await.is_err() {
+                        return;
+                    }
                 }
             }
             tokio::select! {

@@ -300,7 +300,7 @@ jobs:
           -p deadbolt-core -p deadbolt-proto -p deadbolt-os -p deadbolt-pack
           -p deadbolt-remote -p deadbolt-send -p deadbolt-engine -p deadbolt-net
           -p deadbolt-viewer -p deadbolt-mobile -p deadbolt-ffi -p deadbolt-client
-          -p deadbolt-app
+          -p deadbolt-cli -p deadbolt-app
           --all-targets --locked -- -D warnings
       - run: >
           cargo +stable test
@@ -308,6 +308,7 @@ jobs:
           -p deadbolt-remote -p deadbolt-send -p deadbolt-engine -p deadbolt-net
           -p deadbolt-viewer -p deadbolt-mobile -p deadbolt-ffi -p deadbolt-client
           --locked
+      - run: cargo +stable test -p deadbolt-cli --bin deadbolt --locked
       - run: cargo +stable test -p deadbolt-app --lib --locked
       - run: pwsh -NoProfile -File scripts/test-install-windows.ps1
 

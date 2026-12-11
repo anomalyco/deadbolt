@@ -100,7 +100,7 @@ fn login(item: &Value, plan: &mut Plan) -> Vec<MobileImportItem> {
     }
     let mut made = Vec::new();
     // A passkey-only item becomes just its passkeys.
-    if !(builder.is_empty() && !keys.is_empty()) {
+    if !builder.is_empty() || keys.is_empty() {
         made.push(builder.finish());
     }
     made.extend(passkeys);

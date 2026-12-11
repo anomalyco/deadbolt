@@ -10,9 +10,10 @@
 //!   `WTS_SESSION_LOCK`, `WTS_CONSOLE_DISCONNECT`, `WTS_REMOTE_DISCONNECT`,
 //!   `WTS_SESSION_LOGOFF` -> `ScreenLocked`, and `WTS_SESSION_UNLOCK` ->
 //!   `ScreenUnlocked`.
-//! - Initial `WTSQuerySessionInformationW(WTSSessionInfoEx)` snapshot checking
-//!   exact equality `SessionFlags == WTS_SESSIONSTATE_LOCK` (`== 0`, NOT a
-//!   bitmask).
+//! - Initial `WTSQuerySessionInformationW(WTSSessionInfoEx)` snapshot failing
+//!   closed unless `SessionFlags == WTS_SESSIONSTATE_UNLOCK` (`== 1`, NOT a
+//!   bitmask; `WTS_SESSIONSTATE_LOCK (0)`, `WTS_SESSIONSTATE_UNKNOWN (-1)`,
+//!   and query errors all report locked).
 //! - Periodic `GetLastInputInfo` + 32-bit wrapping
 //!   `GetTickCount().wrapping_sub(lii.dwTime)` HID idle accounting.
 
@@ -38,9 +39,9 @@ use windows_sys::Win32::System::Power::{
     PowerUnregisterSuspendResumeNotification,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
-    WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
-    WTSSessionInfoEx, WTSUnRegisterSessionNotification,
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+    WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
+    WTSRegisterSessionNotification, WTSSessionInfoEx, WTSUnRegisterSessionNotification,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -119,9 +120,17 @@ fn ensure_window_class() -> io::Result<()> {
     }
 }
 
+/// Fails closed: only explicit `WTS_SESSIONSTATE_UNLOCK` (`1`) reads as
+/// unlocked; `WTS_SESSIONSTATE_LOCK` (`0`), `WTS_SESSIONSTATE_UNKNOWN`
+/// (`-1`), and any other value read as locked.
+fn session_flags_locked(flags: i32) -> bool {
+    flags != WTS_SESSIONSTATE_UNLOCK as i32
+}
+
 /// Queries the current session's lock state via
-/// `WTSQuerySessionInformationW(WTSSessionInfoEx)`. Checks exact equality
-/// `SessionFlags == WTS_SESSIONSTATE_LOCK` (`== 0`), never a bitmask.
+/// `WTSQuerySessionInformationW(WTSSessionInfoEx)`. Fails closed unless
+/// `SessionFlags == WTS_SESSIONSTATE_UNLOCK` (`== 1`), never using a bitmask
+/// so `WTS_SESSIONSTATE_UNKNOWN (-1)` cannot read as unlocked.
 pub fn query_session_locked() -> io::Result<bool> {
     let mut raw_buf: *mut u16 = ptr::null_mut();
     let mut bytes: u32 = 0;
@@ -167,8 +176,9 @@ pub fn query_session_locked() -> io::Result<bool> {
     // SAFETY: `info.Level == 1` guarantees `WTSInfoExLevel1` is the active
     // union member.
     let flags = unsafe { info.Data.WTSInfoExLevel1.SessionFlags };
-    // Exact equality with `WTS_SESSIONSTATE_LOCK` (0), NOT a bitmask!
-    Ok(flags == WTS_SESSIONSTATE_LOCK as i32)
+    // Fail closed: only explicit `WTS_SESSIONSTATE_UNLOCK` (1) is unlocked;
+    // `WTS_SESSIONSTATE_LOCK` (0) and `WTS_SESSIONSTATE_UNKNOWN` (-1) are locked.
+    Ok(session_flags_locked(flags))
 }
 
 /// Computes elapsed HID idle duration from `GetLastInputInfo` using 32-bit
@@ -220,7 +230,12 @@ unsafe extern "system" fn watcher_wnd_proc(
                     emit_from_hwnd(hwnd, WindowsSystemEvent::ScreenLocked);
                 }
                 WTS_SESSION_UNLOCK => {
-                    emit_from_hwnd(hwnd, WindowsSystemEvent::ScreenUnlocked);
+                    // Re-verify against WTS before emitting unlock so another
+                    // same-user Medium-IL process cannot spoof `PostMessageW`
+                    // with `WM_WTSSESSION_CHANGE / WTS_SESSION_UNLOCK`.
+                    if matches!(query_session_locked(), Ok(false)) {
+                        emit_from_hwnd(hwnd, WindowsSystemEvent::ScreenUnlocked);
+                    }
                 }
                 _ => {}
             }
@@ -432,10 +447,9 @@ fn run_watcher_thread(
     }
 
     // Emit initial screen-lock snapshot so daemon syncs `screen_locked` before
-    // any transition arrives.
-    if let Ok(locked) = query_session_locked() {
-        (on_event)(WindowsSystemEvent::ScreenState { locked });
-    }
+    // any transition arrives, failing closed as locked if the query errors.
+    let locked = query_session_locked().unwrap_or(true);
+    (on_event)(WindowsSystemEvent::ScreenState { locked });
     if let Some(idle) = query_hid_idle() {
         (on_event)(WindowsSystemEvent::HidIdle(idle));
     }
@@ -513,6 +527,18 @@ mod tests {
             WindowsSystemEvent::ScreenState { .. } | WindowsSystemEvent::HidIdle(_)
         ));
         drop(watcher);
+    }
+
+    #[test]
+    fn session_flags_fail_closed_for_unknown_and_locked() {
+        use windows_sys::Win32::System::RemoteDesktop::{
+            WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNKNOWN,
+        };
+        assert!(session_flags_locked(WTS_SESSIONSTATE_LOCK as i32));
+        assert!(session_flags_locked(WTS_SESSIONSTATE_UNKNOWN as i32));
+        assert!(session_flags_locked(-1));
+        assert!(session_flags_locked(42));
+        assert!(!session_flags_locked(WTS_SESSIONSTATE_UNLOCK as i32));
     }
 
     #[test]

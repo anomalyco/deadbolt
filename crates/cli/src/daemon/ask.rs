@@ -441,6 +441,15 @@ fn is_system_root(name: &str) -> bool {
             | "sshd-session"
             | "explorer"
             | "explorer.exe"
+            | "svchost.exe"
+            | "services.exe"
+            | "wininit.exe"
+            | "winlogon.exe"
+            | "userinit.exe"
+            | "sihost.exe"
+            | "taskhostw.exe"
+            | "wmiprvse.exe"
+            | "dllhost.exe"
     )
 }
 
@@ -497,7 +506,10 @@ pub(super) fn caller_session_key(caller: &CallerInfo) -> String {
         (Some(a), Some(tty)) => format!("{}|{tty}", a.path.as_deref().unwrap_or(&a.name)),
         (Some(a), None) => format!("{}|pid:{}", a.path.as_deref().unwrap_or(&a.name), a.pid),
         (None, Some(tty)) => format!("{}|{tty}", caller.label),
-        (None, None) => format!("{}|pid:{:?}", caller.label, caller.pid),
+        (None, None) => format!(
+            "{}|pid:{:?}|v:{:?}",
+            caller.label, caller.pid, caller.pid_version
+        ),
     }
 }
 
@@ -701,7 +713,20 @@ mod windows_policy_tests {
         ] {
             assert!(is_wrapper_process(wrapper), "expected wrapper: {wrapper}");
         }
-        for root in ["explorer", "explorer.exe", "Explorer.EXE"] {
+        for root in [
+            "explorer",
+            "explorer.exe",
+            "Explorer.EXE",
+            "svchost.exe",
+            "services.exe",
+            "wininit.exe",
+            "winlogon.exe",
+            "userinit.exe",
+            "sihost.exe",
+            "taskhostw.exe",
+            "wmiprvse.exe",
+            "dllhost.exe",
+        ] {
             assert!(is_system_root(root), "expected system root: {root}");
         }
         // Unrelated desktop processes launched from explorer.exe must not anchor
@@ -720,6 +745,18 @@ mod windows_policy_tests {
             caller_session_key(&caller_a),
             caller_session_key(&caller_b),
             "unrelated explorer.exe children must never share session lease keys"
+        );
+        // Same PID recycled with a different pid_version must never share a lease.
+        let mut reused_a = CallerInfo::unverified("app-x");
+        reused_a.pid = 4000;
+        reused_a.pid_version = Some(100);
+        let mut reused_b = CallerInfo::unverified("app-x");
+        reused_b.pid = 4000;
+        reused_b.pid_version = Some(200);
+        assert_ne!(
+            caller_session_key(&reused_a),
+            caller_session_key(&reused_b),
+            "recycled PID with distinct pid_version must not share session lease keys"
         );
     }
 
