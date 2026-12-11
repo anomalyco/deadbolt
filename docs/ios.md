@@ -89,21 +89,24 @@ approval. This device can be either side.
 - **First run.** As the desktop's, nothing is asked before the choice:
   Welcome shows **Create a vault** and **Join from another device**, with a
   quiet **Recover a vault** under them for when every device is lost.
-  **Create** asks for this iPhone's name and passphrase (two fields, each
-  with an eye, and the desktop's three-bar meter; Rust refuses one under 8
+  **Create** asks only for the passphrase (two fields, each with an eye,
+  and the desktop's three-bar meter and words; Rust refuses one under 8
   characters or too easy to guess), makes `personal` and shows its
-  recovery kit before the vault opens (`createFirstVault`). **Join** asks
+  recovery kit before the vault opens (`createFirstVault`). No step asks
+  for a name: the device takes `UIDevice.current.name`, as the desktop
+  takes the computer's. **Join** asks
   for the code first (below) and runs the pairing there on a fresh device
   key (`MobilePendingJoin`, the daemon's "Welcome & passphrase last"): the
   vault arrives and waits in memory, then **Create a passphrase** (the same
   form, **Open vault**) sets this iPhone up on that key and stores it
   (`finishSplit`). **Cancel** there, Back from the code, or any lock
-  discards what arrived and saves nothing; the inviter shows this iPhone
-  as never seen until it's removed. A failed join stays on the code, its
-  words kept, with one line saying why, and **Try again** reuses the same
+  discards what arrived and saves nothing ("Join cancelled. Nothing was
+  saved." under the code, as the desktop says it); the inviter shows this
+  iPhone as never seen until it's removed. A failed join stays on the
+  code, its words kept, with one line saying why in the desktop's words, and **Try again** reuses the same
   key, so the inviter never adds it twice. A joining iPhone is named
-  `UIDevice.current.name`. **Recover** sets the device up with the same
-  form, then opens Recover a vault. With the device set up and no vault
+  `UIDevice.current.name`. Join's "Get a code from" is the desktop's App,
+  Mobile and CLI tabs. **Recover** sets the device up with the same form, then opens Recover a vault. With the device set up and no vault
   (the last one left), **Add your first vault** offers Create, Join and
   Recover.
 - **Join a vault** (first run's code step, or the vault switcher's **Join a vault…**):

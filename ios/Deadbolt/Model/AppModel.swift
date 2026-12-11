@@ -171,6 +171,9 @@ final class AppModel {
     /// and waits in memory for the passphrase. Nothing is on disk until
     /// `finishFirstJoin`; Cancel and every lock discard it.
     private(set) var firstJoin: MobilePendingJoinInfo?
+    /// "Join cancelled. Nothing was saved.", as the desktop says it, under
+    /// the code a cancelled join went back to.
+    var firstJoinNotice: String?
     private var pendingJoin: MobilePendingJoin?
 
     private(set) var session: MobileSession?
@@ -445,8 +448,12 @@ final class AppModel {
     }
 
     /// Back or Cancel on first run's join: ends a running pairing and
-    /// discards what arrived. Nothing was saved.
-    func cancelFirstJoin() {
+    /// discards what arrived. Nothing was saved; `saying` puts that under
+    /// the code, as the desktop does after Cancel.
+    func cancelFirstJoin(saying: Bool = false) {
+        if firstJoin != nil {
+            firstJoinNotice = saying ? String(localized: "Join cancelled. Nothing was saved.") : nil
+        }
         firstJoin = nil
         guard let pending = pendingJoin else { return }
         pendingJoin = nil

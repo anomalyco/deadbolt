@@ -47,25 +47,20 @@ pub(crate) fn pair_error(error: deadbolt_net::Error) -> MobileError {
     }
 }
 
-/// Why a join failed, in the words the person at the new device can act on
-/// (the daemon's `explain_join`), kept in the [`pair_error`] categories.
+/// Why a join failed, in the desktop app's lines (crates/app/src/onboarding.rs
+/// `failure_notice`), so every client says it the same way, kept in the
+/// [`pair_error`] categories.
 pub(crate) fn join_error(error: deadbolt_net::Error) -> MobileError {
     use deadbolt_net::Error;
     let message = match &error {
-        Error::PairingNotFound => {
-            "no device is showing that code: check it, or add this device again (codes work for 5 minutes)"
+        Error::PairingNotFound => "No device is showing that code.",
+        Error::PairingCodeUsed | Error::PairingCodeMismatch | Error::PairingExpired => {
+            "That code no longer works. Make a new one with Add device."
         }
-        Error::PairingCodeUsed => {
-            "that code was already used. If it wasn't you, someone else may have used it: add this device again"
-        }
-        Error::PairingCodeMismatch => "the code didn't match: add this device again",
-        Error::PairingExpired => {
-            "the code expired: add this device again (codes work for 5 minutes)"
-        }
-        Error::OwnCode => "that code is from this device; type it on the device you are adding",
+        Error::OwnCode => "That code is from this device. Type it on the other one.",
         Error::Remote(message) => {
             return MobileError::Forbidden {
-                message: format!("the other device refused: {message}"),
+                message: format!("Couldn’t join. The other device refused: {message}"),
             };
         }
         _ => return pair_error(error),

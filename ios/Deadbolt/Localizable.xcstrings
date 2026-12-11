@@ -601,7 +601,22 @@
     "1 minute" : {
 
     },
+    "1. Open Deadbolt on a device with your vault" : {
+
+    },
+    "1. Open Deadbolt on your phone" : {
+
+    },
+    "1. Open a terminal on a machine with your vault" : {
+
+    },
     "15 minutes" : {
+
+    },
+    "2. **Devices › Add device**" : {
+
+    },
+    "2. Run `deadbolt devices add`" : {
 
     },
     "2FA" : {
@@ -677,6 +692,9 @@
     "Any tag" : {
 
     },
+    "App" : {
+
+    },
     "Approval requests" : {
 
     },
@@ -699,6 +717,9 @@
 
     },
     "Bucket" : {
+
+    },
+    "CLI" : {
 
     },
     "Caller-supplied · not verified" : {
@@ -954,6 +975,9 @@
     "Generate another" : {
 
     },
+    "Get a code from" : {
+
+    },
     "Hidden" : {
 
     },
@@ -964,9 +988,6 @@
 
     },
     "Hide %@" : {
-
-    },
-    "I've saved these words" : {
 
     },
     "ID %@" : {
@@ -1028,6 +1049,9 @@
     "It moves to Recently Deleted on every device in this vault." : {
 
     },
+    "It unlocks Deadbolt on this device. There’s no reset." : {
+
+    },
     "It was stolen" : {
 
     },
@@ -1049,6 +1073,9 @@
     "Its items stay on your other devices." : {
 
     },
+    "I’ve saved these words" : {
+
+    },
     "Join" : {
 
     },
@@ -1056,6 +1083,9 @@
 
     },
     "Join a vault…" : {
+
+    },
+    "Join cancelled. Nothing was saved." : {
 
     },
     "Join existing vault" : {
@@ -1128,6 +1158,9 @@
 
     },
     "Makes a random password. Nothing is saved." : {
+
+    },
+    "Mobile" : {
 
     },
     "Moved to Recently Deleted" : {
@@ -1724,7 +1757,7 @@
     "unknown error" : {
 
     },
-    "violin-garden-tiger-lamp" : {
+    "violin garden tiger lamp" : {
 
     },
     "“%@”" : {

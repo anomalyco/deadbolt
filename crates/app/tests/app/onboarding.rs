@@ -122,7 +122,6 @@ fn every_state_renders_in_both_appearances() {
                 "Get a code from",
                 "App",
                 "Mobile",
-                "Soon",
                 "CLI",
                 "Open Deadbolt on a device with your vault",
                 "Add device",

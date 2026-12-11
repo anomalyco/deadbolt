@@ -107,7 +107,8 @@ approval.
   "Welcome & passphrase last"): the vault arrives and waits in memory, and
   only then **Create a passphrase** and **Open vault** (`finishJoin`) set
   the device up on that key and store it. Back while it runs, or **Cancel**
-  on the passphrase, discards it and saves nothing. A failed join stays on
+  on the passphrase, discards it and saves nothing (Cancel says "Join
+  cancelled. Nothing was saved." under the code). A failed join stays on
   the code, kept, with the reason as one line under it, and a retry reuses
   the key, so the inviter never adds it twice. A device set up by an earlier
   attempt joins straight from the code.

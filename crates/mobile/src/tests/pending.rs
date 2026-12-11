@@ -135,7 +135,7 @@ fn a_failed_join_keeps_its_key_and_can_be_retried() {
         local(rendezvous.path()),
     );
     assert!(
-        matches!(&missing, Err(MobileError::InvalidInput { message }) if message.contains("no device is showing that code")),
+        matches!(&missing, Err(MobileError::InvalidInput { message }) if message == "No device is showing that code."),
         "{missing:?}"
     );
     assert!(!pending.has_arrived());
