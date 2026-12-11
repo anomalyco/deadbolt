@@ -102,12 +102,21 @@ fun scanJoinCode(activity: Activity, onScan: (String) -> Unit, onError: (String)
 private const val SCAN_UNAVAILABLE = "Scanning isn't available. Type the four words."
 private const val UNREADABLE_QR = "Couldn't read a code from that QR."
 
-/** Join a vault: the four words another device's Add device shows, typed, or its QR code scanned. */
+/**
+ * Join a vault: the four words another device's Add device shows, typed, or
+ * its QR code scanned; `initialCode` fills it from a `dbjoin1:` link.
+ */
 @Composable
-fun JoinVaultDialog(busy: Boolean, error: String?, onJoin: (String) -> Unit, onDismiss: () -> Unit) {
+fun JoinVaultDialog(
+    busy: Boolean,
+    error: String?,
+    onJoin: (String) -> Unit,
+    onDismiss: () -> Unit,
+    initialCode: String = "",
+) {
     val activity = LocalContext.current as? Activity
     val scanAvailable = rememberScanAvailable()
-    var code by remember { mutableStateOf("") }
+    var code by remember(initialCode) { mutableStateOf(initialCode) }
     var problem by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(error) { if (error != null) problem = error }
     AlertDialog(

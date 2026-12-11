@@ -46,7 +46,7 @@ fn is_symlink_loop(err: &io::Error) -> bool {
     {
         err.raw_os_error() == Some(62)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         err.raw_os_error() == Some(40)
     }
@@ -60,6 +60,7 @@ fn is_symlink_loop(err: &io::Error) -> bool {
         target_os = "ios",
         target_os = "freebsd",
         target_os = "linux",
+        target_os = "android",
         windows
     )))]
     {

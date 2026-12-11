@@ -1,8 +1,13 @@
 package com.anomaly.deadbolt.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.text.format.DateUtils
+import android.view.autofill.AutofillManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -14,10 +19,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -37,12 +47,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
 import com.anomaly.deadbolt.state.LeaveUi
+import com.anomaly.deadbolt.state.PeerSyncUi
 import com.anomaly.deadbolt.state.Phase
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
+import com.anomaly.deadbolt.state.peersSummary
 import com.anomaly.deadbolt.ui.theme.AccentDeep
 import com.anomaly.deadbolt.ui.theme.Danger
 import com.anomaly.deadbolt.ui.theme.Outline
@@ -50,10 +63,14 @@ import com.anomaly.deadbolt.ui.theme.SurfaceDark
 import com.anomaly.deadbolt.ui.theme.SurfaceRaised
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
+import com.anomaly.deadbolt.ui.theme.Warn
+
+private val Synced = Color(0xFF30D158)
 
 /**
  * Settings follows the vault switcher: the selected vault's group first (its
- * name, Leave or Delete), then this device's settings.
+ * name, Leave or Delete), then Sync, Data (Import, AutoFill), then this
+ * device's settings.
  */
 @Composable
 fun SettingsScreen(
@@ -62,6 +79,7 @@ fun SettingsScreen(
     activity: FragmentActivity,
 ) {
     val leave by controller.leave.collectAsStateWithLifecycle()
+    var importing by remember { mutableStateOf(false) }
     // Stay reachable's notification: asked for when it's turned on, and it starts either way.
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         controller.setStayReachable(true)
@@ -101,7 +119,25 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        item(key = "sync") { SyncPanel(state, controller) }
+
+        item(key = "data") {
+            Panel {
+                Label("Data")
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    text = "Import passwords…",
+                    icon = Icons.Rounded.FileUpload,
+                    enabled = state.selectedVault != null,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { importing = true },
+                )
+                Spacer(Modifier.height(12.dp))
+                AutofillRow(state, activity)
+            }
+        }
+
+        item(key = "device") {
             Panel {
                 SwitchRow(
                     label = "Stay reachable",
@@ -136,7 +172,7 @@ fun SettingsScreen(
             }
         }
 
-        item {
+        item(key = "this-device") {
             Panel {
                 KeyValueRow("This device", state.deviceName.ifBlank { "—" })
             }
@@ -144,8 +180,97 @@ fun SettingsScreen(
     }
 
     leave?.let { LeaveDialog(it, controller) }
+    if (importing) ImportScreen(state = state, controller = controller, onDismiss = { importing = false })
 }
 
+/** Sync: the last run's outcome, its problems, and each device it tried. */
+@Composable
+private fun SyncPanel(state: VaultUiState, controller: VaultController) {
+    val sync = state.syncStatus
+    val now = rememberWallClockUnix()
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Label("Sync", modifier = Modifier.weight(1f))
+            if (state.syncing) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TextMuted)
+            } else {
+                SecondaryButton(text = "Sync now", icon = Icons.Rounded.Sync, onClick = { controller.syncPeers(quiet = false) })
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (sync.lastSyncUnix == null) "Not synced yet" else sync.summary,
+            color = if (sync.lastSyncUnix != null && sync.hasProblems) Warn else TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        syncedAgo(sync.lastSyncUnix, now)?.let { Text(it, color = TextMuted, fontSize = 12.sp) }
+        val network = state.network
+        val peers = peersSummary(network?.running == true, network?.connectedPeers?.toInt() ?: 0, network?.knownPeers?.toInt() ?: 0)
+        Text(peers, color = TextMuted, fontSize = 12.sp)
+        sync.peerError?.takeIf { it.isNotBlank() }?.let { Text(it, color = Danger, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
+        state.approvalsError?.takeIf { it.isNotBlank() }?.let { Text(it, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
+        if (sync.peers.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            DividerLine()
+            sync.peers.forEach { PeerRow(it) }
+        }
+    }
+}
+
+@Composable
+private fun PeerRow(peer: PeerSyncUi) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                peer.deviceName?.takeIf { it.isNotBlank() } ?: peer.deviceId.take(8),
+                color = TextPrimary,
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (peer.error == null) "Synced" else "Not reachable",
+                color = if (peer.error == null) Synced else Warn,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        peer.error?.let { Text(it, color = Warn, fontSize = 11.sp) }
+    }
+}
+
+private fun syncedAgo(lastUnix: Long?, nowUnix: Long): String? = when {
+    lastUnix == null -> null
+    nowUnix - lastUnix < 60 -> "Last synced just now"
+    else -> "Last synced " +
+        DateUtils.getRelativeTimeSpanString(lastUnix * 1000L, nowUnix * 1000L, DateUtils.MINUTE_IN_MILLIS)
+}
+
+/** AutoFill: whether the zero-KDF bundles are ready, and Android's service picker. */
+@Composable
+private fun AutofillRow(state: VaultUiState, activity: FragmentActivity) {
+    var selected by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        selected = runCatching {
+            activity.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true
+        }.getOrDefault(false)
+        onPauseOrDispose { }
+    }
+    val count = state.autofillVaultCount
+    val status = when {
+        state.biometricAvailability != BiometricKeyStore.Availability.Ready -> "Enable biometrics to use AutoFill"
+        state.autofillAvailable && count > 0 -> "Ready for $count " + if (count == 1) "vault" else "vaults"
+        else -> "Not enabled"
+    }
+    KeyValueRow("AutoFill", status)
+    // Android answers at once, with no screen, once Deadbolt is the AutoFill service.
+    if (selected) return
+    Spacer(Modifier.height(8.dp))
+    SecondaryButton(text = "Use Deadbolt for AutoFill", modifier = Modifier.fillMaxWidth(), onClick = {
+        val uri = Uri.parse("package:" + activity.packageName)
+        runCatching { activity.startActivity(Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, uri)) }
+    })
+}
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(
