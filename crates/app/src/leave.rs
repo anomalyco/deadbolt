@@ -258,16 +258,21 @@ pub fn sheet(s: &App, k: &Kit) -> Option<El> {
                 .px(4.0)
                 .pt(10.0)
         }))
-        .child(
+        .child({
+            let (first, second) = if cfg!(target_os = "windows") {
+                (confirm, cancel)
+            } else {
+                (cancel, confirm)
+            };
             row()
                 .key("foot")
                 .w_full()
                 .mt(16.0)
                 .gap(8.0)
                 .child(el().grow(1.0))
-                .child(cancel)
-                .child(confirm),
-        );
+                .child(first)
+                .child(second)
+        });
     Some(
         crate::devices::scrim(k, "leave-over", card)
             .on_press_tx(|s: &mut App, tx| s.close_leave(tx)),

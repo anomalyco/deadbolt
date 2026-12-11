@@ -3,6 +3,13 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// The daemon binary name on this platform.
+pub const DAEMON_BIN: &str = if cfg!(windows) {
+    "deadbolt.exe"
+} else {
+    "deadbolt"
+};
+
 /// A bundle must use its own helper, even if it is missing (surface the error,
 /// rather than quietly starting a different installation).
 pub fn bundled(exe: &Path) -> Option<PathBuf> {
@@ -35,17 +42,62 @@ pub fn is_helper(path: &Path) -> bool {
 }
 
 /// Where commands live even when the app's PATH doesn't say so: Finder,
-/// the Dock and Spotlight start apps with only `/usr/bin:/bin:/usr/sbin:/sbin`.
+/// the Dock and Spotlight start apps with only `/usr/bin:/bin:/usr/sbin:/sbin`,
+/// and Windows Start Menu / Explorer launches can lag behind freshly installed
+/// user-PATH entries.
 pub fn well_known_dirs(home: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(home) = home {
-        dirs.push(home.join(".local/bin"));
+    #[cfg(windows)]
+    {
+        let mut dirs = Vec::new();
+        let mut push_unique = |dir: PathBuf| {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        };
+        let local_app_data = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        if let Some(local) = &local_app_data {
+            push_unique(local.join("Programs").join("deadbolt").join("bin"));
+        }
+        if let Some(home) = home {
+            push_unique(
+                home.join("AppData")
+                    .join("Local")
+                    .join("Programs")
+                    .join("deadbolt")
+                    .join("bin"),
+            );
+            push_unique(home.join(".local").join("bin"));
+            push_unique(home.join("scoop").join("shims"));
+        }
+        if let Some(local) = &local_app_data {
+            push_unique(local.join("Microsoft").join("WinGet").join("Links"));
+        }
+        if let Some(home) = home {
+            push_unique(
+                home.join("AppData")
+                    .join("Local")
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links"),
+            );
+            push_unique(home.join(".cargo").join("bin"));
+        }
+        dirs
     }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    if let Some(home) = home {
-        dirs.push(home.join(".cargo/bin"));
+    #[cfg(not(windows))]
+    {
+        let mut dirs = Vec::new();
+        if let Some(home) = home {
+            dirs.push(home.join(".local/bin"));
+        }
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        if let Some(home) = home {
+            dirs.push(home.join(".cargo/bin"));
+        }
+        dirs
     }
-    dirs
 }
 
 /// PATH's absolute directories, then the well-known ones it lacks, in order.
@@ -90,14 +142,21 @@ pub fn discover(
     exe.and_then(Path::parent)
         .into_iter()
         .chain(search.iter().map(PathBuf::as_path))
-        .map(|dir| dir.join("deadbolt"))
+        .map(|dir| dir.join(DAEMON_BIN))
         .find(|binary| usable(binary))
-        .unwrap_or_else(|| "deadbolt".into())
+        .unwrap_or_else(|| DAEMON_BIN.into())
 }
 
 pub fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +175,7 @@ mod tests {
         assert!(bundled(Path::new("/tmp/MacOS/Deadbolt")).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_shaped_like_a_bundle_is_not_one() {
         let dir = tempfile::tempdir().unwrap();
@@ -155,6 +215,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_finder_launch_still_searches_the_usual_places() {
         let home = Path::new("/Users/sam");
@@ -178,10 +239,42 @@ mod tests {
         assert!(!once.contains(&PathBuf::from("relative")));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_launch_still_searches_the_usual_places() {
+        let home = Path::new(r"C:\Users\sam");
+        let path = std::env::join_paths([Path::new(r"C:\Windows\System32"), Path::new("relative")])
+            .unwrap();
+        let dirs = search_dirs(&path, Some(home));
+        assert_eq!(dirs[0], Path::new(r"C:\Windows\System32"));
+        assert!(!dirs.contains(&PathBuf::from("relative")));
+        for expected in [
+            home.join("AppData")
+                .join("Local")
+                .join("Programs")
+                .join("deadbolt")
+                .join("bin"),
+            home.join(".local").join("bin"),
+            home.join("scoop").join("shims"),
+            home.join("AppData")
+                .join("Local")
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links"),
+            home.join(".cargo").join("bin"),
+        ] {
+            assert!(dirs.contains(&expected), "missing {}", expected.display());
+        }
+        let dup = home.join(".cargo").join("bin");
+        let once_path = std::env::join_paths([dup.as_path(), Path::new("relative")]).unwrap();
+        let once = search_dirs(&once_path, Some(home));
+        assert_eq!(once.iter().filter(|d| *d == &dup).count(), 1);
+    }
+
     #[test]
     fn outside_a_bundle_the_daemon_is_the_deadbolt_beside_else_on_the_path() {
         let exe = Path::new("/home/alex/.local/bin/deadbolt-ui");
-        let beside = Path::new("/home/alex/.local/bin/deadbolt");
+        let beside = Path::new("/home/alex/.local/bin").join(DAEMON_BIN);
         let search = [
             PathBuf::from("/usr/bin"),
             PathBuf::from("/opt/homebrew/bin"),
@@ -196,16 +289,14 @@ mod tests {
             discover(Some(exe), Some(OsStr::new("/override")), &search, all),
             Path::new("/override")
         );
-        let brew = |p: &Path| p == Path::new("/opt/homebrew/bin/deadbolt");
-        assert_eq!(
-            discover(Some(exe), None, &search, brew),
-            Path::new("/opt/homebrew/bin/deadbolt")
-        );
+        let found = Path::new("/opt/homebrew/bin").join(DAEMON_BIN);
+        let brew = |p: &Path| p == found;
+        assert_eq!(discover(Some(exe), None, &search, brew), found);
         let none = |_: &Path| false;
         assert_eq!(
             discover(Some(exe), None, &search, none),
-            Path::new("deadbolt")
+            Path::new(DAEMON_BIN)
         );
-        assert_eq!(discover(None, None, &[], all), Path::new("deadbolt"));
+        assert_eq!(discover(None, None, &[], all), Path::new(DAEMON_BIN));
     }
 }

@@ -262,7 +262,13 @@ pub(crate) fn touch_id_button(s: &App, k: &Kit) -> Option<El> {
     s.quick_unlock_ready().then(|| {
         let label = match (s.unlock_method(), s.touch_id_unlocking) {
             (deadbolt_proto::daemon::UnlockMethod::DeviceSession, true) => "Unlocking…",
-            (deadbolt_proto::daemon::UnlockMethod::DeviceSession, false) => "Unlock with this Mac",
+            (deadbolt_proto::daemon::UnlockMethod::DeviceSession, false) => {
+                if cfg!(target_os = "macos") {
+                    "Unlock with this Mac"
+                } else {
+                    "Unlock with this PC"
+                }
+            }
             (_, true) => "Touch ID…",
             (_, false) => "Use Touch ID",
         };
@@ -281,8 +287,11 @@ pub(crate) fn touch_id_button(s: &App, k: &Kit) -> Option<El> {
 pub const TOUCH_ID_RESET: &str = "Touch ID was reset; enter your passphrase.";
 
 /// Shown when `With this Mac` expired or the Mac restarted.
-pub const SESSION_RESET: &str =
-    "Quick unlock expired or this Mac restarted; enter your passphrase.";
+pub const SESSION_RESET: &str = if cfg!(target_os = "macos") {
+    "Quick unlock expired or this Mac restarted; enter your passphrase."
+} else {
+    "Quick unlock expired or this PC restarted; enter your passphrase."
+};
 
 /// Shown when Touch ID is enabled in `config.toml` before a biometric slot has
 /// ever been enrolled.

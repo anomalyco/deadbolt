@@ -68,7 +68,11 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             UnlockMethod::Passphrase | UnlockMethod::TouchId => "",
             // What it gives away, in a second line.
             UnlockMethod::DeviceSession => {
-                "Unlocked whenever this Mac is. Anyone who unlocks this Mac can open Deadbolt."
+                if cfg!(target_os = "macos") {
+                    "Unlocked whenever this Mac is. Anyone who unlocks this Mac can open Deadbolt."
+                } else {
+                    "Unlocked whenever this PC is. Anyone who unlocks this PC can open Deadbolt."
+                }
             }
         };
         let control = choice(s, k, layer, Row::QuickUnlock, "Quick unlock");
@@ -77,8 +81,20 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if shown.contains(&Row::PassphraseAfter) {
         let about = match (method, s.passphrase_after_secs()) {
             (UnlockMethod::TouchId, None) => "Keep your 24-word recovery kit safe.",
-            (UnlockMethod::DeviceSession, None) => "Asks again when this Mac restarts.",
-            (UnlockMethod::DeviceSession, Some(_)) => "Or sooner, when this Mac restarts.",
+            (UnlockMethod::DeviceSession, None) => {
+                if cfg!(target_os = "macos") {
+                    "Asks again when this Mac restarts."
+                } else {
+                    "Asks again when this PC restarts."
+                }
+            }
+            (UnlockMethod::DeviceSession, Some(_)) => {
+                if cfg!(target_os = "macos") {
+                    "Or sooner, when this Mac restarts."
+                } else {
+                    "Or sooner, when this PC restarts."
+                }
+            }
             (UnlockMethod::TouchId, Some(_)) | (UnlockMethod::Passphrase, _) => "",
         };
         let control = choice(s, k, layer, Row::PassphraseAfter, "Ask for passphrase");
@@ -110,7 +126,11 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         Row::LockOnSleep,
         "Lock on sleep",
         if with_this_mac {
-            "Always on while this Mac unlocks the vaults."
+            if cfg!(target_os = "macos") {
+                "Always on while this Mac unlocks the vaults."
+            } else {
+                "Always on while this PC unlocks the vaults."
+            }
         } else {
             ""
         },
@@ -132,7 +152,11 @@ pub fn page(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         Row::LockOnScreenLock,
         "Lock on screen lock",
         if with_this_mac {
-            "Always on while this Mac unlocks the vaults."
+            if cfg!(target_os = "macos") {
+                "Always on while this Mac unlocks the vaults."
+            } else {
+                "Always on while this PC unlocks the vaults."
+            }
         } else {
             "While off, auto-approve pauses until unlocked."
         },

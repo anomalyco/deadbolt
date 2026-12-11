@@ -69,9 +69,19 @@ impl App {
     /// Names `id` on the daemon requests from now on, and remembers it.
     pub(crate) fn remember_vault(&mut self, id: String) {
         self.daemon.set_vault(Some(id.clone()));
-        if let Some(file) = &self.switcher.file {
+        if let Some(file) = self.switcher.file.clone() {
             // A choice that isn't remembered still holds for this launch.
-            std::fs::write(file, &id).ok();
+            if self.daemon.is_live() {
+                let bg_file = file.clone();
+                let bg_id = id.clone();
+                if !crate::worker::enqueue_disk_op(move || {
+                    std::fs::write(&bg_file, &bg_id).ok();
+                }) {
+                    std::fs::write(&file, &id).ok();
+                }
+            } else {
+                std::fs::write(&file, &id).ok();
+            }
         }
         self.switcher.vault = Some(id);
     }
@@ -79,8 +89,17 @@ impl App {
     /// Forgets the vault chosen (it was left): the next status picks the
     /// default, or the welcome screen when none is left.
     pub(crate) fn forget_vault_choice(&mut self) {
-        if let Some(file) = &self.switcher.file {
-            std::fs::remove_file(file).ok();
+        if let Some(file) = self.switcher.file.clone() {
+            if self.daemon.is_live() {
+                let bg_file = file.clone();
+                if !crate::worker::enqueue_disk_op(move || {
+                    std::fs::remove_file(&bg_file).ok();
+                }) {
+                    std::fs::remove_file(&file).ok();
+                }
+            } else {
+                std::fs::remove_file(&file).ok();
+            }
         }
         self.switcher.vault = None;
         self.daemon.set_vault(None);
