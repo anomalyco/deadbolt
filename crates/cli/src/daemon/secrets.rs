@@ -387,12 +387,29 @@ mod tests {
             assert_eq!(code(&error), Some(ErrorCode::Cancelled), "{error:#}");
         }
 
-        // The app shows the key in its own window: no prompt for it.
-        *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(|_| unreachable!()));
+        // On macOS the app shows the key in its own window without prompting;
+        // on Windows `CallerClass::App` is NOT exempt and still requires verification.
         let mut app = caller.clone();
         app.class = CallerClass::App;
-        let reply = f.daemon.resolve(&app, &conv, &private, Purpose::Read).await;
-        assert_eq!(value(reply.unwrap()), *key.private_key);
+        #[cfg(not(windows))]
+        {
+            *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(|_| unreachable!()));
+            let reply = f.daemon.resolve(&app, &conv, &private, Purpose::Read).await;
+            assert_eq!(value(reply.unwrap()), *key.private_key);
+        }
+        #[cfg(windows)]
+        {
+            let before = calls.load(Ordering::SeqCst);
+            let app_calls = calls.clone();
+            let app_key = f.key;
+            *f.daemon.biometric_hook.lock().unwrap() = Some(Arc::new(move |_| {
+                app_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(Zeroizing::new(app_key))
+            }));
+            let reply = f.daemon.resolve(&app, &conv, &private, Purpose::Read).await;
+            assert_eq!(value(reply.unwrap()), *key.private_key);
+            assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        }
         // With Touch ID off there is nothing to ask with, as for `get`.
         crate::config::set_touch_id(&f.daemon.paths.config, false).unwrap();
         let reply = f

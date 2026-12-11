@@ -661,7 +661,7 @@ function Install-StagedBinariesAtomically {
         try { [System.IO.File]::Delete($old) } catch {}
     }
 
-    $managedNames = @('deadbolt.exe', 'deadbolt-ui.exe')
+    $managedNames = @('deadbolt-hello.exe', 'deadbolt.exe', 'deadbolt-ui.exe')
     $toInstall = New-Object 'System.Collections.Generic.List[string]'
     foreach ($name in $managedNames) {
         $stagedPath = [System.IO.Path]::Combine($StageDir, $name)
@@ -919,6 +919,7 @@ if ([System.IO.File]::Exists(`$cliPath)) {
 # 2. Remove ONLY Deadbolt-owned program files (never user vault data).
 `$ownedFiles = @(
     'deadbolt.exe',
+    'deadbolt-hello.exe',
     'deadbolt-ui.exe',
     'install.json',
     'uninstall.ps1'

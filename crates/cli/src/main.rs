@@ -179,8 +179,8 @@ enum Commands {
     /// starts it.
     #[command(name = "agent", hide = true)]
     OldDaemon,
-    /// Enable, disable or check Touch ID unlock on macOS.
-    #[command(name = "touchid", visible_alias = "touch-id")]
+    /// Enable, disable or check Touch ID (macOS) or Windows Hello (Windows) unlock.
+    #[command(name = "touchid", visible_aliases = ["touch-id", "hello"])]
     TouchId {
         #[command(subcommand)]
         command: Option<TouchIdCommand>,
@@ -949,11 +949,19 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     let reply =
                         request(&paths, Command::TouchIdSet { enabled: true }, from_stdin).await?;
                     reply::done(reply)?;
-                    println!("Touch ID unlock enabled");
+                    if cfg!(windows) {
+                        println!("Windows Hello unlock enabled");
+                    } else {
+                        println!("Touch ID unlock enabled");
+                    }
                 }
                 TouchIdCommand::Off => {
                     request(&paths, Command::TouchIdSet { enabled: false }, from_stdin).await?;
-                    println!("Touch ID unlock disabled");
+                    if cfg!(windows) {
+                        println!("Windows Hello unlock disabled");
+                    } else {
+                        println!("Touch ID unlock disabled");
+                    }
                 }
                 TouchIdCommand::Status => {
                     let state = if !status.touch_id_available {

@@ -296,18 +296,23 @@ try {
     $binsDir = [System.IO.Path]::Combine($TestRoot, 'bins')
     [System.IO.Directory]::CreateDirectory($binsDir) | Out-Null
     $cliV1 = [System.IO.Path]::Combine($binsDir, 'deadbolt-v1.exe')
+    $helloV1 = [System.IO.Path]::Combine($binsDir, 'deadbolt-hello-v1.exe')
     $uiV1 = [System.IO.Path]::Combine($binsDir, 'deadbolt-ui-v1.exe')
     $cliV2 = [System.IO.Path]::Combine($binsDir, 'deadbolt-v2.exe')
+    $helloV2 = [System.IO.Path]::Combine($binsDir, 'deadbolt-hello-v2.exe')
     $uiV2 = [System.IO.Path]::Combine($binsDir, 'deadbolt-ui-v2.exe')
 
     Build-DummyExe -OutExe $cliV1 -VersionString 'deadbolt 1.0.0-test'
+    Build-DummyExe -OutExe $helloV1 -VersionString 'deadbolt-hello 1.0.0-test'
     Build-DummyExe -OutExe $uiV1 -VersionString 'deadbolt-ui 1.0.0-test'
     Build-DummyExe -OutExe $cliV2 -VersionString 'deadbolt 2.0.0-test'
+    Build-DummyExe -OutExe $helloV2 -VersionString 'deadbolt-hello 2.0.0-test'
     Build-DummyExe -OutExe $uiV2 -VersionString 'deadbolt-ui 2.0.0-test'
 
     $zipV1 = [System.IO.Path]::Combine($TestRoot, 'deadbolt-v1.zip')
     New-ZipFromEntries -ZipPath $zipV1 -Entries @(
         @{ Name = 'deadbolt.exe'; FilePath = $cliV1 },
+        @{ Name = 'deadbolt-hello.exe'; FilePath = $helloV1 },
         @{ Name = 'deadbolt-ui.exe'; FilePath = $uiV1 }
     )
     $shaV1 = (Get-FileHash -LiteralPath $zipV1 -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -316,6 +321,7 @@ try {
     $zipV2 = [System.IO.Path]::Combine($TestRoot, 'deadbolt-v2.zip')
     New-ZipFromEntries -ZipPath $zipV2 -Entries @(
         @{ Name = 'deadbolt.exe'; FilePath = $cliV2 },
+        @{ Name = 'deadbolt-hello.exe'; FilePath = $helloV2 },
         @{ Name = 'deadbolt-ui.exe'; FilePath = $uiV2 }
     )
     $shaV2 = (Get-FileHash -LiteralPath $zipV2 -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -348,6 +354,7 @@ try {
                 -Version '1.0.0-test'
 
             Assert-True ([System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt.exe'))) 'deadbolt.exe missing'
+            Assert-True ([System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt-hello.exe'))) 'deadbolt-hello.exe missing'
             Assert-True ([System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt-ui.exe'))) 'deadbolt-ui.exe missing'
             Assert-True ([System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'uninstall.ps1'))) 'uninstall.ps1 missing'
 
@@ -568,8 +575,10 @@ try {
 
             # Both new binaries must be v2 (no mixed-version pair).
             $cliVer = (& $installedCli --version | Out-String).Trim()
+            $helloVer = (& ([System.IO.Path]::Combine($installDir, 'deadbolt-hello.exe')) --version | Out-String).Trim()
             $uiVer = (& $installedUi --version | Out-String).Trim()
             Assert-True ($cliVer -eq 'deadbolt 2.0.0-test') "expected v2 CLI, got '$cliVer'"
+            Assert-True ($helloVer -eq 'deadbolt-hello 2.0.0-test') "expected v2 Hello helper, got '$helloVer'"
             Assert-True ($uiVer -eq 'deadbolt-ui 2.0.0-test') "expected v2 UI, got '$uiVer'"
 
             # Re-running install must NOT duplicate PATH entry.
@@ -606,6 +615,7 @@ try {
         & $uninstallScript -EnvRegistrySubKey $RegSubKey -ShortcutPath $shortcutPath | Out-Null
 
         Assert-True (-not [System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt.exe'))) 'deadbolt.exe still exists after uninstall'
+        Assert-True (-not [System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt-hello.exe'))) 'deadbolt-hello.exe still exists after uninstall'
         Assert-True (-not [System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt-ui.exe'))) 'deadbolt-ui.exe still exists after uninstall'
         Assert-True (-not [System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'deadbolt.old.exe'))) 'deadbolt.old.exe still exists after uninstall'
         Assert-True (-not [System.IO.File]::Exists([System.IO.Path]::Combine($installDir, 'install.json'))) 'install.json still exists after uninstall'

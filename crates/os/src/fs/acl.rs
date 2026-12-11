@@ -405,7 +405,7 @@ pub struct SecurityDescriptor {
 }
 
 impl SecurityDescriptor {
-    fn from_acl(acl: OwnedAcl) -> io::Result<Self> {
+    pub(crate) fn from_acl(acl: OwnedAcl) -> io::Result<Self> {
         // SAFETY: `SECURITY_DESCRIPTOR` is plain C POD; zero-init before
         // `InitializeSecurityDescriptor`.
         let mut sd = Box::new(unsafe { std::mem::zeroed::<SECURITY_DESCRIPTOR>() });

@@ -89,23 +89,99 @@ fn is_enrolled(list: &[Enrolled], id: ProfileId) -> bool {
 }
 
 /// What a browser host may ask for a profile that isn't enrolled: whether
-/// Deadbolt runs and is locked, to unlock it with Touch ID, to watch for
-/// that, to open the app, to enroll, and a generator's rules for a field
-/// (which reads nothing of the vault, and works while it's locked).
+/// Deadbolt runs and is locked, to watch for that, to open the app, to enroll,
+/// and a generator's rules for a field (which reads nothing of the vault, and
+/// works while it's locked). On Windows, `UnlockBiometric` is NOT open to
+/// unenrolled browser profiles (preventing prompt-bombing Windows Hello);
+/// enrolled profiles are checked while locked via `state/enrolled-profiles`.
 fn open_to_unenrolled(command: &Command) -> bool {
-    matches!(
-        command,
+    match command {
         Command::Status
-            | Command::UnlockBiometric { .. }
-            | Command::Watch { .. }
-            | Command::AppActivate { .. }
-            | Command::BrowserEnroll
-            | Command::BrowserProfile
-            | Command::SiteGenerateCheck { .. }
-    )
+        | Command::Watch { .. }
+        | Command::AppActivate { .. }
+        | Command::BrowserEnroll
+        | Command::BrowserProfile
+        | Command::SiteGenerateCheck { .. } => true,
+        #[cfg(not(windows))]
+        Command::UnlockBiometric { .. } => true,
+        _ => false,
+    }
+}
+
+/// Syncs `list` into the locked-readable `state/enrolled-profiles` HMAC cache:
+/// `[32B random device_hmac_key, HMAC-SHA256(key, profile_id)...]` with a
+/// protected NTFS DACL on Windows.
+#[cfg(windows)]
+fn write_enrolled_profiles_cache(path: &std::path::Path, list: &[Enrolled]) {
+    use std::io::Write;
+    let res = (|| -> std::io::Result<()> {
+        if list.is_empty() {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                other => return other,
+            }
+        }
+        let mut key = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(key.as_mut_slice()).map_err(std::io::Error::other)?;
+        let mut buf = Vec::with_capacity(32 + list.len() * 32);
+        buf.extend_from_slice(key.as_slice());
+        for entry in list {
+            if let Ok(raw_id) = deadbolt_engine::unhex::<32>(&entry.id) {
+                let tag = super::biometric::hmac_sha256(key.as_slice(), &raw_id);
+                buf.extend_from_slice(tag.as_slice());
+            }
+        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        deadbolt_os::fs::create_private_dir_all(parent)?;
+        let (mut file, tmp) = deadbolt_os::fs::create_private_temp_file(parent, ".profiles-")?;
+        let written = (|| -> std::io::Result<()> {
+            file.write_all(&buf)?;
+            deadbolt_os::fs::sync_file(&file)?;
+            drop(file);
+            deadbolt_os::fs::replace_file_atomic(&tmp, path)
+        })();
+        if written.is_err() {
+            drop(deadbolt_os::fs::delete_posix(&tmp));
+        }
+        written
+    })();
+    if let Err(err) = res {
+        tracing::warn!("updating state/enrolled-profiles cache: {err}");
+    }
+}
+
+/// Constant-time membership check against `state/enrolled-profiles` while the
+/// vault is locked on Windows.
+#[cfg(windows)]
+fn is_enrolled_in_locked_cache(path: &std::path::Path, id: ProfileId) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    if bytes.len() < 64 || !(bytes.len() - 32).is_multiple_of(32) {
+        return false;
+    }
+    let key = &bytes[..32];
+    let want = super::biometric::hmac_sha256(key, &id.0);
+    let mut found = subtle::Choice::from(0u8);
+    for tag in bytes[32..].as_chunks::<32>().0 {
+        found |= tag.ct_eq(want.as_slice());
+    }
+    bool::from(found)
 }
 
 impl Daemon {
+    /// Syncs enrolled browser profiles from the open store into the
+    /// locked-readable `state/enrolled-profiles` cache on Windows.
+    #[cfg(windows)]
+    pub(super) fn sync_enrolled_profiles_cache(&self, s: &Session) {
+        if let Ok(list) = load(s) {
+            write_enrolled_profiles_cache(&self.paths.enrolled_profiles(), &list);
+        }
+    }
+
     /// Refuses (`not-enrolled`) what a browser host asks for a profile the
     /// person hasn't enrolled. A browser host, and any caller that presents
     /// a profile, is held to it; anyone else is a caller, as before.
@@ -129,6 +205,18 @@ impl Daemon {
         let id = profile
             .ok_or_else(not_enrolled)
             .and_then(|p| ProfileId::of(p).map_err(|_| not_enrolled()))?;
+        #[cfg(windows)]
+        if matches!(command, Command::UnlockBiometric { .. }) {
+            let enrolled = match self.with(|s| Ok(is_enrolled(&load(s)?, id))) {
+                Ok(v) => v,
+                Err(_) => is_enrolled_in_locked_cache(&self.paths.enrolled_profiles(), id),
+            };
+            return if enrolled {
+                Ok(())
+            } else {
+                Err(not_enrolled())
+            };
+        }
         if self.with(|s| Ok(is_enrolled(&load(s)?, id)))? {
             Ok(())
         } else {
@@ -188,6 +276,8 @@ impl Daemon {
                 list.truncate(MAX_PROFILES);
                 set_json(s.store(), META, &list)?;
             }
+            #[cfg(windows)]
+            write_enrolled_profiles_cache(&self.paths.enrolled_profiles(), &list);
             Ok(())
         })?;
         tracing::info!(profile = %id.short(), "enrolled a browser profile");
@@ -286,6 +376,8 @@ impl Daemon {
                 [one] => {
                     let removed = list.remove(*one);
                     set_json(s.store(), META, &list)?;
+                    #[cfg(windows)]
+                    write_enrolled_profiles_cache(&self.paths.enrolled_profiles(), &list);
                     self.watchers.drop_browser_profile(&removed.id);
                     Ok(Reply::Done)
                 }

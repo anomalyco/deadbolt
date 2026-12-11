@@ -180,7 +180,8 @@ impl Daemon {
                 })
             }
             Command::UnlockBiometric { timeout_secs } => {
-                self.unlock_biometric_for(ctx.conv, timeout_secs, UNLOCK_REASON)
+                let caller_pid = (ctx.caller.pid != 0).then_some(ctx.caller.pid);
+                self.unlock_biometric_for_caller(ctx.conv, timeout_secs, UNLOCK_REASON, caller_pid)
                     .await?;
                 Ok(Reply::Done)
             }

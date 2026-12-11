@@ -385,6 +385,31 @@ pub fn inspect_authenticode(path: &Path) -> io::Result<AuthenticodeInfo> {
     run_wvt_on_handle(handle.as_handle(), &wide)
 }
 
+/// Verifies an already-opened, `FILE_SHARE_READ`-pinned file handle's offline
+/// Authenticode signature, enforcing Code Signing EKU (`1.3.6.1.5.5.7.3.3`)
+/// and requiring the primary signer leaf SHA-256 thumbprint to appear in
+/// `allowed_leaf_sha256`.
+pub(crate) fn verify_handle_pinned(
+    handle: BorrowedHandle<'_>,
+    wide_path_nul: &[u16],
+    allowed_leaf_sha256: &[[u8; 32]],
+) -> io::Result<AuthenticodeInfo> {
+    if allowed_leaf_sha256.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "allowed_leaf_sha256 allowlist must not be empty",
+        ));
+    }
+    let info = run_wvt_on_handle(handle, wide_path_nul)?;
+    if !allowed_leaf_sha256.contains(&info.leaf_sha256) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "signer leaf SHA-256 thumbprint is not in allowed_leaf_sha256",
+        ));
+    }
+    Ok(info)
+}
+
 /// Verifies `path`'s offline Authenticode signature on a `FILE_SHARE_READ`-pinned
 /// handle, enforces Code Signing EKU (`1.3.6.1.5.5.7.3.3`), and requires the
 /// primary signer leaf certificate's SHA-256 thumbprint to appear in

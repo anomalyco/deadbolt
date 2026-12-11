@@ -769,7 +769,12 @@ pub fn launch() -> Launch {
     deadbolt_client::set_daemon_check(Box::new(move |socket| {
         use deadbolt_client::peer::{Accepted, check};
         if check(&socket, &expected)? == Accepted::Expected {
-            crate::enclave::verify(&expected.with_file_name("deadbolt-enclave"))?;
+            let helper_name = if cfg!(windows) {
+                "deadbolt-hello.exe"
+            } else {
+                "deadbolt-enclave"
+            };
+            crate::enclave::verify(&expected.with_file_name(helper_name))?;
         }
         Ok(())
     }));

@@ -30,8 +30,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
 use windows_sys::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
@@ -39,11 +45,15 @@ use windows_sys::Win32::System::Power::{
     PowerUnregisterSuspendResumeNotification,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
-    WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
+    NOTIFY_FOR_THIS_SESSION, ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+    WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSClientProtocolType, WTSFreeMemory,
+    WTSGetActiveConsoleSessionId, WTSINFOEXW, WTSQuerySessionInformationW,
     WTSRegisterSessionNotification, WTSSessionInfoEx, WTSUnRegisterSessionNotification,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_CALLBACK, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -179,6 +189,249 @@ pub fn query_session_locked() -> io::Result<bool> {
     // Fail closed: only explicit `WTS_SESSIONSTATE_UNLOCK` (1) is unlocked;
     // `WTS_SESSIONSTATE_LOCK` (0) and `WTS_SESSIONSTATE_UNKNOWN` (-1) are locked.
     Ok(session_flags_locked(flags))
+}
+
+/// `SystemBootEnvironmentInformation` (class 90) for `NtQuerySystemInformation`.
+const SYSTEM_BOOT_ENVIRONMENT_INFORMATION_CLASS: i32 = 90;
+const INVALID_SESSION_ID: u32 = 0xFFFF_FFFF;
+
+/// Raw inputs for deriving the Windows boot + logon session anchor:
+/// `boot_guid` (`NtQuerySystemInformation(90)`), `logon_luid` (`TokenStatistics`
+/// `AuthenticationId`), and `session_id` (`ProcessIdToSessionId`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionAnchorInputs {
+    pub boot_guid: [u8; 16],
+    pub logon_luid: u64,
+    pub session_id: u32,
+}
+
+/// Snapshot of the daemon's WTS session state used to gate quick unlock on an
+/// active, unlocked, physical (non-RDP) console session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionDetails {
+    pub daemon_session_id: u32,
+    pub active_console_session_id: u32,
+    /// `0` = physical console, `1` = ICA, `2` = RDP.
+    pub client_protocol_type: u16,
+    /// `WTSActive` (`0`) when active.
+    pub connect_state: i32,
+    /// `WTS_SESSIONSTATE_UNLOCK` (`1`) when unlocked; `0` = locked, `-1` = unknown.
+    pub session_flags: i32,
+}
+
+/// Pure predicate checking that `details` represents an active, unlocked,
+/// physical console session matching `caller_session_id` (when known).
+/// Fails closed on RDP (`client_protocol_type != 0`), locked/unknown
+/// `session_flags != 1`, inactive state, or session mismatch.
+pub fn is_physical_unlocked_console(
+    details: &SessionDetails,
+    caller_session_id: Option<u32>,
+) -> bool {
+    if details.daemon_session_id == INVALID_SESSION_ID
+        || details.active_console_session_id == INVALID_SESSION_ID
+    {
+        return false;
+    }
+    if details.daemon_session_id != details.active_console_session_id {
+        return false;
+    }
+    if let Some(caller) = caller_session_id
+        && caller != details.daemon_session_id
+    {
+        return false;
+    }
+    details.client_protocol_type == 0
+        && details.connect_state == WTSActive
+        && !session_flags_locked(details.session_flags)
+}
+
+/// Queries the WTS session ID of `pid`.
+pub fn process_session_id(pid: u32) -> io::Result<u32> {
+    let mut sid: u32 = INVALID_SESSION_ID;
+    // SAFETY: `sid` is a valid writable `u32` out-parameter.
+    if unsafe { ProcessIdToSessionId(pid, &raw mut sid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(sid)
+}
+
+/// Queries the current boot's `BootIdentifier` GUID via
+/// `NtQuerySystemInformation(SystemBootEnvironmentInformation = 90)`.
+pub fn query_boot_identifier() -> io::Result<[u8; 16]> {
+    #[repr(C)]
+    struct BootEnvInfo {
+        boot_identifier: [u8; 16],
+        firmware_type: u32,
+        _pad: u32,
+        boot_flags: u64,
+    }
+    let mut info = BootEnvInfo {
+        boot_identifier: [0u8; 16],
+        firmware_type: 0,
+        _pad: 0,
+        boot_flags: 0,
+    };
+    let mut ret_len: u32 = 0;
+    let info_len = u32::try_from(size_of::<BootEnvInfo>())
+        .map_err(|_| io::Error::other("BootEnvInfo size overflow"))?;
+    // SAFETY: `info` is writable for `info_len` bytes and matches
+    // `SYSTEM_BOOT_ENVIRONMENT_INFORMATION` (class 90).
+    let status = unsafe {
+        NtQuerySystemInformation(
+            SYSTEM_BOOT_ENVIRONMENT_INFORMATION_CLASS,
+            (&raw mut info).cast::<c_void>(),
+            info_len,
+            &raw mut ret_len,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    if (ret_len as usize) < 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SystemBootEnvironmentInformation returned fewer than 16 bytes",
+        ));
+    }
+    Ok(info.boot_identifier)
+}
+
+/// Queries the current process token's logon `AuthenticationId` LUID via
+/// `GetTokenInformation(TokenStatistics)`.
+pub fn query_logon_luid() -> io::Result<u64> {
+    // SAFETY: `GetCurrentProcess` returns the current process pseudo-handle.
+    let process = unsafe { GetCurrentProcess() };
+    let mut raw_token: HANDLE = ptr::null_mut();
+    // SAFETY: opens current process token with `TOKEN_QUERY`.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw_token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw_token` was just returned by `OpenProcessToken`.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw_token) };
+    // SAFETY: `TOKEN_STATISTICS` is plain C POD.
+    let mut stats: TOKEN_STATISTICS = unsafe { std::mem::zeroed() };
+    let mut ret_len: u32 = 0;
+    let stats_len = u32::try_from(size_of::<TOKEN_STATISTICS>())
+        .map_err(|_| io::Error::other("TOKEN_STATISTICS size overflow"))?;
+    // SAFETY: `token` is open with `TOKEN_QUERY` and `stats` is writable for `stats_len` bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenStatistics,
+            (&raw mut stats).cast::<c_void>(),
+            stats_len,
+            &raw mut ret_len,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let hi = u64::from(stats.AuthenticationId.HighPart as u32);
+    let lo = u64::from(stats.AuthenticationId.LowPart);
+    Ok((hi << 32) | lo)
+}
+
+/// Collects `BootIdentifier`, logon `AuthenticationId` LUID, and current WTS
+/// session ID to form a per-boot, per-logon session anchor.
+pub fn query_session_anchor_inputs() -> io::Result<SessionAnchorInputs> {
+    let boot_guid = query_boot_identifier()?;
+    let logon_luid = query_logon_luid()?;
+    // SAFETY: `GetCurrentProcessId` takes no arguments.
+    let session_id = process_session_id(unsafe { GetCurrentProcessId() })?;
+    Ok(SessionAnchorInputs {
+        boot_guid,
+        logon_luid,
+        session_id,
+    })
+}
+
+/// Queries live WTS session details (`WTSSessionInfoEx`, `WTSClientProtocolType`,
+/// own session ID, and active physical console session ID).
+pub fn query_session_details() -> io::Result<SessionDetails> {
+    // SAFETY: `GetCurrentProcessId` takes no arguments.
+    let daemon_session_id = process_session_id(unsafe { GetCurrentProcessId() })?;
+    // SAFETY: `WTSGetActiveConsoleSessionId` takes no arguments.
+    let active_console_session_id = unsafe { WTSGetActiveConsoleSessionId() };
+
+    struct WtsGuard(*mut c_void);
+    impl Drop for WtsGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `WTSQuerySessionInformationW`.
+                unsafe { WTSFreeMemory(self.0) };
+            }
+        }
+    }
+
+    // 1. Query `WTSClientProtocolType` (0 = console, 1 = ICA, 2 = RDP).
+    let mut proto_buf: *mut u16 = ptr::null_mut();
+    let mut proto_bytes: u32 = 0;
+    // SAFETY: `proto_buf` and `proto_bytes` are valid out-parameters.
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSClientProtocolType,
+            &raw mut proto_buf,
+            &raw mut proto_bytes,
+        )
+    };
+    if ok == 0 || proto_buf.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let _proto_guard = WtsGuard(proto_buf.cast::<c_void>());
+    if (proto_bytes as usize) < size_of::<u16>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "WTSClientProtocolType buffer too small",
+        ));
+    }
+    // SAFETY: `proto_buf` contains at least 2 bytes populated by `WTSQuerySessionInformationW`.
+    let client_protocol_type = unsafe { ptr::read_unaligned(proto_buf) };
+
+    // 2. Query `WTSSessionInfoEx` for `SessionState` and `SessionFlags`.
+    let mut ex_buf: *mut u16 = ptr::null_mut();
+    let mut ex_bytes: u32 = 0;
+    // SAFETY: `ex_buf` and `ex_bytes` are valid out-parameters.
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &raw mut ex_buf,
+            &raw mut ex_bytes,
+        )
+    };
+    if ok == 0 || ex_buf.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let _ex_guard = WtsGuard(ex_buf.cast::<c_void>());
+    if (ex_bytes as usize) < size_of::<WTSINFOEXW>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "WTSSessionInfoEx buffer smaller than WTSINFOEXW",
+        ));
+    }
+    // SAFETY: `ex_buf` contains at least `size_of::<WTSINFOEXW>()` bytes.
+    let info = unsafe { ptr::read_unaligned(ex_buf.cast::<WTSINFOEXW>()) };
+    if info.Level != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected WTSSessionInfoEx level {}", info.Level),
+        ));
+    }
+    // SAFETY: `info.Level == 1` guarantees `WTSInfoExLevel1` is the active union arm.
+    let connect_state = unsafe { info.Data.WTSInfoExLevel1.SessionState };
+    // SAFETY: `info.Level == 1` guarantees `WTSInfoExLevel1` is the active union arm.
+    let session_flags = unsafe { info.Data.WTSInfoExLevel1.SessionFlags };
+
+    Ok(SessionDetails {
+        daemon_session_id,
+        active_console_session_id,
+        client_protocol_type,
+        connect_state,
+        session_flags,
+    })
 }
 
 /// Computes elapsed HID idle duration from `GetLastInputInfo` using 32-bit
@@ -546,5 +799,75 @@ mod tests {
         let before: u32 = u32::MAX - 500;
         let after: u32 = 1000;
         assert_eq!(after.wrapping_sub(before), 1501);
+    }
+
+    #[test]
+    fn session_anchor_inputs_are_populated_and_stable() {
+        let a = query_session_anchor_inputs().unwrap();
+        let b = query_session_anchor_inputs().unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a.boot_guid, [0u8; 16]);
+        assert_ne!(a.logon_luid, 0);
+    }
+
+    #[test]
+    fn physical_console_predicate_refuses_rdp_locked_unknown_and_mismatch() {
+        let ok = SessionDetails {
+            daemon_session_id: 1,
+            active_console_session_id: 1,
+            client_protocol_type: 0,
+            connect_state: WTSActive,
+            session_flags: WTS_SESSIONSTATE_UNLOCK as i32,
+        };
+        assert!(is_physical_unlocked_console(&ok, None));
+        assert!(is_physical_unlocked_console(&ok, Some(1)));
+        // Mismatched caller session refused.
+        assert!(!is_physical_unlocked_console(&ok, Some(2)));
+        // RDP (2) and ICA (1) refused.
+        assert!(!is_physical_unlocked_console(
+            &SessionDetails {
+                client_protocol_type: 2,
+                ..ok
+            },
+            Some(1)
+        ));
+        assert!(!is_physical_unlocked_console(
+            &SessionDetails {
+                client_protocol_type: 1,
+                ..ok
+            },
+            Some(1)
+        ));
+        // Locked (0) and UNKNOWN (-1) refused.
+        assert!(!is_physical_unlocked_console(
+            &SessionDetails {
+                session_flags: 0,
+                ..ok
+            },
+            Some(1)
+        ));
+        assert!(!is_physical_unlocked_console(
+            &SessionDetails {
+                session_flags: -1,
+                ..ok
+            },
+            Some(1)
+        ));
+        // Disconnected / inactive state refused.
+        assert!(!is_physical_unlocked_console(
+            &SessionDetails {
+                connect_state: 4,
+                ..ok
+            },
+            Some(1)
+        ));
+        // Non-console session refused.
+        assert!(!is_physical_unlocked_console(
+            &SessionDetails {
+                active_console_session_id: 2,
+                ..ok
+            },
+            Some(1)
+        ));
     }
 }

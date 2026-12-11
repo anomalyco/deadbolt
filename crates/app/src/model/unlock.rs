@@ -241,6 +241,10 @@ pub(super) fn biometric_unlock_message(
         UnlockMethod::DeviceSession => {
             Some("Couldn't unlock automatically. Enter your passphrase.".into())
         }
-        _ => Some("Touch ID couldn't unlock this device. Enter your passphrase.".into()),
+        _ => Some(if cfg!(windows) {
+            "Windows Hello couldn't unlock this PC. Enter your passphrase.".into()
+        } else {
+            "Touch ID couldn't unlock this device. Enter your passphrase.".into()
+        }),
     }
 }

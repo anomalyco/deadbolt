@@ -150,7 +150,8 @@ impl Daemon {
                 boot_uuid: override_val.then_some([0x5a; 16]),
             };
         }
-        tokio::task::spawn_blocking(biometric::refresh_status)
+        let data_dir = self.paths.data.clone();
+        tokio::task::spawn_blocking(move || biometric::refresh_status_for(&data_dir))
             .await
             .unwrap_or_default()
     }
