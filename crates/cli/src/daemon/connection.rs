@@ -6,9 +6,18 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{mpsc, watch};
+
+#[cfg(unix)]
+pub(super) type Stream = UnixStream;
+#[cfg(unix)]
+pub(crate) type WriteHalf = tokio::net::unix::OwnedWriteHalf;
+#[cfg(windows)]
+pub(super) type Stream = tokio::net::windows::named_pipe::NamedPipeServer;
+#[cfg(windows)]
+pub(crate) type WriteHalf = tokio::io::WriteHalf<Stream>;
 use zeroize::Zeroizing;
 
 use super::{AbortOnDrop, Daemon, ErrorCode, IO_TIMEOUT, fail, macos_autofill};
@@ -106,7 +115,7 @@ pub(super) fn invalid_request(error: &serde_json::Error) -> anyhow::Error {
 
 /// One control connection: sends events and reads answers.
 pub struct Conversation {
-    pub(crate) write: tokio::sync::Mutex<OwnedWriteHalf>,
+    pub(crate) write: tokio::sync::Mutex<WriteHalf>,
     pub(crate) answers: tokio::sync::Mutex<mpsc::Receiver<Answer>>,
     pub(crate) closed: watch::Receiver<bool>,
 }
@@ -144,28 +153,56 @@ impl Conversation {
 }
 
 impl Daemon {
-    pub(super) async fn handle(self: Arc<Self>, stream: UnixStream, max_line: usize) -> Result<()> {
+    pub(super) async fn handle(self: Arc<Self>, stream: Stream, max_line: usize) -> Result<()> {
         self.handle_on(stream, max_line, macos_autofill::SocketKind::Control)
             .await
     }
 
     pub(super) async fn handle_on(
         self: Arc<Self>,
-        stream: UnixStream,
+        stream: Stream,
         max_line: usize,
         socket: macos_autofill::SocketKind,
     ) -> Result<()> {
-        // The socket's directory keeps other users out; this holds even if
-        // it didn't. (macOS keeps a peer's uid, but not its audit token, once
-        // it hangs up.)
-        match deadbolt_client::peer::uid(&stream) {
-            Ok(uid) if uid == rustix::process::getuid().as_raw() => {}
-            Ok(uid) => bail!("refused a connection from uid {uid}: not this user"),
-            Err(error) => bail!("refused a connection: reading its credentials: {error}"),
-        }
-        let peer = deadbolt_client::peer::Peer::of(&stream);
-        let (read, write) = stream.into_split();
-        let mut read = BufReader::new(read);
+        #[cfg(unix)]
+        let (peer, mut read, write) = {
+            // The socket's directory keeps other users out; this holds even if
+            // it didn't. (macOS keeps a peer's uid, but not its audit token, once
+            // it hangs up.)
+            match deadbolt_client::peer::uid(&stream) {
+                Ok(uid) if uid == rustix::process::getuid().as_raw() => {}
+                Ok(uid) => bail!("refused a connection from uid {uid}: not this user"),
+                Err(error) => bail!("refused a connection: reading its credentials: {error}"),
+            }
+            let peer = deadbolt_client::peer::Peer::of(&stream);
+            let (read, write) = stream.into_split();
+            (peer, BufReader::new(read), write)
+        };
+        #[cfg(windows)]
+        let (peer, mut read, write) = {
+            use std::os::windows::io::AsHandle;
+            let peer_handle = stream
+                .as_handle()
+                .try_clone_to_owned()
+                .map_err(|error| anyhow::anyhow!("cloning pipe handle: {error}"))?;
+            let (read, write) = tokio::io::split(stream);
+            let mut read = BufReader::new(read);
+            // Win32 requires reading at least one byte from a Named Pipe before
+            // `ImpersonateNamedPipeClient` succeeds. Peek via `fill_buf` so we
+            // authenticate Medium+ IL and exact `TokenUser` SID before parsing
+            // any request or reading further bytes.
+            let peek = tokio::time::timeout(IO_TIMEOUT, read.fill_buf()).await??;
+            if peek.is_empty() {
+                return Ok(());
+            }
+            let peer = match deadbolt_client::peer::Peer::of_client(&peer_handle) {
+                Ok(peer) if peer.is_same_user() => Ok(peer),
+                Ok(peer) => bail!("refused a connection from pid {}: not this user", peer.pid),
+                Err(error) => bail!("refused a connection: reading its credentials: {error}"),
+            };
+            drop(peer_handle);
+            (peer, read, write)
+        };
         let request =
             match tokio::time::timeout(IO_TIMEOUT, request_line(&mut read, max_line)).await? {
                 Ok(Some(line)) => {

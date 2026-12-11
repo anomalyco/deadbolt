@@ -118,6 +118,11 @@ impl World {
                         dirs.push(file.path());
                         continue;
                     }
+                    // On Windows, a held mandatory lock file rejects concurrent reads
+                    // with ERROR_LOCK_VIOLATION (os error 33); it is always empty.
+                    if file.file_name() == deadbolt_pack::names::LOCK {
+                        continue;
+                    }
                     // All filesystem mutations are through these real stores. An
                     // unchanged file retains the previous step's successful scan.
                     let meta = file.metadata()?;

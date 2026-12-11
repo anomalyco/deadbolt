@@ -283,6 +283,7 @@ fn clean_label(s: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::sync::Arc;
 

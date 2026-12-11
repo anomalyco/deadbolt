@@ -50,10 +50,8 @@ http-body-util = "0.1.5"
 hyper = { version = "1.12", features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 rpassword = "7.5.4"
-rustix = { workspace = true, features = ["process", "stdio", "system"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-sigpipe = "0.1.3"
 subtle = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "process"] }
 toml = "1.1.6"
@@ -61,8 +59,6 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zeroize = { workspace = true, features = ["serde"] }
 csv = "1.4"
-# Its own memory and CPU (the daemon), and a counting allocator in dev builds.
-procwatch = { workspace = true }
 url = { workspace = true }
 sha2 = { workspace = true, features = ["alloc", "oid"] }
 # `deadbolt update`: both are already in the tree through iroh, with ring.
@@ -74,6 +70,12 @@ zip = { version = "9.1", default-features = false, features = ["deflate-flate2-z
 # DELETABLE(v1-migrate): the v1 store.redb's database and record cipher.
 redb = { version = "4.4", optional = true }
 chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process", "stdio", "system"] }
+sigpipe = "0.1.3"
+# Its own memory and CPU (the daemon), and a counting allocator in dev builds.
+procwatch = { workspace = true }
 
 [dev-dependencies]
 p256 = { workspace = true, features = ["ecdsa", "pkcs8"] }

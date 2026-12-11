@@ -1,6 +1,7 @@
 //! How the running `deadbolt` is installed, and the package manager that
 //! updates it.
 
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -38,12 +39,26 @@ pub(super) struct FileMeta {
 }
 
 impl FileMeta {
+    #[cfg(unix)]
     fn from_metadata(meta: &std::fs::Metadata) -> Self {
         let kind = meta.file_type();
         Self {
             uid: meta.uid(),
             gid: meta.gid(),
             mode: meta.mode(),
+            is_file: kind.is_file(),
+            is_symlink: kind.is_symlink(),
+            len: meta.len(),
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        let kind = meta.file_type();
+        Self {
+            uid: 0,
+            gid: 0,
+            mode: 0o600,
             is_file: kind.is_file(),
             is_symlink: kind.is_symlink(),
             len: meta.len(),
@@ -111,8 +126,13 @@ pub(super) fn read_receipt(exe: &Path, macos: bool) -> Option<Install> {
         candidates.push(bundle.join("Contents/Resources").join(RECEIPT_FILE));
         candidates.push(bundle.join(RECEIPT_FILE));
     }
-    let euid = rustix::process::geteuid().as_raw();
-    let egid = rustix::process::getegid().as_raw();
+    #[cfg(unix)]
+    let (euid, egid) = (
+        rustix::process::geteuid().as_raw(),
+        rustix::process::getegid().as_raw(),
+    );
+    #[cfg(not(unix))]
+    let (euid, egid) = (0u32, 0u32);
     for path in candidates {
         let Ok(file_raw) = std::fs::symlink_metadata(&path) else {
             continue;
@@ -126,6 +146,18 @@ pub(super) fn read_receipt(exe: &Path, macos: bool) -> Option<Install> {
         if !file_meta.is_file || file_meta.is_symlink || file_meta.len > RECEIPT_LIMIT {
             return None;
         }
+        #[cfg(windows)]
+        let Ok(bytes) = ({
+            use std::io::Read;
+            deadbolt_os::fs::open_read_no_follow(&path).and_then(|mut f| {
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf)?;
+                Ok(buf)
+            })
+        }) else {
+            return None;
+        };
+        #[cfg(not(windows))]
         let Ok(bytes) = std::fs::read(&path) else {
             return None;
         };
@@ -179,6 +211,8 @@ pub(super) fn read_receipt(exe: &Path, macos: bool) -> Option<Install> {
             "pnpm" => Some(Install::Managed(Manager::Pnpm)),
             "bun" => Some(Install::Managed(Manager::Bun)),
             "yarn" => Some(Install::Managed(Manager::Yarn)),
+            "scoop" => Some(Install::Managed(Manager::Scoop)),
+            "winget" => Some(Install::Managed(Manager::WinGet)),
             "nix" => Some(Install::Managed(Manager::Nix)),
             "cargo" => Some(Install::Managed(Manager::Cargo)),
             "system" | "apt" | "rpm" | "aur" => Some(Install::Managed(Manager::System)),
@@ -191,13 +225,15 @@ pub(super) fn read_receipt(exe: &Path, macos: bool) -> Option<Install> {
 /// npm's package, which links to its platform package's `deadbolt`.
 pub(super) const PACKAGE: &str = "@deadbolt/cli";
 /// The platform packages `@deadbolt/cli` installs one of.
-pub(super) const PLATFORM_PACKAGES: [&str; 6] = [
+pub(super) const PLATFORM_PACKAGES: [&str; 8] = [
     "@deadbolt/cli-linux-x64",
     "@deadbolt/cli-linux-arm64",
     "@deadbolt/cli-linux-x64-musl",
     "@deadbolt/cli-linux-arm64-musl",
     "@deadbolt/cli-darwin-arm64",
     "@deadbolt/cli-darwin-x64",
+    "@deadbolt/cli-win32-x64",
+    "@deadbolt/cli-win32-arm64",
 ];
 /// How the running `deadbolt` is installed, which decides what updating it
 /// means.
@@ -219,6 +255,8 @@ pub enum Install {
 pub enum Manager {
     Brew,
     BrewCask,
+    Scoop,
+    WinGet,
     Nix,
     Cargo,
     System,
@@ -259,6 +297,8 @@ impl Manager {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Brew | Self::BrewCask => "Homebrew",
+            Self::Scoop => "Scoop",
+            Self::WinGet => "WinGet",
             Self::Nix => "Nix",
             Self::Cargo => "Cargo",
             Self::System => "its package manager",
@@ -275,6 +315,8 @@ impl Manager {
     fn key(self) -> &'static str {
         match self {
             Self::Brew | Self::BrewCask => "brew",
+            Self::Scoop => "scoop",
+            Self::WinGet => "winget",
             Self::Nix => "nix",
             Self::Cargo => "cargo",
             Self::System => "system",
@@ -359,6 +401,11 @@ pub(super) fn upgrade_command(manager: Manager, version: &str) -> Option<Upgrade
                 "anomalyco/tap/deadbolt".into(),
             ],
         ),
+        Manager::Scoop => ("scoop", vec!["update".into(), "deadbolt".into()]),
+        Manager::WinGet => (
+            "winget",
+            vec!["upgrade".into(), "--id".into(), "Anomaly.Deadbolt".into()],
+        ),
         Manager::Nix | Manager::Cargo | Manager::System | Manager::Package => return None,
     };
     Some(Upgrade {
@@ -409,6 +456,8 @@ pub fn installed_with(key: &str) -> String {
         "direct" | "curl" => "installed with the install script".into(),
         "standalone" => "standalone".into(),
         "brew" => "installed with Homebrew".into(),
+        "scoop" => "installed with Scoop".into(),
+        "winget" => "installed with WinGet".into(),
         "package" => "installed with a JavaScript package manager".into(),
         other => format!("installed with {other}"),
     }
@@ -439,6 +488,13 @@ pub fn classify(exe: &Path, macos: bool, exists: impl Fn(&Path) -> bool) -> Inst
         return Install::App(bundle);
     }
     let text = exe.to_string_lossy();
+    let lower = text.to_ascii_lowercase().replace('\\', "/");
+    if lower.contains("/scoop/apps/deadbolt/") || lower.contains("/scoop/shims/") {
+        return Install::Managed(Manager::Scoop);
+    }
+    if lower.contains("/microsoft/winget/packages/") {
+        return Install::Managed(Manager::WinGet);
+    }
     if exe.components().any(|c| c.as_os_str() == "Cellar") {
         return Install::Managed(Manager::Brew);
     }
@@ -609,7 +665,6 @@ fn wrapper_links(wrapper: &Path, exe: &Path) -> bool {
 /// usual prefixes, as a program started without a login shell's PATH (the
 /// daemon from a launcher) may not find them otherwise.
 pub(super) fn find_program(name: &str, exe: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let mut dirs: Vec<PathBuf> = crate::config::env("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
@@ -628,8 +683,9 @@ pub(super) fn find_program(name: &str, exe: &Path) -> Option<PathBuf> {
             );
             dirs.extend(
                 crate::config::env("HOME")
+                    .or_else(|_| crate::config::env("USERPROFILE"))
                     .ok()
-                    .map(|h| PathBuf::from(h).join(".bun/bin")),
+                    .map(|h| PathBuf::from(h).join(".bun").join("bin")),
             );
         }
         "brew" => dirs.extend(
@@ -642,10 +698,49 @@ pub(super) fn find_program(name: &str, exe: &Path) -> Option<PathBuf> {
         ),
         _ => {}
     }
-    dirs.into_iter()
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(name))
-        .find(|p| {
-            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        dirs.into_iter()
+            .filter(|d| d.is_absolute())
+            .map(|d| d.join(name))
+            .find(|p| {
+                std::fs::metadata(p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+    }
+    #[cfg(windows)]
+    {
+        let pathext = crate::config::env("PATHEXT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        let exts: Vec<String> = pathext
+            .split(';')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_ascii_lowercase())
+            .collect();
+        let has_ext = Path::new(name).extension().is_some();
+        for dir in dirs.into_iter().filter(|d| d.is_absolute()) {
+            if has_ext {
+                let direct = dir.join(name);
+                if std::fs::metadata(&direct).is_ok_and(|m| m.is_file()) {
+                    return Some(direct);
+                }
+            }
+            for ext in &exts {
+                let candidate = dir.join(format!("{name}{ext}"));
+                if std::fs::metadata(&candidate).is_ok_and(|m| m.is_file()) {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dirs;
+        None
+    }
 }

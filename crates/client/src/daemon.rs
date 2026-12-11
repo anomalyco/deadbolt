@@ -690,6 +690,8 @@ fn daemon_command(paths: &Paths, launch: &Launch, log: fs::File) -> Result<Proce
 fn spawn(paths: &Paths, launch: &Launch) -> Result<(), Error> {
     let log = log::open_rotating_log(&paths.log, log::MAX_BYTES)
         .map_err(|e| Error::OpenLog(paths.log.clone(), e))?;
+    #[cfg(windows)]
+    let _no_inherit = deadbolt_os::console::StdioNoInheritGuard::acquire();
     daemon_command(paths, launch, log)?
         .spawn()
         .map_err(|e| Error::Spawn(launch.program.clone(), e))?;

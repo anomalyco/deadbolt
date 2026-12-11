@@ -2,13 +2,21 @@
 //! `deadbolt ssh on`: its `ssh.sock`, the `~/.deadbolt/ssh.sock` link and the
 //! login unit it installed. Each start finds nothing to do after the first.
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 
 use deadbolt_client::paths::Paths;
+#[cfg(unix)]
 use tracing::{info, warn};
 
+#[cfg(not(unix))]
+pub fn run(_paths: &Paths) {}
+
+#[cfg(unix)]
 pub fn run(paths: &Paths) {
     remove(&paths.socket.with_file_name("ssh.sock"));
     // The link and login unit were only ever made for the default store.
@@ -57,9 +65,10 @@ fn remove_login_unit(home: &Path) {
     quietly(Command::new("systemctl").args(["--user", "daemon-reload"]));
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 fn remove_login_unit(_home: &Path) {}
 
+#[cfg(unix)]
 fn quietly(command: &mut Command) {
     drop(
         command
@@ -70,6 +79,7 @@ fn quietly(command: &mut Command) {
     );
 }
 
+#[cfg(unix)]
 fn remove(path: &Path) {
     match fs::remove_file(path) {
         Ok(()) => info!(path = %path.display(), "removed the old SSH agent's file"),

@@ -43,4 +43,9 @@ fn main() {
     };
     println!("cargo:rustc-env=DEADBOLT_BUILD_CHANNEL={channel}");
     println!("cargo:rustc-env=DEADBOLT_LONG_VERSION={long_version}");
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Windows MSVC defaults to a 1 MiB main-thread stack (vs 8 MiB on
+        // macOS/Linux), which debug async futures in `deadbolt daemon` exceed.
+        println!("cargo:rustc-link-arg=/STACK:8388608");
+    }
 }

@@ -1,23 +1,28 @@
-//! Running the daemon: the pid lock, the control socket, and the accept loop
-//! that serves connections until a signal or a `Stop` request.
+//! Running the daemon: the pid lock, the control socket/pipe, and the accept
+//! loop that serves connections until a signal or a `Stop` request.
 
-use std::fs::{self, File, TryLockError};
+#[cfg(unix)]
+use std::fs;
+use std::fs::{File, TryLockError};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use deadbolt_client::telemetry;
+#[cfg(unix)]
 use tokio::net::UnixListener;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
-use super::{
-    AbortOnDrop, DRAIN_TIMEOUT, Daemon, biometric, legacy, macos_autofill, ssh_cleanup, system,
-    updates,
-};
+use super::{AbortOnDrop, DRAIN_TIMEOUT, Daemon, biometric, ssh_cleanup, system, updates};
+#[cfg(unix)]
+use super::{legacy, macos_autofill};
 use crate::client::version;
 use crate::paths::Paths;
 use crate::protocol::MAX_LINE;
@@ -86,10 +91,11 @@ impl AcceptBackoff {
 #[cfg(target_os = "linux")]
 const SOCKET_PATH_MAX: usize = 107;
 /// See [`SOCKET_PATH_MAX`]: macOS's `sun_path`, without its NUL.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 const SOCKET_PATH_MAX: usize = macos_autofill::SUN_PATH_MAX;
 
 /// Refuses a socket path Unix can't hold ([`SOCKET_PATH_MAX`]).
+#[cfg(unix)]
 fn check_socket_path(path: &Path) -> Result<()> {
     let len = path.as_os_str().as_encoded_bytes().len();
     if len > SOCKET_PATH_MAX {
@@ -103,9 +109,22 @@ fn check_socket_path(path: &Path) -> Result<()> {
 
 /// Runs the daemon until it's stopped. `old_name`: an older build's update
 /// started it as `deadbolt agent` and waits for it at the old socket
-/// ([`legacy`]).
+/// ([`legacy`], Unix only).
 pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
     harden();
+    #[cfg(unix)]
+    {
+        Box::pin(serve_unix(paths, old_name)).await
+    }
+    #[cfg(windows)]
+    {
+        let _ = old_name;
+        Box::pin(serve_windows(paths)).await
+    }
+}
+
+#[cfg(unix)]
+async fn serve_unix(paths: Paths, old_name: bool) -> Result<()> {
     check_socket_path(&paths.socket)?;
     let runtime = paths.socket.parent().context("socket has no parent")?;
     fs::DirBuilder::new()
@@ -173,7 +192,7 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
         kdf_cost_kib = kdf_cost,
         "daemon started"
     );
-    let (system, events) = mpsc::channel(8);
+    let (system, events) = mpsc::channel(64);
     let _sources = system::spawn(system);
     let _follow = AbortOnDrop(tokio::spawn(daemon.clone().follow_system(events)));
     let _updates = AbortOnDrop(tokio::spawn(updates::run(daemon.clone())));
@@ -276,11 +295,166 @@ pub async fn serve(paths: Paths, old_name: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+async fn serve_windows(paths: Paths) -> Result<()> {
+    let runtime = paths.lock.parent().context("lock has no parent")?;
+    deadbolt_os::fs::create_private_dir_all(runtime)
+        .with_context(|| format!("creating {}", runtime.display()))?;
+    deadbolt_client::paths::secure_dir(runtime)
+        .with_context(|| format!("checking {}", runtime.display()))?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&paths.lock)
+        .with_context(|| format!("opening {}", paths.lock.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => bail!(
+            "the daemon is already running (pipe {}, log {})",
+            paths.socket.display(),
+            paths.log.display()
+        ),
+        Err(TryLockError::Error(error)) => return Err(error).context("locking the daemon"),
+    }
+    let mut listener = Some(
+        deadbolt_os::net::create_named_pipe_server(&paths.socket, true)
+            .with_context(|| format!("binding {}", paths.socket.display()))?,
+    );
+
+    let env = crate::config::Environment::load();
+    let local_net = env.local_net;
+    let kdf_cost = env.kdf.m_cost_kib;
+    let socket = paths.socket.clone();
+    let log = paths.log.clone();
+    drop(
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio::task::spawn_blocking(biometric::refresh_status),
+        )
+        .await,
+    );
+    ssh_cleanup::run(&paths);
+    let daemon = Daemon::new(paths, local_net, env.kdf);
+    info!(
+        pid = std::process::id(),
+        version = %version(),
+        local_net,
+        socket = %socket.display(),
+        log = %log.display(),
+        filter = crate::active_filter(),
+        telemetry = telemetry::active_endpoint().is_some(),
+        kdf_cost_kib = kdf_cost,
+        "daemon started"
+    );
+    let (system, events) = mpsc::channel(64);
+    let _sources = system::spawn(system);
+    let _follow = AbortOnDrop(tokio::spawn(daemon.clone().follow_system(events)));
+    let _updates = AbortOnDrop(tokio::spawn(updates::run(daemon.clone())));
+
+    let mut connections = JoinSet::new();
+    let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+    let mut ctrl_close = tokio::signal::windows::ctrl_close()?;
+    let mut ctrl_shutdown = tokio::signal::windows::ctrl_shutdown()?;
+    let _idle = AbortOnDrop(tokio::spawn({
+        let daemon = daemon.clone();
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                daemon.check_idle().await;
+            }
+        }
+    }));
+    #[cfg(debug_assertions)]
+    let _test_parent = watch_test_parent(&daemon);
+    let mut control_errors = AcceptBackoff::default();
+    'accept: loop {
+        let Some(server) = listener.as_ref() else {
+            break;
+        };
+        tokio::select! {
+            connected = server.connect() => {
+                match connected {
+                    Ok(()) => {
+                        control_errors.accepted();
+                        // CRITICAL: create the next listening pipe instance
+                        // synchronously BEFORE spawning the connection handler
+                        // so a burst of concurrent clients never hits
+                        // `ERROR_FILE_NOT_FOUND` (pipe vanished between
+                        // connects).
+                        let Some(client_pipe) = listener.take() else {
+                            break 'accept;
+                        };
+                        match deadbolt_os::net::create_named_pipe_server(&socket, false) {
+                            Ok(next) => {
+                                listener = Some(next);
+                                let daemon = daemon.clone();
+                                connections.spawn(async move { daemon.handle(client_pipe, MAX_LINE).await });
+                            }
+                            Err(error) => {
+                                let wait = control_errors.failed("control", &error);
+                                let daemon_for_conn = daemon.clone();
+                                connections.spawn(async move {
+                                    daemon_for_conn.handle(client_pipe, MAX_LINE).await
+                                });
+                                tokio::select! {
+                                    () = tokio::time::sleep(wait) => {}
+                                    _ = daemon.shutdown.notified() => break 'accept,
+                                }
+                                loop {
+                                    match deadbolt_os::net::create_named_pipe_server(&socket, false) {
+                                        Ok(next) => {
+                                            listener = Some(next);
+                                            break;
+                                        }
+                                        Err(retry_err) => {
+                                            let w = control_errors.failed("control", &retry_err);
+                                            tokio::select! {
+                                                () = tokio::time::sleep(w) => {}
+                                                _ = daemon.shutdown.notified() => break 'accept,
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tokio::time::sleep(control_errors.failed("control", &error)).await;
+                    }
+                }
+            }
+            Some(result) = connections.join_next(), if !connections.is_empty() => report_connection(result),
+            _ = daemon.shutdown.notified() => break,
+            _ = tokio::signal::ctrl_c() => break,
+            _ = ctrl_break.recv() => break,
+            _ = ctrl_close.recv() => break,
+            _ = ctrl_shutdown.recv() => break,
+        }
+    }
+    info!(
+        socket = %socket.display(),
+        log = %log.display(),
+        "daemon stopping"
+    );
+    drop(listener);
+    daemon.cancel_biometric_prompt();
+    daemon.retire_asks_for_shutdown().await;
+    daemon.interrupt_op();
+    daemon.watchers.stopping();
+    daemon.stop_sends().await;
+    drain_connections(&mut connections).await;
+    daemon.lock().await;
+    drop(lock);
+    Ok(())
+}
+
 /// Keeps keys out of core dumps and, where the OS allows, away from other
 /// processes and debuggers, before the daemon holds any. In release builds,
-/// macOS `PT_DENY_ATTACH` is unconditional; debug builds and tests leave it
-/// off so debuggers can attach. A refusal (a sandbox or container) is logged,
-/// and the daemon runs on without it.
+/// macOS `PT_DENY_ATTACH` / Windows protected process DACL is unconditional;
+/// debug builds and tests leave it off so debuggers can attach. A refusal (a
+/// sandbox or container) is logged, and the daemon runs on without it.
 fn harden() {
     let report = deadbolt_os::mem::harden_process(deadbolt_os::mem::HardeningOptions {
         deny_debugger: !cfg!(any(debug_assertions, test)),
@@ -297,6 +471,7 @@ fn harden() {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn remove_socket(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -330,8 +505,8 @@ pub(super) async fn drain_connections(connections: &mut JoinSet<Result<()>>) {
 /// the same path as `debug daemon stop`, so its `deadbolt-enclave watch`
 /// child goes with it. A test binary killed before its cleanup runs (a
 /// SIGPIPE from piping its output into `head`, a SIGKILL) otherwise leaves
-/// its daemons running under launchd.
-#[cfg(debug_assertions)]
+/// its daemons running.
+#[cfg(all(unix, debug_assertions))]
 fn watch_test_parent(daemon: &std::sync::Arc<Daemon>) -> Option<AbortOnDrop> {
     let parent = crate::config::test_env("DEADBOLT_TEST_PARENT_PID")?
         .parse::<i32>()
@@ -355,8 +530,38 @@ fn watch_test_parent(daemon: &std::sync::Arc<Daemon>) -> Option<AbortOnDrop> {
     })))
 }
 
+#[cfg(all(windows, debug_assertions))]
+fn watch_test_parent(daemon: &std::sync::Arc<Daemon>) -> Option<AbortOnDrop> {
+    use std::os::windows::io::AsHandle;
+    let parent_pid = crate::config::test_env("DEADBOLT_TEST_PARENT_PID")?
+        .parse::<u32>()
+        .ok()?;
+    let daemon = daemon.clone();
+    Some(AbortOnDrop(tokio::spawn(async move {
+        let handle = match deadbolt_os::process::open_process_limited(parent_pid) {
+            Ok(h) => h,
+            Err(deadbolt_os::process::Absent::Gone) => {
+                info!(parent = parent_pid, "test process gone; stopping");
+                daemon.shutdown.notify_one();
+                return;
+            }
+            Err(deadbolt_os::process::Absent::Unreadable) => return,
+        };
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tick.tick().await;
+            if !deadbolt_os::process::is_alive(handle.as_handle()) {
+                info!(parent = parent_pid, "test process gone; stopping");
+                daemon.shutdown.notify_one();
+                return;
+            }
+        }
+    })))
+}
+
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     use super::*;
@@ -404,6 +609,7 @@ mod tests {
 
     /// A path at the limit is accepted; one byte over is refused by name,
     /// instead of by the kernel's bare `ENAMETOOLONG`.
+    #[cfg(unix)]
     #[test]
     fn a_socket_path_over_the_limit_is_refused() {
         let at = PathBuf::from("x".repeat(SOCKET_PATH_MAX));

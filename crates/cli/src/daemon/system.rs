@@ -19,42 +19,42 @@ use tokio::task::JoinSet;
 pub enum SystemEvent {
     /// The computer is about to sleep.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only the macOS observer reports it")
+        not(any(target_os = "macos", target_os = "windows", test)),
+        expect(dead_code, reason = "only the macOS and Windows observers report it")
     )]
     Sleep,
     /// The computer slept, seen on wake: for how long.
     Slept(Duration),
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only the macOS observer reports it")
+        not(any(target_os = "macos", target_os = "windows", test)),
+        expect(dead_code, reason = "only the macOS and Windows observers report it")
     )]
     ScreenLocked,
-    /// The macOS screen unlocked, so a focused locked app window can prompt or
+    /// The screen unlocked, so a focused locked app window can prompt or
     /// auto-unseal quick unlock.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only the macOS observer reports it")
+        not(any(target_os = "macos", target_os = "windows", test)),
+        expect(dead_code, reason = "only the macOS and Windows observers report it")
     )]
     ScreenUnlocked,
-    /// Initial screen-lock snapshot emitted when the macOS watcher connects or
+    /// Initial screen-lock snapshot emitted when the watcher connects or
     /// reconnects: syncs `screen_locked` without broadcasting `ScreenUnlocked`.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only the macOS observer reports it")
+        not(any(target_os = "macos", target_os = "windows", test)),
+        expect(dead_code, reason = "only the macOS and Windows observers report it")
     )]
     ScreenState { locked: bool },
-    /// Seconds since the last macOS keyboard/mouse/trackpad input event.
+    /// Duration since the last keyboard/mouse/trackpad input event.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only the macOS observer reports it")
+        not(any(target_os = "macos", target_os = "windows", test)),
+        expect(dead_code, reason = "only the macOS and Windows observers report it")
     )]
     HidIdle(Duration),
-    /// The macOS sleep/screen-lock observer exited unexpectedly; the daemon
+    /// The sleep/screen-lock observer exited unexpectedly; the daemon
     /// fails closed (locks) while `lock_on_sleep` is on rather than running blind.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
-        expect(dead_code, reason = "only the macOS observer reports it")
+        not(any(target_os = "macos", target_os = "windows", test)),
+        expect(dead_code, reason = "only the macOS and Windows observers report it")
     )]
     WatcherLost,
 }
@@ -71,6 +71,8 @@ pub fn spawn(events: mpsc::Sender<SystemEvent>) -> JoinSet<()> {
     let mut sources = JoinSet::new();
     #[cfg(target_os = "macos")]
     sources.spawn(macos::run(events.clone()));
+    #[cfg(windows)]
+    sources.spawn(windows::run(events.clone()));
     sources.spawn(clock(events));
     sources
 }
@@ -242,6 +244,92 @@ function run(argv) {
             }
         }
         bail!("{label} exited ({})", child.wait().await?)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::time::Duration;
+
+    use deadbolt_os::system::{WindowsSystemEvent, spawn_watcher};
+    use tokio::sync::{mpsc, oneshot};
+    use tracing::{info, warn};
+
+    use super::SystemEvent;
+
+    const RETRY: Duration = Duration::from_secs(5);
+    const RETRY_MAX: Duration = Duration::from_secs(300);
+    /// Reserve at least 16 channel slots for critical sleep/lock events so
+    /// periodic `HidIdle` ticks can never starve them.
+    const CRITICAL_HEADROOM: usize = 16;
+
+    pub async fn run(events: mpsc::Sender<SystemEvent>) {
+        if crate::config::test_env("DEADBOLT_TEST_CONSOLE_UNLOCKED").as_deref() == Some("1") {
+            return;
+        }
+        let mut retry = RETRY;
+        loop {
+            let (exit_tx, exit_rx) = oneshot::channel();
+            let tx = events.clone();
+            match spawn_watcher(
+                move |event| {
+                    let mapped = match event {
+                        WindowsSystemEvent::Sleep => SystemEvent::Sleep,
+                        WindowsSystemEvent::ScreenLocked => SystemEvent::ScreenLocked,
+                        WindowsSystemEvent::ScreenUnlocked => SystemEvent::ScreenUnlocked,
+                        WindowsSystemEvent::ScreenState { locked } => {
+                            SystemEvent::ScreenState { locked }
+                        }
+                        WindowsSystemEvent::HidIdle(idle) => {
+                            if tx.capacity() <= CRITICAL_HEADROOM {
+                                return;
+                            }
+                            SystemEvent::HidIdle(idle)
+                        }
+                    };
+                    let _sent = tx.try_send(mapped);
+                },
+                move |err| {
+                    let _sent = exit_tx.send(err);
+                },
+            ) {
+                Ok(watcher) => {
+                    info!(
+                        watcher = "windows-wts-power",
+                        "watching for sleep and screen lock"
+                    );
+                    retry = RETRY;
+                    tokio::select! {
+                        () = events.closed() => {
+                            drop(watcher);
+                            return;
+                        }
+                        exited = exit_rx => {
+                            drop(watcher);
+                            match exited {
+                                Ok(Some(err)) => {
+                                    warn!("Windows sleep and screen-lock watcher stopped: {err}");
+                                }
+                                _ => {
+                                    warn!("Windows sleep and screen-lock watcher stopped unexpectedly");
+                                }
+                            }
+                            if events.send(SystemEvent::WatcherLost).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!("starting Windows sleep and screen-lock watcher failed: {err}");
+                }
+            }
+            tokio::select! {
+                () = events.closed() => return,
+                () = tokio::time::sleep(retry) => {}
+            }
+            retry = (retry * 2).min(RETRY_MAX);
+        }
     }
 }
 

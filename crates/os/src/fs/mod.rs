@@ -21,7 +21,9 @@
 #[cfg(windows)]
 pub(crate) mod acl;
 #[cfg(windows)]
-mod windows;
+mod meta;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -29,6 +31,11 @@ use std::path::Path;
 
 #[cfg(windows)]
 pub use acl::{SecurityDescriptor, current_user_sid_bytes, named_pipe_dacl};
+#[cfg(windows)]
+pub use meta::{
+    FileId, delete_hkcu_key, file_id, file_id_no_follow, read_hkcu_default_string,
+    set_hkcu_default_string, system_windows_dir,
+};
 #[cfg(windows)]
 pub use windows::{
     computer_name, create_private_dir, create_private_dir_all, create_private_file,

@@ -638,6 +638,7 @@ pub(super) mod tests {
         use std::time::Duration;
 
         use deadbolt_net::{Node, NodeConfig, PeerId};
+        #[cfg(unix)]
         use tokio::net::UnixStream;
         use tokio::sync::{mpsc, watch};
 
@@ -695,8 +696,21 @@ pub(super) mod tests {
         }
 
         pub(in crate::daemon) fn conversation() -> (Conversation, watch::Sender<bool>) {
-            let (socket, _client) = UnixStream::pair().unwrap();
-            let (_, write) = socket.into_split();
+            #[cfg(unix)]
+            let write = {
+                let (socket, _client) = UnixStream::pair().unwrap();
+                socket.into_split().1
+            };
+            #[cfg(windows)]
+            let write = {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let name = format!(r"\\.\pipe\deadbolt-test-conv-{}-{id}", std::process::id());
+                let server =
+                    deadbolt_os::net::create_named_pipe_server(std::path::Path::new(&name), true)
+                        .unwrap();
+                tokio::io::split(server).1
+            };
             let (closed, rx) = watch::channel(false);
             let conv = Conversation {
                 write: tokio::sync::Mutex::new(write),

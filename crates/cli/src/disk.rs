@@ -126,16 +126,16 @@ const SLOT_PASSPHRASE: u8 = 1;
 const AAD_PASSPHRASE: &[u8] = b"deadbolt/v2 passphrase slot";
 const AAD_BIOMETRIC: &[u8] = b"deadbolt/v2 biometric slot";
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 type LiveKey = deadbolt_os::mem::LockedSecret<KEY_LEN>;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 type LiveKey = Zeroizing<[u8; KEY_LEN]>;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn live_key(key: &[u8; KEY_LEN]) -> LiveKey {
     LiveKey::from_bytes(key)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn live_key(key: &[u8; KEY_LEN]) -> LiveKey {
     Zeroizing::new(*key)
 }
@@ -219,22 +219,29 @@ fn split_biometric(file: &[u8]) -> Result<(&[u8], &[u8])> {
 /// `0700` too. A symbolic link where the directory belongs is refused: the
 /// create would follow it, and the chmod would widen whatever it points at.
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)?;
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        if fs::symlink_metadata(dir)?.file_type().is_symlink() {
-            return Err(std::io::Error::other(format!(
-                "{} is a symbolic link",
-                dir.display()
-            )));
-        }
-        fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        deadbolt_os::fs::create_private_dir_all(dir)
     }
-    Ok(())
+    #[cfg(not(windows))]
+    {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)?;
+        #[cfg(unix)]
+        {
+            if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+                return Err(std::io::Error::other(format!(
+                    "{} is a symbolic link",
+                    dir.display()
+                )));
+            }
+            fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        }
+        Ok(())
+    }
 }
 
 fn device_blocks(dir: &Path) -> Result<FsBlocks> {
@@ -640,7 +647,7 @@ impl Unlocked {
                 use std::sync::atomic::Ordering::SeqCst;
                 if self
                     .lost_ack
-                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
                     == Ok(1)
                 {
                     return Err(Error::AppendUncertain("lost sync acknowledgement".into()));
@@ -679,7 +686,7 @@ impl Unlocked {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         }
-        fs::File::open(self.dir.join(VAULTS))?.sync_all()?;
+        deadbolt_os::fs::sync_dir(&self.dir.join(VAULTS))?;
         fs::remove_dir_all(&to)?;
         Ok(())
     }
@@ -787,14 +794,45 @@ impl Unlocked {
     /// Wraps the root under `key`, beside the opaque platform `token`,
     /// replacing any earlier biometric slot.
     pub fn set_biometric(&self, key: &[u8; KEY_LEN], token: &[u8]) -> Result<()> {
+        use std::io::Write;
         if token.is_empty() {
             return Err(Error::InvalidBiometric);
         }
         let sealed = kdf::seal(key, &[AAD_BIOMETRIC, token].concat(), self.root.as_ref())?;
         let file = [&(token.len() as u32).to_be_bytes()[..], token, &sealed].concat();
-        let inner = self.inner();
-        inner.device.blocks().delete(BIOMETRIC)?;
-        inner.device.blocks().create_new(BIOMETRIC, &file)?;
+        let _inner = self.inner();
+        let dir = self.dir.join(DEVICE);
+        let dest = dir.join(BIOMETRIC);
+        // Atomic rename-replace avoids leaving the slot missing on crash and
+        // avoids NTFS `DELETE_PENDING` collisions from delete + create_new.
+        #[cfg(windows)]
+        {
+            let (mut tmp, tmp_path) =
+                deadbolt_os::fs::create_private_temp_file(&dir, ".biometric-")?;
+            let written = (|| -> std::io::Result<()> {
+                tmp.write_all(&file)?;
+                deadbolt_os::fs::sync_file(&tmp)?;
+                drop(tmp);
+                deadbolt_os::fs::replace_file_atomic(&tmp_path, &dest)?;
+                deadbolt_os::fs::sync_dir(&dir)
+            })();
+            if written.is_err() {
+                let _removed = deadbolt_os::fs::delete_posix(&tmp_path);
+            }
+            written?;
+        }
+        #[cfg(not(windows))]
+        {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(".biometric-");
+            #[cfg(unix)]
+            builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+            let mut tmp = builder.tempfile_in(&dir)?;
+            tmp.write_all(&file)?;
+            deadbolt_os::fs::sync_file(tmp.as_file())?;
+            tmp.persist(&dest).map_err(|e| e.error)?;
+            deadbolt_os::fs::sync_dir(&dir)?;
+        }
         Ok(())
     }
 

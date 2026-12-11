@@ -13,6 +13,7 @@ mod guesses;
 mod health;
 mod import;
 mod leave;
+#[cfg(unix)]
 mod legacy;
 mod lifecycle;
 mod macos_autofill;
@@ -35,10 +36,26 @@ pub(crate) mod sync;
 mod system;
 pub(crate) mod taint;
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) mod tests;
+#[cfg(all(test, not(unix)))]
+pub(crate) mod tests {
+    use crate::paths::Paths;
+
+    pub(crate) fn test_paths(dir: &std::path::Path) -> Paths {
+        Paths {
+            data: dir.into(),
+            config: dir.join("config"),
+            socket: dir.join("socket"),
+            lock: dir.join("lock"),
+            log: dir.join("log"),
+        }
+    }
+}
 mod updates;
 mod upgrade;
 #[cfg(test)]
+#[cfg(unix)]
 mod watch_tests;
 mod watchers;
 
@@ -62,10 +79,12 @@ use crate::lock;
 use crate::paths::Paths;
 use crate::protocol::ErrorCode;
 #[cfg(test)]
+#[cfg(unix)]
 use crate::protocol::{Command, Message, Reply};
 use session::{Loaded, Session, clean_name};
 use system::SystemEvent;
 #[cfg(test)]
+#[cfg(unix)]
 use tokio::io::AsyncWriteExt;
 pub(crate) use upgrade::v1_store;
 use upgrade::{migrate_first, refuse_v1_setup, set_up};
@@ -74,9 +93,12 @@ use watchers::Watchers;
 /// Tests read the control line limit from here; the daemon itself uses it in
 /// [`lifecycle`].
 #[cfg(test)]
+#[cfg(unix)]
 pub(super) use crate::protocol::MAX_LINE;
+pub(crate) use caller::is_parent_window_arg;
 pub(crate) use commands::error_code;
 pub use connection::Conversation;
+#[cfg(unix)]
 pub(super) use lifecycle::remove_socket;
 pub use lifecycle::serve;
 
@@ -498,6 +520,7 @@ impl Daemon {
     /// The live membership gate a test node should use: a paired phone is
     /// admitted as soon as `refresh` publishes the new member.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn test_gate(&self) -> Arc<dyn Membership> {
         Arc::new(DaemonMembership {
             sync: self.members.clone(),
@@ -672,6 +695,7 @@ impl Daemon {
     /// Returns the vaults it moved from a v1 store first, if any
     /// (DELETABLE(v1-migrate): back to `Result<()>` with it).
     #[cfg(test)]
+    #[cfg(unix)]
     async fn unlock(
         self: &Arc<Self>,
         passphrase: zeroize::Zeroizing<String>,
@@ -820,6 +844,7 @@ impl Daemon {
     /// Touch ID prompt succeeds. Requests use [`Daemon::unlock_biometric_for`];
     /// this is what a test calls.
     #[cfg(test)]
+    #[cfg(unix)]
     async fn unlock_biometric(self: &Arc<Self>, timeout_secs: Option<u64>) -> Result<()> {
         self.unlock_biometric_with_reason(timeout_secs, UNLOCK_REASON)
             .await

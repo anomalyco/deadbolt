@@ -4,32 +4,50 @@
 //! host's and macOS AutoFill's own commands. Any other process running as
 //! this user is a caller, with what a person in a terminal gets.
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 use std::path::PathBuf;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 use std::sync::Mutex;
 #[cfg(target_os = "macos")]
 use std::sync::OnceLock;
 
-use deadbolt_client::peer::{APP_ID, AUTOFILL_ID, CodeSignature, DAEMON_ID, Peer, Process};
+#[cfg(unix)]
+use deadbolt_client::peer::CodeSignature;
+#[cfg(unix)]
+use deadbolt_client::peer::{APP_ID, AUTOFILL_ID, DAEMON_ID};
+use deadbolt_client::peer::{Peer, Process};
 use tracing::warn;
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 use crate::lock;
 use crate::protocol::{Ancestor, CallerClass, CallerInfo, Check, Signature};
 
-const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "nu", "tcsh"];
+const SHELLS: [&str; 13] = [
+    "zsh",
+    "bash",
+    "fish",
+    "sh",
+    "dash",
+    "nu",
+    "tcsh",
+    "cmd",
+    "cmd.exe",
+    "pwsh",
+    "pwsh.exe",
+    "powershell",
+    "powershell.exe",
+];
 
 /// The daemon's own binary and its bundle's app and AutoFill extension, which
 /// peers are compared to.
 pub struct Callers {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     exe: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     app: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     autofill: Option<PathBuf>,
@@ -41,6 +59,7 @@ pub struct Callers {
     #[cfg(target_os = "macos")]
     live: Mutex<LivePeers<256>>,
     #[cfg(test)]
+    #[cfg(unix)]
     fixtures: Mutex<HashMap<Peer, CallerInfo>>,
 }
 
@@ -84,6 +103,7 @@ struct Own {
 
 /// One of Deadbolt's own binaries: where it is (canonical) and its
 /// signature on disk.
+#[cfg(unix)]
 #[cfg_attr(
     not(any(test, target_os = "macos")),
     allow(dead_code, reason = "only macOS can verify a peer's code")
@@ -95,6 +115,7 @@ pub struct Known<'a> {
 }
 
 /// What a peer's class rests on.
+#[cfg(unix)]
 #[cfg_attr(
     not(any(test, target_os = "macos")),
     allow(dead_code, reason = "only macOS can verify a peer's code")
@@ -121,25 +142,29 @@ pub enum Evidence<'a> {
 
 impl Callers {
     pub fn new() -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let exe = crate::caller::own_exe().ok();
         Callers {
             #[cfg(target_os = "macos")]
             app: exe.as_deref().and_then(app_beside),
+            #[cfg(windows)]
+            app: exe.as_deref().and_then(windows_app_beside),
             #[cfg(target_os = "macos")]
             autofill: exe.as_deref().and_then(autofill_beside),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             exe,
             #[cfg(target_os = "macos")]
             own: OnceLock::new(),
             #[cfg(target_os = "macos")]
             live: Mutex::default(),
             #[cfg(test)]
+            #[cfg(unix)]
             fixtures: Mutex::default(),
         }
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub fn cache_for_test(&self, peer: Peer, info: CallerInfo) {
         lock(&self.fixtures).insert(peer, info);
     }
@@ -159,6 +184,7 @@ impl Callers {
 
     fn lookup(&self, peer: Peer) -> CallerInfo {
         #[cfg(test)]
+        #[cfg(unix)]
         if let Some(info) = lock(&self.fixtures).get(&peer) {
             return info.clone();
         }
@@ -221,7 +247,21 @@ impl Callers {
         from_proc(peer, deadbolt_client::peer::linux::process(peer))
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    fn read(&self, peer: Peer) -> CallerInfo {
+        let Some(found) = deadbolt_client::peer::windows::identify(peer) else {
+            return unverified(Some(peer), "exited process");
+        };
+        from_windows(
+            peer,
+            found,
+            self.exe.as_deref(),
+            self.app.as_deref(),
+            !deadbolt_client::peer::win_signer_pins().is_empty(),
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     fn read(&self, peer: Peer) -> CallerInfo {
         unverified(Some(peer), "unverified process")
     }
@@ -231,7 +271,7 @@ impl Callers {
 /// for its `Contents/Helpers/deadbolt`, symlinks resolved. Outside a bundle
 /// there is none: `deadbolt-ui` there has no app identity to check, so it's
 /// a caller like the CLI.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 fn app_beside(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
     let contents = dir.parent()?;
@@ -245,7 +285,7 @@ fn app_beside(exe: &Path) -> Option<PathBuf> {
 /// The AutoFill extension of the daemon's own bundle,
 /// `Deadbolt.app/Contents/PlugIns/DeadboltAutoFill.appex/Contents/MacOS/DeadboltAutoFill`
 /// for its `Contents/Helpers/deadbolt`, symlinks resolved.
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(all(test, unix), target_os = "macos"))]
 fn autofill_beside(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
     let contents = dir.parent()?;
@@ -256,22 +296,58 @@ fn autofill_beside(exe: &Path) -> Option<PathBuf> {
     Some(ext.canonicalize().unwrap_or(ext))
 }
 
-/// Whether `args` run `deadbolt browser-host`, as a browser does.
+#[cfg(windows)]
+fn windows_app_beside(exe: &Path) -> Option<PathBuf> {
+    let app = exe.parent()?.join("deadbolt-ui.exe");
+    Some(app.canonicalize().unwrap_or(app))
+}
+
+/// Whether `arg` is Chromium's Windows `--parent-window=<digits>` flag.
+pub(crate) fn is_parent_window_arg(arg: &str) -> bool {
+    arg.strip_prefix("--parent-window=")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `args` run `deadbolt browser-host`, as a browser does (including
+/// Windows Chromium's 3-arg `[exe, "chrome-extension://<id>/", "--parent-window=<digits>"]`).
 fn browser_host_args(args: &[String]) -> bool {
     match args {
         [_, mode, ..] if mode == "browser-host" => true,
         [_, origin] => origin.starts_with("chrome-extension://"),
+        [_, origin, parent] => {
+            origin.starts_with("chrome-extension://") && is_parent_window_arg(parent)
+        }
         _ => false,
     }
 }
 
-/// Native hosts on macOS run under one of the browsers `browser install`
-/// supports (or Chrome for Testing). Match the kernel's executable path,
-/// not an ancestor's display name. This is a hint, not browser pairing.
+fn path_basename(raw: &str) -> &str {
+    raw.rsplit(['/', '\\']).next().unwrap_or(raw)
+}
+
+fn windows_browser_name(raw_path: &str) -> Option<&'static str> {
+    match path_basename(raw_path).to_ascii_lowercase().as_str() {
+        "chrome.exe" => Some("Google Chrome"),
+        "msedge.exe" => Some("Microsoft Edge"),
+        "brave.exe" => Some("Brave"),
+        "arc.exe" => Some("Arc"),
+        "helium.exe" => Some("Helium"),
+        "chromium.exe" => Some("Chromium"),
+        _ => None,
+    }
+}
+
+/// Native hosts run under one of the browsers `browser install` supports
+/// (or Chrome for Testing). Match the kernel's executable path, not an
+/// ancestor's display name. This is a hint, not browser pairing.
 fn browser_ancestor(parent: &Ancestor) -> bool {
-    let Some(path) = parent.path.as_deref().map(Path::new) else {
+    let Some(raw) = parent.path.as_deref() else {
         return false;
     };
+    if windows_browser_name(raw).is_some() {
+        return true;
+    }
+    let path = Path::new(raw);
     [
         "Google Chrome.app/Contents/MacOS/Google Chrome",
         "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
@@ -294,6 +370,7 @@ fn browser_ancestor(parent: &Ancestor) -> bool {
 /// commands, so its signature vouches only for the app. An ad-hoc build
 /// knows its code by path and code hash: the peer runs from the daemon's own
 /// binary or its bundle's app, and is the code signed there.
+#[cfg(unix)]
 fn classify(evidence: &Evidence, args: &[String], ancestry: &[Ancestor]) -> (CallerClass, Check) {
     match evidence {
         Evidence::Signature {
@@ -330,6 +407,7 @@ fn classify(evidence: &Evidence, args: &[String], ancestry: &[Ancestor]) -> (Cal
 }
 
 /// A peer's info from what was read about it, without a claim.
+#[cfg(unix)]
 pub fn info(peer: Peer, evidence: &Evidence, process: Process) -> CallerInfo {
     let identified = process.ancestry_complete
         && (matches!(evidence, Evidence::Signature { .. }) || process.exe.is_some());
@@ -370,9 +448,101 @@ pub fn info(peer: Peer, evidence: &Evidence, process: Process) -> CallerInfo {
     }
 }
 
+#[cfg(windows)]
+fn from_windows(
+    peer: Peer,
+    found: deadbolt_client::peer::windows::IdentifiedPeer,
+    own_exe: Option<&Path>,
+    own_app: Option<&Path>,
+    pinned_build: bool,
+) -> CallerInfo {
+    use deadbolt_client::peer::windows::same_path;
+    let process = found.process;
+    let identified = process.ancestry_complete && process.exe.is_some();
+    let exe_ref = found.exe.as_deref();
+    let is_app_name = exe_ref
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("deadbolt-ui.exe"));
+    let is_cli_name = exe_ref
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("deadbolt.exe"));
+    let (class, check, signature) = if !identified {
+        (CallerClass::Caller, Check::None, None)
+    } else if pinned_build {
+        if found.authenticode_verified {
+            let class = if is_app_name {
+                CallerClass::App
+            } else if is_cli_name
+                && browser_host_args(&process.args)
+                && process.ancestry.iter().any(browser_ancestor)
+            {
+                CallerClass::BrowserHost
+            } else {
+                CallerClass::Caller
+            };
+            let sig = Signature {
+                signing_id: None,
+                team_id: None,
+                cdhash: found.signer_hex,
+                valid: true,
+            };
+            (class, Check::Signature, Some(sig))
+        } else {
+            (CallerClass::Caller, Check::None, None)
+        }
+    } else {
+        let matches_app = exe_ref
+            .zip(own_app)
+            .is_some_and(|(actual, expected)| same_path(actual, expected));
+        let matches_exe = exe_ref
+            .zip(own_exe)
+            .is_some_and(|(actual, expected)| same_path(actual, expected));
+        let class = if matches_app {
+            CallerClass::App
+        } else if matches_exe
+            && browser_host_args(&process.args)
+            && process.ancestry.iter().any(browser_ancestor)
+        {
+            CallerClass::BrowserHost
+        } else {
+            CallerClass::Caller
+        };
+        (class, Check::Unverified, None)
+    };
+    let program = process.exe.clone();
+    let label = label(class, program.as_deref(), &process);
+    CallerInfo {
+        identified,
+        reason: (!identified).then(|| {
+            if process.ppid.is_none() {
+                "missing live process facts"
+            } else if !process.ancestry_complete {
+                "incomplete parent chain"
+            } else {
+                "missing executable identity"
+            }
+            .into()
+        }),
+        class,
+        check,
+        pid: peer.pid,
+        pid_version: peer.pid_version,
+        uid: peer.uid,
+        program,
+        signature,
+        tty: process.tty,
+        started: process.started,
+        session_started: process.session_started,
+        ancestry: process.ancestry,
+        label,
+    }
+}
+
 /// A Linux peer's info from `/proc`: a caller, whatever it runs, labelled
 /// as unverified wherever the label shows (whoami, Activity, the app).
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(all(test, unix), target_os = "linux"))]
 fn from_proc(peer: Peer, process: Process) -> CallerInfo {
     let mut info = info(peer, &Evidence::None, process);
     info.check = Check::Unverified;
@@ -407,10 +577,11 @@ fn label(class: CallerClass, program: Option<&str>, process: &Process) -> String
         let (before, _) = path.split_once(".app/")?;
         Some(base(before))
     };
-    let host = process
-        .ancestry
-        .iter()
-        .find_map(|a| a.path.as_deref().and_then(bundle));
+    let host = process.ancestry.iter().find_map(|a| {
+        a.path
+            .as_deref()
+            .and_then(|p| bundle(p).or_else(|| windows_browser_name(p).map(str::to_string)))
+    });
     match class {
         CallerClass::App => return "Deadbolt".into(),
         CallerClass::AutoFill => return "macOS AutoFill".into(),
@@ -443,6 +614,7 @@ fn label(class: CallerClass, program: Option<&str>, process: &Process) -> String
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 pub(super) mod tests {
     use super::*;
 
@@ -924,5 +1096,62 @@ pub(super) mod tests {
         cache.entries.insert(stale, person.clone());
         cache.remember(token, person);
         assert!(cache.entries.contains_key(&token) && !cache.entries.contains_key(&stale));
+    }
+}
+
+#[cfg(test)]
+mod windows_caller_tests {
+    use super::*;
+
+    #[test]
+    fn windows_three_arg_native_messaging_launch_is_accepted_and_validated() {
+        let origin = crate::browser::extension_origin();
+        assert!(is_parent_window_arg("--parent-window=123456"));
+        assert!(!is_parent_window_arg("--parent-window="));
+        assert!(!is_parent_window_arg("--parent-window=123abc"));
+        assert!(!is_parent_window_arg("--parent-window=-1"));
+
+        assert!(browser_host_args(&[
+            "deadbolt.exe".into(),
+            origin.clone(),
+            "--parent-window=65536".into(),
+        ]));
+        assert!(!browser_host_args(&[
+            "deadbolt.exe".into(),
+            origin.clone(),
+            "--parent-window=notdigits".into(),
+        ]));
+        assert!(!browser_host_args(&[
+            "deadbolt.exe".into(),
+            origin,
+            "--other-flag=1".into(),
+        ]));
+    }
+
+    #[test]
+    fn windows_browser_executables_are_recognized_as_ancestors() {
+        for exe in [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Users\Alice\AppData\Local\Arc\Application\Arc.exe",
+            r"C:\Users\Alice\AppData\Local\Helium\Application\helium.exe",
+        ] {
+            let ancestor = Ancestor {
+                pid: 42,
+                name: "browser".into(),
+                path: Some(exe.into()),
+            };
+            assert!(
+                browser_ancestor(&ancestor),
+                "expected browser ancestor: {exe}"
+            );
+        }
+        let non_browser = Ancestor {
+            pid: 99,
+            name: "powershell.exe".into(),
+            path: Some(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".into()),
+        };
+        assert!(!browser_ancestor(&non_browser));
     }
 }

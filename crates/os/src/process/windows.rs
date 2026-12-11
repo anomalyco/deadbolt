@@ -30,9 +30,14 @@ use windows_sys::Win32::Foundation::{
     STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::TOKEN_QUERY;
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_BASIC_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
@@ -535,6 +540,63 @@ pub fn terminate_pid(pid: u32, expected_create_time: u64) -> bool {
     // SAFETY: `handle` is open with `PROCESS_TERMINATE` and verified alive with
     // matching creation time.
     unsafe { TerminateProcess(handle.as_raw_handle(), 1) != 0 }
+}
+
+/// Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+/// ensuring every assigned child process tree terminates automatically if the
+/// parent exits or is killed.
+pub struct JobObject(OwnedHandle);
+
+impl JobObject {
+    /// Creates an anonymous Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    pub fn new_kill_on_close() -> io::Result<Self> {
+        // SAFETY: creating an anonymous job object with default security attrs.
+        let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        // SAFETY: `raw` was returned by `CreateJobObjectW` (null sentinel).
+        let handle = unsafe { handle_or_null(raw) }?;
+
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is plain C POD.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let len = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+            .map_err(|_| io::Error::other("JOBOBJECT_EXTENDED_LIMIT_INFORMATION size overflow"))?;
+        // SAFETY: `handle` is a live job handle and `info` is valid for `len` bytes.
+        let ok = unsafe {
+            SetInformationJobObject(
+                handle.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast::<c_void>(),
+                len,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(handle))
+    }
+
+    /// Assigns the process referenced by `process` to this Job Object.
+    pub fn assign_process(&self, process: BorrowedHandle<'_>) -> io::Result<()> {
+        // SAFETY: both `self.0` (job) and `process` are live OS handles.
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Opens `pid` with `PROCESS_SET_QUOTA | PROCESS_TERMINATE` (rejecting
+    /// non-multiple-of-4 PIDs) and assigns it to this Job Object.
+    pub fn assign_pid(&self, pid: u32) -> io::Result<()> {
+        if pid == 0 || !pid.is_multiple_of(4) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"));
+        }
+        // SAFETY: `OpenProcess` takes only an access mask, inherit flag and PID.
+        let raw = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        // SAFETY: `raw` was returned by `OpenProcess` (null sentinel).
+        let proc_handle = unsafe { handle_or_null(raw) }?;
+        self.assign_process(proc_handle.as_handle())
+    }
 }
 
 #[cfg(test)]
