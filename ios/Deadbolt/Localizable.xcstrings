@@ -598,6 +598,12 @@
     "+%lld" : {
 
     },
+    "1 day" : {
+
+    },
+    "1 hour" : {
+
+    },
     "1 minute" : {
 
     },
@@ -626,6 +632,9 @@
 
     },
     "64 hex digits" : {
+
+    },
+    "8 hours" : {
 
     },
     "A CSV or JSON export from Apple Passwords, 1Password, Bitwarden, Chrome or Firefox. To bring passkeys too, export from the other app and choose Deadbolt." : {

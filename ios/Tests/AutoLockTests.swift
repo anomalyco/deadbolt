@@ -25,8 +25,8 @@ final class AutoLockTests: XCTestCase {
     // MARK: Timeout choices
 
     func testTimeoutChoicesAndTheirStandard() {
-        XCTAssertEqual(AutoLockTimeout.allCases.map(\.rawValue), [0, 60, 300, 900])
-        XCTAssertEqual(AutoLockTimeout.allCases.map(\.title), ["Immediately", "1 minute", "5 minutes", "15 minutes"])
+        XCTAssertEqual(AutoLockTimeout.allCases.map(\.rawValue), [0, 60, 300, 900, 3600, 28800, 86400])
+        XCTAssertEqual(AutoLockTimeout.allCases.map(\.title), ["Immediately", "1 minute", "5 minutes", "15 minutes", "1 hour", "8 hours", "1 day"])
         XCTAssertEqual(AutoLockTimeout.standard, .oneMinute)
         XCTAssertEqual(AutoLockTimeout.fiveMinutes.seconds, 300)
     }
@@ -34,6 +34,7 @@ final class AutoLockTests: XCTestCase {
     func testStoredValuesDecodeAndAnythingElseIsOneMinute() throws {
         XCTAssertEqual(AutoLockTimeout(stored: 0), .immediately)
         XCTAssertEqual(AutoLockTimeout(stored: 900), .fifteenMinutes)
+        XCTAssertEqual(AutoLockTimeout(stored: 28800), .eightHours)
         XCTAssertEqual(AutoLockTimeout(stored: nil), .oneMinute, "never chosen")
         XCTAssertEqual(AutoLockTimeout(stored: 42), .oneMinute, "unknown seconds")
         XCTAssertEqual(AutoLockTimeout(stored: -60), .oneMinute)
