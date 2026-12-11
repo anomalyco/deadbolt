@@ -163,10 +163,10 @@ async fn serve_unix(paths: Paths, old_name: bool) -> Result<()> {
     let socket = paths.socket.clone();
     let log = paths.log.clone();
     drop(
-        tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::task::spawn_blocking(biometric::refresh_status),
-        )
+        tokio::time::timeout(Duration::from_millis(500), {
+            let data_dir = paths.data.clone();
+            tokio::task::spawn_blocking(move || biometric::refresh_status_for(&data_dir))
+        })
         .await,
     );
     ssh_cleanup::run(&paths);
@@ -328,10 +328,10 @@ async fn serve_windows(paths: Paths) -> Result<()> {
     let socket = paths.socket.clone();
     let log = paths.log.clone();
     drop(
-        tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::task::spawn_blocking(biometric::refresh_status),
-        )
+        tokio::time::timeout(Duration::from_millis(500), {
+            let data_dir = paths.data.clone();
+            tokio::task::spawn_blocking(move || biometric::refresh_status_for(&data_dir))
+        })
         .await,
     );
     ssh_cleanup::run(&paths);
@@ -369,10 +369,7 @@ async fn serve_windows(paths: Paths) -> Result<()> {
     #[cfg(debug_assertions)]
     let _test_parent = watch_test_parent(&daemon);
     let mut control_errors = AcceptBackoff::default();
-    'accept: loop {
-        let Some(server) = listener.as_ref() else {
-            break;
-        };
+    'accept: while let Some(server) = listener.as_ref() {
         tokio::select! {
             connected = server.connect() => {
                 match connected {

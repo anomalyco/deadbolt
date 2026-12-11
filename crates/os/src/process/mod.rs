@@ -4,6 +4,8 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
+mod spawn;
+#[cfg(windows)]
 mod windows;
 
 /// Why a pid's facts didn't read: no process has this pid now (`ESRCH` on
@@ -19,5 +21,7 @@ pub enum Absent {
 
 #[cfg(target_os = "macos")]
 pub use macos::*;
+#[cfg(windows)]
+pub use spawn::*;
 #[cfg(windows)]
 pub use windows::*;

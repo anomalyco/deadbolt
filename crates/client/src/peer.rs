@@ -460,13 +460,21 @@ fn without_deleted(path: &Path) -> std::path::PathBuf {
     }
 }
 
-/// What Deadbolt says when its `deadbolt-enclave` isn't where it belongs.
+/// What Deadbolt says when its biometric helper isn't where it belongs.
 pub fn missing_helper(helper: &Path) -> String {
-    format!(
-        "{} is missing: Deadbolt uses it for Touch ID. \
-         Reinstall Deadbolt so deadbolt-enclave sits beside deadbolt",
-        helper.display()
-    )
+    if cfg!(windows) {
+        format!(
+            "{} is missing: Deadbolt uses it for Windows Hello. \
+             Reinstall Deadbolt so deadbolt-hello.exe sits beside deadbolt.exe",
+            helper.display()
+        )
+    } else {
+        format!(
+            "{} is missing: Deadbolt uses it for Touch ID. \
+             Reinstall Deadbolt so deadbolt-enclave sits beside deadbolt",
+            helper.display()
+        )
+    }
 }
 
 /// Whether running `code` is Deadbolt's daemon. A Developer ID build knows

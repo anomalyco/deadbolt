@@ -337,7 +337,7 @@ fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
         rt.elements().iter().any(|e| {
             e.text
                 .as_deref()
-                .is_some_and(|t| t.contains("Touch ID was reset; enter your passphrase"))
+                .is_some_and(|t| t.contains(crate::view::TOUCH_ID_RESET))
         }),
         "shows reset notice"
     );
@@ -357,9 +357,9 @@ fn touch_id_auto_prompts_on_launch_and_focus_never_on_background_lock() {
     assert!(!rt.state.touch_id_ready());
     assert!(
         rt.elements().iter().any(|e| {
-            e.text.as_deref().is_some_and(|t| {
-                t.contains("Enter your passphrase once to finish turning on Touch ID")
-            })
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains(crate::view::TOUCH_ID_FINISH_SETUP))
         }),
         "shows first-time finish setup notice instead of reset notice"
     );

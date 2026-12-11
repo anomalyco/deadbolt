@@ -248,9 +248,10 @@ impl Daemon {
     }
 
     /// Whether `caller` is asked each time an SSH key's private half leaves
-    /// for it: anyone but the app, while Touch ID is on (`docs/touch-id.md`).
+    /// for it: anyone but the app on macOS, and every caller including the app
+    /// on Windows, while biometric verification is on (`docs/touch-id.md`).
     pub(super) fn asks_before_ssh_export(&self, caller: &CallerInfo) -> bool {
-        caller.class != CallerClass::App && self.can_verify()
+        (cfg!(windows) || caller.class != CallerClass::App) && self.can_verify()
     }
 
     /// The Touch ID prompt for exporting the SSH private key of `title` to

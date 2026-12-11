@@ -269,8 +269,20 @@ pub(crate) fn touch_id_button(s: &App, k: &Kit) -> Option<El> {
                     "Unlock with this PC"
                 }
             }
-            (_, true) => "Touch ID…",
-            (_, false) => "Use Touch ID",
+            (_, true) => {
+                if cfg!(windows) {
+                    "Windows Hello…"
+                } else {
+                    "Touch ID…"
+                }
+            }
+            (_, false) => {
+                if cfg!(windows) {
+                    "Use Windows Hello"
+                } else {
+                    "Use Touch ID"
+                }
+            }
         };
         Button::new(label)
             .variant(ButtonVariant::Neutral)
@@ -282,20 +294,27 @@ pub(crate) fn touch_id_button(s: &App, k: &Kit) -> Option<El> {
     })
 }
 
-/// Shown when the enrolled Touch ID slot was wiped (expired, fingerprint set
-/// changed, or passphrase changed).
-pub const TOUCH_ID_RESET: &str = "Touch ID was reset; enter your passphrase.";
+/// Shown when the enrolled Touch ID / Windows Hello slot was wiped.
+pub const TOUCH_ID_RESET: &str = if cfg!(windows) {
+    "Windows Hello was reset; enter your passphrase."
+} else {
+    "Touch ID was reset; enter your passphrase."
+};
 
-/// Shown when `With this Mac` expired or the Mac restarted.
+/// Shown when `With this Mac` / `With this PC` expired or restarted.
 pub const SESSION_RESET: &str = if cfg!(target_os = "macos") {
     "Quick unlock expired or this Mac restarted; enter your passphrase."
 } else {
     "Quick unlock expired or this PC restarted; enter your passphrase."
 };
 
-/// Shown when Touch ID is enabled in `config.toml` before a biometric slot has
-/// ever been enrolled.
-pub const TOUCH_ID_FINISH_SETUP: &str = "Enter your passphrase once to finish turning on Touch ID.";
+/// Shown when Touch ID / Windows Hello is enabled in `config.toml` before a
+/// biometric slot has ever been enrolled.
+pub const TOUCH_ID_FINISH_SETUP: &str = if cfg!(windows) {
+    "Enter your passphrase once to finish turning on Windows Hello."
+} else {
+    "Enter your passphrase once to finish turning on Touch ID."
+};
 
 /// Shown when `With this Mac` is enabled before a slot has been enrolled.
 pub const SESSION_FINISH_SETUP: &str =

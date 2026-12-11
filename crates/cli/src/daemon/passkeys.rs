@@ -187,20 +187,35 @@ impl Daemon {
         let Ok(max_age) = config.passphrase_after() else {
             return false;
         };
-        self.with(|s| Ok(s.store.biometric_token()?))
-            .ok()
-            .flatten()
-            .is_some_and(|t| {
-                biometric::validate_token_for(
-                    &t,
-                    biometric::SlotMode::Biometry,
-                    true,
-                    max_age.map(|d| d.as_secs()),
-                    None,
-                    session::now(),
-                )
-                .is_ok()
-            })
+        self.with(|s| {
+            let Some(token) = s.store.biometric_token()? else {
+                return Ok(false);
+            };
+            if biometric::validate_token_for(
+                &token,
+                biometric::SlotMode::Biometry,
+                true,
+                max_age.map(|d| d.as_secs()),
+                None,
+                session::now(),
+            )
+            .is_err()
+            {
+                return Ok(false);
+            }
+            #[cfg(windows)]
+            {
+                #[cfg(test)]
+                if lock(&self.biometric_hook).is_some() {
+                    return Ok(true);
+                }
+                let anchor = biometric::windows::load_anchor(&s.store)?;
+                Ok(anchor.is_some())
+            }
+            #[cfg(not(windows))]
+            Ok(true)
+        })
+        .unwrap_or(false)
     }
 
     /// Verifies the user for a passkey ceremony, as unlock does: with Touch
@@ -269,12 +284,65 @@ impl Daemon {
             .and_then(|c| c.passphrase_after().ok())
             .flatten()
             .map(|d| d.as_secs());
+        let label = if cfg!(windows) {
+            "Windows Hello"
+        } else {
+            "Touch ID"
+        };
+        #[cfg(windows)]
+        {
+            #[cfg(test)]
+            let has_hook = lock(&self.biometric_hook).is_some();
+            #[cfg(not(test))]
+            let has_hook = false;
+
+            if !has_hook {
+                let (anchor, session_epoch) = self.with(|s| {
+                    let anchor = biometric::windows::load_anchor(&s.store)?;
+                    Ok((anchor, s.epoch))
+                })?;
+                let Some(anchor) = anchor else {
+                    return Err(anyhow!("{label} is not set up"));
+                };
+                let cancel = biometric::CancelHandle::new();
+                let prompt = PasskeyPromptGuard::claim(&self.passkey_prompt, cancel.clone())
+                    .ok_or_else(|| anyhow!("a passkey is already waiting for {label}"))?;
+                let verify_task = {
+                    let cancel = cancel.clone();
+                    let reason = reason.to_string();
+                    tokio::task::spawn_blocking(move || {
+                        biometric::windows::verify_uv_transcript(
+                            &anchor,
+                            &reason,
+                            None,
+                            session_epoch,
+                            &cancel,
+                            biometric::PROMPT_TIMEOUT,
+                        )
+                    })
+                };
+                let outcome = tokio::select! {
+                    outcome = verify_task => outcome,
+                    () = conv.closed() => {
+                        return Err(fail(ErrorCode::Cancelled, "the request was cancelled"));
+                    }
+                };
+                drop(prompt);
+                return match outcome? {
+                    Ok(()) => Ok(true),
+                    Err(biometric::UnlockError::Cancelled | biometric::UnlockError::TimedOut) => {
+                        Err(fail(ErrorCode::Cancelled, format!("{label} was cancelled")))
+                    }
+                    Err(error) => Err(anyhow!("{label} failed: {error}")),
+                };
+            }
+        }
         let Some(token) = self.with(|s| Ok(s.store.biometric_token()?))? else {
-            return Err(anyhow!("Touch ID is not set up"));
+            return Err(anyhow!("{label} is not set up"));
         };
         let cancel = biometric::CancelHandle::new();
         let prompt = PasskeyPromptGuard::claim(&self.passkey_prompt, cancel.clone())
-            .ok_or_else(|| anyhow!("a passkey is already waiting for Touch ID"))?;
+            .ok_or_else(|| anyhow!("a passkey is already waiting for {label}"))?;
         let unseal = {
             let cancel = cancel.clone();
             let reason = reason.to_string();
@@ -309,12 +377,12 @@ impl Daemon {
             // A cancel and a prompt nobody answered end the same way here,
             // and by their code: no caller reads the message to tell.
             Err(biometric::UnlockError::Cancelled | biometric::UnlockError::TimedOut) => {
-                return Err(fail(ErrorCode::Cancelled, "Touch ID was cancelled"));
+                return Err(fail(ErrorCode::Cancelled, format!("{label} was cancelled")));
             }
-            Err(error) => return Err(anyhow!("Touch ID failed: {error}")),
+            Err(error) => return Err(anyhow!("{label} failed: {error}")),
         };
         if !self.with(|s| Ok(s.store.check_biometric(&key)?))? {
-            return Err(anyhow!("Touch ID returned a key this vault doesn't know"));
+            return Err(anyhow!("{label} returned a key this vault doesn't know"));
         }
         Ok(true)
     }
@@ -669,7 +737,8 @@ pub(super) mod tests {
             let mut loaded = Loaded::open(dir.path(), b"test").unwrap();
             loaded.create_vault("personal").unwrap();
             let key = crate::disk::generate_biometric_key().unwrap();
-            let mut token = b"DBSE\x01\x01".to_vec();
+            let mut token = Vec::from(biometric::MAGIC.as_slice());
+            token.extend_from_slice(&[1, 1]);
             token.extend_from_slice(&session::now().to_le_bytes());
             token.extend_from_slice(b"payload");
             loaded.store.set_biometric(&key, &token).unwrap();

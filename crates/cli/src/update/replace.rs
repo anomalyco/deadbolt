@@ -437,7 +437,7 @@ pub(super) fn verify_cli_signatures(
 )]
 pub(super) fn unpack_cli_zip(archive: &Path, out: &Path) -> Result<Vec<PathBuf>> {
     use std::io::Read;
-    const NAMES: [&str; 2] = ["deadbolt.exe", "deadbolt-ui.exe"];
+    const NAMES: [&str; 3] = ["deadbolt.exe", "deadbolt-hello.exe", "deadbolt-ui.exe"];
     let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
     let mut written = Vec::new();
     for i in 0..zip.len() {
@@ -573,6 +573,16 @@ pub(super) async fn update_cli(
         if !new.is_file() {
             bail!("the release has no deadbolt.exe");
         }
+        let hello = unpacked.join("deadbolt-hello.exe");
+        let hello = hello.is_file().then_some(hello);
+        let installed_hello = dir.join("deadbolt-hello.exe");
+        // The new deadbolt.exe pins its own deadbolt-hello.exe: never leave an old one beside it.
+        if hello.is_none() && std::fs::symlink_metadata(&installed_hello).is_ok() {
+            bail!(
+                "the release has no deadbolt-hello.exe to replace {}; nothing was changed",
+                installed_hello.display()
+            );
+        }
         let ui = unpacked.join("deadbolt-ui.exe");
         let ui = ui.is_file().then_some(ui);
         let pins = deadbolt_client::peer::win_signer_pins();
@@ -580,6 +590,11 @@ pub(super) async fn update_cli(
             deadbolt_os::code::verify_authenticode_pinned(&new, &pins).context(
                 "the new deadbolt.exe failed Authenticode verification; nothing was changed",
             )?;
+            if let Some(hello) = &hello {
+                deadbolt_os::code::verify_authenticode_pinned(hello, &pins).context(
+                    "the new deadbolt-hello.exe failed Authenticode verification; nothing was changed",
+                )?;
+            }
             if let Some(ui) = &ui {
                 deadbolt_os::code::verify_authenticode_pinned(ui, &pins).context(
                     "the new deadbolt-ui.exe failed Authenticode verification; nothing was changed",
@@ -595,6 +610,10 @@ pub(super) async fn update_cli(
             false
         };
         let mut files = Vec::new();
+        // Swap deadbolt-hello.exe BEFORE deadbolt.exe so the new daemon always sees its pinned helper.
+        if let Some(hello) = &hello {
+            files.push((hello.clone(), installed_hello));
+        }
         if let Some(ui) = &ui {
             files.push((ui.clone(), dir.join("deadbolt-ui.exe")));
         }
@@ -1092,6 +1111,8 @@ mod zip_tests {
             let opts = zip::write::SimpleFileOptions::default();
             zip.start_file("deadbolt.exe", opts).unwrap();
             zip.write_all(b"MZ-cli").unwrap();
+            zip.start_file("deadbolt-hello.exe", opts).unwrap();
+            zip.write_all(b"MZ-hello").unwrap();
             zip.start_file("deadbolt-ui.exe", opts).unwrap();
             zip.write_all(b"MZ-ui").unwrap();
             zip.start_file("README.txt", opts).unwrap();
@@ -1101,8 +1122,12 @@ mod zip_tests {
         let out = dir.path().join("out");
         std::fs::create_dir(&out).unwrap();
         let written = unpack_cli_zip(&archive, &out).unwrap();
-        assert_eq!(written.len(), 2);
+        assert_eq!(written.len(), 3);
         assert_eq!(std::fs::read(out.join("deadbolt.exe")).unwrap(), b"MZ-cli");
+        assert_eq!(
+            std::fs::read(out.join("deadbolt-hello.exe")).unwrap(),
+            b"MZ-hello"
+        );
         assert_eq!(
             std::fs::read(out.join("deadbolt-ui.exe")).unwrap(),
             b"MZ-ui"

@@ -71,6 +71,19 @@ impl Paths {
         self.config.with_file_name("touch-id-reset")
     }
 
+    /// Ledger of persisted Windows VBS per-boot key names (`state/vbs-keys.ledger`)
+    /// swept on startup, rotation, reset, and disable so orphaned keys never accumulate.
+    pub fn vbs_keys_ledger(&self) -> PathBuf {
+        self.log.with_file_name("vbs-keys.ledger")
+    }
+
+    /// Locked-readable HMAC-SHA256 cache of enrolled browser profile IDs
+    /// (`state/enrolled-profiles`), preventing unenrolled extensions from
+    /// triggering Windows Hello unlock prompts while locked.
+    pub fn enrolled_profiles(&self) -> PathBuf {
+        self.log.with_file_name("enrolled-profiles")
+    }
+
     /// The paths for an environment given by `vars` instead of the process's
     /// own, e.g. for a test that starts its own daemon.
     pub fn from_vars(vars: impl Fn(&str) -> Option<OsString>) -> Self {

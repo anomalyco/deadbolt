@@ -6,15 +6,30 @@
 
 use std::path::Path;
 
-/// Checks `helper` on macOS, the only place the app runs it.
+/// Checks `helper` (`deadbolt-enclave` on macOS, `deadbolt-hello.exe` on
+/// Windows) against the SHA-256 compiled into `deadbolt-enclave` before the app
+/// sends a passphrase to its daemon.
 pub fn verify(helper: &Path) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(any(target_os = "macos", windows)) {
         return Ok(());
     }
     // Kept as data, not folded into the comparison under LTO: the release
     // checks find this pin in the app's bytes (bundle.sh, verify-macos-release.sh).
     let pinned = std::hint::black_box(deadbolt_enclave::SHA256);
-    verify_at(helper, pinned, deadbolt_enclave::CURRENT_CPU)
+    verify_at(helper, pinned, deadbolt_enclave::CURRENT_CPU)?;
+    #[cfg(windows)]
+    {
+        let pins = deadbolt_client::peer::win_signer_pins();
+        if !pins.is_empty() {
+            deadbolt_os::code::verify_authenticode_pinned(helper, &pins).map_err(|e| {
+                format!(
+                    "{} failed Authenticode verification ({e}). Reinstall Deadbolt",
+                    helper.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn verify_at(helper: &Path, expected: &str, cpu: u32) -> Result<(), String> {

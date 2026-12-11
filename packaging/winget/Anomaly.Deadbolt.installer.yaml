@@ -14,6 +14,7 @@ Commands:
 NestedInstallerFiles:
   - RelativeFilePath: deadbolt.exe
     PortableCommandAlias: deadbolt
+  - RelativeFilePath: deadbolt-hello.exe
   - RelativeFilePath: deadbolt-ui.exe
     PortableCommandAlias: deadbolt-ui
 Installers:

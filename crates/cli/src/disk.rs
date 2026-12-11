@@ -384,11 +384,27 @@ pub fn clear_biometric(dir: &Path) -> Result<bool> {
 
 /// A fresh 256-bit wrapping key for [`Unlocked::set_biometric`].
 #[cfg_attr(
-    all(not(target_os = "macos"), not(test)),
-    expect(dead_code, reason = "Touch ID enrolls only on macOS")
+    all(not(any(target_os = "macos", windows)), not(test)),
+    expect(dead_code, reason = "Quick unlock enrolls on macOS and Windows")
 )]
 pub fn generate_biometric_key() -> Result<SecretKey> {
     kdf::random_key()
+}
+
+/// AEAD-seals a short secret under a 32-byte key (used for Windows quick-unlock envelopes).
+#[cfg(windows)]
+pub(crate) fn aead_seal_slot(key: &[u8; KEY_LEN], aad: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+    kdf::seal(key, aad, plain)
+}
+
+/// AEAD-opens a short secret sealed by [`aead_seal_slot`].
+#[cfg(windows)]
+pub(crate) fn aead_open_slot(
+    key: &[u8; KEY_LEN],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Option<Zeroizing<Vec<u8>>> {
+    kdf::open(key, aad, sealed)
 }
 
 /// The device metadata name holding a vault's rollback anchor.
@@ -854,6 +870,17 @@ impl Unlocked {
             Err(e) => return Err(e.into()),
         };
         Ok(open_biometric(&file, key).is_ok_and(|root| *root == *self.root))
+    }
+
+    /// Domain-separated key derived from `device_root` used to seal/open the
+    /// Windows Hello `root_refresh_box` so passphrase unlock refreshes the
+    /// slot's timestamp with zero interactive Windows Hello dialogs.
+    #[cfg(windows)]
+    pub fn win_hello_refresh_key(&self) -> Zeroizing<[u8; KEY_LEN]> {
+        Zeroizing::new(blake3::derive_key(
+            "deadbolt/win-hello-refresh/v1",
+            self.root.as_ref(),
+        ))
     }
 
     /// Removes the biometric slot. Returns whether there was one.

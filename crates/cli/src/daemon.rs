@@ -64,7 +64,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use deadbolt_client::telemetry;
 use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::{autofill, fail, generate, items};
@@ -336,9 +336,13 @@ pub struct Daemon {
     /// Short cooldown after a user-cancelled Touch ID prompt so rapid window
     /// focus or summon events do not immediately re-prompt.
     biometric_cooldown_until: Mutex<Option<Instant>>,
-    /// The one Touch ID prompt verifying a passkey ceremony, cancelled with
+    /// The one biometric prompt verifying a passkey ceremony, cancelled with
     /// the unlock prompt.
     passkey_prompt: Mutex<Option<Arc<biometric::CancelHandle>>>,
+    /// An in-flight interactive enrollment prompt (Windows Hello Mode A),
+    /// cancelled on lock, stop, or daemon drop.
+    #[cfg(windows)]
+    enroll_cancel: Mutex<Option<Arc<biometric::CancelHandle>>>,
     #[cfg(test)]
     touch_id_available_override: Mutex<Option<bool>>,
     #[cfg(test)]
@@ -374,6 +378,8 @@ pub struct Daemon {
 
 impl Daemon {
     pub(crate) fn new(paths: Paths, local_net: bool, kdf: crate::disk::KdfParams) -> Arc<Daemon> {
+        #[cfg(windows)]
+        biometric::windows::cleanup_on_startup(&paths.data, &paths.vbs_keys_ledger());
         let initial_slot = biometric::read_token_meta(&paths.data);
         let reset = biometric::was_reset(&paths.touch_id_reset());
         if initial_slot.is_some() && reset {
@@ -403,6 +409,8 @@ impl Daemon {
             biometric_flight: Mutex::default(),
             biometric_cooldown_until: Mutex::default(),
             passkey_prompt: Mutex::default(),
+            #[cfg(windows)]
+            enroll_cancel: Mutex::default(),
             #[cfg(test)]
             touch_id_available_override: Mutex::default(),
             #[cfg(test)]
@@ -474,6 +482,10 @@ impl Daemon {
         }
         if let Some(prompt) = lock(&self.passkey_prompt).as_ref() {
             prompt.cancel();
+        }
+        #[cfg(windows)]
+        if let Some(enroll) = lock(&self.enroll_cancel).as_ref() {
+            enroll.cancel();
         }
     }
 }
@@ -710,6 +722,8 @@ impl Daemon {
         timeout_secs: Option<u64>,
         can_show_kits: bool,
     ) -> Result<Vec<crate::protocol::MigratedVault>> {
+        #[cfg(windows)]
+        self.cancel_biometric_prompt();
         let _transition = self.transition.lock().await;
         self.close_quarantined(&_transition).await;
         self.settle_activity(true);
@@ -747,19 +761,29 @@ impl Daemon {
             ));
         }
         let dir = self.paths.data.clone();
+        #[cfg(windows)]
+        let ledger = self.paths.vbs_keys_ledger();
         let want_mode = Config::load(&self.paths.config)
             .ok()
             .and_then(|c| biometric::SlotMode::of(c.unlock_method()));
-        let enroll_mode = match want_mode {
-            Some(mode) => {
-                let bio = self.refresh_biometric_status().await;
-                let ok = match mode {
-                    biometric::SlotMode::Biometry => bio.is_available(),
-                    biometric::SlotMode::DeviceSession => bio.is_session_available(),
-                };
-                ok.then_some(mode)
+        #[cfg(all(test, windows))]
+        let has_test_hook = lock(&self.biometric_hook).is_some();
+        #[cfg(not(all(test, windows)))]
+        let has_test_hook = false;
+        let enroll_mode = if has_test_hook {
+            None
+        } else {
+            match want_mode {
+                Some(mode) => {
+                    let bio = self.refresh_biometric_status().await;
+                    let ok = match mode {
+                        biometric::SlotMode::Biometry => bio.is_available(),
+                        biometric::SlotMode::DeviceSession => bio.is_session_available(),
+                    };
+                    ok.then_some(mode)
+                }
+                None => None,
             }
-            None => None,
         };
         let now = session::now();
         let params = self.kdf;
@@ -817,9 +841,20 @@ impl Daemon {
             }
             if migrated.is_empty()
                 && let Some(mode) = enroll_mode
-                && let Err(error) = biometric::enroll_for(&loaded.store, mode, now)
             {
-                warn!(?mode, "quick unlock enrollment on unlock failed: {error:#}");
+                #[cfg(windows)]
+                let enroll_res = biometric::windows::refresh_on_passphrase_unlock(
+                    &loaded.store,
+                    &dir,
+                    &ledger,
+                    mode,
+                    now,
+                );
+                #[cfg(not(windows))]
+                let enroll_res = biometric::enroll_for(&loaded.store, mode, now).map(drop);
+                if let Err(error) = enroll_res {
+                    warn!(?mode, "quick unlock refresh on unlock failed: {error:#}");
+                }
             }
             let meta =
                 biometric::token_meta(loaded.store.biometric_token().ok().flatten().as_deref());
@@ -861,8 +896,19 @@ impl Daemon {
         timeout_secs: Option<u64>,
         reason: &str,
     ) -> Result<bool> {
+        self.unlock_biometric_for_caller(conv, timeout_secs, reason, None)
+            .await
+    }
+
+    pub(super) async fn unlock_biometric_for_caller(
+        self: &Arc<Self>,
+        conv: &Conversation,
+        timeout_secs: Option<u64>,
+        reason: &str,
+        caller_pid: Option<u32>,
+    ) -> Result<bool> {
         let outcome = tokio::select! {
-            res = self.unlock_biometric_with_reason(timeout_secs, reason) => res,
+            res = self.unlock_biometric_with_reason_for(timeout_secs, reason, caller_pid) => res,
             () = conv.closed() => {
                 return Err(fail(ErrorCode::Cancelled, "the request was cancelled"));
             }
@@ -876,14 +922,25 @@ impl Daemon {
         }
     }
 
-    /// Like [`Daemon::unlock_biometric`], with a custom `reason` on the Touch ID
-    /// sheet. Returns `Ok(true)` only when this call's own Touch ID prompt
+    /// Like [`Daemon::unlock_biometric`], with a custom `reason` on the biometric
+    /// sheet. Returns `Ok(true)` only when this call's own biometric prompt
     /// unsealed the biometric key (as opposed to returning early while already
     /// unlocked or coalescing onto another caller's prompt).
+    #[cfg(all(test, unix))]
     pub(super) async fn unlock_biometric_with_reason(
         self: &Arc<Self>,
         timeout_secs: Option<u64>,
         reason: &str,
+    ) -> Result<bool> {
+        self.unlock_biometric_with_reason_for(timeout_secs, reason, None)
+            .await
+    }
+
+    async fn unlock_biometric_with_reason_for(
+        self: &Arc<Self>,
+        timeout_secs: Option<u64>,
+        reason: &str,
+        caller_pid: Option<u32>,
     ) -> Result<bool> {
         let (unlocked, epoch) = {
             let transition = self.transition.lock().await;
@@ -958,6 +1015,7 @@ impl Daemon {
                             cancel,
                             epoch,
                             opening,
+                            caller_pid,
                         )
                         .await;
                     owner.finish(res.map_err(|error| BiometricFailure::of(&error)));
@@ -1006,6 +1064,7 @@ impl Daemon {
         cancel: Arc<biometric::CancelHandle>,
         epoch: u64,
         opening: Arc<AtomicBool>,
+        caller_pid: Option<u32>,
     ) -> Result<bool> {
         let now = session::now();
         let boot_uuid = self.biometric_status().boot_uuid;
@@ -1056,8 +1115,12 @@ impl Daemon {
                         let msg = err.to_string();
                         let dir = self.paths.data.clone();
                         drop(
-                            tokio::task::spawn_blocking(move || crate::disk::clear_biometric(&dir))
-                                .await,
+                            tokio::task::spawn_blocking(move || {
+                                #[cfg(windows)]
+                                biometric::windows::delete_mode_b_volatile_secret(&dir);
+                                crate::disk::clear_biometric(&dir)
+                            })
+                            .await,
                         );
                         self.mark_touch_id_reset();
                         self.remember_slot(None);
@@ -1077,7 +1140,12 @@ impl Daemon {
                     let expected = token.clone();
                     drop(
                         tokio::task::spawn_blocking(move || {
-                            biometric::clear_biometric_if_matches(&dir, &expected)
+                            let cleared = biometric::clear_biometric_if_matches(&dir, &expected);
+                            #[cfg(windows)]
+                            if cleared {
+                                biometric::windows::delete_mode_b_volatile_secret(&dir);
+                            }
+                            cleared
                         })
                         .await,
                     );
@@ -1102,12 +1170,10 @@ impl Daemon {
         // hook.
         let unseal = |cancel: Arc<biometric::CancelHandle>, token: Vec<u8>| {
             let reason = prompt_reason.clone();
-            // Spans are made here, in the task: a task-local parent doesn't
-            // follow a blocking thread. The wait is the user's, so it gets
-            // its own span whatever it ends with.
+            let vault_dir = self.paths.data.clone();
             let mut span = telemetry::child("daemon.biometric.unseal");
             tokio::task::spawn_blocking(move || {
-                let unsealed = biometric::unseal_token_for(
+                let unsealed = biometric::unseal_token_with_context(
                     &token,
                     mode,
                     max_age_secs,
@@ -1116,6 +1182,8 @@ impl Daemon {
                     &reason,
                     &cancel,
                     biometric::PROMPT_TIMEOUT,
+                    Some(&vault_dir),
+                    caller_pid,
                 );
                 match &unsealed {
                     Ok(_) => span.ok(),
@@ -1161,6 +1229,18 @@ impl Daemon {
                         .await
                         .unwrap_or(false);
                         if cleared {
+                            #[cfg(windows)]
+                            {
+                                let dir = self.paths.data.clone();
+                                let ledger = self.paths.vbs_keys_ledger();
+                                drop(
+                                    tokio::task::spawn_blocking(move || {
+                                        biometric::windows::delete_mode_b_volatile_secret(&dir);
+                                        biometric::windows::sweep_vbs_ledger(&ledger, None)
+                                    })
+                                    .await,
+                                );
+                            }
                             self.mark_touch_id_reset();
                             self.remember_slot(None);
                         }
@@ -1225,6 +1305,10 @@ impl Daemon {
                 }
                 Err(ref err) if biometric::is_biometric_slot_error(err) => {
                     let cleared = biometric::clear_biometric_if_matches(&dir, &expected_token);
+                    #[cfg(windows)]
+                    if cleared {
+                        biometric::windows::delete_mode_b_volatile_secret(&dir);
+                    }
                     Err((
                         biometric::UnlockError::Invalidated(
                             "biometric key rejected by store header".into(),
@@ -1255,157 +1339,6 @@ impl Daemon {
         // Only a real Touch ID finger tap satisfies WebAuthn user verification;
         // `With this Mac` unlocks the vault without claiming UV.
         Ok(mode == biometric::SlotMode::Biometry)
-    }
-
-    async fn clear_enrolled_slot(&self) -> Result<()> {
-        self.biometric_was_enrolled.store(false, Ordering::SeqCst);
-        self.remember_slot(None);
-        let clear_open = {
-            let guard = lock(&self.session);
-            guard.as_ref().map(|s| s.store.clear_biometric())
-        };
-        match clear_open {
-            Some(res) => {
-                res.context("clearing quick unlock key slot")?;
-            }
-            None if crate::disk::is_initialized(&self.paths.data) => {
-                let dir = self.paths.data.clone();
-                tokio::task::spawn_blocking(move || crate::disk::clear_biometric(&dir))
-                    .await?
-                    .context("clearing quick unlock key slot")?;
-            }
-            None => {}
-        }
-        Ok(())
-    }
-
-    async fn enroll_method(&self, mode: biometric::SlotMode) -> Result<biometric::SealedBiometric> {
-        let bio = self.refresh_biometric_status().await;
-        match mode {
-            biometric::SlotMode::Biometry if !bio.is_available() => {
-                bail!("Touch ID is not available on this Mac");
-            }
-            biometric::SlotMode::DeviceSession if !bio.is_session_available() => {
-                bail!("With this Mac unlock requires a Mac with a Secure Enclave");
-            }
-            _ => {}
-        }
-        if lock(&self.session).is_none() {
-            return Err(if set_up(&self.paths.data) {
-                fail(ErrorCode::Locked, "locked: run `deadbolt unlock`")
-            } else {
-                fail(
-                    ErrorCode::NotInitialized,
-                    "this device is not set up; run `deadbolt init` or `deadbolt join`",
-                )
-            });
-        }
-        let now = session::now();
-        let sealed =
-            tokio::task::spawn_blocking(move || biometric::seal_new_for(mode, now)).await??;
-        Ok(sealed)
-    }
-
-    async fn set_touch_id(&self, enabled: bool) -> Result<()> {
-        self.cancel_biometric_prompt();
-        let _transition = self.transition.lock().await;
-        self.settle_activity(true);
-        *lock(&self.biometric_cooldown_until) = None;
-        if enabled {
-            let sealed = self.enroll_method(biometric::SlotMode::Biometry).await?;
-            self.with(|s| {
-                s.store
-                    .set_biometric(&sealed.key, &sealed.token)
-                    .context("saving Touch ID key slot")?;
-                crate::config::set_touch_id(&self.paths.config, true)
-                    .context("updating config.toml")
-            })?;
-            self.remember_slot(Some(sealed.meta));
-            self.watchers.settings();
-            Ok(())
-        } else {
-            // Wipe the enrolled slot first, in memory and on disk: an
-            // unwritable or malformed `config.toml` must never leave a key
-            // that unlocks the vault live behind a switch that says off.
-            self.clear_enrolled_slot().await?;
-            crate::config::set_touch_id(&self.paths.config, false)
-                .context("updating config.toml")?;
-            self.watchers.settings();
-            Ok(())
-        }
-    }
-
-    /// Changes what Settings holds, in `config.toml`, and applies a new idle
-    /// timeout or quick-unlock method to the open vault at once.
-    async fn set_settings(&self, patch: crate::config::SettingsPatch) -> Result<()> {
-        if patch.is_empty() {
-            bail!("no setting to change");
-        }
-        // One writer at a time, so two settings changes can't drop each other,
-        // and only an unlocked, usable vault may weaken its own lock: a locked
-        // or quarantined store can't have its idle timeout or lock-on-sleep
-        // changed behind its back.
-        self.cancel_biometric_prompt();
-        let transition = self.transition.lock().await;
-        self.with(|_| Ok(()))?;
-        let timeout = patch
-            .unlock_timeout_secs
-            .map(|secs| self.requested_timeout(Some(secs)))
-            .transpose()?;
-        // Pre-validate config rules before touching hardware or disk slots.
-        let current = Config::load(&self.paths.config)?;
-        let target_method = patch
-            .unlock_method
-            .unwrap_or_else(|| current.unlock_method());
-        if target_method == crate::protocol::UnlockMethod::DeviceSession
-            && patch.lock_on_sleep == Some(false)
-        {
-            bail!("lock on sleep must stay on while With this Mac is enabled");
-        }
-        if target_method == crate::protocol::UnlockMethod::DeviceSession
-            && patch.lock_on_screen_lock == Some(false)
-        {
-            bail!("lock on screen lock must stay on while With this Mac is enabled");
-        }
-        if let Some(secs) = patch.passphrase_after_secs {
-            crate::config::validate_passphrase_after_secs(target_method, secs)?;
-        }
-        let sealed = match patch.unlock_method {
-            Some(crate::protocol::UnlockMethod::Passphrase) => {
-                self.clear_enrolled_slot().await?;
-                None
-            }
-            Some(method) => match biometric::SlotMode::of(method) {
-                Some(mode) => Some(self.enroll_method(mode).await?),
-                None => None,
-            },
-            None => None,
-        };
-        if let Some(sealed) = sealed {
-            self.with(|s| {
-                s.store
-                    .set_biometric(&sealed.key, &sealed.token)
-                    .context("saving quick unlock key slot")?;
-                crate::config::set_settings(&self.paths.config, patch)
-                    .context("updating config.toml")
-            })?;
-            self.remember_slot(Some(sealed.meta));
-        } else {
-            crate::config::set_settings(&self.paths.config, patch)?;
-        }
-        if let Some(timeout) = timeout {
-            self.apply_timeout(timeout);
-        }
-        self.watchers.settings();
-        let enabled_screen_lock = patch.lock_on_screen_lock == Some(true)
-            || patch.unlock_method == Some(crate::protocol::UnlockMethod::DeviceSession);
-        if enabled_screen_lock && self.is_screen_locked() {
-            info!("locking: lock_on_screen_lock enabled while screen is locked");
-            self.interrupt_op();
-            self.close_session(&transition).await;
-            self.cancel_biometric_prompt();
-        }
-        Ok(())
     }
 
     /// How this daemon's nodes reach the network: loopback only under
@@ -1449,6 +1382,8 @@ impl Daemon {
         let node = Node::spawn(config, gate, sync::Handler(self.clone())).await?;
         let session = Session::new(loaded, node, self.next_epoch());
         self.refresh(&session);
+        #[cfg(windows)]
+        self.sync_enrolled_profiles_cache(&session);
         self.ready.send_replace(session.peer_set().is_empty());
         let id: DeviceId = session.id;
         *lock(&self.session) = Some(session);
