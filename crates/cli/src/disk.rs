@@ -661,12 +661,18 @@ impl Unlocked {
             #[cfg(test)]
             {
                 use std::sync::atomic::Ordering::SeqCst;
-                if self
-                    .lost_ack
-                    .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-                    == Ok(1)
-                {
-                    return Err(Error::AppendUncertain("lost sync acknowledgement".into()));
+                let mut prev = self.lost_ack.load(SeqCst);
+                while let Some(next) = prev.checked_sub(1) {
+                    match self
+                        .lost_ack
+                        .compare_exchange_weak(prev, next, SeqCst, SeqCst)
+                    {
+                        Ok(1) => {
+                            return Err(Error::AppendUncertain("lost sync acknowledgement".into()));
+                        }
+                        Ok(_) => break,
+                        Err(cur) => prev = cur,
+                    }
                 }
             }
         }
