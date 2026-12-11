@@ -128,6 +128,10 @@ body {
   scrollbar-width: none;
 }
 
+.list::-webkit-scrollbar {
+  display: none;
+}
+
 .rows {
   position: relative;
 }
@@ -1090,7 +1094,8 @@ html:has(.surface.universal) .stage {
 
 /* Modal ceremonies use the same guarded frame, with the shared passkey card. */
 body[data-mode="passkey"] .surface { padding: 18px; }
-body[data-mode="passkey"] .passkey-prompt { position: static; width: auto; max-width: none; align-items: stretch; display: flex; flex-direction: column; gap: 14px; max-height: 540px; overflow: auto; }
+body[data-mode="passkey"] .passkey-prompt { position: static; width: auto; max-width: none; align-items: stretch; display: flex; flex-direction: column; gap: 14px; max-height: 540px; overflow: auto; scrollbar-width: none; }
+body[data-mode="passkey"] .passkey-prompt::-webkit-scrollbar { display: none; }
 body[data-mode="passkey"] h2 { font-size: 16px; line-height: 1.4; margin: 0; }
 body[data-mode="passkey"] .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 body[data-mode="passkey"] .account { display: flex; align-items: center; gap: 10px; padding: 8px 0; }

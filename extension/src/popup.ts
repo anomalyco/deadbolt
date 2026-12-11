@@ -467,6 +467,7 @@ async function render(changed = false) {
 /** What was last painted, for a repaint that asks the background nothing. */
 let painted: PopupReply | null = null
 let paintedState: Status["state"] = "connecting"
+let paintedSettings = false
 
 function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
@@ -481,6 +482,8 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
   const first = rendered === ""
+  const switchedView = !first && settingsOpen !== paintedSettings
+  paintedSettings = settingsOpen
   rendered = key
   // Built only for a paint that happens: Settings takes Record's one row, and a login's tile its one reveal.
   const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
@@ -498,6 +501,9 @@ function paint(reply: PopupReply | null, changed: boolean) {
 
   const oldBody = root.querySelector<HTMLElement>(".body")
   const oldTop = oldBody?.offsetTop ?? 0
+  const prevScrollY = switchedView ? window.scrollY : 0
+  // Re-attaching oldBody resets its scrollable lists' scrollTop to 0 unless saved.
+  const oldListScrolls = oldBody ? [...oldBody.querySelectorAll<HTMLElement>(".list")].map((el) => [el, el.scrollTop] as const) : []
   const body2 = h(
     "div",
     { class: "body" },
@@ -523,6 +529,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
     ...(open ? [h("footer", { class: "bottom" }, open)] : []),
     ...(ownVault(status) && status.state === "ready" && !settingsOpen ? [deviceFooter(() => void render(true))] : []),
   )
+  if (switchedView && prevScrollY > 0 && typeof window.scrollTo === "function") window.scrollTo(0, 0)
   // Keyboard focus stays on the button that repainted the popup, not on the page's body.
   if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })
   refocus = null
@@ -536,8 +543,9 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // on the same frame, never waiting for the exit.
   if (first || !oldBody) return
   oldBody.classList.add("leaving")
-  oldBody.style.top = `${oldTop}px`
+  oldBody.style.top = `${oldTop - prevScrollY}px`
   root.append(oldBody)
+  for (const [el, top] of oldListScrolls) if (top > 0) el.scrollTop = top
   const out = animateTo(oldBody, reducedMotion() ? { opacity: "0" } : { opacity: "0", filter: "blur(4px)", transform: "scale(0.96)" }, 0.25, { fill: false })
   if (out) out.finished.then(() => oldBody.remove(), () => oldBody.remove())
   else oldBody.remove()

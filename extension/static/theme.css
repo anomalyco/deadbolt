@@ -185,6 +185,17 @@ body {
   font: inherit;
 }
 
+/* Hide classic scrollbars across extension surfaces while keeping wheel, trackpad and keyboard scroll usable. */
+html,
+body {
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
 button {
   font: inherit;
   letter-spacing: inherit;
