@@ -31,10 +31,10 @@ impl Column {
     fn of(header: &str) -> Self {
         match header.trim().to_lowercase().as_str() {
             "title" | "name" => Self::Title,
-            "url" | "website" | "login_uri" => Self::Url,
-            "username" | "login" | "login_username" => Self::Username,
+            "url" | "website" | "web site" | "login_uri" => Self::Url,
+            "username" | "login" | "login_username" | "account" | "login name" => Self::Username,
             "password" | "login_password" => Self::Password,
-            "notes" | "note" => Self::Notes,
+            "notes" | "note" | "comments" => Self::Notes,
             "otpauth" | "totp" | "login_totp" => Self::Otp,
             "favorite" => Self::Favorite,
             "archived" => Self::Archived,
@@ -118,7 +118,7 @@ pub fn export(text: &str) -> Result<(Vec<Imported>, Summary)> {
                 Column::Url => row.urls.push(value.trim().into()),
                 Column::Username => row.username = trimmed(),
                 Column::Password => row.password = Some(value.into()),
-                Column::Notes => row.notes = Some(value.into()),
+                Column::Notes => row.notes = Some(value.replace("\r\n", "\n")),
                 Column::Otp => row.otps.push(value.trim().into()),
                 Column::Favorite => row.favorite = truthy(value),
                 Column::Archived => row.archived = truthy(value),
@@ -177,6 +177,34 @@ mod tests {
     use super::*;
     use crate::import::parse;
     use crate::import::tests::{fields, lines};
+
+    #[test]
+    fn keepass_csv_headers_and_crlf_notes_are_imported() {
+        let csv = "Title,Account,Password,Web Site,Comments\r\n\
+                   Example,alice,s3cr3t,https://example.com,\"line1\r\nline2\"\r\n\
+                   Second,bob,p@ss,https://two.example,\"a\r\nb\"\r\n";
+        let (items, _) = export(csv).unwrap();
+        assert_eq!(items.len(), 2);
+        let f0 = fields(&items[0]);
+        assert!(f0.iter().any(|&(k, _, v)| k == "username" && v == "alice"));
+        assert!(f0.iter().any(|&(k, _, v)| k == "password" && v == "s3cr3t"));
+        assert!(
+            f0.iter()
+                .any(|&(k, _, v)| k == "notes" && v == "line1\nline2")
+        );
+        assert!(
+            f0.iter()
+                .any(|&(k, _, v)| k == "url" && v == "https://example.com")
+        );
+
+        let csv2 = "Title,Login Name,Password,Web Site,Comments\r\nApp,carol,pw1,https://app.test,note\r\n";
+        let (items2, _) = export(csv2).unwrap();
+        assert!(
+            fields(&items2[0])
+                .iter()
+                .any(|&(k, _, v)| k == "username" && v == "carol")
+        );
+    }
 
     #[test]
     fn maps_an_apple_passwords_export() {

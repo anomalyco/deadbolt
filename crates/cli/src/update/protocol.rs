@@ -24,6 +24,7 @@ pub(super) fn target() -> Result<String> {
     let os = match std::env::consts::OS {
         "macos" => "macos",
         "linux" => "linux",
+        "windows" => "windows",
         os => bail!("no Deadbolt releases for {os}"),
     };
     let arch = match std::env::consts::ARCH {

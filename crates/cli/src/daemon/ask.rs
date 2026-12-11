@@ -25,6 +25,7 @@ mod hub;
 mod incoming;
 mod remote_box;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -384,29 +385,71 @@ fn is_sibling_ui_exe(peer_program: &str) -> bool {
 }
 
 pub(super) fn is_sibling_ui_exe_of(peer_program: &str, own_exe: &Path) -> bool {
+    const UI_EXE: &str = if cfg!(windows) {
+        "deadbolt-ui.exe"
+    } else {
+        "deadbolt-ui"
+    };
     let Some(dir) = own_exe.parent() else {
         return false;
     };
-    let Ok(expected) = std::fs::canonicalize(dir.join("deadbolt-ui")) else {
+    let Ok(expected) = std::fs::canonicalize(dir.join(UI_EXE)) else {
         return false;
     };
     let Ok(actual) = std::fs::canonicalize(peer_program) else {
         return false;
     };
-    actual == expected
+    #[cfg(windows)]
+    {
+        deadbolt_client::peer::windows::same_path(&actual, &expected)
+    }
+    #[cfg(not(windows))]
+    {
+        actual == expected
+    }
 }
 
 fn is_wrapper_process(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "deadbolt" | "sh" | "zsh" | "bash" | "dash" | "fish" | "nu" | "env"
+        "deadbolt"
+            | "deadbolt.exe"
+            | "sh"
+            | "zsh"
+            | "bash"
+            | "dash"
+            | "fish"
+            | "nu"
+            | "env"
+            | "cmd"
+            | "cmd.exe"
+            | "pwsh"
+            | "pwsh.exe"
+            | "powershell"
+            | "powershell.exe"
     )
 }
 
 fn is_system_root(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "launchd" | "systemd" | "init" | "login" | "sshd" | "sshd-session"
+        "launchd"
+            | "systemd"
+            | "init"
+            | "login"
+            | "sshd"
+            | "sshd-session"
+            | "explorer"
+            | "explorer.exe"
+            | "svchost.exe"
+            | "services.exe"
+            | "wininit.exe"
+            | "winlogon.exe"
+            | "userinit.exe"
+            | "sihost.exe"
+            | "taskhostw.exe"
+            | "wmiprvse.exe"
+            | "dllhost.exe"
     )
 }
 
@@ -431,10 +474,11 @@ pub(super) fn caller_display(caller: &CallerInfo) -> String {
         .iter()
         .find(|a| !is_wrapper_process(&a.name) && !is_system_root(&a.name))
         .or_else(|| {
-            caller
-                .ancestry
-                .iter()
-                .find(|a| !a.name.eq_ignore_ascii_case("deadbolt") && !is_system_root(&a.name))
+            caller.ancestry.iter().find(|a| {
+                !a.name.eq_ignore_ascii_case("deadbolt")
+                    && !a.name.eq_ignore_ascii_case("deadbolt.exe")
+                    && !is_system_root(&a.name)
+            })
         });
     let raw = match primary {
         Some(a) => a
@@ -462,7 +506,10 @@ pub(super) fn caller_session_key(caller: &CallerInfo) -> String {
         (Some(a), Some(tty)) => format!("{}|{tty}", a.path.as_deref().unwrap_or(&a.name)),
         (Some(a), None) => format!("{}|pid:{}", a.path.as_deref().unwrap_or(&a.name), a.pid),
         (None, Some(tty)) => format!("{}|{tty}", caller.label),
-        (None, None) => format!("{}|pid:{:?}", caller.label, caller.pid),
+        (None, None) => format!(
+            "{}|pid:{:?}|v:{:?}",
+            caller.label, caller.pid, caller.pid_version
+        ),
     }
 }
 
@@ -646,4 +693,92 @@ fn sorted_unique_targets(targets: impl IntoIterator<Item = ResolvedTarget>) -> V
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod windows_policy_tests {
+    use super::*;
+
+    #[test]
+    fn windows_shells_and_explorer_are_classified_for_lease_isolation() {
+        for wrapper in [
+            "deadbolt",
+            "deadbolt.exe",
+            "cmd",
+            "cmd.exe",
+            "pwsh",
+            "pwsh.exe",
+            "powershell",
+            "powershell.exe",
+        ] {
+            assert!(is_wrapper_process(wrapper), "expected wrapper: {wrapper}");
+        }
+        for root in [
+            "explorer",
+            "explorer.exe",
+            "Explorer.EXE",
+            "svchost.exe",
+            "services.exe",
+            "wininit.exe",
+            "winlogon.exe",
+            "userinit.exe",
+            "sihost.exe",
+            "taskhostw.exe",
+            "wmiprvse.exe",
+            "dllhost.exe",
+        ] {
+            assert!(is_system_root(root), "expected system root: {root}");
+        }
+        // Unrelated desktop processes launched from explorer.exe must not anchor
+        // to explorer.exe and share 15-minute Allow leases.
+        let mut caller_a = CallerInfo::unverified("app-a");
+        caller_a.pid = 1000;
+        caller_a.ancestry = vec![deadbolt_proto::daemon::Ancestor {
+            pid: 100,
+            name: "explorer.exe".into(),
+            path: Some(r"C:\Windows\explorer.exe".into()),
+        }];
+        let mut caller_b = CallerInfo::unverified("app-b");
+        caller_b.pid = 2000;
+        caller_b.ancestry = caller_a.ancestry.clone();
+        assert_ne!(
+            caller_session_key(&caller_a),
+            caller_session_key(&caller_b),
+            "unrelated explorer.exe children must never share session lease keys"
+        );
+        // Same PID recycled with a different pid_version must never share a lease.
+        let mut reused_a = CallerInfo::unverified("app-x");
+        reused_a.pid = 4000;
+        reused_a.pid_version = Some(100);
+        let mut reused_b = CallerInfo::unverified("app-x");
+        reused_b.pid = 4000;
+        reused_b.pid_version = Some(200);
+        assert_ne!(
+            caller_session_key(&reused_a),
+            caller_session_key(&reused_b),
+            "recycled PID with distinct pid_version must not share session lease keys"
+        );
+    }
+
+    #[test]
+    fn sibling_ui_exe_matches_platform_binary_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli_name = if cfg!(windows) {
+            "deadbolt.exe"
+        } else {
+            "deadbolt"
+        };
+        let ui_name = if cfg!(windows) {
+            "deadbolt-ui.exe"
+        } else {
+            "deadbolt-ui"
+        };
+        let cli = dir.path().join(cli_name);
+        let ui = dir.path().join(ui_name);
+        std::fs::write(&cli, b"").unwrap();
+        // Missing sibling fails closed.
+        assert!(!is_sibling_ui_exe_of(ui.to_str().unwrap(), &cli));
+        std::fs::write(&ui, b"").unwrap();
+        assert!(is_sibling_ui_exe_of(ui.to_str().unwrap(), &cli));
+    }
 }

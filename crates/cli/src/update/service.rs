@@ -76,6 +76,7 @@ impl Service {
 
     /// A service whose base is a test server, with the same client settings.
     #[cfg(test)]
+    #[cfg(unix)]
     pub(super) fn at(base: Url) -> Self {
         let https = base.scheme() == "https";
         Self {

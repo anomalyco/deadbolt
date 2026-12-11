@@ -290,15 +290,54 @@ fn has_file(node: &Node) -> bool {
 }
 
 /// A path as a file system that ignores case sees it, so `Key.pem` and
-/// `key.pem` count as one file wherever they are written. (On a file system
-/// that tells them apart this refuses a bundle it could have written, which
-/// loses nothing.)
+/// `key.pem` count as one file wherever they are written. Normalizes `\` and
+/// trailing dots/spaces per segment so colliding Windows paths are always
+/// caught too.
 fn folded(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .split('/')
+        .map(|seg| seg.trim_end_matches(['.', ' ']).to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
-/// One plain path component: no separators, no `.` or `..`.
+/// Whether `name` is a reserved Windows DOS device name (including with
+/// extensions like `CON.txt`, trailing spaces before `.`, `CONIN$`/`CONOUT$`,
+/// and superscript digits `¹²³` in `COM¹`..`COM³` / `LPT¹`..`LPT³`).
+fn is_dos_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let rest = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    if let Some(digit) = rest {
+        let mut chars = digit.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next()) {
+            return matches!(ch, '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}');
+        }
+    }
+    false
+}
+
+/// One plain path component: no separators, no `.` or `..`, no Windows
+/// reserved DOS device names, NTFS ADS (`:`), forbidden characters
+/// (`< > " | ? *`), control characters, or trailing `.`/space.
 fn component(name: &str) -> Result<PathBuf> {
+    if name.is_empty()
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        || name.chars().any(|c| c.is_control())
+        || name.ends_with(['.', ' '])
+        || is_dos_device_name(name)
+    {
+        bail!("refusing to write {name:?}: it isn't a plain file name");
+    }
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(part)), None) => Ok(part.into()),
@@ -367,6 +406,47 @@ mod tests {
         assert_eq!(received.files[0].name, "report.txt");
         assert_eq!(received.files[0].path, dir.path().join("report.txt"));
         assert_eq!(received.files[0].data, b"quarterly");
+    }
+
+    #[test]
+    fn windows_reserved_device_names_ads_and_illegal_chars_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [
+            "CON",
+            "con.txt",
+            "CON .txt",
+            "PRN",
+            "AUX.log",
+            "NUL",
+            "nul.tar.gz",
+            "COM1",
+            "com9.bin",
+            "LPT1",
+            "LPT9.txt",
+            "COM\u{00B9}",
+            "COM\u{00B2}.txt",
+            "LPT\u{00B3}",
+            "CONIN$",
+            "CONOUT$.txt",
+            "secret.txt:ads",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "bad\x07bell",
+            "trailing.",
+            "trailing ",
+            r"a\b",
+        ] {
+            let b = bundle(vec![file(bad)]);
+            let err = plan(&b, dir.path()).err();
+            assert!(err.is_some(), "expected refusal for {bad:?}");
+        }
+        // Normal names with dots or spaces in the middle still work.
+        let ok = bundle(vec![file("my report.v1.pdf"), file("COM10.txt")]);
+        assert!(plan(&ok, dir.path()).is_ok());
     }
 
     #[test]

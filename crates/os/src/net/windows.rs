@@ -56,6 +56,23 @@ use crate::process::{
     system_processes,
 };
 
+/// Creates a Windows Named Pipe server instance bound at `path` with
+/// `reject_remote_clients(true)`, `first_pipe_instance(first_instance)`, and
+/// the protected Named Pipe DACL (`S-1-5-2` deny + current `TokenUser` allow).
+pub fn create_named_pipe_server(
+    path: &std::path::Path,
+    first_instance: bool,
+) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    let mut sd = crate::fs::named_pipe_dacl()?;
+    let mut opts = tokio::net::windows::named_pipe::ServerOptions::new();
+    opts.first_pipe_instance(first_instance)
+        .reject_remote_clients(true);
+    // SAFETY: `sd` stays alive for the duration of the synchronous
+    // `CreateNamedPipeW` call and `security_attributes_mut_ptr` returns a
+    // valid `SECURITY_ATTRIBUTES` pointer backed by `sd`.
+    unsafe { opts.create_with_security_attributes_raw(path, sd.security_attributes_mut_ptr()) }
+}
+
 /// Minimum mandatory integrity level required for Named Pipe clients
 /// (`SECURITY_MANDATORY_MEDIUM_RID`, `S-1-16-8192`).
 const MIN_PIPE_CLIENT_INTEGRITY_RID: u32 = SECURITY_MANDATORY_MEDIUM_RID as u32;

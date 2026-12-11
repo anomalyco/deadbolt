@@ -37,6 +37,7 @@ use deadbolt_client::peer::ancestry::{self, AncestorStep, OsProcesses, ProcessFa
 use deadbolt_os::mem::{HardeningOptions, harden_process};
 use deadbolt_os::net::{LoopbackConnection, owner_in_subtree_confirmed};
 use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use zeroize::Zeroizing;
 
@@ -162,23 +163,39 @@ fn fd_arg(args: &[OsString]) -> Result<u32> {
 }
 
 /// The config frame from fd `fd`, read to its end. Stdin is then pointed
-/// at /dev/null, closing the pipe; another fd stays open, drained.
+/// at `/dev/null` (Unix) or `NUL` (Windows), closing the pipe; another fd
+/// stays open, drained.
 fn read_frame(fd: u32) -> Result<Zeroizing<Vec<u8>>> {
     let mut frame = Zeroizing::new(Vec::with_capacity(64 * 1024));
-    // A File reads unbuffered: no copy of the secrets is left in a buffer
-    // (`std::io::stdin()` would keep one in its own).
-    let file = if fd == 0 {
-        use std::os::fd::AsFd;
-        std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?)
-    } else {
-        open_fd(fd)?
-    };
-    file.take(MAX_FRAME + 1)
-        .read_to_end(&mut frame)
-        .context("reading the config")?;
-    if fd == 0 {
-        let null = std::fs::File::open("/dev/null")?;
-        rustix::stdio::dup2_stdin(&null)?;
+    #[cfg(unix)]
+    {
+        // A File reads unbuffered: no copy of the secrets is left in a buffer
+        // (`std::io::stdin()` would keep one in its own).
+        let file = if fd == 0 {
+            use std::os::fd::AsFd;
+            std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?)
+        } else {
+            open_fd(fd)?
+        };
+        file.take(MAX_FRAME + 1)
+            .read_to_end(&mut frame)
+            .context("reading the config")?;
+        if fd == 0 {
+            let null = std::fs::File::open("/dev/null")?;
+            rustix::stdio::dup2_stdin(&null)?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        if fd != 0 {
+            bail!("--fd other than 0 is not supported on Windows");
+        }
+        let file = std::fs::File::from(std::io::stdin().as_handle().try_clone_to_owned()?);
+        file.take(MAX_FRAME + 1)
+            .read_to_end(&mut frame)
+            .context("reading the config")?;
+        deadbolt_os::console::redirect_stdin_to_nul().context("redirecting stdin to NUL")?;
     }
     if frame.len() as u64 > MAX_FRAME {
         bail!("the config is over {MAX_FRAME} bytes");
@@ -187,6 +204,7 @@ fn read_frame(fd: u32) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 /// Fd `fd` as a file: `/dev/fd`, or `/proc/self/fd` on a Linux without it.
+#[cfg(unix)]
 fn open_fd(fd: u32) -> Result<std::fs::File> {
     let dev = std::path::PathBuf::from(format!("/dev/fd/{fd}"));
     let path = if cfg!(target_os = "linux") && !dev.exists() {
@@ -215,13 +233,30 @@ fn start(args: &[OsString]) -> Result<()> {
             stdout.flush()?;
         }
         let lineage = broker.lineage().cloned();
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut hangup = signal(SignalKind::hangup())?;
-        tokio::select! {
-            served = broker.serve(listener) => served.context("serving")?,
-            () = root_gone(lineage) => {}
-            _ = terminate.recv() => {}
-            _ = hangup.recv() => {}
+        #[cfg(unix)]
+        {
+            let mut terminate = signal(SignalKind::terminate())?;
+            let mut hangup = signal(SignalKind::hangup())?;
+            tokio::select! {
+                served = broker.serve(listener) => served.context("serving")?,
+                () = root_gone(lineage) => {}
+                _ = terminate.recv() => {}
+                _ = hangup.recv() => {}
+            }
+        }
+        #[cfg(windows)]
+        {
+            let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+            let mut ctrl_close = tokio::signal::windows::ctrl_close()?;
+            let mut ctrl_shutdown = tokio::signal::windows::ctrl_shutdown()?;
+            tokio::select! {
+                served = broker.serve(listener) => served.context("serving")?,
+                () = root_gone(lineage) => {}
+                _ = tokio::signal::ctrl_c() => {}
+                _ = ctrl_break.recv() => {}
+                _ = ctrl_close.recv() => {}
+                _ = ctrl_shutdown.recv() => {}
+            }
         }
         Ok(())
     })

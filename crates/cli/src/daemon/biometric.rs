@@ -360,21 +360,47 @@ pub fn was_reset(marker: &Path) -> bool {
 /// must not fail an unlock or a lock.
 pub fn note_reset(marker: &Path, reset: bool) {
     let result = if reset {
-        let made = match marker.parent() {
-            Some(parent) => std::fs::create_dir_all(parent),
-            None => Ok(()),
-        };
-        made.and_then(|()| {
+        #[cfg(windows)]
+        {
             use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(marker)
-                .and_then(|mut file| file.write_all(b"reset\n"))
-        })
+            let parent = marker
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            deadbolt_os::fs::create_private_dir_all(parent).and_then(|()| {
+                let (mut file, tmp) =
+                    deadbolt_os::fs::create_private_temp_file(parent, ".touch-id-reset-")?;
+                let written = (|| -> std::io::Result<()> {
+                    file.write_all(b"reset\n")?;
+                    deadbolt_os::fs::sync_file(&file)?;
+                    drop(file);
+                    deadbolt_os::fs::replace_file_atomic(&tmp, marker)
+                })();
+                if written.is_err() {
+                    let _removed = deadbolt_os::fs::delete_posix(&tmp);
+                }
+                written
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let made = match marker.parent() {
+                Some(parent) => std::fs::create_dir_all(parent),
+                None => Ok(()),
+            };
+            made.and_then(|()| {
+                use std::io::Write;
+                let mut opts = std::fs::OpenOptions::new();
+                opts.create(true).truncate(true).write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.mode(0o600);
+                }
+                opts.open(marker)
+                    .and_then(|mut file| file.write_all(b"reset\n"))
+            })
+        }
     } else {
         match std::fs::remove_file(marker) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -494,6 +520,7 @@ pub fn refresh_status() -> BiometricStatus {
 /// through `deadbolt-enclave group-container`. Returns `Ok(None)` when the
 /// running daemon or helper is not signed with that App Group entitlement (e.g.
 /// local ad-hoc builds) or off macOS.
+#[cfg(unix)]
 pub fn group_container(group: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
     #[cfg(target_os = "macos")]
     {

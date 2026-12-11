@@ -139,6 +139,7 @@ mod tests {
 
     use deadbolt_engine::secrets::find;
 
+    #[cfg(unix)]
     use super::super::caller;
     use super::super::session::Loaded;
     use crate::client::DaemonError;

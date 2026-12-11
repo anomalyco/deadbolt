@@ -62,6 +62,10 @@ const UNLOCKS: (u32, Duration) = (3, Duration::from_secs(2));
 
 /// Serves the extension at `origin` until stdin closes.
 pub async fn run(paths: Paths, origin: &str) -> Result<()> {
+    // Prevent spawned children (such as an auto-started daemon) from
+    // inheriting Chrome's native-messaging stdin/stdout pipes and blocking EOF.
+    #[cfg(windows)]
+    drop(deadbolt_os::console::clear_stdio_inherit());
     if origin != extension_origin() {
         bail!(
             "refusing {origin:?}: only the Deadbolt extension ({EXTENSION_ID}) may use this host"
@@ -126,12 +130,19 @@ pub async fn run(paths: Paths, origin: &str) -> Result<()> {
 /// Stdin, readable without a blocking thread when it's a pipe (as a
 /// browser runs the host), so the host can stop while a read waits.
 fn stdin() -> Result<Box<dyn AsyncRead + Unpin + Send>> {
-    use std::os::fd::AsFd;
-    let fd = std::io::stdin().as_fd().try_clone_to_owned()?;
-    Ok(match tokio::net::unix::pipe::Receiver::from_owned_fd(fd) {
-        Ok(pipe) => Box::new(pipe),
-        Err(_) => Box::new(tokio::io::stdin()),
-    })
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let fd = std::io::stdin().as_fd().try_clone_to_owned()?;
+        Ok(match tokio::net::unix::pipe::Receiver::from_owned_fd(fd) {
+            Ok(pipe) => Box::new(pipe),
+            Err(_) => Box::new(tokio::io::stdin()),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(Box::new(tokio::io::stdin()))
+    }
 }
 
 pub(super) async fn call(paths: &Paths, command: Command) -> Result<Reply, Refusal> {
@@ -386,6 +397,7 @@ impl Host {
     /// The answer to one request, or `None` for a passkey ceremony that
     /// answers on `frames` when it's done.
     #[cfg(test)]
+    #[cfg(unix)]
     async fn answer(
         &mut self,
         body: &[u8],
@@ -956,4 +968,5 @@ async fn form_refs(paths: &Paths, origin: &str, kind: FormKind) -> Result<Vec<Lo
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

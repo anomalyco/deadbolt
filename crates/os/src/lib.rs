@@ -17,6 +17,8 @@
 pub mod clipboard;
 #[cfg(any(target_os = "macos", windows))]
 pub mod code;
+#[cfg(windows)]
+pub mod console;
 pub mod fs;
 #[cfg(any(unix, windows))]
 pub mod ifaddrs;
@@ -26,3 +28,5 @@ pub mod mem;
 pub mod net;
 #[cfg(any(target_os = "macos", windows))]
 pub mod process;
+#[cfg(windows)]
+pub mod system;

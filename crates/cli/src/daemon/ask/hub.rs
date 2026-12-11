@@ -85,6 +85,7 @@ impl AskState {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(super) fn was_seen(&self, hash: &[u8; 32]) -> bool {
         let now = super::super::session::now();
         self.seen_remote.get(hash).is_some_and(|exp| *exp > now)

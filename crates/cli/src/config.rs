@@ -630,35 +630,60 @@ fn write_atomic(path: &Path, body: &str) -> Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let fresh = parent.join(format!(".config-{}-{nth}.toml", std::process::id()));
-    let written = (|| -> Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::create_private_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+        let (mut file, fresh) = deadbolt_os::fs::create_private_temp_file(parent, ".config-")
+            .with_context(|| format!("writing in {}", parent.display()))?;
+        let written = (|| -> Result<()> {
+            file.write_all(body.as_bytes())
+                .with_context(|| format!("writing {}", fresh.display()))?;
+            deadbolt_os::fs::sync_file(&file)
+                .with_context(|| format!("writing {}", fresh.display()))?;
+            drop(file);
+            deadbolt_os::fs::replace_file_atomic(&fresh, path)
+                .with_context(|| format!("writing {}", path.display()))?;
+            deadbolt_os::fs::sync_dir(parent).with_context(|| format!("writing {}", path.display()))
+        })();
+        if written.is_err() {
+            let _removed = deadbolt_os::fs::delete_posix(&fresh);
         }
-        let mut file = options
-            .open(&fresh)
-            .with_context(|| format!("writing {}", fresh.display()))?;
-        file.write_all(body.as_bytes())
-            .with_context(|| format!("writing {}", fresh.display()))?;
-        file.sync_all()
-            .with_context(|| format!("writing {}", fresh.display()))?;
-        drop(file);
-        std::fs::rename(&fresh, path).with_context(|| format!("writing {}", path.display()))?;
-        // The rename's new name, not just the bytes it names: a crash right
-        // after must not find the old config back.
-        deadbolt_os::fs::sync_dir(parent).with_context(|| format!("writing {}", path.display()))
-    })();
-    if written.is_err() {
-        std::fs::remove_file(&fresh).ok();
+        written
     }
-    written
+    #[cfg(not(windows))]
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let fresh = parent.join(format!(".config-{}-{nth}.toml", std::process::id()));
+        let written = (|| -> Result<()> {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(&fresh)
+                .with_context(|| format!("writing {}", fresh.display()))?;
+            file.write_all(body.as_bytes())
+                .with_context(|| format!("writing {}", fresh.display()))?;
+            file.sync_all()
+                .with_context(|| format!("writing {}", fresh.display()))?;
+            drop(file);
+            std::fs::rename(&fresh, path).with_context(|| format!("writing {}", path.display()))?;
+            // The rename's new name, not just the bytes it names: a crash right
+            // after must not find the old config back.
+            deadbolt_os::fs::sync_dir(parent).with_context(|| format!("writing {}", path.display()))
+        })();
+        if written.is_err() {
+            std::fs::remove_file(&fresh).ok();
+        }
+        written
+    }
 }
 
 /// Parses `30s`, `15m`, `8h`, `1d` (a bare number is seconds), or

@@ -27,6 +27,7 @@ pub(super) fn stage_beside(dest: &Path) -> Result<tempfile::TempDir> {
 /// The code-signing requirement for Deadbolt's `identifier`, from the app's
 /// update requirement without `notarized` (bare executables are notarized
 /// but can't be stapled, so only the app's ticket can be checked offline).
+#[cfg(not(windows))]
 pub(super) fn requirement(identifier: &str) -> String {
     APP_REQUIREMENT
         .trim()
@@ -48,6 +49,7 @@ const XATTR: &str = "/usr/bin/xattr";
 /// Deadbolt's Developer ID: always for a release build (one published on a
 /// channel) on macOS, decided when it was built, never by what's on disk.
 /// Builds from source rely on the checksum alone.
+#[cfg(not(windows))]
 pub(super) fn signature_required(macos: bool, built: Option<&str>) -> bool {
     macos && built.is_some()
 }
@@ -88,20 +90,28 @@ fn run_tool(command: &mut Command, what: &str) -> Result<()> {
 
 /// Whether root may update: only an install in a root-owned directory, with
 /// root's own HOME, so a root shell never writes into a user's files.
+#[cfg(not(windows))]
 pub(super) fn root_may_update(euid: u32, dir_owner: Option<u32>, home_owner: Option<u32>) -> bool {
     euid != 0 || (dir_owner == Some(0) && home_owner == Some(0))
 }
 
 pub(super) fn refuse_foreign_root(dir: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let owner = |p: &Path| std::fs::metadata(p).ok().map(|m| m.uid());
-    let home = crate::config::env("HOME").ok().map(PathBuf::from);
-    let euid = rustix::process::geteuid().as_raw();
-    if !root_may_update(euid, owner(dir), home.as_deref().and_then(owner)) {
-        bail!(
-            "refusing to update {} as root: run `deadbolt update` as the user who owns it",
-            dir.display()
-        );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owner = |p: &Path| std::fs::metadata(p).ok().map(|m| m.uid());
+        let home = crate::config::env("HOME").ok().map(PathBuf::from);
+        let euid = rustix::process::geteuid().as_raw();
+        if !root_may_update(euid, owner(dir), home.as_deref().and_then(owner)) {
+            bail!(
+                "refusing to update {} as root: run `deadbolt update` as the user who owns it",
+                dir.display()
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
     }
     Ok(())
 }
@@ -120,6 +130,7 @@ pub(super) fn refuse_foreign_root(dir: &Path) -> Result<()> {
 /// it is never a silent half swap. Once every file is in place each
 /// destination's directory is synced, so a crash right after doesn't find the
 /// old names back.
+#[cfg(not(windows))]
 pub(super) fn swap(files: &[(PathBuf, PathBuf)], aside: &Path) -> Result<()> {
     std::fs::create_dir_all(aside)?;
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
@@ -193,11 +204,15 @@ pub(super) fn swap(files: &[(PathBuf, PathBuf)], aside: &Path) -> Result<()> {
 /// until one rename replaces it), a copied symlink when it's a link (whose
 /// name, not target, is what a rename replaces), or a move where the file
 /// system can't link at all.
+#[cfg(not(windows))]
 fn back_up(dest: &Path, old: &Path, symlink: bool) -> std::io::Result<()> {
+    #[cfg(unix)]
     if symlink {
         let target = std::fs::read_link(dest)?;
         return std::os::unix::fs::symlink(target, old);
     }
+    #[cfg(not(unix))]
+    let _ = symlink;
     if std::fs::hard_link(dest, old).is_ok() {
         return Ok(());
     }
@@ -257,6 +272,7 @@ const TAR_FILE_LIMIT: u64 = 256 << 20;
 /// tarball `archive` into `out`, and nothing else: no other names, links,
 /// devices or paths, so nothing lands outside `out` or keeps the archive's
 /// owner.
+#[cfg(not(windows))]
 pub(super) fn unpack_cli(archive: &Path, out: &Path) -> Result<Vec<PathBuf>> {
     use std::io::Read;
     const NAMES: [&str; 3] = ["deadbolt", "deadbolt-enclave", "deadbolt-ui"];
@@ -361,6 +377,7 @@ pub(super) fn unpack_cli(archive: &Path, out: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The `path` record of a pax extended header.
+#[cfg(not(windows))]
 pub(super) fn pax_path(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
     let mut rest = text;
@@ -379,6 +396,7 @@ pub(super) fn pax_path(body: &[u8]) -> Option<String> {
 /// Verifies the Developer ID signature of every binary unpacked from a macOS
 /// CLI tarball (`deadbolt`, optional `deadbolt-enclave`, and any bundled
 /// `deadbolt-ui`) before any file is moved into place.
+#[cfg(not(windows))]
 pub(super) fn verify_cli_signatures(
     tool: &str,
     new: &Path,
@@ -410,6 +428,126 @@ pub(super) fn verify_cli_signatures(
 
 /// Replaces the standalone `exe` (and the `deadbolt-enclave` and
 /// `deadbolt-ui` beside it) with the release's tarball.
+/// Unpacks `deadbolt.exe` and optional `deadbolt-ui.exe` from a Windows release
+/// `.zip` archive into `out`, rejecting symlinks, path traversal, duplicates,
+/// and oversized entries.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "Windows zip release unpacker")
+)]
+pub(super) fn unpack_cli_zip(archive: &Path, out: &Path) -> Result<Vec<PathBuf>> {
+    use std::io::Read;
+    const NAMES: [&str; 2] = ["deadbolt.exe", "deadbolt-ui.exe"];
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(archive)?)?;
+    let mut written = Vec::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        if entry.is_dir() {
+            continue;
+        }
+        if entry.is_symlink() {
+            bail!("the release zip holds a symlink ({:?})", entry.name());
+        }
+        let enclosed = entry
+            .enclosed_name()
+            .with_context(|| format!("the release zip has an unsafe path {:?}", entry.name()))?;
+        let flat = enclosed
+            .to_str()
+            .map(|s| s.trim_start_matches("./").trim_start_matches(".\\"));
+        let Some(name) = flat.filter(|n| NAMES.contains(n)) else {
+            continue;
+        };
+        if entry.size() > TAR_FILE_LIMIT {
+            bail!("{name} in the release is too large");
+        }
+        let path = out.join(name);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .with_context(|| format!("the release has {name} twice"))?;
+        let mut limited = (&mut entry).take(TAR_FILE_LIMIT.saturating_add(1));
+        let copied = std::io::copy(&mut limited, &mut file)?;
+        if copied > TAR_FILE_LIMIT {
+            bail!("{name} in the release is too large");
+        }
+        deadbolt_os::fs::sync_file(&file)?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+/// Replaces running Windows executables (`deadbolt.exe`, optional
+/// `deadbolt-ui.exe`) by renaming each existing binary aside to
+/// `.<name>.old` before moving the new binary into place, rolling back on any
+/// error.
+#[cfg(windows)]
+fn swap_windows_binaries(files: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let restore = |moved: &[(PathBuf, Option<PathBuf>)]| -> Vec<String> {
+        let mut failed = Vec::new();
+        for (dest, old) in moved.iter().rev() {
+            let put_back = match old {
+                Some(old) => deadbolt_os::fs::replace_file_atomic(old, dest),
+                None => match std::fs::remove_file(dest) {
+                    Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                },
+            };
+            if let Err(error) = put_back {
+                failed.push(format!("{}: {error}", dest.display()));
+            }
+        }
+        failed
+    };
+
+    for (new, dest) in files {
+        let file_name = dest
+            .file_name()
+            .context("destination has no file name")?
+            .to_string_lossy();
+        let old = dest.with_file_name(format!(".{file_name}.old"));
+        // Clear any leftover `.old` from a prior update (best effort).
+        let _removed = deadbolt_os::fs::delete_posix(&old);
+        let backup = match std::fs::symlink_metadata(dest) {
+            Ok(_) => {
+                if let Err(error) = deadbolt_os::fs::replace_file_atomic(dest, &old) {
+                    return Err(failure(
+                        format!("moving {} aside to {}", dest.display(), old.display()),
+                        &restore(&moved),
+                        error.into(),
+                    ));
+                }
+                Some(old)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(failure(
+                    format!("reading {}", dest.display()),
+                    &restore(&moved),
+                    error.into(),
+                ));
+            }
+        };
+        moved.push((dest.clone(), backup));
+        if let Err(error) = deadbolt_os::fs::replace_file_atomic(new, dest) {
+            return Err(failure(
+                format!("replacing {}", dest.display()),
+                &restore(&moved),
+                error.into(),
+            ));
+        }
+    }
+    for (_, old) in &moved {
+        if let Some(old) = old {
+            // Best-effort cleanup of renamed-aside `.old` binary; if it's our
+            // own running exe image it will remain aside until the next run.
+            let _removed = deadbolt_os::fs::delete_posix(old);
+        }
+    }
+    Ok(())
+}
+
 #[expect(clippy::too_many_arguments, reason = "one call site, all distinct")]
 pub(super) async fn update_cli(
     paths: &Paths,
@@ -422,62 +560,120 @@ pub(super) async fn update_cli(
     macos: bool,
     quiet: bool,
 ) -> Result<()> {
-    let stage = stage_beside(exe)?;
-    let archive = stage.path().join("deadbolt.tar.gz");
-    service.download(manifest, target, &archive).await?;
-    let unpacked = stage.path().join("unpacked");
-    std::fs::create_dir(&unpacked)?;
-    unpack_cli(&archive, &unpacked)?;
-    let new = unpacked.join("deadbolt");
-    if !new.is_file() {
-        bail!("the release has no deadbolt");
-    }
-    let enclave = unpacked.join("deadbolt-enclave");
-    let enclave = enclave.is_file().then_some(enclave);
-    let installed_enclave = dir.join("deadbolt-enclave");
-    // The new deadbolt pins its own helper: never leave the old one beside it.
-    if macos && enclave.is_none() && std::fs::symlink_metadata(&installed_enclave).is_ok() {
-        bail!(
-            "the release has no deadbolt-enclave to replace {}; nothing was changed",
-            installed_enclave.display()
-        );
-    }
-    // The app beside it, when the release has one (glibc Linux).
-    let ui = unpacked.join("deadbolt-ui");
-    let ui = ui.is_file().then_some(ui);
-    if signature_required(macos, built) {
-        verify_cli_signatures(CODESIGN, &new, enclave.as_deref(), ui.as_deref())?;
-    }
-    let ours = daemon_runs(paths, |p| p == exe).await;
-    let mut files = Vec::new();
-    for file in std::iter::once(&new).chain(&enclave).chain(&ui) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
-    }
-    // The helper first: the new deadbolt pins it, the old one checks before use.
-    if let Some(enclave) = &enclave {
-        files.push((enclave.clone(), installed_enclave));
-    }
-    if let Some(ui) = &ui {
-        files.push((ui.clone(), dir.join("deadbolt-ui")));
-    }
-    files.push((new, exe.to_path_buf()));
-    if let Err(error) = swap(&files, &stage.path().join("old")) {
-        // A rollback that couldn't put everything back leaves the old files
-        // in the stage directory: keep it, and say where they are.
-        return Err(if rollback_failed(&error) {
-            keep_old(error, stage)
+    #[cfg(windows)]
+    {
+        let _ = (built, macos);
+        let stage = stage_beside(exe)?;
+        let archive = stage.path().join("deadbolt.zip");
+        service.download(manifest, target, &archive).await?;
+        let unpacked = stage.path().join("unpacked");
+        std::fs::create_dir(&unpacked)?;
+        unpack_cli_zip(&archive, &unpacked)?;
+        let new = unpacked.join("deadbolt.exe");
+        if !new.is_file() {
+            bail!("the release has no deadbolt.exe");
+        }
+        let ui = unpacked.join("deadbolt-ui.exe");
+        let ui = ui.is_file().then_some(ui);
+        let pins = deadbolt_client::peer::win_signer_pins();
+        if !pins.is_empty() {
+            deadbolt_os::code::verify_authenticode_pinned(&new, &pins).context(
+                "the new deadbolt.exe failed Authenticode verification; nothing was changed",
+            )?;
+            if let Some(ui) = &ui {
+                deadbolt_os::code::verify_authenticode_pinned(ui, &pins).context(
+                    "the new deadbolt-ui.exe failed Authenticode verification; nothing was changed",
+                )?;
+            }
+        }
+        let ours = daemon_runs(paths, |p| deadbolt_client::peer::windows::same_path(p, exe)).await;
+        // Stop the daemon BEFORE swapping on Windows so the daemon releases its
+        // executable image cleanly before rename-aside replacement.
+        let stopped = if ours {
+            stop_daemon(paths).await
         } else {
-            error
-        });
+            false
+        };
+        let mut files = Vec::new();
+        if let Some(ui) = &ui {
+            files.push((ui.clone(), dir.join("deadbolt-ui.exe")));
+        }
+        files.push((new, exe.to_path_buf()));
+        if let Err(error) = swap_windows_binaries(&files) {
+            return Err(if rollback_failed(&error) {
+                keep_old(error, stage)
+            } else {
+                error
+            });
+        }
+        if !quiet {
+            println!("Updated {}", exe.display());
+        }
+        if stopped {
+            restart_daemon(paths, exe.to_path_buf(), quiet).await;
+        }
+        Ok(())
     }
-    if !quiet {
-        println!("Updated {}", exe.display());
+    #[cfg(not(windows))]
+    {
+        let stage = stage_beside(exe)?;
+        let archive = stage.path().join("deadbolt.tar.gz");
+        service.download(manifest, target, &archive).await?;
+        let unpacked = stage.path().join("unpacked");
+        std::fs::create_dir(&unpacked)?;
+        unpack_cli(&archive, &unpacked)?;
+        let new = unpacked.join("deadbolt");
+        if !new.is_file() {
+            bail!("the release has no deadbolt");
+        }
+        let enclave = unpacked.join("deadbolt-enclave");
+        let enclave = enclave.is_file().then_some(enclave);
+        let installed_enclave = dir.join("deadbolt-enclave");
+        // The new deadbolt pins its own helper: never leave the old one beside it.
+        if macos && enclave.is_none() && std::fs::symlink_metadata(&installed_enclave).is_ok() {
+            bail!(
+                "the release has no deadbolt-enclave to replace {}; nothing was changed",
+                installed_enclave.display()
+            );
+        }
+        // The app beside it, when the release has one (glibc Linux).
+        let ui = unpacked.join("deadbolt-ui");
+        let ui = ui.is_file().then_some(ui);
+        if signature_required(macos, built) {
+            verify_cli_signatures(CODESIGN, &new, enclave.as_deref(), ui.as_deref())?;
+        }
+        let ours = daemon_runs(paths, |p| p == exe).await;
+        let mut files = Vec::new();
+        #[cfg(unix)]
+        for file in std::iter::once(&new).chain(&enclave).chain(&ui) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
+        }
+        // The helper first: the new deadbolt pins it, the old one checks before use.
+        if let Some(enclave) = &enclave {
+            files.push((enclave.clone(), installed_enclave));
+        }
+        if let Some(ui) = &ui {
+            files.push((ui.clone(), dir.join("deadbolt-ui")));
+        }
+        files.push((new, exe.to_path_buf()));
+        if let Err(error) = swap(&files, &stage.path().join("old")) {
+            // A rollback that couldn't put everything back leaves the old files
+            // in the stage directory: keep it, and say where they are.
+            return Err(if rollback_failed(&error) {
+                keep_old(error, stage)
+            } else {
+                error
+            });
+        }
+        if !quiet {
+            println!("Updated {}", exe.display());
+        }
+        if ours && stop_daemon(paths).await {
+            restart_daemon(paths, exe.to_path_buf(), quiet).await;
+        }
+        Ok(())
     }
-    if ours && stop_daemon(paths).await {
-        restart_daemon(paths, exe.to_path_buf(), quiet).await;
-    }
-    Ok(())
 }
 
 /// Whether `target`, a symlink in `parent` (both relative to an archive's
@@ -728,6 +924,7 @@ fn trash(path: &Path, name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
@@ -877,5 +1074,39 @@ mod tests {
         swap_app(&missing, &bundle, &old).unwrap_err();
         assert_eq!(body(&bundle.join("marker")), "old");
         assert!(!old.exists(), "the old app went back, not aside");
+    }
+}
+
+#[cfg(test)]
+mod zip_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn unpack_cli_zip_extracts_windows_binaries_and_ignores_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("release.zip");
+        {
+            let file = std::fs::File::create(&archive).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("deadbolt.exe", opts).unwrap();
+            zip.write_all(b"MZ-cli").unwrap();
+            zip.start_file("deadbolt-ui.exe", opts).unwrap();
+            zip.write_all(b"MZ-ui").unwrap();
+            zip.start_file("README.txt", opts).unwrap();
+            zip.write_all(b"ignore").unwrap();
+            zip.finish().unwrap();
+        }
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let written = unpack_cli_zip(&archive, &out).unwrap();
+        assert_eq!(written.len(), 2);
+        assert_eq!(std::fs::read(out.join("deadbolt.exe")).unwrap(), b"MZ-cli");
+        assert_eq!(
+            std::fs::read(out.join("deadbolt-ui.exe")).unwrap(),
+            b"MZ-ui"
+        );
+        assert!(!out.join("README.txt").exists());
     }
 }

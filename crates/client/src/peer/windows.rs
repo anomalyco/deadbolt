@@ -5,14 +5,16 @@
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsHandle, BorrowedHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use deadbolt_os::process::{
-    Absent, creation_time, image_path_win32, is_alive, open_process_limited, process_facts_state,
-    process_user_sid_bytes,
+    Absent, command_line, creation_time, image_path_win32, is_alive, open_process_limited,
+    parent_pid, process_facts_state, process_user_sid_bytes,
 };
+use deadbolt_proto::daemon::Ancestor;
 
-use super::{Accepted, Peer};
+use super::ancestry::{Facts, collect_ancestry, filetime_to_unix_secs};
+use super::{Accepted, Peer, Process};
 
 /// Extracts the server process identity behind a client-side Named Pipe handle
 /// via `GetNamedPipeServerProcessId`, `OpenProcess`, `GetProcessTimes`, and
@@ -293,8 +295,176 @@ pub(crate) fn normalize_path_u16(path: &Path) -> Vec<u16> {
 }
 
 /// Whether two Windows paths refer to the same normalized location.
-pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+pub fn same_path(a: &Path, b: &Path) -> bool {
     normalize_path_u16(a) == normalize_path_u16(b)
+}
+
+/// Identified Windows client process, collected from a live pinned process
+/// handle verified against the peer's creation timestamp.
+#[derive(Debug, Clone)]
+pub struct IdentifiedPeer {
+    pub process: Process,
+    pub exe: Option<PathBuf>,
+    /// `true` ONLY when compiled-in `DEADBOLT_WIN_SIGNER_SHA256` pins exist
+    /// and handle-pinned offline Authenticode verification succeeded.
+    pub authenticode_verified: bool,
+    /// Lowercase hex SHA-256 thumbprint of the verified Authenticode leaf cert.
+    pub signer_hex: Option<String>,
+}
+
+/// Parses a Windows command line string using standard Win32
+/// `CommandLineToArgvW` quoting/escaping rules (pure Rust, zero unsafe).
+pub fn parse_command_line(cmd: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0usize;
+    let n = chars.len();
+    while i < n {
+        while i < n && matches!(chars[i], ' ' | '\t') {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let mut arg = String::new();
+        let mut in_quotes = false;
+        while i < n {
+            let c = chars[i];
+            if !in_quotes && matches!(c, ' ' | '\t') {
+                break;
+            }
+            if c == '\\' {
+                let mut slashes = 0usize;
+                while i < n && chars[i] == '\\' {
+                    slashes += 1;
+                    i += 1;
+                }
+                if i < n && chars[i] == '"' {
+                    for _ in 0..(slashes / 2) {
+                        arg.push('\\');
+                    }
+                    if slashes % 2 == 1 {
+                        arg.push('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                    i += 1;
+                } else {
+                    for _ in 0..slashes {
+                        arg.push('\\');
+                    }
+                }
+            } else if c == '"' {
+                if in_quotes && i + 1 < n && chars[i + 1] == '"' {
+                    arg.push('"');
+                    i += 2;
+                } else {
+                    in_quotes = !in_quotes;
+                    i += 1;
+                }
+            } else {
+                arg.push(c);
+                i += 1;
+            }
+        }
+        args.push(arg);
+    }
+    args
+}
+
+/// Inspects a verified Windows Named Pipe client `peer` for caller
+/// classification: live Win32 image path, command-line arguments, upward
+/// ancestry, and (when `DEADBOLT_WIN_SIGNER_SHA256` pins are compiled in)
+/// handle-pinned offline Authenticode verification.
+pub fn identify(peer: Peer) -> Option<IdentifiedPeer> {
+    let handle = open_process_limited(peer.pid).ok()?;
+    let borrowed = handle.as_handle();
+    if !is_alive(borrowed) {
+        return None;
+    }
+    let created = creation_time(borrowed).ok()?;
+    if peer.pid_version.is_some_and(|expected| expected != created) {
+        return None;
+    }
+    let exe_path = image_path_win32(borrowed).ok();
+    let ppid = parent_pid(borrowed).ok();
+    let args = command_line(borrowed)
+        .ok()
+        .map(|raw| parse_command_line(&raw))
+        .unwrap_or_default();
+    let (ancestry, ancestry_complete) = match ppid {
+        Some(parent) => collect_ancestry(
+            peer.pid,
+            parent,
+            (created, 0),
+            64,
+            |pid| {
+                let facts = process_facts_state(pid).ok()?;
+                if !facts.alive {
+                    return None;
+                }
+                let path = facts
+                    .win32_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let name = facts
+                    .image_name
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        facts
+                            .win32_path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| format!("pid {pid}"));
+                Some((
+                    Ancestor { pid, name, path },
+                    Facts {
+                        ppid: facts.ppid,
+                        start: (facts.create_time, 0),
+                    },
+                ))
+            },
+            |_, _, _| None,
+        ),
+        None => (Vec::new(), false),
+    };
+
+    let pins = super::win_signer_pins();
+    let (authenticode_verified, signer_hex) = if !pins.is_empty() {
+        match deadbolt_os::code::verify_process_image(borrowed, &pins) {
+            Ok(info) => (
+                true,
+                Some(data_encoding::HEXLOWER.encode(&info.leaf_sha256)),
+            ),
+            Err(_) => (false, None),
+        }
+    } else {
+        (false, None)
+    };
+
+    // Re-verify process liveness & creation time so PID reuse cannot spoof facts.
+    if !is_alive(borrowed) || creation_time(borrowed).ok() != Some(created) {
+        return None;
+    }
+
+    let exe_str = exe_path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    Some(IdentifiedPeer {
+        process: Process {
+            ppid,
+            started: filetime_to_unix_secs(created),
+            tty: None,
+            session_started: None,
+            args,
+            ancestry,
+            ancestry_complete,
+            exe: exe_str,
+        },
+        exe: exe_path,
+        authenticode_verified,
+        signer_hex,
+    })
 }
 
 #[cfg(test)]

@@ -272,6 +272,9 @@ pub(super) fn shell_metacharacter(command: &str) -> Option<char> {
                     | ']'
                     | '~'
                     | '#'
+                    | '%'
+                    | '^'
+                    | '!'
             )
             || matches!(
                 c,
@@ -298,6 +301,16 @@ mod tests {
         assert_eq!(upstream_alias("https://api.example.co.uk"), "example");
         assert_eq!(upstream_alias("http://localhost:8080/x"), "localhost");
         assert_eq!(upstream_alias("https://"), "api");
+    }
+
+    #[test]
+    fn windows_shell_metacharacters_are_blocked() {
+        for bad in ["%PATH%", "foo^bar", "!secret!"] {
+            assert!(
+                shell_metacharacter(bad).is_some(),
+                "expected metacharacter refusal for {bad:?}"
+            );
+        }
     }
 
     #[test]

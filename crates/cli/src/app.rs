@@ -7,7 +7,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::IsTerminal;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -24,6 +27,9 @@ pub const UI: &str = "ui";
 /// an incoming `Change::Ask` without flashing the main window or search bar.
 pub const ASK_HOST_FLAG: &str = "--ask-host";
 /// The app's program outside a bundle.
+#[cfg(windows)]
+const UI_PROGRAM: &str = "deadbolt-ui.exe";
+#[cfg(not(windows))]
 const UI_PROGRAM: &str = "deadbolt-ui";
 /// Names the `deadbolt-ui` to run, ahead of every other place.
 const UI_BIN: &str = "DEADBOLT_UI_BIN";
@@ -171,22 +177,50 @@ fn this_ui(exe: &Path) -> Option<PathBuf> {
 }
 
 fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.is_file())
+    }
 }
 
-/// `deadbolt ui [args]`: replaces this process with `deadbolt-ui [args]`,
-/// so its exit status and signals are the app's own. Returns only when it
-/// can't.
+/// `deadbolt ui [args]`: on Unix replaces this process with `deadbolt-ui [args]`;
+/// on Windows spawns and waits for `deadbolt-ui.exe [args]`.
 pub fn run_ui(args: &[OsString]) -> ExitCode {
     let program = this_binary().ok().as_deref().and_then(this_ui);
     let Some(program) = program else {
         eprintln!("error: {NOT_INSTALLED}");
         return ExitCode::FAILURE;
     };
-    let error = ui_command(&program).args(args).exec();
-    eprintln!("error: couldn't run {}: {error}", program.display());
-    ExitCode::FAILURE
+    #[cfg(unix)]
+    {
+        let error = ui_command(&program).args(args).exec();
+        eprintln!("error: couldn't run {}: {error}", program.display());
+        ExitCode::FAILURE
+    }
+    #[cfg(windows)]
+    {
+        match ui_command(&program).args(args).status() {
+            Ok(status) => {
+                let code = match status.code() {
+                    None => 1,
+                    Some(0) => 0,
+                    Some(c) if (c as u32) == 0xC000_013A => 130,
+                    Some(c) if (1..=255).contains(&c) => c as u8,
+                    Some(c) => (c as u8).max(1),
+                };
+                ExitCode::from(code)
+            }
+            Err(error) => {
+                eprintln!("error: couldn't run {}: {error}", program.display());
+                ExitCode::FAILURE
+            }
+        }
+    }
 }
 
 /// What opens the app.
@@ -275,7 +309,7 @@ pub async fn open(paths: &Paths) -> Result<()> {
             let Target::Program(program) = target else {
                 bail!("{NOT_INSTALLED}");
             };
-            if !graphical(macos, |name| crate::config::env(name).ok()) {
+            if !graphical(macos || cfg!(windows), |name| crate::config::env(name).ok()) {
                 bail!(
                     "there's no graphical session here (neither WAYLAND_DISPLAY nor DISPLAY \
                      is set); `deadbolt app` opens a window on your desktop"
@@ -284,23 +318,36 @@ pub async fn open(paths: &Paths) -> Result<()> {
             if activate_running(paths).await {
                 return Ok(());
             }
-            if !macos {
-                crate::desktop::ensure(&crate::desktop::launcher_program(&exe));
-            }
+            #[cfg(target_os = "linux")]
+            crate::desktop::ensure(&crate::desktop::launcher_program(&exe));
             start(&program)
         }
     }
+}
+
+fn detach(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd
 }
 
 /// Starts `deadbolt-ui` in its own process group with no stdio. It inherits
 /// the launcher's activation token for its first window (Rune takes it from
 /// the environment), and finds the `deadbolt` beside it for its daemon.
 fn start(program: &Path) -> Result<()> {
-    ui_command(program)
-        .stdin(Stdio::null())
+    let mut cmd = ui_command(program);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    detach(&mut cmd)
         .spawn()
         .with_context(|| format!("starting {}", program.display()))?;
     Ok(())
@@ -309,14 +356,12 @@ fn start(program: &Path) -> Result<()> {
 /// Spawns `program` detached with `args`, reaping its exit status on a
 /// background thread so the long-lived daemon never leaves zombies.
 fn spawn_reaped(program: &Path, args: &[&str]) -> bool {
-    let Ok(mut child) = ui_command(program)
-        .args(args)
+    let mut cmd = ui_command(program);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-    else {
+        .stderr(Stdio::null());
+    let Ok(mut child) = detach(&mut cmd).spawn() else {
         return false;
     };
     if let Err(err) = std::thread::Builder::new()
@@ -336,7 +381,7 @@ fn spawn_reaped(program: &Path, args: &[&str]) -> bool {
 pub fn spawn_ask_host() -> bool {
     let macos = cfg!(target_os = "macos");
     let var = |name: &str| crate::config::env(name).ok();
-    if ui_opted_out(&var) || !graphical(macos, var) {
+    if ui_opted_out(&var) || !graphical(macos || cfg!(windows), var) {
         return false;
     }
     let Ok(exe) = this_binary() else {
@@ -398,14 +443,21 @@ fn tidy_applications(home: &Path, bundle: Option<&Path>) {
 /// Applications folder has a Deadbolt yet. Best effort: opening the app
 /// doesn't wait on it.
 fn link_into_applications(bundle: &Path, home: &Path) {
-    let Some(link) = applications_link(bundle, home, |p| p.symlink_metadata().is_ok()) else {
-        return;
-    };
-    if let Some(dir) = link.parent()
-        && std::fs::create_dir_all(dir).is_ok()
-        && std::os::unix::fs::symlink(bundle, &link).is_ok()
+    #[cfg(unix)]
     {
-        eprintln!("Linked {} to {}", link.display(), bundle.display());
+        let Some(link) = applications_link(bundle, home, |p| p.symlink_metadata().is_ok()) else {
+            return;
+        };
+        if let Some(dir) = link.parent()
+            && std::fs::create_dir_all(dir).is_ok()
+            && std::os::unix::fs::symlink(bundle, &link).is_ok()
+        {
+            eprintln!("Linked {} to {}", link.display(), bundle.display());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (bundle, home);
     }
 }
 
@@ -427,6 +479,7 @@ fn stale_npm_link(
 }
 
 /// Where [`link_into_applications`] links `bundle`, if it should.
+#[cfg(any(unix, test))]
 fn applications_link(
     bundle: &Path,
     home: &Path,
@@ -531,69 +584,84 @@ mod tests {
 
     #[test]
     fn the_ui_is_the_override_else_the_bundles_else_beside_else_installed() {
-        let cli = Path::new("/home/alex/.local/bin/deadbolt");
-        let home = Path::new("/home/alex");
-        let path = OsStr::new("/usr/bin:relative:/opt/bin");
+        let bin_dir = if cfg!(windows) {
+            Path::new(r"C:\Users\alex\.local\bin")
+        } else {
+            Path::new("/home/alex/.local/bin")
+        };
+        let cli = bin_dir.join(if cfg!(windows) {
+            "deadbolt.exe"
+        } else {
+            "deadbolt"
+        });
+        let home = if cfg!(windows) {
+            Path::new(r"C:\Users\alex")
+        } else {
+            Path::new("/home/alex")
+        };
+        let usr_bin = if cfg!(windows) {
+            Path::new(r"C:\usr\bin")
+        } else {
+            Path::new("/usr/bin")
+        };
+        let opt_bin = if cfg!(windows) {
+            Path::new(r"C:\opt\bin")
+        } else {
+            Path::new("/opt/bin")
+        };
+        let path = std::env::join_paths([usr_bin, Path::new("relative"), opt_bin]).unwrap();
         let all = |_: &Path| true;
         let none = |_: &Path| false;
-        let find = |exe, over: Option<&str>, macos, usable: &dyn Fn(&Path) -> bool| {
-            find_ui(exe, over.map(OsStr::new), macos, Some(home), path, usable)
+        let find = |exe: &Path, over: Option<&str>, macos, usable: &dyn Fn(&Path) -> bool| {
+            find_ui(exe, over.map(OsStr::new), macos, Some(home), &path, usable)
         };
         // The override, even when it isn't there.
         assert_eq!(
-            find(cli, Some("/x/deadbolt-ui"), true, &none),
+            find(&cli, Some("/x/deadbolt-ui"), true, &none),
             Some(PathBuf::from("/x/deadbolt-ui"))
         );
         assert_eq!(
-            find(cli, Some(""), false, &all),
-            Some(PathBuf::from("/home/alex/.local/bin/deadbolt-ui"))
+            find(&cli, Some(""), false, &all),
+            Some(bin_dir.join(UI_PROGRAM))
         );
         // A bundle's helper opens only its own app, even a missing one.
         let helper = Path::new("/Applications/Deadbolt.app/Contents/Helpers/deadbolt");
         assert_eq!(
             find(helper, None, true, &none),
-            Some(PathBuf::from(
-                "/Applications/Deadbolt.app/Contents/MacOS/Deadbolt"
-            ))
+            Some(PathBuf::from("/Applications/Deadbolt.app").join("Contents/MacOS/Deadbolt"))
         );
         // Linux has no bundles, even shaped like one.
         assert_eq!(find(helper, None, false, &none), None);
         // Beside, then the Applications folders (macOS only), then PATH.
-        let only = |want: &'static str| move |p: &Path| p == Path::new(want);
+        let user_app = home
+            .join("Applications")
+            .join("Deadbolt.app/Contents/MacOS/Deadbolt");
+        let only_path = |want: PathBuf| move |p: &Path| p == want;
         assert_eq!(
-            find(
-                cli,
-                None,
-                true,
-                &only("/home/alex/Applications/Deadbolt.app/Contents/MacOS/Deadbolt")
-            ),
-            Some(PathBuf::from(
-                "/home/alex/Applications/Deadbolt.app/Contents/MacOS/Deadbolt"
-            ))
+            find(&cli, None, true, &only_path(user_app.clone())),
+            Some(user_app.clone())
+        );
+        assert_eq!(find(&cli, None, false, &only_path(user_app)), None);
+        assert_eq!(
+            find(&cli, None, true, &|p: &Path| p.starts_with("/Applications")
+                || p.starts_with(opt_bin)),
+            Some(PathBuf::from("/Applications").join("Deadbolt.app/Contents/MacOS/Deadbolt"))
+        );
+        assert_eq!(
+            find(&cli, None, false, &|p: &Path| p.starts_with(usr_bin)
+                || p.starts_with(opt_bin)),
+            Some(usr_bin.join(UI_PROGRAM))
         );
         assert_eq!(
             find(
-                cli,
+                &cli,
                 None,
                 false,
-                &only("/home/alex/Applications/Deadbolt.app/Contents/MacOS/Deadbolt")
+                &only_path(Path::new("relative").join(UI_PROGRAM))
             ),
             None
         );
-        assert_eq!(
-            find(cli, None, true, &|p: &Path| p.starts_with("/Applications")
-                || p.starts_with("/opt")),
-            Some(PathBuf::from(
-                "/Applications/Deadbolt.app/Contents/MacOS/Deadbolt"
-            ))
-        );
-        assert_eq!(
-            find(cli, None, false, &|p: &Path| p.starts_with("/usr")
-                || p.starts_with("/opt")),
-            Some(PathBuf::from("/usr/bin/deadbolt-ui"))
-        );
-        assert_eq!(find(cli, None, false, &only("relative/deadbolt-ui")), None);
-        assert_eq!(find(cli, None, true, &none), None);
+        assert_eq!(find(&cli, None, true, &none), None);
     }
 
     #[test]

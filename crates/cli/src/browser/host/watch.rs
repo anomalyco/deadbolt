@@ -172,7 +172,7 @@ pub(super) fn registered_version(
 /// hands an open browser over to it.
 pub(super) struct Binary {
     path: PathBuf,
-    started: Option<(u64, u64)>,
+    started: Option<FileIdentity>,
 }
 
 impl Binary {
@@ -217,11 +217,31 @@ pub(super) fn program(arg0: Option<OsString>, exe: Option<PathBuf>) -> Option<Pa
         .or(exe)
 }
 
-/// The file at `path`, links followed: its device and inode.
-fn identity(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let file = std::fs::metadata(path).ok()?;
-    Some((file.dev(), file.ino()))
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+#[cfg(windows)]
+type FileIdentity = deadbolt_os::fs::FileId;
+#[cfg(not(any(unix, windows)))]
+type FileIdentity = ();
+
+/// The file at `path`, links followed: its device and inode on Unix, or
+/// 128-bit `FileIdInfo` (opened with `FILE_SHARE_DELETE`) on Windows.
+fn identity(path: &Path) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::fs::metadata(path).ok()?;
+        Some((file.dev(), file.ino()))
+    }
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::file_id(path).ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// Why the watch ended.
