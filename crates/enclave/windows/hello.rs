@@ -52,6 +52,7 @@ const ST_INVALID_INPUT: u8 = 0x04;
 const ST_FAILED: u8 = 0x05;
 
 const PROCESS_SIGNATURE_POLICY: i32 = 8;
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
 const SEM_FAILCRITICALERRORS: u32 = 0x0001;
 const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
@@ -65,6 +66,7 @@ const WER_FAULT_REPORTING_DISABLE_SNAPSHOT_HANG: u32 = 256;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
     fn SetErrorMode(u_mode: u32) -> u32;
     fn SetProcessMitigationPolicy(
         mitigation_policy: i32,
@@ -95,19 +97,30 @@ impl Drop for WipeVec {
     }
 }
 
-/// Statement #1 of `main()`: suppress crash dialogs/dumps and enable
-/// `MicrosoftSignedOnly` BEFORE `RoInitialize` loads any WinRT DLLs.
-fn harden_early() {
+/// Statement #1 of `main()`: restrict DLL search to System32, enable
+/// `MicrosoftSignedOnly` BEFORE `RoInitialize` loads any WinRT DLLs, and
+/// suppress crash dialogs/dumps. Fails closed (non-zero exit) if either
+/// `SetDefaultDllDirectories` or `SetProcessMitigationPolicy` fails.
+fn harden_early() -> Result<(), u8> {
+    // SAFETY: `SetDefaultDllDirectories` takes a plain bitmask restricting
+    // dynamic DLL loads to `%SystemRoot%\System32`.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
+        return Err(1);
+    }
+
     // SAFETY: `SetProcessMitigationPolicy` takes a 4-byte flags struct
     // (`MicrosoftSignedOnly = 1`, bit 0 of `PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY`).
     let ms_only_flags: u32 = 1;
-    let _ = unsafe {
+    if unsafe {
         SetProcessMitigationPolicy(
             PROCESS_SIGNATURE_POLICY,
             (&raw const ms_only_flags).cast::<c_void>(),
             core::mem::size_of::<u32>(),
         )
-    };
+    } == 0
+    {
+        return Err(2);
+    }
 
     let err_mode = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX;
     // SAFETY: `SetErrorMode` accepts a plain bitmask.
@@ -122,6 +135,7 @@ fn harden_early() {
         | WER_FAULT_REPORTING_DISABLE_SNAPSHOT_HANG;
     // SAFETY: `WerSetFlags` takes a plain bitmask.
     let _ = unsafe { WerSetFlags(wer) };
+    Ok(())
 }
 
 enum Request {
@@ -239,8 +253,11 @@ fn write_err(status: u8, msg: &str) {
 }
 
 fn main() -> ExitCode {
-    // Statement #1: enable MicrosoftSignedOnly BEFORE RoInitialize or any DLL load.
-    harden_early();
+    // Statement #1: restrict DLL search to System32 and enable MicrosoftSignedOnly
+    // BEFORE RoInitialize or any dynamic DLL load; fail closed if either fails.
+    if let Err(code) = harden_early() {
+        return ExitCode::from(code);
+    }
 
     #[cfg(not(deadbolt_test))]
     {

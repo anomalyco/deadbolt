@@ -40,8 +40,9 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANT_RESOLVE_FILENAME, GENERIC_WRITE, HANDLE,
-    HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_CANT_RESOLVE_FILENAME, ERROR_INSUFFICIENT_BUFFER,
+    GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     SET_ACCESS, TRUSTEE_IS_USER, TRUSTEE_IS_WELL_KNOWN_GROUP,
@@ -54,7 +55,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
     GetFinalPathNameByHandleW, OPEN_EXISTING, ReadFile, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
-    SYNCHRONIZE, VOLUME_NAME_DOS,
+    SYNCHRONIZE, VOLUME_NAME_DOS, VOLUME_NAME_NT,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
@@ -67,10 +68,10 @@ use windows_sys::Win32::System::Threading::{
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROCESS_ALL_ACCESS,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_ALL_ACCESS,
-    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SYNCHRONIZE, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    PROCESS_INFORMATION, PROCESS_NAME_NATIVE, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_ALL_ACCESS, THREAD_QUERY_LIMITED_INFORMATION,
+    THREAD_SYNCHRONIZE, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::windows::{handle_or_invalid, handle_or_null, image_path_win32};
@@ -244,7 +245,55 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn open_pinned_executable(path: &Path) -> io::Result<(OwnedHandle, Vec<u16>, Vec<u8>)> {
+fn final_path_by_handle(handle: HANDLE, flags: u32) -> io::Result<Vec<u16>> {
+    // SAFETY: size query on live file handle.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` has space for `needed` UTF-16 code units.
+    let written = unsafe { GetFinalPathNameByHandleW(handle, wide.as_mut_ptr(), needed, flags) };
+    if written == 0 || written >= needed {
+        return Err(io::Error::last_os_error());
+    }
+    wide.truncate(written as usize);
+    Ok(wide)
+}
+
+fn query_process_image_name_native(process: HANDLE) -> io::Result<Vec<u16>> {
+    let mut cap: usize = 512;
+    loop {
+        let mut buf = vec![0u16; cap];
+        let mut len = u32::try_from(buf.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "image path too large"))?;
+        // SAFETY: `buf` is writable for `len` UTF-16 code units; `PROCESS_NAME_NATIVE`
+        // requests the canonical kernel NT device path (`\Device\HarddiskVolumeN\...`).
+        let ok = unsafe {
+            QueryFullProcessImageNameW(process, PROCESS_NAME_NATIVE, buf.as_mut_ptr(), &raw mut len)
+        };
+        if ok != 0 {
+            buf.truncate(len as usize);
+            return Ok(buf);
+        }
+        // SAFETY: `GetLastError` reads this thread's last error slot.
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INSUFFICIENT_BUFFER && cap < 32_768 {
+            cap *= 2;
+            continue;
+        }
+        return Err(io::Error::from_raw_os_error(err as i32));
+    }
+}
+
+struct PinnedExecutable {
+    handle: OwnedHandle,
+    final_wide: Vec<u16>,
+    pinned_nt: Vec<u16>,
+    bytes: Vec<u8>,
+}
+
+fn open_pinned_executable(path: &Path) -> io::Result<PinnedExecutable> {
     let wide = to_wide_nul(path.as_os_str())?;
     let flags = FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS;
     // SAFETY: `wide` is NUL-terminated UTF-16; `FILE_SHARE_READ` blocks concurrent
@@ -315,31 +364,19 @@ fn open_pinned_executable(path: &Path) -> io::Result<(OwnedHandle, Vec<u16>, Vec
         bytes.extend_from_slice(&chunk[..read as usize]);
     }
 
-    // Resolve canonical final path from the SAME pinned handle.
-    // SAFETY: size query on live handle.
-    let needed = unsafe {
-        GetFinalPathNameByHandleW(handle.as_raw_handle(), ptr::null_mut(), 0, VOLUME_NAME_DOS)
-    };
-    if needed == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut final_wide = vec![0u16; needed as usize];
-    // SAFETY: `final_wide` has space for `needed` UTF-16 code units.
-    let written = unsafe {
-        GetFinalPathNameByHandleW(
-            handle.as_raw_handle(),
-            final_wide.as_mut_ptr(),
-            needed,
-            VOLUME_NAME_DOS,
-        )
-    };
-    if written == 0 || written >= needed {
-        return Err(io::Error::last_os_error());
-    }
-    final_wide.truncate(written as usize + 1);
-    final_wide[written as usize] = 0;
+    // Resolve BOTH canonical DOS path (for CreateProcessW / Authenticode) and
+    // native NT device path (for post-CreateProcessW verification before ResumeThread)
+    // from the SAME pinned handle.
+    let mut final_wide = final_path_by_handle(handle.as_raw_handle(), VOLUME_NAME_DOS)?;
+    final_wide.push(0);
+    let pinned_nt = final_path_by_handle(handle.as_raw_handle(), VOLUME_NAME_NT)?;
 
-    Ok((handle, final_wide, bytes))
+    Ok(PinnedExecutable {
+        handle,
+        final_wide,
+        pinned_nt,
+        bytes,
+    })
 }
 
 fn create_inheritable_pipe(child_is_read: bool) -> io::Result<(OwnedHandle, OwnedHandle)> {
@@ -552,7 +589,12 @@ pub fn spawn_pinned_helper(
         ));
     }
 
-    let (pinned_file, final_wide, bytes) = open_pinned_executable(path)?;
+    let PinnedExecutable {
+        handle: pinned_file,
+        final_wide,
+        pinned_nt,
+        bytes,
+    } = open_pinned_executable(path)?;
     if sha256_hex(&bytes) != expected_sha256_hex {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -703,7 +745,31 @@ pub fn spawn_pinned_helper(
         }
     };
 
-    // SAFETY: resumes the child's primary thread after Job assignment.
+    // Verify the suspended child's kernel native NT image path matches our
+    // pinned `hFile`'s `VOLUME_NAME_NT` path BEFORE resuming its primary thread
+    // (defeats per-logon `\Sessions\0\DosDevices\...` shadow drive redirects).
+    let nt_verified =
+        query_process_image_name_native(process.as_raw_handle()).and_then(|child_nt| {
+            if child_nt == pinned_nt {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "spawned helper native NT image path does not match pinned executable",
+                ))
+            }
+        });
+    if let Err(err) = nt_verified {
+        // SAFETY: terminate Job Object on native NT path mismatch.
+        let _ = unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        // SAFETY: terminate suspended child process before waiting.
+        let _ = unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        // SAFETY: wait for the terminated child to exit before releasing handles.
+        let _ = unsafe { WaitForSingleObject(process.as_raw_handle(), 5_000) };
+        return Err(err);
+    }
+
+    // SAFETY: resumes the child's primary thread after Job assignment and NT path proof.
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         let err = io::Error::last_os_error();
         // SAFETY: terminate child on resume failure.
@@ -725,4 +791,22 @@ pub fn spawn_pinned_helper(
         exited: false,
         pinned_file: Some(pinned_file),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_exe_pinned_nt_path_matches_process_image_name_native() {
+        let exe = current_exe_win32().unwrap();
+        let pinned = open_pinned_executable(&exe).unwrap();
+        // SAFETY: `GetCurrentProcess` returns the current process pseudo-handle.
+        let me = unsafe { GetCurrentProcess() };
+        let proc_nt = query_process_image_name_native(me).unwrap();
+        assert_eq!(
+            proc_nt, pinned.pinned_nt,
+            "QueryFullProcessImageNameW(PROCESS_NAME_NATIVE) must match GetFinalPathNameByHandleW(VOLUME_NAME_NT)"
+        );
+    }
 }

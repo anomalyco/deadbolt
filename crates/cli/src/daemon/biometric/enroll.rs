@@ -36,9 +36,11 @@ impl Daemon {
         }
         #[cfg(windows)]
         {
+            let dir = self.paths.data.clone();
             let ledger = self.paths.vbs_keys_ledger();
             drop(
                 tokio::task::spawn_blocking(move || {
+                    biometric::windows::delete_mode_b_volatile_secret(&dir);
                     biometric::windows::sweep_vbs_ledger(&ledger, None)
                 })
                 .await,
@@ -174,6 +176,9 @@ impl Daemon {
         })?;
         #[cfg(windows)]
         {
+            if !biometric::windows::is_mode_b_tpm_token(&sealed.token) {
+                biometric::windows::delete_mode_b_volatile_secret(&self.paths.data);
+            }
             let keep = biometric::windows::mode_b_vbs_key_name(&sealed.token);
             let _ = biometric::windows::sweep_vbs_ledger(
                 &self.paths.vbs_keys_ledger(),

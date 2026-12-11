@@ -18,10 +18,12 @@ use deadbolt_os::system::{
     query_session_details,
 };
 use deadbolt_os::win_hello::{
-    BitLockerVerdict, TpmSealResult, check_bitlocker_for_vault_and_os, probe_tpm2_hardware,
-    probe_vbs_per_boot_available, tpm_seal_derive, tpm_unseal_derive, vbs_delete_key,
-    vbs_seal_derive, vbs_unseal_derive, verify_ngc_key_is_hardware, verify_rsa_pkcs1_sha256,
+    BitLockerVerdict, check_bitlocker_for_vault_and_os, probe_tpm2_hardware,
+    probe_vbs_per_boot_available, verify_ngc_key_is_hardware, verify_rsa_pkcs1_sha256,
 };
+
+mod mode_b;
+pub(crate) use mode_b::*;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -485,7 +487,11 @@ fn mode_a_refresh_aad(
     aad
 }
 
-fn check_ngc_hardware(spec: &HelperSpec, cred_name: &str) -> Result<(), UnlockError> {
+fn check_ngc_hardware(
+    spec: &HelperSpec,
+    cred_name: &str,
+    expected_spki: &[u8],
+) -> Result<(), UnlockError> {
     #[cfg(test)]
     if let Some(sim) = spec.simulated_ngc_impl_type {
         if deadbolt_os::win_hello::is_hardware_ngc_impl_type(sim) {
@@ -498,7 +504,7 @@ fn check_ngc_hardware(spec: &HelperSpec, cred_name: &str) -> Result<(), UnlockEr
     if !spec.enforce_ngc_hardware {
         return Ok(());
     }
-    verify_ngc_key_is_hardware(cred_name).map_err(|e| {
+    verify_ngc_key_is_hardware(cred_name, expected_spki).map_err(|e| {
         UnlockError::Invalidated(format!("Windows Hello hardware proof failed: {e}"))
     })?;
     Ok(())
@@ -619,7 +625,7 @@ pub(crate) fn seal_mode_a_with(
             "Windows Hello key attestation is NotSupported (refusing software Hello key)".into(),
         ));
     }
-    if let Err(err) = check_ngc_hardware(spec, &cred_name) {
+    if let Err(err) = check_ngc_hardware(spec, &cred_name, &pubkey_spki) {
         delete_credential_best_effort(spec, &cred_name);
         return Err(err);
     }
@@ -741,7 +747,7 @@ pub(crate) fn refresh_mode_a_silent_with(
             "Windows Hello public key no longer matches enrolled slot".into(),
         ));
     }
-    check_ngc_hardware(spec, &body.cred_name)?;
+    check_ngc_hardware(spec, &body.cred_name, &body.pubkey_spki)?;
 
     let new_header = encode_header_with_flags(FLAG_BIOMETRY_CURRENT_SET, now_secs);
     let mut refreshed_token = Vec::with_capacity(new_header.len() + parsed.enclave_blob.len());
@@ -760,16 +766,6 @@ pub(crate) fn refresh_mode_a_silent_with(
             pubkey_spki: body.pubkey_spki,
         }),
     })
-}
-
-/// Production entry point for zero-prompt Mode A passphrase-unlock refresh.
-pub(crate) fn refresh_mode_a_silent(
-    existing_token: &[u8],
-    refresh_key: &[u8; 32],
-    now_secs: u64,
-) -> Result<SealedBiometric, UnlockError> {
-    let spec = HelperSpec::production()?;
-    refresh_mode_a_silent_with(&spec, existing_token, refresh_key, now_secs)
 }
 
 pub(crate) fn unseal_mode_a_with(
@@ -800,7 +796,7 @@ pub(crate) fn unseal_mode_a_with(
             "Windows Hello public key does not match enrolled slot".into(),
         ));
     }
-    check_ngc_hardware(spec, &body.cred_name)?;
+    check_ngc_hardware(spec, &body.cred_name, &body.pubkey_spki)?;
     verify_rsa_pkcs1_sha256(&body.pubkey_spki, &domain_challenge, &sig).map_err(|e| {
         UnlockError::Invalidated(format!("Windows Hello signature verification failed: {e}"))
     })?;
@@ -854,7 +850,7 @@ pub(crate) fn verify_uv_transcript_with(
             "Windows Hello public key does not match authenticated vault anchor".into(),
         ));
     }
-    check_ngc_hardware(spec, &anchor.cred_name)?;
+    check_ngc_hardware(spec, &anchor.cred_name, &anchor.pubkey_spki)?;
     verify_rsa_pkcs1_sha256(&anchor.pubkey_spki, &transcript, &sig).map_err(|e| {
         UnlockError::Invalidated(format!(
             "Windows Hello UV transcript signature verification failed: {e}"
@@ -883,415 +879,6 @@ pub(crate) fn verify_uv_transcript(
     )
 }
 
-// --- Mode B ("With this PC"): VBS per-boot (Tier B1) & TPM 2.0 + BitLocker (Tier B2) ---
-
-fn write_private_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
-    if lines.is_empty() {
-        match std::fs::remove_file(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            res => return res,
-        }
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    deadbolt_os::fs::create_private_dir_all(parent)?;
-    let (mut file, tmp) = deadbolt_os::fs::create_private_temp_file(parent, ".vbs-ledger-")?;
-    let written = (|| -> std::io::Result<()> {
-        for line in lines {
-            writeln!(file, "{line}")?;
-        }
-        deadbolt_os::fs::sync_file(&file)?;
-        drop(file);
-        deadbolt_os::fs::replace_file_atomic(&tmp, path)
-    })();
-    if written.is_err() {
-        drop(deadbolt_os::fs::delete_posix(&tmp));
-    }
-    written
-}
-
-fn read_vbs_ledger(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && l.starts_with("deadbolt-vbs-"))
-        .map(ToOwned::to_owned)
-        .collect()
-}
-
-/// Records `key_name` into `state/vbs-keys.ledger` BEFORE creating the VBS key
-/// so even a crash mid-enrollment cannot leak an untracked key.
-pub(crate) fn record_vbs_key_in_ledger(
-    ledger_path: &Path,
-    key_name: &str,
-) -> Result<(), UnlockError> {
-    let mut keys = read_vbs_ledger(ledger_path);
-    if !keys.iter().any(|k| k == key_name) {
-        keys.push(key_name.to_owned());
-    }
-    write_private_lines(ledger_path, &keys)
-        .map_err(|e| UnlockError::Other(anyhow!("recording VBS key ledger: {e}")))
-}
-
-/// Sweeps every stale VBS key recorded in `state/vbs-keys.ledger` (except
-/// `keep_key_name`, if any) via `NCryptDeleteKey`, then rewrites the ledger.
-pub(crate) fn sweep_vbs_ledger(ledger_path: &Path, keep_key_name: Option<&str>) -> usize {
-    let existing = read_vbs_ledger(ledger_path);
-    if existing.is_empty() {
-        return 0;
-    }
-    let mut deleted = 0usize;
-    let mut kept = Vec::new();
-    for key_name in existing {
-        if keep_key_name == Some(key_name.as_str()) {
-            kept.push(key_name);
-            continue;
-        }
-        match vbs_delete_key(&key_name) {
-            Ok(true) => deleted += 1,
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(key = %key_name, "failed deleting stale VBS key: {err}");
-                // Keep in ledger to retry on the next sweep.
-                kept.push(key_name);
-            }
-        }
-    }
-    if let Err(err) = write_private_lines(ledger_path, &kept) {
-        tracing::warn!("updating VBS key ledger: {err}");
-    }
-    deleted
-}
-
-/// Extracts the active VBS key name from a raw `DBWH` Mode B Tier B1 token, if any.
-pub(crate) fn mode_b_vbs_key_name(token: &[u8]) -> Option<String> {
-    let parsed = parse_token(token).ok()?;
-    if parsed.meta.flags & FLAG_DEVICE_SESSION == 0 {
-        return None;
-    }
-    let mut slice = parsed.enclave_blob;
-    if slice.len() < 18 || slice[0] != 16 {
-        return None;
-    }
-    slice = &slice[17..];
-    if slice.first().copied() != Some(MODE_B_TIER_VBS) {
-        return None;
-    }
-    slice = &slice[1..];
-    let len = usize::from(take_u16_le(&mut slice).ok()?);
-    std::str::from_utf8(take_bytes(&mut slice, len).ok()?)
-        .ok()
-        .map(ToOwned::to_owned)
-}
-
-/// Called on daemon startup: if an enrolled Windows Mode B slot's
-/// `session_anchor` no longer matches the current boot/logon anchor, wipes
-/// `biometric.slot` and sweeps all stale keys from `state/vbs-keys.ledger`.
-pub(crate) fn cleanup_on_startup(data_dir: &Path, ledger_path: &Path) {
-    let current_anchor = current_session_anchor();
-    let active_vbs_key = if crate::disk::is_initialized(data_dir) {
-        match crate::disk::biometric_token(data_dir) {
-            Ok(Some(token)) => match parse_token(&token) {
-                Ok(parsed) if parsed.meta.flags & FLAG_DEVICE_SESSION != 0 => {
-                    if current_anchor.is_none() || parsed.meta.boot_uuid != current_anchor {
-                        drop(crate::disk::clear_biometric(data_dir));
-                        None
-                    } else {
-                        mode_b_vbs_key_name(&token)
-                    }
-                }
-                _ => None,
-            },
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let _ = sweep_vbs_ledger(ledger_path, active_vbs_key.as_deref());
-}
-
-fn mode_b_aead_key(domain: &[u8], derived: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-    let mut h = blake3::Hasher::new();
-    h.update(domain);
-    h.update(derived);
-    Zeroizing::new(*h.finalize().as_bytes())
-}
-
-/// Mode B Tier B1 (VBS per-boot `0x60000`) seal.
-pub(crate) fn seal_mode_b_vbs(
-    ledger_path: &Path,
-    now_secs: u64,
-) -> Result<SealedBiometric, UnlockError> {
-    require_physical_unlocked_console(None)?;
-    let anchor = current_session_anchor().ok_or_else(|| {
-        UnlockError::Unavailable("cannot read Windows boot/session anchor".into())
-    })?;
-    let slot_key = crate::disk::generate_biometric_key()?;
-    let rand_id = random_bytes::<8>()?;
-    let key_name = format!("deadbolt-vbs-{}", hex_lower(&rand_id));
-
-    // Record key name in ledger BEFORE creating the persisted VBS key!
-    record_vbs_key_in_ledger(ledger_path, &key_name)?;
-    let (eph_pub, wrap_secret) = vbs_seal_derive(&key_name).map_err(|e| {
-        drop(vbs_delete_key(&key_name));
-        UnlockError::Unavailable(format!("VBS per-boot key creation failed: {e}"))
-    })?;
-
-    let header = encode_header_with_flags(FLAG_DEVICE_SESSION, now_secs);
-    let aead_key = mode_b_aead_key(b"deadbolt/win-vbs-slot/v1", &wrap_secret);
-    let mut aad = Vec::with_capacity(header.len() + 17 + 1 + key_name.len() + eph_pub.len());
-    aad.extend_from_slice(&header);
-    aad.push(16u8);
-    aad.extend_from_slice(&anchor);
-    aad.push(MODE_B_TIER_VBS);
-    aad.extend_from_slice(key_name.as_bytes());
-    aad.extend_from_slice(&eph_pub);
-    let wrapped = crate::disk::aead_seal_slot(&aead_key, &aad, slot_key.as_ref())?;
-
-    let name_len = u16::try_from(key_name.len())
-        .map_err(|_| UnlockError::Invalidated("VBS key name too long".into()))?;
-    let eph_len = u16::try_from(eph_pub.len())
-        .map_err(|_| UnlockError::Invalidated("ephemeral pubkey too long".into()))?;
-    let wrap_len = u16::try_from(wrapped.len())
-        .map_err(|_| UnlockError::Invalidated("wrapped key too long".into()))?;
-
-    let mut token = Vec::with_capacity(
-        header.len() + 17 + 1 + 2 + key_name.len() + 2 + eph_pub.len() + 2 + wrapped.len(),
-    );
-    token.extend_from_slice(&header);
-    token.push(16u8);
-    token.extend_from_slice(&anchor);
-    token.push(MODE_B_TIER_VBS);
-    token.extend_from_slice(&name_len.to_le_bytes());
-    token.extend_from_slice(key_name.as_bytes());
-    token.extend_from_slice(&eph_len.to_le_bytes());
-    token.extend_from_slice(&eph_pub);
-    token.extend_from_slice(&wrap_len.to_le_bytes());
-    token.extend_from_slice(&wrapped);
-
-    let meta = parse_token(&token).map_err(UnlockError::Other)?.meta;
-    Ok(SealedBiometric {
-        key: slot_key,
-        token,
-        meta,
-        win_hello_anchor: None,
-    })
-}
-
-/// Mode B Tier B2 (TPM 2.0 ephemeral `OpaqueKeyBlob` + BitLocker ON on BOTH
-/// vault and OS volumes) seal.
-pub(crate) fn seal_mode_b_tpm_with_verdict(
-    bitlocker: BitLockerVerdict,
-    now_secs: u64,
-) -> Result<SealedBiometric, UnlockError> {
-    require_physical_unlocked_console(None)?;
-    match bitlocker {
-        BitLockerVerdict::Protected => {}
-        BitLockerVerdict::Downgraded { vault, os } => {
-            return Err(UnlockError::Unavailable(format!(
-                "With this PC requires VBS or BitLocker protection ON for both the vault (status {vault}) and system (status {os}) drives"
-            )));
-        }
-        BitLockerVerdict::Unavailable(msg) => {
-            return Err(UnlockError::Unavailable(format!(
-                "cannot verify BitLocker protection: {msg}"
-            )));
-        }
-    }
-    let anchor = current_session_anchor().ok_or_else(|| {
-        UnlockError::Unavailable("cannot read Windows boot/session anchor".into())
-    })?;
-    let slot_key = crate::disk::generate_biometric_key()?;
-    let TpmSealResult {
-        opaque_blob,
-        eph_pub,
-        derived_key: wrap_secret,
-    } = tpm_seal_derive()
-        .map_err(|e| UnlockError::Unavailable(format!("TPM 2.0 key creation failed: {e}")))?;
-
-    let header = encode_header_with_flags(FLAG_DEVICE_SESSION, now_secs);
-    let aead_key = mode_b_aead_key(b"deadbolt/win-tpm-slot/v1", &wrap_secret);
-    let mut aad = Vec::with_capacity(header.len() + 17 + 1 + opaque_blob.len() + eph_pub.len());
-    aad.extend_from_slice(&header);
-    aad.push(16u8);
-    aad.extend_from_slice(&anchor);
-    aad.push(MODE_B_TIER_TPM_BITLOCKER);
-    aad.extend_from_slice(&opaque_blob);
-    aad.extend_from_slice(&eph_pub);
-    let wrapped = crate::disk::aead_seal_slot(&aead_key, &aad, slot_key.as_ref())?;
-
-    let opaque_len = u16::try_from(opaque_blob.len())
-        .map_err(|_| UnlockError::Invalidated("TPM opaque blob too large".into()))?;
-    let eph_len = u16::try_from(eph_pub.len())
-        .map_err(|_| UnlockError::Invalidated("ephemeral pubkey too large".into()))?;
-    let wrap_len = u16::try_from(wrapped.len())
-        .map_err(|_| UnlockError::Invalidated("wrapped key too large".into()))?;
-
-    let mut token = Vec::with_capacity(
-        header.len() + 17 + 1 + 2 + opaque_blob.len() + 2 + eph_pub.len() + 2 + wrapped.len(),
-    );
-    token.extend_from_slice(&header);
-    token.push(16u8);
-    token.extend_from_slice(&anchor);
-    token.push(MODE_B_TIER_TPM_BITLOCKER);
-    token.extend_from_slice(&opaque_len.to_le_bytes());
-    token.extend_from_slice(&opaque_blob);
-    token.extend_from_slice(&eph_len.to_le_bytes());
-    token.extend_from_slice(&eph_pub);
-    token.extend_from_slice(&wrap_len.to_le_bytes());
-    token.extend_from_slice(&wrapped);
-
-    let meta = parse_token(&token).map_err(UnlockError::Other)?.meta;
-    Ok(SealedBiometric {
-        key: slot_key,
-        token,
-        meta,
-        win_hello_anchor: None,
-    })
-}
-
-/// Mode B ("With this PC") seal: prefers Tier B1 (VBS per-boot `0x60000`),
-/// falling back to Tier B2 (TPM 2.0 `OpaqueKeyBlob` + BitLocker ON on BOTH
-/// vault and `%SystemRoot%` volumes).
-pub(crate) fn seal_mode_b(
-    vault_dir: &Path,
-    ledger_path: &Path,
-    now_secs: u64,
-) -> Result<SealedBiometric, UnlockError> {
-    if vbs_per_boot_available()
-        && let Ok(sealed) = seal_mode_b_vbs(ledger_path, now_secs)
-    {
-        return Ok(sealed);
-    }
-    let verdict = check_bitlocker_for_vault_and_os(vault_dir);
-    seal_mode_b_tpm_with_verdict(verdict, now_secs)
-}
-
-pub(crate) fn unseal_mode_b_with_verdict(
-    header_aad: &[u8],
-    enclave_blob: &[u8],
-    bitlocker_fn: impl FnOnce() -> BitLockerVerdict,
-    caller_pid: Option<u32>,
-) -> Result<Zeroizing<[u8; 32]>, UnlockError> {
-    require_physical_unlocked_console(caller_pid)?;
-    let current_anchor = current_session_anchor().ok_or_else(|| {
-        UnlockError::Unavailable("cannot read Windows boot/session anchor".into())
-    })?;
-
-    let mut slice = enclave_blob;
-    let (&anchor_len, rest) = slice
-        .split_first()
-        .ok_or_else(|| UnlockError::Invalidated("truncated Mode B anchor".into()))?;
-    if anchor_len != 16 {
-        return Err(UnlockError::Invalidated(
-            "invalid Mode B anchor length".into(),
-        ));
-    }
-    slice = rest;
-    let token_anchor = take_bytes(&mut slice, 16)?;
-    if token_anchor != current_anchor.as_slice() {
-        return Err(UnlockError::Invalidated(
-            "PC restarted or logon session changed since quick unlock was enrolled".into(),
-        ));
-    }
-    let (&tier, rest) = slice
-        .split_first()
-        .ok_or_else(|| UnlockError::Invalidated("missing Mode B tier".into()))?;
-    slice = rest;
-
-    match tier {
-        MODE_B_TIER_VBS => {
-            let name_len = usize::from(take_u16_le(&mut slice)?);
-            let key_name = std::str::from_utf8(take_bytes(&mut slice, name_len)?)
-                .map_err(|_| UnlockError::Invalidated("VBS key name is not UTF-8".into()))?;
-            let eph_len = usize::from(take_u16_le(&mut slice)?);
-            let eph_pub = take_bytes(&mut slice, eph_len)?;
-            let wrap_len = usize::from(take_u16_le(&mut slice)?);
-            let wrapped = take_bytes(&mut slice, wrap_len)?;
-            if !slice.is_empty() {
-                return Err(UnlockError::Invalidated(
-                    "trailing bytes in VBS Mode B token".into(),
-                ));
-            }
-            let wrap_secret = vbs_unseal_derive(key_name, eph_pub).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    UnlockError::Invalidated(e.to_string())
-                } else {
-                    UnlockError::Invalidated(format!("VBS per-boot unseal failed: {e}"))
-                }
-            })?;
-            let aead_key = mode_b_aead_key(b"deadbolt/win-vbs-slot/v1", &wrap_secret);
-            let mut aad =
-                Vec::with_capacity(header_aad.len() + 17 + 1 + key_name.len() + eph_pub.len());
-            aad.extend_from_slice(header_aad);
-            aad.push(16u8);
-            aad.extend_from_slice(token_anchor);
-            aad.push(MODE_B_TIER_VBS);
-            aad.extend_from_slice(key_name.as_bytes());
-            aad.extend_from_slice(eph_pub);
-            let plain = crate::disk::aead_open_slot(&aead_key, &aad, wrapped)
-                .ok_or_else(|| UnlockError::Invalidated("VBS slot AEAD check failed".into()))?;
-            let key: [u8; 32] = plain
-                .as_slice()
-                .try_into()
-                .map_err(|_| UnlockError::Invalidated("invalid VBS slot key length".into()))?;
-            Ok(Zeroizing::new(key))
-        }
-        MODE_B_TIER_TPM_BITLOCKER => {
-            match bitlocker_fn() {
-                BitLockerVerdict::Protected => {}
-                BitLockerVerdict::Downgraded { vault, os } => {
-                    // Confirmed downgrade: return Invalidated so daemon wipes `biometric.slot`!
-                    return Err(UnlockError::Invalidated(format!(
-                        "BitLocker protection is no longer active (vault={vault}, os={os})"
-                    )));
-                }
-                BitLockerVerdict::Unavailable(msg) => {
-                    return Err(UnlockError::Unavailable(format!(
-                        "cannot verify BitLocker protection: {msg}"
-                    )));
-                }
-            }
-            let opaque_len = usize::from(take_u16_le(&mut slice)?);
-            let opaque_blob = take_bytes(&mut slice, opaque_len)?;
-            let eph_len = usize::from(take_u16_le(&mut slice)?);
-            let eph_pub = take_bytes(&mut slice, eph_len)?;
-            let wrap_len = usize::from(take_u16_le(&mut slice)?);
-            let wrapped = take_bytes(&mut slice, wrap_len)?;
-            if !slice.is_empty() {
-                return Err(UnlockError::Invalidated(
-                    "trailing bytes in TPM Mode B token".into(),
-                ));
-            }
-            let wrap_secret = tpm_unseal_derive(opaque_blob, eph_pub)
-                .map_err(|e| UnlockError::Invalidated(format!("TPM 2.0 unseal failed: {e}")))?;
-            let aead_key = mode_b_aead_key(b"deadbolt/win-tpm-slot/v1", &wrap_secret);
-            let mut aad =
-                Vec::with_capacity(header_aad.len() + 17 + 1 + opaque_blob.len() + eph_pub.len());
-            aad.extend_from_slice(header_aad);
-            aad.push(16u8);
-            aad.extend_from_slice(token_anchor);
-            aad.push(MODE_B_TIER_TPM_BITLOCKER);
-            aad.extend_from_slice(opaque_blob);
-            aad.extend_from_slice(eph_pub);
-            let plain = crate::disk::aead_open_slot(&aead_key, &aad, wrapped)
-                .ok_or_else(|| UnlockError::Invalidated("TPM slot AEAD check failed".into()))?;
-            let key: [u8; 32] = plain
-                .as_slice()
-                .try_into()
-                .map_err(|_| UnlockError::Invalidated("invalid TPM slot key length".into()))?;
-            Ok(Zeroizing::new(key))
-        }
-        other => Err(UnlockError::Invalidated(format!(
-            "unsupported Windows Mode B tier {other}"
-        ))),
-    }
-}
-
 pub fn unseal(
     header_aad: &[u8],
     enclave_blob: &[u8],
@@ -1307,6 +894,7 @@ pub fn unseal(
             unseal_mode_a_with(&spec, enclave_blob, caller_pid, cancel, timeout)
         }
         SlotMode::DeviceSession => unseal_mode_b_with_verdict(
+            vault_dir,
             header_aad,
             enclave_blob,
             || check_bitlocker_for_vault_and_os(vault_dir),
@@ -1359,6 +947,38 @@ pub(crate) fn persist_anchor(
 ///   stale slot silently without prompting.
 /// - **Mode B ("With this PC"):** rotates silently and sweeps old VBS keys from
 ///   `state/vbs-keys.ledger`.
+pub(crate) fn refresh_mode_a_on_passphrase_unlock_with(
+    spec: &HelperSpec,
+    store: &crate::disk::Unlocked,
+    now_secs: u64,
+) -> Result<(), UnlockError> {
+    let Some(existing) = store.biometric_token()? else {
+        // Never ambush the user with an interactive Windows Hello
+        // creation dialog on passphrase unlock.
+        return Ok(());
+    };
+    let refresh_key = store.win_hello_refresh_key();
+    match refresh_mode_a_silent_with(spec, &existing, &refresh_key, now_secs) {
+        Ok(refreshed) => {
+            store.set_biometric(&refreshed.key, &refreshed.token)?;
+            if let Err(err) = persist_anchor(store, refreshed.win_hello_anchor.as_ref()) {
+                tracing::warn!("updating Windows Hello anchor metadata: {err:#}");
+            }
+            Ok(())
+        }
+        Err(err @ UnlockError::Invalidated(_)) => {
+            // Confirmed stale/tampered/removed credential: clear so status reports reset.
+            drop(store.clear_biometric());
+            drop(persist_anchor(store, None));
+            Err(err)
+        }
+        Err(err) => {
+            // Transient helper timeout/IO/unavailable error: preserve enrollment.
+            Err(err)
+        }
+    }
+}
+
 pub(crate) fn refresh_on_passphrase_unlock(
     store: &crate::disk::Unlocked,
     vault_dir: &Path,
@@ -1368,26 +988,8 @@ pub(crate) fn refresh_on_passphrase_unlock(
 ) -> Result<(), UnlockError> {
     match mode {
         SlotMode::Biometry => {
-            let Some(existing) = store.biometric_token()? else {
-                // Never ambush the user with an interactive Windows Hello
-                // creation dialog on passphrase unlock.
-                return Ok(());
-            };
-            let refresh_key = store.win_hello_refresh_key();
-            match refresh_mode_a_silent(&existing, &refresh_key, now_secs) {
-                Ok(refreshed) => {
-                    store.set_biometric(&refreshed.key, &refreshed.token)?;
-                    if let Err(err) = persist_anchor(store, refreshed.win_hello_anchor.as_ref()) {
-                        tracing::warn!("updating Windows Hello anchor metadata: {err:#}");
-                    }
-                    Ok(())
-                }
-                Err(err) => {
-                    // Stale/tampered/removed credential: clear so status reports reset.
-                    drop(store.clear_biometric());
-                    Err(err)
-                }
-            }
+            let spec = HelperSpec::production()?;
+            refresh_mode_a_on_passphrase_unlock_with(&spec, store, now_secs)
         }
         SlotMode::DeviceSession => {
             let sealed = seal_mode_b(vault_dir, ledger_path, now_secs)?;

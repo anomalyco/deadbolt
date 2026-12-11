@@ -34,7 +34,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
 use windows_sys::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, HWND,
+    LPARAM, LRESULT, WPARAM,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics,
@@ -44,6 +45,7 @@ use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
     PowerUnregisterSuspendResumeNotification,
 };
+use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
     WTS_SESSIONSTATE_UNLOCK, WTSActive, WTSClientProtocolType, WTSFreeMemory,
@@ -191,13 +193,31 @@ pub fn query_session_locked() -> io::Result<bool> {
     Ok(session_flags_locked(flags))
 }
 
+/// `SystemTimeOfDayInformation` (class 3) for `NtQuerySystemInformation`.
+const SYSTEM_TIME_OF_DAY_INFORMATION_CLASS: i32 = 3;
 /// `SystemBootEnvironmentInformation` (class 90) for `NtQuerySystemInformation`.
 const SYSTEM_BOOT_ENVIRONMENT_INFORMATION_CLASS: i32 = 90;
+/// Fixed read-only user-mode address of `KUSER_SHARED_DATA.BootId` (`ULONG`).
+const KUSER_SHARED_DATA_BOOT_ID_ADDR: usize = 0x7FFE_02C4;
+const PREFETCH_PARAMS_KEY: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters";
 const INVALID_SESSION_ID: u32 = 0xFFFF_FFFF;
 
+/// Raw per-boot Windows kernel state used to derive the 16-byte boot identifier:
+/// - `boot_id`: `KUSER_SHARED_DATA.BootId` (verified against `PrefetchParameters\BootId`),
+/// - `boot_time`: `SystemTimeOfDayInformation.BootTime` (100ns ticks since 1601-01-01),
+/// - `bcd_guid`: `SystemBootEnvironmentInformation.BootIdentifier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootState {
+    pub boot_id: u32,
+    pub boot_time: i64,
+    pub bcd_guid: [u8; 16],
+}
+
 /// Raw inputs for deriving the Windows boot + logon session anchor:
-/// `boot_guid` (`NtQuerySystemInformation(90)`), `logon_luid` (`TokenStatistics`
-/// `AuthenticationId`), and `session_id` (`ProcessIdToSessionId`).
+/// `boot_guid` (derived from per-boot `BootId` + `BootTime` + BCD GUID),
+/// `logon_luid` (`TokenStatistics` `AuthenticationId`), and `session_id`
+/// (`ProcessIdToSessionId`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionAnchorInputs {
     pub boot_guid: [u8; 16],
@@ -255,9 +275,117 @@ pub fn process_session_id(pid: u32) -> io::Result<u32> {
     Ok(sid)
 }
 
-/// Queries the current boot's `BootIdentifier` GUID via
-/// `NtQuerySystemInformation(SystemBootEnvironmentInformation = 90)`.
-pub fn query_boot_identifier() -> io::Result<[u8; 16]> {
+/// Derives the 16-byte per-boot identifier from `KUSER_SHARED_DATA.BootId`,
+/// `SystemTimeOfDayInformation.BootTime`, and the BCD boot-entry GUID:
+/// `BLAKE3("deadbolt/win-boot-id/v1" || boot_id_le4 || boot_time_le8 || bcd_guid_16)[..16]`.
+pub fn derive_boot_identifier(boot_id: u32, boot_time: i64, bcd_guid: &[u8; 16]) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"deadbolt/win-boot-id/v1");
+    hasher.update(&boot_id.to_le_bytes());
+    hasher.update(&boot_time.to_le_bytes());
+    hasher.update(bcd_guid);
+    let digest = hasher.finalize();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest.as_bytes()[..16]);
+    out
+}
+
+fn read_prefetch_boot_id() -> io::Result<Option<u32>> {
+    let key_wide = to_wide_nul(OsStr::new(PREFETCH_PARAMS_KEY))?;
+    let val_wide = to_wide_nul(OsStr::new("BootId"))?;
+    let mut reg_val: u32 = 0;
+    let mut len: u32 = 4;
+    // SAFETY: reads strictly `REG_DWORD` from `HKLM\...\PrefetchParameters\BootId`.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key_wide.as_ptr(),
+            val_wide.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut reg_val).cast::<c_void>(),
+            &raw mut len,
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if status != ERROR_SUCCESS || len != 4 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(Some(reg_val))
+}
+
+fn read_kuser_boot_id() -> io::Result<u32> {
+    let ptr_boot_id = KUSER_SHARED_DATA_BOOT_ID_ADDR as *const u32;
+    // SAFETY: `KUSER_SHARED_DATA` is mapped read-only at `0x7FFE_0000` in every
+    // user-mode Windows process; offset `0x2C4` is `ULONG BootId`.
+    let boot_id = unsafe { ptr::read_volatile(ptr_boot_id) };
+    if boot_id == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "KUSER_SHARED_DATA.BootId is 0",
+        ));
+    }
+    if let Ok(Some(reg_boot_id)) = read_prefetch_boot_id()
+        && reg_boot_id != boot_id
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "KUSER_SHARED_DATA.BootId ({boot_id}) disagrees with PrefetchParameters\\BootId ({reg_boot_id})"
+            ),
+        ));
+    }
+    Ok(boot_id)
+}
+
+fn query_boot_time() -> io::Result<i64> {
+    #[repr(C)]
+    struct SystemTimeOfDayInfo {
+        boot_time: i64,
+        current_time: i64,
+        time_zone_bias: i64,
+        time_zone_id: u32,
+        reserved: u32,
+        boot_time_bias: u64,
+        sleep_time_bias: u64,
+    }
+    let mut info = SystemTimeOfDayInfo {
+        boot_time: 0,
+        current_time: 0,
+        time_zone_bias: 0,
+        time_zone_id: 0,
+        reserved: 0,
+        boot_time_bias: 0,
+        sleep_time_bias: 0,
+    };
+    let mut ret_len: u32 = 0;
+    let info_len = u32::try_from(size_of::<SystemTimeOfDayInfo>())
+        .map_err(|_| io::Error::other("SystemTimeOfDayInfo size overflow"))?;
+    // SAFETY: `info` is writable for `info_len` bytes and matches
+    // `SYSTEM_TIMEOFDAY_INFORMATION` (class 3).
+    let status = unsafe {
+        NtQuerySystemInformation(
+            SYSTEM_TIME_OF_DAY_INFORMATION_CLASS,
+            (&raw mut info).cast::<c_void>(),
+            info_len,
+            &raw mut ret_len,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    if (ret_len as usize) < size_of::<i64>() || info.boot_time <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SystemTimeOfDayInformation returned invalid BootTime",
+        ));
+    }
+    Ok(info.boot_time)
+}
+
+fn query_bcd_boot_guid() -> io::Result<[u8; 16]> {
     #[repr(C)]
     struct BootEnvInfo {
         boot_identifier: [u8; 16],
@@ -294,6 +422,31 @@ pub fn query_boot_identifier() -> io::Result<[u8; 16]> {
         ));
     }
     Ok(info.boot_identifier)
+}
+
+/// Queries the live per-boot kernel state (`KUSER_SHARED_DATA.BootId`,
+/// `SystemTimeOfDayInformation.BootTime`, and BCD boot-entry GUID).
+pub fn query_boot_state() -> io::Result<BootState> {
+    let boot_id = read_kuser_boot_id()?;
+    let boot_time = query_boot_time()?;
+    let bcd_guid = query_bcd_boot_guid()?;
+    Ok(BootState {
+        boot_id,
+        boot_time,
+        bcd_guid,
+    })
+}
+
+/// Queries the real per-boot 16-byte identifier derived via BLAKE3 from
+/// `KUSER_SHARED_DATA.BootId` (verified against `PrefetchParameters\BootId`),
+/// `SystemTimeOfDayInformation.BootTime`, and the BCD GUID.
+pub fn query_boot_identifier() -> io::Result<[u8; 16]> {
+    let state = query_boot_state()?;
+    Ok(derive_boot_identifier(
+        state.boot_id,
+        state.boot_time,
+        &state.bcd_guid,
+    ))
 }
 
 /// Queries the current process token's logon `AuthenticationId` LUID via
@@ -808,6 +961,53 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a.boot_guid, [0u8; 16]);
         assert_ne!(a.logon_luid, 0);
+    }
+
+    #[test]
+    fn real_per_boot_state_is_nonzero_and_changes_boot_identifier() {
+        let state = query_boot_state().unwrap();
+        assert!(state.boot_id > 0, "KUSER_SHARED_DATA.BootId must be > 0");
+        assert!(
+            state.boot_time > 0,
+            "SystemTimeOfDayInformation.BootTime must be > 0"
+        );
+        assert_ne!(state.bcd_guid, [0u8; 16]);
+        if let Ok(Some(reg_id)) = read_prefetch_boot_id() {
+            assert_eq!(
+                reg_id, state.boot_id,
+                "PrefetchParameters\\BootId must match KUSER_SHARED_DATA.BootId"
+            );
+        }
+
+        let base = derive_boot_identifier(state.boot_id, state.boot_time, &state.bcd_guid);
+        let diff_boot_id = derive_boot_identifier(
+            state.boot_id.wrapping_add(1),
+            state.boot_time,
+            &state.bcd_guid,
+        );
+        let diff_boot_time = derive_boot_identifier(
+            state.boot_id,
+            state.boot_time.wrapping_add(1),
+            &state.bcd_guid,
+        );
+        let mut flipped_bcd = state.bcd_guid;
+        flipped_bcd[0] ^= 0xff;
+        let diff_bcd = derive_boot_identifier(state.boot_id, state.boot_time, &flipped_bcd);
+
+        assert_ne!(base, [0u8; 16]);
+        assert_ne!(
+            base, diff_boot_id,
+            "changing boot_id must change boot identifier"
+        );
+        assert_ne!(
+            base, diff_boot_time,
+            "changing boot_time must change boot identifier"
+        );
+        assert_ne!(
+            base, diff_bcd,
+            "changing bcd_guid must change boot identifier"
+        );
+        assert_eq!(base, query_boot_identifier().unwrap());
     }
 
     #[test]

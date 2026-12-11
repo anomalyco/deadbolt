@@ -13,8 +13,9 @@ use deadbolt_os::win_hello::{
 };
 
 use super::windows::{
-    HelperSpec, cleanup_on_startup, compute_session_anchor, current_session_anchor, invoke_status,
-    load_anchor, mode_b_vbs_key_name, persist_anchor, refresh_mode_a_silent_with, seal_mode_a_with,
+    HelperSpec, cleanup_on_startup, compute_session_anchor, current_session_anchor,
+    delete_mode_b_volatile_secret, invoke_status, load_anchor, mode_b_vbs_key_name, persist_anchor,
+    refresh_mode_a_on_passphrase_unlock_with, refresh_mode_a_silent_with, seal_mode_a_with,
     seal_mode_b_tpm_with_verdict, seal_mode_b_vbs, sweep_vbs_ledger, unseal_mode_a_with,
     unseal_mode_b_with_verdict, validate_console_details, verify_uv_transcript_with,
 };
@@ -262,6 +263,34 @@ fn deterministic_mode_a_seal_silent_refresh_unseal_uv_and_security_refusals() {
         refresh_mode_a_silent_with(&spec, &refreshed.token, &wrong_root, t1 + 1),
         Err(UnlockError::Invalidated(_))
     ));
+
+    // 9. Transient refresh error (missing helper -> Unavailable) MUST preserve
+    //    enrollment; confirmed Invalidated (`--attestation 2`) MUST clear it.
+    let mut missing_spec = HelperSpec::for_test_bin(&key_store);
+    missing_spec.path = tmp.path().join("nonexistent-deadbolt-hello.exe");
+    let transient_err =
+        refresh_mode_a_on_passphrase_unlock_with(&missing_spec, &reopened, t1 + 2).unwrap_err();
+    assert!(
+        matches!(transient_err, UnlockError::Unavailable(_)),
+        "expected Unavailable, got {transient_err:?}"
+    );
+    assert!(
+        reopened.biometric_token().unwrap().is_some(),
+        "transient helper error must preserve Mode A enrollment"
+    );
+    assert_eq!(load_anchor(&reopened).unwrap(), Some(anchor));
+
+    let inv_err =
+        refresh_mode_a_on_passphrase_unlock_with(&no_att_spec, &reopened, t1 + 3).unwrap_err();
+    assert!(
+        matches!(inv_err, UnlockError::Invalidated(_)),
+        "expected Invalidated, got {inv_err:?}"
+    );
+    assert!(
+        reopened.biometric_token().unwrap().is_none(),
+        "confirmed Invalidated must clear Mode A slot"
+    );
+    assert_eq!(load_anchor(&reopened).unwrap(), None);
 }
 
 #[test]
@@ -293,6 +322,7 @@ fn live_hardware_mode_b_vbs_per_boot_enroll_unlock_rotate_and_ledger_sweep() {
     let token1 = crate::disk::biometric_token(&data_dir).unwrap().unwrap();
     let parsed1 = parse_token(&token1).unwrap();
     let k1 = unseal_mode_b_with_verdict(
+        &data_dir,
         parsed1.header_aad,
         parsed1.enclave_blob,
         || BitLockerVerdict::Downgraded { vault: 2, os: 2 }, // VBS does NOT require BitLocker!
@@ -348,19 +378,26 @@ fn live_hardware_mode_b_tpm2_opaque_blob_bitlocker_and_wts_gates() {
 
     // 2. Mocked BitLocker non-`1` states (`0, 2, 3, 4, 5, 6, 7, 8`) MUST fail seal.
     let now = 1_750_000_000u64;
+    let tmp_downgrade = tempfile::tempdir().unwrap();
     for bad in [0u32, 2, 3, 4, 5, 6, 7, 8] {
         assert!(matches!(
-            seal_mode_b_tpm_with_verdict(BitLockerVerdict::Downgraded { vault: bad, os: 1 }, now),
+            seal_mode_b_tpm_with_verdict(
+                tmp_downgrade.path(),
+                BitLockerVerdict::Downgraded { vault: bad, os: 1 },
+                now
+            ),
             Err(UnlockError::Unavailable(_))
         ));
     }
 
-    // 3. Real hardware TPM 2.0 `OpaqueKeyBlob` seal + unlock + downgrade invalidation.
+    // 3. Real hardware TPM 2.0 `OpaqueKeyBlob` + `REG_OPTION_VOLATILE` binding:
+    //    seal + unlock + downgrade invalidation + missing-volatile-secret refusal.
     if probe_tpm2_hardware().is_ok_and(|t| t.is_hardware_tpm2()) {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("vault");
         let unlocked = init_store(&data_dir);
-        let sealed = seal_mode_b_tpm_with_verdict(BitLockerVerdict::Protected, now).unwrap();
+        let sealed =
+            seal_mode_b_tpm_with_verdict(&data_dir, BitLockerVerdict::Protected, now).unwrap();
         unlocked.set_biometric(&sealed.key, &sealed.token).unwrap();
         drop(unlocked);
 
@@ -370,6 +407,7 @@ fn live_hardware_mode_b_tpm2_opaque_blob_bitlocker_and_wts_gates() {
         // Confirmed BitLocker downgrade (`2`, `5`, `8`) returns `Invalidated` (wipes slot!).
         for downgraded in [2u32, 5, 8] {
             let err = unseal_mode_b_with_verdict(
+                &data_dir,
                 parsed.header_aad,
                 parsed.enclave_blob,
                 || BitLockerVerdict::Downgraded {
@@ -385,8 +423,9 @@ fn live_hardware_mode_b_tpm2_opaque_blob_bitlocker_and_wts_gates() {
             );
         }
 
-        // Protected (`1` on both volumes) unseals and unlocks the store cleanly!
+        // Protected (`1` on both volumes) + live volatile secret unseals cleanly!
         let key = unseal_mode_b_with_verdict(
+            &data_dir,
             parsed.header_aad,
             parsed.enclave_blob,
             || BitLockerVerdict::Protected,
@@ -394,7 +433,33 @@ fn live_hardware_mode_b_tpm2_opaque_blob_bitlocker_and_wts_gates() {
         )
         .unwrap();
         assert_eq!(*key, *sealed.key);
-        let _reopened = crate::disk::unlock_biometric(&data_dir, &key).unwrap();
+        let reopened = crate::disk::unlock_biometric(&data_dir, &key).unwrap();
+        drop(reopened);
+
+        // Deleting the `REG_OPTION_VOLATILE` secret MUST make Tier B2 unseal fail
+        // closed with `Invalidated` even with intact `biometric.slot` + live TPM 2.0
+        // + BitLocker ON (models reboot/logoff/offline disk extraction!).
+        delete_mode_b_volatile_secret(&data_dir);
+        let missing_err = unseal_mode_b_with_verdict(
+            &data_dir,
+            parsed.header_aad,
+            parsed.enclave_blob,
+            || BitLockerVerdict::Protected,
+            Some(std::process::id()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(missing_err, UnlockError::Invalidated(_)),
+            "missing volatile secret must fail closed with Invalidated, got {missing_err:?}"
+        );
+
+        // Startup cleanup must also wipe a Tier B2 slot whose volatile secret vanished.
+        let ledger = tmp.path().join("state").join("vbs-keys.ledger");
+        cleanup_on_startup(&data_dir, &ledger);
+        assert!(
+            crate::disk::biometric_token(&data_dir).unwrap().is_none(),
+            "startup cleanup must wipe Tier B2 slot when volatile secret is absent"
+        );
     }
 
     // 4. Mocked WTS LOCK (0), UNKNOWN (-1), RDP (2), and mismatched caller session MUST be refused.

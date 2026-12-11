@@ -1115,8 +1115,12 @@ impl Daemon {
                         let msg = err.to_string();
                         let dir = self.paths.data.clone();
                         drop(
-                            tokio::task::spawn_blocking(move || crate::disk::clear_biometric(&dir))
-                                .await,
+                            tokio::task::spawn_blocking(move || {
+                                #[cfg(windows)]
+                                biometric::windows::delete_mode_b_volatile_secret(&dir);
+                                crate::disk::clear_biometric(&dir)
+                            })
+                            .await,
                         );
                         self.mark_touch_id_reset();
                         self.remember_slot(None);
@@ -1136,7 +1140,12 @@ impl Daemon {
                     let expected = token.clone();
                     drop(
                         tokio::task::spawn_blocking(move || {
-                            biometric::clear_biometric_if_matches(&dir, &expected)
+                            let cleared = biometric::clear_biometric_if_matches(&dir, &expected);
+                            #[cfg(windows)]
+                            if cleared {
+                                biometric::windows::delete_mode_b_volatile_secret(&dir);
+                            }
+                            cleared
                         })
                         .await,
                     );
@@ -1222,9 +1231,11 @@ impl Daemon {
                         if cleared {
                             #[cfg(windows)]
                             {
+                                let dir = self.paths.data.clone();
                                 let ledger = self.paths.vbs_keys_ledger();
                                 drop(
                                     tokio::task::spawn_blocking(move || {
+                                        biometric::windows::delete_mode_b_volatile_secret(&dir);
                                         biometric::windows::sweep_vbs_ledger(&ledger, None)
                                     })
                                     .await,
@@ -1294,6 +1305,10 @@ impl Daemon {
                 }
                 Err(ref err) if biometric::is_biometric_slot_error(err) => {
                     let cleared = biometric::clear_biometric_if_matches(&dir, &expected_token);
+                    #[cfg(windows)]
+                    if cleared {
+                        biometric::windows::delete_mode_b_volatile_secret(&dir);
+                    }
                     Err((
                         biometric::UnlockError::Invalidated(
                             "biometric key rejected by store header".into(),

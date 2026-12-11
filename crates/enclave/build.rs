@@ -425,7 +425,10 @@ fn build_windows_hello_helpers(prebuilt: Option<&Path>) -> Result<(), String> {
 
     let source = match prebuilt {
         Some(dir) => format!("prebuilt:{}:{arch}", dir.display()),
-        None => format!("rustc:{}:{arch}", target.as_deref().unwrap_or("")),
+        None => format!(
+            "rustc:{}:{arch}:crt-static",
+            target.as_deref().unwrap_or("")
+        ),
     };
     let stamp = out_dir.join("deadbolt-hello.source");
     let source_changed = std::fs::read_to_string(&stamp).ok().as_deref() != Some(source.as_str());
@@ -567,6 +570,8 @@ fn compile_windows_hello(
         "opt-level=3",
         "-C",
         "strip=symbols",
+        "-C",
+        "target-feature=+crt-static",
         "-C",
         "link-arg=/DEPENDENTLOADFLAG:0x800",
         "-C",

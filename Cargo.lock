@@ -1638,6 +1638,7 @@ dependencies = [
 name = "deadbolt-os"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "core-foundation 0.10.1",
  "getrandom 0.4.3",
  "libc",

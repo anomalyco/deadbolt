@@ -33,8 +33,9 @@ use std::path::Path;
 pub use acl::{SecurityDescriptor, current_user_sid_bytes, named_pipe_dacl};
 #[cfg(windows)]
 pub use meta::{
-    FileId, delete_hkcu_key, file_id, file_id_no_follow, read_hkcu_default_string,
-    set_hkcu_default_string, system_windows_dir,
+    FileId, delete_hkcu_key, delete_volatile_session_secret, file_id, file_id_no_follow,
+    read_hkcu_default_string, read_volatile_session_secret, set_hkcu_default_string,
+    system_windows_dir, write_volatile_session_secret,
 };
 #[cfg(windows)]
 pub use windows::{

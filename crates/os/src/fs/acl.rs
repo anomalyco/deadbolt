@@ -33,6 +33,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_GENERIC_READ, FILE_GENERIC_WRITE, SYNCHRONIZE,
 };
+use windows_sys::Win32::System::Registry::KEY_ALL_ACCESS;
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, SECURITY_DESCRIPTOR_REVISION,
 };
@@ -459,6 +460,31 @@ impl SecurityDescriptor {
     /// `FILE_GENERIC_READ | FILE_GENERIC_WRITE | SYNCHRONIZE`.
     pub fn named_pipe() -> io::Result<Self> {
         Self::from_acl(build_named_pipe_dacl()?)
+    }
+
+    /// Protected DACL for a per-user volatile registry key: explicit `DENY`
+    /// for `NETWORK` (`S-1-5-2`) before allowing ONLY the current `TokenUser`
+    /// `KEY_ALL_ACCESS` under `SE_DACL_PROTECTED`.
+    pub fn registry_user_only() -> io::Result<Self> {
+        let network = OwnedSid::well_known(WinNetworkSid)?;
+        let user = OwnedSid::current_user()?;
+        let entries = [
+            sid_access(
+                &network,
+                GENERIC_ALL,
+                DENY_ACCESS,
+                NO_INHERITANCE,
+                TRUSTEE_IS_WELL_KNOWN_GROUP,
+            ),
+            sid_access(
+                &user,
+                KEY_ALL_ACCESS,
+                SET_ACCESS,
+                NO_INHERITANCE,
+                TRUSTEE_IS_USER,
+            ),
+        ];
+        Self::from_acl(build_acl(&entries)?)
     }
 
     /// Re-derives `lpSecurityDescriptor` with fresh provenance and returns a

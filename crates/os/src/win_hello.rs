@@ -21,11 +21,12 @@ use windows_sys::Win32::Foundation::{LocalFree, PROPERTYKEY, RPC_E_CHANGED_MODE,
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_ALG_HANDLE, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDH_P256_ALGORITHM, BCRYPT_KDF_HASH,
     BCRYPT_KEY_HANDLE, BCRYPT_KEY_STRENGTH, BCRYPT_OPAQUE_KEY_BLOB, BCRYPT_PAD_PKCS1,
-    BCRYPT_PKCS1_PADDING_INFO, BCRYPT_SHA256_ALGORITHM, BCryptBuffer, BCryptBufferDesc,
-    BCryptDestroyKey, BCryptGetProperty, BCryptVerifySignature, CERT_PUBLIC_KEY_INFO,
-    CRYPT_DECODE_ALLOC_FLAG, CryptDecodeObjectEx, CryptImportPublicKeyInfoEx2, KDF_HASH_ALGORITHM,
-    MS_KEY_STORAGE_PROVIDER, MS_NGC_KEY_STORAGE_PROVIDER, MS_PLATFORM_CRYPTO_PROVIDER,
-    NCRYPT_HANDLE, NCRYPT_IMPL_HARDWARE_FLAG, NCRYPT_IMPL_SOFTWARE_FLAG, NCRYPT_IMPL_TYPE_PROPERTY,
+    BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC,
+    BCRYPT_SHA256_ALGORITHM, BCryptBuffer, BCryptBufferDesc, BCryptDestroyKey, BCryptExportKey,
+    BCryptGetProperty, BCryptVerifySignature, CERT_PUBLIC_KEY_INFO, CRYPT_DECODE_ALLOC_FLAG,
+    CryptDecodeObjectEx, CryptImportPublicKeyInfoEx2, KDF_HASH_ALGORITHM, MS_KEY_STORAGE_PROVIDER,
+    MS_NGC_KEY_STORAGE_PROVIDER, MS_PLATFORM_CRYPTO_PROVIDER, NCRYPT_HANDLE,
+    NCRYPT_IMPL_HARDWARE_FLAG, NCRYPT_IMPL_SOFTWARE_FLAG, NCRYPT_IMPL_TYPE_PROPERTY,
     NCRYPT_KEY_HANDLE, NCRYPT_PCP_TPM_VERSION_PROPERTY, NCRYPT_PROV_HANDLE, NCRYPT_SECRET_HANDLE,
     NCRYPT_SILENT_FLAG, NCryptCreatePersistedKey, NCryptDeleteKey, NCryptDeriveKey, NCryptEnumKeys,
     NCryptExportKey, NCryptFinalizeKey, NCryptFreeBuffer, NCryptFreeObject, NCryptGetProperty,
@@ -39,6 +40,9 @@ use windows_sys::core::GUID;
 use zeroize::Zeroizing;
 
 use crate::fs::windows::to_wide_nul;
+pub use crate::fs::{
+    delete_volatile_session_secret, read_volatile_session_secret, write_volatile_session_secret,
+};
 
 /// `NCRYPT_REQUIRE_VBS_FLAG` (`0x20000`) | `NCRYPT_USE_PER_BOOT_KEY_FLAG` (`0x40000`).
 pub const NCRYPT_VBS_PER_BOOT_FLAGS: u32 = 0x0002_0000 | 0x0004_0000;
@@ -213,11 +217,133 @@ pub fn is_hardware_ngc_impl_type(impl_type: u32) -> bool {
     (impl_type & NCRYPT_IMPL_HARDWARE_FLAG) != 0 && (impl_type & NCRYPT_IMPL_SOFTWARE_FLAG) == 0
 }
 
+/// Extracts `(public_exponent, modulus)` big-endian byte slices from a
+/// `BCRYPT_RSAPUBLIC_BLOB` (`BCRYPT_RSAKEY_BLOB` header + exponent + modulus),
+/// enforcing `BCRYPT_RSAPUBLIC_MAGIC` and at least `MIN_RSA_BITS` bits.
+pub fn parse_bcrypt_rsa_public_blob(blob: &[u8]) -> io::Result<(&[u8], &[u8])> {
+    const HDR_LEN: usize = 24;
+    if blob.len() < HDR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "BCRYPT_RSAPUBLIC_BLOB shorter than 24-byte header",
+        ));
+    }
+    let read_u32 = |off: usize| -> u32 {
+        u32::from_le_bytes([blob[off], blob[off + 1], blob[off + 2], blob[off + 3]])
+    };
+    let magic = read_u32(0);
+    let bit_length = read_u32(4);
+    let cb_pub_exp = read_u32(8) as usize;
+    let cb_modulus = read_u32(12) as usize;
+    let cb_prime1 = read_u32(16);
+    let cb_prime2 = read_u32(20);
+    if magic != BCRYPT_RSAPUBLIC_MAGIC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected RSA blob magic 0x{magic:08x}"),
+        ));
+    }
+    if bit_length < MIN_RSA_BITS {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("RSA public key strength {bit_length} bits is below {MIN_RSA_BITS}"),
+        ));
+    }
+    if cb_pub_exp == 0 || cb_modulus == 0 || cb_prime1 != 0 || cb_prime2 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "malformed BCRYPT_RSAPUBLIC_BLOB component sizes",
+        ));
+    }
+    let expected_len = HDR_LEN
+        .checked_add(cb_pub_exp)
+        .and_then(|v| v.checked_add(cb_modulus))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "RSA blob size overflow"))?;
+    if blob.len() != expected_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "BCRYPT_RSAPUBLIC_BLOB length mismatch: got {}, expected {expected_len}",
+                blob.len()
+            ),
+        ));
+    }
+    let exp = &blob[HDR_LEN..HDR_LEN + cb_pub_exp];
+    let modulus = &blob[HDR_LEN + cb_pub_exp..expected_len];
+    Ok((exp, modulus))
+}
+
+fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
+    let first_nz = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+    &bytes[first_nz..]
+}
+
+/// Compares the canonical big-endian `(exponent, modulus)` of two
+/// `BCRYPT_RSAPUBLIC_BLOB` buffers.
+pub fn rsa_public_blobs_match(a: &[u8], b: &[u8]) -> io::Result<bool> {
+    let (exp_a, mod_a) = parse_bcrypt_rsa_public_blob(a)?;
+    let (exp_b, mod_b) = parse_bcrypt_rsa_public_blob(b)?;
+    let exp_a = strip_leading_zeros(exp_a);
+    let mod_a = strip_leading_zeros(mod_a);
+    let exp_b = strip_leading_zeros(exp_b);
+    let mod_b = strip_leading_zeros(mod_b);
+    if exp_a.is_empty() || mod_a.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "RSA public key has zero exponent or modulus",
+        ));
+    }
+    Ok(exp_a == exp_b && mod_a == mod_b)
+}
+
+fn export_bcrypt_blob(key: BCRYPT_KEY_HANDLE, blob_type: *const u16) -> io::Result<Vec<u8>> {
+    let mut needed: u32 = 0;
+    // SAFETY: size query for exporting `blob_type` from live BCrypt key `key`.
+    let st = unsafe {
+        BCryptExportKey(
+            key,
+            ptr::null_mut(),
+            blob_type,
+            ptr::null_mut(),
+            0,
+            &raw mut needed,
+            0,
+        )
+    };
+    if st != 0 || needed == 0 {
+        return Err(hr_err("BCryptExportKey(size)", st));
+    }
+    let mut out = vec![0u8; needed as usize];
+    let mut actual: u32 = 0;
+    // SAFETY: `out` is writable for `needed` bytes.
+    let st = unsafe {
+        BCryptExportKey(
+            key,
+            ptr::null_mut(),
+            blob_type,
+            out.as_mut_ptr(),
+            needed,
+            &raw mut actual,
+            0,
+        )
+    };
+    if st != 0 {
+        return Err(hr_err("BCryptExportKey", st));
+    }
+    out.truncate(actual as usize);
+    Ok(out)
+}
+
 /// Non-interactively opens the enrolled Windows Hello NGC container on
-/// `MS_NGC_KEY_STORAGE_PROVIDER` (`NCRYPT_SILENT_FLAG = 0x40`) and asserts that
+/// `MS_NGC_KEY_STORAGE_PROVIDER` (`NCRYPT_SILENT_FLAG = 0x40`), asserts that
 /// `NgcKeyImplType` is strictly hardware-backed (`HARDWARE` set, `SOFTWARE`
-/// clear).
-pub fn verify_ngc_key_is_hardware(cred_name: &str) -> io::Result<u32> {
+/// clear), and cross-checks that `BCRYPT_RSAPUBLIC_BLOB` exported from that
+/// exact `NCRYPT_KEY_HANDLE` has the same `(exponent, modulus)` as
+/// `expected_spki_der`.
+pub fn verify_ngc_key_is_hardware(cred_name: &str, expected_spki_der: &[u8]) -> io::Result<u32> {
+    let expected_key = import_spki_as_bcrypt_key(expected_spki_der)?;
+    let expected_blob = export_bcrypt_blob(expected_key.0, BCRYPT_RSAPUBLIC_BLOB)?;
+
     let prov = open_provider(MS_NGC_KEY_STORAGE_PROVIDER)?;
     let key = open_ngc_key_silent(prov.0, cred_name)?;
     let prop = to_wide_nul(OsStr::new("NgcKeyImplType"))?;
@@ -228,6 +354,13 @@ pub fn verify_ngc_key_is_hardware(cred_name: &str) -> io::Result<u32> {
             format!(
                 "Windows Hello key is not hardware-backed (NgcKeyImplType=0x{impl_type:x}); refusing software fallback"
             ),
+        ));
+    }
+    let ngc_blob = export_ncrypt_blob(key.0, BCRYPT_RSAPUBLIC_BLOB)?;
+    if !rsa_public_blobs_match(&ngc_blob, &expected_blob)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Windows Hello NGC container public key does not match enrolled SPKI",
         ));
     }
     Ok(impl_type)
@@ -325,23 +458,12 @@ fn wide_ptr_to_string(ptr_w: *const u16) -> String {
     String::from_utf16_lossy(slice)
 }
 
-/// Verifies an RSASSA-PKCS1-v1_5 / SHA-256 signature offline against a DER
-/// X.509 `SubjectPublicKeyInfo` (`spki_der`), enforcing at least 2048-bit RSA.
-pub fn verify_rsa_pkcs1_sha256(
-    spki_der: &[u8],
-    message: &[u8],
-    signature: &[u8],
-) -> io::Result<()> {
-    if spki_der.is_empty() || signature.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "empty SPKI or signature",
-        ));
+fn import_spki_as_bcrypt_key(spki_der: &[u8]) -> io::Result<BcryptKey> {
+    if spki_der.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty SPKI"));
     }
     let spki_len = u32::try_from(spki_der.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "SPKI too large"))?;
-    let sig_len = u32::try_from(signature.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "signature too large"))?;
 
     let mut decoded_ptr: *mut c_void = ptr::null_mut();
     let mut decoded_len: u32 = 0;
@@ -409,6 +531,25 @@ pub fn verify_rsa_pkcs1_sha256(
             format!("RSA public key strength {bits} bits is below {MIN_RSA_BITS}"),
         ));
     }
+    Ok(key)
+}
+
+/// Verifies an RSASSA-PKCS1-v1_5 / SHA-256 signature offline against a DER
+/// X.509 `SubjectPublicKeyInfo` (`spki_der`), enforcing at least 2048-bit RSA.
+pub fn verify_rsa_pkcs1_sha256(
+    spki_der: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> io::Result<()> {
+    if spki_der.is_empty() || signature.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty SPKI or signature",
+        ));
+    }
+    let sig_len = u32::try_from(signature.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "signature too large"))?;
+    let key = import_spki_as_bcrypt_key(spki_der)?;
 
     let digest: [u8; 32] = Sha256::digest(message).into();
     let pad = BCRYPT_PKCS1_PADDING_INFO {
@@ -1039,6 +1180,41 @@ pub fn check_bitlocker_for_vault_and_os(vault_dir: &Path) -> BitLockerVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bcrypt_rsa_public_blob_matching_enforces_exact_exponent_and_modulus() {
+        let make_blob = |bits: u32, exp: &[u8], modulus: &[u8]| -> Vec<u8> {
+            let mut b = Vec::with_capacity(24 + exp.len() + modulus.len());
+            b.extend_from_slice(&BCRYPT_RSAPUBLIC_MAGIC.to_le_bytes());
+            b.extend_from_slice(&bits.to_le_bytes());
+            b.extend_from_slice(&(exp.len() as u32).to_le_bytes());
+            b.extend_from_slice(&(modulus.len() as u32).to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(exp);
+            b.extend_from_slice(modulus);
+            b
+        };
+        let exp = [0x01u8, 0x00, 0x01];
+        let mut mod_a = vec![0xabu8; 256];
+        mod_a[0] = 0x80;
+        let blob_a = make_blob(2048, &exp, &mod_a);
+        let blob_padded = make_blob(2048, &[0x00, 0x01, 0x00, 0x01], &mod_a);
+        assert!(rsa_public_blobs_match(&blob_a, &blob_a).unwrap());
+        assert!(rsa_public_blobs_match(&blob_a, &blob_padded).unwrap());
+
+        let mut mod_b = mod_a.clone();
+        mod_b[255] ^= 0x01;
+        let blob_mod_diff = make_blob(2048, &exp, &mod_b);
+        assert!(!rsa_public_blobs_match(&blob_a, &blob_mod_diff).unwrap());
+
+        let blob_exp_diff = make_blob(2048, &[0x03], &mod_a);
+        assert!(!rsa_public_blobs_match(&blob_a, &blob_exp_diff).unwrap());
+
+        let weak_blob = make_blob(1024, &exp, &mod_a);
+        assert!(parse_bcrypt_rsa_public_blob(&weak_blob).is_err());
+        assert!(parse_bcrypt_rsa_public_blob(&blob_a[..20]).is_err());
+    }
 
     #[test]
     fn hardware_ngc_impl_type_rejects_software_fallback() {
