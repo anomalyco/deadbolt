@@ -265,7 +265,7 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     return [
       avatar("", icon("lock")),
       unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",
-      unlock.touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase",
+      unlock.touchId ? "Then pick a login here" : unlock.device ? "Type your passphrase in Deadbolt’s menu" : "Opens Deadbolt to type your passphrase",
     ]
   }
   if ("passkey" in item) return [avatar("", icon("passkey")), item.passkey.username || "Passkey", `Passkey · ${item.passkey.vault}`]
@@ -547,7 +547,7 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
   surface.classList.toggle("locked", universal && status.state === "locked" && unlock)
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
-    accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}) } }]
+    accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}), ...(status.device ? { device: true as const } : {}) } }]
     active = 0
     bare = false
     listbox("Deadbolt")

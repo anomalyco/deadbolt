@@ -274,12 +274,14 @@ jobs:
       digest: ${{ steps.upload.outputs.digest }}
     steps: *musl-steps
 
-  # The Chromium extension, stamped with the release version.
+  # The Chromium extension, stamped with the release version. Its vault is
+  # crates/ext-core built to WebAssembly (scripts/wasm.sh), with the exact
+  # wasm-bindgen CLI that crate pins, compiled here (no cache, no prebuilt).
   build-extension:
     name: Build extension
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40
     env:
       DEADBOLT_VERSION: ${{ needs.plan.outputs.release-version }}
     outputs:
@@ -289,6 +291,12 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - name: wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/ext-core/Cargo.toml)" --locked
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2

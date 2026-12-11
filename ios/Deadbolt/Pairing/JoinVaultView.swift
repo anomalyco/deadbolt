@@ -137,7 +137,7 @@ struct JoinVaultView: View {
     }
 
     private var field: some View {
-        TextField("violin-garden-tiger-lamp", text: $code)
+        TextField("violin garden tiger lamp", text: $code)
             .font(.code())
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

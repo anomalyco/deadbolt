@@ -6665,8 +6665,13 @@ async function a11y(scheme: Scheme) {
       await audited(`the open save offer (${scheme})`, surface, true)
       // Escape puts it away, as Not now does.
       await surface.locator(".offer-row .btn.primary").focus()
-      await page.keyboard.press("Escape")
+      // Down, then up once the frame is gone. Focus is inside the offer's
+      // frame, which its keydown removes: a keyup sent while that frame is
+      // being torn down can wait forever for an answer (CI hung here, on dev
+      // too), so it goes to the page once the frame has gone.
+      await page.keyboard.down("Escape")
       check(!!(await until("Escape puts the offer away", () => !extensionFrame(page, "menu.html"), 5000)), "Escape puts the offer away")
+      await page.keyboard.up("Escape")
       const withOffer = await popup(run, site)
       await audited(`the popup with the offer (${scheme})`, withOffer)
       await withOffer.close()

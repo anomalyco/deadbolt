@@ -51,7 +51,10 @@ struct WelcomeView: View {
         }
         // Leaving Join (Back) ends its pairing and drops what arrived.
         .onChange(of: path) { _, steps in
-            if !steps.contains(.join) { model.cancelFirstJoin() }
+            if !steps.contains(.join) {
+                model.cancelFirstJoin()
+                model.firstJoinNotice = nil
+            }
         }
         .onAppear {
             #if DEBUG
@@ -78,8 +81,9 @@ struct WelcomeView: View {
 }
 
 /// The passphrase this device is protected by, as the desktop's: twice,
-/// each with an eye, under a three-bar meter. Argon2id wraps this device's
-/// keys with it. Face ID can stand in for it (offered here), but it is the
+/// each with an eye, under a three-bar meter, and the desktop's words. The
+/// device takes this iPhone's name, as the desktop takes the computer's:
+/// nothing asks for one. Argon2id wraps this device's keys with it. Face ID can stand in for it (offered here), but it is the
 /// root. Create makes the first vault and shows its recovery kit; a join
 /// stores the vault that waits in memory; Recover sets the device up, then
 /// asks for the 24 words.
@@ -89,7 +93,6 @@ struct FirstPassphraseView: View {
     let purpose: Purpose
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @State private var deviceName = UIDevice.current.name
     @State private var passphrase = ""
     @State private var confirm = ""
     @State private var busy = false
@@ -100,9 +103,8 @@ struct FirstPassphraseView: View {
     /// `check` is for an earlier passphrase: the button waits for the new one.
     @State private var checking = false
 
-    private var name: String { deviceName.trimmingCharacters(in: .whitespaces) }
     private var mismatch: Bool { !confirm.isEmpty && confirm != passphrase }
-    private var ready: Bool { !checking && (check?.valid ?? false) && passphrase == confirm && !name.isEmpty }
+    private var ready: Bool { !checking && (check?.valid ?? false) && passphrase == confirm }
 
     private var submitTitle: LocalizedStringKey {
         switch purpose {
@@ -114,19 +116,11 @@ struct FirstPassphraseView: View {
 
     var body: some View {
         Form {
-            if purpose != .join {
-                // A join's name went to the inviter with the pairing.
-                Section("Name") {
-                    TextField(ThisDevice.kind, text: $deviceName)
-                        .autocorrectionDisabled()
-                        .submitLabel(.next)
-                }
-            }
             Section {
                 SecretField(title: "Passphrase", text: $passphrase, purpose: .newPassphrase)
                 SecretField(title: "Repeat passphrase", text: $confirm, purpose: .newPassphrase) { submit() }
             } header: {
-                Text("It unlocks Deadbolt on this \(ThisDevice.kind). There’s no reset.")
+                Text("It unlocks Deadbolt on this device. There’s no reset.")
                     .textCase(nil)
             } footer: {
                 strength
@@ -148,7 +142,7 @@ struct FirstPassphraseView: View {
             if purpose == .join {
                 // Back to the code, its words kept; the vault that arrived is dropped.
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(role: .cancel) { model.cancelFirstJoin() }
+                    Button(role: .cancel) { model.cancelFirstJoin(saying: true) }
                         .disabled(busy)
                 }
             }
@@ -228,7 +222,7 @@ struct FirstPassphraseView: View {
     private func submit() {
         guard ready, !busy else { return }
         let entered = passphrase
-        let deviceName = name
+        let deviceName = UIDevice.current.name
         // Not offered (no biometrics here): nil, so nothing is opted out.
         let faceID: Bool? = faceIDAvailable ? enableFaceID : nil
         busy = true

@@ -21,7 +21,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -110,14 +109,14 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
-                    "Save your recovery kit",
+                    "Recovery kit",
                     color = TextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Deadbolt won't show these 24 words again.",
+                    "Your way back if every device is lost. Shown once.",
                     color = TextMuted,
                     fontSize = 13.sp,
                 )
@@ -128,7 +127,8 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    words.chunked(3).forEachIndexed { rowIndex, row ->
+                    // Four columns by six rows, numbered 1 to 24, as the desktop's.
+                    words.chunked(4).forEachIndexed { rowIndex, row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -140,7 +140,7 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
-                                        (rowIndex * 3 + colIndex + 1).toString(),
+                                        (rowIndex * 4 + colIndex + 1).toString(),
                                         color = TextMuted,
                                         fontSize = 11.sp,
                                         modifier = Modifier.widthIn(min = 16.dp),
@@ -159,10 +159,6 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                 }
                 Spacer(Modifier.height(16.dp))
                 PrimaryButton(text = "I’ve saved these words", onClick = onDone)
-                Spacer(Modifier.height(2.dp))
-                TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
-                    Text("Hide", color = TextMuted, fontSize = 13.sp)
-                }
             }
         }
     }

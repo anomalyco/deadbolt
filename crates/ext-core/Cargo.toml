@@ -1,0 +1,41 @@
+[package]
+name = "deadbolt-ext-core"
+description = "The browser extension as a Deadbolt device: its sealed store, vault engine, iroh sync and pairing, built to WebAssembly for the extension's vault worker."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = { workspace = true }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+deadbolt-core = { path = "../core" }
+deadbolt-engine = { path = "../engine" }
+deadbolt-net = { path = "../net", features = ["application"] }
+deadbolt-pack = { path = "../pack" }
+deadbolt-proto = { path = "../proto" }
+getrandom = { workspace = true }
+n0-future = "0.3.2"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros"] }
+tracing = { workspace = true }
+zeroize = { workspace = true }
+
+# The browser's crypto, clock, and the JavaScript glue of the vault worker.
+[target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+js-sys = "0.3.106"
+# Pinned: the extension's build runs the wasm-bindgen CLI of exactly this version.
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4.79"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "test-util"] }

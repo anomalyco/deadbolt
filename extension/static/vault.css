@@ -1,0 +1,611 @@
+/* The vault page: first run (Welcome, Create, Join), unlock, and the vault
+   (Items, Devices, Settings), drawn like the Deadbolt app's: one column, one
+   thing per step, a line under each title. */
+
+html,
+body {
+  background: var(--bg-deep);
+  min-height: 100%;
+}
+
+main {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- First run and unlock: a centred panel ---- */
+
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 16px;
+}
+
+.bar {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+}
+
+.panel {
+  width: 400px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.wordmark {
+  font-size: 40px;
+  line-height: 46px;
+  font-weight: 600;
+  letter-spacing: -1.2px;
+  color: var(--text-strong);
+  margin: 0 0 12px;
+}
+
+.head h1 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.head p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--layer-01);
+  box-shadow: var(--elevation-raised);
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice:hover {
+  background: var(--hover);
+}
+
+.choice .glyph {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--layer-02);
+  color: var(--icon);
+}
+
+.choice .glyph svg {
+  width: 16px;
+  height: 16px;
+}
+
+.choice .words {
+  flex: 1;
+}
+
+.choice > svg,
+.bar svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--icon-muted);
+}
+
+.bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.note[hidden] {
+  display: none;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field > .name {
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+
+.input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 6px 0 12px;
+  border-radius: var(--radius-lg);
+  background: var(--button);
+  box-shadow: var(--elevation-button);
+}
+
+.input:focus-within {
+  box-shadow: 0 0 0 2px var(--focus);
+}
+
+.input input,
+.input textarea {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 14px;
+}
+
+.input.code {
+  height: 52px;
+}
+
+.input.code input {
+  font-family: var(--mono);
+  font-size: 17px;
+}
+
+.input textarea {
+  height: 80px;
+  padding: 10px 0;
+  resize: vertical;
+}
+
+.input:has(textarea) {
+  height: auto;
+}
+
+.eye {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--icon-muted);
+  cursor: pointer;
+}
+
+.eye:hover {
+  background: var(--hover);
+}
+
+.eye svg {
+  width: 16px;
+  height: 16px;
+}
+
+.strength {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.strength .bars {
+  display: flex;
+  gap: 4px;
+  width: 72px;
+}
+
+.strength .bars span {
+  flex: 1;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--layer-03);
+}
+
+.strength .bars span.on {
+  background: var(--text-strong);
+}
+
+.strength.weak .bars span.on {
+  background: var(--danger);
+}
+
+.note {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.note::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 3px;
+  background: var(--icon-muted);
+}
+
+.note.danger::before {
+  background: var(--danger);
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.btn.large {
+  height: 36px;
+  padding: 0 16px;
+  font-size: 13.5px;
+}
+
+.kit {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px 10px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--layer-01);
+  box-shadow: var(--elevation-raised);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.kit > span {
+  white-space: nowrap;
+}
+
+.kit span .n {
+  display: inline-block;
+  width: 2ch;
+  margin-right: 8px;
+  text-align: right;
+  color: var(--text-faint);
+}
+
+.sources {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+.sources b {
+  color: var(--text-strong);
+  font-weight: var(--weight-medium);
+}
+
+/* ---- The vault: a rail and one pane ---- */
+
+.vault {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  min-height: 100vh;
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 10px;
+  border-right: 1px solid var(--border-muted);
+}
+
+.rail .brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 6px 16px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.rail .brand svg {
+  width: 16px;
+  height: 16px;
+  color: var(--brand);
+}
+
+.rail button {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rail button:hover {
+  background: var(--hover);
+}
+
+.rail button[aria-current="page"] {
+  background: var(--pressed);
+  color: var(--text-strong);
+  font-weight: var(--weight-medium);
+}
+
+.rail .spacer {
+  flex: 1;
+}
+
+.pane {
+  padding: 24px 32px;
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pane h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--text-strong);
+}
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.toolbar .input {
+  flex: 1;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--elevation-raised);
+  overflow: hidden;
+}
+
+.list .item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 12px;
+  border: 0;
+  border-top: 1px solid var(--border-muted);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.list .item:first-child {
+  border-top: 0;
+}
+
+.list .item:hover {
+  background: var(--hover);
+}
+
+.list .item .text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.list .item .title {
+  color: var(--text-strong);
+  font-weight: var(--weight-medium);
+}
+
+.list .item .detail {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list .empty {
+  padding: 20px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.detail-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.secret-value {
+  font-family: var(--mono);
+}
+
+.code-shown {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--layer-01);
+  box-shadow: var(--elevation-raised);
+}
+
+.code-shown .code {
+  font-family: var(--mono);
+  font-size: 22px;
+  line-height: 30px;
+  letter-spacing: 0.2px;
+  color: var(--text-strong);
+}
+
+.badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--layer-02);
+  color: var(--muted);
+}
+
+.badge.on {
+  background: var(--success-bg);
+  color: var(--text-success);
+}
+
+select.choose {
+  height: 32px;
+  border-radius: var(--radius-md);
+  border: 0;
+  padding: 0 8px;
+  background: var(--button);
+  box-shadow: var(--elevation-button);
+  color: var(--text-strong);
+  font: inherit;
+}
+
+.danger-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-muted);
+}
+
+.btn.danger {
+  color: var(--danger);
+}
+
+.sources [role="tab"][aria-selected="true"] {
+  background: var(--pressed);
+}
+
+.toolbar .spacer {
+  flex: 1;
+}
+
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.source-steps {
+  margin: 0;
+  padding: 12px 12px 12px 32px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: 0 0 0 0.5px var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.source-steps li::marker {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.source-steps .path .sep {
+  margin: 0 6px;
+  color: var(--icon-muted);
+}
+
+.source-steps .run {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.command {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.stages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.stage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.stage .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--layer-03);
+}
+
+.stage.active {
+  color: var(--text-strong);
+}
+
+.stage.active .dot {
+  background: var(--text-strong);
+  animation: breathe 1.4s ease-in-out infinite;
+}
+
+.stage.done .dot,
+.stage.found .dot {
+  background: var(--text-strong);
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage.active .dot {
+    animation: none;
+  }
+}
+
+.row-actions.halves > * {
+  flex: 1;
+}

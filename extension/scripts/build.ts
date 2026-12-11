@@ -10,19 +10,34 @@ const root = join(import.meta.dir, "..")
 // `--e2e <dir>` builds for the e2e runs only (e2e/run.ts, e2e/demo.ts), into
 // that dir: DEADBOLT_E2E is true there, which lets provider pages be served
 // on `.test` hosts over http (src/signin.ts). Every other build has it false,
-// and that code drops out.
+// and that code drops out. That suite drives the extension through a fake
+// native host (e2e/fake-host.py), so its build talks to one (DEADBOLT_NATIVE,
+// bg/host.ts); `--e2e-device <dir>` is an e2e build of the extension as it
+// ships, its own device (e2e/device.ts), with a fast passphrase KDF.
+//
+// The extension's vault is crates/ext-core built to WebAssembly into wasm/
+// (scripts/wasm.sh); a build makes it when it's missing, or with --wasm.
 const e2eArg = process.argv.indexOf("--e2e")
-const e2e = e2eArg > 0 ? process.argv[e2eArg + 1] : undefined
+const deviceArg = process.argv.indexOf("--e2e-device")
+const e2e = e2eArg > 0 ? process.argv[e2eArg + 1] : deviceArg > 0 ? process.argv[deviceArg + 1] : undefined
+const native = e2eArg > 0
 const safariArg = process.argv.indexOf("--safari")
 const isSafari = safariArg > 0
 const safariOutArg = isSafari && process.argv[safariArg + 1] && !process.argv[safariArg + 1].startsWith("-")
   ? process.argv[safariArg + 1]
   : undefined
 const outdir = isSafari ? (safariOutArg ?? join(root, "dist-safari")) : (e2e ?? join(root, "dist"))
-// The Chromium extension talks to `deadbolt browser-host` (bg/host.ts).
-const chromiumEntries = ["background", "content", "passkey-hook", "popup", "menu"].map((name) =>
+const chromiumEntries = ["background", "content", "passkey-hook", "popup", "menu", "vault", "offscreen", "vault-worker"].map((name) =>
   join(root, "src", `${name}.ts`),
 )
+const wasmDir = join(root, "wasm")
+
+/** crates/ext-core as wasm/, built when it's missing (or always with --wasm). */
+async function buildWasm() {
+  if (!process.argv.includes("--wasm") && (await Bun.file(join(wasmDir, "deadbolt_ext_core_bg.wasm")).exists())) return
+  const built = Bun.spawnSync(["sh", join(root, "..", "scripts", "wasm.sh"), "crates/ext-core", "extension/wasm"], { stdout: "inherit", stderr: "inherit" })
+  if (!built.success) throw new Error("building crates/ext-core to wasm failed (scripts/wasm.sh)")
+}
 // The iOS/iPadOS Safari extension talks to DeadboltSafari's native handler via sendNativeMessage.
 const safariEntries = ["background", "content", "popup"].map((name) => join(root, "src", "safari", `${name}.ts`))
 
@@ -38,22 +53,27 @@ async function buildChromium() {
     // Readable identifiers for debugging; whitespace stripped (content.js runs on every page).
     minify: { whitespace: true, syntax: true, identifiers: false },
     sourcemap: "none",
-    define: { DEADBOLT_E2E: e2e ? "true" : "false" },
+    define: { DEADBOLT_E2E: e2e ? "true" : "false", DEADBOLT_NATIVE: native ? "true" : "false" },
   })
   if (!result.success) {
     for (const log of result.logs) console.error(log)
     throw new Error("build failed")
   }
   await cp(join(root, "static"), outdir, { recursive: true })
-  // The key fixes the extension id to the one `deadbolt browser install`
-  // allows (docs/autofill.md), so the native host accepts it.
+  // The fake-host suite never starts the vault.
+  if (!native) {
+    await buildWasm()
+    await mkdir(join(outdir, "wasm"), { recursive: true })
+    for (const file of ["deadbolt_ext_core.js", "deadbolt_ext_core_bg.wasm"]) await cp(join(wasmDir, file), join(outdir, "wasm", file))
+  }
+  // The key fixes the extension id (docs/autofill.md).
   const manifest = JSON.parse(await readFile(join(root, "static", "manifest.json"), "utf8"))
   manifest.key = (await readFile(join(root, "manifest-key.txt"), "utf8")).trim()
-  manifest.permissions.push("nativeMessaging")
+  if (native) manifest.permissions.push("nativeMessaging")
   const release = process.env.DEADBOLT_VERSION
   if (release) Object.assign(manifest, releaseVersion(release))
   await writeFile(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
-  console.log(`built ${chromiumEntries.length} entries -> ${e2e ? outdir : "dist/"}${e2e ? " (e2e)" : ""}`)
+  console.log(`built ${chromiumEntries.length} entries -> ${e2e ? outdir : "dist/"}${e2e ? (native ? " (e2e, fake host)" : " (e2e, device)") : ""}`)
 }
 
 async function buildSafari() {
@@ -66,7 +86,7 @@ async function buildSafari() {
     format: "iife",
     minify: { whitespace: true, syntax: true, identifiers: false },
     sourcemap: "none",
-    define: { DEADBOLT_E2E: "false" },
+    define: { DEADBOLT_E2E: "false", DEADBOLT_NATIVE: "false" },
   })
   if (!result.success) {
     for (const log of result.logs) console.error(log)

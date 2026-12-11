@@ -16,6 +16,7 @@ struct FirstJoinView: View {
     @State private var busy = false
     @State private var issue: PairingIssue?
     @State private var task: Task<Void, Never>?
+    @State private var source = CodeSource.app
     @FocusState private var focused: Bool
 
     private var joinCode: JoinCode? {
@@ -40,8 +41,8 @@ struct FirstJoinView: View {
                         InlineError(message: issue.message)
                         if issue.localNetworkHint { Text(PairingIssue.localNetworkAdvice) }
                     }
-                } else if busy {
-                    Text("Joining can take up to a minute.")
+                } else if let notice = model.firstJoinNotice, !busy {
+                    Text(notice)
                 }
             }
             Section {
@@ -49,16 +50,28 @@ struct FirstJoinView: View {
                     Label("Scan QR code", systemImage: "qrcode.viewfinder")
                 }
             }
+            // The desktop's "Get a code from": App, Mobile and CLI, and the two steps there.
             Section("Get a code from") {
-                Label("Deadbolt on a Mac or phone: Devices › Add device", systemImage: "laptopcomputer.and.iphone")
-                Label {
-                    Text("A terminal: `deadbolt devices add`")
-                } icon: {
-                    Image(systemName: "terminal")
+                Picker("Get a code from", selection: $source) {
+                    Label("App", systemImage: "laptopcomputer").tag(CodeSource.app)
+                    Label("Mobile", systemImage: "iphone").tag(CodeSource.mobile)
+                    Label("CLI", systemImage: "terminal").tag(CodeSource.cli)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                switch source {
+                case .app:
+                    Text("1. Open Deadbolt on a device with your vault")
+                    Text("2. **Devices › Add device**")
+                case .mobile:
+                    Text("1. Open Deadbolt on your phone")
+                    Text("2. **Devices › Add device**")
+                case .cli:
+                    Text("1. Open a terminal on a machine with your vault")
+                    Text("2. Run `deadbolt devices add`")
                 }
             }
             .font(.subheadline)
-            .foregroundStyle(.secondary)
         }
         .disabled(busy)
         .readableWidth()
@@ -77,7 +90,7 @@ struct FirstJoinView: View {
         // drops it and comes back here.
         .navigationDestination(isPresented: Binding(
             get: { model.firstJoin != nil },
-            set: { if !$0 { model.cancelFirstJoin() } }
+            set: { if !$0 { model.cancelFirstJoin(saying: true) } }
         )) {
             FirstPassphraseView(purpose: .join)
         }
@@ -118,7 +131,7 @@ struct FirstJoinView: View {
     }
 
     private var field: some View {
-        TextField("violin-garden-tiger-lamp", text: $code)
+        TextField("violin garden tiger lamp", text: $code)
             .font(.code())
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -167,6 +180,7 @@ struct FirstJoinView: View {
         guard !busy else { return }
         busy = true
         issue = nil
+        model.firstJoinNotice = nil
         focused = false
         let deviceName = UIDevice.current.name
         task = Task {
@@ -188,4 +202,9 @@ struct FirstJoinView: View {
             }
         }
     }
+}
+
+/// Where "Get a code from" says a code comes from.
+private enum CodeSource: Hashable {
+    case app, mobile, cli
 }

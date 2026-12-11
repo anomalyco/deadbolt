@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test"
-import { Host } from "../../src/bg/host"
+import { LocalVault } from "../../src/bg/local"
 import { Autofill } from "../../src/bg/autofill"
 import { UniversalSignIn } from "../../src/bg/universal"
 import { SIGNIN_SETTING } from "../../src/auth-state"
@@ -14,11 +14,12 @@ test("popup-load appends provider rows without contaminating the site's cached l
   const event = { addListener() {} }
   Object.assign(chrome.webNavigation, { onCommitted: event, onCreatedNavigationTarget: event, onDOMContentLoaded: event, onHistoryStateUpdated: event })
   Object.assign(chrome.tabs, { onRemoved: event })
+  Object.assign(chrome, { alarms: { create: async () => {}, onAlarm: event }, idle: { onStateChanged: event } })
   fake.local[SIGNIN_SETTING] = true
   const backend = fakeHost()
-  const connect = spyOn(Host.prototype, "connect").mockImplementation(async function (this: Host) { this.status = { state: "ready", version: "1" } })
-  const reconnect = spyOn(Host.prototype, "reconnectNow").mockImplementation(async function (this: Host) { this.status = { state: "ready", version: "1" } })
-  const send = spyOn(Host.prototype, "send").mockImplementation(backend.host.send)
+  const connect = spyOn(LocalVault.prototype, "connect").mockImplementation(async function (this: LocalVault) { this.status = { state: "ready", version: "1" } })
+  const reconnect = spyOn(LocalVault.prototype, "reconnectNow").mockImplementation(async function (this: LocalVault) { this.status = { state: "ready", version: "1" } })
+  const send = spyOn(LocalVault.prototype, "send").mockImplementation(backend.host.send)
   const extra = { ...ACCOUNTS[0], ref: "provider-ref", hasPassword: false, signIn: { provider: "google", account: "alex@gmail.com" } }
   const provider = spyOn(UniversalSignIn.prototype, "popupProviderAccounts").mockResolvedValue([extra])
   let instance: Autofill | undefined
@@ -38,8 +39,8 @@ test("popup-load appends provider rows without contaminating the site's cached l
 
 test("background db:query defers passive subframe focus under a corner offer, but opens on the first explicit subframe click", async () => {
   const backend = fakeHost()
-  const connect = spyOn(Host.prototype, "connect").mockImplementation(async function (this: Host) { this.status = { state: "ready", version: "1" } })
-  const send = spyOn(Host.prototype, "send").mockImplementation(backend.host.send)
+  const connect = spyOn(LocalVault.prototype, "connect").mockImplementation(async function (this: LocalVault) { this.status = { state: "ready", version: "1" } })
+  const send = spyOn(LocalVault.prototype, "send").mockImplementation(backend.host.send)
   const box = { left: 100, top: 100, right: 340, bottom: 136 }
   activeFake.frames = {
     "1:0": { url: `${SITE}/login`, documentId: "top-doc", parentFrameId: -1 },

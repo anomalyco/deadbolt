@@ -164,10 +164,10 @@ jobs:
                 rlc=true; rmc=true; rla=true; rma=true; rwin=true; wasm=true; ext=true; e2e=true; pk=true
                 ;;
               crates/core/*)
-                rlc=true; rla=true; rwin=true; wasm=true; pk=true; site=true
+                rlc=true; rla=true; rwin=true; wasm=true; ext=true; e2e=true; pk=true; site=true
                 ;;
               crates/engine/*|crates/pack/*)
-                rlc=true; rla=true; rwin=true; wasm=true; pk=true
+                rlc=true; rla=true; rwin=true; wasm=true; ext=true; e2e=true; pk=true
                 ;;
               crates/remote/*|crates/send/*)
                 rlc=true; rla=true; rwin=true; wasm=true; site=true
@@ -175,7 +175,14 @@ jobs:
               crates/send-web/*)
                 rlc=true; wasm=true; site=true
                 ;;
-              crates/net/*|crates/viewer/*)
+              # The extension's own device and what it's built on.
+              crates/ext-core/*)
+                rlc=true; wasm=true; ext=true; e2e=true
+                ;;
+              crates/net/*)
+                rlc=true; rla=true; rwin=true; wasm=true; ext=true; e2e=true
+                ;;
+              crates/viewer/*)
                 rlc=true; rla=true; rwin=true
                 ;;
               crates/*)
@@ -305,8 +312,8 @@ jobs:
       - run: pwsh -NoProfile -File scripts/test-install-windows.ps1
 
   # The Rust that runs in browsers, or must be able to: the vault core,
-  # engine, v2 storage and remote planner, Send, and the wire schemas the
-  # extension shares.
+  # engine, v2 storage and remote planner, Send, the wire schemas the
+  # extension shares, and the extension's own device (crates/ext-core).
   wasm:
     name: Browser cores (wasm32)
     needs: changes
@@ -319,7 +326,7 @@ jobs:
         with:
           shared-key: wasm
       - run: rustup target add wasm32-unknown-unknown --toolchain stable
-      - run: cargo +stable clippy -p deadbolt-pack -p deadbolt-engine -p deadbolt-proto -p deadbolt-core -p deadbolt-send -p deadbolt-send-web --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: cargo +stable clippy -p deadbolt-pack -p deadbolt-engine -p deadbolt-proto -p deadbolt-core -p deadbolt-send -p deadbolt-send-web -p deadbolt-ext-core --target wasm32-unknown-unknown --locked -- -D warnings
       # The remote's pure core (ObjStore, planner, SigV4, XML) without the reqwest transport.
       - run: cargo +stable clippy -p deadbolt-remote --no-default-features --target wasm32-unknown-unknown --locked -- -D warnings
 
@@ -328,18 +335,118 @@ jobs:
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: extension
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      # The extension's vault is crates/ext-core in wasm (scripts/wasm.sh), with
+      # the exact wasm-bindgen it pins: a prebuilt binary, else compiled.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: extension-wasm
+      - run: rustup target add wasm32-unknown-unknown --toolchain stable
+      - id: wb
+        shell: bash
+        run: |
+          v=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' ../crates/ext-core/Cargo.toml)
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid or missing wasm-bindgen pin in crates/ext-core/Cargo.toml: '$v'"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - id: wb-prebuilt
+        continue-on-error: true
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2
+        with:
+          tool: wasm-bindgen@${{ steps.wb.outputs.version }}
+      - if: steps.wb-prebuilt.outcome != 'success'
+        env:
+          WB_VERSION: ${{ steps.wb.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WB_VERSION" --locked
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bun run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-wasm
+          path: extension/wasm
+          retention-days: 1
+
+  # The extension as it ships, its own device: two browsers create a vault,
+  # add a device, join it and sync over n0's relays (extension/e2e/device.ts).
+  extension-device:
+    name: Browser extension device e2e
+    needs: [changes, extension]
+    if: github.event_name != 'schedule' && needs.changes.outputs.extension == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: extension-wasm
+          path: extension/wasm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - id: pw-version
+        run: echo "version=$(bun -e 'console.log(require("./node_modules/playwright-core/package.json").version)')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-version.outputs.version }}
+      - run: |
+          chrome=$(bun -e 'import { chromium } from "playwright-core"; console.log(chromium.executablePath())')
+          if [ ! -x "$chrome" ]; then
+            bunx playwright-core install chromium --no-shell
+          fi
+          if [ ! -x "$chrome" ]; then
+            echo "::error::Chromium binary missing at $chrome"
+            exit 1
+          fi
+          need_deps=false
+          chrome_dir=$(dirname "$chrome")
+          for target in "$chrome" "$chrome_dir"/libEGL.so "$chrome_dir"/libGLESv2.so "$chrome_dir"/libvk_swiftshader.so; do
+            [ -f "$target" ] || continue
+            ldd_out=$(ldd "$target" 2>&1) || { need_deps=true; break; }
+            if grep -F 'not found' <<< "$ldd_out" >/dev/null; then
+              need_deps=true
+              break
+            fi
+          done
+          has_pkg() {
+            local st
+            st=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) || return 1
+            [[ "$st" == "install ok installed" ]]
+          }
+          if [ "$need_deps" = "false" ]; then
+            for pkg in libfontconfig1 libnss3 libgbm1 fonts-liberation fonts-noto-color-emoji; do
+              if ! has_pkg "$pkg"; then
+                need_deps=true
+                break
+              fi
+            done
+          fi
+          if [ "$need_deps" = "false" ] && ! has_pkg libasound2t64 && ! has_pkg libasound2; then
+            need_deps=true
+          fi
+          if [ "$need_deps" = "true" ]; then
+            printf 'Acquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99ci-retries >/dev/null
+            bunx playwright-core install-deps chromium
+          fi
+        timeout-minutes: 10
+      - run: bun run e2e:device
 
   # Hidden and covered fields, form swaps, opaque origins, value swaps,
   # navigating mid-fill and the back/forward cache, in headless Chromium with
@@ -665,6 +772,7 @@ jobs:
       - rust-windows
       - wasm
       - extension
+      - extension-device
       - extension-security
       - extension-e2e
       - extension-passkeys

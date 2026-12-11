@@ -58,7 +58,8 @@ Deadbolt's desktop UI (`crates/app`, binary `deadbolt-ui`), built in
   device's passphrase is chosen, the same two fields and meter as Create;
   cancelling before it saves nothing. A failure is one calm line under the
   field, and a wrong code keeps its words. Each passphrase field has an eye
-  that shows or hides it.
+  that shows or hides it. The browser extension's first run is the same
+  (`extension/src/vault/onboarding.ts`, docs/extension-device.md).
 - **Unlock:** Passphrase field plus **Use Touch ID** or **Unlock with this Mac**
   when quick unlock is ready ([`docs/touch-id.md`](touch-id.md)). Auto-prompts
   once on focused launch, quick-panel summon, refocus after a background lock,

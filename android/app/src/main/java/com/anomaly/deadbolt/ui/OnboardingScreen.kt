@@ -118,16 +118,18 @@ fun OnboardingScreen(
     val back: () -> Unit = {
         if (!state.busy || (step == OnboardingStep.JoinCode && !state.deviceInitialized)) {
             if (joining) controller.cancelJoin()
-            // Cancel on the passphrase goes back to the code, its words kept.
+            passphrase = ""
+            confirm = ""
+            // Cancel on the passphrase goes back to the code, its words kept,
+            // and says so as the desktop does.
             if (step == OnboardingStep.JoinPassphrase) {
                 step = OnboardingStep.JoinCode
+                notice = "Join cancelled. Nothing was saved."
             } else {
                 step = OnboardingStep.Welcome
                 code = ""
+                notice = null
             }
-            passphrase = ""
-            confirm = ""
-            notice = null
         }
     }
     BackHandler(enabled = step != OnboardingStep.Welcome, onBack = back)
@@ -351,7 +353,7 @@ private fun PassphrasePane(
         DeadboltTextField(
             value = confirm,
             onValueChange = onConfirm,
-            label = "Confirm passphrase",
+            label = "Repeat passphrase",
             isPassword = true,
             enabled = !state.busy && !deviceSet,
         )

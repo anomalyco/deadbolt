@@ -102,7 +102,7 @@ struct NewVaultView: View {
             Button {
                 finish(created)
             } label: {
-                BusyLabel("I've saved these words", busy: busy)
+                BusyLabel("I’ve saved these words", busy: busy)
             }
             .primaryAction()
             .disabled(busy)

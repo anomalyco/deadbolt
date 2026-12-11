@@ -1544,6 +1544,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "deadbolt-ext-core"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "deadbolt-core",
+ "deadbolt-engine",
+ "deadbolt-net",
+ "deadbolt-pack",
+ "deadbolt-proto",
+ "getrandom 0.4.3",
+ "js-sys",
+ "n0-future",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "zeroize",
+]
+
+[[package]]
 name = "deadbolt-ffi"
 version = "0.0.0"
 dependencies = [

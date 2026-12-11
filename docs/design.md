@@ -6,7 +6,8 @@ append-only on-disk storage (`deadbolt-pack`), direct iroh sync plus optional
 blind HTTP remote sync (`deadbolt-remote`), process-level capability and taint
 isolation (`CapTable`, `TaintTable`, `deadbolt broker`, `deadbolt mcp`), and a
 zero-KDF read-only pack viewer (`deadbolt-viewer`) for mobile AutoFill
-extensions.
+extensions. The browser extension is a full device of its own
+(`crates/ext-core` in wasm, [`docs/extension-device.md`](extension-device.md)).
 
 ## Keys
 
@@ -394,14 +395,14 @@ new$ deadbolt join violin-garden-tiger-lamp
   metadata or join consent flows. One failed PAKE confirmation burns the code
   loudly (`2^-44` online guess chance). The member admits the device that
   proved the code at once and records it in Activity (`device-add`).
-- **Welcome & passphrase last (`crates/cli/src/daemon/pairing.rs`):** the joiner
-  verifies the streamed genesis and frames in memory before prompting for a new
+- **Welcome & passphrase last (`crates/cli/src/daemon/pairing.rs`,
+  `crates/ext-core/src/pair.rs`):** the joiner verifies the streamed genesis and frames in memory before prompting for a new
   device passphrase and persisting to disk; interrupted joins after `Add` can
   complete on retry without a duplicate `Add`. The mobile core does the same
   for a phone that isn't set up (`crates/mobile/src/net/pending.rs`,
   `MobilePendingJoin`): a fresh key pairs on a node that refuses all sync
   (four words or a `dbjoin1:` invite), and `finish` creates the store on that
-  key once the passphrase is chosen.
+  key once the passphrase is chosen. So does the browser extension (`Fresh`).
 
 ## Removing a device
 

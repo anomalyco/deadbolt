@@ -1,37 +1,45 @@
 # Deadbolt for Chromium
 
 Deadbolt's browser extension for Chrome, Brave, Arc, Edge, Chromium and Helium
-(Manifest V3). It
-fills and saves logins, and makes and signs in with passkeys, through
-`deadbolt browser-host`, the native messaging host, which passes each request
-to the Deadbolt daemon. The daemon decides which logins a page gets and signs
-with passkeys; the extension never holds the vault, a private key, or the
-passphrase.
+(Manifest V3). It is a Deadbolt device of its own: it holds its own copy of
+the vault, unlocks with its own passphrase, and syncs with the other devices
+the way they sync with each other. It fills and saves logins, makes and signs
+in with passkeys, and fills addresses and cards. Nothing else needs to be
+installed.
 
-How it works, which pages get logins, and the host's messages are in
-[`docs/autofill.md`](../docs/autofill.md).
+The vault is `crates/ext-core` built to WebAssembly, running in a worker an
+offscreen document owns ([`docs/extension-device.md`](../docs/extension-device.md)).
+Which pages get logins, and the messages the background sends the vault, are
+in [`docs/autofill.md`](../docs/autofill.md).
 
 ## Develop
 
 ```sh
 bun install
-bun run build      # dist/, load it unpacked
-bun run watch      # rebuild on change
-bun run check      # typecheck and unit tests
+bun run build       # dist/, load it unpacked; builds wasm/ when it's missing
+bun run build:wasm  # build crates/ext-core into wasm/ again
+bun run watch       # rebuild on change
+bun run check       # typecheck and unit tests
 ```
 
-Load `dist/` with **Load unpacked** on `brave://extensions` (or
-`chrome://extensions`) with Developer mode on, and run
-`deadbolt browser install` once so the browser can start the host. The build
-writes `manifest-key.txt` into the manifest's `key`, which fixes the id at
-`jhocodkhpifjndffenppfmdkmiolngal`.
+The wasm build needs the `wasm32-unknown-unknown` target and the
+`wasm-bindgen` CLI of the version `crates/ext-core` pins
+(`scripts/wasm.sh` says which). Load `dist/` with **Load unpacked** on
+`brave://extensions` (or `chrome://extensions`) with Developer mode on: the
+vault page opens for first run. The build writes `manifest-key.txt` into the
+manifest's `key`, which fixes the id at `jhocodkhpifjndffenppfmdkmiolngal`.
 
 ## Layout
 
 | Path                     | What                                                                         |
 | ------------------------ | ---------------------------------------------------------------------------- |
 | `src/background.ts`      | Service worker: routes messages                                              |
-| `src/bg/host.ts`         | The one native port: hello, ids, backoff, `changed`                          |
+| `src/bg/local.ts`        | The extension's own vault: the offscreen document, status, page requests     |
+| `src/bg/auto-lock.ts`    | When the vault locks by itself                                               |
+| `src/offscreen.ts`       | Owns the vault's worker; lock ends it                                        |
+| `src/vault-worker.ts`    | Runs crates/ext-core (wasm) over IndexedDB (`src/vault/idb.ts`)              |
+| `src/vault.ts`           | The vault page: first run, unlock, Items, Devices, Settings (`src/vault/`)   |
+| `src/bg/host.ts`         | The native port, for the fake-host e2e build only (`DEADBOLT_NATIVE`)        |
 | `src/bg/frames.ts`       | Which frames get logins; delivery to one document                            |
 | `src/bg/autofill.ts`     | Menu tokens, fills, generated passwords, multi-step sign-in sessions, popup  |
 | `src/bg/save.ts`         | Captured submits, sign-in outcomes, `check`, offers, `save`                  |
@@ -57,7 +65,7 @@ writes `manifest-key.txt` into the manifest's `key`, which fixes the id at
 | `src/signin.ts`          | "Sign in with" providers: names, hosts, button words                         |
 | `src/messages.ts`        | Messages inside the extension                                                |
 | `static/`                | Manifest, pages, CSS (Rune's OpenCode theme), Inter and IBM Plex Mono, icons |
-| `e2e/`                   | Headless Chromium runs against a fake host                                   |
+| `e2e/`                   | Headless Chromium runs: two devices (`device.ts`), and against a fake host  |
 | `corpus/`                | Real-site crawl, and `learned.ts` for Record's logs                          |
 
 Tests in `test/` run under `bun test` with happy-dom: form detection on
@@ -66,9 +74,16 @@ targeting, menu tokens and fills against a fake `chrome`, offers and their
 timers, host message parsing, the host client against a fake port, and
 learning sessions (what a step records, and that no typed value leaves it).
 
+`bun run e2e:device` runs the extension as it ships in two headless Chromium
+profiles: one creates a vault and saves a login, shows a code (Add device),
+the other joins with it and chooses its passphrase, and logins replicate both
+ways over n0's relays (it needs the network). Its build (`--e2e-device`) has a
+fast passphrase KDF.
+
 `bun run e2e` loads an e2e build of the extension (`scripts/build.ts --e2e`,
 which e2e/run.ts makes for itself) in headless Chromium with fresh
-profiles and `e2e/fake-host.py` as the host. `--only security` runs the
+profiles and `e2e/fake-host.py` as the host: that build talks to a native
+host (`DEADBOLT_NATIVE`), the vault behind it faked. `--only security` runs the
 hidden, covered, swapped and navigated cases first in CI; `--stills <dir>`
 saves screenshots, and `--video <dir>` records the `film` run (menu, fill,
 sign-in, save offer in the page). `--only passkeys --deadbolt <path to deadbolt>` runs the
