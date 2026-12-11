@@ -46,26 +46,19 @@ fn explain_add(error: deadbolt_net::Error) -> anyhow::Error {
     }
 }
 
-/// What a failed join tells the person at the new device.
+/// What a failed join tells the person at the new device, in the desktop
+/// app's lines (crates/app/src/onboarding.rs `failure_notice`); anything else
+/// the page says after "Couldn’t join.".
 fn explain_join(error: deadbolt_net::Error) -> anyhow::Error {
     use deadbolt_net::Error;
     match error {
-        Error::PairingNotFound => anyhow!(
-            "No device is showing that code. Check it, or show a new one (codes work for 5 minutes)."
-        ),
-        Error::PairingCodeUsed => anyhow!(
-            "That code was already used. If it wasn’t you, someone else may have used it: show a new one."
-        ),
-        Error::PairingCodeMismatch => {
-            anyhow!("The code didn’t match. Show a new one and try again.")
+        Error::PairingNotFound => anyhow!("No device is showing that code."),
+        Error::PairingCodeUsed | Error::PairingCodeMismatch | Error::PairingExpired => {
+            anyhow!("That code no longer works. Make a new one with Add device.")
         }
-        Error::OwnCode => {
-            anyhow!("That code is from this device. Type it on the device you’re adding.")
-        }
-        Error::InvalidCode(_) => {
-            anyhow!("That isn’t a code. It’s four words, like violin garden tiger lamp.")
-        }
-        Error::Remote(message) => anyhow!("The other device refused: {message}"),
+        Error::OwnCode => anyhow!("That code is from this device. Type it on the other one."),
+        Error::InvalidCode(why) => anyhow!("{why}"),
+        Error::Remote(message) => anyhow!("the other device refused: {message}"),
         other => other.into(),
     }
 }

@@ -439,3 +439,25 @@ async fn erasing_needs_the_passphrase_and_leaves_nothing() {
     assert!(files.paths().is_empty());
     assert_eq!(f.device.status(), HostStatus::NotSetUp);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_nobody_shows_says_so_in_the_desktop_s_words_and_saves_nothing() {
+    let files = Files::memory();
+    let f = device(files.clone());
+    let f = Fixture {
+        device: f.device.with_pairing(PairingOptions {
+            find_timeout: Duration::from_secs(2),
+            ..PairingOptions::default()
+        }),
+        events: f.events,
+    };
+    let error = page(
+        &f.device,
+        json!({"type": "join-start", "code": "violin-garden-tiger-lamp", "name": "Chrome"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.to_string(), "No device is showing that code.");
+    assert!(files.paths().is_empty());
+    assert_eq!(f.device.status(), HostStatus::NotSetUp);
+}

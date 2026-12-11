@@ -21,6 +21,13 @@ import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store
 import { siteTile } from "./ui/site-icon"
 import { deviceBody, deviceFooter } from "./ui/device-popup"
 
+/**
+ * A build-time constant (scripts/build.ts): true only in the fake-host e2e
+ * build, whose vault is behind a native host. Every other build's vault is
+ * this extension's own, and the native host's screens drop out of it.
+ */
+declare const DEADBOLT_NATIVE: boolean
+
 const root = document.getElementById("app")!
 document.head.append(h("style", {}, MORPH_CSS))
 let tabId: number | undefined
@@ -121,7 +128,7 @@ async function openApp() {
       window.close()
       return
     }
-    showOpenHelp()
+    if (DEADBOLT_NATIVE) showOpenHelp()
   } finally {
     openingApp = false
   }
@@ -190,11 +197,14 @@ function para(...parts: Array<Node | string>): HTMLElement {
 }
 
 function statusBody(status: Status): HTMLElement | null {
+  if (DEADBOLT_NATIVE && !ownVault(status)) return nativeStatusBody(status)
   // This extension's own vault: set up and unlocked here.
-  if (ownVault(status)) {
-    const body = deviceBody(status, () => void render(true))
-    if (body) return body
-  }
+  if (status.state === "connecting") return state("Connecting to Deadbolt…")
+  return deviceBody(status, () => void render(true)) ?? null
+}
+
+/** The fake-host e2e build's screens: a vault behind `deadbolt browser-host`. */
+function nativeStatusBody(status: Status): HTMLElement | null {
   switch (status.state) {
     case "connecting":
       return state("Connecting to Deadbolt…")
@@ -502,7 +512,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
             reply?.offer ? offerCard(reply.offer, tabId, () => void render(true)) : null,
             body,
             reply?.savingOff && !reply.offer ? savingOffLine(reply.savingOff, tabId, () => void render(true)) : null,
-            openHelp ? openHelpNote(openHelp.why) : null,
+            DEADBOLT_NATIVE && openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
   root.replaceChildren(

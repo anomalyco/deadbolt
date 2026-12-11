@@ -123,7 +123,7 @@ try {
   step("B: join with the code")
   const second = await vault(b)
   await second.getByRole("button", { name: "Join from another device" }).click()
-  await second.getByLabel("Code").fill(code)
+  await second.getByRole("textbox", { name: "Code" }).fill(code)
   await second.getByRole("button", { name: "Join", exact: true }).click()
   await second.getByText("Create a passphrase").waitFor({ timeout: 120_000 })
   const before = (await ask(second, { type: "status" })) as { ok?: { state: string; joined?: unknown } }

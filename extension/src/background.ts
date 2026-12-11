@@ -32,9 +32,12 @@ import { UniversalSignIn } from "./bg/universal"
 import { ownVault, type PopupForms, type PopupReply, type Status, type StatusChanged, type ToBackground } from "./messages"
 import { providerOrigins } from "./signin"
 
-declare const DEADBOLT_NATIVE: boolean | undefined
-const native = typeof DEADBOLT_NATIVE !== "undefined" && DEADBOLT_NATIVE === true
-const host: Host | LocalVault = native ? new Host() : new LocalVault()
+// A build-time constant (scripts/build.ts; test/setup.ts sets it for tests):
+// false in every build but the fake-host e2e one, where the branches that
+// reach bg/host.ts are kept. Anywhere else they, and bg/host.ts, drop out of
+// the bundle.
+declare const DEADBOLT_NATIVE: boolean
+const host: Host | LocalVault = DEADBOLT_NATIVE ? new Host() : new LocalVault()
 const autoLock = host instanceof LocalVault ? new AutoLocker(() => host.lock()) : undefined
 if (host instanceof LocalVault && autoLock) {
   host.used = () => autoLock.used()
@@ -109,15 +112,15 @@ function title(status: Status): string {
       return "Deadbolt is locked"
     case "not-set-up":
       return ownVault(status) ? "Set up Deadbolt" : "Deadbolt isn't set up yet"
-    case "not-installed":
-      return "Deadbolt: run `deadbolt browser install`"
     case "unavailable":
       return "Deadbolt couldn't start"
-    case "stopped":
-      return "Deadbolt isn't running"
-    default:
-      return "Deadbolt isn't connected"
   }
+  if (DEADBOLT_NATIVE) {
+    if (status.state === "not-installed") return "Deadbolt: run `deadbolt browser install`"
+    if (status.state === "stopped") return "Deadbolt isn't running"
+    return "Deadbolt isn't connected"
+  }
+  return "Deadbolt"
 }
 
 // `deadbolt update` replaced an unpacked copy (`hello`), or Chrome has the
@@ -145,9 +148,10 @@ agentLogins = new AgentLogins(host, autofill, {
   providerChainActive: (tabId) => providers.active(tabId),
   onIdle: () => void reloader.idle(),
 })
-if (host instanceof Host) {
-  host.onLogin((login) => void agentLogins!.handle(login))
-  host.onHello((hello) => void reloader.hello(hello.extensionVersion))
+if (DEADBOLT_NATIVE) {
+  const native = host as Host
+  native.onLogin((login) => void agentLogins!.handle(login))
+  native.onHello((hello) => void reloader.hello(hello.extensionVersion))
 }
 reloader.listen()
 

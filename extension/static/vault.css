@@ -265,14 +265,18 @@ main {
 
 .kit {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 7px 10px;
   padding: 16px;
   border-radius: var(--radius-lg);
   background: var(--layer-01);
   box-shadow: var(--elevation-raised);
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: 12.5px;
+}
+
+.kit > span {
+  white-space: nowrap;
 }
 
 .kit span .n {
@@ -287,9 +291,7 @@ main {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  background: var(--layer-01);
+  margin-top: 8px;
   font-size: 12.5px;
 }
 
@@ -508,5 +510,102 @@ select.choose {
 }
 
 .toolbar .spacer {
+  flex: 1;
+}
+
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.source-steps {
+  margin: 0;
+  padding: 12px 12px 12px 32px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: 0 0 0 0.5px var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.source-steps li::marker {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.source-steps .path .sep {
+  margin: 0 6px;
+  color: var(--icon-muted);
+}
+
+.source-steps .run {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.command {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--layer-02);
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.stages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.stage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.stage .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--layer-03);
+}
+
+.stage.active {
+  color: var(--text-strong);
+}
+
+.stage.active .dot {
+  background: var(--text-strong);
+  animation: breathe 1.4s ease-in-out infinite;
+}
+
+.stage.done .dot,
+.stage.found .dot {
+  background: var(--text-strong);
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage.active .dot {
+    animation: none;
+  }
+}
+
+.row-actions.halves > * {
   flex: 1;
 }

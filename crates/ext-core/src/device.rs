@@ -48,6 +48,8 @@ pub struct Device {
     phase: Mutex<Phase>,
     /// One setup at a time: create, unlock, join.
     setup: tokio::sync::Mutex<()>,
+    /// Ends a join that's still pairing (Cancel).
+    join_cancelled: tokio::sync::Notify,
     events: Events,
     params: KdfParams,
     net_config: NetConfig,
@@ -205,6 +207,7 @@ impl Device {
             files,
             phase: Mutex::new(phase),
             setup: tokio::sync::Mutex::new(()),
+            join_cancelled: tokio::sync::Notify::new(),
             events,
             params,
             net_config,
@@ -305,6 +308,7 @@ impl Device {
             Page::JoinStart { code, name } => self.join_start(&code, &name).await,
             Page::JoinFinish { passphrase } => self.join_finish(passphrase).await,
             Page::JoinCancel => {
+                self.join_cancelled.notify_waiters();
                 let mut phase = lock(&self.phase);
                 if matches!(&*phase, Phase::Joined(_)) {
                     *phase = Phase::Empty;
@@ -408,7 +412,10 @@ impl Device {
             Phase::Empty | Phase::Joined(_) => {}
             _ => bail!("This device is already set up."),
         }
-        let fresh = join_fresh(code, name, &self.net_config, self.pairing).await?;
+        let fresh = tokio::select! {
+            fresh = join_fresh(code, name, &self.net_config, self.pairing) => fresh?,
+            () = self.join_cancelled.notified() => bail!("Join cancelled. Nothing was saved."),
+        };
         let arrived = serde_json::to_value(fresh.arrived())?;
         *lock(&self.phase) = Phase::Joined(Box::new(fresh));
         Ok(arrived)

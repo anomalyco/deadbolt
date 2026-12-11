@@ -12,6 +12,7 @@ export const GLYPHS = {
   devices: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.75" y="3" width="9" height="6.5" rx="1" stroke="currentColor" stroke-width="1.25"/><path d="M4 12.5h4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/><rect x="11.5" y="5.5" width="3" height="7.5" rx=".75" stroke="currentColor" stroke-width="1.25"/></svg>`,
   chevron: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   back: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 3.5L5.5 8l4.5 4.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  close: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>`,
 } as const
 
 /** Says `text` to a screen reader. */
@@ -27,9 +28,9 @@ export function heading(title: string, line?: string): HTMLElement {
   return h("div", { class: "head" }, h("h1", {}, title), line ? h("p", {}, line) : null)
 }
 
-/** A centred step, with Back (or Cancel) in the corner when given. */
+/** A centred step, with Back (‹) or Cancel (×) in the corner when given, as the desktop's title bar. */
 export function page(panel: HTMLElement, back?: { label: string; press: () => void }): HTMLElement {
-  const bar = back ? h("button", { class: "btn bar", type: "button" }, svg(GLYPHS.back), back.label) : null
+  const bar = back ? h("button", { class: "btn bar", type: "button" }, svg(back.label === "Cancel" ? GLYPHS.close : GLYPHS.back), back.label) : null
   bar?.addEventListener("click", back!.press)
   return h("div", { class: "page" }, bar, panel)
 }
