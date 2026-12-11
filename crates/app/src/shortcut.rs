@@ -258,27 +258,54 @@ impl Hotkey {
     /// leaves half a line. A failure is kept for Settings, under the
     /// recorder, rather than printed where nobody at the window would see it.
     fn save(&mut self) {
-        let Some(file) = &self.file else { return };
-        let result = match &self.shortcut {
-            Some(s) if *s == default() => match fs::remove_file(file) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                result => result,
-            },
-            chosen => {
-                let line = chosen.as_ref().map(Shortcut::to_string).unwrap_or_default();
-                let fresh = file.with_file_name(format!(".app-shortcut-{}", std::process::id()));
-                file.parent()
-                    .map_or(Ok(()), fs::create_dir_all)
-                    .and_then(|()| fs::write(&fresh, format!("{line}\n")))
-                    .and_then(|()| fs::rename(&fresh, file))
-                    .inspect_err(|_| {
-                        fs::remove_file(&fresh).ok();
-                    })
-            }
+        let Some(file) = self.file.clone() else {
+            return;
         };
+        let chosen = self.shortcut.clone();
+        if matches!(self.target, Target::Panel(_)) {
+            let bg_file = file.clone();
+            let queued = crate::worker::enqueue_disk_op(move || {
+                if let Err(error) = write_shortcut_file(&bg_file, chosen.as_ref()) {
+                    eprintln!("Couldn't save the shortcut: {error}.");
+                }
+            });
+            if queued {
+                return;
+            }
+        }
+        let result = write_shortcut_file(&file, self.shortcut.as_ref());
         self.save_error = result
             .err()
             .map(|error| format!("Couldn't save the shortcut: {error}."));
+    }
+}
+
+fn write_shortcut_file(file: &Path, chosen: Option<&Shortcut>) -> std::io::Result<()> {
+    match chosen {
+        Some(s) if *s == default() => match fs::remove_file(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+        chosen => {
+            let line = chosen.map(Shortcut::to_string).unwrap_or_default();
+            let fresh = file.with_file_name(format!(".app-shortcut-{}", std::process::id()));
+            file.parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::write(&fresh, format!("{line}\n")))
+                .and_then(|()| {
+                    #[cfg(windows)]
+                    {
+                        deadbolt_os::fs::replace_file_atomic(&fresh, file)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        fs::rename(&fresh, file)
+                    }
+                })
+                .inspect_err(|_| {
+                    fs::remove_file(&fresh).ok();
+                })
+        }
     }
 }
 

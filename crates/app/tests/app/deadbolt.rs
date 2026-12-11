@@ -45,15 +45,16 @@ fn find_deadbolt() -> PathBuf {
         );
         return path;
     }
+    let bin_name = format!("deadbolt{}", std::env::consts::EXE_SUFFIX);
     let ui_sibling = Path::new(env!("CARGO_BIN_EXE_deadbolt-ui"))
         .parent()
-        .map(|dir| dir.join("deadbolt"));
+        .map(|dir| dir.join(&bin_name));
     if let Some(bin) = ui_sibling.filter(|bin| bin.is_file()) {
         return bin;
     }
     let sibling = std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(profile_dir_of_test(&exe)?.join("deadbolt")));
+        .and_then(|exe| Some(profile_dir_of_test(&exe)?.join(&bin_name)));
     if let Some(bin) = sibling.filter(|bin| bin.is_file()) {
         return bin;
     }
@@ -78,10 +79,12 @@ fn find_deadbolt() -> PathBuf {
     String::from_utf8(out.stdout)
         .unwrap()
         .lines()
-        .filter(|l| l.contains("\"executable\"") && l.contains("\"name\":\"deadbolt\""))
-        .find_map(|l| {
-            let at = l.find("\"executable\":\"")? + "\"executable\":\"".len();
-            Some(PathBuf::from(&l[at..at + l[at..].find('"')?]))
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find_map(|v| {
+            let is_deadbolt = v["target"]["name"].as_str() == Some("deadbolt");
+            is_deadbolt
+                .then(|| v["executable"].as_str().map(PathBuf::from))
+                .flatten()
         })
         .expect("cargo reported no deadbolt executable")
 }

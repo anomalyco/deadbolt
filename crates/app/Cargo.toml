@@ -29,6 +29,7 @@ blake3 = { workspace = true }
 deadbolt-client = { path = "../client" }
 deadbolt-core = { path = "../core" }
 deadbolt-enclave = { path = "../enclave" }
+deadbolt-os = { path = "../os" }
 deadbolt-proto = { path = "../proto" }
 procwatch = { workspace = true }
 qrcode = { version = "0.14.1", default-features = false }
@@ -37,12 +38,14 @@ qrcode = { version = "0.14.1", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "bf6616fc3af46630df484c61aa16000740ae1e15", features = ["native-file-dialog", "metal-backend", "tooling"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "bf6616fc3af46630df484c61aa16000740ae1e15" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "bf6616fc3af46630df484c61aa16000740ae1e15" }
-rustix = { workspace = true, features = ["system", "fs", "std"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "macros", "sync", "time"] }
 url = { workspace = true }
 zeroize = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["system", "fs", "std"] }
 
 # The quick panel's WindowServer probe (`panel/probe.rs`), in debug builds only.
 [target.'cfg(target_os = "macos")'.dependencies]

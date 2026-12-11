@@ -46,6 +46,7 @@ jobs:
       rust_linux_app: ${{ steps.filter.outputs.rust_linux_app }}
       rust_macos_app: ${{ steps.filter.outputs.rust_macos_app }}
       rust_app_os: ${{ steps.filter.outputs.rust_app_os }}
+      rust_windows: ${{ steps.filter.outputs.rust_windows }}
       wasm: ${{ steps.filter.outputs.wasm }}
       extension: ${{ steps.filter.outputs.extension }}
       extension_e2e: ${{ steps.filter.outputs.extension_e2e }}
@@ -67,7 +68,7 @@ jobs:
           set -euo pipefail
 
           emit() {
-            local rlc="$1" rmc="$2" rla="$3" rma="$4" wasm="$5" ext="$6" e2e="$7" pk="$8" deny="$9" mach="${10}" site="${11}"
+            local rlc="$1" rmc="$2" rla="$3" rma="$4" rwin="$5" wasm="$6" ext="$7" e2e="$8" pk="$9" deny="${10}" mach="${11}" site="${12}"
             local core_os="[]" app_os="[]"
             if [ "$rlc" = "true" ] && [ "$rmc" = "true" ]; then core_os='["ubuntu-latest","macos-latest"]'
             elif [ "$rlc" = "true" ]; then core_os='["ubuntu-latest"]'
@@ -84,6 +85,7 @@ jobs:
               echo "rust_linux_app=$rla"
               echo "rust_macos_app=$rma"
               echo "rust_app_os=$app_os"
+              echo "rust_windows=$rwin"
               echo "wasm=$wasm"
               echo "extension=$ext"
               echo "extension_e2e=$e2e"
@@ -96,7 +98,7 @@ jobs:
 
           all_true() {
             echo "Running full CI matrix ($1)."
-            emit true true true true true true true true true true true
+            emit true true true true true true true true true true true true
             exit 0
           }
 
@@ -114,8 +116,8 @@ jobs:
             files=$(git -c core.quotePath=false diff --no-renames --name-only "$diff_range" 2>/dev/null) || all_true "git diff failed"
           fi
 
-          rlc=false rmc=false rla=false rma=false wasm=false ext=false e2e=false pk=false deny=false mach=false site=false
-          cfg_re='target_os[[:space:]]*=[[:space:]]*"(macos|linux)"|target_vendor[[:space:]]*=[[:space:]]*"apple"'
+          rlc=false rmc=false rla=false rma=false rwin=false wasm=false ext=false e2e=false pk=false deny=false mach=false site=false
+          cfg_re='target_os[[:space:]]*=[[:space:]]*"(macos|linux|windows)"|target_vendor[[:space:]]*=[[:space:]]*"apple"|cfg\([^)]*\bwindows\b'
 
           while IFS= read -r f; do
             [ -n "$f" ] || continue
@@ -126,17 +128,17 @@ jobs:
                 ;;
               # Workspace-wide Rust config.
               Cargo.toml|Cargo.lock|rust-toolchain.toml|clippy.toml|.cargo/*|rustfmt.toml|.rustfmt.toml)
-                rlc=true; rmc=true; rla=true; rma=true; wasm=true; pk=true; deny=true; mach=true; site=true
+                rlc=true; rmc=true; rla=true; rma=true; rwin=true; wasm=true; pk=true; deny=true; mach=true; site=true
                 ;;
               deny.toml)
                 deny=true
                 ;;
               # Files in extension/ embedded or verified by Rust crates.
               extension/manifest-key.txt)
-                ext=true; e2e=true; pk=true; rlc=true; rmc=true; rla=true; rma=true
+                ext=true; e2e=true; pk=true; rlc=true; rmc=true; rla=true; rma=true; rwin=true
                 ;;
               extension/static/site-icons/simple-icons.json)
-                ext=true; e2e=true; pk=true; rla=true; rma=true
+                ext=true; e2e=true; pk=true; rla=true; rma=true; rwin=true
                 ;;
               extension/src/gen/proto.ts)
                 ext=true; e2e=true; pk=true; rlc=true
@@ -146,45 +148,48 @@ jobs:
                 ;;
               # Embedded by crates/cli/src/update.rs via include_str!.
               crates/app/update-requirement.txt)
-                rlc=true; rmc=true; rla=true; rma=true; pk=true
+                rlc=true; rmc=true; rla=true; rma=true; rwin=true; pk=true
                 ;;
               crates/app/*)
-                rla=true; rma=true
+                rla=true; rma=true; rwin=true
                 ;;
               crates/enclave/*|crates/ffi/*|crates/mobile/*)
-                rlc=true; rmc=true; rla=true; rma=true
+                rlc=true; rmc=true; rla=true; rma=true; rwin=true
                 ;;
               crates/cli/*|crates/client/*|crates/os/*)
-                rlc=true; rmc=true; rla=true; rma=true; pk=true
+                rlc=true; rmc=true; rla=true; rma=true; rwin=true; pk=true
                 ;;
               # Also imported by macOS-only AutoFill, peer, and FFI modules.
               crates/proto/*)
-                rlc=true; rmc=true; rla=true; rma=true; wasm=true; ext=true; e2e=true; pk=true
+                rlc=true; rmc=true; rla=true; rma=true; rwin=true; wasm=true; ext=true; e2e=true; pk=true
                 ;;
               crates/core/*)
-                rlc=true; rla=true; wasm=true; pk=true; site=true
+                rlc=true; rla=true; rwin=true; wasm=true; pk=true; site=true
                 ;;
               crates/engine/*|crates/pack/*)
-                rlc=true; rla=true; wasm=true; pk=true
+                rlc=true; rla=true; rwin=true; wasm=true; pk=true
                 ;;
               crates/remote/*|crates/send/*)
-                rlc=true; rla=true; wasm=true; site=true
+                rlc=true; rla=true; rwin=true; wasm=true; site=true
                 ;;
               crates/send-web/*)
                 rlc=true; wasm=true; site=true
                 ;;
               crates/net/*|crates/viewer/*)
-                rlc=true; rla=true
+                rlc=true; rla=true; rwin=true
                 ;;
               crates/*)
-                rlc=true; rmc=true; rla=true; rma=true; wasm=true; pk=true
+                rlc=true; rmc=true; rla=true; rma=true; rwin=true; wasm=true; pk=true
                 ;;
               ios/*)
                 rmc=true; rma=true
                 ;;
               # crates/cli tests run packaging/npm/postinstall.mjs incl. Linux libc().
               packaging/*)
-                rlc=true; rmc=true
+                rlc=true; rmc=true; rwin=true
+                ;;
+              site/public/install.ps1)
+                rwin=true; site=true
                 ;;
               site/*|changelog/*)
                 site=true
@@ -200,18 +205,18 @@ jobs:
                 ;;
             esac
 
-            # Any cross-platform crate diff or file touching macOS/Apple/Linux cfg
-            # gates triggers macOS too (covers deleted files, removed guards, and
-            # not(target_os = "linux") branches).
-            if [ "$rmc" != "true" ] && [[ "$f" == crates/* ]]; then
+            # Any cross-platform crate diff or file touching OS-specific cfg
+            # gates triggers macOS and Windows too (covers deleted files,
+            # removed guards, and not(target_os = "linux") branches).
+            if ([ "$rmc" != "true" ] || [ "$rwin" != "true" ]) && [[ "$f" == crates/* ]]; then
               diff_out=$(git -c core.quotePath=false diff --no-renames -U0 "$diff_range" -- "$f" 2>/dev/null || true)
               if grep -E "$cfg_re" <<< "$diff_out" >/dev/null || ([ -f "$f" ] && grep -E "$cfg_re" "$f" >/dev/null); then
-                rmc=true; rma=true
+                rmc=true; rma=true; rwin=true
               fi
             fi
           done <<< "$files"
 
-          emit "$rlc" "$rmc" "$rla" "$rma" "$wasm" "$ext" "$e2e" "$pk" "$deny" "$mach" "$site"
+          emit "$rlc" "$rmc" "$rla" "$rma" "$rwin" "$wasm" "$ext" "$e2e" "$pk" "$deny" "$mach" "$site"
 
   # Workspace crates excluding deadbolt-app, run in parallel with rust-app below.
   rust-core:
@@ -266,6 +271,38 @@ jobs:
       # Prebuild deadbolt once so app integration tests reuse it via DEADBOLT_BIN.
       - run: cargo +stable build -p deadbolt-cli --locked
       - run: DEADBOLT_BIN="$PWD/target/debug/deadbolt" cargo +stable test -p deadbolt-app --locked
+
+  # Native Windows check: all Windows-compiling crates, deadbolt-app clippy +
+  # lib tests, and the self-contained PowerShell installer test suite.
+  rust-windows:
+    name: Rust (windows-latest)
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.rust_windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-windows
+      - run: >
+          cargo +stable clippy
+          -p deadbolt-core -p deadbolt-proto -p deadbolt-os -p deadbolt-pack
+          -p deadbolt-remote -p deadbolt-send -p deadbolt-engine -p deadbolt-net
+          -p deadbolt-viewer -p deadbolt-mobile -p deadbolt-ffi -p deadbolt-client
+          -p deadbolt-app
+          --all-targets --locked -- -D warnings
+      - run: >
+          cargo +stable test
+          -p deadbolt-core -p deadbolt-proto -p deadbolt-os -p deadbolt-pack
+          -p deadbolt-remote -p deadbolt-send -p deadbolt-engine -p deadbolt-net
+          -p deadbolt-viewer -p deadbolt-mobile -p deadbolt-ffi -p deadbolt-client
+          --locked
+      - run: cargo +stable test -p deadbolt-app --lib --locked
+      - run: pwsh -NoProfile -File scripts/test-install-windows.ps1
 
   # The Rust that runs in browsers, or must be able to: the vault core,
   # engine, v2 storage and remote planner, Send, and the wire schemas the
@@ -625,6 +662,7 @@ jobs:
       - changes
       - rust-core
       - rust-app
+      - rust-windows
       - wasm
       - extension
       - extension-security

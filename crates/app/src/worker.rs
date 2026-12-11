@@ -1,7 +1,8 @@
 //! Off-thread work that posts back to the UI's frame loop and wakes the window.
 
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use rune::Waker;
@@ -77,4 +78,27 @@ impl<T: Send + 'static> Poster<T> {
             .name(name.to_owned())
             .spawn(move || work(self))
     }
+}
+
+type DiskOp = Box<dyn FnOnce() + Send>;
+
+/// Runs a small preference/marker file write off the UI thread on a single
+/// FIFO worker thread so Defender / antivirus scans never stall frames and
+/// rapid updates never race each other on disk. Returns `false` only if the
+/// background thread could not be started.
+pub(crate) fn enqueue_disk_op(op: impl FnOnce() + Send + 'static) -> bool {
+    static TX: OnceLock<Option<Sender<DiskOp>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = channel::<DiskOp>();
+        std::thread::Builder::new()
+            .name("deadbolt-disk".into())
+            .spawn(move || {
+                while let Ok(op) = rx.recv() {
+                    op();
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    tx.as_ref().is_some_and(|tx| tx.send(Box::new(op)).is_ok())
 }

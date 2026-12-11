@@ -743,7 +743,18 @@ impl Daemon {
 /// another daemon checks its own helper against its own pin.
 pub fn launch() -> Launch {
     let exe = std::env::current_exe().ok().map(crate::binary::resolved);
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("USERPROFILE"))
+                .flatten()
+        })
+        .or_else(|| {
+            cfg!(windows)
+                .then(|| std::env::var_os("LOCALAPPDATA"))
+                .flatten()
+        })
+        .map(std::path::PathBuf::from);
     let search = crate::binary::search_dirs(
         &std::env::var_os("PATH").unwrap_or_default(),
         home.as_deref(),
