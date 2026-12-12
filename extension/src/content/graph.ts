@@ -27,7 +27,9 @@ const MAX_CONTROLS = 300
 const NOT_TEXT = new Set(["hidden", "submit", "button", "image", "reset", "checkbox", "radio", "file", "range", "color"])
 /** Containers that bound a cluster of controls outside any <form>. */
 const LANDMARK = "aside, [role=complementary], header, [role=banner], footer, [role=contentinfo], nav, [role=navigation]"
-const CONTAINER = `dialog, [role=dialog], [role=alertdialog], main, [role=main], section, article, ${LANDMARK}, [role=form], [role=search]`
+export const DIALOG = "dialog, [role=dialog], [role=alertdialog], [aria-modal=true]"
+const REGION = `${DIALOG}, ${LANDMARK}, [role=form], [role=search], search`
+const CONTAINER = `${REGION}, main, [role=main], section, article`
 const HEADING = "h1, h2, h3, h4, legend, [role=heading]"
 const LABELABLE = "button, input:not([type=hidden]), meter, output, progress, select, textarea"
 
@@ -113,7 +115,7 @@ function nearbyText(el: Element): string {
 }
 
 /** A field's labels, aria label, placeholder and title, or the text just before it. */
-export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> = el.labels ?? []): string {
+export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> = el.labels ?? [], nearby = true): string {
   const parts: string[] = []
   for (const label of Array.from(labels)) parts.push(innerText(label))
   const labelledBy = el.getAttribute("aria-labelledby")
@@ -121,7 +123,7 @@ export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> =
   if (labelledBy) for (const id of labelledBy.split(/\s+/)) parts.push(innerText(root.getElementById?.(id)))
   const placeholder = el.getAttribute("placeholder") ?? ""
   parts.push(el.getAttribute("aria-label") ?? "", placeholder, el.getAttribute("title") ?? "")
-  if (!parts.some(Boolean)) parts.push(nearbyText(el))
+  if (nearby && !parts.some(Boolean)) parts.push(nearbyText(el))
   // "you@example.com" as a placeholder means an email box.
   if (placeholder.includes("@")) parts.push("email")
   return parts.filter(Boolean).join(" ").slice(0, 300)
@@ -155,7 +157,7 @@ export function within(root: Element, el: Element): boolean {
  * a newsletter. Keep its page chrome separate even below MAX_FORM. A
  * regular form nested *inside* a landmark is still one form. */
 export function formRegion(el: Element, form: HTMLFormElement): Element {
-  const side = composedClosest(el, LANDMARK)
+  const side = composedClosest(el, REGION)
   return side && side !== form && within(form, side) ? side : form
 }
 
@@ -220,7 +222,7 @@ function labelMap(root: Document | ShadowRoot): Map<string, HTMLLabelElement[]> 
  * group of boxes, not the form: the heading outside still counts beside it.
  */
 function headingFor(root: Element): string {
-  const own = root.querySelector(HEADING)
+  const own = Array.from(root.querySelectorAll(HEADING)).find(h => !(root instanceof HTMLFormElement) || formRegion(h, root) === root)
   if (own && own.localName !== "legend") return innerText(own)
   const outside = headingBefore(root) || cardTitle(root)
   return own ? `${innerText(own)} \n ${outside}` : outside
@@ -283,7 +285,7 @@ function spacedText(root: Element, style: (el: Element) => CSSStyleDeclaration, 
         }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as Element
-        if (SKIP_TEXT.has(el.localName) || el.hasAttribute("hidden") || pageFooter(el)) continue
+        if (SKIP_TEXT.has(el.localName) || el.hasAttribute("hidden") || pageFooter(el) || (root instanceof HTMLFormElement && el.matches(DIALOG))) continue
         const s = style(el)
         if (s.display !== "none" && s.visibility !== "hidden") walk(el)
       }

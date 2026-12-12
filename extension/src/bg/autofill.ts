@@ -1374,6 +1374,8 @@ export class Autofill {
     const isAgent = expected?.agent === true
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
     let page = forms.find((p) => p.frameId === 0)
+    if (page?.roles.every(r => r === "new-password"))
+      return { ok: false, message: "This page needs a new password. Click the new password field to generate one." }
     let framed: Approved | undefined
     if (!page) {
       if (!forms.length) {

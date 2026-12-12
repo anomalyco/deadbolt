@@ -9,8 +9,8 @@
 // matched in memory; nothing here leaves the page.
 
 import type { FieldRole, SurfaceKind } from "../messages"
-import { bestRole, FORM_KINDS, hasPhrase, namesRole, providerFromLabel, scoreField, scoreFormText, squash, words, type FieldFacts, type FormKind, type Provider } from "./clues"
-import { composedParent, formRegion, graphOf, innerText, isVisible, within, type FormCluster, type FormGraph, type ScanSource } from "./graph"
+import { bestRole, FORM_KINDS, hasPhrase, identifierWords, namesRole, providerFromLabel, scoreField, scoreFormText, squash, words, type FieldFacts, type FormKind, type Provider } from "./clues"
+import { DIALOG, labelText, composedParent, formRegion, graphOf, innerText, isVisible, within, type FormCluster, type FormGraph, type ScanSource } from "./graph"
 import { clusterFeatures, confirmations, decoyCluster, LOGIN_TOKENS, loginOdds, notLogin, ownText, rationalize, saysNewsletter, unclaimedBoxes, type PageFacts, type ScannedField } from "./rationalize"
 import { deepQueryAll, openRoots } from "./shadow"
 
@@ -102,7 +102,7 @@ function factsFor(el: HTMLInputElement, graph: FormGraph, isMasked: boolean): Fi
     .join(" ")
   // Class names are a stylesheet's words: squashed together, a utility like
   // `placeholder:opacity-100` reads "city". They match word by word instead.
-  const classes = (el.getAttribute("class") ?? "").slice(0, 300).replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+  const classes = el.getAttribute("class")?.slice(0, 300)
   const label = graph.label(el)
   return {
     type: isMasked ? "password" : (el.getAttribute("type") || "text").toLowerCase(),
@@ -110,7 +110,7 @@ function factsFor(el: HTMLInputElement, graph: FormGraph, isMasked: boolean): Fi
     display: words(label),
     question: /[?？]\s*$/.test(Array.from(el.labels ?? [], (l) => innerText(l)).join(" ") || label),
     code: squash(words(code.slice(0, 300))),
-    classes: classes ? words(classes) : "",
+    classes: classes ? identifierWords(classes) : "",
     maxLength: el.maxLength > 0 ? el.maxLength : 0,
     inputMode: (el.getAttribute("inputmode") || "").toLowerCase(),
   }
@@ -176,6 +176,11 @@ function collectFields(graph: FormGraph): { fields: ScannedField[]; codeGroups: 
       continue
     }
     const facts = factsFor(el, graph, isMasked)
+    // Page-wide forms can have unrelated boxes without any landmark at all.
+    // Use the box's own name/label, never the surrounding form's text.
+    if (!isMasked && cluster?.controls.some(c => c instanceof HTMLInputElement && c.type === "password") &&
+        /\b(newsletter|subscribe|coupon|promo(code)?|gift ?card|search(query|term)?)\b/.test(identifierWords(`${el.id} ${el.name}`)) &&
+        !facts.autocomplete.some(t => LOGIN_TOKENS.includes(t))) continue
     fields.push({ el, facts, score: scoreField(facts), role: null, cluster })
   }
   confirmations(fields)
@@ -294,9 +299,14 @@ function primaryCluster(fields: ScannedField[], codeGroups: HTMLInputElement[][]
   if (top) {
     const candidates = [...rank].filter(([, r]) => r === top).map(([c]) => c)
     if (candidates.length === 1) return candidates[0]
+    const dialog = candidates.find(c => c?.root?.closest(DIALOG))
+    if (dialog) return dialog
     // On a reset page even a visible header sign-in isn't the primary form.
     if (RESET_URL.test(location.pathname)) {
-      const reset = candidates.find(c => resetPair(fields.filter(f => f.cluster === c)))
+      const reset = candidates.find(c => {
+        const own = fields.filter(f => f.cluster === c)
+        return resetPair(own) || own.some(f => f.role === "new-password" && !currentPassword(f.el))
+      })
       if (reset) return reset
     }
     const signupPage = SIGNUP_URL.test(location.pathname)
@@ -476,18 +486,26 @@ interface ClusterShape {
   newsletter: boolean
 }
 
+const cues = (el: HTMLInputElement) => identifierWords(`${el.name} ${el.id} ${labelText(el, el.labels ?? [], false)}`)
 export const currentPassword = (el: HTMLInputElement) => /\bcurrent-password\b/i.test(el.autocomplete) ||
-  /current|old|existing/i.test(`${el.name} ${el.id} ${el.placeholder} ${el.getAttribute("aria-label") ?? ""} ${Array.from(el.labels ?? [], l => l.textContent).join(" ")}`)
+  /\b(current|old|existing)(?:password|pwd|pass)?\b/.test(cues(el))
 
-/** A reset's first box is not an old password even on a page saying
- * "Change password". Require the new/confirmation cues on the boxes
- * themselves: a path alone can't relabel a current + new pair. */
+const passwordBoxes = (fields: ScannedField[]) => fields.filter(f =>
+  f.facts.type === "password" && (f.role === "password" || f.role === "new-password"))
+
+/** One decision for inline generation, saved-login fills and agent preflight.
+ * "Password / New password" is a change even on /reset. */
+const resetActionText = /^(reset|set|change|update|save) (?:your |my |new )?password\b/i
+const fresh = (f: ScannedField) => f.facts.autocomplete.includes("new-password") ||
+  /\b(new|create|choose)(?: a)? ?(password|pwd|pass)\b/.test(cues(f.el))
+
 function resetPair(fields: ScannedField[]) {
-  const passwords = fields.filter(f => f.facts.type === "password" && (f.role === "password" || f.role === "new-password"))
-  if (passwords.length !== 2 || passwords.some(f => currentPassword(f.el))) return false
-  const [first, second] = passwords
-  return /new.?password/i.test(`${first.facts.code} ${first.facts.display}`) &&
-    /confirm|repeat|retype/i.test(`${second.facts.code} ${second.facts.display}`)
+  const boxes = passwordBoxes(fields)
+  if (boxes.length !== 2 || boxes.some(f => currentPassword(f.el))) return false
+  const [first, second] = boxes
+  if (fresh(first)) return true
+  const confirmation = /confirm|repeat|retype|again|re enter/.test(cues(second.el))
+  return confirmation || (!fresh(second) && RESET_URL.test(location.pathname))
 }
 
 function decideKind(fields: ScannedField[], otpBoxes: number, text: string, controls: ReturnType<typeof collectControls>, { unclaimed, signupOnly, newsletter }: ClusterShape): FormKind | null {
@@ -502,7 +520,12 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
   // The path only: a host like author.example.com or sso.example.com says nothing of the page.
   const url = location.pathname
 
-  if (RESET_URL.test(url) && resetPair(fields)) return "change-password"
+  const boxes = passwordBoxes(fields)
+  const resetAction = buttonText.some(t => resetActionText.test(t))
+  if (boxes.length === 1 && !currentPassword(boxes[0].el) &&
+      (resetAction || (RESET_URL.test(url) && (fresh(boxes[0]) || npw || /\breset (?:your )?password\b/.test(text)) &&
+        !buttonText.some(t => /^(sign ?in|log ?in)\b/i.test(t))))) return "change-password"
+  if (resetPair(fields) && (RESET_URL.test(url) || resetAction || (!ident && !SIGNUP_URL.test(url)))) return "change-password"
   const score = scoreFormText(text + words(buttonText.join(" ")))
   const primaryScore = controls.primaryText ? scoreFormText(words(controls.primaryText)) : null
   // A bare form whose own primary submit button says "Sign up" / "Create account" / "Register"
@@ -596,7 +619,7 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
 
 /** Once the form's kind is known, settle password roles that depend on it. */
 function adjustRoles(fields: ScannedField[], kind: FormKind) {
-  const passwords = fields.filter((f) => f.facts.type === "password" && (f.role === "password" || f.role === "new-password"))
+  const passwords = passwordBoxes(fields)
   if (kind === "signup") {
     // Sites sometimes copy autocomplete=current-password from their login component onto a sign-up
     // password box. Keep current-password only when a separate new-password box sits beside it.
@@ -605,7 +628,7 @@ function adjustRoles(fields: ScannedField[], kind: FormKind) {
   } else if (kind === "change-password") {
     const pair = resetPair(fields)
     passwords.forEach((f, i) => {
-      if (pair || f.facts.autocomplete.includes("new-password")) f.role = "new-password"
+      if (pair || (passwords.length === 1 && !currentPassword(f.el)) || f.facts.autocomplete.includes("new-password")) f.role = "new-password"
       else if (f.facts.autocomplete.includes("current-password")) f.role = "password"
       else f.role = i === 0 ? "password" : "new-password"
     })
@@ -663,7 +686,15 @@ export function scanPage(source: ScanSource = openRoots()): ScanResult {
   const decoys = new Set(
     graph.clusters.filter((c) => {
       const v = verdicts.get(c)
-      if (v) return v.offer || notLogin(v.odds, v.features)
+      if (v) {
+        if (v.offer) return true
+        if (!notLogin(v.odds, v.features)) return false
+        // A lone reset box has neither a username nor login wording.
+        const boxes = passwordBoxes(collected.fields.filter(f => f.cluster === c))
+        if (!c.root || boxes.length !== 1 || currentPassword(boxes[0].el)) return true
+        return !(RESET_URL.test(location.pathname) && fresh(boxes[0])) &&
+          !formButtons(c.root, [], graph).some(b => resetActionText.test(controlText(b)))
+      }
       // A cluster with no login role and no code boxes can't stand for the login form: no need to read its words.
       const own = collected.fields.filter((f) => f.cluster === c)
       return (own.some((f) => f.role) || collected.codeGroups.some((g) => graph.clusterOf(g[0]) === c)) && decoyCluster(c, own, graph)
@@ -680,7 +711,8 @@ export function scanPage(source: ScanSource = openRoots()): ScanResult {
   const root = cluster?.root ?? null
   // A newsletter box in the footer of a sign-in page: the page's title and headings ("Login") are someone else's.
   const newsletter = saysNewsletter(cluster, graph)
-  const text = newsletter && cluster ? ownText(cluster, graph) : contextText(root)
+  const isolated = root?.matches(DIALOG) || (root instanceof HTMLFormElement && root.querySelector(DIALOG + ", header, footer, nav, aside, [role=search]"))
+  const text = cluster && (newsletter || isolated) ? ownText(cluster, graph) : contextText(root)
   const formKind = decideKind(scanned, codeGroups.some((g) => inScope(g[0])) ? 1 : 0, text, controls, {
     unclaimed: unclaimedBoxes(cluster, scanned),
     signupOnly: asksSignupOnly(cluster),
