@@ -10,15 +10,14 @@ import { h, svg } from "../ui/dom"
 export const CORNER_WIDTH = 300
 /** The card's corners (menu.css .surface.universal; content/inline/dom.ts CORNER_RADIUS rounds the frame the same): its rows' 8px plus its 6px inset. */
 export const CORNER_RADIUS = 14
-/** A row, and the gap between two (menu.css .universal .row, .rows). */
+/** A row, and the gap between two (menu.css .universal .row, .rows): flush, with no dead zone between rows. */
 export const CORNER_ROW = 44
-export const ROW_GAP = 2
+export const ROW_GAP = 0
 /**
- * Two logins or more: the list's height whatever their count, two rows and
- * the gap between them, scrolling inside past the second. The page can
- * measure the frame: sized to the count, it would tell the page how many
- * logins the person keeps for its site. This way it tells only whether
- * there's more than one.
+ * Two logins or more: the list's height whatever their count, two rows tall,
+ * scrolling inside past the second. The page can measure the frame: sized to
+ * the count, it would tell the page how many logins the person keeps for its
+ * site. This way it tells only whether there's more than one.
  */
 export const LISTED_HEIGHT = 2 * CORNER_ROW + ROW_GAP
 

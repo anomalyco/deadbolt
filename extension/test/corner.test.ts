@@ -30,7 +30,7 @@ describe("the shell's sizes", () => {
   const css = readFileSync(join(import.meta.dir, "../static/menu.css"), "utf8")
   /** The declarations of the rule for exactly `selector`. */
   const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
-  const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?\\d+)px`))?.[1])
+  const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?\\d+)(?:px)?(?=;|\\s|$)`))?.[1])
 
   test("the content script guesses the offer at rest: the card round one row, as wide and as round as the frame asks for", () => {
     const card = rule(".surface.universal:not(.folded)")
@@ -117,9 +117,12 @@ describe("the shell's sizes", () => {
     expect([px(x, "width"), px(x, "height"), px(x, "border-radius")]).toEqual([20, 20, 6])
   })
 
-  test("the lit row's arrow turns green, keyed to the highlight showing, not to :hover", () => {
+  test("the lit row's arrow steps up in neutral ink without laggy transitions, keyed to the highlight showing, not to :hover", () => {
     expect(css).toContain(".universal .list:has(.highlight:not([hidden])) .row.active .go")
-    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .go")).toContain("var(--text-success)")
+    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .go")).toContain("var(--icon)")
+    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .go")).not.toContain("var(--text-success)")
+    expect(rule(".universal .row .go")).not.toContain("transition:")
+    expect(rule(".universal .row .avatar")).not.toContain("transition:")
     expect(css).not.toContain(".row:hover")
   })
 
