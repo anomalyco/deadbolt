@@ -11,6 +11,7 @@
 // alternation or lookaheads, gets no generated password.
 
 import type { FieldRules } from "../protocol"
+import { tag, tagKey } from "./tag"
 import type { Field } from "./detect"
 
 const PRINTABLE = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join("")
@@ -185,8 +186,6 @@ export function patternShape(pattern: string): { chars: string; min: number; max
   return { chars: steps[0].chars, min: steps.reduce((n, s) => n + s.min, 0), max: max === Infinity ? undefined : max }
 }
 
-const limit = (n: number) => (n > 0 && n < 1000 ? n : undefined)
-
 /**
  * What the new-password boxes ask of a password, the strictest of them, or
  * null when no generated password should be offered: a box's `pattern` is
@@ -198,12 +197,16 @@ export function fieldRules(fields: Field[], role: "new-password" | "password" = 
   let lo = 0
   let hi = Infinity
   for (const el of boxes) {
-    lo = Math.max(lo, limit(el.minLength) ?? 0)
-    hi = Math.min(hi, limit(el.maxLength) ?? Infinity)
+    if (el.minLength >= MAX_REPEAT || el.maxLength === 0) return null
+    lo = Math.max(lo, el.minLength)
+    if (el.maxLength > 0 && el.maxLength <= MAX_REPEAT) hi = Math.min(hi, el.maxLength)
     const text = el.getAttribute("passwordrules")
-    if (text && !rules.rules && text.length <= MAX_RULES) rules.rules = text
+    if (text) {
+      if (text.length > MAX_RULES || (rules.rules && text !== rules.rules)) return null
+      rules.rules = text
+    }
     const pattern = el.getAttribute("pattern")
-    if (pattern === null || pattern === "") continue
+    if (pattern === null) continue
     const shape = patternShape(pattern)
     if (!shape) return null
     lo = Math.max(lo, shape.min)
@@ -211,7 +214,7 @@ export function fieldRules(fields: Field[], role: "new-password" | "password" = 
     rules.allowed = rules.allowed === undefined ? shape.chars : both(rules.allowed, shape.chars)
     if (!rules.allowed) return null
   }
-  if (lo > hi || hi === 0) return null
+  if (lo >= MAX_REPEAT || lo > hi || hi === 0) return null
   if (lo > 0) rules.minLength = lo
   if (hi !== Infinity) rules.maxLength = hi
   return rules
@@ -223,30 +226,48 @@ export function fitsPattern(fields: Field[], value: string, role: "new-password"
     .filter((f) => f.role === role)
     .every((f) => {
       const pattern = f.el.getAttribute("pattern")
-      if (pattern === null || pattern === "") return true
+      if (value.length < f.el.minLength || (f.el.maxLength >= 0 && value.length > f.el.maxLength)) return false
+      if (pattern === null) return true
       const steps = parsePattern(pattern)
       return !!steps && matches(steps, value)
     })
 }
 
 /**
- * The generated password last filled here and its id, and the last the daemon
+ * Keyed tags of the generation last filled and the last one the daemon
  * kept. Only in this content script's memory. Until the daemon keeps one, a
  * submit sends it as typed: the daemon couldn't resolve its id.
  */
-let filled: { id: string; value: string } | null = null
-let kept: { id: string; value: string } | null = null
+const generationKey = tagKey()
+type Generated = { id: string; digest: string; until: number; fields: WeakSet<HTMLInputElement> }
+let filled: Generated | null = null
+let kept: Generated | null = null
 
-export function rememberGenerated(id: string, value: string) {
-  filled = { id, value }
+export function rememberGenerated(id: string, value: string, fields: HTMLInputElement[] = []) {
+  // Leave time for a held capture and the offer before the host's 15m
+  // expiry. After that a manual submit takes the normal typed-value path.
+  filled = generationKey ? { id, digest: tag(value, generationKey), until: Date.now() + 5 * 60_000, fields: new WeakSet(fields) } : null
 }
 
 /** The daemon kept the generated password filled under `id`. */
 export function keptGenerated(id: string) {
-  if (filled?.id === id) kept = filled
+  if (filled?.id !== id || Date.now() >= filled.until) return false
+  kept = filled
+  return true
+}
+
+/** A trusted edit of one of the actual generated boxes cancels its fallback. */
+export function editedGeneration(el: HTMLInputElement) {
+  if (!generationKey) return
+  for (const entry of [filled, kept]) {
+    if (!entry?.fields.has(el) || tag(el.value, generationKey) === entry.digest) continue
+    if (filled === entry) filled = null
+    if (kept === entry) kept = null
+    return entry.id
+  }
 }
 
 /** The id of the generated password, if `value` is one the daemon kept. */
 export function generatedId(value: string | undefined): string | undefined {
-  return kept && value === kept.value ? kept.id : undefined
+  return kept && generationKey && value && Date.now() < kept.until && tag(value, generationKey) === kept.digest ? kept.id : undefined
 }

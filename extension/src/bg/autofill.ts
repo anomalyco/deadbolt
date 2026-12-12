@@ -12,7 +12,7 @@ import { HostError, type VaultBackend } from "./backend"
 import { isAccountPage, isChooserPage, listAtProvider, pageAccountOf, provider as providerOf, providerForPage, providerOriginOf, providerOrigins, savedForSignInOrigin } from "../signin"
 import type { ProviderChain } from "./provider-chain"
 import type { SignInWith } from "./signinwith"
-import { fillableOrigin, loginFrame, ownsProviderSite, siteOf } from "./site"
+import { fillableOrigin, loginFrame, ownsProviderSite, saveTitle, saveUrl, siteOf } from "./site"
 import { iconSettings } from "../ui/icon-store"
 import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, type AuthReport } from "../auth-state"
 import { CornerPills } from "./corner-pill"
@@ -47,6 +47,7 @@ interface MenuToken extends FrameTarget {
   menuDocumentId?: string
   /** On a sign-up/change-password box (or an explicit empty top-frame password box): generator rules. */
   generate?: FieldRules
+  source?: { url: string; title: string; kind: SurfaceKind }
   /** Which field role a generator token fills (defaults to "new-password"). */
   generateRole?: "new-password" | "password"
   /** Validated password-box rules held across a locked menu opened with `again`. */
@@ -91,6 +92,7 @@ export class Autofill {
   private lastState: Status["state"]
   /** A picked login was filled in `tabId` on `site` (bg/site-icons.ts reads the site's icon then). */
   filled?: (tabId: number, site: string) => void
+  notedGenerated?: (target: FrameTarget, source: NonNullable<MenuToken["source"]>, generated: string) => Promise<void>
   notedFill?: (tabId: number, origin: string, account: Account) => void
   /** A pick in a teaching menu filled form `form` in `target` with login `ref`: the form taught there is kept on it (bg/recipes.ts). */
   taught?: (target: FrameTarget, ref: string, form: number) => void
@@ -440,7 +442,10 @@ export class Autofill {
     teach = teach && !owner && !generate && !!this.mayTeach?.(target)
     const step = kind === "login" ? { kind: "login" as const, ...(asksNew === true ? { asksNew: true } : {}) } : {}
     const keepFallback = state === "locked" && again && fallbackRules ? { fallbackRules } : {}
-    this.tokens.set(token, { ...target, ...(owner ? { owner } : {}), roles: clean, focused: focused as FieldRole, form: form as number, ...step, createdAt: Date.now(), ...(generate ? { generate, generateRole } : {}), ...keepFallback, ...(only ? { only } : {}), ...(teach ? { teach: true as const } : {}) })
+    // Only the browser-provided top URL, stripped of query/reset tokens.
+    const source: MenuToken["source"] = generate && (kind === "signup" || kind === "change-password")
+      ? { url: saveUrl(new URL(sender.url!)), title: saveTitle(sender.tab?.title, site), kind } : undefined
+    this.tokens.set(token, { ...target, source, ...(owner ? { owner } : {}), roles: clean, focused: focused as FieldRole, form: form as number, ...step, createdAt: Date.now(), ...(generate ? { generate, generateRole } : {}), ...keepFallback, ...(only ? { only } : {}), ...(teach ? { teach: true as const } : {}) })
     if (!owner || !at) return { token, rows }
     const opened = await sendToFrame<boolean>(owner, { type: "db:open-at", token, rows, box: at })
     if (!opened) this.tokens.delete(token)
@@ -552,8 +557,10 @@ export class Autofill {
         if (!filled.includes(targetRole)) await this.host.send({ type: "generate-drop", origin: t.origin, generated }).catch(() => {})
         // Only once the daemon holds it may the page name it by id. If it
         // can't (locked, gone, disconnected), a submit sends it as typed.
-        else if (await this.host.send({ type: "generate-keep", origin: t.origin, generated }).then(() => true, () => false))
+        else if (await this.host.send({ type: "generate-keep", origin: t.origin, generated }).then(() => true, () => false)) {
+          if (t.source && generation === this.generation(t.tabId)) await this.notedGenerated?.(t, t.source, generated)
           await sendToFrame(t, { type: "db:generated", generated })
+        }
       }
     } catch (err) {
       return { ok: false, message: generateError(err) }
@@ -1367,6 +1374,8 @@ export class Autofill {
     const isAgent = expected?.agent === true
     const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
     let page = forms.find((p) => p.frameId === 0)
+    if (page?.roles.every(r => r === "new-password"))
+      return { ok: false, message: "This page needs a new password. Click the new password field to generate one." }
     let framed: Approved | undefined
     if (!page) {
       if (!forms.length) {

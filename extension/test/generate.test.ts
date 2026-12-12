@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ownerOf, type Field } from "../src/content/detect"
-import { fieldRules, fitsPattern, generatedId, keptGenerated, matches, parsePattern, patternShape, rememberGenerated } from "../src/content/generate"
+import { editedGeneration, fieldRules, fitsPattern, generatedId, keptGenerated, matches, parsePattern, patternShape, rememberGenerated } from "../src/content/generate"
 
 function boxes(html: string): Field[] {
   document.body.innerHTML = `<form>${html}</form>`
@@ -30,6 +30,9 @@ describe("fieldRules", () => {
     none(`<input data-role="new-password" pattern="[a-z]+"><input data-role="new-password" pattern="[0-9]+">`)
     none(`<input data-role="new-password" pattern="(?=.*\\d)(?=.*[a-z]).{8,}">`)
     none(`<input data-role="new-password" pattern="[A-Z][a-z]{7,}">`)
+    none(`<input data-role="new-password" maxlength="0">`)
+    none(`<input data-role="new-password" minlength="2000">`)
+    none(`<input data-role="new-password" pattern="">`)
     none(`<input data-role="new-password" pattern="[">`)
     none(`<input data-role="new-password" pattern="${"a".repeat(201)}">`)
     // An invalid pattern the browser ignores is still outside the subset.
@@ -111,6 +114,15 @@ describe("patterns", () => {
     expect(fitsPattern(fields, "abc123!")).toBe(false)
     expect(fitsPattern(boxes(`<input data-role="new-password" pattern="(?=.*\\d)[a-z0-9]+">`), "abc123")).toBe(false)
   })
+})
+
+test("a trusted edit before keep cannot resurrect the generated id", () => {
+  const el = document.createElement("input")
+  rememberGenerated("pending", "Generated-1", [el])
+  el.value = "edited"
+  expect(editedGeneration(el)).toBe("pending")
+  expect(keptGenerated("pending")).toBe(false)
+  expect(generatedId("Generated-1")).toBeUndefined()
 })
 
 test("only the value filled, once the daemon kept it, names the generated password", () => {

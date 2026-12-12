@@ -6,7 +6,7 @@
 // both ways over n0's relays. Needs the network (the relays
 // and the pairing rendezvous) and Playwright's Chromium.
 //
-//   bun e2e/device.ts [--dist <dir>]
+//   bun e2e/device.ts [--dist <dir>] [--idle-reset]
 //
 // It builds its own copy first (scripts/build.ts --e2e-device): a fast
 // passphrase KDF, otherwise the extension as it ships.
@@ -94,9 +94,43 @@ async function setPassphrase(page: Page, passphrase: string, submit: string) {
   await page.getByRole("button", { name: submit }).click()
 }
 
-try {
+/** No native port, vault page or worker messages during the idle interval. */
+async function idleReset(context: BrowserContext, first: Page) {
+  const page = await context.newPage()
+  await first.close()
+  await page.route(`${site}/reset`, route => route.fulfill({ contentType: "text/html", body: `
+    <style>input{display:block;width:350px;height:45px;margin:18px}</style>
+    <main><h1>Reset your password</h1><form method="post" action="/login">
+      <input id=new type=password autocomplete=new-password>
+      <input id=confirm type=password autocomplete=new-password>
+      <button>Reset password</button>
+    </form></main>` }))
+  const menu = async () => {
+    const find = () => page.frames().find(f => f.url() === `chrome-extension://${ID}/menu.html`)
+    await until("menu", async () => !!find(), 10_000)
+    return find()!
+  }
+  await page.goto(`${site}/reset`)
+  await page.click("#new")
+  const generator = await menu()
+  await generator.locator("#rows:not([aria-busy]) button.row").first().click()
+  await until("generated pair", async () => {
+    const value = await page.inputValue("#new")
+    return !!value && value === await page.inputValue("#confirm")
+  }, 8000)
+  step("leave the vault closed past the 30s service worker idle timeout")
+  await page.waitForTimeout(36_000)
+  await page.evaluate(() => document.forms[0].submit())
+  await page.waitForURL("**/login")
+  const surface = await menu()
+  await surface.locator(".offer-row .btn.primary").click()
+  const opened = await vault(context)
+  await until("login written to the vault", async () => (await items(opened)).length === 1, 12_000)
+  console.log("ok: generated, idle, postback, save into local vault")
+}
+
+async function run() {
   const a = await browser("a")
-  const b = await browser("b")
   const first = await vault(a)
 
   step("A: create a vault")
@@ -110,6 +144,8 @@ try {
   await first.getByRole("button", { name: "I’ve saved these words" }).click()
   await first.getByRole("heading", { name: "Items" }).waitFor()
 
+  if (process.argv.includes("--idle-reset")) return idleReset(a, first)
+  const b = await browser("b")
   step("A: save a login")
   const saved = await ask(first, { type: "item-new", kind: "login", name: "Example", fields: [{ name: "username", kind: null, value: "ada" }, { name: "password", kind: null, value: "hunter22!x" }, { name: "url", kind: null, value: site }] })
   if (saved.error) throw new Error(saved.error.message)
@@ -168,6 +204,10 @@ try {
   await second.getByRole("heading", { name: "Items" }).waitFor()
   if (!(await items(second)).includes("Example")) throw new Error("the vault is still there after unlocking")
   console.log("ok: create, add device, join, replicate, fill, lock and unlock")
+}
+
+try {
+  await run()
 } finally {
   server.stop(true)
   for (const c of contexts) await c.close().catch(() => {})

@@ -550,7 +550,7 @@ function trailingBadgeIndex(top: Element, reach: Box[], boxes: Box[]): { index: 
  * reach overlaps any field box while drawing any non-zero ink/veil (closes
  * 5-point pinhole gaps, stacked low-alpha covers, and blurred shadow veils).
  */
-function obscuredByPage(frame: Element, boxes: Box[], topList: Element[]): boolean {
+function obscuredByPage(frame: Element, boxes: Box[], topList: Element[], adornment?: (el: Element, rect: Box) => boolean): boolean {
   const roots = openRoots(document, MAX_ROOTS)
   if (roots.length >= MAX_ROOTS) return true
   let count = 0
@@ -579,16 +579,62 @@ function obscuredByPage(frame: Element, boxes: Box[], topList: Element[]): boole
       if (!Number.isFinite(reach)) return true
       const rects = Array.from(el.getClientRects())
       const hits = rects.some((rect) => (rect.width > 0 || rect.height > 0 || reach > 0) && boxes.some((b) => overlaps(grow(rect, reach), b)))
-      if (hits && drawsAnything(el, s, boxes, z)) return true
+      if (hits && adornment) {
+        // A small host never vouches for its children: the walk checks their
+        // rects, shadow trees, overflow, text and pseudo-elements separately.
+        for (const r of rects) if (overlaps(grow(r, reach), boxes[0]) && !adornment(el, grow(r, reach))) return true
+        const text: Box[] = []
+        for (const child of Array.from(el.childNodes)) {
+          if (child.nodeType === Node.TEXT_NODE && child.textContent?.trim()) addTextRects(child, textShadowReach(s, z), text)
+        }
+        if (text.some(r => overlaps(r, boxes[0]) && !adornment(el, r))) return true
+      } else if (hits && drawsAnything(el, s, boxes, z)) return true
       for (const p of ["::before", "::after"] as const) {
         const ps = getComputedStyle(el, p)
         if (!pseudoDraws(ps)) continue
-        const pb = pseudoBox(el, p, s, ps, el.getBoundingClientRect(), reach, z)
-        if (!pb || boxes.some((b) => overlaps(pb, b))) return true
+        const r = el.getBoundingClientRect()
+        // A single in-flow icon glyph in an otherwise empty trailing box.
+        if (adornment && !el.childNodes.length && /^"."$/u.test(ps.content) &&
+            ps.position === "static" && ps.display === "inline" && !transformed(ps) &&
+            ps.margin === "0px" && ps.padding === "0px" && ps.borderWidth === "0px" &&
+            s.textIndent === "0px" && s.writingMode === "horizontal-tb" && !reachOf(ps, z) &&
+            parseFloat(ps.fontSize) <= Math.min(r.width, r.height) && (!overlaps(grow(r, r.height), boxes[0]) || adornment(el, r))) continue
+        const pb = pseudoBox(el, p, s, ps, r, reach, z)
+        if (!pb || boxes.some((b) => overlaps(pb, b) && !adornment?.(el, pb))) return true
       }
     }
   }
   return false
+}
+
+/** Top-document password preflight only. Chromium's v2 observer treats
+ * even one trailing icon as a cover. Require positive evidence for that
+ * exception, and audit the whole field, not just a few clear pixels. */
+export function clearExceptAdornments(el: HTMLInputElement): boolean {
+  if (window !== window.top || !untouched(el)) return false
+  const layer = topLayer()
+  if (!layer || layer.some(t => t.matches("dialog:modal, :fullscreen") || backdropDraws(t))) return false
+  const r = el.getBoundingClientRect()
+  if (r.width < 160 || r.height < 24) return false
+  const edge = r.right - Math.min(88, r.width / 4)
+  let decorated = false
+  const allowed = (node: Element, box: Box) => {
+    if (node.matches("iframe, frame, object, embed, input, select, textarea")) return false
+    const icon = box.left >= edge && box.right <= r.right + 4 && box.right - box.left <= 40 &&
+      box.top >= r.top - 4 && box.bottom <= r.bottom + 4 && box.bottom - box.top <= 40
+    const label = node instanceof HTMLLabelElement && node.control === el &&
+      box.bottom <= r.top + r.height / 4 && box.right - box.left <= r.width / 2
+    if (!icon && !label) return false
+    if (overlaps(box, r)) decorated = true
+    return true
+  }
+  if (obscuredByPage(el, [r], [], allowed) || !decorated) return false
+  const root = el.getRootNode() as Document | ShadowRoot
+  return POINTS.every(([fx, fy]) => {
+    const x = r.left + (edge - r.left) * fx
+    const y = r.top + r.height * fy
+    return root.elementFromPoint(x, y) === el && !paintedOver(el, root, x, y, null)
+  })
 }
 
 /**

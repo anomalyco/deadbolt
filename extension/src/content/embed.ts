@@ -7,9 +7,10 @@
 
 import { scoped } from "./lifetime"
 import type { Approved, Box, FrameBoxes, ToContent } from "../messages"
+import { destination } from "./destination"
 import { visibleNow } from "../ui/dom"
 import type { FormControl } from "./detect"
-import { fillable, throughFrame, visibleBox } from "./fill"
+import { credentialField, fillable, throughFrame, visibleBox } from "./fill"
 import { approvals } from "./approvals"
 import { menuHost, type PageState } from "./inline"
 import { deepQueryAll } from "./shadow"
@@ -91,7 +92,7 @@ async function approve(state: PageState, form: number, measure: boolean, sameSit
   if (state.form() !== form) return null
   // The menu the user picked from isn't closed until the fill arrives.
   const ours = menuHost()
-  const fields = state.targets().filter((f) => fillable(f.el, ours))
+  const fields = state.targets().filter((f) => destination(f.owner.form, f.role === "new-password") && credentialField(f.el, ours))
   if (!fields.length) return null
   const boxes = measure ? await ownBoxes(fields, !sameSite) : undefined
   if (boxes === null || state.form() !== form) return null

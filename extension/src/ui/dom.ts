@@ -87,12 +87,13 @@ export class Dwell {
   private movedAt = -Infinity
   private changes = 0
 
-  constructor(readonly ms = 500) {}
+  constructor(readonly ms = 500, private onChange?: (readyAt: number | null) => void) {}
 
   /** An observer reading taken at `at` (a performance.now() time). */
   seen(visible: boolean, at: number) {
     this.since = visible ? Math.max(at, this.movedAt) : null
     this.changes++
+    this.onChange?.(this.since === null ? null : this.since + this.ms)
   }
 
   /** The menu's frame moved or changed size at `at`. */
@@ -100,6 +101,7 @@ export class Dwell {
     this.movedAt = Math.max(this.movedAt, at)
     if (this.since !== null) this.since = Math.max(this.since, at)
     this.changes++
+    this.onChange?.(this.since === null ? null : this.since + this.ms)
   }
 
   get visible(): boolean {
@@ -227,7 +229,7 @@ const partlyVisible = (e: IntersectionObserverEntry) => (e as IntersectionObserv
  * closed: no v2 visibility, an error or no answer means no. Adapted from
  * Foyer's menu and dialog.
  */
-export function visibleNow(timeoutMs = 1000, target: Element = document.body, partly = false): Promise<boolean> {
+export function visibleNow(timeoutMs = 1000, target: Element = document.body, partly = false, decorated?: () => boolean): Promise<boolean> {
   return new Promise((resolve) => {
     let observer: IntersectionObserver | undefined
     const finish = (visible: boolean) => {
@@ -239,7 +241,16 @@ export function visibleNow(timeoutMs = 1000, target: Element = document.body, pa
     try {
       observer = new IntersectionObserver(
         (entries) => {
-          finish((partly ? partlyVisible : fullyVisible)(entries[entries.length - 1]))
+          const e = entries.at(-1) as (IntersectionObserverEntry & { isVisible?: boolean }) | undefined
+          if (!e) return finish(false)
+          // Only an actual v2 occlusion on a wholly intersecting field may
+          // use a stricter local paint audit. Missing v2 or timeout fails.
+          try {
+            finish((partly ? partlyVisible : fullyVisible)(e) ||
+              (!!decorated && e.isVisible === false && e.intersectionRatio >= 0.99 && decorated()))
+          } catch {
+            finish(false)
+          }
         },
         { threshold: [0, 0.5, 0.9, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
       )
