@@ -935,3 +935,41 @@ describe("stacked filter and wide wrapper shadow hardening", () => {
     }
   })
 })
+
+test("a controlled confirmation can remount during generation, but can't change its rules", async () => {
+  for (const changed of [false, true]) {
+    document.body.innerHTML = `<form><input id=a type=password><input id=b type=password></form>`
+    const boxes = [...document.querySelectorAll("input")]
+    const rect = () => new DOMRect(0, 40, 240, 36)
+    for (const input of boxes) input.getBoundingClientRect = rect
+    const next = boxes[1].cloneNode() as HTMLInputElement
+    next.getBoundingClientRect = rect
+    if (changed) next.maxLength = 5
+    boxes[0].oninput = () => queueMicrotask(() => boxes[1].replaceWith(next))
+    const fields = boxes.map(el => ({ el, role: "new-password" as const, owner: ownerOf(el) }))
+    const result = await fillFields(fields, { newPassword: "Generated-1" }, () => true)
+    expect(result.filled).toEqual(changed ? [] : ["new-password"])
+    expect(next.value).toBe(changed ? "" : "Generated-1")
+    if (!changed) expect(ownValue(next, next.value)).toBe("Generated-1")
+  }
+})
+
+test("a focus handler cannot redirect a password or silently lower its limit", async () => {
+  for (const mutate of [(el: HTMLInputElement) => el.form!.action = "https://other.test/", (el: HTMLInputElement) => el.maxLength = 4]) {
+    document.body.innerHTML = `<form><input type=password></form>`
+    const el = document.querySelector("input")!
+    el.onfocus = () => { mutate(el) }
+    const result = await fillFields([{ el, role: "password", owner: ownerOf(el) }], { password: "Generated-1" }, () => true)
+    expect(result.filled).toEqual([])
+    expect(el.value).toBe("")
+  }
+})
+
+test("removing confirmation during focus stops the first generated write", async () => {
+  document.body.innerHTML = '<form><input type=password><input type=password></form>'
+  const fields = [...document.querySelectorAll("input")].map(el => ({ el, role: "new-password" as const, owner: ownerOf(el) }))
+  fields[0].el.onfocus = () => fields[1].el.remove()
+  const result = await fillFields(fields, { newPassword: "Generated-1" }, () => true)
+  expect(result.filled).toEqual([])
+  expect(fields[0].el.value).toBe("")
+})

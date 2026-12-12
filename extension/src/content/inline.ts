@@ -914,7 +914,7 @@ async function maybeOpenForms(el: FormControl, explicit: boolean) {
  */
 function syncKeyhole(el: Element | null = deepActiveElement()) {
   const role = el instanceof HTMLInputElement && !el.readOnly && !el.disabled && !learning() ? targetFor(el)?.role : undefined
-  if (role && MENU_ROLES.includes(role)) showKeyhole(el as HTMLInputElement, keyholePressed, () => isTop && !!host && mode === "pill")
+  if (role && MENU_ROLES.includes(role) && !(role === "new-password" && state.targets().some(f => f.role === role && f.el.value))) showKeyhole(el as HTMLInputElement, keyholePressed, () => isTop && !!host && mode === "pill")
   else hideKeyhole()
 }
 
@@ -1329,7 +1329,7 @@ export function initMenu(page: PageState) {
         })
         return true
       case "db:generated":
-        keptGenerated(String(message.generated))
+        if (!keptGenerated(message.generated)) void send({ type: "db:generated-edited", generated: message.generated })
         return void respond(true)
       case "db:menu-gone":
         framedGone(false)

@@ -6,7 +6,7 @@ import { approvals } from "../approvals"
 import { deliveredCode } from "../chooser"
 import type { Field, FormControl } from "../detect"
 import { accountChip, formNotSignIn } from "../signin-submit"
-import { adoptValueTag, fillable, fillFields, valueTag, visibleBox } from "../fill"
+import { adoptValueTag, credentialField, fillFields, valueTag, visibleBox } from "../fill"
 import { fillCheck, fillForm, offScreen, takeApproved, type FormsState } from "../formfill"
 import { fitsPattern, rememberGenerated } from "../generate"
 import { learning } from "../learn"
@@ -131,16 +131,17 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   h.clearGesture()
   // In a frame, the menu this fill was picked from is a pill now: Esc or a click here is about nothing of it.
   framedGone(false)
+  // Wait for the pill before consuming the approval. Its original field
+  // constraints and form action must still hold after that animation.
+  if (h.mode() === "pill") await h.pillSettled(700)
   const state = h.state()
   state.rescan()
-  if (state.form() !== message.form) return { filled: [] }
-  // A generated password the boxes' pattern won't take (the page changed it since the menu opened).
-  const genRole = message.intoPassword === true ? "password" : "new-password"
-  const approved = approvals.get(String(message.approval), message.form)
-  if (message.values.newPassword && approved && !fitsPattern(approved, message.values.newPassword, genRole)) return { filled: [], rejected: true }
-  // Only the fields approved for this fill, never one that became fillable since.
+  // Consume before checking a refusal as well. A changed form cannot be
+  // put back later to replay the pick.
   const targets = approvals.take(String(message.approval), message.form, state.targets())
-  if (!targets?.length) return { filled: [] }
+  if (state.form() !== message.form || !targets?.length) return { filled: [] }
+  const genRole = message.intoPassword === true ? "password" : "new-password"
+  if (message.values.newPassword && !fitsPattern(targets, message.values.newPassword, genRole)) return { filled: [], rejected: true }
   if (message.automatic && message.agent) {
     if (formNotSignIn(targets)) return { filled: [] }
     const scope = targets[0].el.form ?? targets[0].el.closest("dialog, [role=dialog], main, [role=main]") ?? document.body
@@ -150,11 +151,6 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
       targets.splice(0, targets.length, ...safe)
     }
   }
-  // Nothing is written while the surface is still folding over the form:
-  // only the settled pill, where this script put it, isn't taken for a cover
-  // (see ownPill). Each write checks again.
-  if (h.mode() === "pill") await h.pillSettled(700)
-  if (state.form() !== message.form) return { filled: [] }
   lastFill = null
   const allFields = state.targets()
   // An approval for just one half of a pair can't complete a generation.
@@ -162,7 +158,7 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
       !targets.some(t => t.role === genRole && t.el === f.el))) return { filled: [] }
   const initialRects = new Map(allFields.map((f) => [f, f.el.getBoundingClientRect()]))
   const { filled, last, written, byField, tooLong } = await fillFields(targets, message.values, (el) =>
-    (!message.values.newPassword || !el.value) && (!message.automatic || !document.hidden) && fillable(el, h.ownPill()), message.intoPassword === true)
+    (!message.values.newPassword || !el.value) && (!message.automatic || !document.hidden) && credentialField(el, h.ownPill()), message.intoPassword === true)
   if (filled.includes(genRole) && message.values.newPassword && typeof message.generated === "string")
     rememberGenerated(message.generated, message.values.newPassword, written)
   if (filled.length) {

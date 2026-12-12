@@ -172,3 +172,53 @@ test("ASP.NET WebForms reset page ignores hidden header login and off-screen foo
   expect(boxes[0].value).toBe("")
   expect(boxes[3].value).toBe("")
 })
+
+test.each([
+  ["reset by path and label", "/reset-password", `<input type=password id=ctl00_ContentPlaceHolder1_NewPassword>`, "change-password", ["new-password"]],
+  ["reset by action", "/account", `<input type=password><button>Set password</button>`, "change-password", ["new-password"]],
+  ["login with a reset link", "/login", `<input type=password><button>Sign in</button><a>Reset password</a>`, "login", ["password"]],
+  ["email first", "/login", `<input autocomplete=username><button>Continue</button>`, "login", ["username"]],
+  ["masked PIN beside password", "/login", `<input type=password name=password><input type=password name=pin maxlength=4><button>Sign in</button>`, "login", ["password", "otp"]],
+  ["current and new on reset path", "/reset-password", `<input type=password aria-labelledby=cur><span id=cur>Existing password</span><input type=password id=NewPassword><button>Change password</button>`, "change-password", ["password", "new-password"]],
+  ["registration", "/signup", `<input type=email><input type=password name=password><input type=password name=confirmPassword><button>Register</button>`, "signup", ["email", "new-password", "new-password"]],
+  ["modal over a page-wide form", "/account", `<header><input type=password autocomplete=current-password></header>
+    <div role=dialog><input type=password id=NewPassword><input type=password placeholder="Repeat password"><button>Change password</button></div>
+    <div role=search><input name=q></div><aside><input type=email></aside>`, "change-password", ["new-password", "new-password"]],
+  ["WebForms with unmarked widgets", "/reset", `<input name=promoCode><input name=giftCardNumber><input name=NewsletterEmail type=email>
+    <input type=password name=ctl00$ContentPlaceHolder1$NewPassword><input type=password name=ctl00$ContentPlaceHolder1$ConfirmPassword>
+    <button>Reset password</button>`, "change-password", ["new-password", "new-password"]],
+] as const)("%s: detector and generator agree", (_name, path, controls, kind, roles) => {
+  page(`<form>${controls}</form>`, path)
+  for (const el of document.querySelectorAll("button, [role=dialog]")) el.getBoundingClientRect = () => new DOMRect(0,0,300,48)
+  const result = scanPage()
+  expect(result.kind).toBe(kind)
+  expect(result.fields.map(f => f.role)).toEqual([...roles])
+  expect(passwordForm(result)?.fields.filter(f => f.role === "new-password").length ?? 0).toBe(roles.filter(r => r === "new-password").length)
+})
+
+test("external overrides, malformed actions and a changed rule invalidate the agent pin", async () => {
+  page(reset.replace("<form>", '<form id="account">') + '<button form=account formaction="https://elsewhere.test/submit">Go</button>')
+  expect(await passwordStep(probe)).toBeNull()
+  page(reset.replace("<form>", '<form action="https://[">'))
+  expect(await passwordStep(probe)).toBeNull()
+  const redirected = page(reset.replace("<form>", '<form id="account">') + '<button form=account formaction="/save">Go</button>')
+  expect(await passwordStep(probe)).toBe(true)
+  document.querySelector("[formaction]")!.setAttribute("formaction", "/other")
+  expect(await passwordStep(prepare)).toBeNull()
+  expect(redirected.every(f => !f.value)).toBe(true)
+  const fields = page(reset.replace("<form>", '<form action="?step=2">'))
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep(prepare)).toEqual({})
+  fields[1].maxLength = 8
+  expect(await passwordStep(fill)).toBeFalsy()
+  fields[1].removeAttribute("maxlength")
+  expect(await passwordStep(fill)).toBeFalsy()
+  expect(fields.every(f => !f.value)).toBe(true)
+})
+
+test("a password delivery is consumed even when two arrive concurrently", async () => {
+  page(reset)
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep(prepare)).toEqual({})
+  expect((await Promise.all([passwordStep(fill), passwordStep(fill)])).filter(Boolean)).toHaveLength(1)
+})

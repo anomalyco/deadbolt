@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Approvals } from "../src/content/approvals"
-import type { Field } from "../src/content/detect"
+import { Approvals, approvals } from "../src/content/approvals"
+import { ownerOf, type Field } from "../src/content/detect"
 
 const field = (role: Field["role"]): Field => {
   const el = document.createElement("input")
@@ -52,4 +52,20 @@ describe("Approvals", () => {
     for (let i = 0; i < 4; i++) a.grant(1, [email])
     expect(a.get(first, 1)).toBeNull()
   })
+})
+
+test("login approvals pin identity, constraints, location and the form action", () => {
+  for (const change of ["id", "pattern", "action", "path"]) {
+    document.body.innerHTML = '<form action="/save"><input id="secret" type=password></form>'
+    const el = document.querySelector("input")!
+    const fields = [{ el, role: "new-password" as const, owner: ownerOf(el) }]
+    const id = approvals.grant(1, fields)
+    const url = location.href
+    if (change === "path") history.replaceState(null, "", "/different")
+    else if (change === "action") el.form!.action = "/different"
+    else el[change as "pattern" | "id"] = "changed"
+    expect(approvals.take(id, 1, fields)).toBeNull()
+    history.replaceState(null, "", url)
+    expect(approvals.get(id, 1)).toBeNull()
+  }
 })

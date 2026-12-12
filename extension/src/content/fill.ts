@@ -11,6 +11,8 @@ import { IDENTIFIER_ROLES, phoneLike, type Box, type FieldRole, type FillValues 
 import { inPlace, masked as isMasked, type Field, type FormControl } from "./detect"
 import { eventTarget, isOwnHost, openRoots, shadowRootOf } from "./shadow"
 import { tag, tagKey } from "./tag"
+import { destination, inputShape } from "./destination"
+import { fitsPattern } from "./generate"
 import { pasteText } from "./typing"
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -255,7 +257,7 @@ export function insetKeepsField(node: Element, clipPath: string, field: Element,
  * unless it is an inset that leaves the whole field showing, see
  * insetKeepsField). No depth limit: every shadow host and slot counts.
  */
-export function hiddenByStyle(el: Element): boolean {
+export function hiddenByStyle(el: Element, credential = false): boolean {
   const own = getComputedStyle(el)
   if (own.visibility === "hidden" || own.visibility === "collapse") return true
   let opacity = 1
@@ -265,7 +267,12 @@ export function hiddenByStyle(el: Element): boolean {
     const style = getComputedStyle(node)
     if (style.display === "none" || style.getPropertyValue("content-visibility") === "hidden") return true
     opacity *= cssNumber(style.opacity) * filterOpacity(style.getPropertyValue("filter"))
-    if (opacity < 0.1) return true
+    if (opacity < (credential ? 1 : 0.1)) return true
+    if (credential && transformed(style)) {
+      const t = style.getPropertyValue("transform")
+      if ((t && t !== "none" && !/^matrix\(1, 0, 0, 1, -?[\d.e+-]+, -?[\d.e+-]+\)$/.test(t)) ||
+          ["rotate", "scale", "offset-path"].some(p => (style.getPropertyValue(p) || "none") !== "none")) return true
+    }
     if (masked(style) || obscuringFilter(style.getPropertyValue("filter"), filters) || (style.getPropertyValue("mix-blend-mode") || "normal") !== "normal") return true
     bent ||= transformed(style)
     const clipPath = style.getPropertyValue("clip-path")
@@ -938,6 +945,16 @@ export function fillable(el: FormControl, ours?: Element | null, paint = true, a
   return !!box && onTop(el, box, ours, paint)
 }
 
+/** Credentials must already be visible, including both ends. Never scroll a
+ * decoy into view during approval or between the focus event and the write. */
+export function credentialField(el: HTMLInputElement, ours?: Element | null): boolean {
+  if (!el.isConnected || el.disabled || el.readOnly || hiddenByStyle(el, true)) return false
+  const r = el.getBoundingClientRect()
+  const box = visibleBox(el)
+  return !!box && r.width >= MIN_SIDE && r.height >= MIN_SIDE &&
+    box.right - box.left >= r.width - 1 && box.bottom - box.top >= r.height - 1 && onTop(el, box, ours)
+}
+
 /**
  * Where a child frame's fields show in this page, given where they show in
  * the frame (`boxes`, in its viewport), or null if any doesn't. The element
@@ -1022,7 +1039,7 @@ export function setInputValue(el: HTMLInputElement, value: string, guard: (el: H
  * would reject it, or keep a cut-off copy.
  */
 export function fits(el: HTMLInputElement, role: FieldRole, value: string): boolean {
-  if (el.maxLength > 0 && value.length > el.maxLength) return false
+  if (el.maxLength >= 0 && value.length > el.maxLength) return false
   return role !== "phone" || phoneLike(value)
 }
 
@@ -1060,28 +1077,33 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
   // now. Pages re-render after the write returns (a microtask, a batched
   // update), so it's the last write's start that's compared, at the field's
   // turn. Its successor has to sit where the field was when the fill began.
-  const single = (f: Field) => !f.split && f.role !== "new-password" && !(intoPassword && f.role === "password")
+  const single = (f: Field) => !f.split
+  const actions = new Map(fields.map(f => [f, destination(f.owner.form)]))
+  const shapes = new Map(fields.map(f => [f, inputShape(f.el)]))
   const was = new Map(fields.filter((f) => f.el.isConnected && single(f)).map((f) => [f.el, f.el.getBoundingClientRect()]))
   let liveAtLastWrite = new Set<HTMLInputElement>()
   const now = (f: Field): Field => {
     const next = !f.el.isConnected && single(f) && liveAtLastWrite.has(f.el) ? successor(f, was.get(f.el)) : null
-    return next ? { ...f, el: next } : f
+    return next && inputShape(next) === shapes.get(f) ? { ...f, el: next } : f
   }
   const checkField = check
   check = (el) => {
     const f = fields.find((x) => x.el === el)
     return checkField(f ? now(f).el : el)
   }
-  const write = (field: Field, value: string, group: Field[] = [field]) => {
-    const f = group.length === 1 ? now(field) : field
-    const all = group.length === 1 ? [f] : group
+  const write = (field: Field, value: string, ready = () => true) => {
+    const f = now(field)
     // A password goes only into a box that masks it, checked again after the
     // focus and keydown a page may answer by unmasking it.
     const secret = f.role === "password" || f.role === "new-password"
-    const ok = (el: HTMLInputElement) => all.every(inPlace) && checkField(el) && (!secret || isMasked(el))
+    const ok = (el: HTMLInputElement) => inPlace(f) && ready() && checkField(el) &&
+      !!actions.get(field) && actions.get(field) === destination(f.owner.form) &&
+      (!secret || (isMasked(el) && inputShape(el) === shapes.get(field) && fits(el, f.role, value))) &&
+      (!secret || !values.newPassword || fitsPattern([f], value, f.role === "password" ? "password" : "new-password"))
     if (!ok(f.el)) return false
     liveAtLastWrite = new Set([...was.keys()].filter((el) => el.isConnected))
     if (!setInputValue(f.el, value, ok)) return false
+    if (secret && f.el.isConnected && f.el.value !== value) return false
     written.push(f.el)
     byField.set(field, f.el)
     return true
@@ -1117,15 +1139,43 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
     await pause()
     const targetRole: FieldRole = intoPassword ? "password" : "new-password"
     const boxes = fields.filter((t) => t.role === targetRole)
-    if (boxes.length && (!intoPassword || boxes.length === 1) && boxes.every((b) => check(b.el))) {
-      const capped = boxes.find((b) => !fits(now(b).el, targetRole, values.newPassword!))
-      if (capped) noteTooLong(now(capped).el, targetRole, values.newPassword)
-      else {
-        let i = 0
-        while (i < boxes.length && write(boxes[i], values.newPassword, boxes)) i++
-        if (i === boxes.length) {
+    const password = values.newPassword
+    if (boxes.length && (!intoPassword || boxes.length === 1) && boxes.every(b => inPlace(b) && check(b.el) && isMasked(b.el))) {
+      const capped = boxes.find(b => !fits(b.el, targetRole, password))
+      if (capped) noteTooLong(capped.el, targetRole, password)
+      else if (fitsPattern(boxes, password, targetRole)) {
+        // Only a write in this batch can explain a remount. Re-resolve a
+        // unique, identically constrained sibling at the original position;
+        // the caller's guard still gets the actual node (agent pins are exact).
+        const live = [...boxes]
+        const start = written.length
+        let complete = true
+        for (let i = 0; i < boxes.length; i++) {
+          // A focus handler may have removed or changed another box.
+          const ready = () => live.every((slot, j) =>
+            inPlace(slot) && inputShape(slot.el) === shapes.get(boxes[j]) &&
+            (j < i ? slot.el.value === password : checkField(slot.el)))
+          if (!write(boxes[i], password, ready)) { complete = false; break }
+          await Promise.resolve()
+          for (let j = 0; j < boxes.length; j++) {
+            const original = boxes[j]
+            const slot = live[j]
+            const next = slot.el.isConnected ? slot.el : successor(slot, was.get(original.el))
+            if (!next || !was.has(original.el) || inputShape(next) !== shapes.get(original) ||
+                (j <= i && next.value !== password) || (j > i && next.value)) { complete = false; break }
+            live[j] = { ...slot, el: next }
+            if (!inPlace(live[j])) { complete = false; break }
+            if (j <= i) {
+              adoptValueTag(next, valueTag(password))
+              byField.set(original, next)
+              written[start + j] = next
+            }
+          }
+          if (!complete) break
+        }
+        if (complete) {
           filled.push(targetRole)
-          last = boxes[i - 1].el
+          last = written.at(-1)
         }
       }
     }
@@ -1141,7 +1191,7 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
       if (whole) {
         const code = values.totp
         let i = 0
-        while (i < boxes.length && write(boxes[i], code[i], boxes)) i++
+        while (i < boxes.length && write(boxes[i], code[i], () => boxes.every(inPlace))) i++
         // A component that takes the code only as a paste (its boxes turn a
         // written digit down): the code goes to the first box as a paste,
         // after the same checks, and counts only if every box then shows it.
