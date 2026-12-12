@@ -307,6 +307,20 @@ pub enum Command {
         #[serde(default)]
         by_vault: bool,
     },
+    /// Imports a KeePass `.kdbx` database, as Passbolt exports it (KDBX 3.1;
+    /// KeePassXC's 4.x too). The daemon opens `path` with `passphrase` (empty
+    /// for a database protected by a key file alone) and, when the database
+    /// has one, `key_file`. Same rules as `import`:
+    /// duplicates are skipped, `apply` writes every new item or none, and
+    /// nothing is written without it. Replies `import`.
+    ImportKeepass {
+        vault: Option<String>,
+        path: String,
+        passphrase: Secret,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_file: Option<String>,
+        apply: bool,
+    },
     /// A new random password of `length` characters (8 to 256): letters and
     /// digits, and symbols if `symbols`, honoring `url`'s vendored site rules
     /// when given. Needs no unlock; replies `password`.
@@ -822,7 +836,8 @@ impl Command {
             | Self::RecoveryRotate { .. }
             | Self::RemoteSet { .. }
             | Self::Recover { .. }
-            | Self::Import { .. } => P::SECRET,
+            | Self::Import { .. }
+            | Self::ImportKeepass { .. } => P::SECRET,
             // An SSH private key, which never touches the vault.
             Self::SshInspect { .. } => Policy {
                 client_secret: true,
@@ -970,6 +985,7 @@ impl Command {
             Self::ItemRemove { .. } => "item-remove",
             Self::ItemRestore { .. } => "item-restore",
             Self::Import { .. } => "import",
+            Self::ImportKeepass { .. } => "import-keepass",
             Self::Generate { .. } => "generate",
             Self::SiteLogins { .. } => "site-logins",
             Self::SiteFill { .. } => "site-fill",

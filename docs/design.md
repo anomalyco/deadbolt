@@ -305,9 +305,11 @@ enter its dependency graph.
   `agent.sock` links forward to `daemon.sock` (`crates/cli/src/daemon/legacy.rs`).
 - **Agent-first CLI:** works from flags, `DEADBOLT_PASSPHRASE`, and stdin
   (`field=-`, `--passphrase-stdin`), prompting only on an interactive TTY.
-- **Imports (`deadbolt import [FILE] [--by-vault] [--dry-run]`):** imports
-  1Password `.1pux`/`.csv`, Apple Passwords `.csv`, Bitwarden `.json`, and
-  generic CSVs. Carries attachments (`<= 10 MiB`), `sign-in-with` links,
+- **Imports (`deadbolt import [FILE] [--by-vault] [--key-file] [--dry-run]`):**
+  imports 1Password `.1pux`/`.csv`, Apple Passwords `.csv`, Bitwarden `.json`,
+  KeePass `.kdbx` (Passbolt's export included; the daemon opens it with its own
+  passphrase or key file), and generic CSVs. Carries attachments (`<= 10 MiB`),
+  `sign-in-with` links,
   `@password-changed` dates, favorites, and tags/folders; records hidden
   `@source` registers (`1password/<account>/<vault>/<item>` and
   `<updatedAt>:<digest>:import`) so re-importing a newer `.1pux` updates

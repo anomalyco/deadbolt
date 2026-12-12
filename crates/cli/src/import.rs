@@ -1,7 +1,9 @@
 //! Import: maps another password manager's export to deadbolt items. The
-//! daemon runs it for `Command::Import`; the format is detected from the
-//! text: Bitwarden's JSON, 1Password's 1PUX `export.data` or CSV, Apple
-//! Passwords' CSV, or any CSV with recognizable columns.
+//! daemon runs it for `Command::Import`, and for `Command::ImportKeepass`
+//! when the export is a KeePass `.kdbx` database. For the text exports the
+//! format is detected from the content: Bitwarden's JSON, 1Password's 1PUX
+//! `export.data` or CSV, Apple Passwords' CSV, or any CSV with recognizable
+//! columns.
 //!
 //! Everything is mapped and validated before anything is written. Nothing
 //! here prints a field value: JSON is parsed untyped so parse errors cannot
@@ -11,6 +13,7 @@
 
 mod bitwarden;
 mod csv;
+pub mod keepass;
 pub mod onepassword;
 pub mod tags;
 

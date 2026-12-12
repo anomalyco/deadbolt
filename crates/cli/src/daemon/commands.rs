@@ -487,6 +487,37 @@ impl Daemon {
                 }
                 Ok(Reply::Import { report, created })
             }
+            Command::ImportKeepass {
+                vault,
+                path,
+                passphrase,
+                key_file,
+                apply,
+            } => {
+                // Mapping needs no session: it runs before taking the lock.
+                let parsed = crate::import::keepass::import(
+                    std::path::Path::new(&path),
+                    passphrase.expose(),
+                    key_file.as_deref().map(std::path::Path::new),
+                )?;
+                drop((passphrase, path, key_file));
+                let (report, created) = self.with(|s| {
+                    let (report, created) =
+                        super::import::import(s, vault.as_deref(), parsed, apply, false)?;
+                    let created = created
+                        .into_iter()
+                        .map(|(id, words)| crate::protocol::CreatedVault {
+                            vault: s.vault_info(&id),
+                            recovery_kit: crate::protocol::Secret::new(words.as_str()),
+                        })
+                        .collect();
+                    Ok((report, created))
+                })?;
+                if apply {
+                    self.sync_now.notify_one();
+                }
+                Ok(Reply::Import { report, created })
+            }
             Command::SendCreate {
                 secret,
                 sealed,
