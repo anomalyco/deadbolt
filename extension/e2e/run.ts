@@ -1543,7 +1543,8 @@ async function shotAround(page: Page, name: string, frame: Frame, include?: stri
 const POPUP_WIDTH = 376
 
 async function popup(run: Run, tabPrefix: string, name?: string): Promise<Page> {
-  const page = await run.context.newPage()
+  const page = run.context.pages().find(p => p.url() === "about:blank") ?? await run.context.newPage()
+  await page.bringToFront()
   await page.setViewportSize({ width: POPUP_WIDTH, height: 420 })
   await page.goto(`chrome-extension://${ID}/popup.html`)
   await page.evaluate(async (prefix) => {
@@ -1871,7 +1872,7 @@ async function generator(scheme: Scheme) {
     await page.goto(`${site}/signup/pattern`)
     const fitted = await generateIn(run, page)
     const shaped = (await hostLog(run)).filter((r) => r.type === "generate").at(-1)
-    check(!!fitted && /^[a-z0-9]{16,24}$/.test(fitted), `a password for [a-z0-9]{16,24} fits it (${fitted})`)
+    check(!!fitted && /^[a-z0-9]{16,24}$/.test(fitted), "a password for [a-z0-9]{16,24} fits it")
     check(shaped?.allowed === "0123456789abcdefghijklmnopqrstuvwxyz" && shaped.minLength === 16 && shaped.maxLength === 24, `the host is asked for the pattern's characters and lengths (${JSON.stringify(shaped)})`)
 
     // No generator row for a field that allows only weak passwords, or a pattern outside the subset.
@@ -2691,7 +2692,7 @@ async function coveredMenu() {
       } else {
         check(password === "" && (await fillCount(run)) === before, `a menu made ${name} fills nothing and asks the host for nothing`)
         const foot = await footText(menu)
-        check(foot.includes("covered") || (name.startsWith("reveal") && foot.includes("in a moment")), `and says it's covered (${foot})`)
+        check(foot.includes("covered") || (name.startsWith("reveal") && (await menu.locator("#live").innerText()).includes("Choose again")), `and says it's covered (${foot})`)
         // Focus is in the menu, which by now has been in plain view for a
         // while: after the refused press, the user's next Enter there must not pick.
         const focused = await menu.evaluate(() => document.hasFocus())
@@ -3083,7 +3084,7 @@ async function viewportResize() {
     await menu.locator("button.row").first().click()
     await Bun.sleep(1200)
     check((await page.inputValue("#password")) === "" && (await fillCount(run)) === 1, `a menu the page moved 200 ms before the press fills nothing (${await footText(menu)})`)
-    check((await footText(menu)).includes("in a moment"), "and asks for the pick again")
+    check((await menu.locator("#live").textContent())?.includes("Choose again") === true, "and asks for another pick without resizing the menu")
 
     // The page moves the form further than the viewport changed, on the resize itself.
     await page.goto(`${site}/centred`)
@@ -6940,6 +6941,102 @@ async function lifecycle() {
     await close(run)
   }
 }
+/** A second manager's controls live outside the form, in closed shadow roots. */
+async function decoratedLogin() {
+  const run = await launch()
+  const page = await run.context.newPage()
+  const url = "https://www.acme.test/myaccount/login/"
+  try {
+    await page.route(url, route => route.fulfill({ contentType: "text/html", body: `
+      <style>input{display:block;width:360px;height:40px;margin:18px;padding-right:90px}
+      label,button{position:absolute}label{left:35px;background:white;font:12px sans-serif}
+      .eye{width:24px;height:24px;left:350px;top:92px}</style>
+      <form><h1>Sign in</h1>
+      <input id=user autocomplete=username><label for=user>Username</label>
+      <input id=pw type=password autocomplete=current-password><label for=pw>Password</label>
+      <button type=button class=eye aria-label="Show password">◉</button><button>Sign in</button></form>
+      <script>
+      customElements.define("manager-badge", class extends HTMLElement {
+        connectedCallback() {
+          this.attachShadow({mode:'closed'}).innerHTML='<button style="width:24px;height:24px">1</button>'
+        }
+      })
+      for(const el of document.querySelectorAll("input")) {
+        const box=el.getBoundingClientRect()
+        el.nextElementSibling.style.top=box.top-8+"px"
+        const badge=document.createElement('manager-badge')
+        badge.style.cssText="position:fixed;left:"+(box.right-60)+"px;top:"+(box.top+10)+"px;width:24px;height:24px;z-index:99"
+        document.body.append(badge)
+        if(el.id==='pw') {
+          const eye=document.querySelector(".eye")
+          eye.style.left=box.right-28+"px"
+          eye.style.top=box.top+10+"px"
+        }
+        // A controlled input's tracker must see the native write as a change.
+        const native=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")
+        let tracked=""
+        Object.defineProperty(el,"value",{get:native.get,set(v){tracked=v;native.set.call(this,v)}})
+        el.oninput=()=>{if(el.value!==tracked)el.dataset.accepted="yes";tracked=el.value}
+        el.onchange=()=>el.dataset.changed="yes"
+      }
+      </script>` }))
+    await page.goto(url)
+    const menu = await menuOn(page, "#user")
+    if (!menu) return
+    check(await menu.locator("#rows").getAttribute("aria-busy") === null, "visible menu advertises readiness after the dwell")
+    // Both rows still match. A filter that animates nothing must not
+    // invalidate a press on the same visible row.
+    await page.keyboard.type("a")
+    await page.waitForTimeout(100)
+    check(await menu.locator("#rows").getAttribute("aria-busy") === null, "unchanged matches preserve the settled pick")
+    await menu.locator("button.row").first().click()
+    check(!!await until("controlled login", async () => await page.inputValue("#pw") === "correct horse") &&
+      await page.inputValue("#user") === "alex@acme.test" &&
+      await page.locator('input[data-accepted=yes][data-changed=yes]').count() === 2,
+      "a pick under Username fills both controlled boxes beside shadow badges, floating labels and the eye")
+    check(await fillCount(run) === 1, "one settled pick requested one fill")
+  } finally { await close(run) }
+}
+
+/** Kept id survives a controlled confirmation remount and a same-document submit. */
+async function spaReset() {
+  const origin = "https://www.acme.test"
+  const run = await launch({ saved: origin, offerToSignIn: true })
+  const page = await run.context.newPage()
+  try {
+    const url = origin + "/reset-password"
+    await page.route(url, route => route.fulfill({ contentType: "text/html", body: `
+      <style>input{display:block;width:320px;height:40px;margin:18px}</style>
+      <main><h1>Reset your password</h1><form>
+      <input id=new type=password aria-label="New password">
+      <input id=confirm type=password aria-label="Repeat password">
+      <button type=button>Update password</button></form></main>
+      <script>
+      document.querySelector("#new").oninput=()=>queueMicrotask(()=>{
+        const el=document.querySelector("#confirm")
+        el.replaceWith(el.cloneNode())
+      })
+      document.querySelector("button").onclick=()=>{
+        document.querySelector("main").innerHTML="<h1>Password updated!</h1>"
+        history.pushState({}, "", "/dashboard")
+      }
+      </script>` }))
+    await page.goto(url)
+    const value = await generateIn(run, page)
+    if (!value) return
+    await until("generation recorded", () => run.worker.evaluate(() => (globalThis as unknown as { __answered: string[] }).__answered.includes("db:generated")))
+    await page.click("#new")
+    await page.click("#confirm")
+    check(await page.inputValue("#new") === value && await page.inputValue("#confirm") === value &&
+      !await extensionFrame(page, "menu.html")?.getByText("Use a strong password").isVisible(),
+      "returning to the generated pair leaves confirmation unobstructed")
+    await page.click("button")
+    const surface = await saveSurface(page, "SPA save offer", 10000)
+    check(!!surface && await badge(run, origin) === "1", "a SPA success banner and pushState lead to a save card")
+    check(!(await hostLog(run)).some(r => r.type === "save"), "the SPA never saves on its own")
+  } finally { await close(run) }
+}
+
 /** WebForms: the whole page is one form; the eye sits over the input's right padding. */
 async function resetPassword() {
   const origin = "https://www.acme.test"
@@ -7002,6 +7099,8 @@ async function resetPassword() {
     const fill = p.getByRole("button", { name: "Fill", exact: true }).first()
     await fill.click()
     await until("toolbar fill finishes", async () => p.isClosed() || await p.locator("#error").isVisible())
+    check(!p.isClosed() && (await p.locator("#error").innerText()).includes("needs a new password") &&
+      await fillCount(run) === 0, "reset-only popup explains generation before requesting any saved value")
     if (!p.isClosed()) await p.close()
     await page.bringToFront()
     check(await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>("footer input, main input[type=password]")].every(el => !el.value)), "toolbar Fill leaves the newsletter and reset fields empty")
@@ -7024,20 +7123,26 @@ async function resetPassword() {
     const eyes = await page.addStyleTag({ content: ".gb-icon{display:none}" })
     check((await probe())?.state === "ready", "the reset pair without eyes passes preflight")
     await eyes.evaluate(el => el.parentNode!.removeChild(el))
-    for (const css of [".gb-icon{right:46%}", ".gb-icon::before{position:absolute;right:80px;background:red;width:100px}", ".gb-form-control{opacity:.5}", "main::after{content:'';position:absolute;inset:0;pointer-events:none;background:white}"]) {
+    for (const css of [".gb-icon{right:46%}", ".gb-icon::before{position:absolute;right:80px;background:red;width:100px}", ".gb-form-control{opacity:.5}", ".gb-form-control{transform:scale(.85)}",
+      ".gb-form-control{clip-path:inset(30%)}", ".gb-form-control{position:fixed;top:-100px}",
+      ".gb-form-field::after{content:'';position:absolute;inset:0;opacity:0}", "main::after{content:'';position:absolute;inset:0;pointer-events:none;background:white}"]) {
       const cover = await page.addStyleTag({ content: css })
       check((await probe())?.state === "no_sign_in", `refuse ${css}`)
       await cover.evaluate(el => el.parentNode!.removeChild(el))
     }
     const extra = await page.evaluateHandle(() => {
-      const badge = document.createElement("span")
+      const badge = document.createElement("manager-badge")
+      badge.attachShadow({ mode: "closed" }).innerHTML = '<button style="height:24px;width:24px">1</button>'
       const r = document.querySelector("input[id$=NewPassword]")!.getBoundingClientRect()
       badge.style.cssText = `position:absolute;z-index:9999;background:white;left:${r.right - 62}px;top:${r.top + 5}px;width:24px;height:24px`
       document.body.append(badge)
       return badge
     })
-    check((await probe())?.state === "no_sign_in", "an independent manager badge covering the control still blocks agent fill")
-    await extra.evaluate(el => el.remove())
+    check((await probe())?.state === "ready", "a closed-shadow manager badge beside the eye leaves the field visible")
+    const original = await extra.evaluate(el => el.style.left)
+    await extra.evaluate(el => { el.style.left = "310px" })
+    check((await probe())?.state === "no_sign_in", "the same badge over the body blocks agent fill")
+    await extra.evaluate((el, left) => { el.style.left = left }, original)
     const candidate = await probe()
     check(candidate?.state === "ready", "the reset pair with both eyes passes agent preflight")
     if (candidate?.state === "ready") {
@@ -7119,6 +7224,8 @@ async function resetPassword() {
 const scenarios: Record<string, (scheme: Scheme) => Promise<void>> = { fillAndTotp, savePrompt, savedInPage, generator, signInWith, locked, notInstalled, formsSurface, a11y, a11yStates }
 const once: Record<string, () => Promise<void>> = {
   resetPassword,
+  decoratedLogin,
+  spaReset,
   chooserSignIn: () => chooserEntry("offer"),
   chooserPopupFill: () => chooserEntry("popup"),
   narrowCornerOffer: () => chooserEntry("narrow"),
