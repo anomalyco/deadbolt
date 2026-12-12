@@ -173,6 +173,10 @@ body {
   cursor: pointer;
 }
 
+.rows[aria-busy="true"] .row {
+  cursor: progress;
+}
+
 /* The row's site tile: 26px, 7px round. */
 .row .avatar {
   width: 26px;
