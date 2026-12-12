@@ -69,3 +69,15 @@ test("login approvals pin identity, constraints, location and the form action", 
     expect(approvals.get(id, 1)).toBeNull()
   }
 })
+
+test("login approvals allow unchanged cross-origin login actions while still refusing mutations", () => {
+  document.body.innerHTML = '<form action="https://auth.other.example/login"><input id="pw" type=password></form>'
+  const el = document.querySelector("input")!
+  const fields = [{ el, role: "password" as const, owner: ownerOf(el) }]
+  const ok = approvals.grant(1, fields)
+  expect(approvals.take(ok, 1, fields)).toEqual(fields)
+
+  const changed = approvals.grant(2, fields)
+  el.form!.action = "https://evil.example/steal"
+  expect(approvals.take(changed, 2, fields)).toBeNull()
+})

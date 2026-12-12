@@ -5,12 +5,17 @@ export const inputShape = (el: HTMLInputElement) => JSON.stringify([
 
 /** The effective form action and every submit override, including external
  * form= buttons. Empty actions use the document URL, relative ones the base.
- * A malformed or foreign destination is never a place to write credentials. */
-export function destination(form: HTMLFormElement | null): string | null {
+ * With `sameOrigin` (default, for password setting), a foreign destination is
+ * refused; otherwise any credential-free HTTP(S) destination is pinned verbatim
+ * so user-picked cross-origin login forms still fill while post-approval
+ * mutations are refused. */
+export function destination(form: HTMLFormElement | null, sameOrigin = true): string | null {
   if (!form) return location.origin
   const resolve = (raw: string | null) => {
     const url = new URL(raw || location.href, document.baseURI)
-    return url.protocol === location.protocol && url.origin === location.origin && !url.username && !url.password ? url.href : null
+    if (url.username || url.password) return null
+    if (sameOrigin) return url.protocol === location.protocol && url.origin === location.origin ? url.href : null
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null
   }
   try {
     const action = resolve(Element.prototype.getAttribute.call(form, "action"))
