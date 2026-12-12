@@ -44,10 +44,11 @@ pub fn is_shortcut(ev: &KeyEvent) -> bool {
 /// others. The fallback used to ask for ⌘ everywhere, so off macOS the
 /// shortcut the app names (Ctrl+Shift+Space) did nothing inside Deadbolt.
 fn is_default_shortcut(ev: &KeyEvent, macos: bool) -> bool {
+    // Off macOS Rune sets `cmd` with Ctrl, so the other key there is Super.
     let (primary, other) = if macos {
         (ev.mods.cmd, ev.mods.ctrl)
     } else {
-        (ev.mods.ctrl, ev.mods.cmd)
+        (ev.mods.ctrl, ev.mods.logo)
     };
     ev.key == Key::Text(" ".into()) && primary && !other && ev.mods.shift && !ev.mods.alt
 }
@@ -312,12 +313,16 @@ mod tests {
     /// each platform: ⇧⌘Space on macOS, Ctrl+Shift+Space elsewhere.
     #[test]
     fn the_fallback_is_the_default_shortcut_on_each_platform() {
+        // As each platform reports them: ⌘ with Super on macOS, and `cmd`
+        // with Ctrl elsewhere.
         let cmd = Mods {
             cmd: true,
+            logo: true,
             shift: true,
             ..Mods::default()
         };
         let ctrl = Mods {
+            cmd: true,
             ctrl: true,
             shift: true,
             ..Mods::default()
@@ -333,8 +338,8 @@ mod tests {
             for extra in [
                 Mods { alt: true, ..own },
                 Mods {
-                    cmd: true,
                     ctrl: true,
+                    logo: true,
                     ..own
                 },
                 Mods {

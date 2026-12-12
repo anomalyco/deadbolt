@@ -25,6 +25,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use zeroize::Zeroizing;
 
 use crate::daemon::{Failure, Job};
+use crate::keys::{ctrl, ctrl_tab};
 use crate::model::{App, Screen, VaultPane};
 use crate::onboarding::sentence;
 use crate::view::theme::kind_noun;
@@ -871,7 +872,7 @@ impl App {
         if !self.edits() {
             return None;
         }
-        let plain = !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl;
+        let plain = !ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods);
         let chord = |c| ev.is_command(c) && plain;
         if self.editing() {
             // The type list's keys, wherever focus is while it shows.
@@ -886,7 +887,7 @@ impl App {
                 }
                 _ if chord('o') => self.open_form_site(tx),
                 Key::Escape => self.cancel_edit(),
-                Key::Tab if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
+                Key::Tab if ctrl_tab(ev) => {
                     self.step_kind(if ev.mods.shift { -1 } else { 1 }, tx);
                 }
                 _ if chord('s') => self.save(),
@@ -943,7 +944,7 @@ impl App {
     /// to the clipboard concealed and clears with the countdown, as a copied
     /// item's password does.
     pub fn copy_secret_input(&mut self, field: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !ev.is_command('c') || ev.mods.shift || ev.mods.alt || ev.mods.ctrl {
+        if !ev.is_command('c') || ev.mods.shift || ev.mods.alt || ctrl(ev.mods) {
             return false;
         }
         let Some(form) = self.edit.form.as_ref() else {
@@ -973,7 +974,7 @@ impl App {
             self.copy_base_password(tx);
             return true;
         }
-        let plain = !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl;
+        let plain = !ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods);
         if ev.is_command('o') && plain {
             self.open_form_site(tx);
             return true;
@@ -981,9 +982,7 @@ impl App {
         let cmd_enter = ev.mods.cmd && plain;
         match (&ev.key, field) {
             (Key::Escape, _) => self.cancel_edit(),
-            (Key::Tab, _) if ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-                self.step_kind(if ev.mods.shift { -1 } else { 1 }, tx)
-            }
+            (Key::Tab, _) if ctrl_tab(ev) => self.step_kind(if ev.mods.shift { -1 } else { 1 }, tx),
             // A secret's text area submits ⌘⏎ itself (its `on_submit` saves);
             // other ⌘ and ⌃ chords would submit too, so they do nothing.
             (Key::Enter, Field::SecretLines) if cmd_enter => return false,

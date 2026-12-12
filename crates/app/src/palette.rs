@@ -12,7 +12,7 @@ mod view;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
-use crate::keys::{chord, plain};
+use crate::keys::{chord, ctrl, plain};
 use crate::model::{App, VaultPane, copy_label, has_code, is_secret};
 
 pub use view::{top, view};
@@ -447,9 +447,9 @@ impl App {
 pub(crate) fn type_into(edit: &mut TextEdit, ev: &KeyEvent) -> bool {
     let mods = ev.mods;
     match &ev.key {
-        Key::Text(t) if !mods.cmd && !mods.ctrl && !mods.alt => edit.insert(t),
+        Key::Text(t) if !mods.cmd && !ctrl(mods) && !mods.alt => edit.insert(t),
         Key::Backspace if edit.text.is_empty() => return false,
-        Key::Backspace if plain(ev) || (mods.cmd && !mods.shift && !mods.alt && !mods.ctrl) => {
+        Key::Backspace if plain(ev) || (mods.cmd && !mods.shift && !mods.alt && !ctrl(mods)) => {
             let mut text = edit.text.clone();
             if mods.cmd {
                 text.clear();
@@ -478,12 +478,12 @@ fn shortcut_action(ev: &KeyEvent) -> Option<Action> {
         return Some(Action::Trash);
     }
     match &ev.key {
-        Key::Enter if !ev.mods.cmd && !ev.mods.ctrl => match (ev.mods.shift, ev.mods.alt) {
+        Key::Enter if !ev.mods.cmd && !ctrl(ev.mods) => match (ev.mods.shift, ev.mods.alt) {
             (true, false) => Some(Action::Username),
             (false, true) => Some(Action::Code),
             _ => None,
         },
-        Key::Backspace if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl => {
+        Key::Backspace if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods) => {
             Some(Action::Delete)
         }
         _ if chord(ev, 'o') => Some(Action::Open),

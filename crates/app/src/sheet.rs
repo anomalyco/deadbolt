@@ -14,6 +14,8 @@ pub fn columns(s: &App, k: &Kit) -> El {
     let entries: Vec<(&[&str], &str)> = SHORTCUTS
         .iter()
         .filter(|(_, label)| *label != "Quick panel" || quick.is_some())
+        // Off macOS Ctrl+1–4 are the sections (`keys::section_shortcut`).
+        .filter(|(_, label)| *label != "Jump to an item" || cfg!(target_os = "macos"))
         .map(|(caps, label)| (*caps, *label))
         .collect();
     let half = entries.len().div_ceil(2);
@@ -29,6 +31,7 @@ pub fn columns(s: &App, k: &Kit) -> El {
                 c.child(
                     row()
                         .w_full()
+                        .gap(8.0)
                         .center_y()
                         .child(
                             text((*label).to_owned())
@@ -57,7 +60,12 @@ pub fn view(s: &App, k: &Kit) -> Option<El> {
         .key("sheet")
         .role("dialog")
         .label("Keyboard shortcuts")
-        .w(500.0)
+        // Off macOS the keycaps are words (Ctrl, Shift), a little wider.
+        .w(if cfg!(target_os = "macos") {
+            500.0
+        } else {
+            520.0
+        })
         .padding(20.0)
         .gap(16.0)
         .radius(12.0)

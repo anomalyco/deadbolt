@@ -4,6 +4,7 @@
 use rune::{KeyEvent, Tx};
 
 use super::Form;
+use crate::keys::ctrl;
 use crate::model::App;
 
 impl Form {
@@ -31,7 +32,7 @@ impl Form {
 }
 
 pub(crate) fn is_copy_current_shortcut(ev: &KeyEvent) -> bool {
-    ev.is_command('c') && ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl
+    ev.is_command('c') && ev.mods.shift && !ev.mods.alt && !ctrl(ev.mods)
 }
 
 impl App {
