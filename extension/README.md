@@ -78,7 +78,9 @@ learning sessions (what a step records, and that no typed value leaves it).
 profiles: one creates a vault and saves a login, shows a code (Add device),
 the other joins with it and chooses its passphrase, and logins replicate both
 ways over n0's relays (it needs the network). Its build (`--e2e-device`) has a
-fast passphrase KDF.
+fast passphrase KDF. `bun run e2e:device --idle-reset` uses one fresh profile
+instead: it generates a reset password, waits 36 seconds with the vault page
+closed, submits via `form.submit()`, and accepts the save offer after redirect.
 
 `bun run e2e` loads an e2e build of the extension (`scripts/build.ts --e2e`,
 which e2e/run.ts makes for itself) in headless Chromium with fresh
