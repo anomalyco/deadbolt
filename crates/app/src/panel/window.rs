@@ -4,11 +4,14 @@
 //! The window is Rune's launcher panel: it takes keys without activating
 //! Deadbolt and opens under the pointer. Clicking away dismisses the search
 //! picker, while pending approval cards stay floating and shrink the window
-//! tightly to the card. The shortcut itself is `crate::shortcut`.
+//! tightly to the card. On Linux, where a launcher panel is an ordinary
+//! window, the panel is a Rune overlay instead (`overlay`). The shortcut
+//! itself is `crate::shortcut`.
 
 use rune::{
-    Align, AppHandle, ConfiguredWindowOptions, DisplayTarget, Key, KeyEvent, MenuError, MenuItem,
-    OverlayPlacement, ScreenEdge, Shortcut, WindowOptions,
+    Align, AppHandle, ConfiguredOverlay, ConfiguredWindowOptions, Cx, DisplayTarget, El, Key,
+    KeyEvent, KeyPolicy, MenuError, MenuItem, OverlayHandle, OverlayInput, OverlayOptions,
+    OverlayPlacement, OverlaySpec, ScreenEdge, Shortcut, WindowOptions,
 };
 
 use deadbolt_proto::daemon::AskPrompt;
@@ -85,6 +88,109 @@ pub fn spec(app: rune::App<App>) -> rune::WindowSpec<App> {
     spec
 }
 
+/// Whether the panel is an overlay rather than a window: on Linux, in a
+/// live run. There `launcher_panel` is an ordinary window, which the
+/// compositor decorates, tiles or blurs like any other and which whatever
+/// summoned it takes focus straight back from. An overlay is a layer-shell
+/// surface on Wayland, override-redirect on X11, and falls back to a bare
+/// toplevel on a compositor with neither (GNOME).
+pub fn overlay_host(live: bool) -> bool {
+    live && cfg!(target_os = "linux")
+}
+
+/// The panel as an overlay (`overlay_host`): the whole display under the
+/// pointer, taking keys when shown, with the card where `PLACE` puts the
+/// window (`overlay_view`). Covering the display keeps the pointer over it,
+/// so a desktop whose focus follows the mouse (Hyprland) can't take the keys
+/// back as soon as the pointer moves.
+pub fn overlay() -> ConfiguredOverlay<App> {
+    OverlaySpec::new("Deadbolt", super::SIZE, overlay_view)
+        .options(OverlayOptions {
+            placement: Some(OverlayPlacement::FullScreen),
+            display: PLACE.0,
+            keys: KeyPolicy::OnDemand,
+            input: OverlayInput::Regions,
+            ..OverlayOptions::default()
+        })
+        .setup(super::setup)
+        .poll(|s, now, tx| s.poll(now, tx))
+        .on_key(|s, ev, tx| s.panel_key(ev, tx))
+        .on_focus(|s, focused, tx| s.panel_focus(focused, tx))
+}
+
+/// The overlay's view: the panel as its window would show it, over a clear
+/// backdrop that closes the search panel when clicked, as clicking away from
+/// the window does on macOS. With an approval card up the backdrop takes no
+/// clicks, so they reach the windows behind it while the card waits.
+pub fn overlay_view(s: &App, cx: &mut Cx<App>) -> El {
+    let ask = s.shown_ask().is_some();
+    let w = if ask { ASK_WINDOW_W } else { super::SIZE.0 };
+    let (display_w, _) = cx.window_size();
+    let OverlayPlacement::Edge { margin: top, .. } = PLACE.1 else {
+        unreachable!("the panel opens at an edge")
+    };
+    let mut backdrop = rune_kit::scrim_tx("panel-backdrop", |s: &mut App, tx| {
+        if s.shown_ask().is_none() {
+            s.dismiss(tx);
+        }
+    });
+    if !ask {
+        backdrop = backdrop.hit();
+    }
+    let panel = super::view::panel(s, cx);
+    rune::el().w_full().h_full().child(backdrop).child(
+        rune::el()
+            .absolute(((display_w - w) / 2.0).max(0.0), top)
+            .w(w)
+            .child(panel)
+            .hit(),
+    )
+}
+
+/// What shows the panel: its own `App`'s window, or an overlay (`overlay_host`).
+#[derive(Clone)]
+enum Host {
+    Window(AppHandle<App>),
+    Overlay(OverlayHandle<App>),
+}
+
+impl Host {
+    fn update(&self, f: impl FnOnce(&mut App, &mut rune::Tx) + Send + 'static) {
+        match self {
+            Host::Window(panel) => panel.update(f),
+            Host::Overlay(panel) => panel.update(f),
+        }
+    }
+
+    /// Shown and given the keys, placed as `PLACE` first when `place`.
+    fn show(&self, place: bool) {
+        let (display, placement) = PLACE;
+        match self {
+            Host::Window(panel) => {
+                if place {
+                    panel.place(display, placement);
+                }
+                panel.open();
+            }
+            Host::Overlay(panel) => {
+                // It covers the display; `overlay_view` places the card.
+                if place {
+                    panel.set_display(display);
+                }
+                panel.show();
+                panel.request_keys();
+            }
+        }
+    }
+
+    fn hide(&self) {
+        match self {
+            Host::Window(panel) => panel.hide(),
+            Host::Overlay(panel) => panel.hide(),
+        }
+    }
+}
+
 /// Both windows, so each can reach the other (`App::windows`; in the main
 /// window None headless and in tests): the main window summons the panel and
 /// changes its shortcut, the panel places and hides itself and opens the main
@@ -93,12 +199,29 @@ pub fn spec(app: rune::App<App>) -> rune::WindowSpec<App> {
 #[derive(Clone)]
 pub struct Windows {
     main: AppHandle<App>,
-    panel: AppHandle<App>,
+    panel: Host,
 }
 
 impl Windows {
     pub fn new(main: AppHandle<App>, panel: AppHandle<App>) -> Windows {
-        Windows { main, panel }
+        Windows {
+            main,
+            panel: Host::Window(panel),
+        }
+    }
+
+    /// The panel as an overlay (`overlay_host`).
+    pub fn with_overlay(main: AppHandle<App>, panel: OverlayHandle<App>) -> Windows {
+        Windows {
+            main,
+            panel: Host::Overlay(panel),
+        }
+    }
+
+    /// The global shortcut, from the main window when the panel is an
+    /// overlay: as `App::toggle_panel` in the panel.
+    pub fn toggle_panel(&self) {
+        self.panel.update(|s, tx| s.toggle_panel(tx));
     }
 
     /// Brings the panel up fresh (see `App::summon`), placed under the pointer and in front.
@@ -124,14 +247,12 @@ impl Windows {
 
     /// Places the panel under the pointer and puts it in front.
     pub fn present_panel(&self) {
-        let (display, placement) = PLACE;
-        self.panel.place(display, placement);
-        self.panel.open();
+        self.panel.show(true);
     }
 
     /// Gives key focus back to the open panel after the system Touch ID sheet closes.
     pub fn focus_panel(&self) {
-        self.panel.open();
+        self.panel.show(false);
     }
 
     /// For `--panel`: the main window waits to be opened, and the panel comes up.
@@ -169,7 +290,11 @@ impl Windows {
 
     /// Shows `shortcut` beside the menus' "Open Quick Panel".
     pub fn set_menu(&self, shortcut: Option<&Shortcut>) {
-        match self.panel.set_menu(menu(shortcut)) {
+        // An overlay has no menus; native menus are macOS's anyway.
+        let Host::Window(panel) = &self.panel else {
+            return;
+        };
+        match panel.set_menu(menu(shortcut)) {
             Ok(()) | Err(MenuError::Unsupported | MenuError::NotRunning) => {}
             Err(e) => eprintln!("Couldn't update the menu: {e}"),
         }
