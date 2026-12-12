@@ -6,6 +6,7 @@
 // pages whose fields can't be filled: the host copies those itself, marked as
 // a secret and cleared after a while.
 
+import { displayIdentity, intent, verbs } from "./ui/intent"
 import { ownVault, type FormsChanged, type PickReply, type PopupForms, type PopupReply, type Status, type StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
@@ -257,10 +258,12 @@ function openButton(primary: boolean): HTMLElement {
   return b
 }
 
-function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = false): HTMLElement {
+function accountRow(a: Account, reply: PopupReply, primary: () => boolean, index = 0, multiVault = false): HTMLElement {
   // One that signs in with another account and has no password has nothing to fill.
   const fillable = a.hasPassword || !a.signIn
-  const fill = h("button", { class: `btn${primary() ? " primary" : ""}`, type: "button" }, fillable ? "Fill" : "Sign in")
+  const action = intent(fillable ? { account: a } : { provider: a }, new Set(reply.signsIn))
+  const expected = reply.documentId && reply.origin ? { documentId: reply.documentId, origin: reply.origin, submit: action === "signIn" } : undefined
+  const fill = h("button", { class: `btn${primary() ? " primary" : ""}`, type: "button" }, verbs[action])
   const copy = h(
     "button",
     {
@@ -275,12 +278,12 @@ function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = 
   // "Sign in with Google · alex@gmail.com" for a login that signs in with another account.
   const via = a.signIn ? `Sign in with ${provider(a.signIn.provider).name}${a.signIn.account ? ` · ${a.signIn.account}` : ""}` : ""
   const vault = multiVault ? a.vault : ""
-  const sub = via && !a.hasPassword ? [vault, via].filter(Boolean).join(" · ") : [a.username || "No username", vault, a.hasTotp ? "2FA" : "", via].filter(Boolean).join(" · ")
+  const sub = via && !a.hasPassword ? [vault, via].filter(Boolean).join(" · ") : [a.username ? a.title : "No username", vault, a.hasTotp ? "2FA" : "", via].filter(Boolean).join(" · ")
   const row = h(
     "div",
     { class: "account" },
     tileFor(a, index),
-    h("div", { class: "account-text" }, h("div", { class: "account-title" }, a.title), h("div", { class: "account-sub" }, sub)),
+    h("div", { class: "account-text" }, h("div", { class: "account-title" }, displayIdentity(a)), h("div", { class: "account-sub" }, sub)),
     copy,
     fill,
   )
@@ -293,7 +296,9 @@ function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = 
   fill.addEventListener("click", async () => {
     if (tabId === undefined) return
     fill.setAttribute("disabled", "")
-    const reply = await send<PickReply>({ type: fillable ? "db:popup-fill" : "db:popup-signin", tabId, ref: a.ref })
+    fill.textContent = action === "fill" ? "Filling…" : "Signing in…"
+    const reply = await send<PickReply>(fillable ? { type: "db:popup-fill", tabId, ref: a.ref, expected } : { type: "db:popup-signin", tabId, ref: a.ref })
+    fill.textContent = verbs[action]
     if (reply?.ok) return window.close()
     fill.removeAttribute("disabled")
     showError(reply?.message || "Couldn't fill.")
@@ -377,7 +382,7 @@ function siteBody(reply: PopupReply): HTMLElement | null {
   }
   const logins = () =>
     reply.accounts.length
-      ? [group("Logins", "", reply.accounts.map((a, i) => accountRow(a, primary, i, multiVault))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
+      ? [group("Logins", "", reply.accounts.map((a, i) => accountRow(a, reply, primary, i, multiVault))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
       : // A checkout's cards or an active first-login save offer say enough on their own.
         checkout || reply.offer
         ? []

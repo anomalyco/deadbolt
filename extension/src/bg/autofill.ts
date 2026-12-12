@@ -479,11 +479,11 @@ export class Autofill {
     }
   }
 
-  async menuPick(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
-    return this.duringFill(() => this.pickAccount(token, ref, sender))
+  async menuPick(token: string, ref: string, sender: chrome.runtime.MessageSender, submit?: boolean): Promise<PickReply> {
+    return this.duringFill(() => this.pickAccount(token, ref, sender, submit))
   }
 
-  private async pickAccount(token: string, ref: string, sender: chrome.runtime.MessageSender): Promise<PickReply> {
+  private async pickAccount(token: string, ref: string, sender: chrome.runtime.MessageSender, submit?: boolean): Promise<PickReply> {
     const t = await this.token(token, sender)
     const refuse = (reason: DiagReason, message: string): PickReply => {
       diag("pick_refused", "inline", reason, t?.origin, { roles: t?.roles })
@@ -513,7 +513,9 @@ export class Autofill {
     // the corner offer's guarded session (see startAutomatic). The token is
     // bound to the extension's own menu document (see token), which sends a
     // pick only after its dwell and fresh visibility check.
-    if ((await this.signInAllowed(t, account)) && (await this.signsInHere(t))) return this.startAutomatic(t, account, { form: t.form, roles: t.roles })
+    const auto = (await this.signInAllowed(t, account)) && (await this.signsInHere(t))
+    if (submit !== undefined && auto !== submit) return changedIntent()
+    if (auto) return this.startAutomatic(t, account, { form: t.form, roles: t.roles })
     if (!t.owner) {
       const reply = await this.fillAndArm(t, account, t.roles, t.form)
       // A menu on fields the user asked to fill by hand teaches the form, to the login it filled (bg/recipes.ts).
@@ -629,9 +631,9 @@ export class Autofill {
     await sendToFrame(t.owner ?? t, { type: "db:close-menu", token })
   }
 
-  async menuResize(token: string, height: number, sender: chrome.runtime.MessageSender, width?: unknown, mode?: unknown) {
+  async menuResize(token: string, height: number, sender: chrome.runtime.MessageSender, width?: unknown, mode?: unknown, lift?: unknown) {
     const t = await this.token(token, sender, undefined, true)
-    if (t) await sendToFrame(t.owner ?? t, resizeMessage(token, height, width, mode))
+    if (t) await sendToFrame(t.owner ?? t, resizeMessage(token, height, width, mode, lift))
   }
 
   /**
@@ -1304,12 +1306,12 @@ export class Autofill {
    * measured so Deadbolt's own corner pill is held out of the top layer),
    * and arms the session for its later steps. Never submits.
    */
-  async fillFramed(top: FrameTarget, frame: FrameTarget, ref: string, pill: string, cancelled?: () => boolean): Promise<PickReply> {
+  async fillFramed(top: FrameTarget, frame: FrameTarget, ref: string, pill: string, cancelled?: () => boolean, submit?: boolean): Promise<PickReply> {
     this.corner.set(top.tabId, top.documentId, pill)
-    return this.fillFramedNow(top, frame, ref, pill, cancelled)
+    return this.fillFramedNow(top, frame, ref, pill, cancelled, submit)
   }
 
-  private async fillFramedNow(top: FrameTarget, frame: FrameTarget, ref: string, pill: string, cancelled?: () => boolean): Promise<PickReply> {
+  private async fillFramedNow(top: FrameTarget, frame: FrameTarget, ref: string, pill: string, cancelled?: () => boolean, submit?: boolean): Promise<PickReply> {
     return this.duringFill(async () => {
       const generation = this.generation(top.tabId)
       const stopped: PickReply = { ok: false, message: "Sign-in stopped." }
@@ -1322,6 +1324,7 @@ export class Autofill {
       const account = reply.accounts.find((a) => a.ref === ref)
       if (!account || (!account.hasPassword && (account.signIn || (!account.username?.trim() && !account.hasTotp)))) return { ok: false, message: "That login isn't here anymore." }
       const auto = signsIn(page.kind, page.roles, page.asksNew) && (await this.signInAllowed(page, account))
+      if (submit !== undefined && auto !== submit) return changedIntent()
       if (cancelled?.() || generation !== this.generation(top.tabId)) return stopped
       if (auto) return this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, cancelled, { top, token: pill })
       const approved = await this.measuredShown(page, page.form, generation, cancelled)
@@ -1350,7 +1353,15 @@ export class Autofill {
     if (status.state !== "ready") return base
     try {
       const reply = await this.list(target.origin, true)
-      return { ...base, site: reply.site, accounts: reply.accounts }
+      const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
+      const page = forms.find((p) => p.frameId === 0) ?? (forms.length === 1 ? forms[0] : undefined)
+      const facts = forms.length ? null : await sendToFrame<AuthReport>(target, { type: "db:auth-probe", fresh: true })
+      const canSubmit = page
+        ? await this.signsInHere(page.frameId ? { ...page, owner: target } : page)
+        : !!facts?.action && authState(facts) === "signed-out"
+      const eligible = canSubmit ? await Promise.all(reply.accounts.map((account) => this.signInAllowed(page ?? target, account, !page))) : []
+      const signsIn = reply.accounts.filter((_, index) => eligible[index]).map(({ ref }) => ref)
+      return { ...base, site: reply.site, accounts: reply.accounts, signsIn, documentId: target.documentId, origin: target.origin }
     } catch (err) {
       return { ...base, status: this.host.status, error: (err as Error).message }
     }
@@ -1364,7 +1375,7 @@ export class Autofill {
    * evidence that the user sees a frame. Without a report from the current
    * document (sandboxed and opaque-origin pages never make one), nothing.
    */
-  async popupFill(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean; onTarget?: (target: FrameTarget) => void }): Promise<PickReply> {
+  async popupFill(tabId: number, ref: string, expected?: { origin: string; documentId: string; submit?: boolean; agent?: boolean; onTarget?: (target: FrameTarget) => void }): Promise<PickReply> {
     return this.duringFill(() => this.fillFromPopup(tabId, ref, expected))
   }
 
@@ -1389,7 +1400,7 @@ export class Autofill {
     })
   }
 
-  private async fillFromPopup(tabId: number, ref: string, expected?: { origin: string; documentId: string; agent?: boolean; onTarget?: (target: FrameTarget) => void }): Promise<PickReply> {
+  private async fillFromPopup(tabId: number, ref: string, expected?: { origin: string; documentId: string; submit?: boolean; agent?: boolean; onTarget?: (target: FrameTarget) => void }): Promise<PickReply> {
     // The worker may have just woken with no reports, or the page changed
     // steps without navigating. Ask the top page and its trusted login frames.
     const top = await refreshReports(tabId, this.pages.get(tabId))
@@ -1417,6 +1428,7 @@ export class Autofill {
           if (facts?.action && authState(facts) === "signed-out") {
             if (expected && (await topTarget(tabId)).target?.documentId !== expected.documentId)
               return refuse("page_changed", "The page changed. Nothing was filled.")
+            if (expected?.submit === false) return changedIntent()
             expected?.onTarget?.(top)
             return this.startAutomatic(top, account, facts.action, false, undefined, undefined, isAgent)
           }
@@ -1447,10 +1459,15 @@ export class Autofill {
       return refuse("page_changed", "The page changed. Nothing was filled.")
     expected?.onTarget?.(page)
     const canAuto = !framed || (framed.sameSite === true && page.roles.every((r) => framed.roles.includes(r)))
-    const res =
-      canAuto && (await this.signInAllowed(page, account, false, isAgent)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop }, isAgent))
+    const auto = canAuto && (await this.signInAllowed(page, account, false, isAgent)) && (await this.signsInHere(page.frameId === 0 ? page : { ...page, owner: currentTop }, isAgent))
+    if (expected?.submit !== undefined && auto !== expected.submit) return changedIntent()
+    const res = auto
         ? await this.startAutomatic(page, account, { form: page.form, roles: page.roles }, false, undefined, undefined, isAgent, expected?.documentId)
         : await this.fillAndArm(page, account, page.roles, page.form, framed, undefined, isAgent, "popup")
     return !isAgent && res.ok && res.warning ? { ok: false, message: res.warning } : res
   }
+}
+
+function changedIntent(): PickReply {
+  return { ok: false, message: "Sign-in changed. Reopen the menu and choose again." }
 }

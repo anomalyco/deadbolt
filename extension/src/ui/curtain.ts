@@ -107,7 +107,7 @@ export interface CurtainState {
   done: boolean
 }
 
-export function curtainAt(plan: CurtainPlan, row: Box, ms: number): CurtainState {
+export function curtainAt(plan: CurtainPlan, row: Box, ms: number, tileInset = 19): CurtainState {
   const { menu, field, chip, side } = plan
   const below = side === "below"
   const edge = below ? field.top + field.height : field.top
@@ -117,12 +117,16 @@ export function curtainAt(plan: CurtainPlan, row: Box, ms: number): CurtainState
     const out = 1 - ease(0, 1, ms / 150)
     return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - 60) / 150), scale: k, done: ms >= REDUCED_CURTAIN_MS }
   }
-  const p = settled(ms, TRAVEL)
-  const lw = settled(ms, LEAD)
+  const p = ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
+  const lw = ms >= CURTAIN_MS ? 1 : settled(ms, LEAD)
   // Far enough that the list's shadow is under the field too.
   const gap = below ? menu.top - edge : edge - menu.top - menu.height
   const reach = menu.height + Math.max(0, gap) + 40
-  const right = lerp(row.left + row.width, chip.left + chip.width, p)
+  // Solve the plate around the tile. A leading width must never steer its centre.
+  const scale = lerp(1, k, lw)
+  const endInset = CHIP.padLeft + CHIP.tile / 2
+  const cx = lerp(row.left + tileInset, chip.left + endInset * k, p)
+  const left = cx - lerp(tileInset, endInset, lw) * scale
   const cy = lerp(row.top + row.height / 2, chip.top + chip.height / 2, p)
   const width = lerp(row.width, chip.width, lw)
   const height = lerp(row.height, chip.height, lw)
@@ -133,9 +137,9 @@ export function curtainAt(plan: CurtainPlan, row: Box, ms: number): CurtainState
     edge,
     menuOpacity: p > 0.999 ? 0 : 1,
     shadow: 1 - p,
-    chip: { left: right - width, top: cy - height / 2, width, height },
+    chip: { left, top: cy - height / 2, width, height },
     chipOpacity: 1,
-    scale: lerp(1, k, lw),
+    scale,
     done: ms >= CURTAIN_MS,
   }
 }

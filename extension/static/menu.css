@@ -163,12 +163,13 @@ body {
   all: unset;
   position: relative;
   box-sizing: border-box;
-  display: flex;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) max-content;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
-  height: 46px;
-  padding: 0 10px 0 6px;
+  height: 44px;
+  padding: 0 8px;
   border-radius: 6px;
   cursor: pointer;
 }
@@ -179,33 +180,21 @@ body {
 
 /* The row's site tile: 26px, 7px round. */
 .row .avatar {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 7px;
   font-size: 12px;
 }
 
 /* Quiet facts at the row's end: 2FA, and the vault when the list spans several. */
-.tags {
-  display: flex;
-  flex-shrink: 0;
-  gap: 4px;
-  margin-left: auto;
-}
-
-.tag {
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 5px;
-  background: var(--tag);
-  color: var(--tag-text);
-  font-size: 10.5px;
-  line-height: 18px;
-  font-weight: 520;
+.verb {
+  color: var(--text);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 530;
   white-space: nowrap;
 }
 
-/* The unlock row, the one row that's a tab stop of its own. */
 .row:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
@@ -913,27 +902,6 @@ html:has(.surface.universal) .stage {
   box-shadow: var(--elevation-button);
 }
 
-/* A quiet arrow at each row's end: where a click goes. On the row the
-   pointer or keyboard has lit it steps up to neutral ink and leans the way it points. */
-.universal .row .go {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  color: var(--icon-faint);
-}
-
-.universal .list:has(.highlight:not([hidden])) .row.active .go {
-  color: var(--icon);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .universal .list:has(.highlight:not([hidden])) .row.active .go {
-    transform: translateX(1.5px);
-  }
-}
-
 .universal .foot {
   flex: none;
   margin: 4px 8px 2px;
@@ -1109,3 +1077,5 @@ body[data-mode="passkey"] svg { width: 18px; height: 18px; flex-shrink: 0; }
 body[data-mode="passkey"] *,
 body[data-mode="passkey"] *::after { transition: none !important; }
 body[data-mode="passkey"] .btn:active { transform: none; }
+
+.pill.failed[role="button"] { cursor: pointer; }

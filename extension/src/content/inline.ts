@@ -31,23 +31,25 @@
 // so no transparent area is left over the page to swallow its clicks.
 
 
-import { GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, type Box, type QueryReply, type SurfaceKind, type SurfaceMode, type ToContent } from "../messages"
+import { queryField } from "./inline/query"
+import { LatestIntent } from "./inline/intent"
+import { IDENTIFIER_ROLES, MENU_ROLES, type Box, type SurfaceKind, type SurfaceMode, type ToContent } from "../messages"
 import { epochNow, gridBox, inFrame, MENU_MOTION, reducedMotion, Spring, timing } from "../ui/motion"
-import { asksNewPassword, ownerOf, type Field, type FieldOwner, type FormControl } from "./detect"
-import { approvedForms, approveForms, offScreen, onScreen } from "./formfill"
-import { sectionFields, type FormField } from "./forms"
+import { ownerOf, type Field, type FieldOwner, type FormControl } from "./detect"
+import { approvedForms, approveForms } from "./formfill"
+import type { FormField } from "./forms"
 import { hideRing } from "./ring"
 import { clearSweeps } from "./sweep"
 import { createHoldController } from "./inline/hold"
 import { atEnd, scoped } from "./lifetime"
 import { readPageIcon } from "./site-icon"
-import { fillable, ownValue, successor, visibleBox } from "./fill"
-import { editedGeneration, fieldRules, keptGenerated } from "./generate"
+import { fillable, successor } from "./fill"
+import { editedGeneration, keptGenerated } from "./generate"
 import { learning } from "./learn"
 import { deepActiveElement, eventTarget, markOwnHost } from "./shadow"
 import {
   boxNow, canOpenPasskeySurface, corner, covered, flushRetiring, formOf, frameAround, frameStyle, GESTURE_WINDOW_MS, hostTag, important, isControl,
-  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, pageAccount, passkeyRect, PILL_MAX,
+  labelTop, MAX_RAISES, MENU_CHROME, MENU_MARGIN, MENU_MIN_WIDTH, MENU_ROW, menuGap, menuPlace, modalAround, passkeyRect, PILL_MAX,
   CORNER_RADIUS, RADIUS, retireHost, REVEAL_LATEST_MS, SAVE_CAP_MS, SAVE_GUESS, SAVE_LOAD_MS, send, SHADOW, SIGNIN_GUESS, unzoom, within,
   type AnchorBox, type MenuSide, type Rect,
 } from "./inline/dom"
@@ -58,7 +60,7 @@ import {
   clearTileTimer, framedGone, getFramedFor, onFrameScroll, pointAtProvider, pointAtTile, trackFramed,
 } from "./inline/framed"
 import { createPlacementGuard } from "./inline/guard"
-import { CHIP, CURTAIN_MS, REDUCED_CURTAIN_MS, union, type CurtainPlan, type FoldPlan } from "../ui/curtain"
+import { CHIP, union, type CurtainPlan, type FoldPlan } from "../ui/curtain"
 import { fieldChip, type FieldChip } from "./inline/chip"
 import { hideKeyhole, onKeyhole, showKeyhole, wakeKeyhole } from "./inline/keyhole"
 
@@ -113,7 +115,7 @@ let gap = 0
 /** The side of its field the list took (see menuPlace): it stays there while it fits. */
 let side: MenuSide | null = null
 /**
- * A pick's curtain tuck (ui/curtain.ts): asked for by the frame (db:curtain-lift),
+ * A pick's curtain tuck (ui/curtain.ts): asked for by the frame (db:menu-resize with lift),
  * then planned and handed to it, then on (the host still on the plan's union),
  * till the chip lands. `at` is where the field was when it was planned: the
  * host follows only the field's scrolling from there. A size the frame asks
@@ -121,10 +123,9 @@ let side: MenuSide | null = null
  * folds the same way (menu/fold-view.ts), with no field to follow (`at`
  * null), and lands when the frame says it has (db:curtain-landed).
  */
-let lift = false
 /** Where a pick's chip rests on the field, read as the list opens (see fieldChip). */
 let chipAt: FieldChip | null = null
-let curtain: { plan: CurtainPlan | FoldPlan; on: boolean; at: { left: number; top: number } | null; timer?: ReturnType<typeof setTimeout>; later?: () => void } | null = null
+let curtain: { revision: number; plan: CurtainPlan | FoldPlan; on: boolean; at: { left: number; top: number } | null; timer?: ReturnType<typeof setTimeout>; later?: () => void } | null = null
 let raises = 0
 /** Set while Deadbolt itself hides and shows the host. */
 let raising = false
@@ -415,7 +416,6 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   menuHeight = shown * MENU_ROW + MENU_CHROME
   gap = menuGap(el)
   side = null
-  lift = false
   curtain = null
   chipAt = null
   raises = 0
@@ -460,7 +460,7 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   f.addEventListener("load", () => {
     if (frame === f && ++loads > 1) closeMenu()
   })
-  revealTimer = setTimeout(() => reveal?.(), REVEAL_LATEST_MS)
+  revealTimer = setTimeout(() => mode === "accounts" ? closeMenu() : reveal?.(), mode === "accounts" ? 2000 : REVEAL_LATEST_MS)
   reveal = () => {
     reveal = null
     clearTimeout(revealTimer)
@@ -476,6 +476,7 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
     const origin = !r || (lastTarget?.top ?? r.bottom) >= r.bottom ? "top left" : "bottom left"
     // `at`: the frame plays its part of the entry from this instant, in step with the shadow here.
     port?.postMessage(cornerOffer ? { type: "db:reveal", corner: true, at: epochNow() } : { type: "db:reveal", origin, ...pillGeometry() })
+    if (mode === "accounts") return
     const shadow = document.createElement("div")
     // A corner offer comes in where it rests, from its corner, never past the frame's edges.
     shadow.style.cssText = `all:initial;position:absolute;inset:0;border-radius:${radius}px;box-shadow:${SHADOW()};pointer-events:none;transform-origin:${cornerOffer ? "100% 0" : origin};`
@@ -511,7 +512,7 @@ let revealTimer: ReturnType<typeof setTimeout> | undefined
  * surface into a pill: the account list and the save offer are different
  * surfaces with different tokens, and neither turns into the other.
  */
-function resize(height: number, width: number | undefined, next: SurfaceMode | undefined) {
+function resize(height: number, width: number | undefined, next: SurfaceMode | undefined, lift?: number) {
   if (next !== undefined && next !== mode && next !== "pill") return
   // Mid-tuck, the host holds still: the frame's new size waits for the landing.
   if (curtain) return void (curtain.later = () => resize(height, width, next))
@@ -530,7 +531,7 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   reveal?.()
   if (same || !lastTarget) return
   // A pick from the list: the curtain tuck, not the frame folding.
-  if (changed && lift && startCurtain()) return
+  if (changed && lift && startCurtain(lift)) return
   // The offer's first size isn't a change anyone made: it lands there.
   if (first && (mode === "save" || mode === "signin")) return void (lastTarget = targetRect())
   retarget(changed ? MENU_MOTION.frameMode : MENU_MOTION.frameSize)
@@ -571,13 +572,12 @@ function pillGeometry(): { pillHeight: number; pillMax: number; pillTone?: strin
 }
 
 /**
- * The frame lifted its picked row (db:curtain-lift) and now asks to be a
+ * The frame lifted its picked row (db:menu-resize with lift) and now asks to be a
  * pill: plan the tuck from where the list is, where the field is and where
  * the chip will rest, and hand the plan to the frame. The host stays on the
  * list till the frame is ready (db:curtain-ready, see curtainOn).
  */
-function startCurtain(): boolean {
-  lift = false
+function startCurtain(revision: number): boolean {
   const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
   const chip = targetRect()
   // A field's list whose field is gone has nothing to tuck under: the frame just springs.
@@ -586,8 +586,8 @@ function startCurtain(): boolean {
   const fold: FoldPlan = { menu, chip, union: union(menu, chip, { width: innerWidth, height: innerHeight }), reduced: reducedMotion() }
   for (const s of Object.values(offset)) s.jump(0)
   const plan: FoldPlan | CurtainPlan = r ? { ...fold, field: { left: r.left, top: r.top, width: r.width, height: r.height }, side: side ?? "below" } : fold
-  curtain = { plan, on: false, at: r ? { left: r.left, top: r.top } : null }
-  port.postMessage({ type: "db:curtain", plan })
+  curtain = { revision, plan, on: false, at: r ? { left: r.left, top: r.top } : null }
+  port.postMessage({ type: "db:curtain", revision, plan })
   lastTarget = targetRect()
   // A frame that never answers lands anyway.
   curtain.timer = setTimeout(endCurtain, 400)
@@ -611,7 +611,7 @@ function curtainOn() {
   cancelAnimationFrame(raf)
   position()
   // The corner's fold says when it has landed (db:curtain-landed); this is for one whose frames stopped.
-  if (curtain) curtain.timer = setTimeout(endCurtain, !curtain.at ? FOLD_LANDS_BY_MS : curtain.plan.reduced ? REDUCED_CURTAIN_MS : CURTAIN_MS)
+  if (curtain) curtain.timer = setTimeout(endCurtain, FOLD_LANDS_BY_MS)
 }
 
 /** The longest the corner offer's fold holds the host before it lands anyway. */
@@ -621,11 +621,11 @@ const FOLD_LANDS_BY_MS = 900
 function endCurtain() {
   if (!curtain) return
   clearTimeout(curtain.timer)
-  const later = curtain.later
+  const { revision, later } = curtain
   curtain = null
   // The frame's own clock may still be short of the landing (a throttled tab):
   // it stops its tuck here, on the chip's place, rather than waiting its way out.
-  port?.postMessage({ type: "db:curtain-end" })
+  port?.postMessage({ type: "db:curtain-end", revision })
   lastTarget = targetRect()
   if (frame) {
     const shadow = SHADOW()
@@ -687,7 +687,8 @@ function leave(travel = false, dismissed = false) {
           { opacity: 1, transform: "none" },
           { opacity: 0, transform: "scale(0.96)" },
         ]
-  f.style.transformOrigin = travel ? "top right" : "center"
+  const x = Math.max(0, Math.min(lastTarget?.width ?? 0, (triggerX ?? lastTarget?.left ?? 0) - (lastTarget?.left ?? 0)))
+  f.style.transformOrigin = travel ? "top right" : mode === "accounts" ? `${x}px ${side === "above" ? "bottom" : "top"}` : "center"
   const anim = f.animate(keyframes, { ...timing(travel ? MENU_MOTION.leaveTravel : MENU_MOTION.leave), fill: "forwards" })
   anim.finished.then(done, done)
   // In case the page stops the animation from finishing (a hidden tab).
@@ -710,7 +711,6 @@ export function closeMenu(refocus = false, dismissed = false) {
   coveredAt = -Infinity
   clearTimeout(curtain?.timer)
   curtain = null
-  lift = false
   stopResume()
   guard.reset()
   reveal = null
@@ -814,7 +814,8 @@ function pillSettled(ms: number): Promise<void> {
   })
 }
 
-let querying: Promise<void> | null = null
+const queries = new LatestIntent<FormControl>()
+let triggerX: number | null = null
 /** Fields recently found to have no accounts, so rescans don't re-ask. */
 const emptyUntil = new WeakMap<Element, number>()
 
@@ -833,7 +834,7 @@ type Asked = "focus" | "click" | "again" | "force"
 async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false) {
   // Neither menu opens without these, so nothing is scanned for when they
   // fail. While the tab learns its site, the user signs in by hand.
-  if (querying || dismissedFor === el || !recentGesture() || learning()) return
+  if (dismissedFor === el || !recentGesture() || learning()) return
   // The save offer stays until it's answered or its time runs out, and a
   // menu already open on the field stays as it is: in a frame, the one the
   // background opened in the top page for it (a rescan mustn't open it again).
@@ -846,72 +847,23 @@ async function maybeOpen(el: FormControl, how: Asked = "focus", scanned = false)
   // The form as it is now, not as the last scan (up to 750 ms ago) saw it:
   // a password box the page just showed, say. A menu opened on an older
   // scan would fill nothing ("The page changed") once the next one runs.
-  if (!scanned) state.rescan()
-  const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
-  if (!t || !(el instanceof HTMLInputElement)) return maybeOpenForms(el, explicit)
-  // Out of the way while the user types for themselves (see onInput).
-  if (!quiet.has(el) && byHand.has(formOf(el)) && !again) return
-  if (!MENU_ROLES.includes(t.role)) return
-  const kind = state.kind()
-  const generating = t.role === "new-password"
-  if (generating && !(kind && GENERATE_KINDS.includes(kind))) return
-  if (generating && state.targets().some(f => f.role === "new-password" && f.el.value)) return
-  querying = (async () => {
-    // In a frame, the background opens the menu in the top page, under where the field shows (see Autofill.query).
-    const at = isTop ? undefined : fillable(el) ? visibleBox(el) : null
-    if (at === null) return
-    const roles = [...new Set(state.targets().map((x) => x.role))]
-    // On a later step's field, the username the form holds: the menu narrows
-    // to the login it names, or stays away when it names none (see Autofill.query).
-    // Only a username the user typed (or Deadbolt filled) counts: one the
-    // page put there itself mustn't decide whether a menu shows.
-    const later = t.role === "password" || t.role === "otp"
-    const box = later ? state.targets().find((x) => IDENTIFIER_ROLES.includes(x.role))?.el : undefined
-    const named = box ? ownValue(box, box.value)?.slice(0, 500) : undefined
-    // On a provider's own password step (accounts.google.com), the account
-    // it shows narrows the menu too; the background checks the host again
-    // and never hides the menu for it.
-    const onPage = later && !named ? pageAccount(el, box) : undefined
-    // A pattern outside what generate.ts reads, or lengths that can't meet: no generated password.
-    const rules = generating ? fieldRules(state.targets()) : isTop && again && t.role === "password" && kind === "login" && state.targets().filter((x) => x.role === "password").length === 1 ? (fieldRules(state.targets(), "password") ?? undefined) : undefined
-    const reply =
-      rules === null
-        ? null
-        : await send<QueryReply>({ type: "db:query", roles, focused: t.role, form: state.form(), kind, rules, explicit, again, ...(force ? { force } : {}), ...(named ? { identifier: named } : {}), ...(onPage ? { pageAccount: onPage } : {}), ...(at ? { box: at } : {}), ...(asksNewPassword(state.targets()) ? { asksNew: true } : {}), ...(state.teaching?.() ? { teach: true } : {}) })
+  queries.request(el, explicit, async (current, edited) => {
+    if (!current() || deepActiveElement() !== el) return
+    if (!scanned) state.rescan()
+    const t = el instanceof HTMLInputElement ? targetFor(el) : undefined
+    if (t && !quiet.has(el) && byHand.has(formOf(el)) && !again) return
+    const reply = await queryField(state, el, t, isTop, explicit, again, force)
+    if (reply === undefined) return
+    if (!current() || deepActiveElement() !== el) return
     if (!reply?.rows) { if (!reply?.deferred) emptyUntil.set(el, Date.now() + 15_000) }
     else if (!isTop) trackFramed(el)
-    else if (reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows)
-  })().finally(() => (querying = null))
+    else if (reply.token) {
+      openMenu(el, reply.token, reply.rows)
+      typedSinceOpen = edited()
+    }
+  })
 }
 
-/**
- * An identity or card field: the identities or cards to fill its section
- * with, on the same gesture rules as a login field (checked in maybeOpen).
- * In a frame, the background opens the menu in the top page, under where
- * the field shows (see Forms.query); the frame only says where that is.
- */
-async function maybeOpenForms(el: FormControl, explicit: boolean) {
-  const f = state.formFields().find((x) => x.el === el)
-  if (!f) return
-  querying = (async () => {
-    const box = isTop ? undefined : fillable(el) ? visibleBox(el) : null
-    if (box === null) return
-    // What the menu says an identity fills: the fields on screen, and in the top page those of the same form it scrolls to (see offScreen).
-    const fillsNow = (x: FormField) => f.kind !== "identity" || x.el === el || onScreen(x.el) || (isTop && offScreen(x.el, el))
-    const roles = [...new Set(sectionFields(state.formFields(), f.section, f.kind).filter(fillsNow).map((x) => x.role))]
-    const reply = await send<QueryReply>({ type: "db:forms-query", kind: f.kind, form: state.formsForm(), section: f.section, roles, explicit, ...(box ? { box } : {}) })
-    if (!reply?.rows) emptyUntil.set(el, Date.now() + 15_000)
-    else if (!isTop) trackFramed(el)
-    else if (reply.token && deepActiveElement() === el) openMenu(el, reply.token, reply.rows, "accounts")
-  })().finally(() => (querying = null))
-}
-
-
-/**
- * The keyhole on the focused login field (inline/keyhole.ts), hushed while a
- * pill is on it: pressed, it opens the field's list as asked for outright
- * (`force`, past a corner offer), or puts that list away.
- */
 function syncKeyhole(el: Element | null = deepActiveElement()) {
   const role = el instanceof HTMLInputElement && !el.readOnly && !el.disabled && !learning() ? targetFor(el)?.role : undefined
   if (role && MENU_ROLES.includes(role) && !(role === "new-password" && state.targets().some(f => f.role === role && f.el.value))) showKeyhole(el as HTMLInputElement, keyholePressed, () => isTop && !!host && mode === "pill")
@@ -957,6 +909,8 @@ function onInput(event: Event) {
   if (!event.isTrusted) return
   const el = eventTarget(event)
   if (!(el instanceof HTMLInputElement)) return
+  const typing = targetFor(el)?.role
+  queries.edit(el, !!typing && IDENTIFIER_ROLES.includes(typing))
   const generated = editedGeneration(el)
   if (generated) void send({ type: "db:generated-edited", generated })
   if (!el.value) {
@@ -1026,6 +980,7 @@ function onPointerDown(event: PointerEvent) {
   if (onKeyhole(event)) return
   const target = eventTarget(event)
   if (isControl(target)) wakeKeyhole()
+  triggerX = event.clientX
   lastPointer = target ?? null
   if (!isTop && getFramedFor() && target !== getFramedFor()) framedGone(true)
   // Clicking a field that already has focus (e.g. autofocus) opens the menu too.
@@ -1065,6 +1020,9 @@ function onKeyDown(event: KeyboardEvent) {
   if (host && !closing && mode === "signin" && event.key === "Escape") return leave(false, true)
   lastGestureAt = Date.now()
   lastPointer = null
+  if (event.key === "Escape" || event.key === "Enter") queries.cancel()
+  if (event.key === "Escape" && mode === "pill" && host) return leave()
+  if (!host && event.key === "Escape" && isControl(eventTarget(event))) dismissedFor = eventTarget(event) as FormControl
   const target = eventTarget(event)
   // Enter in a login field goes on with its form (Continue, sign in). The
   // page's next step can open right below it, so a rescan doesn't bring the
@@ -1104,7 +1062,7 @@ function onKeyDown(event: KeyboardEvent) {
     event.preventDefault()
     event.stopPropagation()
     dismissedFor = anchor
-    closeMenu(false, true)
+    leave(false, true)
   } else if (event.key === "Enter" && !event.isComposing) {
     // Enter in the field submits its form (Continue, sign in): the list goes
     // with it, not left over the step that opens next.
@@ -1135,7 +1093,7 @@ function roundTo(radius: number) {
 let typedSinceOpen = false
 
 /** The frame, over the private channel: its pill or offer is done, or how many rows match what was typed. */
-function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; count?: unknown; radius?: unknown; version?: unknown; check?: unknown }>) {
+function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; revision?: number; count?: unknown; radius?: unknown; version?: unknown; check?: unknown }>) {
   if (e.data?.type === "db:here") {
     clearAway()
     awaySaidAt = -Infinity
@@ -1146,11 +1104,16 @@ function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; count
     port?.postMessage({ type: "db:menu-checked", check: e.data.check, ok })
     return
   }
+  if (e.data?.type === "db:retry" && mode === "pill") {
+    const field = anchor
+    closeMenu(true)
+    if (field?.isConnected) manualOpen(field, true)
+    return
+  }
   if (e.data?.type === "db:surface-done") return leave(e.data.travel === true)
   // A pick's tuck (see startCurtain): the frame lifted its row, then is ready to play it.
-  if (e.data?.type === "db:curtain-lift") return void (lift = (mode === "accounts" && (!!anchor || !!anchorBox)) || mode === "signin")
-  if (e.data?.type === "db:curtain-ready") return curtainOn()
-  if (e.data?.type === "db:curtain-landed") return endCurtain()
+  if (e.data?.type === "db:curtain-ready" && curtain && e.data.revision === curtain.revision) return curtainOn()
+  if (e.data?.type === "db:curtain-landed" && curtain && e.data.revision === curtain.revision) return endCurtain()
   // The offer changing shape (pill, card, dot): its corners follow its frame's size.
   if (e.data?.type === "db:radius" && mode === "save" && frame && typeof e.data.radius === "number") return roundTo(Math.min(Math.max(e.data.radius, 0), 20))
   if (e.data?.type !== "db:matches" || mode !== "accounts" || !anchor || e.data.count !== 0) return
@@ -1198,6 +1161,7 @@ function onMenuReady(event: MessageEvent<{ type?: unknown }>) {
  * the background), nor when focus went into the menu itself.
  */
 function onWindowBlur(event: FocusEvent) {
+  if (event.target === window) queries.cancel()
   if (event.target !== window || !host || mode !== "accounts" || closing) return
   const into = document.activeElement
   if (!(into instanceof HTMLIFrameElement || into instanceof HTMLFrameElement)) return
@@ -1346,7 +1310,7 @@ export function initMenu(page: PageState) {
         }
         return void respond(true)
       case "db:resize-menu":
-        if (message.token === token) resize(message.height, message.width, message.mode)
+        if (message.token === token) resize(message.height, message.width, message.mode, message.lift)
         return void respond(true)
       case "db:passkey-surface": {
         if (!isTop || !canOpenPasskeySurface()) return void respond(false)

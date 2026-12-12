@@ -1611,8 +1611,8 @@ async function fillAndTotp(scheme: Scheme) {
       return f && (await f.locator(".row").count()) > 0 ? f : null
     })
     if (menu) {
-      check((await menu.locator(".row .title").allTextContents()).join(",") === "Acme,Acme admin", "menu lists the site's logins by title")
-      check((await menu.locator(".row .sub").first().textContent()) === "alex@acme.test", "menu rows show the username")
+      check((await menu.locator(".row .title").allTextContents()).join(",") === "alex@acme.test,admin", "menu lists the site's logins by username")
+      check(!!(await menu.locator(".row .sub").first().textContent())?.includes("Acme"), "menu rows retain the distinct title")
       const fonts = await menu.evaluate(async () => {
         await Promise.all([document.fonts.load('13px "Inter"'), document.fonts.load('12px "IBM Plex Mono"')]).catch(() => {})
         return [...document.fonts].map((f) => `${f.family}:${f.status}`).join(" ")
@@ -1666,7 +1666,7 @@ async function fillAndTotp(scheme: Scheme) {
     check(JSON.stringify(fills.map((r) => r.want)) === JSON.stringify([["username", "password"], ["totp"]]), "fills ask only for the fields on each page")
 
     const p = await popup(run, site, `popup-ready-${scheme}`)
-    check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "popup lists the site's logins")
+    check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "alex@acme.test,admin", "popup lists the site's logins")
     check(!(await p.locator("button", { hasText: /copy password/i }).count()), "popup offers no password copy")
     check((await p.locator(".top .pill").count()) === 0 && (await p.locator(".top button").count()) === 1, "unlocked, the header is the mark, the name and Settings")
     check(!((await p.locator("#app").textContent()) ?? "").includes("never copies"), "and nothing lectures about the clipboard")
@@ -1891,7 +1891,7 @@ async function generator(scheme: Scheme) {
     // A sign-in's password box offers no generator.
     await page.goto(`${site}/login?next=home`)
     await menuOn(page, "#password")
-    check((await extensionFrame(page, "menu.html")?.locator("button.row .title").first().textContent()) === "Acme", "a sign-in's password box lists logins, not a generated password")
+    check((await extensionFrame(page, "menu.html")?.locator("button.row .title").first().textContent()) === "alex@acme.test", "a sign-in's password box lists logins, not a generated password")
   } catch (err) {
     check(false, `generator scenario threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "generator")
@@ -4751,8 +4751,8 @@ async function signInOffer() {
     check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
     const x = menu.locator(".band .signin-dismiss")
     check((await x.count()) === 1 && (await x.locator("svg").count()) === 1 && (await x.innerText()).trim() === "" && (await x.getAttribute("aria-label")) === "Dismiss", "the band ends in a drawn ×, named Dismiss")
-    const [cross, arrow] = [await centreX(menu, ".signin-dismiss"), await centreX(menu, "button.row:first-child .go")]
-    check(Math.abs(cross - arrow) < 0.5 && Math.abs(rest.x + rest.width - cross - 21) < 0.5, `on the rows' arrows' axis, 21 px in (${cross} and ${arrow})`)
+    const cross = await centreX(menu, ".signin-dismiss")
+    check((await menu.locator("button.row:first-child .verb").innerText()) === "Sign in" && Math.abs(rest.x + rest.width - cross - 21) < 0.5, `explicit sign-in action, dismiss 21 px in (${cross})`)
     await shotAround(page, "signin-offer-rest", menu)
 
     // The × lights, and nothing else moves: the band still names the site.
@@ -6173,7 +6173,7 @@ async function formsFrames() {
       const p = await popup(run, site, "popup-checkout-light")
       check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Cards,Logins,Addresses", "on a checkout with no login form, the popup lists cards first, and addresses (no fields for one) last")
       check(((await p.locator("#cards-aside").textContent()) ?? "") === "Into Stripe", "and names the provider the card would go to")
-      check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "the logins under them are only logins")
+      check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "alex@acme.test,admin", "the logins under them are only logins")
       check((await p.locator(".btn.primary").count()) === 1 && (await p.locator(".card-row .btn.primary").count()) === 1, "the card's Fill is the one primary button")
       // A copy needs no field: the expiry, as the card shows it.
       const fillsBefore = (await formFills(run)).length
@@ -6778,11 +6778,11 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
     } else if (mode === "popup") {
       const p = await popup(run, origin)
       const row = p.locator(".account").filter({ hasText: "alex@gmail.com" })
-      await row.getByRole("button", { name: "Fill", exact: true }).waitFor()
+      await row.getByRole("button", { name: /^Sign in/ }).waitFor()
       // A real toolbar popup leaves its tab visible. Keep that property while
       // driving the popup document in this headless stand-in.
       await page.bringToFront()
-      await row.getByRole("button", { name: "Fill", exact: true }).evaluate((el) => (el as HTMLButtonElement).click())
+      await row.getByRole("button", { name: /^Sign in/ }).evaluate((el) => (el as HTMLButtonElement).click())
       await page.waitForURL("**/social/done**")
       check(new URL(page.url()).searchParams.get("as") === "alex@gmail.com", "popup Fill picks the requested chooser account")
     } else {
@@ -7096,7 +7096,7 @@ async function resetPassword() {
     const roles = (await verdicts(run, reset)).at(-1)?.roles
     check(roles?.join() === "new-password", "popup sees no username, newsletter or old password (" + roles + ")")
     const p = await popup(run, reset)
-    const fill = p.getByRole("button", { name: "Fill", exact: true }).first()
+    const fill = p.getByRole("button", { name: /^Fill only/ }).first()
     await fill.click()
     await until("toolbar fill finishes", async () => p.isClosed() || await p.locator("#error").isVisible())
     check(!p.isClosed() && (await p.locator("#error").innerText()).includes("needs a new password") &&

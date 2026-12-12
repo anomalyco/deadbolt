@@ -82,6 +82,7 @@ export interface PillHost {
   surface: HTMLElement
   setMode(mode: SurfaceMode): void
   report(grow?: number): void
+  retry?(): void
   done(travel?: boolean): void
   relax(): void
   idle?(): void
@@ -278,18 +279,23 @@ export function createPillController(p: PillHost) {
       const message = raw || "Couldn't fill. Try again."
       activeRing?.stop()
       p.say?.(message)
-      p.announce?.(`Couldn't fill. ${message}`)
       // The reason outlives the pill where someone debugging looks for it (no page data: the background's own words).
       console.info(`Deadbolt: couldn't fill. ${message}`)
       chip.label.title = message
       if (corner) land(false)
-      let doneArmed = false
-      const armDone = () => {
-        if (doneArmed) return
-        doneArmed = true
-        setTimeout(() => p.done(), FAILED_STAYS_MS)
-      }
-      settle(chip.label, "Couldn't fill", false, armDone)
+      // A failure needs an explicit next step. A retry only reopens the chooser.
+      const retry = !corner && !!p.retry
+      chip.pill.setAttribute("role", "button")
+      chip.pill.tabIndex = 0
+      chip.pill.setAttribute("aria-label", `${message} ${retry ? "Choose again" : "Dismiss"}`)
+      const recover = () => retry ? p.retry?.() : p.done()
+      chip.pill.addEventListener("click", (e) => { if (e.isTrusted) recover() })
+      chip.pill.addEventListener("keydown", (e) => {
+        if (!e.isTrusted) return
+        if (e.key === "Escape") p.done()
+        else if (e.key === "Enter" || e.key === " ") recover()
+      })
+      settle(chip.label, retry ? "Retry" : "Failed · Dismiss", false)
     }
     if (reply?.ok) {
       if (passkey) return

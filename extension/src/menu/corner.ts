@@ -3,6 +3,7 @@
 // at the end of its band that puts it away for this page load, and its rows'
 // words, while a pick folds the offer into a pill (menu/fold-view.ts).
 
+import { displayIdentity } from "../ui/intent"
 import type { Account } from "../protocol"
 import { h, svg } from "../ui/dom"
 
@@ -30,11 +31,10 @@ export function cornerWords(account: Account, o: { fillsOnly?: boolean; vault?: 
   const name = account.username?.trim()
   const title = account.title.trim()
   const sub = [o.fillsOnly ? "Fill only" : "", o.vault ? account.vault : "", name ? title : "No username"]
-  return [name || title || "Login", sub.filter(Boolean).join(" · ")]
+  return [displayIdentity(account), sub.filter(Boolean).join(" · ")]
 }
 
 /** Where a click on a row goes: a right arrow, in the list's line-icon stroke. */
-export const ARROW = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8h9.5M8.75 4.25 12.5 8l-3.75 3.75" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`
 
 /** A crossed stroke, 1.5 wide with round caps, as the list's other line icons. */
 const CLOSE = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`

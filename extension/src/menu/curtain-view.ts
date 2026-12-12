@@ -26,7 +26,7 @@ export interface CurtainHost {
   surface: HTMLElement
   stage: HTMLElement
   setMode(mode: SurfaceMode): void
-  report(): void
+  report(revision: number): void
   port(): MessagePort | undefined
 }
 
@@ -65,7 +65,9 @@ export function pillLabel(name: string, maxWidth: string): HTMLElement {
   return label
 }
 
+let sequence = 0
 interface ActiveRun {
+  revision: number
   host: CurtainHost
   plan: FoldPlan | null
   born: number
@@ -101,6 +103,7 @@ export function startCurtainView<P extends FoldPlan>(opts: {
   const landed = new Promise<void>((resolve) => (land = resolve))
   let accepted: P | null = null
   const run: ActiveRun = {
+    revision: ++sequence,
     host: opts.host,
     plan: null,
     born: epochNow(),
@@ -120,8 +123,7 @@ export function startCurtainView<P extends FoldPlan>(opts: {
   }
   active = run
   // Said before the size, so the content script plans the tuck/fold instead of springing the frame.
-  opts.host.port()?.postMessage({ type: "db:curtain-lift" })
-  opts.host.report()
+  opts.host.report(run.revision)
   setTimeout(() => {
     if (active === run && !run.plan) finish(run)
   }, PLAN_WAITS_MS)
@@ -129,20 +131,20 @@ export function startCurtainView<P extends FoldPlan>(opts: {
 }
 
 /** The content script's plan (db:curtain): prepare the parts, say ready, and draw. */
-export function onCurtain(raw: FoldPlan | CurtainPlan) {
+export function onCurtain(revision: number | undefined, raw: FoldPlan | CurtainPlan) {
   const run = active
-  if (!run || run.plan || run.done) return
+  if (!run || revision !== run.revision || run.plan || run.done) return
   const plan = run.takePlan(raw)
   if (!plan) return
   run.plan = plan
   addEventListener("resize", onResize)
   draw(run)
-  run.host.port()?.postMessage({ type: "db:curtain-ready" })
+  run.host.port()?.postMessage({ type: "db:curtain-ready", revision: run.revision })
 }
 
 /** The content script has landed the pill (db:curtain-end): stop here on the pill's own box. */
-export function onCurtainEnd() {
-  if (active) finish(active)
+export function onCurtainEnd(revision: number | undefined) {
+  if (active && active.revision === revision && (!active.said || !active.plan || Math.abs(innerHeight - active.plan.chip.height) <= 2)) finish(active)
 }
 
 function draw(run: ActiveRun) {
@@ -156,7 +158,7 @@ function draw(run: ActiveRun) {
   const at = inUnion ? plan.union : plan.menu
   if (run.frame(at, inUnion, ms) && !run.said) {
     run.said = true
-    run.host.port()?.postMessage({ type: "db:curtain-landed" })
+    run.host.port()?.postMessage({ type: "db:curtain-landed", revision: run.revision })
   }
   if (epochNow() - run.born > run.latestMs) return finish(run)
   if (!run.raf && !run.done)
@@ -186,8 +188,8 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
   const tileFrom = tr ? { left: tr.left - rowRect.left, size: tr.width } : { left: 12, size: CHIP.tile }
   const title = row.querySelector<HTMLElement>(".title")
   const ttl = title?.getBoundingClientRect()
-  const labelFrom = ttl ? { left: ttl.left - rowRect.left, top: ttl.top - rowRect.top + 1 } : { left: tileFrom.left + tileFrom.size + 10, top: (rowRect.height - 18) / 2 }
-  const fading = Array.from(row.querySelectorAll<HTMLElement>(".sub, .tags"))
+  const labelFrom = ttl ? { left: ttl.left - rowRect.left, top: ttl.top - rowRect.top + (ttl.height - 18) / 2 } : { left: tileFrom.left + tileFrom.size + 10, top: (rowRect.height - 18) / 2 }
+  const fading = Array.from(row.querySelectorAll<HTMLElement>(".sub, .verb"))
   const hl = h("span", { class: "chip-hl", "aria-hidden": "true" })
   const slot = pillSlot("chip-slot")
   const label = pillLabel(name, chipLabelMax(false))
@@ -223,10 +225,10 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
       else pill.classList.add("lifting")
     },
     frame(plan, at, inTuck, ms) {
-      const s = curtainAt(plan, { ...rowBox, left: plan.menu.left + rowBox.left, top: plan.menu.top + rowBox.top }, ms)
+      const s = curtainAt(plan, { ...rowBox, left: plan.menu.left + rowBox.left, top: plan.menu.top + rowBox.top }, ms, tileFrom.left + tileFrom.size / 2)
       if (inTuck) drawShell(host, fading, plan, s, at)
-      drawChip(pill, label, t, hl, tileFrom, labelFrom, plan, s, at)
-      return false
+      drawChip(pill, label, t, hl, tileFrom, labelFrom, rowBox.height, plan, s, at)
+      return inTuck && s.done
     },
     cleanup(planned) {
       if (!planned) takeParts()
@@ -272,6 +274,7 @@ function drawChip(
   hl: HTMLElement,
   tileFrom: { left: number; size: number },
   labelFrom: { left: number; top: number },
+  rowHeight: number,
   plan: CurtainPlan,
   s: CurtainState,
   at: Box,
@@ -305,9 +308,7 @@ function drawChip(
   })
   Object.assign(label.style, {
     left: px(lerp(labelFrom.left, CHIP.padLeft + CHIP.tile + CHIP.gap, lw)),
-    top: px(lerp(labelFrom.top, (H - 18) / 2, lw)),
-    fontSize: px(lerp(13, 12.5, lw)),
-    fontWeight: String(Math.round(lerp(440, 530, lw))),
+    top: px((H - 18) / 2 + (labelFrom.top + 9 - rowHeight / 2) * (1 - s.p) / z),
   })
   hl.style.opacity = String(1 - lw)
 }

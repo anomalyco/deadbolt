@@ -151,13 +151,15 @@ export const devicePx = (v: number) => Math.round(v * devicePixelRatio) / device
 type Edges<T> = { left: T; top: T; width: T; height: T }
 /** `box` moved by springs `by`, its edges and the offsets alike on the pixel grid (content/inline.ts position), so a pill (ui/pill-frame.ts placePill) can undo the same numbers. */
 export function gridBox(box: Edges<number>, by: Edges<{ value: number }>): Edges<number> {
-  const left = devicePx(box.left)
-  const top = devicePx(box.top)
+  const x = box.left + by.left.value
+  const y = box.top + by.top.value
+  const left = devicePx(x)
+  const top = devicePx(y)
   return {
-    left: left + devicePx(by.left.value),
-    top: top + devicePx(by.top.value),
-    width: Math.max(1, devicePx(box.left + box.width) - left + devicePx(by.width.value)),
-    height: Math.max(1, devicePx(box.top + box.height) - top + devicePx(by.height.value)),
+    left,
+    top,
+    width: Math.max(1, devicePx(x + box.width + by.width.value) - left),
+    height: Math.max(1, devicePx(y + box.height + by.height.value) - top),
   }
 }
 

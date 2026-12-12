@@ -12,11 +12,12 @@
 
 
 import { reportDiagnostic } from "./diagnostics"
+import { intent, verbs } from "./ui/intent"
 import { passkeyCard, passkeyFocus } from "./ui/passkey"
 import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
-import { avatar, confirmPick, Dwell, Entry, h, icon, send, svg, watchVisibility } from "./ui/dom"
+import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
 import type { CurtainPlan, FoldPlan } from "./ui/curtain"
 import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
@@ -24,7 +25,7 @@ import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/
 import { repaintTile, siteTile } from "./ui/site-icon"
 import { FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { ARROW, CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
+import { CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
 import { createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
 import { cardLine, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
@@ -187,7 +188,7 @@ const leaveLikeSave = () => done(true)
 let reported = ""
 let ready = false
 /** Tells the parent the size this mode needs, whenever it changes. */
-function report(grow = 0) {
+function report(grow = 0, lift?: number) {
   if (!token || !ready) return
   // Nothing loaded yet: the band alone has a height now, but the page shows
   // the menu only once it has its rows, a notice or a message (see content/inline.ts reveal).
@@ -202,7 +203,7 @@ function report(grow = 0) {
   const key = `${mode}:${height}:${width}`
   if (key === reported) return
   reported = key
-  void send({ type: "db:menu-resize", token, height, ...(width ? { width } : {}), ...(mode === "pill" ? { mode } : {}) })
+  void send({ type: "db:menu-resize", token, height, lift, ...(width ? { width } : {}), ...(mode === "pill" ? { mode } : {}) })
 }
 /**
  * The corner offer's height: what its parts need, not what it is. It fills
@@ -236,6 +237,7 @@ const { fold, settle, settlePick } = createPillController({
   setMode: (next) => { mode = next },
   report,
   done,
+  retry: () => port?.postMessage({ type: "db:retry" }),
   relax,
   idle,
   say,
@@ -247,7 +249,7 @@ const liftHost: LiftHost = {
   stage,
   highlight: highlightEl,
   setMode: (next) => { mode = next },
-  report: () => report(),
+  report: (revision) => report(0, revision),
   port: () => port,
 }
 
@@ -286,34 +288,28 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     // The corner offer leads with the account, as its logins' rows do.
     const { signIn, title } = item.provider
     const how = `Sign in with ${providerOf(signIn!.provider).name}`
-    return universal ? [providerMark(signIn!.provider), signIn!.account || title, how] : [providerMark(signIn!.provider), how, signIn!.account || title]
-  }
-  if (universal) {
-    const { account } = item
-    // A row that fills where the others sign in says so, and the vault when the list spans several.
-    const [title, sub] = cornerWords(account, { fillsOnly: fillsOnly || (signsIn.size > 0 && !signsIn.has(account.ref)), vault: manyVaults })
-    return [loginTile(account, i), title, sub]
-  }
-  if (continueAs && item.account.username) {
-    return [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
+    return [providerMark(signIn!.provider), signIn!.account || title, how]
   }
   const { account } = item
-  return [loginTile(account, i), account.title, focused === "otp" ? "Fill the current code" : account.username || "No username"]
+  const [title, detail] = cornerWords(account, { vault: manyVaults })
+  return [loginTile(account, i), title, continueAs ? `Continue as · ${detail}` : detail]
+}
+
+function rowIntent(item: Row) {
+  return intent(item, signsIn, focused === "otp")
 }
 
 function row(item: Row, i: number): HTMLElement {
   const [tile, title, sub] = rowWords(item, i)
-  // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several (the corner offer's says it under its name).
-  const tags = "account" in item ? [item.account.hasTotp ? "2FA" : "", manyVaults && !universal ? item.account.vault : ""].filter(Boolean) : []
-  // The corner offer's rows end in where a click goes: an arrow, or the locked row's Unlock.
-  const end = !universal ? null : "unlock" in item ? h("span", { class: "unlock-chip" }, "Unlock") : "account" in item || "provider" in item ? h("span", { class: "go", "aria-hidden": "true" }, svg(ARROW)) : null
+  const action = rowIntent(item)
+  const end = action === "unlock" && !universal ? null :
+    h("span", { class: action === "unlock" ? "unlock-chip" : "verb" }, verbs[action])
   const r = h(
     "button",
     // Rows aren't tab stops: the list is, and says which row is active (see listbox).
     { class: `row${i === active ? " active" : ""}`, type: "button", role: "option", id: `row-${i}`, tabindex: "-1", "aria-selected": String(i === active) },
     tile,
     h("span", { class: "text" }, h("span", { class: "title" }, title), h("span", { class: "sub" }, sub)),
-    tags.length ? h("span", { class: "tags" }, ...tags.map((t) => h("span", { class: "tag" }, t))) : null,
     end,
   )
   // A pointer's click only: Enter or Space on a focused row clicks it too (detail 0).
@@ -375,9 +371,11 @@ function loginTile(account: Account, i: number): HTMLElement {
 
 
 /** Says `text` to a screen reader, once, politely. */
+let announcement: ReturnType<typeof setTimeout> | undefined
 function announce(text: string) {
+  clearTimeout(announcement)
   live.textContent = ""
-  if (text) setTimeout(() => (live.textContent = text), 50)
+  if (text) announcement = setTimeout(() => (live.textContent = text), 50)
 }
 
 /**
@@ -617,16 +615,27 @@ async function pick(i: number) {
     if (!pressedScale || !dwell.visible) return say(COVERED)
     // Announce without adding a line below the menu: expanding over a
     // neighbouring field would itself move the next pick.
-    return announce("The menu just opened. Choose again when it’s ready.")
+    const sub = rowsEl.querySelector<HTMLElement>(`#row-${i} .sub`)
+    if (!sub) return
+    sub.textContent = "Menu settling…"
+    const ready = () => {
+      if (busy || !sub.isConnected || sub.textContent !== "Menu settling…") return
+      if (!dwell.settled(performance.now())) return
+      sub.textContent = "Choose again"
+      announce("Choose again")
+    }
+    setTimeout(ready, 350)
+    return announce(sub.textContent)
   }
   busy = true
   const passkey = "passkey" in a
-  const rowFillsOnly = fillsOnly || (universal && signsIn.size > 0 && "account" in a && !signsIn.has(a.account.ref))
-  const signing = passkey || (universal && !rowFillsOnly) || ("account" in a && signsIn.has(a.account.ref))
+  const action = rowIntent(a)
+  const signing = passkey || action === "signIn" || action === "provider"
+  const rowFillsOnly = !signing
   const pendingRow = !("provider" in a) && !("unlock" in a) ? rowsEl.querySelectorAll<HTMLElement>("button.row")[i] : undefined
   const pendingSub = pendingRow?.querySelector<HTMLElement>(".sub")
   const prevSub = pendingSub?.textContent ?? null
-  if (pendingSub && universal) pendingSub.textContent = signing ? "Signing in…" : "Filling…"
+  if (pendingSub) pendingSub.textContent = signing ? "Signing in…" : action === "generate" ? "Generating…" : "Filling…"
   if (!(await confirmScale(pressedAt))) {
     reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: "obscured", corner: universal })
     if (pendingSub && prevSub !== null) pendingSub.textContent = prevSub
@@ -644,7 +653,7 @@ async function pick(i: number) {
   if (!rowEl) return idle()
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
   // The chip names what was picked (its title, never the username) and keeps that name.
-  const name = pillName(a)
+  const name = rowEl.querySelector(".title")?.textContent || pillName(a)
   announce(signing ? "Signing in…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
   filling = false
@@ -652,7 +661,7 @@ async function pick(i: number) {
   // reaches the content script first, so a fast answer can't land on a list that hasn't moved yet.
   activeFlow?.cancel()
   const flow = universal ? (activeFlow = createFlowChannel()) : undefined
-  const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
+  const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref, submit: signing })
   const chip = universal ? foldInto(liftHost, rowEl, tile, name) : lift(liftHost, rowEl, tile, name)
   return settlePick(chip, sendPick, { corner: universal, fills: rowFillsOnly, passkey, filled: () => filling, flow })
 }
@@ -811,7 +820,7 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
   fillsOnly = universal && reply.kind === "accounts" && reply.fillsOnly === true
-  signsIn = new Set(reply.kind === "accounts" ? (reply.signsIn ?? []) : [])
+  signsIn = new Set(reply.kind === "accounts" ? reply.signsIn ?? (universal && !fillsOnly ? reply.accounts.map((a) => a.ref) : []) : [])
   surface.classList.toggle("universal", universal)
   // A new-password box offers one row, a generated password; otherwise the logins.
   // A "Sign in with …" login shows as that; one with a password too gets its fill row first.
@@ -1176,7 +1185,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   if (channel) {
     port = channel
     channel.onmessage = (e: MessageEvent<{ type?: unknown }>) => {
-      const data = e.data as { type?: unknown; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
+      const data = e.data as { type?: unknown; revision?: number; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
       if (data?.type === "db:menu-checked" && typeof data.check === "number") placementChecks.get(data.check)?.(data.ok === true)
       else if (data?.type === "db:menu-enter") entry.offered(performance.now(), document.hasFocus())
       else if (data?.type === "db:reveal") {
@@ -1188,6 +1197,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
           // its own corner, in place, so nothing of it ever crosses the frame's
           // edge; a pill keeps its own (100% 0, menu.css .pill), so it never grows
           // across the field from its far end.
+          if (!corner && mode === "accounts") break
           if (el === surface) el.style.transformOrigin = corner ? "100% 0" : origin
           if (corner && mode === "save" && getOfferState() === "compact") el.style.borderRadius = `${ROW / 2}px`
           const anim = el.animate(
@@ -1236,8 +1246,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         if (f.state === "step" || f.state === "done" || f.state === "stop" || f.state === "failed")
           activeFlow?.push({ state: f.state, ...(typeof f.message === "string" ? { message: f.message } : {}) })
       }
-      else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan | FoldPlan }).plan)
-      else if (data?.type === "db:curtain-end") onCurtainEnd()
+      else if (data?.type === "db:curtain" && mode === "pill") onCurtain(data.revision, (e.data as { plan: CurtainPlan | FoldPlan }).plan)
+      else if (data?.type === "db:curtain-end") onCurtainEnd(data.revision)
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
       // The pointer near the offer pauses its bar, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
@@ -1249,7 +1259,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   show(reply)
   // Mounting the offer's text starts its font load; measure once it's ready so
   // the compact pill lands at its real width instead of springing from fallback.
-  if (reply.kind === "offer" && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
+  if ((reply.kind === "offer" || mode === "accounts") && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
   // Keep the frame exactly as big as the content (fonts load late and change
   // sizes): the visibility guard only trusts a fully visible surface.
   ready = true

@@ -636,7 +636,7 @@ describe("motion lint: continuous corner pill flow & CornerPills tracker", () =>
 })
 
 describe("motion lint: corner fold vertical alignment and containment", () => {
-  test("pill name stays optically locked to tile centre and header fades cleanly before p = 0.28", () => {
+  test("one opaque name travels from its original baseline to the tile centre and header fades cleanly before p = 0.28", () => {
     document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">idmsa.apple.com</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">alex@acme.test</span><span class="sub">Acme</span></span></button></div></main></div>`
     const surface = document.getElementById("surface")!
     const stage = document.getElementById("stage")!
@@ -662,7 +662,8 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
 
     try {
       const port = { postMessage() {} } as unknown as MessagePort
-      foldInto({ surface, stage, setMode() {}, report() {}, port: () => port }, row, tile, "Acme")
+      let revision = 0
+      foldInto({ surface, stage, setMode() {}, report(n) { revision = n }, port: () => port }, row, tile, "alex@acme.test")
       const pill = document.querySelector<HTMLElement>(".pill")!
       const slot = pill.querySelector<HTMLElement>(".pill-slot")!
       const label = pill.querySelector<HTMLElement>(".pill-label")!
@@ -676,7 +677,7 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
         union: { left: 564, top: 0, width: 336, height: 117 },
         reduced: false,
       }
-      onCurtain(plan)
+      onCurtain(revision, plan)
       Object.defineProperties(window, {
         innerWidth: { configurable: true, value: plan.union.width },
         innerHeight: { configurable: true, value: plan.union.height },
@@ -705,16 +706,20 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
           prevH = gh
         }
         const nameOp = Number.parseFloat(nameClone.style.opacity || "0")
-        if (nameOp > 0.05) {
+        expect(nameOp).toBe(1)
+        expect(nameClone.textContent).toBe("alex@acme.test")
+        {
           const tileCy = Number.parseFloat(tile.style.top) + Number.parseFloat(tile.style.height) / 2
           const nameCy = Number.parseFloat(nameClone.style.top) + 16 / 2
-          expect(Math.abs(nameCy - tileCy)).toBeLessThanOrEqual(0.5)
+          const t = (2 * Math.PI * ms) / 380
+          const remaining = (1 + t) * Math.exp(-t)
+          expect(Math.abs(nameCy - tileCy + 8 * remaining)).toBeLessThanOrEqual(0.51)
         }
         if (ms >= 140) {
           expect(Number.parseFloat(band.style.opacity || "0")).toBeLessThanOrEqual(0.05)
         }
       }
-      onCurtainEnd()
+      onCurtainEnd(revision)
       expect(document.querySelector(".fold-ground, .fold-travel")).toBeNull()
     } finally {
       performance.now = origNow

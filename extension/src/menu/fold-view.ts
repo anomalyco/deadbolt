@@ -27,8 +27,6 @@ interface Parts {
   /** Reduced motion only: the pill's own ground, fading in where it rests. */
   rest: HTMLElement | null
   travel: HTMLElement
-  /** The row's title, giving way to the pill's name on the same path. */
-  title: HTMLElement | null
   name: HTMLElement
   /** What fades where it is: the band and the tray. */
   fading: HTMLElement[]
@@ -125,13 +123,8 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   travel.append(tile)
   const rowTitle = row.querySelector<HTMLElement>(".title")
   const titleFrom = rowTitle ? page(rowTitle.getBoundingClientRect()) : null
-  let title: HTMLElement | null = null
-  if (rowTitle && titleFrom && !plan.reduced) {
-    title = rowTitle.cloneNode(true) as HTMLElement
-    title.style.width = `${titleFrom.width}px`
-    rowTitle.style.visibility = "hidden"
-    travel.append(title)
-  }
+  // One opaque run follows the selected baseline; no crossfade between copies.
+  if (rowTitle && !plan.reduced) rowTitle.style.visibility = "hidden"
   const name = label.cloneNode(true) as HTMLElement
   const type = getComputedStyle(label)
   Object.assign(name.style, { fontSize: type.fontSize, fontWeight: type.fontWeight, lineHeight: type.lineHeight, letterSpacing: type.letterSpacing, color: type.color, opacity: "0" })
@@ -149,7 +142,7 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   Object.assign(surface.style, { position: "fixed", margin: "0", background: "transparent" })
   const dist = (a: Box | null, b: Box | null) => (a && b ? Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width)) : 0)
   const far = Math.max(dist(plan.menu, plan.chip), Math.abs(plan.menu.height - plan.chip.height), dist(tileFrom, tileTo), dist(titleFrom, nameTo))
-  return { ground, rest: restGround, travel, title, name, fading, tileFrom, tileTo, titleFrom, nameTo, far }
+  return { ground, rest: restGround, travel, name, fading, tileFrom, tileTo, titleFrom, nameTo, far }
 }
 
 /** A still copy of the row's tile, its drawn favicon included (a canvas's bitmap doesn't clone). */
@@ -225,8 +218,9 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   const from = parts.titleFrom ?? parts.nameTo
   const left = lerp(from.left, parts.nameTo.left, p)
   const titleCy = lerp(from.top + from.height / 2, parts.nameTo.top + parts.nameTo.height / 2, p)
-  const nameDelta = parts.nameTo.top + parts.nameTo.height / 2 - (parts.tileTo.top + parts.tileTo.height / 2)
-  const nameCy = tileBox.top + tileBox.height / 2 + nameDelta
-  if (parts.title) Object.assign(parts.title.style, { left: px(left - at.left), top: px(titleCy - from.height / 2 - at.top), opacity: String(reduced ? 0 : 1 - ease(0, 0.28, p)) })
-  Object.assign(parts.name.style, { left: px(left - at.left), top: px(nameCy - parts.nameTo.height / 2 - at.top), opacity: String(reduced ? into : ease(0.2, 0.7, p)) })
+  Object.assign(parts.name.style, {
+    left: px(left - at.left),
+    top: px(titleCy - parts.nameTo.height / 2 - at.top),
+    opacity: String(into),
+  })
 }

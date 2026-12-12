@@ -82,10 +82,10 @@ export function generateError(err: unknown): string {
  * a width of 28 (the save offer's dot) to 420, and the one mode a surface
  * may fold into (a pill).
  */
-export function resizeMessage(token: string, height: number, width?: unknown, mode?: unknown): ToContent {
+export function resizeMessage(token: string, height: number, width?: unknown, mode?: unknown, lift?: unknown): ToContent {
   const h = Number.isFinite(height) ? Math.min(Math.max(height, 28), 400) : 40
   const w = typeof width === "number" && Number.isFinite(width) ? Math.min(Math.max(width, 28), 420) : undefined
-  return { type: "db:resize-menu", token, height: h, ...(w !== undefined ? { width: w } : {}), ...(mode === "pill" ? { mode: "pill" as const } : {}) }
+  return { type: "db:resize-menu", token, height: h, ...(w !== undefined ? { width: w } : {}), ...(mode === "pill" ? { mode: "pill" as const } : {}), ...(mode === "pill" && typeof lift === "number" && Number.isSafeInteger(lift) && lift > 0 ? { lift } : {}) }
 }
 
 /** The kept site icons for the hosts of `accounts`' first URLs, for the menu (see MenuLoadReply). */
