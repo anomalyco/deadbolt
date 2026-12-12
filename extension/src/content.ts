@@ -6,7 +6,7 @@ import { isChooserPage, isSignInPage, providerForPage } from "./signin"
 // submit tracking are ported from Foyer (github.com/R44VC0RP/foyer,
 // src/content.ts, by Ryan Vogel), without its sign-in recording.
 
-import { asksNewPassword, isVisible, ownerOf, scanPage, type Field } from "./content/detect"
+import { asksNewPassword, controlText, isVisible, ownerOf, scanPage, type Field } from "./content/detect"
 import { SIGNIN_SETTING, signInOn } from "./auth-state"
 import { authReport, SIGN_OUT, signInSignal, takeSignInAction } from "./content/auth-state"
 import { initFrameChecks } from "./content/embed"
@@ -479,6 +479,7 @@ function submitted() {
   // confirmation must match it or the site rejects the form anyway).
   const password = read("password")
   const newPassword = read("new-password")
+  if (newPassword && fields.some(f => f.role === "new-password" && f.el.value !== newPassword)) return
   if (alreadySaved(newPassword ?? password)) return
   // A username alone still counts: email-first sign-ins submit it a step
   // before the password, and no check runs without one.
@@ -707,7 +708,19 @@ function gesture() {
   noteSubmitGesture()
 }
 
+// SPA buttons and WebForms link buttons often post without a submit
+// event. Only a trusted click in the password cluster counts.
+const SAVES_PASSWORD = /^(?:reset|set|change|update|save|create)(?: (?:my|your|new))? password\b|^save(?: changes)?$|^create account$|^sign up$/i
 const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]'
+
+function passwordButton(node: Element) {
+  if (!node.matches("button, input[type=button], [role=button], a[href]") || !SAVES_PASSWORD.test(controlText(node))) return false
+  return fields.some(({ el, owner, role }) => {
+    if (role !== "new-password") return false
+    if (!owner.form) return el.closest("dialog, [role=dialog], main, section")?.contains(node)
+    return owner.form === node.closest("form") && formRegion(el, owner.form) === formRegion(node, owner.form)
+  })
+}
 
 function onClick(event: MouseEvent) {
   if (!event.isTrusted) return
@@ -739,6 +752,7 @@ function onClick(event: MouseEvent) {
       captured()
       return stepSubmitted()
     }
+    if (passwordButton(node)) return captured()
     // A secondary submitter may post via form.submit(), with no submit
     // event. Capture it too, but don't advance a session on this alone.
     if ((node instanceof HTMLInputElement || node instanceof HTMLButtonElement) && node.matches(SUBMITS) &&

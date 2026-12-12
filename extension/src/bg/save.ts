@@ -8,7 +8,7 @@
 // PageFacts (`db:probe`, booleans only) and judges them (see judge). A failed
 // sign-in, a code step or a captcha offers nothing; a page that shows the
 // account or a Sign out control confirms it; a page with neither, a moment
-// later, is only likely, and gets a badge but never opens the popup. Two
+// later, is only likely. Only a generated password can then show a card. Two
 // signs from the form itself end it with no offer at all: the form that was
 // submitted still showing about five seconds later in the same document
 // (`db:failed`, 1Password's check), or posted back to the same page as a new
@@ -26,8 +26,8 @@
 // finishes uses up the site's turn, whatever it said, and the surface (or,
 // where it can't open, the popup) shows for at most one check per site every
 // ten minutes, across tabs. Every other offer only badges. Only a confirmed
-// sign-in or reset may show it, and only its check uses the turn: a likely one never
-// shows anything a page can see, so its check tells the page nothing. The
+// sign-in, reset or generated password may show it. A likely ordinary
+// sign-in never shows anything the page can see or spends a turn. The
 // surface gets the site and username to show, never the password, and
 // answers through the same offer id the popup does.
 //
@@ -44,6 +44,7 @@ import { savedAtProvider, type Provider } from "../signin"
 import type { Account } from "../protocol"
 import { IDENTITY_FIELDS } from "../protocol"
 import { cardBrand } from "../payments"
+import { resetOffer } from "./password-offer"
 import { resizeMessage } from "./autofill"
 import { formsTargetFor, type FormsReport } from "./forms"
 import { menuFrameOf, newToken, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
@@ -532,6 +533,30 @@ export class Saver {
     })
   }
 
+  // A native port keeps MV3 alive. LocalVault's offscreen worker owns
+  // the generated id but not the capture, the offer's one-shot callbacks
+  // or the surface token. Keep this finite operation alive across the 30s
+  // idle timeout instead of persisting any of them (even in session storage).
+  private wake?: ReturnType<typeof setTimeout>
+  private keepAwake() {
+    if (this.wake || !chrome.runtime.getPlatformInfo) return
+    this.wake = setTimeout(() => {
+      this.wake = undefined
+      if (!this.busy()) return
+      void chrome.runtime.getPlatformInfo().catch(() => {})
+      this.keepAwake()
+    }, 20_000)
+  }
+
+  /** Reserve the corner across the async probe and vault check, too. */
+  occupiesCorner(tabId: number) {
+    const c = this.captures.get(tabId)
+    return this.offers.has(tabId) || !!(c?.generated && !c.failed && !c.provisional) ||
+      [...this.pendingOrigins].some(g => g.tabId === tabId)
+  }
+
+  dismissSignIn?: (tabId: number) => Promise<void>
+
   private ticket(tabId: number): Ticket {
     return { tab: this.generations.get(tabId) ?? 0, epoch: this.epoch }
   }
@@ -582,7 +607,7 @@ export class Saver {
     this.keep(tabId, {
       site, tabSite: site, origin, generated, provisional: true, document: documentId, form: page.url, ...page,
       username: step?.username, usernameOrigin: step?.usernameOrigin, usernameStep: step?.usernameStep,
-      secrets: ["new-password"], since: now, until: now + this.ttl.capture, failed: false,
+      secrets: ["new-password"], since: now, until: now + this.ttl.held, failed: false,
     })
   }
 
@@ -662,7 +687,7 @@ export class Saver {
       // and this is the top page. Nor do passwords carry to another username.
       // A new password is a new attempt: nothing said about an earlier one holds.
       const sameUser = (a?: string, b?: string) => !a || !b || a.toLowerCase() === b.toLowerCase()
-      const kept = held && (!held.provisional || held.generated === generated) && held.origin === target.origin && sameUser(username, held.username) ? held : undefined
+      const kept = held && (!held.generated || held.generated === generated) && held.origin === target.origin && sameUser(username, held.username) ? held : undefined
       const step = !held && same?.username && (same.usernameOrigin === target.origin || (same.usernameStep && sender.frameId === 0)) ? same : undefined
       const from = username ? { username, ...usernameFrom } : (kept ?? step)
       this.keep(tabId, {
@@ -683,6 +708,7 @@ export class Saver {
     this.failedNames.delete(tabId)
     const timer = setTimeout(() => this.dropCapture(tabId), Math.max(0, c.until - this.now()))
     this.captures.set(tabId, { ...c, timer })
+    this.keepAwake()
   }
 
   /**
@@ -703,8 +729,9 @@ export class Saver {
     const tabId = sender.tab?.id
     const page = senderOrigin(sender)
     const c = tabId === undefined ? undefined : this.captures.get(tabId)
-    if (tabId === undefined || !c || !page || !kind || !sender.documentId || sender.documentId === c.document) return
+    if (tabId === undefined || !c || !page || !kind || !sender.documentId) return
     if (saveUrl(page) === c.form) {
+      if (sender.documentId === c.document) return
       if (kind === c.kind && c.secrets.some(r => roles.includes(r))) this.dropFailed(tabId, c)
       return
     }
@@ -789,20 +816,25 @@ export class Saver {
       const confirmed = outcome === "confirmed" || (outcome === "reset" && !!c.generated)
       if (!confirmed && ((outcome !== "likely" && outcome !== "reset") || c.failed)) return
       // A password reset ending at sign-in did not sign the user in.
-      if (outcome !== "reset") this.signedIn?.(tabId, c.site)
+      if (outcome !== "reset" && !(created && outcome === "likely")) this.signedIn?.(tabId, c.site)
       this.dropCapture(tabId)
       if (c.until <= this.now()) return
       const neverNow = await neverSites()
       if (neverNow.includes(c.site) || neverNow.includes(c.tabSite)) return
       if (c.username && !newSecret(c) && (await this.heldBack(c.tabSite, c.username))) return
-      const decided = await this.decide(c).catch((): Decision => ({ asked: true }))
+      const decided = await this.decide(c).catch((): Decision => ({
+        asked: true,
+        // A transient listing failure mustn't discard the only route to a
+        // kept reset. Never infer an update target from a failed lookup.
+        pending: c.generated && !c.username ? resetOffer(this.host, c, { generated: c.generated }, []) : undefined,
+      }))
       // The page may be watching for the popup: a finished check uses up the
       // site's turn whether or not there's anything to offer. Only a confirmed
       // sign-in or generated reset may open the popup and take the turn.
-      const turn = decided.asked && confirmed ? await this.openTurn(c.tabSite).catch(() => false) : false
+      const turn = decided.asked && (confirmed || (!!c.generated && outcome === "likely")) ? await this.openTurn(c.tabSite).catch(() => false) : false
       if (!decided.pending) return
       if (await this.heldBack(c.tabSite, decided.pending.offer.username)) return
-      if (!(await this.still(tabId, ticket, c.tabSite, c.origin))) return
+      if (!(await this.still(tabId, ticket, c.tabSite, c.origin)) || this.captures.has(tabId) || this.rounds.get(tabId) !== round) return
       await this.publish(tabId, ticket, decided.pending, turn, target)
     })
   }
@@ -816,7 +848,7 @@ export class Saver {
 
   /** How the sign-in went, from what the page shows: looked at again when it shows nothing either way. */
   private async look(target: FrameTarget, c: Capture, created: boolean, current: () => boolean): Promise<Outcome | "reset"> {
-    const moved = created && target.origin === c.origin && !c.failed && !!c.document && target.documentId !== c.document
+    const moved = created && target.origin === c.origin && !c.failed && !!c.document && (target.documentId !== c.document || !!c.generated)
     const redirectedFromForm = async (): Promise<boolean> => {
       if (!moved) return false
       const frame = await chrome.webNavigation.getFrame({ tabId: target.tabId, frameId: 0 }).catch(() => null)
@@ -864,37 +896,13 @@ export class Saver {
   private async decide(c: Capture): Promise<Decision> {
     const next = newSecret(c)
     if (next && c.password) return { asked: true, pending: await this.passwordChange(c, next, c.password) }
-    if (next && !c.username) return { asked: true, pending: await this.passwordReset(c, next) }
+    if (next && !c.username) {
+      const { accounts } = await this.host.send({ type: "list", origin: c.origin })
+      return { asked: true, pending: resetOffer(this.host, c, next, accounts) }
+    }
     const secret = next ?? (c.password ? { password: c.password } : undefined)
     if (!secret || !c.username) return { asked: false }
     return { asked: true, pending: await this.saveOrUpdate(c, c.username, secret) }
-  }
-
-  /**
-   * Password reset / generated password with no username and no current password:
-   * update the sole saved login for this site (with Save as new fallback), or
-   * save a generated password as a new login so it is never lost on submit.
-   */
-  private async passwordReset(c: Capture, next: PasswordValue): Promise<Pending | undefined> {
-    const saved = (await this.host.send({ type: "list", origin: c.origin })).accounts.filter((a) => a.hasPassword)
-    const own = saved.filter((a) => a.urls.some((u) => siteOfUrl(u.includes("://") ? u : `https://${u}`) === c.site))
-    const asNew: Pending = {
-      offer: { site: c.tabSite, username: c.tabSite, update: false },
-      origin: c.origin,
-      save: () => this.host.send({ type: "save", origin: c.origin, entry: { title: c.title, url: c.url, username: "", ...next } }),
-    }
-    if (own.length === 1) {
-      const match = own[0]
-      const username = match.username ?? ""
-      const entry = { title: c.title, url: c.url, username, ...next }
-      return {
-        offer: { site: c.tabSite, username: username || c.tabSite, update: true, saveNew: true },
-        origin: c.origin,
-        fallback: asNew,
-        save: () => this.host.send({ type: "save", origin: c.origin, ref: match.ref, entry }),
-      }
-    }
-    return next.generated ? asNew : undefined
   }
 
   private async saveOrUpdate(c: Capture, username: string, secret: PasswordValue): Promise<Pending | undefined> {
@@ -1111,10 +1119,8 @@ export class Saver {
       // a site sharing its credentials is listed here, but never updated
       // (the host never names one as a match either).
       const check = await this.host.send({ type: "check", origin: c.origin, password: current })
-      const saved = (await this.host.send({ type: "list", origin: c.origin })).accounts.filter((a) => a.hasPassword)
-      const own = saved.filter((a) => a.urls.some((u) => siteOfUrl(u.includes("://") ? u : `https://${u}`) === c.site))
-      const match = check.status === "same" && check.matches.length === 1 ? saved.find((a) => a.ref === check.matches[0]) : own.length === 1 ? own[0] : undefined
-      if (match) target = { ref: match.ref, username: match.username ?? "" }
+      const { accounts } = await this.host.send({ type: "list", origin: c.origin })
+      return resetOffer(this.host, c, next, accounts, check.status === "same" ? check.matches : [])
     }
     if (!target) return undefined
     const { ref, username } = target
@@ -1134,7 +1140,10 @@ export class Saver {
     const timer = setTimeout(() => this.dropOffer(tabId, id), this.ttl.offer)
     this.offers.set(tabId, { offer: { ...pending.offer, id }, origin: pending.origin, ticket, save: pending.save, fallback: pending.fallback, abort: pending.abort, timer, saving: false })
     this.badge(tabId, "1")
+    this.keepAwake()
     if (!turn) return
+    await this.dismissSignIn?.(tabId)
+    if (this.offers.get(tabId)?.offer.id !== id) return
     const current = () => this.offers.get(tabId)?.offer.id === id
     if (target && target.frameId === 0 && (await this.showInPage(target, id))) return
     await openPopupFor(tabId, current)

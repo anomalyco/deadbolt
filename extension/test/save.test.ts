@@ -1601,6 +1601,34 @@ describe("generated reset postbacks", () => {
   }
   beforeEach(() => { fake.facts = { loginForm: true, passwordEmpty: true, loginish: true } })
 
+  test.each(["dashboard", "verify-email"])("a postback to /%s retains its generated password", async path => {
+    await start()
+    const next = { url: `${SITE}/${path}`, documentId: "next" }
+    fake.frames["1:0"] = next
+    saver.navigated(1, next.url, "form_submit")
+    fake.facts = path === "dashboard" ? { signOut: true } : { loginish: true }
+    await saver.settled(pageSender(next))
+    expect(fake.delivered.filter(d => d.message.type === "db:surface")).toHaveLength(1)
+    expect(requests("save")).toHaveLength(0)
+    await saver.choose(1, saver.pending(1)!.id, "save")
+    expect(requests("save")).toMatchObject([{ origin: SITE, entry: { generated: "kept" } }])
+  })
+
+  test("a failed lookup still offers an explicit save without guessing an update", async () => {
+    await start()
+    const send = host.host.send.bind(host.host)
+    host.host.send = (async (req: RequestBody) => {
+      if (req.type === "list") throw new Error("listing unavailable")
+      return send(req)
+    }) as typeof host.host.send
+    await redirect()
+    expect(saver.pending(1)?.update).toBe(false)
+    expect(requests("save")).toHaveLength(0)
+    await saver.choose(1, saver.pending(1)!.id, "save")
+    expect(requests("save")[0]).not.toHaveProperty("ref")
+    expect(requests("save")[0]).toMatchObject({ entry: { generated: "kept" } })
+  })
+
   test("a postback without capture uses the kept id, without declaring a sign-in", async () => {
     await start()
     let signedIn = false
@@ -1673,4 +1701,27 @@ describe("generated reset postbacks", () => {
     expect(requests("save")).toHaveLength(0)
     saver.forgetAll()
   })
+})
+
+test("a generated SPA reset reserves the corner across a same-document redirect and account selection", async () => {
+  const reset = { url: `${SITE}/reset`, documentId: "spa" }
+  const login = { url: `${SITE}/login`, documentId: "spa" }
+  fake.frames["1:0"] = reset
+  const send = host.host.send.bind(host.host)
+  host.host.send = (async (req: RequestBody) => {
+    if (req.type !== "list") return send(req)
+    expect(saver.occupiesCorner(1)).toBe(true)
+    return { type: "list", site: "example.com", accounts: ACCOUNTS.map(a => ({ ...a, urls: [SITE] })) }
+  }) as typeof host.host.send
+  await saver.capture(pageSender(reset), { generated: "kept", kind: "change-password", roles: ["new-password"] })
+  fake.frames["1:0"] = login
+  saver.navigated(1, login.url)
+  fake.facts = { loginForm: true, passwordEmpty: true }
+  await saver.page(pageSender(login), "login", ["username", "password"])
+  expect(saver.pending(1)).toMatchObject({ update: false })
+  expect(saver.occupiesCorner(1)).toBe(true)
+  await saver.choose(1, saver.pending(1)!.id, "save")
+  expect(requests("save")).toMatchObject([{ entry: { username: "", generated: "kept" } }])
+  expect(requests("save")[0]).not.toHaveProperty("ref")
+  expect(saver.occupiesCorner(1)).toBe(false)
 })
