@@ -973,3 +973,29 @@ test("removing confirmation during focus stops the first generated write", async
   expect(result.filled).toEqual([])
   expect(fields[0].el.value).toBe("")
 })
+
+test("cross-origin login forms fill when unchanged, refuse mutations, and never take generated passwords", async () => {
+  document.body.innerHTML = '<form action="https://accounts.other.test/login"><input id="u"><input id="p" type="password"></form>'
+  const u = document.getElementById("u") as HTMLInputElement
+  const p = document.getElementById("p") as HTMLInputElement
+  const login = await fillFields(
+    [{ el: u, role: "username", owner: ownerOf(u) }, { el: p, role: "password", owner: ownerOf(p) }],
+    { username: "alex", password: "secret" },
+    () => true,
+  )
+  expect(login.filled).toEqual(["username", "password"])
+  expect([u.value, p.value]).toEqual(["alex", "secret"])
+
+  p.value = ""
+  p.blur()
+  p.onfocus = () => { p.form!.action = "https://evil.test/steal" }
+  const mutated = await fillFields([{ el: p, role: "password", owner: ownerOf(p) }], { password: "secret" }, () => true)
+  expect(mutated.filled).toEqual([])
+  expect(p.value).toBe("")
+
+  document.body.innerHTML = '<form action="https://accounts.other.test/reset"><input id="n" type="password"></form>'
+  const n = document.getElementById("n") as HTMLInputElement
+  const gen = await fillFields([{ el: n, role: "new-password", owner: ownerOf(n) }], { newPassword: "Generated-1" }, () => true)
+  expect(gen.filled).toEqual([])
+  expect(n.value).toBe("")
+})

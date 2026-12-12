@@ -1078,7 +1078,8 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
   // update), so it's the last write's start that's compared, at the field's
   // turn. Its successor has to sit where the field was when the fill began.
   const single = (f: Field) => !f.split
-  const actions = new Map(fields.map(f => [f, destination(f.owner.form)]))
+  const sameOriginAction = (f: Field) => f.role === "new-password" || Boolean(values.newPassword)
+  const actions = new Map(fields.map(f => [f, destination(f.owner.form, sameOriginAction(f))]))
   const shapes = new Map(fields.map(f => [f, inputShape(f.el)]))
   const was = new Map(fields.filter((f) => f.el.isConnected && single(f)).map((f) => [f.el, f.el.getBoundingClientRect()]))
   let liveAtLastWrite = new Set<HTMLInputElement>()
@@ -1097,7 +1098,7 @@ export async function fillFields(fields: Field[], values: FillValues, check: (el
     // focus and keydown a page may answer by unmasking it.
     const secret = f.role === "password" || f.role === "new-password"
     const ok = (el: HTMLInputElement) => inPlace(f) && ready() && checkField(el) &&
-      !!actions.get(field) && actions.get(field) === destination(f.owner.form) &&
+      !!actions.get(field) && actions.get(field) === destination(f.owner.form, sameOriginAction(field)) &&
       (!secret || (isMasked(el) && inputShape(el) === shapes.get(field) && fits(el, f.role, value))) &&
       (!secret || !values.newPassword || fitsPattern([f], value, f.role === "password" ? "password" : "new-password"))
     if (!ok(f.el)) return false

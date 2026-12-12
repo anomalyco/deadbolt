@@ -92,7 +92,7 @@ async function approve(state: PageState, form: number, measure: boolean, sameSit
   if (state.form() !== form) return null
   // The menu the user picked from isn't closed until the fill arrives.
   const ours = menuHost()
-  const fields = state.targets().filter((f) => destination(f.owner.form) && credentialField(f.el, ours))
+  const fields = state.targets().filter((f) => destination(f.owner.form, f.role === "new-password") && credentialField(f.el, ours))
   if (!fields.length) return null
   const boxes = measure ? await ownBoxes(fields, !sameSite) : undefined
   if (boxes === null || state.form() !== form) return null

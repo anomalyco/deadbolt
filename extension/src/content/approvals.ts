@@ -41,7 +41,7 @@ export class Approvals<F extends { el: Element; role: string } = Field> {
 
 export const approvals = new Approvals<Field>((fields) => {
   const url = location.href
-  const pins = fields.map(f => ({ f, shape: inputShape(f.el), action: destination(f.owner.form, false) }))
+  const pins = fields.map(f => ({ f, shape: inputShape(f.el), action: destination(f.owner.form, f.role === "new-password") }))
   return () => location.href === url && pins.every(({ f, shape, action }) =>
-    inPlace(f) && inputShape(f.el) === shape && !!action && destination(f.owner.form, false) === action)
+    inPlace(f) && inputShape(f.el) === shape && !!action && destination(f.owner.form, f.role === "new-password") === action)
 })
