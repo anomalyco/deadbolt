@@ -555,7 +555,7 @@ async function pick(i: number) {
     reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: !pressedScale || !dwell.visible ? "obscured" : "settling", corner: universal })
     relax()
     if (!pressedScale || !dwell.visible) return say(COVERED)
-    // Announce without adding a line below the menu: expanding over a
+    // Use the existing detail line: expanding over a
     // neighbouring field would itself move the next pick.
     const sub = rowsEl.querySelector<HTMLElement>(`#row-${i} .sub`)
     if (!sub) return
@@ -590,7 +590,7 @@ async function pick(i: number) {
   const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
   if (!rowEl) return idle()
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
-  // The chip names what was picked (its title, never the username) and keeps that name.
+  // Freeze the visible identity before the selected row leaves the list.
   const name = rowEl.querySelector(".title")?.textContent || pillName(a)
   announce(signing ? "Signing in…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""

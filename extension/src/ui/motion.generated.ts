@@ -2,11 +2,6 @@
 export const MENU_MOTION = {
   "open": 0.25,
   "openCorner": 0.24,
-  "reflow": 0.4,
-  "rowOut": 0.25,
-  "rowIn": 0.3,
-  "foldOut": 0.25,
-  "foldIn": 0.38,
   "ringIn": 0.45,
   "ringOut": 0.3,
   "ringFlash": 0.9,
@@ -22,5 +17,10 @@ export const MENU_MOTION = {
   "openAfter": 350,
   "grace": 300,
   "replay": 150,
-  "saved": 900
+  "saved": 900,
+  "sweep": 640,
+  "tint": 760,
+  "echo": 460,
+  "curtain": 420,
+  "fadeOverlap": 50
 } as const

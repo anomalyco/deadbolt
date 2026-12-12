@@ -159,7 +159,7 @@ describe("the fill shortcut and \"Fill with Deadbolt\"", () => {
     const host = menuHost()
     expect(host).not.toBeNull()
     expect(px(host!.style.top)).toBe(432 + 6)
-    expect(px(host!.style.height)).toBe(2 * 46 + 35)
+    expect(px(host!.style.height)).toBe(2 * 44 + 37)
   })
 
   test("\"Fill with Deadbolt\" opens it on the field its context menu was for", async () => {
@@ -407,6 +407,7 @@ describe("scanning before a menu opens", () => {
   test("an autofocused field the page scan just found isn't scanned again", async () => {
     document.body.innerHTML = LOGIN
     state.rescan()
+    input("email").focus()
     // The user's click into the page: the menu may open.
     input("pw").dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })))
     const scans = countScans()
@@ -524,8 +525,8 @@ describe("a corner surface at rest", () => {
     closeMenu()
     expect(await toContent({ type: "db:surface", token: "save-2" })).toBe(true)
     const pill = menuHost()!.style
-    expect([px(pill.width), px(pill.height)]).toEqual([220, 36])
-    expect(menuFrame().style.borderRadius).toBe("18px")
+    expect([px(pill.width), px(pill.height)]).toEqual([320, 64])
+    expect(menuFrame().style.borderRadius).toBe("14px")
   })
 
   test("Esc on the sign-in offer ends its session and lets clicks through before it returns, fading in the box it had", async () => {

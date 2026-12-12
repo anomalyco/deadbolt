@@ -13,20 +13,20 @@
 // `pointer-events: none !important`, and CSS zoom correction (`unzoom`): zero
 // page attributes or styles are touched.
 
-import { reducedMotion } from "../ui/motion"
+import { MENU_MOTION, reducedMotion } from "../ui/motion"
 import { colorOf, toneOf, type Tone } from "./inline/chip"
 import { hostTag, important, modalAround, unzoom } from "./inline/dom"
 import { isOwnHost, markOwnHost } from "./shadow"
 
 /** How long the hairline comet takes across the field (ms). */
-export const SWEEP_MS = 640
+export const SWEEP_MS = MENU_MOTION.sweep
 /** How long the soft ground tint runs: 160 ms in, 100 ms hold, 500 ms out. */
-export const TINT_MS = 760
+export const TINT_MS = MENU_MOTION.tint
 /** How long a reduced-motion edge glow runs (ms). */
-const REDUCED_SWEEP_MS = 360
+const REDUCED_SWEEP_MS = MENU_MOTION.fadeIn + MENU_MOTION.fadeOut
 /** How long a submit-button tap echo runs (ms). */
-export const ECHO_MS = 460
-const REDUCED_ECHO_MS = 300
+export const ECHO_MS = MENU_MOTION.echo
+const REDUCED_ECHO_MS = MENU_MOTION.fadeOut
 /** Maximum number of fields swept (and inspected) in a single fill. */
 const MAX_SWEEP_FIELDS = 8
 const MAX_SWEEP_SCAN = 24
@@ -277,6 +277,30 @@ export function sweep(fields: Element[]) {
   }
 }
 
+/** A finite overlay owns one clock, from first paint until removal. */
+function feedback(el: Element, host: HTMLElement, duration: number, paint: (r: DOMRect, elapsed: number) => boolean) {
+  const start = performance.now()
+  let raf = 0
+  let done = false
+  const stop = () => {
+    if (done) return
+    done = true
+    cancelAnimationFrame(raf)
+    host.remove()
+    active.delete(stop)
+  }
+  active.add(stop)
+
+  const step = (now: number) => {
+    const elapsed = Math.max(0, now - start)
+    if (done || document.hidden || !host.isConnected || !el.isConnected || elapsed >= duration) return stop()
+    if (!paint(el.getBoundingClientRect(), elapsed)) return stop()
+    raf = requestAnimationFrame(step)
+  }
+  step(start)
+  return stop
+}
+
 function startSweep(el: Element, reduced: boolean): () => void {
   const first = el.getBoundingClientRect()
   const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 900
@@ -296,28 +320,13 @@ function startSweep(el: Element, reduced: boolean): () => void {
 
   const duration = reduced ? REDUCED_SWEEP_MS : Math.max(SWEEP_MS, TINT_MS)
   const peak = tintPeak(tone)
-  const start = performance.now()
-  let raf = 0
-  let done = false
-  const stop = () => {
-    if (done) return
-    done = true
-    cancelAnimationFrame(raf)
-    host.remove()
-    active.delete(stop)
-  }
-  active.add(stop)
-
-  const step = (now: number) => {
-    const elapsed = Math.max(0, now - start)
-    if (done || document.hidden || !host.isConnected || !el.isConnected || elapsed >= duration) return stop()
-    const r = el.getBoundingClientRect()
-    if (r.width < 2 || r.height < 2) return stop()
+  return feedback(el, host, duration, (r, elapsed) => {
+    if (r.width < 2 || r.height < 2) return false
     Object.assign(line.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
     if (reduced) {
-      const t = elapsed / duration
+      const t = Math.min(elapsed / MENU_MOTION.fadeIn, (duration - elapsed) / MENU_MOTION.fadeOut)
       line.style.background = `rgba(${rgb}, 0.9)`
-      line.style.opacity = String(0.6 * Math.sin(Math.PI * t))
+      line.style.opacity = String(0.6 * easeOut(t))
     } else {
       if (tint) {
         Object.assign(tint.style, {
@@ -339,10 +348,8 @@ function startSweep(el: Element, reduced: boolean): () => void {
         line.style.opacity = "0"
       }
     }
-    raf = requestAnimationFrame(step)
-  }
-  step(start)
-  return stop
+    return true
+  })
 }
 
 /**
@@ -375,23 +382,8 @@ function startTapEcho(button: Element) {
   ring.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;background:rgb(${rgb});pointer-events:none;${RING_MASK}`
   root.append(ring)
 
-  const start = performance.now()
-  let raf = 0
-  let done = false
-  const stop = () => {
-    if (done) return
-    done = true
-    cancelAnimationFrame(raf)
-    host.remove()
-    active.delete(stop)
-  }
-  active.add(stop)
-
-  const step = (now: number) => {
-    const elapsed = Math.max(0, now - start)
-    if (done || document.hidden || !host.isConnected || !button.isConnected || elapsed >= duration) return stop()
-    const r = button.getBoundingClientRect()
-    if (r.width < 12 || r.height < 12) return stop()
+  feedback(button, host, duration, (r, elapsed) => {
+    if (r.width < 12 || r.height < 12) return false
     const u = elapsed / duration
     const s = elapsed / 1000
     const d = reduced ? 2 : ECHO_REACH * (1 - (1 + ECHO_OMEGA * s) * Math.exp(-ECHO_OMEGA * s))
@@ -405,7 +397,6 @@ function startTapEcho(button: Element) {
       borderRadius: `${radius.toFixed(2)}px`,
       opacity: alpha.toFixed(4),
     })
-    raf = requestAnimationFrame(step)
-  }
-  step(start)
+    return true
+  })
 }

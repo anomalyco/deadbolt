@@ -12,7 +12,7 @@ import { pillLabel, pillSlot, px, shellShadow, startCurtainView, type Chip, type
 export type FoldViewHost = CurtainHost
 
 /** Reduced motion: the offer fades out where it is, then the pill in where it rests. */
-const REDUCED_MS = 230
+const REDUCED_MS = MENU_MOTION.fadeOverlap + MENU_MOTION.fadeIn
 /** The fold has landed once what moves furthest is this close to rest, in pixels. */
 const LANDS_WITHIN = 0.25
 /** The longest a fold draws, whether or not it ever found its box (a tab in the background). */
@@ -182,7 +182,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   const { menu, chip, reduced } = plan
   const p = reduced ? 1 : settled(ms, MENU_MOTION.frameMode)
   const out = reduced ? 1 - ease(0, 1, ms / MENU_MOTION.fadeOut) : 1
-  const into = reduced ? ease(0, 1, (ms - 50) / MENU_MOTION.fadeIn) : 1
+  const into = reduced ? ease(0, 1, (ms - MENU_MOTION.fadeOverlap) / MENU_MOTION.fadeIn) : 1
   const card = reduced ? menu : between(menu, chip, p)
   const radius = reduced ? SHELL_RADIUS : lerp(SHELL_RADIUS, CHIP.radius, p)
   place(surface, menu, at)

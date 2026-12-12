@@ -49,8 +49,8 @@ export const LEAD = MENU_MOTION.fieldSize
 /** Room around the list and the chip for their shadows. */
 export const SHADOW_ROOM = geometry.shadowRoom
 /** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */
-export const CURTAIN_MS = 420
-export const REDUCED_CURTAIN_MS = 230
+export const CURTAIN_MS = MENU_MOTION.curtain
+export const REDUCED_CURTAIN_MS = MENU_MOTION.fadeOverlap + MENU_MOTION.fadeIn
 /**
  * The chip at rest in design pixels, before it is scaled to a short field.
  * Its corners are concentric with its tile's (5 + the 4px inset), and with
@@ -118,7 +118,7 @@ export function curtainAt(plan: CurtainPlan, row: Box, ms: number, tileInset = 1
   if (plan.reduced) {
     // No travel: the list fades where it is, then the chip fades in at its place.
     const out = 1 - ease(0, 1, ms / MENU_MOTION.fadeOut)
-    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - 50) / MENU_MOTION.fadeIn), scale: k, done: ms >= REDUCED_CURTAIN_MS }
+    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - MENU_MOTION.fadeOverlap) / MENU_MOTION.fadeIn), scale: k, done: ms >= REDUCED_CURTAIN_MS }
   }
   const p = ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
   const lw = ms >= CURTAIN_MS ? 1 : settled(ms, LEAD)

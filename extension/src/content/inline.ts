@@ -100,10 +100,9 @@ let token: string | null = null
 /** Handed to the menu with its token; only this script can say "the user pressed ↓" over it. */
 let port: MessagePort | null = null
 let raf = 0
-let restingTimer: ReturnType<typeof setTimeout> | undefined
 /**
  * While a corner surface rests (see position), how often it checks nothing
- * covers it, and when it last did.
+ * covers it, and when it last did. Its frames still run every time.
  */
 const IDLE_MS = 250
 let coveredAt = -Infinity
@@ -255,7 +254,6 @@ function raise() {
   if (mode === "passkey") return closeMenu()
   if (!host || closing) return
   // Checked again next frame, resting or not.
-  clearTimeout(restingTimer)
   coveredAt = -Infinity
   if (++raises > MAX_RAISES) return closeMenu()
   show(host)
@@ -334,7 +332,6 @@ function retarget(duration: number) {
 }
 
 function position() {
-  clearTimeout(restingTimer)
   if (mode === "passkey" && (document.hidden || document.fullscreenElement || document.querySelector("dialog:modal"))) return closeMenu()
   if (!host) return
   // A pill's field re-rendered by the page as it filled: the pill moves to the box now in its place.
@@ -387,7 +384,8 @@ function position() {
   if (!closing && !pillHold.isHeld() && !curtain?.on) {
     // A corner surface that has landed, with nothing moving, rests: nothing
     // is written, and it hit-tests itself every IDLE_MS instead of every
-    // frame. Size changes resume continuous tracking immediately.
+    // frame. Its frame is still asked for every time, so it keeps its place
+    // ahead of any frame the page asks for later.
     const resting = !write && !anchor && !anchorBox && !reveal && Object.values(offset).every((s) => s.done)
     const now = performance.now()
     if (!resting || now - coveredAt >= IDLE_MS) {
@@ -395,11 +393,7 @@ function position() {
       if (covered(host)) raise()
     }
   }
-  if (!host || closing) return
-  if (!anchor && !anchorBox && !reveal && !curtain && !write && Object.values(offset).every((s) => s.done)) {
-    raf = 0
-    restingTimer = setTimeout(position, IDLE_MS)
-  } else raf = requestAnimationFrame((time) => inFrame(time, position))
+  if (host) raf = requestAnimationFrame((time) => inFrame(time, position))
 }
 
 /**
@@ -541,7 +535,6 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   // The offer's first size isn't a change anyone made: it lands there.
   if (first && (mode === "save" || mode === "signin")) return void (lastTarget = targetRect())
   retarget(changed ? MENU_MOTION.frameMode : MENU_MOTION.frameSize)
-  if (!raf) position()
   // The pill inside keeps its place on the page while the frame moves around
   // it: hand the frame the springs, which it steps on its own clock.
   if (mode === "pill" && lastTarget)
@@ -1217,7 +1210,6 @@ export function initMenu(page: PageState) {
   if (isTop) {
     document.addEventListener("beforetoggle", onBeforeToggle, scoped(true))
     addEventListener("resize", guard.onResize, scoped(true))
-    addEventListener("resize", () => { if (host && !raf) position() }, scoped(true))
     addEventListener("blur", onWindowBlur, scoped())
     document.addEventListener("fullscreenchange", onFullscreen, scoped())
     const dialogs = new MutationObserver(onDialogs)

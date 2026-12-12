@@ -3300,12 +3300,13 @@ async function pageDismiss() {
  * blank box (its shadow, a ghost) with the rows popping in half faded.
  */
 async function menuReveal() {
-  // A slow list: the frame is up a while before it has rows to show.
+  // Stress a narrow picker with a long secondary label after first paint.
   const run = await launch({ listDelay: 0.3 })
   const page = await run.context.newPage()
   try {
     await page.goto(`${site}/outcome/login`)
     await formFound(page)
+    await page.addStyleTag({ content: "#email { width:240px }" })
     const loaded = page.waitForEvent("framenavigated", (f) => f.url().includes("/menu.html"))
     await page.click("#email")
     const menu = await loaded
@@ -3324,6 +3325,16 @@ async function menuReveal() {
     const ghost = seen.filter((s) => s.startsWith("blank") && !s.endsWith("@0.00"))
     check(ghost.length === 0 && seen.some((s) => s.startsWith("rows")), `the menu shows nothing until it has its rows (${seen.filter((s, i) => s !== seen[i - 1]).join(" ")})`)
     check(!!(await until("the revealed menu takes a pick", async () => (await menu.locator("button.row").count()) > 0)), "and then lists its logins")
+    const layout = await menu.evaluate(() => {
+      const row = document.querySelector<HTMLElement>("button.row")!
+      const detail = row.querySelector(".sub")!
+      detail.textContent += " · Engineering operations and development"
+      return { width: innerWidth, identity: row.querySelector(".text")!.getBoundingClientRect().width,
+        verb: row.querySelector(".verb")?.textContent, overflow: row.scrollWidth - row.clientWidth,
+        opening: document.getElementById("surface")!.getAnimations().length }
+    })
+    check(layout.width === 240 && layout.identity > 96 && layout.overflow === 0 && layout.verb === "Fill only" && !layout.opening,
+      `the first measured picker is still, with room for the account and verb (${JSON.stringify(layout)})`)
   } catch (err) {
     check(false, `menu reveal threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "menu reveal")
@@ -3565,7 +3576,7 @@ async function signInSessions() {
       const f = extensionFrame(page, "menu.html")
       return f && (await f.locator("button.row").count()) > 0 ? f : null
     })
-    check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .sub").textContent()) ?? "") === "admin", "a username typed by hand narrows the password step's menu to its login")
+    check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .title").textContent()) ?? "") === "admin", "a username typed by hand narrows the password step's menu to its login")
     await page.keyboard.press("Escape")
 
     // (g) A failed sign-in, typed by hand, back with a username no login has: no menu on the password field.
@@ -4135,7 +4146,7 @@ async function frameLogins() {
       // Opened by the widget's own focus right after the Enter, or asked for with ↓.
       if (!(await until("the password step's list opens", menuNow, 2000))) await password.press("ArrowDown")
       const narrowed = await until("the password menu opens", menuNow, 15_000)
-      check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .sub").textContent()) ?? "") === "admin", "a username typed by hand narrows the frame's password step to its login")
+      check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .title").textContent()) ?? "") === "admin", "a username typed by hand narrows the frame's password step to its login")
       check(!!narrowed && (await under(narrowed)), "its list opens under the password box, not over it")
       if (narrowed) await shotAround(page, "frame-login-password-step", narrowed, "#aid-auth-widget-iFrame")
       // A hint comes in above the boxes, inside the frame: only the frame sees the password box move.
@@ -4547,7 +4558,7 @@ async function signInWith(scheme: Scheme) {
     const menu = await menuOn(page)
     if (!menu) return void (await diagnose(run, page, "sign in with"))
     const row = menu.locator("button.row", { hasText: "Sign in with Google" })
-    check((await row.count()) === 1 && ((await row.locator(".sub").textContent()) ?? "") === "alex@gmail.com", "the menu shows the login as Sign in with Google · its account")
+    check((await row.count()) === 1 && ((await row.locator(".title").textContent()) ?? "") === "alex@gmail.com", "the menu shows the login as Sign in with Google · its account")
     check((await menu.locator("button.row", { hasText: "Acme admin" }).count()) === 1, "beside the site's password logins")
     await shotAround(page, `signin-menu-${scheme}`, menu, "#email")
     await settled(menu)
@@ -4593,7 +4604,7 @@ async function narrowing() {
     const tall = await height()
     await page.keyboard.type("x")
     check(!!(await until("typing narrows the list", async () => (await shown().count()) === 1)), "typing in the field narrows the menu to the logins that match")
-    check(((await shown().locator(".sub").textContent()) ?? "") === "alex@acme.test", "to the one that matches")
+    check(((await shown().locator(".title").textContent()) ?? "") === "alex@acme.test", "to the one that matches")
     check(!!(await until("the menu shrinks to fit", async () => (await height()) < tall - 30)), "and the menu shrinks to fit")
     await page.keyboard.type("z")
     check(!!(await until("nothing matches: the menu goes", () => !extensionFrame(page, "menu.html"), 5000)), "when nothing matches, the menu goes by itself")
