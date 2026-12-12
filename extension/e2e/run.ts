@@ -4745,7 +4745,7 @@ async function signInOffer() {
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: { x: number; y: number; width: number }) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
     const rest = await frameBox(menu)
-    check(inCorner(rest) && rest.width === 300 && rest.height === 130 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
+    check(inCorner(rest) && rest.width === 300 && rest.height === 128 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
     check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "14px", "with the card's corners")
     check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
     const x = menu.locator(".band .signin-dismiss")

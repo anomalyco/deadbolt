@@ -879,7 +879,7 @@ html:has(.surface.universal) .stage {
 .universal .rows {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
 }
 
 /* A list that scrolls rests on a row's top (.list below). */
@@ -899,9 +899,6 @@ html:has(.surface.universal) .stage {
 .universal .row .avatar {
   width: 28px;
   height: 28px;
-  transition:
-    background-color 120ms ease-out,
-    box-shadow 120ms ease-out;
 }
 
 /* On the lit row the tile rises off the highlight as a key does (the
@@ -913,7 +910,7 @@ html:has(.surface.universal) .stage {
 }
 
 /* A quiet arrow at each row's end: where a click goes. On the row the
-   pointer or keyboard has lit it turns green and leans the way it points. */
+   pointer or keyboard has lit it steps up to neutral ink and leans the way it points. */
 .universal .row .go {
   flex: none;
   display: grid;
@@ -921,13 +918,10 @@ html:has(.surface.universal) .stage {
   width: 14px;
   height: 14px;
   color: var(--icon-faint);
-  transition:
-    color 120ms ease-out,
-    transform 160ms var(--settle);
 }
 
 .universal .list:has(.highlight:not([hidden])) .row.active .go {
-  color: var(--text-success);
+  color: var(--icon);
 }
 
 @media (prefers-reduced-motion: no-preference) {

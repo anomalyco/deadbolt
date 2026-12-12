@@ -315,14 +315,19 @@ function row(item: Row, i: number): HTMLElement {
     press(r)
     highlight()
   })
-  r.addEventListener("pointermove", (e) => {
+  const hover = (e: PointerEvent) => {
     // The corner offer's rows light only for the person's own pointer moving, not one resting where it came in, nor replayed as the frame grew.
-    if (universal && !moving(e)) return
+    if (universal) {
+      if (!moving(e)) return
+      pointerHere()
+    }
     if (active === i && !highlightEl.hidden) return
     active = i
     // The pointer is the user's own hand: the highlight lands under it at once.
     highlight()
-  })
+  }
+  r.addEventListener("pointerenter", hover)
+  r.addEventListener("pointermove", hover)
   return r
 }
 
@@ -854,6 +859,7 @@ let dismiss: Dismiss | null = null
  */
 function cornerAway() {
   pointerAway = true
+  lastPointer = null
   dismiss?.away()
   quiet()
 }
@@ -862,17 +868,40 @@ function cornerAway() {
 function quiet() {
   if (universal && !(document.hasFocus() && document.activeElement === rowsEl)) highlightEl.hidden = true
 }
-band.addEventListener("pointermove", (e) => moving(e) && quiet())
+const quietBand = (e: PointerEvent) => {
+  if (!moving(e)) return
+  pointerHere()
+  quiet()
+}
+band.addEventListener("pointerenter", quietBand)
+band.addEventListener("pointermove", quietBand)
 rowsEl.addEventListener("pointerleave", (e) => e.isTrusted && quiet())
 // Keyboard focus coming into the list (Tab, or ↓ in the field) lights its active row; a press takes none (see the mousedown handler).
 rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && highlight())
+
+/** Last pointer coordinates seen in the corner offer, so OOPIF events with movementX/Y === 0 still register real moves. */
+let lastPointer: { x: number; y: number } | null = null
+/** When the corner offer opened: suppresses initial stationary pointer replays on open (paired with resizedAt). */
+let cornerOpenedAt = -Infinity
 
 /**
  * The person's own pointer moving, not the browser replaying where it was
  * after the frame changed size, nor a pointer resting where the offer came
  * in (see the save offer's real()).
  */
-const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movementY !== 0) && (!pointerAway || e.timeStamp - resizedAt > REPLAY_MS)
+function moving(e: PointerEvent): boolean {
+  if (!e.isTrusted) return false
+  const sameSpot = lastPointer !== null && e.clientX === lastPointer.x && e.clientY === lastPointer.y
+  const moved = e.movementX !== 0 || e.movementY !== 0 || (lastPointer !== null && !sameSpot)
+  if (!pointerAway) {
+    lastPointer = { x: e.clientX, y: e.clientY }
+    return true
+  }
+  const settled = e.timeStamp - Math.max(resizedAt, cornerOpenedAt) > REPLAY_MS
+  const ok = moved || (settled && !sameSpot)
+  lastPointer = { x: e.clientX, y: e.clientY }
+  return ok
+}
 
 /** Where a corner list that scrolls is in its logins: a thin thumb at the tray's edge (see fadeEdges). */
 const thumb = h("div", { class: "scroll-thumb", "aria-hidden": "true", hidden: "" })
@@ -911,7 +940,9 @@ rowsEl.parentElement!.addEventListener("scroll", fadeEdges, { passive: true })
  * puts it away for this page load (menu/corner.ts).
  */
 function showUniversal() {
-  // Quiet until the pointer is on a row (its own pointermove lights it), or the keyboard is in the list.
+  cornerOpenedAt = performance.now()
+  lastPointer = null
+  // Quiet until the pointer is on a row (its own pointerenter/pointermove lights it), or the keyboard is in the list.
   quiet()
   // It fills its frame, so its rows changing (an unlock listing the logins) resize nothing by themselves: it says its size.
   report()
