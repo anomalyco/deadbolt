@@ -39,7 +39,7 @@ const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
 /** The shell's band: Deadbolt, the site, and on the corner offer its ×. */
 const band = document.getElementById("band")!
-/** A quiet line under the list, only when there's something to say ("Pick again in a moment."). */
+/** A quiet line under the list for errors and notices. */
 const foot = document.getElementById("foot")!
 /** The band's right end: where a pick goes ("On shop.com"), or the site the logins are for. */
 const siteEl = document.getElementById("site")!
@@ -80,7 +80,18 @@ let signsIn = new Set<string>()
 let lockedSite = ""
 /** When the user last pressed a key or pointer in the menu: what a pick is judged at. */
 let pressedAt = -Infinity
-const dwell = new Dwell(500)
+// Keep the rows legible for the entire pre-press dwell. An early press
+// must never be queued, nor resize the frame and restart its own wait.
+let readyTimer: number | undefined
+function waiting(until: number | null) {
+  clearTimeout(readyTimer)
+  rowsEl.setAttribute("aria-busy", "true")
+  if (until !== null) readyTimer = window.setTimeout(() => {
+    if (dwell.settled(performance.now())) rowsEl.removeAttribute("aria-busy")
+  }, Math.max(0, until - performance.now()) + 1)
+}
+const dwell = new Dwell(500, waiting)
+waiting(null)
 watchVisibility(dwell)
 /** The intended viewport and the parent's post-layout scale verdict, over its private channel. */
 let geometry: { offerMax: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
@@ -252,7 +263,7 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     const line = card.brand && card.title !== card.brand ? card.title : card.cardholder || card.title
     return [avatar(card.brand || card.title, icon("card")), cardLine(card), line]
   }
-  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "Saved only if you sign up with it"]
+  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "You choose whether to save it"]
   if ("unlock" in item) {
     const { unlock } = item
     // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
@@ -476,6 +487,9 @@ function narrow(text: string) {
   if (mode !== "accounts" || !accounts.length) return
   const rows = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
   const shown = (r: HTMLElement) => !r.hidden && !r.classList.contains("leaving")
+  // Filtering without changing the visible rows moves nothing. In particular,
+  // a prefilled username mustn't add an animation delay to the pick guard.
+  if (rows.every((r, i) => shown(r) === matches(accounts[i], query))) return
   const before = new Map(rows.filter(shown).map((r) => [r, r.getBoundingClientRect().top]))
   const reduced = reducedMotion()
   rows.forEach((r, i) => {
@@ -592,7 +606,10 @@ async function pick(i: number) {
   if (!a || busy || mode !== "accounts" || !matches(a, query)) return
   if (!pressedScale || !dwell.settled(pressedAt)) {
     relax()
-    return say(pressedScale && dwell.visible ? "Pick again in a moment." : COVERED)
+    if (!pressedScale || !dwell.visible) return say(COVERED)
+    // Announce without adding a line below the menu: expanding over a
+    // neighbouring field would itself move the next pick.
+    return announce("The menu just opened. Choose again when it’s ready.")
   }
   busy = true
   const passkey = "passkey" in a
@@ -1171,8 +1188,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         }
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.
-        const back = !!was && now.visible && !was.visible && was.offerMax === now.offerMax && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version
-        if (!back) dwell.moved(performance.now())
+        if (!was || !now.visible || was.width !== now.width || was.height !== now.height ||
+            was.dpr !== now.dpr || was.version !== now.version) dwell.moved(performance.now())
       } else if (data?.type === "db:pill-geometry") {
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         gotPillGeometry?.()

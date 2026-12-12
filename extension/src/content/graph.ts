@@ -7,7 +7,8 @@
 // within its cluster, so two forms on one page never mix.
 //
 // A cluster is the control's <form> when that holds at most MAX_FORM
-// controls; else (no form, or a page-sized one) the nearest section-like
+// controls, splitting out landmarks like its footer. Otherwise (no form,
+// or a page-sized one) the cluster is the nearest section-like
 // container around it (a dialog, main, section, article, aside, header or
 // footer); else the page. Nothing here keeps a value: the fingerprint is the
 // controls' shapes only.
@@ -25,7 +26,10 @@ const MAX_CONTROLS = 300
 /** Inputs that hold no text to fill, never a control here. */
 const NOT_TEXT = new Set(["hidden", "submit", "button", "image", "reset", "checkbox", "radio", "file", "range", "color"])
 /** Containers that bound a cluster of controls outside any <form>. */
-const CONTAINER = "dialog, [role=dialog], [role=alertdialog], main, [role=main], section, article, aside, header, footer, [role=form], [role=search]"
+const LANDMARK = "aside, [role=complementary], header, [role=banner], footer, [role=contentinfo], nav, [role=navigation]"
+export const DIALOG = "dialog, [role=dialog], [role=alertdialog], [aria-modal=true]"
+const REGION = `${DIALOG}, ${LANDMARK}, [role=form], [role=search], search`
+const CONTAINER = `${REGION}, main, [role=main], section, article`
 const HEADING = "h1, h2, h3, h4, legend, [role=heading]"
 const LABELABLE = "button, input:not([type=hidden]), meter, output, progress, select, textarea"
 
@@ -111,7 +115,7 @@ function nearbyText(el: Element): string {
 }
 
 /** A field's labels, aria label, placeholder and title, or the text just before it. */
-export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> = el.labels ?? []): string {
+export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> = el.labels ?? [], nearby = true): string {
   const parts: string[] = []
   for (const label of Array.from(labels)) parts.push(innerText(label))
   const labelledBy = el.getAttribute("aria-labelledby")
@@ -119,7 +123,7 @@ export function labelText(el: FormControl, labels: ArrayLike<HTMLLabelElement> =
   if (labelledBy) for (const id of labelledBy.split(/\s+/)) parts.push(innerText(root.getElementById?.(id)))
   const placeholder = el.getAttribute("placeholder") ?? ""
   parts.push(el.getAttribute("aria-label") ?? "", placeholder, el.getAttribute("title") ?? "")
-  if (!parts.some(Boolean)) parts.push(nearbyText(el))
+  if (nearby && !parts.some(Boolean)) parts.push(nearbyText(el))
   // "you@example.com" as a placeholder means an email box.
   if (placeholder.includes("@")) parts.push("email")
   return parts.filter(Boolean).join(" ").slice(0, 300)
@@ -147,6 +151,14 @@ export function within(root: Element, el: Element): boolean {
     node = r instanceof ShadowRoot ? r.host : null
   }
   return false
+}
+
+/** A page-wide form can have only three drawn fields: a reset pair and
+ * a newsletter. Keep its page chrome separate even below MAX_FORM. A
+ * regular form nested *inside* a landmark is still one form. */
+export function formRegion(el: Element, form: HTMLFormElement): Element {
+  const side = composedClosest(el, REGION)
+  return side && side !== form && within(form, side) ? side : form
 }
 
 /** FNV-1a, 32 bits, as hex: the fingerprint of a cluster's shape. */
@@ -210,7 +222,7 @@ function labelMap(root: Document | ShadowRoot): Map<string, HTMLLabelElement[]> 
  * group of boxes, not the form: the heading outside still counts beside it.
  */
 function headingFor(root: Element): string {
-  const own = root.querySelector(HEADING)
+  const own = Array.from(root.querySelectorAll(HEADING)).find(h => !(root instanceof HTMLFormElement) || formRegion(h, root) === root)
   if (own && own.localName !== "legend") return innerText(own)
   const outside = headingBefore(root) || cardTitle(root)
   return own ? `${innerText(own)} \n ${outside}` : outside
@@ -273,7 +285,7 @@ function spacedText(root: Element, style: (el: Element) => CSSStyleDeclaration, 
         }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as Element
-        if (SKIP_TEXT.has(el.localName) || el.hasAttribute("hidden") || pageFooter(el)) continue
+        if (SKIP_TEXT.has(el.localName) || el.hasAttribute("hidden") || pageFooter(el) || (root instanceof HTMLFormElement && el.matches(DIALOG))) continue
         const s = style(el)
         if (s.display !== "none" && s.visibility !== "hidden") walk(el)
       }
@@ -383,10 +395,10 @@ export function scanGraph(roots: Array<Document | ShadowRoot> = openRoots()): Fo
   for (const el of controls) {
     const form = formOf(el)
     const small = form && perForm.get(form)! <= MAX_FORM ? form : null
-    const root = small ?? composedClosest(el, CONTAINER)
+    const root = small ? formRegion(el, small) : composedClosest(el, CONTAINER)
     let cluster = byRoot.get(root)
     if (!cluster) {
-      cluster = { id: clusters.length, root, form: small, controls: [], fingerprint: "" }
+      cluster = { id: clusters.length, root, form: root === small ? small : null, controls: [], fingerprint: "" }
       byRoot.set(root, cluster)
       clusters.push(cluster)
     }

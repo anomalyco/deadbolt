@@ -185,6 +185,7 @@ export type ToBackground =
   | { type: "db:settled" }
   /** `kind` and `roles`: the submitted form's, to tell it if it shows again. */
   /** `generated`: the new password is the one generated under that id, so it isn't sent. `submission`: this document's count of submits. */
+  | { type: "db:generated-edited"; generated: string }
   | { type: "db:capture"; username?: string; password?: string; newPassword?: string; generated?: string; title: string; kind: SurfaceKind | null; roles: FieldRole[]; submission: number }
   /** The form submitted as `submission` still shows, five seconds on: the sign-in failed. */
   | { type: "db:failed"; submission: number }
