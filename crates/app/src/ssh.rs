@@ -1,7 +1,7 @@
 //! SSH key generation and file import in the item form.
 
 use deadbolt_proto::daemon::SshKeyKind;
-use rune::{El, Tx, row, spacer};
+use rune::{El, Tx, col, row, spacer};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
 use zeroize::Zeroizing;
 
@@ -159,51 +159,60 @@ impl App {
 }
 
 /// Controls under `private-key` on an SSH item form: key type (`Ed25519`,
-/// `ECDSA P-256`), **Generate key** and **Import file…**.
+/// `ECDSA P-256`, and the ML-DSA composites), **Generate key** and
+/// **Import file…**.
 pub fn generator_row(s: &App, k: &Kit, saving: bool) -> El {
-    let labels = ["Ed25519", "ECDSA P-256"];
-    let at = match s.ssh.kind {
-        SshKeyKind::Ed25519 => Some(0),
-        SshKeyKind::EcdsaP256 => Some(1),
-    };
+    const KINDS: [SshKeyKind; 4] = [
+        SshKeyKind::Ed25519,
+        SshKeyKind::EcdsaP256,
+        SshKeyKind::MlDsa44Ed25519,
+        SshKeyKind::MlDsa87P384,
+    ];
+    let labels = ["Ed25519", "ECDSA P-256", "ML-DSA-44", "ML-DSA-87"];
+    let at = KINDS.iter().position(|k| *k == s.ssh.kind);
     let mut seg = SegmentedControl::new(&labels, at)
-        .fit()
+        .width(None)
+        .label("SSH key type")
+        .help(2, "ML-DSA-44 with Ed25519 (ssh-mldsa44-ed25519)")
+        .help(3, "ML-DSA-87 with ECDSA P-384 (ssh-mldsa87-p384)")
         .on_pick(|s: &mut App, i, _| {
-            let kind = if i == 1 {
-                SshKeyKind::EcdsaP256
-            } else {
-                SshKeyKind::Ed25519
-            };
-            s.set_ssh_kind(kind);
+            if let Some(kind) = KINDS.get(i) {
+                s.set_ssh_kind(*kind);
+            }
         });
     if saving {
         for i in 0..labels.len() {
             seg = seg.segment_state(i, rune_kit::State::Disabled);
         }
     }
-    row()
+    col()
         .key("ssh-generator")
         .w_full()
         .gap(8.0)
-        .center_y()
         .child(seg.build(k).key("ssh-kind"))
         .child(
-            Button::new("Generate key")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Large)
-                .disabled(saving)
-                .on_press(|s: &mut App| s.generate_ssh_key())
-                .build(k)
-                .key("ssh-generate"),
-        )
-        .child(spacer())
-        .child(
-            Button::new("Import file…")
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Large)
-                .disabled(saving)
-                .on_press_tx(|s: &mut App, tx| s.choose_ssh_key_file(tx))
-                .build(k)
-                .key("ssh-import-file"),
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    Button::new("Generate key")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Large)
+                        .disabled(saving)
+                        .on_press(|s: &mut App| s.generate_ssh_key())
+                        .build(k)
+                        .key("ssh-generate"),
+                )
+                .child(spacer())
+                .child(
+                    Button::new("Import file…")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Large)
+                        .disabled(saving)
+                        .on_press_tx(|s: &mut App, tx| s.choose_ssh_key_file(tx))
+                        .build(k)
+                        .key("ssh-import-file"),
+                ),
         )
 }
