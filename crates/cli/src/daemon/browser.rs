@@ -324,6 +324,7 @@ impl Daemon {
                 scope: COOLING,
                 caller: browser,
                 service: label,
+                vault: "",
                 field: "browser profile",
                 destination: "this computer",
                 title: &title,

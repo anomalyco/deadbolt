@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { scanPage } from "../src/content/detect"
+import { alreadySaved, passwordForm, passwordStep } from "../src/content/password"
+import { AgentLogins } from "../src/bg/agent"
+import { Autofill } from "../src/bg/autofill"
+import { parseHostMessage } from "../src/protocol"
+import { fakeHost, installChrome, SITE } from "./chrome"
+
+const request = "a".repeat(32)
+const probe = { type: "db:password", request, step: "probe" } as const
+const prepare = { ...probe, step: "prepare", create: true, username: "alex@example.com" } as const
+const fill = { ...probe, step: "fill", password: "Generated-Test-Value-42" } as const
+const reset = `<form><label>New password<input type="password" id="NewPassword"></label>
+  <label>Confirm password<input type="password" id="ConfirmPassword"></label><button>Reset password</button></form>`
+const saved = { origin: Object.getOwnPropertyDescriptor(self, "origin"), hit: document.elementFromPoint, hits: document.elementsFromPoint, observer: globalThis.IntersectionObserver }
+
+function page(html: string, path = "/resetpassword.aspx") {
+  history.replaceState(null, "", path)
+  document.body.innerHTML = html
+  for (const el of document.querySelectorAll("form,label")) el.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300)
+  const boxes = [...document.querySelectorAll("input")]
+  boxes.forEach((el, i) => { el.getBoundingClientRect = () => new DOMRect(0, 50 * i, 240, 32) })
+  document.elementFromPoint = (_, y) => boxes[Math.floor(y / 50)] ?? null
+  document.elementsFromPoint = (x, y) => [document.elementFromPoint(x, y)!]
+  return boxes
+}
+
+beforeEach(() => {
+  Object.defineProperty(self, "origin", { configurable: true, value: location.origin })
+  globalThis.IntersectionObserver = class {
+    constructor(private callback: (entries: unknown[]) => void) {}
+    observe() { this.callback([{ isVisible: true, intersectionRatio: 1 }]) }
+    disconnect() {}
+  } as unknown as typeof IntersectionObserver
+})
+
+afterEach(() => {
+  if (saved.origin) Object.defineProperty(self, "origin", saved.origin)
+  else Reflect.deleteProperty(self, "origin")
+  history.replaceState(null, "", "/login")
+  document.body.innerHTML = ""
+  document.elementFromPoint = saved.hit
+  document.elementsFromPoint = saved.hits
+  globalThis.IntersectionObserver = saved.observer
+})
+
+test("reset pins both boxes, fills once, suppresses the saved value and never submits", async () => {
+  const boxes = page(reset)
+  let submits = 0
+  document.forms[0].onsubmit = () => { submits++; return false }
+  expect(passwordForm(scanPage())?.fields.map(f => f.role)).toEqual(["new-password", "new-password"])
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep({ ...prepare, create: false })).toEqual({})
+  expect(await passwordStep(fill)).toBe(true)
+  expect(boxes.map(el => el.value)).toEqual([fill.password, fill.password])
+  expect(alreadySaved(fill.password)).toBe(true)
+  expect(alreadySaved("changed")).toBe(false)
+  expect(submits).toBe(0)
+  for (const b of boxes) b.value = ""
+  expect(await passwordStep(fill)).toBeFalsy()
+})
+
+test("generic reset pair and a change with a distinct current password", async () => {
+  page(`<form><input type=password><input type=password><button>Reset password</button></form>`)
+  expect(passwordForm(scanPage())?.fields.length).toBe(2)
+  const boxes = page(`<form><input autocomplete="current-password" type=password>
+    <input autocomplete="new-password" type=password><input autocomplete="new-password" type=password>
+    <button>Change password</button></form>`, "/change-password")
+  boxes[0].value = "existing"
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep({ ...prepare, create: false })).toEqual({})
+  expect(await passwordStep(fill)).toBe(true)
+  expect(boxes.map(b => b.value)).toEqual(["existing", fill.password, fill.password])
+})
+
+test("signup only writes an empty identifier and honors field constraints", async () => {
+  const [email, password] = page(`<form><input type=email name=email><input type=password autocomplete=new-password maxlength=30><button>Create account</button></form>`, "/signup")
+  email.value = "other@example.com"
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep(prepare)).toBeNull()
+  email.value = ""
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep(prepare)).toEqual({ maxLength: 30 })
+  expect(await passwordStep(fill)).toBe(true)
+  expect(email.value).toBe(prepare.username)
+  expect(password.value).toBe(fill.password)
+})
+
+test("never approves sign-in, unsafe actions, covered, changed or nonempty forms", async () => {
+  page(`<form><input type=password autocomplete=current-password><button>Sign in</button></form>`, "/login")
+  expect(await passwordStep(probe)).toBeNull()
+  page(reset.replace("<form>", '<form action="https://other.example/">'))
+  expect(await passwordStep(probe)).toBeNull()
+  const boxes = page(reset)
+  boxes[0].value = "typed"
+  expect(await passwordStep(probe)).toBeNull()
+  boxes[0].value = ""
+  document.elementFromPoint = () => document.body
+  expect(await passwordStep(probe)).toBeNull()
+  page(reset)
+  expect(await passwordStep(probe)).toBe(true)
+  page(reset)
+  expect(await passwordStep(prepare)).toBeNull()
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep(prepare)).toEqual({})
+  document.forms[0].action = "http://example.com"
+  expect(await passwordStep(fill)).toBeFalsy()
+})
+
+test("agent routes to the pinned top document only and sends no values in reports", async () => {
+  const fake = installChrome()
+  const host = fakeHost()
+  const agent = new AgentLogins(host.host, new Autofill(host.host))
+  const target = { origin: SITE, request, tab: 1, document: "top-doc" }
+  const send = { ...target, step: "password-fill", password: fill.password } as const
+  expect(parseHostMessage({ type: "login", login: send })).toEqual({ kind: "login", login: send })
+  expect(parseHostMessage({ type: "login", login: { ...send, origin: "http://example.com" } })).toBeNull()
+  fake.answer = (m) => m.type === "db:password" && m.step === "prepare" ? { maxLength: 30 } : true
+  await agent.handle({ step: "password-probe", request, origin: SITE, conn: 2 })
+  await agent.handle({ ...target, step: "password-prepare", create: true, username: prepare.username })
+  await agent.handle(send)
+  fake.frames["1:0"].documentId = "replacement"
+  await agent.handle(send)
+  expect(fake.delivered.filter(m => m.message.type === "db:password" && m.message.step === "fill")).toHaveLength(1)
+  const reports = host.requests.filter(r => r.type === "login-report").map(r => r.report)
+  expect(reports).toMatchObject([
+    { kind: "candidates", candidates: [{ state: "ready" }] },
+    { kind: "password-ready", field: { maxLength: 30 } },
+    { kind: "status", state: "filled" },
+    { kind: "status", state: "refused" },
+  ])
+  expect(JSON.stringify(reports)).not.toContain(fill.password)
+  expect(JSON.stringify(reports)).not.toContain(prepare.username)
+})

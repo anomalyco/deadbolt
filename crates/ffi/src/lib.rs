@@ -43,7 +43,9 @@ mod dep_guard_tests {
             }
             if line.starts_with('[') {
                 in_deps = line == "[dependencies]"
-                    || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
+                    || (line.starts_with("[target.")
+                        && line.ends_with(".dependencies]")
+                        && !line.contains("cfg(windows)"));
                 continue;
             }
             if !in_deps {

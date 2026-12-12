@@ -69,6 +69,7 @@ struct ChosenTab {
 }
 
 struct Login {
+    epoch: u64,
     started: Instant,
     /// The browsers asked in the preflight, by `conn`.
     asked: Mutex<Vec<Browser>>,
@@ -80,6 +81,8 @@ struct Login {
     chosen: Mutex<Option<ChosenTab>>,
     /// The browser told to go: only its reports count.
     pinned: Mutex<Option<Browser>>,
+    ready: Mutex<Option<tokio::sync::oneshot::Sender<Option<crate::protocol::SiteField>>>>,
+    committed: std::sync::atomic::AtomicBool,
     status: watch::Sender<FillStatus>,
 }
 
@@ -150,8 +153,17 @@ impl Login {
             if s.is_final() {
                 return false;
             }
-            s.state = state;
-            s.reason = reason;
+            if self.committed.load(std::sync::atomic::Ordering::Acquire) {
+                s.state = if state == FillState::Filled {
+                    FillState::FilledAndSaved
+                } else {
+                    FillState::Saved
+                };
+                s.reason = None;
+            } else {
+                s.state = state;
+                s.reason = reason;
+            }
             true
         });
     }
@@ -402,6 +414,153 @@ impl Daemon {
         Ok(ProfileId::of(profile)?.0)
     }
 
+    fn start_login(&self, request: &str, epoch: u64) -> Result<Arc<Login>> {
+        let (tx, _) = watch::channel(FillStatus {
+            request: request.to_owned(),
+            state: FillState::Pending,
+            reason: None,
+        });
+        let entry = Arc::new(Login {
+            epoch,
+            started: Instant::now(),
+            asked: Mutex::default(),
+            candidates: Mutex::default(),
+            answered: Notify::new(),
+            chosen: Mutex::default(),
+            pinned: Mutex::default(),
+            ready: Mutex::default(),
+            committed: std::sync::atomic::AtomicBool::new(false),
+            status: tx,
+        });
+        self.logins.insert(request.to_owned(), entry.clone())?;
+        Ok(entry)
+    }
+
+    async fn preflight(
+        &self,
+        conv: &Conversation,
+        entry: &Login,
+        request: &str,
+        origin: &str,
+        mut confirm_slot: Option<&mut super::super::ask::ConfirmSlot<'_>>,
+        password: bool,
+    ) -> Result<(Browser, LoginCandidate), FillReason> {
+        let same_session = || {
+            self.with(|s| Ok(s.epoch == entry.epoch)).unwrap_or(false)
+                && !entry.status.borrow().is_final()
+        };
+        let finish_session_lost =
+            || Err(entry.status.borrow().reason.unwrap_or(FillReason::Locked));
+        // Which browser shows the sign-in, before anyone is asked.
+        let browser_awake = tokio::select! {
+            awake = self.watchers.wait_for_browser(WAKE) => awake,
+            () = async {
+                match confirm_slot.as_mut() {
+                    Some(slot) => slot.aborted().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(reason) = confirm_slot.as_mut().and_then(|s| s.preflight_aborted(self)) {
+                    return Err(reason);
+                }
+                false
+            }
+        };
+        if let Some(reason) = confirm_slot
+            .as_mut()
+            .and_then(|s| s.preflight_aborted(self))
+        {
+            return Err(reason);
+        }
+        if !browser_awake {
+            if !same_session() {
+                return finish_session_lost();
+            }
+            return Err(FillReason::ExtensionAsleepReloadTab);
+        }
+        if !same_session() {
+            return finish_session_lost();
+        }
+        let asked = self.watchers.browsers();
+        if asked.is_empty() {
+            return Err(FillReason::ExtensionAsleepReloadTab);
+        }
+        *lock(&entry.asked) = asked.clone();
+        self.watchers.send_login(None, |b| {
+            if password {
+                BrowserLogin::PasswordProbe {
+                    request: request.to_owned(),
+                    origin: origin.to_owned(),
+                    conn: b.conn,
+                }
+            } else {
+                BrowserLogin::Preflight {
+                    request: request.to_owned(),
+                    origin: origin.to_owned(),
+                    conn: b.conn,
+                }
+            }
+        });
+        let deadline = Instant::now() + PREFLIGHT;
+        loop {
+            let answered = entry.answered.notified();
+            tokio::pin!(answered);
+            answered.as_mut().enable();
+            if let Some(reason) = confirm_slot
+                .as_mut()
+                .and_then(|s| s.preflight_aborted(self))
+            {
+                return Err(reason);
+            }
+            if !same_session() {
+                return finish_session_lost();
+            }
+            let all = {
+                let got = lock(&entry.candidates);
+                asked.iter().all(|b| got.contains_key(&b.conn))
+            };
+            if all {
+                break;
+            }
+            tokio::select! {
+                () = &mut answered => {}
+                () = async {
+                    match confirm_slot.as_mut() {
+                        Some(slot) => slot.aborted().await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+                () = tokio::time::sleep_until(deadline) => break,
+                () = conv.closed() => return Err(FillReason::Expired),
+            }
+        }
+        if let Some(reason) = confirm_slot
+            .as_mut()
+            .and_then(|s| s.preflight_aborted(self))
+        {
+            return Err(reason);
+        }
+        if !same_session() {
+            return finish_session_lost();
+        }
+        let picked = pick(&asked, &lock(&entry.candidates));
+        let (browser, tab) = match picked {
+            Ok(found) => found,
+            Err(FillReason::NoTab) if password => return Err(FillReason::NoForm),
+            Err(reason) => return Err(reason),
+        };
+        if password && (tab.state != CandidateState::Ready || tab.document.is_empty()) {
+            return Err(FillReason::TabHidden);
+        }
+        *lock(&entry.chosen) = Some(ChosenTab {
+            browser,
+            tab: tab.clone(),
+            origin: origin.to_owned(),
+        });
+
+        Ok((browser, tab))
+    }
+
     /// `browser-fill`.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::daemon) async fn browser_fill(
@@ -500,21 +659,7 @@ impl Daemon {
             Err(error) => return Err(error),
         };
 
-        let (tx, _) = watch::channel(FillStatus {
-            request: request.clone(),
-            state: FillState::Pending,
-            reason: None,
-        });
-        let entry = Arc::new(Login {
-            started: Instant::now(),
-            asked: Mutex::default(),
-            candidates: Mutex::default(),
-            answered: Notify::new(),
-            chosen: Mutex::default(),
-            pinned: Mutex::default(),
-            status: tx,
-        });
-        self.logins.insert(request.clone(), entry.clone())?;
+        let entry = self.start_login(&request, session_epoch)?;
         let finish = |reason| {
             entry.set(FillState::Refused, Some(reason));
             Ok(refused(&request, reason))
@@ -543,99 +688,20 @@ impl Daemon {
             return finish(FillReason::AmbiguousLogin);
         }
 
-        // Which browser shows the sign-in, before anyone is asked.
-        let browser_awake = tokio::select! {
-            awake = self.watchers.wait_for_browser(WAKE) => awake,
-            () = async {
-                match confirm_slot.as_mut() {
-                    Some(slot) => slot.aborted().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if let Some(reason) = confirm_slot.as_mut().and_then(|s| s.preflight_aborted(self)) {
-                    return finish(reason);
-                }
-                false
-            }
-        };
-        if let Some(reason) = confirm_slot
-            .as_mut()
-            .and_then(|s| s.preflight_aborted(self))
+        let (browser, tab) = match self
+            .preflight(
+                conv,
+                &entry,
+                &request,
+                &origin,
+                confirm_slot.as_mut(),
+                false,
+            )
+            .await
         {
-            return finish(reason);
-        }
-        if !browser_awake {
-            if !same_session() {
-                return finish_session_lost();
-            }
-            return finish(FillReason::ExtensionAsleepReloadTab);
-        }
-        if !same_session() {
-            return finish_session_lost();
-        }
-        let asked = self.watchers.browsers();
-        if asked.is_empty() {
-            return finish(FillReason::ExtensionAsleepReloadTab);
-        }
-        *lock(&entry.asked) = asked.clone();
-        self.watchers.send_login(None, |b| BrowserLogin::Preflight {
-            request: request.clone(),
-            origin: origin.clone(),
-            conn: b.conn,
-        });
-        let deadline = Instant::now() + PREFLIGHT;
-        loop {
-            let answered = entry.answered.notified();
-            tokio::pin!(answered);
-            answered.as_mut().enable();
-            if let Some(reason) = confirm_slot
-                .as_mut()
-                .and_then(|s| s.preflight_aborted(self))
-            {
-                return finish(reason);
-            }
-            if !same_session() {
-                return finish_session_lost();
-            }
-            let all = {
-                let got = lock(&entry.candidates);
-                asked.iter().all(|b| got.contains_key(&b.conn))
-            };
-            if all {
-                break;
-            }
-            tokio::select! {
-                () = &mut answered => {}
-                () = async {
-                    match confirm_slot.as_mut() {
-                        Some(slot) => slot.aborted().await,
-                        None => std::future::pending().await,
-                    }
-                } => {}
-                () = tokio::time::sleep_until(deadline) => break,
-                () = conv.closed() => return finish(FillReason::Expired),
-            }
-        }
-        if let Some(reason) = confirm_slot
-            .as_mut()
-            .and_then(|s| s.preflight_aborted(self))
-        {
-            return finish(reason);
-        }
-        if !same_session() {
-            return finish_session_lost();
-        }
-        let picked = pick(&asked, &lock(&entry.candidates));
-        let (browser, tab) = match picked {
-            Ok(found) => found,
+            Ok(target) => target,
             Err(reason) => return finish(reason),
         };
-        *lock(&entry.chosen) = Some(ChosenTab {
-            browser,
-            tab: tab.clone(),
-            origin: origin.clone(),
-        });
-
         // The person's say: Deadbolt's card (naming the site and the login, or
         // letting them pick when several saved logins match), then Touch ID
         // when configured. Never leased, never auto-approved.
@@ -673,6 +739,7 @@ impl Daemon {
                     scope: &scope,
                     caller: &who,
                     service: &service_card,
+                    vault: "",
                     field: "sign-in",
                     destination: &origin,
                     title: &title,
@@ -898,7 +965,23 @@ impl Daemon {
                 drop(got);
                 login.answered.notify_waiters();
             }
+            LoginReport::PasswordReady { field } => {
+                if lock(&login.chosen)
+                    .as_ref()
+                    .is_none_or(|t| t.browser.profile != from.0)
+                {
+                    return Err(not_asked());
+                }
+                lock(&login.ready)
+                    .take()
+                    .ok_or_else(not_asked)?
+                    .send(field.map(Into::into))
+                    .map_err(|_| not_asked())?;
+            }
             LoginReport::Status { state, reason } => {
+                if matches!(state, FillState::Saved | FillState::FilledAndSaved) {
+                    return Err(not_asked());
+                }
                 let pinned = *lock(&login.pinned);
                 if pinned.is_none_or(|b| b.profile != from.0) {
                     return Err(not_asked());
@@ -909,6 +992,8 @@ impl Daemon {
         Ok(Reply::Done)
     }
 }
+
+mod password;
 
 #[cfg(test)]
 mod tests;

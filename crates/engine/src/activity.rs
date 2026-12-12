@@ -112,7 +112,7 @@ pub fn tier(command: &Command) -> Tier {
             Purpose::Run | Purpose::Inject => Tier::Use,
             Purpose::Read => Tier::Read,
         },
-        C::Ask { .. } | C::BrowserFill { .. } => Tier::Use,
+        C::Ask { .. } | C::BrowserSetPassword { .. } | C::BrowserFill { .. } => Tier::Use,
     }
 }
 
@@ -432,6 +432,7 @@ pub fn draft(command: &Command, class: CallerClass) -> Option<Draft> {
         | Command::SiteGenerateKeep { origin, .. }
         | Command::SiteGenerateCheck { origin, .. }
         | Command::SiteGenerateDrop { origin, .. }
+        | Command::BrowserSetPassword { origin, .. }
         | Command::BrowserFill { origin, .. } => (titled(origin), vec!["password".into()]),
         _ => (Vec::new(), Vec::new()),
     };

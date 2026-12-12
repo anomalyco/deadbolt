@@ -31,7 +31,7 @@ const VAULT: (&str, &str, &str) = (
 
 /// Every tool. None returns a secret value: the schema test in `tests.rs`
 /// holds each one to that.
-const TOOLS: [Spec; 7] = [
+const TOOLS: [Spec; 8] = [
     Spec {
         name: "deadbolt_status",
         title: "Deadbolt status",
@@ -201,6 +201,25 @@ captcha, refused) and never secret values, titles or usernames.",
         read_only: false,
     },
     Spec {
+        name: "deadbolt_browser_set_password",
+        title: "Save and fill a new browser password",
+        description: "After one human approval, generate and save a strong password, then fill the visible signup or reset form. Never submits. Supply item to update, or title and username to create. Returns only status. saved means the vault changed but fill is unconfirmed; do not retry automatically.",
+        arguments: &[
+            (
+                "origin",
+                "string",
+                "HTTPS origin only. Omit paths and reset tokens.",
+            ),
+            ("purpose", "string", "Why you are requesting this change."),
+            ("item", "string", "Saved login title or id to update."),
+            ("title", "string", "New login title."),
+            ("username", "string", "Username or email for a new login."),
+            VAULT,
+        ],
+        required: &["origin", "purpose"],
+        read_only: false,
+    },
+    Spec {
         name: "deadbolt_browser_fill_status",
         title: "Check browser sign-in status",
         description: "Checks where a deadbolt_browser_fill sign-in request stands, optionally \
@@ -231,6 +250,7 @@ pub(super) fn value_free(command: &Command) -> bool {
             | Command::VaultList
             | Command::ItemList { deleted: false, .. }
             | Command::Health { online: false, .. }
+            | Command::BrowserSetPassword { .. }
             | Command::BrowserFill { .. }
             | Command::BrowserFillStatus { .. }
     )
@@ -264,7 +284,7 @@ pub(super) fn list() -> Vec<Value> {
                 "annotations": {
                     "title": spec.title,
                     "readOnlyHint": spec.read_only,
-                    "destructiveHint": false,
+                    "destructiveHint": spec.name == "deadbolt_browser_set_password",
                     "idempotentHint": spec.read_only,
                     "openWorldHint": !spec.read_only,
                 },
@@ -298,6 +318,7 @@ pub(super) async fn call(paths: &Paths, name: &str, arguments: &Value) -> Result
         "deadbolt_list_items" => items(paths, &args).await,
         "deadbolt_health_summary" => health(paths, &args).await,
         "deadbolt_ask" => super::hint::broker_hint(paths, &args).await,
+        "deadbolt_browser_set_password" => browser_set_password(paths, &args).await,
         "deadbolt_browser_fill" => browser_fill(paths, &args).await,
         "deadbolt_browser_fill_status" => browser_fill_status(paths, &args).await,
         _ => unreachable!("every tool has a handler"),
@@ -635,6 +656,39 @@ async fn health(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {
         "breach_checks_enabled": report.breach_checks_enabled,
         "items": items,
     }))
+}
+
+async fn browser_set_password(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {
+    let (item, title, username) = (
+        args.string("item"),
+        args.string("title"),
+        args.string("username"),
+    );
+    if !matches!(
+        (&item, &title, &username),
+        (Some(_), None, None) | (None, Some(_), Some(_))
+    ) {
+        return Err(Failure::Params(
+            "give either item or title and username".into(),
+        ));
+    }
+    let required = |key| {
+        args.string(key)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Failure::Params(format!("missing {key}")))
+    };
+    let command = Command::BrowserSetPassword {
+        origin: required("origin")?,
+        vault: args.string("vault"),
+        item,
+        title,
+        username,
+        purpose: required("purpose")?,
+    };
+    let Reply::BrowserFill { status } = ask(paths, command).await? else {
+        return Err(unexpected());
+    };
+    serde_json::to_value(status).map_err(|_| unexpected())
 }
 
 async fn browser_fill(paths: &Paths, args: &Args<'_>) -> Result<Value, Failure> {

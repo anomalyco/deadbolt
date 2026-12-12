@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "bun scripts/build.ts",
+    "build:native": "bun scripts/build.ts --native",
     "build:safari": "bun scripts/build.ts --safari",
     "watch": "bun scripts/build.ts --watch",
     "typecheck": "tsc --noEmit && tsc --noEmit -p corpus",

@@ -16,6 +16,7 @@ import { applySiteRecipes, buildSiteRecipe, RecipeAsks, recipeSubmit } from "./c
 import { readSubmitted } from "./content/formfill"
 import { manualFields, withManual } from "./content/manual"
 import { fillable, ownValue, rendered, trackUserInput } from "./content/fill"
+import { alreadySaved, passwordStep } from "./content/password"
 import { generatedId } from "./content/generate"
 import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
 import { matchesFilledForm } from "./content/inline/fill"
@@ -296,6 +297,11 @@ async function report(always: boolean) {
 /** The background's messages to this frame's page scan (the menu, the frame checks and the rest hear their own). */
 const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, respond: (reply?: unknown) => void): true | void => {
   if ((message?.type === "db:fill" && message.automatic) || message?.type === "db:provider-act") submittedForm = undefined
+  if (message?.type === "db:password") {
+    if (!isTop || !offerSignIn) return void respond(null)
+    void passwordStep(message).then(respond, () => respond(null))
+    return true
+  }
   if (message?.type === "db:auth-probe") {
     if (!isTop || !offerSignIn) return void respond(null)
     return void respond(authReport(state, message.fresh === true, message.agent === true))
@@ -472,6 +478,7 @@ async function submitted() {
   // Sign-up and change-password forms: the new password (first box; the
   // confirmation must match it or the site rejects the form anyway).
   const [password, newPassword] = await Promise.all([read("password"), read("new-password")])
+  if (alreadySaved(newPassword ?? password)) return
   // A username alone still counts: email-first sign-ins submit it a step
   // before the password, and no check runs without one.
   if (!username && !password && !newPassword) return

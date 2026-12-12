@@ -16,6 +16,7 @@ pub(in crate::daemon) struct Confirm<'a> {
     pub caller: &'a str,
     /// The thing being approved, as its card's item title.
     pub service: &'a str,
+    pub vault: &'a str,
     /// What kind of thing it is, as the item's field.
     pub field: &'a str,
     pub destination: &'a str,
@@ -307,7 +308,7 @@ impl Daemon {
                 "",
                 "",
             )
-            .prompt(title, items, String::new(), candidates);
+            .prompt(title, items, clean_text(card.vault, 80, ""), candidates);
             let opt_text = |raw: Option<&str>, max: usize| {
                 raw.map(|s| clean_text(s, max, ""))
                     .filter(|s| !s.is_empty())

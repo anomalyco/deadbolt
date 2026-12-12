@@ -2,9 +2,9 @@
 // (bg/local.ts: crates/ext-core in an offscreen document's worker). It
 // answers the content scripts, the inline menu, the popup and the vault page.
 //
-// An e2e build for the fake-host suite (scripts/build.ts --e2e) talks to a
-// native host instead (bg/host.ts): DEADBOLT_NATIVE is false in every other
-// build, and that code drops out.
+// An e2e build for the fake-host suite (scripts/build.ts --e2e) and a
+// native-host build (--native) talk to a native host instead (bg/host.ts):
+// DEADBOLT_NATIVE is false in every other build, and that code drops out.
 
 import { AgentLogins } from "./bg/agent"
 import { Autofill } from "./bg/autofill"
@@ -33,7 +33,7 @@ import { ownVault, type PopupForms, type PopupReply, type Status, type StatusCha
 import { providerOrigins } from "./signin"
 
 // A build-time constant (scripts/build.ts; test/setup.ts sets it for tests):
-// false in every build but the fake-host e2e one, where the branches that
+// false in every build but the fake-host e2e and --native ones, where the branches that
 // reach bg/host.ts are kept. Anywhere else they, and bg/host.ts, drop out of
 // the bundle.
 declare const DEADBOLT_NATIVE: boolean

@@ -37,6 +37,7 @@ pub const ARM_DELAY: f64 = 0.4;
 pub(super) enum AskKind {
     /// `browser-fill`: filling a saved login on a web origin without exposing the password.
     BrowserSignIn,
+    BrowserPassword,
     /// `browser-enroll`: connecting a browser profile once on this computer.
     BrowserConnect,
     /// Generic yes/no confirmation card that brokers no secret.
@@ -188,7 +189,9 @@ impl Ask {
             .first()
             .map(|i| i.field.as_str())
             .or_else(|| self.candidates.first().map(|c| c.target.field.as_str()));
-        if field == Some("sign-in") {
+        if matches!(field, Some("create-login" | "update-password")) {
+            AskKind::BrowserPassword
+        } else if field == Some("sign-in") {
             AskKind::BrowserSignIn
         } else if field == Some("browser profile") || self.destination == "this computer" {
             AskKind::BrowserConnect
@@ -248,6 +251,7 @@ impl Ask {
     /// a truncated long hostname).
     pub(super) fn needs_origin_row(&self) -> bool {
         match self.kind() {
+            AskKind::BrowserPassword => true,
             AskKind::BrowserConnect => {
                 !self.destination.is_empty() && self.destination != "this computer"
             }
@@ -363,12 +367,14 @@ impl Ask {
 
     /// Whether the card has an `Open tab` target for a pending `browser-fill` prompt.
     pub(super) fn has_open_tab(&self) -> bool {
-        self.kind() == AskKind::BrowserSignIn
-            && self
-                .confirm
-                .as_ref()
-                .and_then(|c| c.open_tab.as_deref())
-                .is_some_and(|r| !r.is_empty())
+        matches!(
+            self.kind(),
+            AskKind::BrowserSignIn | AskKind::BrowserPassword
+        ) && self
+            .confirm
+            .as_ref()
+            .and_then(|c| c.open_tab.as_deref())
+            .is_some_and(|r| !r.is_empty())
     }
 
     /// True while a live locked-start prompt is waiting for the daemon's
@@ -1108,6 +1114,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{Ask, AskKind};
+
+    #[test]
+    fn password_cards_always_show_the_full_origin_and_offer_a_single_confirmation() {
+        for action in ["create-login", "update-password"] {
+            let mut ask = Ask::fixture_browser_fill();
+            ask.items[0].field = action.into();
+            assert_eq!(ask.kind(), AskKind::BrowserPassword);
+            assert!(ask.needs_origin_row());
+            assert!(ask.has_open_tab());
+            assert!(ask.confirm.is_some() && ask.candidates.is_empty());
+        }
+    }
 
     #[test]
     fn browser_sign_in_deduplicates_standard_https_origin_and_surfaces_distinct_login_or_scheme() {

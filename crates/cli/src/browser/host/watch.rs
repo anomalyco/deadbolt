@@ -1,6 +1,8 @@
 //! Daemon status handshake and change-stream watcher for the native messaging host.
 
-use std::ffi::OsString;
+pub(super) use crate::binary::Binary;
+#[cfg(all(test, unix))]
+pub(super) use crate::binary::program;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -164,84 +166,6 @@ pub(super) fn registered_version(
         return (None, now);
     }
     (crate::update::extension_version_in(&dirs), None)
-}
-
-/// This host's own program file, as it was when the host started. An update
-/// puts a new file where it was (a rename, so a new inode), and the browser
-/// only runs the new one once this host has gone: leaving is how an old host
-/// hands an open browser over to it.
-pub(super) struct Binary {
-    path: PathBuf,
-    started: Option<FileIdentity>,
-}
-
-impl Binary {
-    /// The program this process runs, by the path the browser started it
-    /// from.
-    pub(super) fn current() -> Self {
-        // Nowhere to look is never replaced.
-        program(std::env::args_os().next(), std::env::current_exe().ok()).map_or(
-            Self {
-                path: PathBuf::new(),
-                started: None,
-            },
-            Self::at,
-        )
-    }
-
-    pub(super) fn at(path: PathBuf) -> Self {
-        let started = identity(&path);
-        Self { path, started }
-    }
-
-    /// Whether another file now stands where this host started from. A path
-    /// with nothing at it (an update part-way through) isn't one yet: the
-    /// browser would find no host to start.
-    fn replaced(&self) -> bool {
-        matches!(
-            (self.started, identity(&self.path)),
-            (Some(then), Some(now)) if then != now
-        )
-    }
-}
-
-/// Where to look for this program: the path it was started by (`arg0`) when
-/// that is absolute, as a browser's is (its manifest names one), else where
-/// the system says it runs from (`exe`). An install is often a link to a
-/// versioned file (Homebrew's `bin/deadbolt`), and an update points the link
-/// at the next version: the system's answer may be the old target, which no
-/// update touches, where the link is what the browser will start next.
-pub(super) fn program(arg0: Option<OsString>, exe: Option<PathBuf>) -> Option<PathBuf> {
-    arg0.map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or(exe)
-}
-
-#[cfg(unix)]
-type FileIdentity = (u64, u64);
-#[cfg(windows)]
-type FileIdentity = deadbolt_os::fs::FileId;
-#[cfg(not(any(unix, windows)))]
-type FileIdentity = ();
-
-/// The file at `path`, links followed: its device and inode on Unix, or
-/// 128-bit `FileIdInfo` (opened with `FILE_SHARE_DELETE`) on Windows.
-fn identity(path: &Path) -> Option<FileIdentity> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let file = std::fs::metadata(path).ok()?;
-        Some((file.dev(), file.ino()))
-    }
-    #[cfg(windows)]
-    {
-        deadbolt_os::fs::file_id(path).ok()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        None
-    }
 }
 
 /// Why the watch ended.

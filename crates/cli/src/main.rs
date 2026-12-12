@@ -1,5 +1,6 @@
 mod app;
 mod ask;
+mod binary;
 mod broker;
 mod browser;
 mod caller;
@@ -341,6 +342,8 @@ enum Commands {
     /// Ask Deadbolt to sign in to ORIGIN in your visible browser tab, printing
     /// only how it went (never a credential, title or username).
     BrowserFill(browser::fill::BrowserFillArgs),
+    /// Generate, save and fill a new password in a visible browser tab after one approval.
+    BrowserSetPassword(browser::fill::SetPasswordArgs),
     /// Check where a `deadbolt browser-fill` sign-in stands.
     BrowserFillStatus(browser::fill::BrowserFillStatusArgs),
     /// Update this Deadbolt from its release channel: Deadbolt.app when
@@ -778,6 +781,7 @@ fn takes_vault(command: &Commands) -> bool {
         | Commands::Devices(_)
         | Commands::Health(_)
         | Commands::Ask(_)
+        | Commands::BrowserSetPassword(_)
         | Commands::BrowserFill(_)
         | Commands::Vault(VaultCommand::ConfirmReinstated { .. } | VaultCommand::Leave { .. }) => {
             true
@@ -802,6 +806,7 @@ fn notices_updates(command: &Commands) -> bool {
             | Commands::App
             | Commands::Run(_)
             | Commands::Ask(_)
+            | Commands::BrowserSetPassword(_)
             | Commands::BrowserFill(_)
             | Commands::BrowserFillStatus(_)
             | Commands::Mcp
@@ -910,6 +915,9 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             browser: _,
             extension_dir: Some(dir),
         }) => browser::unregister_extension_dir(&dir, &paths.config)?,
+        Commands::BrowserSetPassword(args) => {
+            return browser::fill::set_password(&paths, args, vault).await;
+        }
         Commands::BrowserFill(args) => return browser::fill::run(&paths, args, vault).await,
         Commands::BrowserFillStatus(args) => return browser::fill::status(&paths, args).await,
         Commands::BrowserHost {

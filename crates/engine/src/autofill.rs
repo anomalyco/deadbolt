@@ -9,6 +9,9 @@
 //! A site's logins are listed closest first (see [`autofill::rank`]), then by
 //! local decayed frecency and most recently filled on this device, then by title.
 
+mod password;
+pub use password::PasswordPlan;
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
