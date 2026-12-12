@@ -15,6 +15,11 @@ type Pending = { request: string; form: Form; until: number; account?: { usernam
 const current = (el: HTMLInputElement) => /\bcurrent-password\b/i.test(el.autocomplete) ||
   /current|old|existing/i.test(`${el.name} ${el.id} ${el.placeholder} ${el.getAttribute("aria-label") ?? ""} ${Array.from(el.labels ?? [], l => l.textContent).join(" ")}`)
 
+/** Identifiers in page chrome (e.g. a footer newsletter box inside a page-wide ASP.NET <form>). */
+const chromeId = (el: HTMLInputElement) =>
+  !!el.closest("footer, [role=contentinfo], aside, [role=complementary], header, nav") ||
+  /newsletter|subscribe/i.test(`${el.name} ${el.id} ${el.getAttribute("aria-labelledby") ?? ""} ${el.getAttribute("aria-label") ?? ""} ${Array.from(el.labels ?? [], l => l.textContent).join(" ")}`)
+
 function destination(form: HTMLFormElement | null): string | null {
   if (!form) return location.origin
   const action = new URL(form.getAttribute("action") ?? location.href, document.baseURI)
@@ -26,26 +31,29 @@ function destination(form: HTMLFormElement | null): string | null {
 }
 
 export function passwordForm({ kind, fields }: ScanResult): Form | null {
-  if (kind !== "signup" && kind !== "change-password" && kind !== "reset") return null
   const boxes = fields.filter(f => f.role === "new-password" || f.role === "password")
   if (!boxes.length || boxes.length > 3 || boxes.some(f => f.el.type !== "password")) return null
   const form = boxes[0].owner.form
   const action = destination(form)
-  if (!action || fields.some(f => f.owner.form !== form)) return null
-  const ids = fields.filter(f => IDENTIFIER_ROLES.includes(f.role))
-  if (ids.length > 1) return null
-  // On a change form the detector treats the first box as current.
+  if (!action || boxes.some(f => f.owner.form !== form)) return null
+  // On a change/reset form the detector may treat the first box as current, or
+  // return kind=null when page chrome inside a page-wide <form> dilutes scores.
   // A reset pair with no old-password cue is instead new + confirmation.
   const pair = boxes.length === 2 && !boxes.some(b => current(b.el)) &&
     (kind === "reset" || /reset|recover/i.test(location.pathname) ||
       /new.?password/i.test(`${boxes[0].el.name} ${boxes[0].el.id}`) ||
       /confirm|repeat|retype/i.test(`${boxes[1].el.name} ${boxes[1].el.id}`))
+  if (kind !== "signup" && kind !== "change-password" && kind !== "reset" && !(kind === null && pair)) return null
+  const ids = fields.filter(f => IDENTIFIER_ROLES.includes(f.role) && f.owner.form === form && !chromeId(f.el))
+  const signup = kind === "signup" && !(pair && /reset|recover/i.test(location.pathname) && ids.length === 0)
+  if (signup && ids.length > 1) return null
+  if (!signup && fields.some(f => f.owner.form !== form && !chromeId(f.el))) return null
   const fresh = boxes.filter(b => !current(b.el) && (pair || b.role === "new-password"))
   if (!fresh.length || fresh.length > 2 || boxes.length - fresh.length > 1 || fresh.some(b => b.el.value)) return null
   if (boxes.length > fresh.length && fresh.includes(boxes[0])) return null
-  const targets: Field[] = [...ids, ...fresh.map(b => ({ ...b, role: "new-password" as const }))]
+  const targets: Field[] = [...(signup ? ids : []), ...fresh.map(b => ({ ...b, role: "new-password" as const }))]
   if (!fieldRules(targets)) return null
-  return { fields: targets, signup: kind === "signup", action, url: location.href }
+  return { fields: targets, signup, action, url: location.href }
 }
 
 const same = (a: Form, b: Form) => a.url === b.url && a.action === b.action && a.signup === b.signup &&

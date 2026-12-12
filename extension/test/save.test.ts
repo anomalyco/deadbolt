@@ -1536,3 +1536,49 @@ test("retrying a lone password form with a generated password drops any held typ
   expect((checks[0] as Record<string, unknown>).password).toBeUndefined()
   saver.forgetAll()
 })
+
+test("username-less generated password reset redirecting to /login offers to save and never drops the generated password", async () => {
+  const resetPage = { url: "https://www.example.com/resetpassword.aspx", documentId: "reset-doc" }
+  const loginPage = { url: "https://www.example.com/myaccount/login/", documentId: "login-doc" }
+  fake.frames["1:0"] = resetPage
+  await saver.capture(pageSender(resetPage), { generated: "g-reset", kind: "change-password", roles: ["new-password"], title: "Reset Password", submission: 1 })
+  // Redirect to a different URL showing a clean login form with empty password box (no error).
+  fake.frames["1:0"] = loginPage
+  fake.answer = (m) => (m.type === "db:probe" ? { loginForm: true, passwordEmpty: true, mfa: false, error: false, challenge: false, account: false, signOut: false, loginish: true } : true)
+  host.host.send = (async (req: Record<string, unknown>) => {
+    host.requests.push(req as never)
+    if (req.type === "list") return { type: "list", site: "example.com", accounts: [] }
+    if (req.type === "save") return { type: "save", login: "v:1", created: true }
+    return { type: "done" }
+  }) as typeof host.host.send
+  await saver.settled(pageSender(loginPage))
+  const offer = saver.pending(1)
+  expect(offer).toMatchObject({ site: "example.com", username: "example.com", update: false })
+  expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(true)
+  const chosen = await saver.choose(1, offer!.id, "save")
+  expect(chosen.ok).toBe(true)
+  expect(requests("save")[0]).toMatchObject({ type: "save", entry: { username: "", generated: "g-reset" } })
+  saver.forgetAll()
+})
+
+test("username-less generated password reset updates the sole saved login for that site with saveNew fallback", async () => {
+  const resetPage = { url: "https://www.example.com/resetpassword.aspx", documentId: "reset-doc-2" }
+  const loginPage = { url: "https://www.example.com/myaccount/login/", documentId: "login-doc-2" }
+  fake.frames["1:0"] = resetPage
+  await saver.capture(pageSender(resetPage), { generated: "g-reset-2", kind: "change-password", roles: ["new-password"], title: "Reset Password", submission: 1 })
+  fake.frames["1:0"] = loginPage
+  fake.answer = (m) => (m.type === "db:probe" ? { loginForm: true, passwordEmpty: true, mfa: false, error: false, challenge: false, account: false, signOut: false, loginish: true } : true)
+  host.host.send = (async (req: Record<string, unknown>) => {
+    host.requests.push(req as never)
+    if (req.type === "list") return { type: "list", site: "example.com", accounts: [{ ...ACCOUNTS[0], username: "kit", hasPassword: true, urls: ["https://example.com"] }] }
+    if (req.type === "save") return { type: "save", login: ACCOUNTS[0].ref, created: false }
+    return { type: "done" }
+  }) as typeof host.host.send
+  await saver.settled(pageSender(loginPage))
+  const offer = saver.pending(1)
+  expect(offer).toMatchObject({ site: "example.com", username: "kit", update: true, saveNew: true })
+  const chosen = await saver.choose(1, offer!.id, "save")
+  expect(chosen.ok).toBe(true)
+  expect(requests("save")[0]).toMatchObject({ type: "save", ref: ACCOUNTS[0].ref, entry: { username: "kit", generated: "g-reset-2" } })
+  saver.forgetAll()
+})

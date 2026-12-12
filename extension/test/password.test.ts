@@ -132,3 +132,43 @@ test("agent routes to the pinned top document only and sends no values in report
   expect(JSON.stringify(reports)).not.toContain(fill.password)
   expect(JSON.stringify(reports)).not.toContain(prepare.username)
 })
+
+test("ASP.NET WebForms reset page ignores hidden header login and off-screen footer newsletter email", async () => {
+  // Full page-wrapping <form id="aspnetForm"> with hidden LoginPassword, visible NewPassword + ConfirmPassword,
+  // header Sign In/Forgot Password chrome, and a footer newsletter email input that is scrolled off-screen.
+  const boxes = page(`<form id="aspnetForm" method="post" action="./resetpassword.aspx">
+    <header>
+      <a href="/login">Sign In</a><a href="/forgot">Forgot Password</a>
+      <input type="password" id="gb-signin-password-input" name="LoginPassword" autocomplete="">
+    </header>
+    <main>
+      <h2>Reset Password</h2>
+      <input type="password" id="ctl00_ctl00_NewPassword" name="ctl00$ctl00$NewPassword" autocomplete="">
+      <input type="password" id="ctl00_ctl00_ConfirmPassword" name="ctl00$ctl00$ConfirmPassword" autocomplete="">
+      <button type="submit">Save Changes</button>
+    </main>
+    <footer>
+      <span id="join-newsletter">Join Newsletter</span>
+      <input type="email" name="email" aria-labelledby="join-newsletter">
+    </footer>
+  </form>`, "/resetpassword.aspx")
+  for (const el of document.querySelectorAll("header,main,footer")) el.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300)
+  // Hidden header password has 0x0 box; newsletter email is off-screen below the fold.
+  boxes[0].getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+  boxes[1].getBoundingClientRect = () => new DOMRect(0, 50, 240, 32)
+  boxes[2].getBoundingClientRect = () => new DOMRect(0, 100, 240, 32)
+  boxes[3].getBoundingClientRect = () => new DOMRect(0, 5000, 240, 32)
+  document.elementFromPoint = (_, y) => (y < 90 ? boxes[1] : boxes[2])
+  document.elementsFromPoint = (x, y) => [document.elementFromPoint(x, y)!]
+
+  const form = passwordForm(scanPage())
+  expect(form?.signup).toBe(false)
+  expect(form?.fields.map(f => f.el.id)).toEqual(["ctl00_ctl00_NewPassword", "ctl00_ctl00_ConfirmPassword"])
+  expect(await passwordStep(probe)).toBe(true)
+  expect(await passwordStep({ ...prepare, create: true })).toEqual({})
+  expect(await passwordStep(fill)).toBe(true)
+  expect(boxes[1].value).toBe(fill.password)
+  expect(boxes[2].value).toBe(fill.password)
+  expect(boxes[0].value).toBe("")
+  expect(boxes[3].value).toBe("")
+})

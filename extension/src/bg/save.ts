@@ -770,14 +770,26 @@ export class Saver {
 
   /** How the sign-in went, from what the page shows: looked at again when it shows nothing either way. */
   private async look(target: FrameTarget, c: Capture, created: boolean, current: () => boolean): Promise<Outcome> {
+    const moved = created && !c.failed && !!c.document && target.documentId !== c.document
+    const redirectedFromForm = async (): Promise<boolean> => {
+      if (!moved) return false
+      const frame = await chrome.webNavigation.getFrame({ tabId: target.tabId, frameId: 0 }).catch(() => null)
+      try { return !!frame?.url && saveUrl(new URL(frame.url)) !== c.form } catch { return false }
+    }
+    const judgeMoved = async (facts: PageFacts, second: boolean): Promise<Outcome> => {
+      if (moved && facts.loginForm && !facts.error && !facts.mfa && !facts.challenge && await redirectedFromForm()) {
+        return c.generated ? "confirmed" : second ? "likely" : "undecided"
+      }
+      return judge(facts, second, created)
+    }
     const first = await this.probe(target, c)
     if (!first) return "undecided"
-    const outcome = judge(first, false, created)
+    const outcome = await judgeMoved(first, false)
     if (outcome !== "undecided") return outcome
     await new Promise((resolve) => setTimeout(resolve, this.ttl.reprobe))
     if (!current()) return "undecided"
     const second = await this.probe(target, c)
-    return second ? judge(second, true, created) : "undecided"
+    return second ? await judgeMoved(second, true) : "undecided"
   }
 
   /** What Not now holds, by the salted hash of site and login: until when. */
@@ -806,9 +818,37 @@ export class Saver {
   private async decide(c: Capture): Promise<Decision> {
     const next = newSecret(c)
     if (next && c.password) return { asked: true, pending: await this.passwordChange(c, next, c.password) }
+    if (next && !c.username) return { asked: true, pending: await this.passwordReset(c, next) }
     const secret = next ?? (c.password ? { password: c.password } : undefined)
     if (!secret || !c.username) return { asked: false }
     return { asked: true, pending: await this.saveOrUpdate(c, c.username, secret) }
+  }
+
+  /**
+   * Password reset / generated password with no username and no current password:
+   * update the sole saved login for this site (with Save as new fallback), or
+   * save a generated password as a new login so it is never lost on submit.
+   */
+  private async passwordReset(c: Capture, next: PasswordValue): Promise<Pending | undefined> {
+    const saved = (await this.host.send({ type: "list", origin: c.origin })).accounts.filter((a) => a.hasPassword)
+    const own = saved.filter((a) => a.urls.some((u) => siteOfUrl(u.includes("://") ? u : `https://${u}`) === c.site))
+    const asNew: Pending = {
+      offer: { site: c.tabSite, username: c.tabSite, update: false },
+      origin: c.origin,
+      save: () => this.host.send({ type: "save", origin: c.origin, entry: { title: c.title, url: c.url, username: "", ...next } }),
+    }
+    if (own.length === 1) {
+      const match = own[0]
+      const username = match.username ?? ""
+      const entry = { title: c.title, url: c.url, username, ...next }
+      return {
+        offer: { site: c.tabSite, username: username || c.tabSite, update: true, saveNew: true },
+        origin: c.origin,
+        fallback: asNew,
+        save: () => this.host.send({ type: "save", origin: c.origin, ref: match.ref, entry }),
+      }
+    }
+    return next.generated ? asNew : undefined
   }
 
   private async saveOrUpdate(c: Capture, username: string, secret: PasswordValue): Promise<Pending | undefined> {
