@@ -71,6 +71,20 @@ afterEach(() => {
 })
 
 describe("Host", () => {
+  test("a locked connection takes one-way diagnostics without consuming a request id", async () => {
+    const ready = host.connect()
+    ports[0].push(hello(1, "locked", { detail: "Locked" }))
+    await ready
+    host.postDiagnostic({ type: "diag", data: { event: "fill_refused", reason: "locked", surface: "agent", roles: [] } })
+    expect(ports[0].last()).not.toHaveProperty("id")
+    expect(ports[0].last().type).toBe("diag")
+    expect(host.status.state).toBe("locked")
+    const next = host.hello()
+    expect(ports[0].last().id).toBe(2)
+    ports[0].push(hello(2))
+    await next
+  })
+
   test("unlocked but not enrolled reads as locked with enroll, and a not_enrolled answer while ready asks hello once", async () => {
     const ready = host.connect()
     ports[0].push(hello(1, "locked", { enroll: true, touchIdReady: true, detail: "Connect this browser to Deadbolt to fill passwords" }))

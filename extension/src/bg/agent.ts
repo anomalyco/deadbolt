@@ -13,6 +13,8 @@
 import { authState, signInEnabled, type AuthReport } from "../auth-state"
 import type { AgentFacts } from "../messages"
 import type { BrowserLogin, CandidateState, FieldRules, FillReason, FillState, LoginCandidate } from "../protocol"
+import { diag } from "./diag"
+import type { DiagReason } from "../protocol"
 import type { Autofill } from "./autofill"
 import type { VaultBackend } from "./backend"
 import { SESSION_TTL_MS, userNavigation } from "./flow"
@@ -343,20 +345,30 @@ export class AgentLogins {
     try {
       const { request, tab, document, origin } = login
       const info = await chrome.tabs.get(tab).catch(() => null)
-      const { target } = await topTarget(tab)
-      const pinned = info?.active && !info.incognito && await windowVisible(info.windowId) &&
-        this.host.status.state === "ready" && await signInEnabled() && !this.tabFlights.has(tab) &&
-        !this.opts.providerChainActive?.(tab) && !this.opts.hasPasskeyPrompt?.(tab) &&
-        target?.origin === origin && target.documentId === document ? target : null
+      const { target, url } = await topTarget(tab)
+      const page = url?.origin === origin && !info?.incognito ? url.href : origin
+      let refusal: DiagReason | undefined
+      if (!info || info.incognito) refusal = "no_matching_tab"
+      else if (!info.active || !(await windowVisible(info.windowId))) refusal = "tab_not_visible"
+      else if (this.host.status.state !== "ready") refusal = this.host.status.state === "locked" ? "locked" : "disconnected"
+      else if (!(await signInEnabled())) refusal = "sign_in_off"
+      else if (this.tabFlights.has(tab) || this.opts.providerChainActive?.(tab) || this.opts.hasPasskeyPrompt?.(tab)) refusal = "busy"
+      else if (target?.origin !== origin) refusal = "origin_mismatch"
+      else if (target.documentId !== document) refusal = "page_changed"
+      const pinned = refusal ? null : target
       if (login.step === "password-prepare") {
-        const field = pinned && await sendToFrame<FieldRules>(pinned, {
+        const result = pinned && await sendToFrame<FieldRules | DiagReason>(pinned, {
           type: "db:password", step: "prepare", request, username: login.username, create: login.create,
         })
+        const field = typeof result === "string" ? null : result
+        if (!field) diag("set_password_refused", "agent", refusal ?? (typeof result === "string" ? result : "page_changed"), page)
         await this.host.send({ type: "login-report", request, report: { kind: "password-ready", field } }).catch(() => {})
       } else {
-        const filled = pinned && await sendToFrame<boolean>(pinned, {
+        const filled = pinned && await sendToFrame<boolean | DiagReason>(pinned, {
           type: "db:password", step: "fill", request, password: login.password,
         })
+        if (filled === true) diag("set_password_ok", "agent", "ok", page)
+        else diag("set_password_refused", "agent", refusal ?? (typeof filled === "string" ? filled : "page_changed"), page)
         await this.host.send({ type: "login-report", request, report: { kind: "status", state: filled === true ? "filled" : "refused" } }).catch(() => {})
       }
     } finally {
@@ -370,6 +382,9 @@ export class AgentLogins {
     try {
       let candidates: LoginCandidate[] = []
       let truncated = false
+      let probeReason: DiagReason | undefined
+      let probePage = origin
+      let missed: DiagReason = this.host.status.state === "locked" ? "locked" : this.host.status.state === "ready" ? "no_matching_tab" : "disconnected"
       if (this.host.status.state === "ready") {
         const [enabled, tabs] = await Promise.all([
           signInEnabled(),
@@ -381,12 +396,22 @@ export class AgentLogins {
             const { target: initial } = await topTarget(tab.id)
             if (!initial || initial.origin !== origin) return null
             await unreachableTab(tab.id, this.host.status.state)
-            const { target: current } = await topTarget(tab.id)
-            if (!current || current.origin !== origin) return null
+            const { target: current, url } = await topTarget(tab.id)
+            if (!current || current.origin !== origin) {
+              missed = "origin_mismatch"
+              return null
+            }
             const tabVisible = tab.active === true && (await windowVisible(tab.windowId))
             if (password) {
-              if (!tabVisible || !origin.startsWith("https://") || this.tabFlights.has(tab.id)) return null
-              const ready = enabled && await sendToFrame<boolean>(current, { type: "db:password", step: "probe", request })
+              if (!tabVisible || !origin.startsWith("https://") || this.tabFlights.has(tab.id)) {
+                missed = !tabVisible ? "tab_not_visible" : this.tabFlights.has(tab.id) ? "busy" : "forbidden"
+                return null
+              }
+              const ready = enabled && await sendToFrame<boolean | DiagReason>(current, { type: "db:password", step: "probe", request })
+              if (typeof ready === "string") {
+                probeReason = ready
+                probePage = url?.href ?? origin
+              }
               return { tab: tab.id, document: current.documentId, state: !enabled ? "sign_in_off" : ready === true ? "ready" : "no_sign_in" }
             }
             const preferred = this.autofill.reportedFrameIds(tab.id)
@@ -406,6 +431,13 @@ export class AgentLogins {
         } else {
           candidates = found
         }
+      }
+      const ready = candidates.filter(c => c.state === "ready").length
+      if (ready !== 1) {
+        const reason = ready > 1 ? "ambiguous_tab" : candidates.some(c => c.state === "sign_in_off") ? "sign_in_off"
+          : candidates.some(c => c.state === "hidden") ? "tab_not_visible"
+          : candidates.some(c => c.state === "signed_in") ? "already_signed_in" : candidates.length ? probeReason ?? "no_form" : missed
+        diag(password ? "set_password_refused" : "fill_refused", "agent", reason, probePage)
       }
       await this.host
         .send({
@@ -442,6 +474,7 @@ export class AgentLogins {
       const key = `${state}:${reason ?? ""}`
       if (key === lastSent) return
       lastSent = key
+      if (state === "refused") diag("fill_refused", "agent", reason ?? "failed", login.origin)
       await this.host
         .send({
           type: "login-report",

@@ -1253,3 +1253,28 @@ async fn passkey_signals_skip_noops_and_concurrent_deletes() {
         server.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn diagnostics_are_one_way_even_before_hello() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let mut host = Host::new(paths.clone());
+    host.serial.require_profile = true;
+    let (frames, mut outbox) = mpsc::channel(4);
+    let mut input = Vec::new();
+    for body in [
+        r#"{"type":"diag","data":{"event":"fill_refused","surface":"inline","reason":"locked"}}"#,
+        r#"{"type":"diag","data":{"event":"bad"}}"#,
+        r#"{"type":"list","id":17,"origin":"https://example.test"}"#,
+    ] {
+        input.extend_from_slice(&(body.len() as u32).to_ne_bytes());
+        input.extend_from_slice(body.as_bytes());
+    }
+    host.serve(input.as_slice(), &frames).await.unwrap();
+    let frame = outbox.try_recv().unwrap();
+    let reply: Value = serde_json::from_slice(&frame[4..]).unwrap();
+    assert_eq!(reply["id"], 17);
+    assert_eq!(reply["code"], "not_enrolled");
+    assert!(outbox.try_recv().is_err());
+    assert!(!paths.log.with_file_name("extension.log").exists());
+}

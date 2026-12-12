@@ -148,6 +148,8 @@ impl Drop for Entered {
 
 #[derive(Deserialize)]
 pub(super) struct Head {
+    #[serde(default, rename = "type")]
+    pub(super) kind: String,
     #[serde(default)]
     pub(super) id: Value,
 }
