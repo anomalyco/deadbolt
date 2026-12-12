@@ -11,7 +11,7 @@ use crate::model::{App, CODE_BAR, group_code, is_secret, title_case};
 use crate::vault::kind_name;
 use crate::view::brand::item_tile;
 use crate::view::theme::PANEL_ITEM_TITLE;
-use crate::view::{item_fields, masked_secret, scroll_col, tnum};
+use crate::view::{display_field_value, item_fields, masked_secret, scroll_col, tnum};
 
 /// The width of a field's name column.
 const NAME_W: f32 = 90.0;
@@ -191,6 +191,7 @@ pub fn view(s: &App, k: &Kit) -> El {
                 } else {
                     title_case(&field.name)
                 };
+                let mut jump_to: Option<String> = None;
                 let (value, copyable) = if is_code {
                     let now = s.otp.as_ref().filter(|o| o.item == full.id);
                     match (
@@ -250,15 +251,16 @@ pub fn view(s: &App, k: &Kit) -> El {
                     )
                 } else {
                     let mono = matches!(field.name.as_str(), "public-key" | "fingerprint");
-                    let raw = if field.kind == "file" {
-                        deadbolt_client::file::name(&field.value)
-                    } else {
-                        field.value.lines().next().unwrap_or_default()
-                    };
+                    let (shown, linked) = display_field_value(&s.items, &full.kind, field);
+                    jump_to = linked;
+                    let line = shown.lines().next().unwrap_or_default().to_owned();
+                    let is_sign_in_meta = full.kind == "login"
+                        && matches!(field.name.as_str(), "sign-in-with" | "sign-in-account");
                     let can_copy = field.kind != "file"
+                        && !is_sign_in_meta
                         && !(full.kind == "passkey" && field.name == "created");
                     (
-                        text(raw.to_owned())
+                        text(line)
                             .font(if mono { k.ty.mono } else { k.ty.text_small })
                             .color(k.c.text_strong)
                             .truncate_fade(),
@@ -267,7 +269,33 @@ pub fn view(s: &App, k: &Kit) -> El {
                 };
 
                 let base = field_row(k, format!("field-{}", field.name), name, value);
-                let built = if copyable {
+                let built = if let Some(target_id) = jump_to {
+                    let r_top = if idx == 0 { 9.0 } else { 0.0 };
+                    let r_bot = if idx + 1 == total { 9.0 } else { 0.0 };
+                    let mut nav_row = base
+                        .corners([r_top, r_top, r_bot, r_bot])
+                        .continuous_corners()
+                        .focusable(false)
+                        .preserve_focus_on_press(true)
+                        .child(
+                            icon(k.glyph.caret_right, 13.0)
+                                .key("open-linked")
+                                .color(k.c.icon_faint),
+                        );
+                    if !inert {
+                        nav_row = nav_row
+                            .cursor(Cursor::Pointer)
+                            .hover(k.c.hover)
+                            .press(k.c.pressed)
+                            .hover_motion(Anim::INSTANT, Anim::INSTANT)
+                            .on_press(move |s: &mut App| {
+                                if !s.panel_inert() {
+                                    s.select(Some(target_id.clone()));
+                                }
+                            });
+                    }
+                    nav_row
+                } else if copyable {
                     let copy_target = if is_code { "otp" } else { field.name.as_str() };
                     interactive_copy(
                         k,

@@ -434,8 +434,8 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   sheet.replaceSync(":host(:not(:popover-open)) { display: none !important }")
   root.adoptedStyleSheets = [sheet]
   const cornerOffer = as === "save" || as === "signin"
-  // The save offer comes in as its compact pill; the sign-in offer is the list's shell, with the list's corners.
-  const radius = as === "save" ? SAVE_GUESS.height / 2 : as === "signin" ? CORNER_RADIUS : RADIUS
+  // The save offer comes in as its compact pill, with the corners its card has open (menu/offer.ts OFFER_RADIUS); the sign-in offer is a card of its own.
+  const radius = as === "signin" ? CORNER_RADIUS : RADIUS
   frame = document.createElement("iframe")
   // No token in the URL: the menu asks for it (see onMenuReady).
   frame.src = chrome.runtime.getURL("menu.html")
@@ -989,7 +989,7 @@ function clearAway() {
  * The pointer moving in the page: it isn't over the corner offer (the page
  * gets no events over the frame, and the frame none as the pointer leaves
  * it), which the offer needs to know to close again (see menu.ts). Coming
- * near the save offer pauses its bar, as being on it does.
+ * near the save offer pauses its time, as being on it does.
  */
 function onPointerMove(event: PointerEvent) {
   if (!host || (mode !== "save" && mode !== "signin") || !lastTarget || !event.isTrusted) return

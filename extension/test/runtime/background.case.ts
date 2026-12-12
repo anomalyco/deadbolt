@@ -12,7 +12,7 @@ test("popup-load appends provider rows without contaminating the site's cached l
   const fake = (activeFake = installChrome())
   Object.assign(chrome.storage, { onChanged: { addListener() {} } })
   const event = { addListener() {} }
-  Object.assign(chrome.webNavigation, { onCommitted: event, onCreatedNavigationTarget: event, onDOMContentLoaded: event, onHistoryStateUpdated: event })
+  Object.assign(chrome.webNavigation, { onBeforeNavigate: event, onCommitted: event, onCreatedNavigationTarget: event, onDOMContentLoaded: event, onHistoryStateUpdated: event })
   Object.assign(chrome.tabs, { onRemoved: event })
   Object.assign(chrome, { alarms: { create: async () => {}, onAlarm: event }, idle: { onStateChanged: event } })
   fake.local[SIGNIN_SETTING] = true

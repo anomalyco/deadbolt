@@ -12,11 +12,6 @@
   --tag: #0000000a;
   --tag-hover: #00000014;
   --tag-text: #48484e;
-  --primary-bg: #1e1e22;
-  --primary-hover: #2c2c32;
-  --primary-active: #121215;
-  --primary-fg: #ffffff;
-  --primary-rim: 0 1px 2px #00000024, 0 0 0 0.5px #1e1e22;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -29,11 +24,6 @@
     --tag: #ffffff0f;
     --tag-hover: #ffffff1c;
     --tag-text: #c4c4cc;
-    --primary-bg: #ededef;
-    --primary-hover: #fafafa;
-    --primary-active: #d8d8de;
-    --primary-fg: #141416;
-    --primary-rim: 0 1px 2px #00000066, inset 0 1px 0 #ffffff;
   }
 }
 
@@ -51,21 +41,6 @@ main {
   display: flex;
   flex-direction: column;
   overflow: clip;
-}
-
-/* Crisp high-contrast primary key in both themes (replaces dark mode's muddy gray sheen). */
-.btn.primary {
-  background: var(--primary-bg);
-  color: var(--primary-fg);
-  box-shadow: var(--primary-rim);
-}
-
-.btn.primary:hover {
-  background: var(--primary-hover);
-}
-
-.btn.primary:active {
-  background: var(--primary-active);
 }
 
 /* ---- Header: the mark, Deadbolt, the site, Settings ---- */
@@ -669,8 +644,25 @@ main {
   font-size: 12px;
 }
 
-.offer .line + .line {
+.offer .line + .line,
+.offer .line + .offer-accounts {
   border-top: 1px solid var(--rule);
+}
+
+/* Which saved account the sign-in was with: one of them, or none (theme.css
+   .offer-account). A list under the box's lines, its highlights 3px inside
+   the box (so 5px round, concentric with its 8px) and its radios on the
+   lines' left edge; past four it scrolls, the fifth cut in half to say so. */
+.offer .offer-accounts {
+  max-height: 142px;
+  padding: 3px;
+}
+
+.offer .offer-account {
+  gap: 9px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 12px;
 }
 
 .offer .value {

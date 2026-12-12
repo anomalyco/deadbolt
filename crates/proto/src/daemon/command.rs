@@ -388,19 +388,21 @@ pub enum Command {
         username: String,
         password: PagePassword,
     },
-    /// Browser autofill: links the site at `origin` to `account`, a provider
-    /// login it just signed in with: a new login at `url` (on its site), in
-    /// `account`'s own vault, that signs in with `provider` through
-    /// `account`, with no password of its own. Refused unless `provider` is a
-    /// known one and `account` is a login saved at its sign-in host; an
-    /// existing link is returned instead of a second (`created: false`).
+    /// Browser autofill: saves a provider sign-in for the site at `origin`: a
+    /// new passwordless login at `url` (on its site) that signs in with
+    /// `provider`, optionally linked to `account` (a provider login saved at
+    /// `provider`'s sign-in host, placing the new login in `account`'s vault;
+    /// when `account` is `None`, placed in the default vault). Refused for an
+    /// unknown provider or an `account` not saved at its sign-in host; an
+    /// existing matching link is returned instead of a second (`created: false`).
     /// Replies `site-saved`.
     SiteLink {
         origin: String,
         title: String,
         url: String,
         provider: String,
-        account: LoginRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<LoginRef>,
     },
     /// Browser autofill: keeps `recipe`, a form the user taught it on the
     /// page at `origin` (`deadbolt_core::site::recipe`), on `login`, or with

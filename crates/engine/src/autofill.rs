@@ -19,7 +19,7 @@ use anyhow::{Result, anyhow};
 use deadbolt_core::autofill::{self, Status, item_name};
 pub use deadbolt_core::autofill::{otp, urls, value};
 use deadbolt_core::listing::{
-    SIGN_IN_SAVED_HOSTS, saved_at_provider, sign_in_name, sign_in_provider,
+    SIGN_IN_PROVIDERS, SIGN_IN_SAVED_HOSTS, saved_at_provider, sign_in_name, sign_in_provider,
 };
 use deadbolt_core::site::recipe::{RECIPE_FIELD, SiteRecipe, canonical_origin};
 use deadbolt_core::site::{Site, page_url};
@@ -364,17 +364,19 @@ pub struct Link<'a> {
     pub title: &'a str,
     pub url: &'a str,
     pub provider: &'a str,
-    pub account: &'a LoginRef,
+    /// The provider login to link to, or `None` for a provider-only sign-in
+    /// item (`sign-in-with` without `sign-in-account`).
+    pub account: Option<&'a LoginRef>,
     /// Also accept the test sign-in hosts (`DEADBOLT_TEST_PROVIDER_HOSTS`).
     pub test_hosts: bool,
 }
 
-/// Saves a new login, in the vault of `link.account`, for the site of
-/// `link.origin` that signs in with `link.provider` through `link.account`,
-/// the provider login a sign-in just went through (docs/autofill.md, "Your
-/// provider accounts"). It holds no password of its own. Refused for an
-/// unknown provider or an account not saved at its sign-in host. Returns
-/// the login and whether it is new: an existing link is returned as is.
+/// Saves a new passwordless login for the site of `link.origin` that signs in
+/// with `link.provider`, optionally linked to `link.account` (placed in
+/// `account`'s vault when given, or the default vault when provider-only).
+/// Refused for an unknown provider or an `account` not saved at its sign-in
+/// host. Returns the login and whether it is new: an existing matching link is
+/// returned as is.
 pub fn link(s: &mut Engine, link: Link) -> Result<(LoginRef, bool)> {
     let site = site(link.origin)?;
     let url = page_url(link.url).map_err(|reason| anyhow!("{reason}"))?;
@@ -384,49 +386,74 @@ pub fn link(s: &mut Engine, link: Link) -> Result<(LoginRef, bool)> {
             format!("{url} isn't on {}", site.domain),
         ));
     }
-    // Only a provider Deadbolt knows the sign-in hosts of, by its id.
-    let provider = sign_in_provider(link.provider)
-        .filter(|p| SIGN_IN_SAVED_HOSTS.iter().any(|(id, _)| id == p))
-        .ok_or_else(|| anyhow!("{} isn't a provider Deadbolt links", link.provider.trim()))?;
-    let (_, account) = resolve(s, link.account, &["login"], "no such login")?;
-    // The account must be the provider's own login, saved at its sign-in host.
-    if !urls(&account).any(|u| saved_at_provider(&provider, u, link.test_hosts)) {
-        return Err(fail(
-            ErrorCode::DomainMismatch,
-            format!(
-                "{} isn't saved at {}",
-                label(&account),
-                sign_in_name(&provider)
-            ),
-        ));
-    }
-    // One already links the site itself to it: that's the link. One on a
-    // site sharing its credentials isn't.
-    let account_id = hex(account.id.as_bytes());
-    if let Some((held, item)) = logins(s, &site).find(|(_, item)| {
-        owned(&site, item)
-            && value(item, "sign-in-with") == Some(provider.as_str())
-            && value(item, "sign-in-account") == Some(account_id.as_str())
-    }) {
-        return Ok((login_ref(&held, &item.id), false));
-    }
     let input = |name: &str, value: &str| FieldInput {
         name: name.into(),
         kind: None,
         value: value.into(),
     };
-    let inputs = vec![
-        input("url", url),
-        input("sign-in-with", &provider),
-        input("sign-in-account", &account_id),
-    ];
     let title = item_name(link.title);
     let name = Some(title).filter(|t| !t.is_empty() && *t != site.domain);
-    // In the provider login's own vault, beside it, not the default one.
-    let info = create(s, Some(&link.account.vault), "login", name, inputs)?;
+
+    if let Some(acc_ref) = link.account {
+        // Only a provider Deadbolt knows the sign-in hosts of, by its id.
+        let provider = sign_in_provider(link.provider)
+            .filter(|p| SIGN_IN_SAVED_HOSTS.iter().any(|(id, _)| id == p))
+            .ok_or_else(|| anyhow!("{} isn't a provider Deadbolt links", link.provider.trim()))?;
+        let (_, account) = resolve(s, acc_ref, &["login"], "no such login")?;
+        // The account must be the provider's own login, saved at its sign-in host.
+        if !urls(&account).any(|u| saved_at_provider(&provider, u, link.test_hosts)) {
+            return Err(fail(
+                ErrorCode::DomainMismatch,
+                format!(
+                    "{} isn't saved at {}",
+                    label(&account),
+                    sign_in_name(&provider)
+                ),
+            ));
+        }
+        // One already links the site itself to it: that's the link. One on a
+        // site sharing its credentials isn't.
+        let account_id = hex(account.id.as_bytes());
+        if let Some((held, item)) = logins(s, &site).find(|(_, item)| {
+            owned(&site, item)
+                && value(item, "sign-in-with") == Some(provider.as_str())
+                && value(item, "sign-in-account") == Some(account_id.as_str())
+        }) {
+            return Ok((login_ref(&held, &item.id), false));
+        }
+        let inputs = vec![
+            input("url", url),
+            input("sign-in-with", &provider),
+            input("sign-in-account", &account_id),
+        ];
+        // In the provider login's own vault, beside it, not the default one.
+        let info = create(s, Some(&acc_ref.vault), "login", name, inputs)?;
+        return Ok((
+            LoginRef {
+                vault: acc_ref.vault.clone(),
+                item: info.id,
+            },
+            true,
+        ));
+    }
+
+    // Provider-only link: accept any built-in provider id.
+    let provider = sign_in_provider(link.provider)
+        .filter(|p| SIGN_IN_PROVIDERS.iter().any(|(id, ..)| id == p))
+        .ok_or_else(|| anyhow!("{} isn't a provider Deadbolt links", link.provider.trim()))?;
+    // Any existing link for this provider on the site itself suppresses a
+    // duplicate provider-only entry.
+    if let Some((held, item)) = logins(s, &site).find(|(_, item)| {
+        owned(&site, item) && value(item, "sign-in-with") == Some(provider.as_str())
+    }) {
+        return Ok((login_ref(&held, &item.id), false));
+    }
+    let vault = s.resolve(None)?;
+    let inputs = vec![input("url", url), input("sign-in-with", &provider)];
+    let info = create(s, None, "login", name, inputs)?;
     Ok((
         LoginRef {
-            vault: link.account.vault.clone(),
+            vault: hex(vault.as_bytes()),
             item: info.id,
         },
         true,

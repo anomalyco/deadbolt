@@ -18,12 +18,30 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
   const status = h("p", { class: "error", role: "status" })
   status.hidden = true
   const form = offer.what ? FORM_WORDS[offer.what] : null
+  const choices = accountChoices(offer)
+  const hasPicker = !!choices
+  let selectedAccount: string | null | undefined = choices?.[0].ref
+  // The accounts to choose from: the browser's own radios (arrow keys, Space, "2 of 3"), drawn as the theme's.
+  const picker = choices
+    ? h(
+        "div",
+        { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
+        ...choices.map((choice, i) => {
+          const radio = h("input", { type: "radio", name: `sso-account-${offer.id}`, value: choice.ref ?? "" })
+          radio.checked = i === 0
+          radio.addEventListener("change", () => radio.checked && (selectedAccount = choice.ref))
+          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, choice.label))
+        }),
+      )
+    : null
   // A card or identity: its label ("Visa •••• 4242") and the site; never a number beyond the last four digits.
+  // With accounts to choose from, the first line names only the provider, and the list under the site says which account.
   const lines = form
     ? [
-        h("div", { class: "line" }, h("span", { class: "muted" }, form.line), h("span", { class: "value" }, offer.username)),
+        h("div", { class: "line" }, h("span", { class: "muted" }, form.line), h("span", { class: "value" }, (choices && providerOf(offer)) || offer.username)),
         offer.change ? h("div", { class: "line" }, h("span", { class: "muted" }, "Change"), h("span", { class: "value" }, offer.change)) : null,
         h("div", { class: "line" }, h("span", { class: "muted" }, "Site"), h("span", { class: "value" }, offer.site)),
+        picker,
       ]
     : [
         h("div", { class: "line" }, h("span", { class: "muted" }, offer.update ? "Site" : "Username"), h("span", { class: "value" }, offer.update ? offer.site : offer.username)),
@@ -41,7 +59,7 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
     card.classList.add("busy")
     button.setAttribute("disabled", "")
     if (choice === "save") morphLabel(saveLabel, "Saving…")
-    const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice })
+    const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice, ...(hasPicker ? { accountRef: selectedAccount } : {}) })
     card.classList.remove("busy")
     button.removeAttribute("disabled")
     if (choice === "save" && !reply?.ok) morphLabel(saveLabel, primary)
@@ -97,4 +115,15 @@ export function offerTitle(offer: { update: boolean; what?: SaveWhat; changes?: 
       return offer.update ? "Update details?" : "Save details?"
   }
   return offer.update ? "Update password?" : "Save login?"
+}
+
+/** The accounts a sign-in may be saved with, when there are two or more to choose from: each saved one, then the provider alone ("Google only"). */
+export function accountChoices(offer: { candidates?: Array<{ ref: string; label: string }>; providerOnly?: string }): Array<{ ref: string | null; label: string }> | null {
+  if (!offer.candidates || offer.candidates.length < 2) return null
+  return [...offer.candidates, ...(offer.providerOnly ? [{ ref: null, label: offer.providerOnly }] : [])]
+}
+
+/** "Google": the provider of an offer with accounts to choose from, whichever is picked. */
+export function providerOf(offer: { providerOnly?: string }): string | null {
+  return offer.providerOnly?.replace(/ only$/, "") || null
 }

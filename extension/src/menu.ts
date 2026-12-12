@@ -21,7 +21,7 @@ import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spr
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { repaintTile, siteTile } from "./ui/site-icon"
-import { FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
+import { FILLED_STAYS_MS, OFFER_RADIUS, renderOffer, REPLAY_MS } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { ARROW, CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
@@ -1020,7 +1020,6 @@ function showNotice(notice: Extract<MenuLoadReply, { kind: "notice" }>) {
 
 // ---- The save offer --------------------------------------------------------------
 
-let getOfferState: () => OfferState = () => "compact"
 /** Re-measures the offer and tells the parent its size (see report). */
 let offerSize: () => { width: number; height: number } = () => ({ width: 0, height: 0 })
 
@@ -1057,7 +1056,6 @@ function showOffer(offer: Extract<MenuLoadReply, { kind: "offer" }>) {
     },
     offer,
   )
-  getOfferState = handles.state
   offerSize = handles.size
   tuck = handles.tuck
   away = handles.away
@@ -1137,7 +1135,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
           // edge; a pill keeps its own (100% 0, menu.css .pill), so it never grows
           // across the field from its far end.
           if (el === surface) el.style.transformOrigin = corner ? "100% 0" : origin
-          if (corner && mode === "save" && getOfferState() === "compact") el.style.borderRadius = `${ROW / 2}px`
+          if (corner && mode === "save") el.style.borderRadius = `${OFFER_RADIUS}px`
           const anim = el.animate(
             reducedMotion()
               ? [{ opacity: 0 }, { opacity: 1 }]
@@ -1187,7 +1185,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan | FoldPlan }).plan)
       else if (data?.type === "db:curtain-end") onCurtainEnd()
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
-      // The pointer near the offer pauses its bar, as being on it does.
+      // The pointer near the offer pauses its time, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
       else if (data?.type === "db:tuck") tuck()
       else if (data?.type === "db:away") universal && mode === "accounts" ? cornerAway() : away()

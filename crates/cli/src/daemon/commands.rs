@@ -602,7 +602,7 @@ impl Daemon {
                             title: &title,
                             url: &url,
                             provider: &provider,
-                            account: &account,
+                            account: account.as_ref(),
                             test_hosts: crate::config::test_env("DEADBOLT_TEST_PROVIDER_HOSTS")
                                 .as_deref()
                                 == Some("1"),

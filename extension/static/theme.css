@@ -55,6 +55,8 @@
   --focus: #5b7ef9;
   --hover: #0000000a;
   --pressed: #00000014;
+  /* The picked row of a short list: the app's candidate fill (text at 5.5%, 8% in dark). */
+  --picked: #0000000e;
   --text: #161616;
   --text-strong: #171717;
   --muted: #5c5c5c;
@@ -67,11 +69,14 @@
   --icon-faint: #aeaeae;
   --accent: #3b5cf6;
   --text-accent: #3b5cf6;
-  /* The Contrast button (bg_contrast, text_contrast) and its overlays. */
+  /* The primary button, as the app's floating cards draw their default
+     action (crates/app/src/view/theme.rs crisp_contrast). Light is Rune's
+     Contrast button (bg_contrast, text_contrast); its hover and press are
+     fills of their own, a step lighter and a step darker. */
   --contrast: #242424;
   --on-contrast: #ffffff;
-  --contrast-hover: #ffffff1f;
-  --contrast-pressed: #ffffff3d;
+  --contrast-hover: #383838;
+  --contrast-pressed: #141414;
   /* The Neutral button and text field fill (bg_button_neutral). */
   --button: #ffffff;
   --knob: #f2f2f2;
@@ -128,6 +133,7 @@
     --border-weak: #282828;
     --hover: #ffffff0f;
     --pressed: #ffffff1a;
+    --picked: #ffffff14;
     --text: #fafafa;
     --text-strong: #ededed;
     --muted: #aeaeae;
@@ -137,10 +143,13 @@
     --icon-muted: #808080;
     --icon-faint: #5c5c5c;
     --text-accent: #a2bcff;
-    --contrast: #5c5c5c;
-    --on-contrast: #ffffff;
-    --contrast-hover: #0000003d;
-    --contrast-pressed: #00000066;
+    /* Rune's dark bg_contrast is a mid grey (#5c5c5c) that reads as half
+       disabled, so dark inverts the card as crisp_contrast does: text_strong
+       as the fill, bg_base as the ink. */
+    --contrast: #ededed;
+    --on-contrast: #161616;
+    --contrast-hover: #fafafa;
+    --contrast-pressed: #d4d4d4;
     --button: #ffffff0f;
     --danger: #f17471;
     --danger-bg: #461516;
@@ -156,7 +165,7 @@
     --elevation-floating: #0000004d 0 8px 16px 0, #0000004d 0 4px 8px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
     --elevation-overlay: #0000004d 0 16px 32px 0, #0000004d 0 8px 16px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
     --elevation-button: #00000066 0 1px 2px 0, #ffffff33 0 0 0 0.5px, #ffffff1a 0 -0.5px 0 0;
-    --elevation-contrast: #00000066 0 1px 2px 0, #ffffff66 0 0 0 0.5px, #ffffff4d 0 -0.5px 0 0;
+    --elevation-contrast: #00000066 0 1px 2px 0, inset #ffffff 0 0.5px 0 0;
     --elevation-switch-off: inset #ffffff1a 0 -0.5px 0 0, inset #ffffff29 0 0 0 0.5px;
     --elevation-switch-on: inset #ffffff1a 0 -0.5px 0 0, inset #ffffff29 0 0 0 0.5px;
   }
@@ -268,8 +277,11 @@ code {
 }
 
 /* Buttons: rune-kit's Large push button (28 tall, 14 across, an 8px radius,
-   `ui_medium`). Neutral is the default; primary is Contrast, with its sheen.
-   Hover and press lay the theme's overlays over the fill. */
+   `ui_medium`). Neutral is the default, and its hover and press lay the
+   theme's overlays over the fill. Primary is the flat inverse fill (see
+   --contrast): no sheen, so its edge and its label stay crisp. Quiet is
+   GhostMuted (the app's Deny): no fill or edge, muted words in `ui`, the
+   same overlays. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -302,17 +314,29 @@ code {
 
 .btn.primary {
   background-color: var(--contrast);
-  background-image: linear-gradient(#ffffff33, #ffffff00);
   box-shadow: var(--elevation-contrast);
   color: var(--on-contrast);
 }
 
 .btn.primary:hover {
-  background-image: linear-gradient(var(--contrast-hover), var(--contrast-hover)), linear-gradient(#ffffff33, #ffffff00);
+  background-color: var(--contrast-hover);
+  background-image: none;
 }
 
 .btn.primary:active {
-  background-image: linear-gradient(var(--contrast-pressed), var(--contrast-pressed)), linear-gradient(#ffffff33, #ffffff00);
+  background-color: var(--contrast-pressed);
+  background-image: none;
+}
+
+.btn.quiet {
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-weight: var(--weight);
+}
+
+.btn.quiet:hover {
+  color: var(--text);
 }
 
 .btn[disabled] {
@@ -558,6 +582,89 @@ input[role="switch"]:checked::after {
   transform: translateX(13px);
 }
 
+/* A radio, in one tone: the app's candidate dot (crates/app/src/panel/ask/
+   view.rs candidate_picker) without the accent. 14px; unpicked is a ring in
+   the muted icon tone, 3:1 on every surface it sits on; picked is a disc in
+   the text's tone with a 5px hole, so whatever ground its row has shows as
+   the dot. Its row shows where the keyboard is (.offer-account). */
+input[type="radio"] {
+  appearance: none;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--icon-muted);
+  cursor: pointer;
+}
+
+input[type="radio"]:checked {
+  background: radial-gradient(circle, transparent 0 2.25px, var(--text-strong) 2.75px);
+  box-shadow: none;
+}
+
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* A short list to pick one from: the save offer's accounts, in the page and
+   in the popup, as the app's candidates (panel/ask/view.rs candidate_picker).
+   Each row is a label round its radio, so a click anywhere on it picks, and
+   the arrow keys, Space and "2 of 3" are the browser's own. The picked row
+   keeps a fill and its name in medium; the pointer lights the others at
+   once, as it does a login's row. Each surface gives the rows its own inset
+   and corners. */
+.offer-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.offer-account {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.offer-account:has(input:checked) {
+  background: var(--picked);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .offer-account:hover:not(:has(input:checked)) {
+    background: var(--hover);
+  }
+}
+
+.offer-account:active {
+  background: var(--pressed);
+}
+
+/* The keyboard on an account: the ring goes round its row. */
+.offer-account input:focus-visible {
+  outline: none;
+}
+
+.offer-account:has(input:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
+.offer-account-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.offer-account:has(input:checked) .offer-account-label {
+  font-weight: var(--weight-medium);
+}
 @keyframes settle-in {
   from {
     opacity: 0;

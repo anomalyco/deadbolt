@@ -74,7 +74,7 @@ describe("iCloud embedded Apple saves", () => {
     await capture()
     const target = { tabId: 1, frameId: 0, documentId: "top-doc", origin: top }
     const account = { ...ACCOUNTS[0], urls: [auth] }
-    expect(await saver.offerSignInLink(target, provider("apple"), account, () => true)).toBe(false)
+    expect(await saver.offerSignInLink(target, provider("apple"), [account], () => true)).toBe(false)
     expect(saver.pending(1)).toBeUndefined()
     expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
   })
@@ -1518,7 +1518,7 @@ test.each(["https://example.com", "example.com", "https://other.test"])("a provi
     type: "list", site: "example.com",
     accounts: [{ ...ACCOUNTS[0], hasPassword: false, urls: [savedUrl], signIn: { provider: "google", account: " ALEX@gmail.com " } }],
   })) as typeof host.host.send
-  expect(await saver.offerSignInLink(target, provider("google"), account, () => true)).toBe(true)
+  expect(await saver.offerSignInLink(target, provider("google"), [account], () => true)).toBe(true)
   const duplicate = savedUrl !== "https://other.test"
   expect(saver.pending(1)?.what).toBe(duplicate ? undefined : "signin")
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(!duplicate)

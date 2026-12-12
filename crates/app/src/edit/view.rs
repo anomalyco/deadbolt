@@ -42,12 +42,18 @@ pub fn form(s: &App, k: &Kit, f: &Form, layer: &mut Vec<El>) -> El {
     let mut tags_placed = false;
     for i in 0..f.fields.len() {
         if !tags_placed && f.kind != "note" && f.fields[i].name == "notes" {
+            if f.kind == "login" {
+                fields = fields.child(super::signin::field(s, k, f, layer));
+            }
             fields = fields.child(super::tags::field(s, k, f, layer));
             tags_placed = true;
         }
         fields = fields.child(field(s, k, f, i));
     }
     if !tags_placed {
+        if f.kind == "login" {
+            fields = fields.child(super::signin::field(s, k, f, layer));
+        }
         fields = fields.child(super::tags::field(s, k, f, layer));
     }
     let form = col()
