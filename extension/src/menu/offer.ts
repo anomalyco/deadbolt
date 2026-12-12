@@ -3,7 +3,7 @@
 import { geometry } from "../ui/geometry.generated"
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
 import { h, ICONS, svg, type Dwell, type Entry } from "../ui/dom"
-import { MENU_MOTION, morphLabel } from "../ui/motion"
+import { MENU_MOTION, morphLabel, reducedMotion } from "../ui/motion"
 import { offerTitle } from "../ui/offer"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
@@ -15,7 +15,7 @@ const DOT_STAYS_MS = 20_000
 /** Reopened from the dot, the pill stays this long. */
 const OFFER_REOPENED_MS = 8000
 /** The offer's compact pill is this tall; its dot this wide. */
-export const ROW = 36
+export const ROW = geometry.compact
 const DOT = geometry.dot
 /** The pointer resting on the pill this long opens it. */
 const OPEN_AFTER_MS = MENU_MOTION.openAfter
@@ -29,8 +29,6 @@ export const REPLAY_MS = MENU_MOTION.replay
 const CROSSFADE_MS = 260
 /** How long a pill says how it went before it goes. */
 export const FILLED_STAYS_MS = MENU_MOTION.saved
-/** "Saving…" stays in the Save button at least this long, so it can be read. */
-const SAVING_READS_MS = 520
 
 /**
  * The save offer's shape: a small pill in the corner ("compact"), opened on
@@ -49,8 +47,7 @@ export interface OfferHost {
   report(grow?: number): void
   done(travel?: boolean): void
   leaveLikeSave(): void
-  fold(saveLabel: HTMLElement, lead: HTMLElement): HTMLElement
-  settle(label: HTMLElement, text: string, ok: boolean): void
+  confirm(row: HTMLElement, mark: HTMLElement, result: string): Promise<void>
   press(el: HTMLElement): void
   relax(): void
   announce(text: string): void
@@ -105,7 +102,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   // An update of a card or identity may be kept as a new one instead.
   const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
   const bar = h("span", { class: "bar", "aria-hidden": "true" })
-  const mark = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(ICONS.deadbolt))
+  const mark = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(ICONS.keyhole))
   const row = h("div", { class: "offer-row" }, mark, h("h1", { class: "offer-title" }, title), save)
   const section = h(
     "section",
@@ -118,7 +115,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       // What an update changes, for a card: "Expires 08/28 → 09/30".
       offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
       status,
-      h("div", { class: "offer-actions" }, never, asNew, later),
+      h("div", { class: "offer-actions" }, asNew, later, never),
     ),
     bar,
   )
@@ -127,24 +124,19 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   section.inert = offerState === "dot"
   dot.inert = offerState !== "dot"
 
-  // The compact pill: the top row's own layout width (offsetWidth ignores
-  // surface reveal transforms like scale(0.96), preventing resize feedback).
-  const compactWidth = () => row.offsetWidth || Math.ceil(section.getBoundingClientRect().right - mark.getBoundingClientRect().left + 12)
+  const actions = section.querySelector<HTMLElement>(".offer-actions")!
+  actions.inert = true
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
-    const box = section.getBoundingClientRect()
-    if (offerState === "open") return { width: section.offsetWidth || Math.ceil(box.width), height: section.offsetHeight || Math.ceil(box.height) }
-    const width = compactWidth()
-    bar.style.width = `${width}px`
-    return { width, height: ROW }
+    const width = section.offsetWidth
+    const height = offerState === "open" ? section.offsetHeight : actions.offsetTop
+    return { width, height: Math.max(ROW, height) }
   }
-  // The bar runs along the compact pill's bottom edge.
-  bar.style.width = `${compactWidth()}px`
 
   // ---- Shape ----
   let grace: ReturnType<typeof setTimeout> | undefined
   let reopenedAt = -Infinity
-  const shape = (next: OfferState) => {
+  const shape = (next: OfferState): void => {
     clearTimeout(grace)
     if (next === offerState || o.getMode() !== "save") return
     for (const a of o.surface.getAnimations()) a.cancel()
@@ -154,8 +146,9 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     if (fromDot) reopenedAt = performance.now()
     // Only what shows takes focus: the dot alone, or the pill alone.
     section.inert = next === "dot"
+    actions.inert = next !== "open"
     dot.inert = next !== "dot"
-    o.port()?.postMessage({ type: "db:radius", radius: next === "open" ? 12 : next === "dot" ? DOT / 2 : ROW / 2 })
+    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT / 2 : geometry.shell })
     // The pill and the dot cross-fade (inside the frame): the dwell counts
     // from when that's over, as after a move.
     if (fromDot || next === "dot") {
@@ -181,6 +174,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     if (!real(e)) return
     o.setPointerAway(false)
     pointer.inside = true
+    updateClock()
     if (offerState === "dot") return shape("compact")
     // Just reopened from the dot under the pointer: stay compact until the pointer moves on it.
     if (offerState !== "compact" || opening !== undefined || performance.now() - reopenedAt < REOPEN_SETTLES_MS) return
@@ -191,6 +185,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   }
   const depart = () => {
     pointer.inside = false
+    updateClock()
     clearTimeout(opening)
     opening = undefined
     clearTimeout(grace)
@@ -217,40 +212,39 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     if (pointer.inside || offerState === "open") depart()
   }
 
-  // ---- Time ----
-  // The pill's bar empties over twelve seconds, then it shrinks to the dot,
-  // which stays twenty more before leaving the offer to the toolbar. Stepped
-  // frame by frame, never animated (see menu.css), and paused while the offer
-  // is open, under the pointer or focus, approached, or a press is checked.
-  let barEnded = false
-  const time = { total: OFFER_STAYS_MS, left: OFFER_STAYS_MS, last: performance.now(), shape: offerState }
-  const tick = (now: number) => {
+  // Debit only the interval that actually ran. A paused offer schedules no
+  // frames; a dot or reduced-motion card has just one expiry wake-up.
+  let total = OFFER_STAYS_MS
+  let left = total
+  let started: number | undefined
+  let lastShape = offerState
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function updateClock() {
+    clearTimeout(timer)
     if (!section.isConnected || o.getMode() !== "save") return
-    if (time.shape !== offerState) {
-      // The dot has its own time, and so does the pill reopened from it;
-      // opening and closing the pill keeps the time it had.
-      const from = time.shape
-      time.shape = offerState
-      if (offerState === "dot") Object.assign(time, { total: DOT_STAYS_MS, left: DOT_STAYS_MS })
-      else if (from === "dot") Object.assign(time, { total: OFFER_REOPENED_MS, left: OFFER_REOPENED_MS })
+    const now = performance.now()
+    if (started !== undefined) left = Math.max(0, left - (now - started))
+    started = undefined
+    if (lastShape !== offerState) {
+      if (offerState === "dot") left = total = DOT_STAYS_MS
+      else if (lastShape === "dot") left = total = OFFER_REOPENED_MS
+      lastShape = offerState
     }
     const paused = offerState === "open" || wanted() || dot.matches(":focus") || document.body.matches(".near, .held, .busy")
-    if (!paused) time.left = Math.max(0, time.left - (now - time.last))
-    time.last = now
-    if (offerState !== "dot") bar.style.transform = `scaleX(${time.left / time.total})`
-    if (time.left > 0) return void requestAnimationFrame(tick)
-    if (offerState === "dot") return o.leaveLikeSave()
-    barEnded = true
-    if (!o.isBusy()) shape("dot")
-    requestAnimationFrame(tick)
+    const progress = offerState !== "dot" && !reducedMotion()
+    if (progress) bar.style.transform = `scaleX(${left / total})`
+    if (paused) return
+    if (left <= 0) return offerState === "dot" ? o.leaveLikeSave() : shape("dot")
+    started = now
+    timer = setTimeout(updateClock, progress ? Math.min(left, 40) : left)
   }
-  requestAnimationFrame(tick)
-  /** After a save that failed once the time was up: the pill stays a while longer. */
-  const rearm = () => {
-    if (!barEnded) return
-    barEnded = false
-    Object.assign(time, { total: OFFER_REARM_MS, left: OFFER_REARM_MS, last: performance.now(), shape: offerState })
+  const changes = new MutationObserver(updateClock)
+  changes.observe(document.body, { attributes: true, attributeFilter: ["class", "data-offer"] })
+  for (const event of ["focusin", "focusout", "pointerenter", "pointerleave"]) {
+    section.addEventListener(event, updateClock)
+    dot.addEventListener(event, updateClock)
   }
+  updateClock()
   // A click elsewhere in the page (the content script says so): the dot.
   tuck = () => !o.isBusy() && shape("dot")
 
@@ -282,35 +276,33 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       return say("This offer is covered. Nothing was saved.")
     }
     document.body.classList.remove("held")
-    // "Saving…" morphs in the button itself, and stays long enough to read.
-    const shownAt = performance.now()
     const saving = choice === "save" || choice === "new"
-    if (saving) {
-      document.body.classList.add("busy")
-      morphLabel(saveLabel, "Saving…")
-    }
+    if (saving) document.body.classList.add("busy")
+    const pending = setTimeout(() => {
+      if (saving) saveLabel.textContent = offer.update && choice === "save" ? "Updating…" : "Saving…"
+    }, MENU_MOTION.replay)
     const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice })
+    clearTimeout(pending)
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
-      await new Promise((r) => setTimeout(r, Math.max(0, SAVING_READS_MS - (performance.now() - shownAt))))
-      const label = o.fold(saveLabel, mark)
-      // Once the pill has its place, its label morphs on to the result: "Saved"
-      // for a new login and an update alike, so the pill is the same either way.
-      return void setTimeout(() => {
-        o.settle(label, "Saved", true)
-        o.announce("Saved")
-        setTimeout(() => o.done(true), FILLED_STAYS_MS + 450)
-      }, 380)
+      const result = choice === "new" || !offer.update ? "Saved" : offer.what ? "Updated" : "Password updated"
+      o.announce(result)
+      o.relax()
+      changes.disconnect()
+      clearTimeout(timer)
+      await o.confirm(row, mark, result)
+      return void setTimeout(() => o.done(true), FILLED_STAYS_MS)
     }
     if (!reply || ("gone" in reply && reply.gone)) return o.leaveLikeSave()
     // Locked or busy: open, say so in place, and let Save be pressed again, for a while.
     o.setBusy(false)
     o.relax()
     document.body.classList.remove("busy")
-    morphLabel(saveLabel, primary)
+    saveLabel.textContent = primary
     shape("open")
     say(reply.message)
-    rearm()
+    left = Math.max(left, OFFER_REARM_MS)
+    updateClock()
   }
   // The press shows at once; what it does waits for the checks.
   for (const b of [save, later, never, ...(asNew ? [asNew] : [])]) b.addEventListener("pointerdown", (e) => e.isTrusted && e.button === 0 && !o.isBusy() && o.press(b))

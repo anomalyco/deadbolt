@@ -1634,8 +1634,8 @@ async function fillAndTotp(scheme: Scheme) {
       await until("username and password fill", async () => (await page.inputValue("#password")) === "correct horse")
       check((await page.inputValue("#email")) === "alex@acme.test", "username filled")
       check((await page.inputValue("#password")) === "correct horse", "password filled")
-      // The list tucked under the field as the row became a chip at its end, named for the login (never its username), with a green check; it goes by itself.
-      const filled = await until("the chip gets its check", async () => (await menu.locator(".pill.ok:has(.pill-badge) .pill-label[data-text='Acme']").count().catch(() => 0)) > 0)
+      // The list tucked under the field as the row became a chip at its end, carrying the same identifier, with a green check; it goes by itself.
+      const filled = await until("the chip gets its check", async () => (await menu.locator(".pill.ok:has(.pill-badge) .pill-label[data-text='alex@acme.test']").count().catch(() => 0)) > 0)
       check(!!filled, "the menu tucks into a chip named for the login, which gets a green check")
       check((await menu.locator(".pill .ring").count().catch(() => 1)) === 0, "a fast fill shows no waiting ring")
       await Bun.sleep(350)
@@ -2007,10 +2007,10 @@ async function savedInPage(scheme: Scheme) {
     check(((await surface.locator(".offer-title").textContent()) ?? "") === "Save login?", "the surface asks to save")
     check(((await surface.locator(".offer-user").textContent()) ?? "") === "surface@acme.test · localhost", "with the username and site inside")
     await Bun.sleep(500)
-    check((await frameBox(surface)).height <= 40, "it starts as a small pill in the corner")
+    check((await frameBox(surface)).height >= 64 && await surface.locator(".offer-user").evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), "the compact offer shows the account and site")
     await shotAround(page, `surface-compact-${scheme}`, surface)
     await surface.locator(".offer-row").hover()
-    check(!!(await until("it opens on approach", async () => (await frameBox(surface!)).height > 60)), "it opens on approach")
+    check(!!(await until("it opens on approach", async () => (await frameBox(surface!)).height > 90)), "it opens on approach")
     await settled(surface)
     await shotAround(page, `surface-expanded-${scheme}`, surface)
     await surface.locator(".offer-row .btn.primary").click()
@@ -2031,7 +2031,7 @@ async function savedInPage(scheme: Scheme) {
       // came in under it: that's no approach (see menu/offer.ts real). Away, then back.
       await page.mouse.move(40, 400)
       await surface.locator(".offer-row").hover()
-      await until("it opens on approach", async () => (await frameBox(surface!)).height > 60)
+      await until("it opens on approach", async () => (await frameBox(surface!)).height > 90)
       await settled(surface)
       await surface.locator(".offer-actions .btn").click()
       check(!!(await until("Not now puts the surface away", () => !extensionFrame(page, "menu.html"), 5000)), "Not now puts the surface away")
@@ -4674,15 +4674,15 @@ async function corner() {
     const compact = await frameBox(surface)
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: typeof compact) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
-    check(inCorner(compact) && compact.height <= 40 && compact.width < 260, `the offer is a small pill in the top right corner (${JSON.stringify(compact)})`)
+    check(inCorner(compact) && compact.height >= 64 && compact.width === 320, `the offer shows the account in the top right corner (${JSON.stringify(compact)})`)
     await surface.locator(".offer-row").hover()
-    const open = await until("it opens on approach, down and to the left", async () => {
+    const open = await until("it opens down without moving the primary", async () => {
       const b = await frameBox(surface)
-      return b.height > 60 && b.width > compact.width ? b : null
+      return b.height > compact.height + 24 && b.width === compact.width ? b : null
     })
     check(!!open && inCorner(open), `it opens on approach, from the corner (${JSON.stringify(open)})`)
     await page.mouse.move(80, 520)
-    check(!!(await until("leaving closes it again", async () => (await frameBox(surface)).height <= 40, 3000)), "moving away closes it again")
+    check(!!(await until("leaving closes it again", async () => (await frameBox(surface)).height <= compact.height, 3000)), "moving away closes it again")
     await page.mouse.click(80, 520)
     const dot = await until("a click in the page shrinks it to a dot", async () => {
       const b = await frameBox(surface)
@@ -5880,7 +5880,7 @@ async function formOffer(page: Page, what: string) {
 async function acceptForm(page: Page, offer: Frame, still: string) {
   await Bun.sleep(500)
   await offer.locator(".offer-row").hover()
-  await until("the offer opens on approach", async () => (await frameBox(offer)).height > 60)
+  await until("the offer opens on approach", async () => (await frameBox(offer)).height > 90)
   await settled(offer)
   await shotAround(page, still, offer)
   await offer.locator(".offer-row .btn.primary").click()
@@ -6661,7 +6661,7 @@ async function a11y(scheme: Scheme) {
     if (surface) {
       check(/Save login for localhost\?/.test(await spoken(surface)), "a screen reader hears the offer came")
       await surface.locator(".offer-row").hover()
-      await until("the offer opens on approach", async () => (await frameBox(surface)).height > 60)
+      await until("the offer opens on approach", async () => (await frameBox(surface)).height > 90)
       await settled(surface)
       await audited(`the open save offer (${scheme})`, surface, true)
       // Escape puts it away, as Not now does.
@@ -6758,7 +6758,7 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
         const row = (await saved.locator(".offer-row").boundingBox())!
         await page.mouse.move(row.x + 30, row.y + row.height / 2, { steps: 5 })
         await page.mouse.move(row.x + 60, row.y + row.height / 2 + 1, { steps: 5 })
-        await until("narrow save offer expands", async () => (await frameBox(saved)).height > 60)
+        await until("narrow save offer expands", async () => (await frameBox(saved)).height > 90)
         await settled(saved)
         const fits = await saved.evaluate(() => [".offer", ".offer-more", ".offer-user", ".offer-actions"].every((selector) => {
           const box = document.querySelector(selector)!.getBoundingClientRect()
@@ -7192,7 +7192,7 @@ async function resetPassword() {
     if (surface) {
       await settled(surface)
       await surface.locator(".offer-row").hover()
-      await until("offer expanded", async () => (await frameBox(surface)).height > 60)
+      await until("offer expanded", async () => (await frameBox(surface)).height > 90)
       await settled(surface)
       check(await surface.locator(".offer-title").innerText() === "Update password?" && (await frameBox(surface)).height > 0, "the visible card offers the sole account an update")
       check(!(await hostLog(run)).some(r => r.type === "save"), "nothing saved until the user chooses Update")

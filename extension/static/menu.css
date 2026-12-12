@@ -539,10 +539,9 @@ body.save .surface:not(.folded) {
   position: absolute;
   top: 0;
   right: 0;
-  width: max-content;
+  width: var(--size-offer);
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
   transition: opacity 260ms ease-out;
 }
 
@@ -551,11 +550,12 @@ body.save .surface:not(.folded) {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  height: 36px;
-  padding: 0 4px 0 12px;
+  min-height: var(--size-row);
+  padding: 0 6px 0 12px;
 }
 
 .offer-mark {
+  color: var(--color-keyhole);
   flex-shrink: 0;
   width: 18px;
   height: 18px;
@@ -567,7 +567,10 @@ body.save .surface:not(.folded) {
 }
 
 .offer-title {
-  margin: 0;
+  margin: 0 auto 0 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--type-body);
   line-height: 16px;
   font-weight: var(--weight-strong);
@@ -577,23 +580,27 @@ body.save .surface:not(.folded) {
 
 .offer-row .btn.primary {
   position: relative;
-  height: 28px;
-  min-width: 56px;
-  padding: 0 14px;
-  border-radius: 14px;
+  height: 32px;
+  min-width: 94px;
+  padding: 0 10px;
+  border-radius: var(--size-row-radius);
 }
 
 .offer-more {
   max-width: 100%;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 8px;
-  padding: 2px 12px 12px;
+  padding: 0 12px 12px;
 }
 
 .offer-user {
-  max-width: min(320px, 100%);
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  padding-left: 26px;
+  max-width: 100%;
   font-size: var(--type-secondary);
   line-height: 14px;
   color: var(--text-faint);
@@ -601,6 +608,13 @@ body.save .surface:not(.folded) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.offer-user .value, .offer-user .site {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.offer-user .site { flex-shrink: 0; max-width: 50%; }
+body[data-offer="compact"] .offer-actions { visibility: hidden; }
 
 .offer-change {
   max-width: min(320px, 100%);
@@ -624,7 +638,9 @@ body.save .surface:not(.folded) {
   display: none;
 }
 
+.offer-actions .never { flex-basis: 100%; text-align: right; }
 .offer-actions {
+  padding-top: 6px;
   justify-content: flex-end;
   flex-wrap: wrap;
   display: flex;
@@ -640,7 +656,7 @@ body.save .surface:not(.folded) {
 }
 
 /* 44px targets around small controls. */
-.offer-row .btn::before,
+.offer-row .btn::before { content: ""; position: absolute; inset: -6px -4px; }
 .offer-actions .btn::before,
 .never::before {
   content: "";
@@ -683,7 +699,8 @@ body.save .surface:not(.folded) {
    the pointer is near it. */
 .bar {
   position: absolute;
-  top: 34px;
+  bottom: 0;
+  width: 100%;
   right: 0;
   height: 2px;
   background: color-mix(in srgb, var(--text) 18%, transparent);
@@ -1034,3 +1051,7 @@ body[data-mode="passkey"] *::after { transition: none !important; }
 body[data-mode="passkey"] .btn:active { transform: none; }
 
 .pill.failed[role="button"] { cursor: pointer; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bar { display: none; }
+}

@@ -19,11 +19,11 @@ import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
 import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
 import type { CurtainPlan, FoldPlan } from "./ui/curtain"
-import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
+import { epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { repaintTile, siteTile } from "./ui/site-icon"
-import { FILLED_STAYS_MS, renderOffer, REPLAY_MS, ROW, type OfferState } from "./menu/offer"
+import { FILLED_STAYS_MS, renderOffer, REPLAY_MS } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
@@ -175,8 +175,6 @@ async function confirmScale(at: number): Promise<boolean> {
 /** Whether the keyboard may pick: see Entry. */
 const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
-/** How long narrowing's row animations run: the dwell starts again after. */
-const NARROW_SETTLES_MS = 480
 
 document.head.append(h("style", {}, MORPH_CSS))
 
@@ -238,7 +236,7 @@ new ResizeObserver(() => {
 
 // ---- The account list ----------------------------------------------------------
 
-const { fold, settle, settlePick } = createPillController({
+const { settlePick } = createPillController({
   surface,
   setMode: (next) => { mode = next },
   report,
@@ -303,6 +301,23 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
 
 function rowIntent(item: Row) {
   return intent(item, signsIn, focused === "otp")
+}
+
+/** Retain only identical rows at the same index: handlers address the current
+ * list by index, and a changed action must replace the old button. */
+const renderedRow = new WeakMap<Element, string>()
+function reconcileRows() {
+  const existing = Array.from(rowsEl.children)
+  accounts.forEach((item, index) => {
+    const key = JSON.stringify([item, rowIntent(item), continueAs, manyVaults, universal, bare, siteIcons])
+    const old = existing[index]
+    if (old && renderedRow.get(old) === key && !old.querySelector("[data-settling]")) return
+    const next = row(item, index)
+    renderedRow.set(next, key)
+    if (old) old.replaceWith(next)
+    else rowsEl.append(next)
+  })
+  for (const old of existing.slice(accounts.length)) old.remove()
 }
 
 function row(item: Row, i: number): HTMLElement {
@@ -413,21 +428,8 @@ function setSite(text: string) {
   siteEl.textContent = text
 }
 
-/**
- * The one highlight. A key or the pointer puts it on the active row at once,
- * in the same frame as the row's own colour; as the list narrows it rides on
- * its row, on the rows' spring, retargeting mid-flight.
- */
-const hl = { y: new Spring(0), height: new Spring(0), raf: 0, shown: false }
-
-function stepHighlight() {
-  highlightEl.style.transform = `translateY(${hl.y.value}px)`
-  highlightEl.style.height = `${hl.height.value}px`
-  hl.raf = hl.y.done && hl.height.done ? 0 : requestAnimationFrame(stepHighlight)
-}
-
-/** Puts the highlight on the active row: at once, or riding along as rows reflow with `slide`. */
-function highlight(slide = false) {
+/** Keys and typing are direct input. Keep the highlight on the actual row. */
+function highlight() {
   const rows = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
   rows.forEach((el, i) => {
     el.classList.toggle("active", i === active)
@@ -438,20 +440,8 @@ function highlight(slide = false) {
   if (el && rowsEl.getAttribute("role") === "listbox") rowsEl.setAttribute("aria-activedescendant", el.id)
   else rowsEl.removeAttribute("aria-activedescendant")
   if (!el) return
-  // Layout positions, not what's on screen: rows may be sliding.
-  const y = rowsEl.offsetTop + el.offsetTop
-  const height = el.offsetHeight
-  if (slide && hl.shown) {
-    hl.y.to(y, MENU_MOTION.reflow)
-    hl.height.to(height, MENU_MOTION.reflow)
-    if (!hl.raf) hl.raf = requestAnimationFrame(stepHighlight)
-  } else {
-    hl.y.jump(y)
-    hl.height.jump(height)
-    cancelAnimationFrame(hl.raf)
-    stepHighlight()
-  }
-  hl.shown = true
+  highlightEl.style.transform = `translateY(${rowsEl.offsetTop + el.offsetTop}px)`
+  highlightEl.style.height = `${el.offsetHeight}px`
   el.scrollIntoView({ block: "nearest" })
 }
 
@@ -484,74 +474,20 @@ let query = ""
 
 const visible = () => accounts.flatMap((a, i) => (matches(a, query) ? [i] : []))
 
-/**
- * Narrows the list to the rows that match `text`, typed in the field below
- * (it comes from the content script over the private channel and goes no
- * further). Rows that stop matching fade where they are while their
- * neighbours slide into the gap; rows that match again come back. The
- * frame's height follows (see report), and the content script hears how
- * many still match: none puts the menu away.
- */
+/** Keep the original keyed buttons. Each edit commits a single layout. */
 function narrow(text: string) {
   query = text.trim().toLowerCase().slice(0, 200)
   if (mode !== "accounts" || !accounts.length) return
   const rows = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
-  const shown = (r: HTMLElement) => !r.hidden && !r.classList.contains("leaving")
-  // Filtering without changing the visible rows moves nothing. In particular,
-  // a prefilled username mustn't add an animation delay to the pick guard.
-  if (rows.every((r, i) => shown(r) === matches(accounts[i], query))) return
-  const before = new Map(rows.filter(shown).map((r) => [r, r.getBoundingClientRect().top]))
-  const reduced = reducedMotion()
-  rows.forEach((r, i) => {
-    const want = matches(accounts[i], query)
-    if (shown(r) && !want) {
-      // Out of the flow at once, so the rest slide up, while it fades where it was.
-      const top = r.offsetTop
-      r.classList.add("leaving")
-      r.style.cssText = `position:absolute;top:${top}px;left:0;right:0;pointer-events:none`
-      const finish = () => {
-        if (!r.classList.contains("leaving")) return
-        r.classList.remove("leaving")
-        r.hidden = true
-        r.style.cssText = ""
-      }
-      const anim = animateTo(r, reduced ? { opacity: "0" } : { opacity: "0", transform: "scale(0.96)" }, MENU_MOTION.rowOut, { fill: false })
-      if (anim) anim.finished.then(finish, finish)
-      else finish()
-    } else if (!shown(r) && want) {
-      for (const a of r.getAnimations()) a.cancel()
-      r.classList.remove("leaving")
-      r.hidden = false
-      r.style.cssText = ""
-      if (typeof r.animate === "function")
-        r.animate(reduced ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(MENU_MOTION.rowIn))
-    }
-  })
-  const slid = new Map<HTMLElement, number>()
-  if (!reduced)
-    for (const [r, top] of before) {
-      if (!shown(r)) continue
-      const dy = top - r.getBoundingClientRect().top
-      if (Math.abs(dy) > 0.5) r.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], spring(MENU_MOTION.reflow))
-      slid.set(r, dy)
-    }
   const left = visible()
-  const was = active
-  if (left.length && !left.includes(active)) active = left[0]
-  // The highlight stays on its row: a row it moves to (its own went) it
-  // takes from where that row is on screen, then rides along with it.
-  const to = rows[active]
-  if (left.length && active !== was && to) {
-    const dy = slid.get(to)
-    if (dy !== undefined) hl.y.jump(rowsEl.offsetTop + to.offsetTop + dy)
-    hl.height.jump(to.offsetHeight)
-    highlight(dy !== undefined)
-  } else if (left.length) highlight(true)
-  else highlightEl.hidden = true
-  // The rows' own animations pause the frame's visibility readings, so the
-  // dwell counts from when they're over, as if the menu had moved.
+  const keep = new Set(left)
+  if (rows.every((row, i) => row.hidden !== keep.has(i))) return
+  rows.forEach((row, i) => { row.hidden = !keep.has(i) })
+  if (left.length) {
+    if (!keep.has(active)) active = left[0]
+    highlight()
+  } else highlightEl.hidden = true
   dwell.moved(performance.now())
-  setTimeout(() => dwell.moved(performance.now()), NARROW_SETTLES_MS)
   port?.postMessage({ type: "db:matches", count: left.length })
 }
 
@@ -845,7 +781,7 @@ function show(reply: MenuLoadReply) {
     setSite(reply.site)
     return say("")
   }
-  // A screen reader hears what the corner offer's rows do, which its arrows show.
+  // Each row names its own action, including on mixed lists.
   listbox(reply.kind === "generate" ? "Passwords" : !universal ? "Logins" : fillsOnly ? `Fill on ${reply.site}` : `Sign in to ${reply.site}`)
   siteIcons = reply.kind === "accounts" ? (reply.icons ?? null) : null
   // With site icons off (no icons map from background), show only bundled brand marks (including on corner offers).
@@ -853,7 +789,7 @@ function show(reply: MenuLoadReply) {
   revealable = new Set(reply.kind === "accounts" ? (reply.reveal ?? []) : [])
   listedAt = performance.now()
   manyVaults = new Set(accounts.flatMap((a) => ("account" in a ? [a.account.vault] : []))).size > 1
-  rowsEl.replaceChildren(...accounts.map(row))
+  reconcileRows()
   setSite(reply.site)
   // Fields the user asked to fill by hand: the pick teaches Deadbolt the form (bg/recipes.ts).
   say(reply.kind === "accounts" && reply.teach ? "Your pick teaches Deadbolt this form" : "")
@@ -1083,7 +1019,6 @@ function showNotice(notice: Extract<MenuLoadReply, { kind: "notice" }>) {
 
 // ---- The save offer --------------------------------------------------------------
 
-let getOfferState: () => OfferState = () => "compact"
 /** Re-measures the offer and tells the parent its size (see report). */
 let offerSize: () => { width: number; height: number } = () => ({ width: 0, height: 0 })
 
@@ -1099,8 +1034,11 @@ function showOffer(offer: Extract<MenuLoadReply, { kind: "offer" }>) {
       report,
       done,
       leaveLikeSave,
-      fold,
-      settle,
+      async confirm(row, mark, result) {
+        const chip = foldInto(liftHost, row, mark, result)
+        chip.pill.classList.add("ok")
+        await chip.landed
+      },
       press,
       relax,
       announce,
@@ -1120,7 +1058,6 @@ function showOffer(offer: Extract<MenuLoadReply, { kind: "offer" }>) {
     },
     offer,
   )
-  getOfferState = handles.state
   offerSize = handles.size
   tuck = handles.tuck
   away = handles.away
@@ -1201,7 +1138,6 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
           // across the field from its far end.
           if (!corner && mode === "accounts") break
           if (el === surface) el.style.transformOrigin = corner ? "100% 0" : origin
-          if (corner && mode === "save" && getOfferState() === "compact") el.style.borderRadius = `${ROW / 2}px`
           const anim = el.animate(
             reducedMotion()
               ? [{ opacity: 0 }, { opacity: 1 }]

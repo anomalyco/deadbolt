@@ -1,11 +1,11 @@
-// Folding the save offer into its status pill, and settling pills and picks.
+// Settling picked accounts and reporting the result.
 
 import type { FlowState, PickReply, SurfaceMode } from "../messages"
-import { h, icon } from "../ui/dom"
-import { animateTo, endMorph, MENU_MOTION, morphLabel, reducedMotion, REDUCED_FADE, SHRINK_WAITS_MS, spring } from "../ui/motion"
-import { folding, host, MARK_ROOM, pillBox, placePill, whenWide } from "../ui/pill-frame"
+import { h } from "../ui/dom"
+import { morphLabel, SHRINK_WAITS_MS } from "../ui/motion"
+import { whenWide } from "../ui/pill-frame"
 import { flashTile, ringIfSlow, type Ring } from "../ui/ring"
-import { badge, pillSlot, type Chip } from "./curtain-view"
+import { badge, type Chip } from "./curtain-view"
 import { FILLED_STAYS_MS } from "./offer"
 
 /** A pill's rim lighting as its fill lands, or fails: up quickly, then cooling. */
@@ -104,60 +104,6 @@ export function createPillController(p: PillHost) {
       .finished.then(() => glow.remove(), () => glow.remove())
   }
 
-  /**
-   * Folds the save offer into its status pill at the top right: `saveLabel`
-   * and `lead` travel into it, everything else fades where it is, and the
-   * frame contracts onto the pill, laid out at its final size from the start.
-   */
-  function fold(saveLabel: HTMLElement, lead: HTMLElement): HTMLElement {
-    p.setMode("pill")
-    endMorph(saveLabel)
-    const text = saveLabel.dataset.text ?? saveLabel.textContent ?? ""
-    const label = h("span", { class: "pill-label" }, ...Array.from(saveLabel.cloneNode(true).childNodes))
-    label.dataset.text = text
-    const leadSlot = pillSlot()
-    const pill = h("div", { class: "pill waiting" }, leadSlot, label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
-    const fading = Array.from(p.surface.children) as HTMLElement[]
-    for (const el of fading) el.style.width = `${el.getBoundingClientRect().width}px`
-    Object.assign(folding, { fading, travellers: [], pin: null })
-    p.surface.classList.add("folded")
-    document.body.append(pill)
-    for (const el of fading) {
-      el.setAttribute("aria-hidden", "true")
-      el.style.pointerEvents = "none"
-      animateTo(el, reducedMotion() ? { opacity: "0" } : { opacity: "0", transform: "scale(0.96)" }, MENU_MOTION.foldOut)
-    }
-    p.report()
-
-    whenWide(null, () => {
-      pill.classList.remove("waiting")
-      placePill()
-      const moveIn = (el: HTMLElement, asLabel = false) => {
-        if (!el.isConnected) return
-        const from = el.getBoundingClientRect()
-        const gap = h("span", { "aria-hidden": "true" })
-        gap.style.cssText = `display:inline-block;flex-shrink:0;width:${from.width}px;height:${from.height}px`
-        el.replaceWith(gap)
-        if (asLabel) {
-          label.replaceChildren(...Array.from(el.childNodes))
-          el.remove()
-        } else leadSlot.replaceWith(el)
-        const dest = asLabel ? label : el
-        if (reducedMotion()) return void dest.animate([{ opacity: 0 }, { opacity: 1 }], REDUCED_FADE)
-        const to = dest.getBoundingClientRect()
-        const dx = from.left + from.width / 2 - (to.left + to.width / 2)
-        const dy = from.top + from.height / 2 - (to.top + to.height / 2)
-        const scale = to.width && !asLabel ? from.width / to.width : 1
-        if (host.springs) folding.travellers.push({ el: dest, dx, dy, scale })
-        else dest.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${scale})` }, { transform: "none" }], spring(MENU_MOTION.foldIn))
-      }
-      moveIn(lead)
-      moveIn(saveLabel, true)
-      placePill()
-    })
-    return label
-  }
-
   /** The label's width with `text` in it, measured off to the side. */
   function widthOf(label: HTMLElement, text: string): number {
     const probe = h("span", { class: label.className, "aria-hidden": "true" }, text)
@@ -189,16 +135,10 @@ export function createPillController(p: PillHost) {
       }, FAILED_STAYS_MS)
       return
     }
-    const mark = ok ? pill.querySelector<HTMLElement>(".pill-mark") : null
-    const grow = widthOf(label, text) - label.getBoundingClientRect().width + (mark ? MARK_ROOM * pillBox.k : 0)
+    const grow = widthOf(label, text) - label.getBoundingClientRect().width
     const width = Math.ceil(pill.getBoundingClientRect().width + grow)
     const say = () => {
       if (!pill.isConnected) return
-      const mark = pill.querySelector<HTMLElement>(".pill-mark")
-      if (mark && !reducedMotion()) {
-        const { easing, duration } = spring(MENU_MOTION.frameSize)
-        mark.style.transition = `width ${duration}ms ${easing}, margin-left ${duration}ms ${easing}, opacity 200ms ease-out 120ms`
-      }
       morphLabel(label, text)
       p.relax()
       pill.classList.toggle("ok", ok)
@@ -331,7 +271,7 @@ export function createPillController(p: PillHost) {
     showFailed(reply?.message, ringed)
   }
 
-  return { fold, settle, settlePick }
+  return { settlePick }
 }
 
 /** How long a pill waits to be drawn again before it says how it went anyway. */

@@ -121,7 +121,7 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
     tileFrom = page({ left: r.left + parseFloat(getComputedStyle(row).paddingLeft), top: r.top + (r.height - CHIP.tile) / 2, width: CHIP.tile, height: CHIP.tile })
   }
   travel.append(tile)
-  const rowTitle = row.querySelector<HTMLElement>(".title")
+  const rowTitle = row.querySelector<HTMLElement>(".title, .offer-title")
   const titleFrom = rowTitle ? page(rowTitle.getBoundingClientRect()) : null
   // One opaque run follows the selected baseline; no crossfade between copies.
   if (rowTitle && !plan.reduced) rowTitle.style.visibility = "hidden"
@@ -181,8 +181,8 @@ function inset(card: Box, box: Box, radius: number): string {
 function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: number) {
   const { menu, chip, reduced } = plan
   const p = reduced ? 1 : settled(ms, MENU_MOTION.frameMode)
-  const out = reduced ? 1 - ease(0, 1, ms / 150) : 1
-  const into = reduced ? ease(0, 1, (ms - 60) / 150) : 1
+  const out = reduced ? 1 - ease(0, 1, ms / MENU_MOTION.fadeOut) : 1
+  const into = reduced ? ease(0, 1, (ms - 50) / MENU_MOTION.fadeIn) : 1
   const card = reduced ? menu : between(menu, chip, p)
   const radius = reduced ? SHELL_RADIUS : lerp(SHELL_RADIUS, CHIP.radius, p)
   place(surface, menu, at)
@@ -204,7 +204,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   if (parts.rest) ground(parts.rest, chip, CHIP.radius, 1, into)
   parts.travel.style.clipPath = reduced ? "none" : inset(card, at, radius)
   const tileBox = between(parts.tileFrom, parts.tileTo, reduced ? 1 : p)
-  const tile = parts.travel.querySelector<HTMLElement>(".avatar")
+  const tile = parts.travel.querySelector<HTMLElement>(".avatar, .offer-mark")
   if (tile) {
     const k = reduced ? 1 : p
     place(tile, tileBox, at)
