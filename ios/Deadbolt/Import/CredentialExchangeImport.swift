@@ -44,6 +44,7 @@ enum CredentialExchangeImport {
         var notes: [String] = []
         var custom: [ASImportableEditableField] = []
         var identity: ImportItem?
+        var passkeys: [ASImportableCredential.Passkey] = []
 
         for credential in source.credentials {
             switch credential {
@@ -67,6 +68,7 @@ enum CredentialExchangeImport {
                 if !item.otp(uri) { plan.skip(.badOtp) }
                 login = item
             case let .passkey(passkey):
+                passkeys.append(passkey)
                 others.append(ImportItem.passkey(
                     name: title, rpId: passkey.relyingPartyIdentifier, userName: passkey.userName,
                     userHandle: passkey.userHandle, credentialId: passkey.credentialID,
@@ -190,8 +192,11 @@ enum CredentialExchangeImport {
             }
         }
 
+        if let item = login, notes.isEmpty, custom.isEmpty, Self.onlyNamesAPasskeyUser(item, passkeys) {
+            login = nil
+        }
         if var item = login {
-            item.urls(urls)
+            item.urls(urls.isEmpty ? Self.sitesWithoutScope(passkeys, title: title) : urls)
             login = item
         }
         // Notes and custom fields go with the item's main credential, or
@@ -210,6 +215,23 @@ enum CredentialExchangeImport {
         }
         plan.items += items.filter { !$0.isEmpty }
         plan.skip(.empty, items.filter(\.isEmpty).count)
+    }
+
+    /// Apple Passwords exports items without a scope, so a login's website
+    /// comes from its passkeys' relying parties, else a title that is a bare host.
+    private static func sitesWithoutScope(_ passkeys: [ASImportableCredential.Passkey], title: String) -> [String] {
+        let relyingParties = passkeys.map { $0.relyingPartyIdentifier.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !relyingParties.isEmpty { return relyingParties.map { "https://\($0)" } }
+        let title = title.trimmingCharacters(in: .whitespaces)
+        guard title.contains("."), !title.contains(where: \.isWhitespace),
+              let url = URL(string: "https://\(title)"), url.host()?.lowercased() == title.lowercased(), url.path().isEmpty
+        else { return [] }
+        return ["https://\(title)"]
+    }
+
+    private static func onlyNamesAPasskeyUser(_ login: ImportItem, _ passkeys: [ASImportableCredential.Passkey]) -> Bool {
+        guard let user = login.value("username")?.lowercased(), login.fields.allSatisfy({ $0.name == "username" }) else { return false }
+        return passkeys.contains { $0.userName.lowercased() == user }
     }
 
     private static func value(_ field: ASImportableEditableField?) -> String? {
