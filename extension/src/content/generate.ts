@@ -234,16 +234,22 @@ export function fitsPattern(fields: Field[], value: string, role: "new-password"
  * kept. Only in this content script's memory. Until the daemon keeps one, a
  * submit sends it as typed: the daemon couldn't resolve its id.
  */
-let filled: { id: string; value: string } | null = null
-let kept: { id: string; value: string } | null = null
+type Generated = { id: string; value: string; fields: WeakSet<HTMLInputElement> }
+let filled: Generated | null = null
+let kept: Generated | null = null
 
-export function rememberGenerated(id: string, value: string) {
-  filled = { id, value }
+export function rememberGenerated(id: string, value: string, fields: HTMLInputElement[] = []) {
+  filled = { id, value, fields: new WeakSet(fields) }
 }
 
 /** The daemon kept the generated password filled under `id`. */
 export function keptGenerated(id: string) {
   if (filled?.id === id) kept = filled
+}
+
+/** A trusted edit of one of the actual generated boxes cancels its fallback. */
+export function editedGeneration(el: HTMLInputElement) {
+  if (kept && el.value !== kept.value && kept.fields.delete(el)) return kept.id
 }
 
 /** The id of the generated password, if `value` is one the daemon kept. */

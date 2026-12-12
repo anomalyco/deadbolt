@@ -52,7 +52,7 @@ export function noteFilled(el: Element, value: string) {
  * A value the page put there itself, or one Deadbolt filled before, isn't.
  */
 export async function typedByUser(el: Element, value: string): Promise<boolean> {
-  if (!value || (await ownValue(el, value)) === undefined) return false
+  if (!value || ownValue(el, value) === undefined) return false
   const mine = ours.get(el)
   return !mine || mine !== digest(value)
 }
@@ -60,12 +60,12 @@ export async function typedByUser(el: Element, value: string): Promise<boolean> 
 /** Whether the field holds what Deadbolt last wrote into it, unchanged since. */
 export async function filledByDeadbolt(el: Element, value: string): Promise<boolean> {
   const mine = ours.get(el)
-  if (!value || !mine || (await ownValue(el, value)) === undefined) return false
+  if (!value || !mine || ownValue(el, value) === undefined) return false
   return mine === digest(value)
 }
 
 /** `value` if it's what the user last typed into the field or Deadbolt filled. */
-export async function ownValue(el: Element, value: string): Promise<string | undefined> {
+export function ownValue(el: Element, value: string): string | undefined {
   const recorded = digests.get(el)
   return value && recorded && recorded === digest(value) ? value : undefined
 }

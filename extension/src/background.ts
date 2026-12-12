@@ -59,6 +59,7 @@ learner.listen()
 const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
 const sso = new ManualSso(host, providers, saver)
+autofill.notedGenerated = (target, source, id) => saver.noteGenerated(target, source, id)
 autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, account)
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined || autofill.menuOpen(tabId), providers)
 autofill.signedOut = (target, framed, agent) => universal.signedOutNow(target, framed, agent)
@@ -178,10 +179,12 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.explicit !== true && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0, deferred: true }
       return autofill.query(sender, message.roles, message.focused, message.form, message.explicit === true || message.force === true, message.identifier, message.again === true, message.kind, message.rules, message.pageAccount, message.box, message.asksNew, message.teach === true)
     case "db:page":
-      if (Array.isArray(message.roles)) saver.page(sender, message.kind, message.roles)
-      return autofill.page(sender, message.kind, message.roles, message.form, message.stepped === true, message.idEmpty === true, message.asksNew === true).then((accepted) => {
-        if (accepted && sender.tab?.id !== undefined) agentLogins?.settled(sender.tab.id, sender.frameId ?? 0)
-      })
+      return Promise.all([
+        Array.isArray(message.roles) && saver.page(sender, message.kind, message.roles),
+        autofill.page(sender, message.kind, message.roles, message.form, message.stepped === true, message.idEmpty === true, message.asksNew === true).then((accepted) => {
+          if (accepted && sender.tab?.id !== undefined) agentLogins?.settled(sender.tab.id, sender.frameId ?? 0)
+        }),
+      ]).then(() => {})
     case "db:forms-query":
       return forms.query(sender, message.kind, message.form, message.section, message.explicit === true, message.box, message.roles)
     case "db:forms-page":
@@ -193,8 +196,10 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:sso-account":
       return sso.notedAccount(sender, message.account)
     case "db:capture":
-      await sso.notedCapture(sender, message)
-      return saver.capture(sender, message)
+      await Promise.all([saver.capture(sender, message), sso.notedCapture(sender, message)])
+      return
+    case "db:generated-edited":
+      return saver.edited(sender, message.generated)
     case "db:failed":
       return saver.failed(sender, message.submission)
     case "db:form-capture":

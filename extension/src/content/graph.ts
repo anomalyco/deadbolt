@@ -7,7 +7,8 @@
 // within its cluster, so two forms on one page never mix.
 //
 // A cluster is the control's <form> when that holds at most MAX_FORM
-// controls; else (no form, or a page-sized one) the nearest section-like
+// controls, splitting out landmarks like its footer. Otherwise (no form,
+// or a page-sized one) the cluster is the nearest section-like
 // container around it (a dialog, main, section, article, aside, header or
 // footer); else the page. Nothing here keeps a value: the fingerprint is the
 // controls' shapes only.
@@ -25,7 +26,8 @@ const MAX_CONTROLS = 300
 /** Inputs that hold no text to fill, never a control here. */
 const NOT_TEXT = new Set(["hidden", "submit", "button", "image", "reset", "checkbox", "radio", "file", "range", "color"])
 /** Containers that bound a cluster of controls outside any <form>. */
-const CONTAINER = "dialog, [role=dialog], [role=alertdialog], main, [role=main], section, article, aside, header, footer, [role=form], [role=search]"
+const LANDMARK = "aside, [role=complementary], header, [role=banner], footer, [role=contentinfo], nav, [role=navigation]"
+const CONTAINER = `dialog, [role=dialog], [role=alertdialog], main, [role=main], section, article, ${LANDMARK}, [role=form], [role=search]`
 const HEADING = "h1, h2, h3, h4, legend, [role=heading]"
 const LABELABLE = "button, input:not([type=hidden]), meter, output, progress, select, textarea"
 
@@ -147,6 +149,14 @@ export function within(root: Element, el: Element): boolean {
     node = r instanceof ShadowRoot ? r.host : null
   }
   return false
+}
+
+/** A page-wide form can have only three drawn fields: a reset pair and
+ * a newsletter. Keep its page chrome separate even below MAX_FORM. A
+ * regular form nested *inside* a landmark is still one form. */
+export function formRegion(el: Element, form: HTMLFormElement): Element {
+  const side = composedClosest(el, LANDMARK)
+  return side && side !== form && within(form, side) ? side : form
 }
 
 /** FNV-1a, 32 bits, as hex: the fingerprint of a cluster's shape. */
@@ -383,10 +393,10 @@ export function scanGraph(roots: Array<Document | ShadowRoot> = openRoots()): Fo
   for (const el of controls) {
     const form = formOf(el)
     const small = form && perForm.get(form)! <= MAX_FORM ? form : null
-    const root = small ?? composedClosest(el, CONTAINER)
+    const root = small ? formRegion(el, small) : composedClosest(el, CONTAINER)
     let cluster = byRoot.get(root)
     if (!cluster) {
-      cluster = { id: clusters.length, root, form: small, controls: [], fingerprint: "" }
+      cluster = { id: clusters.length, root, form: root === small ? small : null, controls: [], fingerprint: "" }
       byRoot.set(root, cluster)
       clusters.push(cluster)
     }

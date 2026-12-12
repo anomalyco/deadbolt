@@ -11,7 +11,7 @@ import { SIGNIN_SETTING, signInOn } from "./auth-state"
 import { authReport, SIGN_OUT, signInSignal, takeSignInAction } from "./content/auth-state"
 import { initFrameChecks } from "./content/embed"
 import { scanForms, type FormField } from "./content/forms"
-import { scanGraph, type FormGraph } from "./content/graph"
+import { formRegion, scanGraph, type FormGraph } from "./content/graph"
 import { applySiteRecipes, buildSiteRecipe, RecipeAsks, recipeSubmit } from "./content/recipe"
 import { readSubmitted } from "./content/formfill"
 import { manualFields, withManual } from "./content/manual"
@@ -462,14 +462,14 @@ function watchShadowRoots(roots: Array<Document | ShadowRoot>) {
  * submits a login form. The background keeps it in memory for a few minutes
  * to offer a save once the sign-in goes through, and drops it after.
  */
-async function submitted() {
+function submitted() {
   const now = Date.now()
   if (now - lastSubmitAt < 800 || !fields.length) return
   lastSubmitAt = now
   const matches = (f: Field, role: Field["role"] | Field["role"][]) => (Array.isArray(role) ? role.includes(f.role) : f.role === role)
   // Usernames are often filled in by the site itself; passwords count only
   // if they're what was last typed or filled (see ownValue). Values are read
-  // now, at the submit, and compared after.
+  // and checked synchronously: a postback may destroy this document.
   const username = fields.find((f) => matches(f, IDENTIFIER_ROLES) && f.el.value)?.el.value
   const read = (role: Field["role"]) => {
     const f = fields.find((x) => matches(x, role) && x.el.value)
@@ -477,7 +477,8 @@ async function submitted() {
   }
   // Sign-up and change-password forms: the new password (first box; the
   // confirmation must match it or the site rejects the form anyway).
-  const [password, newPassword] = await Promise.all([read("password"), read("new-password")])
+  const password = read("password")
+  const newPassword = read("new-password")
   if (alreadySaved(newPassword ?? password)) return
   // A username alone still counts: email-first sign-ins submit it a step
   // before the password, and no check runs without one.
@@ -629,7 +630,7 @@ let submitGestureAt = -Infinity
 function captured() {
   noteSubmitShell()
   scheduleScan()
-  void submitted()
+  submitted()
   settleAfterSubmit()
 }
 
@@ -738,16 +739,25 @@ function onClick(event: MouseEvent) {
       captured()
       return stepSubmitted()
     }
-    // Any submit button of the login form lets the submit event that follows count as the user's.
-    if (node.matches(SUBMITS) && fields.some((f) => (node as Element).closest("form")?.contains(f.el))) return gesture()
+    // A secondary submitter may post via form.submit(), with no submit
+    // event. Capture it too, but don't advance a session on this alone.
+    if ((node instanceof HTMLInputElement || node instanceof HTMLButtonElement) && node.matches(SUBMITS) &&
+        node.form && submitsFields(node.form, node)) {
+      gesture()
+      return captured()
+    }
   }
+}
+
+function submitsFields(form: HTMLFormElement, submitter: HTMLElement | null) {
+  return fields.some(f => f.owner.form === form && (!submitter || formRegion(f.el, form) === formRegion(submitter, form)))
 }
 
 function onSubmit(event: Event) {
   if (!event.isTrusted) return
   const form = realTarget(event)
   if (form instanceof HTMLFormElement) formsSubmitted(form, (event as SubmitEvent).submitter)
-  if (!(form instanceof HTMLFormElement) || !fields.some((f) => form.contains(f.el))) return
+  if (!(form instanceof HTMLFormElement) || !submitsFields(form, (event as SubmitEvent).submitter)) return
   submittedForm = form
   captured()
   if (performance.now() - submitGestureAt <= GESTURE_WINDOW_MS) stepSubmitted()

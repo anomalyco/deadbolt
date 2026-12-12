@@ -10,7 +10,7 @@
 
 import type { FieldRole, SurfaceKind } from "../messages"
 import { bestRole, FORM_KINDS, hasPhrase, namesRole, providerFromLabel, scoreField, scoreFormText, squash, words, type FieldFacts, type FormKind, type Provider } from "./clues"
-import { composedParent, graphOf, innerText, isVisible, within, type FormCluster, type FormGraph, type ScanSource } from "./graph"
+import { composedParent, formRegion, graphOf, innerText, isVisible, within, type FormCluster, type FormGraph, type ScanSource } from "./graph"
 import { clusterFeatures, confirmations, decoyCluster, LOGIN_TOKENS, loginOdds, notLogin, ownText, rationalize, saysNewsletter, unclaimedBoxes, type PageFacts, type ScannedField } from "./rationalize"
 import { deepQueryAll, openRoots } from "./shadow"
 
@@ -220,7 +220,7 @@ const submitsForm = (root: Element, el: Element) => root instanceof HTMLFormElem
 function formButtons(root: Element, buttons: Element[], graph: FormGraph): Element[] {
   const ownSet = new Set<Element>(Array.from(root.querySelectorAll(BUTTON)))
   for (const el of buttons) if (within(root, el) || submitsForm(root, el)) ownSet.add(el)
-  const own = Array.from(ownSet).filter((el) => graph.visible(el))
+  const own = Array.from(ownSet).filter((el) => (!(root instanceof HTMLFormElement) || formRegion(el, root) === root) && graph.visible(el))
   if (own.length) return own
   let node = root.parentElement
   for (let depth = 0; node && depth < BESIDE_DEPTH && node !== document.body; depth++, node = node.parentElement) {
@@ -294,6 +294,11 @@ function primaryCluster(fields: ScannedField[], codeGroups: HTMLInputElement[][]
   if (top) {
     const candidates = [...rank].filter(([, r]) => r === top).map(([c]) => c)
     if (candidates.length === 1) return candidates[0]
+    // On a reset page even a visible header sign-in isn't the primary form.
+    if (RESET_URL.test(location.pathname)) {
+      const reset = candidates.find(c => resetPair(fields.filter(f => f.cluster === c)))
+      if (reset) return reset
+    }
     const signupPage = SIGNUP_URL.test(location.pathname)
     const scored = candidates.map((c) => ({ c, key: fit(c, verdicts, signupPage) }))
     // Highest first; a tie keeps page order.
@@ -364,6 +369,7 @@ function collectControls(cluster: FormCluster | undefined, graph: FormGraph, fie
     candidates.add(el)
   }
   for (const el of candidates) {
+    if (form && formRegion(el, form) !== form) continue
     // A product tile or a listing's link: too much text to be a button. Read before any layout or
     // style, with markup's indentation collapsed; an icon's inline <style> is no text of the button's.
     const raw = (el.textContent ?? "").replace(/\s+/g, " ").trim()
@@ -470,6 +476,20 @@ interface ClusterShape {
   newsletter: boolean
 }
 
+export const currentPassword = (el: HTMLInputElement) => /\bcurrent-password\b/i.test(el.autocomplete) ||
+  /current|old|existing/i.test(`${el.name} ${el.id} ${el.placeholder} ${el.getAttribute("aria-label") ?? ""} ${Array.from(el.labels ?? [], l => l.textContent).join(" ")}`)
+
+/** A reset's first box is not an old password even on a page saying
+ * "Change password". Require the new/confirmation cues on the boxes
+ * themselves: a path alone can't relabel a current + new pair. */
+function resetPair(fields: ScannedField[]) {
+  const passwords = fields.filter(f => f.facts.type === "password" && (f.role === "password" || f.role === "new-password"))
+  if (passwords.length !== 2 || passwords.some(f => currentPassword(f.el))) return false
+  const [first, second] = passwords
+  return /new.?password/i.test(`${first.facts.code} ${first.facts.display}`) &&
+    /confirm|repeat|retype/i.test(`${second.facts.code} ${second.facts.display}`)
+}
+
 function decideKind(fields: ScannedField[], otpBoxes: number, text: string, controls: ReturnType<typeof collectControls>, { unclaimed, signupOnly, newsletter }: ClusterShape): FormKind | null {
   const { buttonText } = controls
   const provider = controls.near && !newsletter
@@ -482,6 +502,7 @@ function decideKind(fields: ScannedField[], otpBoxes: number, text: string, cont
   // The path only: a host like author.example.com or sso.example.com says nothing of the page.
   const url = location.pathname
 
+  if (RESET_URL.test(url) && resetPair(fields)) return "change-password"
   const score = scoreFormText(text + words(buttonText.join(" ")))
   const primaryScore = controls.primaryText ? scoreFormText(words(controls.primaryText)) : null
   // A bare form whose own primary submit button says "Sign up" / "Create account" / "Register"
@@ -582,8 +603,9 @@ function adjustRoles(fields: ScannedField[], kind: FormKind) {
     const mixed = passwords.some((f) => f.facts.autocomplete.includes("new-password"))
     for (const f of passwords) if (!mixed || !f.facts.autocomplete.includes("current-password")) f.role = "new-password"
   } else if (kind === "change-password") {
+    const pair = resetPair(fields)
     passwords.forEach((f, i) => {
-      if (f.facts.autocomplete.includes("new-password")) f.role = "new-password"
+      if (pair || f.facts.autocomplete.includes("new-password")) f.role = "new-password"
       else if (f.facts.autocomplete.includes("current-password")) f.role = "password"
       else f.role = i === 0 ? "password" : "new-password"
     })

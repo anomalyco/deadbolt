@@ -3,17 +3,18 @@
 // the final, single-use message carries a value, and its answer is boolean.
 import { IDENTIFIER_ROLES, type ToContent } from "../messages"
 import { visibleNow } from "../ui/dom"
-import { inPlace, scanPage, type Field, type ScanResult } from "./detect"
-import { fillable, fillFields, fits, valueTag } from "./fill"
+import { currentPassword, inPlace, scanPage, type Field, type ScanResult } from "./detect"
+import { fillable, fillFields, fits, pseudoDraws, transformed, valueTag } from "./fill"
 import { fieldRules, fitsPattern } from "./generate"
+import { holdKeyhole } from "./inline/keyhole"
+import { holdSweeps } from "./sweep"
+import { shadowRootOf } from "./shadow"
+import { reachOf, untouched } from "./toplayer"
 import { learning } from "./learn"
 
 type Step = Extract<ToContent, { type: "db:password" }>
 type Form = { fields: Field[]; signup: boolean; action: string; url: string }
 type Pending = { request: string; form: Form; until: number; account?: { username: string; create: boolean } }
-
-const current = (el: HTMLInputElement) => /\bcurrent-password\b/i.test(el.autocomplete) ||
-  /current|old|existing/i.test(`${el.name} ${el.id} ${el.placeholder} ${el.getAttribute("aria-label") ?? ""} ${Array.from(el.labels ?? [], l => l.textContent).join(" ")}`)
 
 /** Identifiers in page chrome (e.g. a footer newsletter box inside a page-wide ASP.NET <form>). */
 const chromeId = (el: HTMLInputElement) =>
@@ -39,7 +40,7 @@ export function passwordForm({ kind, fields }: ScanResult): Form | null {
   // On a change/reset form the detector may treat the first box as current, or
   // return kind=null when page chrome inside a page-wide <form> dilutes scores.
   // A reset pair with no old-password cue is instead new + confirmation.
-  const pair = boxes.length === 2 && !boxes.some(b => current(b.el)) &&
+  const pair = boxes.length === 2 && !boxes.some(b => currentPassword(b.el)) &&
     (kind === "reset" || /reset|recover/i.test(location.pathname) ||
       /new.?password/i.test(`${boxes[0].el.name} ${boxes[0].el.id}`) ||
       /confirm|repeat|retype/i.test(`${boxes[1].el.name} ${boxes[1].el.id}`))
@@ -48,7 +49,7 @@ export function passwordForm({ kind, fields }: ScanResult): Form | null {
   const signup = kind === "signup" && !(pair && /reset|recover/i.test(location.pathname) && ids.length === 0)
   if (signup && ids.length > 1) return null
   if (!signup && fields.some(f => f.owner.form !== form && !chromeId(f.el))) return null
-  const fresh = boxes.filter(b => !current(b.el) && (pair || b.role === "new-password"))
+  const fresh = boxes.filter(b => !currentPassword(b.el) && (pair || b.role === "new-password"))
   if (!fresh.length || fresh.length > 2 || boxes.length - fresh.length > 1 || fresh.some(b => b.el.value)) return null
   if (boxes.length > fresh.length && fresh.includes(boxes[0])) return null
   const targets: Field[] = [...(signup ? ids : []), ...fresh.map(b => ({ ...b, role: "new-password" as const }))]
@@ -62,6 +63,53 @@ const same = (a: Form, b: Form) => a.url === b.url && a.action === b.action && a
 const shown = (el: HTMLInputElement) => fillable(el, null, true, false, false)
 const here = () => window === window.top && !document.hidden && location.protocol === "https:" && self.origin === location.origin && !learning()
 
+/**
+ * Chromium counts even a visibility toggle in the padding as occluding
+ * the input. Measure the compound control only when it is exactly the same
+ * rectangle, with no other content except one small trailing icon. IOv2
+ * still has to clear that entire rectangle. The input itself still passes
+ * fillable (including the paint walk) and cannot be faded or transformed.
+ */
+function visibilityTarget(el: HTMLInputElement): Element {
+  const box = el.parentElement
+  const icon = el.nextElementSibling
+  if (el.type !== "password" || !box || !icon || !icon.matches("i, span") ||
+      box.childElementCount !== 2 || icon.childNodes.length || box.textContent?.trim() ||
+      shadowRootOf(box) || shadowRootOf(icon) || !untouched(el) || !untouched(icon)) return el
+  const r = el.getBoundingClientRect()
+  const p = box.getBoundingClientRect()
+  const i = icon.getBoundingClientRect()
+  const pad = parseFloat(getComputedStyle(el).paddingRight)
+  if (p.x !== r.x || p.y !== r.y || p.width !== r.width || p.height !== r.height ||
+      r.width < 220 || !(pad > 0 && pad <= r.width / 5) ||
+      i.width <= 0 || i.height <= 0 || i.width > 32 || i.height > 32 ||
+      i.left < r.right - pad || i.right > r.right || i.top < r.top || i.bottom > r.bottom) return el
+  const style = getComputedStyle(icon)
+  if (style.position !== "absolute" || style.textIndent !== "0px" || style.writingMode !== "horizontal-tb" || reachOf(style) !== 0) return el
+  for (const pseudo of ["::before", "::after"]) {
+    if (pseudoDraws(getComputedStyle(box, pseudo))) return el
+    const glyph = getComputedStyle(icon, pseudo)
+    if (pseudoDraws(glyph) && (!/^"."$/u.test(glyph.content) || glyph.position !== "static" ||
+        glyph.display !== "inline" || transformed(glyph) || reachOf(glyph) !== 0 ||
+        glyph.margin !== "0px" || glyph.padding !== "0px" || glyph.borderWidth !== "0px" ||
+        glyph.zoom !== "1" || parseFloat(glyph.fontSize) > Math.min(i.width, i.height))) return el
+  }
+  return box
+}
+
+async function visibleFields(fields: Field[]) {
+  const sweeps = holdSweeps()
+  const keyhole = holdKeyhole()
+  try {
+    const targets = fields.map(f => visibilityTarget(f.el))
+    const seen = await Promise.all(targets.map(t => visibleNow(1000, t)))
+    return seen.every(Boolean) && fields.every((f, i) => visibilityTarget(f.el) === targets[i])
+  } finally {
+    keyhole()
+    sweeps()
+  }
+}
+
 let pending: Pending | undefined
 let savedTag = ""
 
@@ -73,9 +121,9 @@ export async function passwordStep(message: Step) {
   if (!here()) return null
   const form = passwordForm(scanPage())
   if (!form || !form.fields.every(f => shown(f.el))) return null
-  const visible = await Promise.all(form.fields.map(f => visibleNow(1000, f.el)))
+  if (!await visibleFields(form.fields)) return null
   const now = passwordForm(scanPage())
-  if (!visible.every(Boolean) || !here() || !now || !same(form, now) || !form.fields.every(f => shown(f.el))) return null
+  if (!here() || !now || !same(form, now) || !form.fields.every(f => shown(f.el))) return null
   if (message.step === "probe") {
     pending = { request: message.request, form, until: performance.now() + 150_000 }
     return true

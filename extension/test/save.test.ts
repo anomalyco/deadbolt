@@ -1551,7 +1551,7 @@ test("username-less generated password reset redirecting to /login offers to sav
     if (req.type === "save") return { type: "save", login: "v:1", created: true }
     return { type: "done" }
   }) as typeof host.host.send
-  await saver.settled(pageSender(loginPage))
+  await saver.page(pageSender(loginPage), "login", ["username", "password"])
   const offer = saver.pending(1)
   expect(offer).toMatchObject({ site: "example.com", username: "example.com", update: false })
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(true)
@@ -1574,11 +1574,103 @@ test("username-less generated password reset updates the sole saved login for th
     if (req.type === "save") return { type: "save", login: ACCOUNTS[0].ref, created: false }
     return { type: "done" }
   }) as typeof host.host.send
-  await saver.settled(pageSender(loginPage))
+  await saver.page(pageSender(loginPage), "login", ["username", "password"])
   const offer = saver.pending(1)
   expect(offer).toMatchObject({ site: "example.com", username: "kit", update: true, saveNew: true })
   const chosen = await saver.choose(1, offer!.id, "save")
   expect(chosen.ok).toBe(true)
   expect(requests("save")[0]).toMatchObject({ type: "save", ref: ACCOUNTS[0].ref, entry: { username: "kit", generated: "g-reset-2" } })
   saver.forgetAll()
+})
+
+describe("generated reset postbacks", () => {
+  const target = { origin: SITE, tabId: 1, frameId: 0, documentId: "reset-doc" }
+  const source = { url: `${SITE}/resetpassword.aspx`, title: "Reset password", kind: "change-password" } as const
+  const login = { url: `${SITE}/myaccount/login/`, documentId: "login-doc" }
+  const start = async () => {
+    fake.frames["1:0"] = { url: source.url, documentId: target.documentId }
+    await saver.noteGenerated(target, source, "kept")
+    expect(requests("list")).toHaveLength(0)
+    expect(requests("check")).toHaveLength(0)
+    expect(saver.pending(1)).toBeUndefined()
+  }
+  const redirect = async (transition = "form_submit") => {
+    fake.frames["1:0"] = login
+    saver.navigated(1, login.url, transition)
+    await saver.page(pageSender(login), "login", ["username", "password"])
+  }
+  beforeEach(() => { fake.facts = { loginForm: true, passwordEmpty: true, loginish: true } })
+
+  test("a postback without capture uses the kept id, without declaring a sign-in", async () => {
+    await start()
+    let signedIn = false
+    saver.signedIn = () => { signedIn = true }
+    await redirect()
+    expect(signedIn).toBe(false)
+    expect(fake.badges[1]).toBe("1")
+    expect(fake.delivered.filter(d => d.message.type === "db:surface")).toHaveLength(1)
+    expect(requests("save")).toHaveLength(0)
+    await saver.choose(1, saver.pending(1)!.id, "save")
+    expect(requests("save")).toMatchObject([{ origin: SITE, entry: { url: source.url, generated: "kept" } }])
+  })
+
+  test("a kept password alone is not evidence of success on a quiet page", async () => {
+    await start()
+    fake.facts = { signOut: true }
+    await saver.settled(pageSender({ url: source.url, documentId: target.documentId }))
+    expect(requests("list")).toHaveLength(0)
+    expect(saver.pending(1)).toBeUndefined()
+    saver.forgetAll()
+  })
+
+  test("a username-only capture joins the same document's kept password", async () => {
+    await start()
+    await saver.capture(pageSender({ url: source.url, documentId: "other-doc" }), { username: "unrelated" })
+    await saver.capture(pageSender({ url: source.url, documentId: target.documentId }), { username: "new@example.com" })
+    await redirect()
+    expect(requests("check")).toMatchObject([{ username: "new@example.com", generated: "kept" }])
+    saver.forgetAll()
+  })
+
+  test("a real submit adds the username and a second check only badges", async () => {
+    await start()
+    await saver.capture(pageSender({ url: source.url, documentId: target.documentId }), {
+      generated: "kept", username: "new@example.com", kind: source.kind, submission: 1, roles: ["new-password"],
+    })
+    fake.session["opened:example.com"] = Date.now()
+    await redirect("link")
+    expect(requests("check")).toEqual([{ type: "check", origin: SITE, username: "new@example.com", generated: "kept" }])
+    expect(fake.badges[1]).toBe("1")
+    expect(fake.delivered.some(d => d.message.type === "db:surface")).toBe(false)
+  })
+
+  test.each(["edit", "postback", "typed", "link", "reload", "lock", "closed", "offsite", "never", "error", "challenge", "mfa"])(
+    "%s does not offer a generated reset", async reason => {
+      if (reason === "never") fake.local[NEVER_KEY] = ["example.com"]
+      await start()
+      if (reason === "edit") saver.edited(pageSender({ url: source.url, documentId: target.documentId }), "kept")
+      if (reason === "postback") await saver.page(pageSender({ url: source.url, documentId: "retry" }), source.kind, ["new-password"])
+      if (reason === "lock") saver.forgetAll()
+      if (reason === "closed") saver.forgetTab(1)
+      if (reason === "offsite") saver.navigated(1, "https://example.net/")
+      if (reason === "error" || reason === "challenge" || reason === "mfa") fake.facts = { loginForm: true, [reason]: true }
+      await redirect(["typed", "link", "reload"].includes(reason) ? reason : "form_submit")
+      expect(saver.pending(1)).toBeUndefined()
+      expect(requests("list")).toHaveLength(0)
+      expect(requests("check")).toHaveLength(0)
+      saver.forgetAll()
+    },
+  )
+
+  test("a successful in-place submit that removes the fields still offers through quiet settle", async () => {
+    await start()
+    const sender = pageSender({ url: source.url, documentId: target.documentId })
+    await saver.capture(sender, { generated: "kept", kind: source.kind, roles: ["new-password"], submission: 1 })
+    fake.facts = {}
+    await saver.settled(sender)
+    expect(saver.pending(1)).toBeDefined()
+    expect(fake.badges[1]).toBe("1")
+    expect(requests("save")).toHaveLength(0)
+    saver.forgetAll()
+  })
 })

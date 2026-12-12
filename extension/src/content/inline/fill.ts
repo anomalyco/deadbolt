@@ -157,10 +157,14 @@ export async function applyFill(h: FillHost, message: Extract<ToContent, { type:
   if (state.form() !== message.form) return { filled: [] }
   lastFill = null
   const allFields = state.targets()
+  // An approval for just one half of a pair can't complete a generation.
+  if (message.values.newPassword && allFields.some(f => f.role === genRole &&
+      !targets.some(t => t.role === genRole && t.el === f.el))) return { filled: [] }
   const initialRects = new Map(allFields.map((f) => [f, f.el.getBoundingClientRect()]))
-  const { filled, last, written, byField, tooLong } = await fillFields(targets, message.values, (el) => (!message.automatic || !document.hidden) && fillable(el, h.ownPill()), message.intoPassword === true)
+  const { filled, last, written, byField, tooLong } = await fillFields(targets, message.values, (el) =>
+    (!message.values.newPassword || !el.value) && (!message.automatic || !document.hidden) && fillable(el, h.ownPill()), message.intoPassword === true)
   if (filled.includes(genRole) && message.values.newPassword && typeof message.generated === "string")
-    rememberGenerated(message.generated, message.values.newPassword)
+    rememberGenerated(message.generated, message.values.newPassword, written)
   if (filled.length) {
     chooserSubmitted = false
     lastFilled = written
