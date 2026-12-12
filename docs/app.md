@@ -191,6 +191,9 @@ of the pointer's display.
   use and headless panel tests; opening the main window restores the Dock icon
   and macOS app menu. Off macOS, where native menus are `Unsupported`, the main
   window footer keeps a clickable **Quick panel** hint (`window::entry`).
+- **Screen capture:** a live run keeps the main window and the panel out of
+  screen shares, recordings and screenshots on macOS and Windows
+  (`exclude_from_capture`, best effort); scene and headless runs don't.
 
 ## Run, test, snapshot
 

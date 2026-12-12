@@ -118,6 +118,13 @@ pub fn run(argv: Vec<String>) {
             .standard_menus()
             .gpu_backend(rune::GpuBackend::Metal);
         let mut quick = rune::App::new(panel::spec()).standard_menus().windowless();
+        // Out of screen shares, recordings and screenshots, where the OS can
+        // (macOS and Windows; Rune ignores it elsewhere). Tooling runs are
+        // left visible: their captures are the point.
+        if live {
+            main = main.exclude_from_capture(true);
+            quick = quick.exclude_from_capture(true);
+        }
         // Native menus are macOS's; headless scripts reach them everywhere.
         if cfg!(target_os = "macos") || headless {
             for item in panel::window::menu(chosen.as_ref()) {
