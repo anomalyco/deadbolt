@@ -1,7 +1,7 @@
 //! Daemon status handshake and change-stream watcher for the native messaging host.
 
 pub(super) use crate::binary::Binary;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use crate::binary::program;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
