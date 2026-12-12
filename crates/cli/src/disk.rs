@@ -663,7 +663,7 @@ impl Unlocked {
                 use std::sync::atomic::Ordering::SeqCst;
                 if self
                     .lost_ack
-                    .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
                     == Ok(1)
                 {
                     return Err(Error::AppendUncertain("lost sync acknowledgement".into()));

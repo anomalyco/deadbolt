@@ -191,7 +191,7 @@ impl Daemon {
             let Some(token) = s.store.biometric_token()? else {
                 return Ok(false);
             };
-            if biometric::validate_token_for(
+            let valid = biometric::validate_token_for(
                 &token,
                 biometric::SlotMode::Biometry,
                 true,
@@ -199,12 +199,12 @@ impl Daemon {
                 None,
                 session::now(),
             )
-            .is_err()
-            {
-                return Ok(false);
-            }
+            .is_ok();
             #[cfg(windows)]
             {
+                if !valid {
+                    return Ok(false);
+                }
                 #[cfg(test)]
                 if lock(&self.biometric_hook).is_some() {
                     return Ok(true);
@@ -213,7 +213,7 @@ impl Daemon {
                 Ok(anchor.is_some())
             }
             #[cfg(not(windows))]
-            Ok(true)
+            Ok(valid)
         })
         .unwrap_or(false)
     }
