@@ -1,5 +1,6 @@
 // Stateless DOM, geometry, and messaging helpers for the inline menu host.
 
+import { geometry } from "../../ui/geometry.generated"
 import type { Box, ToBackground } from "../../messages"
 import { send as sendToBackground } from "../../ui/dom"
 import { orphaned, retire } from "../lifetime"
@@ -7,9 +8,9 @@ import { isAccountPage, pageAccountOf } from "../../signin"
 import type { FormControl } from "../detect"
 
 /** A row's height: the app's list rows (menu.css .row). */
-export const MENU_ROW = 46
-/** The shell round the rows: its 26px band, the tray's 3px inset below, and the list's 3px padding top and bottom (menu.css). */
-export const MENU_CHROME = 35
+export const MENU_ROW = geometry.row
+/** The shell round the rows: its 28px band, the tray's 3px inset below, and the list's 3px padding top and bottom (menu.css). */
+export const MENU_CHROME = geometry.chrome
 /** The narrowest the menu gets under a narrow field: an avatar, a title and username. */
 export const MENU_MIN_WIDTH = 240
 /** The menu's gap to each side of the viewport. */
@@ -20,19 +21,15 @@ export const MENU_GAP_MAX = 8
 /** The save offer's place: the top right corner, near the toolbar button. */
 export const SAVE_INSET = 12
 /** The offer's compact pill, before its frame says its size. */
-export const SAVE_GUESS = { width: 220, height: 36 }
+export const SAVE_GUESS = { width: geometry.offer, height: geometry.compact }
 /** The corner sign-in offer at rest, before its frame says its size: its card round one row, a 6px inset round its 28px band and a 44px row (menu/corner.ts CORNER_WIDTH, CORNER_ROW). */
-export const SIGNIN_GUESS = { width: 300, height: 6 + 28 + 44 + 6 }
+export const SIGNIN_GUESS = { width: geometry.corner, height: 4 * geometry.inset + geometry.band + geometry.row }
 /** The shell's corners (menu.css .surface): the account list's. */
-export const RADIUS = 12
+export const RADIUS = geometry.shell
 /** The corner sign-in offer's card (menu/corner.ts CORNER_RADIUS). */
-export const CORNER_RADIUS = 14
-const light = () => !matchMedia("(prefers-color-scheme: dark)").matches
-/** Rune's floating elevation (theme.json v2-elevation-floating), as the app's quick panel: a hairline and two soft layers. */
-export const SHADOW = () =>
-  light()
-    ? "0 0 0 0.5px #0000001f, 0 4px 8px #00000014, 0 8px 16px #0000000a"
-    : "0 0 0 0.5px #ffffff29, 0 -0.5px 0 #ffffff0f, 0 4px 8px #0000004d, 0 8px 16px #0000004d"
+export const CORNER_RADIUS = geometry.shell
+import { shellShadow as SHADOW } from "../../ui/shadow"
+export { SHADOW }
 /** How many times one menu goes back on top of the top layer before it gives up and closes. */
 export const MAX_RAISES = 3
 /** Where the menu checks that a click there would land on it, as fractions of its box. */

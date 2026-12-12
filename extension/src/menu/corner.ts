@@ -3,17 +3,18 @@
 // at the end of its band that puts it away for this page load, and its rows'
 // words, while a pick folds the offer into a pill (menu/fold-view.ts).
 
+import { geometry } from "../ui/geometry.generated"
 import { displayIdentity } from "../ui/intent"
 import type { Account } from "../protocol"
 import { h, svg } from "../ui/dom"
 
 /** The offer's width (content/inline/dom.ts SIGNIN_GUESS guesses the same before the frame says it). */
-export const CORNER_WIDTH = 300
+export const CORNER_WIDTH = geometry.corner
 /** The card's corners (menu.css .surface.universal; content/inline/dom.ts CORNER_RADIUS rounds the frame the same): its rows' 8px plus its 6px inset. */
-export const CORNER_RADIUS = 14
+export const CORNER_RADIUS = geometry.shell
 /** A row, and the gap between two (menu.css .universal .row, .rows): flush, with no dead zone between rows. */
-export const CORNER_ROW = 44
-export const ROW_GAP = 0
+export const CORNER_ROW = geometry.row
+export const ROW_GAP = geometry.gap
 /**
  * Two logins or more: the list's height whatever their count, two rows tall,
  * scrolling inside past the second. The page can measure the frame: sized to

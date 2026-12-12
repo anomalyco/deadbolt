@@ -41,7 +41,7 @@ main {
 }
 
 .wordmark {
-  font-size: 40px;
+  font-size: var(--type-page);
   line-height: 46px;
   font-weight: 600;
   letter-spacing: -1.2px;
@@ -51,7 +51,7 @@ main {
 
 .head h1 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--type-card);
   line-height: 22px;
   font-weight: 500;
   color: var(--text-strong);
@@ -59,7 +59,7 @@ main {
 
 .head p {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: var(--type-body);
   color: var(--muted);
 }
 
@@ -128,7 +128,7 @@ main {
 }
 
 .field > .name {
-  font-size: 12px;
+  font-size: var(--type-secondary);
   font-weight: var(--weight-medium);
   color: var(--muted);
 }
@@ -157,7 +157,7 @@ main {
   background: transparent;
   color: var(--text-strong);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 
 .input.code {
@@ -166,7 +166,7 @@ main {
 
 .input.code input {
   font-family: var(--mono);
-  font-size: 17px;
+  font-size: var(--type-card);
 }
 
 .input textarea {
@@ -205,7 +205,7 @@ main {
   align-items: center;
   gap: 10px;
   height: 16px;
-  font-size: 12px;
+  font-size: var(--type-secondary);
   color: var(--muted);
 }
 
@@ -233,7 +233,7 @@ main {
 .note {
   display: flex;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
   color: var(--text);
 }
 
@@ -260,7 +260,7 @@ main {
 .btn.large {
   height: 36px;
   padding: 0 16px;
-  font-size: 13.5px;
+  font-size: var(--type-body);
 }
 
 .kit {
@@ -272,7 +272,7 @@ main {
   background: var(--layer-01);
   box-shadow: var(--elevation-raised);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
 }
 
 .kit > span {
@@ -292,7 +292,7 @@ main {
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
 }
 
 .sources b {
@@ -368,7 +368,7 @@ main {
 
 .pane h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--type-card);
   font-weight: 500;
   color: var(--text-strong);
 }
@@ -428,7 +428,7 @@ main {
 }
 
 .list .item .detail {
-  font-size: 12px;
+  font-size: var(--type-secondary);
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -438,7 +438,7 @@ main {
 .list .empty {
   padding: 20px 12px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-body);
 }
 
 .detail-fields {
@@ -463,14 +463,14 @@ main {
 
 .code-shown .code {
   font-family: var(--mono);
-  font-size: 22px;
+  font-size: var(--type-page);
   line-height: 30px;
   letter-spacing: 0.2px;
   color: var(--text-strong);
 }
 
 .badge {
-  font-size: 11px;
+  font-size: var(--type-meta);
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--layer-02);
@@ -532,7 +532,7 @@ select.choose {
 
 .source-steps li::marker {
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--type-meta);
 }
 
 .source-steps .path .sep {
@@ -563,7 +563,7 @@ select.choose {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--type-body);
 }
 
 .stage {

@@ -89,7 +89,13 @@ function waiting(until: number | null) {
   clearTimeout(readyTimer)
   rowsEl.setAttribute("aria-busy", "true")
   if (until !== null) readyTimer = window.setTimeout(() => {
-    if (dwell.settled(performance.now())) rowsEl.removeAttribute("aria-busy")
+    if (!dwell.settled(performance.now())) return
+    rowsEl.removeAttribute("aria-busy")
+    for (const sub of rowsEl.querySelectorAll<HTMLElement>(".sub[data-settling]")) {
+      delete sub.dataset.settling
+      sub.textContent = "Choose again"
+      announce(sub.textContent)
+    }
   }, Math.max(0, until - performance.now()) + 1)
 }
 const dwell = new Dwell(500, waiting)
@@ -618,13 +624,8 @@ async function pick(i: number) {
     const sub = rowsEl.querySelector<HTMLElement>(`#row-${i} .sub`)
     if (!sub) return
     sub.textContent = "Menu settling…"
-    const ready = () => {
-      if (busy || !sub.isConnected || sub.textContent !== "Menu settling…") return
-      if (!dwell.settled(performance.now())) return
-      sub.textContent = "Choose again"
-      announce("Choose again")
-    }
-    setTimeout(ready, 350)
+    sub.dataset.settling = ""
+    if (dwell.settled(performance.now())) waiting(performance.now())
     return announce(sub.textContent)
   }
   busy = true
@@ -635,6 +636,7 @@ async function pick(i: number) {
   const pendingRow = !("provider" in a) && !("unlock" in a) ? rowsEl.querySelectorAll<HTMLElement>("button.row")[i] : undefined
   const pendingSub = pendingRow?.querySelector<HTMLElement>(".sub")
   const prevSub = pendingSub?.textContent ?? null
+  if (pendingSub) delete pendingSub.dataset.settling
   if (pendingSub) pendingSub.textContent = signing ? "Signing in…" : action === "generate" ? "Generating…" : "Filling…"
   if (!(await confirmScale(pressedAt))) {
     reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: "obscured", corner: universal })

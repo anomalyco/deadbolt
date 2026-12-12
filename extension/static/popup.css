@@ -4,37 +4,9 @@
    sit on the 16px spine the header's mark, section names and footer share. */
 
 :root {
-  --surface: #ffffff;
-  --rule: #00000017;
-  --well: #f5f5f7;
-  --band-text: #1c1c20;
-  --band-site: #5c5c62;
-  --tag: #0000000a;
-  --tag-hover: #00000014;
-  --tag-text: #48484e;
-  --primary-bg: #1e1e22;
-  --primary-hover: #2c2c32;
-  --primary-active: #121215;
-  --primary-fg: #ffffff;
-  --primary-rim: 0 1px 2px #00000024, 0 0 0 0.5px #1e1e22;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --surface: #1b1b1e;
-    --rule: #ffffff14;
-    --well: #ffffff09;
-    --band-text: #ededef;
-    --band-site: #9e9ea6;
-    --tag: #ffffff0f;
-    --tag-hover: #ffffff1c;
-    --tag-text: #c4c4cc;
-    --primary-bg: #ededef;
-    --primary-hover: #fafafa;
-    --primary-active: #d8d8de;
-    --primary-fg: #141416;
-    --primary-rim: 0 1px 2px #00000066, inset 0 1px 0 #ffffff;
-  }
+  --surface: var(--bg);
+  --rule: var(--border);
+  --well: var(--layer-02);
 }
 
 html,
@@ -53,20 +25,6 @@ main {
   overflow: clip;
 }
 
-/* Crisp high-contrast primary key in both themes (replaces dark mode's muddy gray sheen). */
-.btn.primary {
-  background: var(--primary-bg);
-  color: var(--primary-fg);
-  box-shadow: var(--primary-rim);
-}
-
-.btn.primary:hover {
-  background: var(--primary-hover);
-}
-
-.btn.primary:active {
-  background: var(--primary-active);
-}
 
 /* ---- Header: the mark, Deadbolt, the site, Settings ---- */
 
@@ -94,7 +52,7 @@ main {
   flex: none;
   margin: 0 auto 0 0;
   font-weight: var(--weight-strong);
-  font-size: 13px;
+  font-size: var(--type-body);
   line-height: 18px;
   color: var(--band-text);
 }
@@ -104,7 +62,7 @@ main {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: var(--type-secondary);
   line-height: 16px;
   color: var(--band-site);
 }
@@ -151,7 +109,7 @@ main {
 
 .state h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 20px;
   font-weight: var(--weight-strong);
   letter-spacing: -0.1px;
@@ -159,7 +117,7 @@ main {
 }
 
 .state p {
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
   line-height: 18px;
   text-wrap: balance;
 }
@@ -209,7 +167,7 @@ main {
 /* Aside ("Into Stripe", "Copied · clears in 30s"). */
 .section-head .mono {
   font-family: var(--sans);
-  font-size: 11px;
+  font-size: var(--type-meta);
   line-height: 12px;
   letter-spacing: var(--tracking-small);
   color: var(--text-faint);
@@ -240,7 +198,7 @@ main {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-faint);
-  font-size: 11px;
+  font-size: var(--type-meta);
   line-height: 12px;
   letter-spacing: var(--tracking-small);
 }
@@ -249,7 +207,7 @@ main {
 .empty-hint {
   margin-top: -8px;
   padding: 0 16px 14px;
-  font-size: 12px;
+  font-size: var(--type-secondary);
   line-height: 17px;
   color: var(--text-faint);
   text-wrap: pretty;
@@ -263,14 +221,14 @@ main {
   gap: 10px;
   padding: 6px 10px 8px;
   white-space: normal;
-  font-size: 12px;
+  font-size: var(--type-secondary);
   line-height: 17px;
   letter-spacing: 0;
 }
 
 .empty.empty-row .link {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--type-secondary);
 }
 
 .list {
@@ -343,7 +301,7 @@ main {
 
 .account-title,
 .form-title {
-  font-size: 13px;
+  font-size: var(--type-body);
   line-height: 18px;
   font-weight: var(--weight-medium);
   color: var(--text);
@@ -352,7 +310,7 @@ main {
 .account-sub,
 .form-sub {
   margin-top: 2px;
-  font-size: 11.5px;
+  font-size: var(--type-secondary);
   line-height: 15px;
   letter-spacing: 0;
   color: var(--text-faint);
@@ -416,7 +374,7 @@ main {
   min-width: 30px;
   padding: 0 6px;
   border-radius: 5px;
-  font-size: 11px;
+  font-size: var(--type-meta);
   line-height: 19px;
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
@@ -476,7 +434,7 @@ main {
   display: flex;
   gap: 7px;
   margin: 2px 16px 12px;
-  font-size: 11.5px;
+  font-size: var(--type-secondary);
   line-height: 16px;
   letter-spacing: 0;
   color: var(--text-faint);
@@ -499,7 +457,7 @@ main {
 }
 
 .open-help p {
-  font-size: 12px;
+  font-size: var(--type-secondary);
   line-height: 17px;
 }
 
@@ -519,7 +477,7 @@ main {
 
 .bottom .link {
   color: var(--band-site);
-  font-size: 12px;
+  font-size: var(--type-secondary);
 }
 
 .bottom .link:hover {
@@ -558,7 +516,7 @@ main {
 
 .site.settings .hint {
   margin: 0 16px 6px;
-  font-size: 11px;
+  font-size: var(--type-meta);
   line-height: 15px;
   letter-spacing: 0;
   color: var(--text-faint);
@@ -583,12 +541,12 @@ main {
 }
 
 .action-row .title {
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: var(--weight-medium);
 }
 
 .action-row .sub {
-  font-size: 12px;
+  font-size: var(--type-secondary);
   line-height: 17px;
   letter-spacing: 0;
   color: var(--muted);
@@ -600,7 +558,7 @@ main {
   border-radius: var(--radius-sm);
   background: var(--layer-02);
   color: var(--text);
-  font-size: 11px;
+  font-size: var(--type-meta);
   white-space: nowrap;
 }
 
@@ -615,7 +573,7 @@ main {
 }
 
 .settings-version {
-  font-size: 11px;
+  font-size: var(--type-meta);
   line-height: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -644,7 +602,7 @@ main {
 
 .offer h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-body);
   line-height: 20px;
   font-weight: var(--weight-strong);
   letter-spacing: -0.1px;
@@ -666,7 +624,7 @@ main {
   gap: 12px;
   height: 32px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--type-secondary);
 }
 
 .offer .line + .line {
@@ -696,7 +654,7 @@ main {
 /* Never for this site: a quiet way out, away from Save. */
 .offer .buttons .link {
   margin-right: auto;
-  font-size: 11px;
+  font-size: var(--type-meta);
   color: var(--text-faint);
 }
 
@@ -706,14 +664,14 @@ main {
 }
 
 .saving-off .link {
-  font-size: 11px;
+  font-size: var(--type-meta);
 }
 
 /* Reset learned form: quiet, under the logins it was taught with. */
 .site > .link.learned {
   display: inline-flex;
   margin: 0 16px 10px;
-  font-size: 11px;
+  font-size: var(--type-meta);
   color: var(--text-faint);
 }
 
@@ -761,7 +719,7 @@ main {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: var(--type-secondary);
   letter-spacing: var(--tracking-small);
 }
 
@@ -774,7 +732,7 @@ main {
   box-shadow: inset 0 0 0 1px var(--rule);
   color: var(--text);
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
   letter-spacing: 0;
 }
 
@@ -801,7 +759,7 @@ main {
   padding: 8px 16px;
   border-bottom: 1px solid var(--rule);
   background: var(--well);
-  font-size: 12.5px;
+  font-size: var(--type-secondary);
   font-weight: var(--weight-medium);
 }
 
@@ -874,7 +832,7 @@ main {
 }
 
 .record-bar .record-text .mono {
-  font-size: 12px;
+  font-size: var(--type-secondary);
 }
 
 .record-bar .record-actions {
@@ -918,7 +876,7 @@ main {
   flex-basis: 100%;
   margin: 0;
   min-height: 16px;
-  font-size: 12px;
+  font-size: var(--type-secondary);
   color: var(--danger);
 }
 

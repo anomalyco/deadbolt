@@ -97,6 +97,7 @@ async function buildSafari() {
     throw new Error("safari build failed")
   }
   await Promise.all([
+    cp(join(root, "static", "theme.generated.css"), join(outdir, "theme.generated.css")),
     cp(join(root, "static", "theme.css"), join(outdir, "theme.css")),
     cp(join(root, "static", "popup.css"), join(outdir, "popup.css")),
     cp(join(root, "static", "icons"), join(outdir, "icons"), { recursive: true }),

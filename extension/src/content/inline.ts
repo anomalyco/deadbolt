@@ -546,6 +546,7 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
     })
   if (changed && frame) {
     const radius = pillRadius()
+    if (reducedMotion()) { frame.style.borderRadius = `${radius}px`; return }
     const anim = frame.animate([{ borderRadius: getComputedStyle(frame).borderRadius }, { borderRadius: `${radius}px` }], { ...timing(MENU_MOTION.frameMode), fill: "forwards" })
     anim.finished.then(
       () => {
@@ -689,7 +690,7 @@ function leave(travel = false, dismissed = false) {
         ]
   const x = Math.max(0, Math.min(lastTarget?.width ?? 0, (triggerX ?? lastTarget?.left ?? 0) - (lastTarget?.left ?? 0)))
   f.style.transformOrigin = travel ? "top right" : mode === "accounts" ? `${x}px ${side === "above" ? "bottom" : "top"}` : "center"
-  const anim = f.animate(keyframes, { ...timing(travel ? MENU_MOTION.leaveTravel : MENU_MOTION.leave), fill: "forwards" })
+  const anim = f.animate(keyframes, { ...(reducedMotion() ? { duration: MENU_MOTION.fadeOut, easing: "ease-out" } : timing(travel ? MENU_MOTION.leaveTravel : MENU_MOTION.leave)), fill: "forwards" })
   anim.finished.then(done, done)
   // In case the page stops the animation from finishing (a hidden tab).
   setTimeout(done, 900)
@@ -1079,6 +1080,7 @@ function onKeyDown(event: KeyboardEvent) {
 function roundTo(radius: number) {
   const f = frame
   if (!f) return
+  if (reducedMotion()) { f.style.borderRadius = `${radius}px`; return }
   const anim = f.animate([{ borderRadius: getComputedStyle(f).borderRadius }, { borderRadius: `${radius}px` }], { ...timing(MENU_MOTION.frameSize), fill: "forwards" })
   anim.finished.then(
     () => {

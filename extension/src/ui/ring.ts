@@ -52,7 +52,7 @@ export interface Ring {
 
 /** Warms `tile`'s ground green and cools it back; keeps its logo intact. */
 export function flashTile(tile: HTMLElement) {
-  if (typeof tile.animate !== "function") return
+  if (reducedMotion() || typeof tile.animate !== "function") return
   const ground = getComputedStyle(tile).backgroundColor
   tile.animate(
     [{ backgroundColor: ground }, { backgroundColor: "color-mix(in srgb, var(--text-success) 30%, transparent)", offset: 0.25 }, { backgroundColor: ground }],
@@ -201,9 +201,8 @@ export function ring(tile: HTMLElement): Ring {
     raf = requestAnimationFrame(loop)
   }
   draw(born)
-  if (reduced) comet.animate([{ opacity: 0.35 }, { opacity: 0.8 }], { duration: 900, direction: "alternate", iterations: Infinity, easing: "ease-in-out" })
-  else raf = requestAnimationFrame(loop)
-  wrap.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" })
+  if (!reduced) raf = requestAnimationFrame(loop)
+  wrap.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MENU_MOTION.fadeIn, easing: "ease-out" })
 
   let ended = false
   let closeTimer: ReturnType<typeof setTimeout> | undefined
@@ -248,7 +247,6 @@ export function ring(tile: HTMLElement): Ring {
         return { head: from.head + gap * s, length: Math.min(1, from.length + gap * s), fill: easeOut(u) }
       }
     }
-    if (reduced) for (const a of comet.getAnimations()) a.cancel()
     track.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: "ease-out", fill: "forwards" })
     closeTimer = setTimeout(() => {
       cancelAnimationFrame(raf)
@@ -258,7 +256,7 @@ export function ring(tile: HTMLElement): Ring {
       then?.()
       flashTile(tile)
       if (!reduced) light.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: LIGHT_MS, easing: "ease-out" })
-      const fade = reduced ? 180 : FADE_MS
+      const fade = reduced ? MENU_MOTION.fadeOut : FADE_MS
       const delay = reduced ? 300 : FADE_AFTER_MS
       wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, delay, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, remove)
       fallback = setTimeout(remove, delay + fade + 50)
@@ -275,8 +273,7 @@ export function ring(tile: HTMLElement): Ring {
       const u = easeOut(Math.min(1, Math.max(0, (t - t0) / ms)))
       return { head: from.head + travel * u, length: from.length * (1 - u), fill: from.fill }
     }
-    if (reduced) for (const a of comet.getAnimations()) a.cancel()
-    const fade = reduced ? 180 : ms
+    const fade = reduced ? MENU_MOTION.fadeOut : ms
     wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, easing: "ease-out", fill: "forwards" }).finished.then(remove, remove)
     fallback = setTimeout(remove, fade + 50)
   }

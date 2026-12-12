@@ -27,7 +27,10 @@ afterAll(() => {
 })
 
 describe("the shell's sizes", () => {
-  const css = readFileSync(join(import.meta.dir, "../static/menu.css"), "utf8")
+  const tokens = readFileSync(join(import.meta.dir, "../static/theme.generated.css"), "utf8")
+  const css = readFileSync(join(import.meta.dir, "../static/menu.css"), "utf8").replace(/var\((--size-[\w-]+)\)/g, (v, name) =>
+    tokens.match(new RegExp(name + ": (.+?);"))?.[1] ?? v,
+  )
   /** The declarations of the rule for exactly `selector`. */
   const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
   const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?\\d+)(?:px)?(?=;|\\s|$)`))?.[1])

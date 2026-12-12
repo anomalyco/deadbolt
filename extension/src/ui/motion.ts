@@ -32,45 +32,11 @@ export function spring(duration: number, bounce = 0): { easing: string; duration
   return { easing: `linear(${points.join(", ")})`, duration: Math.round(total * 1000) }
 }
 
-/**
- * The inline menu's springs, in seconds (bounce 0), by what moves: the list
- * (menu.ts) and the frame around it (content/inline.ts). Labels morph as
- * everywhere else (morphLabel). What the user moves, the highlight under a key
- * or the pointer, moves at once and isn't here.
- */
-export const MENU_MOTION = {
-  /** The list growing in under its field. */
-  open: 0.25,
-  /** The save offer and the corner offer sliding in from the corner. */
-  openCorner: 0.24,
-  /** Rows sliding into the gap a row left as the list narrows, and the highlight riding on its row. */
-  reflow: 0.4,
-  /** A row that stops matching fading where it is. */
-  rowOut: 0.25,
-  /** A row that matches again coming back. */
-  rowIn: 0.3,
-  /** What doesn't go into the pill fading where it is, as the list folds. */
-  foldOut: 0.25,
-  /** The Save mark and label travelling into the pill when the frame's springs never came (they go with them otherwise). */
-  foldIn: 0.38,
-  /** The ring round a picked avatar coming in, its comet's tail growing as it turns (ui/ring.ts). */
-  ringIn: 0.45,
-  /** The ring going when the fill doesn't land: the tail draws back into the head as it fades. */
-  ringOut: 0.3,
-  /** The tile's ground flashing green and cooling as the ring closes. */
-  ringFlash: 0.9,
-  /** The frame springing to a new mode's place, size and corners. */
-  frameMode: 0.38,
-  /** The frame springing to a new size in the same mode, and the offer's corners. */
-  frameSize: 0.37,
-  /** The surface going, in place. */
-  leave: 0.25,
-  /** A saved login's surface going toward the toolbar button. */
-  leaveTravel: 0.5,
-}
+export { MENU_MOTION } from "./motion.generated"
+import { MENU_MOTION } from "./motion.generated"
 
 /** The fade that stands in for travel, scale and blur when motion is reduced. */
-export const REDUCED_FADE = { easing: "ease-out", duration: 180 }
+export const REDUCED_FADE = { easing: "ease-out", duration: MENU_MOTION.fadeIn }
 
 export const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
 

@@ -1,3 +1,6 @@
+import { geometry } from "./geometry.generated"
+import { MENU_MOTION } from "./motion.generated"
+
 // The curtain tuck: a pick's one gesture from the account list to the chip on
 // the field. The list slides back under the field's edge (its last 6px
 // fading, never a box shrinking below the field) while the picked row's tile
@@ -41,10 +44,10 @@ export interface CurtainPlan {
 export type FoldPlan = Pick<CurtainPlan, "menu" | "chip" | "union" | "reduced">
 
 /** Travel and the tuck share one spring; the chip's width and height lead it (seconds, bounce 0). */
-export const TRAVEL = 0.3
-export const LEAD = 0.22
+export const TRAVEL = MENU_MOTION.fieldTravel
+export const LEAD = MENU_MOTION.fieldSize
 /** Room around the list and the chip for their shadows. */
-export const SHADOW_ROOM = 24
+export const SHADOW_ROOM = geometry.shadowRoom
 /** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */
 export const CURTAIN_MS = 420
 export const REDUCED_CURTAIN_MS = 230
@@ -54,7 +57,7 @@ export const REDUCED_CURTAIN_MS = 230
  * the ring between them (ui/ring.ts). Its right padding is 10px plus what
  * a 9px corner takes from the text's end, optically (r(1 − π/4)·r/13).
  */
-export const CHIP = { height: 26, radius: 9, tile: 18, tileRadius: 5, padLeft: 4, padRight: 11, gap: 6 }
+export const CHIP = geometry.chip
 
 /** How far a critically damped spring settling in `duration` seconds has gone after `ms`, 0 to 1. */
 export function settled(ms: number, duration: number): number {
@@ -114,8 +117,8 @@ export function curtainAt(plan: CurtainPlan, row: Box, ms: number, tileInset = 1
   const k = chip.height / CHIP.height
   if (plan.reduced) {
     // No travel: the list fades where it is, then the chip fades in at its place.
-    const out = 1 - ease(0, 1, ms / 150)
-    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - 60) / 150), scale: k, done: ms >= REDUCED_CURTAIN_MS }
+    const out = 1 - ease(0, 1, ms / MENU_MOTION.fadeOut)
+    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - 50) / MENU_MOTION.fadeIn), scale: k, done: ms >= REDUCED_CURTAIN_MS }
   }
   const p = ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
   const lw = ms >= CURTAIN_MS ? 1 : settled(ms, LEAD)

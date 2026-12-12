@@ -13,13 +13,14 @@
 // (holdKeyhole, see embed.ts ownBoxes), and the fill's own checks skip
 // Deadbolt's hosts as they skip the menu.
 
+import { badgeColors, geometry } from "../../ui/geometry.generated"
 import { clippedBox } from "../fill"
 import { markOwnHost } from "../shadow"
 import { endButton, toneOf } from "./chip"
 import { hostTag, important, modalAround, unzoom } from "./dom"
 
 /** The button's side, in CSS pixels, on a field tall enough for it. */
-export const KEYHOLE_SIZE = 24
+export const KEYHOLE_SIZE = geometry.badge
 /** The smallest field it shows on. */
 const MIN_FIELD = { width: 120, height: 24 }
 /** The most it sits in from the field's right edge (or from a button there). */
@@ -42,14 +43,13 @@ button {
   cursor: pointer;
   color: var(--ink);
   background: var(--rest);
-  opacity: 0.9;
+  box-shadow: inset 0 0 0 1px #fff9, 0 0 0 1px #0008;
   -webkit-tap-highlight-color: transparent;
-  transition: opacity 140ms ease-out, background-color 140ms ease-out;
+  transition: background-color 140ms ease-out;
 }
-button:hover { opacity: 1; background: var(--hover); }
+button:hover { background: var(--hover); }
 button:active { background: var(--press); }
-button[data-tone="light"] { --ink: #e2312b; --rest: #0000000a; --hover: #00000012; --press: #0000001c; }
-button[data-tone="dark"] { --ink: #ff5d55; --rest: #ffffff0f; --hover: #ffffff1c; --press: #ffffff29; }
+${badgeColors.map((c, i) => `button[data-tone="${i ? "dark" : "light"}"] { --ink: ${c.keyhole}; --rest: ${c.raised}; --hover: ${c.hover}; --press: ${c.pressed}; }`).join("\n")}
 svg { display: block; width: 80%; height: 80%; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { button { transition: none; } }
 `
@@ -106,8 +106,8 @@ function make(): HTMLElement {
   const b = document.createElement("button")
   b.type = "button"
   b.tabIndex = -1
-  b.setAttribute("aria-label", "Deadbolt")
-  b.title = "Deadbolt"
+  b.title = "Show Deadbolt options"
+  b.setAttribute("aria-label", b.title)
   b.append(keyholeSvg())
   // The field keeps focus: a press here is about it.
   b.addEventListener("mousedown", (e) => {

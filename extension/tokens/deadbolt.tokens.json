@@ -1,0 +1,116 @@
+{
+  "palette": {
+    "base": [
+      [0.975, 0.005],
+      [0.185, 0.006]
+    ],
+    "raised": [
+      [0.99, 0.005],
+      [0.217, 0.007]
+    ],
+    "tray": [
+      [0.96, 0.006],
+      [0.249, 0.008]
+    ],
+    "hover": [
+      [0.93, 0.007],
+      [0.279, 0.008]
+    ],
+    "selected": [
+      [0.915, 0.008],
+      [0.294, 0.009]
+    ],
+    "pressed": [
+      [0.908, 0.008],
+      [0.301, 0.009]
+    ],
+    "primary": [
+      [0.24, 0.008],
+      [0.93, 0.006]
+    ],
+    "quiet": [
+      [0.44, 0.009],
+      [0.8, 0.009]
+    ],
+    "faint": [
+      [0.55, 0.01],
+      [0.65, 0.01]
+    ],
+    "ok": [
+      [0.46, 0.09, 160],
+      [0.86, 0.11, 160]
+    ],
+    "warn": [
+      [0.46, 0.1, 68],
+      [0.84, 0.14, 78]
+    ],
+    "danger": [
+      [0.38, 0.1, 20],
+      [0.78, 0.12, 30]
+    ],
+    "focus": [
+      [0.48, 0.17, 265],
+      [0.81, 0.09, 265]
+    ],
+    "keyhole": [
+      [0.55, 0.185, 28],
+      [0.72, 0.16, 28]
+    ]
+  },
+  "geometry": {
+    "shell": 14,
+    "inset": 3,
+    "row": 44,
+    "tile": 28,
+    "tileRadius": 7,
+    "band": 28,
+    "corner": 300,
+    "gap": 0,
+    "offer": 320,
+    "compact": 64,
+    "dot": 28,
+    "badge": 24,
+    "shadowRoom": 24,
+    "chip": {
+      "height": 26,
+      "radius": 9,
+      "tile": 18,
+      "tileRadius": 5,
+      "padLeft": 4,
+      "padRight": 11,
+      "gap": 6
+    }
+  },
+  "type": {
+    "meta": 11,
+    "secondary": 12,
+    "body": 13,
+    "card": 17,
+    "page": 22
+  },
+  "motion": {
+    "open": 0.25,
+    "openCorner": 0.24,
+    "reflow": 0.4,
+    "rowOut": 0.25,
+    "rowIn": 0.3,
+    "foldOut": 0.25,
+    "foldIn": 0.38,
+    "ringIn": 0.45,
+    "ringOut": 0.3,
+    "ringFlash": 0.9,
+    "frameMode": 0.38,
+    "frameSize": 0.37,
+    "leave": 0.25,
+    "leaveTravel": 0.5,
+    "fieldTravel": 0.3,
+    "fieldSize": 0.22,
+    "fadeIn": 180,
+    "fadeOut": 150,
+    "control": 200,
+    "openAfter": 350,
+    "grace": 300,
+    "replay": 150,
+    "saved": 900
+  }
+}

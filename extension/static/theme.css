@@ -1,20 +1,4 @@
-/* Deadbolt's extension pages, drawn like the Deadbolt app (crates/app), which
-   is built on Rune with rune-theme-opencode. Every value below is copied by
-   hand from the Rune pin in crates/app/Cargo.toml (rev 29b1361, 2026-10-30):
-
-   - colours and shadows: themes/opencode/assets/theme.json (the `v2-*`
-     tokens, as themes/opencode/src/lib.rs maps them onto rune-kit's Palette
-     and Elevation);
-   - type, radii and motion: themes/opencode/src/lib.rs (`Type`, `Radius`,
-     `Motion`), and crates/app/src/view/theme.rs for the app's own styles;
-   - controls: crates/rune-kit/src (actions.rs buttons, text_input.rs,
-     switch.rs, radio.rs) and the app's rows (crates/app/src/vault/mod.rs).
-
-   The fonts are the app's: Inter (rune-theme-opencode's InterVariable.ttf,
-   pinned at its 14pt optical size and subset to Latin, Greek and Cyrillic)
-   and IBM Plex Mono (converted to WOFF2, otherwise unchanged), both under the
-   SIL Open Font License (fonts/*-LICENSE.txt). On a Rune bump, re-read those
-   files and update this block. */
+@import "./theme.generated.css";
 
 @font-face {
   font-family: "Inter";
@@ -37,53 +21,50 @@
   font-display: block;
 }
 
-:root {
+:root, .tone-light, .tone-dark {
   color-scheme: light dark;
-  /* Surfaces: the window behind (bg_deep), the card (bg_base), then layers. */
-  --bg-deep: #fafafa;
-  --bg: #ffffff;
-  --layer-01: #fafafa;
-  --layer-02: #f2f2f2;
-  --layer-03: #eeeeee;
-  --layer-04: #dbdbdb;
-  --border: #0000001a;
-  --border-muted: #00000014;
-  --border-strong: #00000033;
-  --border-weak: #dbdbdb;
-  /* Rune's border_focus is #7698fd, 2.7:1 on white: a little deeper here, so
-     the focus ring has 3:1 against the light surfaces (WCAG 1.4.11). */
-  --focus: #5b7ef9;
-  --hover: #0000000a;
-  --pressed: #00000014;
-  --text: #161616;
-  --text-strong: #171717;
-  --muted: #5c5c5c;
-  --faint: #808080;
-  /* Text in the faint tone: Rune's text_faint (#808080) is under 4.5:1 on
-     white and on a selected row, so text takes these instead (WCAG AA). */
-  --text-faint: #666666;
-  --icon: #3a3a3a;
-  --icon-muted: #808080;
-  --icon-faint: #aeaeae;
-  --accent: #3b5cf6;
-  --text-accent: #3b5cf6;
-  /* The Contrast button (bg_contrast, text_contrast) and its overlays. */
-  --contrast: #242424;
-  --on-contrast: #ffffff;
-  --contrast-hover: #ffffff1f;
-  --contrast-pressed: #ffffff3d;
-  /* The Neutral button and text field fill (bg_button_neutral). */
-  --button: #ffffff;
-  --knob: #f2f2f2;
-  --danger: #b82d35;
-  --danger-bg: #fcecebff;
-  --danger-border: #f2bbb7;
-  --success: #198b43;
-  /* Success as text: #198b43 is under 4.5:1 on success_bg. */
-  --text-success: #167a3b;
-  --success-bg: #e7f9ea;
-  --warning: #cb9f34;
-  --warning-bg: #fefaec;
+  --bg-deep: var(--color-base);
+  --bg: var(--color-raised);
+  --layer-01: var(--color-base);
+  --layer-02: var(--color-tray);
+  --layer-03: var(--color-hover);
+  --layer-04: var(--color-pressed);
+  --hover: var(--color-hover);
+  --pressed: var(--color-pressed);
+  --text: var(--color-primary);
+  --text-strong: var(--color-primary);
+  --muted: var(--color-quiet);
+  --faint: var(--color-quiet);
+  --text-faint: var(--color-quiet);
+  --icon: var(--color-primary);
+  --icon-muted: var(--color-quiet);
+  --icon-faint: var(--color-faint);
+  --focus: var(--color-focus);
+  --accent: var(--color-focus);
+  --text-accent: var(--color-focus);
+  --contrast: var(--color-primary);
+  --on-contrast: var(--color-base);
+  --button: var(--color-raised);
+  --knob: var(--color-raised);
+  --danger: var(--color-danger);
+  --success: var(--color-ok);
+  --text-success: var(--color-ok);
+  --warning: var(--color-warn);
+  --border: color-mix(in srgb, var(--text) 14%, transparent);
+  --border-muted: color-mix(in srgb, var(--text) 8%, transparent);
+  --border-weak: var(--border);
+  --border-strong: color-mix(in srgb, var(--text) 24%, transparent);
+  --contrast-hover: color-mix(in oklch, var(--contrast) 97%, var(--on-contrast));
+  --contrast-pressed: color-mix(in oklch, var(--contrast) 95%, var(--on-contrast));
+  --danger-bg: color-mix(in oklch, var(--danger) 6%, var(--bg));
+  --danger-border: color-mix(in oklch, var(--danger) 30%, var(--bg));
+  --success-bg: color-mix(in oklch, var(--success) 6%, var(--bg));
+  --warning-bg: color-mix(in oklch, var(--warning) 6%, var(--bg));
+  --band-text: var(--text);
+  --band-site: var(--muted);
+  --tag: var(--layer-02);
+  --tag-hover: var(--hover);
+  --tag-text: var(--muted);
   --brand: #f02e29;
   /* Elevation (v2-elevation-*). */
   --shadow-xs: #0000000a 0 1px 2px -0.5px, #00000006 0 0.5px 1.5px 0, #0000000d 0 1px 3px 0;
@@ -111,46 +92,11 @@
   /* Motion: Rune's controls settle in about 200 ms, overlays 240, disclosures
      300 (critically damped springs); this curve is that shape. */
   --settle: cubic-bezier(0.2, 0.9, 0.3, 1);
-  --control: 200ms;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg-deep: #080808;
-    --bg: #161616;
-    --layer-01: #242424;
-    --layer-02: #2e2e2e;
-    --layer-03: #3a3a3a;
-    --layer-04: #5c5c5c;
-    --border: #ffffff1a;
-    --border-muted: #ffffff14;
-    --border-strong: #ffffff33;
-    --border-weak: #282828;
-    --hover: #ffffff0f;
-    --pressed: #ffffff1a;
-    --text: #fafafa;
-    --text-strong: #ededed;
-    --muted: #aeaeae;
-    --faint: #808080;
-    --text-faint: #a3a3a3;
-    --icon: #dbdbdb;
-    --icon-muted: #808080;
-    --icon-faint: #5c5c5c;
-    --text-accent: #a2bcff;
-    --contrast: #5c5c5c;
-    --on-contrast: #ffffff;
-    --contrast-hover: #0000003d;
-    --contrast-pressed: #00000066;
-    --button: #ffffff0f;
-    --danger: #f17471;
-    --danger-bg: #461516;
-    --danger-border: #97252b;
-    --success: #6bd586;
-    --text-success: #6bd586;
-    --focus: #7698fd;
-    --success-bg: #14361d;
-    --warning: #f2cf76;
-    --warning-bg: #4b4025;
+    --weight-strong: 530;
     --shadow-xs: #0000000f 0 1px 2px -0.5px, #00000014 0 0.5px 1.5px 0, #0000001a 0 1px 3px 0;
     --elevation-raised: #0000004d 0 2px 4px 0, #0000004d 0 1px 2px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
     --elevation-floating: #0000004d 0 8px 16px 0, #0000004d 0 4px 8px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
@@ -170,7 +116,7 @@
 
 /* Rune's `ui` style: Inter 13 at 440, a 20px line, -0.04px tracking. */
 html {
-  font: var(--weight) 13px/20px var(--sans);
+  font: var(--weight) var(--type-body)/20px var(--sans);
   letter-spacing: var(--tracking);
   color: var(--text);
   background: var(--bg);
@@ -220,7 +166,7 @@ svg {
 code,
 kbd {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--type-secondary);
   font-weight: 400;
   letter-spacing: 0;
 }
@@ -255,7 +201,7 @@ code {
 /* A section's name: Rune's `small_medium` (11/530), muted, as the app's
    "Security" and vault headings. */
 .label {
-  font-size: 11px;
+  font-size: var(--type-meta);
   line-height: 12px;
   font-weight: var(--weight-medium);
   letter-spacing: var(--tracking-small);
@@ -264,7 +210,7 @@ code {
 
 .error {
   color: var(--danger);
-  font-size: 12px;
+  font-size: var(--type-secondary);
 }
 
 /* Buttons: rune-kit's Large push button (28 tall, 14 across, an 8px radius,
@@ -282,7 +228,7 @@ code {
   background-color: var(--button);
   box-shadow: var(--elevation-button);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: pointer;
@@ -301,18 +247,17 @@ code {
 }
 
 .btn.primary {
-  background-color: var(--contrast);
-  background-image: linear-gradient(#ffffff33, #ffffff00);
+  background: var(--contrast);
   box-shadow: var(--elevation-contrast);
   color: var(--on-contrast);
 }
 
 .btn.primary:hover {
-  background-image: linear-gradient(var(--contrast-hover), var(--contrast-hover)), linear-gradient(#ffffff33, #ffffff00);
+  background: var(--contrast-hover);
 }
 
 .btn.primary:active {
-  background-image: linear-gradient(var(--contrast-pressed), var(--contrast-pressed)), linear-gradient(#ffffff33, #ffffff00);
+  background: var(--contrast-pressed);
 }
 
 .btn[disabled] {
@@ -330,7 +275,7 @@ code {
   align-items: center;
   gap: 4px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--type-secondary);
   font-weight: var(--weight-medium);
   color: var(--muted);
   border-radius: var(--radius-sm);
@@ -406,7 +351,7 @@ code {
   place-items: center;
   background: var(--layer-02);
   color: var(--icon);
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: var(--weight-medium);
 }
 
@@ -429,7 +374,7 @@ code {
   place-items: center;
   background: var(--layer-02);
   color: var(--icon);
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: var(--weight-medium);
   letter-spacing: 0;
   line-height: 1;
@@ -505,12 +450,12 @@ code {
 }
 
 .switch-row .title {
-  font-size: 13px;
+  font-size: var(--type-body);
   font-weight: var(--weight-medium);
 }
 
 .switch-row .sub {
-  font-size: 12px;
+  font-size: var(--type-secondary);
   line-height: 18px;
   letter-spacing: 0;
   color: var(--muted);
@@ -575,7 +520,16 @@ input[role="switch"]:checked::after {
   *,
   *::before,
   *::after {
-    animation-name: fade-in !important;
-    transition-property: opacity, color, background-color !important;
+    animation: none !important;
+    transition: none !important;
   }
+}
+
+@media (prefers-contrast: more) {
+  :root, .tone-light, .tone-dark { --muted: var(--text); --text-faint: var(--text); --border: var(--text); }
+}
+
+@media (forced-colors: active) {
+  button, input, select { border: 1px solid ButtonText; }
+  :focus-visible, .row.active { outline: 2px solid Highlight !important; outline-offset: -2px; }
 }

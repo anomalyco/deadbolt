@@ -1,8 +1,9 @@
 // The corner save/update offer surface: compact pill, expanded card, and tucked dot.
 
+import { geometry } from "../ui/geometry.generated"
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
 import { h, ICONS, svg, type Dwell, type Entry } from "../ui/dom"
-import { morphLabel } from "../ui/motion"
+import { MENU_MOTION, morphLabel } from "../ui/motion"
 import { offerTitle } from "../ui/offer"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
@@ -15,19 +16,19 @@ const DOT_STAYS_MS = 20_000
 const OFFER_REOPENED_MS = 8000
 /** The offer's compact pill is this tall; its dot this wide. */
 export const ROW = 36
-const DOT = 28
+const DOT = geometry.dot
 /** The pointer resting on the pill this long opens it. */
-const OPEN_AFTER_MS = 350
+const OPEN_AFTER_MS = MENU_MOTION.openAfter
 /** Leaving the open offer closes it after this grace. */
-const COLLAPSE_GRACE_MS = 300
+const COLLAPSE_GRACE_MS = MENU_MOTION.grace
 /** Reopened from the dot under the pointer, it waits this long before opening further. */
 const REOPEN_SETTLES_MS = 500
 /** Pointer events this soon after the frame changed size may be the browser replaying an old position. */
-export const REPLAY_MS = 150
+export const REPLAY_MS = MENU_MOTION.replay
 /** The pill and the dot cross-fade over this long (menu.css). */
 const CROSSFADE_MS = 260
 /** How long a pill says how it went before it goes. */
-export const FILLED_STAYS_MS = 900
+export const FILLED_STAYS_MS = MENU_MOTION.saved
 /** "Saving…" stays in the Save button at least this long, so it can be read. */
 const SAVING_READS_MS = 520
 

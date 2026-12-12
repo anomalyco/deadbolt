@@ -6,6 +6,8 @@
 // list's (before), the union box, or the chip's (landed), so the host's two
 // jumps and this layout always agree.
 
+import { shellShadow } from "../ui/shadow"
+import { geometry } from "../ui/geometry.generated"
 import type { SurfaceMode } from "../messages"
 import { CHIP, CURTAIN_MS, curtainAt, ease, lerp, type Box, type CurtainPlan, type CurtainState, type FoldPlan } from "../ui/curtain"
 import { avatar, h, icon } from "../ui/dom"
@@ -35,20 +37,12 @@ export interface LiftHost extends CurtainHost {
 }
 
 /** The row's highlight's corners (menu.css .highlight): the chip's at the pick, before they turn into the pill's. */
-const ROW_RADIUS = 6
+const ROW_RADIUS = geometry.rowRadius
 /** How long a lifted chip or corner fold waits for the content script's plan before it just lands. */
 const PLAN_WAITS_MS = 300
 export const px = (v: number) => `${Math.round(v * 100) / 100}px`
 
-/** The shell's shadow while it tucks or folds (SHADOW in content/inline/dom.ts, faded by `k`). */
-const dark = () => matchMedia("(prefers-color-scheme: dark)").matches
-export function shellShadow(k: number): string {
-  if (k <= 0.001) return "none"
-  const a = (v: number) => (v * k).toFixed(3)
-  return dark()
-    ? `0 0 0 0.5px rgba(255,255,255,${a(0.16)}), 0 -0.5px 0 rgba(255,255,255,${a(0.06)}), 0 4px 8px rgba(0,0,0,${a(0.3)}), 0 8px 16px rgba(0,0,0,${a(0.3)})`
-    : `0 0 0 0.5px rgba(0,0,0,${a(0.12)}), 0 4px 8px rgba(0,0,0,${a(0.08)}), 0 8px 16px rgba(0,0,0,${a(0.04)})`
-}
+export { shellShadow } from "../ui/shadow"
 /** The chip's own shadow while it travels: the floating elevation the frame takes over once it lands. */
 const chipShadow = () => shellShadow(1)
 
@@ -303,7 +297,7 @@ function drawChip(
     top: px((H - ts) / 2),
     width: px(ts),
     height: px(ts),
-    borderRadius: px(lerp(7, CHIP.tileRadius, lw)),
+    borderRadius: px(lerp(geometry.tileRadius, CHIP.tileRadius, lw)),
     fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 9.5, lw)),
   })
   Object.assign(label.style, {

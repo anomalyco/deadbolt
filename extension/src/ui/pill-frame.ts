@@ -55,7 +55,7 @@ function stepFold(s: Record<Edge, Spring>, moving: boolean) {
  * .pill), or shorter on a short field, the pill scaled down to it by `k`
  * so it never crosses the field's border (db:reveal says which).
  */
-export const pillBox = { height: CHIP.height, k: 1, maxWidth: 260, tone: null as "light" | "dark" | null }
+export const pillBox = { height: Number(CHIP.height), k: 1, maxWidth: 260, tone: null as "light" | "dark" | null }
 
 /** The chip's place on its field, as db:reveal says it: its height, its widest, and the field's ground. */
 export function setPillGeometry({ pillHeight, pillMax, pillTone }: { pillHeight?: unknown; pillMax?: unknown; pillTone?: unknown }) {
