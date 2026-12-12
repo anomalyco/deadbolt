@@ -158,26 +158,25 @@ export class Onboarding {
     this.go({ kind: "progress", flow: "create", title: "Creating your vault", steps: [["Protecting your passphrase", "active"], [`Creating ${FIRST_VAULT}`, "pending"]] })
     try {
       const made = await ask<{ vault: string; kit: string }>("create", { passphrase, name: deviceName() })
-      this.go({ kind: "progress", flow: "create", title: "Vault created", steps: [] })
-      await new Promise((r) => setTimeout(r, 900))
       this.go({ kind: "kit", kit: made.kit })
     } catch (err) {
       this.go({ kind: "create" }, { text: failureLine("create", (err as Error).message), danger: false })
     }
   }
 
-  /** The save step: what the words are for, the numbered grid (four columns, six rows), and two actions. */
+  /** The save step: what the words are for, the numbered grid (in reading order), and two actions. */
   private kit(kit: string): HTMLElement {
     const list = kit.split(/\s+/)
     const grid = h("div", { class: "kit", "aria-label": "Recovery kit" }, ...list.map((word, i) => h("span", {}, h("span", { class: "n" }, String(i + 1)), word)))
     const copy = button("Copy", false, true)
+    const countdown = h("span", { class: "copy-time" })
     let copiedAt = 0
     const copied = list.join(" ")
     const tick = () => {
       const left = KIT_LIFETIME_MS - (Date.now() - copiedAt)
-      if (left > 0) return void (copy.textContent = `Copied · clears in ${clock(left)}`)
+      if (left > 0) return void (countdown.textContent = `Copied · clears in ${clock(left)}`)
       this.clearCopy(copied)
-      copy.textContent = "Copy"
+      countdown.textContent = ""
     }
     copy.addEventListener("click", () => {
       void navigator.clipboard.writeText(copied).then(
@@ -202,7 +201,7 @@ export class Onboarding {
       grid.replaceChildren()
       this.done()
     })
-    return page(panel(heading("Recovery kit", "Your way back if every device is lost. Shown once."), grid, this.noticeLine(), h("div", { class: "row-actions halves" }, copy, saved)))
+    return page(panel(heading("Recovery kit", "Your way back if every device is lost. Shown once."), grid, this.noticeLine(), h("div", { class: "row-actions halves" }, copy, saved), countdown))
   }
 
   /** Takes the copied words off the clipboard if they're still what it holds. */
@@ -265,8 +264,6 @@ export class Onboarding {
     this.go({ kind: "progress", flow: "join", title: "Joining", steps: [[`Found ${joined.inviter}`, "found"], ["Protecting your passphrase", "active"]] })
     try {
       await ask("join-finish", { passphrase })
-      this.go({ kind: "progress", flow: "join", title: `Joined ${joined.vault}`, about: `Synced from ${joined.inviter}.`, steps: [] })
-      await new Promise((r) => setTimeout(r, 1200))
       this.done()
     } catch (err) {
       this.go({ kind: "passphrase", joined }, { text: failureLine("join", (err as Error).message), danger: false })

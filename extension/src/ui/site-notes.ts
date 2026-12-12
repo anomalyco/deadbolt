@@ -2,6 +2,7 @@
 // its row in Settings and the bar under the header while a recording runs or
 // waits, and "Saving is off for acme.com", which undoes Never for this site.
 
+import { confirmAction } from "./destructive"
 import type { LearnReply, RecordedReply, Recording } from "../messages"
 import { h, send } from "./dom"
 
@@ -105,7 +106,7 @@ export function recordControl(tab: () => number | undefined, announce: (text: st
         }),
       )
       const remove = h("button", { class: "btn", type: "button" }, "Delete")
-      remove.addEventListener("click", () => void act(remove, { type: "db:popup-recorded", action: "delete" }, () => announce("Deleted the recording.")))
+      confirmAction(remove, `Delete the recording of ${done.host}?`, "Delete recording", () => act(remove, { type: "db:popup-recorded", action: "delete" }, () => announce("Deleted the recording.")))
       return bar.replaceChildren(
         h("span", { class: "record-text" }, `Recorded ${done.steps} ${done.steps === 1 ? "step" : "steps"} on `, h("span", { class: "mono" }, done.host)),
         h("span", { class: "record-actions" }, download, remove),

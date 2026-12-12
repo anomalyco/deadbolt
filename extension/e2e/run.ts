@@ -3733,7 +3733,7 @@ async function pickSignsIn() {
     {
       const p = await popup(run, site)
       await p.getByRole("button", { name: "Settings", exact: true }).click()
-      const toggle = p.getByRole("switch", { name: "Offer to sign in" })
+      const toggle = p.getByRole("switch", { name: "Automatic sign-in" })
       // The switch takes its state from storage as it opens.
       check(!!(await until("the popup's switch reads on", () => toggle.isChecked(), 4000)), "the popup's Settings show Offer to sign in, on")
       await toggle.uncheck()
@@ -4515,7 +4515,7 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
       return null
     }, 15_000)
     if (!offer) return void (await diagnose(fillsRun, fillsPage, "appleWidget fills-only offer"))
-    const fillsSub = (await offer.locator("button.row .sub").first().textContent()) ?? ""
+    const fillsSub = (await offer.locator("button.row .verb").first().textContent()) ?? ""
     check(fillsSub.startsWith("Fill only"), `a mismatched subdomain keeps the corner offer fills-only, and its row says so (${fillsSub})`)
     await settled(offer)
     await offer.locator("button.row").first().click()
@@ -4635,7 +4635,7 @@ async function googleAccount() {
   const rows = async (path: string) => {
     await page.goto(path)
     const menu = await menuOn(page, 'input[name="Passwd"]')
-    return menu ? ((await menu.locator("button.row .sub").allTextContents()) ?? []).map((t) => t.trim()) : null
+    return menu ? ((await menu.locator("button.row .title").allTextContents()) ?? []).map((t) => t.trim()) : null
   }
   try {
     const google = `http://accounts.google.test:${server.port}/v3/signin/challenge/pwd`
@@ -6521,6 +6521,7 @@ async function learnAndNever() {
 
     const again = await popup(run, site)
     await again.locator(".record-bar[data-state=done] button", { hasText: "Delete" }).click()
+    await again.getByRole("button", { name: "Delete recording", exact: true }).click()
     check(!!(await until("Delete removes it", async () => (await again.locator(".record-bar[data-state=done]").count()) === 0)), "Delete removes the recording")
     await again.close()
     check((await hostLog(run)).some((r) => r.type === "learn-delete" && r.session === recorded), "and the host deletes its log")

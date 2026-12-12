@@ -27,7 +27,6 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
       ]
     : [
         h("div", { class: "line" }, h("span", { class: "muted" }, offer.update ? "Site" : "Username"), h("span", { class: "value" }, offer.update ? offer.site : offer.username)),
-        h("div", { class: "line" }, h("span", { class: "muted" }, offer.update ? "New password" : "Password"), h("span", { class: "value dots" }, "••••••••••")),
       ]
   const card = h(
     "section",
@@ -70,7 +69,7 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
   later.addEventListener("click", () => void choose("later", later))
   save.addEventListener("click", () => void choose("save", save))
   asNew?.addEventListener("click", () => void choose("new", asNew))
-  card.append(h("div", { class: "buttons" }, never, later, asNew, save))
+  card.append(h("div", { class: "buttons" }, later, asNew, save), never)
   return card
 }
 

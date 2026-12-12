@@ -34,8 +34,8 @@ main {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 40px;
-  padding: 0 10px 0 16px;
+  height: var(--size-row);
+  padding: 0 4px 0 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--rule);
 }
@@ -68,8 +68,8 @@ main {
 }
 
 .top .icon-button {
-  width: 26px;
-  height: 26px;
+  width: var(--size-row);
+  height: var(--size-row);
   border-radius: 7px;
 }
 
@@ -88,13 +88,6 @@ main {
 
 .body {
   background: var(--surface);
-}
-
-.body.leaving {
-  position: absolute;
-  left: 0;
-  right: 0;
-  pointer-events: none;
 }
 
 /* ---- Not ready (locked, a new browser, no helper): a title, a line, one action ---- */
@@ -318,8 +311,10 @@ main {
 
 /* Keep Copy username quieter than Fill until hovered. */
 .account .icon-button {
-  width: 26px;
-  height: 26px;
+  position: relative;
+  z-index: 2;
+  width: 32px;
+  height: 32px;
   border-radius: 7px;
   margin-right: -4px;
 }
@@ -639,11 +634,6 @@ main {
   font-weight: var(--weight-medium);
 }
 
-.offer .dots {
-  letter-spacing: 0.08em;
-  color: var(--muted);
-}
-
 .offer .buttons {
   display: flex;
   justify-content: flex-end;
@@ -652,8 +642,9 @@ main {
 }
 
 /* Never for this site: a quiet way out, away from Save. */
-.offer .buttons .link {
-  margin-right: auto;
+.offer > .link {
+  align-self: flex-end;
+  margin-top: 8px;
   font-size: var(--type-meta);
   color: var(--text-faint);
 }
@@ -884,3 +875,27 @@ main {
   display: flex;
   justify-content: space-between;
 }
+
+.account { position: relative; isolation: isolate; }
+.account[hidden], .site-filter + .list > [hidden] { display: none; }
+.account > .btn { position: static; min-width: 76px; transform: none; }
+.account > .btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  cursor: pointer;
+}
+.account:has(.btn:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+.account > .btn:focus-visible { outline: none; }
+.site-filter {
+  margin: 0 16px 8px;
+  width: calc(100% - 32px);
+  padding: 6px 8px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--well);
+  color: var(--text);
+  font: inherit;
+}
+.site-filter:focus-visible { outline: 2px solid var(--focus); }

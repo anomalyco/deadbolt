@@ -6,6 +6,7 @@
 // pages whose fields can't be filled: the host copies those itself, marked as
 // a secret and cleared after a while.
 
+import { signInEnabled } from "./auth-state"
 import { displayIdentity, intent, verbs } from "./ui/intent"
 import { ownVault, type FormsChanged, type PickReply, type PopupForms, type PopupReply, type Status, type StatusChanged } from "./messages"
 import type { Account } from "./protocol"
@@ -15,7 +16,7 @@ import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
 import { cardRow, identityRow, noAddressesRow, type FormRowHost } from "./ui/forms"
-import { animateTo, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
+import { MENU_MOTION, MORPH_CSS } from "./ui/motion"
 import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
 import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store"
@@ -37,6 +38,8 @@ let rendered = ""
 let icons: IconSettings = { menu: false, vault: true }
 /** The settings show in place of the site's logins. */
 let settingsOpen = false
+let automatic = false
+let revision = 0
 /** The control to give focus back to once the popup has repainted (its data-focus), as a repaint replaces every element. */
 let refocus: string | null = null
 /** Settings just opened: its first control takes focus on the next paint. */
@@ -79,7 +82,7 @@ function settingsBody(status: Status): HTMLElement {
     "section",
     { class: "site settings" },
     h("div", { class: "section-head" }, h("span", { class: "label" }, "Signing in")),
-    signInRow(announce),
+    signInRow(automatic, announce),
     h("div", { class: "section-head" }, h("span", { class: "label" }, "Appearance")),
     ...appearanceRows(icons, announce),
     h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
@@ -274,7 +277,9 @@ function accountRow(a: Account, reply: PopupReply, primary: () => boolean, index
     },
     icon("copy"),
   )
-  if (!a.username) copy.setAttribute("disabled", "")
+  copy.dataset.focus = `copy-${a.ref}`
+  fill.dataset.focus = `pick-${a.ref}`
+  fill.setAttribute("aria-label", `${verbs[action]} · ${displayIdentity(a)}`)
   // "Sign in with Google · alex@gmail.com" for a login that signs in with another account.
   const via = a.signIn ? `Sign in with ${provider(a.signIn.provider).name}${a.signIn.account ? ` · ${a.signIn.account}` : ""}` : ""
   const vault = multiVault ? a.vault : ""
@@ -284,7 +289,7 @@ function accountRow(a: Account, reply: PopupReply, primary: () => boolean, index
     { class: "account" },
     tileFor(a, index),
     h("div", { class: "account-text" }, h("div", { class: "account-title" }, displayIdentity(a)), h("div", { class: "account-sub" }, sub)),
-    copy,
+    a.username ? copy : null,
     fill,
   )
   copy.addEventListener("click", async () => {
@@ -302,6 +307,8 @@ function accountRow(a: Account, reply: PopupReply, primary: () => boolean, index
     if (reply?.ok) return window.close()
     fill.removeAttribute("disabled")
     showError(reply?.message || "Couldn't fill.")
+    const error = document.getElementById("error")
+    if (error && row.isConnected) row.after(error)
   })
   return row
 }
@@ -334,6 +341,34 @@ const formRows: FormRowHost = {
   write: (text) => writeClipboard(text),
 }
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
+
+let filter = ""
+let filterScope = ""
+function loginGroup(reply: PopupReply, primary: () => boolean, multiVault: boolean) {
+  const rows = reply.accounts.map((a, i) => accountRow(a, reply, primary, i, multiVault))
+  const section = group("Logins", "", rows)
+  if (rows.length <= 5) return section
+  const search = h("input", { type: "search", class: "site-filter", placeholder: "Filter this site", "aria-label": "Filter this site", "data-focus": "filter" })
+  const empty = h("p", { class: "empty", role: "status" }, "No matching logins")
+  const primaryRow = rows.some(row => row.querySelector(".primary"))
+  const update = () => {
+    filter = search.value
+    const query = filter.trim().toLowerCase()
+    let found = false
+    for (const row of rows) {
+      row.hidden = !row.querySelector(".account-text")?.textContent?.toLowerCase().includes(query)
+      row.querySelector(".btn")?.classList.toggle("primary", primaryRow && !row.hidden && !found)
+      if (!row.hidden) found = true
+    }
+    empty.hidden = found
+  }
+  section.querySelector(".list")!.before(search)
+  section.append(empty)
+  search.value = filter
+  search.addEventListener("input", update)
+  update()
+  return section
+}
 
 /** A named list of rows; `aside`: what its head says on the right ("Into Stripe"). */
 function group(label: string, aside: string, rows: HTMLElement[], asideId?: string): HTMLElement {
@@ -382,7 +417,7 @@ function siteBody(reply: PopupReply): HTMLElement | null {
   }
   const logins = () =>
     reply.accounts.length
-      ? [group("Logins", "", reply.accounts.map((a, i) => accountRow(a, reply, primary, i, multiVault))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
+      ? [loginGroup(reply, primary, multiVault), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
       : // A checkout's cards or an active first-login save offer say enough on their own.
         checkout || reply.offer
         ? []
@@ -462,10 +497,18 @@ function settingsButton(): HTMLElement {
 }
 
 async function render(changed = false) {
+  const request = ++revision
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  tabId = tab?.id
+  if (revision !== request) return
+  const id = tab?.id
+  const [reply, setting] = await Promise.all([
+    id === undefined ? null : send<PopupReply>({ type: "db:popup-load", tabId: id }),
+    settingsOpen ? signInEnabled() : automatic,
+  ])
+  if (revision !== request) return
+  tabId = id
+  automatic = setting
   void record.refresh()
-  const reply = tabId === undefined ? null : await send<PopupReply>({ type: "db:popup-load", tabId })
   paint(reply, changed)
 }
 
@@ -484,12 +527,18 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // Status pushes re-render; skip it when nothing visible changed. The tab and
   // the page's host count: switching tabs, or a host-only page (no site yet),
   // is another popup's worth of rows.
-  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
+  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.signsIn, reply?.documentId, automatic, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
   const first = rendered === ""
   const switchedView = !first && settingsOpen !== paintedSettings
   paintedSettings = settingsOpen
   rendered = key
+  const scope = JSON.stringify([tabId, reply?.site, status.state])
+  if (scope !== filterScope) filter = ""
+  filterScope = scope
+  const focused = document.activeElement
+  const selection = focused instanceof HTMLInputElement && focused.type === "search" ? [focused.selectionStart, focused.selectionEnd] : null
+  refocus ??= (focused as HTMLElement | null)?.dataset.focus ?? null
   // Built only for a paint that happens: Settings takes Record's one row, and a login's tile its one reveal.
   const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
@@ -502,13 +551,20 @@ function paint(reply: PopupReply | null, changed: boolean) {
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
   const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable && !reply?.passkey ? reply?.site || reply?.host || "" : ""
-  const topAside = hostLabel ? h("span", { class: "top-site" }, hostLabel) : null
-
-  const oldBody = root.querySelector<HTMLElement>(".body")
-  const oldTop = oldBody?.offsetTop ?? 0
-  const prevScrollY = switchedView ? window.scrollY : 0
-  // Re-attaching oldBody resets its scrollable lists' scrollTop to 0 unless saved.
-  const oldListScrolls = oldBody ? [...oldBody.querySelectorAll<HTMLElement>(".list")].map((el) => [el, el.scrollTop] as const) : []
+  // The header and recording controls have a lifetime independent of page reports.
+  let header = root.querySelector<HTMLElement>(".top")
+  if (!header) {
+    header = h("header", { class: "top" }, h("span", { class: "logo", "aria-hidden": "true" }, icon("keyhole")), h("h1", { class: "brand" }, "Deadbolt"), h("span", { class: "top-site" }), settingsButton())
+    root.append(header, record.bar)
+  }
+  const aside = header.querySelector<HTMLElement>(".top-site")!
+  aside.textContent = hostLabel
+  aside.hidden = !hostLabel
+  const gear = header.querySelector("button")!
+  gear.classList.toggle("on", settingsOpen)
+  gear.setAttribute("aria-pressed", String(settingsOpen))
+  const scrolls = new Map(Array.from(root.querySelectorAll<HTMLElement>(".group"), group =>
+    [group.querySelector(".label")?.textContent, group.querySelector(".list")?.scrollTop ?? 0] as const))
   const body2 = h(
     "div",
     { class: "body" },
@@ -526,38 +582,31 @@ function paint(reply: PopupReply | null, changed: boolean) {
             DEADBOLT_NATIVE && openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
-  root.replaceChildren(
-    h("header", { class: "top" }, h("span", { class: "logo", "aria-hidden": "true" }, icon("keyhole")), h("h1", { class: "brand" }, "Deadbolt"), topAside, settingsButton()),
-    record.bar,
-    ...(reply?.unreachable && !settingsOpen ? [refreshBar()] : []),
-    body2,
-    ...(open ? [h("footer", { class: "bottom" }, open)] : []),
-    ...(ownVault(status) && status.state === "ready" && !settingsOpen ? [deviceFooter(() => void render(true))] : []),
-  )
-  if (switchedView && prevScrollY > 0 && typeof window.scrollTo === "function") window.scrollTo(0, 0)
-  // Keyboard focus stays on the button that repainted the popup, not on the page's body.
-  if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })
+  for (const child of Array.from(root.children)) if (child !== header && child !== record.bar) child.remove()
+  if (reply?.unreachable && !settingsOpen) root.append(refreshBar())
+  root.append(body2)
+  if (open) root.append(h("footer", { class: "bottom" }, open))
+  if (ownVault(status) && status.state === "ready" && !settingsOpen) root.append(deviceFooter(() => void render(true)))
+  if (switchedView) {
+    window.scrollTo(0, 0)
+    body2.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: MENU_MOTION.fadeIn, easing: "ease-out" })
+  } else {
+    for (const group of body2.querySelectorAll<HTMLElement>(".group")) {
+      const list = group.querySelector(".list")
+      if (list) list.scrollTop = scrolls.get(group.querySelector(".label")?.textContent) ?? 0
+    }
+  }
+  if (refocus) {
+    const control = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(refocus)}"]`)
+    control?.focus({ preventScroll: true })
+    if (selection && control instanceof HTMLInputElement) control.setSelectionRange(selection[0], selection[1])
+  }
   refocus = null
   // Settings opens on its first control, so the keys work at once.
   if (focusSettings) {
     focusSettings = false
     root.querySelector<HTMLElement>(".settings input, .settings button")?.focus({ preventScroll: true })
   }
-  // The first paint is at rest. After that, a whole new state is softened:
-  // the old one blurs, shrinks and fades out over the new one as it comes in,
-  // on the same frame, never waiting for the exit.
-  if (first || !oldBody) return
-  oldBody.classList.add("leaving")
-  oldBody.style.top = `${oldTop - prevScrollY}px`
-  root.append(oldBody)
-  for (const [el, top] of oldListScrolls) if (top > 0) el.scrollTop = top
-  const out = animateTo(oldBody, reducedMotion() ? { opacity: "0" } : { opacity: "0", filter: "blur(4px)", transform: "scale(0.96)" }, 0.25, { fill: false })
-  if (out) out.finished.then(() => oldBody.remove(), () => oldBody.remove())
-  else oldBody.remove()
-  body2.animate(
-    reducedMotion() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, filter: "blur(4px)", transform: "scale(0.96)" }, { opacity: 1, filter: "blur(0px)", transform: "none" }],
-    timing(0.3),
-  )
 }
 
 // The settings, here or in another popup, show at once; a switch toggled here keeps its focus through the repaint.
@@ -574,6 +623,13 @@ chrome.runtime.onMessage.addListener((message: StatusChanged | FormsChanged | { 
 
 // Escape closes Settings and gives the gear its focus back, as Done does.
 document.addEventListener("keydown", (event) => {
+  if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
+    const input = root.querySelector<HTMLInputElement>(".site-filter")
+    if (input) {
+      event.preventDefault()
+      input.focus()
+    }
+  }
   if (event.key !== "Escape" || !settingsOpen) return
   event.preventDefault()
   settingsOpen = false
