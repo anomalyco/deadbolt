@@ -14,6 +14,10 @@ pub enum FillState {
     Pending,
     /// The login filled, and the form waits for the person's own submit.
     Filled,
+    /// The password was committed, but the browser did not confirm a complete fill.
+    Saved,
+    /// Committed before filling; the person still needs to submit the form.
+    FilledAndSaved,
     /// The login filled and was submitted; the next page hasn't said more.
     Submitted,
     /// The page shows the person signed in.
@@ -44,6 +48,8 @@ pub enum FillReason {
     Denied,
     /// It took too long.
     Expired,
+    /// No eligible new-password form, or it changed during approval.
+    NoForm,
     /// No browser tab shows the site's sign-in.
     NoTab,
     /// The only tab showing it isn't visible.
@@ -89,9 +95,12 @@ impl FillStatus {
         match self.state {
             FillState::Pending | FillState::Submitted => false,
             FillState::Needs2fa => self.reason != Some(FillReason::AppPush),
-            FillState::Filled | FillState::SignedIn | FillState::Captcha | FillState::Refused => {
-                true
-            }
+            FillState::Saved
+            | FillState::FilledAndSaved
+            | FillState::Filled
+            | FillState::SignedIn
+            | FillState::Captcha
+            | FillState::Refused => true,
         }
     }
 }
@@ -107,6 +116,29 @@ pub enum BrowserLogin {
         request: String,
         origin: String,
         conn: u64,
+    },
+    /// Inspect only visible top-level password creation forms.
+    PasswordProbe {
+        request: String,
+        origin: String,
+        conn: u64,
+    },
+    /// Recheck the original form after human approval, before writing the vault.
+    PasswordPrepare {
+        request: String,
+        origin: String,
+        tab: i64,
+        document: String,
+        username: String,
+        create: bool,
+    },
+    /// Only on the chosen enrolled watch, and only after durable commit.
+    PasswordFill {
+        request: String,
+        origin: String,
+        tab: i64,
+        document: String,
+        password: super::Secret,
     },
     /// Bring `tab` (still on `origin`) and its browser window forward so the
     /// person can inspect the login page before answering Deadbolt's card.
@@ -140,6 +172,10 @@ pub enum LoginReport {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         truncated: Option<bool>,
+    },
+    /// Only the pinned profile may answer the post-approval check.
+    PasswordReady {
+        field: Option<crate::browser::FieldRules>,
     },
     /// How the sign-in it was told to go with stands.
     Status {

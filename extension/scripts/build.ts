@@ -14,19 +14,23 @@ const root = join(import.meta.dir, "..")
 // native host (e2e/fake-host.py), so its build talks to one (DEADBOLT_NATIVE,
 // bg/host.ts); `--e2e-device <dir>` is an e2e build of the extension as it
 // ships, its own device (e2e/device.ts), with a fast passphrase KDF.
+// `--native` (`bun run build:native`) builds that native-host extension into
+// dist-native/ for real use: the daemon's agent sign-ins and new-password
+// fills (`deadbolt browser-fill`, `deadbolt browser-set-password`) reach a
+// browser only through it.
 //
 // The extension's vault is crates/ext-core built to WebAssembly into wasm/
 // (scripts/wasm.sh); a build makes it when it's missing, or with --wasm.
 const e2eArg = process.argv.indexOf("--e2e")
 const deviceArg = process.argv.indexOf("--e2e-device")
 const e2e = e2eArg > 0 ? process.argv[e2eArg + 1] : deviceArg > 0 ? process.argv[deviceArg + 1] : undefined
-const native = e2eArg > 0
+const native = e2eArg > 0 || process.argv.includes("--native")
 const safariArg = process.argv.indexOf("--safari")
 const isSafari = safariArg > 0
 const safariOutArg = isSafari && process.argv[safariArg + 1] && !process.argv[safariArg + 1].startsWith("-")
   ? process.argv[safariArg + 1]
   : undefined
-const outdir = isSafari ? (safariOutArg ?? join(root, "dist-safari")) : (e2e ?? join(root, "dist"))
+const outdir = isSafari ? (safariOutArg ?? join(root, "dist-safari")) : (e2e ?? join(root, native ? "dist-native" : "dist"))
 const chromiumEntries = ["background", "content", "passkey-hook", "popup", "menu", "vault", "offscreen", "vault-worker"].map((name) =>
   join(root, "src", `${name}.ts`),
 )
@@ -73,7 +77,7 @@ async function buildChromium() {
   const release = process.env.DEADBOLT_VERSION
   if (release) Object.assign(manifest, releaseVersion(release))
   await writeFile(join(outdir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n")
-  console.log(`built ${chromiumEntries.length} entries -> ${e2e ? outdir : "dist/"}${e2e ? (native ? " (e2e, fake host)" : " (e2e, device)") : ""}`)
+  console.log(`built ${chromiumEntries.length} entries -> ${e2e ? outdir : native ? "dist-native/" : "dist/"}${e2e ? (native ? " (e2e, fake host)" : " (e2e, device)") : ""}`)
 }
 
 async function buildSafari() {

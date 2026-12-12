@@ -996,3 +996,50 @@ fn legacy_timestamps_decode_and_note_used_updates_frecency_order() {
     assert!(s.bump_filled(&a, before.last_at + 120).unwrap());
     assert!(s.usage()[&a.to_string()].score > before.score);
 }
+
+#[test]
+fn password_plan_commits_once_and_keeps_history_in_secret_fields() {
+    let mut s = loaded();
+    let origin = "https://example.com";
+    let field = Default::default();
+    let plan = PasswordPlan::create(&s, origin, None, "Example", "alex").unwrap();
+    assert!(list(&s, origin).unwrap().1.is_empty());
+    let first = plan.commit(&mut s, &field).unwrap();
+    let login = &list(&s, origin).unwrap().1[0].login;
+    assert!(PasswordPlan::update(&s, "https://other.example", login).is_err());
+    let stale = PasswordPlan::update(&s, origin, login).unwrap();
+    let second = PasswordPlan::update(&s, origin, login)
+        .unwrap()
+        .commit(&mut s, &field)
+        .unwrap();
+    assert_ne!(first, second);
+    assert!(stale.commit(&mut s, &field).is_err());
+    let (_, item) = find_owned(&s, login, &site(origin).unwrap()).unwrap();
+    assert!(value(&item, "password") == Some(second.expose()));
+    assert_eq!(value(&item, "username"), Some("alex"));
+    assert!(item.password_changed.is_some());
+    assert!(
+        item.fields
+            .iter()
+            .any(|(name, f)| name.starts_with("password-history-")
+                && f.kind == FieldType::Secret
+                && f.value.as_str() == first.expose())
+    );
+    let weak = deadbolt_proto::daemon::SiteField {
+        max_length: Some(4),
+        ..Default::default()
+    };
+    assert!(
+        PasswordPlan::update(&s, origin, login)
+            .unwrap()
+            .commit(&mut s, &weak)
+            .is_err()
+    );
+    assert_eq!(
+        find_owned(&s, login, &site(origin).unwrap())
+            .unwrap()
+            .1
+            .password_entry,
+        item.password_entry
+    );
+}

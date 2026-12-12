@@ -59,7 +59,7 @@ use crate::protocol::{
     Reference, Reply, ResolvedSecret, Tier, Verify,
 };
 
-pub(in crate::daemon) use confirm::Confirm;
+pub(in crate::daemon) use confirm::{Confirm, ConfirmSlot};
 use hub::*;
 
 /// How long an `Ask` waits for the person to answer.

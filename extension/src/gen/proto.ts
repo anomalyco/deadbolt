@@ -187,7 +187,16 @@ export type CredentialSignal =
     }
 
 /** Where a browser sign-in stands, as its caller hears it. */
-export type FillState = "pending" | "filled" | "submitted" | "signed_in" | "needs_2fa" | "captcha" | "refused"
+export type FillState =
+  | "pending"
+  | "filled"
+  | "saved"
+  | "filled_and_saved"
+  | "submitted"
+  | "signed_in"
+  | "needs_2fa"
+  | "captcha"
+  | "refused"
 
 /** Why a sign-in needs more, or was refused. */
 export type FillReason =
@@ -196,6 +205,7 @@ export type FillReason =
   | "passkey"
   | "denied"
   | "expired"
+  | "no_form"
   | "no_tab"
   | "tab_hidden"
   | "ambiguous_tab"
@@ -229,6 +239,10 @@ export type LoginReport =
       truncated?: boolean
     }
   | {
+      kind: "password-ready"
+      field: FieldRules | null
+    }
+  | {
       kind: "status"
       state: FillState
       reason?: FillReason | null
@@ -244,6 +258,29 @@ export type BrowserLogin =
       request: string
       origin: string
       conn: number
+    }
+  | {
+      step: "password-probe"
+      request: string
+      origin: string
+      conn: number
+    }
+  | {
+      step: "password-prepare"
+      request: string
+      origin: string
+      tab: number
+      document: string
+      username: string
+      create: boolean
+    }
+  | {
+      step: "password-fill"
+      request: string
+      origin: string
+      tab: number
+      document: string
+      password: Secret
     }
   | {
       step: "focus"
