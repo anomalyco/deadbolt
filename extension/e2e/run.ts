@@ -6042,6 +6042,9 @@ async function formsShapes() {
     await Bun.sleep(400)
     await page.keyboard.type("Berlin")
     await page.keyboard.press("Escape")
+    // The city menu can still have rows during its exit fade. Don't take
+    // that retiring frame for the next field's menu.
+    await until("the city menu closes", () => !extensionFrame(page, "menu.html"))
     const menu = await formsMenu(run, page, "#vn", "/forms/labels")
     if (menu && (await pickRow(menu, "Home")) === "ok") {
       const got = await values(page, ["vn", "nn", "str", "plz", "ort", "bl", "land"])
