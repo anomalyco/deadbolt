@@ -28,7 +28,7 @@ import { FILLED_STAYS_MS, OFFER_RADIUS, renderOffer, REPLAY_MS } from "./menu/of
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
-import { createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
+import { completePill, createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
 import { cardLine, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
 // Set once the background accepts a token from the parent window.
@@ -998,11 +998,12 @@ function showNotice(notice: Extract<MenuLoadReply, { kind: "notice" }>) {
   label.style.maxWidth = chipLabelMax()
   // A chip like a pick's: its own ground, the field's where it has one (db:pill-geometry).
   const mark = h("span", { class: "offer-tile", "aria-hidden": "true" }, icon("keyhole"))
-  const pill = h("div", { class: `pill ok chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}`, title: notice.title }, mark, label)
+  const pill = h("div", { class: `pill chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}`, title: notice.title }, mark, label)
   document.body.append(pill)
   announce(notice.label)
   // Laid out at its place on the field before its size goes: the frame springs onto the chip, not off it.
   placePill()
+  completePill({ pill, tile: mark })
   report()
   setTimeout(() => done(), FILLED_STAYS_MS + 600)
 }
@@ -1027,8 +1028,8 @@ function showOffer(offer: Extract<MenuLoadReply, { kind: "offer" }>) {
       leaveLikeSave,
       async confirm(row, mark, result) {
         const chip = foldInto(liftHost, row, mark, result)
-        chip.pill.classList.add("ok")
         await chip.landed
+        completePill(chip)
       },
       press,
       relax,

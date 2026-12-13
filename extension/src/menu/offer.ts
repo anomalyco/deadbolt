@@ -2,9 +2,10 @@
 
 import { geometry } from "../ui/geometry.generated"
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
-import { h, icon, svg, type Dwell, type Entry } from "../ui/dom"
+import { h, icon, type Dwell, type Entry } from "../ui/dom"
 import { MENU_MOTION, morphLabel, reducedMotion } from "../ui/motion"
 import { offerControls, offerTitle } from "../ui/offer"
+import { countdownRing } from "../ui/ring"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
 const OFFER_STAYS_MS = 12_000
@@ -19,8 +20,6 @@ const COMPACT_HEIGHT = geometry.compact
 const DOT = geometry.dot
 /** The compact card and the expanded account picker share one shell. */
 export const OFFER_RADIUS = geometry.shell
-/** The dot uses the same corners as a row. */
-const DOT_RADIUS = geometry.rowRadius
 /** The pointer resting on the card this long opens it. */
 const OPEN_AFTER_MS = MENU_MOTION.openAfter
 /** Leaving the open offer closes it after this grace. */
@@ -34,26 +33,11 @@ const CROSSFADE_MS = 260
 /** How long a pill says how it went before it goes. */
 export const FILLED_STAYS_MS = MENU_MOTION.saved
 
-/** Start at twelve o'clock, running anticlockwise so the gap grows clockwise. */
-const RING_PATH = "M12 1A11 11 0 0 0 12 23A11 11 0 0 0 12 1Z"
-
-const RING = `<svg class="offer-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="track" d="${RING_PATH}"/><path class="left" pathLength="1" d="${RING_PATH}"/></svg>`
-
 /** Deadbolt's mark in the ring of its time left: `tile` is the mark alone, and `drain` sets how much is left (1 to 0). */
 export function timedMark() {
   const tile = h("span", { class: "offer-tile" }, icon("keyhole"))
-  const el = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(RING), tile)
-  const left = el.querySelector<SVGPathElement>(".left")!
-  let drawn = 1
-  const drain = (k: number) => {
-    if (k === drawn) return
-    drawn = k
-    // Whole, it is the closed path, with no seam where its ends would meet.
-    left.style.strokeDasharray = k < 1 ? "1" : ""
-    left.style.strokeDashoffset = (1 - k).toFixed(4)
-    // Nothing left is no ring at all, not the round end of one.
-    left.style.visibility = k > 0 ? "" : "hidden"
-  }
+  const { svg, drain } = countdownRing(geometry.chip.tile, geometry.chip.tileRadius)
+  const el = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg, tile)
   return { el, tile, drain }
 }
 
@@ -162,7 +146,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     section.inert = next === "dot"
     details.inert = next !== "open"
     dot.inert = next !== "dot"
-    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT_RADIUS : OFFER_RADIUS })
+    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? geometry.dotRadius : OFFER_RADIUS })
     // The card and the dot cross-fade (inside the frame): the dwell counts
     // from when that's over, as after a move.
     if (fromDot || next === "dot") {

@@ -891,7 +891,7 @@ export class Passkeys {
         if (choice.action === "fallback") this.finish(p, FALLBACK)
         else if (choice.action === "cancel") this.finish(p, fail("NotAllowedError"))
       }, (err) => this.finish(p, err === GONE ? fail("NotAllowedError") : errorReply(err)))
-      return { ok: true }
+      return { ok: true, continues: true }
     }
     try {
       if (await this.deliver(p, await this.assert(p, passkey, challenge, rpId, userVerification))) return { ok: true }

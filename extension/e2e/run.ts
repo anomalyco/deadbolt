@@ -2022,7 +2022,7 @@ async function savedInPage(scheme: Scheme) {
     check(!!compact && !!expanded && compact.x === expanded.x && compact.y === expanded.y, "expansion leaves the Save target in place")
     await target.click()
     await until("Save in the page saves", async () => (await hostLog(run)).some((r) => r.type === "save" && (r.entry as { username?: string })?.username === "surface@acme.test"))
-    check(!!(await until("the surface folds into a Saved pill", async () => (await surface!.locator(".pill.ok").count().catch(() => 0)) > 0)), "the surface folds into a Saved pill")
+    check(!!(await until("Saved lands with a check", async () => (await surface!.locator(".pill.ok .offer-tile .pill-badge svg").count().catch(() => 0)) === 1)), "the Saved pill checks the keyhole tile")
     await Bun.sleep(300)
     await shotAround(page, `surface-saved-${scheme}`, surface)
     check(!!(await until("the pill goes", () => !extensionFrame(page, "menu.html"), 5000)), "and fades out in place")
@@ -3510,7 +3510,7 @@ async function signInSessions() {
   const pillSays = async (label: string) =>
     until(`a pill says ${label}`, async () => {
       const f = extensionFrame(page, "menu.html")
-      return f && ((await f.locator(".pill.ok .pill-label").textContent().catch(() => "")) ?? "").includes(label)
+      return f && ((await f.locator(".pill.ok:has(.pill-badge) .pill-label").textContent().catch(() => "")) ?? "").includes(label)
     })
   const pickLogin = async (username: string) => {
     const menu = await menuOn(page)
@@ -4076,7 +4076,7 @@ async function frameLogins() {
   const pillOn = async (label: string) =>
     until(`a pill says ${label}`, async () => {
       const f = extensionFrame(page, "menu.html")
-      return f && ((await f.locator(".pill.ok .pill-label").textContent().catch(() => "")) ?? "").includes(label) ? f : null
+      return f && ((await f.locator(".pill.ok:has(.pill-badge) .pill-label").textContent().catch(() => "")) ?? "").includes(label) ? f : null
     })
   const wants = async () => (await hostLog(run)).filter((r) => r.type === "fill").map((r) => `${(r.want as string[]).join("+")}@${r.origin}`)
   const fieldBox = () => page.locator("#aid-auth-widget-iFrame").boundingBox()
@@ -5321,6 +5321,7 @@ async function passkeys() {
         if (check(!!r?.ok, `picking it signs in (${r && !r.ok ? r.value : "ok"})`)) {
           await verifyAssertion(r!.value, auth.challenge, credential, "autofill")
           ownOrigin(r!.value, "autofill sign-in")
+          check(!!(await until("the passkey chip gets its check", async () => (await menu.locator(".pill.ok .pill-badge").count().catch(() => 0)) === 1)), "the completed passkey pick checks its tile")
         }
       } else await diagnose(run, page, "passkey menu")
     }

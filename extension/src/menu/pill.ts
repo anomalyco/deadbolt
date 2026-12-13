@@ -1,14 +1,14 @@
 // Settling picked accounts and reporting the result.
 
 import type { FlowState, PickReply, SurfaceMode } from "../messages"
-import { h } from "../ui/dom"
-import { morphLabel, SHRINK_WAITS_MS } from "../ui/motion"
+import { h, icon } from "../ui/dom"
+import { MENU_MOTION, morphLabel, reducedMotion, SHRINK_WAITS_MS, spring } from "../ui/motion"
 import { whenWide } from "../ui/pill-frame"
-import { flashTile, ringIfSlow, type Ring } from "../ui/ring"
-import { badge, type Chip } from "./curtain-view"
+import { ringIfSlow, type Ring } from "../ui/ring"
+import type { Chip } from "./curtain-view"
 import { FILLED_STAYS_MS } from "./offer"
 
-/** A pill's rim lighting as its fill lands, or fails: up quickly, then cooling. */
+/** A failed pill's rim lighting: up quickly, then cooling. */
 const PILL_FLASH_MS = 1100
 /** A filled field chip rests this long with its check before it goes. */
 const FILLED_RESTS_MS = 700
@@ -17,6 +17,24 @@ export const FAILED_STAYS_MS = 1800
 /** How long a continuing corner pill waits between steps, and in total, before quietly stopping. */
 export const FLOW_IDLE_MS = 8_000
 export const FLOW_MAX_MS = 20_000
+
+/** Once the tile lands (and any waiting ring closes), check it and pulse its ground together. */
+export function completePill({ pill, tile }: Pick<Chip, "pill" | "tile">) {
+  pill.classList.add("ok")
+  const check = h("span", { class: "pill-badge", "aria-hidden": "true" }, icon("check"))
+  tile.append(check)
+  if (reducedMotion() || typeof tile.animate !== "function") return
+  check.animate([{ opacity: 0, scale: "0.6" }, { opacity: 1, scale: "1" }], spring(0.28))
+  flashTile(tile)
+}
+
+function flashTile(tile: HTMLElement) {
+  const ground = getComputedStyle(tile).backgroundColor
+  tile.animate(
+    [{ backgroundColor: ground }, { backgroundColor: "color-mix(in srgb, var(--text-success) 30%, transparent)", offset: 0.25 }, { backgroundColor: ground }],
+    { duration: MENU_MOTION.ringFlash * 1000, easing: "ease-out" },
+  )
+}
 
 export interface FlowEvent {
   state: FlowState
@@ -92,13 +110,9 @@ export interface PillHost {
 }
 
 export function createPillController(p: PillHost) {
-  /**
-   * The pill's own answer as its fill lands, or doesn't: a thin green rim
-   * inside its edge lights and cools. A failure's red rim stays (menu.css
-   * .pill.failed), so this only lights it.
-   */
-  function land(ok: boolean) {
-    const glow = h("span", { class: `pill-glow${ok ? "" : " failed"}`, "aria-hidden": "true" })
+  /** The red rim stays (menu.css .pill.failed), so this only lights it. */
+  function lightFailure() {
+    const glow = h("span", { class: "pill-glow failed", "aria-hidden": "true" })
     p.surface.append(glow)
     glow
       .animate([{ opacity: 0, easing: "ease-out" }, { opacity: 1, offset: 0.18, easing: "cubic-bezier(.2,.7,.3,1)" }, { opacity: 0 }], PILL_FLASH_MS)
@@ -196,10 +210,8 @@ export function createPillController(p: PillHost) {
       flow?.cancel()
       return void (ringed ?? answered())?.stop()
     }
-    const showOk = (withFlash: boolean, warning?: string) => {
-      chip.pill.classList.add("ok")
-      badge(chip.tile)
-      if (withFlash) flashTile(chip.tile)
+    const showOk = (warning?: string) => {
+      completePill(chip)
       if (!warning) {
         setTimeout(() => p.done(), corner ? FILLED_STAYS_MS + 450 : FILLED_RESTS_MS)
         return
@@ -216,6 +228,8 @@ export function createPillController(p: PillHost) {
       }
       settle(chip.label, warning, true, armDone)
     }
+    const succeed = (ring: Ring | null, warning?: string) =>
+      ring ? ring.close(() => showOk(warning)) : showOk(warning)
     const showFailed = (raw?: string, activeRing: Ring | null = ringed) => {
       const message = raw || "Couldn't fill. Try again."
       activeRing?.stop()
@@ -223,7 +237,7 @@ export function createPillController(p: PillHost) {
       // The reason outlives the pill where someone debugging looks for it (no page data: the background's own words).
       console.info(`Deadbolt: couldn't fill. ${message}`)
       chip.label.title = message
-      if (corner) land(false)
+      if (corner) lightFailure()
       // A failure needs an explicit next step. A retry only reopens the chooser.
       const retry = !corner && p.canRetry && !!p.retry
       chip.pill.setAttribute("role", "button")
@@ -238,14 +252,15 @@ export function createPillController(p: PillHost) {
       settle(chip.label, retry ? "Failed · Retry" : "Failed · Dismiss", false)
     }
     if (reply?.ok) {
-      if (passkey) return
+      // A passphrase prompt takes over the pick before the passkey is used.
+      if (passkey && reply.continues) return ringed?.stop()
       p.relax()
-      p.announce?.((corner && !fills) || reply.submitted === true ? "Continuing sign-in" : "Filled")
+      p.announce?.(passkey ? "Passkey used" : (corner && !fills) || reply.submitted === true ? "Continuing sign-in" : "Filled")
       if (corner && reply.continues && flow) {
         const early = flow.peek()
         if (early) {
           const r = ringed ?? answered()
-          if (early.state === "done") return r ? r.close(() => showOk(false)) : showOk(true)
+          if (early.state === "done") return succeed(r)
           if (early.state === "failed") return showFailed(early.message, r)
           r?.stop()
           return p.done()
@@ -259,13 +274,12 @@ export function createPillController(p: PillHost) {
         const end = await flow.wait(flowIdleMs, flowMaxMs)
         const activeRing = stopEager ? stopEager() : answered()
         if (!chip.label.isConnected) return void activeRing?.stop()
-        if (end?.state === "done") return activeRing ? activeRing.close(() => showOk(false)) : showOk(true)
+        if (end?.state === "done") return succeed(activeRing)
         if (end?.state === "failed") return showFailed(end.message, activeRing)
         activeRing?.stop()
         return p.done()
       }
-      if (ringed) return ringed.close(() => showOk(false, reply.warning))
-      return showOk(true, reply.warning)
+      return succeed(ringed, reply.warning)
     }
     flow?.cancel()
     showFailed(reply?.message, ringed)

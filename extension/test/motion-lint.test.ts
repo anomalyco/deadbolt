@@ -9,7 +9,7 @@ import { foldInto } from "../src/menu/fold-view"
 import { geometry } from "../src/ui/geometry.generated"
 import { inFrame } from "../src/ui/motion"
 import { timedMark } from "../src/menu/offer"
-import { createFlowChannel, createPillController } from "../src/menu/pill"
+import { completePill, createFlowChannel, createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { ring, ringCloseMs, ringIfSlow, WAITS_MS } from "../src/ui/ring"
 
@@ -24,7 +24,7 @@ const setLayout = (el: HTMLElement, width: number, height: number, rect?: Partia
     ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {} }) as DOMRect
 }
 
-/** Parses `H` and `V` coordinates of `twiceRound` and checks no edge inverts backwards around its corner radius. */
+/** Check that the straight edges of a clockwise ring never turn back around its corners. */
 function assertNonInvertedRoundedRect(d: string) {
   const rect = /^M([\d.-]+) ([\d.-]+)H([\d.-]+)A([\d.-]+) ([\d.-]+) 0 0 1 ([\d.-]+) ([\d.-]+)V([\d.-]+)A[\d.-]+ [\d.-]+ 0 0 1 ([\d.-]+) ([\d.-]+)H([\d.-]+)A[\d.-]+ [\d.-]+ 0 0 1 ([\d.-]+) ([\d.-]+)V([\d.-]+)/.exec(d)
   expect(rect).not.toBeNull()
@@ -88,7 +88,7 @@ describe("motion lint: ring geometry, deferral, and close velocity", () => {
     expect(firedGone).toBe(false)
   })
 
-  test("ring() clamps huge borderRadius so twiceRound never produces inverted arcs", () => {
+  test("ring() clamps huge borderRadius so the perimeter never has inverted arcs", () => {
     const tile = document.createElement("span")
     tile.style.borderRadius = "999px"
     setLayout(tile, 18, 18)
@@ -455,6 +455,23 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
       Element.prototype.attachShadow = origAttach
     }
   })
+})
+
+test("a reduced-motion completion puts one static check on the tile", () => {
+  mockReducedMotion(true)
+  const pill = document.createElement("div")
+  const tile = timedMark().tile
+  pill.append(tile)
+  document.body.append(pill)
+  const animate = Element.prototype.animate
+  try {
+    Element.prototype.animate = () => { throw new Error("unexpected completion motion") }
+    completePill({ pill, tile })
+    expect(pill.classList.contains("ok")).toBe(true)
+    expect(tile.querySelectorAll(".pill-badge svg")).toHaveLength(1)
+  } finally {
+    Element.prototype.animate = animate
+  }
 })
 
 describe("motion lint: continuous corner pill flow & CornerPills tracker", () => {
@@ -832,15 +849,18 @@ describe("the save offer's time left", () => {
     const left = mark.el.querySelector<SVGPathElement>(".offer-ring .left")!
     const track = mark.el.querySelector<SVGPathElement>(".offer-ring .track")!
     expect(mark.el.contains(mark.tile)).toBe(true)
-    // One closed path for both, from the top's centre and anticlockwise, so what's left is its start and empties clockwise.
-    expect(left.getAttribute("d")).toBe(track.getAttribute("d"))
-    expect(left.getAttribute("d")).toMatch(/^M12 1A11 11 0 0 0 12 23A11 11 0 0 0 12 1Z$/)
+    // The same clockwise lap as a pending fill, closed at twelve o'clock.
+    const path = left.getAttribute("d")!
+    expect(path).toBe(track.getAttribute("d")!)
+    assertNonInvertedRoundedRect(path)
+    expect(path).toMatch(/^M11 0\.625H15A6\.375 .+H11Z$/)
+    expect(mark.el.querySelector(".offer-ring")?.getAttribute("stroke-width")).toBe("1.25")
     expect(left.getAttribute("pathLength")).toBe("1")
     // Whole: no dashes, so no seam where the path's ends meet.
     expect(left.style.strokeDasharray).toBe("")
     mark.drain(0.6)
     expect(left.style.strokeDasharray).toBe("1")
-    expect(Number(left.style.strokeDashoffset)).toBeCloseTo(0.4, 4)
+    expect(Number(left.style.strokeDashoffset)).toBeCloseTo(-0.4, 4)
     expect(left.style.visibility).toBe("")
     mark.drain(0)
     expect(left.style.visibility).toBe("hidden")

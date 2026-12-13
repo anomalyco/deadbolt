@@ -26,6 +26,7 @@ export const geometry = {
   "trayRadius": 11,
   "rowRadius": 8,
   "tileRadius": 8,
+  "dotRadius": 10,
   "chrome": 37,
   "compact": 85
 } as const

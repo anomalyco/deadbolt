@@ -136,7 +136,8 @@ body {
 }
 
 .row .avatar,
-.pill .avatar {
+.pill .avatar,
+.pill .offer-tile {
   position: relative;
 }
 
@@ -286,22 +287,22 @@ body.held *::after {
   line-height: 18px;
 }
 
-/* The fill landed: a check on the tile's corner, ringed in the chip's ground. */
+/* Keep the keyhole clear and the check's 1px surround inside the pill's 4px inset. */
 .pill-badge {
   position: absolute;
-  right: -3px;
+  right: -4px;
   bottom: -3px;
   display: grid;
   place-items: center;
-  width: 11px;
-  height: 11px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: var(--text-success);
   color: var(--chip);
-  box-shadow: 0 0 0 1.5px var(--chip);
+  box-shadow: 0 0 0 1px var(--chip);
 }
 
-.pill-badge svg {
+.pill .pill-badge svg {
   width: 8px;
   height: 8px;
   stroke-width: 3.4;
@@ -321,14 +322,18 @@ body.held *::after {
   height: var(--chip-tile);
 }
 
-/* The pill's rim lighting as its fill lands, or fails (menu/pill.ts land): a thin line inside its edge. */
+/* Paint the stem over the badge's surround where their antialiased edges meet. */
+.pill .offer-tile > .keyhole {
+  z-index: 1;
+}
+
+/* A failed pick lights a thin red line inside the pill's edge. */
 .pill-glow {
   position: absolute;
   inset: 0;
   opacity: 0;
-  --glow: var(--rim-ok);
   border-radius: var(--chip-radius);
-  box-shadow: inset 0 0 0 1px var(--glow);
+  box-shadow: inset 0 0 0 1px var(--rim-error);
   pointer-events: none;
   will-change: opacity;
 }
@@ -338,10 +343,6 @@ body.held *::after {
 .pill.failed {
   transition: background-color 300ms var(--settle), color 300ms var(--settle), box-shadow 300ms var(--settle);
   box-shadow: inset 0 0 0 1px var(--rim-error);
-}
-
-.pill-glow.failed {
-  --glow: var(--rim-error);
 }
 
 .pill-label {
@@ -383,7 +384,7 @@ body.save .surface {
 }
 
 body[data-offer="dot"] .surface {
-  border-radius: var(--size-row-radius);
+  border-radius: var(--size-dot-radius);
 }
 
 /* Only the tray's clip changes height. The row and secondary actions keep
@@ -415,19 +416,21 @@ body[data-offer="dot"] .surface {
   text-overflow: ellipsis;
 }
 
-/* One optical origin for the draining arc and the travelling mark. The
-   arc sits outside the mark's box without taking space in the band. */
+/* The countdown surrounds a chip-sized plate. The smaller band mark
+   shares its corner centres and grows into the plate during the fold. */
 .offer-mark {
+  --mark-inset: calc((var(--chip-tile) - var(--size-mark)) / 2);
   position: relative;
   flex: none;
-  width: var(--size-mark);
-  height: var(--size-mark);
+  width: var(--chip-tile);
+  height: var(--chip-tile);
+  border-radius: var(--chip-tile-radius);
   display: grid;
   place-items: center;
 }
 
 .band .offer-mark {
-  margin-inline-start: -4.5px;
+  margin-inline-start: calc(-4.5px - var(--mark-inset));
 }
 
 .offer-tile {
@@ -435,7 +438,7 @@ body[data-offer="dot"] .surface {
   place-items: center;
   width: var(--size-mark);
   height: var(--size-mark);
-  border-radius: var(--chip-tile-radius);
+  border-radius: calc(var(--chip-tile-radius) - var(--mark-inset, 0px));
 }
 
 .offer-tile .keyhole {
@@ -444,11 +447,6 @@ body[data-offer="dot"] .surface {
 }
 
 .offer-ring {
-  position: absolute;
-  inset: -3px;
-  width: calc(100% + 6px);
-  height: calc(100% + 6px);
-  stroke-width: 1;
   stroke-linecap: round;
   pointer-events: none;
 }
@@ -493,7 +491,7 @@ body[data-offer="dot"] .surface {
 .dot:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-  border-radius: var(--size-row-radius);
+  border-radius: var(--size-dot-radius);
 }
 
 body[data-offer="dot"] .dot {

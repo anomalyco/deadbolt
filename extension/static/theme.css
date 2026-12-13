@@ -46,7 +46,6 @@
   --mask-mid: color-mix(in srgb, currentColor 67%, transparent);
   --ring-light: color-mix(in srgb, var(--ink-primary) 60%, var(--ink-ok));
   --rim-error: color-mix(in srgb, var(--ink-danger) 75%, transparent);
-  --rim-ok: color-mix(in srgb, var(--ink-ok) 70%, transparent);
 
   --tray-rim: inset 0 0 0 var(--hairline) var(--border-tray);
   --elevation-button: inset 0 0 0 var(--hairline) var(--border-control), 0 1px 2px var(--shadow-key);

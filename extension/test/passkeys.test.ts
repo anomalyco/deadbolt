@@ -944,7 +944,7 @@ describe("passphrase user verification (no Touch ID)", () => {
     void call("get", pageSender(), 5, get({ mediation: "conditional", userVerification: "required" })).then((r) => (seen.reply = r))
     for (let i = 0; i < 20 && !passkeys.menuPasskeys(target, "username").length; i++) await tick()
     expect(passkeys.menuPasskeys(target, "username")).toEqual([{ ref: REF, vault: "Personal", username: "alex" }])
-    expect(await passkeys.menuPick(target, REF)).toEqual({ ok: true })
+    expect(await passkeys.menuPick(target, REF)).toEqual({ ok: true, continues: true })
     const prompt = await prompted()
     expect(prompt).toMatchObject({ kind: "get", passphrase: true, passkeys: [{ ref: REF, username: "alex" }] })
     expect(await passkeys.choose(1, prompt.id, { action: "use", ref: REF, passphrase: PASSPHRASE })).toEqual({ ok: true })

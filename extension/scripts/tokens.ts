@@ -14,8 +14,9 @@ async function emit(path: string, text: string) {
 const { shell, inset, band, chip, row } = geometry
 const trayRadius = shell - inset
 const rowRadius = trayRadius - inset
+const dotRadius = chip.tileRadius + (geometry.dot - chip.tile) / 2
 const chrome = band + 3 * inset
-const sizes = { ...geometry, trayRadius, rowRadius, tileRadius: rowRadius, chrome, compact: chrome + row }
+const sizes = { ...geometry, trayRadius, rowRadius, tileRadius: rowRadius, dotRadius, chrome, compact: chrome + row }
 type Role = keyof typeof palette
 function color(role: Role, mode: number) {
   const [l, c, h = 255, alpha] = palette[role][mode]

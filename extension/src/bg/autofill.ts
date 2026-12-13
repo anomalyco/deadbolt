@@ -442,13 +442,12 @@ export class Autofill {
     if (!t || t.generate || t.notice || (t.only && !t.only.includes(ref))) return refuse("expired", "This menu has expired.")
     const signedIn = await this.passkeys?.menuPick(t, ref)
     if (signedIn) {
-      if (signedIn.ok) {
+      // Only a handoff to the passphrase prompt replaces the pill. A completed
+      // pick keeps it for its check (or error), with the token good only for resize.
+      if (signedIn.ok && signedIn.continues) {
         this.tokens.delete(token)
         await sendToFrame(t.owner ?? t, { type: "db:close-menu", token })
-      }
-      // Failed, the menu stays and its chip says why at its own width. A picked
-      // token still serves the pill's resize (see token), and nothing else.
-      else t.picked = true
+      } else t.picked = true
       return signedIn
     }
     const reply = await this.list(t.origin).catch((err: unknown) => { diag("menu_failed", "inline", failure(err), t.origin); return null })
