@@ -1293,10 +1293,9 @@ export class Autofill {
     return new Set(this.pages.get(tabId)?.keys())
   }
 
-  async popupLoad(tabId: number): Promise<PopupReply> {
-    await this.host.reconnectNow()
+  async popupLoad(tabId: number, page?: Awaited<ReturnType<typeof topTarget>>): Promise<PopupReply> {
+    const { target, url } = page ?? await topTarget(tabId)
     const status = this.host.status
-    const { target, url } = await topTarget(tabId)
     const base: PopupReply = { status, accounts: [], host: url?.hostname }
     if (!target) return { ...base, unfillable: url && /^https?:$/.test(url.protocol) ? "insecure" : "scheme" }
     if (status.state !== "ready") return base

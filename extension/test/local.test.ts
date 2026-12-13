@@ -51,6 +51,22 @@ describe("LocalVault", () => {
     }
   })
 
+  test("popup status checks don't feed back into more loads, but real changes still notify", async () => {
+    let state = "ready"
+    const { off } = offscreen(() => hello(state))
+    const vault = new LocalVault(off)
+    await vault.connect()
+    const events: string[] = []
+    vault.onChange((status, change) => events.push(change ?? status.state))
+    await vault.reconnectNow()
+    expect(events).toEqual([])
+    vault.heard("items")
+    state = "locked"
+    await vault.reconnectNow()
+    await vault.reconnectNow()
+    expect(events).toEqual(["items", "locked"])
+  })
+
   test("a vault that doesn't answer is unavailable, never ready", async () => {
     const off: Offscreen = { request: async () => ({ error: "Deadbolt's vault didn't start." }), lock: async () => {} }
     const vault = new LocalVault(off, async () => {})
