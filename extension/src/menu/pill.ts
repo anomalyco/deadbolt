@@ -2,7 +2,7 @@
 
 import type { FlowState, PickReply, SurfaceMode } from "../messages"
 import { h, icon } from "../ui/dom"
-import { MENU_MOTION, morphLabel, reducedMotion, SHRINK_WAITS_MS, spring } from "../ui/motion"
+import { morphLabel, reducedMotion, SHRINK_WAITS_MS, spring } from "../ui/motion"
 import { whenWide } from "../ui/pill-frame"
 import { ringIfSlow, type Ring } from "../ui/ring"
 import type { Chip } from "./curtain-view"
@@ -10,8 +10,6 @@ import { FILLED_STAYS_MS } from "./offer"
 
 /** A failed pill's rim lighting: up quickly, then cooling. */
 const PILL_FLASH_MS = 1100
-/** A filled field chip rests this long with its check before it goes. */
-const FILLED_RESTS_MS = 700
 /** A pill that says a fill failed stays this long, to be read. */
 export const FAILED_STAYS_MS = 1800
 /** How long a continuing corner pill waits between steps, and in total, before quietly stopping. */
@@ -32,7 +30,7 @@ function flashTile(tile: HTMLElement) {
   const ground = getComputedStyle(tile).backgroundColor
   tile.animate(
     [{ backgroundColor: ground }, { backgroundColor: "color-mix(in srgb, var(--text-success) 30%, transparent)", offset: 0.25 }, { backgroundColor: ground }],
-    { duration: MENU_MOTION.ringFlash * 1000, easing: "ease-out" },
+    { duration: FILLED_STAYS_MS, easing: "ease-out" },
   )
 }
 
@@ -213,7 +211,7 @@ export function createPillController(p: PillHost) {
     const showOk = (warning?: string) => {
       completePill(chip)
       if (!warning) {
-        setTimeout(() => p.done(), corner ? FILLED_STAYS_MS + 450 : FILLED_RESTS_MS)
+        setTimeout(() => p.done(), FILLED_STAYS_MS + (corner ? 450 : 0))
         return
       }
       p.say?.(warning)

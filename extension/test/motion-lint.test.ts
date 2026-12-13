@@ -657,7 +657,7 @@ describe("motion lint: continuous corner pill flow & CornerPills tracker", () =>
   })
 })
 
-test("the picked row fades out under a single moving name, with no flash at lift-off", () => {
+test("the selected row keeps its ink and relinquishes its old focus and highlight at lift-off", () => {
   document.body.innerHTML = `<div id="stage"><main><div class="highlight"></div><button class="row"><span class="avatar">A</span><span class="title">Alex</span><span class="sub">Acme</span><span class="verb">Fill only</span></button></main></div>`
   const stage = document.getElementById("stage")!
   const surface = stage.querySelector("main")!
@@ -665,7 +665,8 @@ test("the picked row fades out under a single moving name, with no flash at lift
   const highlight = surface.querySelector<HTMLElement>(".highlight")!
   const tile = row.querySelector<HTMLElement>(".avatar")!
   const title = row.querySelector<HTMLElement>(".title")!
-  const fading = [highlight, ...row.querySelectorAll<HTMLElement>(".sub, .verb")]
+  const sub = row.querySelector(".sub")!
+  const verb = row.querySelector(".verb")!
   setLayout(row, 308, 48, { left: 6, top: 31 })
   setLayout(tile, 28, 28, { left: 14, top: 41 })
   setLayout(title, 140, 18, { left: 50, top: 37 })
@@ -682,16 +683,37 @@ test("the picked row fades out under a single moving name, with no flash at lift
       chip: { left: 242, top: 7, width: 72, height: 26 }, side: "below",
       union: { left: 0, top: 0, width: innerWidth, height: innerHeight }, reduced: false,
     }))
-    expect(title.style.visibility).toBe("hidden")
+    expect(row.style.visibility).toBe("hidden")
+    expect(highlight.style.visibility).toBe("hidden")
     expect(label.textContent).toBe("Alex")
-    expect(label.style.top).toBe("6px")
-    expect(fading.every(el => Number(el.style.opacity || 1) === 1)).toBe(true)
+    expect(label.style.left).toBe("44px")
+    expect(label.style.top).toBe("7px")
+    const ink = pill.querySelector<HTMLElement>(".carried")!
+    expect(ink.contains(sub) && ink.contains(verb)).toBe(true)
+    expect(ink.style.opacity).toBe("1")
     step(start + 25)
-    expect(fading.every(el => Number(el.style.opacity) > 0 && Number(el.style.opacity) < 1)).toBe(true)
+    expect(Number(ink.style.opacity)).toBeGreaterThan(0)
+    expect(Number(ink.style.opacity)).toBeLessThan(1)
+    expect(parseFloat(surface.style.top)).toBeLessThan(48)
     step(start + 100)
-    expect(fading.every(el => el.style.opacity === "0")).toBe(true)
-    expect(pill.style.opacity).toBe("1")
+    expect(ink.style.opacity).toBe("0")
+    expect(Number(pill.style.opacity || 1)).toBe(1)
+    expect(Number(surface.style.opacity || 1)).toBe(1)
     expect(pill.contains(tile)).toBe(true)
+    // The title and tile centres approach the same baseline without
+    // changing the type size, even in the last subpixel of travel.
+    for (let ms = 100; ms < 420; ms += 10) {
+      step(start + ms)
+      const x = parseFloat(pill.style.left)
+      const p = (x - 6) / (242 - 6)
+      const tileSize = parseFloat(tile.style.height) * Number(tile.style.scale)
+      const mid = parseFloat(tile.style.top) + tileSize / 2
+      const tileX = parseFloat(tile.style.left) + tileSize / 2
+      expect(Math.abs(tileX - (22 - 9 * p))).toBeLessThan(0.03)
+      expect(Math.abs(parseFloat(label.style.top) + 8 - mid + 9 * (1 - p))).toBeLessThan(0.05)
+      expect(Math.abs(parseFloat(label.style.left) - (44 - 16 * p))).toBeLessThan(0.03)
+      expect(label.style.fontSize).toBe("")
+    }
   } finally {
     onCurtainEnd(revision)
     globalThis.requestAnimationFrame = original
@@ -699,8 +721,8 @@ test("the picked row fades out under a single moving name, with no flash at lift
 })
 
 describe("motion lint: corner fold vertical alignment and containment", () => {
-  test("the save question, button and hidden dot never travel with the confirmation", () => {
-    document.body.innerHTML = `<div id="stage"><main id="surface"><section class="offer"><header class="band"><h1 class="offer-title"><span class="offer-tile"></span><span class="question">Save login?</span></h1></header><div class="tray"><div class="offer-row"><button>Save</button></div></div></section><button class="dot"></button></main></div>`
+  test("the save card contracts at once, carrying its mark and trading the question for the answer", () => {
+    document.body.innerHTML = `<div id="stage"><main id="surface"><section class="offer"><header class="band"><h1 class="offer-title"><span class="offer-mark"><svg class="offer-ring"></svg><span class="offer-tile"></span></span><span class="question">Save login?</span></h1></header><div class="tray"><div class="offer-row"><button>Save</button></div></div></section><button class="dot"></button></main></div>`
     const surface = document.getElementById("surface")!
     const stage = document.getElementById("stage")!
     const row = surface.querySelector<HTMLElement>(".band")!
@@ -708,7 +730,8 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
     const title = row.querySelector<HTMLElement>(".question")!
     const dot = surface.querySelector<HTMLElement>(".dot")!
     setLayout(title, 66, 16, { left: 29.5, top: 6 })
-    setLayout(tile, 14, 14, { left: 10, top: 7 })
+    setLayout(tile.parentElement!, 18, 18, { left: 7.5, top: 5 })
+    setLayout(tile, 14, 14, { left: 9.5, top: 7 })
     const original = globalThis.requestAnimationFrame
     let step!: FrameRequestCallback
     globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
@@ -728,16 +751,25 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
       const result = document.querySelector<HTMLElement>(".fold-travel .pill-label")!
       expect(title.style.visibility).not.toBe("hidden")
       expect(dot.style.opacity).toBe("")
-      step(start + 80)
-      expect(Number(surface.style.opacity)).toBeGreaterThan(0)
-      expect(Number(surface.style.opacity)).toBeLessThan(1)
-      expect(Number(result.style.opacity)).toBe(0)
-      expect(tile.style.left).toBe("10px")
-      step(start + 220)
-      expect(Number(surface.style.opacity)).toBe(0)
-      expect(parseFloat(tile.style.left)).toBeGreaterThan(10)
-      expect(Number(result.style.opacity)).toBeGreaterThan(0)
-      expect(Number(result.style.opacity)).toBeLessThan(1)
+      const offer = row.closest<HTMLElement>(".offer")!
+      const mark = tile.closest<HTMLElement>(".offer-mark")!
+      expect(mark.querySelector(".offer-ring")).not.toBeNull()
+      for (const ms of [20, 50, 80, 105, 140, 180, 260, 400, 500]) {
+        step(start + ms)
+        const left = parseFloat(surface.style.left)
+        const right = left + parseFloat(surface.style.width)
+        expect(left).toBeGreaterThan(0)
+        expect(right).toBe(320)
+        expect(parseFloat(surface.style.top)).toBe(0)
+        expect(Number(surface.style.opacity || 1)).toBe(1)
+        expect(left + parseFloat(mark.style.left)).toBeGreaterThan(7.5)
+        const question = Number(offer.style.opacity)
+        const answer = Number(result.style.opacity)
+        expect(question * answer).toBe(0)
+        if (ms < 100) expect(question).toBeGreaterThan(0)
+        if (ms > 120) expect(question).toBe(0)
+        if (ms >= 200) expect(answer).toBe(1)
+      }
       step(start + 850)
       expect(pill.classList.contains("waiting")).toBe(false)
       expect(pill.contains(tile)).toBe(true)
@@ -822,7 +854,7 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
         {
           const tileCy = Number.parseFloat(tile.style.top) + Number.parseFloat(tile.style.height) / 2
           const nameCy = Number.parseFloat(nameClone.style.top) + 16 / 2
-          const t = (2 * Math.PI * ms) / 380
+          const t = (2 * Math.PI * ms) / 360
           const remaining = (1 + t) * Math.exp(-t)
           expect(Math.abs(nameCy - tileCy + 9 * remaining)).toBeLessThanOrEqual(0.51)
         }

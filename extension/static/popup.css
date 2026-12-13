@@ -27,17 +27,6 @@ main {
   padding-right: 0;
 }
 
-.top-site {
-  transition: opacity 150ms ease-in-out;
-}
-
-.top-site[hidden]:not(:empty) {
-  display: block;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity 150ms ease-in-out, visibility 0s 150ms;
-}
-
 .top .icon-button {
   position: relative;
   margin-left: 4px;
@@ -66,9 +55,14 @@ main {
   gap: 8px;
 }
 
-/* showView pins the outgoing column to its measured box for the crossfade. */
+/* Clip changing column heights inside the window's fixed gutters. */
+.view {
+  overflow: clip;
+}
+
 .view-exit {
-  position: fixed;
+  position: absolute;
+  inset-inline: var(--gutter);
   pointer-events: none;
 }
 

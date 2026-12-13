@@ -1,14 +1,8 @@
 import { geometry } from "./geometry.generated"
 import { MENU_MOTION } from "./motion.generated"
 
-// The curtain tuck: a pick's one gesture from the account list to the chip on
-// the field. The list slides back under the field's edge (its last 6px
-// fading, never a box shrinking below the field) while the picked row's tile
-// and title lift out onto the chip and glide into the end of the field.
-//
-// The host holds the union while the backing grows from the menu's
-// origin. Only a field above or to the left needs the backing itself to
-// travel. The host then clips it to the chip without another resize.
+// The host makes room for a single continuous gesture. The frame paints
+// the opaque list and the picked row on the same clock until the chip lands.
 
 export interface Box {
   left: number
@@ -41,9 +35,8 @@ export interface CurtainPlan {
  */
 export type FoldPlan = Pick<CurtainPlan, "menu" | "chip" | "union" | "reduced">
 
-/** Travel and the tuck share one spring; the chip's width and height lead it (seconds, bounce 0). */
+/** List, plate, type and tile all use this spring (seconds, bounce 0). */
 export const TRAVEL = MENU_MOTION.fieldTravel
-export const LEAD = MENU_MOTION.fieldSize
 /** Room around the list and the chip for their shadows. */
 export const SHADOW_ROOM = geometry.shadowRoom
 /** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */
@@ -63,6 +56,11 @@ export function settled(ms: number, duration: number): number {
   const w = (2 * Math.PI) / duration
   const t = ms / 1000
   return 1 - (1 + w * t) * Math.exp(-w * t)
+}
+
+/** Normalize the tail so clipping to the resting box never adds a final pixel step. */
+export function springAt(ms: number, duration: number, end: number): number {
+  return ms >= end ? 1 : settled(ms, duration) / settled(end, duration)
 }
 
 export const lerp = (a: number, b: number, k: number) => a + (b - a) * k
@@ -102,7 +100,7 @@ export function foldBacking(menu: Box, chip: Box, viewport: { width: number; hei
 
 /** Parent and child evaluate the same origin on the same display timestamp. */
 export function backingAt({ menu, union, reduced }: FoldPlan, ms: number): Box {
-  const p = reduced ? Number(ms >= MENU_MOTION.fadeOut) : ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
+  const p = reduced ? Number(ms >= MENU_MOTION.fadeOut) : springAt(ms, TRAVEL, CURTAIN_MS)
   return { ...union, left: lerp(menu.left, union.left, p), top: lerp(menu.top, union.top, p) }
 }
 
@@ -116,62 +114,53 @@ export function landingInsets({ union, chip }: FoldPlan) {
   return { right: union.left + union.width - chip.left - chip.width, top: chip.top - union.top }
 }
 
-/** Where everything is `ms` into the tuck. */
+/** Interpolate the two edges, then derive the size. A pinned edge must stay pinned. */
+export function between(a: Box, b: Box, p: number): Box {
+  const edge = (start: number, end: number) => Math.round(lerp(start, end, p) * 64) / 64
+  const left = edge(a.left, b.left)
+  const top = edge(a.top, b.top)
+  return { left, top, width: edge(a.left + a.width, b.left + b.width) - left, height: edge(a.top + a.height, b.top + b.height) - top }
+}
+
+/** All positions are in the page viewport, including the moving field edge. */
 export interface CurtainState {
-  /** Travel (and the tuck), 0 to 1. */
   p: number
-  /** The chip's width and height lead, 0 to 1. */
-  lw: number
-  /** The list's top, in the viewport. */
   menuTop: number
-  /** The field's edge the list goes under, in the viewport. */
   edge: number
-  menuOpacity: number
-  /** The list's shadow, 1 at rest. */
+  menuInk: number
   shadow: number
-  /** The chip, in the viewport, from `row` (the picked row's box). */
   chip: Box
-  chipOpacity: number
-  /** The chip's scale toward a short field's (chip.height / 26). */
+  chipInk: number
   scale: number
   done: boolean
 }
 
-export function curtainAt(plan: CurtainPlan, row: Box, ms: number, tileInset = 19): CurtainState {
+export function curtainAt(plan: CurtainPlan, row: Box, ms: number): CurtainState {
   const { menu, field, chip, side } = plan
   const below = side === "below"
   const edge = below ? field.top + field.height : field.top
   const k = chip.height / CHIP.height
   if (plan.reduced) {
-    // No travel: the list fades where it is, then the chip fades in at its place.
-    const out = 1 - ease(0, 1, ms / MENU_MOTION.fadeOut)
-    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - MENU_MOTION.fadeOut) / MENU_MOTION.fadeIn), scale: k, done: ms >= REDUCED_CURTAIN_MS }
+    // Fade only the ink. Exchange the plates in the frame between the two fades.
+    const out = 1 - ease(0, MENU_MOTION.fadeOut, ms)
+    const into = ease(MENU_MOTION.fadeOut, REDUCED_CURTAIN_MS, ms)
+    return { p: 1, menuTop: menu.top, edge, menuInk: out, shadow: out, chip, chipInk: into, scale: k, done: ms >= REDUCED_CURTAIN_MS }
   }
-  const p = ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
-  const lw = ms >= CURTAIN_MS ? 1 : settled(ms, LEAD)
-  // Far enough that the list's shadow is under the field too.
-  const gap = below ? menu.top - edge : edge - menu.top - menu.height
-  // The band stays on its baseline while readable. Let the last, faint
-  // part of the shell slip under the field instead of dragging the type.
-  const reach = (menu.height + Math.max(0, gap) + 40) * ease(0.46, 1, p)
-  // Solve the plate around the tile. A leading width must never steer its centre.
-  const scale = lerp(1, k, lw)
-  const endInset = CHIP.padLeft + CHIP.tile / 2
-  const cx = lerp(row.left + tileInset, chip.left + endInset * k, p)
-  const left = cx - lerp(tileInset, endInset, lw) * scale
-  const cy = lerp(row.top + row.height / 2, chip.top + chip.height / 2, p)
-  const width = lerp(row.width, chip.width, lw)
-  const height = lerp(row.height, chip.height, lw)
+
+  const p = springAt(ms, TRAVEL, CURTAIN_MS)
+  // Start at the selected row's velocity. As the other rows clear, feed the
+  // remaining length of the list under the field on the same stroke.
+  const travel = chip.top + chip.height / 2 - (row.top + row.height / 2)
+  const tuck = edge - (below ? menu.top + menu.height + SHADOW_ROOM : menu.top - SHADOW_ROOM)
   return {
     p,
-    lw,
-    menuTop: below ? menu.top - reach : menu.top + reach,
+    menuTop: menu.top + p * lerp(travel, tuck, ease(0.24, 0.82, p)),
     edge,
-    menuOpacity: 1 - ease(0, 0.65, p),
+    menuInk: 1 - ease(0, MENU_MOTION.rowInk, ms),
     shadow: 1 - p,
-    chip: { left, top: cy - height / 2, width, height },
-    chipOpacity: 1,
-    scale,
+    chip: between(row, chip, p),
+    chipInk: 1,
+    scale: lerp(1, k, p),
     done: ms >= CURTAIN_MS,
   }
 }

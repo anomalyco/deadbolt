@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { colorOf, darkGround, endButton, fieldChip, toneOf } from "../src/content/inline/chip"
 import { markOwnHost } from "../src/content/shadow"
 import { boxed } from "../src/content/sweep"
-import { backingAt, CURTAIN_MS, curtainAt, foldBacking, landingInsets, settled, union, type CurtainPlan } from "../src/ui/curtain"
+import { backingAt, CURTAIN_MS, curtainAt, foldBacking, landingInsets, union, type CurtainPlan } from "../src/ui/curtain"
 
 const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
 
@@ -46,7 +46,7 @@ describe("the curtain tuck", () => {
     const start = curtainAt(plan, row, 0)
     expect(start.chip).toEqual(row)
     expect(start.menuTop).toBe(menu.top)
-    expect(curtainAt(plan, row, 50).menuTop).toBe(menu.top)
+    expect(curtainAt(plan, row, 50).menuTop).toBeLessThan(menu.top)
     const end = curtainAt(plan, row, CURTAIN_MS)
     expect(end.done).toBe(true)
     for (const k of ["left", "top", "width", "height"] as const) expect(Math.abs(end.chip[k] - chip[k])).toBeLessThan(0.5)
@@ -55,10 +55,26 @@ describe("the curtain tuck", () => {
     expect(end.shadow).toBeLessThan(0.01)
   })
 
-  test("the chip's width and height lead its travel", () => {
-    const mid = curtainAt(plan, row, 90)
-    expect(mid.lw).toBeGreaterThan(mid.p)
-    expect(settled(220, 0.22)).toBeGreaterThan(0.98)
+  test("the shell moves with the row from the first stroke in either direction", () => {
+    for (const side of ["below", "above"] as const) {
+      const field = { ...plan.field, top: side === "below" ? 200 : 379 }
+      const chip = { ...plan.chip, top: field.top + 7 }
+      const fit = { ...plan, field, chip, side }
+      const sign = side === "below" ? -1 : 1
+      const first = curtainAt(fit, row, 25)
+      const dy = first.chip.top + first.chip.height / 2 - (row.top + row.height / 2)
+      expect(sign * dy).toBeGreaterThan(0)
+      expect(Math.abs(first.menuTop - menu.top - dy)).toBeLessThan(1 / 64)
+      let last = menu.top
+      for (let ms = 0; ms <= CURTAIN_MS; ms += 4) {
+        const frame = curtainAt(fit, row, ms)
+        expect(sign * (frame.menuTop - last)).toBeGreaterThanOrEqual(-0.001)
+        expect(frame.edge).toBe(side === "below" ? field.top + field.height : field.top)
+        expect(frame.chipInk).toBe(1)
+        if (ms >= 100) expect(frame.menuInk).toBe(0)
+        last = frame.menuTop
+      }
+    }
   })
 
   test("reduced motion: no travel, the list fades and the chip fades in at its place", () => {
@@ -66,8 +82,10 @@ describe("the curtain tuck", () => {
     const s = curtainAt(r, row, 40)
     expect(s.chip).toEqual(chip)
     expect(s.menuTop).toBe(menu.top)
-    expect(s.chipOpacity).toBe(0)
-    expect(curtainAt(r, row, 330).chipOpacity).toBe(1)
+    expect(s.chipInk).toBe(0)
+    expect(s.menuInk).toBeGreaterThan(0)
+    expect(s.menuInk).toBeLessThan(1)
+    expect(curtainAt(r, row, 330).chipInk).toBe(1)
   })
 })
 

@@ -266,25 +266,48 @@ body.held *::after {
   font-size: var(--type-meta);
 }
 
-/* While it travels (menu/curtain-view.ts), every part is placed frame by frame. */
+/* The pressed row *is* the travelling plate. Only its ink retires. */
 .pill.lifting {
-  position: fixed;
   display: block;
   padding: 0;
-  overflow: visible;
-  --face: color-mix(in srgb, var(--row-pressed), var(--chip) calc(100% * var(--shrink)));
-  background: color-mix(in srgb, var(--face) var(--rise), transparent);
+  overflow: clip;
+  background: color-mix(in srgb, var(--row-face), var(--chip) var(--fold));
   transition: none;
 }
 
-.pill.lifting > .chip-tile,
+.pill.lifting > .avatar,
 .pill.lifting > .pill-label {
   position: absolute;
+  transform-origin: top left;
 }
 
 .pill.lifting > .pill-label {
-  font-size: calc(var(--type-body) + (var(--type-secondary) - var(--type-body)) * var(--shrink));
-  line-height: 18px;
+  transform-origin: left center;
+}
+
+.row.carried {
+  position: absolute;
+  inset: 0;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  height: auto;
+  pointer-events: none;
+}
+
+.carried .verb {
+  background: var(--button-primary);
+  color: var(--button-ink);
+  /* Include the row's trailing padding when this action has to tuck. */
+  transform-origin: calc(100% + 8px) center;
+}
+
+.detail-window {
+  overflow: hidden;
+  translate: 0 10px;
+  mask-image: linear-gradient(to left, transparent, currentColor min(16px, var(--fold)));
+}
+
+.detail-window .sub {
+  display: block;
 }
 
 /* Keep the keyhole clear and the check's 1px surround inside the pill's 4px inset. */
@@ -309,7 +332,7 @@ body.held *::after {
   overflow: visible;
 }
 
-.pill .avatar > svg {
+.pill .avatar:not(.brand) > svg {
   width: 13px;
   height: 13px;
 }
@@ -405,6 +428,10 @@ body[data-offer="dot"] .surface {
 .offer-more {
   flex: 1;
   min-height: 0;
+}
+
+.offer .offer-details {
+  mask-image: linear-gradient(currentColor calc(100vh - var(--size-compact) - 6px), transparent calc(100vh - var(--size-compact) + 2px));
 }
 
 .offer-title {
@@ -634,23 +661,43 @@ html:has(.surface.universal) .stage {
   display: none;
 }
 
-/* A pick folds it into its pill in this same corner (menu/fold-view.ts): the
-   card's ground closes onto the pill and what goes into it travels there,
-   each placed frame by frame. */
-.fold-ground,
-.fold-travel {
+/* The card itself owns the folding edge. Keep the countdown concentric
+   with the keyhole until its stroke has faded into the tile. */
+.surface.fold-ground {
   position: fixed;
   pointer-events: none;
+  transition: none;
+  overflow: clip;
+}
+
+.fold-ground .offer {
+  width: 100%;
+}
+
+.fold-ground .offer-items {
+  width: calc(100% / var(--tray-scale));
+  scale: var(--tray-scale);
+  transform-origin: top left;
 }
 
 .fold-travel {
+  position: absolute;
   inset: 0;
+  pointer-events: none;
 }
 
 .fold-travel > * {
   position: absolute;
   margin: 0;
   white-space: nowrap;
+}
+
+.fold-travel .offer-tile {
+  --rim: calc(var(--mark-inset, 0px) * (1 - var(--growth)));
+  width: calc(100% - 2 * var(--rim));
+  height: calc(100% - 2 * var(--rim));
+  border-radius: calc(var(--chip-tile-radius) - var(--rim));
+  background: color-mix(in srgb, var(--surface-tile) calc(100% * var(--growth)), transparent);
 }
 
 /* The modal's decisions scroll together inside the same tray. */

@@ -178,7 +178,7 @@ const COVERED = "This menu is covered. Nothing was filled."
 
 document.head.append(h("style", {}, MORPH_CSS))
 
-/** The content script fades the entire surface out, including its shadow. */
+/** The content script owns the final clip and shadow. */
 const done = (travel = false) => port?.postMessage({ type: "db:surface-done", travel })
 /**
  * The save offer leaves the same way whether it was saved, put away,
@@ -1119,7 +1119,11 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       const data = e.data as { type?: unknown; revision?: number; canRetry?: boolean; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
       if (data?.type === "db:menu-checked" && typeof data.check === "number") placementChecks.get(data.check)?.(data.ok === true)
       else if (data?.type === "db:menu-enter") entry.offered(performance.now(), document.hasFocus())
-      else if (data?.type === "db:reveal") {
+      else if (data?.type === "db:retire") {
+        const plate = mode === "pill" ? document.querySelector(".pill") : surface
+        for (const el of Array.from(plate?.children ?? []))
+          el.animate([{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], { duration: MENU_MOTION.rowInk, easing: "ease-out", fill: "forwards" })
+      } else if (data?.type === "db:reveal") {
         const corner = data.corner === true
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         const origin = typeof data.origin === "string" ? data.origin : "top left"

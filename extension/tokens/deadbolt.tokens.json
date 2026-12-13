@@ -150,13 +150,15 @@
     "openCorner": 0.24,
     "ringIn": 0.45,
     "ringOut": 0.3,
-    "ringFlash": 0.9,
     "frameMode": 0.38,
     "frameSize": 0.37,
-    "leave": 0.25,
-    "leaveTravel": 0.5,
+    "dismiss": 0.2,
+    "cornerFold": 0.36,
+    "toolbar": 0.26,
     "fieldTravel": 0.3,
-    "fieldSize": 0.22,
+    "rowInk": 90,
+    "offerInk": 105,
+    "keyhole": 120,
     "fadeIn": 180,
     "fadeOut": 150,
     "control": 200,
@@ -167,7 +169,6 @@
     "sweep": 640,
     "tint": 760,
     "echo": 460,
-    "curtain": 420,
-    "fadeOverlap": 50
+    "curtain": 420
   }
 }

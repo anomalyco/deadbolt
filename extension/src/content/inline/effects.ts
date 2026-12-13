@@ -1,7 +1,8 @@
 // Only the shadow animates outside the frame on entry. On exit the host
 // already ignores presses and the whole frame can move together.
 import { MENU_MOTION, reducedMotion, timing } from "../../ui/motion"
-import type { MenuSide, Rect } from "./dom"
+import { SHADOW_ROOM } from "../../ui/curtain"
+import type { MenuSide } from "./dom"
 
 export function enterShadow(root: ShadowRoot, f: HTMLIFrameElement, cornerOffer: boolean, origin: string, restore: (anim: Animation) => void) {
   const shadow = document.createElement("div")
@@ -26,18 +27,28 @@ export function enterShadow(root: ShadowRoot, f: HTMLIFrameElement, cornerOffer:
   return anim
 }
 
-export function leaveFrame(f: HTMLElement, travel: boolean, lastTarget: Rect | null, triggerX: number | null, side: MenuSide | null, done: () => void) {
+/** The frame moves *under* the field. Its stationary parent owns the cut
+ * so neither the frame, its rim nor its shadow can slide across the input. */
+export function leaveFrame(f: HTMLElement, corner: boolean, side: MenuSide | null, gap: number, done: () => void) {
   if (typeof f.animate !== "function") return done()
-  // A chip already at the viewport edge would leave the screen before
-  // its opacity finished. Retire the entire clip, including its shadow.
-  const fade = travel || reducedMotion()
-  const keyframes = fade
-    ? [{ opacity: 1 }, { opacity: 0 }]
-    : [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.96)" }]
-  const x = Math.max(0, Math.min(lastTarget?.width ?? 0, (triggerX ?? lastTarget?.left ?? 0) - (lastTarget?.left ?? 0)))
-  f.style.transformOrigin = travel ? "top right" : side ? `${x}px ${side === "above" ? "bottom" : "top"}` : "center"
-  const anim = f.animate(keyframes, { ...(fade ? { duration: MENU_MOTION.fadeIn, easing: "ease-in-out" } : timing(MENU_MOTION.leave)), fill: "forwards" })
+  const reduced = reducedMotion()
+  let anim: Animation
+  if (side && !reduced && f.parentElement) {
+    const room = SHADOW_ROOM
+    const below = side === "below"
+    const travel = (below ? -1 : 1) * (f.getBoundingClientRect().height + gap + room)
+    const clip = `inset(-${below ? gap : room}px -${room}px -${below ? room : gap}px)`
+    Object.assign(f.parentElement.style, { display: "block", position: "absolute", inset: "0", clipPath: clip })
+    anim = f.animate([{ translate: "0 0" }, { translate: `0 ${travel}px` }], { ...timing(MENU_MOTION.dismiss), fill: "forwards" })
+  } else {
+    // The ink leaves first. Even over a narrow, filled input there is only
+    // one line to read when the small empty plate starts to dissolve.
+    f.style.transformOrigin = corner ? "top right" : "right center"
+    const end = reduced ? {} : { transform: "scale(0.94)" }
+    anim = f.animate([{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { ...end, opacity: 0 }], {
+      duration: MENU_MOTION.fadeIn, easing: "ease-in-out", fill: "forwards",
+    })
+  }
   anim.finished.then(done, done)
-  // In case the page stops the animation from finishing (a hidden tab).
   setTimeout(done, 900)
 }

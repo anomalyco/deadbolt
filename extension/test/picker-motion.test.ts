@@ -1,26 +1,27 @@
 import { expect, test } from "bun:test"
 import { LatestIntent } from "../src/content/inline/intent"
-import { CHIP, curtainAt, CURTAIN_MS, type CurtainPlan } from "../src/ui/curtain"
+import { curtainAt, CURTAIN_MS, type CurtainPlan } from "../src/ui/curtain"
 import { gridBox } from "../src/ui/motion"
 
 const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
 
-test("tile centre follows the same segment at every sample, even on a short field", () => {
+test("all four plate corners follow straight paths, including on short fields", () => {
   for (const height of [26, 21]) for (const side of ["above", "below"] as const) {
     const y = side === "below" ? 107 : 427
     const chip = box(293, y, 120, height)
     const plan: CurtainPlan = { menu: box(100, 146, 320, 265), field: box(100, y - 7, 320, 40), chip, side, union: box(0, 0, 500, 500), reduced: false }
-    const row = box(106, 175, 308, 46)
-    for (const [padding, size] of [[6, 26], [8, 28]]) {
-      const x0 = row.left + padding + size / 2
-      const dx = chip.left + 13 * height / CHIP.height - x0
-      const dy = chip.top + height / 2 - 198
+    const row = box(106, 175, 308, 48)
+    for (const u of [0, 1]) for (const v of [0, 1]) {
+      const x0 = row.left + row.width * u
+      const y0 = row.top + row.height * v
+      const dx = chip.left + chip.width * u - x0
+      const dy = chip.top + chip.height * v - y0
       let worst = 0
-      for (let ms = 0; ms <= CURTAIN_MS; ms += 1000 / 120) {
-        const s = curtainAt(plan, row, ms, padding + size / 2)
-        const x = s.chip.left + ((padding + size / 2) * (1 - s.lw) + 13 * s.lw) * s.scale
-        const y = s.chip.top + s.chip.height / 2
-        worst = Math.max(worst, Math.abs(dx * (y - 198) - dy * (x - x0)) / Math.hypot(dx, dy))
+      for (let ms = 0; ms <= CURTAIN_MS; ms += 1000 / 240) {
+        const { chip: c } = curtainAt(plan, row, ms)
+        const x = c.left + u * c.width
+        const y = c.top + v * c.height
+        worst = Math.max(worst, Math.abs(dx * (y - y0) - dy * (x - x0)) / Math.hypot(dx, dy))
       }
       expect(worst).toBeLessThanOrEqual(1 / 64)
     }

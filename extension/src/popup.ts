@@ -16,7 +16,7 @@ import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
 import { cardRow, identityRow, noAddressesRow, type FormRowHost } from "./ui/forms"
-import { MENU_MOTION, MORPH_CSS } from "./ui/motion"
+import { MENU_MOTION, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
 import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
 import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store"
@@ -515,9 +515,6 @@ async function render(changed = false, snapshot?: PopupReply) {
   await showView(changed)
 }
 
-// The old column (including its footer) stays mounted until the low
-// tail of its fade. Only that tail overlaps the incoming column.
-const crossover = 0.24
 async function showView(changed: boolean) {
   const request = ++revision
   // Resolve all three switches before the first Settings paint.
@@ -527,29 +524,63 @@ async function showView(changed: boolean) {
     automatic = enabled
     icons = appearance
   }
-  const reply = painted
-  const view = root.querySelector<HTMLElement>(".view")
-  if (!view?.animate || paintedSettings === settingsOpen) return paint(reply, changed)
-  view.inert = true
-  const exit = view.animate([{ opacity: getComputedStyle(view).opacity }, { opacity: crossover }], {
-    duration: MENU_MOTION.fadeOut, easing: "ease-in-out", fill: "forwards",
-  })
-  await exit.finished.catch(() => {})
-  exit.cancel()
-  if (revision !== request) {
-    view.inert = false
-    return
+  paint(painted, changed)
+}
+
+/**
+ * Swap whole columns, including the footer. Both sample one spring: the
+ * outgoing ink reaches zero at the exact offset where the new ink starts.
+ * The band and its controls are outside this coordinate system.
+ */
+function switchView(old: HTMLElement, view: HTMLElement) {
+  const dir = settingsOpen ? 1 : -1
+  const reduced = reducedMotion()
+  const clock = timing(MENU_MOTION.toolbar)
+  const cut = 0.46
+  const travel = reduced ? 0 : dir * 12
+  const { height } = old.getBoundingClientRect()
+  const previous = root.querySelector<HTMLElement>(".view-exit")
+  // On an immediate reversal the column we're returning to can still be
+  // the one on screen. Continue from its current pose instead of flashing.
+  const pose = (el: HTMLElement) => {
+    const { opacity, translate } = getComputedStyle(el)
+    return { opacity: Number(opacity), translate }
   }
-  const { top, left, width } = view.getBoundingClientRect()
-  paint(reply, changed)
-  // Keep the outgoing pixels out of layout, tab order and focus lookups.
-  view.className = "view-exit"
-  Object.assign(view.style, { top: `${top}px`, left: `${left}px`, width: `${width}px` })
-  document.body.append(view)
-  const remove = () => view.remove()
-  view.animate([{ opacity: crossover }, { opacity: 0 }], {
-    duration: MENU_MOTION.fadeIn / 2, easing: "ease-out", fill: "forwards",
-  }).finished.then(remove, remove)
+  const returning = previous && pose(previous)
+  previous?.remove()
+  const from = pose(old)
+  for (const a of old.getAnimations()) a.cancel()
+  // Keep the outgoing tray mounted: reattaching it restarts the copy
+  // icons' entrance animation and loses the list's scroll position.
+  old.inert = true
+  old.className = "view-exit"
+  old.before(view)
+  window.scrollTo(0, 0)
+  const box = view.getBoundingClientRect()
+  const rest = { opacity: 1, translate: "0px" }
+  if (returning?.opacity) {
+    old.remove()
+    view.animate([returning, rest], clock)
+  } else {
+    old.style.top = `${box.top - root.getBoundingClientRect().top}px`
+    const out = { opacity: 0, translate: `${-travel}px` }
+    const into = { opacity: 0, translate: `${travel}px` }
+    const exit = old.animate([{ ...from, easing: "ease-in" }, { ...out, offset: cut }, out], { ...clock, fill: "both" })
+    const remove = () => old.remove()
+    exit.finished.then(remove, remove)
+    view.animate([into, { ...into, offset: cut, easing: "ease-out" }, rest], clock)
+  }
+  if (height !== box.height) {
+    // Grow before the taller column arrives, contract only after it leaves.
+    // The Done button should never straddle the lower edge of the window.
+    const bound = height < box.height ? "maxHeight" : "minHeight"
+    const start = { [bound]: `${height}px` }
+    const end = { [bound]: `${box.height}px` }
+    const frames = height < box.height
+      ? [{ ...start, easing: "ease-in-out" }, { ...end, offset: cut }, end]
+      : [start, { ...start, offset: cut, easing: "ease-in-out" }, end]
+    view.animate(reduced ? [start, { ...start, offset: cut }, { ...end, offset: cut }, end] : frames, clock)
+  }
 }
 
 /** Latest vault snapshot, also used for local navigation. */
@@ -559,7 +590,6 @@ let paintedSettings = false
 
 function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
-  const loading = paintedState === "connecting" && !paintedSettings
   painted = reply
   paintedState = status.state
   // Said of another state: Deadbolt has moved on since.
@@ -570,8 +600,8 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // is another popup's worth of rows.
   const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.signsIn, reply?.documentId, automatic, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
-  const first = rendered === "" || loading
-  const switchedView = !first && settingsOpen !== paintedSettings
+  const previous = root.querySelector<HTMLElement>(".view")
+  const switchedView = previous && settingsOpen !== paintedSettings && typeof previous.animate === "function"
   paintedSettings = settingsOpen
   rendered = key
   const scope = JSON.stringify([tabId, reply?.site, status.state])
@@ -591,7 +621,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
-  const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable ? reply?.passkey?.rpId || reply?.site || reply?.host || "" : ""
+  const hostLabel = status.state === "ready" && !reply?.unfillable ? reply?.passkey?.rpId || reply?.site || reply?.host || "" : ""
   // The header and recording controls have a lifetime independent of page reports.
   let header = root.querySelector<HTMLElement>(".top")
   if (!header) {
@@ -599,8 +629,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
     root.append(header, record.bar)
   }
   const aside = header.querySelector<HTMLElement>(".top-site")!
-  // Preserve the site's box while Settings is up. Only its ink fades.
-  if (!settingsOpen) aside.textContent = hostLabel
+  aside.textContent = hostLabel
   aside.hidden = !hostLabel
   const gear = header.querySelector("button")!
   gear.classList.toggle("on", settingsOpen)
@@ -624,17 +653,15 @@ function paint(reply: PopupReply | null, changed: boolean) {
             DEADBOLT_NATIVE && openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
-  for (const child of Array.from(root.children)) if (child !== header && child !== record.bar) child.remove()
-  const view = h("div", { class: "view" })
+  const view = previous && !switchedView ? previous : h("div", { class: "view" })
+  view.replaceChildren()
   if (reply?.unreachable && !settingsOpen) view.append(refreshBar())
   view.append(body2)
   if (open) view.append(h("footer", { class: "bottom" }, open))
   if (ownVault(status) && status.state === "ready" && !settingsOpen) view.append(deviceFooter(() => void render(true)))
-  root.append(view)
-  if (switchedView) {
-    window.scrollTo(0, 0)
-    view.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: MENU_MOTION.fadeIn, easing: "ease-in-out" })
-  } else {
+  if (switchedView) switchView(previous, view)
+  else {
+    if (!previous) root.append(view)
     for (const group of body2.querySelectorAll<HTMLElement>(".group")) {
       const list = group.querySelector(".list")
       if (list) list.scrollTop = scrolls.get(group.querySelector(".label")?.textContent) ?? 0

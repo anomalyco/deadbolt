@@ -289,7 +289,8 @@ describe("a pick from the corner offer", () => {
     onCurtain(revision, plan)
     expect(said).toContain("db:curtain-ready")
     expect(tile.parentElement?.className).toBe("fold-travel")
-    expect(document.querySelector(".fold-ground")).not.toBeNull()
+    expect(document.querySelector(".fold-ground")).toBe(surface)
+    expect(surface.contains(tile)).toBe(true)
     expect(surface.querySelector<HTMLElement>(".title")?.style.visibility).toBe("hidden")
     expect(ring()).toBeNull()
     // A fast answer frees the list right away, but waits for the landing before lighting the rim.

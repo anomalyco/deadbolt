@@ -173,14 +173,18 @@ describe("the popup's chrome", () => {
     expect(openLink()).not.toBeNull()
     // Version lives quietly inside Settings beside Done. Opening it needn't reload the page.
     const loads = sentOf("db:popup-load").length
+    const band = root.querySelector(".top")!
     await click(root.querySelector('.top button[aria-label="Settings"]'))
     expect(sentOf("db:popup-load")).toHaveLength(loads)
-    expect(root.querySelector(".top .top-site:not([hidden])")).toBeNull()
+    expect(root.querySelector(".top")).toBe(band)
+    expect(texts(".top .top-site:not([hidden])")).toEqual(["example.com"])
     expect(texts(".settings-version")).toEqual(["1.0.0 · host 0.4.0"])
     // Settings ends in its own Done: no second footer under it.
     expect(openLink()).toBeNull()
     await click([...root.querySelectorAll(".settings .btn")].find((b) => b.textContent === "Done"))
     expect(openLink()).not.toBeNull()
+    expect(root.querySelector(".top")).toBe(band)
+    expect(document.activeElement).toBe(band.querySelector("button"))
     for (const [status, said, action] of [
       [{ state: "locked", detail: "Unlock Deadbolt" }, "Deadbolt is locked", "Unlock"],
       [{ state: "locked", enroll: true, touchId: true }, "This browser is new to Deadbolt", "Connect this browser"],

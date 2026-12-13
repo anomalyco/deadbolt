@@ -13,6 +13,7 @@
 // (holdKeyhole, see embed.ts ownBoxes), and the fill's own checks skip
 // Deadbolt's hosts as they skip the menu.
 
+import { MENU_MOTION } from "../../ui/motion.generated"
 import { keyhole } from "../../ui/keyhole"
 import { pageColors, geometry } from "../../ui/geometry.generated"
 import { clippedBox } from "../fill"
@@ -48,14 +49,19 @@ button {
   transition: opacity 140ms ease-in-out, background-color 140ms ease-out, scale 140ms ease-out;
 }
 @starting-style { button { opacity: 0; } }
-button[data-resting] { opacity: 0; pointer-events: none; }
 button:hover { background: var(--hover); scale: 1.035; }
 button:active { background: var(--press); scale: .94; }
+button[data-resting] {
+  pointer-events: none;
+  opacity: 0;
+  scale: .82;
+  transition: opacity ${MENU_MOTION.keyhole}ms ease-in-out, scale ${MENU_MOTION.keyhole}ms ease-out;
+}
 ${pageColors.map((c, i) => `button[data-tone="${i ? "dark" : "light"}"] { --ink: ${c.keyhole}; --rest: ${c.raised}; --hover: ${c.hover}; --press: ${c.pressed}; --rim: ${c.rim}; --shadow: ${c.shadow}; }`).join("\n")}
 @media (min-resolution: 2dppx) { button { --rim-width: 0.5px; } }
 @media (prefers-contrast: more) { button[data-tone] { --rim: currentColor; } }
 svg { display: block; width: min(100%, 20px); height: min(100%, 20px); pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { button, button:hover, button:active { scale: none; transition: opacity 140ms ease-in-out; } }
+@media (prefers-reduced-motion: reduce) { button, button:hover, button:active, button[data-resting] { scale: none; transition: opacity 140ms ease-in-out; } }
 `
 
 let host: HTMLElement | null = null
@@ -253,6 +259,7 @@ export function holdKeyhole(): () => void {
  */
 export function restKeyhole(ms = 2600) {
   restUntil = performance.now() + ms
+  button?.setAttribute("data-resting", "")
   kick()
   if (restTimer !== null) clearTimeout(restTimer)
   restTimer = setTimeout(() => {

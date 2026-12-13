@@ -1,5 +1,6 @@
 // The corner save/update offer surface: compact card, expanded choices, and tucked dot.
 
+import { ease } from "../ui/curtain"
 import { geometry } from "../ui/geometry.generated"
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
 import { h, icon, type Dwell, type Entry } from "../ui/dom"
@@ -114,7 +115,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     "section",
     { class: "offer", "aria-label": title.slice(0, -1) },
     band,
-    h("div", { class: "tray offer-more" }, row, details),
+    h("div", { class: "tray offer-more" }, h("div", { class: "offer-items" }, row, details)),
   )
 
   const dotMark = timedMark()
@@ -127,7 +128,13 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
     const width = section.offsetWidth || Math.ceil(section.getBoundingClientRect().width)
-    const height = COMPACT_HEIGHT + (offerState === "open" ? details.offsetHeight : 0)
+    const extra = details.offsetHeight
+    // Drive the reveal off the actual clip, including on reversal. The
+    // measured block stays below the primary row, which never reflows.
+    const open = Math.min(1, Math.max(0, (innerHeight - COMPACT_HEIGHT) / Math.max(1, extra)))
+    details.style.opacity = String(ease(0.2, 1, open))
+    details.style.translate = reducedMotion() || open === 1 ? "" : `0 ${-10 * (1 - open)}px`
+    const height = COMPACT_HEIGHT + (offerState === "open" ? extra : 0)
     return { width, height }
   }
 

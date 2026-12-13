@@ -9,7 +9,7 @@ import { geometry } from "../ui/geometry.generated"
 import type { SurfaceMode } from "../messages"
 import { backingAt, CHIP, CURTAIN_MS, curtainAt, ease, landingInsets, lerp, type Box, type CurtainPlan, type CurtainState, type FoldPlan } from "../ui/curtain"
 import { avatar, h } from "../ui/dom"
-import { epochNow, inFrame } from "../ui/motion"
+import { epochNow, inFrame, MENU_MOTION } from "../ui/motion"
 import { chipLabelMax, pillBox, placePill } from "../ui/pill-frame"
 import { repaintTile } from "../ui/site-icon"
 
@@ -38,7 +38,7 @@ export interface LiftHost extends CurtainHost {
 const ROW_RADIUS = geometry.rowRadius
 /** How long a lifted chip or corner fold waits for the content script's plan before it just lands. */
 const PLAN_WAITS_MS = 300
-export const px = (v: number) => `${Math.round(v * 100) / 100}px`
+export const px = (v: number) => `${Math.round(v * 64) / 64}px`
 
 export { shellShadow } from "../ui/shadow"
 /** The chip's own shadow while it travels: the floating elevation the frame takes over once it lands. */
@@ -177,36 +177,59 @@ function finish(run: ActiveRun) {
   run.land()
 }
 
+/** The subtitle and action ride *on* the row. Keep the line at its measured
+ * width under a soft trailing clip, so an ellipsis never walks through it. */
+function rowDetails(row: HTMLElement) {
+  const sub = row.querySelector<HTMLElement>(".sub")
+  const verb = row.querySelector<HTMLElement>(".verb")
+  if (sub) sub.style.width = px(sub.getBoundingClientRect().width)
+  return h("div", { class: "row carried", "aria-hidden": "true" }, h("span", { class: "detail-window" }, sub), verb)
+}
+
 export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null, name: string): Chip {
-  const rowRect = row.getBoundingClientRect()
-  const rowBox = { left: rowRect.left, top: rowRect.top, width: rowRect.width, height: rowRect.height }
-  // A row without a tile (site icons off) gets the login's letter on its chip, for the check to sit on.
+  const r = row.getBoundingClientRect()
   const t = tile ?? avatar(name)
   const tr = tile?.getBoundingClientRect()
-  const tileFrom = tr ? { left: tr.left - rowRect.left, size: tr.width } : { left: 12, size: CHIP.tile }
-  const title = row.querySelector<HTMLElement>(".title")
-  const ttl = title?.getBoundingClientRect()
-  const labelFrom = ttl ? { left: ttl.left - rowRect.left, top: ttl.top - rowRect.top + (ttl.height - 18) / 2 } : { left: tileFrom.left + tileFrom.size + 10, top: (rowRect.height - 18) / 2 }
-  const fading = [host.highlight, ...row.querySelectorAll<HTMLElement>(".sub, .verb")]
-  const slot = pillSlot("chip-slot")
+  const from = tr ? { left: tr.left - r.left, size: tr.width } : { left: 12, size: CHIP.tile }
+  const heading = row.querySelector<HTMLElement>(".title")
+  const action = row.querySelector<HTMLElement>(".verb")
+  const title = heading?.getBoundingClientRect()
+  const textX = title ? title.left - r.left : from.left + from.size + 8
+  const textY = title ? title.top + title.height / 2 - r.top : r.height / 2
+  const trailing = title && action ? r.width - textX - title.width : 0
+  const slot = pillSlot()
   const label = pillLabel(name, chipLabelMax())
   const pill = h("div", { class: "pill chip waiting" }, slot, label)
   if (pillBox.k !== 1) pill.style.scale = String(pillBox.k)
+  const ink = Array.from(host.surface.children) as HTMLElement[]
+  let details: HTMLElement | undefined
+  let source: Box
+  let tileRatio = 1
+  let typeRatio = 1
+  let labelWidth = 0
 
-  const takeParts = (reduced = false) => {
-    if (t.isConnected) {
-      const r = t.getBoundingClientRect()
-      const gap = h("span", { "aria-hidden": "true" })
-      gap.style.cssText = `display:inline-block;flex-shrink:0;width:${r.width}px;height:${r.height}px`
-      t.replaceWith(reduced ? t.cloneNode(true) : gap)
-    }
-    t.classList.add("chip-tile")
-    slot.replaceWith(t)
+  function takeParts(reduced = false) {
+    if (reduced && t.isConnected) t.replaceWith(t.cloneNode(true))
+    if (!reduced) {
+      const face = getComputedStyle(host.highlight).backgroundColor
+      const type = getComputedStyle(heading ?? row)
+      typeRatio = parseFloat(type.fontSize) / parseFloat(getComputedStyle(label).fontSize) || 1
+      labelWidth = label.offsetWidth
+      const letter = parseFloat(getComputedStyle(t).fontSize)
+      // Keep the grid slot for the other rows but relinquish *all* of its
+      // paint, including both possible keyboard focus rings, in this frame.
+      row.style.visibility = host.highlight.style.visibility = "hidden"
+      details = rowDetails(row)
+      pill.append(details)
+      pill.classList.add("lifting")
+      pill.style.setProperty("--row-face", face)
+      slot.replaceWith(t)
+      tileRatio = letter / parseFloat(getComputedStyle(t).fontSize) || 1
+    } else slot.replaceWith(t)
     if (pillBox.tone) {
       pill.classList.add(`tone-${pillBox.tone}`)
       repaintTile(t)
     }
-    if (title && !reduced) title.style.visibility = "hidden"
     pill.classList.remove("waiting")
   }
 
@@ -216,42 +239,90 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
     setup: () => ({ pill, label, tile: t }),
     accept: (p) => ("field" in p ? p : null),
     prepare(plan) {
+      source = { left: plan.menu.left + r.left, top: plan.menu.top + r.top, width: r.width, height: r.height }
       takeParts(plan.reduced)
-      if (!plan.reduced) pill.classList.add("lifting")
     },
     frame(plan, at, inTuck, ms) {
-      const s = curtainAt(plan, { ...rowBox, left: plan.menu.left + rowBox.left, top: plan.menu.top + rowBox.top }, ms, tileFrom.left + tileFrom.size / 2)
+      const s = curtainAt(plan, source, ms)
       if (inTuck) drawShell(host, plan, s, at)
-      // An opaque plate would hide the subtitle and action, then uncover
-      // them as it lifts. Cross-fade only the ground; the name stays solid.
-      const rise = plan.reduced ? 1 : ease(0, 0.42, s.lw)
-      if (!plan.reduced) for (const el of fading) el.style.opacity = String(1 - rise)
-      drawChip(pill, label, t, rise, tileFrom, labelFrom, rowBox.left, rowBox.height, plan, s, at)
-      return inTuck && s.done
+      const lifted = plan.menu.top - s.menuTop
+      for (const el of ink) {
+        // Let go of the band before its letters meet the clipping edge.
+        const clear = el.classList.contains("band") ? 1 - ease(0, geometry.band / 2, lifted) : 1
+        el.style.opacity = String((plan.reduced ? s.menuInk : s.menuInk ** 1.5) * clear)
+      }
+
+      const { p, chip: c, scale: z } = s
+      const k = plan.chip.height / CHIP.height
+      // Interpolate in screen space. A short input scales the whole chip;
+      // undo that scale exactly once for the local coordinates of each part.
+      const local = (a: number, b: number) => lerp(a, b * k, p) / z
+      Object.assign(pill.style, {
+        left: px(c.left - at.left), top: px(c.top - at.top), right: "auto",
+        width: px(c.width / z), height: px(c.height / z),
+        scale: z === 1 ? "" : String(z), transformOrigin: "0 0",
+        borderRadius: px(local(ROW_RADIUS, CHIP.radius)),
+        boxShadow: chipShadow(ease(0.3, 0.85, p)),
+      })
+      if (!details) {
+        pill.style.visibility = s.menuInk ? "hidden" : "visible"
+        t.style.opacity = label.style.opacity = String(s.chipInk)
+        return s.done
+      }
+
+      // Rasterize the glyphs at their resting size. Only their transforms
+      // change; rounding font metrics anew each frame makes the baseline bob.
+      const size = local(from.size, CHIP.tile)
+      const scale = local(tileRatio, 1)
+      const mid = c.height / (2 * z)
+      Object.assign(t.style, {
+        left: px(local(from.left, CHIP.padLeft)), top: px(mid - size / 2),
+        width: px(size / scale), height: px(size / scale), scale: String(scale),
+        borderRadius: px(local(geometry.tileRadius, CHIP.tileRadius) / scale),
+      })
+      const x = local(textX, CHIP.padLeft + CHIP.tile + CHIP.gap)
+      const typeScale = local(typeRatio, 1)
+      Object.assign(label.style, {
+        left: px(x), top: px(mid - 8 + (textY - r.height / 2) * (1 - p) / z),
+        scale: String(typeScale),
+      })
+      // On a narrow field the name can catch the fading action. Keep every
+      // visible letter; tuck the action into whatever room is left. Only
+      // reveal a longer suffix once the action has cleared, without reflow.
+      if (action && title && trailing > 0) {
+        const visible = Math.min(title.width / typeRatio, labelWidth)
+        if (s.menuInk) {
+          const room = c.width / z - x - visible * typeScale
+          action.style.scale = room < trailing ? String(Math.max(0, room / trailing)) : ""
+        }
+        if (visible < labelWidth) {
+          const reveal = ease(MENU_MOTION.rowInk, MENU_MOTION.rowInk * 1.5, ms)
+          const edge = lerp(visible, labelWidth, reveal)
+          label.style.maskImage = reveal < 1 ? `linear-gradient(to right, black ${px(edge)}, transparent ${px(edge + 4)})` : ""
+        }
+      }
+      pill.style.setProperty("--fold", `${p * 100}%`)
+      details.style.opacity = String(s.menuInk)
+      details.style.paddingLeft = px(x)
+      return s.done
     },
     cleanup(planned) {
-      if (!planned) takeParts()
+      if (!planned) slot.replaceWith(t)
+      details?.remove()
       pill.classList.remove("lifting", "waiting")
-      for (const k of ["left", "top", "right", "width", "height", "scale", "transformOrigin", "opacity", "boxShadow", "borderRadius"] as const) pill.style[k] = ""
-      for (const k of ["left", "top", "width", "height", "borderRadius", "fontSize"] as const) t.style[k] = ""
-      for (const k of ["left", "top"] as const) label.style[k] = ""
-      pill.style.removeProperty("--rise")
-      pill.style.removeProperty("--shrink")
+      pill.removeAttribute("style")
+      for (const key of ["left", "top", "width", "height", "borderRadius", "scale", "opacity"] as const) t.style[key] = ""
+      for (const key of ["left", "top", "scale", "opacity", "maskImage"] as const) label.style[key] = ""
       host.stage.style.cssText = ""
       host.surface.style.visibility = "hidden"
     },
   })
 }
 
-function drawShell(host: CurtainHost, plan: CurtainPlan, s: CurtainState, at: Box) {
-  const { surface, stage } = host
+function drawShell({ surface, stage }: CurtainHost, plan: CurtainPlan, s: CurtainState, at: Box) {
   const edge = s.edge - at.top
-  const mask = plan.reduced
-    ? "none"
-    : plan.side === "below"
-      ? `linear-gradient(to bottom, transparent ${px(edge)}, currentColor ${px(edge + 6)})`
-      : `linear-gradient(to bottom, currentColor ${px(edge - 6)}, transparent ${px(edge)})`
-  stage.style.cssText = `position:fixed;inset:0;-webkit-mask-image:${mask};mask-image:${mask}`
+  const clip = plan.side === "below" ? `inset(${px(edge)} 0 0)` : `inset(0 0 ${px(at.height - edge)})`
+  stage.style.cssText = `position:fixed;inset:0;clip-path:${plan.reduced ? "none" : clip}`
   Object.assign(surface.style, {
     position: "absolute",
     left: px(plan.menu.left - at.left),
@@ -259,57 +330,7 @@ function drawShell(host: CurtainHost, plan: CurtainPlan, s: CurtainState, at: Bo
     width: px(plan.menu.width),
     height: px(plan.menu.height),
     margin: "0",
-    opacity: String(s.menuOpacity),
     boxShadow: shellShadow(s.shadow),
-    visibility: s.menuOpacity > 0 ? "visible" : "hidden",
+    visibility: plan.reduced && !s.menuInk ? "hidden" : "visible",
   })
-}
-
-function drawChip(
-  pill: HTMLElement,
-  label: HTMLElement,
-  tile: HTMLElement,
-  rise: number,
-  tileFrom: { left: number; size: number },
-  labelFrom: { left: number; top: number },
-  rowLeft: number,
-  rowHeight: number,
-  plan: CurtainPlan,
-  s: CurtainState,
-  at: Box,
-) {
-  const z = s.scale
-  const c = s.chip
-  Object.assign(pill.style, {
-    left: px(c.left - at.left),
-    top: px(c.top - at.top),
-    right: "auto",
-    width: plan.reduced ? "" : px(c.width / z),
-    height: px(c.height / z),
-    scale: z === 1 ? "" : String(z),
-    transformOrigin: "0 0",
-    borderRadius: plan.reduced ? "" : px(lerp(ROW_RADIUS, CHIP.radius * (plan.chip.height / CHIP.height), s.lw) / z),
-    opacity: String(s.chipOpacity),
-    boxShadow: chipShadow(rise),
-  })
-  if (plan.reduced) return
-  const H = c.height / z
-  const lw = s.lw
-  const ts = lerp(tileFrom.size, CHIP.tile, lw)
-  const tl = lerp(tileFrom.left, CHIP.padLeft, lw)
-  Object.assign(tile.style, {
-    left: px(tl),
-    top: px((H - ts) / 2),
-    width: px(ts),
-    height: px(ts),
-    borderRadius: px(lerp(geometry.tileRadius, CHIP.tileRadius, lw)),
-    fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 11, lw)),
-  })
-  Object.assign(label.style, {
-    left: px((lerp(plan.menu.left + rowLeft + labelFrom.left,
-      plan.chip.left + (CHIP.padLeft + CHIP.tile + CHIP.gap) * plan.chip.height / CHIP.height, s.p) - c.left) / z),
-    top: px((H - 18) / 2 + (labelFrom.top + 9 - rowHeight / 2) * (1 - s.p) / z),
-  })
-  pill.style.setProperty("--rise", `${rise * 100}%`)
-  pill.style.setProperty("--shrink", String(lw))
 }

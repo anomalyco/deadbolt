@@ -63,7 +63,7 @@ import {
 import { createPlacementGuard } from "./inline/guard"
 import { backingAt, CHIP, foldBacking, landingInsets, type CurtainPlan, type FoldPlan } from "../ui/curtain"
 import { fieldChip, type FieldChip } from "./inline/chip"
-import { hideKeyhole, onKeyhole, showKeyhole, wakeKeyhole } from "./inline/keyhole"
+import { hideKeyhole, onKeyhole, restKeyhole, showKeyhole, wakeKeyhole } from "./inline/keyhole"
 
 export { markSubmitted, noteSubmitGesture, send }
 
@@ -520,7 +520,7 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   const first = wanted.height === 0
   if (changed) {
     mode = next!
-    if (anchor) wakeKeyhole()
+    if (anchor) restKeyhole(MENU_MOTION.keyhole)
   }
   if (mode === "accounts") menuHeight = height
   const same = !changed && wanted.width === (width ?? wanted.width) && wanted.height === height
@@ -653,14 +653,14 @@ function endCurtain() {
   later?.()
 }
 
-/**
- * Fades the surface out, then removes it. Corner offers fade in place.
- */
-function leave(travel = false, dismissed = false) {
+/** Retire the visible surface immediately as a target, then finish drawing its exit. */
+function leave(travel = false, dismissed = false, refocus = false) {
   if (closing) return
   // Nothing of it showed yet: nothing to fade.
-  if (!host || !frame || reveal) return closeMenu(false, dismissed)
+  if (!host || !frame || reveal) return closeMenu(refocus, dismissed)
   closing = true
+  if (refocus) anchor?.focus({ preventScroll: true })
+  port?.postMessage({ type: "db:retire" })
   // Its session ends now, not when the fade does: the background and the
   // frame hear nothing more of it, and nothing the frame says lands.
   if (token) void send({ type: "db:menu-close", token, dismissed })
@@ -673,11 +673,11 @@ function leave(travel = false, dismissed = false) {
   clearTimeout(curtain?.timer)
   curtain = null
   revealAnim?.cancel()
-  // It fades in the box it was last drawn in, mid-spring or mid-fold, with
-  // nothing moving (see targetRect)...
+  // Start the tuck in the last painted box, even mid-spring. Freeze normal
+  // positioning (see targetRect)...
   lastTarget = written ?? lastTarget
   for (const s of Object.values(offset)) s.jump(0)
-  // ...and lets clicks through before this returns: the next press, an
+  // ...and let clicks through before this returns: the next press, an
   // elementFromPoint or Esc reaches the page, not a surface that's going.
   cancelAnimationFrame(raf)
   position()
@@ -687,7 +687,11 @@ function leave(travel = false, dismissed = false) {
     if (frame === f) closeMenu(false, dismissed)
   }
   const clip = f.parentElement
-  leaveFrame(clip?.style.overflow === "clip" ? clip : f, travel, lastTarget, triggerX, mode === "accounts" ? side ?? "below" : null, done)
+  const field = anchor?.getBoundingClientRect() ?? boxNow(anchorBox)
+  const list = mode === "accounts" ? side ?? "below" : null
+  const space = !field || !lastTarget ? gap : list === "above"
+    ? field.top - lastTarget.top - lastTarget.height : lastTarget.top - field.bottom
+  leaveFrame(clip?.style.overflow === "clip" ? clip : f, travel, list, Math.max(0, space), done)
 }
 
 /**
@@ -811,7 +815,6 @@ function pillSettled(ms: number): Promise<void> {
 }
 
 const queries = new LatestIntent<FormControl>()
-let triggerX: number | null = null
 /** Fields recently found to have no accounts, so rescans don't re-ask. */
 const emptyUntil = new WeakMap<Element, number>()
 
@@ -870,7 +873,7 @@ function keyholePressed(el: HTMLInputElement) {
   dismissedFor = null
   if (isTop ? !!host && !closing && mode === "accounts" && anchor === el : getFramedFor() === el) {
     dismissedFor = el
-    return isTop ? closeMenu(true) : framedGone(true)
+    return isTop ? leave(false, false, true) : framedGone(true)
   }
   lastGestureAt = Date.now()
   quiet.delete(el)
@@ -881,14 +884,14 @@ function keyholePressed(el: HTMLInputElement) {
 
 function onFocusIn(event: FocusEvent) {
   const el = eventTarget(event)
-  syncKeyhole(el instanceof Element ? el : null)
+  if (!host || !event.composedPath().includes(host)) syncKeyhole(el instanceof Element ? el : null)
   // Focus moved on from the menu's field, by the user or the page's own
   // script (an identifier-first sign-in focusing the password box it just
   // opened below): the list for the field it left goes, so it never sits
   // over the field the user is about to type into. Not for focus going into
   // the menu itself (↓), or into the frame its field is in.
   if (!isTop && getFramedFor() && el !== getFramedFor()) framedGone(true)
-  if (isTop && host && mode === "accounts" && !closing && el !== anchor && !event.composedPath().includes(host) && (anchor ? true : isControl(el))) closeMenu()
+  if (isTop && host && mode === "accounts" && !closing && el !== anchor && !event.composedPath().includes(host) && (anchor ? true : isControl(el))) leave()
   if (!isControl(el)) return
   const clicked = recentGesture() && (lastPointer === el || (lastPointer instanceof HTMLLabelElement && lastPointer.control === el))
   void maybeOpen(el, clicked ? "click" : "focus")
@@ -976,7 +979,6 @@ function onPointerDown(event: PointerEvent) {
   if (onKeyhole(event)) return
   const target = eventTarget(event)
   if (isControl(target)) wakeKeyhole()
-  triggerX = event.clientX
   lastPointer = target ?? null
   if (!isTop && getFramedFor() && target !== getFramedFor()) framedGone(true)
   // Clicking a field that already has focus (e.g. autofocus) opens the menu too.
@@ -995,7 +997,7 @@ function onPointerDown(event: PointerEvent) {
   }
   const path = event.composedPath()
   if (path.includes(host) || path.includes(anchor as EventTarget) || target === anchor) return
-  if (mode === "pill") return leave()
+  if (mode === "pill" || mode === "accounts") return leave()
   closeMenu()
 }
 
@@ -1049,7 +1051,7 @@ function onKeyDown(event: KeyboardEvent) {
   if (event.key === "Escape" && mode === "accounts" && (target === document.body || target === document.documentElement)) {
     event.preventDefault()
     event.stopPropagation()
-    return closeMenu(false, true)
+    return leave(false, true)
   }
   if (target !== anchor || mode !== "accounts") return
   if (event.key === "Escape") {
@@ -1169,7 +1171,7 @@ function onWindowBlur(event: FocusEvent) {
   const r = into.getBoundingClientRect()
   const b = boxNow(anchorBox)
   if (b && r.left <= b.left + 1 && r.top <= b.top + 1 && r.right >= b.right - 1 && r.bottom >= b.bottom - 1) return
-  closeMenu()
+  leave()
 }
 
 /** The page showed a popover, or a dialog through `beforetoggle`: once it's in the top layer, go back over it. */
@@ -1217,7 +1219,12 @@ export function initMenu(page: PageState) {
   }
   window.addEventListener("message", onMenuReady, scoped(true))
   document.addEventListener("focusin", onFocusIn, scoped(true))
-  document.addEventListener("focusout", () => requestAnimationFrame(() => syncKeyhole()), scoped(true))
+  document.addEventListener("focusout", () => requestAnimationFrame(() => {
+    const next = deepActiveElement()
+    if (host && next === host) return
+    syncKeyhole(next)
+    if (mode === "accounts" && anchor && next !== anchor) leave()
+  }), scoped(true))
   document.addEventListener("pointerdown", onPointerDown, scoped(true))
   document.addEventListener("keydown", onKeyDown, scoped(true))
   document.addEventListener("input", onInput, scoped(true))
@@ -1226,7 +1233,7 @@ export function initMenu(page: PageState) {
   if (!isTop) window.addEventListener("scroll", onFrameScroll, scoped(true, true))
   // Leaving the page (or entering the back/forward cache) takes the menu
   // along; coming back is a new visit. So does this script retiring.
-  const leave = () => {
+  const teardown = () => {
     closeMenu()
     flushRetiring()
     hideKeyhole(true)
@@ -1238,8 +1245,8 @@ export function initMenu(page: PageState) {
     lastPointer = null
     resetFillState()
   }
-  window.addEventListener("pagehide", leave, scoped())
-  atEnd(leave)
+  window.addEventListener("pagehide", teardown, scoped())
+  atEnd(teardown)
   // Answering tells the background the message reached a live document.
   chrome.runtime.onMessage.addListener((message: ToContent, _sender, respond) => {
     switch (message?.type) {
@@ -1306,7 +1313,7 @@ export function initMenu(page: PageState) {
         if (message.token === token) {
           if (mode === "accounts") {
             dismissedFor = anchor
-            closeMenu(true)
+            leave(false, false, true)
           } else leave()
         }
         return void respond(true)
