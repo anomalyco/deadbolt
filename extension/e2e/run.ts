@@ -34,6 +34,7 @@ import { chromium, type BrowserContext, type Frame, type Page, type Worker } fro
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { geometry } from "../src/ui/geometry.generated"
 import { axe, describe } from "./axe"
 import { gauntlet } from "./gauntlet/site"
 import { gmailPage } from "./gmail-flow"
@@ -2780,7 +2781,7 @@ async function menuScale(scale = 1) {
       if (!menu) continue
       const row = await menu.locator("button.row").first().boundingBox()
       check(Math.abs(await menu.evaluate(() => devicePixelRatio) - scale) < 0.001, `the menu runs at real DPR ${scale}`)
-      check(!!row && Math.abs(row.height - 44) < 2, `on ${query || "normal"} at DPR ${scale}, the menu keeps its own row height`)
+      check(!!row && Math.abs(row.height - geometry.row) < 2, `on ${query || "normal"} at DPR ${scale}, the menu keeps its own row height`)
       await menu.locator("button.row").first().click()
       const filled = await until("the normal/zoomed page fills", async () => (await page.inputValue("#password")) === "correct horse", 4000)
       check(!!filled, `normal/static zoom ${query || "none"} at DPR ${scale} still fills (${filled ? "" : await footText(menu)})`)
@@ -3159,7 +3160,7 @@ async function pageZoom() {
       }
       const [m, f, row] = await Promise.all([menu.frameElement().then((e) => e.boundingBox()), page.locator("#email").boundingBox(), menu.locator("button.row").first().boundingBox()])
       const placed = !!m && !!f && Math.abs(m.x - f.x) < 2 && besideField(m, f) && Math.abs(m.width - Math.max(f.width, 240)) < 2
-      check(placed && !!row && Math.abs(row.height - 44) < 2, `on ${path} the menu sits beside the field at its own size (menu ${JSON.stringify(m)}, field ${JSON.stringify(f)}, row ${row?.height})`)
+      check(placed && !!row && Math.abs(row.height - geometry.row) < 2, `on ${path} the menu sits beside the field at its own size (menu ${JSON.stringify(m)}, field ${JSON.stringify(f)}, row ${row?.height})`)
       await menu.locator("button.row").first().click()
       const filled = await until(`a pick on ${path} fills`, async () => (await page.inputValue("#password")) !== "", 4000)
       check(!!filled, `and a pick there fills (${filled ? "" : await footText(menu)})`)
