@@ -133,6 +133,9 @@ export class LocalVault implements VaultBackend {
 
   private setStatus(status: Status, change?: Change, at = ++this.seq) {
     this.statusAt = at
+    // A popup load asks for a fresh hello. Echoing it as a change would
+    // make the popup load again, even when the vault hasn't changed.
+    if (!change && JSON.stringify(this.status) === JSON.stringify(status)) return
     this.status = status
     this.notify(status, change)
   }

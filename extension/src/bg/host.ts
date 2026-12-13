@@ -86,6 +86,9 @@ export class Host implements VaultBackend {
 
   private setStatus(status: Status, change?: Change, at = ++this.seq) {
     this.statusAt = at
+    // A missing helper stays missing across popup retries. Don't trigger
+    // another retry by announcing the same failure as a change.
+    if (!change && JSON.stringify(this.status) === JSON.stringify(status)) return
     this.status = status
     this.notify(status, change)
   }
