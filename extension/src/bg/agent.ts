@@ -20,7 +20,7 @@ import type { VaultBackend } from "./backend"
 import { SESSION_TTL_MS, userNavigation } from "./flow"
 import { refreshReports, sendToFrame, topTarget, type FrameTarget } from "./frames"
 import { unreachableTab } from "./reinject"
-import { cleanFacts, judge } from "./save"
+import { cleanFacts, judge } from "./outcome"
 import { fillableOrigin, loginFrameChain, siteOf } from "./site"
 
 const MAX_CANDIDATES = 16

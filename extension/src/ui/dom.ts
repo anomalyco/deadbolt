@@ -36,8 +36,6 @@ export function svg(markup: string): Element {
 }
 
 export const ICONS = {
-  /** The app icon: the site's keyhole, red on black (crates/app/scripts/icon.swift). */
-  deadbolt: `<svg viewBox="0 0 1024 1024" aria-hidden="true"><rect x="60" y="60" width="904" height="904" rx="200" fill="#090909"/><circle cx="512" cy="382" r="160" fill="#f02e29"/><path d="M451 490h122l59 290H392Z" fill="#f02e29"/></svg>`,
   keyhole: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.6" r="4.1" fill="currentColor"/><path d="M10.4 11.4h3.2l1.5 7.5H8.9Z" fill="currentColor"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg>`,
   plug: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v4M15 3v4M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0Z"/><path d="M12 16v5"/></svg>`,

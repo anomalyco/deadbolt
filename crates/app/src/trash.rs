@@ -13,7 +13,7 @@ use crate::daemon::{Done, Failure, Job, Values};
 use crate::keys::{chord, plain, step};
 use crate::model::{App, Screen, VaultPane, field_words, title_case};
 use crate::view::theme::{FACT, PAGE_W, TITLE, kind_icon, kind_name};
-use crate::view::{LIST_EDGE, item_fields, masked_secret, scroll_col};
+use crate::view::{LIST_EDGE, display_field_value, item_fields, masked_secret, scroll_col};
 
 /// What a reload says: the item a restore brought back, if it asked for
 /// one, and the deleted items left.
@@ -591,10 +591,8 @@ fn shown(s: &App, k: &Kit, item: &ItemInfo, now: u64) -> El {
                 text(deadbolt_client::file::name(&field.value).to_owned()),
             )
         } else {
-            (
-                title_case(&field.name),
-                text(field.value.trim_end_matches(['\r', '\n']).to_owned()).wrap_anywhere(),
-            )
+            let (shown, _) = display_field_value(&s.items, &item.kind, field);
+            (title_case(&field.name), text(shown).wrap_anywhere())
         };
         let el = col()
             .key(format!("field-{}", field.name))

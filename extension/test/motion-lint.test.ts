@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { CornerPills } from "../src/bg/corner-pill"
 import { isOwnHost } from "../src/content/shadow"
 import { boxed, clearSweeps, ECHO_MS, holdSweeps, shellOf, SWEEP_MS, sweep, sweepStagger, tapEcho, TINT_MS } from "../src/content/sweep"
 import { onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
 import { foldInto } from "../src/menu/fold-view"
+import { OFFER_RADIUS, timedMark } from "../src/menu/offer"
 import { createFlowChannel, createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { ring, ringCloseMs, ringIfSlow, WAITS_MS } from "../src/ui/ring"
@@ -722,5 +725,57 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
       if (origW) Object.defineProperty(window, "innerWidth", origW)
       if (origH) Object.defineProperty(window, "innerHeight", origH)
     }
+  })
+})
+
+describe("the save offer's time left", () => {
+  const css = readFileSync(join(import.meta.dir, "../static/menu.css"), "utf8")
+
+  test("is a ring round the mark, whole at first and emptied by its dash alone", () => {
+    const mark = timedMark()
+    const left = mark.el.querySelector<SVGPathElement>(".offer-ring .left")!
+    const track = mark.el.querySelector<SVGPathElement>(".offer-ring .track")!
+    expect(mark.el.contains(mark.tile)).toBe(true)
+    // One closed path for both, from the top's centre and anticlockwise, so what's left is its start and empties clockwise.
+    expect(left.getAttribute("d")).toBe(track.getAttribute("d"))
+    expect(left.getAttribute("d")).toMatch(/^M12 \.5H6A5\.5 5\.5 0 0 0 \.5 6v12.*z$/)
+    expect(left.getAttribute("pathLength")).toBe("1")
+    // Whole: no dashes, so no seam where the path's ends meet.
+    expect(left.style.strokeDasharray).toBe("")
+    mark.drain(0.6)
+    expect(left.style.strokeDasharray).toBe("1")
+    expect(Number(left.style.strokeDashoffset)).toBeCloseTo(0.4, 4)
+    expect(left.style.visibility).toBe("")
+    mark.drain(0)
+    expect(left.style.visibility).toBe("hidden")
+    mark.drain(1)
+    expect(left.style.strokeDasharray).toBe("")
+    expect(left.style.visibility).toBe("")
+  })
+
+  test("is never a CSS animation: one running in the frame would pause the readings its buttons rely on", () => {
+    const rules = [...css.matchAll(/(?:^|\n)(\.(?:offer-ring|offer-mark|offer-tile|dot)[^{\n]*) \{([^}]*)\}/g)]
+    expect(rules.length).toBeGreaterThanOrEqual(5)
+    for (const [, selector, body] of rules) {
+      if (selector === ".dot" || selector === "body[data-offer=\"dot\"] .dot") continue
+      expect(`${selector}: ${/animation|transition/.exec(body!)?.[0] ?? "still"}`).toBe(`${selector}: still`)
+    }
+  })
+
+  test("keeps its mark and Save concentric with the pill's corners", () => {
+    const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
+    const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?[\\d.]+)px`))?.[1])
+    // The pill is 36px tall and both ends' insets are the row's padding: 6px, with 24px things 6px round.
+    expect(rule(".offer-row")).toContain("padding: 0 6px;")
+    expect(px(rule(".offer-row"), "height")).toBe(36)
+    expect(px(rule(".offer-mark"), "width")).toBe(24)
+    expect(px(rule(".offer-mark"), "height")).toBe(24)
+    const inset = (px(rule(".offer-row"), "height") - px(rule(".offer-mark"), "height")) / 2
+    expect(inset + 6).toBe(OFFER_RADIUS)
+    // The ring's 1px line and 1px of air, then the tile: its radius is the mark's less both.
+    const tile = px(rule(".offer-tile"), "width")
+    expect(rule(".offer-ring")).toContain("stroke-width: 1;")
+    expect(px(rule(".offer-tile"), "border-radius")).toBe(6 - (24 - tile) / 2)
+    expect(inset + (24 - tile) / 2 + px(rule(".offer-tile"), "border-radius")).toBe(OFFER_RADIUS)
   })
 })

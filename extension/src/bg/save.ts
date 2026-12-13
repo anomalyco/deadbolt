@@ -40,7 +40,9 @@
 
 import type { ChooseReply, FieldRole, MenuLoadReply, OfferChoice, PageFacts, SaveOffer, SaveWhat, SurfaceKind } from "../messages"
 import type { CardField, CheckReply, FormCard, FormKind, IdentityField, PasswordValue } from "../protocol"
-import { savedAtProvider, type Provider } from "../signin"
+import type { Provider } from "../signin"
+import { buildSsoOffer } from "./sso-offer"
+import { cleanFacts, judge, type Outcome } from "./outcome"
 import type { Account } from "../protocol"
 import { IDENTITY_FIELDS } from "../protocol"
 import { cardBrand } from "../payments"
@@ -148,7 +150,7 @@ interface Offer {
   /** A login offer keeps its credential origin to recheck the top-page relationship before saving. */
   origin?: string
   ticket: Ticket
-  save: () => Promise<{ created: boolean }>
+  save: (accountRef?: string | null) => Promise<{ created: boolean }>
   /** An update's other choice: the same as a new item ("Save as new"), and what's offered if the vault says it's another card. */
   fallback?: Pending
   /** Ends a save waiting on the passphrase (Strict) when the offer goes, so nothing it holds outlives it. */
@@ -182,44 +184,6 @@ interface Surface {
   answering: boolean
   /** Answered: it may still resize as it folds away, but answers nothing more. */
   answered?: boolean
-}
-
-/**
- * What a settled page says about the sign-in:
- * - failed: an error without the account or Sign out showing, or the form
- *   back (with an error, or its password emptied). No offer, and from then on
- *   only a confirmed sign-in offers this capture.
- * - pending: a code step or a captcha. No offer yet; the capture is held.
- * - undecided: nothing either way yet. Looked at again, then no offer.
- * - confirmed: no form, error or challenge, and the account or Sign out shows. Offer; the popup may open.
- * - likely: no form, error or challenge and nothing more, on the second look. Badge only.
- */
-export type Outcome = "failed" | "pending" | "undecided" | "confirmed" | "likely"
-
-/**
- * `second`: the page was looked at once already. `created`: a sign-up or
- * new password, whose next page is often "verify your email" on a sign-in
- * looking URL.
- */
-export function judge(f: PageFacts, second: boolean, created: boolean): Outcome {
-  // An error on a page that signed in (a stale banner, a widget's notice) doesn't undo it.
-  if (f.error && (f.loginForm || !(f.account || f.signOut))) return "failed"
-  if (f.mfa || f.challenge) return "pending"
-  if (f.loginForm) return f.passwordEmpty ? "failed" : "undecided"
-  if (f.account || f.signOut) return "confirmed"
-  // A sign-in URL without evidence (/login?error=1, /session) isn't enough.
-  if (f.loginish && !created) return "undecided"
-  return second ? "likely" : "undecided"
-}
-
-const FACTS: Array<keyof PageFacts> = ["loginForm", "passwordEmpty", "mfa", "error", "challenge", "account", "signOut", "loginish"]
-
-/** A content script's PageFacts, if it answered with exactly those booleans. */
-export function cleanFacts(reply: unknown): PageFacts | null {
-  if (!reply || typeof reply !== "object") return null
-  const r = reply as Record<string, unknown>
-  if (!FACTS.every((k) => typeof r[k] === "boolean")) return null
-  return Object.fromEntries(FACTS.map((k) => [k, r[k]])) as unknown as PageFacts
 }
 
 /** The session's salt, so a stored hash can't be checked against a guessed username without it. */
@@ -1201,8 +1165,8 @@ export class Saver {
     const s = await this.surface(token, sender, parent)
     const o = s && this.offers.get(s.target.tabId)
     if (!s || !o || o.offer.id !== s.offer || this.host.status.state !== "ready") return null
-    const { site, username, update, what, changes, change, saveNew } = o.offer
-    return { kind: "offer", site, username, update, ...(what ? { what } : {}), ...(changes ? { changes } : {}), ...(change ? { change } : {}), ...(saveNew ? { saveNew } : {}) }
+    const { site, username, update, what, changes, change, saveNew, candidates, providerOnly } = o.offer
+    return { kind: "offer", site, username, update, ...(what ? { what } : {}), ...(changes ? { changes } : {}), ...(change ? { change } : {}), ...(saveNew ? { saveNew } : {}), ...(candidates ? { candidates } : {}), ...(providerOnly ? { providerOnly } : {}) }
   }
 
   /**
@@ -1211,7 +1175,7 @@ export class Saver {
    * Each token answers once, except a save the host turned down for now
    * (locked, busy), which may be tried again.
    */
-  async surfaceChoose(token: string, sender: chrome.runtime.MessageSender, choice: OfferChoice): Promise<ChooseReply> {
+  async surfaceChoose(token: string, sender: chrome.runtime.MessageSender, choice: OfferChoice, accountRef?: string | null): Promise<ChooseReply> {
     const s = await this.surface(token, sender)
     if (!s) return expired()
     if (choice === "later") {
@@ -1221,7 +1185,7 @@ export class Saver {
     if (s.answered) return expired()
     if (s.answering) return { ok: false, message: "Saving…" }
     s.answering = true
-    const reply = await this.choose(s.target.tabId, s.offer, choice)
+    const reply = await this.choose(s.target.tabId, s.offer, choice, accountRef)
     if (reply.ok || ("gone" in reply && reply.gone)) s.answered = true
     else s.answering = false
     return reply
@@ -1317,30 +1281,62 @@ export class Saver {
     }
   }
 
-  /** Manual SSO shares password saves' confirmed-only, ten-minute surface budget. */
-  async offerSignInLink(target: FrameTarget, provider: Provider, match: Account | undefined, current: () => boolean, url = target.origin): Promise<boolean> {
+  /** Manual SSO shares password saves' outcome probing and ten-minute surface budget. */
+  async offerSignInLink(
+    target: FrameTarget,
+    provider: Provider,
+    candidates: readonly Account[],
+    current: () => boolean,
+    url = target.origin,
+    observedAccount?: string,
+  ): Promise<boolean> {
     return this.duringSettle(async () => {
       const { tabId, origin } = target
       const site = siteOfUrl(origin)
       if (site && !this.sites.has(tabId)) this.sites.set(tabId, site)
       const ticket = this.ticket(tabId)
-      const capture = this.captures.get(tabId)
-      if (!site || target.frameId !== 0 || this.pending(tabId) || (capture?.tabSite === site || capture?.site === site) || !current() || !this.fresh(tabId, ticket)) return false
+      // A reset can replace an email-only step during either the probe or the vault lookup.
+      const available = () => {
+        const c = this.captures.get(tabId)
+        const hasSecret = c && (c.tabSite === site || c.site === site) && (c.password || newSecret(c))
+        return !hasSecret && !this.occupiesCorner(tabId) && current() && this.fresh(tabId, ticket)
+      }
+      if (!site || target.frameId !== 0 || !available()) return false
       if ((await neverSites()).includes(site)) return true
-      const facts = cleanFacts(await sendToFrame(target, { type: "db:probe" }))
-      if (!facts || judge(facts, false, false) !== "confirmed") return false
-      // Spend the turn even if no unique account exists, it is already linked,
-      // or Not now suppresses the offer: none may become a vault oracle.
-      const turn = await this.openTurn(site).catch(() => false)
-      if (!match?.username || !match.urls.some((u) => savedAtProvider(provider, u))) return true
+      // Pass only a provider-observed account (never vault data) and allow SPA shell detection.
+      const probeMsg = { type: "db:probe" as const, shell: true as const, ...(observedAccount ? { username: observedAccount } : {}) }
+      const first = cleanFacts(await sendToFrame(target, probeMsg))
+      if (!first) return false
+      let outcome = judge(first, false, false)
+      if (outcome === "undecided") {
+        await new Promise((resolve) => setTimeout(resolve, this.ttl.reprobe))
+        if (!available()) return false
+        const second = cleanFacts(await sendToFrame(target, probeMsg))
+        outcome = second ? judge(second, true, false) : "undecided"
+      }
+      if ((outcome !== "confirmed" && outcome !== "likely") || !available()) return false
+      const capture = this.captures.get(tabId)
+      if (capture?.tabSite === site || capture?.site === site) this.dropCapture(tabId)
+      this.signedIn?.(tabId, site)
+      // Only a confirmed sign-in may open the page-observable surface (spending the turn
+      // before checking vault deduplication so suppression never becomes a vault oracle);
+      // a "likely" sign-in only badges the toolbar button.
+      const turn = outcome === "confirmed" ? await this.openTurn(site).catch(() => false) : false
       const listed = await this.host.send({ type: "list", origin }).catch(() => null)
       if (!listed) return false
-      const own = listed.accounts
-      if (own.some((a) => a.urls.some((u) => siteOfUrl(u.includes("://") ? u : `https://${u}`) === site) && a.signIn?.provider === provider.id && a.signIn.account?.trim().toLowerCase() === match.username!.trim().toLowerCase())) return true
-      const offer = { site, username: `${provider.name} · ${match.username}`, update: false, what: "signin" as const }
-      if (await this.heldBack(site, heldKey(offer)) || !current() || !await this.still(tabId, ticket, site)) return true
-      const entry = { title: site, url: saveUrl(new URL(url)), signIn: { provider: provider.id, account: match.ref } }
-      await this.publish(tabId, ticket, { offer, save: () => this.host.send({ type: "save", origin, entry }) }, turn, target)
+      const plan = buildSsoOffer({ site, url, provider, candidates, own: listed.accounts })
+      if (!plan) return true
+      if (await this.heldBack(site, heldKey(plan.offer)) || !(await this.still(tabId, ticket, site)) || !available()) return true
+      await this.publish(
+        tabId,
+        ticket,
+        {
+          offer: plan.offer,
+          save: (accountRef?: string | null) => this.host.send({ type: "save", origin, entry: plan.entryFor(accountRef) }),
+        },
+        turn,
+        target,
+      )
       return true
     })
   }
@@ -1352,7 +1348,7 @@ export class Saver {
   }
 
   /** The user answered the offer with this id, the one the popup showed. Any other offer is untouched. */
-  async choose(tabId: number, id: string, choice: OfferChoice): Promise<ChooseReply> {
+  async choose(tabId: number, id: string, choice: OfferChoice, accountRef?: string | null): Promise<ChooseReply> {
     const o = this.offers.get(tabId)
     if (!o || o.offer.id !== id) return expired()
     if (o.saving) return { ok: false, message: "Saving…" }
@@ -1375,7 +1371,7 @@ export class Saver {
       return expired()
     }
     try {
-      const reply = await (asNew ? o.fallback!.save() : o.save())
+      const reply = await (asNew ? o.fallback!.save() : o.save(accountRef))
       diag("save_ok", "save", "ok", o.origin)
       this.dropOffer(tabId, id)
       return { ok: true, message: reply.created ? "Saved to Deadbolt" : o.offer.what ? UPDATED[o.offer.what] : "Password updated" }

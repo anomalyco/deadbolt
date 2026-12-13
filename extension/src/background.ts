@@ -65,7 +65,7 @@ const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
 const sso = new ManualSso(host, providers, saver)
 autofill.notedGenerated = (target, source, id) => saver.noteGenerated(target, source, id)
-autofill.notedFill = (tabId, origin, account) => sso.notedFill(tabId, origin, account)
+autofill.notedFill = (target, account) => void sso.notedFill(target, account)
 const universal = new UniversalSignIn(host, autofill, (tabId) => saver.occupiesCorner(tabId) || autofill.menuOpen(tabId), providers)
 autofill.signedOut = (target, framed, agent) => universal.signedOutNow(target, framed, agent)
 autofill.framedReported = (tabId) => void universal.recheck(tabId)
@@ -199,7 +199,9 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       await saver.settled(sender)
       return sso.settled(sender)
     case "db:sso-account":
-      return sso.notedAccount(sender, message.account)
+      return sso.notedAccount(sender, message.account, message.chooser !== false)
+    case "db:sso-intent":
+      return sso.notedIntent(sender, message.provider)
     case "db:capture":
       await Promise.all([saver.capture(sender, message), sso.notedCapture(sender, message)])
       return
@@ -269,7 +271,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return autofill.menuResize(message.token, Number(message.height), sender, message.width, message.mode)
     case "db:surface-choose":
       return ["save", "later", "never", "new"].includes(message.choice) && saver.ownsSurface(message.token)
-        ? saver.surfaceChoose(message.token, sender, message.choice)
+        ? saver.surfaceChoose(message.token, sender, message.choice, message.accountRef)
         : { ok: false, message: "This offer has expired.", gone: true }
     case "db:popup-load": {
       if (!fromExtensionPage(sender, "popup.html")) return null
@@ -309,7 +311,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return fromExtensionPage(sender, "popup.html") ? forms.popupCopyCard(message.tabId, String(message.ref), message.field) : { ok: false, message: "" }
     case "db:popup-offer":
       return fromExtensionPage(sender, "popup.html") && ["save", "later", "never", "new"].includes(message.choice)
-        ? saver.choose(message.tabId, String(message.id), message.choice)
+        ? saver.choose(message.tabId, String(message.id), message.choice, message.accountRef)
         : { ok: false, message: "" }
     case "db:popup-saving-on":
       return fromExtensionPage(sender, "popup.html") ? saver.savingOn(message.tabId) : false
@@ -398,6 +400,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pages.forget(tabId)
   // A closed tab's menu, offer or ceremony is done: the next idle boundary for a waiting reload.
   void reloader.idle()
+})
+chrome.webNavigation.onBeforeNavigate.addListener((d) => {
+  sso.beforeNavigate(d)
 })
 chrome.webNavigation.onCommitted.addListener((d) => {
   agentLogins?.navigated(d)
