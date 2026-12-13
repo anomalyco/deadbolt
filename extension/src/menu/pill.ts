@@ -233,8 +233,7 @@ export function createPillController(p: PillHost) {
       chip.pill.addEventListener("click", (e) => { if (e.isTrusted) recover() })
       chip.pill.addEventListener("keydown", (e) => {
         if (!e.isTrusted) return
-        if (e.key === "Escape") p.done()
-        else if (e.key === "Enter" || e.key === " ") recover()
+        if (e.key === "Enter" || e.key === " ") recover()
       })
       settle(chip.label, retry ? "Failed · Retry" : "Failed · Dismiss", false)
     }

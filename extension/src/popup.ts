@@ -493,9 +493,19 @@ function settingsButton(): HTMLElement {
     // gear its focus back.
     refocus = opening ? null : "settings"
     focusSettings = opening
-    void render(true)
+    if (opening) void openSettings()
+    else void render(true)
   })
   return b
+}
+
+/** Opening Settings needs the stored switch, not another lookup of the current page. */
+async function openSettings() {
+  const request = ++revision
+  const enabled = await signInEnabled()
+  if (revision !== request || !settingsOpen) return
+  automatic = enabled
+  paint(painted, true)
 }
 
 async function render(changed = false) {

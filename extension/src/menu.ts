@@ -705,6 +705,7 @@ document.addEventListener("keydown", (e) => {
   if (mode === "passkey" && e.key !== "Escape") return
   if (e.key === "Escape") {
     e.preventDefault()
+    if (mode === "pill") return done()
     return void send({ type: "db:menu-dismiss", token })
   }
   if (mode === "save") return

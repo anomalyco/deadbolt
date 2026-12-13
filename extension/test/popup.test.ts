@@ -157,8 +157,10 @@ describe("the popup's chrome", () => {
     expect(root.textContent).not.toContain("never copies passwords")
     expect(root.querySelector(".bottom .mono")).toBeNull()
     expect(openLink()).not.toBeNull()
-    // Version lives quietly inside Settings beside Done.
+    // Version lives quietly inside Settings beside Done. Opening it needn't reload the page.
+    const loads = sentOf("db:popup-load").length
     await click(root.querySelector('.top button[aria-label="Settings"]'))
+    expect(sentOf("db:popup-load")).toHaveLength(loads)
     expect(root.querySelector(".top .top-site:not([hidden])")).toBeNull()
     expect(texts(".settings-version")).toEqual(["1.0.0 · host 0.4.0"])
     // Settings ends in its own Done: no second footer under it.

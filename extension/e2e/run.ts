@@ -1543,23 +1543,22 @@ async function shotAround(page: Page, name: string, frame: Frame, include?: stri
 const POPUP_WIDTH = 376
 
 async function popup(run: Run, tabPrefix: string, name?: string): Promise<Page> {
-  const page = run.context.pages().find(p => p.url() === "about:blank") ?? await run.context.newPage()
+  const page = await run.context.newPage()
   await page.bringToFront()
   await page.setViewportSize({ width: POPUP_WIDTH, height: 420 })
-  await page.goto(`chrome-extension://${ID}/popup.html`)
-  await page.evaluate(async (prefix) => {
-    // Without the tabs permission tab.url is hidden; webNavigation has it, as the background uses.
-    let tab: chrome.tabs.Tab | undefined
+  // Point this tab at the fixture before the popup mounts. Running the popup
+  // script twice would leave two listeners competing for the same header.
+  const tab = await run.worker.evaluate(async (prefix) => {
     for (const t of await chrome.tabs.query({})) {
-      const frame = t.id === undefined ? null : await chrome.webNavigation.getFrame({ tabId: t.id, frameId: 0 })
-      if (frame?.url.startsWith(prefix)) tab = t
+      const frame = t.id === undefined ? null : await chrome.webNavigation.getFrame({ tabId: t.id, frameId: 0 }).catch(() => null)
+      if (frame?.url.startsWith(prefix)) return t
     }
-    chrome.tabs.query = (async () => [tab]) as typeof chrome.tabs.query
-    document.getElementById("app")!.replaceChildren()
-    const s = document.createElement("script")
-    s.src = "popup.js?again"
-    document.body.append(s)
   }, tabPrefix)
+  await page.addInitScript((target) => {
+    if (location.protocol === "chrome-extension:" && location.pathname === "/popup.html")
+      chrome.tabs.query = (async () => target ? [target] : []) as typeof chrome.tabs.query
+  }, tab)
+  await page.goto(`chrome-extension://${ID}/popup.html`)
   // Attached, not shown: the locked panel hides its header.
   await page.waitForSelector(".top", { state: "attached" })
   await Bun.sleep(400)
@@ -2408,7 +2407,10 @@ async function securityPage() {
         const values = [await inner.inputValue("#email"), await inner.inputValue("#password")]
         check(values.every((v) => v === "") && (await fillCount(run)) === before, `a frame made ${how} gets ${menu ? "a menu whose pick fills nothing and doesn't ask the host" : "no menu"} (${JSON.stringify(values)})`)
         // A failed pick now stays visible until the user dismisses it.
-        if (menu && await menu.locator(".pill.failed").count().catch(() => 0)) await page.keyboard.press("Escape")
+        if (menu && await menu.locator(".pill.failed").count().catch(() => 0)) {
+          const dismiss = menu.getByRole("button", { name: /Dismiss$/ })
+          await dismiss.click()
+        }
         await until("the menu goes before the popup's turn", () => !extensionFrame(page, "menu.html"), 8000)
       }
       // Focusing its email box enabled the password box: the popup's run starts from a fresh page.
