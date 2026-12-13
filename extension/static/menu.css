@@ -321,6 +321,7 @@ body.held *::after {
 }
 
 /* A pick's chip carries its own ground: the list it came from tucks away under it. */
+.pill.corner,
 .pill.chip {
   background: var(--chip);
   transition: background-color 300ms var(--settle), color 300ms var(--settle);
@@ -784,6 +785,7 @@ body:not([data-offer="open"]) .offer-details {
 }
 
 .offer-row .btn.primary.pressed {
+  transform: none;
   background: var(--contrast-pressed);
 }
 

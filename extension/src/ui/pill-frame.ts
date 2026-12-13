@@ -47,8 +47,8 @@ export function placePill() {
   // Its top is the frame's top at rest, scaled from its top right corner on a short field.
   const ox = s ? devicePx(s.left.value + s.width.value) : 0
   const oy = s ? devicePx(s.top.value) : 0
-  pill.style.right = `${ox}px`
-  pill.style.top = `${-oy}px`
+  pill.style.right = `calc(var(--rest-right, 0px) + ${ox}px)`
+  pill.style.top = `calc(var(--rest-top, 0px) - ${oy}px)`
   pill.style.scale = pillBox.k === 1 ? "" : String(pillBox.k)
   const moving = !!s && !(s.left.done && s.top.done && s.width.done && s.height.done)
   // One loop, however often this is called directly.

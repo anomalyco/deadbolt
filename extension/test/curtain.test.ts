@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { colorOf, darkGround, endButton, fieldChip, toneOf } from "../src/content/inline/chip"
 import { markOwnHost } from "../src/content/shadow"
 import { boxed } from "../src/content/sweep"
-import { CURTAIN_MS, curtainAt, settled, union, type CurtainPlan } from "../src/ui/curtain"
+import { backingAt, CURTAIN_MS, curtainAt, foldBacking, landingInsets, settled, union, type CurtainPlan } from "../src/ui/curtain"
 
 const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
 
@@ -21,10 +21,32 @@ describe("the curtain tuck", () => {
     expect(union(box(0, 0, 100, 100), box(0, 0, 10, 10), { width: 50, height: 50 })).toEqual({ left: 0, top: 0, width: 50, height: 50 })
   })
 
+  test("clipping a landed chip preserves both the old paint and the next paint", () => {
+    for (const [menu, chip] of [
+      [box(290, 220, 320, 125), box(473, 181, 131, 26)],
+      [box(568, 12, 320, 66), box(813, 12, 75, 26)],
+      [box(0, 16, 220, 125), box(69.5, 150.5, 135.5, 20)],
+    ] as const) {
+      const backing = foldBacking(menu, chip, { width: 900, height: 640 })
+      const fold = { menu, chip, union: backing, reduced: false }
+      const first = backingAt(fold, 0)
+      expect([first.left, first.top]).toEqual([menu.left, menu.top])
+      expect(backingAt(fold, CURTAIN_MS)).toEqual(backing)
+      const { right, top } = landingInsets(fold)
+      // Parent clips first; the previous child paint still uses union coordinates.
+      const x = chip.left + chip.width + right - backing.width
+      const y = chip.top - top
+      expect([x, y]).toEqual([backing.left, backing.top])
+      // Child switches to right/top anchoring first, before the parent clips.
+      expect([backing.left + backing.width - right - chip.width, backing.top + top]).toEqual([chip.left, chip.top])
+    }
+  })
+
   test("it starts on the row and lands on the chip, the list gone under the field", () => {
     const start = curtainAt(plan, row, 0)
     expect(start.chip).toEqual(row)
     expect(start.menuTop).toBe(menu.top)
+    expect(curtainAt(plan, row, 50).menuTop).toBe(menu.top)
     const end = curtainAt(plan, row, CURTAIN_MS)
     expect(end.done).toBe(true)
     for (const k of ["left", "top", "width", "height"] as const) expect(Math.abs(end.chip[k] - chip[k])).toBeLessThan(0.5)
@@ -45,7 +67,7 @@ describe("the curtain tuck", () => {
     expect(s.chip).toEqual(chip)
     expect(s.menuTop).toBe(menu.top)
     expect(s.chipOpacity).toBe(0)
-    expect(curtainAt(r, row, 230).chipOpacity).toBe(1)
+    expect(curtainAt(r, row, 330).chipOpacity).toBe(1)
   })
 })
 

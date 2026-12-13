@@ -61,7 +61,7 @@ import {
   clearTileTimer, framedGone, getFramedFor, onFrameScroll, pointAtProvider, pointAtTile, trackFramed,
 } from "./inline/framed"
 import { createPlacementGuard } from "./inline/guard"
-import { CHIP, union, type CurtainPlan, type FoldPlan } from "../ui/curtain"
+import { backingAt, CHIP, foldBacking, landingInsets, type CurtainPlan, type FoldPlan } from "../ui/curtain"
 import { fieldChip, type FieldChip } from "./inline/chip"
 import { hideKeyhole, onKeyhole, showKeyhole, wakeKeyhole } from "./inline/keyhole"
 
@@ -126,7 +126,7 @@ let side: MenuSide | null = null
  */
 /** Where a pick's chip rests on the field, read as the list opens (see fieldChip). */
 let chipAt: FieldChip | null = null
-let curtain: { revision: number; plan: CurtainPlan | FoldPlan; on: boolean; at: { left: number; top: number } | null; timer?: ReturnType<typeof setTimeout>; later?: () => void } | null = null
+let curtain: { revision: number; plan: CurtainPlan | FoldPlan; on: boolean; start?: number; at: { left: number; top: number } | null; timer?: ReturnType<typeof setTimeout>; later?: () => void } | null = null
 let raises = 0
 /** Set while Deadbolt itself hides and shows the host. */
 let raising = false
@@ -344,6 +344,10 @@ function position() {
   lastTarget = to
   const at = gridBox(to, offset)
   written = at
+  if (curtain?.on && frame) {
+    const origin = backingAt(curtain.plan, curtain.start === undefined ? 0 : epochNow() - curtain.start)
+    frame.style.translate = `${origin.left - curtain.plan.union.left}px ${origin.top - curtain.plan.union.top}px`
+  }
   const style = important({
     all: "initial",
     // Undoes a CSS zoom the page put on an element the host is in (<html>,
@@ -444,7 +448,11 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   // A screen reader names the frame by this; it's all the page side says (nothing of the vault).
   frame.title = "Deadbolt"
   frame.style.cssText = frameStyle(radius)
-  root.append(frame)
+  // The clip can shrink independently of the cross-process document.
+  const clip = document.createElement("div")
+  clip.style.display = "contents"
+  clip.append(frame)
+  root.append(clip)
   ;((el && modalAround(el)) ?? document.documentElement).append(box)
   show(box)
   guard.startPlacementObserver()
@@ -504,7 +512,10 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   if (curtain) return void (curtain.later = () => resize(height, width, next))
   const changed = next !== undefined && next !== mode
   const first = wanted.height === 0
-  if (changed) mode = next!
+  if (changed) {
+    mode = next!
+    if (anchor) wakeKeyhole()
+  }
   if (mode === "accounts") menuHeight = height
   const same = !changed && wanted.width === (width ?? wanted.width) && wanted.height === height
   wanted = { width: width ?? wanted.width, height }
@@ -566,12 +577,13 @@ function pillGeometry(): { pillHeight: number; pillMax: number; pillTone?: strin
  */
 function startCurtain(revision: number): boolean {
   const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
-  const chip = targetRect()
+  const target = targetRect()
   // A field's list whose field is gone has nothing to tuck under: the frame just springs.
-  if (!chip || !written || !port || !frame || (!r && (anchor || anchorBox))) return false
-  const menu = { ...written }
-  const fold: FoldPlan = { menu, chip, union: union(menu, chip, { width: innerWidth, height: innerHeight }), reduced: reducedMotion() }
+  if (!target || !written || !port || !frame || (!r && (anchor || anchorBox))) return false
   for (const s of Object.values(offset)) s.jump(0)
+  const chip = gridBox(target, offset)
+  const menu = { ...written }
+  const fold: FoldPlan = { menu, chip, union: foldBacking(menu, chip, { width: innerWidth, height: innerHeight }), reduced: reducedMotion() }
   const plan: FoldPlan | CurtainPlan = r ? { ...fold, field: { left: r.left, top: r.top, width: r.width, height: r.height }, side: side ?? "below" } : fold
   curtain = { revision, plan, on: false, at: r ? { left: r.left, top: r.top } : null }
   port.postMessage({ type: "db:curtain", revision, plan })
@@ -604,33 +616,39 @@ function curtainOn() {
 /** Bound the passive window even when the child stops drawing. */
 const FOLD_LANDS_BY_MS = 900
 
-/** The chip has landed: the host jumps onto it and takes its corner and shadow, and the frame lays out the pill. */
+/** Only the clip and hit target contract. The backing keeps its viewport and origin. */
 function endCurtain() {
   if (!curtain) return
   clearTimeout(curtain.timer)
-  const { revision, later } = curtain
+  const { revision, later, plan, on } = curtain
   curtain = null
   // The frame's own clock may still be short of the landing (a throttled tab):
   // it stops its tuck here, on the chip's place, rather than waiting its way out.
   port?.postMessage({ type: "db:curtain-end", revision })
   lastTarget = targetRect()
-  if (frame) {
-    const shadow = SHADOW()
-    frame.style.borderRadius = `${pillRadius()}px`
-    frame.style.boxShadow = shadow
-    if (!reducedMotion() && typeof frame.animate === "function")
-      frame.animate([{ boxShadow: "none" }, { boxShadow: shadow }], { duration: 140, easing: "cubic-bezier(.2,.7,.3,1)" })
+  if (frame && on && frame.parentElement) {
+    frame.style.translate = ""
+    const { right, top } = landingInsets(plan)
+    Object.assign(frame.parentElement.style, {
+      display: "block", position: "absolute", inset: "0", overflow: "clip", borderRadius: `${pillRadius()}px`, boxShadow: SHADOW(),
+    })
+    Object.assign(frame.style, {
+      position: "absolute", right: `${-right}px`, top: `${-top}px`,
+      width: `${plan.union.width}px`, height: `${plan.union.height}px`,
+    })
   }
   if (host) {
     cancelAnimationFrame(raf)
     position()
   }
+  // Measuring placement above can force layout. Let a later, longer
+  // failure message grow the backing only once the clip is chip-sized.
+  if (frame && on) frame.style.minWidth = `calc(100% + ${landingInsets(plan).right}px)`
   later?.()
 }
 
 /**
- * Fades the surface out, then removes it. `travel`: a saved login leaves
- * toward the toolbar button at the top right, where it now lives.
+ * Fades the surface out, then removes it. Corner offers fade in place.
  */
 function leave(travel = false, dismissed = false) {
   if (closing) return
@@ -662,7 +680,8 @@ function leave(travel = false, dismissed = false) {
   const done = () => {
     if (frame === f) closeMenu(false, dismissed)
   }
-  leaveFrame(f, travel, lastTarget, triggerX, mode === "accounts" ? side ?? "below" : null, done)
+  const clip = f.parentElement
+  leaveFrame(clip?.style.overflow === "clip" ? clip : f, travel, lastTarget, triggerX, mode === "accounts" ? side ?? "below" : null, done)
 }
 
 /**
@@ -696,6 +715,7 @@ export function closeMenu(refocus = false, dismissed = false) {
   anchorBox = null
   pillHold.reset()
   token = null
+  if (mode === "pill" && field) wakeKeyhole()
   mode = "accounts"
   closing = false
   lastTarget = null
@@ -1064,7 +1084,7 @@ function roundTo(radius: number) {
 let typedSinceOpen = false
 
 /** The frame, over the private channel: its pill or offer is done, or how many rows match what was typed. */
-function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; revision?: number; count?: unknown; radius?: unknown; version?: unknown; check?: unknown }>) {
+function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; at?: number; revision?: number; count?: unknown; radius?: unknown; version?: unknown; check?: unknown }>) {
   if (e.data?.type === "db:here") {
     clearAway()
     awaySaidAt = -Infinity
@@ -1084,6 +1104,10 @@ function onPortMessage(e: MessageEvent<{ type?: unknown; travel?: unknown; revis
   if (e.data?.type === "db:surface-done") return leave(e.data.travel === true)
   // A pick's tuck (see startCurtain): the frame lifted its row, then is ready to play it.
   if (e.data?.type === "db:curtain-ready" && curtain && e.data.revision === curtain.revision) return curtainOn()
+  if (e.data?.type === "db:curtain-playing" && curtain?.on && e.data.revision === curtain.revision) {
+    curtain.start = e.data.at
+    return
+  }
   if (e.data?.type === "db:curtain-landed" && curtain && e.data.revision === curtain.revision) return endCurtain()
   // The offer changing shape (pill, card, dot): its corners follow its frame's size.
   if (e.data?.type === "db:radius" && mode === "save" && frame && typeof e.data.radius === "number") return roundTo(Math.min(Math.max(e.data.radius, 0), 20))

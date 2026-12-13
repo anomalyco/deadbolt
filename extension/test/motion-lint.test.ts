@@ -640,6 +640,54 @@ describe("motion lint: continuous corner pill flow & CornerPills tracker", () =>
 })
 
 describe("motion lint: corner fold vertical alignment and containment", () => {
+  test("the save question, button and hidden dot never travel with the confirmation", () => {
+    document.body.innerHTML = `<div id="stage"><main id="surface"><section class="offer"><div class="offer-row"><span class="offer-tile"></span><h1 class="offer-title">Save login?</h1><button>Save</button></div></section><button class="dot"></button></main></div>`
+    const surface = document.getElementById("surface")!
+    const stage = document.getElementById("stage")!
+    const row = surface.querySelector<HTMLElement>(".offer-row")!
+    const tile = row.querySelector<HTMLElement>(".offer-tile")!
+    const title = row.querySelector<HTMLElement>(".offer-title")!
+    const dot = surface.querySelector<HTMLElement>(".dot")!
+    setLayout(title, 76, 16, { left: 40, top: 12 })
+    setLayout(tile, 20, 20, { left: 10, top: 10 })
+    const original = globalThis.requestAnimationFrame
+    let step!: FrameRequestCallback
+    globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
+    let revision = 0
+    try {
+      const { pill, label } = foldInto({ surface, stage, setMode() {}, report(n) { revision = n }, port: () => undefined }, row, tile, "Saved")
+      setLayout(pill, 75, 26)
+      setLayout(pill.querySelector(".pill-slot")!, 18, 18, { left: 4, top: 4 })
+      setLayout(label, 35, 16, { left: 28, top: 5 })
+      const start = performance.now()
+      onCurtain(revision, {
+        menu: { left: 0, top: 0, width: 320, height: 66 },
+        chip: { left: 245, top: 0, width: 75, height: 26 },
+        union: { left: 0, top: 0, width: innerWidth, height: innerHeight },
+        reduced: false,
+      })
+      const result = document.querySelector<HTMLElement>(".fold-travel .pill-label")!
+      expect(title.style.visibility).not.toBe("hidden")
+      expect(dot.style.opacity).toBe("")
+      step(start + 80)
+      expect(Number(surface.style.opacity)).toBeGreaterThan(0)
+      expect(Number(surface.style.opacity)).toBeLessThan(1)
+      expect(Number(result.style.opacity)).toBe(0)
+      expect(tile.style.left).toBe("10px")
+      step(start + 220)
+      expect(Number(surface.style.opacity)).toBe(0)
+      expect(parseFloat(tile.style.left)).toBeGreaterThan(10)
+      expect(Number(result.style.opacity)).toBeGreaterThan(0)
+      expect(Number(result.style.opacity)).toBeLessThan(1)
+      step(start + 850)
+      expect(pill.classList.contains("waiting")).toBe(false)
+      expect(pill.contains(tile)).toBe(true)
+    } finally {
+      onCurtainEnd(revision)
+      globalThis.requestAnimationFrame = original
+    }
+  })
+
   test("one opaque name travels from its original baseline to the tile centre and header fades cleanly before p = 0.28", () => {
     document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">idmsa.apple.com</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">alex@acme.test</span><span class="sub">Acme</span></span></button></div></main></div>`
     const surface = document.getElementById("surface")!

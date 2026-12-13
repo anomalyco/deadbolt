@@ -178,12 +178,11 @@ const COVERED = "This menu is covered. Nothing was filled."
 
 document.head.append(h("style", {}, MORPH_CSS))
 
-/** The surface is done: the content script fades it out (or, `travel`, sends it to the toolbar button). */
+/** The content script fades the entire surface out, including its shadow. */
 const done = (travel = false) => port?.postMessage({ type: "db:surface-done", travel })
 /**
- * The save offer leaves the way a saved login does, toward the toolbar
- * button, whether it was saved, put away, turned off or timed out: the page
- * sees the same exit. (A save folds into its pill first; see the threat model.)
+ * The save offer leaves the same way whether it was saved, put away,
+ * turned off or timed out. A save folds into its pill first.
  */
 const leaveLikeSave = () => done(true)
 
@@ -572,12 +571,9 @@ async function pick(i: number) {
   const rowFillsOnly = !signing
   const pendingRow = !("provider" in a) && !("unlock" in a) ? rowsEl.querySelectorAll<HTMLElement>("button.row")[i] : undefined
   const pendingSub = pendingRow?.querySelector<HTMLElement>(".sub")
-  const prevSub = pendingSub?.textContent ?? null
   if (pendingSub) delete pendingSub.dataset.settling
-  if (pendingSub) pendingSub.textContent = signing ? "Signing in…" : action === "generate" ? "Generating…" : "Filling…"
   if (!(await confirmScale(pressedAt))) {
     reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: "obscured", corner: universal })
-    if (pendingSub && prevSub !== null) pendingSub.textContent = prevSub
     idle()
     relax()
     return say(COVERED)
@@ -593,7 +589,7 @@ async function pick(i: number) {
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
   // Freeze the visible identity before the selected row leaves the list.
   const name = rowEl.querySelector(".title")?.textContent || pillName(a)
-  announce(pendingSub?.textContent || (signing ? "Signing in…" : "Filling…"))
+  announce(signing ? "Signing in…" : action === "generate" ? "Generating…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
   filling = false
   // Said only once the surface has started to move: the pick's own size

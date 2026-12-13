@@ -336,7 +336,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     const saving = choice === "save" || choice === "new"
     if (saving) document.body.classList.add("busy")
     const pending = setTimeout(() => {
-      if (saving) saveLabel.textContent = offer.update && choice === "save" ? "Updating…" : "Saving…"
+      if (saving) morphLabel(saveLabel, offer.update && choice === "save" ? "Updating…" : "Saving…")
     }, MENU_MOTION.replay)
     const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...(choices ? { accountRef: selectedAccount } : {}) })
     clearTimeout(pending)
@@ -355,7 +355,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     o.setBusy(false)
     o.relax()
     document.body.classList.remove("busy")
-    saveLabel.textContent = primary
+    morphLabel(saveLabel, primary)
     shape("open")
     say(reply.message)
     left = Math.max(left, OFFER_REARM_MS)

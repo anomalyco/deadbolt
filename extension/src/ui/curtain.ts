@@ -6,11 +6,9 @@ import { MENU_MOTION } from "./motion.generated"
 // fading, never a box shrinking below the field) while the picked row's tile
 // and title lift out onto the chip and glide into the end of the field.
 //
-// The host holds still on one padded box around the list and the chip's
-// place for the whole tuck (see union), so the page's script and the frame
-// never have to agree on a moving edge: the frame draws everything in it on
-// its own clock, from this module, and the host jumps to the chip's box once
-// it has landed. The frame lays itself out by the box it finds itself in.
+// The host holds the union while the backing grows from the menu's
+// origin. Only a field above or to the left needs the backing itself to
+// travel. The host then clips it to the chip without another resize.
 
 export interface Box {
   left: number
@@ -50,7 +48,7 @@ export const LEAD = MENU_MOTION.fieldSize
 export const SHADOW_ROOM = geometry.shadowRoom
 /** When the host jumps onto the chip: the travel spring is within a fraction of a pixel by then. */
 export const CURTAIN_MS = MENU_MOTION.curtain
-export const REDUCED_CURTAIN_MS = MENU_MOTION.fadeOverlap + MENU_MOTION.fadeIn
+export const REDUCED_CURTAIN_MS = MENU_MOTION.fadeOut + MENU_MOTION.fadeIn
 /**
  * The chip at rest in design pixels, before it is scaled to a short field.
  * Its corners are concentric with its tile's (5 + the 4px inset), and with
@@ -89,6 +87,35 @@ export function union(menu: Box, chip: Box, viewport: { width: number; height: n
   return { left, top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) }
 }
 
+/**
+ * Grow down and right first: the compositor can still be displaying the
+ * old menu pixels when its viewport grows. Only travel the minimum distance
+ * needed to reach a chip above or left of the menu. A corner card never
+ * needs to move its backing at all.
+ */
+export function foldBacking(menu: Box, chip: Box, viewport: { width: number; height: number }): Box {
+  const box = union(menu, chip, viewport)
+  const left = Math.min(menu.left, chip.left)
+  const top = Math.min(menu.top, chip.top)
+  return { left, top, width: box.width + box.left - left, height: box.height + box.top - top }
+}
+
+/** Parent and child evaluate the same origin on the same display timestamp. */
+export function backingAt({ menu, union, reduced }: FoldPlan, ms: number): Box {
+  const p = reduced ? Number(ms >= MENU_MOTION.fadeOut) : ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
+  return { ...union, left: lerp(menu.left, union.left, p), top: lerp(menu.top, union.top, p) }
+}
+
+/**
+ * At rest, clip the union to the chip without resizing its document. The
+ * parent's negative insets and child's positive insets cancel even when
+ * their commits miss each other by a frame. Anchor on the right so a label
+ * can still grow leftward.
+ */
+export function landingInsets({ union, chip }: FoldPlan) {
+  return { right: union.left + union.width - chip.left - chip.width, top: chip.top - union.top }
+}
+
 /** Where everything is `ms` into the tuck. */
 export interface CurtainState {
   /** Travel (and the tuck), 0 to 1. */
@@ -118,13 +145,15 @@ export function curtainAt(plan: CurtainPlan, row: Box, ms: number, tileInset = 1
   if (plan.reduced) {
     // No travel: the list fades where it is, then the chip fades in at its place.
     const out = 1 - ease(0, 1, ms / MENU_MOTION.fadeOut)
-    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - MENU_MOTION.fadeOverlap) / MENU_MOTION.fadeIn), scale: k, done: ms >= REDUCED_CURTAIN_MS }
+    return { p: 1, lw: 1, menuTop: menu.top, edge, menuOpacity: out, shadow: out, chip, chipOpacity: ease(0, 1, (ms - MENU_MOTION.fadeOut) / MENU_MOTION.fadeIn), scale: k, done: ms >= REDUCED_CURTAIN_MS }
   }
   const p = ms >= CURTAIN_MS ? 1 : settled(ms, TRAVEL)
   const lw = ms >= CURTAIN_MS ? 1 : settled(ms, LEAD)
   // Far enough that the list's shadow is under the field too.
   const gap = below ? menu.top - edge : edge - menu.top - menu.height
-  const reach = menu.height + Math.max(0, gap) + 40
+  // The band stays on its baseline while readable. Let the last, faint
+  // part of the shell slip under the field instead of dragging the type.
+  const reach = (menu.height + Math.max(0, gap) + 40) * ease(0.46, 1, p)
   // Solve the plate around the tile. A leading width must never steer its centre.
   const scale = lerp(1, k, lw)
   const endInset = CHIP.padLeft + CHIP.tile / 2
@@ -136,9 +165,9 @@ export function curtainAt(plan: CurtainPlan, row: Box, ms: number, tileInset = 1
   return {
     p,
     lw,
-    menuTop: below ? menu.top - reach * p : menu.top + reach * p,
+    menuTop: below ? menu.top - reach : menu.top + reach,
     edge,
-    menuOpacity: p > 0.999 ? 0 : 1,
+    menuOpacity: 1 - ease(0, 0.65, p),
     shadow: 1 - p,
     chip: { left, top: cy - height / 2, width, height },
     chipOpacity: 1,

@@ -2,14 +2,12 @@
 // for the corner fold (menu/fold-view.ts): the picked row's tile and title
 // lift out onto the chip while the list slides back under the field, drawn
 // here on this frame's clock inside the still box the content script holds the
-// host at. The frame finds out which box it is in from its own size: the
-// list's (before), the union box, or the chip's (landed), so the host's two
-// jumps and this layout always agree.
+// host at. A landed chip stays in the same viewport until it retires.
 
 import { shellShadow } from "../ui/shadow"
 import { geometry } from "../ui/geometry.generated"
 import type { SurfaceMode } from "../messages"
-import { CHIP, CURTAIN_MS, curtainAt, ease, lerp, type Box, type CurtainPlan, type CurtainState, type FoldPlan } from "../ui/curtain"
+import { backingAt, CHIP, CURTAIN_MS, curtainAt, ease, landingInsets, lerp, type Box, type CurtainPlan, type CurtainState, type FoldPlan } from "../ui/curtain"
 import { avatar, h, icon } from "../ui/dom"
 import { epochNow, inFrame, reducedMotion, REDUCED_FADE, spring } from "../ui/motion"
 import { chipLabelMax, pillBox, placePill } from "../ui/pill-frame"
@@ -67,7 +65,6 @@ interface ActiveRun {
   born: number
   start: number | null
   raf: number
-  said: boolean
   done: boolean
   latestMs: number
   land: () => void
@@ -103,7 +100,6 @@ export function startCurtainView<P extends FoldPlan>(opts: {
     born: epochNow(),
     start: null,
     raf: 0,
-    said: false,
     done: false,
     latestMs: opts.latestMs,
     land,
@@ -136,9 +132,9 @@ export function onCurtain(revision: number | undefined, raw: FoldPlan | CurtainP
   run.host.port()?.postMessage({ type: "db:curtain-ready", revision: run.revision })
 }
 
-/** The content script has landed the pill (db:curtain-end): stop here on the pill's own box. */
+/** The host has clipped the union to its pill. No resize event is needed. */
 export function onCurtainEnd(revision: number | undefined) {
-  if (active && active.revision === revision && (!active.said || !active.plan || Math.abs(innerHeight - active.plan.chip.height) <= 2)) finish(active)
+  if (active && active.revision === revision) finish(active)
 }
 
 function draw(run: ActiveRun) {
@@ -146,13 +142,15 @@ function draw(run: ActiveRun) {
   if (!plan || run.done) return
   const near = (b: Box) => Math.abs(innerWidth - b.width) <= 2 && Math.abs(innerHeight - b.height) <= 2
   const inUnion = near(plan.union)
-  if (!inUnion && near(plan.chip)) return finish(run)
-  if (inUnion && run.start === null) run.start = epochNow()
+  if (inUnion && run.start === null) {
+    run.start = epochNow()
+    run.host.port()?.postMessage({ type: "db:curtain-playing", revision: run.revision, at: run.start })
+  }
   const ms = run.start === null ? 0 : epochNow() - run.start
-  const at = inUnion ? plan.union : plan.menu
-  if (run.frame(at, inUnion, ms) && !run.said) {
-    run.said = true
+  const at = inUnion ? backingAt(plan, ms) : plan.menu
+  if (run.frame(at, inUnion, ms) && inUnion) {
     run.host.port()?.postMessage({ type: "db:curtain-landed", revision: run.revision })
+    return finish(run)
   }
   if (epochNow() - run.born > run.latestMs) return finish(run)
   if (!run.raf && !run.done)
@@ -168,6 +166,12 @@ function finish(run: ActiveRun) {
   cancelAnimationFrame(run.raf)
   removeEventListener("resize", onResize)
   run.cleanup(run.plan !== null)
+  if (run.plan && run.start !== null) {
+    const { right, top } = landingInsets(run.plan)
+    const pill = document.querySelector<HTMLElement>(".pill")
+    pill?.style.setProperty("--rest-right", px(right))
+    pill?.style.setProperty("--rest-top", px(top))
+  }
   placePill()
   if (active === run) active = null
   run.land()
@@ -257,7 +261,7 @@ function drawShell(host: CurtainHost, fading: HTMLElement[], plan: CurtainPlan, 
     boxShadow: shellShadow(s.shadow),
     visibility: s.menuOpacity > 0 ? "visible" : "hidden",
   })
-  const away = plan.reduced ? 1 : 1 - ease(0, 0.3, s.lw)
+  const away = plan.reduced ? 1 : 1 - ease(0, 0.65, s.lw)
   for (const el of fading) el.style.opacity = String(away)
 }
 

@@ -45,13 +45,15 @@ button {
   background: var(--rest);
   box-shadow: inset 0 0 0 1px #fff9, 0 0 0 1px #0008;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 140ms ease-out;
+  transition: opacity 140ms ease-in-out, background-color 140ms ease-out, scale 140ms ease-out;
 }
-button:hover { background: var(--hover); }
-button:active { background: var(--press); }
+@starting-style { button { opacity: 0; } }
+button[data-resting] { opacity: 0; pointer-events: none; }
+button:hover { background: var(--hover); scale: 1.035; }
+button:active { background: var(--press); scale: .94; }
 ${badgeColors.map((c, i) => `button[data-tone="${i ? "dark" : "light"}"] { --ink: ${c.keyhole}; --rest: ${c.raised}; --hover: ${c.hover}; --press: ${c.pressed}; }`).join("\n")}
 svg { display: block; width: 80%; height: 80%; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+@media (prefers-reduced-motion: reduce) { button, button:hover, button:active { scale: none; transition: opacity 140ms ease-in-out; } }
 `
 
 let host: HTMLElement | null = null
@@ -233,7 +235,14 @@ export function hideKeyhole(resetHolds = false) {
   stableFrames = 0
   if (resetHolds) holds = 0
   wrote = readBack = ""
-  host?.remove()
+  const leaving = host
+  if (!leaving) return
+  host = null
+  button = null
+  leaving.style.setProperty("pointer-events", "none", "important")
+  if (resetHolds || !leaving.animate || !leaving.getClientRects().length) return leaving.remove()
+  const remove = () => leaving.remove()
+  leaving.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: "ease-out", fill: "forwards" }).finished.then(remove, remove)
 }
 
 /**
@@ -259,7 +268,7 @@ export function holdKeyhole(): () => void {
  */
 export function restKeyhole(ms = 2600) {
   restUntil = performance.now() + ms
-  if (host) host.style.setProperty("display", "none", "important")
+  kick()
   if (restTimer !== null) clearTimeout(restTimer)
   restTimer = setTimeout(() => {
     restTimer = null
@@ -318,7 +327,11 @@ function place() {
   const cb = rawBox && h.parentNode !== document.documentElement ? fixedContainingOffset(h.parentNode) : { dx: 0, dy: 0 }
   const box = rawBox && cb ? { left: Math.round(rawBox.left - cb.dx), top: Math.round(rawBox.top - cb.dy), size: rawBox.size } : null
   const hushed = quiet()
-  const hidden = !box || holds > 0 || now < restUntil || hushed
+  // Only a visibility measurement needs immediate removal. A chip takes
+  // over visually while the resting button is already inert.
+  const resting = now < restUntil || hushed
+  button?.toggleAttribute("data-resting", resting)
+  const hidden = !box || holds > 0
   const style = important({
     all: "initial",
     zoom: String(unzoom(h)),
@@ -333,6 +346,7 @@ function place() {
     border: "0",
     "z-index": "2147483646",
     display: hidden ? "none" : "block",
+    "pointer-events": resting ? "none" : "auto",
   })
   const changed = style !== wrote || h.style.cssText !== readBack
   if (changed) {

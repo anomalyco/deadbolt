@@ -499,13 +499,14 @@ function settingsButton(): HTMLElement {
   return b
 }
 
-/** Opening Settings needs the stored switch, not another lookup of the current page. */
+/** Resolve all three switches together before the first Settings paint. */
 async function openSettings() {
   const request = ++revision
-  const enabled = await signInEnabled()
+  const [enabled, appearance] = await Promise.all([signInEnabled(), iconSettings()])
   if (revision !== request || !settingsOpen) return
   automatic = enabled
-  paint(painted, true)
+  icons = appearance
+  await showView(painted, true, request)
 }
 
 async function render(changed = false, snapshot?: PopupReply) {
@@ -521,7 +522,35 @@ async function render(changed = false, snapshot?: PopupReply) {
   tabId = id
   automatic = setting
   void record.refresh()
+  await showView(reply, changed, request)
+}
+
+// The old column (including its footer) stays mounted until the low
+// tail of its fade. Only that tail overlaps the incoming column.
+const crossover = 0.24
+async function showView(reply: PopupReply | null, changed: boolean, request: number) {
+  const view = root.querySelector<HTMLElement>(".view")
+  if (!view?.animate || paintedSettings === settingsOpen) return paint(reply, changed)
+  view.inert = true
+  const exit = view.animate([{ opacity: getComputedStyle(view).opacity }, { opacity: crossover }], {
+    duration: MENU_MOTION.fadeOut, easing: "ease-in-out", fill: "forwards",
+  })
+  await exit.finished.catch(() => {})
+  exit.cancel()
+  if (revision !== request) {
+    view.inert = false
+    return
+  }
+  const top = view.getBoundingClientRect().top
   paint(reply, changed)
+  // Keep the outgoing pixels out of layout, tab order and focus lookups.
+  view.className = "view-exit"
+  view.style.top = `${top}px`
+  document.body.append(view)
+  const remove = () => view.remove()
+  view.animate([{ opacity: crossover }, { opacity: 0 }], {
+    duration: MENU_MOTION.fadeIn / 2, easing: "ease-out", fill: "forwards",
+  }).finished.then(remove, remove)
 }
 
 /** What was last painted, for a repaint that asks the background nothing. */
@@ -570,7 +599,8 @@ function paint(reply: PopupReply | null, changed: boolean) {
     root.append(header, record.bar)
   }
   const aside = header.querySelector<HTMLElement>(".top-site")!
-  aside.textContent = hostLabel
+  // Preserve the site's box while Settings is up. Only its ink fades.
+  if (!settingsOpen) aside.textContent = hostLabel
   aside.hidden = !hostLabel
   const gear = header.querySelector("button")!
   gear.classList.toggle("on", settingsOpen)
@@ -595,13 +625,15 @@ function paint(reply: PopupReply | null, changed: boolean) {
           ]),
   )
   for (const child of Array.from(root.children)) if (child !== header && child !== record.bar) child.remove()
-  if (reply?.unreachable && !settingsOpen) root.append(refreshBar())
-  root.append(body2)
-  if (open) root.append(h("footer", { class: "bottom" }, open))
-  if (ownVault(status) && status.state === "ready" && !settingsOpen) root.append(deviceFooter(() => void render(true)))
+  const view = h("div", { class: "view" })
+  if (reply?.unreachable && !settingsOpen) view.append(refreshBar())
+  view.append(body2)
+  if (open) view.append(h("footer", { class: "bottom" }, open))
+  if (ownVault(status) && status.state === "ready" && !settingsOpen) view.append(deviceFooter(() => void render(true)))
+  root.append(view)
   if (switchedView) {
     window.scrollTo(0, 0)
-    body2.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: MENU_MOTION.fadeIn, easing: "ease-out" })
+    view.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: MENU_MOTION.fadeIn, easing: "ease-in-out" })
   } else {
     for (const group of body2.querySelectorAll<HTMLElement>(".group")) {
       const list = group.querySelector(".list")
@@ -651,6 +683,8 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key !== "Escape" || !settingsOpen) return
   event.preventDefault()
+  root.querySelector<HTMLButtonElement>('[data-focus="settings"]')?.focus({ preventScroll: true })
+  focusSettings = false
   settingsOpen = false
   refocus = "settings"
   void render(true)

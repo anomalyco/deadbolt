@@ -65,6 +65,14 @@ main {
   font-size: var(--type-secondary);
   line-height: 16px;
   color: var(--band-site);
+  transition: opacity 150ms ease-in-out;
+}
+
+.top-site[hidden]:not(:empty) {
+  display: block;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 150ms ease-in-out, visibility 0s 150ms;
 }
 
 .top .icon-button {
@@ -84,10 +92,17 @@ main {
   color: var(--icon);
 }
 
-/* ---- Body: flat on the surface; a state leaving covers the one coming in ---- */
+/* ---- Body ---- */
 
 .body {
   background: var(--surface);
+}
+
+.view-exit {
+  position: fixed;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
 }
 
 /* ---- Not ready (locked, a new browser, no helper): a title, a line, one action ---- */

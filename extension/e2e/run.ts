@@ -4089,8 +4089,11 @@ async function frameLogins() {
     check((await inner.inputValue("#password_text_field")) === "", "and not its collapsed password box")
     // The chip carries the same identity as the row picked in the top page.
     const pill = await pillOn("alex@acme.test")
-    // Read once it's drawn: a pill is put away for a moment while a frame's field is checked (inline.ts hold).
-    const pillBox = pill ? await until("the pill is drawn", async () => { const b = await (await pill.frameElement()).boundingBox(); return b && b.width > 0 ? b : null }) : null
+    // The backing stays union-sized. Measure the visible chip in top-page coordinates.
+    const pillBox = pill ? await until("the pill is drawn", async () => {
+      const b = await pill.locator(".pill.ok").boundingBox()
+      return b && b.width > 0 ? b : null
+    }) : null
     check(!!pillBox && !!field && pillBox.y >= field.y - 2 && pillBox.y + pillBox.height <= field.y + field.height + 2, `its pill sits on the frame's field in the top page (${JSON.stringify(pillBox)})`)
     await until("the pill goes", () => !extensionFrame(page, "menu.html"), 6000)
     // Esc in the frame's field once the pick has filled it says nothing of the sign-in.

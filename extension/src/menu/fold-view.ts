@@ -22,6 +22,7 @@ const SHELL_RADIUS = CORNER_RADIUS
 
 /** What the fold draws: the shell's ground, and what travels into the pill. */
 interface Parts {
+  confirmation: boolean
   ground: HTMLElement
   /** Reduced motion only: the pill's own ground, fading in where it rests. */
   rest: HTMLElement | null
@@ -69,8 +70,7 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
     },
     frame(plan, at, _inFold, ms) {
       if (!parts) return false
-      paint(host.surface, plan, parts, at, ms)
-      const p = plan.reduced ? 1 : settled(ms, MENU_MOTION.frameMode)
+      const p = paint(host.surface, plan, parts, at, ms)
       return plan.reduced ? ms >= REDUCED_MS : (1 - p) * parts.far <= LANDS_WITHIN
     },
     cleanup() {
@@ -85,6 +85,7 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
       for (const k of ["position", "left", "top", "width", "height", "margin", "clipPath", "background", "opacity"] as const) surface.style[k] = ""
       surface.style.transition = "none"
       surface.classList.add("folded")
+      surface.style.visibility = "hidden"
       pill.classList.remove("waiting")
       void surface.offsetWidth
       surface.style.transition = ""
@@ -124,8 +125,9 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   travel.append(tile)
   const rowTitle = row.querySelector<HTMLElement>(".title, .offer-title")
   const titleFrom = rowTitle ? page(rowTitle.getBoundingClientRect()) : null
-  // One opaque run follows the selected baseline; no crossfade between copies.
-  if (rowTitle && !plan.reduced) rowTitle.style.visibility = "hidden"
+  const confirmation = row.classList.contains("offer-row")
+  // Keep a question on its original baseline until the controls fade.
+  if (rowTitle && !confirmation && !plan.reduced) rowTitle.style.visibility = "hidden"
   const name = label.cloneNode(true) as HTMLElement
   const type = getComputedStyle(label)
   Object.assign(name.style, { fontSize: type.fontSize, fontWeight: type.fontWeight, lineHeight: type.lineHeight, letterSpacing: type.letterSpacing, color: type.color, opacity: "0" })
@@ -135,15 +137,19 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   stage.insertBefore(ground, surface)
   if (restGround) stage.insertBefore(restGround, surface)
   document.body.append(travel)
-  const fading = Array.from(surface.children) as HTMLElement[]
+  // A dormant dot shares the header's right edge. Never paint it on
+  // top of Save by applying the departing card's opacity to both.
+  const fading = Array.from(surface.children).filter((el) => !el.classList.contains("dot")) as HTMLElement[]
   for (const el of fading) {
     el.setAttribute("aria-hidden", "true")
     el.style.pointerEvents = "none"
+    // An offer's dot crossfade would otherwise trail the fold by 260ms.
+    if (confirmation) el.style.transition = "none"
   }
   Object.assign(surface.style, { position: "fixed", margin: "0", background: "transparent" })
   const dist = (a: Box | null, b: Box | null) => (a && b ? Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width)) : 0)
   const far = Math.max(dist(plan.menu, plan.chip), Math.abs(plan.menu.height - plan.chip.height), dist(tileFrom, tileTo), dist(titleFrom, nameTo))
-  return { ground, rest: restGround, travel, name, fading, tileFrom, tileRadius, tileTo, titleFrom, nameTo, far }
+  return { confirmation, ground, rest: restGround, travel, name, fading, tileFrom, tileRadius, tileTo, titleFrom, nameTo, far }
 }
 
 /** A still copy of the row's tile, its drawn favicon included (a canvas's bitmap doesn't clone). */
@@ -181,15 +187,18 @@ function inset(card: Box, box: Box, radius: number): string {
 
 function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: number) {
   const { menu, chip, reduced } = plan
-  const p = reduced ? 1 : settled(ms, MENU_MOTION.frameMode)
+  // The action and question leave at full width. Only then may the tile
+  // cross their footprint or the card start to close.
+  const travel = parts.confirmation ? ms - MENU_MOTION.fadeOut : ms
+  const p = reduced ? 1 : settled(travel, MENU_MOTION.frameMode)
   const out = reduced ? 1 - ease(0, 1, ms / MENU_MOTION.fadeOut) : 1
   const into = reduced ? ease(0, 1, (ms - MENU_MOTION.fadeOverlap) / MENU_MOTION.fadeIn) : 1
   const card = reduced ? menu : between(menu, chip, p)
   const radius = reduced ? SHELL_RADIUS : lerp(SHELL_RADIUS, CHIP.radius, p)
   place(surface, menu, at)
   surface.style.clipPath = inset(card, menu, radius)
-  surface.style.opacity = reduced ? String(out) : ""
-  const away = reduced ? 1 : 1 - ease(0, 0.28, p)
+  surface.style.opacity = reduced ? String(out) : parts.confirmation ? String(1 - ease(0, MENU_MOTION.fadeOut, ms)) : ""
+  const away = reduced || parts.confirmation ? 1 : 1 - ease(0, 0.28, p)
   for (const el of parts.fading) el.style.opacity = String(away)
   const ground = (el: HTMLElement, box: Box, r: number, k: number, opacity: number) => {
     place(el, box, at)
@@ -222,6 +231,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   Object.assign(parts.name.style, {
     left: px(left - at.left),
     top: px(titleCy - parts.nameTo.height / 2 - at.top),
-    opacity: String(into),
+    opacity: String(!reduced && parts.confirmation ? ease(0, MENU_MOTION.fadeIn, travel) : into),
   })
+  return p
 }
