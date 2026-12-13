@@ -37,6 +37,12 @@ export class Diagnostics {
     return structuredClone(this.ring)
   }
 
+  reset() {
+    this.ring = []
+    this.tokens = 32
+    this.last = 0
+  }
+
   record(event: DiagEvent, surface: DiagSurface, reason: DiagReason, url?: string, facts?: Facts) {
     try {
       const now = this.now()

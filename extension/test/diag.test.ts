@@ -67,6 +67,7 @@ test("postback diagnosis names the failed transition without carrying the captur
   const sent: Notice[] = []
   const post = diagnostics.post
   try {
+    diagnostics.reset()
     diagnostics.post = n => sent.push(n)
     await saver.capture(pageSender(), {
       username: "private@example.test", password: "private-password", title: "private title",
