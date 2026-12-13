@@ -398,7 +398,7 @@ impl Session {
                             "a sign-in link is a new login with no username or password",
                         ));
                     }
-                    let account = parse_ref(&link.account)?;
+                    let account = link.account.as_deref().map(parse_ref).transpose()?;
                     let (login, created) = self.with(|s| {
                         autofill::link(
                             s,
@@ -407,7 +407,7 @@ impl Session {
                                 title: &title,
                                 url: &url,
                                 provider: &link.provider,
-                                account: &account,
+                                account: account.as_ref(),
                                 test_hosts: cfg!(debug_assertions),
                             },
                         )

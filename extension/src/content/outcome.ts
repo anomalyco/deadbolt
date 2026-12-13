@@ -37,7 +37,7 @@ const CONTROLS = "a, button, [role=button], [role=menuitem], input[type=submit],
 /** What an account or profile menu's trigger says, by its label, title, text or its image's alt: a signed-in app's shell. */
 const ACCOUNT_MENU = /\b(account|profile|user) menu\b|\bavatar\b|^(my|your) (account|profile)$|^(account|profile)$|^(open|toggle|show) (the )?(user|account|profile)\b|^(signed|logged) in as\b|^(mein konto|mon compte|mi cuenta|profil|perfil)$/
 /** A page of a signed-in app, by its path. */
-const APP_PATH = /^\/(?:[\w-]+\/)?(dashboard|app|home|inbox|overview|projects|workspace|feed|console)(?:[/?#]|$)/i
+const APP_PATH = /^\/(?:[\w-]+\/)?(dashboard|app|home|inbox|overview|projects|workspace|feed|console|new|chat|chats|c|threads|recents|channels|messages)(?:[/?#]|$)/i
 /** A label that says who's signed in: it counts without a menu. */
 const SIGNED_IN_AS = /^(signed|logged) in as\b/
 /** A control that offers to sign in: the page is still signed out. */

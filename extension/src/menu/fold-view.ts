@@ -17,9 +17,8 @@ const REDUCED_MS = MENU_MOTION.fadeOverlap + MENU_MOTION.fadeIn
 const LANDS_WITHIN = 0.25
 /** The longest a fold draws, whether or not it ever found its box (a tab in the background). */
 const FOLD_LATEST_MS = 1500
-/** The card's corners (menu.css .surface.universal) and the row tile's (.row .avatar). */
+/** The sign-in and save cards share their shell, but start with different tiles. */
 const SHELL_RADIUS = CORNER_RADIUS
-const ROW_TILE_RADIUS = 7
 
 /** What the fold draws: the shell's ground, and what travels into the pill. */
 interface Parts {
@@ -31,6 +30,7 @@ interface Parts {
   /** What fades where it is: the band and the tray. */
   fading: HTMLElement[]
   tileFrom: Box
+  tileRadius: number
   tileTo: Box
   titleFrom: Box | null
   nameTo: Box
@@ -108,6 +108,7 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   const tileTo = rest(slot)
   const nameTo = rest(label)
   const travel = h("div", { class: "fold-travel", "aria-hidden": "true" })
+  const tileRadius = parseFloat(getComputedStyle(tile).borderRadius) || CHIP.tileRadius
   let tileFrom: Box
   if (tile.isConnected) {
     const r = tile.getBoundingClientRect()
@@ -142,7 +143,7 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
   Object.assign(surface.style, { position: "fixed", margin: "0", background: "transparent" })
   const dist = (a: Box | null, b: Box | null) => (a && b ? Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width)) : 0)
   const far = Math.max(dist(plan.menu, plan.chip), Math.abs(plan.menu.height - plan.chip.height), dist(tileFrom, tileTo), dist(titleFrom, nameTo))
-  return { ground, rest: restGround, travel, name, fading, tileFrom, tileTo, titleFrom, nameTo, far }
+  return { ground, rest: restGround, travel, name, fading, tileFrom, tileRadius, tileTo, titleFrom, nameTo, far }
 }
 
 /** A still copy of the row's tile, its drawn favicon included (a canvas's bitmap doesn't clone). */
@@ -204,13 +205,13 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   if (parts.rest) ground(parts.rest, chip, CHIP.radius, 1, into)
   parts.travel.style.clipPath = reduced ? "none" : inset(card, at, radius)
   const tileBox = between(parts.tileFrom, parts.tileTo, reduced ? 1 : p)
-  const tile = parts.travel.querySelector<HTMLElement>(".avatar, .offer-mark")
+  const tile = parts.travel.querySelector<HTMLElement>(".avatar, .offer-tile")
   if (tile) {
     const k = reduced ? 1 : p
     place(tile, tileBox, at)
     Object.assign(tile.style, {
       position: "absolute",
-      borderRadius: px(lerp(ROW_TILE_RADIUS, CHIP.tileRadius, k)),
+      borderRadius: px(lerp(parts.tileRadius, CHIP.tileRadius, k)),
       fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 9.5, k)),
       opacity: String(into),
     })

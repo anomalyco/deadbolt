@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { HostError } from "../src/bg/backend"
-import { cardPlan, cleanCard, cleanFacts, identityPlan, judge, NEVER_KEY, NOT_NOW_MS, Saver, type Trust } from "../src/bg/save"
+import { cleanFacts, judge } from "../src/bg/outcome"
+import { cardPlan, cleanCard, identityPlan, NEVER_KEY, NOT_NOW_MS, Saver, type Trust } from "../src/bg/save"
 import { provider } from "../src/signin"
 import type { RequestBody } from "../src/protocol"
 import { ACCOUNTS, CARDS, fakeHost, HOME_REF, HOME_VALUES, installChrome, menuSender, NO_FACTS, pageSender, SITE, VISA_REF, type FakeChrome, type FakeHost } from "./chrome"
@@ -74,7 +75,7 @@ describe("iCloud embedded Apple saves", () => {
     await capture()
     const target = { tabId: 1, frameId: 0, documentId: "top-doc", origin: top }
     const account = { ...ACCOUNTS[0], urls: [auth] }
-    expect(await saver.offerSignInLink(target, provider("apple"), account, () => true)).toBe(false)
+    expect(await saver.offerSignInLink(target, provider("apple"), [account], () => true)).toBe(false)
     expect(saver.pending(1)).toBeUndefined()
     expect(fake.delivered.some((d) => d.message.type === "db:probe")).toBe(false)
   })
@@ -1518,7 +1519,7 @@ test.each(["https://example.com", "example.com", "https://other.test"])("a provi
     type: "list", site: "example.com",
     accounts: [{ ...ACCOUNTS[0], hasPassword: false, urls: [savedUrl], signIn: { provider: "google", account: " ALEX@gmail.com " } }],
   })) as typeof host.host.send
-  expect(await saver.offerSignInLink(target, provider("google"), account, () => true)).toBe(true)
+  expect(await saver.offerSignInLink(target, provider("google"), [account], () => true)).toBe(true)
   const duplicate = savedUrl !== "https://other.test"
   expect(saver.pending(1)?.what).toBe(duplicate ? undefined : "signin")
   expect(fake.delivered.some((d) => d.message.type === "db:surface")).toBe(!duplicate)

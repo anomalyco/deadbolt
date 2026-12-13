@@ -4,7 +4,7 @@ import { geometry } from "../ui/geometry.generated"
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
 import { h, ICONS, svg, type Dwell, type Entry } from "../ui/dom"
 import { MENU_MOTION, morphLabel, reducedMotion } from "../ui/motion"
-import { offerTitle } from "../ui/offer"
+import { accountChoices, offerTitle, providerOf } from "../ui/offer"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
 const OFFER_STAYS_MS = 12_000
@@ -14,9 +14,13 @@ const OFFER_REARM_MS = 6000
 const DOT_STAYS_MS = 20_000
 /** Reopened from the dot, the pill stays this long. */
 const OFFER_REOPENED_MS = 8000
-/** The offer's compact pill is this tall; its dot this wide. */
-export const ROW = geometry.compact
+/** Keep a full identity line above the expanded controls. */
+const COMPACT_MIN = geometry.compact
 const DOT = geometry.dot
+/** The compact card and the expanded account picker share one shell. */
+export const OFFER_RADIUS = geometry.shell
+/** The dot's corners: the same mark, 2px inside them. */
+const DOT_RADIUS = 8
 /** The pointer resting on the pill this long opens it. */
 const OPEN_AFTER_MS = MENU_MOTION.openAfter
 /** Leaving the open offer closes it after this grace. */
@@ -31,11 +35,40 @@ const CROSSFADE_MS = 260
 export const FILLED_STAYS_MS = MENU_MOTION.saved
 
 /**
+ * The time left, as the app draws it round a pairing code (crates/app
+ * devices/sheet.rs ring): a faint track round the mark's 24px square, and
+ * over it what's left, which empties clockwise from the top's centre. The
+ * path runs the other way from there, so what's left is always its start.
+ * It is the centre of a 1px line just inside that square: half a pixel in,
+ * its corners 5.5 round (menu.css .offer-mark).
+ */
+const RING_PATH = "M12 .5H6A5.5 5.5 0 0 0 .5 6v12A5.5 5.5 0 0 0 6 23.5h12A5.5 5.5 0 0 0 23.5 18V6A5.5 5.5 0 0 0 18 .5z"
+const RING = `<svg class="offer-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="track" d="${RING_PATH}"/><path class="left" pathLength="1" d="${RING_PATH}"/></svg>`
+
+/** Deadbolt's mark in the ring of its time left: `tile` is the mark alone, and `drain` sets how much is left (1 to 0). */
+export function timedMark() {
+  const tile = h("span", { class: "offer-tile" }, svg(ICONS.keyhole))
+  const el = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(RING), tile)
+  const left = el.querySelector<SVGPathElement>(".left")!
+  let drawn = 1
+  const drain = (k: number) => {
+    if (k === drawn) return
+    drawn = k
+    // Whole, it is the closed path, with no seam where its ends would meet.
+    left.style.strokeDasharray = k < 1 ? "1" : ""
+    left.style.strokeDashoffset = (1 - k).toFixed(4)
+    // Nothing left is no ring at all, not the round end of one.
+    left.style.visibility = k > 0 ? "" : "hidden"
+  }
+  return { el, tile, drain }
+}
+
+/**
  * The save offer's shape: a small pill in the corner ("compact"), opened on
  * approach to show who and the other choices ("open"), or just Deadbolt's
  * mark ("dot") once it's not wanted for now.
  */
-export type OfferState = "compact" | "open" | "dot"
+type OfferState = "compact" | "open" | "dot"
 
 export interface OfferHost {
   surface: HTMLElement
@@ -64,7 +97,6 @@ export interface OfferHost {
 }
 
 export interface OfferHandles {
-  state: () => OfferState
   size: () => { width: number; height: number }
   tuck: () => void
   away: () => void
@@ -77,9 +109,11 @@ export interface OfferHandles {
  *
  * The whole card is laid out once, at its open size, anchored to the top
  * right corner; the frame shows only as much of it as the shape needs, so
- * opening and closing are the frame's clip and radius moving, with nothing
- * inside reflowing. The parent moving the frame restarts the dwell, so a
- * button that just came into view takes no press until it has sat still.
+ * opening and closing are the frame's clip moving, with nothing inside
+ * reflowing. Save keeps its position and the compact size never depends
+ * on how many accounts are available. The parent moving the frame restarts
+ * the dwell, so a button that just came into view takes no press until it
+ * has sat still.
  */
 export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: "offer" }>): OfferHandles {
   let offerState = "compact" as OfferState
@@ -97,13 +131,30 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const saveLabel = h("span", { class: "morph-label" }, primary)
   saveLabel.dataset.text = primary
   const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
-  const later = h("button", { class: "btn", type: "button" }, "Not now")
+  const later = h("button", { class: "btn quiet", type: "button" }, "Not now")
   const never = h("button", { class: "link never", type: "button" }, "Never for this site")
   // An update of a card or identity may be kept as a new one instead.
   const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
-  const bar = h("span", { class: "bar", "aria-hidden": "true" })
-  const mark = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(ICONS.keyhole))
-  const row = h("div", { class: "offer-row" }, mark, h("h1", { class: "offer-title" }, title), save)
+  const mark = timedMark()
+  const row = h("div", { class: "offer-row" }, h("div", { class: "offer-lead" }, mark.el, h("h1", { class: "offer-title" }, title)), save)
+  const choices = accountChoices(offer)
+  const provider = providerOf(offer)
+  let selectedAccount: string | null | undefined = choices?.[0].ref
+  // The accounts to choose from are radios of the browser's own (the arrow
+  // keys, Space and a screen reader's "2 of 3" come with them), drawn as the
+  // theme's (theme.css).
+  const picker = choices
+    ? h(
+        "div",
+        { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
+        ...choices.map((choice, i) => {
+          const radio = h("input", { type: "radio", name: "sso-account", value: choice.ref ?? "" })
+          radio.checked = i === 0
+          radio.addEventListener("change", () => radio.checked && (selectedAccount = choice.ref))
+          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, choice.label))
+        }),
+      )
+    : null
   const section = h(
     "section",
     { class: "offer", "aria-label": title.slice(0, -1) },
@@ -111,25 +162,31 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     h(
       "div",
       { class: "offer-more" },
-      h("p", { class: "offer-user" }, h("span", { class: "value" }, offer.username), h("span", { class: "site" }, ` · ${offer.site}`)),
-      // What an update changes, for a card: "Expires 08/28 → 09/30".
-      offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
-      status,
-      h("div", { class: "offer-actions" }, asNew, later, never),
+      // With accounts to choose from, the line names only the provider: the list under it says which account.
+      h("p", { class: "offer-user" }, h("span", { class: "value" }, choices && provider ? `Sign in with ${provider}` : offer.username), h("span", { class: "site" }, ` · ${offer.site}`)),
+      h(
+        "div",
+        { class: "offer-details" },
+        offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
+        status,
+        picker,
+        h("div", { class: "offer-actions" }, h("span", { class: "offer-answers" }, asNew, later), never),
+      ),
     ),
   )
-  const dot = h("button", { class: "dot", type: "button", "aria-label": title }, svg(ICONS.deadbolt))
-  o.surface.replaceChildren(section, dot, bar)
+  const dotMark = timedMark()
+  const dot = h("button", { class: "dot", type: "button", "aria-label": title }, dotMark.el)
+  o.surface.replaceChildren(section, dot)
   section.inert = offerState === "dot"
   dot.inert = offerState !== "dot"
 
-  const actions = section.querySelector<HTMLElement>(".offer-actions")!
-  actions.inert = true
+  const details = section.querySelector<HTMLElement>(".offer-details")!
+  details.inert = true
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
     const width = section.offsetWidth || Math.ceil(section.getBoundingClientRect().width)
-    const height = offerState === "open" ? section.offsetHeight : actions.offsetTop
-    return { width, height: Math.max(ROW, height) }
+    const height = offerState === "open" ? section.offsetHeight : details.offsetTop
+    return { width, height: Math.max(COMPACT_MIN, height) }
   }
 
   // ---- Shape ----
@@ -145,9 +202,9 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     if (fromDot) reopenedAt = performance.now()
     // Only what shows takes focus: the dot alone, or the pill alone.
     section.inert = next === "dot"
-    actions.inert = next !== "open"
+    details.inert = next !== "open"
     dot.inert = next !== "dot"
-    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT / 2 : geometry.shell })
+    o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT_RADIUS : OFFER_RADIUS })
     // The pill and the dot cross-fade (inside the frame): the dwell counts
     // from when that's over, as after a move.
     if (fromDot || next === "dot") {
@@ -212,7 +269,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   }
 
   // Debit only the interval that actually ran. A paused offer schedules no
-  // frames; a dot or reduced-motion card has just one expiry wake-up.
+  // frames; reduced motion needs only one wake-up at expiry.
   let total = OFFER_STAYS_MS
   let left = total
   let started: number | undefined
@@ -230,8 +287,9 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       lastShape = offerState
     }
     const paused = offerState === "open" || wanted() || dot.matches(":focus") || document.body.matches(".near, .held, .busy")
-    const progress = offerState !== "dot" && !reducedMotion()
-    if (progress) bar.style.transform = `scaleX(${left / total})`
+    const progress = !reducedMotion()
+    const ring = offerState === "dot" ? dotMark : mark
+    ring.drain(progress ? left / total : 1)
     if (paused) return
     if (left <= 0) return offerState === "dot" ? o.leaveLikeSave() : shape("dot")
     started = now
@@ -280,7 +338,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     const pending = setTimeout(() => {
       if (saving) saveLabel.textContent = offer.update && choice === "save" ? "Updating…" : "Saving…"
     }, MENU_MOTION.replay)
-    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice })
+    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...(choices ? { accountRef: selectedAccount } : {}) })
     clearTimeout(pending)
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
@@ -289,7 +347,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       o.relax()
       changes.disconnect()
       clearTimeout(timer)
-      await o.confirm(row, mark, result)
+      await o.confirm(row, mark.tile, result)
       return void setTimeout(() => o.done(true), FILLED_STAYS_MS)
     }
     if (!reply || ("gone" in reply && reply.gone)) return o.leaveLikeSave()
@@ -311,5 +369,5 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   never.addEventListener("click", (e) => void answer("never", e))
   o.report()
 
-  return { state: () => offerState, size: offerSize, tuck, away }
+  return { size: offerSize, tuck, away }
 }

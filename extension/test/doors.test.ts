@@ -526,6 +526,7 @@ describe("a corner surface at rest", () => {
     expect(await toContent({ type: "db:surface", token: "save-2" })).toBe(true)
     const pill = menuHost()!.style
     expect([px(pill.width), px(pill.height)]).toEqual([320, 64])
+    // The pill's corners are its open card's (menu/offer.ts OFFER_RADIUS): nothing rounds or squares as it opens.
     expect(menuFrame().style.borderRadius).toBe("14px")
   })
 

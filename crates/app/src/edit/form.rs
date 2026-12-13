@@ -16,18 +16,15 @@ pub fn editable(kind: &str) -> bool {
     kind != "passkey"
 }
 
-/// Fields the form leaves out: a login's sign-in provider and the login it
-/// signs in with, and a card's billing identity, which link to other items
-/// by id and have no picker here yet, and a login's taught form, which the
-/// browser writes (`deadbolt_core::site::recipe`). The form neither shows nor sends them,
-/// so an edit leaves an item's values for them as they are, and saving an
-/// item deleted meanwhile as new carries them over (`Form::changes`).
-pub const LINKS: &[(&str, &str)] = &[
-    ("login", "sign-in-with"),
-    ("login", "sign-in-account"),
-    ("login", "autofill-recipe"),
-    ("card", "billing"),
-];
+/// Fields the form leaves out of its text inputs: a card's billing identity
+/// (no picker yet) and a login's taught form (`deadbolt_core::site::recipe`).
+/// A login's `sign-in-with` and `sign-in-account` are edited via dedicated
+/// pickers on `Form` (`edit/signin.rs`) instead of raw text boxes.
+pub const LINKS: &[(&str, &str)] = &[("login", "autofill-recipe"), ("card", "billing")];
+
+fn sign_in_field(kind: &str, field: &str) -> bool {
+    kind == "login" && matches!(field, "sign-in-with" | "sign-in-account")
+}
 
 /// Fields a kind's form puts first, ahead of the schema's order: a login
 /// asks for its username before its password, a card for its holder.
@@ -52,9 +49,9 @@ fn schema(kind: &str) -> impl Iterator<Item = &'static SchemaField> + '_ {
     let lead = first
         .iter()
         .filter_map(move |name| all.iter().find(|f| f.name == *name));
-    let rest = all
-        .iter()
-        .filter(move |f| !first.contains(&f.name) && !linked(kind, f.name));
+    let rest = all.iter().filter(move |f| {
+        !first.contains(&f.name) && !linked(kind, f.name) && !sign_in_field(kind, f.name)
+    });
     lead.chain(rest)
 }
 
@@ -93,6 +90,12 @@ pub struct Form {
     /// The generated password shows because it was generated, not because
     /// the person pressed Show: typing over it masks it again.
     pub(super) auto_revealed: bool,
+    /// For logins: the sign-in provider id (`sign-in-with`), if any.
+    pub sign_in_provider: Option<String>,
+    /// For logins: the linked provider login's id (`sign-in-account`), if any.
+    pub sign_in_account: Option<String>,
+    /// Which sign-in popover (provider or account) is open, if any.
+    pub sign_in_menu: Option<super::signin::SignInMenu>,
 }
 
 pub struct Input {
@@ -319,11 +322,27 @@ impl Form {
             value,
         } in item.map_or(&[][..], |i| &i.fields[..])
         {
-            if !linked(kind, field) && !fields.iter().any(|f| &f.name == field) {
+            if !linked(kind, field)
+                && !sign_in_field(kind, field)
+                && !fields.iter().any(|f| &f.name == field)
+            {
                 let lines = ty == "note" || (ty != "file" && value.contains('\n'));
                 fields.push(Input::from_item(field, ty, false, lines, Some(value)));
             }
         }
+        let sign_in_provider = (kind == "login")
+            .then(|| {
+                item.and_then(|i| i.fields.iter().find(|f| f.name == "sign-in-with"))
+                    .and_then(|f| deadbolt_core::listing::sign_in_provider(&f.value))
+            })
+            .flatten();
+        let sign_in_account = (kind == "login" && sign_in_provider.is_some())
+            .then(|| {
+                item.and_then(|i| i.fields.iter().find(|f| f.name == "sign-in-account"))
+                    .map(|f| f.value.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+            })
+            .flatten();
         let mut name = TextEdit::new(name);
         name.focused = true;
         Form {
@@ -346,6 +365,9 @@ impl Form {
             generated: 0,
             generator: false,
             auto_revealed: false,
+            sign_in_provider,
+            sign_in_account,
+            sign_in_menu: None,
         }
     }
 
@@ -401,7 +423,43 @@ impl Form {
                 (None, None) => {}
             }
         }
-        // An edit leaves the links alone; a save as new carries them over.
+        // Login sign-in provider and optional linked account.
+        if self.kind == "login" {
+            let was_provider = self
+                .saves_over()
+                .and_then(|b| b.value("sign-in-with"))
+                .and_then(deadbolt_core::listing::sign_in_provider);
+            match (self.sign_in_provider.as_deref(), was_provider.as_deref()) {
+                (Some(p), Some(w)) if p == w => {}
+                (Some(p), _) => changes.set.push(FieldInput {
+                    name: "sign-in-with".into(),
+                    kind: Some("formatted".into()),
+                    value: p.to_owned(),
+                }),
+                (None, Some(_)) => changes.unset.push("sign-in-with".into()),
+                (None, None) => {}
+            }
+            let effective_account = self
+                .sign_in_provider
+                .as_ref()
+                .and(self.sign_in_account.as_deref());
+            let was_account = self
+                .saves_over()
+                .and_then(|b| b.value("sign-in-account"))
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            match (effective_account, was_account) {
+                (Some(a), Some(w)) if a == w => {}
+                (Some(a), _) => changes.set.push(FieldInput {
+                    name: "sign-in-account".into(),
+                    kind: Some("formatted".into()),
+                    value: a.to_owned(),
+                }),
+                (None, Some(_)) => changes.unset.push("sign-in-account".into()),
+                (None, None) => {}
+            }
+        }
+        // An edit leaves remaining hidden links alone; a save as new carries them over.
         if self.saves_over().is_none()
             && let Some(base) = &self.base
         {
@@ -471,6 +529,7 @@ impl Form {
                 || self.favorite
                 || !self.tags.is_empty()
                 || !self.tag_input.text.trim().is_empty()
+                || self.sign_in_provider.is_some()
                 || self.fields.iter().any(|f| f.keeps() || f.value().is_some())
         }
     }
@@ -670,15 +729,18 @@ mod tests {
                         assert_eq!(input.secret(), field.kind.is_secret(), "{}", field.name);
                     }
                     None => assert!(
-                        linked(spec.kind, field.name),
+                        linked(spec.kind, field.name) || sign_in_field(spec.kind, field.name),
                         "{}.{} is missing from the form",
                         spec.kind,
                         field.name
                     ),
                 }
             }
+            let picker_fields = usize::from(spec.kind == "login") * 2;
             assert_eq!(
-                form.fields.len() + LINKS.iter().filter(|(k, _)| *k == spec.kind).count(),
+                form.fields.len()
+                    + picker_fields
+                    + LINKS.iter().filter(|(k, _)| *k == spec.kind).count(),
                 spec.fields.len(),
                 "{} has fields the schema doesn't",
                 spec.kind
@@ -730,6 +792,40 @@ mod tests {
                 "autofill-recipe"
             ]
         );
+    }
+
+    #[test]
+    fn sign_in_provider_and_account_diff_cleanly() {
+        let login = item(&[
+            ("sign-in-with", "formatted", "google"),
+            ("sign-in-account", "formatted", "0a1b2c3d"),
+        ]);
+        let mut form = Form::new("login", &login.label, Some(&login));
+        assert_eq!(form.sign_in_provider.as_deref(), Some("google"));
+        assert_eq!(form.sign_in_account.as_deref(), Some("0a1b2c3d"));
+        assert!(form.changes().unwrap().is_empty());
+
+        // Switching to provider-only unsets sign-in-account while keeping sign-in-with untouched.
+        form.sign_in_account = None;
+        let c = form.changes().unwrap();
+        assert!(c.set.is_empty());
+        assert_eq!(c.unset, ["sign-in-account"]);
+
+        // Switching provider sets sign-in-with and keeps sign-in-account unset.
+        form.sign_in_provider = Some("apple".into());
+        let c = form.changes().unwrap();
+        assert_eq!(c.set.len(), 1);
+        assert_eq!(
+            (c.set[0].name.as_str(), c.set[0].value.as_str()),
+            ("sign-in-with", "apple")
+        );
+        assert_eq!(c.unset, ["sign-in-account"]);
+
+        // Clearing provider unsets both fields.
+        form.sign_in_provider = None;
+        let c = form.changes().unwrap();
+        assert!(c.set.is_empty());
+        assert_eq!(c.unset, ["sign-in-with", "sign-in-account"]);
     }
 
     #[test]

@@ -23,7 +23,7 @@ import { epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, timing } from "./ui/mo
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { repaintTile, siteTile } from "./ui/site-icon"
-import { FILLED_STAYS_MS, renderOffer, REPLAY_MS } from "./menu/offer"
+import { FILLED_STAYS_MS, OFFER_RADIUS, renderOffer, REPLAY_MS } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
 import { CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
@@ -1140,6 +1140,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
           // across the field from its far end.
           if (!corner && mode === "accounts") break
           if (el === surface) el.style.transformOrigin = corner ? "100% 0" : origin
+          if (corner && mode === "save") el.style.borderRadius = `${OFFER_RADIUS}px`
           const anim = el.animate(
             reducedMotion()
               ? [{ opacity: 0 }, { opacity: 1 }]
@@ -1185,7 +1186,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
       else if (data?.type === "db:curtain" && mode === "pill") onCurtain(data.revision, (e.data as { plan: CurtainPlan | FoldPlan }).plan)
       else if (data?.type === "db:curtain-end") onCurtainEnd(data.revision)
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
-      // The pointer near the offer pauses its bar, as being on it does.
+      // The pointer near the offer pauses its time, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
       else if (data?.type === "db:tuck") tuck()
       else if (data?.type === "db:away") universal && mode === "accounts" ? cornerAway() : away()

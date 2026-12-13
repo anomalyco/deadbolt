@@ -399,7 +399,8 @@ body.held *::after {
 }
 
 /* The offer's Deadbolt mark, carried into the saved pill. */
-.pill .offer-mark {
+.pill .offer-tile {
+  border-radius: var(--chip-tile-radius);
   width: var(--chip-tile);
   height: var(--chip-tile);
 }
@@ -510,9 +511,6 @@ body.held *::after {
 
 /* ---- The save offer ---- */
 
-/* In the top right corner. The card is laid out once at its open size and
-   anchored to the corner; the frame shows only as much as the shape needs:
-   the top row (the compact pill), the whole card (open), or the dot. */
 html:has(body.save),
 body.save {
   height: 100%;
@@ -523,12 +521,12 @@ body.save .surface {
   inset: 0;
 }
 
-/* The offer draws itself (its own ground, hairline and shadow): the surface
-   behind it is only the frame, never a card of its own. Folded into a pill
-   it is the chip again, with .surface.folded's radius and no rim (above). */
+/* The offer draws on the corner cards' ground, edge to edge: the surface
+   behind it is only the frame, never a shell round a tray. Folded into a
+   pill it is the chip, with .surface.folded's radius (above). */
 body.save .surface:not(.folded) {
   padding: 0;
-  background: var(--bg);
+  background: var(--tray);
   border-radius: 0;
   box-shadow: none;
 }
@@ -544,25 +542,72 @@ body.save .surface:not(.folded) {
   transition: opacity 260ms ease-out;
 }
 
+/* Both sizes keep the same header, identity line and Save target. The
+   candidate list only contributes to the height when the card opens. */
 .offer-row {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 6px 0 8px;
   gap: 8px;
-  min-height: var(--size-row);
-  padding: 0 6px 0 12px;
+}
+
+.offer-lead {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
 }
 
 .offer-mark {
-  color: var(--color-keyhole);
-  flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
 }
 
-.offer-mark svg {
+/* The app's icon (red keyhole on its black), its corners this ring's rather than its own. */
+.offer-tile {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: #090909;
+  color: var(--brand);
+}
+
+.offer-tile svg {
   width: 100%;
   height: 100%;
+}
+
+/* Time left, as the app draws a pairing code's (crates/app devices/sheet.rs
+   ring): a faint track, and what's left lit over it, emptying clockwise from
+   the top's centre. menu/offer.ts updates it on a timer (not as a CSS
+   animation: a running animation in the frame pauses the visibility readings
+   its buttons rely on), paused while the offer is open, has the pointer or
+   focus, or the pointer is near it. */
+.offer-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke-width: 1;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.offer-ring .track {
+  stroke: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+/* Its dashes are menu/offer.ts's: none while it is whole. */
+.offer-ring .left {
+  stroke: var(--muted);
 }
 
 .offer-title {
@@ -579,32 +624,24 @@ body.save .surface:not(.folded) {
 
 .offer-row .btn.primary {
   position: relative;
-  height: 32px;
+  flex: none;
+  height: 28px;
   min-width: 94px;
   padding: 0 10px;
   border-radius: var(--size-row-radius);
 }
 
 .offer-more {
-  max-width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-  padding: 0 12px 12px;
+  min-width: 0;
 }
 
 .offer-user {
   display: flex;
   gap: 4px;
-  min-width: 0;
-  padding-left: 26px;
-  max-width: 100%;
+  padding: 0 12px 12px 40px;
   font-size: var(--type-secondary);
   line-height: 14px;
   color: var(--text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -612,55 +649,131 @@ body.save .surface:not(.folded) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.offer-user .value { color: var(--text); }
 .offer-user .site { flex-shrink: 0; max-width: 50%; }
-body[data-offer="compact"] .offer-actions { visibility: hidden; }
+
+.offer-details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+body:not([data-offer="open"]) .offer-details {
+  visibility: hidden;
+}
+
+.offer-change, .offer-status {
+  margin: 0 14px 8px;
+  font-size: var(--type-secondary);
+  line-height: 16px;
+  overflow: hidden;
+}
 
 .offer-change {
-  max-width: min(320px, 100%);
-  font-size: var(--type-secondary);
-  line-height: 14px;
   color: var(--muted);
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .offer-status {
-  font-size: var(--type-secondary);
-  line-height: 16px;
   color: var(--danger);
   display: inline-flex;
-  overflow: hidden;
 }
 
-.offer-status[hidden] {
-  display: none;
+.offer-status[hidden] { display: none; }
+
+/* Which saved account the sign-in was with: one of them, or none (theme.css
+   .offer-account). A list under a hairline the card's whole width, its
+   highlights 6px in and its radios on the mark's edge; past four it scrolls,
+   the fifth cut in half to say so. */
+.offer-accounts {
+  flex: none;
+  max-height: 146px;
+  margin-top: 0;
+  padding: 6px;
+  border-top: 1px solid var(--border-muted);
 }
 
-.offer-actions .never { flex-basis: 100%; text-align: right; }
+.offer-account {
+  gap: 12px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+
+.offer-account-label {
+  font-size: var(--type-body);
+  line-height: 20px;
+}
+
 .offer-actions {
-  padding-top: 6px;
-  justify-content: flex-end;
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px 6px;
+  padding: 6px;
+  border-top: 1px solid var(--border-muted);
+}
+
+.offer-actions .btn.new {
+  position: relative;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: var(--type-secondary);
+}
+
+.offer-answers {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
+  margin-left: auto;
 }
 
-.offer-actions .btn {
+.offer-actions .never,
+.offer-actions .btn.quiet {
   position: relative;
-  height: 28px;
-  padding: 0 14px;
-  border-radius: var(--radius-lg);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: var(--type-secondary);
+  line-height: 16px;
+  font-weight: var(--weight);
+  color: var(--muted);
 }
 
-/* 44px targets around small controls. */
-.offer-row .btn::before { content: ""; position: absolute; inset: -6px -4px; }
+.offer-actions .never {
+  flex-basis: 100%;
+  text-align: right;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+/* Not now ends where Save's own word does, 16px in. */
+.offer-actions .btn.quiet {
+  padding-right: 10px;
+}
+
+.offer-actions .never:hover,
+.offer-actions .btn.quiet:hover {
+  color: var(--text);
+}
+
+.offer-actions .never:hover {
+  background: var(--hover);
+}
+
+/* Out to the row's top and bottom, and the frame's edge beside Save: easier to hit than they look. */
+.offer-row .btn::before,
 .offer-actions .btn::before,
 .never::before {
   content: "";
   position: absolute;
-  inset: -8px -4px;
+  inset: -6px -3px;
+}
+
+.offer-row .btn::before {
+  inset: -8px -6px;
 }
 
 /* Pressed: at once, before the press passes its checks. */
@@ -670,19 +783,14 @@ body[data-offer="compact"] .offer-actions { visibility: hidden; }
   transition: none;
 }
 
-.offer .btn.primary.pressed {
+.offer-row .btn.primary.pressed {
   background: var(--contrast-pressed);
 }
 
-.never {
-  position: relative;
-  font-size: var(--type-secondary);
-  font-weight: var(--weight-medium);
-  color: var(--muted);
-}
-
-.never.pressed {
+.offer-actions .never.pressed {
+  background: var(--pressed);
   color: var(--text);
+  transition: none;
 }
 
 .morph-label {
@@ -691,35 +799,16 @@ body[data-offer="compact"] .offer-actions { visibility: hidden; }
   white-space: nowrap;
 }
 
-/* Time left: a 2px line along the compact pill's bottom edge, inside its
-   radius. menu.ts empties it frame by frame (not as a CSS animation: a
-   running animation in the frame pauses the visibility readings its buttons
-   rely on), paused while the offer is open, has the pointer or focus, or
-   the pointer is near it. */
-.bar {
-  position: absolute;
-  bottom: 0;
-  width: 100%;
-  right: 0;
-  height: 2px;
-  background: color-mix(in srgb, var(--text) 18%, transparent);
-  transform-origin: right;
-  pointer-events: none;
-}
-
-body:not([data-offer="compact"]) .bar {
-  visibility: hidden;
-}
-
-/* The dot: Deadbolt's mark in the corner, with a small badge, until it's
-   wanted again or its time is up. */
+/* The dot: Deadbolt's mark alone in the corner, in the ring of its own time
+   left, until it's wanted again or that's up. 28px and 8px round (menu/
+   offer.ts DOT_RADIUS): the mark's 6, 2px in. */
 .dot {
   all: unset;
   position: absolute;
   top: 0;
   right: 0;
-  width: 28px;
-  height: 28px;
+  width: var(--size-dot);
+  height: var(--size-dot);
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -731,24 +820,7 @@ body:not([data-offer="compact"]) .bar {
 .dot:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-  border-radius: 50%;
-}
-
-.dot svg {
-  width: 18px;
-  height: 18px;
-}
-
-.dot::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--brand);
-  box-shadow: 0 0 0 1.5px var(--bg);
+  border-radius: 8px;
 }
 
 body[data-offer="dot"] .dot {
@@ -1050,7 +1122,3 @@ body[data-mode="passkey"] *::after { transition: none !important; }
 body[data-mode="passkey"] .btn:active { transform: none; }
 
 .pill.failed[role="button"] { cursor: pointer; }
-
-@media (prefers-reduced-motion: reduce) {
-  .bar { display: none; }
-}

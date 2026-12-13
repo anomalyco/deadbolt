@@ -68,6 +68,7 @@ pub const SIGN_IN_SAVED_HOSTS: [(&str, &[&str]); 11] = [
         &[
             "appleid.apple.com",
             "idmsa.apple.com",
+            "account.apple.com",
             "apple.com",
             "www.apple.com",
             "icloud.com",

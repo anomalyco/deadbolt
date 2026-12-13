@@ -24,7 +24,7 @@ export const SAVE_INSET = 12
 export const SAVE_GUESS = { width: geometry.offer, height: geometry.compact }
 /** The corner sign-in offer at rest, before its frame says its size: its card round one row, a 6px inset round its 28px band and a 44px row (menu/corner.ts CORNER_WIDTH, CORNER_ROW). */
 export const SIGNIN_GUESS = { width: geometry.corner, height: 4 * geometry.inset + geometry.band + geometry.row }
-/** The shell's corners (menu.css .surface): the account list's. */
+/** The field list and both sizes of the save card share one shell radius. */
 export const RADIUS = geometry.shell
 /** The corner sign-in offer's card (menu/corner.ts CORNER_RADIUS). */
 export const CORNER_RADIUS = geometry.shell

@@ -12,7 +12,8 @@ use crate::model::{
 };
 use crate::view::theme::{PAGE_W, TITLE};
 use crate::view::{
-    copy_line, item_fields, masked_secret, replace, reveal_button, scroll_col, status_pill, tnum,
+    copy_line, display_field_value, item_fields, masked_secret, replace, reveal_button, scroll_col,
+    status_pill, tnum,
 };
 
 /// A field: its label over one line of value.
@@ -421,8 +422,13 @@ fn field_row(s: &App, item: &str, kind: &str, field: &FieldInfo, k: &Kit, on: bo
     let held = field.kind != "otp";
     let revealed = held && s.revealed.iter().any(|f| f == &field.name);
     // A key file's final line break would draw an empty last line; Copy
-    // still copies it.
-    let raw = field.value.trim_end_matches(['\r', '\n']);
+    // still copies it. Sign-in provider and account links format cleanly.
+    let (shown, linked_id) = if secret {
+        (field.value.trim_end_matches(['\r', '\n']).to_owned(), None)
+    } else {
+        display_field_value(&s.items, kind, field)
+    };
+    let raw = shown.as_str();
     // Secrets and key material read in mono, where 0/O and l/1 differ.
     let style = if secret || matches!(field.name.as_str(), "public-key" | "fingerprint") {
         k.ty.mono.lh(VALUE_LINE)
@@ -448,8 +454,21 @@ fn field_row(s: &App, item: &str, kind: &str, field: &FieldInfo, k: &Kit, on: bo
                 .key("reveal"),
         );
     }
-    // A passkey's date is for reading; nothing pastes it anywhere.
-    if held && !(kind == "passkey" && name == "created") {
+    let is_sign_in_meta =
+        kind == "login" && matches!(name.as_str(), "sign-in-with" | "sign-in-account");
+    if let Some(target_id) = linked_id {
+        buttons += 1;
+        actions = actions.child(
+            IconButton::new(k.glyph.caret_right)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Open linked login")
+                .help("Open linked login")
+                .on_press(move |s: &mut App| s.select(Some(target_id.clone())))
+                .build(k)
+                .key("open-linked"),
+        );
+    } else if held && !is_sign_in_meta && !(kind == "passkey" && name == "created") {
+        // A passkey's date and sign-in metadata are for reading; nothing pastes them.
         buttons += 1;
         actions = actions.child(copy_button(
             k,

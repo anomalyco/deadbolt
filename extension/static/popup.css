@@ -622,8 +622,25 @@ main {
   font-size: var(--type-secondary);
 }
 
-.offer .line + .line {
+.offer .line + .line,
+.offer .line + .offer-accounts {
   border-top: 1px solid var(--rule);
+}
+
+/* Which saved account the sign-in was with: one of them, or none (theme.css
+   .offer-account). A list under the box's lines, its highlights 3px inside
+   the box (so 5px round, concentric with its 8px) and its radios on the
+   lines' left edge; past four it scrolls, the fifth cut in half to say so. */
+.offer .offer-accounts {
+  max-height: 142px;
+  padding: 3px;
+}
+
+.offer .offer-account {
+  gap: 9px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: var(--type-secondary);
 }
 
 .offer .value {
