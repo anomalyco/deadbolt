@@ -71,7 +71,7 @@ function settingsBody(status: Status): HTMLElement {
   done.addEventListener("click", () => {
     settingsOpen = false
     refocus = "settings"
-    void render(true)
+    paint(painted, true)
   })
   const ver = versionText(status)
   return h(
@@ -199,7 +199,7 @@ function para(...parts: Array<Node | string>): HTMLElement {
 function statusBody(status: Status): HTMLElement | null {
   if (DEADBOLT_NATIVE && !ownVault(status)) return nativeStatusBody(status)
   // This extension's own vault: set up and unlocked here.
-  if (status.state === "connecting") return state("Connecting to Deadbolt…")
+  if (status.state === "connecting") return h("div", { role: "status", "aria-label": "Loading vault", "aria-busy": "true" })
   return deviceBody(status, () => void render(true)) ?? null
 }
 
@@ -451,17 +451,20 @@ function settingsButton(): HTMLElement {
     // gear its focus back.
     refocus = opening ? null : "settings"
     focusSettings = opening
-    void render(true)
+    paint(painted, true)
   })
   return b
 }
 
+let generation = 0
 async function render(changed = false) {
+  const request = ++generation
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  if (request !== generation) return
   tabId = tab?.id
   void record.refresh()
   const reply = tabId === undefined ? null : await send<PopupReply>({ type: "db:popup-load", tabId })
-  paint(reply, changed)
+  if (request === generation) paint(reply, changed)
 }
 
 /** What was last painted, for a repaint that asks the background nothing. */
@@ -471,6 +474,7 @@ let paintedSettings = false
 
 function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
+  const loading = paintedState === "connecting" && !paintedSettings
   painted = reply
   paintedState = status.state
   // Said of another state: Deadbolt has moved on since.
@@ -481,7 +485,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // is another popup's worth of rows.
   const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
-  const first = rendered === ""
+  const first = rendered === "" || loading
   const switchedView = !first && settingsOpen !== paintedSettings
   paintedSettings = settingsOpen
   rendered = key
@@ -492,7 +496,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // unreachable helper never answers (bg/host.ts openApp): those states say
   // how to install it instead. Locked and not set up have their own button.
   // Settings ends in its own Done: one footer at a time.
-  const canOpen = !settingsOpen && !ownVault(status) && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
+  const canOpen = DEADBOLT_NATIVE && !settingsOpen && !ownVault(status) && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
@@ -573,12 +577,13 @@ document.addEventListener("keydown", (event) => {
   event.preventDefault()
   settingsOpen = false
   refocus = "settings"
-  void render(true)
+  paint(painted, true)
 })
 
-// A vault that's slow to answer shows that it's connecting, never an empty popup.
-const slow = setTimeout(() => rendered === "" && paint({ status: { state: "connecting" }, accounts: [] }, false), 300)
-void iconSettings()
-  .then((now) => (icons = now))
-  .then(() => render())
-  .finally(() => clearTimeout(slow))
+// The chrome and settings are usable while the local vault wakes up.
+if (!DEADBOLT_NATIVE) paint({ status: { state: "connecting" }, accounts: [] }, false)
+void iconSettings().then((now) => {
+  icons = now
+  if (paintedState === "ready") paint(painted, false)
+})
+void render()
