@@ -19,9 +19,15 @@ pub fn pack_input(pack: &Pack, site: &PackSite, generation: u64) -> Result<PackI
     for item in records.items {
         let head =
             ItemHead::decode(&item.head).map_err(|err| ViewerError::invalid(err.to_string()))?;
-        let hit = ViewerHit::from_head(&head);
+        // The checkpoint MAC covers every record. Use a non-credential key
+        // to keep reserved records in pack order without making them hits.
+        let keys = if site.push_records.contains(&item.id) {
+            vec![b"push\0".to_vec()]
+        } else {
+            keys_of(item.id.as_bytes(), ViewerHit::from_head(&head).as_ref())?
+        };
         items.push(PackItem {
-            keys: keys_of(item.id.as_bytes(), hit.as_ref())?,
+            keys,
             head: item.head,
             secret: item.secret,
         });

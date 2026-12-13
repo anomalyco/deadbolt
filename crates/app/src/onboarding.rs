@@ -330,15 +330,24 @@ pub fn default_device_name() -> String {
             return name;
         }
     }
-    let uname = rustix::system::uname();
-    let host = uname.nodename().to_string_lossy();
-    let host = host.trim();
-    let host = host.strip_suffix(".local").unwrap_or(host);
-    if host.is_empty() {
-        "device".into()
-    } else {
-        host.into()
+    #[cfg(windows)]
+    if let Ok(name) = deadbolt_os::fs::computer_name() {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
     }
+    #[cfg(unix)]
+    {
+        let uname = rustix::system::uname();
+        let host = uname.nodename().to_string_lossy();
+        let host = host.trim();
+        let host = host.strip_suffix(".local").unwrap_or(host);
+        if !host.is_empty() {
+            return host.into();
+        }
+    }
+    "device".into()
 }
 
 impl App {

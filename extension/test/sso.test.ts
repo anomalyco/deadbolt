@@ -396,6 +396,25 @@ test("stale email-only capture on a split login page does not block manual SSO a
   expect(saver.pending(1)?.what).toBe("signin")
 })
 
+test("a generated reset replacing an email step during an SSO probe keeps the save offer", async () => {
+  home()
+  await saver.capture(appSender(), { username: "alex@acme.test", kind: "login", roles: ["email"] })
+  const answer = fake.answer
+  fake.answer = async (message, documentId) => {
+    if (message.type === "db:probe") {
+      fake.answer = answer
+      await saver.capture(appSender(), { generated: "kept", kind: "change-password", roles: ["new-password"] })
+    }
+    return answer(message, documentId)
+  }
+  await saver.offerSignInLink(target, provider("google"), [google], () => true)
+  expect(saver.pending(1)).toBeUndefined()
+  expect(saver.occupiesCorner(1)).toBe(true)
+  await saver.settled(appSender())
+  await saver.choose(1, saver.pending(1)!.id, "save")
+  expect(host.requests.at(-1)).toMatchObject({ type: "save", entry: { generated: "kept" } })
+})
+
 test("same-tab auth broker / sibling domain chain (claude.ai -> auth.anthropic.com -> Google -> auth.anthropic.com -> claude.ai) offers SSO save", async () => {
   const claude = "https://claude.ai"
   fake.frames["1:0"] = { url: claude + "/login", documentId: "c1" }

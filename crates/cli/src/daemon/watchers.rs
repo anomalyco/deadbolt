@@ -295,7 +295,9 @@ impl Watchers {
                     .position(|l| {
                         matches!(
                             l,
-                            BrowserLogin::Preflight { .. } | BrowserLogin::Focus { .. }
+                            BrowserLogin::Preflight { .. }
+                                | BrowserLogin::PasswordProbe { .. }
+                                | BrowserLogin::Focus { .. }
                         )
                     })
                     .unwrap_or(0);

@@ -72,6 +72,46 @@ fn dial_addr(state: &SessionState, device: DeviceId) -> Result<PeerAddr> {
     })
 }
 
+/// The sender supplies its trusted relay origin from local config. Only send a
+/// hint for our own live request, and never let it hold up the P2P send.
+pub(crate) fn wake_recipient(
+    state: &SessionState,
+    device: DeviceId,
+    signed: &deadbolt_core::approve::SignedRequest,
+    relay_url: Option<&str>,
+) {
+    let Some(relay) = relay_url.and_then(deadbolt_core::PushRegistration::relay_origin) else {
+        return;
+    };
+    let guard = state.guard();
+    let Some(s) = guard.as_ref() else { return };
+    if device == s.engine.id
+        || signed.request.origin_device != s.engine.id
+        || signed.verify(crate::session::resolve_now(0)).is_err()
+    {
+        return;
+    }
+    let routes: std::collections::BTreeSet<_> = s
+        .engine
+        .vaults
+        .values()
+        .filter(|v| {
+            signed.request.vault_hint.is_none_or(|id| v.id() == id)
+                && !s.is_self_rolled_back(v.id())
+        })
+        .filter_map(|v| v.push_registration(&device))
+        .filter(|reg| reg.relay() == &relay)
+        .collect();
+    let expires = signed.request.expires_unix;
+    for reg in routes {
+        tokio::spawn(async move {
+            if !deadbolt_remote::push::wake(&reg, expires).await {
+                tracing::debug!("approval wake was not accepted");
+            }
+        });
+    }
+}
+
 /// Sends a message to a device this session holds a card for.
 pub(crate) async fn send_to_device(
     state: &SessionState,

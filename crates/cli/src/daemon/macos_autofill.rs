@@ -8,10 +8,14 @@
 mod identities;
 mod picker;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,16 +23,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use deadbolt_core::totp::Totp;
 use deadbolt_core::{Item, ItemId, VaultId, passkeys as shared_passkeys, site as core_site};
+#[cfg(unix)]
 use tokio::net::UnixListener;
 
 pub use identities::{identities, identities_hash};
 use picker::{MAX_CREDENTIALS, list_for_picker, resolve_service};
 
 use super::autofill::{self, login_ref, otp, value};
+#[cfg(unix)]
+use super::biometric;
 use super::items::label;
 use super::passkeys;
 use super::session::{self, Loaded, unhex};
-use super::{Conversation, Daemon, ErrorCode, biometric, fail};
+use super::{Conversation, Daemon, ErrorCode, fail};
 use crate::browser::host::Bucket;
 use crate::lock;
 use crate::protocol::{
@@ -37,6 +44,7 @@ use crate::protocol::{
 use crate::webauthn;
 
 /// Maximum UTF-8 byte length of a Unix domain socket path on macOS (`104 - 1`).
+#[cfg(unix)]
 pub const SUN_PATH_MAX: usize = 103;
 
 const FILL_RATE: (u32, Duration) = (60, Duration::from_millis(250));
@@ -66,6 +74,7 @@ impl SocketKind {
 
 /// Binds the macOS AutoFill socket inside `container` (`0700`, owned by this
 /// user, never a symlink) as `<container>/s` (`0600`).
+#[cfg(unix)]
 pub fn bind_in(container: &Path) -> Result<(UnixListener, PathBuf)> {
     deadbolt_client::paths::secure_dir(container)
         .with_context(|| format!("checking {}", container.display()))?;
@@ -87,6 +96,7 @@ pub fn bind_in(container: &Path) -> Result<(UnixListener, PathBuf)> {
 
 /// Resolves and binds the default macOS App Group AutoFill socket when this
 /// build is signed with an Apple Team ID and the App Group entitlement.
+#[cfg(unix)]
 pub async fn bind_default() -> Option<(UnixListener, PathBuf)> {
     if let Some(dir) =
         crate::config::test_env("DEADBOLT_TEST_AUTOFILL_DIR").filter(|s| !s.is_empty())

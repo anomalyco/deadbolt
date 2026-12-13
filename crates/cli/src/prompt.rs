@@ -71,10 +71,16 @@ pub fn passphrase(from_stdin: bool, confirm: bool) -> Result<Zeroizing<String>> 
     Ok(passphrase)
 }
 
+fn prompt_password(prompt: impl std::fmt::Display) -> Result<Zeroizing<String>> {
+    #[cfg(windows)]
+    let _guard = deadbolt_os::console::ConsoleModeGuard::acquire();
+    Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
+}
+
 fn ask_passphrase(confirm: bool) -> Result<Zeroizing<String>> {
-    let first = Zeroizing::new(rpassword::prompt_password("passphrase: ")?);
+    let first = prompt_password("passphrase: ")?;
     if confirm && !first.is_empty() {
-        let second = Zeroizing::new(rpassword::prompt_password("repeat passphrase: ")?);
+        let second = prompt_password("repeat passphrase: ")?;
         if first != second {
             bail!("the passphrases do not match");
         }
@@ -86,12 +92,12 @@ fn ask_passphrase(confirm: bool) -> Result<Zeroizing<String>> {
 /// empty and both match (three tries).
 pub fn new_passphrase(label: &str, again: &str) -> Result<Zeroizing<String>> {
     for _ in 0..3 {
-        let first = Zeroizing::new(rpassword::prompt_password(format!("{label}: "))?);
+        let first = prompt_password(format!("{label}: "))?;
         if first.is_empty() {
             eprintln!("The passphrase cannot be empty.");
             continue;
         }
-        let second = Zeroizing::new(rpassword::prompt_password(format!("{again}: "))?);
+        let second = prompt_password(format!("{again}: "))?;
         if first == second {
             return Ok(first);
         }
@@ -147,12 +153,11 @@ pub fn stdin_value() -> Result<Zeroizing<String>> {
 /// Asks for a value on the terminal, without echo if `hidden`.
 pub fn ask_value(label: &str, hidden: bool) -> Result<Zeroizing<String>> {
     let prompt = format!("{label}: ");
-    let value = if hidden {
-        rpassword::prompt_password(prompt)?
+    if hidden {
+        prompt_password(prompt)
     } else {
-        read_line(&prompt)?.unwrap_or_default()
-    };
-    Ok(Zeroizing::new(value))
+        Ok(Zeroizing::new(read_line(&prompt)?.unwrap_or_default()))
+    }
 }
 
 fn read_line(prompt: &str) -> Result<Option<String>> {
@@ -174,6 +179,9 @@ pub fn confirm(question: &str) -> Result<bool> {
 
 /// The terminal itself, for questions while stdin carries data.
 pub fn tty() -> Result<std::io::BufReader<std::fs::File>> {
+    #[cfg(windows)]
+    let tty = deadbolt_os::console::open_console_input().context("opening CONIN$")?;
+    #[cfg(not(windows))]
     let tty = std::fs::File::open("/dev/tty").context("opening /dev/tty")?;
     Ok(std::io::BufReader::new(tty))
 }
@@ -197,8 +205,17 @@ pub fn device_name(flag: Option<String>) -> String {
 }
 
 fn hostname() -> String {
-    let uname = rustix::system::uname();
-    let name = uname.nodename().to_string_lossy().trim().to_string();
+    #[cfg(unix)]
+    let name = {
+        let uname = rustix::system::uname();
+        uname.nodename().to_string_lossy().trim().to_string()
+    };
+    #[cfg(windows)]
+    let name = deadbolt_os::fs::computer_name()
+        .map(|n| n.trim().to_string())
+        .unwrap_or_default();
+    #[cfg(not(any(unix, windows)))]
+    let name = String::new();
     if name.is_empty() {
         "device".into()
     } else {

@@ -1,8 +1,6 @@
-#[cfg(not(unix))]
-compile_error!("deadbolt currently supports Unix platforms only");
-
 mod app;
 mod ask;
+mod binary;
 mod broker;
 mod browser;
 mod caller;
@@ -51,7 +49,7 @@ use deadbolt_client::telemetry;
 
 /// Counts the heap in dev builds, so `procwatch`'s lines say how much of
 /// the footprint is Rust's own.
-#[cfg(debug_assertions)]
+#[cfg(all(unix, debug_assertions))]
 #[global_allocator]
 static ALLOC: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
 
@@ -182,8 +180,8 @@ enum Commands {
     /// starts it.
     #[command(name = "agent", hide = true)]
     OldDaemon,
-    /// Enable, disable or check Touch ID unlock on macOS.
-    #[command(name = "touchid", visible_alias = "touch-id")]
+    /// Enable, disable or check Touch ID (macOS) or Windows Hello (Windows) unlock.
+    #[command(name = "touchid", visible_aliases = ["touch-id", "hello"])]
     TouchId {
         #[command(subcommand)]
         command: Option<TouchIdCommand>,
@@ -344,6 +342,8 @@ enum Commands {
     /// Ask Deadbolt to sign in to ORIGIN in your visible browser tab, printing
     /// only how it went (never a credential, title or username).
     BrowserFill(browser::fill::BrowserFillArgs),
+    /// Generate, save and fill a new password in a visible browser tab after one approval.
+    BrowserSetPassword(browser::fill::SetPasswordArgs),
     /// Check where a `deadbolt browser-fill` sign-in stands.
     BrowserFillStatus(browser::fill::BrowserFillStatusArgs),
     /// Update this Deadbolt from its release channel: Deadbolt.app when
@@ -371,7 +371,12 @@ enum Commands {
     /// Serve the browser extension at ORIGIN over stdin/stdout. Browsers
     /// run this; `deadbolt browser install` sets it up.
     #[command(hide = true)]
-    BrowserHost { origin: String },
+    BrowserHost {
+        origin: String,
+        /// Windows Chromium passes `--parent-window=<digits>` after the origin.
+        #[arg(long)]
+        parent_window: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -591,10 +596,15 @@ fn install_subscriber(default: &'static str) {
         Ok(filter) => (asked, filter),
         Err(_) => (default.to_owned(), default.into()),
     };
+    #[cfg(windows)]
+    let ansi =
+        std::io::stderr().is_terminal() && deadbolt_os::console::enable_virtual_terminal_stderr();
+    #[cfg(not(windows))]
+    let ansi = std::io::stderr().is_terminal();
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_ansi(ansi)
         .init();
     drop(FILTER.set(taken));
 }
@@ -618,21 +628,29 @@ fn run_main() -> ExitCode {
     if args.get(1).is_some_and(|a| a == app::UI) {
         return app::run_ui(&args[2..]);
     }
-    // A browser runs a native messaging host with the caller's origin as its
-    // only argument, which can't name a subcommand.
-    if args.len() == 2
-        && args[1]
-            .to_str()
-            .is_some_and(|a| a.starts_with("chrome-extension://"))
-    {
+    // A browser runs a native messaging host with the caller's origin (and on
+    // Windows Chromium, an additional `--parent-window=<digits>`), which can't
+    // name a subcommand.
+    let is_native_host = args
+        .get(1)
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| a.starts_with("chrome-extension://"))
+        && match args.len() {
+            2 => true,
+            3 => args[2].to_str().is_some_and(daemon::is_parent_window_arg),
+            _ => false,
+        };
+    if is_native_host {
         args.insert(1, "browser-host".into());
     }
     // Bare `deadbolt` from an app launcher opens the app; from a terminal,
     // or when the app can't be opened, it prints usage as before.
     if args.len() == 1
-        && app::bare_opens_app(app::from_terminal(), cfg!(target_os = "macos"), |name| {
-            config::env(name).ok()
-        })
+        && app::bare_opens_app(
+            app::from_terminal(),
+            cfg!(any(target_os = "macos", windows)),
+            |name| config::env(name).ok(),
+        )
         && open_app()
     {
         return ExitCode::SUCCESS;
@@ -645,6 +663,7 @@ fn run_main() -> ExitCode {
     // Commands die quietly when piped into `head`. The daemon and the browser
     // host keep Rust's ignored SIGPIPE: a client hanging up mid-reply must
     // not kill them before they clean up.
+    #[cfg(unix)]
     if !daemon && !matches!(cli.command, Commands::BrowserHost { .. }) {
         sigpipe::reset();
     }
@@ -655,7 +674,11 @@ fn run_main() -> ExitCode {
     } else {
         "warn"
     });
-    let runtime = match tokio::runtime::Runtime::new() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(4 * 1024 * 1024)
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("error: {error}");
@@ -663,7 +686,7 @@ fn run_main() -> ExitCode {
         }
     };
     let result = runtime.block_on(async {
-        let result = run(cli).await;
+        let result = Box::pin(run(cli)).await;
         if notice {
             update::notice(&Paths::get()).await;
         }
@@ -758,6 +781,7 @@ fn takes_vault(command: &Commands) -> bool {
         | Commands::Devices(_)
         | Commands::Health(_)
         | Commands::Ask(_)
+        | Commands::BrowserSetPassword(_)
         | Commands::BrowserFill(_)
         | Commands::Vault(VaultCommand::ConfirmReinstated { .. } | VaultCommand::Leave { .. }) => {
             true
@@ -782,6 +806,7 @@ fn notices_updates(command: &Commands) -> bool {
             | Commands::App
             | Commands::Run(_)
             | Commands::Ask(_)
+            | Commands::BrowserSetPassword(_)
             | Commands::BrowserFill(_)
             | Commands::BrowserFillStatus(_)
             | Commands::Mcp
@@ -890,9 +915,22 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             browser: _,
             extension_dir: Some(dir),
         }) => browser::unregister_extension_dir(&dir, &paths.config)?,
+        Commands::BrowserSetPassword(args) => {
+            return browser::fill::set_password(&paths, args, vault).await;
+        }
         Commands::BrowserFill(args) => return browser::fill::run(&paths, args, vault).await,
         Commands::BrowserFillStatus(args) => return browser::fill::status(&paths, args).await,
-        Commands::BrowserHost { origin } => browser::host::run(paths, &origin).await?,
+        Commands::BrowserHost {
+            origin,
+            parent_window,
+        } => {
+            if let Some(window) = parent_window.as_deref()
+                && (window.is_empty() || !window.bytes().all(|b| b.is_ascii_digit()))
+            {
+                bail!("invalid --parent-window value");
+            }
+            browser::host::run(paths, &origin).await?;
+        }
         Commands::Debug(DebugCommand::Daemon {
             command: Some(DaemonCommand::Stop),
         }) => {
@@ -919,11 +957,19 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                     let reply =
                         request(&paths, Command::TouchIdSet { enabled: true }, from_stdin).await?;
                     reply::done(reply)?;
-                    println!("Touch ID unlock enabled");
+                    if cfg!(windows) {
+                        println!("Windows Hello unlock enabled");
+                    } else {
+                        println!("Touch ID unlock enabled");
+                    }
                 }
                 TouchIdCommand::Off => {
                     request(&paths, Command::TouchIdSet { enabled: false }, from_stdin).await?;
-                    println!("Touch ID unlock disabled");
+                    if cfg!(windows) {
+                        println!("Windows Hello unlock disabled");
+                    } else {
+                        println!("Touch ID unlock disabled");
+                    }
                 }
                 TouchIdCommand::Status => {
                     let state = if !status.touch_id_available {

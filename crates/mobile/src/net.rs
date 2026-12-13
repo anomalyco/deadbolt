@@ -2,12 +2,16 @@
 //! started lazily by any network-facing method and stopped by `lock()`.
 
 pub(crate) mod approve;
+mod leave;
 mod local;
 mod pair;
+mod pending;
 mod state;
 mod sync;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use deadbolt_core::DeviceId;
 use deadbolt_engine::Engine;
@@ -20,7 +24,16 @@ use crate::session::{MobileSession, SessionState};
 use crate::types::{MobileError, MobileNetworkStatus, MobilePendingApproval, Result};
 
 pub use self::pair::MobilePairingHandle;
+pub use self::pending::MobilePendingJoin;
 pub(crate) use self::state::{MobileMembership, peer_addr_for};
+pub use self::sync::MobileSyncSchedule;
+
+/// How long a fresh node may take to reach its home relay before the session
+/// advertises its address anyway. A pairing offer or Hello read right after
+/// startup must carry the relay URL (and pkarr must have something to
+/// publish), or peers store only an ephemeral port that dies on the next
+/// lock(). Returns at once when relays are disabled.
+const RELAY_WAIT: Duration = Duration::from_secs(3);
 
 /// The live node plus the state its background tasks share.
 pub(crate) struct MobileNet {
@@ -28,6 +41,8 @@ pub(crate) struct MobileNet {
     pub(crate) membership: Arc<MobileMembership>,
     own_addr: RwLock<Option<Addr>>,
     inbox_task: Mutex<Option<JoinHandle<()>>>,
+    /// The per-peer push sync loop, running while the node is up.
+    sync_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl MobileNet {
@@ -37,6 +52,7 @@ impl MobileNet {
             membership,
             own_addr: RwLock::new(None),
             inbox_task: Mutex::new(None),
+            sync_task: Mutex::new(None),
         };
         net.refresh_addr();
         net
@@ -45,6 +61,13 @@ impl MobileNet {
     fn set_inbox(&self, task: JoinHandle<()>) {
         *self
             .inbox_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(task);
+    }
+
+    fn set_sync(&self, task: JoinHandle<()>) {
+        *self
+            .sync_task
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(task);
     }
@@ -79,10 +102,24 @@ impl MobileNet {
         }
     }
 
-    /// Ends the node now: abort the approval inbox and close the endpoint in
-    /// the background (never blocking a `lock()` on network teardown).
+    /// Aborts background sync; its kept connections close with the endpoint.
+    fn abort_sync(&self) {
+        let task = self
+            .sync_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
+
+    /// Ends the node now: abort the approval inbox and sync loop, then close
+    /// the endpoint in the background (never blocking a `lock()` on network
+    /// teardown).
     pub(crate) fn shutdown(&self) {
         self.abort_inbox();
+        self.abort_sync();
         if let Ok(runtime) = shared_runtime() {
             let node = self.node.clone();
             drop(runtime.spawn(async move {
@@ -95,6 +132,7 @@ impl MobileNet {
 impl Drop for MobileNet {
     fn drop(&mut self) {
         self.abort_inbox();
+        self.abort_sync();
     }
 }
 
@@ -141,10 +179,13 @@ impl SessionState {
 
     /// Starts the node on the device's `D_net` key if it is not already up.
     pub(crate) async fn ensure_network(self: &Arc<Self>) -> Result<()> {
+        let epoch = self.net_epoch.load(Ordering::SeqCst);
         if self.net_arc().is_ok() {
             return Ok(());
         }
+        let generation = self.generation.load(Ordering::SeqCst);
         let _start = self.net_start.lock().await;
+        self.check_start(generation, epoch)?;
         if self.net_arc().is_ok() {
             return Ok(());
         }
@@ -153,27 +194,45 @@ impl SessionState {
             let s = guard.as_ref().ok_or(MobileError::Locked)?;
             *s.engine.keys().net_key().to_bytes()
         };
-        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        self.spawn_node(NodeConfig::new(key), generation).await
+        self.spawn_node(NodeConfig::new(key), generation, epoch)
+            .await
     }
 
     /// Replaces any running node with one built from `config` (tests and
     /// custom relay deployments).
     pub(crate) async fn start_with(self: &Arc<Self>, config: NodeConfig) -> Result<()> {
+        let epoch = self.net_epoch.load(Ordering::SeqCst);
+        let generation = self.generation.load(Ordering::SeqCst);
         let _start = self.net_start.lock().await;
-        let old = self
-            .net
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let old = {
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            self.check_start(generation, epoch)?;
+            slot.take()
+        };
         if let Some(old) = old {
             old.shutdown();
         }
-        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        self.spawn_node(config, generation).await
+        self.spawn_node(config, generation, epoch).await
     }
 
-    async fn spawn_node(self: &Arc<Self>, config: NodeConfig, generation: u64) -> Result<()> {
+    fn check_start(&self, generation: u64, epoch: u64) -> Result<()> {
+        if self.generation.load(Ordering::SeqCst) != generation || *self.cancel.borrow() {
+            return Err(MobileError::Locked);
+        }
+        if self.net_epoch.load(Ordering::SeqCst) != epoch {
+            return Err(MobileError::Network {
+                message: "direct network was stopped".into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn spawn_node(
+        self: &Arc<Self>,
+        config: NodeConfig,
+        generation: u64,
+        epoch: u64,
+    ) -> Result<()> {
         let membership = Arc::new(MobileMembership::default());
         {
             let guard = self.guard();
@@ -186,19 +245,28 @@ impl SessionState {
         let node = Node::spawn(config, membership.clone(), handler)
             .await
             .map_err(network_error)?;
+        node.online(RELAY_WAIT).await;
         let node = Arc::new(node);
-        if self.generation.load(std::sync::atomic::Ordering::SeqCst) != generation
-            || self.guard().is_none()
-        {
-            node.shutdown().await;
-            return Err(MobileError::Locked);
-        }
-        let net = Arc::new(MobileNet::new(node, membership));
-        if let Some(task) = approve::spawn_inbox(self, &net.node) {
-            net.set_inbox(task);
-        }
-        *self.net.lock().unwrap_or_else(PoisonError::into_inner) = Some(net);
-        Ok(())
+        let error = {
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            // lock() signals cancellation before taking this same slot.
+            match self.check_start(generation, epoch) {
+                Ok(()) => {
+                    let net = Arc::new(MobileNet::new(node, membership));
+                    if let Some(task) = approve::spawn_inbox(self, &net.node) {
+                        net.set_inbox(task);
+                    }
+                    if let Some(task) = sync::spawn_sync_loop(self, &net) {
+                        net.set_sync(task);
+                    }
+                    *slot = Some(net);
+                    return Ok(());
+                }
+                Err(error) => error,
+            }
+        };
+        node.shutdown().await;
+        Err(error)
     }
 
     /// The user-visible state of the direct network.
@@ -207,6 +275,8 @@ impl SessionState {
         let s = guard.as_ref().ok_or(MobileError::Locked)?;
         let pending_approvals = u32::try_from(s.approvals.snapshots.len()).unwrap_or(u32::MAX);
         let known_peers = u32::try_from(s.engine.peer_set().len()).unwrap_or(u32::MAX);
+        let pending_received = self.pending_received_total();
+        let received_seq = self.received_seq.load(Ordering::Acquire);
         let net = self
             .net
             .lock()
@@ -221,6 +291,8 @@ impl SessionState {
                 connected_peers: 0,
                 known_peers,
                 pending_approvals,
+                pending_received,
+                received_seq,
             });
         };
         net.refresh_addr();
@@ -233,6 +305,8 @@ impl SessionState {
             connected_peers: u32::try_from(net.node.connected_peers().len()).unwrap_or(u32::MAX),
             known_peers,
             pending_approvals,
+            pending_received,
+            received_seq,
         })
     }
 }
@@ -324,23 +398,26 @@ impl MobileSession {
         s.engine.save_peers().map_err(MobileError::from_anyhow)
     }
 
-    /// Rust-only: send a signed request to a member over `deadbolt/approve/1`.
+    /// Rust-only: send a signed request over `deadbolt/approve/1`. A configured
+    /// relay origin also wakes the recipient if its own registration matches.
     pub fn send_p2p_approval_request(
         &self,
         peer_device_id: &str,
         signed: &deadbolt_core::approve::SignedRequest,
+        push_relay_url: Option<&str>,
     ) -> Result<()> {
         let state = self.state.clone();
         let peer = peer_device_id.to_owned();
         let signed = signed.clone();
         run_async(async move {
-            state.ensure_network().await?;
             let device =
                 DeviceId::from_hex(&peer.trim().to_ascii_lowercase()).ok_or_else(|| {
                     MobileError::InvalidInput {
                         message: "peer_device_id must be 64 hex digits".into(),
                     }
                 })?;
+            approve::wake_recipient(&state, device, &signed, push_relay_url);
+            state.ensure_network().await?;
             approve::send_to_device(
                 &state,
                 device,

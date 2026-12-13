@@ -576,6 +576,7 @@ mod tests {
         assert_eq!(read(&short).unwrap().text.as_str(), "a");
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_a_pipe_as_a_stream() {
         let dir = tempfile::tempdir().unwrap();

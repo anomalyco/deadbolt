@@ -8,6 +8,7 @@ use crate::{OutboxMutation, ViewerError, drain_outbox, open_entry, queue_save};
 
 fn login(password: &str) -> OutboxMutation {
     OutboxMutation::SaveLogin {
+        target_item_id: None,
         url: "https://example.com/login".into(),
         username: "alex@example.com".into(),
         password: Zeroizing::new(password.into()),
@@ -24,6 +25,15 @@ fn queue(blocks: &MemBlocks, mutation: &OutboxMutation) -> String {
         super::NOW * 1000,
     )
     .unwrap()
+}
+
+#[test]
+fn legacy_save_login_has_no_update_target() {
+    let json = r#"{"op":"save_login","url":"https://example.com/login","username":"alex@example.com","password":"pw","title":"Example"}"#;
+    assert_eq!(
+        serde_json::from_str::<OutboxMutation>(json).unwrap(),
+        login("pw")
+    );
 }
 
 #[test]

@@ -202,7 +202,15 @@ impl ViewerHit {
     /// deleted item, one never created, or a non-autofill kind.
     pub fn from_head(head: &ItemHead) -> Option<Self> {
         let kind = head.kind()?;
-        if head.deleted() || !matches!(kind, "login" | "passkey") {
+        if head.deleted()
+            || !matches!(kind, "login" | "passkey")
+            || head
+                .fields
+                .contains_key(deadbolt_core::PushRegistration::FIELD)
+            || head
+                .secret_fields
+                .contains_key(deadbolt_core::PushRegistration::FIELD)
+        {
             return None;
         }
         let text = |name: &str| head.value(name).map(|v| v.value.clone());

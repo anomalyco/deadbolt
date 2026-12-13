@@ -36,6 +36,49 @@ pub struct BrowserFillArgs {
 }
 
 #[derive(Args)]
+pub struct SetPasswordArgs {
+    /// HTTPS origin only, with no path or reset token.
+    #[arg(long)]
+    origin: String,
+    /// Update this exact saved login title or id instead of creating one.
+    #[arg(long, required_unless_present = "title", conflicts_with_all = ["title", "username"])]
+    item: Option<String>,
+    /// Title for a new login.
+    #[arg(long, requires = "username")]
+    title: Option<String>,
+    /// Username or email for a new login. Fills only an empty signup identifier.
+    #[arg(long, requires = "title")]
+    username: Option<String>,
+    /// Reason shown on the approval card.
+    #[arg(long, visible_alias = "for")]
+    purpose: String,
+    #[arg(long)]
+    json: bool,
+}
+
+pub async fn set_password(
+    paths: &Paths,
+    args: SetPasswordArgs,
+    vault: Option<String>,
+) -> Result<ExitCode> {
+    client::ensure_running(paths).await?;
+    let status = client::simple(
+        paths,
+        Command::BrowserSetPassword {
+            origin: args.origin,
+            vault,
+            item: args.item,
+            title: args.title,
+            username: args.username,
+            purpose: args.purpose,
+        },
+    )
+    .await?
+    .browser_fill()?;
+    print_status(&status, args.json)
+}
+
+#[derive(Args)]
 pub struct BrowserFillStatusArgs {
     /// Sign-in request id returned by `deadbolt browser-fill`.
     #[arg(value_name = "REQUEST")]
@@ -102,7 +145,7 @@ fn print_status(status: &FillStatus, json: bool) -> Result<ExitCode> {
     Ok(match (status.state, status.reason) {
         (FillState::Refused, Some(FillReason::Locked)) => ExitCode::from(crate::EXIT_LOCKED),
         (FillState::Refused, Some(FillReason::Denied)) => ExitCode::from(crate::EXIT_DENIED),
-        (FillState::Refused, _) => ExitCode::FAILURE,
+        (FillState::Refused | FillState::Saved, _) => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
     })
 }

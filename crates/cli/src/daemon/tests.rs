@@ -620,7 +620,7 @@ async fn local_item_commands_work_immediately_after_unlock_with_offline_peers() 
 
 fn make_valid_biometric_token(now_secs: u64) -> Vec<u8> {
     let mut token = Vec::new();
-    token.extend_from_slice(b"DBSE");
+    token.extend_from_slice(biometric::MAGIC);
     token.push(1); // version
     token.push(1); // FLAG_BIOMETRY_CURRENT_SET
     token.extend_from_slice(&now_secs.to_le_bytes());
@@ -687,6 +687,7 @@ async fn touch_id_cannot_unlock_or_extend_a_session_with_pending_kits() {
             biometric::CancelHandle::new(),
             *daemon.interrupts.borrow(),
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap_err();
@@ -1534,7 +1535,7 @@ async fn run_biometric_leader_does_not_claim_uv_for_device_session_when_already_
 
     let boot_uuid = daemon.biometric_status().boot_uuid.unwrap_or([0x5a; 16]);
     let mut session_token = Vec::new();
-    session_token.extend_from_slice(b"DBSE");
+    session_token.extend_from_slice(biometric::MAGIC);
     session_token.push(1); // version
     session_token.push(2); // FLAG_DEVICE_SESSION
     session_token.extend_from_slice(&session::now().to_le_bytes());
@@ -1554,6 +1555,7 @@ async fn run_biometric_leader_does_not_claim_uv_for_device_session_when_already_
             biometric::CancelHandle::new(),
             *daemon.interrupts.borrow(),
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap();
@@ -1573,6 +1575,7 @@ async fn run_biometric_leader_does_not_claim_uv_for_device_session_when_already_
             biometric::CancelHandle::new(),
             *daemon.interrupts.borrow(),
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await
         .unwrap();

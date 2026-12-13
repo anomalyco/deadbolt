@@ -1205,3 +1205,5 @@ async fn single_hidden_tab_populates_card_metadata_and_open_tab_focuses_without_
 
 mod picker;
 mod unlock;
+
+mod password;

@@ -54,6 +54,7 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
 
 /// What the server tells the agent when it connects.
 const INSTRUCTIONS: &str = "Deadbolt is the person's password manager. These tools show \
@@ -95,12 +96,35 @@ pub async fn serve(
     reader: impl AsyncBufRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
 ) -> Result<()> {
+    let install = crate::binary::Install::current();
+    let replacement = || {
+        install
+            .as_ref()
+            .and_then(crate::binary::Install::replacement)
+    };
     let mut lines = reader.lines();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = answer(paths, &line).await {
+        // Keep ownership of the pooled pipes and any read-ahead. A stateless
+        // worker per frame after an update avoids nested, permanently stale
+        // proxies. No request bytes in argv, environment or temporary files.
+        let mut next = replacement();
+        let mut reply = None;
+        if next.is_none() {
+            reply = answer(paths, &line).await;
+            // An update may have landed during dispatch. Only the daemon's
+            // *pre-dispatch* version refusal makes replay safe.
+            if reply.as_ref().is_some_and(version_refused) {
+                next = replacement();
+            }
+        }
+        if let Some(path) = next {
+            let output = forwarded(path, &line).await?;
+            writer.write_all(&output).await?;
+            writer.flush().await?;
+        } else if let Some(reply) = reply {
             let mut out = serde_json::to_vec(&reply)?;
             out.push(b'\n');
             writer.write_all(&out).await?;
@@ -108,6 +132,52 @@ pub async fn serve(
         }
     }
     Ok(())
+}
+
+fn version_refused(reply: &Value) -> bool {
+    let result = &reply["result"];
+    result["isError"] == true
+        && result["structuredContent"]["error"] == crate::protocol::ErrorCode::Version.name()
+}
+
+/// The updated program's answer to `line`, or an error naming the way out
+/// when it can't give one: the client still hears back on that request.
+async fn forwarded(path: std::path::PathBuf, line: &str) -> Result<Vec<u8>> {
+    let id = serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|m| m.get("method").is_some().then(|| m.get("id").cloned())?);
+    match (forward(path, line).await, id) {
+        (Ok(out), id) if id.is_none() || out.ends_with(b"\n") => Ok(out),
+        (_, None) => Ok(Vec::new()),
+        (_, Some(id)) => {
+            let mut out = serde_json::to_vec(&failure(id, INTERNAL_ERROR, UPDATED_FAILED))?;
+            out.push(b'\n');
+            Ok(out)
+        }
+    }
+}
+
+const UPDATED_FAILED: &str =
+    "Deadbolt was updated and the new version didn't answer: restart the MCP server";
+
+async fn forward(path: std::path::PathBuf, line: &str) -> Result<Vec<u8>> {
+    use std::process::Stdio;
+    let mut child = tokio::process::Command::new(path)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    input.write_all(line.as_bytes()).await?;
+    input.write_all(b"\n").await?;
+    drop(input);
+    let output = child.wait_with_output().await?;
+    anyhow::ensure!(output.status.success(), "{UPDATED_FAILED}");
+    Ok(output.stdout)
 }
 
 /// The reply to one line, or `None` for a notification or a client's

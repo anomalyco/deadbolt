@@ -39,7 +39,7 @@ const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
 /** The shell's band: Deadbolt, the site, and on the corner offer its ×. */
 const band = document.getElementById("band")!
-/** A quiet line under the list, only when there's something to say ("Pick again in a moment."). */
+/** A quiet line under the list for errors and notices. */
 const foot = document.getElementById("foot")!
 /** The band's right end: where a pick goes ("On shop.com"), or the site the logins are for. */
 const siteEl = document.getElementById("site")!
@@ -80,7 +80,18 @@ let signsIn = new Set<string>()
 let lockedSite = ""
 /** When the user last pressed a key or pointer in the menu: what a pick is judged at. */
 let pressedAt = -Infinity
-const dwell = new Dwell(500)
+// Keep the rows legible for the entire pre-press dwell. An early press
+// must never be queued, nor resize the frame and restart its own wait.
+let readyTimer: number | undefined
+function waiting(until: number | null) {
+  clearTimeout(readyTimer)
+  rowsEl.setAttribute("aria-busy", "true")
+  if (until !== null) readyTimer = window.setTimeout(() => {
+    if (dwell.settled(performance.now())) rowsEl.removeAttribute("aria-busy")
+  }, Math.max(0, until - performance.now()) + 1)
+}
+const dwell = new Dwell(500, waiting)
+waiting(null)
 watchVisibility(dwell)
 /** The intended viewport and the parent's post-layout scale verdict, over its private channel. */
 let geometry: { offerMax: number; width: number; height: number; dpr: number; visible: boolean; version: number } | null = null
@@ -252,7 +263,7 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     const line = card.brand && card.title !== card.brand ? card.title : card.cardholder || card.title
     return [avatar(card.brand || card.title, icon("card")), cardLine(card), line]
   }
-  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "Saved only if you sign up with it"]
+  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "You choose whether to save it"]
   if ("unlock" in item) {
     const { unlock } = item
     // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
@@ -265,7 +276,7 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     return [
       avatar("", icon("lock")),
       unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",
-      unlock.touchId ? "Then pick a login here" : "Opens Deadbolt to type your passphrase",
+      unlock.touchId ? "Then pick a login here" : unlock.device ? "Type your passphrase in Deadbolt’s menu" : "Opens Deadbolt to type your passphrase",
     ]
   }
   if ("passkey" in item) return [avatar("", icon("passkey")), item.passkey.username || "Passkey", `Passkey · ${item.passkey.vault}`]
@@ -315,14 +326,19 @@ function row(item: Row, i: number): HTMLElement {
     press(r)
     highlight()
   })
-  r.addEventListener("pointermove", (e) => {
+  const hover = (e: PointerEvent) => {
     // The corner offer's rows light only for the person's own pointer moving, not one resting where it came in, nor replayed as the frame grew.
-    if (universal && !moving(e)) return
+    if (universal) {
+      if (!moving(e)) return
+      pointerHere()
+    }
     if (active === i && !highlightEl.hidden) return
     active = i
     // The pointer is the user's own hand: the highlight lands under it at once.
     highlight()
-  })
+  }
+  r.addEventListener("pointerenter", hover)
+  r.addEventListener("pointermove", hover)
   return r
 }
 
@@ -476,6 +492,9 @@ function narrow(text: string) {
   if (mode !== "accounts" || !accounts.length) return
   const rows = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
   const shown = (r: HTMLElement) => !r.hidden && !r.classList.contains("leaving")
+  // Filtering without changing the visible rows moves nothing. In particular,
+  // a prefilled username mustn't add an animation delay to the pick guard.
+  if (rows.every((r, i) => shown(r) === matches(accounts[i], query))) return
   const before = new Map(rows.filter(shown).map((r) => [r, r.getBoundingClientRect().top]))
   const reduced = reducedMotion()
   rows.forEach((r, i) => {
@@ -547,7 +566,7 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
   surface.classList.toggle("locked", universal && status.state === "locked" && unlock)
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
-    accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}) } }]
+    accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}), ...(status.device ? { device: true as const } : {}) } }]
     active = 0
     bare = false
     listbox("Deadbolt")
@@ -592,7 +611,10 @@ async function pick(i: number) {
   if (!a || busy || mode !== "accounts" || !matches(a, query)) return
   if (!pressedScale || !dwell.settled(pressedAt)) {
     relax()
-    return say(pressedScale && dwell.visible ? "Pick again in a moment." : COVERED)
+    if (!pressedScale || !dwell.visible) return say(COVERED)
+    // Announce without adding a line below the menu: expanding over a
+    // neighbouring field would itself move the next pick.
+    return announce("The menu just opened. Choose again when it’s ready.")
   }
   busy = true
   const passkey = "passkey" in a
@@ -854,6 +876,7 @@ let dismiss: Dismiss | null = null
  */
 function cornerAway() {
   pointerAway = true
+  lastPointer = null
   dismiss?.away()
   quiet()
 }
@@ -862,17 +885,40 @@ function cornerAway() {
 function quiet() {
   if (universal && !(document.hasFocus() && document.activeElement === rowsEl)) highlightEl.hidden = true
 }
-band.addEventListener("pointermove", (e) => moving(e) && quiet())
+const quietBand = (e: PointerEvent) => {
+  if (!moving(e)) return
+  pointerHere()
+  quiet()
+}
+band.addEventListener("pointerenter", quietBand)
+band.addEventListener("pointermove", quietBand)
 rowsEl.addEventListener("pointerleave", (e) => e.isTrusted && quiet())
 // Keyboard focus coming into the list (Tab, or ↓ in the field) lights its active row; a press takes none (see the mousedown handler).
 rowsEl.addEventListener("focus", (e) => e.isTrusted && universal && highlight())
+
+/** Last pointer coordinates seen in the corner offer, so OOPIF events with movementX/Y === 0 still register real moves. */
+let lastPointer: { x: number; y: number } | null = null
+/** When the corner offer opened: suppresses initial stationary pointer replays on open (paired with resizedAt). */
+let cornerOpenedAt = -Infinity
 
 /**
  * The person's own pointer moving, not the browser replaying where it was
  * after the frame changed size, nor a pointer resting where the offer came
  * in (see the save offer's real()).
  */
-const moving = (e: PointerEvent) => e.isTrusted && (e.movementX !== 0 || e.movementY !== 0) && (!pointerAway || e.timeStamp - resizedAt > REPLAY_MS)
+function moving(e: PointerEvent): boolean {
+  if (!e.isTrusted) return false
+  const sameSpot = lastPointer !== null && e.clientX === lastPointer.x && e.clientY === lastPointer.y
+  const moved = e.movementX !== 0 || e.movementY !== 0 || (lastPointer !== null && !sameSpot)
+  if (!pointerAway) {
+    lastPointer = { x: e.clientX, y: e.clientY }
+    return true
+  }
+  const settled = e.timeStamp - Math.max(resizedAt, cornerOpenedAt) > REPLAY_MS
+  const ok = moved || (settled && !sameSpot)
+  lastPointer = { x: e.clientX, y: e.clientY }
+  return ok
+}
 
 /** Where a corner list that scrolls is in its logins: a thin thumb at the tray's edge (see fadeEdges). */
 const thumb = h("div", { class: "scroll-thumb", "aria-hidden": "true", hidden: "" })
@@ -911,7 +957,9 @@ rowsEl.parentElement!.addEventListener("scroll", fadeEdges, { passive: true })
  * puts it away for this page load (menu/corner.ts).
  */
 function showUniversal() {
-  // Quiet until the pointer is on a row (its own pointermove lights it), or the keyboard is in the list.
+  cornerOpenedAt = performance.now()
+  lastPointer = null
+  // Quiet until the pointer is on a row (its own pointerenter/pointermove lights it), or the keyboard is in the list.
   quiet()
   // It fills its frame, so its rows changing (an unlock listing the logins) resize nothing by themselves: it says its size.
   report()
@@ -1169,8 +1217,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         }
         // Only "visible" coming back isn't a move: the parent restarted the
         // wait (a new version) when it changed, not again on recovery.
-        const back = !!was && now.visible && !was.visible && was.offerMax === now.offerMax && was.width === now.width && was.height === now.height && was.dpr === now.dpr && was.version === now.version
-        if (!back) dwell.moved(performance.now())
+        if (!was || !now.visible || was.width !== now.width || was.height !== now.height ||
+            was.dpr !== now.dpr || was.version !== now.version) dwell.moved(performance.now())
       } else if (data?.type === "db:pill-geometry") {
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         gotPillGeometry?.()

@@ -62,6 +62,9 @@ fn calls(tools: &[Value]) -> Vec<(String, Value)> {
                 "origin": "https://absent.example",
                 "purpose": "open dashboard",
             })],
+            "deadbolt_browser_set_password" => vec![json!({
+                "origin": "https://absent.example", "item": "Absent", "purpose": "reset",
+            })],
             "deadbolt_browser_fill_status" => vec![json!({
                 "request": "00000000000000000000000000000000",
             })],
@@ -282,7 +285,9 @@ fn mcp_tools_show_metadata_and_never_a_value() {
                 assert_eq!(structured["state"], "locked", "{structured}");
                 assert_eq!(structured["vault_count"], Value::Null);
             }
-            "deadbolt_browser_fill" | "deadbolt_browser_fill_status" => {
+            "deadbolt_browser_fill"
+            | "deadbolt_browser_set_password"
+            | "deadbolt_browser_fill_status" => {
                 assert_eq!(result["isError"], false, "{reply}");
                 assert_eq!(structured["state"], "refused", "{structured}");
                 assert_eq!(structured["reason"], "locked", "{structured}");
@@ -360,4 +365,106 @@ fn a_daemon_of_a_newer_protocol_sends_the_client_back_to_itself() {
         .unwrap();
     assert!(message.contains("restart the MCP server"), "{message}");
     assert!(!message.contains("debug daemon stop"), "{message}");
+}
+
+/// Replace the installed image while a real initialized MCP pipe is open.
+/// The replacement delegates to the test executable with a distinct version.
+/// Multiple frames in one write exercise the stdio reader's read-ahead.
+#[cfg(unix)]
+#[test]
+fn pooled_stdio_follows_updates_without_losing_the_pending_frame() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = Device::new();
+    let installed = a.path("deadbolt");
+    std::fs::copy(BIN, &installed).unwrap();
+    let mut child = a
+        .cmd_of(&installed, &["mcp"])
+        .env("DEADBOLT_TEST_VERSION", "before")
+        .env("MCP_TEST_BIN", BIN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut read = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    writeln!(input, "{}", request(1, "initialize", json!({}))).unwrap();
+    assert_eq!(read()["result"]["serverInfo"]["version"], "before");
+    for i in [2, 4] {
+        let next = a.path("next");
+        std::fs::write(
+            &next,
+            format!(
+                "#!/bin/sh\nexport DEADBOLT_TEST_VERSION=after{i}\nexec \"$MCP_TEST_BIN\" \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(next, &installed).unwrap();
+        writeln!(
+            input,
+            "{}\n{}\n{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            request(
+                i,
+                "tools/call",
+                json!({"name":"deadbolt_status","arguments":{}})
+            ),
+            request(i + 1, "ping", json!({})),
+        )
+        .unwrap();
+        let status = read();
+        assert_eq!(status["id"], i);
+        assert_eq!(
+            status["result"]["structuredContent"]["version"],
+            format!("after{i}")
+        );
+        assert_eq!(read()["id"], i + 1);
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert!(lines.next().is_none());
+}
+
+/// Windows can't rename over a running program: `deadbolt update` moves the
+/// running image aside and puts the new one at its name. The pooled pipe
+/// still answers every frame, read ahead or not, through the new file.
+#[cfg(windows)]
+#[test]
+fn pooled_stdio_follows_a_windows_update_without_losing_the_pending_frame() {
+    let a = Device::new();
+    let installed = a.path("deadbolt.exe");
+    std::fs::copy(BIN, &installed).unwrap();
+    let mut child = a
+        .cmd_of(&installed, &["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut read = || -> Value { serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap() };
+    writeln!(input, "{}", request(1, "initialize", json!({}))).unwrap();
+    assert!(read()["result"]["serverInfo"]["version"].is_string());
+    std::fs::rename(&installed, a.path("deadbolt.exe.old")).unwrap();
+    std::fs::copy(BIN, &installed).unwrap();
+    writeln!(
+        input,
+        "{}\n{}\n{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        request(
+            2,
+            "tools/call",
+            json!({"name":"deadbolt_status","arguments":{}})
+        ),
+        request(3, "ping", json!({})),
+    )
+    .unwrap();
+    let status = read();
+    assert_eq!(status["id"], 2, "{status}");
+    assert_eq!(status["result"]["isError"], false, "{status}");
+    assert_eq!(read()["id"], 3);
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert!(lines.next().is_none());
 }

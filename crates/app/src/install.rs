@@ -112,6 +112,7 @@ pub fn temporary(source: &Path) -> bool {
 /// Links `destination` to `source`. `symlink` is the no-clobber operation: a
 /// file created after inspection also wins, and a dangling symlink that isn't
 /// ours is preserved. Only a link to a moved Deadbolt is replaced.
+#[cfg(unix)]
 pub fn install(source: &Path, destination: &Path) -> Result<(), InstallError> {
     if temporary(source) {
         return Err(InstallError::Temporary);
@@ -165,6 +166,19 @@ pub fn install(source: &Path, destination: &Path) -> Result<(), InstallError> {
     }
 }
 
+/// Command symlink installation is only used by macOS `.app` bundles.
+#[cfg(not(unix))]
+pub fn install(_source: &Path, destination: &Path) -> Result<(), InstallError> {
+    Err(InstallError::Link(
+        destination.into(),
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "command symlink installation is only supported on Unix",
+        ),
+    ))
+}
+
+#[cfg(unix)]
 fn unique_nonce(attempt: u32) -> [u8; 16] {
     let mut bytes = [0u8; 16];
     if let Ok(mut f) = fs::File::open("/dev/urandom")
@@ -188,6 +202,7 @@ fn unique_nonce(attempt: u32) -> [u8; 16] {
     bytes
 }
 
+#[cfg(unix)]
 fn temp_link_path(destination: &Path, attempt: u32) -> PathBuf {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let nonce = unique_nonce(attempt);
@@ -199,6 +214,7 @@ fn temp_link_path(destination: &Path, attempt: u32) -> PathBuf {
     destination.with_file_name(name)
 }
 
+#[cfg(unix)]
 fn source_for_exe(exe: PathBuf) -> Option<PathBuf> {
     let resolved = binary::resolved(exe);
     binary::bundled(&resolved)
@@ -212,7 +228,14 @@ fn writable(path: &Path) -> bool {
         };
         parent = next;
     }
-    parent.is_dir() && rustix::fs::access(parent, rustix::fs::Access::WRITE_OK).is_ok()
+    #[cfg(unix)]
+    {
+        parent.is_dir() && rustix::fs::access(parent, rustix::fs::Access::WRITE_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        parent.is_dir()
+    }
 }
 
 pub fn destination(home: &Path, path: &[PathBuf]) -> (PathBuf, bool) {
@@ -333,13 +356,21 @@ pub struct Installer {
 impl Installer {
     /// An installer for this process when running from a macOS `.app` bundle.
     pub fn from_env(paths: &Paths) -> Option<Self> {
-        let source = std::env::current_exe().ok().and_then(source_for_exe)?;
-        let home = std::env::var_os("HOME")?;
-        Some(Self::live(
-            source,
-            home.into(),
-            paths.config.with_file_name("app-command-offered"),
-        ))
+        #[cfg(unix)]
+        {
+            let source = std::env::current_exe().ok().and_then(source_for_exe)?;
+            let home = std::env::var_os("HOME")?;
+            Some(Self::live(
+                source,
+                home.into(),
+                paths.config.with_file_name("app-command-offered"),
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = paths;
+            None
+        }
     }
 
     pub fn live(source: PathBuf, home: PathBuf, marker: PathBuf) -> Self {
@@ -535,13 +566,22 @@ impl Installer {
             return;
         }
         self.offered = true;
-        if let Some(marker) = &self.marker {
-            let result = marker
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(marker, b"1\n"));
-            if let Err(e) = result {
-                eprintln!("Couldn't save the command offer's answer: {e}");
+        if let Some(marker) = self.marker.clone() {
+            let write = move || {
+                let result = marker
+                    .parent()
+                    .map_or(Ok(()), fs::create_dir_all)
+                    .and_then(|()| fs::write(&marker, b"1\n"));
+                if let Err(e) = result {
+                    eprintln!("Couldn't save the command offer's answer: {e}");
+                }
+            };
+            if self.live.is_some() {
+                if !crate::worker::enqueue_disk_op(write) {
+                    eprintln!("Couldn't save the command offer's answer: disk worker unavailable");
+                }
+            } else {
+                write();
             }
         }
     }
@@ -607,8 +647,10 @@ impl crate::model::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    #[cfg(unix)]
     fn helper(dir: &Path, app: &str) -> PathBuf {
         let source = dir.join(app).join("Contents/Helpers/deadbolt");
         fs::create_dir_all(source.parent().unwrap()).unwrap();
@@ -617,6 +659,7 @@ mod tests {
         source
     }
 
+    #[cfg(unix)]
     #[test]
     fn installs_once_and_preserves_every_other_entry() {
         let dir = tempfile::tempdir().unwrap();
@@ -642,6 +685,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_to_a_moved_app_is_ours_and_gets_repointed() {
         let dir = tempfile::tempdir().unwrap();
@@ -666,6 +710,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_disk_image_or_translocated_copy_refuses_to_install() {
         let dir = tempfile::tempdir().unwrap();
@@ -688,6 +733,7 @@ mod tests {
         )));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_helper_says_reinstall() {
         let dir = tempfile::tempdir().unwrap();
@@ -697,6 +743,7 @@ mod tests {
         assert!(error.to_string().contains("Reinstall Deadbolt"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn writable_path_and_missing_path_are_distinct() {
         let home = tempfile::tempdir().unwrap();
@@ -708,6 +755,7 @@ mod tests {
         assert_eq!(destination(home.path(), &[]), (bin.join("deadbolt"), false));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_finder_path_still_finds_a_cargo_install() {
         let home = tempfile::tempdir().unwrap();
@@ -731,6 +779,7 @@ mod tests {
         assert_eq!(found.destination, ours);
     }
 
+    #[cfg(unix)]
     #[test]
     fn unreadable_directories_count_as_empty() {
         let home = tempfile::tempdir().unwrap();
@@ -758,6 +807,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn cargo_and_foreign_symlinks_are_identified_without_replacing_them() {
         let dir = tempfile::tempdir().unwrap();
@@ -788,6 +838,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&marker).unwrap(), "1\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stale_scan_outcomes_do_not_clobber_newer_install_state() {
         let home = tempfile::tempdir().unwrap();
@@ -842,6 +893,7 @@ mod tests {
         assert!(!state.busy && state.installed());
     }
 
+    #[cfg(unix)]
     #[test]
     fn source_for_exe_canonicalizes_symlinks_before_checking_bundle() {
         let dir = tempfile::tempdir().unwrap();
@@ -873,6 +925,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn install_replaces_moved_link_with_unique_temp_name_without_touching_pid_file() {
         let dir = tempfile::tempdir().unwrap();

@@ -73,16 +73,17 @@ fn words(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn every_tool_is_read_only_and_offers_no_values() {
+fn tool_annotations_match_effects_and_offer_no_values() {
     let tools = tools::list();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for tool in &tools {
         let name = tool["name"].as_str().unwrap();
         let annotations = &tool["annotations"];
-        let expected_ro = name != "deadbolt_browser_fill";
+        let rotates = name == "deadbolt_browser_set_password";
+        let expected_ro = !rotates && name != "deadbolt_browser_fill";
         assert_eq!(annotations["readOnlyHint"], expected_ro, "{name}");
         assert_eq!(annotations["idempotentHint"], expected_ro, "{name}");
-        assert_eq!(annotations["destructiveHint"], false, "{name}");
+        assert_eq!(annotations["destructiveHint"], rotates, "{name}");
         assert_eq!(annotations["openWorldHint"], !expected_ro, "{name}");
         assert!(name.starts_with("deadbolt_"), "{name}");
         // What the agent reads: the name, title, description and arguments.
@@ -99,7 +100,8 @@ fn every_tool_is_read_only_and_offers_no_values() {
             for word in words(text) {
                 for forbidden in FORBIDDEN {
                     assert!(
-                        !word.starts_with(forbidden) && !word.contains("secret_"),
+                        (!word.starts_with(forbidden) || (rotates && word == "password"))
+                            && !word.contains("secret_"),
                         "{name} offers {word:?} in {text:?}"
                     );
                 }
@@ -117,6 +119,7 @@ fn every_tool_is_read_only_and_offers_no_values() {
             "deadbolt_health_summary",
             "deadbolt_ask",
             "deadbolt_browser_fill",
+            "deadbolt_browser_set_password",
             "deadbolt_browser_fill_status",
         ]
     );
@@ -283,6 +286,9 @@ async fn a_stopped_daemon_is_a_tool_result() {
                 "deadbolt_browser_fill" => {
                     json!({"origin": "https://acme.test", "purpose": "sign in"})
                 }
+                "deadbolt_browser_set_password" => {
+                    json!({"origin":"https://acme.test","purpose":"reset","item":"Account"})
+                }
                 "deadbolt_browser_fill_status" => {
                     json!({"request": "00000000000000000000000000000000"})
                 }
@@ -423,4 +429,50 @@ async fn speaks_the_stateless_revision() {
     assert_eq!(unsupported["data"]["supported"][0], "2026-07-28");
     // Without a revision it's the handshake era: unstamped.
     assert!(replies[4]["result"].get("resultType").is_none());
+}
+
+#[test]
+fn only_pre_dispatch_protocol_refusal_is_replayable() {
+    assert!(version_refused(
+        &json!({"result":{"isError":true,"structuredContent":{"error":"version"}}})
+    ));
+    for code in ["failed", "denied", "cancelled", "locked"] {
+        assert!(!version_refused(
+            &json!({"result":{"isError":true,"structuredContent":{"error":code,"message":"version"}}})
+        ));
+    }
+    assert!(!version_refused(
+        &json!({"result":{"structuredContent":{"error":"version"}}})
+    ));
+}
+
+#[tokio::test]
+async fn an_update_that_cannot_answer_is_an_error_reply_not_a_hangup() {
+    let gone = std::env::temp_dir()
+        .join("deadbolt-mcp-no-such-update")
+        .join("deadbolt");
+    let out = forwarded(gone.clone(), &request(7, "ping", json!({})).to_string())
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(reply["id"], 7);
+    assert_eq!(reply["error"]["code"], INTERNAL_ERROR);
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("restart the MCP server")
+    );
+    // Neither a notification nor a client's response is ever answered.
+    for line in [
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+    ] {
+        assert!(
+            forwarded(gone.clone(), &line.to_string())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

@@ -122,6 +122,8 @@ impl Daemon {
             && !session.vaults.values().any(|v| v.is_member(&session.id))
         {
             drop(session.store.clear_biometric());
+            #[cfg(windows)]
+            super::biometric::windows::delete_mode_b_volatile_secret(&self.paths.data);
             self.biometric_was_enrolled.store(false, Ordering::SeqCst);
             *lock(&self.biometric_slot) = None;
         }
@@ -150,7 +152,8 @@ impl Daemon {
                 boot_uuid: override_val.then_some([0x5a; 16]),
             };
         }
-        tokio::task::spawn_blocking(biometric::refresh_status)
+        let data_dir = self.paths.data.clone();
+        tokio::task::spawn_blocking(move || biometric::refresh_status_for(&data_dir))
             .await
             .unwrap_or_default()
     }

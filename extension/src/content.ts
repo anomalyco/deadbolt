@@ -11,11 +11,12 @@ import { SIGNIN_SETTING, signInOn } from "./auth-state"
 import { authReport, SIGN_OUT, signInSignal, takeSignInAction } from "./content/auth-state"
 import { initFrameChecks } from "./content/embed"
 import { scanForms, type FormField } from "./content/forms"
-import { scanGraph, type FormGraph } from "./content/graph"
+import { formRegion, scanGraph, type FormGraph } from "./content/graph"
 import { applySiteRecipes, buildSiteRecipe, RecipeAsks, recipeSubmit } from "./content/recipe"
 import { readSubmitted } from "./content/formfill"
 import { manualFields, withManual } from "./content/manual"
 import { fillable, ownValue, rendered, trackUserInput } from "./content/fill"
+import { alreadySaved, passwordStep } from "./content/password"
 import { generatedId } from "./content/generate"
 import { closeMenu, initMenu, markSubmitted, menuHost, noteSubmitGesture, ownPill, refreshMenu, send, stepped } from "./content/inline"
 import { matchesFilledForm } from "./content/inline/fill"
@@ -312,6 +313,11 @@ async function report(always: boolean) {
 /** The background's messages to this frame's page scan (the menu, the frame checks and the rest hear their own). */
 const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, respond: (reply?: unknown) => void): true | void => {
   if ((message?.type === "db:fill" && message.automatic) || message?.type === "db:provider-act") submittedForm = undefined
+  if (message?.type === "db:password") {
+    if (!isTop || !offerSignIn) return void respond(null)
+    void passwordStep(message).then(respond, () => respond(null))
+    return true
+  }
   if (message?.type === "db:auth-probe") {
     if (!isTop || !offerSignIn) return void respond(null)
     return void respond(authReport(state, message.fresh === true, message.agent === true))
@@ -479,14 +485,14 @@ function watchShadowRoots(roots: Array<Document | ShadowRoot>) {
  * submits a login form. The background keeps it in memory for a few minutes
  * to offer a save once the sign-in goes through, and drops it after.
  */
-async function submitted() {
+function submitted() {
   const now = Date.now()
   if (now - lastSubmitAt < 800 || !fields.length) return
   lastSubmitAt = now
   const matches = (f: Field, role: Field["role"] | Field["role"][]) => (Array.isArray(role) ? role.includes(f.role) : f.role === role)
   // Usernames are often filled in by the site itself; passwords count only
   // if they're what was last typed or filled (see ownValue). Values are read
-  // now, at the submit, and compared after.
+  // and checked synchronously: a postback may destroy this document.
   const username = fields.find((f) => matches(f, IDENTIFIER_ROLES) && f.el.value)?.el.value
   const read = (role: Field["role"]) => {
     const f = fields.find((x) => matches(x, role) && x.el.value)
@@ -494,21 +500,25 @@ async function submitted() {
   }
   // Sign-up and change-password forms: the new password (first box; the
   // confirmation must match it or the site rejects the form anyway).
-  const [password, newPassword] = await Promise.all([read("password"), read("new-password")])
+  const password = read("password")
+  const newPassword = read("new-password")
+  if (newPassword && fields.some(f => f.role === "new-password" && f.el.value !== newPassword)) return
+  if (alreadySaved(newPassword ?? password)) return
   // A username alone still counts: email-first sign-ins submit it a step
   // before the password, and no check runs without one.
   if (!username && !password && !newPassword) return
   const roles = [...new Set(fields.map((f) => f.role))]
   // A generated password stays with the daemon: name it instead (including when filled into a lone password box).
   const generatedNew = generatedId(newPassword)
-  const generatedPw = !newPassword ? generatedId(password) : undefined
+  const generatedPw = generatedId(password)
   const generated = generatedNew ?? generatedPw
+  const sameAsNew = !!newPassword && password === newPassword
   const effectiveKind = kind ?? (manual.length ? "login" : null)
   const attempt = ++submission
   // This submit's sign-in is its own: whatever the page settles as next is
   // news, even on a URL a sign-in here settled for already.
   settledFor = null
-  send({ type: "db:capture", username, password: generatedPw ? undefined : password, newPassword: generatedNew ? undefined : newPassword, generated, title: document.title, kind: effectiveKind, roles, submission: attempt })
+  send({ type: "db:capture", username, password: generatedPw || sameAsNew ? undefined : password, newPassword: generatedNew ? undefined : newPassword, generated, title: document.title, kind: effectiveKind, roles, submission: attempt })
   watchForFailure(effectiveKind, roles, attempt)
 }
 
@@ -644,7 +654,7 @@ let submitGestureAt = -Infinity
 function captured() {
   noteSubmitShell()
   scheduleScan()
-  void submitted()
+  submitted()
   settleAfterSubmit()
 }
 
@@ -721,7 +731,19 @@ function gesture() {
   noteSubmitGesture()
 }
 
+// SPA buttons and WebForms link buttons often post without a submit
+// event. Only a trusted click in the password cluster counts.
+const SAVES_PASSWORD = /^(?:reset|set|change|update|save|create)(?: (?:my|your|new))? password\b|^save(?: changes)?$|^create account$|^sign up$/i
 const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]'
+
+function passwordButton(node: Element) {
+  if (!node.matches("button, input[type=button], [role=button], a[href]") || !SAVES_PASSWORD.test(controlText(node))) return false
+  return fields.some(({ el, owner, role }) => {
+    if (role !== "new-password") return false
+    if (!owner.form) return el.closest("dialog, [role=dialog], main, section")?.contains(node)
+    return owner.form === node.closest("form") && formRegion(el, owner.form) === formRegion(node, owner.form)
+  })
+}
 
 function onClick(event: MouseEvent) {
   if (!event.isTrusted) return
@@ -760,16 +782,26 @@ function onClick(event: MouseEvent) {
       captured()
       return stepSubmitted()
     }
-    // Any submit button of the login form lets the submit event that follows count as the user's.
-    if (node.matches(SUBMITS) && fields.some((f) => (node as Element).closest("form")?.contains(f.el))) return gesture()
+    if (passwordButton(node)) return captured()
+    // A secondary submitter may post via form.submit(), with no submit
+    // event. Capture it too, but don't advance a session on this alone.
+    if ((node instanceof HTMLInputElement || node instanceof HTMLButtonElement) && node.matches(SUBMITS) &&
+        node.form && submitsFields(node.form, node)) {
+      gesture()
+      return captured()
+    }
   }
+}
+
+function submitsFields(form: HTMLFormElement, submitter: HTMLElement | null) {
+  return fields.some(f => f.owner.form === form && (!submitter || formRegion(f.el, form) === formRegion(submitter, form)))
 }
 
 function onSubmit(event: Event) {
   if (!event.isTrusted) return
   const form = realTarget(event)
   if (form instanceof HTMLFormElement) formsSubmitted(form, (event as SubmitEvent).submitter)
-  if (!(form instanceof HTMLFormElement) || !fields.some((f) => form.contains(f.el))) return
+  if (!(form instanceof HTMLFormElement) || !submitsFields(form, (event as SubmitEvent).submitter)) return
   submittedForm = form
   captured()
   if (performance.now() - submitGestureAt <= GESTURE_WINDOW_MS) stepSubmitted()

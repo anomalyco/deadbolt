@@ -1,0 +1,46 @@
+{
+    "version": "@VERSION@",
+    "description": "Decentralized, local-first password manager",
+    "homepage": "https://deadbolt.pw",
+    "license": {
+        "identifier": "MIT",
+        "url": "https://github.com/anomalyco/deadbolt/blob/production/LICENSE"
+    },
+    "architecture": {
+        "64bit": {
+            "url": "@WINDOWS_X64_URL@",
+            "hash": "@WINDOWS_X64_SHA256@"
+        },
+        "arm64": {
+            "url": "@WINDOWS_ARM64_URL@",
+            "hash": "@WINDOWS_ARM64_SHA256@"
+        }
+    },
+    "bin": [
+        "deadbolt.exe",
+        "deadbolt-ui.exe"
+    ],
+    "shortcuts": [
+        [
+            "deadbolt-ui.exe",
+            "Deadbolt"
+        ]
+    ],
+    "checkver": {
+        "url": "https://anoma.ly/release/deadbolt/cli/stable.json",
+        "jsonpath": "$.release.version"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/anomalyco/deadbolt/releases/download/v$version/deadbolt-$version-windows-x64.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/anomalyco/deadbolt/releases/download/v$version/deadbolt-$version-windows-arm64.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}

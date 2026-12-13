@@ -510,11 +510,27 @@ async fn a_reflected_token_comes_back_starred() {
     );
 }
 
+pub(super) fn spawn_sleeper() -> std::process::Child {
+    #[cfg(windows)]
+    {
+        Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("sleep").arg("30").spawn().unwrap()
+    }
+}
+
 #[tokio::test]
 async fn a_process_outside_the_run_is_refused() {
     let up = upstream(None).await;
     // The run is some other process; this one is not in its tree.
-    let mut outsider = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut outsider = spawn_sleeper();
     let port = broker(
         vec![bearer("api", up.port, "authorization")],
         Some(outsider.id()),

@@ -270,6 +270,7 @@ async fn rebuild<S: ObjStore + Sync>(
         };
         let site = PackSite {
             vault,
+            push_records: v.push_record_ids().clone(),
             author: f.author,
             seq: f.seq,
             epoch: f.epoch,

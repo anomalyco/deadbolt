@@ -64,7 +64,7 @@ pub(in crate::panel) fn card(s: &App, k: &Kit) -> Option<(El, El)> {
         icon(&DEVICES, 17.0).color(k.c.icon_base)
     } else {
         match kind {
-            AskKind::BrowserSignIn => {
+            AskKind::BrowserSignIn | AskKind::BrowserPassword => {
                 if let Some(mark) = brand::for_host(&ask.destination) {
                     icon(mark.icon, 17.0).key("ask-brand").color(brand::ink(
                         mark,
@@ -273,6 +273,19 @@ fn well_fill(k: &Kit) -> Color {
 
 fn confirm_facts(k: &Kit, ask: &Ask) -> Vec<Fact> {
     let mut facts = Vec::new();
+    if ask.kind() == AskKind::BrowserPassword {
+        let value = |s: &str| {
+            text(s.to_owned())
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_strong)
+                .wrap()
+        };
+        facts.push(Fact::hanging("Login", value(&ask.service)));
+        if let Some(user) = ask.confirm.as_ref().and_then(|c| c.username.as_deref()) {
+            facts.push(Fact::hanging("Username", value(user)));
+        }
+        facts.push(Fact::hanging("Vault", value(&ask.vault)));
+    }
     if ask.kind() == AskKind::BrowserSignIn && ask.candidates.is_empty() {
         let title_label = ask.browser_login_label();
         let username = ask

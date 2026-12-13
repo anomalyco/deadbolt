@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{IsTerminal, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -16,6 +18,7 @@ use clap::Args;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
 use zeroize::Zeroizing;
 
@@ -149,20 +152,35 @@ fn env_file(text: &str, file: &Path) -> Result<Vec<(String, EnvValue)>> {
     Ok(vars)
 }
 
-/// The command's environment changes, later ones winning: inherited
-/// variables whose value is a reference, then `--env-file`s, then `--env`.
-fn environment(args: &RunArgs) -> Result<IndexMap<String, EnvValue>> {
-    let mut vars: IndexMap<String, EnvValue> = IndexMap::new();
-    for (name, value) in std::env::vars_os() {
+/// Vault passphrase env var: never resolved as a reference and always scrubbed
+/// from child processes.
+const PASSPHRASE_ENV: &str = "DEADBOLT_PASSPHRASE";
+
+fn collect_inherited_refs(
+    env_vars: impl IntoIterator<Item = (OsString, OsString)>,
+    vars: &mut IndexMap<String, EnvValue>,
+) -> Result<()> {
+    for (name, value) in env_vars {
         let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
             continue;
         };
+        if name.eq_ignore_ascii_case(PASSPHRASE_ENV) {
+            continue;
+        }
         if value.trim_start().starts_with(SCHEME) {
             let value =
                 EnvValue::of(value).with_context(|| format!("the environment variable {name}"))?;
             vars.insert(name.to_string(), value);
         }
     }
+    Ok(())
+}
+
+/// The command's environment changes, later ones winning: inherited
+/// variables whose value is a reference, then `--env-file`s, then `--env`.
+fn environment(args: &RunArgs) -> Result<IndexMap<String, EnvValue>> {
+    let mut vars: IndexMap<String, EnvValue> = IndexMap::new();
+    collect_inherited_refs(std::env::vars_os(), &mut vars)?;
     for file in &args.env_file {
         let text = Zeroizing::new(
             std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?,
@@ -357,6 +375,7 @@ pub(crate) fn harden(label: &str) {
     // its `execve`, macOS drops `PT_DENY_ATTACH` on the fork.
     let hardening = deadbolt_os::mem::harden_process(deadbolt_os::mem::HardeningOptions {
         deny_debugger: !cfg!(any(debug_assertions, test)),
+        gui: false,
     });
     for (protection, outcome) in hardening.failures() {
         tracing::warn!("{label}: {protection}: {outcome}");
@@ -512,16 +531,14 @@ async fn taint(paths: &Paths, from_stdin: bool) -> Result<Secret> {
     Ok(run)
 }
 
-/// Runs the command with `vars` set, masking `values` in its output, and
-/// returns its exit code.
-async fn supervise(
+fn build_child_command(
     program: &OsString,
     rest: &[OsString],
     vars: &IndexMap<String, EnvValue>,
     unset: &[&str],
-    values: HashMap<String, ResolvedSecret>,
+    values: &HashMap<String, ResolvedSecret>,
     mask: bool,
-) -> Result<ExitCode> {
+) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command.args(rest).stdin(Stdio::inherit());
     for name in unset {
@@ -537,10 +554,25 @@ async fn supervise(
             }
         }
     }
-    let masker = || mask.then(|| Masker::new(values.values().map(|s| s.value.expose())));
+    command.env_remove(PASSPHRASE_ENV);
     if mask {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
+    command
+}
+
+/// Runs the command with `vars` set, masking `values` in its output, and
+/// returns its exit code.
+async fn supervise(
+    program: &OsString,
+    rest: &[OsString],
+    vars: &IndexMap<String, EnvValue>,
+    unset: &[&str],
+    values: HashMap<String, ResolvedSecret>,
+    mask: bool,
+) -> Result<ExitCode> {
+    let mut command = build_child_command(program, rest, vars, unset, &values, mask);
+    let masker = || mask.then(|| Masker::new(values.values().map(|s| s.value.expose())));
     let mut child = command
         .spawn()
         .with_context(|| format!("running {}", program.to_string_lossy()))?;
@@ -555,47 +587,96 @@ async fn supervise(
         .map(|from| tokio::spawn(pump(from, tokio::io::stderr(), masker())));
     drop(values);
 
-    // Signals go on to the command. From a terminal, Ctrl-C and Ctrl-\
-    // already reached it (it shares our process group): sending them again
-    // would make it see two.
-    let terminal = std::io::stdin().is_terminal();
-    let mut forwarding = Vec::new();
-    if let Some(pid) = child
-        .id()
-        .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
-    {
-        use rustix::process::Signal;
-        for (kind, sig, from_terminal) in [
-            (SignalKind::terminate(), Signal::TERM, false),
-            (SignalKind::hangup(), Signal::HUP, false),
-            (SignalKind::user_defined1(), Signal::USR1, false),
-            (SignalKind::user_defined2(), Signal::USR2, false),
-            (SignalKind::interrupt(), Signal::INT, true),
-            (SignalKind::quit(), Signal::QUIT, true),
-        ] {
-            let mut stream = signal(kind)?;
-            let skip = terminal && from_terminal;
-            forwarding.push(AbortOnDrop(tokio::spawn(async move {
-                while stream.recv().await.is_some() {
-                    if !skip && let Err(error) = rustix::process::kill_process(pid, sig) {
-                        // It has exited, and is about to be reaped.
-                        tracing::debug!("forwarding a signal: {error}");
+    #[cfg(unix)]
+    let forwarding = {
+        // Signals go on to the command. From a terminal, Ctrl-C and Ctrl-\
+        // already reached it (it shares our process group): sending them again
+        // would make it see two.
+        let terminal = std::io::stdin().is_terminal();
+        let mut forwarding = Vec::new();
+        if let Some(pid) = child
+            .id()
+            .and_then(|pid| rustix::process::Pid::from_raw(pid as i32))
+        {
+            use rustix::process::Signal;
+            for (kind, sig, from_terminal) in [
+                (SignalKind::terminate(), Signal::TERM, false),
+                (SignalKind::hangup(), Signal::HUP, false),
+                (SignalKind::user_defined1(), Signal::USR1, false),
+                (SignalKind::user_defined2(), Signal::USR2, false),
+                (SignalKind::interrupt(), Signal::INT, true),
+                (SignalKind::quit(), Signal::QUIT, true),
+            ] {
+                let mut stream = signal(kind)?;
+                let skip = terminal && from_terminal;
+                forwarding.push(AbortOnDrop(tokio::spawn(async move {
+                    while stream.recv().await.is_some() {
+                        if !skip && let Err(error) = rustix::process::kill_process(pid, sig) {
+                            // It has exited, and is about to be reaped.
+                            tracing::debug!("forwarding a signal: {error}");
+                        }
                     }
-                }
-            })));
+                })));
+            }
         }
-    }
+        forwarding
+    };
+    #[cfg(windows)]
+    let _job = {
+        let job = deadbolt_os::process::JobObject::new_kill_on_close().ok();
+        if let (Some(job), Some(pid)) = (job.as_ref(), child.id())
+            && let Err(error) = job.assign_pid(pid)
+        {
+            tracing::debug!("assigning child pid {pid} to Job Object: {error}");
+        }
+        job
+    };
+    #[cfg(windows)]
+    let _ctrl_c = AbortOnDrop(tokio::spawn(async move {
+        // Keep `deadbolt` alive while Ctrl-C propagates to the console child so
+        // the child can exit cleanly and report `STATUS_CONTROL_C_EXIT` (130).
+        let _ctrl = tokio::signal::ctrl_c().await;
+    }));
     let status = child.wait().await?;
+    #[cfg(unix)]
     drop(forwarding);
+    #[cfg(windows)]
+    drop(_ctrl_c);
     for task in [out, err].into_iter().flatten() {
         drop(task.await);
     }
-    let code = match (status.code(), status.signal()) {
-        (Some(code), _) => code,
-        (None, Some(signal)) => 128 + signal,
-        (None, None) => 1,
+    #[cfg(unix)]
+    let exit_u8 = {
+        let code = match (status.code(), status.signal()) {
+            (Some(code), _) => code,
+            (None, Some(signal)) => 128 + signal,
+            (None, None) => 1,
+        };
+        code.clamp(0, 255) as u8
     };
-    Ok(ExitCode::from(code.clamp(0, 255) as u8))
+    #[cfg(windows)]
+    let exit_u8 = map_windows_exit_code(status.code());
+    #[cfg(not(any(unix, windows)))]
+    let exit_u8 = map_windows_exit_code(status.code());
+    Ok(ExitCode::from(exit_u8))
+}
+
+/// Maps a Windows child exit code (`i32`) to a process `ExitCode` byte without
+/// clamping negative NTSTATUS codes (like `0xC0000005` crash or `0xC000013A`
+/// Ctrl-C) down to `0` (success!).
+#[cfg_attr(
+    all(unix, not(test)),
+    expect(dead_code, reason = "Windows exit mapping tested on all platforms")
+)]
+fn map_windows_exit_code(code: Option<i32>) -> u8 {
+    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+    match code {
+        None => 1,
+        Some(0) => 0,
+        Some(c) if (c as u32) == STATUS_CONTROL_C_EXIT => 130,
+        Some(c) if (1..=255).contains(&c) => c as u8,
+        Some(c) => (c as u8).max(1),
+    }
 }
 
 /// Aborts a task when dropped.
@@ -651,18 +732,55 @@ struct Written {
     path: PathBuf,
     dev: u64,
     ino: u64,
+    #[serde(default)]
+    file_id: Option<[u8; 16]>,
     len: u64,
     mtime_ns: i128,
 }
 
 impl Written {
     fn of(path: &Path, meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let (dev, ino, file_id, mtime_ns) = (
+            meta.dev(),
+            meta.ino(),
+            None,
+            i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+        );
+        #[cfg(windows)]
+        let (dev, ino, file_id, mtime_ns) = {
+            let (dev, ino, file_id) = match deadbolt_os::fs::file_id_no_follow(path) {
+                Ok(id) => {
+                    let low = u64::from_le_bytes([
+                        id.file_id[0],
+                        id.file_id[1],
+                        id.file_id[2],
+                        id.file_id[3],
+                        id.file_id[4],
+                        id.file_id[5],
+                        id.file_id[6],
+                        id.file_id[7],
+                    ]);
+                    (id.volume_serial, low, Some(id.file_id))
+                }
+                Err(_) => (0, 0, None),
+            };
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i128);
+            (dev, ino, file_id, mtime_ns)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let (dev, ino, file_id, mtime_ns) = (0, 0, None, 0);
         Written {
             path: path.to_path_buf(),
-            dev: meta.dev(),
-            ino: meta.ino(),
+            dev,
+            ino,
+            file_id,
             len: meta.len(),
-            mtime_ns: i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+            mtime_ns,
         }
     }
 }
@@ -728,30 +846,71 @@ fn write_output(paths: &Paths, out: &Path, text: &[u8], force: bool) -> Result<(
         Err(error) => return Err(error).with_context(|| format!("checking {}", out.display())),
     }
     let dir = path.parent().unwrap_or(Path::new("."));
-    let mut file = tempfile::Builder::new()
-        .prefix(".deadbolt-inject")
-        .permissions(std::fs::Permissions::from_mode(0o600))
-        .tempfile_in(dir)
-        .with_context(|| format!("writing in {}", dir.display()))?;
-    file.write_all(text)?;
-    file.as_file().sync_all()?;
-    file.persist(&path)
-        .map_err(|e| e.error)
-        .with_context(|| format!("writing {}", out.display()))?;
+    #[cfg(windows)]
+    {
+        let (mut file, tmp) = deadbolt_os::fs::create_private_temp_file(dir, ".deadbolt-inject-")
+            .with_context(|| format!("writing in {}", dir.display()))?;
+        let written_out = (|| -> Result<()> {
+            file.write_all(text)?;
+            deadbolt_os::fs::sync_file(&file)?;
+            drop(file);
+            deadbolt_os::fs::replace_file_atomic(&tmp, &path)
+                .with_context(|| format!("writing {}", out.display()))
+        })();
+        if written_out.is_err() {
+            let _removed = deadbolt_os::fs::delete_posix(&tmp);
+        }
+        written_out?;
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".deadbolt-inject");
+        #[cfg(unix)]
+        builder.permissions(std::fs::Permissions::from_mode(0o600));
+        let mut file = builder
+            .tempfile_in(dir)
+            .with_context(|| format!("writing in {}", dir.display()))?;
+        file.write_all(text)?;
+        file.as_file().sync_all()?;
+        file.persist(&path)
+            .map_err(|e| e.error)
+            .with_context(|| format!("writing {}", out.display()))?;
+    }
     let meta = std::fs::symlink_metadata(&path)?;
     written.retain(|w| w.path != path);
     written.push(Written::of(&path, &meta));
     let excess = written.len().saturating_sub(MAX_WRITTEN);
     written.drain(..excess);
     let list = written_list(paths);
-    if let Some(dir) = list.parent() {
-        std::fs::create_dir_all(dir)?;
+    let list_dir = list.parent().unwrap_or(Path::new("."));
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::create_private_dir_all(list_dir)?;
+        let (mut record, tmp) = deadbolt_os::fs::create_private_temp_file(list_dir, ".injected-")?;
+        let saved = (|| -> Result<()> {
+            record.write_all(&serde_json::to_vec(&written)?)?;
+            deadbolt_os::fs::sync_file(&record)?;
+            drop(record);
+            deadbolt_os::fs::replace_file_atomic(&tmp, &list)?;
+            Ok(())
+        })();
+        if saved.is_err() {
+            let _removed = deadbolt_os::fs::delete_posix(&tmp);
+        }
+        saved?;
     }
-    let mut record = tempfile::Builder::new()
-        .prefix(".injected")
-        .tempfile_in(list.parent().unwrap_or(Path::new(".")))?;
-    record.write_all(&serde_json::to_vec(&written)?)?;
-    record.persist(&list).map_err(|e| e.error)?;
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = list.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut record = tempfile::Builder::new()
+            .prefix(".injected")
+            .tempfile_in(list_dir)?;
+        record.write_all(&serde_json::to_vec(&written)?)?;
+        record.persist(&list).map_err(|e| e.error)?;
+    }
     Ok(())
 }
 
@@ -852,6 +1011,22 @@ mod tests {
 
     /// A secret only `--route` names goes to the broker and no further:
     /// `deadbolt run` keeps (and masks) only what the command's variables use.
+    #[test]
+    fn windows_exit_code_mapping_never_clamps_negative_ntstatus_to_zero() {
+        assert_eq!(map_windows_exit_code(Some(0)), 0);
+        assert_eq!(map_windows_exit_code(Some(1)), 1);
+        assert_eq!(map_windows_exit_code(Some(42)), 42);
+        assert_eq!(map_windows_exit_code(Some(255)), 255);
+        assert_eq!(map_windows_exit_code(Some(256)), 1);
+        assert_eq!(map_windows_exit_code(None), 1);
+        // STATUS_CONTROL_C_EXIT (0xC000013A) -> 130
+        assert_eq!(map_windows_exit_code(Some(0xC000_013A_u32 as i32)), 130);
+        // STATUS_ACCESS_VIOLATION (0xC0000005) -> non-zero (never 0!)
+        assert_ne!(map_windows_exit_code(Some(0xC000_0005_u32 as i32)), 0);
+        // Negative NTSTATUS whose low byte is 0x00 -> 1 (never 0!)
+        assert_eq!(map_windows_exit_code(Some(0xC000_0100_u32 as i32)), 1);
+    }
+
     #[test]
     fn secrets_only_the_broker_uses_are_dropped() {
         let secret = |value: &str| ResolvedSecret {
@@ -1021,6 +1196,63 @@ mod tests {
         assert_eq!(
             template("{{ unclosed").unwrap(),
             [Part::Text("{{ unclosed")]
+        );
+    }
+
+    #[test]
+    fn passphrase_env_is_skipped_in_inherited_refs_and_scrubbed_from_child_commands() {
+        let mut inherited = IndexMap::new();
+        collect_inherited_refs(
+            [
+                (
+                    OsString::from("DEADBOLT_PASSPHRASE"),
+                    OsString::from("deadbolt://personal/GitHub/token"),
+                ),
+                (
+                    OsString::from("deadbolt_passphrase"),
+                    OsString::from("deadbolt://personal/GitHub/token"),
+                ),
+                (
+                    OsString::from("API_KEY"),
+                    OsString::from("deadbolt://personal/GitHub/token"),
+                ),
+            ],
+            &mut inherited,
+        )
+        .unwrap();
+        assert!(!inherited.contains_key("DEADBOLT_PASSPHRASE"));
+        assert!(!inherited.contains_key("deadbolt_passphrase"));
+        assert!(inherited.contains_key("API_KEY"));
+
+        let mut vars = IndexMap::new();
+        vars.insert(
+            "DEADBOLT_PASSPHRASE".into(),
+            EnvValue::Literal(Zeroizing::new("leaked-pass".into())),
+        );
+        vars.insert(
+            "OPENAI_API_KEY".into(),
+            EnvValue::Literal(Zeroizing::new("db_ph_test".into())),
+        );
+        let cmd = build_child_command(
+            &OsString::from("echo"),
+            &[],
+            &vars,
+            &[],
+            &HashMap::new(),
+            false,
+        );
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(
+            envs.iter()
+                .any(|(k, v)| *k == std::ffi::OsStr::new("DEADBOLT_PASSPHRASE") && v.is_none()),
+            "DEADBOLT_PASSPHRASE must be scrubbed even if present in vars: {envs:?}"
+        );
+        assert!(
+            envs.iter().any(|(k, v)| {
+                *k == std::ffi::OsStr::new("OPENAI_API_KEY")
+                    && *v == Some(std::ffi::OsStr::new("db_ph_test"))
+            }),
+            "ordinary child env vars must remain intact: {envs:?}"
         );
     }
 }

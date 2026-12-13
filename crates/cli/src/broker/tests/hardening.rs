@@ -175,7 +175,7 @@ async fn malformed_aws_chunked_framing_is_refused() {
 #[tokio::test]
 async fn a_refused_connection_is_not_kept_alive() {
     let up = upstream(None).await;
-    let mut outsider = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut outsider = super::spawn_sleeper();
     let port = broker(
         vec![bearer("api", up.port, "authorization")],
         Some(outsider.id()),

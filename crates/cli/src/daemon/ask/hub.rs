@@ -85,6 +85,7 @@ impl AskState {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(super) fn was_seen(&self, hash: &[u8; 32]) -> bool {
         let now = super::super::session::now();
         self.seen_remote.get(hash).is_some_and(|exp| *exp > now)
@@ -473,7 +474,10 @@ pub(super) fn scrub_pre_approval_error(error: anyhow::Error) -> anyhow::Error {
             "requested credential or field was not found",
         ),
         Some(ErrorCode::Forbidden) => {
-            let msg = if error.to_string().contains("one-time password") {
+            let text = error.to_string();
+            let msg = if text.contains("SSH private") {
+                "SSH private material cannot be brokered over HTTP"
+            } else if text.contains("one-time password") {
                 "one-time password codes cannot be brokered over HTTP"
             } else {
                 "requested credential is not permitted"

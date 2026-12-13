@@ -403,3 +403,43 @@ fn a_passkey_without_a_relying_party_still_does_not_index_urls() {
         [item_key(head.id.as_bytes())]
     );
 }
+
+#[test]
+fn heads_with_a_push_field_have_no_autofill_keys() {
+    use deadbolt_core::PushRegistration;
+    use deadbolt_core::v2::pack::ItemHead;
+
+    let author = Author::new(DeviceKeys::from_seed(&[73; 32]), NOW * 1000);
+    let (mut vault, _) =
+        Vault::create(&RecoverySecret::from_bytes([74; 32]), &author, "v", "t").unwrap();
+    for (i, field_type) in [(0, FieldType::Text), (1, FieldType::Secret)] {
+        let mut op = super::create(i);
+        let DataOp::Create { fields, .. } = &mut op else {
+            unreachable!()
+        };
+        fields.insert(
+            PushRegistration::FIELD.into(),
+            Field::new(field_type, "reserved"),
+        );
+        vault
+            .transact(|w| w.create_items(&author, [op]), |_, _| Ok::<_, Error>(()))
+            .unwrap();
+    }
+    vault
+        .transact(
+            |w| {
+                w.checkpoint(&author, |core, site| {
+                    let input = pack_input(core, site, 1).unwrap();
+                    assert_eq!(input.items.len(), 2);
+                    for item in input.items {
+                        let head = ItemHead::decode(&item.head).unwrap();
+                        assert_eq!(item.keys, [item_key(head.id.as_bytes())]);
+                        assert!(crate::ViewerHit::from_head(&head).is_none());
+                    }
+                    Ok(Vec::new())
+                })
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+}

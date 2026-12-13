@@ -83,6 +83,15 @@ final class FFITests: XCTestCase {
         XCTAssertEqual(try again.listVaults().map(\.id), [vault])
     }
 
+    func testASoleVaultIsDeletedOnlyWhenAsked() throws {
+        let session = try MobileSession.setup(dataDir: path, passphrase: Self.passphrase, deviceName: "Test iPhone")
+        let vault = try session.createVault(name: "personal").vault
+        XCTAssertTrue(vault.isAlone)
+        XCTAssertThrowsError(try session.leaveVault(vault: vault.id, force: false, delete: false))
+        XCTAssertEqual(try session.leaveVault(vault: vault.id, force: false, delete: true), false)
+        XCTAssertTrue(try session.listVaults().isEmpty)
+    }
+
     func testAllowWithoutFaceIDIsRefusedInRust() throws {
         let session = try MobileSession.setup(dataDir: path, passphrase: Self.passphrase, deviceName: "Test iPhone")
         let vault = try session.createVault(name: "personal").vault.id

@@ -46,6 +46,7 @@ mod node;
 mod pair;
 mod qr;
 mod rendezvous;
+pub mod schedule;
 mod sync;
 
 pub use code::{CODE_WORDS, PairingCode};

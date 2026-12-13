@@ -77,29 +77,34 @@ impl Device {
             return;
         };
         for lock in dirs.flatten().map(|dir| dir.path().join("daemon.lock")) {
-            if !lock.exists() {
-                continue;
-            }
-            let Ok(out) = Command::new("lsof").arg("-t").arg(&lock).output() else {
-                continue;
-            };
-            let pids = String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .filter_map(|pid| pid.parse::<i32>().ok())
-                .filter(|pid| u32::try_from(*pid).ok() != Some(std::process::id()))
-                .filter_map(rustix::process::Pid::from_raw)
-                .collect::<Vec<_>>();
-            for pid in pids {
-                eprintln!(
-                    "test cleanup: terminating daemon pid {}",
-                    pid.as_raw_nonzero()
-                );
-                if let Err(error) =
-                    rustix::process::kill_process(pid, rustix::process::Signal::TERM)
-                {
-                    eprintln!("test cleanup could not terminate it: {error}");
+            #[cfg(unix)]
+            {
+                if !lock.exists() {
+                    continue;
+                }
+                let Ok(out) = Command::new("lsof").arg("-t").arg(&lock).output() else {
+                    continue;
+                };
+                let pids = String::from_utf8_lossy(&out.stdout)
+                    .split_whitespace()
+                    .filter_map(|pid| pid.parse::<i32>().ok())
+                    .filter(|pid| u32::try_from(*pid).ok() != Some(std::process::id()))
+                    .filter_map(rustix::process::Pid::from_raw)
+                    .collect::<Vec<_>>();
+                for pid in pids {
+                    eprintln!(
+                        "test cleanup: terminating daemon pid {}",
+                        pid.as_raw_nonzero()
+                    );
+                    if let Err(error) =
+                        rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+                    {
+                        eprintln!("test cleanup could not terminate it: {error}");
+                    }
                 }
             }
+            #[cfg(not(unix))]
+            let _ = lock;
         }
     }
 
@@ -931,19 +936,26 @@ fn app_comes_forward_through_the_daemon_instead_of_starting_again() {
 /// only this user can look into, and it says where the daemon's paths are.
 #[test]
 fn the_daemon_log_is_private_and_names_its_paths() {
-    use std::os::unix::fs::PermissionsExt;
-
     let a = Device::new();
     a.run(&["init"]);
     let log = a.log_path().expect("the daemon wrote a log");
-    let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600, "{log:?}");
-    let dir = std::fs::metadata(log.parent().unwrap())
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(dir, 0o700, "the state directory is private");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{log:?}");
+        let dir = std::fs::metadata(log.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir, 0o700, "the state directory is private");
+    }
+    #[cfg(windows)]
+    {
+        assert!(deadbolt_os::fs::has_protected_private_dacl(&log).unwrap());
+        assert!(deadbolt_os::fs::has_protected_private_dacl(log.parent().unwrap()).unwrap());
+    }
     let text = a.log();
     assert!(text.contains("daemon started"), "{text}");
     assert!(text.contains("filter="), "{text}");
@@ -1047,6 +1059,7 @@ fn the_daemon_answers_under_its_old_name() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    #[cfg(unix)]
     eventually("the old socket to answer", || {
         std::os::unix::net::UnixStream::connect(&old).is_ok()
     });
@@ -1247,9 +1260,14 @@ fn run_inject_and_read_resolve_references() {
     assert_eq!(inject(&["--force"]).0, 0);
     let expected = format!("token: {TOKEN}\nkeep: {{{{ other }}}}\n");
     assert_eq!(std::fs::read_to_string(&out_file).unwrap(), expected);
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(&out_file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out_file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    assert!(deadbolt_os::fs::has_protected_private_dacl(&out_file).unwrap());
     assert_eq!(inject(&[]).0, 0, "its own output is replaced");
     std::fs::write(&out_file, "edited").unwrap();
     assert_ne!(inject(&[]).0, 0, "an edited output is not");
@@ -4508,9 +4526,14 @@ fn documents_and_attachments() {
     let out = a.path("out.pdf");
     a.run(&["get", "passport", "-o", out.to_str().unwrap()]);
     assert_eq!(std::fs::read(&out).unwrap(), b"%PDF-1.7 scan");
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(&out).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    assert!(deadbolt_os::fs::has_protected_private_dacl(&out).unwrap());
     let piped = a.try_run(&["get", "passport"]);
     assert!(piped.status.success());
     assert_eq!(piped.stdout, b"%PDF-1.7 scan");
@@ -4786,4 +4809,5 @@ mod shared_sites;
 #[path = "cli/taint.rs"]
 mod taint;
 #[path = "cli/updates.rs"]
+#[cfg(unix)]
 mod updates;

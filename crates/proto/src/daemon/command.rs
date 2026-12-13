@@ -734,6 +734,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_ui: bool,
     },
+    /// Generate, commit and fill once. Exactly one of item or title+username.
+    BrowserSetPassword {
+        origin: String,
+        vault: Option<String>,
+        item: Option<String>,
+        title: Option<String>,
+        username: Option<String>,
+        purpose: String,
+    },
     /// Where the sign-in `request` stands, or with `wait` once it ends.
     /// Replies `browser-fill`.
     BrowserFillStatus {
@@ -859,6 +868,7 @@ impl Command {
             | Self::Lock
             | Self::Watch { .. }
             | Self::BrowserWatch
+            | Self::BrowserSetPassword { .. }
             | Self::BrowserFill { .. }
             | Self::BrowserFillFocus { .. }
             | Self::VaultCreate { .. }
@@ -1007,6 +1017,7 @@ impl Command {
             Self::BrowserProfile => "browser-profile",
             Self::BrowserProfiles => "browser-profiles",
             Self::BrowserForget { .. } => "browser-forget",
+            Self::BrowserSetPassword { .. } => "browser-set-password",
             Self::BrowserFill { .. } => "browser-fill",
             Self::BrowserFillStatus { .. } => "browser-fill-status",
             Self::BrowserFillFocus { .. } => "browser-fill-focus",

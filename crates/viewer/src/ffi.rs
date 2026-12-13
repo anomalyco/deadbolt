@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use deadbolt_core::ItemId;
+use deadbolt_core::{ItemId, VaultId};
 use deadbolt_pack::FsBlocks;
 use deadbolt_pack::blocks::FsReader;
 use zeroize::Zeroizing;
@@ -18,6 +18,10 @@ use crate::item::{
     ViewerHit, ViewerPasskeyAssertion, ViewerPasskeyCreated, ViewerSecret, ViewerTotp,
 };
 use crate::outbox::{OutboxMutation, queue_save};
+use crate::password::{
+    GeneratedPasswordCandidate, PasswordGenerationRequest, generate_password,
+    generate_password_candidates,
+};
 use crate::reader::{NewViewerPasskey, PackViewer};
 
 /// A login the user chose to save from the extension. Swift's copy of the
@@ -29,6 +33,8 @@ pub struct OutboxLogin {
     pub password: String,
     #[uniffi(default = None)]
     pub title: Option<String>,
+    #[uniffi(default = None)]
+    pub target_item_id: Option<String>,
 }
 
 impl std::fmt::Debug for OutboxLogin {
@@ -39,6 +45,15 @@ impl std::fmt::Debug for OutboxLogin {
             .field("title", &self.title)
             .finish_non_exhaustive()
     }
+}
+
+/// Receipt for a durable login save.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct QueuedLogin {
+    pub entry_name: String,
+    /// The new item's ID if the drain creates a login. A successful targeted update
+    /// keeps the existing target's ID instead.
+    pub created_item_id: String,
 }
 
 /// Parameters from `ASPasskeyCredentialRequest` for registering a new ES256
@@ -176,9 +191,11 @@ impl ViewerHandle {
             username,
             password,
             title,
+            target_item_id,
         } = login;
         self.queue(
             &OutboxMutation::SaveLogin {
+                target_item_id,
                 url,
                 username,
                 password: Zeroizing::new(password),
@@ -186,6 +203,17 @@ impl ViewerHandle {
             },
             now_ms,
         )
+    }
+
+    /// Queues the login once and returns its outbox name and prospective creation ID.
+    pub fn queue_login_with_item_id(&self, login: OutboxLogin, now_ms: u64) -> Result<QueuedLogin> {
+        let entry_name = self.queue_login(login, now_ms)?;
+        let vault = VaultId::from_bytes(*self.viewer.vault());
+        let entry_id = crate::outbox::entry_id(&entry_name)?;
+        Ok(QueuedLogin {
+            entry_name,
+            created_item_id: ItemId::from_outbox("login", &vault, &entry_id).to_string(),
+        })
     }
 
     /// Records that an item was filled, for the app's "last used".
@@ -230,6 +258,24 @@ pub fn viewer_bundle_usable(bundle: Vec<u8>, now_unix: u64) -> bool {
     ViewerKeyBundle::decode(&bundle).is_ok_and(|bundle| !bundle.is_expired(now_unix))
 }
 
+/// Generates a random password of `length` (8..=256), optionally honoring
+/// `url`'s site-specific character rules. Mirrors `mobile_generate_password`
+/// without requiring an unlocked vault or KDF.
+#[uniffi::export]
+pub fn viewer_generate_password(length: u32, symbols: bool, url: Option<String>) -> Result<String> {
+    generate_password(length, symbols, url.as_deref()).map(|pw| pw.to_string())
+}
+
+/// Generates strong / alphanumeric / passphrase password candidates in priority
+/// order honoring the request's password rules (for iOS 26.2
+/// `ASGeneratePasswordsRequest`). Needs no unlocked vault.
+#[uniffi::export]
+pub fn viewer_generate_password_candidates(
+    req: PasswordGenerationRequest,
+) -> Result<Vec<GeneratedPasswordCandidate>> {
+    generate_password_candidates(&req)
+}
+
 #[cfg(test)]
 mod tests {
     use deadbolt_pack::FsBlocks;
@@ -238,6 +284,40 @@ mod tests {
     use super::*;
     use crate::error::ViewerError;
     use crate::tests::{EXPIRES, NOW, bundle_for, item_id, write_pack};
+
+    #[test]
+    fn queued_login_receipt_identifies_the_durable_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocks = FsBlocks::open(dir.path()).unwrap();
+        let bundle = bundle_for(&write_pack(&blocks, 1, 1));
+        let handle = ViewerHandle {
+            viewer: PackViewer::open_dir(dir.path(), &bundle, NOW)
+                .unwrap()
+                .with_clock(|| NOW),
+            dir: dir.path().to_owned(),
+        };
+        let receipt = handle
+            .queue_login_with_item_id(
+                OutboxLogin {
+                    url: "https://example.com".into(),
+                    username: "alex".into(),
+                    password: "pw".into(),
+                    title: None,
+                    target_item_id: None,
+                },
+                NOW * 1000,
+            )
+            .unwrap();
+        assert_eq!(
+            list_outbox(&blocks).unwrap(),
+            std::slice::from_ref(&receipt.entry_name)
+        );
+        let id = crate::outbox::entry_id(&receipt.entry_name).unwrap();
+        assert_eq!(
+            receipt.created_item_id,
+            ItemId::from_outbox("login", &VaultId::from_bytes(bundle.vault), &id).to_string()
+        );
+    }
 
     #[test]
     fn expired_viewer_handle_refuses_queue_login_and_touch_used() {
@@ -258,6 +338,7 @@ mod tests {
             handle
                 .queue_login(
                     OutboxLogin {
+                        target_item_id: None,
                         url: "https://example.com".into(),
                         username: "alex".into(),
                         password: "pw".into(),

@@ -148,7 +148,9 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(super::PATH);
-        let checked_in = std::fs::read_to_string(&path).unwrap_or_default();
+        let checked_in = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         assert!(
             checked_in == super::bindings(),
             "{} is stale: run `bun run gen:proto`",

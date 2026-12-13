@@ -180,6 +180,7 @@ fn expiry(stored: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

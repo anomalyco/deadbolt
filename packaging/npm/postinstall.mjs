@@ -1,15 +1,18 @@
 #!/usr/bin/env node
-// @deadbolt/cli's postinstall: points bin/deadbolt at this platform's
-// `deadbolt` from its @deadbolt/cli-<platform> package (its bin/deadbolt), as
-// @opencode/cli's postinstall does. Links, never copies: Deadbolt knows its own
-// files by real path (the Touch ID helper beside it on macOS, the desktop app,
-// deadbolt-ui, beside it on glibc Linux). On macOS the app is Deadbolt.app,
-// installed apart, which `deadbolt app` finds in Applications.
+// @deadbolt/cli's postinstall: points bin/deadbolt (Unix symlink) or
+// bin/deadbolt.target (Windows launcher target for bin/deadbolt.mjs) at this
+// platform's `deadbolt` / `deadbolt.exe` from its @deadbolt/cli-<platform>
+// package. Never copies: Deadbolt knows its own files by real path (the Touch
+// ID helper beside it on macOS, the desktop app, deadbolt-ui / deadbolt-ui.exe,
+// beside it on glibc Linux and Windows). On Windows it avoids fs.symlinkSync
+// (which throws EPERM without Developer Mode or elevation) by writing a tiny
+// relative path pointer consumed by bin/deadbolt.mjs, which invokes the
+// platform package's in-place bin/deadbolt.exe right beside deadbolt-ui.exe.
 //
 // It never fails the install: a package manager that sees a failed script
 // removes the package, and with it the user's `deadbolt`. When it can't link
 // (npm doesn't serve this platform's package yet, say), it says so and leaves
-// the placeholder bin/deadbolt, which runs this again on first use.
+// the placeholder launcher, which runs this again on first use.
 
 import childProcess from "node:child_process"
 import fs from "node:fs"
@@ -21,12 +24,18 @@ import { fileURLToPath } from "node:url"
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
 const packageJson = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"))
-const target = path.join(directory, "bin", "deadbolt")
+const binDir = path.join(directory, "bin")
+const target = path.join(binDir, "deadbolt")
+const targetPointer = path.join(binDir, "deadbolt.target")
 const dependencies = packageJson.optionalDependencies ?? {}
-const platform = { darwin: "darwin", linux: "linux" }[os.platform()]
+const platform = { darwin: "darwin", linux: "linux", win32: "win32" }[os.platform()]
+const isWindows = platform === "win32"
 const arch = { x64: "x64", arm64: "arm64" }[os.arch()]
 const base = `@deadbolt/cli-${platform}-${arch}`
-const npm = process.env.npm_execpath?.endsWith("npm-cli.js") ? [process.execPath, process.env.npm_execpath] : ["npm"]
+const binaryName = isWindows ? "deadbolt.exe" : "deadbolt"
+const npmExec = process.env.npm_execpath?.endsWith("npm-cli.js")
+  ? [process.execPath, process.env.npm_execpath]
+  : [isWindows ? "npm.cmd" : "npm"]
 
 // The system's libc, as the install script tells it: musl (Alpine,
 // /lib/ld-musl-*, or `ldd --version` says so), glibc older than 2.28 (too old
@@ -47,26 +56,44 @@ function libc() {
 // On glibc only the build with the app (deadbolt-ui): never the static build
 // quietly in its place. On musl the static build, else the glibc one (which runs where
 // glibc compatibility is installed); on a glibc older than 2.28 only the
-// static build.
+// static build. On macOS and Windows, only this OS/arch package.
 function packageNames() {
-  if (platform !== "linux") return [base]
+  if (platform !== "linux") return dependencies[base] ? [base] : []
   const names = { musl: [`${base}-musl`, base], "old-glibc": [`${base}-musl`], glibc: [base] }[libc()]
   return names.filter((name) => dependencies[name])
 }
 
-// `deadbolt` inside a platform package's directory.
+// `deadbolt` (or `deadbolt.exe` on Windows) inside a platform package's directory.
 function binaryIn(packageDir) {
-  return path.join(packageDir, "bin", "deadbolt")
+  return path.join(packageDir, "bin", binaryName)
 }
 
-// Links bin/deadbolt to `source` once a link beside it runs, so a build that
-// doesn't run here never replaces the placeholder.
+function quoteCmdArg(arg) {
+  if (!/[\s"&|<>^%]/.test(arg)) return arg
+  return `"${arg.replace(/"/g, '""')}"`
+}
+
+// On Unix, replaces bin/deadbolt with a symlink to `source` once a staged link
+// runs. On Windows, avoids privileged fs.symlinkSync (EPERM without Developer
+// Mode/UAC) and atomically writes bin/deadbolt.target with the relative path to
+// `source` so bin/deadbolt.mjs runs the in-place deadbolt.exe beside deadbolt-ui.exe.
 function link(source) {
   if (!fs.existsSync(source)) throw new Error(`Binary not found at ${source}`)
+  fs.mkdirSync(binDir, { recursive: true })
+  if (isWindows) {
+    if (childProcess.spawnSync(source, ["--version"], { stdio: "ignore", windowsHide: true }).status !== 0) {
+      throw new Error(`${source} doesn't run here`)
+    }
+    const relative = path.relative(binDir, source)
+    const staged = `${targetPointer}.tmp.${process.pid}`
+    fs.rmSync(staged, { force: true })
+    fs.writeFileSync(staged, `${relative}\n`, "utf8")
+    fs.renameSync(staged, targetPointer)
+    return
+  }
   const staged = `${target}.link`
-  fs.mkdirSync(path.dirname(target), { recursive: true })
   fs.rmSync(staged, { force: true })
-  fs.symlinkSync(path.relative(path.dirname(target), source), staged)
+  fs.symlinkSync(path.relative(binDir, source), staged)
   if (childProcess.spawnSync(staged, ["--version"], { stdio: "ignore" }).status !== 0) {
     fs.rmSync(staged, { force: true })
     throw new Error(`${source} doesn't run here`)
@@ -84,27 +111,31 @@ function resolvePackage(name) {
 }
 
 // When the package manager skipped the optional dependency: install it beside
-// this package, where it stays (the link points into it).
+// this package, where it stays (the link / launcher target points into it).
 function installPackage(name) {
   const prefix = path.join(directory, "platform")
   fs.rmSync(prefix, { recursive: true, force: true })
-  const result = childProcess.spawnSync(
-    npm[0],
-    [
-      ...npm.slice(1),
-      "install",
-      "--ignore-scripts",
-      "--no-save",
-      "--no-package-lock",
-      "--loglevel=error",
-      // npm refuses a package built for another libc or CPU unless forced.
-      ...(name === packageNames()[0] ? [] : ["--force"]),
-      "--prefix",
-      prefix,
-      `${name}@${dependencies[name]}`,
-    ],
-    { stdio: "inherit" },
-  )
+  const installArgs = [
+    "install",
+    "--ignore-scripts",
+    "--no-save",
+    "--no-package-lock",
+    "--loglevel=error",
+    // npm refuses a package built for another libc or CPU unless forced.
+    ...(name === packageNames()[0] ? [] : ["--force"]),
+    "--prefix",
+    prefix,
+    `${name}@${dependencies[name]}`,
+  ]
+  const result =
+    isWindows && npmExec.length === 1
+      ? childProcess.spawnSync(
+          [npmExec[0], ...installArgs].map(quoteCmdArg).join(" "),
+          { stdio: "inherit", shell: true },
+        )
+      : childProcess.spawnSync(npmExec[0], [...npmExec.slice(1), ...installArgs], {
+          stdio: "inherit",
+        })
   if (result.status !== 0) return false
   link(binaryIn(path.join(prefix, "node_modules", name)))
   return true

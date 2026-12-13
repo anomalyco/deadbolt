@@ -416,6 +416,7 @@ export class UniversalSignIn {
       if (!accounts.length) return none()
       if (this.open(target.tabId) || this.offered.get(target.tabId) === key) return
       if (!await this.enabled() || this.host.status.state !== "ready" || this.quiet(await this.memory(target.origin))) return
+      if (this.occupied(target.tabId)) return "retry"
       const token = crypto.randomUUID()
       // Listed and remembered before it's sent, so a lock, a move or a closed tab meanwhile finds it.
       this.offers.set(token, { ...target, page, at: Date.now(), accounts, providers, ...(frame ? { frame } : {}) })

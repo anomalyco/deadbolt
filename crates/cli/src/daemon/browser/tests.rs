@@ -67,7 +67,6 @@ fn a_profile_id_is_a_keyed_hash_of_a_well_formed_secret() {
 fn only_status_unlock_watch_and_enrolling_are_open_to_an_unenrolled_profile() {
     for open in [
         Command::Status,
-        Command::UnlockBiometric { timeout_secs: None },
         Command::Watch { app: false },
         Command::AppActivate { token: None },
         Command::BrowserEnroll,
@@ -75,6 +74,14 @@ fn only_status_unlock_watch_and_enrolling_are_open_to_an_unenrolled_profile() {
     ] {
         assert!(open_to_unenrolled(&open), "{}", open.name());
     }
+    #[cfg(not(windows))]
+    assert!(open_to_unenrolled(&Command::UnlockBiometric {
+        timeout_secs: None,
+    }));
+    #[cfg(windows)]
+    assert!(!open_to_unenrolled(&Command::UnlockBiometric {
+        timeout_secs: None,
+    }));
     for gated in [
         list(),
         Command::VaultList,

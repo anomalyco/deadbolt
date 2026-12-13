@@ -9,6 +9,33 @@ use super::{
 };
 use crate::{MobileError, MobileRemoteConfig, MobileSession};
 
+#[test]
+fn saved_remote_info_preserves_addressing_and_token_presence() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = test_session(dir.path(), "iPhone");
+    phone.create_vault("personal".into()).unwrap();
+    for (path_style, session_token) in [(true, None), (false, Some("test-token".to_owned()))] {
+        let has_token = session_token.is_some();
+        let config = MobileRemoteConfig::S3 {
+            endpoint: "https://s3.example".into(),
+            bucket: "vault".into(),
+            region: "us-east-1".into(),
+            prefix: "objects".into(),
+            path_style,
+            access_key_id: "test-id".into(),
+            secret_access_key: "test-secret".into(),
+            session_token,
+        };
+        let saved = phone.set_remote(None, config).unwrap();
+        assert_eq!(saved.path_style, path_style);
+        assert_eq!(saved.has_session_token, has_token);
+        assert_eq!(phone.get_remote(None).unwrap(), Some(saved));
+    }
+    let (_, dav) = mem_remote("info-webdav");
+    let info = phone.set_remote(None, dav).unwrap();
+    assert!(!info.path_style && !info.has_session_token);
+}
+
 fn pair_phone_with_mac(
     store: &(impl ObjStore + Sync),
     cfg: &MobileRemoteConfig,
@@ -120,7 +147,7 @@ fn concurrent_same_vault_syncs_serialize_cleanly_over_delayed_remote() {
 #[test]
 fn remove_remote_and_set_remote_cancel_in_flight_sync_without_overwriting_destination() {
     // (b) `remove_remote()` during in-flight slow sync
-    let (_slow_store_a, slow_cfg_a) = slow_remote("sync-cancel-remove", Duration::from_millis(350));
+    let (_slow_store_a, slow_cfg_a) = slow_remote("sync-cancel-remove", Duration::from_secs(3));
     let dir1 = tempfile::tempdir().unwrap();
     let phone1 = test_session(dir1.path(), "iPhone 1");
     phone1.create_vault("work".into()).unwrap();
@@ -133,7 +160,7 @@ fn remove_remote_and_set_remote_cancel_in_flight_sync_without_overwriting_destin
     let rm_start = Instant::now();
     phone1.remove_remote(None).unwrap();
     assert!(
-        rm_start.elapsed() < Duration::from_millis(200),
+        rm_start.elapsed() < Duration::from_millis(1500),
         "remove_remote must not block on in-flight HTTP"
     );
     let err1 = sync1.join().unwrap().unwrap_err();

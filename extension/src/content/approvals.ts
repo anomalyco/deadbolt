@@ -3,17 +3,20 @@
 // password the page enables once the username is focused, isn't among them.
 
 import { toHex } from "../hex"
-import type { Field } from "./detect"
+import { inPlace, type Field } from "./detect"
+import { destination, inputShape } from "./destination"
 
 const KEEP = 4
 
 export class Approvals<F extends { el: Element; role: string } = Field> {
-  private granted = new Map<string, { form: number; fields: F[] }>()
+  private granted = new Map<string, { form: number; fields: F[]; valid: () => boolean }>()
+
+  constructor(private pin: (fields: F[]) => () => boolean = () => () => true) {}
 
   /** Approves `fields` of form snapshot `form`; returns the id a fill names. */
   grant(form: number, fields: F[]): string {
     const id = toHex(crypto.getRandomValues(new Uint8Array(16)))
-    this.granted.set(id, { form, fields: [...fields] })
+    this.granted.set(id, { form, fields: [...fields], valid: this.pin(fields) })
     for (const old of this.granted.keys()) if (this.granted.size > KEEP) this.granted.delete(old)
     return id
   }
@@ -21,7 +24,7 @@ export class Approvals<F extends { el: Element; role: string } = Field> {
   /** The approved fields, if `id` is for form snapshot `form`. */
   get(id: string, form: number): F[] | null {
     const a = this.granted.get(id)
-    return a && a.form === form ? a.fields : null
+    return a && a.form === form && a.valid() ? a.fields : null
   }
 
   /**
@@ -36,4 +39,9 @@ export class Approvals<F extends { el: Element; role: string } = Field> {
   }
 }
 
-export const approvals = new Approvals()
+export const approvals = new Approvals<Field>((fields) => {
+  const url = location.href
+  const pins = fields.map(f => ({ f, shape: inputShape(f.el), action: destination(f.owner.form, f.role === "new-password") }))
+  return () => location.href === url && pins.every(({ f, shape, action }) =>
+    inPlace(f) && inputShape(f.el) === shape && !!action && destination(f.owner.form, f.role === "new-password") === action)
+})

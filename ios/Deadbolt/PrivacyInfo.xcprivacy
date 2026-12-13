@@ -30,8 +30,11 @@
 			</array>
 		</dict>
 		<dict>
-			<!-- The app's own non-secret settings (auto-lock timeout, the Face ID
-			     offer) in its standard UserDefaults. -->
+			<!-- The app's own non-secret settings in its standard UserDefaults,
+			     read by the app alone (no App Group suite): auto-lock timeout, the
+			     Face ID and AutoFill offers, unsaved recovery kits (vault ids),
+			     generator choices, and the approval-notification prototype's relay,
+			     routing IDs and last registration time. -->
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
 			<key>NSPrivacyAccessedAPITypeReasons</key>

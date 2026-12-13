@@ -5,6 +5,9 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 GlobalRegistrator.register({ url: "https://example.com/login" })
 
+// scripts/build.ts defines DEADBOLT_NATIVE; tests run the extension as it ships.
+;(globalThis as unknown as { DEADBOLT_NATIVE: boolean }).DEADBOLT_NATIVE = false
+
 // Every test file shares this process: one document, and one content script's
 // life (content/lifetime.ts). A script that finds its extension gone retires
 // for good, so a test that lets that happen (a `chrome` fake with no

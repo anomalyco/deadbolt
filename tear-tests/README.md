@@ -8,6 +8,7 @@ vaults, real v2 frames, real crypto, real item rules, real approval sealing.
 | --- | --- |
 | `vault-sync-convergence` | three `MobileSession`s in one vault: create/update/delete/restore, pairwise and full sync, lock/unlock durability, device removal |
 | `cross-device-approval` | a real approver, a real origin and a real non-member attacker: issue/redeliver/decide/withdraw/expire/mutate/lock/revoke |
+| `offline-peer-convergence` | two live `MobileSession`s converge through the production per-peer schedule while a third member is away |
 
 ## How the real core is driven without sockets
 
@@ -19,6 +20,8 @@ vaults, real v2 frames, real crypto, real item rules, real approval sealing.
   same `deadbolt_net::application` exchange `deadbolt/sync/1` runs, as bytes.
 - `MobileSession::{net_public, sign_approval_request, sign_approval_withdraw}` —
   the transport key and the origin device's signing key, for real envelopes.
+- `MobileSyncSchedule` — the production `deadbolt_net::schedule::Schedule`
+  driven with a model clock, so scheduling decisions are the node's own.
 
 Each model builds one three-device template per host process (real setup, real
 vault creation, real pairing), then unlocks a fresh copy per trial. A trial
@@ -34,6 +37,9 @@ ids, so `--replay --twice` compares identical exchanges across processes.
   tombstones never reach the other devices.
 - `cross-device-approval`: `bypass-uv-gate` — an `Allow` without fresh user
   verification is submitted as if it had been verified.
+- `offline-peer-convergence`: `block-on-away-peer` — the sync loop awaits an
+  away peer's whole dial timeout before it runs the other peers' sessions, so
+  live convergence misses its liveness budget.
 
 ## Commands
 
@@ -43,6 +49,7 @@ cd ~/work/deadbolt
 # must exit 1 with a shrunk counterexample and a tpbt1_ token
 tear test tear-tests --test vault-sync-convergence --plant-bug --runs 200
 tear test tear-tests --test cross-device-approval --plant-bug --runs 200
+tear test tear-tests --test offline-peer-convergence --plant-bug --runs 200
 
 # must reproduce exactly (exit 1, "reproduced the failure")
 tear test tear-tests --test cross-device-approval --plant-bug \

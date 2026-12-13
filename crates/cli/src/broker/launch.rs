@@ -428,18 +428,35 @@ impl Running {
 /// `config` on its stdin and waits for its port.
 pub async fn launch(config: BrokerConfig) -> Result<Running> {
     let exe = std::env::current_exe().context("finding deadbolt")?;
-    let mut child = tokio::process::Command::new(exe)
-        .args([super::COMMAND, "--fd", "0"])
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args([super::COMMAND, "--fd", "0"])
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
         // Its own group: a terminal's Ctrl-C is for the command, which may
         // still make requests while it handles it.
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .context("starting the broker")?;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        // Winsock/CryptoAPI require SystemRoot/WINDIR/SystemDrive after
+        // `env_clear()`. Read them ONLY from `GetSystemWindowsDirectoryW`
+        // (never from untrusted caller environment variables).
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let sys_dir = deadbolt_os::fs::system_windows_dir()
+            .context("locating the Windows system directory")?;
+        cmd.env("SystemRoot", &sys_dir).env("WINDIR", &sys_dir);
+        if let Some(std::path::Component::Prefix(prefix)) = sys_dir.components().next() {
+            cmd.env("SystemDrive", prefix.as_os_str());
+        }
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().context("starting the broker")?;
     let frame = Zeroizing::new(serde_json::to_vec(&config)?);
     drop(config);
     let mut stdin = child.stdin.take().context("the broker's stdin")?;

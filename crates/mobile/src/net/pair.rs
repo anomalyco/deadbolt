@@ -47,6 +47,29 @@ pub(crate) fn pair_error(error: deadbolt_net::Error) -> MobileError {
     }
 }
 
+/// Why a join failed, in the desktop app's lines (crates/app/src/onboarding.rs
+/// `failure_notice`), so every client says it the same way, kept in the
+/// [`pair_error`] categories.
+pub(crate) fn join_error(error: deadbolt_net::Error) -> MobileError {
+    use deadbolt_net::Error;
+    let message = match &error {
+        Error::PairingNotFound => "No device is showing that code.",
+        Error::PairingCodeUsed | Error::PairingCodeMismatch | Error::PairingExpired => {
+            "That code no longer works. Make a new one with Add device."
+        }
+        Error::OwnCode => "That code is from this device. Type it on the other one.",
+        Error::Remote(message) => {
+            return MobileError::Forbidden {
+                message: format!("Couldn’t join. The other device refused: {message}"),
+            };
+        }
+        _ => return pair_error(error),
+    };
+    MobileError::InvalidInput {
+        message: message.into(),
+    }
+}
+
 /// A running Add device on this device: the code to show, when it expires,
 /// and the wait for a new device to use it.
 #[cfg_attr(feature = "ffi", derive(uniffi::Object))]
@@ -255,6 +278,9 @@ impl Joiner for SessionJoiner {
             tracing::warn!(%error, "saving learned peers failed");
         }
         super::refresh_membership(&state, &s.engine);
+        // The welcome committed this device's Add and card: push them to the
+        // inviter (and every other member) without waiting for anti-entropy.
+        state.push_changes();
         let info = vault_info_of(s, s.engine.vault_info(&vault))
             .map_err(|e| handler_error(format!("{e}")))?;
         *self.joined.lock().unwrap_or_else(PoisonError::into_inner) = Some(info);
@@ -302,6 +328,9 @@ impl Inviter for SessionInviter {
             )
             .map_err(|e| handler_error(format!("{e:#}")))?;
             super::refresh_membership(&self.state, &s.engine);
+            // The joiner's Add and card are committed: push the vault (and
+            // the membership that admits it) to every peer now.
+            self.state.push_changes();
             let info = s.engine.device_info(&device, &HashSet::new());
             (
                 history,
@@ -396,7 +425,7 @@ impl SessionState {
         net.node
             .pair(&code, options, &joiner)
             .await
-            .map_err(pair_error)?;
+            .map_err(join_error)?;
         joiner
             .joined
             .lock()

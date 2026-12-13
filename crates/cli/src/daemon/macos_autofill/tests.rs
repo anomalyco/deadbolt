@@ -27,7 +27,7 @@ fn mark_peer_as(daemon: &Daemon, stream: &UnixStream, class: CallerClass, label:
     info.check = Check::Signature;
     info.pid = peer.pid;
     info.pid_version = peer.pid_version;
-    info.uid = Some(peer.uid);
+    info.uid = peer.uid;
     daemon.callers.cache_for_test(peer, info);
 }
 

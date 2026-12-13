@@ -373,6 +373,16 @@ pub(crate) fn commit_accepted_invites(
         p.deadline,
         "pairing invite expired before vaults could be saved",
     )?;
+    install_accepted_invites(engine, p)
+}
+
+/// Stores vaults a QR join verified, whenever that was: a device joining
+/// before it is set up installs them once its passphrase is chosen, after
+/// the invite itself has expired.
+pub(crate) fn install_accepted_invites(
+    engine: &mut Engine,
+    p: PreparedMultiJoin,
+) -> Result<Vec<VaultId>> {
     for pv in &p.vaults {
         engine
             .available(pv.vault_id)
@@ -679,6 +689,7 @@ fn verify_single_vault_welcome(
                 })?;
             let site = PackSite {
                 vault: vault_id,
+                push_records: vault.push_record_ids().clone(),
                 author: f.author,
                 seq: f.seq,
                 epoch: f.epoch,

@@ -459,17 +459,8 @@ fn join(s: &App, k: &Kit) -> Paged {
 fn sources(s: &App, k: &Kit) -> El {
     let at = s.onboarding.source;
     let selected = Source::ALL.iter().position(|w| *w == at);
-    let soon = row()
-        .key("soon")
-        .px(5.0)
-        .h(16.0)
-        .center()
-        .radius(4.0)
-        .fill(k.c.layer_03)
-        .child(text("Soon").font(k.ty.text_xsmall).color(k.c.text_muted));
     let tabs = SegmentedControl::new(&["App", "Mobile", "CLI"], selected)
         .icons(&[Some(&LAPTOP), Some(&PHONE), Some(&TERMINAL)])
-        .trailing(1, soon)
         .width(None)
         .as_tabs()
         .on_pick(|s: &mut App, i, _| {

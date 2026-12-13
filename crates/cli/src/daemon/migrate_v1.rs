@@ -192,16 +192,24 @@ fn backup_path(data: &Path) -> PathBuf {
 }
 
 fn private_dir(dir: &Path) -> Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(dir)
-        .with_context(|| format!("creating {}", dir.display()))
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::create_private_dir(dir)
+            .with_context(|| format!("creating {}", dir.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(dir)
+            .with_context(|| format!("creating {}", dir.display()))
+    }
 }
 
 fn sync_dir(dir: &Path) -> Result<()> {
-    fs::File::open(dir)?.sync_all()?;
+    deadbolt_os::fs::sync_dir(dir)?;
     Ok(())
 }
 

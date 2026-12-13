@@ -166,6 +166,7 @@ pub(crate) fn input(items: usize, generation: u64) -> PackInput {
         seq: items as u64,
         epoch: deadbolt_core::v2::EpochId::from_bytes(EPOCH),
         key: epoch_key(),
+        push_records: Default::default(),
     };
     pack_input(&core_pack(items), &site, generation).unwrap()
 }

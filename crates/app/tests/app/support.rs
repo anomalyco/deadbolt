@@ -103,16 +103,30 @@ impl Device {
         deadbolt_client::set_daemon_check(Box::new(move |socket| {
             deadbolt_client::peer::check(&socket, &bin).map(drop)
         }));
-        let script = self._dir.path().join("deadbolt");
-        let mut body = String::from("#!/bin/sh\nexec env");
-        for (name, value) in &self.vars {
-            body.push_str(&format!(" {name}='{}'", value.to_string_lossy()));
+        #[cfg(unix)]
+        {
+            let script = self._dir.path().join("deadbolt");
+            let mut body = String::from("#!/bin/sh\nexec env");
+            for (name, value) in &self.vars {
+                body.push_str(&format!(" {name}='{}'", value.to_string_lossy()));
+            }
+            body.push_str(&format!(" '{}' \"$@\"\n", self.bin.display()));
+            std::fs::write(&script, body).unwrap();
+            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            Launch { program: script }
         }
-        body.push_str(&format!(" '{}' \"$@\"\n", self.bin.display()));
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        Launch { program: script }
+        #[cfg(windows)]
+        {
+            let script = self._dir.path().join("deadbolt.cmd");
+            let mut body = String::from("@echo off\r\n");
+            for (name, value) in &self.vars {
+                body.push_str(&format!("set \"{name}={}\"\r\n", value.to_string_lossy()));
+            }
+            body.push_str(&format!("\"{}\" %*\r\n", self.bin.display()));
+            std::fs::write(&script, body).unwrap();
+            Launch { program: script }
+        }
     }
 
     /// Writes `text` to a file named `name` in the device's temporary dir.

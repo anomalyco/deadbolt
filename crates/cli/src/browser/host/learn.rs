@@ -34,7 +34,6 @@ pub(super) fn learn(
     line: &serde_json::Map<String, Value>,
 ) -> Result<(), Refusal> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
     if !learn_session(session) {
         return Err(Refusal::bad("session is a lowercase UUID"));
@@ -44,14 +43,22 @@ pub(super) fn learn(
         message: format!("couldn't {what} the learning log: {error}"),
     };
     let dir = paths.learn_dir();
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(|e| failed("create", e))?;
-    // Also when it was there already, with looser permissions.
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| failed("create", e))?;
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::create_private_dir_all(&dir).map_err(|e| failed("create", e))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).map_err(|e| failed("create", e))?;
+        // Also when it was there already, with looser permissions.
+        #[cfg(unix)]
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .map_err(|e| failed("create", e))?;
+    }
     let path = dir.join(format!("{session}.jsonl"));
     let mut bytes = serde_json::to_vec(line).map_err(|_| Refusal::bad("line is not JSON"))?;
     bytes.push(b'\n');
@@ -66,13 +73,22 @@ pub(super) fn learn(
             "a learning log is at most {MAX_LEARN_LOG} bytes"
         )));
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)
-        .and_then(|mut file| file.write_all(&bytes))
-        .map_err(|e| failed("write", e))
+    #[cfg(windows)]
+    {
+        deadbolt_os::fs::open_private_append_file(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|e| failed("write", e))
+    }
+    #[cfg(not(windows))]
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        opts.open(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|e| failed("write", e))
+    }
 }
 
 /// Up to `LEARN_READ` bytes of a session's log from `offset`, whole lines

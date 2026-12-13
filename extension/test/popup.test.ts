@@ -9,6 +9,12 @@ import { ACCOUNTS, CARDS, IDENTITIES, VISA_REF, installChrome, settle, type Fake
 const animate = Element.prototype.animate
 const instantAnimate = (() => ({ finished: Promise.resolve(), cancel() {}, commitStyles() {}, play() {}, pause() {} })) as unknown as Element["animate"]
 
+// Most of these are the native host's screens, which only the fake-host e2e
+// build has (DEADBOLT_NATIVE); "the extension's own vault" below is the build
+// that ships.
+const flags = globalThis as unknown as { DEADBOLT_NATIVE: boolean }
+flags.DEADBOLT_NATIVE = true
+
 const root = document.createElement("div")
 root.id = "app"
 document.body.append(root)
@@ -46,6 +52,7 @@ beforeAll(() => {
 })
 afterAll(() => {
   Element.prototype.animate = animate
+  flags.DEADBOLT_NATIVE = false
 })
 
 /** The background's status push, which repaints the popup. */
@@ -423,5 +430,28 @@ describe("a tab or a daemon the popup can't reach", () => {
     }
     expect(fake.reloadedTabs).toEqual([1])
     expect(closed).toBe(1)
+  })
+})
+describe("the extension's own vault", () => {
+  async function paintStatus(status: PopupReply["status"]) {
+    flags.DEADBOLT_NATIVE = false
+    reply = { status, accounts: [] }
+    fake.listeners.forEach((l) => l({ type: "db:status", status }, { id: chrome.runtime.id }, () => {}))
+    await settle()
+    await settle()
+  }
+
+  test("locked, the passphrase is typed here, and nothing says to run deadbolt", async () => {
+    try {
+      await paintStatus({ state: "locked", device: true })
+      expect(root.textContent).toContain("Deadbolt is locked")
+      expect(root.querySelector("input[type=password]")).not.toBeNull()
+      expect(root.textContent).not.toContain("deadbolt ")
+      await paintStatus({ state: "not-set-up", device: true })
+      expect(root.textContent).toContain("Set up Deadbolt")
+      expect(root.textContent).not.toContain("deadbolt ")
+    } finally {
+      flags.DEADBOLT_NATIVE = true
+    }
   })
 })

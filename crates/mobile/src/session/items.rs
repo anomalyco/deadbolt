@@ -154,6 +154,7 @@ impl MobileSession {
             tags,
         )
         .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
         detail_of(&s, Some(&vhex), &created.id, false)
     }
 
@@ -190,6 +191,7 @@ impl MobileSession {
             &remove_tags,
         )
         .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
         detail_of(&s, Some(&vhex), &updated.id, false)
     }
 
@@ -203,6 +205,7 @@ impl MobileSession {
         let pre = items::find_live(s.engine.vault(&vid), std::slice::from_ref(&item_id)).ok();
         let removed = items::remove(&mut s.engine, Some(&vhex), std::slice::from_ref(&item_id))
             .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
         Ok(summary_of(&vhex, removed, pre.as_ref()))
     }
 
@@ -215,6 +218,7 @@ impl MobileSession {
         let vhex = vid.to_string();
         let restored = items::restore(&mut s.engine, Some(&vhex), std::slice::from_ref(&item_id))
             .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
         detail_of(&s, Some(&vhex), &restored.id, false)
     }
 
@@ -252,6 +256,7 @@ impl MobileSession {
                 Ok(v.write(a, vec![DataOp::ignore(item.id, kind.as_str(), at)])?)
             })
             .map_err(MobileError::from_anyhow)?;
+        self.state.push_changes();
         compute_health(&s, vault.as_deref())
     }
 }

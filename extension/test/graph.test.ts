@@ -34,6 +34,36 @@ describe("clusters", () => {
     expect(graph.clusterOf(document.getElementById("p")!)?.form).toBe(document.getElementById("f") as HTMLFormElement)
   })
 
+  test.each(["footer", "header", "aside", "nav", "div role=contentinfo", "div role=complementary", "div role=banner", "div role=navigation"])(
+    "a page-wide form keeps the %s out of the password cluster", (landmark) => {
+      page(`<form id="aspnetForm"><${landmark}>
+        <input type=email id=news aria-labelledby="join-newsletter"><button>Sign in</button>
+        </${landmark.split(" ")[0]}>
+        <h1>Log in to your account → Reset your password</h1>
+        <input type=password id=NewPassword><input type=password id=ConfirmPassword>
+        <input id=save type=submit value="Change password"></form>`, "/resetpassword.aspx")
+      const graph = scanGraph()
+      expect(graph.clusters.map(c => ids(c.controls))).toEqual([["news"], ["NewPassword", "ConfirmPassword"]])
+      const { fields, kind, submit } = scanPage(graph)
+      expect(kind).toBe("change-password")
+      expect(fields.map(f => [f.el.id, f.role])).toEqual([["NewPassword", "new-password"], ["ConfirmPassword", "new-password"]])
+      expect(submit?.id).toBe("save")
+    },
+  )
+
+  test("a reset pair outranks a separate visible header login on a reset page", () => {
+    page(`<form><header><input autocomplete=username><input type=password autocomplete=current-password>
+      <button>Log in</button></header><main><input type=password id=NewPassword><input type=password id=ConfirmPassword>
+      <button>Change password</button></main></form>`, "/resetpassword.aspx")
+    expect(scanPage().fields.map(f => f.el.id)).toEqual(["NewPassword", "ConfirmPassword"])
+  })
+
+  test("a real form in a landmark keeps its identifier and current password", () => {
+    page(`<header><form><input id=u autocomplete=username><input id=p type=password autocomplete=current-password>
+      <button>Log in</button></form></header>`)
+    expect(scanPage().fields.map(f => f.role)).toEqual(["username", "password"])
+  })
+
   test("a page-sized form isn't one form: its parts are", () => {
     const rows = Array.from({ length: 60 }, (_, i) => `<input id="r${i}" name="row${i}">`).join("")
     page(`<form id="aspnet"><section id="login"><input id="u" autocomplete="username"><input id="p" type="password"></section><section>${rows}</section></form>`)

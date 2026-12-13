@@ -68,6 +68,7 @@ impl Browser {
 
     /// The browser's user data directory, where it keeps
     /// `NativeMessagingHosts`, if the platform has the browser.
+    #[cfg(not(windows))]
     fn data_dir(self, macos: bool, home: &Path, config: &Path) -> Option<PathBuf> {
         if macos {
             let support = home.join("Library/Application Support");
@@ -91,15 +92,44 @@ impl Browser {
             }))
         }
     }
+
+    /// Windows HKCU Registry subkey for Chromium Native Messaging Hosts.
+    #[cfg(any(windows, test))]
+    fn windows_registry_key(self) -> Option<String> {
+        let vendor = match self {
+            Self::Chrome => r"Software\Google\Chrome",
+            Self::Edge => r"Software\Microsoft\Edge",
+            Self::Brave => r"Software\BraveSoftware\Brave-Browser",
+            Self::Chromium => r"Software\Chromium",
+            Self::Arc | Self::Helium | Self::All => return None,
+        };
+        Some(format!(r"{vendor}\NativeMessagingHosts\{HOST_NAME}"))
+    }
+
+    /// Windows User Data directory under `%LOCALAPPDATA%`, used to detect
+    /// installed browsers when `--browser` is omitted.
+    #[cfg(windows)]
+    fn windows_data_dir(self, local_app_data: &Path) -> Option<PathBuf> {
+        let rel = match self {
+            Self::Chrome => r"Google\Chrome\User Data",
+            Self::Edge => r"Microsoft\Edge\User Data",
+            Self::Brave => r"BraveSoftware\Brave-Browser\User Data",
+            Self::Chromium => r"Chromium\User Data",
+            Self::Arc | Self::Helium | Self::All => return None,
+        };
+        Some(local_app_data.join(rel))
+    }
 }
 
 /// Where browsers keep their data.
+#[cfg(not(windows))]
 struct Dirs {
     macos: bool,
     home: PathBuf,
     config: PathBuf,
 }
 
+#[cfg(not(windows))]
 impl Dirs {
     fn get() -> Result<Self> {
         Self::from_vars(cfg!(target_os = "macos"), |name| {
@@ -132,10 +162,23 @@ impl Dirs {
     }
 }
 
+/// Strips Windows extended-length `\\?\` prefix so Chromium can spawn the
+/// path, converting `\\?\UNC\server\share\...` cleanly to `\\server\share\...`.
+pub(crate) fn strip_extended_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && rest.as_bytes()[3] == b'\\' {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        return rest.to_owned();
+    }
+    path.to_owned()
+}
+
 fn manifest(program: &Path) -> Result<String> {
-    let path = program
+    let raw = program
         .to_str()
         .context("the path of this binary is not UTF-8")?;
+    let path = strip_extended_prefix(raw);
     let manifest = serde_json::json!({
         "name": HOST_NAME,
         "description": "Deadbolt password manager",
@@ -152,69 +195,135 @@ fn manifest(program: &Path) -> Result<String> {
 /// replacement inode; new files use 0666 filtered by the umask.
 pub fn write_atomic(path: &Path, body: &str) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-
-    use rustix::io::Errno;
 
     let dir = path.parent().context("path has no directory")?;
     let name = path.file_name().context("path has no file name")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let permissions = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Some(std::fs::Permissions::from_mode(
-            meta.permissions().mode() & 0o777,
-        )),
-        Ok(_) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Some(std::fs::Permissions::from_mode(
+                meta.permissions().mode() & 0o777,
+            )),
+            Ok(_) => None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", path.display()));
+            }
+        }
     };
-    let directory =
-        std::fs::File::open(dir).with_context(|| format!("opening {}", dir.display()))?;
-    let sync_dir = || {
-        // Some filesystems reject fsync on directories with EINVAL or
-        // ENOTSUP/EOPNOTSUPP. Only those unsupported-directory cases are
-        // skipped; I/O errors (including after rename) must reach the caller.
-        directory
-            .sync_all()
-            .or_else(|error| {
-                if Errno::from_io_error(&error).is_some_and(|errno| {
-                    [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&errno)
-                }) {
-                    Ok(())
-                } else {
-                    Err(error)
-                }
-            })
-            .with_context(|| format!("syncing {}", dir.display()))
-    };
-    let mut temp = tempfile::Builder::new()
-        .prefix(&format!(".{}.", name.to_string_lossy()))
-        .permissions(
+
+    let sync_dir =
+        || deadbolt_os::fs::sync_dir(dir).with_context(|| format!("syncing {}", dir.display()));
+
+    let prefix = format!(".{}.", name.to_string_lossy());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(
             permissions
                 .clone()
                 .unwrap_or_else(|| std::fs::Permissions::from_mode(0o666)),
-        )
+        );
+    }
+    let mut temp = builder
         .tempfile_in(dir)
         .with_context(|| format!("creating a temporary file in {}", dir.display()))?;
     temp.write_all(body.as_bytes())
         .with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(unix)]
     if let Some(permissions) = permissions {
         temp.as_file()
             .set_permissions(permissions)
             .with_context(|| format!("setting permissions for {}", path.display()))?;
     }
-    temp.as_file()
-        .sync_all()
+    deadbolt_os::fs::sync_file(temp.as_file())
         .with_context(|| format!("syncing {}", path.display()))?;
     // Persist the pre-rename entries first, and surface directory sync failures
     // before replacing the destination whenever possible.
     sync_dir()?;
-    temp.persist(path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(windows)]
+    {
+        let temp_path = temp.into_temp_path();
+        if let Err(error) = deadbolt_os::fs::replace_file_atomic(&temp_path, path) {
+            return Err(error).with_context(|| format!("writing {}", path.display()));
+        }
+        // The file was moved away; keep `TempPath` from trying to delete it.
+        drop(temp_path.keep());
+    }
+    #[cfg(not(windows))]
+    {
+        temp.persist(path)
+            .map_err(|error| error.error)
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
     sync_dir()
 }
 
+#[cfg(windows)]
+fn windows_local_app_data() -> Result<PathBuf> {
+    deadbolt_os::fs::local_app_data_dir()
+        .ok()
+        .or_else(|| {
+            crate::config::env("LOCALAPPDATA")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(|| {
+            crate::config::env("USERPROFILE")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(|u| PathBuf::from(u).join("AppData").join("Local"))
+        })
+        .context("could not resolve LocalAppData directory")
+}
+
+#[cfg(windows)]
+fn windows_manifest_path(local_app_data: &Path) -> PathBuf {
+    local_app_data
+        .join("Deadbolt")
+        .join("NativeMessagingHosts")
+        .join(format!("{HOST_NAME}.json"))
+}
+
+#[cfg(windows)]
+fn pick_windows(chosen: &[Browser], local_app_data: &Path) -> Result<Vec<Browser>> {
+    let available = BROWSERS
+        .into_iter()
+        .filter(|b| b.windows_registry_key().is_some());
+    if chosen.contains(&Browser::All) {
+        return Ok(available.collect());
+    }
+    if chosen.is_empty() {
+        let installed: Vec<Browser> = available
+            .filter(|b| {
+                b.windows_data_dir(local_app_data)
+                    .is_some_and(|d| d.is_dir())
+            })
+            .collect();
+        if installed.is_empty() {
+            bail!("found no Chrome, Edge, Brave or Chromium; name one with --browser");
+        }
+        return Ok(installed);
+    }
+    for browser in chosen {
+        if browser.windows_registry_key().is_none() {
+            bail!("{} isn't available on Windows", browser.name());
+        }
+    }
+    Ok(BROWSERS
+        .into_iter()
+        .filter(|b| chosen.contains(b))
+        .collect())
+}
+
 /// The browsers `chosen` names; none means those installed here.
+#[cfg(not(windows))]
 fn pick(chosen: &[Browser], dirs: &Dirs) -> Result<Vec<Browser>> {
     let available = BROWSERS.into_iter().filter(|b| dirs.data_dir(*b).is_some());
     if chosen.contains(&Browser::All) {
@@ -247,15 +356,38 @@ pub fn install(browsers: &[Browser], extension_dir: Option<&Path>, config: &Path
     if let Some(dir) = extension_dir {
         register_extension_dir(dir, config)?;
     }
-    let dirs = Dirs::get()?;
     let program = std::env::current_exe().context("finding this binary")?;
     let body = manifest(&program)?;
-    for browser in pick(browsers, &dirs)? {
-        let Some(path) = dirs.manifest(browser) else {
-            continue;
-        };
-        write_atomic(&path, &body)?;
-        println!("{}: wrote {}", browser.name(), path.display());
+    #[cfg(windows)]
+    {
+        let local_app_data = windows_local_app_data()?;
+        let selected = pick_windows(browsers, &local_app_data)?;
+        let manifest_path = windows_manifest_path(&local_app_data);
+        write_atomic(&manifest_path, &body)?;
+        let manifest_str = strip_extended_prefix(
+            manifest_path
+                .to_str()
+                .context("the manifest path is not UTF-8")?,
+        );
+        for browser in selected {
+            let Some(reg_key) = browser.windows_registry_key() else {
+                continue;
+            };
+            deadbolt_os::fs::set_hkcu_default_string(&reg_key, &manifest_str)
+                .with_context(|| format!(r"writing HKCU\{reg_key}"))?;
+            println!(r"{}: registered HKCU\{reg_key}", browser.name());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let dirs = Dirs::get()?;
+        for browser in pick(browsers, &dirs)? {
+            let Some(path) = dirs.manifest(browser) else {
+                continue;
+            };
+            write_atomic(&path, &body)?;
+            println!("{}: wrote {}", browser.name(), path.display());
+        }
     }
     println!(
         "The Deadbolt extension ({EXTENSION_ID}) can now reach {}.\n\
@@ -323,30 +455,80 @@ pub fn unregister_extension_dir(dir: &Path, config: &Path) -> Result<()> {
 
 /// Removes the host's manifest from `browsers` (every browser if none).
 pub fn uninstall(browsers: &[Browser]) -> Result<()> {
-    let dirs = Dirs::get()?;
-    let browsers = if browsers.is_empty() {
-        pick(&[Browser::All], &dirs)?
-    } else {
-        pick(browsers, &dirs)?
-    };
-    let mut removed = 0;
-    for browser in browsers {
-        let Some(path) = dirs.manifest(browser) else {
-            continue;
+    #[cfg(windows)]
+    {
+        let local_app_data = windows_local_app_data()?;
+        let selected = if browsers.is_empty() {
+            pick_windows(&[Browser::All], &local_app_data)?
+        } else {
+            pick_windows(browsers, &local_app_data)?
         };
-        match std::fs::remove_file(&path) {
-            Ok(()) => {
+        let mut removed = 0;
+        for browser in selected {
+            let Some(reg_key) = browser.windows_registry_key() else {
+                continue;
+            };
+            if deadbolt_os::fs::delete_hkcu_key(&reg_key)
+                .with_context(|| format!(r"removing HKCU\{reg_key}"))?
+            {
                 removed += 1;
-                println!("{}: removed {}", browser.name(), path.display());
+                println!(r"{}: removed HKCU\{reg_key}", browser.name());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
+        // On partial `--browser` uninstall, keep the shared manifest if any
+        // other browser's HKCU key still points at it.
+        let any_remaining = BROWSERS.into_iter().any(|b| {
+            b.windows_registry_key()
+                .and_then(|k| deadbolt_os::fs::read_hkcu_default_string(&k).ok().flatten())
+                .is_some()
+        });
+        if !any_remaining {
+            let manifest_path = windows_manifest_path(&local_app_data);
+            match std::fs::remove_file(&manifest_path) {
+                Ok(()) => {
+                    if removed == 0 {
+                        removed += 1;
+                    }
+                    println!("Removed {}", manifest_path.display());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).with_context(|| format!("removing {}", manifest_path.display()));
+                }
+            }
+        }
+        if removed == 0 {
+            println!("Deadbolt wasn't registered with any browser.");
+        }
+        Ok(())
     }
-    if removed == 0 {
-        println!("Deadbolt wasn't registered with any browser.");
+    #[cfg(not(windows))]
+    {
+        let dirs = Dirs::get()?;
+        let browsers = if browsers.is_empty() {
+            pick(&[Browser::All], &dirs)?
+        } else {
+            pick(browsers, &dirs)?
+        };
+        let mut removed = 0;
+        for browser in browsers {
+            let Some(path) = dirs.manifest(browser) else {
+                continue;
+            };
+            match std::fs::remove_file(&path) {
+                Ok(()) => {
+                    removed += 1;
+                    println!("{}: removed {}", browser.name(), path.display());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+            }
+        }
+        if removed == 0 {
+            println!("Deadbolt wasn't registered with any browser.");
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -354,6 +536,7 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    #[cfg(unix)]
     #[test]
     fn atomic_writes_preserve_modes_and_clean_up_failures() {
         use std::os::unix::fs::PermissionsExt;
@@ -393,6 +576,7 @@ mod tests {
         assert_eq!(names, ["occupied", "ordinary", "state.json"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn atomic_writes_do_not_follow_temporary_or_destination_symlinks() {
         let dir = tempfile::tempdir().unwrap();
@@ -425,6 +609,46 @@ mod tests {
         assert_eq!(id, EXTENSION_ID);
     }
 
+    #[test]
+    fn extended_prefix_is_stripped_while_preserving_unc() {
+        assert_eq!(
+            strip_extended_prefix(r"\\?\C:\Users\Alice\deadbolt.exe"),
+            r"C:\Users\Alice\deadbolt.exe"
+        );
+        assert_eq!(
+            strip_extended_prefix(r"\\?\UNC\server\share\deadbolt.exe"),
+            r"\\server\share\deadbolt.exe"
+        );
+        assert_eq!(
+            strip_extended_prefix(r"\\?\unc\server\share\deadbolt.exe"),
+            r"\\server\share\deadbolt.exe"
+        );
+        assert_eq!(
+            strip_extended_prefix("/opt/deadbolt/bin/deadbolt"),
+            "/opt/deadbolt/bin/deadbolt"
+        );
+        assert_eq!(
+            Browser::Chrome.windows_registry_key().as_deref(),
+            Some(r"Software\Google\Chrome\NativeMessagingHosts\anomaly.deadbolt.browser")
+        );
+        assert_eq!(
+            Browser::Edge.windows_registry_key().as_deref(),
+            Some(r"Software\Microsoft\Edge\NativeMessagingHosts\anomaly.deadbolt.browser")
+        );
+        assert_eq!(
+            Browser::Brave.windows_registry_key().as_deref(),
+            Some(
+                r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\anomaly.deadbolt.browser"
+            )
+        );
+        assert_eq!(
+            Browser::Chromium.windows_registry_key().as_deref(),
+            Some(r"Software\Chromium\NativeMessagingHosts\anomaly.deadbolt.browser")
+        );
+        assert_eq!(Browser::Arc.windows_registry_key(), None);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn manifests_go_where_each_platform_looks() {
         let path = |dirs: &Dirs, browser| {

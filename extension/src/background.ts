@@ -1,6 +1,10 @@
-// Service worker: the extension's only link to Deadbolt. It keeps one
-// messaging port to `deadbolt browser-host` (bg/host.ts), and answers the
-// content scripts, the inline menu and the popup.
+// Service worker: the extension's only link to its vault, which is its own
+// (bg/local.ts: crates/ext-core in an offscreen document's worker). It
+// answers the content scripts, the inline menu, the popup and the vault page.
+//
+// An e2e build for the fake-host suite (scripts/build.ts --e2e) and a
+// native-host build (--native) talk to a native host instead (bg/host.ts):
+// DEADBOLT_NATIVE is false in every other build, and that code drops out.
 
 import { AgentLogins } from "./bg/agent"
 import { Autofill } from "./bg/autofill"
@@ -9,6 +13,8 @@ import { Forms } from "./bg/forms"
 import { fromExtensionPage, topTarget } from "./bg/frames"
 import { HostError } from "./bg/backend"
 import { Host } from "./bg/host"
+import { AutoLocker, readAutoLock, writeAutoLock } from "./bg/auto-lock"
+import { LocalVault, VAULT_PAGE } from "./bg/local"
 import { Learner } from "./bg/learn"
 import { TopPages } from "./bg/pages"
 import { Passkeys } from "./bg/passkeys"
@@ -23,10 +29,21 @@ import { senderOrigin } from "./bg/site"
 import { ProviderChain } from "./bg/provider-chain"
 import { SiteIcons } from "./bg/site-icons"
 import { UniversalSignIn } from "./bg/universal"
-import type { PopupForms, PopupReply, Status, StatusChanged, ToBackground } from "./messages"
+import { ownVault, type PopupForms, type PopupReply, type Status, type StatusChanged, type ToBackground } from "./messages"
 import { providerOrigins } from "./signin"
 
-const host = new Host()
+// A build-time constant (scripts/build.ts; test/setup.ts sets it for tests):
+// false in every build but the fake-host e2e and --native ones, where the branches that
+// reach bg/host.ts are kept. Anywhere else they, and bg/host.ts, drop out of
+// the bundle.
+declare const DEADBOLT_NATIVE: boolean
+const host: Host | LocalVault = DEADBOLT_NATIVE ? new Host() : new LocalVault()
+const autoLock = host instanceof LocalVault ? new AutoLocker(() => host.lock()) : undefined
+if (host instanceof LocalVault && autoLock) {
+  host.used = () => autoLock.used()
+  host.listen()
+  autoLock.listen()
+}
 const saver = new Saver(host)
 // A recording's REC stays on the toolbar button over an offer's or a prompt's "1".
 const passkeys = new Passkeys(host, { keepBadge: (tabId) => saver.pending(tabId) !== undefined, badge: (tabId, text) => learner.badge(tabId, text) })
@@ -42,11 +59,12 @@ learner.listen()
 const forms = new Forms(host)
 const siteIcons = new SiteIcons(host)
 const sso = new ManualSso(host, providers, saver)
+autofill.notedGenerated = (target, source, id) => saver.noteGenerated(target, source, id)
 autofill.notedFill = (target, account) => void sso.notedFill(target, account)
-const universal = new UniversalSignIn(host, autofill, (tabId) => saver.pending(tabId) !== undefined || autofill.menuOpen(tabId), providers)
+const universal = new UniversalSignIn(host, autofill, (tabId) => saver.occupiesCorner(tabId) || autofill.menuOpen(tabId), providers)
 autofill.signedOut = (target, framed, agent) => universal.signedOutNow(target, framed, agent)
 autofill.framedReported = (tabId) => void universal.recheck(tabId)
-autofill.dismissOffer = (tabId) => universal.dismissOffer(tabId)
+saver.dismissSignIn = autofill.dismissOffer = (tabId) => universal.dismissOffer(tabId)
 autofill.onMenuClosed = (tabId) => universal.menuClosed(tabId)
 autofill.onListInvalidated = (origin) => universal.forgetList(origin)
 // An app's own navigation (history.pushState) is a new page without a
@@ -94,16 +112,16 @@ function title(status: Status): string {
     case "locked":
       return "Deadbolt is locked"
     case "not-set-up":
-      return "Deadbolt isn't set up yet"
-    case "not-installed":
-      return "Deadbolt: run `deadbolt browser install`"
+      return ownVault(status) ? "Set up Deadbolt" : "Deadbolt isn't set up yet"
     case "unavailable":
       return "Deadbolt couldn't start"
-    case "stopped":
-      return "Deadbolt isn't running"
-    default:
-      return "Deadbolt isn't connected"
   }
+  if (DEADBOLT_NATIVE) {
+    if (status.state === "not-installed") return "Deadbolt: run `deadbolt browser install`"
+    if (status.state === "stopped") return "Deadbolt isn't running"
+    return "Deadbolt isn't connected"
+  }
+  return "Deadbolt"
 }
 
 // `deadbolt update` replaced an unpacked copy (`hello`), or Chrome has the
@@ -131,9 +149,12 @@ agentLogins = new AgentLogins(host, autofill, {
   providerChainActive: (tabId) => providers.active(tabId),
   onIdle: () => void reloader.idle(),
 })
-host.onLogin((login) => void agentLogins!.handle(login))
+if (DEADBOLT_NATIVE) {
+  const native = host as Host
+  native.onLogin((login) => void agentLogins!.handle(login))
+  native.onHello((hello) => void reloader.hello(hello.extensionVersion))
+}
 reloader.listen()
-host.onHello((hello) => void reloader.hello(hello.extensionVersion))
 
 host.onChange((status, change) => {
   void chrome.runtime.sendMessage({ type: "db:status", status, ...(change ? { change } : {}) } satisfies StatusChanged).catch(() => {})
@@ -158,10 +179,12 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (sender.tab?.id !== undefined && sender.frameId !== 0 && message.explicit !== true && message.force !== true && universal.showing(sender.tab.id)) return { rows: 0, deferred: true }
       return autofill.query(sender, message.roles, message.focused, message.form, message.explicit === true || message.force === true, message.identifier, message.again === true, message.kind, message.rules, message.pageAccount, message.box, message.asksNew, message.teach === true)
     case "db:page":
-      if (Array.isArray(message.roles)) saver.page(sender, message.kind, message.roles)
-      return autofill.page(sender, message.kind, message.roles, message.form, message.stepped === true, message.idEmpty === true, message.asksNew === true).then((accepted) => {
-        if (accepted && sender.tab?.id !== undefined) agentLogins?.settled(sender.tab.id, sender.frameId ?? 0)
-      })
+      return Promise.all([
+        Array.isArray(message.roles) && saver.page(sender, message.kind, message.roles),
+        autofill.page(sender, message.kind, message.roles, message.form, message.stepped === true, message.idEmpty === true, message.asksNew === true).then((accepted) => {
+          if (accepted && sender.tab?.id !== undefined) agentLogins?.settled(sender.tab.id, sender.frameId ?? 0)
+        }),
+      ]).then(() => {})
     case "db:forms-query":
       return forms.query(sender, message.kind, message.form, message.section, message.explicit === true, message.box, message.roles)
     case "db:forms-page":
@@ -175,8 +198,10 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:sso-intent":
       return sso.notedIntent(sender, message.provider)
     case "db:capture":
-      await sso.notedCapture(sender, message)
-      return saver.capture(sender, message)
+      await Promise.all([saver.capture(sender, message), sso.notedCapture(sender, message)])
+      return
+    case "db:generated-edited":
+      return saver.edited(sender, message.generated)
     case "db:failed":
       return saver.failed(sender, message.submission)
     case "db:form-capture":
@@ -289,6 +314,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return fromExtensionPage(sender, "popup.html") ? recipes.reset(message.tabId) : false
     case "db:open-app":
       if (!fromExtensionPage(sender, "popup.html")) return false
+      if (host instanceof LocalVault) return chrome.tabs.create({ url: chrome.runtime.getURL(VAULT_PAGE) }).then(() => true, () => false)
       return host.openApp().then(
         () => true,
         () => false,
@@ -304,10 +330,20 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
           },
         )
       }
+      if (host instanceof LocalVault) return { ok: false, app: false }
       return host.openApp().then(
         () => ({ ok: true, app: true }),
         () => ({ ok: false, app: false }),
       )
+    case "db:vault":
+      if (!(host instanceof LocalVault) || !(fromExtensionPage(sender, VAULT_PAGE) || fromExtensionPage(sender, "popup.html"))) return null
+      if (typeof message.request?.type !== "string") return null
+      if (message.request.type === "lock") return host.lock().then(() => ({ ok: null }))
+      return host.page(message.request)
+    case "db:auto-lock":
+      if (!(fromExtensionPage(sender, VAULT_PAGE) || fromExtensionPage(sender, "popup.html"))) return null
+      if (message.set) await writeAutoLock(message.set)
+      return readAutoLock()
   }
 }
 
@@ -398,5 +434,9 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((d) => {
 })
 
 void host.connect()
+// A new install opens the vault page, where this device is set up.
+chrome.runtime.onInstalled.addListener((details) => {
+  if (host instanceof LocalVault && details.reason === "install") void chrome.tabs.create({ url: chrome.runtime.getURL(VAULT_PAGE) })
+})
 // The tabs open before this build loaded get its content script (bg/reinject.ts).
 void reinjectOnce()

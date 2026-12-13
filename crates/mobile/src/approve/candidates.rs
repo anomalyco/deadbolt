@@ -185,7 +185,11 @@ pub(super) fn rank_fuzzy_in_shared(
                 }
                 match f.kind {
                     FieldType::Secret => secret_fields.push(n.clone()),
-                    FieldType::Text if item.kind != "login" => text_fields.push(n.clone()),
+                    FieldType::Text
+                        if !matches!(item.kind.as_str(), "login" | "ssh" | "passkey") =>
+                    {
+                        text_fields.push(n.clone())
+                    }
                     _ => {}
                 }
             }

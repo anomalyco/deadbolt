@@ -495,10 +495,31 @@ mod tests {
         ));
     }
 
+    /// On Windows, both `deadbolt-hello.exe` (staged beside target binaries)
+    /// and `deadbolt-hello-test.exe` are compiled, PE-formatted, and SHA-256 pinned.
+    #[cfg(windows)]
+    #[test]
+    fn windows_hello_helpers_are_built_staged_and_pinned() {
+        assert_eq!(SHA256.len(), 64, "SHA256={SHA256:?}");
+        assert_eq!(TEST_SHA256.len(), 64, "TEST_SHA256={TEST_SHA256:?}");
+        assert!(!STAGED_BIN.is_empty());
+        assert!(!TEST_BIN.is_empty());
+
+        let prod = std::fs::read(STAGED_BIN).unwrap();
+        assert_eq!(&prod[..2], b"MZ");
+        assert_eq!(sha256_hex(&prod), SHA256);
+        assert!(matches_current_arch(&prod, SHA256));
+
+        let test_bin = std::fs::read(TEST_BIN).unwrap();
+        assert_eq!(&test_bin[..2], b"MZ");
+        assert_eq!(sha256_hex(&test_bin), TEST_SHA256);
+    }
+
     /// Even outside Rosetta, the compiled-in production pin rejects a universal
     /// helper whenever `PEER_SHA256` is empty (single-arch builds only ship thin
     /// helpers), while accepting the matching thin binary or an explicitly
     /// dual-pinned universal binary.
+    #[cfg(target_os = "macos")]
     #[test]
     fn production_pin_rejects_unpinned_universal_binary() {
         if SHA256.is_empty() || !PEER_SHA256.is_empty() || STAGED_BIN.is_empty() {

@@ -3,7 +3,7 @@
   "name": "Deadbolt",
   "short_name": "Deadbolt",
   "version": "0.1.0",
-  "description": "Fill and save passwords from Deadbolt, the local-first password manager.",
+  "description": "Deadbolt, the local-first password manager: fill, save and sync passwords and passkeys. The extension is a Deadbolt device of its own.",
   "minimum_chrome_version": "128",
   "icons": {
     "16": "icons/icon-16.png",
@@ -11,22 +11,45 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "permissions": ["storage", "webNavigation", "favicon", "contextMenus", "scripting"],
-  "host_permissions": ["http://*/*", "https://*/*"],
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "webNavigation",
+    "favicon",
+    "contextMenus",
+    "scripting",
+    "offscreen",
+    "alarms",
+    "idle"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["passkey-hook.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "passkey-hook.js"
+      ],
       "run_at": "document_start",
       "all_frames": true,
       "world": "MAIN"
     },
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_start",
       "all_frames": true
     }
@@ -42,11 +65,17 @@
   },
   "commands": {
     "record": {
-      "suggested_key": { "default": "Alt+Shift+D", "mac": "Alt+Shift+R" },
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "Alt+Shift+R"
+      },
       "description": "Start or stop recording this tab"
     },
     "fill": {
-      "suggested_key": { "default": "Ctrl+Shift+L", "mac": "Command+Shift+L" },
+      "suggested_key": {
+        "default": "Ctrl+Shift+L",
+        "mac": "Command+Shift+L"
+      },
       "description": "Fill login or form on this page"
     }
   },
@@ -62,8 +91,14 @@
         "fonts/IBMPlexMono-Regular.woff2",
         "fonts/IBMPlexMono-Medium.woff2"
       ],
-      "matches": ["http://*/*", "https://*/*"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
       "use_dynamic_url": true
     }
-  ]
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
 }

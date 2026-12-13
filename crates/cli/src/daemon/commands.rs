@@ -180,7 +180,8 @@ impl Daemon {
                 })
             }
             Command::UnlockBiometric { timeout_secs } => {
-                self.unlock_biometric_for(ctx.conv, timeout_secs, UNLOCK_REASON)
+                let caller_pid = (ctx.caller.pid != 0).then_some(ctx.caller.pid);
+                self.unlock_biometric_for_caller(ctx.conv, timeout_secs, UNLOCK_REASON, caller_pid)
                     .await?;
                 Ok(Reply::Done)
             }
@@ -663,6 +664,26 @@ impl Daemon {
             Command::BrowserProfile => self.browser_profile(ctx.caller, ctx.profile),
             Command::BrowserProfiles => self.browser_profiles(),
             Command::BrowserForget { id } => self.browser_forget(&id),
+            Command::BrowserSetPassword {
+                origin,
+                vault,
+                item,
+                title,
+                username,
+                purpose,
+            } => {
+                self.browser_set_password(
+                    ctx.caller,
+                    ctx.conv,
+                    &origin,
+                    vault.as_deref(),
+                    item.as_deref(),
+                    title.as_deref(),
+                    username.as_deref(),
+                    &purpose,
+                )
+                .await
+            }
             Command::BrowserFill {
                 origin,
                 vault,

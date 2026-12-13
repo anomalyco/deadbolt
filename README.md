@@ -8,8 +8,8 @@ Status: alpha. Every push to `dev` ships a build; there is no stable release yet
 
 ## Install
 
-Deadbolt comes as a CLI, a desktop app and a browser extension. Install the app or CLI, create a
-vault, then add the extension and your other devices.
+Deadbolt comes as a CLI, a desktop app and a browser extension. Each is a device of its own: create
+a vault on one, then add the others to it.
 
 ### The app and CLI
 
@@ -73,21 +73,18 @@ works once, for 5 minutes.
 ### The browser extension
 
 The extension works in Chromium-based browsers: Chrome, Brave, Arc, Edge, Chromium and Helium. It
-isn't in the Chrome Web Store yet, so you load it unpacked. It fills from the Deadbolt app or CLI on
-the same computer.
+is a Deadbolt device of its own: it keeps its own copy of the vault, unlocks with its own passphrase
+and syncs with your other devices, so it needs nothing else installed
+([`docs/extension-device.md`](docs/extension-device.md)). It isn't in the Chrome Web Store yet, so
+you load it unpacked:
 
-With Deadbolt installed, connect your browsers and pick a new, empty folder for the extension:
-
-```sh
-deadbolt browser install --extension-dir ~/deadbolt-extension
-deadbolt update        # downloads the extension into that folder
-```
-
-Then load it:
-
-1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and choose the folder.
-3. After each `deadbolt update`, click reload on Deadbolt there.
+1. Download `deadbolt-extension-<version>.zip` from a release and unzip it into a new folder (or,
+   with the CLI, `deadbolt browser install --extension-dir ~/deadbolt-extension` then `deadbolt
+   update` keeps that folder current).
+2. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and choose the
+   folder.
+3. Deadbolt opens its first run: **Create a vault**, or **Join from another device** with the code
+   your app's **Devices › Add device** (or `deadbolt devices add`) shows.
 
 Found a problem? [Open an issue](https://github.com/anomalyco/deadbolt/issues).
 

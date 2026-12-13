@@ -28,7 +28,8 @@ pub enum UnlockMethod {
     /// Always ask for the master passphrase.
     #[default]
     Passphrase,
-    /// Secure Enclave key gated by Touch ID (`.biometryCurrentSet`).
+    /// Secure Enclave key gated by Touch ID (`.biometryCurrentSet`) or Windows Hello.
+    #[serde(alias = "windows-hello")]
     TouchId,
     /// Secure Enclave key bound to this boot session while the Mac is unlocked.
     DeviceSession,

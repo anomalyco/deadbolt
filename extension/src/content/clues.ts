@@ -37,6 +37,10 @@ export function words(text: string): string {
   return out ? ` ${out} ` : " "
 }
 
+/** Split component identifiers before matching whole words (OldPassword,
+ * txtNewPassword). Substrings such as the "old" in ContentPlaceHolder aren't cues. */
+export const identifierWords = (text: string) => words(text.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2"))
+
 export const squash = (text: string) => text.replace(/ /g, "")
 
 /** Whole-phrase match on word boundaries; CJK phrases match anywhere. */

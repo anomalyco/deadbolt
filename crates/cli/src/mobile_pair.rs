@@ -5,6 +5,7 @@
 
 mod lan;
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
 
 use self::lan::{LanPairServer, detect_lan_ip, spawn_lan_server_with_invite};

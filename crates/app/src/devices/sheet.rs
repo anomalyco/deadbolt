@@ -450,16 +450,21 @@ fn field_sheet(s: &App, k: &Kit, mode: Mode) -> El {
             .px(4.0)
             .pt(10.0)
     }))
-    .child(
+    .child({
+        let (first, second) = if cfg!(target_os = "windows") {
+            (submit, cancel)
+        } else {
+            (cancel, submit)
+        };
         row()
             .key("foot")
             .w_full()
             .mt(16.0)
             .gap(8.0)
             .child(el().grow(1.0))
-            .child(cancel)
-            .child(submit),
-    )
+            .child(first)
+            .child(second)
+    })
 }
 
 /// "Remove <name>?": what removing can't undo, Cancel, and Remove.
@@ -515,16 +520,21 @@ fn remove_sheet(s: &App, k: &Kit) -> El {
                 .px(4.0)
                 .pt(10.0)
         }))
-        .child(
+        .child({
+            let (first, second) = if cfg!(target_os = "windows") {
+                (remove, cancel)
+            } else {
+                (cancel, remove)
+            };
             row()
                 .key("foot")
                 .w_full()
                 .mt(16.0)
                 .gap(8.0)
                 .child(el().grow(1.0))
-                .child(cancel)
-                .child(remove),
-        )
+                .child(first)
+                .child(second)
+        })
 }
 
 /// "Joined", on the device that just joined, before it closes itself.

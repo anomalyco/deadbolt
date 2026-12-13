@@ -1,10 +1,10 @@
 //! `PackStore` implementation and `gen-<n>.pack` reader/sealer for `MobileStore`.
 
 use deadbolt_core::v2::{EpochId, EpochKey, Pack};
-use deadbolt_core::{PackSite, VaultId};
+use deadbolt_core::{PackSite, Vault, VaultId};
 use deadbolt_engine::PackStore;
 use deadbolt_pack::{Blocks, MemBlocks, PackHeader, PackKeys, PackReader, VaultReader, names};
-use deadbolt_viewer::{pack_input, read_pack};
+use deadbolt_viewer::{item_key, pack_input, read_pack};
 
 use super::{MobileStore, lock, pack_err};
 use crate::types::{MobileError, Result};
@@ -35,6 +35,35 @@ pub fn open_sealed_pack(
     read_pack(&reader, &keys).map_err(|e| MobileError::Corrupt {
         message: e.to_string(),
     })
+}
+
+impl MobileStore {
+    /// Older and peer-created packs can index reserved IDs. Only renew viewer
+    /// keys for a generation whose authenticated index excludes every such ID.
+    pub(crate) fn viewer_pack_header(&self, vault: &Vault) -> Result<Option<PackHeader>> {
+        let mut inner = lock(&self.inner);
+        let held = self.held(&mut inner, vault.id())?;
+        let Some(generation) = held.dir.generation() else {
+            return Ok(None);
+        };
+        let reader = match PackReader::open(held.dir.blocks(), &names::gen_pack(generation)) {
+            Ok(reader) => reader,
+            Err(e) if e.is_not_found() => return Ok(None),
+            Err(e) => return Err(pack_err(e)),
+        };
+        let header = reader.header();
+        let Some(key) = vault.epoch_key(&EpochId::from_bytes(header.epoch)) else {
+            return Ok(None);
+        };
+        let keys = PackKeys::derive(key.as_bytes(), &header.vault, &header.epoch, &reader.id());
+        let index = reader.read_index(&keys).map_err(pack_err)?;
+        let exposed = vault.push_record_ids().iter().any(|id| {
+            !index
+                .lookup_by_key(&keys, &item_key(id.as_bytes()))
+                .is_empty()
+        });
+        Ok((!exposed && header.vault == *vault.id().as_bytes()).then_some(*header))
+    }
 }
 
 impl PackStore for MobileStore {

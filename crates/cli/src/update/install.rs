@@ -78,7 +78,9 @@ pub(super) fn served_by_npm(
 /// Linux the static `-musl` build only where `static_libc` says so, else the
 /// build with the app.
 pub(super) fn platform_package(target: &str, static_libc: impl FnOnce() -> bool) -> String {
-    let target = target.replacen("macos-", "darwin-", 1);
+    let target = target
+        .replacen("macos-", "darwin-", 1)
+        .replacen("windows-", "win32-", 1);
     let glibc = target.strip_suffix("-musl").unwrap_or(&target);
     if target.starts_with("linux-") && static_libc() {
         format!("@deadbolt/cli-{glibc}-musl")

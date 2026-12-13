@@ -1,12 +1,14 @@
 export type { CredentialSignal } from "./protocol"
 
-// Messages inside the extension: content scripts, the inline menu and the
-// popup all talk to the background worker, which alone talks to the native
-// host. Secrets appear only in FillValues, sent by the background to the one
-// document and form the user chose to fill, and in a capture, sent by a
-// content script after the user submitted a login form.
+// Messages inside the extension: content scripts, the inline menu, the
+// popup and the vault page all talk to the background worker, which alone
+// talks to the vault (bg/local.ts). Secrets appear only in FillValues, sent
+// by the background to the one document and form the user chose to fill, in
+// a capture, sent by a content script after the user submitted a login form,
+// and in the vault page's own requests.
 
 import type { LearnSession, LearnStep, TimelineEvent } from "./learn"
+import type { AutoLock } from "./bg/auto-lock"
 import type { StoredIcon } from "./ui/icon-store"
 import type { Account, CardCopyField, CardField, Change, FieldRules, FormCard, FormField as HostField, FormIdentity, FormKind, HostStatus, IdentityField } from "./protocol"
 
@@ -136,8 +138,12 @@ export type Status =
   /** The daemon went away (quit, or restarting for an update): nothing is locked, there's nothing to ask. The host says `started` when one is back. */
   | { state: "stopped" }
   /** `touchId`: locked, and Touch ID can unlock it now. `enroll` (with locked): unlocked, but this browser profile isn't connected yet; the unlock row connects it. */
-  | { state: Exclude<HostStatus, "ready">; detail?: string; touchId?: boolean; enroll?: true }
-  | { state: "ready"; version: string }
+  /** `device`: the vault is this extension's own (bg/local.ts): it's set up, unlocked and locked here. */
+  | { state: Exclude<HostStatus, "ready">; detail?: string; touchId?: boolean; enroll?: true; device?: true }
+  | { state: "ready"; version: string; device?: true }
+
+/** Whether the status is of this extension's own vault (bg/local.ts). */
+export const ownVault = (status: Status): boolean => "device" in status && status.device === true
 
 /** Value-free provider step; its opaque handle fixes the controls before an RPC. */
 export interface ProviderReport {
@@ -179,6 +185,7 @@ export type ToBackground =
   | { type: "db:settled" }
   /** `kind` and `roles`: the submitted form's, to tell it if it shows again. */
   /** `generated`: the new password is the one generated under that id, so it isn't sent. `submission`: this document's count of submits. */
+  | { type: "db:generated-edited"; generated: string }
   | { type: "db:capture"; username?: string; password?: string; newPassword?: string; generated?: string; title: string; kind: SurfaceKind | null; roles: FieldRole[]; submission: number }
   /** The form submitted as `submission` still shows, five seconds on: the sign-in failed. */
   | { type: "db:failed"; submission: number }
@@ -269,6 +276,11 @@ export type ToBackground =
   | { type: "db:open-app" }
   /** "Unlock Deadbolt" from the locked toolbar popup: triggers quick unlock or opens the app. */
   | { type: "db:popup-unlock" }
+  // the extension's own vault (bg/local.ts), from the vault page and the popup
+  /** One request for the vault (crates/ext-core's `Page`). Answers with a PageReply. */
+  | { type: "db:vault"; request: { type: string; [key: string]: unknown } }
+  /** The auto-lock setting (bg/auto-lock.ts), changed when `set` is given. Answers with it. */
+  | { type: "db:auto-lock"; set?: AutoLock }
   // passkeys (bg/passkeys.ts): the content script relays the page's hook
   /** `request`: the hook's id for the call; `options`: the page's options, checked in the background. */
   | { type: "pk:get" | "pk:create"; request: number; options: unknown; allowed: boolean }
@@ -376,6 +388,9 @@ export type ToContent =
   | { type: "db:signin-offer"; token: string }
   /** Multi-step automatic sign-in progress forwarded to the active corner pill (see bg/corner-pill.ts). */
   | { type: "db:menu-flow"; token: string; state: FlowState; message?: string }
+  | { type: "db:password"; request: string; step: "probe" }
+  | { type: "db:password"; request: string; step: "prepare"; username: string; create: boolean }
+  | { type: "db:password"; request: string; step: "fill"; password: string }
   | { type: "db:auth-probe"; fresh?: boolean; agent?: true }
   | { type: "db:signin-go"; action: string; account?: string }
   | { type: "db:signin-retry" }

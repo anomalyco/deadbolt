@@ -39,6 +39,9 @@ fn malformed_bundles_are_refused() {
         bytes[..BUNDLE_LEN - 1].to_vec(),
         [&bytes[..], &[0]].concat(),
     ];
+    let mut before_index_check = bytes.to_vec();
+    before_index_check[4] = 1;
+    cases.push(before_index_check);
     for at in [0, 4] {
         let mut bad = bytes.to_vec();
         bad[at] ^= 1;

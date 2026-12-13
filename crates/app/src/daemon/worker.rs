@@ -635,15 +635,28 @@ const MAX_SSH_KEY_BYTES: usize = 256 * 1024;
 /// single-threaded daemon worker, and zeroizes temporary buffers on drop.
 fn read_ssh_key_file(path: &Path) -> Result<Zeroizing<String>, Failure> {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     use zeroize::Zeroize;
 
     let err = |e: std::io::Error| Failure::new(e.to_string());
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(path)
-        .map_err(err)?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)
+            .map_err(err)?
+    };
+    #[cfg(windows)]
+    let file = deadbolt_os::fs::open_read_no_follow(path).map_err(|e| {
+        if deadbolt_os::fs::is_filesystem_loop(&e) {
+            Failure::new(format!("{} is not a regular file", path.display()))
+        } else {
+            err(e)
+        }
+    })?;
+    #[cfg(not(any(unix, windows)))]
+    let file = deadbolt_os::fs::open_read_no_follow(path).map_err(err)?;
     let metadata = file.metadata().map_err(err)?;
     if !metadata.is_file() {
         return Err(Failure::new(format!(
@@ -715,13 +728,16 @@ mod tests {
         let err = read_ssh_key_file(&bad_utf8).unwrap_err();
         assert!(err.message.contains("UTF-8"), "{err:?}");
 
-        let fifo = dir.path().join("pipe");
-        let status = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .expect("mkfifo");
-        assert!(status.success());
-        let err = read_ssh_key_file(&fifo).unwrap_err();
-        assert!(err.message.contains("regular file"), "{err:?}");
+        #[cfg(unix)]
+        {
+            let fifo = dir.path().join("pipe");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo");
+            assert!(status.success());
+            let err = read_ssh_key_file(&fifo).unwrap_err();
+            assert!(err.message.contains("regular file"), "{err:?}");
+        }
     }
 }

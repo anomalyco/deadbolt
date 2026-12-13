@@ -13,6 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.anomaly.deadbolt.DeadboltApplication
 import com.anomaly.deadbolt.MainActivity
 import com.anomaly.deadbolt.R
 
@@ -53,7 +54,14 @@ class IrohReachabilityService : Service() {
                 }
             }
         }
-        return START_STICKY
+        // Without an unlocked session a restarted service has nothing to keep reachable.
+        return START_NOT_STICKY
+    }
+
+    // Android 15 caps dataSync foreground services at six hours a day.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        (application as DeadboltApplication).controller.onReachabilityTimeout()
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

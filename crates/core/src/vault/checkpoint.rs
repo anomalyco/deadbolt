@@ -26,6 +26,8 @@ pub struct PackSite {
     pub seq: u64,
     pub epoch: EpochId,
     pub key: EpochKey,
+    /// Records retained in the checkpoint but never indexed as credentials.
+    pub push_records: BTreeSet<crate::ItemId>,
 }
 
 /// A checkpoint made in a transaction. Install `pack` as the base
@@ -430,6 +432,7 @@ impl VaultWrite<'_> {
             seq,
             epoch,
             key: key.clone(),
+            push_records: self.push_records.clone(),
         };
         let sealed = seal(&pack, &site).map_err(Error::Frame)?;
         let k_mac = key.mac_key(&self.id, &epoch);

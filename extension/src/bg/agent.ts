@@ -12,7 +12,7 @@
 
 import { authState, signInEnabled, type AuthReport } from "../auth-state"
 import type { AgentFacts } from "../messages"
-import type { BrowserLogin, CandidateState, FillReason, FillState, LoginCandidate } from "../protocol"
+import type { BrowserLogin, CandidateState, FieldRules, FillReason, FillState, LoginCandidate } from "../protocol"
 import type { Autofill } from "./autofill"
 import type { VaultBackend } from "./backend"
 import { SESSION_TTL_MS, userNavigation } from "./flow"
@@ -260,6 +260,11 @@ export class AgentLogins {
   async handle(login: BrowserLogin): Promise<void> {
     if (!this.host.capabilities.includes("agent-login")) return
     switch (login.step) {
+      case "password-probe":
+        return this.preflight(login.request, login.origin, login.conn, true)
+      case "password-prepare":
+      case "password-fill":
+        return this.password(login)
       case "preflight":
         return this.preflight(login.request, login.origin, login.conn)
       case "focus":
@@ -333,7 +338,34 @@ export class AgentLogins {
     }
   }
 
-  private async preflight(request: string, origin: string, conn: number): Promise<void> {
+  private async password(login: Extract<BrowserLogin, { step: "password-prepare" | "password-fill" }>) {
+    this.preflighting++
+    try {
+      const { request, tab, document, origin } = login
+      const info = await chrome.tabs.get(tab).catch(() => null)
+      const { target } = await topTarget(tab)
+      const pinned = info?.active && !info.incognito && await windowVisible(info.windowId) &&
+        this.host.status.state === "ready" && await signInEnabled() && !this.tabFlights.has(tab) &&
+        !this.opts.providerChainActive?.(tab) && !this.opts.hasPasskeyPrompt?.(tab) &&
+        target?.origin === origin && target.documentId === document ? target : null
+      if (login.step === "password-prepare") {
+        const field = pinned && await sendToFrame<FieldRules>(pinned, {
+          type: "db:password", step: "prepare", request, username: login.username, create: login.create,
+        })
+        await this.host.send({ type: "login-report", request, report: { kind: "password-ready", field } }).catch(() => {})
+      } else {
+        const filled = pinned && await sendToFrame<boolean>(pinned, {
+          type: "db:password", step: "fill", request, password: login.password,
+        })
+        await this.host.send({ type: "login-report", request, report: { kind: "status", state: filled === true ? "filled" : "refused" } }).catch(() => {})
+      }
+    } finally {
+      this.preflighting--
+      this.opts.onIdle?.()
+    }
+  }
+
+  private async preflight(request: string, origin: string, conn: number, password = false): Promise<void> {
     this.preflighting++
     try {
       let candidates: LoginCandidate[] = []
@@ -352,6 +384,11 @@ export class AgentLogins {
             const { target: current } = await topTarget(tab.id)
             if (!current || current.origin !== origin) return null
             const tabVisible = tab.active === true && (await windowVisible(tab.windowId))
+            if (password) {
+              if (!tabVisible || !origin.startsWith("https://") || this.tabFlights.has(tab.id)) return null
+              const ready = enabled && await sendToFrame<boolean>(current, { type: "db:password", step: "probe", request })
+              return { tab: tab.id, document: current.documentId, state: !enabled ? "sign_in_off" : ready === true ? "ready" : "no_sign_in" }
+            }
             const preferred = this.autofill.reportedFrameIds(tab.id)
             const [auth, probe] = await Promise.all([
               enabled ? sendToFrame<AuthReport>(current, { type: "db:auth-probe", fresh: true, agent: true }) : Promise.resolve(null),

@@ -198,6 +198,57 @@ pub fn rollback_biometric_at(dir: &Path, slot_id: u64) -> Result<bool> {
     )
 }
 
+const DELETED_PREFIX: &str = ".deleted-";
+
+/// Renames `dir` (`v/<vault>`) to `v/.deleted-<vault>`, outside the vault
+/// names `for_each_frame` opens, then clears it.
+fn move_aside(dir: &Path, vault: &VaultId) -> Result<()> {
+    let io = |e: std::io::Error| MobileError::Io {
+        message: e.to_string(),
+    };
+    let Some(parent) = dir.parent() else {
+        return Ok(());
+    };
+    let to = parent.join(format!("{DELETED_PREFIX}{vault}"));
+    if to.exists() {
+        fs::remove_dir_all(&to).map_err(io)?;
+    }
+    match fs::rename(dir, &to) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io(e)),
+    }
+    sync_dir_path(parent)?;
+    fs::remove_dir_all(&to).map_err(io)
+}
+
+/// Clears what a delete moved aside and a crash left behind: `.deleted-*`
+/// directories, and a shared vault directory whose private one is gone.
+fn sweep_deleted(private_dir: &Path, shared_dir: Option<&Path>) {
+    let private = private_dir.join(VAULTS_DIR);
+    let mut dirs = vec![private.clone()];
+    dirs.extend(shared_dir.map(|d| d.join(VAULTS_DIR)));
+    for (n, dir) in dirs.iter().enumerate() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let orphan = n > 0
+                && data_encoding::HEXLOWER
+                    .decode(name.as_bytes())
+                    .is_ok_and(|b| b.len() == 32)
+                && !private.join(&*name).exists();
+            if (name.starts_with(DELETED_PREFIX) || orphan)
+                && let Err(error) = fs::remove_dir_all(entry.path())
+            {
+                tracing::warn!(%error, "clearing a deleted vault's files failed");
+            }
+        }
+    }
+}
+
 fn anchor_name(vault: &VaultId) -> String {
     format!("anchor/{vault}")
 }
@@ -413,6 +464,7 @@ impl MobileStore {
                     message: "local state has no device seed".into(),
                 })?;
         let meta = decode_meta(meta_bytes)?;
+        sweep_deleted(private_dir, shared.as_deref());
         Ok(Self::new(
             private_dir,
             shared,
@@ -797,6 +849,32 @@ impl VaultStore for MobileStore {
                 }
             }
             None => self.put_device_meta(&mut inner, name.into(), value.to_vec())?,
+        }
+        Ok(())
+    }
+
+    /// Drops the vault's rollback anchor, then moves its private directory
+    /// out of `v/` in one rename (the commit point), then its shared one
+    /// (packs and outbox). What moved is cleared now, or at the next unlock
+    /// after a crash.
+    fn delete_vault(&self, vault: VaultId) -> anyhow::Result<()> {
+        let mut inner = lock(&self.inner);
+        // Closing it releases its writer lock.
+        inner.vaults.remove(&vault);
+        inner.self_rolled_back.remove(&vault);
+        let name = anchor_name(&vault);
+        if let Some(previous) = inner.meta.remove(&name) {
+            let slots = inner.local.slots.clone();
+            if let Err(err) = self.commit_device(&mut inner, &slots) {
+                inner.meta.insert(name, previous);
+                return Err(err.into());
+            }
+        }
+        let private = self.private_vault_path(vault);
+        let shared = self.shared_vault_path(vault);
+        move_aside(&private, &vault)?;
+        if shared != private {
+            move_aside(&shared, &vault)?;
         }
         Ok(())
     }

@@ -6,12 +6,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "sh scripts/wasm.sh && tsc --noEmit && vite build",
+    "build": "bun run wasm && tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "sh scripts/wasm.sh && tsc --noEmit",
+    "typecheck": "bun run wasm && tsc --noEmit",
     "motion-sweep": "bun src/dev/motion/sweep.ts",
     "deploy": "bun run build && bunx wrangler deploy",
-    "wasm": "sh scripts/wasm.sh"
+    "wasm": "bun ../scripts/wasm.ts crates/send-web site/src/receive/wasm"
   },
   "dependencies": {
     "@kitlangton/justice": "0.3.0",

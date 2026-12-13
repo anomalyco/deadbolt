@@ -617,6 +617,7 @@ pub async fn add(
 mod tests {
     use super::*;
     use deadbolt_net::{Error as NetError, NodeConfig, PairingStream};
+    #[cfg(unix)]
     use tokio::sync::{mpsc, watch};
 
     const KDF: KdfParams = KdfParams {
@@ -1074,6 +1075,7 @@ mod tests {
 
     /// The daemon's side of a join, through a conversation: the passphrase is
     /// asked for only after pairing, and hanging up then discards everything.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_join_waits_for_its_passphrase_and_hanging_up_discards_it() {
         let dir = tempfile::tempdir().unwrap();

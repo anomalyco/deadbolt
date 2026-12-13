@@ -95,6 +95,7 @@ impl InFlight {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn idle(&self) -> bool {
         self.0.borrow().under_way == 0
     }

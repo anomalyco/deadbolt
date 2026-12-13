@@ -485,45 +485,24 @@ pub(crate) fn build_remote_info(
     saved: &SavedRemote,
     anchor: &SyncAnchor,
 ) -> MobileRemoteInfo {
-    let (kind, url, bucket, region, prefix, username, has_credentials) = match &saved.remote {
-        MobileRemoteConfig::S3 {
-            endpoint,
-            bucket,
-            region,
-            prefix,
-            ..
-        } => (
-            "s3",
-            endpoint.clone(),
-            Some(bucket.clone()),
-            Some(region.clone()),
-            prefix.clone(),
-            None,
-            true,
-        ),
+    let (kind, url, bucket, region, prefix, path_style) = remote_target_key(&saved.remote);
+    let (username, has_credentials, has_session_token) = match &saved.remote {
+        MobileRemoteConfig::S3 { session_token, .. } => (None, true, session_token.is_some()),
         MobileRemoteConfig::Webdav {
-            url,
-            username,
-            password,
-        } => (
-            "webdav",
-            url.clone(),
-            None,
-            None,
-            String::new(),
-            username.clone(),
-            password.is_some(),
-        ),
+            username, password, ..
+        } => (username.clone(), password.is_some(), false),
     };
     MobileRemoteInfo {
         vault_id: vault.to_string(),
-        kind: kind.into(),
+        kind,
         url,
         bucket,
         region,
         prefix,
         username,
         has_credentials,
+        path_style,
+        has_session_token,
         anchored_streams: anchor.seen.len() as u32,
         last_sync: saved.last_sync,
     }

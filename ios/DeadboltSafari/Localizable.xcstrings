@@ -1,0 +1,39 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Cancelled." : {
+
+    },
+    "Deadbolt updated this vault. Open Deadbolt once to refresh Safari fill." : {
+
+    },
+    "Deadbolt's keys don't match. Open Deadbolt to refresh them." : {
+
+    },
+    "Deadbolt's keys expired. Open Deadbolt once to renew them." : {
+
+    },
+    "Fill login for %@" : {
+
+    },
+    "No vaults yet. Open Deadbolt to add one." : {
+
+    },
+    "Show logins for %@" : {
+
+    },
+    "That item is gone." : {
+
+    },
+    "That login doesn't belong to this site." : {
+
+    },
+    "That login is no longer in this vault." : {
+
+    },
+    "That vault isn't available on this device." : {
+
+    }
+  },
+  "version" : "1.0"
+}

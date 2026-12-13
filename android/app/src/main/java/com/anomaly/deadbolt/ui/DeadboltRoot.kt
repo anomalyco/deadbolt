@@ -14,26 +14,19 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -48,7 +41,6 @@ import com.anomaly.deadbolt.ui.theme.Obsidian
 import com.anomaly.deadbolt.ui.theme.SurfaceDark
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
-import kotlinx.coroutines.delay
 
 @Composable
 fun DeadboltRoot(controller: VaultController, activity: FragmentActivity) {
@@ -63,6 +55,8 @@ fun DeadboltRoot(controller: VaultController, activity: FragmentActivity) {
         }
     }
     LaunchedEffect(state.error) {
+        // Onboarding shows its own, as one line on the step they're about.
+        if (state.phase == Phase.Onboarding) return@LaunchedEffect
         state.error?.let {
             snackbar.showSnackbar(it)
             controller.consumeError()
@@ -122,7 +116,7 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Write these words down and keep them offline. They are the only way to recover this vault if every device is lost.",
+                    "Your way back if every device is lost. Shown once.",
                     color = TextMuted,
                     fontSize = 13.sp,
                 )
@@ -133,7 +127,8 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    words.chunked(3).forEachIndexed { rowIndex, row ->
+                    // Four columns by six rows, numbered 1 to 24, as the desktop's.
+                    words.chunked(4).forEachIndexed { rowIndex, row ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -145,7 +140,7 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     Text(
-                                        (rowIndex * 3 + colIndex + 1).toString(),
+                                        (rowIndex * 4 + colIndex + 1).toString(),
                                         color = TextMuted,
                                         fontSize = 11.sp,
                                         modifier = Modifier.widthIn(min = 16.dp),
@@ -163,11 +158,7 @@ private fun RecoveryKitDialog(kit: String, onDone: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                PrimaryButton(text = "I saved the recovery kit", onClick = onDone)
-                Spacer(Modifier.height(2.dp))
-                TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
-                    Text("Hide", color = TextMuted, fontSize = 13.sp)
-                }
+                PrimaryButton(text = "I’ve saved these words", onClick = onDone)
             }
         }
     }

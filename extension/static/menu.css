@@ -128,6 +128,10 @@ body {
   scrollbar-width: none;
 }
 
+.list::-webkit-scrollbar {
+  display: none;
+}
+
 .rows {
   position: relative;
 }
@@ -167,6 +171,10 @@ body {
   padding: 0 10px 0 6px;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.rows[aria-busy="true"] .row {
+  cursor: progress;
 }
 
 /* The row's site tile: 26px, 7px round. */
@@ -1013,7 +1021,7 @@ html:has(.surface.universal) .stage {
 .universal .rows {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
 }
 
 /* A list that scrolls rests on a row's top (.list below). */
@@ -1033,9 +1041,6 @@ html:has(.surface.universal) .stage {
 .universal .row .avatar {
   width: 28px;
   height: 28px;
-  transition:
-    background-color 120ms ease-out,
-    box-shadow 120ms ease-out;
 }
 
 /* On the lit row the tile rises off the highlight as a key does (the
@@ -1047,7 +1052,7 @@ html:has(.surface.universal) .stage {
 }
 
 /* A quiet arrow at each row's end: where a click goes. On the row the
-   pointer or keyboard has lit it turns green and leans the way it points. */
+   pointer or keyboard has lit it steps up to neutral ink and leans the way it points. */
 .universal .row .go {
   flex: none;
   display: grid;
@@ -1055,13 +1060,10 @@ html:has(.surface.universal) .stage {
   width: 14px;
   height: 14px;
   color: var(--icon-faint);
-  transition:
-    color 120ms ease-out,
-    transform 160ms var(--settle);
 }
 
 .universal .list:has(.highlight:not([hidden])) .row.active .go {
-  color: var(--text-success);
+  color: var(--icon);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1228,7 +1230,8 @@ html:has(.surface.universal) .stage {
 
 /* Modal ceremonies use the same guarded frame, with the shared passkey card. */
 body[data-mode="passkey"] .surface { padding: 18px; }
-body[data-mode="passkey"] .passkey-prompt { position: static; width: auto; max-width: none; align-items: stretch; display: flex; flex-direction: column; gap: 14px; max-height: 540px; overflow: auto; }
+body[data-mode="passkey"] .passkey-prompt { position: static; width: auto; max-width: none; align-items: stretch; display: flex; flex-direction: column; gap: 14px; max-height: 540px; overflow: auto; scrollbar-width: none; }
+body[data-mode="passkey"] .passkey-prompt::-webkit-scrollbar { display: none; }
 body[data-mode="passkey"] h2 { font-size: 16px; line-height: 1.4; margin: 0; }
 body[data-mode="passkey"] .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 body[data-mode="passkey"] .account { display: flex; align-items: center; gap: 10px; padding: 8px 0; }

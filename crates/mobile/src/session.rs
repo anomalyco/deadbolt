@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use deadbolt_core::VaultId;
 use deadbolt_core::health::{PassphraseStrength, passphrase_strength};
+use deadbolt_core::{DeviceId, VaultId};
 use deadbolt_engine::Engine;
 use deadbolt_engine::clock::Clock;
+use deadbolt_net::schedule::Signals;
 use deadbolt_proto::peer::clean_name;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 use zeroize::Zeroizing;
 
 use crate::approve::ApprovalState;
@@ -52,7 +53,7 @@ pub(crate) fn set_pair_pass_budget_ms_for_test(ms: u64) {
     PAIR_PASS_BUDGET_MS.with(|cell| cell.set(ms));
 }
 
-fn pair_pass_budget() -> Duration {
+pub(crate) fn pair_pass_budget() -> Duration {
     #[cfg(test)]
     {
         Duration::from_millis(PAIR_PASS_BUDGET_MS.with(std::cell::Cell::get).max(1))
@@ -116,6 +117,9 @@ impl deadbolt_engine::VaultStore for SharedMobileStore {
     }
     fn meta_set(&self, name: &str, value: &[u8]) -> anyhow::Result<()> {
         self.0.meta_set(name, value)
+    }
+    fn delete_vault(&self, vault: VaultId) -> anyhow::Result<()> {
+        self.0.delete_vault(vault)
     }
     fn uncertain(&self, error: &anyhow::Error) -> Option<String> {
         self.0.uncertain(error)
@@ -196,6 +200,10 @@ pub(crate) struct SessionState {
     pub(crate) inner: Mutex<Option<SessionInner>>,
     pub(crate) cancel: watch::Sender<bool>,
     pub(crate) generation: AtomicU64,
+    /// Bumped whenever the direct network is stopped or the session locked,
+    /// independently of `generation` (which in-flight vault operations also
+    /// check): a node still waiting for its relay must not be installed.
+    pub(crate) net_epoch: AtomicU64,
     pub(crate) vault_sync_locks: Mutex<HashMap<VaultId, Arc<AsyncMutex<()>>>>,
     /// The running iroh node, when the network is up.
     pub(crate) net: Mutex<Option<Arc<MobileNet>>>,
@@ -203,6 +211,20 @@ pub(crate) struct SessionState {
     pub(crate) net_start: AsyncMutex<()>,
     /// Approval responses received over `deadbolt/approve/1`, keyed by request hash.
     pub(crate) approval_responses: Mutex<HashMap<[u8; 32], deadbolt_core::approve::SignedResponse>>,
+    /// What the per-peer sync scheduler should hear about: local commits,
+    /// frames received from a peer, and peers that just reached us.
+    pub(crate) sync_signals: Mutex<Signals>,
+    /// Wakes the sync loop when [`Signals`] changes.
+    pub(crate) sync_now: Notify,
+    /// Frames the background loop or an inbound push committed since the
+    /// caller last looked, so `sync_peers` still reports them to a UI that
+    /// only reloads when `received > 0`.
+    pub(crate) pending_received: Mutex<HashMap<DeviceId, u32>>,
+    /// Monotonic count of inbound entries committed since unlock, reset on
+    /// `lock()`. Unlike [`Self::pending_received`], which `sync_peers()`
+    /// drains, this only ever advances, so a UI polling `network_status()`
+    /// can tell a live push arrived even after a drain.
+    pub(crate) received_seq: AtomicU64,
 }
 
 impl SessionState {
@@ -210,14 +232,79 @@ impl SessionState {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stops the running node: aborts the approval inbox and shuts the
-    /// endpoint down in the background. Safe to call more than once.
-    pub(crate) fn stop_network(&self) {
-        let net = self
-            .net
+    /// Tells the sync scheduler something and wakes it.
+    pub(crate) fn signal_sync(&self, f: impl FnOnce(&mut Signals)) {
+        f(&mut self
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner));
+        self.sync_now.notify_one();
+    }
+
+    /// A local commit: push it to every peer.
+    pub(crate) fn push_changes(&self) {
+        self.signal_sync(|s| s.changed = true);
+    }
+
+    /// The peer is there right now: its next session shouldn't wait out a
+    /// backoff. No wake: the scheduler is already looking at the next due
+    /// time and the next local write pushes to it at once.
+    pub(crate) fn note_reachable(&self, device: deadbolt_core::DeviceId) {
+        self.sync_signals
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .reachable
+            .insert(device);
+    }
+
+    /// Records frames committed for `device` before a manual pass drains
+    /// them: a background or inbound push the caller hasn't reported yet.
+    pub(crate) fn note_received(&self, device: DeviceId, count: u32) {
+        if count == 0 {
+            return;
+        }
+        self.received_seq
+            .fetch_add(u64::from(count), Ordering::AcqRel);
+        let mut pending = self
+            .pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = pending.entry(device).or_default();
+        *entry = entry.saturating_add(count);
+    }
+
+    /// The frames committed by inbound or background pushes that no
+    /// `sync_peers()` pass has drained yet, across every peer.
+    pub(crate) fn pending_received_total(&self) -> u64 {
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .fold(0_u64, |total, &count| {
+                total.saturating_add(u64::from(count))
+            })
+    }
+
+    /// Drains the frames committed for `device` since the last drain.
+    pub(crate) fn take_pending_received(&self, device: &DeviceId) -> u32 {
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(device)
+            .unwrap_or(0)
+    }
+
+    /// Aborts the approval inbox and sync loop, then shuts the endpoint
+    /// down in the background. Safe to call more than once. Bumps
+    /// the network epoch (leaving `generation`, which in-flight unlocked
+    /// operations check, untouched) so a `spawn_node` still waiting for its
+    /// relay refuses to install the node it was building.
+    pub(crate) fn stop_network(&self) {
+        let net = {
+            let mut slot = self.net.lock().unwrap_or_else(PoisonError::into_inner);
+            self.net_epoch.fetch_add(1, Ordering::SeqCst);
+            slot.take()
+        };
         if let Some(net) = net {
             net.shutdown();
         }
@@ -256,6 +343,15 @@ impl Drop for SessionState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        *self
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Signals::default();
+        self.pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.received_seq.store(0, Ordering::Release);
     }
 }
 
@@ -285,10 +381,15 @@ impl MobileSession {
                 })),
                 cancel,
                 generation: AtomicU64::new(1),
+                net_epoch: AtomicU64::new(0),
                 vault_sync_locks: Mutex::new(HashMap::new()),
                 net: Mutex::new(None),
                 net_start: AsyncMutex::new(()),
                 approval_responses: Mutex::new(HashMap::new()),
+                sync_signals: Mutex::new(Signals::default()),
+                sync_now: Notify::new(),
+                pending_received: Mutex::new(HashMap::new()),
+                received_seq: AtomicU64::new(0),
             }),
         })
     }
@@ -515,41 +616,66 @@ impl MobileSession {
         device_name: &str,
         params: KdfParams,
     ) -> Result<Arc<Self>> {
-        let passphrase = Zeroizing::new(passphrase.to_owned());
-        match passphrase_strength(&passphrase) {
-            PassphraseStrength::TooShort => {
-                return Err(MobileError::InvalidInput {
-                    message: "passphrase must be at least 8 characters".into(),
-                });
-            }
-            PassphraseStrength::Weak => {
-                return Err(MobileError::InvalidInput {
-                    message: "passphrase is too easy to guess".into(),
-                });
-            }
-            PassphraseStrength::Fair | PassphraseStrength::Strong => {}
-        }
-        let clean = clean_name(device_name);
-        let clean = if clean.is_empty() {
-            "iPhone".into()
-        } else {
-            clean
-        };
+        check_new_passphrase(passphrase)?;
         let seed = random_key()?;
+        Self::create_with_seed(
+            private_dir,
+            shared_dir,
+            passphrase,
+            device_name,
+            params,
+            &seed,
+        )
+    }
+
+    /// Creates the store on device key `seed` and an engine with no vault.
+    /// The caller has checked the passphrase with [`check_new_passphrase`].
+    pub(crate) fn create_with_seed(
+        private_dir: &Path,
+        shared_dir: Option<&Path>,
+        passphrase: &str,
+        device_name: &str,
+        params: KdfParams,
+        seed: &[u8; 32],
+    ) -> Result<Arc<Self>> {
         let store = Arc::new(MobileStore::init_split(
             private_dir,
             shared_dir,
             passphrase.as_bytes(),
-            &seed,
+            seed,
             params,
         )?);
         let engine = Engine::create(
             Box::new(SharedMobileStore(store.clone())),
             Box::new(WallClock),
-            &clean,
+            &device_label(device_name),
         )
         .map_err(MobileError::from_anyhow)?;
         Ok(Self::new_arc(store, engine))
+    }
+}
+
+/// Refuses a new device passphrase shorter than 8 characters or too easy to
+/// guess, as `mobile_check_passphrase_strength` reports it.
+pub(crate) fn check_new_passphrase(passphrase: &str) -> Result<()> {
+    match passphrase_strength(passphrase) {
+        PassphraseStrength::TooShort => Err(MobileError::InvalidInput {
+            message: "passphrase must be at least 8 characters".into(),
+        }),
+        PassphraseStrength::Weak => Err(MobileError::InvalidInput {
+            message: "passphrase is too easy to guess".into(),
+        }),
+        PassphraseStrength::Fair | PassphraseStrength::Strong => Ok(()),
+    }
+}
+
+/// This device's name as stored: cleaned, `iPhone` when nothing is left.
+pub(crate) fn device_label(device_name: &str) -> String {
+    let clean = clean_name(device_name);
+    if clean.is_empty() {
+        "iPhone".into()
+    } else {
+        clean
     }
 }
 
@@ -653,6 +779,16 @@ impl MobileSession {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        *state
+            .sync_signals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Signals::default();
+        state
+            .pending_received
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        state.received_seq.store(0, Ordering::Release);
     }
 
     pub fn is_locked(&self) -> bool {
@@ -739,29 +875,7 @@ impl MobileSession {
     ) -> Result<Vec<MobileVaultInfo>> {
         let qr_payload = Zeroizing::new(qr_payload);
         let now = resolve_now(now_unix);
-        if selected_vault_ids.is_empty() || selected_vault_ids.len() > pair::MAX_PAIR_VAULTS {
-            return Err(MobileError::InvalidInput {
-                message: format!(
-                    "selected_vault_ids must contain 1..={} vault ids",
-                    pair::MAX_PAIR_VAULTS
-                ),
-            });
-        }
-        let mut seen = std::collections::HashSet::with_capacity(selected_vault_ids.len());
-        let mut selected_vaults = Vec::with_capacity(selected_vault_ids.len());
-        for raw in &selected_vault_ids {
-            let vid = VaultId::from_hex(&raw.trim().to_ascii_lowercase()).ok_or_else(|| {
-                MobileError::InvalidInput {
-                    message: format!("invalid selected vault id {raw:?}"),
-                }
-            })?;
-            if !seen.insert(vid) {
-                return Err(MobileError::InvalidInput {
-                    message: format!("duplicate vault id {vid} in selected_vault_ids"),
-                });
-            }
-            selected_vaults.push(vid);
-        }
+        let selected_vaults = pair::parse_selected_vaults(&selected_vault_ids)?;
 
         let invite = QrInvite::decode(&qr_payload)?;
         let (g, keys, dev_name) = {
@@ -802,6 +916,9 @@ impl MobileSession {
             .collect();
         drop(s);
         self.state.refresh_network_membership();
+        // The welcome committed this device's Add and card: let the
+        // scheduler reach the inviter (and any other member) at once.
+        self.state.push_changes();
         infos
     }
 }

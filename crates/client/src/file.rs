@@ -6,6 +6,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,12 @@ pub fn read(path: &Path) -> Result<Zeroizing<String>, FileError> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| FileError::NotAFile(path.into()))?
         .replace(['\\', ':'], "_");
-    let file = File::open(path).map_err(error)?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        #[cfg(windows)]
+        Err(_) if path.is_dir() => return Err(FileError::NotAFile(path.into())),
+        Err(e) => return Err(error(e)),
+    };
     let metadata = file.metadata().map_err(error)?;
     if !metadata.is_file() {
         return Err(FileError::NotAFile(path.into()));
@@ -86,9 +92,9 @@ pub fn contents(value: &str) -> Result<Zeroizing<Vec<u8>>, FileError> {
 }
 
 /// Writes a file field's contents to `path`, readable only by its owner:
-/// into a new file beside it, created 0600, then renamed over `path`. The
-/// rename replaces a symlink at `path` rather than following it, and an
-/// existing file's mode doesn't carry over.
+/// into a new private sibling file, synced durably, then renamed atomically
+/// over `path`. The rename replaces a symlink at `path` rather than following
+/// it, and an existing file's permissions don't carry over.
 pub fn write(value: &str, path: &Path) -> Result<(), FileError> {
     let contents = contents(value)?;
     let error = |e| FileError::Write(path.into(), e);
@@ -96,14 +102,71 @@ pub fn write(value: &str, path: &Path) -> Result<(), FileError> {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    let mut file = tempfile::Builder::new()
-        .prefix(".deadbolt-file")
-        .permissions(std::fs::Permissions::from_mode(0o600))
-        .tempfile_in(dir)
-        .map_err(error)?;
-    file.write_all(&contents).map_err(error)?;
-    file.as_file().sync_all().map_err(error)?;
-    file.persist(path).map_err(|e| error(e.error))?;
+    #[cfg(unix)]
+    {
+        let mut file = tempfile::Builder::new()
+            .prefix(".deadbolt-file")
+            .permissions(std::fs::Permissions::from_mode(0o600))
+            .tempfile_in(dir)
+            .map_err(error)?;
+        file.write_all(&contents).map_err(error)?;
+        file.as_file().sync_all().map_err(error)?;
+        file.persist(path).map_err(|e| error(e.error))?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        write_windows(&contents, dir, path).map_err(error)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (contents, dir);
+        Err(error(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "private file writes are not supported on this platform",
+        )))
+    }
+}
+
+/// Windows atomic private write: rejects NTFS alternate data streams (`:` in
+/// final component), creates a CSPRNG-suffixed sibling via
+/// `deadbolt_os::fs::create_private_temp_file` (protected DACL +
+/// `FILE_ATTRIBUTE_NOT_CONTENT_INDEXED`), flushes via `sync_file`, closes, and
+/// atomically renames via `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` (preserving
+/// the protected DACL and `NOT_CONTENT_INDEXED` — unlike `tempfile::persist`).
+#[cfg(windows)]
+fn write_windows(contents: &[u8], dir: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let Some(file_name) = path.file_name() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "target path has no file name",
+        ));
+    };
+    if file_name.encode_wide().any(|unit| unit == u16::from(b':')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file name must not contain ':' (NTFS alternate data stream)",
+        ));
+    }
+
+    struct UnlinkOnDrop(Option<PathBuf>);
+    impl Drop for UnlinkOnDrop {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _removed = deadbolt_os::fs::delete_posix(&path);
+            }
+        }
+    }
+
+    let (mut file, tmp_path) = deadbolt_os::fs::create_private_temp_file(dir, ".deadbolt-file-")?;
+    let mut guard = UnlinkOnDrop(Some(tmp_path.clone()));
+    file.write_all(contents)?;
+    deadbolt_os::fs::sync_file(&file)?;
+    drop(file);
+    deadbolt_os::fs::replace_file_atomic(&tmp_path, path)?;
+    guard.0 = None;
     Ok(())
 }
 
@@ -123,8 +186,16 @@ mod tests {
         let out = dir.path().join("out.pdf");
         write(&value, &out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"%PDF-1.7");
-        let mode = std::fs::metadata(&out).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            assert!(deadbolt_os::fs::has_protected_private_dacl(&out).unwrap());
+            assert!(deadbolt_os::fs::is_not_content_indexed(&out).unwrap());
+        }
         assert!(matches!(
             write("scan.pdf", &out),
             Err(FileError::NoContents)
@@ -137,5 +208,45 @@ mod tests {
         assert!(matches!(error, FileError::TooLarge(_)), "{error:?}");
         assert!(error.to_string().contains("10 MiB"));
         assert!(matches!(read(dir.path()), Err(FileError::NotAFile(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_preserves_protected_dacl_not_indexed_and_rejects_ads() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("secret.key");
+        // Pre-create with default inherited ACLs and without NOT_CONTENT_INDEXED.
+        std::fs::write(&out, b"old-public").unwrap();
+        let val = value("secret.key", b"new-private");
+        write(&val, &out).unwrap();
+
+        assert_eq!(std::fs::read(&out).unwrap(), b"new-private");
+        assert!(
+            deadbolt_os::fs::has_protected_private_dacl(&out).unwrap(),
+            "atomic replace must preserve protected NTFS DACL"
+        );
+        assert!(
+            deadbolt_os::fs::is_not_content_indexed(&out).unwrap(),
+            "atomic replace must preserve FILE_ATTRIBUTE_NOT_CONTENT_INDEXED"
+        );
+        // No stray `.deadbolt-file-*` sibling remains.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".deadbolt-file-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "stray temp files: {leftovers:?}");
+
+        // Reject NTFS Alternate Data Stream (`:` in final component).
+        let ads = dir.path().join("secret.key:hidden");
+        let err = write(&val, &ads).unwrap_err();
+        assert!(
+            matches!(err, FileError::Write(_, ref io_err) if io_err.kind() == io::ErrorKind::InvalidInput),
+            "{err:?}"
+        );
     }
 }

@@ -184,6 +184,10 @@ impl TaintTable {
                 | WalkEnd::PidReused
                 | WalkEnd::Unreadable { pid: 1 },
             ) => Taint::Clean,
+            #[cfg(windows)]
+            ControlFlow::Continue(WalkEnd::ParentGone) => Taint::Clean,
+            #[cfg(not(windows))]
+            ControlFlow::Continue(WalkEnd::ParentGone) => Taint::Unknown,
             ControlFlow::Continue(
                 WalkEnd::StartMismatch
                 | WalkEnd::Unreadable { .. }
@@ -337,6 +341,7 @@ impl Daemon {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod screen_tests;
 
 #[cfg(test)]
@@ -662,6 +667,7 @@ mod tests {
     fn this_process_reads_its_own_facts() {
         let me = std::process::id();
         let facts = OsProcesses.facts(me).unwrap();
+        #[cfg(unix)]
         assert_eq!(facts.ppid, std::os::unix::process::parent_id());
         let mut table = TaintTable::default();
         let parent = OsProcesses.facts(facts.ppid).unwrap();

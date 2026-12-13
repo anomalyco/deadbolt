@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: Anomaly.Deadbolt
+PackageVersion: "@VERSION@"
+PackageLocale: en-US
+Publisher: Anomaly
+PublisherUrl: https://anoma.ly
+PublisherSupportUrl: https://github.com/anomalyco/deadbolt/issues
+PackageName: Deadbolt
+PackageUrl: https://deadbolt.pw
+License: MIT
+LicenseUrl: https://github.com/anomalyco/deadbolt/blob/production/LICENSE
+ShortDescription: Decentralized, local-first password manager
+Description: >-
+  Deadbolt is a local-first password manager with end-to-end encrypted
+  peer-to-peer and blind remote sync, a background daemon, browser
+  extension integration, and a native desktop app.
+Moniker: deadbolt
+Tags:
+  - password-manager
+  - security
+  - cli
+  - encryption
+  - passkeys
+ReleaseNotesUrl: https://github.com/anomalyco/deadbolt/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

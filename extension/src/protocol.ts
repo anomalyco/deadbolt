@@ -240,11 +240,25 @@ function cleanOrigin(v: unknown): string | null {
 function parseBrowserLogin(raw: unknown): BrowserLogin | null {
   if (!isObject(raw) || typeof raw.step !== "string" || typeof raw.request !== "string" || !LOGIN_REQUEST.test(raw.request)) return null
   switch (raw.step) {
+    case "password-probe":
     case "preflight": {
       const origin = cleanOrigin(raw.origin)
       return origin && typeof raw.conn === "number" && Number.isSafeInteger(raw.conn) && raw.conn >= 1
-        ? { step: "preflight", request: raw.request, origin, conn: raw.conn }
+        ? { step: raw.step, request: raw.request, origin, conn: raw.conn }
         : null
+    }
+    case "password-prepare":
+    case "password-fill": {
+      const origin = cleanOrigin(raw.origin)
+      const document = str(raw.document, 256)
+      if (!origin?.startsWith("https://") || !document || typeof raw.tab !== "number" || !Number.isSafeInteger(raw.tab) || raw.tab < 0) return null
+      const target = { request: raw.request, origin, tab: raw.tab, document }
+      if (raw.step === "password-prepare") {
+        const username = str(raw.username, 384)
+        return username !== undefined && typeof raw.create === "boolean" ? { ...target, step: raw.step, username, create: raw.create } : null
+      }
+      const password = str(raw.password, 256)
+      return password ? { ...target, step: raw.step, password } : null
     }
     case "focus": {
       const origin = cleanOrigin(raw.origin)

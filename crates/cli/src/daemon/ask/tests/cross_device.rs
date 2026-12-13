@@ -110,7 +110,8 @@ pub(super) async fn pair_daemons(
 
 pub(super) fn enable_mock_touch_id_with_key(daemon: &Arc<Daemon>) -> (Arc<AtomicUsize>, [u8; 32]) {
     let key = crate::disk::generate_biometric_key().unwrap();
-    let mut token = b"DBSE\x01\x01".to_vec();
+    let mut token = Vec::from(crate::daemon::biometric::MAGIC.as_slice());
+    token.extend_from_slice(&[1, 1]);
     token.extend_from_slice(&super::super::super::session::now().to_le_bytes());
     token.extend_from_slice(b"payload");
     daemon

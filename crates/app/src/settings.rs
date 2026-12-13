@@ -661,8 +661,20 @@ fn timeout_words(secs: Option<u64>) -> String {
 fn method_words(method: UnlockMethod) -> &'static str {
     match method {
         UnlockMethod::Passphrase => "Off",
-        UnlockMethod::TouchId => "Touch ID",
-        UnlockMethod::DeviceSession => "With this Mac",
+        UnlockMethod::TouchId => {
+            if cfg!(windows) {
+                "Windows Hello"
+            } else {
+                "Touch ID"
+            }
+        }
+        UnlockMethod::DeviceSession => {
+            if cfg!(target_os = "macos") {
+                "With this Mac"
+            } else {
+                "With this PC"
+            }
+        }
     }
 }
 

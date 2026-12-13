@@ -220,12 +220,16 @@ fn a_brokered_command_holds_only_placeholders() {
     });
 
     let env = std::fs::read_to_string(a.path("env.txt")).unwrap();
-    for secret in [TOKEN, AWS_KEY, AWS_SECRET, "an-inherited-token"] {
+    for secret in [TOKEN, AWS_KEY, AWS_SECRET, "an-inherited-token", PASSPHRASE] {
         assert!(
             !env.contains(secret),
             "the command's environment holds a secret"
         );
     }
+    assert!(
+        !env.contains("DEADBOLT_PASSPHRASE="),
+        "deadbolt run child env leaked DEADBOLT_PASSPHRASE"
+    );
     let placeholder = env_var(&env, "OPENAI_API_KEY");
     assert!(
         placeholder.starts_with("db_ph_") && placeholder.len() == 38,
@@ -352,6 +356,10 @@ fi
     );
     let env = std::fs::read_to_string(a.path("ask-env.txt")).unwrap();
     assert!(!env.contains(TOKEN), "child env leaked raw token");
+    assert!(
+        !env.contains("DEADBOLT_PASSPHRASE=") && !env.contains(PASSPHRASE),
+        "deadbolt ask child env leaked DEADBOLT_PASSPHRASE"
+    );
     assert!(env_var(&env, "OPENAI_API_KEY").starts_with("db_ph_"));
     assert_eq!(
         std::fs::read_to_string(a.path("ask-body.txt")).unwrap(),

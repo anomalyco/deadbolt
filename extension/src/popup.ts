@@ -6,7 +6,7 @@
 // pages whose fields can't be filled: the host copies those itself, marked as
 // a secret and cleared after a while.
 
-import type { FormsChanged, PickReply, PopupForms, PopupReply, Status, StatusChanged } from "./messages"
+import { ownVault, type FormsChanged, type PickReply, type PopupForms, type PopupReply, type Status, type StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
 import { h, icon, monogram, send } from "./ui/dom"
@@ -19,6 +19,14 @@ import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
 import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store"
 import { siteTile } from "./ui/site-icon"
+import { deviceBody, deviceFooter } from "./ui/device-popup"
+
+/**
+ * A build-time constant (scripts/build.ts): true only in the fake-host e2e
+ * build, whose vault is behind a native host. Every other build's vault is
+ * this extension's own, and the native host's screens drop out of it.
+ */
+declare const DEADBOLT_NATIVE: boolean
 
 const root = document.getElementById("app")!
 document.head.append(h("style", {}, MORPH_CSS))
@@ -120,7 +128,7 @@ async function openApp() {
       window.close()
       return
     }
-    showOpenHelp()
+    if (DEADBOLT_NATIVE) showOpenHelp()
   } finally {
     openingApp = false
   }
@@ -189,6 +197,14 @@ function para(...parts: Array<Node | string>): HTMLElement {
 }
 
 function statusBody(status: Status): HTMLElement | null {
+  if (DEADBOLT_NATIVE && !ownVault(status)) return nativeStatusBody(status)
+  // This extension's own vault: set up and unlocked here.
+  if (status.state === "connecting") return state("Connecting to Deadbolt…")
+  return deviceBody(status, () => void render(true)) ?? null
+}
+
+/** The fake-host e2e build's screens: a vault behind `deadbolt browser-host`. */
+function nativeStatusBody(status: Status): HTMLElement | null {
   switch (status.state) {
     case "connecting":
       return state("Connecting to Deadbolt…")
@@ -451,6 +467,7 @@ async function render(changed = false) {
 /** What was last painted, for a repaint that asks the background nothing. */
 let painted: PopupReply | null = null
 let paintedState: Status["state"] = "connecting"
+let paintedSettings = false
 
 function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
@@ -465,6 +482,8 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
   const first = rendered === ""
+  const switchedView = !first && settingsOpen !== paintedSettings
+  paintedSettings = settingsOpen
   rendered = key
   // Built only for a paint that happens: Settings takes Record's one row, and a login's tile its one reveal.
   const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
@@ -473,7 +492,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // unreachable helper never answers (bg/host.ts openApp): those states say
   // how to install it instead. Locked and not set up have their own button.
   // Settings ends in its own Done: one footer at a time.
-  const canOpen = !settingsOpen && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
+  const canOpen = !settingsOpen && !ownVault(status) && status.state !== "not-installed" && status.state !== "disconnected" && status.state !== "locked" && status.state !== "not-set-up" && status.state !== "stopped"
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
@@ -482,6 +501,9 @@ function paint(reply: PopupReply | null, changed: boolean) {
 
   const oldBody = root.querySelector<HTMLElement>(".body")
   const oldTop = oldBody?.offsetTop ?? 0
+  const prevScrollY = switchedView ? window.scrollY : 0
+  // Re-attaching oldBody resets its scrollable lists' scrollTop to 0 unless saved.
+  const oldListScrolls = oldBody ? [...oldBody.querySelectorAll<HTMLElement>(".list")].map((el) => [el, el.scrollTop] as const) : []
   const body2 = h(
     "div",
     { class: "body" },
@@ -496,7 +518,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
             reply?.offer ? offerCard(reply.offer, tabId, () => void render(true)) : null,
             body,
             reply?.savingOff && !reply.offer ? savingOffLine(reply.savingOff, tabId, () => void render(true)) : null,
-            openHelp ? openHelpNote(openHelp.why) : null,
+            DEADBOLT_NATIVE && openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
   root.replaceChildren(
@@ -505,7 +527,9 @@ function paint(reply: PopupReply | null, changed: boolean) {
     ...(reply?.unreachable && !settingsOpen ? [refreshBar()] : []),
     body2,
     ...(open ? [h("footer", { class: "bottom" }, open)] : []),
+    ...(ownVault(status) && status.state === "ready" && !settingsOpen ? [deviceFooter(() => void render(true))] : []),
   )
+  if (switchedView && prevScrollY > 0 && typeof window.scrollTo === "function") window.scrollTo(0, 0)
   // Keyboard focus stays on the button that repainted the popup, not on the page's body.
   if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })
   refocus = null
@@ -519,8 +543,9 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // on the same frame, never waiting for the exit.
   if (first || !oldBody) return
   oldBody.classList.add("leaving")
-  oldBody.style.top = `${oldTop}px`
+  oldBody.style.top = `${oldTop - prevScrollY}px`
   root.append(oldBody)
+  for (const [el, top] of oldListScrolls) if (top > 0) el.scrollTop = top
   const out = animateTo(oldBody, reducedMotion() ? { opacity: "0" } : { opacity: "0", filter: "blur(4px)", transform: "scale(0.96)" }, 0.25, { fill: false })
   if (out) out.finished.then(() => oldBody.remove(), () => oldBody.remove())
   else oldBody.remove()

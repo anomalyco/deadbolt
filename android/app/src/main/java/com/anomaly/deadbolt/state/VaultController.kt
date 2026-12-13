@@ -2,8 +2,8 @@ package com.anomaly.deadbolt.state
 
 import android.app.Application
 import android.content.Context
-import android.os.Build
 import androidx.fragment.app.FragmentActivity
+import com.anomaly.deadbolt.autofill.AutofillKeyStore
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
 import com.anomaly.deadbolt.service.IrohReachabilityService
 import com.anomaly.deadbolt.util.SecureClipboard
@@ -16,140 +16,109 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.deadbolt_mobile.MobileApprovalChoice
+import uniffi.deadbolt_mobile.MobileDeviceInfo
 import uniffi.deadbolt_mobile.MobileException
 import uniffi.deadbolt_mobile.MobileFieldInput
 import uniffi.deadbolt_mobile.MobileItemDetail
 import uniffi.deadbolt_mobile.MobileItemSchema
 import uniffi.deadbolt_mobile.MobileItemSummary
-import uniffi.deadbolt_mobile.MobileNetworkStatus
-import uniffi.deadbolt_mobile.MobilePairingHandle
 import uniffi.deadbolt_mobile.MobilePassphraseCheck
 import uniffi.deadbolt_mobile.MobilePendingApproval
 import uniffi.deadbolt_mobile.MobileSession
 import uniffi.deadbolt_mobile.MobileTotp
-import uniffi.deadbolt_mobile.MobileVaultInfo
 import uniffi.deadbolt_mobile.mobileBiometricToken
 import uniffi.deadbolt_mobile.mobileCheckPassphraseStrength
-import uniffi.deadbolt_mobile.mobileClearBiometric
-import uniffi.deadbolt_mobile.mobileGeneratePassword
 import uniffi.deadbolt_mobile.mobileIsInitialized
 import uniffi.deadbolt_mobile.mobileItemSchemas
-
-enum class Phase { Starting, Onboarding, Locked, Unlocked }
-
-data class PairingUi(
-    val code: String,
-    val expiresUnix: ULong,
-    val status: String,
-    val onboarding: Boolean,
-    val joined: Boolean = false,
-    val failed: Boolean = false,
-)
-
-data class VaultUiState(
-    val phase: Phase = Phase.Starting,
-    val busy: Boolean = false,
-    val error: String? = null,
-    val message: String? = null,
-    val initialized: Boolean = false,
-    val vaults: List<MobileVaultInfo> = emptyList(),
-    val selectedVaultId: String? = null,
-    val items: List<MobileItemSummary> = emptyList(),
-    val query: String = "",
-    val network: MobileNetworkStatus? = null,
-    val networkBusy: Boolean = false,
-    val stayReachable: Boolean = false,
-    val approvals: List<MobilePendingApproval> = emptyList(),
-    val biometricEnrolled: Boolean = false,
-    val biometricAvailability: BiometricKeyStore.Availability = BiometricKeyStore.Availability.NoHardware,
-    val deviceName: String = "",
-    val syncing: Boolean = false,
-) {
-    val selectedVault: MobileVaultInfo?
-        get() = vaults.firstOrNull { it.id == selectedVaultId }
-            ?: vaults.firstOrNull { it.isDefault }
-            ?: vaults.firstOrNull()
-
-    val networkOnline: Boolean get() = network?.running == true
-}
 
 /**
  * The app's single state holder: owns the unlocked MobileSession, runs every
  * blocking FFI call on Dispatchers.IO, and exposes one StateFlow to Compose.
+ * Item, import, pairing, sync, biometric and approval work is delegated to
+ * helpers that call back through the internal hooks here, so the UI only ever
+ * talks to this class.
  */
-class VaultController(private val app: Application) {
-
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
+class VaultController(internal val app: Application) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = app.getSharedPreferences("deadbolt.ui", Context.MODE_PRIVATE)
-    private val biometrics = BiometricKeyStore(app)
-
+    internal val biometrics = BiometricKeyStore(app)
+    internal val autofillKeyStore = AutofillKeyStore(app)
     val dataDir: String = java.io.File(app.filesDir, "deadbolt").absolutePath
 
     private val _state = MutableStateFlow(VaultUiState(stayReachable = prefs.getBoolean(KEY_STAY, false)))
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
+    internal val current: VaultUiState get() = _state.value
+    internal fun update(transform: (VaultUiState) -> VaultUiState) {
+        _state.update(transform)
+    }
 
+    internal val detailFlow = MutableStateFlow<MobileItemDetail?>(null)
+    val detail: StateFlow<MobileItemDetail?> = detailFlow.asStateFlow()
+    internal val totpFlow = MutableStateFlow<MobileTotp?>(null)
+    val totp: StateFlow<MobileTotp?> = totpFlow.asStateFlow()
     private val _recoveryKit = MutableStateFlow<String?>(null)
     val recoveryKit: StateFlow<String?> = _recoveryKit.asStateFlow()
+    internal val pairingFlow = MutableStateFlow<PairingUi?>(null)
+    val pairing: StateFlow<PairingUi?> = pairingFlow.asStateFlow()
+    internal val leaveFlow = MutableStateFlow<LeaveUi?>(null)
+    val leave: StateFlow<LeaveUi?> = leaveFlow.asStateFlow()
 
-    private val _pairing = MutableStateFlow<PairingUi?>(null)
-    val pairing: StateFlow<PairingUi?> = _pairing.asStateFlow()
-
-    private val _detail = MutableStateFlow<MobileItemDetail?>(null)
-    val detail: StateFlow<MobileItemDetail?> = _detail.asStateFlow()
-
-    private val _totp = MutableStateFlow<MobileTotp?>(null)
-    val totp: StateFlow<MobileTotp?> = _totp.asStateFlow()
-
-    private var session: MobileSession? = null
-    private var pollJob: Job? = null
-    private var totpJob: Job? = null
+    internal var session: MobileSession? = null
     private var searchJob: Job? = null
-    private var joinJob: Job? = null
-    private var pairingHandle: MobilePairingHandle? = null
-
+    private var pendingOtpRawUri: String? = null
     private var schemasCache: List<MobileItemSchema>? = null
+
+    internal val itemsOps = VaultItemsOps(this)
+    internal val importOps = VaultImportOps(this)
+    internal val pairingOps = VaultPairingOps(this)
+    internal val syncOps = VaultSyncOps(this)
+    internal val approvalOps = VaultApprovalOps(this)
+    internal val biometricOps = VaultBiometricOps(this)
 
     init {
         scope.launch { bootstrap() }
     }
 
     private suspend fun bootstrap() {
-        val initialized = runCatching { mobileIsInitialized(dataDir) }.getOrDefault(false)
+        val initialized = withContext(Dispatchers.IO) { runCatching { mobileIsInitialized(dataDir) }.getOrDefault(false) }
         var enrolled = false
         if (initialized) {
-            val token = runCatching { mobileBiometricToken(dataDir) }.getOrNull()
-            enrolled = token != null && biometrics.isEnrolled()
-            if (token == null && biometrics.isEnrolled()) biometrics.clear()
+            enrolled = withContext(Dispatchers.IO) {
+                val token = runCatching { mobileBiometricToken(dataDir) }.getOrNull()
+                if (token == null && biometrics.isEnrolled()) biometrics.clear()
+                token != null && biometrics.isEnrolled()
+            }
         }
+        val availability = withContext(Dispatchers.IO) { biometrics.availability() }
+        val now = nowUnix()
+        val autofill = withContext(Dispatchers.IO) { autofillKeyStore.hasUsableVaults(now) }
+        val autofillCount = withContext(Dispatchers.IO) { autofillKeyStore.listManifests().size }
         _state.update {
             it.copy(
                 phase = if (initialized) Phase.Locked else Phase.Onboarding,
                 initialized = initialized,
                 biometricEnrolled = enrolled,
-                biometricAvailability = biometrics.availability(),
+                biometricAvailability = availability,
+                autofillAvailable = autofill,
+                autofillVaultCount = autofillCount,
                 stayReachable = it.stayReachable && initialized,
             )
         }
     }
 
     // ---------------------------------------------------------------- setup
-
     fun createVault(vaultName: String, deviceName: String, passphrase: String) = launchAction {
-        val existing = session
-        if (existing == null) {
-            val created = withContext(Dispatchers.IO) {
+        if (session == null) {
+            session = withContext(Dispatchers.IO) {
                 MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
             }
-            session = created
+            _state.update { it.copy(deviceInitialized = true) }
         }
         val s = session ?: return@launchAction
-        val vaultNameTrimmed = vaultName.trim().ifBlank { "Personal" }
-        val created = withContext(Dispatchers.IO) { s.createVault(vaultNameTrimmed) }
+        val created = withContext(Dispatchers.IO) { s.createVault(vaultName.trim().ifBlank { "personal" }) }
         _recoveryKit.value = created.recoveryKit
         finishUnlock(s)
     }
@@ -157,10 +126,11 @@ class VaultController(private val app: Application) {
     /** Creates another vault while already unlocked (empty-state action). */
     fun createAdditionalVault(vaultName: String) = launchAction {
         val s = session ?: return@launchAction
-        val created = withContext(Dispatchers.IO) { s.createVault(vaultName.trim().ifBlank { "Personal" }) }
+        val created = withContext(Dispatchers.IO) { s.createVault(vaultName.trim().ifBlank { "personal" }) }
         _recoveryKit.value = created.recoveryKit
-        refreshVaults(s, select = created.vault.id)
-        refreshItemsInternal()
+        refreshVaultsNow(s, select = created.vault.id)
+        itemsOps.refreshNow()
+        refreshDevicesInternal()
     }
 
     fun acknowledgeRecoveryKit() {
@@ -174,21 +144,16 @@ class VaultController(private val app: Application) {
     }
 
     fun unlockBiometric(activity: FragmentActivity) = launchAction {
-        val wrapped = biometrics.readWrappedKey()
+        val wrapped = withContext(Dispatchers.IO) { biometrics.readWrappedKey() }
             ?: throw BiometricKeyStore.Unavailable("Biometric unlock is not set up. Use your passphrase.")
-        val cipher = biometrics.newDecryptCipher(wrapped.iv)
+        val cipher = withContext(Dispatchers.IO) { biometrics.newDecryptCipher(wrapped.iv) }
         val authed = withContext(Dispatchers.Main) {
-            biometrics.authenticateCrypto(
-                activity,
-                cipher,
-                "Unlock Deadbolt",
-                "Use biometrics to open your vault",
-            )
+            biometrics.authenticateCrypto(activity, cipher, "Unlock Deadbolt", "Use biometrics to open your vault")
         }
         val key = try {
             authed.doFinal(wrapped.ciphertext)
         } catch (e: Throwable) {
-            biometrics.clear()
+            withContext(Dispatchers.IO) { biometrics.clear() }
             _state.update { it.copy(biometricEnrolled = false) }
             throw BiometricKeyStore.Unavailable("Biometric unlock was reset. Unlock with your passphrase.")
         }
@@ -201,10 +166,15 @@ class VaultController(private val app: Application) {
         finishUnlock(s)
     }
 
-    private suspend fun finishUnlock(s: MobileSession) {
+    // A lock, or a second unlock, during any of these steps must win: the
+    // vaults listed here belong to a session that may already be gone.
+    internal suspend fun finishUnlock(s: MobileSession) {
         val vaults = withContext(Dispatchers.IO) { s.listVaults() }
+        if (session !== s) return
         val selected = vaults.firstOrNull { it.isDefault }?.id ?: vaults.firstOrNull()?.id
         val deviceName = runCatching { withContext(Dispatchers.IO) { s.deviceName() } }.getOrDefault("")
+        if (session !== s) return
+        syncOps.reset()
         _state.update {
             it.copy(
                 phase = Phase.Unlocked,
@@ -212,78 +182,140 @@ class VaultController(private val app: Application) {
                 vaults = vaults,
                 selectedVaultId = selected,
                 deviceName = deviceName,
+                deviceInitialized = true,
                 busy = false,
+                syncing = false,
                 error = null,
             )
         }
-        refreshItemsInternal()
-        startPolling()
-        if (_state.value.stayReachable) startReachability()
+        itemsOps.refreshNow()
+        refreshDevicesInternal()
+        if (session !== s) return
+        syncOps.repackAutofillVaults()
+        if (session !== s) return
+        syncOps.startPolling()
+        pendingOtpRawUri?.let { raw ->
+            pendingOtpRawUri = null
+            itemsOps.handleIncomingOtpUri(raw)
+        }
+        if (_state.value.stayReachable) {
+            syncOps.startReachability()
+        } else {
+            scope.launch { syncOps.ensureForegroundNetwork(s) }
+        }
+        scope.launch { syncOps.syncPeers(quiet = true) }
     }
 
     fun lock() {
         lockInternal()
     }
 
-    private fun lockInternal() {
-        pollJob?.cancel()
-        pollJob = null
-        totpJob?.cancel()
-        totpJob = null
+    internal fun lockInternal() {
         searchJob?.cancel()
-        _detail.value = null
-        _totp.value = null
-        _approvalsSeen = emptySet()
+        searchJob = null
+        syncOps.reset()
+        itemsOps.closeDetail()
+        leaveFlow.value = null
+        pairingOps.cancelPairing()
+        importOps.wipePlan()
+        approvalOps.reset()
+        SecureClipboard.clearNow(app)
         val s = session
         session = null
         IrohReachabilityService.stop(app)
-        scope.launch { runCatching { s?.lock() } }
+        if (s != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { s.lock() }
+                runCatching { s.close() }
+            }
+        }
         _state.update {
             it.copy(
                 phase = Phase.Locked,
                 items = emptyList(),
+                devices = emptyList(),
                 approvals = emptyList(),
                 network = null,
                 networkBusy = false,
                 busy = false,
+                syncing = false,
+                deletedItems = emptyList(),
+                deletedCount = 0,
+                pendingOtpLink = null,
+                otpSuggestions = emptyList(),
+                approvalsError = null,
+                importState = ImportUiState(),
             )
         }
     }
 
     // --------------------------------------------------------------- vaults
 
+    // The vault switcher's choice selects items, devices and settings, and
+    // stays the default for the next unlock.
     fun selectVault(id: String) {
         if (_state.value.selectedVaultId == id) return
-        _state.update { it.copy(selectedVaultId = id, items = emptyList()) }
-        scope.launch { refreshItemsInternal() }
+        _state.update { it.copy(selectedVaultId = id, items = emptyList(), devices = emptyList()) }
+        scope.launch {
+            itemsOps.refreshNow()
+            refreshDevicesInternal()
+            session?.let { s -> withContext(Dispatchers.IO) { runCatching { s.setDefaultVault(id) } } }
+        }
     }
 
-    private suspend fun refreshVaults(s: MobileSession, select: String? = null) {
+    fun renameVault(name: String) = launchAction {
+        val s = session ?: return@launchAction
+        val id = _state.value.selectedVault?.id ?: return@launchAction
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed == _state.value.selectedVault?.name) return@launchAction
+        withContext(Dispatchers.IO) { s.renameVault(id, trimmed) }
+        refreshVaultsNow(s)
+        syncOps.syncPeers(quiet = true)
+    }
+
+    fun refreshDevices() {
+        scope.launch { refreshDevicesInternal() }
+    }
+
+    internal suspend fun refreshDevicesInternal() {
+        val s = session ?: return
+        val vault = _state.value.selectedVault?.id
+        if (vault == null) {
+            _state.update { it.copy(devices = emptyList()) }
+            return
+        }
+        val devices = withContext(Dispatchers.IO) { runCatching { s.listDevices(vault) } }.getOrElse {
+            if (it is MobileException.Locked && session === s) lockInternal()
+            emptyList()
+        }
+        _state.update { if (it.selectedVault?.id == vault && session === s) it.copy(devices = devices) else it }
+    }
+
+    fun removeDevice(device: MobileDeviceInfo) = launchAction {
+        val s = session ?: return@launchAction
+        val vault = _state.value.selectedVault?.id ?: return@launchAction
+        withContext(Dispatchers.IO) { s.removeDevice(vault, device.id, false, null) }
+        refreshVaultsNow(s)
+        refreshDevicesInternal()
+        syncOps.syncPeers(quiet = true)
+    }
+
+    internal suspend fun refreshVaultsNow(s: MobileSession, select: String? = null) {
         val vaults = withContext(Dispatchers.IO) { runCatching { s.listVaults() }.getOrDefault(emptyList()) }
+        if (session !== s) return
         _state.update {
+            val kept = it.selectedVaultId?.takeIf { id -> vaults.any { v -> v.id == id } }
             it.copy(
                 vaults = vaults,
-                selectedVaultId = select ?: it.selectedVaultId ?: vaults.firstOrNull()?.id,
+                selectedVaultId = select ?: kept ?: (vaults.firstOrNull { v -> v.isDefault } ?: vaults.firstOrNull())?.id,
+                items = if (vaults.isEmpty()) emptyList() else it.items,
+                devices = if (vaults.isEmpty()) emptyList() else it.devices,
             )
         }
     }
 
     fun refreshItems() {
-        scope.launch { refreshItemsInternal() }
-    }
-
-    private suspend fun refreshItemsInternal() {
-        val s = session ?: return
-        val snapshot = _state.value
-        val words = snapshot.query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        val items = withContext(Dispatchers.IO) {
-            runCatching { s.listItems(snapshot.selectedVaultId, words, null, emptyList(), false, false) }
-                .getOrElse {
-                    if (it is MobileException.Locked) lockInternal()
-                    emptyList()
-                }
-        }
-        _state.update { it.copy(items = items) }
+        itemsOps.refreshItems()
     }
 
     fun setQuery(query: String) {
@@ -291,106 +323,75 @@ class VaultController(private val app: Application) {
         searchJob?.cancel()
         searchJob = scope.launch {
             delay(220)
-            refreshItemsInternal()
+            itemsOps.refreshNow()
         }
     }
 
     // ---------------------------------------------------------------- items
+    fun setKindFilter(kind: String?) = itemsOps.setKindFilter(kind)
+    fun setTagFilter(tag: String?) = itemsOps.setTagFilter(tag)
+    fun clearFilters() = itemsOps.clearFilters()
+    fun toggleFavorite(item: MobileItemSummary) = itemsOps.toggleFavorite(item)
+    fun toggleFavorite(item: MobileItemDetail) = itemsOps.updateItem(
+        itemId = item.id,
+        name = null,
+        setFields = emptyList(),
+        unsetFields = emptyList(),
+        favorite = !item.favorite,
+    )
+    fun loadDeletedItems() = itemsOps.loadDeletedItems()
+    fun openItem(item: MobileItemSummary) = itemsOps.openItem(item.id)
+    fun openItem(itemId: String, deleted: Boolean = false) = itemsOps.openItem(itemId, deleted)
+    fun openDeletedItem(itemId: String) = itemsOps.openDeletedItem(itemId)
+    fun closeItem() = itemsOps.closeDetail()
+    fun restoreItem(itemId: String) = itemsOps.restoreItem(itemId)
 
-    fun openItem(item: MobileItemSummary) {
-        scope.launch {
-            val s = session ?: return@launch
-            val vault = _state.value.selectedVaultId
-            val detail = withContext(Dispatchers.IO) {
-                runCatching { s.getItem(vault, item.id, false) }.getOrNull()
-            }
-            _detail.value = detail
-            detail?.let { startTotpTicker(it) }
-        }
-    }
-
-    fun closeItem() {
-        totpJob?.cancel()
-        totpJob = null
-        _detail.value = null
-        _totp.value = null
-    }
-
-    private fun startTotpTicker(detail: MobileItemDetail) {
-        totpJob?.cancel()
-        _totp.value = null
-        if (!detail.hasTotp) return
-        totpJob = scope.launch {
-            while (isActive) {
-                val s = session ?: break
-                val vault = _state.value.selectedVaultId
-                val code = runCatching {
-                    withContext(Dispatchers.IO) { s.itemTotp(vault, detail.id, 0uL) }
-                }.getOrNull()
-                if (code == null) {
-                    _totp.value = null
-                    delay(2000)
-                } else {
-                    _totp.value = code
-                    delay(1000)
-                }
-            }
-        }
-    }
-
-    fun saveItem(
-        existing: MobileItemDetail?,
+    fun createItem(
         kind: String,
-        name: String,
-        fields: Map<String, String>,
-    ) = launchAction {
-        val s = session ?: return@launchAction
-        val vault = _state.value.selectedVaultId
-        val inputs = fields.entries
-            .filter { it.value.isNotBlank() }
-            .map { MobileFieldInput(it.key, it.value) }
-        if (existing == null) {
-            withContext(Dispatchers.IO) {
-                s.createItem(vault, kind, name.trim().ifBlank { null }, inputs, false, emptyList())
-            }
-        } else {
-            val kept = inputs.map { it.name }.toSet()
-            val unset = existing.fields.map { it.name }.filterNot { it in kept }
-            withContext(Dispatchers.IO) {
-                s.updateItem(
-                    vault,
-                    existing.id,
-                    name.trim().ifBlank { null },
-                    inputs,
-                    unset,
-                    null,
-                    emptyList(),
-                    emptyList(),
-                )
-            }
-        }
-        _state.update { it.copy(message = "Saved") }
-        refreshItemsInternal()
-        val open = _detail.value
-        if (open != null) {
-            val refreshed = withContext(Dispatchers.IO) {
-                runCatching { s.getItem(vault, open.id, false) }.getOrNull()
-            }
-            if (refreshed != null) {
-                _detail.value = refreshed
-                startTotpTicker(refreshed)
-            }
-        }
-    }
+        name: String?,
+        fields: List<MobileFieldInput>,
+        favorite: Boolean = false,
+        tags: List<String> = emptyList(),
+        onSaved: () -> Unit = {},
+    ) = itemsOps.createItem(kind, name, fields, favorite, tags, onSaved)
 
-    fun deleteItem(item: MobileItemDetail) = launchAction {
-        val s = session ?: return@launchAction
-        val vault = _state.value.selectedVaultId
-        withContext(Dispatchers.IO) { s.deleteItem(vault, item.id) }
-        closeItem()
-        _state.update { it.copy(message = "Moved to trash") }
-        refreshItemsInternal()
-    }
+    fun updateItem(
+        itemId: String,
+        name: String?,
+        setFields: List<MobileFieldInput>,
+        unsetFields: List<String>,
+        favorite: Boolean? = null,
+        addTags: List<String> = emptyList(),
+        removeTags: List<String> = emptyList(),
+        onSaved: () -> Unit = {},
+    ) = itemsOps.updateItem(itemId, name, setFields, unsetFields, favorite, addTags, removeTags, onSaved)
+
+    fun deleteItem(itemId: String) = itemsOps.deleteItem(itemId)
+    fun deleteItem(item: MobileItemDetail) = itemsOps.deleteItem(item.id)
+    fun saveItem(existing: MobileItemDetail?, kind: String, name: String, fields: Map<String, String>) =
+        itemsOps.saveItem(existing, kind, name, fields)
+    /** Every live login, whatever the list's search and kind filters hide. */
+    fun listAllLiveLogins(): List<MobileItemSummary> = current.allLogins
+    fun copyPrimaryField(item: MobileItemSummary) = itemsOps.copyPrimaryField(item)
+    fun copyField(item: MobileItemSummary, fieldName: String) = itemsOps.copyField(item, fieldName)
+    fun copyTotpCode(item: MobileItemSummary) = itemsOps.copyTotpCode(item)
+    suspend fun generatePassword(length: UInt): String? = itemsOps.generatePassword(length)
+    suspend fun generatePassword(length: Int = 24, symbols: Boolean = true, url: String? = null): String? =
+        itemsOps.generatePassword(length, symbols, url)
+    suspend fun generatePassphrase(words: Int = 4): String? = itemsOps.generatePassphrase(words)
+    fun parseOtpUri(raw: String): Result<ParsedOtpUi> = itemsOps.parseOtpUri(raw)
+    fun handleIncomingOtpUri(raw: String) = itemsOps.handleIncomingOtpUri(raw)
+    fun dismissPendingOtpLink() = itemsOps.dismissPendingOtpLink()
+    fun saveOtpToExistingLogin(itemId: String, uri: String) = itemsOps.saveOtpToExistingLogin(itemId, uri)
+    fun createLoginWithOtp(name: String, username: String, uri: String) =
+        itemsOps.createLoginWithOtp(name, username, uri)
+
+    // --------------------------------------------------------------- import
+    fun loadImportBytes(bytes: ByteArray) = importOps.loadImportBytes(bytes)
+    fun setImportSkipDuplicates(skip: Boolean) = importOps.setImportSkipDuplicates(skip)
+    fun setImportTargetVault(vaultId: String) = importOps.setImportTargetVault(vaultId)
+    fun runImport() = importOps.runImport()
+    fun clearImport() = importOps.clearImport()
 
     fun itemSchemas(): List<MobileItemSchema> {
         schemasCache?.let { return it }
@@ -399,269 +400,71 @@ class VaultController(private val app: Application) {
         return loaded
     }
 
-    suspend fun generatePassword(length: UInt = 32u): String? = withContext(Dispatchers.IO) {
-        runCatching { mobileGeneratePassword(length, true, null) }.getOrNull()
-    }
-
-    fun checkPassphrase(passphrase: String): MobilePassphraseCheck =
-        mobileCheckPassphraseStrength(passphrase)
+    fun checkPassphrase(passphrase: String): MobilePassphraseCheck = mobileCheckPassphraseStrength(passphrase)
 
     // --------------------------------------------------------------- network
+    fun setStayReachable(enabled: Boolean) = syncOps.setStayReachable(enabled)
+    fun onReachabilityTimeout() = syncOps.onReachabilityTimeout()
+    fun syncPeers(quiet: Boolean = false) = syncOps.syncPeers(quiet)
+    internal fun backgroundPush() = syncOps.backgroundPush()
+    internal suspend fun repackAutofillVaults() = syncOps.repackAutofillVaults()
 
-    fun setStayReachable(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_STAY, enabled).apply()
-        _state.update { it.copy(stayReachable = enabled) }
-        if (enabled) {
-            if (session == null) return
-            IrohReachabilityService.start(app, "Connecting to iroh…")
-            scope.launch {
-                val s = session ?: return@launch
-                try {
-                    val status = withContext(Dispatchers.IO) { s.startNetwork() }
-                    _state.update { it.copy(network = status) }
-                    updateServiceNotification()
-                } catch (e: Throwable) {
-                    prefs.edit().putBoolean(KEY_STAY, false).apply()
-                    _state.update { it.copy(stayReachable = false, network = null) }
-                    IrohReachabilityService.stop(app)
-                    reportError(e)
-                }
+    // ------------------------------------------------------------- deep links
+    fun handleIncomingUri(uriString: String) {
+        val raw = uriString.trim()
+        if (raw.isEmpty()) return
+        if (OtpLinkHelper.looksLikeOtpUri(raw)) {
+            if (session != null && _state.value.phase == Phase.Unlocked) {
+                itemsOps.handleIncomingOtpUri(raw)
+            } else {
+                pendingOtpRawUri = raw
             }
-        } else {
-            IrohReachabilityService.stop(app)
-            scope.launch {
-                val s = session ?: return@launch
-                withContext(Dispatchers.IO) { runCatching { s.stopNetwork() } }
-                _state.update { it.copy(network = null) }
-            }
+        } else if (JoinCode.parse(raw) is JoinCode.Invite) {
+            _state.update { it.copy(pendingJoinUri = raw) }
         }
     }
 
-    private suspend fun startReachability() {
-        IrohReachabilityService.start(app, "Connecting to iroh…")
-        val s = session ?: return
-        runCatching {
-            val status = withContext(Dispatchers.IO) { s.startNetwork() }
-            _state.update { it.copy(network = status) }
-            updateServiceNotification()
-        }.onFailure {
-            prefs.edit().putBoolean(KEY_STAY, false).apply()
-            _state.update { it.copy(stayReachable = false) }
-            IrohReachabilityService.stop(app)
-        }
+    fun consumePendingJoinUri() {
+        _state.update { it.copy(pendingJoinUri = null) }
     }
 
-    fun syncPeers() {
-        val s = session ?: return
-        if (_state.value.syncing) return
-        scope.launch {
-            _state.update { it.copy(syncing = true) }
-            try {
-                val results = withContext(Dispatchers.IO) { s.syncPeers() }
-                val ok = results.count { it.error == null }
-                val received = results.sumOf { it.received.toLong() }
-                val sent = results.sumOf { it.sent.toLong() }
-                _state.update {
-                    it.copy(
-                        syncing = false,
-                        message = if (results.isEmpty()) "No known peers yet"
-                        else "Synced with " + ok + " of " + results.size + " peers · " +
-                            received + " received · " + sent + " sent",
-                    )
-                }
-                refreshItemsInternal()
-            } catch (e: Throwable) {
-                _state.update { it.copy(syncing = false) }
-                reportError(e)
-            }
-        }
+    /** Revealed secrets auto-hide when the app leaves the foreground. */
+    fun onAppBackgrounded() {
+        _state.update { it.copy(secretsHideTick = it.secretsHideTick + 1L) }
     }
 
     // --------------------------------------------------------------- pairing
-
-    // Sets this device up, then joins the vault of the device showing `code`.
-    fun startJoinOnboarding(deviceName: String, passphrase: String, code: String) = launchAction {
-        if (session == null) {
-            val s = withContext(Dispatchers.IO) {
-                MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
-            }
-            session = s
-        }
-        joinWithCode(code)
-    }
-
-    // Add device: shows a code for the selected vault and waits for a new
-    // device to enter it.
-    fun startPairing() = launchAction {
-        beginPairing()
-    }
-
-    // Join a vault: the code another device shows under Add device.
-    fun joinVault(code: String) = launchAction {
-        joinWithCode(code)
-    }
-
-    private suspend fun joinWithCode(code: String) {
-        val s = session ?: return
-        val normalized = code.trim().lowercase().replace(Regex("\\s+"), "-")
-        if (normalized.isBlank()) throw MobileException.InvalidInput("Enter the four-word code")
-        val info = withContext(Dispatchers.IO) { s.joinIroh(normalized) }
-        refreshVaults(s, select = info.id)
-        if (_state.value.phase != Phase.Unlocked) {
-            finishUnlock(s)
-        } else {
-            refreshItemsInternal()
-        }
-        _state.update { it.copy(message = "Joined " + info.name) }
-    }
-
-    private suspend fun beginPairing() {
-        val s = session ?: return
-        cancelPairingInternal()
-        val handle = withContext(Dispatchers.IO) { s.startIrohAdd(_state.value.selectedVaultId) }
-        pairingHandle = handle
-        val code = handle.code()
-        _pairing.value = PairingUi(
-            code = code,
-            expiresUnix = handle.expiresUnix(),
-            status = "Enter it on the new device",
-            onboarding = false,
-        )
-        joinJob = scope.launch {
-            try {
-                val device = withContext(Dispatchers.IO) { handle.waitForDevice() }
-                _pairing.update { it?.copy(status = (device.name ?: device.id) + " joined", joined = true) }
-            } catch (e: Throwable) {
-                _pairing.update {
-                    it?.copy(status = "Pairing ended: " + describeError(e), failed = true)
-                }
-            }
-        }
-    }
-
-    fun cancelPairing() {
-        cancelPairingInternal()
-        _pairing.value = null
-    }
-
-    private fun cancelPairingInternal() {
-        joinJob?.cancel()
-        joinJob = null
-        val handle = pairingHandle
-        pairingHandle = null
-        scope.launch { runCatching { handle?.cancel() } }
-    }
-
+    fun startJoinOnboarding(deviceName: String, code: String) = pairingOps.startJoinOnboarding(deviceName, code)
+    fun finishJoin(passphrase: String) = pairingOps.finishJoin(passphrase)
+    fun cancelJoin() = pairingOps.cancelJoin()
+    fun joinVault(code: String, onResult: (String?) -> Unit) = pairingOps.joinVault(code, onResult)
+    fun startPairing() = pairingOps.startPairing()
+    fun pairingExpired() = pairingOps.pairingExpired()
+    fun removeJoined() = pairingOps.removeJoinedDevice()
+    fun removeJoinedDevice() = pairingOps.removeJoinedDevice()
+    fun cancelPairing() = pairingOps.cancelPairing()
+    fun askLeave() = pairingOps.startLeave()
+    fun closeLeave() = pairingOps.cancelLeave()
+    fun confirmLeave() = pairingOps.confirmLeave()
 
     // -------------------------------------------------------------- biometric
-
-    fun enrollBiometric(activity: FragmentActivity) = launchAction {
-        val s = session ?: return@launchAction
-        if (biometrics.availability() != BiometricKeyStore.Availability.Ready) {
-            throw BiometricKeyStore.Unavailable(
-                "No enrolled fingerprint or face on this device. Add biometrics in Android settings, or keep using your passphrase."
-            )
-        }
-        val enrollment = withContext(Dispatchers.IO) { s.enrollBiometric(BiometricKeyStore.TOKEN) }
-        try {
-            val cipher = biometrics.newEncryptCipher()
-            val authed = withContext(Dispatchers.Main) {
-                biometrics.authenticateCrypto(
-                    activity,
-                    cipher,
-                    "Enable biometric unlock",
-                    "Encrypt this device's vault key with Android Keystore",
-                )
-            }
-            val ciphertext = authed.doFinal(enrollment.wrappingKey)
-            biometrics.saveWrappedKey(authed, ciphertext)
-            withContext(Dispatchers.IO) { s.commitBiometric(enrollment.slotId) }
-            _state.update {
-                it.copy(
-                    biometricEnrolled = true,
-                    biometricAvailability = biometrics.availability(),
-                    message = "Biometric unlock enabled",
-                )
-            }
-        } catch (e: Throwable) {
-            runCatching { withContext(Dispatchers.IO) { s.rollbackBiometric(enrollment.slotId) } }
-            throw e
-        } finally {
-            enrollment.wrappingKey.fill(0)
-        }
-    }
-
-    fun disableBiometric() = launchAction {
-        val s = session ?: return@launchAction
-        withContext(Dispatchers.IO) { s.clearBiometric() }
-        biometrics.clear()
-        _state.update { it.copy(biometricEnrolled = false, message = "Biometric unlock disabled") }
-    }
+    fun enrollBiometric(activity: FragmentActivity) = biometricOps.enroll(activity)
+    fun disableBiometric() = biometricOps.disable()
 
     // ------------------------------------------------------------- approvals
-
-    private var _approvalsSeen: Set<String> = emptySet()
-    private var approvalTargets: Map<String, MobileApprovalChoice> = emptyMap()
-
-    fun selectApprovalTarget(reqId: String, choice: MobileApprovalChoice) {
-        approvalTargets = approvalTargets + (reqId to choice)
-    }
-
-    fun selectedApprovalTarget(reqId: String): MobileApprovalChoice? = approvalTargets[reqId]
-
+    fun selectApprovalTarget(reqId: String, choice: MobileApprovalChoice) = approvalOps.select(reqId, choice)
+    fun selectedApprovalTarget(reqId: String): MobileApprovalChoice? = approvalOps.selected(reqId)
     fun decideApproval(
         activity: FragmentActivity,
         approval: MobilePendingApproval,
         allow: Boolean,
         allowSession: Boolean,
-    ) {
-        scope.launch {
-            try {
-                val s = session ?: return@launch
-                if (allow) {
-                    withContext(Dispatchers.Main) {
-                        biometrics.authenticateForApproval(
-                            activity,
-                            if (allowSession) "Allow for 15 minutes" else "Allow once",
-                            "Verify it is you to approve this cross-device request",
-                        )
-                    }
-                }
-                val chosen = if (approval.isFuzzy) {
-                    listOfNotNull(selectedApprovalTarget(approval.reqId))
-                } else {
-                    emptyList()
-                }
-                withContext(Dispatchers.IO) {
-                    s.decideApproval(
-                        approval.reqId,
-                        allow,
-                        allowSession && allow,
-                        chosen,
-                        allow,
-                        0uL,
-                    )
-                }
-                approvalTargets = approvalTargets - approval.reqId
-                _state.update {
-                    it.copy(
-                        approvals = it.approvals.filterNot { a -> a.reqId == approval.reqId },
-                        message = if (allow) "Approved" else "Denied",
-                    )
-                }
-                updateServiceNotification()
-            } catch (e: BiometricKeyStore.Cancelled) {
-                // User dismissed the biometric prompt: leave the request pending.
-            } catch (e: Throwable) {
-                reportError(e)
-            }
-        }
-    }
+    ) = approvalOps.decide(activity, approval, allow, allowSession)
 
-    // ---------------------------------------------------------------- detail
-
-    fun copySecret(value: String) {
+    fun copySecret(value: String, label: String? = null) {
         SecureClipboard.copy(app, value, scope)
+        val text = if (label.isNullOrBlank()) "Copied" else "$label copied"
+        _state.update { it.copy(message = text) }
     }
 
     fun consumeMessage() {
@@ -672,71 +475,28 @@ class VaultController(private val app: Application) {
         _state.update { it.copy(error = null) }
     }
 
-    // ---------------------------------------------------------------- polling
-
-    private fun startPolling() {
-        pollJob?.cancel()
-        pollJob = scope.launch {
-            while (isActive) {
-                val s = session
-                if (s != null) {
-                    try {
-                        val status = withContext(Dispatchers.IO) { s.networkStatus() }
-                        val approvals = if (status.running) {
-                            withContext(Dispatchers.IO) { s.pendingApprovals(0uL) }
-                        } else {
-                            emptyList()
-                        }
-                        val fresh = approvals.filter { it.reqId !in _approvalsSeen }
-                        if (fresh.isNotEmpty()) {
-                            _approvalsSeen = _approvalsSeen + fresh.map { it.reqId }
-                        }
-                        _state.update { it.copy(network = status, approvals = approvals) }
-                        updateServiceNotification(status, approvals.size)
-                    } catch (e: MobileException.Locked) {
-                        lockInternal()
-                        break
-                    } catch (_: Throwable) {
-                        // Transient network/mailbox error: retry next tick.
-                    }
-                }
-                delay(2000)
-            }
-        }
-    }
-
-    private fun updateServiceNotification(
-        status: MobileNetworkStatus? = _state.value.network,
-        pending: Int = _state.value.approvals.size,
-    ) {
-        if (!_state.value.stayReachable) return
-        val peers = status?.connectedPeers ?: 0u
-        val text = if (pending > 0) {
-            pending.toString() + " approval" + (if (pending == 1) "" else "s") + " waiting · " + peers + " peers"
-        } else {
-            "Reachable · " + peers + " peer" + (if (peers == 1u) "" else "s") + " · waiting for approvals"
-        }
-        IrohReachabilityService.update(app, text)
-    }
-
     // ---------------------------------------------------------------- helpers
-
-    private fun launchAction(block: suspend () -> Unit) {
+    internal fun launchAction(block: suspend () -> Unit) {
         scope.launch {
+            val owner = session
             _state.update { it.copy(busy = true, error = null) }
             try {
                 block()
             } catch (e: BiometricKeyStore.Cancelled) {
                 // Prompt dismissed: not an error.
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                reportError(e)
+                reportError(e, owner)
             } finally {
                 _state.update { it.copy(busy = false) }
             }
         }
     }
 
-    private fun reportError(e: Throwable) {
+    // owner: the session the failed work used; once it's locked, its errors are moot.
+    internal fun reportError(e: Throwable, owner: MobileSession? = null) {
+        if (owner != null && session !== owner) return
         if (e is MobileException.Locked) {
             lockInternal()
             return
@@ -744,7 +504,7 @@ class VaultController(private val app: Application) {
         _state.update { it.copy(error = describeError(e)) }
     }
 
-    private fun describeError(e: Throwable): String {
+    internal fun describeError(e: Throwable): String {
         if (e is MobileException) {
             val raw = e.message ?: ""
             return when (e) {
@@ -758,6 +518,12 @@ class VaultController(private val app: Application) {
             }
         }
         return e.message?.ifBlank { "Something went wrong" } ?: "Something went wrong"
+    }
+
+    internal fun nowUnix(): Long = System.currentTimeMillis() / 1000L
+
+    internal fun saveStayReachable(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STAY, enabled).apply()
     }
 
     companion object {

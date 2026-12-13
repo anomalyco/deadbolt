@@ -73,8 +73,15 @@ pub struct Found {
 
 impl Found {
     /// Refuses fields an HTTP broker (`deadbolt ask`) must never hand out:
-    /// file attachments and live one-time password codes (`FieldType::Otp`).
+    /// SSH private material (`private-key` / `passphrase`), file attachments,
+    /// and live one-time password codes (`FieldType::Otp`).
     pub fn ensure_brokerable(&self) -> Result<()> {
+        if self.ssh_private {
+            return Err(fail(
+                ErrorCode::Forbidden,
+                "requested credential cannot be brokered; SSH private material is not supported",
+            ));
+        }
         if self.secret.file {
             return Err(fail(
                 ErrorCode::Failed,
@@ -186,5 +193,37 @@ mod tests {
             assert_eq!(parsed.item, title, "{text}");
             assert_eq!(parsed.field, "password", "{text}");
         }
+    }
+
+    #[test]
+    fn ensure_brokerable_refuses_ssh_private_before_file_and_allows_normal_secrets() {
+        let make = |ssh_private: bool, file: bool, otp: bool| Found {
+            secret: ResolvedSecret {
+                vault: "personal".into(),
+                item: "i1".into(),
+                title: "Deploy Key".into(),
+                field: "private-key".into(),
+                value: Secret::new("top-secret-value"),
+                file,
+            },
+            ssh_private,
+            otp,
+        };
+
+        let ssh_err = make(true, false, false).ensure_brokerable().unwrap_err();
+        assert_eq!(crate::code(&ssh_err), Some(ErrorCode::Forbidden));
+        assert!(ssh_err.to_string().contains("SSH private"));
+
+        // File-typed SSH private fields must still return Forbidden, not Failed.
+        let ssh_file_err = make(true, true, false).ensure_brokerable().unwrap_err();
+        assert_eq!(crate::code(&ssh_file_err), Some(ErrorCode::Forbidden));
+
+        let file_err = make(false, true, false).ensure_brokerable().unwrap_err();
+        assert_eq!(crate::code(&file_err), Some(ErrorCode::Failed));
+
+        let otp_err = make(false, false, true).ensure_brokerable().unwrap_err();
+        assert_eq!(crate::code(&otp_err), Some(ErrorCode::Forbidden));
+
+        assert!(make(false, false, false).ensure_brokerable().is_ok());
     }
 }

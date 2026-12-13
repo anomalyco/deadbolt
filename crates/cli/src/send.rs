@@ -7,6 +7,7 @@
 //! into the link.
 
 use std::io::{IsTerminal, Read};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -904,12 +905,37 @@ const MAX_DEPTH: usize = 32;
 
 /// Reads files and folders for one send: never more than a bundle holds
 /// ([`MAX_SEALED_LEN`]), and never a folder inside itself through a link.
+#[cfg(unix)]
+type DirId = (u64, u64);
+#[cfg(windows)]
+type DirId = deadbolt_os::fs::FileId;
+#[cfg(not(any(unix, windows)))]
+type DirId = ();
+
+fn dir_id(path: &Path, meta: &std::fs::Metadata) -> Option<DirId> {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        deadbolt_os::fs::file_id(path).ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, meta);
+        None
+    }
+}
+
 struct Walk {
     /// What's left for contents and names, counted as the bundle encodes
     /// them (at least), so nothing the bundle could hold is turned away.
     left: u64,
-    /// The folders being read, outermost first, by device and inode.
-    open: Vec<(u64, u64)>,
+    /// The folders being read, outermost first, by device/inode or 128-bit FileId.
+    open: Vec<DirId>,
 }
 
 fn too_large(path: &Path) -> anyhow::Error {
@@ -959,9 +985,14 @@ impl Walk {
                 );
             }
             self.spend(path, GROUP_COST + name.len() as u64)?;
-            self.open.push((meta.dev(), meta.ino()));
+            let pushed = dir_id(path, &meta);
+            if let Some(id) = pushed {
+                self.open.push(id);
+            }
             let entries = self.children(path, sensitive);
-            self.open.pop();
+            if pushed.is_some() {
+                self.open.pop();
+            }
             return Ok(Node::Group(Group {
                 name: Some(name),
                 entries: entries?,
@@ -1011,7 +1042,10 @@ impl Walk {
                 Some(child.metadata()?)
             };
             match target {
-                Some(m) if m.is_dir() && self.open.contains(&(m.dev(), m.ino())) => {
+                Some(m)
+                    if m.is_dir()
+                        && dir_id(&child_path, &m).is_some_and(|id| self.open.contains(&id)) =>
+                {
                     eprintln!(
                         "skipping {}: it links back to a folder it's in",
                         child_path.display()
@@ -1370,6 +1404,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn folder_links_are_followed_but_never_back_into_themselves() {
         let dir = tempfile::tempdir().unwrap();
@@ -1400,7 +1435,13 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("too large to send"), "{error}");
-        assert!(error.ends_with("/b goes past about 32 MB"), "{error}");
+        assert!(
+            error.ends_with(&format!(
+                "{}b goes past about 32 MB",
+                std::path::MAIN_SEPARATOR
+            )),
+            "{error}"
+        );
         // What the walk counts is never more than the bundle encodes.
         let bundle = Bundle {
             title: None,

@@ -4,25 +4,35 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
+#[cfg(any(not(windows), test))]
+use anyhow::{Context, bail};
 
+#[cfg(any(not(windows), test))]
 use crate::browser::write_atomic;
 
 /// The entry's and icon's name, and the app's Wayland app id and X11
 /// `WM_CLASS` (`rune::set_app_id` in `crates/app`), which desktops match.
+#[cfg(any(not(windows), test))]
 pub const ID: &str = "anomaly.deadbolt";
 /// The red keyhole of `crates/app/scripts/icon.swift`.
+#[cfg(any(not(windows), test))]
 const ICON: &str = include_str!("../assets/deadbolt.svg");
 
 const MACOS: &str = "On macOS, Deadbolt.app is the launcher: open it from Applications, \
 Spotlight or the Dock, or run `deadbolt app`.";
+#[cfg(windows)]
+const WINDOWS: &str = "On Windows, open Deadbolt from the Start menu or run `deadbolt app`.";
 
+#[cfg(any(not(windows), test))]
 struct Files {
     entry: PathBuf,
     icon: PathBuf,
 }
 
+#[cfg(any(not(windows), test))]
 impl Files {
+    #[cfg(not(windows))]
     fn get() -> Result<Self> {
         Self::from_vars(|name| crate::config::env(name).ok())
     }
@@ -49,6 +59,7 @@ impl Files {
     }
 
     /// Whether there's no entry at all, not even a dangling link.
+    #[cfg(any(target_os = "linux", test))]
     fn missing(&self) -> bool {
         self.entry.symlink_metadata().is_err()
     }
@@ -70,6 +81,7 @@ impl Files {
 /// The desktop entry that runs `program app`. `StartupNotify` is what has
 /// launchers (GLib's and KDE's) hand it an activation token, which a running
 /// app needs for the compositor to let it come forward.
+#[cfg(any(not(windows), test))]
 fn entry(program: &Path) -> Result<String> {
     let program = program
         .to_str()
@@ -96,6 +108,7 @@ fn entry(program: &Path) -> Result<String> {
 
 /// `arg` as one argument of an `Exec` key: quoted when it has a reserved
 /// character, `%` doubled, then escaped as a string value.
+#[cfg(any(not(windows), test))]
 fn exec_arg(arg: &str) -> String {
     const RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`";
     let quoted = if arg.chars().any(|c| RESERVED.contains(c)) {
@@ -150,23 +163,32 @@ pub fn install() -> Result<()> {
         println!("{MACOS}");
         return Ok(());
     }
-    let files = Files::get()?;
-    let program = launcher_program(&crate::app::this_binary()?);
-    files.write(&program)?;
-    println!("Wrote {}", files.entry.display());
-    println!("Wrote {}", files.icon.display());
-    println!(
-        "Deadbolt is in your app launcher; it opens with `{} app`.\n\
-         Run this again if you move that binary.",
-        program.display()
-    );
-    Ok(())
+    #[cfg(windows)]
+    {
+        println!("{WINDOWS}");
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let files = Files::get()?;
+        let program = launcher_program(&crate::app::this_binary()?);
+        files.write(&program)?;
+        println!("Wrote {}", files.entry.display());
+        println!("Wrote {}", files.icon.display());
+        println!(
+            "Deadbolt is in your app launcher; it opens with `{} app`.\n\
+             Run this again if you move that binary.",
+            program.display()
+        );
+        Ok(())
+    }
 }
 
 /// The first time the app opens on Linux: writes the entry and its icon
 /// for `program` unless an entry is already there, whichever binary it
 /// opens (`desktop install` rewrites it). Best effort: the app opens either
 /// way.
+#[cfg(target_os = "linux")]
 pub fn ensure(program: &Path) {
     let Ok(files) = Files::get() else { return };
     if !files.missing() {
@@ -187,15 +209,23 @@ pub fn uninstall() -> Result<()> {
         println!("{MACOS}");
         return Ok(());
     }
-    let files = Files::get()?;
-    let removed = files.remove()?;
-    for path in &removed {
-        println!("Removed {}", path.display());
+    #[cfg(windows)]
+    {
+        println!("{WINDOWS}");
+        Ok(())
     }
-    if removed.is_empty() {
-        println!("Deadbolt had no desktop entry.");
+    #[cfg(not(windows))]
+    {
+        let files = Files::get()?;
+        let removed = files.remove()?;
+        for path in &removed {
+            println!("Removed {}", path.display());
+        }
+        if removed.is_empty() {
+            println!("Deadbolt had no desktop entry.");
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -293,6 +323,7 @@ mod tests {
         assert!(!files.missing());
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_npm_install_launches_through_npms_link() {
         let dir = tempfile::tempdir().unwrap();
@@ -320,6 +351,7 @@ mod tests {
         assert_eq!(launcher_program(&other), other);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_bun_install_launches_through_buns_link() {
         let dir = tempfile::tempdir().unwrap();

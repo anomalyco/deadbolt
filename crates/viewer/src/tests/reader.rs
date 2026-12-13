@@ -487,6 +487,7 @@ fn lookup_site_rejects_sibling_and_ip_passkeys_on_index_collision_and_allows_que
                         .map(|rec| PackItem {
                             // Inject collided keys pointing every record at both targets.
                             keys: vec![
+                                crate::item_key(rec.id.as_bytes()),
                                 crate::site_key("example.com"),
                                 crate::rp_key("app.example.com"),
                                 crate::site_key("127.0.0.1"),
@@ -540,4 +541,20 @@ fn lookup_site_rejects_sibling_and_ip_passkeys_on_index_collision_and_allows_que
             .is_empty(),
         "IP-host passkey must be rejected on Head confirmation"
     );
+}
+
+#[test]
+fn find_pack_skips_truncated_newer_pack_and_opens_valid_older_generation() {
+    use deadbolt_pack::Blocks;
+    let blocks = MemBlocks::new();
+    let summary = write_pack(&blocks, 5, 1);
+    let bundle = bundle_for(&summary);
+    // A partially written newer generation shorter than HEADER_LEN returns OutOfRange.
+    blocks.create_new("gen-2.pack", b"short").unwrap();
+
+    let viewer = PackViewer::open(&blocks, &bundle, NOW)
+        .unwrap()
+        .with_clock(|| NOW);
+    assert_eq!(viewer.generation(), 1);
+    assert_eq!(viewer.item_count(), 5);
 }
