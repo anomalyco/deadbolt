@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { HostError } from "../src/bg/backend"
-import { cardPlan, cleanCard, cleanFacts, identityPlan, judge, NEVER_KEY, NOT_NOW_MS, Saver, type Trust } from "../src/bg/save"
+import { cleanFacts, judge } from "../src/bg/outcome"
+import { cardPlan, cleanCard, identityPlan, NEVER_KEY, NOT_NOW_MS, Saver, type Trust } from "../src/bg/save"
 import { provider } from "../src/signin"
 import type { RequestBody } from "../src/protocol"
 import { ACCOUNTS, CARDS, fakeHost, HOME_REF, HOME_VALUES, installChrome, menuSender, NO_FACTS, pageSender, SITE, VISA_REF, type FakeChrome, type FakeHost } from "./chrome"

@@ -6,6 +6,8 @@
 // native-host build (--native) talk to a native host instead (bg/host.ts):
 // DEADBOLT_NATIVE is false in every other build, and that code drops out.
 
+import { watchErrors } from "./diagnostics"
+import { diag, diagnostics, failure } from "./bg/diag"
 import { AgentLogins } from "./bg/agent"
 import { Autofill } from "./bg/autofill"
 import { listenFillDoors } from "./bg/doors"
@@ -38,6 +40,9 @@ import { providerOrigins } from "./signin"
 // the bundle.
 declare const DEADBOLT_NATIVE: boolean
 const host: Host | LocalVault = DEADBOLT_NATIVE ? new Host() : new LocalVault()
+if (DEADBOLT_NATIVE) diagnostics.post = notice => (host as Host).postDiagnostic(notice)
+Object.assign(globalThis, { deadboltDiagnostics: () => diagnostics.recent() })
+watchErrors("background.js", (reason, line) => diag("bg_error", "bg", reason, undefined, { line }))
 const autoLock = host instanceof LocalVault ? new AutoLocker(() => host.lock()) : undefined
 if (host instanceof LocalVault && autoLock) {
   host.used = () => autoLock.used()
@@ -349,6 +354,15 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
 
 chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) => {
   if (typeof message?.type !== "string" || !message.type.startsWith("db:") || message.type === ("db:status" as string)) return
+  if (message.type === "db:diag") {
+    if (sender.id !== chrome.runtime.id || sender.tab?.incognito) return
+    if (message.event === "content_error") {
+      diag("content_error", "content", message.reason, sender.url, { line: message.line })
+    } else if (fromExtensionPage(sender, "menu.html")) {
+      diag(message.event, message.corner ? "corner" : "inline", message.reason, sender.tab?.url)
+    }
+    return
+  }
   // A worker that just woke for a page's own message has no record of the tab's
   // top page: take this one, so the page's next history move is measured from it
   // and a re-render of the same URL isn't a new page (see bg/pages.ts).
@@ -363,7 +377,8 @@ chrome.runtime.onMessage.addListener((message: ToBackground, sender, respond) =>
       // the user may be done, so ask the reloader (nothing pending costs a look).
       void reloader.idle()
     },
-    () => {
+    (err) => {
+      diag("bg_error", "bg", failure(err))
       respond(null)
       void reloader.idle()
     },

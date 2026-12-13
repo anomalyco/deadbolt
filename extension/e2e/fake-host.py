@@ -263,6 +263,8 @@ def valid_entry(entry, origin):
 
 while True:
     req = read()
+    if req.get("type") == "diag":
+        continue  # One-way notices aren't vault requests.
     if LOG:
         with open(LOG, "a") as f:
             f.write(json.dumps(req) + "\n")

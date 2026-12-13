@@ -1,6 +1,7 @@
 // The preflight pins actual elements, not selectors. Prepare is a second
 // measurement after the person approved, before the daemon commits. Only
 // the final, single-use message carries a value, and its answer is boolean.
+import type { DiagReason } from "../protocol"
 import { IDENTIFIER_ROLES, type ToContent } from "../messages"
 import { visibleNow } from "../ui/dom"
 import { currentPassword, inPlace, scanPage, type Field, type ScanResult } from "./detect"
@@ -68,33 +69,38 @@ export function alreadySaved(password?: string): boolean {
   return !!password && !!savedTag && savedTag === valueTag(password)
 }
 
-export async function passwordStep(message: Step) {
+export async function passwordStep(message: Step, refusal?: (reason: DiagReason) => void) {
+  const refuse = (reason: DiagReason) => {
+    refusal?.(reason)
+    return null
+  }
   // Consume on receipt, including a failed or racing delivery. Never
   // resurrect a stale pin after an asynchronous visibility measurement.
   const epoch = message.step === "probe" ? ++probeEpoch : probeEpoch
   const pin = pending
   if (message.step === "probe" || (message.step === "fill" && pin?.request === message.request)) pending = undefined
-  if (!here()) return null
+  if (!here()) return refuse(document.hidden ? "tab_not_visible" : "forbidden")
   const form = passwordForm(scanPage())
-  if (!form || !form.fields.every(f => shown(f.el))) return null
-  if (!await visibleFields(form.fields)) return null
+  if (!form) return refuse("no_form")
+  if (!form.fields.every(f => shown(f.el)) || !await visibleFields(form.fields)) return refuse("obscured")
   const now = passwordForm(scanPage())
-  if (epoch !== probeEpoch || !here() || !now || !same(form, now) || !form.fields.every(f => shown(f.el))) return null
+  if (epoch !== probeEpoch || !here() || !now || !same(form, now) || !form.fields.every(f => shown(f.el))) return refuse("page_changed")
   if (message.step === "probe") {
     pending = { request: message.request, form, until: performance.now() + 150_000 }
     return true
   }
-  if (!pin || (message.step === "prepare" && pin !== pending) || pin.request !== message.request || performance.now() > pin.until || !same(pin.form, form)) return null
+  if (!pin || (message.step === "prepare" && pin !== pending) || pin.request !== message.request || performance.now() > pin.until || !same(pin.form, form)) return refuse(pin && performance.now() > pin.until ? "expired" : "page_changed")
   const id = form.fields.find(f => IDENTIFIER_ROLES.includes(f.role))
   if (message.step === "prepare") {
-    if (pin.account || (id?.el.value && id.el.value !== message.username)) return null
-    if (id && message.create && form.signup && !fits(id.el, id.role, message.username)) return null
+    if (pin.account || (id?.el.value && id.el.value !== message.username)) return refuse("page_changed")
+    if (id && message.create && form.signup && !fits(id.el, id.role, message.username)) return refuse("pattern_mismatch")
     pin.account = { username: message.username, create: message.create }
     // A paused/suspended worker must not deliver a password minutes later.
     pin.until = performance.now() + 10_000
     return fieldRules(form.fields)
   }
-  if (!pin.account || !fitsPattern(form.fields, message.password)) return false
+  if (!pin.account) return refuse("expired")
+  if (!fitsPattern(form.fields, message.password)) return refuse("pattern_mismatch")
   const { username, create } = pin.account
   if (id?.el.value && id.el.value !== username) return false
   const writeId = !!id && create && form.signup && !id.el.value

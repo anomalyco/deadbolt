@@ -158,6 +158,7 @@ export interface ProviderReport {
 }
 
 export type ToBackground =
+  | import("./diagnostics").DiagnosticMessage
   | { type: "db:provider-check" }
   // content script
   /**

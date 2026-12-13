@@ -1,3 +1,6 @@
+import type { DiagReason } from "./protocol"
+import { failure } from "./bg/diag"
+import { reportDiagnostic, watchErrors } from "./diagnostics"
 import { emailTileId, chooserHit } from "./content/chooser"
 import { isAccountPage, isChooserPage, isSignInPage, pageAccountOf, providerForPage } from "./signin"
 // Content script, in every frame of http(s) pages: finds login forms, opens
@@ -314,8 +317,12 @@ async function report(always: boolean) {
 const onMessage = (message: ToContent, _sender: chrome.runtime.MessageSender, respond: (reply?: unknown) => void): true | void => {
   if ((message?.type === "db:fill" && message.automatic) || message?.type === "db:provider-act") submittedForm = undefined
   if (message?.type === "db:password") {
-    if (!isTop || !offerSignIn) return void respond(null)
-    void passwordStep(message).then(respond, () => respond(null))
+    if (!isTop || !offerSignIn) return void respond("sign_in_off")
+    let reason: DiagReason = "page_changed"
+    void passwordStep(message, code => { reason = code }).then(
+      result => respond(result || reason),
+      err => respond(failure(err)),
+    )
     return true
   }
   if (message?.type === "db:auth-probe") {
@@ -857,6 +864,7 @@ const state = { targets: () => fields, form: () => formId, kind: () => kind, res
 // does nothing; an orphan of an earlier build has retired by now, or does
 // the moment it's told (content/lifetime.ts).
 if (arrive()) {
+  watchErrors("content.js", (reason, line) => reportDiagnostic({ type: "db:diag", event: "content_error", reason, line }), scoped())
   // First, while it's still document_start: the hook is waiting for its
   // port. Never for a script injected after the page's own ran: the page
   // could take the port (content/passkeys.ts), so its passkeys stay the
