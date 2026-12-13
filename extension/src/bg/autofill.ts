@@ -5,8 +5,8 @@
 // Ryan Vogel), and so is the start of the sign-in session (its email-first
 // continuation), which here follows a login through every step of a sign-in.
 
-import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, type MenuRefresh, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type MenuPasskey, type PickReply, type PopupReply, type QueryReply, type Status, type SurfaceKind } from "../messages"
-import type { Account, FieldRules, ListReply } from "../protocol"
+import { cleanRoles, FIELD_ROLES, GENERATE_KINDS, IDENTIFIER_ROLES, MENU_ROLES, type MenuRefresh, type SignInReply, type UnlockReply, type Approved, type Box, type FieldRole, type FillAck, type FillValues, type MenuLoadReply, type PickReply, type PopupReply, type QueryReply, type Status, type SurfaceKind } from "../messages"
+import type { Account, ListReply } from "../protocol"
 import { agentSignInHost, boxesInTop, cleanApproved, cleanBox, framedSignInHost, framedSignInTop, LOGIN_FRAME_PLACE, menuFrameOf, newToken, refreshReports, loginFrameTop, sameHost, sendToFrame, shownInPage, shownWithRetry, signInHost, stillShown, targetFor, topTarget, type FrameTarget } from "./frames"
 import { diag, failure } from "./diag"
 import type { DiagReason, DiagSurface } from "../protocol"
@@ -20,7 +20,7 @@ import { authState, exactSignInOrigin, SIGNIN_SETTING, signInEnabled, signInOn, 
 import { CornerPills } from "./corner-pill"
 import { Unlocker, type PendingUnlock } from "./unlock"
 import { AUTOMATIC_ENTRY_MS, AUTOMATIC_STEP_MS, AuthFlows, FlowLearner, flowFor, MAX_AUTOMATIC_SUBMITS, phaseOf, sessionStep, SESSION_TTL_MS, SESSION_GRACE_MS, signsIn, stepLabel, stepRoles, transition, userNavigation, type AuthFlow, type AuthPhase, type FlowStart } from "./flow"
-
+import { changedIntent, signInRefs, type MenuPasskeys, type MenuToken, type PageReport } from "./autofill/picker"
 import { fieldRules, fillError, firstReveals, generateError, menuAccounts, menuIcons, menuRowCount, namedBy, NO_FIT, oneRowEach, resizeMessage, tooLongWarning, wantFor } from "./autofill/helpers"
 
 // provider-chain.ts, universal.ts, forms.ts, save.ts and tests read these through here.
@@ -29,56 +29,6 @@ export { agentSignInHost, fieldRules, fillError, flowFor, menuAccounts, menuIcon
 const TOKEN_TTL_MS = 2 * 60_000
 const LIST_TTL_MS = 30_000
 const NOT_SHOWN = "That login form isn't fully visible. Nothing was filled."
-
-interface MenuToken extends FrameTarget {
-  /**
-   * For a field in a frame below (see loginFrameTop): the top page, where the
-   * menu is. The token itself names the frame, the only one it fills.
-   */
-  owner?: FrameTarget
-  roles: FieldRole[]
-  focused: FieldRole
-  /** The form snapshot the menu opened on. */
-  form: number
-  /** A login form, as the content script took it: only a pick on one may sign in (see signsIn). */
-  kind?: "login"
-  /** Its password box asks for a new password by autocomplete: no pick on it signs in. */
-  asksNew?: boolean
-  createdAt: number
-  /** The menu document that first loaded the token; only it may use it after. */
-  menuDocumentId?: string
-  /** On a sign-up/change-password box (or an explicit empty top-frame password box): generator rules. */
-  generate?: FieldRules
-  source?: { url: string; title: string; kind: SurfaceKind }
-  /** Which field role a generator token fills (defaults to "new-password"). */
-  generateRole?: "new-password" | "password"
-  /** Validated password-box rules held across a locked menu opened with `again`. */
-  fallbackRules?: FieldRules
-  fallbackCheck?: Promise<boolean>
-  /** Only these logins: the one the form's username names (see query). */
-  only?: string[]
-  /** A pill showing that a session's step filled, not a menu: it picks nothing. */
-  notice?: { label: string; title: string }
-  /** Picked: the menu folds into its pill and resizes it to say how the fill went, but answers nothing more. */
-  picked?: boolean
-  /** On fields the user asked to fill by hand: a pick teaches Deadbolt the form (bg/recipes.ts). */
-  teach?: true
-}
-
-/** The login forms each tab's frames last reported. Filling from the popup needs one. */
-interface PageReport extends FrameTarget {
-  kind: SurfaceKind | null
-  roles: FieldRole[]
-  form: number
-  asksNew: boolean
-}
-
-/** Passkeys a waiting autofill sign-in offers in the inline menu (see bg/passkeys.ts). */
-export interface MenuPasskeys {
-  menuPasskeys(target: FrameTarget, focused: FieldRole): MenuPasskey[]
-  /** Null when `ref` isn't one of them. */
-  menuPick(target: FrameTarget, ref: string): Promise<PickReply | null>
-}
 
 export class Autofill {
   private tokens = new Map<string, MenuToken>()
@@ -470,8 +420,7 @@ export class Autofill {
       const icons = (await iconSettings()).menu ? await menuIcons(accounts) : undefined
       const reveal = icons ? await firstReveals(Object.keys(icons)) : []
       // The picks that sign in, so their pill says "Signing in…" (the pick itself decides again).
-      const signing = (await this.signsInHere(t)) ? await Promise.all(accounts.map((a) => (!a.signIn || a.hasPassword) && this.signInAllowed(t, a))) : []
-      const signsInRefs = accounts.filter((_, i) => signing[i]).map((a) => a.ref)
+      const signsInRefs = (await this.signsInHere(t)) ? await signInRefs(accounts, a => this.signInAllowed(t, a)) : []
       return { kind: "accounts", site: reply.site, accounts, focused: t.focused, ...(passkeys?.length ? { passkeys } : {}), ...(flow?.identifierFirst ? { continueAs: true } : {}), ...(signsInRefs.length ? { signsIn: signsInRefs } : {}), ...(icons ? { icons, reveal } : {}), ...(t.teach && this.host.capabilities.includes("site-recipe") ? { teach: true } : {}) }
     } catch (err) {
       diag("menu_failed", "inline", failure(err), t.origin)
@@ -1356,15 +1305,13 @@ export class Autofill {
       const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
       const page = forms.find((p) => p.frameId === 0) ?? (forms.length === 1 ? forms[0] : undefined)
       // Avoid probing pages for rows which can only fill.
-      const eligible = await Promise.all(reply.accounts.map((account) =>
-        (!account.signIn || account.hasPassword) && this.signInAllowed(page ?? target, account, !page)))
-      let signsIn: string[] = []
-      if (eligible.some(Boolean)) {
+      let signsIn = await signInRefs(reply.accounts, a => this.signInAllowed(page ?? target, a, !page))
+      if (signsIn.length) {
         const facts = forms.length ? null : await sendToFrame<AuthReport>(target, { type: "db:auth-probe", fresh: true })
         const canSubmit = page
           ? await this.signsInHere(page.frameId ? { ...page, owner: target } : page)
           : !!facts?.action && authState(facts) === "signed-out"
-        if (canSubmit) signsIn = reply.accounts.filter((_, index) => eligible[index]).map(({ ref }) => ref)
+        if (!canSubmit) signsIn = []
       }
       return { ...base, site: reply.site, accounts: reply.accounts, signsIn, documentId: target.documentId, origin: target.origin }
     } catch (err) {
@@ -1471,8 +1418,4 @@ export class Autofill {
         : await this.fillAndArm(page, account, page.roles, page.form, framed, undefined, isAgent, "popup")
     return !isAgent && res.ok && res.warning ? { ok: false, message: res.warning } : res
   }
-}
-
-function changedIntent(): PickReply {
-  return { ok: false, message: "Sign-in changed. Reopen the menu and choose again." }
 }

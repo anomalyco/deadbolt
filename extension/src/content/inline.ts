@@ -31,6 +31,7 @@
 // so no transparent area is left over the page to swallow its clicks.
 
 
+import { enterShadow, leaveFrame } from "./inline/effects"
 import { queryField } from "./inline/query"
 import { LatestIntent } from "./inline/intent"
 import { IDENTIFIER_ROLES, MENU_ROLES, type Box, type SurfaceKind, type SurfaceMode, type ToContent } from "../messages"
@@ -477,28 +478,11 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
     // `at`: the frame plays its part of the entry from this instant, in step with the shadow here.
     port?.postMessage(cornerOffer ? { type: "db:reveal", corner: true, at: epochNow() } : { type: "db:reveal", origin, ...pillGeometry() })
     if (mode === "accounts") return
-    const shadow = document.createElement("div")
-    // A corner offer comes in where it rests, from its corner, never past the frame's edges.
-    shadow.style.cssText = `all:initial;position:absolute;inset:0;border-radius:${radius}px;box-shadow:${SHADOW()};pointer-events:none;transform-origin:${cornerOffer ? "100% 0" : origin};`
-    root.insertBefore(shadow, f)
-    f.style.boxShadow = "none"
-    const anim = shadow.animate(
-      reducedMotion()
-        ? [{ opacity: 0 }, { opacity: 1 }]
-        : [
-            { opacity: 0, transform: "scale(0.96)" },
-            { opacity: 1, transform: "none" },
-          ],
-      timing(cornerOffer ? MENU_MOTION.openCorner : MENU_MOTION.open),
-    )
-    const restore = () => {
+    revealAnim = enterShadow(root, f, radius, cornerOffer, origin, (anim) => {
+      if (revealAnim !== anim) return
       revealAnim = null
-      shadow.remove()
-      // Mid-tuck the frame draws its own shadows (see curtainOn).
       if (frame === f && !curtain?.on) f.style.boxShadow = SHADOW()
-    }
-    revealAnim = anim
-    anim.finished.then(restore, restore)
+    })
   }
 }
 
@@ -678,24 +662,7 @@ function leave(travel = false, dismissed = false) {
   const done = () => {
     if (frame === f) closeMenu(false, dismissed)
   }
-  if (typeof f.animate !== "function") return done()
-  const keyframes = reducedMotion()
-    ? [{ opacity: 1 }, { opacity: 0 }]
-    : travel
-      ? [
-          { opacity: 1, transform: "none" },
-          { opacity: 0, transform: `translate(${Math.min(40, innerWidth - (lastTarget?.left ?? 0) - (lastTarget?.width ?? 0))}px, -36px) scale(0.6)` },
-        ]
-      : [
-          { opacity: 1, transform: "none" },
-          { opacity: 0, transform: "scale(0.96)" },
-        ]
-  const x = Math.max(0, Math.min(lastTarget?.width ?? 0, (triggerX ?? lastTarget?.left ?? 0) - (lastTarget?.left ?? 0)))
-  f.style.transformOrigin = travel ? "top right" : mode === "accounts" ? `${x}px ${side === "above" ? "bottom" : "top"}` : "center"
-  const anim = f.animate(keyframes, { ...(reducedMotion() ? { duration: MENU_MOTION.fadeOut, easing: "ease-out" } : timing(travel ? MENU_MOTION.leaveTravel : MENU_MOTION.leave)), fill: "forwards" })
-  anim.finished.then(done, done)
-  // In case the page stops the animation from finishing (a hidden tab).
-  setTimeout(done, 900)
+  leaveFrame(f, travel, lastTarget, triggerX, mode === "accounts" ? side ?? "below" : null, done)
 }
 
 /**
