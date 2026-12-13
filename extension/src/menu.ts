@@ -236,11 +236,13 @@ new ResizeObserver(() => {
 
 // ---- The account list ----------------------------------------------------------
 
+let canRetry = false
 const { settlePick } = createPillController({
   surface,
   setMode: (next) => { mode = next },
   report,
   done,
+  get canRetry() { return canRetry },
   retry: () => port?.postMessage({ type: "db:retry" }),
   relax,
   idle,
@@ -270,7 +272,7 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     const line = card.brand && card.title !== card.brand ? card.title : card.cardholder || card.title
     return [avatar(card.brand || card.title, icon("card")), cardLine(card), line]
   }
-  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "You choose whether to save it"]
+  if ("generate" in item) return [avatar("", icon("key")), "Generate and fill", "You choose whether to save it"]
   if ("unlock" in item) {
     const { unlock } = item
     // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
@@ -309,9 +311,9 @@ const renderedRow = new WeakMap<Element, string>()
 function reconcileRows() {
   const existing = Array.from(rowsEl.children)
   accounts.forEach((item, index) => {
-    const key = JSON.stringify([item, rowIntent(item), continueAs, manyVaults, universal, bare, siteIcons])
+    const key = JSON.stringify([item, rowIntent(item), continueAs, manyVaults, universal, bare])
     const old = existing[index]
-    if (old && renderedRow.get(old) === key && !old.querySelector("[data-settling]")) return
+    if (!siteIcons && old && renderedRow.get(old) === key && !old.querySelector("[data-settling]")) return
     const next = row(item, index)
     renderedRow.set(next, key)
     if (old) old.replaceWith(next)
@@ -323,7 +325,7 @@ function reconcileRows() {
 function row(item: Row, i: number): HTMLElement {
   const [tile, title, sub] = rowWords(item, i)
   const action = rowIntent(item)
-  const end = action === "unlock" && !universal ? null :
+  const end = (action === "unlock" && !universal) || action === "generate" || action === "provider" ? null :
     h("span", { class: action === "unlock" ? "unlock-chip" : "verb" }, verbs[action])
   const r = h(
     "button",
@@ -592,7 +594,7 @@ async function pick(i: number) {
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
   // Freeze the visible identity before the selected row leaves the list.
   const name = rowEl.querySelector(".title")?.textContent || pillName(a)
-  announce(signing ? "Signing in…" : "Filling…")
+  announce(pendingSub?.textContent || (signing ? "Signing in…" : "Filling…"))
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
   filling = false
   // Said only once the surface has started to move: the pick's own size
@@ -1124,7 +1126,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   if (channel) {
     port = channel
     channel.onmessage = (e: MessageEvent<{ type?: unknown }>) => {
-      const data = e.data as { type?: unknown; revision?: number; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
+      const data = e.data as { type?: unknown; revision?: number; canRetry?: boolean; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
       if (data?.type === "db:menu-checked" && typeof data.check === "number") placementChecks.get(data.check)?.(data.ok === true)
       else if (data?.type === "db:menu-enter") entry.offered(performance.now(), document.hasFocus())
       else if (data?.type === "db:reveal") {
@@ -1174,6 +1176,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         if (!was || !now.visible || was.width !== now.width || was.height !== now.height ||
             was.dpr !== now.dpr || was.version !== now.version) dwell.moved(performance.now())
       } else if (data?.type === "db:pill-geometry") {
+        canRetry = data.canRetry === true
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         gotPillGeometry?.()
         gotPillGeometry = undefined

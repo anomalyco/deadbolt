@@ -1710,7 +1710,7 @@ async function signIn(run: Run, page: Page, path: string, username: string, pass
 async function offerIn(run: Run, name?: string) {
   const p = await popup(run, site, name)
   const title = p.locator(".offer h2")
-  return { p, title: (await title.count()) ? await title.textContent() : null }
+  return { p, title: await title.textContent({ timeout: 3000 }).catch(() => null) }
 }
 
 async function savePrompt(scheme: Scheme) {
@@ -1793,7 +1793,7 @@ async function generateIn(run: Run, page: Page, name?: string): Promise<string |
   await page.click("#new")
   const menu = await until("the menu offers a generated password", async () => {
     const f = extensionFrame(page, "menu.html")
-    return f && (await f.locator("button.row .title").textContent().catch(() => "")) === "Use a strong password" ? f : null
+    return f && (await f.locator("button.row .title").textContent().catch(() => "")) === "Generate and fill" ? f : null
   }, 15_000)
   if (!menu) {
     await diagnose(run, page, "no generator row")
@@ -2407,6 +2407,8 @@ async function securityPage() {
         }
         const values = [await inner.inputValue("#email"), await inner.inputValue("#password")]
         check(values.every((v) => v === "") && (await fillCount(run)) === before, `a frame made ${how} gets ${menu ? "a menu whose pick fills nothing and doesn't ask the host" : "no menu"} (${JSON.stringify(values)})`)
+        // A failed pick now stays visible until the user dismisses it.
+        if (menu && await menu.locator(".pill.failed").count().catch(() => 0)) await page.keyboard.press("Escape")
         await until("the menu goes before the popup's turn", () => !extensionFrame(page, "menu.html"), 8000)
       }
       // Focusing its email box enabled the password box: the popup's run starts from a fresh page.
@@ -2769,7 +2771,7 @@ async function menuScale(scale = 1) {
       if (!menu) continue
       const row = await menu.locator("button.row").first().boundingBox()
       check(Math.abs(await menu.evaluate(() => devicePixelRatio) - scale) < 0.001, `the menu runs at real DPR ${scale}`)
-      check(!!row && Math.abs(row.height - 46) < 2, `on ${query || "normal"} at DPR ${scale}, the menu keeps its own row height`)
+      check(!!row && Math.abs(row.height - 44) < 2, `on ${query || "normal"} at DPR ${scale}, the menu keeps its own row height`)
       await menu.locator("button.row").first().click()
       const filled = await until("the normal/zoomed page fills", async () => (await page.inputValue("#password")) === "correct horse", 4000)
       check(!!filled, `normal/static zoom ${query || "none"} at DPR ${scale} still fills (${filled ? "" : await footText(menu)})`)
@@ -3148,7 +3150,7 @@ async function pageZoom() {
       }
       const [m, f, row] = await Promise.all([menu.frameElement().then((e) => e.boundingBox()), page.locator("#email").boundingBox(), menu.locator("button.row").first().boundingBox()])
       const placed = !!m && !!f && Math.abs(m.x - f.x) < 2 && besideField(m, f) && Math.abs(m.width - Math.max(f.width, 240)) < 2
-      check(placed && !!row && Math.abs(row.height - 46) < 2, `on ${path} the menu sits beside the field at its own size (menu ${JSON.stringify(m)}, field ${JSON.stringify(f)}, row ${row?.height})`)
+      check(placed && !!row && Math.abs(row.height - 44) < 2, `on ${path} the menu sits beside the field at its own size (menu ${JSON.stringify(m)}, field ${JSON.stringify(f)}, row ${row?.height})`)
       await menu.locator("button.row").first().click()
       const filled = await until(`a pick on ${path} fills`, async () => (await page.inputValue("#password")) !== "", 4000)
       check(!!filled, `and a pick there fills (${filled ? "" : await footText(menu)})`)
@@ -3296,8 +3298,7 @@ async function pageDismiss() {
 }
 
 /**
- * The menu grows in only once its frame has its rows (see openMenu): never a
- * blank box (its shadow, a ghost) with the rows popping in half faded.
+ * The first visible frame already has rows at their final size and opacity.
  */
 async function menuReveal() {
   // Stress a narrow picker with a long secondary label after first paint.
@@ -4404,9 +4405,9 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
         const fits = await until("the failure pill is laid out in full", async () => {
           const host = await failed.frameElement().then((e) => e.boundingBox()).catch(() => null)
           const label = await failed.locator(".pill.failed").evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, text: el.textContent ?? "" })).catch(() => null)
-          return host && label && host.width >= 100 && label.scroll <= label.client + 1 && label.text.includes("Couldn't fill") ? { host, label } : null
+          return host && label && host.width >= 100 && label.scroll <= label.client + 1 && label.text.includes("Failed") ? { host, label } : null
         }, 5000)
-        check(!!fits, `its pill says "Couldn't fill" without being cut off (${JSON.stringify(fits)})`)
+        check(!!fits, `its pill says "Failed" without being cut off (${JSON.stringify(fits)})`)
       }
     }
   } catch (err) {
@@ -7040,7 +7041,7 @@ async function spaReset() {
     await page.click("#new")
     await page.click("#confirm")
     check(await page.inputValue("#new") === value && await page.inputValue("#confirm") === value &&
-      !await extensionFrame(page, "menu.html")?.getByText("Use a strong password").isVisible(),
+      !await extensionFrame(page, "menu.html")?.getByText("Generate and fill").isVisible(),
       "returning to the generated pair leaves confirmation unobstructed")
     await page.click("button")
     const surface = await saveSurface(page, "SPA save offer", 10000)
@@ -7174,7 +7175,7 @@ async function resetPassword() {
       const menu = await until("the inline generator", () => extensionFrame(page, "menu.html"))
       if (!menu) throw new Error("no generator")
       await settled(menu)
-      return menu.getByText("Use a strong password")
+      return menu.getByText("Generate and fill")
     }
     const pick = await openGenerator()
     await page.addStyleTag({ content: ".gb-mb-4 .gb-form-field::after{content:'';position:absolute;inset:0;background:white;pointer-events:none}" })

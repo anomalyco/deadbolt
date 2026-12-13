@@ -40,16 +40,18 @@ let icons: IconSettings = { menu: false, vault: true }
 let settingsOpen = false
 let automatic = false
 let revision = 0
-/** The control to give focus back to once the popup has repainted (its data-focus), as a repaint replaces every element. */
+/** Restore focus by stable key when the corresponding body control changes. */
 let refocus: string | null = null
 /** Settings just opened: its first control takes focus on the next paint. */
 let focusSettings = false
 /** What a screen reader says as it happens ("Copied the username"); outside #app, so a repaint keeps it. */
 const live = h("p", { class: "sr-only", role: "status", "aria-live": "polite" })
 document.body.append(live)
+let liveTimer: ReturnType<typeof setTimeout> | undefined
 function announce(text: string) {
+  clearTimeout(liveTimer)
   live.textContent = ""
-  setTimeout(() => (live.textContent = text), 50)
+  liveTimer = setTimeout(() => (live.textContent = text), 50)
 }
 /** Record: a row in Settings, and a bar under the header while the tab records or has a recording waiting (see ui/site-notes.ts). */
 const record = recordControl(() => tabId, announce)

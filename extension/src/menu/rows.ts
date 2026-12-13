@@ -103,12 +103,12 @@ export function matches(item: Row, q: string): boolean {
   return hay.some((s) => s.toLowerCase().includes(q))
 }
 
-/** What a pick's chip calls it: the item's title, never a username or email the page shows next to it. */
+/** Fallback when a pick has no rendered title. */
 export function pillName(a: Row): string {
   if ("identity" in a) return a.identity.title || "Identity"
   if ("card" in a) return a.card.title || "Card"
   if ("generate" in a) return "Strong password"
   if ("passkey" in a) return "Passkey"
-  if ("account" in a) return a.account.title || a.account.username || "Login"
+  if ("account" in a) return a.account.username?.trim() || a.account.title || "Login"
   return ""
 }

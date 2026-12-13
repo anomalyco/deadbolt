@@ -82,6 +82,7 @@ export interface PillHost {
   surface: HTMLElement
   setMode(mode: SurfaceMode): void
   report(grow?: number): void
+  readonly canRetry?: boolean
   retry?(): void
   done(travel?: boolean): void
   relax(): void
@@ -224,7 +225,7 @@ export function createPillController(p: PillHost) {
       chip.label.title = message
       if (corner) land(false)
       // A failure needs an explicit next step. A retry only reopens the chooser.
-      const retry = !corner && !!p.retry
+      const retry = !corner && p.canRetry && !!p.retry
       chip.pill.setAttribute("role", "button")
       chip.pill.tabIndex = 0
       chip.pill.setAttribute("aria-label", `${message} ${retry ? "Choose again" : "Dismiss"}`)
@@ -235,7 +236,7 @@ export function createPillController(p: PillHost) {
         if (e.key === "Escape") p.done()
         else if (e.key === "Enter" || e.key === " ") recover()
       })
-      settle(chip.label, retry ? "Retry" : "Failed · Dismiss", false)
+      settle(chip.label, retry ? "Failed · Retry" : "Failed · Dismiss", false)
     }
     if (reply?.ok) {
       if (passkey) return

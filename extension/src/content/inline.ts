@@ -611,11 +611,11 @@ function curtainOn() {
   }
   cancelAnimationFrame(raf)
   position()
-  // The corner's fold says when it has landed (db:curtain-landed); this is for one whose frames stopped.
+  // The fold says when it has landed (db:curtain-landed); this is for one whose frames stopped.
   if (curtain) curtain.timer = setTimeout(endCurtain, FOLD_LANDS_BY_MS)
 }
 
-/** The longest the corner offer's fold holds the host before it lands anyway. */
+/** Bound the passive window even when the child stops drawing. */
 const FOLD_LANDS_BY_MS = 900
 
 /** The chip has landed: the host jumps onto it and takes its corner and shadow, and the frame lays out the pill. */
@@ -1147,7 +1147,7 @@ function onMenuReady(event: MessageEvent<{ type?: unknown }>) {
   guard.tellGeometry()
   // Before the token, so the frame knows the field it's on before it lays
   // anything out (a notice pill sizes and tints itself by it).
-  if (mode !== "save" && mode !== "signin") port.postMessage({ type: "db:pill-geometry", ...pillGeometry() })
+  if (mode !== "save" && mode !== "signin") port.postMessage({ type: "db:pill-geometry", canRetry: !!anchor, ...pillGeometry() })
   if (!reveal) port.postMessage(mode === "save" || mode === "signin" ? { type: "db:reveal", corner: true } : { type: "db:reveal", ...pillGeometry() })
   // Typed before the frame was ready: narrow it now.
   const typed = anchor && mode === "accounts" && anchor.value && typedSinceOpen ? anchor.value : ""

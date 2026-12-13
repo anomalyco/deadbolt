@@ -1355,12 +1355,17 @@ export class Autofill {
       const reply = await this.list(target.origin, true)
       const forms = [...(this.pages.get(tabId)?.values() ?? [])].filter((p) => p.kind && p.kind !== "reset" && p.roles.length)
       const page = forms.find((p) => p.frameId === 0) ?? (forms.length === 1 ? forms[0] : undefined)
-      const facts = forms.length ? null : await sendToFrame<AuthReport>(target, { type: "db:auth-probe", fresh: true })
-      const canSubmit = page
-        ? await this.signsInHere(page.frameId ? { ...page, owner: target } : page)
-        : !!facts?.action && authState(facts) === "signed-out"
-      const eligible = canSubmit ? await Promise.all(reply.accounts.map((account) => this.signInAllowed(page ?? target, account, !page))) : []
-      const signsIn = reply.accounts.filter((_, index) => eligible[index]).map(({ ref }) => ref)
+      // Avoid probing pages for rows which can only fill.
+      const eligible = await Promise.all(reply.accounts.map((account) =>
+        (!account.signIn || account.hasPassword) && this.signInAllowed(page ?? target, account, !page)))
+      let signsIn: string[] = []
+      if (eligible.some(Boolean)) {
+        const facts = forms.length ? null : await sendToFrame<AuthReport>(target, { type: "db:auth-probe", fresh: true })
+        const canSubmit = page
+          ? await this.signsInHere(page.frameId ? { ...page, owner: target } : page)
+          : !!facts?.action && authState(facts) === "signed-out"
+        if (canSubmit) signsIn = reply.accounts.filter((_, index) => eligible[index]).map(({ ref }) => ref)
+      }
       return { ...base, site: reply.site, accounts: reply.accounts, signsIn, documentId: target.documentId, origin: target.origin }
     } catch (err) {
       return { ...base, status: this.host.status, error: (err as Error).message }

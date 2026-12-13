@@ -158,7 +158,7 @@ body {
 .row .avatar {
   width: var(--size-tile);
   height: var(--size-tile);
-  border-radius: 7px;
+  border-radius: var(--size-tile-radius);
   font-size: var(--type-secondary);
 }
 
@@ -708,7 +708,7 @@ body[data-offer="compact"] .offer-actions { visibility: hidden; }
   pointer-events: none;
 }
 
-body[data-offer="open"] .bar {
+body:not([data-offer="compact"]) .bar {
   visibility: hidden;
 }
 

@@ -276,7 +276,8 @@ main {
 }
 
 .kit > span {
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kit span .n {
@@ -627,7 +628,7 @@ ul.list li + li { border-top: 1px solid var(--border-muted); }
 }
 @media (max-width: 420px) {
   .row-actions.halves { flex-direction: column; align-items: stretch; }
-  .row-actions.halves > * { flex: none; }
+  .row-actions.halves > * { flex: none; height: auto; min-height: 36px; white-space: normal; }
   .page { padding: 44px 16px 16px; }
   .panel { min-width: 0; }
   .kit { padding: 12px; }

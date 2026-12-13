@@ -117,10 +117,9 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       status,
       h("div", { class: "offer-actions" }, asNew, later, never),
     ),
-    bar,
   )
   const dot = h("button", { class: "dot", type: "button", "aria-label": title }, svg(ICONS.deadbolt))
-  o.surface.replaceChildren(section, dot)
+  o.surface.replaceChildren(section, dot, bar)
   section.inert = offerState === "dot"
   dot.inert = offerState !== "dot"
 
@@ -128,7 +127,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   actions.inert = true
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
-    const width = section.offsetWidth
+    const width = section.offsetWidth || Math.ceil(section.getBoundingClientRect().width)
     const height = offerState === "open" ? section.offsetHeight : actions.offsetTop
     return { width, height: Math.max(ROW, height) }
   }

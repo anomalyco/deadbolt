@@ -116,7 +116,7 @@ export function startCurtainView<P extends FoldPlan>(opts: {
     cleanup: opts.cleanup,
   }
   active = run
-  // Said before the size, so the content script plans the tuck/fold instead of springing the frame.
+  // The revision travels with the target size; the plan cannot overtake it.
   opts.host.report(run.revision)
   setTimeout(() => {
     if (active === run && !run.plan) finish(run)
@@ -190,12 +190,12 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
   const pill = h("div", { class: "pill chip waiting" }, hl, slot, label)
   if (pillBox.k !== 1) pill.style.scale = String(pillBox.k)
 
-  const takeParts = () => {
+  const takeParts = (reduced = false) => {
     if (t.isConnected) {
       const r = t.getBoundingClientRect()
       const gap = h("span", { "aria-hidden": "true" })
       gap.style.cssText = `display:inline-block;flex-shrink:0;width:${r.width}px;height:${r.height}px`
-      t.replaceWith(gap)
+      t.replaceWith(reduced ? t.cloneNode(true) : gap)
     }
     t.classList.add("chip-tile")
     slot.replaceWith(t)
@@ -203,7 +203,7 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
       pill.classList.add(`tone-${pillBox.tone}`)
       repaintTile(t)
     }
-    if (title) title.style.visibility = "hidden"
+    if (title && !reduced) title.style.visibility = "hidden"
     host.highlight.style.opacity = "0"
     pill.classList.remove("waiting")
   }
@@ -214,14 +214,14 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
     setup: () => ({ pill, label, tile: t }),
     accept: (p) => ("field" in p ? p : null),
     prepare(plan) {
-      takeParts()
+      takeParts(plan.reduced)
       if (plan.reduced) hl.remove()
       else pill.classList.add("lifting")
     },
     frame(plan, at, inTuck, ms) {
       const s = curtainAt(plan, { ...rowBox, left: plan.menu.left + rowBox.left, top: plan.menu.top + rowBox.top }, ms, tileFrom.left + tileFrom.size / 2)
       if (inTuck) drawShell(host, fading, plan, s, at)
-      drawChip(pill, label, t, hl, tileFrom, labelFrom, rowBox.height, plan, s, at)
+      drawChip(pill, label, t, hl, tileFrom, labelFrom, rowBox.left, rowBox.height, plan, s, at)
       return inTuck && s.done
     },
     cleanup(planned) {
@@ -268,6 +268,7 @@ function drawChip(
   hl: HTMLElement,
   tileFrom: { left: number; size: number },
   labelFrom: { left: number; top: number },
+  rowLeft: number,
   rowHeight: number,
   plan: CurtainPlan,
   s: CurtainState,
@@ -301,7 +302,8 @@ function drawChip(
     fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 9.5, lw)),
   })
   Object.assign(label.style, {
-    left: px(lerp(labelFrom.left, CHIP.padLeft + CHIP.tile + CHIP.gap, lw)),
+    left: px((lerp(plan.menu.left + rowLeft + labelFrom.left,
+      plan.chip.left + (CHIP.padLeft + CHIP.tile + CHIP.gap) * plan.chip.height / CHIP.height, s.p) - c.left) / z),
     top: px((H - 18) / 2 + (labelFrom.top + 9 - rowHeight / 2) * (1 - s.p) / z),
   })
   hl.style.opacity = String(1 - lw)
