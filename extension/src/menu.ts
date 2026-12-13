@@ -473,7 +473,6 @@ addEventListener("pointercancel", () => !busy && relax(), true)
 /** What the user has typed in the field, lowercased; the list shows the rows it matches. */
 let query = ""
 
-
 const visible = () => accounts.flatMap((a, i) => (matches(a, query) ? [i] : []))
 
 /** Keep the original keyed buttons. Each edit commits a single layout. */
@@ -1143,15 +1142,10 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
           const anim = el.animate(
             reducedMotion()
               ? [{ opacity: 0 }, { opacity: 1 }]
-              : corner
-                ? [
-                    { opacity: 0, transform: "scale(0.96)" },
-                    { opacity: 1, transform: "none" },
-                  ]
-                : [
-                    { opacity: 0, transform: "scale(0.96)" },
-                    { opacity: 1, transform: "none" },
-                  ],
+              : [
+                  { opacity: 0, transform: "scale(0.96)" },
+                  { opacity: 1, transform: "none" },
+                ],
             timing(corner ? MENU_MOTION.openCorner : MENU_MOTION.open),
           )
           // In step with the shadow the content script draws round it, from when it started.

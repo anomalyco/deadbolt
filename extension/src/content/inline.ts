@@ -514,6 +514,8 @@ let revealTimer: ReturnType<typeof setTimeout> | undefined
  */
 function resize(height: number, width: number | undefined, next: SurfaceMode | undefined, lift?: number) {
   if (next !== undefined && next !== mode && next !== "pill") return
+  // A late measurement from the list or card cannot resize a landed chip.
+  if (mode === "pill" && next !== "pill") return
   // Mid-tuck, the host holds still: the frame's new size waits for the landing.
   if (curtain) return void (curtain.later = () => resize(height, width, next))
   const changed = next !== undefined && next !== mode

@@ -11,7 +11,7 @@ import { geometry } from "../ui/geometry.generated"
 import type { SurfaceMode } from "../messages"
 import { CHIP, CURTAIN_MS, curtainAt, ease, lerp, type Box, type CurtainPlan, type CurtainState, type FoldPlan } from "../ui/curtain"
 import { avatar, h, icon } from "../ui/dom"
-import { epochNow, inFrame, reducedMotion, spring } from "../ui/motion"
+import { epochNow, inFrame, reducedMotion, REDUCED_FADE, spring } from "../ui/motion"
 import { chipLabelMax, pillBox, placePill } from "../ui/pill-frame"
 import { repaintTile } from "../ui/site-icon"
 
@@ -313,6 +313,6 @@ function drawChip(
 export function badge(tile: HTMLElement) {
   const b = h("span", { class: "pill-badge", "aria-hidden": "true" }, icon("check"))
   tile.append(b)
-  if (reducedMotion()) return void b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: "ease-out" })
+  if (reducedMotion()) return void b.animate([{ opacity: 0 }, { opacity: 1 }], REDUCED_FADE)
   b.animate([{ opacity: 0, scale: "0.6" }, { opacity: 1, scale: "1" }], spring(0.28))
 }

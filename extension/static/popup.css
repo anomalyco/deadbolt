@@ -244,18 +244,18 @@ main {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 44px;
+  min-height: var(--size-row);
   padding: 5px 10px;
-  border-radius: 8px;
+  border-radius: var(--size-row-radius);
   transition: background-color 100ms ease-out;
 }
 
 .account .avatar,
 .account .tile,
 .form-item .avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: var(--size-tile);
+  height: var(--size-tile);
+  border-radius: var(--size-tile-radius);
   transition:
     background-color 120ms ease-out,
     box-shadow 120ms ease-out;
@@ -878,7 +878,7 @@ main {
 
 .account { position: relative; isolation: isolate; }
 .account[hidden], .site-filter + .list > [hidden] { display: none; }
-.account > .btn { position: static; min-width: 76px; transform: none; }
+.account > .btn { position: static; flex: 0 0 76px; min-width: 0; padding-inline: 2px; transform: none; }
 .account > .btn::after {
   content: "";
   position: absolute;
