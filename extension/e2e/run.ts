@@ -4087,8 +4087,8 @@ async function frameLogins() {
     await menu.locator("button.row", { hasText: "alex@acme.test" }).click()
     check(!!(await until("the frame's username fills", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")), "picking a login fills the frame's username box")
     check((await inner.inputValue("#password_text_field")) === "", "and not its collapsed password box")
-    // The chip names the login by its title, never its username.
-    const pill = await pillOn("Acme")
+    // The chip carries the same identity as the row picked in the top page.
+    const pill = await pillOn("alex@acme.test")
     // Read once it's drawn: a pill is put away for a moment while a frame's field is checked (inline.ts hold).
     const pillBox = pill ? await until("the pill is drawn", async () => { const b = await (await pill.frameElement()).boundingBox(); return b && b.width > 0 ? b : null }) : null
     check(!!pillBox && !!field && pillBox.y >= field.y - 2 && pillBox.y + pillBox.height <= field.y + field.height + 2, `its pill sits on the frame's field in the top page (${JSON.stringify(pillBox)})`)
@@ -7043,7 +7043,7 @@ async function spaReset() {
     await page.click("#new")
     await page.click("#confirm")
     check(await page.inputValue("#new") === value && await page.inputValue("#confirm") === value &&
-      !await extensionFrame(page, "menu.html")?.getByText("Generate and fill").isVisible(),
+      !await extensionFrame(page, "menu.html")?.getByRole("option", { name: /^Generate and fill/ }).isVisible(),
       "returning to the generated pair leaves confirmation unobstructed")
     await page.click("button")
     const surface = await saveSurface(page, "SPA save offer", 10000)

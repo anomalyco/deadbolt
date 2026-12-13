@@ -508,13 +508,13 @@ async function openSettings() {
   paint(painted, true)
 }
 
-async function render(changed = false) {
+async function render(changed = false, snapshot?: PopupReply) {
   const request = ++revision
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   if (revision !== request) return
   const id = tab?.id
   const [reply, setting] = await Promise.all([
-    id === undefined ? null : send<PopupReply>({ type: "db:popup-load", tabId: id }),
+    snapshot ?? (id === undefined ? null : send<PopupReply>({ type: "db:popup-load", tabId: id })),
     settingsOpen ? signInEnabled() : automatic,
   ])
   if (revision !== request) return
@@ -630,7 +630,14 @@ onIconSettings((now) => {
 // And the page's fields: a card form a checkout draws while the popup is open gets its Fill.
 chrome.runtime.onMessage.addListener((message: StatusChanged | FormsChanged | { type: "pk:changed"; tabId: number }) => {
   if (message?.type === "pk:changed" && message.tabId === tabId && document.querySelector(".passkey-prompt")) return window.close()
-  if (message?.type === "db:status" || (message?.type === "db:forms-changed" && message.tabId === tabId)) void render()
+  if (message?.type === "db:status") {
+    const { status } = message
+    // A popup load asks the native helper to reconnect. A failed connection
+    // broadcasts this very status before the load returns; use it directly.
+    if (DEADBOLT_NATIVE && (status.state === "not-installed" || status.state === "disconnected"))
+      return void render(false, { status, accounts: [] })
+    void render()
+  } else if (message?.type === "db:forms-changed" && message.tabId === tabId) void render()
 })
 
 // Escape closes Settings and gives the gear its focus back, as Done does.

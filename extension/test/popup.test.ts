@@ -58,6 +58,20 @@ const loaded = (over: Partial<PopupReply> = {}): PopupReply => ({ status: { stat
 const openLink = () => root.querySelector(".bottom .link")
 
 describe("what repaints the popup", () => {
+  test("a missing helper can report its own failed reconnect without triggering another", async () => {
+    fake.tabs = { 1: { active: true, windowId: 7 } }
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS })
+    await push()
+    const before = sentOf("db:popup-load").length
+    for (const status of [{ state: "not-installed" }, { state: "disconnected", message: "Helper stopped." }] as const) {
+      for (const listener of fake.listeners) listener({ type: "db:status", status }, { id: chrome.runtime.id }, () => {})
+      await settle()
+      expect(root.querySelector(".command code")?.textContent).toBe("deadbolt browser install")
+      expect(root.querySelectorAll(".account")).toHaveLength(0)
+      expect(sentOf("db:popup-load")).toHaveLength(before)
+    }
+  })
+
   test("a long site list filters locally, retaining the query and action on refresh", async () => {
     const accounts = Array.from({ length: 6 }, (_, i) => ({ ...ACCOUNTS[0], ref: String(i), username: `reader${i}@example.test` }))
     reply = loaded({ site: "example.test", accounts, signsIn: ["4"] })
