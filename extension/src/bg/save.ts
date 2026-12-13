@@ -49,6 +49,8 @@ import { resizeMessage } from "./autofill"
 import { formsTargetFor, type FormsReport } from "./forms"
 import { menuFrameOf, newToken, sendToFrame, targetFor, topTarget, type FrameTarget } from "./frames"
 import { saltedKey } from "./salted-key"
+import { diag, failure } from "./diag"
+import type { DiagReason } from "../protocol"
 import { HostError, type VaultBackend } from "./backend"
 import { fillableOrigin, loginFrame, saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl } from "./site"
 
@@ -168,7 +170,7 @@ function onSavePage(site: string, url: string | undefined, origin?: string): boo
 }
 
 /** What a check found to offer; `asked` says whether the host was asked at all. */
-type Decision = { asked: boolean; pending?: Pending }
+type Decision = { asked: boolean; pending?: Pending; reason?: DiagReason }
 
 /** The save offer shown in a page: the document it's for, and the offer it answers. */
 interface Surface {
@@ -593,12 +595,13 @@ export class Saver {
   async noteGenerated(target: FrameTarget, page: { url: string; title: string; kind: SurfaceKind }, generated: string) {
     const { tabId, documentId, origin } = target
     const site = siteOfUrl(origin)
-    if (target.frameId !== 0 || !site || !documentId || !clip(generated, 64)) return
+    if (target.frameId !== 0 || !site || !documentId || !clip(generated, 64)) return diag("save_dropped", "save", "forbidden", origin)
     const ticket = this.ticket(tabId)
     const previous = this.captures.get(tabId)
     const [never, top] = await Promise.all([neverSites(), topTarget(tabId)])
     if (!this.fresh(tabId, ticket) || top.target?.documentId !== documentId || top.target.origin !== origin ||
-        !top.url || saveUrl(top.url) !== page.url || never.includes(site) || previous !== this.captures.get(tabId)) return
+        !top.url || saveUrl(top.url) !== page.url || never.includes(site) || previous !== this.captures.get(tabId))
+      return diag("save_dropped", "save", never.includes(site) ? "blocked_site" : previous !== this.captures.get(tabId) ? "superseded" : "page_changed", origin)
     const now = this.now()
     // A submit arriving during generate-keep is already a stronger capture.
     if (previous?.document === documentId && previous.generated === generated) return
@@ -617,7 +620,7 @@ export class Saver {
     if (tab === undefined || sender.frameId !== 0) return
     const c = this.captures.get(tab)
     if (c?.provisional && c.document === sender.documentId && c.origin === senderOrigin(sender)?.origin && c.generated === generated)
-      this.dropCapture(tab)
+      this.dropCapture(tab, "edited")
   }
 
   async capture(
@@ -635,15 +638,18 @@ export class Saver {
     const ticket = this.ticket(tabId)
     return this.guardSave(tabId, page.origin, async () => {
       const [target, never] = await Promise.all([targetFor(sender), neverSites()])
-      if (!target || !this.fresh(tabId, ticket)) return
+      if (!target || !this.fresh(tabId, ticket)) return diag("save_dropped", "save", "page_changed", page.href)
       const site = siteOfUrl(target.origin)
       const { target: top, url: topUrl } = await topTarget(tabId)
       const tabSite = topUrl ? siteOf(topUrl.hostname) : null
-      if (!site || !top || !tabSite || !onSavePage(tabSite, topUrl?.href, target.origin) || !this.fresh(tabId, ticket)) return
+      if (!site || !top || !tabSite || !onSavePage(tabSite, topUrl?.href, target.origin) || !this.fresh(tabId, ticket)) return diag("save_dropped", "save", "page_changed", page.href)
       // A worker woken by the widget seeds the tab from the verified top page,
       // not from the credential site; iCloud's pushState must not end Apple's capture.
       if (!this.sites.has(tabId)) this.sites.set(tabId, tabSite)
-      if (never.includes(site) || never.includes(tabSite)) return this.dropCapture(tabId)
+      if (never.includes(site) || never.includes(tabSite)) {
+        diag("save_dropped", "save", "blocked_site", page.href)
+        return this.dropCapture(tabId)
+      }
       const username = typeof raw.username === "string" && raw.username.length <= MAX_USERNAME ? raw.username.trim() || undefined : undefined
       const password = clip(raw.password, MAX_PASSWORD)
       const generated = clip(raw.generated, 64)
@@ -706,7 +712,8 @@ export class Saver {
   private keep(tabId: number, c: Omit<Capture, "timer">) {
     this.dropCapture(tabId)
     this.failedNames.delete(tabId)
-    const timer = setTimeout(() => this.dropCapture(tabId), Math.max(0, c.until - this.now()))
+    const timer = setTimeout(() => this.dropCapture(tabId, "timeout"), Math.max(0, c.until - this.now()))
+    diag("save_captured", "save", c.provisional ? "provisional" : c.generated ? "generated" : c.password || c.newPassword ? "submitted" : "username_step", c.url, { kind: c.kind, roles: c.secrets })
     this.captures.set(tabId, { ...c, timer })
     this.keepAwake()
   }
@@ -721,7 +728,7 @@ export class Saver {
     const page = senderOrigin(sender)
     const c = tabId === undefined ? undefined : this.captures.get(tabId)
     if (tabId === undefined || !c || !page || saveUrl(page) !== c.form || !sender.documentId || sender.documentId !== c.document) return
-    if (Number.isSafeInteger(submission) && submission === c.submission) this.dropFailed(tabId, c)
+    if (Number.isSafeInteger(submission) && submission === c.submission) this.dropFailed(tabId, c, "form_still_visible")
   }
 
   /** A page reported its form. The one just submitted, posted back to the same page as a new document, means the sign-in failed. */
@@ -730,9 +737,10 @@ export class Saver {
     const page = senderOrigin(sender)
     const c = tabId === undefined ? undefined : this.captures.get(tabId)
     if (tabId === undefined || !c || !page || !kind || !sender.documentId) return
+    diag("save_page", "save", sender.documentId === c.document ? "pending" : "navigated", page.href, { kind, roles })
     if (saveUrl(page) === c.form) {
       if (sender.documentId === c.document) return
-      if (kind === c.kind && c.secrets.some(r => roles.includes(r))) this.dropFailed(tabId, c)
+      if (kind === c.kind && c.secrets.some(r => roles.includes(r))) this.dropFailed(tabId, c, "postback")
       return
     }
     // A redirect back to sign-in reports a form, never a quiet db:settled.
@@ -742,8 +750,8 @@ export class Saver {
   }
 
   /** The sign-in `c` failed: nothing of it is offered; only its username is kept, for the menu. */
-  private dropFailed(tabId: number, c: Capture) {
-    this.dropCapture(tabId)
+  private dropFailed(tabId: number, c: Capture, reason: DiagReason) {
+    this.dropCapture(tabId, reason)
     if (c.username) this.failedNames.set(tabId, { site: c.site, tabSite: c.tabSite, origin: c.origin, username: c.username, until: c.until })
   }
 
@@ -754,7 +762,7 @@ export class Saver {
     if (until <= c.until) return
     clearTimeout(c.timer)
     c.until = until
-    c.timer = setTimeout(() => this.dropCapture(tabId), Math.max(0, until - now))
+    c.timer = setTimeout(() => this.dropCapture(tabId, "timeout"), Math.max(0, until - now))
   }
 
   /**
@@ -769,9 +777,10 @@ export class Saver {
     return f && f.site === site && f.until > this.now() ? f.username : undefined
   }
 
-  private dropCapture(tabId: number) {
+  private dropCapture(tabId: number, reason?: DiagReason) {
     const c = this.captures.get(tabId)
     if (!c) return
+    if (reason) diag("save_dropped", "save", reason, c.url, { kind: c.kind, roles: c.secrets })
     clearTimeout(c.timer)
     this.captures.delete(tabId)
   }
@@ -797,17 +806,19 @@ export class Saver {
     this.rounds.set(tabId, round)
     const target = await targetFor(sender)
     const c = this.captures.get(tabId)
+    if (c) diag("save_settled", "save", c.provisional ? "provisional" : target ? "ok" : "page_changed", c.url, { kind: c.kind })
     if (!target || !c || c.provisional || !this.fresh(tabId, ticket) || !onSavePage(c.tabSite, target.origin, c.origin)) return
     return this.guardSave(tabId, c.origin, async () => {
       const never = await neverSites()
       if (this.captures.get(tabId) !== c || !this.fresh(tabId, ticket)) return
-      if (never.includes(c.site) || never.includes(c.tabSite)) return this.dropCapture(tabId)
+      if (never.includes(c.site) || never.includes(c.tabSite)) return this.dropCapture(tabId, "blocked_site")
       // A username on its own is the first step of a sign-in, not its end:
       // nothing to judge (and no "failed" to keep) until a password comes.
       if (!c.password && !newSecret(c)) return
       const current = () => this.captures.get(tabId) === c && this.rounds.get(tabId) === round && this.fresh(tabId, ticket)
       const created = !!newSecret(c)
       const outcome = await this.look(target, c, created, current)
+      diag("save_judged", "save", current() ? outcome : "superseded", c.url, { kind: c.kind })
       if (!current()) return
       if (outcome === "pending") this.hold(tabId, c)
       if (outcome === "failed") c.failed = true
@@ -818,11 +829,13 @@ export class Saver {
       // A password reset ending at sign-in did not sign the user in.
       if (outcome !== "reset" && !(created && outcome === "likely")) this.signedIn?.(tabId, c.site)
       this.dropCapture(tabId)
-      if (c.until <= this.now()) return
+      const dropped = (reason: DiagReason) => diag("save_dropped", "save", reason, c.url, { kind: c.kind })
+      if (c.until <= this.now()) return dropped("timeout")
       const neverNow = await neverSites()
-      if (neverNow.includes(c.site) || neverNow.includes(c.tabSite)) return
-      if (c.username && !newSecret(c) && (await this.heldBack(c.tabSite, c.username))) return
-      const decided = await this.decide(c).catch((): Decision => ({
+      if (neverNow.includes(c.site) || neverNow.includes(c.tabSite)) return dropped("blocked_site")
+      if (c.username && !newSecret(c) && (await this.heldBack(c.tabSite, c.username))) return dropped("held_back")
+      const decided = await this.decide(c).catch((err): Decision => ({
+        reason: failure(err),
         asked: true,
         // A transient listing failure mustn't discard the only route to a
         // kept reset. Never infer an update target from a failed lookup.
@@ -832,9 +845,9 @@ export class Saver {
       // site's turn whether or not there's anything to offer. Only a confirmed
       // sign-in or generated reset may open the popup and take the turn.
       const turn = decided.asked && (confirmed || (!!c.generated && outcome === "likely")) ? await this.openTurn(c.tabSite).catch(() => false) : false
-      if (!decided.pending) return
-      if (await this.heldBack(c.tabSite, decided.pending.offer.username)) return
-      if (!(await this.still(tabId, ticket, c.tabSite, c.origin)) || this.captures.has(tabId) || this.rounds.get(tabId) !== round) return
+      if (!decided.pending) return dropped(decided.reason ?? (decided.asked ? "already_saved" : "no_username"))
+      if (await this.heldBack(c.tabSite, decided.pending.offer.username)) return dropped("held_back")
+      if (!(await this.still(tabId, ticket, c.tabSite, c.origin)) || this.captures.has(tabId) || this.rounds.get(tabId) !== round) return dropped("superseded")
       await this.publish(tabId, ticket, decided.pending, turn, target)
     })
   }
@@ -895,10 +908,10 @@ export class Saver {
    */
   private async decide(c: Capture): Promise<Decision> {
     const next = newSecret(c)
-    if (next && c.password) return { asked: true, pending: await this.passwordChange(c, next, c.password) }
+    if (next && c.password) return { asked: true, pending: await this.passwordChange(c, next, c.password), reason: !c.username && next.password !== c.password ? "no_match" : "already_saved" }
     if (next && !c.username) {
       const { accounts } = await this.host.send({ type: "list", origin: c.origin })
-      return { asked: true, pending: resetOffer(this.host, c, next, accounts) }
+      return { asked: true, pending: resetOffer(this.host, c, next, accounts), reason: "no_match" }
     }
     const secret = next ?? (c.password ? { password: c.password } : undefined)
     if (!secret || !c.username) return { asked: false }
@@ -1137,7 +1150,8 @@ export class Saver {
     if (!this.fresh(tabId, ticket)) return
     this.dropOffer(tabId)
     const id = newToken()
-    const timer = setTimeout(() => this.dropOffer(tabId, id), this.ttl.offer)
+    const timer = setTimeout(() => this.dropOffer(tabId, id, "timeout"), this.ttl.offer)
+    diag("save_offered", "save", "ok", pending.origin)
     this.offers.set(tabId, { offer: { ...pending.offer, id }, origin: pending.origin, ticket, save: pending.save, fallback: pending.fallback, abort: pending.abort, timer, saving: false })
     this.badge(tabId, "1")
     this.keepAwake()
@@ -1272,9 +1286,10 @@ export class Saver {
   }
 
   /** Drops the tab's offer; with `id`, only if that's still the one waiting. */
-  private dropOffer(tabId: number, id?: string) {
+  private dropOffer(tabId: number, id?: string, reason?: DiagReason) {
     const o = this.offers.get(tabId)
     if (!o || (id !== undefined && o.offer.id !== id)) return
+    if (reason) diag("save_dropped", "save", reason, o.origin)
     clearTimeout(o.timer)
     this.offers.delete(tabId)
     // A save still waiting on the passphrase ends with the offer: what it holds goes too.
@@ -1343,7 +1358,7 @@ export class Saver {
     if (o.saving) return { ok: false, message: "Saving…" }
     if (choice === "later" || choice === "never") {
       this.moveOn(tabId)
-      this.dropOffer(tabId, id)
+      this.dropOffer(tabId, id, choice)
       if (choice === "never") {
         this.dropCapture(tabId)
         this.dropFormCapture(tabId)
@@ -1356,14 +1371,16 @@ export class Saver {
     if (asNew && !o.fallback) return expired()
     o.saving = true
     if (!(await this.still(tabId, o.ticket, o.offer.site, o.origin)) || this.offers.get(tabId) !== o) {
-      this.dropOffer(tabId, id)
+      this.dropOffer(tabId, id, "page_changed")
       return expired()
     }
     try {
       const reply = await (asNew ? o.fallback!.save() : o.save())
+      diag("save_ok", "save", "ok", o.origin)
       this.dropOffer(tabId, id)
       return { ok: true, message: reply.created ? "Saved to Deadbolt" : o.offer.what ? UPDATED[o.offer.what] : "Password updated" }
     } catch (err) {
+      diag("save_failed", "save", failure(err), o.origin)
       o.saving = false
       const said = err instanceof HostError ? SAVE_FAILED.get(err.code) : undefined
       if (said) return { ok: false, message: said }
@@ -1416,17 +1433,17 @@ export class Saver {
     const origins = [capture?.origin, offer?.origin, ...[...this.pendingOrigins].filter((g) => g.tabId === tabId).map((g) => g.origin)]
     if (this.sites.get(tabId) !== site || byHand || origins.some((origin) => origin && (!site || !onSavePage(site, url, origin)))) this.moveOn(tabId)
     this.sites.set(tabId, site)
-    if (capture && (byHand || !onSavePage(capture.tabSite, url, capture.origin))) this.dropCapture(tabId)
+    if (capture && (byHand || !onSavePage(capture.tabSite, url, capture.origin))) this.dropCapture(tabId, "navigated")
     else if (capture?.provisional && transition) {
       // form.submit() skips DOM submit events, but Chromium still records
       // form_submit through a server redirect. Following a link isn't a submit.
       if (transition === "form_submit" && new URL(url).origin === capture.origin) capture.provisional = false
-      else this.dropCapture(tabId)
+      else this.dropCapture(tabId, "navigated")
     }
     if (this.formCaptures.get(tabId)?.site !== site || byHand) this.dropFormCapture(tabId)
     const failed = this.failedNames.get(tabId)
     if (failed && (byHand || !onSavePage(failed.tabSite, url, failed.origin))) this.failedNames.delete(tabId)
-    if (offer && (byHand || !onSavePage(offer.offer.site, url, offer.origin))) this.dropOffer(tabId)
+    if (offer && (byHand || !onSavePage(offer.offer.site, url, offer.origin))) this.dropOffer(tabId, undefined, "navigated")
   }
 
   forgetTab(tabId: number) {

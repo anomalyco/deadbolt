@@ -11,6 +11,7 @@
 // dwell (see ui/dom.ts) before it does anything.
 
 
+import { reportDiagnostic } from "./diagnostics"
 import { passkeyCard, passkeyFocus } from "./ui/passkey"
 import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
@@ -584,6 +585,7 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
     rowsEl.replaceChildren(notice(icon("lock"), "Deadbolt is locked", "Unlock it in the app, then come back"))
     say(unlockSaid)
   } else if (status.state === "ready") {
+    reportDiagnostic({ type: "db:diag", event: "menu_failed", reason: "failed", corner: universal })
     // Deadbolt is fine and the list still didn't load: the load itself failed, so say that, not that it's gone.
     rowsEl.replaceChildren(notice(icon("plug"), "Couldn't load logins", "Try again."))
     say("")
@@ -610,6 +612,7 @@ async function pick(i: number) {
   const a = accounts[i]
   if (!a || busy || mode !== "accounts" || !matches(a, query)) return
   if (!pressedScale || !dwell.settled(pressedAt)) {
+    reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: !pressedScale || !dwell.visible ? "obscured" : "settling", corner: universal })
     relax()
     if (!pressedScale || !dwell.visible) return say(COVERED)
     // Announce without adding a line below the menu: expanding over a
@@ -625,6 +628,7 @@ async function pick(i: number) {
   const prevSub = pendingSub?.textContent ?? null
   if (pendingSub && universal) pendingSub.textContent = signing ? "Signing in…" : "Filling…"
   if (!(await confirmScale(pressedAt))) {
+    reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: "obscured", corner: universal })
     if (pendingSub && prevSub !== null) pendingSub.textContent = prevSub
     idle()
     relax()

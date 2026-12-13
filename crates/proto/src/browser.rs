@@ -25,6 +25,7 @@ use ts_rs::TS;
 
 use crate::daemon::{self, Fill, FormKind, Secret, SignIn, SiteField, SiteStatus, SiteValues};
 
+pub mod diag;
 mod passkeys;
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,8 @@
 // hello on every connect, reconnects with backoff when the host goes away,
 // and turns `changed` pushes into a status that the popup and menus follow.
 
+import { diag } from "./diag"
+import type { Notice } from "../protocol"
 import type { Status } from "../messages"
 import { NATIVE_HOST, parseHostMessage, PROTOCOL, REPLY_TYPE, type BrowserLogin, type Capability, type Change, type ErrorReply, type HelloReply, type Reply, type ReplyFor, type RequestBody, type UnlockPromptReply } from "../protocol"
 import { cancelled, HostError, type Listener, type SendOptions, type VaultBackend } from "./backend"
@@ -214,6 +216,11 @@ export class Host implements VaultBackend {
     return reply as ReplyFor[T]
   }
 
+  /** No connection, pending request, retry or status change for diagnostics. */
+  postDiagnostic(notice: Notice) {
+    try { this.port?.postMessage(notice) } catch { /* disconnected */ }
+  }
+
   private received(raw: unknown) {
     const message = parseHostMessage(raw)
     if (!message) return
@@ -276,6 +283,7 @@ export class Host implements VaultBackend {
 
   private disconnected(message: string) {
     this.port = null
+    diag("host_disconnected", "bg", "disconnected")
     this.ready = null
     for (const [id, p] of this.pending) {
       clearTimeout(p.timer)

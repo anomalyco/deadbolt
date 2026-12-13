@@ -18,6 +18,7 @@
 //! the user's click in the extension's locked menu sends.
 
 mod clipboard;
+mod diag;
 mod learn;
 mod logins;
 mod protocol;
@@ -275,6 +276,8 @@ struct Serial {
 
 /// Where a request goes once read.
 enum Triage {
+    /// One-way telemetry, outside the request queue.
+    Diagnostic,
     /// Answered at once.
     Now(Envelope),
     /// A passkey ceremony, which answers on `frames` when it's done.
@@ -334,6 +337,7 @@ impl Host {
             }
             anyhow::Ok(())
         };
+        let mut diagnostics = diag::Sink::new(paths.log.with_file_name("extension.log"));
         let reading = async move {
             loop {
                 let mut prefix = [0u8; 4];
@@ -373,6 +377,10 @@ impl Host {
                     }
                     match triage(&paths, &pin, ceremonies, &body, frames).await {
                         Triage::Now(envelope) => envelope,
+                        Triage::Diagnostic => {
+                            diagnostics.submit(&body);
+                            continue;
+                        }
                         Triage::Later => continue,
                         Triage::Queue(id, request) => {
                             match queue.try_send((id, request, in_flight.enter())) {
@@ -406,7 +414,7 @@ impl Host {
         let pin = (self.serial.pin.clone(), self.serial.require_profile);
         match triage(&self.serial.paths, &pin, &mut self.ceremonies, body, frames).await {
             Triage::Now(envelope) => Some(envelope),
-            Triage::Later => None,
+            Triage::Later | Triage::Diagnostic => None,
             Triage::Queue(id, request) => Some(self.serial.answer(id, request).await),
         }
     }
@@ -424,8 +432,10 @@ async fn triage(
     frames: &mpsc::Sender<Zeroizing<Vec<u8>>>,
 ) -> Triage {
     let id = match serde_json::from_slice::<Head>(body) {
+        Ok(Head { kind, .. }) if kind == "diag" => return Triage::Diagnostic,
         Ok(Head {
             id: id @ (Value::String(_) | Value::Number(_)),
+            ..
         }) if id.as_str().is_none_or(|s| s.len() <= 200) => id,
         Ok(_) => {
             return Triage::Now(refuse(Value::Null, Refusal::bad("a request needs an id")));

@@ -65,6 +65,23 @@ export type FormField = IdentityField | CardField
         declared: BTreeSet::new(),
         used: BTreeSet::new(),
     };
+    macro_rules! labels {
+        ($ty:ident, $name:literal) => {
+            types.out.push_str(&format!(
+                "\nexport const {} = {} as const\n",
+                $name,
+                list(browser::diag::$ty::LABELS),
+            ));
+            types.add::<browser::diag::$ty>();
+        };
+    }
+    labels!(DiagEvent, "DIAG_EVENTS");
+    labels!(DiagSurface, "DIAG_SURFACES");
+    labels!(DiagReason, "DIAG_REASONS");
+    labels!(DiagKind, "DIAG_KINDS");
+    labels!(DiagRole, "DIAG_ROLES");
+    types.add::<browser::diag::Diagnostic>();
+    types.add::<browser::diag::Notice>();
     types.add::<Secret>();
     types.add::<Fill>();
     types.add::<SiteStatus>();
