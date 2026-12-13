@@ -50,7 +50,7 @@ function stateView(
     "div",
     {},
     header(site),
-    h("section", { class: "state" }, h("h2", {}, heading), h("p", {}, detail), btn),
+    h("section", { class: "state tray" }, h("h2", {}, heading), h("p", {}, detail), btn),
   )
 }
 
@@ -77,9 +77,11 @@ function renderAccounts(reply: Extract<SafariPopupLoadReply, { state: "ready" }>
           "div",
           { class: "section-head" },
           h("span", { class: "label" }, "Logins"),
-          h("span", { class: "empty" }, "None saved"),
         ),
-        h("p", { class: "empty-hint" }, `No logins saved for ${reply.site}.`),
+        h("div", { class: "tray" },
+          h("span", { class: "empty" }, "None saved"),
+          h("p", { class: "empty-hint" }, `No logins saved for ${reply.site}.`),
+        ),
       ),
     )
   } else {
@@ -97,7 +99,7 @@ function renderAccounts(reply: Extract<SafariPopupLoadReply, { state: "ready" }>
           h("span", { class: "label" }, "Logins"),
           h("span", { class: "mono" }, reply.hasForm ? "Tap to fill" : "No form detected"),
         ),
-        list,
+        h("div", { class: "tray" }, list),
       ),
     )
   }

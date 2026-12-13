@@ -1,20 +1,13 @@
-/* The toolbar popup: one flat surface, as a native popover is, with
-   full-width hairlines between the header, each section and the footer.
-   Rows are 8px highlights inset 6px from the edges, so their tiles and text
-   sit on the 16px spine the header's mark, section names and footer share. */
-
-:root {
-  --surface: var(--bg);
-  --rule: var(--border);
-  --well: var(--layer-02);
-}
-
+/* The browser owns the window. The header and footer sit on the same
+   graphite or porcelain ground as the seams between trays. */
 html,
 body {
-  background: var(--surface);
+  background: var(--surface-base);
 }
 
 body {
+  --gutter: 8px;
+  --spine: calc(var(--size-inset) + 8px);
   width: 376px;
 }
 
@@ -23,48 +16,18 @@ main {
   display: flex;
   flex-direction: column;
   overflow: clip;
+  padding: var(--gutter);
+  border-radius: var(--size-shell);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-shell);
 }
-
-
-/* ---- Header: the mark, Deadbolt, the site, Settings ---- */
 
 .top {
   position: relative;
   z-index: 1;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--size-row);
-  padding: 0 4px 0 16px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--rule);
-}
-
-.top .logo {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--brand);
-}
-
-/* The page's one h1. */
-.brand {
-  flex: none;
-  margin: 0 auto 0 0;
-  font-weight: var(--weight-strong);
-  font-size: var(--type-body);
-  line-height: 18px;
-  color: var(--band-text);
+  padding-right: 0;
 }
 
 .top-site {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--type-secondary);
-  line-height: 16px;
-  color: var(--band-site);
   transition: opacity 150ms ease-in-out;
 }
 
@@ -76,9 +39,15 @@ main {
 }
 
 .top .icon-button {
-  width: var(--size-row);
-  height: var(--size-row);
-  border-radius: 7px;
+  position: relative;
+  margin-left: 4px;
+}
+
+/* The gear has a 44px hit target without making the band taller. */
+.top .icon-button::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
 }
 
 .top .icon-button svg {
@@ -86,33 +55,29 @@ main {
   height: 15px;
 }
 
-/* Settings, open: the gear stays pressed. */
 .top .icon-button.on {
-  background: var(--pressed);
+  background: var(--row-selected);
   color: var(--icon);
 }
 
-/* ---- Body ---- */
-
 .body {
-  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
+/* showView pins the outgoing column to its measured box for the crossfade. */
 .view-exit {
   position: fixed;
-  left: 0;
-  width: 100%;
   pointer-events: none;
 }
-
-/* ---- Not ready (locked, a new browser, no helper): a title, a line, one action ---- */
 
 .state {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
-  padding: 14px 16px 16px;
+  padding: 12px var(--spine);
 }
 
 .state h2 {
@@ -142,8 +107,8 @@ main {
   margin-top: 8px;
   padding: 4px 4px 4px 10px;
   border-radius: var(--radius-lg);
-  background: var(--well);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  background: var(--surface-tile);
+  box-shadow: inset 0 0 0 1px var(--border-control);
 }
 
 .command code {
@@ -153,15 +118,12 @@ main {
   user-select: all;
 }
 
-/* ---- Sections: full-width hairlines between them, rows inset 6px ---- */
+/* ---- One inset tray per named group ---- */
 
-.group {
-  padding: 8px 0 6px;
-}
-
-.group + .group,
-.group + .link.learned + .group {
-  border-top: 1px solid var(--rule);
+section.site {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .section-head {
@@ -169,10 +131,10 @@ main {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 16px;
+  margin: 0;
+  padding: 7px var(--spine);
 }
 
-/* Aside ("Into Stripe", "Copied · clears in 30s"). */
 .section-head .mono {
   font-family: var(--sans);
   font-size: var(--type-meta);
@@ -189,17 +151,7 @@ main {
   font-weight: var(--weight-medium);
 }
 
-/* No logins here: the section's name and "None saved" on one line. */
-.group-empty {
-  padding: 0;
-}
-
-.group-empty .section-head {
-  align-items: center;
-  min-height: 40px;
-  padding: 0 16px;
-}
-
+/* No logins here. */
 .empty {
   min-width: 0;
   overflow: hidden;
@@ -212,9 +164,12 @@ main {
 }
 
 /* With nothing else to show: what saving one takes. */
+.group-empty .tray {
+  padding: 10px var(--spine);
+}
+
 .empty-hint {
-  margin-top: -8px;
-  padding: 0 16px 14px;
+  padding: 0;
   font-size: var(--type-secondary);
   line-height: 17px;
   color: var(--text-faint);
@@ -239,12 +194,11 @@ main {
   font-size: var(--type-secondary);
 }
 
+/* Keep the rim and the three-pixel reveal still while the rows scroll. */
 .list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 272px;
-  padding: 0 6px;
+  max-height: calc(6 * var(--size-row));
   overflow-y: auto;
   scrollbar-width: none;
 }
@@ -253,85 +207,10 @@ main {
   display: none;
 }
 
-/* A login's row (.account) and a card's or an address's (.form-item). */
-.account,
-.form-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: var(--size-row);
-  padding: 5px 10px;
-  border-radius: var(--size-row-radius);
-  transition: background-color 100ms ease-out;
-}
-
-.account .avatar,
-.account .tile,
-.form-item .avatar {
-  width: var(--size-tile);
-  height: var(--size-tile);
-  border-radius: var(--size-tile-radius);
-  transition:
-    background-color 120ms ease-out,
-    box-shadow 120ms ease-out;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .account:hover,
-  .form-item:hover {
-    background: var(--hover);
-    transition: none;
-  }
-
-  /* Lit row tile rises off the highlight like a physical key (matches PR #422). */
-  .account:hover .avatar,
-  .account:hover .tile,
-  .form-item:hover .avatar {
-    background-color: var(--button);
-    box-shadow: var(--elevation-button);
-  }
-}
-
-.account-text,
-.form-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.account-title,
-.account-sub,
-.form-title,
-.form-sub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-title,
-.form-title {
-  font-size: var(--type-body);
-  line-height: 18px;
-  font-weight: var(--weight-medium);
-  color: var(--text);
-}
-
-.account-sub,
-.form-sub {
-  margin-top: 2px;
-  font-size: var(--type-secondary);
-  line-height: 15px;
-  letter-spacing: 0;
-  color: var(--text-faint);
-}
-
-/* Keep Copy username quieter than Fill until hovered. */
-.account .icon-button {
-  position: relative;
-  z-index: 2;
-  width: 32px;
-  height: 32px;
-  border-radius: 7px;
-  margin-right: -4px;
+.account .icon-button::before {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
 }
 
 .account .icon-button svg {
@@ -339,16 +218,14 @@ main {
   height: 14px;
 }
 
-/* ---- Card rows: full-width title over its line and its copies ---- */
+.account > .btn {
+  width: 76px;
+  padding-inline: 2px;
+}
 
 .form-sub,
 .card-row .form-title {
   font-variant-numeric: tabular-nums;
-}
-
-.card-row.fillable .avatar {
-  align-self: flex-start;
-  margin-top: 4px;
 }
 
 .card-meta {
@@ -356,11 +233,10 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  margin-top: 2px;
 }
 
 .card-meta .form-sub {
-  margin: 0 auto 0 0;
+  margin-right: auto;
 }
 
 .copy-set {
@@ -380,19 +256,20 @@ main {
   box-sizing: border-box;
   display: inline-grid;
   place-items: center;
-  height: 19px;
+  height: 24px;
   min-width: 30px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-md);
   font-size: var(--type-meta);
-  line-height: 19px;
+  line-height: 16px;
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
 
 .copy-pill {
-  background: var(--tag);
+  background: var(--button-secondary);
+  box-shadow: var(--elevation-button);
   color: var(--tag-text);
   cursor: pointer;
   transition:
@@ -412,7 +289,7 @@ main {
 }
 
 .copy-pill:hover {
-  background: var(--tag-hover);
+  background: var(--row-hover);
   color: var(--text);
 }
 
@@ -437,13 +314,14 @@ main {
 }
 
 .site .error {
-  margin: 2px 16px 10px;
+  margin: 2px var(--spine) 8px;
 }
 
-.note {
+.body > .note,
+.site > .note {
   display: flex;
   gap: 7px;
-  margin: 2px 16px 12px;
+  margin: 2px var(--spine) 8px;
   font-size: var(--type-secondary);
   line-height: 16px;
   letter-spacing: 0;
@@ -458,11 +336,11 @@ main {
 }
 
 .open-help {
-  margin: 0 16px 16px;
+  margin: 0 0 8px;
   padding: 10px 12px;
   border-radius: var(--radius-lg);
-  background: var(--well);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  background: var(--surface-tile);
+  box-shadow: inset 0 0 0 1px var(--border-control);
   animation: settle-in 200ms var(--settle);
 }
 
@@ -475,14 +353,13 @@ main {
   margin-top: 4px;
 }
 
-/* ---- Footer: Open Deadbolt, under a full-width hairline ---- */
+/* ---- Footer on the shell ---- */
 
 .bottom {
   display: flex;
   align-items: center;
-  height: 36px;
-  padding: 0 16px;
-  border-top: 1px solid var(--rule);
+  height: 30px;
+  padding: 4px var(--spine) 0;
 }
 
 .bottom .link {
@@ -494,52 +371,38 @@ main {
   color: var(--band-text);
 }
 
-/* ---- Settings: its sections split by full-width hairlines ---- */
+/* ---- Settings ---- */
 
-.site.settings {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 8px;
+.site.settings .list {
+  max-height: none;
 }
 
-.site.settings .section-head {
-  padding: 4px 16px;
-}
-
-.site.settings .section-head:not(:first-child) {
-  margin-top: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rule);
-}
-
-.site.settings .switch-row {
-  margin: 0 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-}
-
-.site.settings .switch-row:hover,
-.site.settings .switch-row:has(input:focus-visible) {
-  background: var(--hover);
-}
-
-.site.settings .hint {
-  margin: 0 16px 6px;
-  font-size: var(--type-meta);
-  line-height: 15px;
-  letter-spacing: 0;
-  color: var(--text-faint);
-  text-wrap: pretty;
-}
-
+.site.settings .switch-row,
 .action-row {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 0 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  margin: 0;
+  padding: 7px 8px;
+  border-radius: var(--size-row-radius);
+}
+
+.site.settings .switch-row:hover {
+  background: var(--row-hover);
+  transition: none;
+}
+
+.site.settings .switch-row:has(input:focus-visible) {
+  background: var(--row-selected);
+}
+
+.site.settings .hint {
+  margin: 2px 8px 8px;
+  font-size: var(--type-meta);
+  line-height: 15px;
+  letter-spacing: 0;
+  color: var(--muted);
+  text-wrap: pretty;
 }
 
 .action-row .text {
@@ -566,7 +429,7 @@ main {
 .action-row kbd {
   padding: 1px 4px;
   border-radius: var(--radius-sm);
-  background: var(--layer-02);
+  background: var(--surface-tile);
   color: var(--text);
   font-size: var(--type-meta);
   white-space: nowrap;
@@ -578,8 +441,7 @@ main {
   justify-content: space-between;
   gap: 10px;
   margin-top: 6px;
-  padding: 8px 16px 10px;
-  border-top: 1px solid var(--rule);
+  padding: 0 var(--spine) 4px;
 }
 
 .settings-version {
@@ -590,95 +452,18 @@ main {
   white-space: nowrap;
 }
 
-/* ---- Save or update offer, above the site's logins ---- */
-
-.offer {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px 16px;
-  border-bottom: 1px solid var(--rule);
-  transition: opacity 120ms ease-out;
-}
-
-.offer:last-child {
-  border-bottom: 0;
-}
-
+/* Pending decisions lead the column and own its only primary action. */
 .offer.busy {
-  opacity: 0.7;
   pointer-events: none;
 }
 
 .offer h2 {
-  margin: 0;
-  font-size: var(--type-body);
-  line-height: 20px;
-  font-weight: var(--weight-strong);
-  letter-spacing: -0.1px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-.offer .box {
-  border-radius: var(--radius-lg);
-  background: var(--well);
-  box-shadow: inset 0 0 0 1px var(--rule);
-}
-
-.offer .line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 32px;
-  padding: 0 10px;
-  font-size: var(--type-secondary);
-}
-
-.offer .line + .line,
-.offer .line + .offer-accounts {
-  border-top: 1px solid var(--rule);
-}
-
-/* Which saved account the sign-in was with: one of them, or none (theme.css
-   .offer-account). A list under the box's lines, its highlights 3px inside
-   the box (so 5px round, concentric with its 8px) and its radios on the
-   lines' left edge; past four it scrolls, the fifth cut in half to say so. */
-.offer .offer-accounts {
-  max-height: 142px;
-  padding: 3px;
-}
-
-.offer .offer-account {
-  gap: 9px;
-  padding: 0 7px;
-  border-radius: 5px;
-  font-size: var(--type-secondary);
-}
-
-.offer .value {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--weight-medium);
-}
-
-.offer .buttons {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
-}
-
-/* Never for this site: a quiet way out, away from Save. */
-.offer > .link {
-  align-self: flex-end;
-  margin-top: 8px;
-  font-size: var(--type-meta);
-  color: var(--text-faint);
+.passkey-prompt,
+.state {
+  margin-top: 6px;
 }
 
 .saving-off {
@@ -693,7 +478,7 @@ main {
 /* Reset learned form: quiet, under the logins it was taught with. */
 .site > .link.learned {
   display: inline-flex;
-  margin: 0 16px 10px;
+  margin: 0 var(--spine) 4px;
   font-size: var(--type-meta);
   color: var(--text-faint);
 }
@@ -702,9 +487,9 @@ main {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 32px;
+  min-height: var(--size-row);
+  padding-inline: var(--spine);
   font-weight: var(--weight-medium);
-  animation: settle-in 220ms var(--settle);
 }
 
 .done-mark {
@@ -722,66 +507,16 @@ main {
   height: 14px;
 }
 
-/* ---- Passkey prompt: when one is waiting, the popup shows only this ---- */
-
-.passkey-prompt {
-  border-bottom: 0;
-}
-
-/* Its rows bleed to the inset highlight, their text on the spine. */
-.passkey-prompt .list {
-  margin: 0 -10px;
-  padding: 0;
-}
-
-.passkey-prompt .note {
-  margin: 0;
-}
-
-.passkey-prompt .field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: var(--type-secondary);
-  letter-spacing: var(--tracking-small);
-}
-
-.passkey-prompt .passphrase {
-  height: 30px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--well);
-  box-shadow: inset 0 0 0 1px var(--rule);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--type-secondary);
-  letter-spacing: 0;
-}
-
-.passkey-prompt .passphrase:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.passkey-prompt .buttons .btn:first-child {
-  margin-right: auto;
-}
-
-.morph-label {
-  display: inline-flex;
-  overflow: clip visible;
-  white-space: nowrap;
-}
-
-/* ---- Strips under the header (Refresh tab, Recording): full width, on the well ---- */
+/* ---- Recording and tab status ---- */
 
 .tab-bar,
 .record-bar {
   flex-shrink: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--rule);
-  background: var(--well);
+  margin-block: 6px;
+  padding: 8px var(--spine);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
   font-size: var(--type-secondary);
   font-weight: var(--weight-medium);
 }
@@ -800,7 +535,7 @@ main {
 }
 
 .btn.record.recording {
-  color: #f02e29;
+  color: var(--ink-danger);
 }
 
 .rec-dot {
@@ -811,7 +546,7 @@ main {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f02e29;
+  background: var(--brand);
   animation: rec-pulse 1.6s ease-in-out infinite;
 }
 
@@ -868,7 +603,7 @@ main {
   margin: 0;
 }
 
-/* ---- The extension's own vault: unlock here, then Open vault and Lock ---- */
+/* ---- The extension's own vault ---- */
 
 .unlock-form {
   display: flex;
@@ -879,20 +614,11 @@ main {
 
 .unlock-form .passphrase {
   flex: 1;
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--button);
-  box-shadow: var(--elevation-button);
-  color: var(--text-strong);
-  font: inherit;
-  outline: 0;
 }
 
-.unlock-form .passphrase:focus-visible {
-  box-shadow: 0 0 0 2px var(--focus);
+.unlock-form .btn {
+  min-width: 88px;
+  margin-top: 0;
 }
 
 .unlock-form .unlock-error {
@@ -908,25 +634,21 @@ main {
   justify-content: space-between;
 }
 
-.account { position: relative; isolation: isolate; }
-.account[hidden], .site-filter + .list > [hidden] { display: none; }
-.account > .btn { position: static; flex: 0 0 76px; min-width: 0; padding-inline: 2px; transform: none; }
-.account > .btn::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  cursor: pointer;
+.site-filter ~ .empty {
+  display: block;
+  padding: 8px;
 }
-.account:has(.btn:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
-.account > .btn:focus-visible { outline: none; }
+
+.site-filter ~ .empty[hidden] { display: none; }
+
 .site-filter {
-  margin: 0 16px 8px;
-  width: calc(100% - 32px);
+  margin: 4px 4px 6px;
+  width: calc(100% - 8px);
   padding: 6px 8px;
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border);
-  background: var(--well);
+  border: 0;
+  box-shadow: var(--tray-rim);
+  background: var(--surface-tile);
   color: var(--text);
   font: inherit;
 }

@@ -42,7 +42,7 @@ export const px = (v: number) => `${Math.round(v * 100) / 100}px`
 
 export { shellShadow } from "../ui/shadow"
 /** The chip's own shadow while it travels: the floating elevation the frame takes over once it lands. */
-const chipShadow = () => shellShadow(1)
+const chipShadow = (rise: number) => shellShadow(rise, pillBox.tone)
 
 export function pillSlot(cls = ""): HTMLElement {
   const slot = h("span", { class: cls ? `pill-slot ${cls}` : "pill-slot" })
@@ -187,11 +187,10 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
   const title = row.querySelector<HTMLElement>(".title")
   const ttl = title?.getBoundingClientRect()
   const labelFrom = ttl ? { left: ttl.left - rowRect.left, top: ttl.top - rowRect.top + (ttl.height - 18) / 2 } : { left: tileFrom.left + tileFrom.size + 10, top: (rowRect.height - 18) / 2 }
-  const fading = Array.from(row.querySelectorAll<HTMLElement>(".sub, .verb"))
-  const hl = h("span", { class: "chip-hl", "aria-hidden": "true" })
+  const fading = [host.highlight, ...row.querySelectorAll<HTMLElement>(".sub, .verb")]
   const slot = pillSlot("chip-slot")
-  const label = pillLabel(name, chipLabelMax(false))
-  const pill = h("div", { class: "pill chip waiting" }, hl, slot, label)
+  const label = pillLabel(name, chipLabelMax())
+  const pill = h("div", { class: "pill chip waiting" }, slot, label)
   if (pillBox.k !== 1) pill.style.scale = String(pillBox.k)
 
   const takeParts = (reduced = false) => {
@@ -208,7 +207,6 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
       repaintTile(t)
     }
     if (title && !reduced) title.style.visibility = "hidden"
-    host.highlight.style.opacity = "0"
     pill.classList.remove("waiting")
   }
 
@@ -219,13 +217,16 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
     accept: (p) => ("field" in p ? p : null),
     prepare(plan) {
       takeParts(plan.reduced)
-      if (plan.reduced) hl.remove()
-      else pill.classList.add("lifting")
+      if (!plan.reduced) pill.classList.add("lifting")
     },
     frame(plan, at, inTuck, ms) {
       const s = curtainAt(plan, { ...rowBox, left: plan.menu.left + rowBox.left, top: plan.menu.top + rowBox.top }, ms, tileFrom.left + tileFrom.size / 2)
-      if (inTuck) drawShell(host, fading, plan, s, at)
-      drawChip(pill, label, t, hl, tileFrom, labelFrom, rowBox.left, rowBox.height, plan, s, at)
+      if (inTuck) drawShell(host, plan, s, at)
+      // An opaque plate would hide the subtitle and action, then uncover
+      // them as it lifts. Cross-fade only the ground; the name stays solid.
+      const rise = plan.reduced ? 1 : ease(0, 0.42, s.lw)
+      if (!plan.reduced) for (const el of fading) el.style.opacity = String(1 - rise)
+      drawChip(pill, label, t, rise, tileFrom, labelFrom, rowBox.left, rowBox.height, plan, s, at)
       return inTuck && s.done
     },
     cleanup(planned) {
@@ -233,22 +234,23 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
       pill.classList.remove("lifting", "waiting")
       for (const k of ["left", "top", "right", "width", "height", "scale", "transformOrigin", "opacity", "boxShadow", "borderRadius"] as const) pill.style[k] = ""
       for (const k of ["left", "top", "width", "height", "borderRadius", "fontSize"] as const) t.style[k] = ""
-      for (const k of ["left", "top", "fontSize", "fontWeight"] as const) label.style[k] = ""
-      hl.remove()
+      for (const k of ["left", "top"] as const) label.style[k] = ""
+      pill.style.removeProperty("--rise")
+      pill.style.removeProperty("--shrink")
       host.stage.style.cssText = ""
       host.surface.style.visibility = "hidden"
     },
   })
 }
 
-function drawShell(host: CurtainHost, fading: HTMLElement[], plan: CurtainPlan, s: CurtainState, at: Box) {
+function drawShell(host: CurtainHost, plan: CurtainPlan, s: CurtainState, at: Box) {
   const { surface, stage } = host
   const edge = s.edge - at.top
   const mask = plan.reduced
     ? "none"
     : plan.side === "below"
-      ? `linear-gradient(to bottom, transparent ${px(edge)}, #000 ${px(edge + 6)})`
-      : `linear-gradient(to bottom, #000 ${px(edge - 6)}, transparent ${px(edge)})`
+      ? `linear-gradient(to bottom, transparent ${px(edge)}, currentColor ${px(edge + 6)})`
+      : `linear-gradient(to bottom, currentColor ${px(edge - 6)}, transparent ${px(edge)})`
   stage.style.cssText = `position:fixed;inset:0;-webkit-mask-image:${mask};mask-image:${mask}`
   Object.assign(surface.style, {
     position: "absolute",
@@ -261,15 +263,13 @@ function drawShell(host: CurtainHost, fading: HTMLElement[], plan: CurtainPlan, 
     boxShadow: shellShadow(s.shadow),
     visibility: s.menuOpacity > 0 ? "visible" : "hidden",
   })
-  const away = plan.reduced ? 1 : 1 - ease(0, 0.65, s.lw)
-  for (const el of fading) el.style.opacity = String(away)
 }
 
 function drawChip(
   pill: HTMLElement,
   label: HTMLElement,
   tile: HTMLElement,
-  hl: HTMLElement,
+  rise: number,
   tileFrom: { left: number; size: number },
   labelFrom: { left: number; top: number },
   rowLeft: number,
@@ -290,7 +290,7 @@ function drawChip(
     transformOrigin: "0 0",
     borderRadius: plan.reduced ? "" : px(lerp(ROW_RADIUS, CHIP.radius * (plan.chip.height / CHIP.height), s.lw) / z),
     opacity: String(s.chipOpacity),
-    boxShadow: chipShadow(),
+    boxShadow: chipShadow(rise),
   })
   if (plan.reduced) return
   const H = c.height / z
@@ -303,14 +303,15 @@ function drawChip(
     width: px(ts),
     height: px(ts),
     borderRadius: px(lerp(geometry.tileRadius, CHIP.tileRadius, lw)),
-    fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 9.5, lw)),
+    fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 11, lw)),
   })
   Object.assign(label.style, {
     left: px((lerp(plan.menu.left + rowLeft + labelFrom.left,
       plan.chip.left + (CHIP.padLeft + CHIP.tile + CHIP.gap) * plan.chip.height / CHIP.height, s.p) - c.left) / z),
     top: px((H - 18) / 2 + (labelFrom.top + 9 - rowHeight / 2) * (1 - s.p) / z),
   })
-  hl.style.opacity = String(1 - lw)
+  pill.style.setProperty("--rise", `${rise * 100}%`)
+  pill.style.setProperty("--shrink", String(lw))
 }
 
 /** The fill landed: a green check pops onto the tile's corner. */

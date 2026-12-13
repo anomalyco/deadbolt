@@ -20,5 +20,5 @@ export function signInRow(checked: boolean, announce: (message: string) => void)
   })
   return h("label", { class: "switch-row" }, h("span", { class: "text" },
     h("span", { class: "title" }, "Automatic sign-in"),
-    h("span", { class: "sub", id }, "Choosing a login can submit each step. Esc stops it.")), toggle)
+    h("span", { class: "sub", id }, "Pick a login to sign in. Press Esc to stop.")), toggle)
 }

@@ -12,6 +12,7 @@
 
 
 import { reportDiagnostic } from "./diagnostics"
+import { geometry as sizes } from "./ui/geometry.generated"
 import { intent, verbs } from "./ui/intent"
 import { passkeyCard, passkeyFocus } from "./ui/passkey"
 import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
@@ -41,6 +42,7 @@ const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
 /** The shell's band: Deadbolt, the site, and on the corner offer its ×. */
 const band = document.getElementById("band")!
+band.querySelector(".brand")?.prepend(icon("keyhole"))
 /** A quiet line under the list for errors and notices. */
 const foot = document.getElementById("foot")!
 /** The band's right end: where a pick goes ("On shop.com"), or the site the logins are for. */
@@ -78,8 +80,6 @@ let universal = false
 let fillsOnly = false
 /** The logins whose pick here signs in (MenuLoadReply `signsIn`), not only fills. */
 let signsIn = new Set<string>()
-/** The page a locked corner offer is on: its one row names it. */
-let lockedSite = ""
 /** When the user last pressed a key or pointer in the menu: what a pick is judged at. */
 let pressedAt = -Infinity
 // Keep the rows legible for the entire pre-press dwell. An early press
@@ -216,13 +216,10 @@ function report(grow = 0, lift?: number) {
  * rows' (LISTED_HEIGHT), scrolling inside past the second.
  */
 function cornerHeight(): number {
-  const list = rowsEl.parentElement!
-  const box = getComputedStyle(list)
-  const rows = accounts.length > 1 ? LISTED_HEIGHT : rowsEl.offsetHeight + parseFloat(box.paddingTop) + parseFloat(box.paddingBottom)
+  const rows = accounts.length > 1 ? LISTED_HEIGHT : rowsEl.offsetHeight
   const footStyle = getComputedStyle(foot)
   const footBlock = foot.hidden ? 0 : foot.offsetHeight + parseFloat(footStyle.marginTop) + parseFloat(footStyle.marginBottom)
-  const card = getComputedStyle(surface)
-  return band.offsetHeight + rows + footBlock + parseFloat(card.paddingTop) + parseFloat(card.paddingBottom)
+  return sizes.chrome + rows + footBlock
 }
 
 // A pill's size is said once per change (fold, settle), from where it will
@@ -274,13 +271,12 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
   if ("generate" in item) return [avatar("", icon("key")), "Generate and fill", "You choose whether to save it"]
   if ("unlock" in item) {
     const { unlock } = item
-    // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
     if (unlock.enroll) {
       const how = unlock.touchId ? "Touch ID approves it" : "Approve it in Deadbolt"
-      if (universal) return [avatar("", icon("keyhole")), "Connect this browser", lockedSite || how]
+      if (universal) return [avatar("", icon("lock")), "Connect this browser", how]
       return [avatar("", icon("lock")), unlock.touchId ? "Connect this browser · Touch ID" : "Connect this browser", `${how}, then pick a login here`]
     }
-    if (universal) return [avatar("", icon("keyhole")), "Deadbolt is locked", lockedSite || (unlock.touchId ? "Touch ID unlocks it" : "Deadbolt unlocks it")]
+    if (universal) return [avatar("", icon("lock")), "Deadbolt is locked", unlock.touchId ? "Touch ID unlocks it" : "Unlock in Deadbolt"]
     return [
       avatar("", icon("lock")),
       unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",
@@ -503,8 +499,6 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
   universal = corner
   fillsOnly = false
   surface.classList.toggle("universal", universal)
-  lockedSite = site
-  surface.classList.toggle("locked", universal && status.state === "locked" && unlock)
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
     accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}), ...(status.device ? { device: true as const } : {}) } }]
@@ -512,7 +506,7 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
     bare = false
     listbox("Deadbolt")
     rowsEl.replaceChildren(...accounts.map(row))
-    setSite("")
+    setSite(universal ? site : "")
     say(unlockSaid)
     highlight()
     if (universal) showUniversal()
@@ -734,7 +728,8 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "passkey") {
     mode = "passkey"
     document.body.dataset.mode = mode
-    surface.replaceChildren(passkeyCard(reply.prompt, undefined, {
+    setSite(reply.prompt.rpId)
+    surface.replaceChildren(band, passkeyCard(reply.prompt, undefined, {
       authorize: async (event) => {
         if (!event.isTrusted || (event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0)) && !entry.entered) return false
         if (event instanceof KeyboardEvent) { pressedAt = event.timeStamp; pressedScale = scaleMatches() }
@@ -752,7 +747,6 @@ function show(reply: MenuLoadReply) {
   dismiss?.el.remove()
   dismiss = null
   if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true, reply.universal === true, reply.site)
-  surface.classList.remove("locked")
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
   fillsOnly = universal && reply.kind === "accounts" && reply.fillsOnly === true
@@ -934,9 +928,7 @@ function showUniversal() {
       return true
     },
   })
-  // At the band's end, or beside the locked row, which has no band.
-  const home = surface.classList.contains("locked") ? surface : band
-  home.append(dismiss.el)
+  band.append(dismiss.el)
 }
 
 // ---- Addresses and cards ------------------------------------------------------------
@@ -991,7 +983,7 @@ function applyPillGeometry(data: Parameters<typeof setPillGeometry>[0]) {
   const chipTile = pill.querySelector(".avatar.site")
   if (chipTile) repaintTile(chipTile)
   const label = pill.querySelector<HTMLElement>(".pill-label")
-  if (label) label.style.maxWidth = chipLabelMax(!!pill.querySelector(".pill-mark"))
+  if (label) label.style.maxWidth = chipLabelMax()
   placePill()
   if (ready) report()
 }
@@ -1003,9 +995,10 @@ function showNotice(notice: Extract<MenuLoadReply, { kind: "notice" }>) {
   for (const el of Array.from(surface.children) as HTMLElement[]) el.hidden = true
   const label = h("span", { class: "pill-label" }, notice.label)
   label.dataset.text = notice.label
-  label.style.maxWidth = chipLabelMax(true)
+  label.style.maxWidth = chipLabelMax()
   // A chip like a pick's: its own ground, the field's where it has one (db:pill-geometry).
-  const pill = h("div", { class: `pill ok chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}` }, avatar(notice.title), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
+  const mark = h("span", { class: "offer-tile", "aria-hidden": "true" }, icon("keyhole"))
+  const pill = h("div", { class: `pill ok chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}`, title: notice.title }, mark, label)
   document.body.append(pill)
   announce(notice.label)
   // Laid out at its place on the field before its size goes: the frame springs onto the chip, not off it.
@@ -1191,7 +1184,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   if (pillReady) await Promise.race([pillReady, new Promise((r) => setTimeout(r, 16))])
   show(reply)
   // Mounting the offer's text starts its font load; measure once it's ready so
-  // the compact pill lands at its real width instead of springing from fallback.
+  // the compact save card lands at its real width instead of springing from fallback.
   if ((reply.kind === "offer" || mode === "accounts") && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
   // Keep the frame exactly as big as the content (fonts load late and change
   // sizes): the visibility guard only trusts a fully visible surface.

@@ -83,13 +83,12 @@ function settingsBody(status: Status): HTMLElement {
   return h(
     "section",
     { class: "site settings" },
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Signing in")),
-    signInRow(automatic, announce),
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Appearance")),
-    ...appearanceRows(icons, announce),
-    h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Troubleshooting")),
-    record.row,
+    group("Signing in", "", [signInRow(automatic, announce)]),
+    group("Appearance", "", [
+      ...appearanceRows(icons, announce),
+      h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
+    ]),
+    group("Troubleshooting", "", [record.row]),
     h("div", { class: "buttons settings-foot" }, ver ? h("span", { class: "mono faint settings-version" }, ver) : h("span"), done),
   )
 }
@@ -193,7 +192,7 @@ function openHelpNote(why?: string): HTMLElement {
 
 /** A screen for a status that isn't ready: its title says the status (the header doesn't repeat it), a line, and its one action. */
 function state(title: string, ...body: Array<Node | string | null>): HTMLElement {
-  return h("section", { class: "state" }, h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
+  return h("section", { class: "state tray" }, h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
 }
 
 function para(...parts: Array<Node | string>): HTMLElement {
@@ -290,7 +289,7 @@ function accountRow(a: Account, reply: PopupReply, primary: () => boolean, index
     "div",
     { class: "account" },
     tileFor(a, index),
-    h("div", { class: "account-text" }, h("div", { class: "account-title" }, displayIdentity(a)), h("div", { class: "account-sub" }, sub)),
+    h("div", { class: "account-text" }, h("div", { class: "account-title", title: displayIdentity(a) }, displayIdentity(a)), h("div", { class: "account-sub", title: sub }, sub)),
     a.username ? copy : null,
     fill,
   )
@@ -365,7 +364,7 @@ function loginGroup(reply: PopupReply, primary: () => boolean, multiVault: boole
     empty.hidden = found
   }
   section.querySelector(".list")!.before(search)
-  section.append(empty)
+  section.querySelector(".tray")!.append(empty)
   search.value = filter
   search.addEventListener("input", update)
   update()
@@ -384,7 +383,7 @@ function group(label: string, aside: string, rows: HTMLElement[], asideId?: stri
       h("span", { class: "label" }, label),
       showAside ? h("span", { class: "mono muted", ...(asideId ? { id: asideId, "data-rest": aside } : {}) }, aside) : null,
     ),
-    h("div", { class: "list" }, ...rows),
+    h("div", { class: "tray" }, h("div", { class: "list" }, ...rows)),
   )
 }
 
@@ -427,9 +426,11 @@ function siteBody(reply: PopupReply): HTMLElement | null {
             h(
               "div",
               { class: "group group-empty" },
-              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "empty" }, "None saved")),
-              // Alone in the popup, it says what saving one takes; over cards and addresses, the line is enough.
-              hasForms ? null : h("p", { class: "empty-hint" }, "Sign in and Deadbolt offers to save it."),
+              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins")),
+              h("div", { class: "tray" },
+                h("span", { class: "empty" }, "None saved"),
+                hasForms ? null : h("p", { class: "empty-hint" }, "Sign in and Deadbolt offers to save it."),
+              ),
             ),
           ]
   const cards = () =>
@@ -539,11 +540,11 @@ async function showView(changed: boolean) {
     view.inert = false
     return
   }
-  const top = view.getBoundingClientRect().top
+  const { top, left, width } = view.getBoundingClientRect()
   paint(reply, changed)
   // Keep the outgoing pixels out of layout, tab order and focus lookups.
   view.className = "view-exit"
-  view.style.top = `${top}px`
+  Object.assign(view.style, { top: `${top}px`, left: `${left}px`, width: `${width}px` })
   document.body.append(view)
   const remove = () => view.remove()
   view.animate([{ opacity: crossover }, { opacity: 0 }], {
@@ -590,7 +591,7 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
-  const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable && !reply?.passkey ? reply?.site || reply?.host || "" : ""
+  const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable ? reply?.passkey?.rpId || reply?.site || reply?.host || "" : ""
   // The header and recording controls have a lifetime independent of page reports.
   let header = root.querySelector<HTMLElement>(".top")
   if (!header) {

@@ -1,17 +1,5 @@
-/* Three nested contours, each inset by the difference of the radii. */
-:root, .tone-light, .tone-dark {
-  --shell: var(--color-base);
-  --shell-rim: none;
-  --tray: var(--color-raised);
-  --tray-rim: inset 0 0 0 1px var(--border-muted);
-  --chip: var(--tray);
-  --unlock-fill: var(--layer-02);
-}
-@media (prefers-color-scheme: dark) {
-  :root { --shell: var(--color-raised); --tray: var(--color-tray); }
-}
-.tone-dark { --tray: var(--color-tray); }
-
+/* Three nested contours, each inset by the difference of the radii.
+   The frame owns the single floating rim, including during handoff. */
 html,
 body {
   overflow: hidden;
@@ -27,80 +15,33 @@ body {
   position: relative;
   padding: 0 var(--size-inset) var(--size-inset);
   border-radius: var(--size-shell);
-  background: var(--shell);
-  box-shadow: var(--shell-rim);
+  background: var(--surface-base);
   overflow: hidden;
   transition: border-radius 380ms var(--settle);
 }
 
-/* Folded into a pill: the surface fills whatever the frame is, as it springs smaller. */
 .surface.folded {
   position: fixed;
   inset: 0;
   padding: 0;
   border-radius: var(--chip-radius);
   background: var(--chip);
-  /* A pill's only edge is the frame's hairline: no shell rim inside it. */
-  box-shadow: none;
-}
-
-/* ---- The band: Deadbolt, and the site a pick goes to ---- */
-
-.band {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: var(--size-band);
-  padding: 0 11px 0 8px;
-  font-size: var(--type-meta);
-  line-height: 16px;
-  white-space: nowrap;
 }
 
 .band[hidden] {
   display: none;
 }
 
-.brand {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 5px;
-  font-weight: 600;
-  color: var(--band-text);
-}
-
-.keyhole {
-  width: 12px;
-  height: 12px;
-  color: var(--brand);
-}
-
-/* The band's own: a login's tile is `.avatar.site` too, and this must never clip its check or ring. */
 .band .site {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 440;
-  color: var(--band-site);
+  text-align: right;
 }
 
 /* ---- The account list ---- */
 
-.tray {
-  position: relative;
-  border-radius: var(--size-tray-radius);
-  background: var(--tray);
-  box-shadow: var(--tray-rim);
-  overflow: hidden;
-}
-
 .list {
   position: relative;
-  max-height: calc(5 * var(--size-row) + 2 * var(--size-inset));
+  max-height: calc(5 * var(--size-row));
   overflow-y: auto;
-  padding: var(--size-inset);
   scrollbar-width: none;
 }
 
@@ -116,12 +57,12 @@ body {
    Its corners share a centre with the tray. */
 .highlight {
   position: absolute;
-  left: var(--size-inset);
-  right: var(--size-inset);
+  left: 0;
+  right: 0;
   top: 0;
   height: var(--size-row);
   border-radius: var(--size-row-radius);
-  background: var(--color-selected);
+  background: var(--row-selected);
   pointer-events: none;
 }
 
@@ -154,20 +95,21 @@ body {
   cursor: progress;
 }
 
-.row .avatar {
-  width: var(--size-tile);
-  height: var(--size-tile);
-  border-radius: var(--size-tile-radius);
-  font-size: var(--type-secondary);
+/* These are labels on a single row-sized target, never nested buttons.
+   Compact padding leaves room for the identity even in a 240px picker. */
+.verb {
+  padding-inline: 8px;
+  min-width: 56px;
+  font-size: var(--type-meta);
 }
 
-/* Reserve the trailing column for the action, regardless of vault name. */
-.verb {
-  color: var(--text);
-  font-size: var(--type-meta);
-  line-height: 16px;
-  font-weight: 530;
-  white-space: nowrap;
+.list:has(.highlight:not([hidden])) .row.active .verb {
+  background-color: var(--button-primary);
+  color: var(--button-ink);
+}
+
+.list:has(.highlight.pressing) .row.active :is(.verb, .unlock-chip) {
+  background-color: var(--button-pressed);
 }
 
 .row:focus-visible {
@@ -231,12 +173,12 @@ body {
 }
 
 .ring-track {
-  stroke: color-mix(in srgb, var(--text) 10%, transparent);
+  stroke: var(--border-control);
 }
 
 /* The whole green frame lighting once, as the check comes. */
 .ring-light {
-  stroke: color-mix(in srgb, white 65%, var(--text-success));
+  stroke: var(--ring-light);
 }
 
 /* While a press is checked, nothing transitions either. */
@@ -248,37 +190,14 @@ body.held *::after {
 .text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 
-.title,
-.sub {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* The app's row: the label in `ui` over the detail in its 11.5/440 `FACT`. */
-.title {
-  font-size: var(--type-body);
-  line-height: 20px;
-  font-weight: var(--weight);
-  color: var(--text);
-}
-
-.sub {
-  font-size: var(--type-secondary);
-  line-height: 16px;
-  font-weight: var(--weight);
-  letter-spacing: 0;
-  color: var(--text-faint);
-}
-
 /* Only when there's something to say. */
 .foot {
-  margin: -2px 14px 10px;
+  margin: 4px 8px 6px;
   font-size: var(--type-secondary);
   line-height: 16px;
   color: var(--muted);
@@ -316,7 +235,7 @@ body.held *::after {
   white-space: nowrap;
   font-size: var(--type-secondary);
   line-height: 16px;
-  font-weight: 540;
+  font-weight: var(--weight-medium);
   color: var(--text);
 }
 
@@ -352,6 +271,9 @@ body.held *::after {
   display: block;
   padding: 0;
   overflow: visible;
+  --face: color-mix(in srgb, var(--row-pressed), var(--chip) calc(100% * var(--shrink)));
+  background: color-mix(in srgb, var(--face) var(--rise), transparent);
+  transition: none;
 }
 
 .pill.lifting > .chip-tile,
@@ -360,16 +282,8 @@ body.held *::after {
 }
 
 .pill.lifting > .pill-label {
+  font-size: calc(var(--type-body) + (var(--type-secondary) - var(--type-body)) * var(--shrink));
   line-height: 18px;
-}
-
-/* The picked row's highlight, going as the row becomes the chip. */
-.chip-hl {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--pressed);
-  pointer-events: none;
 }
 
 /* The fill landed: a check on the tile's corner, ringed in the chip's ground. */
@@ -399,8 +313,9 @@ body.held *::after {
   height: 13px;
 }
 
-/* The offer's Deadbolt mark, carried into the saved pill. */
+/* Both the saved pill and follow-up fills lead with this mark. */
 .pill .offer-tile {
+  background: var(--surface-tile);
   border-radius: var(--chip-tile-radius);
   width: var(--chip-tile);
   height: var(--chip-tile);
@@ -411,9 +326,9 @@ body.held *::after {
   position: absolute;
   inset: 0;
   opacity: 0;
-  --glow: var(--text-success);
+  --glow: var(--rim-ok);
   border-radius: var(--chip-radius);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glow) 70%, transparent);
+  box-shadow: inset 0 0 0 1px var(--glow);
   pointer-events: none;
   will-change: opacity;
 }
@@ -422,11 +337,11 @@ body.held *::after {
    here, as a travelling chip's own shadow must go the moment it lands. */
 .pill.failed {
   transition: background-color 300ms var(--settle), color 300ms var(--settle), box-shadow 300ms var(--settle);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 80%, transparent);
+  box-shadow: inset 0 0 0 1px var(--rim-error);
 }
 
 .pill-glow.failed {
-  --glow: var(--danger);
+  --glow: var(--rim-error);
 }
 
 .pill-label {
@@ -444,37 +359,6 @@ body.held *::after {
   text-overflow: ellipsis;
 }
 
-/* The check takes no room until it comes in, then opens with the label's
-   width. It is drawn at the pill's end from the start, so it draws itself in
-   where it rests instead of sliding as its room opens. */
-.pill-mark {
-  display: grid;
-  /* Its 14px track pinned to its right edge as it opens: the check doesn't slide. */
-  place-content: center end;
-  width: 0;
-  height: 14px;
-  /* Closed, it takes back the pill's gap: the label keeps the pill's full right padding. */
-  margin-left: -6px;
-  opacity: 0;
-  color: var(--text-success);
-  transition:
-    width 370ms var(--settle),
-    margin-left 370ms var(--settle),
-    opacity 200ms ease-out 120ms;
-}
-
-.pill-mark svg {
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-}
-
-.pill.ok .pill-mark {
-  width: 14px;
-  margin-left: -2px;
-  opacity: 1;
-}
-
 .pill.failed .pill-label {
   color: var(--danger);
 }
@@ -484,34 +368,10 @@ body.held *::after {
   color: var(--text);
 }
 
-/* It draws itself in as it opens. The path is 19.8 long: one dash covers it
-   and the gap after is longer, so no second dash shows at its tip, and the
-   dash starts a unit before the path, so its round cap isn't a dot there. */
-@media (prefers-reduced-motion: no-preference) {
-  .pill.ok .pill-mark path {
-    stroke-dasharray: 20 40;
-    animation: draw-check 320ms cubic-bezier(.3,0,.2,1) 140ms backwards;
-  }
-}
-
-@keyframes draw-check {
-  from {
-    stroke-dashoffset: 21;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-/* Its room opens at once: it fades in once the label's old letters have gone (ui/motion.ts morphLabel). */
-@media (prefers-reduced-motion: reduce) {
-  .pill-mark {
-    transition: opacity 180ms ease-out 90ms;
-  }
-}
-
 /* ---- The save offer ---- */
 
+/* The fixed card leaves the body out of flow. It must still fill the
+   iframe for Chromium's visibility readings, including during a press. */
 html:has(body.save),
 body.save {
   height: 100%;
@@ -522,288 +382,99 @@ body.save .surface {
   inset: 0;
 }
 
-/* The offer draws on the corner cards' ground, edge to edge: the surface
-   behind it is only the frame, never a shell round a tray. Folded into a
-   pill it is the chip, with .surface.folded's radius (above). */
-body.save .surface:not(.folded) {
-  padding: 0;
-  background: var(--tray);
-  border-radius: 0;
-  box-shadow: none;
+body[data-offer="dot"] .surface {
+  border-radius: var(--size-row-radius);
 }
 
+/* Only the tray's clip changes height. The row and secondary actions keep
+   their final width even while the frame is opening from the dot. */
 .offer {
-  max-width: var(--offer-max, 360px);
   position: absolute;
   top: 0;
   right: 0;
   width: var(--size-offer);
+  max-width: var(--offer-max, 360px);
+  height: 100%;
   display: flex;
   flex-direction: column;
+  padding: 0 var(--size-inset) var(--size-inset);
   transition: opacity 260ms ease-out;
 }
 
-/* Both sizes keep the same header, identity line and Save target. The
-   candidate list only contributes to the height when the card opens. */
-.offer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 40px;
-  padding: 0 6px 0 8px;
-  gap: 8px;
+.offer-more {
+  flex: 1;
+  min-height: 0;
 }
 
-.offer-lead {
-  display: flex;
-  align-items: center;
+.offer-title {
   min-width: 0;
-  gap: 8px;
 }
 
+.offer-title > .question {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* One optical origin for the draining arc and the travelling mark. The
+   arc sits outside the mark's box without taking space in the band. */
 .offer-mark {
   position: relative;
   flex: none;
+  width: var(--size-mark);
+  height: var(--size-mark);
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
 }
 
-/* The app's icon (red keyhole on its black), its corners this ring's rather than its own. */
+.band .offer-mark {
+  margin-inline-start: -4.5px;
+}
+
 .offer-tile {
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  background: #090909;
-  color: var(--brand);
+  width: var(--size-mark);
+  height: var(--size-mark);
+  border-radius: var(--chip-tile-radius);
 }
 
-.offer-tile svg {
+.offer-tile .keyhole {
   width: 100%;
   height: 100%;
 }
 
-/* Time left, as the app draws a pairing code's (crates/app devices/sheet.rs
-   ring): a faint track, and what's left lit over it, emptying clockwise from
-   the top's centre. menu/offer.ts updates it on a timer (not as a CSS
-   animation: a running animation in the frame pauses the visibility readings
-   its buttons rely on), paused while the offer is open, has the pointer or
-   focus, or the pointer is near it. */
 .offer-ring {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: -3px;
+  width: calc(100% + 6px);
+  height: calc(100% + 6px);
   stroke-width: 1;
   stroke-linecap: round;
   pointer-events: none;
 }
 
-.offer-ring .track {
-  stroke: color-mix(in srgb, var(--text) 8%, transparent);
-}
+.offer-ring .track { stroke: var(--border-tray); }
+.offer-ring .left { stroke: var(--border-timer); }
 
-/* Its dashes are menu/offer.ts's: none while it is whole. */
-.offer-ring .left {
-  stroke: var(--muted);
-}
-
-.offer-title {
-  margin: 0 auto 0 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: var(--type-body);
-  line-height: 16px;
-  font-weight: var(--weight-strong);
-  color: var(--text);
-  white-space: nowrap;
-}
-
-.offer-row .btn.primary {
-  position: relative;
-  flex: none;
-  height: 28px;
-  min-width: 94px;
-  padding: 0 10px;
-  border-radius: var(--size-row-radius);
-}
-
-.offer-more {
-  min-width: 0;
-}
-
-.offer-user {
-  display: flex;
-  gap: 4px;
-  padding: 0 12px 12px 40px;
-  font-size: var(--type-secondary);
-  line-height: 14px;
-  color: var(--text-faint);
-  white-space: nowrap;
-}
-
-.offer-user .value, .offer-user .site {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.offer-user .value { color: var(--text); }
-.offer-user .site { flex-shrink: 0; max-width: 50%; }
-
-.offer-details {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-body:not([data-offer="open"]) .offer-details {
-  visibility: hidden;
-}
-
-.offer-change, .offer-status {
-  margin: 0 14px 8px;
-  font-size: var(--type-secondary);
-  line-height: 16px;
-  overflow: hidden;
-}
-
-.offer-change {
-  color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.offer-status {
-  color: var(--danger);
-  display: inline-flex;
-}
-
-.offer-status[hidden] { display: none; }
-
-/* Which saved account the sign-in was with: one of them, or none (theme.css
-   .offer-account). A list under a hairline the card's whole width, its
-   highlights 6px in and its radios on the mark's edge; past four it scrolls,
-   the fifth cut in half to say so. */
-.offer-accounts {
-  flex: none;
-  max-height: 146px;
-  margin-top: 0;
-  padding: 6px;
-  border-top: 1px solid var(--border-muted);
-}
-
-.offer-account {
-  gap: 12px;
-  padding: 0 8px;
-  border-radius: 6px;
-}
-
-.offer-account-label {
-  font-size: var(--type-body);
-  line-height: 20px;
-}
-
-.offer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px 6px;
-  padding: 6px;
-  border-top: 1px solid var(--border-muted);
-}
-
-.offer-actions .btn.new {
-  position: relative;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: var(--type-secondary);
-}
-
-.offer-answers {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.offer-actions .never,
-.offer-actions .btn.quiet {
-  position: relative;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: var(--type-secondary);
-  line-height: 16px;
-  font-weight: var(--weight);
-  color: var(--muted);
-}
-
-.offer-actions .never {
-  flex-basis: 100%;
-  text-align: right;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
-}
-
-/* Not now ends where Save's own word does, 16px in. */
-.offer-actions .btn.quiet {
-  padding-right: 10px;
-}
-
-.offer-actions .never:hover,
-.offer-actions .btn.quiet:hover {
-  color: var(--text);
-}
-
-.offer-actions .never:hover {
-  background: var(--hover);
-}
-
-/* Out to the row's top and bottom, and the frame's edge beside Save: easier to hit than they look. */
-.offer-row .btn::before,
-.offer-actions .btn::before,
-.never::before {
-  content: "";
-  position: absolute;
-  inset: -6px -3px;
+/* A press stays put until the click is accepted. */
+.offer .btn:active,
+.offer .btn.pressed {
+  transform: none;
 }
 
 .offer-row .btn::before {
+  content: "";
+  position: absolute;
   inset: -8px -6px;
 }
 
-/* Pressed: at once, before the press passes its checks. */
-.offer .btn.pressed {
-  transform: scale(0.97);
-  background-image: linear-gradient(var(--pressed), var(--pressed));
-  transition: none;
-}
-
-.offer-row .btn.primary.pressed {
-  transform: none;
-  background: var(--contrast-pressed);
-}
-
 .offer-actions .never.pressed {
-  background: var(--pressed);
+  background: var(--row-pressed);
   color: var(--text);
-  transition: none;
-}
-
-.morph-label {
-  display: inline-flex;
-  overflow: clip visible;
-  white-space: nowrap;
 }
 
 /* The dot: Deadbolt's mark alone in the corner, in the ring of its own time
-   left, until it's wanted again or that's up. 28px and 8px round (menu/
-   offer.ts DOT_RADIUS): the mark's 6, 2px in. */
+   left, until it's wanted again or that's up. */
 .dot {
   all: unset;
   position: absolute;
@@ -822,7 +493,7 @@ body:not([data-offer="open"]) .offer-details {
 .dot:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
-  border-radius: 8px;
+  border-radius: var(--size-row-radius);
 }
 
 body[data-offer="dot"] .dot {
@@ -839,24 +510,12 @@ body[data-offer="dot"] .offer {
   .surface {
     transition: none;
   }
-
-  .offer .btn.pressed {
-    transform: none;
-  }
 }
 
 /* ---- The corner sign-in offer ---- */
 
-/* One flat card, 300px wide, pinned to the corner by inline.ts (which draws
-   its hairline and shadow round the frame): a 28px band (Deadbolt, the
-   host, ×) over the logins, all inside one 6px inset. Its 14px corners are
-   concentric with the rows' 8px (menu/corner.ts CORNER_RADIUS).
-   One login is one 44px row; two or more take two rows' room, scrolling
-   inside past the second (LISTED_HEIGHT). */
-
-/* It fills its frame, whatever size the frame is on its way to (menu.ts
-   cornerHeight says the size it needs), so its corners and bottom ride the
-   frame's edge as it springs, never cut off flat by it. */
+/* The frame sets a fixed two-row viewport. Everything above and around it
+   is the same band, tray and inset as the field picker. */
 html:has(.surface.universal),
 html:has(.surface.universal) body,
 html:has(.surface.universal) .stage {
@@ -866,31 +525,13 @@ html:has(.surface.universal) .stage {
 .surface.universal {
   display: flex;
   flex-direction: column;
-  box-sizing: border-box;
   height: 100%;
 }
 
-/* The card; folded, it is the pill, with .surface.folded's corners and
-   ground. Its one edge is the frame's hairline (inline.ts SHADOW): the
-   shell's inset rim would draw a second ring just inside it. */
-.surface.universal:not(.folded) {
-  padding: 6px;
-  border-radius: var(--size-shell);
-  background: var(--tray);
-  box-shadow: none;
-}
-
-/* The keyhole's ink sits over the tiles' left edge (14px in), and the ×
-   centres on the rows' trailing arrows (21px in). */
 .universal .band {
-  flex: none;
-  gap: 6px;
-  height: var(--size-band);
-  padding: 0 5px 2px 4px;
+  padding-right: 8px;
 }
 
-/* The band's caption, the host, takes all the room between the brand and
-   the ×, so a long one ends in an ellipsis rather than pushing either aside. */
 .universal .band .site {
   flex: 1;
   text-align: right;
@@ -901,116 +542,27 @@ html:has(.surface.universal) .stage {
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
-  overflow: visible;
 }
 
 .surface.universal .list {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
-  padding: 0;
 }
 
 .universal .rows {
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: var(--size-gap);
 }
 
-/* A list that scrolls rests on a row's top (.list below). */
 .universal .row {
-  height: var(--size-row);
-  padding: 0 8px;
-  border-radius: var(--size-row-radius);
+  flex: none;
   scroll-snap-align: start;
-}
-
-.universal .highlight {
-  left: 0;
-  right: 0;
-  border-radius: var(--size-row-radius);
-}
-
-.universal .row .avatar {
-  width: var(--size-tile);
-  height: var(--size-tile);
-}
-
-/* On the lit row the tile rises off the highlight as a key does (the
-   button's ground and edge), so it never melts into it in either theme; a
-   site's own icon keeps the edge round it. */
-.universal .list:has(.highlight:not([hidden])) .row.active .avatar {
-  background-color: var(--button);
-  box-shadow: var(--elevation-button);
 }
 
 .universal .foot {
   flex: none;
-  margin: 4px 8px 2px;
-}
-
-/* Locked: one row, no band. Deadbolt's keyhole, the host, an Unlock button
-   (the row's own label: the whole row unlocks), and beside it the ×. */
-.universal.locked .band {
-  display: none;
-}
-
-/* Room for the × beside the row; the foot under it takes the card's width. */
-.universal.locked .list {
-  margin-right: 26px;
-}
-
-.universal.locked .row {
-  height: 40px;
-}
-
-/* Deadbolt's keyhole, in its red: the band that would say Deadbolt is gone. */
-.universal.locked .row .avatar {
-  color: var(--brand);
-}
-
-.universal.locked .row .avatar svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* Filled, so it reads as a button on the card's ground; on the lit row it
-   rises as the tile does, and a press darkens it with the highlight. */
-.unlock-chip {
-  flex: none;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 6px;
-  background-color: var(--unlock-fill);
-  box-shadow: var(--elevation-button);
-  color: var(--text);
-  font-size: var(--type-secondary);
-  line-height: 24px;
-  font-weight: var(--weight-medium);
-  transition: background-color 120ms ease-out;
-}
-
-.universal .list:has(.highlight:not([hidden])) .row.active .unlock-chip {
-  background-color: var(--button);
-}
-
-.universal .list:has(.highlight.pressing) .row.active .unlock-chip {
-  background-image: linear-gradient(var(--pressed), var(--pressed));
-}
-
-/* Centred on the row (6px inset, 40px row), however tall the foot under it makes the card. */
-.universal.locked .signin-dismiss {
-  position: absolute;
-  top: 16px;
-  right: 8px;
-}
-
-/* Out to the card's edge, and in only as far as the row's end: a press by the row unlocks, never dismisses. */
-.universal.locked .signin-dismiss::before {
-  inset: -4px -8px -4px -4px;
 }
 
 /* The ×, which puts the offer away for this page load: a line glyph in the band's ink. */
@@ -1032,7 +584,7 @@ html:has(.surface.universal) .stage {
 .signin-dismiss::before {
   content: "";
   position: absolute;
-  inset: -4px -11px -4px -6px;
+  inset: -4px -11px -4px -5px;
 }
 
 /* The pointer on it, as the frame knows it (menu/corner.ts): `:hover` goes
@@ -1059,24 +611,24 @@ html:has(.surface.universal) .stage {
 }
 
 .universal .list.more-below {
-  mask-image: linear-gradient(#000 calc(100% - var(--fade)), #000b calc(100% - var(--fade) / 2), #0000);
+  mask-image: linear-gradient(currentColor calc(100% - var(--fade)), var(--mask-mid) calc(100% - var(--fade) / 2), transparent);
 }
 
 .universal .list.more-above {
-  mask-image: linear-gradient(#0000, #000b calc(var(--fade) / 2), #000 var(--fade));
+  mask-image: linear-gradient(transparent, var(--mask-mid) calc(var(--fade) / 2), currentColor var(--fade));
 }
 
 .universal .list.more-above.more-below {
-  mask-image: linear-gradient(#0000, #000b calc(var(--fade) / 2), #000 var(--fade), #000 calc(100% - var(--fade)), #000b calc(100% - var(--fade) / 2), #0000);
+  mask-image: linear-gradient(transparent, var(--mask-mid) calc(var(--fade) / 2), currentColor var(--fade), currentColor calc(100% - var(--fade)), var(--mask-mid) calc(100% - var(--fade) / 2), transparent);
 }
 
 .scroll-thumb {
   position: absolute;
   top: 0;
-  right: -4px;
+  right: 1px;
   width: 2px;
   border-radius: 1px;
-  background: color-mix(in srgb, var(--text) 24%, transparent);
+  background: var(--border-timer);
   pointer-events: none;
 }
 
@@ -1103,20 +655,12 @@ html:has(.surface.universal) .stage {
   white-space: nowrap;
 }
 
-/* Modal ceremonies use the same guarded frame, with the shared passkey card. */
-body[data-mode="passkey"] .surface { padding: 18px; }
-body[data-mode="passkey"] .passkey-prompt { position: static; width: auto; max-width: none; align-items: stretch; display: flex; flex-direction: column; gap: 14px; max-height: 540px; overflow: auto; scrollbar-width: none; }
-body[data-mode="passkey"] .passkey-prompt::-webkit-scrollbar { display: none; }
-body[data-mode="passkey"] h2 { font-size: var(--type-card); line-height: 1.4; margin: 0; }
-body[data-mode="passkey"] .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-body[data-mode="passkey"] .account { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
-body[data-mode="passkey"] .account-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-body[data-mode="passkey"] .account-sub, body[data-mode="passkey"] .muted { color: var(--muted); }
-body[data-mode="passkey"] .line { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
-body[data-mode="passkey"] .field { display: flex; flex-direction: column; gap: 6px; }
-body[data-mode="passkey"] input { width: 100%; box-sizing: border-box; background: var(--layer-02); color: var(--text); border: 1px solid var(--border-weak); border-radius: 6px; padding: 10px; }
-body[data-mode="passkey"] .note { display: flex; align-items: center; gap: 6px; color: var(--muted); margin: 0; }
-body[data-mode="passkey"] svg { width: 18px; height: 18px; flex-shrink: 0; }
+/* The modal's decisions scroll together inside the same tray. */
+body[data-mode="passkey"] .passkey-prompt {
+  max-height: 520px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
 
 /* Keep Chromium visibility checks stable throughout passkey confirmation. */
 body[data-mode="passkey"] *,

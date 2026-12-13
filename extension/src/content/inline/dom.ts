@@ -20,10 +20,10 @@ export const MENU_GAP = 6
 export const MENU_GAP_MAX = 8
 /** The save offer's place: the top right corner, near the toolbar button. */
 export const SAVE_INSET = 12
-/** The offer's compact pill, before its frame says its size. */
+/** The offer's compact card, before its frame says its size. */
 export const SAVE_GUESS = { width: geometry.offer, height: geometry.compact }
-/** The corner sign-in offer at rest, before its frame says its size: its card round one row, a 6px inset round its 28px band and a 44px row (menu/corner.ts CORNER_WIDTH, CORNER_ROW). */
-export const SIGNIN_GUESS = { width: geometry.corner, height: 4 * geometry.inset + geometry.band + geometry.row }
+/** A single account in the same band and tray as the field picker. */
+export const SIGNIN_GUESS = { width: geometry.corner, height: geometry.compact }
 /** The field list and both sizes of the save card share one shell radius. */
 export const RADIUS = geometry.shell
 /** The corner sign-in offer's card (menu/corner.ts CORNER_RADIUS). */
@@ -284,7 +284,7 @@ export function unzoom(el: Element): number {
 }
 
 export function frameStyle(radius: number) {
-  return `all:initial;position:relative;width:100%;height:100%;border:0;border-radius:${radius}px;box-shadow:${SHADOW()};background:transparent;color-scheme:light dark;`
+  return `all:initial;display:block;position:relative;width:100%;height:100%;border:0;border-radius:${radius}px;box-shadow:${SHADOW()};background:transparent;color-scheme:light dark;`
 }
 
 /**

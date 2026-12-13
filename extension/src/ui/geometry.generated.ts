@@ -2,14 +2,12 @@
 export const geometry = {
   "shell": 14,
   "inset": 3,
-  "row": 44,
+  "row": 48,
   "tile": 28,
-  "tileRadius": 7,
   "band": 28,
   "corner": 300,
   "gap": 0,
   "offer": 320,
-  "compact": 64,
   "dot": 28,
   "badge": 24,
   "shadowRoom": 24,
@@ -22,21 +20,48 @@ export const geometry = {
     "padRight": 11,
     "gap": 6
   },
+  "mark": 14,
+  "badgeRadius": 7,
+  "button": 28,
   "trayRadius": 11,
   "rowRadius": 8,
-  "chrome": 37
+  "tileRadius": 8,
+  "chrome": 37,
+  "compact": 85
 } as const
-export const badgeColors = [
+export const pageColors = [
   {
-    "raised": "oklch(0.99 0.005 255)",
-    "keyhole": "oklch(0.55 0.185 28)",
+    "raised": "oklch(0.99 0.004 255)",
+    "tile": "oklch(0.96 0.006 255)",
+    "text": "oklch(0.24 0.008 255)",
+    "keyhole": "oklch(0.572 0.21 27)",
     "hover": "oklch(0.93 0.007 255)",
-    "pressed": "oklch(0.908 0.008 255)"
+    "pressed": "oklch(0.908 0.008 255)",
+    "rim": "oklch(0 0 0 / 0.125)",
+    "shadow": "oklch(0 0 0 / 0.09)"
   },
   {
-    "raised": "oklch(0.217 0.007 255)",
-    "keyhole": "oklch(0.72 0.16 28)",
+    "raised": "oklch(0.222 0.007 255)",
+    "tile": "oklch(0.254 0.008 255)",
+    "text": "oklch(0.93 0.006 255)",
+    "keyhole": "oklch(0.673 0.203 27)",
     "hover": "oklch(0.279 0.008 255)",
-    "pressed": "oklch(0.301 0.009 255)"
+    "pressed": "oklch(0.301 0.009 255)",
+    "rim": "oklch(1 0 0 / 0.11)",
+    "shadow": "oklch(0 0 0 / 0.18)"
+  }
+] as const
+export const shellColors = [
+  {
+    "rim": "oklch(0 0 0 / 0.105)",
+    "catchlight": "oklch(0 0 0 / 0)",
+    "contact": "oklch(0 0 0 / 0.085)",
+    "ambient": "oklch(0 0 0 / 0.058)"
+  },
+  {
+    "rim": "oklch(1 0 0 / 0.09)",
+    "catchlight": "oklch(1 0 0 / 0.04)",
+    "contact": "oklch(0 0 0 / 0.24)",
+    "ambient": "oklch(0 0 0 / 0.26)"
   }
 ] as const

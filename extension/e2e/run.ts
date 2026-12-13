@@ -2004,20 +2004,27 @@ async function savedInPage(scheme: Scheme) {
     let surface = await saveSurface(page)
     if (!surface) return void (await diagnose(run, page, "surface"))
     check(((await surface.locator(".offer-title").textContent()) ?? "") === "Save login?", "the surface asks to save")
-    check(((await surface.locator(".offer-user").textContent()) ?? "") === "surface@acme.test · localhost", "with the username and site inside")
+    check(await surface.locator(".offer-user").textContent() === "surface@acme.test" && await surface.locator(".band .site").textContent() === "localhost", "the account is in the tray and the site in the band")
     await Bun.sleep(500)
-    check((await frameBox(surface)).height >= 64 && await surface.locator(".offer-user").evaluate(el => el.getBoundingClientRect().bottom <= innerHeight), "the compact offer shows the account and site")
+    const target = surface.locator(".offer-row .btn.primary")
+    const compact = await target.boundingBox()
+    check((await frameBox(surface)).height === 85 && await surface.locator(".offer-row").evaluate(el => {
+      const row = el.getBoundingClientRect()
+      return row.bottom <= innerHeight && row.top === 31 && el.querySelector(".avatar")?.clientWidth === 28
+    }), "one complete picker row fits in the compact save tray")
     await shotAround(page, `surface-compact-${scheme}`, surface)
     await surface.locator(".offer-row").hover()
     check(!!(await until("it opens on approach", async () => (await frameBox(surface!)).height > 90)), "it opens on approach")
     await settled(surface)
     await shotAround(page, `surface-expanded-${scheme}`, surface)
-    await surface.locator(".offer-row .btn.primary").click()
+    const expanded = await target.boundingBox()
+    check(!!compact && !!expanded && compact.x === expanded.x && compact.y === expanded.y, "expansion leaves the Save target in place")
+    await target.click()
     await until("Save in the page saves", async () => (await hostLog(run)).some((r) => r.type === "save" && (r.entry as { username?: string })?.username === "surface@acme.test"))
     check(!!(await until("the surface folds into a Saved pill", async () => (await surface!.locator(".pill.ok").count().catch(() => 0)) > 0)), "the surface folds into a Saved pill")
     await Bun.sleep(300)
     await shotAround(page, `surface-saved-${scheme}`, surface)
-    check(!!(await until("the pill goes", () => !extensionFrame(page, "menu.html"), 5000)), "and goes toward the toolbar button")
+    check(!!(await until("the pill goes", () => !extensionFrame(page, "menu.html"), 5000)), "and fades out in place")
     check(!!(await until("badge clears", async () => (await badge(run)) === "")), "and the badge clears")
 
     // Not now puts the surface away; the toolbar keeps the offer.
@@ -4107,6 +4114,10 @@ async function frameLogins() {
     const password = await inner.locator("#password_text_field").boundingBox()
     const stepBox = stepPill ? await until("the step's pill is drawn", async () => { const b = await (await stepPill.frameElement()).boundingBox(); return b && b.width > 0 ? b : null }) : null
     check(!!stepBox && !!password && stepBox.y >= password.y - 2 && stepBox.y + stepBox.height <= password.y + password.height + 2, `on the frame's password box (${JSON.stringify(stepBox)} vs ${JSON.stringify(password)})`)
+    if (stepPill && stepBox) {
+      const edge = await (await stepPill.frameElement()).evaluate(el => parseFloat(getComputedStyle(el as Element).borderTopLeftRadius))
+      check(Math.abs(edge - 9 * stepBox.height / 26) < 0.1, "the follow-up notice opens with the same outer curve as a folded pill")
+    }
     await shotAround(page, "frame-login-pill", stepPill ?? menu, "#aid-auth-widget-iFrame")
     const frameOrigin = `http://idmsa.apple.test:${server.port}`
     check(JSON.stringify(await wants()) === JSON.stringify([`username@${frameOrigin}`, `password@${frameOrigin}`]), `one fill per step, each for the frame's own origin (${await wants()})`)
@@ -4676,7 +4687,7 @@ async function googleAccount() {
 }
 
 /**
- * The save offer sits in the top right corner as a small pill, even over a
+ * The save offer sits in the top right corner as a compact card, even over a
  * site's own header; it opens on approach and closes after, and a click in
  * the page shrinks it to a dot that reopens it.
  */
@@ -4691,7 +4702,7 @@ async function corner() {
     const compact = await frameBox(surface)
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: typeof compact) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
-    check(inCorner(compact) && compact.height >= 64 && compact.width === 320, `the offer shows the account in the top right corner (${JSON.stringify(compact)})`)
+    check(inCorner(compact) && compact.height === 85 && compact.width === 320, `the offer shows the account in the top right corner (${JSON.stringify(compact)})`)
     await surface.locator(".offer-row").hover()
     const open = await until("it opens down without moving the primary", async () => {
       const b = await frameBox(surface)
@@ -4710,13 +4721,13 @@ async function corner() {
     // Onto the dot, from the page, as a hand would.
     await page.mouse.move(dot!.x - 40, dot!.y + 40)
     await page.mouse.move(dot!.x + dot!.width / 2, dot!.y + dot!.height / 2, { steps: 6 })
-    check(!!(await until("hovering the dot brings the pill back", async () => (await frameBox(surface)).width > 100, 3000)), "hovering the dot brings the pill back")
-    // Save straight from the pill, without waiting for it to open.
+    check(!!(await until("hovering the dot brings the card back", async () => (await frameBox(surface)).width > 100, 3000)), "hovering the dot brings the card back")
+    // Save straight from the card, without waiting for it to open.
     {
       await Bun.sleep(1200)
       const b = await surface.locator(".offer-row .btn.primary").boundingBox()
       await page.mouse.click(b!.x + b!.width / 2, b!.y + b!.height / 2)
-      check(!!(await until("Save from the compact pill saves", async () => (await hostLog(run)).some((r) => r.type === "save"))), "Save straight from the compact pill saves")
+      check(!!(await until("Save from the compact card saves", async () => (await hostLog(run)).some((r) => r.type === "save"))), "Save straight from the compact card saves")
       await until("the saved pill goes", () => !extensionFrame(page, "menu.html"), 6000)
     }
   } catch (err) {
@@ -4729,7 +4740,7 @@ async function corner() {
 
 /**
  * The corner sign-in offer is a card in the top right corner: the band
- * (Deadbolt, the site, and a × on the rows' arrows' axis) over every login
+ * (Deadbolt, the site, and a trailing ×) over every login
  * up front, in two rows' room. The × lights with the pointer on it while the band keeps its
  * words, and nothing grows. The pointer leaving for the page, which the
  * frame itself never hears of, puts the × out and the rows quiet. The ×
@@ -4763,7 +4774,7 @@ async function signInOffer() {
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: { x: number; y: number; width: number }) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
     const rest = await frameBox(menu)
-    check(inCorner(rest) && rest.width === 300 && rest.height === 128 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
+    check(inCorner(rest) && rest.width === 300 && rest.height === 133 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
     check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "14px", "with the card's corners")
     check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
     const x = menu.locator(".band .signin-dismiss")
@@ -5890,7 +5901,12 @@ async function typeIn(page: Page | Frame, values: Record<string, string>) {
 async function formOffer(page: Page, what: string) {
   const offer = await saveSurface(page, what)
   if (!offer) return null
-  return { offer, title: (await offer.locator(".offer-title").textContent()) ?? "", user: (await offer.locator(".offer-user").textContent()) ?? "" }
+  return {
+    offer,
+    title: await offer.locator(".offer-title").textContent(),
+    user: await offer.locator(".offer-user").textContent(),
+    site: await offer.locator(".band .site").textContent(),
+  }
 }
 
 /** Opens the offer on approach (a still of it open, as `still`), presses Save, and waits for its Saved pill and for it to go. */
@@ -5962,7 +5978,7 @@ async function formsSurface(scheme: Scheme) {
     let offer = await formOffer(page, "the card offer shows on the thank-you page")
     if (offer) {
       check(offer.title === "Save card?", `a card typed by hand is offered (${offer.title})`)
-      check(offer.user === "Visa •••• 5556 · localhost", `as its brand and last four digits only, with the site (${offer.user})`)
+      check(offer.user === "Visa •••• 5556" && offer.site === "localhost", `as its brand and last four digits only, with the site (${offer.user})`)
       await Bun.sleep(500)
       await shotAround(page, `forms-save-card-${scheme}`, offer.offer)
       check(await acceptForm(page, offer.offer, `forms-save-card-open-${scheme}`), "Save in the page saves the card")
@@ -5979,7 +5995,7 @@ async function formsSurface(scheme: Scheme) {
     await page.waitForURL("**/forms/thanks")
     offer = await formOffer(page, "the update offer shows")
     if (offer) {
-      check(offer.title === "Update card?" && offer.user === "Visa •••• 4242 · localhost", `a saved card with a new expiry is an update (${offer.title} ${offer.user})`)
+      check(offer.title === "Update card?" && offer.user === "Visa •••• 4242" && offer.site === "localhost", `a saved card with a new expiry is an update (${offer.title} ${offer.user})`)
       check((await offer.offer.locator(".offer-change").textContent()) === "Expires 08/28 → 01/31", "naming the change")
       check((await offer.offer.locator(".offer-row .btn.primary").textContent()) === "Update" && (await offer.offer.locator(".offer-actions .btn.new").textContent()) === "Save as new", "with Update, and Save as new beside Not now")
       await Bun.sleep(500)
@@ -5998,7 +6014,7 @@ async function formsSurface(scheme: Scheme) {
     await page.click("button[type=submit]")
     offer = await formOffer(page, "the address offer shows once the form went")
     if (offer) {
-      check(offer.title === "Save address?" && offer.user === "1 Main St, Springfield · localhost", `a typed address is offered (${offer.title} ${offer.user})`)
+      check(offer.title === "Save address?" && offer.user === "1 Main St, Springfield" && offer.site === "localhost", `a typed address is offered (${offer.title} ${offer.user})`)
       await Bun.sleep(500)
       await shotAround(page, `forms-save-address-${scheme}`, offer.offer)
       check(await acceptForm(page, offer.offer, `forms-save-address-open-${scheme}`), "Save keeps the address")
@@ -6013,7 +6029,7 @@ async function formsSurface(scheme: Scheme) {
     await page.click("button[type=submit]")
     offer = await formOffer(page, "the address update shows")
     if (offer) {
-      check(offer.title === "Update address?" && offer.user === "Home · localhost", `a saved identity at a new street is an update of it, by name (${offer.title} ${offer.user})`)
+      check(offer.title === "Update address?" && offer.user === "Home" && offer.site === "localhost", `a saved identity at a new street is an update of it, by name (${offer.title} ${offer.user})`)
       check((await offer.offer.locator(".offer-row .btn.primary").textContent()) === "Update", "with Update")
       await Bun.sleep(500)
       await shotAround(page, `forms-update-address-${scheme}`, offer.offer)
@@ -6116,7 +6132,7 @@ async function formsShapes() {
     await page.click("button[type=submit]")
     const contact = await formOffer(page, "the contact update shows")
     if (contact) {
-      check(contact.title === "Update phone?" && contact.user === "Home · localhost", `the update names only what the user changed (${contact.title} ${contact.user})`)
+      check(contact.title === "Update phone?" && contact.user === "Home" && contact.site === "localhost", `the update names only what the user changed (${contact.title} ${contact.user})`)
       check(await acceptForm(page, contact.offer, "forms-update-phone-light"), "Update saves it")
       const written = (await formSaves(run)).find((r) => r.kind === "identity" && r.ref)
       check(sorted(written?.fields) === sorted({ phone: "+1 415 555 0199" }), `the page's swapped email isn't written (${sorted(written?.fields)})`)
@@ -6246,7 +6262,7 @@ async function formsFrames() {
       const offer = await formOffer(page, "the card typed in the provider's frame is offered")
       if (!offer) await diagnose(run, page, "card in a provider's frame")
       if (offer) {
-        check(offer.title === "Save card?" && offer.user === "Visa •••• 5556 · localhost", `a card typed in the provider's frame is offered with the page's name, as one card (${offer.title} ${offer.user})`)
+        check(offer.title === "Save card?" && offer.user === "Visa •••• 5556" && offer.site === "localhost", `a card typed in the provider's frame is offered with the page's name, as one card (${offer.title} ${offer.user})`)
         check(await acceptForm(page, offer.offer, "forms-save-card-frame-light"), "and saved")
         const saved = (await formSaves(run)).at(-1)
         check(sorted(saved?.fields) === sorted({ number: "4000056655665556", expiry: "2030-09", cardholder: "Ada Lovelace", brand: "Visa" }), `from both: the number and expiry from the frame, the name from the page (${Object.keys(saved?.fields ?? {}).join(",")})`)
@@ -6674,6 +6690,14 @@ async function a11y(scheme: Scheme) {
     }
     const p = await popup(run, site)
     await audited(`the popup (${scheme})`, p)
+    const monogram = p.locator(".account .avatar").first()
+    check(await monogram.evaluate(el => {
+      const letter = document.createRange()
+      letter.selectNodeContents(el)
+      const box = el.getBoundingClientRect()
+      const glyph = letter.getBoundingClientRect()
+      return Math.abs(glyph.top + glyph.height / 2 - box.top - box.height / 2) < 1.5
+    }), "the toolbar's fallback initial stays centred when a site has no icon")
     await p.close()
     await signIn(run, page, "/outcome/login?to=/auth/complete", "a11y@acme.test", "a11y password")
     const surface = await saveSurface(page)

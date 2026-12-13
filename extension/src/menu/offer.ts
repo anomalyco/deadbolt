@@ -1,10 +1,10 @@
-// The corner save/update offer surface: compact pill, expanded card, and tucked dot.
+// The corner save/update offer surface: compact card, expanded choices, and tucked dot.
 
 import { geometry } from "../ui/geometry.generated"
 import type { ChooseReply, MenuLoadReply, OfferChoice, SurfaceMode, ToBackground } from "../messages"
-import { h, ICONS, svg, type Dwell, type Entry } from "../ui/dom"
+import { h, icon, svg, type Dwell, type Entry } from "../ui/dom"
 import { MENU_MOTION, morphLabel, reducedMotion } from "../ui/motion"
-import { accountChoices, offerTitle, providerOf } from "../ui/offer"
+import { offerControls, offerTitle } from "../ui/offer"
 
 /** How long the save offer stays in the page before it leaves the offer to the toolbar. */
 const OFFER_STAYS_MS = 12_000
@@ -12,16 +12,16 @@ const OFFER_STAYS_MS = 12_000
 const OFFER_REARM_MS = 6000
 /** The dot the offer shrinks to stays this long before leaving the offer to the toolbar. */
 const DOT_STAYS_MS = 20_000
-/** Reopened from the dot, the pill stays this long. */
+/** Reopened from the dot, the card stays this long. */
 const OFFER_REOPENED_MS = 8000
-/** Keep a full identity line above the expanded controls. */
-const COMPACT_MIN = geometry.compact
+/** The band, tray and one row, before the secondary choices unfold. */
+const COMPACT_HEIGHT = geometry.compact
 const DOT = geometry.dot
 /** The compact card and the expanded account picker share one shell. */
 export const OFFER_RADIUS = geometry.shell
-/** The dot's corners: the same mark, 2px inside them. */
-const DOT_RADIUS = 8
-/** The pointer resting on the pill this long opens it. */
+/** The dot uses the same corners as a row. */
+const DOT_RADIUS = geometry.rowRadius
+/** The pointer resting on the card this long opens it. */
 const OPEN_AFTER_MS = MENU_MOTION.openAfter
 /** Leaving the open offer closes it after this grace. */
 const COLLAPSE_GRACE_MS = MENU_MOTION.grace
@@ -29,25 +29,19 @@ const COLLAPSE_GRACE_MS = MENU_MOTION.grace
 const REOPEN_SETTLES_MS = 500
 /** Pointer events this soon after the frame changed size may be the browser replaying an old position. */
 export const REPLAY_MS = MENU_MOTION.replay
-/** The pill and the dot cross-fade over this long (menu.css). */
+/** The card and the dot cross-fade over this long (menu.css). */
 const CROSSFADE_MS = 260
 /** How long a pill says how it went before it goes. */
 export const FILLED_STAYS_MS = MENU_MOTION.saved
 
-/**
- * The time left, as the app draws it round a pairing code (crates/app
- * devices/sheet.rs ring): a faint track round the mark's 24px square, and
- * over it what's left, which empties clockwise from the top's centre. The
- * path runs the other way from there, so what's left is always its start.
- * It is the centre of a 1px line just inside that square: half a pixel in,
- * its corners 5.5 round (menu.css .offer-mark).
- */
-const RING_PATH = "M12 .5H6A5.5 5.5 0 0 0 .5 6v12A5.5 5.5 0 0 0 6 23.5h12A5.5 5.5 0 0 0 23.5 18V6A5.5 5.5 0 0 0 18 .5z"
+/** Start at twelve o'clock, running anticlockwise so the gap grows clockwise. */
+const RING_PATH = "M12 1A11 11 0 0 0 12 23A11 11 0 0 0 12 1Z"
+
 const RING = `<svg class="offer-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path class="track" d="${RING_PATH}"/><path class="left" pathLength="1" d="${RING_PATH}"/></svg>`
 
 /** Deadbolt's mark in the ring of its time left: `tile` is the mark alone, and `drain` sets how much is left (1 to 0). */
 export function timedMark() {
-  const tile = h("span", { class: "offer-tile" }, svg(ICONS.keyhole))
+  const tile = h("span", { class: "offer-tile" }, icon("keyhole"))
   const el = h("span", { class: "offer-mark", "aria-hidden": "true" }, svg(RING), tile)
   const left = el.querySelector<SVGPathElement>(".left")!
   let drawn = 1
@@ -64,8 +58,8 @@ export function timedMark() {
 }
 
 /**
- * The save offer's shape: a small pill in the corner ("compact"), opened on
- * approach to show who and the other choices ("open"), or just Deadbolt's
+ * The save offer's shape: a one-row card in the corner ("compact"), opened on
+ * approach to show the other choices ("open"), or just Deadbolt's
  * mark ("dot") once it's not wanted for now.
  */
 type OfferState = "compact" | "open" | "dot"
@@ -126,67 +120,31 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   document.body.classList.add("save")
   document.body.dataset.offer = offerState
   const status = h("p", { class: "offer-status" })
-  // An update says so on its button.
-  const primary = offer.update ? "Update" : "Save"
-  const saveLabel = h("span", { class: "morph-label" }, primary)
-  saveLabel.dataset.text = primary
-  const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
-  const later = h("button", { class: "btn quiet", type: "button" }, "Not now")
-  const never = h("button", { class: "link never", type: "button" }, "Never for this site")
-  // An update of a card or identity may be kept as a new one instead.
-  const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
+  const { primary, saveLabel, save, later, never, asNew, row, details, account } = offerControls(offer, status)
   const mark = timedMark()
-  const row = h("div", { class: "offer-row" }, h("div", { class: "offer-lead" }, mark.el, h("h1", { class: "offer-title" }, title)), save)
-  const choices = accountChoices(offer)
-  const provider = providerOf(offer)
-  let selectedAccount: string | null | undefined = choices?.[0].ref
-  // The accounts to choose from are radios of the browser's own (the arrow
-  // keys, Space and a screen reader's "2 of 3" come with them), drawn as the
-  // theme's (theme.css).
-  const picker = choices
-    ? h(
-        "div",
-        { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
-        ...choices.map((choice, i) => {
-          const radio = h("input", { type: "radio", name: "sso-account", value: choice.ref ?? "" })
-          radio.checked = i === 0
-          radio.addEventListener("change", () => radio.checked && (selectedAccount = choice.ref))
-          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, choice.label))
-        }),
-      )
-    : null
+  const band = h("header", { class: "band" },
+    h("h1", { class: "brand offer-title" }, mark.el, h("span", { class: "question" }, title)),
+    h("span", { class: "site", title: offer.site }, offer.site),
+  )
   const section = h(
     "section",
     { class: "offer", "aria-label": title.slice(0, -1) },
-    row,
-    h(
-      "div",
-      { class: "offer-more" },
-      // With accounts to choose from, the line names only the provider: the list under it says which account.
-      h("p", { class: "offer-user" }, h("span", { class: "value" }, choices && provider ? `Sign in with ${provider}` : offer.username), h("span", { class: "site" }, ` · ${offer.site}`)),
-      h(
-        "div",
-        { class: "offer-details" },
-        offer.change ? h("p", { class: "offer-change" }, offer.change) : null,
-        status,
-        picker,
-        h("div", { class: "offer-actions" }, h("span", { class: "offer-answers" }, asNew, later), never),
-      ),
-    ),
+    band,
+    h("div", { class: "tray offer-more" }, row, details),
   )
+
   const dotMark = timedMark()
   const dot = h("button", { class: "dot", type: "button", "aria-label": title }, dotMark.el)
   o.surface.replaceChildren(section, dot)
   section.inert = offerState === "dot"
   dot.inert = offerState !== "dot"
 
-  const details = section.querySelector<HTMLElement>(".offer-details")!
   details.inert = true
   offerSize = () => {
     if (offerState === "dot") return { width: DOT, height: DOT }
     const width = section.offsetWidth || Math.ceil(section.getBoundingClientRect().width)
-    const height = offerState === "open" ? section.offsetHeight : details.offsetTop
-    return { width, height: Math.max(COMPACT_MIN, height) }
+    const height = COMPACT_HEIGHT + (offerState === "open" ? details.offsetHeight : 0)
+    return { width, height }
   }
 
   // ---- Shape ----
@@ -200,12 +158,12 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     offerState = next
     document.body.dataset.offer = next
     if (fromDot) reopenedAt = performance.now()
-    // Only what shows takes focus: the dot alone, or the pill alone.
+    // Only what shows takes focus: the dot or the card.
     section.inert = next === "dot"
     details.inert = next !== "open"
     dot.inert = next !== "dot"
     o.port()?.postMessage({ type: "db:radius", radius: next === "dot" ? DOT_RADIUS : OFFER_RADIUS })
-    // The pill and the dot cross-fade (inside the frame): the dwell counts
+    // The card and the dot cross-fade (inside the frame): the dwell counts
     // from when that's over, as after a move.
     if (fromDot || next === "dot") {
       o.dwell.moved(performance.now())
@@ -222,7 +180,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   const real = (e: PointerEvent) => e.isTrusted && (!o.isPointerAway() || e.movementX !== 0 || e.movementY !== 0 || e.timeStamp - o.getResizedAt() > REPLAY_MS)
   const wanted = () => pointer.inside || section.matches(":focus-within")
   // Approach opens it; leaving closes it again after a moment's grace.
-  // Opening waits a moment under the pointer: a quick Save from the pill
+  // Opening waits a moment under the pointer: a quick Save from the card
   // goes ahead without the card opening (which, being a move, would make
   // the press wait out the dwell again).
   let opening: ReturnType<typeof setTimeout> | undefined
@@ -258,7 +216,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
   dot.addEventListener("pointermove", approach)
   dot.addEventListener("pointerleave", () => (pointer.inside = false))
   dot.addEventListener("click", (e) => e.isTrusted && shape("compact"))
-  // Tabbed onto, the dot is the pill again, and focus moves onto its Save (the dot leaves the tab order).
+  // Tabbed onto, the dot is the card again, and focus moves onto its Save (the dot leaves the tab order).
   dot.addEventListener("focus", () => {
     shape("compact")
     save.focus({ preventScroll: true })
@@ -338,7 +296,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
     const pending = setTimeout(() => {
       if (saving) morphLabel(saveLabel, offer.update && choice === "save" ? "Updating…" : "Saving…")
     }, MENU_MOTION.replay)
-    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...(choices ? { accountRef: selectedAccount } : {}) })
+    const reply = await o.send<ChooseReply>({ type: "db:surface-choose", token: o.token(), choice, ...account() })
     clearTimeout(pending)
     if (!saving) return o.leaveLikeSave()
     if (reply?.ok) {
@@ -347,7 +305,7 @@ export function renderOffer(o: OfferHost, offer: Extract<MenuLoadReply, { kind: 
       o.relax()
       changes.disconnect()
       clearTimeout(timer)
-      await o.confirm(row, mark.tile, result)
+      await o.confirm(band, mark.tile, result)
       return void setTimeout(() => o.done(true), FILLED_STAYS_MS)
     }
     if (!reply || ("gone" in reply && reply.gone)) return o.leaveLikeSave()

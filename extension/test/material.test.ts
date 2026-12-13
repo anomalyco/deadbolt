@@ -35,19 +35,24 @@ const matrices = [
 for (const mode of [0,1]) test(`legible ink and distinct status colors, ${mode ? "dark" : "light"}`, () => {
   const color = (role: keyof typeof palette) => rgb(palette[role][mode])
   const y = (role: keyof typeof palette) => dot(color(role), [.212639,.715169,.072192])
-  for (const surface of ["base","raised","tray","hover","selected","pressed"] as const) {
+  const contrast = (ink: keyof typeof palette, surface: keyof typeof palette, wcag: number, minPhi: number) => {
+    const fg = y(ink)
     const bg = y(surface)
-    for (const role of ["primary","quiet","ok","danger","warn","focus","keyhole"] as const) {
-      const fg = y(role)
-      const ratio = (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05)
-      const p = fg < bg ? .55 : .62
-      const phi = 115 * Math.abs((fg+.01)**p - (bg+.01)**p)
-      expect(ratio).toBeGreaterThanOrEqual(role === "primary" ? 7 : role === "keyhole" ? 3 : 4.5)
-      expect(phi).toBeGreaterThanOrEqual(role === "primary" ? 75 : role === "keyhole" ? 34 : 55)
-    }
+    const ratio = (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05)
+    const p = fg < bg ? .55 : .62
+    const phi = 115 * Math.abs((fg+.01)**p - (bg+.01)**p)
+    expect(ratio, `${ink} on ${surface}`).toBeGreaterThanOrEqual(wcag)
+    expect(phi, `${ink} on ${surface}`).toBeGreaterThanOrEqual(minPhi)
   }
+  for (const surface of ["surface.base", "surface.raised", "surface.tile", "row.hover", "row.selected", "row.pressed", "button.secondary"] as const) {
+    contrast("ink.primary", surface, 7, 75)
+    contrast("ink.keyhole", surface, 3, 34)
+    for (const role of ["ink.quiet", "ink.ok", "ink.danger", "ink.warn", "ink.focus"] as const) contrast(role, surface, 4.5, 55)
+  }
+  for (const state of ["button.primary", "button.hover", "button.pressed"] as const) contrast("button.ink", state, 7, 75)
+
   for (const matrix of matrices) {
-    const colors = (["ok","danger","warn"] as const).map(role => lab(matrix.map(row => clamp(dot(row, color(role))))))
+    const colors = (["ink.ok","ink.danger","ink.warn"] as const).map(role => lab(matrix.map(row => clamp(dot(row, color(role))))))
     for (const [i, a] of colors.entries()) for (const b of colors.slice(i + 1))
       expect(Math.hypot(...a.map((v, j) => v - b[j]))).toBeGreaterThanOrEqual(.07)
   }

@@ -20,7 +20,7 @@ export interface PasskeyCardHooks {
 export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, hooks: PasskeyCardHooks): HTMLElement {
   const status = h("p", { class: "error", role: "status", id: "passkey-status" })
   status.hidden = true
-  const card = h("section", { class: "offer passkey-prompt", "aria-label": prompt.kind === "get" ? "Sign in with a passkey" : "Save a passkey" })
+  const card = h("section", { class: "passkey-prompt tray", "aria-label": prompt.kind === "get" ? "Sign in with a passkey" : "Save a passkey" })
   /** Every button, disabled while the daemon checks an answer. */
   const buttons: HTMLButtonElement[] = []
   /** The default action, which Enter in the passphrase box submits. */
@@ -107,13 +107,13 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
       ...(field ? [field] : []),
       h(
         "div",
-        { class: "list" },
+        { class: "passkeys" },
         ...prompt.passkeys.map((k, i) =>
           h(
             "div",
             { class: "account" },
             h("span", { class: "tile", "aria-hidden": "true" }, icon("passkey")),
-            h("div", { class: "account-text" }, h("div", { class: "account-title" }, k.username || "Passkey"), h("div", { class: "account-sub" }, `Passkey · ${k.vault}`)),
+            h("div", { class: "account-text" }, h("div", { class: "account-title", title: k.username || "Passkey" }, k.username || "Passkey"), h("div", { class: "account-sub" }, `Passkey · ${k.vault}`)),
             button("Sign in", { action: "use", ref: k.ref }, i === 0),
           ),
         ),
@@ -132,11 +132,12 @@ export function passkeyCard(prompt: PasskeyPrompt, tabId: number | undefined, ho
   } else {
     card.append(
       h("h2", {}, `Save a passkey for ${prompt.rpId}?`),
-      h(
-        "div",
-        { class: "box" },
-        h("div", { class: "line" }, h("span", { class: "muted" }, "Username"), h("span", { class: "value" }, prompt.username || "None")),
-        h("div", { class: "line" }, h("span", { class: "muted" }, "Site"), h("span", { class: "value" }, prompt.rpId)),
+      h("div", { class: "account" },
+        h("span", { class: "tile", "aria-hidden": "true" }, icon("passkey")),
+        h("div", { class: "account-text" },
+          h("div", { class: "account-title", title: prompt.username }, prompt.username || "No username"),
+          h("div", { class: "account-sub" }, "Passkey"),
+        ),
       ),
       ...(field ? [field] : []),
       status,

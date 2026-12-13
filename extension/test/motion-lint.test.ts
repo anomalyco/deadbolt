@@ -4,10 +4,11 @@ import { join } from "node:path"
 import { CornerPills } from "../src/bg/corner-pill"
 import { isOwnHost } from "../src/content/shadow"
 import { boxed, clearSweeps, ECHO_MS, holdSweeps, shellOf, SWEEP_MS, sweep, sweepStagger, tapEcho, TINT_MS } from "../src/content/sweep"
-import { onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
+import { lift, onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
 import { foldInto } from "../src/menu/fold-view"
 import { geometry } from "../src/ui/geometry.generated"
-import { OFFER_RADIUS, timedMark } from "../src/menu/offer"
+import { inFrame } from "../src/ui/motion"
+import { timedMark } from "../src/menu/offer"
 import { createFlowChannel, createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { ring, ringCloseMs, ringIfSlow, WAITS_MS } from "../src/ui/ring"
@@ -639,17 +640,58 @@ describe("motion lint: continuous corner pill flow & CornerPills tracker", () =>
   })
 })
 
+test("the picked row fades out under a single moving name, with no flash at lift-off", () => {
+  document.body.innerHTML = `<div id="stage"><main><div class="highlight"></div><button class="row"><span class="avatar">A</span><span class="title">Alex</span><span class="sub">Acme</span><span class="verb">Fill only</span></button></main></div>`
+  const stage = document.getElementById("stage")!
+  const surface = stage.querySelector("main")!
+  const row = surface.querySelector("button")!
+  const highlight = surface.querySelector<HTMLElement>(".highlight")!
+  const tile = row.querySelector<HTMLElement>(".avatar")!
+  const title = row.querySelector<HTMLElement>(".title")!
+  const fading = [highlight, ...row.querySelectorAll<HTMLElement>(".sub, .verb")]
+  setLayout(row, 308, 48, { left: 6, top: 31 })
+  setLayout(tile, 28, 28, { left: 14, top: 41 })
+  setLayout(title, 140, 18, { left: 50, top: 37 })
+
+  const original = globalThis.requestAnimationFrame
+  let step!: FrameRequestCallback
+  globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
+  let revision = 0
+  try {
+    const { pill, label } = lift({ surface, stage, highlight, setMode() {}, report(n) { revision = n }, port: () => undefined }, row, tile, "Alex")
+    const start = performance.now()
+    inFrame(start, () => onCurtain(revision, {
+      menu: { left: 0, top: 48, width: 320, height: 133 }, field: { left: 0, top: 0, width: 320, height: 40 },
+      chip: { left: 242, top: 7, width: 72, height: 26 }, side: "below",
+      union: { left: 0, top: 0, width: innerWidth, height: innerHeight }, reduced: false,
+    }))
+    expect(title.style.visibility).toBe("hidden")
+    expect(label.textContent).toBe("Alex")
+    expect(label.style.top).toBe("6px")
+    expect(fading.every(el => Number(el.style.opacity || 1) === 1)).toBe(true)
+    step(start + 25)
+    expect(fading.every(el => Number(el.style.opacity) > 0 && Number(el.style.opacity) < 1)).toBe(true)
+    step(start + 100)
+    expect(fading.every(el => el.style.opacity === "0")).toBe(true)
+    expect(pill.style.opacity).toBe("1")
+    expect(pill.contains(tile)).toBe(true)
+  } finally {
+    onCurtainEnd(revision)
+    globalThis.requestAnimationFrame = original
+  }
+})
+
 describe("motion lint: corner fold vertical alignment and containment", () => {
   test("the save question, button and hidden dot never travel with the confirmation", () => {
-    document.body.innerHTML = `<div id="stage"><main id="surface"><section class="offer"><div class="offer-row"><span class="offer-tile"></span><h1 class="offer-title">Save login?</h1><button>Save</button></div></section><button class="dot"></button></main></div>`
+    document.body.innerHTML = `<div id="stage"><main id="surface"><section class="offer"><header class="band"><h1 class="offer-title"><span class="offer-tile"></span><span class="question">Save login?</span></h1></header><div class="tray"><div class="offer-row"><button>Save</button></div></div></section><button class="dot"></button></main></div>`
     const surface = document.getElementById("surface")!
     const stage = document.getElementById("stage")!
-    const row = surface.querySelector<HTMLElement>(".offer-row")!
+    const row = surface.querySelector<HTMLElement>(".band")!
     const tile = row.querySelector<HTMLElement>(".offer-tile")!
-    const title = row.querySelector<HTMLElement>(".offer-title")!
+    const title = row.querySelector<HTMLElement>(".question")!
     const dot = surface.querySelector<HTMLElement>(".dot")!
-    setLayout(title, 76, 16, { left: 40, top: 12 })
-    setLayout(tile, 20, 20, { left: 10, top: 10 })
+    setLayout(title, 66, 16, { left: 29.5, top: 6 })
+    setLayout(tile, 14, 14, { left: 10, top: 7 })
     const original = globalThis.requestAnimationFrame
     let step!: FrameRequestCallback
     globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
@@ -661,7 +703,7 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
       setLayout(label, 35, 16, { left: 28, top: 5 })
       const start = performance.now()
       onCurtain(revision, {
-        menu: { left: 0, top: 0, width: 320, height: 66 },
+        menu: { left: 0, top: 0, width: 320, height: geometry.compact },
         chip: { left: 245, top: 0, width: 75, height: 26 },
         union: { left: 0, top: 0, width: innerWidth, height: innerHeight },
         reduced: false,
@@ -695,10 +737,10 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
     const row = surface.querySelector<HTMLElement>(".row")!
     const tile = row.querySelector<HTMLElement>(".avatar")!
     const title = row.querySelector<HTMLElement>(".title")!
-    // Realistic 2-line corner offer geometry: tile centred at y=55, title line 8px higher at y=47.
-    setLayout(row, 294, 46, { left: 3, top: 32 })
-    setLayout(tile, 26, 26, { left: 15, top: 42 })
-    setLayout(title, 180, 16, { left: 51, top: 39 })
+    // The first row below the band: tile centred at y=55, title 9px higher.
+    setLayout(row, 288, 48, { left: 6, top: 31 })
+    setLayout(tile, 28, 28, { left: 14, top: 41 })
+    setLayout(title, 180, 18, { left: 50, top: 37 })
 
     let fakeNow = 1000
     const origNow = performance.now.bind(performance)
@@ -724,9 +766,9 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
       setLayout(label, 38, 16, { left: 28, top: 5 })
 
       const plan = {
-        menu: { left: 588, top: 12, width: 300, height: 81 },
+        menu: { left: 588, top: 12, width: 300, height: geometry.compact },
         chip: { left: 816, top: 12, width: 72, height: 26 },
-        union: { left: 564, top: 0, width: 336, height: 117 },
+        union: { left: 564, top: 0, width: 336, height: 121 },
         reduced: false,
       }
       onCurtain(revision, plan)
@@ -765,7 +807,7 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
           const nameCy = Number.parseFloat(nameClone.style.top) + 16 / 2
           const t = (2 * Math.PI * ms) / 380
           const remaining = (1 + t) * Math.exp(-t)
-          expect(Math.abs(nameCy - tileCy + 8 * remaining)).toBeLessThanOrEqual(0.51)
+          expect(Math.abs(nameCy - tileCy + 9 * remaining)).toBeLessThanOrEqual(0.51)
         }
         if (ms >= 140) {
           expect(Number.parseFloat(band.style.opacity || "0")).toBeLessThanOrEqual(0.05)
@@ -792,7 +834,7 @@ describe("the save offer's time left", () => {
     expect(mark.el.contains(mark.tile)).toBe(true)
     // One closed path for both, from the top's centre and anticlockwise, so what's left is its start and empties clockwise.
     expect(left.getAttribute("d")).toBe(track.getAttribute("d"))
-    expect(left.getAttribute("d")).toMatch(/^M12 \.5H6A5\.5 5\.5 0 0 0 \.5 6v12.*z$/)
+    expect(left.getAttribute("d")).toMatch(/^M12 1A11 11 0 0 0 12 23A11 11 0 0 0 12 1Z$/)
     expect(left.getAttribute("pathLength")).toBe("1")
     // Whole: no dashes, so no seam where the path's ends meet.
     expect(left.style.strokeDasharray).toBe("")
@@ -816,24 +858,15 @@ describe("the save offer's time left", () => {
     }
   })
 
-  test("keeps its mark and Save concentric with the pill's corners", () => {
-    const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
-    const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?[\\d.]+)px`))?.[1])
-    // The header keeps Save 6px inside the shell and the smaller ring 8px inside.
-    const row = rule(".offer-row")
-    expect(row).toContain("padding: 0 6px 0 8px;")
-    const save = rule(".offer-row .btn.primary")
-    expect((px(row, "height") - px(save, "height")) / 2).toBe(6)
-    expect(save).toContain("border-radius: var(--size-row-radius)")
-    expect(6 + geometry.rowRadius).toBe(OFFER_RADIUS)
-    expect(px(rule(".offer-mark"), "width")).toBe(24)
-    expect(px(rule(".offer-mark"), "height")).toBe(24)
-    const inset = (px(rule(".offer-row"), "height") - px(rule(".offer-mark"), "height")) / 2
-    expect(inset + 6).toBe(OFFER_RADIUS)
-    // The ring's 1px line and 1px of air, then the tile: its radius is the mark's less both.
-    const tile = px(rule(".offer-tile"), "width")
-    expect(rule(".offer-ring")).toContain("stroke-width: 1;")
-    expect(px(rule(".offer-tile"), "border-radius")).toBe(6 - (24 - tile) / 2)
-    expect(inset + (24 - tile) / 2 + px(rule(".offer-tile"), "border-radius")).toBe(OFFER_RADIUS)
+  test("the countdown follows the same optical centre as the mark carried into the pill", () => {
+    const mark = timedMark()
+    const center = mark.tile.querySelector("svg")!.getAttribute("viewBox")!.split(" ").map(Number)
+    const [x, y, w, h] = center
+    // The keyhole's head and stem have different weights. Their combined
+    // centroid is at y=11.32 in the drawing, above the box's midpoint.
+    expect(x + w / 2).toBe(12)
+    expect(y + h / 2).toBeCloseTo(11.32)
+    expect(geometry.chip.padLeft * 2 + geometry.chip.tile).toBe(geometry.chip.height)
+    expect(geometry.chip.padLeft + geometry.chip.tileRadius).toBe(geometry.chip.radius)
   })
 })

@@ -101,6 +101,7 @@ function copySet(host: FormRowHost, card: FormCard): HTMLElement | null {
 
 export function cardRow(host: FormRowHost, card: FormCard, options: RowOptions): HTMLElement {
   const sub = cardSub(card)
+  const keys = copySet(host, card)
   return h(
     "div",
     { class: `form-item card-row${options.fill ? " fillable" : ""}` },
@@ -108,10 +109,10 @@ export function cardRow(host: FormRowHost, card: FormCard, options: RowOptions):
     h(
       "div",
       { class: "form-text" },
-      h("div", { class: "form-title" }, card.title),
-      h("div", { class: "card-meta" }, sub ? h("div", { class: "form-sub" }, sub) : null, copySet(host, card)),
+      h("div", { class: "form-title", title: card.title }, card.title),
+      h("div", { class: "card-meta" }, sub ? h("div", { class: "form-sub", title: sub }, sub) : null, options.fill ? keys : null),
     ),
-    options.fill ? fillButton(host, "card", card.ref, card.title, options.primary) : null,
+    options.fill ? fillButton(host, "card", card.ref, card.title, options.primary) : keys,
   )
 }
 
@@ -130,7 +131,7 @@ export function identityRow(host: FormRowHost, identity: FormIdentity, options: 
     "div",
     { class: "form-item identity-row" },
     avatar(identity.title, icon("person")),
-    h("div", { class: "form-text" }, h("div", { class: "form-title" }, identity.title), identity.summary ? h("div", { class: "form-sub" }, identity.summary) : null),
+    h("div", { class: "form-text" }, h("div", { class: "form-title" }, identity.title), identity.summary ? h("div", { class: "form-sub", title: identity.summary }, identity.summary) : null),
     options.fill ? fillButton(host, "identity", identity.ref, identity.title, options.primary) : null,
   )
 }

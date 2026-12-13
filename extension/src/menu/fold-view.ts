@@ -75,7 +75,7 @@ export function foldInto(host: FoldViewHost, row: HTMLElement, tile: HTMLElement
     },
     cleanup() {
       const { surface } = host
-      for (const k of ["position", "left", "top", "width", "height", "borderRadius", "fontSize", "opacity"] as const) t.style[k] = ""
+      for (const k of ["position", "left", "top", "width", "height", "borderRadius", "fontSize", "opacity", "backgroundColor"] as const) t.style[k] = ""
       slot.replaceWith(t)
       for (const el of Array.from(surface.children) as HTMLElement[]) {
         el.style.opacity = "0"
@@ -123,9 +123,9 @@ function takeParts(host: FoldViewHost, row: HTMLElement, pill: HTMLElement, slot
     tileFrom = page({ left: r.left + parseFloat(getComputedStyle(row).paddingLeft), top: r.top + (r.height - CHIP.tile) / 2, width: CHIP.tile, height: CHIP.tile })
   }
   travel.append(tile)
-  const rowTitle = row.querySelector<HTMLElement>(".title, .offer-title")
+  const rowTitle = row.querySelector<HTMLElement>(".title, .question")
   const titleFrom = rowTitle ? page(rowTitle.getBoundingClientRect()) : null
-  const confirmation = row.classList.contains("offer-row")
+  const confirmation = tile.classList.contains("offer-tile")
   // Keep a question on its original baseline until the controls fade.
   if (rowTitle && !confirmation && !plan.reduced) rowTitle.style.visibility = "hidden"
   const name = label.cloneNode(true) as HTMLElement
@@ -204,7 +204,7 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
     place(el, box, at)
     Object.assign(el.style, {
       borderRadius: px(r),
-      background: `color-mix(in srgb, var(--tray), var(--chip) ${Math.round(k * 1000) / 10}%)`,
+      background: `color-mix(in srgb, var(--surface-base), var(--chip) ${Math.round(k * 1000) / 10}%)`,
       // Its one edge, as the card's at rest: the frame's hairline and shadow, which a pill's is too.
       boxShadow: shellShadow(1),
       opacity: String(opacity),
@@ -218,10 +218,11 @@ function paint(surface: HTMLElement, plan: FoldPlan, parts: Parts, at: Box, ms: 
   if (tile) {
     const k = reduced ? 1 : p
     place(tile, tileBox, at)
+    if (parts.confirmation) tile.style.backgroundColor = `color-mix(in srgb, var(--surface-tile) ${k * 100}%, transparent)`
     Object.assign(tile.style, {
       position: "absolute",
       borderRadius: px(lerp(parts.tileRadius, CHIP.tileRadius, k)),
-      fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 9.5, k)),
+      fontSize: tile.classList.contains("resolved") ? "" : px(lerp(12, 11, k)),
       opacity: String(into),
     })
   }

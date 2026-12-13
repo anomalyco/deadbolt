@@ -1,12 +1,12 @@
 // Only the shadow animates outside the frame on entry. On exit the host
 // already ignores presses and the whole frame can move together.
 import { MENU_MOTION, reducedMotion, timing } from "../../ui/motion"
-import { SHADOW, type MenuSide, type Rect } from "./dom"
+import type { MenuSide, Rect } from "./dom"
 
-export function enterShadow(root: ShadowRoot, f: HTMLIFrameElement, radius: number, cornerOffer: boolean, origin: string, restore: (anim: Animation) => void) {
+export function enterShadow(root: ShadowRoot, f: HTMLIFrameElement, cornerOffer: boolean, origin: string, restore: (anim: Animation) => void) {
   const shadow = document.createElement("div")
   // A corner offer comes in where it rests, from its corner, never past the frame's edges.
-  shadow.style.cssText = `all:initial;position:absolute;inset:0;border-radius:${radius}px;box-shadow:${SHADOW()};pointer-events:none;transform-origin:${cornerOffer ? "100% 0" : origin};`
+  shadow.style.cssText = `all:initial;position:absolute;inset:0;border-radius:${f.style.borderRadius};box-shadow:${f.style.boxShadow};pointer-events:none;transform-origin:${cornerOffer ? "100% 0" : origin};`
   root.insertBefore(shadow, f.parentElement ?? f)
   f.style.boxShadow = "none"
   const anim = shadow.animate(

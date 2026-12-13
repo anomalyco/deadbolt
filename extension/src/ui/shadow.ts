@@ -1,12 +1,16 @@
-/** The two documents exchange ownership at the boundary of a fold. */
-export function shellShadow(opacity = 1) {
+import { shellColors } from "./geometry.generated"
+
+/** Both sides of a fold draw the same single device-pixel edge. */
+export function shellShadow(opacity = 1, tone?: "light" | "dark" | null) {
   if (opacity <= 0.001) return "none"
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches
-  const rim = 1 / (globalThis.devicePixelRatio || 1)
-  const a = (v: number) => (v * opacity).toFixed(3)
+  const dark = tone ? tone === "dark" : matchMedia("(prefers-color-scheme: dark)").matches
+  const { rim, catchlight, contact, ambient } = shellColors[dark ? 1 : 0]
+  const px = 1 / (globalThis.devicePixelRatio || 1)
+  const fade = (color: string) => opacity >= 1 ? color : `color-mix(in srgb, ${color} ${opacity * 100}%, transparent)`
   return [
-    `0 0 0 ${rim}px rgb(${dark ? "255 255 255" : "0 0 0"} / ${a(dark ? 0.16 : 0.12)})`,
-    `0 2px 4px rgb(0 0 0 / ${a(dark ? 0.24 : 0.09)})`,
-    `0 8px 16px rgb(0 0 0 / ${a(dark ? 0.26 : 0.06)})`,
+    `0 0 0 ${px}px ${fade(rim)}`,
+    `0 ${-px}px 0 ${fade(catchlight)}`,
+    `0 2px 4px ${fade(contact)}`,
+    `0 8px 16px ${fade(ambient)}`,
   ].join(", ")
 }

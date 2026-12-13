@@ -30,12 +30,9 @@ export function setPillGeometry({ pillHeight, pillMax, pillTone }: { pillHeight?
   pillBox.tone = pillTone === "light" || pillTone === "dark" ? pillTone : null
 }
 /** Widest the chip's label may run before ellipsising, in unscaled chip px. */
-export function chipLabelMax(hasMark = false): string {
-  return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight - (hasMark ? MARK_ROOM : 0))}px`
+export function chipLabelMax(): string {
+  return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight)}px`
 }
-
-/** The room the check (menu.css .pill-mark) takes open: its 14px and the gap, less its 2px pull-in. Closed, it takes none. */
-export const MARK_ROOM = 18
 
 export function placePill() {
   const pill = document.querySelector<HTMLElement>(".pill")

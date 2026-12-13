@@ -23,66 +23,37 @@
 
 :root, .tone-light, .tone-dark {
   color-scheme: light dark;
-  --bg-deep: var(--color-base);
-  --bg: var(--color-raised);
-  --layer-01: var(--color-base);
-  --layer-02: var(--color-tray);
-  --layer-03: var(--color-hover);
-  --layer-04: var(--color-pressed);
-  --hover: var(--color-hover);
-  --pressed: var(--color-pressed);
-  --picked: var(--color-selected);
-  --text: var(--color-primary);
-  --text-strong: var(--color-primary);
-  --muted: var(--color-quiet);
-  --faint: var(--color-quiet);
-  --text-faint: var(--color-quiet);
-  --icon: var(--color-primary);
-  --icon-muted: var(--color-quiet);
-  --icon-faint: var(--color-faint);
-  --focus: var(--color-focus);
-  --accent: var(--color-focus);
-  --text-accent: var(--color-focus);
-  --contrast: var(--color-primary);
-  --on-contrast: var(--color-base);
-  --button: var(--color-raised);
-  --knob: var(--color-raised);
-  --danger: var(--color-danger);
-  --success: var(--color-ok);
-  --text-success: var(--color-ok);
-  --warning: var(--color-warn);
-  --border: color-mix(in srgb, var(--text) 14%, transparent);
-  --border-muted: color-mix(in srgb, var(--text) 8%, transparent);
-  --border-weak: var(--border);
-  --border-strong: color-mix(in srgb, var(--text) 24%, transparent);
-  --contrast-hover: color-mix(in oklch, var(--contrast) 97%, var(--on-contrast));
-  --contrast-pressed: color-mix(in oklch, var(--contrast) 95%, var(--on-contrast));
-  --danger-bg: color-mix(in oklch, var(--danger) 6%, var(--bg));
-  --danger-border: color-mix(in oklch, var(--danger) 30%, var(--bg));
-  --success-bg: color-mix(in oklch, var(--success) 6%, var(--bg));
-  --warning-bg: color-mix(in oklch, var(--warning) 6%, var(--bg));
+  --text: var(--ink-primary);
+  --text-strong: var(--ink-primary);
+  --muted: var(--ink-quiet);
+  --text-faint: var(--ink-quiet);
+  --icon: var(--ink-primary);
+  --icon-muted: var(--ink-quiet);
+  --focus: var(--ink-focus);
+  --brand: var(--ink-keyhole);
+  --hover: var(--row-hover);
+  --pressed: var(--row-pressed);
+  --danger: var(--ink-danger);
+  --text-success: var(--ink-ok);
+  --danger-bg: color-mix(in oklch, var(--ink-danger) 6%, var(--surface-raised));
+  --danger-border: color-mix(in oklch, var(--ink-danger) 30%, var(--surface-raised));
+  --success-bg: color-mix(in oklch, var(--ink-ok) 6%, var(--surface-raised));
   --band-text: var(--text);
   --band-site: var(--muted);
-  --tag: var(--layer-02);
-  --tag-hover: var(--hover);
+  --tag: var(--surface-tile);
   --tag-text: var(--muted);
-  --brand: #f02e29;
-  /* Elevation (v2-elevation-*). */
-  --shadow-xs: #0000000a 0 1px 2px -0.5px, #00000006 0 0.5px 1.5px 0, #0000000d 0 1px 3px 0;
-  --elevation-raised: #0000000a 0 2px 4px 0, #00000014 0 1px 2px -1px, #0000001f 0 0 0 0.5px;
-  --elevation-floating: #0000000a 0 8px 16px 0, #00000014 0 4px 8px 0, #0000001f 0 0 0 0.5px;
-  --elevation-overlay: #0000000a 0 16px 32px 0, #00000014 0 8px 16px 0, #0000001f 0 0 0 0.5px;
-  --elevation-button: #0000001a 0 1px 1.5px 0, #00000024 0 0 0 0.5px;
-  --elevation-contrast: #00000033 0 1px 1.5px 0, #3a3a3a 0 0 0 0.5px, inset #ffffff24 0 1px 2px 0, inset #0000000f 0 -1px 2px 0;
-  --elevation-switch-off: inset #00000014 0 1px 1px 0, inset #00000014 0 0.5px 0.5px 0, inset #0000001a 0 0 0 0.5px;
-  --elevation-switch-on: inset #0000001a 0 2px 2px 0, inset #0000001a 0 1px 1px 0, inset #00000033 0 0 0 0.5px;
-  --elevation-elements: #00000066 0 0.5px 0.5px 0;
-  /* Radius: xs 2, sm 4, md 6, lg 8, xl 10. */
+  --chip: var(--surface-raised);
+  --mask-mid: color-mix(in srgb, currentColor 67%, transparent);
+  --ring-light: color-mix(in srgb, var(--ink-primary) 60%, var(--ink-ok));
+  --rim-error: color-mix(in srgb, var(--ink-danger) 75%, transparent);
+  --rim-ok: color-mix(in srgb, var(--ink-ok) 70%, transparent);
+
+  --tray-rim: inset 0 0 0 var(--hairline) var(--border-tray);
+  --elevation-button: inset 0 0 0 var(--hairline) var(--border-control), 0 1px 2px var(--shadow-key);
   --radius-sm: 4px;
   --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  /* Type: Inter at Rune's variable weights, with its tracking. */
+  --radius-lg: var(--size-row-radius);
+  --radius-xl: var(--size-tray-radius);
   --sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --weight: 440;
@@ -90,23 +61,76 @@
   --weight-strong: 600;
   --tracking: -0.04px;
   --tracking-small: 0.05px;
-  /* Motion: Rune's controls settle in about 200 ms, overlays 240, disclosures
-     300 (critically damped springs); this curve is that shape. */
   --settle: cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
+:root { --hairline: 1px; }
+@media (min-resolution: 2dppx) {
+  :root { --hairline: 0.5px; }
+}
 @media (prefers-color-scheme: dark) {
-  :root {
-    --weight-strong: 530;
-    --shadow-xs: #0000000f 0 1px 2px -0.5px, #00000014 0 0.5px 1.5px 0, #0000001a 0 1px 3px 0;
-    --elevation-raised: #0000004d 0 2px 4px 0, #0000004d 0 1px 2px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
-    --elevation-floating: #0000004d 0 8px 16px 0, #0000004d 0 4px 8px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
-    --elevation-overlay: #0000004d 0 16px 32px 0, #0000004d 0 8px 16px 0, #ffffff29 0 0 0 0.5px, #ffffff0f 0 -0.5px 0 0;
-    --elevation-button: #00000066 0 1px 2px 0, #ffffff33 0 0 0 0.5px, #ffffff1a 0 -0.5px 0 0;
-    --elevation-contrast: #00000066 0 1px 2px 0, inset #ffffff 0 0.5px 0 0;
-    --elevation-switch-off: inset #ffffff1a 0 -0.5px 0 0, inset #ffffff29 0 0 0 0.5px;
-    --elevation-switch-on: inset #ffffff1a 0 -0.5px 0 0, inset #ffffff29 0 0 0 0.5px;
-  }
+  :root { --weight-strong: var(--weight-medium); }
+}
+
+/* The 14px mark includes 4.6px of air at each side. Put the red ink,
+   not the SVG box, on the leading edge of the tiles in the tray. */
+.band,
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: var(--size-band);
+  padding-inline: calc(var(--size-inset) + 8px);
+  font-size: var(--type-secondary);
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.keyhole {
+  display: block;
+  flex: none;
+  width: var(--size-mark);
+  height: var(--size-mark);
+  color: var(--brand);
+}
+
+.band .brand,
+.top .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 auto 0 0;
+  color: var(--band-text);
+  font: inherit;
+  font-weight: var(--weight-medium);
+}
+
+.band .brand > .keyhole,
+.top .logo {
+  flex: none;
+  width: var(--size-mark);
+  height: var(--size-mark);
+  margin-inline: -4.5px 0;
+}
+
+.band .site,
+.top-site {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--type-meta);
+  font-weight: var(--weight);
+  color: var(--band-site);
+}
+
+.tray {
+  position: relative;
+  padding: var(--size-inset);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
+  overflow: hidden;
 }
 
 *,
@@ -120,7 +144,7 @@ html {
   font: var(--weight) var(--type-body)/20px var(--sans);
   letter-spacing: var(--tracking);
   color: var(--text);
-  background: var(--bg);
+  background: var(--surface-base);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -175,7 +199,7 @@ kbd {
 code {
   padding: 1px 5px;
   border-radius: var(--radius-sm);
-  background: var(--layer-02);
+  background: var(--surface-tile);
   color: var(--text);
 }
 
@@ -214,75 +238,73 @@ code {
   font-size: var(--type-secondary);
 }
 
-/* Buttons: rune-kit's Large push button (28 tall, 14 across, an 8px radius,
-   `ui_medium`). Neutral is the default, and its hover and press lay the
-   theme's overlays over the fill. Primary is the flat inverse fill (see
-   --contrast): no sheen, so its edge and its label stay crisp. Quiet is
-   GhostMuted (the app's Deny): no fill or edge, muted words in `ui`, the
-   same overlays. */
-.btn {
+/* The primary and secondary keys share one edge. The difference is tone. */
+.btn,
+.verb,
+.unlock-chip {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 14px;
-  border-radius: var(--radius-lg);
+  height: var(--size-button);
+  padding-inline: 11px;
+  border-radius: var(--size-row-radius);
   border: 0;
-  background-color: var(--button);
+  background-color: var(--button-secondary);
   box-shadow: var(--elevation-button);
   color: var(--text);
-  font-size: var(--type-body);
+  font-size: var(--type-secondary);
+  line-height: 16px;
   font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    background-color 120ms ease-out,
-    transform var(--control) var(--settle);
 }
 
-.btn:hover {
-  background-image: linear-gradient(var(--hover), var(--hover));
+.btn {
+  transition: background-color 100ms ease-out, transform var(--control) var(--settle);
 }
 
-.btn:active {
-  background-image: linear-gradient(var(--pressed), var(--pressed));
-  transform: scale(0.98);
-}
-
-.btn.primary {
-  background: var(--contrast);
-  box-shadow: var(--elevation-contrast);
-  color: var(--on-contrast);
-}
-
-.btn.primary:hover {
-  background: var(--contrast-hover);
-}
-
-.btn.primary:active {
-  background-color: var(--contrast-pressed);
-  background-image: none;
+.btn.primary,
+.unlock-chip {
+  background-color: var(--button-primary);
+  color: var(--button-ink);
 }
 
 .btn.quiet {
   background-color: transparent;
   box-shadow: none;
   color: var(--muted);
-  font-weight: var(--weight);
 }
 
-.btn.quiet:hover {
-  color: var(--text);
+@media (hover: hover) and (pointer: fine) {
+  .btn:enabled:hover {
+    background-color: var(--row-hover);
+    color: var(--text);
+    transition: none;
+  }
+
+  .btn.primary:enabled:hover {
+    background-color: var(--button-hover);
+    color: var(--button-ink);
+  }
+}
+
+.btn:enabled:active,
+.btn.pressed {
+  background-color: var(--row-pressed);
+  transform: scale(0.97);
+  transition: none;
+}
+
+.btn.primary:enabled:active,
+.btn.primary.pressed {
+  background-color: var(--button-pressed);
 }
 
 .btn[disabled] {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: default;
-}
-
-.btn.primary[disabled] {
-  opacity: 0.4;
 }
 
 .link {
@@ -357,50 +379,30 @@ code {
   outline-offset: 2px;
 }
 
-/* A kind's glyph tile, as the app's (view/theme.rs glyph_tile): layer_02, one tone. */
-.tile {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-lg);
-  display: grid;
-  place-items: center;
-  background: var(--layer-02);
-  color: var(--icon);
-  font-size: var(--type-body);
-  font-weight: var(--weight-medium);
-}
-
-.tile svg {
-  width: 14px;
-  height: 14px;
-}
-
-.tile.soft {
-  color: var(--icon-muted);
-}
-
-/* A login's avatar: its letter in the app's glyph tile, quiet and one tone. */
+/* Avatars and glyphs have the same footprint, with or without a site image. */
+.tile,
 .avatar {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-lg);
+  flex: none;
+  width: var(--size-tile);
+  height: var(--size-tile);
+  border-radius: var(--size-tile-radius);
   display: grid;
   place-items: center;
-  background: var(--layer-02);
+  background: var(--surface-tile);
   color: var(--icon);
-  font-size: var(--type-body);
+  font-size: var(--type-secondary);
   font-weight: var(--weight-medium);
   letter-spacing: 0;
   line-height: 1;
 }
 
+.tile svg,
 .avatar svg {
   width: 14px;
   height: 14px;
 }
 
+.tile.soft,
 .avatar.neutral {
   color: var(--icon-muted);
 }
@@ -440,6 +442,242 @@ code {
   height: 100%;
 }
 
+/* The content inside each tray uses the same tile, text block and action
+   slots. The picker itself is a single button, so its layout is a grid. */
+.account,
+.form-item,
+.offer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--size-row);
+  padding: 4px 8px;
+  border-radius: var(--size-row-radius);
+}
+
+.account-text,
+.form-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.row .title,
+.account-title,
+.form-title,
+.row .sub,
+.account-sub,
+.form-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .title,
+.account-title,
+.form-title {
+  font-size: var(--type-body);
+  line-height: 18px;
+  font-weight: var(--weight-medium);
+  color: var(--text);
+}
+
+.row .sub,
+.account-sub,
+.form-sub {
+  font-size: var(--type-secondary);
+  line-height: 16px;
+  font-weight: var(--weight);
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+.account,
+.form-item:has(> .btn) {
+  position: relative;
+  isolation: isolate;
+  transition: background-color 100ms ease-out;
+}
+
+.account[hidden] { display: none; }
+
+.account > .btn,
+.form-item > .btn {
+  position: static;
+  min-width: 70px;
+  padding-inline: 8px;
+}
+
+/* A transform on press would make the button the containing block of
+   its own hit area, shrinking a row-wide press back onto the label. */
+:is(.account, .form-item) > .btn:enabled:active {
+  transform: none;
+}
+
+/* The account action owns its row. Copy buttons sit above the target. */
+.account > .btn::after,
+.form-item > .btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.account > .icon-button,
+.form-item .copy-set {
+  position: relative;
+  z-index: 2;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .account:hover,
+  .form-item:has(> .btn):hover {
+    background: var(--row-hover);
+    transition: none;
+  }
+}
+
+.account:has(> .btn:active),
+.form-item:has(> .btn:active) {
+  background: var(--row-pressed);
+  transition: none;
+}
+
+:is(.account, .form-item):has(> .btn:focus-visible) {
+  background: var(--row-selected);
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+:is(.account, .form-item) > .btn:focus-visible {
+  outline: none;
+}
+
+/* The short and expanded cards use exactly the same first row. Reserve
+   room for the progress label while its letters change. */
+.offer-row .btn {
+  position: relative;
+  min-width: 76px;
+  padding-inline: 6px;
+}
+
+.offer-details {
+  display: flex;
+  flex-direction: column;
+  padding-top: 4px;
+  gap: 4px;
+}
+
+.offer-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 8px 6px;
+}
+
+.offer-actions .never {
+  min-height: var(--size-button);
+  margin-left: auto;
+  font-size: var(--type-meta);
+}
+
+.offer-details :is(.error, .offer-status) {
+  padding: 0 8px;
+  font-size: var(--type-secondary);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+
+.morph-label {
+  display: inline-flex;
+  overflow: clip visible;
+  white-space: nowrap;
+}
+
+/* Shared by the in-page ceremony and the toolbar fallback. */
+.passkey-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.passkey-prompt h2 {
+  margin: 0;
+  padding: 6px 8px 0;
+  font-size: var(--type-body);
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.passkey-prompt .passkeys {
+  max-height: calc(5 * var(--size-row));
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.passkey-prompt :is(.field, .note, .error, p.muted) {
+  margin: 0;
+  padding: 2px 8px;
+  font-size: var(--type-secondary);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.passkey-prompt .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.passkey-prompt .note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.passkey-prompt .note svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.passkey-prompt .buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 2px 8px 6px;
+}
+
+.passkey-prompt .buttons .btn:first-child {
+  margin-right: auto;
+}
+
+.passphrase {
+  box-sizing: border-box;
+  height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+  font: inherit;
+  background: var(--surface-tile);
+  color: var(--text);
+  border: 0;
+  border-radius: var(--size-row-radius);
+  box-shadow: var(--tray-rim);
+}
+
+.passphrase:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 /* A setting's row: its title and hint, by its switch. */
 .switch-row {
   display: flex;
@@ -454,7 +692,7 @@ code {
 
 .switch-row:hover,
 .switch-row:has(input:focus-visible) {
-  background: var(--layer-02);
+  background: var(--surface-tile);
 }
 
 .switch-row .text {
@@ -478,9 +716,7 @@ code {
   text-wrap: pretty;
 }
 
-/* rune-kit's Switch, Mini (NSSwitch's measure): a 36x16 capsule, layer_04
-   off and the accent on, each with its sheen and inset elevation, and a 21x14
-   pill knob. */
+/* A 36 × 16 track and 21 × 14 thumb. */
 input[role="switch"] {
   appearance: none;
   flex-shrink: 0;
@@ -489,8 +725,8 @@ input[role="switch"] {
   height: 16px;
   margin: 0;
   border-radius: 999px;
-  background: var(--layer-04) linear-gradient(#ffffff00, #ffffff33);
-  box-shadow: var(--elevation-switch-off);
+  background: var(--row-pressed);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-control);
   cursor: pointer;
   transition: background-color var(--control) var(--settle);
 }
@@ -503,16 +739,15 @@ input[role="switch"]::after {
   width: 21px;
   height: 14px;
   border-radius: 7px;
-  background: var(--knob) linear-gradient(#ffffff, #ffffff00);
-  box-shadow: var(--elevation-elements), inset 0 0 0 0.5px #ffffff;
+  background: var(--surface-raised);
+  box-shadow: var(--elevation-button);
   transition:
     transform var(--control) var(--settle),
     width var(--control) var(--settle);
 }
 
 input[role="switch"]:checked {
-  background: var(--accent) linear-gradient(#ffffff00, #ffffff1a);
-  box-shadow: var(--elevation-switch-on);
+  background: var(--focus);
 }
 
 input[role="switch"]:checked::after {
@@ -555,22 +790,26 @@ input[type="radio"]:focus-visible {
 .offer-accounts {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  max-height: 144px;
   overflow-y: auto;
   scrollbar-width: none;
 }
 
 .offer-account {
   flex: none;
+  padding: 0 8px;
+  gap: 10px;
+  border-radius: var(--size-row-radius);
+  font-size: var(--type-secondary);
   display: flex;
   align-items: center;
-  height: 30px;
+  min-height: 32px;
   color: var(--text);
   cursor: pointer;
 }
 
 .offer-account:has(input:checked) {
-  background: var(--picked);
+  background: var(--row-selected);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -625,7 +864,11 @@ input[type="radio"]:focus-visible {
 }
 
 @media (prefers-contrast: more) {
-  :root, .tone-light, .tone-dark { --muted: var(--text); --text-faint: var(--text); --border: var(--text); }
+  :root, .tone-light, .tone-dark {
+    --ink-quiet: var(--ink-primary);
+    --border-control: var(--text);
+    --border-tray: var(--text);
+  }
 }
 
 @media (forced-colors: active) {
@@ -642,6 +885,6 @@ input[type="radio"]:focus-visible {
   padding: 10px;
   border-radius: var(--radius-lg);
   background: var(--danger-bg);
-  box-shadow: inset 0 0 0 1px var(--danger-border);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
 }
 .confirm-action p { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }

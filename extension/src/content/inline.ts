@@ -439,7 +439,7 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
   sheet.replaceSync(":host(:not(:popover-open)) { display: none !important }")
   root.adoptedStyleSheets = [sheet]
   const cornerOffer = as === "save" || as === "signin"
-  // The save offer comes in as its compact pill, with the corners its card has open; the sign-in offer is a card of its own.
+  // Both corner offers use the same shell as the account list.
   const radius = as === "signin" ? CORNER_RADIUS : RADIUS
   frame = document.createElement("iframe")
   // No token in the URL: the menu asks for it (see onMenuReady).
@@ -486,10 +486,16 @@ function openMenu(el: FormControl | null, t: string, rows: number, as: SurfaceMo
     // `at`: the frame plays its part of the entry from this instant, in step with the shadow here.
     port?.postMessage(cornerOffer ? { type: "db:reveal", corner: true, at: epochNow() } : { type: "db:reveal", origin, ...pillGeometry() })
     if (mode === "accounts") return
-    revealAnim = enterShadow(root, f, radius, cornerOffer, origin, (anim) => {
+    // A follow-up fill opens as a chip, without a fold to resize the clip.
+    if (mode === "pill") {
+      f.style.borderRadius = `${pillRadius()}px`
+      f.style.boxShadow = SHADOW(1, chipAt?.tone)
+    }
+    const shadow = f.style.boxShadow
+    revealAnim = enterShadow(root, f, cornerOffer, origin, (anim) => {
       if (revealAnim !== anim) return
       revealAnim = null
-      if (frame === f && !curtain?.on) f.style.boxShadow = SHADOW()
+      if (frame === f && !curtain?.on) f.style.boxShadow = shadow
     })
   }
 }
@@ -630,7 +636,7 @@ function endCurtain() {
     frame.style.translate = ""
     const { right, top } = landingInsets(plan)
     Object.assign(frame.parentElement.style, {
-      display: "block", position: "absolute", inset: "0", overflow: "clip", borderRadius: `${pillRadius()}px`, boxShadow: SHADOW(),
+      display: "block", position: "absolute", inset: "0", overflow: "clip", borderRadius: `${pillRadius()}px`, boxShadow: SHADOW(1, chipAt?.tone),
     })
     Object.assign(frame.style, {
       position: "absolute", right: `${-right}px`, top: `${-top}px`,

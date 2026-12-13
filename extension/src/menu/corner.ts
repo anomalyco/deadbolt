@@ -10,7 +10,7 @@ import { h, svg } from "../ui/dom"
 
 /** The offer's width (content/inline/dom.ts SIGNIN_GUESS guesses the same before the frame says it). */
 export const CORNER_WIDTH = geometry.corner
-/** The card's corners (menu.css .surface.universal; content/inline/dom.ts CORNER_RADIUS rounds the frame the same): its rows' 8px plus its 6px inset. */
+/** The card's corners (menu.css .surface.universal; content/inline/dom.ts CORNER_RADIUS rounds the frame the same): the row radius plus both insets. */
 export const CORNER_RADIUS = geometry.shell
 /** A row, and the gap between two (menu.css .universal .row, .rows): flush, with no dead zone between rows. */
 export const CORNER_ROW = geometry.row
@@ -35,8 +35,6 @@ export function cornerWords(account: Account, o: { fillsOnly?: boolean; vault?: 
   return [displayIdentity(account), sub.filter(Boolean).join(" · ")]
 }
 
-/** Where a click on a row goes: a right arrow, in the list's line-icon stroke. */
-
 /** A crossed stroke, 1.5 wide with round caps, as the list's other line icons. */
 const CLOSE = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`
 
@@ -57,7 +55,7 @@ export interface Dismiss {
 }
 
 /**
- * A × at the end of the band, on the chevron's centre line: it lights with
+ * A × at the end of the band, on the trailing edge: it lights with
  * the pointer on it, and its click puts the offer away for this page load,
  * after every check a pick does (`dismiss`). The band's caption stays the
  * site's name throughout.
@@ -67,7 +65,7 @@ export interface Dismiss {
  * content script says so instead (`away`; see menu/offer.ts).
  */
 export function dismissButton(o: DismissHost): Dismiss {
-  const el = h("button", { class: "signin-dismiss", type: "button", tabindex: "-1", "aria-label": "Dismiss" }, svg(CLOSE))
+  const el = h("button", { class: "signin-dismiss", type: "button", tabindex: "-1", "aria-label": "Dismiss", title: "Dismiss" }, svg(CLOSE))
   let inside = false
   /** A click's check is under way: a second click waits for it. */
   let checking = false

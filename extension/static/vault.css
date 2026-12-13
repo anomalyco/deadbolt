@@ -4,7 +4,7 @@
 
 html,
 body {
-  background: var(--bg-deep);
+  background: var(--surface-base);
   min-height: 100%;
 }
 
@@ -70,9 +70,9 @@ main {
   width: 100%;
   padding: 12px 14px;
   border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--layer-01);
-  box-shadow: var(--elevation-raised);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
   color: var(--text-strong);
   font: inherit;
   font-weight: var(--weight-medium);
@@ -87,10 +87,10 @@ main {
 .choice .glyph {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  background: var(--layer-02);
+  width: var(--size-tile);
+  height: var(--size-tile);
+  border-radius: var(--size-tile-radius);
+  background: var(--surface-tile);
   color: var(--icon);
 }
 
@@ -140,7 +140,7 @@ main {
   height: 40px;
   padding: 0 6px 0 12px;
   border-radius: var(--radius-lg);
-  background: var(--button);
+  background: var(--button-secondary);
   box-shadow: var(--elevation-button);
 }
 
@@ -219,7 +219,7 @@ main {
   flex: 1;
   height: 3px;
   border-radius: 1.5px;
-  background: var(--layer-03);
+  background: var(--row-hover);
 }
 
 .strength .bars span.on {
@@ -268,9 +268,9 @@ main {
   grid-template-columns: repeat(auto-fit, minmax(11ch, 1fr));
   gap: 7px 10px;
   padding: 16px;
-  border-radius: var(--radius-lg);
-  background: var(--layer-01);
-  box-shadow: var(--elevation-raised);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
   font-family: var(--mono);
   font-size: var(--type-secondary);
 }
@@ -315,29 +315,28 @@ main {
   flex-direction: column;
   gap: 2px;
   padding: 16px 10px;
-  border-right: 1px solid var(--border-muted);
+  border-right: var(--hairline) solid var(--border-tray);
 }
 
 .rail .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 6px 16px;
-  font-weight: 600;
+  gap: 6px;
+  height: var(--size-band);
+  margin: 0 6px 12px;
+  font-weight: var(--weight-medium);
   color: var(--text-strong);
 }
 
-.rail .brand svg {
-  width: 16px;
-  height: 16px;
-  color: var(--brand);
+.rail .brand .keyhole {
+  margin-inline-start: -0.5px;
 }
 
 .rail button {
-  height: 30px;
+  height: var(--size-button);
   padding: 0 10px;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--size-row-radius);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -350,7 +349,7 @@ main {
 }
 
 .rail button[aria-current="page"] {
-  background: var(--pressed);
+  background: var(--row-selected);
   color: var(--text-strong);
   font-weight: var(--weight-medium);
 }
@@ -386,21 +385,22 @@ main {
 
 .list {
   display: flex;
+  padding: var(--size-inset);
   flex-direction: column;
-  border-radius: var(--radius-lg);
-  background: var(--bg);
-  box-shadow: var(--elevation-raised);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
   overflow: hidden;
 }
 
 .list .item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 46px;
-  padding: 6px 12px;
+  gap: 8px;
+  min-height: var(--size-row);
+  padding: 4px 8px;
   border: 0;
-  border-top: 1px solid var(--border-muted);
+  border-radius: var(--size-row-radius);
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -408,11 +408,12 @@ main {
   cursor: pointer;
 }
 
-.list .item:first-child {
-  border-top: 0;
+.list .item:active,
+.choice:active {
+  background: var(--row-pressed);
 }
 
-.list .item:hover {
+.list .item:hover:not(:active) {
   background: var(--hover);
 }
 
@@ -424,11 +425,14 @@ main {
 }
 
 .list .item .title {
+  line-height: 18px;
   color: var(--text-strong);
   font-weight: var(--weight-medium);
 }
 
 .list .item .detail {
+  margin-top: 2px;
+  line-height: 16px;
   font-size: var(--type-secondary);
   color: var(--muted);
   overflow: hidden;
@@ -457,9 +461,9 @@ main {
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  border-radius: var(--radius-lg);
-  background: var(--layer-01);
-  box-shadow: var(--elevation-raised);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
 }
 
 .code-shown .code {
@@ -474,7 +478,7 @@ main {
   font-size: var(--type-meta);
   padding: 1px 6px;
   border-radius: 4px;
-  background: var(--layer-02);
+  background: var(--surface-tile);
   color: var(--muted);
 }
 
@@ -488,7 +492,7 @@ select.choose {
   border-radius: var(--radius-md);
   border: 0;
   padding: 0 8px;
-  background: var(--button);
+  background: var(--button-secondary);
   box-shadow: var(--elevation-button);
   color: var(--text-strong);
   font: inherit;
@@ -499,7 +503,7 @@ select.choose {
   flex-direction: column;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid var(--border-muted);
+  border-top: var(--hairline) solid var(--border-tray);
 }
 
 .btn.danger {
@@ -507,7 +511,7 @@ select.choose {
 }
 
 .sources [role="tab"][aria-selected="true"] {
-  background: var(--pressed);
+  background: var(--row-selected);
 }
 
 .toolbar .spacer {
@@ -523,9 +527,9 @@ select.choose {
 .source-steps {
   margin: 0;
   padding: 12px 12px 12px 32px;
-  border-radius: var(--radius-md);
-  background: var(--bg);
-  box-shadow: 0 0 0 0.5px var(--border);
+  border-radius: var(--size-tray-radius);
+  background: var(--surface-raised);
+  box-shadow: var(--tray-rim);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -552,7 +556,7 @@ select.choose {
   padding: 0 7px;
   border: 0;
   border-radius: var(--radius-sm);
-  background: var(--layer-02);
+  background: var(--surface-tile);
   color: var(--text-strong);
   cursor: pointer;
 }
@@ -578,7 +582,7 @@ select.choose {
   width: 8px;
   height: 8px;
   border-radius: 4px;
-  background: var(--layer-03);
+  background: var(--row-hover);
 }
 
 .stage.active {
@@ -611,9 +615,8 @@ select.choose {
   flex: 1;
 }
 
-ul.list { list-style: none; margin: 0; padding: 0; }
+ul.list { list-style: none; margin: 0; }
 ul.list button.item { width: 100%; }
-ul.list li + li { border-top: 1px solid var(--border-muted); }
 .copy-time { min-height: 16px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .pane, .input, .row-actions { min-width: 0; }
 @media (max-width: 640px) {

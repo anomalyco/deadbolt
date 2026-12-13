@@ -13,7 +13,8 @@
 // (holdKeyhole, see embed.ts ownBoxes), and the fill's own checks skip
 // Deadbolt's hosts as they skip the menu.
 
-import { badgeColors, geometry } from "../../ui/geometry.generated"
+import { keyhole } from "../../ui/keyhole"
+import { pageColors, geometry } from "../../ui/geometry.generated"
 import { clippedBox } from "../fill"
 import { markOwnHost } from "../shadow"
 import { endButton, toneOf } from "./chip"
@@ -29,7 +30,6 @@ const MAX_INSET = 10
 const REREAD_MS = 250
 /** Unchanged frames before pausing the rAF loop until an event wakes it. */
 const SETTLE_FRAMES = 8
-const SVG_NS = "http://www.w3.org/2000/svg"
 
 const CSS = `
 button {
@@ -39,11 +39,11 @@ button {
   place-items: center;
   width: 100%;
   height: 100%;
-  border-radius: 7px;
+  border-radius: ${geometry.badgeRadius}px;
   cursor: pointer;
   color: var(--ink);
   background: var(--rest);
-  box-shadow: inset 0 0 0 1px #fff9, 0 0 0 1px #0008;
+  box-shadow: inset 0 0 0 var(--rim-width, 1px) var(--rim), 0 1px 3px var(--shadow);
   -webkit-tap-highlight-color: transparent;
   transition: opacity 140ms ease-in-out, background-color 140ms ease-out, scale 140ms ease-out;
 }
@@ -51,8 +51,10 @@ button {
 button[data-resting] { opacity: 0; pointer-events: none; }
 button:hover { background: var(--hover); scale: 1.035; }
 button:active { background: var(--press); scale: .94; }
-${badgeColors.map((c, i) => `button[data-tone="${i ? "dark" : "light"}"] { --ink: ${c.keyhole}; --rest: ${c.raised}; --hover: ${c.hover}; --press: ${c.pressed}; }`).join("\n")}
-svg { display: block; width: 80%; height: 80%; pointer-events: none; }
+${pageColors.map((c, i) => `button[data-tone="${i ? "dark" : "light"}"] { --ink: ${c.keyhole}; --rest: ${c.raised}; --hover: ${c.hover}; --press: ${c.pressed}; --rim: ${c.rim}; --shadow: ${c.shadow}; }`).join("\n")}
+@media (min-resolution: 2dppx) { button { --rim-width: 0.5px; } }
+@media (prefers-contrast: more) { button[data-tone] { --rim: currentColor; } }
+svg { display: block; width: min(100%, 20px); height: min(100%, 20px); pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { button, button:hover, button:active { scale: none; transition: opacity 140ms ease-in-out; } }
 `
 
@@ -81,23 +83,6 @@ export const keyholeHost = (): HTMLElement | null => host
 /** Whether an event is on the keyhole (its host, as the page sees it). */
 export const onKeyhole = (event: Event): boolean => !!host && event.composedPath().includes(host)
 
-/** Builds the two-primitive Deadbolt keyhole icon without innerHTML (Trusted Types safe). */
-function keyholeSvg(): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg")
-  svg.setAttribute("viewBox", "0 0 24 24")
-  svg.setAttribute("aria-hidden", "true")
-  const circle = document.createElementNS(SVG_NS, "circle")
-  circle.setAttribute("cx", "12")
-  circle.setAttribute("cy", "8.6")
-  circle.setAttribute("r", "4.1")
-  circle.setAttribute("fill", "currentColor")
-  const path = document.createElementNS(SVG_NS, "path")
-  path.setAttribute("d", "M10.4 11.4h3.2l1.5 7.5H8.9Z")
-  path.setAttribute("fill", "currentColor")
-  svg.append(circle, path)
-  return svg
-}
-
 function make(): HTMLElement {
   const h = document.createElement(hostTag())
   markOwnHost(h)
@@ -110,7 +95,7 @@ function make(): HTMLElement {
   b.tabIndex = -1
   b.title = "Show Deadbolt options"
   b.setAttribute("aria-label", b.title)
-  b.append(keyholeSvg())
+  b.append(keyhole())
   // The field keeps focus: a press here is about it.
   b.addEventListener("mousedown", (e) => {
     e.preventDefault()
