@@ -439,6 +439,8 @@ final class SavePasswordModel {
             case .cancelled:
                 phase = .locked
                 finishCancelled(.userCanceled)
+            case .notInteractive:
+                phase = .locked
             case .unavailable(let message):
                 clearSensitiveState()
                 phase = .unavailable(message)
@@ -661,7 +663,6 @@ struct SavePasswordView: View {
                 }
             }
         }
-        .task { await model.unlock() }
     }
 
     private var locked: some View {

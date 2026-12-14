@@ -19,6 +19,8 @@ struct OpenedAutoFillVaults: Sendable {
 
 enum AutoFillVaultLoadError: Error {
     case cancelled
+    /// iOS wouldn't show Face ID; asking again can work.
+    case notInteractive
     case unavailable(String)
 }
 
@@ -40,6 +42,8 @@ enum AutoFillVaultLoader {
             context = try await Biometrics.verify(reason: reason)
         } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
             throw .cancelled
+        } catch Biometrics.Failure.notInteractive {
+            throw .notInteractive
         } catch {
             throw .unavailable(AutoFillModel.describe(error))
         }

@@ -8,6 +8,21 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var hosted: UIViewController?
     private var requestToken: UInt64 = 0
     private var completedToken: UInt64 = 0
+    private var isOnScreen = false
+    private var pendingUnlock: (@MainActor () async -> Void)?
+
+    // MARK: - Appearance
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isOnScreen = true
+        startPendingUnlock()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        isOnScreen = false
+    }
 
     // MARK: - Lists
 
@@ -44,7 +59,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 self?.cancel(code, token: token)
             }
         )
-        present(TextInsertView(model: model))
+        present(TextInsertView(model: model)) { await model.unlock() }
     }
 
     // MARK: - QuickType picks
@@ -124,7 +139,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     self?.cancel(code, token: token)
                 }
             )
-            self.present(SavePasswordView(model: model))
+            self.present(SavePasswordView(model: model)) { await model.unlock() }
         }
     }
 
@@ -181,15 +196,18 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func beginRequest() -> UInt64 {
         requestToken &+= 1
         if requestToken == 0 { requestToken = 1 }
+        pendingUnlock = nil
         return requestToken
     }
 
     private func show(_ request: AutoFillRequest, token: UInt64) {
         let model = AutoFillModel(request: request) { [weak self] result in self?.finish(result, token: token) }
-        present(AutoFillPickerView(model: model))
+        present(AutoFillPickerView(model: model)) { await model.unlock() }
     }
 
-    private func present<Content: View>(_ rootView: Content) {
+    /// Shows `rootView` at once, but runs `unlock` only when the sheet is on
+    /// screen: iOS refuses Face ID (`LAError.notInteractive`) before that.
+    private func present<Content: View>(_ rootView: Content, unlock: @escaping @MainActor () async -> Void) {
         let host = UIHostingController(rootView: rootView)
         hosted?.willMove(toParent: nil)
         hosted?.view.removeFromSuperview()
@@ -200,6 +218,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         view.addSubview(host.view)
         host.didMove(toParent: self)
         hosted = host
+        pendingUnlock = unlock
+        if isOnScreen { startPendingUnlock() }
+    }
+
+    private func startPendingUnlock() {
+        guard let unlock = pendingUnlock else { return }
+        pendingUnlock = nil
+        Task { await unlock() }
     }
 
     private func finish(_ result: AutoFillResult, token: UInt64) {
