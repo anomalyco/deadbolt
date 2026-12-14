@@ -10,7 +10,7 @@ import type { SurfaceMode } from "../messages"
 import { backingAt, CHIP, CURTAIN_MS, curtainAt, ease, landingInsets, lerp, type Box, type CurtainPlan, type CurtainState, type FoldPlan } from "../ui/curtain"
 import { avatar, h } from "../ui/dom"
 import { epochNow, inFrame, MENU_MOTION } from "../ui/motion"
-import { chipLabelMax, pillBox, placePill } from "../ui/pill-frame"
+import { chipLabelMax, pillBox, placePill, sizeChip } from "../ui/pill-frame"
 import { repaintTile } from "../ui/site-icon"
 
 /** A pick's chip or corner pill: the tile and the title, lifted out of their row. */
@@ -200,7 +200,7 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
   const slot = pillSlot()
   const label = pillLabel(name, chipLabelMax())
   const pill = h("div", { class: "pill chip waiting" }, slot, label)
-  if (pillBox.k !== 1) pill.style.scale = String(pillBox.k)
+  sizeChip(pill)
   const ink = Array.from(host.surface.children) as HTMLElement[]
   let details: HTMLElement | undefined
   let source: Box
@@ -261,7 +261,7 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
         left: px(c.left - at.left), top: px(c.top - at.top), right: "auto",
         width: px(c.width / z), height: px(c.height / z),
         scale: z === 1 ? "" : String(z), transformOrigin: "0 0",
-        borderRadius: px(local(ROW_RADIUS, CHIP.radius)),
+        borderRadius: px(local(ROW_RADIUS, pillBox.radius)),
         boxShadow: chipShadow(ease(0.3, 0.85, p)),
       })
       if (!details) {
@@ -278,7 +278,7 @@ export function lift(host: LiftHost, row: HTMLElement, tile: HTMLElement | null,
       Object.assign(t.style, {
         left: px(local(from.left, CHIP.padLeft)), top: px(mid - size / 2),
         width: px(size / scale), height: px(size / scale), scale: String(scale),
-        borderRadius: px(local(geometry.tileRadius, CHIP.tileRadius) / scale),
+        borderRadius: px(local(geometry.tileRadius, pillBox.tileRadius) / scale),
       })
       const x = local(textX, CHIP.padLeft + CHIP.tile + CHIP.gap)
       const typeScale = local(typeRatio, 1)

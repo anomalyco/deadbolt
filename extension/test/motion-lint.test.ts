@@ -8,6 +8,7 @@ import { lift, onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
 import { foldInto } from "../src/menu/fold-view"
 import { geometry } from "../src/ui/geometry.generated"
 import { inFrame } from "../src/ui/motion"
+import { setPillGeometry } from "../src/ui/pill-frame"
 import { timedMark } from "../src/menu/offer"
 import { completePill, createFlowChannel, createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
@@ -371,6 +372,44 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
     }
   })
 
+  test("the sweep follows each field corner and insets the tint without rounding seams", () => {
+    mockReducedMotion(false)
+    const attach = Element.prototype.attachShadow
+    let root!: ShadowRoot
+    Element.prototype.attachShadow = function (init) {
+      return (root = attach.call(this, init))
+    }
+    const corners = ({ style }: HTMLElement) => [
+      style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius,
+    ].map(parseFloat)
+    try {
+      for (const [css, width, expected] of [
+        ["9999px", 240, [24, 24, 24, 24]],
+        ["50%", 240, [24, 24, 24, 24]],
+        ["25%", 240, [12, 12, 12, 12]],
+        ["9999px", 36, [18, 18, 18, 18]],
+        ["12px 12px 0 0", 240, [12, 12, 0, 0]],
+        ["0 0 12px 12px", 240, [0, 0, 12, 12]],
+        ["0px", 240, [0, 0, 0, 0]],
+        // The left side overflows 48px by 2×; CSS halves the right side too.
+        ["48px 16px 10px 48px", 240, [24, 8, 5, 24]],
+      ] as const) {
+        const el = document.createElement("input")
+        el.style.cssText = `border: 1px solid; border-radius: ${css}`
+        setLayout(el, width, 48)
+        document.body.append(el)
+        sweep([el])
+        const [tint, line] = root.querySelectorAll("div")
+        expect(corners(line)).toEqual([...expected])
+        expect(corners(tint)).toEqual(expected.map((n) => Math.max(0, n - 1)))
+        clearSweeps()
+        el.remove()
+      }
+    } finally {
+      Element.prototype.attachShadow = attach
+    }
+  })
+
   test("reduced-motion sweep has no tint element and no moving gradient", () => {
     mockReducedMotion(true)
     const origAttach = Element.prototype.attachShadow
@@ -420,7 +459,7 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
       expect(roots.length).toBe(0)
 
       const btn = document.createElement("button")
-      btn.style.cssText = "border-radius: 10px"
+      btn.style.cssText = "border-radius: 10px 0 4px 0"
       setLayout(btn, 160, 44, { left: 100, top: 200 })
       document.body.append(btn)
       tapEcho(btn)
@@ -437,7 +476,10 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
         }
         const d = 100 - parseFloat(ringEl.style.left)
         const alpha = parseFloat(ringEl.style.opacity)
-        const rad = parseFloat(ringEl.style.borderRadius)
+        const rad = parseFloat(ringEl.style.borderTopLeftRadius)
+        expect(ringEl.style.borderTopRightRadius).toBe("0px")
+        expect(ringEl.style.borderBottomLeftRadius).toBe("0px")
+        expect(parseFloat(ringEl.style.borderBottomRightRadius)).toBeCloseTo(4 + d, 1)
         expect(ringEl.style.transform).toBe("")
         expect(d).toBeGreaterThanOrEqual(prevD - 1e-4)
         expect(d).toBeLessThanOrEqual(6.01)
@@ -676,6 +718,7 @@ test("the selected row keeps its ink and relinquishes its old focus and highligh
   globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
   let revision = 0
   try {
+    setPillGeometry({ pillHeight: 26, pillRadius: 13 })
     const { pill, label } = lift({ surface, stage, highlight, setMode() {}, report(n) { revision = n }, port: () => undefined }, row, tile, "Alex")
     const start = performance.now()
     inFrame(start, () => onCurtain(revision, {
@@ -688,6 +731,7 @@ test("the selected row keeps its ink and relinquishes its old focus and highligh
     expect(label.textContent).toBe("Alex")
     expect(label.style.left).toBe("44px")
     expect(label.style.top).toBe("7px")
+    expect(pill.style.borderRadius).toBe("8px")
     const ink = pill.querySelector<HTMLElement>(".carried")!
     expect(ink.contains(sub) && ink.contains(verb)).toBe(true)
     expect(ink.style.opacity).toBe("1")
@@ -714,8 +758,15 @@ test("the selected row keeps its ink and relinquishes its old focus and highligh
       expect(Math.abs(parseFloat(label.style.left) - (44 - 16 * p))).toBeLessThan(0.03)
       expect(label.style.fontSize).toBe("")
     }
+    // The last flying frame and the resting style agree after cleanup.
+    expect(parseFloat(pill.style.borderRadius)).toBeCloseTo(13)
+    expect(parseFloat(tile.style.borderRadius) * Number(tile.style.scale)).toBeCloseTo(9)
+    step(start + 420)
+    expect(pill.style.getPropertyValue("--pill-radius")).toBe("13px")
+    expect(pill.style.getPropertyValue("--pill-tile-radius")).toBe("9px")
   } finally {
     onCurtainEnd(revision)
+    setPillGeometry({})
     globalThis.requestAnimationFrame = original
   }
 })

@@ -561,18 +561,18 @@ function resize(height: number, width: number | undefined, next: SurfaceMode | u
   }
 }
 
-/** The pill's corner (CHIP.radius), scaled down with it on a short field (see chipHeight). */
-const pillRadius = () => (CHIP.radius * (targetRect()?.height ?? CHIP.height)) / CHIP.height
+/** Clip to the same corner the frame paints, including on a short field. */
+const pillRadius = () => chipAt?.radius ?? CHIP.radius
 
 /** The chip's place on the field, for the frame to size and tint its pill by (db:reveal). */
-function pillGeometry(): { pillHeight: number; pillMax: number; pillTone?: string } {
+function pillGeometry(): { pillHeight: number; pillRadius: number; pillMax: number; pillTone?: string } {
   const r = anchor ? anchor.getBoundingClientRect() : boxNow(anchorBox)
   chipAt = r ? fieldChip(anchor, r) : null
-  if (!chipAt) return { pillHeight: CHIP.height, pillMax: PILL_MAX.width }
+  if (!chipAt) return { pillHeight: CHIP.height, pillRadius: CHIP.radius, pillMax: PILL_MAX.width }
   // Room for the words: a field too narrow to hold them keeps the pill at its
   // own widest and lets it out past the field's end instead of squeezing.
   const max = chipAt.maxWidth >= 72 ? Math.min(PILL_MAX.width, chipAt.maxWidth) : PILL_MAX.width
-  return { pillHeight: chipAt.height, pillMax: max, ...(chipAt.tone ? { pillTone: chipAt.tone } : {}) }
+  return { pillHeight: chipAt.height, pillRadius: chipAt.radius, pillMax: max, ...(chipAt.tone ? { pillTone: chipAt.tone } : {}) }
 }
 
 /**

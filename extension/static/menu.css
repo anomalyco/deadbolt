@@ -210,12 +210,9 @@ body.held *::after {
 
 /* ---- The pill ---- */
 
-/* The whole pill, a chip on the end of its field: 26px tall, 9px round
-   (concentric with its 18px tile, 5px round at a 4px inset, and with the
-   fill ring between them: ui/ring.ts), or scaled down from its top right
-   corner on a short field (pill-frame.ts pillBox). The frame contracts onto
-   it and, at rest, is exactly its size. It keeps its place on the page while
-   the frame moves (pill-frame.ts placePill sets right and top). */
+/* The chip follows the field's corners. Its tile and ring sit 4px in;
+   corner offers keep the token defaults. The frame contracts onto the pill,
+   scaled from its top right on short fields (pill-frame.ts). */
 .pill {
   position: fixed;
   right: 0;
@@ -230,8 +227,8 @@ body.held *::after {
      never the fraction more a text's width leaves. */
   width: max-content;
   width: calc-size(max-content, round(up, size, 1px));
-  padding: 0 var(--chip-pad-right) 0 var(--chip-pad-left);
-  border-radius: var(--chip-radius);
+  padding: 0 var(--pill-pad-right, var(--chip-pad-right)) 0 var(--chip-pad-left);
+  border-radius: var(--pill-radius, var(--chip-radius));
   transform-origin: 100% 0;
   white-space: nowrap;
   font-size: var(--type-secondary);
@@ -259,10 +256,14 @@ body.held *::after {
   opacity: 0;
 }
 
-.pill .avatar {
+.pill .avatar,
+.pill .offer-tile {
   width: var(--chip-tile);
   height: var(--chip-tile);
-  border-radius: var(--chip-tile-radius);
+  border-radius: var(--pill-tile-radius, var(--chip-tile-radius));
+}
+
+.pill .avatar {
   font-size: var(--type-meta);
 }
 
@@ -340,9 +341,6 @@ body.held *::after {
 /* Both the saved pill and follow-up fills lead with this mark. */
 .pill .offer-tile {
   background: var(--surface-tile);
-  border-radius: var(--chip-tile-radius);
-  width: var(--chip-tile);
-  height: var(--chip-tile);
 }
 
 /* Paint the stem over the badge's surround where their antialiased edges meet. */

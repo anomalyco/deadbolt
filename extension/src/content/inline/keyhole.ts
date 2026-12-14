@@ -18,14 +18,16 @@ import { keyhole } from "../../ui/keyhole"
 import { pageColors, geometry } from "../../ui/geometry.generated"
 import { clippedBox } from "../fill"
 import { markOwnHost } from "../shadow"
-import { endButton, toneOf } from "./chip"
+import { fieldRadius } from "../sweep"
+import { endButton } from "./chip"
+import { toneOf } from "./ground"
 import { hostTag, important, modalAround, unzoom } from "./dom"
 
 /** The button's side, in CSS pixels, on a field tall enough for it. */
 export const KEYHOLE_SIZE = geometry.badge
 /** The smallest field it shows on. */
 const MIN_FIELD = { width: 120, height: 24 }
-/** The most it sits in from the field's right edge (or from a button there). */
+/** The most it sits in on a normal field. A capsule centres it in the end cap. */
 const MAX_INSET = 10
 /** How often the field's own end button is read again while moving. */
 const REREAD_MS = 250
@@ -48,6 +50,7 @@ button {
   -webkit-tap-highlight-color: transparent;
   transition: opacity 140ms ease-in-out, background-color 140ms ease-out, scale 140ms ease-out;
 }
+button[data-pill] { border-radius: 50%; }
 @starting-style { button { opacity: 0; } }
 button:hover { background: var(--hover); scale: 1.035; }
 button:active { background: var(--press); scale: .94; }
@@ -76,7 +79,7 @@ let listening = false
 let stableFrames = 0
 let lastRectKey = ""
 let holds = 0
-let read: { at: number; end: number | null; shown: boolean } = { at: -Infinity, end: null, shown: false }
+let read = { at: -Infinity, end: null as number | null, shown: false, pill: false }
 /** Until when it rests out of sight: a pick's pill is on its field (see restKeyhole). */
 let restUntil = 0
 /** The style last written, and how it read back: unchanged, it isn't written again. */
@@ -201,7 +204,7 @@ export function showKeyhole(el: HTMLInputElement, press: (el: HTMLInputElement) 
   pressed = press
   quiet = hush
   if (field !== el) {
-    read = { at: -Infinity, end: null, shown: false }
+    read.at = -Infinity
     lastRectKey = ""
   }
   field = el
@@ -278,13 +281,14 @@ export function wakeKeyhole() {
 }
 
 /** Where the keyhole goes on field `r`, clear of a button at its end (`end`, that button's left edge). */
-export function keyholeBox(r: { left: number; top: number; width: number; height: number }, end: number | null): { left: number; top: number; size: number } | null {
+export function keyholeBox(r: { left: number; top: number; width: number; height: number }, end: number | null, pill = false): { left: number; top: number; size: number } | null {
   if (r.width < MIN_FIELD.width || r.height < MIN_FIELD.height) return null
   const size = Math.min(KEYHOLE_SIZE, r.height - 6)
-  const inset = Math.max(4, Math.min(MAX_INSET, (r.height - size) / 2))
+  const gap = (r.height - size) / 2
+  const inset = pill ? gap : Math.max(4, Math.min(MAX_INSET, gap))
   const right = r.left + r.width
   const edge = end !== null && end > r.left + r.width * 0.5 ? Math.min(right - inset, end - 4) : right - inset
-  return { left: Math.round(edge - size), top: Math.round(r.top + (r.height - size) / 2), size }
+  return { left: Math.round(edge - size), top: Math.round(r.top + gap), size }
 }
 
 function fieldVisible(el: HTMLInputElement, r: DOMRect): boolean {
@@ -313,9 +317,12 @@ function place() {
   const moved = rectKey !== lastRectKey
   if (moved || now - read.at > REREAD_MS) {
     lastRectKey = rectKey
-    read = { at: now, end: endButton(el, r), shown: fieldVisible(el, r) }
+    const shown = fieldVisible(el, r)
+    const pill = shown && fieldRadius(el, r) >= r.height / 2 - 2
+    read = { at: now, end: endButton(el, r), shown, pill }
+    button?.toggleAttribute("data-pill", pill)
   }
-  const rawBox = read.shown ? keyholeBox(r, read.end) : null
+  const rawBox = read.shown ? keyholeBox(r, read.end, read.pill) : null
   const cb = rawBox && h.parentNode !== document.documentElement ? fixedContainingOffset(h.parentNode) : { dx: 0, dy: 0 }
   const box = rawBox && cb ? { left: Math.round(rawBox.left - cb.dx), top: Math.round(rawBox.top - cb.dy), size: rawBox.size } : null
   const hushed = quiet()

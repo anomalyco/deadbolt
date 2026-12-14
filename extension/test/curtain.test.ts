@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { colorOf, darkGround, endButton, fieldChip, toneOf } from "../src/content/inline/chip"
+import { endButton, fieldChip } from "../src/content/inline/chip"
+import { colorOf, darkGround, toneOf } from "../src/content/inline/ground"
 import { markOwnHost } from "../src/content/shadow"
-import { boxed } from "../src/content/sweep"
+import { pillBox, setPillGeometry } from "../src/ui/pill-frame"
+import { boxed, shellOf } from "../src/content/sweep"
 import { backingAt, CURTAIN_MS, curtainAt, foldBacking, landingInsets, union, type CurtainPlan } from "../src/ui/curtain"
 
 const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
@@ -105,6 +107,49 @@ describe("the chip on its field", () => {
     expect(narrow.maxWidth).toBe(96)
     // Very narrow: as wide as fits inside it, 6px clear each side.
     expect(fieldChip(null, box(0, 0, 90, 27)).maxWidth).toBe(78)
+  })
+
+  test("the host clip, chip and tile follow the tighter right corner at the same scale", () => {
+    try {
+      for (const [corners, fieldHeight, radius, tileRadius] of [
+        ["0px", 48, 4, 3],
+        ["2px", 44, 6, 3],
+        ["8px", 40, 9, 5],
+        ["12px", 44, 9, 5],
+        ["20px", 52, 9, 5],
+        ["20px", 44, 11, 7],
+        ["9999px", 48, 13, 9],
+        ["50%", 30, 12, 9],
+        ["0 24px 4px 0", 48, 8, 4],
+      ] as const) {
+        const el = input(`border: 1px solid; border-radius: ${corners}`)
+        const at = fieldChip(el, box(0, 0, 320, fieldHeight))
+        expect(at.radius).toBeCloseTo(radius)
+        setPillGeometry({ pillHeight: at.height, pillRadius: at.radius })
+        expect(pillBox.radius * pillBox.k).toBeCloseTo(radius)
+        expect(pillBox.tileRadius).toBeCloseTo(tileRadius)
+        if (radius === at.height / 2) {
+          expect(at.end + radius).toBe(fieldHeight / 2)
+          expect(pillBox.padRight).toBe(13)
+        }
+      }
+      expect(fieldChip(null, box(0, 0, 320, 30)).radius).toBeCloseTo(9 * 24 / 26)
+    } finally {
+      setPillGeometry({})
+    }
+  })
+
+  test("a borderless input takes its outline from a tight single-field fieldset", () => {
+    document.body.innerHTML = `<fieldset style="border:1px solid; border-radius:50%"><legend>Email</legend>
+      <input style="border:0; background:transparent"></fieldset>`
+    const el = document.querySelector("input")!
+    const shell = document.querySelector("fieldset")!
+    shell.getBoundingClientRect = () => new DOMRect(0, 0, 340, 48)
+    el.getBoundingClientRect = () => new DOMRect(6, 6, 328, 36)
+    expect(shellOf(el)).toBe(shell)
+    expect(fieldChip(el, el.getBoundingClientRect()).radius).toBe(13)
+    shell.append(document.createElement("input"))
+    expect(shellOf(el)).toBeNull()
   })
 
   test("it moves left of a button at the field's end", () => {

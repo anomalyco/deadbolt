@@ -16,22 +16,41 @@ export const host = { springs: null as Record<Edge, Spring> | null, width: 0, ra
  * .pill), or shorter on a short field, the pill scaled down to it by `k`
  * so it never crosses the field's border (db:reveal says which).
  */
-export const pillBox = { height: Number(CHIP.height), k: 1, maxWidth: 260, tone: null as "light" | "dark" | null }
+export const pillBox = {
+  height: Number(CHIP.height), k: 1, maxWidth: 260, tone: null as "light" | "dark" | null,
+  radius: Number(CHIP.radius), tileRadius: Number(CHIP.tileRadius), padRight: Number(CHIP.padRight),
+}
 
-/** The chip's place on its field, as db:reveal says it: its height, its widest, and the field's ground. */
-export function setPillGeometry({ pillHeight, pillMax, pillTone }: { pillHeight?: unknown; pillMax?: unknown; pillTone?: unknown }) {
+// A curved end steals this many pixels from the label's optical padding.
+const cornerInset = (r: number) => Math.round((1 - Math.PI / 4) * r * r / (CHIP.height / 2))
+
+/** The host sends viewport px. The plate and tile are drawn in design px and scaled together. */
+export function setPillGeometry({ pillHeight, pillRadius, pillMax, pillTone }: {
+  pillHeight?: unknown; pillRadius?: unknown; pillMax?: unknown; pillTone?: unknown
+}) {
   const height = Number(pillHeight)
-  if (height > 0 && height <= CHIP.height) {
-    pillBox.height = height
-    pillBox.k = height / CHIP.height
-  }
+  pillBox.height = height > 0 && height <= CHIP.height ? height : CHIP.height
+  pillBox.k = pillBox.height / CHIP.height
+  const radius = Number(pillRadius) / pillBox.k
+  pillBox.radius = radius > 0 ? Math.min(CHIP.height / 2, radius) : CHIP.radius
+  pillBox.tileRadius = Math.max(3, Math.min(CHIP.tile / 2, pillBox.radius - CHIP.padLeft))
+  pillBox.padRight = CHIP.padRight + Math.max(0, cornerInset(pillBox.radius) - cornerInset(CHIP.radius))
   const max = Number(pillMax)
   if (max >= 48) pillBox.maxWidth = max
   pillBox.tone = pillTone === "light" || pillTone === "dark" ? pillTone : null
 }
+
+/** Apply before measuring the lifted row, and again when it sheds its flight styles. */
+export function sizeChip(pill: HTMLElement) {
+  pill.style.setProperty("--pill-radius", `${pillBox.radius}px`)
+  pill.style.setProperty("--pill-tile-radius", `${pillBox.tileRadius}px`)
+  pill.style.setProperty("--pill-pad-right", `${pillBox.padRight}px`)
+  pill.style.scale = pillBox.k === 1 ? "" : String(pillBox.k)
+}
+
 /** Widest the chip's label may run before ellipsising, in unscaled chip px. */
 export function chipLabelMax(): string {
-  return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - CHIP.padRight)}px`
+  return `${Math.max(24, pillBox.maxWidth / pillBox.k - CHIP.padLeft - CHIP.tile - CHIP.gap - pillBox.padRight)}px`
 }
 
 export function placePill() {
@@ -46,7 +65,7 @@ export function placePill() {
   const oy = s ? devicePx(s.top.value) : 0
   pill.style.right = `calc(var(--rest-right, 0px) + ${ox}px)`
   pill.style.top = `calc(var(--rest-top, 0px) - ${oy}px)`
-  pill.style.scale = pillBox.k === 1 ? "" : String(pillBox.k)
+  if (pill.classList.contains("chip")) sizeChip(pill)
   const moving = !!s && !(s.left.done && s.top.done && s.width.done && s.height.done)
   // One loop, however often this is called directly.
   if (moving && !host.raf)
