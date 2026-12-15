@@ -65,8 +65,6 @@ test("Create takes a passphrase twice, refuses a short one, then shows the kit o
   await settle()
   await settle()
   expect(asked.find((a) => a.type === "create")).toMatchObject({ passphrase: "correct horse battery" })
-  expect(root.textContent).toContain("Vault created")
-  await new Promise((r) => setTimeout(r, 1000))
   expect(root.textContent).toContain("Your way back if every device is lost. Shown once.")
   expect(root.querySelectorAll(".kit > span")).toHaveLength(24)
   button("I’ve saved these words").click()

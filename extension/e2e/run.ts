@@ -34,6 +34,7 @@ import { chromium, type BrowserContext, type Frame, type Page, type Worker } fro
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { geometry } from "../src/ui/geometry.generated"
 import { axe, describe } from "./axe"
 import { gauntlet } from "./gauntlet/site"
 import { gmailPage } from "./gmail-flow"
@@ -1543,23 +1544,22 @@ async function shotAround(page: Page, name: string, frame: Frame, include?: stri
 const POPUP_WIDTH = 376
 
 async function popup(run: Run, tabPrefix: string, name?: string): Promise<Page> {
-  const page = run.context.pages().find(p => p.url() === "about:blank") ?? await run.context.newPage()
+  const page = await run.context.newPage()
   await page.bringToFront()
   await page.setViewportSize({ width: POPUP_WIDTH, height: 420 })
-  await page.goto(`chrome-extension://${ID}/popup.html`)
-  await page.evaluate(async (prefix) => {
-    // Without the tabs permission tab.url is hidden; webNavigation has it, as the background uses.
-    let tab: chrome.tabs.Tab | undefined
+  // Point this tab at the fixture before the popup mounts. Running the popup
+  // script twice would leave two listeners competing for the same header.
+  const tab = await run.worker.evaluate(async (prefix) => {
     for (const t of await chrome.tabs.query({})) {
-      const frame = t.id === undefined ? null : await chrome.webNavigation.getFrame({ tabId: t.id, frameId: 0 })
-      if (frame?.url.startsWith(prefix)) tab = t
+      const frame = t.id === undefined ? null : await chrome.webNavigation.getFrame({ tabId: t.id, frameId: 0 }).catch(() => null)
+      if (frame?.url.startsWith(prefix)) return t
     }
-    chrome.tabs.query = (async () => [tab]) as typeof chrome.tabs.query
-    document.getElementById("app")!.replaceChildren()
-    const s = document.createElement("script")
-    s.src = "popup.js?again"
-    document.body.append(s)
   }, tabPrefix)
+  await page.addInitScript((target) => {
+    if (location.protocol === "chrome-extension:" && location.pathname === "/popup.html")
+      chrome.tabs.query = (async () => target ? [target] : []) as typeof chrome.tabs.query
+  }, tab)
+  await page.goto(`chrome-extension://${ID}/popup.html`)
   // Attached, not shown: the locked panel hides its header.
   await page.waitForSelector(".top", { state: "attached" })
   await Bun.sleep(400)
@@ -1611,8 +1611,8 @@ async function fillAndTotp(scheme: Scheme) {
       return f && (await f.locator(".row").count()) > 0 ? f : null
     })
     if (menu) {
-      check((await menu.locator(".row .title").allTextContents()).join(",") === "Acme,Acme admin", "menu lists the site's logins by title")
-      check((await menu.locator(".row .sub").first().textContent()) === "alex@acme.test", "menu rows show the username")
+      check((await menu.locator(".row .title").allTextContents()).join(",") === "alex@acme.test,admin", "menu lists the site's logins by username")
+      check(!!(await menu.locator(".row .sub").first().textContent())?.includes("Acme"), "menu rows retain the distinct title")
       const fonts = await menu.evaluate(async () => {
         await Promise.all([document.fonts.load('13px "Inter"'), document.fonts.load('12px "IBM Plex Mono"')]).catch(() => {})
         return [...document.fonts].map((f) => `${f.family}:${f.status}`).join(" ")
@@ -1634,8 +1634,8 @@ async function fillAndTotp(scheme: Scheme) {
       await until("username and password fill", async () => (await page.inputValue("#password")) === "correct horse")
       check((await page.inputValue("#email")) === "alex@acme.test", "username filled")
       check((await page.inputValue("#password")) === "correct horse", "password filled")
-      // The list tucked under the field as the row became a chip at its end, named for the login (never its username), with a green check; it goes by itself.
-      const filled = await until("the chip gets its check", async () => (await menu.locator(".pill.ok:has(.pill-badge) .pill-label[data-text='Acme']").count().catch(() => 0)) > 0)
+      // The list tucked under the field as the row became a chip at its end, carrying the same identifier, with a green check; it goes by itself.
+      const filled = await until("the chip gets its check", async () => (await menu.locator(".pill.ok:has(.pill-badge) .pill-label[data-text='alex@acme.test']").count().catch(() => 0)) > 0)
       check(!!filled, "the menu tucks into a chip named for the login, which gets a green check")
       check((await menu.locator(".pill .ring").count().catch(() => 1)) === 0, "a fast fill shows no waiting ring")
       await Bun.sleep(350)
@@ -1666,7 +1666,7 @@ async function fillAndTotp(scheme: Scheme) {
     check(JSON.stringify(fills.map((r) => r.want)) === JSON.stringify([["username", "password"], ["totp"]]), "fills ask only for the fields on each page")
 
     const p = await popup(run, site, `popup-ready-${scheme}`)
-    check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "popup lists the site's logins")
+    check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "alex@acme.test,admin", "popup lists the site's logins")
     check(!(await p.locator("button", { hasText: /copy password/i }).count()), "popup offers no password copy")
     check((await p.locator(".top .pill").count()) === 0 && (await p.locator(".top button").count()) === 1, "unlocked, the header is the mark, the name and Settings")
     check(!((await p.locator("#app").textContent()) ?? "").includes("never copies"), "and nothing lectures about the clipboard")
@@ -1710,7 +1710,7 @@ async function signIn(run: Run, page: Page, path: string, username: string, pass
 async function offerIn(run: Run, name?: string) {
   const p = await popup(run, site, name)
   const title = p.locator(".offer h2")
-  return { p, title: (await title.count()) ? await title.textContent() : null }
+  return { p, title: await title.textContent({ timeout: 3000 }).catch(() => null) }
 }
 
 async function savePrompt(scheme: Scheme) {
@@ -1793,7 +1793,7 @@ async function generateIn(run: Run, page: Page, name?: string): Promise<string |
   await page.click("#new")
   const menu = await until("the menu offers a generated password", async () => {
     const f = extensionFrame(page, "menu.html")
-    return f && (await f.locator("button.row .title").textContent().catch(() => "")) === "Use a strong password" ? f : null
+    return f && (await f.locator("button.row .title").textContent().catch(() => "")) === "Generate and fill" ? f : null
   }, 15_000)
   if (!menu) {
     await diagnose(run, page, "no generator row")
@@ -1891,7 +1891,7 @@ async function generator(scheme: Scheme) {
     // A sign-in's password box offers no generator.
     await page.goto(`${site}/login?next=home`)
     await menuOn(page, "#password")
-    check((await extensionFrame(page, "menu.html")?.locator("button.row .title").first().textContent()) === "Acme", "a sign-in's password box lists logins, not a generated password")
+    check((await extensionFrame(page, "menu.html")?.locator("button.row .title").first().textContent()) === "alex@acme.test", "a sign-in's password box lists logins, not a generated password")
   } catch (err) {
     check(false, `generator scenario threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "generator")
@@ -2005,20 +2005,27 @@ async function savedInPage(scheme: Scheme) {
     let surface = await saveSurface(page)
     if (!surface) return void (await diagnose(run, page, "surface"))
     check(((await surface.locator(".offer-title").textContent()) ?? "") === "Save login?", "the surface asks to save")
-    check(((await surface.locator(".offer-user").textContent()) ?? "") === "surface@acme.test · localhost", "with the username and site inside")
+    check(await surface.locator(".offer-user").textContent() === "surface@acme.test" && await surface.locator(".band .site").textContent() === "localhost", "the account is in the tray and the site in the band")
     await Bun.sleep(500)
-    check((await frameBox(surface)).height <= 40, "it starts as a small pill in the corner")
+    const target = surface.locator(".offer-row .btn.primary")
+    const compact = await target.boundingBox()
+    check((await frameBox(surface)).height === 85 && await surface.locator(".offer-row").evaluate(el => {
+      const row = el.getBoundingClientRect()
+      return row.bottom <= innerHeight && row.top === 31 && el.querySelector(".avatar")?.clientWidth === 28
+    }), "one complete picker row fits in the compact save tray")
     await shotAround(page, `surface-compact-${scheme}`, surface)
     await surface.locator(".offer-row").hover()
-    check(!!(await until("it opens on approach", async () => (await frameBox(surface!)).height > 60)), "it opens on approach")
+    check(!!(await until("it opens on approach", async () => (await frameBox(surface!)).height > 90)), "it opens on approach")
     await settled(surface)
     await shotAround(page, `surface-expanded-${scheme}`, surface)
-    await surface.locator(".offer-row .btn.primary").click()
+    const expanded = await target.boundingBox()
+    check(!!compact && !!expanded && compact.x === expanded.x && compact.y === expanded.y, "expansion leaves the Save target in place")
+    await target.click()
     await until("Save in the page saves", async () => (await hostLog(run)).some((r) => r.type === "save" && (r.entry as { username?: string })?.username === "surface@acme.test"))
-    check(!!(await until("the surface folds into a Saved pill", async () => (await surface!.locator(".pill.ok").count().catch(() => 0)) > 0)), "the surface folds into a Saved pill")
+    check(!!(await until("Saved lands with a check", async () => (await surface!.locator(".pill.ok .offer-tile .pill-badge svg").count().catch(() => 0)) === 1)), "the Saved pill checks the keyhole tile")
     await Bun.sleep(300)
     await shotAround(page, `surface-saved-${scheme}`, surface)
-    check(!!(await until("the pill goes", () => !extensionFrame(page, "menu.html"), 5000)), "and goes toward the toolbar button")
+    check(!!(await until("the pill goes", () => !extensionFrame(page, "menu.html"), 5000)), "and fades out in place")
     check(!!(await until("badge clears", async () => (await badge(run)) === "")), "and the badge clears")
 
     // Not now puts the surface away; the toolbar keeps the offer.
@@ -2031,7 +2038,7 @@ async function savedInPage(scheme: Scheme) {
       // came in under it: that's no approach (see menu/offer.ts real). Away, then back.
       await page.mouse.move(40, 400)
       await surface.locator(".offer-row").hover()
-      await until("it opens on approach", async () => (await frameBox(surface!)).height > 60)
+      await until("it opens on approach", async () => (await frameBox(surface!)).height > 90)
       await settled(surface)
       await surface.locator(".offer-actions .btn").click()
       check(!!(await until("Not now puts the surface away", () => !extensionFrame(page, "menu.html"), 5000)), "Not now puts the surface away")
@@ -2407,6 +2414,11 @@ async function securityPage() {
         }
         const values = [await inner.inputValue("#email"), await inner.inputValue("#password")]
         check(values.every((v) => v === "") && (await fillCount(run)) === before, `a frame made ${how} gets ${menu ? "a menu whose pick fills nothing and doesn't ask the host" : "no menu"} (${JSON.stringify(values)})`)
+        // A failed pick now stays visible until the user dismisses it.
+        if (menu && await menu.locator(".pill.failed").count().catch(() => 0)) {
+          const dismiss = menu.getByRole("button", { name: /Dismiss$/ })
+          await dismiss.click()
+        }
         await until("the menu goes before the popup's turn", () => !extensionFrame(page, "menu.html"), 8000)
       }
       // Focusing its email box enabled the password box: the popup's run starts from a fresh page.
@@ -2769,7 +2781,7 @@ async function menuScale(scale = 1) {
       if (!menu) continue
       const row = await menu.locator("button.row").first().boundingBox()
       check(Math.abs(await menu.evaluate(() => devicePixelRatio) - scale) < 0.001, `the menu runs at real DPR ${scale}`)
-      check(!!row && Math.abs(row.height - 46) < 2, `on ${query || "normal"} at DPR ${scale}, the menu keeps its own row height`)
+      check(!!row && Math.abs(row.height - geometry.row) < 2, `on ${query || "normal"} at DPR ${scale}, the menu keeps its own row height`)
       await menu.locator("button.row").first().click()
       const filled = await until("the normal/zoomed page fills", async () => (await page.inputValue("#password")) === "correct horse", 4000)
       check(!!filled, `normal/static zoom ${query || "none"} at DPR ${scale} still fills (${filled ? "" : await footText(menu)})`)
@@ -3148,7 +3160,7 @@ async function pageZoom() {
       }
       const [m, f, row] = await Promise.all([menu.frameElement().then((e) => e.boundingBox()), page.locator("#email").boundingBox(), menu.locator("button.row").first().boundingBox()])
       const placed = !!m && !!f && Math.abs(m.x - f.x) < 2 && besideField(m, f) && Math.abs(m.width - Math.max(f.width, 240)) < 2
-      check(placed && !!row && Math.abs(row.height - 46) < 2, `on ${path} the menu sits beside the field at its own size (menu ${JSON.stringify(m)}, field ${JSON.stringify(f)}, row ${row?.height})`)
+      check(placed && !!row && Math.abs(row.height - geometry.row) < 2, `on ${path} the menu sits beside the field at its own size (menu ${JSON.stringify(m)}, field ${JSON.stringify(f)}, row ${row?.height})`)
       await menu.locator("button.row").first().click()
       const filled = await until(`a pick on ${path} fills`, async () => (await page.inputValue("#password")) !== "", 4000)
       check(!!filled, `and a pick there fills (${filled ? "" : await footText(menu)})`)
@@ -3296,16 +3308,16 @@ async function pageDismiss() {
 }
 
 /**
- * The menu grows in only once its frame has its rows (see openMenu): never a
- * blank box (its shadow, a ghost) with the rows popping in half faded.
+ * The first visible frame already has rows at their final size and opacity.
  */
 async function menuReveal() {
-  // A slow list: the frame is up a while before it has rows to show.
+  // Stress a narrow picker with a long secondary label after first paint.
   const run = await launch({ listDelay: 0.3 })
   const page = await run.context.newPage()
   try {
     await page.goto(`${site}/outcome/login`)
     await formFound(page)
+    await page.addStyleTag({ content: "#email { width:240px }" })
     const loaded = page.waitForEvent("framenavigated", (f) => f.url().includes("/menu.html"))
     await page.click("#email")
     const menu = await loaded
@@ -3324,6 +3336,16 @@ async function menuReveal() {
     const ghost = seen.filter((s) => s.startsWith("blank") && !s.endsWith("@0.00"))
     check(ghost.length === 0 && seen.some((s) => s.startsWith("rows")), `the menu shows nothing until it has its rows (${seen.filter((s, i) => s !== seen[i - 1]).join(" ")})`)
     check(!!(await until("the revealed menu takes a pick", async () => (await menu.locator("button.row").count()) > 0)), "and then lists its logins")
+    const layout = await menu.evaluate(() => {
+      const row = document.querySelector<HTMLElement>("button.row")!
+      const detail = row.querySelector(".sub")!
+      detail.textContent += " · Engineering operations and development"
+      return { width: innerWidth, identity: row.querySelector(".text")!.getBoundingClientRect().width,
+        verb: row.querySelector(".verb")?.textContent, overflow: row.scrollWidth - row.clientWidth,
+        opening: document.getElementById("surface")!.getAnimations().length }
+    })
+    check(layout.width === 240 && layout.identity > 96 && layout.overflow === 0 && layout.verb === "Fill only" && !layout.opening,
+      `the first measured picker is still, with room for the account and verb (${JSON.stringify(layout)})`)
   } catch (err) {
     check(false, `menu reveal threw: ${(err as Error).message.split("\n")[0]}`)
     await diagnose(run, page, "menu reveal")
@@ -3488,7 +3510,7 @@ async function signInSessions() {
   const pillSays = async (label: string) =>
     until(`a pill says ${label}`, async () => {
       const f = extensionFrame(page, "menu.html")
-      return f && ((await f.locator(".pill.ok .pill-label").textContent().catch(() => "")) ?? "").includes(label)
+      return f && ((await f.locator(".pill.ok:has(.pill-badge) .pill-label").textContent().catch(() => "")) ?? "").includes(label)
     })
   const pickLogin = async (username: string) => {
     const menu = await menuOn(page)
@@ -3565,7 +3587,7 @@ async function signInSessions() {
       const f = extensionFrame(page, "menu.html")
       return f && (await f.locator("button.row").count()) > 0 ? f : null
     })
-    check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .sub").textContent()) ?? "") === "admin", "a username typed by hand narrows the password step's menu to its login")
+    check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .title").textContent()) ?? "") === "admin", "a username typed by hand narrows the password step's menu to its login")
     await page.keyboard.press("Escape")
 
     // (g) A failed sign-in, typed by hand, back with a username no login has: no menu on the password field.
@@ -3733,7 +3755,7 @@ async function pickSignsIn() {
     {
       const p = await popup(run, site)
       await p.getByRole("button", { name: "Settings", exact: true }).click()
-      const toggle = p.getByRole("switch", { name: "Offer to sign in" })
+      const toggle = p.getByRole("switch", { name: "Automatic sign-in" })
       // The switch takes its state from storage as it opens.
       check(!!(await until("the popup's switch reads on", () => toggle.isChecked(), 4000)), "the popup's Settings show Offer to sign in, on")
       await toggle.uncheck()
@@ -4054,7 +4076,7 @@ async function frameLogins() {
   const pillOn = async (label: string) =>
     until(`a pill says ${label}`, async () => {
       const f = extensionFrame(page, "menu.html")
-      return f && ((await f.locator(".pill.ok .pill-label").textContent().catch(() => "")) ?? "").includes(label) ? f : null
+      return f && ((await f.locator(".pill.ok:has(.pill-badge) .pill-label").textContent().catch(() => "")) ?? "").includes(label) ? f : null
     })
   const wants = async () => (await hostLog(run)).filter((r) => r.type === "fill").map((r) => `${(r.want as string[]).join("+")}@${r.origin}`)
   const fieldBox = () => page.locator("#aid-auth-widget-iFrame").boundingBox()
@@ -4073,10 +4095,13 @@ async function frameLogins() {
     await menu.locator("button.row", { hasText: "alex@acme.test" }).click()
     check(!!(await until("the frame's username fills", async () => (await inner.inputValue("#account_name_text_field")) === "alex@acme.test")), "picking a login fills the frame's username box")
     check((await inner.inputValue("#password_text_field")) === "", "and not its collapsed password box")
-    // The chip names the login by its title, never its username.
-    const pill = await pillOn("Acme")
-    // Read once it's drawn: a pill is put away for a moment while a frame's field is checked (inline.ts hold).
-    const pillBox = pill ? await until("the pill is drawn", async () => { const b = await (await pill.frameElement()).boundingBox(); return b && b.width > 0 ? b : null }) : null
+    // The chip carries the same identity as the row picked in the top page.
+    const pill = await pillOn("alex@acme.test")
+    // The backing stays union-sized. Measure the visible chip in top-page coordinates.
+    const pillBox = pill ? await until("the pill is drawn", async () => {
+      const b = await pill.locator(".pill.ok").boundingBox()
+      return b && b.width > 0 ? b : null
+    }) : null
     check(!!pillBox && !!field && pillBox.y >= field.y - 2 && pillBox.y + pillBox.height <= field.y + field.height + 2, `its pill sits on the frame's field in the top page (${JSON.stringify(pillBox)})`)
     await until("the pill goes", () => !extensionFrame(page, "menu.html"), 6000)
     // Esc in the frame's field once the pick has filled it says nothing of the sign-in.
@@ -4090,6 +4115,10 @@ async function frameLogins() {
     const password = await inner.locator("#password_text_field").boundingBox()
     const stepBox = stepPill ? await until("the step's pill is drawn", async () => { const b = await (await stepPill.frameElement()).boundingBox(); return b && b.width > 0 ? b : null }) : null
     check(!!stepBox && !!password && stepBox.y >= password.y - 2 && stepBox.y + stepBox.height <= password.y + password.height + 2, `on the frame's password box (${JSON.stringify(stepBox)} vs ${JSON.stringify(password)})`)
+    if (stepPill && stepBox) {
+      const edge = await (await stepPill.frameElement()).evaluate(el => parseFloat(getComputedStyle(el as Element).borderTopLeftRadius))
+      check(Math.abs(edge - 9 * stepBox.height / 26) < 0.1, "the follow-up notice opens with the same outer curve as a folded pill")
+    }
     await shotAround(page, "frame-login-pill", stepPill ?? menu, "#aid-auth-widget-iFrame")
     const frameOrigin = `http://idmsa.apple.test:${server.port}`
     check(JSON.stringify(await wants()) === JSON.stringify([`username@${frameOrigin}`, `password@${frameOrigin}`]), `one fill per step, each for the frame's own origin (${await wants()})`)
@@ -4135,7 +4164,7 @@ async function frameLogins() {
       // Opened by the widget's own focus right after the Enter, or asked for with ↓.
       if (!(await until("the password step's list opens", menuNow, 2000))) await password.press("ArrowDown")
       const narrowed = await until("the password menu opens", menuNow, 15_000)
-      check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .sub").textContent()) ?? "") === "admin", "a username typed by hand narrows the frame's password step to its login")
+      check(!!narrowed && (await narrowed.locator("button.row").count()) === 1 && ((await narrowed.locator(".row .title").textContent()) ?? "") === "admin", "a username typed by hand narrows the frame's password step to its login")
       check(!!narrowed && (await under(narrowed)), "its list opens under the password box, not over it")
       if (narrowed) await shotAround(page, "frame-login-password-step", narrowed, "#aid-auth-widget-iFrame")
       // A hint comes in above the boxes, inside the frame: only the frame sees the password box move.
@@ -4393,9 +4422,9 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
         const fits = await until("the failure pill is laid out in full", async () => {
           const host = await failed.frameElement().then((e) => e.boundingBox()).catch(() => null)
           const label = await failed.locator(".pill.failed").evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, text: el.textContent ?? "" })).catch(() => null)
-          return host && label && host.width >= 100 && label.scroll <= label.client + 1 && label.text.includes("Couldn't fill") ? { host, label } : null
+          return host && label && host.width >= 100 && label.scroll <= label.client + 1 && label.text.includes("Failed") ? { host, label } : null
         }, 5000)
-        check(!!fits, `its pill says "Couldn't fill" without being cut off (${JSON.stringify(fits)})`)
+        check(!!fits, `its pill says "Failed" without being cut off (${JSON.stringify(fits)})`)
       }
     }
   } catch (err) {
@@ -4515,7 +4544,7 @@ async function appleWidget(scheme: "light" | "dark" = "light") {
       return null
     }, 15_000)
     if (!offer) return void (await diagnose(fillsRun, fillsPage, "appleWidget fills-only offer"))
-    const fillsSub = (await offer.locator("button.row .sub").first().textContent()) ?? ""
+    const fillsSub = (await offer.locator("button.row .verb").first().textContent()) ?? ""
     check(fillsSub.startsWith("Fill only"), `a mismatched subdomain keeps the corner offer fills-only, and its row says so (${fillsSub})`)
     await settled(offer)
     await offer.locator("button.row").first().click()
@@ -4547,7 +4576,7 @@ async function signInWith(scheme: Scheme) {
     const menu = await menuOn(page)
     if (!menu) return void (await diagnose(run, page, "sign in with"))
     const row = menu.locator("button.row", { hasText: "Sign in with Google" })
-    check((await row.count()) === 1 && ((await row.locator(".sub").textContent()) ?? "") === "alex@gmail.com", "the menu shows the login as Sign in with Google · its account")
+    check((await row.count()) === 1 && ((await row.locator(".title").textContent()) ?? "") === "alex@gmail.com", "the menu shows the login as Sign in with Google · its account")
     check((await menu.locator("button.row", { hasText: "Acme admin" }).count()) === 1, "beside the site's password logins")
     await shotAround(page, `signin-menu-${scheme}`, menu, "#email")
     await settled(menu)
@@ -4593,7 +4622,7 @@ async function narrowing() {
     const tall = await height()
     await page.keyboard.type("x")
     check(!!(await until("typing narrows the list", async () => (await shown().count()) === 1)), "typing in the field narrows the menu to the logins that match")
-    check(((await shown().locator(".sub").textContent()) ?? "") === "alex@acme.test", "to the one that matches")
+    check(((await shown().locator(".title").textContent()) ?? "") === "alex@acme.test", "to the one that matches")
     check(!!(await until("the menu shrinks to fit", async () => (await height()) < tall - 30)), "and the menu shrinks to fit")
     await page.keyboard.type("z")
     check(!!(await until("nothing matches: the menu goes", () => !extensionFrame(page, "menu.html"), 5000)), "when nothing matches, the menu goes by itself")
@@ -4635,7 +4664,7 @@ async function googleAccount() {
   const rows = async (path: string) => {
     await page.goto(path)
     const menu = await menuOn(page, 'input[name="Passwd"]')
-    return menu ? ((await menu.locator("button.row .sub").allTextContents()) ?? []).map((t) => t.trim()) : null
+    return menu ? ((await menu.locator("button.row .title").allTextContents()) ?? []).map((t) => t.trim()) : null
   }
   try {
     const google = `http://accounts.google.test:${server.port}/v3/signin/challenge/pwd`
@@ -4659,7 +4688,7 @@ async function googleAccount() {
 }
 
 /**
- * The save offer sits in the top right corner as a small pill, even over a
+ * The save offer sits in the top right corner as a compact card, even over a
  * site's own header; it opens on approach and closes after, and a click in
  * the page shrinks it to a dot that reopens it.
  */
@@ -4674,15 +4703,15 @@ async function corner() {
     const compact = await frameBox(surface)
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: typeof compact) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
-    check(inCorner(compact) && compact.height <= 40 && compact.width < 260, `the offer is a small pill in the top right corner (${JSON.stringify(compact)})`)
+    check(inCorner(compact) && compact.height === 85 && compact.width === 320, `the offer shows the account in the top right corner (${JSON.stringify(compact)})`)
     await surface.locator(".offer-row").hover()
-    const open = await until("it opens on approach, down and to the left", async () => {
+    const open = await until("it opens down without moving the primary", async () => {
       const b = await frameBox(surface)
-      return b.height > 60 && b.width > compact.width ? b : null
+      return b.height > compact.height + 24 && b.width === compact.width ? b : null
     })
     check(!!open && inCorner(open), `it opens on approach, from the corner (${JSON.stringify(open)})`)
     await page.mouse.move(80, 520)
-    check(!!(await until("leaving closes it again", async () => (await frameBox(surface)).height <= 40, 3000)), "moving away closes it again")
+    check(!!(await until("leaving closes it again", async () => (await frameBox(surface)).height <= compact.height, 3000)), "moving away closes it again")
     await page.mouse.click(80, 520)
     const dot = await until("a click in the page shrinks it to a dot", async () => {
       const b = await frameBox(surface)
@@ -4693,13 +4722,13 @@ async function corner() {
     // Onto the dot, from the page, as a hand would.
     await page.mouse.move(dot!.x - 40, dot!.y + 40)
     await page.mouse.move(dot!.x + dot!.width / 2, dot!.y + dot!.height / 2, { steps: 6 })
-    check(!!(await until("hovering the dot brings the pill back", async () => (await frameBox(surface)).width > 100, 3000)), "hovering the dot brings the pill back")
-    // Save straight from the pill, without waiting for it to open.
+    check(!!(await until("hovering the dot brings the card back", async () => (await frameBox(surface)).width > 100, 3000)), "hovering the dot brings the card back")
+    // Save straight from the card, without waiting for it to open.
     {
       await Bun.sleep(1200)
       const b = await surface.locator(".offer-row .btn.primary").boundingBox()
       await page.mouse.click(b!.x + b!.width / 2, b!.y + b!.height / 2)
-      check(!!(await until("Save from the compact pill saves", async () => (await hostLog(run)).some((r) => r.type === "save"))), "Save straight from the compact pill saves")
+      check(!!(await until("Save from the compact card saves", async () => (await hostLog(run)).some((r) => r.type === "save"))), "Save straight from the compact card saves")
       await until("the saved pill goes", () => !extensionFrame(page, "menu.html"), 6000)
     }
   } catch (err) {
@@ -4712,7 +4741,7 @@ async function corner() {
 
 /**
  * The corner sign-in offer is a card in the top right corner: the band
- * (Deadbolt, the site, and a × on the rows' arrows' axis) over every login
+ * (Deadbolt, the site, and a trailing ×) over every login
  * up front, in two rows' room. The × lights with the pointer on it while the band keeps its
  * words, and nothing grows. The pointer leaving for the page, which the
  * frame itself never hears of, puts the × out and the rows quiet. The ×
@@ -4746,13 +4775,13 @@ async function signInOffer() {
     const view = page.viewportSize() ?? { width: 900, height: 640 }
     const inCorner = (b: { x: number; y: number; width: number }) => Math.abs(b.x + b.width - (view.width - 12)) <= 1.5 && Math.abs(b.y - 12) <= 1.5
     const rest = await frameBox(menu)
-    check(inCorner(rest) && rest.width === 300 && rest.height === 128 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
+    check(inCorner(rest) && rest.width === 300 && rest.height === 133 && (await menu.locator("button.row").count()) >= 2, `at rest it's the card round its logins, two rows' room, in the top right corner (${JSON.stringify(rest)})`)
     check((await (await menu.frameElement()).evaluate((el) => getComputedStyle(el as Element).borderRadius)) === "14px", "with the card's corners")
     check((await menu.locator(".band .brand").innerText()).trim() === "Deadbolt" && (await caption(menu)) === "localhost", "its band says Deadbolt and names the site")
     const x = menu.locator(".band .signin-dismiss")
     check((await x.count()) === 1 && (await x.locator("svg").count()) === 1 && (await x.innerText()).trim() === "" && (await x.getAttribute("aria-label")) === "Dismiss", "the band ends in a drawn ×, named Dismiss")
-    const [cross, arrow] = [await centreX(menu, ".signin-dismiss"), await centreX(menu, "button.row:first-child .go")]
-    check(Math.abs(cross - arrow) < 0.5 && Math.abs(rest.x + rest.width - cross - 21) < 0.5, `on the rows' arrows' axis, 21 px in (${cross} and ${arrow})`)
+    const cross = await centreX(menu, ".signin-dismiss")
+    check((await menu.locator("button.row:first-child .verb").innerText()) === "Sign in" && Math.abs(rest.x + rest.width - cross - 21) < 0.5, `explicit sign-in action, dismiss 21 px in (${cross})`)
     await shotAround(page, "signin-offer-rest", menu)
 
     // The × lights, and nothing else moves: the band still names the site.
@@ -5292,6 +5321,7 @@ async function passkeys() {
         if (check(!!r?.ok, `picking it signs in (${r && !r.ok ? r.value : "ok"})`)) {
           await verifyAssertion(r!.value, auth.challenge, credential, "autofill")
           ownOrigin(r!.value, "autofill sign-in")
+          check(!!(await until("the passkey chip gets its check", async () => (await menu.locator(".pill.ok .pill-badge").count().catch(() => 0)) === 1)), "the completed passkey pick checks its tile")
         }
       } else await diagnose(run, page, "passkey menu")
     }
@@ -5873,14 +5903,19 @@ async function typeIn(page: Page | Frame, values: Record<string, string>) {
 async function formOffer(page: Page, what: string) {
   const offer = await saveSurface(page, what)
   if (!offer) return null
-  return { offer, title: (await offer.locator(".offer-title").textContent()) ?? "", user: (await offer.locator(".offer-user").textContent()) ?? "" }
+  return {
+    offer,
+    title: await offer.locator(".offer-title").textContent(),
+    user: await offer.locator(".offer-user").textContent(),
+    site: await offer.locator(".band .site").textContent(),
+  }
 }
 
 /** Opens the offer on approach (a still of it open, as `still`), presses Save, and waits for its Saved pill and for it to go. */
 async function acceptForm(page: Page, offer: Frame, still: string) {
   await Bun.sleep(500)
   await offer.locator(".offer-row").hover()
-  await until("the offer opens on approach", async () => (await frameBox(offer)).height > 60)
+  await until("the offer opens on approach", async () => (await frameBox(offer)).height > 90)
   await settled(offer)
   await shotAround(page, still, offer)
   await offer.locator(".offer-row .btn.primary").click()
@@ -5945,7 +5980,7 @@ async function formsSurface(scheme: Scheme) {
     let offer = await formOffer(page, "the card offer shows on the thank-you page")
     if (offer) {
       check(offer.title === "Save card?", `a card typed by hand is offered (${offer.title})`)
-      check(offer.user === "Visa •••• 5556 · localhost", `as its brand and last four digits only, with the site (${offer.user})`)
+      check(offer.user === "Visa •••• 5556" && offer.site === "localhost", `as its brand and last four digits only, with the site (${offer.user})`)
       await Bun.sleep(500)
       await shotAround(page, `forms-save-card-${scheme}`, offer.offer)
       check(await acceptForm(page, offer.offer, `forms-save-card-open-${scheme}`), "Save in the page saves the card")
@@ -5962,7 +5997,7 @@ async function formsSurface(scheme: Scheme) {
     await page.waitForURL("**/forms/thanks")
     offer = await formOffer(page, "the update offer shows")
     if (offer) {
-      check(offer.title === "Update card?" && offer.user === "Visa •••• 4242 · localhost", `a saved card with a new expiry is an update (${offer.title} ${offer.user})`)
+      check(offer.title === "Update card?" && offer.user === "Visa •••• 4242" && offer.site === "localhost", `a saved card with a new expiry is an update (${offer.title} ${offer.user})`)
       check((await offer.offer.locator(".offer-change").textContent()) === "Expires 08/28 → 01/31", "naming the change")
       check((await offer.offer.locator(".offer-row .btn.primary").textContent()) === "Update" && (await offer.offer.locator(".offer-actions .btn.new").textContent()) === "Save as new", "with Update, and Save as new beside Not now")
       await Bun.sleep(500)
@@ -5981,7 +6016,7 @@ async function formsSurface(scheme: Scheme) {
     await page.click("button[type=submit]")
     offer = await formOffer(page, "the address offer shows once the form went")
     if (offer) {
-      check(offer.title === "Save address?" && offer.user === "1 Main St, Springfield · localhost", `a typed address is offered (${offer.title} ${offer.user})`)
+      check(offer.title === "Save address?" && offer.user === "1 Main St, Springfield" && offer.site === "localhost", `a typed address is offered (${offer.title} ${offer.user})`)
       await Bun.sleep(500)
       await shotAround(page, `forms-save-address-${scheme}`, offer.offer)
       check(await acceptForm(page, offer.offer, `forms-save-address-open-${scheme}`), "Save keeps the address")
@@ -5996,7 +6031,7 @@ async function formsSurface(scheme: Scheme) {
     await page.click("button[type=submit]")
     offer = await formOffer(page, "the address update shows")
     if (offer) {
-      check(offer.title === "Update address?" && offer.user === "Home · localhost", `a saved identity at a new street is an update of it, by name (${offer.title} ${offer.user})`)
+      check(offer.title === "Update address?" && offer.user === "Home" && offer.site === "localhost", `a saved identity at a new street is an update of it, by name (${offer.title} ${offer.user})`)
       check((await offer.offer.locator(".offer-row .btn.primary").textContent()) === "Update", "with Update")
       await Bun.sleep(500)
       await shotAround(page, `forms-update-address-${scheme}`, offer.offer)
@@ -6025,6 +6060,9 @@ async function formsShapes() {
     await Bun.sleep(400)
     await page.keyboard.type("Berlin")
     await page.keyboard.press("Escape")
+    // The city menu can still have rows during its exit fade. Don't take
+    // that retiring frame for the next field's menu.
+    await until("the city menu closes", () => !extensionFrame(page, "menu.html"))
     const menu = await formsMenu(run, page, "#vn", "/forms/labels")
     if (menu && (await pickRow(menu, "Home")) === "ok") {
       const got = await values(page, ["vn", "nn", "str", "plz", "ort", "bl", "land"])
@@ -6096,7 +6134,7 @@ async function formsShapes() {
     await page.click("button[type=submit]")
     const contact = await formOffer(page, "the contact update shows")
     if (contact) {
-      check(contact.title === "Update phone?" && contact.user === "Home · localhost", `the update names only what the user changed (${contact.title} ${contact.user})`)
+      check(contact.title === "Update phone?" && contact.user === "Home" && contact.site === "localhost", `the update names only what the user changed (${contact.title} ${contact.user})`)
       check(await acceptForm(page, contact.offer, "forms-update-phone-light"), "Update saves it")
       const written = (await formSaves(run)).find((r) => r.kind === "identity" && r.ref)
       check(sorted(written?.fields) === sorted({ phone: "+1 415 555 0199" }), `the page's swapped email isn't written (${sorted(written?.fields)})`)
@@ -6173,7 +6211,7 @@ async function formsFrames() {
       const p = await popup(run, site, "popup-checkout-light")
       check((await p.locator(".site .section-head .label").allTextContents()).join(",") === "Cards,Logins,Addresses", "on a checkout with no login form, the popup lists cards first, and addresses (no fields for one) last")
       check(((await p.locator("#cards-aside").textContent()) ?? "") === "Into Stripe", "and names the provider the card would go to")
-      check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "Acme,Acme admin", "the logins under them are only logins")
+      check((await p.locator(POPUP_TITLE).allTextContents()).join(",") === "alex@acme.test,admin", "the logins under them are only logins")
       check((await p.locator(".btn.primary").count()) === 1 && (await p.locator(".card-row .btn.primary").count()) === 1, "the card's Fill is the one primary button")
       // A copy needs no field: the expiry, as the card shows it.
       const fillsBefore = (await formFills(run)).length
@@ -6226,7 +6264,7 @@ async function formsFrames() {
       const offer = await formOffer(page, "the card typed in the provider's frame is offered")
       if (!offer) await diagnose(run, page, "card in a provider's frame")
       if (offer) {
-        check(offer.title === "Save card?" && offer.user === "Visa •••• 5556 · localhost", `a card typed in the provider's frame is offered with the page's name, as one card (${offer.title} ${offer.user})`)
+        check(offer.title === "Save card?" && offer.user === "Visa •••• 5556" && offer.site === "localhost", `a card typed in the provider's frame is offered with the page's name, as one card (${offer.title} ${offer.user})`)
         check(await acceptForm(page, offer.offer, "forms-save-card-frame-light"), "and saved")
         const saved = (await formSaves(run)).at(-1)
         check(sorted(saved?.fields) === sorted({ number: "4000056655665556", expiry: "2030-09", cardholder: "Ada Lovelace", brand: "Visa" }), `from both: the number and expiry from the frame, the name from the page (${Object.keys(saved?.fields ?? {}).join(",")})`)
@@ -6521,6 +6559,7 @@ async function learnAndNever() {
 
     const again = await popup(run, site)
     await again.locator(".record-bar[data-state=done] button", { hasText: "Delete" }).click()
+    await again.getByRole("button", { name: "Delete recording", exact: true }).click()
     check(!!(await until("Delete removes it", async () => (await again.locator(".record-bar[data-state=done]").count()) === 0)), "Delete removes the recording")
     await again.close()
     check((await hostLog(run)).some((r) => r.type === "learn-delete" && r.session === recorded), "and the host deletes its log")
@@ -6653,6 +6692,14 @@ async function a11y(scheme: Scheme) {
     }
     const p = await popup(run, site)
     await audited(`the popup (${scheme})`, p)
+    const monogram = p.locator(".account .avatar").first()
+    check(await monogram.evaluate(el => {
+      const letter = document.createRange()
+      letter.selectNodeContents(el)
+      const box = el.getBoundingClientRect()
+      const glyph = letter.getBoundingClientRect()
+      return Math.abs(glyph.top + glyph.height / 2 - box.top - box.height / 2) < 1.5
+    }), "the toolbar's fallback initial stays centred when a site has no icon")
     await p.close()
     await signIn(run, page, "/outcome/login?to=/auth/complete", "a11y@acme.test", "a11y password")
     const surface = await saveSurface(page)
@@ -6661,7 +6708,7 @@ async function a11y(scheme: Scheme) {
     if (surface) {
       check(/Save login for localhost\?/.test(await spoken(surface)), "a screen reader hears the offer came")
       await surface.locator(".offer-row").hover()
-      await until("the offer opens on approach", async () => (await frameBox(surface)).height > 60)
+      await until("the offer opens on approach", async () => (await frameBox(surface)).height > 90)
       await settled(surface)
       await audited(`the open save offer (${scheme})`, surface, true)
       // Escape puts it away, as Not now does.
@@ -6758,7 +6805,7 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
         const row = (await saved.locator(".offer-row").boundingBox())!
         await page.mouse.move(row.x + 30, row.y + row.height / 2, { steps: 5 })
         await page.mouse.move(row.x + 60, row.y + row.height / 2 + 1, { steps: 5 })
-        await until("narrow save offer expands", async () => (await frameBox(saved)).height > 60)
+        await until("narrow save offer expands", async () => (await frameBox(saved)).height > 90)
         await settled(saved)
         const fits = await saved.evaluate(() => [".offer", ".offer-more", ".offer-user", ".offer-actions"].every((selector) => {
           const box = document.querySelector(selector)!.getBoundingClientRect()
@@ -6778,11 +6825,11 @@ async function chooserEntry(mode: "offer" | "popup" | "narrow" | "manual") {
     } else if (mode === "popup") {
       const p = await popup(run, origin)
       const row = p.locator(".account").filter({ hasText: "alex@gmail.com" })
-      await row.getByRole("button", { name: "Fill", exact: true }).waitFor()
+      await row.getByRole("button", { name: /^Sign in/ }).waitFor()
       // A real toolbar popup leaves its tab visible. Keep that property while
       // driving the popup document in this headless stand-in.
       await page.bringToFront()
-      await row.getByRole("button", { name: "Fill", exact: true }).evaluate((el) => (el as HTMLButtonElement).click())
+      await row.getByRole("button", { name: /^Sign in/ }).evaluate((el) => (el as HTMLButtonElement).click())
       await page.waitForURL("**/social/done**")
       check(new URL(page.url()).searchParams.get("as") === "alex@gmail.com", "popup Fill picks the requested chooser account")
     } else {
@@ -7028,7 +7075,7 @@ async function spaReset() {
     await page.click("#new")
     await page.click("#confirm")
     check(await page.inputValue("#new") === value && await page.inputValue("#confirm") === value &&
-      !await extensionFrame(page, "menu.html")?.getByText("Use a strong password").isVisible(),
+      !await extensionFrame(page, "menu.html")?.getByRole("option", { name: /^Generate and fill/ }).isVisible(),
       "returning to the generated pair leaves confirmation unobstructed")
     await page.click("button")
     const surface = await saveSurface(page, "SPA save offer", 10000)
@@ -7096,7 +7143,7 @@ async function resetPassword() {
     const roles = (await verdicts(run, reset)).at(-1)?.roles
     check(roles?.join() === "new-password", "popup sees no username, newsletter or old password (" + roles + ")")
     const p = await popup(run, reset)
-    const fill = p.getByRole("button", { name: "Fill", exact: true }).first()
+    const fill = p.getByRole("button", { name: /^Fill only/ }).first()
     await fill.click()
     await until("toolbar fill finishes", async () => p.isClosed() || await p.locator("#error").isVisible())
     check(!p.isClosed() && (await p.locator("#error").innerText()).includes("needs a new password") &&
@@ -7162,7 +7209,7 @@ async function resetPassword() {
       const menu = await until("the inline generator", () => extensionFrame(page, "menu.html"))
       if (!menu) throw new Error("no generator")
       await settled(menu)
-      return menu.getByText("Use a strong password")
+      return menu.getByText("Generate and fill")
     }
     const pick = await openGenerator()
     await page.addStyleTag({ content: ".gb-mb-4 .gb-form-field::after{content:'';position:absolute;inset:0;background:white;pointer-events:none}" })
@@ -7192,7 +7239,7 @@ async function resetPassword() {
     if (surface) {
       await settled(surface)
       await surface.locator(".offer-row").hover()
-      await until("offer expanded", async () => (await frameBox(surface)).height > 60)
+      await until("offer expanded", async () => (await frameBox(surface)).height > 90)
       await settled(surface)
       check(await surface.locator(".offer-title").innerText() === "Update password?" && (await frameBox(surface)).height > 0, "the visible card offers the sole account an update")
       check(!(await hostLog(run)).some(r => r.type === "save"), "nothing saved until the user chooses Update")

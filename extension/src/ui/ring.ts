@@ -1,4 +1,5 @@
-// The ring round a picked tile while its fill is on the way: a comet with a
+// The save countdown and a pending pick trace the same tile perimeter.
+// While a fill is on the way, the ring is a comet with a
 // bright round head and a tail that thins and fades behind it, gliding round
 // a faint track at one speed. It follows the tile's own shape: a rounded
 // rect concentric with it, a hairline gap out, each corner's radius the
@@ -50,16 +51,6 @@ export interface Ring {
   stop(): void
 }
 
-/** Warms `tile`'s ground green and cools it back; keeps its logo intact. */
-export function flashTile(tile: HTMLElement) {
-  if (typeof tile.animate !== "function") return
-  const ground = getComputedStyle(tile).backgroundColor
-  tile.animate(
-    [{ backgroundColor: ground }, { backgroundColor: "color-mix(in srgb, var(--text-success) 30%, transparent)", offset: 0.25 }, { backgroundColor: ground }],
-    { duration: MENU_MOTION.ringFlash * 1000, easing: "ease-out" },
-  )
-}
-
 /**
  * Rings `tile` once it has `landed`, if the answer hasn't come a beat later
  * (and `filled` doesn't say the values are already in): a fast fill never
@@ -109,11 +100,42 @@ const svgEl = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
   return e
 }
 
-/** Twice round a rounded rect, clockwise from the middle of its top edge. */
-function twiceRound(x0: number, y0: number, x1: number, y1: number, r: number): string {
+/** Clockwise from twelve o'clock. The countdown needs one lap, the comet two for a seamless tail. */
+function ringFrame(w: number, h: number, radius: number, laps: 1 | 2) {
+  const out = GAP + STROKE / 2
+  const pad = GAP + STROKE
+  const width = w + 2 * pad
+  const height = h + 2 * pad
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, fill: "none", stroke: "currentColor", "stroke-width": STROKE })
+  svg.style.cssText = `position:absolute;left:${-pad}px;top:${-pad}px;width:${width}px;height:${height}px;overflow:visible`
+  // Grow the corner radius as far as the stroke's centre moves out from the tile.
+  const x0 = STROKE / 2
+  const y0 = STROKE / 2
+  const x1 = width - x0
+  const y1 = height - y0
+  const r = Math.min(radius, w / 2, h / 2) + out
+  const box = { x: x0, y: y0, width: x1 - x0, height: y1 - y0, rx: r }
   const a = `A${r} ${r} 0 0 1`
-  const lap = `H${x1 - r}${a} ${x1} ${y0 + r}V${y1 - r}${a} ${x1 - r} ${y1}H${x0 + r}${a} ${x0} ${y1 - r}V${y0 + r}${a} ${x0 + r} ${y0}H${(x0 + x1) / 2}`
-  return `M${(x0 + x1) / 2} ${y0}${lap}${lap}`
+  const lap = `H${x1 - r}${a} ${x1} ${y0 + r}V${y1 - r}${a} ${x1 - r} ${y1}H${x0 + r}${a} ${x0} ${y1 - r}V${y0 + r}${a} ${x0 + r} ${y0}H${width / 2}`
+  return { svg, box, d: `M${width / 2} ${y0}${lap.repeat(laps)}` }
+}
+
+/** The clockwise gap grows from the top; a full ring has no seam and an empty one no end cap. */
+export function countdownRing(size: number, radius: number) {
+  const { svg, d } = ringFrame(size, size, radius, 1)
+  const track = svgEl("path", { class: "track", d: `${d}Z` })
+  const left = svgEl("path", { class: "left", d: `${d}Z`, pathLength: 1 })
+  svg.classList.add("offer-ring")
+  svg.append(track, left)
+  let drawn = 1
+  function drain(k: number) {
+    if (k === drawn) return
+    drawn = k
+    left.style.strokeDasharray = k < 1 ? "1" : ""
+    left.style.strokeDashoffset = (k - 1).toFixed(4)
+    left.style.visibility = k > 0 ? "" : "hidden"
+  }
+  return { svg, drain }
 }
 
 /**
@@ -147,18 +169,10 @@ export function ring(tile: HTMLElement): Ring {
   const h = tile.offsetHeight
   if (!(w > 0 && h > 0)) return { close: (then) => { if (tile.isConnected) then?.() }, stop: () => {} }
   const r = Number.parseFloat(getComputedStyle(tile).borderTopLeftRadius) || 0
-  // The stroke's centre line: out by the gap and half the stroke, its corners' radius grown by as much.
-  const out = GAP + STROKE / 2
-  const pad = GAP + STROKE
   const wrap = document.createElement("span")
   wrap.className = "ring"
   wrap.setAttribute("aria-hidden", "true")
-  const svg = svgEl("svg", { viewBox: `0 0 ${w + 2 * pad} ${h + 2 * pad}`, fill: "none", stroke: "currentColor" })
-  svg.style.cssText = `position:absolute;left:${-pad}px;top:${-pad}px;width:${w + 2 * pad}px;height:${h + 2 * pad}px;overflow:visible`
-  const bw = w + 2 * out
-  const bh = h + 2 * out
-  const box = { x: pad - out, y: pad - out, width: bw, height: bh, rx: Math.min(r + out, bw / 2, bh / 2), "stroke-width": STROKE }
-  const d = twiceRound(box.x, box.y, box.x + box.width, box.y + box.height, box.rx)
+  const { svg, box, d } = ringFrame(w, h, r, 2)
   const track = svgEl("rect", { ...box, class: "ring-track" })
   const comet = svgEl("g", { class: "ring-comet" })
   const layers = ALPHAS.map((a, i) =>
@@ -201,9 +215,8 @@ export function ring(tile: HTMLElement): Ring {
     raf = requestAnimationFrame(loop)
   }
   draw(born)
-  if (reduced) comet.animate([{ opacity: 0.35 }, { opacity: 0.8 }], { duration: 900, direction: "alternate", iterations: Infinity, easing: "ease-in-out" })
-  else raf = requestAnimationFrame(loop)
-  wrap.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" })
+  if (!reduced) raf = requestAnimationFrame(loop)
+  wrap.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MENU_MOTION.fadeIn, easing: "ease-out" })
 
   let ended = false
   let closeTimer: ReturnType<typeof setTimeout> | undefined
@@ -248,7 +261,6 @@ export function ring(tile: HTMLElement): Ring {
         return { head: from.head + gap * s, length: Math.min(1, from.length + gap * s), fill: easeOut(u) }
       }
     }
-    if (reduced) for (const a of comet.getAnimations()) a.cancel()
     track.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: "ease-out", fill: "forwards" })
     closeTimer = setTimeout(() => {
       cancelAnimationFrame(raf)
@@ -256,9 +268,8 @@ export function ring(tile: HTMLElement): Ring {
       at = () => ({ head: from.head + gap, length: 1, fill: 1, cometAlpha: young ? 0 : 1, fullSolid: true })
       draw(t0 + ms)
       then?.()
-      flashTile(tile)
       if (!reduced) light.animate([{ opacity: 0 }, { opacity: 1, offset: 0.3 }, { opacity: 0 }], { duration: LIGHT_MS, easing: "ease-out" })
-      const fade = reduced ? 180 : FADE_MS
+      const fade = reduced ? MENU_MOTION.fadeOut : FADE_MS
       const delay = reduced ? 300 : FADE_AFTER_MS
       wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, delay, easing: "ease-in-out", fill: "forwards" }).finished.then(remove, remove)
       fallback = setTimeout(remove, delay + fade + 50)
@@ -275,8 +286,7 @@ export function ring(tile: HTMLElement): Ring {
       const u = easeOut(Math.min(1, Math.max(0, (t - t0) / ms)))
       return { head: from.head + travel * u, length: from.length * (1 - u), fill: from.fill }
     }
-    if (reduced) for (const a of comet.getAnimations()) a.cancel()
-    const fade = reduced ? 180 : ms
+    const fade = reduced ? MENU_MOTION.fadeOut : ms
     wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, easing: "ease-out", fill: "forwards" }).finished.then(remove, remove)
     fallback = setTimeout(remove, fade + 50)
   }

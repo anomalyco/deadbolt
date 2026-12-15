@@ -235,7 +235,7 @@ export type ToBackground =
   // inline menu
   /** `parent`: the origin of the parent window that handed the menu its token. */
   | { type: "db:menu-load"; token: string; parent: string }
-  | { type: "db:menu-pick"; token: string; ref: string }
+  | { type: "db:menu-pick"; token: string; ref: string; submit?: boolean }
   | { type: "db:menu-generate"; token: string }
   /** The user picked "Unlock Deadbolt" in the locked menu (see bg/unlock.ts). Answers with a PickReply. */
   | { type: "db:menu-unlock"; token: string }
@@ -243,7 +243,7 @@ export type ToBackground =
   | { type: "db:menu-signin"; token: string; ref: string }
   | { type: "db:menu-dismiss"; token: string }
   /** The size the surface needs; with `mode`, the mode it's folding into (only ever "pill"). */
-  | { type: "db:menu-resize"; token: string; height: number; width?: number; mode?: SurfaceMode }
+  | { type: "db:menu-resize"; token: string; height: number; width?: number; mode?: SurfaceMode; lift?: number }
   /** The save offer in the page was answered. "later" only puts the surface away: the toolbar keeps the offer. */
   | { type: "db:surface-choose"; token: string; choice: OfferChoice; accountRef?: string | null }
   /** `signal`: what of a sign-in the page shows (content.ts askAboutSignIn); `provider`: a provider button among it. */
@@ -256,7 +256,7 @@ export type ToBackground =
   | { type: "db:sso-account"; account: string; chooser?: boolean }
   /** A trusted click on a site's "Sign in with <provider>" control (provider id only, never page text). */
   | { type: "db:sso-intent"; provider: string }
-  | { type: "db:popup-fill"; tabId: number; ref: string }
+  | { type: "db:popup-fill"; tabId: number; ref: string; expected?: { origin: string; documentId: string; submit: boolean } }
   /** Fill the tab's card or identity fields from the popup's row. Answers with a PickReply. */
   | { type: "db:popup-form-fill"; tabId: number; kind: FormKind; ref: string }
   /** Copy one field of a card from the popup's row. Answers with a CopyReply. */
@@ -345,7 +345,7 @@ export type ToContent =
   /** Report the login form now, or that there's none. Answers once the background has it. */
   | { type: "db:report" }
   | { type: "db:close-menu"; token: string }
-  | { type: "db:resize-menu"; token: string; height: number; width?: number; mode?: SurfaceMode }
+  | { type: "db:resize-menu"; token: string; height: number; width?: number; mode?: SurfaceMode; lift?: number }
   /**
    * The user asked for the account menu (the fill shortcut, or with
    * `context`, "Fill with Deadbolt" in a field's context menu; see
@@ -585,6 +585,9 @@ export type PickReply = { ok: true; submitted?: boolean; continues?: true; warni
 export type SignInReply = { ok: true; found: boolean; provider: string } | { ok: false; message: string }
 
 export interface PopupReply {
+  signsIn?: string[]
+  documentId?: string
+  origin?: string
   status: Status
   /** The tab's site, from the host; or why the tab gets no logins. */
   site?: string

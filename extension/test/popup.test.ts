@@ -21,14 +21,6 @@ document.body.append(root)
 
 let fake: FakeChrome
 let reply: PopupReply | null = null
-/** Every time the popup rebuilt #app: its own word that it repainted. */
-let paints = 0
-const replace = root.replaceChildren.bind(root)
-root.replaceChildren = (...nodes: (Node | string)[]) => {
-  paints++
-  return replace(...nodes)
-}
-
 /** What the background answers the popup's other messages with, by type. */
 let answers: Record<string, unknown> = {}
 fake = installChrome()
@@ -66,20 +58,55 @@ const loaded = (over: Partial<PopupReply> = {}): PopupReply => ({ status: { stat
 const openLink = () => root.querySelector(".bottom .link")
 
 describe("what repaints the popup", () => {
+  test("a missing helper can report its own failed reconnect without triggering another", async () => {
+    fake.tabs = { 1: { active: true, windowId: 7 } }
+    reply = loaded({ site: "example.com", accounts: ACCOUNTS })
+    await push()
+    const before = sentOf("db:popup-load").length
+    for (const status of [{ state: "not-installed" }, { state: "disconnected", message: "Helper stopped." }] as const) {
+      for (const listener of fake.listeners) listener({ type: "db:status", status }, { id: chrome.runtime.id }, () => {})
+      await settle()
+      expect(root.querySelector(".command code")?.textContent).toBe("deadbolt browser install")
+      expect(root.querySelectorAll(".account")).toHaveLength(0)
+      expect(sentOf("db:popup-load")).toHaveLength(before)
+    }
+  })
+
+  test("a long site list filters locally, retaining the query and action on refresh", async () => {
+    const accounts = Array.from({ length: 6 }, (_, i) => ({ ...ACCOUNTS[0], ref: String(i), username: `reader${i}@example.test` }))
+    reply = loaded({ site: "example.test", accounts, signsIn: ["4"] })
+    await push()
+    const input = root.querySelector<HTMLInputElement>(".site-filter")!
+    input.focus()
+    input.value = "reader4"
+    input.dispatchEvent(new Event("input"))
+    expect(texts(".account:not([hidden]) .btn")).toEqual(["Sign in"])
+    reply = { ...reply, signsIn: [] }
+    await push()
+    expect(root.querySelector<HTMLInputElement>(".site-filter")?.value).toBe("reader4")
+    expect(document.activeElement?.className).toBe("site-filter")
+    expect(texts(".account:not([hidden]) .btn")).toEqual(["Fill only"])
+    reply = loaded({ site: "example.test", accounts: accounts.slice(0, 5) })
+    await push()
+    expect(root.querySelector(".site-filter")).toBeNull()
+  })
+
   test("another tab, with the same reply, is another popup's worth of rows", async () => {
     reply = loaded({ site: "example.com" })
     fake.tabs = { 1: { active: true, windowId: 7 }, 2: { active: false, windowId: 7 } }
     await push()
-    const first = paints
-    expect(first).toBeGreaterThan(0)
+    const first = root.querySelector(".body")
+    const header = root.querySelector(".top")
+    expect(first !== null).toBe(true)
     // The same tab and the same reply: nothing to paint.
     await push()
-    expect(paints).toBe(first)
+    expect(root.querySelector(".body") === first).toBe(true)
     // Another tab in front: its popup, even with a reply that looks the same.
     fake.tabs = { 1: { active: false, windowId: 7 }, 2: { active: true, windowId: 7 } }
     await push()
-    expect(paints).toBe(first + 1)
-    expect(fake.sent.at(-1)).toMatchObject({ type: "db:popup-load", tabId: 2 })
+    expect(root.querySelector(".body") !== first).toBe(true)
+    expect(root.querySelector(".top") === header).toBe(true)
+    expect(sentOf("db:popup-load").at(-1)).toMatchObject({ type: "db:popup-load", tabId: 2 })
   })
 
   test("a host-only page's host is part of it", async () => {
@@ -87,11 +114,11 @@ describe("what repaints the popup", () => {
     reply = loaded({ unfillable: "insecure", host: "192.168.1.10", accounts: [] })
     await push()
     expect(root.textContent).toContain("192.168.1.10")
-    const before = paints
+    const before = root.querySelector(".body")
     // Another host, the same reply's shape: the popup says the new one.
     reply = loaded({ unfillable: "insecure", host: "example.com", accounts: [] })
     await push()
-    expect(paints).toBe(before + 1)
+    expect(root.querySelector(".body") !== before).toBe(true)
     expect(root.textContent).toContain("example.com")
     expect(root.textContent).not.toContain("192.168.1.10")
   })
@@ -144,14 +171,20 @@ describe("the popup's chrome", () => {
     expect(root.textContent).not.toContain("never copies passwords")
     expect(root.querySelector(".bottom .mono")).toBeNull()
     expect(openLink()).not.toBeNull()
-    // Version lives quietly inside Settings beside Done.
+    // Version lives quietly inside Settings beside Done. Opening it needn't reload the page.
+    const loads = sentOf("db:popup-load").length
+    const band = root.querySelector(".top")!
     await click(root.querySelector('.top button[aria-label="Settings"]'))
-    expect(root.querySelector(".top .top-site")).toBeNull()
+    expect(sentOf("db:popup-load")).toHaveLength(loads)
+    expect(root.querySelector(".top")).toBe(band)
+    expect(texts(".top .top-site:not([hidden])")).toEqual(["example.com"])
     expect(texts(".settings-version")).toEqual(["1.0.0 · host 0.4.0"])
     // Settings ends in its own Done: no second footer under it.
     expect(openLink()).toBeNull()
     await click([...root.querySelectorAll(".settings .btn")].find((b) => b.textContent === "Done"))
     expect(openLink()).not.toBeNull()
+    expect(root.querySelector(".top")).toBe(band)
+    expect(document.activeElement).toBe(band.querySelector("button"))
     for (const [status, said, action] of [
       [{ state: "locked", detail: "Unlock Deadbolt" }, "Deadbolt is locked", "Unlock"],
       [{ state: "locked", enroll: true, touchId: true }, "This browser is new to Deadbolt", "Connect this browser"],
@@ -163,7 +196,7 @@ describe("the popup's chrome", () => {
       // Said once: the body's title is the status, and the header repeats nothing of it.
       expect(texts(".state h2")).toEqual([said])
       expect(texts(".state .btn")).toEqual(action ? [action] : [])
-      expect(root.querySelector(".top .top-site, .top .pill")).toBeNull()
+      expect(root.querySelector(".top .top-site:not([hidden]), .top .pill")).toBeNull()
       // Nothing to open: no empty footer bar under the state.
       expect(root.querySelector(".bottom")).toBeNull()
     }
@@ -230,7 +263,7 @@ describe("cards and addresses", () => {
     expect(texts(".identity-row .form-sub")).toEqual(["Alex Mercer · 123 Main St, Brooklyn"])
     expect(root.querySelector(".identity-row .btn")).toBeNull()
     // A login's classes stay a login's.
-    expect(texts(".account-title")).toEqual(ACCOUNTS.map((a) => a.title))
+    expect(texts(".account-title")).toEqual(ACCOUNTS.map((a) => a.username || a.title))
     expect(texts(".form-title")).toEqual(["Visa •••• 4242", "Home"])
     expect(texts(".card-row .form-sub")).toEqual(["08/28"])
     // The card has no security code: no key for it, only its unseen place, so the keys line up row to row.

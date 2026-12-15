@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { colorOf, darkGround, endButton, fieldChip, toneOf } from "../src/content/inline/chip"
+import { endButton, fieldChip } from "../src/content/inline/chip"
+import { colorOf, darkGround, toneOf } from "../src/content/inline/ground"
 import { markOwnHost } from "../src/content/shadow"
-import { boxed } from "../src/content/sweep"
-import { CURTAIN_MS, curtainAt, settled, union, type CurtainPlan } from "../src/ui/curtain"
+import { pillBox, setPillGeometry } from "../src/ui/pill-frame"
+import { boxed, shellOf } from "../src/content/sweep"
+import { backingAt, CURTAIN_MS, curtainAt, foldBacking, landingInsets, union, type CurtainPlan } from "../src/ui/curtain"
 
 const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height })
 
@@ -21,10 +23,32 @@ describe("the curtain tuck", () => {
     expect(union(box(0, 0, 100, 100), box(0, 0, 10, 10), { width: 50, height: 50 })).toEqual({ left: 0, top: 0, width: 50, height: 50 })
   })
 
+  test("clipping a landed chip preserves both the old paint and the next paint", () => {
+    for (const [menu, chip] of [
+      [box(290, 220, 320, 125), box(473, 181, 131, 26)],
+      [box(568, 12, 320, 66), box(813, 12, 75, 26)],
+      [box(0, 16, 220, 125), box(69.5, 150.5, 135.5, 20)],
+    ] as const) {
+      const backing = foldBacking(menu, chip, { width: 900, height: 640 })
+      const fold = { menu, chip, union: backing, reduced: false }
+      const first = backingAt(fold, 0)
+      expect([first.left, first.top]).toEqual([menu.left, menu.top])
+      expect(backingAt(fold, CURTAIN_MS)).toEqual(backing)
+      const { right, top } = landingInsets(fold)
+      // Parent clips first; the previous child paint still uses union coordinates.
+      const x = chip.left + chip.width + right - backing.width
+      const y = chip.top - top
+      expect([x, y]).toEqual([backing.left, backing.top])
+      // Child switches to right/top anchoring first, before the parent clips.
+      expect([backing.left + backing.width - right - chip.width, backing.top + top]).toEqual([chip.left, chip.top])
+    }
+  })
+
   test("it starts on the row and lands on the chip, the list gone under the field", () => {
     const start = curtainAt(plan, row, 0)
     expect(start.chip).toEqual(row)
     expect(start.menuTop).toBe(menu.top)
+    expect(curtainAt(plan, row, 50).menuTop).toBeLessThan(menu.top)
     const end = curtainAt(plan, row, CURTAIN_MS)
     expect(end.done).toBe(true)
     for (const k of ["left", "top", "width", "height"] as const) expect(Math.abs(end.chip[k] - chip[k])).toBeLessThan(0.5)
@@ -33,10 +57,26 @@ describe("the curtain tuck", () => {
     expect(end.shadow).toBeLessThan(0.01)
   })
 
-  test("the chip's width and height lead its travel", () => {
-    const mid = curtainAt(plan, row, 90)
-    expect(mid.lw).toBeGreaterThan(mid.p)
-    expect(settled(220, 0.22)).toBeGreaterThan(0.98)
+  test("the shell moves with the row from the first stroke in either direction", () => {
+    for (const side of ["below", "above"] as const) {
+      const field = { ...plan.field, top: side === "below" ? 200 : 379 }
+      const chip = { ...plan.chip, top: field.top + 7 }
+      const fit = { ...plan, field, chip, side }
+      const sign = side === "below" ? -1 : 1
+      const first = curtainAt(fit, row, 25)
+      const dy = first.chip.top + first.chip.height / 2 - (row.top + row.height / 2)
+      expect(sign * dy).toBeGreaterThan(0)
+      expect(Math.abs(first.menuTop - menu.top - dy)).toBeLessThan(1 / 64)
+      let last = menu.top
+      for (let ms = 0; ms <= CURTAIN_MS; ms += 4) {
+        const frame = curtainAt(fit, row, ms)
+        expect(sign * (frame.menuTop - last)).toBeGreaterThanOrEqual(-0.001)
+        expect(frame.edge).toBe(side === "below" ? field.top + field.height : field.top)
+        expect(frame.chipInk).toBe(1)
+        if (ms >= 100) expect(frame.menuInk).toBe(0)
+        last = frame.menuTop
+      }
+    }
   })
 
   test("reduced motion: no travel, the list fades and the chip fades in at its place", () => {
@@ -44,8 +84,10 @@ describe("the curtain tuck", () => {
     const s = curtainAt(r, row, 40)
     expect(s.chip).toEqual(chip)
     expect(s.menuTop).toBe(menu.top)
-    expect(s.chipOpacity).toBe(0)
-    expect(curtainAt(r, row, 230).chipOpacity).toBe(1)
+    expect(s.chipInk).toBe(0)
+    expect(s.menuInk).toBeGreaterThan(0)
+    expect(s.menuInk).toBeLessThan(1)
+    expect(curtainAt(r, row, 330).chipInk).toBe(1)
   })
 })
 
@@ -65,6 +107,49 @@ describe("the chip on its field", () => {
     expect(narrow.maxWidth).toBe(96)
     // Very narrow: as wide as fits inside it, 6px clear each side.
     expect(fieldChip(null, box(0, 0, 90, 27)).maxWidth).toBe(78)
+  })
+
+  test("the host clip, chip and tile follow the tighter right corner at the same scale", () => {
+    try {
+      for (const [corners, fieldHeight, radius, tileRadius] of [
+        ["0px", 48, 4, 3],
+        ["2px", 44, 6, 3],
+        ["8px", 40, 9, 5],
+        ["12px", 44, 9, 5],
+        ["20px", 52, 9, 5],
+        ["20px", 44, 11, 7],
+        ["9999px", 48, 13, 9],
+        ["50%", 30, 12, 9],
+        ["0 24px 4px 0", 48, 8, 4],
+      ] as const) {
+        const el = input(`border: 1px solid; border-radius: ${corners}`)
+        const at = fieldChip(el, box(0, 0, 320, fieldHeight))
+        expect(at.radius).toBeCloseTo(radius)
+        setPillGeometry({ pillHeight: at.height, pillRadius: at.radius })
+        expect(pillBox.radius * pillBox.k).toBeCloseTo(radius)
+        expect(pillBox.tileRadius).toBeCloseTo(tileRadius)
+        if (radius === at.height / 2) {
+          expect(at.end + radius).toBe(fieldHeight / 2)
+          expect(pillBox.padRight).toBe(13)
+        }
+      }
+      expect(fieldChip(null, box(0, 0, 320, 30)).radius).toBeCloseTo(9 * 24 / 26)
+    } finally {
+      setPillGeometry({})
+    }
+  })
+
+  test("a borderless input takes its outline from a tight single-field fieldset", () => {
+    document.body.innerHTML = `<fieldset style="border:1px solid; border-radius:50%"><legend>Email</legend>
+      <input style="border:0; background:transparent"></fieldset>`
+    const el = document.querySelector("input")!
+    const shell = document.querySelector("fieldset")!
+    shell.getBoundingClientRect = () => new DOMRect(0, 0, 340, 48)
+    el.getBoundingClientRect = () => new DOMRect(6, 6, 328, 36)
+    expect(shellOf(el)).toBe(shell)
+    expect(fieldChip(el, el.getBoundingClientRect()).radius).toBe(13)
+    shell.append(document.createElement("input"))
+    expect(shellOf(el)).toBeNull()
   })
 
   test("it moves left of a button at the field's end", () => {

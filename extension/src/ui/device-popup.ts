@@ -3,7 +3,7 @@
 // own popup, never beside a page's fields, or say why it couldn't start.
 
 import type { Status } from "../messages"
-import { h, send } from "./dom"
+import { h, icon, send } from "./dom"
 
 type PageReply = { ok: unknown } | { error: { code: string | null; message: string } }
 
@@ -13,7 +13,7 @@ function openVault(hash = "") {
 }
 
 function screen(title: string, ...body: Array<Node | null>): HTMLElement {
-  return h("section", { class: "state" }, h("h2", {}, title), ...body.filter((b): b is Node => b !== null))
+  return h("section", { class: "state tray" }, h("h2", {}, title), ...body.filter((b): b is Node => b !== null))
 }
 
 const line = (text: string) => h("p", { class: "muted" }, text)
@@ -65,7 +65,7 @@ export function deviceBody(status: Status, unlocked: () => void): HTMLElement | 
 
 /** The ready popup's footer: the vault page and Lock. */
 export function deviceFooter(locked: () => void): HTMLElement {
-  const open = h("button", { class: "link", type: "button" }, "Open vault")
+  const open = h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow"))
   open.addEventListener("click", () => openVault())
   const lock = h("button", { class: "link", type: "button", "data-focus": "lock" }, "Lock")
   lock.addEventListener("click", () => void send({ type: "db:vault", request: { type: "lock" } }).then(locked))

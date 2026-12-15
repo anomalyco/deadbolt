@@ -13,20 +13,20 @@
 // `pointer-events: none !important`, and CSS zoom correction (`unzoom`): zero
 // page attributes or styles are touched.
 
-import { reducedMotion } from "../ui/motion"
-import { colorOf, toneOf, type Tone } from "./inline/chip"
+import { MENU_MOTION, reducedMotion } from "../ui/motion"
+import { colorOf, toneOf, type Tone } from "./inline/ground"
 import { hostTag, important, modalAround, unzoom } from "./inline/dom"
 import { isOwnHost, markOwnHost } from "./shadow"
 
 /** How long the hairline comet takes across the field (ms). */
-export const SWEEP_MS = 640
+export const SWEEP_MS = MENU_MOTION.sweep
 /** How long the soft ground tint runs: 160 ms in, 100 ms hold, 500 ms out. */
-export const TINT_MS = 760
+export const TINT_MS = MENU_MOTION.tint
 /** How long a reduced-motion edge glow runs (ms). */
-const REDUCED_SWEEP_MS = 360
+const REDUCED_SWEEP_MS = MENU_MOTION.fadeIn + MENU_MOTION.fadeOut
 /** How long a submit-button tap echo runs (ms). */
-export const ECHO_MS = 460
-const REDUCED_ECHO_MS = 300
+export const ECHO_MS = MENU_MOTION.echo
+const REDUCED_ECHO_MS = MENU_MOTION.fadeOut
 /** Maximum number of fields swept (and inspected) in a single fill. */
 const MAX_SWEEP_FIELDS = 8
 const MAX_SWEEP_SCAN = 24
@@ -41,7 +41,7 @@ const ECHO_OMEGA = (2 * Math.PI) / 0.42
 const TEXT_CONTROLS =
   "input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]):not([type=image]), textarea, select"
 const SUBMIT_LIKE = "button, input[type=submit], input[type=button], input[type=image], [role=button]"
-const STOP_ANCESTOR = "form, fieldset, dialog, [role=dialog], body, html"
+const STOP_ANCESTOR = "form, dialog, [role=dialog], body, html"
 
 const easeOut = (t: number) => 1 - Math.pow(1 - t, 3)
 const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2)
@@ -194,8 +194,9 @@ export function shellOf(el: Element): Element | null {
     }
   }
 
+  // A fieldset can outline one field. Stop the search there either way.
   let cur = parentAcrossShadow(el)
-  for (let depth = 0; cur && depth < 3; depth++, cur = parentAcrossShadow(cur)) {
+  for (let depth = 0; cur && depth < 3; depth++, cur = cur.tagName === "FIELDSET" ? null : parentAcrossShadow(cur)) {
     if (cur.matches(STOP_ANCESTOR)) return null
     if (isOwnHost(cur) || !fitsShell(cur, er)) continue
     if (getComputedStyle(cur).display === "contents" || !boxed(cur)) continue
@@ -205,6 +206,48 @@ export function shellOf(el: Element): Element | null {
     return cur
   }
   return null
+}
+
+/** The visible outline, shared by the sweep and the controls inset from its right end. */
+function outlineOf(el: Element): Element | null {
+  return boxed(el) ? el : shellOf(el)
+}
+
+type Size = Pick<DOMRect, "width" | "height">
+
+/**
+ * Computed radii are still percentages or unbounded lengths (often 9999px).
+ * Resolve both axes against the border box and shrink *all* corners by CSS's
+ * overlap factor before taking their circular radii, clockwise from top left.
+ */
+function corners(el: Element, { width, height }: Size): number[] {
+  const s = getComputedStyle(el)
+  const zoom = el.currentCSSZoom || 1
+  const px = (v: string, side: number) => (parseFloat(v) || 0) * (v.endsWith("%") ? side / 100 : zoom)
+  const radii = [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomRightRadius, s.borderBottomLeftRadius].map((pair) => {
+    const [x, y = x] = pair.split(" ")
+    return { x: px(x, width), y: px(y, height) }
+  })
+  const [tl, tr, br, bl] = radii
+  const k = Math.min(
+    1,
+    width / Math.max(tl.x + tr.x, bl.x + br.x),
+    height / Math.max(tl.y + bl.y, tr.y + br.y),
+  )
+  const cap = Math.min(width, height) / 2
+  return radii.map(({ x, y }) => Math.min(cap, Math.min(x, y) * k))
+}
+
+/** A chip or keyhole has to fit both corners at the end of the field. */
+export function fieldRadius(el: Element, r: Size): number {
+  const box = outlineOf(el) ?? el
+  const [, top, bottom] = corners(box, box === el ? r : box.getBoundingClientRect())
+  return Math.min(top, bottom, r.height / 2)
+}
+
+/** Inset the tint or expand the echo without rounding a square seam. */
+function cornerCSS(radii: number[], offset = 0): string {
+  return radii.map((r) => `${r > 0 ? Math.max(0, r + offset) : 0}px`).join(" ")
 }
 
 function mountOverlayHost(anchor: Element): { host: HTMLElement; root: ShadowRoot } {
@@ -249,7 +292,7 @@ export function sweep(fields: Element[]) {
     for (let i = 0; i < scanLimit; i++) {
       const el = fields[i]
       if (!el.isConnected) continue
-      const target = boxed(el) ? el : shellOf(el)
+      const target = outlineOf(el)
       if (!target || seen.has(target)) continue
       seen.add(target)
       targets.push(target)
@@ -277,25 +320,8 @@ export function sweep(fields: Element[]) {
   }
 }
 
-function startSweep(el: Element, reduced: boolean): () => void {
-  const first = el.getBoundingClientRect()
-  const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 900
-  if (first.width < 2 || first.height < 2 || first.bottom < 0 || first.top > vh) return () => {}
-  const tone = toneOf(el)
-  const rgb = rgbOf(tone)
-  const radius = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, first.height / 2)
-  const { host, root } = mountOverlayHost(el)
-  const tint = reduced ? null : document.createElement("div")
-  if (tint) {
-    tint.style.cssText = `position:fixed;box-sizing:border-box;border-radius:${Math.max(0, radius - 1)}px;background:rgb(${rgb});opacity:0;pointer-events:none;`
-    root.append(tint)
-  }
-  const line = document.createElement("div")
-  line.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;border-radius:${radius}px;pointer-events:none;${RING_MASK}`
-  root.append(line)
-
-  const duration = reduced ? REDUCED_SWEEP_MS : Math.max(SWEEP_MS, TINT_MS)
-  const peak = tintPeak(tone)
+/** A finite overlay owns one clock, from first paint until removal. */
+function feedback(el: Element, host: HTMLElement, duration: number, paint: (r: DOMRect, elapsed: number) => boolean) {
   const start = performance.now()
   let raf = 0
   let done = false
@@ -311,13 +337,39 @@ function startSweep(el: Element, reduced: boolean): () => void {
   const step = (now: number) => {
     const elapsed = Math.max(0, now - start)
     if (done || document.hidden || !host.isConnected || !el.isConnected || elapsed >= duration) return stop()
-    const r = el.getBoundingClientRect()
-    if (r.width < 2 || r.height < 2) return stop()
+    if (!paint(el.getBoundingClientRect(), elapsed)) return stop()
+    raf = requestAnimationFrame(step)
+  }
+  step(start)
+  return stop
+}
+
+function startSweep(el: Element, reduced: boolean): () => void {
+  const first = el.getBoundingClientRect()
+  const vh = typeof innerHeight === "number" && innerHeight > 0 ? innerHeight : 900
+  if (first.width < 2 || first.height < 2 || first.bottom < 0 || first.top > vh) return () => {}
+  const tone = toneOf(el)
+  const rgb = rgbOf(tone)
+  const radii = corners(el, first)
+  const { host, root } = mountOverlayHost(el)
+  const tint = reduced ? null : document.createElement("div")
+  if (tint) {
+    tint.style.cssText = `position:fixed;box-sizing:border-box;border-radius:${cornerCSS(radii, -1)};background:rgb(${rgb});opacity:0;pointer-events:none;`
+    root.append(tint)
+  }
+  const line = document.createElement("div")
+  line.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;border-radius:${cornerCSS(radii)};pointer-events:none;${RING_MASK}`
+  root.append(line)
+
+  const duration = reduced ? REDUCED_SWEEP_MS : Math.max(SWEEP_MS, TINT_MS)
+  const peak = tintPeak(tone)
+  return feedback(el, host, duration, (r, elapsed) => {
+    if (r.width < 2 || r.height < 2) return false
     Object.assign(line.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` })
     if (reduced) {
-      const t = elapsed / duration
+      const t = Math.min(elapsed / MENU_MOTION.fadeIn, (duration - elapsed) / MENU_MOTION.fadeOut)
       line.style.background = `rgba(${rgb}, 0.9)`
-      line.style.opacity = String(0.6 * Math.sin(Math.PI * t))
+      line.style.opacity = String(0.6 * easeOut(t))
     } else {
       if (tint) {
         Object.assign(tint.style, {
@@ -339,10 +391,8 @@ function startSweep(el: Element, reduced: boolean): () => void {
         line.style.opacity = "0"
       }
     }
-    raf = requestAnimationFrame(step)
-  }
-  step(start)
-  return stop
+    return true
+  })
 }
 
 /**
@@ -367,7 +417,7 @@ function startTapEcho(button: Element) {
   const tone = toneOf(button.parentElement ?? button)
   const rgb = rgbOf(tone)
   const peak = tone === "dark" ? 0.75 : 0.7
-  const baseRadius = parseFloat(getComputedStyle(button).borderTopLeftRadius) || 0
+  const radii = corners(button, first)
   const reduced = reducedMotion()
   const duration = reduced ? REDUCED_ECHO_MS : ECHO_MS
   const { host, root } = mountOverlayHost(button)
@@ -375,37 +425,20 @@ function startTapEcho(button: Element) {
   ring.style.cssText = `position:fixed;box-sizing:border-box;padding:1px;background:rgb(${rgb});pointer-events:none;${RING_MASK}`
   root.append(ring)
 
-  const start = performance.now()
-  let raf = 0
-  let done = false
-  const stop = () => {
-    if (done) return
-    done = true
-    cancelAnimationFrame(raf)
-    host.remove()
-    active.delete(stop)
-  }
-  active.add(stop)
-
-  const step = (now: number) => {
-    const elapsed = Math.max(0, now - start)
-    if (done || document.hidden || !host.isConnected || !button.isConnected || elapsed >= duration) return stop()
-    const r = button.getBoundingClientRect()
-    if (r.width < 12 || r.height < 12) return stop()
+  feedback(button, host, duration, (r, elapsed) => {
+    if (r.width < 12 || r.height < 12) return false
     const u = elapsed / duration
     const s = elapsed / 1000
     const d = reduced ? 2 : ECHO_REACH * (1 - (1 + ECHO_OMEGA * s) * Math.exp(-ECHO_OMEGA * s))
-    const radius = Math.min(baseRadius, r.height / 2) + d
     const alpha = reduced ? 0.6 * (1 - u) : peak * (1 - u) * (1 - u)
     Object.assign(ring.style, {
       left: `${(r.left - d).toFixed(2)}px`,
       top: `${(r.top - d).toFixed(2)}px`,
       width: `${(r.width + 2 * d).toFixed(2)}px`,
       height: `${(r.height + 2 * d).toFixed(2)}px`,
-      borderRadius: `${radius.toFixed(2)}px`,
+      borderRadius: cornerCSS(radii, d),
       opacity: alpha.toFixed(4),
     })
-    raf = requestAnimationFrame(step)
-  }
-  step(start)
+    return true
+  })
 }

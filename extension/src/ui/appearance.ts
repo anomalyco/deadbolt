@@ -24,7 +24,7 @@ export function appearanceRows(icons: IconSettings, announce: (message: string) 
     return h("label", { class: "switch-row" }, h("span", { class: "text" }, h("span", { class: "title" }, title), h("span", { class: "sub", id }, sub)), input)
   }
   return [
-    row("menu", "Site icons in the fill menu", "Every login there is for the page you're on, so it's off by default.", "The fill menu shows site icons.", "The fill menu shows titles, usernames and bundled brand marks only."),
-    row("vault", "Site icons in the vault", "From a site after Deadbolt fills a login there, or bundled. Deadbolt never looks them up.", "The vault shows site icons.", "The vault shows letters."),
+    row("menu", "Site icons in the fill menu", "Show site icons beside accounts in the field menu.", "The fill menu shows site icons.", "The fill menu shows titles, usernames and bundled brand marks only."),
+    row("vault", "Site icons in toolbar", "From a site after Deadbolt fills a login there, or bundled. Deadbolt never looks them up.", "The toolbar shows site icons.", "The toolbar shows letters."),
   ]
 }

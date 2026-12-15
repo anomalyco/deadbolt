@@ -578,10 +578,10 @@ export class Forms {
     }
   }
 
-  async menuResize(token: string, height: number, sender: chrome.runtime.MessageSender, width?: unknown, mode?: unknown) {
+  async menuResize(token: string, height: number, sender: chrome.runtime.MessageSender, width?: unknown, mode?: unknown, lift?: unknown) {
     const t = await this.token(token, sender)
     if (!t) return
-    await sendToFrame(t.owner, resizeMessage(token, height, width, mode))
+    await sendToFrame(t.owner, resizeMessage(token, height, width, mode, lift))
   }
 
   async menuDismiss(token: string, sender: chrome.runtime.MessageSender) {

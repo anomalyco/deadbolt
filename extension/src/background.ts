@@ -245,9 +245,9 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       if (forms.owns(message.token)) return forms.menuLoad(message.token, sender, String(message.parent))
       return autofill.menuLoad(message.token, sender, String(message.parent))
     case "db:menu-pick":
-      if (universal.owns(message.token)) return universal.pick(message.token, String(message.ref), sender)
+      if (universal.owns(message.token)) return universal.pick(message.token, String(message.ref), sender, false, message.submit)
       if (forms.owns(message.token)) return forms.menuPick(message.token, String(message.ref), sender)
-      return autofill.menuPick(message.token, String(message.ref), sender)
+      return autofill.menuPick(message.token, String(message.ref), sender, message.submit)
     case "db:menu-generate":
       return autofill.menuGenerate(message.token, sender)
     case "db:menu-unlock":
@@ -265,10 +265,10 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
       return autofill.menuDismiss(message.token, sender)
     case "db:menu-resize":
       if (passkeys.surface.owns(message.token)) return passkeys.surface.resize(message.token, sender, Number(message.height))
-      if (universal.owns(message.token)) return universal.resize(message.token, sender, Number(message.height), message.width, message.mode)
-      if (saver.ownsSurface(message.token)) return saver.surfaceResize(message.token, sender, Number(message.height), message.width, message.mode)
-      if (forms.owns(message.token)) return forms.menuResize(message.token, Number(message.height), sender, message.width, message.mode)
-      return autofill.menuResize(message.token, Number(message.height), sender, message.width, message.mode)
+      if (universal.owns(message.token)) return universal.resize(message.token, sender, Number(message.height), message.width, message.mode, message.lift)
+      if (saver.ownsSurface(message.token)) return saver.surfaceResize(message.token, sender, Number(message.height), message.width, message.mode, message.lift)
+      if (forms.owns(message.token)) return forms.menuResize(message.token, Number(message.height), sender, message.width, message.mode, message.lift)
+      return autofill.menuResize(message.token, Number(message.height), sender, message.width, message.mode, message.lift)
     case "db:surface-choose":
       return ["save", "later", "never", "new"].includes(message.choice) && saver.ownsSurface(message.token)
         ? saver.surfaceChoose(message.token, sender, message.choice, message.accountRef)
@@ -306,7 +306,7 @@ async function handle(message: ToBackground, sender: chrome.runtime.MessageSende
     case "db:popup-signin":
       return fromExtensionPage(sender, "popup.html") ? universal.popupSignIn(message.tabId, String(message.ref)) : { ok: false, message: "" }
     case "db:popup-fill":
-      return fromExtensionPage(sender, "popup.html") ? autofill.popupFill(message.tabId, String(message.ref)) : { ok: false, message: "" }
+      return fromExtensionPage(sender, "popup.html") ? autofill.popupFill(message.tabId, String(message.ref), message.expected && { origin: message.expected.origin, documentId: message.expected.documentId, submit: message.expected.submit === true }) : { ok: false, message: "" }
     case "db:popup-form-fill":
       if (!fromExtensionPage(sender, "popup.html") || (message.kind !== "card" && message.kind !== "identity")) return { ok: false, message: "" }
       return forms.popupFill(message.tabId, message.kind, String(message.ref))

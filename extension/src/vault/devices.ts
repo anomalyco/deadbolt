@@ -2,6 +2,7 @@
 // code; the new device types it), and removing one. Showing the code here and
 // typing it on the new device is the one way round: using it is the approval.
 
+import { confirmAction } from "../ui/destructive"
 import { h } from "../ui/dom"
 import { ask, type Device } from "./request"
 import { announce, button, heading, note } from "./ui"
@@ -38,7 +39,7 @@ export class Devices {
       const actions = h("div", { class: "row-actions" }, h("span", { class: `badge${d.online && !d.this ? " on" : ""}` }, seen(d)))
       if (!d.this) {
         const remove = h("button", { class: "btn danger", type: "button" }, "Remove")
-        remove.addEventListener("click", () => void this.remove(d))
+        confirmAction(remove, `Remove ${d.name ?? d.id.slice(0, 8)}? It stops syncing and can’t rejoin with what it holds.`, "Remove device", () => this.remove(d))
         actions.append(remove)
       }
       return h("div", { class: "item", role: "listitem" }, h("span", { class: "text" }, h("span", { class: "title" }, d.name ?? d.id.slice(0, 8)), h("span", { class: "detail" }, d.id.slice(0, 16))), actions)
@@ -91,7 +92,6 @@ export class Devices {
 
   private async remove(device: Device) {
     const name = device.name ?? "this device"
-    if (!confirm(`Remove ${name}? It stops syncing and can’t rejoin with what it holds.`)) return
     try {
       await ask("device-remove", { id: device.id })
       this.said = { text: `${name} was removed.`, danger: false }

@@ -13,22 +13,26 @@
 // (holdKeyhole, see embed.ts ownBoxes), and the fill's own checks skip
 // Deadbolt's hosts as they skip the menu.
 
+import { MENU_MOTION } from "../../ui/motion.generated"
+import { keyhole } from "../../ui/keyhole"
+import { pageColors, geometry } from "../../ui/geometry.generated"
 import { clippedBox } from "../fill"
 import { markOwnHost } from "../shadow"
-import { endButton, toneOf } from "./chip"
+import { fieldRadius } from "../sweep"
+import { endButton } from "./chip"
+import { toneOf } from "./ground"
 import { hostTag, important, modalAround, unzoom } from "./dom"
 
 /** The button's side, in CSS pixels, on a field tall enough for it. */
-export const KEYHOLE_SIZE = 24
+export const KEYHOLE_SIZE = geometry.badge
 /** The smallest field it shows on. */
 const MIN_FIELD = { width: 120, height: 24 }
-/** The most it sits in from the field's right edge (or from a button there). */
+/** The most it sits in on a normal field. A capsule centres it in the end cap. */
 const MAX_INSET = 10
 /** How often the field's own end button is read again while moving. */
 const REREAD_MS = 250
 /** Unchanged frames before pausing the rAF loop until an event wakes it. */
 const SETTLE_FRAMES = 8
-const SVG_NS = "http://www.w3.org/2000/svg"
 
 const CSS = `
 button {
@@ -38,20 +42,29 @@ button {
   place-items: center;
   width: 100%;
   height: 100%;
-  border-radius: 7px;
+  border-radius: ${geometry.badgeRadius}px;
   cursor: pointer;
   color: var(--ink);
   background: var(--rest);
-  opacity: 0.9;
+  box-shadow: inset 0 0 0 var(--rim-width, 1px) var(--rim), 0 1px 3px var(--shadow);
   -webkit-tap-highlight-color: transparent;
-  transition: opacity 140ms ease-out, background-color 140ms ease-out;
+  transition: opacity 140ms ease-in-out, background-color 140ms ease-out, scale 140ms ease-out;
 }
-button:hover { opacity: 1; background: var(--hover); }
-button:active { background: var(--press); }
-button[data-tone="light"] { --ink: #e2312b; --rest: #0000000a; --hover: #00000012; --press: #0000001c; }
-button[data-tone="dark"] { --ink: #ff5d55; --rest: #ffffff0f; --hover: #ffffff1c; --press: #ffffff29; }
-svg { display: block; width: 80%; height: 80%; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+button[data-pill] { border-radius: 50%; }
+@starting-style { button { opacity: 0; } }
+button:hover { background: var(--hover); scale: 1.035; }
+button:active { background: var(--press); scale: .94; }
+button[data-resting] {
+  pointer-events: none;
+  opacity: 0;
+  scale: .82;
+  transition: opacity ${MENU_MOTION.keyhole}ms ease-in-out, scale ${MENU_MOTION.keyhole}ms ease-out;
+}
+${pageColors.map((c, i) => `button[data-tone="${i ? "dark" : "light"}"] { --ink: ${c.keyhole}; --rest: ${c.raised}; --hover: ${c.hover}; --press: ${c.pressed}; --rim: ${c.rim}; --shadow: ${c.shadow}; }`).join("\n")}
+@media (min-resolution: 2dppx) { button { --rim-width: 0.5px; } }
+@media (prefers-contrast: more) { button[data-tone] { --rim: currentColor; } }
+svg { display: block; width: min(100%, 20px); height: min(100%, 20px); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { button, button:hover, button:active, button[data-resting] { scale: none; transition: opacity 140ms ease-in-out; } }
 `
 
 let host: HTMLElement | null = null
@@ -66,7 +79,7 @@ let listening = false
 let stableFrames = 0
 let lastRectKey = ""
 let holds = 0
-let read: { at: number; end: number | null; shown: boolean } = { at: -Infinity, end: null, shown: false }
+let read = { at: -Infinity, end: null as number | null, shown: false, pill: false }
 /** Until when it rests out of sight: a pick's pill is on its field (see restKeyhole). */
 let restUntil = 0
 /** The style last written, and how it read back: unchanged, it isn't written again. */
@@ -79,23 +92,6 @@ export const keyholeHost = (): HTMLElement | null => host
 /** Whether an event is on the keyhole (its host, as the page sees it). */
 export const onKeyhole = (event: Event): boolean => !!host && event.composedPath().includes(host)
 
-/** Builds the two-primitive Deadbolt keyhole icon without innerHTML (Trusted Types safe). */
-function keyholeSvg(): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg")
-  svg.setAttribute("viewBox", "0 0 24 24")
-  svg.setAttribute("aria-hidden", "true")
-  const circle = document.createElementNS(SVG_NS, "circle")
-  circle.setAttribute("cx", "12")
-  circle.setAttribute("cy", "8.6")
-  circle.setAttribute("r", "4.1")
-  circle.setAttribute("fill", "currentColor")
-  const path = document.createElementNS(SVG_NS, "path")
-  path.setAttribute("d", "M10.4 11.4h3.2l1.5 7.5H8.9Z")
-  path.setAttribute("fill", "currentColor")
-  svg.append(circle, path)
-  return svg
-}
-
 function make(): HTMLElement {
   const h = document.createElement(hostTag())
   markOwnHost(h)
@@ -106,9 +102,9 @@ function make(): HTMLElement {
   const b = document.createElement("button")
   b.type = "button"
   b.tabIndex = -1
-  b.setAttribute("aria-label", "Deadbolt")
-  b.title = "Deadbolt"
-  b.append(keyholeSvg())
+  b.title = "Show Deadbolt options"
+  b.setAttribute("aria-label", b.title)
+  b.append(keyhole())
   // The field keeps focus: a press here is about it.
   b.addEventListener("mousedown", (e) => {
     e.preventDefault()
@@ -208,7 +204,7 @@ export function showKeyhole(el: HTMLInputElement, press: (el: HTMLInputElement) 
   pressed = press
   quiet = hush
   if (field !== el) {
-    read = { at: -Infinity, end: null, shown: false }
+    read.at = -Infinity
     lastRectKey = ""
   }
   field = el
@@ -233,7 +229,14 @@ export function hideKeyhole(resetHolds = false) {
   stableFrames = 0
   if (resetHolds) holds = 0
   wrote = readBack = ""
-  host?.remove()
+  const leaving = host
+  if (!leaving) return
+  host = null
+  button = null
+  leaving.style.setProperty("pointer-events", "none", "important")
+  if (resetHolds || !leaving.animate || !leaving.getClientRects().length) return leaving.remove()
+  const remove = () => leaving.remove()
+  leaving.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 140, easing: "ease-out", fill: "forwards" }).finished.then(remove, remove)
 }
 
 /**
@@ -259,7 +262,8 @@ export function holdKeyhole(): () => void {
  */
 export function restKeyhole(ms = 2600) {
   restUntil = performance.now() + ms
-  if (host) host.style.setProperty("display", "none", "important")
+  button?.setAttribute("data-resting", "")
+  kick()
   if (restTimer !== null) clearTimeout(restTimer)
   restTimer = setTimeout(() => {
     restTimer = null
@@ -277,13 +281,14 @@ export function wakeKeyhole() {
 }
 
 /** Where the keyhole goes on field `r`, clear of a button at its end (`end`, that button's left edge). */
-export function keyholeBox(r: { left: number; top: number; width: number; height: number }, end: number | null): { left: number; top: number; size: number } | null {
+export function keyholeBox(r: { left: number; top: number; width: number; height: number }, end: number | null, pill = false): { left: number; top: number; size: number } | null {
   if (r.width < MIN_FIELD.width || r.height < MIN_FIELD.height) return null
   const size = Math.min(KEYHOLE_SIZE, r.height - 6)
-  const inset = Math.max(4, Math.min(MAX_INSET, (r.height - size) / 2))
+  const gap = (r.height - size) / 2
+  const inset = pill ? gap : Math.max(4, Math.min(MAX_INSET, gap))
   const right = r.left + r.width
   const edge = end !== null && end > r.left + r.width * 0.5 ? Math.min(right - inset, end - 4) : right - inset
-  return { left: Math.round(edge - size), top: Math.round(r.top + (r.height - size) / 2), size }
+  return { left: Math.round(edge - size), top: Math.round(r.top + gap), size }
 }
 
 function fieldVisible(el: HTMLInputElement, r: DOMRect): boolean {
@@ -312,13 +317,20 @@ function place() {
   const moved = rectKey !== lastRectKey
   if (moved || now - read.at > REREAD_MS) {
     lastRectKey = rectKey
-    read = { at: now, end: endButton(el, r), shown: fieldVisible(el, r) }
+    const shown = fieldVisible(el, r)
+    const pill = shown && fieldRadius(el, r) >= r.height / 2 - 2
+    read = { at: now, end: endButton(el, r), shown, pill }
+    button?.toggleAttribute("data-pill", pill)
   }
-  const rawBox = read.shown ? keyholeBox(r, read.end) : null
+  const rawBox = read.shown ? keyholeBox(r, read.end, read.pill) : null
   const cb = rawBox && h.parentNode !== document.documentElement ? fixedContainingOffset(h.parentNode) : { dx: 0, dy: 0 }
   const box = rawBox && cb ? { left: Math.round(rawBox.left - cb.dx), top: Math.round(rawBox.top - cb.dy), size: rawBox.size } : null
   const hushed = quiet()
-  const hidden = !box || holds > 0 || now < restUntil || hushed
+  // Only a visibility measurement needs immediate removal. A chip takes
+  // over visually while the resting button is already inert.
+  const resting = now < restUntil || hushed
+  button?.toggleAttribute("data-resting", resting)
+  const hidden = !box || holds > 0
   const style = important({
     all: "initial",
     zoom: String(unzoom(h)),
@@ -333,6 +345,7 @@ function place() {
     border: "0",
     "z-index": "2147483646",
     display: hidden ? "none" : "block",
+    "pointer-events": resting ? "none" : "auto",
   })
   const changed = style !== wrote || h.style.cssText !== readBack
   if (changed) {

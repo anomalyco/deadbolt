@@ -6,6 +6,8 @@
 // pages whose fields can't be filled: the host copies those itself, marked as
 // a secret and cleared after a while.
 
+import { signInEnabled } from "./auth-state"
+import { displayIdentity, intent, verbs } from "./ui/intent"
 import { ownVault, type FormsChanged, type PickReply, type PopupForms, type PopupReply, type Status, type StatusChanged } from "./messages"
 import type { Account } from "./protocol"
 import { provider } from "./signin"
@@ -14,7 +16,7 @@ import { offerCard } from "./ui/offer"
 import { passkeyCard } from "./ui/passkey"
 import { recordControl, savingOffLine } from "./ui/site-notes"
 import { cardRow, identityRow, noAddressesRow, type FormRowHost } from "./ui/forms"
-import { animateTo, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
+import { MENU_MOTION, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
 import { appearanceRows } from "./ui/appearance"
 import { signInRow } from "./ui/signin-setting"
 import { iconSettings, onIconSettings, type IconSettings } from "./ui/icon-store"
@@ -36,16 +38,20 @@ let rendered = ""
 let icons: IconSettings = { menu: false, vault: true }
 /** The settings show in place of the site's logins. */
 let settingsOpen = false
-/** The control to give focus back to once the popup has repainted (its data-focus), as a repaint replaces every element. */
+let automatic = false
+let revision = 0
+/** Restore focus by stable key when the corresponding body control changes. */
 let refocus: string | null = null
 /** Settings just opened: its first control takes focus on the next paint. */
 let focusSettings = false
 /** What a screen reader says as it happens ("Copied the username"); outside #app, so a repaint keeps it. */
 const live = h("p", { class: "sr-only", role: "status", "aria-live": "polite" })
 document.body.append(live)
+let liveTimer: ReturnType<typeof setTimeout> | undefined
 function announce(text: string) {
+  clearTimeout(liveTimer)
   live.textContent = ""
-  setTimeout(() => (live.textContent = text), 50)
+  liveTimer = setTimeout(() => (live.textContent = text), 50)
 }
 /** Record: a row in Settings, and a bar under the header while the tab records or has a recording waiting (see ui/site-notes.ts). */
 const record = recordControl(() => tabId, announce)
@@ -71,19 +77,18 @@ function settingsBody(status: Status): HTMLElement {
   done.addEventListener("click", () => {
     settingsOpen = false
     refocus = "settings"
-    paint(painted, true)
+    void showView(true)
   })
   const ver = versionText(status)
   return h(
     "section",
     { class: "site settings" },
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Signing in")),
-    signInRow(announce),
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Appearance")),
-    ...appearanceRows(icons, announce),
-    h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
-    h("div", { class: "section-head" }, h("span", { class: "label" }, "Troubleshooting")),
-    record.row,
+    group("Signing in", "", [signInRow(automatic, announce)]),
+    group("Appearance", "", [
+      ...appearanceRows(icons, announce),
+      h("p", { class: "hint" }, "Well-known sites' marks come from Simple Icons, bundled; they're their owners' trademarks."),
+    ]),
+    group("Troubleshooting", "", [record.row]),
     h("div", { class: "buttons settings-foot" }, ver ? h("span", { class: "mono faint settings-version" }, ver) : h("span"), done),
   )
 }
@@ -187,7 +192,7 @@ function openHelpNote(why?: string): HTMLElement {
 
 /** A screen for a status that isn't ready: its title says the status (the header doesn't repeat it), a line, and its one action. */
 function state(title: string, ...body: Array<Node | string | null>): HTMLElement {
-  return h("section", { class: "state" }, h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
+  return h("section", { class: "state tray" }, h("h2", {}, title), ...body.filter((b): b is Node | string => b !== null))
 }
 
 function para(...parts: Array<Node | string>): HTMLElement {
@@ -257,10 +262,12 @@ function openButton(primary: boolean): HTMLElement {
   return b
 }
 
-function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = false): HTMLElement {
+function accountRow(a: Account, reply: PopupReply, primary: () => boolean, index = 0, multiVault = false): HTMLElement {
   // One that signs in with another account and has no password has nothing to fill.
   const fillable = a.hasPassword || !a.signIn
-  const fill = h("button", { class: `btn${primary() ? " primary" : ""}`, type: "button" }, fillable ? "Fill" : "Sign in")
+  const action = intent(fillable ? { account: a } : { provider: a }, new Set(reply.signsIn))
+  const expected = reply.documentId && reply.origin ? { documentId: reply.documentId, origin: reply.origin, submit: action === "signIn" } : undefined
+  const fill = h("button", { class: `btn${primary() ? " primary" : ""}`, type: "button" }, verbs[action])
   const copy = h(
     "button",
     {
@@ -271,17 +278,19 @@ function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = 
     },
     icon("copy"),
   )
-  if (!a.username) copy.setAttribute("disabled", "")
+  copy.dataset.focus = `copy-${a.ref}`
+  fill.dataset.focus = `pick-${a.ref}`
+  fill.setAttribute("aria-label", `${verbs[action]} · ${displayIdentity(a)}`)
   // "Sign in with Google · alex@gmail.com" for a login that signs in with another account.
   const via = a.signIn ? `Sign in with ${provider(a.signIn.provider).name}${a.signIn.account ? ` · ${a.signIn.account}` : ""}` : ""
   const vault = multiVault ? a.vault : ""
-  const sub = via && !a.hasPassword ? [vault, via].filter(Boolean).join(" · ") : [a.username || "No username", vault, a.hasTotp ? "2FA" : "", via].filter(Boolean).join(" · ")
+  const sub = via && !a.hasPassword ? [vault, via].filter(Boolean).join(" · ") : [a.username ? a.title : "No username", vault, a.hasTotp ? "2FA" : "", via].filter(Boolean).join(" · ")
   const row = h(
     "div",
     { class: "account" },
     tileFor(a, index),
-    h("div", { class: "account-text" }, h("div", { class: "account-title" }, a.title), h("div", { class: "account-sub" }, sub)),
-    copy,
+    h("div", { class: "account-text" }, h("div", { class: "account-title", title: displayIdentity(a) }, displayIdentity(a)), h("div", { class: "account-sub", title: sub }, sub)),
+    a.username ? copy : null,
     fill,
   )
   copy.addEventListener("click", async () => {
@@ -293,10 +302,14 @@ function accountRow(a: Account, primary: () => boolean, index = 0, multiVault = 
   fill.addEventListener("click", async () => {
     if (tabId === undefined) return
     fill.setAttribute("disabled", "")
-    const reply = await send<PickReply>({ type: fillable ? "db:popup-fill" : "db:popup-signin", tabId, ref: a.ref })
+    fill.textContent = action === "fill" ? "Filling…" : "Signing in…"
+    const reply = await send<PickReply>(fillable ? { type: "db:popup-fill", tabId, ref: a.ref, expected } : { type: "db:popup-signin", tabId, ref: a.ref })
+    fill.textContent = verbs[action]
     if (reply?.ok) return window.close()
     fill.removeAttribute("disabled")
     showError(reply?.message || "Couldn't fill.")
+    const error = document.getElementById("error")
+    if (error && row.isConnected) row.after(error)
   })
   return row
 }
@@ -330,6 +343,34 @@ const formRows: FormRowHost = {
 }
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
 
+let filter = ""
+let filterScope = ""
+function loginGroup(reply: PopupReply, primary: () => boolean, multiVault: boolean) {
+  const rows = reply.accounts.map((a, i) => accountRow(a, reply, primary, i, multiVault))
+  const section = group("Logins", "", rows)
+  if (rows.length <= 5) return section
+  const search = h("input", { type: "search", class: "site-filter", placeholder: "Filter this site", "aria-label": "Filter this site", "data-focus": "filter" })
+  const empty = h("p", { class: "empty", role: "status" }, "No matching logins")
+  const primaryRow = rows.some(row => row.querySelector(".primary"))
+  const update = () => {
+    filter = search.value
+    const query = filter.trim().toLowerCase()
+    let found = false
+    for (const row of rows) {
+      row.hidden = !row.querySelector(".account-text")?.textContent?.toLowerCase().includes(query)
+      row.querySelector(".btn")?.classList.toggle("primary", primaryRow && !row.hidden && !found)
+      if (!row.hidden) found = true
+    }
+    empty.hidden = found
+  }
+  section.querySelector(".list")!.before(search)
+  section.querySelector(".tray")!.append(empty)
+  search.value = filter
+  search.addEventListener("input", update)
+  update()
+  return section
+}
+
 /** A named list of rows; `aside`: what its head says on the right ("Into Stripe"). */
 function group(label: string, aside: string, rows: HTMLElement[], asideId?: string): HTMLElement {
   const showAside = Boolean(aside || asideId)
@@ -342,7 +383,7 @@ function group(label: string, aside: string, rows: HTMLElement[], asideId?: stri
       h("span", { class: "label" }, label),
       showAside ? h("span", { class: "mono muted", ...(asideId ? { id: asideId, "data-rest": aside } : {}) }, aside) : null,
     ),
-    h("div", { class: "list" }, ...rows),
+    h("div", { class: "tray" }, h("div", { class: "list" }, ...rows)),
   )
 }
 
@@ -377,7 +418,7 @@ function siteBody(reply: PopupReply): HTMLElement | null {
   }
   const logins = () =>
     reply.accounts.length
-      ? [group("Logins", "", reply.accounts.map((a, i) => accountRow(a, primary, i, multiVault))), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
+      ? [loginGroup(reply, primary, multiVault), reply.accounts.some((a) => a.recipe) ? resetLearnedButton() : null]
       : // A checkout's cards or an active first-login save offer say enough on their own.
         checkout || reply.offer
         ? []
@@ -385,9 +426,11 @@ function siteBody(reply: PopupReply): HTMLElement | null {
             h(
               "div",
               { class: "group group-empty" },
-              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins"), h("span", { class: "empty" }, "None saved")),
-              // Alone in the popup, it says what saving one takes; over cards and addresses, the line is enough.
-              hasForms ? null : h("p", { class: "empty-hint" }, "Sign in and Deadbolt offers to save it."),
+              h("div", { class: "section-head" }, h("span", { class: "label" }, "Logins")),
+              h("div", { class: "tray" },
+                h("span", { class: "empty" }, "None saved"),
+                hasForms ? null : h("p", { class: "empty-hint" }, "Sign in and Deadbolt offers to save it."),
+              ),
             ),
           ]
   const cards = () =>
@@ -451,30 +494,102 @@ function settingsButton(): HTMLElement {
     // gear its focus back.
     refocus = opening ? null : "settings"
     focusSettings = opening
-    paint(painted, true)
+    void showView(true)
   })
   return b
 }
 
+// A local Settings switch must not cancel the initial vault load or
+// trigger another one. Only a newer load supersedes its reply.
 let generation = 0
-async function render(changed = false) {
+async function render(changed = false, snapshot?: PopupReply) {
   const request = ++generation
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
   if (request !== generation) return
-  tabId = tab?.id
+  const id = tab?.id
+  const reply = snapshot ?? (id === undefined ? null : await send<PopupReply>({ type: "db:popup-load", tabId: id }))
+  if (request !== generation) return
+  tabId = id
   void record.refresh()
-  const reply = tabId === undefined ? null : await send<PopupReply>({ type: "db:popup-load", tabId })
-  if (request === generation) paint(reply, changed)
+  painted = reply
+  await showView(changed)
 }
 
-/** What was last painted, for a repaint that asks the background nothing. */
+async function showView(changed: boolean) {
+  const request = ++revision
+  // Resolve all three switches before the first Settings paint.
+  if (settingsOpen) {
+    const [enabled, appearance] = await Promise.all([signInEnabled(), iconSettings()])
+    if (revision !== request) return
+    automatic = enabled
+    icons = appearance
+  }
+  paint(painted, changed)
+}
+
+/**
+ * Swap whole columns, including the footer. Both sample one spring: the
+ * outgoing ink reaches zero at the exact offset where the new ink starts.
+ * The band and its controls are outside this coordinate system.
+ */
+function switchView(old: HTMLElement, view: HTMLElement) {
+  const dir = settingsOpen ? 1 : -1
+  const reduced = reducedMotion()
+  const clock = timing(MENU_MOTION.toolbar)
+  const cut = 0.46
+  const travel = reduced ? 0 : dir * 12
+  const { height } = old.getBoundingClientRect()
+  const previous = root.querySelector<HTMLElement>(".view-exit")
+  // On an immediate reversal the column we're returning to can still be
+  // the one on screen. Continue from its current pose instead of flashing.
+  const pose = (el: HTMLElement) => {
+    const { opacity, translate } = getComputedStyle(el)
+    return { opacity: Number(opacity), translate }
+  }
+  const returning = previous && pose(previous)
+  previous?.remove()
+  const from = pose(old)
+  for (const a of old.getAnimations()) a.cancel()
+  // Keep the outgoing tray mounted: reattaching it restarts the copy
+  // icons' entrance animation and loses the list's scroll position.
+  old.inert = true
+  old.className = "view-exit"
+  old.before(view)
+  window.scrollTo(0, 0)
+  const box = view.getBoundingClientRect()
+  const rest = { opacity: 1, translate: "0px" }
+  if (returning?.opacity) {
+    old.remove()
+    view.animate([returning, rest], clock)
+  } else {
+    old.style.top = `${box.top - root.getBoundingClientRect().top}px`
+    const out = { opacity: 0, translate: `${-travel}px` }
+    const into = { opacity: 0, translate: `${travel}px` }
+    const exit = old.animate([{ ...from, easing: "ease-in" }, { ...out, offset: cut }, out], { ...clock, fill: "both" })
+    const remove = () => old.remove()
+    exit.finished.then(remove, remove)
+    view.animate([into, { ...into, offset: cut, easing: "ease-out" }, rest], clock)
+  }
+  if (height !== box.height) {
+    // Grow before the taller column arrives, contract only after it leaves.
+    // The Done button should never straddle the lower edge of the window.
+    const bound = height < box.height ? "maxHeight" : "minHeight"
+    const start = { [bound]: `${height}px` }
+    const end = { [bound]: `${box.height}px` }
+    const frames = height < box.height
+      ? [{ ...start, easing: "ease-in-out" }, { ...end, offset: cut }, end]
+      : [start, { ...start, offset: cut, easing: "ease-in-out" }, end]
+    view.animate(reduced ? [start, { ...start, offset: cut }, { ...end, offset: cut }, end] : frames, clock)
+  }
+}
+
+/** Latest vault snapshot, also used for local navigation. */
 let painted: PopupReply | null = null
 let paintedState: Status["state"] = "connecting"
 let paintedSettings = false
 
 function paint(reply: PopupReply | null, changed: boolean) {
   const status: Status = reply?.status ?? { state: "disconnected", message: "The extension's background worker didn't answer." }
-  const loading = paintedState === "connecting" && !paintedSettings
   painted = reply
   paintedState = status.state
   // Said of another state: Deadbolt has moved on since.
@@ -483,12 +598,18 @@ function paint(reply: PopupReply | null, changed: boolean) {
   // Status pushes re-render; skip it when nothing visible changed. The tab and
   // the page's host count: switching tabs, or a host-only page (no site yet),
   // is another popup's worth of rows.
-  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
+  const key = JSON.stringify([tabId, status, reply?.site, reply?.host, reply?.accounts, reply?.signsIn, reply?.documentId, automatic, reply?.forms, reply?.unfillable, reply?.unreachable, reply?.error, reply?.offer, reply?.passkey, reply?.savingOff, settingsOpen, icons.menu, icons.vault, openHelp])
   if (key === rendered && !changed) return
-  const first = rendered === "" || loading
-  const switchedView = !first && settingsOpen !== paintedSettings
+  const previous = root.querySelector<HTMLElement>(".view")
+  const switchedView = previous && settingsOpen !== paintedSettings && typeof previous.animate === "function"
   paintedSettings = settingsOpen
   rendered = key
+  const scope = JSON.stringify([tabId, reply?.site, status.state])
+  if (scope !== filterScope) filter = ""
+  filterScope = scope
+  const focused = document.activeElement
+  const selection = focused instanceof HTMLInputElement && focused.type === "search" ? [focused.selectionStart, focused.selectionEnd] : null
+  refocus ??= (focused as HTMLElement | null)?.dataset.focus ?? null
   // Built only for a paint that happens: Settings takes Record's one row, and a login's tile its one reveal.
   const body = settingsOpen ? settingsBody(status) : (statusBody(status) ?? (reply ? siteBody(reply) : null))
 
@@ -500,14 +621,21 @@ function paint(reply: PopupReply | null, changed: boolean) {
   const open = canOpen ? h("button", { class: "link", type: "button" }, "Open Deadbolt", icon("arrow")) : null
   open?.addEventListener("click", () => void openApp())
   // The header names the site while ready; any other status is the body's title.
-  const hostLabel = !settingsOpen && status.state === "ready" && !reply?.unfillable && !reply?.passkey ? reply?.site || reply?.host || "" : ""
-  const topAside = hostLabel ? h("span", { class: "top-site" }, hostLabel) : null
-
-  const oldBody = root.querySelector<HTMLElement>(".body")
-  const oldTop = oldBody?.offsetTop ?? 0
-  const prevScrollY = switchedView ? window.scrollY : 0
-  // Re-attaching oldBody resets its scrollable lists' scrollTop to 0 unless saved.
-  const oldListScrolls = oldBody ? [...oldBody.querySelectorAll<HTMLElement>(".list")].map((el) => [el, el.scrollTop] as const) : []
+  const hostLabel = status.state === "ready" && !reply?.unfillable ? reply?.passkey?.rpId || reply?.site || reply?.host || "" : ""
+  // The header and recording controls have a lifetime independent of page reports.
+  let header = root.querySelector<HTMLElement>(".top")
+  if (!header) {
+    header = h("header", { class: "top" }, h("span", { class: "logo", "aria-hidden": "true" }, icon("keyhole")), h("h1", { class: "brand" }, "Deadbolt"), h("span", { class: "top-site" }), settingsButton())
+    root.append(header, record.bar)
+  }
+  const aside = header.querySelector<HTMLElement>(".top-site")!
+  aside.textContent = hostLabel
+  aside.hidden = !hostLabel
+  const gear = header.querySelector("button")!
+  gear.classList.toggle("on", settingsOpen)
+  gear.setAttribute("aria-pressed", String(settingsOpen))
+  const scrolls = new Map(Array.from(root.querySelectorAll<HTMLElement>(".group"), group =>
+    [group.querySelector(".label")?.textContent, group.querySelector(".list")?.scrollTop ?? 0] as const))
   const body2 = h(
     "div",
     { class: "body" },
@@ -525,38 +653,31 @@ function paint(reply: PopupReply | null, changed: boolean) {
             DEADBOLT_NATIVE && openHelp ? openHelpNote(openHelp.why) : null,
           ]),
   )
-  root.replaceChildren(
-    h("header", { class: "top" }, h("span", { class: "logo", "aria-hidden": "true" }, icon("keyhole")), h("h1", { class: "brand" }, "Deadbolt"), topAside, settingsButton()),
-    record.bar,
-    ...(reply?.unreachable && !settingsOpen ? [refreshBar()] : []),
-    body2,
-    ...(open ? [h("footer", { class: "bottom" }, open)] : []),
-    ...(ownVault(status) && status.state === "ready" && !settingsOpen ? [deviceFooter(() => void render(true))] : []),
-  )
-  if (switchedView && prevScrollY > 0 && typeof window.scrollTo === "function") window.scrollTo(0, 0)
-  // Keyboard focus stays on the button that repainted the popup, not on the page's body.
-  if (refocus) root.querySelector<HTMLElement>(`[data-focus="${refocus}"]`)?.focus({ preventScroll: true })
+  const view = previous && !switchedView ? previous : h("div", { class: "view" })
+  view.replaceChildren()
+  if (reply?.unreachable && !settingsOpen) view.append(refreshBar())
+  view.append(body2)
+  if (open) view.append(h("footer", { class: "bottom" }, open))
+  if (ownVault(status) && status.state === "ready" && !settingsOpen) view.append(deviceFooter(() => void render(true)))
+  if (switchedView) switchView(previous, view)
+  else {
+    if (!previous) root.append(view)
+    for (const group of body2.querySelectorAll<HTMLElement>(".group")) {
+      const list = group.querySelector(".list")
+      if (list) list.scrollTop = scrolls.get(group.querySelector(".label")?.textContent) ?? 0
+    }
+  }
+  if (refocus) {
+    const control = root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(refocus)}"]`)
+    control?.focus({ preventScroll: true })
+    if (selection && control instanceof HTMLInputElement) control.setSelectionRange(selection[0], selection[1])
+  }
   refocus = null
   // Settings opens on its first control, so the keys work at once.
   if (focusSettings) {
     focusSettings = false
     root.querySelector<HTMLElement>(".settings input, .settings button")?.focus({ preventScroll: true })
   }
-  // The first paint is at rest. After that, a whole new state is softened:
-  // the old one blurs, shrinks and fades out over the new one as it comes in,
-  // on the same frame, never waiting for the exit.
-  if (first || !oldBody) return
-  oldBody.classList.add("leaving")
-  oldBody.style.top = `${oldTop - prevScrollY}px`
-  root.append(oldBody)
-  for (const [el, top] of oldListScrolls) if (top > 0) el.scrollTop = top
-  const out = animateTo(oldBody, reducedMotion() ? { opacity: "0" } : { opacity: "0", filter: "blur(4px)", transform: "scale(0.96)" }, 0.25, { fill: false })
-  if (out) out.finished.then(() => oldBody.remove(), () => oldBody.remove())
-  else oldBody.remove()
-  body2.animate(
-    reducedMotion() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, filter: "blur(4px)", transform: "scale(0.96)" }, { opacity: 1, filter: "blur(0px)", transform: "none" }],
-    timing(0.3),
-  )
 }
 
 // The settings, here or in another popup, show at once; a switch toggled here keeps its focus through the repaint.
@@ -568,22 +689,38 @@ onIconSettings((now) => {
 // And the page's fields: a card form a checkout draws while the popup is open gets its Fill.
 chrome.runtime.onMessage.addListener((message: StatusChanged | FormsChanged | { type: "pk:changed"; tabId: number }) => {
   if (message?.type === "pk:changed" && message.tabId === tabId && document.querySelector(".passkey-prompt")) return window.close()
-  if (message?.type === "db:status" || (message?.type === "db:forms-changed" && message.tabId === tabId)) void render()
+  if (message?.type === "db:status") {
+    const { status } = message
+    // A popup load asks the native helper to reconnect. A failed connection
+    // broadcasts this very status before the load returns; use it directly.
+    if (DEADBOLT_NATIVE && (status.state === "not-installed" || status.state === "disconnected"))
+      return void render(false, { status, accounts: [] })
+    void render()
+  } else if (message?.type === "db:forms-changed" && message.tabId === tabId) void render()
 })
 
 // Escape closes Settings and gives the gear its focus back, as Done does.
 document.addEventListener("keydown", (event) => {
+  if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement)) {
+    const input = root.querySelector<HTMLInputElement>(".site-filter")
+    if (input) {
+      event.preventDefault()
+      input.focus()
+    }
+  }
   if (event.key !== "Escape" || !settingsOpen) return
   event.preventDefault()
+  root.querySelector<HTMLButtonElement>('[data-focus="settings"]')?.focus({ preventScroll: true })
+  focusSettings = false
   settingsOpen = false
   refocus = "settings"
-  paint(painted, true)
+  void showView(true)
 })
 
 // The chrome and settings are usable while the local vault wakes up.
 if (!DEADBOLT_NATIVE) paint({ status: { state: "connecting" }, accounts: [] }, false)
 void iconSettings().then((now) => {
   icons = now
-  if (paintedState === "ready") paint(painted, false)
+  if (paintedState === "ready" && !settingsOpen) void showView(false)
 })
 void render()

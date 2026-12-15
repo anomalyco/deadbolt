@@ -297,7 +297,7 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       await c.page.waitForSelector("#password", { state: "visible" })
       // The password box wasn't showing at the pick, so the pick can't fill it; its own menu, narrowed to the username, does.
       const menu = await menuOn(c, "#password")
-      const rows = menu ? await menu.locator("button.row .sub").allTextContents() : []
+      const rows = menu ? await menu.locator("button.row .title").allTextContents() : []
       c.ok(rows.length === 1 && rows[0] === ALEX, `the revealed password box's menu has just that login (${rows.join(", ")})`)
       if (menu) await menu.locator("button.row").first().click()
       c.ok(await filledWith(c.page, "#password", KIT_PASSWORD), "and fills it")
@@ -547,7 +547,7 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       await typeInto(c, "#email", "fresh@acme.test")
       const menu = await menuOn(c, "#new-password")
       const title = menu ? await menu.locator("button.row .title").first().textContent() : ""
-      c.ok(title === "Use a strong password", `the new password offers the generator (${title})`)
+      c.ok(title === "Generate and fill", `the new password offers the generator (${title})`)
       if (menu) await menu.locator("button.row").first().click()
       const made = await wait("both boxes fill", async () => {
         const v = await value(c.page, "#new-password")
@@ -567,7 +567,7 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       c.ok((await value(c.page, "#new")) === "" && (await value(c.page, "#confirm")) === "", "and not into the new boxes")
       const menu = await menuOn(c, "#new")
       const title = menu ? await menu.locator("button.row .title").first().textContent() : ""
-      c.ok(title === "Use a strong password", `the new password offers the generator (${title})`)
+      c.ok(title === "Generate and fill", `the new password offers the generator (${title})`)
       if (menu) await menu.locator("button.row").first().click()
       const made = await wait("new and confirm fill", async () => {
         const v = await value(c.page, "#new")
@@ -588,7 +588,7 @@ export function gauntletScenarios<R extends GauntletRun>(h: Harness<R>): { scena
       await reported(c.run, "/gauntlet/reset/new")
       const menu = await menuOn(c, "#new-password")
       const title = menu ? await menu.locator("button.row .title").first().textContent() : ""
-      c.ok(title === "Use a strong password", `the reset's new password offers the generator (${title})`)
+      c.ok(title === "Generate and fill", `the reset's new password offers the generator (${title})`)
       if (menu) await menu.locator("button.row").first().click()
       const made = await wait("both boxes fill", async () => {
         const v = await value(c.page, "#new-password")

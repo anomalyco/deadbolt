@@ -2,6 +2,7 @@
 // copyable), and adding, editing and deleting one. A password made here is
 // the vault's generator's.
 
+import { confirmAction } from "../ui/destructive"
 import { h } from "../ui/dom"
 import { ask, type Field, type Item, type KindSchema } from "./request"
 import { announce, button, field, heading, note, secretInput, textInput } from "./ui"
@@ -49,29 +50,33 @@ export class Items {
       const login = (await kinds()).find((k) => k.kind === "login")
       if (login) this.go({ kind: "edit", schema: login })
     })
-    const list = h("div", { class: "list", role: "list" })
+    const list = h("ul", { class: "list" })
+    let revision = 0
     const fill = async () => {
+      const current = ++revision
       let items: Item[] = []
       try {
         items = (await ask<{ items: Item[] }>("items", { query: this.query })).items
       } catch (err) {
-        list.replaceChildren(h("p", { class: "empty" }, (err as Error).message))
+        if (current === revision) list.replaceChildren(h("li", { class: "empty" }, (err as Error).message))
         return
       }
+      if (revision !== current || !list.isConnected) return
       if (!items.length) {
-        list.replaceChildren(h("p", { class: "empty" }, this.query ? "Nothing matches." : "Nothing here yet. Logins you save in the browser land here, and so does everything your other devices hold."))
+        list.replaceChildren(h("li", { class: "empty" }, this.query ? "No matching items." : "Nothing here yet. Logins you save in the browser land here, and so does everything your other devices hold."))
         return
       }
       list.replaceChildren(
         ...items.map((item) => {
-          const row = h("button", { class: "item", type: "button", role: "listitem" }, h("span", { class: "text" }, h("span", { class: "title" }, item.label), h("span", { class: "detail" }, item.detail ?? item.kind)))
+          const row = h("button", { class: "item", type: "button" }, h("span", { class: "text" }, h("span", { class: "title" }, item.label), h("span", { class: "detail" }, item.detail ?? item.kind)))
           row.addEventListener("click", () => this.go({ kind: "item", id: item.id }))
-          return row
+          return h("li", {}, row)
         }),
       )
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     input.addEventListener("input", () => {
+      revision++
       this.query = input.value
       clearTimeout(timer)
       timer = setTimeout(() => void fill(), 120)
@@ -95,16 +100,16 @@ export class Items {
       if (schema) this.go({ kind: "edit", schema, item })
     })
     const remove = h("button", { class: "btn danger", type: "button" }, "Delete")
-    remove.addEventListener("click", async () => {
-      if (!confirm(`Delete ${item.label}? It moves to Recently Deleted on every device.`)) return
-      await ask("item-remove", { id: item.id }).catch(() => null)
+    confirmAction(remove, `Delete ${item.label}? It moves to Recently Deleted on every device.`, `Delete ${item.kind}`, async () => {
+      await ask("item-remove", { id: item.id })
       this.go({ kind: "list" })
     })
     const fields = item.fields.filter((f) => f.value !== "").map((f) => fieldRow(f))
     this.pane.replaceChildren(
-      h("div", { class: "toolbar" }, back, h("span", { class: "spacer" }), edit, remove),
+      h("div", { class: "toolbar" }, back, h("span", { class: "spacer" }), edit),
       heading(item.label, item.kind),
       h("div", { class: "detail-fields" }, ...(fields.length ? fields : [h("p", { class: "muted" }, "No fields.")])),
+      h("div", { class: "row-actions" }, remove),
     )
   }
 

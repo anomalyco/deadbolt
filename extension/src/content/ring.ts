@@ -6,19 +6,19 @@
 // clicks through, follows the target as the page lays out, and goes on any
 // click, Escape, the target scrolling away, or after a few seconds.
 
+import { geometry } from "../ui/geometry.generated"
 import { reducedMotion, timing } from "../ui/motion"
 import { important } from "./inline/dom"
+import { pagePill } from "./page-pill"
 import { markOwnHost } from "./shadow"
 
 const STAYS_MS = 10_000
-const BRAND = "#f02e29"
+const GAP = 10
 
 let host: HTMLElement | null = null
 let raf = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let off: (() => void) | null = null
-
-const KEYHOLE = `<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><circle cx="12" cy="8.6" r="4.1" fill="${BRAND}"/><path d="M10.4 11.4h3.2l1.5 7.5H8.9Z" fill="${BRAND}"/></svg>`
 
 export function hideRing() {
   cancelAnimationFrame(raf)
@@ -32,7 +32,6 @@ export function hideRing() {
 /** Rings `target` with a pill saying `label` (generic: the page may read nothing new from it). */
 export function showRing(target: Element, label: string) {
   hideRing()
-  const dark = matchMedia("(prefers-color-scheme: dark)").matches
   const r0 = target.getBoundingClientRect()
   if (r0.bottom < 0 || r0.top > innerHeight || r0.right < 0 || r0.left > innerWidth) target.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" })
 
@@ -41,12 +40,12 @@ export function showRing(target: Element, label: string) {
   markOwnHost(host)
   const root = host.attachShadow({ mode: "closed" })
   const ring = document.createElement("div")
-  const pill = document.createElement("div")
+  const { pill, label: text, colors, dark } = pagePill()
+  text.textContent = label
+  pill.style.maxWidth = "calc(100vw - 8px)"
   const radius = Math.max(10, (parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0) + 4)
-  ring.style.cssText = `position:fixed;box-sizing:border-box;border:2px solid ${BRAND};border-radius:${radius}px;box-shadow:0 0 0 4px rgb(240 46 41 / ${dark ? 30 : 18}%);pointer-events:none;`
-  pill.style.cssText = `position:fixed;display:flex;align-items:center;gap:6px;height:24px;padding:0 10px 0 8px;border-radius:12px;font:500 12px/16px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;white-space:nowrap;pointer-events:none;${dark ? "background:#161616;color:#fafafa;box-shadow:0 0 0 0.5px rgb(255 255 255 / 14%),0 4px 12px rgb(0 0 0 / 50%);" : "background:#fff;color:#161616;box-shadow:0 0 0 0.5px rgb(0 0 0 / 12%),0 4px 12px rgb(0 0 0 / 12%);"}`
-  pill.innerHTML = KEYHOLE
-  pill.append(document.createTextNode(label))
+  const halo = `color-mix(in srgb, ${colors.keyhole} ${dark ? 30 : 18}%, transparent)`
+  ring.style.cssText = `position:fixed;box-sizing:border-box;border:2px solid ${colors.keyhole};border-radius:${radius}px;box-shadow:0 0 0 4px ${halo};pointer-events:none;`
   root.append(ring, pill)
   document.documentElement.append(host)
 
@@ -62,8 +61,8 @@ export function showRing(target: Element, label: string) {
     ring.style.top = `${r.top - 4}px`
     ring.style.width = `${r.width + 8}px`
     ring.style.height = `${r.height + 8}px`
-    const above = r.top - 34 > 4
-    pill.style.top = `${above ? r.top - 34 : r.bottom + 10}px`
+    const above = r.top - geometry.chip.height - GAP
+    pill.style.top = `${above > 4 ? above : r.bottom + GAP}px`
     pill.style.left = `${Math.max(4, Math.min(r.right + 4 - pill.offsetWidth, innerWidth - pill.offsetWidth - 4))}px`
     raf = requestAnimationFrame(place)
   }

@@ -424,6 +424,20 @@ describe("menu tokens", () => {
     expect(fills()).toHaveLength(1)
   })
 
+  test.each([false, true])("a passkey pick keeps a resize-only pill unless another prompt takes over (handoff: %s)", async (handoff) => {
+    autofill = new Autofill(host.host, {
+      menuPasskeys: () => [{ ref: "passkey", vault: "Personal" }],
+      menuPick: async () => handoff ? { ok: true, continues: true } : { ok: true },
+    })
+    const token = await menu()
+    await autofill.menuLoad(token, menuSender(), SITE)
+    await autofill.menuPick(token, "passkey", menuSender())
+    expect(delivered("db:close-menu")).toHaveLength(handoff ? 1 : 0)
+    await autofill.menuResize(token, 26, menuSender(), 101, "pill")
+    expect(delivered("db:resize-menu")).toHaveLength(handoff ? 0 : 1)
+    expect(await autofill.menuLoad(token, menuSender(), SITE)).toBeNull()
+  })
+
   test("a token used from another tab, another origin's frame, or another extension page is refused", async () => {
     const token = await menu()
     expect(await autofill.menuLoad(token, menuSender({ tab: { id: 2 } as chrome.tabs.Tab }), SITE)).toBeNull()

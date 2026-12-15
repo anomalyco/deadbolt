@@ -27,31 +27,37 @@ afterAll(() => {
 })
 
 describe("the shell's sizes", () => {
-  const css = readFileSync(join(import.meta.dir, "../static/menu.css"), "utf8")
+  const tokens = readFileSync(join(import.meta.dir, "../static/theme.generated.css"), "utf8")
+  const css = ["theme.css", "menu.css"].map(file => readFileSync(join(import.meta.dir, "../static", file), "utf8")).join("\n").replace(/var\((--size-[\w-]+)\)/g, (v, name) =>
+    tokens.match(new RegExp(name + ": (.+?);"))?.[1] ?? v,
+  )
   /** The declarations of the rule for exactly `selector`. */
-  const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
+  const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:,\\n[^{]+)? \\{([^}]*)\\}`))?.[1] ?? ""
   const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?\\d+)(?:px)?(?=;|\\s|$)`))?.[1])
 
-  test("the content script guesses the offer at rest: the card round one row, as wide and as round as the frame asks for", () => {
-    const card = rule(".surface.universal:not(.folded)")
-    expect(SIGNIN_GUESS).toEqual({ width: CORNER_WIDTH, height: 2 * px(card, "padding") + px(rule(".universal .band"), "height") + CORNER_ROW })
-    expect(SIGNIN_GUESS).toEqual({ width: 300, height: 84 })
-    expect(px(card, "border-radius")).toBe(CORNER_RADIUS)
+  test("the first frame fits a single login between the band and the lower contour", () => {
+    const band = px(rule(".band"), "height")
+    const tray = px(rule(".tray"), "padding")
+    expect(band + CORNER_ROW + 3 * tray).toBe(SIGNIN_GUESS.height)
+    expect(SIGNIN_GUESS.width).toBe(CORNER_WIDTH)
     expect(DOM_CORNER_RADIUS).toBe(CORNER_RADIUS)
-    // The account list under a field keeps its own shell.
     expect(px(rule(".surface"), "border-radius")).toBe(RADIUS)
   })
 
-  test("its corners are concentric: the card's 14px is its rows' 8px plus its 6px inset, and the highlight is the rows' shape", () => {
-    expect(px(rule(".universal .row"), "border-radius") + px(rule(".surface.universal:not(.folded)"), "padding")).toBe(CORNER_RADIUS)
-    expect(px(rule(".universal .highlight"), "border-radius")).toBe(px(rule(".universal .row"), "border-radius"))
-    expect(px(rule(".universal .row"), "height")).toBe(CORNER_ROW)
+  test("the card, tray and highlight are concentric with the field picker", () => {
+    const row = rule(".row")
+    const tray = rule(".tray")
+    const inset = px(tray, "padding")
+    expect(px(row, "border-radius") + inset).toBe(px(tray, "border-radius"))
+    expect(px(tray, "border-radius") + inset).toBe(CORNER_RADIUS)
+    expect(px(rule(".highlight"), "border-radius")).toBe(px(row, "border-radius"))
+    expect(px(row, "height")).toBe(CORNER_ROW)
     expect(px(rule(".universal .rows"), "gap")).toBe(ROW_GAP)
   })
 
   test("two logins or more take two rows' room whatever their count: the frame tells the page only one from more", () => {
     expect(LISTED_HEIGHT).toBe(2 * CORNER_ROW + ROW_GAP)
-    expect(rule(".surface.universal .list")).toContain("padding: 0;")
+    expect(rule(".surface.universal .list")).toContain("max-height: none")
     // Nothing in the stylesheet sizes the list by its rows: the frame does, from LISTED_HEIGHT (menu.ts cornerHeight).
     expect(css).not.toMatch(/\.universal[^{]*\.list[^{]*\{[^}]*(?:^|\s)height:/m)
   })
@@ -66,25 +72,12 @@ describe("the shell's sizes", () => {
     expect(cornerWords(login).join(" ")).not.toMatch(/Fills and submits|Sign in as/)
   })
 
-  test("it fills its frame as it springs, a band over its rows; locked, one row with the × beside it", () => {
+  test("the tray follows the moving bottom edge, with one rim and the dismiss action in the band", () => {
     expect(rule(".surface.universal")).toContain("height: 100%")
     for (const selector of [".surface.universal .tray", ".surface.universal .list"]) expect(rule(selector)).toContain("min-height: 0")
+    expect(rule(".surface")).not.toContain("box-shadow")
     expect(rule(".universal .band")).not.toContain("display: none")
-    expect(rule(".universal.locked .band")).toContain("display: none")
-    expect(rule(".universal.locked .signin-dismiss")).toContain("position: absolute")
-    // The locked row stops short of the ×'s target, out to its hit area (both measured from the card's edge): a click on one never lands on the other.
-    const pad = px(rule(".surface.universal:not(.folded)"), "padding")
-    const rowEnds = pad + px(rule(".universal.locked .list"), "margin-right")
-    const x = rule(".universal.locked .signin-dismiss")
-    const [, , , , reach] = rule(".universal.locked .signin-dismiss::before").match(/inset: (-?\d+)px (-?\d+)px (-?\d+)px (-?\d+)px/)!.map(Number)
-    expect(rowEnds).toBeGreaterThanOrEqual(px(x, "right") + px(rule(".signin-dismiss"), "width") - reach)
-    // Centred on the row, not on the card, which a foot under the row makes taller.
-    expect(px(x, "top")).toBe(pad + (px(rule(".universal.locked .row"), "height") - px(rule(".signin-dismiss"), "height")) / 2)
-    expect(x).not.toContain("50%")
-  })
-
-  test("its one edge is the frame's hairline: no shell rim inside it to draw a second ring", () => {
-    expect(rule(".surface.universal:not(.folded)")).toContain("box-shadow: none")
+    expect(css).not.toContain(".universal.locked .signin-dismiss")
   })
 
   test("folded into its pill, it keeps the pill's corners and ground: the card's own apply only unfolded", () => {
@@ -98,36 +91,11 @@ describe("the shell's sizes", () => {
     expect(rule(".universal .list.more-below")).toContain("var(--fade)")
   })
 
-  test("on the lit row the tile rises off the highlight, and the arrow leans only with motion allowed", () => {
-    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .avatar")).toContain("box-shadow: var(--elevation-button)")
-    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.universal \.list:has\(\.highlight:not\(\[hidden\]\)\) \.row\.active \.go \{\s*transform: translateX\(1\.5px\);/)
-  })
-
-  test("the × centres on the rows' trailing arrows, 21px in from the card's edge, and the keyhole's ink sits on the tiles' left edge", () => {
-    const pad = px(rule(".surface.universal:not(.folded)"), "padding")
-    const [, bandRight, bandLeft] = rule(".universal .band").match(/padding: 0 (\d+)px \d+px (\d+)px/) ?? []
-    const [, rowSide] = rule(".universal .row").match(/padding: 0 (\d+)px/) ?? []
+  test("the dismiss target stays in the band, clear of the first account", () => {
     const x = rule(".signin-dismiss")
-    const cross = pad + Number(bandRight) + px(x, "width") / 2
-    const arrow = pad + Number(rowSide) + px(rule(".universal .row .go"), "width") / 2
-    expect(cross).toBe(21)
-    expect(arrow).toBe(cross)
-    // The keyhole's circle starts 7.9 units into its 24-unit box, drawn 12px wide.
-    expect(Math.abs(pad + Number(bandLeft) + (7.9 * 12) / 24 - (pad + Number(rowSide)))).toBeLessThan(0.1)
-    expect([px(x, "width"), px(x, "height"), px(x, "border-radius")]).toEqual([20, 20, 6])
-  })
-
-  test("the lit row's arrow steps up in neutral ink without laggy transitions, keyed to the highlight showing, not to :hover", () => {
-    expect(css).toContain(".universal .list:has(.highlight:not([hidden])) .row.active .go")
-    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .go")).toContain("var(--icon)")
-    expect(rule(".universal .list:has(.highlight:not([hidden])) .row.active .go")).not.toContain("var(--text-success)")
-    expect(rule(".universal .row .go")).not.toContain("transition:")
-    expect(rule(".universal .row .avatar")).not.toContain("transition:")
+    expect(3 + px(rule(".universal .band"), "padding-right") + px(x, "width") / 2).toBe(21)
+    expect(px(x, "height") - 2 * px(rule(".signin-dismiss::before"), "inset")).toBe(28)
     expect(css).not.toContain(".row:hover")
-  })
-
-  test("folding into its pill, nothing in the band is cut at once: it fades with the shell (menu/fold-view.ts)", () => {
-    expect(css).not.toMatch(/\.universal\.folded[^{]*\{[^}]*visibility: hidden/)
   })
 
   test("the ×'s lit state is the frame's own word, not :hover, and Tab skips it for the list", () => {
@@ -146,7 +114,7 @@ describe("the shell's sizes", () => {
     expect(site).toContain("flex: 1")
     expect(site).toContain("text-align: right")
     expect(site).not.toContain("margin-left")
-    expect(rule(".brand")).toContain("flex-shrink: 0")
+    expect(rule(".band .brand")).toContain("display: inline-flex")
     expect(rule(".signin-dismiss")).toContain("flex: none")
   })
 
@@ -269,6 +237,7 @@ describe("a pick from the corner offer", () => {
   let tile: HTMLElement
   let log: string[] = []
   /** What the frame told the content script over its channel. */
+  let revision = 0
   let said: string[] = []
   let answer: (reply: PickReply | null) => void = () => {}
   const sendPick = () => new Promise<PickReply | null>((r) => (answer = r))
@@ -288,7 +257,7 @@ describe("a pick from the corner offer", () => {
       say: (msg) => void entries.push(`say ${msg}`),
     })
     const port = { postMessage: (m: { type: string }) => void said.push(m.type) } as unknown as MessagePort
-    const view = { surface, stage: document.getElementById("stage")!, setMode, report: note("report"), port: () => port }
+    const view = { surface, stage: document.getElementById("stage")!, setMode, report: (n: number) => { revision = n; note("report")() }, port: () => port }
     const row = surface.querySelector<HTMLElement>(".row")!
     return controller.settlePick(foldInto(view, row, t, name), send, { corner: true })
   }
@@ -312,14 +281,16 @@ describe("a pick from the corner offer", () => {
     // Nothing is cut at once: the pill waits, unseen, for the content script to hold still for the fold.
     expect(surface.classList.contains("folded")).toBe(false)
     expect(log).toEqual(["mode pill", "report"])
-    expect(said).toEqual(["db:curtain-lift"])
+    expect(revision).toBeGreaterThan(0)
+    expect(said).toEqual([])
     expect(pill().classList.contains("waiting")).toBe(true)
     expect(pill().querySelector(".pill-label")?.textContent).toBe("Acme")
     // The plan comes: the tile and the name travel, drawn here, and the frame says it's ready.
-    onCurtain(plan)
+    onCurtain(revision, plan)
     expect(said).toContain("db:curtain-ready")
     expect(tile.parentElement?.className).toBe("fold-travel")
-    expect(document.querySelector(".fold-ground")).not.toBeNull()
+    expect(document.querySelector(".fold-ground")).toBe(surface)
+    expect(surface.contains(tile)).toBe(true)
     expect(surface.querySelector<HTMLElement>(".title")?.style.visibility).toBe("hidden")
     expect(ring()).toBeNull()
     // A fast answer frees the list right away, but waits for the landing before lighting the rim.
@@ -329,7 +300,7 @@ describe("a pick from the corner offer", () => {
     expect(surface.querySelector(".pill-glow")).toBeNull()
     expect(pill().classList.contains("ok")).toBe(false)
     // Landed: the pill is laid out as one, on the folded shell.
-    onCurtainEnd()
+    onCurtainEnd(revision)
     await picked
     expect(tile.parentElement).toBe(pill())
     expect(tile.style.position).toBe("")
@@ -353,8 +324,8 @@ describe("a pick from the corner offer", () => {
 
   test("a slow answer rings the landed tile as a field's chip does; it closes green, then the check comes, with no rim of the pill's own", async () => {
     const picked = pickCorner(tile, "Acme", sendPick)
-    onCurtain(plan)
-    onCurtainEnd()
+    onCurtain(revision, plan)
+    onCurtainEnd(revision)
     // Landed, and no answer past WAITS_MS (220ms): the tile is ringed, a rounded rect round it.
     await sleep(270)
     expect(tile.querySelector(".ring:not(.ok) rect.ring-track")).not.toBeNull()
@@ -371,8 +342,8 @@ describe("a pick from the corner offer", () => {
 
   test("a pick its page no longer wants stops its ring as the pill goes", async () => {
     const picked = pickCorner(tile, "Acme", sendPick)
-    onCurtain(plan)
-    onCurtainEnd()
+    onCurtain(revision, plan)
+    onCurtainEnd(revision)
     await sleep(270)
     expect(tile.querySelector(".ring")).not.toBeNull()
     answer(null)
@@ -385,17 +356,17 @@ describe("a pick from the corner offer", () => {
 
   test("a fill that didn't land waits for the fold too, then says so in the pill in red", async () => {
     const picked = pickCorner(tile, "Acme", sendPick)
-    onCurtain(plan)
+    onCurtain(revision, plan)
     answer({ ok: false, message: "The page changed. Nothing was filled." })
     await sleep(20)
     expect(surface.querySelector(".pill-glow")).toBeNull()
-    onCurtainEnd()
+    onCurtainEnd(revision)
     await picked
     expect(surface.querySelector(".pill-glow.failed")).not.toBeNull()
     expect(log).toContain("say The page changed. Nothing was filled.")
     await sleep(350)
     const label = pill().querySelector<HTMLElement>(".pill-label")!
-    expect(label.dataset.text).toBe("Couldn't fill")
+    expect(label.dataset.text).toBe("Failed · Dismiss")
     expect(label.title).toBe("The page changed. Nothing was filled.")
     expect(pill().classList.contains("failed")).toBe(true)
     expect(pill().classList.contains("ok")).toBe(false)
@@ -433,8 +404,8 @@ describe("a pick from the corner offer", () => {
 
   test("a row with no tile gets the login's letter on its pill, for the check to sit on", async () => {
     const picked = pickCorner(null, "Acme", sendPick)
-    onCurtain(plan)
-    onCurtainEnd()
+    onCurtain(revision, plan)
+    onCurtainEnd(revision)
     const letter = pill().querySelector<HTMLElement>(".avatar")
     expect(letter?.textContent).toBe("A")
     expect(letter).not.toBe(tile)
@@ -449,7 +420,7 @@ describe("a pick from the corner offer", () => {
     surface,
     stage: document.getElementById("stage")!,
     setMode: () => {},
-    report: () => {},
+    report: (n) => { revision = n },
     port: () => ({ postMessage: (m: { type: string }) => void said.push(m.type) }) as unknown as MessagePort,
   })
   const row = () => surface.querySelector<HTMLElement>(".row")!
@@ -462,7 +433,7 @@ describe("a pick from the corner offer", () => {
     expect(Math.max(48, room) + CHIP.padLeft + CHIP.tile + CHIP.gap + CHIP.padRight).toBe(CORNER_WIDTH)
     expect(pill().classList.contains("corner")).toBe(true)
     expect(pill().querySelector(".pill-mark")).toBeNull()
-    onCurtainEnd()
+    onCurtainEnd(revision)
   })
 
   test("a second pick while one still folds lands the first, and only the second draws", async () => {
@@ -471,16 +442,16 @@ describe("a pick from the corner offer", () => {
     const second = foldInto(view(), row(), null, "Other")
     await first.landed
     expect(firstPill.classList.contains("waiting")).toBe(false)
-    onCurtain(plan)
+    onCurtain(revision, plan)
     expect(said.filter((m) => m === "db:curtain-ready").length).toBe(1)
     expect(document.querySelectorAll(".fold-travel").length).toBe(1)
-    onCurtainEnd()
+    onCurtainEnd(revision)
     await second.landed
   })
 
   test("with reduced motion the picked row fades out whole where it is, while its tile and the pill's name fade in where they rest", () => {
     foldInto(view(), row(), tile, "Acme")
-    onCurtain({ ...plan, reduced: true })
+    onCurtain(revision, { ...plan, reduced: true })
     const travel = document.querySelector<HTMLElement>(".fold-travel")!
     // The row keeps its title and a copy of its tile: nothing of it is taken away mid-fade.
     expect(row().querySelector<HTMLElement>(".title")?.style.visibility).toBe("")
@@ -488,7 +459,7 @@ describe("a pick from the corner offer", () => {
     expect(row().querySelector(".avatar")).not.toBe(tile)
     expect(travel.querySelector(".title")).toBeNull()
     expect(tile.parentElement).toBe(travel)
-    onCurtainEnd()
+    onCurtainEnd(revision)
     expect(tile.parentElement).toBe(pill())
   })
 
@@ -515,9 +486,9 @@ describe("a pick from the corner offer", () => {
   test("partial fill with a maxlength warning settles as .pill.ok while morphing the label and title to the warning", async () => {
     const warning = "Password is longer than this site's 6-character limit."
     const picked = pickCorner(tile, "Acme", sendPick)
-    onCurtain(plan)
+    onCurtain(revision, plan)
     answer({ ok: true, submitted: false, warning })
-    onCurtainEnd()
+    onCurtainEnd(revision)
     await picked
     expect(pill().classList.contains("ok")).toBe(true)
     expect(pill().classList.contains("failed")).toBe(false)

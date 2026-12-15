@@ -2,6 +2,7 @@
 // Foyer (github.com/R44VC0RP/foyer, src/ui.ts, by Ryan Vogel).
 
 import type { ToBackground } from "../messages"
+import { keyhole } from "./keyhole"
 
 type Child = Node | string | null | undefined | false
 
@@ -36,7 +37,6 @@ export function svg(markup: string): Element {
 }
 
 export const ICONS = {
-  keyhole: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.6" r="4.1" fill="currentColor"/><path d="M10.4 11.4h3.2l1.5 7.5H8.9Z" fill="currentColor"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></svg>`,
   plug: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v4M15 3v4M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0Z"/><path d="M12 16v5"/></svg>`,
   copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8"/></svg>`,
@@ -51,23 +51,13 @@ export const ICONS = {
   gear: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4.5 8h6M15.5 8h4M4.5 16h4M13.5 16h6"/><circle cx="13" cy="8" r="2.4"/><circle cx="11" cy="16" r="2.4"/></svg>`,
 } as const
 
-export const icon = (name: keyof typeof ICONS) => svg(ICONS[name])
+export const icon = (name: keyof typeof ICONS | "keyhole") => name === "keyhole" ? keyhole() : svg(ICONS[name])
 
-/** A hue for `text`, the same every time, so a login keeps its colour. */
-export function hueOf(text: string): number {
-  let hash = 0
-  for (const c of text.toLowerCase()) hash = (hash * 31 + c.codePointAt(0)!) >>> 0
-  return hash % 360
-}
-
-/**
- * A login's avatar: the first letter of its title on a soft tint of its own
- * hue. With `glyph` (a passkey, a lock), the glyph on a neutral tint.
- */
+/** A login's initial or a glyph on the same neutral tile. */
 export function avatar(title: string, glyph?: Element): HTMLElement {
   if (glyph) return h("span", { class: "avatar neutral", "aria-hidden": "true" }, glyph)
   const letter = [...(title.trim() || "?")][0].toUpperCase()
-  return h("span", { class: "avatar", style: `--hue:${hueOf(title.trim() || "?")}`, "aria-hidden": "true" }, letter)
+  return h("span", { class: "avatar", "aria-hidden": "true" }, letter)
 }
 
 /** The letter avatar for a login (see avatar). */

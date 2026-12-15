@@ -1191,9 +1191,9 @@ export class Saver {
     return reply
   }
 
-  async surfaceResize(token: string, sender: chrome.runtime.MessageSender, height: number, width?: unknown, mode?: unknown) {
+  async surfaceResize(token: string, sender: chrome.runtime.MessageSender, height: number, width?: unknown, mode?: unknown, lift?: unknown) {
     const s = await this.surface(token, sender)
-    if (s) await sendToFrame(s.target, resizeMessage(token, height, width, mode))
+    if (s) await sendToFrame(s.target, resizeMessage(token, height, width, mode, lift))
   }
 
   /** Escape in the surface: put it away, as Not now does. */

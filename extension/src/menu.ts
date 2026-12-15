@@ -12,21 +12,23 @@
 
 
 import { reportDiagnostic } from "./diagnostics"
+import { geometry as sizes } from "./ui/geometry.generated"
+import { intent, verbs } from "./ui/intent"
 import { passkeyCard, passkeyFocus } from "./ui/passkey"
 import type { FieldRole, MenuLoadReply, MenuRefresh, PasskeyReply, PickReply, SignInReply, Status, StatusChanged, SurfaceMode, UnlockReply } from "./messages"
 import { provider as providerOf } from "./signin"
 import type { Account } from "./protocol"
-import { avatar, confirmPick, Dwell, Entry, h, icon, send, svg, watchVisibility } from "./ui/dom"
+import { avatar, confirmPick, Dwell, Entry, h, icon, send, watchVisibility } from "./ui/dom"
 import type { CurtainPlan, FoldPlan } from "./ui/curtain"
-import { animateTo, epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, spring, Spring, timing } from "./ui/motion"
+import { epochNow, MENU_MOTION, MORPH_CSS, reducedMotion, timing } from "./ui/motion"
 import { iconKey, onIconSettings, type StoredIcon } from "./ui/icon-store"
 import { chipLabelMax, onFold, pillBox, placePill, setPillGeometry } from "./ui/pill-frame"
 import { repaintTile, siteTile } from "./ui/site-icon"
 import { FILLED_STAYS_MS, OFFER_RADIUS, renderOffer, REPLAY_MS } from "./menu/offer"
 import { lift, onCurtain, onCurtainEnd, type LiftHost } from "./menu/curtain-view"
-import { ARROW, CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
+import { CORNER_ROW, CORNER_WIDTH, cornerWords, dismissButton, LISTED_HEIGHT, ROW_GAP, type Dismiss } from "./menu/corner"
 import { foldInto } from "./menu/fold-view"
-import { createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
+import { completePill, createFlowChannel, createPillController, type FlowChannel } from "./menu/pill"
 import { cardLine, matches, notice, pillName, providerMark, type Row } from "./menu/rows"
 
 // Set once the background accepts a token from the parent window.
@@ -40,6 +42,7 @@ const rowsEl = document.getElementById("rows")!
 const highlightEl = document.getElementById("highlight")!
 /** The shell's band: Deadbolt, the site, and on the corner offer its ×. */
 const band = document.getElementById("band")!
+band.querySelector(".brand")?.prepend(icon("keyhole"))
 /** A quiet line under the list for errors and notices. */
 const foot = document.getElementById("foot")!
 /** The band's right end: where a pick goes ("On shop.com"), or the site the logins are for. */
@@ -77,8 +80,6 @@ let universal = false
 let fillsOnly = false
 /** The logins whose pick here signs in (MenuLoadReply `signsIn`), not only fills. */
 let signsIn = new Set<string>()
-/** The page a locked corner offer is on: its one row names it. */
-let lockedSite = ""
 /** When the user last pressed a key or pointer in the menu: what a pick is judged at. */
 let pressedAt = -Infinity
 // Keep the rows legible for the entire pre-press dwell. An early press
@@ -88,7 +89,13 @@ function waiting(until: number | null) {
   clearTimeout(readyTimer)
   rowsEl.setAttribute("aria-busy", "true")
   if (until !== null) readyTimer = window.setTimeout(() => {
-    if (dwell.settled(performance.now())) rowsEl.removeAttribute("aria-busy")
+    if (!dwell.settled(performance.now())) return
+    rowsEl.removeAttribute("aria-busy")
+    for (const sub of rowsEl.querySelectorAll<HTMLElement>(".sub[data-settling]")) {
+      delete sub.dataset.settling
+      sub.textContent = "Choose again"
+      announce(sub.textContent)
+    }
   }, Math.max(0, until - performance.now()) + 1)
 }
 const dwell = new Dwell(500, waiting)
@@ -168,17 +175,14 @@ async function confirmScale(at: number): Promise<boolean> {
 /** Whether the keyboard may pick: see Entry. */
 const entry = new Entry()
 const COVERED = "This menu is covered. Nothing was filled."
-/** How long narrowing's row animations run: the dwell starts again after. */
-const NARROW_SETTLES_MS = 480
 
 document.head.append(h("style", {}, MORPH_CSS))
 
-/** The surface is done: the content script fades it out (or, `travel`, sends it to the toolbar button). */
+/** The content script owns the final clip and shadow. */
 const done = (travel = false) => port?.postMessage({ type: "db:surface-done", travel })
 /**
- * The save offer leaves the way a saved login does, toward the toolbar
- * button, whether it was saved, put away, turned off or timed out: the page
- * sees the same exit. (A save folds into its pill first; see the threat model.)
+ * The save offer leaves the same way whether it was saved, put away,
+ * turned off or timed out. A save folds into its pill first.
  */
 const leaveLikeSave = () => done(true)
 
@@ -187,7 +191,7 @@ const leaveLikeSave = () => done(true)
 let reported = ""
 let ready = false
 /** Tells the parent the size this mode needs, whenever it changes. */
-function report(grow = 0) {
+function report(grow = 0, lift?: number) {
   if (!token || !ready) return
   // Nothing loaded yet: the band alone has a height now, but the page shows
   // the menu only once it has its rows, a notice or a message (see content/inline.ts reveal).
@@ -202,7 +206,7 @@ function report(grow = 0) {
   const key = `${mode}:${height}:${width}`
   if (key === reported) return
   reported = key
-  void send({ type: "db:menu-resize", token, height, ...(width ? { width } : {}), ...(mode === "pill" ? { mode } : {}) })
+  void send({ type: "db:menu-resize", token, height, lift, ...(width ? { width } : {}), ...(mode === "pill" ? { mode } : {}) })
 }
 /**
  * The corner offer's height: what its parts need, not what it is. It fills
@@ -212,13 +216,10 @@ function report(grow = 0) {
  * rows' (LISTED_HEIGHT), scrolling inside past the second.
  */
 function cornerHeight(): number {
-  const list = rowsEl.parentElement!
-  const box = getComputedStyle(list)
-  const rows = accounts.length > 1 ? LISTED_HEIGHT : rowsEl.offsetHeight + parseFloat(box.paddingTop) + parseFloat(box.paddingBottom)
+  const rows = accounts.length > 1 ? LISTED_HEIGHT : rowsEl.offsetHeight
   const footStyle = getComputedStyle(foot)
   const footBlock = foot.hidden ? 0 : foot.offsetHeight + parseFloat(footStyle.marginTop) + parseFloat(footStyle.marginBottom)
-  const card = getComputedStyle(surface)
-  return band.offsetHeight + rows + footBlock + parseFloat(card.paddingTop) + parseFloat(card.paddingBottom)
+  return sizes.chrome + rows + footBlock
 }
 
 // A pill's size is said once per change (fold, settle), from where it will
@@ -231,11 +232,14 @@ new ResizeObserver(() => {
 
 // ---- The account list ----------------------------------------------------------
 
-const { fold, settle, settlePick } = createPillController({
+let canRetry = false
+const { settlePick } = createPillController({
   surface,
   setMode: (next) => { mode = next },
   report,
   done,
+  get canRetry() { return canRetry },
+  retry: () => port?.postMessage({ type: "db:retry" }),
   relax,
   idle,
   say,
@@ -247,7 +251,7 @@ const liftHost: LiftHost = {
   stage,
   highlight: highlightEl,
   setMode: (next) => { mode = next },
-  report: () => report(),
+  report: (revision) => report(0, revision),
   port: () => port,
 }
 
@@ -264,16 +268,15 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     const line = card.brand && card.title !== card.brand ? card.title : card.cardholder || card.title
     return [avatar(card.brand || card.title, icon("card")), cardLine(card), line]
   }
-  if ("generate" in item) return [avatar("", icon("key")), "Use a strong password", "You choose whether to save it"]
+  if ("generate" in item) return [avatar("", icon("key")), "Generate and fill", "You choose whether to save it"]
   if ("unlock" in item) {
     const { unlock } = item
-    // The corner offer's one row while locked: Deadbolt's keyhole for its tile (it has no band to say Deadbolt), what's locked, and where (its Unlock button says the rest, see row).
     if (unlock.enroll) {
       const how = unlock.touchId ? "Touch ID approves it" : "Approve it in Deadbolt"
-      if (universal) return [avatar("", icon("keyhole")), "Connect this browser", lockedSite || how]
+      if (universal) return [avatar("", icon("lock")), "Connect this browser", how]
       return [avatar("", icon("lock")), unlock.touchId ? "Connect this browser · Touch ID" : "Connect this browser", `${how}, then pick a login here`]
     }
-    if (universal) return [avatar("", icon("keyhole")), "Deadbolt is locked", lockedSite || (unlock.touchId ? "Touch ID unlocks it" : "Deadbolt unlocks it")]
+    if (universal) return [avatar("", icon("lock")), "Deadbolt is locked", unlock.touchId ? "Touch ID unlocks it" : "Unlock in Deadbolt"]
     return [
       avatar("", icon("lock")),
       unlock.touchId ? "Unlock Deadbolt · Touch ID" : "Unlock Deadbolt",
@@ -286,34 +289,45 @@ function rowWords(item: Row, i: number): [HTMLElement, string, string] {
     // The corner offer leads with the account, as its logins' rows do.
     const { signIn, title } = item.provider
     const how = `Sign in with ${providerOf(signIn!.provider).name}`
-    return universal ? [providerMark(signIn!.provider), signIn!.account || title, how] : [providerMark(signIn!.provider), how, signIn!.account || title]
-  }
-  if (universal) {
-    const { account } = item
-    // A row that fills where the others sign in says so, and the vault when the list spans several.
-    const [title, sub] = cornerWords(account, { fillsOnly: fillsOnly || (signsIn.size > 0 && !signsIn.has(account.ref)), vault: manyVaults })
-    return [loginTile(account, i), title, sub]
-  }
-  if (continueAs && item.account.username) {
-    return [loginTile(item.account, i), `Continue as ${item.account.username}`, item.account.title]
+    return [providerMark(signIn!.provider), signIn!.account || title, how]
   }
   const { account } = item
-  return [loginTile(account, i), account.title, focused === "otp" ? "Fill the current code" : account.username || "No username"]
+  const [title, detail] = cornerWords(account, { vault: manyVaults })
+  return [loginTile(account, i), title, continueAs ? `Continue as · ${detail}` : detail]
+}
+
+function rowIntent(item: Row) {
+  return intent(item, signsIn, focused === "otp")
+}
+
+/** Retain only identical rows at the same index: handlers address the current
+ * list by index, and a changed action must replace the old button. */
+const renderedRow = new WeakMap<Element, string>()
+function reconcileRows() {
+  const existing = Array.from(rowsEl.children)
+  accounts.forEach((item, index) => {
+    const key = JSON.stringify([item, rowIntent(item), continueAs, manyVaults, universal, bare])
+    const old = existing[index]
+    if (!siteIcons && old && renderedRow.get(old) === key && !old.querySelector("[data-settling]")) return
+    const next = row(item, index)
+    renderedRow.set(next, key)
+    if (old) old.replaceWith(next)
+    else rowsEl.append(next)
+  })
+  for (const old of existing.slice(accounts.length)) old.remove()
 }
 
 function row(item: Row, i: number): HTMLElement {
   const [tile, title, sub] = rowWords(item, i)
-  // Quiet facts at the row's end: a login with a 2FA code, and its vault when the list spans several (the corner offer's says it under its name).
-  const tags = "account" in item ? [item.account.hasTotp ? "2FA" : "", manyVaults && !universal ? item.account.vault : ""].filter(Boolean) : []
-  // The corner offer's rows end in where a click goes: an arrow, or the locked row's Unlock.
-  const end = !universal ? null : "unlock" in item ? h("span", { class: "unlock-chip" }, "Unlock") : "account" in item || "provider" in item ? h("span", { class: "go", "aria-hidden": "true" }, svg(ARROW)) : null
+  const action = rowIntent(item)
+  const end = (action === "unlock" && !universal) || action === "generate" || action === "provider" ? null :
+    h("span", { class: action === "unlock" ? "unlock-chip" : "verb" }, verbs[action])
   const r = h(
     "button",
     // Rows aren't tab stops: the list is, and says which row is active (see listbox).
     { class: `row${i === active ? " active" : ""}`, type: "button", role: "option", id: `row-${i}`, tabindex: "-1", "aria-selected": String(i === active) },
     tile,
     h("span", { class: "text" }, h("span", { class: "title" }, title), h("span", { class: "sub" }, sub)),
-    tags.length ? h("span", { class: "tags" }, ...tags.map((t) => h("span", { class: "tag" }, t))) : null,
     end,
   )
   // A pointer's click only: Enter or Space on a focused row clicks it too (detail 0).
@@ -375,9 +389,11 @@ function loginTile(account: Account, i: number): HTMLElement {
 
 
 /** Says `text` to a screen reader, once, politely. */
+let announcement: ReturnType<typeof setTimeout> | undefined
 function announce(text: string) {
+  clearTimeout(announcement)
   live.textContent = ""
-  if (text) setTimeout(() => (live.textContent = text), 50)
+  if (text) announcement = setTimeout(() => (live.textContent = text), 50)
 }
 
 /**
@@ -409,21 +425,8 @@ function setSite(text: string) {
   siteEl.textContent = text
 }
 
-/**
- * The one highlight. A key or the pointer puts it on the active row at once,
- * in the same frame as the row's own colour; as the list narrows it rides on
- * its row, on the rows' spring, retargeting mid-flight.
- */
-const hl = { y: new Spring(0), height: new Spring(0), raf: 0, shown: false }
-
-function stepHighlight() {
-  highlightEl.style.transform = `translateY(${hl.y.value}px)`
-  highlightEl.style.height = `${hl.height.value}px`
-  hl.raf = hl.y.done && hl.height.done ? 0 : requestAnimationFrame(stepHighlight)
-}
-
-/** Puts the highlight on the active row: at once, or riding along as rows reflow with `slide`. */
-function highlight(slide = false) {
+/** Keys and typing are direct input. Keep the highlight on the actual row. */
+function highlight() {
   const rows = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
   rows.forEach((el, i) => {
     el.classList.toggle("active", i === active)
@@ -434,20 +437,8 @@ function highlight(slide = false) {
   if (el && rowsEl.getAttribute("role") === "listbox") rowsEl.setAttribute("aria-activedescendant", el.id)
   else rowsEl.removeAttribute("aria-activedescendant")
   if (!el) return
-  // Layout positions, not what's on screen: rows may be sliding.
-  const y = rowsEl.offsetTop + el.offsetTop
-  const height = el.offsetHeight
-  if (slide && hl.shown) {
-    hl.y.to(y, MENU_MOTION.reflow)
-    hl.height.to(height, MENU_MOTION.reflow)
-    if (!hl.raf) hl.raf = requestAnimationFrame(stepHighlight)
-  } else {
-    hl.y.jump(y)
-    hl.height.jump(height)
-    cancelAnimationFrame(hl.raf)
-    stepHighlight()
-  }
-  hl.shown = true
+  highlightEl.style.transform = `translateY(${rowsEl.offsetTop + el.offsetTop}px)`
+  highlightEl.style.height = `${el.offsetHeight}px`
   el.scrollIntoView({ block: "nearest" })
 }
 
@@ -477,77 +468,22 @@ addEventListener("pointercancel", () => !busy && relax(), true)
 /** What the user has typed in the field, lowercased; the list shows the rows it matches. */
 let query = ""
 
-
 const visible = () => accounts.flatMap((a, i) => (matches(a, query) ? [i] : []))
 
-/**
- * Narrows the list to the rows that match `text`, typed in the field below
- * (it comes from the content script over the private channel and goes no
- * further). Rows that stop matching fade where they are while their
- * neighbours slide into the gap; rows that match again come back. The
- * frame's height follows (see report), and the content script hears how
- * many still match: none puts the menu away.
- */
+/** Keep the original keyed buttons. Each edit commits a single layout. */
 function narrow(text: string) {
   query = text.trim().toLowerCase().slice(0, 200)
   if (mode !== "accounts" || !accounts.length) return
   const rows = Array.from(rowsEl.querySelectorAll<HTMLElement>("button.row"))
-  const shown = (r: HTMLElement) => !r.hidden && !r.classList.contains("leaving")
-  // Filtering without changing the visible rows moves nothing. In particular,
-  // a prefilled username mustn't add an animation delay to the pick guard.
-  if (rows.every((r, i) => shown(r) === matches(accounts[i], query))) return
-  const before = new Map(rows.filter(shown).map((r) => [r, r.getBoundingClientRect().top]))
-  const reduced = reducedMotion()
-  rows.forEach((r, i) => {
-    const want = matches(accounts[i], query)
-    if (shown(r) && !want) {
-      // Out of the flow at once, so the rest slide up, while it fades where it was.
-      const top = r.offsetTop
-      r.classList.add("leaving")
-      r.style.cssText = `position:absolute;top:${top}px;left:0;right:0;pointer-events:none`
-      const finish = () => {
-        if (!r.classList.contains("leaving")) return
-        r.classList.remove("leaving")
-        r.hidden = true
-        r.style.cssText = ""
-      }
-      const anim = animateTo(r, reduced ? { opacity: "0" } : { opacity: "0", transform: "scale(0.96)" }, MENU_MOTION.rowOut, { fill: false })
-      if (anim) anim.finished.then(finish, finish)
-      else finish()
-    } else if (!shown(r) && want) {
-      for (const a of r.getAnimations()) a.cancel()
-      r.classList.remove("leaving")
-      r.hidden = false
-      r.style.cssText = ""
-      if (typeof r.animate === "function")
-        r.animate(reduced ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(MENU_MOTION.rowIn))
-    }
-  })
-  const slid = new Map<HTMLElement, number>()
-  if (!reduced)
-    for (const [r, top] of before) {
-      if (!shown(r)) continue
-      const dy = top - r.getBoundingClientRect().top
-      if (Math.abs(dy) > 0.5) r.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], spring(MENU_MOTION.reflow))
-      slid.set(r, dy)
-    }
   const left = visible()
-  const was = active
-  if (left.length && !left.includes(active)) active = left[0]
-  // The highlight stays on its row: a row it moves to (its own went) it
-  // takes from where that row is on screen, then rides along with it.
-  const to = rows[active]
-  if (left.length && active !== was && to) {
-    const dy = slid.get(to)
-    if (dy !== undefined) hl.y.jump(rowsEl.offsetTop + to.offsetTop + dy)
-    hl.height.jump(to.offsetHeight)
-    highlight(dy !== undefined)
-  } else if (left.length) highlight(true)
-  else highlightEl.hidden = true
-  // The rows' own animations pause the frame's visibility readings, so the
-  // dwell counts from when they're over, as if the menu had moved.
+  const keep = new Set(left)
+  if (rows.every((row, i) => row.hidden !== keep.has(i))) return
+  rows.forEach((row, i) => { row.hidden = !keep.has(i) })
+  if (left.length) {
+    if (!keep.has(active)) active = left[0]
+    highlight()
+  } else highlightEl.hidden = true
   dwell.moved(performance.now())
-  setTimeout(() => dwell.moved(performance.now()), NARROW_SETTLES_MS)
   port?.postMessage({ type: "db:matches", count: left.length })
 }
 
@@ -563,8 +499,6 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
   universal = corner
   fillsOnly = false
   surface.classList.toggle("universal", universal)
-  lockedSite = site
-  surface.classList.toggle("locked", universal && status.state === "locked" && unlock)
   // Locked, with a host that unlocks from here: one row that does it, a pick like any other.
   if (status.state === "locked" && unlock) {
     accounts = [{ unlock: { touchId: status.touchId === true, ...(status.enroll ? { enroll: true as const } : {}), ...(status.device ? { device: true as const } : {}) } }]
@@ -572,7 +506,7 @@ function showStatus(status: Status, unlock = false, corner = false, site = "") {
     bare = false
     listbox("Deadbolt")
     rowsEl.replaceChildren(...accounts.map(row))
-    setSite("")
+    setSite(universal ? site : "")
     say(unlockSaid)
     highlight()
     if (universal) showUniversal()
@@ -615,21 +549,25 @@ async function pick(i: number) {
     reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: !pressedScale || !dwell.visible ? "obscured" : "settling", corner: universal })
     relax()
     if (!pressedScale || !dwell.visible) return say(COVERED)
-    // Announce without adding a line below the menu: expanding over a
+    // Use the existing detail line: expanding over a
     // neighbouring field would itself move the next pick.
-    return announce("The menu just opened. Choose again when it’s ready.")
+    const sub = rowsEl.querySelector<HTMLElement>(`#row-${i} .sub`)
+    if (!sub) return
+    sub.textContent = "Menu settling…"
+    sub.dataset.settling = ""
+    if (dwell.settled(performance.now())) waiting(performance.now())
+    return announce(sub.textContent)
   }
   busy = true
   const passkey = "passkey" in a
-  const rowFillsOnly = fillsOnly || (universal && signsIn.size > 0 && "account" in a && !signsIn.has(a.account.ref))
-  const signing = passkey || (universal && !rowFillsOnly) || ("account" in a && signsIn.has(a.account.ref))
+  const action = rowIntent(a)
+  const signing = passkey || action === "signIn" || action === "provider"
+  const rowFillsOnly = !signing
   const pendingRow = !("provider" in a) && !("unlock" in a) ? rowsEl.querySelectorAll<HTMLElement>("button.row")[i] : undefined
   const pendingSub = pendingRow?.querySelector<HTMLElement>(".sub")
-  const prevSub = pendingSub?.textContent ?? null
-  if (pendingSub && universal) pendingSub.textContent = signing ? "Signing in…" : "Filling…"
+  if (pendingSub) delete pendingSub.dataset.settling
   if (!(await confirmScale(pressedAt))) {
     reportDiagnostic({ type: "db:diag", event: "pick_refused", reason: "obscured", corner: universal })
-    if (pendingSub && prevSub !== null) pendingSub.textContent = prevSub
     idle()
     relax()
     return say(COVERED)
@@ -643,16 +581,16 @@ async function pick(i: number) {
   const rowEl = rowsEl.querySelectorAll<HTMLElement>("button.row")[i]
   if (!rowEl) return idle()
   const tile = rowEl.querySelector<HTMLElement>(".avatar")
-  // The chip names what was picked (its title, never the username) and keeps that name.
-  const name = pillName(a)
-  announce(signing ? "Signing in…" : "Filling…")
+  // Freeze the visible identity before the selected row leaves the list.
+  const name = rowEl.querySelector(".title")?.textContent || pillName(a)
+  announce(signing ? "Signing in…" : action === "generate" ? "Generating…" : "Filling…")
   const ref = "identity" in a ? a.identity.ref : "card" in a ? a.card.ref : passkey ? a.passkey.ref : "account" in a ? a.account.ref : ""
   filling = false
   // Said only once the surface has started to move: the pick's own size
   // reaches the content script first, so a fast answer can't land on a list that hasn't moved yet.
   activeFlow?.cancel()
   const flow = universal ? (activeFlow = createFlowChannel()) : undefined
-  const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref })
+  const sendPick = () => send<PickReply>("generate" in a ? { type: "db:menu-generate", token } : { type: "db:menu-pick", token, ref, submit: signing })
   const chip = universal ? foldInto(liftHost, rowEl, tile, name) : lift(liftHost, rowEl, tile, name)
   return settlePick(chip, sendPick, { corner: universal, fills: rowFillsOnly, passkey, filled: () => filling, flow })
 }
@@ -757,6 +695,7 @@ document.addEventListener("keydown", (e) => {
   if (mode === "passkey" && e.key !== "Escape") return
   if (e.key === "Escape") {
     e.preventDefault()
+    if (mode === "pill") return done()
     return void send({ type: "db:menu-dismiss", token })
   }
   if (mode === "save") return
@@ -789,7 +728,8 @@ function show(reply: MenuLoadReply) {
   if (reply.kind === "passkey") {
     mode = "passkey"
     document.body.dataset.mode = mode
-    surface.replaceChildren(passkeyCard(reply.prompt, undefined, {
+    setSite(reply.prompt.rpId)
+    surface.replaceChildren(band, passkeyCard(reply.prompt, undefined, {
       authorize: async (event) => {
         if (!event.isTrusted || (event instanceof KeyboardEvent || (event instanceof MouseEvent && event.detail === 0)) && !entry.entered) return false
         if (event instanceof KeyboardEvent) { pressedAt = event.timeStamp; pressedScale = scaleMatches() }
@@ -807,11 +747,10 @@ function show(reply: MenuLoadReply) {
   dismiss?.el.remove()
   dismiss = null
   if (reply.kind === "status") return showStatus(reply.status, reply.unlock === true, reply.universal === true, reply.site)
-  surface.classList.remove("locked")
   if (reply.kind === "forms") return showForms(reply)
   universal = reply.kind === "accounts" && reply.universal === true
   fillsOnly = universal && reply.kind === "accounts" && reply.fillsOnly === true
-  signsIn = new Set(reply.kind === "accounts" ? (reply.signsIn ?? []) : [])
+  signsIn = new Set(reply.kind === "accounts" ? reply.signsIn ?? (universal && !fillsOnly ? reply.accounts.map((a) => a.ref) : []) : [])
   surface.classList.toggle("universal", universal)
   // A new-password box offers one row, a generated password; otherwise the logins.
   // A "Sign in with …" login shows as that; one with a password too gets its fill row first.
@@ -834,7 +773,7 @@ function show(reply: MenuLoadReply) {
     setSite(reply.site)
     return say("")
   }
-  // A screen reader hears what the corner offer's rows do, which its arrows show.
+  // Each row names its own action, including on mixed lists.
   listbox(reply.kind === "generate" ? "Passwords" : !universal ? "Logins" : fillsOnly ? `Fill on ${reply.site}` : `Sign in to ${reply.site}`)
   siteIcons = reply.kind === "accounts" ? (reply.icons ?? null) : null
   // With site icons off (no icons map from background), show only bundled brand marks (including on corner offers).
@@ -842,7 +781,7 @@ function show(reply: MenuLoadReply) {
   revealable = new Set(reply.kind === "accounts" ? (reply.reveal ?? []) : [])
   listedAt = performance.now()
   manyVaults = new Set(accounts.flatMap((a) => ("account" in a ? [a.account.vault] : []))).size > 1
-  rowsEl.replaceChildren(...accounts.map(row))
+  reconcileRows()
   setSite(reply.site)
   // Fields the user asked to fill by hand: the pick teaches Deadbolt the form (bg/recipes.ts).
   say(reply.kind === "accounts" && reply.teach ? "Your pick teaches Deadbolt this form" : "")
@@ -989,9 +928,7 @@ function showUniversal() {
       return true
     },
   })
-  // At the band's end, or beside the locked row, which has no band.
-  const home = surface.classList.contains("locked") ? surface : band
-  home.append(dismiss.el)
+  band.append(dismiss.el)
 }
 
 // ---- Addresses and cards ------------------------------------------------------------
@@ -1046,7 +983,7 @@ function applyPillGeometry(data: Parameters<typeof setPillGeometry>[0]) {
   const chipTile = pill.querySelector(".avatar.site")
   if (chipTile) repaintTile(chipTile)
   const label = pill.querySelector<HTMLElement>(".pill-label")
-  if (label) label.style.maxWidth = chipLabelMax(!!pill.querySelector(".pill-mark"))
+  if (label) label.style.maxWidth = chipLabelMax()
   placePill()
   if (ready) report()
 }
@@ -1058,13 +995,15 @@ function showNotice(notice: Extract<MenuLoadReply, { kind: "notice" }>) {
   for (const el of Array.from(surface.children) as HTMLElement[]) el.hidden = true
   const label = h("span", { class: "pill-label" }, notice.label)
   label.dataset.text = notice.label
-  label.style.maxWidth = chipLabelMax(true)
+  label.style.maxWidth = chipLabelMax()
   // A chip like a pick's: its own ground, the field's where it has one (db:pill-geometry).
-  const pill = h("div", { class: `pill ok chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}` }, avatar(notice.title), label, h("span", { class: "pill-mark", "aria-hidden": "true" }, icon("check")))
+  const mark = h("span", { class: "offer-tile", "aria-hidden": "true" }, icon("keyhole"))
+  const pill = h("div", { class: `pill chip${pillBox.tone ? ` tone-${pillBox.tone}` : ""}`, title: notice.title }, mark, label)
   document.body.append(pill)
   announce(notice.label)
   // Laid out at its place on the field before its size goes: the frame springs onto the chip, not off it.
   placePill()
+  completePill({ pill, tile: mark })
   report()
   setTimeout(() => done(), FILLED_STAYS_MS + 600)
 }
@@ -1087,8 +1026,11 @@ function showOffer(offer: Extract<MenuLoadReply, { kind: "offer" }>) {
       report,
       done,
       leaveLikeSave,
-      fold,
-      settle,
+      async confirm(row, mark, result) {
+        const chip = foldInto(liftHost, row, mark, result)
+        await chip.landed
+        completePill(chip)
+      },
       press,
       relax,
       announce,
@@ -1174,10 +1116,14 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   if (channel) {
     port = channel
     channel.onmessage = (e: MessageEvent<{ type?: unknown }>) => {
-      const data = e.data as { type?: unknown; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
+      const data = e.data as { type?: unknown; revision?: number; canRetry?: boolean; query?: unknown; near?: unknown; origin?: unknown; corner?: unknown; geometry?: typeof geometry; check?: number; ok?: boolean }
       if (data?.type === "db:menu-checked" && typeof data.check === "number") placementChecks.get(data.check)?.(data.ok === true)
       else if (data?.type === "db:menu-enter") entry.offered(performance.now(), document.hasFocus())
-      else if (data?.type === "db:reveal") {
+      else if (data?.type === "db:retire") {
+        const plate = mode === "pill" ? document.querySelector(".pill") : surface
+        for (const el of Array.from(plate?.children ?? []))
+          el.animate([{ opacity: getComputedStyle(el).opacity }, { opacity: 0 }], { duration: MENU_MOTION.rowInk, easing: "ease-out", fill: "forwards" })
+      } else if (data?.type === "db:reveal") {
         const corner = data.corner === true
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         const origin = typeof data.origin === "string" ? data.origin : "top left"
@@ -1186,20 +1132,16 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
           // its own corner, in place, so nothing of it ever crosses the frame's
           // edge; a pill keeps its own (100% 0, menu.css .pill), so it never grows
           // across the field from its far end.
+          if (!corner && mode === "accounts") break
           if (el === surface) el.style.transformOrigin = corner ? "100% 0" : origin
           if (corner && mode === "save") el.style.borderRadius = `${OFFER_RADIUS}px`
           const anim = el.animate(
             reducedMotion()
               ? [{ opacity: 0 }, { opacity: 1 }]
-              : corner
-                ? [
-                    { opacity: 0, transform: "scale(0.96)" },
-                    { opacity: 1, transform: "none" },
-                  ]
-                : [
-                    { opacity: 0, transform: "scale(0.96)" },
-                    { opacity: 1, transform: "none" },
-                  ],
+              : [
+                  { opacity: 0, transform: "scale(0.96)" },
+                  { opacity: 1, transform: "none" },
+                ],
             timing(corner ? MENU_MOTION.openCorner : MENU_MOTION.open),
           )
           // In step with the shadow the content script draws round it, from when it started.
@@ -1224,6 +1166,7 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         if (!was || !now.visible || was.width !== now.width || was.height !== now.height ||
             was.dpr !== now.dpr || was.version !== now.version) dwell.moved(performance.now())
       } else if (data?.type === "db:pill-geometry") {
+        canRetry = data.canRetry === true
         applyPillGeometry(data as Parameters<typeof setPillGeometry>[0])
         gotPillGeometry?.()
         gotPillGeometry = undefined
@@ -1234,8 +1177,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
         if (f.state === "step" || f.state === "done" || f.state === "stop" || f.state === "failed")
           activeFlow?.push({ state: f.state, ...(typeof f.message === "string" ? { message: f.message } : {}) })
       }
-      else if (data?.type === "db:curtain" && mode === "pill") onCurtain((e.data as { plan: CurtainPlan | FoldPlan }).plan)
-      else if (data?.type === "db:curtain-end") onCurtainEnd()
+      else if (data?.type === "db:curtain" && mode === "pill") onCurtain(data.revision, (e.data as { plan: CurtainPlan | FoldPlan }).plan)
+      else if (data?.type === "db:curtain-end") onCurtainEnd(data.revision)
       else if (data?.type === "db:filter" && typeof data.query === "string") narrow(data.query)
       // The pointer near the offer pauses its time, as being on it does.
       else if (data?.type === "db:near") document.body.classList.toggle("near", data.near === true)
@@ -1246,8 +1189,8 @@ async function claim(offered: string, origin: string, channel: MessagePort | und
   if (pillReady) await Promise.race([pillReady, new Promise((r) => setTimeout(r, 16))])
   show(reply)
   // Mounting the offer's text starts its font load; measure once it's ready so
-  // the compact pill lands at its real width instead of springing from fallback.
-  if (reply.kind === "offer" && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
+  // the compact save card lands at its real width instead of springing from fallback.
+  if ((reply.kind === "offer" || mode === "accounts") && document.fonts) await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 50))])
   // Keep the frame exactly as big as the content (fonts load late and change
   // sizes): the visibility guard only trusts a fully visible surface.
   ready = true

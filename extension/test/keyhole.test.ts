@@ -16,6 +16,11 @@ describe("where it sits", () => {
     expect(box.left + box.size).toBe(370 + 460 - 10)
     expect(box.top).toBe(Math.round(123 + (56 - KEYHOLE_SIZE) / 2))
   })
+  test("a capsule centres the keyhole in its end cap, still clear of an eye", () => {
+    const box = keyholeBox(field, null, true)!
+    expect(box.left + box.size / 2).toBe(field.left + field.width - field.height / 2)
+    expect(keyholeBox(field, 790, true)!.left + box.size).toBe(786)
+  })
   test("left of a button at the field's end (an eye, a clear button, an arrow), never over it", () => {
     const box = keyholeBox(field, 790)!
     expect(box.left + box.size).toBeLessThanOrEqual(790 - 4)

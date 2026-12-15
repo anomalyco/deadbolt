@@ -159,7 +159,7 @@ describe("the fill shortcut and \"Fill with Deadbolt\"", () => {
     const host = menuHost()
     expect(host).not.toBeNull()
     expect(px(host!.style.top)).toBe(432 + 6)
-    expect(px(host!.style.height)).toBe(2 * 46 + 35)
+    expect(px(host!.style.height)).toBe(2 * 48 + 37)
   })
 
   test("\"Fill with Deadbolt\" opens it on the field its context menu was for", async () => {
@@ -407,6 +407,7 @@ describe("scanning before a menu opens", () => {
   test("an autofocused field the page scan just found isn't scanned again", async () => {
     document.body.innerHTML = LOGIN
     state.rescan()
+    input("email").focus()
     // The user's click into the page: the menu may open.
     input("pw").dispatchEvent(trusted(new PointerEvent("pointerdown", { bubbles: true, composed: true })))
     const scans = countScans()
@@ -515,18 +516,18 @@ describe("a corner surface at rest", () => {
     writes.disconnect()
   })
 
-  test("the sign-in offer comes in as its card round one row, at its own size and corners; the save offer as its compact pill", async () => {
+  test("the sign-in and save cards start at one row before the frame reports a size", async () => {
     expect(await toContent({ type: "db:signin-offer", token: "signin-2" })).toBe(true)
     // Before its frame says anything: one row in the card, 12 px in from the top right.
     const shell = menuHost()!.style
-    expect([px(shell.width), px(shell.height), px(shell.top), innerWidth - px(shell.left) - px(shell.width)]).toEqual([300, 84, 12, 12])
+    expect([px(shell.width), px(shell.height), px(shell.top), innerWidth - px(shell.left) - px(shell.width)]).toEqual([300, 85, 12, 12])
     expect(menuFrame().style.borderRadius).toBe("14px")
     closeMenu()
     expect(await toContent({ type: "db:surface", token: "save-2" })).toBe(true)
-    const pill = menuHost()!.style
-    expect([px(pill.width), px(pill.height)]).toEqual([220, 36])
-    // The pill's corners are its open card's (menu/offer.ts OFFER_RADIUS): nothing rounds or squares as it opens.
-    expect(menuFrame().style.borderRadius).toBe("12px")
+    const save = menuHost()!.style
+    expect([px(save.width), px(save.height)]).toEqual([320, 85])
+    // The compact card keeps its radius as it opens.
+    expect(menuFrame().style.borderRadius).toBe("14px")
   })
 
   test("Esc on the sign-in offer ends its session and lets clicks through before it returns, fading in the box it had", async () => {

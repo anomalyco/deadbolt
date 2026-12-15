@@ -4,10 +4,13 @@ import { join } from "node:path"
 import { CornerPills } from "../src/bg/corner-pill"
 import { isOwnHost } from "../src/content/shadow"
 import { boxed, clearSweeps, ECHO_MS, holdSweeps, shellOf, SWEEP_MS, sweep, sweepStagger, tapEcho, TINT_MS } from "../src/content/sweep"
-import { onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
+import { lift, onCurtain, onCurtainEnd } from "../src/menu/curtain-view"
 import { foldInto } from "../src/menu/fold-view"
-import { OFFER_RADIUS, timedMark } from "../src/menu/offer"
-import { createFlowChannel, createPillController } from "../src/menu/pill"
+import { geometry } from "../src/ui/geometry.generated"
+import { inFrame } from "../src/ui/motion"
+import { setPillGeometry } from "../src/ui/pill-frame"
+import { timedMark } from "../src/menu/offer"
+import { completePill, createFlowChannel, createPillController } from "../src/menu/pill"
 import type { PickReply } from "../src/messages"
 import { ring, ringCloseMs, ringIfSlow, WAITS_MS } from "../src/ui/ring"
 
@@ -22,7 +25,7 @@ const setLayout = (el: HTMLElement, width: number, height: number, rect?: Partia
     ({ x: left, y: top, left, top, width, height, right: left + width, bottom: top + height, toJSON() {} }) as DOMRect
 }
 
-/** Parses `H` and `V` coordinates of `twiceRound` and checks no edge inverts backwards around its corner radius. */
+/** Check that the straight edges of a clockwise ring never turn back around its corners. */
 function assertNonInvertedRoundedRect(d: string) {
   const rect = /^M([\d.-]+) ([\d.-]+)H([\d.-]+)A([\d.-]+) ([\d.-]+) 0 0 1 ([\d.-]+) ([\d.-]+)V([\d.-]+)A[\d.-]+ [\d.-]+ 0 0 1 ([\d.-]+) ([\d.-]+)H([\d.-]+)A[\d.-]+ [\d.-]+ 0 0 1 ([\d.-]+) ([\d.-]+)V([\d.-]+)/.exec(d)
   expect(rect).not.toBeNull()
@@ -86,7 +89,7 @@ describe("motion lint: ring geometry, deferral, and close velocity", () => {
     expect(firedGone).toBe(false)
   })
 
-  test("ring() clamps huge borderRadius so twiceRound never produces inverted arcs", () => {
+  test("ring() clamps huge borderRadius so the perimeter never has inverted arcs", () => {
     const tile = document.createElement("span")
     tile.style.borderRadius = "999px"
     setLayout(tile, 18, 18)
@@ -369,6 +372,44 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
     }
   })
 
+  test("the sweep follows each field corner and insets the tint without rounding seams", () => {
+    mockReducedMotion(false)
+    const attach = Element.prototype.attachShadow
+    let root!: ShadowRoot
+    Element.prototype.attachShadow = function (init) {
+      return (root = attach.call(this, init))
+    }
+    const corners = ({ style }: HTMLElement) => [
+      style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius,
+    ].map(parseFloat)
+    try {
+      for (const [css, width, expected] of [
+        ["9999px", 240, [24, 24, 24, 24]],
+        ["50%", 240, [24, 24, 24, 24]],
+        ["25%", 240, [12, 12, 12, 12]],
+        ["9999px", 36, [18, 18, 18, 18]],
+        ["12px 12px 0 0", 240, [12, 12, 0, 0]],
+        ["0 0 12px 12px", 240, [0, 0, 12, 12]],
+        ["0px", 240, [0, 0, 0, 0]],
+        // The left side overflows 48px by 2×; CSS halves the right side too.
+        ["48px 16px 10px 48px", 240, [24, 8, 5, 24]],
+      ] as const) {
+        const el = document.createElement("input")
+        el.style.cssText = `border: 1px solid; border-radius: ${css}`
+        setLayout(el, width, 48)
+        document.body.append(el)
+        sweep([el])
+        const [tint, line] = root.querySelectorAll("div")
+        expect(corners(line)).toEqual([...expected])
+        expect(corners(tint)).toEqual(expected.map((n) => Math.max(0, n - 1)))
+        clearSweeps()
+        el.remove()
+      }
+    } finally {
+      Element.prototype.attachShadow = attach
+    }
+  })
+
   test("reduced-motion sweep has no tint element and no moving gradient", () => {
     mockReducedMotion(true)
     const origAttach = Element.prototype.attachShadow
@@ -418,7 +459,7 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
       expect(roots.length).toBe(0)
 
       const btn = document.createElement("button")
-      btn.style.cssText = "border-radius: 10px"
+      btn.style.cssText = "border-radius: 10px 0 4px 0"
       setLayout(btn, 160, 44, { left: 100, top: 200 })
       document.body.append(btn)
       tapEcho(btn)
@@ -435,7 +476,10 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
         }
         const d = 100 - parseFloat(ringEl.style.left)
         const alpha = parseFloat(ringEl.style.opacity)
-        const rad = parseFloat(ringEl.style.borderRadius)
+        const rad = parseFloat(ringEl.style.borderTopLeftRadius)
+        expect(ringEl.style.borderTopRightRadius).toBe("0px")
+        expect(ringEl.style.borderBottomLeftRadius).toBe("0px")
+        expect(parseFloat(ringEl.style.borderBottomRightRadius)).toBeCloseTo(4 + d, 1)
         expect(ringEl.style.transform).toBe("")
         expect(d).toBeGreaterThanOrEqual(prevD - 1e-4)
         expect(d).toBeLessThanOrEqual(6.01)
@@ -453,6 +497,23 @@ describe("motion lint: field sweep, submit tapEcho, and clearSweeps", () => {
       Element.prototype.attachShadow = origAttach
     }
   })
+})
+
+test("a reduced-motion completion puts one static check on the tile", () => {
+  mockReducedMotion(true)
+  const pill = document.createElement("div")
+  const tile = timedMark().tile
+  pill.append(tile)
+  document.body.append(pill)
+  const animate = Element.prototype.animate
+  try {
+    Element.prototype.animate = () => { throw new Error("unexpected completion motion") }
+    completePill({ pill, tile })
+    expect(pill.classList.contains("ok")).toBe(true)
+    expect(tile.querySelectorAll(".pill-badge svg")).toHaveLength(1)
+  } finally {
+    Element.prototype.animate = animate
+  }
 })
 
 describe("motion lint: continuous corner pill flow & CornerPills tracker", () => {
@@ -638,18 +699,148 @@ describe("motion lint: continuous corner pill flow & CornerPills tracker", () =>
   })
 })
 
+test("the selected row keeps its ink and relinquishes its old focus and highlight at lift-off", () => {
+  document.body.innerHTML = `<div id="stage"><main><div class="highlight"></div><button class="row"><span class="avatar">A</span><span class="title">Alex</span><span class="sub">Acme</span><span class="verb">Fill only</span></button></main></div>`
+  const stage = document.getElementById("stage")!
+  const surface = stage.querySelector("main")!
+  const row = surface.querySelector("button")!
+  const highlight = surface.querySelector<HTMLElement>(".highlight")!
+  const tile = row.querySelector<HTMLElement>(".avatar")!
+  const title = row.querySelector<HTMLElement>(".title")!
+  const sub = row.querySelector(".sub")!
+  const verb = row.querySelector(".verb")!
+  setLayout(row, 308, 48, { left: 6, top: 31 })
+  setLayout(tile, 28, 28, { left: 14, top: 41 })
+  setLayout(title, 140, 18, { left: 50, top: 37 })
+
+  const original = globalThis.requestAnimationFrame
+  let step!: FrameRequestCallback
+  globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
+  let revision = 0
+  try {
+    setPillGeometry({ pillHeight: 26, pillRadius: 13 })
+    const { pill, label } = lift({ surface, stage, highlight, setMode() {}, report(n) { revision = n }, port: () => undefined }, row, tile, "Alex")
+    const start = performance.now()
+    inFrame(start, () => onCurtain(revision, {
+      menu: { left: 0, top: 48, width: 320, height: 133 }, field: { left: 0, top: 0, width: 320, height: 40 },
+      chip: { left: 242, top: 7, width: 72, height: 26 }, side: "below",
+      union: { left: 0, top: 0, width: innerWidth, height: innerHeight }, reduced: false,
+    }))
+    expect(row.style.visibility).toBe("hidden")
+    expect(highlight.style.visibility).toBe("hidden")
+    expect(label.textContent).toBe("Alex")
+    expect(label.style.left).toBe("44px")
+    expect(label.style.top).toBe("7px")
+    expect(pill.style.borderRadius).toBe("8px")
+    const ink = pill.querySelector<HTMLElement>(".carried")!
+    expect(ink.contains(sub) && ink.contains(verb)).toBe(true)
+    expect(ink.style.opacity).toBe("1")
+    step(start + 25)
+    expect(Number(ink.style.opacity)).toBeGreaterThan(0)
+    expect(Number(ink.style.opacity)).toBeLessThan(1)
+    expect(parseFloat(surface.style.top)).toBeLessThan(48)
+    step(start + 100)
+    expect(ink.style.opacity).toBe("0")
+    expect(Number(pill.style.opacity || 1)).toBe(1)
+    expect(Number(surface.style.opacity || 1)).toBe(1)
+    expect(pill.contains(tile)).toBe(true)
+    // The title and tile centres approach the same baseline without
+    // changing the type size, even in the last subpixel of travel.
+    for (let ms = 100; ms < 420; ms += 10) {
+      step(start + ms)
+      const x = parseFloat(pill.style.left)
+      const p = (x - 6) / (242 - 6)
+      const tileSize = parseFloat(tile.style.height) * Number(tile.style.scale)
+      const mid = parseFloat(tile.style.top) + tileSize / 2
+      const tileX = parseFloat(tile.style.left) + tileSize / 2
+      expect(Math.abs(tileX - (22 - 9 * p))).toBeLessThan(0.03)
+      expect(Math.abs(parseFloat(label.style.top) + 8 - mid + 9 * (1 - p))).toBeLessThan(0.05)
+      expect(Math.abs(parseFloat(label.style.left) - (44 - 16 * p))).toBeLessThan(0.03)
+      expect(label.style.fontSize).toBe("")
+    }
+    // The last flying frame and the resting style agree after cleanup.
+    expect(parseFloat(pill.style.borderRadius)).toBeCloseTo(13)
+    expect(parseFloat(tile.style.borderRadius) * Number(tile.style.scale)).toBeCloseTo(9)
+    step(start + 420)
+    expect(pill.style.getPropertyValue("--pill-radius")).toBe("13px")
+    expect(pill.style.getPropertyValue("--pill-tile-radius")).toBe("9px")
+  } finally {
+    onCurtainEnd(revision)
+    setPillGeometry({})
+    globalThis.requestAnimationFrame = original
+  }
+})
+
 describe("motion lint: corner fold vertical alignment and containment", () => {
-  test("pill name stays optically locked to tile centre and header fades cleanly before p = 0.28", () => {
+  test("the save card contracts at once, carrying its mark and trading the question for the answer", () => {
+    document.body.innerHTML = `<div id="stage"><main id="surface"><section class="offer"><header class="band"><h1 class="offer-title"><span class="offer-mark"><svg class="offer-ring"></svg><span class="offer-tile"></span></span><span class="question">Save login?</span></h1></header><div class="tray"><div class="offer-row"><button>Save</button></div></div></section><button class="dot"></button></main></div>`
+    const surface = document.getElementById("surface")!
+    const stage = document.getElementById("stage")!
+    const row = surface.querySelector<HTMLElement>(".band")!
+    const tile = row.querySelector<HTMLElement>(".offer-tile")!
+    const title = row.querySelector<HTMLElement>(".question")!
+    const dot = surface.querySelector<HTMLElement>(".dot")!
+    setLayout(title, 66, 16, { left: 29.5, top: 6 })
+    setLayout(tile.parentElement!, 18, 18, { left: 7.5, top: 5 })
+    setLayout(tile, 14, 14, { left: 9.5, top: 7 })
+    const original = globalThis.requestAnimationFrame
+    let step!: FrameRequestCallback
+    globalThis.requestAnimationFrame = (cb) => { step = cb; return 1 }
+    let revision = 0
+    try {
+      const { pill, label } = foldInto({ surface, stage, setMode() {}, report(n) { revision = n }, port: () => undefined }, row, tile, "Saved")
+      setLayout(pill, 75, 26)
+      setLayout(pill.querySelector(".pill-slot")!, 18, 18, { left: 4, top: 4 })
+      setLayout(label, 35, 16, { left: 28, top: 5 })
+      const start = performance.now()
+      onCurtain(revision, {
+        menu: { left: 0, top: 0, width: 320, height: geometry.compact },
+        chip: { left: 245, top: 0, width: 75, height: 26 },
+        union: { left: 0, top: 0, width: innerWidth, height: innerHeight },
+        reduced: false,
+      })
+      const result = document.querySelector<HTMLElement>(".fold-travel .pill-label")!
+      expect(title.style.visibility).not.toBe("hidden")
+      expect(dot.style.opacity).toBe("")
+      const offer = row.closest<HTMLElement>(".offer")!
+      const mark = tile.closest<HTMLElement>(".offer-mark")!
+      expect(mark.querySelector(".offer-ring")).not.toBeNull()
+      for (const ms of [20, 50, 80, 105, 140, 180, 260, 400, 500]) {
+        step(start + ms)
+        const left = parseFloat(surface.style.left)
+        const right = left + parseFloat(surface.style.width)
+        expect(left).toBeGreaterThan(0)
+        expect(right).toBe(320)
+        expect(parseFloat(surface.style.top)).toBe(0)
+        expect(Number(surface.style.opacity || 1)).toBe(1)
+        expect(left + parseFloat(mark.style.left)).toBeGreaterThan(7.5)
+        const question = Number(offer.style.opacity)
+        const answer = Number(result.style.opacity)
+        expect(question * answer).toBe(0)
+        if (ms < 100) expect(question).toBeGreaterThan(0)
+        if (ms > 120) expect(question).toBe(0)
+        if (ms >= 200) expect(answer).toBe(1)
+      }
+      step(start + 850)
+      expect(pill.classList.contains("waiting")).toBe(false)
+      expect(pill.contains(tile)).toBe(true)
+    } finally {
+      onCurtainEnd(revision)
+      globalThis.requestAnimationFrame = original
+    }
+  })
+
+  test("one opaque name travels from its original baseline to the tile centre and header fades cleanly before p = 0.28", () => {
     document.body.innerHTML = `<div id="stage"><main id="surface" class="surface universal"><header class="band"><span class="site">idmsa.apple.com</span><button class="signin-dismiss"></button></header><div class="tray"><button class="row"><span class="avatar">A</span><span class="text"><span class="title">alex@acme.test</span><span class="sub">Acme</span></span></button></div></main></div>`
     const surface = document.getElementById("surface")!
     const stage = document.getElementById("stage")!
     const row = surface.querySelector<HTMLElement>(".row")!
     const tile = row.querySelector<HTMLElement>(".avatar")!
     const title = row.querySelector<HTMLElement>(".title")!
-    // Realistic 2-line corner offer geometry: tile centred at y=55, title line 8px higher at y=47.
-    setLayout(row, 294, 46, { left: 3, top: 32 })
-    setLayout(tile, 26, 26, { left: 15, top: 42 })
-    setLayout(title, 180, 16, { left: 51, top: 39 })
+    // The first row below the band: tile centred at y=55, title 9px higher.
+    setLayout(row, 288, 48, { left: 6, top: 31 })
+    setLayout(tile, 28, 28, { left: 14, top: 41 })
+    setLayout(title, 180, 18, { left: 50, top: 37 })
 
     let fakeNow = 1000
     const origNow = performance.now.bind(performance)
@@ -665,7 +856,8 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
 
     try {
       const port = { postMessage() {} } as unknown as MessagePort
-      foldInto({ surface, stage, setMode() {}, report() {}, port: () => port }, row, tile, "Acme")
+      let revision = 0
+      foldInto({ surface, stage, setMode() {}, report(n) { revision = n }, port: () => port }, row, tile, "alex@acme.test")
       const pill = document.querySelector<HTMLElement>(".pill")!
       const slot = pill.querySelector<HTMLElement>(".pill-slot")!
       const label = pill.querySelector<HTMLElement>(".pill-label")!
@@ -674,12 +866,12 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
       setLayout(label, 38, 16, { left: 28, top: 5 })
 
       const plan = {
-        menu: { left: 588, top: 12, width: 300, height: 81 },
+        menu: { left: 588, top: 12, width: 300, height: geometry.compact },
         chip: { left: 816, top: 12, width: 72, height: 26 },
-        union: { left: 564, top: 0, width: 336, height: 117 },
+        union: { left: 564, top: 0, width: 336, height: 121 },
         reduced: false,
       }
-      onCurtain(plan)
+      onCurtain(revision, plan)
       Object.defineProperties(window, {
         innerWidth: { configurable: true, value: plan.union.width },
         innerHeight: { configurable: true, value: plan.union.height },
@@ -708,16 +900,20 @@ describe("motion lint: corner fold vertical alignment and containment", () => {
           prevH = gh
         }
         const nameOp = Number.parseFloat(nameClone.style.opacity || "0")
-        if (nameOp > 0.05) {
+        expect(nameOp).toBe(1)
+        expect(nameClone.textContent).toBe("alex@acme.test")
+        {
           const tileCy = Number.parseFloat(tile.style.top) + Number.parseFloat(tile.style.height) / 2
           const nameCy = Number.parseFloat(nameClone.style.top) + 16 / 2
-          expect(Math.abs(nameCy - tileCy)).toBeLessThanOrEqual(0.5)
+          const t = (2 * Math.PI * ms) / 360
+          const remaining = (1 + t) * Math.exp(-t)
+          expect(Math.abs(nameCy - tileCy + 9 * remaining)).toBeLessThanOrEqual(0.51)
         }
         if (ms >= 140) {
           expect(Number.parseFloat(band.style.opacity || "0")).toBeLessThanOrEqual(0.05)
         }
       }
-      onCurtainEnd()
+      onCurtainEnd(revision)
       expect(document.querySelector(".fold-ground, .fold-travel")).toBeNull()
     } finally {
       performance.now = origNow
@@ -736,15 +932,18 @@ describe("the save offer's time left", () => {
     const left = mark.el.querySelector<SVGPathElement>(".offer-ring .left")!
     const track = mark.el.querySelector<SVGPathElement>(".offer-ring .track")!
     expect(mark.el.contains(mark.tile)).toBe(true)
-    // One closed path for both, from the top's centre and anticlockwise, so what's left is its start and empties clockwise.
-    expect(left.getAttribute("d")).toBe(track.getAttribute("d"))
-    expect(left.getAttribute("d")).toMatch(/^M12 \.5H6A5\.5 5\.5 0 0 0 \.5 6v12.*z$/)
+    // The same clockwise lap as a pending fill, closed at twelve o'clock.
+    const path = left.getAttribute("d")!
+    expect(path).toBe(track.getAttribute("d")!)
+    assertNonInvertedRoundedRect(path)
+    expect(path).toMatch(/^M11 0\.625H15A6\.375 .+H11Z$/)
+    expect(mark.el.querySelector(".offer-ring")?.getAttribute("stroke-width")).toBe("1.25")
     expect(left.getAttribute("pathLength")).toBe("1")
     // Whole: no dashes, so no seam where the path's ends meet.
     expect(left.style.strokeDasharray).toBe("")
     mark.drain(0.6)
     expect(left.style.strokeDasharray).toBe("1")
-    expect(Number(left.style.strokeDashoffset)).toBeCloseTo(0.4, 4)
+    expect(Number(left.style.strokeDashoffset)).toBeCloseTo(-0.4, 4)
     expect(left.style.visibility).toBe("")
     mark.drain(0)
     expect(left.style.visibility).toBe("hidden")
@@ -762,20 +961,15 @@ describe("the save offer's time left", () => {
     }
   })
 
-  test("keeps its mark and Save concentric with the pill's corners", () => {
-    const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? ""
-    const px = (text: string, prop: string) => Number(text.match(new RegExp(`(?:^|\\s)${prop}: (-?[\\d.]+)px`))?.[1])
-    // The pill is 36px tall and both ends' insets are the row's padding: 6px, with 24px things 6px round.
-    expect(rule(".offer-row")).toContain("padding: 0 6px;")
-    expect(px(rule(".offer-row"), "height")).toBe(36)
-    expect(px(rule(".offer-mark"), "width")).toBe(24)
-    expect(px(rule(".offer-mark"), "height")).toBe(24)
-    const inset = (px(rule(".offer-row"), "height") - px(rule(".offer-mark"), "height")) / 2
-    expect(inset + 6).toBe(OFFER_RADIUS)
-    // The ring's 1px line and 1px of air, then the tile: its radius is the mark's less both.
-    const tile = px(rule(".offer-tile"), "width")
-    expect(rule(".offer-ring")).toContain("stroke-width: 1;")
-    expect(px(rule(".offer-tile"), "border-radius")).toBe(6 - (24 - tile) / 2)
-    expect(inset + (24 - tile) / 2 + px(rule(".offer-tile"), "border-radius")).toBe(OFFER_RADIUS)
+  test("the countdown follows the same optical centre as the mark carried into the pill", () => {
+    const mark = timedMark()
+    const center = mark.tile.querySelector("svg")!.getAttribute("viewBox")!.split(" ").map(Number)
+    const [x, y, w, h] = center
+    // The keyhole's head and stem have different weights. Their combined
+    // centroid is at y=11.32 in the drawing, above the box's midpoint.
+    expect(x + w / 2).toBe(12)
+    expect(y + h / 2).toBeCloseTo(11.32)
+    expect(geometry.chip.padLeft * 2 + geometry.chip.tile).toBe(geometry.chip.height)
+    expect(geometry.chip.padLeft + geometry.chip.tileRadius).toBe(geometry.chip.radius)
   })
 })

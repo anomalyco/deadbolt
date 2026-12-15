@@ -22,6 +22,7 @@
 import { SIGNIN_SETTING, signInOn } from "../auth-state"
 import { IDENTIFIER_ROLES, type FieldRole, type FillValues, type ProviderReport, type ToContent } from "../messages"
 import { isAccountPage, isChooserPage, isProviderPage, isSignInPage, provider as providerById, returnsTo, type Provider } from "../signin"
+import { geometry } from "../ui/geometry.generated"
 import { reducedMotion, timing } from "../ui/motion"
 import { signedInHint } from "./auth-state"
 import { hasPhrase, words } from "./clues"
@@ -31,6 +32,7 @@ import { newId } from "./id"
 import { closeMenu, send, type PageState } from "./inline"
 import { atEnd, scoped } from "./lifetime"
 import { important } from "./inline/dom"
+import { pagePill } from "./page-pill"
 import { deepActiveElement, deepQueryAll, markOwnHost, openRoots } from "./shadow"
 import { holdNativeSubmit, noteStop, scriptHandled, searchLike, staysInFrame, SUBMIT_LABEL } from "./signin-submit"
 import { tapEcho } from "./sweep"
@@ -586,15 +588,19 @@ let fading = false
 /** The chain waits on the person here (see db:provider-status `hold`): their own clicks don't stop it. */
 let holding = false
 
+const { chip } = geometry
 const STYLE = `
-.pill{position:fixed;top:${INSET}px;right:${INSET}px;display:flex;align-items:center;gap:6px;height:28px;padding:0 4px 0 10px;border-radius:14px;font:500 12px/16px "Inter",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;white-space:nowrap;pointer-events:auto;user-select:none;background:#fff;color:#161616;box-shadow:0 0 0 0.5px rgb(0 0 0 / 12%),0 4px 12px rgb(0 0 0 / 12%)}
-.x{position:relative;display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:10px;background:transparent;color:inherit;opacity:.6;cursor:default;transition:background-color 100ms ease-out,opacity 100ms ease-out}
-.x::before{content:"";position:absolute;inset:-12px}
+.x {
+  position:relative; flex:none; display:grid; place-items:center;
+  width:${chip.tile}px; height:${chip.tile}px; padding:0;
+  margin-right:${chip.padLeft - chip.padRight}px; border:0; border-radius:${chip.tileRadius}px;
+  background:transparent; color:inherit; opacity:.75; font:500 16px/1 system-ui; cursor:default;
+  transition:background-color 100ms ease-out, opacity 100ms ease-out;
+}
+.x::before{content:"";position:absolute;inset:${(chip.tile - 44) / 2}px}
 .x[hidden]{display:none}
-@media (hover:hover) and (pointer:fine){.x:hover{transition:none;opacity:1;background:rgb(0 0 0 / 6%)}}
-@media (prefers-color-scheme:dark){.pill{background:#161616;color:#fafafa;box-shadow:0 0 0 0.5px rgb(255 255 255 / 14%),0 4px 12px rgb(0 0 0 / 50%)}@media (hover:hover) and (pointer:fine){.x:hover{background:rgb(255 255 255 / 10%)}}}
+@media (hover:hover) and (pointer:fine){.x:hover{transition:none;opacity:1;background:var(--hover)}}
 `
-const CROSS = `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`
 
 function removePill() {
   clearTimeout(fadeTimer)
@@ -631,20 +637,23 @@ function showPill(text: string, done: boolean) {
     const root = host.attachShadow({ mode: "closed" })
     const style = document.createElement("style")
     style.textContent = STYLE
-    const pill = document.createElement("div")
-    pill.className = "pill"
-    label = document.createElement("span")
+    const { pill, label: content, colors } = pagePill()
+    pill.style.top = pill.style.right = `${INSET}px`
+    pill.style.maxWidth = `calc(100vw - ${2 * INSET}px)`
+    pill.style.pointerEvents = "auto"
+    pill.style.setProperty("--hover", colors.hover)
+    label = content
     label.setAttribute("role", "status")
     const x = document.createElement("button")
     x.className = "x"
     x.type = "button"
     x.tabIndex = -1
     x.setAttribute("aria-label", "Stop signing in")
-    x.innerHTML = CROSS
+    x.textContent = "×"
     // The guard (onGesture) stops the chain on this press; it just mustn't move focus.
     x.addEventListener("pointerdown", (e) => e.preventDefault())
     x.addEventListener("mousedown", (e) => e.preventDefault())
-    pill.append(label, x)
+    pill.append(x)
     root.append(style, pill)
     document.documentElement.append(host)
     pill.animate(reducedMotion() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "translateY(-4px)" }, { opacity: 1, transform: "none" }], timing(0.25))

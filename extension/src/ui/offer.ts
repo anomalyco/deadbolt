@@ -2,64 +2,83 @@
 // page can't see it. The native popup and the browser-only vault show it.
 
 import type { ChooseReply, OfferChoice, SaveOffer, SaveWhat } from "../messages"
-import { h, icon, send } from "./dom"
+import { avatar, h, icon, send } from "./dom"
 import { morphLabel, reducedMotion, timing } from "./motion"
 
 /** The words for each kind of form offer: the title's noun, and what its one line names. */
 const FORM_WORDS: Record<SaveWhat, { noun: string; line: string }> = {
-  signin: { noun: "sign-in", line: "Sign in" },
-  card: { noun: "card", line: "Card" },
+  signin: { noun: "sign-in", line: "Sign-in method" },
+  card: { noun: "card", line: "Payment card" },
   address: { noun: "address", line: "Address" },
-  details: { noun: "details", line: "Details" },
+  details: { noun: "details", line: "Contact details" },
 }
 
-/** "Save login for acme.com?": browser UI, where the page can't see it. */
+/** The page and toolbar share the identity, primary target and alternate choices. */
+export function offerControls(offer: Omit<SaveOffer, "id">, status: HTMLElement) {
+  const primary = offer.update ? "Update" : "Save"
+  const saveLabel = h("span", { class: "morph-label", "data-text": primary }, primary)
+  const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
+  const later = h("button", { class: "btn", type: "button" }, "Not now")
+  const never = h("button", { class: "link never", type: "button" }, "Never for this site")
+  const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
+
+  const choices = accountChoices(offer)
+  const provider = choices && providerOf(offer)
+  const name = provider ? `Sign in with ${provider}` : offer.username
+  const tile = offer.what === "card" ? avatar("", icon("card"))
+    : offer.what && offer.what !== "signin" ? avatar("", icon("person"))
+    : avatar(name)
+  const subtitle = offer.change || choices?.[0].label || (offer.what
+    ? FORM_WORDS[offer.what].line
+    : offer.update ? "Replace saved password" : "Username and password")
+  const detail = h("span", { class: `account-sub${offer.change ? " offer-change" : ""}` }, subtitle)
+  const row = h("div", { class: "offer-row" },
+    tile,
+    h("div", { class: "account-text" }, h("span", { class: "account-title offer-user", title: name }, name), detail),
+    save,
+  )
+
+  // Keep native radio semantics and carry the current choice in the compact row.
+  let selected = choices?.[0].ref
+  const picker = choices ? h(
+    "div",
+    { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
+    ...choices.map((choice, i) => {
+      const radio = h("input", { type: "radio", name: "sso-account", value: choice.ref ?? "" })
+      radio.checked = i === 0
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return
+        selected = choice.ref
+        detail.textContent = choice.label
+      })
+      return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, choice.label))
+    }),
+  ) : null
+  const details = h("div", { class: "offer-details" }, status, picker,
+    h("div", { class: "offer-actions" }, asNew, later, never),
+  )
+  const account = () => choices ? { accountRef: selected } : {}
+  return { primary, saveLabel, save, later, never, asNew, row, details, account }
+}
+
+/** The toolbar's pending save sits above the site's other trays. */
 export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (changed: true) => void): HTMLElement {
   const status = h("p", { class: "error", role: "status" })
   status.hidden = true
-  const form = offer.what ? FORM_WORDS[offer.what] : null
-  const choices = accountChoices(offer)
-  const hasPicker = !!choices
-  let selectedAccount: string | null | undefined = choices?.[0].ref
-  // The accounts to choose from: the browser's own radios (arrow keys, Space, "2 of 3"), drawn as the theme's.
-  const picker = choices
-    ? h(
-        "div",
-        { class: "offer-accounts", role: "radiogroup", "aria-label": "Account" },
-        ...choices.map((choice, i) => {
-          const radio = h("input", { type: "radio", name: `sso-account-${offer.id}`, value: choice.ref ?? "" })
-          radio.checked = i === 0
-          radio.addEventListener("change", () => radio.checked && (selectedAccount = choice.ref))
-          return h("label", { class: "offer-account" }, radio, h("span", { class: "offer-account-label" }, choice.label))
-        }),
-      )
-    : null
-  // A card or identity: its label ("Visa •••• 4242") and the site; never a number beyond the last four digits.
-  // With accounts to choose from, the first line names only the provider, and the list under the site says which account.
-  const lines = form
-    ? [
-        h("div", { class: "line" }, h("span", { class: "muted" }, form.line), h("span", { class: "value" }, (choices && providerOf(offer)) || offer.username)),
-        offer.change ? h("div", { class: "line" }, h("span", { class: "muted" }, "Change"), h("span", { class: "value" }, offer.change)) : null,
-        h("div", { class: "line" }, h("span", { class: "muted" }, "Site"), h("span", { class: "value" }, offer.site)),
-        picker,
-      ]
-    : [
-        h("div", { class: "line" }, h("span", { class: "muted" }, offer.update ? "Site" : "Username"), h("span", { class: "value" }, offer.update ? offer.site : offer.username)),
-        h("div", { class: "line" }, h("span", { class: "muted" }, offer.update ? "New password" : "Password"), h("span", { class: "value dots" }, "••••••••••")),
-      ]
+  const { primary, saveLabel, save, later, never, asNew, row, details, account } = offerControls(offer, status)
   const card = h(
     "section",
-    { class: "offer", "aria-label": offerTitle(offer).slice(0, -1) },
-    h("h2", {}, formHeading(offer) ?? (offer.update ? `Update password for ${offer.username}?` : `Save login for ${offer.site}?`)),
-    h("div", { class: "box" }, ...lines),
-    status,
+    { class: "offer group", "aria-label": offerTitle(offer).slice(0, -1) },
+    h("h2", { class: "section-head label" }, formHeading(offer) ?? (offer.update ? `Update password for ${offer.username}?` : `Save login for ${offer.site}?`)),
+    h("div", { class: "tray" }, row, details),
   )
+
   const choose = async (choice: OfferChoice, button: HTMLElement) => {
     if (tabId === undefined) return
     card.classList.add("busy")
     button.setAttribute("disabled", "")
     if (choice === "save") morphLabel(saveLabel, "Saving…")
-    const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice, ...(hasPicker ? { accountRef: selectedAccount } : {}) })
+    const reply = await send<ChooseReply>({ type: "db:popup-offer", tabId, id: offer.id, choice, ...account() })
     card.classList.remove("busy")
     button.removeAttribute("disabled")
     if (choice === "save" && !reply?.ok) morphLabel(saveLabel, primary)
@@ -71,24 +90,15 @@ export function offerCard(offer: SaveOffer, tabId: number | undefined, render: (
       return
     }
     if (choice !== "save" && choice !== "new") return void render(true)
-    const doneEl = h("div", { class: "done" }, h("span", { class: "done-mark" }, icon("check")), h("span", {}, reply.message))
+    const doneEl = h("div", { class: "done tray" }, h("span", { class: "done-mark" }, icon("check")), h("span", {}, reply.message))
     card.replaceChildren(doneEl)
     doneEl.animate(reducedMotion() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], timing(0.3))
     setTimeout(() => void render(true), 1200)
   }
-  const never = h("button", { class: "link", type: "button" }, "Never for this site")
-  const later = h("button", { class: "btn", type: "button" }, "Not now")
-  // An update says so on its button, and may be kept as a new item instead.
-  const primary = offer.update ? "Update" : "Save"
-  const saveLabel = h("span", { class: "morph-label" }, primary)
-  saveLabel.dataset.text = primary
-  const save = h("button", { class: "btn primary", type: "button" }, saveLabel)
-  const asNew = offer.saveNew ? h("button", { class: "btn new", type: "button" }, "Save as new") : null
   never.addEventListener("click", () => void choose("never", never))
   later.addEventListener("click", () => void choose("later", later))
   save.addEventListener("click", () => void choose("save", save))
   asNew?.addEventListener("click", () => void choose("new", asNew))
-  card.append(h("div", { class: "buttons" }, never, later, asNew, save))
   return card
 }
 
