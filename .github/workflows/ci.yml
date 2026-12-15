@@ -70,13 +70,13 @@ jobs:
           emit() {
             local rlc="$1" rmc="$2" rla="$3" rma="$4" rwin="$5" wasm="$6" ext="$7" e2e="$8" pk="$9" deny="${10}" mach="${11}" site="${12}"
             local core_os="[]" app_os="[]"
-            if [ "$rlc" = "true" ] && [ "$rmc" = "true" ]; then core_os='["ubuntu-latest","macos-latest"]'
+            if [ "$rlc" = "true" ] && [ "$rmc" = "true" ]; then core_os='["ubuntu-latest","blacksmith-6vcpu-macos-26"]'
             elif [ "$rlc" = "true" ]; then core_os='["ubuntu-latest"]'
-            elif [ "$rmc" = "true" ]; then core_os='["macos-latest"]'
+            elif [ "$rmc" = "true" ]; then core_os='["blacksmith-6vcpu-macos-26"]'
             fi
-            if [ "$rla" = "true" ] && [ "$rma" = "true" ]; then app_os='["ubuntu-latest","macos-latest"]'
+            if [ "$rla" = "true" ] && [ "$rma" = "true" ]; then app_os='["ubuntu-latest","blacksmith-6vcpu-macos-26"]'
             elif [ "$rla" = "true" ]; then app_os='["ubuntu-latest"]'
-            elif [ "$rma" = "true" ]; then app_os='["macos-latest"]'
+            elif [ "$rma" = "true" ]; then app_os='["blacksmith-6vcpu-macos-26"]'
             fi
             {
               echo "rust_linux_core=$rlc"
