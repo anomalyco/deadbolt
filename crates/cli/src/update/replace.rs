@@ -837,7 +837,7 @@ impl AppBackup {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn restore_files(self) -> Result<()> {
         let AppBackup { stage, old, bundle } = self;
         let aside = stage.path().join("new.app");
