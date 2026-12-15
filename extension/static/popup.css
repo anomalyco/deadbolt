@@ -540,7 +540,7 @@ section.site {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--ink-danger);
   animation: rec-pulse 1.6s ease-in-out infinite;
 }
 

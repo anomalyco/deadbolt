@@ -7,12 +7,9 @@ import Foundation
 
 @MainActor
 private enum Palette {
-    static let keyholeRed = NSColor(srgbRed: 0.94, green: 0.18, blue: 0.16, alpha: 1.0)
-    static let markFill = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(calibratedWhite: 0.08, alpha: 1.0)
-            : NSColor(calibratedWhite: 0.11, alpha: 1.0)
-    }
+    /// Deadbolt.icon's smoked obsidian fill, top to bottom.
+    static let obsidianTop = NSColor(srgbRed: 0.1686, green: 0.1725, blue: 0.1922, alpha: 1.0)
+    static let obsidianBottom = NSColor(srgbRed: 0.0431, green: 0.0471, blue: 0.0549, alpha: 1.0)
     static let sheetBackground = NSColor.windowBackgroundColor
     static let cardFill = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -43,8 +40,52 @@ private enum Palette {
     static let errorText = NSColor.systemRed
 }
 
-/// Draws Deadbolt's signature red keyhole badge (`crates/app/scripts/icon.swift`).
+/// Draws Deadbolt's app icon as a badge: Soft Flare (eyes 1.20x) in white on
+/// smoked obsidian (`crates/app/assets/Deadbolt.icon`).
 private final class KeyholeBadgeView: NSView {
+    /// `Deadbolt.icon/Assets/mark.svg`: absolute M/L/C/Z path data on a 1024 canvas the tile fills.
+    private static let mark = "M443.62 604.1C447.2 586.34 438.59 572.58 422.24 564.78C334.21 522.84 286.98 425.52 308.48 330.41C329.99 235.3 414.49 167.77 512 167.77C609.51 167.77 694.01 235.3 715.52 330.41C737.02 425.52 689.78 522.84 601.76 564.78C585.41 572.58 576.8 586.34 580.38 604.1L633.89 802.5C639.65 825.26 624.44 843.81 600.98 843.81H423.02C399.56 843.81 384.35 825.26 390.11 802.5L443.62 604.1ZM390.24 357.57H466.83C482.66 357.57 493.18 369.34 488.7 386.62C479.69 421.43 455.59 444.71 428.54 444.71C401.5 444.71 377.39 421.43 368.37 386.62C363.9 369.34 374.42 357.57 390.24 357.57ZM557.17 357.57H633.75C649.58 357.57 660.1 369.34 655.63 386.62C646.61 421.43 622.51 444.71 595.46 444.71C568.41 444.71 544.31 421.43 535.29 386.62C530.82 369.34 541.34 357.57 557.17 357.57Z"
+
+    /// The mark in a y-up unit square, parsed once.
+    private static let unitMark: NSBezierPath = {
+        let p = NSBezierPath()
+        p.windingRule = .evenOdd
+        var numbers: [CGFloat] = []
+        var command: Character = "M"
+        func flush() {
+            var points: [NSPoint] = []
+            for i in stride(from: 0, to: numbers.count - 1, by: 2) {
+                points.append(NSPoint(x: numbers[i] / 1024, y: 1 - numbers[i + 1] / 1024))
+            }
+            switch command {
+            case "M": points.first.map { p.move(to: $0) }; points.dropFirst().forEach { p.line(to: $0) }
+            case "L": points.forEach { p.line(to: $0) }
+            case "C":
+                for i in stride(from: 0, to: points.count - 2, by: 3) {
+                    p.curve(to: points[i + 2], controlPoint1: points[i], controlPoint2: points[i + 1])
+                }
+            default: break
+            }
+            numbers = []
+        }
+        var number = ""
+        for ch in mark + " " {
+            if ch.isLetter || ch == " " {
+                if let value = Double(number) { numbers.append(CGFloat(value)) }
+                number = ""
+                if ch.isLetter {
+                    flush()
+                    command = ch
+                    if ch == "Z" { p.close() }
+                }
+            } else {
+                number.append(ch)
+            }
+        }
+        flush()
+        return p
+    }()
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: 28, height: 28)
     }
@@ -52,30 +93,18 @@ private final class KeyholeBadgeView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let bg = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
-        Palette.markFill.setFill()
-        bg.fill()
-        NSColor(calibratedWhite: 1.0, alpha: 0.10).setStroke()
+        NSGradient(starting: Palette.obsidianTop, ending: Palette.obsidianBottom)?.draw(in: bg, angle: -90)
+        NSColor(calibratedWhite: 1.0, alpha: 0.12).setStroke()
         bg.lineWidth = 1
         bg.stroke()
 
-        Palette.keyholeRed.setFill()
-        let scaleX = rect.width / 1024.0
-        let scaleY = rect.height / 1024.0
-        let circle = NSRect(
-            x: rect.minX + 352.0 * scaleX,
-            y: rect.minY + 482.0 * scaleY,
-            width: 320.0 * scaleX,
-            height: 320.0 * scaleY
-        )
-        NSBezierPath(ovalIn: circle).fill()
-
-        let stem = NSBezierPath()
-        stem.move(to: NSPoint(x: rect.minX + 451.0 * scaleX, y: rect.minY + 534.0 * scaleY))
-        stem.line(to: NSPoint(x: rect.minX + 573.0 * scaleX, y: rect.minY + 534.0 * scaleY))
-        stem.line(to: NSPoint(x: rect.minX + 632.0 * scaleX, y: rect.minY + 244.0 * scaleY))
-        stem.line(to: NSPoint(x: rect.minX + 392.0 * scaleX, y: rect.minY + 244.0 * scaleY))
-        stem.close()
-        stem.fill()
+        // The icon's layer fills the tile, so the mark scales with the badge.
+        let flare = Self.unitMark.copy() as! NSBezierPath
+        var place = AffineTransform(scale: rect.width)
+        place.append(AffineTransform(translationByX: rect.minX, byY: rect.minY))
+        flare.transform(using: place)
+        NSColor.white.setFill()
+        flare.fill()
     }
 }
 

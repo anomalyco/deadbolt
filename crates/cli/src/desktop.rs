@@ -15,7 +15,7 @@ use crate::browser::write_atomic;
 /// `WM_CLASS` (`rune::set_app_id` in `crates/app`), which desktops match.
 #[cfg(any(not(windows), test))]
 pub const ID: &str = "anomaly.deadbolt";
-/// The red keyhole of `crates/app/scripts/icon.swift`.
+/// Deadbolt's Obsidian Soft Flare icon (`crates/app/assets/Deadbolt.icon`).
 #[cfg(any(not(windows), test))]
 const ICON: &str = include_str!("../assets/deadbolt.svg");
 
