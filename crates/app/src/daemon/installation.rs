@@ -1,6 +1,7 @@
 //! Recovery after a bundled client loses its daemon. Only the request worker
 //! inspects installations or starts a new process. Never retarget the client.
 use std::fs;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -61,8 +62,23 @@ impl Recovery {
     }
 }
 
+// Reject links before looking inside them, including a linked Applications
+// directory or a linked Contents/Helpers inside an otherwise real bundle.
+fn metadata(path: &Path) -> io::Result<fs::Metadata> {
+    let mut prefix = PathBuf::new();
+    if let Some(parent) = path.parent() {
+        for component in parent.components() {
+            prefix.push(component);
+            if !prefix.symlink_metadata()?.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+        }
+    }
+    path.symlink_metadata()
+}
+
 fn identity(path: &Path) -> Option<(u64, u64)> {
-    let file = fs::symlink_metadata(path).ok()?;
+    let file = metadata(path).ok()?;
     file.is_file().then(|| (file.dev(), file.ino()))
 }
 
@@ -100,22 +116,27 @@ impl Installation {
     }
 
     fn diagnose(&self, verify: impl Fn(&Path) -> bool) -> Option<Recovery> {
-        match self.original.symlink_metadata() {
-            Ok(_) => {
+        let mut damaged = match metadata(&self.original) {
+            Ok(dir) if dir.is_dir() => {
                 let helper = self.original.join(HELPER);
-                return (!binary::executable(&helper)
+                return (identity(&helper).is_none()
+                    || !binary::executable(&helper)
                     || (deadbolt_client::peer::team().is_some() && !verify(&self.original)))
                 .then_some(Recovery::Damaged);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Ok(_) => true,
             Err(_) => return Some(Recovery::Damaged),
-        }
+        };
         let mut found = None;
         for path in &self.locations {
-            match path.symlink_metadata() {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            match metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Ok(meta) if meta.is_dir() && verify(path) => {}
-                _ => return Some(Recovery::Damaged),
+                _ => {
+                    damaged = true;
+                    continue;
+                }
             }
             if found.replace(path).is_some() {
                 return Some(Recovery::Ambiguous);
@@ -126,6 +147,7 @@ impl Installation {
             Some(path) if self.running.is_some() && identity(&path.join(MAIN)) == self.running => {
                 Recovery::Moved(path.clone())
             }
+            None if damaged => Recovery::Damaged,
             _ => Recovery::Missing,
         })
     }
@@ -178,6 +200,19 @@ fn signed(path: &Path, requirement: &str, deep: bool) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+// Same Developer ID and identifier substitution as the updater. Only the
+// enclosing app must be notarized.
+fn helper_requirement(requirement: &str) -> String {
+    requirement
+        .trim()
+        .replace(
+            "identifier \"anomaly.deadbolt\"",
+            &format!("identifier \"{}\"", deadbolt_client::peer::DAEMON_ID),
+        )
+        .trim_end_matches(" and notarized")
+        .to_string()
+}
+
 fn verified(app: &Path) -> bool {
     let helper = app.join(HELPER);
     let enclave = helper.with_file_name("deadbolt-enclave");
@@ -194,19 +229,14 @@ fn verified(app: &Path) -> bool {
                     && out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout) == expected.as_bytes()
             })
     };
-    // Same Developer ID, identifiers and notarization policy as the updater.
-    let cli = REQUIREMENT
-        .trim()
-        .trim_end_matches(" and notarized")
-        .replace("\"anomaly.deadbolt\"", "\"anomaly.deadbolt.cli\"");
-    [&main, &helper, &enclave, &plist]
+    [&main, &helper, &enclave, &plist].into_iter().all(|p| {
+        metadata(p).is_ok_and(|entry| entry.is_file())
+            && p.canonicalize().is_ok_and(|real| real == *p)
+    }) && [&main, &helper, &enclave]
         .into_iter()
-        .all(|p| p.canonicalize().is_ok_and(|real| real == *p))
-        && [&main, &helper, &enclave]
-            .into_iter()
-            .all(|p| binary::executable(p))
+        .all(|p| binary::executable(p))
         && signed(app, REQUIREMENT.trim(), true)
-        && signed(&helper, &cli, false)
+        && signed(&helper, &helper_requirement(REQUIREMENT), false)
         && value("CFBundleIdentifier", deadbolt_client::peer::APP_ID)
         && value("CFBundleExecutable", "Deadbolt")
         && crate::enclave::verify(&enclave).is_ok()
@@ -214,16 +244,31 @@ fn verified(app: &Path) -> bool {
 
 // LaunchServices must start another instance, not activate this one.
 // Going through `deadbolt app` would also reactivate the stale window.
+fn open_command(path: &Path, extra: &[String]) -> Command {
+    use crate::panel::window::{ASK_HOST_FLAG, FLAG as PANEL_FLAG};
+
+    // Match startup's panel-first precedence. Forward only the constant
+    // naming the mode, never the rest of the original invocation.
+    let mut open = Command::new("/usr/bin/open");
+    open.env_clear().stdin(Stdio::null()).arg("-n");
+    if extra.iter().any(|arg| arg == PANEL_FLAG) {
+        open.arg("-a").arg(path).args(["--args", PANEL_FLAG]);
+    } else if extra.iter().any(|arg| arg == ASK_HOST_FLAG) {
+        open.args(["-g", "-a"])
+            .arg(path)
+            .args(["--args", ASK_HOST_FLAG]);
+    } else {
+        open.arg(path);
+    }
+    open
+}
+
 pub(super) fn reopen(installation: Option<&Installation>, target: PathBuf) -> Done {
     let Some(installation) = installation else {
         return Done::Installation(Recovery::Missing);
     };
     installation.restart(target, verified, |path| {
-        Command::new("/usr/bin/open")
-            .env_clear()
-            .arg("-n")
-            .arg(path)
-            .stdin(Stdio::null())
+        open_command(path, rune::extra_args())
             .output()
             .is_ok_and(|out| out.status.success())
     })
