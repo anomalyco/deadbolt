@@ -618,6 +618,11 @@ impl App {
                 self.lock();
                 true
             }
+            #[cfg(target_os = "macos")]
+            Key::Enter if matches!(self.screen, Screen::Installation(_)) => {
+                self.recover_installation();
+                true
+            }
             Key::Enter if self.screen == Screen::Locked => {
                 self.submit_unlock();
                 true

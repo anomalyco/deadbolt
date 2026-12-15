@@ -5,6 +5,10 @@
 //! Both wake the window when something lands; nothing polls. The main
 //! window's stream watches as the app, so another launch brings it forward.
 
+#[cfg(target_os = "macos")]
+mod installation;
+#[cfg(target_os = "macos")]
+pub use installation::Recovery;
 mod worker;
 
 pub(crate) use worker::call;
@@ -36,6 +40,8 @@ pub enum Window {
 }
 
 pub enum Job {
+    #[cfg(target_os = "macos")]
+    Restart(PathBuf),
     /// Start the daemon if needed and read its status.
     Connect,
     Status,
@@ -203,6 +209,10 @@ pub enum Job {
 }
 
 pub enum Done {
+    #[cfg(target_os = "macos")]
+    Installation(Recovery),
+    #[cfg(target_os = "macos")]
+    Restarted,
     Connected(Result<Status, Failure>),
     Status(Option<Status>),
     /// The status right after unlocking.

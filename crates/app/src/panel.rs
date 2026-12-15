@@ -430,6 +430,10 @@ impl App {
             }
             Key::Enter if self.screen == Screen::Locked => self.submit_unlock(),
             Key::Enter if self.screen == Screen::Onboarding => self.open_main(tx),
+            #[cfg(target_os = "macos")]
+            Key::Enter if matches!(self.screen, Screen::Installation(_)) => {
+                self.recover_installation()
+            }
             Key::Enter if matches!(self.screen, Screen::Failed(_)) => self.retry(),
             _ => return false,
         }

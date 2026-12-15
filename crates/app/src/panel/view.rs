@@ -95,6 +95,16 @@ fn screen(s: &App, k: &Kit) -> (El, El) {
                 ),
             ),
         ),
+        #[cfg(target_os = "macos")]
+        Screen::Installation(reason) => (
+            title(k, "installation", k.glyph.lock, reason.title()),
+            message(
+                k,
+                "installation",
+                reason.message(),
+                Some(crate::view::recovery_button(k, reason)),
+            ),
+        ),
         Screen::Failed(error) => (
             title(k, "failed", k.glyph.lock, "Can't reach Deadbolt"),
             message(
@@ -540,6 +550,8 @@ pub(super) fn enter_does(s: &App) -> &'static str {
         }
         Screen::Locked => "Unlock",
         Screen::Onboarding => "Open Deadbolt",
+        #[cfg(target_os = "macos")]
+        Screen::Installation(reason) => reason.label(),
         Screen::Failed(_) => "Try again",
         Screen::Connecting => "",
     }

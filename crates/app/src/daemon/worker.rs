@@ -99,6 +99,8 @@ pub(super) fn work(
     requests: Receiver<Job>,
     main: Post,
 ) {
+    #[cfg(target_os = "macos")]
+    let installation = super::installation::Installation::capture(&launch.program);
     let vault = || vault.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -110,6 +112,16 @@ pub(super) fn work(
             main.send(Done::Connected(Err(failure)));
             return;
         }
+    };
+    let request = |job| {
+        run(
+            &paths,
+            &launch,
+            vault(),
+            job,
+            #[cfg(target_os = "macos")]
+            installation.as_ref(),
+        )
     };
     let mut queue = VecDeque::new();
     loop {
@@ -127,17 +139,18 @@ pub(super) fn work(
             queue.extend(requests.try_iter());
             let mut jobs = next_jobs(&mut queue);
             if jobs.len() > 1 {
-                return all(
-                    &runtime,
-                    jobs,
-                    |job| run(&paths, &launch, vault(), job),
-                    |done| main.send(done),
-                );
+                return all(&runtime, jobs, request, |done| main.send(done));
             }
             let Some(job) = jobs.pop() else {
                 return true;
             };
-            main.send(runtime.block_on(run(&paths, &launch, vault(), job)))
+            let done = runtime.block_on(request(job));
+            #[cfg(target_os = "macos")]
+            let done = match &installation {
+                Some(app) => app.check(done),
+                None => done,
+            };
+            main.send(done)
         }));
         match next {
             Ok(true) => {}
@@ -179,8 +192,16 @@ fn all<'a, F: Future<Output = Done> + 'a>(
     live
 }
 
-async fn run(paths: &Paths, launch: &Launch, vault: Option<String>, job: Job) -> Done {
+async fn run(
+    paths: &Paths,
+    launch: &Launch,
+    vault: Option<String>,
+    job: Job,
+    #[cfg(target_os = "macos")] installation: Option<&super::installation::Installation>,
+) -> Done {
     match job {
+        #[cfg(target_os = "macos")]
+        Job::Restart(target) => super::installation::reopen(installation, target),
         Job::Connect => Done::Connected(
             deadbolt_client::ensure_running(paths, launch)
                 .await
