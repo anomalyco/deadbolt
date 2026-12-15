@@ -34,6 +34,8 @@ pub enum Screen {
     Locked,
     Vault,
     Failed(String),
+    #[cfg(target_os = "macos")]
+    Installation(crate::daemon::Recovery),
 }
 
 pub struct App {
@@ -238,6 +240,19 @@ impl App {
             tx.instant();
         }
         match done {
+            #[cfg(target_os = "macos")]
+            Done::Installation(reason) => self.failure_screen(Screen::Installation(reason), tx),
+            #[cfg(target_os = "macos")]
+            Done::Restarted => {
+                // Quit through the main window so both windows clear their state.
+                if self.panel.is_some()
+                    && let Some(windows) = &self.windows
+                {
+                    windows.quit_main();
+                } else {
+                    self.quit(tx);
+                }
+            }
             Done::Connected(Ok(status)) => {
                 self.on_status(status, tx);
                 if self.should_auto_prompt_touch_id() {
@@ -602,6 +617,10 @@ impl App {
     }
 
     fn fail(&mut self, message: String, tx: &mut Tx) {
+        self.failure_screen(Screen::Failed(message), tx);
+    }
+
+    fn failure_screen(&mut self, screen: Screen, tx: &mut Tx) {
         self.note_recovery_loss();
         // Nothing on this screen is waiting for a daemon thread that died.
         self.unlocking = false;
@@ -609,7 +628,7 @@ impl App {
         self.ask = None;
         self.forget_vault(tx);
         self.forget_onboarding();
-        self.show(Screen::Failed(message));
+        self.show(screen);
     }
 
     /// A lock (or a worker that died) is about to wipe the 24 words on

@@ -98,3 +98,26 @@ fn touch_id_controls_name_themselves() {
         labels(&settings)
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn moved_app_offers_restart_without_a_passphrase() {
+    use deadbolt_app::daemon::{Daemon, Job};
+    use rune::{Key, KeyEvent, Mods};
+
+    let mut rt = runtime(&deadbolt_app::spec(), (640.0, 420.0), "moved");
+    assert!(has(&rt, "button", "Restart Deadbolt"));
+    assert!(!has(&rt, "textbox", "Passphrase"));
+    let (daemon, requests, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    rt.on_key = deadbolt_app::spec().on_key;
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(matches!(requests.try_recv(), Ok(Job::Restart(_))));
+    let damaged = runtime(&deadbolt_app::spec(), (640.0, 420.0), "damaged");
+    assert!(has(&damaged, "button", "Try again"));
+    assert!(!has(&damaged, "button", "Restart Deadbolt"));
+}

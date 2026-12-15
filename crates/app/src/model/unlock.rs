@@ -204,6 +204,20 @@ impl App {
         self.daemon.send(Job::Lock);
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn recover_installation(&mut self) {
+        use crate::daemon::Recovery;
+        match &self.screen {
+            Screen::Installation(Recovery::Moved(path) | Recovery::Failed(path)) => {
+                self.daemon.send(Job::Restart(path.clone()));
+                self.show(Screen::Installation(Recovery::Restarting));
+            }
+            Screen::Installation(Recovery::Restarting) => {}
+            Screen::Installation(_) => self.retry(),
+            _ => {}
+        }
+    }
+
     pub fn retry(&mut self) {
         self.touch_id_prompted = false;
         self.show(Screen::Connecting);

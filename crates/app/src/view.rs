@@ -54,6 +54,24 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::onboarding::view::screen(s, k, cx.system_dark()),
         ),
         Screen::Locked => page(k, inset, unlock(s, k).into()),
+        #[cfg(target_os = "macos")]
+        Screen::Installation(reason) => page(
+            k,
+            inset,
+            centred(
+                "installation",
+                k,
+                k.glyph.lock,
+                reason.title(),
+                col()
+                    .key("body")
+                    .w_full()
+                    .gap(16.0)
+                    .child(muted(k, "message", reason.message()))
+                    .child(recovery_button(k, reason)),
+            )
+            .into(),
+        ),
         Screen::Failed(message) => page(k, inset, failed(k, message).into()),
     };
     let root = col()
@@ -161,6 +179,16 @@ fn connecting(k: &Kit) -> El {
             .font(k.ty.text_small)
             .color(k.c.text_faint),
     )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recovery_button(k: &Kit, reason: &crate::daemon::Recovery) -> El {
+    Button::new(reason.label())
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Large)
+        .disabled(*reason == crate::daemon::Recovery::Restarting)
+        .on_press(App::recover_installation)
+        .build(k)
 }
 
 fn failed(k: &Kit, message: &str) -> El {

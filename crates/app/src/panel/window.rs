@@ -101,6 +101,11 @@ impl Windows {
         Windows { main, panel }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn quit_main(&self) {
+        self.main.update(|main, tx| main.quit(tx));
+    }
+
     /// Brings the panel up fresh (see `App::summon`), placed under the pointer and in front.
     pub fn summon_panel(&self) {
         self.panel.update(|s, tx| {

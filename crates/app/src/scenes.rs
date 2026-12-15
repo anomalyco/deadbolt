@@ -235,6 +235,21 @@ pub(crate) const SCENES: &[Scene] = &[
             "",
         );
     }),
+    #[cfg(target_os = "macos")]
+    ("moved", |s| {
+        s.screen =
+            Screen::Installation(daemon::Recovery::Moved("/Applications/Deadbolt.app".into()))
+    }),
+    #[cfg(target_os = "macos")]
+    ("damaged", |s| {
+        s.screen = Screen::Installation(daemon::Recovery::Damaged)
+    }),
+    #[cfg(target_os = "macos")]
+    ("restart-failed", |s| {
+        s.screen = Screen::Installation(daemon::Recovery::Failed(
+            "/Applications/Deadbolt.app".into(),
+        ))
+    }),
     ("failed", failed),
     ("locked", locked),
     ("locked-error", locked_error),
