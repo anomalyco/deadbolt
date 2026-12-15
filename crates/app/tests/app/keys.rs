@@ -71,6 +71,82 @@ fn copied(rt: &Runtime<App>) -> Option<&str> {
     rt.state.copy.as_ref().map(|c| c.field.as_str())
 }
 
+fn field_rect(rt: &Runtime<App>, path: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.path.ends_with(path))
+        .unwrap_or_else(|| panic!("{path}"))
+        .rect
+}
+
+#[test]
+fn field_copy_targets_write_once_without_revealing() {
+    for (path, dx) in [
+        ("field-password/name", 6.0),
+        ("field-password/value", 6.0),
+        ("field-password", 180.0),
+        ("field-password/actions/copy-group/copy", 12.0),
+        ("field-username/value", 6.0),
+        ("field-otp/value", 6.0),
+    ] {
+        let mut rt = scene("vault");
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        let [left, top, _, h] = field_rect(&rt, path);
+        let (x, y) = (left + dx, top + h / 2.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        assert_eq!(rt.cursor(), rune::Cursor::Pointer, "{path}");
+        settle(&mut rt, 0.55);
+        assert!(rt.help_tooltip().is_none(), "{path} at 550 ms");
+        rt.frame(0.049);
+        assert!(rt.help_tooltip().is_none(), "{path} at 599 ms");
+        rt.frame(0.002);
+        assert_eq!(
+            rt.help_tooltip().map(|(t, _)| t),
+            Some("Click to copy"),
+            "{path} at 601 ms"
+        );
+        assert!(board.text().is_none());
+        let before = board.revision();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt, 0.1);
+        let field = path.trim_start_matches("field-").split('/').next().unwrap();
+        assert_eq!(copied(&rt), Some(field), "{path}");
+        assert_eq!(board.revision(), before + 1, "{path}");
+        assert!(rt.state.revealed.is_empty());
+        assert!(rt.find("copied").is_some());
+        if !path.ends_with("/copy") {
+            assert!(rt.state.search.focused);
+        }
+    }
+}
+
+#[test]
+fn field_reveal_and_read_only_metadata_do_not_copy() {
+    let mut rt = scene("vault");
+    let [x, y, w, h] = field_rect(&rt, "field-password/actions/reveal");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    settle(&mut rt, 1.0);
+    assert_ne!(rt.help_tooltip().map(|(t, _)| t), Some("Click to copy"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt, 0.1);
+    assert_eq!(rt.state.revealed, ["password"]);
+    assert_eq!(copied(&rt), None);
+
+    let mut rt = scene("passkey");
+    click(&mut rt, "field-created");
+    assert_eq!(copied(&rt), None);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.path.ends_with("field-created/copy-target"))
+    );
+}
+
 #[test]
 fn a_clicked_row_keeps_the_keys_in_the_search() {
     let mut rt = scene("vault");
