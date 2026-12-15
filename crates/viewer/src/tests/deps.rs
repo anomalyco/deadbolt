@@ -46,7 +46,6 @@ fn resolved_normal_deps(target: &str) -> BTreeSet<String> {
             "--format",
             "{p}",
             "--locked",
-            "--offline",
             "--manifest-path",
         ])
         .arg(workspace.join("Cargo.toml"))
