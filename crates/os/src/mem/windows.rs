@@ -584,6 +584,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::enter_restricted_caller;
 
     const THREAD_CHILD: &str = "DEADBOLT_OS_HARDEN_THREAD_CHILD";
 
@@ -654,6 +655,8 @@ mod tests {
         let main_tid: u32 = parts.next().unwrap().parse().unwrap();
         let worker_tid: u32 = parts.next().unwrap().parse().unwrap();
 
+        let restricted_caller = enter_restricted_caller();
+
         // Same-user `OpenProcess(PROCESS_VM_READ)` MUST fail with ERROR_ACCESS_DENIED.
         // SAFETY: `OpenProcess` takes only an access mask, inherit flag and PID.
         let vm_handle = unsafe { OpenProcess(PROCESS_VM_READ, 0, child.id()) };
@@ -685,6 +688,7 @@ mod tests {
                 "{label} thread must return ERROR_ACCESS_DENIED"
             );
         }
+        drop(restricted_caller);
 
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());

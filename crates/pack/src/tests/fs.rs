@@ -308,6 +308,7 @@ mod windows_tests {
 
     use super::*;
     use crate::pack;
+    use deadbolt_os::test_support::enter_restricted_caller;
 
     const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x0000_2000;
 
@@ -582,7 +583,19 @@ mod windows_tests {
             .unwrap();
         assert!(status.success(), "icacls /deny failed: {status}");
 
-        let err = blocks.open_read("gen-1.pack").err().unwrap();
+        // Git Bash/MSYS used by Windows CI can inherit SeBackupPrivilege
+        // enabled; FILE_FLAG_BACKUP_SEMANTICS in open_read_no_follow would
+        // otherwise grant read access independently of the DACL. Exercise the
+        // real denial as an ordinary non-elevated same-user caller.
+        let restricted = enter_restricted_caller();
+        let read_result = blocks.open_read("gen-1.pack");
+        drop(restricted);
+        let err = read_result.err().unwrap_or_else(|| {
+            panic!(
+                "open_read unexpectedly succeeded despite deny Everyone (R) ACL on {}",
+                target.display()
+            )
+        });
         assert!(
             matches!(
                 &err,

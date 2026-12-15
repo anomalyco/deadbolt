@@ -26,5 +26,8 @@ deadbolt-os = { path = "../os" }
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+deadbolt-os = { path = "../os", features = ["test-support"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }

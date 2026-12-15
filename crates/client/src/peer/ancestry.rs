@@ -759,24 +759,66 @@ mod tests {
         let facts = OsProcesses.facts(me).unwrap();
         #[cfg(unix)]
         assert_eq!(facts.ppid, std::os::unix::process::parent_id());
-        let end = walk_from(&OsProcesses, me, facts.start, 1024, |_| {
-            ControlFlow::<()>::Continue(())
-        });
-        #[cfg(windows)]
-        assert!(
-            matches!(
-                end,
-                ControlFlow::Continue(WalkEnd::Root | WalkEnd::ParentGone)
-            ),
-            "{end:?}"
-        );
+
         #[cfg(not(windows))]
-        assert!(
-            matches!(
-                end,
-                ControlFlow::Continue(WalkEnd::Root | WalkEnd::SystemBoundary)
-            ),
-            "{end:?}"
-        );
+        {
+            let end = walk_from(&OsProcesses, me, facts.start, 1024, |_| {
+                ControlFlow::<()>::Continue(())
+            });
+            assert!(
+                matches!(
+                    end,
+                    ControlFlow::Continue(WalkEnd::Root | WalkEnd::SystemBoundary)
+                ),
+                "{end:?}"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            // Validate the live first hop independently. Windows does not
+            // reparent orphaned processes: an ancestor above a live parent can
+            // exit, keep its old pid in a descendant's ppid, and have that pid
+            // reused by a younger process later. `PidReused` is then the correct
+            // fail-closed result for the upper chain, but the first hop must
+            // still be this process's live, no-younger parent.
+            assert_ne!(facts.ppid, me, "self-parented process");
+            let parent = match OsProcesses.lookup(facts.ppid) {
+                ProcessLookup::Alive(parent) => parent,
+                other => panic!("live parent {} lookup failed: {other:?}", facts.ppid),
+            };
+            assert!(
+                parent.start <= facts.start,
+                "parent {} started {:?} after child {:?}",
+                facts.ppid,
+                parent.start,
+                facts.start
+            );
+
+            let mut first_two: [Option<(u32, Start)>; 2] = [None, None];
+            let mut visible_index = 0usize;
+            let end = walk_from(&OsProcesses, me, facts.start, 1024, |step| {
+                if let AncestorStep::Visible { pid, start } = step {
+                    if visible_index < first_two.len() {
+                        first_two[visible_index] = Some((pid, start));
+                    }
+                    visible_index += 1;
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            assert_eq!(
+                first_two,
+                [Some((me, facts.start)), Some((facts.ppid, parent.start))],
+                "first hop must be this process then its live parent {}",
+                facts.ppid
+            );
+            assert!(
+                matches!(
+                    end,
+                    ControlFlow::Continue(WalkEnd::Root | WalkEnd::ParentGone | WalkEnd::PidReused)
+                ),
+                "{end:?}"
+            );
+        }
     }
 }

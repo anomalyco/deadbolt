@@ -30,5 +30,7 @@ pub mod net;
 pub mod process;
 #[cfg(windows)]
 pub mod system;
+#[cfg(all(windows, any(test, feature = "test-support")))]
+pub mod test_support;
 #[cfg(windows)]
 pub mod win_hello;
