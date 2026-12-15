@@ -288,7 +288,8 @@ channel's current release isn't the build it runs, a rollback included.
     cross-channel or unknown-channel app is refused rather than switched or
     downgraded implicitly. Homebrew casks, other managed or unmovable apps,
     missing desktop releases/targets and mismatched releases are refused with
-    guidance, leaving both unchanged. With consent (a terminal prompt, or
+    guidance, leaving both unchanged (`--check`, and an update when deadbolt
+    is already current, only warn and carry on). With consent (a terminal prompt, or
     `--yes`; noninteractive and `--json` without `--yes` fail closed with
     guidance), Deadbolt.app updates first through its verified path and then
     the standalone CLI. The previous app stays in the private staging

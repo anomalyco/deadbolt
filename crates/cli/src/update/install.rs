@@ -503,9 +503,20 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     } else {
         mixed::Plan::None
     };
-    if let mixed::Plan::Blocked(message) = &plan {
-        bail!("{message}");
-    }
+    // Only an install of deadbolt is held back; a check, or a deadbolt with
+    // nothing to install, just says why the app can't follow.
+    let plan = match plan {
+        mixed::Plan::Blocked(message)
+            if !args.check && !matches!(decision, Decision::None("up_to_date")) =>
+        {
+            bail!("{message}")
+        }
+        mixed::Plan::Blocked(message) => {
+            eprintln!("warning: {message}");
+            mixed::Plan::None
+        }
+        plan => plan,
+    };
     let mut mixed_app = match &plan {
         mixed::Plan::Desktop(desktop) => Some(app_report(&desktop.app)),
         mixed::Plan::Deferred { app, .. } => Some(app_report(app)),
@@ -686,22 +697,25 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                             backup.finish(quiet);
                             Ok(())
                         }
-                        Install::Standalone(dir) => {
-                            refuse_foreign_root(dir)?;
-                            update_cli(
-                                paths,
-                                &service,
-                                &url,
-                                cli_target,
-                                &exe,
-                                dir,
-                                built,
-                                cfg!(target_os = "macos"),
-                                quiet,
-                            )
-                            .await
-                        }
-                        _ => bail!("unexpected install for {what}"),
+                        // No `?` here: a failure must reach the app's rollback below.
+                        Install::Standalone(dir) => match refuse_foreign_root(dir) {
+                            Ok(()) => {
+                                update_cli(
+                                    paths,
+                                    &service,
+                                    &url,
+                                    cli_target,
+                                    &exe,
+                                    dir,
+                                    built,
+                                    cfg!(target_os = "macos"),
+                                    quiet,
+                                )
+                                .await
+                            }
+                            Err(error) => Err(error),
+                        },
+                        _ => Err(anyhow::anyhow!("unexpected install for {what}")),
                     };
                     match cli_result {
                         Ok(()) => {

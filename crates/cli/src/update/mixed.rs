@@ -416,8 +416,8 @@ fn ask_update(
 }
 
 /// Turns a CLI failure after the desktop update into a recovered error: the
-/// old app is restored when its Trash backup exists, otherwise the error says
-/// how to finish. Rollback only runs when there is a backup.
+/// old app is restored from its staged backup when there is one, otherwise
+/// the error says how to finish.
 pub(super) async fn cli_failure<B, F, Fut>(
     app: &AppState,
     old_app: Option<B>,
