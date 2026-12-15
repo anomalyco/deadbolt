@@ -12,19 +12,17 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use url::Url;
 
-use super::extension::extension;
 use super::method::{
     Install, Manager, Upgrade, find_program, installed_with, method, method_key, package_of,
     upgrade_command,
 };
+use super::mixed;
 use super::protocol::{
     Decision, Reason, Running, VERSION, build_channel, decide, rollout_bucket, target, validated,
 };
 use super::replace::{refuse_foreign_root, update_app, update_cli};
-use super::report::build_report;
 use super::service::{Manifest, Service};
 use super::state::{UpdateState, check_sequence, read_floors};
-use crate::config::ExtensionDir;
 use crate::paths::Paths;
 use crate::protocol::UpdateInfo;
 
@@ -35,20 +33,20 @@ const EXIT_AVAILABLE: u8 = 10;
 pub struct UpdateArgs {
     /// Only say whether an update is available: exits 10 if one is, 0 if not.
     #[arg(long)]
-    check: bool,
+    pub(super) check: bool,
     /// The release channel to follow (default: the one this build was
     /// published on). Builds from source follow none, so need this.
     #[arg(long, value_parser = ["dev", "beta", "stable"])]
     channel: Option<String>,
     /// Switch channels without asking, even on a terminal.
     #[arg(short, long)]
-    yes: bool,
+    pub(super) yes: bool,
     /// Accept a manifest older than one already seen (a lower `sequence`).
     #[arg(long)]
-    allow_rollback: bool,
+    pub(super) allow_rollback: bool,
     /// Print the result as JSON on stdout.
     #[arg(long)]
-    json: bool,
+    pub(super) json: bool,
 }
 
 /// For npm's package: npm, pnpm, bun and yarn install only what the
@@ -319,30 +317,6 @@ pub(super) fn state_dir(paths: &Paths) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// [`extension`] from `run`'s call sites, which all hold the same update.
-async fn replace_extension(
-    extensions: &[ExtensionDir],
-    service: &Service,
-    state: &UpdateState,
-    channel: &str,
-    bucket: u8,
-    built: Option<&str>,
-    args: &UpdateArgs,
-) -> Result<bool> {
-    extension(
-        extensions,
-        service,
-        state,
-        channel,
-        bucket,
-        built,
-        args.check,
-        args.allow_rollback,
-        args.json,
-    )
-    .await
-}
-
 pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     let built = build_channel();
     let Some(channel) = args.channel.as_deref().or(built) else {
@@ -395,23 +369,43 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     let quiet = args.json;
     let from = built.unwrap_or("source");
     let mut available = false;
-    let extensions = crate::config::Config::load(&paths.config)?.extensions;
+    let extension_dirs = crate::config::Config::load(&paths.config)?.extensions;
+    let ctx = mixed::Run {
+        paths,
+        service: &service,
+        state: &state,
+        install: &install,
+        exe: &exe,
+        args: &args,
+        dirs: &extension_dirs,
+        channel,
+        bucket,
+        built,
+        platform: &target,
+        what,
+        shown: &shown,
+        url: &url,
+    };
     // The registered extension is replaced once the release is validated and
-    // the prompts answered: before an install that restarts the daemon, whose
-    // `started` tells an open browser the manifest's new version to reload
-    // onto (after it came back it would wait for the next restart, or the
-    // host's own watch), and after the match when no install runs.
+    // prompts answered: before a daemon-restarting install (whose `started`
+    // reloads open browsers), or after the match when no install runs.
     let mut extension: Option<bool> = None;
+    let mixed::Planned {
+        plan,
+        app: mixed_app,
+    } = ctx.plan(&decision, &manifest_version).await?;
     match &decision {
         Decision::Reject(reason) => bail!("{url} is not a usable {artifact} manifest ({reason})"),
-        Decision::None("up_to_date") if !quiet => {
-            println!("{what} {shown} is up to date on {channel} ({how})");
-            if let Install::Managed(manager) = &install
-                && upgrade_command(*manager, "").is_none()
-            {
-                println!("{} updates it: {}", manager.name(), manager.hint(channel));
+        Decision::None("up_to_date") => match &plan {
+            mixed::Plan::Desktop(desktop) => {
+                available = true;
+                if let Some(ext) = ctx.desktop_only(desktop).await? {
+                    available |= ext;
+                    extension = Some(ext);
+                }
             }
-        }
+            _ => ctx.up_to_date(&plan, &how),
+        },
         Decision::None("rollout_deferred") if !quiet => println!(
             "{what} {shown}: a new {channel} release is rolling out and hasn't reached this \
              computer yet; try again later"
@@ -426,9 +420,7 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                  {channel}'s current release yet; try again later"
             )
         }
-        Decision::None(
-            "up_to_date" | "rollout_deferred" | "distribution_pending" | "distribution_unlisted",
-        ) => {}
+        Decision::None("rollout_deferred" | "distribution_pending" | "distribution_unlisted") => {}
         Decision::None(reason) => bail!("{channel} has no {what} for {target} ({reason})"),
         Decision::Notify {
             reason,
@@ -459,16 +451,7 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
                     } else {
                         confirm_upgrade(&upgrade.shown, args.yes, quiet)?;
                     }
-                    let ext = replace_extension(
-                        &extensions,
-                        &service,
-                        &state,
-                        channel,
-                        bucket,
-                        built,
-                        &args,
-                    )
-                    .await?;
+                    let ext = ctx.extension().await?;
                     available |= ext;
                     extension = Some(ext);
                     let upgrading = update_package(paths, manager, &upgrade, &exe, version, quiet);
@@ -486,46 +469,63 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
         Decision::Install {
             reason,
             version,
-            target,
+            target: cli_target,
         } => {
-            available = true;
-            if args.check {
-                if !quiet {
-                    match reason {
-                        Reason::Switch => {
-                            println!("{what} {version} is on {channel} (this is {shown})");
+            if !ctx.deferred(&plan) {
+                available = true;
+                if args.check {
+                    if !quiet {
+                        ctx.print_install_check(*reason, version, &plan, &how);
+                    }
+                } else {
+                    let ext = match &plan {
+                        mixed::Plan::Desktop(desktop) => {
+                            ctx.install_both(
+                                desktop,
+                                (*reason == Reason::Switch).then_some(from),
+                                cli_target,
+                            )
+                            .await?
                         }
                         _ => {
-                            println!("{what} {version} is available on {channel} (this is {shown})")
+                            if *reason == Reason::Switch {
+                                confirm_switch(from, channel, version, args.yes, quiet)?;
+                            }
+                            if !quiet {
+                                println!("Updating {what} {shown} to {version} ({channel})...");
+                            }
+                            let ext = ctx.extension().await?;
+                            match &install {
+                                Install::App(bundle) => {
+                                    refuse_foreign_root(bundle.parent().unwrap_or(bundle))?;
+                                    let backup = update_app(
+                                        paths, &service, &url, cli_target, bundle, version, quiet,
+                                    )
+                                    .await?;
+                                    backup.finish(quiet);
+                                }
+                                Install::Standalone(dir) => {
+                                    refuse_foreign_root(dir)?;
+                                    update_cli(
+                                        paths,
+                                        &service,
+                                        &url,
+                                        cli_target,
+                                        &exe,
+                                        dir,
+                                        built,
+                                        cfg!(target_os = "macos"),
+                                        quiet,
+                                    )
+                                    .await?;
+                                }
+                                _ => bail!("unexpected install for {what}"),
+                            }
+                            ext
                         }
-                    }
-                }
-            } else {
-                if *reason == Reason::Switch {
-                    confirm_switch(from, channel, version, args.yes, quiet)?;
-                }
-                if !quiet {
-                    println!("Updating {what} {shown} to {version} ({channel})...");
-                }
-                let ext =
-                    replace_extension(&extensions, &service, &state, channel, bucket, built, &args)
-                        .await?;
-                available |= ext;
-                extension = Some(ext);
-                match &install {
-                    Install::App(bundle) => {
-                        refuse_foreign_root(bundle.parent().unwrap_or(bundle))?;
-                        update_app(paths, &service, &url, target, bundle, version, quiet).await?;
-                    }
-                    Install::Standalone(dir) => {
-                        refuse_foreign_root(dir)?;
-                        let macos = cfg!(target_os = "macos");
-                        update_cli(
-                            paths, &service, &url, target, &exe, dir, built, macos, quiet,
-                        )
-                        .await?;
-                    }
-                    _ => bail!("unexpected install for {what}"),
+                    };
+                    available |= ext;
+                    extension = Some(ext);
                 }
             }
         }
@@ -535,24 +535,21 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     // and a package manager may have replaced it without a restart. A build
     // following another channel asks first, as an install does.
     if extension.is_none() {
-        if !args.check && !extensions.is_empty() && built.is_some_and(|was| was != channel) {
+        if !args.check && !extension_dirs.is_empty() && built.is_some_and(|was| was != channel) {
             confirm_switch(from, channel, &manifest_version, args.yes, quiet)?;
         }
-        let ext =
-            replace_extension(&extensions, &service, &state, channel, bucket, built, &args).await?;
+        let ext = ctx.extension().await?;
         available |= ext;
         extension = Some(ext);
     }
     let ext_available = extension.unwrap_or_default();
     if args.json {
-        let report = build_report(
-            VERSION,
+        let report = ctx.report(
             &manifest_version,
-            channel,
-            &install,
             &decision,
-            args.check,
+            &plan,
             ext_available,
+            mixed_app,
         );
         println!("{}", serde_json::to_string(&report)?);
     }
@@ -562,7 +559,6 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
         ExitCode::SUCCESS
     })
 }
-
 /// Running a package manager is asked on a terminal, unless `--yes` or `--json`.
 fn confirm_upgrade(command: &str, yes: bool, json: bool) -> Result<()> {
     if yes || json || !crate::prompt::interactive() {

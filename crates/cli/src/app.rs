@@ -34,7 +34,7 @@ const UI_PROGRAM: &str = "deadbolt-ui";
 /// Names the `deadbolt-ui` to run, ahead of every other place.
 const UI_BIN: &str = "DEADBOLT_UI_BIN";
 /// Deadbolt.app's bundle identifier.
-const BUNDLE_ID: &str = "anomaly.deadbolt";
+pub(crate) const BUNDLE_ID: &str = "anomaly.deadbolt";
 /// Keeps bare `deadbolt` from ever opening a window (scripts, agents).
 const NO_UI: &str = "DEADBOLT_NO_UI";
 /// Vault passphrase env var: always scrubbed before spawning `deadbolt-ui`.

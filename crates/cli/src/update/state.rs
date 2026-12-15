@@ -55,21 +55,20 @@ impl Drop for UpdateState {
     }
 }
 
-/// The highest manifest `sequence` seen for each artifact and channel, kept
-/// in the state directory, so a replayed older manifest can't take an
-/// install back. A real rollback is a new write with a higher sequence
+/// Checks a manifest's `sequence` against the remembered floor; optionally
+/// records it. A real rollback is a new write with a higher sequence
 /// (docs/protocol.md, "Operations"), so it passes.
-pub(super) fn check_sequence(
+fn check_sequence_with(
     state: &UpdateState,
     artifact: &str,
     channel: &str,
     text: &str,
     allow_rollback: bool,
+    record: bool,
 ) -> Result<()> {
     let sequence = validated(artifact, channel, text)
         .map_err(|reason| anyhow::anyhow!("not a usable {artifact} manifest ({reason})"))?
         .sequence;
-    let path = state.dir.join("release-sequences.json");
     let mut seen = read_floors(&state.dir)?;
     let key = format!("{artifact}/{channel}");
     let highest = seen.get(&key).copied().unwrap_or(0);
@@ -79,11 +78,36 @@ pub(super) fn check_sequence(
              but {highest} was seen); pass --allow-rollback to accept it"
         );
     }
-    if sequence > highest {
+    if record && sequence > highest {
         seen.insert(key, sequence);
+        let path = state.dir.join("release-sequences.json");
         crate::browser::write_atomic(&path, &serde_json::to_string(&seen)?)?;
     }
     Ok(())
+}
+
+/// Checks a manifest's sequence without recording it, for read-only checks.
+pub(super) fn check_sequence_floor(
+    state: &UpdateState,
+    artifact: &str,
+    channel: &str,
+    text: &str,
+    allow_rollback: bool,
+) -> Result<()> {
+    check_sequence_with(state, artifact, channel, text, allow_rollback, false)
+}
+
+/// The highest manifest `sequence` seen for each artifact and channel, kept
+/// in the state directory, so a replayed older manifest can't take an
+/// install back.
+pub(super) fn check_sequence(
+    state: &UpdateState,
+    artifact: &str,
+    channel: &str,
+    text: &str,
+    allow_rollback: bool,
+) -> Result<()> {
+    check_sequence_with(state, artifact, channel, text, allow_rollback, true)
 }
 
 /// The highest manifest sequences seen, from `release-sequences.json` in
@@ -93,8 +117,8 @@ pub(super) fn read_floors(dir: &Path) -> Result<BTreeMap<String, u64>> {
     let recovery = || {
         format!(
             "reading {}: cannot use release sequence state; restore this file from a trusted \
-             backup (or correct its read permissions). Deleting it loses all remembered \
-             replay floors; deadbolt will not delete it automatically",
+             backup (or correct its read permissions). Deleting it loses all remembered replay \
+             floors; deadbolt will not delete it automatically",
             path.display()
         )
     };

@@ -47,6 +47,9 @@ impl Device {
             // `deadbolt app` writes a desktop entry here, never the real one.
             .env("XDG_DATA_HOME", self.path("data"))
             .env_remove("DEADBOLT_TEST_UI")
+            // Never discover a real Deadbolt.app in /Applications or
+            // ~/Applications while running update tests.
+            .env("DEADBOLT_TEST_APPLICATIONS_DIR", self.path("applications"))
             .env("DEADBOLT_NET", "local")
             .env("DEADBOLT_KDF", "fast")
             // A browser host serves a test's requests without a profile
