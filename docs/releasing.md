@@ -284,8 +284,8 @@ channel's current release isn't the build it runs, a rollback included.
     desktop manifest for the same channel and release version, a direct
     replaceable app, and a bundle with Deadbolt's identifier, executable,
     helper and version; the app's channel is inferred from the release
-    workflow's version shapes (`0.0.0-dev-<run>` or `X.Y.Z`) and a
-    cross-channel or unknown-channel app is refused rather than switched or
+    workflow's version shapes (`0.0.0-dev-<run>[.<attempt>]` or `X.Y.Z`) and
+    a cross-channel or unknown-channel app is refused rather than switched or
     downgraded implicitly. Homebrew casks, other managed or unmovable apps,
     missing desktop releases/targets and mismatched releases are refused with
     guidance, leaving both unchanged (`--check`, and an update when deadbolt

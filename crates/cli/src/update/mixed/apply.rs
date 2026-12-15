@@ -42,11 +42,11 @@ pub(in crate::update) struct Run<'a> {
     pub(in crate::update) url: &'a Url,
 }
 
-fn app_report(app: &AppState) -> AppReport {
+fn app_report(bundle: &Path, current: &str, latest: &str) -> AppReport {
     AppReport {
-        path: app.bundle.display().to_string(),
-        current: app.current.clone(),
-        latest: app.version.clone(),
+        path: bundle.display().to_string(),
+        current: current.to_string(),
+        latest: latest.to_string(),
     }
 }
 
@@ -106,16 +106,17 @@ impl Run<'_> {
             plan => plan,
         };
         let app = match &plan {
-            Plan::Desktop(desktop) => Some(app_report(&desktop.app)),
-            Plan::Deferred { app, .. } => Some(app_report(app)),
+            Plan::Desktop(desktop) => Some(app_report(
+                &desktop.app.bundle,
+                &desktop.app.current,
+                &desktop.app.version,
+            )),
+            Plan::Deferred { app, .. } => Some(app_report(&app.bundle, &app.current, &app.version)),
             Plan::None => match (&standard_app, decision) {
-                (Some(app), Decision::Install { version, .. }) => {
-                    app.version.as_ref().map(|current| AppReport {
-                        path: app.bundle.display().to_string(),
-                        current: current.clone(),
-                        latest: version.clone(),
-                    })
-                }
+                (Some(app), Decision::Install { version, .. }) => app
+                    .version
+                    .as_deref()
+                    .map(|current| app_report(&app.bundle, current, version)),
                 _ => None,
             },
             Plan::Blocked(_) => None,
@@ -158,13 +159,11 @@ impl Run<'_> {
         let (paths, service, exe, built, url) =
             (self.paths, self.service, self.exe, self.built, self.url);
         let quiet = self.args.json;
-        run_install_both(
-            dir,
-            quiet,
+        install_both_route(
             &desktop.app,
-            || self.install_desktop(desktop, true, switch_from),
-            refuse_foreign_root,
-            || async move {
+            self.install_desktop(desktop, true, switch_from),
+            async {
+                refuse_foreign_root(dir)?;
                 update_cli(
                     paths,
                     service,
@@ -178,7 +177,7 @@ impl Run<'_> {
                 )
                 .await
             },
-            |backup, quiet| backup.finish(quiet),
+            |backup| backup.finish(quiet),
             |backup| async move { backup.restore(paths, quiet).await },
         )
         .await
@@ -241,10 +240,20 @@ impl Run<'_> {
         Ok((ext, backup))
     }
 
+    /// Handles the mixed desktop-rollout deferral, distinct from the CLI
+    /// rollout decision; returns whether this was a deferred plan.
+    pub(in crate::update) fn deferred(&self, plan: &Plan) -> bool {
+        let Plan::Deferred { message, .. } = plan else {
+            return false;
+        };
+        if !self.args.json {
+            println!("{message}");
+        }
+        true
+    }
+
     pub(in crate::update) fn up_to_date(&self, plan: &Plan, how: &str) {
-        if matches!(plan, Plan::Deferred { .. }) {
-            self.print_deferred(plan);
-        } else if !self.args.json {
+        if !self.deferred(plan) && !self.args.json {
             println!(
                 "{} {} is up to date on {} ({how})",
                 self.what, self.shown, self.channel
@@ -258,14 +267,6 @@ impl Run<'_> {
                     manager.hint(self.channel)
                 );
             }
-        }
-    }
-
-    pub(in crate::update) fn print_deferred(&self, plan: &Plan) {
-        if let Plan::Deferred { message, .. } = plan
-            && !self.args.json
-        {
-            println!("{message}");
         }
     }
 
@@ -336,7 +337,11 @@ impl Run<'_> {
                 };
                 report.reason = Some("app_update");
                 report.latest = desktop.app.version.clone();
-                report.app = Some(app_report(&desktop.app));
+                report.app = Some(app_report(
+                    &desktop.app.bundle,
+                    &desktop.app.current,
+                    &desktop.app.version,
+                ));
             }
             (_, Plan::Deferred { app, .. }) => {
                 report.available = ext_available;
@@ -349,61 +354,44 @@ impl Run<'_> {
                 };
                 report.reason = Some("rollout_deferred");
                 report.latest = app.version.clone();
-                report.app = Some(app_report(app));
+                report.app = Some(app_report(&app.bundle, &app.current, &app.version));
             }
             _ => report.app = mixed_app,
         }
     }
 }
 
-/// Runs the CLI preflight and replacement after a desktop update and routes
-/// every CLI error, including early preflight errors, to rollback. The
-/// closures are the test seam for exercising this routing without apps.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test seam over the desktop replacement and CLI steps"
-)]
-async fn run_install_both<B, D, DF, P, C, CF, F, R, RF>(
-    dir: &Path,
-    quiet: bool,
+/// Routes a desktop update and lazy CLI update: success finalizes the staged
+/// backup; any CLI error, including an early preflight error, rolls it back.
+async fn install_both_route<B, D, C, F, R, RF>(
     app: &AppState,
     desktop: D,
-    preflight: P,
     cli: C,
     finish: F,
     rollback: R,
 ) -> Result<bool>
 where
-    D: FnOnce() -> DF,
-    DF: Future<Output = Result<(bool, B)>>,
-    P: FnOnce(&Path) -> Result<()>,
-    C: FnOnce() -> CF,
-    CF: Future<Output = Result<()>>,
-    F: FnOnce(B, bool),
+    D: Future<Output = Result<(bool, B)>>,
+    C: Future<Output = Result<()>>,
+    F: FnOnce(B),
     R: FnOnce(B) -> RF,
     RF: Future<Output = Result<()>>,
 {
-    let (ext, backup) = desktop().await?;
-    match async {
-        preflight(dir)?;
-        cli().await
-    }
-    .await
-    {
+    let (ext, backup) = desktop.await?;
+    match cli.await {
         Ok(()) => {
-            finish(backup, quiet);
+            finish(backup);
             Ok(ext)
         }
-        Err(error) => Err(cli_failure(app, Some(backup), error, rollback).await),
+        Err(error) => Err(cli_failure(app, backup, error, rollback).await),
     }
 }
 
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::cell::Cell;
-    use std::path::{Path, PathBuf};
-    use std::rc::Rc;
+    use std::cell::RefCell;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -418,38 +406,32 @@ mod tests {
         }
     }
 
-    /// The production routing seam finalizes only on CLI success and rolls
-    /// back the staged backup for every CLI error, including an early
-    /// preflight failure before the CLI replacement starts.
+    /// Routing finalizes only on CLI success, and sends desktop/CLI errors
+    /// (including an early CLI preflight error) through the staged rollback.
     #[tokio::test]
-    async fn install_both_routes_success_early_errors_and_rollback() {
+    async fn install_both_route_orders_success_errors_and_rollback() {
         let app = app_state();
-        let dir = Path::new("/unused/bundle");
 
-        let finished = Rc::new(Cell::new(false));
-        let rolled_back = Rc::new(Cell::new(false));
-        let finish = finished.clone();
-        let rollback = rolled_back.clone();
-        let ext = run_install_both(
-            dir,
-            true,
+        let events = RefCell::new(Vec::new());
+        let ext = install_both_route(
             &app,
-            || async { Ok((true, "backup")) },
-            |path| {
-                assert_eq!(path, dir);
+            async {
+                events.borrow_mut().push("desktop");
+                Ok((true, "backup"))
+            },
+            async {
+                events.borrow_mut().push("cli");
                 Ok(())
             },
-            || async { Ok(()) },
-            move |backup, quiet| {
+            |backup| {
                 assert_eq!(backup, "backup");
-                assert!(quiet);
-                finish.set(true);
+                events.borrow_mut().push("finish");
             },
-            move |backup| {
-                let rollback = rollback.clone();
+            |backup| {
+                let events = &events;
                 async move {
                     assert_eq!(backup, "backup");
-                    rollback.set(true);
+                    events.borrow_mut().push("rollback");
                     Ok(())
                 }
             },
@@ -457,90 +439,121 @@ mod tests {
         .await
         .unwrap();
         assert!(ext);
-        assert!(finished.get());
-        assert!(!rolled_back.get());
+        assert_eq!(*events.borrow(), ["desktop", "cli", "finish"]);
 
-        let finished = Rc::new(Cell::new(false));
-        let rolled_back = Rc::new(Cell::new(false));
-        let finish = finished.clone();
-        let rollback = rolled_back.clone();
-        let error = run_install_both(
-            dir,
-            false,
+        let events = RefCell::new(Vec::new());
+        let error = install_both_route(
             &app,
-            || async { Ok((false, "backup")) },
-            |_| bail!("preflight denied"),
-            || async { panic!("CLI must not run after failed preflight") },
-            move |_, _| finish.set(true),
-            move |backup| {
-                let rollback = rollback.clone();
+            async {
+                events.borrow_mut().push("desktop");
+                Ok((false, "backup"))
+            },
+            async {
+                events.borrow_mut().push("preflight");
+                bail!("preflight denied")
+            },
+            |_| events.borrow_mut().push("finish"),
+            |backup| {
+                let events = &events;
                 async move {
                     assert_eq!(backup, "backup");
-                    rollback.set(true);
+                    events.borrow_mut().push("rollback");
                     Ok(())
                 }
             },
         )
         .await
         .unwrap_err();
-        assert!(!finished.get());
-        assert!(rolled_back.get());
+        assert_eq!(*events.borrow(), ["desktop", "preflight", "rollback"]);
         let text = format!("{error:#}");
         assert!(text.contains("preflight denied"), "{text}");
         assert!(text.contains(OLD), "{text}");
 
-        let error = run_install_both(
-            dir,
-            false,
+        let events = RefCell::new(Vec::new());
+        let error = install_both_route(
             &app,
-            || async { Err::<(bool, &str), _>(anyhow::anyhow!("desktop failed")) },
-            |_| panic!("preflight must not run after desktop error"),
-            || async { panic!("CLI must not run after desktop error") },
-            |_, _| panic!("finish must not run"),
-            |_| async { panic!("rollback must not run") },
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("desktop failed"));
-
-        let rolled_back = Rc::new(Cell::new(false));
-        let rollback = rolled_back.clone();
-        let error = run_install_both(
-            dir,
-            true,
-            &app,
-            || async { Ok((true, "backup")) },
-            |_| Ok(()),
-            || async { bail!("cli failed") },
-            |_, _| panic!("finish must not run"),
-            move |backup| {
-                let rollback = rollback.clone();
+            async {
+                events.borrow_mut().push("desktop");
+                Err::<(bool, &str), _>(anyhow::anyhow!("desktop failed"))
+            },
+            async {
+                events.borrow_mut().push("cli");
+                Ok(())
+            },
+            |_| events.borrow_mut().push("finish"),
+            |_: &str| {
+                let events = &events;
                 async move {
-                    assert_eq!(backup, "backup");
-                    rollback.set(true);
+                    events.borrow_mut().push("rollback");
                     Ok(())
                 }
             },
         )
         .await
         .unwrap_err();
-        assert!(rolled_back.get());
+        assert_eq!(*events.borrow(), ["desktop"]);
+        assert!(error.to_string().contains("desktop failed"));
+
+        let events = RefCell::new(Vec::new());
+        let error = install_both_route(
+            &app,
+            async {
+                events.borrow_mut().push("desktop");
+                Ok((true, "backup"))
+            },
+            async {
+                events.borrow_mut().push("preflight");
+                events.borrow_mut().push("cli");
+                bail!("cli failed")
+            },
+            |_| events.borrow_mut().push("finish"),
+            |backup| {
+                let events = &events;
+                async move {
+                    assert_eq!(backup, "backup");
+                    events.borrow_mut().push("rollback");
+                    Ok(())
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            *events.borrow(),
+            ["desktop", "preflight", "cli", "rollback"]
+        );
         let text = format!("{error:#}");
         assert!(text.contains("cli failed"), "{text}");
         assert!(text.contains(OLD), "{text}");
 
-        let error = run_install_both(
-            dir,
-            true,
+        let events = RefCell::new(Vec::new());
+        let error = install_both_route(
             &app,
-            || async { Ok((true, "backup")) },
-            |_| Ok(()),
-            || async { bail!("cli failed") },
-            |_, _| panic!("finish must not run"),
-            |_| async { bail!("stage locked") },
+            async {
+                events.borrow_mut().push("desktop");
+                Ok((true, "backup"))
+            },
+            async {
+                events.borrow_mut().push("preflight");
+                events.borrow_mut().push("cli");
+                bail!("cli failed")
+            },
+            |_| events.borrow_mut().push("finish"),
+            |backup| {
+                let events = &events;
+                async move {
+                    assert_eq!(backup, "backup");
+                    events.borrow_mut().push("rollback");
+                    bail!("stage locked")
+                }
+            },
         )
         .await
         .unwrap_err();
+        assert_eq!(
+            *events.borrow(),
+            ["desktop", "preflight", "cli", "rollback"]
+        );
         let text = format!("{error:#}");
         assert!(text.contains(NEW), "{text}");
         assert!(text.contains("stage locked"), "{text}");

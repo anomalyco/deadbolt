@@ -471,9 +471,7 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
             version,
             target: cli_target,
         } => {
-            if matches!(plan, mixed::Plan::Deferred { .. }) {
-                ctx.print_deferred(&plan);
-            } else {
+            if !ctx.deferred(&plan) {
                 available = true;
                 if args.check {
                     if !quiet {

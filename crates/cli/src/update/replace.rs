@@ -827,16 +827,7 @@ impl AppBackup {
     pub(super) async fn restore(self, paths: &Paths, quiet: bool) -> Result<()> {
         let AppBackup { stage, old, bundle } = self;
         let aside = stage.path().join("new.app");
-        let helper = bundle.join("Contents/Helpers/deadbolt");
-        let swapped = super::app::around(&bundle, async {
-            let stopped = stop_daemon(paths).await;
-            let swapped = swap_app(&old, &bundle, &aside);
-            if stopped && bundle.exists() {
-                restart_daemon(paths, helper, quiet).await;
-            }
-            swapped
-        })
-        .await;
+        let swapped = swap_running_app(paths, &old, &bundle, &aside, quiet).await;
         if let Err(error) = swapped {
             return Err(keep_old(error, stage));
         }
@@ -855,6 +846,30 @@ impl AppBackup {
         }
         Ok(())
     }
+}
+
+/// Quits the app if it runs, swaps `new` into `bundle` (keeping the previous
+/// bundle at `old`), and restarts the daemon from whichever bundle is there.
+async fn swap_running_app(
+    paths: &Paths,
+    new: &Path,
+    bundle: &Path,
+    old: &Path,
+    quiet: bool,
+) -> Result<()> {
+    let helper = bundle.join("Contents/Helpers/deadbolt");
+    super::app::around(bundle, async move {
+        let stopped = stop_daemon(paths).await;
+        let swapped = swap_app(new, bundle, old);
+        // Restart only if the old daemon stopped, as for a CLI update, and
+        // only when there is an app to run: a failed swap may have taken the
+        // bundle away, and a daemon is never started from a missing helper.
+        if stopped && bundle.exists() {
+            restart_daemon(paths, helper, quiet).await;
+        }
+        swapped
+    })
+    .await
 }
 
 /// Replaces `bundle` with the release's Deadbolt.app, leaving the previous
@@ -917,18 +932,7 @@ pub(super) async fn update_app(
     // reopen meant for the new app), then its daemon stops, then the swap.
     // The app comes back last, as it ran, whether the swap worked or not.
     let old = stage.path().join("old.app");
-    let swapped = super::app::around(bundle, async {
-        let stopped = stop_daemon(paths).await;
-        let swapped = swap_app(&new, bundle, &old);
-        // Restart only if the old daemon stopped, as for a CLI update, and
-        // only when there is an app to run: a failed swap may have taken the
-        // bundle away, and a daemon is never started from a missing helper.
-        if stopped && bundle.exists() {
-            restart_daemon(paths, bundle.join("Contents/Helpers/deadbolt"), quiet).await;
-        }
-        swapped
-    })
-    .await;
+    let swapped = swap_running_app(paths, &new, bundle, &old, quiet).await;
     if let Err(error) = swapped {
         // A rollback that couldn't put the old app back leaves it in the stage
         // directory: keep it, and say where it is.
@@ -1166,16 +1170,11 @@ mod tests {
         write(&path.join("marker"), marker);
     }
 
-    /// The staged old app is finalized to the Trash only when the update is
-    /// committed, and the private stage disappears with it.
-    #[test]
-    fn a_staged_backup_finishes_to_trash() {
-        let dir = tempfile::tempdir().unwrap();
-        let bundle = dir.path().join("Applications/Deadbolt.app");
-        app_bundle_at(&bundle, "new");
+    /// The previous app staged beside `bundle`, ready to finish or restore.
+    fn staged_backup(root: &Path, bundle: &Path) -> (AppBackup, PathBuf, PathBuf) {
         let stage = tempfile::Builder::new()
             .prefix(".deadbolt-update-")
-            .tempdir_in(dir.path())
+            .tempdir_in(root)
             .unwrap();
         let stage_path = stage.path().to_path_buf();
         let old = stage_path.join("old.app");
@@ -1183,8 +1182,19 @@ mod tests {
         let backup = AppBackup {
             stage,
             old: old.clone(),
-            bundle: bundle.clone(),
+            bundle: bundle.to_path_buf(),
         };
+        (backup, old, stage_path)
+    }
+
+    /// The staged old app is finalized to the Trash only when the update is
+    /// committed, and the private stage disappears with it.
+    #[test]
+    fn a_staged_backup_finishes_to_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Applications/Deadbolt.app");
+        app_bundle_at(&bundle, "new");
+        let (backup, old, stage_path) = staged_backup(dir.path(), &bundle);
         let trash = dir.path().join(".Trash");
         fs::create_dir_all(&trash).unwrap();
         backup.finish_in(&trash, true);
@@ -1204,20 +1214,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Deadbolt.app");
         app_bundle_at(&bundle, "new");
-        let stage = tempfile::Builder::new()
-            .prefix(".deadbolt-update-")
-            .tempdir_in(dir.path())
-            .unwrap();
-        let stage_path = stage.path().to_path_buf();
-        let old = stage_path.join("old.app");
-        app_bundle_at(&old, "old");
-        AppBackup {
-            stage,
-            old: old.clone(),
-            bundle: bundle.clone(),
-        }
-        .restore_files()
-        .unwrap();
+        let (backup, old, stage_path) = staged_backup(dir.path(), &bundle);
+        backup.restore_files().unwrap();
         assert_eq!(body(&bundle.join("marker")), "old");
         assert!(!old.exists());
         assert!(!stage_path.exists());
@@ -1225,20 +1223,8 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing/Deadbolt.app");
-        let stage = tempfile::Builder::new()
-            .prefix(".deadbolt-update-")
-            .tempdir_in(dir.path())
-            .unwrap();
-        let stage_path = stage.path().to_path_buf();
-        let old = stage_path.join("old.app");
-        app_bundle_at(&old, "old");
-        let error = AppBackup {
-            stage,
-            old: old.clone(),
-            bundle: missing,
-        }
-        .restore_files()
-        .unwrap_err();
+        let (backup, old, stage_path) = staged_backup(dir.path(), &missing);
+        let error = backup.restore_files().unwrap_err();
         let text = format!("{error:#}");
         assert!(text.contains("could not be put back"), "{text}");
         assert!(text.contains(&stage_path.display().to_string()), "{text}");

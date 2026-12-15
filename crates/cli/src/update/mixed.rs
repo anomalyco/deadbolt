@@ -419,25 +419,17 @@ fn ask_update(
 }
 
 /// Turns a CLI failure after the desktop update into a recovered error: the
-/// old app is restored from its staged backup when there is one, otherwise
-/// the error says how to finish.
-pub(super) async fn cli_failure<B, F, Fut>(
+/// old app is restored from its staged backup, or the error says it remains.
+pub(super) async fn cli_failure<B, RF>(
     app: &AppState,
-    old_app: Option<B>,
+    backup: B,
     error: anyhow::Error,
-    rollback: F,
+    rollback: impl FnOnce(B) -> RF,
 ) -> anyhow::Error
 where
-    F: FnOnce(B) -> Fut,
-    Fut: Future<Output = Result<()>>,
+    RF: Future<Output = Result<()>>,
 {
-    let Some(old_app) = old_app else {
-        return error.context(format!(
-            "Deadbolt.app was updated to {}, but deadbolt wasn't; rerun `deadbolt update`",
-            app.version
-        ));
-    };
-    match rollback(old_app).await {
+    match rollback(backup).await {
         Ok(()) => error.context(format!(
             "Deadbolt.app was rolled back to {}; deadbolt was not changed",
             app.current
@@ -451,9 +443,8 @@ where
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::RefCell;
     use std::fs;
-    use std::rc::Rc;
 
     use super::super::protocol::Reason;
     use super::*;
@@ -752,51 +743,30 @@ mod tests {
     #[tokio::test]
     async fn cli_failure_rolls_back_desktop_when_possible() {
         let app = desktop_update().app;
-        let rolled_back = Rc::new(Cell::new(false));
-        let flag = rolled_back.clone();
+        let events = RefCell::new(Vec::new());
         let text = format!(
             "{:#}",
-            cli_failure(
-                &app,
-                Some("backup"),
-                anyhow::anyhow!("cli failed"),
-                move |backup| {
-                    let flag = flag.clone();
-                    async move {
-                        assert_eq!(backup, "backup");
-                        flag.set(true);
-                        Ok(())
-                    }
+            cli_failure(&app, "backup", anyhow::anyhow!("cli failed"), |backup| {
+                let events = &events;
+                async move {
+                    assert_eq!(backup, "backup");
+                    events.borrow_mut().push("rollback");
+                    Ok(())
                 }
-            )
+            })
             .await
         );
-        assert!(rolled_back.get());
+        assert_eq!(*events.borrow(), ["rollback"]);
         assert!(text.contains(OLD), "{text}");
         assert!(text.contains("cli failed"), "{text}");
         let text = format!(
             "{:#}",
-            cli_failure(
-                &app,
-                Some("backup"),
-                anyhow::anyhow!("cli failed"),
-                |_| async { bail!("stage locked") }
-            )
+            cli_failure(&app, "backup", anyhow::anyhow!("cli failed"), |_| async {
+                bail!("stage locked")
+            })
             .await
         );
         assert!(text.contains(NEW), "{text}");
         assert!(text.contains("stage locked"), "{text}");
-        let text = format!(
-            "{:#}",
-            cli_failure(
-                &app,
-                Option::<&str>::None,
-                anyhow::anyhow!("cli failed"),
-                |_: &str| async { panic!("rollback without a backup") }
-            )
-            .await
-        );
-        assert!(text.contains("cli failed"), "{text}");
-        assert!(text.contains(NEW), "{text}");
     }
 }
