@@ -247,6 +247,8 @@ fn copy_controls(
     noun: &str,
     copied: bool,
 ) -> CopyControls {
+    const COPY_HELP_DELAY: f64 = 0.6;
+
     let (id, n) = (item.to_owned(), name.to_owned());
     let copy = move |s: &mut App, tx: &mut rune::Tx| {
         // A page held over a new selection (`App::page_view`) acts on nothing.
@@ -265,6 +267,7 @@ fn copy_controls(
         .a11y_hidden()
         .cursor(Cursor::Pointer)
         .help("Click to copy")
+        .help_delay(COPY_HELP_DELAY)
         .on_press_tx(copy.clone());
     let glyph = if copied {
         k.glyph.check_small
@@ -281,6 +284,7 @@ fn copy_controls(
         .help("Click to copy")
         .on_press_tx(copy)
         .build(k)
+        .help_delay(COPY_HELP_DELAY)
         .cursor(Cursor::Pointer)
         .key(if copied { "copied" } else { "copy" })
         .group_opacity(0.5, 1.0)

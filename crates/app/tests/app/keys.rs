@@ -95,14 +95,17 @@ fn field_copy_targets_write_once_without_revealing() {
         let [left, top, _, h] = field_rect(&rt, path);
         let (x, y) = (left + dx, top + h / 2.0);
         rt.pointer_move(x, y);
-        settle(&mut rt, 0.1);
+        rt.frame(0.0);
         assert_eq!(rt.cursor(), rune::Cursor::Pointer, "{path}");
-        assert!(rt.help_tooltip().is_none());
-        settle(&mut rt, 1.0);
+        settle(&mut rt, 0.55);
+        assert!(rt.help_tooltip().is_none(), "{path} at 550 ms");
+        rt.frame(0.049);
+        assert!(rt.help_tooltip().is_none(), "{path} at 599 ms");
+        rt.frame(0.002);
         assert_eq!(
             rt.help_tooltip().map(|(t, _)| t),
             Some("Click to copy"),
-            "{path}"
+            "{path} at 601 ms"
         );
         assert!(board.text().is_none());
         let before = board.revision();
