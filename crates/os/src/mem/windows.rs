@@ -575,107 +575,18 @@ impl<const N: usize> Drop for LockedSecret<N> {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HANDLE};
-    use windows_sys::Win32::Security::{
-        CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, ImpersonateLoggedOnUser, RevertToSelf,
-        SID_AND_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY, WinBuiltinAdministratorsSid,
-    };
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError};
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken, OpenThread,
-        PROCESS_VM_READ, THREAD_ALL_ACCESS,
+        GetCurrentThreadId, OpenProcess, OpenThread, PROCESS_VM_READ, THREAD_ALL_ACCESS,
     };
 
     use super::*;
-    use crate::fs::acl::OwnedSid;
+    use crate::test_support::enter_restricted_caller;
 
     const THREAD_CHILD: &str = "DEADBOLT_OS_HARDEN_THREAD_CHILD";
-
-    struct RestrictedCallerGuard;
-
-    impl Drop for RestrictedCallerGuard {
-        fn drop(&mut self) {
-            // SAFETY: `ImpersonateLoggedOnUser` succeeded on this thread and
-            // `RevertToSelf` restores its process token. Abort rather than
-            // leave the test thread impersonating if restoration fails.
-            if unsafe { RevertToSelf() } == 0 {
-                std::process::abort();
-            }
-        }
-    }
-
-    /// Runs the calling test thread under the current user's non-elevated token
-    /// shape for this fixture: `BUILTIN\Administrators` is deny-only and every
-    /// privilege except `SeChangeNotifyPrivilege` is removed.
-    fn enter_restricted_caller() -> RestrictedCallerGuard {
-        // SAFETY: `GetCurrentProcess` takes no arguments and returns this
-        // process's pseudo-handle.
-        let process = unsafe { GetCurrentProcess() };
-        let mut raw_process_token: HANDLE = ptr::null_mut();
-        // SAFETY: `process` is this process's pseudo-handle and
-        // `raw_process_token` is a writable out-parameter.
-        if unsafe {
-            OpenProcessToken(
-                process,
-                TOKEN_DUPLICATE | TOKEN_QUERY,
-                &raw mut raw_process_token,
-            )
-        } == 0
-        {
-            panic!(
-                "OpenProcessToken failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        // SAFETY: `raw_process_token` was just returned by a successful
-        // `OpenProcessToken` and is owned by this guard.
-        let process_token = unsafe { OwnedHandle::from_raw_handle(raw_process_token) };
-
-        let admins = OwnedSid::well_known(WinBuiltinAdministratorsSid).unwrap();
-        let disable = [SID_AND_ATTRIBUTES {
-            Sid: admins.as_psid(),
-            Attributes: 0,
-        }];
-        let mut raw_restricted: HANDLE = ptr::null_mut();
-        // SAFETY: `process_token` is live with `TOKEN_DUPLICATE`, `disable`
-        // contains one valid Administrators SID that outlives this call, and
-        // `raw_restricted` is writable.
-        if unsafe {
-            CreateRestrictedToken(
-                process_token.as_raw_handle(),
-                DISABLE_MAX_PRIVILEGE,
-                1,
-                disable.as_ptr(),
-                0,
-                ptr::null(),
-                0,
-                ptr::null(),
-                &raw mut raw_restricted,
-            )
-        } == 0
-        {
-            panic!(
-                "CreateRestrictedToken failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        // SAFETY: `raw_restricted` was just returned by a successful
-        // `CreateRestrictedToken` and is owned by this guard.
-        let restricted = unsafe { OwnedHandle::from_raw_handle(raw_restricted) };
-
-        // SAFETY: `restricted` is a live primary token created from this
-        // process's token with `TOKEN_DUPLICATE | TOKEN_QUERY` access.
-        if unsafe { ImpersonateLoggedOnUser(restricted.as_raw_handle()) } == 0 {
-            panic!(
-                "ImpersonateLoggedOnUser failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
-        RestrictedCallerGuard
-    }
 
     #[test]
     fn hardened_thread_child_helper() {

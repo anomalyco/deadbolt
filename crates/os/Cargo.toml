@@ -16,6 +16,10 @@ unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
+[features]
+# Test-only restricted-token fixture shared with workspace test targets.
+test-support = []
+
 [lints.clippy]
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
