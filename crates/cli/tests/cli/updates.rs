@@ -601,3 +601,159 @@ fn mixed_macos_update_checks_honestly_and_desktop_failure_keeps_cli() {
     );
     assert_eq!(snapshot(), before);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn blocked_separate_app_warns_on_checks_and_current_update_but_refuses_cli_install() {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt;
+
+    use sha2::Digest;
+
+    let a = Device::new();
+    let bin = a.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = bin.join("deadbolt");
+    copy_deadbolt(&exe);
+    let receipt = bin.join("install.json");
+    std::fs::write(
+        &receipt,
+        serde_json::json!({
+            "app": "deadbolt", "artifact": "cli", "channel": "dev",
+            "method": "direct", "root": bin.canonicalize().unwrap(),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    // A standard app that is not a recognized bundle: its helper is missing.
+    let app = a.path("applications").join("Deadbolt.app");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::write(app.join("Contents/MacOS/Deadbolt"), b"app").unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        "<plist><dict><key>CFBundleIdentifier</key><string>anomaly.deadbolt</string>\
+         <key>CFBundleExecutable</key><string>Deadbolt</string>\
+         <key>CFBundlePackageType</key><string>APPL</string>\
+         <key>CFBundleShortVersionString</key><string>0.0.0-dev-1</string></dict></plist>",
+    )
+    .unwrap();
+
+    let current = env!("CARGO_PKG_VERSION");
+    let files = Arc::new(Mutex::new(HashMap::from([(
+        DEV.to_string(),
+        manifest(current, 1),
+    )])));
+    let base = release_service(files.clone());
+    let update = |args: &[&str]| {
+        let mut cmd = a.cmd_of(&exe, args);
+        cmd.env("DEADBOLT_RELEASE_URL", &base);
+        a.output(&mut cmd)
+    };
+    let cli_bytes = || std::fs::read(&exe).unwrap();
+    let before = cli_bytes();
+
+    // Current check: exit 0 with a warning about the blocked app.
+    let out = update(&["update", "--check", "--channel", "dev"]);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning:") && stderr.contains("Deadbolt.app"),
+        "{stderr}"
+    );
+    assert_eq!(cli_bytes(), before);
+
+    // Available check: exit 10 with the same warning and no mutation.
+    files
+        .lock()
+        .unwrap()
+        .insert(DEV.to_string(), manifest("0.0.0-dev-9999", 2));
+    let out = update(&["update", "--check", "--channel", "dev"]);
+    assert_eq!(out.status.code(), Some(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning:") && stderr.contains("Deadbolt.app"),
+        "{stderr}"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("0.0.0-dev-9999 is available"));
+    assert_eq!(cli_bytes(), before);
+
+    // Current run still updates a registered extension while warning.
+    files
+        .lock()
+        .unwrap()
+        .insert(DEV.to_string(), manifest(current, 3));
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("manifest.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(
+        br#"{"name":"Deadbolt","version":"1.0","version_name":"0.0.0-dev-9999","permissions":["nativeMessaging"]}"#,
+    )
+    .unwrap();
+    let zip = zip.finish().unwrap().into_inner();
+    let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(&zip));
+    let file = format!("/release/deadbolt/files/{sha}/extension.zip");
+    let extension = serde_json::json!({
+        "schema": 1, "app": "deadbolt", "artifact": "extension", "channel": "dev",
+        "sequence": 1, "published_at": "2026-11-01T00:00:00Z",
+        "release": {"version": "0.0.0-dev-9999", "rollout_percent": 100,
+            "targets": {"chromium": {"url": file, "size": zip.len(), "sha256": sha}},
+            "distributions": []}
+    })
+    .to_string()
+    .into_bytes();
+    files.lock().unwrap().extend([
+        (format!("/release/deadbolt/files/{sha}/extension.zip"), zip),
+        (
+            "/release/deadbolt/extension/dev.json".to_string(),
+            extension,
+        ),
+    ]);
+    let ext = a.path("extension");
+    let installed = a.output(
+        a.cmd(&[
+            "browser",
+            "install",
+            "--browser",
+            "chrome",
+            "--extension-dir",
+        ])
+        .arg(&ext)
+        .env("HOME", a.path("user")),
+    );
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    let out = update(&["update", "--channel", "dev"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning:") && stderr.contains("Deadbolt.app"),
+        "{stderr}"
+    );
+    assert!(
+        std::fs::read_to_string(ext.join("manifest.json"))
+            .unwrap()
+            .contains("0.0.0-dev-9999")
+    );
+    assert_eq!(cli_bytes(), before);
+
+    // An actual CLI install is refused rather than advancing past the app.
+    files
+        .lock()
+        .unwrap()
+        .insert(DEV.to_string(), manifest("0.0.0-dev-9999", 4));
+    let out = update(&["update", "--channel", "dev", "--yes"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Deadbolt.app"), "{stderr}");
+    assert_eq!(cli_bytes(), before);
+}

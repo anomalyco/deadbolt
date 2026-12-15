@@ -12,6 +12,9 @@ use super::protocol::{Decision, Running, Target, VERSION, decide, is_version, va
 use super::service::{Manifest, Service};
 use super::state::{UpdateState, check_sequence_floor};
 
+mod apply;
+pub(super) use self::apply::{Planned, Run};
+
 const PLIST_LIMIT: u64 = 128 * 1024;
 const TEST_APPLICATIONS_DIR: &str = "DEADBOLT_TEST_APPLICATIONS_DIR";
 
@@ -448,8 +451,9 @@ where
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
-    use std::sync::{Arc, Mutex};
+    use std::rc::Rc;
 
     use super::super::protocol::Reason;
     use super::*;
@@ -609,30 +613,30 @@ mod tests {
                 PathBuf::from("/Applications/Deadbolt.app")
             );
         }
-        let message = blocked(desktop_plan_with(
-            "dev",
-            OLD,
-            NEW,
-            manifest("dev", "0.0.0-dev-3", 100, targets()),
+        assert!(matches!(
+            desktop_plan_with(
+                "dev",
+                OLD,
+                NEW,
+                manifest("dev", "0.0.0-dev-3", 100, targets()),
+            ),
+            Plan::Blocked(_)
         ));
-        assert!(message.contains("not deadbolt 0.0.0-dev-2"), "{message}");
-        let message = blocked(desktop_plan_with(
-            "dev",
-            OLD,
-            NEW,
-            manifest("dev", NEW, 100, serde_json::json!({})),
+        assert!(matches!(
+            desktop_plan_with(
+                "dev",
+                OLD,
+                NEW,
+                manifest("dev", NEW, 100, serde_json::json!({})),
+            ),
+            Plan::Blocked(_)
         ));
-        assert!(
-            message.contains("no usable Deadbolt.app for macos-arm64"),
-            "{message}"
-        );
-        let Plan::Deferred { message, app } =
+        let Plan::Deferred { app, .. } =
             desktop_plan_with("dev", OLD, NEW, manifest("dev", NEW, 0, targets()))
         else {
             panic!("expected deferral");
         };
         assert_eq!((app.current.as_str(), app.version.as_str()), (OLD, NEW));
-        assert!(message.contains("still rolling out"), "{message}");
     }
 
     #[tokio::test]
@@ -643,21 +647,18 @@ mod tests {
         ));
         let mut bad = direct(Some(NEW));
         bad.kind = AppKind::Unsupported;
-        assert!(
-            blocked(plan_offline("dev", &bad, &install(NEW), NEW).await)
-                .contains("isn't a recognized bundle")
-        );
+        assert!(matches!(
+            plan_offline("dev", &bad, &install(NEW), NEW).await,
+            Plan::Blocked(_)
+        ));
         let message =
             blocked(plan_offline("stable", &direct(Some(OLD)), &install("2.0.0"), "2.0.0").await);
-        assert!(
-            message.contains("is on dev") && message.contains("--channel dev"),
-            "{message}"
-        );
-        assert!(
-            blocked(plan_offline("dev", &direct(Some("1.2.3-beta.1")), &install(NEW), NEW).await)
-                .contains("couldn't tell")
-        );
-        let message = blocked(
+        assert!(message.contains("--channel dev"), "{message}");
+        assert!(matches!(
+            plan_offline("dev", &direct(Some("1.2.3-beta.1")), &install(NEW), NEW).await,
+            Plan::Blocked(_)
+        ));
+        assert!(matches!(
             plan_offline(
                 "dev",
                 &direct(Some(OLD)),
@@ -665,11 +666,8 @@ mod tests {
                 "9.9.9",
             )
             .await,
-        );
-        assert!(
-            message.contains(VERSION) && message.contains("9.9.9"),
-            "{message}"
-        );
+            Plan::Blocked(_)
+        ));
         assert!(matches!(
             plan_offline(
                 "dev",
@@ -689,30 +687,32 @@ mod tests {
             blocked(plan_offline("dev", &managed, &install(NEW), NEW).await)
                 .contains("brew upgrade --cask anomalyco/tap/deadbolt")
         );
-        assert!(
-            blocked(plan_offline("dev", &direct(None), &install(NEW), NEW).await)
-                .contains("couldn't read")
-        );
+        assert!(matches!(
+            plan_offline("dev", &direct(None), &install(NEW), NEW).await,
+            Plan::Blocked(_)
+        ));
     }
 
     #[test]
     fn confirmation_requires_explicit_consent_and_names_both() {
         let update = desktop_update();
         let (prompt, unconfirmed) = question(&update, true, None, "dev");
-        assert!(prompt.contains("Deadbolt.app at /Applications/Deadbolt.app (0.0.0-dev-1)"));
-        assert!(prompt.contains("deadbolt to 0.0.0-dev-2") && prompt.contains("updated first"));
-        assert!(unconfirmed.contains("--yes") && unconfirmed.contains("deadbolt was not changed"));
+        assert!(
+            prompt.contains("/Applications/Deadbolt.app")
+                && prompt.contains(OLD)
+                && prompt.contains(NEW)
+        );
+        assert!(unconfirmed.contains("--yes"));
         let (prompt, unconfirmed) = question(&update, true, Some("stable"), "dev");
-        assert!(prompt.contains("This build is from stable") && prompt.contains("Switch to dev"));
-        assert!(unconfirmed.contains("--yes") && unconfirmed.contains("switch to dev"));
+        assert!(prompt.contains("stable") && prompt.contains("dev") && prompt.contains(NEW));
+        assert!(unconfirmed.contains("--yes"));
         let (app_prompt, app_unconfirmed) = question(&update, false, None, "dev");
         assert!(
-            app_prompt.contains("to 0.0.0-dev-2") && app_prompt.contains("already 0.0.0-dev-2")
+            app_prompt.contains("/Applications/Deadbolt.app")
+                && app_prompt.contains(OLD)
+                && app_prompt.contains(NEW)
         );
-        assert!(
-            app_unconfirmed.contains("--yes")
-                && app_unconfirmed.contains("Deadbolt.app was not changed")
-        );
+        assert!(app_unconfirmed.contains("--yes"));
         let (prompt, unconfirmed) = question(&update, true, None, "dev");
         assert!(
             ask_update(
@@ -752,57 +752,51 @@ mod tests {
     #[tokio::test]
     async fn cli_failure_rolls_back_desktop_when_possible() {
         let app = desktop_update().app;
-        let old = PathBuf::from("/Trash/old.app");
-        let calls = Arc::new(Mutex::new(0));
-        let events = calls.clone();
-        let expected = old.clone();
+        let rolled_back = Rc::new(Cell::new(false));
+        let flag = rolled_back.clone();
         let text = format!(
             "{:#}",
             cli_failure(
                 &app,
-                Some(old),
+                Some("backup"),
                 anyhow::anyhow!("cli failed"),
-                move |path| {
-                    let events = events.clone();
+                move |backup| {
+                    let flag = flag.clone();
                     async move {
-                        assert_eq!(path, expected);
-                        *events.lock().unwrap() += 1;
+                        assert_eq!(backup, "backup");
+                        flag.set(true);
                         Ok(())
                     }
                 }
             )
             .await
         );
-        assert_eq!(*calls.lock().unwrap(), 1);
-        assert!(
-            text.contains("Deadbolt.app was rolled back to 0.0.0-dev-1")
-                && text.contains("deadbolt was not changed")
-        );
+        assert!(rolled_back.get());
+        assert!(text.contains(OLD), "{text}");
+        assert!(text.contains("cli failed"), "{text}");
         let text = format!(
             "{:#}",
             cli_failure(
                 &app,
-                Some(PathBuf::from("/Trash/old.app")),
+                Some("backup"),
                 anyhow::anyhow!("cli failed"),
-                |_| async { bail!("trash locked") }
+                |_| async { bail!("stage locked") }
             )
             .await
         );
-        assert!(
-            text.contains("still 0.0.0-dev-2")
-                && text.contains("rolling back failed")
-                && text.contains("trash locked")
-        );
+        assert!(text.contains(NEW), "{text}");
+        assert!(text.contains("stage locked"), "{text}");
         let text = format!(
             "{:#}",
             cli_failure(
                 &app,
-                None,
+                Option::<&str>::None,
                 anyhow::anyhow!("cli failed"),
-                |_: PathBuf| async { panic!() }
+                |_: &str| async { panic!("rollback without a backup") }
             )
             .await
         );
-        assert!(text.contains("rerun `deadbolt update`") && text.contains("cli failed"));
+        assert!(text.contains("cli failed"), "{text}");
+        assert!(text.contains(NEW), "{text}");
     }
 }

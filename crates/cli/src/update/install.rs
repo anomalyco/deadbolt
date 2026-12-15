@@ -12,7 +12,6 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use url::Url;
 
-use super::extension::extension;
 use super::method::{
     Install, Manager, Upgrade, find_program, installed_with, method, method_key, package_of,
     upgrade_command,
@@ -21,11 +20,9 @@ use super::mixed;
 use super::protocol::{
     Decision, Reason, Running, VERSION, build_channel, decide, rollout_bucket, target, validated,
 };
-use super::replace::{AppBackup, refuse_foreign_root, update_app, update_cli};
-use super::report::{AppReport, build_report};
+use super::replace::{refuse_foreign_root, update_app, update_cli};
 use super::service::{Manifest, Service};
 use super::state::{UpdateState, check_sequence, read_floors};
-use crate::config::ExtensionDir;
 use crate::paths::Paths;
 use crate::protocol::UpdateInfo;
 
@@ -36,20 +33,20 @@ const EXIT_AVAILABLE: u8 = 10;
 pub struct UpdateArgs {
     /// Only say whether an update is available: exits 10 if one is, 0 if not.
     #[arg(long)]
-    check: bool,
+    pub(super) check: bool,
     /// The release channel to follow (default: the one this build was
     /// published on). Builds from source follow none, so need this.
     #[arg(long, value_parser = ["dev", "beta", "stable"])]
     channel: Option<String>,
     /// Switch channels without asking, even on a terminal.
     #[arg(short, long)]
-    yes: bool,
+    pub(super) yes: bool,
     /// Accept a manifest older than one already seen (a lower `sequence`).
     #[arg(long)]
-    allow_rollback: bool,
+    pub(super) allow_rollback: bool,
     /// Print the result as JSON on stdout.
     #[arg(long)]
-    json: bool,
+    pub(super) json: bool,
 }
 
 /// For npm's package: npm, pnpm, bun and yarn install only what the
@@ -320,102 +317,6 @@ pub(super) fn state_dir(paths: &Paths) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// The update facts shared by the extension and desktop install steps.
-struct Ext<'a> {
-    dirs: &'a [ExtensionDir],
-    service: &'a Service,
-    state: &'a UpdateState,
-    channel: &'a str,
-    bucket: u8,
-    built: Option<&'a str>,
-    args: &'a UpdateArgs,
-}
-
-impl Ext<'_> {
-    async fn extension(&self) -> Result<bool> {
-        extension(
-            self.dirs,
-            self.service,
-            self.state,
-            self.channel,
-            self.bucket,
-            self.built,
-            self.args.check,
-            self.args.allow_rollback,
-            self.args.json,
-        )
-        .await
-    }
-}
-
-fn app_report(app: &mixed::AppState) -> AppReport {
-    AppReport {
-        path: app.bundle.display().to_string(),
-        current: app.current.clone(),
-        latest: app.version.clone(),
-    }
-}
-
-async fn install_desktop(
-    paths: &Paths,
-    ctx: &Ext<'_>,
-    install: &Install,
-    desktop: &mixed::DesktopUpdate,
-    cli_update: bool,
-    switch_from: Option<&str>,
-    quiet: bool,
-) -> Result<(bool, AppBackup)> {
-    mixed::confirm(
-        desktop,
-        cli_update,
-        switch_from,
-        ctx.channel,
-        ctx.args.yes,
-        quiet,
-    )?;
-    if cli_update {
-        let Install::Standalone(dir) = install else {
-            bail!("unexpected install for deadbolt");
-        };
-        refuse_foreign_root(dir)?;
-    }
-    refuse_foreign_root(desktop.app.bundle.parent().unwrap_or(&desktop.app.bundle))?;
-    check_sequence(
-        ctx.state,
-        "desktop",
-        ctx.channel,
-        &desktop.manifest_text,
-        ctx.args.allow_rollback,
-    )?;
-    if !quiet {
-        let both = if cli_update { "and deadbolt " } else { "" };
-        println!(
-            "Updating Deadbolt.app {} at {} {both}to {} ({})...",
-            desktop.app.current,
-            desktop.app.bundle.display(),
-            desktop.app.version,
-            ctx.channel
-        );
-    }
-    let ext = ctx.extension().await?;
-    let old = update_app(
-        paths,
-        ctx.service,
-        &desktop.manifest,
-        &desktop.target,
-        &desktop.app.bundle,
-        &desktop.app.version,
-        quiet,
-    )
-    .await
-    .context(if cli_update {
-        "Deadbolt.app couldn't be updated; deadbolt was not changed"
-    } else {
-        "Deadbolt.app couldn't be updated"
-    })?;
-    Ok((ext, old))
-}
-
 pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     let built = build_channel();
     let Some(channel) = args.channel.as_deref().or(built) else {
@@ -469,97 +370,41 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     let from = built.unwrap_or("source");
     let mut available = false;
     let extension_dirs = crate::config::Config::load(&paths.config)?.extensions;
-    let ctx = Ext {
-        dirs: &extension_dirs,
+    let ctx = mixed::Run {
+        paths,
         service: &service,
         state: &state,
+        install: &install,
+        exe: &exe,
+        args: &args,
+        dirs: &extension_dirs,
         channel,
         bucket,
         built,
-        args: &args,
+        platform: &target,
+        what,
+        shown: &shown,
+        url: &url,
     };
     // The registered extension is replaced once the release is validated and
-    // the prompts answered: before an install that restarts the daemon, whose
-    // `started` tells an open browser the manifest's new version to reload
-    // onto (after it came back it would wait for the next restart, or the
-    // host's own watch), and after the match when no install runs.
+    // prompts answered: before a daemon-restarting install (whose `started`
+    // reloads open browsers), or after the match when no install runs.
     let mut extension: Option<bool> = None;
-    let standard_app = if cfg!(target_os = "macos") && matches!(install, Install::Standalone(_)) {
-        mixed::detect_standard_app()
-    } else {
-        None
-    };
-    let plan = if let Some(app) = &standard_app {
-        mixed::Planner {
-            service: &service,
-            state: &state,
-            channel,
-            target: &target,
-            bucket,
-            allow_rollback: args.allow_rollback,
-        }
-        .plan(app, &decision, &manifest_version)
-        .await?
-    } else {
-        mixed::Plan::None
-    };
-    // Only an install of deadbolt is held back; a check, or a deadbolt with
-    // nothing to install, just says why the app can't follow.
-    let plan = match plan {
-        mixed::Plan::Blocked(message)
-            if !args.check && !matches!(decision, Decision::None("up_to_date")) =>
-        {
-            bail!("{message}")
-        }
-        mixed::Plan::Blocked(message) => {
-            eprintln!("warning: {message}");
-            mixed::Plan::None
-        }
-        plan => plan,
-    };
-    let mut mixed_app = match &plan {
-        mixed::Plan::Desktop(desktop) => Some(app_report(&desktop.app)),
-        mixed::Plan::Deferred { app, .. } => Some(app_report(app)),
-        mixed::Plan::None | mixed::Plan::Blocked(_) => None,
-    };
+    let mixed::Planned {
+        plan,
+        app: mixed_app,
+    } = ctx.plan(&decision, &manifest_version).await?;
     match &decision {
         Decision::Reject(reason) => bail!("{url} is not a usable {artifact} manifest ({reason})"),
         Decision::None("up_to_date") => match &plan {
             mixed::Plan::Desktop(desktop) => {
                 available = true;
-                if args.check {
-                    if !quiet {
-                        println!(
-                            "Deadbolt.app {} is available on {channel} (this is {} at {}; \
-                             deadbolt {shown} is already {})",
-                            desktop.app.version,
-                            desktop.app.current,
-                            desktop.app.bundle.display(),
-                            desktop.app.version
-                        );
-                    }
-                } else {
-                    let (ext, backup) =
-                        install_desktop(paths, &ctx, &install, desktop, false, None, quiet).await?;
+                if let Some(ext) = ctx.desktop_only(desktop).await? {
                     available |= ext;
                     extension = Some(ext);
-                    backup.finish(quiet);
                 }
             }
-            mixed::Plan::Deferred { message, .. } => {
-                if !quiet {
-                    println!("{message}");
-                }
-            }
-            _ if !quiet => {
-                println!("{what} {shown} is up to date on {channel} ({how})");
-                if let Install::Managed(manager) = &install
-                    && upgrade_command(*manager, "").is_none()
-                {
-                    println!("{} updates it: {}", manager.name(), manager.hint(channel));
-                }
-            }
-            _ => {}
+            _ => ctx.up_to_date(&plan, &how),
         },
         Decision::None("rollout_deferred") if !quiet => println!(
             "{what} {shown}: a new {channel} release is rolling out and hasn't reached this \
@@ -626,116 +471,63 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
             version,
             target: cli_target,
         } => {
-            if let mixed::Plan::Deferred { message, .. } = &plan {
-                if !quiet {
-                    println!("{message}");
-                }
+            if matches!(plan, mixed::Plan::Deferred { .. }) {
+                ctx.print_deferred(&plan);
             } else {
-                if matches!(plan, mixed::Plan::None)
-                    && let Some(app) = &standard_app
-                    && let Some(current) = &app.version
-                {
-                    mixed_app = Some(AppReport {
-                        path: app.bundle.display().to_string(),
-                        current: current.clone(),
-                        latest: version.clone(),
-                    });
-                }
                 available = true;
                 if args.check {
                     if !quiet {
-                        if let mixed::Plan::Desktop(desktop) = &plan {
-                            println!(
-                                "deadbolt {version} is available on {channel} (this is {shown}, \
-                                 {how}); Deadbolt.app {} at {} updates to {version} first",
-                                desktop.app.current,
-                                desktop.app.bundle.display()
-                            );
-                        } else if *reason == Reason::Switch {
-                            println!("{what} {version} is on {channel} (this is {shown})");
-                        } else {
-                            println!(
-                                "{what} {version} is available on {channel} (this is {shown})"
-                            );
-                        }
+                        ctx.print_install_check(*reason, version, &plan, &how);
                     }
                 } else {
-                    let desktop = match &plan {
-                        mixed::Plan::Desktop(desktop) => Some(desktop),
-                        _ => None,
-                    };
-                    let (ext, desktop_backup) = if let Some(desktop) = desktop {
-                        let (ext, backup) = install_desktop(
-                            paths,
-                            &ctx,
-                            &install,
-                            desktop,
-                            true,
-                            (*reason == Reason::Switch).then_some(from),
-                            quiet,
-                        )
-                        .await?;
-                        (ext, Some(backup))
-                    } else {
-                        if *reason == Reason::Switch {
-                            confirm_switch(from, channel, version, args.yes, quiet)?;
+                    let ext = match &plan {
+                        mixed::Plan::Desktop(desktop) => {
+                            ctx.install_both(
+                                desktop,
+                                (*reason == Reason::Switch).then_some(from),
+                                cli_target,
+                            )
+                            .await?
                         }
-                        if !quiet {
-                            println!("Updating {what} {shown} to {version} ({channel})...");
+                        _ => {
+                            if *reason == Reason::Switch {
+                                confirm_switch(from, channel, version, args.yes, quiet)?;
+                            }
+                            if !quiet {
+                                println!("Updating {what} {shown} to {version} ({channel})...");
+                            }
+                            let ext = ctx.extension().await?;
+                            match &install {
+                                Install::App(bundle) => {
+                                    refuse_foreign_root(bundle.parent().unwrap_or(bundle))?;
+                                    let backup = update_app(
+                                        paths, &service, &url, cli_target, bundle, version, quiet,
+                                    )
+                                    .await?;
+                                    backup.finish(quiet);
+                                }
+                                Install::Standalone(dir) => {
+                                    refuse_foreign_root(dir)?;
+                                    update_cli(
+                                        paths,
+                                        &service,
+                                        &url,
+                                        cli_target,
+                                        &exe,
+                                        dir,
+                                        built,
+                                        cfg!(target_os = "macos"),
+                                        quiet,
+                                    )
+                                    .await?;
+                                }
+                                _ => bail!("unexpected install for {what}"),
+                            }
+                            ext
                         }
-                        (ctx.extension().await?, None)
                     };
                     available |= ext;
                     extension = Some(ext);
-                    let cli_result: Result<()> = match &install {
-                        Install::App(bundle) => {
-                            refuse_foreign_root(bundle.parent().unwrap_or(bundle))?;
-                            let backup = update_app(
-                                paths, &service, &url, cli_target, bundle, version, quiet,
-                            )
-                            .await?;
-                            backup.finish(quiet);
-                            Ok(())
-                        }
-                        // No `?` here: a failure must reach the app's rollback below.
-                        Install::Standalone(dir) => match refuse_foreign_root(dir) {
-                            Ok(()) => {
-                                update_cli(
-                                    paths,
-                                    &service,
-                                    &url,
-                                    cli_target,
-                                    &exe,
-                                    dir,
-                                    built,
-                                    cfg!(target_os = "macos"),
-                                    quiet,
-                                )
-                                .await
-                            }
-                            Err(error) => Err(error),
-                        },
-                        _ => Err(anyhow::anyhow!("unexpected install for {what}")),
-                    };
-                    match cli_result {
-                        Ok(()) => {
-                            if let Some(backup) = desktop_backup {
-                                backup.finish(quiet);
-                            }
-                        }
-                        Err(error) => {
-                            if let Some(desktop) = desktop {
-                                return Err(mixed::cli_failure(
-                                    &desktop.app,
-                                    desktop_backup,
-                                    error,
-                                    |backup| async move { backup.restore(paths, quiet).await },
-                                )
-                                .await);
-                            }
-                            return Err(error);
-                        }
-                    }
                 }
             }
         }
@@ -754,38 +546,13 @@ pub async fn run(paths: &Paths, args: UpdateArgs) -> Result<ExitCode> {
     }
     let ext_available = extension.unwrap_or_default();
     if args.json {
-        let mut report = build_report(
-            VERSION,
+        let report = ctx.report(
             &manifest_version,
-            channel,
-            &install,
             &decision,
-            args.check,
+            &plan,
             ext_available,
+            mixed_app,
         );
-        match (&decision, &plan) {
-            (Decision::None("up_to_date"), mixed::Plan::Desktop(desktop)) => {
-                report.available = true;
-                report.action = if args.check { "install" } else { "updated" };
-                report.reason = Some("app_update");
-                report.latest = desktop.app.version.clone();
-                report.app = Some(app_report(&desktop.app));
-            }
-            (_, mixed::Plan::Deferred { app, .. }) => {
-                report.available = ext_available;
-                report.action = if !ext_available {
-                    "none"
-                } else if args.check {
-                    "install"
-                } else {
-                    "updated"
-                };
-                report.reason = Some("rollout_deferred");
-                report.latest = app.version.clone();
-                report.app = Some(app_report(app));
-            }
-            _ => report.app = mixed_app,
-        }
         println!("{}", serde_json::to_string(&report)?);
     }
     Ok(if args.check && available {
