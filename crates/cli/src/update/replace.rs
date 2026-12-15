@@ -788,7 +788,77 @@ fn check_bundle_links(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replaces `bundle` with the release's Deadbolt.app.
+/// The previous Deadbolt.app kept in its private staging directory until the
+/// update is committed (moved to the Trash) or rolled back.
+pub(super) struct AppBackup {
+    stage: tempfile::TempDir,
+    old: PathBuf,
+    bundle: PathBuf,
+}
+
+impl AppBackup {
+    /// Moves the previous bundle to the Trash, retaining the direct-app
+    /// behavior; if it can't be moved there, drops it with the stage.
+    pub(super) fn finish(self, quiet: bool) {
+        if let Some(trash) = crate::config::env("HOME")
+            .ok()
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join(".Trash"))
+        {
+            self.finish_in(&trash, quiet);
+        } else {
+            std::fs::remove_dir_all(&self.old).ok();
+        }
+    }
+
+    fn finish_in(self, trash: &Path, quiet: bool) {
+        if let Some(path) = trash_in(trash, &self.old, &format!("Deadbolt-{VERSION}")) {
+            if !quiet {
+                println!("The old app is in the Trash: {}", path.display());
+            }
+        } else {
+            std::fs::remove_dir_all(&self.old).ok();
+        }
+    }
+
+    /// Restores the staged previous bundle over `bundle` after a later step
+    /// of a mixed update failed. The old app never comes from the Trash, and
+    /// is kept in the private staging directory if the swap fails.
+    pub(super) async fn restore(self, paths: &Paths, quiet: bool) -> Result<()> {
+        let AppBackup { stage, old, bundle } = self;
+        let aside = stage.path().join("new.app");
+        let helper = bundle.join("Contents/Helpers/deadbolt");
+        let swapped = super::app::around(&bundle, async {
+            let stopped = stop_daemon(paths).await;
+            let swapped = swap_app(&old, &bundle, &aside);
+            if stopped && bundle.exists() {
+                restart_daemon(paths, helper, quiet).await;
+            }
+            swapped
+        })
+        .await;
+        if let Err(error) = swapped {
+            return Err(keep_old(error, stage));
+        }
+        if !quiet {
+            println!("Restored {} to the previous version", bundle.display());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn restore_files(self) -> Result<()> {
+        let AppBackup { stage, old, bundle } = self;
+        let aside = stage.path().join("new.app");
+        if let Err(error) = swap_app(&old, &bundle, &aside) {
+            return Err(keep_old(error, stage));
+        }
+        Ok(())
+    }
+}
+
+/// Replaces `bundle` with the release's Deadbolt.app, leaving the previous
+/// bundle in the private stage for the caller to finish or restore.
 pub(super) async fn update_app(
     paths: &Paths,
     service: &Service,
@@ -797,7 +867,7 @@ pub(super) async fn update_app(
     bundle: &Path,
     version: &str,
     quiet: bool,
-) -> Result<()> {
+) -> Result<AppBackup> {
     let stage = stage_beside(bundle)?;
     let archive = stage.path().join("Deadbolt.zip");
     service.download(manifest, target, &archive).await?;
@@ -868,18 +938,14 @@ pub(super) async fn update_app(
             error
         });
     }
-    let trashed = trash(&old, &format!("Deadbolt-{VERSION}"));
     if !quiet {
         println!("Updated {} to {version}", bundle.display());
     }
-    match trashed {
-        Some(path) if !quiet => println!("The old app is in the Trash: {}", path.display()),
-        Some(_) => {}
-        None => {
-            std::fs::remove_dir_all(&old).ok();
-        }
-    }
-    Ok(())
+    Ok(AppBackup {
+        stage,
+        old,
+        bundle: bundle.to_path_buf(),
+    })
 }
 
 /// Puts the verified `new` bundle at `bundle`, leaving the old one at
@@ -930,9 +996,8 @@ fn swap_app(new: &Path, bundle: &Path, old: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Moves `path` to `~/.Trash/<name>.app` (or `<name> 2.app`, …), if it can.
-fn trash(path: &Path, name: &str) -> Option<PathBuf> {
-    let trash = PathBuf::from(crate::config::env("HOME").ok()?).join(".Trash");
+/// Moves `path` to `<trash>/<name>.app` (or `<name> 2.app`, …), if it can.
+fn trash_in(trash: &Path, path: &Path, name: &str) -> Option<PathBuf> {
     let dest = (1..100)
         .map(|n| match n {
             1 => trash.join(format!("{name}.app")),
@@ -1093,6 +1158,92 @@ mod tests {
         swap_app(&missing, &bundle, &old).unwrap_err();
         assert_eq!(body(&bundle.join("marker")), "old");
         assert!(!old.exists(), "the old app went back, not aside");
+    }
+
+    fn app_bundle_at(path: &Path, marker: &str) {
+        fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
+        write(&path.join("Contents/MacOS/Deadbolt"), marker);
+        write(&path.join("marker"), marker);
+    }
+
+    /// The staged old app is finalized to the Trash only when the update is
+    /// committed, and the private stage disappears with it.
+    #[test]
+    fn a_staged_backup_finishes_to_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Applications/Deadbolt.app");
+        app_bundle_at(&bundle, "new");
+        let stage = tempfile::Builder::new()
+            .prefix(".deadbolt-update-")
+            .tempdir_in(dir.path())
+            .unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let old = stage_path.join("old.app");
+        app_bundle_at(&old, "old");
+        let backup = AppBackup {
+            stage,
+            old: old.clone(),
+            bundle: bundle.clone(),
+        };
+        let trash = dir.path().join(".Trash");
+        fs::create_dir_all(&trash).unwrap();
+        backup.finish_in(&trash, true);
+        assert_eq!(
+            body(&trash.join(format!("Deadbolt-{VERSION}.app")).join("marker")),
+            "old"
+        );
+        assert!(!old.exists());
+        assert!(!stage_path.exists());
+        assert_eq!(body(&bundle.join("marker")), "new");
+    }
+
+    /// Rollback swaps the private staged previous bundle back without touching
+    /// the Trash; if that fails, the old bundle stays in the kept stage.
+    #[test]
+    fn a_staged_backup_restores_or_keeps_the_old_app_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Deadbolt.app");
+        app_bundle_at(&bundle, "new");
+        let stage = tempfile::Builder::new()
+            .prefix(".deadbolt-update-")
+            .tempdir_in(dir.path())
+            .unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let old = stage_path.join("old.app");
+        app_bundle_at(&old, "old");
+        AppBackup {
+            stage,
+            old: old.clone(),
+            bundle: bundle.clone(),
+        }
+        .restore_files()
+        .unwrap();
+        assert_eq!(body(&bundle.join("marker")), "old");
+        assert!(!old.exists());
+        assert!(!stage_path.exists());
+        assert!(!dir.path().join(".Trash").exists());
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing/Deadbolt.app");
+        let stage = tempfile::Builder::new()
+            .prefix(".deadbolt-update-")
+            .tempdir_in(dir.path())
+            .unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let old = stage_path.join("old.app");
+        app_bundle_at(&old, "old");
+        let error = AppBackup {
+            stage,
+            old: old.clone(),
+            bundle: missing,
+        }
+        .restore_files()
+        .unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("could not be put back"), "{text}");
+        assert!(text.contains(&stage_path.display().to_string()), "{text}");
+        assert_eq!(body(&old.join("marker")), "old");
+        fs::remove_dir_all(&stage_path).ok();
     }
 }
 

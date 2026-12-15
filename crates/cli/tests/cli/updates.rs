@@ -432,3 +432,172 @@ fn update_check_json_emits_structured_report_and_honors_install_receipt() {
         })
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mixed_macos_update_checks_honestly_and_desktop_failure_keeps_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use sha2::Digest;
+
+    let a = Device::new();
+    let bin = a.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let exe = bin.join("deadbolt");
+    copy_deadbolt(&exe);
+    let write_receipt = |artifact: &str, root: &Path| {
+        let path = if artifact == "cli" {
+            bin.join("install.json")
+        } else {
+            root.join("Contents/Resources/install.json")
+        };
+        std::fs::write(
+            &path,
+            serde_json::json!({"app":"deadbolt","artifact":artifact,"channel":"dev","method":"direct","root":root.canonicalize().unwrap()}).to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    write_receipt("cli", &bin);
+
+    // The test hook replaces /Applications and ~/Applications.
+    let app = a.path("applications").join("Deadbolt.app");
+    std::fs::create_dir_all(app.join("Contents/Helpers")).unwrap();
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::create_dir_all(app.join("Contents/Resources")).unwrap();
+    std::fs::write(app.join("Contents/Helpers/deadbolt"), b"old helper").unwrap();
+    std::fs::write(app.join("Contents/MacOS/Deadbolt"), b"old app").unwrap();
+    std::fs::write(
+        app.join("Contents/Info.plist"),
+        "<plist><dict><key>CFBundleIdentifier</key><string>anomaly.deadbolt</string>\
+         <key>CFBundleExecutable</key><string>Deadbolt</string>\
+         <key>CFBundlePackageType</key><string>APPL</string>\
+         <key>CFBundleShortVersionString</key><string>0.0.0-dev-1</string></dict></plist>",
+    )
+    .unwrap();
+    write_receipt("desktop", &app);
+
+    let version = "0.0.0-dev-9999";
+    let zip = b"not a zip archive".to_vec();
+    let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(&zip));
+    let desktop_target = format!(
+        r#"{{"url":"/release/deadbolt/files/{sha}/Deadbolt.zip","size":{},"sha256":"{sha}"}}"#,
+        zip.len()
+    );
+    let cli_target =
+        format!(r#"{{"url":"/release/deadbolt/files/{sha}/cli.tgz","size":1,"sha256":"{sha}"}}"#);
+    let manifest = |version: &str, artifact: &str, target: &str| {
+        format!(
+            r#"{{"schema":1,"app":"deadbolt","artifact":"{artifact}","channel":"dev","sequence":1,"published_at":"2026-11-01T00:00:00Z","release":{{"version":"{version}","rollout_percent":100,"targets":{{"macos-arm64":{target},"macos-x64":{target}}},"distributions":[{{"kind":"direct"}}]}}}}"#
+        )
+        .into_bytes()
+    };
+    let files = Arc::new(Mutex::new(HashMap::from([
+        (format!("/release/deadbolt/files/{sha}/Deadbolt.zip"), zip),
+        (
+            "/release/deadbolt/cli/dev.json".to_string(),
+            manifest(version, "cli", &cli_target),
+        ),
+        (
+            "/release/deadbolt/desktop/dev.json".to_string(),
+            manifest(version, "desktop", &desktop_target),
+        ),
+    ])));
+    let base = release_service(files.clone());
+    let update = |args: &[&str]| {
+        let mut cmd = a.cmd_of(&exe, args);
+        cmd.env("DEADBOLT_RELEASE_URL", &base);
+        a.output(&mut cmd)
+    };
+    let snapshot = || {
+        [
+            std::fs::read(&exe).unwrap(),
+            std::fs::read(app.join("Contents/Helpers/deadbolt")).unwrap(),
+            std::fs::read(app.join("Contents/MacOS/Deadbolt")).unwrap(),
+            std::fs::read(app.join("Contents/Info.plist")).unwrap(),
+        ]
+    };
+    let before = snapshot();
+
+    let out = update(&["update", "--check", "--channel", "dev"]);
+    assert_eq!(out.status.code(), Some(10));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("deadbolt 0.0.0-dev-9999 is available"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Deadbolt.app 0.0.0-dev-1"), "{stdout}");
+    assert_eq!(snapshot(), before);
+
+    let out = update(&["update", "--check", "--channel", "dev", "--json"]);
+    assert_eq!(out.status.code(), Some(10));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["available"], true);
+    assert_eq!(
+        (report["action"].as_str(), report["method"].as_str()),
+        (Some("install"), Some("direct"))
+    );
+    assert_eq!(report["latest"], version);
+    assert_eq!(
+        (
+            report["app"]["current"].as_str(),
+            report["app"]["latest"].as_str()
+        ),
+        (Some("0.0.0-dev-1"), Some(version))
+    );
+    assert!(
+        report["app"]["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("Deadbolt.app"))
+    );
+    assert_eq!(snapshot(), before);
+
+    for args in [
+        &["update", "--channel", "dev"][..],
+        &["update", "--channel", "dev", "--json"][..],
+    ] {
+        let out = update(args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--yes") && stderr.contains("Deadbolt.app"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("deadbolt was not changed"), "{stderr}");
+        assert_eq!(snapshot(), before, "{args:?}");
+    }
+
+    let out = update(&["update", "--channel", "dev", "--yes"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Deadbolt.app couldn't be updated; deadbolt was not changed"),
+        "{stderr}"
+    );
+    assert_eq!(snapshot(), before);
+
+    let current = env!("CARGO_PKG_VERSION");
+    files.lock().unwrap().extend([
+        (
+            "/release/deadbolt/cli/dev.json".to_string(),
+            manifest(current, "cli", &cli_target),
+        ),
+        (
+            "/release/deadbolt/desktop/dev.json".to_string(),
+            manifest(current, "desktop", &desktop_target),
+        ),
+    ]);
+    let out = update(&["update", "--check", "--channel", "dev"]);
+    assert_eq!(out.status.code(), Some(10));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("Deadbolt.app {current} is available")),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("Deadbolt.app 0.0.0-dev-1 is available"),
+        "{stdout}"
+    );
+    assert_eq!(snapshot(), before);
+}

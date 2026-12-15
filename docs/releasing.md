@@ -277,6 +277,28 @@ channel's current release isn't the build it runs, a rollback included.
     its own once that daemon has gone (docs/autofill-protocol.md, `changed`),
     and the extension gives the tabs open before its own update a new content
     script without a reload (`extension/src/bg/reinject.ts`).
+  - macOS mixed installs: when a standalone `deadbolt` (not linked into
+    Deadbolt.app) runs `update` and a separate Deadbolt.app is installed in
+    `/Applications` or `$HOME/Applications`, the CLI and app are coordinated.
+    `--check` reports both without changing either. An update requires the
+    desktop manifest for the same channel and release version, a direct
+    replaceable app, and a bundle with Deadbolt's identifier, executable,
+    helper and version; the app's channel is inferred from the release
+    workflow's version shapes (`0.0.0-dev-<run>` or `X.Y.Z`) and a
+    cross-channel or unknown-channel app is refused rather than switched or
+    downgraded implicitly. Homebrew casks, other managed or unmovable apps,
+    missing desktop releases/targets and mismatched releases are refused with
+    guidance, leaving both unchanged. With consent (a terminal prompt, or
+    `--yes`; noninteractive and `--json` without `--yes` fail closed with
+    guidance), Deadbolt.app updates first through its verified path and then
+    the standalone CLI. The previous app stays in the private staging
+    directory until the CLI update succeeds, and only then is moved to the
+    Trash as before. A desktop failure never touches the CLI; if the CLI
+    fails, the previous app is restored from that staged backup (never from
+    the Trash) and kept in the stage with its location named if rollback
+    fails. If the CLI is already at the release only the app is offered, and
+    an app already at the release is not reinstalled. App-linked helpers,
+    package managers and CLI-only installs keep their existing paths.
   - npm's package (checked before the bundle, as older darwin packages
     carried Deadbolt.app): a path under `node_modules` whose package (the
     directory under `node_modules/@deadbolt/`) is `@deadbolt/cli` or one of
@@ -374,7 +396,9 @@ channel's current release isn't the build it runs, a rollback included.
   it's unpacked, run or moved. Nothing needs the vault, so it works locked.
   `--check` prints what's available and exits 10 if anything is, else 0;
   `--json` prints a structured `{current, latest, channel, available, method, action}`
-  object on stdout (with optional `reason`, `command`, and `notes_url`).
+  object on stdout (with optional `reason`, `command`, `notes_url`, and for
+  mixed macOS installs `app: {path, current, latest}`; an app-only update has
+  reason `app_update`).
   Requests send `User-Agent: deadbolt/<build channel or source>/<version>/cli`.
 - **Background checks:** the daemon checks ten seconds after it starts,
   then every ten minutes on `dev` and every hour on `stable` and `beta`,

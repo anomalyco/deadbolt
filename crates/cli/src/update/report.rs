@@ -5,6 +5,14 @@ use serde::Serialize;
 use super::method::{Install, Manager, method_key, upgrade_command};
 use super::protocol::Decision;
 
+/// The separately installed Deadbolt.app a mixed macOS update coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct AppReport {
+    pub(super) path: String,
+    pub(super) current: String,
+    pub(super) latest: String,
+}
+
 /// Structured output emitted by `deadbolt update --json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct UpdateReport {
@@ -20,6 +28,8 @@ pub(super) struct UpdateReport {
     pub(super) command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) notes_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) app: Option<AppReport>,
 }
 
 /// Builds the JSON report for `deadbolt update --json`.
@@ -48,6 +58,7 @@ pub(super) fn build_report(
             reason: Some(*reason),
             command: None,
             notes_url: None,
+            app: None,
         },
         Decision::Install {
             reason, version, ..
@@ -61,6 +72,7 @@ pub(super) fn build_report(
             reason: Some(reason.as_str()),
             command: None,
             notes_url: None,
+            app: None,
         },
         Decision::Notify {
             reason,
@@ -96,6 +108,7 @@ pub(super) fn build_report(
                 reason: Some(reason.as_str()),
                 command,
                 notes_url: notes_url.clone(),
+                app: None,
             }
         }
         Decision::Reject(reason) => UpdateReport {
@@ -108,6 +121,7 @@ pub(super) fn build_report(
             reason: Some(*reason),
             command: None,
             notes_url: None,
+            app: None,
         },
     }
 }

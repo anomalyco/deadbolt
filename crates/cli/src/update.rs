@@ -20,6 +20,7 @@ mod app;
 mod extension;
 mod install;
 mod method;
+mod mixed;
 mod notice;
 mod protocol;
 mod replace;
