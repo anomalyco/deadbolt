@@ -84,13 +84,13 @@ priv fn st_run_rbsr(
     while msg.entries.len() > 0u64 && rounds < 32u64 {
         rounds += 1u64
         if to_b {
-            let res = rbsr_step(b, msg)?
+            let res = rbsr_step(b, msg, SYNC_MAX_RBSR_RANGES, 64000u64)?
             for i: u64 in 0..res.peer_missing.len() { st_push_unique(mut b_only, res.peer_missing[i]) }
             for i: u64 in 0..res.we_want.len() { st_push_unique(mut a_only, res.we_want[i]) }
             msg = res.next
             to_b = false
         } else {
-            let res = rbsr_step(a, msg)?
+            let res = rbsr_step(a, msg, SYNC_MAX_RBSR_RANGES, 64000u64)?
             for i: u64 in 0..res.peer_missing.len() { st_push_unique(mut a_only, res.peer_missing[i]) }
             for i: u64 in 0..res.we_want.len() { st_push_unique(mut b_only, res.we_want[i]) }
             msg = res.next
@@ -101,6 +101,10 @@ priv fn st_run_rbsr(
     st_sort_hashes(mut a_only)
     st_sort_hashes(mut b_only)
     (a_only, b_only, rounds)
+}
+
+priv fn st_b3(data: [u8]) -> [u8; 32] fails { SyncError } {
+    try { db_crypto.blake3_hash(data)? } catch { _ => fail .Crypto }
 }
 
 priv fn st_hashes_eq(a: [db_vault.BlobHash], b: [db_vault.BlobHash]) -> bool {
@@ -253,24 +257,26 @@ test "st_wire_roundtrip_and_rejects" {
 
     let ep_from = db_vault.EpochId { bytes: st_a32(0xaau8) }
     let ep_next = db_vault.EpochId { bytes: st_a32(0xbbu8) }
-    let e_hq = sync_msg_encode(SyncMsg.HandoffReq { from_epoch: ep_from })?
+    let e_hq = sync_msg_encode(SyncMsg.HandoffReq { from_epoch: ep_from, offset: 8u64, len: 64u32 })?
     assert (match sync_msg_decode(e_hq.view_of())? {
-        SyncMsg.HandoffReq { from_epoch } => from_epoch == ep_from,
+        SyncMsg.HandoffReq { from_epoch, offset, len } => from_epoch == ep_from && offset == 8u64 && len == 64u32,
         _ => false,
     })
-    let e_hp = sync_msg_encode(SyncMsg.HandoffResp { next_epoch: ep_next, sealed_manifest: payload.clone() })?
+    let e_hp = sync_msg_encode(SyncMsg.HandoffResp {
+        next_epoch: ep_next, offset: 0u64, total_len: 4u64, data: payload.clone(),
+    })?
     assert (match sync_msg_decode(e_hp.view_of())? {
-        SyncMsg.HandoffResp { next_epoch, sealed_manifest } =>
-            next_epoch == ep_next && st_bytes_eq(sealed_manifest.view_of(), payload.view_of()),
+        SyncMsg.HandoffResp { next_epoch, offset, total_len, data } =>
+            next_epoch == ep_next && offset == 0u64 && total_len == 4u64 && st_bytes_eq(data.view_of(), payload.view_of()),
         _ => false,
     })
     // Oversized HandoffResp header rejected with .TooLarge before allocating.
     let big_hp: Vec<u8> = [13u8]
     big_hp.push_bytes(ep_next.bytes)
+    for _i: u64 in 0..8 { big_hp.push(0u8) }
     let over = SYNC_MAX_HANDOFF_MANIFEST + 1u64
-    for i: u64 in 0..4 {
-        big_hp.push(((over >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
-    }
+    for i: u64 in 0..8 { big_hp.push(((over >> (i * 8u64).to_u32()) & 0xffu64).to_u8()) }
+    for _i: u64 in 0..4 { big_hp.push(1u8) }
     assert (try { let _ = sync_msg_decode(big_hp.view_of())?; false } catch { e => e == SyncError.TooLarge })
     assert (try { let _ = sync_msg_decode(e_hq.view_of()[0..e_hq.len() - 1u64])?; false } catch { e => e == SyncError.InvalidFormat })
     let trail_hq = e_hq.clone()
@@ -481,13 +487,19 @@ priv fn st_handle_wire(
     match msg {
         SyncMsg.RbsrReq { msg: rmsg } | SyncMsg.RbsrResp { msg: rmsg } => {
             let ids = st_peer_ids(me)
-            let res = rbsr_step(ids.view_of(), rmsg)?
+            let res = rbsr_step(ids.view_of(), rmsg, SYNC_MAX_RBSR_RANGES, 64000u64)?
             for i: u64 in 0..res.we_want.len() { st_peer_add_want(mut me, res.we_want[i]) }
             if res.peer_missing.len() > 0u64 {
                 st_send(mut net, tick, reply_to_b, mut dg, SyncMsg.Have { hashes: res.peer_missing })?
             }
-            if !res.done {
+            if res.next.entries.len() > 0u64 {
                 st_send(mut net, tick, reply_to_b, mut dg, SyncMsg.RbsrResp { msg: res.next })?
+            }
+            let rem = res.deferred
+            while rem.len() > 0u64 {
+                let (batch, rest) = rbsr_pack_ranges(ids.view_of(), rem.view_of(), SYNC_MAX_RBSR_RANGES, 64000u64)?
+                st_send(mut net, tick, reply_to_b, mut dg, SyncMsg.RbsrResp { msg: batch })?
+                rem = rest
             }
         }
         SyncMsg.Have { hashes } => {
@@ -648,8 +660,8 @@ priv fn st_push_one(
     data: [u8],
 ) fails { SyncError } {
     let seq = last_seq + 1u64
-    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, route_id, nonce, seq, h, 0u64)
-    let committed = bn_handle_push(mut bn, route_id, nonce, mut last_seq, seq, h, 0u64, data.len(), data, sig)?
+    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, route_id, nonce, seq, h, 0u64, data.len(), st_b3(data)?)
+    let committed = bn_handle_push(mut bn, route_id, nonce, mut last_seq, seq, h, 0u64, data.len(), data, sig, 100u64)?
     assert committed
 }
 
@@ -666,7 +678,7 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     let nonce = st_a16(0x55u8)
     let _mk = sync_derive_meta_key(k_epoch)?
 
-    let bn = bn_new(1000u64)
+    let bn = bn_new(5u64 * (200u64 + SYNC_BLOB_OVERHEAD))
     defer bn_wipe(mut bn)
     // BlindNode stores ONLY public keys write_pk and admin_pin_pk.
     bn_register_route(mut bn, rid, wpk, apk)?
@@ -684,34 +696,36 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     // Adversarial: malicious BlindNode uses stored write_pk as signing seed -> .Unauthorized.
     let (h_adv, d_adv) = st_make_blob(99u64, 16u64)?
     let s_adv = seq + 1u64
-    let sig_from_pk = sync_sign_write(wpk, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64)
+    let z32: [u8; 32] = [0u8; 32]
+    let dh_adv = st_b3(d_adv.view_of())?
+    let sig_from_pk = sync_sign_write(wpk, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64, d_adv.len(), dh_adv)
     assert (try {
-        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_from_pk)?
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_from_pk, 100u64)?
         false
     } catch { e => e == SyncError.Unauthorized })
     assert seq == s_adv - 1u64
 
     // Adversarial: flipping 1 bit of a valid signature -> .Unauthorized without advancing seq.
-    let sig_valid = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64)
+    let sig_valid = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64, d_adv.len(), dh_adv)
     let sig_flip0 = sig_valid
     sig_flip0[0] = sig_flip0[0] ^ 0x01u8
     assert (try {
-        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_flip0)?
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_flip0, 100u64)?
         false
     } catch { e => e == SyncError.Unauthorized })
     assert seq == s_adv - 1u64
     let sig_flip63 = sig_valid
     sig_flip63[63] = sig_flip63[63] ^ 0x80u8
     assert (try {
-        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_flip63)?
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_flip63, 100u64)?
         false
     } catch { e => e == SyncError.Unauthorized })
     assert seq == s_adv - 1u64
 
     // Adversarial: admin_pin_sk cannot sign PUSH (checked against write_pk).
-    let sig_admin_push = sync_sign_write(ask, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64)
+    let sig_admin_push = sync_sign_write(ask, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64, d_adv.len(), dh_adv)
     assert (try {
-        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_admin_push)?
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_admin_push, 100u64)?
         false
     } catch { e => e == SyncError.Unauthorized })
     assert seq == s_adv - 1u64
@@ -719,13 +733,13 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     // Pin Head with write_sk succeeds.
     let head_pin = PinEntry { kind: PinKind.Head, hash: h_head, seq: 1u64, size: 200u64 }
     let s_hp = seq + 1u64
-    let m_hp = sync_sign_write(wsk, sync_pin_op(PinKind.Head), rid, nonce, s_hp, h_head, 1u64)
+    let m_hp = sync_sign_write(wsk, sync_pin_op(PinKind.Head), rid, nonce, s_hp, h_head, 1u64, 0u64, z32)
     bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_hp, head_pin, m_hp)?
 
     // write_sk signing PIN_SET(Manifest) (checked against admin_pin_pk) fails .Unauthorized without advancing seq.
     let man_pin = PinEntry { kind: PinKind.Manifest, hash: h_man, seq: 1u64, size: 200u64 }
     let s_bad = seq + 1u64
-    let m_bad = sync_sign_write(wsk, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)
+    let m_bad = sync_sign_write(wsk, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64, 0u64, z32)
     assert (try {
         bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_bad)?
         false
@@ -734,7 +748,7 @@ test "st_blind_node_quota_pins_replay_and_hash" {
 
     // write_sk signing PIN_SET(Recovery) also fails .Unauthorized.
     let rec_pin = PinEntry { kind: PinKind.Recovery, hash: h_man, seq: 1u64, size: 200u64 }
-    let m_bad_rec = sync_sign_write(wsk, sync_pin_op(PinKind.Recovery), rid, nonce, s_bad, h_man, 1u64)
+    let m_bad_rec = sync_sign_write(wsk, sync_pin_op(PinKind.Recovery), rid, nonce, s_bad, h_man, 1u64, 0u64, z32)
     assert (try {
         bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, rec_pin, m_bad_rec)?
         false
@@ -742,7 +756,7 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     assert seq == s_hp
 
     // Admin pin succeeds with admin_pin_sk.
-    let m_ok = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)
+    let m_ok = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64, 0u64, z32)
     bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_ok)?
 
     // Replay of old msg_seq fails .Replay.
@@ -756,18 +770,30 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     st_push_one(mut bn, rid, nonce, wsk, mut seq, h_man2, d_man2.view_of())?
     let old_pin = PinEntry { kind: PinKind.Manifest, hash: h_man2, seq: 0u64, size: 200u64 }
     let s_rb = seq + 1u64
-    let m_rb = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_rb, h_man2, 0u64)
+    let m_rb = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_rb, h_man2, 0u64, 0u64, z32)
     assert (try {
         bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_rb, old_pin, m_rb)?
         false
     } catch { e => e == SyncError.Replay })
 
+    // Same-seq pin with different hash fails .Replay; same-seq same-hash returns Ok idempotently.
+    let s_cf = seq + 1u64
+    let cf_pin = PinEntry { kind: PinKind.Manifest, hash: h_man2, seq: 1u64, size: 200u64 }
+    let m_cf = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_cf, h_man2, 1u64, 0u64, z32)
+    assert (try {
+        bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_cf, cf_pin, m_cf)?
+        false
+    } catch { e => e == SyncError.Replay })
+    let s_id = seq + 1u64
+    let m_id = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_id, h_man, 1u64, 0u64, z32)
+    bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_id, man_pin, m_id)?
+
     // Hash mismatch fails .HashMismatch.
     let s_hm = seq + 1u64
     let wrong_h = st_hash_u64(4242u64)?
-    let m_hm = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s_hm, wrong_h, 0u64)
+    let m_hm = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s_hm, wrong_h, 0u64, 4u64, st_b3(b"abcd")?)
     assert (try {
-        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_hm, wrong_h, 0u64, 4u64, b"abcd", m_hm)?
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_hm, wrong_h, 0u64, 4u64, b"abcd", m_hm, 100u64)?
         false
     } catch { e => e == SyncError.HashMismatch })
 
@@ -830,36 +856,36 @@ test "st_blind_node_multichunk_and_zero_overlap" {
 
     // Chunk 1 of A (second chunk first).
     let s1 = sa + 1u64
-    let m1 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s1, ha, 1200u64)
-    assert !bn_handle_push(mut bn, rid, na, mut sa, s1, ha, 1200u64, 3000u64, va[1200..2400], m1)?
+    let m1 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s1, ha, 1200u64, 3000u64, st_b3(va[1200..2400])?)
+    assert !bn_handle_push(mut bn, rid, na, mut sa, s1, ha, 1200u64, 3000u64, va[1200..2400], m1, 100u64)?
     // Chunk 0 of B.
     let s2 = sa + 1u64
-    let m2 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s2, hb, 0u64)
-    assert !bn_handle_push(mut bn, rid, na, mut sa, s2, hb, 0u64, 2400u64, vb[0..1200], m2)?
+    let m2 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s2, hb, 0u64, 2400u64, st_b3(vb[0..1200])?)
+    assert !bn_handle_push(mut bn, rid, na, mut sa, s2, hb, 0u64, 2400u64, vb[0..1200], m2, 100u64)?
     // 3rd concurrent C fails .QuotaExceeded.
     let s3 = sa + 1u64
-    let m3 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s3, hc, 0u64)
+    let m3 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s3, hc, 0u64, 2400u64, st_b3(vc[0..1200])?)
     assert (try {
-        let _ = bn_handle_push(mut bn, rid, na, mut sa, s3, hc, 0u64, 2400u64, vc[0..1200], m3)?
+        let _ = bn_handle_push(mut bn, rid, na, mut sa, s3, hc, 0u64, 2400u64, vc[0..1200], m3, 100u64)?
         false
     } catch { e => e == SyncError.QuotaExceeded })
     // Finish A (chunk 2 and chunk 0).
     let s4 = sa + 1u64
-    let m4 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s4, ha, 2400u64)
-    assert !bn_handle_push(mut bn, rid, na, mut sa, s4, ha, 2400u64, 3000u64, va[2400..3000], m4)?
+    let m4 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s4, ha, 2400u64, 3000u64, st_b3(va[2400..3000])?)
+    assert !bn_handle_push(mut bn, rid, na, mut sa, s4, ha, 2400u64, 3000u64, va[2400..3000], m4, 100u64)?
     let s5 = sa + 1u64
-    let m5 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s5, ha, 0u64)
-    assert bn_handle_push(mut bn, rid, na, mut sa, s5, ha, 0u64, 3000u64, va[0..1200], m5)?
+    let m5 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s5, ha, 0u64, 3000u64, st_b3(va[0..1200])?)
+    assert bn_handle_push(mut bn, rid, na, mut sa, s5, ha, 0u64, 3000u64, va[0..1200], m5, 100u64)?
     // Finish B.
     let s6 = sa + 1u64
-    let m6 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s6, hb, 1200u64)
-    assert bn_handle_push(mut bn, rid, na, mut sa, s6, hb, 1200u64, 2400u64, vb[1200..2400], m6)?
+    let m6 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s6, hb, 1200u64, 2400u64, st_b3(vb[1200..2400])?)
+    assert bn_handle_push(mut bn, rid, na, mut sa, s6, hb, 1200u64, 2400u64, vb[1200..2400], m6, 100u64)?
 
     // Member B (offline earlier, zero overlap with A) reconciles against BlindNode via RBSR + fetch.
     let b_ids: Vec<db_vault.BlobHash> = []
     let bn_ids = bn_list_hashes(bn, rid)?
     let init = rbsr_init(b_ids.view_of())?
-    let step = rbsr_step(bn_ids.view_of(), init)?
+    let step = rbsr_step(bn_ids.view_of(), init, SYNC_MAX_RBSR_RANGES, 64000u64)?
     assert step.done && step.peer_missing.len() == 2u64
 
     let fetched_a: Vec<u8> = []
@@ -889,17 +915,20 @@ test "st_eviction_gen_multi_blob_and_sig_binding" {
     let rid = sync_derive_route_id(k_epoch, vid)?
     let nonce = st_a16(0x73u8)
     let h = st_hash_u64(777u64)?
-    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64)
-    assert sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64, sig)
-    assert !sync_verify_write(wpk, SYNC_OP_PIN_SET, rid, nonce, 5u64, h, 12u64, sig)
-    assert !sync_verify_write(wpk, SYNC_OP_PUSH, st_a32(0x99u8), nonce, 5u64, h, 12u64, sig)
-    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, st_a16(0x99u8), 5u64, h, 12u64, sig)
-    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 6u64, h, 12u64, sig)
-    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, st_hash_u64(778u64)?, 12u64, sig)
-    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 13u64, sig)
+    let dh = st_a32(0x42u8)
+    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64, 99u64, dh)
+    assert sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PIN_SET, rid, nonce, 5u64, h, 12u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, st_a32(0x99u8), nonce, 5u64, h, 12u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, st_a16(0x99u8), 5u64, h, 12u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 6u64, h, 12u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, st_hash_u64(778u64)?, 12u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 13u64, 99u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64, 100u64, dh, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64, 99u64, st_a32(0x43u8), sig)
 
     // Evicting multiple blobs in a single push increments eviction_gen once.
-    let bn = bn_new(1000u64)
+    let bn = bn_new(5u64 * (150u64 + SYNC_BLOB_OVERHEAD))
     defer bn_wipe(mut bn)
     bn_register_route(mut bn, rid, wpk, wpk)?
     let seq: u64 = 0u64
@@ -981,20 +1010,339 @@ test "st_handoff_store_and_psk_separation" {
     let e2 = db_vault.EpochId { bytes: st_a32(2u8) }
     assert (try { ho_put(mut store, e2, e2, b"bad")?; false } catch { e => e == SyncError.InvalidParam })
 
-    // Round-trip via HandoffReq / HandoffResp.
-    let req_w = sync_msg_encode(SyncMsg.HandoffReq { from_epoch: e5 })?
-    let req_epoch = match sync_msg_decode(req_w.view_of())? {
-        SyncMsg.HandoffReq { from_epoch } => from_epoch,
+    // Empty manifest rejected in ho_put.
+    assert (try { ho_put(mut store, e2, e5, b"")?; false } catch { e => e == SyncError.InvalidParam })
+
+    // Round-trip via chunked HandoffReq / HandoffResp + ho_fetch_chunk.
+    let req_w = sync_msg_encode(SyncMsg.HandoffReq { from_epoch: e5, offset: 0u64, len: 64u32 })?
+    let (req_epoch, req_off, req_len) = match sync_msg_decode(req_w.view_of())? {
+        SyncMsg.HandoffReq { from_epoch, offset, len } => (from_epoch, offset, len),
         _ => fail SyncError.InvalidFormat,
     }
-    let (resp_next, resp_man) = match ho_get(store, req_epoch) {
-        Option.Some { value: pair } => pair,
-        Option.None => fail SyncError.NotFound,
-    }
-    let resp_w = sync_msg_encode(SyncMsg.HandoffResp { next_epoch: resp_next, sealed_manifest: resp_man })?
+    let (resp_next, resp_tot, resp_chunk) = ho_fetch_chunk(store, req_epoch, req_off, req_len)?
+    let resp_w = sync_msg_encode(SyncMsg.HandoffResp {
+        next_epoch: resp_next, offset: req_off, total_len: resp_tot, data: resp_chunk,
+    })?
     assert (match sync_msg_decode(resp_w.view_of())? {
-        SyncMsg.HandoffResp { next_epoch, sealed_manifest } =>
-            next_epoch == e5_next && st_bytes_eq(sealed_manifest.view_of(), m5_new),
+        SyncMsg.HandoffResp { next_epoch, offset, total_len, data } =>
+            next_epoch == e5_next && offset == 0u64 && total_len == 3u64 && st_bytes_eq(data.view_of(), m5_new),
         _ => false,
     })
+}
+
+priv fn st_wire_rbsr_roundtrip(move msg: RbsrMsg, max_bytes: u64) -> RbsrMsg fails { SyncError } {
+    assert msg.entries.len() <= SYNC_MAX_RBSR_RANGES
+    let wire = sync_msg_encode(SyncMsg.RbsrResp { msg: move msg })?
+    assert wire.len() <= max_bytes
+    match sync_msg_decode(wire.view_of())? {
+        SyncMsg.RbsrResp { msg: dec } => dec,
+        _ => fail SyncError.InvalidFormat,
+    }
+}
+
+priv fn st_run_rbsr_budgeted(
+    a: [db_vault.BlobHash],
+    b: [db_vault.BlobHash],
+    max_ranges: u64,
+    max_bytes: u64,
+) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>, u64) fails { SyncError } {
+    let a_only: Vec<db_vault.BlobHash> = []
+    let b_only: Vec<db_vault.BlobHash> = []
+    let qa: Vec<RbsrMsg> = []
+    let qb: Vec<RbsrMsg> = [rbsr_init(a)?]
+    let deferred_batches: u64 = 0u64
+    let iters: u64 = 0u64
+    while (qa.len() > 0u64 || qb.len() > 0u64) && iters < 2000u64 {
+        iters += 1u64
+        if qb.len() > 0u64 {
+            let msg = match try { qb.pop()? } {
+                Result.Ok { value: m } => m,
+                Result.Err { .. } => break,
+            }
+            let dec = st_wire_rbsr_roundtrip(move msg, SYNC_DGRAM_MAX_PLAIN)?
+            let res = rbsr_step(b, dec, max_ranges, max_bytes)?
+            assert res.peer_missing.len() <= SYNC_MAX_HAVE
+            assert res.done == (res.next.entries.len() == 0u64 && res.deferred.len() == 0u64)
+            for i: u64 in 0..res.peer_missing.len() { st_push_unique(mut b_only, res.peer_missing[i]) }
+            for i: u64 in 0..res.we_want.len() { st_push_unique(mut a_only, res.we_want[i]) }
+            if res.next.entries.len() > 0u64 {
+                qa.push(st_wire_rbsr_roundtrip(move res.next, max_bytes)?)
+            }
+            let rem = res.deferred
+            while rem.len() > 0u64 {
+                deferred_batches += 1u64
+                let (batch, rest) = rbsr_pack_ranges(b, rem.view_of(), max_ranges, max_bytes)?
+                assert batch.entries.len() > 0u64
+                qa.push(st_wire_rbsr_roundtrip(move batch, max_bytes)?)
+                rem = rest
+            }
+        }
+        if qa.len() > 0u64 {
+            let msg = match try { qa.pop()? } {
+                Result.Ok { value: m } => m,
+                Result.Err { .. } => break,
+            }
+            let dec = st_wire_rbsr_roundtrip(move msg, SYNC_DGRAM_MAX_PLAIN)?
+            let res = rbsr_step(a, dec, max_ranges, max_bytes)?
+            assert res.peer_missing.len() <= SYNC_MAX_HAVE
+            assert res.done == (res.next.entries.len() == 0u64 && res.deferred.len() == 0u64)
+            for i: u64 in 0..res.peer_missing.len() { st_push_unique(mut a_only, res.peer_missing[i]) }
+            for i: u64 in 0..res.we_want.len() { st_push_unique(mut b_only, res.we_want[i]) }
+            if res.next.entries.len() > 0u64 {
+                qb.push(st_wire_rbsr_roundtrip(move res.next, max_bytes)?)
+            }
+            let rem = res.deferred
+            while rem.len() > 0u64 {
+                deferred_batches += 1u64
+                let (batch, rest) = rbsr_pack_ranges(a, rem.view_of(), max_ranges, max_bytes)?
+                assert batch.entries.len() > 0u64
+                qb.push(st_wire_rbsr_roundtrip(move batch, max_bytes)?)
+                rem = rest
+            }
+        }
+    }
+    assert qa.len() == 0u64 && qb.len() == 0u64
+    st_sort_hashes(mut a_only)
+    st_sort_hashes(mut b_only)
+    (a_only, b_only, deferred_batches)
+}
+
+test "st_rbsr_600_disjoint_budgeted_and_adversarial_idlist" {
+    let left: Vec<db_vault.BlobHash> = []
+    let right: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..600 { left.push(st_hash_u64(10000u64 + i)?) }
+    for i: u64 in 0..600 { right.push(st_hash_u64(20000u64 + i)?) }
+    st_sort_hashes(mut left)
+    st_sort_hashes(mut right)
+
+    // UDP 1200 B budget: forces many deferred batches through encode/decode.
+    let (ao_u, bo_u, def_u) = st_run_rbsr_budgeted(left.view_of(), right.view_of(), SYNC_MAX_RBSR_RANGES, SYNC_UDP_CHUNK_MAX)?
+    assert def_u > 0u64
+    assert st_hashes_eq(ao_u.view_of(), left.view_of())
+    assert st_hashes_eq(bo_u.view_of(), right.view_of())
+
+    // Explicit > 256 split ranges: 17 mismatching fingerprints (36 items each) -> 272 > 256.
+    let big: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..612 { big.push(st_hash_u64(30000u64 + i)?) }
+    st_sort_hashes(mut big)
+    let fps: Vec<RbsrEntry> = []
+    for k: u64 in 0..17 {
+        let lo = if k == 0u64 { db_vault.BlobHash { bytes: [0u8; 32] } } else { big[k * 36u64] }
+        let hi: Option<db_vault.BlobHash> = if k == 16u64 { Option.None } else { Option.Some { value: big[(k + 1u64) * 36u64] } }
+        fps.push(RbsrEntry {
+            range: RbsrRange { lower: lo, upper: hi },
+            payload: RbsrPayload.Fingerprint { count: 999u64, hash: st_a32(0xeeu8) },
+        })
+    }
+    let split_res = rbsr_step(big.view_of(), RbsrMsg { entries: fps }, SYNC_MAX_RBSR_RANGES, 64000u64)?
+    assert split_res.next.entries.len() == SYNC_MAX_RBSR_RANGES
+    assert split_res.deferred.len() == 16u64
+    assert !split_res.done
+    let _ = st_wire_rbsr_roundtrip(move split_res.next, 64000u64)?
+
+    // Adversarial empty IdList([]) over full keyspace against 600 items must split into Fingerprints.
+    let adv = RbsrMsg {
+        entries: [RbsrEntry {
+            range: RbsrRange { lower: db_vault.BlobHash { bytes: [0u8; 32] }, upper: Option.None },
+            payload: RbsrPayload.IdList { ids: [] },
+        }],
+    }
+    let adv_res = rbsr_step(left.view_of(), adv, SYNC_MAX_RBSR_RANGES, 64000u64)?
+    assert adv_res.peer_missing.len() == 0u64
+    assert adv_res.next.entries.len() == RBSR_FANOUT
+    for i: u64 in 0..adv_res.next.entries.len() {
+        assert (adv_res.next.entries[i].payload is RbsrPayload.Fingerprint { .. })
+    }
+    // Empty vs 600 still converges cleanly with peer_missing capped <= SYNC_MAX_HAVE every step.
+    let empty: Vec<db_vault.BlobHash> = []
+    let (ao_e, bo_e, _) = st_run_rbsr_budgeted(empty.view_of(), left.view_of(), SYNC_MAX_RBSR_RANGES, 64000u64)?
+    assert ao_e.len() == 0u64 && st_hashes_eq(bo_e.view_of(), left.view_of())
+}
+
+test "st_chunked_handoff_70kb_over_noise_datagram" {
+    let (dg_a, dg_b) = st_make_dg_pair()?
+    defer db_crypto.noise_wipe_datagram_pair(mut dg_a)
+    defer db_crypto.noise_wipe_datagram_pair(mut dg_b)
+
+    let (_, manifest) = st_make_blob(9001u64, 70000u64)?
+    let e0 = db_vault.EpochId { bytes: st_a32(0x10u8) }
+    let e1 = db_vault.EpochId { bytes: st_a32(0x20u8) }
+    let store = ho_new()
+    ho_put(mut store, e0, e1, manifest.view_of())?
+
+    let out: Vec<u8> = []
+    let off: u64 = 0u64
+    let chunks: u64 = 0u64
+    while off < 70000u64 {
+        let req_wire = sync_msg_encode(SyncMsg.HandoffReq {
+            from_epoch: e0, offset: off, len: SYNC_WS_CHUNK_MAX.to_u32(),
+        })?
+        let req_pkt = db_crypto.noise_dgram_encrypt(mut dg_a.relay, b"ho", req_wire.view_of())?
+        let req_pt = db_crypto.noise_dgram_decrypt(mut dg_b.relay, b"ho", req_pkt.view_of())?
+        let (fe, ro, rl) = match sync_msg_decode(req_pt.view_of())? {
+            SyncMsg.HandoffReq { from_epoch, offset, len } => (from_epoch, offset, len),
+            _ => fail SyncError.InvalidFormat,
+        }
+        let (nx, tot, part) = ho_fetch_chunk(store, fe, ro, rl)?
+        let resp_wire = sync_msg_encode(SyncMsg.HandoffResp {
+            next_epoch: nx, offset: ro, total_len: tot, data: part,
+        })?
+        assert resp_wire.len() <= SYNC_DGRAM_MAX_PLAIN
+        let resp_pkt = db_crypto.noise_dgram_encrypt(mut dg_b.relay, b"ho", resp_wire.view_of())?
+        let resp_pt = db_crypto.noise_dgram_decrypt(mut dg_a.relay, b"ho", resp_pkt.view_of())?
+        match sync_msg_decode(resp_pt.view_of())? {
+            SyncMsg.HandoffResp { next_epoch, offset, total_len, data } => {
+                assert next_epoch == e1 && offset == off && total_len == 70000u64
+                out.push_bytes(data.view_of())
+                off += data.len()
+                chunks += 1u64
+            }
+            _ => fail SyncError.InvalidFormat,
+        }
+    }
+    assert chunks == 2u64
+    assert st_bytes_eq(out.view_of(), manifest.view_of())
+
+    // Empty HandoffResp rejected on encode and decode.
+    assert (try {
+        let _ = sync_msg_encode(SyncMsg.HandoffResp { next_epoch: e1, offset: 0u64, total_len: 0u64, data: [] })?
+        false
+    } catch { e => e == SyncError.InvalidParam })
+    let raw_empty: Vec<u8> = [13u8]
+    raw_empty.push_bytes(e1.bytes)
+    for _i: u64 in 0..20 { raw_empty.push(0u8) }
+    assert (try { let _ = sync_msg_decode(raw_empty.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+}
+
+test "st_strict_wire_bounds_and_tamper_binding" {
+    let h = st_hash_u64(500u64)?
+    let pin = PinEntry { kind: PinKind.Head, hash: h, seq: 1u64, size: 10u64 }
+    let z64 = st_a64(0u8)
+
+    // msg_seq == 0 rejected on PinSet & PushChunk encode (.InvalidParam) and decode (.InvalidFormat).
+    assert (try { let _ = sync_msg_encode(SyncMsg.PinSet { msg_seq: 0u64, entry: pin, sig: z64 })?; false } catch { e => e == SyncError.InvalidParam })
+    let ps_ok = sync_msg_encode(SyncMsg.PinSet { msg_seq: 1u64, entry: pin, sig: z64 })?
+    ps_ok[1] = 0u8
+    assert (try { let _ = sync_msg_decode(ps_ok.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+
+    assert (try { let _ = sync_msg_encode(SyncMsg.PushChunk { msg_seq: 0u64, hash: h, offset: 0u64, total_len: 1u64, data: [1u8], sig: z64 })?; false } catch { e => e == SyncError.InvalidParam })
+    let pc_ok = sync_msg_encode(SyncMsg.PushChunk { msg_seq: 1u64, hash: h, offset: 0u64, total_len: 1u64, data: [1u8], sig: z64 })?
+    pc_ok[1] = 0u8
+    assert (try { let _ = sync_msg_decode(pc_ok.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+
+    // total_len > 0 && data.len() == 0 rejected on FetchResp & PushChunk encode/decode.
+    assert (try { let _ = sync_msg_encode(SyncMsg.FetchResp { hash: h, offset: 0u64, total_len: 4u64, data: [] })?; false } catch { e => e == SyncError.InvalidParam })
+    let raw_fr: Vec<u8> = [9u8]
+    raw_fr.push_bytes(h.bytes)
+    for _i: u64 in 0..8 { raw_fr.push(0u8) }
+    raw_fr.push(4u8)
+    for _i: u64 in 0..7 { raw_fr.push(0u8) }
+    for _i: u64 in 0..4 { raw_fr.push(0u8) }
+    assert (try { let _ = sync_msg_decode(raw_fr.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    assert (try { let _ = sync_msg_encode(SyncMsg.PushChunk { msg_seq: 1u64, hash: h, offset: 0u64, total_len: 4u64, data: [], sig: z64 })?; false } catch { e => e == SyncError.InvalidParam })
+    let raw_pc: Vec<u8> = [10u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    raw_pc.push_bytes(h.bytes)
+    for _i: u64 in 0..8 { raw_pc.push(0u8) }
+    raw_pc.push(4u8)
+    for _i: u64 in 0..7 { raw_pc.push(0u8) }
+    for _i: u64 in 0..4 { raw_pc.push(0u8) }
+    raw_pc.push_bytes(z64)
+    assert (try { let _ = sync_msg_decode(raw_pc.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+
+    // PinEntry.size > SYNC_MAX_OBJECT and FetchReq len == 0 / overflow rejected.
+    let big_pin = PinEntry { kind: PinKind.Head, hash: h, seq: 1u64, size: SYNC_MAX_OBJECT + 1u64 }
+    assert (try { let _ = sync_msg_encode(SyncMsg.PinSet { msg_seq: 1u64, entry: big_pin, sig: z64 })?; false } catch { e => e == SyncError.TooLarge })
+    assert (try { let _ = sync_msg_encode(SyncMsg.FetchReq { hash: h, offset: 0u64, len: 0u32 })?; false } catch { e => e == SyncError.InvalidParam })
+    assert (try { let _ = sync_msg_encode(SyncMsg.FetchReq { hash: h, offset: SYNC_MAX_OBJECT, len: 1u32 })?; false } catch { e => e == SyncError.TooLarge })
+
+    // Tampered data or total_len on PushChunk rejected .Unauthorized without advancing last_seq.
+    let rid = st_a32(0x91u8)
+    let wsk = st_a32(0x92u8)
+    let wpk = db_crypto.ed25519_public(wsk)
+    let nonce = st_a16(0x93u8)
+    let bn = bn_new(SYNC_DEFAULT_QUOTA)
+    defer bn_wipe(mut bn)
+    bn_register_route(mut bn, rid, wpk, wpk)?
+    let seq: u64 = 0u64
+    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, 1u64, h, 0u64, 8u64, st_b3(b"abcd")?)
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, 1u64, h, 0u64, 8u64, b"abce", sig, 10u64)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == 0u64
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, 1u64, h, 0u64, 9u64, b"abcd", sig, 10u64)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == 0u64
+    // Pre-validation rejects malformed frame before updating seq even with valid sig.
+    let bad_sig = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, 1u64, h, 0u64, 8u64, st_b3(b"")?)
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, 1u64, h, 0u64, 8u64, b"", bad_sig, 10u64)?
+        false
+    } catch { e => e == SyncError.InvalidFormat })
+    assert seq == 0u64
+}
+
+test "st_inflight_ttl_abort_and_quota_guard" {
+    let rid = st_a32(0xa1u8)
+    let wsk = st_a32(0xa2u8)
+    let wpk = db_crypto.ed25519_public(wsk)
+    let nonce = st_a16(0xa3u8)
+    let (hp, dp) = st_make_blob(800u64, 200u64)?
+    let (ha, da) = st_make_blob(801u64, 400u64)?
+    let (hb, db) = st_make_blob(802u64, 400u64)?
+    let (hc, dc) = st_make_blob(803u64, 400u64)?
+    let (hbig, dbig) = st_make_blob(804u64, 500u64)?
+
+    // Quota: pinned (200+64=264) + 500 + 64 = 828 > 800; 264 + 400 + 64 = 728 <= 800.
+    let bn = bn_new(800u64)
+    defer bn_wipe(mut bn)
+    bn_register_route(mut bn, rid, wpk, wpk)?
+    let seq: u64 = 0u64
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, hp, dp.view_of())?
+    let sp = seq + 1u64
+    let pin = PinEntry { kind: PinKind.Head, hash: hp, seq: 1u64, size: 200u64 }
+    let ms = sync_sign_write(wsk, sync_pin_op(PinKind.Head), rid, nonce, sp, hp, 1u64, 0u64, [0u8; 32])
+    bn_handle_pin_set(mut bn, rid, nonce, mut seq, sp, pin, ms)?
+
+    // First chunk of hbig (500 B) exceeds pinned + total_len + overhead -> rejected without buffering.
+    let sb = seq + 1u64
+    let vbig: [u8] = dbig.view_of()
+    let mb = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, sb, hbig, 0u64, 500u64, st_b3(vbig[0..100])?)
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, sb, hbig, 0u64, 500u64, vbig[0..100], mb, 1000u64)?
+        false
+    } catch { e => e == SyncError.QuotaExceeded })
+    assert !bn_abort_inflight(mut bn, rid, hbig)
+
+    // Two abandoned uploads occupy both inflight slots at t=1000.
+    let va: [u8] = da.view_of()
+    let vb: [u8] = db.view_of()
+    let vc: [u8] = dc.view_of()
+    let s1 = seq + 1u64
+    let m1 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s1, ha, 0u64, 400u64, st_b3(va[0..100])?)
+    assert !bn_handle_push(mut bn, rid, nonce, mut seq, s1, ha, 0u64, 400u64, va[0..100], m1, 1000u64)?
+    let s2 = seq + 1u64
+    let m2 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s2, hb, 0u64, 400u64, st_b3(vb[0..100])?)
+    assert !bn_handle_push(mut bn, rid, nonce, mut seq, s2, hb, 0u64, 400u64, vb[0..100], m2, 1000u64)?
+
+    // At t=1299, 3rd upload fails .QuotaExceeded.
+    let s3 = seq + 1u64
+    let m3 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s3, hc, 0u64, 400u64, st_b3(vc[0..200])?)
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s3, hc, 0u64, 400u64, vc[0..200], m3, 1299u64)?
+        false
+    } catch { e => e == SyncError.QuotaExceeded })
+
+    // At t=1000 + SYNC_INFLIGHT_TTL_SECS (1300), both stale slots are evicted and 3rd succeeds.
+    let s4 = seq + 1u64
+    let m4 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s4, hc, 0u64, 400u64, st_b3(vc[0..200])?)
+    assert !bn_handle_push(mut bn, rid, nonce, mut seq, s4, hc, 0u64, 400u64, vc[0..200], m4, 1000u64 + SYNC_INFLIGHT_TTL_SECS)?
+
+    // bn_abort_inflight frees hc immediately; second abort returns false.
+    assert bn_abort_inflight(mut bn, rid, hc)
+    assert !bn_abort_inflight(mut bn, rid, hc)
+    assert bn_evict_stale_inflight(mut bn, rid, 9999u64) == 0u64
+    assert bn_evict_stale_inflight(mut bn, st_a32(0xffu8), 9999u64) == 0u64
 }

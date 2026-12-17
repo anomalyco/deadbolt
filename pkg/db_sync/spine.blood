@@ -32,6 +32,14 @@ pub const RBSR_LEAF_THRESHOLD: u64 = 32u64
 pub const SYNC_HANDOFF_WINDOW_EPOCHS: u64 = 8u64
 /// Maximum sealed manifest byte length carried in `SyncMsg.HandoffResp` (1 MiB).
 pub const SYNC_MAX_HANDOFF_MANIFEST: u64 = 1024 * 1024u64
+/// TTL in seconds before an inactive incomplete multi-chunk upload is evicted.
+pub const SYNC_INFLIGHT_TTL_SECS: u64 = 300u64
+/// Maximum committed blobs retained per route on a `BlindNode`.
+pub const SYNC_MAX_BLOBS_PER_ROUTE: u64 = 16384u64
+/// Fixed per-blob metadata overhead (bytes) counted toward `BlindNode` route quota.
+pub const SYNC_BLOB_OVERHEAD: u64 = 64u64
+/// Maximum plaintext bytes carried in one `NoiseDatagram` (`65535 - 25`).
+pub const SYNC_DGRAM_MAX_PLAIN: u64 = 65510u64
 
 /// Node role announced in `SyncMsg.Hello`.
 @derive(Copy, Eq, Show)

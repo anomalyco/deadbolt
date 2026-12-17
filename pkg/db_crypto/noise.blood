@@ -544,7 +544,7 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
 
 /// Returns the remote static public key once received during a live handshake.
 pub fn noise_remote_static(hs: NoiseHandshake) -> Option<[u8; 32]> {
-    if hs.has_rs && !hs.failed {
+    if hs.has_rs && !hs.failed && !hs.split_done {
         Option.Some { value: hs.rs }
     } else {
         Option.None
@@ -648,6 +648,8 @@ pub fn noise_wipe_handshake(mut hs: NoiseHandshake) {
     wipe_bytes(mut hs.s_sk)
     wipe_bytes(mut hs.e_sk)
     wipe_bytes(mut hs.psk)
+    wipe_bytes(mut hs.rs)
+    hs.has_rs = false
     hs.cs.n = 0
     hs.cs.has_key = false
     hs.split_done = true

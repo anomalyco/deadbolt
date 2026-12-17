@@ -122,6 +122,9 @@ priv fn ndg_record_seen(mut dg: NoiseDatagram, counter: u64) {
         dg.max_seen = counter
     } else {
         let diff = dg.max_seen - counter
+        if diff >= NOISE_DGRAM_WINDOW {
+            return
+        }
         if diff < 64u64 {
             dg.win_lo = dg.win_lo | (1u64 << diff.to_u32())
         } else {
@@ -269,7 +272,9 @@ pub fn noise_wipe_datagram_pair(mut p: NoiseDatagramPair) {
 
 /// Parses an inbound `Noise_IKpsk2` msg 0 into a fresh scratch responder handshake so
 /// forged UDP packets wipe only scratch state and can never corrupt a live listener.
-/// Callers MUST pass 32 fresh CSPRNG bytes in `local_ephemeral_sk` before replying with msg 1.
+/// `IKpsk2` mixes `psk` in msg 1 (not msg 0), so callers MUST verify `remote_static`
+/// against pinned peers, guard `payload` against replay, pass 32 fresh CSPRNG bytes in
+/// `local_ephemeral_sk` before replying with msg 1, and wipe `hs` on rejection.
 pub fn noise_accept_ikpsk2(
     local_static_sk: [u8; 32],
     local_ephemeral_sk: [u8; 32],
@@ -277,6 +282,9 @@ pub fn noise_accept_ikpsk2(
     prologue: [u8],
     msg0: [u8],
 ) -> NoiseAcceptResult fails { CryptoError } {
+    if msg0.len() < 96u64 || msg0.len() > NOISE_MAX_MSG_LEN {
+        fail .BadParam
+    }
     let hs = noise_init_handshake(
         NoisePattern.IKpsk2,
         NoiseRole.Responder,

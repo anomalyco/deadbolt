@@ -265,3 +265,101 @@ test "ndgt_nonce_limit_and_empty_payload" {
         false
     } catch { err => err == CryptoError.MessageLimit })
 }
+
+test "ndgt_shift_64_jump_and_defensive_record" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    // Sequence: bits 0 and 63 set, deliver 64, then 128 rejects 0 as stale.
+    let pkts: Vec<Vec<u8>> = []
+    for i: u64 in 0..130 {
+        pkts.push(ndgt_tag_pkt(mut pi.direct, i)?)
+    }
+    assert ndgt_expect_id(mut pr.direct, pkts[0].view_of(), 0u64)
+    assert ndgt_expect_id(mut pr.direct, pkts[63].view_of(), 63u64)
+    assert ndgt_expect_id(mut pr.direct, pkts[64].view_of(), 64u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[0].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.direct, pkts[1].view_of(), 1u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[63].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.direct, pkts[128].view_of(), 128u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[0].view_of(), CryptoError.BadTag)
+
+    // Direct shift == 64 jump (max_seen=63 with bits 0 and 63 set -> 127).
+    let rpkts: Vec<Vec<u8>> = []
+    for i: u64 in 0..130 {
+        rpkts.push(ndgt_tag_pkt(mut pi.relay, i)?)
+    }
+    assert ndgt_expect_id(mut pr.relay, rpkts[0].view_of(), 0u64)
+    assert ndgt_expect_id(mut pr.relay, rpkts[63].view_of(), 63u64)
+    assert ndgt_expect_id(mut pr.relay, rpkts[127].view_of(), 127u64)
+    assert ndgt_expect_err(mut pr.relay, rpkts[0].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_err(mut pr.relay, rpkts[63].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.relay, rpkts[1].view_of(), 1u64)
+    assert ndgt_expect_id(mut pr.relay, rpkts[64].view_of(), 64u64)
+    assert ndgt_expect_id(mut pr.relay, rpkts[128].view_of(), 128u64)
+    assert ndgt_expect_err(mut pr.relay, rpkts[0].view_of(), CryptoError.BadTag)
+
+    // Defensive ndg_record_seen ignores diff >= NOISE_DGRAM_WINDOW without corrupting window.
+    let lo_before = pr.relay.win_lo
+    let hi_before = pr.relay.win_hi
+    ndg_record_seen(mut pr.relay, 0u64)
+    assert pr.relay.win_lo == lo_before && pr.relay.win_hi == hi_before
+}
+
+test "ndgt_remote_static_cleared_and_accept_bounds" {
+    let i_sk = ndgt_a32(0x11u8)
+    let i_ek = ndgt_a32(0x12u8)
+    let r_sk = ndgt_a32(0x21u8)
+    let r_ek = ndgt_a32(0x22u8)
+    let psk = ndgt_a32(0x55u8)
+    let r_pk = x25519_public(r_sk)
+    let i_pk = x25519_public(i_sk)
+
+    // noise_accept_ikpsk2 rejects < 96 B and > NOISE_MAX_MSG_LEN with .BadParam.
+    let short_msg: [u8; 95] = [0x01u8; 95]
+    assert (try {
+        let acc = noise_accept_ikpsk2(r_sk, r_ek, psk, b"p", short_msg)?
+        noise_wipe_handshake(mut acc.hs)
+        false
+    } catch { err => err == CryptoError.BadParam })
+    let big_msg: Vec<u8> = Vec.with_capacity(NOISE_MAX_MSG_LEN + 1u64)
+    let bi: u64 = 0u64
+    while bi < NOISE_MAX_MSG_LEN + 1u64 {
+        big_msg.push(0x02u8)
+        bi += 1u64
+    }
+    assert (try {
+        let acc = noise_accept_ikpsk2(r_sk, r_ek, psk, b"p", big_msg.view_of())?
+        noise_wipe_handshake(mut acc.hs)
+        false
+    } catch { err => err == CryptoError.BadParam })
+
+    // noise_remote_static returns None after wipe.
+    let hs_w = noise_init_handshake(
+        NoisePattern.IKpsk2, NoiseRole.Initiator, b"p", i_sk, i_ek, Option.Some { value: r_pk }, psk,
+    )?
+    assert (noise_remote_static(hs_w) is Option.Some { .. })
+    noise_wipe_handshake(mut hs_w)
+    assert (noise_remote_static(hs_w) is Option.None)
+    assert !hs_w.has_rs && ct_eq(hs_w.rs, [0u8; 32])
+
+    // noise_remote_static returns None after noise_split and noise_split_datagram.
+    let hs_i = noise_init_handshake(
+        NoisePattern.IKpsk2, NoiseRole.Initiator, b"p", i_sk, i_ek, Option.Some { value: r_pk }, psk,
+    )?
+    let m0 = noise_write_message(mut hs_i, b"")?
+    let acc = noise_accept_ikpsk2(r_sk, r_ek, psk, b"p", m0.view_of())?
+    assert (match noise_remote_static(acc.hs) {
+        Option.Some { value: pk } => ct_eq(pk, i_pk),
+        Option.None => false,
+    })
+    let m1 = noise_write_message(mut acc.hs, b"")?
+    let _ = noise_read_message(mut hs_i, m1.view_of())?
+    let tr = noise_split(mut hs_i)?
+    defer noise_wipe_transport(mut tr)
+    assert (noise_remote_static(hs_i) is Option.None)
+    let dg_r = noise_split_datagram(mut acc.hs)?
+    defer noise_wipe_datagram_pair(mut dg_r)
+    assert (noise_remote_static(acc.hs) is Option.None)
+}

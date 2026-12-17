@@ -82,10 +82,14 @@ pub enum SyncMsg {
     },
     HandoffReq {
         from_epoch: db_vault.EpochId,
+        offset: u64,
+        len: u32,
     },
     HandoffResp {
         next_epoch: db_vault.EpochId,
-        sealed_manifest: Vec<u8>,
+        offset: u64,
+        total_len: u64,
+        data: Vec<u8>,
     },
 }
 
@@ -190,8 +194,10 @@ priv fn sw_write_sig_input(
     msg_seq: u64,
     hash: db_vault.BlobHash,
     extra_u64: u64,
+    total_len: u64,
+    data_hash: [u8; 32],
 ) -> std.bytes.Bytes {
-    let msg = std.bytes.Bytes.with_capacity(123u64)
+    let msg = std.bytes.Bytes.with_capacity(163u64)
     msg.push_str(SYNC_WRITE_SIG_DOMAIN)
     msg.push_byte(op)
     msg.push_bytes(route_id)
@@ -199,11 +205,15 @@ priv fn sw_write_sig_input(
     sw_push_u64_le(mut msg, msg_seq)
     msg.push_bytes(hash.bytes)
     sw_push_u64_le(mut msg, extra_u64)
+    sw_push_u64_le(mut msg, total_len)
+    msg.push_bytes(data_hash)
     msg
 }
 
-/// Computes a domain-separated Ed25519 signature over
-/// `"deadbolt.v1.sync-write-sig" || op[1] || route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64)`.
+/// Computes a domain-separated Ed25519 signature over `SYNC_WRITE_SIG_DOMAIN || op[1] ||
+/// route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64) ||
+/// u64_le(total_len) || data_hash[32]`. Pass `blake3_hash(data)` for `PushChunk` and
+/// `total_len = 0, data_hash = [0; 32]` for `PinSet`. `msg_seq` is 1-based (`>= 1`).
 pub fn sync_sign_write(
     sk_seed: [u8; 32],
     op: u8,
@@ -212,8 +222,10 @@ pub fn sync_sign_write(
     msg_seq: u64,
     hash: db_vault.BlobHash,
     extra_u64: u64,
+    total_len: u64,
+    data_hash: [u8; 32],
 ) -> [u8; 64] {
-    let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64)
+    let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64, total_len, data_hash)
     db_crypto.ed25519_sign(sk_seed, msg.view_of())
 }
 
@@ -226,9 +238,11 @@ pub fn sync_verify_write(
     msg_seq: u64,
     hash: db_vault.BlobHash,
     extra_u64: u64,
+    total_len: u64,
+    data_hash: [u8; 32],
     sig: [u8; 64],
 ) -> bool {
-    let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64)
+    let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64, total_len, data_hash)
     db_crypto.ed25519_verify(pk, msg.view_of(), sig)
 }
 
@@ -251,7 +265,10 @@ priv fn sw_pin_kind_from_u8(b: u8) -> PinKind fails { SyncError } {
     }
 }
 
-priv fn sw_push_pin(mut out: std.bytes.Bytes, entry: PinEntry) {
+priv fn sw_push_pin(mut out: std.bytes.Bytes, entry: PinEntry) fails { SyncError } {
+    if entry.size > SYNC_MAX_OBJECT {
+        fail .TooLarge
+    }
     out.push_byte(sw_pin_kind_to_u8(entry.kind))
     out.push_bytes(entry.hash.bytes)
     sw_push_u64_le(mut out, entry.seq)
@@ -323,13 +340,16 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             out.push_byte(SW_TAG_PIN_LIST_RESP)
             sw_push_u16_le(mut out, pins.len())
             for i: u64 in 0..pins.len() {
-                sw_push_pin(mut out, pins[i])
+                sw_push_pin(mut out, pins[i])?
             }
         }
         SyncMsg.PinSet { msg_seq, entry, sig } => {
+            if msg_seq == 0u64 {
+                fail .InvalidParam
+            }
             out.push_byte(SW_TAG_PIN_SET)
             sw_push_u64_le(mut out, msg_seq)
-            sw_push_pin(mut out, entry)
+            sw_push_pin(mut out, entry)?
             out.push_bytes(sig)
         }
         SyncMsg.RbsrReq { msg: rmsg } => {
@@ -351,19 +371,23 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             }
         }
         SyncMsg.FetchReq { hash, offset, len } => {
-            if offset > SYNC_MAX_OBJECT || len.to_u64() > SYNC_WS_CHUNK_MAX {
+            let req = len.to_u64()
+            if req == 0u64 {
+                fail .InvalidParam
+            }
+            if offset > SYNC_MAX_OBJECT || req > SYNC_WS_CHUNK_MAX || req > SYNC_MAX_OBJECT - offset {
                 fail .TooLarge
             }
             out.push_byte(SW_TAG_FETCH_REQ)
             out.push_bytes(hash.bytes)
             sw_push_u64_le(mut out, offset)
-            sw_push_u32_le(mut out, len.to_u64())
+            sw_push_u32_le(mut out, req)
         }
         SyncMsg.FetchResp { hash, offset, total_len, data } => {
             if total_len > SYNC_MAX_OBJECT || data.len() > SYNC_WS_CHUNK_MAX {
                 fail .TooLarge
             }
-            if offset > total_len || data.len() > total_len - offset {
+            if offset > total_len || data.len() > total_len - offset || (total_len > 0u64 && data.len() == 0u64) {
                 fail .InvalidParam
             }
             out.push_byte(SW_TAG_FETCH_RESP)
@@ -374,10 +398,13 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             out.push_bytes(data.view_of())
         }
         SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, sig } => {
+            if msg_seq == 0u64 {
+                fail .InvalidParam
+            }
             if total_len > SYNC_MAX_OBJECT || data.len() > SYNC_WS_CHUNK_MAX {
                 fail .TooLarge
             }
-            if offset > total_len || data.len() > total_len - offset {
+            if offset > total_len || data.len() > total_len - offset || (total_len > 0u64 && data.len() == 0u64) {
                 fail .InvalidParam
             }
             out.push_byte(SW_TAG_PUSH_CHUNK)
@@ -394,18 +421,32 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             sw_push_u64_le(mut out, msg_seq)
             sw_push_u64_le(mut out, eviction_gen)
         }
-        SyncMsg.HandoffReq { from_epoch } => {
+        SyncMsg.HandoffReq { from_epoch, offset, len } => {
+            let req = len.to_u64()
+            if req == 0u64 {
+                fail .InvalidParam
+            }
+            if req > SYNC_WS_CHUNK_MAX || offset > SYNC_MAX_HANDOFF_MANIFEST || req > SYNC_MAX_HANDOFF_MANIFEST - offset {
+                fail .TooLarge
+            }
             out.push_byte(SW_TAG_HANDOFF_REQ)
             out.push_bytes(from_epoch.bytes)
+            sw_push_u64_le(mut out, offset)
+            sw_push_u32_le(mut out, req)
         }
-        SyncMsg.HandoffResp { next_epoch, sealed_manifest } => {
-            if sealed_manifest.len() > SYNC_MAX_HANDOFF_MANIFEST {
+        SyncMsg.HandoffResp { next_epoch, offset, total_len, data } => {
+            if total_len > SYNC_MAX_HANDOFF_MANIFEST || data.len() > SYNC_WS_CHUNK_MAX {
                 fail .TooLarge
+            }
+            if total_len == 0u64 || data.len() == 0u64 || offset > total_len || data.len() > total_len - offset {
+                fail .InvalidParam
             }
             out.push_byte(SW_TAG_HANDOFF_RESP)
             out.push_bytes(next_epoch.bytes)
-            sw_push_u32_le(mut out, sealed_manifest.len())
-            out.push_bytes(sealed_manifest.view_of())
+            sw_push_u64_le(mut out, offset)
+            sw_push_u64_le(mut out, total_len)
+            sw_push_u32_le(mut out, data.len())
+            out.push_bytes(data.view_of())
         }
     }
     out.into_vec()
@@ -496,6 +537,9 @@ priv fn sw_read_pin(src: [u8], mut pos: u64) -> PinEntry fails { SyncError } {
     let hash = sw_read_hash(src, mut pos)?
     let seq = sw_read_u64_le(src, mut pos)?
     let size = sw_read_u64_le(src, mut pos)?
+    if size > SYNC_MAX_OBJECT {
+        fail .TooLarge
+    }
     PinEntry { kind: kind, hash: hash, seq: seq, size: size }
 }
 
@@ -583,6 +627,9 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
         }
         SW_TAG_PIN_SET => {
             let msg_seq = sw_read_u64_le(bytes, mut pos)?
+            if msg_seq == 0u64 {
+                fail .InvalidFormat
+            }
             let entry = sw_read_pin(bytes, mut pos)?
             let sig = sw_read_64(bytes, mut pos)?
             SyncMsg.PinSet { msg_seq: msg_seq, entry: entry, sig: sig }
@@ -604,7 +651,10 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
             let hash = sw_read_hash(bytes, mut pos)?
             let offset = sw_read_u64_le(bytes, mut pos)?
             let len_u64 = sw_read_u32_le(bytes, mut pos)?
-            if offset > SYNC_MAX_OBJECT || len_u64 > SYNC_WS_CHUNK_MAX {
+            if len_u64 == 0u64 {
+                fail .InvalidFormat
+            }
+            if offset > SYNC_MAX_OBJECT || len_u64 > SYNC_WS_CHUNK_MAX || len_u64 > SYNC_MAX_OBJECT - offset {
                 fail .TooLarge
             }
             SyncMsg.FetchReq { hash: hash, offset: offset, len: len_u64.to_u32() }
@@ -617,7 +667,7 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
             if total_len > SYNC_MAX_OBJECT || len > SYNC_WS_CHUNK_MAX {
                 fail .TooLarge
             }
-            if offset > total_len || len > total_len - offset {
+            if offset > total_len || len > total_len - offset || (total_len > 0u64 && len == 0u64) {
                 fail .InvalidFormat
             }
             let data = sw_read_bytes(bytes, mut pos, len)?
@@ -625,6 +675,9 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
         }
         SW_TAG_PUSH_CHUNK => {
             let msg_seq = sw_read_u64_le(bytes, mut pos)?
+            if msg_seq == 0u64 {
+                fail .InvalidFormat
+            }
             let hash = sw_read_hash(bytes, mut pos)?
             let offset = sw_read_u64_le(bytes, mut pos)?
             let total_len = sw_read_u64_le(bytes, mut pos)?
@@ -632,7 +685,7 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
             if total_len > SYNC_MAX_OBJECT || len > SYNC_WS_CHUNK_MAX {
                 fail .TooLarge
             }
-            if offset > total_len || len > total_len - offset {
+            if offset > total_len || len > total_len - offset || (total_len > 0u64 && len == 0u64) {
                 fail .InvalidFormat
             }
             let data = sw_read_bytes(bytes, mut pos, len)?
@@ -651,15 +704,31 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
             let eviction_gen = sw_read_u64_le(bytes, mut pos)?
             SyncMsg.Ack { msg_seq: msg_seq, eviction_gen: eviction_gen }
         }
-        SW_TAG_HANDOFF_REQ => SyncMsg.HandoffReq { from_epoch: sw_read_epoch(bytes, mut pos)? },
-        SW_TAG_HANDOFF_RESP => {
-            let next_epoch = sw_read_epoch(bytes, mut pos)?
-            let len = sw_read_u32_le(bytes, mut pos)?
-            if len > SYNC_MAX_HANDOFF_MANIFEST {
+        SW_TAG_HANDOFF_REQ => {
+            let from_epoch = sw_read_epoch(bytes, mut pos)?
+            let offset = sw_read_u64_le(bytes, mut pos)?
+            let len_u64 = sw_read_u32_le(bytes, mut pos)?
+            if len_u64 == 0u64 {
+                fail .InvalidFormat
+            }
+            if len_u64 > SYNC_WS_CHUNK_MAX || offset > SYNC_MAX_HANDOFF_MANIFEST || len_u64 > SYNC_MAX_HANDOFF_MANIFEST - offset {
                 fail .TooLarge
             }
-            let sealed_manifest = sw_read_bytes(bytes, mut pos, len)?
-            SyncMsg.HandoffResp { next_epoch: next_epoch, sealed_manifest: sealed_manifest }
+            SyncMsg.HandoffReq { from_epoch: from_epoch, offset: offset, len: len_u64.to_u32() }
+        }
+        SW_TAG_HANDOFF_RESP => {
+            let next_epoch = sw_read_epoch(bytes, mut pos)?
+            let offset = sw_read_u64_le(bytes, mut pos)?
+            let total_len = sw_read_u64_le(bytes, mut pos)?
+            let len = sw_read_u32_le(bytes, mut pos)?
+            if total_len > SYNC_MAX_HANDOFF_MANIFEST || len > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            if total_len == 0u64 || len == 0u64 || offset > total_len || len > total_len - offset {
+                fail .InvalidFormat
+            }
+            let data = sw_read_bytes(bytes, mut pos, len)?
+            SyncMsg.HandoffResp { next_epoch: next_epoch, offset: offset, total_len: total_len, data: data }
         }
         _ => fail .InvalidFormat,
     }

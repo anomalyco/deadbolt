@@ -1,8 +1,9 @@
 /// Pure sans-IO `BlindNode` state machine (Wave 3a + 3a.5, prefix `bn_`).
 /// Stores opaque `BLAKE3`-verified ciphertext blobs and pinned slots per `route_id` with
 /// zero secret keys (only `write_pk` and `admin_pin_pk` public keys), strict Ed25519
-/// signature verification, monotonic `msg_seq` replay protection, per-kind pin
-/// authorization, and non-silent unpinned FIFO quota eviction (`eviction_gen`).
+/// signature verification, monotonic `msg_seq >= 1` replay protection, per-kind pin
+/// authorization, stale inflight TTL cleanup, `SYNC_BLOB_OVERHEAD` + inflight byte
+/// accounting, and non-silent unpinned FIFO quota eviction (`eviction_gen`).
 /// See `INTERFACE.md` §5.4 and `docs/ARCHITECTURE.md` (D5).
 namespace db_sync;
 
@@ -22,6 +23,7 @@ priv struct BnInflight {
     hash: db_vault.BlobHash,
     total_len: u64,
     received: u64,
+    last_activity_secs: u64,
     chunks: Vec<BnChunk>,
 }
 
@@ -32,6 +34,7 @@ priv struct BnRoute {
     used_bytes: u64,
     eviction_gen: u64,
     blobs: Vec<BnBlob>,
+    sorted_hashes: Vec<db_vault.BlobHash>,
     pins: Vec<PinEntry>,
     inflight: Vec<BnInflight>,
 }
@@ -76,7 +79,15 @@ priv fn bn_find_route(st: BlindNodeState, route_id: [u8; 32]) -> Option<u64> {
     Option.None
 }
 
+priv fn bn_has_blob(route: BnRoute, hash: db_vault.BlobHash) -> bool {
+    let pos = rbsr_lower_bound(route.sorted_hashes.view_of(), hash)
+    pos < route.sorted_hashes.len() && route.sorted_hashes[pos] == hash
+}
+
 priv fn bn_find_blob(route: BnRoute, hash: db_vault.BlobHash) -> Option<u64> {
+    if !bn_has_blob(route, hash) {
+        return Option.None
+    }
     let i: u64 = 0u64
     while i < route.blobs.len() {
         if route.blobs[i].hash == hash {
@@ -85,6 +96,33 @@ priv fn bn_find_blob(route: BnRoute, hash: db_vault.BlobHash) -> Option<u64> {
         i += 1u64
     }
     Option.None
+}
+
+priv fn bn_sorted_insert(mut xs: Vec<db_vault.BlobHash>, h: db_vault.BlobHash) {
+    let pos = rbsr_lower_bound(xs.view_of(), h)
+    if pos < xs.len() && xs[pos] == h {
+        return
+    }
+    xs.push(h)
+    let i = xs.len() - 1u64
+    while i > pos {
+        xs[i] = xs[i - 1u64]
+        i -= 1u64
+    }
+    xs[pos] = h
+}
+
+priv fn bn_sorted_remove(mut xs: Vec<db_vault.BlobHash>, h: db_vault.BlobHash) {
+    let pos = rbsr_lower_bound(xs.view_of(), h)
+    if pos >= xs.len() || !(xs[pos] == h) {
+        return
+    }
+    let i = pos
+    while i + 1u64 < xs.len() {
+        xs[i] = xs[i + 1u64]
+        i += 1u64
+    }
+    let _ = try { xs.pop()? }
 }
 
 priv fn bn_find_inflight(route: BnRoute, hash: db_vault.BlobHash) -> Option<u64> {
@@ -114,8 +152,18 @@ priv fn bn_pinned_bytes(route: BnRoute) -> u64 {
     let i: u64 = 0u64
     while i < route.blobs.len() {
         if bn_is_pinned(route, route.blobs[i].hash) {
-            total += route.blobs[i].data.len()
+            total += route.blobs[i].data.len() + SYNC_BLOB_OVERHEAD
         }
+        i += 1u64
+    }
+    total
+}
+
+priv fn bn_inflight_bytes(route: BnRoute) -> u64 {
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < route.inflight.len() {
+        total += route.inflight[i].received
         i += 1u64
     }
     total
@@ -125,7 +173,7 @@ priv fn bn_drop_blob_at(mut route: BnRoute, drop_idx: u64) {
     let tmp: Vec<BnBlob> = []
     loop {
         match try { route.blobs.pop()? } {
-            Result.Ok { value: b } => tmp.push(b),
+            Result.Ok { value: b } => tmp.push(move b),
             Result.Err { .. } => break,
         }
     }
@@ -134,9 +182,10 @@ priv fn bn_drop_blob_at(mut route: BnRoute, drop_idx: u64) {
         match try { tmp.pop()? } {
             Result.Ok { value: b } => {
                 if cur == drop_idx {
-                    route.used_bytes -= b.data.len()
+                    route.used_bytes -= b.data.len() + SYNC_BLOB_OVERHEAD
+                    bn_sorted_remove(mut route.sorted_hashes, b.hash)
                 } else {
-                    route.blobs.push(b)
+                    route.blobs.push(move b)
                 }
                 cur += 1u64
             }
@@ -145,11 +194,23 @@ priv fn bn_drop_blob_at(mut route: BnRoute, drop_idx: u64) {
     }
 }
 
+priv fn bn_evict_one_unpinned(mut route: BnRoute) -> bool {
+    let i: u64 = 0u64
+    while i < route.blobs.len() {
+        if !bn_is_pinned(route, route.blobs[i].hash) {
+            bn_drop_blob_at(mut route, i)
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn bn_take_inflight_at(mut route: BnRoute, take_idx: u64) -> Option<BnInflight> {
     let tmp: Vec<BnInflight> = []
     loop {
         match try { route.inflight.pop()? } {
-            Result.Ok { value: slot } => tmp.push(slot),
+            Result.Ok { value: slot } => tmp.push(move slot),
             Result.Err { .. } => break,
         }
     }
@@ -159,9 +220,9 @@ priv fn bn_take_inflight_at(mut route: BnRoute, take_idx: u64) -> Option<BnInfli
         match try { tmp.pop()? } {
             Result.Ok { value: slot } => {
                 if cur == take_idx {
-                    taken = Option.Some { value: slot }
+                    taken = Option.Some { value: move slot }
                 } else {
-                    route.inflight.push(slot)
+                    route.inflight.push(move slot)
                 }
                 cur += 1u64
             }
@@ -171,13 +232,46 @@ priv fn bn_take_inflight_at(mut route: BnRoute, take_idx: u64) -> Option<BnInfli
     taken
 }
 
+priv fn bn_evict_stale_route(mut route: BnRoute, now_secs: u64) -> u64 {
+    let tmp: Vec<BnInflight> = []
+    loop {
+        match try { route.inflight.pop()? } {
+            Result.Ok { value: slot } => tmp.push(move slot),
+            Result.Err { .. } => break,
+        }
+    }
+    let evicted: u64 = 0u64
+    loop {
+        match try { tmp.pop()? } {
+            Result.Ok { value: slot } => {
+                let stale = now_secs >= slot.last_activity_secs
+                    && now_secs - slot.last_activity_secs >= SYNC_INFLIGHT_TTL_SECS
+                if stale {
+                    evicted += 1u64
+                } else {
+                    route.inflight.push(move slot)
+                }
+            }
+            Result.Err { .. } => break,
+        }
+    }
+    evicted
+}
+
+priv fn bn_bump_eviction(mut route: BnRoute, evicted: bool) {
+    if evicted && route.eviction_gen < 0xffff_ffff_ffff_ffffu64 {
+        route.eviction_gen += 1u64
+    }
+}
+
 priv fn bn_commit_blob(
     mut route: BnRoute,
     quota_bytes: u64,
+    now_secs: u64,
     hash: db_vault.BlobHash,
     move data: Vec<u8>,
 ) fails { SyncError } {
-    if bn_find_blob(route, hash) is Option.Some { .. } {
+    if bn_has_blob(route, hash) {
         return
     }
     let digest = try {
@@ -188,38 +282,38 @@ priv fn bn_commit_blob(
     if !db_crypto.ct_eq(digest, hash.bytes) {
         fail .HashMismatch
     }
-    let need = data.len()
-    if need > quota_bytes {
+    let raw_len = data.len()
+    if raw_len > quota_bytes {
         fail .TooLarge
     }
+    let need = raw_len + SYNC_BLOB_OVERHEAD
+    if need > quota_bytes {
+        fail .QuotaExceeded
+    }
     let pinned = bn_pinned_bytes(route)
-    if pinned > quota_bytes || need > quota_bytes - pinned {
+    let inflight_now = bn_inflight_bytes(route)
+    if inflight_now > quota_bytes - need || pinned > quota_bytes - inflight_now - need {
+        let _ = bn_evict_stale_route(mut route, now_secs)
+        inflight_now = bn_inflight_bytes(route)
+    }
+    if inflight_now > quota_bytes - need {
+        fail .QuotaExceeded
+    }
+    let avail = quota_bytes - inflight_now
+    if pinned > avail || need > avail - pinned {
         fail .QuotaExceeded
     }
     let evicted = false
-    while route.used_bytes > quota_bytes - need {
-        let evict_idx: Option<u64> = Option.None
-        let i: u64 = 0u64
-        while i < route.blobs.len() {
-            if !bn_is_pinned(route, route.blobs[i].hash) {
-                evict_idx = Option.Some { value: i }
-                break
-            }
-            i += 1u64
+    while route.used_bytes > avail - need || route.blobs.len() >= SYNC_MAX_BLOBS_PER_ROUTE {
+        if !bn_evict_one_unpinned(mut route) {
+            fail .QuotaExceeded
         }
-        match evict_idx {
-            Option.Some { value: idx } => {
-                bn_drop_blob_at(mut route, idx)
-                evicted = true
-            }
-            Option.None => fail .QuotaExceeded,
-        }
+        evicted = true
     }
-    if evicted && route.eviction_gen < 0xffff_ffff_ffff_ffffu64 {
-        route.eviction_gen += 1u64
-    }
+    bn_bump_eviction(mut route, evicted)
     route.used_bytes += need
-    route.blobs.push(BnBlob { hash: hash, data: data })
+    bn_sorted_insert(mut route.sorted_hashes, hash)
+    route.blobs.push(BnBlob { hash: hash, data: move data })
 }
 
 priv fn bn_assemble_inflight(slot: BnInflight) -> Vec<u8> {
@@ -239,25 +333,90 @@ priv fn bn_assemble_inflight(slot: BnInflight) -> Vec<u8> {
     out.into_vec()
 }
 
-priv fn bn_check_chunk_overlap(slot: BnInflight, offset: u64, data: [u8]) -> bool fails { SyncError } {
+priv fn bn_chunk_lower_bound(chunks: [BnChunk], offset: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = chunks.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if chunks[mid].offset < offset {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn bn_check_chunk_overlap(slot: BnInflight, offset: u64, data: [u8]) -> (bool, u64) fails { SyncError } {
+    let pos = bn_chunk_lower_bound(slot.chunks.view_of(), offset)
     let end = offset + data.len()
-    let i: u64 = 0u64
-    while i < slot.chunks.len() {
-        let c_off = slot.chunks[i].offset
-        let c_len = slot.chunks[i].data.len()
-        let c_end = c_off + c_len
+    if pos > 0u64 {
+        let prev = pos - 1u64
+        if slot.chunks[prev].offset + slot.chunks[prev].data.len() > offset {
+            fail .InvalidFormat
+        }
+    }
+    if pos < slot.chunks.len() {
+        let c_off = slot.chunks[pos].offset
+        let c_len = slot.chunks[pos].data.len()
         if c_off == offset && c_len == data.len() {
-            if db_crypto.ct_eq(slot.chunks[i].data.view_of(), data) {
-                return true
+            if db_crypto.ct_eq(slot.chunks[pos].data.view_of(), data) {
+                return (true, pos)
             }
             fail .InvalidFormat
         }
-        if offset < c_end && c_off < end {
+        if c_off < end {
             fail .InvalidFormat
         }
-        i += 1u64
     }
-    false
+    (false, pos)
+}
+
+priv fn bn_insert_chunk_at(mut chunks: Vec<BnChunk>, pos: u64, move chunk: BnChunk) {
+    let tail: Vec<BnChunk> = []
+    while chunks.len() > pos {
+        match try { chunks.pop()? } {
+            Result.Ok { value: c } => tail.push(move c),
+            Result.Err { .. } => break,
+        }
+    }
+    chunks.push(move chunk)
+    loop {
+        match try { tail.pop()? } {
+            Result.Ok { value: c } => chunks.push(move c),
+            Result.Err { .. } => break,
+        }
+    }
+}
+
+priv fn bn_reserve_inflight_bytes(
+    mut route: BnRoute,
+    quota_bytes: u64,
+    pinned: u64,
+    add_bytes: u64,
+    now_secs: u64,
+) -> bool fails { SyncError } {
+    if pinned > quota_bytes {
+        fail .QuotaExceeded
+    }
+    let free_after_pinned = quota_bytes - pinned
+    let inflight_now = bn_inflight_bytes(route)
+    if add_bytes > free_after_pinned || inflight_now > free_after_pinned - add_bytes {
+        let _ = bn_evict_stale_route(mut route, now_secs)
+        inflight_now = bn_inflight_bytes(route)
+    }
+    if add_bytes > free_after_pinned || inflight_now > free_after_pinned - add_bytes {
+        fail .QuotaExceeded
+    }
+    let max_used = quota_bytes - inflight_now - add_bytes
+    let evicted = false
+    while route.used_bytes > max_used {
+        if !bn_evict_one_unpinned(mut route) {
+            fail .QuotaExceeded
+        }
+        evicted = true
+    }
+    evicted
 }
 
 /// Registers a new route storing ONLY its Ed25519 public verifying keys `write_pk` and
@@ -281,6 +440,7 @@ pub fn bn_register_route(
         used_bytes: 0u64,
         eviction_gen: 0u64,
         blobs: [],
+        sorted_hashes: [],
         pins: [],
         inflight: [],
     })
@@ -296,6 +456,31 @@ pub fn bn_eviction_gen(st: BlindNodeState, route_id: [u8; 32]) -> u64 fails { Sy
     st.routes[ridx].eviction_gen
 }
 
+/// Evicts all inflight uploads on `route_id` idle for at least `SYNC_INFLIGHT_TTL_SECS`.
+/// Returns the number of evicted uploads (`0` if `route_id` is unknown).
+pub fn bn_evict_stale_inflight(mut st: BlindNodeState, route_id: [u8; 32], now_secs: u64) -> u64 {
+    match bn_find_route(st, route_id) {
+        Option.Some { value: ridx } => bn_evict_stale_route(mut st.routes[ridx], now_secs),
+        Option.None => 0u64,
+    }
+}
+
+/// Aborts and discards the inflight upload for `hash` on `route_id`, freeing its slot and
+/// buffered bytes immediately. Returns `true` if a slot was removed.
+pub fn bn_abort_inflight(mut st: BlindNodeState, route_id: [u8; 32], hash: db_vault.BlobHash) -> bool {
+    let ridx: u64 = match bn_find_route(st, route_id) {
+        Option.Some { value: i } => i,
+        Option.None => return false,
+    }
+    match bn_find_inflight(st.routes[ridx], hash) {
+        Option.Some { value: sidx } => {
+            let _ = bn_take_inflight_at(mut st.routes[ridx], sidx)
+            true
+        }
+        Option.None => false,
+    }
+}
+
 priv fn bn_verify_seq_sig(
     pk: [u8; 32],
     op: u8,
@@ -305,22 +490,25 @@ priv fn bn_verify_seq_sig(
     msg_seq: u64,
     hash: db_vault.BlobHash,
     extra_u64: u64,
+    total_len: u64,
+    data_hash: [u8; 32],
     sig: [u8; 64],
 ) fails { SyncError } {
     if msg_seq <= last_seq {
         fail .Replay
     }
-    if !sync_verify_write(pk, op, route_id, conn_nonce, msg_seq, hash, extra_u64, sig) {
+    if !sync_verify_write(pk, op, route_id, conn_nonce, msg_seq, hash, extra_u64, total_len, data_hash, sig) {
         fail .Unauthorized
     }
     last_seq = msg_seq
 }
 
-/// Handles one `PushChunk` for `route_id`. Verifies monotonic `msg_seq` and the Ed25519
-/// signature under `write_pk` before updating `last_seq`, reassembles multi-chunk uploads
-/// (at most 2 concurrent per route), verifies `BLAKE3(assembled) == hash`, evicts oldest
-/// unpinned blobs FIFO to stay within `quota_bytes` (incrementing `eviction_gen` once per
-/// push that evicts, saturating at `u64::MAX`), and returns `true` when committed.
+/// Handles one `PushChunk` for `route_id`. Validates static bounds and `msg_seq >= 1` before
+/// verifying the Ed25519 signature under `write_pk` (binding `total_len` and `blake3(data)`)
+/// and advancing `last_seq`. Reassembles multi-chunk uploads (`<= 2` concurrent per route,
+/// evicting stale slots after `SYNC_INFLIGHT_TTL_SECS`), verifies `BLAKE3(assembled) == hash`,
+/// accounts `SYNC_BLOB_OVERHEAD` and inflight received bytes toward `quota_bytes`, and caps
+/// `blobs.len() <= SYNC_MAX_BLOBS_PER_ROUTE`. Returns `true` when committed.
 pub fn bn_handle_push(
     mut st: BlindNodeState,
     route_id: [u8; 32],
@@ -332,82 +520,115 @@ pub fn bn_handle_push(
     total_len: u64,
     data: [u8],
     sig: [u8; 64],
+    now_secs: u64,
 ) -> bool fails { SyncError } {
     let ridx: u64 = match bn_find_route(st, route_id) {
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
     }
     let quota = st.quota_bytes
-    let wpk = st.routes[ridx].write_pk
-    bn_verify_seq_sig(wpk, SYNC_OP_PUSH, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, sig)?
-
+    if msg_seq == 0u64 {
+        fail .InvalidFormat
+    }
     if total_len > SYNC_MAX_OBJECT || total_len > quota || data.len() > SYNC_WS_CHUNK_MAX {
         fail .TooLarge
     }
-    if offset > total_len || data.len() > total_len - offset {
+    if offset > total_len || data.len() > total_len - offset || (total_len > 0u64 && data.len() == 0u64) {
         fail .InvalidFormat
     }
-    if total_len > 0u64 && data.len() == 0u64 {
-        fail .InvalidFormat
+    if msg_seq <= last_seq {
+        fail .Replay
     }
-    if bn_find_blob(st.routes[ridx], hash) is Option.Some { .. } {
+    let data_hash = try {
+        db_crypto.blake3_hash(data)?
+    } catch {
+        _ => fail .Crypto
+    }
+    let wpk = st.routes[ridx].write_pk
+    bn_verify_seq_sig(
+        wpk, SYNC_OP_PUSH, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, total_len, data_hash, sig,
+    )?
+
+    if bn_has_blob(st.routes[ridx], hash) {
         return true
     }
-
     if offset == 0u64 && data.len() == total_len {
         let owned: Vec<u8> = Vec.with_capacity(data.len())
         owned.push_bytes(data)
-        bn_commit_blob(mut st.routes[ridx], quota, hash, move owned)?
+        bn_commit_blob(mut st.routes[ridx], quota, now_secs, hash, move owned)?
         return true
     }
 
-    let sidx: u64 = match bn_find_inflight(st.routes[ridx], hash) {
-        Option.Some { value: i } => i,
+    match bn_find_inflight(st.routes[ridx], hash) {
         Option.None => {
-            if st.routes[ridx].inflight.len() >= SYNC_MAX_INFLIGHT_PER_ROUTE {
+            let pinned = bn_pinned_bytes(st.routes[ridx])
+            if pinned > quota || SYNC_BLOB_OVERHEAD > quota - pinned || total_len > quota - pinned - SYNC_BLOB_OVERHEAD {
                 fail .QuotaExceeded
             }
-            let new_idx = st.routes[ridx].inflight.len()
+            if st.routes[ridx].inflight.len() >= SYNC_MAX_INFLIGHT_PER_ROUTE {
+                let _ = bn_evict_stale_route(mut st.routes[ridx], now_secs)
+                if st.routes[ridx].inflight.len() >= SYNC_MAX_INFLIGHT_PER_ROUTE {
+                    fail .QuotaExceeded
+                }
+            }
+            let evicted = bn_reserve_inflight_bytes(mut st.routes[ridx], quota, pinned, data.len(), now_secs)?
+            bn_bump_eviction(mut st.routes[ridx], evicted)
+            let chunk_vec: Vec<u8> = Vec.with_capacity(data.len())
+            chunk_vec.push_bytes(data)
             st.routes[ridx].inflight.push(BnInflight {
                 hash: hash,
                 total_len: total_len,
-                received: 0u64,
-                chunks: [],
+                received: data.len(),
+                last_activity_secs: now_secs,
+                chunks: [BnChunk { offset: offset, data: move chunk_vec }],
             })
-            new_idx
+            false
+        }
+        Option.Some { value: sidx } => {
+            if st.routes[ridx].inflight[sidx].total_len != total_len {
+                fail .InvalidFormat
+            }
+            let (is_dup, ins_pos) = bn_check_chunk_overlap(st.routes[ridx].inflight[sidx], offset, data)?
+            if is_dup {
+                st.routes[ridx].inflight[sidx].last_activity_secs = now_secs
+                return false
+            }
+            if st.routes[ridx].inflight[sidx].chunks.len() >= BN_MAX_CHUNKS_PER_UPLOAD {
+                fail .QuotaExceeded
+            }
+            st.routes[ridx].inflight[sidx].last_activity_secs = now_secs
+            let new_recv = st.routes[ridx].inflight[sidx].received + data.len()
+            let chunk_vec: Vec<u8> = Vec.with_capacity(data.len())
+            chunk_vec.push_bytes(data)
+            if new_recv < total_len {
+                let pinned = bn_pinned_bytes(st.routes[ridx])
+                let evicted = bn_reserve_inflight_bytes(mut st.routes[ridx], quota, pinned, data.len(), now_secs)?
+                bn_bump_eviction(mut st.routes[ridx], evicted)
+                let cur_idx: u64 = match bn_find_inflight(st.routes[ridx], hash) {
+                    Option.Some { value: i } => i,
+                    Option.None => fail .InvalidFormat,
+                }
+                bn_insert_chunk_at(mut st.routes[ridx].inflight[cur_idx].chunks, ins_pos, BnChunk { offset: offset, data: move chunk_vec })
+                st.routes[ridx].inflight[cur_idx].received = new_recv
+                return false
+            }
+            let slot = match bn_take_inflight_at(mut st.routes[ridx], sidx) {
+                Option.Some { value: s } => s,
+                Option.None => fail .InvalidFormat,
+            }
+            bn_insert_chunk_at(mut slot.chunks, ins_pos, BnChunk { offset: offset, data: move chunk_vec })
+            slot.received = new_recv
+            let assembled = bn_assemble_inflight(slot)
+            bn_commit_blob(mut st.routes[ridx], quota, now_secs, hash, move assembled)?
+            true
         }
     }
-    if st.routes[ridx].inflight[sidx].total_len != total_len {
-        fail .InvalidFormat
-    }
-    let is_dup = bn_check_chunk_overlap(st.routes[ridx].inflight[sidx], offset, data)?
-    if is_dup {
-        return false
-    }
-    if st.routes[ridx].inflight[sidx].chunks.len() >= BN_MAX_CHUNKS_PER_UPLOAD {
-        fail .QuotaExceeded
-    }
-    let chunk_vec: Vec<u8> = Vec.with_capacity(data.len())
-    chunk_vec.push_bytes(data)
-    st.routes[ridx].inflight[sidx].chunks.push(BnChunk { offset: offset, data: chunk_vec })
-    st.routes[ridx].inflight[sidx].received += data.len()
-
-    if st.routes[ridx].inflight[sidx].received < total_len {
-        return false
-    }
-    let slot = match bn_take_inflight_at(mut st.routes[ridx], sidx) {
-        Option.Some { value: s } => s,
-        Option.None => fail .InvalidFormat,
-    }
-    let assembled = bn_assemble_inflight(slot)
-    bn_commit_blob(mut st.routes[ridx], quota, hash, move assembled)?
-    true
 }
 
-/// Handles one `PinSet` for `route_id`. Verifies `sig` under `admin_pin_pk` for
-/// `Manifest`/`Recovery` and `write_pk` for `Head`/`Pack`, requires the target blob to
-/// already be stored with matching byte `size`, and enforces monotonic `entry.seq >= prev.seq`
-/// per `PinKind`.
+/// Handles one `PinSet` for `route_id`. Validates static bounds and `msg_seq >= 1` before
+/// verifying `sig` under `admin_pin_pk` for `Manifest`/`Recovery` and `write_pk` for
+/// `Head`/`Pack`. Rejects `entry.seq < prev.seq` and `entry.seq == prev.seq && entry.hash != prev.hash`
+/// with `.Replay`; identical `(seq, hash)` returns `Ok` idempotently.
 pub fn bn_handle_pin_set(
     mut st: BlindNodeState,
     route_id: [u8; 32],
@@ -421,12 +642,20 @@ pub fn bn_handle_pin_set(
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
     }
+    if msg_seq == 0u64 {
+        fail .InvalidFormat
+    }
+    if entry.size > SYNC_MAX_OBJECT {
+        fail .TooLarge
+    }
     let pk: [u8; 32] = match entry.kind {
         PinKind.Manifest | PinKind.Recovery => st.routes[ridx].admin_pin_pk,
         PinKind.Head | PinKind.Pack => st.routes[ridx].write_pk,
     }
     let op = sync_pin_op(entry.kind)
-    bn_verify_seq_sig(pk, op, route_id, conn_nonce, mut last_seq, msg_seq, entry.hash, entry.seq, sig)?
+    bn_verify_seq_sig(
+        pk, op, route_id, conn_nonce, mut last_seq, msg_seq, entry.hash, entry.seq, 0u64, [0u8; 32], sig,
+    )?
 
     let bidx: u64 = match bn_find_blob(st.routes[ridx], entry.hash) {
         Option.Some { value: i } => i,
@@ -438,8 +667,15 @@ pub fn bn_handle_pin_set(
     let i: u64 = 0u64
     while i < st.routes[ridx].pins.len() {
         if st.routes[ridx].pins[i].kind == entry.kind {
-            if entry.seq < st.routes[ridx].pins[i].seq {
+            let prev = st.routes[ridx].pins[i]
+            if entry.seq < prev.seq {
                 fail .Replay
+            }
+            if entry.seq == prev.seq {
+                if !(entry.hash == prev.hash) {
+                    fail .Replay
+                }
+                return
             }
             st.routes[ridx].pins[i] = entry
             return
@@ -452,26 +688,16 @@ pub fn bn_handle_pin_set(
     st.routes[ridx].pins.push(entry)
 }
 
-/// Returns all committed `BlobHash`es for `route_id`, strictly sorted ascending for RBSR.
+/// Returns all committed `BlobHash`es for `route_id`, strictly sorted ascending for RBSR (`O(N)`).
 pub fn bn_list_hashes(st: BlindNodeState, route_id: [u8; 32]) -> Vec<db_vault.BlobHash> fails { SyncError } {
     let ridx: u64 = match bn_find_route(st, route_id) {
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
     }
-    let n = st.routes[ridx].blobs.len()
+    let n = st.routes[ridx].sorted_hashes.len()
     let out: Vec<db_vault.BlobHash> = Vec.with_capacity(n)
-    let i: u64 = 0u64
-    while i < n {
-        let h = st.routes[ridx].blobs[i].hash
-        out.push(h)
-        let j = i
-        while j > 0u64 && rbsr_cmp_hash(out[j - 1u64], out[j]) > 0i32 {
-            let prev = out[j - 1u64]
-            out[j - 1u64] = out[j]
-            out[j] = prev
-            j -= 1u64
-        }
-        i += 1u64
+    for i: u64 in 0..n {
+        out.push(st.routes[ridx].sorted_hashes[i])
     }
     out
 }

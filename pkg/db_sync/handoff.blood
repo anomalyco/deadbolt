@@ -51,7 +51,7 @@ priv fn ho_drop_oldest(mut st: HandoffStore) {
 }
 
 /// Inserts or updates the handoff entry for `from_epoch -> (next_epoch, sealed_manifest)`.
-/// Rejects self-handoff (`from_epoch == next_epoch`, `.InvalidParam`) and manifests larger
+/// Rejects self-handoff (`from_epoch == next_epoch`) or empty manifests (`.InvalidParam`) and manifests larger
 /// than `SYNC_MAX_HANDOFF_MANIFEST` (`.TooLarge`). Evicts the oldest entry FIFO when adding
 /// a new `from_epoch` at capacity (`SYNC_HANDOFF_WINDOW_EPOCHS`).
 pub fn ho_put(
@@ -60,7 +60,7 @@ pub fn ho_put(
     next_epoch: db_vault.EpochId,
     sealed_manifest: [u8],
 ) fails { SyncError } {
-    if from_epoch == next_epoch {
+    if from_epoch == next_epoch || sealed_manifest.len() == 0u64 {
         fail .InvalidParam
     }
     if sealed_manifest.len() > SYNC_MAX_HANDOFF_MANIFEST {
@@ -103,4 +103,38 @@ pub fn ho_get(st: HandoffStore, from_epoch: db_vault.EpochId) -> Option<(db_vaul
         i += 1u64
     }
     Option.None
+}
+
+/// Fetches a slice of the cached handoff manifest for `from_epoch` at `offset`
+/// (up to `len` bytes, clamped to remaining bytes), returning `(next_epoch, total_len, chunk)`.
+pub fn ho_fetch_chunk(
+    st: HandoffStore,
+    from_epoch: db_vault.EpochId,
+    offset: u64,
+    len: u32,
+) -> (db_vault.EpochId, u64, Vec<u8>) fails { SyncError } {
+    let req = len.to_u64()
+    if req == 0u64 {
+        fail .InvalidParam
+    }
+    if req > SYNC_WS_CHUNK_MAX {
+        fail .TooLarge
+    }
+    let i: u64 = 0u64
+    while i < st.entries.len() {
+        if st.entries[i].from_epoch == from_epoch {
+            let total = st.entries[i].sealed_manifest.len()
+            if offset >= total {
+                fail .InvalidParam
+            }
+            let avail = total - offset
+            let take = if req < avail { req } else { avail }
+            let out: Vec<u8> = Vec.with_capacity(take)
+            let view: [u8] = st.entries[i].sealed_manifest.view_of()
+            out.push_bytes(view[offset..offset + take])
+            return (st.entries[i].next_epoch, total, out)
+        }
+        i += 1u64
+    }
+    fail .NotFound
 }
