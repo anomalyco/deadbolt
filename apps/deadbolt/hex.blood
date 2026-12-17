@@ -16,6 +16,8 @@ pub enum CliError {
     Vault,
     Store,
     Broker,
+    Net,
+    Timeout,
 }
 
 pub fn hx_error_label(err: CliError) -> str {
@@ -30,6 +32,8 @@ pub fn hx_error_label(err: CliError) -> str {
         CliError.Vault => "vault",
         CliError.Store => "store",
         CliError.Broker => "broker",
+        CliError.Net => "net",
+        CliError.Timeout => "timeout",
     }
 }
 

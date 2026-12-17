@@ -1,0 +1,283 @@
+/// Opt-in, self-hostable Blind Node (`deadbolt node`, prefix `nn_`).
+/// Holds zero vault keys, is not a member, serves opaque ciphertext blobs via
+/// `Noise_IKpsk2` (`psk = [0; 32]`) and `db_sync.BlindNodeState`.
+namespace deadbolt;
+
+priv const NN_MIB: u64 = 1024 * 1024u64
+
+priv fn nn_apply_pin_meta(mut pins: Vec<db_sync.PinEntry>, entry: db_sync.PinEntry) -> bool {
+    for i: u64 in 0..pins.len() {
+        if pins[i].kind == entry.kind {
+            if entry.seq < pins[i].seq { return false }
+            if entry.seq == pins[i].seq { return pins[i].hash == entry.hash }
+            pins[i] = entry
+            return true
+        }
+    }
+    if pins.len() >= db_sync.SYNC_MAX_PINS { return false }
+    pins.push(entry)
+    true
+}
+
+priv fn nn_handle_pin(
+    sh: db_store.StoreHandle,
+    mut bn: db_sync.BlindNodeState,
+    mut meta: nns_RouteMeta,
+    conn_nonce: [u8; 16],
+    mut last_seq: u64,
+    msg_seq: u64,
+    entry: db_sync.PinEntry,
+    sig: [u8; 64],
+) -> bool needs { std.sys.Fs } {
+    if msg_seq <= last_seq { return false }
+    let pk: [u8; 32] = match entry.kind {
+        db_sync.PinKind.Manifest | db_sync.PinKind.Recovery => meta.admin_pin_pk,
+        db_sync.PinKind.Head | db_sync.PinKind.Pack => meta.write_pk,
+    }
+    let op = db_sync.sync_pin_op(entry.kind)
+    let res = try {
+        db_sync.bn_handle_pin_set(mut bn, meta.route_id, conn_nonce, mut last_seq, msg_seq, entry, sig)?
+        true
+    }
+    match res {
+        Result.Ok { .. } => nn_apply_pin_meta(mut meta.pins, entry),
+        Result.Err { error } => {
+            if !(error == db_sync.SyncError.NotFound) || !nc_has_hash(meta.blobs.view_of(), entry.hash) {
+                return false
+            }
+            if !db_sync.sync_verify_write(pk, op, meta.route_id, conn_nonce, msg_seq, entry.hash, entry.seq, 0u64, [0u8; 32], sig) {
+                return false
+            }
+            let obj = match try { db_store.store_get_object(sh, entry.hash)? } {
+                Result.Ok { value: v } => v,
+                Result.Err { .. } => return false,
+            }
+            if obj.len() != entry.size { return false }
+            nn_apply_pin_meta(mut meta.pins, entry)
+        }
+    }
+}
+
+priv fn nn_fetch_slice(
+    sh: db_store.StoreHandle,
+    bn: db_sync.BlindNodeState,
+    meta: nns_RouteMeta,
+    hash: db_vault.BlobHash,
+    offset: u64,
+    req_len: u32,
+) -> Option<(u64, Vec<u8>)> needs { std.sys.Fs } {
+    let take_max: u32 = if req_len.to_u64() > NC_CHUNK_SIZE { NC_CHUNK_SIZE.to_u32() } else { req_len }
+    if (try { db_sync.bn_fetch_chunk(bn, meta.route_id, hash, offset, take_max)? }) is Result.Ok { value: pair } {
+        return Option.Some { value: pair }
+    }
+    if !nc_has_hash(meta.blobs.view_of(), hash) { return Option.None }
+    let obj = match try { db_store.store_get_object(sh, hash)? } {
+        Result.Ok { value: v } => v,
+        Result.Err { .. } => return Option.None,
+    }
+    if offset > obj.len() { return Option.None }
+    let avail = obj.len() - offset
+    let take = if take_max.to_u64() < avail { take_max.to_u64() } else { avail }
+    Option.Some { value: (obj.len(), std.slice.to_vec(obj.view_of()[offset..offset + take])) }
+}
+
+priv fn nn_send_err(fd: std.os.Fd, peer: db_mesh.Endpoint, tag: u8, mut dg: db_crypto.NoiseDatagram) needs { std.sys.Net } {
+    let pkt: [u8; 1] = [NC_TAG_NODE_ERR]
+    let _ = try { nc_send_plain(fd, peer, tag, mut dg, pkt)? }
+}
+
+priv fn nn_handle_register_route(
+    fd: std.os.Fd,
+    sh: db_store.StoreHandle,
+    mut bn: db_sync.BlindNodeState,
+    mut metas: Vec<nns_RouteMeta>,
+    mut sess: nw_Session,
+    tag: u8,
+    plain: [u8],
+) needs { std.sys.Fs, std.sys.Net } {
+    let rid = hx_copy_32(plain, 1u64)
+    let wpk = hx_copy_32(plain, 33u64)
+    let apk = hx_copy_32(plain, 65u64)
+    if nns_find_route(metas.view_of(), rid) is Option.Some { value: ridx } {
+        if db_crypto.ct_eq(metas[ridx].write_pk, wpk) && db_crypto.ct_eq(metas[ridx].admin_pin_pk, apk) {
+            let _ = try { nc_send_sync(fd, sess.peer, tag, mut sess.pair.direct, db_sync.SyncMsg.Ack { msg_seq: 0u64, eviction_gen: metas[ridx].eviction_gen })? }
+        } else {
+            nn_send_err(fd, sess.peer, tag, mut sess.pair.direct)
+        }
+        return
+    }
+    if (try { db_sync.bn_register_route(mut bn, rid, wpk, apk)? }) is Result.Err { .. } {
+        nn_send_err(fd, sess.peer, tag, mut sess.pair.direct)
+        return
+    }
+    metas.push(nns_RouteMeta {
+        route_id: rid, write_pk: wpk, admin_pin_pk: apk, eviction_gen: 0u64,
+        bn_evgen: 0u64, blobs: [], mem_blobs: [], pins: [],
+    })
+    let _ = try { nns_save_routes(sh.root, metas.view_of())? }
+    let _ = try { nc_send_sync(fd, sess.peer, tag, mut sess.pair.direct, db_sync.SyncMsg.Ack { msg_seq: 0u64, eviction_gen: 0u64 })? }
+}
+
+priv fn nn_handle_frame(
+    fd: std.os.Fd,
+    sh: db_store.StoreHandle,
+    mut bn: db_sync.BlindNodeState,
+    mut metas: Vec<nns_RouteMeta>,
+    mut sess: nw_Session,
+    tag: u8,
+    plain: [u8],
+    now_secs: u64,
+) needs { std.sys.Fs, std.sys.Net } {
+    if plain.len() == 97u64 && plain[0] == NC_TAG_NODE_REG_ROUTE {
+        nn_handle_register_route(fd, sh, mut bn, mut metas, mut sess, tag, plain)
+        return
+    }
+    let msg = match try { db_sync.sync_msg_decode(plain)? } {
+        Result.Ok { value: m } => m,
+        Result.Err { .. } => return,
+    }
+    let peer = sess.peer
+    match move msg {
+        db_sync.SyncMsg.Hello { version, route_id, .. } => {
+            if version != db_sync.SYNC_VERSION { nn_send_err(fd, peer, tag, mut sess.pair.direct); return }
+            let Option.Some { value: ridx } = nns_find_route(metas.view_of(), route_id) else {
+                nn_send_err(fd, peer, tag, mut sess.pair.direct)
+                return
+            }
+            sess.route_id = Option.Some { value: route_id }
+            sess.last_seq = 0u64
+            let resp = db_sync.SyncMsg.Hello {
+                version: db_sync.SYNC_VERSION, role: db_sync.NodeRole.Blind,
+                route_id: route_id, conn_nonce: sess.conn_nonce, eviction_gen: metas[ridx].eviction_gen,
+            }
+            let _ = try { nc_send_sync(fd, peer, tag, mut sess.pair.direct, resp)? }
+        }
+        db_sync.SyncMsg.PinListReq => {
+            let Option.Some { value: rid } = sess.route_id else { return }
+            let Option.Some { value: ridx } = nns_find_route(metas.view_of(), rid) else { return }
+            let _ = try { nc_send_sync(fd, peer, tag, mut sess.pair.direct, db_sync.SyncMsg.PinListResp { pins: metas[ridx].pins.clone() })? }
+        }
+        db_sync.SyncMsg.PinSet { msg_seq, entry, sig } => {
+            let Option.Some { value: rid } = sess.route_id else { return }
+            let Option.Some { value: ridx } = nns_find_route(metas.view_of(), rid) else { return }
+            if nn_handle_pin(sh, mut bn, mut metas[ridx], sess.conn_nonce, mut sess.last_seq, msg_seq, entry, sig) {
+                let _ = try { nns_save_routes(sh.root, metas.view_of())? }
+                let _ = try { nc_send_sync(fd, peer, tag, mut sess.pair.direct, db_sync.SyncMsg.Ack { msg_seq: msg_seq, eviction_gen: metas[ridx].eviction_gen })? }
+            } else {
+                nn_send_err(fd, peer, tag, mut sess.pair.direct)
+            }
+        }
+        db_sync.SyncMsg.RbsrReq { msg: rmsg } => {
+            let Option.Some { value: rid } = sess.route_id else { return }
+            let Option.Some { value: ridx } = nns_find_route(metas.view_of(), rid) else { return }
+            if (try { db_sync.rbsr_step(metas[ridx].blobs.view_of(), rmsg, db_sync.SYNC_MAX_RBSR_RANGES, NC_RBSR_MAX_BYTES)? }) is Result.Ok { value: step } {
+                let _ = try { nc_send_sync(fd, peer, tag, mut sess.pair.direct, db_sync.SyncMsg.RbsrResp { msg: step.next })? }
+            }
+        }
+        db_sync.SyncMsg.FetchReq { hash, offset, len } => {
+            let Option.Some { value: rid } = sess.route_id else { return }
+            let Option.Some { value: ridx } = nns_find_route(metas.view_of(), rid) else { return }
+            if nn_fetch_slice(sh, bn, metas[ridx], hash, offset, len) is Option.Some { value: pair } {
+                let (total, data) = move pair
+                let resp = db_sync.SyncMsg.FetchResp { hash: hash, offset: offset, total_len: total, data: data }
+                let _ = try { nc_send_sync(fd, peer, tag, mut sess.pair.direct, resp)? }
+            } else {
+                nn_send_err(fd, peer, tag, mut sess.pair.direct)
+            }
+        }
+        db_sync.SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, sig } => {
+            let Option.Some { value: rid } = sess.route_id else { return }
+            let Option.Some { value: ridx } = nns_find_route(metas.view_of(), rid) else { return }
+            let push_res = try {
+                db_sync.bn_handle_push(
+                    mut bn, rid, sess.conn_nonce, mut sess.last_seq, msg_seq,
+                    hash, offset, total_len, data.view_of(), sig, now_secs,
+                )?
+            }
+            let dirty = nns_sync_evictions(sh, bn, mut metas, ridx)
+            match push_res {
+                Result.Ok { value: committed } => {
+                    if committed {
+                        let _ = try { nns_persist_bn_blob(sh, bn, rid, hash, total_len)? }
+                        nc_insert_hash_sorted(mut metas[ridx].mem_blobs, hash)
+                        nc_insert_hash_sorted(mut metas[ridx].blobs, hash)
+                        dirty = true
+                    }
+                    if dirty { let _ = try { nns_save_routes(sh.root, metas.view_of())? } }
+                    let _ = try { nc_send_sync(fd, peer, tag, mut sess.pair.direct, db_sync.SyncMsg.Ack { msg_seq: msg_seq, eviction_gen: metas[ridx].eviction_gen })? }
+                }
+                Result.Err { .. } => {
+                    if dirty { let _ = try { nns_save_routes(sh.root, metas.view_of())? } }
+                    nn_send_err(fd, peer, tag, mut sess.pair.direct)
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn nn_run(
+    data_dir: str,
+    listen_addr: str,
+    quota_bytes: u64,
+    timeout_ms: Option<u64>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let sh = try { db_store.store_init(data_dir)? } catch { err => fail hx_map_store_err(err) }
+    let node_sk = nns_load_or_gen_key(sh.root)?
+    defer db_crypto.wipe_bytes(mut node_sk)
+    let node_pk = db_crypto.x25519_public(node_sk)
+    let bn = db_sync.bn_new(quota_bytes)
+    defer db_sync.bn_wipe(mut bn)
+    let metas = nns_load_routes(sh, mut bn)?
+    let (fd, _) = nc_bind_udp_labeled(listen_addr, "node ")?
+    defer std.sys.Net.close_quiet(move fd)
+    let pk_hex = hx_encode(node_pk)
+    hx_write_out("node_pk: $pk_hex\n")?
+    let sessions: Vec<nw_Session> = []
+    defer nw_sess_wipe_all(mut sessions)
+    let empty_members: Vec<db_vault.DeviceRecord> = []
+    let start_ms = nc_now_ms()
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if nc_timed_out(start_ms, timeout_ms) { break }
+        let Option.Some { value: src } = nc_try_recv(fd, mut rx) else { nc_sleep_tick(); continue }
+        if rx.len() == 0u64 { continue }
+        let v: [u8] = rx.view_of()
+        let tag = v[0]
+        if tag == NC_TAG_NODE_PK_REQ && v.len() == 1u64 {
+            let _ = try { nc_send_tagged(fd, src, NC_TAG_NODE_PK_RESP, node_pk)? }
+        } else if (tag == NC_TAG_NODE_HELLO || tag == NC_TAG_NOISE_MSG0) && v.len() > 1u64 {
+            nw_accept_into(fd, src, node_sk, [0u8; 32], NC_NODE_PROLOGUE, v[1..v.len()], false, empty_members.view_of(), Option.None, mut sessions, nc_now_ms())
+        } else if (tag == NC_TAG_NODE_FRAME || tag == NC_TAG_NOISE_DGRAM) && v.len() > 1u64 {
+            if nw_sess_find(sessions.view_of(), src) is Option.Some { value: sidx } {
+                if (try { db_crypto.noise_dgram_decrypt(mut sessions[sidx].pair.direct, b"", v[1..v.len()])? }) is Result.Ok { value: pt } {
+                    sessions[sidx].last_seen_ms = nc_now_ms()
+                    nn_handle_frame(fd, sh, mut bn, mut metas, mut sessions[sidx], tag, pt.view_of(), nc_now_secs())
+                }
+            }
+        }
+    }
+}
+
+pub fn nn_cli(
+    args: Vec<str>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let data_dir: Option<str> = Option.None
+    let listen_addr: Option<str> = Option.None
+    let quota_mib: u64 = 32u64
+    let timeout_ms: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--data" { data_dir = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--udp-listen" { listen_addr = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--quota-mib" { quota_mib = hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        else if a == "--timeout-ms" { timeout_ms = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: dir } = data_dir else { fail .Usage }
+    let Option.Some { value: addr } = listen_addr else { fail .Usage }
+    if quota_mib == 0u64 || quota_mib > 1_048_576u64 { fail .Usage }
+    nn_run(dir, addr, quota_mib * NN_MIB, timeout_ms)?
+}

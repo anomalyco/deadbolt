@@ -337,7 +337,7 @@ pub fn vo_init(
         let sym: u64 = codeword[ci].to_u64()
         out.push(" $sym")
     }
-    out.push("\n")
+    out.push("\nnote: direct-only mode (default). devices must be online together to sync, and sheet-only restore requires a blind node or local vault folder backup.\n")
     hx_write_out(out)?
 }
 

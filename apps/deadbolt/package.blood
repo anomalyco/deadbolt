@@ -1,14 +1,16 @@
-/// Blood Deadbolt CLI entry point (zero C FFI, zero `.Net`).
+/// Blood Deadbolt CLI entry point (zero C FFI).
 Package {
     name: "deadbolt"
     entry: "deadbolt.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Time]
-    test_caps: [.Stdio, .Env, .Fs, .Random, .Time]
+    caps: [.Stdio, .Env, .Fs, .Random, .Time, .Net, .Sleep]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Time, .Net, .Sleep]
     deps: [
         Dep { name: "db_crypto", caps: [] }
         Dep { name: "db_vault", caps: [] }
         Dep { name: "db_store", caps: [.Fs] }
         Dep { name: "db_broker", caps: [] }
+        Dep { name: "db_sync", caps: [] }
+        Dep { name: "db_mesh", caps: [] }
     ]
     batches: [
         Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"], exclude: ["apps/deadbolt/*_tests.blood"] }

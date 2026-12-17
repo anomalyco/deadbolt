@@ -66,6 +66,13 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 # Truncate an uncommitted/torn WAL tail back to the committed signed LocalHead offset
 ./.build/deadbolt repair
+
+# Live UDP sync (direct-first, or via an opt-in self-hosted blind node)
+./.build/deadbolt relay --udp-listen 127.0.0.1:0 [--once N] [--timeout-ms MS]
+./.build/deadbolt node --data ./blind-node --udp-listen 127.0.0.1:0 [--quota-mib 32] [--timeout-ms MS]
+./.build/deadbolt listen --vault ./my-vault --udp-listen 127.0.0.1:0 [--peer-pk HEX] [--timeout-ms MS]
+./.build/deadbolt sync --vault ./my-vault --peer 127.0.0.1:<port> [--peer-pk HEX] [--timeout-ms MS]
+./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
 ```
 
 > **Note on `recover`:** `recover` performs **device-loss re-enrollment**, not compromise revocation. It reuses `k_epoch` so historical items stay readable without re-encryption, and prior devices remain `active: true`. After `recover`, update `DEADBOLT_PASSWORD` and `DEADBOLT_SECRET_KEY` to the new credentials printed for the enrolled device.
@@ -84,8 +91,9 @@ Environment variables: `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--p
 | `pkg/db_vault` | `[]` | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)` + Shamir over `GF(2^8)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
 | `pkg/db_store` | `[.Fs]` | Write-once ciphertext-addressed local store (`objects/`, `blobs/`), framed WAL (`wal/seg-<n>.log`), immutable compacted packs (`packs/gen-<n>.pack`), monotonic signed `LocalHead` (`heads/head-<seq>.signed`). |
 | `pkg/db_broker` | `[]` | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
-| `pkg/db_sync` | `[]` | 16-ary RBSR, blind mailbox ring, and pairing (spine stubs; planned in Wave 2 of `docs/ARCHITECTURE.md`, held pending v1 scope decisions). |
-| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Time]` | Local-first CLI binary (`deadbolt.main`, zero `.Net`, zero C FFI). |
+| `pkg/db_sync` | `[]` | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, and epoch handoff. |
+| `pkg/db_mesh` | `[]` | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, and dual-path `MeshSession`. |
+| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with direct-first UDP `relay`, `node`, `listen`, and `sync`. |
 
 ## Architecture & Current Status
 

@@ -1,0 +1,208 @@
+/// Stateless UDP STUN + rendezvous + connection-relay (`deadbolt relay`, prefix `nr_`).
+/// Zero disk storage, zero vault keys, bounded in-memory peer table with 60 s TTL.
+namespace deadbolt;
+
+priv const NR_MAX_ROUTES: u64 = 256u64
+priv const NR_MAX_PEERS_PER_ROUTE: u64 = 8u64
+priv const NR_PEER_TTL_MS: u64 = 60_000u64
+
+@derive(Copy, Eq)
+priv struct nr_Peer {
+    ep: db_mesh.Endpoint,
+    last_seen_ms: u64,
+}
+
+priv struct nr_Route {
+    route_id: [u8; 32],
+    peers: Vec<nr_Peer>,
+    last_seen_ms: u64,
+}
+
+priv fn nr_prune_peers(mut peers: Vec<nr_Peer>, now_ms: u64) {
+    let i: u64 = 0u64
+    while i < peers.len() {
+        if nc_expired(now_ms, peers[i].last_seen_ms, NR_PEER_TTL_MS) {
+            let last = peers.len() - 1u64
+            if i != last { peers[i] = peers[last] }
+            let _ = try { peers.pop()? }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+priv fn nr_prune_routes(mut routes: Vec<nr_Route>, now_ms: u64) {
+    let tmp: Vec<nr_Route> = []
+    loop {
+        match try { routes.pop()? } {
+            Result.Ok { value: r } => {
+                nr_prune_peers(mut r.peers, now_ms)
+                if r.peers.len() > 0u64 { tmp.push(move r) }
+            }
+            Result.Err { .. } => break,
+        }
+    }
+    loop {
+        match try { tmp.pop()? } {
+            Result.Ok { value: r } => routes.push(move r),
+            Result.Err { .. } => break,
+        }
+    }
+}
+
+priv fn nr_find_route(routes: [nr_Route], route_id: [u8; 32]) -> Option<u64> {
+    for i: u64 in 0..routes.len() {
+        if db_crypto.ct_eq(routes[i].route_id, route_id) { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+priv fn nr_upsert_peer(mut peers: Vec<nr_Peer>, ep: db_mesh.Endpoint, now_ms: u64) {
+    let oldest_idx: u64 = 0u64
+    let oldest_ms: u64 = 18_446_744_073_709_551_615u64
+    for i: u64 in 0..peers.len() {
+        if peers[i].ep == ep {
+            peers[i].last_seen_ms = now_ms
+            return
+        }
+        if peers[i].last_seen_ms < oldest_ms {
+            oldest_ms = peers[i].last_seen_ms
+            oldest_idx = i
+        }
+    }
+    let fresh = nr_Peer { ep: ep, last_seen_ms: now_ms }
+    if peers.len() < NR_MAX_PEERS_PER_ROUTE {
+        peers.push(fresh)
+    } else {
+        peers[oldest_idx] = fresh
+    }
+}
+
+priv fn nr_drop_oldest_route(mut routes: Vec<nr_Route>) {
+    let oldest_ms: u64 = 18_446_744_073_709_551_615u64
+    for i: u64 in 0..routes.len() {
+        if routes[i].last_seen_ms < oldest_ms { oldest_ms = routes[i].last_seen_ms }
+    }
+    let tmp: Vec<nr_Route> = []
+    let dropped: bool = false
+    loop {
+        match try { routes.pop()? } {
+            Result.Ok { value: r } => {
+                if !dropped && r.last_seen_ms == oldest_ms { dropped = true } else { tmp.push(move r) }
+            }
+            Result.Err { .. } => break,
+        }
+    }
+    loop {
+        match try { tmp.pop()? } {
+            Result.Ok { value: r } => routes.push(move r),
+            Result.Err { .. } => break,
+        }
+    }
+}
+
+priv fn nr_handle_register(
+    fd: std.os.Fd,
+    mut routes: Vec<nr_Route>,
+    route_id: [u8; 32],
+    src: db_mesh.Endpoint,
+    now_ms: u64,
+) needs { std.sys.Net } {
+    nr_prune_routes(mut routes, now_ms)
+    let ridx: u64 = match nr_find_route(routes.view_of(), route_id) {
+        Option.Some { value: i } => i,
+        Option.None => {
+            if routes.len() >= NR_MAX_ROUTES { nr_drop_oldest_route(mut routes) }
+            routes.push(nr_Route { route_id: route_id, peers: [], last_seen_ms: now_ms })
+            routes.len() - 1u64
+        }
+    }
+    nr_upsert_peer(mut routes[ridx].peers, src, now_ms)
+    routes[ridx].last_seen_ms = now_ms
+    let count: u8 = 0u8
+    let body = std.bytes.Bytes.with_capacity(1u64 + NR_MAX_PEERS_PER_ROUTE * 6u64)
+    body.push_byte(0u8)
+    for i: u64 in 0..routes[ridx].peers.len() {
+        let ep = routes[ridx].peers[i].ep
+        if !(ep == src) {
+            body.push_u32_be(ep.ip)
+            body.push_u16_be(ep.port)
+            count += 1u8
+        }
+    }
+    let vec = body.into_vec()
+    vec[0] = count
+    let _ = try { nc_send_tagged(fd, src, NC_TAG_RELAY_PEERS, vec.view_of())? }
+}
+
+priv fn nr_handle_fwd(
+    fd: std.os.Fd,
+    mut routes: Vec<nr_Route>,
+    route_id: [u8; 32],
+    inner: [u8],
+    src: db_mesh.Endpoint,
+    now_ms: u64,
+) needs { std.sys.Net } {
+    if inner.len() > NC_MAX_RELAY_FWD { return }
+    let Option.Some { value: ridx } = nr_find_route(routes.view_of(), route_id) else { return }
+    nr_prune_peers(mut routes[ridx].peers, now_ms)
+    for i: u64 in 0..routes[ridx].peers.len() {
+        let ep = routes[ridx].peers[i].ep
+        if !(ep == src) {
+            let _ = try { nc_send_raw(fd, ep, inner)? }
+        }
+    }
+}
+
+pub fn nr_run(
+    listen_addr: str,
+    once: Option<u64>,
+    timeout_ms: Option<u64>,
+) needs { std.sys.Net, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let (fd, _) = nc_bind_udp_labeled(listen_addr, "relay ")?
+    defer std.sys.Net.close_quiet(move fd)
+    let start_ms: u64 = nc_now_ms()
+    let handled: u64 = 0u64
+    let routes: Vec<nr_Route> = []
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if nc_timed_out(start_ms, timeout_ms) { break }
+        if once is Option.Some { value: lim } && handled >= lim { break }
+        let Option.Some { value: src } = nc_try_recv(fd, mut rx) else {
+            nc_sleep_tick()
+            continue
+        }
+        let v: [u8] = rx.view_of()
+        let now_ms: u64 = nc_now_ms()
+        if v.len() == db_mesh.MESH_STUN_HDR_LEN && v[0] == NC_TAG_STUN_REQ {
+            if (try { db_mesh.stun_decode_request(v)? }) is Result.Ok { value: tx_id } {
+                let resp = db_mesh.stun_encode_response(tx_id, src)
+                let _ = try { nc_send_raw(fd, src, resp)? }
+                handled += 1u64
+            }
+        } else if v.len() == 33u64 && v[0] == NC_TAG_RELAY_REG {
+            nr_handle_register(fd, mut routes, hx_copy_32(v, 1u64), src, now_ms)
+            handled += 1u64
+        } else if v.len() > 33u64 && v[0] == NC_TAG_RELAY_FWD {
+            nr_handle_fwd(fd, mut routes, hx_copy_32(v, 1u64), v[33..v.len()], src, now_ms)
+            handled += 1u64
+        }
+    }
+}
+
+pub fn nr_cli(args: Vec<str>) needs { std.sys.Net, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let listen_addr: Option<str> = Option.None
+    let once: Option<u64> = Option.None
+    let timeout_ms: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--udp-listen" { listen_addr = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--once" { once = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
+        else if a == "--timeout-ms" { timeout_ms = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: addr } = listen_addr else { fail .Usage }
+    nr_run(addr, once, timeout_ms)?
+}
