@@ -50,7 +50,7 @@
   --ink-warn: oklch(0.46 0.1 68);
   --ink-danger: oklch(0.38 0.1 20);
   --ink-focus: oklch(0.48 0.17 265);
-  --ink-keyhole: oklch(0.572 0.21 27);
+  --ink-keyhole: oklch(0.24 0.008 255);
   --button-primary: oklch(0.314 0.016 255);
   --button-hover: oklch(0.354 0.016 255);
   --button-pressed: oklch(0.268 0.014 255);
@@ -81,7 +81,7 @@
     --ink-warn: oklch(0.84 0.14 78);
     --ink-danger: oklch(0.78 0.12 30);
     --ink-focus: oklch(0.81 0.09 265);
-    --ink-keyhole: oklch(0.673 0.203 27);
+    --ink-keyhole: oklch(0.93 0.006 255);
     --button-primary: oklch(0.382 0.016 255);
     --button-hover: oklch(0.404 0.016 255);
     --button-pressed: oklch(0.346 0.015 255);
@@ -112,7 +112,7 @@
   --ink-warn: oklch(0.84 0.14 78);
   --ink-danger: oklch(0.78 0.12 30);
   --ink-focus: oklch(0.81 0.09 265);
-  --ink-keyhole: oklch(0.673 0.203 27);
+  --ink-keyhole: oklch(0.93 0.006 255);
   --button-primary: oklch(0.382 0.016 255);
   --button-hover: oklch(0.404 0.016 255);
   --button-pressed: oklch(0.346 0.015 255);

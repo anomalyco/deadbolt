@@ -100,19 +100,50 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$build</string>
 <key>CFBundleIconFile</key><string>Deadbolt</string>
+<key>CFBundleIconName</key><string>Deadbolt</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 </dict></plist>
 PLIST
-swift crates/app/scripts/icon.swift "$scratch/icon.png"
-mkdir "$scratch/Deadbolt.iconset"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$scratch/icon.png" --out "$scratch/Deadbolt.iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z "$double" "$double" "$scratch/icon.png" --out "$scratch/Deadbolt.iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$scratch/Deadbolt.iconset" -o "$app/Contents/Resources/Deadbolt.icns"
+# The app icon is crates/app/assets/Deadbolt.icon (Icon Composer). Xcode 26+'s
+# actool compiles it into the Liquid Glass Assets.car (CFBundleIconName) and a
+# matching Deadbolt.icns (CFBundleIconFile, for older macOS). Without it, Icon
+# Composer's ictool renders the .icns sizes; without either, icon.swift draws a
+# flat copy. Each fallback still ships a Deadbolt.icns, so no runner breaks.
+icon_src=crates/app/assets/Deadbolt.icon
+mkdir "$scratch/icon-out" "$scratch/Deadbolt.iconset"
+if xcrun --find actool >/dev/null 2>&1 \
+  && xcrun actool "$icon_src" --compile "$scratch/icon-out" --platform macosx \
+    --minimum-deployment-target 12.0 --app-icon Deadbolt --standalone-icon-behavior all \
+    --output-partial-info-plist "$scratch/icon-out/partial.plist" \
+    --output-format human-readable-text --errors --warnings >"$scratch/actool.log" 2>&1 \
+  && [[ -f "$scratch/icon-out/Assets.car" && -f "$scratch/icon-out/Deadbolt.icns" ]]; then
+  cp "$scratch/icon-out/Assets.car" "$scratch/icon-out/Deadbolt.icns" "$app/Contents/Resources/"
+else
+  echo "actool can't compile Deadbolt.icon here; packing Deadbolt.icns without Assets.car." >&2
+  ictool="$(xcode-select -p 2>/dev/null)/../Applications/Icon Composer.app/Contents/Executables/ictool"
+  if [[ -x $ictool ]]; then
+    # ictool renders the tile edge to edge; macOS icons sit in 824 of 1024 points.
+    for size in 16 32 128 256 512; do
+      for scale in 1 2; do
+        px=$((size * scale)) art=$(((size * scale * 824 + 512) / 1024))
+        name=icon_${size}x${size}$([[ $scale == 2 ]] && echo @2x || true)
+        "$ictool" "$icon_src" --export-image --output-file "$scratch/icon-out/$name.png" \
+          --platform macOS --rendition Default --width "$art" --height "$art" --scale 1 >/dev/null
+        sips --padToHeightWidth "$px" "$px" "$scratch/icon-out/$name.png" --out "$scratch/Deadbolt.iconset/$name.png" >/dev/null
+      done
+    done
+  else
+    swift crates/app/scripts/icon.swift "$scratch/icon.png"
+    for size in 16 32 128 256 512; do
+      sips -z "$size" "$size" "$scratch/icon.png" --out "$scratch/Deadbolt.iconset/icon_${size}x${size}.png" >/dev/null
+      double=$((size * 2))
+      sips -z "$double" "$double" "$scratch/icon.png" --out "$scratch/Deadbolt.iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+  fi
+  iconutil -c icns "$scratch/Deadbolt.iconset" -o "$app/Contents/Resources/Deadbolt.icns"
+fi
 
 if $bundle_autofill; then
   autofill_flags=(--ffi-target-dir "$target")

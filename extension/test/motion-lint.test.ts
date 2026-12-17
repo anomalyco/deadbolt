@@ -965,10 +965,9 @@ describe("the save offer's time left", () => {
     const mark = timedMark()
     const center = mark.tile.querySelector("svg")!.getAttribute("viewBox")!.split(" ").map(Number)
     const [x, y, w, h] = center
-    // The keyhole's head and stem have different weights. Their combined
-    // centroid is at y=11.32 in the drawing, above the box's midpoint.
+    // The mark is drawn with its centre of mass on the box's midpoint.
     expect(x + w / 2).toBe(12)
-    expect(y + h / 2).toBeCloseTo(11.32)
+    expect(y + h / 2).toBe(12)
     expect(geometry.chip.padLeft * 2 + geometry.chip.tile).toBe(geometry.chip.height)
     expect(geometry.chip.padLeft + geometry.chip.tileRadius).toBe(geometry.chip.radius)
   })
