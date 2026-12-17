@@ -48,11 +48,14 @@ pub enum MemberOp {
     Remove {
         device: DeviceId,
         last_seen_seq: Option<u64>,
+        pinned_data: Option<FrameId>,
+        pinned_member: Option<(u64, FrameId)>,
     },
     RotateRecovery {
         new: DeviceId,
         new_kem: KemPublic,
         consent: Signature,
+        pinned_prev_member: Option<(u64, FrameId)>,
     },
     Rewrap(Rewrap),
 }
@@ -111,10 +114,23 @@ pub fn member_op_wire_len(op: &MemberOp) -> usize {
                     .as_ref()
                     .map_or(0, |r| rewrap_wire_len(r.wraps.len()))
         }
-        MemberOp::Remove { last_seen_seq, .. } => {
-            1 + 32 + 1 + if last_seen_seq.is_some() { 8 } else { 0 }
+        MemberOp::Remove {
+            last_seen_seq,
+            pinned_data,
+            pinned_member,
+            ..
+        } => {
+            1 + 32
+                + 1
+                + if last_seen_seq.is_some() { 8 } else { 0 }
+                + 1
+                + if pinned_data.is_some() { 32 } else { 0 }
+                + 1
+                + if pinned_member.is_some() { 40 } else { 0 }
         }
-        MemberOp::RotateRecovery { .. } => 1 + 32 + 32 + 64,
+        MemberOp::RotateRecovery {
+            pinned_prev_member, ..
+        } => 1 + 32 + 32 + 64 + 1 + if pinned_prev_member.is_some() { 40 } else { 0 },
         MemberOp::Rewrap(r) => 1 + rewrap_wire_len(r.wraps.len()),
     }
 }
@@ -185,6 +201,25 @@ fn encode_rotate(out: &mut Vec<u8>, rot: &Rotate) -> Result<(), FrameError> {
     Ok(())
 }
 
+fn encode_member_pin(out: &mut Vec<u8>, pin: Option<(u64, FrameId)>) {
+    match pin {
+        None => out.push(0),
+        Some((seq, id)) => {
+            out.push(1);
+            out.extend_from_slice(&seq.to_be_bytes());
+            out.extend_from_slice(id.as_bytes());
+        }
+    }
+}
+
+fn decode_member_pin(r: &mut Reader<'_>) -> Result<Option<(u64, FrameId)>, FrameError> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some((r.u64()?, r.frame_id()?))),
+        other => Err(FrameError::InvalidOptionTag(other)),
+    }
+}
+
 fn encode_member_op(out: &mut Vec<u8>, op: &MemberOp) -> Result<(), FrameError> {
     match op {
         MemberOp::Create {
@@ -218,6 +253,8 @@ fn encode_member_op(out: &mut Vec<u8>, op: &MemberOp) -> Result<(), FrameError> 
         MemberOp::Remove {
             device,
             last_seen_seq,
+            pinned_data,
+            pinned_member,
         } => {
             out.push(2);
             out.extend_from_slice(device.as_bytes());
@@ -228,16 +265,26 @@ fn encode_member_op(out: &mut Vec<u8>, op: &MemberOp) -> Result<(), FrameError> 
                     out.extend_from_slice(&seq.to_be_bytes());
                 }
             }
+            match pinned_data {
+                None => out.push(0),
+                Some(id) => {
+                    out.push(1);
+                    out.extend_from_slice(id.as_bytes());
+                }
+            }
+            encode_member_pin(out, *pinned_member);
         }
         MemberOp::RotateRecovery {
             new,
             new_kem,
             consent,
+            pinned_prev_member,
         } => {
             out.push(3);
             out.extend_from_slice(new.as_bytes());
             out.extend_from_slice(new_kem.as_bytes());
             out.extend_from_slice(consent.as_bytes());
+            encode_member_pin(out, *pinned_prev_member);
         }
         MemberOp::Rewrap(r) => {
             out.push(4);
@@ -357,15 +404,24 @@ fn decode_member_op(r: &mut Reader<'_>) -> Result<MemberOp, FrameError> {
                 1 => Some(r.u64()?),
                 other => return Err(FrameError::InvalidOptionTag(other)),
             };
+            let pinned_data = match r.u8()? {
+                0 => None,
+                1 => Some(r.frame_id()?),
+                other => return Err(FrameError::InvalidOptionTag(other)),
+            };
+            let pinned_member = decode_member_pin(r)?;
             Ok(MemberOp::Remove {
                 device,
                 last_seen_seq,
+                pinned_data,
+                pinned_member,
             })
         }
         3 => Ok(MemberOp::RotateRecovery {
             new: DeviceId::from_bytes(r.array::<32>()?),
             new_kem: KemPublic::from_bytes(r.array::<32>()?),
             consent: Signature::from_bytes(r.array::<64>()?),
+            pinned_prev_member: decode_member_pin(r)?,
         }),
         4 => Ok(MemberOp::Rewrap(decode_rewrap(r)?)),
         other => Err(FrameError::InvalidMemberOpTag(other)),
@@ -543,7 +599,28 @@ pub fn validate_member_body(header: &FrameHeader, body: &MemberBody) -> Result<(
                 "create requires atomic rotate",
             ));
         }
-        (Some(MemberOp::Remove { .. }), Some(_)) => {}
+        (
+            Some(MemberOp::Remove {
+                last_seen_seq,
+                pinned_data,
+                pinned_member,
+                ..
+            }),
+            Some(_),
+        ) => {
+            if pinned_data.is_some() && last_seen_seq.is_none() {
+                return Err(FrameError::InvalidStructure(
+                    "remove pinned_data requires last_seen_seq",
+                ));
+            }
+            if pinned_data.as_ref().is_some_and(FrameId::is_zero)
+                || pinned_member.is_some_and(|(_, id)| id.is_zero())
+            {
+                return Err(FrameError::InvalidStructure(
+                    "remove pin frame id must be non-zero",
+                ));
+            }
+        }
         (Some(MemberOp::Remove { .. }), None) => {
             return Err(FrameError::InvalidStructure(
                 "remove requires atomic rotate",
@@ -554,12 +631,20 @@ pub fn validate_member_body(header: &FrameHeader, body: &MemberBody) -> Result<(
                 new,
                 new_kem,
                 consent,
+                pinned_prev_member,
             }),
             Some(_),
         ) => {
             if *new == header.author {
                 return Err(FrameError::InvalidStructure(
                     "rotate recovery target must differ from old root",
+                ));
+            }
+            if let Some((pseq, pid)) = pinned_prev_member
+                && (header.seq == 0 || *pseq != header.seq - 1 || *pid != header.prev)
+            {
+                return Err(FrameError::InvalidStructure(
+                    "rotate recovery pinned_prev_member must match prev frame",
                 ));
             }
             let msg = rotate_recovery_consent_message(&header.vault, &header.author, new, new_kem);

@@ -582,6 +582,14 @@ pub fn receive<S: State>(
                     members.truncate(remaining);
                 }
                 took = members.len();
+                // Drop conflicting twins at sequences already pinned to another frame so a
+                // removed peer cannot inject retroactive forks or synthesize fraud proofs.
+                members.retain(|f| {
+                    let h = f.header();
+                    !vault
+                        .membership()
+                        .is_pinned_member_conflict(&h.author, h.seq, &f.id())
+                });
             }
             let mut added = match vault.apply(kem, members) {
                 Ok(n) => n,

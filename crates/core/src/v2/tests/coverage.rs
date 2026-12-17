@@ -82,6 +82,8 @@ fn remove(
             op: Some(MemberOp::Remove {
                 device,
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate,
         },
@@ -116,6 +118,7 @@ fn handoff(
                     &old,
                     &p.roots[to].kem_public(),
                 ),
+                pinned_prev_member: None,
             }),
             rotate: Some(rotate),
         },

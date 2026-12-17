@@ -295,6 +295,8 @@ pub fn build_remove_frame(
     deps: Vec<FrameId>,
     target: DeviceId,
     last_seen_seq: Option<u64>,
+    pinned_data: Option<FrameId>,
+    pinned_member: Option<(u64, FrameId)>,
     new_epoch_key: &EpochKey,
     parents: Vec<EpochId>,
     keyring: &EpochKeyring,
@@ -310,6 +312,8 @@ pub fn build_remove_frame(
     let op = MemberOp::Remove {
         device: target,
         last_seen_seq,
+        pinned_data,
+        pinned_member,
     };
     let body_len = member_body_wire_len(
         deps.len(),
@@ -353,6 +357,7 @@ pub fn build_rotate_recovery_frame(
     new_root: DeviceId,
     new_kem: KemPublic,
     consent: Signature,
+    pinned_prev_member: Option<(u64, FrameId)>,
     new_epoch_key: &EpochKey,
     parents: Vec<EpochId>,
     keyring: &EpochKeyring,
@@ -369,6 +374,7 @@ pub fn build_rotate_recovery_frame(
         new: new_root,
         new_kem,
         consent,
+        pinned_prev_member,
     };
     let body_len = member_body_wire_len(
         deps.len(),

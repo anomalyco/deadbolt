@@ -50,10 +50,11 @@ impl DagNode<'_> {
     }
 }
 
-/// The placed frames in canonical `(depth, id)` order, and the ids that could not be placed.
+/// The placed frames in canonical `(depth, id)` order, their id index, and unplaced ids.
 pub(super) struct Dag<'a> {
     pub(super) nodes: Vec<DagNode<'a>>,
     pub(super) unplaced: BTreeSet<FrameId>,
+    pub(super) index_of: BTreeMap<FrameId, usize>,
 }
 
 /// True iff `frame` continues its author's own log: seq 0, or `prev` names the same author's
@@ -82,11 +83,8 @@ fn causal_parents(frame: &Frame) -> impl Iterator<Item = &FrameId> {
 }
 
 /// Places every `Member` frame whose `deps` and `prev` are placed and whose `prev` continues
-/// its author's log. A frame at or above its author's `Member` fork seq is `void`.
-pub(super) fn build_dag<'a>(
-    by_id: &BTreeMap<FrameId, &'a Frame>,
-    member_fork_seq: &BTreeMap<DeviceId, u64>,
-) -> Dag<'a> {
+/// its author's log. Nodes start with `void = false`; callers set `void` after applying pins.
+pub(super) fn build_dag<'a>(by_id: &BTreeMap<FrameId, &'a Frame>) -> Dag<'a> {
     let mut depth_map: BTreeMap<FrameId, u64> = BTreeMap::new();
     loop {
         let mut progress = false;
@@ -139,18 +137,18 @@ pub(super) fn build_dag<'a>(
                 past.union_with(&nodes[dep_idx].past);
             }
         }
-        let h = frame.header();
-        let void = member_fork_seq
-            .get(&h.author)
-            .is_some_and(|&fork_seq| h.seq >= fork_seq);
         nodes.push(DagNode {
             frame,
             depth,
             past,
-            void,
+            void: false,
         });
     }
-    Dag { nodes, unplaced }
+    Dag {
+        nodes,
+        unplaced,
+        index_of,
+    }
 }
 
 /// For each placed frame that is a voided fork frame or causally descends from one, the

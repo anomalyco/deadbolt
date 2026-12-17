@@ -298,7 +298,7 @@ proptest! {
                     let last_seen = data_frames
                         .iter()
                         .filter(|(df, _)| df.header().author == target_dev.device_id())
-                        .map(|(df, _)| df.header().seq)
+                        .map(|(df, _)| (df.header().seq, df.id()))
                         .max();
                     let rem = build_remove_frame(
                         actor_dev.sign_key(),
@@ -308,7 +308,9 @@ proptest! {
                         prev,
                         deps,
                         target_dev.device_id(),
-                        last_seen,
+                        last_seen.map(|(s, _)| s),
+                        last_seen.map(|(_, id)| id),
+                        None,
                         &new_key,
                         parents,
                         &ring,
@@ -381,6 +383,7 @@ proptest! {
                         r1.recovery_id(),
                         r1.kem_public(),
                         sign_rotate_recovery_consent(r1_sk, &vault, &r0.recovery_id(), &r1.kem_public()),
+                        (seq > 0).then_some((seq.saturating_sub(1), prev)),
                         &new_key,
                         parents,
                         &r0_ring,

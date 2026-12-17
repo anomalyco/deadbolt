@@ -262,6 +262,8 @@ fn a_fake_back_link_does_not_suppress_a_rewrap() {
         vec![last],
         b.device_id(),
         None,
+        None,
+        None,
         &k1,
         vec![s.e0],
         &ring,

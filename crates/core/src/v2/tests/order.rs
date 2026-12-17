@@ -139,6 +139,20 @@ fn build_random_history(steps: &[Step]) -> (VaultId, Vec<Frame>, Vec<FraudProof>
                     0 => None,
                     n => Some(u64::from(n - 1)),
                 };
+                let pinned_data = if last_seen_seq.is_some() && step.branch % 2 == 1 {
+                    Some(FrameId::from_bytes([tag_counter; 32]))
+                } else {
+                    None
+                };
+                let pinned_member = if step.branch % 3 == 0 {
+                    frames
+                        .iter()
+                        .filter(|f| f.header().author == target_id)
+                        .max_by_key(|f| (f.header().seq, f.id()))
+                        .map(|f| (f.header().seq, f.id()))
+                } else {
+                    None
+                };
                 if let Ok(f) = Frame::sign_member(
                     author_sk,
                     vault,
@@ -149,6 +163,8 @@ fn build_random_history(steps: &[Step]) -> (VaultId, Vec<Frame>, Vec<FraudProof>
                         op: Some(MemberOp::Remove {
                             device: target_id,
                             last_seen_seq,
+                            pinned_data,
+                            pinned_member,
                         }),
                         rotate: Some(dummy_rotate(vec![e0], author_id, tag_counter)),
                     },
@@ -185,6 +201,8 @@ fn build_random_history(steps: &[Step]) -> (VaultId, Vec<Frame>, Vec<FraudProof>
                             new: new_id,
                             new_kem,
                             consent,
+                            pinned_prev_member: (r_seq > 0 && step.branch % 2 == 0)
+                                .then(|| (r_seq - 1, r_prev)),
                         }),
                         rotate: Some(dummy_rotate(vec![e0], new_id, tag_counter)),
                     },

@@ -63,20 +63,40 @@ impl VaultWrite<'_> {
             .base
             .as_ref()
             .and_then(|b| b.meta.frontier.get(&device))
-            .map_or(0, |(seq, _)| seq.saturating_add(1));
+            .copied();
+        let collected_count = collected.map_or(0, |(seq, _)| seq.saturating_add(1));
+        // Never pin past an already-known `Data` fork of `device`.
+        let fork_cap = self
+            .resolved
+            .data_fork_seq
+            .get(&device)
+            .copied()
+            .unwrap_or(u64::MAX);
         let mut counted = 0u64;
-        loop {
-            let Some(f) = self
-                .data
-                .values()
-                .find(|f| f.header().author == device && f.header().seq == counted)
-            else {
-                if counted < collected {
-                    counted = collected;
+        let mut data_prev = FrameId::ZERO;
+        let mut pinned_data = None;
+        while counted < fork_cap {
+            let mut matches = self.data.values().filter(|f| {
+                let h = f.header();
+                h.author == device && h.seq == counted && h.prev == data_prev
+            });
+            let first = matches.next();
+            let second = matches.next();
+            let Some(f) = first else {
+                if let Some((c_seq, c_id)) = collected
+                    && counted < collected_count
+                    && c_seq < fork_cap
+                {
+                    counted = collected_count;
+                    data_prev = c_id;
+                    pinned_data = Some(c_id);
                     continue;
                 }
                 break;
             };
+            if second.is_some() {
+                break;
+            }
             let before = match stolen {
                 Some(Some(since)) => self
                     .opened
@@ -87,6 +107,8 @@ impl VaultWrite<'_> {
             if !before {
                 break;
             }
+            data_prev = f.id();
+            pinned_data = Some(data_prev);
             counted += 1;
         }
         let last_seen_seq = counted.checked_sub(1);
@@ -112,15 +134,48 @@ impl VaultWrite<'_> {
         let key = EpochKey::generate().map_err(frame_err)?;
         let me = signer.device_id();
         let (seq, prev) = self.position(&me, LogKind::Member);
+        let remove_deps = Self::member_deps(prev, deps);
+        let (pinned_data, pinned_member) = if me == device {
+            (None, None)
+        } else {
+            let mut past = BTreeSet::new();
+            let mut stack = remove_deps.clone();
+            while let Some(id) = stack.pop() {
+                if !past.insert(id) {
+                    continue;
+                }
+                if let Some(f) = self.members.get(&id) {
+                    if !f.header().prev.is_zero() {
+                        stack.push(f.header().prev);
+                    }
+                    if let Some(body) = f.member_body() {
+                        stack.extend(body.deps.iter().copied());
+                    }
+                }
+            }
+            let pinned_member = past
+                .iter()
+                .filter_map(|id| self.members.get(id))
+                .filter(|f| {
+                    f.header().author == device
+                        && resolved.dag_frames.contains(&f.id())
+                        && !resolved.is_fork_void(&f.id())
+                })
+                .max_by_key(|f| (f.header().seq, f.id()))
+                .map(|f| (f.header().seq, f.id()));
+            (pinned_data, pinned_member)
+        };
         let frame = v2::build_remove_frame(
             signer,
             self.id,
             resolved,
             seq,
             prev,
-            Self::member_deps(prev, deps),
+            remove_deps,
             device,
             last_seen_seq,
+            pinned_data,
+            pinned_member,
             &key,
             parents,
             &self.keyring,
@@ -243,6 +298,12 @@ impl VaultWrite<'_> {
             v2::sign_rotate_recovery_consent(&new.signing_key(), &self.id, &me, &new.kem_public());
         let key = EpochKey::generate().map_err(frame_err)?;
         let (seq, prev) = self.position(&me, LogKind::Member);
+        let pinned_prev_member =
+            (seq > 0)
+                .then_some((seq.saturating_sub(1), prev))
+                .filter(|(_, id)| {
+                    self.resolved.dag_frames.contains(id) && !self.resolved.is_fork_void(id)
+                });
         let recipients = self.recipients(Some(me), Some((new_id, new.kem_public())));
         let parents = self.parents();
         let frame = v2::build_rotate_recovery_frame(
@@ -255,6 +316,7 @@ impl VaultWrite<'_> {
             new_id,
             new.kem_public(),
             consent,
+            pinned_prev_member,
             &key,
             parents,
             &self.keyring,

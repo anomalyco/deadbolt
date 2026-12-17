@@ -207,9 +207,18 @@ fn chains<'f>(
     starts: &BTreeMap<DeviceId, Start>,
 ) -> Chains<'f> {
     let mut by_author: BTreeMap<DeviceId, BTreeMap<u64, Option<&'f DataFrame>>> = BTreeMap::new();
+    let mut pinned_pool: BTreeMap<DeviceId, BTreeMap<FrameId, &'f DataFrame>> = BTreeMap::new();
     let mut cuts = membership.data_fork_seq.clone();
     for f in frames {
         if f.seq < starts.get(&f.author).map_or(0, |s| s.next) {
+            continue;
+        }
+        // Frames at or below a removal's pinned data tip are resolved by walking the exact
+        // `prev`-chain ending at the pinned `FrameId`, so unpinned twins never cut the stream.
+        if let Some(&(pin_seq, _)) = membership.pinned_data.get(&f.author)
+            && f.seq <= pin_seq
+        {
+            pinned_pool.entry(f.author).or_default().insert(f.id, f);
             continue;
         }
         let slot = by_author
@@ -224,22 +233,60 @@ fn chains<'f>(
         }
     }
     let empty = Start::default();
-    let raw: BTreeMap<DeviceId, Vec<&'f DataFrame>> = by_author
+    let authors: BTreeSet<DeviceId> = by_author
+        .keys()
+        .chain(pinned_pool.keys())
+        .copied()
+        .collect();
+    let raw: BTreeMap<DeviceId, Vec<&'f DataFrame>> = authors
         .into_iter()
-        .map(|(author, seqs)| {
+        .map(|author| {
             let start = starts.get(&author).unwrap_or(&empty);
             let (mut seq, mut prev) = (start.next, start.prev);
-            let cut = cuts.get(&author).copied().unwrap_or(u64::MAX);
             let mut chain = Vec::new();
-            while seq < cut
-                && let Some(Some(f)) = seqs.get(&seq)
+            if let Some(&(pin_seq, pin_id)) = membership.pinned_data.get(&author)
+                && seq <= pin_seq
             {
-                if f.prev != prev {
-                    break;
+                let Some(pool) = pinned_pool.get(&author) else {
+                    return (author, chain);
+                };
+                let mut cur_id = pin_id;
+                let mut cur_seq = pin_seq;
+                let mut back = Vec::new();
+                let complete = loop {
+                    let Some(&f) = pool.get(&cur_id) else {
+                        break false;
+                    };
+                    if f.author != author || f.seq != cur_seq {
+                        break false;
+                    }
+                    back.push(f);
+                    if cur_seq == seq {
+                        break f.prev == prev;
+                    }
+                    cur_id = f.prev;
+                    cur_seq -= 1;
+                };
+                if !complete {
+                    return (author, chain);
                 }
-                chain.push(*f);
-                prev = f.id;
-                seq += 1;
+                back.reverse();
+                chain.extend(back);
+                seq = pin_seq.saturating_add(1);
+                prev = pin_id;
+            }
+            let cut = cuts.get(&author).copied().unwrap_or(u64::MAX);
+            if let Some(seqs) = by_author.get(&author) {
+                while seq < cut
+                    && let Some(Some(f)) = seqs.get(&seq)
+                {
+                    if f.prev != prev {
+                        break;
+                    }
+                    chain.push(*f);
+                    prev = f.id;
+                    seq += 1;
+                }
             }
             (author, chain)
         })
@@ -435,13 +482,20 @@ pub fn check_counts(
     membership: &ResolvedMembership,
     meta: &PackMeta,
 ) -> Result<(), CheckpointError> {
-    for (author, (seq, _)) in &meta.frontier {
+    for (author, (seq, id)) in &meta.frontier {
         let heads: Vec<FrameId> = meta
             .mheads
             .get(author)
             .map(|h| h.iter().copied().collect())
             .unwrap_or_default();
         if !membership.counts_data(author, *seq, &heads) {
+            return Err(CheckpointError::Invalidated(*author));
+        }
+        if membership
+            .pinned_data
+            .get(author)
+            .is_some_and(|(pin_seq, pin_id)| seq == pin_seq && id != pin_id)
+        {
             return Err(CheckpointError::Invalidated(*author));
         }
     }
