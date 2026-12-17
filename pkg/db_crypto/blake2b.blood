@@ -251,6 +251,7 @@ pub fn blake2b_wipe(mut st: Blake2bState) {
     let _kept = seen.black_box()
     st.t_lo = 0u64.black_box()
     st.t_hi = 0u64.black_box()
+    let _kept_t = (st.t_lo | st.t_hi).black_box()
     st.buf_len = 0
     st.out_len = 0
     st.finalized = true
@@ -259,6 +260,7 @@ pub fn blake2b_wipe(mut st: Blake2bState) {
 /// Unkeyed one-shot BLAKE2b over `data` with `out_len` in `1..=64`.
 pub fn blake2b_hash(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
     let st = blake2b_init(out_len)?
+    defer blake2b_wipe(mut st)
     blake2b_update(mut st, data)?
     blake2b_finish(mut st)?
 }
@@ -266,6 +268,7 @@ pub fn blake2b_hash(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
 /// Keyed one-shot BLAKE2b over `data` with `key.len <= 64` and `out_len` in `1..=64`.
 pub fn blake2b_keyed(key: [u8], data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
     let st = blake2b_init_keyed(key, out_len)?
+    defer blake2b_wipe(mut st)
     blake2b_update(mut st, data)?
     blake2b_finish(mut st)?
 }

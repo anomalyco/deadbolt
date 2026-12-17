@@ -64,11 +64,10 @@ pub fn xchacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain:
     let nonce16: [u8; 16] = [0; 16]
     for i: u64 in 0..16 { nonce16[i] = nonce[i] }
     let subkey = hchacha20(key, nonce16)?
+    defer wipe_bytes(mut subkey)
     let subnonce: [u8; 12] = [0; 12]
     for i: u64 in 0..8 { subnonce[4 + i] = nonce[16 + i] }
-    let sealed = chacha20_poly1305_seal(subkey, subnonce, aad, plain)
-    wipe_bytes(mut subkey)
-    sealed
+    chacha20_poly1305_seal(subkey, subnonce, aad, plain)
 }
 
 /// XChaCha20-Poly1305 open (draft-irtf-cfrg-xchacha §2.3): derives the subkey, opens with
@@ -77,17 +76,12 @@ pub fn xchacha20_poly1305_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed
     let nonce16: [u8; 16] = [0; 16]
     for i: u64 in 0..16 { nonce16[i] = nonce[i] }
     let subkey = hchacha20(key, nonce16)?
+    defer wipe_bytes(mut subkey)
     let subnonce: [u8; 12] = [0; 12]
     for i: u64 in 0..8 { subnonce[4 + i] = nonce[16 + i] }
-    let opened: Vec<u8> = try {
-        let v = chacha20_poly1305_open(subkey, subnonce, aad, sealed)?
-        v
+    try {
+        chacha20_poly1305_open(subkey, subnonce, aad, sealed)?
     } catch {
-        _ => {
-            wipe_bytes(mut subkey)
-            fail .BadTag
-        }
+        err => fail err
     }
-    wipe_bytes(mut subkey)
-    opened
 }

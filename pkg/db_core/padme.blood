@@ -65,12 +65,12 @@ pub fn padme_unpad(padded: [u8]) -> Vec<u8> fails { CoreError } {
     if end > padded.len() {
         fail .InvalidPadding
     }
-    let i: u64 = end
-    while i < padded.len() {
-        if padded[i] != 0u8 {
-            fail .InvalidPadding
-        }
-        i += 1
+    let bad: u8 = 0u8
+    for i in end..padded.len() {
+        bad = bad | padded[i]
+    }
+    if bad != 0u8 {
+        fail .InvalidPadding
     }
     let out: Vec<u8> = Vec.with_capacity(pt_len)
     out.push_bytes(padded[4..end])

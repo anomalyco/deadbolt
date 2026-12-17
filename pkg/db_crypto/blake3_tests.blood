@@ -33,9 +33,9 @@ priv fn b3_input(n: u64) -> Vec<u8> {
 }
 
 priv fn b3_test_key() -> [u8; 32] {
-    let s: [u8] = b"whats the Elephant?"
+    let s: [u8] = b"whats the Elvish word for friend"
     let key: [u8; 32] = [0; 32]
-    for i: u64 in 0..32 { key[i] = s[i % s.len] }
+    for i: u64 in 0..32 { key[i] = s[i] }
     key
 }
 
@@ -44,13 +44,17 @@ priv const b3_test_context: str = "BLAKE3 2019-12-27 16:29:52 test vectors conte
 priv fn b3_hash_matches(data: [u8], want_hex: str) -> bool fails { CryptoError } {
     let got = blake3_hash_xof(data, 131)?
     let want = b3_hex(want_hex)
-    ct_eq(got.view_of(), want.view_of())
+    let short = blake3_hash(data)?
+    ct_eq(got.view_of(), want.view_of()) && ct_eq(short, got.view_of()[0..32])
 }
 
 priv fn b3_keyed_matches(data: [u8], want_hex: str) -> bool fails { CryptoError } {
-    let keyed = blake3_keyed(b3_test_key(), data)?
     let want = b3_hex(want_hex)
-    ct_eq(keyed, want.view_of()[0..32])
+    if want.len() != 32 {
+        return false
+    }
+    let keyed = blake3_keyed(b3_test_key(), data)?
+    ct_eq(keyed, want.view_of())
 }
 
 priv fn b3_derive_matches(data: [u8], want_hex: str) -> bool fails { CryptoError } {
@@ -66,7 +70,7 @@ test "b3_hash_abc_and_edge_cases" {
     let empty: [u8] = b""
     assert blake3_hash_xof(empty, 0)?.len() == 0
     assert blake3_derive_key_xof(b3_test_context, empty, 0)?.len() == 0
-    assert ct_eq(blake3_keyed(b3_test_key(), empty)?, b3_hex32("2e1bc562cb044b24aca7cadbf60e35e9cd53da9e948d75c7a0cbfeb3bdceeace"))
+    assert ct_eq(blake3_keyed(b3_test_key(), empty)?, b3_hex32("92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26"))
     assert ct_eq(blake3_derive_key(b3_test_context, empty)?, b3_hex32("2cc39783c223154fea8dfb7c1b1660f2ac2dcbd1c1de8277b0b0dd39b7e50d7d"))
 }
 
@@ -91,37 +95,45 @@ test "b3_H_official_vectors" {
     assert b3_hash_matches(d_2048.view_of(), "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a9a60bf80001410ec9eea6698cd537939fad4749edd484cb541aced55cd9bf54764d063f23f6f1e32e12958ba5cfeb1bf618ad094266d4fc3c968c2088f677454c288c67ba0dba337b9d91c7e1ba586dc9a5bc2d5e90c14f53a8863ac75655461cea8f9")?
     let d_2049 = b3_input(2049)
     assert b3_hash_matches(d_2049.view_of(), "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b687952256303096de31d71d74103403822a2e0bc1eb193e7aecc9643a76b7bbc0c9f9c52e8783aae98764ca468962b5c2ec92f0c74eb5448d519713e09413719431c802f948dd5d90425a4ecdadece9eb178d80f26efccae630734dff63340285adec2aed3b51073ad3")?
+    let d_3072 = b3_input(3072)
+    assert b3_hash_matches(d_3072.view_of(), "b98cb0ff3623be03326b373de6b9095218513e64f1ee2edd2525c7ad1e5cffd29a3f6b0b978d6608335c09dc94ccf682f9951cdfc501bfe47b9c9189a6fc7b404d120258506341a6d802857322fbd20d3e5dae05b95c88793fa83db1cb08e7d8008d1599b6209d78336e24839724c191b2a52a80448306e0daa84a3fdb566661a37e11")?
+    let d_3073 = b3_input(3073)
+    assert b3_hash_matches(d_3073.view_of(), "7124b49501012f81cc7f11ca069ec9226cecb8a2c850cfe644e327d22d3e1cd39a27ae3b79d68d89da9bf25bc27139ae65a324918a5f9b7828181e52cf373c84f35b639b7fccbb985b6f2fa56aea0c18f531203497b8bbd3a07ceb5926f1cab74d14bd66486d9a91eba99059a98bd1cd25876b2af5a76c3e9eed554ed72ea952b603bf")?
     let d_4096 = b3_input(4096)
-    assert b3_hash_matches(d_4096.view_of(), "a885f1f77c881cb3eae91d1d2ae4c3c563bfb36da3e5bbbaeff1ed8b667666e6e84dad7bfcf3298aea961b1fd35d1d63a017c636113aba76c4dc0cd769e14079c273d1fd64588c07327647e8580fdb86525b155b2510504d8bf1b3d9a613f3db7f4515e65ac8f84adb497231cd3965cdcd0c4da59fe9eb3978dce3f8bd83c68e988ce5")?
+    assert b3_hash_matches(d_4096.view_of(), "015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e9690289e9409ddb1b99768eafe1623da896faf7e1114bebeadc1be30829b6f8af707d85c298f4f0ff4d9438aef948335612ae921e76d411c3a9111df62d27eaf871959ae0062b5492a0feb98ef3ed4af277f5395172dbe5c311918ea0074ce0036454f620")?
     let d_102400 = b3_input(102400)
-    assert b3_hash_matches(d_102400.view_of(), "8cd0f51b14b66845501b7a09636761be25836797f76ae7e461628a44431fcaaac5911f9157fb1333da5fd7b0637b931ef5642430503ed87200dd98bc8719cbad8965c345080f0961a3a0fcc9635b74ca1c20b182fe123e359bf0d5d9db0e514ec88f7214594df4e362bf59749d947b6a2cca2889c68223678d231cc4bca8aa854d9ccd")?
+    assert b3_hash_matches(d_102400.view_of(), "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085e01c59dab908c04c3342b816941a26d69c2605ebee5ec5291cc55e15b76146e6745f0601156c3596cb75065a9c57f35585a52e1ac70f69131c23d611ce11ee4ab1ec2c009012d236648e77be9295dd0426f29b764d65de58eb7d01dd42248204f45f8e")?
 }
 
 test "b3_K_official_vectors" {
     let d_0 = b3_input(0)
-    assert b3_keyed_matches(d_0.view_of(), "2e1bc562cb044b24aca7cadbf60e35e9cd53da9e948d75c7a0cbfeb3bdceeacebd7a59c3681e2832a08ff2e687cc2200bbed14f28094eaa615686b927a820a8193a95437e6c2d0df834e2d05f1c461dc8912c874a6c4d5c8a85e1deea124dda9928614a29806bdfe4fccc5f17bc546942c5743abbae40efd87d298e861cd98b7e55407")?
+    assert b3_keyed_matches(d_0.view_of(), "92b2b75604ed3c761f9d6f62392c8a9227ad0ea3f09573e783f1498a4ed60d26")?
     let d_1 = b3_input(1)
-    assert b3_keyed_matches(d_1.view_of(), "b1f4ad7e8866a665e67171fea19ac5f12b4624da224fd04f5aa9b976eccc65d26f18a4dcfaa9957ecaeaa90440f4acff7e47808c3efae1aa4c188c9b4b9908e8509d7a82da2330f8a5472fb841713eaa89d678f386824838c744838b6f7f7d84b076593ee2e37a1c896cd25f66b66d7818609786c0b422244dca27047856b5bd2fe3cc")?
+    assert b3_keyed_matches(d_1.view_of(), "6d7878dfff2f485635d39013278ae14f1454b8c0a3a2d34bc1ab38228a80c95b")?
     let d_63 = b3_input(63)
-    assert b3_keyed_matches(d_63.view_of(), "f87cf1a6acc4c4b16aa9f1714ec1a45928ebb78f4a898fdc02a5f7ea6c077a153ae38f5485b5c17fdda4674286e61e861d9efffa6267350b2235ec5fd7eed1eb7f85d55dad9b20815b365b2283a7478905349a5a4bbb7467701f7a794777dd99177b4e9f1694b40371bf40766e3c4bff3e4e90b82595df005965921e98d64c2a4348bd")?
+    assert b3_keyed_matches(d_63.view_of(), "bb1eb5d4afa793c1ebdd9fb08def6c36d10096986ae0cfe148cd101170ce37ae")?
     let d_64 = b3_input(64)
-    assert b3_keyed_matches(d_64.view_of(), "9f9347a376b931948005da4a1e17d4dc6c831c97849bfb94abc6ab7694179f28488e5138a453610dd2fd4cdc8cb3c3418f10790c965b289cfbfa4634fbabfcc09d2d9d41f6575596113185d93032a3997dc042b0d61bb74d067632127f4457b05b91d95789fb75596de90067074a14742a6ecd1ccc6652f8852a9fe86a05a156891ad0")?
+    assert b3_keyed_matches(d_64.view_of(), "ba8ced36f327700d213f120b1a207a3b8c04330528586f414d09f2f7d9ccb7e6")?
     let d_65 = b3_input(65)
-    assert b3_keyed_matches(d_65.view_of(), "798e9358e4f08296bb2e3dcfe7322545085dc5250d237c8ae18fb6d8e624aa680f8c72a6a1ba157c39c7f7710021a24fd5097f0884fa791faa146332d1545bccf2e1b4cf2fcb17edb3f25fd539f7dee7279885e0dfd3a6e0edbd75beeaa13b8f38af6cfc7d1f4e7be0b0a877118a062131419aa87a717a43e6ef2b2b7fd29e44f0fba7")?
+    assert b3_keyed_matches(d_65.view_of(), "c0a4edefa2d2accb9277c371ac12fcdbb52988a86edc54f0716e1591b4326e72")?
     let d_1023 = b3_input(1023)
-    assert b3_keyed_matches(d_1023.view_of(), "c59756928b7322372b2cffc942da9a8cacdc6e19314830f7087a2d97b4a464ff1ad6b176a5b44bcdd14ad7d9adffe736a6b823e610fd3b9c277c377a5476aa126a792c4bd31b48d4f39a4a577942966d046b425faa601bdc0312a67c442296a4c890161885654daa1d60ba3dcf6c0f62507142bcc44ee3a8f3ad0356f4a27e8f7c2e75")?
+    assert b3_keyed_matches(d_1023.view_of(), "c951ecdf03288d0fcc96ee3413563d8a6d3589547f2c2fb36d9786470f1b9d6e")?
     let d_1024 = b3_input(1024)
-    assert b3_keyed_matches(d_1024.view_of(), "ba743fbd83f3d7ba8ba5824701ab6427c64a5929b6a27d53198a4507b1f0092b7326fcfa7426f0293c1f8b93e6815e814d892a64e69dc58317f0d305f504dabb8847df82bae37416b7fab40a76b723b814347bc4fcb0cf1fdc63063fca0d917809c4f47dd0819aa5bc929f6e057b38a120078e660d717daead9638c42572d942efee74")?
+    assert b3_keyed_matches(d_1024.view_of(), "75c46f6f3d9eb4f55ecaaee480db732e6c2105546f1e675003687c31719c7ba4")?
     let d_1025 = b3_input(1025)
-    assert b3_keyed_matches(d_1025.view_of(), "f201c8d4dd93001a00f5f6ce5f75f3c130fdc44456f3d8f4bfcd5cad085d7553e5b947897ef1d981258abd04e7c9c47073181746aae211974e5b10b0ed61266e53fe77df32d6e842ae2de099dce51f847a2e0d4d6a2693e736c368397a1861d3dea19e7f311e8891bbb5e6ebf1cd37c3f7f470dc1997c1e43434ee5ae2a418c6df16e7")?
+    assert b3_keyed_matches(d_1025.view_of(), "357dc55de0c7e382c900fd6e320acc04146be01db6a8ce7210b7189bd664ea69")?
     let d_2048 = b3_input(2048)
-    assert b3_keyed_matches(d_2048.view_of(), "c84b4b0e0dd2a9b537847b211946d4ba900b1d98dbc3d80bf0be48c1ff9d8dfbac37d3e8eca1aced44c86e809d1c7e52d7a6c2bda359cc99257864f737ff319284bd90da81fd81fadb5e132663da06a2962af169620a864e86d6068a92a315dadee14af00418e1f8535d694588a91e23f0b4dad79ed4ce7eab61f752f57a1458a9e837")?
+    assert b3_keyed_matches(d_2048.view_of(), "879cf1fa2ea0e79126cb1063617a05b6ad9d0b696d0d757cf053439f60a99dd1")?
     let d_2049 = b3_input(2049)
-    assert b3_keyed_matches(d_2049.view_of(), "78adf2b389185b8f286cbfed011d2b0bdb070958ce4b02128580624506179ce9986a44c01aab3d26acc8a846f1a75cd5683347812eee2d8af1f3970543203416e972188a705846406e896edebebca0b1ebdad0e9d710f541528a055acb3bd6f06432ba0914c973f574b84fd9e49300171ea0620ca28310f0e0170fc38a94a89bedc81e")?
+    assert b3_keyed_matches(d_2049.view_of(), "9f29700902f7c86e514ddc4df1e3049f258b2472b6dd5267f61bf13983b78dd5")?
+    let d_3072 = b3_input(3072)
+    assert b3_keyed_matches(d_3072.view_of(), "044a0e7b172a312dc02a4c9a818c036ffa2776368d7f528268d2e6b5df191770")?
+    let d_3073 = b3_input(3073)
+    assert b3_keyed_matches(d_3073.view_of(), "68dede9bef00ba89e43f31a6825f4cf433389fedae75c04ee9f0cf16a427c95a")?
     let d_4096 = b3_input(4096)
-    assert b3_keyed_matches(d_4096.view_of(), "50b8bed96b5025644e4eefaf840b4c85fafcfc3125dff5b700e8e6066abcc6be9373ffc7c9d8bb66cc936330b1a8e60747510a527406e3db105559fef21878213280b1abde7a23951916f50e377a2a252c7286cbc284b84dd11d7002c2b0eb04f918e0b5288141f642dc5fc1954babeb8a8bd9682779f373e29e9f554cba99fdeef9ed")?
+    assert b3_keyed_matches(d_4096.view_of(), "befc660aea2f1718884cd8deb9902811d332f4fc4a38cf7c7300d597a081bfc0")?
     let d_102400 = b3_input(102400)
-    assert b3_keyed_matches(d_102400.view_of(), "e8cf9d8250b4ce734a574504f5a557b2e0fa7ec558087a93028278f0c454cebbd8ab473938d725aff07d46e1fb7bb91432ae6b5642e0342120a6a0783a812f16af50fd5023b422cf9eeac49b202e29ed54b8499e64ab3be44e0654b4c1f4a73a2d4fc0c72dd7a5897275f293d79715b84dccff3a57777f2c6dd33c474bd3b089200a1d")?
+    assert b3_keyed_matches(d_102400.view_of(), "1c35d1a5811083fd7119f5d5d1ba027b4d01c0c6c49fb6ff2cf75393ea5db4a7")?
 }
 
 test "b3_D_official_vectors" {
@@ -145,8 +157,12 @@ test "b3_D_official_vectors" {
     assert b3_derive_matches(d_2048.view_of(), "7b2945cb4fef70885cc5d78a87bf6f6207dd901ff239201351ffac04e1088a23e2c11a1ebffcea4d80447867b61badb1383d842d4e79645d48dd82ccba290769caa7af8eaa1bd78a2a5e6e94fbdab78d9c7b74e894879f6a515257ccf6f95056f4e25390f24f6b35ffbb74b766202569b1d797f2d4bd9d17524c720107f985f4ddc583")?
     let d_2049 = b3_input(2049)
     assert b3_derive_matches(d_2049.view_of(), "2ea477c5515cc3dd606512ee72bb3e0e758cfae7232826f35fb98ca1bcbdf27316d8e9e79081a80b046b60f6a263616f33ca464bd78d79fa18200d06c7fc9bffd808cc4755277a7d5e09da0f29ed150f6537ea9bed946227ff184cc66a72a5f8c1e4bd8b04e81cf40fe6dc4427ad5678311a61f4ffc39d195589bdbc670f63ae70f4b6")?
+    let d_3072 = b3_input(3072)
+    assert b3_derive_matches(d_3072.view_of(), "050df97f8c2ead654d9bb3ab8c9178edcd902a32f8495949feadcc1e0480c46b3604131bbd6e3ba573b6dd682fa0a63e5b165d39fc43a625d00207607a2bfeb65ff1d29292152e26b298868e3b87be95d6458f6f2ce6118437b632415abe6ad522874bcd79e4030a5e7bad2efa90a7a7c67e93f0a18fb28369d0a9329ab5c24134ccb0")?
+    let d_3073 = b3_input(3073)
+    assert b3_derive_matches(d_3073.view_of(), "72613c9ec9ff7e40f8f5c173784c532ad852e827dba2bf85b2ab4b76f7079081576288e552647a9d86481c2cae75c2dd4e7c5195fb9ada1ef50e9c5098c249d743929191441301c69e1f48505a4305ec1778450ee48b8e69dc23a25960fe33070ea549119599760a8a2d28aeca06b8c5e9ba58bc19e11fe57b6ee98aa44b2a8e6b14a5")?
     let d_4096 = b3_input(4096)
-    assert b3_derive_matches(d_4096.view_of(), "4786870627c7033d2b7b49b35f6f26bf267bbf3fe6acc7d74993aa36c731aade437ed9c4cda51d9a3abf286502e5d41125d2bab718d59f86e7fa6490f9c1833b1ef390c098f693e044f9a009027cbdb5fca7946b3bf49d756425c28b6197c2a282a1d23ad92ecf16364f6634fb674f87cd86f5b216a267c9646df58332ccefcf50f64b")?
+    assert b3_derive_matches(d_4096.view_of(), "1e0d7f3db8c414c97c6307cbda6cd27ac3b030949da8e23be1a1a924ad2f25b9d78038f7b198596c6cc4a9ccf93223c08722d684f240ff6569075ed81591fd93f9fff1110b3a75bc67e426012e5588959cc5a4c192173a03c00731cf84544f65a2fb9378989f72e9694a6a394a8a30997c2e67f95a504e631cd2c5f55246024761b245")?
     let d_102400 = b3_input(102400)
-    assert b3_derive_matches(d_102400.view_of(), "7f35b9b1e61998f56a7ce726fc2185a29ba89a118cc0e0954064a2017c65bc2edce8bcb66aeb7c25dbe1c9e6a06cd4e04b920bee6937416060bd7005e02765a46d2697c6b78c1afd2b338ba04f285d75263e6ea81024f22a6f5beb197b469bb6c87011f8190ed50beaa3a12f48d47e49dfaffd62367a59f78d6392e353b8d9438ef025")?
+    assert b3_derive_matches(d_102400.view_of(), "4652cff7a3f385a6103b5c260fc1593e13c778dbe608efb092fe7ee69df6e9c6d83a3e041bc3a48df2879f4a0a3ed40e7c961c73eff740f3117a0504c2dff4786d44fb17f1549eb0ba585e40ec29bf7732f0b7e286ff8acddc4cb1e23b87ff5d824a986458dcc6a04ac83969b80637562953df51ed1a7e90a7926924d2763778be8560")?
 }

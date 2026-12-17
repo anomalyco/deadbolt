@@ -113,7 +113,7 @@ priv fn b3_block_words_at(src: [u8], off: u64, blen: u64, mut out: [u32; 16]) {
 priv fn b3_chunk_cv(key: [u32; 8], key_flags: u32, data: [u8], off: u64, clen: u64, counter: u64) -> [u32; 8] {
     let cv: [u32; 8] = [0; 8]
     for i: u64 in 0..8 { cv[i] = key[i] }
-    let blocks: u64 = (clen + 63) / 64
+    let blocks: u64 = (clen >> 6) + (if (clen & 63) != 0 { 1 } else { 0 })
     for b: u64 in 0..blocks {
         let blen = std.num.min<u64>(64, clen - 64 * b)
         let start: u32 = if b == 0 { b3_chunk_start } else { 0 }
@@ -133,7 +133,7 @@ priv fn b3_chunk_cv(key: [u32; 8], key_flags: u32, data: [u8], off: u64, clen: u
 priv fn b3_chunk_output(key: [u32; 8], key_flags: u32, data: [u8], off: u64, clen: u64, counter: u64) -> b3_output {
     let cv: [u32; 8] = [0; 8]
     for i: u64 in 0..8 { cv[i] = key[i] }
-    let blocks: u64 = if clen == 0 { 1 } else { (clen + 63) / 64 }
+    let blocks: u64 = if clen == 0 { 1 } else { (clen >> 6) + (if (clen & 63) != 0 { 1 } else { 0 }) }
     let final_cv: [u32; 8] = [0; 8]
     let final_bw: [u32; 16] = [0; 16]
     let final_blen: u32 = 0
@@ -202,19 +202,21 @@ priv fn b3_parent_output(key: [u32; 8], left: [u32; 8], right: [u32; 8], key_fla
         bw[i] = left[i]
         bw[8 + i] = right[i]
     }
-    b3_output {
+    let out = b3_output {
         input_cv: key,
         block_words: bw,
         counter: 0,
         block_len: 64,
         flags: key_flags | b3_parent,
     }
+    b3_wipe_words(mut bw)
+    out
 }
 
 /// Expands a root output into arbitrary-length bytes with the 64-bit LE output counter.
 priv fn b3_root_bytes(o: b3_output, mut out: [u8]) {
     if out.len == 0 { return () }
-    let nblocks: u64 = (out.len + 63) / 64
+    let nblocks: u64 = (out.len >> 6) + (if (out.len & 63) != 0 { 1 } else { 0 })
     for bi: u64 in 0..nblocks {
         let w = b3_compress(o.input_cv, o.block_words, bi, o.block_len, o.flags | b3_root)
         let base: u64 = 64 * bi
@@ -240,15 +242,14 @@ priv fn b3_hash_into(mut key: [u32; 8], key_flags: u32, data: [u8], mut out: [u8
         b3_wipe_words(mut key)
         return ()
     }
-    let num_chunks: u64 = (data.len + 1023) / 1024
+    let num_chunks: u64 = (data.len >> 10) + (if (data.len & 1023) != 0 { 1 } else { 0 })
     let stack: [u32; 432] = [0; 432]
     let stack_len: u64 = 0
-    let total: u64 = 0
     for ci: u64 in 0..num_chunks - 1 {
         let cv = b3_chunk_cv(key, key_flags, data, ci * 1024, 1024, ci)
         for i: u64 in 0..8 { stack[8 * stack_len + i] = cv[i] }
         stack_len += 1
-        total += 1
+        let total: u64 = ci + 1
         while (total & 1) == 0 {
             let left: [u32; 8] = [0; 8]
             let right: [u32; 8] = [0; 8]

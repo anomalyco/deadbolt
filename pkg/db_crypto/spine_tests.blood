@@ -108,6 +108,32 @@ test "sp_ed25519 matches RFC 8032 and enforces strict verification" {
     id_sig[0] = 1
     assert !ed25519_verify(id_key, empty, id_sig)
 
+    // Reject valid prime-order A paired with identity R = O (including S = k*a mod L so S*B = O + k*A).
+    let id_r_valid_s = sp_hex64("0100000000000000000000000000000000000000000000000000000000000000756cf9b1d6f0d7a979b9d2af3dc2bc1294ec7cb6daa20eaff534c024fc57920f")
+    assert !ed25519_verify(pub1, empty, id_r_valid_s)
+    assert !ed25519_verify(pub1, empty, id_sig)
+
+    // Reject non-identity torsion A (order-8) paired with non-identity R (order-2, S = 0, msg = [0x09]
+    // satisfies R + k*A = O even without cofactoring).
+    let torsion_a = sp_hex32("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")
+    let order2_r_sig = sp_hex64("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000")
+    assert !ed25519_verify(torsion_a, [0x09u8], order2_r_sig)
+
+    // Reject non-canonical A (y = p = 2^255 - 19) paired with valid-looking R (and with order-4 R, S = 0).
+    let noncanon_y = sp_hex32("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+    assert !ed25519_verify(noncanon_y, empty, sig1)
+    let order4_r_sig: [u8; 64] = [0; 64]
+    assert !ed25519_verify(noncanon_y, [0x03u8], order4_r_sig)
+
+    // Reject non-canonical R (y = p = 2^255 - 19).
+    let noncanon_r_sig: [u8; 64] = sig1
+    for i: u64 in 0..32 { noncanon_r_sig[i] = noncanon_y[i] }
+    assert !ed25519_verify(pub1, empty, noncanon_r_sig)
+    let order4_a: [u8; 32] = [0; 32]
+    let noncanon_r_zero_s: [u8; 64] = [0; 64]
+    for i: u64 in 0..32 { noncanon_r_zero_s[i] = noncanon_y[i] }
+    assert !ed25519_verify(order4_a, [0x02u8], noncanon_r_zero_s)
+
     // Reject non-canonical S = S1 + L (RFC 8032 §5.1.7).
     let order_l: [u8; 32] = [
         0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,

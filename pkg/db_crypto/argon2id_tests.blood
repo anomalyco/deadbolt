@@ -129,6 +129,27 @@ test "a2id_oracle_three_passes" {
     )?
 }
 
+test "a2id_oracle_multi_addr_block_and_unaligned_m_prime" {
+    let pw: [u8] = b"password"
+    let salt: [u8] = b"somesalt"
+    // seg_len = 129 > 128 -> addr_counter reaches 2.
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 516, time_cost: 1, lanes: 1 },
+        pw,
+        salt,
+        32,
+        "02dfcd5e1d8896c074d638c95a1ea62875030781d39ad350a78bf8171687eb70",
+    )?
+    // Unaligned m' = 4 * 3 * 8 = 96 != 100.
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 100, time_cost: 1, lanes: 3 },
+        pw,
+        salt,
+        32,
+        "45356b8dff4c32a36487355dd557416897c4f669edb4374e4cca4b0ecbb39264",
+    )?
+}
+
 test "a2id_rejects_invalid_parameters" {
     let pw: [u8] = b"password"
     let salt: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]

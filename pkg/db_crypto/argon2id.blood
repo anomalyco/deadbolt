@@ -34,12 +34,15 @@ priv fn a2id_wipe_block(mut b: [u64; 128]) {
     let _kept: u64 = seen.black_box()
 }
 
-/// Volatile-zeroes the full Argon2 memory matrix with opaque read-back.
+/// Zeroes the full Argon2 memory matrix with a SeqCst fence and opaque read-back
+/// so LLVM cannot dead-store-eliminate the wipe without per-word barrier overhead.
 priv fn a2id_wipe_matrix(mut mem: Vec<u64>) {
     let n: u64 = mem.len()
-    for i: u64 in 0..n { mem[i] = 0u64.black_box() }
+    let zero: u64 = 0u64.black_box()
+    for i: u64 in 0..n { mem[i] = zero }
+    std.sync.fence(std.sync.Ordering.SeqCst)
     let seen: u64 = 0
-    for i: u64 in 0..n { seen = seen | mem[i.black_box()] }
+    for i: u64 in 0..n { seen = seen | mem[i] }
     let _kept: u64 = seen.black_box()
 }
 
@@ -50,6 +53,7 @@ priv fn a2id_wipe_owned(move v: Vec<u8>) {
 }
 
 /// fBlaMka(x, y) = x + y + 2 * trunc32(x) * trunc32(y) mod 2^64 (RFC 9106 §3.6).
+@inline
 priv fn a2id_mka(x: u64, y: u64) -> u64 {
     let xl: u64 = x & 0xffff_ffff
     let yl: u64 = y & 0xffff_ffff
@@ -58,6 +62,7 @@ priv fn a2id_mka(x: u64, y: u64) -> u64 {
 }
 
 /// One GB mixing step on four words of a 128-word block.
+@inline
 priv fn a2id_gb(mut b: [u64; 128], ia: u64, ib: u64, ic: u64, id: u64) {
     let a: u64 = a2id_mka(b[ia], b[ib])
     b[ia] = a
@@ -79,6 +84,7 @@ priv fn a2id_gb(mut b: [u64; 128], ia: u64, ib: u64, ic: u64, id: u64) {
 }
 
 /// Applies permutation P rowwise (RFC 9106 §3.5-3.6).
+@inline
 priv fn a2id_permute_rows(mut b: [u64; 128]) {
     for r: u64 in 0..8 {
         let o: u64 = r * 16
@@ -94,6 +100,7 @@ priv fn a2id_permute_rows(mut b: [u64; 128]) {
 }
 
 /// Applies permutation P columnwise (RFC 9106 §3.5-3.6).
+@inline
 priv fn a2id_permute_cols(mut b: [u64; 128]) {
     for c: u64 in 0..8 {
         let o: u64 = c * 2
@@ -109,31 +116,40 @@ priv fn a2id_permute_cols(mut b: [u64; 128]) {
 }
 
 /// Permutes a whole 1024-byte block: rows then columns.
+@inline
 priv fn a2id_permute_block(mut b: [u64; 128]) {
     a2id_permute_rows(mut b)
     a2id_permute_cols(mut b)
 }
 
 /// Compression function G(prev, ref), optionally XORing into the old destination block.
+@inline
 priv fn a2id_fill_matrix(
     mut mem: Vec<u64>,
     prev_block: u64,
     ref_block: u64,
     dst_block: u64,
     with_xor: bool,
+    mut rblock: [u64; 128],
+    mut scratch: [u64; 128],
 ) {
-    let scratch: [u64; 128] = [0; 128]
-    defer a2id_wipe_block(mut scratch)
     let prev_off: u64 = prev_block * a2id_BLOCK_WORDS
     let ref_off: u64 = ref_block * a2id_BLOCK_WORDS
     let dst_off: u64 = dst_block * a2id_BLOCK_WORDS
     for i: u64 in 0..a2id_BLOCK_WORDS {
-        scratch[i] = mem[prev_off + i] ^ mem[ref_off + i]
+        let r: u64 = mem[prev_off + i] ^ mem[ref_off + i]
+        rblock[i] = r
+        scratch[i] = r
     }
     a2id_permute_block(mut scratch)
-    for i: u64 in 0..a2id_BLOCK_WORDS {
-        let old: u64 = if with_xor { mem[dst_off + i] } else { 0 }
-        mem[dst_off + i] = scratch[i] ^ mem[prev_off + i] ^ mem[ref_off + i] ^ old
+    if with_xor {
+        for i: u64 in 0..a2id_BLOCK_WORDS {
+            mem[dst_off + i] = mem[dst_off + i] ^ scratch[i] ^ rblock[i]
+        }
+    } else {
+        for i: u64 in 0..a2id_BLOCK_WORDS {
+            mem[dst_off + i] = scratch[i] ^ rblock[i]
+        }
     }
 }
 
@@ -177,38 +193,45 @@ priv fn a2id_h_prime(out_len: u64, input: [u8]) -> Vec<u8> fails { CryptoError }
     }
 
     let out = std.bytes.Bytes.with_capacity(out_len)
-    let r: u64 = (out_len + 31) / 32 - 2
+    try {
+        let r: u64 = (out_len + 31) / 32 - 2
 
-    let st1 = blake2b_init(64)?
-    defer blake2b_wipe(mut st1)
-    blake2b_update(mut st1, t_le)?
-    blake2b_update(mut st1, input)?
-    let v1 = blake2b_finish(mut st1)?
-    for i: u64 in 0..32 { out.push_byte(v1[i]) }
-    let prev: [u8; 64] = [0; 64]
-    defer wipe_bytes(mut prev)
-    for i: u64 in 0..64 { prev[i] = v1[i] }
-    a2id_wipe_owned(move v1)
+        let st1 = blake2b_init(64)?
+        defer blake2b_wipe(mut st1)
+        blake2b_update(mut st1, t_le)?
+        blake2b_update(mut st1, input)?
+        let v1 = blake2b_finish(mut st1)?
+        for i: u64 in 0..32 { out.push_byte(v1[i]) }
+        let prev: [u8; 64] = [0; 64]
+        defer wipe_bytes(mut prev)
+        for i: u64 in 0..64 { prev[i] = v1[i] }
+        a2id_wipe_owned(move v1)
 
-    let j: u64 = 2
-    while j <= r {
-        let stj = blake2b_init(64)?
-        defer blake2b_wipe(mut stj)
-        blake2b_update(mut stj, prev)?
-        let vj = blake2b_finish(mut stj)?
-        for i: u64 in 0..32 { out.push_byte(vj[i]) }
-        for i: u64 in 0..64 { prev[i] = vj[i] }
-        a2id_wipe_owned(move vj)
-        j += 1
+        let j: u64 = 2
+        while j <= r {
+            let stj = blake2b_init(64)?
+            defer blake2b_wipe(mut stj)
+            blake2b_update(mut stj, prev)?
+            let vj = blake2b_finish(mut stj)?
+            for i: u64 in 0..32 { out.push_byte(vj[i]) }
+            for i: u64 in 0..64 { prev[i] = vj[i] }
+            a2id_wipe_owned(move vj)
+            j += 1
+        }
+
+        let final_len: u64 = out_len - 32 * r
+        let stf = blake2b_init(final_len)?
+        defer blake2b_wipe(mut stf)
+        blake2b_update(mut stf, prev)?
+        let vf = blake2b_finish(mut stf)?
+        for i: u64 in 0..final_len { out.push_byte(vf[i]) }
+        a2id_wipe_owned(move vf)
+    } catch {
+        err => {
+            out.zeroize()
+            fail err
+        }
     }
-
-    let final_len: u64 = out_len - 32 * r
-    let stf = blake2b_init(final_len)?
-    defer blake2b_wipe(mut stf)
-    blake2b_update(mut stf, prev)?
-    let vf = blake2b_finish(mut stf)?
-    for i: u64 in 0..final_len { out.push_byte(vf[i]) }
-    a2id_wipe_owned(move vf)
     out.into_vec()
 }
 
@@ -331,9 +354,13 @@ pub fn argon2id_derive(
     let addr_input: [u64; 128] = [0; 128]
     let addr_tmp: [u64; 128] = [0; 128]
     let addr_block: [u64; 128] = [0; 128]
+    let rblock: [u64; 128] = [0; 128]
+    let scratch: [u64; 128] = [0; 128]
     defer a2id_wipe_block(mut addr_input)
     defer a2id_wipe_block(mut addr_tmp)
     defer a2id_wipe_block(mut addr_block)
+    defer a2id_wipe_block(mut rblock)
+    defer a2id_wipe_block(mut scratch)
 
     for pass: u64 in 0..passes {
         for slice: u64 in 0..a2id_SYNC_POINTS {
@@ -404,7 +431,7 @@ pub fn argon2id_derive(
                     }
                     let lane_pos: u64 = (start + rel) % q
                     let ref_block: u64 = ref_lane * q + lane_pos
-                    a2id_fill_matrix(mut mem, prev_block, ref_block, cur_block, pass > 0)
+                    a2id_fill_matrix(mut mem, prev_block, ref_block, cur_block, pass > 0, mut rblock, mut scratch)
                 }
             }
         }
