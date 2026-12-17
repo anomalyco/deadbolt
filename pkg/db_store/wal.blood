@@ -1,0 +1,49 @@
+/// Framed write-ahead log (WAL) record encoding, decoding, and torn-tail-safe scanning
+/// (Wave 2b hole `wal`, prefix `wal_`).
+/// Wire layout: `WAL_MAGIC[4] || u32_le(len) || payload || blake3_hash(header || payload)[0..8]`.
+/// See `INTERFACE.md` §4.2 and `docs/ARCHITECTURE.md` (D4, P10).
+namespace db_store;
+
+/// Byte length of the WAL frame header (`magic[4] || u32_le(len)`).
+pub const WAL_HEADER_LEN: u64 = 8
+/// Byte length of the truncated BLAKE3 frame checksum (`blake3[0..8]`).
+pub const WAL_TAG_LEN: u64 = 8
+/// Total per-record framing overhead in bytes (`WAL_HEADER_LEN + WAL_TAG_LEN`).
+pub const WAL_OVERHEAD_LEN: u64 = 16
+/// Maximum allowed WAL record payload length in bytes (32 MiB; fits in `u32`).
+pub const WAL_MAX_RECORD_LEN: u64 = 32 * 1024 * 1024
+
+/// Result of scanning a WAL segment buffer from byte offset 0.
+/// `valid_offset` points immediately past the last complete valid record; any torn or
+/// corrupt trailing bytes starting at `valid_offset` are ignored (`truncated == true`).
+pub struct WalScanResult {
+    records: Vec<Vec<u8>>,
+    valid_offset: u64,
+    truncated: bool,
+}
+
+// TODO(wave-2b): encode `WAL_MAGIC[4] || u32_le(payload.len()) || payload || blake3[0..8]`,
+// where `blake3` hashes `WAL_MAGIC || u32_le(len) || payload`.
+// Reject `payload.len() > WAL_MAX_RECORD_LEN` with `.InvalidParam`. Map crypto errors to `.Crypto`.
+pub fn wal_encode_record(payload: [u8]) -> Vec<u8> fails { StoreError } {
+    let _ = payload
+    fail .Unwired
+}
+
+// TODO(wave-2b): decode a single exact WAL frame.
+// Reject `bytes.len() < WAL_OVERHEAD_LEN` or shorter than `WAL_OVERHEAD_LEN + len` with `.Truncated`;
+// reject wrong magic, `len > WAL_MAX_RECORD_LEN`, trailing bytes, or bad checksum with `.Corrupt`.
+// Compare the 8-byte checksum with `db_crypto.ct_eq`.
+pub fn wal_decode_record(bytes: [u8]) -> Vec<u8> fails { StoreError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-2b): scan consecutive framed WAL records from byte 0 of `bytes`.
+// Stop cleanly at the first truncated header, truncated body, bad magic, oversized length,
+// or checksum mismatch and return the valid records decoded so far, `valid_offset`,
+// and `truncated = (valid_offset < bytes.len())`.
+pub fn wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError } {
+    let _ = bytes
+    fail .Unwired
+}

@@ -1,0 +1,16 @@
+/// Pure-Blood Deadbolt v1 local storage: WAL, compacted packs, signed heads, and
+/// ciphertext-addressed immutable store over `std.sys.Fs`.
+/// Zero C FFI, zero unsafe.
+Package {
+    name: "db_store"
+    caps: [.Fs]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+        Dep { name: "db_vault", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_store", include: ["pkg/db_store/*.blood"], exclude: ["pkg/db_store/*_tests.blood"] }
+        Batch { name: "db_store-tests", marks: [.Leaf], include: ["pkg/db_store/*_tests.blood"] }
+    ]
+}

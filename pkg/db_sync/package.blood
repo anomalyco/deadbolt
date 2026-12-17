@@ -1,0 +1,15 @@
+/// Pure-Blood Deadbolt v1 sync primitives: 16-ary RBSR, blind mailbox ring, and pairing.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_sync"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+        Dep { name: "db_vault", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_sync", include: ["pkg/db_sync/*.blood"], exclude: ["pkg/db_sync/*_tests.blood"] }
+        Batch { name: "db_sync-tests", marks: [.Leaf], include: ["pkg/db_sync/*_tests.blood"] }
+    ]
+}

@@ -1,0 +1,28 @@
+/// Locked Wave 2b spine for `db_sync`: errors and mailbox/RBSR protocol constants.
+/// See `INTERFACE.md` §5 and `docs/ARCHITECTURE.md` (D5, D6, P11).
+namespace db_sync;
+
+/// Maximum payload bytes per chunked mailbox frame (63 KiB).
+pub const MAILBOX_CHUNK_PAYLOAD_MAX: u64 = 64512
+/// Maximum single object size accepted by the mailbox (18 MiB).
+pub const MAILBOX_OBJECT_MAX: u64 = 18 * 1024 * 1024
+/// Default per-epoch mailbox ring capacity (32 MiB).
+pub const MAILBOX_DEFAULT_CAP: u64 = 32 * 1024 * 1024
+/// Default mailbox entry TTL in seconds (14 days).
+pub const MAILBOX_TTL_SECS: u64 = 14 * 86400
+/// Branching factor for 16-ary Range-Based Set Reconciliation (D5).
+pub const RBSR_FANOUT: u64 = 16
+/// Maximum items in a range emitted as an explicit ID list instead of splitting.
+pub const RBSR_LEAF_THRESHOLD: u64 = 32
+
+@derive(Copy, Eq, Show)
+pub enum SyncError {
+    Unwired,
+    InvalidParam,
+    InvalidFormat,
+    TooLarge,
+    QuotaExceeded,
+    Expired,
+    Crypto,
+    Vault,
+}

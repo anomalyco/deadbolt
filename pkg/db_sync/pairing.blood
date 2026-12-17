@@ -1,0 +1,197 @@
+/// Device pairing QR payload coding, SAS derivation, and `PairingHost` / `PairingJoiner`
+/// state machine wrapping `Noise_XXpsk0` (1-scan QR) and `CPace` (spoken/typed code fallback)
+/// (Wave 2b hole `pairing`, prefix `pr_`).
+/// See `INTERFACE.md` §5.4 and `docs/ARCHITECTURE.md` (D6).
+namespace db_sync;
+
+/// QR payload wire format version (pinned to 1).
+pub const PAIRING_VERSION: u8 = 1u8
+/// ASCII URI prefix for encoded QR pairing payloads (D6).
+pub const PAIRING_QR_PREFIX: str = "dbpair1:"
+/// Prologue prefix bound into `Noise_XXpsk0` handshakes (`prefix || room_id[16]`).
+pub const PAIRING_PROLOGUE: str = "deadbolt.v1.pair-prologue"
+/// BLAKE3 derive-key context for 6-digit SAS derivation.
+pub const PAIRING_SAS_DOMAIN: str = "deadbolt.v1.pair-sas"
+/// BLAKE3 derive-key context for CPace pairing handshake transcript hash.
+pub const PAIRING_CPACE_HASH_DOMAIN: str = "deadbolt.v1.pair-cpace-h"
+/// BLAKE3 derive-key context prefix for host CPace confirmation MAC.
+pub const PAIRING_CPACE_CONFIRM_HOST: str = "deadbolt.v1.pair-h"
+/// BLAKE3 derive-key context prefix for joiner CPace confirmation MAC.
+pub const PAIRING_CPACE_CONFIRM_JOINER: str = "deadbolt.v1.pair-j"
+/// Maximum UTF-8 byte length of `QrPayload.relay_hint`.
+pub const PAIRING_MAX_RELAY_HINT_LEN: u64 = 128
+/// Number of decimal digits in a pairing SAS code (`0..=9` each).
+pub const PAIRING_SAS_LEN: u64 = 6
+
+/// Decoded 1-scan QR pairing payload (D6).
+pub struct QrPayload {
+    version: u8,
+    psk: [u8; 32],
+    room_id: [u8; 16],
+    relay_hint: str,
+    host_pk_hash: [u8; 32],
+}
+
+/// Pairing protocol branch.
+@derive(Copy, Eq, Show)
+pub enum PairingMode {
+    NoiseQr,
+    CpaceCode,
+}
+
+/// Pairing state-machine lifecycle phase.
+@derive(Copy, Eq, Show)
+pub enum PairingPhase {
+    Init,
+    AwaitMsg,
+    AwaitConfirm,
+    Completed,
+    Failed,
+}
+
+/// Verified outcome emitted once a pairing handshake finishes.
+@derive(Copy)
+pub struct PairingResult {
+    handshake_hash: [u8; 32],
+    sas: [u8; 6],
+    peer_static_pk: Option<[u8; 32]>,
+}
+
+/// Host-side (responder) pairing state machine for `Noise_XXpsk0` and `CPace`.
+/// Call `pr_host_wipe` when finished or on abort.
+pub struct PairingHost {
+    mode: PairingMode,
+    phase: PairingPhase,
+    room_id: [u8; 16],
+    priv noise: Option<db_crypto.NoiseHandshake>,
+    priv cpace: Option<db_crypto.CpaceState>,
+    priv cpace_msg: [u8; 32],
+    priv cpace_confirm_key: [u8; 32],
+    priv handshake_hash: [u8; 32],
+}
+
+/// Joiner-side (initiator) pairing state machine for `Noise_XXpsk0` and `CPace`.
+/// Call `pr_joiner_wipe` when finished or on abort.
+pub struct PairingJoiner {
+    mode: PairingMode,
+    phase: PairingPhase,
+    room_id: [u8; 16],
+    priv noise: Option<db_crypto.NoiseHandshake>,
+    priv cpace: Option<db_crypto.CpaceState>,
+    priv cpace_msg: [u8; 32],
+    priv expected_host_pk_hash: Option<[u8; 32]>,
+    priv handshake_hash: [u8; 32],
+}
+
+// TODO(wave-2b): encode `"dbpair1:" || b64url_nopad(version[1] || u16_le(|relay_hint|) || relay_hint
+// || room_id[16] || psk[32] || host_pk_hash[32])`. Reject `version != PAIRING_VERSION` or
+// `relay_hint.len() > PAIRING_MAX_RELAY_HINT_LEN` with `.InvalidParam`.
+pub fn pr_qr_encode(payload: QrPayload) -> str fails { SyncError } {
+    let _ = payload
+    fail .Unwired
+}
+
+// TODO(wave-2b): decode a `"dbpair1:..."` QR string. Reject bad prefix, invalid base64url,
+// padding `=`, non-zero trailing pad bits, wrong version, `relay_hint.len() > 128`,
+// invalid UTF-8, truncation, or trailing bytes with `.InvalidFormat`.
+pub fn pr_qr_decode(encoded: str) -> QrPayload fails { SyncError } {
+    let _ = encoded
+    fail .Unwired
+}
+
+// TODO(wave-2b): derive a 6-digit SAS code (each byte in `0..=9`, big-endian decimal digits of
+// `u64_le(blake3_derive_key(PAIRING_SAS_DOMAIN, handshake_hash)[0..8]) % 1_000_000`).
+pub fn pr_sas_code(handshake_hash: [u8; 32]) -> [u8; 6] fails { SyncError } {
+    let _ = handshake_hash
+    fail .Unwired
+}
+
+// TODO(wave-2b): initialize a host-side `Noise_XXpsk0` responder bound to `PAIRING_PROLOGUE || room_id`.
+pub fn pr_host_init_qr(
+    room_id: [u8; 16],
+    psk: [u8; 32],
+    static_sk: [u8; 32],
+    ephemeral_sk: [u8; 32],
+) -> PairingHost fails { SyncError } {
+    let _ = room_id
+    let _ = psk
+    let _ = static_sk
+    let _ = ephemeral_sk
+    fail .Unwired
+}
+
+// TODO(wave-2b): initialize a joiner-side `Noise_XXpsk0` initiator, emit empty-payload msg 0
+// (`-> psk, e`), and record `expected_host_pk_hash` for verification on msg 1.
+pub fn pr_joiner_init_qr(
+    room_id: [u8; 16],
+    psk: [u8; 32],
+    expected_host_pk_hash: [u8; 32],
+    static_sk: [u8; 32],
+    ephemeral_sk: [u8; 32],
+) -> (PairingJoiner, Vec<u8>) fails { SyncError } {
+    let _ = room_id
+    let _ = psk
+    let _ = expected_host_pk_hash
+    let _ = static_sk
+    let _ = ephemeral_sk
+    fail .Unwired
+}
+
+// TODO(wave-2b): initialize a host-side `CPace` responder (`sid = room_id`, `prs = code`).
+// Reject empty `code` with `.InvalidParam`.
+pub fn pr_host_init_cpace(
+    room_id: [u8; 16],
+    code: [u8],
+    ephemeral_scalar: [u8; 32],
+) -> PairingHost fails { SyncError } {
+    let _ = room_id
+    let _ = code
+    let _ = ephemeral_scalar
+    fail .Unwired
+}
+
+// TODO(wave-2b): initialize a joiner-side `CPace` initiator and return `(joiner, Y_a[32])`.
+// Reject empty `code` with `.InvalidParam`.
+pub fn pr_joiner_init_cpace(
+    room_id: [u8; 16],
+    code: [u8],
+    ephemeral_scalar: [u8; 32],
+) -> (PairingJoiner, Vec<u8>) fails { SyncError } {
+    let _ = room_id
+    let _ = code
+    let _ = ephemeral_scalar
+    fail .Unwired
+}
+
+// TODO(wave-2b): advance `host` with one incoming message, returning `(outbound, result)`.
+// On any crypto/MAC error, wipe secret state, set `phase = .Failed`, and fail `.Crypto`.
+pub fn pr_host_step(
+    mut host: PairingHost,
+    incoming: [u8],
+) -> (Option<Vec<u8>>, Option<PairingResult>) fails { SyncError } {
+    let _ = host
+    let _ = incoming
+    fail .Unwired
+}
+
+// TODO(wave-2b): advance `joiner` with one incoming message, returning `(outbound, result)`.
+// In `NoiseQr`, verify `ct_eq(blake3_hash(remote_static), expected_host_pk_hash)` before emitting
+// msg 2. On any crypto/MAC/pin mismatch, wipe secret state, set `phase = .Failed`, and fail `.Crypto`.
+pub fn pr_joiner_step(
+    mut joiner: PairingJoiner,
+    incoming: [u8],
+) -> (Option<Vec<u8>>, Option<PairingResult>) fails { SyncError } {
+    let _ = joiner
+    let _ = incoming
+    fail .Unwired
+}
+
+// TODO(wave-2b): wipe all secret material inside `host` and set `phase = .Failed` unless completed.
+pub fn pr_host_wipe(mut host: PairingHost) {
+    let _ = host
+}
+
+// TODO(wave-2b): wipe all secret material inside `joiner` and set `phase = .Failed` unless completed.
+pub fn pr_joiner_wipe(mut joiner: PairingJoiner) {
+    let _ = joiner
+}

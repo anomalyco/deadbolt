@@ -521,3 +521,192 @@ Signed delta entries and an in-memory DAG/chain index with equivocation detectio
   - **Parent check:** every `p` in `entry.parents` must already be in `seen` (else `.MissingParent`).
   - Inserts `hash` into sorted `seen`, inserts `(author, seq, hash)` into sorted `by_author_seq`, updates `tips` for `author`, removes `prev` (if any) and every `p` in `parents` from `heads`, inserts `hash` into sorted `heads`, and returns `hash`.
 - `log_index_heads(idx) -> Vec<BlobHash> fails { VaultError }`, `log_index_contains(idx, hash) -> bool fails { VaultError }`, `log_index_author_tip(idx, author) -> Option<LogAuthorTip> fails { VaultError }`, `log_index_len(idx) -> u64 fails { VaultError }`.
+
+## 4. `pkg/db_store` (namespace `db_store`)
+
+Local immutable storage over `std.sys.Fs` (`caps: [.Fs]`, `test_caps: [.Fs]`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto` (`caps: []`), `db_vault` (`caps: []`). Production code uses `std.os.SyncMode.Stable` (`F_FULLFSYNC` on Darwin, `fsync` on Linux/BSD) and `std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))`; tests run deterministically with `provide { std.sys.Fs = std.sys.MemFs } { ... }`.
+
+### 4.1 Store Types, Constants & Path Helpers (`spine.blood`, locked)
+
+```blood
+pub const WAL_MAGIC: [u8; 4] = [0x44, 0x57, 0x41, 0x4c]  // "DWAL"
+pub const PACK_MAGIC: [u8; 4] = [0x44, 0x50, 0x41, 0x4b] // "DPAK"
+pub const HEAD_MAGIC: [u8; 4] = [0x44, 0x48, 0x45, 0x44] // "DHED"
+pub const STORE_VERSION: u8 = 1u8
+
+@derive(Copy, Eq, Show)
+pub enum StoreError {
+    Unwired, Io, Corrupt, Rollback, NotFound, Truncated,
+    AlreadyExists, InvalidParam, BadSignature, BadVersion, Vault, Crypto,
+}
+
+pub struct LocalHead {
+    version: u8,
+    vault_id: db_vault.VaultId,
+    seq: u64,
+    epoch_id: db_vault.EpochId,
+    pack_gen: u64,
+    wal_seg: u64,
+    wal_offset: u64,
+    tips: Vec<db_vault.BlobHash>,
+    signer: db_vault.DeviceId,
+    sig: [u8; 64],
+}
+```
+
+Live path helpers (trailing `/` trimmed from `root`; `"/"` preserved; `""` yields relative paths; numeric suffixes are plain base-10 `u64`; hashes are 64 lowercase hex chars sharded by their first byte `<xx>`):
+- `wal_path(root: str, seg: u64) -> str` — `<root>/wal/seg-<seg>.log`
+- `pack_path(root: str, gen: u64) -> str` — `<root>/packs/gen-<gen>.pack`
+- `object_path(root: str, hash: db_vault.BlobHash) -> str` — `<root>/objects/<xx>/<hex>.obj`
+- `blob_path(root: str, hash: db_vault.BlobHash) -> str` — `<root>/blobs/<xx>/<hex>.blob`
+- `head_path(root: str, seq: u64) -> str` — `<root>/heads/head-<seq>.signed`
+
+### 4.2 Framed WAL (`wal.blood`, prefix `wal_`, D4 — Wave 2b)
+
+- Constants: `WAL_HEADER_LEN = 8`, `WAL_TAG_LEN = 8`, `WAL_OVERHEAD_LEN = 16`, `WAL_MAX_RECORD_LEN = 32 * 1024 * 1024`.
+- Wire layout (LE integers): `WAL_MAGIC[4] || u32_le(len) || payload || blake3_hash(WAL_MAGIC || u32_le(len) || payload)[0..8]`.
+- `WalScanResult { records: Vec<Vec<u8>>, valid_offset: u64, truncated: bool }`.
+- `wal_encode_record(payload: [u8]) -> Vec<u8> fails { StoreError }` — rejects `payload.len() > WAL_MAX_RECORD_LEN` (`.InvalidParam`); maps crypto errors to `.Crypto`.
+- `wal_decode_record(bytes: [u8]) -> Vec<u8> fails { StoreError }` — single exact frame; rejects short input (`.Truncated`), bad magic / `len > WAL_MAX_RECORD_LEN` / trailing bytes / checksum mismatch via `db_crypto.ct_eq` (`.Corrupt`).
+- `wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError }` — scans consecutive frames from offset 0; stops cleanly at the first incomplete, oversized, or corrupt frame without failing, setting `valid_offset` to the end of the last valid record and `truncated = (valid_offset < bytes.len())`.
+
+### 4.3 Compacted Checkpoint Pack (`pack.blood`, prefix `pk_`, D4 — Wave 2b)
+
+- Constants: `PACK_HEADER_LEN = 100`, `PACK_INDEX_ENTRY_LEN = 40`, `PACK_DIGEST_LEN = 32`, `PACK_MAX_ENTRIES = 1_000_000`.
+- Types: `PackEntry { item_id: [u8; 16], sealed_overview: Vec<u8>, sealed_detail: Vec<u8> }`, `PackOverview { item_id: [u8; 16], sealed_overview: Vec<u8> }`, `PackFile { version: u8, vault_id: VaultId, epoch_id: EpochId, pack_gen: u64, entries: Vec<PackEntry> }`, `PackOverviewSet { version: u8, vault_id: VaultId, epoch_id: EpochId, pack_gen: u64, overviews: Vec<PackOverview> }`.
+- Canonical wire layout (LE integers; entries strictly ascending by `item_id[16]`):
+  - Header (100 B): `PACK_MAGIC[4] || version[1] || reserved[3] (zeros) || vault_id[32] || epoch_id[32] || u64_le(pack_gen) || u32_le(n) || u64_le(ov_region_len) || u64_le(dt_region_len)`.
+  - Index table (`n * 40` B): `(item_id[16] || u64_le(ov_off) || u32_le(ov_len) || u64_le(dt_off) || u32_le(dt_len))...` (contiguous offsets starting at 0 in each region).
+  - Overview region (`ov_region_len` B) + `overview_digest[32] = blake3_hash(header || index || overview_region)`.
+  - Detail region (`dt_region_len` B) + `pack_digest[32] = blake3_hash(header || index || overview_region || overview_digest || detail_region)`.
+- `pack_encode(pack: PackFile) -> Vec<u8> fails { StoreError }` — rejects wrong version (`.BadVersion`), `n > PACK_MAX_ENTRIES`, unsorted/duplicate `item_id`, or envelope length `> u32::MAX` (`.InvalidParam`).
+- `pack_decode(bytes: [u8]) -> PackFile fails { StoreError }` — verifies header, magic, version, zero reserved bytes, exact length (no trailing bytes; short -> `.Truncated`), sorted unique `item_id`s, contiguous offsets, `overview_digest`, and `pack_digest`.
+- `pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError }` — zero-KDF overview-only reader (accepts either a full pack or a prefix ending at `overview_digest`). Verifies header, index table, contiguous overview offsets, and `overview_digest`. Must **never** slice, copy, hash, or decode the detail region or `pack_digest`.
+
+### 4.4 Signed `LocalHead` (`head.blood`, prefix `hd_`, D4 — Wave 2b)
+
+- Constants: `HEAD_SIG_DOMAIN = "deadbolt.v1.local-head"`, `HEAD_SIG_LEN = 64`.
+- Canonical unsigned bytes (`head_canonical_bytes`): `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32] || u64_le(pack_gen) || u64_le(wal_seg) || u64_le(wal_offset) || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]`.
+- `head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError }` (rejects `|tips| > u32::MAX` with `.InvalidParam`).
+- `head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError }` — signs `blake3_derive_key(HEAD_SIG_DOMAIN, canonical)` via `db_crypto.ed25519_sign`; wipes digest.
+- `head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }` — checks `version == STORE_VERSION` (`.BadVersion`), strictly ascending unique `tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify` (`.BadSignature`); wipes digest.
+- `head_encode(head: LocalHead) -> Vec<u8> fails { StoreError }` — checks `version` (`.BadVersion`) and strictly ascending unique `tips` (`.InvalidParam`), returns `canonical || sig[64]`.
+- `head_decode(bytes: [u8]) -> LocalHead fails { StoreError }` — rejects short input (`.Truncated`), wrong magic / unsorted or duplicate `tips` / trailing bytes (`.Corrupt`), and bad version (`.BadVersion`).
+- `head_check_monotonic(prev_seq: u64, next_seq: u64) fails { StoreError }` — requires `next_seq > prev_seq`, else `.Rollback`.
+
+### 4.5 Local Store (`store.blood`, prefix `str_`, D4 — Wave 2b)
+
+All functions declare `needs { std.sys.Fs } fails { StoreError }` and map `IoKind.NotFound` -> `.NotFound`, `IoKind.Exists` -> `.AlreadyExists` (except CAS idempotent puts below), and other IO errors -> `.Io`.
+- `StoreHandle { root: str }`.
+- `store_init(root: str) -> StoreHandle` — rejects empty `root` (`.InvalidParam`), trims trailing slashes (preserving `"/"`), creates `wal`, `packs`, `objects`, `blobs`, `heads` via `make_dir_all`, and flushes each via `sync_dir_os`. Idempotent on reopen.
+- `store_put_object(store, data: [u8]) -> BlobHash` / `store_put_blob(store, data: [u8]) -> BlobHash` — computes `hash = BlobHash { bytes: blake3_hash(data)? }`, ensures shard dir exists, opens `CreateNew`, calls `write_all`, `sync(fd, std.os.SyncMode.Stable)`, `close`, `sync_dir_os(shard_dir)`. If `IoKind.Exists`, reads existing file and returns `hash` idempotently iff its BLAKE3 matches (else `.Corrupt`).
+- `store_get_object(store, hash) -> Vec<u8>` / `store_get_blob(store, hash) -> Vec<u8>` — reads file (`.NotFound` if absent) and verifies `ct_eq(blake3_hash(bytes)?, hash.bytes)` (else `.Corrupt`).
+- `store_has_object(store, hash) -> bool` — returns `std.sys.Fs.exists(object_path(store.root, hash))`.
+- `store_append_wal(store, seg: u64, payload: [u8]) -> u64` — encodes via `wal_encode_record`, opens `OpenHow.Append`, `write_all`, `sync(fd, std.os.SyncMode.Stable)`, queries `size(fd)`, `close`, calls `sync_dir_os(wal_dir)`, returns new byte offset.
+- `store_read_wal(store, seg: u64) -> WalScanResult` — reads segment (`.NotFound` if absent) and runs `wal_scan_records`.
+- `store_write_pack(store, pack: PackFile)` — encodes via `pack_encode`, writes write-once (`OpenHow.CreateNew`, failing `.AlreadyExists` if present) with `SyncMode.Stable` + `sync_dir_os(packs_dir)`.
+- `store_read_pack(store, gen: u64) -> PackFile` — reads pack (`.NotFound` if absent) and runs `pack_decode`.
+- `store_write_head(store, head: LocalHead)` — encodes via `head_encode`, writes write-once (`OpenHow.CreateNew`, failing `.AlreadyExists` if present) with `SyncMode.Stable` + `sync_dir_os(heads_dir)`.
+- `store_load_latest_head(store, signer_ed_pk: [u8; 32]) -> Option<LocalHead>` — lists `heads/`, parses every `head-<u64>.signed` file, runs `head_decode` + verifies `head.seq == filename_seq` + runs `head_verify(head, signer_ed_pk)`, ignores torn/corrupt/bad-signature files, and returns the highest valid `seq` (or `.None`).
+
+## 5. `pkg/db_sync` (namespace `db_sync`)
+
+Pure-Blood sync protocol primitives (`caps: []`, `test_caps: []`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto` (`caps: []`), `db_vault` (`caps: []`).
+
+### 5.1 Sync Types & Constants (`spine.blood`, locked)
+
+```blood
+pub const MAILBOX_CHUNK_PAYLOAD_MAX: u64 = 64512
+pub const MAILBOX_OBJECT_MAX: u64 = 18 * 1024 * 1024
+pub const MAILBOX_DEFAULT_CAP: u64 = 32 * 1024 * 1024
+pub const MAILBOX_TTL_SECS: u64 = 14 * 86400
+pub const RBSR_FANOUT: u64 = 16
+pub const RBSR_LEAF_THRESHOLD: u64 = 32
+
+@derive(Copy, Eq, Show)
+pub enum SyncError {
+    Unwired, InvalidParam, InvalidFormat, TooLarge, QuotaExceeded, Expired, Crypto, Vault,
+}
+```
+
+### 5.2 16-ary RBSR (`rbsr.blood`, prefix `rbsr_`, D5 — Wave 2b)
+
+- Constant: `RBSR_FP_DOMAIN = "deadbolt.v1.rbsr-fp"`.
+- Types: `RbsrRange { lower: BlobHash, upper: Option<BlobHash> }` (half-open `[lower, upper)`; `upper = .None` is `+infinity`), `RbsrPayload { Fingerprint { hash: [u8; 32] }, IdList { ids: Vec<BlobHash> } }`, `RbsrEntry { range: RbsrRange, payload: RbsrPayload }`, `RbsrMsg { entries: Vec<RbsrEntry> }`.
+- `rbsr_fingerprint(sorted_ids: [BlobHash]) -> [u8; 32] fails { SyncError }` — rejects unsorted/duplicate IDs (`.InvalidParam`); returns `blake3_derive_key(RBSR_FP_DOMAIN, u64_le(n) || id_0 || ... || id_{n-1})`.
+- `rbsr_init(local_sorted_ids: [BlobHash]) -> RbsrMsg fails { SyncError }` — rejects unsorted/duplicate IDs (`.InvalidParam`); emits one entry over `[[0; 32], .None)` as `.IdList` if `len <= RBSR_LEAF_THRESHOLD`, else `.Fingerprint`.
+- `rbsr_step(local_sorted_ids: [BlobHash], incoming: RbsrMsg) -> (RbsrMsg, Vec<BlobHash>, Vec<RbsrRange>) fails { SyncError }`:
+  - Rejects unsorted/duplicate `local_sorted_ids` (`.InvalidParam`).
+  - Rejects invalid (`upper <= lower`), overlapping, or unsorted `incoming.entries`, and unsorted/duplicate/out-of-range `IdList` entries (`.InvalidFormat`).
+  - Matching `.Fingerprint`: emit nothing (reconciled).
+  - Mismatching `.Fingerprint`: if `|local_sub| <= RBSR_LEAF_THRESHOLD`, emit `.IdList(local_sub)`; else split into `RBSR_FANOUT` (16) contiguous `.Fingerprint` sub-ranges at quantile pivots `local_sub[(i * len) / 16]` (`i = 1..16`).
+  - `.IdList(peer_ids)`: emit no follow-up entry; append `local_sub \ peer_ids` to `have_missing_ids` and append singleton ranges `[id, succ(id))` (big-endian +1; `succ([0xff; 32]) = .None`) for `peer_ids \ local_sub` to `want_ranges`.
+
+### 5.3 Blind Mailbox Ring (`mailbox.blood`, prefix `mb_`, D5 — Wave 2b)
+
+- Constant: `MAILBOX_MAX_INFLIGHT_PER_SENDER = 2`.
+- Types: `ChunkFrame`, `MailboxEntry`, `MailboxInflight`, `MailboxRing`.
+- `mb_split_object(sender: DeviceId, data: [u8]) -> Vec<ChunkFrame> fails { SyncError }` — rejects `data.len() > MAILBOX_OBJECT_MAX` (`.TooLarge`); computes `object_id = BlobHash { bytes: blake3_hash(data)? }`; splits into `MAILBOX_CHUNK_PAYLOAD_MAX`-byte chunks (empty `data` -> 1 chunk with `total_chunks = 1, total_len = 0, payload = []`).
+- `mb_ring_new(cap_bytes: u64, ttl_secs: u64) -> MailboxRing fails { SyncError }` — rejects `cap_bytes == 0 || ttl_secs == 0` (`.InvalidParam`); sets `next_seq = 1, floor_seq = 0, resync_hint = false`.
+- `mb_ring_push_chunk(mut ring: MailboxRing, frame: ChunkFrame, now_secs: u64) -> Option<u64> fails { SyncError }`:
+  1. Evict expired committed entries and inflight uploads (`now_secs >= created_at + ttl_secs`, saturating). Expired committed entries advance `floor_seq` and set sticky `resync_hint = true`.
+  2. If `frame.total_len > MAILBOX_OBJECT_MAX || frame.total_len > ring.cap_bytes`, set sticky `resync_hint = true` and fail `.TooLarge`.
+  3. Validate `total_chunks >= 1`, `chunk_index < total_chunks`, expected `total_chunks = ceil(max(total_len, 1) / MAILBOX_CHUNK_PAYLOAD_MAX)`, and exact per-chunk payload length (`.InvalidFormat`).
+  4. If `frame.object_id` is already committed in `entries`, return `.Some(existing.seq)` idempotently.
+  5. Single-chunk (`total_chunks == 1`) bypasses inflight slots; multi-chunk enforces `<= 2` concurrent incomplete uploads per `sender` (`.QuotaExceeded`), verifies consistent `(total_chunks, total_len)`, and allows idempotent byte-equal duplicate chunks (conflicting bytes -> `.InvalidFormat`).
+  6. On final chunk, verify `ct_eq(blake3_hash(data)?, object_id.bytes)` (`.InvalidFormat`), remove inflight slot, run object-atomic `drop_oldest` FIFO eviction of committed entries (updating `used_bytes`, `floor_seq`, and setting sticky `resync_hint = true`) until `used_bytes + data.len() <= cap_bytes` (where `used_bytes` includes committed + inflight bytes; if still over cap due to other inflight uploads, fail `.QuotaExceeded`), append `MailboxEntry` with `seq = next_seq`, increment `next_seq`, return `.Some(seq)`.
+- `mb_ring_pull_since(ring: MailboxRing, since_seq: u64, limit: u64) -> Vec<MailboxEntry> fails { SyncError }` — returns up to `limit` cloned entries with `seq > since_seq` in ascending order.
+- `mb_ring_ack(mut ring: MailboxRing, up_to_seq: u64) -> u64 fails { SyncError }` — removes committed entries with `seq <= up_to_seq`, updates `used_bytes`, advances `floor_seq` without setting `resync_hint`, returns removed count.
+- `mb_ring_has_gap(ring: MailboxRing, since_seq: u64) -> bool fails { SyncError }` — returns `ring.resync_hint || since_seq < ring.floor_seq`.
+
+### 5.4 Pairing (`pairing.blood`, prefix `pr_`, D6 — Wave 2b)
+
+- Constants: `PAIRING_VERSION = 1u8`, `PAIRING_QR_PREFIX = "dbpair1:"`, `PAIRING_PROLOGUE = "deadbolt.v1.pair-prologue"`, `PAIRING_SAS_DOMAIN = "deadbolt.v1.pair-sas"`, `PAIRING_CPACE_HASH_DOMAIN = "deadbolt.v1.pair-cpace-h"`, `PAIRING_CPACE_CONFIRM_HOST = "deadbolt.v1.pair-h"`, `PAIRING_CPACE_CONFIRM_JOINER = "deadbolt.v1.pair-j"`, `PAIRING_MAX_RELAY_HINT_LEN = 128`, `PAIRING_SAS_LEN = 6`.
+- Types: `QrPayload`, `PairingMode { NoiseQr, CpaceCode }`, `PairingPhase { Init, AwaitMsg, AwaitConfirm, Completed, Failed }`, `PairingResult { handshake_hash: [u8; 32], sas: [u8; 6], peer_static_pk: Option<[u8; 32]> }`, `PairingHost`, `PairingJoiner`.
+- `pr_qr_encode(payload: QrPayload) -> str fails { SyncError }` — `"dbpair1:" || b64url_nopad(version[1] || u16_le(|relay_hint|) || relay_hint || room_id[16] || psk[32] || host_pk_hash[32])`. Rejects `version != 1` or `relay_hint.len() > 128` (`.InvalidParam`).
+- `pr_qr_decode(encoded: str) -> QrPayload fails { SyncError }` — strict unpadded RFC 4648 §5 base64url decode after `"dbpair1:"`; rejects bad prefix, `=` padding, non-zero trailing bits, invalid chars, wrong version, oversize/non-UTF-8 `relay_hint`, truncation, or trailing bytes (`.InvalidFormat`).
+- `pr_sas_code(handshake_hash: [u8; 32]) -> [u8; 6] fails { SyncError }` — `d = blake3_derive_key(PAIRING_SAS_DOMAIN, handshake_hash)`, `n = u64_le(d[0..8]) % 1_000_000`, returns 6 big-endian decimal digits in `0..=9`.
+- Unified 3-message state machine (`Joiner -> Host -> Joiner -> Host`):
+  - `pr_host_init_qr`, `pr_joiner_init_qr`: wraps `Noise_XXpsk0` with `prologue = PAIRING_PROLOGUE || room_id[16]`, empty msg payloads. Joiner verifies `ct_eq(blake3_hash(remote_static), expected_host_pk_hash)` before sending msg 2.
+  - `pr_host_init_cpace`, `pr_joiner_init_cpace`: wraps `db_crypto.cpace_*` (`sid = room_id`, `prs = code`, rejecting empty `code` with `.InvalidParam`). Msg 0 is `Y_a[32]`; msg 1 is `Y_b[32] || mac_h[32]`; msg 2 is `mac_j[32]`, where `h = blake3_derive_key(PAIRING_CPACE_HASH_DOMAIN, room_id || Y_a || Y_b || ISK)`, `mac_h = blake3_keyed(ISK[0..32], PAIRING_CPACE_CONFIRM_HOST || h)`, `mac_j = blake3_keyed(ISK[0..32], PAIRING_CPACE_CONFIRM_JOINER || h)`.
+  - `pr_host_step(mut host, incoming: [u8]) -> (Option<Vec<u8>>, Option<PairingResult>) fails { SyncError }`
+  - `pr_joiner_step(mut joiner, incoming: [u8]) -> (Option<Vec<u8>>, Option<PairingResult>) fails { SyncError }`
+  - `pr_host_wipe(mut host)`, `pr_joiner_wipe(mut joiner)` — wipes all Noise/CPace/MAC secrets; any error in `step` wipes secrets, sets `phase = .Failed`, and fails `.Crypto` (or `.InvalidFormat` for malformed framing / wrong phase).
+
+## 6. `pkg/db_broker` (namespace `db_broker`)
+
+Pure-Blood agent capability broker (`caps: []`, `test_caps: []`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto` (`caps: []`), `db_vault` (`caps: []`). **Invariant (D7, P14):** intentionally defines **no** raw-secret export variant or function anywhere in the package.
+
+### 6.1 Broker Types & Constants (`spine.blood`, locked)
+
+```blood
+pub const BROKER_HANDLE_LEN: u64 = 16
+pub const BROKER_PEER_TAG_LEN: u64 = 16
+pub const BROKER_PEER_TAG_DOMAIN: str = "deadbolt.v1.broker-peer-tag"
+pub const BROKER_DEFAULT_AUDIT_CAP: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub enum BrokerError {
+    Unwired, InvalidHandle, Expired, Exhausted, Unauthorized, Conflicted, InvalidParam, AuditFull,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CapScope {
+    SignSsh, SignPasskey, InjectHttpHeader, InjectEnv, TokenExchange,
+}
+
+// PeerId { bytes: [u8; 32] } and CapHandle { id: [u8; 16] } derive Copy and implement std.Eq via ct_eq.
+pub struct CapPolicy { scope: CapScope, target: str, expires_at: u64, max_uses: u32, require_approval: bool }
+pub struct AuditEvent { seq: u64, timestamp: u64, peer_tag: [u8; 16], scope: CapScope, allowed: bool, reason: str }
+```
+
+### 6.2 Broker State & Operations (`broker.blood`, prefix `brk_`, D7 — Wave 2b)
+
+- `CapGrant`, `BrokerState`.
+- `brk_new(audit_cap: u64) -> BrokerState fails { BrokerError }` — rejects `audit_cap == 0` (`.InvalidParam`); initializes `next_audit_seq = 1`.
+- `brk_issue(mut state, handle_id: [u8; 16], peer: PeerId, policy: CapPolicy, approved: bool, now: u64) -> CapHandle fails { BrokerError }` — rejects all-zero `handle_id`, empty `policy.target`, `policy.max_uses == 0`, or `policy.expires_at <= now` (`.InvalidParam`); rejects duplicate `handle_id` (`.Conflicted`); if `policy.require_approval && !approved`, fails `.Unauthorized` without storing the grant.
+- `brk_use(mut state, handle: CapHandle, peer: PeerId, scope: CapScope, target: str, now: u64) fails { BrokerError }` — checks `audit.len() >= audit_cap` **first** (`.AuditFull`, fail-closed). Computes `peer_tag = blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)[0..16]`. Checks existence/non-revoked (`.InvalidHandle`), peer/scope/target/approval (`.Unauthorized`), `now < policy.expires_at` (`.Expired`), and `uses_left > 0` (`.Exhausted`). On success decrements `uses_left`. Appends an `AuditEvent` (monotonic `seq`, `timestamp = now`, `peer_tag`, `scope`, `allowed`, `reason`) on every decision (allowed or denied).
+- `brk_revoke(mut state, handle: CapHandle) fails { BrokerError }` — revokes active grant matching `handle` (else `.InvalidHandle`).
+- `brk_revoke_peer(mut state, peer: PeerId) -> u64 fails { BrokerError }` — revokes all active grants for `peer`, returning count revoked.
+- `brk_prune_expired(mut state, now: u64) -> u64 fails { BrokerError }` — removes expired (`now >= expires_at`), revoked, or exhausted (`uses_left == 0`) grants, returning count removed.
+- `brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerError }` — returns cloned `AuditEvent`s in ascending `seq` order.

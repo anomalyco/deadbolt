@@ -1,0 +1,114 @@
+/// Write-once, ciphertext-addressed local store over `std.sys.Fs` with `SyncMode.Stable`
+/// and `sync_dir_os` durability ordering (Wave 2b hole `store`, prefix `str_`).
+/// See `INTERFACE.md` §4.5 and `docs/ARCHITECTURE.md` (D4, P10).
+namespace db_store;
+
+/// Handle identifying an initialized local store root directory.
+pub struct StoreHandle {
+    root: str,
+}
+
+// TODO(wave-2b): reject empty `root` (`.InvalidParam`), trim trailing slashes (preserving `"/"`),
+// create `root` and subdirs `wal`, `packs`, `objects`, `blobs`, `heads` via `make_dir_all`,
+// flush them via `std.sys.Fs.sync_dir_os`, and return `StoreHandle`. Idempotent on reopen.
+pub fn store_init(root: str) -> StoreHandle needs { std.sys.Fs } fails { StoreError } {
+    let _ = root
+    fail .Unwired
+}
+
+// TODO(wave-2b): compute `hash = BlobHash { bytes: blake3_hash(data)? }`, ensure shard dir exists,
+// write write-once to `object_path` via `OpenHow.CreateNew` + `write_all` +
+// `sync(fd, std.os.SyncMode.Stable)` + `close` + `sync_dir_os(shard_dir)`.
+// If `IoKind.Exists`, read existing file and return `hash` idempotently iff its BLAKE3 matches
+// (else `.Corrupt`).
+pub fn store_put_object(store: StoreHandle, data: [u8]) -> db_vault.BlobHash needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2b): read `object_path(store.root, hash)` (mapping missing to `.NotFound`) and
+// verify `ct_eq(blake3_hash(bytes)?, hash.bytes)` (else `.Corrupt`).
+pub fn store_get_object(store: StoreHandle, hash: db_vault.BlobHash) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = hash
+    fail .Unwired
+}
+
+// TODO(wave-2b): return `std.sys.Fs.exists(object_path(store.root, hash))`, mapping IO errors to `.Io`.
+pub fn store_has_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = hash
+    fail .Unwired
+}
+
+// TODO(wave-2b): compute `hash = BlobHash { bytes: blake3_hash(data)? }`, write write-once to
+// `blob_path` with `SyncMode.Stable` + `sync_dir_os(shard_dir)`.
+// If `IoKind.Exists`, verify existing digest matches and return `hash` (else `.Corrupt`).
+pub fn store_put_blob(store: StoreHandle, data: [u8]) -> db_vault.BlobHash needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2b): read `blob_path(store.root, hash)` (mapping missing to `.NotFound`) and
+// verify `ct_eq(blake3_hash(bytes)?, hash.bytes)` (else `.Corrupt`).
+pub fn store_get_blob(store: StoreHandle, hash: db_vault.BlobHash) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = hash
+    fail .Unwired
+}
+
+// TODO(wave-2b): encode `payload` via `wal_encode_record`, open `wal_path(store.root, seg)` with
+// `OpenHow.Append`, `write_all`, `sync(fd, std.os.SyncMode.Stable)`, read new `size(fd)`,
+// `close`, sync `wal/` via `sync_dir_os`, and return the new byte offset.
+pub fn store_append_wal(store: StoreHandle, seg: u64, payload: [u8]) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = seg
+    let _ = payload
+    fail .Unwired
+}
+
+// TODO(wave-2b): read `wal_path(store.root, seg)` (`.NotFound` if absent) and return `wal_scan_records`.
+pub fn store_read_wal(store: StoreHandle, seg: u64) -> WalScanResult needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = seg
+    fail .Unwired
+}
+
+// TODO(wave-2b): encode `pack` via `pack_encode` and write write-once (`OpenHow.CreateNew`) to
+// `pack_path(store.root, pack.pack_gen)` — fail `.AlreadyExists` if present — with
+// `sync(fd, std.os.SyncMode.Stable)`, `close`, and `sync_dir_os(packs_dir)`.
+pub fn store_write_pack(store: StoreHandle, pack: PackFile) needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = pack
+    fail .Unwired
+}
+
+// TODO(wave-2b): read `pack_path(store.root, gen)` (`.NotFound` if absent) and return `pack_decode`.
+pub fn store_read_pack(store: StoreHandle, gen: u64) -> PackFile needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = gen
+    fail .Unwired
+}
+
+// TODO(wave-2b): encode `head` via `head_encode` and write write-once (`OpenHow.CreateNew`) to
+// `head_path(store.root, head.seq)` — fail `.AlreadyExists` if present — with
+// `sync(fd, std.os.SyncMode.Stable)`, `close`, and `sync_dir_os(heads_dir)`.
+pub fn store_write_head(store: StoreHandle, head: LocalHead) needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = head
+    fail .Unwired
+}
+
+// TODO(wave-2b): list `heads/`, parse every `head-<u64>.signed` regular file, decode with
+// `head_decode`, require `head.seq == filename_seq`, verify with `head_verify(head, signer_ed_pk)`,
+// skip torn/corrupt/bad-sig files, and return the valid `LocalHead` with highest `seq` (or `.None`).
+pub fn store_load_latest_head(
+    store: StoreHandle,
+    signer_ed_pk: [u8; 32],
+) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+    let _ = store
+    let _ = signer_ed_pk
+    fail .Unwired
+}

@@ -1,0 +1,65 @@
+/// 16-ary Range-Based Set Reconciliation (RBSR) over sorted 32-byte `BlobHash` IDs
+/// (Wave 2b hole `rbsr`, prefix `rbsr_`).
+/// See `INTERFACE.md` §5.2 and `docs/ARCHITECTURE.md` (D5, P11).
+namespace db_sync;
+
+/// BLAKE3 derive-key context for RBSR range fingerprints.
+pub const RBSR_FP_DOMAIN: str = "deadbolt.v1.rbsr-fp"
+
+/// Half-open lexicographic interval `[lower, upper)` over 256-bit `BlobHash` IDs.
+/// `upper = .None` denotes unbounded top (`+infinity`), including `[0xff; 32]`.
+@derive(Copy, Eq)
+pub struct RbsrRange {
+    lower: db_vault.BlobHash,
+    upper: Option<db_vault.BlobHash>,
+}
+
+/// Payload attached to one RBSR range entry.
+pub enum RbsrPayload {
+    Fingerprint { hash: [u8; 32] },
+    IdList { ids: Vec<db_vault.BlobHash> },
+}
+
+/// One reconciled range and its fingerprint or explicit sorted ID list.
+pub struct RbsrEntry {
+    range: RbsrRange,
+    payload: RbsrPayload,
+}
+
+/// Single RBSR protocol message containing strictly ascending, disjoint `entries`.
+pub struct RbsrMsg {
+    entries: Vec<RbsrEntry>,
+}
+
+// TODO(wave-2b): verify `sorted_ids` is strictly ascending (else `.InvalidParam`) and return
+// `blake3_derive_key(RBSR_FP_DOMAIN, u64_le(n) || id_0 || ... || id_{n-1})`.
+pub fn rbsr_fingerprint(sorted_ids: [db_vault.BlobHash]) -> [u8; 32] fails { SyncError } {
+    let _ = sorted_ids
+    fail .Unwired
+}
+
+// TODO(wave-2b): verify `local_sorted_ids` is strictly ascending (else `.InvalidParam`) and emit
+// a single-entry `RbsrMsg` covering `[0..inf)`: `.IdList` if `len <= RBSR_LEAF_THRESHOLD`,
+// otherwise `.Fingerprint`.
+pub fn rbsr_init(local_sorted_ids: [db_vault.BlobHash]) -> RbsrMsg fails { SyncError } {
+    let _ = local_sorted_ids
+    fail .Unwired
+}
+
+// TODO(wave-2b): advance one RBSR step against `incoming`, returning
+// `(next_msg, have_missing_ids, want_ranges)`. See `INTERFACE.md` §5.2 for exact rules:
+// - Reject unsorted `local_sorted_ids` (`.InvalidParam`) and invalid/overlapping/unsorted
+//   `incoming.entries` or out-of-range/unsorted `IdList` items (`.InvalidFormat`).
+// - Matching `Fingerprint`: drop (reconciled).
+// - Mismatching `Fingerprint`: emit `.IdList(local_sub)` when `|local_sub| <= RBSR_LEAF_THRESHOLD`,
+//   else split into `RBSR_FANOUT` (16) contiguous `Fingerprint` sub-ranges at local quantile pivots.
+// - `IdList(peer_ids)`: emit no reply; append `local_sub \ peer_ids` to `have_missing_ids` and
+//   singleton `[id, succ(id))` ranges for `peer_ids \ local_sub` to `want_ranges`.
+pub fn rbsr_step(
+    local_sorted_ids: [db_vault.BlobHash],
+    incoming: RbsrMsg,
+) -> (RbsrMsg, Vec<db_vault.BlobHash>, Vec<RbsrRange>) fails { SyncError } {
+    let _ = local_sorted_ids
+    let _ = incoming
+    fail .Unwired
+}

@@ -1,0 +1,102 @@
+/// Capability grant table, fail-closed authorization checks, revocation, pruning,
+/// and bounded audit log (Wave 2b hole `broker`, prefix `brk_`).
+/// Intentionally exposes NO raw-secret export function (D7, P14).
+/// See `INTERFACE.md` §6.2 and `docs/ARCHITECTURE.md` (D7, P14).
+namespace db_broker;
+
+/// One active or revoked capability grant tracked by `BrokerState`.
+pub struct CapGrant {
+    handle: CapHandle,
+    peer: PeerId,
+    policy: CapPolicy,
+    uses_left: u32,
+    approved: bool,
+    revoked: bool,
+}
+
+/// In-memory pure capability broker state and bounded append-only audit log.
+pub struct BrokerState {
+    audit_cap: u64,
+    next_audit_seq: u64,
+    priv grants: Vec<CapGrant>,
+    priv audit: Vec<AuditEvent>,
+}
+
+// TODO(wave-2b): construct an empty `BrokerState` (`next_audit_seq = 1`).
+// Reject `audit_cap == 0` with `.InvalidParam`.
+pub fn brk_new(audit_cap: u64) -> BrokerState fails { BrokerError } {
+    let _ = audit_cap
+    fail .Unwired
+}
+
+// TODO(wave-2b): issue a capability grant for caller-supplied `handle_id`.
+// Reject all-zero `handle_id`, empty `policy.target`, `policy.max_uses == 0`, or
+// `policy.expires_at <= now` with `.InvalidParam`. Reject duplicate `handle_id` with `.Conflicted`.
+// If `policy.require_approval && !approved`, fail `.Unauthorized` without storing the grant.
+pub fn brk_issue(
+    mut state: BrokerState,
+    handle_id: [u8; 16],
+    peer: PeerId,
+    policy: CapPolicy,
+    approved: bool,
+    now: u64,
+) -> CapHandle fails { BrokerError } {
+    let _ = state
+    let _ = handle_id
+    let _ = peer
+    let _ = policy
+    let _ = approved
+    let _ = now
+    fail .Unwired
+}
+
+// TODO(wave-2b): authorize and consume one use of `handle`.
+// Fail closed with `.AuditFull` if `audit.len() >= audit_cap` before making any decision.
+// Otherwise check handle existence/non-revoked (`.InvalidHandle`), peer/scope/target/approval
+// (`.Unauthorized`), `now < policy.expires_at` (`.Expired`), and `uses_left > 0` (`.Exhausted`).
+// Decrement `uses_left` on success and append an `AuditEvent` on every decision (allowed or denied).
+pub fn brk_use(
+    mut state: BrokerState,
+    handle: CapHandle,
+    peer: PeerId,
+    scope: CapScope,
+    target: str,
+    now: u64,
+) fails { BrokerError } {
+    let _ = state
+    let _ = handle
+    let _ = peer
+    let _ = scope
+    let _ = target
+    let _ = now
+    fail .Unwired
+}
+
+// TODO(wave-2b): revoke the active grant matching `handle` (fail `.InvalidHandle` if missing or
+// already revoked).
+pub fn brk_revoke(mut state: BrokerState, handle: CapHandle) fails { BrokerError } {
+    let _ = state
+    let _ = handle
+    fail .Unwired
+}
+
+// TODO(wave-2b): revoke all active grants belonging to `peer` and return the count revoked.
+pub fn brk_revoke_peer(mut state: BrokerState, peer: PeerId) -> u64 fails { BrokerError } {
+    let _ = state
+    let _ = peer
+    fail .Unwired
+}
+
+// TODO(wave-2b): remove grants that are expired (`now >= policy.expires_at`), revoked, or
+// exhausted (`uses_left == 0`), and return the count removed.
+pub fn brk_prune_expired(mut state: BrokerState, now: u64) -> u64 fails { BrokerError } {
+    let _ = state
+    let _ = now
+    fail .Unwired
+}
+
+// TODO(wave-2b): return a cloned copy of all recorded `AuditEvent`s in ascending `seq` order.
+pub fn brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerError } {
+    let _ = state
+    fail .Unwired
+}

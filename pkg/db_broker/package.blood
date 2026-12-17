@@ -1,0 +1,15 @@
+/// Pure-Blood Deadbolt v1 agent capability broker (no raw-secret export surface).
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_broker"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+        Dep { name: "db_vault", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_broker", include: ["pkg/db_broker/*.blood"], exclude: ["pkg/db_broker/*_tests.blood"] }
+        Batch { name: "db_broker-tests", marks: [.Leaf], include: ["pkg/db_broker/*_tests.blood"] }
+    ]
+}

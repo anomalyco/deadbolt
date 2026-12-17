@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/tls", "pkg/db_crypto", "pkg/db_vault", "apps/deadbolt"]
-    default: ["pkg/db_crypto", "pkg/db_vault", "apps/deadbolt"]
+    members: ["pkg/tls", "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "apps/deadbolt"]
+    default: ["pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "apps/deadbolt"]
 }

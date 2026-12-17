@@ -1,7 +1,7 @@
 /// Blood Deadbolt CLI (`deadbolt.main`).
 namespace deadbolt;
 
-pub const VERSION: str = "0.0.0-wave2a"
+pub const VERSION: str = "0.0.0-wave2b"
 
 priv fn run_selftest() -> bool {
     if db_vault.VAULT_VERSION != 1u8 || db_vault.PADME_FLOOR != 256 {

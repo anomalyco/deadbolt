@@ -1,0 +1,69 @@
+/// Immutable compacted checkpoint pack encoding, decoding, and zero-KDF overview-only reads
+/// (Wave 2b hole `pack`, prefix `pk_`).
+/// See `INTERFACE.md` §4.3 and `docs/ARCHITECTURE.md` (D4, P12).
+namespace db_store;
+
+/// Fixed byte length of the pack header (100 bytes).
+pub const PACK_HEADER_LEN: u64 = 100
+/// Fixed byte length of one entry in the overview index table (40 bytes).
+pub const PACK_INDEX_ENTRY_LEN: u64 = 40
+/// Byte length of the BLAKE3 digest trailers (`overview_digest` and `pack_digest`).
+pub const PACK_DIGEST_LEN: u64 = 32
+/// Maximum number of items in a single pack file.
+pub const PACK_MAX_ENTRIES: u64 = 1_000_000
+
+/// One compacted vault item storing pre-sealed overview and detail ciphertext envelopes.
+pub struct PackEntry {
+    item_id: [u8; 16],
+    sealed_overview: Vec<u8>,
+    sealed_detail: Vec<u8>,
+}
+
+/// Overview-only projection returned by `pack_read_overviews` without touching sealed details.
+pub struct PackOverview {
+    item_id: [u8; 16],
+    sealed_overview: Vec<u8>,
+}
+
+/// Complete decoded checkpoint pack (entries strictly ascending by `item_id`).
+pub struct PackFile {
+    version: u8,
+    vault_id: db_vault.VaultId,
+    epoch_id: db_vault.EpochId,
+    pack_gen: u64,
+    entries: Vec<PackEntry>,
+}
+
+/// Overview-only decoded checkpoint pack (overviews strictly ascending by `item_id`).
+pub struct PackOverviewSet {
+    version: u8,
+    vault_id: db_vault.VaultId,
+    epoch_id: db_vault.EpochId,
+    pack_gen: u64,
+    overviews: Vec<PackOverview>,
+}
+
+// TODO(wave-2b): canonically encode `pack` matching `INTERFACE.md` §4.3:
+// `header[100] || index[n*40] || overview_region || overview_digest[32] || detail_region || pack_digest[32]`.
+// Reject `version != STORE_VERSION` (`.BadVersion`), `entries.len() > PACK_MAX_ENTRIES`,
+// unsorted/duplicate `item_id`, or envelope length `> u32::MAX` (`.InvalidParam`).
+pub fn pack_encode(pack: PackFile) -> Vec<u8> fails { StoreError } {
+    let _ = pack
+    fail .Unwired
+}
+
+// TODO(wave-2b): strictly decode a full checkpoint pack.
+// Verify magic, reserved zero bytes, exact total length, strictly ascending unique `item_id`s,
+// exact contiguous region offsets, `overview_digest`, and `pack_digest` (no trailing bytes).
+pub fn pack_decode(bytes: [u8]) -> PackFile fails { StoreError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-2b): zero-KDF overview-only read of a checkpoint pack (or its prefix through `overview_digest`).
+// Verify header, reserved bytes, index table, contiguous overview offsets, and `overview_digest`.
+// NEVER slice, copy, hash, or decode the sealed details region or `pack_digest`.
+pub fn pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError } {
+    let _ = bytes
+    fail .Unwired
+}

@@ -1,0 +1,59 @@
+/// Canonical encoding, Ed25519 signing/verification, and monotonic sequence checks
+/// for `LocalHead` (Wave 2b hole `head`, prefix `hd_`).
+/// See `INTERFACE.md` §4.4 and `docs/ARCHITECTURE.md` (D4, P6, P10).
+namespace db_store;
+
+/// BLAKE3 derive-key context for `LocalHead` signature digest.
+pub const HEAD_SIG_DOMAIN: str = "deadbolt.v1.local-head"
+/// Byte length of the trailing Ed25519 signature.
+pub const HEAD_SIG_LEN: u64 = 64
+
+// TODO(wave-2b): emit unsigned canonical bytes for `head` (excluding `sig`):
+// `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32]
+//  || u64_le(pack_gen) || u64_le(wal_seg) || u64_le(wal_offset)
+//  || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]`.
+// Reject `tips.len() > u32::MAX` with `.InvalidParam`.
+pub fn head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError } {
+    let _ = head
+    fail .Unwired
+}
+
+// TODO(wave-2b): compute `digest = blake3_derive_key(HEAD_SIG_DOMAIN, head_canonical_bytes(head)?)`,
+// set `head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)`, and wipe `digest` via `wipe_bytes`.
+pub fn head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError } {
+    let _ = head
+    let _ = signer_ed_seed
+    fail .Unwired
+}
+
+// TODO(wave-2b): verify `head.version == STORE_VERSION` (`.BadVersion`), strictly ascending unique
+// `head.tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify(signer_ed_pk, digest, head.sig)`
+// (`.BadSignature`). Wipe `digest` before returning.
+pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError } {
+    let _ = head
+    let _ = signer_ed_pk
+    fail .Unwired
+}
+
+// TODO(wave-2b): encode `head_canonical_bytes(head)? || head.sig[64]`.
+// Reject `head.version != STORE_VERSION` (`.BadVersion`) and unsorted/duplicate `tips` (`.InvalidParam`).
+pub fn head_encode(head: LocalHead) -> Vec<u8> fails { StoreError } {
+    let _ = head
+    fail .Unwired
+}
+
+// TODO(wave-2b): strictly decode `LocalHead` from `bytes`.
+// Reject short input (`.Truncated`), wrong magic / unsorted or duplicate `tips` / trailing bytes
+// (`.Corrupt`), and `version != STORE_VERSION` (`.BadVersion`).
+pub fn head_decode(bytes: [u8]) -> LocalHead fails { StoreError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-2b): enforce strict monotonic head sequence advancement (`next_seq > prev_seq`).
+// Fail with `.Rollback` when `next_seq <= prev_seq`.
+pub fn head_check_monotonic(prev_seq: u64, next_seq: u64) fails { StoreError } {
+    let _ = prev_seq
+    let _ = next_seq
+    fail .Unwired
+}
