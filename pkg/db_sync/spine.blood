@@ -1,19 +1,59 @@
-/// Locked Wave 2b spine for `db_sync`: errors and mailbox/RBSR protocol constants.
+/// Locked Wave 3a spine for `db_sync`: unified sync constants, roles, pins, and errors.
 /// See `INTERFACE.md` §5 and `docs/ARCHITECTURE.md` (D5, D6, P11).
 namespace db_sync;
 
-/// Maximum payload bytes per chunked mailbox frame (63 KiB).
-pub const MAILBOX_CHUNK_PAYLOAD_MAX: u64 = 64512
-/// Maximum single object size accepted by the mailbox (18 MiB).
-pub const MAILBOX_OBJECT_MAX: u64 = 18 * 1024 * 1024
-/// Default per-epoch mailbox ring capacity (32 MiB).
-pub const MAILBOX_DEFAULT_CAP: u64 = 32 * 1024 * 1024
-/// Default mailbox entry TTL in seconds (14 days).
-pub const MAILBOX_TTL_SECS: u64 = 14 * 86400
+/// Unified sync wire protocol version (pinned to 1).
+pub const SYNC_VERSION: u8 = 1u8
+/// Maximum payload bytes per UDP sync chunk frame (1,200 B).
+pub const SYNC_UDP_CHUNK_MAX: u64 = 1200u64
+/// Maximum payload bytes per WebSocket/TCP sync chunk frame (63 KiB).
+pub const SYNC_WS_CHUNK_MAX: u64 = 64512u64
+/// Maximum single object size accepted by sync (18 MiB).
+pub const SYNC_MAX_OBJECT: u64 = 18 * 1024 * 1024u64
+/// Default per-route blind-node byte quota (32 MiB).
+pub const SYNC_DEFAULT_QUOTA: u64 = 32 * 1024 * 1024u64
+/// Default maximum routes tracked by an in-memory `BlindNodeState`.
+pub const SYNC_DEFAULT_MAX_ROUTES: u64 = 1024u64
+/// Maximum concurrent incomplete multi-chunk uploads allowed per route.
+pub const SYNC_MAX_INFLIGHT_PER_ROUTE: u64 = 2u64
+/// Maximum pin entries carried in one `PinListResp` or stored per route.
+pub const SYNC_MAX_PINS: u64 = 64u64
+/// Maximum `BlobHash` hints carried in one `Have` message.
+pub const SYNC_MAX_HAVE: u64 = 256u64
+/// Maximum range entries carried in one RBSR message.
+pub const SYNC_MAX_RBSR_RANGES: u64 = 256u64
+/// Maximum explicit `BlobHash` IDs carried in one RBSR `.IdList` entry.
+pub const SYNC_MAX_RBSR_IDS: u64 = 64u64
 /// Branching factor for 16-ary Range-Based Set Reconciliation (D5).
-pub const RBSR_FANOUT: u64 = 16
+pub const RBSR_FANOUT: u64 = 16u64
 /// Maximum items in a range emitted as an explicit ID list instead of splitting.
-pub const RBSR_LEAF_THRESHOLD: u64 = 32
+pub const RBSR_LEAF_THRESHOLD: u64 = 32u64
+
+/// Node role announced in `SyncMsg.Hello`.
+@derive(Copy, Eq, Show)
+pub enum NodeRole {
+    Member,
+    Blind,
+}
+
+/// Kind of pinned slot stored by a `BlindNode`.
+/// `Manifest` and `Recovery` require `admin_pin_token`; `Head` and `Pack` require `write_token`.
+@derive(Copy, Eq, Show)
+pub enum PinKind {
+    Head,
+    Pack,
+    Manifest,
+    Recovery,
+}
+
+/// One pinned ciphertext blob slot on a `BlindNode`.
+@derive(Copy, Eq)
+pub struct PinEntry {
+    kind: PinKind,
+    hash: db_vault.BlobHash,
+    seq: u64,
+    size: u64,
+}
 
 @derive(Copy, Eq, Show)
 pub enum SyncError {
@@ -23,6 +63,10 @@ pub enum SyncError {
     TooLarge,
     QuotaExceeded,
     Expired,
+    Unauthorized,
+    NotFound,
+    HashMismatch,
+    Replay,
     Crypto,
     Vault,
 }

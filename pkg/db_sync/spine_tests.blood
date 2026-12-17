@@ -1,4 +1,4 @@
-/// Tests for `db_sync` spine constants and Wave 2b `.Unwired` negative controls.
+/// Tests for `db_sync` spine constants and remaining Wave 3d `pairing` `.Unwired` controls.
 namespace db_sync;
 
 priv fn syp_is_unwired(res: Result<bool, SyncError>) -> bool {
@@ -9,64 +9,29 @@ priv fn syp_is_unwired(res: Result<bool, SyncError>) -> bool {
 }
 
 test "syp_constants" {
-    assert MAILBOX_CHUNK_PAYLOAD_MAX == 64512
-    assert MAILBOX_OBJECT_MAX == 18 * 1024 * 1024
-    assert MAILBOX_DEFAULT_CAP == 32 * 1024 * 1024
-    assert MAILBOX_TTL_SECS == 14 * 86400
-    assert RBSR_FANOUT == 16
-    assert RBSR_LEAF_THRESHOLD == 32
-    assert MAILBOX_MAX_INFLIGHT_PER_SENDER == 2
+    assert SYNC_VERSION == 1u8
+    assert SYNC_UDP_CHUNK_MAX == 1200u64
+    assert SYNC_WS_CHUNK_MAX == 64512u64
+    assert SYNC_MAX_OBJECT == 18 * 1024 * 1024u64
+    assert SYNC_DEFAULT_QUOTA == 32 * 1024 * 1024u64
+    assert SYNC_MAX_INFLIGHT_PER_ROUTE == 2u64
+    assert SYNC_MAX_PINS == 64u64
+    assert SYNC_MAX_HAVE == 256u64
+    assert SYNC_MAX_RBSR_RANGES == 256u64
+    assert SYNC_MAX_RBSR_IDS == 64u64
+    assert RBSR_FANOUT == 16u64
+    assert RBSR_LEAF_THRESHOLD == 32u64
     assert PAIRING_VERSION == 1u8
     assert PAIRING_SAS_LEN == 6
     assert PAIRING_MAX_RELAY_HINT_LEN == 128
 }
 
-// Wave 2b negative controls: remove each section as its Wave 2b hole lands.
-test "syp_wave2b_stubs_fail_with_unwired" {
+// Remaining Wave 3d negative controls for `pairing.blood`.
+test "syp_pairing_stubs_fail_with_unwired" {
     let empty: [u8] = b""
-    let did = db_vault.DeviceId { bytes: [0x01; 32] }
-    let bh = db_vault.BlobHash { bytes: [0x02; 32] }
-    let ids: Vec<db_vault.BlobHash> = []
-    let k32: [u8; 32] = [0x11; 32]
-    let room: [u8; 16] = [0x22; 16]
+    let k32: [u8; 32] = [0x11u8; 32]
+    let room: [u8; 16] = [0x22u8; 16]
 
-    // rbsr
-    let rng = RbsrRange { lower: bh, upper: .None }
-    let msg = RbsrMsg { entries: [RbsrEntry { range: rng, payload: RbsrPayload.Fingerprint { hash: [0; 32] } }] }
-    assert syp_is_unwired(try { let _ = rbsr_fingerprint(ids.view_of())?; true })
-    assert syp_is_unwired(try { let _ = rbsr_init(ids.view_of())?; true })
-    assert syp_is_unwired(try {
-        let (_m, _have, _want) = rbsr_step(ids.view_of(), msg)?
-        true
-    })
-
-    // mailbox
-    let frame = ChunkFrame {
-        sender: did,
-        object_id: bh,
-        chunk_index: 0,
-        total_chunks: 1,
-        total_len: 0,
-        payload: [],
-    }
-    let ring = MailboxRing {
-        cap_bytes: MAILBOX_DEFAULT_CAP,
-        ttl_secs: MAILBOX_TTL_SECS,
-        used_bytes: 0,
-        next_seq: 1,
-        floor_seq: 0,
-        resync_hint: false,
-        entries: [],
-        inflight: [],
-    }
-    assert syp_is_unwired(try { let _ = mb_split_object(did, empty)?; true })
-    assert syp_is_unwired(try { let _ = mb_ring_new(MAILBOX_DEFAULT_CAP, MAILBOX_TTL_SECS)?; true })
-    assert syp_is_unwired(try { let _ = mb_ring_push_chunk(mut ring, frame, 0)?; true })
-    assert syp_is_unwired(try { let _ = mb_ring_pull_since(ring, 0, 10)?; true })
-    assert syp_is_unwired(try { let _ = mb_ring_ack(mut ring, 0)?; true })
-    assert syp_is_unwired(try { let _ = mb_ring_has_gap(ring, 0)?; true })
-
-    // pairing
     let qr = QrPayload {
         version: PAIRING_VERSION,
         psk: k32,
@@ -80,9 +45,9 @@ test "syp_wave2b_stubs_fail_with_unwired" {
         room_id: room,
         noise: .None,
         cpace: .None,
-        cpace_msg: [0; 32],
-        cpace_confirm_key: [0; 32],
-        handshake_hash: [0; 32],
+        cpace_msg: [0u8; 32],
+        cpace_confirm_key: [0u8; 32],
+        handshake_hash: [0u8; 32],
     }
     let joiner = PairingJoiner {
         mode: PairingMode.NoiseQr,
@@ -90,9 +55,9 @@ test "syp_wave2b_stubs_fail_with_unwired" {
         room_id: room,
         noise: .None,
         cpace: .None,
-        cpace_msg: [0; 32],
+        cpace_msg: [0u8; 32],
         expected_host_pk_hash: .Some(k32),
-        handshake_hash: [0; 32],
+        handshake_hash: [0u8; 32],
     }
     assert syp_is_unwired(try { let _ = pr_qr_encode(qr)?; true })
     assert syp_is_unwired(try { let _ = pr_qr_decode("dbpair1:")?; true })

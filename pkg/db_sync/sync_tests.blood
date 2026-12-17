@@ -1,0 +1,772 @@
+/// Wave 3a sync tests: 16-ary RBSR, `sync_wire` codec, lossy/reordered/forged 2-peer
+/// `NoiseDatagram` sync convergence, and `BlindNode` quota/pin/replay/zero-overlap tests
+/// (prefix `st_`).
+namespace db_sync;
+
+priv fn st_a32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { out[i] = v }
+    out
+}
+
+priv fn st_a16(v: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = v }
+    out
+}
+
+priv fn st_hash_u64(n: u64) -> db_vault.BlobHash fails { SyncError } {
+    let b: [u8; 8] = [0u8; 8]
+    for i: u64 in 0..8 { b[i] = ((n >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
+    let d = try { db_crypto.blake3_hash(b)? } catch { _ => fail .Crypto }
+    db_vault.BlobHash { bytes: d }
+}
+
+priv fn st_make_blob(seed: u64, size: u64) -> (db_vault.BlobHash, Vec<u8>) fails { SyncError } {
+    let data: Vec<u8> = Vec.with_capacity(size)
+    let x = seed ^ 0x9e37_79b9_7f4a_7c15u64
+    let i: u64 = 0u64
+    while i < size {
+        x = x ^ (x << 13u32)
+        x = x ^ (x >> 7u32)
+        x = x ^ (x << 17u32)
+        data.push((x & 0xffu64).to_u8())
+        i += 1u64
+    }
+    let d = try { db_crypto.blake3_hash(data.view_of())? } catch { _ => fail .Crypto }
+    (db_vault.BlobHash { bytes: d }, data)
+}
+
+priv fn st_sort_hashes(mut xs: Vec<db_vault.BlobHash>) {
+    let i: u64 = 1u64
+    while i < xs.len() {
+        let j = i
+        while j > 0u64 && rbsr_cmp_hash(xs[j - 1u64], xs[j]) > 0i32 {
+            let t = xs[j - 1u64]
+            xs[j - 1u64] = xs[j]
+            xs[j] = t
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn st_contains(xs: [db_vault.BlobHash], h: db_vault.BlobHash) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == h { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn st_push_unique(mut xs: Vec<db_vault.BlobHash>, h: db_vault.BlobHash) {
+    if !st_contains(xs.view_of(), h) {
+        xs.push(h)
+    }
+}
+
+priv fn st_run_rbsr(
+    a: [db_vault.BlobHash],
+    b: [db_vault.BlobHash],
+) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>, u64) fails { SyncError } {
+    let a_only: Vec<db_vault.BlobHash> = []
+    let b_only: Vec<db_vault.BlobHash> = []
+    let msg = rbsr_init(a)?
+    let to_b = true
+    let rounds: u64 = 0u64
+    while msg.entries.len() > 0u64 && rounds < 32u64 {
+        rounds += 1u64
+        if to_b {
+            let res = rbsr_step(b, msg)?
+            for i: u64 in 0..res.peer_missing.len() { st_push_unique(mut b_only, res.peer_missing[i]) }
+            for i: u64 in 0..res.we_want.len() { st_push_unique(mut a_only, res.we_want[i]) }
+            msg = res.next
+            to_b = false
+        } else {
+            let res = rbsr_step(a, msg)?
+            for i: u64 in 0..res.peer_missing.len() { st_push_unique(mut a_only, res.peer_missing[i]) }
+            for i: u64 in 0..res.we_want.len() { st_push_unique(mut b_only, res.we_want[i]) }
+            msg = res.next
+            to_b = true
+        }
+    }
+    assert msg.entries.len() == 0u64
+    st_sort_hashes(mut a_only)
+    st_sort_hashes(mut b_only)
+    (a_only, b_only, rounds)
+}
+
+priv fn st_hashes_eq(a: [db_vault.BlobHash], b: [db_vault.BlobHash]) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() {
+        if !(a[i] == b[i]) { return false }
+    }
+    true
+}
+
+priv fn st_bytes_eq(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && db_crypto.ct_eq(a, b)
+}
+
+test "st_rbsr_convergence_cases" {
+    // Identical 200 items -> 1 round, empty diff.
+    let s200: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..200 { s200.push(st_hash_u64(i)?) }
+    st_sort_hashes(mut s200)
+    let (ao0, bo0, r0) = st_run_rbsr(s200.view_of(), s200.view_of())?
+    assert ao0.len() == 0 && bo0.len() == 0 && r0 == 1u64
+
+    // 1 diff in 200.
+    let s201: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..200 { s201.push(s200[i]) }
+    let extra = st_hash_u64(9999u64)?
+    s201.push(extra)
+    st_sort_hashes(mut s201)
+    let (ao1, bo1, r1) = st_run_rbsr(s200.view_of(), s201.view_of())?
+    assert ao1.len() == 0 && bo1.len() == 1 && bo1[0] == extra && r1 <= 6u64
+
+    // Disjoint 100 + 100.
+    let left: Vec<db_vault.BlobHash> = []
+    let right: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..100 { left.push(st_hash_u64(1000u64 + i)?) }
+    for i: u64 in 0..100 { right.push(st_hash_u64(2000u64 + i)?) }
+    st_sort_hashes(mut left)
+    st_sort_hashes(mut right)
+    let (ao2, bo2, r2) = st_run_rbsr(left.view_of(), right.view_of())?
+    assert st_hashes_eq(ao2.view_of(), left.view_of())
+    assert st_hashes_eq(bo2.view_of(), right.view_of())
+    assert r2 <= 8u64
+
+    // Empty vs 50.
+    let empty: Vec<db_vault.BlobHash> = []
+    let s50: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..50 { s50.push(st_hash_u64(5000u64 + i)?) }
+    st_sort_hashes(mut s50)
+    let (ao3, bo3, r3) = st_run_rbsr(empty.view_of(), s50.view_of())?
+    assert ao3.len() == 0 && st_hashes_eq(bo3.view_of(), s50.view_of()) && r3 <= 6u64
+
+    // Unsorted / duplicate rejected.
+    let bad: Vec<db_vault.BlobHash> = [s50[1], s50[0]]
+    assert (try { let _ = rbsr_init(bad.view_of())?; false } catch { e => e == SyncError.InvalidParam })
+    let dup: Vec<db_vault.BlobHash> = [s50[0], s50[0]]
+    assert (try { rbsr_validate_sorted(dup.view_of())?; false } catch { e => e == SyncError.InvalidParam })
+}
+
+test "st_wire_roundtrip_and_rejects" {
+    let h1 = st_hash_u64(1u64)?
+    let h2 = st_hash_u64(2u64)?
+    let pin = PinEntry { kind: PinKind.Manifest, hash: h1, seq: 7u64, size: 123u64 }
+    let rmsg = RbsrMsg {
+        entries: [
+            RbsrEntry {
+                range: RbsrRange { lower: db_vault.BlobHash { bytes: [0u8; 32] }, upper: Option.Some { value: h2 } },
+                payload: RbsrPayload.Fingerprint { count: 42u64, hash: st_a32(0x33u8) },
+            },
+            RbsrEntry {
+                range: RbsrRange { lower: h2, upper: Option.None },
+                payload: RbsrPayload.IdList { ids: [h2] },
+            },
+        ],
+    }
+
+    let payload: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+    let e_hello = sync_msg_encode(SyncMsg.Hello { version: SYNC_VERSION, role: NodeRole.Blind, route_id: st_a32(0x11u8), conn_nonce: st_a16(0x22u8) })?
+    assert (match sync_msg_decode(e_hello.view_of())? {
+        SyncMsg.Hello { version, role, route_id, conn_nonce } =>
+            version == 1u8 && role == NodeRole.Blind && db_crypto.ct_eq(route_id, st_a32(0x11u8)) && db_crypto.ct_eq(conn_nonce, st_a16(0x22u8)),
+        _ => false,
+    })
+
+    let e_plr = sync_msg_encode(SyncMsg.PinListReq)?
+    assert (sync_msg_decode(e_plr.view_of())? is SyncMsg.PinListReq)
+
+    let e_plp = sync_msg_encode(SyncMsg.PinListResp { pins: [pin] })?
+    assert (match sync_msg_decode(e_plp.view_of())? {
+        SyncMsg.PinListResp { pins } => pins.len() == 1 && pins[0] == pin,
+        _ => false,
+    })
+
+    let e_ps = sync_msg_encode(SyncMsg.PinSet { msg_seq: 9u64, entry: pin, mac: st_a32(0x44u8) })?
+    assert (match sync_msg_decode(e_ps.view_of())? {
+        SyncMsg.PinSet { msg_seq, entry, mac } => msg_seq == 9u64 && entry == pin && db_crypto.ct_eq(mac, st_a32(0x44u8)),
+        _ => false,
+    })
+
+    let e_rq = sync_msg_encode(SyncMsg.RbsrReq { msg: move rmsg })?
+    assert (match sync_msg_decode(e_rq.view_of())? {
+        SyncMsg.RbsrReq { msg } => msg.entries.len() == 2,
+        _ => false,
+    })
+
+    let e_rp = sync_msg_encode(SyncMsg.RbsrResp { msg: RbsrMsg { entries: [] } })?
+    assert (match sync_msg_decode(e_rp.view_of())? {
+        SyncMsg.RbsrResp { msg } => msg.entries.len() == 0,
+        _ => false,
+    })
+
+    let e_hv = sync_msg_encode(SyncMsg.Have { hashes: [h1, h2] })?
+    assert (match sync_msg_decode(e_hv.view_of())? {
+        SyncMsg.Have { hashes } => hashes.len() == 2 && hashes[0] == h1 && hashes[1] == h2,
+        _ => false,
+    })
+
+    let e_fq = sync_msg_encode(SyncMsg.FetchReq { hash: h1, offset: 1200u64, len: 600u32 })?
+    assert (match sync_msg_decode(e_fq.view_of())? {
+        SyncMsg.FetchReq { hash, offset, len } => hash == h1 && offset == 1200u64 && len == 600u32,
+        _ => false,
+    })
+
+    let e_fp = sync_msg_encode(SyncMsg.FetchResp { hash: h1, offset: 4u64, total_len: 10u64, data: payload.clone() })?
+    assert (match sync_msg_decode(e_fp.view_of())? {
+        SyncMsg.FetchResp { hash, offset, total_len, data } =>
+            hash == h1 && offset == 4u64 && total_len == 10u64 && st_bytes_eq(data.view_of(), payload.view_of()),
+        _ => false,
+    })
+
+    let e_pc = sync_msg_encode(SyncMsg.PushChunk { msg_seq: 3u64, hash: h2, offset: 0u64, total_len: 4u64, data: payload.clone(), mac: st_a32(0x99u8) })?
+    assert (match sync_msg_decode(e_pc.view_of())? {
+        SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, mac } =>
+            msg_seq == 3u64 && hash == h2 && offset == 0u64 && total_len == 4u64
+                && st_bytes_eq(data.view_of(), payload.view_of()) && db_crypto.ct_eq(mac, st_a32(0x99u8)),
+        _ => false,
+    })
+
+    let e_ack = sync_msg_encode(SyncMsg.Ack { msg_seq: 55u64 })?
+    assert (match sync_msg_decode(e_ack.view_of())? {
+        SyncMsg.Ack { msg_seq } => msg_seq == 55u64,
+        _ => false,
+    })
+
+    // Truncation, trailing byte, unknown tag, bad version.
+    assert (try { let _ = sync_msg_decode(b"")?; false } catch { e => e == SyncError.InvalidFormat })
+    assert (try { let _ = sync_msg_decode(e_hello.view_of()[0..e_hello.len() - 1u64])?; false } catch { e => e == SyncError.InvalidFormat })
+    let trail = e_ack.clone()
+    trail.push(0x00u8)
+    assert (try { let _ = sync_msg_decode(trail.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let bad_tag: [u8; 1] = [0x7fu8]
+    assert (try { let _ = sync_msg_decode(bad_tag)?; false } catch { e => e == SyncError.InvalidFormat })
+
+    // Oversized FetchReq length.
+    assert (try {
+        let _ = sync_msg_encode(SyncMsg.FetchReq { hash: h1, offset: 0u64, len: (SYNC_WS_CHUNK_MAX + 1u64).to_u32() })?
+        false
+    } catch { e => e == SyncError.TooLarge })
+}
+
+priv struct StBlob {
+    hash: db_vault.BlobHash,
+    data: Vec<u8>,
+}
+
+priv struct StPartial {
+    hash: db_vault.BlobHash,
+    total_len: u64,
+    next_off: u64,
+    buf: Vec<u8>,
+}
+
+priv struct StPeer {
+    blobs: Vec<StBlob>,
+    want: Vec<db_vault.BlobHash>,
+    partials: Vec<StPartial>,
+}
+
+priv fn st_peer_has(p: StPeer, h: db_vault.BlobHash) -> bool {
+    for i: u64 in 0..p.blobs.len() {
+        if p.blobs[i].hash == h { return true }
+    }
+    false
+}
+
+priv fn st_peer_get(p: StPeer, h: db_vault.BlobHash, off: u64, len: u64) -> Option<(u64, Vec<u8>)> {
+    for i: u64 in 0..p.blobs.len() {
+        if p.blobs[i].hash == h {
+            let total = p.blobs[i].data.len()
+            if off > total { return Option.None }
+            let avail = total - off
+            let take = if len < avail { len } else { avail }
+            let out: Vec<u8> = Vec.with_capacity(take)
+            let v: [u8] = p.blobs[i].data.view_of()
+            out.push_bytes(v[off..off + take])
+            return Option.Some { value: (total, out) }
+        }
+    }
+    Option.None
+}
+
+priv fn st_peer_ids(p: StPeer) -> Vec<db_vault.BlobHash> {
+    let out: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..p.blobs.len() { out.push(p.blobs[i].hash) }
+    st_sort_hashes(mut out)
+    out
+}
+
+priv fn st_peer_add_want(mut p: StPeer, h: db_vault.BlobHash) {
+    if !st_peer_has(p, h) {
+        st_push_unique(mut p.want, h)
+    }
+}
+
+priv fn st_peer_find_partial(p: StPeer, h: db_vault.BlobHash) -> Option<u64> {
+    for i: u64 in 0..p.partials.len() {
+        if p.partials[i].hash == h { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+priv fn st_peer_on_fetch_resp(
+    mut p: StPeer,
+    hash: db_vault.BlobHash,
+    offset: u64,
+    total_len: u64,
+    data: [u8],
+) fails { SyncError } {
+    if st_peer_has(p, hash) { return }
+    let pidx: u64 = match st_peer_find_partial(p, hash) {
+        Option.Some { value: i } => i,
+        Option.None => {
+            if offset != 0u64 { return }
+            let idx = p.partials.len()
+            p.partials.push(StPartial { hash: hash, total_len: total_len, next_off: 0u64, buf: Vec.with_capacity(total_len) })
+            idx
+        }
+    }
+    if p.partials[pidx].total_len != total_len || p.partials[pidx].next_off != offset {
+        return
+    }
+    p.partials[pidx].buf.push_bytes(data)
+    p.partials[pidx].next_off += data.len()
+    if p.partials[pidx].next_off == total_len {
+        let d = try { db_crypto.blake3_hash(p.partials[pidx].buf.view_of())? } catch { _ => fail .Crypto }
+        assert db_crypto.ct_eq(d, hash.bytes)
+        let done_vec = p.partials[pidx].buf.clone()
+        p.blobs.push(StBlob { hash: hash, data: done_vec })
+        // Remove from want.
+        let keep: Vec<db_vault.BlobHash> = []
+        for i: u64 in 0..p.want.len() {
+            if !(p.want[i] == hash) { keep.push(p.want[i]) }
+        }
+        p.want = keep
+    }
+}
+
+priv struct StPacket {
+    to_b: bool,
+    deliver_tick: u64,
+    bytes: Vec<u8>,
+}
+
+priv struct StNet {
+    rng: u64,
+    queue: Vec<StPacket>,
+    dropped: u64,
+    duped: u64,
+    forged: u64,
+}
+
+priv fn st_rand(mut net: StNet) -> u64 {
+    let x = net.rng
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 7u32)
+    x = x ^ (x << 17u32)
+    net.rng = x
+    x
+}
+
+priv fn st_send(
+    mut net: StNet,
+    tick: u64,
+    to_b: bool,
+    mut dg: db_crypto.NoiseDatagram,
+    msg: SyncMsg,
+) fails { SyncError } {
+    let wire = sync_msg_encode(msg)?
+    let pkt = try {
+        db_crypto.noise_dgram_encrypt(mut dg, b"sync-v1", wire.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+    let r = st_rand(mut net)
+    // Deterministic 20% drop.
+    if (r % 5u64) == 0u64 {
+        net.dropped += 1u64
+    } else {
+        // Reorder via 0..3 tick jitter.
+        let delay = (st_rand(mut net) % 4u64)
+        net.queue.push(StPacket { to_b: to_b, deliver_tick: tick + delay, bytes: pkt.clone() })
+        // ~14% duplicate delivery.
+        if (st_rand(mut net) % 7u64) == 0u64 {
+            net.duped += 1u64
+            net.queue.push(StPacket { to_b: to_b, deliver_tick: tick + (st_rand(mut net) % 5u64), bytes: pkt.clone() })
+        }
+    }
+    // Inject a forged MAC packet on 25% of sends.
+    if (st_rand(mut net) % 4u64) == 0u64 && pkt.len() > 10u64 {
+        net.forged += 1u64
+        let bad = pkt.clone()
+        bad[bad.len() - 1u64] = bad[bad.len() - 1u64] ^ 0xffu8
+        bad[1] = bad[1] ^ 0x55u8
+        net.queue.push(StPacket { to_b: to_b, deliver_tick: tick, bytes: bad })
+    }
+}
+
+priv fn st_deliver_due(mut net: StNet, tick: u64) -> Vec<StPacket> {
+    let tmp: Vec<StPacket> = []
+    loop {
+        match try { net.queue.pop()? } {
+            Result.Ok { value: p } => tmp.push(p),
+            Result.Err { .. } => break,
+        }
+    }
+    let due: Vec<StPacket> = []
+    loop {
+        match try { tmp.pop()? } {
+            Result.Ok { value: p } => {
+                if p.deliver_tick <= tick { due.push(p) } else { net.queue.push(p) }
+            }
+            Result.Err { .. } => break,
+        }
+    }
+    due
+}
+
+priv fn st_handle_wire(
+    mut me: StPeer,
+    mut net: StNet,
+    tick: u64,
+    reply_to_b: bool,
+    mut dg: db_crypto.NoiseDatagram,
+    msg: SyncMsg,
+) fails { SyncError } {
+    match msg {
+        SyncMsg.RbsrReq { msg: rmsg } | SyncMsg.RbsrResp { msg: rmsg } => {
+            let ids = st_peer_ids(me)
+            let res = rbsr_step(ids.view_of(), rmsg)?
+            for i: u64 in 0..res.we_want.len() { st_peer_add_want(mut me, res.we_want[i]) }
+            if res.peer_missing.len() > 0u64 {
+                st_send(mut net, tick, reply_to_b, mut dg, SyncMsg.Have { hashes: res.peer_missing })?
+            }
+            if !res.done {
+                st_send(mut net, tick, reply_to_b, mut dg, SyncMsg.RbsrResp { msg: res.next })?
+            }
+        }
+        SyncMsg.Have { hashes } => {
+            for i: u64 in 0..hashes.len() { st_peer_add_want(mut me, hashes[i]) }
+        }
+        SyncMsg.FetchReq { hash, offset, len } => {
+            if st_peer_get(me, hash, offset, len.to_u64()) is Option.Some { value: (total, chunk) } {
+                st_send(mut net, tick, reply_to_b, mut dg, SyncMsg.FetchResp {
+                    hash: hash,
+                    offset: offset,
+                    total_len: total,
+                    data: chunk,
+                })?
+            }
+        }
+        SyncMsg.FetchResp { hash, offset, total_len, data } => {
+            st_peer_on_fetch_resp(mut me, hash, offset, total_len, data.view_of())?
+        }
+        _ => { () }
+    }
+}
+
+priv fn st_drive_fetches(
+    p: StPeer,
+    mut net: StNet,
+    tick: u64,
+    to_b: bool,
+    mut dg: db_crypto.NoiseDatagram,
+) fails { SyncError } {
+    let sent: u64 = 0u64
+    let i: u64 = 0u64
+    while i < p.want.len() && sent < 8u64 {
+        let h = p.want[i]
+        let off: u64 = match st_peer_find_partial(p, h) {
+            Option.Some { value: pi } => p.partials[pi].next_off,
+            Option.None => 0u64,
+        }
+        st_send(mut net, tick, to_b, mut dg, SyncMsg.FetchReq { hash: h, offset: off, len: SYNC_UDP_CHUNK_MAX.to_u32() })?
+        sent += 1u64
+        i += 1u64
+    }
+}
+
+priv fn st_make_dg_pair() -> (db_crypto.NoiseDatagramPair, db_crypto.NoiseDatagramPair) fails { SyncError } {
+    let k_epoch = st_a32(0x7au8)
+    let psk = sync_derive_psk(k_epoch)?
+    let a_sk = st_a32(0x11u8)
+    let a_ek = st_a32(0x12u8)
+    let b_sk = st_a32(0x21u8)
+    let b_ek = st_a32(0x22u8)
+    let b_pk = db_crypto.x25519_public(b_sk)
+
+    let a_hs = try {
+        db_crypto.noise_init_handshake(
+            db_crypto.NoisePattern.IKpsk2,
+            db_crypto.NoiseRole.Initiator,
+            b"deadbolt.v1.sync",
+            a_sk,
+            a_ek,
+            Option.Some { value: b_pk },
+            psk,
+        )?
+    } catch { _ => fail .Crypto }
+    let m0 = try { db_crypto.noise_write_message(mut a_hs, b"")? } catch { _ => fail .Crypto }
+    let acc = try {
+        db_crypto.noise_accept_ikpsk2(b_sk, b_ek, psk, b"deadbolt.v1.sync", m0.view_of())?
+    } catch { _ => fail .Crypto }
+    let m1 = try { db_crypto.noise_write_message(mut acc.hs, b"")? } catch { _ => fail .Crypto }
+    let _ = try { db_crypto.noise_read_message(mut a_hs, m1.view_of())? } catch { _ => fail .Crypto }
+    let dg_a = try { db_crypto.noise_split_datagram(mut a_hs)? } catch { _ => fail .Crypto }
+    let dg_b = try { db_crypto.noise_split_datagram(mut acc.hs)? } catch { _ => fail .Crypto }
+    (dg_a, dg_b)
+}
+
+test "st_lossy_two_peer_noise_datagram_convergence" {
+    let (dg_a, dg_b) = st_make_dg_pair()?
+    defer db_crypto.noise_wipe_datagram_pair(mut dg_a)
+    defer db_crypto.noise_wipe_datagram_pair(mut dg_b)
+
+    let peer_a = StPeer { blobs: [], want: [], partials: [] }
+    let peer_b = StPeer { blobs: [], want: [], partials: [] }
+    let expected: Vec<db_vault.BlobHash> = []
+
+    // 20 shared, 20 A-only (including a 4096 B multi-chunk blob), 20 B-only (including a 4096 B blob).
+    for i: u64 in 0..60 {
+        let sz: u64 = if i == 25u64 || i == 45u64 { 4096u64 } else { 64u64 + (i * 17u64) % 300u64 }
+        let (h, data) = st_make_blob(100u64 + i, sz)?
+        expected.push(h)
+        if i < 40u64 {
+            peer_a.blobs.push(StBlob { hash: h, data: data.clone() })
+        }
+        if i < 20u64 || i >= 40u64 {
+            peer_b.blobs.push(StBlob { hash: h, data: data })
+        }
+    }
+    st_sort_hashes(mut expected)
+
+    let net = StNet { rng: 0xd1b5_4a32_d192_ed03u64, queue: [], dropped: 0u64, duped: 0u64, forged: 0u64 }
+    let rejected_pkts: u64 = 0u64
+
+    let tick: u64 = 0u64
+    while tick < 120u64 {
+        if tick % 10u64 == 0u64 {
+            let a_ids = st_peer_ids(peer_a)
+            let init_msg = rbsr_init(a_ids.view_of())?
+            st_send(mut net, tick, true, mut dg_a.direct, SyncMsg.RbsrReq { msg: init_msg })?
+        }
+        st_drive_fetches(peer_a, mut net, tick, true, mut dg_a.direct)?
+        st_drive_fetches(peer_b, mut net, tick, false, mut dg_b.direct)?
+
+        let due = st_deliver_due(mut net, tick)
+        let di: u64 = 0u64
+        while di < due.len() {
+            let to_b = due[di].to_b
+            let raw: [u8] = due[di].bytes.view_of()
+            if to_b {
+                match try { db_crypto.noise_dgram_decrypt(mut dg_b.direct, b"sync-v1", raw)? } {
+                    Result.Ok { value: pt } => {
+                        let dec = sync_msg_decode(pt.view_of())?
+                        st_handle_wire(mut peer_b, mut net, tick, false, mut dg_b.direct, dec)?
+                    }
+                    Result.Err { .. } => { rejected_pkts += 1u64 }
+                }
+            } else {
+                match try { db_crypto.noise_dgram_decrypt(mut dg_a.direct, b"sync-v1", raw)? } {
+                    Result.Ok { value: pt } => {
+                        let dec = sync_msg_decode(pt.view_of())?
+                        st_handle_wire(mut peer_a, mut net, tick, true, mut dg_a.direct, dec)?
+                    }
+                    Result.Err { .. } => { rejected_pkts += 1u64 }
+                }
+            }
+            di += 1u64
+        }
+        if peer_a.blobs.len() == 60u64 && peer_b.blobs.len() == 60u64 && tick >= 15u64 {
+            break
+        }
+        tick += 1u64
+    }
+
+    assert net.dropped > 0u64
+    assert net.duped > 0u64
+    assert net.forged > 0u64
+    assert rejected_pkts >= net.forged
+    let a_final = st_peer_ids(peer_a)
+    let b_final = st_peer_ids(peer_b)
+    assert st_hashes_eq(a_final.view_of(), expected.view_of())
+    assert st_hashes_eq(b_final.view_of(), expected.view_of())
+}
+
+priv fn st_push_one(
+    mut bn: BlindNodeState,
+    route_id: [u8; 32],
+    nonce: [u8; 16],
+    wtok: [u8; 32],
+    mut last_seq: u64,
+    h: db_vault.BlobHash,
+    data: [u8],
+) fails { SyncError } {
+    let seq = last_seq + 1u64
+    let mac = sync_compute_write_mac(wtok, SYNC_OP_PUSH, route_id, nonce, seq, h, 0u64)?
+    let committed = bn_handle_push(mut bn, route_id, nonce, mut last_seq, seq, h, 0u64, data.len(), data, mac)?
+    assert committed
+}
+
+test "st_blind_node_quota_pins_replay_and_hash" {
+    let k_epoch = st_a32(0x10u8)
+    let k_admin = st_a32(0x20u8)
+    let vid = db_vault.VaultId { bytes: st_a32(0x30u8) }
+    let eid = db_vault.EpochId { bytes: st_a32(0x40u8) }
+    let rid = sync_derive_route_id(k_epoch, vid)?
+    let wtok = sync_derive_write_token(k_epoch, vid)?
+    let atok = sync_derive_admin_pin_token(k_admin, eid)?
+    let nonce = st_a16(0x55u8)
+    let _mk = sync_derive_meta_key(k_epoch)?
+
+    let bn = bn_new(1000u64)
+    defer bn_wipe(mut bn)
+    bn_register_route(mut bn, rid, wtok, atok)?
+    let seq: u64 = 0u64
+
+    // Push pinned Head (200 B) and Manifest (200 B).
+    let (h_head, d_head) = st_make_blob(1u64, 200u64)?
+    let (h_man, d_man) = st_make_blob(2u64, 200u64)?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_head, d_head.view_of())?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_man, d_man.view_of())?
+
+    // Pin Head with write_token succeeds.
+    let head_pin = PinEntry { kind: PinKind.Head, hash: h_head, seq: 1u64, size: 200u64 }
+    let s_hp = seq + 1u64
+    let m_hp = sync_compute_write_mac(wtok, sync_pin_op(PinKind.Head), rid, nonce, s_hp, h_head, 1u64)?
+    bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_hp, head_pin, m_hp)?
+
+    // ReadOnly (write_token) attempting PIN_SET(Manifest) fails .Unauthorized without advancing seq.
+    let man_pin = PinEntry { kind: PinKind.Manifest, hash: h_man, seq: 1u64, size: 200u64 }
+    let s_bad = seq + 1u64
+    let m_bad = sync_compute_write_mac(wtok, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)?
+    assert (try {
+        bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_bad)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == s_hp
+
+    // Admin pin succeeds with admin_pin_token.
+    let m_ok = sync_compute_write_mac(atok, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)?
+    bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_ok)?
+
+    // Replay of old msg_seq fails .Replay.
+    assert (try {
+        bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_ok)?
+        false
+    } catch { e => e == SyncError.Replay })
+
+    // Rollback of Manifest pin seq fails .Replay.
+    let (h_man2, d_man2) = st_make_blob(3u64, 200u64)?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_man2, d_man2.view_of())?
+    let old_pin = PinEntry { kind: PinKind.Manifest, hash: h_man2, seq: 0u64, size: 200u64 }
+    let s_rb = seq + 1u64
+    let m_rb = sync_compute_write_mac(atok, sync_pin_op(PinKind.Manifest), rid, nonce, s_rb, h_man2, 0u64)?
+    assert (try {
+        bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_rb, old_pin, m_rb)?
+        false
+    } catch { e => e == SyncError.Replay })
+
+    // Hash mismatch fails .HashMismatch.
+    let s_hm = seq + 1u64
+    let wrong_h = st_hash_u64(4242u64)?
+    let m_hm = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, nonce, s_hm, wrong_h, 0u64)?
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_hm, wrong_h, 0u64, 4u64, b"abcd", m_hm)?
+        false
+    } catch { e => e == SyncError.HashMismatch })
+
+    // Flood unpinned 200 B blobs: oldest unpinned blobs evict FIFO, pinned Head/Manifest survive!
+    let (h_u1, d_u1) = st_make_blob(10u64, 200u64)?
+    let (h_u2, d_u2) = st_make_blob(11u64, 200u64)?
+    let (h_u3, d_u3) = st_make_blob(12u64, 200u64)?
+    let (h_u4, d_u4) = st_make_blob(13u64, 200u64)?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u1, d_u1.view_of())?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u2, d_u2.view_of())?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u3, d_u3.view_of())?
+    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u4, d_u4.view_of())?
+
+    let listed = bn_list_hashes(bn, rid)?
+    assert listed.len() == 5u64
+    assert st_contains(listed.view_of(), h_head)
+    assert st_contains(listed.view_of(), h_man)
+    assert !st_contains(listed.view_of(), h_man2)
+    assert !st_contains(listed.view_of(), h_u1)
+    assert st_contains(listed.view_of(), h_u2)
+    assert st_contains(listed.view_of(), h_u3)
+    assert st_contains(listed.view_of(), h_u4)
+    assert bn_list_pins(bn, rid)?.len() == 2u64
+}
+
+test "st_blind_node_multichunk_and_zero_overlap" {
+    let rid = st_a32(0x61u8)
+    let wtok = st_a32(0x62u8)
+    let atok = st_a32(0x63u8)
+    let bn = bn_new(SYNC_DEFAULT_QUOTA)
+    defer bn_wipe(mut bn)
+    bn_register_route(mut bn, rid, wtok, atok)?
+
+    // Member A pushes 2 concurrent multi-chunk blobs out of order; 3rd concurrent fails .QuotaExceeded.
+    let (ha, da) = st_make_blob(70u64, 3000u64)?
+    let (hb, db) = st_make_blob(71u64, 2400u64)?
+    let (hc, dc) = st_make_blob(72u64, 2400u64)?
+    let na = st_a16(0x01u8)
+    let sa: u64 = 0u64
+
+    let va: [u8] = da.view_of()
+    let vb: [u8] = db.view_of()
+    let vc: [u8] = dc.view_of()
+
+    // Chunk 1 of A (second chunk first).
+    let s1 = sa + 1u64
+    let m1 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s1, ha, 1200u64)?
+    assert !bn_handle_push(mut bn, rid, na, mut sa, s1, ha, 1200u64, 3000u64, va[1200..2400], m1)?
+    // Chunk 0 of B.
+    let s2 = sa + 1u64
+    let m2 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s2, hb, 0u64)?
+    assert !bn_handle_push(mut bn, rid, na, mut sa, s2, hb, 0u64, 2400u64, vb[0..1200], m2)?
+    // 3rd concurrent C fails .QuotaExceeded.
+    let s3 = sa + 1u64
+    let m3 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s3, hc, 0u64)?
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, na, mut sa, s3, hc, 0u64, 2400u64, vc[0..1200], m3)?
+        false
+    } catch { e => e == SyncError.QuotaExceeded })
+    // Finish A (chunk 2 and chunk 0).
+    let s4 = sa + 1u64
+    let m4 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s4, ha, 2400u64)?
+    assert !bn_handle_push(mut bn, rid, na, mut sa, s4, ha, 2400u64, 3000u64, va[2400..3000], m4)?
+    let s5 = sa + 1u64
+    let m5 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s5, ha, 0u64)?
+    assert bn_handle_push(mut bn, rid, na, mut sa, s5, ha, 0u64, 3000u64, va[0..1200], m5)?
+    // Finish B.
+    let s6 = sa + 1u64
+    let m6 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s6, hb, 1200u64)?
+    assert bn_handle_push(mut bn, rid, na, mut sa, s6, hb, 1200u64, 2400u64, vb[1200..2400], m6)?
+
+    // Member B (offline earlier, zero overlap with A) reconciles against BlindNode via RBSR + fetch.
+    let b_ids: Vec<db_vault.BlobHash> = []
+    let bn_ids = bn_list_hashes(bn, rid)?
+    let init = rbsr_init(b_ids.view_of())?
+    let step = rbsr_step(bn_ids.view_of(), init)?
+    assert step.done && step.peer_missing.len() == 2u64
+
+    let fetched_a: Vec<u8> = []
+    let off: u64 = 0u64
+    while off < 3000u64 {
+        let (tot, chunk) = bn_fetch_chunk(bn, rid, ha, off, 1200u32)?
+        assert tot == 3000u64
+        fetched_a.push_bytes(chunk.view_of())
+        off += chunk.len()
+    }
+    assert st_bytes_eq(fetched_a.view_of(), va)
+
+    let (tot_b, fetched_b) = bn_fetch_chunk(bn, rid, hb, 0u64, 4096u32)?
+    assert tot_b == 2400u64 && st_bytes_eq(fetched_b.view_of(), vb)
+}

@@ -1,0 +1,563 @@
+/// Unified sync key derivations, write-MAC helper, and strict binary wire codec
+/// (Wave 3a, prefix `sw_`).
+/// See `INTERFACE.md` §5.3 and `docs/ARCHITECTURE.md` (D5).
+namespace db_sync;
+
+pub const SYNC_ROUTE_DOMAIN: str = "deadbolt.v1.sync-route"
+pub const SYNC_WRITE_DOMAIN: str = "deadbolt.v1.sync-write"
+pub const SYNC_META_DOMAIN: str = "deadbolt.v1.sync-meta"
+pub const SYNC_PSK_DOMAIN: str = "deadbolt.v1.sync-psk"
+pub const SYNC_ADMIN_PIN_DOMAIN: str = "deadbolt.v1.sync-admin-pin"
+
+/// Operation byte bound into `sync_compute_write_mac` for `PushChunk`.
+pub const SYNC_OP_PUSH: u8 = 1u8
+/// Base operation byte for `PinSet` (`sync_pin_op` yields `2..=5` per `PinKind`).
+pub const SYNC_OP_PIN_SET: u8 = 2u8
+
+priv const SW_TAG_HELLO: u8 = 1u8
+priv const SW_TAG_PIN_LIST_REQ: u8 = 2u8
+priv const SW_TAG_PIN_LIST_RESP: u8 = 3u8
+priv const SW_TAG_PIN_SET: u8 = 4u8
+priv const SW_TAG_RBSR_REQ: u8 = 5u8
+priv const SW_TAG_RBSR_RESP: u8 = 6u8
+priv const SW_TAG_HAVE: u8 = 7u8
+priv const SW_TAG_FETCH_REQ: u8 = 8u8
+priv const SW_TAG_FETCH_RESP: u8 = 9u8
+priv const SW_TAG_PUSH_CHUNK: u8 = 10u8
+priv const SW_TAG_ACK: u8 = 11u8
+
+/// Unified sync protocol message shared by `MemberNode` and `BlindNode`.
+pub enum SyncMsg {
+    Hello {
+        version: u8,
+        role: NodeRole,
+        route_id: [u8; 32],
+        conn_nonce: [u8; 16],
+    },
+    PinListReq,
+    PinListResp {
+        pins: Vec<PinEntry>,
+    },
+    PinSet {
+        msg_seq: u64,
+        entry: PinEntry,
+        mac: [u8; 32],
+    },
+    RbsrReq {
+        msg: RbsrMsg,
+    },
+    RbsrResp {
+        msg: RbsrMsg,
+    },
+    Have {
+        hashes: Vec<db_vault.BlobHash>,
+    },
+    FetchReq {
+        hash: db_vault.BlobHash,
+        offset: u64,
+        len: u32,
+    },
+    FetchResp {
+        hash: db_vault.BlobHash,
+        offset: u64,
+        total_len: u64,
+        data: Vec<u8>,
+    },
+    PushChunk {
+        msg_seq: u64,
+        hash: db_vault.BlobHash,
+        offset: u64,
+        total_len: u64,
+        data: Vec<u8>,
+        mac: [u8; 32],
+    },
+    Ack {
+        msg_seq: u64,
+    },
+}
+
+priv fn sw_derive64(ctx: str, a: [u8; 32], b: [u8; 32]) -> [u8; 32] fails { SyncError } {
+    let mat = std.bytes.Bytes.with_capacity(64u64)
+    defer mat.zeroize()
+    mat.push_bytes(a)
+    mat.push_bytes(b)
+    try {
+        db_crypto.blake3_derive_key(ctx, mat.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+/// Derives `route_id(e) = kdf("deadbolt.v1.sync-route", K_epoch || vault_id)`.
+pub fn sync_derive_route_id(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> [u8; 32] fails { SyncError } {
+    sw_derive64(SYNC_ROUTE_DOMAIN, k_epoch, vault_id.bytes)?
+}
+
+/// Derives `write_token(e) = kdf("deadbolt.v1.sync-write", K_epoch || vault_id)`.
+pub fn sync_derive_write_token(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> [u8; 32] fails { SyncError } {
+    sw_derive64(SYNC_WRITE_DOMAIN, k_epoch, vault_id.bytes)?
+}
+
+/// Derives `meta_key(e) = kdf("deadbolt.v1.sync-meta", K_epoch)` for sealing blind-node metadata.
+pub fn sync_derive_meta_key(k_epoch: [u8; 32]) -> [u8; 32] fails { SyncError } {
+    try {
+        db_crypto.blake3_derive_key(SYNC_META_DOMAIN, k_epoch)?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+/// Derives `psk(e) = kdf("deadbolt.v1.sync-psk", K_epoch)` for `Member<->Member` `Noise_IKpsk2`.
+pub fn sync_derive_psk(k_epoch: [u8; 32]) -> [u8; 32] fails { SyncError } {
+    try {
+        db_crypto.blake3_derive_key(SYNC_PSK_DOMAIN, k_epoch)?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+/// Derives `admin_pin_token(e) = kdf("deadbolt.v1.sync-admin-pin", K_admin || epoch_id)`.
+pub fn sync_derive_admin_pin_token(k_admin: [u8; 32], epoch_id: db_vault.EpochId) -> [u8; 32] fails { SyncError } {
+    sw_derive64(SYNC_ADMIN_PIN_DOMAIN, k_admin, epoch_id.bytes)?
+}
+
+/// Returns the distinct `write_mac` operation byte for `PinSet` of `kind` (`2..=5`).
+pub fn sync_pin_op(kind: PinKind) -> u8 {
+    match kind {
+        PinKind.Head => SYNC_OP_PIN_SET,
+        PinKind.Pack => SYNC_OP_PIN_SET + 1u8,
+        PinKind.Manifest => SYNC_OP_PIN_SET + 2u8,
+        PinKind.Recovery => SYNC_OP_PIN_SET + 3u8,
+    }
+}
+
+priv fn sw_push_u16_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu64).to_u8())
+}
+
+priv fn sw_push_u32_le(mut out: std.bytes.Bytes, v: u64) {
+    for i: u64 in 0..4 {
+        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
+    }
+}
+
+priv fn sw_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
+    for i: u64 in 0..8 {
+        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
+    }
+}
+
+/// Computes keyed BLAKE3 `write_mac` over
+/// `op[1] || route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64)`.
+pub fn sync_compute_write_mac(
+    token: [u8; 32],
+    op: u8,
+    route_id: [u8; 32],
+    conn_nonce: [u8; 16],
+    msg_seq: u64,
+    hash: db_vault.BlobHash,
+    extra_u64: u64,
+) -> [u8; 32] fails { SyncError } {
+    let msg = std.bytes.Bytes.with_capacity(97u64)
+    msg.push_byte(op)
+    msg.push_bytes(route_id)
+    msg.push_bytes(conn_nonce)
+    sw_push_u64_le(mut msg, msg_seq)
+    msg.push_bytes(hash.bytes)
+    sw_push_u64_le(mut msg, extra_u64)
+    try {
+        db_crypto.blake3_keyed(token, msg.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+priv fn sw_pin_kind_to_u8(kind: PinKind) -> u8 {
+    match kind {
+        PinKind.Head => 0u8,
+        PinKind.Pack => 1u8,
+        PinKind.Manifest => 2u8,
+        PinKind.Recovery => 3u8,
+    }
+}
+
+priv fn sw_pin_kind_from_u8(b: u8) -> PinKind fails { SyncError } {
+    match b {
+        0u8 => PinKind.Head,
+        1u8 => PinKind.Pack,
+        2u8 => PinKind.Manifest,
+        3u8 => PinKind.Recovery,
+        _ => fail .InvalidFormat,
+    }
+}
+
+priv fn sw_push_pin(mut out: std.bytes.Bytes, entry: PinEntry) {
+    out.push_byte(sw_pin_kind_to_u8(entry.kind))
+    out.push_bytes(entry.hash.bytes)
+    sw_push_u64_le(mut out, entry.seq)
+    sw_push_u64_le(mut out, entry.size)
+}
+
+priv fn sw_push_rbsr(mut out: std.bytes.Bytes, msg: RbsrMsg) fails { SyncError } {
+    if msg.entries.len() > SYNC_MAX_RBSR_RANGES {
+        fail .TooLarge
+    }
+    sw_push_u16_le(mut out, msg.entries.len())
+    let i: u64 = 0u64
+    while i < msg.entries.len() {
+        let r = msg.entries[i].range
+        out.push_bytes(r.lower.bytes)
+        match r.upper {
+            Option.None => out.push_byte(0u8),
+            Option.Some { value: hi } => {
+                out.push_byte(1u8)
+                out.push_bytes(hi.bytes)
+            }
+        }
+        match msg.entries[i].payload {
+            RbsrPayload.Fingerprint { count, hash } => {
+                out.push_byte(0u8)
+                sw_push_u64_le(mut out, count)
+                out.push_bytes(hash)
+            }
+            RbsrPayload.IdList { ids } => {
+                if ids.len() > SYNC_MAX_RBSR_IDS {
+                    fail .TooLarge
+                }
+                out.push_byte(1u8)
+                sw_push_u16_le(mut out, ids.len())
+                let j: u64 = 0u64
+                while j < ids.len() {
+                    out.push_bytes(ids[j].bytes)
+                    j += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Encodes one `SyncMsg` to strict little-endian binary wire bytes.
+pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    match msg {
+        SyncMsg.Hello { version, role, route_id, conn_nonce } => {
+            if version != SYNC_VERSION {
+                fail .InvalidParam
+            }
+            out.push_byte(SW_TAG_HELLO)
+            out.push_byte(version)
+            let rb: u8 = match role { NodeRole.Member => 0u8, NodeRole.Blind => 1u8 }
+            out.push_byte(rb)
+            out.push_bytes(route_id)
+            out.push_bytes(conn_nonce)
+        }
+        SyncMsg.PinListReq => {
+            out.push_byte(SW_TAG_PIN_LIST_REQ)
+        }
+        SyncMsg.PinListResp { pins } => {
+            if pins.len() > SYNC_MAX_PINS {
+                fail .TooLarge
+            }
+            out.push_byte(SW_TAG_PIN_LIST_RESP)
+            sw_push_u16_le(mut out, pins.len())
+            for i: u64 in 0..pins.len() {
+                sw_push_pin(mut out, pins[i])
+            }
+        }
+        SyncMsg.PinSet { msg_seq, entry, mac } => {
+            out.push_byte(SW_TAG_PIN_SET)
+            sw_push_u64_le(mut out, msg_seq)
+            sw_push_pin(mut out, entry)
+            out.push_bytes(mac)
+        }
+        SyncMsg.RbsrReq { msg: rmsg } => {
+            out.push_byte(SW_TAG_RBSR_REQ)
+            sw_push_rbsr(mut out, rmsg)?
+        }
+        SyncMsg.RbsrResp { msg: rmsg } => {
+            out.push_byte(SW_TAG_RBSR_RESP)
+            sw_push_rbsr(mut out, rmsg)?
+        }
+        SyncMsg.Have { hashes } => {
+            if hashes.len() > SYNC_MAX_HAVE {
+                fail .TooLarge
+            }
+            out.push_byte(SW_TAG_HAVE)
+            sw_push_u16_le(mut out, hashes.len())
+            for i: u64 in 0..hashes.len() {
+                out.push_bytes(hashes[i].bytes)
+            }
+        }
+        SyncMsg.FetchReq { hash, offset, len } => {
+            if offset > SYNC_MAX_OBJECT || len.to_u64() > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            out.push_byte(SW_TAG_FETCH_REQ)
+            out.push_bytes(hash.bytes)
+            sw_push_u64_le(mut out, offset)
+            sw_push_u32_le(mut out, len.to_u64())
+        }
+        SyncMsg.FetchResp { hash, offset, total_len, data } => {
+            if total_len > SYNC_MAX_OBJECT || data.len() > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            if offset > total_len || data.len() > total_len - offset {
+                fail .InvalidParam
+            }
+            out.push_byte(SW_TAG_FETCH_RESP)
+            out.push_bytes(hash.bytes)
+            sw_push_u64_le(mut out, offset)
+            sw_push_u64_le(mut out, total_len)
+            sw_push_u32_le(mut out, data.len())
+            out.push_bytes(data.view_of())
+        }
+        SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, mac } => {
+            if total_len > SYNC_MAX_OBJECT || data.len() > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            if offset > total_len || data.len() > total_len - offset {
+                fail .InvalidParam
+            }
+            out.push_byte(SW_TAG_PUSH_CHUNK)
+            sw_push_u64_le(mut out, msg_seq)
+            out.push_bytes(hash.bytes)
+            sw_push_u64_le(mut out, offset)
+            sw_push_u64_le(mut out, total_len)
+            sw_push_u32_le(mut out, data.len())
+            out.push_bytes(data.view_of())
+            out.push_bytes(mac)
+        }
+        SyncMsg.Ack { msg_seq } => {
+            out.push_byte(SW_TAG_ACK)
+            sw_push_u64_le(mut out, msg_seq)
+        }
+    }
+    out.into_vec()
+}
+
+priv fn sw_need(src: [u8], pos: u64, n: u64) fails { SyncError } {
+    if pos > src.len() || n > src.len() - pos {
+        fail .InvalidFormat
+    }
+}
+
+priv fn sw_read_u8(src: [u8], mut pos: u64) -> u8 fails { SyncError } {
+    sw_need(src, pos, 1u64)?
+    let b = src[pos]
+    pos += 1u64
+    b
+}
+
+priv fn sw_read_u16_le(src: [u8], mut pos: u64) -> u64 fails { SyncError } {
+    sw_need(src, pos, 2u64)?
+    let v = src[pos].to_u64() | (src[pos + 1u64].to_u64() << 8u32)
+    pos += 2u64
+    v
+}
+
+priv fn sw_read_u32_le(src: [u8], mut pos: u64) -> u64 fails { SyncError } {
+    sw_need(src, pos, 4u64)?
+    let v: u64 = 0u64
+    for i: u64 in 0..4 {
+        v = v | (src[pos + i].to_u64() << (i * 8u64).to_u32())
+    }
+    pos += 4u64
+    v
+}
+
+priv fn sw_read_u64_le(src: [u8], mut pos: u64) -> u64 fails { SyncError } {
+    sw_need(src, pos, 8u64)?
+    let v: u64 = 0u64
+    for i: u64 in 0..8 {
+        v = v | (src[pos + i].to_u64() << (i * 8u64).to_u32())
+    }
+    pos += 8u64
+    v
+}
+
+priv fn sw_read_16(src: [u8], mut pos: u64) -> [u8; 16] fails { SyncError } {
+    sw_need(src, pos, 16u64)?
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = src[pos + i] }
+    pos += 16u64
+    out
+}
+
+priv fn sw_read_32(src: [u8], mut pos: u64) -> [u8; 32] fails { SyncError } {
+    sw_need(src, pos, 32u64)?
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { out[i] = src[pos + i] }
+    pos += 32u64
+    out
+}
+
+priv fn sw_read_hash(src: [u8], mut pos: u64) -> db_vault.BlobHash fails { SyncError } {
+    db_vault.BlobHash { bytes: sw_read_32(src, mut pos)? }
+}
+
+priv fn sw_read_bytes(src: [u8], mut pos: u64, n: u64) -> Vec<u8> fails { SyncError } {
+    sw_need(src, pos, n)?
+    let out: Vec<u8> = Vec.with_capacity(n)
+    out.push_bytes(src[pos..pos + n])
+    pos += n
+    out
+}
+
+priv fn sw_read_pin(src: [u8], mut pos: u64) -> PinEntry fails { SyncError } {
+    let kind = sw_pin_kind_from_u8(sw_read_u8(src, mut pos)?)?
+    let hash = sw_read_hash(src, mut pos)?
+    let seq = sw_read_u64_le(src, mut pos)?
+    let size = sw_read_u64_le(src, mut pos)?
+    PinEntry { kind: kind, hash: hash, seq: seq, size: size }
+}
+
+priv fn sw_read_rbsr(src: [u8], mut pos: u64) -> RbsrMsg fails { SyncError } {
+    let n = sw_read_u16_le(src, mut pos)?
+    if n > SYNC_MAX_RBSR_RANGES {
+        fail .TooLarge
+    }
+    let entries: Vec<RbsrEntry> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let lower = sw_read_hash(src, mut pos)?
+        let has_upper = sw_read_u8(src, mut pos)?
+        let upper: Option<db_vault.BlobHash> = match has_upper {
+            0u8 => Option.None,
+            1u8 => Option.Some { value: sw_read_hash(src, mut pos)? },
+            _ => fail .InvalidFormat,
+        }
+        let pkind = sw_read_u8(src, mut pos)?
+        let payload: RbsrPayload = match pkind {
+            0u8 => {
+                let count = sw_read_u64_le(src, mut pos)?
+                let hash = sw_read_32(src, mut pos)?
+                RbsrPayload.Fingerprint { count: count, hash: hash }
+            }
+            1u8 => {
+                let m = sw_read_u16_le(src, mut pos)?
+                if m > SYNC_MAX_RBSR_IDS {
+                    fail .TooLarge
+                }
+                let ids: Vec<db_vault.BlobHash> = Vec.with_capacity(m)
+                let j: u64 = 0u64
+                while j < m {
+                    ids.push(sw_read_hash(src, mut pos)?)
+                    j += 1u64
+                }
+                RbsrPayload.IdList { ids: ids }
+            }
+            _ => fail .InvalidFormat,
+        }
+        entries.push(RbsrEntry { range: RbsrRange { lower: lower, upper: upper }, payload: payload })
+        i += 1u64
+    }
+    RbsrMsg { entries: entries }
+}
+
+/// Decodes one `SyncMsg`, enforcing strict bounds, known tags/enums, and zero trailing bytes.
+pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
+    let pos: u64 = 0u64
+    let tag = sw_read_u8(bytes, mut pos)?
+    let msg: SyncMsg = match tag {
+        SW_TAG_HELLO => {
+            let version = sw_read_u8(bytes, mut pos)?
+            if version != SYNC_VERSION {
+                fail .InvalidFormat
+            }
+            let rb = sw_read_u8(bytes, mut pos)?
+            let role: NodeRole = match rb {
+                0u8 => NodeRole.Member,
+                1u8 => NodeRole.Blind,
+                _ => fail .InvalidFormat,
+            }
+            let route_id = sw_read_32(bytes, mut pos)?
+            let conn_nonce = sw_read_16(bytes, mut pos)?
+            SyncMsg.Hello { version: version, role: role, route_id: route_id, conn_nonce: conn_nonce }
+        }
+        SW_TAG_PIN_LIST_REQ => SyncMsg.PinListReq,
+        SW_TAG_PIN_LIST_RESP => {
+            let n = sw_read_u16_le(bytes, mut pos)?
+            if n > SYNC_MAX_PINS {
+                fail .TooLarge
+            }
+            let pins: Vec<PinEntry> = Vec.with_capacity(n)
+            for _i: u64 in 0..n {
+                pins.push(sw_read_pin(bytes, mut pos)?)
+            }
+            SyncMsg.PinListResp { pins: pins }
+        }
+        SW_TAG_PIN_SET => {
+            let msg_seq = sw_read_u64_le(bytes, mut pos)?
+            let entry = sw_read_pin(bytes, mut pos)?
+            let mac = sw_read_32(bytes, mut pos)?
+            SyncMsg.PinSet { msg_seq: msg_seq, entry: entry, mac: mac }
+        }
+        SW_TAG_RBSR_REQ => SyncMsg.RbsrReq { msg: sw_read_rbsr(bytes, mut pos)? },
+        SW_TAG_RBSR_RESP => SyncMsg.RbsrResp { msg: sw_read_rbsr(bytes, mut pos)? },
+        SW_TAG_HAVE => {
+            let n = sw_read_u16_le(bytes, mut pos)?
+            if n > SYNC_MAX_HAVE {
+                fail .TooLarge
+            }
+            let hashes: Vec<db_vault.BlobHash> = Vec.with_capacity(n)
+            for _i: u64 in 0..n {
+                hashes.push(sw_read_hash(bytes, mut pos)?)
+            }
+            SyncMsg.Have { hashes: hashes }
+        }
+        SW_TAG_FETCH_REQ => {
+            let hash = sw_read_hash(bytes, mut pos)?
+            let offset = sw_read_u64_le(bytes, mut pos)?
+            let len_u64 = sw_read_u32_le(bytes, mut pos)?
+            if offset > SYNC_MAX_OBJECT || len_u64 > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            SyncMsg.FetchReq { hash: hash, offset: offset, len: len_u64.to_u32() }
+        }
+        SW_TAG_FETCH_RESP => {
+            let hash = sw_read_hash(bytes, mut pos)?
+            let offset = sw_read_u64_le(bytes, mut pos)?
+            let total_len = sw_read_u64_le(bytes, mut pos)?
+            let len = sw_read_u32_le(bytes, mut pos)?
+            if total_len > SYNC_MAX_OBJECT || len > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            if offset > total_len || len > total_len - offset {
+                fail .InvalidFormat
+            }
+            let data = sw_read_bytes(bytes, mut pos, len)?
+            SyncMsg.FetchResp { hash: hash, offset: offset, total_len: total_len, data: data }
+        }
+        SW_TAG_PUSH_CHUNK => {
+            let msg_seq = sw_read_u64_le(bytes, mut pos)?
+            let hash = sw_read_hash(bytes, mut pos)?
+            let offset = sw_read_u64_le(bytes, mut pos)?
+            let total_len = sw_read_u64_le(bytes, mut pos)?
+            let len = sw_read_u32_le(bytes, mut pos)?
+            if total_len > SYNC_MAX_OBJECT || len > SYNC_WS_CHUNK_MAX {
+                fail .TooLarge
+            }
+            if offset > total_len || len > total_len - offset {
+                fail .InvalidFormat
+            }
+            let data = sw_read_bytes(bytes, mut pos, len)?
+            let mac = sw_read_32(bytes, mut pos)?
+            SyncMsg.PushChunk {
+                msg_seq: msg_seq,
+                hash: hash,
+                offset: offset,
+                total_len: total_len,
+                data: data,
+                mac: mac,
+            }
+        }
+        SW_TAG_ACK => SyncMsg.Ack { msg_seq: sw_read_u64_le(bytes, mut pos)? },
+        _ => fail .InvalidFormat,
+    }
+    if pos != bytes.len() {
+        fail .InvalidFormat
+    }
+    msg
+}

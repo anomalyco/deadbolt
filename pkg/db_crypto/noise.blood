@@ -542,22 +542,43 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
     payload
 }
 
-/// Finalizes a completed handshake into an oriented transport session.
-pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport fails { CryptoError } {
+/// Returns the remote static public key once received during a live handshake.
+pub fn noise_remote_static(hs: NoiseHandshake) -> Option<[u8; 32]> {
+    if hs.has_rs && !hs.failed {
+        Option.Some { value: hs.rs }
+    } else {
+        Option.None
+    }
+}
+
+/// Internal split helper shared by `noise_split` and `noise_split_datagram`.
+/// Returns `(is_initiator, k_init_to_resp, k_resp_to_init, handshake_hash, remote_static)`
+/// and wipes `hs`.
+priv fn ns_split_keys(
+    mut hs: NoiseHandshake,
+) -> (bool, [u8; 32], [u8; 32], [u8; 32], Option<[u8; 32]>) fails { CryptoError } {
     let total: u8 = if hs.pattern == NoisePattern.IKpsk2 { 2u8 } else { 3u8 }
     if hs.split_done || hs.failed || hs.msg_index != total {
         fail .InvalidState
     }
     let empty: [u8] = b""
     let (k1, k2) = ns_hkdf2(hs.ck, empty)
-    let send_k: [u8; 32] = if hs.role == NoiseRole.Initiator { k1 } else { k2 }
-    let recv_k: [u8; 32] = if hs.role == NoiseRole.Initiator { k2 } else { k1 }
+    let is_init = hs.role == NoiseRole.Initiator
     let hash = hs.h
     let rs_opt: Option<[u8; 32]> = if hs.has_rs {
         Option.Some { value: hs.rs }
     } else {
         Option.None
     }
+    noise_wipe_handshake(mut hs)
+    (is_init, k1, k2, hash, rs_opt)
+}
+
+/// Finalizes a completed handshake into an oriented transport session.
+pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport fails { CryptoError } {
+    let (is_init, k1, k2, hash, rs_opt) = ns_split_keys(mut hs)?
+    let send_k: [u8; 32] = if is_init { k1 } else { k2 }
+    let recv_k: [u8; 32] = if is_init { k2 } else { k1 }
     let tr = NoiseTransport {
         send_cipher: NoiseCipherState { k: send_k, n: 0, has_key: true },
         recv_cipher: NoiseCipherState { k: recv_k, n: 0, has_key: true },
@@ -569,7 +590,6 @@ pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport fails { CryptoError
     wipe_bytes(mut k2)
     wipe_bytes(mut send_k)
     wipe_bytes(mut recv_k)
-    noise_wipe_handshake(mut hs)
     tr
 }
 

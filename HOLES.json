@@ -1,5 +1,5 @@
 {
-  "wave": "2b",
+  "wave": "3a",
   "locked": [
     "AGENTS.md",
     "README.md",
@@ -165,7 +165,7 @@
     },
     {
       "id": "rbsr",
-      "wave": "2b",
+      "wave": "3a",
       "depends_on": [],
       "locked": [
         "INTERFACE.md",
@@ -175,33 +175,16 @@
       ],
       "files": [
         "pkg/db_sync/rbsr.blood",
-        "pkg/db_sync/rbsr_tests.blood"
+        "pkg/db_sync/sync_tests.blood"
       ],
       "prefix": "rbsr_",
       "work": "Implement 16-ary Range-Based Set Reconciliation (rbsr_fingerprint, rbsr_init, rbsr_step) in pkg/db_sync/rbsr.blood matching INTERFACE.md §5.2. Enforce strict ascending unique BlobHash ordering, half-open [lower, upper) intervals (upper = .None for +inf), big-endian successor for singleton want_ranges, and 16-way quantile splitting when |local_sub| > RBSR_LEAF_THRESHOLD. Keep all private helpers/constants/tests prefixed with rbsr_. Add convergence and edge-case tests in pkg/db_sync/rbsr_tests.blood.",
-      "acceptance": "Zero .Unwired in rbsr.blood; identical sets converge in 1 step with empty diff; empty, singleton, [0; 32], [0xff; 32], small (<= 32), and large (> 200 items with 1-item, multi-item, and disjoint diffs) sets converge in bounded rounds recovering exact symmetric difference; rejects unsorted/duplicate local IDs (.InvalidParam) and unsorted/overlapping/invalid ranges or out-of-range IdList items (.InvalidFormat); production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
-    },
-    {
-      "id": "mailbox",
-      "wave": "2b",
-      "depends_on": [],
-      "locked": [
-        "INTERFACE.md",
-        "docs/ARCHITECTURE.md",
-        "pkg/db_sync/package.blood",
-        "pkg/db_sync/spine.blood"
-      ],
-      "files": [
-        "pkg/db_sync/mailbox.blood",
-        "pkg/db_sync/mailbox_tests.blood"
-      ],
-      "prefix": "mb_",
-      "work": "Implement the chunked, object-atomic drop_oldest FIFO mailbox ring (mb_split_object, mb_ring_new, mb_ring_push_chunk, mb_ring_pull_since, mb_ring_ack, mb_ring_has_gap) in pkg/db_sync/mailbox.blood matching INTERFACE.md §5.3. Enforce MAILBOX_OBJECT_MAX, cap_bytes (object-atomic FIFO eviction), TTL eviction (saturating arithmetic), sticky resync_hint on drop/expiry/413, <= 2 concurrent incomplete uploads per sender, out-of-order chunk reassembly, duplicate chunk idempotency, and BLAKE3 object_id verification. Keep all private helpers/constants/tests prefixed with mb_. Add thorough tests in pkg/db_sync/mailbox_tests.blood.",
-      "acceptance": "Zero .Unwired in mailbox.blood; mb_split_object handles empty, exact 64512 B, multi-chunk, and > 18 MiB (.TooLarge); out-of-order multi-chunk uploads commit atomically once complete and verify BLAKE3; rejects 3rd concurrent incomplete upload from same sender (.QuotaExceeded) while allowing another sender; TTL expiry and drop_oldest eviction advance floor_seq and set sticky resync_hint; oversized push (> cap or > 18 MiB) sets resync_hint and fails .TooLarge; ack frees space and advances floor_seq without setting resync_hint; mb_ring_has_gap reports resync_hint || since_seq < floor_seq; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in rbsr.blood; identical sets converge in 1 step with empty diff; empty, singleton, [0; 32], [0xff; 32], small (<= 32), and large (> 200 items with 1-item, multi-item, and disjoint diffs) sets converge in bounded rounds recovering exact symmetric difference; rejects unsorted/duplicate local IDs (.InvalidParam) and unsorted/overlapping/invalid ranges or out-of-range IdList items (.InvalidFormat); production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
     },
     {
       "id": "pairing",
-      "wave": "2b",
+      "wave": "3d",
       "depends_on": [],
       "locked": [
         "INTERFACE.md",
@@ -217,7 +200,8 @@
       ],
       "prefix": "pr_",
       "work": "Implement QR payload encode/decode, 6-digit SAS derivation, and the PairingHost/PairingJoiner state machine wrapping Noise_XXpsk0 and CPace fallback (pr_qr_encode, pr_qr_decode, pr_sas_code, pr_host_init_qr, pr_joiner_init_qr, pr_host_init_cpace, pr_joiner_init_cpace, pr_host_step, pr_joiner_step, pr_host_wipe, pr_joiner_wipe) in pkg/db_sync/pairing.blood matching INTERFACE.md §5.4. Reuse db_crypto.noise_*, cpace_*, blake3_hash, blake3_derive_key, blake3_keyed, ct_eq, and wipe_bytes. Implement strict unpadded RFC 4648 §5 base64url (rejecting non-zero trailing pad bits). Wipe secret state on completion/wipe and on any step failure (transitioning to PairingPhase.Failed). Keep all private helpers/constants/tests prefixed with pr_. Add unit tests in pkg/db_sync/pairing_tests.blood.",
-      "acceptance": "Zero .Unwired in pairing.blood; QR encode/decode round-trips with dbpair1: prefix and rejects bad prefix/padding/non-zero pad bits/wrong version/oversize or non-UTF-8 relay_hint/truncation/trailing bytes; pr_sas_code is deterministic with 6 digits in 0..=9; Noise_XXpsk0 QR handshake completes with matching handshake_hash, SAS, and peer_static_pk, rejecting wrong PSK or wrong expected_host_pk_hash (.Crypto, phase=Failed); CPace fallback handshake completes with matching handshake_hash and SAS, rejecting wrong code or tampered confirmation MAC (.Crypto, phase=Failed); step after Completed/Failed fails; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in pairing.blood; QR encode/decode round-trips with dbpair1: prefix and rejects bad prefix/padding/non-zero pad bits/wrong version/oversize or non-UTF-8 relay_hint/truncation/trailing bytes; pr_sas_code is deterministic with 6 digits in 0..=9; Noise_XXpsk0 QR handshake completes with matching handshake_hash, SAS, and peer_static_pk, rejecting wrong PSK or wrong expected_host_pk_hash (.Crypto, phase=Failed); CPace fallback handshake completes with matching handshake_hash and SAS, rejecting wrong code or tampered confirmation MAC (.Crypto, phase=Failed); step after Completed/Failed fails; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "open"
     },
     {
       "id": "broker",
@@ -236,6 +220,68 @@
       "prefix": "brk_",
       "work": "Implement the pure capability broker (brk_new, brk_issue, brk_use, brk_revoke, brk_revoke_peer, brk_prune_expired, brk_audit_events) in pkg/db_broker/broker.blood matching INTERFACE.md §6.2. Enforce fail-closed AuditFull check before every brk_use decision, expiry, uses_left > 0, peer/scope/target/approval match, constant-time handle/peer comparison (via ==), blinded peer_tag via blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)[0..16], and append-only audit logging on both allow and deny. Do NOT add any raw-secret export function or variant. Keep all private helpers/constants/tests prefixed with brk_. Add thorough tests in pkg/db_broker/broker_tests.blood.",
       "acceptance": "Zero .Unwired in broker.blood; zero reveal function or variant; brk_issue rejects zero handle_id, empty target, max_uses=0, expired policy (.InvalidParam), duplicate handle_id (.Conflicted), and unapproved require_approval policy (.Unauthorized); brk_use decrements uses_left, rejects unknown/revoked (.InvalidHandle), wrong peer/scope/target (.Unauthorized), expired (.Expired), exhausted (.Exhausted), and full audit log (.AuditFull), appending ordered AuditEvents on both allow and deny; brk_revoke, brk_revoke_peer, and brk_prune_expired return accurate counts and prevent reuse; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
+    },
+    {
+      "id": "noise_dgram",
+      "wave": "3a",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/noise_dgram.blood",
+        "pkg/db_crypto/noise_dgram_tests.blood"
+      ],
+      "prefix": "ndg_",
+      "work": "Non-Copy NoiseDatagram (64-bit counter + 128-bit sliding replay window), noise_split_datagram (4 domain-separated direct/relay subkeys), and scratch-safe noise_accept_ikpsk2.",
+      "acceptance": "Round-trips direct/relay, handles out-of-order and exact 128-packet boundaries, rejects replays/wrong path/forged MAC without window shift or poisoning, enforces NOISE_MAX_NONCE, and accepts/rejects IKpsk2 msg 0 in scratch state.",
+      "status": "done"
+    },
+    {
+      "id": "sync_wire",
+      "wave": "3a",
+      "depends_on": [
+        "rbsr"
+      ],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_sync/package.blood",
+        "pkg/db_sync/spine.blood"
+      ],
+      "files": [
+        "pkg/db_sync/sync_wire.blood",
+        "pkg/db_sync/sync_tests.blood"
+      ],
+      "prefix": "sw_",
+      "work": "Unified sync BLAKE3 key derivations (route_id, write_token, meta_key, psk, admin_pin_token), keyed BLAKE3 write_mac, and strict SyncMsg binary wire codec.",
+      "acceptance": "Round-trips all 11 SyncMsg variants and rejects truncation, trailing bytes, unknown tags, bad version/enums, and oversized lengths.",
+      "status": "done"
+    },
+    {
+      "id": "blind_node",
+      "wave": "3a",
+      "depends_on": [
+        "rbsr",
+        "sync_wire"
+      ],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_sync/package.blood",
+        "pkg/db_sync/spine.blood"
+      ],
+      "files": [
+        "pkg/db_sync/blind_node.blood",
+        "pkg/db_sync/sync_tests.blood"
+      ],
+      "prefix": "bn_",
+      "work": "Pure sans-IO BlindNodeState (caps: []) storing opaque BLAKE3-verified blobs and pinned slots with monotonic msg_seq, per-kind pin token enforcement, <=2 concurrent uploads/route, and unpinned FIFO quota eviction.",
+      "acceptance": "Quota floods evict unpinned FIFO while keeping pinned slots intact; write_token blocked on Manifest/Recovery pins; msg_seq replay and pin seq rollback fail .Replay; BLAKE3 mismatch fails .HashMismatch; zero-overlap A->BlindNode->B sync converges.",
       "status": "done"
     }
   ]

@@ -1,0 +1,267 @@
+/// Tests for `NoiseDatagram`, `noise_split_datagram`, and `noise_accept_ikpsk2` (prefix `ndgt_`).
+namespace db_crypto;
+
+priv fn ndgt_a32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { out[i] = v }
+    out
+}
+
+priv fn ndgt_eq(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && ct_eq(a, b)
+}
+
+priv fn ndgt_handshake_pair() -> (NoiseDatagramPair, NoiseDatagramPair) fails { CryptoError } {
+    let i_sk = ndgt_a32(0x11u8)
+    let i_ek = ndgt_a32(0x12u8)
+    let r_sk = ndgt_a32(0x21u8)
+    let r_ek = ndgt_a32(0x22u8)
+    let psk = ndgt_a32(0x55u8)
+    let r_pk = x25519_public(r_sk)
+    let i_pk = x25519_public(i_sk)
+
+    let i_hs = noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Initiator,
+        b"deadbolt.v1.sync",
+        i_sk,
+        i_ek,
+        Option.Some { value: r_pk },
+        psk,
+    )?
+    let m0 = noise_write_message(mut i_hs, b"hi-r")?
+    let acc = noise_accept_ikpsk2(r_sk, r_ek, psk, b"deadbolt.v1.sync", m0.view_of())?
+    assert ndgt_eq(acc.payload.view_of(), b"hi-r")
+    assert ct_eq(acc.remote_static, i_pk)
+
+    let m1 = noise_write_message(mut acc.hs, b"hi-i")?
+    let p1 = noise_read_message(mut i_hs, m1.view_of())?
+    assert ndgt_eq(p1.view_of(), b"hi-i")
+
+    let pi = noise_split_datagram(mut i_hs)?
+    let pr = noise_split_datagram(mut acc.hs)?
+    assert ct_eq(pi.handshake_hash, pr.handshake_hash)
+    (pi, pr)
+}
+
+priv fn ndgt_tag_pkt(mut dg: NoiseDatagram, id: u64) -> Vec<u8> fails { CryptoError } {
+    let body: [u8; 8] = [0u8; 8]
+    ndg_write_u64_le(mut body, 0u64, id)
+    noise_dgram_encrypt(mut dg, b"aad", body)?
+}
+
+priv fn ndgt_expect_id(mut dg: NoiseDatagram, pkt: [u8], want: u64) -> bool {
+    match try { noise_dgram_decrypt(mut dg, b"aad", pkt)? } {
+        Result.Ok { value: pt } => pt.len() == 8 && ndg_read_u64_le(pt.view_of(), 0u64) == want,
+        Result.Err { .. } => false,
+    }
+}
+
+priv fn ndgt_expect_err(mut dg: NoiseDatagram, pkt: [u8], want: CryptoError) -> bool {
+    match try { noise_dgram_decrypt(mut dg, b"aad", pkt)? } {
+        Result.Ok { .. } => false,
+        Result.Err { error } => error == want,
+    }
+}
+
+test "ndgt_in_order_both_paths" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let c0 = noise_dgram_encrypt(mut pi.direct, b"sync", b"alpha")?
+    assert c0.len() == 5 + NOISE_DGRAM_OVERHEAD
+    let p0 = noise_dgram_decrypt(mut pr.direct, b"sync", c0.view_of())?
+    assert ndgt_eq(p0.view_of(), b"alpha")
+
+    let c1 = noise_dgram_encrypt(mut pr.direct, b"sync", b"beta")?
+    let p1 = noise_dgram_decrypt(mut pi.direct, b"sync", c1.view_of())?
+    assert ndgt_eq(p1.view_of(), b"beta")
+
+    let r0 = noise_dgram_encrypt(mut pi.relay, b"sync", b"gamma")?
+    let q0 = noise_dgram_decrypt(mut pr.relay, b"sync", r0.view_of())?
+    assert ndgt_eq(q0.view_of(), b"gamma")
+
+    let r1 = noise_dgram_encrypt(mut pr.relay, b"sync", b"delta")?
+    let q1 = noise_dgram_decrypt(mut pi.relay, b"sync", r1.view_of())?
+    assert ndgt_eq(q1.view_of(), b"delta")
+}
+
+test "ndgt_out_of_order_and_duplicates" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let pkts: Vec<Vec<u8>> = []
+    for i: u64 in 0..16 {
+        pkts.push(ndgt_tag_pkt(mut pi.direct, i)?)
+    }
+    let order: [u64; 16] = [15, 3, 14, 0, 7, 1, 12, 8, 2, 13, 6, 4, 11, 5, 10, 9]
+    for i: u64 in 0..16 {
+        let idx = order[i]
+        assert ndgt_expect_id(mut pr.direct, pkts[idx].view_of(), idx)
+    }
+    for i: u64 in 0..16 {
+        assert ndgt_expect_err(mut pr.direct, pkts[i].view_of(), CryptoError.BadTag)
+    }
+}
+
+test "ndgt_exact_window_boundaries" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let pkts: Vec<Vec<u8>> = []
+    for i: u64 in 0..130 {
+        pkts.push(ndgt_tag_pkt(mut pi.direct, i)?)
+    }
+    assert ndgt_expect_id(mut pr.direct, pkts[0].view_of(), 0u64)
+    assert ndgt_expect_id(mut pr.direct, pkts[127].view_of(), 127u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[0].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.direct, pkts[128].view_of(), 128u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[0].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.direct, pkts[1].view_of(), 1u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[1].view_of(), CryptoError.BadTag)
+}
+
+test "ndgt_word_boundary_63_64_65" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let pkts: Vec<Vec<u8>> = []
+    for i: u64 in 0..70 {
+        pkts.push(ndgt_tag_pkt(mut pi.direct, i)?)
+    }
+    assert ndgt_expect_id(mut pr.direct, pkts[0].view_of(), 0u64)
+    assert ndgt_expect_id(mut pr.direct, pkts[63].view_of(), 63u64)
+    assert ndgt_expect_id(mut pr.direct, pkts[64].view_of(), 64u64)
+    assert ndgt_expect_id(mut pr.direct, pkts[65].view_of(), 65u64)
+    assert ndgt_expect_err(mut pr.direct, pkts[0].view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.direct, pkts[1].view_of(), 1u64)
+}
+
+test "ndgt_jump_ge_128" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let p0 = ndgt_tag_pkt(mut pi.direct, 0u64)?
+    let p372: Vec<u8> = []
+    let p373: Vec<u8> = []
+    let p500: Vec<u8> = []
+    for i: u64 in 1..501 {
+        let p = ndgt_tag_pkt(mut pi.direct, i)?
+        if i == 372u64 { p372 = p } else if i == 373u64 { p373 = p } else if i == 500u64 { p500 = p }
+    }
+    assert ndgt_expect_id(mut pr.direct, p0.view_of(), 0u64)
+    assert ndgt_expect_id(mut pr.direct, p500.view_of(), 500u64)
+    assert ndgt_expect_err(mut pr.direct, p372.view_of(), CryptoError.BadTag)
+    assert ndgt_expect_id(mut pr.direct, p373.view_of(), 373u64)
+}
+
+test "ndgt_forged_mac_does_not_shift_window_or_poison" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let p0 = ndgt_tag_pkt(mut pi.direct, 0u64)?
+    let p1 = ndgt_tag_pkt(mut pi.direct, 1u64)?
+
+    // Forged huge counter must not advance max_seen or set failed.
+    let forged = p0.clone()
+    let hi_ctr: [u8; 8] = [0u8; 8]
+    ndg_write_u64_le(mut hi_ctr, 0u64, 999999u64)
+    for i: u64 in 0..8 { forged[1 + i] = hi_ctr[i] }
+    assert ndgt_expect_err(mut pr.direct, forged.view_of(), CryptoError.BadTag)
+
+    // Forged tag on counter 0 must not mark counter 0 as seen.
+    let bad_tag = p0.clone()
+    bad_tag[bad_tag.len() - 1] = bad_tag[bad_tag.len() - 1] ^ 0x80u8
+    assert ndgt_expect_err(mut pr.direct, bad_tag.view_of(), CryptoError.BadTag)
+
+    // Real packets 0 and 1 still succeed.
+    assert ndgt_expect_id(mut pr.direct, p0.view_of(), 0u64)
+    assert ndgt_expect_id(mut pr.direct, p1.view_of(), 1u64)
+}
+
+test "ndgt_path_isolation_and_bad_accept" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let d_pkt = noise_dgram_encrypt(mut pi.direct, b"a", b"secret")?
+    // Wrong path_id.
+    assert (try {
+        let _ = noise_dgram_decrypt(mut pr.relay, b"a", d_pkt.view_of())?
+        false
+    } catch { err => err == CryptoError.BadTag })
+
+    // Rewriting path_id to relay still fails because direct and relay keys differ.
+    let relabeled = d_pkt.clone()
+    relabeled[0] = NOISE_PATH_RELAY
+    assert (try {
+        let _ = noise_dgram_decrypt(mut pr.relay, b"a", relabeled.view_of())?
+        false
+    } catch { err => err == CryptoError.BadTag })
+
+    // Truncated packet fails .BadParam.
+    assert (try {
+        let _ = noise_dgram_decrypt(mut pr.direct, b"a", b"short")?
+        false
+    } catch { err => err == CryptoError.BadParam })
+
+    // Wrong AAD fails .BadTag.
+    assert (try {
+        let _ = noise_dgram_decrypt(mut pr.direct, b"wrong", d_pkt.view_of())?
+        false
+    } catch { err => err == CryptoError.BadTag })
+
+    // Scratch-safe accept rejects garbage cleanly.
+    let junk: [u8; 128] = [0xabu8; 128]
+    assert (try {
+        let acc = noise_accept_ikpsk2(ndgt_a32(0x21u8), ndgt_a32(0x22u8), ndgt_a32(0x55u8), b"p", junk)?
+        noise_wipe_handshake(mut acc.hs)
+        false
+    } catch { err => err == CryptoError.BadTag })
+
+    // Wiped datagram rejects encrypt and decrypt with .InvalidState.
+    noise_wipe_datagram(mut pi.direct)
+    assert (try {
+        let _ = noise_dgram_encrypt(mut pi.direct, b"", b"x")?
+        false
+    } catch { err => err == CryptoError.InvalidState })
+    assert (try {
+        let _ = noise_dgram_decrypt(mut pi.direct, b"a", d_pkt.view_of())?
+        false
+    } catch { err => err == CryptoError.InvalidState })
+}
+
+test "ndgt_nonce_limit_and_empty_payload" {
+    let (pi, pr) = ndgt_handshake_pair()?
+    defer noise_wipe_datagram_pair(mut pi)
+    defer noise_wipe_datagram_pair(mut pr)
+
+    let empty_pkt = noise_dgram_encrypt(mut pi.direct, b"", b"")?
+    assert empty_pkt.len() == NOISE_DGRAM_OVERHEAD
+    assert noise_dgram_decrypt(mut pr.direct, b"", empty_pkt.view_of())?.len() == 0
+
+    // Exactly NOISE_MAX_NONCE is allowed once; next call hits .MessageLimit.
+    pi.direct.send_nonce = NOISE_MAX_NONCE
+    let last_pkt = noise_dgram_encrypt(mut pi.direct, b"z", b"last")?
+    let last_pt = noise_dgram_decrypt(mut pr.direct, b"z", last_pkt.view_of())?
+    assert ndgt_eq(last_pt.view_of(), b"last")
+    assert (try {
+        let _ = noise_dgram_encrypt(mut pi.direct, b"z", b"over")?
+        false
+    } catch { err => err == CryptoError.MessageLimit })
+
+    // Reserved u64::MAX counter in packet header rejected.
+    let bad_ctr = last_pkt.clone()
+    let max_u64: [u8; 8] = [0xffu8; 8]
+    for i: u64 in 0..8 { bad_ctr[1 + i] = max_u64[i] }
+    assert (try {
+        let _ = noise_dgram_decrypt(mut pr.direct, b"z", bad_ctr.view_of())?
+        false
+    } catch { err => err == CryptoError.MessageLimit })
+}

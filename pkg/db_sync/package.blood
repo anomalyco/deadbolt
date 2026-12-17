@@ -1,4 +1,4 @@
-/// Pure-Blood Deadbolt v1 sync primitives: 16-ary RBSR, blind mailbox ring, and pairing.
+/// Pure-Blood Deadbolt v1 unified sync primitives: 16-ary RBSR, wire codec, blind node, and pairing.
 /// Zero host capabilities, zero C FFI, zero unsafe.
 Package {
     name: "db_sync"
