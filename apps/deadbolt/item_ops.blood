@@ -280,7 +280,7 @@ pub fn io_get(
     let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
     defer db_crypto.wipe_bytes(mut k_ov)
-    defer db_crypto.wipe_bytes(mut k_dt)
+    db_crypto.wipe_bytes(mut k_dt)
     let replay: rp_Replay = rp_replay_full(
         sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
     )?
@@ -288,21 +288,7 @@ pub fn io_get(
     if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
         fail .NotFound
     }
-    if replay.slots[idx].sealed_dt.len() == 0u64 {
-        fail .Corrupt
-    }
-    let detail: db_vault.ItemDetail = try {
-        db_vault.item_open_detail(
-            k_dt,
-            replay.slots[idx].nonce_dt,
-            u.bootstrap.vault_id,
-            replay.slots[idx].item_epoch_id,
-            item_id,
-            replay.slots[idx].sealed_dt.view_of(),
-        )?
-    } catch {
-        _ => fail .Corrupt
-    }
+    let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
     defer io_wipe_detail(mut detail)
     let user_idx: u64 = detail.fields.len()
     let pw_idx: u64 = detail.fields.len()
@@ -369,21 +355,7 @@ pub fn io_edit(
         if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
             fail .NotFound
         }
-        if replay.slots[idx].sealed_dt.len() == 0u64 {
-            fail .Corrupt
-        }
-        let detail: db_vault.ItemDetail = try {
-            db_vault.item_open_detail(
-                k_dt,
-                replay.slots[idx].nonce_dt,
-                u.bootstrap.vault_id,
-                replay.slots[idx].item_epoch_id,
-                item_id,
-                replay.slots[idx].sealed_dt.view_of(),
-            )?
-        } catch {
-            _ => fail .Corrupt
-        }
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
         defer io_wipe_detail(mut detail)
 
         if username_opt is Option.Some { value: nv } {

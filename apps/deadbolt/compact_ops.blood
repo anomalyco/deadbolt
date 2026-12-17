@@ -60,7 +60,7 @@ pub fn cm_compact(
     vault_dir: str,
     move password: Vec<u8>,
     secret_key: [u8; 32],
-) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sk: [u8; 32] = secret_key
@@ -80,7 +80,7 @@ pub fn cm_compact(
         defer vo_wipe_unlocked(mut u)
         let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
         defer db_crypto.wipe_bytes(mut k_ov)
-        db_crypto.wipe_bytes(mut k_dt)
+        defer db_crypto.wipe_bytes(mut k_dt)
 
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if head.seq == CM_U64_MAX || head.pack_gen == CM_U64_MAX || head.wal_seg == CM_U64_MAX {
@@ -106,11 +106,33 @@ pub fn cm_compact(
         let k: u64 = 0u64
         while k < order.len() {
             let idx: u64 = order[k]
-            entries.push(db_store.PackEntry {
-                item_id: replay.slots[idx].item_id,
-                sealed_overview: cm_prefix_nonce(replay.slots[idx].nonce_ov, replay.slots[idx].sealed_ov.view_of()),
-                sealed_detail: cm_prefix_nonce(replay.slots[idx].nonce_dt, replay.slots[idx].sealed_dt.view_of()),
-            })
+            if replay.slots[idx].delta_details.len() > 1u64 {
+                let merged = rp_open_merged_detail(u, replay.slots[idx])?
+                defer io_wipe_detail(mut merged)
+                let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(48u64)?)
+                defer rnd.zeroize()
+                let rv: [u8] = rnd.view_of()
+                let nonce_ov: [u8; 24] = hx_copy_24(rv, 0u64)
+                let nonce_dt: [u8; 24] = hx_copy_24(rv, 24u64)
+                let eid = replay.slots[idx].item_epoch_id
+                let sealed_ov: Vec<u8> = try {
+                    db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, eid, replay.slots[idx].overview)?
+                } catch { _ => fail .Vault }
+                let sealed_dt: Vec<u8> = try {
+                    db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, eid, replay.slots[idx].item_id, merged)?
+                } catch { _ => fail .Vault }
+                entries.push(db_store.PackEntry {
+                    item_id: replay.slots[idx].item_id,
+                    sealed_overview: cm_prefix_nonce(nonce_ov, sealed_ov.view_of()),
+                    sealed_detail: cm_prefix_nonce(nonce_dt, sealed_dt.view_of()),
+                })
+            } else {
+                entries.push(db_store.PackEntry {
+                    item_id: replay.slots[idx].item_id,
+                    sealed_overview: cm_prefix_nonce(replay.slots[idx].nonce_ov, replay.slots[idx].sealed_ov.view_of()),
+                    sealed_detail: cm_prefix_nonce(replay.slots[idx].nonce_dt, replay.slots[idx].sealed_dt.view_of()),
+                })
+            }
             k += 1u64
         }
 
@@ -175,7 +197,7 @@ pub fn cm_compact(
 pub fn cm_compact_cli(
     vault_dir: str,
     pw_flag: Option<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
     let sk: [u8; 32] = try {
         hx_read_secret_key()?

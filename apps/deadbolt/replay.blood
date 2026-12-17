@@ -1,5 +1,6 @@
-/// Pack-aware causal WAL replay backed by `db_vault.LogIndex` and delta payload
-/// framing (prefix `rp_`).
+/// Pack-aware causal WAL replay backed by `db_vault.LogIndex`, deterministic
+/// concurrent overview selection, field-level MVR detail merging, and delta
+/// payload framing (prefix `rp_`).
 namespace deadbolt;
 
 pub const RP_ENV_NONCE_LEN: u64 = 24u64
@@ -14,6 +15,14 @@ pub struct rp_Payload {
     sealed_dt: Vec<u8>,
 }
 
+/// Reference to one undominated sealed `ItemDetail` ciphertext for an item slot.
+pub struct rp_DetailRef {
+    delta_hash: db_vault.BlobHash,
+    epoch_id: db_vault.EpochId,
+    nonce_dt: [u8; 24],
+    sealed_dt: Vec<u8>,
+}
+
 pub struct rp_ItemSlot {
     item_id: [u8; 16],
     item_epoch_id: db_vault.EpochId,
@@ -22,6 +31,7 @@ pub struct rp_ItemSlot {
     sealed_ov: Vec<u8>,
     nonce_dt: [u8; 24],
     sealed_dt: Vec<u8>,
+    delta_details: Vec<rp_DetailRef>,
 }
 
 pub struct rp_Replay {
@@ -30,6 +40,19 @@ pub struct rp_Replay {
     next_seq: u64,
     prev_hash: Option<db_vault.BlobHash>,
     min_wal_ei: u64,
+}
+
+priv struct rp_SlotCand {
+    is_pack: bool,
+    wal_idx: u64,
+    delta_hash: db_vault.BlobHash,
+    is_delete: bool,
+    item_epoch_id: db_vault.EpochId,
+    overview: db_vault.ItemOverview,
+    nonce_ov: [u8; 24],
+    sealed_ov: Vec<u8>,
+    nonce_dt: [u8; 24],
+    sealed_dt: Vec<u8>,
 }
 
 pub fn rp_wal_epoch_allowed(head: db_store.LocalHead, min_wal_ei: u64, ei: u64, n_epochs: u64) -> bool {
@@ -95,27 +118,152 @@ pub fn rp_find_slot(slots: [rp_ItemSlot], item_id: [u8; 16]) -> u64 {
     slots.len()
 }
 
-priv fn rp_upsert_slot(mut slots: Vec<rp_ItemSlot>, move slot: rp_ItemSlot) {
-    let idx: u64 = rp_find_slot(slots.view_of(), slot.item_id)
-    if idx < slots.len() {
-        slots[idx] = move slot
-    } else {
-        slots.push(move slot)
-    }
+priv fn rp_find_id(ids: [[u8; 16]], item_id: [u8; 16]) -> u64 {
+    for i in 0..ids.len() { if db_crypto.ct_eq(ids[i], item_id) { return i } }
+    ids.len()
 }
 
 priv fn rp_tips_equal(a: [db_vault.BlobHash], b: [db_vault.BlobHash]) -> bool {
-    if a.len() != b.len() {
-        return false
-    }
-    let i: u64 = 0u64
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false
-        }
-        i += 1u64
-    }
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
     true
+}
+
+priv fn rp_bit_set(mut bits: Vec<u64>, bit: u64) {
+    let w: u64 = bit / 64u64
+    bits[w] = bits[w] | (1u64 << (bit & 63u64).to_u32())
+}
+
+priv fn rp_bit_get(bits: [u64], bit: u64) -> bool {
+    let w: u64 = bit / 64u64
+    w < bits.len() && (bits[w] & (1u64 << (bit & 63u64).to_u32())) != 0u64
+}
+
+priv fn rp_all_bits_set(bits: [u64], n_base: u64) -> bool {
+    if n_base == 0u64 { return false }
+    for b in 0..n_base { if !rp_bit_get(bits, b) { return false } }
+    true
+}
+
+priv fn rp_mark_parent(
+    mut anc: Vec<u64>, base: [db_vault.BlobHash], wal_hashes: [db_vault.BlobHash],
+    ancs: [Vec<u64>], parent: db_vault.BlobHash,
+) {
+    for b in 0..base.len() {
+        if base[b] == parent { rp_bit_set(mut anc, b); return () }
+    }
+    for k in 0..wal_hashes.len() {
+        if wal_hashes[k] == parent {
+            rp_bit_set(mut anc, base.len() + k)
+            let src: [u64] = ancs[k].view_of()
+            for w in 0..src.len() { anc[w] = anc[w] | src[w] }
+            return ()
+        }
+    }
+}
+
+priv fn rp_build_anc(
+    n_bits: u64, base: [db_vault.BlobHash], wal_hashes: [db_vault.BlobHash],
+    ancs: [Vec<u64>], prev: Option<db_vault.BlobHash>, parents: [db_vault.BlobHash],
+) -> Vec<u64> {
+    let words: u64 = (n_bits + 63u64) / 64u64
+    let anc: Vec<u64> = Vec.with_capacity<u64>(words)
+    for _ in 0..words { anc.push(0u64) }
+    if prev is Option.Some { value: p } { rp_mark_parent(mut anc, base, wal_hashes, ancs, p) }
+    for pi in 0..parents.len() { rp_mark_parent(mut anc, base, wal_hashes, ancs, parents[pi]) }
+    anc
+}
+
+priv fn rp_upsert_cand(
+    mut ids: Vec<[u8; 16]>, mut groups: Vec<Vec<rp_SlotCand>>,
+    item_id: [u8; 16], anc: [u64], n_base: u64, dom_pack: bool, move cand: rp_SlotCand,
+) {
+    let g: u64 = rp_find_id(ids.view_of(), item_id)
+    if g == ids.len() { ids.push(item_id); groups.push([move cand]); return () }
+    let kept: Vec<rp_SlotCand> = []
+    while groups[g].len() > 0u64 {
+        match try { groups[g].pop()? } {
+            .Ok(existing) => {
+                let dom: bool = if existing.is_pack { dom_pack } else { rp_bit_get(anc, n_base + existing.wal_idx) }
+                if !dom { kept.push(move existing) }
+            }
+            .Err(_) => break,
+        }
+    }
+    kept.push(move cand)
+    groups[g] = move kept
+}
+
+priv fn rp_cand_beats(a: rp_SlotCand, b: rp_SlotCand) -> bool {
+    if a.overview.updated_at != b.overview.updated_at { return a.overview.updated_at > b.overview.updated_at }
+    let cmp: i32 = hx_cmp_bytes32(a.delta_hash.bytes, b.delta_hash.bytes)
+    if cmp != 0 { return cmp > 0 }
+    !a.is_pack && b.is_pack
+}
+
+priv fn rp_cmp_bytes32_ord(a: [u8; 32], b: [u8; 32]) -> Ordering {
+    let c: i32 = hx_cmp_bytes32(a, b)
+    if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+}
+
+priv fn rp_cmp_str_ord(a: str, b: str) -> Ordering {
+    let min_n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..min_n {
+        if a.byte(i) < b.byte(i) { return Ordering.Less }
+        if a.byte(i) > b.byte(i) { return Ordering.Greater }
+    }
+    if a.len() < b.len() { Ordering.Less } else if a.len() > b.len() { Ordering.Greater } else { Ordering.Equal }
+}
+
+priv fn rp_materialize_slot(item_id: [u8; 16], move grp: Vec<rp_SlotCand>, include_full: bool) -> rp_ItemSlot fails { CliError } {
+    if grp.len() == 0u64 { fail .Corrupt }
+    let win: u64 = 0u64
+    for ci in 1..grp.len() { if rp_cand_beats(grp[ci], grp[win]) { win = ci } }
+    let win_deleted: bool = grp[win].is_delete
+    let merged_tags: Option<db_vault.OrSet> = if !win_deleted && grp.len() > 1u64 {
+        let acc_tags: db_vault.OrSet = io_clone_orset(grp[win].overview.tags)
+        for ti in 0..grp.len() {
+            if ti != win && !grp[ti].is_delete {
+                acc_tags = try { db_vault.orset_merge(acc_tags, grp[ti].overview.tags)? } catch { _ => fail .Corrupt }
+            }
+        }
+        Option.Some { value: acc_tags }
+    } else {
+        Option.None
+    }
+    let details: Vec<rp_DetailRef> = []
+    let win_opt: Option<rp_SlotCand> = Option.None
+    while grp.len() > 0u64 {
+        let idx: u64 = grp.len() - 1u64
+        let Ok(cand) = try { grp.pop()? } else { fail .Corrupt }
+        if idx == win {
+            if !win_deleted && include_full {
+                details.push(rp_DetailRef { delta_hash: cand.delta_hash, epoch_id: cand.item_epoch_id, nonce_dt: cand.nonce_dt, sealed_dt: std.slice.to_vec(cand.sealed_dt.view_of()) })
+            }
+            win_opt = Option.Some { value: move cand }
+        } else if !win_deleted && include_full && !cand.is_delete {
+            let rp_SlotCand { delta_hash, item_epoch_id, nonce_dt, sealed_dt, .. } = move cand
+            details.push(rp_DetailRef { delta_hash: delta_hash, epoch_id: item_epoch_id, nonce_dt: nonce_dt, sealed_dt: move sealed_dt })
+        }
+    }
+    let Option.Some { value: w } = move win_opt else { fail .Corrupt }
+    let rp_SlotCand { item_epoch_id, overview, nonce_ov, sealed_ov, nonce_dt, sealed_dt, .. } = move w
+    if merged_tags is Option.Some { value: mt } {
+        overview.tags = move mt
+    }
+    if win_deleted {
+        return rp_ItemSlot {
+            item_id: item_id, item_epoch_id: item_epoch_id, overview: move overview,
+            nonce_ov: nonce_ov, sealed_ov: [], nonce_dt: [0u8; 24], sealed_dt: [], delta_details: [],
+        }
+    }
+    if details.len() > 1u64 {
+        details.sort_by(|a: rp_DetailRef, b: rp_DetailRef| -> Ordering { rp_cmp_bytes32_ord(a.delta_hash.bytes, b.delta_hash.bytes) })
+    }
+    rp_ItemSlot {
+        item_id: item_id, item_epoch_id: item_epoch_id, overview: move overview,
+        nonce_ov: nonce_ov, sealed_ov: move sealed_ov, nonce_dt: nonce_dt, sealed_dt: move sealed_dt, delta_details: move details,
+    }
 }
 
 /// Open a packed `ItemOverview` against `epoch_ids[0..=max_idx]` (newest first)
@@ -153,12 +301,14 @@ priv fn rp_load_pack_slots(
     head: db_store.LocalHead,
     k_ov: [u8; 32],
     include_full: bool,
-    mut slots: Vec<rp_ItemSlot>,
+    mut ids: Vec<[u8; 16]>,
+    mut groups: Vec<Vec<rp_SlotCand>>,
 ) -> u64 needs { std.sys.Fs } fails { CliError } {
     if head.pack_gen == 0u64 {
         return 0u64
     }
     let raw = vo_read_verified_pack_bytes(sh, head)?
+    let pack_hash = db_vault.BlobHash { bytes: [0u8; 32] }
     if !include_full {
         let ov_set = try { db_store.pack_read_overviews(raw.view_of())? } catch { _ => fail .Corrupt }
         if ov_set.vault_id != boot.vault_id || ov_set.pack_gen != head.pack_gen { fail .Corrupt }
@@ -174,10 +324,12 @@ priv fn rp_load_pack_slots(
                 k_ov, nonce_ov, boot.vault_id, epoch_ids, pack_ei, item_id, pv[RP_ENV_NONCE_LEN..pv.len()],
             )?
             if ov.deleted || !db_crypto.ct_eq(ov.item_id, item_id) { fail .Corrupt }
-            slots.push(rp_ItemSlot {
-                item_id: item_id, item_epoch_id: eid, overview: ov,
-                nonce_ov: nonce_ov, sealed_ov: [], nonce_dt: [0u8; 24], sealed_dt: [],
-            })
+            ids.push(item_id)
+            groups.push([rp_SlotCand {
+                is_pack: true, wal_idx: 0u64, delta_hash: pack_hash, is_delete: false,
+                item_epoch_id: eid, overview: ov, nonce_ov: nonce_ov, sealed_ov: [],
+                nonce_dt: [0u8; 24], sealed_dt: [],
+            }])
             i += 1u64
         }
         return pack_ei
@@ -198,15 +350,13 @@ priv fn rp_load_pack_slots(
             k_ov, nonce_ov, boot.vault_id, epoch_ids, pack_ei, item_id, pv[RP_ENV_NONCE_LEN..pv.len()],
         )?
         if ov.deleted || !db_crypto.ct_eq(ov.item_id, item_id) { fail .Corrupt }
-        slots.push(rp_ItemSlot {
-            item_id: item_id,
-            item_epoch_id: eid,
-            overview: ov,
-            nonce_ov: nonce_ov,
+        ids.push(item_id)
+        groups.push([rp_SlotCand {
+            is_pack: true, wal_idx: 0u64, delta_hash: pack_hash, is_delete: false,
+            item_epoch_id: eid, overview: ov, nonce_ov: nonce_ov,
             sealed_ov: std.slice.to_vec(pv[RP_ENV_NONCE_LEN..pv.len()]),
-            nonce_dt: nonce_dt,
-            sealed_dt: std.slice.to_vec(dv[RP_ENV_NONCE_LEN..dv.len()]),
-        })
+            nonce_dt: nonce_dt, sealed_dt: std.slice.to_vec(dv[RP_ENV_NONCE_LEN..dv.len()]),
+        }])
         j += 1u64
     }
     pack_ei
@@ -221,8 +371,11 @@ priv fn rp_replay_internal(
     k_ov: [u8; 32],
     include_full: bool,
 ) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
-    let slots: Vec<rp_ItemSlot> = []
-    let min_wal_ei: u64 = rp_load_pack_slots(sh, boot, epoch_ids, head, k_ov, include_full, mut slots)?
+    let slot_ids: Vec<[u8; 16]> = []
+    let slot_groups: Vec<Vec<rp_SlotCand>> = []
+    let min_wal_ei: u64 = rp_load_pack_slots(
+        sh, boot, epoch_ids, head, k_ov, include_full, mut slot_ids, mut slot_groups,
+    )?
     let records: Vec<Vec<u8>> = vo_read_wal_records(sh, head)?
     let log_idx: db_vault.LogIndex = try { db_vault.log_index_new()? } catch { _ => fail .Vault }
     if head.pack_gen == 0u64 && (head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64) {
@@ -235,7 +388,10 @@ priv fn rp_replay_internal(
             _ => fail .Corrupt
         }
     }
+    let n_base: u64 = head.baseline_tips.len()
     let seen_obj: Vec<[u8; 32]> = Vec.with_capacity<[u8; 32]>(records.len())
+    let wal_hashes: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(records.len())
+    let ancs: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(records.len())
     let i: u64 = 0u64
     while i < records.len() {
         if records[i].len() != 32u64 { fail .Corrupt }
@@ -275,6 +431,11 @@ priv fn rp_replay_internal(
         if dup { fail .Corrupt }
         let _ = try { db_vault.log_index_insert(mut log_idx, entry)? } catch { _ => fail .Corrupt }
         if db_vault.log_index_is_quarantined(log_idx) { fail .Corrupt }
+        let anc_i: Vec<u64> = rp_build_anc(
+            n_base + i, head.baseline_tips.view_of(), wal_hashes.view_of(),
+            ancs.view_of(), entry.prev, entry.parents.view_of(),
+        )
+        let dom_pack: bool = rp_all_bits_set(anc_i.view_of(), n_base)
         if entry.kind == db_vault.DeltaKind.ItemPut {
             let pl: rp_Payload = rp_decode_payload(entry.payload.view_of())?
             let ov: db_vault.ItemOverview = try {
@@ -287,10 +448,14 @@ priv fn rp_replay_internal(
             }
             let keep_ov: Vec<u8> = if include_full { pl.sealed_ov } else { [] }
             let keep_dt: Vec<u8> = if include_full { pl.sealed_dt } else { [] }
-            rp_upsert_slot(mut slots, rp_ItemSlot {
-                item_id: pl.item_id, item_epoch_id: entry.epoch_id, overview: ov,
-                nonce_ov: pl.nonce_ov, sealed_ov: keep_ov, nonce_dt: pl.nonce_dt, sealed_dt: keep_dt,
-            })
+            rp_upsert_cand(
+                mut slot_ids, mut slot_groups, pl.item_id, anc_i.view_of(), n_base, dom_pack,
+                rp_SlotCand {
+                    is_pack: false, wal_idx: i, delta_hash: d_hash, is_delete: false,
+                    item_epoch_id: entry.epoch_id, overview: ov, nonce_ov: pl.nonce_ov,
+                    sealed_ov: keep_ov, nonce_dt: pl.nonce_dt, sealed_dt: keep_dt,
+                },
+            )
         } else if entry.kind == db_vault.DeltaKind.ItemDelete {
             let pl: rp_Payload = rp_decode_payload(entry.payload.view_of())?
             let ov: db_vault.ItemOverview = try {
@@ -301,13 +466,19 @@ priv fn rp_replay_internal(
             if !ov.deleted || pl.sealed_dt.len() != 0u64 || !db_crypto.ct_eq(ov.item_id, pl.item_id) {
                 fail .Corrupt
             }
-            rp_upsert_slot(mut slots, rp_ItemSlot {
-                item_id: pl.item_id, item_epoch_id: entry.epoch_id, overview: ov,
-                nonce_ov: pl.nonce_ov, sealed_ov: [], nonce_dt: [0u8; 24], sealed_dt: [],
-            })
+            rp_upsert_cand(
+                mut slot_ids, mut slot_groups, pl.item_id, anc_i.view_of(), n_base, dom_pack,
+                rp_SlotCand {
+                    is_pack: false, wal_idx: i, delta_hash: d_hash, is_delete: true,
+                    item_epoch_id: entry.epoch_id, overview: ov, nonce_ov: pl.nonce_ov,
+                    sealed_ov: [], nonce_dt: [0u8; 24], sealed_dt: [],
+                },
+            )
         } else {
             fail .Corrupt
         }
+        wal_hashes.push(d_hash)
+        ancs.push(move anc_i)
         i += 1u64
     }
     let heads: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
@@ -319,6 +490,17 @@ priv fn rp_replay_internal(
         if tip.seq == RP_U64_MAX { fail .Corrupt }
         next_seq = tip.seq + 1u64
         prev_hash = Option.Some { value: tip.hash }
+    }
+    let rev_slots: Vec<rp_ItemSlot> = Vec.with_capacity<rp_ItemSlot>(slot_groups.len())
+    while slot_groups.len() > 0u64 {
+        let Ok(gid) = try { slot_ids.pop()? } else { fail .Corrupt }
+        let Ok(grp) = try { slot_groups.pop()? } else { fail .Corrupt }
+        rev_slots.push(rp_materialize_slot(gid, move grp, include_full)?)
+    }
+    let slots: Vec<rp_ItemSlot> = Vec.with_capacity<rp_ItemSlot>(rev_slots.len())
+    while rev_slots.len() > 0u64 {
+        let Ok(sl) = try { rev_slots.pop()? } else { fail .Corrupt }
+        slots.push(move sl)
     }
     rp_Replay { slots: slots, log_idx: log_idx, next_seq: next_seq, prev_hash: prev_hash, min_wal_ei: min_wal_ei }
 }
@@ -345,6 +527,104 @@ pub fn rp_replay_full(
     k_ov: [u8; 32],
 ) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
     rp_replay_internal(sh, boot, epoch_chain, epoch_ids, head, k_ov, true)?
+}
+
+priv fn rp_open_one_detail(
+    k_dt: [u8; 32],
+    vault_id: db_vault.VaultId,
+    epoch_id: db_vault.EpochId,
+    item_id: [u8; 16],
+    nonce_dt: [u8; 24],
+    sealed_dt: [u8],
+) -> db_vault.ItemDetail fails { CliError } {
+    if sealed_dt.len() == 0u64 { fail .Corrupt }
+    try {
+        db_vault.item_open_detail(k_dt, nonce_dt, vault_id, epoch_id, item_id, sealed_dt)?
+    } catch {
+        _ => fail .Corrupt
+    }
+}
+
+priv fn rp_clone_mvr(mvr: db_vault.Mvr) -> db_vault.Mvr {
+    let entries: Vec<db_vault.MvrEntry> = Vec.with_capacity<db_vault.MvrEntry>(mvr.entries.len())
+    for i in 0..mvr.entries.len() {
+        entries.push(db_vault.MvrEntry { dot: mvr.entries[i].dot, value: std.slice.to_vec(mvr.entries[i].value.view_of()) })
+    }
+    db_vault.Mvr { entries: entries, ctx: db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() } }
+}
+
+priv fn rp_find_field(fields: [db_vault.SecretField], name: str) -> u64 {
+    for i in 0..fields.len() { if fields[i].name == name { return i } }
+    fields.len()
+}
+
+priv fn rp_has_blob(blobs: [db_vault.BlobRef], hash: db_vault.BlobHash) -> bool {
+    for i in 0..blobs.len() { if blobs[i].hash == hash { return true } }
+    false
+}
+
+priv fn rp_open_and_merge_one(
+    mut acc: db_vault.ItemDetail, k_dt: [u8; 32], vault_id: db_vault.VaultId, item_id: [u8; 16], dref: rp_DetailRef,
+) fails { CliError } {
+    let rhs: db_vault.ItemDetail = rp_open_one_detail(k_dt, vault_id, dref.epoch_id, item_id, dref.nonce_dt, dref.sealed_dt.view_of())?
+    defer io_wipe_detail(mut rhs)
+    for fi in 0..rhs.fields.len() {
+        let found: u64 = rp_find_field(acc.fields.view_of(), rhs.fields[fi].name)
+        if found < acc.fields.len() {
+            let merged: db_vault.Mvr = try { db_vault.mvr_merge(acc.fields[found].value, rhs.fields[fi].value)? } catch { _ => fail .Corrupt }
+            io_wipe_mvr(mut acc.fields[found].value)
+            acc.fields[found].value = move merged
+        } else {
+            acc.fields.push(db_vault.SecretField { name: rhs.fields[fi].name.clone(), value: rp_clone_mvr(rhs.fields[fi].value) })
+        }
+    }
+    let merged_notes: db_vault.Mvr = try { db_vault.mvr_merge(acc.notes, rhs.notes)? } catch { _ => fail .Corrupt }
+    io_wipe_mvr(mut acc.notes)
+    acc.notes = move merged_notes
+    for bi in 0..rhs.blobs.len() {
+        if !rp_has_blob(acc.blobs.view_of(), rhs.blobs[bi].hash) {
+            acc.blobs.push(db_vault.BlobRef { hash: rhs.blobs[bi].hash, key: rhs.blobs[bi].key, size: rhs.blobs[bi].size, mime: rhs.blobs[bi].mime.clone() })
+        }
+    }
+}
+
+/// Opens an active item slot's `ItemDetail`, merging all concurrent undominated
+/// `delta_details` at field granularity via `db_vault.mvr_merge` (plus `notes`
+/// and `blobs` deduplicated by hash). Performs a single decrypt when only one
+/// `DetailRef` is present and wipes all intermediate plaintexts before returning.
+pub fn rp_open_merged_detail(u: UnlockedVault, slot: rp_ItemSlot) -> db_vault.ItemDetail fails { CliError } {
+    if slot.overview.deleted {
+        fail .NotFound
+    }
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let count: u64 = slot.delta_details.len()
+    if count == 0u64 {
+        return rp_open_one_detail(
+            k_dt, u.bootstrap.vault_id, slot.item_epoch_id, slot.item_id, slot.nonce_dt, slot.sealed_dt.view_of(),
+        )?
+    }
+    let first_ref = slot.delta_details[0u64]
+    let acc: db_vault.ItemDetail = rp_open_one_detail(
+        k_dt, u.bootstrap.vault_id, first_ref.epoch_id, slot.item_id, first_ref.nonce_dt, first_ref.sealed_dt.view_of(),
+    )?
+    if count == 1u64 {
+        return acc
+    }
+    errdefer io_wipe_detail(mut acc)
+    let i: u64 = 1u64
+    while i < count {
+        rp_open_and_merge_one(mut acc, k_dt, u.bootstrap.vault_id, slot.item_id, slot.delta_details[i])?
+        i += 1u64
+    }
+    acc.fields.sort_by(|a: db_vault.SecretField, b: db_vault.SecretField| -> Ordering {
+        rp_cmp_str_ord(a.name, b.name)
+    })
+    acc.blobs.sort_by(|a: db_vault.BlobRef, b: db_vault.BlobRef| -> Ordering {
+        rp_cmp_bytes32_ord(a.hash.bytes, b.hash.bytes)
+    })
+    acc
 }
 
 pub fn rp_sort_indices(slots: [rp_ItemSlot], mut order: Vec<u64>) {
