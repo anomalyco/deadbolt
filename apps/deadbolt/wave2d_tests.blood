@@ -193,10 +193,22 @@ test "w2d_edit_partial_and_errors" {
         assert std.r#test.MemStdioTape.stdout_text()? == "$id\tGH Work\talice\thttps://gh.io\n"
         std.r#test.MemStdioTape.clear_stdout()
 
-        // DEADBOLT_ITEM_PASSWORD fallback when --password omitted.
+        // Ambient DEADBOLT_ITEM_PASSWORD must NOT overwrite password on `edit` without --password-env.
+        std.r#test.MemEnvTape.set("DEADBOLT_ITEM_PASSWORD", "leaked")
+        assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--title", "GH Title2"]) == 0u8
+        assert mn_dispatch(["edit", "--vault", "/we1", id.clone()]) == 2u8
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/we1", Option.None, id.clone())?
+        let g_amb = std.r#test.MemStdioTape.stdout_text()?
+        assert w2d_field(g_amb, "title") == "GH Title2"
+        assert w2d_field(g_amb, "password") == "new-pw"
+
+        // Explicit --password-env reads DEADBOLT_ITEM_PASSWORD; conflicts with --password and fails when unset.
+        assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password", "x", "--password-env"]) == 2u8
         std.r#test.MemEnvTape.set("DEADBOLT_ITEM_PASSWORD", "env-pw-2")
-        assert mn_dispatch(["edit", "--vault", "/we1", id.clone()]) == 0u8
+        assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password-env"]) == 0u8
         std.r#test.MemEnvTape.unset("DEADBOLT_ITEM_PASSWORD")
+        assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password-env"]) == 2u8
         std.r#test.MemStdioTape.clear_stdout()
         io_get("/we1", Option.None, id.clone())?
         let g2 = std.r#test.MemStdioTape.stdout_text()?
@@ -206,7 +218,7 @@ test "w2d_edit_partial_and_errors" {
 
         // No flags -> Usage (both direct and dispatch exit 2).
         let no_flags: bool = try {
-            io_edit("/we1", Option.None, id.clone(), Option.None, Option.None, Option.None, Option.None, Option.None)?
+            io_edit("/we1", Option.None, id.clone(), Option.None, Option.None, Option.None, Option.None, Option.None, false)?
             false
         } catch { e => e == CliError.Usage }
         assert no_flags
@@ -216,14 +228,14 @@ test "w2d_edit_partial_and_errors" {
         // Nonexistent item -> NotFound.
         let missing = "00112233445566778899aabbccddeeff"
         assert try {
-            io_edit("/we1", Option.None, missing, Option.Some { value: "X" }, Option.None, Option.None, Option.None, Option.None)?
+            io_edit("/we1", Option.None, missing, Option.Some { value: "X" }, Option.None, Option.None, Option.None, Option.None, false)?
             false
         } catch { e => e == CliError.NotFound }
 
         // Deleted item -> NotFound.
         io_delete("/we1", Option.None, id.clone())?
         assert try {
-            io_edit("/we1", Option.None, id, Option.Some { value: "X" }, Option.None, Option.None, Option.None, Option.None)?
+            io_edit("/we1", Option.None, id, Option.Some { value: "X" }, Option.None, Option.None, Option.None, Option.None, false)?
             false
         } catch { e => e == CliError.NotFound }
     }
@@ -481,5 +493,331 @@ test "w2d_double_compact_after_edit_and_delete" {
         assert w2d_field(g1, "password") == "p1-v2"
         assert w2d_field(g1, "notes") == "keep-1"
         assert try { io_get("/wdc", Option.None, id2)?; false } catch { e => e == CliError.NotFound }
+    }
+}
+
+priv fn w2d_open_wal_delta(
+    sh: db_store.StoreHandle,
+    head: db_store.LocalHead,
+    k_ov: [u8; 32],
+    rec_idx: u64,
+) -> db_vault.DeltaEntry needs { std.sys.Fs } fails { CliError } {
+    let recs = vo_read_wal_records(sh, head)?
+    let oh = db_vault.BlobHash { bytes: hx_copy_32(recs[rec_idx].view_of(), 0u64) }
+    let obj = try { db_store.store_get_object(sh, oh)? } catch { _ => fail .Corrupt }
+    let ov: [u8] = obj.view_of()
+    let nonce = hx_copy_24(ov, 0u64)
+    try { db_vault.delta_open_envelope(k_ov, nonce, ov[RP_ENV_NONCE_LEN..ov.len()])? } catch { _ => fail .Corrupt }
+}
+
+priv fn w2d_sort_members(mut members: Vec<db_vault.DeviceRecord>) {
+    let i: u64 = 1u64
+    while i < members.len() {
+        let key = members[i]
+        let j: u64 = i
+        while j > 0u64 && hx_cmp_bytes32(members[j - 1u64].device_id.bytes, key.device_id.bytes) > 0 {
+            members[j] = members[j - 1u64]
+            j -= 1u64
+        }
+        members[j] = key
+        i += 1u64
+    }
+}
+
+test "w2d_compact_seq_continuation_and_empty" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+
+        // Empty vault compact -> verify -> list -> add.
+        let _ = w2d_setup("/wce")?
+        assert mn_dispatch(["compact", "--vault", "/wce"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=1 items=0 wal_seg=1)\n"
+        std.r#test.MemStdioTape.clear_stdout()
+        vo_verify("/wce")?
+        assert std.r#test.MemStdioTape.stdout_text()? == "ok (head_seq=1 wal_records=0 objects=0)\n"
+        std.r#test.MemStdioTape.clear_stdout()
+        io_list("/wce", Option.None)?
+        assert std.r#test.MemStdioTape.stdout_text()? == ""
+        let eid_empty = w2d_add("/wce", "AfterEmpty", "u", "p", "", "")?
+        vo_verify("/wce")?
+        std.r#test.MemStdioTape.clear_stdout()
+        io_list("/wce", Option.None)?
+        assert w2d_contains(std.r#test.MemStdioTape.stdout_text()?, eid_empty)
+
+        // Post-compact delta seq continues at 1 with prev == Some(h0) (no reset to 0).
+        let (_, _, sk_hex, _) = w2d_setup("/wcs")?
+        let id1 = w2d_add("/wcs", "First", "u1", "p1", "", "")?
+        let sh = vo_store_handle("/wcs")?
+        let sk = hx_decode_32(sk_hex)?
+        let u = vo_unlock("/wcs", hx_str_to_vec("init-pass-1"), sk)?
+        defer vo_wipe_unlocked(mut u)
+        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov)
+        db_crypto.wipe_bytes(mut k_dt)
+
+        let h_pre = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        assert h_pre.tips.len() == 1u64
+        let h0 = h_pre.tips[0u64]
+        let d0 = w2d_open_wal_delta(sh, h_pre, k_ov, 0u64)?
+        assert d0.seq == 0u64 && d0.prev is Option.None
+
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["compact", "--vault", "/wcs"]) == 0u8
+        let h_cmp = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        assert h_cmp.pack_gen == 1u64 && h_cmp.wal_seg == 1u64
+        assert h_cmp.tips.len() == 1u64 && h_cmp.tips[0u64] == h0
+        assert h_cmp.baseline_tips.len() == 1u64 && h_cmp.baseline_tips[0u64] == h0
+        assert h_cmp.author_tips.len() == 1u64
+            && h_cmp.author_tips[0u64].author == u.bootstrap.device_id
+            && h_cmp.author_tips[0u64].seq == 0u64
+            && h_cmp.author_tips[0u64].hash == h0
+
+        let id2 = w2d_add("/wcs", "Second", "u2", "p2", "", "")?
+        let h_post = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        assert h_post.author_tips.len() == 1u64 && h_post.author_tips[0u64].seq == 0u64
+        let d1 = w2d_open_wal_delta(sh, h_post, k_ov, 0u64)?
+        assert d1.seq == 1u64
+        let Option.Some { value: d1_prev } = d1.prev else { assert false; return }
+        assert d1_prev == h0
+        assert d1.parents.len() == 1u64 && d1.parents[0u64] == h0
+
+        vo_verify("/wcs")?
+        std.r#test.MemStdioTape.clear_stdout()
+        io_list("/wcs", Option.None)?
+        let ls = std.r#test.MemStdioTape.stdout_text()?
+        assert w2d_contains(ls, id1) && w2d_contains(ls, id2)
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcs", Option.None, id1)?
+        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "p1"
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcs", Option.None, id2)?
+        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "p2"
+    }
+}
+
+test "w2d_compact_interrupted_retry" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        let _ = w2d_setup("/wcr")?
+        let id = w2d_add("/wcr", "Item", "u", "pw-1", "", "")?
+
+        // Simulate crash between writing gen-1.pack and writing head-2.signed.
+        assert mn_dispatch(["compact", "--vault", "/wcr"]) == 0u8
+        assert std.sys.Fs.exists(db_store.pack_path("/wcr", 1u64))?
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(db_store.head_path("/wcr", 2u64)))?
+
+        // Same-digest retry reuses gen-1.pack without creating gen-2.pack.
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["compact", "--vault", "/wcr"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=1 items=1 wal_seg=1)\n"
+        assert !std.sys.Fs.exists(db_store.pack_path("/wcr", 2u64))?
+        vo_verify("/wcr")?
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcr", Option.None, id.clone())?
+        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-1"
+
+        // Different-digest orphan at gen-2.pack stays untouched; compact advances to gen-3.pack.
+        let orphan_path = db_store.pack_path("/wcr", 2u64)
+        std.sys.Fs.write(orphan_path.clone(), b"stale-orphan-pack")?
+        let id2 = w2d_add("/wcr", "Item2", "u2", "pw-2", "", "")?
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["compact", "--vault", "/wcr"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=3 items=2 wal_seg=2)\n"
+        let orphan_got = std.sys.Fs.read(orphan_path)?
+        assert std.bytes.eq(orphan_got.view_of(), b"stale-orphan-pack")
+        assert std.sys.Fs.exists(db_store.pack_path("/wcr", 3u64))?
+        vo_verify("/wcr")?
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcr", Option.None, id2)?
+        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-2"
+    }
+}
+
+test "w2d_recover_fork_fails_and_ignores_bogus" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+
+        // 1. 500 bogus/unsigned objects are ignored cleanly without failing recovery.
+        let (_, _, sk_b_hex, words_b) = w2d_setup("/wrbog")?
+        let id_b = w2d_add("/wrbog", "Keep", "u", "secret", "", "")?
+        let sh_b = vo_store_handle("/wrbog")?
+        let u_b = vo_unlock("/wrbog", hx_str_to_vec("init-pass-1"), hx_decode_32(sk_b_hex)?)?
+        defer vo_wipe_unlocked(mut u_b)
+        for i in 0..495u64 {
+            let tag = std.bytes.Bytes.new()
+            tag.push_bytes(b"bogus-obj-")
+            tag.push_u64_le(i)
+            let _ = db_store.store_put_object(sh_b, tag.view_of())?
+        }
+        // Plus 5 syntactically valid seq=1 manifests signed by an unauthorized key.
+        for j in 0..5u64 {
+            let bad_m = bt_clone_manifest(u_b.manifest)
+            bad_m.seq = 1u64
+            bad_m.parents = [u_b.bootstrap.genesis_epoch_id]
+            bad_m.key_cmt[0] = bad_m.key_cmt[0] ^ (j + 1u64).to_u8()
+            let bad_seed: [u8; 32] = [0xeeu8; 32]
+            db_vault.epoch_sign(mut bad_m, bad_seed)?
+            let bad_raw = bt_encode_manifest(bad_m)?
+            let _ = db_store.store_put_object(sh_b, bad_raw.view_of())?
+        }
+        std.sys.Fs.remove_os(std.path.OsPath.from_str("/wrbog/bootstrap.dbv"))?
+        std.r#test.MemStdioTape.clear_stdout()
+        rc_recover("/wrbog", words_b, hx_str_to_vec("new-pw"))?
+        let out_b = std.r#test.MemStdioTape.stdout_text()?
+        assert w2d_contains(out_b, "recovered (epoch_seq=1 corrected=0)\n")
+        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "new-pw")
+        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", w2d_field(out_b, "secret_key"))
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wrbog", Option.None, id_b)?
+        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "secret"
+
+        // 2. Two distinct verified seq=1 child manifests (fork) -> recover fails closed with Corrupt.
+        let (_, _, sk_f_hex, words_f) = w2d_setup("/wrfk")?
+        let sh_f = vo_store_handle("/wrfk")?
+        let u_f = vo_unlock("/wrfk", hx_str_to_vec("init-pass-1"), hx_decode_32(sk_f_hex)?)?
+        defer vo_wipe_unlocked(mut u_f)
+        for tag_b: u8 in [0x71u8, 0x72u8] {
+            let ed_s: [u8; 32] = [tag_b; 32]
+            let km_s: [u8; 32] = [tag_b + 0x10u8; 32]
+            let ed_p = db_crypto.ed25519_public(ed_s)
+            let km_p = db_crypto.x25519_public(km_s)
+            let did = db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_p, km_p)?
+            let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(u_f.manifest.members.len() + 1u64)
+            for mi in 0..u_f.manifest.members.len() { members.push(u_f.manifest.members[mi]) }
+            members.push(db_vault.DeviceRecord {
+                device_id: did, role: db_vault.MemberRole.Member, ed_pk: ed_p, kem_lr_pk: km_p, active: true,
+            })
+            w2d_sort_members(mut members)
+            let child = db_vault.EpochManifest {
+                version: db_vault.VAULT_VERSION,
+                vault_id: u_f.bootstrap.vault_id,
+                genesis_nonce: u_f.genesis_nonce,
+                seq: 1u64,
+                parents: [u_f.bootstrap.genesis_epoch_id],
+                members: members,
+                key_cmt: u_f.manifest.key_cmt,
+                wrapped_keys: [],
+                signer: u_f.bootstrap.device_id,
+                sig: [0u8; 64],
+            }
+            db_vault.epoch_sign(mut child, u_f.ed_seed)?
+            db_vault.epoch_verify_child(child, u_f.manifest)?
+            let child_raw = bt_encode_manifest(child)?
+            let _ = db_store.store_put_object(sh_f, child_raw.view_of())?
+        }
+        std.sys.Fs.remove_os(std.path.OsPath.from_str("/wrfk/bootstrap.dbv"))?
+        let fork_err: bool = try {
+            rc_recover("/wrfk", words_f, hx_str_to_vec("pw"))?
+            false
+        } catch { e => e == CliError.Corrupt }
+        assert fork_err
+    }
+}
+
+test "w2d_edit_conflict_guard_and_resolve" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        let (_, _, sk_hex, _) = w2d_setup("/wcf")?
+        let id_hex = w2d_add("/wcf", "Shared", "alice", "init", "", "note")?
+        let item_id = hx_decode_16(id_hex.clone())?
+        let sh = vo_store_handle("/wcf")?
+        let u = vo_unlock("/wcf", hx_str_to_vec("init-pass-1"), hx_decode_32(sk_hex)?)?
+        defer vo_wipe_unlocked(mut u)
+        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov)
+        defer db_crypto.wipe_bytes(mut k_dt)
+
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay = rp_replay_full(sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov)?
+        let slot_idx = rp_find_slot(replay.slots.view_of(), item_id)
+        let detail = db_vault.item_open_detail(
+            k_dt, replay.slots[slot_idx].nonce_dt, u.bootstrap.vault_id,
+            replay.slots[slot_idx].item_epoch_id, item_id, replay.slots[slot_idx].sealed_dt.view_of(),
+        )?
+        defer io_wipe_detail(mut detail)
+
+        // Inject two concurrent values into the `password` MVR.
+        let m_a = db_vault.mvr_new()?
+        let _ = db_vault.mvr_set(mut m_a, u.bootstrap.device_id, b"pw-a")?
+        let m_b = db_vault.mvr_new()?
+        let _ = db_vault.mvr_set(mut m_b, db_vault.DeviceId { bytes: [0x99u8; 32] }, b"pw-b")?
+        let merged = db_vault.mvr_merge(m_a, m_b)?
+        assert merged.entries.len() == 2u64
+        for fi in 0..detail.fields.len() {
+            if detail.fields[fi].name == "password" { detail.fields[fi].value = move merged; break }
+        }
+        let n_ov: [u8; 24] = [0x11u8; 24]
+        let n_dt: [u8; 24] = [0x22u8; 24]
+        let n_env: [u8; 24] = [0x33u8; 24]
+        let s_ov = db_vault.item_seal_overview(k_ov, n_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, replay.slots[slot_idx].overview)?
+        let s_dt = db_vault.item_seal_detail(k_dt, n_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
+        let payload = rp_encode_payload(item_id, n_ov, s_ov.view_of(), n_dt, s_dt.view_of())?
+        rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, n_env, mut replay.log_idx, replay.next_seq, replay.prev_hash, db_vault.DeltaKind.ItemPut, move payload)?
+
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcf", Option.None, id_hex.clone())?
+        assert w2d_contains(std.r#test.MemStdioTape.stdout_text()?, "CONFLICT: password has 2 values")
+
+        // Editing conflicted field without --resolve fails (Vault / exit 1).
+        let blocked: bool = try {
+            io_edit("/wcf", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "resolved" }, Option.None, Option.None, false)?
+            false
+        } catch { e => e == CliError.Vault }
+        assert blocked
+        assert mn_dispatch(["edit", "--vault", "/wcf", id_hex.clone(), "--password", "resolved"]) == 1u8
+
+        // Editing unrelated field without --resolve preserves the conflict.
+        assert mn_dispatch(["edit", "--vault", "/wcf", id_hex.clone(), "--title", "Renamed"]) == 0u8
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcf", Option.None, id_hex.clone())?
+        let mid = std.r#test.MemStdioTape.stdout_text()?
+        assert w2d_field(mid, "title") == "Renamed" && w2d_contains(mid, "CONFLICT: password has 2 values")
+
+        // Editing conflicted field with --resolve succeeds and clears the conflict.
+        assert mn_dispatch(["edit", "--vault", "/wcf", id_hex.clone(), "--password", "resolved", "--resolve"]) == 0u8
+        std.r#test.MemStdioTape.clear_stdout()
+        io_get("/wcf", Option.None, id_hex)?
+        let after = std.r#test.MemStdioTape.stdout_text()?
+        assert w2d_field(after, "password") == "resolved" && !w2d_contains(after, "CONFLICT")
     }
 }

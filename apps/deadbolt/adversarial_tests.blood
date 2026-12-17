@@ -139,6 +139,8 @@ priv fn at_write_head(
         wal_seg: 0u64,
         wal_offset: wal_off,
         tips: tips,
+        author_tips: [],
+        baseline_tips: [],
         signer: u.bootstrap.device_id,
         sig: [0u8; 64],
     }

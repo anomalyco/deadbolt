@@ -343,6 +343,7 @@ pub fn bt_build_header(
     if chain_hashes[0u64] != genesis_manifest_hash || chain_hashes[k - 1u64] != current_manifest_hash {
         fail .Corrupt
     }
+    if k == 1u64 && current_epoch_id != genesis_epoch_id { fail .Corrupt }
     let hdr = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_FIXED_LEN + k * 32u64)
     hdr.push_bytes(VO_BOOTSTRAP_MAGIC)
     hdr.push_byte(VO_BOOTSTRAP_VERSION)

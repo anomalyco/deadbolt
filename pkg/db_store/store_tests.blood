@@ -28,6 +28,8 @@ priv fn str_signed_head(seq: u64, seed: [u8; 32]) -> LocalHead fails { StoreErro
         wal_seg: 0u64,
         wal_offset: 0u64,
         tips: [],
+        author_tips: [],
+        baseline_tips: [],
         signer: db_vault.DeviceId { bytes: [0x03; 32] },
         sig: [0; 64],
     }
@@ -530,7 +532,7 @@ test "str_recorded_sync_ordering" {
                 // Shard dir + parent `objects/` dir synced on first creation of the shard.
                 assert str_RecProbe.count_of("sync-dir") == 2u64
 
-                // Duplicate put: no rewrite, but durable retry sync of file and shard dir.
+                // Duplicate put: no rewrite, but durable retry sync of file, shard dir, and parent `objects/` dir.
                 str_RecProbe.reset()
                 let h2 = store_put_object(sh, b"abc")?
                 assert db_crypto.ct_eq(h.bytes, h2.bytes)
@@ -540,7 +542,7 @@ test "str_recorded_sync_ordering" {
                 let dd: i64 = str_RecProbe.index_of("sync-dir")
                 assert ds >= 0i64 && ds < dc && dc < dd
                 assert str_RecProbe.count_of("sync-stable") == 1u64
-                assert str_RecProbe.count_of("sync-dir") == 1u64
+                assert str_RecProbe.count_of("sync-dir") == 2u64
 
                 str_RecProbe.reset()
                 let off: u64 = store_append_wal(sh, 0u64, b"rec")?

@@ -550,15 +550,19 @@ pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails 
         return hash
     }
 
+    let ti: u64 = log_find_tip(idx.tips.view_of(), entry.author)
+    if ti < idx.tips.len() && entry.seq <= idx.tips[ti].seq { fail .Equivocation }
     if entry.seq > 0u64 {
         let prev_idx: u64 = log_find_author_seq(idx.by_author_seq.view_of(), entry.author, entry.seq - 1)
-        if prev_idx >= idx.by_author_seq.len() {
+        let expected_prev: BlobHash = if prev_idx < idx.by_author_seq.len() {
+            idx.by_author_seq[prev_idx].hash
+        } else if ti < idx.tips.len() && idx.tips[ti].seq == entry.seq - 1u64 {
+            idx.tips[ti].hash
+        } else {
             fail .MissingParent
         }
         if entry.prev is Option.Some { value: p } {
-            if log_cmp_hash(idx.by_author_seq[prev_idx].hash, p) != 0 {
-                fail .InvalidFormat
-            }
+            if log_cmp_hash(expected_prev, p) != 0 { fail .InvalidFormat }
         } else {
             fail .InvalidFormat
         }
@@ -608,7 +612,6 @@ pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails 
     })
 
     let tip = LogAuthorTip { author: entry.author, seq: entry.seq, hash: hash }
-    let ti: u64 = log_find_tip(idx.tips.view_of(), entry.author)
     if ti < idx.tips.len() {
         idx.tips[ti] = tip
     } else {
@@ -626,6 +629,33 @@ pub fn log_index_heads(idx: LogIndex) -> Vec<BlobHash> fails { VaultError } {
 /// Return `true` iff `hash` is currently indexed in `idx`.
 pub fn log_index_contains(idx: LogIndex, hash: BlobHash) -> bool fails { VaultError } {
     log_has_hash(idx.seen.view_of(), hash)
+}
+
+/// Return cloned per-author tips (strictly sorted ascending by `author.bytes`).
+pub fn log_index_export_authors(idx: LogIndex) -> Vec<LogAuthorTip> {
+    idx.tips.clone()
+}
+
+/// Seed an empty `LogIndex` with a compacted baseline of strictly sorted unique author tips and DAG heads.
+pub fn log_index_seed(mut idx: LogIndex, authors: Vec<LogAuthorTip>, heads: Vec<BlobHash>) fails { VaultError } {
+    if idx.vault_id is Option.Some { .. } || idx.heads.len() > 0u64 || idx.seen.len() > 0u64
+        || idx.tips.len() > 0u64 || idx.by_author_seq.len() > 0u64 || idx.equivocations.len() > 0u64 {
+        fail .InvalidState
+    }
+    for i in 1..authors.len() {
+        if log_cmp_bytes32(authors[i - 1u64].author.bytes, authors[i].author.bytes) >= 0 { fail .InvalidParam }
+    }
+    for i in 1..heads.len() {
+        if log_cmp_hash(heads[i - 1u64], heads[i]) >= 0 { fail .InvalidParam }
+    }
+    let seen: Vec<BlobHash> = heads.clone()
+    for i in 0..authors.len() {
+        if !log_has_hash(seen.view_of(), authors[i].hash) { seen.push(authors[i].hash) }
+    }
+    seen.sort_by(|a: BlobHash, b: BlobHash| -> Ordering { log_cmp_hash_ord(a, b) })
+    idx.tips = authors.clone()
+    idx.heads = heads.clone()
+    idx.seen = seen
 }
 
 /// Return the latest indexed `LogAuthorTip` for `author`, if any.

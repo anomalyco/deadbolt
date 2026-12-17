@@ -4,7 +4,7 @@ namespace deadbolt;
 pub const VERSION: str = "0.0.0-wave2d"
 
 priv fn mn_usage() -> str {
-    "usage: deadbolt <command> [options]\n\ncommands:\n  version                                   Print version\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  repair [--vault DIR]                      Truncate uncommitted WAL tail to head offset\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  edit [--vault DIR] <ID> [--title T] [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  compact [--vault DIR] [--password PW]     Compact active items into next gen-<n>.pack\n  recover [--vault DIR] --words \"W0..W23\" [--master-password PW]\n  recover-verify --words \"W0..W23\" --key-id HEX\n  help                                      Show this message\n\nenvironment:\n  DEADBOLT_VAULT                            Default vault directory\n  DEADBOLT_PASSWORD                         Master password (overridden by --password/--master-password)\n  DEADBOLT_SECRET_KEY                       64-hex-char device secret key\n  DEADBOLT_ITEM_PASSWORD                    Item password for `add`/`edit` when --password is omitted\n"
+    "usage: deadbolt <command> [options]\n\ncommands:\n  version                                   Print version\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  repair [--vault DIR]                      Truncate uncommitted WAL tail to head offset\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  edit [--vault DIR] <ID> [--title T] [--username U] [--password P | --password-env] [--url URL] [--notes N] [--resolve] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  compact [--vault DIR] [--password PW]     Compact active items into next gen-<n>.pack\n  recover [--vault DIR] --words \"W0..W23\" [--master-password PW]\n  recover-verify --words \"W0..W23\" --key-id HEX\n  help                                      Show this message\n\nenvironment:\n  DEADBOLT_VAULT                            Default vault directory\n  DEADBOLT_PASSWORD                         Master password (overridden by --password/--master-password)\n  DEADBOLT_SECRET_KEY                       64-hex-char device secret key\n  DEADBOLT_ITEM_PASSWORD                    Item password for `add` (when --password omitted) or `edit --password-env`\n"
 }
 
 priv fn mn_selftest_broker_run() -> bool fails { db_broker.BrokerError } {
@@ -178,6 +178,8 @@ priv fn mn_parse_edit(
     let title: Option<str> = Option.None
     let username: Option<str> = Option.None
     let password_val: Option<str> = Option.None
+    let password_env: bool = false
+    let resolve_conflict: bool = false
     let url: Option<str> = Option.None
     let notes: Option<str> = Option.None
     let master_pw: Option<str> = Option.None
@@ -197,6 +199,10 @@ priv fn mn_parse_edit(
             username = Option.Some { value: mn_next_arg(args, mut i)? }
         } else if !after_dd && a == "--password" {
             password_val = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--password-env" {
+            password_env = true
+        } else if !after_dd && a == "--resolve" {
+            resolve_conflict = true
         } else if !after_dd && a == "--url" {
             url = Option.Some { value: mn_next_arg(args, mut i)? }
         } else if !after_dd && a == "--notes" {
@@ -211,16 +217,16 @@ priv fn mn_parse_edit(
         i += 1u64
     }
     let Option.Some { value: id } = id_opt else { fail .Usage }
-    if password_val is Option.None {
-        if std.sys.Env.var("DEADBOLT_ITEM_PASSWORD") is Option.Some { value } {
-            password_val = Option.Some { value: value }
-        }
+    if password_env {
+        if password_val is Option.Some { .. } { fail .Usage }
+        let Option.Some { value } = std.sys.Env.var("DEADBOLT_ITEM_PASSWORD") else { fail .Usage }
+        password_val = Option.Some { value: value }
     }
     if title is Option.None && username is Option.None && password_val is Option.None
         && url is Option.None && notes is Option.None {
         fail .Usage
     }
-    io_edit(vault, master_pw, id, title, username, password_val, url, notes)?
+    io_edit(vault, master_pw, id, title, username, password_val, url, notes, resolve_conflict)?
 }
 
 priv fn mn_parse_vault_pw_id(

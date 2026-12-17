@@ -657,3 +657,58 @@ test "log_envelope_roundtrip_and_tamper" {
     let bad_nonce: [u8; 24] = [0x34u8; 24]
     assert log_test_decode_err(try delta_open_envelope(key, bad_nonce, sealed.view_of()), bad_tag)
 }
+
+test "log_index_seed_roundtrip_and_rejections" {
+    let dev = log_test_dev(0x10u8)
+    let dev2 = log_test_dev(0x20u8)
+    let seed = log_test_bytes32(0x41u8)
+    let seed2 = log_test_bytes32(0x42u8)
+    let h5 = log_test_hash(0x55u8)
+    let tip5 = LogAuthorTip { author: dev, seq: 5u64, hash: h5 }
+
+    // Seed empty index, continue at seq=6 referencing h5, reject seq=0.
+    let idx = log_index_new()?
+    log_index_seed(mut idx, [tip5], [h5])?
+    let exported0 = log_index_export_authors(idx)
+    assert exported0.len() == 1u64 && exported0[0] == tip5
+    let heads0 = log_index_heads(idx)?
+    assert heads0.len() == 1u64 && heads0[0] == h5
+
+    let e6 = log_test_signed(DeltaKind.ItemPut, 6u64, dev, Option.Some { value: h5 }, [h5], b"after", seed)?
+    let h6 = log_index_insert(mut idx, e6)?
+    let heads1 = log_index_heads(idx)?
+    assert heads1.len() == 1u64 && heads1[0] == h6
+    let exported1 = log_index_export_authors(idx)
+    assert exported1.len() == 1u64 && exported1[0].seq == 6u64 && exported1[0].hash == h6
+
+    // Re-inserting seq=0 (or seq=5 with wrong hash) fails with Equivocation.
+    let e0 = log_test_signed(DeltaKind.ItemPut, 0u64, dev, Option.None, log_test_no_parents(), b"reset", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e0.clone()), VaultError.Equivocation)
+    let e5_bad = log_test_signed(DeltaKind.ItemPut, 5u64, dev, Option.Some { value: log_test_hash(0x44u8) }, log_test_no_parents(), b"fork", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e5_bad), VaultError.Equivocation)
+    assert !log_index_is_quarantined(idx)
+
+    // Wrong prev hash at seq=6 -> InvalidFormat; gap seq=7 -> MissingParent; new author seq=0 -> ok.
+    let idx2 = log_index_new()?
+    log_index_seed(mut idx2, [tip5], [h5])?
+    assert log_test_insert_err(try log_index_insert(mut idx2, e0), VaultError.Equivocation)
+    let e6_bad_prev = log_test_signed(DeltaKind.ItemPut, 6u64, dev, Option.Some { value: log_test_hash(0x99u8) }, [h5], b"badp", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx2, e6_bad_prev), VaultError.InvalidFormat)
+    let e7_gap = log_test_signed(DeltaKind.ItemPut, 7u64, dev, Option.Some { value: h6 }, [h5], b"gap", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx2, e7_gap), VaultError.MissingParent)
+    let e2_0 = log_test_signed(DeltaKind.ItemPut, 0u64, dev2, Option.None, [h5], b"dev2", seed2)?
+    let h2_0 = log_index_insert(mut idx2, e2_0)?
+    let exp2 = log_index_export_authors(idx2)
+    assert exp2.len() == 2u64 && exp2[0].author == dev && exp2[1].author == dev2 && exp2[1].hash == h2_0
+
+    // Reject non-empty index, unsorted/duplicate authors, unsorted/duplicate heads.
+    assert try { log_index_seed(mut idx, [], [])?; false } catch { e => e == VaultError.InvalidState }
+    let tip2 = LogAuthorTip { author: dev2, seq: 1u64, hash: log_test_hash(0x66u8) }
+    let empty = log_index_new()?
+    assert try { log_index_seed(mut empty, [tip2, tip5], [])?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { log_index_seed(mut empty, [tip5, tip5], [])?; false } catch { e => e == VaultError.InvalidParam }
+    let ha = log_test_hash(0x11u8)
+    let hb = log_test_hash(0x22u8)
+    assert try { log_index_seed(mut empty, [], [hb, ha])?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { log_index_seed(mut empty, [], [ha, ha])?; false } catch { e => e == VaultError.InvalidParam }
+}

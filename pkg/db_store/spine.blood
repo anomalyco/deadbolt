@@ -43,6 +43,10 @@ pub struct LocalHead {
     wal_seg: u64,
     wal_offset: u64,
     tips: Vec<db_vault.BlobHash>,
+    /// Per-author tips at the baseline of `wal_seg` (set on compaction; empty when `pack_gen == 0`).
+    author_tips: Vec<db_vault.LogAuthorTip>,
+    /// DAG heads at the baseline of `wal_seg` (set on compaction; empty when `pack_gen == 0`).
+    baseline_tips: Vec<db_vault.BlobHash>,
     signer: db_vault.DeviceId,
     sig: [u8; 64],
 }

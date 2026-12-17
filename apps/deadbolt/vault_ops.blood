@@ -126,7 +126,8 @@ pub fn vo_load_head_in_epoch(
     if head.epoch_id != boot.current_epoch_id || head.signer != boot.device_id {
         fail .Corrupt
     }
-    if head.pack_gen == 0u64 && !db_crypto.ct_eq(head.pack_digest, [0u8; 32]) {
+    if head.pack_gen == 0u64 && (!db_crypto.ct_eq(head.pack_digest, [0u8; 32])
+        || head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64) {
         fail .Corrupt
     }
     try { db_store.head_verify_in_epoch(head, manifest)? } catch { _ => fail .Corrupt }
@@ -301,7 +302,7 @@ pub fn vo_init(
     let head = db_store.LocalHead {
         version: db_store.STORE_VERSION, vault_id: vault_id, seq: 0u64, epoch_id: eid,
         pack_gen: 0u64, pack_digest: [0u8; 32], wal_seg: 0u64, wal_offset: 0u64,
-        tips: [], signer: dev_id, sig: [0u8; 64],
+        tips: [], author_tips: [], baseline_tips: [], signer: dev_id, sig: [0u8; 64],
     }
     try { db_store.head_sign(mut head, dev_ed_seed)? } catch { err => fail hx_map_store_err(err) }
     try { db_store.store_write_head(init_sh, head)? } catch { err => fail hx_map_store_err(err) }
@@ -458,12 +459,12 @@ pub fn vo_verify(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
 
 pub fn vo_repair(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
-    let boot = vo_read_bootstrap(sh.root)?
     let lock_fd = vo_lock_vault(sh)?
     let repaired: bool = false
     let target_off: u64 = 0u64
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        let boot = vo_read_bootstrap(sh.root)?
         let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
         let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
         target_off = head.wal_offset

@@ -327,7 +327,7 @@ priv fn str_put_cas(
     hash: db_vault.BlobHash,
     dir: str,
 ) needs { std.sys.Fs } fails { StoreError } {
-    let created_dir: bool = str_ensure_dir(dir)?
+    let _ = str_ensure_dir(dir)?
     let exists: bool = try {
         str_write_new(path, data)?
         false
@@ -343,9 +343,7 @@ priv fn str_put_cas(
     if exists {
         str_verify_and_sync_existing(path, hash, dir)?
     }
-    if created_dir {
-        str_sync_dir(str_dir_or_dot(str_parent(dir)))?
-    }
+    str_sync_dir(str_dir_or_dot(str_parent(dir)))?
 }
 
 /// Initialize (or idempotently reopen) a local store rooted at `root`.
@@ -515,6 +513,7 @@ pub fn store_read_wal(store: StoreHandle, seg: u64) -> WalScanResult needs { std
 pub fn store_write_pack(store: StoreHandle, pack: PackFile) needs { std.sys.Fs } fails { StoreError } {
     let gen: u64 = pack.pack_gen
     let bytes: Vec<u8> = pack_encode(pack)?
+    if bytes.len() > PACK_MAX_BYTES { fail StoreError.InvalidParam }
     str_write_new(pack_path(store.root, gen), bytes.view_of())?
 }
 
@@ -531,7 +530,7 @@ pub fn store_write_head(store: StoreHandle, head: LocalHead) needs { std.sys.Fs 
     if head.version != STORE_VERSION {
         fail StoreError.BadVersion
     }
-    if head.tips.len() > HEAD_MAX_TIPS || !hd_tips_strict(head.tips.view_of()) {
+    if !hd_check_tip_lists(head) {
         fail StoreError.InvalidParam
     }
     let seq: u64 = head.seq

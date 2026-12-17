@@ -16,7 +16,13 @@ priv fn io_update_mvr_bounded(
     mut mvr: db_vault.Mvr,
     device: db_vault.DeviceId,
     text: str,
-) fails { CliError } {
+    field_name: str,
+    resolve_conflict: bool,
+) needs { std.sys.Stdio } fails { CliError } {
+    if mvr.entries.len() > 1u64 && !resolve_conflict {
+        std.sys.Stdio.eprintln("conflict: field '$field_name' has concurrent values; inspect with 'get' and pass --resolve to overwrite")
+        fail .Vault
+    }
     let observed = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
     let trusted = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
     let next_ctx = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
@@ -31,11 +37,12 @@ priv fn io_set_field_bounded(
     device: db_vault.DeviceId,
     name: str,
     text: str,
-) fails { CliError } {
+    resolve_conflict: bool,
+) needs { std.sys.Stdio } fails { CliError } {
     let i: u64 = 0u64
     while i < detail.fields.len() {
         if detail.fields[i].name == name {
-            io_update_mvr_bounded(mut detail.fields[i].value, device, text)?
+            io_update_mvr_bounded(mut detail.fields[i].value, device, text, name, resolve_conflict)?
             return ()
         }
         i += 1u64
@@ -331,6 +338,7 @@ pub fn io_edit(
     password_opt: Option<str>,
     url_opt: Option<str>,
     notes_opt: Option<str>,
+    resolve_conflict: bool,
 ) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
     if title_opt is Option.None
         && username_opt is Option.None
@@ -379,16 +387,16 @@ pub fn io_edit(
         defer io_wipe_detail(mut detail)
 
         if username_opt is Option.Some { value: nv } {
-            io_set_field_bounded(mut detail, u.bootstrap.device_id, "username", nv)?
+            io_set_field_bounded(mut detail, u.bootstrap.device_id, "username", nv, resolve_conflict)?
         }
         if password_opt is Option.Some { value: nv } {
-            io_set_field_bounded(mut detail, u.bootstrap.device_id, "password", nv)?
+            io_set_field_bounded(mut detail, u.bootstrap.device_id, "password", nv, resolve_conflict)?
         }
         if url_opt is Option.Some { value: nv } {
-            io_set_field_bounded(mut detail, u.bootstrap.device_id, "url", nv)?
+            io_set_field_bounded(mut detail, u.bootstrap.device_id, "url", nv, resolve_conflict)?
         }
         if notes_opt is Option.Some { value: nv } {
-            io_update_mvr_bounded(mut detail.notes, u.bootstrap.device_id, nv)?
+            io_update_mvr_bounded(mut detail.notes, u.bootstrap.device_id, nv, "notes", resolve_conflict)?
         }
 
         let new_title: str = if title_opt is Option.Some { value: nv } {

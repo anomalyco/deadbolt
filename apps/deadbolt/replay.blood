@@ -220,6 +220,16 @@ priv fn rp_replay_internal(
     let min_wal_ei: u64 = rp_load_pack_slots(sh, boot, epoch_ids, head, k_ov, include_full, mut slots)?
     let records: Vec<Vec<u8>> = vo_read_wal_records(sh, head)?
     let log_idx: db_vault.LogIndex = try { db_vault.log_index_new()? } catch { _ => fail .Vault }
+    if head.pack_gen == 0u64 && (head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64) {
+        fail .Corrupt
+    }
+    if head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64 {
+        try {
+            db_vault.log_index_seed(mut log_idx, head.author_tips.clone(), head.baseline_tips.clone())?
+        } catch {
+            _ => fail .Corrupt
+        }
+    }
     let seen_obj: Vec<[u8; 32]> = Vec.with_capacity<[u8; 32]>(records.len())
     let i: u64 = 0u64
     while i < records.len() {
@@ -394,6 +404,8 @@ pub fn rp_append_delta(
         wal_seg: head.wal_seg,
         wal_offset: new_off,
         tips: next_tips,
+        author_tips: head.author_tips.clone(),
+        baseline_tips: head.baseline_tips.clone(),
         signer: boot.device_id,
         sig: [0u8; 64],
     }

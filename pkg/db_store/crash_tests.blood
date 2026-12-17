@@ -69,6 +69,8 @@ priv fn crt_signed_head(
         wal_seg: 0u64,
         wal_offset,
         tips: tips.clone(),
+        author_tips: [],
+        baseline_tips: [],
         signer: db_vault.DeviceId { bytes: [0x33u8; 32] },
         sig: [0u8; 64],
     }
@@ -329,6 +331,13 @@ test "crt_cut_sweep_object_wal_head" {
     let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
     assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
     assert sweep.edges() == 18u64 && sweep.checks() == 592u64
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let sh: StoreHandle = store_init(CRT_ROOT)?
+        store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+        let _ = crt_commit_step1(sh)?
+        let Option.Some { value: done } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
+        assert done.seq == 1u64
+    }
 }
 
 test "crt_cut_sweep_pack_and_head" {
@@ -336,6 +345,18 @@ test "crt_cut_sweep_pack_and_head" {
     let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
     assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
     assert sweep.edges() == 12u64 && sweep.checks() == 400u64
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let sh: StoreHandle = store_init(CRT_ROOT)?
+        store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+        let _ = crt_commit_step1(sh)?
+        let Option.Some { value: h1 } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
+        let pack1: PackFile = crt_pack1()
+        let pd: [u8; 32] = crt_pack_digest(pack1)?
+        store_write_pack(sh, pack1)?
+        store_write_head(sh, crt_signed_head(2u64, 1u64, pd, h1.wal_offset, h1.tips)?)?
+        let Option.Some { value: done } = store_load_latest_head(sh, crt_pk())? else { assert false; return }
+        assert done.seq == 2u64 && done.pack_gen == 1u64
+    }
 }
 
 test "crt_fault_eio_and_enospc_cas_and_wal" {

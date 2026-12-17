@@ -14,7 +14,7 @@ Requires the Blood compiler (`blood`) and Clang 16+ for native builds/tests.
 
 # 2. Typecheck, lint, test (native with memory scrubbing), and build
 blood --no-color check --all-errors
-blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_broker apps/deadbolt
+blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt
 BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching
 blood --no-color build deadbolt.main -o .build/deadbolt
 ```
@@ -46,6 +46,10 @@ ID=$(./.build/deadbolt add \
 ./.build/deadbolt list
 ./.build/deadbolt get "$ID"
 ./.build/deadbolt edit "$ID" --password "rotated-secret"
+# Or read the new item password explicitly from DEADBOLT_ITEM_PASSWORD, and/or
+# pass --resolve to overwrite a field that has unresolved concurrent MVR conflict values
+DEADBOLT_ITEM_PASSWORD="rotated-secret-2" ./.build/deadbolt edit "$ID" --password-env
+./.build/deadbolt edit "$ID" --password "chosen-value" --resolve
 ./.build/deadbolt delete "$ID"
 
 # Compact active items from WAL into the next immutable gen-<n>.pack
@@ -56,13 +60,20 @@ ID=$(./.build/deadbolt add \
 
 # Recover offline (even after deleting bootstrap.dbv) by enrolling a new child epoch + device
 ./.build/deadbolt recover --words "<24-symbols>" --master-password "new master password"
+# Update DEADBOLT_PASSWORD and DEADBOLT_SECRET_KEY to the new master password and printed secret_key!
+export DEADBOLT_PASSWORD="new master password"
+export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 # Truncate an uncommitted/torn WAL tail back to the committed signed LocalHead offset
 ./.build/deadbolt repair
 ```
 
+> **Note on `recover`:** `recover` performs **device-loss re-enrollment**, not compromise revocation. It reuses `k_epoch` so historical items stay readable without re-encryption, and prior devices remain `active: true`. After `recover`, update `DEADBOLT_PASSWORD` and `DEADBOLT_SECRET_KEY` to the new credentials printed for the enrolled device.
+
+> **Note on `edit`:** `edit` refuses to silently overwrite a field with unresolved concurrent MVR sibling values unless `--resolve` is passed, and never reads ambient `DEADBOLT_ITEM_PASSWORD` unless `--password-env` is explicitly given.
+
 Utility commands: `version`, `selftest`, `bench-argon2`, `help`.
-Environment variables: `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add`/`edit` when `--password` is omitted).
+Environment variables: `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
 
 ## Packages & Capabilities
 
@@ -73,7 +84,7 @@ Environment variables: `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--p
 | `pkg/db_vault` | `[]` | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)` + Shamir over `GF(2^8)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
 | `pkg/db_store` | `[.Fs]` | Write-once ciphertext-addressed local store (`objects/`, `blobs/`), framed WAL (`wal/seg-<n>.log`), immutable compacted packs (`packs/gen-<n>.pack`), monotonic signed `LocalHead` (`heads/head-<seq>.signed`). |
 | `pkg/db_broker` | `[]` | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
-| `pkg/db_sync` | `[]` | 16-ary RBSR, blind mailbox ring, and pairing (spine stubs; full implementation scheduled for Wave 3). |
+| `pkg/db_sync` | `[]` | 16-ary RBSR, blind mailbox ring, and pairing (spine stubs; planned in Wave 2 of `docs/ARCHITECTURE.md`, held pending v1 scope decisions). |
 | `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Time]` | Local-first CLI binary (`deadbolt.main`, zero `.Net`, zero C FFI). |
 
 ## Architecture & Current Status

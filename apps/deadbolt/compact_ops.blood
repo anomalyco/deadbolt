@@ -2,6 +2,52 @@
 namespace deadbolt;
 
 priv const CM_U64_MAX: u64 = 18_446_744_073_709_551_615u64
+priv const CM_MAX_ORPHAN_PROBES: u64 = 64u64
+
+priv fn cm_try_reuse_pack(
+    path: str,
+    packs_dir: str,
+    want_digest: [u8; 32],
+) -> bool needs { std.sys.Fs } fails { CliError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let st = try { std.sys.Fs.stat_os(os_path.clone())? } catch { err => fail bt_map_io(err) }
+    if !(st.kind is std.sys.FileKind.File) { fail .Io }
+    if st.len > db_store.PACK_MAX_BYTES { return false }
+    let fd = try { std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)? } catch { err => fail bt_map_io(err) }
+    let matched: bool = false
+    let buf = std.bytes.Bytes.new()
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
+        if !(st_fd.kind is std.sys.FileKind.File) { fail .Io }
+        if st.inode != 0u64 && st_fd.inode != 0u64 && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
+            fail .Io
+        }
+        let oversized: bool = st_fd.len > db_store.PACK_MAX_BYTES
+        if !oversized {
+            loop {
+                let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { err => fail bt_map_io(err) }
+                if buf.len() > db_store.PACK_MAX_BYTES {
+                    oversized = true
+                    break
+                }
+                if n == 0u64 { break }
+            }
+        }
+        if !oversized {
+            let got = try { db_crypto.blake3_hash(buf.view_of())? } catch { _ => fail .Crypto }
+            if db_crypto.ct_eq(got, want_digest) {
+                try { std.sys.Fs.sync(fd, std.os.SyncMode.Stable)? } catch { err => fail bt_map_io(err) }
+                matched = true
+            }
+        }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    if matched {
+        try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(packs_dir))? } catch { err => fail bt_map_io(err) }
+    }
+    matched
+}
 
 priv fn cm_prefix_nonce(nonce: [u8; 24], ct: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(RP_ENV_NONCE_LEN + ct.len())
@@ -71,6 +117,8 @@ pub fn cm_compact(
         new_gen = head.pack_gen + 1u64
         new_seg = head.wal_seg + 1u64
         item_count = entries.len()
+        let next_authors: Vec<db_vault.LogAuthorTip> = db_vault.log_index_export_authors(replay.log_idx)
+        let next_baseline: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(replay.log_idx)? } catch { _ => fail .Vault }
         let pack = db_store.PackFile {
             version: db_store.STORE_VERSION,
             vault_id: u.bootstrap.vault_id,
@@ -78,9 +126,29 @@ pub fn cm_compact(
             pack_gen: new_gen,
             entries: entries,
         }
-        let pack_bytes = try { db_store.pack_encode(pack)? } catch { err => fail hx_map_store_err(err) }
-        let pack_digest = try { db_crypto.blake3_hash(pack_bytes.view_of())? } catch { _ => fail .Crypto }
-        try { db_store.store_write_pack(sh, pack)? } catch { err => fail hx_map_store_err(err) }
+        let packs_dir: str = hx_join_path(sh.root, "packs")
+        let pack_digest: [u8; 32] = [0u8; 32]
+        let probes: u64 = 0u64
+        loop {
+            pack.pack_gen = new_gen
+            let pack_bytes = try { db_store.pack_encode(pack)? } catch { err => fail hx_map_store_err(err) }
+            if pack_bytes.len() > db_store.PACK_MAX_BYTES { fail .Store }
+            let digest = try { db_crypto.blake3_hash(pack_bytes.view_of())? } catch { _ => fail .Crypto }
+            let ppath = db_store.pack_path(sh.root, new_gen)
+            let wrote: bool = try {
+                bt_write_file_atomic(ppath.clone(), pack_bytes.view_of())?
+                true
+            } catch {
+                err => if err == CliError.Exists { false } else { fail err }
+            }
+            if wrote || cm_try_reuse_pack(ppath, packs_dir, digest)? {
+                pack_digest = digest
+                break
+            }
+            if probes >= CM_MAX_ORPHAN_PROBES || new_gen == CM_U64_MAX { fail .Corrupt }
+            probes += 1u64
+            new_gen += 1u64
+        }
 
         let next_head = db_store.LocalHead {
             version: db_store.STORE_VERSION,
@@ -91,7 +159,9 @@ pub fn cm_compact(
             pack_digest: pack_digest,
             wal_seg: new_seg,
             wal_offset: 0u64,
-            tips: [],
+            tips: next_baseline.clone(),
+            author_tips: next_authors,
+            baseline_tips: next_baseline,
             signer: u.bootstrap.device_id,
             sig: [0u8; 64],
         }
