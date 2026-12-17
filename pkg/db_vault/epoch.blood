@@ -64,41 +64,223 @@ pub struct EpochManifest {
     sig: [u8; 64],
 }
 
-// TODO(wave-2a): deterministic canonical encoding of all `EpochManifest` fields excluding `sig`.
-// See `INTERFACE.md` §3.5 for exact little-endian wire layout.
+priv fn ep_role_tag(role: MemberRole) -> u8 {
+    match role {
+        MemberRole.RecoveryRoot => 0u8,
+        MemberRole.Admin => 1u8,
+        MemberRole.Member => 2u8,
+        MemberRole.ReadOnly => 3u8,
+    }
+}
+
+priv fn ep_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0
+    while i < 32 {
+        if a[i] < b[i] {
+            return -1
+        }
+        if a[i] > b[i] {
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn ep_push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte((v & 0xffu32).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn ep_vec_from_32(a: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(32)
+    let i: u64 = 0
+    while i < 32 {
+        out.push(a[i])
+        i += 1
+    }
+    out
+}
+
+priv fn ep_wrap_info(
+    vault_id: VaultId,
+    epoch: EpochId,
+    recipient: DeviceId,
+    prekey_id: u64,
+) -> std.bytes.Bytes {
+    let info = std.bytes.Bytes.with_capacity(22 + 32 + 32 + 32 + 8)
+    info.push_str(EPOCH_WRAP_DOMAIN)
+    info.push_bytes(vault_id.bytes)
+    info.push_bytes(epoch.bytes)
+    info.push_bytes(recipient.bytes)
+    info.push_u64_le(prekey_id)
+    info
+}
+
+/// Deterministic canonical encoding of all `EpochManifest` fields excluding `sig`.
 pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
-    let _ = manifest
-    fail .Unwired
+    let out = std.bytes.Bytes.with_capacity(192)
+    out.push_byte(manifest.version)
+    out.push_bytes(manifest.vault_id.bytes)
+    out.push_u64_le(manifest.seq)
+
+    ep_push_u32_le(mut out, manifest.parents.len().to_u32())
+    let p: u64 = 0
+    while p < manifest.parents.len() {
+        out.push_bytes(manifest.parents[p].bytes)
+        p += 1
+    }
+
+    ep_push_u32_le(mut out, manifest.members.len().to_u32())
+    let m: u64 = 0
+    while m < manifest.members.len() {
+        out.push_bytes(manifest.members[m].device_id.bytes)
+        out.push_byte(ep_role_tag(manifest.members[m].role))
+        out.push_bytes(manifest.members[m].ed_pk)
+        out.push_bytes(manifest.members[m].kem_lr_pk)
+        if manifest.members[m].active {
+            out.push_byte(1u8)
+        } else {
+            out.push_byte(0u8)
+        }
+        m += 1
+    }
+
+    ep_push_u32_le(mut out, manifest.wrapped_keys.len().to_u32())
+    let w: u64 = 0
+    while w < manifest.wrapped_keys.len() {
+        out.push_bytes(manifest.wrapped_keys[w].device_id.bytes)
+        out.push_u64_le(manifest.wrapped_keys[w].prekey_id)
+        out.push_byte(manifest.wrapped_keys[w].kem_id)
+        ep_push_u32_le(mut out, manifest.wrapped_keys[w].enc.len().to_u32())
+        out.push_bytes(manifest.wrapped_keys[w].enc.view_of())
+        ep_push_u32_le(mut out, manifest.wrapped_keys[w].ct.len().to_u32())
+        out.push_bytes(manifest.wrapped_keys[w].ct.view_of())
+        w += 1
+    }
+
+    out.push_bytes(manifest.signer.bytes)
+    out.into_vec()
 }
 
-// TODO(wave-2a): compute `EpochId = kdf("epoch", epoch_canonical_bytes(manifest))`.
+/// Compute `EpochId = kdf("epoch", epoch_canonical_bytes(manifest))`.
 pub fn epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError } {
-    let _ = manifest
-    fail .Unwired
+    let canonical = epoch_canonical_bytes(manifest)?
+    let digest = try {
+        db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, canonical.view_of())?
+    } catch {
+        err => fail VaultError.Crypto { err: err }
+    }
+    EpochId { bytes: digest }
 }
 
-// TODO(wave-2a): sign `kdf("epoch-sig", epoch_canonical_bytes(manifest))` with `signer_ed_seed`
-// and store the 64-byte Ed25519 signature in `manifest.sig`. Wipe the digest before returning.
+/// Sign `kdf("epoch-sig", epoch_canonical_bytes(manifest))` with `signer_ed_seed`
+/// and store the 64-byte Ed25519 signature in `manifest.sig`. Wipes the digest.
 pub fn epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails { VaultError } {
-    let _ = manifest
-    let _ = signer_ed_seed
-    fail .Unwired
+    let canonical = epoch_canonical_bytes(manifest)?
+    let digest = try {
+        db_crypto.blake3_derive_key(EPOCH_SIG_DOMAIN, canonical.view_of())?
+    } catch {
+        err => fail VaultError.Crypto { err: err }
+    }
+    defer db_crypto.wipe_bytes(mut digest)
+    manifest.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)
 }
 
-// TODO(wave-2a): verify `manifest` self-consistency:
-// 1. `version == VAULT_VERSION` (else `.BadVersion`).
-// 2. `seq == 0` requires empty `parents`; `seq > 0` requires non-empty `parents` (else `.MissingParent` / `.InvalidFormat`).
-// 3. `parents`, `members` (by `device_id`), and `wrapped_keys` (by `(device_id, prekey_id)`) strictly sorted with no duplicates (else `.InvalidFormat`).
-// 4. `signer` exists in `members`, `active == true`, and role is `RecoveryRoot` or `Admin` (genesis `seq == 0` requires `RecoveryRoot`) (else `.Unauthorized`).
-// 5. Strict Ed25519 verification of `sig` under `signer.ed_pk` over `kdf("epoch-sig", canonical)` (else `.Crypto { err: .BadSignature }`).
+/// Verify `manifest` self-consistency and strict Ed25519 signature.
 pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
-    let _ = manifest
-    fail .Unwired
+    if manifest.version != VAULT_VERSION {
+        fail .BadVersion
+    }
+    if manifest.seq == 0u64 {
+        if manifest.parents.len() != 0u64 {
+            fail .InvalidFormat
+        }
+    } else {
+        if manifest.parents.len() == 0u64 {
+            fail .MissingParent
+        }
+    }
+
+    let pi: u64 = 1u64
+    while pi < manifest.parents.len() {
+        if ep_cmp_bytes32(manifest.parents[pi - 1u64].bytes, manifest.parents[pi].bytes) >= 0 {
+            fail .InvalidFormat
+        }
+        pi += 1u64
+    }
+
+    let mi: u64 = 1u64
+    while mi < manifest.members.len() {
+        if ep_cmp_bytes32(
+            manifest.members[mi - 1u64].device_id.bytes,
+            manifest.members[mi].device_id.bytes,
+        ) >= 0 {
+            fail .InvalidFormat
+        }
+        mi += 1u64
+    }
+
+    let wi: u64 = 1u64
+    while wi < manifest.wrapped_keys.len() {
+        let dc: i32 = ep_cmp_bytes32(
+            manifest.wrapped_keys[wi - 1u64].device_id.bytes,
+            manifest.wrapped_keys[wi].device_id.bytes,
+        )
+        let ordered: bool = if dc < 0 {
+            true
+        } else if dc > 0 {
+            false
+        } else {
+            manifest.wrapped_keys[wi - 1u64].prekey_id < manifest.wrapped_keys[wi].prekey_id
+        }
+        if !ordered {
+            fail .InvalidFormat
+        }
+        wi += 1u64
+    }
+
+    let signer_found: bool = false
+    let role_ok: bool = false
+    let signer_ed_pk: [u8; 32] = [0u8; 32]
+    let si: u64 = 0u64
+    while si < manifest.members.len() {
+        let rec = manifest.members[si]
+        if rec.device_id == manifest.signer {
+            signer_found = true
+            signer_ed_pk = rec.ed_pk
+            if rec.active {
+                if rec.role == MemberRole.RecoveryRoot {
+                    role_ok = true
+                } else if rec.role == MemberRole.Admin {
+                    if manifest.seq > 0u64 {
+                        role_ok = true
+                    }
+                }
+            }
+        }
+        si += 1u64
+    }
+    if !signer_found || !role_ok {
+        fail .Unauthorized
+    }
+
+    let sig = manifest.sig
+    let canonical = epoch_canonical_bytes(manifest)?
+    let digest = try {
+        db_crypto.blake3_derive_key(EPOCH_SIG_DOMAIN, canonical.view_of())?
+    } catch {
+        err => fail VaultError.Crypto { err: err }
+    }
+    defer db_crypto.wipe_bytes(mut digest)
+    if !db_crypto.ed25519_verify(signer_ed_pk, digest, sig) {
+        fail .Crypto { err: db_crypto.CryptoError.BadSignature }
+    }
 }
 
-// TODO(wave-2a): wrap 32-byte `epoch_key` with HPKE Base X25519 (`kem_id = KEM_ID_X25519`)
-// using `info = "deadbolt.v1.epoch-wrap" || vault_id || epoch || recipient || u64_le(prekey_id)`
-// and `aad = b""`. Map `CryptoError` to `VaultError.Crypto`.
+/// Wrap 32-byte `epoch_key` with HPKE Base X25519 (`kem_id = KEM_ID_X25519`).
 pub fn epoch_wrap_key_x25519(
     vault_id: VaultId,
     epoch: EpochId,
@@ -108,28 +290,71 @@ pub fn epoch_wrap_key_x25519(
     epoch_key: [u8; 32],
     ikm_e: [u8],
 ) -> WrappedEpochKey fails { VaultError } {
-    let _ = vault_id
-    let _ = epoch
-    let _ = recipient
-    let _ = prekey_id
-    let _ = recipient_pk
-    let _ = epoch_key
-    let _ = ikm_e
-    fail .Unwired
+    let info = ep_wrap_info(vault_id, epoch, recipient, prekey_id)
+    defer info.zeroize()
+    let empty: [u8] = b""
+    let sealed = try {
+        db_crypto.hpke_seal_base_with_ephemeral(
+            recipient_pk,
+            info.view_of(),
+            empty,
+            epoch_key,
+            ikm_e,
+        )?
+    } catch {
+        err => fail VaultError.Crypto { err: err }
+    }
+    WrappedEpochKey {
+        device_id: recipient,
+        prekey_id: prekey_id,
+        kem_id: KEM_ID_X25519,
+        enc: ep_vec_from_32(sealed.enc),
+        ct: sealed.ct,
+    }
 }
 
-// TODO(wave-2a): unwrap `wrapped` (require `kem_id == KEM_ID_X25519` and `enc.len() == 32`, else
-// `.InvalidFormat`) via `db_crypto.hpke_open_base` with matching `info` and `aad = b""`.
-// Require opened length == 32 (else wipe and fail `.InvalidFormat`); wipe temp `Vec<u8>`.
+/// Unwrap a recipient's HPKE Base X25519 wrapped epoch key.
 pub fn epoch_unwrap_key_x25519(
     vault_id: VaultId,
     epoch: EpochId,
     wrapped: WrappedEpochKey,
     recipient_sk: [u8; 32],
 ) -> [u8; 32] fails { VaultError } {
-    let _ = vault_id
-    let _ = epoch
-    let _ = wrapped
-    let _ = recipient_sk
-    fail .Unwired
+    if wrapped.kem_id != KEM_ID_X25519 || wrapped.enc.len() != 32u64 {
+        fail .InvalidFormat
+    }
+    let info = ep_wrap_info(vault_id, epoch, wrapped.device_id, wrapped.prekey_id)
+    defer info.zeroize()
+    let enc_arr: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        enc_arr[i] = wrapped.enc[i]
+        i += 1u64
+    }
+    let empty: [u8] = b""
+    let pt = try {
+        db_crypto.hpke_open_base(
+            enc_arr,
+            recipient_sk,
+            info.view_of(),
+            empty,
+            wrapped.ct.view_of(),
+        )?
+    } catch {
+        err => fail VaultError.Crypto { err: err }
+    }
+    if pt.len() != 32u64 {
+        let bad = std.bytes.Bytes.from_vec(move pt)
+        bad.zeroize()
+        fail .InvalidFormat
+    }
+    let out: [u8; 32] = [0u8; 32]
+    let k: u64 = 0u64
+    while k < 32u64 {
+        out[k] = pt[k]
+        k += 1u64
+    }
+    let buf = std.bytes.Bytes.from_vec(move pt)
+    buf.zeroize()
+    out
 }

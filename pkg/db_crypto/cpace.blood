@@ -32,19 +32,76 @@ pub struct CpaceState {
     priv finished: bool,
 }
 
-// TODO(wave-2a): implement `calculate_generator(PRS, CI, sid)` for `CPaceRistretto255`:
-// `gen_str = lv_cat(CPACE_DSI, prs, zpad(len_zpad), ci, sid)` with unsigned LEB128 length prefixes
-// and `len_zpad = max(0, 128 - 1 - len(prepend_len(prs)) - len(prepend_len(CPACE_DSI)))`,
-// then `r255_from_uniform_bytes(sha512(gen_str))`. Wipe `gen_str` and hash buffer before returning.
-pub fn cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoint fails { CryptoError } {
-    let _ = prs
-    let _ = ci
-    let _ = sid
-    fail .Unwired
+/// Unsigned LEB128 byte length of `n`.
+priv fn cp_uleb128_len(n: u64) -> u64 {
+    let v: u64 = n
+    let len: u64 = 1
+    while v >= 128u64 {
+        v = v >> 7
+        len += 1
+    }
+    len
 }
 
-// TODO(wave-2a): compute `G = cpace_calculate_generator(prs, ci, sid)?`, `Y = r255_mul(G, ephemeral_scalar)?`,
-// reject identity `Y` with `.BadKeyShare`, encode `msg = r255_encode(Y)?`, and return `(state, msg)`.
+/// Appends unsigned LEB128 encoding of `v`.
+priv fn cp_push_uleb128(mut out: std.bytes.Bytes, v: u64) {
+    let x: u64 = v
+    while x >= 128u64 {
+        out.push_byte(((x & 0x7f) | 0x80).to_u8())
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+
+/// Appends `prepend_len(data)` = unsigned LEB128 length followed by `data`.
+priv fn cp_push_lv(mut out: std.bytes.Bytes, data: [u8]) {
+    cp_push_uleb128(mut out, data.len())
+    out.push_bytes(data)
+}
+
+/// Copies a byte slice into a new owned byte vector.
+priv fn cp_copy_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+/// Wipes CPace state buffers via volatile stores and marks the state finished.
+priv fn cp_wipe_state(mut st: CpaceState) {
+    wipe_bytes(mut st.scalar)
+    let sid_view: [u8] = st.sid.view_of_mut()
+    wipe_bytes(mut sid_view)
+    let ad_view: [u8] = st.ad.view_of_mut()
+    wipe_bytes(mut ad_view)
+    st.finished = true
+}
+
+/// `calculate_generator(PRS, CI, sid)` for `CPaceRistretto255`.
+pub fn cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoint fails { CryptoError } {
+    let dsi: [u8] = b"CPaceRistretto255"
+    let pl_prs: u64 = cp_uleb128_len(prs.len()) + prs.len()
+    let pl_dsi: u64 = cp_uleb128_len(dsi.len()) + dsi.len()
+    let used: u64 = 1 + pl_prs + pl_dsi
+    let len_zpad: u64 = if used >= CPACE_S_IN_BYTES { 0 } else { CPACE_S_IN_BYTES - used }
+    let cap: u64 = pl_dsi + pl_prs + cp_uleb128_len(len_zpad) + len_zpad
+        + cp_uleb128_len(ci.len()) + ci.len()
+        + cp_uleb128_len(sid.len()) + sid.len()
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    defer buf.zeroize()
+    cp_push_lv(mut buf, dsi)
+    cp_push_lv(mut buf, prs)
+    cp_push_uleb128(mut buf, len_zpad)
+    for _: u64 in 0..len_zpad {
+        buf.push_byte(0u8)
+    }
+    cp_push_lv(mut buf, ci)
+    cp_push_lv(mut buf, sid)
+    let hash = sha512(buf.view_of())
+    defer wipe_bytes(mut hash)
+    r255_from_uniform_bytes(hash)?
+}
+
+/// Initializes one party's CPace exchange and returns its encoded public message.
 pub fn cpace_init(
     role: CpaceRole,
     prs: [u8],
@@ -53,31 +110,72 @@ pub fn cpace_init(
     ad: [u8],
     ephemeral_scalar: [u8; 32],
 ) -> (CpaceState, [u8; 32]) fails { CryptoError } {
-    let _ = role
-    let _ = prs
-    let _ = ci
-    let _ = sid
-    let _ = ad
-    let _ = ephemeral_scalar
-    fail .Unwired
+    let eph: [u8; 32] = ephemeral_scalar
+    defer wipe_bytes(mut eph)
+    let g = cpace_calculate_generator(prs, ci, sid)?
+    let y = r255_mul(g, eph)?
+    let ident = r255_identity()?
+    if r255_eq(y, ident)? {
+        fail .BadKeyShare
+    }
+    let msg = r255_encode(y)?
+    let state = CpaceState {
+        role: role,
+        scalar: eph,
+        my_msg: msg,
+        sid: cp_copy_bytes(sid),
+        ad: cp_copy_bytes(ad),
+        finished: false,
+    }
+    (state, msg)
 }
 
-// TODO(wave-2a): reject reused `state.finished` with `.InvalidState`; decode `peer_msg`
-// (`.NonCanonical`), reject identity peer or shared point with `.BadKeyShare`; compute
-// `ISK = sha512(lv_cat("CPaceRistretto255_ISK", sid, K, ya, ada, yb, adb))` (Initiator first,
-// Responder second). Mark `finished = true` and wipe secret state/intermediates on every exit.
+/// Finalizes one party's CPace exchange and derives the 64-byte ISK.
 pub fn cpace_finish(
     mut state: CpaceState,
     peer_msg: [u8; 32],
     peer_ad: [u8],
 ) -> [u8; 64] fails { CryptoError } {
-    let _ = state
-    let _ = peer_msg
-    let _ = peer_ad
-    fail .Unwired
+    defer cp_wipe_state(mut state)
+    if state.finished {
+        fail .InvalidState
+    }
+    let peer_pt = r255_decode(peer_msg)?
+    let ident = r255_identity()?
+    if r255_eq(peer_pt, ident)? {
+        fail .BadKeyShare
+    }
+    let k_pt = r255_mul(peer_pt, state.scalar)?
+    if r255_eq(k_pt, ident)? {
+        fail .BadKeyShare
+    }
+    let k_enc = r255_encode(k_pt)?
+    defer wipe_bytes(mut k_enc)
+    let cap: u64 = 128 + state.sid.len() + CPACE_MSG_LEN
+        + CPACE_MSG_LEN + state.ad.len() + CPACE_MSG_LEN + peer_ad.len()
+    let transcript = std.bytes.Bytes.with_capacity(cap)
+    defer transcript.zeroize()
+    cp_push_lv(mut transcript, b"CPaceRistretto255_ISK")
+    cp_push_lv(mut transcript, state.sid.view_of())
+    cp_push_lv(mut transcript, k_enc)
+    match state.role {
+        CpaceRole.Initiator => {
+            cp_push_lv(mut transcript, state.my_msg)
+            cp_push_lv(mut transcript, state.ad.view_of())
+            cp_push_lv(mut transcript, peer_msg)
+            cp_push_lv(mut transcript, peer_ad)
+        }
+        CpaceRole.Responder => {
+            cp_push_lv(mut transcript, peer_msg)
+            cp_push_lv(mut transcript, peer_ad)
+            cp_push_lv(mut transcript, state.my_msg)
+            cp_push_lv(mut transcript, state.ad.view_of())
+        }
+    }
+    sha512(transcript.view_of())
 }
 
-// TODO(wave-2a): wipe `state.scalar`, `state.sid`, and `state.ad` via volatile stores and mark `finished = true`.
+/// Wipes secret state buffers via volatile stores and marks the state finished.
 pub fn cpace_wipe(mut state: CpaceState) {
-    let _ = state
+    cp_wipe_state(mut state)
 }

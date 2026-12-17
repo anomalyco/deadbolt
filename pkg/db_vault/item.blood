@@ -61,44 +61,553 @@ pub struct ItemDetail {
     blobs: Vec<BlobRef>,
 }
 
-// TODO(wave-2a): derive `(k_overview, k_detail)` from `k_epoch` using `ITEM_OVERVIEW_KEY_DOMAIN`
-// and `ITEM_DETAIL_KEY_DOMAIN` via `db_crypto.blake3_derive_key`.
+// --- internal helpers ---
+
+@derive(Copy)
+priv struct itm_Reader {
+    at: u64,
+    end: u64,
+}
+
+priv fn itm_reader(bytes: [u8]) -> itm_Reader {
+    itm_Reader { at: 0, end: bytes.len() }
+}
+
+priv fn itm_take(mut r: itm_Reader, n: u64) -> u64 fails { VaultError } {
+    if r.end - r.at < n {
+        fail .Truncated
+    }
+    let start: u64 = r.at
+    r.at = start + n
+    start
+}
+
+priv fn itm_read_u8(mut r: itm_Reader, src: [u8]) -> u8 fails { VaultError } {
+    let at: u64 = itm_take(mut r, 1)?
+    src[at]
+}
+
+priv fn itm_read_u32_le(mut r: itm_Reader, src: [u8]) -> u64 fails { VaultError } {
+    let at: u64 = itm_take(mut r, 4)?
+    src[at].to_u64()
+        | (src[at + 1].to_u64() << 8)
+        | (src[at + 2].to_u64() << 16)
+        | (src[at + 3].to_u64() << 24)
+}
+
+priv fn itm_read_u64_le(mut r: itm_Reader, src: [u8]) -> u64 fails { VaultError } {
+    let at: u64 = itm_take(mut r, 8)?
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8 {
+        v = v | (src[at + i].to_u64() << (i * 8))
+        i += 1
+    }
+    v
+}
+
+priv fn itm_read_array16(mut r: itm_Reader, src: [u8]) -> [u8; 16] fails { VaultError } {
+    let at: u64 = itm_take(mut r, 16)?
+    let out: [u8; 16] = [0; 16]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = src[at + i]
+        i += 1
+    }
+    out
+}
+
+priv fn itm_read_array32(mut r: itm_Reader, src: [u8]) -> [u8; 32] fails { VaultError } {
+    let at: u64 = itm_take(mut r, 32)?
+    let out: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = src[at + i]
+        i += 1
+    }
+    out
+}
+
+priv fn itm_read_bytes(mut r: itm_Reader, src: [u8]) -> Vec<u8> fails { VaultError } {
+    let n: u64 = itm_read_u32_le(mut r, src)?
+    let at: u64 = itm_take(mut r, n)?
+    let out: Vec<u8> = Vec.with_capacity(n)
+    out.push_bytes(src[at..at + n])
+    out
+}
+
+priv fn itm_read_str(mut r: itm_Reader, src: [u8]) -> str fails { VaultError } {
+    let n: u64 = itm_read_u32_le(mut r, src)?
+    let at: u64 = itm_take(mut r, n)?
+    let text: str = try {
+        std.text.from_utf8(std.slice.to_vec(src[at..at + n]))?
+    } catch {
+        _ => fail .InvalidFormat
+    }
+    text
+}
+
+priv fn itm_read_bool(mut r: itm_Reader, src: [u8]) -> bool fails { VaultError } {
+    let b: u8 = itm_read_u8(mut r, src)?
+    if b == 0u8 {
+        return false
+    }
+    if b == 1u8 {
+        return true
+    }
+    fail .InvalidFormat
+}
+
+priv fn itm_read_device(mut r: itm_Reader, src: [u8]) -> DeviceId fails { VaultError } {
+    DeviceId { bytes: itm_read_array32(mut r, src)? }
+}
+
+priv fn itm_push_u32_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8())
+    out.push_byte(((v >> 8) & 0xffu64).to_u8())
+    out.push_byte(((v >> 16) & 0xffu64).to_u8())
+    out.push_byte(((v >> 24) & 0xffu64).to_u8())
+}
+
+priv fn itm_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
+    let i: u64 = 0
+    while i < 8 {
+        out.push_byte(((v >> (i * 8)) & 0xffu64).to_u8())
+        i += 1
+    }
+}
+
+priv fn itm_push_str(mut out: std.bytes.Bytes, s: str) {
+    itm_push_u32_le(mut out, s.len)
+    let i: u64 = 0
+    while i < s.len {
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+}
+
+priv fn itm_push_bytes_slice(mut out: std.bytes.Bytes, v: [u8]) {
+    itm_push_u32_le(mut out, v.len())
+    out.push_bytes(v)
+}
+
+priv fn itm_push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value {
+        out.push_byte(1u8)
+    } else {
+        out.push_byte(0u8)
+    }
+}
+
+priv fn itm_kind_tag(kind: ItemKind) -> u8 {
+    match kind {
+        ItemKind.Login => 0u8,
+        ItemKind.Note => 1u8,
+        ItemKind.Card => 2u8,
+        ItemKind.Identity => 3u8,
+        ItemKind.SshKey => 4u8,
+        ItemKind.ApiSecret => 5u8,
+        ItemKind.Passkey => 6u8,
+    }
+}
+
+priv fn itm_parse_kind(tag: u8) -> ItemKind fails { VaultError } {
+    if tag == 0u8 { return ItemKind.Login }
+    if tag == 1u8 { return ItemKind.Note }
+    if tag == 2u8 { return ItemKind.Card }
+    if tag == 3u8 { return ItemKind.Identity }
+    if tag == 4u8 { return ItemKind.SshKey }
+    if tag == 5u8 { return ItemKind.ApiSecret }
+    if tag == 6u8 { return ItemKind.Passkey }
+    fail .InvalidFormat
+}
+
+priv fn itm_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0
+    while i < 32 {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+        i += 1
+    }
+    0
+}
+
+priv fn itm_cmp_str(a: str, b: str) -> i32 {
+    match a.cmp(b) {
+        Ordering.Less => -1,
+        Ordering.Greater => 1,
+        Ordering.Equal => 0,
+    }
+}
+
+priv fn itm_dvv_base(entries: [DvvEntry], dev: [u8; 32]) -> u64 {
+    let i: u64 = 0
+    while i < entries.len() {
+        if itm_cmp_bytes32(entries[i].device.bytes, dev) == 0 {
+            return entries[i].counter
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn itm_encode_dvv(mut out: std.bytes.Bytes, dvv: Dvv) {
+    itm_push_u32_le(mut out, dvv.entries.len())
+    let i: u64 = 0
+    while i < dvv.entries.len() {
+        out.push_bytes(dvv.entries[i].device.bytes)
+        itm_push_u64_le(mut out, dvv.entries[i].counter)
+        i += 1
+    }
+    itm_push_u32_le(mut out, dvv.cloud.len())
+    let j: u64 = 0
+    while j < dvv.cloud.len() {
+        out.push_bytes(dvv.cloud[j].device.bytes)
+        itm_push_u64_le(mut out, dvv.cloud[j].counter)
+        j += 1
+    }
+}
+
+priv fn itm_encode_mvr(mut out: std.bytes.Bytes, mvr: Mvr) {
+    itm_push_u32_le(mut out, mvr.entries.len())
+    let i: u64 = 0
+    while i < mvr.entries.len() {
+        out.push_bytes(mvr.entries[i].dot.device.bytes)
+        itm_push_u64_le(mut out, mvr.entries[i].dot.counter)
+        itm_push_bytes_slice(mut out, mvr.entries[i].value.view_of())
+        i += 1
+    }
+    itm_encode_dvv(mut out, mvr.ctx)
+}
+
+priv fn itm_encode_orset(mut out: std.bytes.Bytes, set: OrSet) {
+    itm_push_u32_le(mut out, set.entries.len())
+    let i: u64 = 0
+    while i < set.entries.len() {
+        out.push_bytes(set.entries[i].dot.device.bytes)
+        itm_push_u64_le(mut out, set.entries[i].dot.counter)
+        itm_push_str(mut out, set.entries[i].tag)
+        i += 1
+    }
+    itm_encode_dvv(mut out, set.ctx)
+}
+
+priv fn itm_read_dvv(mut r: itm_Reader, src: [u8]) -> Dvv fails { VaultError } {
+    let n_entries: u64 = itm_read_u32_le(mut r, src)?
+    if n_entries > (r.end - r.at) / 40 {
+        fail .Truncated
+    }
+    let entries: Vec<DvvEntry> = Vec.with_capacity(n_entries)
+    let prev_dev: [u8; 32] = [0; 32]
+    let have_prev: bool = false
+    let i: u64 = 0
+    while i < n_entries {
+        let dev = itm_read_device(mut r, src)?
+        let counter: u64 = itm_read_u64_le(mut r, src)?
+        if counter == 0 {
+            fail .InvalidFormat
+        }
+        if have_prev && itm_cmp_bytes32(dev.bytes, prev_dev) <= 0 {
+            fail .InvalidFormat
+        }
+        prev_dev = dev.bytes
+        have_prev = true
+        entries.push(DvvEntry { device: dev, counter: counter })
+        i += 1
+    }
+    let n_cloud: u64 = itm_read_u32_le(mut r, src)?
+    if n_cloud > (r.end - r.at) / 40 {
+        fail .Truncated
+    }
+    let cloud: Vec<Dot> = Vec.with_capacity(n_cloud)
+    let prev_cdev: [u8; 32] = [0; 32]
+    let prev_ccounter: u64 = 0
+    let have_cprev: bool = false
+    let j: u64 = 0
+    while j < n_cloud {
+        let dev = itm_read_device(mut r, src)?
+        let counter: u64 = itm_read_u64_le(mut r, src)?
+        if counter == 0 {
+            fail .InvalidFormat
+        }
+        let same_dev: bool = have_cprev && itm_cmp_bytes32(dev.bytes, prev_cdev) == 0
+        if have_cprev {
+            let c: i32 = itm_cmp_bytes32(dev.bytes, prev_cdev)
+            if c < 0 || (c == 0 && counter <= prev_ccounter) {
+                fail .InvalidFormat
+            }
+        }
+        let base: u64 = itm_dvv_base(entries.view_of(), dev.bytes)
+        if counter <= base {
+            fail .InvalidFormat
+        }
+        if !same_dev && counter == base + 1 {
+            fail .InvalidFormat
+        }
+        prev_cdev = dev.bytes
+        prev_ccounter = counter
+        have_cprev = true
+        cloud.push(Dot { device: dev, counter: counter })
+        j += 1
+    }
+    Dvv { entries: entries, cloud: cloud }
+}
+
+priv fn itm_read_mvr(mut r: itm_Reader, src: [u8]) -> Mvr fails { VaultError } {
+    let n_entries: u64 = itm_read_u32_le(mut r, src)?
+    if n_entries > (r.end - r.at) / 44 {
+        fail .Truncated
+    }
+    let entries: Vec<MvrEntry> = Vec.with_capacity(n_entries)
+    let prev_dev: [u8; 32] = [0; 32]
+    let prev_counter: u64 = 0
+    let have_prev: bool = false
+    let i: u64 = 0
+    while i < n_entries {
+        let dev = itm_read_device(mut r, src)?
+        let counter: u64 = itm_read_u64_le(mut r, src)?
+        if counter == 0 {
+            fail .InvalidFormat
+        }
+        let value: Vec<u8> = itm_read_bytes(mut r, src)?
+        if have_prev {
+            let c: i32 = itm_cmp_bytes32(dev.bytes, prev_dev)
+            if c < 0 || (c == 0 && counter <= prev_counter) {
+                fail .InvalidFormat
+            }
+        }
+        prev_dev = dev.bytes
+        prev_counter = counter
+        have_prev = true
+        entries.push(MvrEntry { dot: Dot { device: dev, counter: counter }, value: value })
+        i += 1
+    }
+    let ctx: Dvv = itm_read_dvv(mut r, src)?
+    Mvr { entries: entries, ctx: ctx }
+}
+
+priv fn itm_read_orset(mut r: itm_Reader, src: [u8]) -> OrSet fails { VaultError } {
+    let n_entries: u64 = itm_read_u32_le(mut r, src)?
+    if n_entries > (r.end - r.at) / 44 {
+        fail .Truncated
+    }
+    let entries: Vec<OrSetEntry> = Vec.with_capacity(n_entries)
+    let prev_tag: str = ""
+    let prev_dev: [u8; 32] = [0; 32]
+    let prev_counter: u64 = 0
+    let have_prev: bool = false
+    let i: u64 = 0
+    while i < n_entries {
+        let dev = itm_read_device(mut r, src)?
+        let counter: u64 = itm_read_u64_le(mut r, src)?
+        let tag: str = itm_read_str(mut r, src)?
+        if counter == 0 {
+            fail .InvalidFormat
+        }
+        if have_prev {
+            let tc: i32 = itm_cmp_str(tag, prev_tag)
+            if tc < 0 {
+                fail .InvalidFormat
+            }
+            if tc == 0 {
+                let dc: i32 = itm_cmp_bytes32(dev.bytes, prev_dev)
+                if dc < 0 || (dc == 0 && counter <= prev_counter) {
+                    fail .InvalidFormat
+                }
+            }
+        }
+        prev_tag = tag.clone()
+        prev_dev = dev.bytes
+        prev_counter = counter
+        have_prev = true
+        entries.push(OrSetEntry { dot: Dot { device: dev, counter: counter }, tag: tag })
+        i += 1
+    }
+    let ctx: Dvv = itm_read_dvv(mut r, src)?
+    OrSet { entries: entries, ctx: ctx }
+}
+
+priv fn itm_build_aad(vault_id: VaultId, epoch_id: EpochId, item_id: [u8; 16], tier: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(82)
+    out.push_byte(VAULT_VERSION)
+    out.push_bytes(vault_id.bytes)
+    out.push_bytes(epoch_id.bytes)
+    out.push_bytes(item_id)
+    out.push_byte(tier)
+    out.into_vec()
+}
+
+priv fn itm_cmt_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { VaultError } {
+    try {
+        db_crypto.cmt_seal(key, nonce, aad, plain)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+priv fn itm_cmt_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<u8> fails { VaultError } {
+    try {
+        db_crypto.cmt_open(key, nonce, aad, sealed)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+priv fn itm_derive_key(context: str, material: [u8]) -> [u8; 32] fails { VaultError } {
+    try {
+        db_crypto.blake3_derive_key(context, material)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+// --- public API ---
+
 pub fn derive_epoch_subkeys(k_epoch: [u8; 32]) -> ([u8; 32], [u8; 32]) fails { VaultError } {
-    let _ = k_epoch
-    fail .Unwired
+    let k_overview: [u8; 32] = itm_derive_key(ITEM_OVERVIEW_KEY_DOMAIN, k_epoch)?
+    let k_detail: [u8; 32] = itm_derive_key(ITEM_DETAIL_KEY_DOMAIN, k_epoch)?
+    (k_overview, k_detail)
 }
 
-// TODO(wave-2a): deterministic canonical encoding of `ItemOverview` (see `INTERFACE.md` §3.6).
 pub fn item_encode_overview(overview: ItemOverview) -> Vec<u8> fails { VaultError } {
-    let _ = overview
-    fail .Unwired
+    let updated_at: u64 = overview.updated_at
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_byte(VAULT_VERSION)
+    out.push_byte(ITEM_TIER_OVERVIEW)
+    out.push_bytes(overview.item_id)
+    out.push_byte(itm_kind_tag(overview.kind))
+    itm_push_str(mut out, overview.title)
+    itm_push_str(mut out, overview.subtitle)
+    itm_push_u32_le(mut out, overview.origins.len())
+    let i: u64 = 0
+    while i < overview.origins.len() {
+        itm_push_str(mut out, overview.origins[i])
+        i += 1
+    }
+    itm_push_bool(mut out, overview.favorite)
+    itm_push_bool(mut out, overview.trashed)
+    itm_encode_orset(mut out, overview.tags)
+    itm_push_u64_le(mut out, updated_at)
+    out.into_vec()
 }
 
-// TODO(wave-2a): strict canonical decoding of `ItemOverview`.
-// Reject bad version (`.BadVersion`), short input (`.Truncated`), invalid tags/bools/UTF-8/
-// non-canonical `OrSet` ordering/trailing bytes (`.InvalidFormat`).
 pub fn item_decode_overview(bytes: [u8]) -> ItemOverview fails { VaultError } {
-    let _ = bytes
-    fail .Unwired
+    if bytes.len() < 1 {
+        fail .Truncated
+    }
+    if bytes[0] != VAULT_VERSION {
+        fail .BadVersion
+    }
+    let mut r: itm_Reader = itm_reader(bytes)
+    r.at = 1
+    let tier: u8 = itm_read_u8(mut r, bytes)?
+    if tier != ITEM_TIER_OVERVIEW {
+        fail .InvalidFormat
+    }
+    let item_id: [u8; 16] = itm_read_array16(mut r, bytes)?
+    let kind: ItemKind = itm_parse_kind(itm_read_u8(mut r, bytes)?)?
+    let title: str = itm_read_str(mut r, bytes)?
+    let subtitle: str = itm_read_str(mut r, bytes)?
+    let n_origins: u64 = itm_read_u32_le(mut r, bytes)?
+    if n_origins > (r.end - r.at) / 4 {
+        fail .Truncated
+    }
+    let origins: Vec<str> = Vec.with_capacity(n_origins)
+    let i: u64 = 0
+    while i < n_origins {
+        origins.push(itm_read_str(mut r, bytes)?)
+        i += 1
+    }
+    let favorite: bool = itm_read_bool(mut r, bytes)?
+    let trashed: bool = itm_read_bool(mut r, bytes)?
+    let tags: OrSet = itm_read_orset(mut r, bytes)?
+    let updated_at: u64 = itm_read_u64_le(mut r, bytes)?
+    if r.at != r.end {
+        fail .InvalidFormat
+    }
+    ItemOverview {
+        item_id: item_id,
+        kind: kind,
+        title: title,
+        subtitle: subtitle,
+        origins: origins,
+        favorite: favorite,
+        trashed: trashed,
+        tags: tags,
+        updated_at: updated_at,
+    }
 }
 
-// TODO(wave-2a): deterministic canonical encoding of `ItemDetail` (see `INTERFACE.md` §3.6).
 pub fn item_encode_detail(detail: ItemDetail) -> Vec<u8> fails { VaultError } {
-    let _ = detail
-    fail .Unwired
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_byte(VAULT_VERSION)
+    out.push_byte(ITEM_TIER_DETAIL)
+    itm_push_u32_le(mut out, detail.fields.len())
+    let i: u64 = 0
+    while i < detail.fields.len() {
+        itm_push_str(mut out, detail.fields[i].name)
+        itm_encode_mvr(mut out, detail.fields[i].value)
+        i += 1
+    }
+    itm_encode_mvr(mut out, detail.notes)
+    itm_push_u32_le(mut out, detail.blobs.len())
+    let j: u64 = 0
+    while j < detail.blobs.len() {
+        out.push_bytes(detail.blobs[j].hash.bytes)
+        out.push_bytes(detail.blobs[j].key)
+        itm_push_u64_le(mut out, detail.blobs[j].size)
+        itm_push_str(mut out, detail.blobs[j].mime)
+        j += 1
+    }
+    out.into_vec()
 }
 
-// TODO(wave-2a): strict canonical decoding of `ItemDetail`.
-// Reject bad version (`.BadVersion`), short input (`.Truncated`), invalid UTF-8/non-canonical
-// `Mvr` ordering/trailing bytes (`.InvalidFormat`).
 pub fn item_decode_detail(bytes: [u8]) -> ItemDetail fails { VaultError } {
-    let _ = bytes
-    fail .Unwired
+    if bytes.len() < 1 {
+        fail .Truncated
+    }
+    if bytes[0] != VAULT_VERSION {
+        fail .BadVersion
+    }
+    let mut r: itm_Reader = itm_reader(bytes)
+    r.at = 1
+    let tier: u8 = itm_read_u8(mut r, bytes)?
+    if tier != ITEM_TIER_DETAIL {
+        fail .InvalidFormat
+    }
+    let n_fields: u64 = itm_read_u32_le(mut r, bytes)?
+    if n_fields > (r.end - r.at) / 4 {
+        fail .Truncated
+    }
+    let fields: Vec<SecretField> = Vec.with_capacity(n_fields)
+    let i: u64 = 0
+    while i < n_fields {
+        let name: str = itm_read_str(mut r, bytes)?
+        let value: Mvr = itm_read_mvr(mut r, bytes)?
+        fields.push(SecretField { name: name, value: value })
+        i += 1
+    }
+    let notes: Mvr = itm_read_mvr(mut r, bytes)?
+    let n_blobs: u64 = itm_read_u32_le(mut r, bytes)?
+    if n_blobs > (r.end - r.at) / 76 {
+        fail .Truncated
+    }
+    let blobs: Vec<BlobRef> = Vec.with_capacity(n_blobs)
+    let j: u64 = 0
+    while j < n_blobs {
+        let hash: BlobHash = BlobHash { bytes: itm_read_array32(mut r, bytes)? }
+        let key: [u8; 32] = itm_read_array32(mut r, bytes)?
+        let size: u64 = itm_read_u64_le(mut r, bytes)?
+        let mime: str = itm_read_str(mut r, bytes)?
+        blobs.push(BlobRef { hash: hash, key: key, size: size, mime: mime })
+        j += 1
+    }
+    if r.at != r.end {
+        fail .InvalidFormat
+    }
+    ItemDetail { fields: fields, notes: notes, blobs: blobs }
 }
 
-// TODO(wave-2a): encode, `padme_pad`, and `db_crypto.cmt_seal` `overview` under `k_overview` with
-// AAD `VAULT_VERSION[1] || vault_id[32] || epoch_id[32] || overview.item_id[16] || ITEM_TIER_OVERVIEW`.
-// Wipe encoded and padded buffers on every exit.
 pub fn item_seal_overview(
     k_overview: [u8; 32],
     nonce: [u8; 24],
@@ -106,16 +615,17 @@ pub fn item_seal_overview(
     epoch_id: EpochId,
     overview: ItemOverview,
 ) -> Vec<u8> fails { VaultError } {
-    let _ = k_overview
-    let _ = nonce
-    let _ = vault_id
-    let _ = epoch_id
-    let _ = overview
-    fail .Unwired
+    let item_id: [u8; 16] = overview.item_id
+    let encoded: Vec<u8> = item_encode_overview(overview)?
+    let enc_b = std.bytes.Bytes.from_vec(move encoded)
+    defer enc_b.zeroize()
+    let padded: Vec<u8> = padme_pad(enc_b.view_of())?
+    let pad_b = std.bytes.Bytes.from_vec(move padded)
+    defer pad_b.zeroize()
+    let aad: Vec<u8> = itm_build_aad(vault_id, epoch_id, item_id, ITEM_TIER_OVERVIEW)
+    itm_cmt_seal(k_overview, nonce, aad, pad_b.view_of())?
 }
 
-// TODO(wave-2a): `cmt_open`, `padme_unpad`, and `item_decode_overview` with matching 82-byte AAD;
-// verify `decoded.item_id == item_id` (else `.InvalidFormat`). Wipe plaintext buffers on every exit.
 pub fn item_open_overview(
     k_overview: [u8; 32],
     nonce: [u8; 24],
@@ -124,18 +634,20 @@ pub fn item_open_overview(
     item_id: [u8; 16],
     sealed: [u8],
 ) -> ItemOverview fails { VaultError } {
-    let _ = k_overview
-    let _ = nonce
-    let _ = vault_id
-    let _ = epoch_id
-    let _ = item_id
-    let _ = sealed
-    fail .Unwired
+    let aad: Vec<u8> = itm_build_aad(vault_id, epoch_id, item_id, ITEM_TIER_OVERVIEW)
+    let opened: Vec<u8> = itm_cmt_open(k_overview, nonce, aad, sealed)?
+    let open_b = std.bytes.Bytes.from_vec(move opened)
+    defer open_b.zeroize()
+    let unpadded: Vec<u8> = padme_unpad(open_b.view_of())?
+    let un_b = std.bytes.Bytes.from_vec(move unpadded)
+    defer un_b.zeroize()
+    let decoded: ItemOverview = item_decode_overview(un_b.view_of())?
+    if !db_crypto.ct_eq(decoded.item_id, item_id) {
+        fail .InvalidFormat
+    }
+    decoded
 }
 
-// TODO(wave-2a): encode, `padme_pad`, and `db_crypto.cmt_seal` `detail` under `k_detail` with
-// AAD `VAULT_VERSION[1] || vault_id[32] || epoch_id[32] || item_id[16] || ITEM_TIER_DETAIL`.
-// Wipe encoded and padded buffers on every exit.
 pub fn item_seal_detail(
     k_detail: [u8; 32],
     nonce: [u8; 24],
@@ -144,17 +656,16 @@ pub fn item_seal_detail(
     item_id: [u8; 16],
     detail: ItemDetail,
 ) -> Vec<u8> fails { VaultError } {
-    let _ = k_detail
-    let _ = nonce
-    let _ = vault_id
-    let _ = epoch_id
-    let _ = item_id
-    let _ = detail
-    fail .Unwired
+    let encoded: Vec<u8> = item_encode_detail(detail)?
+    let enc_b = std.bytes.Bytes.from_vec(move encoded)
+    defer enc_b.zeroize()
+    let padded: Vec<u8> = padme_pad(enc_b.view_of())?
+    let pad_b = std.bytes.Bytes.from_vec(move padded)
+    defer pad_b.zeroize()
+    let aad: Vec<u8> = itm_build_aad(vault_id, epoch_id, item_id, ITEM_TIER_DETAIL)
+    itm_cmt_seal(k_detail, nonce, aad, pad_b.view_of())?
 }
 
-// TODO(wave-2a): `cmt_open`, `padme_unpad`, and `item_decode_detail` with matching 82-byte AAD.
-// Wipe plaintext buffers on every exit.
 pub fn item_open_detail(
     k_detail: [u8; 32],
     nonce: [u8; 24],
@@ -163,11 +674,13 @@ pub fn item_open_detail(
     item_id: [u8; 16],
     sealed: [u8],
 ) -> ItemDetail fails { VaultError } {
-    let _ = k_detail
-    let _ = nonce
-    let _ = vault_id
-    let _ = epoch_id
-    let _ = item_id
-    let _ = sealed
-    fail .Unwired
+    let aad: Vec<u8> = itm_build_aad(vault_id, epoch_id, item_id, ITEM_TIER_DETAIL)
+    let opened: Vec<u8> = itm_cmt_open(k_detail, nonce, aad, sealed)?
+    let open_b = std.bytes.Bytes.from_vec(move opened)
+    defer open_b.zeroize()
+    let unpadded: Vec<u8> = padme_unpad(open_b.view_of())?
+    let un_b = std.bytes.Bytes.from_vec(move unpadded)
+    defer un_b.zeroize()
+    let decoded: ItemDetail = item_decode_detail(un_b.view_of())?
+    decoded
 }
