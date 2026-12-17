@@ -11,6 +11,7 @@ priv const BN_MAX_CHUNKS_PER_UPLOAD: u64 = 16384u64
 
 priv struct BnBlob {
     hash: db_vault.BlobHash,
+    size: u64,
     data: Vec<u8>,
 }
 
@@ -152,7 +153,7 @@ priv fn bn_pinned_bytes(route: BnRoute) -> u64 {
     let i: u64 = 0u64
     while i < route.blobs.len() {
         if bn_is_pinned(route, route.blobs[i].hash) {
-            total += route.blobs[i].data.len() + SYNC_BLOB_OVERHEAD
+            total += route.blobs[i].size + SYNC_BLOB_OVERHEAD
         }
         i += 1u64
     }
@@ -182,7 +183,7 @@ priv fn bn_drop_blob_at(mut route: BnRoute, drop_idx: u64) {
         match try { tmp.pop()? } {
             Result.Ok { value: b } => {
                 if cur == drop_idx {
-                    route.used_bytes -= b.data.len() + SYNC_BLOB_OVERHEAD
+                    route.used_bytes -= b.size + SYNC_BLOB_OVERHEAD
                     bn_sorted_remove(mut route.sorted_hashes, b.hash)
                 } else {
                     route.blobs.push(move b)
@@ -313,7 +314,7 @@ priv fn bn_commit_blob(
     bn_bump_eviction(mut route, evicted)
     route.used_bytes += need
     bn_sorted_insert(mut route.sorted_hashes, hash)
-    route.blobs.push(BnBlob { hash: hash, data: move data })
+    route.blobs.push(BnBlob { hash: hash, size: raw_len, data: move data })
 }
 
 priv fn bn_assemble_inflight(slot: BnInflight) -> Vec<u8> {
@@ -661,7 +662,7 @@ pub fn bn_handle_pin_set(
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
     }
-    if st.routes[ridx].blobs[bidx].data.len() != entry.size {
+    if st.routes[ridx].blobs[bidx].size != entry.size {
         fail .InvalidParam
     }
     let i: u64 = 0u64
@@ -737,7 +738,8 @@ pub fn bn_fetch_chunk(
     if req > SYNC_WS_CHUNK_MAX {
         fail .TooLarge
     }
-    let total = st.routes[ridx].blobs[bidx].data.len()
+    let total = st.routes[ridx].blobs[bidx].size
+    if total > 0u64 && st.routes[ridx].blobs[bidx].data.len() == 0u64 { fail .NotFound }
     if offset > total {
         fail .InvalidParam
     }
@@ -747,4 +749,38 @@ pub fn bn_fetch_chunk(
     let view: [u8] = st.routes[ridx].blobs[bidx].data.view_of()
     out.push_bytes(view[offset..offset + take])
     (total, out)
+}
+
+/// Restores a disk-backed blob's metadata in FIFO order without loading bytes into RAM.
+pub fn bn_restore_blob(mut st: BlindNodeState, route_id: [u8; 32], hash: db_vault.BlobHash, size: u64) fails { SyncError } {
+    let Option.Some { value: ridx } = bn_find_route(st, route_id) else { fail .NotFound }
+    if bn_has_blob(st.routes[ridx], hash) { return }
+    if size > SYNC_MAX_OBJECT || st.routes[ridx].blobs.len() >= SYNC_MAX_BLOBS_PER_ROUTE { fail .TooLarge }
+    let need = size + SYNC_BLOB_OVERHEAD
+    if st.routes[ridx].used_bytes > 0xffff_ffff_ffff_ffffu64 - need { fail .QuotaExceeded }
+    st.routes[ridx].used_bytes += need
+    bn_sorted_insert(mut st.routes[ridx].sorted_hashes, hash)
+    st.routes[ridx].blobs.push(BnBlob { hash: hash, size: size, data: [] })
+}
+
+/// Restores a persisted `PinEntry` for `route_id` (deduplicating by `kind`, highest `seq` wins).
+pub fn bn_restore_pin(mut st: BlindNodeState, route_id: [u8; 32], entry: PinEntry) fails { SyncError } {
+    let Option.Some { value: ridx } = bn_find_route(st, route_id) else { fail .NotFound }
+    let Option.Some { value: bidx } = bn_find_blob(st.routes[ridx], entry.hash) else { fail .NotFound }
+    if st.routes[ridx].blobs[bidx].size != entry.size { fail .InvalidParam }
+    for i: u64 in 0..st.routes[ridx].pins.len() {
+        if st.routes[ridx].pins[i].kind == entry.kind {
+            if entry.seq == st.routes[ridx].pins[i].seq && !(entry.hash == st.routes[ridx].pins[i].hash) { fail .Replay }
+            if entry.seq > st.routes[ridx].pins[i].seq { st.routes[ridx].pins[i] = entry }
+            return
+        }
+    }
+    if st.routes[ridx].pins.len() >= SYNC_MAX_PINS { fail .QuotaExceeded }
+    st.routes[ridx].pins.push(entry)
+}
+
+/// Restores `eviction_gen` for `route_id` after loading persisted metadata.
+pub fn bn_restore_eviction_gen(mut st: BlindNodeState, route_id: [u8; 32], eviction_gen: u64) fails { SyncError } {
+    let Option.Some { value: ridx } = bn_find_route(st, route_id) else { fail .NotFound }
+    st.routes[ridx].eviction_gen = eviction_gen
 }

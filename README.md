@@ -69,9 +69,10 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 # Live UDP sync (direct-first, or via an opt-in self-hosted blind node)
 ./.build/deadbolt relay --udp-listen 127.0.0.1:0 [--once N] [--timeout-ms MS]
-./.build/deadbolt node --data ./blind-node --udp-listen 127.0.0.1:0 [--quota-mib 32] [--timeout-ms MS]
+./.build/deadbolt node --data ./blind-node --udp-listen 127.0.0.1:0 [--quota-mib 32] [--max-routes 256] [--max-total-mib 1024] [--timeout-ms MS]
 ./.build/deadbolt listen --vault ./my-vault --udp-listen 127.0.0.1:0 [--peer-pk HEX] [--timeout-ms MS]
 ./.build/deadbolt sync --vault ./my-vault --peer 127.0.0.1:<port> [--peer-pk HEX] [--timeout-ms MS]
+# --node-pk <64-hex> (printed by `deadbolt node`) is required; unpinned sync is rejected
 ./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
 ```
 
@@ -93,7 +94,7 @@ Environment variables: `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--p
 | `pkg/db_broker` | `[]` | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
 | `pkg/db_sync` | `[]` | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, and epoch handoff. |
 | `pkg/db_mesh` | `[]` | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, and dual-path `MeshSession`. |
-| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with direct-first UDP `relay`, `node`, `listen`, and `sync`. |
+| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with direct-first UDP `relay`, `node`, `listen`, and `sync`. |
 
 ## Architecture & Current Status
 

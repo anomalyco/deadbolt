@@ -29,6 +29,11 @@ pub struct rp_Replay {
     log_idx: db_vault.LogIndex,
     next_seq: u64,
     prev_hash: Option<db_vault.BlobHash>,
+    min_wal_ei: u64,
+}
+
+pub fn rp_wal_epoch_allowed(head: db_store.LocalHead, min_wal_ei: u64, ei: u64, n_epochs: u64) -> bool {
+    ei < n_epochs && (head.pack_gen == 0u64 || ei >= min_wal_ei)
 }
 
 pub fn rp_encode_payload(
@@ -259,7 +264,7 @@ priv fn rp_replay_internal(
             _ => fail .Corrupt
         }
         let ei: u64 = vo_find_epoch_id(epoch_ids, entry.epoch_id)
-        if ei == epoch_ids.len() || (head.pack_gen > 0u64 && ei < min_wal_ei) { fail .Corrupt }
+        if !rp_wal_epoch_allowed(head, min_wal_ei, ei, epoch_ids.len()) { fail .Corrupt }
         try {
             db_vault.delta_verify_in_epoch(entry, epoch_chain[ei], entry.epoch_id)?
         } catch {
@@ -315,7 +320,7 @@ priv fn rp_replay_internal(
         next_seq = tip.seq + 1u64
         prev_hash = Option.Some { value: tip.hash }
     }
-    rp_Replay { slots: slots, log_idx: log_idx, next_seq: next_seq, prev_hash: prev_hash }
+    rp_Replay { slots: slots, log_idx: log_idx, next_seq: next_seq, prev_hash: prev_hash, min_wal_ei: min_wal_ei }
 }
 
 /// Replay pack overview prefix (never decoding details) plus incremental WAL.

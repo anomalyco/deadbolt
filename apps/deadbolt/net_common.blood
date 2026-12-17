@@ -10,28 +10,44 @@ pub const NC_TAG_NOISE_DGRAM: u8 = 0x20u8
 pub const NC_TAG_RELAY_FWD: u8 = 0x30u8
 pub const NC_TAG_RELAY_REG: u8 = 0x31u8
 pub const NC_TAG_RELAY_PEERS: u8 = 0x32u8
+pub const NC_TAG_RELAY_COOKIE: u8 = 0x33u8
 pub const NC_TAG_NODE_HELLO: u8 = 0x40u8
 pub const NC_TAG_NODE_FRAME: u8 = 0x41u8
-pub const NC_TAG_NODE_PK_REQ: u8 = 0x42u8
-pub const NC_TAG_NODE_PK_RESP: u8 = 0x43u8
 pub const NC_TAG_NODE_REG_ROUTE: u8 = 0x44u8
 pub const NC_TAG_NODE_ERR: u8 = 0x45u8
 
+pub const NC_ERR_AUTH: u8 = 1u8
+pub const NC_ERR_NOT_FOUND: u8 = 2u8
+pub const NC_ERR_QUOTA: u8 = 3u8
+pub const NC_ERR_STORE: u8 = 4u8
+pub const NC_ERR_FORMAT: u8 = 5u8
+
 pub const NC_POLL_SLEEP_NS: u64 = 5_000_000u64
 pub const NC_MAX_UDP_RX: u64 = 2048u64
-pub const NC_MAX_RELAY_FWD: u64 = 1400u64
+pub const NC_RELAY_REG_MIN_LEN: u64 = 64u64
+pub const NC_RELAY_FWD_HDR_LEN: u64 = 39u64
+pub const NC_MAX_RELAY_FWD: u64 = 1360u64
 pub const NC_CHUNK_SIZE: u64 = 1024u64
 pub const NC_RBSR_MAX_BYTES: u64 = 1174u64
 pub const NC_RTO_MS: u64 = 200u64
 pub const NC_DEFAULT_SYNC_TIMEOUT_MS: u64 = 10_000u64
+pub const NC_SESS_PENDING_MAX: u64 = 16u64
+pub const NC_SESS_PENDING_TTL_MS: u64 = 5_000u64
 pub const NC_SESS_MAX: u64 = 32u64
 pub const NC_SESS_TTL_MS: u64 = 60_000u64
+pub const NC_MSG0_RING_LEN: u64 = 64u64
 pub const NC_NODE_PROLOGUE: str = "deadbolt.v1.node"
+pub const NC_NODE_REG_DOMAIN: str = "deadbolt.v1.node-register"
+pub const NC_NODE_REG_LEN: u64 = 161u64
+pub const NC_NODE_ERR_LEN: u64 = 10u64
 pub const NC_U64_MAX: u64 = 18_446_744_073_709_551_615u64
 
-pub fn nc_now_ms() -> u64 needs { std.sys.Time } {
-    let ns: i64 = std.time.wall_ns()
-    if ns <= 0 { 0u64 } else { (ns / 1_000_000).to_u64() }
+pub fn nc_sat_add(a: u64, b: u64) -> u64 {
+    if a > NC_U64_MAX - b { NC_U64_MAX } else { a + b }
+}
+
+pub fn nc_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
 }
 
 pub fn nc_now_secs() -> u64 needs { std.sys.Time } { hx_now_secs() }
@@ -39,11 +55,21 @@ pub fn nc_now_secs() -> u64 needs { std.sys.Time } { hx_now_secs() }
 pub fn nc_sleep_tick() needs { std.sys.Sleep } { std.sys.Sleep.sleep(NC_POLL_SLEEP_NS) }
 
 pub fn nc_expired(now_ms: u64, since_ms: u64, ttl_ms: u64) -> bool {
-    now_ms >= since_ms && now_ms - since_ms >= ttl_ms
+    if now_ms < since_ms { return false }
+    now_ms - since_ms >= ttl_ms
 }
 
-pub fn nc_timed_out(start_ms: u64, timeout_ms: Option<u64>) -> bool needs { std.sys.Time } {
-    if timeout_ms is Option.Some { value: ms } { nc_expired(nc_now_ms(), start_ms, ms) } else { false }
+pub fn nc_timed_out(start_ms: u64, timeout_ms: Option<u64>) -> bool needs { std.sys.Clock } {
+    if timeout_ms is Option.Some { value: ms } {
+        let now = nc_now_ms()
+        now < start_ms || now >= nc_sat_add(start_ms, ms)
+    } else {
+        false
+    }
+}
+
+pub fn nc_valid_src(ep: db_mesh.Endpoint) -> bool {
+    ep.port != 0u16 && ep.ip != 0u32 && ep.ip != 0xffff_ffffu32
 }
 
 priv fn nc_parse_dec(s: str, mut pos: u64, end: u64, max_val: u64) -> u64 fails { CliError } {
@@ -164,6 +190,52 @@ pub fn nc_send_sync(
 ) needs { std.sys.Net } fails { CliError } {
     let raw = try { db_sync.sync_msg_encode(msg)? } catch { _ => fail .Crypto }
     nc_send_plain(fd, dst, tag, mut dg, raw.view_of())?
+}
+
+pub fn nc_send_err(
+    fd: std.os.Fd,
+    peer: db_mesh.Endpoint,
+    tag: u8,
+    mut dg: db_crypto.NoiseDatagram,
+    msg_seq: u64,
+    code: u8,
+) needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(NC_NODE_ERR_LEN)
+    buf.push_byte(NC_TAG_NODE_ERR)
+    hx_push_u64_le(mut buf, msg_seq)
+    buf.push_byte(code)
+    let _ = try { nc_send_plain(fd, peer, tag, mut dg, buf.view_of())? }
+}
+
+pub fn nc_decode_err(pv: [u8]) -> Option<(u64, u8)> {
+    if pv.len() != NC_NODE_ERR_LEN || pv[0] != NC_TAG_NODE_ERR { return Option.None }
+    let seq = hx_read_u64_le(pv, 1u64) ?? return Option.None
+    Option.Some { value: (seq, pv[9]) }
+}
+
+pub fn nc_err_to_cli(code: u8, fallback: CliError) -> CliError {
+    match code {
+        1u8 => CliError.Auth,
+        2u8 => CliError.NotFound,
+        3u8 | 4u8 => CliError.Store,
+        5u8 => CliError.Corrupt,
+        _ => fallback,
+    }
+}
+
+pub fn nc_node_reg_sig_input(
+    conn_nonce: [u8; 16],
+    route_id: [u8; 32],
+    write_pk: [u8; 32],
+    admin_pin_pk: [u8; 32],
+) -> Vec<u8> {
+    let buf = std.bytes.Bytes.with_capacity(137u64)
+    buf.push_str(NC_NODE_REG_DOMAIN)
+    buf.push_bytes(conn_nonce)
+    buf.push_bytes(route_id)
+    buf.push_bytes(write_pk)
+    buf.push_bytes(admin_pin_pk)
+    buf.into_vec()
 }
 
 pub fn nc_sync_prologue(vault_id: db_vault.VaultId, epoch_id: db_vault.EpochId) -> Vec<u8> {

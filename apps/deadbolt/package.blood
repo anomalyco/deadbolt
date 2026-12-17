@@ -2,8 +2,8 @@
 Package {
     name: "deadbolt"
     entry: "deadbolt.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Time, .Net, .Sleep]
-    test_caps: [.Stdio, .Env, .Fs, .Random, .Time, .Net, .Sleep]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
     deps: [
         Dep { name: "db_crypto", caps: [] }
         Dep { name: "db_vault", caps: [] }

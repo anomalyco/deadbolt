@@ -1,9 +1,16 @@
 /// Client-side Noise_IKpsk2 handshake, stateless 16-ary RBSR diff, chunked fetch/push,
-/// and pin helpers over UDP `NoiseDatagram` (prefix `nw_`).
+/// pin helpers, and two-tier responder session table over UDP `NoiseDatagram` (prefix `nw_`).
 namespace deadbolt;
 
-priv fn nw_check_deadline(deadline_ms: u64) needs { std.sys.Time } fails { CliError } {
+priv fn nw_check_deadline(deadline_ms: u64) needs { std.sys.Clock } fails { CliError } {
     if nc_now_ms() >= deadline_ms { fail .Timeout }
+}
+
+priv fn nw_check_err(pv: [u8], expect_seq: u64, fallback: CliError) fails { CliError } {
+    if nc_decode_err(pv) is Option.Some { value: pair } {
+        let (eseq, code) = pair
+        if eseq == expect_seq { fail nc_err_to_cli(code, fallback) }
+    }
 }
 
 priv fn nw_recv_dgram(
@@ -24,42 +31,14 @@ priv fn nw_recv_dgram(
     }
 }
 
-pub fn nw_fetch_node_pk(
-    fd: std.os.Fd,
-    node: db_mesh.Endpoint,
-    deadline_ms: u64,
-) -> [u8; 32] needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
-    let rx = std.bytes.Bytes.new()
-    let last_send: u64 = 0u64
-    let req: [u8; 1] = [NC_TAG_NODE_PK_REQ]
-    loop {
-        let now = nc_now_ms()
-        if now >= deadline_ms { fail .Timeout }
-        if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
-            nc_send_raw(fd, node, req)?
-            last_send = now
-        }
-        if nc_try_recv(fd, mut rx) is Option.Some { value: src } && src == node && rx.len() == 33u64 {
-            let v: [u8] = rx.view_of()
-            if v[0] == NC_TAG_NODE_PK_RESP { return hx_copy_32(v, 1u64) }
-        }
-        nc_sleep_tick()
-    }
-}
-
-pub fn nw_handshake_init(
-    fd: std.os.Fd,
-    peer: db_mesh.Endpoint,
-    hello_tag: u8,
+priv fn nw_init_scratch_hs(
     prologue: [u8],
     local_sk: [u8; 32],
+    eph_sk: [u8; 32],
     remote_pk: [u8; 32],
     psk: [u8; 32],
-    deadline_ms: u64,
-) -> db_crypto.NoiseDatagramPair needs { std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time } fails { CliError } {
-    let eph_sk = nc_rand_32()?
-    defer db_crypto.wipe_bytes(mut eph_sk)
-    let hs = try {
+) -> db_crypto.NoiseHandshake fails { CliError } {
+    try {
         db_crypto.noise_init_handshake(
             db_crypto.NoisePattern.IKpsk2,
             db_crypto.NoiseRole.Initiator,
@@ -70,22 +49,61 @@ pub fn nw_handshake_init(
             psk,
         )?
     } catch { _ => fail .Crypto }
-    errdefer db_crypto.noise_wipe_handshake(mut hs)
-    let msg0 = try { db_crypto.noise_write_message(mut hs, b"")? } catch { _ => fail .Crypto }
+}
+
+/// Runs initiator `Noise_IKpsk2` handshake using a scratch handshake per incoming `0x11`
+/// so a forged `msg1` never aborts or mutates handshake state. Returns `(pair, conn_nonce)`.
+pub fn nw_handshake_init(
+    fd: std.os.Fd,
+    peer: db_mesh.Endpoint,
+    hello_tag: u8,
+    prologue: [u8],
+    local_sk: [u8; 32],
+    remote_pk: [u8; 32],
+    psk: [u8; 32],
+    deadline_ms: u64,
+) -> (db_crypto.NoiseDatagramPair, [u8; 16]) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    let eph_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut eph_sk)
+    let msg0: Vec<u8> = {
+        let hs0 = nw_init_scratch_hs(prologue, local_sk, eph_sk, remote_pk, psk)?
+        defer db_crypto.noise_wipe_handshake(mut hs0)
+        try { db_crypto.noise_write_message(mut hs0, b"")? } catch { _ => fail .Crypto }
+    }
     let rx = std.bytes.Bytes.new()
+    let sent: bool = false
     let last_send: u64 = 0u64
     loop {
         let now = nc_now_ms()
         if now >= deadline_ms { fail .Timeout }
-        if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
             nc_send_tagged(fd, peer, hello_tag, msg0.view_of())?
+            sent = true
             last_send = now
         }
         if nc_try_recv(fd, mut rx) is Option.Some { value: src } && src == peer && rx.len() > 1u64 {
             let v: [u8] = rx.view_of()
             if v[0] == NC_TAG_NOISE_MSG1 {
-                let _ = try { db_crypto.noise_read_message(mut hs, v[1..v.len()])? } catch { _ => fail .Auth }
-                return try { db_crypto.noise_split_datagram(mut hs)? } catch { _ => fail .Crypto }
+                let hs = nw_init_scratch_hs(prologue, local_sk, eph_sk, remote_pk, psk)?
+                if (try { db_crypto.noise_write_message(mut hs, b"")? }) is Result.Err { .. } {
+                    db_crypto.noise_wipe_handshake(mut hs)
+                    continue
+                }
+                match try { db_crypto.noise_read_message(mut hs, v[1..v.len()])? } {
+                    Result.Ok { value: payload } => {
+                        if payload.len() != 16u64 {
+                            db_crypto.noise_wipe_handshake(mut hs)
+                            continue
+                        }
+                        let conn_nonce = hx_copy_16(payload.view_of(), 0u64)
+                        let pair = match try { db_crypto.noise_split_datagram(mut hs)? } {
+                            Result.Ok { value: p } => p,
+                            Result.Err { .. } => { db_crypto.noise_wipe_handshake(mut hs); continue }
+                        }
+                        return (move pair, conn_nonce)
+                    }
+                    Result.Err { .. } => db_crypto.noise_wipe_handshake(mut hs),
+                }
             }
         }
         nc_sleep_tick()
@@ -96,28 +114,35 @@ pub fn nw_register_route(
     fd: std.os.Fd,
     node: db_mesh.Endpoint,
     mut dg: db_crypto.NoiseDatagram,
+    conn_nonce: [u8; 16],
+    write_sk: [u8; 32],
     route_id: [u8; 32],
     write_pk: [u8; 32],
     admin_pk: [u8; 32],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
-    let body = std.bytes.Bytes.with_capacity(97u64)
+) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    let sig_in = nc_node_reg_sig_input(conn_nonce, route_id, write_pk, admin_pk)
+    let sig = db_crypto.ed25519_sign(write_sk, sig_in.view_of())
+    let body = std.bytes.Bytes.with_capacity(NC_NODE_REG_LEN)
     body.push_byte(NC_TAG_NODE_REG_ROUTE)
     body.push_bytes(route_id)
     body.push_bytes(write_pk)
     body.push_bytes(admin_pk)
+    body.push_bytes(sig)
     let rx = std.bytes.Bytes.new()
+    let sent: bool = false
     let last_send: u64 = 0u64
     loop {
         let now = nc_now_ms()
         if now >= deadline_ms { fail .Timeout }
-        if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
             nc_send_plain(fd, node, NC_TAG_NODE_FRAME, mut dg, body.view_of())?
+            sent = true
             last_send = now
         }
         if nw_recv_dgram(fd, node, NC_TAG_NODE_FRAME, NC_TAG_NOISE_DGRAM, mut dg, mut rx) is Option.Some { value: pt } {
             let pv: [u8] = pt.view_of()
-            if pv.len() == 1u64 && pv[0] == NC_TAG_NODE_ERR { fail .Auth }
+            nw_check_err(pv, 0u64, CliError.Auth)?
             if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
                 if msg is db_sync.SyncMsg.Ack { msg_seq: 0u64, eviction_gen } { return eviction_gen }
             }
@@ -134,24 +159,26 @@ pub fn nw_hello(
     route_id: [u8; 32],
     expect_role: db_sync.NodeRole,
     deadline_ms: u64,
-) -> ([u8; 16], u64) needs { std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> ([u8; 16], u64) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
     let my_nonce = nc_rand_16()?
     let rx = std.bytes.Bytes.new()
+    let sent: bool = false
     let last_send: u64 = 0u64
     loop {
         let now = nc_now_ms()
         if now >= deadline_ms { fail .Timeout }
-        if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
             let req = db_sync.SyncMsg.Hello {
                 version: db_sync.SYNC_VERSION, role: db_sync.NodeRole.Member,
                 route_id: route_id, conn_nonce: my_nonce, eviction_gen: 0u64,
             }
             nc_send_sync(fd, peer, frame_tag, mut dg, req)?
+            sent = true
             last_send = now
         }
         if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx) is Option.Some { value: pt } {
             let pv: [u8] = pt.view_of()
-            if pv.len() == 1u64 && pv[0] == NC_TAG_NODE_ERR { fail .Auth }
+            nw_check_err(pv, 0u64, CliError.Auth)?
             if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
                 if msg is db_sync.SyncMsg.Hello { version, role, conn_nonce, eviction_gen, .. } {
                     if version == db_sync.SYNC_VERSION && role == expect_role {
@@ -170,18 +197,22 @@ pub fn nw_pin_list(
     frame_tag: u8,
     mut dg: db_crypto.NoiseDatagram,
     deadline_ms: u64,
-) -> Vec<db_sync.PinEntry> needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> Vec<db_sync.PinEntry> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let rx = std.bytes.Bytes.new()
+    let sent: bool = false
     let last_send: u64 = 0u64
     loop {
         let now = nc_now_ms()
         if now >= deadline_ms { fail .Timeout }
-        if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
             nc_send_sync(fd, peer, frame_tag, mut dg, db_sync.SyncMsg.PinListReq)?
+            sent = true
             last_send = now
         }
         if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx) is Option.Some { value: pt } {
-            if (try { db_sync.sync_msg_decode(pt.view_of())? }) is Result.Ok { value: msg } {
+            let pv: [u8] = pt.view_of()
+            nw_check_err(pv, 0u64, CliError.Auth)?
+            if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
                 if msg is db_sync.SyncMsg.PinListResp { pins } { return pins }
             }
         }
@@ -257,7 +288,7 @@ pub fn nw_rbsr_diff(
     mut dg: db_crypto.NoiseDatagram,
     local_sorted: [db_vault.BlobHash],
     deadline_ms: u64,
-) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let pending: Vec<db_sync.RbsrRange> = [
         db_sync.RbsrRange { lower: db_vault.BlobHash { bytes: [0u8; 32] }, upper: Option.None },
     ]
@@ -274,17 +305,19 @@ pub fn nw_rbsr_diff(
         if rounds > 4096u64 { fail .Corrupt }
         let (lo, hi) = nw_range_bounds(local_sorted, range)
         let fp = try { db_sync.rbsr_fingerprint(local_sorted[lo..hi])? } catch { _ => fail .Crypto }
+        let sent: bool = false
         let last_send: u64 = 0u64
         let resp: db_sync.RbsrMsg = loop {
             let now = nc_now_ms()
             if now >= deadline_ms { fail .Timeout }
-            if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+            if !sent || nc_expired(now, last_send, NC_RTO_MS) {
                 let entry = db_sync.RbsrEntry {
                     range: range,
                     payload: db_sync.RbsrPayload.Fingerprint { count: hi - lo, hash: fp },
                 }
                 let req = db_sync.SyncMsg.RbsrReq { msg: db_sync.RbsrMsg { entries: [entry] } }
                 nc_send_sync(fd, peer, frame_tag, mut dg, req)?
+                sent = true
                 last_send = now
             }
             if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx) is Option.Some { value: pt } {
@@ -329,25 +362,27 @@ pub fn nw_fetch_obj(
     mut dg: db_crypto.NoiseDatagram,
     hash: db_vault.BlobHash,
     deadline_ms: u64,
-) -> Vec<u8> needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let rx_buf = std.bytes.Bytes.new()
     let recv_opt: Option<db_mesh.ChunkReceiver> = Option.None
     let idx: u64 = 0u64
     let done: bool = false
     while !done {
         let want_off: u64 = idx * NC_CHUNK_SIZE
+        let sent: bool = false
         let last_send: u64 = 0u64
         loop {
             nw_check_deadline(deadline_ms)?
             let now = nc_now_ms()
-            if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+            if !sent || nc_expired(now, last_send, NC_RTO_MS) {
                 let req = db_sync.SyncMsg.FetchReq { hash: hash, offset: want_off, len: NC_CHUNK_SIZE.to_u32() }
                 nc_send_sync(fd, peer, frame_tag, mut dg, req)?
+                sent = true
                 last_send = now
             }
             if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx_buf) is Option.Some { value: pt } {
                 let pv: [u8] = pt.view_of()
-                if pv.len() == 1u64 && pv[0] == NC_TAG_NODE_ERR { fail .NotFound }
+                nw_check_err(pv, 0u64, CliError.NotFound)?
                 if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
                     if msg is db_sync.SyncMsg.FetchResp { hash: rh, offset, total_len, data } {
                         if rh == hash && offset == want_off {
@@ -387,7 +422,7 @@ pub fn nw_push_obj(
     hash: db_vault.BlobHash,
     data: [u8],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let total: u64 = data.len()
     let rx_buf = std.bytes.Bytes.new()
     let offset: u64 = 0u64
@@ -397,11 +432,12 @@ pub fn nw_push_obj(
         let chunk: [u8] = data[offset..offset + take]
         let c_hash = try { db_crypto.blake3_hash(chunk)? } catch { _ => fail .Crypto }
         let first_seq: u64 = msg_seq + 1u64
+        let sent: bool = false
         let last_send: u64 = 0u64
         loop {
             nw_check_deadline(deadline_ms)?
             let now = nc_now_ms()
-            if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+            if !sent || nc_expired(now, last_send, NC_RTO_MS) {
                 msg_seq += 1u64
                 let sig = db_sync.sync_sign_write(
                     write_sk, db_sync.SYNC_OP_PUSH, route_id, conn_nonce, msg_seq, hash, offset, total, c_hash,
@@ -411,11 +447,12 @@ pub fn nw_push_obj(
                     data: std.slice.to_vec(chunk), sig: sig,
                 }
                 nc_send_sync(fd, peer, frame_tag, mut dg, msg)?
+                sent = true
                 last_send = now
             }
             if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx_buf) is Option.Some { value: pt } {
                 let pv: [u8] = pt.view_of()
-                if pv.len() == 1u64 && pv[0] == NC_TAG_NODE_ERR { fail .Auth }
+                nw_check_err(pv, msg_seq, CliError.Auth)?
                 if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: ack } {
                     if ack is db_sync.SyncMsg.Ack { msg_seq: aseq, eviction_gen } {
                         if aseq >= first_seq && aseq <= msg_seq {
@@ -444,25 +481,27 @@ pub fn nw_pin_set(
     mut msg_seq: u64,
     entry: db_sync.PinEntry,
     deadline_ms: u64,
-) -> u64 needs { std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let op = db_sync.sync_pin_op(entry.kind)
     let first_seq: u64 = msg_seq + 1u64
     let rx_buf = std.bytes.Bytes.new()
+    let sent: bool = false
     let last_send: u64 = 0u64
     loop {
         nw_check_deadline(deadline_ms)?
         let now = nc_now_ms()
-        if last_send == 0u64 || nc_expired(now, last_send, NC_RTO_MS) {
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
             msg_seq += 1u64
             let sig = db_sync.sync_sign_write(
                 sign_sk, op, route_id, conn_nonce, msg_seq, entry.hash, entry.seq, 0u64, [0u8; 32],
             )
             nc_send_sync(fd, peer, frame_tag, mut dg, db_sync.SyncMsg.PinSet { msg_seq: msg_seq, entry: entry, sig: sig })?
+            sent = true
             last_send = now
         }
         if nw_recv_dgram(fd, peer, frame_tag, NC_TAG_NOISE_DGRAM, mut dg, mut rx_buf) is Option.Some { value: pt } {
             let pv: [u8] = pt.view_of()
-            if pv.len() == 1u64 && pv[0] == NC_TAG_NODE_ERR { fail .Auth }
+            nw_check_err(pv, msg_seq, CliError.Auth)?
             if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: ack } {
                 if ack is db_sync.SyncMsg.Ack { msg_seq: aseq, eviction_gen } {
                     if aseq >= first_seq && aseq <= msg_seq { return eviction_gen }
@@ -476,6 +515,7 @@ pub fn nw_pin_set(
 /// Active responder Noise datagram session (affine via `pair`; wiped on evict).
 pub struct nw_Session {
     peer: db_mesh.Endpoint,
+    remote_static: [u8; 32],
     pair: db_crypto.NoiseDatagramPair,
     route_id: Option<[u8; 32]>,
     conn_nonce: [u8; 16],
@@ -483,19 +523,27 @@ pub struct nw_Session {
     last_seen_ms: u64,
 }
 
-pub fn nw_sess_find(sessions: [nw_Session], peer: db_mesh.Endpoint) -> Option<u64> {
-    for i: u64 in 0..sessions.len() {
-        if sessions[i].peer == peer { return Option.Some { value: i } }
-    }
-    Option.None
+/// Two-tier responder session table: unconfirmed `pending` handshakes can never evict
+/// `established` sessions, and `seen_hashes` rejects replayed `msg0` datagrams.
+pub struct nw_SessionTable {
+    pending: Vec<nw_Session>,
+    established: Vec<nw_Session>,
+    seen_hashes: Vec<[u8; 16]>,
+    seen_next: u64,
+}
+
+pub fn nw_table_new() -> nw_SessionTable {
+    nw_SessionTable { pending: [], established: [], seen_hashes: [], seen_next: 0u64 }
 }
 
 priv fn nw_wipe_one(move s: nw_Session) {
-    let nw_Session { pair, .. } = move s
+    let nw_Session { pair, conn_nonce, remote_static, .. } = move s
     db_crypto.noise_wipe_datagram_pair(mut pair)
+    db_crypto.wipe_bytes(mut conn_nonce)
+    db_crypto.wipe_bytes(mut remote_static)
 }
 
-pub fn nw_sess_wipe_all(mut sessions: Vec<nw_Session>) {
+priv fn nw_sess_wipe_all(mut sessions: Vec<nw_Session>) {
     loop {
         match try { sessions.pop()? } {
             Result.Ok { value: s } => nw_wipe_one(move s),
@@ -504,13 +552,44 @@ pub fn nw_sess_wipe_all(mut sessions: Vec<nw_Session>) {
     }
 }
 
-priv fn nw_sess_upsert(mut sessions: Vec<nw_Session>, move fresh: nw_Session, now_ms: u64) {
+pub fn nw_table_wipe(mut tbl: nw_SessionTable) {
+    nw_sess_wipe_all(mut tbl.pending)
+    nw_sess_wipe_all(mut tbl.established)
+    tbl.seen_hashes = []
+}
+
+priv fn nw_seen_has(hashes: [[u8; 16]], h: [u8; 16]) -> bool {
+    for i: u64 in 0..hashes.len() {
+        if db_crypto.ct_eq(hashes[i], h) { return true }
+    }
+    false
+}
+
+priv fn nw_seen_record(mut tbl: nw_SessionTable, h: [u8; 16]) {
+    if tbl.seen_hashes.len() < NC_MSG0_RING_LEN {
+        tbl.seen_hashes.push(h)
+    } else {
+        tbl.seen_hashes[tbl.seen_next] = h
+        tbl.seen_next = (tbl.seen_next + 1u64) % NC_MSG0_RING_LEN
+    }
+}
+
+priv fn nw_sess_push_bounded(
+    mut sessions: Vec<nw_Session>,
+    move fresh: nw_Session,
+    now_ms: u64,
+    ttl_ms: u64,
+    max_slots: u64,
+    replace_peer: bool,
+) -> u64 {
     let tmp: Vec<nw_Session> = []
-    let victim = fresh.peer
+    let victim_peer = fresh.peer
+    let victim_rs = fresh.remote_static
     loop {
         match try { sessions.pop()? } {
             Result.Ok { value: s } => {
-                if s.peer == victim || nc_expired(now_ms, s.last_seen_ms, NC_SESS_TTL_MS) {
+                let dup = replace_peer && (s.peer == victim_peer || db_crypto.ct_eq(s.remote_static, victim_rs))
+                if dup || nc_expired(now_ms, s.last_seen_ms, ttl_ms) {
                     nw_wipe_one(move s)
                 } else {
                     tmp.push(move s)
@@ -519,7 +598,7 @@ priv fn nw_sess_upsert(mut sessions: Vec<nw_Session>, move fresh: nw_Session, no
             Result.Err { .. } => break,
         }
     }
-    let need_drop = tmp.len() >= NC_SESS_MAX
+    let need_drop = tmp.len() >= max_slots
     let oldest_ms: u64 = NC_U64_MAX
     if need_drop {
         for i: u64 in 0..tmp.len() {
@@ -541,6 +620,58 @@ priv fn nw_sess_upsert(mut sessions: Vec<nw_Session>, move fresh: nw_Session, no
         }
     }
     sessions.push(move fresh)
+    sessions.len() - 1u64
+}
+
+priv fn nw_sess_take_at(mut sessions: Vec<nw_Session>, idx: u64) -> Option<nw_Session> {
+    let tmp: Vec<nw_Session> = []
+    loop {
+        match try { sessions.pop()? } {
+            Result.Ok { value: s } => tmp.push(move s),
+            Result.Err { .. } => break,
+        }
+    }
+    let taken: Option<nw_Session> = Option.None
+    let cur: u64 = 0u64
+    loop {
+        match try { tmp.pop()? } {
+            Result.Ok { value: s } => {
+                if cur == idx { taken = Option.Some { value: move s } } else { sessions.push(move s) }
+                cur += 1u64
+            }
+            Result.Err { .. } => break,
+        }
+    }
+    taken
+}
+
+/// Decrypts an incoming datagram against matching `established` sessions first;
+/// if none match, tries `pending` sessions and promotes the first that succeeds.
+pub fn nw_table_open(
+    mut tbl: nw_SessionTable,
+    src: db_mesh.Endpoint,
+    ct: [u8],
+    now_ms: u64,
+) -> Option<(u64, Vec<u8>)> {
+    for i: u64 in 0..tbl.established.len() {
+        if tbl.established[i].peer == src && !nc_expired(now_ms, tbl.established[i].last_seen_ms, NC_SESS_TTL_MS) {
+            if (try { db_crypto.noise_dgram_decrypt(mut tbl.established[i].pair.direct, b"", ct)? }) is Result.Ok { value: pt } {
+                tbl.established[i].last_seen_ms = now_ms
+                return Option.Some { value: (i, pt) }
+            }
+        }
+    }
+    for i: u64 in 0..tbl.pending.len() {
+        if tbl.pending[i].peer == src && !nc_expired(now_ms, tbl.pending[i].last_seen_ms, NC_SESS_PENDING_TTL_MS) {
+            if (try { db_crypto.noise_dgram_decrypt(mut tbl.pending[i].pair.direct, b"", ct)? }) is Result.Ok { value: pt } {
+                let Option.Some { value: sess } = nw_sess_take_at(mut tbl.pending, i) else { return Option.None }
+                sess.last_seen_ms = now_ms
+                let sidx = nw_sess_push_bounded(mut tbl.established, move sess, now_ms, NC_SESS_TTL_MS, NC_SESS_MAX, true)
+                return Option.Some { value: (sidx, pt) }
+            }
+        }
+    }
+    Option.None
 }
 
 priv fn nw_is_authorized_peer(
@@ -555,9 +686,9 @@ priv fn nw_is_authorized_peer(
     false
 }
 
-/// Accepts an inbound `Noise_IKpsk2` msg0 into a scratch handshake, verifies
-/// `remote_static` when `check_members` is true (wiping `hs` on rejection),
-/// replies with `0x11 || msg1`, and inserts the session into `sessions`.
+/// Accepts an inbound `Noise_IKpsk2` msg0 into a scratch handshake, rejects replays via
+/// `seen_hashes`, verifies `remote_static` when `check_members` is true, replies with
+/// `0x11 || msg1` (carrying encrypted `conn_nonce`), and inserts into `tbl.pending` only.
 pub fn nw_accept_into(
     fd: std.os.Fd,
     src: db_mesh.Endpoint,
@@ -568,9 +699,15 @@ pub fn nw_accept_into(
     check_members: bool,
     members: [db_vault.DeviceRecord],
     extra_pk: Option<[u8; 32]>,
-    mut sessions: Vec<nw_Session>,
+    mut tbl: nw_SessionTable,
     now_ms: u64,
 ) needs { std.sys.Net, std.sys.Random } {
+    let m0_digest = match try { db_crypto.blake3_hash(msg0)? } {
+        Result.Ok { value: d } => d,
+        Result.Err { .. } => return,
+    }
+    let m0_hash = hx_copy_16(m0_digest, 0u64)
+    if nw_seen_has(tbl.seen_hashes.view_of(), m0_hash) { return }
     let eph_sk = match try { nc_rand_32()? } {
         Result.Ok { value: k } => k,
         Result.Err { .. } => return,
@@ -585,7 +722,11 @@ pub fn nw_accept_into(
         db_crypto.noise_wipe_handshake(mut hs)
         return
     }
-    let msg1 = match try { db_crypto.noise_write_message(mut hs, b"")? } {
+    let conn_nonce = match try { nc_rand_16()? } {
+        Result.Ok { value: n } => n,
+        Result.Err { .. } => { db_crypto.noise_wipe_handshake(mut hs); return }
+    }
+    let msg1 = match try { db_crypto.noise_write_message(mut hs, conn_nonce)? } {
         Result.Ok { value: m } => m,
         Result.Err { .. } => { db_crypto.noise_wipe_handshake(mut hs); return }
     }
@@ -593,14 +734,11 @@ pub fn nw_accept_into(
         Result.Ok { value: p } => p,
         Result.Err { .. } => { db_crypto.noise_wipe_handshake(mut hs); return }
     }
-    let conn_nonce = match try { nc_rand_16()? } {
-        Result.Ok { value: n } => n,
-        Result.Err { .. } => { db_crypto.noise_wipe_datagram_pair(mut pair); return }
-    }
+    nw_seen_record(mut tbl, m0_hash)
     let sess = nw_Session {
-        peer: src, pair: move pair, route_id: Option.None,
+        peer: src, remote_static: remote_static, pair: move pair, route_id: Option.None,
         conn_nonce: conn_nonce, last_seq: 0u64, last_seen_ms: now_ms,
     }
-    nw_sess_upsert(mut sessions, move sess, now_ms)
+    let _ = nw_sess_push_bounded(mut tbl.pending, move sess, now_ms, NC_SESS_PENDING_TTL_MS, NC_SESS_PENDING_MAX, false)
     let _ = try { nc_send_tagged(fd, src, NC_TAG_NOISE_MSG1, msg1.view_of())? }
 }
