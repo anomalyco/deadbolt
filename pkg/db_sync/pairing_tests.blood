@@ -450,9 +450,9 @@ test "pr_cpace_spoken_code_roundtrip_and_rejections" {
 
     let (my_j, peer_j) = pr_cpace_confirm(prs, sid, hh, true, yb, scalar_j)?
     let (my_h, peer_h) = pr_cpace_confirm(prs, sid, hh, false, ya, scalar_h)?
-    assert db_crypto.ct_eq(my_j, peer_h)
-    assert db_crypto.ct_eq(peer_j, my_h)
-    assert !db_crypto.ct_eq(my_j, peer_j)
+    assert pr_cpace_verify(peer_h, my_j)
+    assert pr_cpace_verify(peer_j, my_h)
+    assert !pr_cpace_verify(my_j, peer_j)
 
     // Channel-binding handshake hash must change both MACs.
     let (my_j2, peer_j2) = pr_cpace_confirm(prs, sid, pr_t_a32(0x78u8), true, yb, scalar_j)?
@@ -499,5 +499,13 @@ test "pr_cpace_spoken_code_roundtrip_and_rejections" {
         false
     } catch {
         e => e == SyncError.Crypto
+    })
+    let big: str = "dbpair1:"
+    for _ in 0..284u64 { big.push_byte(65u8) }
+    assert (try {
+        let _ = pr_qr_uri_decode(big)?
+        false
+    } catch {
+        e => e == SyncError.InvalidFormat
     })
 }

@@ -291,6 +291,7 @@ test "dv_list_revoke_handoff_apply" {
         let sk_a = hx_decode_32(sk_a_hex.clone())?
         let u_a0 = vo_unlock("/dv1", hx_str_to_vec("init-pass-1"), sk_a)?
         let sh = vo_store_handle("/dv1")?
+        dv_copy_tree("/dv1", "/dv1_rev")?
 
         // Zero-KDF listing works without any credentials configured.
         std.r#test.MemEnvTape.unset("DEADBOLT_PASSWORD")
@@ -317,23 +318,13 @@ test "dv_list_revoke_handoff_apply" {
         let k0 = u_b1.k_epoch
         assert u_b1.manifest.seq == 1u64
 
-        // Snapshot the epoch-1 store for surviving and revoked apply tests.
+        // Snapshot the epoch-1 store for surviving apply test; advance A's epoch-0 snapshot to epoch 1.
         dv_copy_tree("/dv1", "/dv1_surv")?
-        dv_copy_tree("/dv1", "/dv1_rev")?
-
-        // Revoked device A view at epoch 1 (A's device keys, epoch-1 manifest/chain/keys).
-        let u_revA = UnlockedVault {
-            bootstrap: dv_clone_bootstrap(u_a0.bootstrap),
-            manifest: bt_clone_manifest(u_b1.manifest),
-            epoch_chain: dv_clone_chain(u_b1),
-            epoch_ids: dv_clone_ids(u_b1),
-            epoch_keys: dv_clone_keys(u_b1),
-            ed_seed: u_a0.ed_seed,
-            kem_sk: u_a0.kem_sk,
-            noise_sk: u_a0.noise_sk,
-            k_epoch: u_a0.k_epoch,
-            genesis_nonce: u_a0.genesis_nonce,
-        }
+        let mk0 = db_sync.sync_derive_meta_key(k0)?
+        defer db_crypto.wipe_bytes(mut mk0)
+        let m1_bytes = bt_encode_manifest(u_b1.manifest)?
+        let (_, sealed1) = nm_seal_meta(mk0, NM_META_AAD_MANIFEST, m1_bytes.view_of())?
+        let u_revA = dv_apply_handoff("/dv1_rev", u_a0, e1, sealed1.view_of(), b"init-pass-1", sk_a)?
 
         let root_hex: str = ""
         for i: u64 in 0..u_b1.manifest.members.len() {

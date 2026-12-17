@@ -16,7 +16,6 @@ pub const HEAD_MAX_TIPS: u64 = 1024
 
 @derive(Copy, Eq, Show)
 pub enum StoreError {
-    Unwired,
     Io,
     Corrupt,
     Rollback,

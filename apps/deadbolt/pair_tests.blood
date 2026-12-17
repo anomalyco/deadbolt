@@ -269,6 +269,20 @@ test "po_host_joiner_multi_epoch_keyring" {
             false
         } catch { e => e == CliError.Corrupt || e == CliError.Auth }
         assert bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path("/po-bad")))? is Option.None
+        // Host saved handoffs.dbv entries for offline surviving devices.
+        let hs = dv_load_handoff_store(sh)?
+        assert db_sync.ho_len(hs) == 2u64
+        // Interrupted join (head-0 exists, bootstrap.dbv absent) reuses matching head-0 idempotently,
+        // and rejects conflicting head-0 with Exists.
+        let s_int = po_join_apply_bundle("/po-int", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
+        assert s_int == 1u64
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(vo_bootstrap_path("/po-int")))?
+        assert po_join_apply_bundle("/po-int", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")? == 1u64
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(vo_bootstrap_path("/po-int")))?
+        assert try {
+            let _ = po_join_apply_bundle("/po-int", bundle_b.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
+            false
+        } catch { e => e == CliError.Exists }
         vo_wipe_unlocked(mut u2)
     }
 }
@@ -282,5 +296,8 @@ test "po_confirm_sas_auto_yes" {
         let sas: [u8; 6] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
         po_confirm_sas(true, sas)?
         assert std.r#test.MemStdioTape.stdout_text()? == "sas: 012345\n"
+        std.r#test.MemStdioTape.clear_stdout()
+        std.r#test.MemStdioTape.feed_text("y\ntrailing-ignored")
+        po_confirm_sas(false, sas)?
     }
 }

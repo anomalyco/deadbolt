@@ -13,7 +13,6 @@ pub const SIG_ID_ED25519: u8 = 0x01u8
 
 @derive(Copy, Eq, Show)
 pub enum VaultError {
-    Unwired,
     InvalidParam,
     InvalidPadding,
     Truncated,

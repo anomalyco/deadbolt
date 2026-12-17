@@ -26,13 +26,13 @@ Classes: **Compile-time** (linear types, taint, `caps: []`), **Crypto** (computa
 | **P12** | **Mobile Cold Start** | Zero-KDF viewer reads `⌈log₂ P⌉` 4 KiB pages (12 KiB for 8; 40 KiB for 1,024); `≤12 MB` iOS RSS is a **release target** (**D4**). | Bounded + Operational | Page reads do not prove peak RSS or jetsam immunity; device profiling (Wave 4) required. `K_viewer` is biometric/HW-bound; QuickType hints are opt-in. |
 | **P13** | **Recovery** | Lost devices + forgotten passphrase recover offline via 24-word `RS(24,20)` root fixing `≤2` errors or `4` erasures (**D3**). | Crypto + Bounded | `2^-40` detection-only false accept; `~2^-12` (~1/3,800) blind 2-word miscorrection on `≥3` errors (checked via `recovery_key_id` + prompt). Losing sheet and devices is permanent. |
 | **P14** | **Agent Safety** | Agents/MCP never read raw secrets; confused-deputy calls fail closed via broker (**D7**). | Compile-time + Runtime | Stops **byte theft**, not **action theft**: injected agents can run policy-legal destructive calls or leak via timing/responses. Same-UID `ptrace` needs separate UID/sandbox. |
-| **P15** | **Pure-Blood TCB** | Core has `caps: []`, zero C FFI, zero `unsafe`; linear `Secret<T>`, binary CT CI, TUF + reproducible builds (**§2, Wave 4**). | Compile-time + Operational | External CT audit gates real passwords. Cannot stop compiler spills, Spectre, cold-boot, or hibernation; mitigate via `mlock2`/`MADV_DONTDUMP`/`MAP_NOCORE` and lock-on-suspend. |
+| **P15** | **Pure-Blood TCB** | Core has `caps: []` (except `pkg/db_store` `[.Fs]`), zero C FFI, zero `unsafe`; linear `Secret<T>`, binary CT CI, TUF + reproducible builds (**§2, Wave 4**). | Compile-time + Operational | External CT audit gates real passwords. Cannot stop compiler spills, Spectre, cold-boot, or hibernation; mitigate via `mlock2`/`MADV_DONTDUMP`/`MAP_NOCORE` and lock-on-suspend. |
 
 ---
 
 ## 2. Clean-Sheet Architecture
 
-All `pkg/` libraries are **100% pure Blood** (`caps: []`, zero `ffi:`, zero `unsafe`). Only thin `apps/` shells hold OS capabilities, enabling deterministic simulation over fake `Clock`, `Entropy`, `Storage`, and `Network` effects.
+All `pkg/` libraries are **100% pure Blood** (`caps: []` except `pkg/db_store` `caps: [.Fs]`, zero `ffi:`, zero `unsafe`). Only thin `apps/` shells hold network/process/stdio/clock/random capabilities, enabling deterministic simulation over fake `Clock`, `Entropy`, `Fs`, and `Network` effects.
 
 ```text
 +----------------------------------------------------------------------------+
@@ -46,11 +46,11 @@ All `pkg/` libraries are **100% pure Blood** (`caps: []`, zero `ffi:`, zero `uns
                           | effects + opaque handles
                           v
 +----------------------------------------------------------------------------+
-|              PURE-BLOOD CORE (pkg/* -- caps: [], ~11.1k LOC)               |
+|     PURE-BLOOD CORE (pkg/* -- caps: [] except db_store [.Fs], ~11.1k)      |
 | db_broker (~1.4k)   Linear handles, Sign/RFC8693/egress, taint, MCP        |
 | db_mesh   (~1.6k)   Noise rev 34, CPace, QR, WS mailbox, VOPRF, OHTTP      |
 | db_sync   (~1.3k)   16-ary RBSR, SyncBudget, RFC 9162/C2SP, ObjStore       |
-| db_store  (~1.5k)   Ciphertext-addressed store, LocalHead, 4 KiB vpack     |
+| db_store  (~1.5k)   [.Fs] Ciphertext-addressed store, LocalHead, 4 KiB pack|
 | db_vault  (~2.2k)   DVV-MVR/OR-Set, EpochManifest DAG, Padme, RS root      |
 | db_crypto (~3.05k)  CMT-4 AEAD, STREAM, Argon2id, BLAKE3/2b, X-Wing HPKE,  |
 |                     XChaCha20-Poly1305, Ristretto255, linear keys          |

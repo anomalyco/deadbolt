@@ -69,7 +69,6 @@ pub struct PinEntry {
 
 @derive(Copy, Eq, Show)
 pub enum SyncError {
-    Unwired,
     InvalidParam,
     InvalidFormat,
     TooLarge,

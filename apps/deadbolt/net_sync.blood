@@ -403,6 +403,137 @@ priv fn ns_push_sealed_pin(
     if e2 > evgen { evgen = e2 }
 }
 
+priv const NS_MAX_HANDOFF_HOPS: u64 = 4u64
+priv const NS_HS_TRY_MIN_MS: u64 = 400u64
+priv const NS_HS_TRY_MAX_MS: u64 = 800u64
+
+priv fn ns_min_u64(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+priv fn ns_try_handoff_hop(
+    vault_dir: str,
+    fd: std.os.Fd,
+    target: db_mesh.Endpoint,
+    u: UnlockedVault,
+    remote_pk: [u8; 32],
+    pw: [u8],
+    sk: [u8; 32],
+    deadline: u64,
+) -> UnlockedVault needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    let hpsk = try { db_sync.sync_derive_handoff_psk(u.k_epoch)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut hpsk)
+    let hpro = nc_sync_prologue(u.bootstrap.vault_id, u.bootstrap.current_epoch_id)
+    let (hpair, _) = nw_handshake_init(
+        fd, target, NC_TAG_HANDOFF_M0, hpro.view_of(), u.noise_sk, remote_pk, hpsk, deadline,
+    )?
+    defer db_crypto.noise_wipe_datagram_pair(mut hpair)
+    let sealed = std.bytes.Bytes.new()
+    defer sealed.zeroize()
+    let rx = std.bytes.Bytes.new()
+    let offset: u64 = 0u64
+    let expected_total: u64 = 0u64
+    let have_total: bool = false
+    let target_next = db_vault.EpochId { bytes: [0u8; 32] }
+    let sent: bool = false
+    let last_send: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
+            let req = db_sync.SyncMsg.HandoffReq {
+                from_epoch: u.bootstrap.current_epoch_id,
+                offset: offset,
+                len: NC_CHUNK_SIZE.to_u32(),
+            }
+            nc_send_sync(fd, target, NC_TAG_HANDOFF_FRAME, mut hpair.direct, req)?
+            sent = true
+            last_send = now
+        }
+        if nw_recv_dgram(fd, target, NC_TAG_HANDOFF_FRAME, NC_TAG_HANDOFF_FRAME, mut hpair.direct, mut rx) is Option.Some { value: pt } {
+            let pv: [u8] = pt.view_of()
+            nw_check_err(pv, 0u64, CliError.Auth)?
+            if (try { db_sync.sync_msg_decode(pv)? }) is Result.Ok { value: msg } {
+                if msg is db_sync.SyncMsg.HandoffResp { next_epoch, offset: roff, total_len, data } {
+                    if roff == offset && total_len > 0u64 && total_len <= db_sync.SYNC_MAX_HANDOFF_MANIFEST
+                        && data.len() > 0u64 && offset + data.len() <= total_len {
+                        if !have_total {
+                            expected_total = total_len
+                            target_next = next_epoch
+                            have_total = true
+                        }
+                        if total_len == expected_total && next_epoch == target_next {
+                            sealed.push_bytes(data.view_of())
+                            offset += data.len()
+                            sent = false
+                            if offset == expected_total { break }
+                        }
+                    }
+                }
+            }
+        }
+        nc_sleep_tick()
+    }
+    dv_apply_handoff(vault_dir, u, target_next, sealed.view_of(), pw, sk)?
+}
+
+priv fn ns_connect_member_with_handoff(
+    vault_dir: str,
+    fd: std.os.Fd,
+    target: db_mesh.Endpoint,
+    remote_pk_opt: Option<[u8; 32]>,
+    pw: [u8],
+    sk: [u8; 32],
+    timeout_ms: u64,
+    deadline: u64,
+    mut u: UnlockedVault,
+) -> (db_crypto.NoiseDatagramPair, [u8; 16])
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio }
+    fails { CliError } {
+    let raw_slice: u64 = timeout_ms / 4u64
+    let slice_ms: u64 = if raw_slice < NS_HS_TRY_MIN_MS {
+        NS_HS_TRY_MIN_MS
+    } else if raw_slice > NS_HS_TRY_MAX_MS {
+        NS_HS_TRY_MAX_MS
+    } else {
+        raw_slice
+    }
+    let hops: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        let remote_pk = ns_pick_peer_pk(u, remote_pk_opt)?
+        let psk = try { db_sync.sync_derive_psk(u.k_epoch)? } catch { _ => fail .Crypto }
+        defer db_crypto.wipe_bytes(mut psk)
+        let prologue = nc_sync_prologue(u.bootstrap.vault_id, u.bootstrap.current_epoch_id)
+        let try_dl = if hops == NS_MAX_HANDOFF_HOPS { deadline } else { ns_min_u64(deadline, nc_sat_add(now, slice_ms)) }
+        let attempt: Result<(db_crypto.NoiseDatagramPair, [u8; 16]), CliError> = try {
+            Result.Ok { value: nw_handshake_init(fd, target, NC_TAG_NOISE_MSG0, prologue.view_of(), u.noise_sk, remote_pk, psk, try_dl)? }
+        } catch {
+            err => Result.Err { error: err }
+        }
+        match move attempt {
+            Result.Ok { value: res } => return move res,
+            Result.Err { error: err } => {
+                if hops >= NS_MAX_HANDOFF_HOPS || nc_now_ms() >= deadline { fail err }
+                let hop: Result<UnlockedVault, CliError> = try {
+                    Result.Ok { value: ns_try_handoff_hop(vault_dir, fd, target, u, remote_pk, pw, sk, deadline)? }
+                } catch {
+                    herr => Result.Err { error: herr }
+                }
+                match move hop {
+                    Result.Ok { value: u_next } => {
+                        vo_wipe_unlocked(mut u)
+                        u = move u_next
+                        hops += 1u64
+                    }
+                    Result.Err { error: herr } => {
+                        if herr == CliError.Auth { fail .Auth }
+                        fail err
+                    }
+                }
+            }
+        }
+    }
+}
 pub fn ns_sync(
     vault_dir: str,
     pw_flag: Option<str>,
@@ -416,37 +547,36 @@ pub fn ns_sync(
         fail .Usage
     }
     let sh = vo_store_handle(vault_dir)?
-    let u = io_unlock_env(sh, pw_flag)?
+    let pw_vec = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+    let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
+    defer pw_buf.zeroize()
+    let sk = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
     defer vo_wipe_unlocked(mut u)
+    let fd = ns_bind_for_target(target)?
+    defer std.sys.Net.close_quiet(move fd)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let frame_tag = if is_node { NC_TAG_NODE_FRAME } else { NC_TAG_NOISE_DGRAM }
+    let (pair, init_nonce) = if is_node {
+        let Option.Some { value: remote_pk } = remote_pk_opt else { fail .Usage }
+        let psk: [u8; 32] = [0u8; 32]
+        let prologue = hx_str_to_vec(NC_NODE_PROLOGUE)
+        // Use a fresh ephemeral X25519 keypair against a Blind Node so it never sees device_noise_pk.
+        let client_sk: [u8; 32] = nc_rand_32()?
+        defer db_crypto.wipe_bytes(mut client_sk)
+        nw_handshake_init(fd, target, NC_TAG_NODE_HELLO, prologue.view_of(), client_sk, remote_pk, psk, deadline)?
+    } else {
+        ns_connect_member_with_handoff(vault_dir, fd, target, remote_pk_opt, pw_buf.view_of(), sk, timeout_ms, deadline, mut u)?
+    }
+    defer db_crypto.noise_wipe_datagram_pair(mut pair)
     let route_id = try { db_sync.sync_derive_route_id(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut write_sk)
     // Bind admin-pin keypair to genesis_epoch_id so `deadbolt recover` (which reuses
     // k_epoch with a new current_epoch_id) stays consistent with the Blind Node route.
-    // Note: when ReadOnly devices get a separate k_admin in Wave 3d, admin_pin_pk will
-    // also rotate on k_admin change.
     let (admin_sk, admin_pk) = try { db_sync.sync_derive_admin_pin_keypair(u.k_epoch, u.bootstrap.genesis_epoch_id)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut admin_sk)
-    let fd = ns_bind_for_target(target)?
-    defer std.sys.Net.close_quiet(move fd)
-    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
-    let frame_tag = if is_node { NC_TAG_NODE_FRAME } else { NC_TAG_NOISE_DGRAM }
-    let hello_tag = if is_node { NC_TAG_NODE_HELLO } else { NC_TAG_NOISE_MSG0 }
-    let remote_pk: [u8; 32] = if is_node {
-        let Option.Some { value: pk } = remote_pk_opt else { fail .Usage }
-        pk
-    } else {
-        ns_pick_peer_pk(u, remote_pk_opt)?
-    }
-    let psk: [u8; 32] = if is_node { [0u8; 32] } else { try { db_sync.sync_derive_psk(u.k_epoch)? } catch { _ => fail .Crypto } }
-    defer db_crypto.wipe_bytes(mut psk)
-    let prologue = if is_node { hx_str_to_vec(NC_NODE_PROLOGUE) } else { nc_sync_prologue(u.bootstrap.vault_id, u.bootstrap.current_epoch_id) }
-    // Use a fresh ephemeral X25519 keypair against a Blind Node so it never sees device_noise_pk.
-    let client_sk: [u8; 32] = if is_node { nc_rand_32()? } else { u.noise_sk }
-    defer db_crypto.wipe_bytes(mut client_sk)
-    let (pair, init_nonce) = nw_handshake_init(fd, target, hello_tag, prologue.view_of(), client_sk, remote_pk, psk, deadline)?
-    db_crypto.wipe_bytes(mut client_sk)
-    defer db_crypto.noise_wipe_datagram_pair(mut pair)
     let evgen: u64 = if is_node { nw_register_route(fd, target, mut pair.direct, init_nonce, write_sk, route_id, write_pk, admin_pk, deadline)? } else { 0u64 }
     let expect_role = if is_node { db_sync.NodeRole.Blind } else { db_sync.NodeRole.Member }
     let (conn_nonce, h_ev) = nw_hello(fd, target, frame_tag, mut pair.direct, route_id, expect_role, deadline)?

@@ -110,16 +110,6 @@ pub fn hx_decode_16(s: str) -> [u8; 16] fails { CliError } {
     hx_copy_16(buf.view_of(), 0u64)
 }
 
-pub fn hx_decode_24(s: str) -> [u8; 24] fails { CliError } {
-    if s.len() != 48u64 {
-        fail .Usage
-    }
-    let raw: Vec<u8> = hx_decode(s)?
-    let buf = std.bytes.Bytes.from_vec(move raw)
-    defer buf.zeroize()
-    hx_copy_24(buf.view_of(), 0u64)
-}
-
 pub fn hx_decode_32(s: str) -> [u8; 32] fails { CliError } {
     if s.len() != 64u64 {
         fail .Usage

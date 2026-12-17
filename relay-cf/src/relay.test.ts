@@ -1,0 +1,580 @@
+import { Database } from "bun:sqlite";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { blake3Hash } from "./blake3";
+import {
+  BlindRouteDO,
+  buildRegisterPopInput,
+  buildSigInput,
+  checkSortedChunkOverlap,
+} from "./blind_do";
+import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay } from "./index";
+import {
+  RelayRoomDO,
+  decodeRelayPeers,
+  encodeRelayFwd,
+  encodeRelayReg,
+} from "./relay_do";
+import {
+  TAG_RELAY_FWD,
+  U64_MAX,
+  WS_CLOSE_POLICY,
+  WS_CLOSE_THROTTLE,
+  WS_CLOSE_TOO_BIG,
+  WS_MAX_FRAME_PAYLOAD,
+  WS_THROTTLE_PREFIX,
+  bytesToBase64,
+  bytesToHex,
+  encodeThrottle,
+  hexToBytes,
+  parseJsonBigInt,
+  parseU64,
+  readU32LE,
+  readU64LE,
+  textDecoder,
+  textEncoder,
+  toBytes,
+  type BlindEnv,
+  type BlindStateLike,
+  type R2BucketLike,
+  type RelayStateLike,
+  type SqlStorageLike,
+} from "./shared";
+
+class MockSocket {
+  readyState = 1;
+  sent: Array<string | Uint8Array> = [];
+  closed: Array<{ code: number; reason: string }> = [];
+  private attachment: unknown | null = null;
+  attachmentCalls = 0;
+
+  send(data: string | ArrayBuffer | ArrayBufferView): void {
+    if (typeof data === "string") this.sent.push(data);
+    else this.sent.push(toBytes(data).slice());
+  }
+
+  close(code = 1000, reason = ""): void {
+    this.closed.push({ code, reason });
+    this.readyState = 3;
+  }
+
+  serializeAttachment(value: unknown): void {
+    this.attachmentCalls += 1;
+    this.attachment = structuredClone(value);
+  }
+
+  deserializeAttachment(): unknown | null {
+    return this.attachment === null ? null : structuredClone(this.attachment);
+  }
+
+  lastJson(): Record<string, unknown> {
+    for (let i = this.sent.length - 1; i >= 0; i -= 1) {
+      const item = this.sent[i];
+      if (typeof item === "string") return JSON.parse(item) as Record<string, unknown>;
+    }
+    throw new Error("no JSON frame sent");
+  }
+
+  binaryFrames(): Uint8Array[] {
+    return this.sent.filter((x): x is Uint8Array => x instanceof Uint8Array);
+  }
+}
+
+class MockWebSocketPair {
+  0: MockSocket;
+  1: MockSocket;
+  constructor() {
+    this[0] = new MockSocket();
+    this[1] = new MockSocket();
+  }
+}
+
+beforeAll(() => {
+  (globalThis as unknown as { WebSocketPair: unknown }).WebSocketPair = MockWebSocketPair;
+});
+
+function makeRelayState(): { state: RelayStateLike; sockets: MockSocket[] } {
+  const sockets: MockSocket[] = [];
+  return {
+    sockets,
+    state: {
+      acceptWebSocket(ws: WebSocket) {
+        sockets.push(ws as unknown as MockSocket);
+      },
+      getWebSockets() {
+        return sockets as unknown as WebSocket[];
+      },
+    },
+  };
+}
+
+function makeBlindState(db = new Database(":memory:")): {
+  db: Database;
+  state: BlindStateLike;
+  sockets: MockSocket[];
+  setFailNextTx: (fail: boolean) => void;
+} {
+  const sockets: MockSocket[] = [];
+  let failNextTx = false;
+  const sql: SqlStorageLike = {
+    exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
+      const norm = bindings.map((b) => (b instanceof ArrayBuffer ? new Uint8Array(b) : b));
+      const stmt = db.query(query);
+      const isSelect = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(query);
+      const rows = isSelect ? (stmt.all(...(norm as never[])) as T[]) : (stmt.run(...(norm as never[])), [] as T[]);
+      return {
+        toArray: () => rows,
+        one: () => {
+          if (rows.length === 0) throw new Error("no rows");
+          return rows[0]!;
+        },
+      };
+    },
+  };
+  return {
+    db,
+    sockets,
+    setFailNextTx(v: boolean) {
+      failNextTx = v;
+    },
+    state: {
+      acceptWebSocket(ws: WebSocket) {
+        sockets.push(ws as unknown as MockSocket);
+      },
+      getWebSockets() {
+        return sockets as unknown as WebSocket[];
+      },
+      storage: {
+        sql,
+        transactionSync<T>(fn: () => T): T {
+          return db.transaction(() => {
+            const res = fn();
+            if (failNextTx) {
+              failNextTx = false;
+              throw new Error("injected tx failure");
+            }
+            return res;
+          })();
+        },
+      },
+    },
+  };
+}
+
+function makeR2(onPut?: () => void): { r2: R2BucketLike; objects: Map<string, Uint8Array>; deletes: string[] } {
+  const objects = new Map<string, Uint8Array>();
+  const deletes: string[] = [];
+  return {
+    objects,
+    deletes,
+    r2: {
+      async put(key, value) {
+        objects.set(key, toBytes(value).slice());
+        onPut?.();
+      },
+      async get(key) {
+        const buf = objects.get(key);
+        if (!buf) return null;
+        return { async arrayBuffer() { return buf.slice().buffer; } };
+      },
+      async delete(key) {
+        deletes.push(key);
+        objects.delete(key);
+      },
+    },
+  };
+}
+
+async function genKeyPair(): Promise<{ priv: CryptoKey; pub: Uint8Array; pubHex: string }> {
+  const kp = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
+  const pub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  return { priv: kp.privateKey, pub, pubHex: bytesToHex(pub) };
+}
+
+async function sign(priv: CryptoKey, msg: Uint8Array): Promise<string> {
+  const buf = new Uint8Array(msg.length);
+  buf.set(msg);
+  return bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", priv, buf.buffer)));
+}
+
+const ROUTE_HEX = "ab".repeat(32);
+const ROUTE_BYTES = hexToBytes(ROUTE_HEX, 32)!;
+const wsReq = (path: string) => new Request(`https://relay.example${path}`, { headers: { Upgrade: "websocket" } });
+
+async function openBlind(
+  doInst: BlindRouteDO,
+  sockets: MockSocket[],
+): Promise<{ ws: MockSocket; nonceHex: string; nonceBytes: Uint8Array }> {
+  const res = await doInst.fetch(wsReq(`/blind/${ROUTE_HEX}`));
+  expect(res.status).toBe(101);
+  const ws = sockets[sockets.length - 1]!;
+  const welcome = ws.lastJson();
+  expect(welcome.type).toBe("WELCOME");
+  const nonceHex = String(welcome.conn_nonce);
+  return { ws, nonceHex, nonceBytes: hexToBytes(nonceHex, 16)! };
+}
+
+async function sendPush(
+  doInst: BlindRouteDO,
+  ws: MockSocket,
+  nonceBytes: Uint8Array,
+  priv: CryptoKey,
+  msgSeq: bigint,
+  hashHex: string,
+  offset: number,
+  totalLen: number,
+  chunk: Uint8Array,
+  extra: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  const hashBytes = hexToBytes(hashHex, 32)!;
+  const sig = await sign(
+    priv,
+    buildSigInput(1, ROUTE_BYTES, nonceBytes, msgSeq, hashBytes, BigInt(offset), BigInt(totalLen), blake3Hash(chunk)),
+  );
+  const payload = JSON.stringify({
+    type: "PUSH",
+    msg_seq: msgSeq.toString(),
+    hash: hashHex,
+    offset,
+    total_len: totalLen,
+    data: bytesToBase64(chunk),
+    sig,
+    ...extra,
+  });
+  await doInst.webSocketMessage(ws as unknown as WebSocket, payload);
+  return ws.lastJson();
+}
+
+describe("shared primitives & exports", () => {
+  test("exports both DO classes and routes /health, /ws, /relay, /blind", async () => {
+    expect(ExportedRelay).toBe(RelayRoomDO);
+    expect(ExportedBlind).toBe(BlindRouteDO);
+    const seen: Array<{ ns: string; name: string }> = [];
+    const makeNs = (ns: string) => ({
+      idFromName: (name: string) => ({ ns, name }),
+      get: (id: unknown) => ({
+        fetch: async () => {
+          seen.push(id as { ns: string; name: string });
+          return new Response("ok", { status: 200 });
+        },
+      }),
+    });
+    const env = { RELAY_DO: makeNs("relay"), BLIND_DO: makeNs("blind") };
+    expect((await worker.fetch(new Request("https://x/health"), env, {})).status).toBe(200);
+    expect((await worker.fetch(wsReq("/ws"), env, {})).status).toBe(200);
+    expect((await worker.fetch(wsReq(`/relay/${ROUTE_HEX}`), env, {})).status).toBe(200);
+    expect((await worker.fetch(wsReq(`/blind/${ROUTE_HEX}`), env, {})).status).toBe(200);
+    expect((await worker.fetch(wsReq("/relay/not-hex"), env, {})).status).toBe(404);
+    expect(seen).toEqual([
+      { ns: "relay", name: "ws" },
+      { ns: "relay", name: ROUTE_HEX },
+      { ns: "blind", name: ROUTE_HEX },
+    ]);
+  });
+
+  test("encodeThrottle binary layout and UTF-8 truncation <= 125 B", () => {
+    const f = encodeThrottle(12345, "rate limited");
+    expect(f[0]).toBe(WS_THROTTLE_PREFIX);
+    expect(readU64LE(f, 1)).toBe(12345n);
+    expect(textDecoder.decode(f.subarray(9))).toBe("rate limited");
+
+    const maxMs = encodeThrottle(U64_MAX, "€".repeat(100));
+    expect(maxMs.length).toBeLessThanOrEqual(125);
+    expect(readU64LE(maxMs, 1)).toBe(U64_MAX);
+    expect(textDecoder.decode(maxMs.subarray(9))).toBe("€".repeat(Math.floor(116 / 3)));
+  });
+
+  test("BLAKE3 official vectors (empty, abc, multi-chunk)", () => {
+    expect(bytesToHex(blake3Hash(new Uint8Array(0)))).toBe(
+      "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    );
+    expect(bytesToHex(blake3Hash(textEncoder.encode("abc")))).toBe(
+      "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
+    );
+    const seq = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251);
+    expect(bytesToHex(blake3Hash(seq(1025)))).toBe(
+      "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
+    );
+    expect(bytesToHex(blake3Hash(seq(2049)))).toBe(
+      "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030",
+    );
+  });
+
+  test("BigInt u64 parsing up to 2^64 - 1", () => {
+    expect(parseU64(0)).toBe(0n);
+    expect(parseU64("18446744073709551615")).toBe(U64_MAX);
+    expect(parseU64(U64_MAX)).toBe(U64_MAX);
+    expect(parseU64("18446744073709551616")).toBeNull();
+    expect(parseU64(-1)).toBeNull();
+    expect(parseU64(9007199254740992)).toBeNull();
+    const parsed = parseJsonBigInt(`{"v":${U64_MAX.toString()}}`) as { v: unknown };
+    expect(parseU64(parsed.v)).toBe(U64_MAX);
+  });
+
+  test("checkSortedChunkOverlap binary search detects ok, duplicate, overlap", () => {
+    const spans = [{ offset: 10, len: 5 }, { offset: 20, len: 10 }];
+    expect(checkSortedChunkOverlap(spans, 0, 10)).toEqual({ kind: "ok", insertAt: 0 });
+    expect(checkSortedChunkOverlap(spans, 15, 5)).toEqual({ kind: "ok", insertAt: 1 });
+    expect(checkSortedChunkOverlap(spans, 10, 5)).toEqual({ kind: "duplicate", index: 0 });
+    expect(checkSortedChunkOverlap(spans, 14, 2)).toEqual({ kind: "overlap" });
+    expect(checkSortedChunkOverlap(spans, 18, 3)).toEqual({ kind: "overlap" });
+  });
+});
+
+describe("RelayRoomDO", () => {
+  test("no unsolicited HELLO, broadcastPeers exposes new joiner, duplicate rejected, unicast FWD stamps src_id", async () => {
+    const { state, sockets } = makeRelayState();
+    const relay = new RelayRoomDO(state, {});
+
+    await relay.fetch(wsReq("/ws"));
+    const s1 = sockets[0]!;
+    expect(s1.sent.length).toBe(0);
+
+    await relay.webSocketMessage(s1 as unknown as WebSocket, encodeRelayReg(ROUTE_BYTES, 1).buffer);
+    expect(decodeRelayPeers(s1.binaryFrames()[0]!)).toEqual({ selfId: 1, peers: [1] });
+
+    // Joiner 2 triggers updated peer list containing 2 for peer 1!
+    await relay.fetch(wsReq("/ws"));
+    const s2 = sockets[1]!;
+    await relay.webSocketMessage(s2 as unknown as WebSocket, encodeRelayReg(ROUTE_BYTES, 2).buffer);
+    expect(decodeRelayPeers(s2.binaryFrames()[0]!)).toEqual({ selfId: 2, peers: [1, 2] });
+    expect(decodeRelayPeers(s1.binaryFrames()[1]!)).toEqual({ selfId: 1, peers: [1, 2] });
+
+    // Joiner 3 gets server-assigned non-zero 4-byte peer_id
+    await relay.fetch(wsReq("/ws"));
+    const s3 = sockets[2]!;
+    await relay.webSocketMessage(s3 as unknown as WebSocket, encodeRelayReg(ROUTE_BYTES, 0).buffer);
+    const p3 = decodeRelayPeers(s3.binaryFrames()[0]!)!;
+    expect(p3.selfId).toBeGreaterThan(0);
+    expect(p3.peers).toContain(p3.selfId);
+
+    // Duplicate peer_id rejected without attaching
+    await relay.fetch(wsReq("/ws"));
+    const dup = sockets[3]!;
+    const s1CountBefore = s1.sent.length;
+    await relay.webSocketMessage(dup as unknown as WebSocket, encodeRelayReg(ROUTE_BYTES, 1).buffer);
+    expect(dup.closed[0]?.code).toBe(WS_CLOSE_POLICY);
+    expect(dup.attachmentCalls).toBe(0);
+    relay.webSocketClose(dup as unknown as WebSocket, WS_CLOSE_POLICY, "dup", true);
+    expect(s1.sent.length).toBe(s1CountBefore);
+
+    // Single-dest FWD overwrites spoofed src_id=999 with 1 and never sends to s3
+    const s3CountBefore = s3.sent.length;
+    const inner = textEncoder.encode("secret-noise");
+    await relay.webSocketMessage(s1 as unknown as WebSocket, encodeRelayFwd(ROUTE_BYTES, 2, 999, inner).buffer);
+    const fwd = s2.binaryFrames()[s2.binaryFrames().length - 1]!;
+    expect(fwd[0]).toBe(TAG_RELAY_FWD);
+    expect(readU32LE(fwd, 33)).toBe(2);
+    expect(readU32LE(fwd, 37)).toBe(1);
+    expect(textDecoder.decode(fwd.subarray(41))).toBe("secret-noise");
+    expect(s3.sent.length).toBe(s3CountBefore);
+
+    // Oversized text frame closed with 1009 before parsing
+    await relay.webSocketMessage(s1 as unknown as WebSocket, "{".repeat(WS_MAX_FRAME_PAYLOAD + 1));
+    expect(s1.closed[0]?.code).toBe(WS_CLOSE_TOO_BIG);
+  });
+
+  test("full-route rejection sends binary THROTTLE + 4029 without attachment or spurious leave", async () => {
+    const { state, sockets } = makeRelayState();
+    const relay = new RelayRoomDO(state, {});
+    for (let i = 0; i < 8; i += 1) {
+      await relay.fetch(wsReq(`/relay/${ROUTE_HEX}`));
+      await relay.webSocketMessage(sockets[i]! as unknown as WebSocket, encodeRelayReg(ROUTE_BYTES, i + 1).buffer);
+    }
+    const countsBefore = sockets.slice(0, 8).map((s) => s.sent.length);
+
+    await relay.fetch(wsReq(`/relay/${ROUTE_HEX}`));
+    const rejected = sockets[8]!;
+    expect(rejected.attachmentCalls).toBe(0);
+    expect(rejected.binaryFrames()[0]![0]).toBe(WS_THROTTLE_PREFIX);
+    expect(rejected.closed[0]?.code).toBe(WS_CLOSE_THROTTLE);
+
+    relay.webSocketClose(rejected as unknown as WebSocket, WS_CLOSE_THROTTLE, "route full", true);
+    expect(sockets.slice(0, 8).map((s) => s.sent.length)).toEqual(countsBefore);
+  });
+});
+
+describe("BlindRouteDO", () => {
+  test("REGISTER requires valid Ed25519 PoP before writing meta; mismatch rejected; identical idempotent", async () => {
+    const { db, state, sockets } = makeBlindState();
+    const blind = new BlindRouteDO(state, {});
+    const { ws, nonceBytes } = await openBlind(blind, sockets);
+    expect(db.query("SELECT * FROM meta").all()).toEqual([]);
+
+    const w1 = await genKeyPair();
+    const w2 = await genKeyPair();
+    const a1 = await genKeyPair();
+
+    // Missing sig
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex }),
+    );
+    expect(ws.lastJson().code).toBe("Unauthorized");
+    expect(db.query("SELECT * FROM meta").all()).toEqual([]);
+
+    // Wrong key signing PoP
+    const pop1 = buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w1.pub, a1.pub);
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex, sig: await sign(w2.priv, pop1) }),
+    );
+    expect(ws.lastJson().code).toBe("Unauthorized");
+    expect(db.query("SELECT * FROM meta").all()).toEqual([]);
+
+    // Valid PoP
+    const goodSig = await sign(w1.priv, pop1);
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex, sig: goodSig }),
+    );
+    expect(ws.lastJson().type).toBe("REGISTERED");
+
+    // Idempotent with identical keys + valid sig
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex, sig: goodSig }),
+    );
+    expect(ws.lastJson().type).toBe("REGISTERED");
+
+    // Mismatched re-registration rejected even with w2's own valid PoP
+    const pop2 = buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w2.pub, a1.pub);
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "REGISTER", write_pk: w2.pubHex, admin_pin_pk: a1.pubHex, sig: await sign(w2.priv, pop2) }),
+    );
+    expect(ws.lastJson().code).toBe("Unauthorized");
+  });
+
+  test("HELLO never resets connNonce or lastSeq; sha256 rejected; oversized text closes 1009; u64 msg_seq works", async () => {
+    const { state, sockets } = makeBlindState();
+    const blind = new BlindRouteDO(state, {});
+    const { ws, nonceHex, nonceBytes } = await openBlind(blind, sockets);
+    const w = await genKeyPair();
+    const a = await genKeyPair();
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({
+        type: "REGISTER",
+        write_pk: w.pubHex,
+        admin_pin_pk: a.pubHex,
+        sig: await sign(w.priv, buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w.pub, a.pub)),
+      }),
+    );
+
+    const data = textEncoder.encode("hello");
+    const hashHex = bytesToHex(blake3Hash(data));
+
+    // Reject msg_seq = 0
+    expect((await sendPush(blind, ws, nonceBytes, w.priv, 0n, hashHex, 0, data.length, data)).code).toBe("InvalidFormat");
+    // Reject sha256 agility
+    expect(
+      (await sendPush(blind, ws, nonceBytes, w.priv, 1n, hashHex, 0, data.length, data, { hash_algo: "sha256" })).code,
+    ).toBe("InvalidParam");
+    // Accept msg_seq = 1
+    expect((await sendPush(blind, ws, nonceBytes, w.priv, 1n, hashHex, 0, data.length, data)).type).toBe("ACK");
+
+    // Attempt to overwrite conn_nonce & reset lastSeq via HELLO
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "HELLO", conn_nonce: "00".repeat(16) }),
+    );
+    expect(ws.lastJson().conn_nonce).toBe(nonceHex);
+
+    // Replay msg_seq = 1 must still fail with Replay
+    expect((await sendPush(blind, ws, nonceBytes, w.priv, 1n, hashHex, 0, data.length, data)).code).toBe("Replay");
+    // Signing against spoofed nonce also fails
+    const data2 = textEncoder.encode("world");
+    expect(
+      (await sendPush(blind, ws, new Uint8Array(16), w.priv, 2n, bytesToHex(blake3Hash(data2)), 0, data2.length, data2)).code,
+    ).toBe("Unauthorized");
+
+    // High u64 msg_seq (2^64 - 1) works
+    const hiAck = await sendPush(blind, ws, nonceBytes, w.priv, U64_MAX, bytesToHex(blake3Hash(data2)), 0, data2.length, data2);
+    expect(hiAck.type).toBe("ACK");
+    expect(hiAck.msg_seq).toBe(U64_MAX.toString());
+
+    // Oversized invalid JSON closes 1009 before JSON.parse
+    await blind.webSocketMessage(ws as unknown as WebSocket, "{".repeat(WS_MAX_FRAME_PAYLOAD + 1));
+    expect(ws.closed[0]?.code).toBe(WS_CLOSE_TOO_BIG);
+  });
+
+  test("commitBlob dry-run eviction, missing R2 check, atomic rollback, and hibernation inflight persistence", async () => {
+    const { db, state, sockets, setFailNextTx } = makeBlindState();
+    // Quota = 300 B; each blob adds 64 B overhead
+    const blind = new BlindRouteDO(state, { BLIND_QUOTA_BYTES: "300" });
+    const { ws, nonceBytes } = await openBlind(blind, sockets);
+    const w = await genKeyPair();
+    const a = await genKeyPair();
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({
+        type: "REGISTER",
+        write_pk: w.pubHex,
+        admin_pin_pk: a.pubHex,
+        sig: await sign(w.priv, buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w.pub, a.pub)),
+      }),
+    );
+
+    const b1 = new Uint8Array(50).fill(1); // 114 B with overhead
+    const b2 = new Uint8Array(50).fill(2); // 114 B with overhead (pinned)
+    const h1 = bytesToHex(blake3Hash(b1));
+    const h2 = bytesToHex(blake3Hash(b2));
+    expect((await sendPush(blind, ws, nonceBytes, w.priv, 1n, h1, 0, b1.length, b1)).type).toBe("ACK");
+    expect((await sendPush(blind, ws, nonceBytes, w.priv, 2n, h2, 0, b2.length, b2)).type).toBe("ACK");
+
+    // Pin b2 with u64 seq = U64_MAX
+    const pinSig = await sign(
+      w.priv,
+      buildSigInput(2, ROUTE_BYTES, nonceBytes, 3n, hexToBytes(h2, 32)!, U64_MAX, 0n, new Uint8Array(32)),
+    );
+    await blind.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "PIN_SET", msg_seq: "3", entry: { kind: 0, hash: h2, seq: U64_MAX.toString(), size: 50 }, sig: pinSig }),
+    );
+    expect(ws.lastJson().type).toBe("ACK");
+
+    // Push b3 = 150 B (214 B with overhead). Even evicting b1 leaves 114 + 214 = 328 > 300!
+    // Must fail QuotaExceeded WITHOUT deleting unpinned b1!
+    const b3 = new Uint8Array(150).fill(3);
+    const err = await sendPush(blind, ws, nonceBytes, w.priv, 4n, bytesToHex(blake3Hash(b3)), 0, b3.length, b3);
+    expect(err.code).toBe("QuotaExceeded");
+    expect(db.query("SELECT hash FROM blobs ORDER BY hash").all().length).toBe(2);
+
+    // Multi-chunk > 64 KiB without BLIND_R2 fails without touching existing blobs
+    const blindBigNoR2 = new BlindRouteDO(state, { BLIND_QUOTA_BYTES: "200000" });
+    const big = new Uint8Array(70000).fill(9);
+    const bigH = bytesToHex(blake3Hash(big));
+    const noR2 = await sendPush(blindBigNoR2, ws, nonceBytes, w.priv, 5n, bigH, 0, big.length, big.subarray(0, 35000));
+    expect(noR2.code).toBe("QuotaExceeded");
+    expect(db.query("SELECT hash FROM blobs").all().length).toBe(2);
+
+    // Multi-chunk > 64 KiB WITH BLIND_R2 survives hibernation and rolls back R2 on SQLite commit failure
+    let failOnPut = true;
+    const { r2, objects, deletes } = makeR2(() => {
+      if (failOnPut) { failOnPut = false; setFailNextTx(true); }
+    });
+    const envR2: BlindEnv = { BLIND_R2: r2, BLIND_QUOTA_BYTES: "200000" };
+    const beforeWake = new BlindRouteDO(state, envR2);
+    expect((await sendPush(beforeWake, ws, nonceBytes, w.priv, 6n, bigH, 0, big.length, big.subarray(0, 35000))).type).toBe("CHUNK_ACK");
+
+    const afterWake = new BlindRouteDO(state, envR2);
+    const txFail = await sendPush(afterWake, ws, nonceBytes, w.priv, 7n, bigH, 35000, big.length, big.subarray(35000));
+    expect(txFail.type).toBe("ERROR");
+    expect(objects.size).toBe(0);
+    expect(deletes).toEqual([`${ROUTE_HEX}/blobs/${bigH}`]);
+    expect(db.query("SELECT hash FROM blobs").all().length).toBe(2);
+
+    // Retry succeeds and stores blob in R2
+    expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 8n, bigH, 0, big.length, big.subarray(0, 35000))).type).toBe("CHUNK_ACK");
+    expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 9n, bigH, 35000, big.length, big.subarray(35000))).type).toBe("ACK");
+    expect(objects.size).toBe(1);
+
+    // BlindRouteDO max connections (16) sends binary THROTTLE + Close 4029 without attachment
+    for (let i = sockets.length; i < 16; i += 1) await openBlind(afterWake, sockets);
+    await afterWake.fetch(wsReq(`/blind/${ROUTE_HEX}`));
+    const extra = sockets[sockets.length - 1]!;
+    expect(extra.attachmentCalls).toBe(0);
+    expect(extra.binaryFrames()[0]![0]).toBe(WS_THROTTLE_PREFIX);
+    expect(extra.closed[0]?.code).toBe(WS_CLOSE_THROTTLE);
+  });
+});

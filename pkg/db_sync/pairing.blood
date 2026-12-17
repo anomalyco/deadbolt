@@ -18,6 +18,7 @@ pub const PAIR_PROLOGUE: str = "deadbolt.v1.pair-prologue"
 pub const PAIR_SAS_DOMAIN: str = "deadbolt.v1.pair-sas"
 /// CPace channel identifier bound into spoken-code confirmation exchanges.
 pub const PAIR_CPACE_CI: str = "deadbolt.v1.pair-cpace"
+priv const PR_MAX_B64URL_LEN: u64 = 282u64
 
 /// Decoded 1-scan QR pairing payload (D6).
 pub struct QrPayload {
@@ -181,10 +182,13 @@ priv fn pr_b64url_encode(bytes: [u8]) -> str {
 }
 
 priv fn pr_b64url_decode_at(s: str, start: u64) -> Vec<u8> fails { SyncError } {
+    if start > s.len() { fail .InvalidFormat }
     let total: u64 = s.len() - start
+    if total > PR_MAX_B64URL_LEN { fail .InvalidFormat }
     let rem: u64 = total % 4u64
     if rem == 1u64 { fail .InvalidFormat }
-    let out: Vec<u8> = Vec.with_capacity((total / 4u64) * 3u64 + 3u64)
+    let out = std.bytes.Bytes.with_capacity((total / 4u64) * 3u64 + 3u64)
+    errdefer out.zeroize()
     let i: u64 = 0u64
     while i + 4u64 <= total {
         let v0: u8 = pr_b64url_val(s.byte(start + i))
@@ -194,9 +198,9 @@ priv fn pr_b64url_decode_at(s: str, start: u64) -> Vec<u8> fails { SyncError } {
         if v0 == 255u8 || v1 == 255u8 || v2 == 255u8 || v3 == 255u8 {
             fail .InvalidFormat
         }
-        out.push((v0 << 2u8) | (v1 >> 4u8))
-        out.push(((v1 & 0x0fu8) << 4u8) | (v2 >> 2u8))
-        out.push(((v2 & 0x03u8) << 6u8) | v3)
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
+        out.push_byte(((v1 & 0x0fu8) << 4u8) | (v2 >> 2u8))
+        out.push_byte(((v2 & 0x03u8) << 6u8) | v3)
         i += 4u64
     }
     if rem == 2u64 {
@@ -205,7 +209,7 @@ priv fn pr_b64url_decode_at(s: str, start: u64) -> Vec<u8> fails { SyncError } {
         if v0 == 255u8 || v1 == 255u8 || (v1 & 0x0fu8) != 0u8 {
             fail .InvalidFormat
         }
-        out.push((v0 << 2u8) | (v1 >> 4u8))
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
     } else if rem == 3u64 {
         let v0: u8 = pr_b64url_val(s.byte(start + i))
         let v1: u8 = pr_b64url_val(s.byte(start + i + 1u64))
@@ -213,10 +217,10 @@ priv fn pr_b64url_decode_at(s: str, start: u64) -> Vec<u8> fails { SyncError } {
         if v0 == 255u8 || v1 == 255u8 || v2 == 255u8 || (v2 & 0x03u8) != 0u8 {
             fail .InvalidFormat
         }
-        out.push((v0 << 2u8) | (v1 >> 4u8))
-        out.push(((v1 & 0x0fu8) << 4u8) | (v2 >> 2u8))
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
+        out.push_byte(((v1 & 0x0fu8) << 4u8) | (v2 >> 2u8))
     }
-    out
+    out.into_vec()
 }
 
 priv fn pr_has_prefix(s: str, prefix: str) -> bool {
@@ -288,9 +292,10 @@ priv fn pr_prologue_for(room_id: [u8; 16]) -> std.bytes.Bytes {
 }
 
 priv fn pr_clear_host_secrets(mut h: PairingHost) {
-    match h.noise {
+    let noise_opt: Option<db_crypto.NoiseHandshake> = move h.noise
+    match noise_opt {
         Option.Some { value: hs } => {
-            let hs_w = hs
+            let hs_w = move hs
             db_crypto.noise_wipe_handshake(mut hs_w)
         }
         Option.None => ()
@@ -310,9 +315,10 @@ priv fn pr_clear_host_secrets(mut h: PairingHost) {
 }
 
 priv fn pr_clear_joiner_secrets(mut j: PairingJoiner) {
-    match j.noise {
+    let noise_opt: Option<db_crypto.NoiseHandshake> = move j.noise
+    match noise_opt {
         Option.Some { value: hs } => {
-            let hs_w = hs
+            let hs_w = move hs
             db_crypto.noise_wipe_handshake(mut hs_w)
         }
         Option.None => ()
@@ -673,4 +679,9 @@ pub fn pr_cpace_confirm(prs: [u8], sid: [u8], handshake_hash: [u8; 32], is_joine
     db_crypto.wipe_bytes(mut tags_w.kc_i)
     db_crypto.wipe_bytes(mut tags_w.kc_r)
     (my_mac, peer_mac)
+}
+
+/// Constant-time comparison of an expected and received CPace confirmation MAC.
+pub fn pr_cpace_verify(expected: [u8; 32], got: [u8; 32]) -> bool {
+    db_crypto.ct_eq(expected, got)
 }

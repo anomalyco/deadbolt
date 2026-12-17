@@ -15,7 +15,6 @@ pub const BROKER_DEFAULT_AUDIT_CAP: u64 = 4096
 
 @derive(Copy, Eq, Show)
 pub enum BrokerError {
-    Unwired,
     InvalidHandle,
     Expired,
     Exhausted,

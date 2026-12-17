@@ -23,7 +23,7 @@ priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, st
     }
 }
 
-priv fn nws_t_wait(mut c: NwsConn, tries: u64) -> Option<db_mesh.WsFrame> needs { std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+priv fn nws_t_wait(mut c: NwsConn, tries: u64) -> Option<db_mesh.WsFrame> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let i: u64 = 0u64
     while i < tries {
         let got = nws_recv_poll(mut c)?
@@ -59,7 +59,9 @@ priv fn nws_t_client_roundtrip(port: u16) -> bool
     while i < 4000u64 && !saw_close {
         let f = nws_t_wait(mut c, 25u64)?
         if f is Option.Some { value: frame } {
-            if frame.opcode == db_mesh.WsOpcode.Binary {
+            if frame.opcode == db_mesh.WsOpcode.Ping {
+                nws_send_pong(mut c, frame.payload.view_of())?
+            } else if frame.opcode == db_mesh.WsOpcode.Binary {
                 let dec: Result<(u64, str), db_mesh.MeshError> = try {
                     Result.Ok { value: db_mesh.ws_decode_throttle(frame.payload.view_of())? }
                 } catch {
@@ -499,4 +501,63 @@ test "nws_tls13_loopback_ws_roundtrip" {
         }
         assert ok
     }
+}
+
+test "nws_eof_marks_closed_immediately" {
+    provide {
+        std.sys.SystemClock,
+        std.sys.SystemNet,
+        std.sys.SystemRandom,
+        std.sys.SystemSleep,
+        std.sys.SystemTime,
+    } {
+        let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let (_, req): (str, Vec<u8>) = try {
+            db_mesh.ws_encode_client_handshake("127.0.0.1", "/ws", [0x22u8; 16])?
+        } catch { _ => fail CliError.Net }
+        let rb = std.bytes.Bytes.from_vec(req)
+        let client_fd: std.os.Fd = std.sys.Net.connect(0x7f000001, port, Option.None)?
+        let srv: NwsConn = {
+            errdefer std.sys.Net.close_quiet(move client_fd)
+            std.sys.Net.send(client_fd, rb.view_of())?
+            let srv_fd: std.os.Fd = std.sys.Net.accept(listener)?
+            nws_accept_ws(move srv_fd, 2000u64)?
+        }
+        defer nws_close(move srv)
+        assert !nws_is_closed(srv)
+        std.sys.Net.close_quiet(move client_fd)
+        let saw_eof: bool = false
+        let i: u64 = 0u64
+        while i < 2000u64 && !saw_eof {
+            try {
+                let _ = nws_recv_poll(mut srv)?
+            } catch {
+                CliError.Net => { saw_eof = true }
+                err => fail err
+            }
+            if !saw_eof {
+                std.sys.Sleep.sleep(nws_POLL_NS)
+                i += 1u64
+            }
+        }
+        assert saw_eof && nws_is_closed(srv)
+    }
+}
+
+test "nrw_parse_addr_and_token_bucket" {
+    let a = nrw_parse_relay_addr("ws://127.0.0.1:8080/ws")?
+    assert a.host == "127.0.0.1" && a.port == 8080u16 && a.path == "/ws" && !a.use_tls
+    let b = nrw_parse_relay_addr("wss://relay.example.com")?
+    assert b.host == "relay.example.com" && b.port == 443u16 && b.path == "/ws" && b.use_tls
+    assert try { let _ = nrw_parse_relay_addr("127.0.0.1:8080")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = nrw_parse_relay_addr("http://127.0.0.1:8080")?; false } catch { e => e == CliError.Usage }
+    // 1 ms tick at 60 tok/s yields 0 whole tokens and 60 remainder milli-tokens (not 1 token/ms!).
+    let (t1, r1, m1) = nrw_refill_tokens(0u64, 0u64, 100u64, 101u64)
+    assert t1 == 0u64 && r1 == 60u64 && m1 == 101u64
+    // 1000 ms tick adds exactly 60 tokens (capped at NRW_RL_BURST = 64).
+    let (t2, r2, _) = nrw_refill_tokens(0u64, 0u64, 0u64, 1000u64)
+    assert t2 == 60u64 && r2 == 0u64
+    let (t3, _, _) = nrw_refill_tokens(60u64, 0u64, 0u64, 5000u64)
+    assert t3 == 64u64
 }

@@ -1,382 +1,358 @@
 /// Stateless-at-rest WebSocket signaling and single-destination fallback relay.
-/// Zero vault ciphertext is persisted to SQLite or R2; all peer state lives in
-/// WebSocket attachments / hibernatable in-memory tables only.
+/// Speaks Blood's binary relay framing (`0x31` RelayReg, `0x30` RelayFwd,
+/// `0x32` RelayPeers) with zero SQLite/R2 writes and no unsolicited JSON frames.
 
-declare const WebSocketPair: { new (): [WebSocket, WebSocket] };
+import {
+  ROUTE_ID_RE,
+  TAG_RELAY_FWD,
+  TAG_RELAY_PEERS,
+  TAG_RELAY_REG,
+  WS_CLOSE_NORMAL,
+  WS_CLOSE_POLICY,
+  WS_CLOSE_TOO_BIG,
+  WS_CLOSE_UNSUPPORTED,
+  WS_MAX_FRAME_PAYLOAD,
+  allowToken,
+  bytesEqual,
+  bytesToHex,
+  closeQuiet,
+  createWebSocketPair,
+  hexToBytes,
+  randomBytes,
+  readU32LE,
+  sendThrottleClose,
+  toBytes,
+  upgradeResponse,
+  utf8Exceeds,
+  writeU32LE,
+  type HibernatingSocket,
+  type RelayStateLike,
+  type TokenBucket,
+} from "./shared";
 
-interface RelaySocket extends WebSocket {
-  serializeAttachment(value: unknown): void;
-  deserializeAttachment(): unknown | null;
-}
+export const MAX_PEERS_PER_ROUTE = 8;
+export const RELAY_REG_MIN_LEN = 34;
+export const RELAY_REG_LEN = 41;
+export const RELAY_FWD_HDR_LEN = 41;
 
-interface RelayState {
-  acceptWebSocket(ws: WebSocket): void;
-  getWebSockets(): WebSocket[];
-}
+const MAX_SHARED_WS_CONNECTIONS = 64;
+const RL_BURST = 120;
+const RL_RATE_PER_SEC = 60;
+const RELAY_PATH_RE = /^\/relay\/([0-9a-f]{64})$/;
 
 interface RelayAttachment {
-  id: string;
+  routeId: string;
+  peerId: number;
+  boundRoute: string;
   joinedAt: number;
 }
 
-const MAX_PEERS_PER_ROUTE = 8;
-const MAX_FWD_PAYLOAD_BYTES = 65536;
-const THROTTLE_PREFIX = 0x54;
-const WS_CLOSE_THROTTLE = 4029;
-const WS_CLOSE_TOO_BIG = 1009;
-const BIN_PING = 0x01;
-const BIN_PONG = 0x02;
-const BIN_FWD = 0x03;
-const RL_BURST = 120;
-const RL_RATE_PER_SEC = 60;
+export interface RelayPeersFrame {
+  selfId: number;
+  peers: number[];
+}
 
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
+export function encodeRelayReg(routeId: Uint8Array, peerId = 0): Uint8Array {
+  const out = new Uint8Array(RELAY_REG_LEN);
+  out[0] = TAG_RELAY_REG;
+  out.set(routeId.subarray(0, 32), 1);
+  writeU32LE(out, 33, peerId >>> 0);
+  return out;
+}
 
-function randomHex(bytes: number): string {
-  const buf = new Uint8Array(bytes);
-  crypto.getRandomValues(buf);
-  let out = "";
-  for (let i = 0; i < buf.length; i += 1) {
-    out += buf[i]!.toString(16).padStart(2, "0");
+export function encodeRelayFwd(
+  routeId: Uint8Array,
+  dstId: number,
+  srcId: number,
+  inner: Uint8Array,
+): Uint8Array {
+  const out = new Uint8Array(RELAY_FWD_HDR_LEN + inner.length);
+  out[0] = TAG_RELAY_FWD;
+  out.set(routeId.subarray(0, 32), 1);
+  writeU32LE(out, 33, dstId >>> 0);
+  writeU32LE(out, 37, srcId >>> 0);
+  out.set(inner, RELAY_FWD_HDR_LEN);
+  return out;
+}
+
+export function encodeRelayPeers(selfId: number, peers: ReadonlyArray<number>): Uint8Array {
+  const count = Math.min(peers.length, 255);
+  const out = new Uint8Array(6 + count * 4);
+  out[0] = TAG_RELAY_PEERS;
+  writeU32LE(out, 1, selfId >>> 0);
+  out[5] = count;
+  for (let i = 0; i < count; i += 1) {
+    writeU32LE(out, 6 + i * 4, peers[i]! >>> 0);
   }
   return out;
 }
 
-function toBytes(value: ArrayBuffer | ArrayBufferView): Uint8Array {
-  if (value instanceof Uint8Array) return value;
-  if (ArrayBuffer.isView(value)) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+export function decodeRelayPeers(bytes: Uint8Array): RelayPeersFrame | null {
+  if (bytes.length < 6 || bytes[0] !== TAG_RELAY_PEERS) return null;
+  const count = bytes[5]!;
+  if (bytes.length !== 6 + count * 4) return null;
+  const selfId = readU32LE(bytes, 1);
+  const peers: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    peers.push(readU32LE(bytes, 6 + i * 4));
   }
-  return new Uint8Array(value);
+  return { selfId, peers };
 }
-
-function sendJson(ws: WebSocket, value: unknown): void {
-  try {
-    ws.send(JSON.stringify(value));
-  } catch {
-    // Socket already closed; cleanup happens in webSocketClose.
-  }
-}
-
-function sendThrottleClose(ws: WebSocket, retryAfterMs: number, reason: string): void {
-  const body = textEncoder.encode(
-    JSON.stringify({ type: "THROTTLE", retry_after_ms: retryAfterMs, reason }),
-  );
-  const frame = new Uint8Array(1 + body.length);
-  frame[0] = THROTTLE_PREFIX;
-  frame.set(body, 1);
-  try {
-    ws.send(frame);
-  } catch {
-    // Throttle frame is best effort before closing.
-  }
-  try {
-    ws.close(WS_CLOSE_THROTTLE, "THROTTLE");
-  } catch {
-    // Already closed.
-  }
-}
-
-interface ParsedFwd {
-  kind: "FWD";
-  dst: string;
-  payload: unknown;
-  binary: boolean;
-}
-
-interface ParsedPing {
-  kind: "PING";
-  nonce: unknown;
-}
-
-interface ParsedPong {
-  kind: "PONG";
-}
-
-interface ParsedInvalid {
-  kind: "INVALID";
-}
-
-interface ParsedBinaryFwd {
-  kind: "BIN_FWD";
-  dst: string;
-  payload: Uint8Array;
-}
-
-type ParsedMessage =
-  | ParsedFwd
-  | ParsedPing
-  | ParsedPong
-  | ParsedInvalid
-  | ParsedBinaryFwd;
 
 export class RelayRoomDO {
-  private readonly state: RelayState;
-  private readonly buckets = new Map<WebSocket, { tokens: number; lastMs: number }>();
+  private readonly state: RelayStateLike;
+  private readonly buckets = new Map<WebSocket, TokenBucket>();
 
-  constructor(state: RelayState, _env: unknown) {
+  constructor(state: RelayStateLike, _env: unknown) {
     this.state = state;
   }
 
   async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    let boundRoute = "";
+    if (url.pathname !== "/ws") {
+      const match = RELAY_PATH_RE.exec(url.pathname);
+      if (!match) return new Response("not found", { status: 404 });
+      boundRoute = match[1]!;
+    }
     const upgrade = request.headers.get("Upgrade");
     if (!upgrade || upgrade.toLowerCase() !== "websocket") {
       return new Response("expected websocket upgrade", { status: 426 });
     }
 
-    const live = this.livePeers();
-    if (live.length >= MAX_PEERS_PER_ROUTE) {
-      const pair = new WebSocketPair();
-      const client = pair[0];
-      const server = pair[1] as RelaySocket;
+    const cap = boundRoute !== "" ? MAX_PEERS_PER_ROUTE : MAX_SHARED_WS_CONNECTIONS;
+    if (this.openSockets().length >= cap) {
+      const [client, server] = createWebSocketPair();
       this.state.acceptWebSocket(server);
-      const rejected: RelayAttachment = { id: randomHex(8), joinedAt: Date.now() };
-      server.serializeAttachment(rejected);
-      sendThrottleClose(server, 1000, "route full");
-      return new Response(null, { status: 101, webSocket: client } as unknown as ResponseInit);
+      sendThrottleClose(server, 1000, boundRoute !== "" ? "route full" : "relay busy");
+      return upgradeResponse(client);
     }
 
-    const pair = new WebSocketPair();
-    const client = pair[0];
-    const server = pair[1] as RelaySocket;
+    const [client, server] = createWebSocketPair();
     this.state.acceptWebSocket(server);
-
-    const id = randomHex(8);
-    const attachment: RelayAttachment = { id, joinedAt: Date.now() };
-    server.serializeAttachment(attachment);
-
-    const peers = this.peerIds();
-    sendJson(server, { type: "HELLO", peer_id: id, peerId: id, peers });
-    this.broadcastPeers(server);
-
-    return new Response(null, { status: 101, webSocket: client } as unknown as ResponseInit);
+    if (boundRoute !== "") {
+      const pending: RelayAttachment = {
+        routeId: "",
+        peerId: 0,
+        boundRoute,
+        joinedAt: Date.now(),
+      };
+      (server as HibernatingSocket).serializeAttachment(pending);
+    }
+    return upgradeResponse(client);
   }
 
-  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    if (!this.allow(ws)) {
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!allowToken(this.buckets, ws, RL_BURST, RL_RATE_PER_SEC)) {
       sendThrottleClose(ws, 1000, "rate limited");
       return;
     }
 
-    const raw = typeof message === "string" ? message : toBytes(message);
-    if (typeof raw !== "string" && raw.byteLength > MAX_FWD_PAYLOAD_BYTES + 64) {
-      try {
-        ws.close(WS_CLOSE_TOO_BIG, "message too large");
-      } catch {
-        // Ignore.
-      }
-      return;
-    }
-
-    const parsed = typeof raw === "string" ? parseTextMessage(raw) : parseBinaryMessage(raw);
-    const src = this.attachment(ws);
-    if (!src) return;
-
-    if (parsed.kind === "PING") {
-      sendJson(ws, { type: "PONG", nonce: parsed.nonce });
-      return;
-    }
-    if (parsed.kind === "PONG" || parsed.kind === "INVALID") return;
-
-    if (parsed.kind === "FWD") {
-      if (!parsed.dst || parsed.dst === src.id) return;
-      const dst = this.findPeer(parsed.dst);
-      if (!dst) return;
-      if (parsed.binary) {
-        const srcBytes = textEncoder.encode(src.id);
-        if (srcBytes.length > 0xffff) return;
-        const payload = parsed.payload as Uint8Array;
-        const out = new Uint8Array(3 + srcBytes.length + payload.length);
-        out[0] = BIN_FWD;
-        out[1] = (srcBytes.length >>> 8) & 0xff;
-        out[2] = srcBytes.length & 0xff;
-        out.set(srcBytes, 3);
-        out.set(payload, 3 + srcBytes.length);
-        try {
-          dst.send(out);
-        } catch {
-          // Destination disappeared concurrently.
-        }
+    if (typeof message === "string") {
+      if (utf8Exceeds(message, WS_MAX_FRAME_PAYLOAD)) {
+        closeQuiet(ws, WS_CLOSE_TOO_BIG, "message too large");
         return;
       }
-      const payloadSize = textEncoder.encode(JSON.stringify(parsed.payload ?? null)).byteLength;
-      if (payloadSize > MAX_FWD_PAYLOAD_BYTES) return;
-      // Strictly unicast to the named destination; never broadcast FWD frames.
-      sendJson(dst, { type: "FWD", src: src.id, src_peer_id: src.id, payload: parsed.payload });
+      closeQuiet(ws, WS_CLOSE_UNSUPPORTED, "binary frames required");
       return;
     }
 
-    if (parsed.kind === "BIN_FWD") {
-      if (!parsed.dst || parsed.dst === src.id) return;
-      if (parsed.payload.byteLength > MAX_FWD_PAYLOAD_BYTES) return;
-      const dst = this.findPeer(parsed.dst);
-      if (!dst) return;
-      const srcBytes = textEncoder.encode(src.id);
-      const out = new Uint8Array(3 + srcBytes.length + parsed.payload.length);
-      out[0] = BIN_FWD;
-      out[1] = (srcBytes.length >>> 8) & 0xff;
-      out[2] = srcBytes.length & 0xff;
-      out.set(srcBytes, 3);
-      out.set(parsed.payload, 3 + srcBytes.length);
-      try {
-        dst.send(out);
-      } catch {
-        // Destination disappeared concurrently.
-      }
+    const bytes = toBytes(message);
+    if (bytes.byteLength > WS_MAX_FRAME_PAYLOAD) {
+      closeQuiet(ws, WS_CLOSE_TOO_BIG, "message too large");
+      return;
+    }
+    if (bytes.byteLength === 0) return;
+
+    const tag = bytes[0];
+    if (tag === TAG_RELAY_REG) {
+      this.handleRegister(ws, bytes);
+    } else if (tag === TAG_RELAY_FWD) {
+      this.handleForward(ws, bytes);
     }
   }
 
   webSocketClose(ws: WebSocket, code: number, reason: string, _wasClean: boolean): void {
     this.buckets.delete(ws);
-    let hasAttachment = false;
-    try {
-      hasAttachment = this.attachment(ws) !== null;
-    } catch {
-      hasAttachment = false;
+    const att = this.attachment(ws);
+    if (att && att.peerId !== 0 && att.routeId !== "") {
+      this.broadcastPeers(att.routeId, ws, ws);
     }
-    if (hasAttachment) {
-      this.broadcastPeers(ws);
-    }
-    try {
-      ws.close(code || 1000, reason || "closed");
-    } catch {
-      // Already closed.
-    }
+    closeQuiet(ws, code || WS_CLOSE_NORMAL, reason || "closed");
   }
 
   webSocketError(ws: WebSocket, _error: unknown): void {
     this.buckets.delete(ws);
-    try {
-      ws.close(1011, "relay error");
-    } catch {
-      // Already closed.
+    const att = this.attachment(ws);
+    closeQuiet(ws, 1011, "relay error");
+    if (att && att.peerId !== 0 && att.routeId !== "") {
+      this.broadcastPeers(att.routeId, ws, ws);
     }
-    this.broadcastPeers(ws);
+  }
+
+  private handleRegister(ws: WebSocket, bytes: Uint8Array): void {
+    if (bytes.length < RELAY_REG_MIN_LEN || bytes.length > RELAY_REG_LEN) {
+      closeQuiet(ws, WS_CLOSE_POLICY, "invalid register");
+      return;
+    }
+    const routeHex = bytesToHex(bytes.subarray(1, 33));
+    const att = this.attachment(ws);
+    if (att && att.boundRoute !== "" && att.boundRoute !== routeHex) {
+      closeQuiet(ws, WS_CLOSE_POLICY, "route mismatch");
+      return;
+    }
+
+    let reqId = 0;
+    if (bytes.length === RELAY_REG_LEN) {
+      if (readU32LE(bytes, 37) !== 0) {
+        closeQuiet(ws, WS_CLOSE_POLICY, "invalid peer_id");
+        return;
+      }
+      reqId = readU32LE(bytes, 33);
+    } else if (bytes.length >= 37) {
+      reqId = readU32LE(bytes, 33);
+    } else {
+      reqId = bytes[33]!;
+    }
+
+    if (att && att.peerId !== 0) {
+      if (att.routeId === routeHex && (reqId === 0 || reqId === att.peerId)) {
+        this.sendPeers(ws, att.peerId, this.peerIds(routeHex));
+        return;
+      }
+      closeQuiet(ws, WS_CLOSE_POLICY, "already registered");
+      return;
+    }
+
+    const peers = this.livePeers(routeHex);
+    if (peers.length >= MAX_PEERS_PER_ROUTE) {
+      sendThrottleClose(ws, 1000, "route full");
+      return;
+    }
+
+    let peerId = reqId >>> 0;
+    if (peerId !== 0) {
+      if (peers.some((peer) => peer.peerId === peerId)) {
+        closeQuiet(ws, WS_CLOSE_POLICY, "duplicate peer_id");
+        return;
+      }
+    } else {
+      peerId = this.allocatePeerId(peers);
+    }
+
+    const next: RelayAttachment = {
+      routeId: routeHex,
+      peerId,
+      boundRoute: att?.boundRoute ?? "",
+      joinedAt: Date.now(),
+    };
+    (ws as HibernatingSocket).serializeAttachment(next);
+
+    this.sendPeers(ws, peerId, this.peerIds(routeHex));
+    this.broadcastPeers(routeHex, ws, undefined);
+  }
+
+  private handleForward(ws: WebSocket, bytes: Uint8Array): void {
+    if (bytes.length <= RELAY_FWD_HDR_LEN) return;
+    const att = this.attachment(ws);
+    if (!att || att.peerId === 0 || att.routeId === "") return;
+    const routeBytes = hexToBytes(att.routeId, 32);
+    if (!routeBytes || !bytesEqual(bytes.subarray(1, 33), routeBytes)) return;
+
+    const dstId = readU32LE(bytes, 33);
+    if (dstId === 0 || dstId === att.peerId) return;
+    const dst = this.findPeer(att.routeId, dstId);
+    if (!dst) return;
+
+    const out = new Uint8Array(bytes.length);
+    out.set(bytes);
+    writeU32LE(out, 37, att.peerId);
+    try {
+      dst.send(out);
+    } catch {
+      // Destination closed concurrently.
+    }
+  }
+
+  private allocatePeerId(peers: ReadonlyArray<{ peerId: number }>): number {
+    const used = new Set(peers.map((p) => p.peerId));
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const candidate = readU32LE(randomBytes(4), 0);
+      if (candidate !== 0 && !used.has(candidate)) return candidate;
+    }
+    for (let id = 1; id <= 0xffff_ffff; id += 1) {
+      if (!used.has(id)) return id;
+    }
+    return 1;
   }
 
   private attachment(ws: WebSocket): RelayAttachment | null {
     try {
-      const value = (ws as RelaySocket).deserializeAttachment() as Partial<RelayAttachment> | null;
-      if (!value || typeof value.id !== "string") return null;
-      return {
-        id: value.id,
-        joinedAt: typeof value.joinedAt === "number" ? value.joinedAt : 0,
-      };
+      const value = (ws as HibernatingSocket).deserializeAttachment() as Partial<RelayAttachment> | null;
+      if (!value) return null;
+      const routeId = typeof value.routeId === "string" && (value.routeId === "" || ROUTE_ID_RE.test(value.routeId))
+        ? value.routeId
+        : null;
+      const boundRoute = typeof value.boundRoute === "string" && (value.boundRoute === "" || ROUTE_ID_RE.test(value.boundRoute))
+        ? value.boundRoute
+        : "";
+      const peerId = typeof value.peerId === "number" && Number.isInteger(value.peerId) && value.peerId >= 0 && value.peerId <= 0xffff_ffff
+        ? value.peerId
+        : null;
+      if (routeId === null || peerId === null) return null;
+      return { routeId, peerId, boundRoute, joinedAt: typeof value.joinedAt === "number" ? value.joinedAt : 0 };
     } catch {
       return null;
     }
   }
 
-  private livePeers(): Array<{ ws: WebSocket; id: string }> {
-    const out: Array<{ ws: WebSocket; id: string }> = [];
-    for (const raw of this.state.getWebSockets()) {
-      if (raw.readyState !== 1) continue;
+  private openSockets(): WebSocket[] {
+    return this.state.getWebSockets().filter((ws) => ws.readyState === 1);
+  }
+
+  private livePeers(routeId: string): Array<{ ws: WebSocket; peerId: number }> {
+    const out: Array<{ ws: WebSocket; peerId: number }> = [];
+    for (const raw of this.openSockets()) {
       const att = this.attachment(raw);
-      if (!att) continue;
-      out.push({ ws: raw, id: att.id });
+      if (!att || att.peerId === 0 || att.routeId !== routeId) continue;
+      out.push({ ws: raw, peerId: att.peerId });
     }
     return out;
   }
 
-  private peerIds(exclude?: WebSocket): string[] {
-    const out: string[] = [];
-    for (const peer of this.livePeers()) {
-      if (exclude && peer.ws === exclude) continue;
-      out.push(peer.id);
+  private peerIds(routeId: string, excludeFromList?: WebSocket): number[] {
+    const out: number[] = [];
+    for (const peer of this.livePeers(routeId)) {
+      if (excludeFromList && peer.ws === excludeFromList) continue;
+      out.push(peer.peerId);
     }
     return out;
   }
 
-  private findPeer(dst: string): WebSocket | null {
-    for (const peer of this.livePeers()) {
-      if (peer.id === dst) return peer.ws;
+  private findPeer(routeId: string, dstId: number): WebSocket | null {
+    for (const peer of this.livePeers(routeId)) {
+      if (peer.peerId === dstId) return peer.ws;
     }
     return null;
   }
 
-  private broadcastPeers(exclude?: WebSocket): void {
-    const peers = this.peerIds(exclude);
-    for (const peer of this.livePeers()) {
-      if (exclude && peer.ws === exclude) continue;
-      sendJson(peer.ws, { type: "PEERS", peers });
+  private sendPeers(ws: WebSocket, selfId: number, peers: ReadonlyArray<number>): void {
+    try {
+      ws.send(encodeRelayPeers(selfId, peers));
+    } catch {
+      // Socket closed; cleanup runs in webSocketClose.
     }
   }
 
-  private allow(ws: WebSocket): boolean {
-    const now = Date.now();
-    let bucket = this.buckets.get(ws);
-    if (!bucket) {
-      bucket = { tokens: RL_BURST, lastMs: now };
-      this.buckets.set(ws, bucket);
+  private broadcastPeers(
+    routeId: string,
+    excludeRecipient?: WebSocket,
+    excludeFromList?: WebSocket,
+  ): void {
+    const peers = this.peerIds(routeId, excludeFromList);
+    for (const peer of this.livePeers(routeId)) {
+      if (excludeRecipient && peer.ws === excludeRecipient) continue;
+      this.sendPeers(peer.ws, peer.peerId, peers);
     }
-    const dt = Math.max(0, now - bucket.lastMs) / 1000;
-    bucket.tokens = Math.min(RL_BURST, bucket.tokens + dt * RL_RATE_PER_SEC);
-    bucket.lastMs = now;
-    if (bucket.tokens < 1) return false;
-    bucket.tokens -= 1;
-    return true;
   }
-}
-
-function parseTextMessage(text: string): ParsedMessage {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return { kind: "INVALID" };
-  }
-
-  if (Array.isArray(value)) {
-    const head = value[0];
-    if (typeof head !== "string") return { kind: "INVALID" };
-    const tag = head.toUpperCase();
-    if (tag === "FWD") {
-      if (value.length < 3 || typeof value[1] !== "string") return { kind: "INVALID" };
-      return { kind: "FWD", dst: value[1], payload: value[2], binary: false };
-    }
-    if (tag === "PING") return { kind: "PING", nonce: value[1] ?? null };
-    if (tag === "PONG") return { kind: "PONG" };
-    if (value.length === 2 && isPeerId(head)) {
-      return { kind: "FWD", dst: head, payload: value[1], binary: false };
-    }
-    return { kind: "INVALID" };
-  }
-
-  if (!value || typeof value !== "object") return { kind: "INVALID" };
-  const obj = value as Record<string, unknown>;
-  const typeRaw = typeof obj.type === "string" ? obj.type : typeof obj.t === "string" ? obj.t : "";
-  const type = typeRaw.toUpperCase();
-  if (type === "PING") {
-    return { kind: "PING", nonce: obj.nonce ?? obj.id ?? obj.ts ?? null };
-  }
-  if (type === "PONG") return { kind: "PONG" };
-  if (type === "FWD") {
-    const dst = obj.dst_peer_id ?? obj.dst ?? obj.to ?? obj.peer;
-    if (typeof dst !== "string" || dst.length === 0) return { kind: "INVALID" };
-    return { kind: "FWD", dst, payload: obj.payload ?? obj.data ?? null, binary: false };
-  }
-  return { kind: "INVALID" };
-}
-
-function parseBinaryMessage(bytes: Uint8Array): ParsedMessage {
-  if (bytes.length === 0) return { kind: "INVALID" };
-  const tag = bytes[0];
-  if (tag === BIN_PING) {
-    return { kind: "PING", nonce: Array.from(bytes.subarray(1)) };
-  }
-  if (tag === BIN_PONG) return { kind: "PONG" };
-  if (tag === BIN_FWD) {
-    if (bytes.length < 3) return { kind: "INVALID" };
-    const len = (bytes[1]! << 8) | bytes[2]!;
-    if (len === 0 || 3 + len > bytes.length) return { kind: "INVALID" };
-    const dst = textDecoder.decode(bytes.subarray(3, 3 + len));
-    if (!isPeerId(dst)) return { kind: "INVALID" };
-    return { kind: "BIN_FWD", dst, payload: bytes.slice(3 + len) };
-  }
-  return { kind: "INVALID" };
-}
-
-function isPeerId(value: string): boolean {
-  return /^[0-9a-f]{8,64}$/.test(value);
 }

@@ -38,7 +38,6 @@ pub const ARGON2_MAX_LANES: u32 = 64u32
 
 @derive(Copy, Eq, Show)
 pub enum CryptoError {
-    Unwired,
     BadTag,
     BadKeyShare,
     BadSignature,
