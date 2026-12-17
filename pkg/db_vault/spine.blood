@@ -1,0 +1,76 @@
+/// Locked Wave 1b spine for `db_vault`: errors, constants, 32-byte v1 identifiers, and causal dots.
+/// See `INTERFACE.md` §3 and `docs/ARCHITECTURE.md` (D2, D3).
+namespace db_vault;
+
+/// Clean-sheet Deadbolt wire protocol version (pinned to 1).
+pub const VAULT_VERSION: u8 = 1u8
+/// Minimum Padmé-padded buffer length (256 bytes, including 4-byte length prefix).
+pub const PADME_FLOOR: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum VaultError {
+    Unwired,
+    InvalidParam,
+    InvalidPadding,
+    Truncated,
+    BadChecksum,
+    Uncorrectable,
+    DuplicateDot,
+    Crypto { err: db_crypto.CryptoError },
+}
+
+/// 32-byte vault identifier: `kdf("vault-id", recovery_pk || genesis_nonce[32])`.
+@derive(Copy)
+pub struct VaultId {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for VaultId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// 32-byte device identifier: `kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk)`.
+/// Also serves as the CRDT actor identifier (no separate `ActorId` alias).
+@derive(Copy)
+pub struct DeviceId {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for DeviceId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// 32-byte epoch identifier: `kdf("epoch", canonical(header))`.
+@derive(Copy)
+pub struct EpochId {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for EpochId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// 32-byte ciphertext-addressed blob digest: `BLAKE3(ct)`.
+@derive(Copy)
+pub struct BlobHash {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for BlobHash {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// Causal event dot: authoring device and strictly positive monotonic counter (`>= 1`).
+@derive(Copy, Eq)
+pub struct Dot {
+    device: DeviceId,
+    counter: u64,
+}

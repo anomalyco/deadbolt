@@ -1,0 +1,196 @@
+/// Causal CRDT primitives: Dotted Version Vector (DVV + dot cloud), per-field MVR,
+/// and add-wins OR-Set for tags (Wave 1b hole `crdt`, prefix `crdt_`).
+/// See `INTERFACE.md` §3.3 and `docs/ARCHITECTURE.md` (P5, D2).
+namespace db_vault;
+
+/// Contiguous observed counter entry in a `Dvv` (`1..=counter` are all observed; `counter >= 1`).
+@derive(Copy, Eq)
+pub struct DvvEntry {
+    device: DeviceId,
+    counter: u64,
+}
+
+/// Compact causal context (DotContext): contiguous version-vector prefix plus any out-of-order
+/// isolated dots above the prefix.
+/// Canonical form: `entries` strictly sorted by `device.bytes` with `counter >= 1`;
+/// `cloud` strictly sorted by `(device.bytes, counter)` with no dot `<= entries[device]`
+/// and no dot immediately contiguous with `entries[device]` (always compacted on mutation/merge).
+pub struct Dvv {
+    entries: Vec<DvvEntry>,
+    cloud: Vec<Dot>,
+}
+
+/// One concurrent sibling value in a Multi-Value Register.
+pub struct MvrEntry {
+    dot: Dot,
+    value: Vec<u8>,
+}
+
+/// Per-field Multi-Value Register backed by a causal `Dvv` context.
+/// `entries` holds all undominated concurrent siblings, sorted canonically by `(dot.device.bytes, dot.counter)`.
+pub struct Mvr {
+    entries: Vec<MvrEntry>,
+    ctx: Dvv,
+}
+
+/// One active `(dot, tag)` witness in an add-wins Observed-Remove Set.
+pub struct OrSetEntry {
+    dot: Dot,
+    tag: str,
+}
+
+/// Add-wins Observed-Remove Set for item tags, backed by a causal `Dvv` context.
+/// `entries` is sorted canonically by `(tag, dot.device.bytes, dot.counter)`.
+pub struct OrSet {
+    entries: Vec<OrSetEntry>,
+    ctx: Dvv,
+}
+
+// --- Dvv ---
+
+// TODO(wave-1b): return an empty canonical `Dvv`.
+pub fn dvv_new() -> Dvv fails { VaultError } {
+    fail .Unwired
+}
+
+// TODO(wave-1b): return the contiguous observed counter for `device` (0 if absent).
+pub fn dvv_get(dvv: Dvv, device: DeviceId) -> u64 fails { VaultError } {
+    let _ = dvv
+    let _ = device
+    fail .Unwired
+}
+
+// TODO(wave-1b): return true iff `dot` (counter >= 1) is in `dvv.entries` prefix or `dvv.cloud`.
+pub fn dvv_contains(dvv: Dvv, dot: Dot) -> bool fails { VaultError } {
+    let _ = dvv
+    let _ = dot
+    fail .Unwired
+}
+
+// TODO(wave-1b): allocate max(contiguous, max_cloud) + 1 for `device`, insert, compact, and return it.
+// Fail .InvalidParam if the counter would overflow u64::MAX.
+pub fn dvv_next_dot(mut dvv: Dvv, device: DeviceId) -> Dot fails { VaultError } {
+    let _ = dvv.entries.len()
+    let _ = device
+    fail .Unwired
+}
+
+// TODO(wave-1b): insert `dot` into `dvv` and compact. Fail .InvalidParam if counter == 0; .DuplicateDot if already present.
+pub fn dvv_insert(mut dvv: Dvv, dot: Dot) fails { VaultError } {
+    let _ = dvv.entries.len()
+    let _ = dot
+    fail .Unwired
+}
+
+// TODO(wave-1b): return the canonical join (pointwise max + cloud union + compact) of `a` and `b`.
+pub fn dvv_merge(a: Dvv, b: Dvv) -> Dvv fails { VaultError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): return true iff every dot observed by `b` is also observed by `a`.
+pub fn dvv_dominates(a: Dvv, b: Dvv) -> bool fails { VaultError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): return true iff `a` and `b` observe the exact same set of dots.
+pub fn dvv_eq(a: Dvv, b: Dvv) -> bool fails { VaultError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// --- Mvr ---
+
+// TODO(wave-1b): return an empty `Mvr` (no siblings, empty causal context).
+pub fn mvr_new() -> Mvr fails { VaultError } {
+    fail .Unwired
+}
+
+// TODO(wave-1b): allocate a new dot for `device` in `mvr.ctx` and replace all observed siblings with `value`.
+pub fn mvr_set(mut mvr: Mvr, device: DeviceId, value: [u8]) -> Dot fails { VaultError } {
+    let _ = mvr.entries.len()
+    let _ = device
+    let _ = value
+    fail .Unwired
+}
+
+// TODO(wave-1b): clear all currently observed siblings (observed-remove tombstone, preserving `mvr.ctx`).
+pub fn mvr_clear(mut mvr: Mvr) fails { VaultError } {
+    let _ = mvr.entries.len()
+    fail .Unwired
+}
+
+// TODO(wave-1b): apply a remote write `(dot, value)` that superseded `observed`.
+// Fail .InvalidParam if dot.counter == 0; .DuplicateDot if `dot` is already active with a different value.
+pub fn mvr_apply(mut mvr: Mvr, dot: Dot, observed: Dvv, value: [u8]) fails { VaultError } {
+    let _ = mvr.entries.len()
+    let _ = dot
+    let _ = observed
+    let _ = value
+    fail .Unwired
+}
+
+// TODO(wave-1b): join two MVRs (comm/assoc/idem). Fail .DuplicateDot on equivocating dot with differing values.
+pub fn mvr_merge(a: Mvr, b: Mvr) -> Mvr fails { VaultError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): return the number of active concurrent siblings.
+pub fn mvr_len(mvr: Mvr) -> u64 fails { VaultError } {
+    let _ = mvr
+    fail .Unwired
+}
+
+// TODO(wave-1b): return true iff `mvr` has strictly more than one unresolved concurrent sibling.
+pub fn mvr_is_conflicted(mvr: Mvr) -> bool fails { VaultError } {
+    let _ = mvr
+    fail .Unwired
+}
+
+// --- OrSet ---
+
+// TODO(wave-1b): return an empty `OrSet`.
+pub fn orset_new() -> OrSet fails { VaultError } {
+    fail .Unwired
+}
+
+// TODO(wave-1b): allocate a fresh dot for `device` and insert `(dot, tag)` (add-wins).
+pub fn orset_add(mut set: OrSet, device: DeviceId, tag: str) -> Dot fails { VaultError } {
+    let _ = set.entries.len()
+    let _ = device
+    let _ = tag
+    fail .Unwired
+}
+
+// TODO(wave-1b): remove all currently observed entries matching `tag` (keeping their dots in `set.ctx`).
+pub fn orset_remove(mut set: OrSet, tag: str) fails { VaultError } {
+    let _ = set.entries.len()
+    let _ = tag
+    fail .Unwired
+}
+
+// TODO(wave-1b): return true iff at least one active witness for `tag` exists in `set`.
+pub fn orset_contains(set: OrSet, tag: str) -> bool fails { VaultError } {
+    let _ = set
+    let _ = tag
+    fail .Unwired
+}
+
+// TODO(wave-1b): join two OR-Sets (add-wins, comm/assoc/idem). Fail .DuplicateDot on same dot with differing tags.
+pub fn orset_merge(a: OrSet, b: OrSet) -> OrSet fails { VaultError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): return the deduplicated, lexicographically sorted list of active tags.
+pub fn orset_elements(set: OrSet) -> Vec<str> fails { VaultError } {
+    let _ = set
+    fail .Unwired
+}

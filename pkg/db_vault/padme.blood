@@ -1,6 +1,6 @@
 /// Padmé padding (Wave 1a hole `padme`, prefix `pdm_`).
-/// Matches Rust `deadbolt_core::v2::crypto`; see `INTERFACE.md` §3.2.
-namespace db_core;
+/// Canonical Padmé padding (floor 256); see `INTERFACE.md` §3.2 and `docs/ARCHITECTURE.md` (P7, D2).
+namespace db_vault;
 
 priv const pdm_U32_MAX: u64 = 0xffff_ffff
 
@@ -16,7 +16,7 @@ priv fn pdm_ilog2(x: u64) -> u64 {
 }
 
 /// Canonical Padmé padded length (floor 256, including the 4-byte length prefix).
-pub fn padme_padded_len(len: u64) -> u64 fails { CoreError } {
+pub fn padme_padded_len(len: u64) -> u64 fails { VaultError } {
     if len > pdm_U32_MAX {
         fail .InvalidParam
     }
@@ -31,7 +31,7 @@ pub fn padme_padded_len(len: u64) -> u64 fails { CoreError } {
 }
 
 /// Padmé padding: `u32_be(plain.len) || plain || 0x00*`.
-pub fn padme_pad(plain: [u8]) -> Vec<u8> fails { CoreError } {
+pub fn padme_pad(plain: [u8]) -> Vec<u8> fails { VaultError } {
     let total: u64 = padme_padded_len(plain.len())?
     let len32: u32 = plain.len().to_u32()
     let out: Vec<u8> = Vec.with_capacity(total)
@@ -47,7 +47,7 @@ pub fn padme_pad(plain: [u8]) -> Vec<u8> fails { CoreError } {
 }
 
 /// Canonical Padmé unpadding, rejecting short/wrong-len/non-zero pad bytes.
-pub fn padme_unpad(padded: [u8]) -> Vec<u8> fails { CoreError } {
+pub fn padme_unpad(padded: [u8]) -> Vec<u8> fails { VaultError } {
     if padded.len() < PADME_FLOOR {
         fail .InvalidPadding
     }

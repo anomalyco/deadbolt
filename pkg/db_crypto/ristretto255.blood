@@ -1,0 +1,88 @@
+/// RFC 9496 Ristretto255 prime-order group (Wave 1b hole `ristretto255`, prefix `r255_`).
+/// Used by CPace pairing (D6) and Privacy Pass VOPRF (D5); see `INTERFACE.md` §2.12.
+namespace db_crypto;
+
+/// Canonical encoded Ristretto255 element byte length.
+pub const R255_POINT_LEN: u64 = 32
+/// Scalar byte length (little-endian 256-bit integer, reduced mod group order `L`).
+pub const R255_SCALAR_LEN: u64 = 32
+/// Uniform input byte length for RFC 9496 §4.3.4 element-from-uniform-bytes (Elligator 2).
+pub const R255_UNIFORM_LEN: u64 = 64
+
+/// Opaque Ristretto255 group element in extended twisted Edwards coordinates `(X, Y, Z, T)`
+/// over `GF(2^255 - 19)` using five radix-`2^51` limbs per coordinate.
+@derive(Copy)
+pub struct RistrettoPoint {
+    priv x: [u64; 5],
+    priv y: [u64; 5],
+    priv z: [u64; 5],
+    priv t: [u64; 5],
+}
+
+// TODO(wave-1b): return the Ristretto255 identity element (0, 1, 1, 0).
+pub fn r255_identity() -> RistrettoPoint fails { CryptoError } {
+    fail .Unwired
+}
+
+// TODO(wave-1b): return the Ristretto255 basepoint (Ed25519 basepoint representative).
+pub fn r255_basepoint() -> RistrettoPoint fails { CryptoError } {
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement RFC 9496 §4.3.1 DECODE; reject non-canonical/invalid encodings with .NonCanonical.
+pub fn r255_decode(bytes: [u8; 32]) -> RistrettoPoint fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement RFC 9496 §4.3.2 ENCODE (constant-time canonical 32-byte encoding).
+pub fn r255_encode(p: RistrettoPoint) -> [u8; 32] fails { CryptoError } {
+    let _ = p
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement RFC 9496 §4.3.3 EQUALS (constant-time equivalence check, X1*Y2 == Y1*X2 || Y1*Y2 == X1*X2).
+pub fn r255_eq(a: RistrettoPoint, b: RistrettoPoint) -> bool fails { CryptoError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): complete extended twisted Edwards point addition `a + b`.
+pub fn r255_add(a: RistrettoPoint, b: RistrettoPoint) -> RistrettoPoint fails { CryptoError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): complete extended twisted Edwards point subtraction `a - b`.
+pub fn r255_sub(a: RistrettoPoint, b: RistrettoPoint) -> RistrettoPoint fails { CryptoError } {
+    let _ = a
+    let _ = b
+    fail .Unwired
+}
+
+// TODO(wave-1b): extended twisted Edwards point negation `-a`.
+pub fn r255_neg(a: RistrettoPoint) -> RistrettoPoint fails { CryptoError } {
+    let _ = a
+    fail .Unwired
+}
+
+// TODO(wave-1b): constant-time scalar multiplication `[scalar] * p` (no secret-dependent branches or table indexing).
+pub fn r255_mul(p: RistrettoPoint, scalar: [u8; 32]) -> RistrettoPoint fails { CryptoError } {
+    let _ = p
+    let _ = scalar
+    fail .Unwired
+}
+
+// TODO(wave-1b): constant-time basepoint scalar multiplication `[scalar] * B`.
+pub fn r255_mul_base(scalar: [u8; 32]) -> RistrettoPoint fails { CryptoError } {
+    let _ = scalar
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement RFC 9496 §4.3.4 FROM_UNIFORM_BYTES (MAP(b[0..32]) + MAP(b[32..64])).
+pub fn r255_from_uniform_bytes(bytes: [u8; 64]) -> RistrettoPoint fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}

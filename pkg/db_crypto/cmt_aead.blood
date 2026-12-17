@@ -1,0 +1,36 @@
+/// CMT-4 key-committing AEAD: HtE+UtC(BLAKE3, XChaCha20-Poly1305)
+/// (Wave 1b hole `cmt_aead`, prefix `cmt_`).
+/// Matches `docs/ARCHITECTURE.md` D1 exactly; see `INTERFACE.md` §2.9.
+namespace db_crypto;
+
+/// BLAKE3 derive-key context for CMT-4 subkey and commitment derivation.
+pub const CMT_DOMAIN: str = "deadbolt.v1.aead"
+/// Length in bytes of the commitment tag `P_cmt`.
+pub const CMT_COMMIT_LEN: u64 = 32
+/// Total ciphertext overhead in bytes: `T[16] || P_cmt[32]`.
+pub const CMT_OVERHEAD_LEN: u64 = POLY1305_TAG_LEN + CMT_COMMIT_LEN
+
+// TODO(wave-1b): implement D1 CMT-4 seal:
+//   (K_enc[32], P_cmt[32]) = blake3_derive_key_xof(CMT_DOMAIN, key || nonce || u64le(|aad|) || aad, 64)
+//   (C, T[16]) = xchacha20_poly1305_seal(K_enc, nonce, b"", plain)
+//   return C || T[16] || P_cmt[32] (wipe K_enc, OKM, and KDF input before returning).
+pub fn cmt_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = nonce
+    let _ = aad
+    let _ = plain
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement D1 CMT-4 open:
+//   reject sealed.len() < CMT_OVERHEAD_LEN with .BadTag;
+//   derive (K_enc, P_cmt); check ct_eq(P_cmt, sealed[len-32..len]) FIRST (fail .BadTag on mismatch);
+//   call xchacha20_poly1305_open(K_enc, nonce, b"", sealed[0..len-32]);
+//   wipe K_enc, OKM, and KDF input on both success and failure; return uniform .BadTag on auth failure.
+pub fn cmt_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = nonce
+    let _ = aad
+    let _ = sealed
+    fail .Unwired
+}

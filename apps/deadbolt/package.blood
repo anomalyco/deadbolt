@@ -6,7 +6,7 @@ Package {
     test_caps: [.Stdio, .Env]
     deps: [
         Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_core", caps: [] }
+        Dep { name: "db_vault", caps: [] }
     ]
     batches: [
         Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"] }

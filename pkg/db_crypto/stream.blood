@@ -1,0 +1,82 @@
+/// STREAM online AEAD over RFC 8439 ChaCha20-Poly1305 (Hoang et al., 2015)
+/// (Wave 1b hole `stream`, prefix `stm_`).
+/// Matches `docs/ARCHITECTURE.md` D1 exactly; see `INTERFACE.md` §2.10.
+namespace db_crypto;
+
+/// BLAKE3 derive-key context for STREAM key and header commitment derivation.
+pub const STREAM_DOMAIN: str = "deadbolt.v1.stream"
+/// Maximum plaintext bytes per STREAM chunk (64 KiB); all non-final chunks are exactly this size.
+pub const STREAM_CHUNK_LEN: u64 = 65536
+/// Wire length of a full sealed chunk (`STREAM_CHUNK_LEN + POLY1305_TAG_LEN`).
+pub const STREAM_SEALED_CHUNK_LEN: u64 = STREAM_CHUNK_LEN + POLY1305_TAG_LEN
+/// Length in bytes of the STREAM header nonce `N`.
+pub const STREAM_NONCE_LEN: u64 = 24
+/// Length in bytes of the STREAM header commitment `P_hdr`.
+pub const STREAM_COMMIT_LEN: u64 = 32
+/// Length in bytes of the authenticated STREAM wire header (`N[24] || P_hdr[32]`).
+pub const STREAM_HEADER_LEN: u64 = STREAM_NONCE_LEN + STREAM_COMMIT_LEN
+/// Maximum valid chunk index (`u64::MAX - 1`); `u64::MAX` is rejected with `.MessageLimit`.
+pub const STREAM_MAX_INDEX: u64 = 0xffff_ffff_ffff_fffe
+
+/// Derived STREAM session key and 56-byte wire header (`N[24] || P_hdr[32]`).
+/// Callers must wipe `stream_key` via `wipe_bytes` once finished.
+@derive(Copy)
+pub struct StreamInit {
+    stream_key: [u8; 32],
+    header: [u8; 56],
+}
+
+// TODO(wave-1b): derive (K_str[32], P_hdr[32]) = blake3_derive_key_xof(STREAM_DOMAIN, key || nonce || u64le(|aad|) || aad, 64)
+// and return StreamInit { stream_key: K_str, header: nonce || P_hdr }. Wipe intermediates.
+pub fn stream_seal_header(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> StreamInit fails { CryptoError } {
+    let _ = key
+    let _ = nonce
+    let _ = aad
+    fail .Unwired
+}
+
+// TODO(wave-1b): parse header = N[24] || P_hdr[32], derive (K_str, P_hdr_exp), check ct_eq(P_hdr_exp, P_hdr)
+// (failing .BadTag on mismatch), and return K_str. Wipe intermediates on both success and failure.
+pub fn stream_open_header(key: [u8; 32], aad: [u8], header: [u8; 56]) -> [u8; 32] fails { CryptoError } {
+    let _ = key
+    let _ = aad
+    let _ = header
+    fail .Unwired
+}
+
+// TODO(wave-1b): seal one chunk with nonce = u64le(index) || [0, 0, 0] || [is_final ? 1 : 0], AAD = b"".
+// Reject index == u64::MAX with .MessageLimit; reject wrong chunk sizes with .InvalidChunk.
+pub fn stream_seal_chunk(stream_key: [u8; 32], index: u64, is_final: bool, plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = stream_key
+    let _ = index
+    let _ = is_final
+    let _ = plain
+    fail .Unwired
+}
+
+// TODO(wave-1b): open one chunk with nonce = u64le(index) || [0, 0, 0] || [is_final ? 1 : 0], AAD = b"".
+// Reject index == u64::MAX with .MessageLimit; reject malformed chunk length with .InvalidChunk; auth failure -> .BadTag.
+pub fn stream_open_chunk(stream_key: [u8; 32], index: u64, is_final: bool, sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = stream_key
+    let _ = index
+    let _ = is_final
+    let _ = sealed
+    fail .Unwired
+}
+
+// TODO(wave-1b): seal full buffer as header[56] || chunk_0 || ... || chunk_k (always >= 1 chunk; wipe K_str).
+pub fn stream_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = nonce
+    let _ = aad
+    let _ = plain
+    fail .Unwired
+}
+
+// TODO(wave-1b): verify header commitment first, then open all chunks enforcing a single final chunk and no trailing bytes.
+pub fn stream_open(key: [u8; 32], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = aad
+    let _ = sealed
+    fail .Unwired
+}

@@ -1,19 +1,19 @@
 /// Wave 1a tests for Padmé padding (`padme`, prefix `pdm_`).
-namespace db_core;
+namespace db_vault;
 
 priv fn pdm_is_invalid_padding_len(len: u64) -> bool {
     let got: bool = try {
         let _ = padme_padded_len(len)?
         false
     } catch {
-        err => err == CoreError.InvalidParam
+        err => err == VaultError.InvalidParam
     }
     got
 }
 
-priv fn pdm_is_invalid_padding(res: Result<Vec<u8>, CoreError>) -> bool {
+priv fn pdm_is_invalid_padding(res: Result<Vec<u8>, VaultError>) -> bool {
     match res {
-        Result.Err { error } => error == CoreError.InvalidPadding,
+        Result.Err { error } => error == VaultError.InvalidPadding,
         Result.Ok { .. } => false,
     }
 }

@@ -1,0 +1,104 @@
+/// Recovery coding: RS(24, 20) over GF(2^10) and Shamir secret sharing over GF(2^8)
+/// (Wave 1b hole `recovery`, prefix `rec_`).
+/// Matches `docs/ARCHITECTURE.md` D3 for RS(24, 20); see `INTERFACE.md` §3.4.
+namespace db_vault;
+
+/// GF(2^10) primitive polynomial: `x^10 + x^3 + 1` (0x409).
+pub const REC_GF10_POLY: u16 = 0x0409u16
+/// Number of elements in GF(2^10) (10-bit symbols `0..=1023`, 1,024-word list).
+pub const REC_GF10_ORDER: u16 = 1024u16
+/// Primitive root `alpha = x = 2` in GF(2^10) (multiplicative order 1,023).
+pub const REC_GF10_ALPHA: u16 = 2u16
+/// First consecutive root exponent `j = 1` (generator roots `alpha^1..alpha^4`).
+pub const REC_RS_FCR: u8 = 1u8
+/// RS(24, 20) codeword length in 10-bit symbols (240 bits = 24 words).
+pub const REC_RS_N: u64 = 24
+/// RS(24, 20) data length in 10-bit symbols (200 bits = 8-bit header + 192-bit entropy).
+pub const REC_RS_K: u64 = 20
+/// RS(24, 20) parity length in 10-bit symbols (40 bits; corrects `2e + s <= 4`).
+pub const REC_RS_PARITY: u64 = 4
+/// Class-0 recovery root entropy length in bytes (192 bits).
+pub const REC_ROOT_ENTROPY_LEN: u64 = 24
+/// Packed root payload length in bytes (1-byte header + 24-byte entropy = 200 bits).
+pub const REC_ROOT_PACKED_LEN: u64 = 25
+/// GF(2^8) irreducible polynomial for Shamir sharing: `x^8 + x^4 + x^3 + x + 1` (0x11b).
+pub const REC_GF256_POLY: u16 = 0x011bu16
+/// Shamir secret length in bytes (256 bits).
+pub const REC_SHAMIR_SECRET_LEN: u64 = 32
+
+/// Unpacked class-0 recovery root payload (8-bit header + 192-bit entropy = 200 bits).
+/// Callers must wipe `entropy` via `db_crypto.wipe_bytes` once finished.
+@derive(Copy)
+pub struct RecoveryRoot {
+    header: u8,
+    entropy: [u8; 24],
+}
+
+/// Output of `rec_rs_decode`: corrected 20-symbol payload, full 24-symbol codeword, and counts.
+@derive(Copy)
+pub struct RsDecoded {
+    data: [u16; 20],
+    codeword: [u16; 24],
+    errors_corrected: u8,
+    erasures_corrected: u8,
+}
+
+/// One Shamir secret share over GF(2^8) for a 32-byte secret (`index` in `1..=255`).
+/// Callers must wipe `value` via `db_crypto.wipe_bytes` once finished.
+@derive(Copy)
+pub struct ShamirShare {
+    index: u8,
+    value: [u8; 32],
+}
+
+// TODO(wave-1b): MSB-first bit-pack `header[1] || entropy[24]` (200 bits) into 20 10-bit symbols (`0..=1023`).
+pub fn rec_pack_root(header: u8, entropy: [u8; 24]) -> [u16; 20] fails { VaultError } {
+    let _ = header
+    let _ = entropy
+    fail .Unwired
+}
+
+// TODO(wave-1b): MSB-first bit-unpack 20 10-bit symbols (reject any `>= 1024` with `.InvalidParam`) into `RecoveryRoot`.
+pub fn rec_unpack_root(data: [u16; 20]) -> RecoveryRoot fails { VaultError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-1b): systematic RS(24, 20) over GF(2^10) (`0x409`, `alpha = 2`, `g(x) = prod_{j=1..4}(x - alpha^j)`).
+// Reject any `data[i] >= 1024` with `.InvalidParam`.
+pub fn rec_rs_encode(data: [u16; 20]) -> [u16; 24] fails { VaultError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-1b): decode RS(24, 20) correcting `2e + s <= 4` errors/erasures; verify all 4 syndromes == 0 after correction.
+// Reject non-erased `codeword[i] >= 1024` with `.InvalidParam`; reject `s > 4` or uncorrectable with `.Uncorrectable`.
+pub fn rec_rs_decode(codeword: [u16; 24], erasures: [bool; 24]) -> RsDecoded fails { VaultError } {
+    let _ = codeword
+    let _ = erasures
+    fail .Unwired
+}
+
+// TODO(wave-1b): deterministic Shamir split over GF(2^8) (`0x11b`, branchless mul/inv).
+// Require `1 <= threshold <= shares` and `coeffs.len() == (threshold - 1) * 32`, else `.InvalidParam`.
+pub fn rec_shamir_split(
+    secret: [u8; 32],
+    threshold: u8,
+    shares: u8,
+    coeffs: [u8],
+) -> Vec<ShamirShare> fails { VaultError } {
+    let _ = secret
+    let _ = threshold
+    let _ = shares
+    let _ = coeffs
+    fail .Unwired
+}
+
+// TODO(wave-1b): Shamir Lagrange combine at `x = 0` over GF(2^8) (`0x11b`, branchless mul/inv).
+// Require `threshold >= 1`, `shares.len() >= threshold`, all `index in 1..=255`, distinct indices (else `.InvalidParam`).
+// Verify any extra shares beyond `threshold` lie on the interpolated polynomial (else `.BadChecksum`).
+pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError } {
+    let _ = shares
+    let _ = threshold
+    fail .Unwired
+}

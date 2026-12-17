@@ -1,4 +1,4 @@
-/// Locked Wave 0 spine for `db_crypto`: shared types, constants, and live wrappers
+/// Locked Wave 1b spine for `db_crypto`: shared types, constants, and live wrappers
 /// over `std.crypto` and `tls`. See `INTERFACE.md` for exact behavioral contracts.
 namespace db_crypto;
 
@@ -19,7 +19,7 @@ pub const BLAKE3_KEY_LEN: u64 = 32
 
 pub const ARGON2_DEFAULT_MEM_KIB: u32 = 65536
 pub const ARGON2_DEFAULT_TIME_COST: u32 = 3
-pub const ARGON2_DEFAULT_LANES: u32 = 1
+pub const ARGON2_DEFAULT_LANES: u32 = 4
 
 /// Upper bounds enforced by Deadbolt when decoding untrusted stored KDF headers.
 pub const ARGON2_MAX_M_COST_KIB: u32 = 4 * 65536
@@ -36,6 +36,11 @@ pub enum CryptoError {
     BadParam,
     BufferTooSmall,
     OutputTooLong,
+    InvalidEncoding,
+    DecapFailed,
+    MessageLimit,
+    InvalidChunk,
+    NonCanonical,
 }
 
 @derive(Copy, Eq, Show)
@@ -56,7 +61,7 @@ impl std.Eq for Digest32 {
     }
 }
 
-/// Default Argon2id cost parameters: 64 MiB, 3 passes, 1 lane.
+/// Default Argon2id cost parameters: 64 MiB, 3 passes, 4 lanes.
 pub fn argon2_default() -> Argon2Params {
     Argon2Params {
         mem_kib: ARGON2_DEFAULT_MEM_KIB,

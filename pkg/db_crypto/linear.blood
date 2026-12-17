@@ -1,0 +1,114 @@
+/// Linear secret key and single-use nonce handles (Wave 1b hole `linear`, prefix `lin_`).
+/// See `INTERFACE.md` §2.8 and `docs/ARCHITECTURE.md` (P3, P15).
+namespace db_crypto;
+
+/// 32-byte linear secret key wrapping `std.crypto.Secret<[u8; 32]>`.
+/// Must be explicitly consumed via `SecretKey.wipe`. Cannot be copied or printed in clear.
+pub linear struct SecretKey {
+    priv inner: std.crypto.Secret<[u8; 32]>,
+}
+
+impl std.Show for SecretKey {
+    fn show(x: Self, mut s: str) {
+        let _ = x
+        s.push("<redacted>")
+    }
+}
+
+// TODO(wave-1b): wrap `bytes` via `std.crypto.Secret.from_mut(mut bytes)`, wiping `bytes` in place.
+pub fn SecretKey.from_mut(mut bytes: [u8; 32]) -> SecretKey fails { CryptoError } {
+    let _ = bytes[0]
+    fail .Unwired
+}
+
+// TODO(wave-1b): validate `bytes.len() == 32` (else `.InvalidEncoding`), copy via wiped temp into `SecretKey.from_mut`.
+pub fn SecretKey.from_slice(bytes: [u8]) -> SecretKey fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+/// Borrow the 32 secret bytes as a read-only `[u8]` slice tied to `k`.
+pub fn SecretKey.expose_bytes(k: SecretKey) -> [u8] from { k } {
+    k.inner.expose_bytes()
+}
+
+/// Overwrite the underlying 32 secret bytes in place without consuming `k`.
+pub fn SecretKey.zeroize(mut k: SecretKey) {
+    k.inner.zeroize()
+}
+
+/// Overwrite the underlying 32 secret bytes in place and consume the linear handle.
+pub fn SecretKey.wipe(move k: SecretKey) {
+    let SecretKey { inner } = move k
+    inner.wipe()
+}
+
+/// Single-use linear 24-byte nonce (for CMT-4 AEAD and STREAM headers).
+/// Must be consumed once via `Nonce24.consume` or discarded via `Nonce24.wipe`.
+pub linear struct Nonce24 {
+    priv bytes: [u8; 24],
+}
+
+// TODO(wave-1b): construct a `Nonce24` from a 24-byte array.
+pub fn Nonce24.from_bytes(bytes: [u8; 24]) -> Nonce24 fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-1b): validate `bytes.len() == 24` (else `.InvalidEncoding`) and construct `Nonce24`.
+pub fn Nonce24.from_slice(bytes: [u8]) -> Nonce24 fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+/// Borrow the 24 nonce bytes as a read-only `[u8]` slice tied to `n` without consuming it.
+pub fn Nonce24.expose_bytes(n: Nonce24) -> [u8] from { n } {
+    n.bytes[0..24]
+}
+
+/// Consume `n` and return its raw 24-byte nonce array (enforcing single-use).
+pub fn Nonce24.consume(move n: Nonce24) -> [u8; 24] {
+    let Nonce24 { bytes } = move n
+    bytes
+}
+
+/// Volatile-zero `n` in place and consume an unused 24-byte nonce handle.
+pub fn Nonce24.wipe(move n: Nonce24) {
+    wipe_bytes(mut n.bytes)
+    let Nonce24 { bytes: _ } = move n
+}
+
+/// Single-use linear 12-byte nonce (for RFC 8439 ChaCha20-Poly1305).
+/// Must be consumed once via `Nonce12.consume` or discarded via `Nonce12.wipe`.
+pub linear struct Nonce12 {
+    priv bytes: [u8; 12],
+}
+
+// TODO(wave-1b): construct a `Nonce12` from a 12-byte array.
+pub fn Nonce12.from_bytes(bytes: [u8; 12]) -> Nonce12 fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-1b): validate `bytes.len() == 12` (else `.InvalidEncoding`) and construct `Nonce12`.
+pub fn Nonce12.from_slice(bytes: [u8]) -> Nonce12 fails { CryptoError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+/// Borrow the 12 nonce bytes as a read-only `[u8]` slice tied to `n` without consuming it.
+pub fn Nonce12.expose_bytes(n: Nonce12) -> [u8] from { n } {
+    n.bytes[0..12]
+}
+
+/// Consume `n` and return its raw 12-byte nonce array (enforcing single-use).
+pub fn Nonce12.consume(move n: Nonce12) -> [u8; 12] {
+    let Nonce12 { bytes } = move n
+    bytes
+}
+
+/// Volatile-zero `n` in place and consume an unused 12-byte nonce handle.
+pub fn Nonce12.wipe(move n: Nonce12) {
+    wipe_bytes(mut n.bytes)
+    let Nonce12 { bytes: _ } = move n
+}

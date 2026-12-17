@@ -1,0 +1,70 @@
+/// RFC 9180 HPKE Base: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305
+/// (Wave 1b hole `hpke`, prefix `hpke_`).
+/// Internal dev/CI suite (`kem_id = 0x00` in `docs/ARCHITECTURE.md` D1); see `INTERFACE.md` §2.11.
+namespace db_crypto;
+
+pub const HPKE_KEM_X25519_SHA256: u16 = 0x0020
+pub const HPKE_KDF_HKDF_SHA256: u16 = 0x0001
+pub const HPKE_AEAD_CHACHA20_POLY1305: u16 = 0x0003
+pub const HPKE_MODE_BASE: u8 = 0x00
+pub const HPKE_NENC: u64 = 32
+pub const HPKE_NPK: u64 = 32
+pub const HPKE_NSK: u64 = 32
+pub const HPKE_NSECRET: u64 = 32
+pub const HPKE_NK: u64 = 32
+pub const HPKE_NN: u64 = 12
+pub const HPKE_TAG_LEN: u64 = 16
+
+/// DHKEM(X25519, HKDF-SHA256) keypair. Callers must wipe `sk` via `wipe_bytes` once finished.
+@derive(Copy)
+pub struct HpkeKeypair {
+    sk: [u8; 32],
+    pk: [u8; 32],
+}
+
+/// Output of single-shot HPKE Base encryption: encapsulated ephemeral key and AEAD ciphertext+tag.
+pub struct HpkeSealed {
+    enc: [u8; 32],
+    ct: Vec<u8>,
+}
+
+// TODO(wave-1b): implement RFC 9180 §7.1.3 DeriveKeyPair(ikm) for DHKEM(X25519, HKDF-SHA256).
+// Reject ikm.len() < HPKE_NSK with .BadParam. Wipe dkp_prk before returning.
+pub fn hpke_derive_keypair(ikm: [u8]) -> HpkeKeypair fails { CryptoError } {
+    let _ = ikm
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement deterministic single-shot RFC 9180 HPKE Base seal using DeriveKeyPair(ikm_e).
+// Reject ikm_e.len() < HPKE_NSK with .BadParam; all-zero X25519 shared secret -> .BadKeyShare. Wipe all secrets.
+pub fn hpke_seal_base_with_ephemeral(
+    pk_r: [u8; 32],
+    info: [u8],
+    aad: [u8],
+    pt: [u8],
+    ikm_e: [u8],
+) -> HpkeSealed fails { CryptoError } {
+    let _ = pk_r
+    let _ = info
+    let _ = aad
+    let _ = pt
+    let _ = ikm_e
+    fail .Unwired
+}
+
+// TODO(wave-1b): implement single-shot RFC 9180 HPKE Base open.
+// Reject all-zero X25519 shared secret with .DecapFailed; AEAD auth failure -> .BadTag. Wipe all secrets.
+pub fn hpke_open_base(
+    enc: [u8; 32],
+    sk_r: [u8; 32],
+    info: [u8],
+    aad: [u8],
+    ct: [u8],
+) -> Vec<u8> fails { CryptoError } {
+    let _ = enc
+    let _ = sk_r
+    let _ = info
+    let _ = aad
+    let _ = ct
+    fail .Unwired
+}

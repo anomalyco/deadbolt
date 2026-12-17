@@ -1,4 +1,4 @@
-/// Tests for `db_crypto` spine wrappers and Wave 1a wired smoke checks.
+/// Tests for `db_crypto` spine wrappers, Wave 1a wired smoke checks, and Wave 1b negative controls.
 namespace db_crypto;
 
 priv fn sp_nibble(c: u8) -> u8 {
@@ -224,7 +224,7 @@ test "sp_ct_eq wipe_bytes and argon2_default" {
     let p = argon2_default()
     assert p.mem_kib == 65536
     assert p.time_cost == 3
-    assert p.lanes == 1
+    assert p.lanes == 4
 }
 
 // Wave 1a wired smoke check: every previously-stubbed primitive now succeeds on valid input.
@@ -249,4 +249,96 @@ test "sp_wave1a_primitives_wired" {
     assert match sealed { Result.Ok { value: v } => v.len() == 19, Result.Err { error: _ } => false }
     let a2 = try argon2id_derive(fast, msg, salt, empty, empty, 32)
     assert match a2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+}
+
+priv fn sp_is_unwired_unit(res: Result<bool, CryptoError>) -> bool {
+    match res {
+        Result.Err { error } => error == CryptoError.Unwired,
+        Result.Ok { .. } => false,
+    }
+}
+
+// Wave 1b negative controls: remove each check as its Wave 1b hole lands.
+test "sp_wave1b_stubs_fail_with_unwired" {
+    let key: [u8; 32] = [0x11; 32]
+    let key_mut: [u8; 32] = [0x11; 32]
+    let n24: [u8; 24] = [0x22; 24]
+    let n12: [u8; 12] = [0x33; 12]
+    let hdr56: [u8; 56] = [0x44; 56]
+    let uni64: [u8; 64] = [0x55; 64]
+    let empty: [u8] = b""
+
+    // linear
+    let sk_mut_u: bool = try {
+        let sk = SecretKey.from_mut(mut key_mut)?
+        sk.wipe()
+        false
+    } catch {
+        err => err == CryptoError.Unwired
+    }
+    assert sk_mut_u
+    let sk_slice_u: bool = try {
+        let sk = SecretKey.from_slice(key)?
+        sk.wipe()
+        false
+    } catch {
+        err => err == CryptoError.Unwired
+    }
+    assert sk_slice_u
+    let n24_u: bool = try {
+        let n = Nonce24.from_bytes(n24)?
+        n.wipe()
+        false
+    } catch {
+        err => err == CryptoError.Unwired
+    }
+    assert n24_u
+    let n24s_u: bool = try {
+        let n = Nonce24.from_slice(n24)?
+        n.wipe()
+        false
+    } catch {
+        err => err == CryptoError.Unwired
+    }
+    assert n24s_u
+    let n12_u: bool = try {
+        let n = Nonce12.from_bytes(n12)?
+        n.wipe()
+        false
+    } catch {
+        err => err == CryptoError.Unwired
+    }
+    assert n12_u
+    let n12s_u: bool = try {
+        let n = Nonce12.from_slice(n12)?
+        n.wipe()
+        false
+    } catch {
+        err => err == CryptoError.Unwired
+    }
+    assert n12s_u
+
+    // cmt_aead
+    assert sp_is_unwired_unit(try { let _ = cmt_seal(key, n24, empty, empty)?; true })
+    assert sp_is_unwired_unit(try { let _ = cmt_open(key, n24, empty, hdr56)?; true })
+
+    // stream
+    assert sp_is_unwired_unit(try { let _ = stream_seal_header(key, n24, empty)?; true })
+    assert sp_is_unwired_unit(try { let _ = stream_open_header(key, empty, hdr56)?; true })
+    assert sp_is_unwired_unit(try { let _ = stream_seal_chunk(key, 0, true, empty)?; true })
+    assert sp_is_unwired_unit(try { let _ = stream_open_chunk(key, 0, true, hdr56)?; true })
+    assert sp_is_unwired_unit(try { let _ = stream_seal(key, n24, empty, empty)?; true })
+    assert sp_is_unwired_unit(try { let _ = stream_open(key, empty, hdr56)?; true })
+
+    // hpke
+    assert sp_is_unwired_unit(try { let _ = hpke_derive_keypair(key)?; true })
+    assert sp_is_unwired_unit(try { let _ = hpke_seal_base_with_ephemeral(key, empty, empty, empty, key)?; true })
+    assert sp_is_unwired_unit(try { let _ = hpke_open_base(key, key, empty, empty, hdr56)?; true })
+
+    // ristretto255
+    assert sp_is_unwired_unit(try { let _ = r255_identity()?; true })
+    assert sp_is_unwired_unit(try { let _ = r255_basepoint()?; true })
+    assert sp_is_unwired_unit(try { let _ = r255_decode(key)?; true })
+    assert sp_is_unwired_unit(try { let _ = r255_mul_base(key)?; true })
+    assert sp_is_unwired_unit(try { let _ = r255_from_uniform_bytes(uni64)?; true })
 }

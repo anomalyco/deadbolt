@@ -1,0 +1,106 @@
+/// Tests for `db_vault` spine constants, identifiers, Padmé smoke check, and Wave 1b negative controls.
+namespace db_vault;
+
+priv fn vsp_is_unwired(res: Result<bool, VaultError>) -> bool {
+    match res {
+        Result.Err { error } => error == VaultError.Unwired,
+        Result.Ok { .. } => false,
+    }
+}
+
+test "vault_constants_and_ids" {
+    assert VAULT_VERSION == 1u8
+    assert PADME_FLOOR == 256
+
+    let v = VaultId { bytes: [0; 32] }
+    let d1 = DeviceId { bytes: [1; 32] }
+    let d2 = DeviceId { bytes: [2; 32] }
+    let e = EpochId { bytes: [0; 32] }
+    let h = BlobHash { bytes: [0; 32] }
+    assert v == VaultId { bytes: [0; 32] }
+    assert d1 == DeviceId { bytes: [1; 32] }
+    assert d1 != d2
+    assert e == EpochId { bytes: [0; 32] }
+    assert h == BlobHash { bytes: [0; 32] }
+
+    let dot_a = Dot { device: d1, counter: 1 }
+    let dot_b = Dot { device: d1, counter: 2 }
+    assert dot_a == Dot { device: d1, counter: 1 }
+    assert dot_a != dot_b
+    assert dot_a != Dot { device: d2, counter: 1 }
+}
+
+// Wave 1a wired smoke check for Padmé padding.
+test "vault_padme_wired" {
+    let padded = try padme_pad(b"hi")
+    let ok = match padded {
+        Result.Ok { value: p } => {
+            if p.len() != 256 {
+                false
+            } else {
+                match (try padme_unpad(p.view_of())) {
+                    Result.Ok { value: u } => db_crypto.ct_eq(u.view_of(), b"hi"),
+                    Result.Err { error: _ } => false,
+                }
+            }
+        },
+        Result.Err { error: _ } => false,
+    }
+    assert ok
+}
+
+// Wave 1b negative controls: remove each check as its Wave 1b hole lands.
+test "vault_wave1b_stubs_fail_with_unwired" {
+    let dev = DeviceId { bytes: [0x01; 32] }
+    let dot = Dot { device: dev, counter: 1 }
+    let dvv_a = Dvv { entries: [], cloud: [] }
+    let dvv_b = Dvv { entries: [], cloud: [] }
+    let mvr_a = Mvr { entries: [], ctx: Dvv { entries: [], cloud: [] } }
+    let mvr_b = Mvr { entries: [], ctx: Dvv { entries: [], cloud: [] } }
+    let set_a = OrSet { entries: [], ctx: Dvv { entries: [], cloud: [] } }
+    let set_b = OrSet { entries: [], ctx: Dvv { entries: [], cloud: [] } }
+
+    // crdt: Dvv
+    assert vsp_is_unwired(try { let _ = dvv_new()?; true })
+    assert vsp_is_unwired(try { let _ = dvv_get(dvv_a, dev)?; true })
+    assert vsp_is_unwired(try { let _ = dvv_contains(dvv_a, dot)?; true })
+    assert vsp_is_unwired(try { let _ = dvv_next_dot(mut dvv_a, dev)?; true })
+    assert vsp_is_unwired(try { dvv_insert(mut dvv_a, dot)?; true })
+    assert vsp_is_unwired(try { let _ = dvv_merge(dvv_a, dvv_b)?; true })
+    assert vsp_is_unwired(try { let _ = dvv_dominates(dvv_a, dvv_b)?; true })
+    assert vsp_is_unwired(try { let _ = dvv_eq(dvv_a, dvv_b)?; true })
+
+    // crdt: Mvr
+    assert vsp_is_unwired(try { let _ = mvr_new()?; true })
+    assert vsp_is_unwired(try { let _ = mvr_set(mut mvr_a, dev, b"pw")?; true })
+    assert vsp_is_unwired(try { mvr_clear(mut mvr_a)?; true })
+    assert vsp_is_unwired(try { mvr_apply(mut mvr_a, dot, dvv_b, b"pw")?; true })
+    assert vsp_is_unwired(try { let _ = mvr_merge(mvr_a, mvr_b)?; true })
+    assert vsp_is_unwired(try { let _ = mvr_len(mvr_a)?; true })
+    assert vsp_is_unwired(try { let _ = mvr_is_conflicted(mvr_a)?; true })
+
+    // crdt: OrSet
+    assert vsp_is_unwired(try { let _ = orset_new()?; true })
+    assert vsp_is_unwired(try { let _ = orset_add(mut set_a, dev, "work")?; true })
+    assert vsp_is_unwired(try { orset_remove(mut set_a, "work")?; true })
+    assert vsp_is_unwired(try { let _ = orset_contains(set_a, "work")?; true })
+    assert vsp_is_unwired(try { let _ = orset_merge(set_a, set_b)?; true })
+    assert vsp_is_unwired(try { let _ = orset_elements(set_a)?; true })
+
+    // recovery
+    let entropy: [u8; 24] = [0x07; 24]
+    let data20: [u16; 20] = [0u16; 20]
+    let cw24: [u16; 24] = [0u16; 24]
+    let erasures: [bool; 24] = [false; 24]
+    let secret: [u8; 32] = [0xaa; 32]
+    let coeffs: [u8; 32] = [0xbb; 32]
+    let share = ShamirShare { index: 1u8, value: [0u8; 32] }
+    let shares: Vec<ShamirShare> = [share]
+
+    assert vsp_is_unwired(try { let _ = rec_pack_root(1u8, entropy)?; true })
+    assert vsp_is_unwired(try { let _ = rec_unpack_root(data20)?; true })
+    assert vsp_is_unwired(try { let _ = rec_rs_encode(data20)?; true })
+    assert vsp_is_unwired(try { let _ = rec_rs_decode(cw24, erasures)?; true })
+    assert vsp_is_unwired(try { let _ = rec_shamir_split(secret, 2u8, 3u8, coeffs)?; true })
+    assert vsp_is_unwired(try { let _ = rec_shamir_combine(shares.view_of(), 1u8)?; true })
+}

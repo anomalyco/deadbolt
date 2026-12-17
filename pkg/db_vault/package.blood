@@ -1,0 +1,14 @@
+/// Pure-Blood Deadbolt v1 vault primitives: types, Padmé padding, CRDTs, and recovery coding.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_vault"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_vault", include: ["pkg/db_vault/*.blood"], exclude: ["pkg/db_vault/*_tests.blood"] }
+        Batch { name: "db_vault-tests", marks: [.Leaf], include: ["pkg/db_vault/*_tests.blood"] }
+    ]
+}

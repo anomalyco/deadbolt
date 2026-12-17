@@ -1,10 +1,10 @@
 /// Blood Deadbolt CLI (`deadbolt.main`).
 namespace deadbolt;
 
-pub const VERSION: str = "0.0.0-wave1a"
+pub const VERSION: str = "0.0.0-wave1b"
 
 priv fn run_selftest() -> bool {
-    if db_core.DBF2_MAGIC[0] != 0x44u8 || db_core.PADME_FLOOR != 256 {
+    if db_vault.VAULT_VERSION != 1u8 || db_vault.PADME_FLOOR != 256 {
         return false
     }
 
@@ -23,7 +23,7 @@ priv fn run_selftest() -> bool {
     // Ed25519 sign + strict verify round-trip.
     let ed_seed: [u8; 32] = [0x42; 32]
     let ed_pub = db_crypto.ed25519_public(ed_seed)
-    let msg: [u8] = b"deadbolt-wave1a-selftest"
+    let msg: [u8] = b"deadbolt-wave1b-selftest"
     let sig = db_crypto.ed25519_sign(ed_seed, msg)
     db_crypto.wipe_bytes(mut ed_seed)
     if !db_crypto.ed25519_verify(ed_pub, msg, sig) {
@@ -47,13 +47,13 @@ priv fn run_selftest() -> bool {
     }
 
     // Padme + XChaCha20-Poly1305 seal/open round-trip.
-    let padded = db_core.padme_pad(msg) ?? {
+    let padded = db_vault.padme_pad(msg) ?? {
         db_crypto.wipe_bytes(mut sh_a)
         db_crypto.wipe_bytes(mut sh_b)
         return false
     }
     let nonce24: [u8; 24] = [0x09; 24]
-    let aad: [u8] = b"DBF2"
+    let aad: [u8] = b"deadbolt.v1.selftest"
     let sealed = db_crypto.xchacha20_poly1305_seal(sh_a, nonce24, aad, padded.view_of()) ?? {
         db_crypto.wipe_bytes(mut sh_a)
         db_crypto.wipe_bytes(mut sh_b)
@@ -66,7 +66,7 @@ priv fn run_selftest() -> bool {
     }
     db_crypto.wipe_bytes(mut sh_a)
     db_crypto.wipe_bytes(mut sh_b)
-    let unpadded = db_core.padme_unpad(opened.view_of()) ?? return false
+    let unpadded = db_vault.padme_unpad(opened.view_of()) ?? return false
     if !db_crypto.ct_eq(unpadded.view_of(), msg) {
         return false
     }
