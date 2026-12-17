@@ -1,127 +1,339 @@
-/// Blood Deadbolt CLI (`deadbolt.main`).
+/// Blood Deadbolt CLI entry point and argument dispatch (prefix `mn_`).
 namespace deadbolt;
 
-pub const VERSION: str = "0.0.0-wave2b"
+pub const VERSION: str = "0.0.0-wave2c"
 
-priv fn run_selftest() -> bool {
-    if db_vault.VAULT_VERSION != 1u8 || db_vault.PADME_FLOOR != 256 {
+priv fn mn_usage() -> str {
+    "usage: deadbolt <command> [options]\n\ncommands:\n  version                                   Print version\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  recover-verify --words \"W0..W23\" --key-id HEX\n  help                                      Show this message\n"
+}
+
+priv fn mn_selftest_broker_run() -> bool fails { db_broker.BrokerError } {
+    let st = db_broker.brk_new(16u64)?
+    let peer = db_broker.PeerId { bytes: [0x33u8; 32] }
+    let policy = db_broker.CapPolicy {
+        scope: db_broker.CapScope.SignSsh,
+        target: "github.com",
+        expires_at: 1000u64,
+        max_uses: 2u32,
+        require_approval: false,
+    }
+    let handle = db_broker.brk_issue(mut st, [0x7au8; 16], peer, policy, true, 100u64)?
+    db_broker.brk_use(mut st, handle, peer, db_broker.CapScope.SignSsh, "github.com", 200u64)?
+    db_broker.brk_revoke(mut st, handle)?
+    let denied: bool = try {
+        db_broker.brk_use(mut st, handle, peer, db_broker.CapScope.SignSsh, "github.com", 300u64)?
+        false
+    } catch {
+        err => err == db_broker.BrokerError.InvalidHandle
+    }
+    if !denied {
         return false
     }
+    let events = db_broker.brk_drain_audit(mut st)
+    events.len() == 2u64
+}
 
-    // SHA-256("abc") first/last byte check against FIPS 180-4.
+priv fn mn_selftest_broker() -> bool {
+    mn_selftest_broker_run() ?? false
+}
+
+pub fn mn_selftest() -> bool {
+    if db_vault.VAULT_VERSION != 1u8 || db_vault.PADME_FLOOR != 256u64 {
+        return false
+    }
     let digest = db_crypto.sha256(b"abc")
     if digest[0] != 0xbau8 || digest[31] != 0xadu8 {
         return false
     }
-
-    // BLAKE3("abc") first/last byte check against official spec.
     let b3 = db_crypto.blake3_hash(b"abc") ?? return false
     if b3[0] != 0x64u8 || b3[31] != 0x85u8 {
         return false
     }
-
-    // Ed25519 sign + strict verify round-trip.
-    let ed_seed: [u8; 32] = [0x42; 32]
+    let ed_seed: [u8; 32] = [0x42u8; 32]
+    defer db_crypto.wipe_bytes(mut ed_seed)
     let ed_pub = db_crypto.ed25519_public(ed_seed)
-    let msg: [u8] = b"deadbolt-wave1b-selftest"
+    let msg: [u8] = b"deadbolt-wave2c-selftest"
     let sig = db_crypto.ed25519_sign(ed_seed, msg)
-    db_crypto.wipe_bytes(mut ed_seed)
     if !db_crypto.ed25519_verify(ed_pub, msg, sig) {
         return false
     }
-
-    // X25519 Diffie-Hellman round-trip.
-    let sk_a: [u8; 32] = [0x11; 32]
-    let sk_b: [u8; 32] = [0x22; 32]
+    let sk_a: [u8; 32] = [0x11u8; 32]
+    let sk_b: [u8; 32] = [0x22u8; 32]
+    defer db_crypto.wipe_bytes(mut sk_a)
+    defer db_crypto.wipe_bytes(mut sk_b)
     let pk_a = db_crypto.x25519_public(sk_a)
     let pk_b = db_crypto.x25519_public(sk_b)
-    let sh_a = db_crypto.x25519_shared(sk_a, pk_b) ?? [0; 32]
-    let sh_b = db_crypto.x25519_shared(sk_b, pk_a) ?? [0; 32]
-    db_crypto.wipe_bytes(mut sk_a)
-    db_crypto.wipe_bytes(mut sk_b)
-    let dh_ok = db_crypto.ct_eq(sh_a, sh_b) && !db_crypto.ct_eq(sh_a, [0u8; 32])
-    if !dh_ok {
-        db_crypto.wipe_bytes(mut sh_a)
-        db_crypto.wipe_bytes(mut sh_b)
+    let sh_a = db_crypto.x25519_shared(sk_a, pk_b) ?? return false
+    let sh_b = db_crypto.x25519_shared(sk_b, pk_a) ?? return false
+    defer db_crypto.wipe_bytes(mut sh_a)
+    defer db_crypto.wipe_bytes(mut sh_b)
+    if !db_crypto.ct_eq(sh_a, sh_b) || db_crypto.ct_eq(sh_a, [0u8; 32]) {
         return false
     }
-
-    // Padme + XChaCha20-Poly1305 seal/open round-trip.
-    let padded = db_vault.padme_pad(msg) ?? {
-        db_crypto.wipe_bytes(mut sh_a)
-        db_crypto.wipe_bytes(mut sh_b)
-        return false
-    }
-    let nonce24: [u8; 24] = [0x09; 24]
+    let padded = db_vault.padme_pad(msg) ?? return false
+    let nonce24: [u8; 24] = [0x09u8; 24]
     let aad: [u8] = b"deadbolt.v1.selftest"
-    let sealed = db_crypto.xchacha20_poly1305_seal(sh_a, nonce24, aad, padded.view_of()) ?? {
-        db_crypto.wipe_bytes(mut sh_a)
-        db_crypto.wipe_bytes(mut sh_b)
-        return false
-    }
-    let opened = db_crypto.xchacha20_poly1305_open(sh_b, nonce24, aad, sealed.view_of()) ?? {
-        db_crypto.wipe_bytes(mut sh_a)
-        db_crypto.wipe_bytes(mut sh_b)
-        return false
-    }
-    db_crypto.wipe_bytes(mut sh_a)
-    db_crypto.wipe_bytes(mut sh_b)
+    let sealed = db_crypto.xchacha20_poly1305_seal(sh_a, nonce24, aad, padded.view_of()) ?? return false
+    let opened = db_crypto.xchacha20_poly1305_open(sh_b, nonce24, aad, sealed.view_of()) ?? return false
     let unpadded = db_vault.padme_unpad(opened.view_of()) ?? return false
     if !db_crypto.ct_eq(unpadded.view_of(), msg) {
         return false
     }
-
-    // Fast Argon2id smoke check (32 KiB, t=1, p=1).
-    let params = db_crypto.Argon2Params { mem_kib: 32, time_cost: 1, lanes: 1 }
-    let salt: [u8; 16] = [0x02; 16]
-    let derived = db_crypto.argon2id_derive(params, b"pass", salt, b"", b"", 32) ?? return false
-    derived.len() == 32
-}
-
-priv fn run_bench_argon2() -> bool {
-    let params = db_crypto.argon2_default()
-    let salt: [u8; 16] = [0x02; 16]
-    let derived = db_crypto.argon2id_derive(params, b"deadbolt-bench-pass", salt, b"", b"", 32) ?? return false
-    derived.len() == 32 && (derived[0] != 0u8 || derived[1] != 0u8)
-}
-
-priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
-    if args.len() == 0 {
-        std.sys.Stdio.write_out("usage: deadbolt <version|selftest|bench-argon2>\n") ?? return 1
-        return 0
+    let params = db_crypto.Argon2Params { mem_kib: 32u32, time_cost: 1u32, lanes: 1u32 }
+    let salt: [u8; 16] = [0x02u8; 16]
+    let derived = db_crypto.argon2id_derive(params, b"pass", salt, b"", b"", 32u64) ?? return false
+    if derived.len() != 32u64 {
+        return false
     }
-    let cmd = args[0]
+    mn_selftest_broker()
+}
+
+priv fn mn_bench_argon2() -> bool {
+    let params = db_crypto.argon2_default()
+    let salt: [u8; 16] = [0x02u8; 16]
+    let derived = db_crypto.argon2id_derive(params, b"deadbolt-bench-pass", salt, b"", b"", 32u64) ?? return false
+    derived.len() == 32u64 && (derived[0] != 0u8 || derived[1] != 0u8)
+}
+
+priv fn mn_next_arg(args: Vec<str>, mut i: u64) -> str fails { CliError } {
+    if i + 1u64 >= args.len() {
+        fail .Usage
+    }
+    i += 1u64
+    args[i].clone()
+}
+
+priv fn mn_default_vault() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("DEADBOLT_VAULT") is Option.Some { value } && value.len() > 0u64 {
+        return value
+    }
+    "."
+}
+
+priv fn mn_parse_add(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let title: Option<str> = Option.None
+    let username: str = ""
+    let password_val: str = ""
+    let url: str = ""
+    let notes: str = ""
+    let master_pw: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--vault" {
+            vault = mn_next_arg(args, mut i)?
+        } else if a == "--title" {
+            title = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--username" {
+            username = mn_next_arg(args, mut i)?
+        } else if a == "--password" {
+            password_val = mn_next_arg(args, mut i)?
+        } else if a == "--url" {
+            url = mn_next_arg(args, mut i)?
+        } else if a == "--notes" {
+            notes = mn_next_arg(args, mut i)?
+        } else if a == "--master-password" {
+            master_pw = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    let Option.Some { value: t } = title else {
+        fail .Usage
+    }
+    io_add(vault, master_pw, t, username, password_val, url, notes)?
+}
+
+priv fn mn_parse_vault_pw_id(
+    args: Vec<str>,
+    vault_in: str,
+    allow_pw: bool,
+    want_id: bool,
+) -> (str, Option<str>, Option<str>) fails { CliError } {
+    let vault: str = vault_in.clone()
+    let pw: Option<str> = Option.None
+    let id: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--vault" {
+            vault = mn_next_arg(args, mut i)?
+        } else if allow_pw && (a == "--password" || a == "--master-password") {
+            pw = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if want_id && a == "--id" {
+            id = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if want_id && id is Option.None && (a.len() == 0u64 || a.byte(0u64) != 45u8) {
+            id = Option.Some { value: a }
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    (vault, pw, id)
+}
+
+priv fn mn_parse_recover_verify(args: Vec<str>) needs { std.sys.Stdio } fails { CliError } {
+    let words: Option<str> = Option.None
+    let key_id: Option<str> = Option.None
+    let pos: Vec<str> = []
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--words" {
+            words = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--key-id" {
+            key_id = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a.len() >= 2u64 && a.byte(0u64) == 45u8 && a.byte(1u64) == 45u8 {
+            fail .Usage
+        } else {
+            pos.push(a)
+        }
+        i += 1u64
+    }
+    if words is Option.None && key_id is Option.None && pos.len() == 2u64 {
+        words = Option.Some { value: pos[0u64].clone() }
+        key_id = Option.Some { value: pos[1u64].clone() }
+    } else if words is Option.None && key_id is Option.Some { .. } && pos.len() == 24u64 {
+        let joined: str = ""
+        let k: u64 = 0u64
+        while k < 24u64 {
+            if k > 0u64 { joined.push(" ") }
+            joined.push(pos[k])
+            k += 1u64
+        }
+        words = Option.Some { value: joined }
+    } else if pos.len() != 0u64 {
+        fail .Usage
+    }
+    let Option.Some { value: w } = words else { fail .Usage }
+    let Option.Some { value: kid } = key_id else { fail .Usage }
+    io_recover_verify(w, kid)?
+}
+
+priv fn mn_run(
+    args: Vec<str>,
+) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    if args.len() == 0u64 {
+        hx_write_out(mn_usage())?
+        return ()
+    }
+    let vault: str = mn_default_vault()
+    let idx: u64 = 0u64
+    while idx < args.len() && args[idx] == "--vault" {
+        vault = mn_next_arg(args, mut idx)?
+        idx += 1u64
+    }
+    if idx >= args.len() {
+        hx_write_out(mn_usage())?
+        return ()
+    }
+    let cmd: str = args[idx].clone()
+    let rest: Vec<str> = []
+    let r: u64 = idx + 1u64
+    while r < args.len() {
+        rest.push(args[r].clone())
+        r += 1u64
+    }
     if cmd == "version" || cmd == "--version" {
-        std.sys.Stdio.write_out("deadbolt $VERSION\n") ?? return 1
-        return 0
+        hx_write_out("deadbolt $VERSION\n")?
+        return ()
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        hx_write_out(mn_usage())?
+        return ()
     }
     if cmd == "selftest" {
-        if run_selftest() {
-            std.sys.Stdio.write_out("ok\n") ?? return 1
-            return 0
+        if mn_selftest() {
+            hx_write_out("ok\n")?
+            return ()
         }
-        std.sys.Stdio.eprintln("selftest failed")
-        return 1
+        fail .Crypto
     }
     if cmd == "bench-argon2" {
-        if run_bench_argon2() {
-            std.sys.Stdio.write_out("ok\n") ?? return 1
-            return 0
+        if mn_bench_argon2() {
+            hx_write_out("ok\n")?
+            return ()
         }
-        std.sys.Stdio.eprintln("bench-argon2 failed")
-        return 1
+        fail .Crypto
     }
-    if cmd == "help" || cmd == "--help" {
-        std.sys.Stdio.write_out("usage: deadbolt <version|selftest|bench-argon2>\n") ?? return 1
-        return 0
+    if cmd == "init" {
+        let (v, pw_flag, _) = mn_parse_vault_pw_id(rest, vault, true, false)?
+        let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+        vo_init(v, move pw)?
+        return ()
+    }
+    if cmd == "status" {
+        let (v, _, _) = mn_parse_vault_pw_id(rest, vault, false, false)?
+        vo_status(v)?
+        return ()
+    }
+    if cmd == "verify" {
+        let (v, _, _) = mn_parse_vault_pw_id(rest, vault, false, false)?
+        vo_verify(v)?
+        return ()
+    }
+    if cmd == "add" {
+        mn_parse_add(rest, vault)?
+        return ()
+    }
+    if cmd == "list" {
+        let (v, pw_flag, _) = mn_parse_vault_pw_id(rest, vault, true, false)?
+        io_list(v, pw_flag)?
+        return ()
+    }
+    if cmd == "get" {
+        let (v, pw_flag, id_opt) = mn_parse_vault_pw_id(rest, vault, true, true)?
+        let Option.Some { value: id } = id_opt else { fail .Usage }
+        io_get(v, pw_flag, id)?
+        return ()
+    }
+    if cmd == "delete" {
+        let (v, pw_flag, id_opt) = mn_parse_vault_pw_id(rest, vault, true, true)?
+        let Option.Some { value: id } = id_opt else { fail .Usage }
+        io_delete(v, pw_flag, id)?
+        return ()
+    }
+    if cmd == "recover-verify" {
+        mn_parse_recover_verify(rest)?
+        return ()
     }
     std.sys.Stdio.eprintln("unknown command: $cmd")
-    std.sys.Stdio.eprintln("usage: deadbolt <version|selftest|bench-argon2>")
-    2
+    fail .Usage
+}
+
+pub fn mn_dispatch(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+    try {
+        mn_run(args)?
+        0u8
+    } catch {
+        err => {
+            let label: str = hx_error_label(err)
+            std.sys.Stdio.eprintln("error: $label")
+            if err == CliError.Usage {
+                std.sys.Stdio.eprintln(mn_usage())
+                2u8
+            } else {
+                1u8
+            }
+        }
+    }
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemStdio, std.sys.SystemEnv } {
-        dispatch(std.os.args())
+    provide {
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemRandom,
+        std.sys.SystemTime,
+    } {
+        mn_dispatch(std.os.args())
     }
 }
