@@ -514,3 +514,48 @@ test "ep_unwrap_rejects_bad_kem_and_enc_length" {
     }
     assert ep_unwrap_eq(vid, eid, w_short_pt, sk_r, invalid)
 }
+
+test "ep_wrap_with_real_epoch_id_and_verify" {
+    let vid = ep_vault(0x31)
+    let seed_root = ep_fill32(0x10)
+    let root_id = ep_device(0x10)
+    let sk_root = ep_fill32(0x41)
+    let pk_root = db_crypto.x25519_public(sk_root)
+    let root = DeviceRecord {
+        device_id: root_id,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: db_crypto.ed25519_public(seed_root),
+        kem_lr_pk: pk_root,
+        active: true,
+    }
+    let m = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let hdr_before = epoch_header_bytes(m)?
+    let canon_before = epoch_canonical_bytes(m)?
+    let eid = epoch_id(m)?
+    let want_eid = db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, hdr_before.view_of())?
+    assert db_crypto.ct_eq(eid.bytes, want_eid)
+    // Header omits the 4-byte wrapped_keys count present when wrapped_keys is empty.
+    assert hdr_before.len() + 4u64 == canon_before.len()
+
+    let epoch_key = ep_fill32(0x77)
+    let wrapped = epoch_wrap_key_x25519(vid, eid, root_id, 5u64, pk_root, epoch_key, ep_fill32(0x88))?
+    m.wrapped_keys.push(wrapped)
+
+    let hdr_after = epoch_header_bytes(m)?
+    let canon_after = epoch_canonical_bytes(m)?
+    assert db_crypto.ct_eq(hdr_before.view_of(), hdr_after.view_of())
+    assert epoch_id(m)? == eid
+    assert canon_after.len() > canon_before.len()
+
+    epoch_sign(mut m, seed_root)?
+    epoch_verify(m)?
+    assert epoch_id(m)? == eid
+
+    let unwrapped = epoch_unwrap_key_x25519(vid, epoch_id(m)?, m.wrapped_keys[0], sk_root)?
+    assert db_crypto.ct_eq(unwrapped, epoch_key)
+
+    // Tampering with wrapped_keys breaks signature verification even though epoch_id is unchanged.
+    m.wrapped_keys[0].ct[0] = m.wrapped_keys[0].ct[0] ^ 0x01u8
+    assert epoch_id(m)? == eid
+    assert ep_verify_eq(m, VaultError.Crypto { err: db_crypto.CryptoError.BadSignature })
+}

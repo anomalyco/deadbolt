@@ -445,16 +445,23 @@ Signed membership/key-rotation manifest nodes and `O(N)` HPKE Base X25519 epoch-
   - `DeviceRecord { device_id: DeviceId, role: MemberRole, ed_pk: [u8; 32], kem_lr_pk: [u8; 32], active: bool }`.
   - `WrappedEpochKey { device_id: DeviceId, prekey_id: u64, kem_id: u8, enc: Vec<u8>, ct: Vec<u8> }`.
   - `EpochManifest { version: u8, vault_id: VaultId, seq: u64, parents: Vec<EpochId>, members: Vec<DeviceRecord>, wrapped_keys: Vec<WrappedEpochKey>, signer: DeviceId, sig: [u8; 64] }`.
-- Canonical byte layout (`epoch_canonical_bytes`, excludes `sig`, all multi-byte integers little-endian):
-  - `version[1] || vault_id[32] || u64_le(seq)`
-  - `u32_le(|parents|) || parents[i].bytes[32]...`
-  - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || active[1])...`
-  - `u32_le(|wrapped_keys|) || (device_id[32] || u64_le(prekey_id) || kem_id[1] || u32_le(|enc|) || enc || u32_le(|ct|) || ct)...`
-  - `signer[32]`
+- Canonical byte layouts (all multi-byte integers little-endian; any `u32_le` length/count `> 0xffff_ffff` fails `.InvalidFormat`):
+  - `epoch_header_bytes` (excludes `wrapped_keys` and `sig`, used for `epoch_id` so wraps can bind the real `EpochId` without circularity):
+    - `version[1] || vault_id[32] || u64_le(seq)`
+    - `u32_le(|parents|) || parents[i].bytes[32]...`
+    - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || active[1])...`
+    - `signer[32]`
+  - `epoch_canonical_bytes` (excludes `sig`, keeps `wrapped_keys`, used for signing/verifying):
+    - `version[1] || vault_id[32] || u64_le(seq)`
+    - `u32_le(|parents|) || parents[i].bytes[32]...`
+    - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || active[1])...`
+    - `u32_le(|wrapped_keys|) || (device_id[32] || u64_le(prekey_id) || kem_id[1] || u32_le(|enc|) || enc || u32_le(|ct|) || ct)...`
+    - `signer[32]`
+- `epoch_header_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError }`.
 - `epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError }`.
-- `epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError }` — `EpochId { bytes: db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, canonical) }`.
+- `epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError }` — `EpochId { bytes: db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, header) }` where `header = epoch_header_bytes(manifest)?`.
 - `epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails { VaultError }` — sets `manifest.sig = ed25519_sign(signer_ed_seed, blake3_derive_key(EPOCH_SIG_DOMAIN, canonical))`, wiping the digest.
-- `epoch_verify(manifest: EpochManifest) fails { VaultError }` — self-consistency checks (parent-transition & revocation-dominance merge rules live at the DAG layer):
+- `epoch_verify(manifest: EpochManifest) fails { VaultError }` — self-consistency checks (callers/DAG layer must separately verify `VaultId`, `DeviceId` key-binding derivation, parent-DAG existence/monotonic `seq`/prior-epoch signer authorization, and revocation-dominance merge rules; `key_cmt` will be added when `epoch` integrates with `db_sync` in Wave 3):
   1. `version == VAULT_VERSION` (else `.BadVersion`).
   2. `seq == 0` requires `parents.len() == 0` (else `.InvalidFormat`); `seq > 0` requires `parents.len() > 0` (else `.MissingParent`).
   3. `parents` strictly ascending by `bytes`, `members` strictly ascending by `device_id.bytes` (no duplicate devices), `wrapped_keys` strictly ascending by `(device_id.bytes, prekey_id)` (no duplicates) (else `.InvalidFormat`).

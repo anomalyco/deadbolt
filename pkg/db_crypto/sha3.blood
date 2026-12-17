@@ -25,7 +25,6 @@ pub const SHAKE_DOMAIN_SEP: u8 = 0x1fu8
 @derive(Copy)
 pub struct ShakeState {
     priv lanes: [u64; 25],
-    priv buf: [u8; 200],
     priv rate: u64,
     priv pos: u64,
     priv squeezing: bool,
@@ -105,8 +104,8 @@ priv fn s3_permute(mut st: ShakeState) {
 }
 
 /// Validates SHAKE sponge rate and position invariants.
-priv fn s3_shake_valid(st: ShakeState) -> bool {
-    (st.rate == SHAKE128_RATE || st.rate == SHAKE256_RATE) && st.pos < st.rate
+priv fn s3_shake_valid(rate: u64, pos: u64) -> bool {
+    (rate == SHAKE128_RATE || rate == SHAKE256_RATE) && pos < rate
 }
 
 /// Absorbs bytes directly into lanes, permuting whenever the rate boundary is reached.
@@ -165,7 +164,6 @@ priv fn s3_squeeze_raw(mut st: ShakeState, mut out: [u8]) {
 pub fn sha3_256(data: [u8]) -> [u8; 32] fails { CryptoError } {
     let st = ShakeState {
         lanes: [0; 25],
-        buf: [0; 200],
         rate: SHA3_256_RATE,
         pos: 0,
         squeezing: false,
@@ -182,7 +180,6 @@ pub fn sha3_256(data: [u8]) -> [u8; 32] fails { CryptoError } {
 pub fn sha3_512(data: [u8]) -> [u8; 64] fails { CryptoError } {
     let st = ShakeState {
         lanes: [0; 25],
-        buf: [0; 200],
         rate: SHA3_512_RATE,
         pos: 0,
         squeezing: false,
@@ -217,7 +214,6 @@ priv fn s3_extract_sha3(mut st: ShakeState, mut out: [u8], n: u64) {
 pub fn shake128_init(data: [u8]) -> ShakeState fails { CryptoError } {
     let st = ShakeState {
         lanes: [0; 25],
-        buf: [0; 200],
         rate: SHAKE128_RATE,
         pos: 0,
         squeezing: false,
@@ -230,7 +226,6 @@ pub fn shake128_init(data: [u8]) -> ShakeState fails { CryptoError } {
 pub fn shake256_init(data: [u8]) -> ShakeState fails { CryptoError } {
     let st = ShakeState {
         lanes: [0; 25],
-        buf: [0; 200],
         rate: SHAKE256_RATE,
         pos: 0,
         squeezing: false,
@@ -242,7 +237,7 @@ pub fn shake256_init(data: [u8]) -> ShakeState fails { CryptoError } {
 /// Absorbs additional bytes into a SHAKE sponge before squeezing.
 /// Fails `.InvalidState` if `st` has already transitioned to squeezing (or has invalid rate/pos).
 pub fn shake_absorb(mut st: ShakeState, data: [u8]) fails { CryptoError } {
-    if !s3_shake_valid(st) || st.squeezing {
+    if !s3_shake_valid(st.rate, st.pos) || st.squeezing {
         fail .InvalidState
     }
     s3_absorb_raw(mut st, data)
@@ -251,15 +246,14 @@ pub fn shake_absorb(mut st: ShakeState, data: [u8]) fails { CryptoError } {
 /// Squeezes `out.len()` bytes from a SHAKE sponge across arbitrary block boundaries.
 /// On the first call, applies pad10*1 with `SHAKE_DOMAIN_SEP` (0x1f), permutes, and sets `squeezing = true`.
 pub fn shake_squeeze(mut st: ShakeState, mut out: [u8]) fails { CryptoError } {
-    if !s3_shake_valid(st) {
+    if !s3_shake_valid(st.rate, st.pos) {
         fail .InvalidState
     }
     s3_squeeze_raw(mut st, mut out)
 }
 
-/// Zeroes all sponge lanes, buffer bytes, and metadata via volatile stores.
+/// Zeroes all sponge lanes and metadata via volatile stores.
 pub fn shake_wipe(mut st: ShakeState) {
-    wipe_bytes(mut st.buf)
     for i: u64 in 0..25 { st.lanes[i] = 0u64.black_box() }
     let seen: u64 = 0
     for i: u64 in 0..25 { seen = seen | st.lanes[i.black_box()] }

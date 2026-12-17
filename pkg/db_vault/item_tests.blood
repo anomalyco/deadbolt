@@ -56,6 +56,20 @@ priv fn itm_epoch_id(seed: u8) -> EpochId {
     EpochId { bytes: itm_key32(seed) }
 }
 
+priv fn itm_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn itm_hex32(s: str) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = itm_nibble(s.byte(i * 2u64)) * 16u8 + itm_nibble(s.byte(i * 2u64 + 1u64))
+        i += 1
+    }
+    out
+}
+
 priv fn itm_byte_vec(b: u8) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(1)
     out.push(b)
@@ -361,12 +375,11 @@ test "itm_constants_and_subkeys" {
 
     let k = itm_key32(0x11u8)
     let (ko, kd) = derive_epoch_subkeys(k)?
-    assert db_crypto.ct_eq(ko, ko)
+    let want_o = itm_hex32("7b20bf6ec76bb6f20bd9ea4c7811cf331699abc6d8371e39e7abd57fa1dcc0fd")
+    let want_d = itm_hex32("a6a4e480001bb1e66b3c84356143681daeb032703f3f43ef85d0a17f4d6799ef")
+    assert db_crypto.ct_eq(ko, want_o)
+    assert db_crypto.ct_eq(kd, want_d)
     assert !db_crypto.ct_eq(ko, kd)
-    let direct_o = db_crypto.blake3_derive_key(ITEM_OVERVIEW_KEY_DOMAIN, k)?
-    let direct_d = db_crypto.blake3_derive_key(ITEM_DETAIL_KEY_DOMAIN, k)?
-    assert db_crypto.ct_eq(ko, direct_o)
-    assert db_crypto.ct_eq(kd, direct_d)
     let (ko2, kd2) = derive_epoch_subkeys(k)?
     assert db_crypto.ct_eq(ko, ko2)
     assert db_crypto.ct_eq(kd, kd2)
@@ -701,4 +714,61 @@ test "itm_seal_open_rejects_wrong_context_and_tamper" {
     let sealed_embed = db_crypto.cmt_seal(ko, nonce, aad_b.view_of(), pad_a.view_of())?
     let mismatch: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid_b, sealed_embed.view_of())?; false } catch { err => err == VaultError.InvalidFormat }
     assert mismatch
+}
+
+test "itm_crdt_ctx_and_dup_dot_rejections" {
+    let a = itm_dev(1u8)
+    let b = itm_dev(2u8)
+
+    // Mvr entry dot missing from empty ctx.
+    let m_miss: Mvr = mvr_new()?
+    m_miss.entries.push(MvrEntry { dot: itm_dot(a, 1u64), value: itm_byte_vec(0x41u8) })
+    let d_miss = item_encode_detail(itm_detail_with_notes(m_miss)?)?
+    assert itm_detail_code(d_miss.view_of()) == 3u8
+
+    // Mvr entry dot ahead of ctx counter.
+    let m_ahead: Mvr = mvr_new()?
+    dvv_insert(mut m_ahead.ctx, itm_dot(a, 1u64))?
+    m_ahead.entries.push(MvrEntry { dot: itm_dot(a, 2u64), value: itm_byte_vec(0x42u8) })
+    let d_ahead = item_encode_detail(itm_detail_with_notes(m_ahead)?)?
+    assert itm_detail_code(d_ahead.view_of()) == 3u8
+
+    // OrSet entry dot missing from ctx.
+    let os_miss_ent: Vec<OrSetEntry> = Vec.with_capacity(1)
+    os_miss_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "work" })
+    let os_miss = OrSet { entries: os_miss_ent, ctx: dvv_new()? }
+    let o_miss = item_encode_overview(itm_overview_with_tags(os_miss)?)?
+    assert itm_overview_code(o_miss.view_of()) == 3u8
+
+    // OrSet duplicate dot across distinct tags (strictly sorted by tag, dot present in ctx).
+    let ctx_dup: Dvv = dvv_new()?
+    dvv_insert(mut ctx_dup, itm_dot(a, 1u64))?
+    let os_dup_ent: Vec<OrSetEntry> = Vec.with_capacity(2)
+    os_dup_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "alpha" })
+    os_dup_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "beta" })
+    let os_dup = OrSet { entries: os_dup_ent, ctx: ctx_dup }
+    let o_dup = item_encode_overview(itm_overview_with_tags(os_dup)?)?
+    assert itm_overview_code(o_dup.view_of()) == 3u8
+
+    // Positive control: distinct dots in ctx across same and distinct tags decode cleanly.
+    let ctx_ok: Dvv = dvv_new()?
+    dvv_insert(mut ctx_ok, itm_dot(a, 1u64))?
+    dvv_insert(mut ctx_ok, itm_dot(a, 2u64))?
+    dvv_insert(mut ctx_ok, itm_dot(b, 1u64))?
+    let os_ok_ent: Vec<OrSetEntry> = Vec.with_capacity(3)
+    os_ok_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "alpha" })
+    os_ok_ent.push(OrSetEntry { dot: itm_dot(b, 1u64), tag: "alpha" })
+    os_ok_ent.push(OrSetEntry { dot: itm_dot(a, 2u64), tag: "beta" })
+    let os_ok = OrSet { entries: os_ok_ent, ctx: ctx_ok }
+    let o_ok = item_encode_overview(itm_overview_with_tags(os_ok)?)?
+    assert itm_overview_code(o_ok.view_of()) == 0u8
+
+    // n_fields = 1 requires at least 16 remaining bytes (empty name + empty Mvr).
+    let short_fields: [u8; 21] = [
+        VAULT_VERSION, ITEM_TIER_DETAIL,
+        1u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    assert itm_detail_code(short_fields) == 2u8
 }

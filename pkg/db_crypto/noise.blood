@@ -184,6 +184,7 @@ priv fn ns_encrypt_and_hash(mut hs: NoiseHandshake, plain: [u8]) -> Vec<u8> fail
         }
         let nonce = ns_nonce(hs.cs.n)
         let key = hs.cs.k
+        defer wipe_bytes(mut key)
         let ad = hs.h
         let sealed = chacha20_poly1305_seal(key, nonce, ad, plain)
         wipe_bytes(mut nonce)
@@ -206,6 +207,7 @@ priv fn ns_decrypt_and_hash(mut hs: NoiseHandshake, ct: [u8]) -> Vec<u8> fails {
         }
         let nonce = ns_nonce(hs.cs.n)
         let key = hs.cs.k
+        defer wipe_bytes(mut key)
         let ad = hs.h
         let opened = try {
             chacha20_poly1305_open(key, nonce, ad, ct)?
@@ -236,6 +238,7 @@ priv fn ns_dh_ee(mut hs: NoiseHandshake) fails { CryptoError } {
         fail .InvalidState
     }
     let sk = hs.e_sk
+    defer wipe_bytes(mut sk)
     let pk = hs.re
     ns_mix_dh(mut hs, sk, pk)?
 }
@@ -247,6 +250,7 @@ priv fn ns_dh_es(mut hs: NoiseHandshake) fails { CryptoError } {
             fail .InvalidState
         }
         let sk = hs.e_sk
+        defer wipe_bytes(mut sk)
         let pk = hs.rs
         ns_mix_dh(mut hs, sk, pk)?
     } else {
@@ -254,6 +258,7 @@ priv fn ns_dh_es(mut hs: NoiseHandshake) fails { CryptoError } {
             fail .InvalidState
         }
         let sk = hs.s_sk
+        defer wipe_bytes(mut sk)
         let pk = hs.re
         ns_mix_dh(mut hs, sk, pk)?
     }
@@ -266,6 +271,7 @@ priv fn ns_dh_se(mut hs: NoiseHandshake) fails { CryptoError } {
             fail .InvalidState
         }
         let sk = hs.s_sk
+        defer wipe_bytes(mut sk)
         let pk = hs.re
         ns_mix_dh(mut hs, sk, pk)?
     } else {
@@ -273,6 +279,7 @@ priv fn ns_dh_se(mut hs: NoiseHandshake) fails { CryptoError } {
             fail .InvalidState
         }
         let sk = hs.e_sk
+        defer wipe_bytes(mut sk)
         let pk = hs.rs
         ns_mix_dh(mut hs, sk, pk)?
     }
@@ -284,6 +291,7 @@ priv fn ns_dh_ss(mut hs: NoiseHandshake) fails { CryptoError } {
         fail .InvalidState
     }
     let sk = hs.s_sk
+    defer wipe_bytes(mut sk)
     let pk = hs.rs
     ns_mix_dh(mut hs, sk, pk)?
 }
@@ -433,8 +441,17 @@ pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fai
     if msg_from_initiator != i_am_initiator {
         fail .InvalidState
     }
+    let overhead: u64 = if hs.pattern == NoisePattern.IKpsk2 {
+        if hs.msg_index == 0u8 { 96u64 } else { 48u64 }
+    } else {
+        if hs.msg_index == 0u8 { 48u64 } else if hs.msg_index == 1u8 { 96u64 } else { 64u64 }
+    }
+    if payload.len() > NOISE_MAX_MSG_LEN - overhead {
+        fail .OutputTooLong
+    }
     let work = hs
-    let out: Vec<u8> = Vec.with_capacity(32 + 48 + payload.len() + 16)
+    defer noise_wipe_handshake(mut work)
+    let out: Vec<u8> = Vec.with_capacity(overhead + payload.len())
     if work.pattern == NoisePattern.IKpsk2 {
         if work.msg_index == 0u8 {
             ns_write_e(mut work, mut out)
@@ -446,11 +463,13 @@ pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fai
             ns_dh_ee(mut work)?
             ns_dh_se(mut work)?
             let psk = work.psk
+            defer wipe_bytes(mut psk)
             ns_mix_key_and_hash(mut work, psk)
         }
     } else {
         if work.msg_index == 0u8 {
             let psk = work.psk
+            defer wipe_bytes(mut psk)
             ns_mix_key_and_hash(mut work, psk)
             ns_write_e(mut work, mut out)
         } else if work.msg_index == 1u8 {
@@ -492,6 +511,7 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
         fail .OutputTooLong
     }
     let work = hs
+    defer noise_wipe_handshake(mut work)
     let mut pos: u64 = 0
     if work.pattern == NoisePattern.IKpsk2 {
         if work.msg_index == 0u8 {
@@ -504,11 +524,13 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
             ns_dh_ee(mut work)?
             ns_dh_se(mut work)?
             let psk = work.psk
+            defer wipe_bytes(mut psk)
             ns_mix_key_and_hash(mut work, psk)
         }
     } else {
         if work.msg_index == 0u8 {
             let psk = work.psk
+            defer wipe_bytes(mut psk)
             ns_mix_key_and_hash(mut work, psk)
             pos = ns_read_e(mut work, message, pos)?
         } else if work.msg_index == 1u8 {
@@ -572,6 +594,7 @@ pub fn noise_encrypt(mut tr: NoiseTransport, aad: [u8], plain: [u8]) -> Vec<u8> 
     }
     let nonce = ns_nonce(tr.send_cipher.n)
     let key = tr.send_cipher.k
+    defer wipe_bytes(mut key)
     let sealed = chacha20_poly1305_seal(key, nonce, aad, plain)
     wipe_bytes(mut nonce)
     tr.send_cipher.n += 1u64
@@ -591,6 +614,7 @@ pub fn noise_decrypt(mut tr: NoiseTransport, aad: [u8], ciphertext: [u8]) -> Vec
     }
     let nonce = ns_nonce(tr.recv_cipher.n)
     let key = tr.recv_cipher.k
+    defer wipe_bytes(mut key)
     let opened = try {
         chacha20_poly1305_open(key, nonce, aad, ciphertext)?
     } catch {
@@ -626,11 +650,6 @@ pub fn noise_wipe_transport(mut tr: NoiseTransport) {
     tr.recv_cipher.n = 0
     tr.send_cipher.has_key = false
     tr.recv_cipher.has_key = false
-    if tr.remote_static is Option.Some { value: pk } {
-        let mut tmp: [u8; 32] = pk
-        wipe_bytes(mut tmp)
-        let _ = tmp
-    }
     tr.remote_static = Option.None
     tr.wiped = true
 }

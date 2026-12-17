@@ -197,6 +197,11 @@ test "ns_ikpsk2_cacophony_vector" {
     assert ns_bytes_eq(d3.view_of(), tp3.view_of())
 }
 
+// Cacophony omits `Noise_XXpsk0_25519_ChaChaPoly_SHA256`, so this fixture reuses
+// Cacophony's standard `John Galt` prologue, static/ephemeral X25519 keys, PSK,
+// and payloads evaluated per Noise rev 34 §5 and §9.2 (`psk, e` / `e, ee, s, es`
+// / `s, se`, with `MixKey(e)` after each ephemeral) and cross-checked against an
+// independent Node.js `node:crypto` (X25519 + ChaCha20-Poly1305 + SHA-256) run.
 test "ns_xxpsk0_reference_vector" {
     let prologue = ns_hex("4a6f686e2047616c74")
     let init_static = ns_hex32("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1")
@@ -475,6 +480,29 @@ test "ns_handshake_message_size_limits" {
     assert too_long_read
     let p0 = noise_read_message(mut r_hs, m0.view_of())?
     assert ct_eq(p0.view_of(), b"ok")
+
+    // Exact per-message overhead boundaries: IKpsk2 m1 (48), XXpsk0 m0 (48), m1 (96), m2 (64).
+    let over_48 = ns_zeros(NOISE_MAX_MSG_LEN - 48u64 + 1u64)
+    let over_64 = ns_zeros(NOISE_MAX_MSG_LEN - 64u64 + 1u64)
+    let over_96 = ns_zeros(NOISE_MAX_MSG_LEN - 96u64 + 1u64)
+    let ik_i0 = ns_init_ik_init(psk)?
+    let ik_m0_over: bool = try { let _ = noise_write_message(mut ik_i0, over_96.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert ik_m0_over
+    let ik_m1_over: bool = try { let _ = noise_write_message(mut r_hs, over_48.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert ik_m1_over
+
+    let xx_i = ns_init_xx_init(psk)?
+    let xx_r = noise_init_handshake(NoisePattern.XXpsk0, NoiseRole.Responder, b"prologue", ns_a32(0x22u8), ns_a32(0x21u8), Option.None, psk)?
+    let xx_m0_over: bool = try { let _ = noise_write_message(mut xx_i, over_48.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert xx_m0_over
+    let xm0 = noise_write_message(mut xx_i, b"")?
+    let _ = noise_read_message(mut xx_r, xm0.view_of())?
+    let xx_m1_over: bool = try { let _ = noise_write_message(mut xx_r, over_96.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert xx_m1_over
+    let xm1 = noise_write_message(mut xx_r, b"")?
+    let _ = noise_read_message(mut xx_i, xm1.view_of())?
+    let xx_m2_over: bool = try { let _ = noise_write_message(mut xx_i, over_64.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert xx_m2_over
 }
 
 test "ns_zero_dh_rejected_as_bad_key_share" {

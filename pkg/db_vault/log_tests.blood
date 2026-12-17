@@ -156,15 +156,6 @@ priv fn log_test_digest(ctx: str, data: [u8]) -> [u8; 32] fails { VaultError } {
     }
 }
 
-priv fn log_test_verify_ok(entry: DeltaEntry, pk: [u8; 32], role: MemberRole) -> bool {
-    try {
-        delta_verify(entry, pk, role)?
-        true
-    } catch {
-        _ => false
-    }
-}
-
 priv fn log_test_verify_err(entry: DeltaEntry, pk: [u8; 32], role: MemberRole, want: VaultError) -> bool {
     try {
         delta_verify(entry, pk, role)?
@@ -206,6 +197,7 @@ test "log_delta_round_trip_all_kinds_prev_and_parents" {
         assert log_test_entry_eq(dec1, log_test_entry(kinds[i], 7u64, author, Option.Some { value: h1 }, log_test_sorted_parents(h1, h2), b"payload-data"))
         i += 1
     }
+    assert i == 4u64
 }
 
 test "log_delta_wire_layout_little_endian" {
@@ -346,7 +338,7 @@ test "log_delta_sign_verify_roles_and_tamper" {
     let i: u64 = 0
     while i < 3 {
         let e = log_test_signed(DeltaKind.Epoch, 0u64, author, Option.None, log_test_no_parents(), b"signed", seed1)?
-        assert log_test_verify_ok(e, pk1, roles[i])
+        delta_verify(e, pk1, roles[i])?
         i += 1
     }
 
@@ -359,7 +351,7 @@ test "log_delta_sign_verify_roles_and_tamper" {
         b"prev-entry",
         seed1,
     )?
-    assert log_test_verify_ok(e_prev, pk1, MemberRole.Member)
+    delta_verify(e_prev, pk1, MemberRole.Member)?
 
     let ro = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"ro", seed1)?
     assert log_test_verify_err(ro, pk1, MemberRole.ReadOnly, VaultError.Unauthorized)

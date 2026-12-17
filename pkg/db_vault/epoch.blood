@@ -87,7 +87,11 @@ priv fn ep_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
     0
 }
 
-priv fn ep_push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+priv fn ep_push_u32_len(mut out: std.bytes.Bytes, n: u64) fails { VaultError } {
+    if n > 0xffff_ffffu64 {
+        fail .InvalidFormat
+    }
+    let v: u32 = n.to_u32()
     out.push_byte((v & 0xffu32).to_u8())
     out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
     out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
@@ -119,21 +123,19 @@ priv fn ep_wrap_info(
     info
 }
 
-/// Deterministic canonical encoding of all `EpochManifest` fields excluding `sig`.
-pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
-    let out = std.bytes.Bytes.with_capacity(192)
+priv fn ep_push_prefix(mut out: std.bytes.Bytes, manifest: EpochManifest) fails { VaultError } {
     out.push_byte(manifest.version)
     out.push_bytes(manifest.vault_id.bytes)
     out.push_u64_le(manifest.seq)
 
-    ep_push_u32_le(mut out, manifest.parents.len().to_u32())
+    ep_push_u32_len(mut out, manifest.parents.len())?
     let p: u64 = 0
     while p < manifest.parents.len() {
         out.push_bytes(manifest.parents[p].bytes)
         p += 1
     }
 
-    ep_push_u32_le(mut out, manifest.members.len().to_u32())
+    ep_push_u32_len(mut out, manifest.members.len())?
     let m: u64 = 0
     while m < manifest.members.len() {
         out.push_bytes(manifest.members[m].device_id.bytes)
@@ -147,16 +149,31 @@ pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultEr
         }
         m += 1
     }
+}
 
-    ep_push_u32_le(mut out, manifest.wrapped_keys.len().to_u32())
+/// Deterministic canonical encoding of `EpochManifest` header fields, excluding
+/// `wrapped_keys` and `sig`, so `epoch_id` can be computed before wrapping `K_e`.
+pub fn epoch_header_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
+    let out = std.bytes.Bytes.with_capacity(192)
+    ep_push_prefix(mut out, manifest)?
+    out.push_bytes(manifest.signer.bytes)
+    out.into_vec()
+}
+
+/// Deterministic canonical encoding of all `EpochManifest` fields excluding `sig`.
+pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
+    let out = std.bytes.Bytes.with_capacity(192)
+    ep_push_prefix(mut out, manifest)?
+
+    ep_push_u32_len(mut out, manifest.wrapped_keys.len())?
     let w: u64 = 0
     while w < manifest.wrapped_keys.len() {
         out.push_bytes(manifest.wrapped_keys[w].device_id.bytes)
         out.push_u64_le(manifest.wrapped_keys[w].prekey_id)
         out.push_byte(manifest.wrapped_keys[w].kem_id)
-        ep_push_u32_le(mut out, manifest.wrapped_keys[w].enc.len().to_u32())
+        ep_push_u32_len(mut out, manifest.wrapped_keys[w].enc.len())?
         out.push_bytes(manifest.wrapped_keys[w].enc.view_of())
-        ep_push_u32_le(mut out, manifest.wrapped_keys[w].ct.len().to_u32())
+        ep_push_u32_len(mut out, manifest.wrapped_keys[w].ct.len())?
         out.push_bytes(manifest.wrapped_keys[w].ct.view_of())
         w += 1
     }
@@ -165,11 +182,12 @@ pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultEr
     out.into_vec()
 }
 
-/// Compute `EpochId = kdf("epoch", epoch_canonical_bytes(manifest))`.
+/// Compute `EpochId = kdf("epoch", epoch_header_bytes(manifest))` (excludes
+/// `wrapped_keys` and `sig` so wraps may bind the manifest's real `EpochId`).
 pub fn epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError } {
-    let canonical = epoch_canonical_bytes(manifest)?
+    let header = epoch_header_bytes(manifest)?
     let digest = try {
-        db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, canonical.view_of())?
+        db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, header.view_of())?
     } catch {
         err => fail VaultError.Crypto { err: err }
     }
@@ -189,7 +207,19 @@ pub fn epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails {
     manifest.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)
 }
 
-/// Verify `manifest` self-consistency and strict Ed25519 signature.
+/// Verify `manifest` self-consistency and strict Ed25519 signature over
+/// `epoch_canonical_bytes(manifest)` (which includes `wrapped_keys`).
+///
+/// Preconditions enforced by the caller / DAG layer (not checked here):
+/// - `manifest.vault_id` matches the expected vault.
+/// - Every `DeviceRecord.device_id` matches its canonical derivation from keys.
+/// - Parent-DAG rules: for `seq > 0`, every entry in `parents` resolves to a
+///   verified manifest in the same vault, `seq` advances monotonically over
+///   parents, `signer` was authorized (active `RecoveryRoot`/`Admin`) in the
+///   parent/merged membership state (not merely self-asserted), and
+///   revocation-dominance merge rules hold.
+/// - Note: `key_cmt` (rogue-admin split-key commitment) will be added when
+///   `epoch` integrates with `db_sync` in Wave 3.
 pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
     if manifest.version != VAULT_VERSION {
         fail .BadVersion

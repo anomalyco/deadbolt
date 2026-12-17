@@ -49,6 +49,10 @@ pub struct LogAuthorTip {
 
 /// In-memory causal delta log index tracking sorted DAG heads, per-author `(seq, prev)` chains,
 /// and equivocation (two distinct hashes for the same `(author, seq)`).
+///
+/// Precondition: scoped to a single vault and accepts only pre-verified entries.
+/// Callers must verify `entry.vault_id`, active non-`ReadOnly` author membership
+/// at `entry.epoch_id`, and `delta_verify` before calling `log_index_insert`.
 pub struct LogIndex {
     heads: Vec<BlobHash>,
     seen: Vec<BlobHash>,
@@ -487,7 +491,9 @@ pub fn log_index_new() -> LogIndex fails { VaultError } {
     }
 }
 
-/// Insert `entry` into `idx`, returning its `delta_hash`.
+/// Insert a pre-verified single-vault `entry` into `idx`, returning its `delta_hash`.
+/// Does not verify signatures, `vault_id` uniformity, or author membership; callers
+/// must enforce those before insertion.
 pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails { VaultError } {
     let hash: BlobHash = log_hash_fields(
         entry.version,

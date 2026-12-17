@@ -103,9 +103,11 @@ pub fn xwing_encaps_derand(pk: [u8], eseed: [u8; 64]) -> XWingEncap fails { Cryp
     let ss_x = xw_raw_x25519(ek_x, pk_x)?
     defer wipe_bytes(mut ss_x)
     let enc_m = mlkem768_encaps_internal(pk[0..MLKEM768_EK_LEN], m)?
+    defer wipe_bytes(mut enc_m.ss)
     let ss_m = enc_m.ss
     defer wipe_bytes(mut ss_m)
     let ss = xw_combine(ss_m, ss_x, ct_x, pk_x)?
+    defer wipe_bytes(mut ss)
     let ct: Vec<u8> = Vec.with_capacity(XWING_CT_LEN)
     for i: u64 in 0..enc_m.ct.len() { ct.push(enc_m.ct[i]) }
     for i: u64 in 0..32 { ct.push(ct_x[i]) }

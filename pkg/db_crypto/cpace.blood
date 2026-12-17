@@ -113,6 +113,7 @@ pub fn cpace_init(
     let eph: [u8; 32] = ephemeral_scalar
     defer wipe_bytes(mut eph)
     let g = cpace_calculate_generator(prs, ci, sid)?
+    defer r255_wipe_point(mut g)
     let y = r255_mul(g, eph)?
     let ident = r255_identity()?
     if r255_eq(y, ident)? {
@@ -146,6 +147,7 @@ pub fn cpace_finish(
         fail .BadKeyShare
     }
     let k_pt = r255_mul(peer_pt, state.scalar)?
+    defer r255_wipe_point(mut k_pt)
     if r255_eq(k_pt, ident)? {
         fail .BadKeyShare
     }

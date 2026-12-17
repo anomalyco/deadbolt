@@ -80,20 +80,20 @@ priv fn mlk_ct_eq_bit_u8(a: [u8], b: [u8]) -> u8 {
 @inline
 priv fn mlk_add(a: i64, b: i64) -> i64 {
     let s = a + b
-    let m = (mlk_q - 1i64 - s) >> 63
+    let m = ((mlk_q - 1i64 - s) >> 63).black_box()
     s + m * mlk_q
 }
 
 @inline
 priv fn mlk_sub(a: i64, b: i64) -> i64 {
     let d = a - b
-    let m = d >> 63
+    let m = (d >> 63).black_box()
     d - m * mlk_q
 }
 
 @inline
 priv fn mlk_reduce_coeff(x: i64) -> i64 {
-    let m = (mlk_q - 1i64 - x) >> 63
+    let m = ((mlk_q - 1i64 - x) >> 63).black_box()
     x + m * mlk_q
 }
 
