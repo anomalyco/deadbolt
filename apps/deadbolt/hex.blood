@@ -84,44 +84,45 @@ pub fn hx_decode(s: str) -> Vec<u8> fails { CliError } {
     if (n & 1u64) != 0u64 {
         fail .Usage
     }
-    let out: Vec<u8> = Vec.with_capacity<u8>(n / 2u64)
+    let out = std.bytes.Bytes.with_capacity(n / 2u64)
+    errdefer out.zeroize()
     let i: u64 = 0u64
     while i < n {
         let hi: u8 = hx_parse_nibble(s.byte(i))?
         let lo: u8 = hx_parse_nibble(s.byte(i + 1u64))?
-        out.push((hi << 4u8) | lo)
+        out.push_byte((hi << 4u8) | lo)
         i += 2u64
     }
-    out
+    out.into_vec()
 }
 
 pub fn hx_decode_16(s: str) -> [u8; 16] fails { CliError } {
+    if s.len() != 32u64 {
+        fail .Usage
+    }
     let raw: Vec<u8> = hx_decode(s)?
     let buf = std.bytes.Bytes.from_vec(move raw)
     defer buf.zeroize()
-    if buf.len() != 16u64 {
-        fail .Usage
-    }
     hx_copy_16(buf.view_of(), 0u64)
 }
 
 pub fn hx_decode_24(s: str) -> [u8; 24] fails { CliError } {
+    if s.len() != 48u64 {
+        fail .Usage
+    }
     let raw: Vec<u8> = hx_decode(s)?
     let buf = std.bytes.Bytes.from_vec(move raw)
     defer buf.zeroize()
-    if buf.len() != 24u64 {
-        fail .Usage
-    }
     hx_copy_24(buf.view_of(), 0u64)
 }
 
 pub fn hx_decode_32(s: str) -> [u8; 32] fails { CliError } {
+    if s.len() != 64u64 {
+        fail .Usage
+    }
     let raw: Vec<u8> = hx_decode(s)?
     let buf = std.bytes.Bytes.from_vec(move raw)
     defer buf.zeroize()
-    if buf.len() != 32u64 {
-        fail .Usage
-    }
     hx_copy_32(buf.view_of(), 0u64)
 }
 
@@ -230,6 +231,42 @@ pub fn hx_trim_line(s: str) -> str {
     let prefix: view str = s[0..end]
     let out: str = ""
     out.push(prefix)
+    out
+}
+
+pub fn hx_sanitize_display(s: str) -> str {
+    let n: u64 = s.len()
+    let out: str = ""
+    let run_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < 32u8 || b == 127u8 {
+            if i > run_start {
+                let seg: view str = s[run_start..i]
+                out.push(seg)
+            }
+            if b == 9u8 {
+                out.push("\\t")
+            } else if b == 10u8 {
+                out.push("\\n")
+            } else if b == 13u8 {
+                out.push("\\r")
+            } else if b == 0u8 {
+                out.push("\\0")
+            } else {
+                out.push("\\x")
+                out.push_byte(hx_nibble_char(b >> 4u8) & 127u8)
+                out.push_byte(hx_nibble_char(b) & 127u8)
+            }
+            run_start = i + 1u64
+        }
+        i += 1u64
+    }
+    if run_start < n {
+        let tail: view str = s[run_start..n]
+        out.push(tail)
+    }
     out
 }
 
@@ -366,6 +403,21 @@ pub fn hx_wipe_vec(move v: Vec<u8>) {
     buf.zeroize()
 }
 
+pub fn hx_wipe_vec_mut(mut v: Vec<u8>) {
+    let i: u64 = 0u64
+    while i < v.len() {
+        v[i] = 0u8.black_box()
+        i += 1u64
+    }
+    let seen: u8 = 0u8
+    let j: u64 = 0u64
+    while j < v.len() {
+        seen = seen | v[j.black_box()]
+        j += 1u64
+    }
+    let _kept: u8 = seen.black_box()
+}
+
 pub fn hx_wipe_u16(mut w: [u16]) {
     let i: u64 = 0u64
     while i < w.len() {
@@ -414,10 +466,10 @@ pub fn hx_read_password(
     flag_pw: Option<str>,
     env_key: str,
 ) -> Vec<u8> needs { std.sys.Env, std.sys.Stdio } fails { CliError } {
-    if std.sys.Env.var(env_key) is Option.Some { value } {
+    if flag_pw is Option.Some { value } {
         return hx_str_to_vec(value)
     }
-    if flag_pw is Option.Some { value } {
+    if std.sys.Env.var(env_key) is Option.Some { value } {
         return hx_str_to_vec(value)
     }
     let raw: std.bytes.Bytes = try {

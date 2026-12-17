@@ -1,0 +1,297 @@
+/// Causal WAL replay backed by `db_vault.LogIndex` and delta payload framing
+/// (prefix `rp_`).
+namespace deadbolt;
+
+pub const RP_ENV_NONCE_LEN: u64 = 24u64
+priv const RP_PAYLOAD_MIN_LEN: u64 = 72u64 // item_id(16) + nonce_ov(24) + len_ov(4) + nonce_dt(24) + len_dt(4)
+priv const RP_U64_MAX: u64 = 18_446_744_073_709_551_615u64
+
+pub struct rp_Payload {
+    item_id: [u8; 16],
+    nonce_ov: [u8; 24],
+    sealed_ov: Vec<u8>,
+    nonce_dt: [u8; 24],
+    sealed_dt: Vec<u8>,
+}
+
+pub struct rp_ItemSlot {
+    item_id: [u8; 16],
+    overview: db_vault.ItemOverview,
+    nonce_dt: [u8; 24],
+    sealed_dt: Vec<u8>,
+}
+
+pub struct rp_Replay {
+    slots: Vec<rp_ItemSlot>,
+    log_idx: db_vault.LogIndex,
+    next_seq: u64,
+    prev_hash: Option<db_vault.BlobHash>,
+}
+
+pub fn rp_encode_payload(
+    item_id: [u8; 16],
+    nonce_ov: [u8; 24],
+    sealed_ov: [u8],
+    nonce_dt: [u8; 24],
+    sealed_dt: [u8],
+) -> Vec<u8> fails { CliError } {
+    if sealed_ov.len() > 0xffff_ffffu64 || sealed_dt.len() > 0xffff_ffffu64 {
+        fail .Usage
+    }
+    let out = std.bytes.Bytes.with_capacity(RP_PAYLOAD_MIN_LEN + sealed_ov.len() + sealed_dt.len())
+    out.push_bytes(item_id)
+    out.push_bytes(nonce_ov)
+    hx_push_u32_le(mut out, sealed_ov.len().to_u32())
+    out.push_bytes(sealed_ov)
+    out.push_bytes(nonce_dt)
+    hx_push_u32_le(mut out, sealed_dt.len().to_u32())
+    out.push_bytes(sealed_dt)
+    out.into_vec()
+}
+
+pub fn rp_decode_payload(src: [u8]) -> rp_Payload fails { CliError } {
+    let n: u64 = src.len()
+    if n < RP_PAYLOAD_MIN_LEN {
+        fail .Corrupt
+    }
+    let item_id: [u8; 16] = hx_copy_16(src, 0u64)
+    let nonce_ov: [u8; 24] = hx_copy_24(src, 16u64)
+    let len_ov: u64 = hx_read_u32_le(src, 40u64)?.to_u64()
+    if n - 44u64 < 28u64 || n - 44u64 - 28u64 < len_ov {
+        fail .Corrupt
+    }
+    let ov_end: u64 = 44u64 + len_ov
+    let nonce_dt: [u8; 24] = hx_copy_24(src, ov_end)
+    let len_dt: u64 = hx_read_u32_le(src, ov_end + 24u64)?.to_u64()
+    let dt_start: u64 = ov_end + 28u64
+    if n - dt_start != len_dt {
+        fail .Corrupt
+    }
+    rp_Payload {
+        item_id: item_id,
+        nonce_ov: nonce_ov,
+        sealed_ov: std.slice.to_vec(src[44u64..ov_end]),
+        nonce_dt: nonce_dt,
+        sealed_dt: std.slice.to_vec(src[dt_start..n]),
+    }
+}
+
+pub fn rp_find_slot(slots: [rp_ItemSlot], item_id: [u8; 16]) -> u64 {
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if db_crypto.ct_eq(slots[i].item_id, item_id) {
+            return i
+        }
+        i += 1u64
+    }
+    slots.len()
+}
+
+priv fn rp_upsert_slot(
+    mut slots: Vec<rp_ItemSlot>,
+    item_id: [u8; 16],
+    move overview: db_vault.ItemOverview,
+    nonce_dt: [u8; 24],
+    move sealed_dt: Vec<u8>,
+) {
+    let idx: u64 = rp_find_slot(slots.view_of(), item_id)
+    let slot = rp_ItemSlot { item_id: item_id, overview: overview, nonce_dt: nonce_dt, sealed_dt: sealed_dt }
+    if idx < slots.len() {
+        slots[idx] = slot
+    } else {
+        slots.push(slot)
+    }
+}
+
+priv fn rp_tips_equal(a: [db_vault.BlobHash], b: [db_vault.BlobHash]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Replay WAL records through `db_vault.LogIndex`, enforce causal DAG tips and
+/// `DeltaKind` consistency, and decode ONLY `ItemOverview` tiers.
+pub fn rp_replay_overviews(
+    sh: db_store.StoreHandle,
+    boot: Bootstrap,
+    manifest: db_vault.EpochManifest,
+    head: db_store.LocalHead,
+    k_ov: [u8; 32],
+) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
+    let records: Vec<Vec<u8>> = vo_read_wal_records(sh, head)?
+    let log_idx: db_vault.LogIndex = try { db_vault.log_index_new()? } catch { _ => fail .Vault }
+    let slots: Vec<rp_ItemSlot> = []
+    let seen_obj: Vec<[u8; 32]> = Vec.with_capacity<[u8; 32]>(records.len())
+    let i: u64 = 0u64
+    while i < records.len() {
+        if records[i].len() != 32u64 {
+            fail .Corrupt
+        }
+        let raw_oh: [u8; 32] = hx_copy_32(records[i].view_of(), 0u64)
+        for s in 0..seen_obj.len() {
+            if db_crypto.ct_eq(seen_obj[s], raw_oh) { fail .Corrupt }
+        }
+        seen_obj.push(raw_oh)
+        let obj_hash = db_vault.BlobHash { bytes: raw_oh }
+        let obj: Vec<u8> = try {
+            db_store.store_get_object(sh, obj_hash)?
+        } catch {
+            err => {
+                if err == db_store.StoreError.NotFound || err == db_store.StoreError.Corrupt {
+                    fail .Corrupt
+                }
+                fail hx_map_store_err(err)
+            }
+        }
+        if obj.len() <= RP_ENV_NONCE_LEN {
+            fail .Corrupt
+        }
+        let ov_bytes: [u8] = obj.view_of()
+        let env_nonce: [u8; 24] = hx_copy_24(ov_bytes, 0u64)
+        let entry: db_vault.DeltaEntry = try {
+            db_vault.delta_open_envelope(k_ov, env_nonce, ov_bytes[RP_ENV_NONCE_LEN..obj.len()])?
+        } catch {
+            _ => fail .Corrupt
+        }
+        try {
+            db_vault.delta_verify_in_epoch(entry, manifest, boot.genesis_epoch_id)?
+        } catch {
+            _ => fail .Corrupt
+        }
+        let d_hash: db_vault.BlobHash = try {
+            db_vault.delta_hash(entry)?
+        } catch {
+            _ => fail .Corrupt
+        }
+        let dup: bool = try { db_vault.log_index_contains(log_idx, d_hash)? } catch { _ => fail .Vault }
+        if dup {
+            fail .Corrupt
+        }
+        let _ = try { db_vault.log_index_insert(mut log_idx, entry)? } catch { _ => fail .Corrupt }
+        if db_vault.log_index_is_quarantined(log_idx) {
+            fail .Corrupt
+        }
+        if entry.kind == db_vault.DeltaKind.ItemPut {
+            let pl: rp_Payload = rp_decode_payload(entry.payload.view_of())?
+            let ov: db_vault.ItemOverview = try {
+                db_vault.item_open_overview(k_ov, pl.nonce_ov, boot.vault_id, boot.genesis_epoch_id, pl.item_id, pl.sealed_ov.view_of())?
+            } catch {
+                _ => fail .Corrupt
+            }
+            if ov.deleted || pl.sealed_dt.len() == 0u64 || !db_crypto.ct_eq(ov.item_id, pl.item_id) {
+                fail .Corrupt
+            }
+            rp_upsert_slot(mut slots, pl.item_id, move ov, pl.nonce_dt, move pl.sealed_dt)
+        } else if entry.kind == db_vault.DeltaKind.ItemDelete {
+            let pl: rp_Payload = rp_decode_payload(entry.payload.view_of())?
+            let ov: db_vault.ItemOverview = try {
+                db_vault.item_open_overview(k_ov, pl.nonce_ov, boot.vault_id, boot.genesis_epoch_id, pl.item_id, pl.sealed_ov.view_of())?
+            } catch {
+                _ => fail .Corrupt
+            }
+            if !ov.deleted || pl.sealed_dt.len() != 0u64 || !db_crypto.ct_eq(ov.item_id, pl.item_id) {
+                fail .Corrupt
+            }
+            rp_upsert_slot(mut slots, pl.item_id, move ov, pl.nonce_dt, move pl.sealed_dt)
+        } else {
+            fail .Corrupt
+        }
+        i += 1u64
+    }
+    let heads: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
+    if !rp_tips_equal(head.tips.view_of(), heads.view_of()) {
+        fail .Corrupt
+    }
+    let tip_opt = try { db_vault.log_index_author_tip(log_idx, boot.device_id)? } catch { _ => fail .Vault }
+    let next_seq: u64 = 0u64
+    let prev_hash: Option<db_vault.BlobHash> = Option.None
+    if tip_opt is Option.Some { value: tip } {
+        if tip.seq == RP_U64_MAX {
+            fail .Corrupt
+        }
+        next_seq = tip.seq + 1u64
+        prev_hash = Option.Some { value: tip.hash }
+    }
+    rp_Replay { slots: slots, log_idx: log_idx, next_seq: next_seq, prev_hash: prev_hash }
+}
+
+pub fn rp_sort_indices(slots: [rp_ItemSlot], mut order: Vec<u64>) {
+    let n: u64 = order.len()
+    let i: u64 = 1u64
+    while i < n {
+        let key: u64 = order[i]
+        let j: u64 = i
+        while j > 0u64 && hx_cmp_bytes16(slots[order[j - 1u64]].item_id, slots[key].item_id) > 0 {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = key
+        i += 1u64
+    }
+}
+
+pub fn rp_append_delta(
+    sh: db_store.StoreHandle,
+    boot: Bootstrap,
+    head: db_store.LocalHead,
+    ed_seed: [u8; 32],
+    k_ov: [u8; 32],
+    env_nonce: [u8; 24],
+    mut log_idx: db_vault.LogIndex,
+    next_seq: u64,
+    prev_hash: Option<db_vault.BlobHash>,
+    kind: db_vault.DeltaKind,
+    move payload: Vec<u8>,
+) needs { std.sys.Fs } fails { CliError } {
+    if head.seq == RP_U64_MAX {
+        fail .Corrupt
+    }
+    let parents: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
+    let entry = db_vault.DeltaEntry {
+        version: db_vault.VAULT_VERSION,
+        vault_id: boot.vault_id,
+        epoch_id: boot.genesis_epoch_id,
+        seq: next_seq,
+        author: boot.device_id,
+        prev: prev_hash,
+        parents: parents,
+        kind: kind,
+        payload: payload,
+        sig: [0u8; 64],
+    }
+    try { db_vault.delta_sign(mut entry, ed_seed)? } catch { _ => fail .Vault }
+    let _ = try { db_vault.log_index_insert(mut log_idx, entry)? } catch { _ => fail .Corrupt }
+    if db_vault.log_index_is_quarantined(log_idx) {
+        fail .Corrupt
+    }
+    let next_tips: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
+    let env: Vec<u8> = try { db_vault.delta_seal_envelope(k_ov, env_nonce, entry)? } catch { _ => fail .Vault }
+    let obj = std.bytes.Bytes.with_capacity(RP_ENV_NONCE_LEN + env.len())
+    obj.push_bytes(env_nonce)
+    obj.push_bytes(env.view_of())
+    let obj_hash = try { db_store.store_put_object(sh, obj.view_of())? } catch { err => fail hx_map_store_err(err) }
+    let new_off: u64 = try { db_store.store_append_wal(sh, head.wal_seg, obj_hash.bytes)? } catch { err => fail hx_map_store_err(err) }
+    let next_head = db_store.LocalHead {
+        version: db_store.STORE_VERSION,
+        vault_id: boot.vault_id,
+        seq: head.seq + 1u64,
+        epoch_id: boot.genesis_epoch_id,
+        pack_gen: head.pack_gen,
+        pack_digest: head.pack_digest,
+        wal_seg: head.wal_seg,
+        wal_offset: new_off,
+        tips: next_tips,
+        signer: boot.device_id,
+        sig: [0u8; 64],
+    }
+    try { db_store.head_sign(mut next_head, ed_seed)? } catch { err => fail hx_map_store_err(err) }
+    try { db_store.store_write_head(sh, next_head)? } catch { err => fail hx_map_store_err(err) }
+}

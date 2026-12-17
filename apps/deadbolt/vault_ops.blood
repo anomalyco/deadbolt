@@ -1,37 +1,12 @@
-/// Vault bootstrap file, initialization, unlock, status, offline verification,
-/// and strict `EpochManifest` framing (prefix `vo_`).
+/// Vault initialization, unlock, status, offline verification, and WAL repair
+/// (prefix `vo_`).
 namespace deadbolt;
 
-pub const VO_BOOTSTRAP_FILE: str = "bootstrap.dbv"
-pub const VO_BOOTSTRAP_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x42u8, 0x54u8]
-pub const VO_BOOTSTRAP_VERSION: u8 = 1u8
-pub const VO_BOOTSTRAP_AAD_LEN: u64 = 297u64
-pub const VO_BOOTSTRAP_PLAIN_LEN: u64 = 128u64
-pub const VO_BOOTSTRAP_MAX_BYTES: u64 = 4096u64
-pub const VO_UNLOCK_DOMAIN: str = "deadbolt.v1.unlock-key-2skd"
-pub const VO_REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
-pub const VO_REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
-priv const VO_MODE_FILE: u32 = 384u32 // 0o600
 priv const VO_MIN_ENVELOPE_BYTES: u64 = 72u64 // 24-byte nonce + 48-byte CMT-4 overhead
-
-pub struct Bootstrap {
-    vault_id: db_vault.VaultId,
-    device_id: db_vault.DeviceId,
-    genesis_epoch_id: db_vault.EpochId,
-    genesis_manifest_hash: db_vault.BlobHash,
-    recovery_key_id: [u8; 16],
-    recovery_pk: [u8; 32],
-    device_ed_pk: [u8; 32],
-    device_kem_pk: [u8; 32],
-    salt: [u8; 16],
-    kdf: db_crypto.Argon2Params,
-    nonce24: [u8; 24],
-    header_aad: Vec<u8>,
-    sealed_secrets: Vec<u8>,
-}
 
 pub struct UnlockedVault {
     bootstrap: Bootstrap,
+    manifest: db_vault.EpochManifest,
     ed_seed: [u8; 32],
     kem_sk: [u8; 32],
     k_epoch: [u8; 32],
@@ -52,201 +27,57 @@ priv fn vo_wipe4(mut a: [u8; 32], mut b: [u8; 32], mut c: [u8; 32], mut d: [u8; 
     db_crypto.wipe_bytes(mut d)
 }
 
-pub fn vo_bootstrap_path(vault_dir: str) -> str { hx_join_path(vault_dir, VO_BOOTSTRAP_FILE) }
-
-pub fn vo_store_handle(vault_dir: str) -> db_store.StoreHandle fails { CliError } {
-    if vault_dir.len() == 0u64 { fail .Usage }
-    for i in 0..vault_dir.len() {
-        if vault_dir.byte(i) == 0u8 { fail .Usage }
-    }
-    db_store.StoreHandle { root: hx_trim_dir(vault_dir) }
-}
-
-priv fn vo_map_io(err: std.sys.IoError) -> CliError {
-    if err.kind is std.sys.IoKind.NotFound { CliError.NotFound }
-    else if err.kind is std.sys.IoKind.Exists { CliError.Exists }
-    else { CliError.Io }
-}
-
-priv fn vo_stat_opt(os_path: std.path.OsPath) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { CliError } {
-    try { Option.Some { value: std.sys.Fs.stat_os(os_path)? } }
-    catch { err => if err.kind is std.sys.IoKind.NotFound { Option.None } else { fail vo_map_io(err) } }
-}
-
-priv fn vo_remove_quiet(path: std.path.OsPath) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.remove_os(path)? }
-}
-
-priv fn vo_read_file_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
-    let os_path = std.path.OsPath.from_str(path)
-    let st = try { std.sys.Fs.stat_os(os_path.clone())? } catch { err => fail vo_map_io(err) }
-    if !(st.kind is std.sys.FileKind.File) { fail .Io }
-    if st.len > max_bytes { fail .Corrupt }
-    let fd = try { std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)? } catch { err => fail vo_map_io(err) }
-    let buf = std.bytes.Bytes.new()
-    {
-        errdefer std.sys.Fs.close_quiet(move fd)
-        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail vo_map_io(err) }
-        if !(st_fd.kind is std.sys.FileKind.File) || st_fd.len > max_bytes { fail .Corrupt }
-        loop {
-            let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { err => fail vo_map_io(err) }
-            if buf.len() > max_bytes { fail .Corrupt }
-            if n == 0u64 { break }
-        }
-    }
-    try { std.sys.Fs.close(move fd)? } catch { err => fail vo_map_io(err) }
-    buf.into_vec()
-}
-
-priv fn vo_write_file_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
-    let path_os = std.path.OsPath.from_str(path)
-    if vo_stat_opt(path_os.clone())? is Option.Some { value: st } {
-        if st.kind is std.sys.FileKind.Symlink { fail .Io }
-        fail .Exists
-    }
-    let dir = hx_parent_dir(path)
-    let sync_dir: str = if dir.len() == 0u64 { "." } else { dir.clone() }
-    let base = hx_basename(path)
-    let tmp_str: str = if dir.len() == 0u64 { ".$base.tmp" } else { hx_join_path(dir, ".$base.tmp") }
-    let tmp_os = std.path.OsPath.from_str(tmp_str)
-    let fd = try { std.sys.Fs.open_mode_os(tmp_os.clone(), std.sys.OpenHow.CreateNew, VO_MODE_FILE)? } catch { err => fail vo_map_io(err) }
-    errdefer vo_remove_quiet(tmp_os.clone())
-    {
-        errdefer std.sys.Fs.close_quiet(move fd)
-        try {
-            std.sys.Fs.write_all(fd, bytes)?
-            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
-        } catch { err => fail vo_map_io(err) }
-    }
-    try { std.sys.Fs.close(move fd)? } catch { err => fail vo_map_io(err) }
-    try { std.sys.Fs.link_os(tmp_os.clone(), path_os)? } catch { err => fail vo_map_io(err) }
-    vo_remove_quiet(tmp_os)
-    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail vo_map_io(err) }
-}
-
-priv fn vo_take(mut at: u64, end: u64, n: u64) -> u64 fails { CliError } {
-    if end - at < n { fail .Corrupt }
-    let start: u64 = at
-    at = start + n
-    start
-}
-
-priv fn vo_take_u32(mut at: u64, src: [u8]) -> u64 fails { CliError } {
-    hx_read_u32_le(src, vo_take(mut at, src.len(), 4u64)?)?.to_u64()
-}
-
-priv fn vo_encode_manifest(manifest: db_vault.EpochManifest) -> Vec<u8> fails { CliError } {
-    let body = try { db_vault.epoch_canonical_bytes(manifest)? } catch { _ => fail .Vault }
-    body.push_bytes(manifest.sig)
-    body
-}
-
-priv fn vo_decode_role(tag: u8) -> db_vault.MemberRole fails { CliError } {
-    match tag {
-        0u8 => db_vault.MemberRole.RecoveryRoot,
-        1u8 => db_vault.MemberRole.Admin,
-        2u8 => db_vault.MemberRole.Member,
-        3u8 => db_vault.MemberRole.ReadOnly,
-        _ => fail .Corrupt,
-    }
-}
-
-priv fn vo_decode_manifest(bytes: [u8]) -> db_vault.EpochManifest fails { CliError } {
-    let end: u64 = bytes.len()
-    let at: u64 = 0u64
-    let version: u8 = bytes[vo_take(mut at, end, 1u64)?]
-    let vault_id = db_vault.VaultId { bytes: hx_copy_32(bytes, vo_take(mut at, end, 32u64)?) }
-    let genesis_nonce = hx_copy_32(bytes, vo_take(mut at, end, 32u64)?)
-    let seq: u64 = hx_read_u64_le(bytes, vo_take(mut at, end, 8u64)?)?
-
-    let np: u64 = vo_take_u32(mut at, bytes)?
-    if np > (end - at) / 32u64 { fail .Corrupt }
-    let parents: Vec<db_vault.EpochId> = Vec.with_capacity<db_vault.EpochId>(np)
-    for _ in 0..np {
-        parents.push(db_vault.EpochId { bytes: hx_copy_32(bytes, vo_take(mut at, end, 32u64)?) })
-    }
-
-    let nm: u64 = vo_take_u32(mut at, bytes)?
-    if nm > (end - at) / 98u64 { fail .Corrupt }
-    let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(nm)
-    for _ in 0..nm {
-        let did = db_vault.DeviceId { bytes: hx_copy_32(bytes, vo_take(mut at, end, 32u64)?) }
-        let role = vo_decode_role(bytes[vo_take(mut at, end, 1u64)?])?
-        let ed_pk = hx_copy_32(bytes, vo_take(mut at, end, 32u64)?)
-        let kem_pk = hx_copy_32(bytes, vo_take(mut at, end, 32u64)?)
-        let active_b: u8 = bytes[vo_take(mut at, end, 1u64)?]
-        if active_b > 1u8 { fail .Corrupt }
-        members.push(db_vault.DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_pk, active: active_b == 1u8 })
-    }
-
-    let key_cmt = hx_copy_32(bytes, vo_take(mut at, end, 32u64)?)
-    let nw: u64 = vo_take_u32(mut at, bytes)?
-    if nw > (end - at) / 49u64 { fail .Corrupt }
-    let wrapped: Vec<db_vault.WrappedEpochKey> = Vec.with_capacity<db_vault.WrappedEpochKey>(nw)
-    for _ in 0..nw {
-        let wd = db_vault.DeviceId { bytes: hx_copy_32(bytes, vo_take(mut at, end, 32u64)?) }
-        let prekey_id: u64 = hx_read_u64_le(bytes, vo_take(mut at, end, 8u64)?)?
-        let kem_id: u8 = bytes[vo_take(mut at, end, 1u64)?]
-        let el: u64 = vo_take_u32(mut at, bytes)?
-        let ep: u64 = vo_take(mut at, end, el)?
-        let cl: u64 = vo_take_u32(mut at, bytes)?
-        let cp: u64 = vo_take(mut at, end, cl)?
-        wrapped.push(db_vault.WrappedEpochKey {
-            device_id: wd, prekey_id: prekey_id, kem_id: kem_id,
-            enc: std.slice.to_vec(bytes[ep..ep + el]), ct: std.slice.to_vec(bytes[cp..cp + cl]),
-        })
-    }
-
-    let signer = db_vault.DeviceId { bytes: hx_copy_32(bytes, vo_take(mut at, end, 32u64)?) }
-    let sig = hx_copy_64(bytes, vo_take(mut at, end, 64u64)?)
-    if at != end { fail .Corrupt }
-    db_vault.EpochManifest {
-        version: version, vault_id: vault_id, genesis_nonce: genesis_nonce, seq: seq,
-        parents: parents, members: members, key_cmt: key_cmt, wrapped_keys: wrapped,
-        signer: signer, sig: sig,
-    }
-}
-
-pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails { CliError } {
-    let raw = vo_read_file_bounded(vo_bootstrap_path(vault_dir), VO_BOOTSTRAP_MAX_BYTES)?
-    let b: [u8] = raw.view_of()
-    if b.len() < VO_BOOTSTRAP_AAD_LEN + 4u64 { fail .Corrupt }
-    if !db_crypto.ct_eq(b[0..4], VO_BOOTSTRAP_MAGIC) || b[4] != VO_BOOTSTRAP_VERSION { fail .Corrupt }
-    let sealed_len: u64 = hx_read_u32_le(b, VO_BOOTSTRAP_AAD_LEN)?.to_u64()
-    if sealed_len != VO_BOOTSTRAP_PLAIN_LEN + db_crypto.CMT_OVERHEAD_LEN { fail .Corrupt }
-    if b.len() != VO_BOOTSTRAP_AAD_LEN + 4u64 + sealed_len { fail .Corrupt }
-    Bootstrap {
-        vault_id: db_vault.VaultId { bytes: hx_copy_32(b, 5u64) },
-        device_id: db_vault.DeviceId { bytes: hx_copy_32(b, 37u64) },
-        genesis_epoch_id: db_vault.EpochId { bytes: hx_copy_32(b, 69u64) },
-        genesis_manifest_hash: db_vault.BlobHash { bytes: hx_copy_32(b, 101u64) },
-        recovery_key_id: hx_copy_16(b, 133u64),
-        recovery_pk: hx_copy_32(b, 149u64),
-        device_ed_pk: hx_copy_32(b, 181u64),
-        device_kem_pk: hx_copy_32(b, 213u64),
-        salt: hx_copy_16(b, 245u64),
-        kdf: db_crypto.Argon2Params {
-            mem_kib: hx_read_u32_le(b, 261u64)?,
-            time_cost: hx_read_u32_le(b, 265u64)?,
-            lanes: hx_read_u32_le(b, 269u64)?,
-        },
-        nonce24: hx_copy_24(b, 273u64),
-        header_aad: std.slice.to_vec(b[0..VO_BOOTSTRAP_AAD_LEN]),
-        sealed_secrets: std.slice.to_vec(b[VO_BOOTSTRAP_AAD_LEN + 4u64..b.len()]),
-    }
-}
-
 pub fn vo_load_verified_genesis(
     sh: db_store.StoreHandle,
     boot: Bootstrap,
 ) -> db_vault.EpochManifest needs { std.sys.Fs } fails { CliError } {
     let raw = try { db_store.store_get_object(sh, boot.genesis_manifest_hash)? }
     catch { err => if err == db_store.StoreError.NotFound { fail .Corrupt } else { fail hx_map_store_err(err) } }
-    let manifest = vo_decode_manifest(raw.view_of())?
+    let manifest = bt_decode_manifest(raw.view_of())?
     try { db_vault.epoch_verify_genesis(manifest, boot.recovery_pk)? } catch { _ => fail .Corrupt }
     let eid = try { db_vault.epoch_id(manifest)? } catch { _ => fail .Corrupt }
     if manifest.vault_id != boot.vault_id || eid != boot.genesis_epoch_id { fail .Corrupt }
+    let want_did = try {
+        db_vault.device_id_from_keys(
+            db_vault.KEM_ID_X25519,
+            db_vault.SIG_ID_ED25519,
+            boot.device_ed_pk,
+            boot.device_kem_pk,
+        )?
+    } catch { _ => fail .Corrupt }
+    if boot.device_id != want_did { fail .Corrupt }
+    let dev_ok: bool = false
+    for i in 0..manifest.members.len() {
+        let m = manifest.members[i]
+        if m.active
+            && m.device_id == boot.device_id
+            && db_crypto.ct_eq(m.ed_pk, boot.device_ed_pk)
+            && db_crypto.ct_eq(m.kem_lr_pk, boot.device_kem_pk) {
+            dev_ok = true
+            break
+        }
+    }
+    if !dev_ok { fail .Corrupt }
     manifest
+}
+
+pub fn vo_load_head_in_epoch(
+    sh: db_store.StoreHandle,
+    boot: Bootstrap,
+    manifest: db_vault.EpochManifest,
+) -> db_store.LocalHead needs { std.sys.Fs } fails { CliError } {
+    let opt = try { db_store.store_load_latest_head_checked(sh, boot.vault_id, boot.device_ed_pk, 0u64)? }
+    catch { err => fail hx_map_store_err(err) }
+    let Option.Some { value: head } = opt else { fail .Corrupt }
+    if head.epoch_id != boot.genesis_epoch_id
+        || head.signer != boot.device_id
+        || head.pack_gen != 0u64
+        || !db_crypto.ct_eq(head.pack_digest, [0u8; 32])
+        || head.wal_seg != 0u64 {
+        fail .Corrupt
+    }
+    try { db_store.head_verify_in_epoch(head, manifest)? } catch { _ => fail .Corrupt }
+    head
 }
 
 priv fn vo_derive_unlock_key(
@@ -255,18 +86,26 @@ priv fn vo_derive_unlock_key(
     params: db_crypto.Argon2Params,
     secret_key: [u8; 32],
 ) -> [u8; 32] fails { CliError } {
-    let km_vec = try { db_crypto.argon2id_derive_checked(params, password, salt, b"", b"", 32u64)? } catch { _ => fail .Crypto }
+    let work: u64 = params.mem_kib.to_u64() * params.time_cost.to_u64()
+    if params.mem_kib > db_crypto.ARGON2_MAX_M_COST_KIB
+        || params.time_cost > db_crypto.ARGON2_MAX_T_COST
+        || work > db_crypto.ARGON2_MAX_WORK_KIB {
+        fail .Corrupt
+    }
+    let km_vec = try {
+        db_crypto.argon2id_derive_checked(
+            params,
+            password,
+            salt,
+            secret_key,
+            b"deadbolt.v1.unlock-key-2skd",
+            32u64,
+        )?
+    } catch { _ => fail .Corrupt }
     let km_buf = std.bytes.Bytes.from_vec(move km_vec)
     defer km_buf.zeroize()
     if km_buf.len() != 32u64 { fail .Crypto }
-    let mat: [u8; 64] = [0u8; 64]
-    defer db_crypto.wipe_bytes(mut mat)
-    let km_v: [u8] = km_buf.view_of()
-    for i in 0..32u64 {
-        mat[i] = km_v[i]
-        mat[32u64 + i] = secret_key[i]
-    }
-    try { db_crypto.blake3_derive_key(VO_UNLOCK_DOMAIN, mat)? } catch { _ => fail .Crypto }
+    hx_copy_32(km_buf.view_of(), 0u64)
 }
 
 priv fn vo_seal_bootstrap_secrets(
@@ -284,53 +123,27 @@ priv fn vo_seal_bootstrap_secrets(
     sealed
 }
 
-priv fn vo_build_header(
-    vault_id: db_vault.VaultId,
-    device_id: db_vault.DeviceId,
-    epoch_id: db_vault.EpochId,
-    manifest_hash: db_vault.BlobHash,
-    rec_key_id: [u8; 16],
-    recovery_pk: [u8; 32],
-    device_ed_pk: [u8; 32],
-    device_kem_pk: [u8; 32],
-    salt: [u8; 16],
-    kdf: db_crypto.Argon2Params,
-    nonce24: [u8; 24],
-) -> std.bytes.Bytes {
-    let hdr = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_AAD_LEN)
-    hdr.push_bytes(VO_BOOTSTRAP_MAGIC)
-    hdr.push_byte(VO_BOOTSTRAP_VERSION)
-    hdr.push_bytes(vault_id.bytes)
-    hdr.push_bytes(device_id.bytes)
-    hdr.push_bytes(epoch_id.bytes)
-    hdr.push_bytes(manifest_hash.bytes)
-    hdr.push_bytes(rec_key_id)
-    hdr.push_bytes(recovery_pk)
-    hdr.push_bytes(device_ed_pk)
-    hdr.push_bytes(device_kem_pk)
-    hdr.push_bytes(salt)
-    hx_push_u32_le(mut hdr, kdf.mem_kib)
-    hx_push_u32_le(mut hdr, kdf.time_cost)
-    hx_push_u32_le(mut hdr, kdf.lanes)
-    hdr.push_bytes(nonce24)
-    hdr
-}
-
 pub fn vo_init(
     vault_dir: str,
     move password: Vec<u8>,
 ) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
-    let boot_path = vo_bootstrap_path(vault_dir)
-    if vo_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
-    let kdf = if std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast" {
+    let sh = vo_store_handle(vault_dir)?
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let boot_path = vo_bootstrap_path(sh.root)
+    if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
+    let is_fast: bool = std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast"
+    if is_fast {
+        std.sys.Stdio.eprintln("warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
+    }
+    let kdf = if is_fast {
         db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
     } else {
         db_crypto.argon2_default()
     }
-    // Single 256-byte draw: salt(16)+sk(32)+gn(32)+rec(24)+ed(32)+kem(32)+ke(32)+n24(24)+ikm(32).
-    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(256u64)?)
+    // Single 288-byte draw: salt(16)+sk(32)+gn(32)+rec(24)+ed(32)+kem(32)+ke(32)+n24(24)+ikm(32)+rec_ikm(32).
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(288u64)?)
     defer rnd.zeroize()
     let rv: [u8] = rnd.view_of()
     let salt = hx_copy_16(rv, 0u64)
@@ -342,14 +155,16 @@ pub fn vo_init(
     let k_epoch = hx_copy_32(rv, 168u64)
     let nonce24 = hx_copy_24(rv, 200u64)
     let wrap_ikm = hx_copy_32(rv, 224u64)
+    let rec_wrap_ikm = hx_copy_32(rv, 256u64)
     defer vo_wipe4(mut secret_key, mut genesis_nonce, mut dev_ed_seed, mut dev_kem_sk)
     defer db_crypto.wipe_bytes(mut rec_entropy)
     defer db_crypto.wipe_bytes(mut k_epoch)
     defer db_crypto.wipe_bytes(mut wrap_ikm)
+    defer db_crypto.wipe_bytes(mut rec_wrap_ikm)
 
     let rec_seed = try { db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
-    let rec_kem_sk = try { db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_seed)
+    let rec_kem_sk = try { db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_kem_sk)
     let rec_pk = db_crypto.ed25519_public(rec_seed)
     let rec_kem_pk = db_crypto.x25519_public(rec_kem_sk)
@@ -367,7 +182,8 @@ pub fn vo_init(
     if rec_dev_id == dev_id { fail .Crypto }
     let rec_rec = db_vault.DeviceRecord { device_id: rec_dev_id, role: db_vault.MemberRole.RecoveryRoot, ed_pk: rec_pk, kem_lr_pk: rec_kem_pk, active: true }
     let dev_rec = db_vault.DeviceRecord { device_id: dev_id, role: db_vault.MemberRole.Admin, ed_pk: dev_ed_pk, kem_lr_pk: dev_kem_pk, active: true }
-    let members: Vec<db_vault.DeviceRecord> = if hx_cmp_bytes32(rec_dev_id.bytes, dev_id.bytes) < 0 { [rec_rec, dev_rec] } else { [dev_rec, rec_rec] }
+    let rec_first: bool = hx_cmp_bytes32(rec_dev_id.bytes, dev_id.bytes) < 0
+    let members: Vec<db_vault.DeviceRecord> = if rec_first { [rec_rec, dev_rec] } else { [dev_rec, rec_rec] }
     let key_cmt = try { db_vault.epoch_key_commitment(k_epoch)? } catch { _ => fail .Vault }
     let manifest = db_vault.EpochManifest {
         version: db_vault.VAULT_VERSION, vault_id: vault_id, genesis_nonce: genesis_nonce,
@@ -375,25 +191,34 @@ pub fn vo_init(
         signer: rec_dev_id, sig: [0u8; 64],
     }
     let eid = try { db_vault.epoch_id(manifest)? } catch { _ => fail .Vault }
-    let wrapped = try {
+    let dev_wrapped = try {
         db_vault.epoch_wrap_key_x25519(vault_id, eid, dev_id, db_vault.EPOCH_PREKEY_LAST_RESORT, dev_kem_pk, k_epoch, wrap_ikm)?
     } catch { _ => fail .Vault }
-    manifest.wrapped_keys.push(wrapped)
+    let rec_wrapped = try {
+        db_vault.epoch_wrap_key_x25519(vault_id, eid, rec_dev_id, db_vault.EPOCH_PREKEY_LAST_RESORT, rec_kem_pk, k_epoch, rec_wrap_ikm)?
+    } catch { _ => fail .Vault }
+    if rec_first {
+        manifest.wrapped_keys.push(rec_wrapped)
+        manifest.wrapped_keys.push(dev_wrapped)
+    } else {
+        manifest.wrapped_keys.push(dev_wrapped)
+        manifest.wrapped_keys.push(rec_wrapped)
+    }
     try { db_vault.epoch_sign(mut manifest, rec_seed)? } catch { _ => fail .Vault }
     try { db_vault.epoch_verify_genesis(manifest, rec_pk)? } catch { _ => fail .Vault }
-    let manifest_bytes = vo_encode_manifest(manifest)?
+    let manifest_bytes = bt_encode_manifest(manifest)?
 
-    let sh = try { db_store.store_init(vault_dir)? } catch { err => fail hx_map_store_err(err) }
-    let manifest_hash = try { db_store.store_put_object(sh, manifest_bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
+    let init_sh = try { db_store.store_init(sh.root)? } catch { err => fail hx_map_store_err(err) }
+    let manifest_hash = try { db_store.store_put_object(init_sh, manifest_bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
     let head = db_store.LocalHead {
         version: db_store.STORE_VERSION, vault_id: vault_id, seq: 0u64, epoch_id: eid,
         pack_gen: 0u64, pack_digest: [0u8; 32], wal_seg: 0u64, wal_offset: 0u64,
         tips: [], signer: dev_id, sig: [0u8; 64],
     }
     try { db_store.head_sign(mut head, dev_ed_seed)? } catch { err => fail hx_map_store_err(err) }
-    try { db_store.store_write_head(sh, head)? } catch { err => fail hx_map_store_err(err) }
+    try { db_store.store_write_head(init_sh, head)? } catch { err => fail hx_map_store_err(err) }
 
-    let hdr = vo_build_header(vault_id, dev_id, eid, manifest_hash, rec_key_id, rec_pk, dev_ed_pk, dev_kem_pk, salt, kdf, nonce24)
+    let hdr = bt_build_header(vault_id, dev_id, eid, manifest_hash, rec_key_id, rec_pk, dev_ed_pk, dev_kem_pk, salt, kdf, nonce24)
     let plain = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_PLAIN_LEN)
     defer plain.zeroize()
     plain.push_bytes(dev_ed_seed)
@@ -408,7 +233,7 @@ pub fn vo_init(
     file_buf.push_bytes(hdr.view_of())
     hx_push_u32_le(mut file_buf, sealed.len().to_u32())
     file_buf.push_bytes(sealed.view_of())
-    vo_write_file_atomic(boot_path, file_buf.view_of())?
+    bt_write_file_atomic(boot_path, file_buf.view_of())?
 
     let vid_hex = hx_encode(vault_id.bytes)
     let did_hex = hx_encode(dev_id.bytes)
@@ -432,7 +257,8 @@ pub fn vo_unlock(
     defer pw_buf.zeroize()
     let sk: [u8; 32] = secret_key
     defer db_crypto.wipe_bytes(mut sk)
-    let boot = vo_read_bootstrap(vault_dir)?
+    let sh = vo_store_handle(vault_dir)?
+    let boot = vo_read_bootstrap(sh.root)?
     let k_unlock = vo_derive_unlock_key(pw_buf.view_of(), boot.salt, boot.kdf, sk)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     let plain_vec = try {
@@ -446,28 +272,24 @@ pub fn vo_unlock(
     let kem_sk = hx_copy_32(pv, 32u64)
     let k_epoch = hx_copy_32(pv, 64u64)
     let genesis_nonce = hx_copy_32(pv, 96u64)
+    errdefer vo_wipe4(mut ed_seed, mut kem_sk, mut k_epoch, mut genesis_nonce)
     if !db_crypto.ct_eq(db_crypto.ed25519_public(ed_seed), boot.device_ed_pk)
         || !db_crypto.ct_eq(db_crypto.x25519_public(kem_sk), boot.device_kem_pk) {
-        vo_wipe4(mut ed_seed, mut kem_sk, mut k_epoch, mut genesis_nonce)
         fail .Auth
     }
-    let sh = vo_store_handle(vault_dir)?
-    let manifest = try { vo_load_verified_genesis(sh, boot)? }
-    catch { err => { vo_wipe4(mut ed_seed, mut kem_sk, mut k_epoch, mut genesis_nonce); fail err } }
-    let cmt = try { db_vault.epoch_key_commitment(k_epoch)? }
-    catch { _ => { vo_wipe4(mut ed_seed, mut kem_sk, mut k_epoch, mut genesis_nonce); fail .Vault } }
+    let manifest = vo_load_verified_genesis(sh, boot)?
+    let cmt = try { db_vault.epoch_key_commitment(k_epoch)? } catch { _ => fail .Vault }
     if !db_crypto.ct_eq(cmt, manifest.key_cmt) || !db_crypto.ct_eq(genesis_nonce, manifest.genesis_nonce) {
-        vo_wipe4(mut ed_seed, mut kem_sk, mut k_epoch, mut genesis_nonce)
         fail .Corrupt
     }
-    UnlockedVault { bootstrap: boot, ed_seed: ed_seed, kem_sk: kem_sk, k_epoch: k_epoch, genesis_nonce: genesis_nonce }
-}
-
-pub fn vo_load_head(sh: db_store.StoreHandle, boot: Bootstrap) -> db_store.LocalHead needs { std.sys.Fs } fails { CliError } {
-    let opt = try { db_store.store_load_latest_head_checked(sh, boot.vault_id, boot.device_ed_pk, 0u64)? }
-    catch { err => fail hx_map_store_err(err) }
-    let Option.Some { value: head } = opt else { fail .Corrupt }
-    head
+    UnlockedVault {
+        bootstrap: boot,
+        manifest: manifest,
+        ed_seed: ed_seed,
+        kem_sk: kem_sk,
+        k_epoch: k_epoch,
+        genesis_nonce: genesis_nonce,
+    }
 }
 
 pub fn vo_read_wal_records(
@@ -486,8 +308,10 @@ pub fn vo_read_wal_records(
 }
 
 pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
-    let boot = vo_read_bootstrap(vault_dir)?
-    let head = vo_load_head(vo_store_handle(vault_dir)?, boot)?
+    let sh = vo_store_handle(vault_dir)?
+    let boot = vo_read_bootstrap(sh.root)?
+    let manifest = vo_load_verified_genesis(sh, boot)?
+    let head = vo_load_head_in_epoch(sh, boot, manifest)?
     let vid = hx_encode(boot.vault_id.bytes)
     let did = hx_encode(boot.device_id.bytes)
     let hseq: u64 = head.seq
@@ -502,17 +326,21 @@ pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
 }
 
 pub fn vo_verify(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
-    let boot = vo_read_bootstrap(vault_dir)?
     let sh = vo_store_handle(vault_dir)?
+    let boot = vo_read_bootstrap(sh.root)?
     let manifest = vo_load_verified_genesis(sh, boot)?
-    let head = vo_load_head(sh, boot)?
-    if head.epoch_id != boot.genesis_epoch_id { fail .Corrupt }
-    try { db_store.head_verify_in_epoch(head, manifest)? } catch { _ => fail .Corrupt }
+    let head = vo_load_head_in_epoch(sh, boot, manifest)?
     let records = vo_read_wal_records(sh, head)?
     let n: u64 = records.len()
+    let seen: Vec<[u8; 32]> = Vec.with_capacity<[u8; 32]>(n)
     for i in 0..n {
         if records[i].len() != 32u64 { fail .Corrupt }
-        let h = db_vault.BlobHash { bytes: hx_copy_32(records[i].view_of(), 0u64) }
+        let raw_h: [u8; 32] = hx_copy_32(records[i].view_of(), 0u64)
+        for s in 0..seen.len() {
+            if db_crypto.ct_eq(seen[s], raw_h) { fail .Corrupt }
+        }
+        seen.push(raw_h)
+        let h = db_vault.BlobHash { bytes: raw_h }
         let obj = try { db_store.store_get_object(sh, h)? }
         catch {
             err => if err == db_store.StoreError.NotFound || err == db_store.StoreError.Corrupt { fail .Corrupt }
@@ -522,4 +350,48 @@ pub fn vo_verify(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
     }
     let hseq: u64 = head.seq
     hx_write_out("ok (head_seq=$hseq wal_records=$n objects=$n)\n")?
+}
+
+pub fn vo_repair(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let boot = vo_read_bootstrap(sh.root)?
+    let lock_fd = vo_lock_vault(sh)?
+    let repaired: bool = false
+    let target_off: u64 = 0u64
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let manifest = vo_load_verified_genesis(sh, boot)?
+        let head = vo_load_head_in_epoch(sh, boot, manifest)?
+        target_off = head.wal_offset
+        let wal_file = db_store.wal_path(sh.root, 0u64)
+        let raw_opt: Option<Vec<u8>> = try {
+            Option.Some { value: bt_read_file_bounded(wal_file, db_store.WAL_MAX_SEGMENT_BYTES)? }
+        } catch {
+            err => if err == CliError.NotFound && target_off == 0u64 { Option.None }
+            else if err == CliError.NotFound { fail .Corrupt }
+            else { fail err }
+        }
+        if raw_opt is Option.Some { value: raw } {
+            let rv: [u8] = raw.view_of()
+            let file_size: u64 = rv.len()
+            if file_size < target_off { fail .Corrupt }
+            let committed = try { db_store.wal_scan_records(rv[0..target_off])? }
+            catch { err => fail hx_map_store_err(err) }
+            if committed.truncated || committed.valid_offset != target_off { fail .Corrupt }
+            let scan = try { db_store.wal_scan_records(rv)? }
+            catch { err => fail hx_map_store_err(err) }
+            if scan.valid_offset < target_off { fail .Corrupt }
+            if file_size > target_off || scan.valid_offset > target_off {
+                try { db_store.store_truncate_wal(sh, 0u64, target_off)? }
+                catch { err => fail hx_map_store_err(err) }
+                repaired = true
+            }
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+    if repaired {
+        hx_write_out("repaired (truncated WAL to $target_off)\n")?
+    } else {
+        hx_write_out("ok (no repair needed)\n")?
+    }
 }
