@@ -1,0 +1,151 @@
+/// Official and negative tests for draft-irtf-cfrg-xchacha (prefix `xcc_`).
+namespace db_crypto;
+
+priv fn xcc_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn xcc_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push(xcc_nibble(s.byte(i)) * 16u8 + xcc_nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn xcc_hex16(s: str) -> [u8; 16] {
+    let v = xcc_hex(s)
+    let out: [u8; 16] = [0; 16]
+    for i: u64 in 0..16 { out[i] = v[i] }
+    out
+}
+
+priv fn xcc_hex24(s: str) -> [u8; 24] {
+    let v = xcc_hex(s)
+    let out: [u8; 24] = [0; 24]
+    for i: u64 in 0..24 { out[i] = v[i] }
+    out
+}
+
+priv fn xcc_hex32(s: str) -> [u8; 32] {
+    let v = xcc_hex(s)
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = v[i] }
+    out
+}
+
+test "xcc_hchacha20 matches draft-irtf-cfrg-xchacha section 2.2.1 vector" {
+    let key = xcc_hex32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let nonce = xcc_hex16("000000090000004a0000000031415927")
+    let want = xcc_hex32("82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc")
+    let got = hchacha20(key, nonce)?
+    assert ct_eq(got, want)
+}
+
+test "xcc_xchacha20_poly1305 matches draft section A.3.1 vector" {
+    let key = xcc_hex32("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = xcc_hex24("404142434445464748494a4b4c4d4e4f5051525354555657")
+    let aad = xcc_hex("50515253c0c1c2c3c4c5c6c7")
+    let plain: [u8] = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let want = xcc_hex("bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49")
+
+    let sealed = xchacha20_poly1305_seal(key, nonce, aad.view_of(), plain)?
+    assert ct_eq(sealed.view_of(), want.view_of())
+
+    let opened = xchacha20_poly1305_open(key, nonce, aad.view_of(), sealed.view_of())?
+    assert ct_eq(opened.view_of(), plain)
+}
+
+test "xcc_xchacha20_poly1305 round-trips empty plaintext and AAD" {
+    let key = xcc_hex32("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let nonce = xcc_hex24("404142434445464748494a4b4c4d4e4f5051525354555657")
+    let empty: [u8] = b""
+    let sealed = xchacha20_poly1305_seal(key, nonce, empty, empty)?
+    assert sealed.len() == 16
+    let opened = xchacha20_poly1305_open(key, nonce, empty, sealed.view_of())?
+    assert opened.len() == 0
+
+    let aad: [u8] = b"additional data"
+    let msg: [u8] = b"hello"
+    let sealed2 = xchacha20_poly1305_seal(key, nonce, aad, msg)?
+    assert sealed2.len() == 21
+    let opened2 = xchacha20_poly1305_open(key, nonce, aad, sealed2.view_of())?
+    assert ct_eq(opened2.view_of(), msg)
+}
+
+test "xcc_xchacha20_poly1305 rejects tampered inputs and short sealed data" {
+    let key = xcc_hex32("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = xcc_hex24("404142434445464748494a4b4c4d4e4f5051525354555657")
+    let aad = xcc_hex("50515253c0c1c2c3c4c5c6c7")
+    let plain: [u8] = b"tamper check"
+    let sealed = xchacha20_poly1305_seal(key, nonce, aad.view_of(), plain)?
+    let sv = sealed.view_of()
+
+    // Tampered ciphertext.
+    let bad_ct = sealed.clone()
+    bad_ct.set(0, bad_ct[0] ^ 1u8)?
+    let ct_rejected: bool = try {
+        let _ = xchacha20_poly1305_open(key, nonce, aad.view_of(), bad_ct.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert ct_rejected
+
+    // Tampered tag.
+    let bad_tag = sealed.clone()
+    let last = bad_tag.len() - 1
+    bad_tag.set(last, bad_tag[last] ^ 1u8)?
+    let tag_rejected: bool = try {
+        let _ = xchacha20_poly1305_open(key, nonce, aad.view_of(), bad_tag.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert tag_rejected
+
+    // Tampered AAD.
+    let bad_aad = aad.clone()
+    bad_aad.set(0, bad_aad[0] ^ 1u8)?
+    let aad_rejected: bool = try {
+        let _ = xchacha20_poly1305_open(key, nonce, bad_aad.view_of(), sv)?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert aad_rejected
+
+    // Tampered nonce.
+    let bad_nonce: [u8; 24] = nonce
+    bad_nonce[0] = bad_nonce[0] ^ 1u8
+    let nonce_rejected: bool = try {
+        let _ = xchacha20_poly1305_open(key, bad_nonce, aad.view_of(), sv)?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert nonce_rejected
+
+    // Tampered key.
+    let bad_key: [u8; 32] = key
+    bad_key[0] = bad_key[0] ^ 1u8
+    let key_rejected: bool = try {
+        let _ = xchacha20_poly1305_open(bad_key, nonce, aad.view_of(), sv)?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert key_rejected
+
+    // Truncated sealed data (< 16 bytes) and exact 16-byte tag-only mismatch handling.
+    let empty: [u8] = b""
+    let short_rejected: bool = try {
+        let _ = xchacha20_poly1305_open(key, nonce, empty, sv[0..15])?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert short_rejected
+}

@@ -1,38 +1,351 @@
-/// Official BLAKE3 (Wave 1a hole `blake3`, prefix `b3_`).
+/// BLAKE3 (official spec, prefix `b3_`).
 /// See `INTERFACE.md` §2.5.
 namespace db_crypto;
 
-// TODO(wave-1a): implement BLAKE3 default 32-byte hash.
+/// BLAKE3 IV words (same as SHA-256).
+priv const b3_iv: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+]
+
+priv const b3_chunk_start: u32 = 1
+priv const b3_chunk_end: u32 = 2
+priv const b3_parent: u32 = 4
+priv const b3_root: u32 = 8
+priv const b3_keyed_hash: u32 = 16
+priv const b3_derive_key_context: u32 = 32
+priv const b3_derive_key_material: u32 = 64
+
+/// Zeroes a word slice with opaque stores and read-back so LLVM cannot DSE the wipe.
+priv fn b3_wipe_words(mut w: [u32]) {
+    for i: u64 in 0..w.len { w[i] = 0u32.black_box() }
+    let seen: u32 = 0
+    for i: u64 in 0..w.len { seen = seen | w[i.black_box()] }
+    let _kept: u32 = seen.black_box()
+}
+
+/// Internal chaining/output words for one BLAKE3 node.
+@derive(Copy)
+priv struct b3_output {
+    input_cv: [u32; 8],
+    block_words: [u32; 16],
+    counter: u64,
+    block_len: u32,
+    flags: u32,
+}
+
+priv fn b3_wipe_output(mut o: b3_output) {
+    b3_wipe_words(mut o.input_cv)
+    b3_wipe_words(mut o.block_words)
+}
+
+priv fn b3_iv_words() -> [u32; 8] {
+    let w: [u32; 8] = [0; 8]
+    for i: u64 in 0..8 { w[i] = b3_iv[i] }
+    w
+}
+
+@inline
+priv fn b3_word_byte(w: u32, i: u64) -> u8 {
+    ((w >> (i * 8).to_u32()) & 0xff).to_u8()
+}
+
+/// The BLAKE3 quarter-round mixing one message word pair into state x.
+@inline
+priv fn b3_g(mut s: [u32; 16], a: u64, b: u64, c: u64, d: u64, mx: u32, my: u32) {
+    s[a] = s[a].wrapping_add(s[b]).wrapping_add(mx)
+    s[d] = (s[d] ^ s[a]).rotate_right(16)
+    s[c] = s[c].wrapping_add(s[d])
+    s[b] = (s[b] ^ s[c]).rotate_right(12)
+    s[a] = s[a].wrapping_add(s[b]).wrapping_add(my)
+    s[d] = (s[d] ^ s[a]).rotate_right(8)
+    s[c] = s[c].wrapping_add(s[d])
+    s[b] = (s[b] ^ s[c]).rotate_right(7)
+}
+
+/// Full 7-round BLAKE3 compression, returning all 16 state words.
+priv fn b3_compress(cv: [u32; 8], block: [u32; 16], counter: u64, block_len: u32, flags: u32) -> [u32; 16] {
+    let s: [u32; 16] = [0; 16]
+    let m: [u32; 16] = [0; 16]
+    for i: u64 in 0..8 { s[i] = cv[i] }
+    for i: u64 in 0..4 { s[8 + i] = b3_iv[i] }
+    s[12] = (counter & 0xffff_ffff).to_u32()
+    s[13] = (counter >> 32).to_u32()
+    s[14] = block_len
+    s[15] = flags
+    for i: u64 in 0..16 { m[i] = block[i] }
+    for _ in 0..7 {
+        b3_g(mut s, 0, 4, 8, 12, m[0], m[1])
+        b3_g(mut s, 1, 5, 9, 13, m[2], m[3])
+        b3_g(mut s, 2, 6, 10, 14, m[4], m[5])
+        b3_g(mut s, 3, 7, 11, 15, m[6], m[7])
+        b3_g(mut s, 0, 5, 10, 15, m[8], m[9])
+        b3_g(mut s, 1, 6, 11, 12, m[10], m[11])
+        b3_g(mut s, 2, 7, 8, 13, m[12], m[13])
+        b3_g(mut s, 3, 4, 9, 14, m[14], m[15])
+        let p: [u32; 16] = [
+            m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13],
+            m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8],
+        ]
+        for i: u64 in 0..16 { m[i] = p[i] }
+        b3_wipe_words(mut p)
+    }
+    let out: [u32; 16] = [0; 16]
+    for i: u64 in 0..8 {
+        out[i] = s[i] ^ s[i + 8]
+        out[i + 8] = s[i + 8] ^ cv[i]
+    }
+    b3_wipe_words(mut s)
+    b3_wipe_words(mut m)
+    out
+}
+
+/// Loads one zero-padded 64-byte block into sixteen little-endian words.
+priv fn b3_block_words_at(src: [u8], off: u64, blen: u64, mut out: [u32; 16]) {
+    let buf: [u8; 64] = [0; 64]
+    let n = std.num.min<u64>(blen, 64)
+    for i: u64 in 0..n { buf[i] = src[off + i] }
+    for i: u64 in 0..16 { out[i] = std.bytes.load_u32_le(buf, i * 4) }
+    wipe_bytes(mut buf)
+}
+
+/// Chaining value of one complete chunk (1..=1024 bytes), honoring start/end flags.
+priv fn b3_chunk_cv(key: [u32; 8], key_flags: u32, data: [u8], off: u64, clen: u64, counter: u64) -> [u32; 8] {
+    let cv: [u32; 8] = [0; 8]
+    for i: u64 in 0..8 { cv[i] = key[i] }
+    let blocks: u64 = (clen + 63) / 64
+    for b: u64 in 0..blocks {
+        let blen = std.num.min<u64>(64, clen - 64 * b)
+        let start: u32 = if b == 0 { b3_chunk_start } else { 0 }
+        let endf: u32 = if b == blocks - 1 { b3_chunk_end } else { 0 }
+        let flags: u32 = key_flags | start | endf
+        let bw: [u32; 16] = [0; 16]
+        b3_block_words_at(data, off + 64 * b, blen, mut bw)
+        let w = b3_compress(cv, bw, counter, blen.to_u32(), flags)
+        for i: u64 in 0..8 { cv[i] = w[i] }
+        b3_wipe_words(mut w)
+        b3_wipe_words(mut bw)
+    }
+    cv
+}
+
+/// Final-block output descriptor for one chunk (an empty input is a zero-length final block).
+priv fn b3_chunk_output(key: [u32; 8], key_flags: u32, data: [u8], off: u64, clen: u64, counter: u64) -> b3_output {
+    let cv: [u32; 8] = [0; 8]
+    for i: u64 in 0..8 { cv[i] = key[i] }
+    let blocks: u64 = if clen == 0 { 1 } else { (clen + 63) / 64 }
+    let final_cv: [u32; 8] = [0; 8]
+    let final_bw: [u32; 16] = [0; 16]
+    let final_blen: u32 = 0
+    let final_flags: u32 = 0
+    for b: u64 in 0..blocks {
+        let blen: u64 = if clen == 0 { 0 } else { std.num.min<u64>(64, clen - 64 * b) }
+        let start: u32 = if b == 0 { b3_chunk_start } else { 0 }
+        let endf: u32 = if b == blocks - 1 { b3_chunk_end } else { 0 }
+        let flags: u32 = key_flags | start | endf
+        let bw: [u32; 16] = [0; 16]
+        b3_block_words_at(data, off + 64 * b, blen, mut bw)
+        if b == blocks - 1 {
+            for i: u64 in 0..8 { final_cv[i] = cv[i] }
+            for i: u64 in 0..16 { final_bw[i] = bw[i] }
+            final_blen = blen.to_u32()
+            final_flags = flags
+        } else {
+            let w = b3_compress(cv, bw, counter, blen.to_u32(), flags)
+            for i: u64 in 0..8 { cv[i] = w[i] }
+            b3_wipe_words(mut w)
+        }
+        b3_wipe_words(mut bw)
+    }
+    let result = b3_output {
+        input_cv: final_cv,
+        block_words: final_bw,
+        counter: counter,
+        block_len: final_blen,
+        flags: final_flags,
+    }
+    b3_wipe_words(mut cv)
+    b3_wipe_words(mut final_cv)
+    b3_wipe_words(mut final_bw)
+    result
+}
+
+/// Extracts the chaining value of an output describing a compressed node.
+priv fn b3_output_cv(mut o: b3_output) -> [u32; 8] {
+    let w = b3_compress(o.input_cv, o.block_words, o.counter, o.block_len, o.flags)
+    let cv: [u32; 8] = [0; 8]
+    for i: u64 in 0..8 { cv[i] = w[i] }
+    b3_wipe_words(mut w)
+    b3_wipe_output(mut o)
+    cv
+}
+
+/// Parent node chaining value: left CV || right CV, one block, PARENT flag.
+priv fn b3_parent_cv(key: [u32; 8], left: [u32; 8], right: [u32; 8], key_flags: u32) -> [u32; 8] {
+    let bw: [u32; 16] = [0; 16]
+    for i: u64 in 0..8 {
+        bw[i] = left[i]
+        bw[8 + i] = right[i]
+    }
+    let w = b3_compress(key, bw, 0, 64, key_flags | b3_parent)
+    let cv: [u32; 8] = [0; 8]
+    for i: u64 in 0..8 { cv[i] = w[i] }
+    b3_wipe_words(mut w)
+    b3_wipe_words(mut bw)
+    cv
+}
+
+/// Parent node output descriptor: left CV || right CV, one block, PARENT flag.
+priv fn b3_parent_output(key: [u32; 8], left: [u32; 8], right: [u32; 8], key_flags: u32) -> b3_output {
+    let bw: [u32; 16] = [0; 16]
+    for i: u64 in 0..8 {
+        bw[i] = left[i]
+        bw[8 + i] = right[i]
+    }
+    b3_output {
+        input_cv: key,
+        block_words: bw,
+        counter: 0,
+        block_len: 64,
+        flags: key_flags | b3_parent,
+    }
+}
+
+/// Expands a root output into arbitrary-length bytes with the 64-bit LE output counter.
+priv fn b3_root_bytes(o: b3_output, mut out: [u8]) {
+    if out.len == 0 { return () }
+    let nblocks: u64 = (out.len + 63) / 64
+    for bi: u64 in 0..nblocks {
+        let w = b3_compress(o.input_cv, o.block_words, bi, o.block_len, o.flags | b3_root)
+        let base: u64 = 64 * bi
+        let take = std.num.min<u64>(64, out.len - base)
+        for j: u64 in 0..take {
+            out[base + j] = b3_word_byte(w[j >> 2], j & 3)
+        }
+        b3_wipe_words(mut w)
+    }
+}
+
+/// Core BLAKE3 over a caller-supplied root key and base flags, writing XOF bytes into out.
+/// Wipes key and all working state before returning.
+priv fn b3_hash_into(mut key: [u32; 8], key_flags: u32, data: [u8], mut out: [u8]) {
+    if out.len == 0 {
+        b3_wipe_words(mut key)
+        return ()
+    }
+    if data.len == 0 {
+        let o = b3_chunk_output(key, key_flags, data, 0, 0, 0)
+        b3_root_bytes(o, mut out)
+        b3_wipe_output(mut o)
+        b3_wipe_words(mut key)
+        return ()
+    }
+    let num_chunks: u64 = (data.len + 1023) / 1024
+    let stack: [u32; 432] = [0; 432]
+    let stack_len: u64 = 0
+    let total: u64 = 0
+    for ci: u64 in 0..num_chunks - 1 {
+        let cv = b3_chunk_cv(key, key_flags, data, ci * 1024, 1024, ci)
+        for i: u64 in 0..8 { stack[8 * stack_len + i] = cv[i] }
+        stack_len += 1
+        total += 1
+        while (total & 1) == 0 {
+            let left: [u32; 8] = [0; 8]
+            let right: [u32; 8] = [0; 8]
+            for i: u64 in 0..8 {
+                right[i] = stack[8 * (stack_len - 1) + i]
+                left[i] = stack[8 * (stack_len - 2) + i]
+            }
+            stack_len -= 2
+            let pcv = b3_parent_cv(key, left, right, key_flags)
+            for i: u64 in 0..8 { stack[8 * stack_len + i] = pcv[i] }
+            stack_len += 1
+            total = total >> 1
+            b3_wipe_words(mut left)
+            b3_wipe_words(mut right)
+            b3_wipe_words(mut pcv)
+        }
+        b3_wipe_words(mut cv)
+    }
+    let last: u64 = num_chunks - 1
+    let off: u64 = last * 1024
+    let clen: u64 = data.len - off
+    let o = b3_chunk_output(key, key_flags, data, off, clen, last)
+    while stack_len > 0 {
+        stack_len -= 1
+        let left: [u32; 8] = [0; 8]
+        for i: u64 in 0..8 { left[i] = stack[8 * stack_len + i] }
+        let right = b3_output_cv(mut o)
+        o = b3_parent_output(key, left, right, key_flags)
+        b3_wipe_words(mut left)
+        b3_wipe_words(mut right)
+    }
+    b3_root_bytes(o, mut out)
+    b3_wipe_output(mut o)
+    b3_wipe_words(mut stack)
+    b3_wipe_words(mut key)
+}
+
+/// Parses 32 key bytes as eight little-endian words.
+priv fn b3_words_from_32(bytes: [u8; 32]) -> [u32; 8] {
+    let w: [u32; 8] = [0; 8]
+    for i: u64 in 0..8 { w[i] = std.bytes.load_u32_le(bytes, i * 4) }
+    w
+}
+
+/// Derives the context key and hashes material into out (DERIVE_KEY_MATERIAL).
+priv fn b3_derive_key_into(context: str, material: [u8], mut out: [u8]) {
+    let ctx_bytes = std.text.to_bytes(context)
+    let ctx_hash: [u8; 32] = [0; 32]
+    let iv = b3_iv_words()
+    b3_hash_into(mut iv, b3_derive_key_context, ctx_bytes.view_of(), mut ctx_hash)
+    let ck = b3_words_from_32(ctx_hash)
+    wipe_bytes(mut ctx_hash)
+    b3_hash_into(mut ck, b3_derive_key_material, material, mut out)
+}
+
+/// Default 32-byte BLAKE3 digest.
 pub fn blake3_hash(data: [u8]) -> [u8; 32] fails { CryptoError } {
-    let _ = data
-    fail .Unwired
+    let key = b3_iv_words()
+    let out: [u8; 32] = [0; 32]
+    b3_hash_into(mut key, 0, data, mut out)
+    out
 }
 
-// TODO(wave-1a): implement BLAKE3 XOF hash.
+/// BLAKE3 XOF: arbitrary-length output (out_len == 0 yields an empty Vec).
 pub fn blake3_hash_xof(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
-    let _ = data
-    let _ = out_len
-    fail .Unwired
+    if out_len == 0 { return [] }
+    let buf = std.bytes.Bytes.zeroed(out_len)
+    {
+        let dst: [u8] = buf.slice_mut(0, out_len)
+        let key = b3_iv_words()
+        b3_hash_into(mut key, 0, data, mut dst)
+    }
+    buf.into_vec()
 }
 
-// TODO(wave-1a): implement BLAKE3 keyed 32-byte hash.
+/// Keyed BLAKE3 (KEYED_HASH flag, little-endian key words).
 pub fn blake3_keyed(key: [u8; 32], data: [u8]) -> [u8; 32] fails { CryptoError } {
-    let _ = key
-    let _ = data
-    fail .Unwired
+    let kw = b3_words_from_32(key)
+    let out: [u8; 32] = [0; 32]
+    b3_hash_into(mut kw, b3_keyed_hash, data, mut out)
+    out
 }
 
-// TODO(wave-1a): implement BLAKE3 derive_key (32-byte output).
+/// BLAKE3 derive_key with a UTF-8 context string (32-byte output).
 pub fn blake3_derive_key(context: str, material: [u8]) -> [u8; 32] fails { CryptoError } {
-    let _ = context
-    let _ = material
-    fail .Unwired
+    let out: [u8; 32] = [0; 32]
+    b3_derive_key_into(context, material, mut out)
+    out
 }
 
-// TODO(wave-1a): implement BLAKE3 derive_key XOF.
+/// BLAKE3 derive_key XOF: arbitrary-length output (out_len == 0 yields an empty Vec).
 pub fn blake3_derive_key_xof(context: str, material: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
-    let _ = context
-    let _ = material
-    let _ = out_len
-    fail .Unwired
+    if out_len == 0 { return [] }
+    let buf = std.bytes.Bytes.zeroed(out_len)
+    {
+        let dst: [u8] = buf.slice_mut(0, out_len)
+        b3_derive_key_into(context, material, mut dst)
+    }
+    buf.into_vec()
 }

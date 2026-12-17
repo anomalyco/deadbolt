@@ -2,20 +2,77 @@
 /// Matches Rust `deadbolt_core::v2::crypto`; see `INTERFACE.md` §3.2.
 namespace db_core;
 
-// TODO(wave-1a): implement canonical Padmé padded length (floor 256, incl. 4-byte length prefix).
+priv const pdm_U32_MAX: u64 = 0xffff_ffff
+
+/// Floor(log2(x)) for x >= 1, computed without host intrinsics.
+priv fn pdm_ilog2(x: u64) -> u64 {
+    let v = x
+    let n: u64 = 0
+    while v > 1 {
+        v >>= 1
+        n += 1
+    }
+    n
+}
+
+/// Canonical Padmé padded length (floor 256, including the 4-byte length prefix).
 pub fn padme_padded_len(len: u64) -> u64 fails { CoreError } {
-    let _ = len
-    fail .Unwired
+    if len > pdm_U32_MAX {
+        fail .InvalidParam
+    }
+    let raw: u64 = len + 4
+    if raw <= PADME_FLOOR {
+        return PADME_FLOOR
+    }
+    let e: u64 = pdm_ilog2(raw)
+    let s: u64 = pdm_ilog2(e) + 1
+    let mask: u64 = (1u64 << (e - s)) - 1
+    (raw + mask) & ~mask
 }
 
-// TODO(wave-1a): implement Padmé padding: u32_be(plain.len) || plain || 0x00*.
+/// Padmé padding: `u32_be(plain.len) || plain || 0x00*`.
 pub fn padme_pad(plain: [u8]) -> Vec<u8> fails { CoreError } {
-    let _ = plain
-    fail .Unwired
+    let total: u64 = padme_padded_len(plain.len())?
+    let len32: u32 = plain.len().to_u32()
+    let out: Vec<u8> = Vec.with_capacity(total)
+    out.push(((len32 >> 24) & 0xff).to_u8())
+    out.push(((len32 >> 16) & 0xff).to_u8())
+    out.push(((len32 >> 8) & 0xff).to_u8())
+    out.push((len32 & 0xff).to_u8())
+    out.push_bytes(plain)
+    while out.len() < total {
+        out.push(0u8)
+    }
+    out
 }
 
-// TODO(wave-1a): implement canonical Padmé unpadding, rejecting short/wrong-len/non-zero pad bytes.
+/// Canonical Padmé unpadding, rejecting short/wrong-len/non-zero pad bytes.
 pub fn padme_unpad(padded: [u8]) -> Vec<u8> fails { CoreError } {
-    let _ = padded
-    fail .Unwired
+    if padded.len() < PADME_FLOOR {
+        fail .InvalidPadding
+    }
+    let pt_len: u64 = (padded[0].to_u64() << 24)
+        | (padded[1].to_u64() << 16)
+        | (padded[2].to_u64() << 8)
+        | padded[3].to_u64()
+    let expected: u64 = try { padme_padded_len(pt_len)? } catch {
+        _ => fail .InvalidPadding
+    }
+    if padded.len() != expected {
+        fail .InvalidPadding
+    }
+    let end: u64 = 4 + pt_len
+    if end > padded.len() {
+        fail .InvalidPadding
+    }
+    let i: u64 = end
+    while i < padded.len() {
+        if padded[i] != 0u8 {
+            fail .InvalidPadding
+        }
+        i += 1
+    }
+    let out: Vec<u8> = Vec.with_capacity(pt_len)
+    out.push_bytes(padded[4..end])
+    out
 }

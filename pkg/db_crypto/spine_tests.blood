@@ -1,4 +1,4 @@
-/// Wave 0 tests for `db_crypto` spine wrappers and `.Unwired` stub negative controls.
+/// Tests for `db_crypto` spine wrappers and Wave 1a wired smoke checks.
 namespace db_crypto;
 
 priv fn sp_nibble(c: u8) -> u8 {
@@ -36,19 +36,7 @@ priv fn sp_hex64(s: str) -> [u8; 64] {
     out
 }
 
-priv fn sp_is_unwired_vec(res: Result<Vec<u8>, CryptoError>) -> bool {
-    match res {
-        Result.Err { error } => error == CryptoError.Unwired,
-        Result.Ok { .. } => false,
-    }
-}
 
-priv fn sp_is_unwired_32(res: Result<[u8; 32], CryptoError>) -> bool {
-    match res {
-        Result.Err { error } => error == CryptoError.Unwired,
-        Result.Ok { .. } => false,
-    }
-}
 
 test "sp_sha256 matches FIPS 180-4 empty and abc vectors" {
     let empty: [u8] = b""
@@ -213,20 +201,26 @@ test "sp_ct_eq wipe_bytes and argon2_default" {
     assert p.lanes == 1
 }
 
-// Wave 0 negative controls: remove each assertion as its Wave 1a hole lands.
-test "sp_unwired_stubs_fail_with_unwired" {
+// Wave 1a wired smoke check: every previously-stubbed primitive now succeeds on valid input.
+test "sp_wave1a_primitives_wired" {
     let msg: [u8] = b"abc"
-    let key: [u8; 32] = [0; 32]
-    let nonce16: [u8; 16] = [0; 16]
-    let nonce24: [u8; 24] = [0; 24]
-    let salt: [u8; 16] = [1; 16]
+    let key: [u8; 32] = [0x42; 32]
+    let nonce16: [u8; 16] = [0x11; 16]
+    let nonce24: [u8; 24] = [0x22; 24]
+    let salt: [u8; 16] = [0x01; 16]
     let empty: [u8] = b""
+    let fast = Argon2Params { mem_kib: 32, time_cost: 1, lanes: 1 }
 
-    assert sp_is_unwired_vec(try blake2b_hash(msg, 32))
-    assert sp_is_unwired_vec(try blake2b_keyed(key, msg, 32))
-    assert sp_is_unwired_32(try blake3_hash(msg))
-    assert sp_is_unwired_32(try blake3_derive_key("ctx", msg))
-    assert sp_is_unwired_32(try hchacha20(key, nonce16))
-    assert sp_is_unwired_vec(try xchacha20_poly1305_seal(key, nonce24, empty, msg))
-    assert sp_is_unwired_vec(try argon2id_derive(argon2_default(), msg, salt, empty, empty, 32))
+    let b2 = try blake2b_hash(msg, 32)
+    assert match b2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+    let b3 = try blake3_hash(msg)
+    assert match b3 { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+    let b3k = try blake3_derive_key("deadbolt-smoke", msg)
+    assert match b3k { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+    let hc = try hchacha20(key, nonce16)
+    assert match hc { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+    let sealed = try xchacha20_poly1305_seal(key, nonce24, empty, msg)
+    assert match sealed { Result.Ok { value: v } => v.len() == 19, Result.Err { error: _ } => false }
+    let a2 = try argon2id_derive(fast, msg, salt, empty, empty, 32)
+    assert match a2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
 }

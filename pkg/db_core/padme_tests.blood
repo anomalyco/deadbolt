@@ -1,0 +1,248 @@
+/// Wave 1a tests for Padmé padding (`padme`, prefix `pdm_`).
+namespace db_core;
+
+priv fn pdm_is_invalid_padding_len(len: u64) -> bool {
+    let got: bool = try {
+        let _ = padme_padded_len(len)?
+        false
+    } catch {
+        err => err == CoreError.InvalidParam
+    }
+    got
+}
+
+priv fn pdm_is_invalid_padding(res: Result<Vec<u8>, CoreError>) -> bool {
+    match res {
+        Result.Err { error } => error == CoreError.InvalidPadding,
+        Result.Ok { .. } => false,
+    }
+}
+
+priv fn pdm_vec_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+test "pdm_boundary_lengths_match_rust_oracle" {
+    let lens: [u64; 16] = [
+        0, 1, 251, 252, 253, 255, 256, 257,
+        300, 301, 500, 512, 1000, 1020, 1024, 4096,
+    ]
+    let wants: [u64; 16] = [
+        256, 256, 256, 256, 272, 272, 272, 272,
+        304, 320, 512, 544, 1024, 1024, 1088, 4352,
+    ]
+    let idx: u64 = 0
+    while idx < 16 {
+        assert padme_padded_len(lens[idx])? == wants[idx]
+        idx += 1
+    }
+    assert padme_padded_len(5000)? == 5120
+    assert padme_padded_len(65536)? == 67584
+    assert padme_padded_len(1048576)? == 1081344
+    assert padme_padded_len(1000000)? == 1015808
+    // Maximum permitted plaintext length still fits in u64 and pads canonically.
+    let max_padded: u64 = padme_padded_len(4294967295)?
+    assert max_padded >= 4294967295 + 4
+    assert max_padded % 67108864 == 0
+    // Lengths above u32::MAX are rejected.
+    assert pdm_is_invalid_padding_len(4294967296)
+    assert pdm_is_invalid_padding_len(4294967297)
+    assert pdm_is_invalid_padding_len(1 << 40)
+    assert pdm_is_invalid_padding_len(0xffff_ffff_ffff_ffff)
+}
+
+test "pdm_overhead_bounded_above_floor" {
+    let boundary: [u64; 9] = [252, 253, 256, 512, 1020, 1024, 4096, 65536, 1048576]
+    for len in boundary {
+        let raw: u64 = len + 4
+        let padded: u64 = padme_padded_len(len)?
+        assert padded >= raw
+        if raw > PADME_FLOOR {
+            let over: u64 = padded - raw
+            assert over * 100 <= raw * 12
+        }
+    }
+    // Every length just above the floor must actually pad sometimes and stay within 12%.
+    let padded_some: u64 = 0
+    let len: u64 = 253
+    while len < 20000 {
+        let raw: u64 = len + 4
+        let padded: u64 = padme_padded_len(len)?
+        assert padded >= raw
+        assert (padded - raw) * 100 <= raw * 12
+        if padded > raw {
+            padded_some += 1
+        }
+        len += 1
+    }
+    assert padded_some > 15000
+}
+
+test "pdm_pad_layout_and_round_trip_small" {
+    let msg: [u8] = b"hi"
+    let padded: Vec<u8> = padme_pad(msg)?
+    assert padded.len() == 256
+    assert padded[0] == 0u8
+    assert padded[1] == 0u8
+    assert padded[2] == 0u8
+    assert padded[3] == 2u8
+    assert padded[4] == 104u8
+    assert padded[5] == 105u8
+    let i: u64 = 6
+    while i < 256 {
+        assert padded[i] == 0u8
+        i += 1
+    }
+    let out: Vec<u8> = padme_unpad(padded.view_of())?
+    assert pdm_vec_eq(out.view_of(), msg)
+
+    let empty: [u8] = b""
+    let empty_padded: Vec<u8> = padme_pad(empty)?
+    assert empty_padded.len() == 256
+    assert empty_padded[0] == 0u8
+    assert empty_padded[1] == 0u8
+    assert empty_padded[2] == 0u8
+    assert empty_padded[3] == 0u8
+    let empty_out: Vec<u8> = padme_unpad(empty_padded.view_of())?
+    assert empty_out.len() == 0
+}
+
+test "pdm_round_trip_0_to_4096_and_boundaries" {
+    let len: u64 = 0
+    while len <= 4096 {
+        let plain: Vec<u8> = Vec.with_capacity(len)
+        let i: u64 = 0
+        while i < len {
+            plain.push(((i * 31 + len) & 0xff).to_u8())
+            i += 1
+        }
+        let padded: Vec<u8> = padme_pad(plain.view_of())?
+        let want_len: u64 = padme_padded_len(len)?
+        assert padded.len() == want_len
+        let pt_len: u64 = (padded[0].to_u64() << 24)
+            | (padded[1].to_u64() << 16)
+            | (padded[2].to_u64() << 8)
+            | padded[3].to_u64()
+        assert pt_len == len
+        // Padding tail is all zero.
+        let k: u64 = 4 + len
+        while k < padded.len() {
+            assert padded[k] == 0u8
+            k += 1
+        }
+        let out: Vec<u8> = padme_unpad(padded.view_of())?
+        assert pdm_vec_eq(out.view_of(), plain.view_of())
+        len += 1
+    }
+    // Larger boundaries including exact 65536 and 1048576-ish lengths.
+    let big_lens: [u64; 6] = [4097, 8192, 65536, 100000, 65535, 1048576]
+    for blen in big_lens {
+        let plain: Vec<u8> = Vec.with_capacity(blen)
+        let i: u64 = 0
+        while i < blen {
+            plain.push(((i * 131 + 7) & 0xff).to_u8())
+            i += 1
+        }
+        let padded: Vec<u8> = padme_pad(plain.view_of())?
+        assert padded.len() == padme_padded_len(blen)?
+        let out: Vec<u8> = padme_unpad(padded.view_of())?
+        assert pdm_vec_eq(out.view_of(), plain.view_of())
+    }
+}
+
+test "pdm_unpad_rejects_short_and_noncanonical_lengths" {
+    let short0: [u8] = b""
+    let short1: [u8] = [0u8]
+    let short255: [u8; 255] = [0; 255]
+    assert pdm_is_invalid_padding(try padme_unpad(short0))
+    assert pdm_is_invalid_padding(try padme_unpad(short1))
+    assert pdm_is_invalid_padding(try padme_unpad(short255))
+
+    // Over-padded: valid 256-byte pad plus one zero byte.
+    let over: Vec<u8> = padme_pad(b"hi")?
+    over.push(0u8)
+    assert pdm_is_invalid_padding(try padme_unpad(over.view_of()))
+
+    // Under-padded / truncated: a canonical 304-byte pad with one byte removed.
+    let plain: Vec<u8> = Vec.with_capacity(300)
+    let i: u64 = 0
+    while i < 300 {
+        plain.push((i & 0xff).to_u8())
+        i += 1
+    }
+    let padded: Vec<u8> = padme_pad(plain.view_of())?
+    assert padded.len() == 304
+    let short: Vec<u8> = Vec.with_capacity(303)
+    short.push_bytes(padded.view_of()[0..303])
+    assert pdm_is_invalid_padding(try padme_unpad(short.view_of()))
+    // Add an extra zero byte to a 304-byte pad: non-canonical length.
+    let over2: Vec<u8> = padded.clone()
+    over2.push(0u8)
+    assert pdm_is_invalid_padding(try padme_unpad(over2.view_of()))
+
+    // Wrong declared length inside a 256-byte buffer: claims 253 (needs 272).
+    let wrong_hdr: Vec<u8> = Vec.with_capacity(256)
+    wrong_hdr.push(0u8)
+    wrong_hdr.push(0u8)
+    wrong_hdr.push(0u8)
+    wrong_hdr.push(253u8)
+    let z: u64 = 0
+    while z < 252 {
+        wrong_hdr.push(0u8)
+        z += 1
+    }
+    assert pdm_is_invalid_padding(try padme_unpad(wrong_hdr.view_of()))
+
+    // Declared length longer than the buffer.
+    let too_long: [u8; 256] = [0; 256]
+    too_long[2] = 0x01
+    too_long[3] = 0x2c
+    assert pdm_is_invalid_padding(try padme_unpad(too_long))
+
+    // Declared u32::MAX cannot match a 256-byte buffer.
+    let huge: [u8; 256] = [0xff; 256]
+    huge[0] = 0xff
+    huge[1] = 0xff
+    huge[2] = 0xff
+    huge[3] = 0xff
+    assert pdm_is_invalid_padding(try padme_unpad(huge))
+}
+
+test "pdm_unpad_rejects_nonzero_padding_bytes" {
+    // Short message uses many pad bytes after byte 6.
+    let base: Vec<u8> = padme_pad(b"hi")?
+    let at_mid: Vec<u8> = base.clone()
+    at_mid.set(100, 1u8)?
+    assert pdm_is_invalid_padding(try padme_unpad(at_mid.view_of()))
+
+    let at_start_pad: Vec<u8> = base.clone()
+    at_start_pad.set(6, 0x80u8)?
+    assert pdm_is_invalid_padding(try padme_unpad(at_start_pad.view_of()))
+
+    let at_last: Vec<u8> = base.clone()
+    at_last.set(255, 0x01u8)?
+    assert pdm_is_invalid_padding(try padme_unpad(at_last.view_of()))
+
+    // Canonical boundary case with exactly one pad byte: 299-byte message.
+    let plain: Vec<u8> = Vec.with_capacity(299)
+    let i: u64 = 0
+    while i < 299 {
+        plain.push(((i * 3) & 0xff).to_u8())
+        i += 1
+    }
+    let exact: Vec<u8> = padme_pad(plain.view_of())?
+    assert exact.len() == 304
+    let bad: Vec<u8> = exact.clone()
+    bad.set(303, 0x01u8)?
+    assert pdm_is_invalid_padding(try padme_unpad(bad.view_of()))
+}

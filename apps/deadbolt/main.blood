@@ -1,7 +1,7 @@
 /// Blood Deadbolt CLI (`deadbolt.main`).
 namespace deadbolt;
 
-pub const VERSION: str = "0.0.0-wave0"
+pub const VERSION: str = "0.0.0-wave1a"
 
 priv fn run_selftest() -> bool {
     if db_core.DBF2_MAGIC[0] != 0x44u8 || db_core.PADME_FLOOR != 256 {
@@ -14,10 +14,16 @@ priv fn run_selftest() -> bool {
         return false
     }
 
+    // BLAKE3("abc") first/last byte check against official spec.
+    let b3 = db_crypto.blake3_hash(b"abc") ?? return false
+    if b3[0] != 0x64u8 || b3[31] != 0x85u8 {
+        return false
+    }
+
     // Ed25519 sign + strict verify round-trip.
     let ed_seed: [u8; 32] = [0x42; 32]
     let ed_pub = db_crypto.ed25519_public(ed_seed)
-    let msg: [u8] = b"deadbolt-wave0-selftest"
+    let msg: [u8] = b"deadbolt-wave1a-selftest"
     let sig = db_crypto.ed25519_sign(ed_seed, msg)
     db_crypto.wipe_bytes(mut ed_seed)
     if !db_crypto.ed25519_verify(ed_pub, msg, sig) {
@@ -40,22 +46,48 @@ priv fn run_selftest() -> bool {
         return false
     }
 
-    // ChaCha20-Poly1305 seal + open round-trip using shared secret as key.
-    let nonce: [u8; 12] = [0x07; 12]
+    // Padme + XChaCha20-Poly1305 seal/open round-trip.
+    let padded = db_core.padme_pad(msg) ?? {
+        db_crypto.wipe_bytes(mut sh_a)
+        db_crypto.wipe_bytes(mut sh_b)
+        return false
+    }
+    let nonce24: [u8; 24] = [0x09; 24]
     let aad: [u8] = b"DBF2"
-    let sealed = db_crypto.chacha20_poly1305_seal(sh_a, nonce, aad, msg)
-    let ok = match (try db_crypto.chacha20_poly1305_open(sh_b, nonce, aad, sealed.view_of())) {
-        Result.Ok { value: opened } => db_crypto.ct_eq(opened.view_of(), msg),
-        Result.Err { error: _ } => false,
+    let sealed = db_crypto.xchacha20_poly1305_seal(sh_a, nonce24, aad, padded.view_of()) ?? {
+        db_crypto.wipe_bytes(mut sh_a)
+        db_crypto.wipe_bytes(mut sh_b)
+        return false
+    }
+    let opened = db_crypto.xchacha20_poly1305_open(sh_b, nonce24, aad, sealed.view_of()) ?? {
+        db_crypto.wipe_bytes(mut sh_a)
+        db_crypto.wipe_bytes(mut sh_b)
+        return false
     }
     db_crypto.wipe_bytes(mut sh_a)
     db_crypto.wipe_bytes(mut sh_b)
-    ok
+    let unpadded = db_core.padme_unpad(opened.view_of()) ?? return false
+    if !db_crypto.ct_eq(unpadded.view_of(), msg) {
+        return false
+    }
+
+    // Fast Argon2id smoke check (32 KiB, t=1, p=1).
+    let params = db_crypto.Argon2Params { mem_kib: 32, time_cost: 1, lanes: 1 }
+    let salt: [u8; 16] = [0x02; 16]
+    let derived = db_crypto.argon2id_derive(params, b"pass", salt, b"", b"", 32) ?? return false
+    derived.len() == 32
+}
+
+priv fn run_bench_argon2() -> bool {
+    let params = db_crypto.argon2_default()
+    let salt: [u8; 16] = [0x02; 16]
+    let derived = db_crypto.argon2id_derive(params, b"deadbolt-bench-pass", salt, b"", b"", 32) ?? return false
+    derived.len() == 32 && (derived[0] != 0u8 || derived[1] != 0u8)
 }
 
 priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     if args.len() == 0 {
-        std.sys.Stdio.write_out("usage: deadbolt <version|selftest>\n") ?? return 1
+        std.sys.Stdio.write_out("usage: deadbolt <version|selftest|bench-argon2>\n") ?? return 1
         return 0
     }
     let cmd = args[0]
@@ -71,12 +103,20 @@ priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("selftest failed")
         return 1
     }
+    if cmd == "bench-argon2" {
+        if run_bench_argon2() {
+            std.sys.Stdio.write_out("ok\n") ?? return 1
+            return 0
+        }
+        std.sys.Stdio.eprintln("bench-argon2 failed")
+        return 1
+    }
     if cmd == "help" || cmd == "--help" {
-        std.sys.Stdio.write_out("usage: deadbolt <version|selftest>\n") ?? return 1
+        std.sys.Stdio.write_out("usage: deadbolt <version|selftest|bench-argon2>\n") ?? return 1
         return 0
     }
     std.sys.Stdio.eprintln("unknown command: $cmd")
-    std.sys.Stdio.eprintln("usage: deadbolt <version|selftest>")
+    std.sys.Stdio.eprintln("usage: deadbolt <version|selftest|bench-argon2>")
     2
 }
 
