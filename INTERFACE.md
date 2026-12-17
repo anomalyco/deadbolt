@@ -308,7 +308,8 @@ Strictly standard Noise rev 34 supporting `Noise_IKpsk2_25519_ChaChaPoly_SHA256`
 - `noise_decrypt(mut tr, aad, ciphertext) -> Vec<u8> fails { CryptoError }`: rejects `wiped` (`.InvalidState`), `recv_cipher.n == u64::MAX` (`.MessageLimit`), `ciphertext.len() > 65535` (`.OutputTooLong`), short/tampered ciphertext (`.BadTag`) **without incrementing `recv_cipher.n`**.
 - `noise_remote_static(hs: NoiseHandshake) -> Option<[u8; 32]>`: returns the authenticated remote static key once received (and `!hs.failed`).
 - `noise_wipe_handshake(mut hs)` / `noise_wipe_transport(mut tr)`: wipe all secret key/chaining fields via volatile stores and mark `split_done = true` / `wiped = true`.
-- **Datagram transport & scratch accept (`noise_dgram.blood`, prefix `ndg_` — Wave 3a):**
+- **Datagram transport & scratch accept (`noise_dgram.blood`, prefix `ndg_` — Wave 3a / 3a.5):**
+  - **Unified `Member↔Member` framing contract (D5):** Every `Member↔Member` session completes `Noise_IKpsk2` once on the initial path (relay WS:443) and calls `noise_split_datagram(hs)` producing `pair.direct` (`path_id = 1`) and `pair.relay` (`path_id = 2`) with independent 64-bit counters and 128-bit replay windows. Even over WS:443, frames use `NoiseDatagram(path_id = 2)` (no second sequential-`NoiseTransport` framing on `Member↔Member` sessions). `SyncMsg` chunks are path-agnostic and idempotent by `(hash, offset)`. Switching `relay → direct` (or back on failover) simply routes *new* outgoing datagrams onto the active `NoiseDatagram` without renegotiating Noise; late in-flight packets on the old path still decrypt cleanly on the old `NoiseDatagram` and deduplicate cleanly.
   - Constants: `NOISE_PATH_DIRECT = 1u8`, `NOISE_PATH_RELAY = 2u8`, `NOISE_DGRAM_WINDOW = 128u64`, `NOISE_DGRAM_HEADER_LEN = 9u64`, `NOISE_DGRAM_OVERHEAD = 25u64` (`path_id[1] + counter[8] + tag[16]`).
   - **Non-`Copy`** (affine-checked) types: opaque `NoiseDatagram` (exposes `path_id: u8`; private keys, `send_nonce`, 128-bit replay bitmap `has_seen`/`max_seen`/`win_lo`/`win_hi`, `failed`), `NoiseDatagramPair { direct: NoiseDatagram, relay: NoiseDatagram, handshake_hash: [u8; 32], remote_static: Option<[u8; 32]> }`, and `NoiseAcceptResult { hs: NoiseHandshake, payload: Vec<u8>, remote_static: [u8; 32] }`.
   - `noise_split_datagram(mut hs: NoiseHandshake) -> NoiseDatagramPair fails { CryptoError }`: requires finished, unsplit, non-failed `hs` (`.InvalidState`). Splits `(k_i2r, k_r2i)`, wipes `hs`, derives four distinct BLAKE3 subkeys (`"deadbolt.v1.noise-dg-direct-i2r"`, `"deadbolt.v1.noise-dg-direct-r2i"`, `"deadbolt.v1.noise-dg-relay-i2r"`, `"deadbolt.v1.noise-dg-relay-r2i"`), orients `(send_key, recv_key)` by `hs.role`, and wipes all intermediate keys.
@@ -632,7 +633,7 @@ All functions declare `needs { std.sys.Fs } fails { StoreError }` and map `IoKin
 
 Pure-Blood sync protocol primitives (`caps: []`, `test_caps: []`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto` (`caps: []`), `db_vault` (`caps: []`).
 
-### 5.1 Sync Types & Constants (`spine.blood`, locked — Wave 3a)
+### 5.1 Sync Types & Constants (`spine.blood`, locked — Wave 3a / 3a.5)
 
 ```blood
 pub const SYNC_VERSION: u8 = 1u8
@@ -648,6 +649,8 @@ pub const SYNC_MAX_RBSR_RANGES: u64 = 256u64
 pub const SYNC_MAX_RBSR_IDS: u64 = 64u64
 pub const RBSR_FANOUT: u64 = 16u64
 pub const RBSR_LEAF_THRESHOLD: u64 = 32u64
+pub const SYNC_HANDOFF_WINDOW_EPOCHS: u64 = 8u64
+pub const SYNC_MAX_HANDOFF_MANIFEST: u64 = 1024 * 1024u64
 
 @derive(Copy, Eq, Show)
 pub enum NodeRole { Member, Blind }
@@ -679,26 +682,37 @@ pub enum SyncError {
   - Mismatching `.Fingerprint`: if `|local_sub| <= RBSR_LEAF_THRESHOLD`, emit `.IdList(local_sub)`; else split into `RBSR_FANOUT` (16) contiguous sub-ranges at quantile pivots `local_sub[(i * len) / 16]` (`i = 1..16`), emitting `.IdList` or `.Fingerprint` per sub-range.
   - `.IdList(peer_ids)`: emit no follow-up entry; append `local_sub \ peer_ids` to `peer_missing` and `peer_ids \ local_sub` to `we_want`. `done = next.entries.len() == 0`.
 
-### 5.3 Unified Sync Wire & Key Derivations (`sync_wire.blood`, prefix `sw_`, D5 — Wave 3a)
+### 5.3 Unified Sync Wire & Key Derivations (`sync_wire.blood`, prefix `sw_`, D5 — Wave 3a / 3a.5)
 
 *(Replaces removed `mailbox.blood`.)*
 
-- Domains: `SYNC_ROUTE_DOMAIN = "deadbolt.v1.sync-route"`, `SYNC_WRITE_DOMAIN = "deadbolt.v1.sync-write"`, `SYNC_META_DOMAIN = "deadbolt.v1.sync-meta"`, `SYNC_PSK_DOMAIN = "deadbolt.v1.sync-psk"`, `SYNC_ADMIN_PIN_DOMAIN = "deadbolt.v1.sync-admin-pin"`. Op bytes: `SYNC_OP_PUSH = 1u8`, `SYNC_OP_PIN_SET = 2u8` (`sync_pin_op(kind)` yields `2..=5` for `Head`/`Pack`/`Manifest`/`Recovery`).
-- Derivations (via `blake3_derive_key`, wiping concatenated input buffers): `sync_derive_route_id(k_epoch, vault_id)`, `sync_derive_write_token(k_epoch, vault_id)`, `sync_derive_meta_key(k_epoch)`, `sync_derive_psk(k_epoch)`, `sync_derive_admin_pin_token(k_admin, epoch_id)`.
-- `sync_compute_write_mac(token, op, route_id, conn_nonce, msg_seq, hash, extra_u64) -> [u8; 32] fails { SyncError }` — keyed BLAKE3 over `op[1] || route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64)`.
-- `SyncMsg`: `Hello { version, role, route_id, conn_nonce }`, `PinListReq`, `PinListResp { pins }`, `PinSet { msg_seq, entry, mac }`, `RbsrReq { msg }`, `RbsrResp { msg }`, `Have { hashes }`, `FetchReq { hash, offset, len }`, `FetchResp { hash, offset, total_len, data }`, `PushChunk { msg_seq, hash, offset, total_len, data, mac }`, `Ack { msg_seq }`.
-- `sync_msg_encode(msg) -> Vec<u8>` / `sync_msg_decode(bytes) -> SyncMsg` (`fails { SyncError }`): strict little-endian tags `1..=11`; enforces `SYNC_VERSION`, `SYNC_MAX_*`, `SYNC_WS_CHUNK_MAX`, `SYNC_MAX_OBJECT`, `offset + len <= total_len`, valid enum bytes, no truncation, and zero trailing bytes.
+- Domains: `SYNC_ROUTE_DOMAIN = "deadbolt.v1.sync-route"`, `SYNC_WRITE_DOMAIN = "deadbolt.v1.sync-write-ed25519"`, `SYNC_WRITE_SIG_DOMAIN = "deadbolt.v1.sync-write-sig"`, `SYNC_META_DOMAIN = "deadbolt.v1.sync-meta"`, `SYNC_PSK_DOMAIN = "deadbolt.v1.sync-psk"`, `SYNC_HANDOFF_PSK_DOMAIN = "deadbolt.v1.sync-handoff-psk"`, `SYNC_ADMIN_PIN_DOMAIN = "deadbolt.v1.sync-admin-pin-ed25519"`. Op bytes: `SYNC_OP_PUSH = 1u8`, `SYNC_OP_PIN_SET = 2u8` (`sync_pin_op(kind)` yields `2..=5` for `Head`/`Pack`/`Manifest`/`Recovery`).
+- Derivations (via `blake3_derive_key`, wiping concatenated input buffers):
+  - `sync_derive_route_id(k_epoch, vault_id) -> [u8; 32]`, `sync_derive_meta_key(k_epoch) -> [u8; 32]`, `sync_derive_psk(k_epoch) -> [u8; 32]`, `sync_derive_handoff_psk(k_prev_epoch) -> [u8; 32]` (distinct from `sync_derive_psk` so a handoff handshake can never be confused with a full sync handshake).
+  - `sync_derive_write_keypair(k_epoch, vault_id) -> ([u8; 32], [u8; 32])` — returns deterministic per-epoch route Ed25519 `(sk_seed, pk)` (never raw `DeviceRecord.ed_pk`, preserving roster privacy P8; callers must wipe `sk_seed`). Revoking one device's write access rotates `e -> e+1`, minting a new `write_pk(e+1)` and abandoning `route_id(e)`.
+  - `sync_derive_admin_pin_keypair(k_admin, epoch_id) -> ([u8; 32], [u8; 32])` — returns deterministic per-epoch admin-pin Ed25519 `(sk_seed, pk)` (callers must wipe `sk_seed`).
+- `sync_sign_write(sk_seed, op, route_id, conn_nonce, msg_seq, hash, extra_u64) -> [u8; 64]` / `sync_verify_write(pk, op, route_id, conn_nonce, msg_seq, hash, extra_u64, sig) -> bool` — strict RFC 8032 Ed25519 signature over `"deadbolt.v1.sync-write-sig" || op[1] || route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64)`.
+- `SyncMsg`: `Hello { version, role, route_id, conn_nonce, eviction_gen }`, `PinListReq`, `PinListResp { pins }`, `PinSet { msg_seq, entry, sig }`, `RbsrReq { msg }`, `RbsrResp { msg }`, `Have { hashes }`, `FetchReq { hash, offset, len }`, `FetchResp { hash, offset, total_len, data }`, `PushChunk { msg_seq, hash, offset, total_len, data, sig }`, `Ack { msg_seq, eviction_gen }`, `HandoffReq { from_epoch }`, `HandoffResp { next_epoch, sealed_manifest }`. (`eviction_gen` is `0` for `Member` or when no eviction has occurred; `sig` is `[u8; 64]`.)
+- `sync_msg_encode(msg) -> Vec<u8>` / `sync_msg_decode(bytes) -> SyncMsg` (`fails { SyncError }`): strict little-endian tags `1..=13`; enforces `SYNC_VERSION`, `SYNC_MAX_*`, `SYNC_MAX_HANDOFF_MANIFEST`, `SYNC_WS_CHUNK_MAX`, `SYNC_MAX_OBJECT`, `offset + len <= total_len`, valid enum bytes, no truncation, and zero trailing bytes.
 
-### 5.4 Blind Node State (`blind_node.blood`, prefix `bn_`, D5 — Wave 3a)
+### 5.4 Blind Node State (`blind_node.blood`, prefix `bn_`, D5 — Wave 3a / 3a.5)
 
-- `BlindNodeState { quota_bytes: u64, max_routes: u64, priv routes }` (`caps: []`).
-- `bn_new(quota_bytes) -> BlindNodeState`, `bn_wipe(mut st)` (volatile-zeroes route tokens).
-- `bn_register_route(mut st, route_id, write_token, admin_pin_token) fails { SyncError }` — rejects duplicate route (`.InvalidParam`) and `routes.len() >= max_routes` (`.QuotaExceeded`).
-- `bn_handle_push(mut st, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, total_len, data, mac) -> bool fails { SyncError }` — enforces `msg_seq > last_seq` (`.Replay`) and `ct_eq` `write_mac` (`.Unauthorized`, `extra_u64 = offset`) before advancing `last_seq`; reassembles single- or multi-chunk uploads (`<= 2` concurrent incomplete per route, `.QuotaExceeded`; rejects partial/conflicting overlaps, idempotent exact duplicate chunks); verifies `BLAKE3(assembled) == hash` (`.HashMismatch`); evicts oldest **unpinned** blobs FIFO to keep `used_bytes <= quota_bytes` (`.QuotaExceeded` if pinned bytes leave no room); returns `true` once committed.
-- `bn_handle_pin_set(mut st, route_id, conn_nonce, mut last_seq, msg_seq, entry, mac) fails { SyncError }` — uses `admin_pin_token` for `Manifest`/`Recovery` and `write_token` for `Head`/`Pack` (op `sync_pin_op(entry.kind)`, `extra_u64 = entry.seq`); requires stored blob (`.NotFound`) with matching `entry.size` (`.InvalidParam`); enforces `entry.seq >= prev.seq` for the same `PinKind` (`.Replay`).
+- `BlindNodeState { quota_bytes: u64, max_routes: u64, priv routes }` (`caps: []`). Each route stores **only** Ed25519 public keys `write_pk` and `admin_pin_pk` (never any secret, so a malicious `BlindNode` cannot forge a push or pin) plus `eviction_gen: u64` (starts at `0`).
+- `bn_new(quota_bytes) -> BlindNodeState`, `bn_wipe(mut st)` (clears all routes and volatile-zeroes route IDs and public keys for hygiene).
+- `bn_register_route(mut st, route_id, write_pk, admin_pin_pk) fails { SyncError }` — rejects duplicate route (`.InvalidParam`) and `routes.len() >= max_routes` (`.QuotaExceeded`).
+- `bn_eviction_gen(st, route_id) -> u64 fails { SyncError }` — returns the route's monotonic `eviction_gen` counter (`.NotFound` if unknown).
+- `bn_handle_push(mut st, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, total_len, data, sig) -> bool fails { SyncError }` — enforces `msg_seq > last_seq` (`.Replay`) and `sync_verify_write` under `write_pk` (`.Unauthorized`, `extra_u64 = offset`) before advancing `last_seq`; reassembles single- or multi-chunk uploads (`<= 2` concurrent incomplete per route, `.QuotaExceeded`; rejects partial/conflicting overlaps, idempotent exact duplicate chunks); verifies `BLAKE3(assembled) == hash` (`.HashMismatch`); evicts oldest **unpinned** blobs FIFO to keep `used_bytes <= quota_bytes` (`.QuotaExceeded` if pinned bytes leave no room), incrementing `eviction_gen` **once** per push that evicts one or more blobs (saturating at `u64::MAX`); returns `true` once committed.
+- `bn_handle_pin_set(mut st, route_id, conn_nonce, mut last_seq, msg_seq, entry, sig) fails { SyncError }` — verifies `sig` under `admin_pin_pk` for `Manifest`/`Recovery` and `write_pk` for `Head`/`Pack` (op `sync_pin_op(entry.kind)`, `extra_u64 = entry.seq`); requires stored blob (`.NotFound`) with matching `entry.size` (`.InvalidParam`); enforces `entry.seq >= prev.seq` for the same `PinKind` (`.Replay`).
 - `bn_list_hashes(st, route_id) -> Vec<BlobHash>` (strictly sorted ascending), `bn_list_pins(st, route_id) -> Vec<PinEntry>`, `bn_fetch_chunk(st, route_id, hash, offset, len) -> (u64, Vec<u8>)`.
 
-### 5.5 Pairing (`pairing.blood`, prefix `pr_`, D6 — Wave 3d)
+### 5.5 Direct-Only Epoch Handoff Store (`handoff.blood`, prefix `ho_`, D5 — Wave 3a.5)
+
+- `HandoffStore { priv entries }` (`caps: []`) — bounded FIFO cache retaining at most `SYNC_HANDOFF_WINDOW_EPOCHS` (`8`) prior epochs mapping `from_epoch -> (next_epoch, sealed_manifest)`, where `sealed_manifest` is sealed under `sync_derive_meta_key(K_from_epoch)` (revoked peers see only membership transition metadata, never `K_{e+1}` or `route_id(e+1)`).
+- `ho_new() -> HandoffStore`, `ho_len(st: HandoffStore) -> u64`.
+- `ho_put(mut st, from_epoch: EpochId, next_epoch: EpochId, sealed_manifest: [u8]) fails { SyncError }` — rejects `from_epoch == next_epoch` (`.InvalidParam`) and `sealed_manifest.len() > SYNC_MAX_HANDOFF_MANIFEST` (`.TooLarge`); replaces an existing `from_epoch` entry in place, otherwise evicts the oldest entry FIFO when at capacity (`SYNC_HANDOFF_WINDOW_EPOCHS`).
+- `ho_get(st: HandoffStore, from_epoch: EpochId) -> Option<(EpochId, Vec<u8>)>` — returns a cloned copy of `(next_epoch, sealed_manifest)` if present.
+
+### 5.6 Pairing (`pairing.blood`, prefix `pr_`, D6 — Wave 3d)
 
 - Constants: `PAIRING_VERSION = 1u8`, `PAIRING_QR_PREFIX = "dbpair1:"`, `PAIRING_PROLOGUE = "deadbolt.v1.pair-prologue"`, `PAIRING_SAS_DOMAIN = "deadbolt.v1.pair-sas"`, `PAIRING_CPACE_HASH_DOMAIN = "deadbolt.v1.pair-cpace-h"`, `PAIRING_CPACE_CONFIRM_HOST = "deadbolt.v1.pair-h"`, `PAIRING_CPACE_CONFIRM_JOINER = "deadbolt.v1.pair-j"`, `PAIRING_MAX_RELAY_HINT_LEN = 128`, `PAIRING_SAS_LEN = 6`.
 - Types: `QrPayload`, `PairingMode { NoiseQr, CpaceCode }`, `PairingPhase { Init, AwaitMsg, AwaitConfirm, Completed, Failed }`, `PairingResult { handshake_hash: [u8; 32], sas: [u8; 6], peer_static_pk: Option<[u8; 32]> }`, `PairingHost`, `PairingJoiner`.

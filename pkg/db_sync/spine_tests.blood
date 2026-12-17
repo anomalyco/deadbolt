@@ -21,6 +21,8 @@ test "syp_constants" {
     assert SYNC_MAX_RBSR_IDS == 64u64
     assert RBSR_FANOUT == 16u64
     assert RBSR_LEAF_THRESHOLD == 32u64
+    assert SYNC_HANDOFF_WINDOW_EPOCHS == 8u64
+    assert SYNC_MAX_HANDOFF_MANIFEST == 1024 * 1024u64
     assert PAIRING_VERSION == 1u8
     assert PAIRING_SAS_LEN == 6
     assert PAIRING_MAX_RELAY_HINT_LEN == 128

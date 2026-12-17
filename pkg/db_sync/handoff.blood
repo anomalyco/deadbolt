@@ -1,0 +1,106 @@
+/// Pure bounded `HandoffStore` for direct-only epoch rotation catch-up
+/// (Wave 3a.5, prefix `ho_`). Retains at most `SYNC_HANDOFF_WINDOW_EPOCHS` (8)
+/// prior epochs mapping `from_epoch -> (next_epoch, sealed_manifest)`, where
+/// `sealed_manifest` is sealed under `sync_derive_meta_key(K_from_epoch)` so
+/// revoked devices can inspect the membership transition without learning
+/// `K_{e+1}` or `route_id(e+1)`. See `INTERFACE.md` §5.5 and `docs/ARCHITECTURE.md` (D5).
+namespace db_sync;
+
+priv struct HoEntry {
+    from_epoch: db_vault.EpochId,
+    next_epoch: db_vault.EpochId,
+    sealed_manifest: Vec<u8>,
+}
+
+/// Bounded FIFO handoff table retaining up to `SYNC_HANDOFF_WINDOW_EPOCHS` prior epochs.
+pub struct HandoffStore {
+    priv entries: Vec<HoEntry>,
+}
+
+/// Creates an empty `HandoffStore`.
+pub fn ho_new() -> HandoffStore {
+    HandoffStore { entries: [] }
+}
+
+/// Returns the number of cached epoch handoff entries (`0..=SYNC_HANDOFF_WINDOW_EPOCHS`).
+pub fn ho_len(st: HandoffStore) -> u64 {
+    st.entries.len()
+}
+
+priv fn ho_drop_oldest(mut st: HandoffStore) {
+    let tmp: Vec<HoEntry> = []
+    loop {
+        match try { st.entries.pop()? } {
+            Result.Ok { value: e } => tmp.push(e),
+            Result.Err { .. } => break,
+        }
+    }
+    let dropped = false
+    loop {
+        match try { tmp.pop()? } {
+            Result.Ok { value: e } => {
+                if !dropped {
+                    dropped = true
+                } else {
+                    st.entries.push(e)
+                }
+            }
+            Result.Err { .. } => break,
+        }
+    }
+}
+
+/// Inserts or updates the handoff entry for `from_epoch -> (next_epoch, sealed_manifest)`.
+/// Rejects self-handoff (`from_epoch == next_epoch`, `.InvalidParam`) and manifests larger
+/// than `SYNC_MAX_HANDOFF_MANIFEST` (`.TooLarge`). Evicts the oldest entry FIFO when adding
+/// a new `from_epoch` at capacity (`SYNC_HANDOFF_WINDOW_EPOCHS`).
+pub fn ho_put(
+    mut st: HandoffStore,
+    from_epoch: db_vault.EpochId,
+    next_epoch: db_vault.EpochId,
+    sealed_manifest: [u8],
+) fails { SyncError } {
+    if from_epoch == next_epoch {
+        fail .InvalidParam
+    }
+    if sealed_manifest.len() > SYNC_MAX_HANDOFF_MANIFEST {
+        fail .TooLarge
+    }
+    let owned: Vec<u8> = Vec.with_capacity(sealed_manifest.len())
+    owned.push_bytes(sealed_manifest)
+    let i: u64 = 0u64
+    while i < st.entries.len() {
+        if st.entries[i].from_epoch == from_epoch {
+            st.entries[i] = HoEntry {
+                from_epoch: from_epoch,
+                next_epoch: next_epoch,
+                sealed_manifest: owned,
+            }
+            return
+        }
+        i += 1u64
+    }
+    while st.entries.len() >= SYNC_HANDOFF_WINDOW_EPOCHS {
+        ho_drop_oldest(mut st)
+    }
+    st.entries.push(HoEntry {
+        from_epoch: from_epoch,
+        next_epoch: next_epoch,
+        sealed_manifest: owned,
+    })
+}
+
+/// Looks up the cached handoff entry for `from_epoch`, returning a copy of
+/// `(next_epoch, sealed_manifest)` if present.
+pub fn ho_get(st: HandoffStore, from_epoch: db_vault.EpochId) -> Option<(db_vault.EpochId, Vec<u8>)> {
+    let i: u64 = 0u64
+    while i < st.entries.len() {
+        if st.entries[i].from_epoch == from_epoch {
+            return Option.Some {
+                value: (st.entries[i].next_epoch, st.entries[i].sealed_manifest.clone()),
+            }
+        }
+        i += 1u64
+    }
+    Option.None
+}

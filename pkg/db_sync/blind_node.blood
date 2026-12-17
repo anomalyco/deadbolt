@@ -1,7 +1,9 @@
-/// Pure sans-IO `BlindNode` state machine (Wave 3a, prefix `bn_`).
+/// Pure sans-IO `BlindNode` state machine (Wave 3a + 3a.5, prefix `bn_`).
 /// Stores opaque `BLAKE3`-verified ciphertext blobs and pinned slots per `route_id` with
-/// zero vault keys, monotonic `msg_seq` replay protection, per-kind pin authorization,
-/// and unpinned FIFO quota eviction. See `INTERFACE.md` §5.4 and `docs/ARCHITECTURE.md` (D5).
+/// zero secret keys (only `write_pk` and `admin_pin_pk` public keys), strict Ed25519
+/// signature verification, monotonic `msg_seq` replay protection, per-kind pin
+/// authorization, and non-silent unpinned FIFO quota eviction (`eviction_gen`).
+/// See `INTERFACE.md` §5.4 and `docs/ARCHITECTURE.md` (D5).
 namespace db_sync;
 
 priv const BN_MAX_CHUNKS_PER_UPLOAD: u64 = 16384u64
@@ -25,9 +27,10 @@ priv struct BnInflight {
 
 priv struct BnRoute {
     route_id: [u8; 32],
-    write_token: [u8; 32],
-    admin_pin_token: [u8; 32],
+    write_pk: [u8; 32],
+    admin_pin_pk: [u8; 32],
     used_bytes: u64,
+    eviction_gen: u64,
     blobs: Vec<BnBlob>,
     pins: Vec<PinEntry>,
     inflight: Vec<BnInflight>,
@@ -49,12 +52,14 @@ pub fn bn_new(quota_bytes: u64) -> BlindNodeState {
     }
 }
 
-/// Volatile-zeroes route authentication tokens and clears all state.
+/// Clears all route state (volatile-zeroing route IDs and public keys for hygiene;
+/// `BlindNodeState` never holds any secret key material).
 pub fn bn_wipe(mut st: BlindNodeState) {
     let i: u64 = 0u64
     while i < st.routes.len() {
-        db_crypto.wipe_bytes(mut st.routes[i].write_token)
-        db_crypto.wipe_bytes(mut st.routes[i].admin_pin_token)
+        db_crypto.wipe_bytes(mut st.routes[i].route_id)
+        db_crypto.wipe_bytes(mut st.routes[i].write_pk)
+        db_crypto.wipe_bytes(mut st.routes[i].admin_pin_pk)
         i += 1u64
     }
     st.routes = []
@@ -191,6 +196,7 @@ priv fn bn_commit_blob(
     if pinned > quota_bytes || need > quota_bytes - pinned {
         fail .QuotaExceeded
     }
+    let evicted = false
     while route.used_bytes > quota_bytes - need {
         let evict_idx: Option<u64> = Option.None
         let i: u64 = 0u64
@@ -202,9 +208,15 @@ priv fn bn_commit_blob(
             i += 1u64
         }
         match evict_idx {
-            Option.Some { value: idx } => bn_drop_blob_at(mut route, idx),
+            Option.Some { value: idx } => {
+                bn_drop_blob_at(mut route, idx)
+                evicted = true
+            }
             Option.None => fail .QuotaExceeded,
         }
+    }
+    if evicted && route.eviction_gen < 0xffff_ffff_ffff_ffffu64 {
+        route.eviction_gen += 1u64
     }
     route.used_bytes += need
     route.blobs.push(BnBlob { hash: hash, data: data })
@@ -248,12 +260,13 @@ priv fn bn_check_chunk_overlap(slot: BnInflight, offset: u64, data: [u8]) -> boo
     false
 }
 
-/// Registers a new route with its `write_token` and `admin_pin_token`.
+/// Registers a new route storing ONLY its Ed25519 public verifying keys `write_pk` and
+/// `admin_pin_pk` (never any secret). A malicious `BlindNode` cannot forge a push or pin.
 pub fn bn_register_route(
     mut st: BlindNodeState,
     route_id: [u8; 32],
-    write_token: [u8; 32],
-    admin_pin_token: [u8; 32],
+    write_pk: [u8; 32],
+    admin_pin_pk: [u8; 32],
 ) fails { SyncError } {
     if bn_find_route(st, route_id) is Option.Some { .. } {
         fail .InvalidParam
@@ -263,17 +276,28 @@ pub fn bn_register_route(
     }
     st.routes.push(BnRoute {
         route_id: route_id,
-        write_token: write_token,
-        admin_pin_token: admin_pin_token,
+        write_pk: write_pk,
+        admin_pin_pk: admin_pin_pk,
         used_bytes: 0u64,
+        eviction_gen: 0u64,
         blobs: [],
         pins: [],
         inflight: [],
     })
 }
 
-priv fn bn_verify_seq_mac(
-    token: [u8; 32],
+/// Returns the monotonic eviction generation for `route_id` (starts at `0`, incremented
+/// once whenever a push evicts one or more unpinned blobs FIFO, saturating at `u64::MAX`).
+pub fn bn_eviction_gen(st: BlindNodeState, route_id: [u8; 32]) -> u64 fails { SyncError } {
+    let ridx: u64 = match bn_find_route(st, route_id) {
+        Option.Some { value: i } => i,
+        Option.None => fail .NotFound,
+    }
+    st.routes[ridx].eviction_gen
+}
+
+priv fn bn_verify_seq_sig(
+    pk: [u8; 32],
     op: u8,
     route_id: [u8; 32],
     conn_nonce: [u8; 16],
@@ -281,22 +305,22 @@ priv fn bn_verify_seq_mac(
     msg_seq: u64,
     hash: db_vault.BlobHash,
     extra_u64: u64,
-    mac: [u8; 32],
+    sig: [u8; 64],
 ) fails { SyncError } {
     if msg_seq <= last_seq {
         fail .Replay
     }
-    let expected = sync_compute_write_mac(token, op, route_id, conn_nonce, msg_seq, hash, extra_u64)?
-    if !db_crypto.ct_eq(expected, mac) {
+    if !sync_verify_write(pk, op, route_id, conn_nonce, msg_seq, hash, extra_u64, sig) {
         fail .Unauthorized
     }
     last_seq = msg_seq
 }
 
-/// Handles one `PushChunk` for `route_id`. Verifies monotonic `msg_seq` and `write_mac`
-/// before updating `last_seq`, reassembles multi-chunk uploads (at most 2 concurrent per
-/// route), verifies `BLAKE3(assembled) == hash`, evicts oldest unpinned blobs FIFO to stay
-/// within `quota_bytes`, and returns `true` when the full blob is committed.
+/// Handles one `PushChunk` for `route_id`. Verifies monotonic `msg_seq` and the Ed25519
+/// signature under `write_pk` before updating `last_seq`, reassembles multi-chunk uploads
+/// (at most 2 concurrent per route), verifies `BLAKE3(assembled) == hash`, evicts oldest
+/// unpinned blobs FIFO to stay within `quota_bytes` (incrementing `eviction_gen` once per
+/// push that evicts, saturating at `u64::MAX`), and returns `true` when committed.
 pub fn bn_handle_push(
     mut st: BlindNodeState,
     route_id: [u8; 32],
@@ -307,16 +331,15 @@ pub fn bn_handle_push(
     offset: u64,
     total_len: u64,
     data: [u8],
-    mac: [u8; 32],
+    sig: [u8; 64],
 ) -> bool fails { SyncError } {
     let ridx: u64 = match bn_find_route(st, route_id) {
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
     }
     let quota = st.quota_bytes
-    let wtok = st.routes[ridx].write_token
-    defer db_crypto.wipe_bytes(mut wtok)
-    bn_verify_seq_mac(wtok, SYNC_OP_PUSH, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, mac)?
+    let wpk = st.routes[ridx].write_pk
+    bn_verify_seq_sig(wpk, SYNC_OP_PUSH, route_id, conn_nonce, mut last_seq, msg_seq, hash, offset, sig)?
 
     if total_len > SYNC_MAX_OBJECT || total_len > quota || data.len() > SYNC_WS_CHUNK_MAX {
         fail .TooLarge
@@ -381,9 +404,10 @@ pub fn bn_handle_push(
     true
 }
 
-/// Handles one `PinSet` for `route_id`. Uses `admin_pin_token` for `Manifest`/`Recovery`
-/// and `write_token` for `Head`/`Pack`, requires the target blob to already be stored with
-/// matching byte `size`, and enforces monotonic `entry.seq >= prev.seq` per `PinKind`.
+/// Handles one `PinSet` for `route_id`. Verifies `sig` under `admin_pin_pk` for
+/// `Manifest`/`Recovery` and `write_pk` for `Head`/`Pack`, requires the target blob to
+/// already be stored with matching byte `size`, and enforces monotonic `entry.seq >= prev.seq`
+/// per `PinKind`.
 pub fn bn_handle_pin_set(
     mut st: BlindNodeState,
     route_id: [u8; 32],
@@ -391,19 +415,18 @@ pub fn bn_handle_pin_set(
     mut last_seq: u64,
     msg_seq: u64,
     entry: PinEntry,
-    mac: [u8; 32],
+    sig: [u8; 64],
 ) fails { SyncError } {
     let ridx: u64 = match bn_find_route(st, route_id) {
         Option.Some { value: i } => i,
         Option.None => fail .NotFound,
     }
-    let tok: [u8; 32] = match entry.kind {
-        PinKind.Manifest | PinKind.Recovery => st.routes[ridx].admin_pin_token,
-        PinKind.Head | PinKind.Pack => st.routes[ridx].write_token,
+    let pk: [u8; 32] = match entry.kind {
+        PinKind.Manifest | PinKind.Recovery => st.routes[ridx].admin_pin_pk,
+        PinKind.Head | PinKind.Pack => st.routes[ridx].write_pk,
     }
-    defer db_crypto.wipe_bytes(mut tok)
     let op = sync_pin_op(entry.kind)
-    bn_verify_seq_mac(tok, op, route_id, conn_nonce, mut last_seq, msg_seq, entry.hash, entry.seq, mac)?
+    bn_verify_seq_sig(pk, op, route_id, conn_nonce, mut last_seq, msg_seq, entry.hash, entry.seq, sig)?
 
     let bidx: u64 = match bn_find_blob(st.routes[ridx], entry.hash) {
         Option.Some { value: i } => i,

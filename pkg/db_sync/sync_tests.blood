@@ -15,6 +15,12 @@ priv fn st_a16(v: u8) -> [u8; 16] {
     out
 }
 
+priv fn st_a64(v: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..64 { out[i] = v }
+    out
+}
+
 priv fn st_hash_u64(n: u64) -> db_vault.BlobHash fails { SyncError } {
     let b: [u8; 8] = [0u8; 8]
     for i: u64 in 0..8 { b[i] = ((n >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
@@ -171,10 +177,17 @@ test "st_wire_roundtrip_and_rejects" {
     }
 
     let payload: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
-    let e_hello = sync_msg_encode(SyncMsg.Hello { version: SYNC_VERSION, role: NodeRole.Blind, route_id: st_a32(0x11u8), conn_nonce: st_a16(0x22u8) })?
+    let e_hello = sync_msg_encode(SyncMsg.Hello {
+        version: SYNC_VERSION,
+        role: NodeRole.Blind,
+        route_id: st_a32(0x11u8),
+        conn_nonce: st_a16(0x22u8),
+        eviction_gen: 77u64,
+    })?
     assert (match sync_msg_decode(e_hello.view_of())? {
-        SyncMsg.Hello { version, role, route_id, conn_nonce } =>
-            version == 1u8 && role == NodeRole.Blind && db_crypto.ct_eq(route_id, st_a32(0x11u8)) && db_crypto.ct_eq(conn_nonce, st_a16(0x22u8)),
+        SyncMsg.Hello { version, role, route_id, conn_nonce, eviction_gen } =>
+            version == 1u8 && role == NodeRole.Blind && db_crypto.ct_eq(route_id, st_a32(0x11u8))
+                && db_crypto.ct_eq(conn_nonce, st_a16(0x22u8)) && eviction_gen == 77u64,
         _ => false,
     })
 
@@ -187,9 +200,9 @@ test "st_wire_roundtrip_and_rejects" {
         _ => false,
     })
 
-    let e_ps = sync_msg_encode(SyncMsg.PinSet { msg_seq: 9u64, entry: pin, mac: st_a32(0x44u8) })?
+    let e_ps = sync_msg_encode(SyncMsg.PinSet { msg_seq: 9u64, entry: pin, sig: st_a64(0x44u8) })?
     assert (match sync_msg_decode(e_ps.view_of())? {
-        SyncMsg.PinSet { msg_seq, entry, mac } => msg_seq == 9u64 && entry == pin && db_crypto.ct_eq(mac, st_a32(0x44u8)),
+        SyncMsg.PinSet { msg_seq, entry, sig } => msg_seq == 9u64 && entry == pin && db_crypto.ct_eq(sig, st_a64(0x44u8)),
         _ => false,
     })
 
@@ -224,19 +237,45 @@ test "st_wire_roundtrip_and_rejects" {
         _ => false,
     })
 
-    let e_pc = sync_msg_encode(SyncMsg.PushChunk { msg_seq: 3u64, hash: h2, offset: 0u64, total_len: 4u64, data: payload.clone(), mac: st_a32(0x99u8) })?
+    let e_pc = sync_msg_encode(SyncMsg.PushChunk { msg_seq: 3u64, hash: h2, offset: 0u64, total_len: 4u64, data: payload.clone(), sig: st_a64(0x99u8) })?
     assert (match sync_msg_decode(e_pc.view_of())? {
-        SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, mac } =>
+        SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, sig } =>
             msg_seq == 3u64 && hash == h2 && offset == 0u64 && total_len == 4u64
-                && st_bytes_eq(data.view_of(), payload.view_of()) && db_crypto.ct_eq(mac, st_a32(0x99u8)),
+                && st_bytes_eq(data.view_of(), payload.view_of()) && db_crypto.ct_eq(sig, st_a64(0x99u8)),
         _ => false,
     })
 
-    let e_ack = sync_msg_encode(SyncMsg.Ack { msg_seq: 55u64 })?
+    let e_ack = sync_msg_encode(SyncMsg.Ack { msg_seq: 55u64, eviction_gen: 12u64 })?
     assert (match sync_msg_decode(e_ack.view_of())? {
-        SyncMsg.Ack { msg_seq } => msg_seq == 55u64,
+        SyncMsg.Ack { msg_seq, eviction_gen } => msg_seq == 55u64 && eviction_gen == 12u64,
         _ => false,
     })
+
+    let ep_from = db_vault.EpochId { bytes: st_a32(0xaau8) }
+    let ep_next = db_vault.EpochId { bytes: st_a32(0xbbu8) }
+    let e_hq = sync_msg_encode(SyncMsg.HandoffReq { from_epoch: ep_from })?
+    assert (match sync_msg_decode(e_hq.view_of())? {
+        SyncMsg.HandoffReq { from_epoch } => from_epoch == ep_from,
+        _ => false,
+    })
+    let e_hp = sync_msg_encode(SyncMsg.HandoffResp { next_epoch: ep_next, sealed_manifest: payload.clone() })?
+    assert (match sync_msg_decode(e_hp.view_of())? {
+        SyncMsg.HandoffResp { next_epoch, sealed_manifest } =>
+            next_epoch == ep_next && st_bytes_eq(sealed_manifest.view_of(), payload.view_of()),
+        _ => false,
+    })
+    // Oversized HandoffResp header rejected with .TooLarge before allocating.
+    let big_hp: Vec<u8> = [13u8]
+    big_hp.push_bytes(ep_next.bytes)
+    let over = SYNC_MAX_HANDOFF_MANIFEST + 1u64
+    for i: u64 in 0..4 {
+        big_hp.push(((over >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
+    }
+    assert (try { let _ = sync_msg_decode(big_hp.view_of())?; false } catch { e => e == SyncError.TooLarge })
+    assert (try { let _ = sync_msg_decode(e_hq.view_of()[0..e_hq.len() - 1u64])?; false } catch { e => e == SyncError.InvalidFormat })
+    let trail_hq = e_hq.clone()
+    trail_hq.push(0x01u8)
+    assert (try { let _ = sync_msg_decode(trail_hq.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
 
     // Truncation, trailing byte, unknown tag, bad version.
     assert (try { let _ = sync_msg_decode(b"")?; false } catch { e => e == SyncError.InvalidFormat })
@@ -603,14 +642,14 @@ priv fn st_push_one(
     mut bn: BlindNodeState,
     route_id: [u8; 32],
     nonce: [u8; 16],
-    wtok: [u8; 32],
+    wsk: [u8; 32],
     mut last_seq: u64,
     h: db_vault.BlobHash,
     data: [u8],
 ) fails { SyncError } {
     let seq = last_seq + 1u64
-    let mac = sync_compute_write_mac(wtok, SYNC_OP_PUSH, route_id, nonce, seq, h, 0u64)?
-    let committed = bn_handle_push(mut bn, route_id, nonce, mut last_seq, seq, h, 0u64, data.len(), data, mac)?
+    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, route_id, nonce, seq, h, 0u64)
+    let committed = bn_handle_push(mut bn, route_id, nonce, mut last_seq, seq, h, 0u64, data.len(), data, sig)?
     assert committed
 }
 
@@ -620,40 +659,90 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     let vid = db_vault.VaultId { bytes: st_a32(0x30u8) }
     let eid = db_vault.EpochId { bytes: st_a32(0x40u8) }
     let rid = sync_derive_route_id(k_epoch, vid)?
-    let wtok = sync_derive_write_token(k_epoch, vid)?
-    let atok = sync_derive_admin_pin_token(k_admin, eid)?
+    let (wsk, wpk) = sync_derive_write_keypair(k_epoch, vid)?
+    defer db_crypto.wipe_bytes(mut wsk)
+    let (ask, apk) = sync_derive_admin_pin_keypair(k_admin, eid)?
+    defer db_crypto.wipe_bytes(mut ask)
     let nonce = st_a16(0x55u8)
     let _mk = sync_derive_meta_key(k_epoch)?
 
     let bn = bn_new(1000u64)
     defer bn_wipe(mut bn)
-    bn_register_route(mut bn, rid, wtok, atok)?
+    // BlindNode stores ONLY public keys write_pk and admin_pin_pk.
+    bn_register_route(mut bn, rid, wpk, apk)?
+    assert bn_eviction_gen(bn, rid)? == 0u64
+    assert (try { let _ = bn_eviction_gen(bn, st_a32(0xffu8))?; false } catch { e => e == SyncError.NotFound })
     let seq: u64 = 0u64
 
     // Push pinned Head (200 B) and Manifest (200 B).
     let (h_head, d_head) = st_make_blob(1u64, 200u64)?
     let (h_man, d_man) = st_make_blob(2u64, 200u64)?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_head, d_head.view_of())?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_man, d_man.view_of())?
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_head, d_head.view_of())?
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_man, d_man.view_of())?
+    assert bn_eviction_gen(bn, rid)? == 0u64
 
-    // Pin Head with write_token succeeds.
+    // Adversarial: malicious BlindNode uses stored write_pk as signing seed -> .Unauthorized.
+    let (h_adv, d_adv) = st_make_blob(99u64, 16u64)?
+    let s_adv = seq + 1u64
+    let sig_from_pk = sync_sign_write(wpk, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64)
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_from_pk)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == s_adv - 1u64
+
+    // Adversarial: flipping 1 bit of a valid signature -> .Unauthorized without advancing seq.
+    let sig_valid = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64)
+    let sig_flip0 = sig_valid
+    sig_flip0[0] = sig_flip0[0] ^ 0x01u8
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_flip0)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == s_adv - 1u64
+    let sig_flip63 = sig_valid
+    sig_flip63[63] = sig_flip63[63] ^ 0x80u8
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_flip63)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == s_adv - 1u64
+
+    // Adversarial: admin_pin_sk cannot sign PUSH (checked against write_pk).
+    let sig_admin_push = sync_sign_write(ask, SYNC_OP_PUSH, rid, nonce, s_adv, h_adv, 0u64)
+    assert (try {
+        let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_adv, h_adv, 0u64, d_adv.len(), d_adv.view_of(), sig_admin_push)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == s_adv - 1u64
+
+    // Pin Head with write_sk succeeds.
     let head_pin = PinEntry { kind: PinKind.Head, hash: h_head, seq: 1u64, size: 200u64 }
     let s_hp = seq + 1u64
-    let m_hp = sync_compute_write_mac(wtok, sync_pin_op(PinKind.Head), rid, nonce, s_hp, h_head, 1u64)?
+    let m_hp = sync_sign_write(wsk, sync_pin_op(PinKind.Head), rid, nonce, s_hp, h_head, 1u64)
     bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_hp, head_pin, m_hp)?
 
-    // ReadOnly (write_token) attempting PIN_SET(Manifest) fails .Unauthorized without advancing seq.
+    // write_sk signing PIN_SET(Manifest) (checked against admin_pin_pk) fails .Unauthorized without advancing seq.
     let man_pin = PinEntry { kind: PinKind.Manifest, hash: h_man, seq: 1u64, size: 200u64 }
     let s_bad = seq + 1u64
-    let m_bad = sync_compute_write_mac(wtok, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)?
+    let m_bad = sync_sign_write(wsk, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)
     assert (try {
         bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_bad)?
         false
     } catch { e => e == SyncError.Unauthorized })
     assert seq == s_hp
 
-    // Admin pin succeeds with admin_pin_token.
-    let m_ok = sync_compute_write_mac(atok, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)?
+    // write_sk signing PIN_SET(Recovery) also fails .Unauthorized.
+    let rec_pin = PinEntry { kind: PinKind.Recovery, hash: h_man, seq: 1u64, size: 200u64 }
+    let m_bad_rec = sync_sign_write(wsk, sync_pin_op(PinKind.Recovery), rid, nonce, s_bad, h_man, 1u64)
+    assert (try {
+        bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, rec_pin, m_bad_rec)?
+        false
+    } catch { e => e == SyncError.Unauthorized })
+    assert seq == s_hp
+
+    // Admin pin succeeds with admin_pin_sk.
+    let m_ok = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_bad, h_man, 1u64)
     bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_bad, man_pin, m_ok)?
 
     // Replay of old msg_seq fails .Replay.
@@ -664,10 +753,10 @@ test "st_blind_node_quota_pins_replay_and_hash" {
 
     // Rollback of Manifest pin seq fails .Replay.
     let (h_man2, d_man2) = st_make_blob(3u64, 200u64)?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_man2, d_man2.view_of())?
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_man2, d_man2.view_of())?
     let old_pin = PinEntry { kind: PinKind.Manifest, hash: h_man2, seq: 0u64, size: 200u64 }
     let s_rb = seq + 1u64
-    let m_rb = sync_compute_write_mac(atok, sync_pin_op(PinKind.Manifest), rid, nonce, s_rb, h_man2, 0u64)?
+    let m_rb = sync_sign_write(ask, sync_pin_op(PinKind.Manifest), rid, nonce, s_rb, h_man2, 0u64)
     assert (try {
         bn_handle_pin_set(mut bn, rid, nonce, mut seq, s_rb, old_pin, m_rb)?
         false
@@ -676,21 +765,35 @@ test "st_blind_node_quota_pins_replay_and_hash" {
     // Hash mismatch fails .HashMismatch.
     let s_hm = seq + 1u64
     let wrong_h = st_hash_u64(4242u64)?
-    let m_hm = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, nonce, s_hm, wrong_h, 0u64)?
+    let m_hm = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, s_hm, wrong_h, 0u64)
     assert (try {
         let _ = bn_handle_push(mut bn, rid, nonce, mut seq, s_hm, wrong_h, 0u64, 4u64, b"abcd", m_hm)?
         false
     } catch { e => e == SyncError.HashMismatch })
 
-    // Flood unpinned 200 B blobs: oldest unpinned blobs evict FIFO, pinned Head/Manifest survive!
+    // Flood unpinned 200 B blobs: within quota keeps eviction_gen == 0; each evicting push increments it.
     let (h_u1, d_u1) = st_make_blob(10u64, 200u64)?
     let (h_u2, d_u2) = st_make_blob(11u64, 200u64)?
     let (h_u3, d_u3) = st_make_blob(12u64, 200u64)?
     let (h_u4, d_u4) = st_make_blob(13u64, 200u64)?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u1, d_u1.view_of())?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u2, d_u2.view_of())?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u3, d_u3.view_of())?
-    st_push_one(mut bn, rid, nonce, wtok, mut seq, h_u4, d_u4.view_of())?
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_u1, d_u1.view_of())?
+    assert bn_eviction_gen(bn, rid)? == 0u64
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_u2, d_u2.view_of())?
+    assert bn_eviction_gen(bn, rid)? == 0u64
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_u3, d_u3.view_of())?
+    assert bn_eviction_gen(bn, rid)? == 1u64
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_u4, d_u4.view_of())?
+    assert bn_eviction_gen(bn, rid)? == 2u64
+    // Duplicate push does not increment eviction_gen.
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_u4, d_u4.view_of())?
+    let gen = bn_eviction_gen(bn, rid)?
+    assert gen == 2u64
+    // Hello and Ack carry eviction_gen cleanly.
+    let ack_w = sync_msg_encode(SyncMsg.Ack { msg_seq: seq, eviction_gen: gen })?
+    assert (match sync_msg_decode(ack_w.view_of())? {
+        SyncMsg.Ack { eviction_gen, .. } => eviction_gen == 2u64,
+        _ => false,
+    })
 
     let listed = bn_list_hashes(bn, rid)?
     assert listed.len() == 5u64
@@ -706,11 +809,13 @@ test "st_blind_node_quota_pins_replay_and_hash" {
 
 test "st_blind_node_multichunk_and_zero_overlap" {
     let rid = st_a32(0x61u8)
-    let wtok = st_a32(0x62u8)
-    let atok = st_a32(0x63u8)
+    let wsk = st_a32(0x62u8)
+    let wpk = db_crypto.ed25519_public(wsk)
+    let ask = st_a32(0x63u8)
+    let apk = db_crypto.ed25519_public(ask)
     let bn = bn_new(SYNC_DEFAULT_QUOTA)
     defer bn_wipe(mut bn)
-    bn_register_route(mut bn, rid, wtok, atok)?
+    bn_register_route(mut bn, rid, wpk, apk)?
 
     // Member A pushes 2 concurrent multi-chunk blobs out of order; 3rd concurrent fails .QuotaExceeded.
     let (ha, da) = st_make_blob(70u64, 3000u64)?
@@ -725,29 +830,29 @@ test "st_blind_node_multichunk_and_zero_overlap" {
 
     // Chunk 1 of A (second chunk first).
     let s1 = sa + 1u64
-    let m1 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s1, ha, 1200u64)?
+    let m1 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s1, ha, 1200u64)
     assert !bn_handle_push(mut bn, rid, na, mut sa, s1, ha, 1200u64, 3000u64, va[1200..2400], m1)?
     // Chunk 0 of B.
     let s2 = sa + 1u64
-    let m2 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s2, hb, 0u64)?
+    let m2 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s2, hb, 0u64)
     assert !bn_handle_push(mut bn, rid, na, mut sa, s2, hb, 0u64, 2400u64, vb[0..1200], m2)?
     // 3rd concurrent C fails .QuotaExceeded.
     let s3 = sa + 1u64
-    let m3 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s3, hc, 0u64)?
+    let m3 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s3, hc, 0u64)
     assert (try {
         let _ = bn_handle_push(mut bn, rid, na, mut sa, s3, hc, 0u64, 2400u64, vc[0..1200], m3)?
         false
     } catch { e => e == SyncError.QuotaExceeded })
     // Finish A (chunk 2 and chunk 0).
     let s4 = sa + 1u64
-    let m4 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s4, ha, 2400u64)?
+    let m4 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s4, ha, 2400u64)
     assert !bn_handle_push(mut bn, rid, na, mut sa, s4, ha, 2400u64, 3000u64, va[2400..3000], m4)?
     let s5 = sa + 1u64
-    let m5 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s5, ha, 0u64)?
+    let m5 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s5, ha, 0u64)
     assert bn_handle_push(mut bn, rid, na, mut sa, s5, ha, 0u64, 3000u64, va[0..1200], m5)?
     // Finish B.
     let s6 = sa + 1u64
-    let m6 = sync_compute_write_mac(wtok, SYNC_OP_PUSH, rid, na, s6, hb, 1200u64)?
+    let m6 = sync_sign_write(wsk, SYNC_OP_PUSH, rid, na, s6, hb, 1200u64)
     assert bn_handle_push(mut bn, rid, na, mut sa, s6, hb, 1200u64, 2400u64, vb[1200..2400], m6)?
 
     // Member B (offline earlier, zero overlap with A) reconciles against BlindNode via RBSR + fetch.
@@ -769,4 +874,127 @@ test "st_blind_node_multichunk_and_zero_overlap" {
 
     let (tot_b, fetched_b) = bn_fetch_chunk(bn, rid, hb, 0u64, 4096u32)?
     assert tot_b == 2400u64 && st_bytes_eq(fetched_b.view_of(), vb)
+}
+
+test "st_eviction_gen_multi_blob_and_sig_binding" {
+    let k_epoch = st_a32(0x71u8)
+    let vid = db_vault.VaultId { bytes: st_a32(0x72u8) }
+    let (wsk, wpk) = sync_derive_write_keypair(k_epoch, vid)?
+    defer db_crypto.wipe_bytes(mut wsk)
+    let (wsk2, wpk2) = sync_derive_write_keypair(k_epoch, vid)?
+    defer db_crypto.wipe_bytes(mut wsk2)
+    assert db_crypto.ct_eq(wsk, wsk2) && db_crypto.ct_eq(wpk, wpk2)
+    assert !db_crypto.ct_eq(wsk, wpk)
+
+    let rid = sync_derive_route_id(k_epoch, vid)?
+    let nonce = st_a16(0x73u8)
+    let h = st_hash_u64(777u64)?
+    let sig = sync_sign_write(wsk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64)
+    assert sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 12u64, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PIN_SET, rid, nonce, 5u64, h, 12u64, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, st_a32(0x99u8), nonce, 5u64, h, 12u64, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, st_a16(0x99u8), 5u64, h, 12u64, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 6u64, h, 12u64, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, st_hash_u64(778u64)?, 12u64, sig)
+    assert !sync_verify_write(wpk, SYNC_OP_PUSH, rid, nonce, 5u64, h, 13u64, sig)
+
+    // Evicting multiple blobs in a single push increments eviction_gen once.
+    let bn = bn_new(1000u64)
+    defer bn_wipe(mut bn)
+    bn_register_route(mut bn, rid, wpk, wpk)?
+    let seq: u64 = 0u64
+    for i: u64 in 0..5 {
+        let (hi, di) = st_make_blob(200u64 + i, 150u64)?
+        st_push_one(mut bn, rid, nonce, wsk, mut seq, hi, di.view_of())?
+    }
+    assert bn_eviction_gen(bn, rid)? == 0u64
+    let (h_big, d_big) = st_make_blob(250u64, 600u64)?
+    st_push_one(mut bn, rid, nonce, wsk, mut seq, h_big, d_big.view_of())?
+    assert bn_eviction_gen(bn, rid)? == 1u64
+}
+
+test "st_handoff_store_and_psk_separation" {
+    let k_prev = st_a32(0x88u8)
+    let psk = sync_derive_psk(k_prev)?
+    let hpsk = sync_derive_handoff_psk(k_prev)?
+    let mkey = sync_derive_meta_key(k_prev)?
+    assert !db_crypto.ct_eq(hpsk, psk)
+    assert !db_crypto.ct_eq(hpsk, mkey)
+    assert db_crypto.ct_eq(hpsk, sync_derive_handoff_psk(k_prev)?)
+
+    let store = ho_new()
+    assert ho_len(store) == 0u64
+    assert (ho_get(store, db_vault.EpochId { bytes: st_a32(0u8) }) is Option.None)
+
+    // Insert 8 epochs (full window).
+    for i: u64 in 0..8 {
+        let e_from = db_vault.EpochId { bytes: st_a32(i.to_u8()) }
+        let e_next = db_vault.EpochId { bytes: st_a32((i + 1u64).to_u8()) }
+        let m: [u8; 2] = [0x10u8, i.to_u8()]
+        ho_put(mut store, e_from, e_next, m)?
+    }
+    assert ho_len(store) == SYNC_HANDOFF_WINDOW_EPOCHS
+    for i: u64 in 0..8 {
+        let e_from = db_vault.EpochId { bytes: st_a32(i.to_u8()) }
+        let e_next = db_vault.EpochId { bytes: st_a32((i + 1u64).to_u8()) }
+        let want: [u8; 2] = [0x10u8, i.to_u8()]
+        assert (match ho_get(store, e_from) {
+            Option.Some { value: (nx, bytes) } => nx == e_next && st_bytes_eq(bytes.view_of(), want),
+            Option.None => false,
+        })
+    }
+
+    // Inserting 9th and 10th epochs evicts oldest (0 and 1).
+    let m8: [u8; 2] = [0x10u8, 8u8]
+    let m9: [u8; 2] = [0x10u8, 9u8]
+    ho_put(mut store, db_vault.EpochId { bytes: st_a32(8u8) }, db_vault.EpochId { bytes: st_a32(9u8) }, m8)?
+    assert ho_len(store) == 8u64
+    assert (ho_get(store, db_vault.EpochId { bytes: st_a32(0u8) }) is Option.None)
+    ho_put(mut store, db_vault.EpochId { bytes: st_a32(9u8) }, db_vault.EpochId { bytes: st_a32(10u8) }, m9)?
+    assert ho_len(store) == 8u64
+    assert (ho_get(store, db_vault.EpochId { bytes: st_a32(1u8) }) is Option.None)
+    assert (ho_get(store, db_vault.EpochId { bytes: st_a32(2u8) }) is Option.Some { .. })
+
+    // Updating an existing epoch replaces in place without evicting epoch 2.
+    let e5 = db_vault.EpochId { bytes: st_a32(5u8) }
+    let e5_next = db_vault.EpochId { bytes: st_a32(55u8) }
+    let m5_new: [u8; 3] = [0x99u8, 0x88u8, 0x77u8]
+    ho_put(mut store, e5, e5_next, m5_new)?
+    assert ho_len(store) == 8u64
+    assert (ho_get(store, db_vault.EpochId { bytes: st_a32(2u8) }) is Option.Some { .. })
+    let fetched = match ho_get(store, e5) {
+        Option.Some { value: (nx, bytes) } => {
+            assert nx == e5_next && st_bytes_eq(bytes.view_of(), m5_new)
+            bytes
+        }
+        Option.None => fail SyncError.NotFound,
+    }
+    // Mutating returned slice does not mutate stored manifest.
+    fetched[0] = 0x00u8
+    assert fetched[0] == 0x00u8
+    assert (match ho_get(store, e5) {
+        Option.Some { value: (_nx, bytes) } => st_bytes_eq(bytes.view_of(), m5_new),
+        Option.None => false,
+    })
+
+    // Self-handoff rejected.
+    let e2 = db_vault.EpochId { bytes: st_a32(2u8) }
+    assert (try { ho_put(mut store, e2, e2, b"bad")?; false } catch { e => e == SyncError.InvalidParam })
+
+    // Round-trip via HandoffReq / HandoffResp.
+    let req_w = sync_msg_encode(SyncMsg.HandoffReq { from_epoch: e5 })?
+    let req_epoch = match sync_msg_decode(req_w.view_of())? {
+        SyncMsg.HandoffReq { from_epoch } => from_epoch,
+        _ => fail SyncError.InvalidFormat,
+    }
+    let (resp_next, resp_man) = match ho_get(store, req_epoch) {
+        Option.Some { value: pair } => pair,
+        Option.None => fail SyncError.NotFound,
+    }
+    let resp_w = sync_msg_encode(SyncMsg.HandoffResp { next_epoch: resp_next, sealed_manifest: resp_man })?
+    assert (match sync_msg_decode(resp_w.view_of())? {
+        SyncMsg.HandoffResp { next_epoch, sealed_manifest } =>
+            next_epoch == e5_next && st_bytes_eq(sealed_manifest.view_of(), m5_new),
+        _ => false,
+    })
 }

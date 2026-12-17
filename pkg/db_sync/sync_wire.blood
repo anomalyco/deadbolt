@@ -1,15 +1,17 @@
-/// Unified sync key derivations, write-MAC helper, and strict binary wire codec
-/// (Wave 3a, prefix `sw_`).
+/// Unified sync key derivations, Ed25519 write/pin signing helpers, and strict binary
+/// wire codec (Wave 3a + 3a.5, prefix `sw_`).
 /// See `INTERFACE.md` §5.3 and `docs/ARCHITECTURE.md` (D5).
 namespace db_sync;
 
 pub const SYNC_ROUTE_DOMAIN: str = "deadbolt.v1.sync-route"
-pub const SYNC_WRITE_DOMAIN: str = "deadbolt.v1.sync-write"
+pub const SYNC_WRITE_DOMAIN: str = "deadbolt.v1.sync-write-ed25519"
+pub const SYNC_WRITE_SIG_DOMAIN: str = "deadbolt.v1.sync-write-sig"
 pub const SYNC_META_DOMAIN: str = "deadbolt.v1.sync-meta"
 pub const SYNC_PSK_DOMAIN: str = "deadbolt.v1.sync-psk"
-pub const SYNC_ADMIN_PIN_DOMAIN: str = "deadbolt.v1.sync-admin-pin"
+pub const SYNC_HANDOFF_PSK_DOMAIN: str = "deadbolt.v1.sync-handoff-psk"
+pub const SYNC_ADMIN_PIN_DOMAIN: str = "deadbolt.v1.sync-admin-pin-ed25519"
 
-/// Operation byte bound into `sync_compute_write_mac` for `PushChunk`.
+/// Operation byte bound into `sync_sign_write` / `sync_verify_write` for `PushChunk`.
 pub const SYNC_OP_PUSH: u8 = 1u8
 /// Base operation byte for `PinSet` (`sync_pin_op` yields `2..=5` per `PinKind`).
 pub const SYNC_OP_PIN_SET: u8 = 2u8
@@ -25,6 +27,8 @@ priv const SW_TAG_FETCH_REQ: u8 = 8u8
 priv const SW_TAG_FETCH_RESP: u8 = 9u8
 priv const SW_TAG_PUSH_CHUNK: u8 = 10u8
 priv const SW_TAG_ACK: u8 = 11u8
+priv const SW_TAG_HANDOFF_REQ: u8 = 12u8
+priv const SW_TAG_HANDOFF_RESP: u8 = 13u8
 
 /// Unified sync protocol message shared by `MemberNode` and `BlindNode`.
 pub enum SyncMsg {
@@ -33,6 +37,7 @@ pub enum SyncMsg {
         role: NodeRole,
         route_id: [u8; 32],
         conn_nonce: [u8; 16],
+        eviction_gen: u64,
     },
     PinListReq,
     PinListResp {
@@ -41,7 +46,7 @@ pub enum SyncMsg {
     PinSet {
         msg_seq: u64,
         entry: PinEntry,
-        mac: [u8; 32],
+        sig: [u8; 64],
     },
     RbsrReq {
         msg: RbsrMsg,
@@ -69,10 +74,18 @@ pub enum SyncMsg {
         offset: u64,
         total_len: u64,
         data: Vec<u8>,
-        mac: [u8; 32],
+        sig: [u8; 64],
     },
     Ack {
         msg_seq: u64,
+        eviction_gen: u64,
+    },
+    HandoffReq {
+        from_epoch: db_vault.EpochId,
+    },
+    HandoffResp {
+        next_epoch: db_vault.EpochId,
+        sealed_manifest: Vec<u8>,
     },
 }
 
@@ -93,9 +106,15 @@ pub fn sync_derive_route_id(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> [u
     sw_derive64(SYNC_ROUTE_DOMAIN, k_epoch, vault_id.bytes)?
 }
 
-/// Derives `write_token(e) = kdf("deadbolt.v1.sync-write", K_epoch || vault_id)`.
-pub fn sync_derive_write_token(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> [u8; 32] fails { SyncError } {
-    sw_derive64(SYNC_WRITE_DOMAIN, k_epoch, vault_id.bytes)?
+/// Derives the deterministic per-epoch route Ed25519 write keypair `(sk_seed, pk)` via
+/// `blake3_derive_key("deadbolt.v1.sync-write-ed25519", K_epoch || vault_id)` and
+/// `ed25519_public`. Using a route-derived key instead of `DeviceRecord.ed_pk` preserves
+/// roster privacy (P8). Revoking one device's write access rotates `e -> e+1`, minting a
+/// new `write_pk(e+1)` and abandoning `route_id(e)`. Callers must wipe `sk_seed`.
+pub fn sync_derive_write_keypair(k_epoch: [u8; 32], vault_id: db_vault.VaultId) -> ([u8; 32], [u8; 32]) fails { SyncError } {
+    let sk_seed = sw_derive64(SYNC_WRITE_DOMAIN, k_epoch, vault_id.bytes)?
+    let pk = db_crypto.ed25519_public(sk_seed)
+    (sk_seed, pk)
 }
 
 /// Derives `meta_key(e) = kdf("deadbolt.v1.sync-meta", K_epoch)` for sealing blind-node metadata.
@@ -116,12 +135,28 @@ pub fn sync_derive_psk(k_epoch: [u8; 32]) -> [u8; 32] fails { SyncError } {
     }
 }
 
-/// Derives `admin_pin_token(e) = kdf("deadbolt.v1.sync-admin-pin", K_admin || epoch_id)`.
-pub fn sync_derive_admin_pin_token(k_admin: [u8; 32], epoch_id: db_vault.EpochId) -> [u8; 32] fails { SyncError } {
-    sw_derive64(SYNC_ADMIN_PIN_DOMAIN, k_admin, epoch_id.bytes)?
+/// Derives `handoff_psk(e) = kdf("deadbolt.v1.sync-handoff-psk", K_prev_epoch)` for
+/// direct-only read-only epoch rotation catch-up. Distinct from `sync_derive_psk` so a
+/// handoff handshake can never be confused with a full sync handshake.
+pub fn sync_derive_handoff_psk(k_prev_epoch: [u8; 32]) -> [u8; 32] fails { SyncError } {
+    try {
+        db_crypto.blake3_derive_key(SYNC_HANDOFF_PSK_DOMAIN, k_prev_epoch)?
+    } catch {
+        _ => fail .Crypto
+    }
 }
 
-/// Returns the distinct `write_mac` operation byte for `PinSet` of `kind` (`2..=5`).
+/// Derives the deterministic per-epoch admin-pin Ed25519 keypair `(sk_seed, pk)` via
+/// `blake3_derive_key("deadbolt.v1.sync-admin-pin-ed25519", K_admin || epoch_id)` and
+/// `ed25519_public`. Guards `Manifest` and `Recovery` pin slots against non-admin writers.
+/// Callers must wipe `sk_seed`.
+pub fn sync_derive_admin_pin_keypair(k_admin: [u8; 32], epoch_id: db_vault.EpochId) -> ([u8; 32], [u8; 32]) fails { SyncError } {
+    let sk_seed = sw_derive64(SYNC_ADMIN_PIN_DOMAIN, k_admin, epoch_id.bytes)?
+    let pk = db_crypto.ed25519_public(sk_seed)
+    (sk_seed, pk)
+}
+
+/// Returns the distinct operation byte bound into `sync_sign_write` for `PinSet` of `kind` (`2..=5`).
 pub fn sync_pin_op(kind: PinKind) -> u8 {
     match kind {
         PinKind.Head => SYNC_OP_PIN_SET,
@@ -148,29 +183,53 @@ priv fn sw_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
     }
 }
 
-/// Computes keyed BLAKE3 `write_mac` over
-/// `op[1] || route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64)`.
-pub fn sync_compute_write_mac(
-    token: [u8; 32],
+priv fn sw_write_sig_input(
     op: u8,
     route_id: [u8; 32],
     conn_nonce: [u8; 16],
     msg_seq: u64,
     hash: db_vault.BlobHash,
     extra_u64: u64,
-) -> [u8; 32] fails { SyncError } {
-    let msg = std.bytes.Bytes.with_capacity(97u64)
+) -> std.bytes.Bytes {
+    let msg = std.bytes.Bytes.with_capacity(123u64)
+    msg.push_str(SYNC_WRITE_SIG_DOMAIN)
     msg.push_byte(op)
     msg.push_bytes(route_id)
     msg.push_bytes(conn_nonce)
     sw_push_u64_le(mut msg, msg_seq)
     msg.push_bytes(hash.bytes)
     sw_push_u64_le(mut msg, extra_u64)
-    try {
-        db_crypto.blake3_keyed(token, msg.view_of())?
-    } catch {
-        _ => fail .Crypto
-    }
+    msg
+}
+
+/// Computes a domain-separated Ed25519 signature over
+/// `"deadbolt.v1.sync-write-sig" || op[1] || route_id[32] || conn_nonce[16] || u64_le(msg_seq) || hash[32] || u64_le(extra_u64)`.
+pub fn sync_sign_write(
+    sk_seed: [u8; 32],
+    op: u8,
+    route_id: [u8; 32],
+    conn_nonce: [u8; 16],
+    msg_seq: u64,
+    hash: db_vault.BlobHash,
+    extra_u64: u64,
+) -> [u8; 64] {
+    let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64)
+    db_crypto.ed25519_sign(sk_seed, msg.view_of())
+}
+
+/// Strictly verifies a domain-separated Ed25519 signature produced by `sync_sign_write`.
+pub fn sync_verify_write(
+    pk: [u8; 32],
+    op: u8,
+    route_id: [u8; 32],
+    conn_nonce: [u8; 16],
+    msg_seq: u64,
+    hash: db_vault.BlobHash,
+    extra_u64: u64,
+    sig: [u8; 64],
+) -> bool {
+    let msg = sw_write_sig_input(op, route_id, conn_nonce, msg_seq, hash, extra_u64)
+    db_crypto.ed25519_verify(pk, msg.view_of(), sig)
 }
 
 priv fn sw_pin_kind_to_u8(kind: PinKind) -> u8 {
@@ -242,7 +301,7 @@ priv fn sw_push_rbsr(mut out: std.bytes.Bytes, msg: RbsrMsg) fails { SyncError }
 pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
     let out = std.bytes.Bytes.with_capacity(64u64)
     match msg {
-        SyncMsg.Hello { version, role, route_id, conn_nonce } => {
+        SyncMsg.Hello { version, role, route_id, conn_nonce, eviction_gen } => {
             if version != SYNC_VERSION {
                 fail .InvalidParam
             }
@@ -252,6 +311,7 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             out.push_byte(rb)
             out.push_bytes(route_id)
             out.push_bytes(conn_nonce)
+            sw_push_u64_le(mut out, eviction_gen)
         }
         SyncMsg.PinListReq => {
             out.push_byte(SW_TAG_PIN_LIST_REQ)
@@ -266,11 +326,11 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
                 sw_push_pin(mut out, pins[i])
             }
         }
-        SyncMsg.PinSet { msg_seq, entry, mac } => {
+        SyncMsg.PinSet { msg_seq, entry, sig } => {
             out.push_byte(SW_TAG_PIN_SET)
             sw_push_u64_le(mut out, msg_seq)
             sw_push_pin(mut out, entry)
-            out.push_bytes(mac)
+            out.push_bytes(sig)
         }
         SyncMsg.RbsrReq { msg: rmsg } => {
             out.push_byte(SW_TAG_RBSR_REQ)
@@ -313,7 +373,7 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             sw_push_u32_le(mut out, data.len())
             out.push_bytes(data.view_of())
         }
-        SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, mac } => {
+        SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, sig } => {
             if total_len > SYNC_MAX_OBJECT || data.len() > SYNC_WS_CHUNK_MAX {
                 fail .TooLarge
             }
@@ -327,11 +387,25 @@ pub fn sync_msg_encode(msg: SyncMsg) -> Vec<u8> fails { SyncError } {
             sw_push_u64_le(mut out, total_len)
             sw_push_u32_le(mut out, data.len())
             out.push_bytes(data.view_of())
-            out.push_bytes(mac)
+            out.push_bytes(sig)
         }
-        SyncMsg.Ack { msg_seq } => {
+        SyncMsg.Ack { msg_seq, eviction_gen } => {
             out.push_byte(SW_TAG_ACK)
             sw_push_u64_le(mut out, msg_seq)
+            sw_push_u64_le(mut out, eviction_gen)
+        }
+        SyncMsg.HandoffReq { from_epoch } => {
+            out.push_byte(SW_TAG_HANDOFF_REQ)
+            out.push_bytes(from_epoch.bytes)
+        }
+        SyncMsg.HandoffResp { next_epoch, sealed_manifest } => {
+            if sealed_manifest.len() > SYNC_MAX_HANDOFF_MANIFEST {
+                fail .TooLarge
+            }
+            out.push_byte(SW_TAG_HANDOFF_RESP)
+            out.push_bytes(next_epoch.bytes)
+            sw_push_u32_le(mut out, sealed_manifest.len())
+            out.push_bytes(sealed_manifest.view_of())
         }
     }
     out.into_vec()
@@ -393,8 +467,20 @@ priv fn sw_read_32(src: [u8], mut pos: u64) -> [u8; 32] fails { SyncError } {
     out
 }
 
+priv fn sw_read_64(src: [u8], mut pos: u64) -> [u8; 64] fails { SyncError } {
+    sw_need(src, pos, 64u64)?
+    let out: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..64 { out[i] = src[pos + i] }
+    pos += 64u64
+    out
+}
+
 priv fn sw_read_hash(src: [u8], mut pos: u64) -> db_vault.BlobHash fails { SyncError } {
     db_vault.BlobHash { bytes: sw_read_32(src, mut pos)? }
+}
+
+priv fn sw_read_epoch(src: [u8], mut pos: u64) -> db_vault.EpochId fails { SyncError } {
+    db_vault.EpochId { bytes: sw_read_32(src, mut pos)? }
 }
 
 priv fn sw_read_bytes(src: [u8], mut pos: u64, n: u64) -> Vec<u8> fails { SyncError } {
@@ -474,7 +560,14 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
             }
             let route_id = sw_read_32(bytes, mut pos)?
             let conn_nonce = sw_read_16(bytes, mut pos)?
-            SyncMsg.Hello { version: version, role: role, route_id: route_id, conn_nonce: conn_nonce }
+            let eviction_gen = sw_read_u64_le(bytes, mut pos)?
+            SyncMsg.Hello {
+                version: version,
+                role: role,
+                route_id: route_id,
+                conn_nonce: conn_nonce,
+                eviction_gen: eviction_gen,
+            }
         }
         SW_TAG_PIN_LIST_REQ => SyncMsg.PinListReq,
         SW_TAG_PIN_LIST_RESP => {
@@ -491,8 +584,8 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
         SW_TAG_PIN_SET => {
             let msg_seq = sw_read_u64_le(bytes, mut pos)?
             let entry = sw_read_pin(bytes, mut pos)?
-            let mac = sw_read_32(bytes, mut pos)?
-            SyncMsg.PinSet { msg_seq: msg_seq, entry: entry, mac: mac }
+            let sig = sw_read_64(bytes, mut pos)?
+            SyncMsg.PinSet { msg_seq: msg_seq, entry: entry, sig: sig }
         }
         SW_TAG_RBSR_REQ => SyncMsg.RbsrReq { msg: sw_read_rbsr(bytes, mut pos)? },
         SW_TAG_RBSR_RESP => SyncMsg.RbsrResp { msg: sw_read_rbsr(bytes, mut pos)? },
@@ -543,17 +636,31 @@ pub fn sync_msg_decode(bytes: [u8]) -> SyncMsg fails { SyncError } {
                 fail .InvalidFormat
             }
             let data = sw_read_bytes(bytes, mut pos, len)?
-            let mac = sw_read_32(bytes, mut pos)?
+            let sig = sw_read_64(bytes, mut pos)?
             SyncMsg.PushChunk {
                 msg_seq: msg_seq,
                 hash: hash,
                 offset: offset,
                 total_len: total_len,
                 data: data,
-                mac: mac,
+                sig: sig,
             }
         }
-        SW_TAG_ACK => SyncMsg.Ack { msg_seq: sw_read_u64_le(bytes, mut pos)? },
+        SW_TAG_ACK => {
+            let msg_seq = sw_read_u64_le(bytes, mut pos)?
+            let eviction_gen = sw_read_u64_le(bytes, mut pos)?
+            SyncMsg.Ack { msg_seq: msg_seq, eviction_gen: eviction_gen }
+        }
+        SW_TAG_HANDOFF_REQ => SyncMsg.HandoffReq { from_epoch: sw_read_epoch(bytes, mut pos)? },
+        SW_TAG_HANDOFF_RESP => {
+            let next_epoch = sw_read_epoch(bytes, mut pos)?
+            let len = sw_read_u32_le(bytes, mut pos)?
+            if len > SYNC_MAX_HANDOFF_MANIFEST {
+                fail .TooLarge
+            }
+            let sealed_manifest = sw_read_bytes(bytes, mut pos, len)?
+            SyncMsg.HandoffResp { next_epoch: next_epoch, sealed_manifest: sealed_manifest }
+        }
         _ => fail .InvalidFormat,
     }
     if pos != bytes.len() {
