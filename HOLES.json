@@ -96,7 +96,8 @@
       ],
       "prefix": "wal_",
       "work": "Implement framed WAL record encode/decode and torn-tail-safe scanning (wal_encode_record, wal_decode_record, wal_scan_records) in pkg/db_store/wal.blood matching INTERFACE.md §4.2. Wire format: WAL_MAGIC[4] || u32_le(len) || payload || blake3_hash(header || payload)[0..8]. Use db_crypto.ct_eq for checksum verification and keep all private helpers/constants/tests prefixed with wal_. Add thorough tests (empty payload, multi-record, torn header/body/tag, corrupted magic/payload/tag, trailing bytes, oversize) in pkg/db_store/wal_tests.blood.",
-      "acceptance": "Zero .Unwired in wal.blood; round-trips empty and arbitrary payloads; wal_decode_record rejects truncated frames (.Truncated) and bad magic/oversize/bad tag/trailing bytes (.Corrupt); wal_scan_records returns all valid prefix records, exact valid_offset, and truncated=true on torn header/body/tag or corrupt tail; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in wal.blood; round-trips empty and arbitrary payloads; wal_decode_record rejects truncated frames (.Truncated) and bad magic/oversize/bad tag/trailing bytes (.Corrupt); wal_scan_records returns all valid prefix records, exact valid_offset, and truncated=true on torn header/body/tag or corrupt tail; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
     },
     {
       "id": "pack",
@@ -114,7 +115,8 @@
       ],
       "prefix": "pk_",
       "work": "Implement immutable compacted checkpoint pack encode/decode and zero-KDF overview-only reader (pack_encode, pack_decode, pack_read_overviews) in pkg/db_store/pack.blood matching INTERFACE.md §4.3. Enforce strict ascending item_id sorting, contiguous offsets with overflow-safe arithmetic, overview_digest covering header||index||overview_region, and pack_digest covering the full pack. Ensure pack_read_overviews never slices, hashes, or decodes the detail region or pack_digest (and works on a prefix buffer truncated right after overview_digest). Keep all private helpers/constants/tests prefixed with pk_. Add unit tests in pkg/db_store/pack_tests.blood.",
-      "acceptance": "Zero .Unwired in pack.blood; pack_encode/pack_decode round-trip 0, 1, and many entries; rejects bad version (.BadVersion), unsorted/duplicate item_ids (.InvalidParam on encode, .Corrupt on decode), bad magic/reserved/offsets/digests/trailing bytes (.Corrupt), and truncation (.Truncated); pack_read_overviews succeeds on a full pack with corrupted detail bytes and on an overview-only prefix ending right after overview_digest while rejecting corrupted overview bytes; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in pack.blood; pack_encode/pack_decode round-trip 0, 1, and many entries; rejects bad version (.BadVersion), unsorted/duplicate item_ids (.InvalidParam on encode, .Corrupt on decode), bad magic/reserved/offsets/digests/trailing bytes (.Corrupt), and truncation (.Truncated); pack_read_overviews succeeds on a full pack with corrupted detail bytes and on an overview-only prefix ending right after overview_digest while rejecting corrupted overview bytes; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
     },
     {
       "id": "head",
@@ -132,7 +134,8 @@
       ],
       "prefix": "hd_",
       "work": "Implement LocalHead canonical serialization, Ed25519 sign/verify, encode/decode, and monotonic sequence check (head_canonical_bytes, head_sign, head_verify, head_encode, head_decode, head_check_monotonic) in pkg/db_store/head.blood matching INTERFACE.md §4.4. Reuse db_crypto.blake3_derive_key, ed25519_sign, ed25519_verify, and wipe_bytes for digests. Keep all private helpers/constants/tests prefixed with hd_. Add unit tests in pkg/db_store/head_tests.blood.",
-      "acceptance": "Zero .Unwired in head.blood; head_canonical_bytes is deterministic and excludes sig; head_sign/head_verify round-trip and reject wrong key or tampered field (.BadSignature), bad version (.BadVersion), and unsorted/duplicate tips (.Corrupt); head_encode/head_decode round-trip and reject bad magic/tips/trailing bytes (.Corrupt), truncation (.Truncated), and bad version (.BadVersion); head_check_monotonic accepts next > prev and rejects next <= prev with .Rollback; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in head.blood; head_canonical_bytes is deterministic and excludes sig; head_sign/head_verify round-trip and reject wrong key or tampered field (.BadSignature), bad version (.BadVersion), and unsorted/duplicate tips (.Corrupt); head_encode/head_decode round-trip and reject bad magic/tips/trailing bytes (.Corrupt), truncation (.Truncated), and bad version (.BadVersion); head_check_monotonic accepts next > prev and rejects next <= prev with .Rollback; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
     },
     {
       "id": "store",
@@ -157,7 +160,8 @@
       ],
       "prefix": "str_",
       "work": "Implement the write-once, ciphertext-addressed local store over std.sys.Fs (store_init, store_put_object, store_get_object, store_has_object, store_put_blob, store_get_blob, store_append_wal, store_read_wal, store_write_pack, store_read_pack, store_write_head, store_load_latest_head) in pkg/db_store/store.blood matching INTERFACE.md §4.5. Use OpenHow.CreateNew for write-once files, std.os.SyncMode.Stable on every write/append, and std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) on parent directories. Always close linear std.os.Fd handles on error paths (errdefer std.sys.Fs.close_quiet). Verify BLAKE3 digests on CAS get and idempotent duplicate put. Keep all private helpers/constants/tests prefixed with str_. Test using `provide { std.sys.Fs = std.sys.MemFs } { ... }` (plus a custom recording Fs layer if checking sync ordering) in pkg/db_store/store_tests.blood.",
-      "acceptance": "Zero .Unwired in store.blood; store_init is idempotent and rejects empty root (.InvalidParam); objects/blobs round-trip, verify BLAKE3 on read/duplicate put (.Corrupt on tampering), and return .NotFound when absent; WAL append/read round-trips and ignores torn tail; packs/heads are strictly write-once (.AlreadyExists on duplicate gen/seq); store_load_latest_head picks highest valid verified head matching filename seq, skipping torn/corrupt/forged heads, and returns .None when empty; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in store.blood; store_init is idempotent and rejects empty root (.InvalidParam); objects/blobs round-trip, verify BLAKE3 on read/duplicate put (.Corrupt on tampering), and return .NotFound when absent; WAL append/read round-trips and ignores torn tail; packs/heads are strictly write-once (.AlreadyExists on duplicate gen/seq); store_load_latest_head picks highest valid verified head matching filename seq, skipping torn/corrupt/forged heads, and returns .None when empty; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
     },
     {
       "id": "rbsr",
@@ -231,7 +235,8 @@
       ],
       "prefix": "brk_",
       "work": "Implement the pure capability broker (brk_new, brk_issue, brk_use, brk_revoke, brk_revoke_peer, brk_prune_expired, brk_audit_events) in pkg/db_broker/broker.blood matching INTERFACE.md §6.2. Enforce fail-closed AuditFull check before every brk_use decision, expiry, uses_left > 0, peer/scope/target/approval match, constant-time handle/peer comparison (via ==), blinded peer_tag via blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)[0..16], and append-only audit logging on both allow and deny. Do NOT add any raw-secret export function or variant. Keep all private helpers/constants/tests prefixed with brk_. Add thorough tests in pkg/db_broker/broker_tests.blood.",
-      "acceptance": "Zero .Unwired in broker.blood; zero reveal function or variant; brk_issue rejects zero handle_id, empty target, max_uses=0, expired policy (.InvalidParam), duplicate handle_id (.Conflicted), and unapproved require_approval policy (.Unauthorized); brk_use decrements uses_left, rejects unknown/revoked (.InvalidHandle), wrong peer/scope/target (.Unauthorized), expired (.Expired), exhausted (.Exhausted), and full audit log (.AuditFull), appending ordered AuditEvents on both allow and deny; brk_revoke, brk_revoke_peer, and brk_prune_expired return accurate counts and prevent reuse; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+      "acceptance": "Zero .Unwired in broker.blood; zero reveal function or variant; brk_issue rejects zero handle_id, empty target, max_uses=0, expired policy (.InvalidParam), duplicate handle_id (.Conflicted), and unapproved require_approval policy (.Unauthorized); brk_use decrements uses_left, rejects unknown/revoked (.InvalidHandle), wrong peer/scope/target (.Unauthorized), expired (.Expired), exhausted (.Exhausted), and full audit log (.AuditFull), appending ordered AuditEvents on both allow and deny; brk_revoke, brk_revoke_peer, and brk_prune_expired return accurate counts and prevent reuse; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass.",
+      "status": "done"
     }
   ]
 }

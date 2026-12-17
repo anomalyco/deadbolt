@@ -1,0 +1,259 @@
+/// Tests for framed WAL record encoding, decoding, and torn-tail-safe scanning.
+namespace db_store;
+
+priv fn wal_test_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn wal_test_concat(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(a.len() + b.len())
+    out.push_bytes(a.view_of())
+    out.push_bytes(b.view_of())
+    out.into_vec()
+}
+
+priv fn wal_test_payload(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        out.push((i * 7u64 + 3u64).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn wal_test_push_len(mut out: std.bytes.Bytes, n: u64) {
+    out.push_byte((n & 0xffu64).to_u8())
+    out.push_byte(((n >> 8) & 0xffu64).to_u8())
+    out.push_byte(((n >> 16) & 0xffu64).to_u8())
+    out.push_byte(((n >> 24) & 0xffu64).to_u8())
+}
+
+test "wal_constants" {
+    assert WAL_HEADER_LEN == 8
+    assert WAL_TAG_LEN == 8
+    assert WAL_OVERHEAD_LEN == 16
+    assert WAL_MAX_RECORD_LEN == 33554432
+}
+
+test "wal_roundtrip_empty_and_arbitrary_payloads" {
+    let empty: [u8] = []
+    let enc_empty = wal_encode_record(empty)?
+    assert enc_empty.len() == WAL_OVERHEAD_LEN
+    let dec_empty = wal_decode_record(enc_empty.view_of())?
+    assert dec_empty.len() == 0
+
+    let sizes: [u64] = [1, 2, 7, 13, 64, 255, 256, 1024]
+    let s: u64 = 0
+    while s < sizes.len() {
+        let payload = wal_test_payload(sizes[s])
+        let enc = wal_encode_record(payload.view_of())?
+        assert enc.len() == WAL_OVERHEAD_LEN + sizes[s]
+        let dec = wal_decode_record(enc.view_of())?
+        assert wal_test_bytes_eq(dec.view_of(), payload.view_of())
+        s += 1
+    }
+}
+
+test "wal_wire_format_matches_spec" {
+    let payload: [u8] = b"abc"
+    let enc = wal_encode_record(payload)?
+    assert enc.len() == 19
+    assert db_crypto.ct_eq(enc.view_of()[0..4], WAL_MAGIC)
+    assert enc[4] == 3u8 && enc[5] == 0u8 && enc[6] == 0u8 && enc[7] == 0u8
+    assert db_crypto.ct_eq(enc.view_of()[8..11], b"abc")
+    let body = std.bytes.Bytes.with_capacity(11)
+    body.push_bytes(WAL_MAGIC)
+    wal_test_push_len(mut body, 3)
+    body.push_bytes(payload)
+    let digest = db_crypto.blake3_hash(body.view_of())?
+    assert db_crypto.ct_eq(enc.view_of()[11..19], digest[0..8])
+}
+
+test "wal_encode_rejects_oversize_payload" {
+    let huge = std.bytes.Bytes.zeroed(WAL_MAX_RECORD_LEN + 1)
+    let got = try {
+        let _ = wal_encode_record(huge.view_of())?
+        false
+    } catch {
+        err => err == StoreError.InvalidParam
+    }
+    assert got
+}
+
+test "wal_decode_rejects_truncated_frames" {
+    let payload: [u8] = b"five5"
+    let enc = wal_encode_record(payload)?
+    let cut: u64 = 0
+    while cut < enc.len() {
+        let got = try {
+            let _ = wal_decode_record(enc.view_of()[0..cut])?
+            false
+        } catch {
+            err => err == StoreError.Truncated
+        }
+        assert got
+        cut += 1
+    }
+    let empty: [u8] = []
+    assert (try { let _ = wal_decode_record(empty)?; false } catch { err => err == StoreError.Truncated })
+}
+
+test "wal_decode_rejects_bad_magic" {
+    let enc = wal_encode_record(b"hello")?
+    let bad = enc.clone()
+    bad[0] = 0x58u8
+    let got = try {
+        let _ = wal_decode_record(bad.view_of())?
+        false
+    } catch {
+        err => err == StoreError.Corrupt
+    }
+    assert got
+
+    let bad2 = enc.clone()
+    bad2[3] = 0x00u8
+    let got2 = try {
+        let _ = wal_decode_record(bad2.view_of())?
+        false
+    } catch {
+        err => err == StoreError.Corrupt
+    }
+    assert got2
+}
+
+test "wal_decode_rejects_corrupt_payload_and_tag" {
+    let enc = wal_encode_record(b"payload-data")?
+    let bad_payload = enc.clone()
+    bad_payload[8] = 0xffu8
+    assert (try { let _ = wal_decode_record(bad_payload.view_of())?; false } catch { err => err == StoreError.Corrupt })
+
+    let bad_tag = enc.clone()
+    bad_tag[enc.len() - 1] = enc[enc.len() - 1] ^ 0xffu8
+    assert (try { let _ = wal_decode_record(bad_tag.view_of())?; false } catch { err => err == StoreError.Corrupt })
+
+    let bad_len = enc.clone()
+    bad_len[8] = bad_len[8] ^ 0x01u8
+    assert (try { let _ = wal_decode_record(bad_len.view_of())?; false } catch { err => err == StoreError.Corrupt })
+}
+
+test "wal_decode_rejects_oversize_and_trailing_bytes" {
+    let giant = std.bytes.Bytes.with_capacity(16)
+    giant.push_bytes(WAL_MAGIC)
+    wal_test_push_len(mut giant, WAL_MAX_RECORD_LEN + 1)
+    let z: u64 = 0
+    while z < 8 {
+        giant.push_byte(0u8)
+        z += 1
+    }
+    assert (try { let _ = wal_decode_record(giant.view_of())?; false } catch { err => err == StoreError.Corrupt })
+
+    let enc = wal_encode_record(b"xyz")?
+    let trailing = wal_test_concat(enc.clone(), wal_test_payload(1))
+    assert (try { let _ = wal_decode_record(trailing.view_of())?; false } catch { err => err == StoreError.Corrupt })
+}
+
+test "wal_scan_empty_and_multi_record" {
+    let empty: [u8] = []
+    let r0 = wal_scan_records(empty)?
+    assert r0.records.len() == 0 && r0.valid_offset == 0 && !r0.truncated
+
+    let a = wal_encode_record(b"one")?
+    let b = wal_encode_record(b"")?
+    let p300 = wal_test_payload(300)
+    let c = wal_encode_record(p300.view_of())?
+    let joined = wal_test_concat(wal_test_concat(a.clone(), b.clone()), c.clone())
+    let scan = wal_scan_records(joined.view_of())?
+    assert scan.records.len() == 3
+    assert scan.valid_offset == joined.len()
+    assert !scan.truncated
+    assert wal_test_bytes_eq(scan.records[0].view_of(), b"one")
+    assert scan.records[1].len() == 0
+    assert wal_test_bytes_eq(scan.records[2].view_of(), p300.view_of())
+}
+
+test "wal_scan_stops_at_torn_header" {
+    let a = wal_encode_record(b"alpha")?
+    let tail: [u8] = b"DW"
+    let tv: Vec<u8> = Vec.with_capacity(2)
+    tv.push(tail[0])
+    tv.push(tail[1])
+    let buf = wal_test_concat(a.clone(), tv)
+    let scan = wal_scan_records(buf.view_of())?
+    assert scan.records.len() == 1
+    assert scan.valid_offset == a.len()
+    assert scan.truncated
+
+    let buf2 = wal_test_concat(a.clone(), wal_test_payload(5))
+    let scan2 = wal_scan_records(buf2.view_of())?
+    assert scan2.records.len() == 1
+    assert scan2.valid_offset == a.len()
+    assert scan2.truncated
+}
+
+test "wal_scan_stops_at_torn_body_and_tag" {
+    let a = wal_encode_record(b"alpha")?
+    let b = wal_encode_record(b"bravo-payload")?
+    let cut_header: u64 = WAL_HEADER_LEN + 2
+    let torn_body = wal_test_concat(a.clone(), b.view_of()[0..cut_header].to_vec())
+    let scan = wal_scan_records(torn_body.view_of())?
+    assert scan.records.len() == 1
+    assert scan.valid_offset == a.len()
+    assert scan.truncated
+
+    let cut_tag: u64 = b.len() - 1
+    let torn_tag = wal_test_concat(a.clone(), b.view_of()[0..cut_tag].to_vec())
+    let scan2 = wal_scan_records(torn_tag.view_of())?
+    assert scan2.records.len() == 1
+    assert scan2.valid_offset == a.len()
+    assert scan2.truncated
+}
+
+test "wal_scan_stops_at_corrupt_tail" {
+    let a = wal_encode_record(b"alpha")?
+    let b = wal_encode_record(b"bravo")?
+
+    let bad_magic = b.clone()
+    bad_magic[0] = 0x00u8
+    let buf = wal_test_concat(a.clone(), bad_magic)
+    let scan = wal_scan_records(buf.view_of())?
+    assert scan.records.len() == 1
+    assert scan.valid_offset == a.len()
+    assert scan.truncated
+
+    let bad_tag = b.clone()
+    bad_tag[bad_tag.len() - 1] = bad_tag[bad_tag.len() - 1] ^ 0x80u8
+    let buf2 = wal_test_concat(a.clone(), bad_tag)
+    let scan2 = wal_scan_records(buf2.view_of())?
+    assert scan2.records.len() == 1
+    assert scan2.valid_offset == a.len()
+    assert scan2.truncated
+
+    let bad_len = b.clone()
+    bad_len[4] = 0xffu8
+    bad_len[5] = 0xffu8
+    bad_len[6] = 0xffu8
+    bad_len[7] = 0xffu8
+    let buf3 = wal_test_concat(a.clone(), bad_len)
+    let scan3 = wal_scan_records(buf3.view_of())?
+    assert scan3.records.len() == 1
+    assert scan3.valid_offset == a.len()
+    assert scan3.truncated
+
+    let first_bad = b.clone()
+    first_bad[0] = 0x00u8
+    let scan4 = wal_scan_records(first_bad.view_of())?
+    assert scan4.records.len() == 0
+    assert scan4.valid_offset == 0
+    assert scan4.truncated
+}

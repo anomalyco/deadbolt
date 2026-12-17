@@ -22,17 +22,56 @@ pub struct BrokerState {
     priv audit: Vec<AuditEvent>,
 }
 
-// TODO(wave-2b): construct an empty `BrokerState` (`next_audit_seq = 1`).
-// Reject `audit_cap == 0` with `.InvalidParam`.
-pub fn brk_new(audit_cap: u64) -> BrokerState fails { BrokerError } {
-    let _ = audit_cap
-    fail .Unwired
+/// Derive the 16-byte blinded peer tag stored in `AuditEvent`.
+priv fn brk_peer_tag(peer: PeerId) -> [u8; 16] fails { BrokerError } {
+    let digest = try {
+        db_crypto.blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)?
+    } catch {
+        _ => fail .InvalidParam
+    }
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < BROKER_PEER_TAG_LEN {
+        out[i] = digest[i]
+        i += 1u64
+    }
+    out
 }
 
-// TODO(wave-2b): issue a capability grant for caller-supplied `handle_id`.
-// Reject all-zero `handle_id`, empty `policy.target`, `policy.max_uses == 0`, or
-// `policy.expires_at <= now` with `.InvalidParam`. Reject duplicate `handle_id` with `.Conflicted`.
-// If `policy.require_approval && !approved`, fail `.Unauthorized` without storing the grant.
+/// Append one immutable audit record with a monotonic sequence number.
+priv fn brk_record(
+    mut state: BrokerState,
+    timestamp: u64,
+    peer_tag: [u8; 16],
+    scope: CapScope,
+    allowed: bool,
+    reason: str,
+) {
+    state.audit.push(AuditEvent {
+        seq: state.next_audit_seq,
+        timestamp: timestamp,
+        peer_tag: peer_tag,
+        scope: scope,
+        allowed: allowed,
+        reason: reason.clone(),
+    })
+    state.next_audit_seq += 1u64
+}
+
+/// Construct an empty `BrokerState` with `next_audit_seq = 1`.
+pub fn brk_new(audit_cap: u64) -> BrokerState fails { BrokerError } {
+    if audit_cap == 0u64 {
+        fail .InvalidParam
+    }
+    BrokerState {
+        audit_cap: audit_cap,
+        next_audit_seq: 1u64,
+        grants: Vec.with_capacity<CapGrant>(0),
+        audit: Vec.with_capacity<AuditEvent>(0),
+    }
+}
+
+/// Issue a capability grant for caller-supplied `handle_id`.
 pub fn brk_issue(
     mut state: BrokerState,
     handle_id: [u8; 16],
@@ -41,20 +80,56 @@ pub fn brk_issue(
     approved: bool,
     now: u64,
 ) -> CapHandle fails { BrokerError } {
-    let _ = state
-    let _ = handle_id
-    let _ = peer
-    let _ = policy
-    let _ = approved
-    let _ = now
-    fail .Unwired
+    let nonzero: bool = false
+    let b: u64 = 0u64
+    while b < BROKER_HANDLE_LEN {
+        if handle_id[b] != 0u8 {
+            nonzero = true
+        }
+        b += 1u64
+    }
+    if !nonzero {
+        fail .InvalidParam
+    }
+    if policy.target.len() == 0u64 {
+        fail .InvalidParam
+    }
+    if policy.max_uses == 0u32 {
+        fail .InvalidParam
+    }
+    if policy.expires_at <= now {
+        fail .InvalidParam
+    }
+    let self_handle = CapHandle { id: handle_id }
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        if state.grants[i].handle == self_handle {
+            fail .Conflicted
+        }
+        i += 1u64
+    }
+    if policy.require_approval && !approved {
+        fail .Unauthorized
+    }
+    let maxu: u32 = policy.max_uses
+    state.grants.push(CapGrant {
+        handle: self_handle,
+        peer: peer,
+        policy: CapPolicy {
+            scope: policy.scope,
+            target: policy.target.clone(),
+            expires_at: policy.expires_at,
+            max_uses: policy.max_uses,
+            require_approval: policy.require_approval,
+        },
+        uses_left: maxu,
+        approved: approved,
+        revoked: false,
+    })
+    self_handle
 }
 
-// TODO(wave-2b): authorize and consume one use of `handle`.
-// Fail closed with `.AuditFull` if `audit.len() >= audit_cap` before making any decision.
-// Otherwise check handle existence/non-revoked (`.InvalidHandle`), peer/scope/target/approval
-// (`.Unauthorized`), `now < policy.expires_at` (`.Expired`), and `uses_left > 0` (`.Exhausted`).
-// Decrement `uses_left` on success and append an `AuditEvent` on every decision (allowed or denied).
+/// Authorize and consume one use of `handle`.
 pub fn brk_use(
     mut state: BrokerState,
     handle: CapHandle,
@@ -63,40 +138,127 @@ pub fn brk_use(
     target: str,
     now: u64,
 ) fails { BrokerError } {
-    let _ = state
-    let _ = handle
-    let _ = peer
-    let _ = scope
-    let _ = target
-    let _ = now
-    fail .Unwired
+    if state.audit.len() >= state.audit_cap {
+        fail .AuditFull
+    }
+    let peer_tag = brk_peer_tag(peer)?
+    let found: bool = false
+    let idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() && !found {
+        if state.grants[i].handle == handle {
+            idx = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found {
+        brk_record(mut state, now, peer_tag, scope, false, "invalid_handle")
+        fail .InvalidHandle
+    }
+    if state.grants[idx].revoked {
+        brk_record(mut state, now, peer_tag, scope, false, "invalid_handle")
+        fail .InvalidHandle
+    }
+    let authorized: bool = state.grants[idx].peer == peer
+        && state.grants[idx].policy.scope == scope
+        && state.grants[idx].policy.target == target
+        && (!state.grants[idx].policy.require_approval || state.grants[idx].approved)
+    if !authorized {
+        brk_record(mut state, now, peer_tag, scope, false, "unauthorized")
+        fail .Unauthorized
+    }
+    if now >= state.grants[idx].policy.expires_at {
+        brk_record(mut state, now, peer_tag, scope, false, "expired")
+        fail .Expired
+    }
+    if state.grants[idx].uses_left == 0u32 {
+        brk_record(mut state, now, peer_tag, scope, false, "exhausted")
+        fail .Exhausted
+    }
+    state.grants[idx].uses_left = state.grants[idx].uses_left - 1u32
+    brk_record(mut state, now, peer_tag, scope, true, "allowed")
 }
 
-// TODO(wave-2b): revoke the active grant matching `handle` (fail `.InvalidHandle` if missing or
-// already revoked).
+/// Revoke the active grant matching `handle`.
 pub fn brk_revoke(mut state: BrokerState, handle: CapHandle) fails { BrokerError } {
-    let _ = state
-    let _ = handle
-    fail .Unwired
+    let found: bool = false
+    let idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() && !found {
+        if state.grants[i].handle == handle {
+            idx = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found || state.grants[idx].revoked {
+        fail .InvalidHandle
+    }
+    state.grants[idx].revoked = true
 }
 
-// TODO(wave-2b): revoke all active grants belonging to `peer` and return the count revoked.
+/// Revoke all active grants belonging to `peer` and return the count revoked.
 pub fn brk_revoke_peer(mut state: BrokerState, peer: PeerId) -> u64 fails { BrokerError } {
-    let _ = state
-    let _ = peer
-    fail .Unwired
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        if !state.grants[i].revoked && state.grants[i].peer == peer {
+            state.grants[i].revoked = true
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
 }
 
-// TODO(wave-2b): remove grants that are expired (`now >= policy.expires_at`), revoked, or
-// exhausted (`uses_left == 0`), and return the count removed.
+/// Remove expired, revoked, or exhausted grants and return the count removed.
 pub fn brk_prune_expired(mut state: BrokerState, now: u64) -> u64 fails { BrokerError } {
-    let _ = state
-    let _ = now
-    fail .Unwired
+    let kept: Vec<CapGrant> = Vec.with_capacity(state.grants.len())
+    let removed: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        let dead: bool = now >= state.grants[i].policy.expires_at
+            || state.grants[i].revoked
+            || state.grants[i].uses_left == 0u32
+        if dead {
+            removed += 1u64
+        } else {
+            kept.push(CapGrant {
+                handle: state.grants[i].handle,
+                peer: state.grants[i].peer,
+                policy: CapPolicy {
+                    scope: state.grants[i].policy.scope,
+                    target: state.grants[i].policy.target.clone(),
+                    expires_at: state.grants[i].policy.expires_at,
+                    max_uses: state.grants[i].policy.max_uses,
+                    require_approval: state.grants[i].policy.require_approval,
+                },
+                uses_left: state.grants[i].uses_left,
+                approved: state.grants[i].approved,
+                revoked: state.grants[i].revoked,
+            })
+        }
+        i += 1u64
+    }
+    state.grants = kept
+    removed
 }
 
-// TODO(wave-2b): return a cloned copy of all recorded `AuditEvent`s in ascending `seq` order.
+/// Return a cloned copy of all recorded `AuditEvent`s in ascending `seq` order.
 pub fn brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerError } {
-    let _ = state
-    fail .Unwired
+    let out: Vec<AuditEvent> = Vec.with_capacity(state.audit.len())
+    let i: u64 = 0u64
+    while i < state.audit.len() {
+        out.push(AuditEvent {
+            seq: state.audit[i].seq,
+            timestamp: state.audit[i].timestamp,
+            peer_tag: state.audit[i].peer_tag,
+            scope: state.audit[i].scope,
+            allowed: state.audit[i].allowed,
+            reason: state.audit[i].reason.clone(),
+        })
+        i += 1u64
+    }
+    out
 }

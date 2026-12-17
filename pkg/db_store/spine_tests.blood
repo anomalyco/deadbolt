@@ -1,18 +1,13 @@
-/// Tests for `db_store` spine constants, path helpers, and Wave 2b `.Unwired` negative controls.
+/// Tests for `db_store` spine constants and path helpers.
 namespace db_store;
-
-priv fn stp_is_unwired(res: Result<bool, StoreError>) -> bool {
-    match res {
-        Result.Err { error } => error == StoreError.Unwired,
-        Result.Ok { .. } => false,
-    }
-}
 
 test "stp_constants_and_path_helpers" {
     assert STORE_VERSION == 1u8
     assert db_crypto.ct_eq(WAL_MAGIC, b"DWAL")
     assert db_crypto.ct_eq(PACK_MAGIC, b"DPAK")
     assert db_crypto.ct_eq(HEAD_MAGIC, b"DHED")
+    assert WAL_HEADER_LEN == 8 && WAL_TAG_LEN == 8 && WAL_OVERHEAD_LEN == 16
+    assert PACK_HEADER_LEN == 100 && PACK_INDEX_ENTRY_LEN == 40 && PACK_DIGEST_LEN == 32
 
     assert wal_path("/vault", 0) == "/vault/wal/seg-0.log"
     assert wal_path("/vault/", 42) == "/vault/wal/seg-42.log"
@@ -34,70 +29,4 @@ test "stp_constants_and_path_helpers" {
     assert object_path("/vault/", h) == "/vault/objects/ab/$expected_hex.obj"
     assert blob_path("/vault", h) == "/vault/blobs/ab/$expected_hex.blob"
     assert blob_path("", h) == "blobs/ab/$expected_hex.blob"
-}
-
-// Wave 2b negative controls: remove each section as its Wave 2b hole lands.
-test "stp_wave2b_stubs_fail_with_unwired" {
-    let empty: [u8] = b""
-    let vid = db_vault.VaultId { bytes: [0x01; 32] }
-    let did = db_vault.DeviceId { bytes: [0x02; 32] }
-    let eid = db_vault.EpochId { bytes: [0x03; 32] }
-    let bh = db_vault.BlobHash { bytes: [0x04; 32] }
-    let k32: [u8; 32] = [0x11; 32]
-
-    // wal
-    assert WAL_HEADER_LEN == 8 && WAL_TAG_LEN == 8 && WAL_OVERHEAD_LEN == 16
-    assert stp_is_unwired(try { let _ = wal_encode_record(empty)?; true })
-    assert stp_is_unwired(try { let _ = wal_decode_record(empty)?; true })
-    assert stp_is_unwired(try { let _ = wal_scan_records(empty)?; true })
-
-    // pack
-    assert PACK_HEADER_LEN == 100 && PACK_INDEX_ENTRY_LEN == 40 && PACK_DIGEST_LEN == 32
-    let pack = PackFile {
-        version: STORE_VERSION,
-        vault_id: vid,
-        epoch_id: eid,
-        pack_gen: 1,
-        entries: [PackEntry { item_id: [0x05; 16], sealed_overview: [], sealed_detail: [] }],
-    }
-    assert stp_is_unwired(try { let _ = pack_encode(pack)?; true })
-    assert stp_is_unwired(try { let _ = pack_decode(empty)?; true })
-    assert stp_is_unwired(try { let _ = pack_read_overviews(empty)?; true })
-
-    // head
-    let head = LocalHead {
-        version: STORE_VERSION,
-        vault_id: vid,
-        seq: 1,
-        epoch_id: eid,
-        pack_gen: 0,
-        wal_seg: 0,
-        wal_offset: 0,
-        tips: [],
-        signer: did,
-        sig: [0; 64],
-    }
-    assert stp_is_unwired(try { let _ = head_canonical_bytes(head)?; true })
-    assert stp_is_unwired(try { head_sign(mut head, k32)?; true })
-    assert stp_is_unwired(try { head_verify(head, k32)?; true })
-    assert stp_is_unwired(try { let _ = head_encode(head)?; true })
-    assert stp_is_unwired(try { let _ = head_decode(empty)?; true })
-    assert stp_is_unwired(try { head_check_monotonic(1, 2)?; true })
-
-    // store
-    let sh = StoreHandle { root: "/vault" }
-    provide { std.sys.Fs = std.sys.MemFs } {
-        assert stp_is_unwired(try { let _ = store_init("/vault")?; true })
-        assert stp_is_unwired(try { let _ = store_put_object(sh, empty)?; true })
-        assert stp_is_unwired(try { let _ = store_get_object(sh, bh)?; true })
-        assert stp_is_unwired(try { let _ = store_has_object(sh, bh)?; true })
-        assert stp_is_unwired(try { let _ = store_put_blob(sh, empty)?; true })
-        assert stp_is_unwired(try { let _ = store_get_blob(sh, bh)?; true })
-        assert stp_is_unwired(try { let _ = store_append_wal(sh, 0, empty)?; true })
-        assert stp_is_unwired(try { let _ = store_read_wal(sh, 0)?; true })
-        assert stp_is_unwired(try { store_write_pack(sh, pack)?; true })
-        assert stp_is_unwired(try { let _ = store_read_pack(sh, 1)?; true })
-        assert stp_is_unwired(try { store_write_head(sh, head)?; true })
-        assert stp_is_unwired(try { let _ = store_load_latest_head(sh, k32)?; true })
-    }
 }

@@ -1,12 +1,5 @@
-/// Tests for `db_broker` spine constants/identities and Wave 2b `.Unwired` negative controls.
+/// Tests for `db_broker` spine constants and identities.
 namespace db_broker;
-
-priv fn brp_is_unwired(res: Result<bool, BrokerError>) -> bool {
-    match res {
-        Result.Err { error } => error == BrokerError.Unwired,
-        Result.Ok { .. } => false,
-    }
-}
 
 test "brp_constants_and_ids" {
     assert BROKER_HANDLE_LEN == 16
@@ -22,31 +15,4 @@ test "brp_constants_and_ids" {
     let h2 = CapHandle { id: [0xbb; 16] }
     assert h1 == CapHandle { id: [0xaa; 16] }
     assert h1 != h2
-}
-
-// Wave 2b negative controls: remove as the `broker` Wave 2b hole lands.
-test "brp_wave2b_stubs_fail_with_unwired" {
-    let peer = PeerId { bytes: [0x01; 32] }
-    let handle_id: [u8; 16] = [0x02; 16]
-    let handle = CapHandle { id: handle_id }
-    let policy = CapPolicy {
-        scope: CapScope.SignSsh,
-        target: "git@example.com",
-        expires_at: 100,
-        max_uses: 1,
-        require_approval: false,
-    }
-    let st = BrokerState {
-        audit_cap: 16,
-        next_audit_seq: 1,
-        grants: [],
-        audit: [],
-    }
-    assert brp_is_unwired(try { let _ = brk_new(16)?; true })
-    assert brp_is_unwired(try { let _ = brk_issue(mut st, handle_id, peer, policy, false, 10)?; true })
-    assert brp_is_unwired(try { brk_use(mut st, handle, peer, CapScope.SignSsh, "git@example.com", 20)?; true })
-    assert brp_is_unwired(try { brk_revoke(mut st, handle)?; true })
-    assert brp_is_unwired(try { let _ = brk_revoke_peer(mut st, peer)?; true })
-    assert brp_is_unwired(try { let _ = brk_prune_expired(mut st, 200)?; true })
-    assert brp_is_unwired(try { let _ = brk_audit_events(st)?; true })
 }

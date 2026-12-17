@@ -1,0 +1,329 @@
+/// Tests for `db_store` compacted checkpoint pack encode/decode and overview reads
+/// (Wave 2b hole `pack`, prefix `pk_`).
+namespace db_store;
+
+priv fn pk_test_fill32(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = ((seed.to_u64() + i) & 0xffu64).to_u8()
+        i += 1
+    }
+    out
+}
+
+priv fn pk_test_id(n: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    out[14] = ((n >> 8u64) & 0xffu64).to_u8()
+    out[15] = (n & 0xffu64).to_u8()
+    out
+}
+
+priv fn pk_test_ov(i: u64) -> Vec<u8> {
+    let len: u64 = 3 + (i % 5)
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let k: u64 = 0
+    while k < len {
+        out.push(((0x20u64 + i * 3u64 + k) & 0xffu64).to_u8())
+        k += 1
+    }
+    out
+}
+
+priv fn pk_test_dt(i: u64) -> Vec<u8> {
+    let len: u64 = 1 + (i % 7)
+    let out: Vec<u8> = Vec.with_capacity(len)
+    let k: u64 = 0
+    while k < len {
+        out.push(((0x80u64 + i * 5u64 + k) & 0xffu64).to_u8())
+        k += 1
+    }
+    out
+}
+
+priv fn pk_test_ov_total(n: u64) -> u64 {
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        total += 3 + (i % 5)
+        i += 1
+    }
+    total
+}
+
+priv fn pk_test_dt_total(n: u64) -> u64 {
+    let total: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        total += 1 + (i % 7)
+        i += 1
+    }
+    total
+}
+
+priv fn pk_test_pack(n: u64) -> PackFile {
+    let entries: Vec<PackEntry> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        entries.push(PackEntry {
+            item_id: pk_test_id(i),
+            sealed_overview: pk_test_ov(i),
+            sealed_detail: pk_test_dt(i),
+        })
+        i += 1
+    }
+    PackFile {
+        version: STORE_VERSION,
+        vault_id: db_vault.VaultId { bytes: pk_test_fill32(0x41u8) },
+        epoch_id: db_vault.EpochId { bytes: pk_test_fill32(0x61u8) },
+        pack_gen: 7u64,
+        entries: entries,
+    }
+}
+
+priv fn pk_test_slice(src: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(end - start)
+    if end > start {
+        out.push_bytes(src[start..end])
+    }
+    out
+}
+
+priv fn pk_test_encode_err(pack: PackFile, want: StoreError) -> bool {
+    try {
+        let _ = pack_encode(pack)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn pk_test_decode_err(bytes: [u8], want: StoreError) -> bool {
+    try {
+        let _ = pack_decode(bytes)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn pk_test_read_err(bytes: [u8], want: StoreError) -> bool {
+    try {
+        let _ = pack_read_overviews(bytes)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn pk_test_check_overviews(set: PackOverviewSet, n: u64) -> bool {
+    if set.version != STORE_VERSION || set.pack_gen != 7u64 {
+        return false
+    }
+    if !db_crypto.ct_eq(set.vault_id.bytes, pk_test_fill32(0x41u8)) {
+        return false
+    }
+    if !db_crypto.ct_eq(set.epoch_id.bytes, pk_test_fill32(0x61u8)) {
+        return false
+    }
+    if set.overviews.len() != n {
+        return false
+    }
+    let i: u64 = 0
+    while i < n {
+        if !db_crypto.ct_eq(set.overviews[i].item_id, pk_test_id(i)) {
+            return false
+        }
+        let want_ov = pk_test_ov(i)
+        if !db_crypto.ct_eq(set.overviews[i].sealed_overview.view_of(), want_ov.view_of()) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+test "pk_round_trip_zero_one_and_many" {
+    let counts: [u64; 3] = [0u64, 1u64, 24u64]
+    assert counts[0] == 0u64 && counts[1] == 1u64 && counts[2] == 24u64
+    let ci: u64 = 0
+    while ci < 3 {
+        let n = counts[ci]
+        let enc = pack_encode(pk_test_pack(n))?
+        let ov_len = pk_test_ov_total(n)
+        let dt_len = pk_test_dt_total(n)
+        let ov_base: u64 = PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN
+        let ov_digest_pos: u64 = ov_base + ov_len
+        let dt_base: u64 = ov_digest_pos + PACK_DIGEST_LEN
+        let total: u64 = dt_base + dt_len + PACK_DIGEST_LEN
+        assert enc.len() == total
+        assert db_crypto.ct_eq(enc.view_of()[0..4], PACK_MAGIC)
+        assert enc[4] == STORE_VERSION
+        assert enc[5] == 0u8 && enc[6] == 0u8 && enc[7] == 0u8
+        assert enc[80].to_u64() == (n & 0xffu64)
+
+        let dec = pack_decode(enc.view_of())?
+        assert dec.version == STORE_VERSION
+        assert dec.pack_gen == 7u64
+        assert db_crypto.ct_eq(dec.vault_id.bytes, pk_test_fill32(0x41u8))
+        assert db_crypto.ct_eq(dec.epoch_id.bytes, pk_test_fill32(0x61u8))
+        assert dec.entries.len() == n
+        let i: u64 = 0
+        while i < n {
+            assert db_crypto.ct_eq(dec.entries[i].item_id, pk_test_id(i))
+            let want_ov = pk_test_ov(i)
+            let want_dt = pk_test_dt(i)
+            assert db_crypto.ct_eq(dec.entries[i].sealed_overview.view_of(), want_ov.view_of())
+            assert db_crypto.ct_eq(dec.entries[i].sealed_detail.view_of(), want_dt.view_of())
+            i += 1
+        }
+
+        let set = pack_read_overviews(enc.view_of())?
+        assert pk_test_check_overviews(set, n)
+        ci += 1
+    }
+}
+
+test "pk_encode_rejects_bad_version_and_order" {
+    let bad = pk_test_pack(2)
+    bad.version = 2u8
+    assert pk_test_encode_err(bad, StoreError.BadVersion)
+
+    let unsorted = PackFile {
+        version: STORE_VERSION,
+        vault_id: db_vault.VaultId { bytes: pk_test_fill32(0x41u8) },
+        epoch_id: db_vault.EpochId { bytes: pk_test_fill32(0x61u8) },
+        pack_gen: 7u64,
+        entries: [
+            PackEntry { item_id: pk_test_id(2), sealed_overview: [], sealed_detail: [] },
+            PackEntry { item_id: pk_test_id(1), sealed_overview: [], sealed_detail: [] },
+        ],
+    }
+    assert pk_test_encode_err(unsorted, StoreError.InvalidParam)
+
+    let duplicate = PackFile {
+        version: STORE_VERSION,
+        vault_id: db_vault.VaultId { bytes: pk_test_fill32(0x41u8) },
+        epoch_id: db_vault.EpochId { bytes: pk_test_fill32(0x61u8) },
+        pack_gen: 7u64,
+        entries: [
+            PackEntry { item_id: pk_test_id(1), sealed_overview: [], sealed_detail: [] },
+            PackEntry { item_id: pk_test_id(1), sealed_overview: [], sealed_detail: [] },
+        ],
+    }
+    assert pk_test_encode_err(duplicate, StoreError.InvalidParam)
+}
+
+test "pk_decode_rejects_header_and_length_tamper" {
+    let n: u64 = 3
+    let enc = pack_encode(pk_test_pack(n))?
+    let total: u64 = enc.len()
+
+    let bad_magic = enc.clone()
+    bad_magic[0] = bad_magic[0] ^ 1u8
+    assert pk_test_decode_err(bad_magic.view_of(), StoreError.Corrupt)
+
+    let bad_ver = enc.clone()
+    bad_ver[4] = 2u8
+    assert pk_test_decode_err(bad_ver.view_of(), StoreError.BadVersion)
+
+    let bad_res = enc.clone()
+    bad_res[5] = 1u8
+    assert pk_test_decode_err(bad_res.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(bad_res.view_of(), StoreError.Corrupt)
+
+    let trailing = enc.clone()
+    trailing.push(0u8)
+    assert pk_test_decode_err(trailing.view_of(), StoreError.Corrupt)
+
+    let ov_prefix_end: u64 = PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN
+        + pk_test_ov_total(n) + PACK_DIGEST_LEN
+    let cuts: [u64; 5] = [0u64, 40u64, 99u64, 100u64, total - 1u64]
+    let ci: u64 = 0
+    while ci < 5 {
+        let cut = cuts[ci]
+        let short = pk_test_slice(enc.view_of(), 0u64, cut)
+        assert pk_test_decode_err(short.view_of(), StoreError.Truncated)
+        if cut < ov_prefix_end {
+            assert pk_test_read_err(short.view_of(), StoreError.Truncated)
+        } else {
+            let set = pack_read_overviews(short.view_of())?
+            assert pk_test_check_overviews(set, n)
+        }
+        ci += 1
+    }
+}
+
+test "pk_decode_rejects_order_offsets_and_digests" {
+    let n: u64 = 3
+    let enc = pack_encode(pk_test_pack(n))?
+    let ov_len = pk_test_ov_total(n)
+    let dt_len = pk_test_dt_total(n)
+    let ov_base: u64 = PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN
+    let ov_digest_pos: u64 = ov_base + ov_len
+    let dt_base: u64 = ov_digest_pos + PACK_DIGEST_LEN
+    let dt_digest_pos: u64 = dt_base + dt_len
+
+    let dup = enc.clone()
+    dup[PACK_HEADER_LEN + PACK_INDEX_ENTRY_LEN + 15] = 0u8
+    assert pk_test_decode_err(dup.view_of(), StoreError.Corrupt)
+
+    let unsorted = enc.clone()
+    unsorted[PACK_HEADER_LEN + 15] = 9u8
+    assert pk_test_decode_err(unsorted.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(unsorted.view_of(), StoreError.Corrupt)
+
+    let bad_ov_off = enc.clone()
+    bad_ov_off[PACK_HEADER_LEN + PACK_INDEX_ENTRY_LEN + 16] = 0x7fu8
+    assert pk_test_decode_err(bad_ov_off.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(bad_ov_off.view_of(), StoreError.Corrupt)
+
+    let bad_dt_off = enc.clone()
+    bad_dt_off[PACK_HEADER_LEN + PACK_INDEX_ENTRY_LEN + 28] = 0x7fu8
+    assert pk_test_decode_err(bad_dt_off.view_of(), StoreError.Corrupt)
+
+    let bad_ov = enc.clone()
+    bad_ov[ov_base] = bad_ov[ov_base] ^ 1u8
+    assert pk_test_decode_err(bad_ov.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(bad_ov.view_of(), StoreError.Corrupt)
+
+    let bad_ov_digest = enc.clone()
+    bad_ov_digest[ov_digest_pos] = bad_ov_digest[ov_digest_pos] ^ 1u8
+    assert pk_test_decode_err(bad_ov_digest.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(bad_ov_digest.view_of(), StoreError.Corrupt)
+
+    let bad_detail = enc.clone()
+    bad_detail[dt_base] = bad_detail[dt_base] ^ 1u8
+    assert pk_test_decode_err(bad_detail.view_of(), StoreError.Corrupt)
+    let set_bad_detail = pack_read_overviews(bad_detail.view_of())?
+    assert pk_test_check_overviews(set_bad_detail, n)
+
+    let bad_pack_digest = enc.clone()
+    bad_pack_digest[dt_digest_pos] = bad_pack_digest[dt_digest_pos] ^ 1u8
+    assert pk_test_decode_err(bad_pack_digest.view_of(), StoreError.Corrupt)
+    let set_bad_pd = pack_read_overviews(bad_pack_digest.view_of())?
+    assert pk_test_check_overviews(set_bad_pd, n)
+}
+
+test "pk_read_overviews_accepts_prefix_through_overview_digest" {
+    let n: u64 = 5
+    let enc = pack_encode(pk_test_pack(n))?
+    let ov_len = pk_test_ov_total(n)
+    let ov_digest_end: u64 = PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN + ov_len + PACK_DIGEST_LEN
+    let prefix = pk_test_slice(enc.view_of(), 0u64, ov_digest_end)
+    let set = pack_read_overviews(prefix.view_of())?
+    assert pk_test_check_overviews(set, n)
+
+    let shorter = pk_test_slice(enc.view_of(), 0u64, ov_digest_end - 1u64)
+    assert pk_test_read_err(shorter.view_of(), StoreError.Truncated)
+
+    let bad_prefix_ov = prefix.clone()
+    bad_prefix_ov[PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN] =
+        bad_prefix_ov[PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN] ^ 1u8
+    assert pk_test_read_err(bad_prefix_ov.view_of(), StoreError.Corrupt)
+
+    let bad_prefix_digest = prefix.clone()
+    bad_prefix_digest[ov_digest_end - 1u64] =
+        bad_prefix_digest[ov_digest_end - 1u64] ^ 1u8
+    assert pk_test_read_err(bad_prefix_digest.view_of(), StoreError.Corrupt)
+}

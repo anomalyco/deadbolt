@@ -8,52 +8,248 @@ pub const HEAD_SIG_DOMAIN: str = "deadbolt.v1.local-head"
 /// Byte length of the trailing Ed25519 signature.
 pub const HEAD_SIG_LEN: u64 = 64
 
-// TODO(wave-2b): emit unsigned canonical bytes for `head` (excluding `sig`):
-// `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32]
-//  || u64_le(pack_gen) || u64_le(wal_seg) || u64_le(wal_offset)
-//  || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]`.
-// Reject `tips.len() > u32::MAX` with `.InvalidParam`.
+@derive(Copy)
+priv struct hd_Reader {
+    at: u64,
+    end: u64,
+}
+
+priv fn hd_take(mut r: hd_Reader, n: u64) -> u64 fails { StoreError } {
+    if r.end - r.at < n {
+        fail .Truncated
+    }
+    let start: u64 = r.at
+    r.at = start + n
+    start
+}
+
+priv fn hd_read_u8(mut r: hd_Reader, src: [u8]) -> u8 fails { StoreError } {
+    let at: u64 = hd_take(mut r, 1)?
+    src[at]
+}
+
+priv fn hd_read_u32_le(mut r: hd_Reader, src: [u8]) -> u64 fails { StoreError } {
+    let at: u64 = hd_take(mut r, 4)?
+    src[at].to_u64()
+        | (src[at + 1u64].to_u64() << 8)
+        | (src[at + 2u64].to_u64() << 16)
+        | (src[at + 3u64].to_u64() << 24)
+}
+
+priv fn hd_read_u64_le(mut r: hd_Reader, src: [u8]) -> u64 fails { StoreError } {
+    let at: u64 = hd_take(mut r, 8)?
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < 8u64 {
+        v = v | (src[at + i].to_u64() << (i * 8u64))
+        i += 1u64
+    }
+    v
+}
+
+priv fn hd_read_array32(mut r: hd_Reader, src: [u8]) -> [u8; 32] fails { StoreError } {
+    let at: u64 = hd_take(mut r, 32)?
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0
+    while i < 32u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn hd_read_array64(mut r: hd_Reader, src: [u8]) -> [u8; 64] fails { StoreError } {
+    let at: u64 = hd_take(mut r, 64)?
+    let out: [u8; 64] = [0u8; 64]
+    let i: u64 = 0
+    while i < 64u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+priv fn hd_push_u32_le(mut out: std.bytes.Bytes, v: u64) fails { StoreError } {
+    if v > 0xffff_ffffu64 {
+        fail .InvalidParam
+    }
+    out.push_byte((v & 0xffu64).to_u8())
+    out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+    out.push_byte(((v >> 16u64) & 0xffu64).to_u8())
+    out.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+}
+
+priv fn hd_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0
+    while i < 32u64 {
+        if a[i] < b[i] {
+            return -1
+        }
+        if a[i] > b[i] {
+            return 1
+        }
+        i += 1u64
+    }
+    0
+}
+
+priv fn hd_tips_strict(tips: [db_vault.BlobHash]) -> bool {
+    let i: u64 = 1u64
+    while i < tips.len() {
+        if hd_cmp_bytes32(tips[i - 1u64].bytes, tips[i].bytes) >= 0 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn hd_derive_digest(canonical: [u8]) -> [u8; 32] fails { StoreError } {
+    try {
+        db_crypto.blake3_derive_key(HEAD_SIG_DOMAIN, canonical)?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+/// Emit unsigned canonical bytes for `head` (excluding `sig`):
+/// `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32]
+///  || u64_le(pack_gen) || u64_le(wal_seg) || u64_le(wal_offset)
+///  || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]`.
+/// Rejects `tips.len() > u32::MAX` with `.InvalidParam`.
 pub fn head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError } {
-    let _ = head
-    fail .Unwired
+    if head.tips.len() > 0xffff_ffffu64 {
+        fail .InvalidParam
+    }
+    let out = std.bytes.Bytes.with_capacity(105u64 + head.tips.len() * 32u64 + 32u64)
+    out.push_bytes(HEAD_MAGIC)
+    out.push_byte(head.version)
+    out.push_bytes(head.vault_id.bytes)
+    out.push_u64_le(head.seq)
+    out.push_bytes(head.epoch_id.bytes)
+    out.push_u64_le(head.pack_gen)
+    out.push_u64_le(head.wal_seg)
+    out.push_u64_le(head.wal_offset)
+    hd_push_u32_le(mut out, head.tips.len())?
+    let i: u64 = 0
+    while i < head.tips.len() {
+        out.push_bytes(head.tips[i].bytes)
+        i += 1u64
+    }
+    out.push_bytes(head.signer.bytes)
+    out.into_vec()
 }
 
-// TODO(wave-2b): compute `digest = blake3_derive_key(HEAD_SIG_DOMAIN, head_canonical_bytes(head)?)`,
-// set `head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)`, and wipe `digest` via `wipe_bytes`.
+/// Compute `digest = blake3_derive_key(HEAD_SIG_DOMAIN, head_canonical_bytes(head))`,
+/// set `head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)`, and wipe `digest`.
 pub fn head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError } {
-    let _ = head
-    let _ = signer_ed_seed
-    fail .Unwired
+    let canonical = head_canonical_bytes(head)?
+    let digest = hd_derive_digest(canonical.view_of())?
+    defer db_crypto.wipe_bytes(mut digest)
+    head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)
 }
 
-// TODO(wave-2b): verify `head.version == STORE_VERSION` (`.BadVersion`), strictly ascending unique
-// `head.tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify(signer_ed_pk, digest, head.sig)`
-// (`.BadSignature`). Wipe `digest` before returning.
+/// Verify `head.version == STORE_VERSION` (`.BadVersion`), strictly ascending unique
+/// `head.tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify(signer_ed_pk, digest, head.sig)`
+/// (`.BadSignature`). Wipes `digest` before returning.
 pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError } {
-    let _ = head
-    let _ = signer_ed_pk
-    fail .Unwired
+    if head.version != STORE_VERSION {
+        fail .BadVersion
+    }
+    if !hd_tips_strict(head.tips.view_of()) {
+        fail .Corrupt
+    }
+    let canonical = head_canonical_bytes(head)?
+    let digest = hd_derive_digest(canonical.view_of())?
+    defer db_crypto.wipe_bytes(mut digest)
+    if !db_crypto.ed25519_verify(signer_ed_pk, digest, head.sig) {
+        fail .BadSignature
+    }
 }
 
-// TODO(wave-2b): encode `head_canonical_bytes(head)? || head.sig[64]`.
-// Reject `head.version != STORE_VERSION` (`.BadVersion`) and unsorted/duplicate `tips` (`.InvalidParam`).
+/// Encode `head_canonical_bytes(head) || head.sig[64]`.
+/// Rejects `head.version != STORE_VERSION` (`.BadVersion`) and unsorted/duplicate `tips` (`.InvalidParam`).
 pub fn head_encode(head: LocalHead) -> Vec<u8> fails { StoreError } {
-    let _ = head
-    fail .Unwired
+    if head.version != STORE_VERSION {
+        fail .BadVersion
+    }
+    if !hd_tips_strict(head.tips.view_of()) {
+        fail .InvalidParam
+    }
+    let out = head_canonical_bytes(head)?
+    let i: u64 = 0
+    while i < HEAD_SIG_LEN {
+        out.push(head.sig[i])
+        i += 1u64
+    }
+    out
 }
 
-// TODO(wave-2b): strictly decode `LocalHead` from `bytes`.
-// Reject short input (`.Truncated`), wrong magic / unsorted or duplicate `tips` / trailing bytes
-// (`.Corrupt`), and `version != STORE_VERSION` (`.BadVersion`).
+/// Strictly decode `LocalHead` from `bytes`.
+/// Reject short input (`.Truncated`), wrong magic / unsorted or duplicate `tips` / trailing bytes
+/// (`.Corrupt`), and `version != STORE_VERSION` (`.BadVersion`).
 pub fn head_decode(bytes: [u8]) -> LocalHead fails { StoreError } {
-    let _ = bytes
-    fail .Unwired
+    if bytes.len() < 4u64 {
+        fail .Truncated
+    }
+    let mi: u64 = 0
+    while mi < 4u64 {
+        if bytes[mi] != HEAD_MAGIC[mi] {
+            fail .Corrupt
+        }
+        mi += 1u64
+    }
+    let r = hd_Reader { at: 4u64, end: bytes.len() }
+    let version: u8 = hd_read_u8(mut r, bytes)?
+    if version != STORE_VERSION {
+        fail .BadVersion
+    }
+    let vault_bytes: [u8; 32] = hd_read_array32(mut r, bytes)?
+    let seq: u64 = hd_read_u64_le(mut r, bytes)?
+    let epoch_bytes: [u8; 32] = hd_read_array32(mut r, bytes)?
+    let pack_gen: u64 = hd_read_u64_le(mut r, bytes)?
+    let wal_seg: u64 = hd_read_u64_le(mut r, bytes)?
+    let wal_offset: u64 = hd_read_u64_le(mut r, bytes)?
+    let n: u64 = hd_read_u32_le(mut r, bytes)?
+    let need: u64 = n * 32u64 + 32u64 + 64u64
+    if r.end - r.at < need {
+        fail .Truncated
+    }
+    let tips: Vec<db_vault.BlobHash> = Vec.with_capacity(n)
+    let prev: [u8; 32] = [0u8; 32]
+    let i: u64 = 0
+    while i < n {
+        let arr: [u8; 32] = hd_read_array32(mut r, bytes)?
+        if i > 0u64 && hd_cmp_bytes32(prev, arr) >= 0 {
+            fail .Corrupt
+        }
+        prev = arr
+        tips.push(db_vault.BlobHash { bytes: arr })
+        i += 1u64
+    }
+    let signer_bytes: [u8; 32] = hd_read_array32(mut r, bytes)?
+    let sig: [u8; 64] = hd_read_array64(mut r, bytes)?
+    if r.at != bytes.len() {
+        fail .Corrupt
+    }
+    LocalHead {
+        version: version,
+        vault_id: db_vault.VaultId { bytes: vault_bytes },
+        seq: seq,
+        epoch_id: db_vault.EpochId { bytes: epoch_bytes },
+        pack_gen: pack_gen,
+        wal_seg: wal_seg,
+        wal_offset: wal_offset,
+        tips: tips,
+        signer: db_vault.DeviceId { bytes: signer_bytes },
+        sig: sig,
+    }
 }
 
-// TODO(wave-2b): enforce strict monotonic head sequence advancement (`next_seq > prev_seq`).
-// Fail with `.Rollback` when `next_seq <= prev_seq`.
+/// Enforce strict monotonic head sequence advancement (`next_seq > prev_seq`).
+/// Fail with `.Rollback` when `next_seq <= prev_seq`.
 pub fn head_check_monotonic(prev_seq: u64, next_seq: u64) fails { StoreError } {
-    let _ = prev_seq
-    let _ = next_seq
-    fail .Unwired
+    if next_seq <= prev_seq {
+        fail .Rollback
+    }
 }
