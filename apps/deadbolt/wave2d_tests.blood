@@ -709,13 +709,15 @@ test "w2d_recover_fork_fails_and_ignores_bogus" {
         for tag_b: u8 in [0x71u8, 0x72u8] {
             let ed_s: [u8; 32] = [tag_b; 32]
             let km_s: [u8; 32] = [tag_b + 0x10u8; 32]
+            let ns_s: [u8; 32] = [tag_b + 0x20u8; 32]
             let ed_p = db_crypto.ed25519_public(ed_s)
             let km_p = db_crypto.x25519_public(km_s)
-            let did = db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_p, km_p)?
+            let ns_p = db_crypto.x25519_public(ns_s)
+            let did = db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_p, km_p, ns_p)?
             let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(u_f.manifest.members.len() + 1u64)
             for mi in 0..u_f.manifest.members.len() { members.push(u_f.manifest.members[mi]) }
             members.push(db_vault.DeviceRecord {
-                device_id: did, role: db_vault.MemberRole.Member, ed_pk: ed_p, kem_lr_pk: km_p, active: true,
+                device_id: did, role: db_vault.MemberRole.Member, ed_pk: ed_p, kem_lr_pk: km_p, noise_pk: ns_p, active: true,
             })
             w2d_sort_members(mut members)
             let child = db_vault.EpochManifest {

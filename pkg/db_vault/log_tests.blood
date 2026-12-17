@@ -598,9 +598,9 @@ test "log_delta_verify_in_epoch_rejects_revoked_and_stale" {
         seq: 1u64,
         parents: [log_test_epoch()],
         members: [
-            DeviceRecord { device_id: dev_ok, role: MemberRole.Member, ed_pk: db_crypto.ed25519_public(seed_ok), kem_lr_pk: [0u8; 32], active: true },
-            DeviceRecord { device_id: dev_rev, role: MemberRole.Admin, ed_pk: db_crypto.ed25519_public(seed_rev), kem_lr_pk: [0u8; 32], active: false },
-            DeviceRecord { device_id: dev_ro, role: MemberRole.ReadOnly, ed_pk: db_crypto.ed25519_public(seed_ro), kem_lr_pk: [0u8; 32], active: true },
+            DeviceRecord { device_id: dev_ok, role: MemberRole.Member, ed_pk: db_crypto.ed25519_public(seed_ok), kem_lr_pk: [0u8; 32], noise_pk: [0u8; 32], active: true },
+            DeviceRecord { device_id: dev_rev, role: MemberRole.Admin, ed_pk: db_crypto.ed25519_public(seed_rev), kem_lr_pk: [0u8; 32], noise_pk: [0u8; 32], active: false },
+            DeviceRecord { device_id: dev_ro, role: MemberRole.ReadOnly, ed_pk: db_crypto.ed25519_public(seed_ro), kem_lr_pk: [0u8; 32], noise_pk: [0u8; 32], active: true },
         ],
         key_cmt: [0u8; 32],
         wrapped_keys: [],

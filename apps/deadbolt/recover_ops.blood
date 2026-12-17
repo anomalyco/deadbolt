@@ -105,6 +105,7 @@ priv fn rc_is_valid_genesis(
     rec_pk: [u8; 32],
     rec_dev_id: db_vault.DeviceId,
     rec_kem_pk: [u8; 32],
+    rec_noise_pk: [u8; 32],
 ) -> bool fails { CliError } {
     if m.version != db_vault.VAULT_VERSION || m.seq != 0u64 || m.signer != rec_dev_id { return false }
     let ok: bool = try {
@@ -120,7 +121,8 @@ priv fn rc_is_valid_genesis(
             && rec.role == db_vault.MemberRole.RecoveryRoot
             && rec.device_id == rec_dev_id
             && db_crypto.ct_eq(rec.ed_pk, rec_pk)
-            && db_crypto.ct_eq(rec.kem_lr_pk, rec_kem_pk) {
+            && db_crypto.ct_eq(rec.kem_lr_pk, rec_kem_pk)
+            && db_crypto.ct_eq(rec.noise_pk, rec_noise_pk) {
             return true
         }
     }
@@ -136,6 +138,7 @@ priv fn rc_scan_genesis(
     rec_pk: [u8; 32],
     rec_dev_id: db_vault.DeviceId,
     rec_kem_pk: [u8; 32],
+    rec_noise_pk: [u8; 32],
 ) -> RcCandidate needs { std.sys.Fs } fails { CliError } {
     let objects_dir = hx_join_path(sh.root, "objects")
     let shards = rc_list_dir(objects_dir)?
@@ -150,7 +153,7 @@ priv fn rc_scan_genesis(
                         if found.len() > 0u64 && found[0u64].hash == h { continue }
                         let fpath = hx_join_path(shard_dir, files[fi].name)
                         if rc_read_manifest_obj(fpath, h)? is Option.Some { value: m } {
-                            if rc_is_valid_genesis(m, rec_pk, rec_dev_id, rec_kem_pk)? {
+                            if rc_is_valid_genesis(m, rec_pk, rec_dev_id, rec_kem_pk, rec_noise_pk)? {
                                 if found.len() > 0u64 { fail .Corrupt }
                                 let eid = try { db_vault.epoch_id(m)? } catch { _ => fail .Vault }
                                 found.push(RcCandidate { manifest: m, hash: h, eid: eid })
@@ -253,9 +256,10 @@ priv fn rc_discover_chain(
     rec_pk: [u8; 32],
     rec_dev_id: db_vault.DeviceId,
     rec_kem_pk: [u8; 32],
+    rec_noise_pk: [u8; 32],
     rec_kem_sk: [u8; 32],
 ) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>, Vec<db_vault.BlobHash>) needs { std.sys.Fs } fails { CliError } {
-    let gen = rc_scan_genesis(sh, rec_pk, rec_dev_id, rec_kem_pk)?
+    let gen = rc_scan_genesis(sh, rec_pk, rec_dev_id, rec_kem_pk, rec_noise_pk)?
     let RcCandidate { manifest: gm, hash: gh, eid: ge } = move gen
     let locked_vid = gm.vault_id
     let locked_gn = gm.genesis_nonce
@@ -419,10 +423,13 @@ pub fn rc_recover(
     defer db_crypto.wipe_bytes(mut rec_seed)
     let rec_kem_sk = try { db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, root.entropy)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_kem_sk)
+    let rec_noise_sk = try { db_crypto.blake3_derive_key(VO_REC_NOISE_DOMAIN, root.entropy)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut rec_noise_sk)
     let rec_pk = db_crypto.ed25519_public(rec_seed)
     let rec_kem_pk = db_crypto.x25519_public(rec_kem_sk)
+    let rec_noise_pk = db_crypto.x25519_public(rec_noise_sk)
     let rec_dev_id = try {
-        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, rec_pk, rec_kem_pk)?
+        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, rec_pk, rec_kem_pk, rec_noise_pk)?
     } catch { _ => fail .Vault }
     let rec_key_id = try { db_vault.recovery_key_id(root.entropy)? } catch { _ => fail .Vault }
     let kdf = vo_select_kdf()
@@ -436,7 +443,7 @@ pub fn rc_recover(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
-        let (chain, ids, chain_hashes) = rc_discover_chain(sh, rec_pk, rec_dev_id, rec_kem_pk, rec_kem_sk)?
+        let (chain, ids, chain_hashes) = rc_discover_chain(sh, rec_pk, rec_dev_id, rec_kem_pk, rec_noise_pk, rec_kem_sk)?
         let k_prev: u64 = chain.len()
         let latest = bt_clone_manifest(chain[k_prev - 1u64])
         let latest_eid = ids[k_prev - 1u64]
@@ -449,8 +456,8 @@ pub fn rc_recover(
         let prev_head = rc_load_latest_head(sh, latest.vault_id, chain.view_of(), ids.view_of())?
         if prev_head.seq == RC_U64_MAX { fail .Corrupt }
 
-        // 136 bytes: salt(16) + secret_key(32) + new_ed_seed(32) + new_kem_sk(32) + nonce24(24).
-        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(136u64)?)
+        // 168 bytes: salt(16) + secret_key(32) + new_ed_seed(32) + new_kem_sk(32) + nonce24(24) + new_noise_sk(32).
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(168u64)?)
         defer rnd.zeroize()
         let rv: [u8] = rnd.view_of()
         let salt = hx_copy_16(rv, 0u64)
@@ -458,13 +465,16 @@ pub fn rc_recover(
         let new_ed_seed = hx_copy_32(rv, 48u64)
         let new_kem_sk = hx_copy_32(rv, 80u64)
         let nonce24 = hx_copy_24(rv, 112u64)
+        let new_noise_sk = hx_copy_32(rv, 136u64)
         let genesis_nonce = latest.genesis_nonce
         defer vo_wipe4(mut secret_key, mut new_ed_seed, mut new_kem_sk, mut genesis_nonce)
+        defer db_crypto.wipe_bytes(mut new_noise_sk)
 
         let new_ed_pk = db_crypto.ed25519_public(new_ed_seed)
         let new_kem_pk = db_crypto.x25519_public(new_kem_sk)
+        let new_noise_pk = db_crypto.x25519_public(new_noise_sk)
         let new_dev_id = try {
-            db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, new_ed_pk, new_kem_pk)?
+            db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, new_ed_pk, new_kem_pk, new_noise_pk)?
         } catch { _ => fail .Vault }
         let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(latest.members.len() + 1u64)
         for mi in 0..latest.members.len() {
@@ -476,6 +486,7 @@ pub fn rc_recover(
             role: db_vault.MemberRole.Admin,
             ed_pk: new_ed_pk,
             kem_lr_pk: new_kem_pk,
+            noise_pk: new_noise_pk,
             active: true,
         })
         rc_sort_members(mut members)
@@ -527,8 +538,8 @@ pub fn rc_recover(
 
         let boot_bytes = vo_build_bootstrap_bytes(
             latest.vault_id, new_dev_id, gen_eid, gen_mh, new_eid, child_hash, chain_hashes.view_of(),
-            rec_key_id, rec_pk, new_ed_pk, new_kem_pk, salt, kdf, nonce24,
-            pw_buf.view_of(), secret_key, new_ed_seed, new_kem_sk, k_epoch, genesis_nonce,
+            rec_key_id, rec_pk, new_ed_pk, new_kem_pk, new_noise_pk, salt, kdf, nonce24,
+            pw_buf.view_of(), secret_key, new_ed_seed, new_kem_sk, new_noise_sk, k_epoch, genesis_nonce,
         )?
         let new_head = db_store.LocalHead {
             version: db_store.STORE_VERSION,

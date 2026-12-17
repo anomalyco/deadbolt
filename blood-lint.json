@@ -6,6 +6,7 @@
     "db_crypto.NoiseTransport",
     "db_crypto.NoiseDatagram",
     "db_crypto.NoiseDatagramPair",
-    "db_crypto.NoiseAcceptResult"
+    "db_crypto.NoiseAcceptResult",
+    "db_mesh.MeshSession"
   ]
 }

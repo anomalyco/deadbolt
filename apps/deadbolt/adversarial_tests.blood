@@ -177,11 +177,14 @@ test "at_recovery_wrap_and_fast_kdf_warning" {
         defer db_crypto.wipe_bytes(mut rec_seed)
         let rec_kem_sk = db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, root.entropy)?
         defer db_crypto.wipe_bytes(mut rec_kem_sk)
+        let rec_noise_sk = db_crypto.blake3_derive_key(VO_REC_NOISE_DOMAIN, root.entropy)?
+        defer db_crypto.wipe_bytes(mut rec_noise_sk)
         let rec_dev_id = db_vault.device_id_from_keys(
             db_vault.KEM_ID_X25519,
             db_vault.SIG_ID_ED25519,
             db_crypto.ed25519_public(rec_seed),
             db_crypto.x25519_public(rec_kem_sk),
+            db_crypto.x25519_public(rec_noise_sk),
         )?
         let found: bool = false
         for wi in 0..u.manifest.wrapped_keys.len() {
@@ -217,20 +220,20 @@ test "at_bootstrap_tamper_kdf_dos_and_stale_tmp" {
         assert e_aad
 
         let mem_bad = orig.clone()
-        at_put_u32_le(mut mem_bad, 261u64, 524288u32)
+        at_put_u32_le(mut mem_bad, 293u64, 524288u32)
         at_write_raw("/ab0/bootstrap.dbv", mem_bad.view_of())?
         let e_mem: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Corrupt }
         assert e_mem
 
         let t_bad = orig.clone()
-        at_put_u32_le(mut t_bad, 265u64, 25u32)
+        at_put_u32_le(mut t_bad, 297u64, 25u32)
         at_write_raw("/ab0/bootstrap.dbv", t_bad.view_of())?
         let e_t: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Corrupt }
         assert e_t
 
         let work_bad = orig.clone()
-        at_put_u32_le(mut work_bad, 261u64, 262144u32)
-        at_put_u32_le(mut work_bad, 265u64, 7u32)
+        at_put_u32_le(mut work_bad, 293u64, 262144u32)
+        at_put_u32_le(mut work_bad, 297u64, 7u32)
         at_write_raw("/ab0/bootstrap.dbv", work_bad.view_of())?
         let e_work: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Corrupt }
         assert e_work

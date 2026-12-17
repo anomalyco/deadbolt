@@ -1,0 +1,273 @@
+/// Pipelined AIMD chunk sender and idempotent BLAKE3-verified chunk receiver for a single
+/// `BlobHash` (Wave 3b-1, prefix `cw_`).
+namespace db_mesh;
+
+/// Initial congestion window in chunks.
+pub const CW_INIT_CWND: u64 = 4u64
+/// Minimum congestion window in chunks after loss.
+pub const CW_MIN_CWND: u64 = 1u64
+/// Maximum congestion window in chunks.
+pub const CW_MAX_CWND: u64 = 64u64
+/// Initial slow-start threshold in chunks.
+pub const CW_INIT_SSTHRESH: u64 = 32u64
+/// Default retransmission timeout in milliseconds.
+pub const CW_DEFAULT_RTO_MS: u64 = 250u64
+
+/// One chunk currently in flight awaiting acknowledgment.
+@derive(Copy, Eq)
+pub struct InflightChunk {
+    idx: u64,
+    sent_ms: u64,
+}
+
+/// AIMD sliding-window sender for one blob partitioned into fixed-size `chunk_size` slices.
+pub struct ChunkSender {
+    hash: db_vault.BlobHash,
+    total_len: u64,
+    chunk_size: u64,
+    num_chunks: u64,
+    acked: Vec<bool>,
+    acked_count: u64,
+    next_fresh: u64,
+    retry: Vec<u64>,
+    inflight: Vec<InflightChunk>,
+    cwnd: u64,
+    ssthresh: u64,
+    rto_ms: u64,
+    acked_in_window: u64,
+}
+
+priv fn cw_validate_and_count(total_len: u64, chunk_size: u64) -> u64 fails { MeshError } {
+    if chunk_size == 0u64 || chunk_size > db_sync.SYNC_WS_CHUNK_MAX {
+        fail .InvalidParam
+    }
+    if total_len > db_sync.SYNC_MAX_OBJECT {
+        fail .TooLarge
+    }
+    if total_len == 0u64 {
+        0u64
+    } else {
+        (total_len - 1u64) / chunk_size + 1u64
+    }
+}
+
+/// Creates a new `ChunkSender` for a blob of `total_len` bytes using `chunk_size`-byte chunks.
+pub fn cws_new(
+    hash: db_vault.BlobHash,
+    total_len: u64,
+    chunk_size: u64,
+) -> ChunkSender fails { MeshError } {
+    let num_chunks: u64 = cw_validate_and_count(total_len, chunk_size)?
+    let acked: Vec<bool> = Vec.with_capacity<bool>(num_chunks)
+    for _ in 0..num_chunks {
+        acked.push(false)
+    }
+    ChunkSender {
+        hash: hash,
+        total_len: total_len,
+        chunk_size: chunk_size,
+        num_chunks: num_chunks,
+        acked: acked,
+        acked_count: 0u64,
+        next_fresh: 0u64,
+        retry: [],
+        inflight: [],
+        cwnd: CW_INIT_CWND,
+        ssthresh: CW_INIT_SSTHRESH,
+        rto_ms: CW_DEFAULT_RTO_MS,
+        acked_in_window: 0u64,
+    }
+}
+
+priv fn cw_remove_inflight(mut inflight: Vec<InflightChunk>, idx: u64) {
+    let i: u64 = 0u64
+    while i < inflight.len() {
+        if inflight[i].idx == idx {
+            let last: u64 = inflight.len() - 1u64
+            if i != last {
+                inflight[i] = inflight[last]
+            }
+            let _ = try { inflight.pop()? }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns chunk indices ready to transmit or retransmit at `now_ms`, up to the available
+/// `cwnd - inflight` window. Timed-out chunks (`now_ms - sent_ms >= rto_ms`) trigger a single
+/// multiplicative decrease (`cwnd = max(1, cwnd / 2)`, `ssthresh = cwnd`) and are queued for
+/// retransmission ahead of fresh chunks.
+pub fn cws_next_to_send(mut s: ChunkSender, now_ms: u64) -> Vec<u64> {
+    let timed_out: bool = false
+    let i: u64 = 0u64
+    while i < s.inflight.len() {
+        let entry: InflightChunk = s.inflight[i]
+        if s.acked[entry.idx] {
+            let last: u64 = s.inflight.len() - 1u64
+            if i != last {
+                s.inflight[i] = s.inflight[last]
+            }
+            let _ = try { s.inflight.pop()? }
+        } else if now_ms >= entry.sent_ms && now_ms - entry.sent_ms >= s.rto_ms {
+            timed_out = true
+            s.retry.push(entry.idx)
+            let last: u64 = s.inflight.len() - 1u64
+            if i != last {
+                s.inflight[i] = s.inflight[last]
+            }
+            let _ = try { s.inflight.pop()? }
+        } else {
+            i += 1u64
+        }
+    }
+    if timed_out {
+        let half: u64 = s.cwnd / 2u64
+        s.cwnd = if half < CW_MIN_CWND { CW_MIN_CWND } else { half }
+        s.ssthresh = s.cwnd
+        s.acked_in_window = 0u64
+    }
+    let out: Vec<u64> = []
+    let retry_head: u64 = 0u64
+    while s.inflight.len() < s.cwnd && retry_head < s.retry.len() {
+        let idx: u64 = s.retry[retry_head]
+        retry_head += 1u64
+        if !s.acked[idx] {
+            s.inflight.push(InflightChunk { idx: idx, sent_ms: now_ms })
+            out.push(idx)
+        }
+    }
+    if retry_head > 0u64 {
+        let rem: u64 = s.retry.len() - retry_head
+        let next_retry: Vec<u64> = Vec.with_capacity<u64>(rem)
+        let k: u64 = retry_head
+        while k < s.retry.len() {
+            let idx: u64 = s.retry[k]
+            if !s.acked[idx] {
+                next_retry.push(idx)
+            }
+            k += 1u64
+        }
+        s.retry = next_retry
+    }
+    while s.inflight.len() < s.cwnd && s.next_fresh < s.num_chunks {
+        let idx: u64 = s.next_fresh
+        s.next_fresh += 1u64
+        if !s.acked[idx] {
+            s.inflight.push(InflightChunk { idx: idx, sent_ms: now_ms })
+            out.push(idx)
+        }
+    }
+    out
+}
+
+/// Records an acknowledgment for `chunk_idx` (idempotent on duplicates) and advances AIMD:
+/// `+1` per ACK during slow start (`cwnd < ssthresh`), or `+1` per `cwnd` ACKs thereafter,
+/// capped at `CW_MAX_CWND`.
+pub fn cws_on_ack(mut s: ChunkSender, chunk_idx: u64) {
+    if chunk_idx >= s.num_chunks || s.acked[chunk_idx] {
+        return
+    }
+    s.acked[chunk_idx] = true
+    s.acked_count += 1u64
+    cw_remove_inflight(mut s.inflight, chunk_idx)
+    if s.cwnd < s.ssthresh {
+        if s.cwnd < CW_MAX_CWND {
+            s.cwnd += 1u64
+        }
+    } else {
+        s.acked_in_window += 1u64
+        if s.acked_in_window >= s.cwnd {
+            s.acked_in_window = 0u64
+            if s.cwnd < CW_MAX_CWND {
+                s.cwnd += 1u64
+            }
+        }
+    }
+}
+
+/// Returns `true` once every chunk of the blob has been acknowledged.
+pub fn cws_is_done(s: ChunkSender) -> bool {
+    s.acked_count == s.num_chunks
+}
+
+/// Idempotent out-of-order reassembler for a single receiver-requested `BlobHash`.
+///
+/// Pre-allocates `total_len` zeroed bytes (bounded by `db_sync.SYNC_MAX_OBJECT`); callers
+/// MUST only construct `ChunkReceiver` for a `BlobHash` that this client explicitly chose
+/// to `FETCH`, never from an unsolicited push header.
+pub struct ChunkReceiver {
+    hash: db_vault.BlobHash,
+    total_len: u64,
+    chunk_size: u64,
+    num_chunks: u64,
+    received: Vec<bool>,
+    received_count: u64,
+    buf: Vec<u8>,
+}
+
+/// Creates a new `ChunkReceiver` for a requested blob of `total_len` bytes.
+pub fn cwr_new(
+    hash: db_vault.BlobHash,
+    total_len: u64,
+    chunk_size: u64,
+) -> ChunkReceiver fails { MeshError } {
+    let num_chunks: u64 = cw_validate_and_count(total_len, chunk_size)?
+    let received: Vec<bool> = Vec.with_capacity<bool>(num_chunks)
+    for _ in 0..num_chunks {
+        received.push(false)
+    }
+    let buf: Vec<u8> = if total_len == 0u64 {
+        []
+    } else {
+        std.bytes.Bytes.zeroed(total_len).into_vec()
+    }
+    ChunkReceiver {
+        hash: hash,
+        total_len: total_len,
+        chunk_size: chunk_size,
+        num_chunks: num_chunks,
+        received: received,
+        received_count: 0u64,
+        buf: buf,
+    }
+}
+
+/// Inserts chunk `chunk_idx` with exact expected byte length. Duplicate indices are
+/// accepted idempotently. Returns `true` once all `num_chunks` chunks have arrived.
+pub fn cwr_on_chunk(mut r: ChunkReceiver, chunk_idx: u64, data: [u8]) -> bool fails { MeshError } {
+    if chunk_idx >= r.num_chunks {
+        fail .InvalidParam
+    }
+    let offset: u64 = chunk_idx * r.chunk_size
+    let rem: u64 = r.total_len - offset
+    let expected_len: u64 = if rem < r.chunk_size { rem } else { r.chunk_size }
+    if data.len() != expected_len {
+        fail .InvalidFormat
+    }
+    if !r.received[chunk_idx] {
+        for i: u64 in 0..expected_len {
+            r.buf[offset + i] = data[i]
+        }
+        r.received[chunk_idx] = true
+        r.received_count += 1u64
+    }
+    r.received_count == r.num_chunks
+}
+
+/// Verifies that all chunks were received and that `BLAKE3(buf)` matches `r.hash` in
+/// constant time, returning the reassembled blob bytes (else `.Failed` or `.HashMismatch`).
+pub fn cwr_finish(move r: ChunkReceiver) -> Vec<u8> fails { MeshError } {
+    if r.received_count != r.num_chunks {
+        fail .Failed
+    }
+    let digest: [u8; 32] = try {
+        db_crypto.blake3_hash(r.buf.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+    if !db_crypto.ct_eq(digest, r.hash.bytes) {
+        fail .HashMismatch
+    }
+    r.buf
+}

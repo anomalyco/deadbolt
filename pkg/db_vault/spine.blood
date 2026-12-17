@@ -41,7 +41,7 @@ impl std.Eq for VaultId {
     }
 }
 
-/// 32-byte device identifier: `kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk)`.
+/// 32-byte device identifier: `kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk || noise_pk)`.
 /// Also serves as the CRDT actor identifier (no separate `ActorId` alias).
 @derive(Copy)
 pub struct DeviceId {

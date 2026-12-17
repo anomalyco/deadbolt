@@ -29,6 +29,7 @@ priv fn ep_member(device_id: DeviceId, role: MemberRole, seed: u8, active: bool)
         role: role,
         ed_pk: db_crypto.ed25519_public(ep_fill32(seed)),
         kem_lr_pk: ep_fill32(seed + 64u8),
+        noise_pk: ep_fill32(seed + 96u8),
         active: active,
     }
 }
@@ -144,6 +145,7 @@ test "ep_genesis_and_child_sign_and_verify" {
         role: MemberRole.RecoveryRoot,
         ed_pk: root_pk,
         kem_lr_pk: ep_fill32(0x30),
+        noise_pk: ep_fill32(0x35),
         active: true,
     }
     let vid = ep_vault(0x01)
@@ -159,6 +161,7 @@ test "ep_genesis_and_child_sign_and_verify" {
         role: MemberRole.Admin,
         ed_pk: admin_pk,
         kem_lr_pk: ep_fill32(0x40),
+        noise_pk: ep_fill32(0x45),
         active: true,
     }
     let parent = epoch_id(genesis)?
@@ -175,13 +178,16 @@ test "ep_canonical_layout_and_sig_exclusion" {
     let d1 = DeviceId { bytes: ep_fill32(0x02) }
     let ed0 = ep_fill32(0x20)
     let kl0 = ep_fill32(0x30)
+    let np0 = ep_fill32(0x38)
     let ed1 = ep_fill32(0x21)
     let kl1 = ep_fill32(0x31)
+    let np1 = ep_fill32(0x39)
     let rec0 = DeviceRecord {
         device_id: d0,
         role: MemberRole.RecoveryRoot,
         ed_pk: ed0,
         kem_lr_pk: kl0,
+        noise_pk: np0,
         active: true,
     }
     let rec1 = DeviceRecord {
@@ -189,6 +195,7 @@ test "ep_canonical_layout_and_sig_exclusion" {
         role: MemberRole.ReadOnly,
         ed_pk: ed1,
         kem_lr_pk: kl1,
+        noise_pk: np1,
         active: false,
     }
     let enc_bytes: [u8] = [0xaa, 0xbb, 0xcc]
@@ -215,17 +222,19 @@ test "ep_canonical_layout_and_sig_exclusion" {
         sig: [0x55u8; 64],
     }
     let hdr = epoch_header_bytes(m)?
-    assert hdr.len() == 405u64
+    assert hdr.len() == 469u64
     let c = epoch_canonical_bytes(m)?
-    assert c.len() == 463u64
+    assert c.len() == 527u64
     assert c[0] == VAULT_VERSION
     let i: u64 = 0u64
     while i < 32u64 {
         assert c[1 + i] == vid.bytes[i]
         assert c[33 + i] == gnonce[i]
         assert hdr[33 + i] == gnonce[i]
-        assert c[341 + i] == kcmt[i]
-        assert hdr[341 + i] == kcmt[i]
+        assert c[242 + i] == np0[i]
+        assert c[372 + i] == np1[i]
+        assert c[405 + i] == kcmt[i]
+        assert hdr[405 + i] == kcmt[i]
         i += 1u64
     }
     assert c[65] == 0x08u8
@@ -241,35 +250,35 @@ test "ep_canonical_layout_and_sig_exclusion" {
     assert c[75] == 0u8
     assert c[76] == 0u8
     assert c[177] == 0u8
-    assert c[242] == 1u8
-    assert c[275] == 3u8
-    assert c[340] == 0u8
-    assert c[373] == 1u8
-    assert c[374] == 0u8
-    assert c[375] == 0u8
-    assert c[376] == 0u8
-    assert c[409] == 0x88u8
-    assert c[410] == 0x77u8
-    assert c[411] == 0x66u8
-    assert c[412] == 0x55u8
-    assert c[413] == 0x44u8
-    assert c[414] == 0x33u8
-    assert c[415] == 0x22u8
-    assert c[416] == 0x11u8
-    assert c[417] == KEM_ID_X25519
-    assert c[418] == 3u8
-    assert c[419] == 0u8
-    assert c[420] == 0u8
-    assert c[421] == 0u8
-    assert c[422] == 0xaau8
-    assert c[423] == 0xbbu8
-    assert c[424] == 0xccu8
-    assert c[425] == 2u8
-    assert c[426] == 0u8
-    assert c[427] == 0u8
-    assert c[428] == 0u8
-    assert c[429] == 0xddu8
-    assert c[430] == 0xeeu8
+    assert c[274] == 1u8
+    assert c[307] == 3u8
+    assert c[404] == 0u8
+    assert c[437] == 1u8
+    assert c[438] == 0u8
+    assert c[439] == 0u8
+    assert c[440] == 0u8
+    assert c[473] == 0x88u8
+    assert c[474] == 0x77u8
+    assert c[475] == 0x66u8
+    assert c[476] == 0x55u8
+    assert c[477] == 0x44u8
+    assert c[478] == 0x33u8
+    assert c[479] == 0x22u8
+    assert c[480] == 0x11u8
+    assert c[481] == KEM_ID_X25519
+    assert c[482] == 3u8
+    assert c[483] == 0u8
+    assert c[484] == 0u8
+    assert c[485] == 0u8
+    assert c[486] == 0xaau8
+    assert c[487] == 0xbbu8
+    assert c[488] == 0xccu8
+    assert c[489] == 2u8
+    assert c[490] == 0u8
+    assert c[491] == 0u8
+    assert c[492] == 0u8
+    assert c[493] == 0xddu8
+    assert c[494] == 0xeeu8
 
     // Sig never enters canonical bytes and epoch_id is stable across signatures.
     let seed_root = ep_fill32(0x10)
@@ -279,6 +288,7 @@ test "ep_canonical_layout_and_sig_exclusion" {
         role: MemberRole.RecoveryRoot,
         ed_pk: db_crypto.ed25519_public(seed_root),
         kem_lr_pk: ep_fill32(0x30),
+        noise_pk: ep_fill32(0x35),
         active: true,
     }
     let g = ep_manifest(vid, 0u64, [], [root], [], root_id)
@@ -551,6 +561,7 @@ test "ep_wrap_with_real_epoch_id_and_verify" {
         role: MemberRole.RecoveryRoot,
         ed_pk: db_crypto.ed25519_public(seed_root),
         kem_lr_pk: pk_root,
+        noise_pk: ep_fill32(0x35),
         active: true,
     }
     let m = ep_manifest(vid, 0u64, [], [root], [], root_id)
@@ -588,8 +599,9 @@ test "ep_wrap_with_real_epoch_id_and_verify" {
 priv fn ep_derived_member(seed: u8, role: MemberRole, active: bool) -> DeviceRecord fails { VaultError } {
     let ed_pk = db_crypto.ed25519_public(ep_fill32(seed))
     let kem_lr_pk = db_crypto.x25519_public(ep_fill32(seed + 0x40u8))
-    let did = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, ed_pk, kem_lr_pk)?
-    DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_lr_pk, active: active }
+    let noise_pk = db_crypto.x25519_public(ep_fill32(seed + 0x20u8))
+    let did = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, ed_pk, kem_lr_pk, noise_pk)?
+    DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_lr_pk, noise_pk: noise_pk, active: active }
 }
 
 priv fn ep_sorted_pair(a: DeviceRecord, b: DeviceRecord) -> Vec<DeviceRecord> {
@@ -636,6 +648,7 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
         role: MemberRole.RecoveryRoot,
         ed_pk: root.ed_pk,
         kem_lr_pk: root.kem_lr_pk,
+        noise_pk: root.noise_pk,
         active: true,
     }
     let bad_gen = ep_manifest_full(vid, gnonce, 0u64, [], [bad_root], cmt0, [], bad_root.device_id)
@@ -661,6 +674,7 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
         role: MemberRole.Admin,
         ed_pk: atk_admin.ed_pk,
         kem_lr_pk: admin.kem_lr_pk,
+        noise_pk: admin.noise_pk,
         active: true,
     }
     let swap_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, swapped_admin), cmt0, [], admin.device_id)
@@ -684,6 +698,7 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
         role: MemberRole.Admin,
         ed_pk: admin.ed_pk,
         kem_lr_pk: admin.kem_lr_pk,
+        noise_pk: admin.noise_pk,
         active: false,
     }
     let child2 = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, rev_admin), cmt0, [], admin.device_id)

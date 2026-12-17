@@ -1,0 +1,17 @@
+/// Pure-Blood Deadbolt v1 mesh transport primitives: STUN, Disco path selection,
+/// AIMD chunk windows, and dual-path `MeshSession` over `NoiseDatagramPair`.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_mesh"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_sync", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_mesh", include: ["pkg/db_mesh/*.blood"], exclude: ["pkg/db_mesh/*_tests.blood"] }
+        Batch { name: "db_mesh-tests", marks: [.Leaf], include: ["pkg/db_mesh/*_tests.blood"] }
+    ]
+}

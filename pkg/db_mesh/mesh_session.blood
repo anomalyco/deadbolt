@@ -1,0 +1,53 @@
+/// Dual-path encrypted `MeshSession` pairing independent `direct` and `relay` Noise
+/// datagram states with a `PathSelector` (Wave 3b-1, prefix `msess_`).
+namespace db_mesh;
+
+/// Non-`Copy` encrypted mesh session (affine-checked in `blood-lint.json`) so send nonces
+/// can never be forked across copies. Always call `msess_wipe` when finished.
+pub struct MeshSession {
+    pair: db_crypto.NoiseDatagramPair,
+    selector: PathSelector,
+}
+
+/// Creates a new `MeshSession` starting on `PathKind.Relay` over a completed `NoiseDatagramPair`.
+pub fn msess_new(move pair: db_crypto.NoiseDatagramPair) -> MeshSession {
+    MeshSession {
+        pair: move pair,
+        selector: ps_new(),
+    }
+}
+
+/// Encrypts `plain` with `aad` on whichever datagram sub-state (`direct` or `relay`) is
+/// currently active in `s.selector`, returning `(path, packet)`.
+pub fn msess_send(mut s: MeshSession, aad: [u8], plain: [u8]) -> (PathKind, Vec<u8>) fails { MeshError } {
+    let path: PathKind = s.selector.active
+    let pkt: Vec<u8> = try {
+        match path {
+            PathKind.Direct => db_crypto.noise_dgram_encrypt(mut s.pair.direct, aad, plain)?,
+            PathKind.Relay => db_crypto.noise_dgram_encrypt(mut s.pair.relay, aad, plain)?,
+        }
+    } catch {
+        _ => fail .Crypto
+    }
+    (path, pkt)
+}
+
+/// Decrypts and replay-checks `packet` on the explicitly specified `path` (`Direct` or
+/// `Relay`), so late in-flight packets arriving on the previous path after a switch still
+/// decrypt cleanly without disturbing the new path's keys or replay window.
+pub fn msess_recv(mut s: MeshSession, path: PathKind, aad: [u8], packet: [u8]) -> Vec<u8> fails { MeshError } {
+    try {
+        match path {
+            PathKind.Direct => db_crypto.noise_dgram_decrypt(mut s.pair.direct, aad, packet)?,
+            PathKind.Relay => db_crypto.noise_dgram_decrypt(mut s.pair.relay, aad, packet)?,
+        }
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+/// Volatile-zeroes the underlying `NoiseDatagramPair` and resets the path selector to `Relay`.
+pub fn msess_wipe(mut s: MeshSession) {
+    db_crypto.noise_wipe_datagram_pair(mut s.pair)
+    ps_reset_for_network_change(mut s.selector)
+}

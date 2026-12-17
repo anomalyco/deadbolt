@@ -378,7 +378,7 @@ pub struct Dot {
 
 Identifiers (all `@derive(Copy)` 32-byte wrappers with constant-time `std.Eq` via `db_crypto.ct_eq`):
 - `VaultId { bytes: [u8; 32] }` — `kdf("vault-id", recovery_pk || genesis_nonce[32])`.
-- `DeviceId { bytes: [u8; 32] }` — `kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk)` (also the CRDT actor ID).
+- `DeviceId { bytes: [u8; 32] }` — `kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk || noise_pk)` (also the CRDT actor ID).
 - `EpochId { bytes: [u8; 32] }` — `kdf("epoch", canonical(header))`.
 - `BlobHash { bytes: [u8; 32] }` — `H(ct)` ciphertext-addressed blob digest.
 
@@ -452,20 +452,20 @@ Signed membership/key-rotation manifest nodes and `O(N)` HPKE Base X25519 epoch-
 - Constants: `EPOCH_ID_DOMAIN = "deadbolt.v1.epoch"`, `EPOCH_SIG_DOMAIN = "deadbolt.v1.epoch-sig"`, `EPOCH_WRAP_DOMAIN = "deadbolt.v1.epoch-wrap"`, `EPOCH_KEY_LEN = 32`, `EPOCH_PREKEY_LAST_RESORT = 0`.
 - Types:
   - `MemberRole { RecoveryRoot, Admin, Member, ReadOnly }` (wire tags `0, 1, 2, 3`).
-  - `DeviceRecord { device_id: DeviceId, role: MemberRole, ed_pk: [u8; 32], kem_lr_pk: [u8; 32], active: bool }`.
+  - `DeviceRecord { device_id: DeviceId, role: MemberRole, ed_pk: [u8; 32], kem_lr_pk: [u8; 32], noise_pk: [u8; 32], active: bool }` (with `device_id_from_keys(kem_id, sig_id, ed_pk, kem_lr_pk, noise_pk) -> DeviceId`).
   - `WrappedEpochKey { device_id: DeviceId, prekey_id: u64, kem_id: u8, enc: Vec<u8>, ct: Vec<u8> }`.
   - `EpochManifest { version: u8, vault_id: VaultId, seq: u64, parents: Vec<EpochId>, members: Vec<DeviceRecord>, wrapped_keys: Vec<WrappedEpochKey>, signer: DeviceId, sig: [u8; 64] }`.
 - Canonical byte layouts (all multi-byte integers little-endian; any `u32_le` length/count `> 0xffff_ffff` fails `.InvalidFormat`):
   - `epoch_header_bytes` (excludes `wrapped_keys` and `sig`, used for `epoch_id` so wraps can bind the real `EpochId` without circularity):
-    - `version[1] || vault_id[32] || u64_le(seq)`
+    - `version[1] || vault_id[32] || genesis_nonce[32] || u64_le(seq)`
     - `u32_le(|parents|) || parents[i].bytes[32]...`
-    - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || active[1])...`
-    - `signer[32]`
+    - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || noise_pk[32] || active[1])...`
+    - `key_cmt[32] || signer[32]`
   - `epoch_canonical_bytes` (excludes `sig`, keeps `wrapped_keys`, used for signing/verifying):
-    - `version[1] || vault_id[32] || u64_le(seq)`
+    - `version[1] || vault_id[32] || genesis_nonce[32] || u64_le(seq)`
     - `u32_le(|parents|) || parents[i].bytes[32]...`
-    - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || active[1])...`
-    - `u32_le(|wrapped_keys|) || (device_id[32] || u64_le(prekey_id) || kem_id[1] || u32_le(|enc|) || enc || u32_le(|ct|) || ct)...`
+    - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || noise_pk[32] || active[1])...`
+    - `key_cmt[32] || u32_le(|wrapped_keys|) || (device_id[32] || u64_le(prekey_id) || kem_id[1] || u32_le(|enc|) || enc || u32_le(|ct|) || ct)...`
     - `signer[32]`
 - `epoch_header_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError }`.
 - `epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError }`.
@@ -606,7 +606,7 @@ Live path helpers (trailing `/` trimmed from `root`; `"/"` preserved; `""` yield
 - `head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError }` — rejects oversized, unsorted, or duplicate `tips`/`author_tips`/`baseline_tips` with `.InvalidParam`.
 - `head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError }` — validates `version == STORE_VERSION` (`.BadVersion`) and bounded strictly ascending unique `tips`/`author_tips`/`baseline_tips` (`.InvalidParam`), then signs `blake3_derive_key(HEAD_SIG_DOMAIN, canonical)` via `db_crypto.ed25519_sign`; wipes digest.
 - `head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }` — checks `version == STORE_VERSION` (`.BadVersion`), bounded strictly ascending unique `tips`/`author_tips`/`baseline_tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify` (`.BadSignature`); wipes digest. **Precondition:** the caller must already bind `signer_ed_pk` to `head.signer` (`DeviceId`), e.g. via `head_verify_in_epoch`.
-- `head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) fails { StoreError }` — checks `head.vault_id == manifest.vault_id` (`.Corrupt`), finds `head.signer` as an active member in `manifest.members` (`.BadSignature`), verifies `db_vault.device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk) == head.signer` (`.Corrupt`), and calls `head_verify(head, m.ed_pk)`.
+- `head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) fails { StoreError }` — checks `head.vault_id == manifest.vault_id` (`.Corrupt`), finds `head.signer` as an active member in `manifest.members` (`.BadSignature`), verifies `db_vault.device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk, m.noise_pk) == head.signer` (`.Corrupt`), and calls `head_verify(head, m.ed_pk)`.
 - `head_encode(head: LocalHead) -> Vec<u8> fails { StoreError }` — checks `version` (`.BadVersion`) and bounded strictly ascending unique `tips`/`author_tips`/`baseline_tips` (`.InvalidParam`), returns `canonical || sig[64]`.
 - `head_decode(bytes: [u8]) -> LocalHead fails { StoreError }` — rejects short input (`.Truncated`), wrong magic / count `> HEAD_MAX_TIPS` / unsorted or duplicate `tips`, `author_tips`, or `baseline_tips` / trailing bytes (`.Corrupt`), and bad version (`.BadVersion`).
 - `head_check_monotonic(prev_seq: u64, next_seq: u64) fails { StoreError }` — requires `next_seq > prev_seq`, else `.Rollback`.
@@ -620,6 +620,8 @@ All functions declare `needs { std.sys.Fs } fails { StoreError }` and map `IoKin
 - `store_put_object(store, data: [u8]) -> BlobHash` / `store_put_blob(store, data: [u8]) -> BlobHash` — computes `hash = BlobHash { bytes: blake3_hash(data)? }`, ensures `<xx>` shard dir exists (mode `0o700`), stages to a sibling `.<basename>.tmp` (mode `0o600`, unlinking stale temp file if present, `errdefer` cleanup), `write_all`, `sync(fd, SyncMode.Stable)`, `close`, `link_os` + `remove_os`, `sync_dir_os(shard_dir)`. If the target already exists, verifies its BLAKE3 matches (else `.Corrupt`) and syncs both the file and shard directory. Always finishes with `sync_dir_os` on the parent `objects/` or `blobs/` directory (so a transient `EIO` after earlier shard creation recovers on retry) before returning `hash`.
 - `store_get_object(store, hash) -> Vec<u8>` / `store_get_blob(store, hash) -> Vec<u8>` — rejects symlinks/non-regular files (`.Io`), reads with size bound (`.NotFound` if absent), and verifies `ct_eq(blake3_hash(bytes)?, hash.bytes)` (else `.Corrupt`).
 - `store_has_object(store, hash) -> bool` — rejects symlinks (`.Io`) and returns `true` iff a regular file exists at `object_path`.
+- `store_list_objects(store) -> Vec<BlobHash>` — scans `objects/<xx>/<hex>.obj` for regular non-symlink files with a valid 2-lowercase-hex shard matching the 64-lowercase-hex hash's first byte, returning strictly sorted ascending `BlobHash`es (ignoring non-matching/symlink entries).
+- `store_delete_object(store, hash) -> bool` — removes `object_path(store.root, hash)` if present as a regular file, returning `true` if deleted or `false` on `NotFound`. Rejects symlinks/non-regular files (`.Io`) and calls `sync_dir_os` on the shard directory.
 - `store_truncate_wal(store, seg: u64, valid_offset: u64)` — locks WAL segment `seg` exclusively, rejects symlinks (`.Io`) and `valid_offset > size` (`.InvalidParam`), truncates to `valid_offset`, and flushes with `SyncMode.Stable`.
 - `store_append_wal(store, seg: u64, payload: [u8]) -> u64` — encodes via `wal_encode_record`, rejects symlinks (`.Io`), opens `OpenHow.Append` (mode `0o600`), acquires `FlockMode.Exclusive`, records pre-append `size`, runs `write_all` (truncating back to pre-append `size` on failure), `sync(fd, SyncMode.Stable)`, queries `size(fd)`, `close`, calls `sync_dir_os(wal_dir)`, returns new byte offset. Callers must call `store_truncate_wal` when `store_read_wal` reports `truncated`.
 - `store_read_wal(store, seg: u64) -> WalScanResult` — rejects symlinks (`.Io`), reads segment within `WAL_MAX_SEGMENT_BYTES` (`.NotFound` if absent), and runs `wal_scan_records`.

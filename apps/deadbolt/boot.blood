@@ -6,13 +6,14 @@ pub const VO_BOOTSTRAP_FILE: str = "bootstrap.dbv"
 pub const VO_LOCK_FILE: str = ".lock"
 pub const VO_BOOTSTRAP_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x42u8, 0x54u8]
 pub const VO_BOOTSTRAP_VERSION: u8 = 1u8
-pub const VO_BOOTSTRAP_FIXED_LEN: u64 = 363u64
+pub const VO_BOOTSTRAP_FIXED_LEN: u64 = 395u64
 pub const VO_BOOTSTRAP_MAX_EPOCHS: u64 = 64u64
-pub const VO_BOOTSTRAP_PLAIN_LEN: u64 = 128u64
+pub const VO_BOOTSTRAP_PLAIN_LEN: u64 = 160u64
 pub const VO_BOOTSTRAP_MAX_BYTES: u64 = 4096u64
 pub const VO_UNLOCK_DOMAIN: str = "deadbolt.v1.unlock-key-2skd"
 pub const VO_REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
 pub const VO_REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
+pub const VO_REC_NOISE_DOMAIN: str = "deadbolt.v1.recovery-root-noise"
 priv const BT_MODE_FILE: u32 = 384u32 // 0o600
 
 pub struct Bootstrap {
@@ -27,6 +28,7 @@ pub struct Bootstrap {
     recovery_pk: [u8; 32],
     device_ed_pk: [u8; 32],
     device_kem_pk: [u8; 32],
+    device_noise_pk: [u8; 32],
     salt: [u8; 16],
     kdf: db_crypto.Argon2Params,
     nonce24: [u8; 24],
@@ -282,16 +284,17 @@ pub fn bt_decode_manifest(bytes: [u8]) -> db_vault.EpochManifest fails { CliErro
     }
 
     let nm: u64 = bt_take_u32(mut at, bytes)?
-    if nm > (end - at) / 98u64 { fail .Corrupt }
+    if nm > (end - at) / 130u64 { fail .Corrupt }
     let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(nm)
     for _ in 0..nm {
         let did = db_vault.DeviceId { bytes: hx_copy_32(bytes, bt_take(mut at, end, 32u64)?) }
         let role = bt_decode_role(bytes[bt_take(mut at, end, 1u64)?])?
         let ed_pk = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
         let kem_pk = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
+        let noise_pk = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
         let active_b: u8 = bytes[bt_take(mut at, end, 1u64)?]
         if active_b > 1u8 { fail .Corrupt }
-        members.push(db_vault.DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_pk, active: active_b == 1u8 })
+        members.push(db_vault.DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_pk, noise_pk: noise_pk, active: active_b == 1u8 })
     }
 
     let key_cmt = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
@@ -334,6 +337,7 @@ pub fn bt_build_header(
     recovery_pk: [u8; 32],
     device_ed_pk: [u8; 32],
     device_kem_pk: [u8; 32],
+    device_noise_pk: [u8; 32],
     salt: [u8; 16],
     kdf: db_crypto.Argon2Params,
     nonce24: [u8; 24],
@@ -355,6 +359,7 @@ pub fn bt_build_header(
     hdr.push_bytes(recovery_pk)
     hdr.push_bytes(device_ed_pk)
     hdr.push_bytes(device_kem_pk)
+    hdr.push_bytes(device_noise_pk)
     hdr.push_bytes(salt)
     hx_push_u32_le(mut hdr, kdf.mem_kib)
     hx_push_u32_le(mut hdr, kdf.time_cost)
@@ -376,7 +381,7 @@ pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails
     let b: [u8] = raw.view_of()
     if b.len() < VO_BOOTSTRAP_FIXED_LEN + 4u64 { fail .Corrupt }
     if !db_crypto.ct_eq(b[0..4], VO_BOOTSTRAP_MAGIC) || b[4] != VO_BOOTSTRAP_VERSION { fail .Corrupt }
-    let chain_count: u64 = b[361u64].to_u64() | (b[362u64].to_u64() << 8u64)
+    let chain_count: u64 = b[393u64].to_u64() | (b[394u64].to_u64() << 8u64)
     if chain_count == 0u64 || chain_count > VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
     let aad_len: u64 = VO_BOOTSTRAP_FIXED_LEN + chain_count * 32u64
     if b.len() < aad_len + 4u64 { fail .Corrupt }
@@ -385,8 +390,8 @@ pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails
     if b.len() != aad_len + 4u64 + sealed_len { fail .Corrupt }
     let gen_eid = db_vault.EpochId { bytes: hx_copy_32(b, 69u64) }
     let gen_mh = db_vault.BlobHash { bytes: hx_copy_32(b, 101u64) }
-    let cur_eid = db_vault.EpochId { bytes: hx_copy_32(b, 297u64) }
-    let cur_mh = db_vault.BlobHash { bytes: hx_copy_32(b, 329u64) }
+    let cur_eid = db_vault.EpochId { bytes: hx_copy_32(b, 329u64) }
+    let cur_mh = db_vault.BlobHash { bytes: hx_copy_32(b, 361u64) }
     let chain: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(chain_count)
     for i in 0..chain_count {
         chain.push(db_vault.BlobHash { bytes: hx_copy_32(b, VO_BOOTSTRAP_FIXED_LEN + i * 32u64) })
@@ -405,13 +410,14 @@ pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails
         recovery_pk: hx_copy_32(b, 149u64),
         device_ed_pk: hx_copy_32(b, 181u64),
         device_kem_pk: hx_copy_32(b, 213u64),
-        salt: hx_copy_16(b, 245u64),
+        device_noise_pk: hx_copy_32(b, 245u64),
+        salt: hx_copy_16(b, 277u64),
         kdf: db_crypto.Argon2Params {
-            mem_kib: hx_read_u32_le(b, 261u64)?,
-            time_cost: hx_read_u32_le(b, 265u64)?,
-            lanes: hx_read_u32_le(b, 269u64)?,
+            mem_kib: hx_read_u32_le(b, 293u64)?,
+            time_cost: hx_read_u32_le(b, 297u64)?,
+            lanes: hx_read_u32_le(b, 301u64)?,
         },
-        nonce24: hx_copy_24(b, 273u64),
+        nonce24: hx_copy_24(b, 305u64),
         header_aad: std.slice.to_vec(b[0..aad_len]),
         sealed_secrets: std.slice.to_vec(b[aad_len + 4u64..b.len()]),
     }

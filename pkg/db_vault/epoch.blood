@@ -36,6 +36,7 @@ pub struct DeviceRecord {
     role: MemberRole,
     ed_pk: [u8; 32],
     kem_lr_pk: [u8; 32],
+    noise_pk: [u8; 32],
     active: bool,
 }
 
@@ -45,6 +46,7 @@ impl std.Eq for DeviceRecord {
             && a.role == b.role
             && db_crypto.ct_eq(a.ed_pk, b.ed_pk)
             && db_crypto.ct_eq(a.kem_lr_pk, b.kem_lr_pk)
+            && db_crypto.ct_eq(a.noise_pk, b.noise_pk)
             && a.active == b.active
     }
 }
@@ -150,18 +152,20 @@ pub fn vault_id_from_recovery(
     VaultId { bytes: ep_derive(VAULT_ID_DOMAIN, buf)? }
 }
 
-/// Derive `DeviceId = kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk)`.
+/// Derive `DeviceId = kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk || noise_pk)`.
 pub fn device_id_from_keys(
     kem_id: u8,
     sig_id: u8,
     ed_pk: [u8; 32],
     kem_lr_pk: [u8; 32],
+    noise_pk: [u8; 32],
 ) -> DeviceId fails { VaultError } {
-    let buf: [u8; 66] = [0u8; 66]
+    let buf: [u8; 98] = [0u8; 98]
     buf[0] = kem_id
     buf[1] = sig_id
     for i: u64 in 0..32 { buf[2 + i] = ed_pk[i] }
     for i: u64 in 0..32 { buf[34 + i] = kem_lr_pk[i] }
+    for i: u64 in 0..32 { buf[66 + i] = noise_pk[i] }
     DeviceId { bytes: ep_derive(DEVICE_ID_DOMAIN, buf)? }
 }
 
@@ -190,6 +194,7 @@ priv fn ep_push_prefix(mut out: std.bytes.Bytes, manifest: EpochManifest) fails 
         out.push_byte(ep_role_tag(manifest.members[m].role))
         out.push_bytes(manifest.members[m].ed_pk)
         out.push_bytes(manifest.members[m].kem_lr_pk)
+        out.push_bytes(manifest.members[m].noise_pk)
         if manifest.members[m].active {
             out.push_byte(1u8)
         } else {
@@ -302,7 +307,7 @@ priv fn ep_check_member_ids(members: [DeviceRecord]) fails { VaultError } {
     let i: u64 = 0u64
     while i < members.len() {
         let rec = members[i]
-        let want = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, rec.ed_pk, rec.kem_lr_pk)?
+        let want = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, rec.ed_pk, rec.kem_lr_pk, rec.noise_pk)?
         if rec.device_id != want { fail .InvalidFormat }
         i += 1u64
     }

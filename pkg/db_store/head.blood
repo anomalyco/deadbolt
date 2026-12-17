@@ -231,7 +231,7 @@ pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }
 /// Verify `head` against an already-verified `EpochManifest`:
 /// checks `head.vault_id == manifest.vault_id` (`.Corrupt`), locates `head.signer` as an
 /// active member in `manifest.members` (`.BadSignature`), confirms
-/// `device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk) == head.signer`
+/// `device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk, m.noise_pk) == head.signer`
 /// (`.Corrupt`), and calls `head_verify(head, m.ed_pk)`.
 pub fn head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) fails { StoreError } {
     if head.vault_id != manifest.vault_id {
@@ -240,12 +240,14 @@ pub fn head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) f
     let found: bool = false
     let ed_pk: [u8; 32] = [0u8; 32]
     let kem_lr_pk: [u8; 32] = [0u8; 32]
+    let noise_pk: [u8; 32] = [0u8; 32]
     let i: u64 = 0u64
     while i < manifest.members.len() {
         let m: db_vault.DeviceRecord = manifest.members[i]
         if m.active && m.device_id == head.signer {
             ed_pk = m.ed_pk
             kem_lr_pk = m.kem_lr_pk
+            noise_pk = m.noise_pk
             found = true
             break
         }
@@ -260,6 +262,7 @@ pub fn head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) f
             db_vault.SIG_ID_ED25519,
             ed_pk,
             kem_lr_pk,
+            noise_pk,
         )?
     } catch {
         _ => fail .Vault

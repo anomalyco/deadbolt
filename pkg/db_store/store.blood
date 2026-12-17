@@ -388,6 +388,80 @@ pub fn store_has_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool nee
     st.kind is std.sys.FileKind.File
 }
 
+priv fn str_hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i32() } else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_i32() } else { -1i32 }
+}
+
+priv fn str_parse_obj_name(shard: str, name: str) -> Option<db_vault.BlobHash> {
+    if name.len() != 68u64 || name.byte(64u64) != 46u8 || name.byte(65u64) != 111u8
+        || name.byte(66u64) != 98u8 || name.byte(67u64) != 106u8
+        || name.byte(0u64) != shard.byte(0u64) || name.byte(1u64) != shard.byte(1u64) { return Option.None }
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 {
+        let hi: i32 = str_hex_val(name.byte(i * 2u64))
+        let lo: i32 = str_hex_val(name.byte(i * 2u64 + 1u64))
+        if hi < 0i32 || lo < 0i32 { return Option.None }
+        out[i] = ((hi << 4i32) | lo).to_u8()
+    }
+    Option.Some { value: db_vault.BlobHash { bytes: out } }
+}
+
+priv fn str_cmp_hash(a: db_vault.BlobHash, b: db_vault.BlobHash) -> i32 {
+    for i: u64 in 0..32u64 {
+        if a.bytes[i] != b.bytes[i] { return if a.bytes[i] < b.bytes[i] { -1i32 } else { 1i32 } }
+    }
+    0i32
+}
+
+priv fn str_sort_hashes_asc(mut hashes: Vec<db_vault.BlobHash>) {
+    let gap: u64 = hashes.len() / 2u64
+    while gap > 0u64 {
+        for i: u64 in gap..hashes.len() {
+            let key: db_vault.BlobHash = hashes[i]
+            let j: u64 = i
+            while j >= gap && str_cmp_hash(hashes[j - gap], key) > 0i32 { hashes[j] = hashes[j - gap]; j -= gap }
+            hashes[j] = key
+        }
+        gap = gap / 2u64
+    }
+}
+
+/// Scans `objects/<xx>/<hex>.obj` for regular non-symlink files whose lowercase 2-hex shard
+/// matches the 64-hex hash's first byte, returning strictly sorted ascending `BlobHash`es.
+pub fn store_list_objects(store: StoreHandle) -> Vec<db_vault.BlobHash> needs { std.sys.Fs } fails { StoreError } {
+    let obj_dir: str = sp_join_rel(store.root, "objects")
+    let shards = try { std.sys.Fs.list(obj_dir)? } catch { err => fail str_map_io(err) }
+    let out: Vec<db_vault.BlobHash> = []
+    for s: std.sys.DirEntry in shards {
+        if s.name.len() != 2u64 || str_hex_val(s.name.byte(0u64)) < 0i32 || str_hex_val(s.name.byte(1u64)) < 0i32 { continue }
+        let sdir: str = sp_join_rel(obj_dir, s.name)
+        let Option.Some { value: sst } = str_stat_opt(std.path.OsPath.from_str(sdir))? else { continue }
+        if !(sst.kind is std.sys.FileKind.Dir) { continue }
+        let files = try { std.sys.Fs.list(sdir)? } catch { err => fail str_map_io(err) }
+        for f: std.sys.DirEntry in files {
+            let Option.Some { value: h } = str_parse_obj_name(s.name, f.name) else { continue }
+            let Option.Some { value: fst } = str_stat_opt(std.path.OsPath.from_str(sp_join_rel(sdir, f.name)))? else { continue }
+            if fst.kind is std.sys.FileKind.File { out.push(h) }
+        }
+    }
+    str_sort_hashes_asc(mut out)
+    out
+}
+
+/// Removes `objects/<xx>/<hex>.obj` if present as a regular file, returning `true` if deleted
+/// or `false` if absent. Rejects symlinks/non-regular entries (`.Io`) and syncs the shard dir.
+pub fn store_delete_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let path: str = object_path(store.root, hash)
+    let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
+    let Option.Some { value: st } = str_stat_opt(os_path.clone())? else { return false }
+    if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
+    try { std.sys.Fs.remove_os(os_path)? } catch {
+        err => if err.kind is std.sys.IoKind.NotFound { return false } else { fail str_map_io(err) }
+    }
+    str_sync_dir(str_parent(path))?
+    true
+}
+
 pub fn store_put_blob(store: StoreHandle, data: [u8]) -> db_vault.BlobHash needs { std.sys.Fs } fails { StoreError } {
     let hash = db_vault.BlobHash { bytes: str_hash(data)? }
     let path: str = blob_path(store.root, hash)

@@ -580,3 +580,62 @@ test "str_recorded_sync_ordering" {
         }
     }
 }
+
+test "str_list_and_delete_objects" {
+    provide { str_RecProbeLive } {
+        provide { std.sys.Fs = std.sys.MemFs } {
+            provide { std.sys.Fs = str_RecFs } {
+                let sh: StoreHandle = store_init("/lst")?
+                assert store_list_objects(sh)?.len() == 0u64
+
+                let h1 = store_put_object(sh, b"obj-one")?
+                let h2 = store_put_object(sh, b"obj-two")?
+                let h3 = store_put_object(sh, b"obj-three")?
+                let h_sym = store_put_object(sh, b"obj-symlink")?
+
+                // Plant noise: invalid shard, mismatched shard prefix, uppercase hex, bad ext, symlink.
+                std.sys.Fs.create_dir_mode("/lst/objects/ZZ", 448u32)?
+                std.sys.Fs.create_dir_mode("/lst/objects/00", 448u32)?
+                std.sys.Fs.write("/lst/objects/ZZ/0000000000000000000000000000000000000000000000000000000000000000.obj", [1u8])?
+                std.sys.Fs.write("/lst/objects/00/ff00000000000000000000000000000000000000000000000000000000000000.obj", [1u8])?
+                std.sys.Fs.write("/lst/objects/00/000000000000000000000000000000000000000000000000000000000000000A.obj", [1u8])?
+                std.sys.Fs.write("/lst/objects/00/0000000000000000000000000000000000000000000000000000000000000000.tmp", [1u8])?
+                str_RecProbe.set_symlink(object_path(sh.root, h_sym))
+
+                let listed = store_list_objects(sh)?
+                assert listed.len() == 3u64
+                assert str_cmp_hash(listed[0u64], listed[1u64]) < 0i32
+                assert str_cmp_hash(listed[1u64], listed[2u64]) < 0i32
+                let has1: bool = false
+                let has2: bool = false
+                let has3: bool = false
+                for i: u64 in 0..listed.len() {
+                    if listed[i] == h1 { has1 = true }
+                    if listed[i] == h2 { has2 = true }
+                    if listed[i] == h3 { has3 = true }
+                    assert listed[i] != h_sym
+                }
+                assert has1 && has2 && has3
+
+                // Delete rejects symlink with Io.
+                assert (try { let _ = store_delete_object(sh, h_sym)?; false } catch { e => e == StoreError.Io })
+                str_RecProbe.reset()
+
+                // Delete existing object removes file, syncs shard dir, and returns true; second call returns false.
+                assert store_delete_object(sh, h2)?
+                assert !store_has_object(sh, h2)?
+                let ri: i64 = str_RecProbe.index_of("remove")
+                let di: i64 = str_RecProbe.index_of("sync-dir")
+                assert ri >= 0i64 && di > ri
+                assert !store_delete_object(sh, h2)?
+
+                let listed2 = store_list_objects(sh)?
+                assert listed2.len() == 3u64
+                assert store_delete_object(sh, h1)?
+                assert store_delete_object(sh, h3)?
+                assert store_delete_object(sh, h_sym)?
+                assert store_list_objects(sh)?.len() == 0u64
+            }
+        }
+    }
+}

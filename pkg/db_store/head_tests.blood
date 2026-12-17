@@ -306,21 +306,25 @@ test "hd_verify_in_epoch_checks_vault_active_member_and_device_id" {
     let seed_a = hd_t_fill32(0x70)
     let ed_pk_a = db_crypto.ed25519_public(seed_a)
     let kem_pk_a = db_crypto.x25519_public(hd_t_fill32(0x71))
+    let noise_pk_a = db_crypto.x25519_public(hd_t_fill32(0x72))
     let did_a = db_vault.device_id_from_keys(
         db_vault.KEM_ID_X25519,
         db_vault.SIG_ID_ED25519,
         ed_pk_a,
         kem_pk_a,
+        noise_pk_a,
     )?
 
     let seed_rev = hd_t_fill32(0x80)
     let ed_pk_rev = db_crypto.ed25519_public(seed_rev)
     let kem_pk_rev = db_crypto.x25519_public(hd_t_fill32(0x81))
+    let noise_pk_rev = db_crypto.x25519_public(hd_t_fill32(0x82))
     let did_rev = db_vault.device_id_from_keys(
         db_vault.KEM_ID_X25519,
         db_vault.SIG_ID_ED25519,
         ed_pk_rev,
         kem_pk_rev,
+        noise_pk_rev,
     )?
 
     let vid = hd_t_vault(0x01)
@@ -336,6 +340,7 @@ test "hd_verify_in_epoch_checks_vault_active_member_and_device_id" {
                 role: db_vault.MemberRole.Member,
                 ed_pk: ed_pk_a,
                 kem_lr_pk: kem_pk_a,
+                noise_pk: noise_pk_a,
                 active: true,
             },
             db_vault.DeviceRecord {
@@ -343,6 +348,7 @@ test "hd_verify_in_epoch_checks_vault_active_member_and_device_id" {
                 role: db_vault.MemberRole.Member,
                 ed_pk: ed_pk_rev,
                 kem_lr_pk: kem_pk_rev,
+                noise_pk: noise_pk_rev,
                 active: false,
             },
         ],
