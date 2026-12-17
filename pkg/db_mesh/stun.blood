@@ -63,8 +63,10 @@ pub fn stun_encode_response(tx_id: [u8; 12], observed: Endpoint) -> [u8; 32] {
 }
 
 /// Decodes an RFC 5389 STUN Binding Success Response matching `expected_tx` (constant-time)
-/// and returns its first IPv4 `XOR-MAPPED-ADDRESS` endpoint. Rejects port `0`, bad headers,
-/// truncated/unaligned attributes, and responses without an IPv4 mapped address.
+/// and returns its first IPv4 `XOR-MAPPED-ADDRESS` endpoint after validating every TLV
+/// attribute in `body_len` (up to `STN_MAX_ATTRS`). Rejects port `0`, IP `0.0.0.0`, invalid
+/// `XOR-MAPPED-ADDRESS` lengths, bad headers, truncated/unaligned attributes, and responses
+/// without an IPv4 mapped address.
 pub fn stun_decode_response(buf: [u8], expected_tx: [u8; 12]) -> Endpoint fails { MeshError } {
     let n: u64 = buf.len()
     if n < STN_RESP_LEN {
@@ -89,6 +91,7 @@ pub fn stun_decode_response(buf: [u8], expected_tx: [u8; 12]) -> Endpoint fails 
 
     let at: u64 = MESH_STUN_HDR_LEN
     let steps: u64 = 0u64
+    let found: Option<Endpoint> = Option.None
     while at < n {
         if steps >= STN_MAX_ATTRS || n - at < 4u64 {
             fail .InvalidFormat
@@ -100,16 +103,26 @@ pub fn stun_decode_response(buf: [u8], expected_tx: [u8; 12]) -> Endpoint fails 
         if n - val_start < padded {
             fail .InvalidFormat
         }
-        if atype == STN_ATTR_XOR_MAPPED && alen == 8u64 && buf[val_start + 1u64] == STN_FAMILY_IPV4 {
-            let port: u16 = ms_read_u16_be(buf, val_start + 2u64) ^ STN_MAGIC_HI
-            let ip: u32 = ms_read_u32_be(buf, val_start + 4u64) ^ MESH_STUN_MAGIC
-            if port == 0u16 {
+        if atype == STN_ATTR_XOR_MAPPED {
+            if alen != 8u64 && alen != 20u64 {
                 fail .InvalidFormat
             }
-            return Endpoint { ip: ip, port: port }
+            if alen == 8u64 && buf[val_start + 1u64] == STN_FAMILY_IPV4 {
+                let port: u16 = ms_read_u16_be(buf, val_start + 2u64) ^ STN_MAGIC_HI
+                let ip: u32 = ms_read_u32_be(buf, val_start + 4u64) ^ MESH_STUN_MAGIC
+                if port == 0u16 || ip == 0u32 {
+                    fail .InvalidFormat
+                }
+                if found is Option.None {
+                    found = Option.Some { value: Endpoint { ip: ip, port: port } }
+                }
+            }
         }
         at = val_start + padded
         steps += 1u64
     }
-    fail .NotFound
+    match found {
+        Option.Some { value: ep } => ep,
+        Option.None => fail .NotFound,
+    }
 }

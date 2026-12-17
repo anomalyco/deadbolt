@@ -426,18 +426,25 @@ priv fn str_sort_hashes_asc(mut hashes: Vec<db_vault.BlobHash>) {
     }
 }
 
-/// Scans `objects/<xx>/<hex>.obj` for regular non-symlink files whose lowercase 2-hex shard
-/// matches the 64-hex hash's first byte, returning strictly sorted ascending `BlobHash`es.
+priv fn str_dir_exists(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let Option.Some { value: st } = str_stat_opt(std.path.OsPath.from_str(path))? else { return false }
+    if !(st.kind is std.sys.FileKind.Dir) { fail StoreError.Io }
+    true
+}
+
+/// Scans `objects/<xx>/<hex>.obj` for regular non-symlink files matching their 2-hex shard,
+/// returning sorted ascending `BlobHash`es (`[]` if `objects` absent; `.Io` if non-dir/symlink).
 pub fn store_list_objects(store: StoreHandle) -> Vec<db_vault.BlobHash> needs { std.sys.Fs } fails { StoreError } {
     let obj_dir: str = sp_join_rel(store.root, "objects")
-    let shards = try { std.sys.Fs.list(obj_dir)? } catch { err => fail str_map_io(err) }
+    if !str_dir_exists(obj_dir)? { return [] }
+    let shards = try { std.sys.Fs.list(obj_dir)? } catch { err => if err.kind is std.sys.IoKind.NotFound { return [] } else { fail str_map_io(err) } }
     let out: Vec<db_vault.BlobHash> = []
     for s: std.sys.DirEntry in shards {
         if s.name.len() != 2u64 || str_hex_val(s.name.byte(0u64)) < 0i32 || str_hex_val(s.name.byte(1u64)) < 0i32 { continue }
         let sdir: str = sp_join_rel(obj_dir, s.name)
         let Option.Some { value: sst } = str_stat_opt(std.path.OsPath.from_str(sdir))? else { continue }
         if !(sst.kind is std.sys.FileKind.Dir) { continue }
-        let files = try { std.sys.Fs.list(sdir)? } catch { err => fail str_map_io(err) }
+        let files = try { std.sys.Fs.list(sdir)? } catch { err => if err.kind is std.sys.IoKind.NotFound { continue } else { fail str_map_io(err) } }
         for f: std.sys.DirEntry in files {
             let Option.Some { value: h } = str_parse_obj_name(s.name, f.name) else { continue }
             let Option.Some { value: fst } = str_stat_opt(std.path.OsPath.from_str(sp_join_rel(sdir, f.name)))? else { continue }
@@ -448,17 +455,20 @@ pub fn store_list_objects(store: StoreHandle) -> Vec<db_vault.BlobHash> needs { 
     out
 }
 
-/// Removes `objects/<xx>/<hex>.obj` if present as a regular file, returning `true` if deleted
-/// or `false` if absent. Rejects symlinks/non-regular entries (`.Io`) and syncs the shard dir.
+/// Removes `objects/<xx>/<hex>.obj` if present as a regular file (`false` if absent).
+/// Rejects symlink/non-dir `objects` or shard dirs and non-regular entries (`.Io`); syncs shard.
 pub fn store_delete_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if !str_dir_exists(sp_join_rel(store.root, "objects"))? { return false }
     let path: str = object_path(store.root, hash)
+    let shard_dir: str = str_parent(path)
+    if !str_dir_exists(shard_dir)? { return false }
     let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
     let Option.Some { value: st } = str_stat_opt(os_path.clone())? else { return false }
     if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
     try { std.sys.Fs.remove_os(os_path)? } catch {
         err => if err.kind is std.sys.IoKind.NotFound { return false } else { fail str_map_io(err) }
     }
-    str_sync_dir(str_parent(path))?
+    str_sync_dir(shard_dir)?
     true
 }
 

@@ -24,10 +24,17 @@ pub const MESH_FAILOVER_MISSES: u32 = 3u32
 pub const MESH_PUNCH_TIMEOUT_MS: u64 = 1000u64
 /// Maximum number of candidate endpoints carried in `CallMeMaybe` or tracked by `PathSelector`.
 pub const MESH_MAX_CANDIDATES: u64 = 16u64
+/// Maximum number of outbound pending Disco pings tracked by `PathSelector`.
+pub const MESH_MAX_PENDING_PINGS: u64 = 32u64
+/// Maximum accepted Disco RTT sample in milliseconds.
+pub const MESH_MAX_RTT_MS: u64 = 60_000u64
+/// Minimum chunk size in bytes for `ChunkSender` and `ChunkReceiver`.
+pub const MESH_MIN_CHUNK_SIZE: u64 = 64u64
 /// Maximum UDP payload size in bytes for mesh datagrams and chunk transfers.
 pub const MESH_MAX_UDP_PAYLOAD: u64 = 1200u64
 
 priv const MS_LAN_BEACON_DOMAIN: str = "deadbolt.v1.lan-beacon"
+priv const MS_U64_MAX: u64 = 0xffff_ffff_ffff_ffffu64
 
 /// Error categories returned by `db_mesh` operations.
 @derive(Copy, Eq, Show)
@@ -40,6 +47,7 @@ pub enum MeshError {
     Timeout,
     Failed,
     Crypto,
+    MessageLimit,
     Sync,
 }
 
@@ -196,13 +204,13 @@ priv fn ms_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
     }
 }
 
-priv fn ms_lan_beacon_tag_res(k_epoch: [u8; 32], now_secs: u64) -> [u8; 8] fails { db_crypto.CryptoError } {
+priv fn ms_lan_beacon_tag_window(k_epoch: [u8; 32], window: u64) -> [u8; 8] fails { db_crypto.CryptoError } {
     let mat: [u8; 40] = [0u8; 40]
     defer db_crypto.wipe_bytes(mut mat)
     for i: u64 in 0..32u64 {
         mat[i] = k_epoch[i]
     }
-    ms_write_u64_le(mut mat, 32u64, now_secs / MESH_LAN_BEACON_PERIOD_SECS)
+    ms_write_u64_le(mut mat, 32u64, window)
     let digest: [u8; 32] = db_crypto.blake3_derive_key(MS_LAN_BEACON_DOMAIN, mat)?
     defer db_crypto.wipe_bytes(mut digest)
     let tag: [u8; 8] = [0u8; 8]
@@ -214,22 +222,30 @@ priv fn ms_lan_beacon_tag_res(k_epoch: [u8; 32], now_secs: u64) -> [u8; 8] fails
 
 /// Derives the 8-byte rotating LAN beacon tag for the 5-minute window containing `now_secs`:
 /// `blake3_derive_key("deadbolt.v1.lan-beacon", k_epoch || u64_le(now_secs / 300))[0..8]`.
-/// `blake3_derive_key` is infallible in `db_crypto` for fixed-size 40-byte inputs.
+/// `LanBeacon` is strictly an unauthenticated discovery hint; callers must follow up with a
+/// Noise-authenticated handshake/ping before trusting a peer or promoting a path.
 pub fn ms_lan_beacon_tag(k_epoch: [u8; 32], now_secs: u64) -> [u8; 8] {
-    ms_lan_beacon_tag_res(k_epoch, now_secs) ?? [0u8; 8]
+    ms_lan_beacon_tag_window(k_epoch, now_secs / MESH_LAN_BEACON_PERIOD_SECS) ?? [0u8; 8]
 }
 
-/// Constant-time check of `tag` against the current 5-minute LAN beacon window and,
-/// when `now_secs >= MESH_LAN_BEACON_PERIOD_SECS`, the immediately preceding window
-/// so rollover boundaries match cleanly.
+/// Constant-time check of `tag` against the `[w - 1, w, w + 1]` 5-minute LAN beacon windows
+/// (guarding `w > 0` and `w < u64::MAX`) to tolerate clock skew across rollover boundaries.
+/// `LanBeacon` is an unauthenticated hint, never proof of identity or liveness.
 pub fn ms_lan_beacon_matches(k_epoch: [u8; 32], now_secs: u64, tag: [u8; 8]) -> bool {
-    let cur = ms_lan_beacon_tag_res(k_epoch, now_secs) ?? return false
-    let ok_cur: bool = db_crypto.ct_eq(cur, tag)
-    if now_secs >= MESH_LAN_BEACON_PERIOD_SECS {
-        let prev = ms_lan_beacon_tag_res(k_epoch, now_secs - MESH_LAN_BEACON_PERIOD_SECS) ?? return ok_cur
-        let ok_prev: bool = db_crypto.ct_eq(prev, tag)
-        ok_cur || ok_prev
+    let w: u64 = now_secs / MESH_LAN_BEACON_PERIOD_SECS
+    let ok_prev: bool = if w > 0u64 {
+        let prev = ms_lan_beacon_tag_window(k_epoch, w - 1u64) ?? return false
+        db_crypto.ct_eq(prev, tag)
     } else {
-        ok_cur
+        false
     }
+    let cur = ms_lan_beacon_tag_window(k_epoch, w) ?? return false
+    let ok_cur: bool = db_crypto.ct_eq(cur, tag)
+    let ok_next: bool = if w < MS_U64_MAX {
+        let next = ms_lan_beacon_tag_window(k_epoch, w + 1u64) ?? return false
+        db_crypto.ct_eq(next, tag)
+    } else {
+        false
+    }
+    ok_prev || ok_cur || ok_next
 }

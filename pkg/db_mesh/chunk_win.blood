@@ -12,6 +12,8 @@ pub const CW_MAX_CWND: u64 = 64u64
 pub const CW_INIT_SSTHRESH: u64 = 32u64
 /// Default retransmission timeout in milliseconds.
 pub const CW_DEFAULT_RTO_MS: u64 = 250u64
+/// Maximum backed-off retransmission timeout in milliseconds.
+pub const CW_MAX_RTO_MS: u64 = 8000u64
 
 /// One chunk currently in flight awaiting acknowledgment.
 @derive(Copy, Eq)
@@ -34,11 +36,12 @@ pub struct ChunkSender {
     cwnd: u64,
     ssthresh: u64,
     rto_ms: u64,
+    last_loss_ms: Option<u64>,
     acked_in_window: u64,
 }
 
 priv fn cw_validate_and_count(total_len: u64, chunk_size: u64) -> u64 fails { MeshError } {
-    if chunk_size == 0u64 || chunk_size > db_sync.SYNC_WS_CHUNK_MAX {
+    if chunk_size < MESH_MIN_CHUNK_SIZE || chunk_size > db_sync.SYNC_WS_CHUNK_MAX {
         fail .InvalidParam
     }
     if total_len > db_sync.SYNC_MAX_OBJECT {
@@ -75,6 +78,7 @@ pub fn cws_new(
         cwnd: CW_INIT_CWND,
         ssthresh: CW_INIT_SSTHRESH,
         rto_ms: CW_DEFAULT_RTO_MS,
+        last_loss_ms: Option.None,
         acked_in_window: 0u64,
     }
 }
@@ -95,9 +99,10 @@ priv fn cw_remove_inflight(mut inflight: Vec<InflightChunk>, idx: u64) {
 }
 
 /// Returns chunk indices ready to transmit or retransmit at `now_ms`, up to the available
-/// `cwnd - inflight` window. Timed-out chunks (`now_ms - sent_ms >= rto_ms`) trigger a single
-/// multiplicative decrease (`cwnd = max(1, cwnd / 2)`, `ssthresh = cwnd`) and are queued for
-/// retransmission ahead of fresh chunks.
+/// `cwnd - inflight` window. Timed-out chunks (`now_ms - sent_ms >= rto_ms`) trigger at most
+/// one multiplicative decrease (`cwnd = max(1, cwnd / 2)`, `ssthresh = cwnd`) and bounded
+/// exponential RTO backoff (`min(rto_ms * 2, CW_MAX_RTO_MS)`) per `rto_ms` recovery epoch
+/// (`last_loss_ms`), and are queued for retransmission ahead of fresh chunks.
 pub fn cws_next_to_send(mut s: ChunkSender, now_ms: u64) -> Vec<u64> {
     let timed_out: bool = false
     let i: u64 = 0u64
@@ -122,10 +127,18 @@ pub fn cws_next_to_send(mut s: ChunkSender, now_ms: u64) -> Vec<u64> {
         }
     }
     if timed_out {
-        let half: u64 = s.cwnd / 2u64
-        s.cwnd = if half < CW_MIN_CWND { CW_MIN_CWND } else { half }
-        s.ssthresh = s.cwnd
-        s.acked_in_window = 0u64
+        let in_recovery: bool = match s.last_loss_ms {
+            Option.Some { value: t_loss } => now_ms < t_loss || now_ms - t_loss < s.rto_ms,
+            Option.None => false,
+        }
+        if !in_recovery {
+            let half: u64 = s.cwnd / 2u64
+            s.cwnd = if half < CW_MIN_CWND { CW_MIN_CWND } else { half }
+            s.ssthresh = s.cwnd
+            s.acked_in_window = 0u64
+            s.last_loss_ms = Option.Some { value: now_ms }
+            s.rto_ms = if s.rto_ms > CW_MAX_RTO_MS / 2u64 { CW_MAX_RTO_MS } else { s.rto_ms * 2u64 }
+        }
     }
     let out: Vec<u64> = []
     let retry_head: u64 = 0u64
@@ -161,15 +174,16 @@ pub fn cws_next_to_send(mut s: ChunkSender, now_ms: u64) -> Vec<u64> {
     out
 }
 
-/// Records an acknowledgment for `chunk_idx` (idempotent on duplicates) and advances AIMD:
-/// `+1` per ACK during slow start (`cwnd < ssthresh`), or `+1` per `cwnd` ACKs thereafter,
-/// capped at `CW_MAX_CWND`.
+/// Records an acknowledgment for `chunk_idx` (idempotent on duplicates), resets `rto_ms` to
+/// `CW_DEFAULT_RTO_MS`, and advances AIMD (`+1` per ACK during slow start `cwnd < ssthresh`,
+/// or `+1` per `cwnd` ACKs thereafter, capped at `CW_MAX_CWND`).
 pub fn cws_on_ack(mut s: ChunkSender, chunk_idx: u64) {
     if chunk_idx >= s.num_chunks || s.acked[chunk_idx] {
         return
     }
     s.acked[chunk_idx] = true
     s.acked_count += 1u64
+    s.rto_ms = CW_DEFAULT_RTO_MS
     cw_remove_inflight(mut s.inflight, chunk_idx)
     if s.cwnd < s.ssthresh {
         if s.cwnd < CW_MAX_CWND {

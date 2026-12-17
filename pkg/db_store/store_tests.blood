@@ -633,6 +633,22 @@ test "str_list_and_delete_objects" {
                 assert listed2.len() == 3u64
                 assert store_delete_object(sh, h1)?
                 assert store_delete_object(sh, h3)?
+                // Symlinked `objects` dir rejected with Io by both list and delete.
+                str_RecProbe.set_symlink("/lst/objects")
+                assert (try { let _ = store_list_objects(sh)?; false } catch { e => e == StoreError.Io })
+                assert (try { let _ = store_delete_object(sh, h_sym)?; false } catch { e => e == StoreError.Io })
+                str_RecProbe.reset()
+
+                // Symlinked shard dir rejected with Io by delete.
+                str_RecProbe.set_symlink(str_parent(object_path(sh.root, h_sym)))
+                assert (try { let _ = store_delete_object(sh, h_sym)?; false } catch { e => e == StoreError.Io })
+                str_RecProbe.reset()
+
+                // Absent `objects` dir returns empty list / false.
+                let missing_sh: StoreHandle = StoreHandle { root: "/lst-missing" }
+                assert store_list_objects(missing_sh)?.len() == 0u64
+                assert !store_delete_object(missing_sh, h_sym)?
+
                 assert store_delete_object(sh, h_sym)?
                 assert store_list_objects(sh)?.len() == 0u64
             }

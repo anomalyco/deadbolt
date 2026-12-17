@@ -16,6 +16,7 @@ pub enum DiscoMsg {
     CallMeMaybe { candidates: Vec<Endpoint> },
     Ping { tx_id: [u8; 12], sent_ms: u64 },
     Pong { tx_id: [u8; 12], echo_ms: u64, observed: Endpoint },
+    /// Unauthenticated LAN discovery hint carrying a rotating 8-byte tag and UDP port.
     LanBeacon { tag: [u8; 8], port: u16 },
 }
 
@@ -157,8 +158,16 @@ pub fn disco_decode(buf: [u8]) -> DiscoMsg fails { MeshError } {
     }
 }
 
+/// Bounded record of an outbound Disco `Ping` awaiting a matching `Pong`.
+@derive(Copy)
+pub struct PendingPing {
+    tx_id: [u8; 12],
+    dst: Endpoint,
+    sent_ms: u64,
+}
+
 /// Tracks relay vs. direct path state, LAN preference, RTT hysteresis, hole-punch
-/// exhaustion, and missed-ping failover for one peer.
+/// exhaustion, pending ping correlation, and missed-ping failover for one peer.
 pub struct PathSelector {
     active: PathKind,
     active_direct: Option<Endpoint>,
@@ -169,8 +178,7 @@ pub struct PathSelector {
     punch_started_ms: Option<u64>,
     punch_exhausted: bool,
     candidates: Vec<Endpoint>,
-    best_lan: Option<(Endpoint, u64)>,
-    best_wan: Option<(Endpoint, u64)>,
+    pending_pings: Vec<PendingPing>,
 }
 
 /// Creates a new `PathSelector` starting on `PathKind.Relay`.
@@ -185,9 +193,12 @@ pub fn ps_new() -> PathSelector {
         punch_started_ms: Option.None,
         punch_exhausted: false,
         candidates: [],
-        best_lan: Option.None,
-        best_wan: Option.None,
+        pending_pings: [],
     }
+}
+
+priv fn dsc_valid_ep(ep: Endpoint) -> bool {
+    ep.port != 0u16 && ep.ip != 0u32 && ep.ip != 0xffff_ffffu32
 }
 
 priv fn dsc_contains_ep(list: [Endpoint], target: Endpoint) -> bool {
@@ -199,8 +210,26 @@ priv fn dsc_contains_ep(list: [Endpoint], target: Endpoint) -> bool {
     false
 }
 
-/// Begins a hole-punch round over `candidates` (deduplicated, port-`0` skipped, capped at
-/// `MESH_MAX_CANDIDATES`), recording `punch_started_ms = Some(now_ms)`.
+priv fn dsc_is_known_ep(ps: PathSelector, ep: Endpoint) -> bool {
+    if ps.active_direct is Option.Some { value: cur } && cur == ep {
+        return true
+    }
+    dsc_contains_ep(ps.candidates.view_of(), ep)
+}
+
+/// Adds one validated (non-zero port, non-zero/non-broadcast IPv4), deduplicated candidate
+/// endpoint to `ps.candidates`, capped at `MESH_MAX_CANDIDATES`.
+pub fn ps_add_candidate(mut ps: PathSelector, ep: Endpoint) {
+    if !dsc_valid_ep(ep) || ps.candidates.len() >= MESH_MAX_CANDIDATES {
+        return
+    }
+    if !dsc_contains_ep(ps.candidates.view_of(), ep) {
+        ps.candidates.push(ep)
+    }
+}
+
+/// Begins a hole-punch round over `candidates` (deduplicated, invalid endpoints skipped,
+/// capped at `MESH_MAX_CANDIDATES`), recording `punch_started_ms = Some(now_ms)`.
 pub fn ps_start_punch(mut ps: PathSelector, candidates: Vec<Endpoint>, now_ms: u64) {
     let out: Vec<Endpoint> = Vec.with_capacity<Endpoint>(MESH_MAX_CANDIDATES)
     for i: u64 in 0..candidates.len() {
@@ -208,7 +237,7 @@ pub fn ps_start_punch(mut ps: PathSelector, candidates: Vec<Endpoint>, now_ms: u
             break
         }
         let ep: Endpoint = candidates[i]
-        if ep.port != 0u16 && !dsc_contains_ep(out.view_of(), ep) {
+        if dsc_valid_ep(ep) && !dsc_contains_ep(out.view_of(), ep) {
             out.push(ep)
         }
     }
@@ -217,18 +246,21 @@ pub fn ps_start_punch(mut ps: PathSelector, candidates: Vec<Endpoint>, now_ms: u
     ps.punch_exhausted = false
 }
 
-priv fn dsc_update_best(cur: Option<(Endpoint, u64)>, src: Endpoint, rtt_ms: u64) -> Option<(Endpoint, u64)> {
-    match cur {
-        Option.None => Option.Some { value: (src, rtt_ms) },
-        Option.Some { value: pair } => {
-            let (ep, best_rtt) = pair
-            if ep == src || rtt_ms < best_rtt {
-                Option.Some { value: (src, rtt_ms) }
-            } else {
-                Option.Some { value: (ep, best_rtt) }
-            }
-        }
+/// Records an outbound Disco `Ping` for a valid, registered `dst` (`candidates` or
+/// `active_direct`). Drops the oldest entry when `MESH_MAX_PENDING_PINGS` are already queued.
+pub fn ps_record_ping(mut ps: PathSelector, tx_id: [u8; 12], dst: Endpoint, sent_ms: u64) {
+    if !dsc_valid_ep(dst) || !dsc_is_known_ep(ps, dst) {
+        return
     }
+    if ps.pending_pings.len() >= MESH_MAX_PENDING_PINGS {
+        let n: u64 = ps.pending_pings.len()
+        let next: Vec<PendingPing> = Vec.with_capacity<PendingPing>(MESH_MAX_PENDING_PINGS)
+        for i: u64 in 1..n {
+            next.push(ps.pending_pings[i])
+        }
+        ps.pending_pings = next
+    }
+    ps.pending_pings.push(PendingPing { tx_id: tx_id, dst: dst, sent_ms: sent_ms })
 }
 
 priv fn dsc_should_switch(
@@ -242,23 +274,12 @@ priv fn dsc_should_switch(
     } else if new_is_lan {
         new_rtt_ms <= cur_rtt_ms || new_rtt_ms - cur_rtt_ms <= MESH_LAN_PREFER_MS
     } else {
-        cur_rtt_ms > new_rtt_ms && cur_rtt_ms - new_rtt_ms > MESH_LAN_PREFER_MS
+        cur_rtt_ms > new_rtt_ms && cur_rtt_ms - new_rtt_ms > MESH_LAN_PREFER_MS + MESH_HYSTERESIS_MS
     }
 }
 
-/// Records an incoming Disco `Pong` from `src` with observed `rtt_ms` at `now_ms`.
-/// Promotes `Direct` over `Relay`, prefers LAN within `MESH_LAN_PREFER_MS`, and applies
-/// `MESH_HYSTERESIS_MS` before switching between direct endpoints of the same class.
-pub fn ps_on_pong(mut ps: PathSelector, src: Endpoint, rtt_ms: u64, now_ms: u64) {
-    if src.port == 0u16 {
-        return
-    }
+priv fn dsc_apply_pong(mut ps: PathSelector, src: Endpoint, rtt_ms: u64, now_ms: u64) {
     let is_lan: bool = ms_is_lan_ip(src.ip)
-    if is_lan {
-        ps.best_lan = dsc_update_best(ps.best_lan, src, rtt_ms)
-    } else {
-        ps.best_wan = dsc_update_best(ps.best_wan, src, rtt_ms)
-    }
     if ps.active == PathKind.Relay {
         ps.active = PathKind.Direct
         ps.active_direct = Option.Some { value: src }
@@ -266,6 +287,7 @@ pub fn ps_on_pong(mut ps: PathSelector, src: Endpoint, rtt_ms: u64, now_ms: u64)
         ps.active_is_lan = is_lan
         ps.last_pong_ms = now_ms
         ps.missed_pings = 0u32
+        ps.punch_started_ms = Option.None
         ps.punch_exhausted = false
         return
     }
@@ -284,22 +306,82 @@ pub fn ps_on_pong(mut ps: PathSelector, src: Endpoint, rtt_ms: u64, now_ms: u64)
     }
 }
 
-/// Advances path-health timers at `now_ms`. Fails over `Direct -> Relay` after
-/// `MESH_FAILOVER_MISSES` consecutive ping intervals without a pong, and marks
+/// Correlates an incoming Disco `Pong` from `src` against `ps.pending_pings` using
+/// constant-time `tx_id` comparison and `src == dst`, consumes the matching entry, computes
+/// `rtt_ms = now_ms - sent_ms` locally, rejects rewound clocks (`now_ms < sent_ms` or
+/// `now_ms < ps.last_pong_ms`) and `rtt_ms > MESH_MAX_RTT_MS`, and updates path selection.
+pub fn ps_on_verified_pong(
+    mut ps: PathSelector,
+    src: Endpoint,
+    tx_id: [u8; 12],
+    now_ms: u64,
+) -> bool {
+    if !dsc_valid_ep(src) {
+        return false
+    }
+    let n: u64 = ps.pending_pings.len()
+    let found_idx: u64 = n
+    let found_sent: u64 = 0u64
+    for i: u64 in 0..n {
+        let entry: PendingPing = ps.pending_pings[i]
+        let eq_tx: bool = db_crypto.ct_eq(entry.tx_id, tx_id)
+        if eq_tx && entry.dst == src && found_idx == n {
+            found_idx = i
+            found_sent = entry.sent_ms
+        }
+    }
+    if found_idx == n {
+        return false
+    }
+    let next: Vec<PendingPing> = Vec.with_capacity<PendingPing>(n - 1u64)
+    for i: u64 in 0..n {
+        if i != found_idx {
+            next.push(ps.pending_pings[i])
+        }
+    }
+    ps.pending_pings = next
+    if now_ms < found_sent {
+        return false
+    }
+    let rtt_ms: u64 = now_ms - found_sent
+    if rtt_ms > MESH_MAX_RTT_MS || !dsc_is_known_ep(ps, src) || now_ms < ps.last_pong_ms {
+        return false
+    }
+    dsc_apply_pong(mut ps, src, rtt_ms, now_ms)
+    true
+}
+
+/// Records an incoming Disco `Pong` from `src` with locally observed `rtt_ms` at `now_ms`.
+/// Callers MUST only pass Noise-authenticated pongs (prefer `ps_on_verified_pong`).
+/// Rejects invalid endpoints (`port == 0`, `ip == 0`, `ip == 0xffff_ffff`), endpoints not in
+/// `ps.candidates` or `ps.active_direct`, `rtt_ms > MESH_MAX_RTT_MS`, and timestamps older
+/// than `ps.last_pong_ms` (never rewinding `last_pong_ms`).
+pub fn ps_on_pong(mut ps: PathSelector, src: Endpoint, rtt_ms: u64, now_ms: u64) {
+    if !dsc_valid_ep(src) || rtt_ms > MESH_MAX_RTT_MS || !dsc_is_known_ep(ps, src) {
+        return
+    }
+    if now_ms < ps.last_pong_ms {
+        return
+    }
+    dsc_apply_pong(mut ps, src, rtt_ms, now_ms)
+}
+
+/// Advances path-health timers at `now_ms` using elapsed ping intervals since `last_pong_ms`.
+/// Fails over `Direct -> Relay` once `misses >= MESH_FAILOVER_MISSES`, and marks
 /// `punch_exhausted` once `MESH_PUNCH_TIMEOUT_MS` elapses while still on `Relay`.
 pub fn ps_on_tick(mut ps: PathSelector, now_ms: u64) -> PathKind {
     if ps.active == PathKind.Direct {
-        if now_ms >= ps.last_pong_ms && now_ms - ps.last_pong_ms >= MESH_PING_INTERVAL_MS {
-            if ps.missed_pings < 0xffff_ffffu32 {
-                ps.missed_pings += 1u32
-            }
-            if ps.missed_pings >= MESH_FAILOVER_MISSES {
-                ps.active = PathKind.Relay
-                ps.active_direct = Option.None
-                ps.active_rtt_ms = 0u64
-                ps.active_is_lan = false
-                ps.missed_pings = 0u32
-            }
+        let elapsed: u64 = if now_ms > ps.last_pong_ms { now_ms - ps.last_pong_ms } else { 0u64 }
+        let raw_misses: u64 = elapsed / MESH_PING_INTERVAL_MS
+        let misses: u32 = if raw_misses > 0xffff_ffffu64 { 0xffff_ffffu32 } else { raw_misses.to_u32() }
+        ps.missed_pings = misses
+        if misses >= MESH_FAILOVER_MISSES {
+            ps.active = PathKind.Relay
+            ps.active_direct = Option.None
+            ps.active_rtt_ms = 0u64
+            ps.active_is_lan = false
+            ps.missed_pings = 0u32
+            ps.punch_started_ms = Option.None
         }
     } else if ps.punch_started_ms is Option.Some { value: t0 } {
         if now_ms >= t0 && now_ms - t0 >= MESH_PUNCH_TIMEOUT_MS {
@@ -309,8 +391,8 @@ pub fn ps_on_tick(mut ps: PathSelector, now_ms: u64) -> PathKind {
     ps.active
 }
 
-/// Resets the selector to `Relay` after a local network interface change so the caller
-/// can immediately begin a fresh hole-punch round.
+/// Resets the selector to `Relay` after a local network interface change, clearing
+/// candidates and pending pings so the caller can begin a fresh hole-punch round.
 pub fn ps_reset_for_network_change(mut ps: PathSelector) {
     ps.active = PathKind.Relay
     ps.active_direct = Option.None
@@ -320,6 +402,6 @@ pub fn ps_reset_for_network_change(mut ps: PathSelector) {
     ps.missed_pings = 0u32
     ps.punch_started_ms = Option.None
     ps.punch_exhausted = false
-    ps.best_lan = Option.None
-    ps.best_wan = Option.None
+    ps.candidates = []
+    ps.pending_pings = []
 }

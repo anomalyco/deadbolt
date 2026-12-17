@@ -774,3 +774,26 @@ pub struct AuditEvent { seq: u64, timestamp: u64, peer_tag: [u8; 16], scope: Cap
 - `brk_prune_expired(mut state, now: u64) -> u64 fails { BrokerError }` — removes expired (`now >= expires_at`), revoked, or exhausted (`uses_left == 0`) grants, returning count removed.
 - `brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerError }` — returns cloned `AuditEvent`s in ascending `seq` order.
 - `brk_drain_audit(mut state: BrokerState) -> Vec<AuditEvent>` — returns all queued `AuditEvent`s in ascending `seq` order and clears `state.audit`, preserving `next_audit_seq` and `audit_cap`.
+
+## 7. `pkg/db_mesh` (namespace `db_mesh`)
+
+Pure-Blood peer-to-peer mesh transport primitives (`caps: []`, `test_caps: []`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto`, `db_vault`, `db_sync` (all `caps: []`).
+
+### 7.1 Spine (`spine.blood`, prefix `ms_`)
+
+- Constants: `MESH_VERSION = 1`, `MESH_STUN_MAGIC = 0x2112_a442`, `MESH_STUN_HDR_LEN = 20`, `MESH_LAN_BEACON_PERIOD_SECS = 300`, `MESH_LAN_PREFER_MS = 50`, `MESH_HYSTERESIS_MS = 25`, `MESH_PING_INTERVAL_MS = 1000`, `MESH_KEEPALIVE_MS = 25000`, `MESH_FAILOVER_MISSES = 3`, `MESH_PUNCH_TIMEOUT_MS = 1000`, `MESH_MAX_CANDIDATES = 16`, `MESH_MAX_PENDING_PINGS = 32`, `MESH_MAX_RTT_MS = 60_000`, `MESH_MIN_CHUNK_SIZE = 64`, `MESH_MAX_UDP_PAYLOAD = 1200`.
+- `MeshError`: `InvalidParam`, `InvalidFormat`, `TooLarge`, `NotFound`, `HashMismatch`, `Timeout`, `Failed`, `Crypto`, `MessageLimit`, `Sync`.
+- `PathKind { Direct, Relay }`, `Endpoint { ip: u32, port: u16 }` (host-order IPv4). Helpers: `ms_ipv4`, `ms_is_lan_ip` (RFC 1918, `169.254/16`, `127/8`), `ms_parse_endpoint` (strict `a.b.c.d:port`, no port `0`), `ms_format_endpoint`.
+- `ms_lan_beacon_tag(k_epoch, now_secs) -> [u8; 8]` — `blake3_derive_key("deadbolt.v1.lan-beacon", k_epoch || u64_le(now_secs / 300))[0..8]`. `ms_lan_beacon_matches(k_epoch, now_secs, tag) -> bool` — constant-time check over `[w - 1, w, w + 1]` (guarding `w > 0` and `w < u64::MAX`). `LanBeacon` is strictly an unauthenticated discovery hint.
+
+### 7.2 STUN & Disco (`stun.blood`, `disco.blood`, prefixes `stn_`, `dsc_`)
+
+- `stun_encode_request`, `stun_decode_request`, `stun_encode_response`, `stun_decode_response(buf, expected_tx) -> Endpoint` — constant-time `tx_id` check; scans and validates every TLV attribute in `body_len` (up to `STN_MAX_ATTRS = 64`) before returning the first IPv4 `XOR-MAPPED-ADDRESS`; rejects `port == 0`, `ip == 0`, and `XOR-MAPPED-ADDRESS` lengths other than `8` or `20`.
+- `DiscoMsg` (`CallMeMaybe`, `Ping`, `Pong`, `LanBeacon`), `disco_encode` / `disco_decode` (tags `1..=4`, no port `0`, no trailing bytes).
+- `PendingPing { tx_id, dst, sent_ms }` and `PathSelector`: starts on `Relay`. `ps_add_candidate`, `ps_start_punch` (validates non-zero port, non-zero/non-broadcast IPv4, deduplicates, caps at `16`), `ps_record_ping` (registered endpoints only, drops oldest above `32`). `ps_on_verified_pong(mut ps, src, tx_id, now_ms) -> bool` matches `(tx_id, src)` with `ct_eq`, consumes the pending ping, computes RTT locally, and rejects `now_ms < sent_ms`, `now_ms < last_pong_ms`, or `rtt_ms > MESH_MAX_RTT_MS`. `ps_on_pong` enforces the same endpoint/RTT/non-rewind checks (Noise-authenticated callers only; prefer `ps_on_verified_pong`).
+- Switching: same class needs `cur - new >= 25 ms`; `WAN -> LAN` wins if `new - cur <= 50 ms`; `LAN -> WAN` requires `cur - new > 75 ms` (overflow-safe). `ps_on_tick` sets `missed_pings = elapsed / 1000` (clamped to `u32::MAX`), fails over to `Relay` at `>= 3`, and clears `punch_started_ms` on both promotion and failover. `ps_reset_for_network_change` returns to `Relay` and clears `candidates` and `pending_pings`.
+
+### 7.3 AIMD Chunks & Dual-Path Session (`chunk_win.blood`, `mesh_session.blood`, prefixes `cw_`, `msess_`)
+
+- `ChunkSender` (`cws_new`, `cws_next_to_send`, `cws_on_ack`, `cws_is_done`) and `ChunkReceiver` (`cwr_new`, `cwr_on_chunk`, `cwr_finish`): enforce `MESH_MIN_CHUNK_SIZE <= chunk_size <= SYNC_WS_CHUNK_MAX` and `total_len <= SYNC_MAX_OBJECT`. Exponential RTO backoff (`250 -> min(rto * 2, 8000)`, reset to `250` on ACK), at most one `cwnd /= 2` per `rto_ms` recovery epoch (`last_loss_ms`), and constant-time BLAKE3 verification on `cwr_finish`.
+- `MeshSession { priv pair: NoiseDatagramPair, selector: PathSelector }` (affine, non-`Copy`): `msess_new(move pair) -> MeshSession fails { MeshError }` validates `NOISE_PATH_DIRECT`/`NOISE_PATH_RELAY` (wiping `pair` on `.InvalidParam`); `msess_remote_static` / `msess_handshake_hash` expose read-only handshake metadata; `msess_send` fails `.Failed` if `active == Direct` with `active_direct == None`; `msess_send`/`msess_recv` map `CryptoError.MessageLimit` to `MeshError.MessageLimit`; `msess_wipe` zeroes `pair` and resets/clears `selector`.
