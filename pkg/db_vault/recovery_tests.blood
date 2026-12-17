@@ -500,13 +500,12 @@ test "rec_rs_decode_rejects_invalid_and_uncorrectable" {
 test "rec_shamir_split_vectors_and_roundtrip" {
     let secret: [u8; 32] = rec_t_make_secret()
 
-    // 1-of-1
+    // t = 1 is rejected (Shamir requires threshold >= 2).
     let empty: [u8] = b""
-    let one: Vec<ShamirShare> = rec_shamir_split(secret, 1u8, 1u8, empty)?
-    assert one.len() == 1u64
-    assert one[0].index == 1u8
-    let got1: [u8; 32] = rec_shamir_combine(one.view_of(), 1u8)?
-    assert rec_t_eq_u8_32(got1, secret)
+    assert rec_t_split_invalid(secret, 1u8, 1u8, empty)
+    assert rec_t_split_invalid(secret, 1u8, 3u8, empty)
+    let dummy_one: [ShamirShare; 1] = [ShamirShare { index: 1u8, value: secret }]
+    assert rec_t_combine_invalid(dummy_one, 1u8)
 
     // 2-of-3 with exact oracle share bytes.
     let coeffs32: Vec<u8> = rec_t_make_coeffs(32u64)
@@ -637,10 +636,12 @@ test "rec_shamir_rejects_bad_params_and_inconsistent_extra_shares" {
     one.push(sh3[0])
     assert rec_t_combine_invalid(one.view_of(), 2u8)
 
+    assert rec_t_combine_invalid(sh3.view_of(), 1u8)
     let zero_share = ShamirShare { index: 0u8, value: sh3[0].value }
-    let zvec: Vec<ShamirShare> = Vec.with_capacity(1u64)
+    let zvec: Vec<ShamirShare> = Vec.with_capacity(2u64)
     zvec.push(zero_share)
-    assert rec_t_combine_invalid(zvec.view_of(), 1u8)
+    zvec.push(sh3[1])
+    assert rec_t_combine_invalid(zvec.view_of(), 2u8)
 
     let dup: Vec<ShamirShare> = Vec.with_capacity(2u64)
     dup.push(sh3[0])
@@ -728,4 +729,41 @@ test "rec_rs_singleton_bound_and_syndrome_or_regressions" {
     assert rec_syndromes_nonzero([v, v, v, v])
     assert rec_syndromes_nonzero([1u16, 0u16, 0u16, 0u16])
     assert rec_syndromes_nonzero([0u16, 0u16, 0u16, 0x03ffu16])
+}
+
+test "rec_rs_decode_verified_checks_recovery_key_id" {
+    let entropy: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..24 { entropy[i] = (0x30u64 + i * 5u64).to_u8() }
+    let packed: [u16; 20] = rec_pack_root(0x01u8, entropy)?
+    let cw: [u16; 24] = rec_rs_encode(packed)?
+    let none: [bool; 24] = [false; 24]
+
+    let kid = recovery_key_id(entropy)?
+    let full = db_crypto.blake3_derive_key(REC_KEY_ID_DOMAIN, entropy)?
+    assert db_crypto.ct_eq(kid, full[0..16])
+
+    let ok_clean = rec_rs_decode_verified(cw, none, kid)?
+    assert rec_t_eq_u16_20(ok_clean.data, packed)
+
+    let cw_err1: [u16; 24] = cw
+    cw_err1[7] = cw_err1[7] ^ 0x123u16
+    let ok_err1 = rec_rs_decode_verified(cw_err1, none, kid)?
+    assert rec_t_eq_u16_20(ok_err1.data, packed)
+
+    let wrong_kid = kid
+    wrong_kid[0] = wrong_kid[0] ^ 0x01u8
+    let bad_clean: bool = try {
+        let _ = rec_rs_decode_verified(cw, none, wrong_kid)?
+        false
+    } catch {
+        err => err == VaultError.BadChecksum
+    }
+    assert bad_clean
+    let bad_err1: bool = try {
+        let _ = rec_rs_decode_verified(cw_err1, none, wrong_kid)?
+        false
+    } catch {
+        err => err == VaultError.BadChecksum
+    }
+    assert bad_err1
 }

@@ -33,7 +33,7 @@ pub enum NoisePattern {
 }
 
 /// Noise rev 34 §5.1 CipherState (ChaChaPoly with 4 zero bytes || 64-bit LE nonce).
-@derive(Copy)
+/// Non-`Copy` so nonce counters can never be duplicated silently by value copy.
 pub struct NoiseCipherState {
     priv k: [u8; 32],
     priv n: u64,
@@ -41,8 +41,8 @@ pub struct NoiseCipherState {
 }
 
 /// Noise rev 34 §5.2–5.3 HandshakeState for `IKpsk2` and `XXpsk0`.
-/// Always call `noise_wipe_handshake` after `noise_split` or on abort.
-@derive(Copy)
+/// Non-`Copy` to forbid duplicating nonce/key state; always call `noise_wipe_handshake`
+/// after `noise_split` or on abort.
 pub struct NoiseHandshake {
     priv role: NoiseRole,
     priv pattern: NoisePattern,
@@ -61,39 +61,19 @@ pub struct NoiseHandshake {
     priv psk: [u8; 32],
     priv msg_index: u8,
     priv split_done: bool,
+    priv failed: bool,
 }
 
 /// Noise rev 34 transport session returned by `noise_split`.
+/// Non-`Copy` to forbid duplicating transport cipher nonce counters.
 /// `send_cipher` and `recv_cipher` are oriented for the local role.
 /// Always call `noise_wipe_transport` when finished.
-@derive(Copy)
 pub struct NoiseTransport {
     send_cipher: NoiseCipherState,
     recv_cipher: NoiseCipherState,
     handshake_hash: [u8; 32],
     remote_static: Option<[u8; 32]>,
     priv wiped: bool,
-}
-
-/// Copies all handshake fields from `src` into `dst` (used to commit on success).
-priv fn ns_copy_handshake(mut dst: NoiseHandshake, src: NoiseHandshake) {
-    dst.role = src.role
-    dst.pattern = src.pattern
-    dst.cs = src.cs
-    dst.ck = src.ck
-    dst.h = src.h
-    dst.s_sk = src.s_sk
-    dst.s_pk = src.s_pk
-    dst.e_sk = src.e_sk
-    dst.e_pk = src.e_pk
-    dst.has_e = src.has_e
-    dst.rs = src.rs
-    dst.has_rs = src.has_rs
-    dst.re = src.re
-    dst.has_re = src.has_re
-    dst.psk = src.psk
-    dst.msg_index = src.msg_index
-    dst.split_done = src.split_done
 }
 
 /// Noise HKDF with two SHA-256 outputs: `(out1, out2)`.
@@ -413,6 +393,7 @@ pub fn noise_init_handshake(
         psk: psk,
         msg_index: 0,
         split_done: false,
+        failed: false,
     }
     ns_mix_hash(mut hs, prologue)
     if is_ik {
@@ -428,8 +409,9 @@ pub fn noise_init_handshake(
 }
 
 /// Processes the next outbound handshake message per Noise rev 34 §5.3 and §9.2.
+/// Operates in place; any processing failure wipes `hs` and sets `hs.failed = true`.
 pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fails { CryptoError } {
-    if hs.split_done {
+    if hs.split_done || hs.failed {
         fail .InvalidState
     }
     let total: u8 = if hs.pattern == NoisePattern.IKpsk2 { 2u8 } else { 3u8 }
@@ -449,53 +431,58 @@ pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fai
     if payload.len() > NOISE_MAX_MSG_LEN - overhead {
         fail .OutputTooLong
     }
-    let work = hs
-    defer noise_wipe_handshake(mut work)
     let out: Vec<u8> = Vec.with_capacity(overhead + payload.len())
-    if work.pattern == NoisePattern.IKpsk2 {
-        if work.msg_index == 0u8 {
-            ns_write_e(mut work, mut out)
-            ns_dh_es(mut work)?
-            ns_write_s(mut work, mut out)?
-            ns_dh_ss(mut work)?
+    try {
+        if hs.pattern == NoisePattern.IKpsk2 {
+            if hs.msg_index == 0u8 {
+                ns_write_e(mut hs, mut out)
+                ns_dh_es(mut hs)?
+                ns_write_s(mut hs, mut out)?
+                ns_dh_ss(mut hs)?
+            } else {
+                ns_write_e(mut hs, mut out)
+                ns_dh_ee(mut hs)?
+                ns_dh_se(mut hs)?
+                let psk = hs.psk
+                defer wipe_bytes(mut psk)
+                ns_mix_key_and_hash(mut hs, psk)
+            }
         } else {
-            ns_write_e(mut work, mut out)
-            ns_dh_ee(mut work)?
-            ns_dh_se(mut work)?
-            let psk = work.psk
-            defer wipe_bytes(mut psk)
-            ns_mix_key_and_hash(mut work, psk)
+            if hs.msg_index == 0u8 {
+                let psk = hs.psk
+                defer wipe_bytes(mut psk)
+                ns_mix_key_and_hash(mut hs, psk)
+                ns_write_e(mut hs, mut out)
+            } else if hs.msg_index == 1u8 {
+                ns_write_e(mut hs, mut out)
+                ns_dh_ee(mut hs)?
+                ns_write_s(mut hs, mut out)?
+                ns_dh_es(mut hs)?
+            } else {
+                ns_write_s(mut hs, mut out)?
+                ns_dh_se(mut hs)?
+            }
         }
-    } else {
-        if work.msg_index == 0u8 {
-            let psk = work.psk
-            defer wipe_bytes(mut psk)
-            ns_mix_key_and_hash(mut work, psk)
-            ns_write_e(mut work, mut out)
-        } else if work.msg_index == 1u8 {
-            ns_write_e(mut work, mut out)
-            ns_dh_ee(mut work)?
-            ns_write_s(mut work, mut out)?
-            ns_dh_es(mut work)?
-        } else {
-            ns_write_s(mut work, mut out)?
-            ns_dh_se(mut work)?
+        let payload_ct = ns_encrypt_and_hash(mut hs, payload)?
+        out.push_bytes(payload_ct.view_of())
+        if out.len() > NOISE_MAX_MSG_LEN {
+            fail .OutputTooLong
+        }
+    } catch {
+        err => {
+            hs.failed = true
+            noise_wipe_handshake(mut hs)
+            fail err
         }
     }
-    let payload_ct = ns_encrypt_and_hash(mut work, payload)?
-    out.push_bytes(payload_ct.view_of())
-    if out.len() > NOISE_MAX_MSG_LEN {
-        fail .OutputTooLong
-    }
-    work.msg_index += 1u8
-    ns_copy_handshake(mut hs, work)
+    hs.msg_index += 1u8
     out
 }
 
 /// Processes the next inbound handshake message per Noise rev 34 §5.3 and §9.2.
-/// On any error the caller's `hs` is left at its pre-call snapshot.
+/// Operates in place; any processing failure wipes `hs` and sets `hs.failed = true`.
 pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fails { CryptoError } {
-    if hs.split_done {
+    if hs.split_done || hs.failed {
         fail .InvalidState
     }
     let total: u8 = if hs.pattern == NoisePattern.IKpsk2 { 2u8 } else { 3u8 }
@@ -510,50 +497,55 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
     if message.len() > NOISE_MAX_MSG_LEN {
         fail .OutputTooLong
     }
-    let work = hs
-    defer noise_wipe_handshake(mut work)
-    let mut pos: u64 = 0
-    if work.pattern == NoisePattern.IKpsk2 {
-        if work.msg_index == 0u8 {
-            pos = ns_read_e(mut work, message, pos)?
-            ns_dh_es(mut work)?
-            pos = ns_read_s(mut work, message, pos)?
-            ns_dh_ss(mut work)?
+    let payload: Vec<u8> = try {
+        let mut pos: u64 = 0
+        if hs.pattern == NoisePattern.IKpsk2 {
+            if hs.msg_index == 0u8 {
+                pos = ns_read_e(mut hs, message, pos)?
+                ns_dh_es(mut hs)?
+                pos = ns_read_s(mut hs, message, pos)?
+                ns_dh_ss(mut hs)?
+            } else {
+                pos = ns_read_e(mut hs, message, pos)?
+                ns_dh_ee(mut hs)?
+                ns_dh_se(mut hs)?
+                let psk = hs.psk
+                defer wipe_bytes(mut psk)
+                ns_mix_key_and_hash(mut hs, psk)
+            }
         } else {
-            pos = ns_read_e(mut work, message, pos)?
-            ns_dh_ee(mut work)?
-            ns_dh_se(mut work)?
-            let psk = work.psk
-            defer wipe_bytes(mut psk)
-            ns_mix_key_and_hash(mut work, psk)
+            if hs.msg_index == 0u8 {
+                let psk = hs.psk
+                defer wipe_bytes(mut psk)
+                ns_mix_key_and_hash(mut hs, psk)
+                pos = ns_read_e(mut hs, message, pos)?
+            } else if hs.msg_index == 1u8 {
+                pos = ns_read_e(mut hs, message, pos)?
+                ns_dh_ee(mut hs)?
+                pos = ns_read_s(mut hs, message, pos)?
+                ns_dh_es(mut hs)?
+            } else {
+                pos = ns_read_s(mut hs, message, pos)?
+                ns_dh_se(mut hs)?
+            }
         }
-    } else {
-        if work.msg_index == 0u8 {
-            let psk = work.psk
-            defer wipe_bytes(mut psk)
-            ns_mix_key_and_hash(mut work, psk)
-            pos = ns_read_e(mut work, message, pos)?
-        } else if work.msg_index == 1u8 {
-            pos = ns_read_e(mut work, message, pos)?
-            ns_dh_ee(mut work)?
-            pos = ns_read_s(mut work, message, pos)?
-            ns_dh_es(mut work)?
-        } else {
-            pos = ns_read_s(mut work, message, pos)?
-            ns_dh_se(mut work)?
+        let remaining: [u8] = message[pos..message.len()]
+        ns_decrypt_and_hash(mut hs, remaining)?
+    } catch {
+        err => {
+            hs.failed = true
+            noise_wipe_handshake(mut hs)
+            fail err
         }
     }
-    let remaining: [u8] = message[pos..message.len()]
-    let payload = ns_decrypt_and_hash(mut work, remaining)?
-    work.msg_index += 1u8
-    ns_copy_handshake(mut hs, work)
+    hs.msg_index += 1u8
     payload
 }
 
 /// Finalizes a completed handshake into an oriented transport session.
 pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport fails { CryptoError } {
     let total: u8 = if hs.pattern == NoisePattern.IKpsk2 { 2u8 } else { 3u8 }
-    if hs.split_done || hs.msg_index != total {
+    if hs.split_done || hs.failed || hs.msg_index != total {
         fail .InvalidState
     }
     let empty: [u8] = b""

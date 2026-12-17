@@ -532,3 +532,128 @@ test "log_index_chain_parent_and_format_errors" {
     let badseq = log_test_signed(DeltaKind.ItemPut, 1u64, author_a, Option.None, log_test_no_parents(), b"s", seed_a)?
     assert log_test_insert_err(try log_index_insert(mut idx4, badseq), VaultError.InvalidFormat)
 }
+
+test "log_equivocation_retains_proof_and_quarantines" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let author_a = log_test_dev(0x71u8)
+    let idx = log_index_new()?
+    assert !log_index_is_quarantined(idx)
+    assert log_index_equivocations(idx).len() == 0u64
+
+    let e1 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"first", seed_a)?
+    let h1 = log_index_insert(mut idx, e1)?
+    assert !log_index_is_quarantined(idx)
+
+    let e2 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"second", seed_a)?
+    let h2 = delta_hash(e2)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e2), VaultError.Equivocation)
+    assert log_index_is_quarantined(idx)
+    let proofs = log_index_equivocations(idx)
+    assert proofs.len() == 1u64
+    assert proofs[0].author == author_a
+    assert proofs[0].seq == 0u64
+    assert proofs[0].first_hash == h1
+    assert db_crypto.ct_eq(proofs[0].first_sig, e1.sig)
+    assert proofs[0].second_hash == h2
+    assert db_crypto.ct_eq(proofs[0].second_sig, e2.sig)
+    assert log_index_len(idx)? == 1u64
+}
+
+test "log_index_rejects_cross_vault_entry" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let author_a = log_test_dev(0x71u8)
+    let idx = log_index_new()?
+    let e1 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"v1", seed_a)?
+    let _ = log_index_insert(mut idx, e1)?
+
+    let e_other = DeltaEntry {
+        version: VAULT_VERSION,
+        vault_id: VaultId { bytes: log_test_bytes32(0x99u8) },
+        epoch_id: log_test_epoch(),
+        seq: 0u64,
+        author: log_test_dev(0x72u8),
+        prev: Option.None,
+        parents: log_test_no_parents(),
+        kind: DeltaKind.ItemPut,
+        payload: log_test_bytes(b"v2"),
+        sig: [0u8; 64],
+    }
+    delta_sign(mut e_other, seed_a)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e_other), VaultError.Unauthorized)
+    assert log_index_len(idx)? == 1u64
+}
+
+test "log_delta_verify_in_epoch_rejects_revoked_and_stale" {
+    let vid = log_test_vid()
+    let seed_ok = log_test_bytes32(0x11u8)
+    let seed_rev = log_test_bytes32(0x22u8)
+    let seed_ro = log_test_bytes32(0x33u8)
+    let dev_ok = log_test_dev(0x11u8)
+    let dev_rev = log_test_dev(0x22u8)
+    let dev_ro = log_test_dev(0x33u8)
+    let m = EpochManifest {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        genesis_nonce: [0u8; 32],
+        seq: 1u64,
+        parents: [log_test_epoch()],
+        members: [
+            DeviceRecord { device_id: dev_ok, role: MemberRole.Member, ed_pk: db_crypto.ed25519_public(seed_ok), kem_lr_pk: [0u8; 32], active: true },
+            DeviceRecord { device_id: dev_rev, role: MemberRole.Admin, ed_pk: db_crypto.ed25519_public(seed_rev), kem_lr_pk: [0u8; 32], active: false },
+            DeviceRecord { device_id: dev_ro, role: MemberRole.ReadOnly, ed_pk: db_crypto.ed25519_public(seed_ro), kem_lr_pk: [0u8; 32], active: true },
+        ],
+        key_cmt: [0u8; 32],
+        wrapped_keys: [],
+        signer: dev_ok,
+        sig: [0u8; 64],
+    }
+    let cur_eid = epoch_id(m)?
+    let old_eid = EpochId { bytes: log_test_bytes32(0xf0u8) }
+
+    let good = log_test_entry(DeltaKind.ItemPut, 0u64, dev_ok, Option.None, log_test_no_parents(), b"ok")
+    good.epoch_id = cur_eid
+    delta_sign(mut good, seed_ok)?
+    delta_verify_in_epoch(good, m, cur_eid)?
+
+    let stale = log_test_entry(DeltaKind.ItemPut, 0u64, dev_ok, Option.None, log_test_no_parents(), b"stale")
+    stale.epoch_id = old_eid
+    delta_sign(mut stale, seed_ok)?
+    assert try { delta_verify_in_epoch(stale, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+
+    let revoked = log_test_entry(DeltaKind.ItemPut, 0u64, dev_rev, Option.None, log_test_no_parents(), b"rev")
+    revoked.epoch_id = cur_eid
+    delta_sign(mut revoked, seed_rev)?
+    assert try { delta_verify_in_epoch(revoked, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+
+    let ro = log_test_entry(DeltaKind.ItemPut, 0u64, dev_ro, Option.None, log_test_no_parents(), b"ro")
+    ro.epoch_id = cur_eid
+    delta_sign(mut ro, seed_ro)?
+    assert try { delta_verify_in_epoch(ro, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+
+    let outsider = log_test_entry(DeltaKind.ItemPut, 0u64, log_test_dev(0x44u8), Option.None, log_test_no_parents(), b"out")
+    outsider.epoch_id = cur_eid
+    delta_sign(mut outsider, seed_ok)?
+    assert try { delta_verify_in_epoch(outsider, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+}
+
+test "log_envelope_roundtrip_and_tamper" {
+    let key = log_test_bytes32(0x88u8)
+    let nonce: [u8; 24] = [0x33u8; 24]
+    let seed = log_test_bytes32(0x55u8)
+    let entry = log_test_signed(DeltaKind.ItemDelete, 0u64, log_test_dev(0x12u8), Option.None, log_test_no_parents(), b"secret-delta", seed)?
+    let sealed = delta_seal_envelope(key, nonce, entry)?
+    let opened = delta_open_envelope(key, nonce, sealed.view_of())?
+    assert log_test_entry_eq(opened, entry)
+
+    let bad_tag = VaultError.Crypto { err: db_crypto.CryptoError.BadTag }
+    let tampered = sealed.clone()
+    tampered[0] = tampered[0] ^ 1u8
+    assert log_test_decode_err(try delta_open_envelope(key, nonce, tampered.view_of()), bad_tag)
+    let tampered_end = sealed.clone()
+    let last = tampered_end.len() - 1u64
+    tampered_end[last] = tampered_end[last] ^ 0x80u8
+    assert log_test_decode_err(try delta_open_envelope(key, nonce, tampered_end.view_of()), bad_tag)
+    assert log_test_decode_err(try delta_open_envelope(log_test_bytes32(0x89u8), nonce, sealed.view_of()), bad_tag)
+    let bad_nonce: [u8; 24] = [0x34u8; 24]
+    assert log_test_decode_err(try delta_open_envelope(key, bad_nonce, sealed.view_of()), bad_tag)
+}

@@ -245,3 +245,44 @@ test "cp_finish_is_one_shot_and_wipe_marks_finished" {
     }
     assert wiped_rejected
 }
+
+test "cp_init_checked_sid_bound_and_confirm_tags" {
+    let prs: [u8] = b"Password"
+    let ci: [u8] = b"context"
+    let ad: [u8] = b"ad"
+    let ya = cp_hex32("da3d23700a9e5699258aef94dc060dfda5ebb61f02a5ea77fad53f4ff0976d08")
+    let yb = cp_hex32("d2316b454718c35362d83d69df6320f38578ed5984651435e2949762d900b80d")
+
+    let empty_sid: [u8] = b""
+    let short_3: [u8; 3] = [0x01u8, 0x02u8, 0x03u8]
+    let short_15: [u8; 15] = [0x42u8; 15]
+    let ok_16: [u8; 16] = [0x42u8; 16]
+
+    let rej_0: bool = try { let _ = cpace_init_checked(CpaceRole.Initiator, prs, ci, empty_sid, ad, ya)?; false } catch { err => err == CryptoError.BadParam }
+    let rej_3: bool = try { let _ = cpace_init_checked(CpaceRole.Initiator, prs, ci, short_3, ad, ya)?; false } catch { err => err == CryptoError.BadParam }
+    let rej_15: bool = try { let _ = cpace_init_checked(CpaceRole.Responder, prs, ci, short_15, ad, yb)?; false } catch { err => err == CryptoError.BadParam }
+    assert rej_0 && rej_3 && rej_15
+
+    let (sa, ma) = cpace_init_checked(CpaceRole.Initiator, prs, ci, ok_16, ad, ya)?
+    let (sb, mb) = cpace_init_checked(CpaceRole.Responder, prs, ci, ok_16, ad, yb)?
+    let isk_a = cpace_finish(mut sa, mb, ad)?
+    let isk_b = cpace_finish(mut sb, ma, ad)?
+    assert ct_eq(isk_a, isk_b)
+
+    let ta = cpace_confirm_tags(isk_a, ma, mb)?
+    let tb = cpace_confirm_tags(isk_b, ma, mb)?
+    assert cpace_verify_confirm(ta.kc_i, tb.kc_i)
+    assert cpace_verify_confirm(ta.kc_r, tb.kc_r)
+    assert !cpace_verify_confirm(ta.kc_i, ta.kc_r)
+
+    let bad_i = tb.kc_i
+    bad_i[0] = bad_i[0] ^ 1u8
+    let bad_r = tb.kc_r
+    bad_r[31] = bad_r[31] ^ 0x80u8
+    assert !cpace_verify_confirm(ta.kc_i, bad_i)
+    assert !cpace_verify_confirm(ta.kc_r, bad_r)
+
+    let swapped = cpace_confirm_tags(isk_a, mb, ma)?
+    assert !cpace_verify_confirm(ta.kc_i, swapped.kc_i)
+    assert !cpace_verify_confirm(ta.kc_r, swapped.kc_r)
+}

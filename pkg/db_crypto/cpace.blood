@@ -13,6 +13,21 @@ pub const CPACE_MSG_LEN: u64 = 32
 pub const CPACE_SCALAR_LEN: u64 = 32
 /// Derived intermediary session key (ISK) byte length (SHA-512 output, 512 bits).
 pub const CPACE_ISK_LEN: u64 = 64
+/// Minimum session identifier length in bytes enforced by `cpace_init_checked` (128 bits).
+pub const CPACE_MIN_SID_LEN: u64 = 16
+/// BLAKE3 derive-key context for the initiator explicit key confirmation tag `kc_i`.
+pub const CPACE_CONFIRM_INIT_DOMAIN: str = "deadbolt.v1.cpace-confirm-i"
+/// BLAKE3 derive-key context for the responder explicit key confirmation tag `kc_r`.
+pub const CPACE_CONFIRM_RESP_DOMAIN: str = "deadbolt.v1.cpace-confirm-r"
+/// Explicit key confirmation tag byte length (256 bits).
+pub const CPACE_CONFIRM_LEN: u64 = 32
+
+/// Mutual explicit key confirmation tags derived from a CPace `ISK` and public messages.
+@derive(Copy)
+pub struct CpaceConfirm {
+    kc_i: [u8; 32],
+    kc_r: [u8; 32],
+}
 
 /// Party role in Initiator-Responder (IR) CPace mode.
 @derive(Copy, Eq, Show)
@@ -101,7 +116,24 @@ pub fn cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoi
     r255_from_uniform_bytes(hash)?
 }
 
-/// Initializes one party's CPace exchange and returns its encoded public message.
+/// Initializes one party's CPace exchange after enforcing `sid.len() >= 16` (else `.BadParam`).
+/// Production callers MUST use this entry point rather than `cpace_init`.
+pub fn cpace_init_checked(
+    role: CpaceRole,
+    prs: [u8],
+    ci: [u8],
+    sid: [u8],
+    ad: [u8],
+    ephemeral_scalar: [u8; 32],
+) -> (CpaceState, [u8; 32]) fails { CryptoError } {
+    if sid.len() < CPACE_MIN_SID_LEN {
+        fail .BadParam
+    }
+    cpace_init(role, prs, ci, sid, ad, ephemeral_scalar)?
+}
+
+/// Low-level RFC (`draft-irtf-cfrg-cpace`) entry point (permits short test-vector `sid`s).
+/// Production callers MUST call `cpace_init_checked`.
 pub fn cpace_init(
     role: CpaceRole,
     prs: [u8],
@@ -175,6 +207,27 @@ pub fn cpace_finish(
         }
     }
     sha512(transcript.view_of())
+}
+
+/// Derives distinct 32-byte key confirmation tags `kc_i` and `kc_r` from `isk || ya || yb`.
+pub fn cpace_confirm_tags(
+    isk: [u8; 64],
+    ya: [u8; 32],
+    yb: [u8; 32],
+) -> CpaceConfirm fails { CryptoError } {
+    let material: [u8; 128] = [0; 128]
+    defer wipe_bytes(mut material)
+    for i: u64 in 0..64 { material[i] = isk[i] }
+    for i: u64 in 0..32 { material[64 + i] = ya[i] }
+    for i: u64 in 0..32 { material[96 + i] = yb[i] }
+    let kc_i = blake3_derive_key(CPACE_CONFIRM_INIT_DOMAIN, material)?
+    let kc_r = blake3_derive_key(CPACE_CONFIRM_RESP_DOMAIN, material)?
+    CpaceConfirm { kc_i: kc_i, kc_r: kc_r }
+}
+
+/// Constant-time verification of a CPace explicit key confirmation tag.
+pub fn cpace_verify_confirm(expected: [u8; 32], received: [u8; 32]) -> bool {
+    ct_eq(expected, received)
 }
 
 /// Wipes secret state buffers via volatile stores and marks the state finished.

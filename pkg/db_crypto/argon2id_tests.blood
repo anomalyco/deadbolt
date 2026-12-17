@@ -173,3 +173,49 @@ test "a2id_rejects_invalid_parameters" {
     assert a2id_test_bad_param(try argon2id_derive(
         Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 }, pw, salt, empty, empty, 0))
 }
+
+priv fn a2id_test_validate_bad(params: Argon2Params) -> bool {
+    try {
+        argon2id_validate_params(params)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+test "a2id_checked_enforces_floor_and_max_bounds" {
+    let pw: [u8] = b"password"
+    let salt = a2id_test_salt(0x10)
+    let empty: [u8] = b""
+
+    let low_mem = Argon2Params { mem_kib: 1024, time_cost: 3, lanes: 1 }
+    let edge_low_mem = Argon2Params { mem_kib: 8191, time_cost: 1, lanes: 1 }
+    let high_mem = Argon2Params { mem_kib: 2_000_000, time_cost: 1, lanes: 1 }
+    let edge_high_mem = Argon2Params { mem_kib: 1048577, time_cost: 1, lanes: 1 }
+    let zero_time = Argon2Params { mem_kib: 8192, time_cost: 0, lanes: 1 }
+    let high_time = Argon2Params { mem_kib: 8192, time_cost: 65, lanes: 1 }
+    let zero_lanes = Argon2Params { mem_kib: 8192, time_cost: 1, lanes: 0 }
+    let high_lanes = Argon2Params { mem_kib: 8192, time_cost: 1, lanes: 65 }
+
+    assert a2id_test_validate_bad(low_mem)
+    assert a2id_test_validate_bad(edge_low_mem)
+    assert a2id_test_validate_bad(high_mem)
+    assert a2id_test_validate_bad(edge_high_mem)
+    assert a2id_test_validate_bad(zero_time)
+    assert a2id_test_validate_bad(high_time)
+    assert a2id_test_validate_bad(zero_lanes)
+    assert a2id_test_validate_bad(high_lanes)
+
+    assert a2id_test_bad_param(try argon2id_derive_checked(low_mem, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(high_mem, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(zero_time, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(high_time, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(high_lanes, pw, salt, empty, empty, 32))
+
+    argon2id_validate_params(argon2_default())?
+    let min_ok = Argon2Params { mem_kib: 8192, time_cost: 1, lanes: 1 }
+    argon2id_validate_params(min_ok)?
+    let got = argon2id_derive_checked(min_ok, pw, salt, empty, empty, 32)?
+    let want = argon2id_derive(min_ok, pw, salt, empty, empty, 32)?
+    assert ct_eq(got.view_of(), want.view_of())
+}

@@ -277,7 +277,39 @@ priv fn a2id_initial_hash(
     h0
 }
 
-/// Derives an Argon2id v0x13 tag per RFC 9106.
+/// Validates Argon2id parameters against minimum/maximum bounds for untrusted headers.
+/// Rejects downgrade and OOM/DoS parameters (and `mem_kib < 8 * lanes`) with `.BadParam`.
+pub fn argon2id_validate_params(params: Argon2Params) fails { CryptoError } {
+    if params.mem_kib < ARGON2_MIN_MEM_KIB || params.mem_kib > ARGON2_MAX_MEM_KIB {
+        fail .BadParam
+    }
+    if params.time_cost < ARGON2_MIN_TIME || params.time_cost > ARGON2_MAX_TIME {
+        fail .BadParam
+    }
+    if params.lanes < ARGON2_MIN_LANES || params.lanes > ARGON2_MAX_LANES {
+        fail .BadParam
+    }
+    if params.mem_kib.to_u64() < 8u64 * params.lanes.to_u64() {
+        fail .BadParam
+    }
+}
+
+/// Derives an Argon2id v0x13 tag after enforcing `argon2id_validate_params`.
+/// Untrusted stored headers MUST call this entry point rather than `argon2id_derive`.
+pub fn argon2id_derive_checked(
+    params: Argon2Params,
+    password: [u8],
+    salt: [u8],
+    secret: [u8],
+    ad: [u8],
+    out_len: u64,
+) -> Vec<u8> fails { CryptoError } {
+    argon2id_validate_params(params)?
+    argon2id_derive(params, password, salt, secret, ad, out_len)?
+}
+
+/// Low-level unbounded RFC 9106 Argon2id v0x13 entry point (for RFC test vectors and
+/// caller-pinned parameters). Untrusted headers MUST call `argon2id_derive_checked`.
 pub fn argon2id_derive(
     params: Argon2Params,
     password: [u8],

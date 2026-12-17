@@ -227,3 +227,27 @@ test "cmt_open rejects cross-context salamander ciphertext tag reuse" {
     let swapped_view: [u8] = swapped.view_of()
     assert cmt_is_badtag(key1, nonce1, aad1, swapped_view)
 }
+
+test "cmt_seal_linear matches cmt_seal byte for byte and consumes nonce" {
+    let raw_key = cmt_key(41)
+    let raw_key_copy = raw_key
+    let raw_n1 = cmt_nonce(90)
+    let raw_n2 = cmt_nonce(91)
+    let aad: [u8] = b"linear-aad"
+    let plain: [u8] = b"single-use linear nonce payload"
+    let sealed_raw = cmt_seal(raw_key, raw_n1, aad, plain)?
+    let sealed_raw2 = cmt_seal(raw_key, raw_n2, aad, plain)?
+    let sk = SecretKey.from_mut(mut raw_key_copy)?
+    defer sk.wipe()
+    let n1 = Nonce24.from_bytes(raw_n1)?
+    let sealed_lin = cmt_seal_linear(sk, move n1, aad, plain)?
+    assert ct_eq(sealed_lin.view_of(), sealed_raw.view_of())
+    let opened = cmt_open(raw_key, raw_n1, aad, sealed_lin.view_of())?
+    assert ct_eq(opened.view_of(), plain)
+
+    // Key remains borrowed and reusable with a distinct fresh linear nonce.
+    let n2 = Nonce24.from_bytes(raw_n2)?
+    let sealed_lin2 = cmt_seal_linear(sk, move n2, aad, plain)?
+    assert ct_eq(sealed_lin2.view_of(), sealed_raw2.view_of())
+    assert !ct_eq(sealed_lin.view_of(), sealed_lin2.view_of())
+}

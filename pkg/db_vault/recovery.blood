@@ -25,6 +25,10 @@ pub const REC_ROOT_PACKED_LEN: u64 = 25
 pub const REC_GF256_POLY: u16 = 0x011bu16
 /// Shamir secret length in bytes (256 bits).
 pub const REC_SHAMIR_SECRET_LEN: u64 = 32
+/// BLAKE3 derive-key context for the 16-byte recovery key identifier.
+pub const REC_KEY_ID_DOMAIN: str = "deadbolt.v1.recovery-key-id"
+/// Byte length of the truncated recovery key identifier.
+pub const REC_KEY_ID_LEN: u64 = 16
 
 /// Generator polynomial `g(x) = x^4 + 30x^3 + 216x^2 + 960x + 9` (high to low).
 priv const rec_rs_gen: [u16; 5] = [0x0001u16, 0x001eu16, 0x00d8u16, 0x03c0u16, 0x0009u16]
@@ -502,7 +506,55 @@ pub fn rec_rs_decode(codeword: [u16; 24], erasures: [bool; 24]) -> RsDecoded fai
     }
 }
 
-/// Deterministic Shamir split over GF(2^8) for a 32-byte secret.
+/// First 16 bytes of `blake3_derive_key("deadbolt.v1.recovery-key-id", entropy)`.
+pub fn recovery_key_id(entropy: [u8; 24]) -> [u8; 16] fails { VaultError } {
+    let digest: [u8; 32] = try {
+        db_crypto.blake3_derive_key(REC_KEY_ID_DOMAIN, entropy)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+    defer db_crypto.wipe_bytes(mut digest)
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = digest[i] }
+    out
+}
+
+/// Decode RS(24, 20), unpack the recovery root, and verify its `recovery_key_id` matches
+/// `expected_key_id` in constant time. Wipes decoded data and fails `.BadChecksum` on mismatch.
+pub fn rec_rs_decode_verified(
+    cw: [u16; 24],
+    erasures: [bool; 24],
+    expected_key_id: [u8; 16],
+) -> RsDecoded fails { VaultError } {
+    let decoded: RsDecoded = rec_rs_decode(cw, erasures)?
+    let root: RecoveryRoot = try {
+        rec_unpack_root(decoded.data)?
+    } catch {
+        err => {
+            rec_wipe_u16(mut decoded.data)
+            rec_wipe_u16(mut decoded.codeword)
+            fail err
+        }
+    }
+    defer db_crypto.wipe_bytes(mut root.entropy)
+    let got_id: [u8; 16] = try {
+        recovery_key_id(root.entropy)?
+    } catch {
+        err => {
+            rec_wipe_u16(mut decoded.data)
+            rec_wipe_u16(mut decoded.codeword)
+            fail err
+        }
+    }
+    if !db_crypto.ct_eq(got_id, expected_key_id) {
+        rec_wipe_u16(mut decoded.data)
+        rec_wipe_u16(mut decoded.codeword)
+        fail .BadChecksum
+    }
+    decoded
+}
+
+/// Deterministic Shamir split over GF(2^8) for a 32-byte secret (requires `threshold >= 2`).
 pub fn rec_shamir_split(
     secret: [u8; 32],
     threshold: u8,
@@ -511,7 +563,7 @@ pub fn rec_shamir_split(
 ) -> Vec<ShamirShare> fails { VaultError } {
     let t: u64 = threshold.to_u64()
     let n: u64 = shares.to_u64()
-    if t == 0u64 {
+    if t < 2u64 {
         fail .InvalidParam
     }
     if t > n {
@@ -546,11 +598,11 @@ pub fn rec_shamir_split(
     out
 }
 
-/// Shamir Lagrange combine at `x = 0` over GF(2^8), checking any extra shares.
+/// Shamir Lagrange combine at `x = 0` over GF(2^8), checking any extra shares (`threshold >= 2`).
 pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError } {
     let t: u64 = threshold.to_u64()
     let n: u64 = shares.len()
-    if t == 0u64 || n < t || n > 255u64 {
+    if t < 2u64 || n < t || n > 255u64 {
         fail .InvalidParam
     }
     let seen: [bool; 256] = [false; 256]

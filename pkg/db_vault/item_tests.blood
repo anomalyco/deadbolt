@@ -201,7 +201,7 @@ priv fn itm_overview_eq(a: ItemOverview, b: ItemOverview) -> bool fails { VaultE
     if !itm_strs_eq(a.origins, b.origins) {
         return false
     }
-    if a.favorite != b.favorite || a.trashed != b.trashed || a.updated_at != b.updated_at {
+    if a.favorite != b.favorite || a.trashed != b.trashed || a.deleted != b.deleted || a.updated_at != b.updated_at {
         return false
     }
     itm_orset_eq(a.tags, b.tags)?
@@ -277,6 +277,7 @@ priv fn itm_overview_for(kind: ItemKind, item_id: [u8; 16], favorite: bool, tras
         origins: origins,
         favorite: favorite,
         trashed: trashed,
+        deleted: false,
         tags: itm_make_tags()?,
         updated_at: 0x0102_0304_0506_0708u64,
     }
@@ -292,6 +293,7 @@ priv fn itm_simple_overview() -> ItemOverview fails { VaultError } {
         origins: origins,
         favorite: false,
         trashed: true,
+        deleted: false,
         tags: orset_new()?,
         updated_at: 9u64,
     }
@@ -307,6 +309,7 @@ priv fn itm_overview_with_tags(tags: OrSet) -> ItemOverview fails { VaultError }
         origins: origins,
         favorite: false,
         trashed: false,
+        deleted: false,
         tags: tags.clone(),
         updated_at: 1u64,
     }
@@ -474,6 +477,14 @@ test "itm_overview_decode_rejections" {
     let bad_trash: Vec<u8> = enc.clone()
     bad_trash[34] = 2u8
     assert itm_overview_code(bad_trash.view_of()) == 3u8
+
+    let bad_del: Vec<u8> = enc.clone()
+    bad_del[35] = 2u8
+    assert itm_overview_code(bad_del.view_of()) == 3u8
+
+    let bad_del2: Vec<u8> = enc.clone()
+    bad_del2[35] = 0xffu8
+    assert itm_overview_code(bad_del2.view_of()) == 3u8
 
     let bad_utf: Vec<u8> = enc.clone()
     bad_utf[23] = 0xffu8
@@ -771,4 +782,37 @@ test "itm_crdt_ctx_and_dup_dot_rejections" {
         0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
     ]
     assert itm_detail_code(short_fields) == 2u8
+}
+
+test "itm_tombstone_and_derive_version_key" {
+    let ov = itm_simple_overview()?
+    ov.deleted = true
+    let enc = item_encode_overview(ov)?
+    assert enc[35] == 1u8
+    let dec = item_decode_overview(enc.view_of())?
+    assert dec.deleted
+    assert itm_overview_eq(dec, ov)?
+
+    let k = itm_key32(0x11u8)
+    let (ko, kd) = derive_epoch_subkeys(k)?
+    let vid = itm_vault_id(0x21u8)
+    let eid = itm_epoch_id(0x22u8)
+    let nonce = itm_nonce24(0x33u8)
+    let sealed = item_seal_overview(ko, nonce, vid, eid, ov)?
+    let opened = item_open_overview(ko, nonce, vid, eid, ov.item_id, sealed.view_of())?
+    assert opened.deleted
+
+    let kv0 = derive_version_key(kd, 0u64)?
+    let kv1 = derive_version_key(kd, 1u64)?
+    let kv1_again = derive_version_key(kd, 1u64)?
+    assert db_crypto.ct_eq(kv1, kv1_again)
+    assert !db_crypto.ct_eq(kv0, kv1)
+    let (_ko2, kd2) = derive_epoch_subkeys(itm_key32(0x12u8))?
+    assert !db_crypto.ct_eq(kv1, derive_version_key(kd2, 1u64)?)
+
+    let raw = std.bytes.Bytes.with_capacity(40)
+    raw.push_bytes(kd)
+    raw.push_u64_le(42u64)
+    let want42 = db_crypto.blake3_derive_key(ITEM_VERSION_KEY_DOMAIN, raw.view_of())?
+    assert db_crypto.ct_eq(derive_version_key(kd, 42u64)?, want42)
 }

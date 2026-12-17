@@ -432,23 +432,22 @@ test "ns_turn_and_split_state_machine" {
     }
     assert wiped_split
 
-    let tr_wipe = tr_i
-    noise_wipe_transport(mut tr_wipe)
-    assert tr_wipe.wiped
-    assert ns_all_zero(tr_wipe.send_cipher.k)
-    assert ns_all_zero(tr_wipe.recv_cipher.k)
-    assert ns_all_zero(tr_wipe.handshake_hash)
-    assert tr_wipe.remote_static is Option.None
+    noise_wipe_transport(mut tr_i)
+    assert tr_i.wiped
+    assert ns_all_zero(tr_i.send_cipher.k)
+    assert ns_all_zero(tr_i.recv_cipher.k)
+    assert ns_all_zero(tr_i.handshake_hash)
+    assert tr_i.remote_static is Option.None
     let empty: [u8] = b""
     let dead_enc: bool = try {
-        let _ = noise_encrypt(mut tr_wipe, empty, b"x")?
+        let _ = noise_encrypt(mut tr_i, empty, b"x")?
         false
     } catch {
         err => err == CryptoError.InvalidState
     }
     assert dead_enc
     let dead_dec: bool = try {
-        let _ = noise_decrypt(mut tr_wipe, empty, b"x")?
+        let _ = noise_decrypt(mut tr_i, empty, b"x")?
         false
     } catch {
         err => err == CryptoError.InvalidState
@@ -524,6 +523,10 @@ test "ns_zero_dh_rejected_as_bad_key_share" {
         err => err == CryptoError.BadKeyShare
     }
     assert bad_write
+    assert bad_init.failed
+    assert try { let _ = noise_write_message(mut bad_init, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_read_message(mut bad_init, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_split(mut bad_init)?; false } catch { err => err == CryptoError.InvalidState }
 
     let r_hs = ns_init_ik_resp(psk)?
     let zero_msg = ns_zeros(32)
@@ -534,13 +537,16 @@ test "ns_zero_dh_rejected_as_bad_key_share" {
         err => err == CryptoError.BadKeyShare
     }
     assert bad_read
+    assert r_hs.failed
+    assert try { let _ = noise_read_message(mut r_hs, zero_msg.view_of())?; false } catch { err => err == CryptoError.InvalidState }
+    let r_fresh = ns_init_ik_resp(psk)?
     let i_hs = ns_init_ik_init(psk)?
     let m0 = noise_write_message(mut i_hs, b"valid")?
-    let p0 = noise_read_message(mut r_hs, m0.view_of())?
+    let p0 = noise_read_message(mut r_fresh, m0.view_of())?
     assert ct_eq(p0.view_of(), b"valid")
 }
 
-test "ns_handshake_tamper_rolls_back_state" {
+test "ns_handshake_failure_invalidates_and_wipes_state" {
     let psk = ns_a32(0x77u8)
     let i_hs = ns_init_ik_init(psk)?
     let r_hs = ns_init_ik_resp(psk)?
@@ -555,10 +561,11 @@ test "ns_handshake_tamper_rolls_back_state" {
         err => err == CryptoError.BadTag
     }
     assert bad_tag
-    assert r_hs.msg_index == 0u8
-    let p0 = noise_read_message(mut r_hs, m0.view_of())?
-    assert ct_eq(p0.view_of(), b"payload")
-    assert r_hs.msg_index == 1u8
+    assert r_hs.failed
+    assert ns_all_zero(r_hs.ck) && ns_all_zero(r_hs.s_sk) && ns_all_zero(r_hs.psk)
+    assert try { let _ = noise_read_message(mut r_hs, m0.view_of())?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_write_message(mut r_hs, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_split(mut r_hs)?; false } catch { err => err == CryptoError.InvalidState }
 
     let i2 = ns_init_ik_init(psk)?
     let r2 = ns_init_ik_resp(psk)?
@@ -571,9 +578,10 @@ test "ns_handshake_tamper_rolls_back_state" {
         err => err == CryptoError.InvalidEncoding
     }
     assert trunc
-    assert r2.msg_index == 0u8
-    let p2 = noise_read_message(mut r2, m.view_of())?
-    assert ct_eq(p2.view_of(), b"p")
+    assert r2.failed
+    assert try { let _ = noise_read_message(mut r2, m.view_of())?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_write_message(mut r2, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_split(mut r2)?; false } catch { err => err == CryptoError.InvalidState }
 }
 
 test "ns_transport_badtag_preserves_recv_nonce" {

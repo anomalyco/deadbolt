@@ -412,7 +412,24 @@ pub fn mvr_clear(mut mvr: Mvr) fails { VaultError } {
     crdt_wipe_mvr_entries(mut mvr.entries)
 }
 
+/// Apply a remote write `(dot, value)` after verifying `dvv_dominates(trusted_ctx, observed)`.
+/// Prevents untrusted deltas from forging `observed = { victim: u64::MAX }` to wipe unseen
+/// siblings or poison `mvr.ctx`. Fails `.InvalidParam` without mutating `mvr`.
+pub fn mvr_apply_bounded(
+    mut mvr: Mvr,
+    dot: Dot,
+    value: Vec<u8>,
+    observed: Dvv,
+    trusted_ctx: Dvv,
+) fails { VaultError } {
+    if !dvv_dominates(trusted_ctx, observed)? {
+        fail .InvalidParam
+    }
+    mvr_apply(mut mvr, dot, observed, value.view_of())?
+}
+
 /// Apply a remote write `(dot, value)` that superseded `observed`.
+/// Requires a caller-verified `observed` context; untrusted deltas MUST call `mvr_apply_bounded`.
 /// Fail .InvalidParam if `dot.counter == 0` or `observed` already contains `dot`;
 /// .DuplicateDot if `dot` is already active with a different value.
 pub fn mvr_apply(mut mvr: Mvr, dot: Dot, observed: Dvv, value: [u8]) fails { VaultError } {

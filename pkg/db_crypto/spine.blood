@@ -28,6 +28,14 @@ pub const ARGON2_MAX_T_COST: u32 = 8 * 3
 pub const ARGON2_MAX_P_COST: u32 = 64
 pub const ARGON2_MAX_WORK_KIB: u64 = 8 * 65536 * 3
 
+/// Floor and ceiling bounds enforced by `argon2id_validate_params` / `argon2id_derive_checked`.
+pub const ARGON2_MIN_MEM_KIB: u32 = 8192u32
+pub const ARGON2_MAX_MEM_KIB: u32 = 1048576u32
+pub const ARGON2_MIN_TIME: u32 = 1u32
+pub const ARGON2_MAX_TIME: u32 = 64u32
+pub const ARGON2_MIN_LANES: u32 = 1u32
+pub const ARGON2_MAX_LANES: u32 = 64u32
+
 @derive(Copy, Eq, Show)
 pub enum CryptoError {
     Unwired,

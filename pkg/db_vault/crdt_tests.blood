@@ -555,3 +555,46 @@ test "crdt_dvv_normalize_zero_dedupe_and_dominates_uncompacted" {
     assert dvv_dominates(compact, uncompacted)?
     assert dvv_eq(uncompacted, compact)?
 }
+
+test "crdt_mvr_apply_bounded_rejects_observed_u64_max_griefing" {
+    let victim = crdt_dev(0x11u8)
+    let attacker = crdt_dev(0x22u8)
+    let m = mvr_new()?
+    let vd = mvr_set(mut m, victim, b"victim-secret")?
+    let trusted = crdt_dvv_clone(m.ctx)
+
+    // Attacker claims observed = { victim: u64::MAX } in entries prefix.
+    let forged_entries = Dvv {
+        entries: [DvvEntry { device: victim, counter: 0xffff_ffff_ffff_ffffu64 }],
+        cloud: [],
+    }
+    let bad1 = crdt_is_invalid_param(try {
+        mvr_apply_bounded(mut m, crdt_dot(attacker, 1), crdt_copy_bytes(b"evil"), forged_entries, trusted)?
+        true
+    })
+    assert bad1
+    assert mvr_len(m)? == 1
+    assert m.entries[0].dot == vd
+    assert crdt_vec_u8_eq(m.entries[0].value.view_of(), b"victim-secret")
+    assert dvv_eq(m.ctx, trusted)?
+    assert dvv_get(m.ctx, victim)? == 1
+    assert !dvv_contains(m.ctx, crdt_dot(attacker, 1))?
+
+    // Attacker claims observed = { victim: u64::MAX } in sparse cloud.
+    let forged_cloud = Dvv {
+        entries: [],
+        cloud: [crdt_dot(victim, 0xffff_ffff_ffff_ffffu64)],
+    }
+    let bad2 = crdt_is_invalid_param(try {
+        mvr_apply_bounded(mut m, crdt_dot(attacker, 1), crdt_copy_bytes(b"evil2"), forged_cloud, trusted)?
+        true
+    })
+    assert bad2
+    assert mvr_len(m)? == 1
+    assert dvv_eq(m.ctx, trusted)?
+
+    // Valid observed context dominated by trusted_ctx succeeds.
+    mvr_apply_bounded(mut m, crdt_dot(attacker, 1), crdt_copy_bytes(b"legit"), trusted, trusted)?
+    assert mvr_len(m)? == 1
+    assert crdt_vec_u8_eq(m.entries[0].value.view_of(), b"legit")
+}

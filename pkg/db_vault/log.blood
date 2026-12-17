@@ -31,12 +31,24 @@ pub struct DeltaEntry {
     sig: [u8; 64],
 }
 
-/// Indexed `(author, seq) -> hash` mapping used to detect equivocation.
-@derive(Copy, Eq)
+/// Fraud proof witnessing two distinct entries signed by the same `(author, seq)`.
+@derive(Copy)
+pub struct EquivocationProof {
+    author: DeviceId,
+    seq: u64,
+    first_hash: BlobHash,
+    first_sig: [u8; 64],
+    second_hash: BlobHash,
+    second_sig: [u8; 64],
+}
+
+/// Indexed `(author, seq) -> (hash, sig)` mapping used to detect and prove equivocation.
+@derive(Copy)
 pub struct LogAuthorEntry {
     author: DeviceId,
     seq: u64,
     hash: BlobHash,
+    sig: [u8; 64],
 }
 
 /// Latest indexed `(seq, hash)` tip for a single author device.
@@ -48,16 +60,14 @@ pub struct LogAuthorTip {
 }
 
 /// In-memory causal delta log index tracking sorted DAG heads, per-author `(seq, prev)` chains,
-/// and equivocation (two distinct hashes for the same `(author, seq)`).
-///
-/// Precondition: scoped to a single vault and accepts only pre-verified entries.
-/// Callers must verify `entry.vault_id`, active non-`ReadOnly` author membership
-/// at `entry.epoch_id`, and `delta_verify` before calling `log_index_insert`.
+/// single-vault binding (locked on first accepted insert), and retained equivocation proofs.
 pub struct LogIndex {
+    vault_id: Option<VaultId>,
     heads: Vec<BlobHash>,
     seen: Vec<BlobHash>,
     tips: Vec<LogAuthorTip>,
     by_author_seq: Vec<LogAuthorEntry>,
+    equivocations: Vec<EquivocationProof>,
 }
 
 priv fn log_push_u32_le(mut out: Vec<u8>, v: u32) {
@@ -481,19 +491,21 @@ priv fn log_find_tip(tips: [LogAuthorTip], author: DeviceId) -> u64 {
     tips.len()
 }
 
-/// Return an empty `LogIndex`.
+/// Return an empty `LogIndex` (bound to the `vault_id` of its first inserted entry).
 pub fn log_index_new() -> LogIndex fails { VaultError } {
     LogIndex {
+        vault_id: Option.None,
         heads: Vec.with_capacity<BlobHash>(0),
         seen: Vec.with_capacity<BlobHash>(0),
         tips: Vec.with_capacity<LogAuthorTip>(0),
         by_author_seq: Vec.with_capacity<LogAuthorEntry>(0),
+        equivocations: Vec.with_capacity<EquivocationProof>(0),
     }
 }
 
-/// Insert a pre-verified single-vault `entry` into `idx`, returning its `delta_hash`.
-/// Does not verify signatures, `vault_id` uniformity, or author membership; callers
-/// must enforce those before insertion.
+/// Insert a signature-verified `entry` into `idx`, returning its `delta_hash`.
+/// Enforces single-vault binding (`.Unauthorized` on cross-vault insert) and retains an
+/// `EquivocationProof` before failing `.Equivocation` on conflicting `(author, seq)`.
 pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails { VaultError } {
     let hash: BlobHash = log_hash_fields(
         entry.version,
@@ -510,12 +522,26 @@ pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails 
     if entry.version != VAULT_VERSION {
         fail .BadVersion
     }
+    if idx.vault_id is Option.Some { value: vid } {
+        if entry.vault_id != vid {
+            fail .Unauthorized
+        }
+    }
     log_validate_parents(entry.parents.view_of())?
     log_validate_seq_prev(entry.seq, entry.prev)?
 
     let existing: u64 = log_find_author_seq(idx.by_author_seq.view_of(), entry.author, entry.seq)
     if existing < idx.by_author_seq.len() {
-        if log_cmp_hash(idx.by_author_seq[existing].hash, hash) != 0 {
+        let first = idx.by_author_seq[existing]
+        if log_cmp_hash(first.hash, hash) != 0 {
+            idx.equivocations.push(EquivocationProof {
+                author: entry.author,
+                seq: entry.seq,
+                first_hash: first.hash,
+                first_sig: first.sig,
+                second_hash: hash,
+                second_sig: entry.sig,
+            })
             fail .Equivocation
         }
         return hash
@@ -568,7 +594,15 @@ pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails 
     idx.seen.push(hash)
     idx.seen.sort_by(|a: BlobHash, b: BlobHash| -> Ordering { log_cmp_hash_ord(a, b) })
 
-    idx.by_author_seq.push(LogAuthorEntry { author: entry.author, seq: entry.seq, hash: hash })
+    if idx.vault_id is Option.None {
+        idx.vault_id = Option.Some { value: entry.vault_id }
+    }
+    idx.by_author_seq.push(LogAuthorEntry {
+        author: entry.author,
+        seq: entry.seq,
+        hash: hash,
+        sig: entry.sig,
+    })
     idx.by_author_seq.sort_by(|a: LogAuthorEntry, b: LogAuthorEntry| -> Ordering {
         log_cmp_author_entry_ord(a, b)
     })
@@ -607,4 +641,72 @@ pub fn log_index_author_tip(idx: LogIndex, author: DeviceId) -> Option<LogAuthor
 /// Return total number of unique entries indexed in `idx`.
 pub fn log_index_len(idx: LogIndex) -> u64 fails { VaultError } {
     idx.seen.len()
+}
+
+/// Return cloned equivocation fraud proofs retained by `idx`.
+pub fn log_index_equivocations(idx: LogIndex) -> Vec<EquivocationProof> {
+    idx.equivocations.clone()
+}
+
+/// Return `true` iff `idx` has recorded at least one equivocation proof.
+pub fn log_index_is_quarantined(idx: LogIndex) -> bool {
+    idx.equivocations.len() > 0u64
+}
+
+/// Verify `entry` against `current_epoch_id` (rejecting stale epochs), `manifest.vault_id`,
+/// active non-`ReadOnly` membership in `manifest`, and its Ed25519 signature.
+pub fn delta_verify_in_epoch(
+    entry: DeltaEntry,
+    manifest: EpochManifest,
+    current_epoch_id: EpochId,
+) fails { VaultError } {
+    if entry.epoch_id != current_epoch_id || entry.vault_id != manifest.vault_id {
+        fail .Unauthorized
+    }
+    let i: u64 = 0u64
+    while i < manifest.members.len() {
+        let rec = manifest.members[i]
+        if rec.device_id == entry.author {
+            if !rec.active { fail .Unauthorized }
+            delta_verify(entry, rec.ed_pk, rec.role)?
+            return ()
+        }
+        i += 1u64
+    }
+    fail .Unauthorized
+}
+
+/// Canonical encode and CMT-4 seal `entry` under `k_overview` so header metadata
+/// (`author`, `kind`, `seq`) never traverses a relay in plaintext.
+pub fn delta_seal_envelope(
+    k_overview: [u8; 32],
+    nonce24: [u8; 24],
+    entry: DeltaEntry,
+) -> Vec<u8> fails { VaultError } {
+    let encoded = delta_encode(entry)?
+    let enc_b = std.bytes.Bytes.from_vec(move encoded)
+    defer enc_b.zeroize()
+    let aad: [u8] = b"deadbolt.v1.delta-envelope"
+    try {
+        db_crypto.cmt_seal(k_overview, nonce24, aad, enc_b.view_of())?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+/// Open a CMT-4 sealed `DeltaEntry` outer envelope and strictly decode it.
+pub fn delta_open_envelope(
+    k_overview: [u8; 32],
+    nonce24: [u8; 24],
+    sealed: [u8],
+) -> DeltaEntry fails { VaultError } {
+    let aad: [u8] = b"deadbolt.v1.delta-envelope"
+    let opened = try {
+        db_crypto.cmt_open(k_overview, nonce24, aad, sealed)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+    let open_b = std.bytes.Bytes.from_vec(move opened)
+    defer open_b.zeroize()
+    delta_decode(open_b.view_of())?
 }

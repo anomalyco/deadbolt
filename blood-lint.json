@@ -1,0 +1,8 @@
+{
+  "allow": [],
+  "affine": [
+    "db_crypto.NoiseCipherState",
+    "db_crypto.NoiseHandshake",
+    "db_crypto.NoiseTransport"
+  ]
+}

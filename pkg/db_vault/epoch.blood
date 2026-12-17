@@ -3,10 +3,16 @@
 /// See `INTERFACE.md` §3.5 and `docs/ARCHITECTURE.md` D3.
 namespace db_vault;
 
+/// BLAKE3 derive-key context for `VaultId` derivation from recovery key and genesis nonce.
+pub const VAULT_ID_DOMAIN: str = "deadbolt.v1.vault-id"
+/// BLAKE3 derive-key context for `DeviceId` derivation from suite IDs and public keys.
+pub const DEVICE_ID_DOMAIN: str = "deadbolt.v1.device-id"
 /// BLAKE3 derive-key context for `EpochId` calculation.
 pub const EPOCH_ID_DOMAIN: str = "deadbolt.v1.epoch"
 /// BLAKE3 derive-key context for `EpochManifest` Ed25519 signature digest.
 pub const EPOCH_SIG_DOMAIN: str = "deadbolt.v1.epoch-sig"
+/// BLAKE3 derive-key context for `EpochManifest.key_cmt` over `K_e`.
+pub const EPOCH_KEY_CMT_DOMAIN: str = "deadbolt.v1.epoch-key-cmt"
 /// HPKE `info` domain prefix for wrapping `K_e` to a recipient prekey.
 pub const EPOCH_WRAP_DOMAIN: str = "deadbolt.v1.epoch-wrap"
 /// Epoch symmetric key `K_e` length in bytes (256 bits).
@@ -56,9 +62,11 @@ pub struct WrappedEpochKey {
 pub struct EpochManifest {
     version: u8,
     vault_id: VaultId,
+    genesis_nonce: [u8; 32],
     seq: u64,
     parents: Vec<EpochId>,
     members: Vec<DeviceRecord>,
+    key_cmt: [u8; 32],
     wrapped_keys: Vec<WrappedEpochKey>,
     signer: DeviceId,
     sig: [u8; 64],
@@ -123,9 +131,49 @@ priv fn ep_wrap_info(
     info
 }
 
+priv fn ep_derive(ctx: str, data: [u8]) -> [u8; 32] fails { VaultError } {
+    try {
+        db_crypto.blake3_derive_key(ctx, data)?
+    } catch {
+        err => fail VaultError.Crypto { err: err }
+    }
+}
+
+/// Derive `VaultId = kdf("vault-id", recovery_pk || genesis_nonce)`.
+pub fn vault_id_from_recovery(
+    recovery_pk: [u8; 32],
+    genesis_nonce: [u8; 32],
+) -> VaultId fails { VaultError } {
+    let buf: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..32 { buf[i] = recovery_pk[i] }
+    for i: u64 in 0..32 { buf[32 + i] = genesis_nonce[i] }
+    VaultId { bytes: ep_derive(VAULT_ID_DOMAIN, buf)? }
+}
+
+/// Derive `DeviceId = kdf("device-id", kem_id || sig_id || ed_pk || kem_lr_pk)`.
+pub fn device_id_from_keys(
+    kem_id: u8,
+    sig_id: u8,
+    ed_pk: [u8; 32],
+    kem_lr_pk: [u8; 32],
+) -> DeviceId fails { VaultError } {
+    let buf: [u8; 66] = [0u8; 66]
+    buf[0] = kem_id
+    buf[1] = sig_id
+    for i: u64 in 0..32 { buf[2 + i] = ed_pk[i] }
+    for i: u64 in 0..32 { buf[34 + i] = kem_lr_pk[i] }
+    DeviceId { bytes: ep_derive(DEVICE_ID_DOMAIN, buf)? }
+}
+
+/// Compute `key_cmt = kdf("epoch-key-cmt", k_epoch)` to block split-key wraps.
+pub fn epoch_key_commitment(k_epoch: [u8; 32]) -> [u8; 32] fails { VaultError } {
+    ep_derive(EPOCH_KEY_CMT_DOMAIN, k_epoch)?
+}
+
 priv fn ep_push_prefix(mut out: std.bytes.Bytes, manifest: EpochManifest) fails { VaultError } {
     out.push_byte(manifest.version)
     out.push_bytes(manifest.vault_id.bytes)
+    out.push_bytes(manifest.genesis_nonce)
     out.push_u64_le(manifest.seq)
 
     ep_push_u32_len(mut out, manifest.parents.len())?
@@ -149,12 +197,13 @@ priv fn ep_push_prefix(mut out: std.bytes.Bytes, manifest: EpochManifest) fails 
         }
         m += 1
     }
+    out.push_bytes(manifest.key_cmt)
 }
 
 /// Deterministic canonical encoding of `EpochManifest` header fields, excluding
 /// `wrapped_keys` and `sig`, so `epoch_id` can be computed before wrapping `K_e`.
 pub fn epoch_header_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
-    let out = std.bytes.Bytes.with_capacity(192)
+    let out = std.bytes.Bytes.with_capacity(256)
     ep_push_prefix(mut out, manifest)?
     out.push_bytes(manifest.signer.bytes)
     out.into_vec()
@@ -162,7 +211,7 @@ pub fn epoch_header_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError
 
 /// Deterministic canonical encoding of all `EpochManifest` fields excluding `sig`.
 pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
-    let out = std.bytes.Bytes.with_capacity(192)
+    let out = std.bytes.Bytes.with_capacity(256)
     ep_push_prefix(mut out, manifest)?
 
     ep_push_u32_len(mut out, manifest.wrapped_keys.len())?
@@ -207,33 +256,13 @@ pub fn epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails {
     manifest.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)
 }
 
-/// Verify `manifest` self-consistency and strict Ed25519 signature over
-/// `epoch_canonical_bytes(manifest)` (which includes `wrapped_keys`).
-///
-/// Preconditions enforced by the caller / DAG layer (not checked here):
-/// - `manifest.vault_id` matches the expected vault.
-/// - Every `DeviceRecord.device_id` matches its canonical derivation from keys.
-/// - Parent-DAG rules: for `seq > 0`, every entry in `parents` resolves to a
-///   verified manifest in the same vault, `seq` advances monotonically over
-///   parents, `signer` was authorized (active `RecoveryRoot`/`Admin`) in the
-///   parent/merged membership state (not merely self-asserted), and
-///   revocation-dominance merge rules hold.
-/// - Note: `key_cmt` (rogue-admin split-key commitment) will be added when
-///   `epoch` integrates with `db_sync` in Wave 3.
-pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
-    if manifest.version != VAULT_VERSION {
-        fail .BadVersion
-    }
+priv fn ep_check_structure(manifest: EpochManifest) fails { VaultError } {
+    if manifest.version != VAULT_VERSION { fail .BadVersion }
     if manifest.seq == 0u64 {
-        if manifest.parents.len() != 0u64 {
-            fail .InvalidFormat
-        }
-    } else {
-        if manifest.parents.len() == 0u64 {
-            fail .MissingParent
-        }
+        if manifest.parents.len() != 0u64 { fail .InvalidFormat }
+    } else if manifest.parents.len() == 0u64 {
+        fail .MissingParent
     }
-
     let pi: u64 = 1u64
     while pi < manifest.parents.len() {
         if ep_cmp_bytes32(manifest.parents[pi - 1u64].bytes, manifest.parents[pi].bytes) >= 0 {
@@ -241,7 +270,6 @@ pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
         }
         pi += 1u64
     }
-
     let mi: u64 = 1u64
     while mi < manifest.members.len() {
         if ep_cmp_bytes32(
@@ -252,7 +280,6 @@ pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
         }
         mi += 1u64
     }
-
     let wi: u64 = 1u64
     while wi < manifest.wrapped_keys.len() {
         let dc: i32 = ep_cmp_bytes32(
@@ -266,12 +293,34 @@ pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
         } else {
             manifest.wrapped_keys[wi - 1u64].prekey_id < manifest.wrapped_keys[wi].prekey_id
         }
-        if !ordered {
-            fail .InvalidFormat
-        }
+        if !ordered { fail .InvalidFormat }
         wi += 1u64
     }
+}
 
+priv fn ep_check_member_ids(members: [DeviceRecord]) fails { VaultError } {
+    let i: u64 = 0u64
+    while i < members.len() {
+        let rec = members[i]
+        let want = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, rec.ed_pk, rec.kem_lr_pk)?
+        if rec.device_id != want { fail .InvalidFormat }
+        i += 1u64
+    }
+}
+
+priv fn ep_verify_sig(manifest: EpochManifest, signer_ed_pk: [u8; 32]) fails { VaultError } {
+    let canonical = epoch_canonical_bytes(manifest)?
+    let digest = ep_derive(EPOCH_SIG_DOMAIN, canonical.view_of())?
+    defer db_crypto.wipe_bytes(mut digest)
+    if !db_crypto.ed25519_verify(signer_ed_pk, digest, manifest.sig) {
+        fail .Crypto { err: db_crypto.CryptoError.BadSignature }
+    }
+}
+
+/// Low-level self-consistency and Ed25519 signature check over `manifest`.
+/// Untrusted DAG verification MUST call `epoch_verify_genesis` or `epoch_verify_child`.
+pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
+    ep_check_structure(manifest)?
     let signer_found: bool = false
     let role_ok: bool = false
     let signer_ed_pk: [u8; 32] = [0u8; 32]
@@ -284,30 +333,76 @@ pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
             if rec.active {
                 if rec.role == MemberRole.RecoveryRoot {
                     role_ok = true
-                } else if rec.role == MemberRole.Admin {
-                    if manifest.seq > 0u64 {
-                        role_ok = true
-                    }
+                } else if rec.role == MemberRole.Admin && manifest.seq > 0u64 {
+                    role_ok = true
                 }
             }
         }
         si += 1u64
     }
-    if !signer_found || !role_ok {
-        fail .Unauthorized
-    }
+    if !signer_found || !role_ok { fail .Unauthorized }
+    ep_verify_sig(manifest, signer_ed_pk)?
+}
 
-    let sig = manifest.sig
-    let canonical = epoch_canonical_bytes(manifest)?
-    let digest = try {
-        db_crypto.blake3_derive_key(EPOCH_SIG_DOMAIN, canonical.view_of())?
-    } catch {
-        err => fail VaultError.Crypto { err: err }
+/// Verify a genesis `EpochManifest` anchored to `recovery_pk`.
+/// Checks `seq == 0`, no parents, `vault_id == vault_id_from_recovery(recovery_pk, genesis_nonce)`,
+/// signer is active `RecoveryRoot` matching `recovery_pk`, canonical member `device_id` bindings,
+/// and all `epoch_verify` structural/signature checks.
+pub fn epoch_verify_genesis(manifest: EpochManifest, recovery_pk: [u8; 32]) fails { VaultError } {
+    if manifest.seq != 0u64 || manifest.parents.len() != 0u64 { fail .InvalidFormat }
+    let want_vid = vault_id_from_recovery(recovery_pk, manifest.genesis_nonce)?
+    if manifest.vault_id != want_vid { fail .Unauthorized }
+    ep_check_member_ids(manifest.members.view_of())?
+    let signer_ok: bool = false
+    let i: u64 = 0u64
+    while i < manifest.members.len() {
+        let rec = manifest.members[i]
+        if rec.device_id == manifest.signer {
+            if rec.active && rec.role == MemberRole.RecoveryRoot
+                && db_crypto.ct_eq(rec.ed_pk, recovery_pk) {
+                signer_ok = true
+            }
+        }
+        i += 1u64
     }
-    defer db_crypto.wipe_bytes(mut digest)
-    if !db_crypto.ed25519_verify(signer_ed_pk, digest, sig) {
-        fail .Crypto { err: db_crypto.CryptoError.BadSignature }
+    if !signer_ok { fail .Unauthorized }
+    epoch_verify(manifest)?
+}
+
+/// Verify a child `EpochManifest` against its verified `parent`.
+/// Authorizes `manifest.signer` strictly against `parent.members` (active `RecoveryRoot` or
+/// `Admin`) and verifies the signature against the parent-recorded `ed_pk`.
+pub fn epoch_verify_child(manifest: EpochManifest, parent: EpochManifest) fails { VaultError } {
+    ep_check_structure(manifest)?
+    if manifest.vault_id != parent.vault_id { fail .Unauthorized }
+    if !db_crypto.ct_eq(manifest.genesis_nonce, parent.genesis_nonce) { fail .Unauthorized }
+    if parent.seq == 0xffff_ffff_ffff_ffffu64 || manifest.seq != parent.seq + 1u64 {
+        fail .InvalidFormat
     }
+    let parent_id = epoch_id(parent)?
+    let has_parent: bool = false
+    let pi: u64 = 0u64
+    while pi < manifest.parents.len() {
+        if manifest.parents[pi] == parent_id { has_parent = true }
+        pi += 1u64
+    }
+    if !has_parent { fail .MissingParent }
+    ep_check_member_ids(manifest.members.view_of())?
+    let signer_ok: bool = false
+    let signer_ed_pk: [u8; 32] = [0u8; 32]
+    let si: u64 = 0u64
+    while si < parent.members.len() {
+        let rec = parent.members[si]
+        if rec.device_id == manifest.signer {
+            if rec.active && (rec.role == MemberRole.RecoveryRoot || rec.role == MemberRole.Admin) {
+                signer_ok = true
+                signer_ed_pk = rec.ed_pk
+            }
+        }
+        si += 1u64
+    }
+    if !signer_ok { fail .Unauthorized }
+    ep_verify_sig(manifest, signer_ed_pk)?
 }
 
 /// Wrap 32-byte `epoch_key` with HPKE Base X25519 (`kem_id = KEM_ID_X25519`).
@@ -387,4 +482,28 @@ pub fn epoch_unwrap_key_x25519(
     let buf = std.bytes.Bytes.from_vec(move pt)
     buf.zeroize()
     out
+}
+
+/// Unwrap `wrapped` and verify `ct_eq(epoch_key_commitment(k_e), manifest.key_cmt)`.
+/// Wipes `k_e` and fails `.Unauthorized` if a rogue admin wrapped a split key.
+pub fn epoch_unwrap_key_verified(
+    manifest: EpochManifest,
+    wrapped: WrappedEpochKey,
+    sk_r: [u8; 32],
+) -> [u8; 32] fails { VaultError } {
+    let eid = epoch_id(manifest)?
+    let k_e = epoch_unwrap_key_x25519(manifest.vault_id, eid, wrapped, sk_r)?
+    let cmt = try {
+        epoch_key_commitment(k_e)?
+    } catch {
+        err => {
+            db_crypto.wipe_bytes(mut k_e)
+            fail err
+        }
+    }
+    if !db_crypto.ct_eq(cmt, manifest.key_cmt) {
+        db_crypto.wipe_bytes(mut k_e)
+        fail .Unauthorized
+    }
+    k_e
 }
