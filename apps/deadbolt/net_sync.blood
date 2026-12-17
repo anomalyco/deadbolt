@@ -202,6 +202,80 @@ priv fn ns_has_active_noise_pk(manifest: db_vault.EpochManifest, pk: [u8; 32]) -
     false
 }
 
+priv fn ns_accept_handoff(
+    fd: std.os.Fd,
+    src: db_mesh.Endpoint,
+    u: UnlockedVault,
+    ho: db_sync.HandoffStore,
+    msg0: [u8],
+    mut ho_tbl: nw_SessionTable,
+    now_ms: u64,
+) needs { std.sys.Net, std.sys.Random } {
+    for i: u64 in 0..u.epoch_keys.len() {
+        let (from_eid, k_prev_raw) = u.epoch_keys[i]
+        if from_eid == u.bootstrap.current_epoch_id || db_sync.ho_get(ho, from_eid) is Option.None { continue }
+        let k_prev: [u8; 32] = k_prev_raw
+        defer db_crypto.wipe_bytes(mut k_prev)
+        let hpsk = match try { db_sync.sync_derive_handoff_psk(k_prev)? } {
+            Result.Ok { value: k } => k,
+            Result.Err { .. } => continue,
+        }
+        defer db_crypto.wipe_bytes(mut hpsk)
+        let ci = vo_find_epoch_id(u.epoch_ids.view_of(), from_eid)
+        if ci >= u.epoch_chain.len() { continue }
+        let hpro = nc_sync_prologue(u.bootstrap.vault_id, from_eid)
+        let seen_len = ho_tbl.seen_hashes.len()
+        let seen_next = ho_tbl.seen_next
+        nw_accept_into(
+            fd, src, u.noise_sk, hpsk, hpro.view_of(), msg0,
+            true, u.epoch_chain[ci].members.view_of(), Option.None, mut ho_tbl, now_ms,
+        )
+        if ho_tbl.seen_hashes.len() != seen_len || ho_tbl.seen_next != seen_next {
+            if ho_tbl.pending.len() > 0u64 {
+                ho_tbl.pending[ho_tbl.pending.len() - 1u64].route_id = Option.Some { value: from_eid.bytes }
+            }
+            return
+        }
+    }
+}
+
+priv fn ns_handle_handoff_msg(
+    fd: std.os.Fd,
+    ho: db_sync.HandoffStore,
+    mut sess: nw_Session,
+    plain: [u8],
+) needs { std.sys.Net } {
+    let peer = sess.peer
+    let msg = match try { db_sync.sync_msg_decode(plain)? } {
+        Result.Ok { value: m } => m,
+        Result.Err { .. } => return,
+    }
+    match move msg {
+        db_sync.SyncMsg.HandoffReq { from_epoch, offset, len } => {
+            let Option.Some { value: bound } = sess.route_id else { return }
+            if !db_crypto.ct_eq(from_epoch.bytes, bound) {
+                nc_send_err(fd, peer, NC_TAG_HANDOFF_FRAME, mut sess.pair.direct, 0u64, NC_ERR_AUTH)
+                return
+            }
+            let lim: u32 = if len.to_u64() > NC_CHUNK_SIZE { NC_CHUNK_SIZE.to_u32() } else { len }
+            match try { db_sync.ho_fetch_chunk(ho, from_epoch, offset, lim)? } {
+                Result.Ok { value: res } => {
+                    let (next_epoch, total_len, data) = move res
+                    let resp = db_sync.SyncMsg.HandoffResp {
+                        next_epoch: next_epoch, offset: offset, total_len: total_len, data: data,
+                    }
+                    let _ = try { nc_send_sync(fd, peer, NC_TAG_HANDOFF_FRAME, mut sess.pair.direct, resp)? }
+                }
+                Result.Err { error } => {
+                    let code: u8 = if error == db_sync.SyncError.NotFound { NC_ERR_NOT_FOUND } else { NC_ERR_FORMAT }
+                    nc_send_err(fd, peer, NC_TAG_HANDOFF_FRAME, mut sess.pair.direct, 0u64, code)
+                }
+            }
+        }
+        _ => nc_send_err(fd, peer, NC_TAG_HANDOFF_FRAME, mut sess.pair.direct, 0u64, NC_ERR_AUTH),
+    }
+}
+
 pub fn ns_listen(
     vault_dir: str,
     pw_flag: Option<str>,
@@ -228,8 +302,11 @@ pub fn ns_listen(
     defer std.sys.Net.close_quiet(move fd)
     let npk_hex = hx_encode(u.bootstrap.device_noise_pk)
     hx_write_out("noise_pk: $npk_hex\n")?
+    let handoff_store = dv_load_handoff_store(sh)?
     let tbl = nw_table_new()
     defer nw_table_wipe(mut tbl)
+    let ho_tbl = nw_table_new()
+    defer nw_table_wipe(mut ho_tbl)
     let inflight: Vec<ns_Inflight> = []
     let start_ms = nc_now_ms()
     let rx = std.bytes.Bytes.new()
@@ -248,6 +325,13 @@ pub fn ns_listen(
             if nw_table_open(mut tbl, src, v[1..v.len()], now_ms) is Option.Some { value: opened } {
                 let (sidx, pt) = move opened
                 ns_handle_listen_msg(fd, sh, u, route_id, write_pk, mut tbl.established[sidx], mut inflight, pt.view_of(), now_ms)
+            }
+        } else if v[0] == NC_TAG_HANDOFF_M0 {
+            ns_accept_handoff(fd, src, u, handoff_store, v[1..v.len()], mut ho_tbl, now_ms)
+        } else if v[0] == NC_TAG_HANDOFF_FRAME {
+            if nw_table_open(mut ho_tbl, src, v[1..v.len()], now_ms) is Option.Some { value: opened } {
+                let (sidx, pt) = move opened
+                ns_handle_handoff_msg(fd, handoff_store, mut ho_tbl.established[sidx], pt.view_of())
             }
         }
     }
@@ -416,10 +500,12 @@ pub fn ns_sync(
 pub fn ns_listen_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
     let vault = vault_in.clone()
     let pw: Option<str> = Option.None
     let addr_opt: Option<str> = Option.None
+    let relay_opt: Option<str> = Option.None
+    let udp_relay_opt: Option<str> = Option.None
     let peer_pk: Option<[u8; 32]> = Option.None
     let timeout_ms: Option<u64> = Option.None
     let i: u64 = 0u64
@@ -428,11 +514,20 @@ pub fn ns_listen_cli(
         if a == "--vault" { vault = mn_next_arg(args, mut i)? }
         else if a == "--password" || a == "--master-password" { pw = Option.Some { value: mn_next_arg(args, mut i)? } }
         else if a == "--udp-listen" { addr_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--relay" { relay_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--udp-relay" { udp_relay_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
         else if a == "--peer-pk" { peer_pk = Option.Some { value: hx_decode_32(mn_next_arg(args, mut i)?)? } }
         else if a == "--timeout-ms" { timeout_ms = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
         else { fail .Usage }
         i += 1u64
     }
+    if relay_opt is Option.Some { value: raddr } {
+        if pw is Option.Some { .. } || peer_pk is Option.Some { .. } { fail .Usage }
+        let tms: u64 = if timeout_ms is Option.Some { value: ms } { ms } else { 0u64 }
+        nrw_listen_via_relay(vault, raddr, addr_opt, udp_relay_opt, tms)?
+        return ()
+    }
+    if udp_relay_opt is Option.Some { .. } { fail .Usage }
     let Option.Some { value: addr } = addr_opt else { fail .Usage }
     ns_listen(vault, pw, addr, peer_pk, timeout_ms)?
 }
@@ -440,11 +535,14 @@ pub fn ns_listen_cli(
 pub fn ns_sync_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
     let vault = vault_in.clone()
     let pw: Option<str> = Option.None
     let peer_opt: Option<str> = Option.None
     let node_opt: Option<str> = Option.None
+    let relay_opt: Option<str> = Option.None
+    let udp_relay_opt: Option<str> = Option.None
+    let relay_only: bool = false
     let peer_pk: Option<[u8; 32]> = Option.None
     let node_pk: Option<[u8; 32]> = Option.None
     let timeout_ms: u64 = NC_DEFAULT_SYNC_TIMEOUT_MS
@@ -455,12 +553,21 @@ pub fn ns_sync_cli(
         else if a == "--password" || a == "--master-password" { pw = Option.Some { value: mn_next_arg(args, mut i)? } }
         else if a == "--peer" { peer_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
         else if a == "--node" { node_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--relay" { relay_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--udp-relay" { udp_relay_opt = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--relay-only" { relay_only = true }
         else if a == "--peer-pk" { peer_pk = Option.Some { value: hx_decode_32(mn_next_arg(args, mut i)?)? } }
         else if a == "--node-pk" { node_pk = Option.Some { value: hx_decode_32(mn_next_arg(args, mut i)?)? } }
         else if a == "--timeout-ms" { timeout_ms = hx_parse_u64(mn_next_arg(args, mut i)?)? }
         else { fail .Usage }
         i += 1u64
     }
+    if relay_opt is Option.Some { value: raddr } {
+        if peer_opt is Option.Some { .. } || node_opt is Option.Some { .. } || node_pk is Option.Some { .. } || pw is Option.Some { .. } { fail .Usage }
+        nrw_sync_via_relay(vault, raddr, peer_pk, udp_relay_opt, relay_only, timeout_ms)?
+        return ()
+    }
+    if udp_relay_opt is Option.Some { .. } || relay_only { fail .Usage }
     if peer_opt is Option.Some { value: p } {
         if node_opt is Option.Some { .. } || node_pk is Option.Some { .. } { fail .Usage }
         ns_sync(vault, pw, nc_parse_peer_addr(p)?, false, peer_pk, timeout_ms)?

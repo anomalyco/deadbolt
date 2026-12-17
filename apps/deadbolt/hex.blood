@@ -18,7 +18,6 @@ pub enum CliError {
     Broker,
     Net,
     Timeout,
-    Unwired,
 }
 
 pub fn hx_error_label(err: CliError) -> str {
@@ -35,7 +34,6 @@ pub fn hx_error_label(err: CliError) -> str {
         CliError.Broker => "broker",
         CliError.Net => "net",
         CliError.Timeout => "timeout",
-        CliError.Unwired => "unwired",
     }
 }
 

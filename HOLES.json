@@ -322,7 +322,7 @@
       "prefix": "pr_",
       "work": "Implement QR binary/URI coding, 6-digit SAS derivation, PairingHost/PairingJoiner Noise_XXpsk0 3-message handshake yielding NoiseDatagramPair, and CPace spoken-code helpers (pr_qr_encode, pr_qr_decode, pr_qr_uri_encode, pr_qr_uri_decode, pr_sas_code, pr_host_new_qr, pr_joiner_new_qr, pr_joiner_write_m0, pr_host_step_m0_write_m1, pr_joiner_step_m1_write_m2, pr_host_finish_m2, pr_host_wipe, pr_joiner_wipe, pr_result_wipe, pr_cpace_public, pr_cpace_confirm) in pkg/db_sync/pairing.blood matching INTERFACE.md §5.6. Keep all public signatures, constants, and struct fields intact (spine_tests.blood is locked). Reuse db_crypto.noise_*, noise_split_datagram, cpace_init_checked, cpace_finish, cpace_confirm_tags, blake3_hash, blake3_derive_key, ct_eq, wipe_bytes. Implement strict unpadded RFC 4648 §5 base64url (rejecting '=' and non-zero trailing pad bits). Wipe secret state on completion, wipe, and any step failure (transitioning to PairingPhase.Failed). Add thorough unit tests in pkg/db_sync/pairing_tests.blood.",
       "acceptance": "Zero .Unwired in pairing.blood; QR binary and dbpair1: URI round-trip and reject bad prefix, padding, non-zero pad bits, wrong version, oversize/non-UTF-8 relay_hint, truncation, and trailing bytes; pr_sas_code returns 6 deterministic digits in 0..=9; Noise_XXpsk0 handshake finishes with matching NoiseDatagramPair, handshake_hash, SAS, and remote_static, rejecting wrong PSK or wrong host_pk_hash before emitting m2; pr_cpace_public + pr_cpace_confirm derive matching mutual MACs and reject empty prs, short sid, or mismatched code; production file <= 780 lines; check, lint (0 findings), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "net_ws",
@@ -345,7 +345,7 @@
       "prefix": "nws_",
       "work": "Implement TCP + optional pure-Blood TLS 1.3 (pkg/tls) + RFC 6455 WebSocket (db_mesh) adapter (nws_connect_ws, nws_accept_ws, nws_send_binary, nws_send_ping, nws_send_throttle_close, nws_recv_poll, nws_close) in apps/deadbolt/net_ws.blood matching INTERFACE.md §8.2. Resolve host via IPv4 literal or std.sys.Dns. When use_tls is true, run tls.TlsHandshake.client under provide { tls.NativeAes } using tls.TrustStore.system() and proper ServerName (SNI for DNS, IP literal otherwise); close fd on every error path. Mask client-to-server frames with fresh 4-byte Random masks and require masked frames on server-side connections. Add loopback WS tests (and optional TLS tests with FixedTlsRoots / local ServerConfig) in apps/deadbolt/net_ws_tests.blood.",
       "acceptance": "Zero .Unwired in net_ws.blood; loopback TCP WS client/server handshake and binary/ping/pong/throttle-close 4029 frame round-trip pass; rejects bad Sec-WebSocket-Accept and unmasked client frames; closes linear Fd and TlsSession cleanly on every path; production file <= 780 lines; check, lint (0 findings), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "net_relay_ws",
@@ -373,7 +373,7 @@
       "prefix": "nrw_",
       "work": "Implement nrw_run_ws_relay, nrw_sync_via_relay, and nrw_listen_via_relay in apps/deadbolt/net_relay_ws.blood matching INTERFACE.md §8.3. nrw_run_ws_relay runs a stateless WebSocket signaling and single-destination RelayFwd server (zero disk storage, bounded concurrent clients and per-client queues, sending THROTTLE + Close 4029 under load). nrw_sync_via_relay starts relay-first over WS, runs concurrent UDP Disco hole-punching when !relay_only, promotes to direct path via MeshSession, and fails over mid-transfer back to relay on timeout/loss. nrw_listen_via_relay serves peer sync over WS relay with optional UDP direct upgrade. Note: compiles against locked net_ws.blood stub; do not modify net_ws.blood.",
       "acceptance": "Zero .Unwired in net_relay_ws.blood; stateless relay holds zero disk state, enforces single-destination RelayFwd and bounded throttling (THROTTLE + Close 4029); relay-first sync/listen compile cleanly against net_ws, db_mesh, and net_merge/net_wire, closing all linear NwsConn/Fd handles on exit/error; production file <= 780 lines; check and lint (0 findings) pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "pair_ops",
@@ -402,7 +402,7 @@
       "prefix": "po_",
       "work": "Implement po_pair_host, po_pair_join, po_parse_pair_host, and po_parse_pair_join in apps/deadbolt/pair_ops.blood matching INTERFACE.md §8.4 and docs/ARCHITECTURE.md D6. Host unlocks vault, generates fresh (psk, room_id, eph_sk), outputs dbpair1: URI, runs PairingHost over Noise_XXpsk0, displays 6-digit SAS (requiring explicit confirmation unless auto_yes), mints a rotated child epoch e+1 with fresh k_{e+1} adding the joiner's DeviceRecord, retains all prior epoch_keys via vo_build_bootstrap_bytes, persists the new manifest/head/bootstrap atomically, and sends the encrypted onboarding bundle over the NoiseDatagramPair. Joiner decodes dbpair1:, completes PairingJoiner, confirms SAS unless auto_yes, verifies the received epoch chain from genesis, unwraps k_{e+1}, stores historical epoch_keys, initializes the store, and atomically writes bootstrap.dbv. Wipe all pairing and epoch secrets with defer. Add CLI/codec unit tests in apps/deadbolt/pair_tests.blood (no runtime call into unwired pairing stubs in unit tests).",
       "acceptance": "Zero .Unwired in pair_ops.blood; strict onboarding bundle encode/decode and CLI argument parsing tests pass; host and joiner preserve multi-epoch epoch_keys and wipe all secret material on success and error; production file <= 780 lines; check, lint (0 findings), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "device_ops",
@@ -429,7 +429,7 @@
       "prefix": "dv_",
       "work": "Implement dv_list_devices, dv_revoke_device, dv_load_handoff_store, dv_save_handoff_store, and dv_apply_handoff (keeping DV_HANDOFF_FILE and dv_handoff_path) in apps/deadbolt/device_ops.blood matching INTERFACE.md §8.5. dv_list_devices prints active/revoked members zero-KDF. dv_revoke_device marks target inactive (rejecting RecoveryRoot, unknown, already-revoked, or self-revocation), mints a rotated child epoch e+1 with fresh k_{e+1} wrapped only to remaining active members, retains prior epoch_keys in bootstrap.dbv, seals the child manifest under sync_derive_meta_key(k_e) into the persisted HandoffStore, and optionally pins to a blind node. dv_load_handoff_store / dv_save_handoff_store use bounded strict binary framing with version header and atomic replace (returning empty store when absent). dv_apply_handoff opens sealed_manifest under sync_derive_meta_key(u.k_epoch), verifies epoch_verify_child and next_epoch, unwraps k_{e+1} with u.kem_sk (failing .Auth if revoked), writes manifest/head/bootstrap retaining all prior u.epoch_keys, and returns refreshed UnlockedVault. Add unit tests in apps/deadbolt/device_tests.blood (including post-revocation readability of k_0 items, handoff round-trip, and revoked device rejection).",
       "acceptance": "Zero .Unwired in device_ops.blood; handoff store save/load round-trips up to SYNC_HANDOFF_WINDOW_EPOCHS and rejects corrupt/truncated files; dv_revoke_device rotates k_epoch while keeping pre-rotation items readable; dv_apply_handoff advances surviving device and rejects revoked device or tampered manifest; production file <= 780 lines; check, lint (0 findings), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "relay_cf",
@@ -454,7 +454,7 @@
       "prefix": "rcf_",
       "work": "Implement the stateless Cloudflare Worker WebSocket relay (RelayDO) and blind ciphertext-addressed storage node (BlindDO) in TypeScript under relay-cf/. RelayDO matches the single-destination RelayFwd signaling protocol with zero persistent storage, per-room connection cap, and THROTTLE (0x54 prefix) + WebSocket Close 4029 backpressure. BlindDO stores only opaque BLAKE3-verified ciphertext blobs and monotonic pinned slots matching pkg/db_sync/blind_node.blood semantics (zero plaintext, per-route quota with unpinned FIFO eviction and eviction_gen). Include clean package.json, strict tsconfig.json, wrangler.toml (no private account IDs or credentials), and concise README.md.",
       "acceptance": "All 7 files created under relay-cf/; zero private account IDs, routes, or secrets; RelayDO is strictly stateless with THROTTLE + Close 4029 under load; BlindDO enforces BLAKE3 integrity, quota eviction of unpinned blobs only, and monotonic pin seq; TypeScript compiles cleanly with strict mode.",
-      "status": "open"
+      "status": "done"
     }
   ]
 }

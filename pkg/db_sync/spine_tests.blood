@@ -1,12 +1,5 @@
-/// Tests for `db_sync` spine constants and remaining Wave 3cd `pairing` `.Unwired` controls.
+/// Tests for `db_sync` spine and pairing constants.
 namespace db_sync;
-
-priv fn syp_is_unwired(res: Result<bool, SyncError>) -> bool {
-    match res {
-        Result.Err { error } => error == SyncError.Unwired,
-        Result.Ok { .. } => false,
-    }
-}
 
 test "syp_constants" {
     assert SYNC_VERSION == 1u8
@@ -31,54 +24,4 @@ test "syp_constants" {
     assert PAIR_URI_PREFIX == "dbpair1:"
     assert PAIR_SAS_LEN == 6u64
     assert PAIR_MAX_RELAY_HINT_LEN == 128u64
-}
-
-// Remaining Wave 3cd negative controls for `pairing.blood`.
-test "syp_pairing_stubs_fail_with_unwired" {
-    let empty: [u8] = b""
-    let k32: [u8; 32] = [0x11u8; 32]
-    let room: [u8; 16] = [0x22u8; 16]
-
-    let qr = QrPayload {
-        version: PAIR_VERSION,
-        psk: k32,
-        room_id: room,
-        relay_hint: "relay.example",
-        host_pk_hash: k32,
-    }
-    let host = PairingHost {
-        phase: PairingPhase.Init,
-        room_id: room,
-        noise: .None,
-        cpace: .None,
-        cpace_msg: [0u8; 32],
-        handshake_hash: [0u8; 32],
-    }
-    let joiner = PairingJoiner {
-        phase: PairingPhase.Init,
-        room_id: room,
-        noise: .None,
-        cpace: .None,
-        cpace_msg: [0u8; 32],
-        expected_host_pk_hash: k32,
-        handshake_hash: [0u8; 32],
-    }
-    assert syp_is_unwired(try { let _ = pr_qr_encode(qr)?; true })
-    assert syp_is_unwired(try { let _ = pr_qr_decode(empty)?; true })
-    assert syp_is_unwired(try { let _ = pr_qr_uri_encode(qr)?; true })
-    assert syp_is_unwired(try { let _ = pr_qr_uri_decode("dbpair1:")?; true })
-    assert syp_is_unwired(try { let _ = pr_sas_code(k32)?; true })
-    assert syp_is_unwired(try { let _ = pr_host_new_qr(k32, k32, room, k32)?; true })
-    assert syp_is_unwired(try { let _ = pr_joiner_new_qr(k32, qr, k32)?; true })
-    assert syp_is_unwired(try { let _ = pr_joiner_write_m0(mut joiner)?; true })
-    assert syp_is_unwired(try { let _ = pr_host_step_m0_write_m1(mut host, empty)?; true })
-    assert syp_is_unwired(try {
-        let (_m2, _res) = pr_joiner_step_m1_write_m2(mut joiner, empty)?
-        true
-    })
-    assert syp_is_unwired(try { let _ = pr_host_finish_m2(mut host, empty)?; true })
-    assert syp_is_unwired(try { let _ = pr_cpace_public(b"code", room, true, k32)?; true })
-    assert syp_is_unwired(try { let _ = pr_cpace_confirm(b"code", room, k32, true, k32, k32)?; true })
-    pr_host_wipe(mut host)
-    pr_joiner_wipe(mut joiner)
 }

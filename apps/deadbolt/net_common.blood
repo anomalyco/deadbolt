@@ -15,6 +15,8 @@ pub const NC_TAG_NODE_HELLO: u8 = 0x40u8
 pub const NC_TAG_NODE_FRAME: u8 = 0x41u8
 pub const NC_TAG_NODE_REG_ROUTE: u8 = 0x44u8
 pub const NC_TAG_NODE_ERR: u8 = 0x45u8
+pub const NC_TAG_HANDOFF_M0: u8 = 0x50u8
+pub const NC_TAG_HANDOFF_FRAME: u8 = 0x51u8
 
 pub const NC_ERR_AUTH: u8 = 1u8
 pub const NC_ERR_NOT_FOUND: u8 = 2u8

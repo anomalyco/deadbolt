@@ -264,10 +264,4 @@ test "sp_sha512 matches FIPS 180-4 empty and abc vectors" {
     )
 }
 
-priv fn sp_is_unwired(res: Result<bool, CryptoError>) -> bool {
-    match res {
-        Result.Err { error } => error == CryptoError.Unwired,
-        Result.Ok { .. } => false,
-    }
-}
 

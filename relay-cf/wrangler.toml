@@ -1,0 +1,20 @@
+name = "deadbolt-relay-cf"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "RELAY_DO"
+class_name = "RelayRoomDO"
+
+[[durable_objects.bindings]]
+name = "BLIND_DO"
+class_name = "BlindRouteDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoomDO", "BlindRouteDO"]
+
+# Optional: without this bucket, BlindRouteDO rejects objects larger than 64 KiB.
+[[r2_buckets]]
+binding = "BLIND_R2"
+bucket_name = "deadbolt-blind-objects"

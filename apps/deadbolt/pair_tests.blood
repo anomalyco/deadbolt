@@ -1,0 +1,286 @@
+/// Unit tests for pairing host/joiner CLI workflows, onboarding bundle codec, and
+/// multi-epoch epoch-key preservation (prefix `po_test_`).
+namespace deadbolt;
+
+priv layer po_test_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0000_3cd2u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64; i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn po_test_field(output: str, key: str) -> str {
+    let prefix: str = "$key: "
+    let n: u64 = output.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && output.byte(i) != 10u8 { i += 1u64 }
+        if i - start >= prefix.len() {
+            let lv: view str = output[start..i]
+            let line: str = ""
+            line.push(lv)
+            let ok: bool = true
+            for k in 0..prefix.len() {
+                if line.byte(k) != prefix.byte(k) { ok = false; break }
+            }
+            if ok {
+                let vv: view str = line[prefix.len()..line.len()]
+                let val: str = ""
+                val.push(vv)
+                return hx_trim_line(val)
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn po_test_sync_err(err: db_sync.SyncError) -> bool {
+    err == db_sync.SyncError.InvalidFormat || err == db_sync.SyncError.InvalidParam
+}
+
+test "po_bundle_codec_roundtrip_and_strict" {
+    let m0: [u8] = b"genesis-manifest-bytes"
+    let m1: [u8] = b"child-manifest-bytes"
+    let h0 = db_crypto.blake3_hash(m0) ?? [0u8; 32]
+    let h1 = db_crypto.blake3_hash(m1) ?? [0u8; 32]
+    let gid = db_vault.EpochId { bytes: [0x22u8; 32] }
+    let cid = db_vault.EpochId { bytes: [0x33u8; 32] }
+    let hist: Vec<(db_vault.EpochId, [u8; 32])> = [(gid, [0x77u8; 32])]
+    let chain: Vec<Vec<u8>> = [std.slice.to_vec(m0), std.slice.to_vec(m1)]
+    let bundle = po_Bundle {
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] },
+        genesis_epoch_id: gid,
+        genesis_manifest_hash: db_vault.BlobHash { bytes: h0 },
+        current_epoch_id: cid,
+        current_manifest_hash: db_vault.BlobHash { bytes: h1 },
+        recovery_key_id: [0x44u8; 16],
+        recovery_pk: [0x55u8; 32],
+        secret_key: [0x66u8; 32],
+        chain: chain,
+        hist_keys: hist,
+    }
+    let enc = po_encode_bundle(mut bundle)?
+    assert db_crypto.ct_eq(bundle.secret_key, [0u8; 32])
+    assert db_crypto.ct_eq(bundle.hist_keys[0u64].1, [0u8; 32])
+    let dec = po_decode_bundle(enc.view_of())?
+    assert db_crypto.ct_eq(dec.secret_key, [0x66u8; 32])
+    assert db_crypto.ct_eq(dec.recovery_pk, [0x55u8; 32])
+    assert dec.chain.len() == 2u64
+    assert db_crypto.ct_eq(dec.chain[1u64].view_of(), m1)
+    assert dec.hist_keys.len() == 1u64
+    assert dec.hist_keys[0u64].0 == gid
+    assert db_crypto.ct_eq(dec.hist_keys[0u64].1, [0x77u8; 32])
+    let dec_wipe = dec
+    po_wipe_bundle(mut dec_wipe)
+    assert db_crypto.ct_eq(dec_wipe.secret_key, [0u8; 32])
+    assert db_crypto.ct_eq(dec_wipe.hist_keys[0u64].1, [0u8; 32])
+
+    // Wrong version, truncation, trailing bytes.
+    let mut bad_ver = enc.clone()
+    bad_ver[0u64] = 2u8
+    assert try { let _ = po_decode_bundle(bad_ver.view_of())?; false } catch { e => e == CliError.Corrupt }
+    let cut: [u8] = enc.view_of()[0u64..enc.len() - 1u64]
+    assert try { let _ = po_decode_bundle(cut)?; false } catch { e => e == CliError.Corrupt }
+    let trailing = std.bytes.Bytes.from_vec(enc.clone())
+    trailing.push_byte(0x7fu8)
+    assert try { let _ = po_decode_bundle(trailing.view_of())?; false } catch { e => e == CliError.Corrupt }
+    assert try { let _ = po_decode_bundle(b"")?; false } catch { e => e == CliError.Corrupt }
+
+    // Encoder rejects duplicate/current historical keys and bad hash anchors.
+    let dup_hist: Vec<(db_vault.EpochId, [u8; 32])> = [(gid, [0x77u8; 32]), (gid, [0x77u8; 32])]
+    let b_dup = po_Bundle {
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] }, genesis_epoch_id: gid,
+        genesis_manifest_hash: db_vault.BlobHash { bytes: h0 }, current_epoch_id: cid,
+        current_manifest_hash: db_vault.BlobHash { bytes: h1 }, recovery_key_id: [0x44u8; 16],
+        recovery_pk: [0x55u8; 32], secret_key: [0x66u8; 32],
+        chain: [std.slice.to_vec(m0), std.slice.to_vec(m1)], hist_keys: dup_hist,
+    }
+    assert try { let _ = po_encode_bundle(mut b_dup)?; false } catch { e => e == CliError.Corrupt }
+    assert db_crypto.ct_eq(b_dup.secret_key, [0u8; 32])
+    let cur_hist: Vec<(db_vault.EpochId, [u8; 32])> = [(cid, [0x77u8; 32])]
+    let b_cur = po_Bundle {
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] }, genesis_epoch_id: gid,
+        genesis_manifest_hash: db_vault.BlobHash { bytes: h0 }, current_epoch_id: cid,
+        current_manifest_hash: db_vault.BlobHash { bytes: h1 }, recovery_key_id: [0x44u8; 16],
+        recovery_pk: [0x55u8; 32], secret_key: [0x66u8; 32],
+        chain: [std.slice.to_vec(m0), std.slice.to_vec(m1)], hist_keys: cur_hist,
+    }
+    assert try { let _ = po_encode_bundle(mut b_cur)?; false } catch { e => e == CliError.Corrupt }
+    assert db_crypto.ct_eq(b_cur.hist_keys[0u64].1, [0u8; 32])
+    let empty_chain: Vec<Vec<u8>> = []
+    let b_empty = po_Bundle {
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] }, genesis_epoch_id: gid,
+        genesis_manifest_hash: db_vault.BlobHash { bytes: h0 }, current_epoch_id: cid,
+        current_manifest_hash: db_vault.BlobHash { bytes: h1 }, recovery_key_id: [0x44u8; 16],
+        recovery_pk: [0x55u8; 32], secret_key: [0x66u8; 32],
+        chain: empty_chain, hist_keys: [],
+    }
+    assert try { let _ = po_encode_bundle(mut b_empty)?; false } catch { e => e == CliError.Corrupt }
+    assert db_crypto.ct_eq(b_empty.secret_key, [0u8; 32])
+    let bad_anchor = po_Bundle {
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] }, genesis_epoch_id: gid,
+        genesis_manifest_hash: db_vault.BlobHash { bytes: [0x99u8; 32] }, current_epoch_id: cid,
+        current_manifest_hash: db_vault.BlobHash { bytes: h1 }, recovery_key_id: [0x44u8; 16],
+        recovery_pk: [0x55u8; 32], secret_key: [0x66u8; 32],
+        chain: [std.slice.to_vec(m0), std.slice.to_vec(m1)], hist_keys: [],
+    }
+    assert try { let _ = po_encode_bundle(mut bad_anchor)?; false } catch { e => e == CliError.Corrupt }
+    assert po_test_sync_err(db_sync.SyncError.InvalidFormat)
+}
+
+test "po_parse_cli_args" {
+    let h0 = po_parse_host_config([], "/v")?
+    assert h0.vault == "/v" && h0.listen == "127.0.0.1:0"
+    assert h0.relay_hint == "" && !h0.auto_yes && h0.timeout_ms == 300_000u64
+    let h1 = po_parse_host_config(
+        ["--vault", "/w", "--listen", "127.0.0.1:4444", "--relay-hint", "10.0.0.1:5555", "--auto-yes", "--timeout-ms", "1234"], "/v",
+    )?
+    assert h1.vault == "/w" && h1.listen == "127.0.0.1:4444"
+    assert h1.relay_hint == "10.0.0.1:5555" && h1.auto_yes && h1.timeout_ms == 1234u64
+    let h2 = po_parse_host_config(["--udp-listen", "0.0.0.0:1", "--yes"], "/v")?
+    assert h2.listen == "0.0.0.0:1" && h2.auto_yes
+    assert try { let _ = po_parse_host_config(["--bogus"], "/v")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = po_parse_host_config(["--listen"], "/v")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = po_parse_host_config(["--timeout-ms", "x"], "/v")?; false } catch { e => e == CliError.Usage }
+
+    let j0 = po_parse_join_config(["dbpair1:AAAA", "--peer", "127.0.0.1:9", "--auto-yes"], "/v")?
+    assert j0.vault == "/v" && j0.uri == "dbpair1:AAAA"
+    assert j0.peer == "127.0.0.1:9" && j0.auto_yes && j0.timeout_ms == 300_000u64
+    let j1 = po_parse_join_config(["--uri", "dbpair1:BBBB", "--vault", "/z", "--timeout-ms", "77"], "/v")?
+    assert j1.vault == "/z" && j1.uri == "dbpair1:BBBB"
+    assert j1.peer == "" && !j1.auto_yes && j1.timeout_ms == 77u64
+    let j2 = po_parse_join_config(["--", "dbpair1:CCCC"], "/v")?
+    assert j2.uri == "dbpair1:CCCC"
+    assert try { let _ = po_parse_join_config([], "/v")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = po_parse_join_config(["notpair:AA"], "/v")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = po_parse_join_config(["dbpair1:"], "/v")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = po_parse_join_config(["dbpair1:AA", "dbpair1:BB"], "/v")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = po_parse_join_config(["--uri"], "/v")?; false } catch { e => e == CliError.Usage }
+}
+
+priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32], [u8; 32]) fails { db_vault.VaultError } {
+    let ed_seed: [u8; 32] = [seed; 32]
+    let kem_sk: [u8; 32] = [seed + 1u8; 32]
+    let noise_sk: [u8; 32] = [seed + 2u8; 32]
+    let ed_pk = db_crypto.ed25519_public(ed_seed)
+    let kem_pk = db_crypto.x25519_public(kem_sk)
+    let noise_pk = db_crypto.x25519_public(noise_sk)
+    let did = db_vault.device_id_from_keys(
+        db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_pk, kem_pk, noise_pk,
+    )?
+    let rec = db_vault.DeviceRecord {
+        device_id: did, role: db_vault.MemberRole.Admin,
+        ed_pk: ed_pk, kem_lr_pk: kem_pk, noise_pk: noise_pk, active: true,
+    }
+    (rec, ed_seed, kem_sk, noise_sk)
+}
+
+test "po_host_joiner_multi_epoch_keyring" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = po_test_DetRandom,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.r#test.MemStdioTape.clear_stdout()
+        vo_init("/po-h", hx_str_to_vec("init-pass-1"))?
+        let out = std.r#test.MemStdioTape.stdout_text()?
+        let sk = hx_decode_32(po_test_field(out, "secret_key"))?
+        defer db_crypto.wipe_bytes(mut sk)
+        let sh = vo_store_handle("/po-h")?
+        let (rec_a, ed_a, kem_a, noise_a) = po_test_make_dev(0x20u8)?
+        let (rec_b, ed_b, kem_b, noise_b) = po_test_make_dev(0x40u8)?
+
+        let u0 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
+        let e0 = u0.bootstrap.current_epoch_id
+        let k0 = u0.k_epoch
+        assert u0.epoch_keys.len() == 1u64
+        let bundle_a = po_host_accept_joiner(sh, u0, b"init-pass-1", sk, rec_a)?
+        defer hx_wipe_vec_mut(mut bundle_a)
+        vo_wipe_unlocked(mut u0)
+        let u1 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
+        let e1 = u1.bootstrap.current_epoch_id
+        let k1 = u1.k_epoch
+        assert u1.epoch_keys.len() == 2u64
+        assert db_crypto.ct_eq(vo_epoch_key(u1, e0)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(u1, e1)?, k1)
+        let s1 = po_join_apply_bundle("/po-a", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
+        assert s1 == 1u64
+        let ua = vo_unlock("/po-a", hx_str_to_vec("init-pass-1"), sk)?
+        assert ua.bootstrap.device_id == rec_a.device_id
+        assert ua.epoch_keys.len() == 2u64
+        assert db_crypto.ct_eq(vo_epoch_key(ua, e0)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(ua, e1)?, k1)
+        vo_wipe_unlocked(mut ua)
+
+        let bundle_b = po_host_accept_joiner(sh, u1, b"init-pass-1", sk, rec_b)?
+        defer hx_wipe_vec_mut(mut bundle_b)
+        vo_wipe_unlocked(mut u1)
+        let u2 = vo_unlock("/po-h", hx_str_to_vec("init-pass-1"), sk)?
+        let e2 = u2.bootstrap.current_epoch_id
+        let k2 = u2.k_epoch
+        assert u2.epoch_keys.len() == 3u64
+        assert db_crypto.ct_eq(vo_epoch_key(u2, e0)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(u2, e1)?, k1)
+        assert db_crypto.ct_eq(vo_epoch_key(u2, e2)?, k2)
+        let s2 = po_join_apply_bundle("/po-b", bundle_b.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
+        assert s2 == 2u64
+        let ub = vo_unlock("/po-b", hx_str_to_vec("init-pass-1"), sk)?
+        assert ub.bootstrap.device_id == rec_b.device_id
+        assert ub.epoch_keys.len() == 3u64
+        assert db_crypto.ct_eq(vo_epoch_key(ub, e0)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(ub, e1)?, k1)
+        assert db_crypto.ct_eq(vo_epoch_key(ub, e2)?, k2)
+        vo_wipe_unlocked(mut ub)
+
+        // Existing bootstrap is never overwritten by a replayed join.
+        assert try {
+            let _ = po_join_apply_bundle("/po-a", bundle_a.view_of(), ed_a, kem_a, noise_a, b"init-pass-1")?
+            false
+        } catch { e => e == CliError.Exists }
+        // Tampered bundle is rejected before a bootstrap is written.
+        let mut tampered = bundle_a.clone()
+        tampered[tampered.len() - 1u64] = tampered[tampered.len() - 1u64] ^ 0x01u8
+        assert try {
+            let _ = po_join_apply_bundle("/po-bad", tampered.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
+            false
+        } catch { e => e == CliError.Corrupt || e == CliError.Auth }
+        assert bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path("/po-bad")))? is Option.None
+        vo_wipe_unlocked(mut u2)
+    }
+}
+
+test "po_confirm_sas_auto_yes" {
+    provide {
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+    } {
+        std.r#test.MemStdioTape.clear_stdout()
+        let sas: [u8; 6] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+        po_confirm_sas(true, sas)?
+        assert std.r#test.MemStdioTape.stdout_text()? == "sas: 012345\n"
+    }
+}

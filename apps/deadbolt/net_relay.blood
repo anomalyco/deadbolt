@@ -309,16 +309,24 @@ pub fn nr_cli(
     args: Vec<str>,
 ) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let listen_addr: Option<str> = Option.None
+    let ws_addr: Option<str> = Option.None
     let once: Option<u64> = Option.None
     let timeout_ms: Option<u64> = Option.None
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
         if a == "--udp-listen" { listen_addr = Option.Some { value: mn_next_arg(args, mut i)? } }
+        else if a == "--ws-listen" { ws_addr = Option.Some { value: mn_next_arg(args, mut i)? } }
         else if a == "--once" { once = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
         else if a == "--timeout-ms" { timeout_ms = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
         else { fail .Usage }
         i += 1u64
+    }
+    if ws_addr is Option.Some { value: waddr } {
+        if listen_addr is Option.Some { .. } || once is Option.Some { .. } { fail .Usage }
+        let tms: u64 = if timeout_ms is Option.Some { value: ms } { ms } else { 0u64 }
+        nrw_run_ws_relay(waddr, tms)?
+        return ()
     }
     let Option.Some { value: addr } = listen_addr else { fail .Usage }
     nr_run(addr, once, timeout_ms)?

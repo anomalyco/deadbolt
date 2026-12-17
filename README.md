@@ -14,14 +14,14 @@ Requires the Blood compiler (`blood`) and Clang 16+ for native builds/tests.
 
 # 2. Typecheck, lint, test (native with memory scrubbing), and build
 blood --no-color check --all-errors
-blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker apps/deadbolt
+blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt
 BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching
 blood --no-color build deadbolt.main -o .build/deadbolt
 ```
 
 ## CLI Quickstart
 
-Vault unlock uses 2-Secret Key Derivation (2SKD): a master password plus the 64-hex-char device `secret_key` printed by `init` or `recover`. Set `DEADBOLT_KDF=fast` **only** for local testing (reduced Argon2id cost).
+Vault unlock uses 2-Secret Key Derivation (2SKD): a master password plus the 64-hex-char vault `secret_key` printed by `init` or `recover`. Set `DEADBOLT_KDF=fast` **only** for local testing (reduced Argon2id cost).
 
 ```sh
 export DEADBOLT_VAULT=./my-vault
@@ -32,9 +32,10 @@ export DEADBOLT_VAULT=./my-vault
 export DEADBOLT_PASSWORD="correct horse battery staple"
 export DEADBOLT_SECRET_KEY="<64-hex-char-secret-key>"
 
-# Zero-KDF status and offline integrity check (no password or secret key needed)
+# Zero-KDF status, offline integrity check, and device roster (no password or secret key needed)
 ./.build/deadbolt status
 ./.build/deadbolt verify
+./.build/deadbolt devices
 
 # Add, list, inspect, edit, and delete items
 ID=$(./.build/deadbolt add \
@@ -55,23 +56,32 @@ DEADBOLT_ITEM_PASSWORD="rotated-secret-2" ./.build/deadbolt edit "$ID" --passwor
 # Compact active items from WAL into the next immutable gen-<n>.pack
 ./.build/deadbolt compact
 
+# Pair a second device (Noise_XXpsk0 + 6-digit SAS over UDP; --yes skips prompt in scripts)
+./.build/deadbolt pair host --vault ./my-vault --udp-listen 127.0.0.1:0
+./.build/deadbolt pair join --vault ./device-b --uri "dbpair1:<...>" [--peer 127.0.0.1:<port>]
+
+# Revoke a device (rotates epoch + k_{e+1}, records e -> e+1 handoff, optional blind-node pin)
+./.build/deadbolt revoke --vault ./my-vault <64-hex-device-id> [--node IP:PORT --node-pk <64-hex>] [--timeout-ms MS]
+
 # Verify a 24-symbol RS(24,20) recovery code (? marks up to 4 erasures; corrects 2e + s <= 4)
 ./.build/deadbolt recover-verify --words "<24-symbols>" --key-id "<32-hex-key-id>"
 
 # Recover offline (even after deleting bootstrap.dbv) by enrolling a new child epoch + device
 ./.build/deadbolt recover --words "<24-symbols>" --master-password "new master password"
-# Update DEADBOLT_PASSWORD and DEADBOLT_SECRET_KEY to the new master password and printed secret_key!
 export DEADBOLT_PASSWORD="new master password"
 export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 # Truncate an uncommitted/torn WAL tail back to the committed signed LocalHead offset
 ./.build/deadbolt repair
 
-# Live UDP sync (direct-first, or via an opt-in self-hosted blind node)
+# Live sync (direct UDP, stateless WS/UDP relay, or opt-in self-hosted blind node)
 ./.build/deadbolt relay --udp-listen 127.0.0.1:0 [--once N] [--timeout-ms MS]
+./.build/deadbolt relay --ws-listen 127.0.0.1:0 [--timeout-ms MS]
 ./.build/deadbolt node --data ./blind-node --udp-listen 127.0.0.1:0 [--quota-mib 32] [--max-routes 256] [--max-total-mib 1024] [--timeout-ms MS]
 ./.build/deadbolt listen --vault ./my-vault --udp-listen 127.0.0.1:0 [--peer-pk HEX] [--timeout-ms MS]
+./.build/deadbolt listen --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-listen 127.0.0.1:0] [--udp-relay IP:PORT] [--timeout-ms MS]
 ./.build/deadbolt sync --vault ./my-vault --peer 127.0.0.1:<port> [--peer-pk HEX] [--timeout-ms MS]
+./.build/deadbolt sync --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-relay IP:PORT] [--relay-only] [--peer-pk HEX] [--timeout-ms MS]
 # --node-pk <64-hex> (printed by `deadbolt node`) is required; unpinned sync is rejected
 ./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
 ```
@@ -80,28 +90,34 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 > **Note on `edit`:** `edit` refuses to silently overwrite a field with unresolved concurrent MVR sibling values unless `--resolve` is passed, and never reads ambient `DEADBOLT_ITEM_PASSWORD` unless `--password-env` is explicitly given.
 
-Utility commands: `version`, `selftest`, `bench-argon2`, `help`.
-Environment variables: `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
+**Commands (16):** `init`, `status`, `verify`, `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`), `relay` / `node`, `listen` / `sync`.
+**Utility commands:** `selftest`, `bench-argon2`, `version`, `help`.
+**Environment variables:** `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
+
+For an optional, standalone Cloudflare Workers deployment (hibernating stateless WS relay + SQLite/R2 ciphertext-only blind node), see [`relay-cf/`](relay-cf/README.md).
 
 ## Packages & Capabilities
 
 | Package | `caps` | Role & Status |
 |---|---|---|
-| `pkg/tls` | `[]` | Read-only staged pin from `anomalyco/blood-private` (`scripts/blood-rev`); HMAC-SHA-256, HKDF, X25519, ChaCha20-Poly1305, CT helpers. |
-| `pkg/db_crypto` | `[]` | Pure-Blood primitives: SHA-3, BLAKE2b, BLAKE3, XChaCha20-Poly1305, Argon2id (RFC 9106), linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, ML-KEM-768, X-Wing, HPKE Base, Ristretto255, Noise, CPace. |
+| `pkg/tls` | `[]` | Read-only staged pin from `anomalyco/blood-private` (`scripts/blood-rev`); pure-Blood TLS 1.3 handshake/record engine, X.509/trust, HMAC-SHA-256, HKDF, X25519, ChaCha20-Poly1305, AES-GCM, CT helpers. |
+| `pkg/db_crypto` | `[]` | Pure-Blood primitives: SHA-3, BLAKE2b, BLAKE3, XChaCha20-Poly1305, Argon2id (RFC 9106), linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, ML-KEM-768, X-Wing, HPKE Base, Ristretto255, Noise (sequential & `NoiseDatagram`), CPace. |
 | `pkg/db_vault` | `[]` | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)` + Shamir over `GF(2^8)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
 | `pkg/db_store` | `[.Fs]` | Write-once ciphertext-addressed local store (`objects/`, `blobs/`), framed WAL (`wal/seg-<n>.log`), immutable compacted packs (`packs/gen-<n>.pack`), monotonic signed `LocalHead` (`heads/head-<seq>.signed`). |
 | `pkg/db_broker` | `[]` | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
-| `pkg/db_sync` | `[]` | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, and epoch handoff. |
-| `pkg/db_mesh` | `[]` | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, and dual-path `MeshSession`. |
-| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with direct-first UDP `relay`, `node`, `listen`, and `sync`. |
+| `pkg/db_sync` | `[]` | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, direct-only epoch handoff store, and `Noise_XXpsk0` + CPace device pairing. |
+| `pkg/db_mesh` | `[]` | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
+| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
+| `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO` + `BlindRouteDO`, zero dependencies, zero vault secrets). |
 
 ## Architecture & Current Status
 
-- **Implemented (Wave 2d):** End-to-end single-device local CLI with RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) verifying `genesis -> ... -> current` manifest chains, pack-aware replay with `compact` (`gen-<n>.pack` pinned by BLAKE3 `pack_digest` in `LocalHead`), and offline `RS(24,20)` `recover` with child-epoch re-enrollment.
-- **Not yet wired:** Network sync (`pkg/db_sync` RBSR/mailbox/pairing), background daemon/MCP server, and hardware-gated unlock.
+- **Implemented (`0.0.0-v1`):** **100% pure Blood**, **0 C FFI**, and **0 `unsafe`** across all core packages and the CLI binary (`pkg/db_*` and `pkg/tls` are strictly `caps: []` except `pkg/db_store` `[.Fs]`). Covers RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) key ring, pack-aware replay with `compact`, offline `RS(24,20)` `recover`, `Noise_XXpsk0` device pairing (`pair host|join`), `devices`, `revoke` with rotated epochs and persisted `handoffs.dbv` (served direct-only over UDP `HandoffReq`/`HandoffResp`), direct UDP + blind-node sync, pure-Blood TLS 1.3 + RFC 6455 WebSocket relay (`relay --ws-listen`, `listen --relay`, `sync --relay [--relay-only]`), and the standalone `relay-cf/` Worker.
+- **Not yet wired / upstream stdlib asks:**
+  - Background daemon / MCP server and hardware-gated unlock are deferred beyond the CLI v1 binary.
+  - Automatic zero-relay LAN mDNS discovery and IPv6 endpoints await upstream Blood stdlib networking primitives: `local_addrs`, `join_multicast_v4`, and `AF_INET6`. Explicit `--peer`, `--relay`, and `--node` over IPv4 work today.
 - **Pending v1 scope decisions** (tracked in `docs/ARCHITECTURE.md` §6):
-  1. Gating external vaults on hybrid `X-Wing` (`kem_id=0x01`) vs. internal-only dogfooding on `X25519` (`kem_id=0x00`) during early waves (current CLI wraps epoch keys with `kem_id=0x00`).
+  1. Gating external vaults on hybrid `X-Wing` (`kem_id=0x01`) vs. internal-only dogfooding on `X25519` (`kem_id=0x00`) (current CLI wraps epoch keys with `kem_id=0x00`).
   2. Hosted relay free-tier admission (PoW + rate limits vs. Privacy Pass VOPRF behind platform attestation).
   3. Day-1 mandatory 2SKD `S_local` backup UX vs. deferred prompt.
-- **Security gate:** Do **not** store real passwords yet. External release is gated on an independent **binary-level constant-time (CT) audit** of compiled `db_crypto`/`tls`/`db_vault` code, compiler spill/zeroization review, and X-Wing epoch wrapping.
+- **Security gate:** Do **not** store real user passwords yet. External release is gated on an independent **binary-level constant-time (CT) audit** of compiled `db_crypto`/`tls`/`db_vault` code, compiler spill/zeroization review, and X-Wing epoch wrapping.
