@@ -663,4 +663,69 @@ test "rec_shamir_rejects_bad_params_and_inconsistent_extra_shares" {
     wrong_extra.push(sh3[1])
     wrong_extra.push(other[2])
     assert rec_t_combine_bad_checksum(wrong_extra.view_of(), 2u8)
+
+    // 256 shares is rejected immediately with InvalidParam.
+    let too_many: Vec<ShamirShare> = Vec.with_capacity(256u64)
+    let si: u64 = 0u64
+    while si < 256u64 {
+        let idx: u8 = if si < 255u64 { (si + 1u64).to_u8() } else { 1u8 }
+        too_many.push(ShamirShare { index: idx, value: secret })
+        si += 1u64
+    }
+    assert rec_t_combine_invalid(too_many.view_of(), 2u8)
+}
+
+test "rec_rs_singleton_bound_and_syndrome_or_regressions" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+
+    // (a) s=3, e=1: previously slipped past lc + s <= 4 (lc=1, 1+3=4) and miscorrected.
+    let er3: [bool; 24] = [false; 24]
+    er3[0] = true
+    er3[1] = true
+    er3[2] = true
+    let slip_s3_1: [u16; 24] = cw
+    slip_s3_1[3] = slip_s3_1[3] ^ 175u16
+    assert rec_t_decode_uncorrectable(slip_s3_1, er3)
+    let slip_s3_2: [u16; 24] = cw
+    slip_s3_2[4] = slip_s3_2[4] ^ 39u16
+    assert rec_t_decode_uncorrectable(slip_s3_2, er3)
+    let slip_s3_3: [u16; 24] = cw
+    slip_s3_3[5] = slip_s3_3[5] ^ 71u16
+    assert rec_t_decode_uncorrectable(slip_s3_3, er3)
+
+    // s=1, e=2: previously slipped past lc + s <= 4 (lc=2, 2+1=3).
+    let er1: [bool; 24] = [false; 24]
+    er1[0] = true
+    let slip_s1_1: [u16; 24] = cw
+    slip_s1_1[1] = slip_s1_1[1] ^ 3u16
+    slip_s1_1[2] = slip_s1_1[2] ^ 2u16
+    assert rec_t_decode_uncorrectable(slip_s1_1, er1)
+    let slip_s1_2: [u16; 24] = cw
+    slip_s1_2[1] = slip_s1_2[1] ^ 5u16
+    slip_s1_2[2] = slip_s1_2[2] ^ 6u16
+    assert rec_t_decode_uncorrectable(slip_s1_2, er1)
+
+    // s=2, e=2: exceeds 2*lc + s <= 4 (lc=2 -> 6 > 4).
+    let er2: [bool; 24] = [false; 24]
+    er2[0] = true
+    er2[1] = true
+    let bad_s2_1: [u16; 24] = cw
+    bad_s2_1[2] = bad_s2_1[2] ^ 7u16
+    bad_s2_1[3] = bad_s2_1[3] ^ 8u16
+    assert rec_t_decode_uncorrectable(bad_s2_1, er2)
+    let bad_s2_2: [u16; 24] = cw
+    bad_s2_2[2] = bad_s2_2[2] ^ 1u16
+    bad_s2_2[10] = bad_s2_2[10] ^ 1u16
+    assert rec_t_decode_uncorrectable(bad_s2_2, er2)
+
+    // (b) Canceling nonzero syndromes [v, v, 0, 0] must be detected as nonzero (OR, not XOR).
+    assert !rec_syndromes_nonzero([0u16, 0u16, 0u16, 0u16])
+    let v: u16 = 0x02a5u16
+    assert rec_syndromes_nonzero([v, v, 0u16, 0u16])
+    assert rec_syndromes_nonzero([0u16, v, v, 0u16])
+    assert rec_syndromes_nonzero([v, 0u16, 0u16, v])
+    assert rec_syndromes_nonzero([v, v, v, v])
+    assert rec_syndromes_nonzero([1u16, 0u16, 0u16, 0u16])
+    assert rec_syndromes_nonzero([0u16, 0u16, 0u16, 0x03ffu16])
 }

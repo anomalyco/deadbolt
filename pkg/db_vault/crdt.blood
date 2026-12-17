@@ -147,17 +147,6 @@ priv fn crdt_dvv_max_counter(entries: [DvvEntry], cloud: [Dot], device: DeviceId
     mx
 }
 
-priv fn crdt_cloud_contains(cloud: [Dot], dot: Dot) -> bool {
-    let i: u64 = 0
-    while i < cloud.len() {
-        if crdt_cmp_dot_raw(cloud[i], dot) == 0 {
-            return true
-        }
-        i += 1
-    }
-    false
-}
-
 priv fn crdt_dvv_normalize(mut dvv: Dvv) {
     let entries: Vec<DvvEntry> = dvv.entries.clone()
     entries.sort_by(|a: DvvEntry, b: DvvEntry| -> Ordering {
@@ -167,17 +156,19 @@ priv fn crdt_dvv_normalize(mut dvv: Dvv) {
     let i: u64 = 0
     while i < entries.len() {
         let cur = entries[i]
-        if uniq.len() > 0 {
-            let last: u64 = uniq.len() - 1
-            if crdt_cmp_device(uniq[last].device, cur.device) == 0 {
-                if cur.counter > uniq[last].counter {
-                    uniq[last] = DvvEntry { device: cur.device, counter: cur.counter }
+        if cur.counter != 0 {
+            if uniq.len() > 0 {
+                let last: u64 = uniq.len() - 1
+                if crdt_cmp_device(uniq[last].device, cur.device) == 0 {
+                    if cur.counter > uniq[last].counter {
+                        uniq[last] = DvvEntry { device: cur.device, counter: cur.counter }
+                    }
+                } else {
+                    uniq.push(cur)
                 }
             } else {
                 uniq.push(cur)
             }
-        } else {
-            uniq.push(cur)
         }
         i += 1
     }
@@ -192,8 +183,12 @@ priv fn crdt_dvv_normalize(mut dvv: Dvv) {
         let dt = cloud[j]
         if dt.counter != 0 {
             let ec: u64 = crdt_entry_counter(uniq.view_of(), dt.device)
-            if dt.counter > ec && !crdt_cloud_contains(filtered.view_of(), dt) {
-                filtered.push(dt)
+            if dt.counter > ec {
+                let is_dup: bool = filtered.len() > 0
+                    && crdt_cmp_dot_raw(filtered[filtered.len() - 1], dt) == 0
+                if !is_dup {
+                    filtered.push(dt)
+                }
             }
         }
         j += 1
@@ -321,11 +316,14 @@ pub fn dvv_merge(a: Dvv, b: Dvv) -> Dvv fails { VaultError } {
 }
 
 /// Return true iff every dot observed by `b` is also observed by `a`.
+/// Normalizes a copy of `a` so un-compacted `cloud` dots and duplicate/zero entries are handled.
 pub fn dvv_dominates(a: Dvv, b: Dvv) -> bool fails { VaultError } {
+    let na = Dvv { entries: a.entries.clone(), cloud: a.cloud.clone() }
+    crdt_dvv_normalize(mut na)
     let i: u64 = 0
     while i < b.entries.len() {
         let be = b.entries[i]
-        let ac: u64 = crdt_entry_counter(a.entries.view_of(), be.device)
+        let ac: u64 = crdt_entry_counter(na.entries.view_of(), be.device)
         if ac < be.counter {
             return false
         }
@@ -333,7 +331,8 @@ pub fn dvv_dominates(a: Dvv, b: Dvv) -> bool fails { VaultError } {
     }
     let j: u64 = 0
     while j < b.cloud.len() {
-        if !crdt_dvv_has(a.entries.view_of(), a.cloud.view_of(), b.cloud[j]) {
+        let bd = b.cloud[j]
+        if bd.counter != 0 && !crdt_dvv_has(na.entries.view_of(), na.cloud.view_of(), bd) {
             return false
         }
         j += 1
@@ -387,23 +386,40 @@ pub fn mvr_new() -> Mvr fails { VaultError } {
     Mvr { entries: Vec.with_capacity<MvrEntry>(0), ctx: ctx }
 }
 
+priv fn crdt_wipe_mvr_entries(mut entries: Vec<MvrEntry>) {
+    while entries.len() > 0 {
+        match try { entries.pop()? } {
+            .Ok(entry) => {
+                let MvrEntry { value, .. } = move entry
+                let buf = std.bytes.Bytes.from_vec(move value)
+                buf.zeroize()
+            }
+            .Err(_) => break,
+        }
+    }
+}
+
 /// Allocate a new dot for `device` in `mvr.ctx` and replace all observed siblings with `value`.
 pub fn mvr_set(mut mvr: Mvr, device: DeviceId, value: [u8]) -> Dot fails { VaultError } {
     let dot: Dot = dvv_next_dot(mut mvr.ctx, device)?
-    mvr.entries.clear()
+    crdt_wipe_mvr_entries(mut mvr.entries)
     mvr.entries.push(MvrEntry { dot: dot, value: crdt_copy_bytes(value) })
     dot
 }
 
 /// Clear all currently observed siblings (observed-remove tombstone, preserving `mvr.ctx`).
 pub fn mvr_clear(mut mvr: Mvr) fails { VaultError } {
-    mvr.entries.clear()
+    crdt_wipe_mvr_entries(mut mvr.entries)
 }
 
 /// Apply a remote write `(dot, value)` that superseded `observed`.
-/// Fail .InvalidParam if dot.counter == 0; .DuplicateDot if `dot` is already active with a different value.
+/// Fail .InvalidParam if `dot.counter == 0` or `observed` already contains `dot`;
+/// .DuplicateDot if `dot` is already active with a different value.
 pub fn mvr_apply(mut mvr: Mvr, dot: Dot, observed: Dvv, value: [u8]) fails { VaultError } {
     if dot.counter == 0 {
+        fail .InvalidParam
+    }
+    if crdt_dvv_has(observed.entries.view_of(), observed.cloud.view_of(), dot) {
         fail .InvalidParam
     }
     let existing: u64 = crdt_mvr_find_active(mvr.entries.view_of(), dot)
@@ -412,6 +428,7 @@ pub fn mvr_apply(mut mvr: Mvr, dot: Dot, observed: Dvv, value: [u8]) fails { Vau
             fail .DuplicateDot
         }
     }
+    let already_seen: bool = crdt_dvv_has(mvr.ctx.entries.view_of(), mvr.ctx.cloud.view_of(), dot)
     let merged_ctx: Dvv = dvv_merge(mvr.ctx, observed)?
     mvr.ctx = merged_ctx
     if !crdt_dvv_has(mvr.ctx.entries.view_of(), mvr.ctx.cloud.view_of(), dot) {
@@ -428,12 +445,13 @@ pub fn mvr_apply(mut mvr: Mvr, dot: Dot, observed: Dvv, value: [u8]) fails { Vau
         }
         i += 1
     }
-    if existing == mvr.entries.len() {
+    if existing == mvr.entries.len() && !already_seen {
         out.push(MvrEntry { dot: dot, value: crdt_copy_bytes(value) })
     }
     out.sort_by(|a: MvrEntry, b: MvrEntry| -> Ordering {
         crdt_cmp_dot_ord(a.dot, b.dot)
     })
+    crdt_wipe_mvr_entries(mut mvr.entries)
     mvr.entries = out
 }
 

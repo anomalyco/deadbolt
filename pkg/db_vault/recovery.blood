@@ -64,9 +64,9 @@ priv fn rec_wipe_u16(mut w: [u16]) {
 
 /// Constant-time zero predicate: returns `0xffff` when `v == 0`, else `0`.
 priv fn rec_gf10_zero_mask(v: u16) -> u16 {
-    let vv: u32 = v.to_u32()
-    let z: u32 = (0x10000u32 - vv) >> 16u32
-    (z * 0xffffu32).to_u16()
+    let vv: u32 = v.black_box().to_u32()
+    let z: u32 = ((0x10000u32 - vv) >> 16u32).black_box()
+    (z * 0xffffu32).to_u16().black_box()
 }
 
 /// Branchless constant-time GF(2^10) multiply mod `x^10 + x^3 + 1` (no tables).
@@ -76,11 +76,11 @@ priv fn rec_gf10_mul(a: u16, b: u16) -> u16 {
     let acc: u16 = 0u16
     let i: u64 = 0u64
     while i < 10u64 {
-        let bit: u16 = y & 1u16
-        let mask: u16 = bit * 0xffffu16
+        let bit: u16 = (y & 1u16).black_box()
+        let mask: u16 = (bit * 0xffffu16).black_box()
         acc = acc ^ (x & mask)
-        let hi: u16 = (x >> 9u16) & 1u16
-        let hmask: u16 = hi * 0xffffu16
+        let hi: u16 = ((x >> 9u16) & 1u16).black_box()
+        let hmask: u16 = (hi * 0xffffu16).black_box()
         x = ((x << 1u16) ^ (REC_GF10_POLY & hmask)) & 0x03ffu16
         y = y >> 1u16
         i += 1u64
@@ -152,6 +152,11 @@ priv fn rec_gf10_syndromes(w: [u16; 24]) -> [u16; 4] {
     syn
 }
 
+/// Return true iff any of the four RS syndromes is nonzero.
+priv fn rec_syndromes_nonzero(syn: [u16; 4]) -> bool {
+    (syn[0] | syn[1] | syn[2] | syn[3]) != 0u16
+}
+
 /// Branchless constant-time GF(2^8) multiply mod `x^8 + x^4 + x^3 + x + 1` (no tables).
 priv fn rec_gf8_mul(a: u8, b: u8) -> u8 {
     let x: u16 = a.to_u16()
@@ -159,11 +164,11 @@ priv fn rec_gf8_mul(a: u8, b: u8) -> u8 {
     let acc: u16 = 0u16
     let i: u64 = 0u64
     while i < 8u64 {
-        let bit: u16 = y & 1u16
-        let mask: u16 = bit * 0xffffu16
+        let bit: u16 = (y & 1u16).black_box()
+        let mask: u16 = (bit * 0xffffu16).black_box()
         acc = acc ^ (x & mask)
-        let hi: u16 = (x >> 7u16) & 1u16
-        let hmask: u16 = hi * 0xffffu16
+        let hi: u16 = ((x >> 7u16) & 1u16).black_box()
+        let hmask: u16 = (hi * 0xffffu16).black_box()
         x = ((x << 1u16) ^ (REC_GF256_POLY & hmask)) & 0x00ffu16
         y = y >> 1u16
         i += 1u64
@@ -241,6 +246,7 @@ pub fn rec_unpack_root(data: [u16; 20]) -> RecoveryRoot fails { VaultError } {
         sym += 1u64
     }
     let ent: [u8; 24] = [0u8; 24]
+    defer db_crypto.wipe_bytes(mut ent)
     let i: u64 = 0u64
     while i < 24u64 {
         ent[i] = buf[i + 1u64]
@@ -405,7 +411,7 @@ pub fn rec_rs_decode(codeword: [u16; 24], erasures: [bool; 24]) -> RsDecoded fai
         nidx += 1u64
     }
 
-    if lc + s > REC_RS_PARITY {
+    if 2u64 * lc + s > REC_RS_PARITY {
         fail .Uncorrectable
     }
 
@@ -469,12 +475,14 @@ pub fn rec_rs_decode(codeword: [u16; 24], erasures: [bool; 24]) -> RsDecoded fai
 
     let check_syn: [u16; 4] = rec_gf10_syndromes(work)
     defer rec_wipe_u16(mut check_syn)
-    if (check_syn[0] ^ check_syn[1] ^ check_syn[2] ^ check_syn[3]) != 0u16 {
+    if rec_syndromes_nonzero(check_syn) {
         fail .Uncorrectable
     }
 
     let data: [u16; 20] = [0u16; 20]
+    defer rec_wipe_u16(mut data)
     let cw: [u16; 24] = [0u16; 24]
+    defer rec_wipe_u16(mut cw)
     i = 0u64
     while i < REC_RS_N {
         if work[i] >= REC_GF10_ORDER {
@@ -542,24 +550,21 @@ pub fn rec_shamir_split(
 pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError } {
     let t: u64 = threshold.to_u64()
     let n: u64 = shares.len()
-    if t == 0u64 {
+    if t == 0u64 || n < t || n > 255u64 {
         fail .InvalidParam
     }
-    if n < t {
-        fail .InvalidParam
-    }
+    let seen: [bool; 256] = [false; 256]
     let i: u64 = 0u64
     while i < n {
-        if shares[i].index == 0u8 {
+        let idx: u8 = shares[i].index
+        if idx == 0u8 {
             fail .InvalidParam
         }
-        let j: u64 = i + 1u64
-        while j < n {
-            if shares[j].index == shares[i].index {
-                fail .InvalidParam
-            }
-            j += 1u64
+        let slot: u64 = idx.to_u64()
+        if seen[slot] {
+            fail .InvalidParam
         }
+        seen[slot] = true
         i += 1u64
     }
 
@@ -594,6 +599,7 @@ pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fail
         i += 1u64
     }
 
+    let diff: u8 = 0u8
     let k: u64 = t
     while k < n {
         let xk: u8 = shares[k].index
@@ -612,7 +618,6 @@ pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fail
             lags[ii] = rec_gf8_mul(num, rec_gf8_inv(den))
             ii += 1u64
         }
-        let diff: u8 = 0u8
         let b: u64 = 0u64
         while b < REC_SHAMIR_SECRET_LEN {
             let acc: u8 = 0u8
@@ -621,14 +626,14 @@ pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fail
                 acc = acc ^ rec_gf8_mul(shares[ii].value[b], lags[ii])
                 ii += 1u64
             }
-            diff = diff | (acc ^ shares[k].value[b])
+            diff = (diff | (acc ^ shares[k].value[b])).black_box()
             b += 1u64
         }
-        if diff != 0u8 {
-            db_crypto.wipe_bytes(mut out)
-            fail .BadChecksum
-        }
         k += 1u64
+    }
+    if diff.black_box() != 0u8 {
+        db_crypto.wipe_bytes(mut out)
+        fail .BadChecksum
     }
     out
 }

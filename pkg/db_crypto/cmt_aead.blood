@@ -31,6 +31,7 @@ priv fn cmt_derive(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> cmt_Material fa
     defer okm_bytes.zeroize()
     let okm_view: [u8] = okm_bytes.view_of()
     let k_enc: [u8; 32] = [0; 32]
+    defer wipe_bytes(mut k_enc)
     let p_cmt: [u8; 32] = [0; 32]
     for i: u64 in 0..32 {
         k_enc[i] = okm_view[i]

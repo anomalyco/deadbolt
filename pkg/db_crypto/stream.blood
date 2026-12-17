@@ -161,23 +161,21 @@ pub fn stream_open_chunk(stream_key: [u8; 32], index: u64, is_final: bool, seale
 /// Seals a full plaintext buffer as `header[56] || chunk_0 || ... || chunk_k`.
 pub fn stream_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
     let init = stream_seal_header(key, nonce, aad)?
-    let stream_key = init.stream_key
-    let header = init.header
+    defer wipe_bytes(mut init.stream_key)
     let n: u64 = plain.len()
     let non_final: u64 = if n == 0 { 0 } else { (n - 1) / STREAM_CHUNK_LEN }
     let total_chunks: u64 = non_final + 1
     let out = std.bytes.Bytes.with_capacity(STREAM_HEADER_LEN + n + total_chunks * POLY1305_TAG_LEN)
-    out.push_bytes(header)
+    out.push_bytes(init.header)
     let i: u64 = 0
     while i < non_final {
         let start = i * STREAM_CHUNK_LEN
         let end = start + STREAM_CHUNK_LEN
         let chunk = try {
-            stream_seal_chunk(stream_key, i, false, plain[start..end])?
+            stream_seal_chunk(init.stream_key, i, false, plain[start..end])?
         } catch {
             err => {
                 out.zeroize()
-                wipe_bytes(mut stream_key)
                 fail err
             }
         }
@@ -188,18 +186,16 @@ pub fn stream_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Ve
     }
     let fstart = non_final * STREAM_CHUNK_LEN
     let final_chunk = try {
-        stream_seal_chunk(stream_key, non_final, true, plain[fstart..n])?
+        stream_seal_chunk(init.stream_key, non_final, true, plain[fstart..n])?
     } catch {
         err => {
             out.zeroize()
-            wipe_bytes(mut stream_key)
             fail err
         }
     }
     out.push_bytes(final_chunk.view_of())
     let fcb = std.bytes.Bytes.from_vec(move final_chunk)
     fcb.zeroize()
-    wipe_bytes(mut stream_key)
     out.into_vec()
 }
 

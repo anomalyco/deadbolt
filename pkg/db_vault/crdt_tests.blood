@@ -414,3 +414,144 @@ test "crdt_orset_merge_algebra_and_equivocation" {
     let _ = orset_add(mut e2, a, "right")?
     assert crdt_is_duplicate_dot(try { let _ = orset_merge(e1, e2)?; true })
 }
+
+priv fn crdt_dvv_clone(d: Dvv) -> Dvv {
+    Dvv { entries: d.entries.clone(), cloud: d.cloud.clone() }
+}
+
+priv fn crdt_mvr_delta(dot: Dot, observed: Dvv, value: [u8]) -> Mvr fails { VaultError } {
+    let ctx = crdt_dvv_clone(observed)
+    dvv_insert(mut ctx, dot)?
+    let entries: Vec<MvrEntry> = Vec.with_capacity(1)
+    entries.push(MvrEntry { dot: dot, value: crdt_copy_bytes(value) })
+    Mvr { entries: entries, ctx: ctx }
+}
+
+test "crdt_mvr_apply_no_resurrection_and_merge_equivalence" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let c = crdt_dev(3u8)
+    let empty = dvv_new()?
+
+    // (a) Delta replay after mvr_clear does not resurrect the cleared entry.
+    let cleared = mvr_new()?
+    let d1 = mvr_set(mut cleared, a, b"secret-1")?
+    mvr_clear(mut cleared)?
+    assert mvr_len(cleared)? == 0
+    mvr_apply(mut cleared, d1, empty, b"secret-1")?
+    assert mvr_len(cleared)? == 0
+    assert dvv_contains(cleared.ctx, d1)?
+
+    // Self-superseding delta (dot already in observed) is rejected without mutation.
+    let self_obs = dvv_new()?
+    dvv_insert(mut self_obs, crdt_dot(b, 1))?
+    assert crdt_is_invalid_param(try { mvr_apply(mut cleared, crdt_dot(b, 1), self_obs, b"bad")?; true })
+    assert mvr_len(cleared)? == 0
+    assert !dvv_contains(cleared.ctx, crdt_dot(b, 1))?
+
+    // (b) Out-of-order delta after supersession (both from entries prefix and sparse cloud).
+    let obs2 = dvv_new()?
+    dvv_insert(mut obs2, d1)?
+    let ooo = mvr_new()?
+    let d2 = crdt_dot(a, 2)
+    mvr_apply(mut ooo, d2, obs2, b"newer")?
+    mvr_apply(mut ooo, d1, empty, b"stale")?
+    assert mvr_len(ooo)? == 1
+    assert ooo.entries[0].dot == d2
+    assert crdt_vec_u8_eq(ooo.entries[0].value.view_of(), b"newer")
+
+    // Sparse cloud supersession: d_hi supersedes isolated cloud dot d_lo.
+    let d_lo = crdt_dot(c, 5)
+    let obs_hi = dvv_new()?
+    dvv_insert(mut obs_hi, d_lo)?
+    mvr_apply(mut ooo, crdt_dot(c, 9), obs_hi, b"hi")?
+    mvr_apply(mut ooo, d_lo, empty, b"lo")?
+    assert mvr_len(ooo)? == 2
+    assert ooo.entries[0].dot == d2
+    assert ooo.entries[1].dot == crdt_dot(c, 9)
+
+    // (c) Equivalence between mvr_apply and mvr_merge across concurrent, replay, and superseding ops.
+    let obs_ab = dvv_new()?
+    dvv_insert(mut obs_ab, d1)?
+    dvv_insert(mut obs_ab, crdt_dot(b, 1))?
+
+    let via_apply = mvr_new()?
+    let via_merge = mvr_new()?
+
+    let del_a1 = crdt_mvr_delta(d1, empty, b"v-a1")?
+    let del_b1 = crdt_mvr_delta(crdt_dot(b, 1), empty, b"v-b1")?
+    let del_a2 = crdt_mvr_delta(d2, obs_ab, b"v-a2")?
+
+    // Deliver a2 before a1 and b1, then replay a1, b1, and a2.
+    mvr_apply(mut via_apply, d2, obs_ab, b"v-a2")?
+    via_merge = mvr_merge(via_merge, del_a2)?
+    assert crdt_mvr_eq(via_apply, via_merge)?
+
+    mvr_apply(mut via_apply, d1, empty, b"v-a1")?
+    via_merge = mvr_merge(via_merge, del_a1)?
+    assert crdt_mvr_eq(via_apply, via_merge)?
+
+    mvr_apply(mut via_apply, crdt_dot(b, 1), empty, b"v-b1")?
+    via_merge = mvr_merge(via_merge, del_b1)?
+    assert crdt_mvr_eq(via_apply, via_merge)?
+
+    // Deliver in causal order (a1, b1, a2) and verify identical final state.
+    let causal = mvr_new()?
+    mvr_apply(mut causal, d1, empty, b"v-a1")?
+    mvr_apply(mut causal, crdt_dot(b, 1), empty, b"v-b1")?
+    mvr_apply(mut causal, d2, obs_ab, b"v-a2")?
+    assert crdt_mvr_eq(causal, via_apply)?
+
+    // Replaying a cleared dot also matches mvr_merge.
+    let ca = mvr_new()?
+    let cm = mvr_new()?
+    let _ = mvr_set(mut ca, a, b"v-a1")?
+    let _ = mvr_set(mut cm, a, b"v-a1")?
+    mvr_clear(mut ca)?
+    mvr_clear(mut cm)?
+    mvr_apply(mut ca, d1, empty, b"v-a1")?
+    cm = mvr_merge(cm, del_a1)?
+    assert crdt_mvr_eq(ca, cm)?
+    assert mvr_len(ca)? == 0
+}
+
+test "crdt_dvv_normalize_zero_dedupe_and_dominates_uncompacted" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+
+    // Normalize skips counter == 0 entries and dedupes sorted cloud dots.
+    let raw_entries: Vec<DvvEntry> = Vec.with_capacity(4)
+    raw_entries.push(DvvEntry { device: a, counter: 0 })
+    raw_entries.push(DvvEntry { device: b, counter: 0 })
+    raw_entries.push(DvvEntry { device: a, counter: 1 })
+    raw_entries.push(DvvEntry { device: a, counter: 0 })
+    let raw_cloud: Vec<Dot> = Vec.with_capacity(5)
+    raw_cloud.push(crdt_dot(a, 0))
+    raw_cloud.push(crdt_dot(a, 4))
+    raw_cloud.push(crdt_dot(a, 2))
+    raw_cloud.push(crdt_dot(a, 4))
+    raw_cloud.push(crdt_dot(b, 5))
+    raw_cloud.push(crdt_dot(b, 5))
+    let raw = Dvv { entries: raw_entries, cloud: raw_cloud }
+    crdt_dvv_normalize(mut raw)
+    assert raw.entries.len() == 1
+    assert raw.entries[0] == DvvEntry { device: a, counter: 2 }
+    assert raw.cloud.len() == 2
+    assert raw.cloud[0] == crdt_dot(a, 4)
+    assert raw.cloud[1] == crdt_dot(b, 5)
+
+    // dvv_dominates accounts for un-compacted cloud dots in a.
+    let ue: Vec<DvvEntry> = Vec.with_capacity(1)
+    ue.push(DvvEntry { device: a, counter: 1 })
+    let uc: Vec<Dot> = Vec.with_capacity(2)
+    uc.push(crdt_dot(a, 3))
+    uc.push(crdt_dot(a, 2))
+    let uncompacted = Dvv { entries: ue, cloud: uc }
+    let compact = dvv_new()?
+    dvv_insert(mut compact, crdt_dot(a, 1))?
+    dvv_insert(mut compact, crdt_dot(a, 2))?
+    dvv_insert(mut compact, crdt_dot(a, 3))?
+    assert dvv_dominates(uncompacted, compact)?
+    assert dvv_dominates(compact, uncompacted)?
+    assert dvv_eq(uncompacted, compact)?
+}
