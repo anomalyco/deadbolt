@@ -1,0 +1,172 @@
+/// Locked Wave 0 spine for `db_crypto`: shared types, constants, and live wrappers
+/// over `std.crypto` and `tls`. See `INTERFACE.md` for exact behavioral contracts.
+namespace db_crypto;
+
+pub const SHA256_LEN: u64 = 32
+pub const HKDF_SHA256_MAX_LEN: u64 = 255 * 32
+pub const ED25519_SEED_LEN: u64 = 32
+pub const ED25519_PUBLIC_LEN: u64 = 32
+pub const ED25519_SIG_LEN: u64 = 64
+pub const X25519_KEY_LEN: u64 = 32
+pub const CHACHA20_KEY_LEN: u64 = 32
+pub const CHACHA20_NONCE_LEN: u64 = 12
+pub const XCHACHA20_NONCE_LEN: u64 = 24
+pub const POLY1305_TAG_LEN: u64 = 16
+pub const BLAKE2B_MAX_OUT_LEN: u64 = 64
+pub const BLAKE2B_MAX_KEY_LEN: u64 = 64
+pub const BLAKE3_OUT_LEN: u64 = 32
+pub const BLAKE3_KEY_LEN: u64 = 32
+
+pub const ARGON2_DEFAULT_MEM_KIB: u32 = 65536
+pub const ARGON2_DEFAULT_TIME_COST: u32 = 3
+pub const ARGON2_DEFAULT_LANES: u32 = 1
+
+/// Upper bounds enforced by Deadbolt when decoding untrusted stored KDF headers.
+pub const ARGON2_MAX_M_COST_KIB: u32 = 4 * 65536
+pub const ARGON2_MAX_T_COST: u32 = 8 * 3
+pub const ARGON2_MAX_P_COST: u32 = 64
+pub const ARGON2_MAX_WORK_KIB: u64 = 8 * 65536 * 3
+
+@derive(Copy, Eq, Show)
+pub enum CryptoError {
+    Unwired,
+    BadTag,
+    BadKeyShare,
+    BadSignature,
+    BadParam,
+    BufferTooSmall,
+    OutputTooLong,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Argon2Params {
+    mem_kib: u32,
+    time_cost: u32,
+    lanes: u32,
+}
+
+@derive(Copy)
+pub struct Digest32 {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for Digest32 {
+    fn eq(a: Self, b: Self) -> bool {
+        ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// Default Argon2id cost parameters: 64 MiB, 3 passes, 1 lane.
+pub fn argon2_default() -> Argon2Params {
+    Argon2Params {
+        mem_kib: ARGON2_DEFAULT_MEM_KIB,
+        time_cost: ARGON2_DEFAULT_TIME_COST,
+        lanes: ARGON2_DEFAULT_LANES,
+    }
+}
+
+/// Computes FIPS 180-4 SHA-256 of `data`.
+pub fn sha256(data: [u8]) -> [u8; 32] {
+    std.crypto.sha256(data)
+}
+
+/// Computes RFC 2104 HMAC-SHA-256 of `data` under `key`.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    tls.hmac_into(tls.HashAlg.Sha256, key, data, mut out)
+    out
+}
+
+/// Computes RFC 5869 §2.2 HKDF-Extract with SHA-256.
+pub fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] {
+    let prk: [u8; 32] = [0; 32]
+    tls.hkdf_extract(tls.HashAlg.Sha256, salt, ikm, mut prk)
+    prk
+}
+
+/// Computes RFC 5869 §2.3 HKDF-Expand with SHA-256.
+/// Fails with `.OutputTooLong` when `out_len > 255 * 32`.
+pub fn hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    if out_len > HKDF_SHA256_MAX_LEN {
+        fail .OutputTooLong
+    }
+    if out_len == 0 {
+        return []
+    }
+    let out = std.bytes.Bytes.zeroed(out_len)
+    {
+        let dst: [u8] = out.slice_mut(0, out_len)
+        tls.hkdf_expand(tls.HashAlg.Sha256, prk[0..32], info, mut dst)
+    }
+    out.into_vec()
+}
+
+/// Derives the RFC 8032 Ed25519 public key from a 32-byte seed.
+pub fn ed25519_public(seed: [u8; 32]) -> [u8; 32] {
+    std.crypto.ed25519_public(seed)
+}
+
+/// Computes a deterministic RFC 8032 Ed25519 signature over `msg`.
+pub fn ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64] {
+    std.crypto.ed25519_sign_bytes(seed, msg)
+}
+
+/// Strictly verifies an Ed25519 signature (rejects `S >= L`, non-canonical `A` or `R`,
+/// identity/small-order/non-prime-order `A`, and identity `R`).
+pub fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool {
+    let identity: [u8; 32] = [0; 32]
+    identity[0] = 1
+    if tls.ct_eq(sig[0..32], identity) {
+        return false
+    }
+    std.crypto.ed25519_verify_bytes(pub_key, msg, sig) is std.crypto.SignatureCheck.Valid
+}
+
+/// Derives the RFC 7748 X25519 public key `X25519(secret, 9)`.
+pub fn x25519_public(secret: [u8; 32]) -> [u8; 32] {
+    tls.x25519_public(secret)
+}
+
+/// Computes the RFC 7748 X25519 shared secret, rejecting all-zero outputs with `.BadKeyShare`.
+pub fn x25519_shared(secret: [u8; 32], peer: [u8; 32]) -> [u8; 32] fails { CryptoError } {
+    let shared = try { tls.x25519_shared(secret, peer)? } catch {
+        tls.BadKeyShare { .. } => fail .BadKeyShare
+    }
+    let out: [u8; 32] = shared.expose()
+    shared.zeroize()
+    shared.wipe()
+    out
+}
+
+/// Seals `plain` with RFC 8439 AEAD_CHACHA20_POLY1305, returning `ciphertext || tag[16]`.
+pub fn chacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(plain.len() + POLY1305_TAG_LEN)
+    tls.chacha20_poly1305_seal(key, nonce, aad, plain, mut out)
+    out.into_vec()
+}
+
+/// Opens RFC 8439 AEAD_CHACHA20_POLY1305 (`ciphertext || tag[16]`), failing `.BadTag` on
+/// short input or authentication mismatch.
+pub fn chacha20_poly1305_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let cap: u64 = if sealed.len() >= POLY1305_TAG_LEN { sealed.len() - POLY1305_TAG_LEN } else { 0 }
+    let out = std.bytes.Bytes.with_capacity(cap)
+    try {
+        tls.chacha20_poly1305_open(key, nonce, aad, sealed, mut out)?
+    } catch {
+        tls.BadTag { .. } => {
+            out.zeroize()
+            fail .BadTag
+        }
+    }
+    out.into_vec()
+}
+
+/// Constant-time equality for equal-length byte slices (unequal lengths return `false`).
+pub fn ct_eq(a: [u8], b: [u8]) -> bool {
+    tls.ct_eq(a, b)
+}
+
+/// Overwrites `buf` with zeros using a volatile store the optimizer cannot eliminate.
+pub fn wipe_bytes(mut buf: [u8]) {
+    std.mem.volatile_zero(mut buf)
+}

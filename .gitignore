@@ -1,0 +1,6 @@
+/.blood/
+/.build/
+/out/
+/pkg/tls/
+.DS_Store
+.blood-db-*

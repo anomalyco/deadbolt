@@ -1,0 +1,110 @@
+{
+  "wave": "1a",
+  "locked": [
+    "INTERFACE.md",
+    "HOLES.json",
+    "workspace.blood",
+    "pkg/tls",
+    "pkg/db_crypto/package.blood",
+    "pkg/db_crypto/spine.blood",
+    "pkg/db_crypto/spine_tests.blood",
+    "pkg/db_core/package.blood",
+    "pkg/db_core/spine.blood",
+    "pkg/db_core/spine_tests.blood",
+    "apps/deadbolt/package.blood",
+    "apps/deadbolt/main.blood"
+  ],
+  "integrator_notes": [
+    "Note that argon2id calls blake2b_init/update/finish/wipe/hash; both can be written in parallel against the locked signatures, and integrated before running argon2id runtime tests.",
+    "After all Wave 1a holes land, the integrator removes the temporary .Unwired negative-control tests from pkg/db_crypto/spine_tests.blood and pkg/db_core/spine_tests.blood.",
+    "Per-worker allowlist check: verify each worker only modifies files listed in its own hole's files array."
+  ],
+  "gate": {
+    "check": "blood --no-color check --all-errors",
+    "lint": "blood --no-color lint pkg/db_crypto pkg/db_core apps/deadbolt",
+    "test": "BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native pkg/db_crypto pkg/db_core",
+    "build": "blood --no-color build deadbolt.main -o .build/deadbolt && ./.build/deadbolt selftest && ./.build/deadbolt version"
+  },
+  "holes": [
+    {
+      "id": "blake2b",
+      "wave": "1a",
+      "locked": [
+        "INTERFACE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/blake2b.blood",
+        "pkg/db_crypto/blake2b_tests.blood"
+      ],
+      "prefix": "b2b_",
+      "work": "Implement RFC 7693 BLAKE2b (streaming Blake2bState plus blake2b_hash, blake2b_keyed, blake2b_512) in pkg/db_crypto/blake2b.blood matching the locked signatures and INTERFACE.md §2.4. Keep all private helpers/constants/tests prefixed with b2b_. Wipe internal state with volatile zero on finish and blake2b_wipe. Add comprehensive unit tests in pkg/db_crypto/blake2b_tests.blood.",
+      "acceptance": "Zero .Unwired in blake2b.blood; passes RFC 7693 Appendix A ('abc' 64-byte) and Appendix B incremental/self-test vectors, empty input, 128-byte and 129-byte boundaries, keyed BLAKE2b vectors (lengths 1, 32, 64), chunked streaming parity with one-shot across 0..300 bytes, and rejects out_len 0 / 65, key.len 65, and update/finish after finish with .BadParam. blood check, lint, and native tests pass."
+    },
+    {
+      "id": "blake3",
+      "wave": "1a",
+      "locked": [
+        "INTERFACE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/blake3.blood",
+        "pkg/db_crypto/blake3_tests.blood"
+      ],
+      "prefix": "b3_",
+      "work": "Implement the official BLAKE3 specification (blake3_hash, blake3_hash_xof, blake3_keyed, blake3_derive_key, blake3_derive_key_xof) in pkg/db_crypto/blake3.blood matching the locked signatures and INTERFACE.md §2.5. Keep all private helpers/constants/tests prefixed with b3_. Wipe context keys and working state before returning. Add official test vectors in pkg/db_crypto/blake3_tests.blood.",
+      "acceptance": "Zero .Unwired in blake3.blood; matches official BLAKE3 test_vectors.json (hash, keyed_hash, derive_key) including extended XOF lengths (> 64 bytes) for input lengths 0, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 4096, and 102400 (generated with byte i mod 251), plus empty XOF (out_len 0). blood check, lint, and native tests pass."
+    },
+    {
+      "id": "xchacha20",
+      "wave": "1a",
+      "locked": [
+        "INTERFACE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/xchacha20.blood",
+        "pkg/db_crypto/xchacha20_tests.blood"
+      ],
+      "prefix": "xcc_",
+      "work": "Implement draft-irtf-cfrg-xchacha (hchacha20, xchacha20_poly1305_seal, xchacha20_poly1305_open) in pkg/db_crypto/xchacha20.blood reusing db_crypto.chacha20_poly1305_seal/open per INTERFACE.md §2.6. Keep all private helpers/constants/tests prefixed with xcc_. Wipe HChaCha20 state and subkey on both success and failure. Add official test vectors in pkg/db_crypto/xchacha20_tests.blood.",
+      "acceptance": "Zero .Unwired in xchacha20.blood; passes draft-irtf-cfrg-xchacha §2.2.1 HChaCha20 vector and §A.3.1 AEAD seal/open vector, empty plaintext/AAD round-trip, and rejects tampered ciphertext, tag, AAD, nonce, key, and <16-byte inputs with .BadTag. blood check, lint, and native tests pass."
+    },
+    {
+      "id": "argon2id",
+      "wave": "1a",
+      "locked": [
+        "INTERFACE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/argon2id.blood",
+        "pkg/db_crypto/argon2id_tests.blood"
+      ],
+      "prefix": "a2id_",
+      "work": "Implement RFC 9106 Argon2id v0x13 (argon2id_derive) in pkg/db_crypto/argon2id.blood calling the locked blake2b streaming/hash API per INTERFACE.md §2.7. Keep all private helpers/constants/tests prefixed with a2id_. Volatile-zero the full memory matrix, H_0, and scratch blocks on every exit. Add RFC 9106 §5.3 and multi-lane/edge-case tests in pkg/db_crypto/argon2id_tests.blood.",
+      "acceptance": "Zero .Unwired in argon2id.blood; passes RFC 9106 §5.3 Argon2id test vector (t=3, m=32, p=4, taglen=32, with secret and ad) to the exact byte, matches Rust argon2 0.6 oracle on additional (t, m, p, out_len) vectors including empty secret/ad, out_len < 64, out_len == 64, and out_len > 64 (H' multi-block), and rejects invalid params (lanes=0, time_cost=0, mem_kib < 8*lanes, salt.len < 8, out_len < 4) with .BadParam. blood check, lint, and native tests pass once blake2b is integrated."
+    },
+    {
+      "id": "padme",
+      "wave": "1a",
+      "locked": [
+        "INTERFACE.md",
+        "pkg/db_core/package.blood",
+        "pkg/db_core/spine.blood"
+      ],
+      "files": [
+        "pkg/db_core/padme.blood",
+        "pkg/db_core/padme_tests.blood"
+      ],
+      "prefix": "pdm_",
+      "work": "Implement Padmé padding (padme_padded_len, padme_pad, padme_unpad) in pkg/db_core/padme.blood matching INTERFACE.md §3.2 and Rust deadbolt_core::v2::crypto bit for bit. Keep all private helpers/constants/tests prefixed with pdm_. Add parity and adversarial tests in pkg/db_core/padme_tests.blood.",
+      "acceptance": "Zero .Unwired in padme.blood; padme_padded_len returns 256 for 0..=252, fails .InvalidParam for len > u32::MAX, matches Rust oracle for boundary sizes (252, 253, 256, 512, 1020, 1024, 4096, 65536, 1048576) with overhead <= 12% above floor; padme_pad/padme_unpad round-trip across 0..=4096 and reject buffers < 256 bytes, non-canonical padded lengths (over/under-padded), and any non-zero padding byte with .InvalidPadding. blood check, lint, and native tests pass."
+    }
+  ]
+}

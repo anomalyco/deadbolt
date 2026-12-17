@@ -1,0 +1,28 @@
+/// XChaCha20-Poly1305 per draft-irtf-cfrg-xchacha (Wave 1a hole `xchacha20`, prefix `xcc_`).
+/// See `INTERFACE.md` §2.6.
+namespace db_crypto;
+
+// TODO(wave-1a): implement HChaCha20 subkey derivation.
+pub fn hchacha20(key: [u8; 32], nonce16: [u8; 16]) -> [u8; 32] fails { CryptoError } {
+    let _ = key
+    let _ = nonce16
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement XChaCha20-Poly1305 seal (wiping subkey on exit).
+pub fn xchacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = nonce
+    let _ = aad
+    let _ = plain
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement XChaCha20-Poly1305 open (wiping subkey on both success and failure).
+pub fn xchacha20_poly1305_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = nonce
+    let _ = aad
+    let _ = sealed
+    fail .Unwired
+}

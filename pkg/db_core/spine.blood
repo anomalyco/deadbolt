@@ -1,0 +1,75 @@
+/// Locked Wave 0 spine for `db_core`: errors, constants, and 32-byte v2 identifiers.
+/// See `INTERFACE.md` §3 for exact wire layouts.
+namespace db_core;
+
+/// Wire magic prefix for Deadbolt v2 frames (`"DBF2"`).
+pub const DBF2_MAGIC: [u8; 4] = [0x44, 0x42, 0x46, 0x32]
+/// Fixed v2 frame header byte length.
+pub const DBF2_HEADER_LEN: u64 = 145
+/// Ed25519 signature byte length.
+pub const DBF2_SIGNATURE_LEN: u64 = 64
+/// Maximum allowed v2 frame body length (16 MiB).
+pub const DBF2_MAX_BODY_LEN: u64 = 16 * 1024 * 1024
+/// Minimum Padmé-padded buffer length (256 bytes).
+pub const PADME_FLOOR: u64 = 256
+
+@derive(Copy, Eq, Show)
+pub enum CoreError {
+    Unwired,
+    InvalidMagic,
+    BadVersion,
+    BadSignature,
+    BadTag,
+    Truncated,
+    InvalidParam,
+    InvalidPadding,
+    Crypto { err: db_crypto.CryptoError },
+}
+
+/// 32-byte vault identifier derived from genesis creator and nonce.
+@derive(Copy)
+pub struct VaultId {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for VaultId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// 32-byte device identifier (Ed25519 `D_sign` public key, or recovery root).
+@derive(Copy)
+pub struct DeviceId {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for DeviceId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// 32-byte epoch identifier (1:1 bijection with the minting `Member` frame's `FrameId`).
+@derive(Copy)
+pub struct EpochId {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for EpochId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// 32-byte canonical frame digest (`FrameId` or `BLAKE3(body)`).
+@derive(Copy)
+pub struct FrameHash {
+    bytes: [u8; 32],
+}
+
+impl std.Eq for FrameHash {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}

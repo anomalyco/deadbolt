@@ -1,0 +1,38 @@
+/// Official BLAKE3 (Wave 1a hole `blake3`, prefix `b3_`).
+/// See `INTERFACE.md` §2.5.
+namespace db_crypto;
+
+// TODO(wave-1a): implement BLAKE3 default 32-byte hash.
+pub fn blake3_hash(data: [u8]) -> [u8; 32] fails { CryptoError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement BLAKE3 XOF hash.
+pub fn blake3_hash_xof(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = data
+    let _ = out_len
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement BLAKE3 keyed 32-byte hash.
+pub fn blake3_keyed(key: [u8; 32], data: [u8]) -> [u8; 32] fails { CryptoError } {
+    let _ = key
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement BLAKE3 derive_key (32-byte output).
+pub fn blake3_derive_key(context: str, material: [u8]) -> [u8; 32] fails { CryptoError } {
+    let _ = context
+    let _ = material
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement BLAKE3 derive_key XOF.
+pub fn blake3_derive_key_xof(context: str, material: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = context
+    let _ = material
+    let _ = out_len
+    fail .Unwired
+}

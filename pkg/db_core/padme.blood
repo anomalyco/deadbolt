@@ -1,0 +1,21 @@
+/// Padmé padding (Wave 1a hole `padme`, prefix `pdm_`).
+/// Matches Rust `deadbolt_core::v2::crypto`; see `INTERFACE.md` §3.2.
+namespace db_core;
+
+// TODO(wave-1a): implement canonical Padmé padded length (floor 256, incl. 4-byte length prefix).
+pub fn padme_padded_len(len: u64) -> u64 fails { CoreError } {
+    let _ = len
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement Padmé padding: u32_be(plain.len) || plain || 0x00*.
+pub fn padme_pad(plain: [u8]) -> Vec<u8> fails { CoreError } {
+    let _ = plain
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement canonical Padmé unpadding, rejecting short/wrong-len/non-zero pad bytes.
+pub fn padme_unpad(padded: [u8]) -> Vec<u8> fails { CoreError } {
+    let _ = padded
+    fail .Unwired
+}

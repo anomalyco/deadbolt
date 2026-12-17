@@ -1,0 +1,14 @@
+/// Pure-Blood cryptographic primitives for Blood Deadbolt.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_crypto"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "tls", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_crypto", include: ["pkg/db_crypto/*.blood"], exclude: ["pkg/db_crypto/*_tests.blood"] }
+        Batch { name: "db_crypto-tests", marks: [.Leaf], include: ["pkg/db_crypto/*_tests.blood"] }
+    ]
+}

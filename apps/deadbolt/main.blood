@@ -1,0 +1,87 @@
+/// Blood Deadbolt CLI (`deadbolt.main`).
+namespace deadbolt;
+
+pub const VERSION: str = "0.0.0-wave0"
+
+priv fn run_selftest() -> bool {
+    if db_core.DBF2_MAGIC[0] != 0x44u8 || db_core.PADME_FLOOR != 256 {
+        return false
+    }
+
+    // SHA-256("abc") first/last byte check against FIPS 180-4.
+    let digest = db_crypto.sha256(b"abc")
+    if digest[0] != 0xbau8 || digest[31] != 0xadu8 {
+        return false
+    }
+
+    // Ed25519 sign + strict verify round-trip.
+    let ed_seed: [u8; 32] = [0x42; 32]
+    let ed_pub = db_crypto.ed25519_public(ed_seed)
+    let msg: [u8] = b"deadbolt-wave0-selftest"
+    let sig = db_crypto.ed25519_sign(ed_seed, msg)
+    db_crypto.wipe_bytes(mut ed_seed)
+    if !db_crypto.ed25519_verify(ed_pub, msg, sig) {
+        return false
+    }
+
+    // X25519 Diffie-Hellman round-trip.
+    let sk_a: [u8; 32] = [0x11; 32]
+    let sk_b: [u8; 32] = [0x22; 32]
+    let pk_a = db_crypto.x25519_public(sk_a)
+    let pk_b = db_crypto.x25519_public(sk_b)
+    let sh_a = db_crypto.x25519_shared(sk_a, pk_b) ?? [0; 32]
+    let sh_b = db_crypto.x25519_shared(sk_b, pk_a) ?? [0; 32]
+    db_crypto.wipe_bytes(mut sk_a)
+    db_crypto.wipe_bytes(mut sk_b)
+    let dh_ok = db_crypto.ct_eq(sh_a, sh_b) && !db_crypto.ct_eq(sh_a, [0u8; 32])
+    if !dh_ok {
+        db_crypto.wipe_bytes(mut sh_a)
+        db_crypto.wipe_bytes(mut sh_b)
+        return false
+    }
+
+    // ChaCha20-Poly1305 seal + open round-trip using shared secret as key.
+    let nonce: [u8; 12] = [0x07; 12]
+    let aad: [u8] = b"DBF2"
+    let sealed = db_crypto.chacha20_poly1305_seal(sh_a, nonce, aad, msg)
+    let ok = match (try db_crypto.chacha20_poly1305_open(sh_b, nonce, aad, sealed.view_of())) {
+        Result.Ok { value: opened } => db_crypto.ct_eq(opened.view_of(), msg),
+        Result.Err { error: _ } => false,
+    }
+    db_crypto.wipe_bytes(mut sh_a)
+    db_crypto.wipe_bytes(mut sh_b)
+    ok
+}
+
+priv fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if args.len() == 0 {
+        std.sys.Stdio.write_out("usage: deadbolt <version|selftest>\n") ?? return 1
+        return 0
+    }
+    let cmd = args[0]
+    if cmd == "version" || cmd == "--version" {
+        std.sys.Stdio.write_out("deadbolt $VERSION\n") ?? return 1
+        return 0
+    }
+    if cmd == "selftest" {
+        if run_selftest() {
+            std.sys.Stdio.write_out("ok\n") ?? return 1
+            return 0
+        }
+        std.sys.Stdio.eprintln("selftest failed")
+        return 1
+    }
+    if cmd == "help" || cmd == "--help" {
+        std.sys.Stdio.write_out("usage: deadbolt <version|selftest>\n") ?? return 1
+        return 0
+    }
+    std.sys.Stdio.eprintln("unknown command: $cmd")
+    std.sys.Stdio.eprintln("usage: deadbolt <version|selftest>")
+    2
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv } {
+        dispatch(std.os.args())
+    }
+}

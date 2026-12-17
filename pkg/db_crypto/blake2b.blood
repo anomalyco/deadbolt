@@ -1,0 +1,76 @@
+/// RFC 7693 BLAKE2b (Wave 1a hole `blake2b`, prefix `b2b_`).
+/// See `INTERFACE.md` §2.4.
+namespace db_crypto;
+
+/// Opaque streaming BLAKE2b state (matches `std.crypto.Sha256`; always pass by `mut`
+/// so updates, `blake2b_finish`, and `blake2b_wipe` operate directly on the caller's slot).
+@derive(Copy)
+pub struct Blake2bState {
+    priv h: [u64; 8],
+    priv t_lo: u64,
+    priv t_hi: u64,
+    priv buf: [u8; 128],
+    priv buf_len: u64,
+    priv out_len: u64,
+    priv finalized: bool,
+}
+
+// TODO(wave-1a): implement RFC 7693 BLAKE2b initialization.
+pub fn blake2b_init(out_len: u64) -> Blake2bState fails { CryptoError } {
+    let _ = out_len
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement RFC 7693 keyed BLAKE2b initialization.
+pub fn blake2b_init_keyed(key: [u8], out_len: u64) -> Blake2bState fails { CryptoError } {
+    let _ = key
+    let _ = out_len
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement RFC 7693 BLAKE2b streaming update.
+pub fn blake2b_update(mut st: Blake2bState, data: [u8]) fails { CryptoError } {
+    let _ = st.finalized
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement RFC 7693 BLAKE2b finalization (and wipe state).
+pub fn blake2b_finish(mut st: Blake2bState) -> Vec<u8> fails { CryptoError } {
+    let _ = st.finalized
+    fail .Unwired
+}
+
+// TODO(wave-1a): verify all secret fields are volatile-zeroed when implementing BLAKE2b.
+pub fn blake2b_wipe(mut st: Blake2bState) {
+    wipe_bytes(mut st.buf)
+    for i: u64 in 0..8 {
+        st.h[i] = 0u64.black_box()
+    }
+    st.t_lo = 0u64.black_box()
+    st.t_hi = 0u64.black_box()
+    st.buf_len = 0
+    st.out_len = 0
+    st.finalized = true
+}
+
+// TODO(wave-1a): implement RFC 7693 unkeyed one-shot BLAKE2b.
+pub fn blake2b_hash(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = data
+    let _ = out_len
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement RFC 7693 keyed one-shot BLAKE2b.
+pub fn blake2b_keyed(key: [u8], data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = key
+    let _ = data
+    let _ = out_len
+    fail .Unwired
+}
+
+// TODO(wave-1a): implement RFC 7693 BLAKE2b-512 convenience digest.
+pub fn blake2b_512(data: [u8]) -> [u8; 64] fails { CryptoError } {
+    let _ = data
+    fail .Unwired
+}

@@ -1,0 +1,14 @@
+/// Pure-Blood Deadbolt v2 core types, padding, and DBF2 frame rules.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_core"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+    ]
+    batches: [
+        Batch { name: "db_core", include: ["pkg/db_core/*.blood"], exclude: ["pkg/db_core/*_tests.blood"] }
+        Batch { name: "db_core-tests", marks: [.Leaf], include: ["pkg/db_core/*_tests.blood"] }
+    ]
+}

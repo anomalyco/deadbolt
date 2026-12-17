@@ -1,0 +1,50 @@
+/// Wave 0 tests for `db_core` spine constants, identifiers, and Padmé negative controls.
+namespace db_core;
+
+test "core_constants_and_ids" {
+    assert DBF2_MAGIC[0] == 0x44u8
+    assert DBF2_MAGIC[1] == 0x42u8
+    assert DBF2_MAGIC[2] == 0x46u8
+    assert DBF2_MAGIC[3] == 0x32u8
+    assert DBF2_HEADER_LEN == 145
+    assert DBF2_SIGNATURE_LEN == 64
+    assert DBF2_MAX_BODY_LEN == 16 * 1024 * 1024
+    assert PADME_FLOOR == 256
+
+    let v = VaultId { bytes: [0; 32] }
+    let d = DeviceId { bytes: [0; 32] }
+    let e = EpochId { bytes: [0; 32] }
+    let h = FrameHash { bytes: [0; 32] }
+    assert v == VaultId { bytes: [0; 32] }
+    assert d == DeviceId { bytes: [0; 32] }
+    assert e == EpochId { bytes: [0; 32] }
+    assert h == FrameHash { bytes: [0; 32] }
+}
+
+// Wave 0 negative control: remove once Wave 1a `padme` lands.
+test "core_padme_stubs_fail_with_unwired" {
+    let len_unwired: bool = try {
+        let _ = padme_padded_len(10)?
+        false
+    } catch {
+        err => err == CoreError.Unwired
+    }
+    assert len_unwired
+
+    let pad_unwired: bool = try {
+        let _ = padme_pad(b"hi")?
+        false
+    } catch {
+        err => err == CoreError.Unwired
+    }
+    assert pad_unwired
+
+    let buf: [u8; 256] = [0; 256]
+    let unpad_unwired: bool = try {
+        let _ = padme_unpad(buf)?
+        false
+    } catch {
+        err => err == CoreError.Unwired
+    }
+    assert unpad_unwired
+}

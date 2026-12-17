@@ -1,0 +1,4 @@
+Workspace {
+    members: ["pkg/tls", "pkg/db_crypto", "pkg/db_core", "apps/deadbolt"]
+    default: ["pkg/db_crypto", "pkg/db_core", "apps/deadbolt"]
+}

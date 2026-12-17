@@ -1,0 +1,14 @@
+/// Blood Deadbolt CLI entry point (zero C FFI).
+Package {
+    name: "deadbolt"
+    entry: "deadbolt.main"
+    caps: [.Stdio, .Env]
+    test_caps: [.Stdio, .Env]
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+        Dep { name: "db_core", caps: [] }
+    ]
+    batches: [
+        Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"] }
+    ]
+}

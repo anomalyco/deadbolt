@@ -1,0 +1,14 @@
+/// Argon2id v0x13 per RFC 9106 (Wave 1a hole `argon2id`, prefix `a2id_`).
+/// See `INTERFACE.md` §2.7.
+namespace db_crypto;
+
+// TODO(wave-1a): implement RFC 9106 Argon2id v0x13 over blake2b (wiping matrix on every exit).
+pub fn argon2id_derive(params: Argon2Params, password: [u8], salt: [u8], secret: [u8], ad: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = params
+    let _ = password
+    let _ = salt
+    let _ = secret
+    let _ = ad
+    let _ = out_len
+    fail .Unwired
+}
