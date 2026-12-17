@@ -52,9 +52,8 @@ priv fn ns_inflight_take(
 priv fn ns_merge_or_report(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
-    k_ov: [u8; 32],
 ) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    match try { nm_merge_deltas(sh, u, k_ov)? } {
+    match try { nm_merge_deltas(sh, u)? } {
         Result.Ok { .. } => 0u8,
         Result.Err { error } => {
             let label = hx_error_label(error)
@@ -67,7 +66,6 @@ priv fn ns_merge_or_report(
 priv fn ns_handle_listen_push(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
-    k_ov: [u8; 32],
     route_id: [u8; 32],
     write_pk: [u8; 32],
     mut sess: nw_Session,
@@ -90,9 +88,9 @@ priv fn ns_handle_listen_push(
     }
     sess.last_seq = msg_seq
     if offset == 0u64 && data.len() == total_len {
-        if !db_crypto.ct_eq(c_hash, hash.bytes) || nm_try_open_delta(u, k_ov, data) is Option.None { return NC_ERR_FORMAT }
+        if !db_crypto.ct_eq(c_hash, hash.bytes) || nm_try_open_delta(u, data) is Option.None { return NC_ERR_FORMAT }
         if (try { db_store.store_put_object(sh, data)? }) is Result.Err { .. } { return NC_ERR_STORE }
-        return ns_merge_or_report(sh, u, k_ov)
+        return ns_merge_or_report(sh, u)
     }
     if offset % NC_CHUNK_SIZE != 0u64 { return NC_ERR_FORMAT }
     let cwr = match ns_inflight_take(mut inflight, sess.peer, hash, now_ms) {
@@ -118,16 +116,15 @@ priv fn ns_handle_listen_push(
         Result.Ok { value: b } => b,
         Result.Err { .. } => return NC_ERR_FORMAT,
     }
-    if nm_try_open_delta(u, k_ov, assembled.view_of()) is Option.None { return NC_ERR_FORMAT }
+    if nm_try_open_delta(u, assembled.view_of()) is Option.None { return NC_ERR_FORMAT }
     if (try { db_store.store_put_object(sh, assembled.view_of())? }) is Result.Err { .. } { return NC_ERR_STORE }
-    ns_merge_or_report(sh, u, k_ov)
+    ns_merge_or_report(sh, u)
 }
 
 priv fn ns_handle_listen_msg(
     fd: std.os.Fd,
     sh: db_store.StoreHandle,
     u: UnlockedVault,
-    k_ov: [u8; 32],
     route_id: [u8; 32],
     write_pk: [u8; 32],
     mut sess: nw_Session,
@@ -186,7 +183,7 @@ priv fn ns_handle_listen_msg(
             }
         }
         db_sync.SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, sig } => {
-            let err_code = ns_handle_listen_push(sh, u, k_ov, route_id, write_pk, mut sess, mut inflight, msg_seq, hash, offset, total_len, data.view_of(), sig, now_ms)
+            let err_code = ns_handle_listen_push(sh, u, route_id, write_pk, mut sess, mut inflight, msg_seq, hash, offset, total_len, data.view_of(), sig, now_ms)
             if err_code == 0u8 {
                 let _ = try { nc_send_sync(fd, peer, NC_TAG_NOISE_DGRAM, mut sess.pair.direct, db_sync.SyncMsg.Ack { msg_seq: msg_seq, eviction_gen: 0u64 })? }
             } else {
@@ -221,9 +218,6 @@ pub fn ns_listen(
             fail .Auth
         }
     }
-    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
-    defer db_crypto.wipe_bytes(mut k_ov)
-    db_crypto.wipe_bytes(mut k_dt)
     let psk = try { db_sync.sync_derive_psk(u.k_epoch)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut psk)
     let route_id = try { db_sync.sync_derive_route_id(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
@@ -253,7 +247,7 @@ pub fn ns_listen(
         } else if v[0] == NC_TAG_NOISE_DGRAM {
             if nw_table_open(mut tbl, src, v[1..v.len()], now_ms) is Option.Some { value: opened } {
                 let (sidx, pt) = move opened
-                ns_handle_listen_msg(fd, sh, u, k_ov, route_id, write_pk, mut tbl.established[sidx], mut inflight, pt.view_of(), now_ms)
+                ns_handle_listen_msg(fd, sh, u, route_id, write_pk, mut tbl.established[sidx], mut inflight, pt.view_of(), now_ms)
             }
         }
     }
@@ -340,9 +334,6 @@ pub fn ns_sync(
     let sh = vo_store_handle(vault_dir)?
     let u = io_unlock_env(sh, pw_flag)?
     defer vo_wipe_unlocked(mut u)
-    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
-    defer db_crypto.wipe_bytes(mut k_ov)
-    db_crypto.wipe_bytes(mut k_dt)
     let route_id = try { db_sync.sync_derive_route_id(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut write_sk)
@@ -386,7 +377,7 @@ pub fn ns_sync(
         let h = we_want[i]
         if nm_in_chain(u.bootstrap, h) || (is_node && ns_pin_has_hash(pins.view_of(), h)) { continue }
         let bytes = nw_fetch_obj(fd, target, frame_tag, mut pair.direct, h, deadline)?
-        if nm_try_open_delta(u, k_ov, bytes.view_of()) is Option.Some { .. } {
+        if nm_try_open_delta(u, bytes.view_of()) is Option.Some { .. } {
             let _ = try { db_store.store_put_object(sh, bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
             recv_cnt += 1u64
         }
@@ -395,12 +386,12 @@ pub fn ns_sync(
         let h = peer_missing[i]
         if nm_in_chain(u.bootstrap, h) { continue }
         let bytes = try { db_store.store_get_object(sh, h)? } catch { err => fail hx_map_store_err(err) }
-        if nm_try_open_delta(u, k_ov, bytes.view_of()) is Option.None { continue }
+        if nm_try_open_delta(u, bytes.view_of()) is Option.None { continue }
         let ev = nw_push_obj(fd, target, frame_tag, mut pair.direct, route_id, conn_nonce, write_sk, mut msg_seq, h, bytes.view_of(), deadline)?
         if ev > evgen { evgen = ev }
         sent_cnt += 1u64
     }
-    let merged = nm_merge_deltas(sh, u, k_ov)?
+    let merged = nm_merge_deltas(sh, u)?
     if is_node {
         let meta_key = try { db_sync.sync_derive_meta_key(u.k_epoch)? } catch { _ => fail .Crypto }
         defer db_crypto.wipe_bytes(mut meta_key)

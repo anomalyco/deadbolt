@@ -536,10 +536,20 @@ pub fn rc_recover(
         let child_hash = db_vault.BlobHash { bytes: child_digest }
         chain_hashes.push(child_hash)
 
+        let hist_keys: Vec<(db_vault.EpochId, [u8; 32])> = Vec.with_capacity<(db_vault.EpochId, [u8; 32])>(k_prev)
+        defer vo_wipe_epoch_keys(mut hist_keys)
+        for ci in 0..k_prev {
+            let ki: [u8; 32] = match rc_try_unwrap_rec_key(chain[ci], rec_dev_id, rec_kem_sk)? {
+                Option.Some { value: unwrapped } => unwrapped,
+                Option.None => k_epoch,
+            }
+            hist_keys.push((ids[ci], ki))
+        }
         let boot_bytes = vo_build_bootstrap_bytes(
             latest.vault_id, new_dev_id, gen_eid, gen_mh, new_eid, child_hash, chain_hashes.view_of(),
             rec_key_id, rec_pk, new_ed_pk, new_kem_pk, new_noise_pk, salt, kdf, nonce24,
             pw_buf.view_of(), secret_key, new_ed_seed, new_kem_sk, new_noise_sk, k_epoch, genesis_nonce,
+            hist_keys.view_of(),
         )?
         let new_head = db_store.LocalHead {
             version: db_store.STORE_VERSION,

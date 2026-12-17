@@ -72,11 +72,13 @@ priv fn w3ct_init_vault_for(
     db_store.store_write_head(sh, head)?
     let kdf = db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
     let chain: Vec<db_vault.BlobHash> = [manifest_hash]
+    let empty_hist: Vec<(db_vault.EpochId, [u8; 32])> = []
     let boot_bytes = vo_build_bootstrap_bytes(
         vault_id, dev.id, eid, manifest_hash, eid, manifest_hash, chain.view_of(),
         rec_key_id, rec_pk, dev.ed_pk, dev.kem_pk, dev.noise_pk,
         [0x5au8; 16], kdf, [0x6bu8; 24], b"init-pass-1", secret_key,
         dev.ed_seed, dev.kem_sk, dev.noise_sk, k_epoch, genesis_nonce,
+        empty_hist.view_of(),
     )?
     bt_write_file_atomic(vo_bootstrap_path(dir), boot_bytes.view_of())?
 }
@@ -166,10 +168,7 @@ priv fn w3ct_deliver_one(
     let _ = db_store.store_put_object(sh, obj)?
     let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
     defer vo_wipe_unlocked(mut u)
-    let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
-    defer db_crypto.wipe_bytes(mut k_ov)
-    db_crypto.wipe_bytes(mut k_dt)
-    let n = nm_merge_deltas(sh, u, k_ov)?
+    let n = nm_merge_deltas(sh, u)?
     assert n == 1u64
 }
 
@@ -222,13 +221,10 @@ test "w3ct_concurrent_disjoint_fields_converge" {
 
         let u_ab = vo_unlock("/w3d-ab", hx_str_to_vec("init-pass-1"), sk)?
         defer vo_wipe_unlocked(mut u_ab)
-        let (kov, kdt) = db_vault.derive_epoch_subkeys(u_ab.k_epoch)?
-        defer db_crypto.wipe_bytes(mut kov)
-        db_crypto.wipe_bytes(mut kdt)
         let sh_ab = vo_store_handle("/w3d-ab")?
-        let rep_ab = rp_replay_full(sh_ab, u_ab.bootstrap, u_ab.epoch_chain.view_of(), u_ab.epoch_ids.view_of(), vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?, kov)?
+        let rep_ab = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
         let sh_ba = vo_store_handle("/w3d-ba")?
-        let rep_ba = rp_replay_full(sh_ba, u_ab.bootstrap, u_ab.epoch_chain.view_of(), u_ab.epoch_ids.view_of(), vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?, kov)?
+        let rep_ba = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
 
         let ia = rp_find_slot(rep_ab.slots.view_of(), item_id)
         let ib = rp_find_slot(rep_ba.slots.view_of(), item_id)
@@ -300,13 +296,10 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
 
         let u_ab = vo_unlock("/w3c-ab", hx_str_to_vec("init-pass-1"), sk)?
         defer vo_wipe_unlocked(mut u_ab)
-        let (kov, kdt) = db_vault.derive_epoch_subkeys(u_ab.k_epoch)?
-        defer db_crypto.wipe_bytes(mut kov)
-        db_crypto.wipe_bytes(mut kdt)
         let sh_ab = vo_store_handle("/w3c-ab")?
-        let rep_ab = rp_replay_full(sh_ab, u_ab.bootstrap, u_ab.epoch_chain.view_of(), u_ab.epoch_ids.view_of(), vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?, kov)?
+        let rep_ab = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
         let sh_ba = vo_store_handle("/w3c-ba")?
-        let rep_ba = rp_replay_full(sh_ba, u_ab.bootstrap, u_ab.epoch_chain.view_of(), u_ab.epoch_ids.view_of(), vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?, kov)?
+        let rep_ba = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
         let det_ab = rp_open_merged_detail(u_ab, rep_ab.slots[rp_find_slot(rep_ab.slots.view_of(), item_id)])?
         defer io_wipe_detail(mut det_ab)
         let det_ba = rp_open_merged_detail(u_ab, rep_ba.slots[rp_find_slot(rep_ba.slots.view_of(), item_id)])?
@@ -334,7 +327,7 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
         cm_compact("/w3c-ba", hx_str_to_vec("init-pass-1"), sk)?
         assert std.sys.Fs.exists(db_store.pack_path("/w3c-ba", 1u64))?
         vo_verify("/w3c-ba")?
-        let rep_post = rp_replay_full(sh_ba, u_ab.bootstrap, u_ab.epoch_chain.view_of(), u_ab.epoch_ids.view_of(), vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?, kov)?
+        let rep_post = rp_replay_full(sh_ba, u_ab, vo_load_head_in_epoch(sh_ba, u_ab.bootstrap, u_ab.manifest)?)?
         let post_slot_idx = rp_find_slot(rep_post.slots.view_of(), item_id)
         assert rep_post.slots[post_slot_idx].delta_details.len() == 1u64
         let det_post = rp_open_merged_detail(u_ab, rep_post.slots[post_slot_idx])?
@@ -353,7 +346,7 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
             false
         } catch { e => e == CliError.Vault })
         io_edit("/w3c-ab", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwFinal" }, Option.None, Option.None, true)?
-        let rep_res = rp_replay_full(sh_ab, u_ab.bootstrap, u_ab.epoch_chain.view_of(), u_ab.epoch_ids.view_of(), vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?, kov)?
+        let rep_res = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
         assert rep_res.slots[rp_find_slot(rep_res.slots.view_of(), item_id)].delta_details.len() == 1u64
         std.r#test.MemStdioTape.clear_stdout()
         io_get("/w3c-ab", Option.None, id_hex.clone())?

@@ -1,0 +1,60 @@
+/// Interactive device pairing host/joiner CLI workflows (`deadbolt pair`, Wave 3cd hole
+/// `pair_ops`, prefix `po_`).
+/// See `INTERFACE.md` §8.4 and `docs/ARCHITECTURE.md` (D6).
+namespace deadbolt;
+
+// TODO(wave-3cd): generate fresh `(psk, room_id)`, emit `dbpair1:` URI, run `PairingHost`
+// (`Noise_XXpsk0`), display 6-digit SAS (requiring confirmation unless `auto_yes`), mint rotated
+// `Epoch e+1` adding the joiner, record historical `epoch_keys`, and deliver wrapped onboarding state.
+pub fn po_pair_host(
+    vault_dir: str,
+    listen_str: str,
+    relay_hint: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = vault_dir
+    let _ = listen_str
+    let _ = relay_hint
+    let _ = auto_yes
+    let _ = timeout_ms
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): decode `dbpair1:` `uri`, connect to `peer_str` (or `uri.relay_hint`), run
+// `PairingJoiner` (`Noise_XXpsk0`), confirm SAS unless `auto_yes`, verify the received epoch chain,
+// initialize the local store, and atomically write `bootstrap.dbv`.
+pub fn po_pair_join(
+    vault_dir: str,
+    uri: str,
+    peer_str: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = vault_dir
+    let _ = uri
+    let _ = peer_str
+    let _ = auto_yes
+    let _ = timeout_ms
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): parse CLI arguments for `deadbolt pair host` and invoke `po_pair_host`.
+pub fn po_parse_pair_host(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = args
+    let _ = vault_in
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): parse CLI arguments for `deadbolt pair join` and invoke `po_pair_join`.
+pub fn po_parse_pair_join(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = args
+    let _ = vault_in
+    fail CliError.Unwired
+}

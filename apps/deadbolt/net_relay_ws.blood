@@ -1,0 +1,51 @@
+/// Stateless WebSocket signaling/forwarding relay and dual-path relay-first sync/listen
+/// (Wave 3cd hole `net_relay_ws`, prefix `nrw_`).
+/// See `INTERFACE.md` §8.3.
+namespace deadbolt;
+
+// TODO(wave-3cd): run a stateless WS signaling & single-dest `RelayFwd` server bound to `addr_str`
+// for up to `timeout_ms` (0 = unlimited). Zero disk storage; send `THROTTLE` + Close 4029 under load.
+pub fn nrw_run_ws_relay(
+    addr_str: str,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+    let _ = addr_str
+    let _ = timeout_ms
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): relay-first sync starting over WS relay `relay_addr`, concurrently punching UDP
+// via `Disco` when `!relay_only`, and failing over mid-transfer to relay if direct drops.
+pub fn nrw_sync_via_relay(
+    vault_dir: str,
+    relay_addr: str,
+    peer_pk_opt: Option<[u8; 32]>,
+    udp_relay_opt: Option<str>,
+    relay_only: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = vault_dir
+    let _ = relay_addr
+    let _ = peer_pk_opt
+    let _ = udp_relay_opt
+    let _ = relay_only
+    let _ = timeout_ms
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): listen for peer sync over WS relay `relay_addr` with optional UDP listener and
+// UDP relay for direct `Disco` upgrade and failover.
+pub fn nrw_listen_via_relay(
+    vault_dir: str,
+    relay_addr: str,
+    udp_listen_opt: Option<str>,
+    udp_relay_opt: Option<str>,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = vault_dir
+    let _ = relay_addr
+    let _ = udp_listen_opt
+    let _ = udp_relay_opt
+    let _ = timeout_ms
+    fail CliError.Unwired
+}

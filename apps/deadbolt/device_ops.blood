@@ -1,0 +1,74 @@
+/// Device listing, revocation with epoch rotation, and persisted epoch handoff store
+/// (Wave 3cd hole `device_ops`, prefix `dv_`).
+/// See `INTERFACE.md` §8.5 and `docs/ARCHITECTURE.md` (D3, D5).
+namespace deadbolt;
+
+pub const DV_HANDOFF_FILE: str = "handoffs.dbv"
+
+/// Returns the canonical path of the persisted `HandoffStore` inside `root`.
+pub fn dv_handoff_path(root: str) -> str {
+    hx_join_path(hx_trim_dir(root), DV_HANDOFF_FILE)
+}
+
+// TODO(wave-3cd): print active and revoked devices in the latest verified `EpochManifest` (zero-KDF).
+pub fn dv_list_devices(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let _ = vault_dir
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): mark `target_id_hex` inactive, mint a rotated child epoch with fresh `k_{e+1}`,
+// preserve prior `epoch_keys` in `bootstrap.dbv`, seal the child manifest under
+// `sync_derive_meta_key(k_e)` into the persisted `HandoffStore`, and optionally pin to a blind node.
+pub fn dv_revoke_device(
+    vault_dir: str,
+    target_id_hex: str,
+    node_addr_opt: Option<str>,
+    node_pk_opt: Option<[u8; 32]>,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let _ = vault_dir
+    let _ = target_id_hex
+    let _ = node_addr_opt
+    let _ = node_pk_opt
+    let _ = timeout_ms
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): load and validate `dv_handoff_path(sh.root)`, returning an empty `HandoffStore`
+// when absent.
+pub fn dv_load_handoff_store(
+    sh: db_store.StoreHandle,
+) -> db_sync.HandoffStore needs { std.sys.Fs } fails { CliError } {
+    let _ = sh
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): atomically persist `hs` to `dv_handoff_path(sh.root)` via `bt_write_file_atomic_replace`.
+pub fn dv_save_handoff_store(
+    sh: db_store.StoreHandle,
+    hs: db_sync.HandoffStore,
+) needs { std.sys.Fs } fails { CliError } {
+    let _ = sh
+    let _ = hs
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): open `sealed_manifest` under `sync_derive_meta_key(u.k_epoch)`, verify it as a
+// valid child of `u.manifest` matching `next_epoch`, unwrap `k_{e+1}` using `u.kem_sk`, retain all
+// prior `u.epoch_keys`, atomically update `bootstrap.dbv`, and return the refreshed `UnlockedVault`.
+pub fn dv_apply_handoff(
+    vault_dir: str,
+    u: UnlockedVault,
+    next_epoch: db_vault.EpochId,
+    sealed_manifest: [u8],
+    pw: [u8],
+    sk: [u8; 32],
+) -> UnlockedVault needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    let _ = vault_dir
+    let _ = u
+    let _ = next_epoch
+    let _ = sealed_manifest
+    let _ = pw
+    let _ = sk
+    fail CliError.Unwired
+}

@@ -205,9 +205,7 @@ pub fn io_add(
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        let replay: rp_Replay = rp_replay_overviews(
-            sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
-        )?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
         rp_append_delta(
             sh,
             u.bootstrap,
@@ -235,12 +233,7 @@ pub fn io_list(
     let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
     defer vo_wipe_unlocked(mut u)
     let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
-    defer db_crypto.wipe_bytes(mut k_ov)
-    db_crypto.wipe_bytes(mut k_dt)
-    let replay: rp_Replay = rp_replay_overviews(
-        sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
-    )?
+    let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
     let order: Vec<u64> = []
     let i: u64 = 0u64
     while i < replay.slots.len() {
@@ -278,12 +271,7 @@ pub fn io_get(
     let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
     defer vo_wipe_unlocked(mut u)
     let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
-    defer db_crypto.wipe_bytes(mut k_ov)
-    db_crypto.wipe_bytes(mut k_dt)
-    let replay: rp_Replay = rp_replay_full(
-        sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
-    )?
+    let replay: rp_Replay = rp_replay_full(sh, u, head)?
     let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
     if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
         fail .NotFound
@@ -348,9 +336,7 @@ pub fn io_edit(
         defer db_crypto.wipe_bytes(mut k_dt)
 
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        let replay: rp_Replay = rp_replay_full(
-            sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
-        )?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
         if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
             fail .NotFound
@@ -460,9 +446,7 @@ pub fn io_delete(
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        let replay: rp_Replay = rp_replay_overviews(
-            sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
-        )?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
         if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
             fail .NotFound

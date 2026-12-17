@@ -9,7 +9,10 @@ pub const VO_BOOTSTRAP_VERSION: u8 = 1u8
 pub const VO_BOOTSTRAP_FIXED_LEN: u64 = 395u64
 pub const VO_BOOTSTRAP_MAX_EPOCHS: u64 = 64u64
 pub const VO_BOOTSTRAP_PLAIN_LEN: u64 = 160u64
-pub const VO_BOOTSTRAP_MAX_BYTES: u64 = 4096u64
+pub const VO_BOOTSTRAP_MAX_HIST: u64 = 64u64
+pub const VO_BOOTSTRAP_HIST_ENTRY_LEN: u64 = 64u64
+pub const VO_BOOTSTRAP_MIN_PLAIN_LEN: u64 = 162u64
+pub const VO_BOOTSTRAP_MAX_BYTES: u64 = 8192u64
 pub const VO_UNLOCK_DOMAIN: str = "deadbolt.v1.unlock-key-2skd"
 pub const VO_REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
 pub const VO_REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
@@ -386,7 +389,10 @@ pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails
     let aad_len: u64 = VO_BOOTSTRAP_FIXED_LEN + chain_count * 32u64
     if b.len() < aad_len + 4u64 { fail .Corrupt }
     let sealed_len: u64 = hx_read_u32_le(b, aad_len)?.to_u64()
-    if sealed_len != VO_BOOTSTRAP_PLAIN_LEN + db_crypto.CMT_OVERHEAD_LEN { fail .Corrupt }
+    let min_sealed: u64 = VO_BOOTSTRAP_MIN_PLAIN_LEN + db_crypto.CMT_OVERHEAD_LEN
+    let max_sealed: u64 = min_sealed + VO_BOOTSTRAP_MAX_HIST * VO_BOOTSTRAP_HIST_ENTRY_LEN
+    if sealed_len < min_sealed || sealed_len > max_sealed { fail .Corrupt }
+    if (sealed_len - min_sealed) % VO_BOOTSTRAP_HIST_ENTRY_LEN != 0u64 { fail .Corrupt }
     if b.len() != aad_len + 4u64 + sealed_len { fail .Corrupt }
     let gen_eid = db_vault.EpochId { bytes: hx_copy_32(b, 69u64) }
     let gen_mh = db_vault.BlobHash { bytes: hx_copy_32(b, 101u64) }

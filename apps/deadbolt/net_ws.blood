@@ -1,0 +1,88 @@
+/// TCP + optional TLS 1.3 (`pkg/tls`) + RFC 6455 WebSocket (`db_mesh`) connection adapter
+/// (Wave 3cd hole `net_ws`, prefix `nws_`).
+/// See `INTERFACE.md` §8.2.
+namespace deadbolt;
+
+/// Owned WebSocket connection over TCP with optional pure-Blood TLS 1.3 session.
+/// Linear because it owns `fd: std.os.Fd` and `tls: Option<tls.TlsSession>`.
+pub linear struct NwsConn {
+    fd: std.os.Fd,
+    tls_sess: Option<tls.TlsSession>,
+    is_client: bool,
+    rx_buf: std.bytes.Bytes,
+    plain_buf: std.bytes.Bytes,
+    tx_buf: std.bytes.Bytes,
+    closed: bool,
+}
+
+// TODO(wave-3cd): resolve `host` (IPv4 literal or `std.sys.Dns`), connect TCP within `timeout_ms`,
+// optionally run TLS 1.3 handshake via `tls.TlsHandshake.client` + `tls.TrustStore.system()` under
+// `provide { tls.NativeAes }`, and complete the RFC 6455 client upgrade handshake.
+pub fn nws_connect_ws(
+    host: str,
+    port: u16,
+    path: str,
+    use_tls: bool,
+    timeout_ms: u64,
+) -> NwsConn needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let _ = host
+    let _ = port
+    let _ = path
+    let _ = use_tls
+    let _ = timeout_ms
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): read RFC 6455 client upgrade request on `fd` within `timeout_ms`, send 101
+// Switching Protocols response, and return a non-blocking server-side `NwsConn`.
+// On failure, close `fd` before failing.
+pub fn nws_accept_ws(
+    move fd: std.os.Fd,
+    timeout_ms: u64,
+) -> NwsConn needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    let _ = timeout_ms
+    std.sys.Net.close_quiet(move fd)
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): encode `payload` as a binary WebSocket frame (masked when `c.is_client`) and flush.
+pub fn nws_send_binary(mut c: NwsConn, payload: [u8]) needs { std.sys.Net, std.sys.Random } fails { CliError } {
+    let _ = c
+    let _ = payload
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): send a WebSocket Ping frame (masked when `c.is_client`).
+pub fn nws_send_ping(mut c: NwsConn) needs { std.sys.Net, std.sys.Random } fails { CliError } {
+    let _ = c
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): send a `THROTTLE` binary frame followed by a WebSocket Close 4029 frame and mark `c.closed`.
+pub fn nws_send_throttle_close(
+    mut c: NwsConn,
+    retry_after_ms: u64,
+    reason: str,
+) needs { std.sys.Net, std.sys.Random } fails { CliError } {
+    let _ = c
+    let _ = retry_after_ms
+    let _ = reason
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): non-blocking drain from TCP/TLS and decode at most one complete `WsFrame`.
+// Returns `.None` when no full frame is buffered yet; handles `Ping` with `Pong` or surfaces `Close`.
+pub fn nws_recv_poll(mut c: NwsConn) -> Option<db_mesh.WsFrame> needs { std.sys.Net, std.sys.Random } fails { CliError } {
+    let _ = c
+    fail CliError.Unwired
+}
+
+// TODO(wave-3cd): send TLS `close_notify` (when active, best-effort) and close the underlying TCP socket.
+pub fn nws_close(move c: NwsConn) needs { std.sys.Net } {
+    let NwsConn { fd, tls_sess, .. } = move c
+    match move tls_sess {
+        Option.Some { value: s } => tls.TlsSession.abort(move s),
+        Option.None => (),
+    }
+    std.sys.Net.close_quiet(move fd)
+}

@@ -722,19 +722,27 @@ pub enum SyncError {
 - `ho_get(st: HandoffStore, from_epoch: EpochId) -> Option<(EpochId, Vec<u8>)>` — returns a cloned copy of `(next_epoch, sealed_manifest)` if present.
 - `ho_fetch_chunk(st: HandoffStore, from_epoch: EpochId, offset: u64, len: u32) -> (EpochId, u64, Vec<u8>) fails { SyncError }` — fetches up to `len` bytes at `offset` (clamped to remaining bytes), returning `(next_epoch, total_len, chunk)`. Rejects `len == 0` or `offset >= total_len` (`.InvalidParam`), `len > SYNC_WS_CHUNK_MAX` (`.TooLarge`), and unknown epoch (`.NotFound`).
 
-### 5.6 Pairing (`pairing.blood`, prefix `pr_`, D6 — Wave 3d)
+### 5.6 Pairing (`pairing.blood`, prefix `pr_`, D6 — Wave 3cd)
 
-- Constants: `PAIRING_VERSION = 1u8`, `PAIRING_QR_PREFIX = "dbpair1:"`, `PAIRING_PROLOGUE = "deadbolt.v1.pair-prologue"`, `PAIRING_SAS_DOMAIN = "deadbolt.v1.pair-sas"`, `PAIRING_CPACE_HASH_DOMAIN = "deadbolt.v1.pair-cpace-h"`, `PAIRING_CPACE_CONFIRM_HOST = "deadbolt.v1.pair-h"`, `PAIRING_CPACE_CONFIRM_JOINER = "deadbolt.v1.pair-j"`, `PAIRING_MAX_RELAY_HINT_LEN = 128`, `PAIRING_SAS_LEN = 6`.
-- Types: `QrPayload`, `PairingMode { NoiseQr, CpaceCode }`, `PairingPhase { Init, AwaitMsg, AwaitConfirm, Completed, Failed }`, `PairingResult { handshake_hash: [u8; 32], sas: [u8; 6], peer_static_pk: Option<[u8; 32]> }`, `PairingHost`, `PairingJoiner`.
-- `pr_qr_encode(payload: QrPayload) -> str fails { SyncError }` — `"dbpair1:" || b64url_nopad(version[1] || u16_le(|relay_hint|) || relay_hint || room_id[16] || psk[32] || host_pk_hash[32])`. Rejects `version != 1` or `relay_hint.len() > 128` (`.InvalidParam`).
-- `pr_qr_decode(encoded: str) -> QrPayload fails { SyncError }` — strict unpadded RFC 4648 §5 base64url decode after `"dbpair1:"`; rejects bad prefix, `=` padding, non-zero trailing bits, invalid chars, wrong version, oversize/non-UTF-8 `relay_hint`, truncation, or trailing bytes (`.InvalidFormat`).
-- `pr_sas_code(handshake_hash: [u8; 32]) -> [u8; 6] fails { SyncError }` — `d = blake3_derive_key(PAIRING_SAS_DOMAIN, handshake_hash)`, `n = u64_le(d[0..8]) % 1_000_000`, returns 6 big-endian decimal digits in `0..=9`.
-- Unified 3-message state machine (`Joiner -> Host -> Joiner -> Host`):
-  - `pr_host_init_qr`, `pr_joiner_init_qr`: wraps `Noise_XXpsk0` with `prologue = PAIRING_PROLOGUE || room_id[16]`, empty msg payloads. Joiner verifies `ct_eq(blake3_hash(remote_static), expected_host_pk_hash)` before sending msg 2.
-  - `pr_host_init_cpace`, `pr_joiner_init_cpace`: wraps `db_crypto.cpace_*` (`sid = room_id`, `prs = code`, rejecting empty `code` with `.InvalidParam`). Msg 0 is `Y_a[32]`; msg 1 is `Y_b[32] || mac_h[32]`; msg 2 is `mac_j[32]`, where `h = blake3_derive_key(PAIRING_CPACE_HASH_DOMAIN, room_id || Y_a || Y_b || ISK)`, `mac_h = blake3_keyed(ISK[0..32], PAIRING_CPACE_CONFIRM_HOST || h)`, `mac_j = blake3_keyed(ISK[0..32], PAIRING_CPACE_CONFIRM_JOINER || h)`.
-  - `pr_host_step(mut host, incoming: [u8]) -> (Option<Vec<u8>>, Option<PairingResult>) fails { SyncError }`
-  - `pr_joiner_step(mut joiner, incoming: [u8]) -> (Option<Vec<u8>>, Option<PairingResult>) fails { SyncError }`
-  - `pr_host_wipe(mut host)`, `pr_joiner_wipe(mut joiner)` — wipes all Noise/CPace/MAC secrets; any error in `step` wipes secrets, sets `phase = .Failed`, and fails `.Crypto` (or `.InvalidFormat` for malformed framing / wrong phase).
+- Constants: `PAIR_VERSION = 1u8`, `PAIR_URI_PREFIX = "dbpair1:"`, `PAIR_SAS_LEN = 6u64`, `PAIR_MAX_RELAY_HINT_LEN = 128u64`, `PAIR_PROLOGUE = "deadbolt.v1.pair-prologue"`, `PAIR_SAS_DOMAIN = "deadbolt.v1.pair-sas"`, `PAIR_CPACE_CI = "deadbolt.v1.pair-cpace"`.
+- Types: `QrPayload { version, psk, room_id, relay_hint, host_pk_hash }`, `PairingPhase { Init, AwaitMsg, Completed, Failed }`, `PairingResult { pair: db_crypto.NoiseDatagramPair, handshake_hash: [u8; 32], remote_static: [u8; 32], sas: [u8; 6] }`, `PairingHost`, `PairingJoiner`. `PairingResult`, `PairingHost`, and `PairingJoiner` are non-`Copy` and listed in `blood-lint.json` `affine`.
+- `pr_qr_encode(p: QrPayload) -> Vec<u8> fails { SyncError }` — encodes `version[1] || u16_le(|relay_hint|) || relay_hint || room_id[16] || psk[32] || host_pk_hash[32]`. Rejects `version != 1` or `relay_hint.len() > 128` (`.InvalidParam`).
+- `pr_qr_decode(buf: [u8]) -> QrPayload fails { SyncError }` — rejects wrong version, `relay_hint.len() > 128`, invalid UTF-8, truncation, or trailing bytes (`.InvalidFormat`).
+- `pr_qr_uri_encode(p: QrPayload) -> str fails { SyncError }` — `"dbpair1:" || b64url_nopad(pr_qr_encode(p)?)` (RFC 4648 §5, unpadded).
+- `pr_qr_uri_decode(uri: str) -> QrPayload fails { SyncError }` — strips `"dbpair1:"`, runs strict unpadded RFC 4648 §5 base64url decode (rejecting `=` padding, non-zero trailing pad bits, invalid chars), then `pr_qr_decode` (`.InvalidFormat`).
+- `pr_sas_code(handshake_hash: [u8; 32]) -> [u8; 6] fails { SyncError }` — `d = blake3_derive_key(PAIR_SAS_DOMAIN, handshake_hash)`, `n = u64_le(d[0..8]) % 1_000_000`, returns 6 big-endian decimal digits in `0..=9` (`fails { SyncError }` because `blake3_derive_key` is fallible and negative controls return `.Unwired`).
+- `Noise_XXpsk0` 3-message handshake (`Joiner -> Host -> Joiner -> Host`, `prologue = PAIR_PROLOGUE || room_id[16]`, empty payloads):
+  - `pr_host_new_qr(local_noise_sk, psk, room_id, eph_sk) -> PairingHost fails { SyncError }`
+  - `pr_joiner_new_qr(local_noise_sk, qr, eph_sk) -> PairingJoiner fails { SyncError }` (rejects `qr.version != 1` with `.InvalidParam`)
+  - `pr_joiner_write_m0(mut j) -> Vec<u8> fails { SyncError }`
+  - `pr_host_step_m0_write_m1(mut h, m0) -> Vec<u8> fails { SyncError }`
+  - `pr_joiner_step_m1_write_m2(mut j, m1) -> (Vec<u8>, PairingResult) fails { SyncError }` — verifies `ct_eq(blake3_hash(remote_static), j.expected_host_pk_hash)` **before** emitting `m2`, splits via `noise_split_datagram`, derives `sas`, wipes `j`, sets `phase = .Completed`.
+  - `pr_host_finish_m2(mut h, m2) -> PairingResult fails { SyncError }` — reads `m2`, splits via `noise_split_datagram`, derives `sas`, wipes `h`, sets `phase = .Completed`.
+  - Any step failure wipes secret state, sets `phase = .Failed`, and fails `.Crypto` (or `.InvalidFormat` on wrong phase / post-completion).
+  - `pr_host_wipe(mut h)`, `pr_joiner_wipe(mut j)`, `pr_result_wipe(mut r)` — volatile-zero all secret material (and `noise_wipe_datagram_pair`).
+- Spoken-code CPace helper pair (using `db_crypto.cpace_init_checked`, `cpace_finish`, `cpace_confirm_tags`, `ci = PAIR_CPACE_CI`, `ad = handshake_hash`, `sid.len() >= 16`, rejecting empty `prs` with `.InvalidParam`):
+  - `pr_cpace_public(prs, sid, is_joiner, my_scalar) -> [u8; 32] fails { SyncError }` — returns `Y_a` (`Initiator`) if `is_joiner` else `Y_b` (`Responder`), wiping the temporary `CpaceState`.
+  - `pr_cpace_confirm(prs, sid, handshake_hash, is_joiner, peer_ya, my_scalar) -> ([u8; 32], [u8; 32]) fails { SyncError }` — returns `(my_mac, expected_peer_mac)` (`(kc_i, kc_r)` for joiner, `(kc_r, kc_i)` for host), wiping `CpaceState`, `isk`, and temporary tags.
 
 ## 6. `pkg/db_broker` (namespace `db_broker`)
 
@@ -797,3 +805,53 @@ Pure-Blood peer-to-peer mesh transport primitives (`caps: []`, `test_caps: []`, 
 
 - `ChunkSender` (`cws_new`, `cws_next_to_send`, `cws_on_ack`, `cws_is_done`) and `ChunkReceiver` (`cwr_new`, `cwr_on_chunk`, `cwr_finish`): enforce `MESH_MIN_CHUNK_SIZE <= chunk_size <= SYNC_WS_CHUNK_MAX` and `total_len <= SYNC_MAX_OBJECT`. Exponential RTO backoff (`250 -> min(rto * 2, 8000)`, reset to `250` on ACK), at most one `cwnd /= 2` per `rto_ms` recovery epoch (`last_loss_ms`), and constant-time BLAKE3 verification on `cwr_finish`.
 - `MeshSession { priv pair: NoiseDatagramPair, selector: PathSelector }` (affine, non-`Copy`): `msess_new(move pair) -> MeshSession fails { MeshError }` validates `NOISE_PATH_DIRECT`/`NOISE_PATH_RELAY` (wiping `pair` on `.InvalidParam`); `msess_remote_static` / `msess_handshake_hash` expose read-only handshake metadata; `msess_send` fails `.Failed` if `active == Direct` with `active_direct == None`; `msess_send`/`msess_recv` map `CryptoError.MessageLimit` to `MeshError.MessageLimit`; `msess_wipe` zeroes `pair` and resets/clears `selector`.
+
+### 7.4 RFC 6455 WebSocket Framing (`ws.blood`, prefix `ws_` — Wave 3c-1, live)
+
+- Pure sans-IO framing (`caps: []`): `WS_MAX_FRAME_PAYLOAD = 65536`, `WS_CLOSE_NORMAL = 1000`, `WS_CLOSE_POLICY = 1008`, `WS_CLOSE_TOO_BIG = 1009`, `WS_CLOSE_THROTTLE = 4029`, `WS_THROTTLE_PREFIX = 0x54`.
+- `WsOpcode { Binary, Close, Ping, Pong }`, `WsFrame { opcode, payload }`.
+- `ws_encode_client_handshake`, `ws_parse_client_handshake`, `ws_encode_server_handshake`, `ws_parse_server_handshake`, `ws_encode_frame`, `ws_decode_frame`, `ws_encode_close`, `ws_decode_close`, `ws_encode_throttle`, `ws_decode_throttle`.
+
+## 8. `apps/deadbolt` (namespace `deadbolt` — Wave 3cd Spine)
+
+CLI binary (`entry: "deadbolt.main"`, `caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]`, zero `ffi:`). Depends on `tls` (`caps: []`, read-only staged); `std.sys.TlsRoots` and `std.sys.Dns` are standard services gated under existing `.Fs` / `.Net` caps in Blood 0.0.4 (no separate `.TlsRoots` or `.Dns` cap keyword).
+
+### 8.1 Multi-Epoch Key Ring (`boot.blood`, `vault_ops.blood`, `recover_ops.blood`, `replay.blood`, `net_merge.blood`)
+
+- `DBBT` v1 `sealed_secrets` plaintext (clean-sheet, CMT-4 sealed under `k_unlock` with header AAD):
+  - Fixed 160-byte prefix (preserving existing field offsets): `device_ed_seed[32] || device_kem_sk[32] || device_noise_sk[32] || k_epoch[32] || genesis_nonce[32]`.
+  - Followed by `u16_le(hist_count)` (`0..=64`, `VO_BOOTSTRAP_MAX_HIST`) and `hist_count * (epoch_id[32] || k_e[32])` (`VO_BOOTSTRAP_HIST_ENTRY_LEN = 64`).
+  - `VO_BOOTSTRAP_MIN_PLAIN_LEN = 162`, `VO_BOOTSTRAP_MAX_BYTES = 8192`. `vo_read_bootstrap` enforces `min_sealed <= sealed_len <= max_sealed` and `(sealed_len - min_sealed) % 64 == 0`.
+- `vo_build_bootstrap_bytes(..., hist_keys: [(db_vault.EpochId, [u8; 32])])`: omits an entry equal to `current_epoch_id` if `ct_eq(k_e, k_epoch)` (fails `.Corrupt` on mismatch), rejects duplicate `epoch_id`s or `hist_count > 64` (`.Corrupt`).
+- `UnlockedVault.epoch_keys: Vec<(db_vault.EpochId, [u8; 32])>` — always begins with `(boot.current_epoch_id, k_epoch)` followed by historical entries verified against `chain[i].key_cmt` (when present in the verified epoch chain) and deduplicated.
+- `vo_epoch_key(u: UnlockedVault, epoch_id: db_vault.EpochId) -> [u8; 32] fails { CliError }` — matches `epoch_id.bytes` with `ct_eq`, else `.NotFound`.
+- `vo_wipe_epoch_keys(mut keys)` and `vo_wipe_unlocked(mut u)` volatile-zero every `k_e` in `epoch_keys`.
+- `vo_init` writes `hist_count = 0` (unlock yields `[(genesis_epoch_id, k_epoch)]`). `rc_recover` writes all prior `chain` epoch IDs (unwrapping each via `rc_try_unwrap_rec_key` or falling back to `k_epoch`).
+- `rp_open_delta_in_keys(u, env_nonce, ct) -> (DeltaEntry, [u8; 32])`, `rp_replay_overviews(sh, u, head)`, `rp_replay_full(sh, u, head)`, `rp_open_merged_detail(u, slot)`, `nm_try_open_delta(u, obj)`, and `nm_merge_deltas(sh, u)` all derive `(k_ov, k_dt)` per delta/pack epoch via `u.epoch_keys` / `vo_epoch_key` and bind `entry.epoch_id` to the opening key's matching `epoch_keys` entry. `cm_compact` re-seals merged multi-delta slots under `u.bootstrap.current_epoch_id`.
+
+### 8.2 WebSocket + TLS 1.3 Adapter (`net_ws.blood`, prefix `nws_`)
+
+- `pub linear struct NwsConn { fd: std.os.Fd, tls_sess: Option<tls.TlsSession>, is_client: bool, rx_buf: std.bytes.Bytes, plain_buf: std.bytes.Bytes, tx_buf: std.bytes.Bytes, closed: bool }`.
+- `nws_connect_ws(host, port, path, use_tls, timeout_ms) -> NwsConn` (`needs { Clock, Dns, Net, Random, Sleep, Time, TlsRoots }`, provides `tls.NativeAes` internally, verifies TLS 1.3 via `tls.TrustStore.system()`).
+- `nws_accept_ws(move fd: std.os.Fd, timeout_ms) -> NwsConn` (`needs { Clock, Net, Sleep }`; closes `fd` on error).
+- `nws_send_binary(mut c, payload: [u8])`, `nws_send_ping(mut c)`, `nws_send_throttle_close(mut c, retry_after_ms, reason)`, `nws_recv_poll(mut c) -> Option<db_mesh.WsFrame>`, `nws_close(move c)`.
+
+### 8.3 Stateless WS Relay & Dual-Path Sync (`net_relay_ws.blood`, prefix `nrw_`)
+
+- `nrw_run_ws_relay(addr_str, timeout_ms)` — zero disk storage, stateless WS signaling & single-destination `RelayFwd`, sends `THROTTLE` + Close `4029` under load.
+- `nrw_sync_via_relay(vault_dir, relay_addr, peer_pk_opt, udp_relay_opt, relay_only, timeout_ms)` — relay-first start, concurrent UDP `Disco` upgrade when `!relay_only`, mid-transfer failover to relay.
+- `nrw_listen_via_relay(vault_dir, relay_addr, udp_listen_opt, udp_relay_opt, timeout_ms)`.
+
+### 8.4 Pairing CLI Workflows (`pair_ops.blood`, prefix `po_`)
+
+- `po_pair_host(vault_dir, listen_str, relay_hint, auto_yes, timeout_ms)`
+- `po_pair_join(vault_dir, uri, peer_str, auto_yes, timeout_ms)`
+- `po_parse_pair_host(args: Vec<str>, vault_in: str)`, `po_parse_pair_join(args: Vec<str>, vault_in: str)`.
+
+### 8.5 Device Management & Handoff Persistence (`device_ops.blood`, prefix `dv_`)
+
+- `DV_HANDOFF_FILE = "handoffs.dbv"`, `dv_handoff_path(root) -> str`.
+- `dv_list_devices(vault_dir)` (zero-KDF listing of active/revoked members).
+- `dv_revoke_device(vault_dir, target_id_hex, node_addr_opt, node_pk_opt, timeout_ms)`.
+- `dv_load_handoff_store(sh) -> db_sync.HandoffStore`, `dv_save_handoff_store(sh, hs)`.
+- `dv_apply_handoff(vault_dir, u, next_epoch, sealed_manifest, pw, sk) -> UnlockedVault`.

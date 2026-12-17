@@ -266,14 +266,43 @@ priv fn rp_materialize_slot(item_id: [u8; 16], move grp: Vec<rp_SlotCand>, inclu
     }
 }
 
-/// Open a packed `ItemOverview` against `epoch_ids[0..=max_idx]` (newest first)
-/// so pre-recovery items carried into a later pack stay decryptable without
-/// re-encrypting details.
+/// Opens a delta envelope across `u.epoch_keys`, binding `entry.epoch_id` to the
+/// matching epoch key, and returns `(entry, k_ov)` (caller must wipe `k_ov`).
+pub fn rp_open_delta_in_keys(
+    u: UnlockedVault,
+    env_nonce: [u8; 24],
+    ct: [u8],
+) -> (db_vault.DeltaEntry, [u8; 32]) fails { CliError } {
+    for ki in 0..u.epoch_keys.len() {
+        let ke: [u8; 32] = u.epoch_keys[ki].1
+        defer db_crypto.wipe_bytes(mut ke)
+        let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(ke)? } catch { _ => fail .Vault }
+        db_crypto.wipe_bytes(mut k_dt)
+        let opened: Option<db_vault.DeltaEntry> = try {
+            Option.Some { value: db_vault.delta_open_envelope(k_ov, env_nonce, ct)? }
+        } catch {
+            err => if err is db_vault.VaultError.Crypto { .. } { Option.None } else { db_crypto.wipe_bytes(mut k_ov); fail .Corrupt }
+        }
+        if opened is Option.Some { value: entry } {
+            let want_opt: Option<[u8; 32]> = try { Option.Some { value: vo_epoch_key(u, entry.epoch_id)? } } catch { err => if err == CliError.NotFound { Option.None } else { db_crypto.wipe_bytes(mut k_ov); fail err } }
+            if want_opt is Option.Some { value: want_ke } {
+                let same: bool = db_crypto.ct_eq(ke, want_ke)
+                db_crypto.wipe_bytes(mut want_ke)
+                if same { return (entry, k_ov) }
+            }
+            db_crypto.wipe_bytes(mut k_ov)
+            fail .Corrupt
+        }
+        db_crypto.wipe_bytes(mut k_ov)
+    }
+    fail .Corrupt
+}
+
+/// Open a packed `ItemOverview` against `u.epoch_ids[0..=max_idx]` (newest first)
+/// using each epoch's key from `vo_epoch_key` so pre-rotation items stay readable.
 priv fn rp_open_overview_in_chain(
-    k_ov: [u8; 32],
+    u: UnlockedVault,
     nonce_ov: [u8; 24],
-    vault_id: db_vault.VaultId,
-    epoch_ids: [db_vault.EpochId],
     max_idx: u64,
     item_id: [u8; 16],
     ct_ov: [u8],
@@ -281,32 +310,34 @@ priv fn rp_open_overview_in_chain(
     let idx: u64 = max_idx + 1u64
     while idx > 0u64 {
         idx -= 1u64
-        let eid = epoch_ids[idx]
+        let eid = u.epoch_ids[idx]
+        let ke_opt: Option<[u8; 32]> = try { Option.Some { value: vo_epoch_key(u, eid)? } } catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
+        let Option.Some { value: ke } = ke_opt else { continue }
+        defer db_crypto.wipe_bytes(mut ke)
+        let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(ke)? } catch { _ => fail .Vault }
+        defer db_crypto.wipe_bytes(mut k_ov)
+        db_crypto.wipe_bytes(mut k_dt)
         let opened: Option<db_vault.ItemOverview> = try {
-            Option.Some { value: db_vault.item_open_overview(k_ov, nonce_ov, vault_id, eid, item_id, ct_ov)? }
+            Option.Some { value: db_vault.item_open_overview(k_ov, nonce_ov, u.bootstrap.vault_id, eid, item_id, ct_ov)? }
         } catch {
             err => if err is db_vault.VaultError.Crypto { .. } { Option.None } else { fail .Corrupt }
         }
-        if opened is Option.Some { value: ov } {
-            return (ov, eid)
-        }
+        if opened is Option.Some { value: ov } { return (ov, eid) }
     }
     fail .Corrupt
 }
 
 priv fn rp_load_pack_slots(
     sh: db_store.StoreHandle,
-    boot: Bootstrap,
-    epoch_ids: [db_vault.EpochId],
+    u: UnlockedVault,
     head: db_store.LocalHead,
-    k_ov: [u8; 32],
     include_full: bool,
     mut ids: Vec<[u8; 16]>,
     mut groups: Vec<Vec<rp_SlotCand>>,
 ) -> u64 needs { std.sys.Fs } fails { CliError } {
-    if head.pack_gen == 0u64 {
-        return 0u64
-    }
+    if head.pack_gen == 0u64 { return 0u64 }
+    let boot = u.bootstrap
+    let epoch_ids: [db_vault.EpochId] = u.epoch_ids.view_of()
     let raw = vo_read_verified_pack_bytes(sh, head)?
     let pack_hash = db_vault.BlobHash { bytes: [0u8; 32] }
     if !include_full {
@@ -320,9 +351,7 @@ priv fn rp_load_pack_slots(
             if pv.len() <= RP_ENV_NONCE_LEN { fail .Corrupt }
             let nonce_ov = hx_copy_24(pv, 0u64)
             let item_id = ov_set.overviews[i].item_id
-            let (ov, eid) = rp_open_overview_in_chain(
-                k_ov, nonce_ov, boot.vault_id, epoch_ids, pack_ei, item_id, pv[RP_ENV_NONCE_LEN..pv.len()],
-            )?
+            let (ov, eid) = rp_open_overview_in_chain(u, nonce_ov, pack_ei, item_id, pv[RP_ENV_NONCE_LEN..pv.len()])?
             if ov.deleted || !db_crypto.ct_eq(ov.item_id, item_id) { fail .Corrupt }
             ids.push(item_id)
             groups.push([rp_SlotCand {
@@ -346,9 +375,7 @@ priv fn rp_load_pack_slots(
         let nonce_ov = hx_copy_24(pv, 0u64)
         let nonce_dt = hx_copy_24(dv, 0u64)
         let item_id = pack.entries[j].item_id
-        let (ov, eid) = rp_open_overview_in_chain(
-            k_ov, nonce_ov, boot.vault_id, epoch_ids, pack_ei, item_id, pv[RP_ENV_NONCE_LEN..pv.len()],
-        )?
+        let (ov, eid) = rp_open_overview_in_chain(u, nonce_ov, pack_ei, item_id, pv[RP_ENV_NONCE_LEN..pv.len()])?
         if ov.deleted || !db_crypto.ct_eq(ov.item_id, item_id) { fail .Corrupt }
         ids.push(item_id)
         groups.push([rp_SlotCand {
@@ -364,18 +391,16 @@ priv fn rp_load_pack_slots(
 
 priv fn rp_replay_internal(
     sh: db_store.StoreHandle,
-    boot: Bootstrap,
-    epoch_chain: [db_vault.EpochManifest],
-    epoch_ids: [db_vault.EpochId],
+    u: UnlockedVault,
     head: db_store.LocalHead,
-    k_ov: [u8; 32],
     include_full: bool,
 ) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
+    let boot = u.bootstrap
+    let epoch_chain: [db_vault.EpochManifest] = u.epoch_chain.view_of()
+    let epoch_ids: [db_vault.EpochId] = u.epoch_ids.view_of()
     let slot_ids: Vec<[u8; 16]> = []
     let slot_groups: Vec<Vec<rp_SlotCand>> = []
-    let min_wal_ei: u64 = rp_load_pack_slots(
-        sh, boot, epoch_ids, head, k_ov, include_full, mut slot_ids, mut slot_groups,
-    )?
+    let min_wal_ei: u64 = rp_load_pack_slots(sh, u, head, include_full, mut slot_ids, mut slot_groups)?
     let records: Vec<Vec<u8>> = vo_read_wal_records(sh, head)?
     let log_idx: db_vault.LogIndex = try { db_vault.log_index_new()? } catch { _ => fail .Vault }
     if head.pack_gen == 0u64 && (head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64) {
@@ -414,11 +439,8 @@ priv fn rp_replay_internal(
         if obj.len() <= RP_ENV_NONCE_LEN { fail .Corrupt }
         let ov_bytes: [u8] = obj.view_of()
         let env_nonce: [u8; 24] = hx_copy_24(ov_bytes, 0u64)
-        let entry: db_vault.DeltaEntry = try {
-            db_vault.delta_open_envelope(k_ov, env_nonce, ov_bytes[RP_ENV_NONCE_LEN..obj.len()])?
-        } catch {
-            _ => fail .Corrupt
-        }
+        let (entry, k_ov) = rp_open_delta_in_keys(u, env_nonce, ov_bytes[RP_ENV_NONCE_LEN..obj.len()])?
+        defer db_crypto.wipe_bytes(mut k_ov)
         let ei: u64 = vo_find_epoch_id(epoch_ids, entry.epoch_id)
         if !rp_wal_epoch_allowed(head, min_wal_ei, ei, epoch_ids.len()) { fail .Corrupt }
         try {
@@ -508,41 +530,37 @@ priv fn rp_replay_internal(
 /// Replay pack overview prefix (never decoding details) plus incremental WAL.
 pub fn rp_replay_overviews(
     sh: db_store.StoreHandle,
-    boot: Bootstrap,
-    epoch_chain: [db_vault.EpochManifest],
-    epoch_ids: [db_vault.EpochId],
+    u: UnlockedVault,
     head: db_store.LocalHead,
-    k_ov: [u8; 32],
 ) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
-    rp_replay_internal(sh, boot, epoch_chain, epoch_ids, head, k_ov, false)?
+    rp_replay_internal(sh, u, head, false)?
 }
 
 /// Replay full pack entries (including sealed overview/detail blobs) plus WAL.
 pub fn rp_replay_full(
     sh: db_store.StoreHandle,
-    boot: Bootstrap,
-    epoch_chain: [db_vault.EpochManifest],
-    epoch_ids: [db_vault.EpochId],
+    u: UnlockedVault,
     head: db_store.LocalHead,
-    k_ov: [u8; 32],
 ) -> rp_Replay needs { std.sys.Fs } fails { CliError } {
-    rp_replay_internal(sh, boot, epoch_chain, epoch_ids, head, k_ov, true)?
+    rp_replay_internal(sh, u, head, true)?
 }
 
-priv fn rp_open_one_detail(
-    k_dt: [u8; 32],
-    vault_id: db_vault.VaultId,
+priv fn rp_open_detail_for_epoch(
+    u: UnlockedVault,
     epoch_id: db_vault.EpochId,
     item_id: [u8; 16],
     nonce_dt: [u8; 24],
     sealed_dt: [u8],
 ) -> db_vault.ItemDetail fails { CliError } {
     if sealed_dt.len() == 0u64 { fail .Corrupt }
+    let ke: [u8; 32] = try { vo_epoch_key(u, epoch_id)? } catch { _ => fail .Corrupt }
+    defer db_crypto.wipe_bytes(mut ke)
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(ke)? } catch { _ => fail .Vault }
+    db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
     try {
-        db_vault.item_open_detail(k_dt, nonce_dt, vault_id, epoch_id, item_id, sealed_dt)?
-    } catch {
-        _ => fail .Corrupt
-    }
+        db_vault.item_open_detail(k_dt, nonce_dt, u.bootstrap.vault_id, epoch_id, item_id, sealed_dt)?
+    } catch { _ => fail .Corrupt }
 }
 
 priv fn rp_clone_mvr(mvr: db_vault.Mvr) -> db_vault.Mvr {
@@ -564,9 +582,9 @@ priv fn rp_has_blob(blobs: [db_vault.BlobRef], hash: db_vault.BlobHash) -> bool 
 }
 
 priv fn rp_open_and_merge_one(
-    mut acc: db_vault.ItemDetail, k_dt: [u8; 32], vault_id: db_vault.VaultId, item_id: [u8; 16], dref: rp_DetailRef,
+    mut acc: db_vault.ItemDetail, u: UnlockedVault, item_id: [u8; 16], dref: rp_DetailRef,
 ) fails { CliError } {
-    let rhs: db_vault.ItemDetail = rp_open_one_detail(k_dt, vault_id, dref.epoch_id, item_id, dref.nonce_dt, dref.sealed_dt.view_of())?
+    let rhs: db_vault.ItemDetail = rp_open_detail_for_epoch(u, dref.epoch_id, item_id, dref.nonce_dt, dref.sealed_dt.view_of())?
     defer io_wipe_detail(mut rhs)
     for fi in 0..rhs.fields.len() {
         let found: u64 = rp_find_field(acc.fields.view_of(), rhs.fields[fi].name)
@@ -593,29 +611,18 @@ priv fn rp_open_and_merge_one(
 /// and `blobs` deduplicated by hash). Performs a single decrypt when only one
 /// `DetailRef` is present and wipes all intermediate plaintexts before returning.
 pub fn rp_open_merged_detail(u: UnlockedVault, slot: rp_ItemSlot) -> db_vault.ItemDetail fails { CliError } {
-    if slot.overview.deleted {
-        fail .NotFound
-    }
-    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
-    db_crypto.wipe_bytes(mut k_ov)
-    defer db_crypto.wipe_bytes(mut k_dt)
+    if slot.overview.deleted { fail .NotFound }
     let count: u64 = slot.delta_details.len()
     if count == 0u64 {
-        return rp_open_one_detail(
-            k_dt, u.bootstrap.vault_id, slot.item_epoch_id, slot.item_id, slot.nonce_dt, slot.sealed_dt.view_of(),
-        )?
+        return rp_open_detail_for_epoch(u, slot.item_epoch_id, slot.item_id, slot.nonce_dt, slot.sealed_dt.view_of())?
     }
     let first_ref = slot.delta_details[0u64]
-    let acc: db_vault.ItemDetail = rp_open_one_detail(
-        k_dt, u.bootstrap.vault_id, first_ref.epoch_id, slot.item_id, first_ref.nonce_dt, first_ref.sealed_dt.view_of(),
-    )?
-    if count == 1u64 {
-        return acc
-    }
+    let acc: db_vault.ItemDetail = rp_open_detail_for_epoch(u, first_ref.epoch_id, slot.item_id, first_ref.nonce_dt, first_ref.sealed_dt.view_of())?
+    if count == 1u64 { return acc }
     errdefer io_wipe_detail(mut acc)
     let i: u64 = 1u64
     while i < count {
-        rp_open_and_merge_one(mut acc, k_dt, u.bootstrap.vault_id, slot.item_id, slot.delta_details[i])?
+        rp_open_and_merge_one(mut acc, u, slot.item_id, slot.delta_details[i])?
         i += 1u64
     }
     acc.fields.sort_by(|a: db_vault.SecretField, b: db_vault.SecretField| -> Ordering {

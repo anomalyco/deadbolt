@@ -770,7 +770,7 @@ test "w2d_edit_conflict_guard_and_resolve" {
         defer db_crypto.wipe_bytes(mut k_dt)
 
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        let replay = rp_replay_full(sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov)?
+        let replay = rp_replay_full(sh, u, head)?
         let slot_idx = rp_find_slot(replay.slots.view_of(), item_id)
         let detail = db_vault.item_open_detail(
             k_dt, replay.slots[slot_idx].nonce_dt, u.bootstrap.vault_id,

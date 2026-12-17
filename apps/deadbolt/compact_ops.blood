@@ -86,9 +86,7 @@ pub fn cm_compact(
         if head.seq == CM_U64_MAX || head.pack_gen == CM_U64_MAX || head.wal_seg == CM_U64_MAX {
             fail .Corrupt
         }
-        let replay: rp_Replay = rp_replay_full(
-            sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov,
-        )?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
 
         let order: Vec<u64> = []
         let i: u64 = 0u64
@@ -114,7 +112,7 @@ pub fn cm_compact(
                 let rv: [u8] = rnd.view_of()
                 let nonce_ov: [u8; 24] = hx_copy_24(rv, 0u64)
                 let nonce_dt: [u8; 24] = hx_copy_24(rv, 24u64)
-                let eid = replay.slots[idx].item_epoch_id
+                let eid = u.bootstrap.current_epoch_id
                 let sealed_ov: Vec<u8> = try {
                     db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, eid, replay.slots[idx].overview)?
                 } catch { _ => fail .Vault }

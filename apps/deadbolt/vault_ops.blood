@@ -9,11 +9,31 @@ pub struct UnlockedVault {
     manifest: db_vault.EpochManifest,
     epoch_chain: Vec<db_vault.EpochManifest>,
     epoch_ids: Vec<db_vault.EpochId>,
+    epoch_keys: Vec<(db_vault.EpochId, [u8; 32])>,
     ed_seed: [u8; 32],
     kem_sk: [u8; 32],
     noise_sk: [u8; 32],
     k_epoch: [u8; 32],
     genesis_nonce: [u8; 32],
+}
+
+pub fn vo_wipe_epoch_keys(mut keys: Vec<(db_vault.EpochId, [u8; 32])>) {
+    let i: u64 = 0u64
+    while i < keys.len() {
+        db_crypto.wipe_bytes(mut keys[i].1)
+        i += 1u64
+    }
+}
+
+pub fn vo_epoch_key(u: UnlockedVault, epoch_id: db_vault.EpochId) -> [u8; 32] fails { CliError } {
+    let i: u64 = 0u64
+    while i < u.epoch_keys.len() {
+        if db_crypto.ct_eq(u.epoch_keys[i].0.bytes, epoch_id.bytes) {
+            return u.epoch_keys[i].1
+        }
+        i += 1u64
+    }
+    fail .NotFound
 }
 
 pub fn vo_wipe_unlocked(mut u: UnlockedVault) {
@@ -22,6 +42,7 @@ pub fn vo_wipe_unlocked(mut u: UnlockedVault) {
     db_crypto.wipe_bytes(mut u.noise_sk)
     db_crypto.wipe_bytes(mut u.k_epoch)
     db_crypto.wipe_bytes(mut u.genesis_nonce)
+    vo_wipe_epoch_keys(mut u.epoch_keys)
 }
 
 pub fn vo_wipe4(mut a: [u8; 32], mut b: [u8; 32], mut c: [u8; 32], mut d: [u8; 32]) {
@@ -204,19 +225,41 @@ pub fn vo_build_bootstrap_bytes(
     dev_noise_sk: [u8; 32],
     k_epoch: [u8; 32],
     genesis_nonce: [u8; 32],
+    hist_keys: [(db_vault.EpochId, [u8; 32])],
 ) -> Vec<u8> fails { CliError } {
     let hdr = bt_build_header(
         vault_id, device_id, genesis_epoch_id, genesis_manifest_hash,
         current_epoch_id, current_manifest_hash, chain_hashes,
         rec_key_id, recovery_pk, device_ed_pk, device_kem_pk, device_noise_pk, salt, kdf, nonce24,
     )?
-    let plain = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_PLAIN_LEN)
+    let kept: Vec<u64> = Vec.with_capacity<u64>(hist_keys.len())
+    for i in 0..hist_keys.len() {
+        let eid = hist_keys[i].0
+        if db_crypto.ct_eq(eid.bytes, current_epoch_id.bytes) {
+            if !db_crypto.ct_eq(hist_keys[i].1, k_epoch) { fail .Corrupt }
+        } else {
+            for j in 0..kept.len() {
+                if db_crypto.ct_eq(hist_keys[kept[j]].0.bytes, eid.bytes) { fail .Corrupt }
+            }
+            kept.push(i)
+        }
+    }
+    let hc: u64 = kept.len()
+    if hc > VO_BOOTSTRAP_MAX_HIST { fail .Corrupt }
+    let plain = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_MIN_PLAIN_LEN + hc * VO_BOOTSTRAP_HIST_ENTRY_LEN)
     defer plain.zeroize()
     plain.push_bytes(dev_ed_seed)
     plain.push_bytes(dev_kem_sk)
     plain.push_bytes(dev_noise_sk)
     plain.push_bytes(k_epoch)
     plain.push_bytes(genesis_nonce)
+    plain.push_byte((hc & 0xffu64).to_u8())
+    plain.push_byte(((hc >> 8u64) & 0xffu64).to_u8())
+    for ki in 0..hc {
+        let idx: u64 = kept[ki]
+        plain.push_bytes(hist_keys[idx].0.bytes)
+        plain.push_bytes(hist_keys[idx].1)
+    }
     let k_unlock = vo_derive_unlock_key(password, salt, kdf, secret_key)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     let sealed = vo_seal_bootstrap_secrets(mut k_unlock, nonce24, hdr.view_of(), plain.view_of())?
@@ -321,10 +364,12 @@ pub fn vo_init(
     try { db_store.store_write_head(init_sh, head)? } catch { err => fail hx_map_store_err(err) }
 
     let chain_hashes: Vec<db_vault.BlobHash> = [manifest_hash]
+    let init_hist: Vec<(db_vault.EpochId, [u8; 32])> = []
     let file_bytes = vo_build_bootstrap_bytes(
         vault_id, dev_id, eid, manifest_hash, eid, manifest_hash, chain_hashes.view_of(),
         rec_key_id, rec_pk, dev_ed_pk, dev_kem_pk, dev_noise_pk, salt, kdf, nonce24,
         pw_buf.view_of(), secret_key, dev_ed_seed, dev_kem_sk, dev_noise_sk, k_epoch, genesis_nonce,
+        init_hist.view_of(),
     )?
     bt_write_file_atomic(boot_path, file_bytes.view_of())?
 
@@ -359,8 +404,13 @@ pub fn vo_unlock(
     } catch { _ => fail .Auth }
     let plain = std.bytes.Bytes.from_vec(move plain_vec)
     defer plain.zeroize()
-    if plain.len() != VO_BOOTSTRAP_PLAIN_LEN { fail .Corrupt }
+    if plain.len() < VO_BOOTSTRAP_MIN_PLAIN_LEN { fail .Corrupt }
     let pv: [u8] = plain.view_of()
+    let hist_count: u64 = pv[160u64].to_u64() | (pv[161u64].to_u64() << 8u64)
+    if hist_count > VO_BOOTSTRAP_MAX_HIST
+        || plain.len() != VO_BOOTSTRAP_MIN_PLAIN_LEN + hist_count * VO_BOOTSTRAP_HIST_ENTRY_LEN {
+        fail .Corrupt
+    }
     let ed_seed = hx_copy_32(pv, 0u64)
     let kem_sk = hx_copy_32(pv, 32u64)
     let noise_sk = hx_copy_32(pv, 64u64)
@@ -379,11 +429,38 @@ pub fn vo_unlock(
     if !db_crypto.ct_eq(cmt, manifest.key_cmt) || !db_crypto.ct_eq(genesis_nonce, manifest.genesis_nonce) {
         fail .Corrupt
     }
+    let epoch_keys: Vec<(db_vault.EpochId, [u8; 32])> = Vec.with_capacity<(db_vault.EpochId, [u8; 32])>(1u64 + hist_count)
+    errdefer vo_wipe_epoch_keys(mut epoch_keys)
+    epoch_keys.push((boot.current_epoch_id, k_epoch))
+    for hi in 0..hist_count {
+        let off: u64 = VO_BOOTSTRAP_MIN_PLAIN_LEN + hi * VO_BOOTSTRAP_HIST_ENTRY_LEN
+        let h_eid = db_vault.EpochId { bytes: hx_copy_32(pv, off) }
+        let h_ke: [u8; 32] = hx_copy_32(pv, off + 32u64)
+        let ok_entry: bool = !db_crypto.ct_eq(h_eid.bytes, boot.current_epoch_id.bytes)
+        for dup_i in 0..epoch_keys.len() {
+            if db_crypto.ct_eq(epoch_keys[dup_i].0.bytes, h_eid.bytes) { ok_entry = false }
+        }
+        if !ok_entry {
+            db_crypto.wipe_bytes(mut h_ke)
+            fail .Corrupt
+        }
+        let ci: u64 = vo_find_epoch_id(ids.view_of(), h_eid)
+        if ci < chain.len() {
+            let h_cmt = try { db_vault.epoch_key_commitment(h_ke)? }
+            catch { _ => { db_crypto.wipe_bytes(mut h_ke); fail .Vault } }
+            if !db_crypto.ct_eq(h_cmt, chain[ci].key_cmt) {
+                db_crypto.wipe_bytes(mut h_ke)
+                fail .Corrupt
+            }
+        }
+        epoch_keys.push((h_eid, h_ke))
+    }
     UnlockedVault {
         bootstrap: boot,
         manifest: manifest,
         epoch_chain: chain,
         epoch_ids: ids,
+        epoch_keys: epoch_keys,
         ed_seed: ed_seed,
         kem_sk: kem_sk,
         noise_sk: noise_sk,
