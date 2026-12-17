@@ -1,0 +1,562 @@
+/// Offline RS(24, 20) child-epoch re-enrollment recovery (`recover`, prefix `rc_`).
+namespace deadbolt;
+
+priv const RC_MANIFEST_MAX_BYTES: u64 = 1_048_576u64
+priv const RC_MAX_CANDIDATES: u64 = 4096u64
+priv const RC_U64_MAX: u64 = 18_446_744_073_709_551_615u64
+
+priv struct RcCandidate {
+    manifest: db_vault.EpochManifest,
+    hash: db_vault.BlobHash,
+    eid: db_vault.EpochId,
+}
+
+@derive(Copy)
+priv struct RcNode {
+    cand_idx: u64,
+    parent_node: Option<u64>,
+    depth: u64,
+}
+
+priv fn rc_is_lower_hex(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn rc_is_epoch_reject(err: db_vault.VaultError) -> bool {
+    err == db_vault.VaultError.InvalidFormat
+        || err == db_vault.VaultError.BadVersion
+        || err == db_vault.VaultError.Unauthorized
+        || err == db_vault.VaultError.MissingParent
+        || err is db_vault.VaultError.Crypto { .. }
+}
+
+priv fn rc_parse_obj_hash(name: str, shard: str) -> Option<db_vault.BlobHash> fails { CliError } {
+    if name.len() != 68u64 || shard.len() != 2u64 {
+        return Option.None
+    }
+    if name.byte(64u64) != 46u8 || name.byte(65u64) != 111u8
+        || name.byte(66u64) != 98u8 || name.byte(67u64) != 106u8 {
+        return Option.None
+    }
+    if name.byte(0u64) != shard.byte(0u64) || name.byte(1u64) != shard.byte(1u64) {
+        return Option.None
+    }
+    let i: u64 = 0u64
+    while i < 64u64 {
+        if !rc_is_lower_hex(name.byte(i)) { return Option.None }
+        i += 1u64
+    }
+    let hex_v: view str = name[0u64..64u64]
+    let hex_s: str = ""
+    hex_s.push(hex_v)
+    let bytes: [u8; 32] = hx_decode_32(hex_s)?
+    Option.Some { value: db_vault.BlobHash { bytes: bytes } }
+}
+
+priv fn rc_scan_candidates(
+    sh: db_store.StoreHandle,
+    rec_pk: [u8; 32],
+) -> Vec<RcCandidate> needs { std.sys.Fs } fails { CliError } {
+    let objects_dir = hx_join_path(sh.root, "objects")
+    let shards: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(objects_dir)?
+    } catch {
+        err => fail bt_map_io(err)
+    }
+    let cands: Vec<RcCandidate> = []
+    let si: u64 = 0u64
+    while si < shards.len() {
+        if shards[si].kind is std.sys.FileKind.Dir
+            && shards[si].name.len() == 2u64
+            && rc_is_lower_hex(shards[si].name.byte(0u64))
+            && rc_is_lower_hex(shards[si].name.byte(1u64)) {
+            let shard_dir = hx_join_path(objects_dir, shards[si].name)
+            let files: Vec<std.sys.DirEntry> = try {
+                std.sys.Fs.list(shard_dir)?
+            } catch {
+                err => fail bt_map_io(err)
+            }
+            let fi: u64 = 0u64
+            while fi < files.len() {
+                if files[fi].kind is std.sys.FileKind.File {
+                    if rc_parse_obj_hash(files[fi].name, shards[si].name)? is Option.Some { value: h } {
+                        let dup: bool = false
+                        for ci in 0..cands.len() {
+                            if cands[ci].hash == h { dup = true; break }
+                        }
+                        if !dup {
+                            let fpath = hx_join_path(shard_dir, files[fi].name)
+                            let raw_opt: Option<Vec<u8>> = try {
+                                Option.Some { value: bt_read_file_bounded(fpath, RC_MANIFEST_MAX_BYTES)? }
+                            } catch {
+                                err => if err == CliError.NotFound || err == CliError.Corrupt {
+                                    Option.None
+                                } else {
+                                    fail err
+                                }
+                            }
+                            if raw_opt is Option.Some { value: raw } {
+                                let got = try { db_crypto.blake3_hash(raw.view_of())? } catch { _ => fail .Crypto }
+                                if db_crypto.ct_eq(got, h.bytes) {
+                                    let man_opt: Option<db_vault.EpochManifest> = try {
+                                        Option.Some { value: bt_decode_manifest(raw.view_of())? }
+                                    } catch {
+                                        err => if err == CliError.Corrupt { Option.None } else { fail err }
+                                    }
+                                    if man_opt is Option.Some { value: m } {
+                                        if m.version == db_vault.VAULT_VERSION {
+                                            let want_vid = try {
+                                                db_vault.vault_id_from_recovery(rec_pk, m.genesis_nonce)?
+                                            } catch { _ => fail .Vault }
+                                            if m.vault_id == want_vid {
+                                                if cands.len() >= RC_MAX_CANDIDATES { fail .Corrupt }
+                                                let eid = try { db_vault.epoch_id(m)? } catch { _ => fail .Vault }
+                                                cands.push(RcCandidate { manifest: m, hash: h, eid: eid })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                fi += 1u64
+            }
+        }
+        si += 1u64
+    }
+    cands
+}
+
+priv fn rc_is_valid_genesis(
+    m: db_vault.EpochManifest,
+    rec_pk: [u8; 32],
+    rec_dev_id: db_vault.DeviceId,
+    rec_kem_pk: [u8; 32],
+) -> bool fails { CliError } {
+    if m.seq != 0u64 || m.signer != rec_dev_id { return false }
+    let ok: bool = try {
+        db_vault.epoch_verify_genesis(m, rec_pk)?
+        true
+    } catch {
+        err => if rc_is_epoch_reject(err) { false } else { fail .Vault }
+    }
+    if !ok { return false }
+    for i in 0..m.members.len() {
+        let rec = m.members[i]
+        if rec.active
+            && rec.role == db_vault.MemberRole.RecoveryRoot
+            && rec.device_id == rec_dev_id
+            && db_crypto.ct_eq(rec.ed_pk, rec_pk)
+            && db_crypto.ct_eq(rec.kem_lr_pk, rec_kem_pk) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn rc_has_rec_wrap(m: db_vault.EpochManifest, rec_dev_id: db_vault.DeviceId) -> bool {
+    for i in 0..m.wrapped_keys.len() {
+        if m.wrapped_keys[i].device_id == rec_dev_id { return true }
+    }
+    false
+}
+
+priv fn rc_find_best_chain(
+    cands: [RcCandidate],
+    rec_pk: [u8; 32],
+    rec_dev_id: db_vault.DeviceId,
+    rec_kem_pk: [u8; 32],
+) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>, Vec<db_vault.BlobHash>) fails { CliError } {
+    let gen_idx: u64 = cands.len()
+    for i in 0..cands.len() {
+        if rc_is_valid_genesis(cands[i].manifest, rec_pk, rec_dev_id, rec_kem_pk)? {
+            if gen_idx < cands.len() { fail .Corrupt }
+            gen_idx = i
+        }
+    }
+    if gen_idx == cands.len() { fail .NotFound }
+
+    let nodes: Vec<RcNode> = [RcNode { cand_idx: gen_idx, parent_node: Option.None, depth: 0u64 }]
+    let seq: u64 = 1u64
+    while seq <= VO_BOOTSTRAP_MAX_EPOCHS {
+        let added: bool = false
+        for ci in 0..cands.len() {
+            if cands[ci].manifest.seq == seq {
+                let already: bool = false
+                for ni in 0..nodes.len() {
+                    if nodes[ni].cand_idx == ci { already = true; break }
+                }
+                if !already {
+                    let parent_opt: Option<u64> = Option.None
+                    for ni in 0..nodes.len() {
+                        if nodes[ni].depth == seq - 1u64 {
+                            let ok: bool = try {
+                                db_vault.epoch_verify_child(cands[ci].manifest, cands[nodes[ni].cand_idx].manifest)?
+                                true
+                            } catch {
+                                err => if rc_is_epoch_reject(err) { false } else { fail .Vault }
+                            }
+                            if ok {
+                                parent_opt = Option.Some { value: ni }
+                                break
+                            }
+                        }
+                    }
+                    if parent_opt is Option.Some { value: pni } {
+                        if seq >= VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+                        nodes.push(RcNode { cand_idx: ci, parent_node: Option.Some { value: pni }, depth: seq })
+                        added = true
+                    }
+                }
+            }
+        }
+        if !added { break }
+        seq += 1u64
+    }
+
+    let best: u64 = 0u64
+    let ni: u64 = 1u64
+    while ni < nodes.len() {
+        let cand_better: bool = if nodes[ni].depth > nodes[best].depth {
+            true
+        } else if nodes[ni].depth == nodes[best].depth {
+            let nw = rc_has_rec_wrap(cands[nodes[ni].cand_idx].manifest, rec_dev_id)
+            let bw = rc_has_rec_wrap(cands[nodes[best].cand_idx].manifest, rec_dev_id)
+            if nw && !bw {
+                true
+            } else if nw == bw {
+                hx_cmp_bytes32(cands[nodes[ni].cand_idx].eid.bytes, cands[nodes[best].cand_idx].eid.bytes) < 0
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+        if cand_better { best = ni }
+        ni += 1u64
+    }
+    if nodes[best].depth + 1u64 >= VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+
+    let rev: Vec<u64> = []
+    let cur: Option<u64> = Option.Some { value: best }
+    while cur is Option.Some { value: idx } {
+        rev.push(nodes[idx].cand_idx)
+        cur = nodes[idx].parent_node
+    }
+    let k: u64 = rev.len()
+    let chain: Vec<db_vault.EpochManifest> = Vec.with_capacity<db_vault.EpochManifest>(k)
+    let ids: Vec<db_vault.EpochId> = Vec.with_capacity<db_vault.EpochId>(k)
+    let hashes: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(k)
+    let ri: u64 = k
+    while ri > 0u64 {
+        ri -= 1u64
+        let ci: u64 = rev[ri]
+        chain.push(bt_clone_manifest(cands[ci].manifest))
+        ids.push(cands[ci].eid)
+        hashes.push(cands[ci].hash)
+    }
+    (chain, ids, hashes)
+}
+
+priv fn rc_unwrap_rec_key(
+    latest: db_vault.EpochManifest,
+    rec_dev_id: db_vault.DeviceId,
+    rec_kem_sk: [u8; 32],
+) -> [u8; 32] fails { CliError } {
+    for i in 0..latest.wrapped_keys.len() {
+        if latest.wrapped_keys[i].device_id == rec_dev_id {
+            let k_e = try {
+                db_vault.epoch_unwrap_key_verified(latest, latest.wrapped_keys[i], rec_kem_sk)?
+            } catch {
+                _ => fail .Auth
+            }
+            return k_e
+        }
+    }
+    fail .Auth
+}
+
+priv fn rc_parse_head_name(name: str) -> Option<u64> fails { CliError } {
+    let n: u64 = name.len()
+    if n < 13u64 { return Option.None }
+    if name.byte(0u64) != 104u8 || name.byte(1u64) != 101u8 || name.byte(2u64) != 97u8
+        || name.byte(3u64) != 100u8 || name.byte(4u64) != 45u8 {
+        return Option.None
+    }
+    let s: u64 = n - 7u64
+    if name.byte(s) != 46u8 || name.byte(s + 1u64) != 115u8 || name.byte(s + 2u64) != 105u8
+        || name.byte(s + 3u64) != 103u8 || name.byte(s + 4u64) != 110u8
+        || name.byte(s + 5u64) != 101u8 || name.byte(s + 6u64) != 100u8 {
+        return Option.None
+    }
+    if s - 5u64 > 1u64 && name.byte(5u64) == 48u8 { return Option.None }
+    let digits_v: view str = name[5u64..s]
+    let digits: str = ""
+    digits.push(digits_v)
+    try { Option.Some { value: hx_parse_u64(digits)? } } catch { err => if err == CliError.Usage { Option.None } else { fail err } }
+}
+
+priv fn rc_sort_desc(mut seqs: Vec<u64>) {
+    let i: u64 = 1u64
+    while i < seqs.len() {
+        let key: u64 = seqs[i]
+        let j: u64 = i
+        while j > 0u64 && seqs[j - 1u64] < key {
+            seqs[j] = seqs[j - 1u64]
+            j -= 1u64
+        }
+        seqs[j] = key
+        i += 1u64
+    }
+}
+
+priv fn rc_load_latest_head(
+    sh: db_store.StoreHandle,
+    vault_id: db_vault.VaultId,
+    latest: db_vault.EpochManifest,
+    chain_ids: [db_vault.EpochId],
+) -> db_store.LocalHead needs { std.sys.Fs } fails { CliError } {
+    let heads_dir = hx_join_path(sh.root, "heads")
+    let entries = try { std.sys.Fs.list(heads_dir)? } catch { err => fail bt_map_io(err) }
+    let seqs: Vec<u64> = []
+    for e in entries {
+        if e.kind is std.sys.FileKind.File {
+            if rc_parse_head_name(e.name)? is Option.Some { value: fseq } {
+                seqs.push(fseq)
+            }
+        }
+    }
+    rc_sort_desc(mut seqs)
+    for i in 0..seqs.len() {
+        let fseq: u64 = seqs[i]
+        let raw_opt: Option<Vec<u8>> = try {
+            Option.Some { value: bt_read_file_bounded(db_store.head_path(sh.root, fseq), db_store.HEAD_MAX_BYTES)? }
+        } catch {
+            err => if err == CliError.NotFound || err == CliError.Corrupt { Option.None } else { fail err }
+        }
+        if raw_opt is Option.Some { value: raw } {
+            let h_opt: Option<db_store.LocalHead> = try {
+                Option.Some { value: db_store.head_decode(raw.view_of())? }
+            } catch {
+                err => if err == db_store.StoreError.Corrupt || err == db_store.StoreError.Truncated
+                    || err == db_store.StoreError.BadVersion {
+                    Option.None
+                } else {
+                    fail hx_map_store_err(err)
+                }
+            }
+            if h_opt is Option.Some { value: h } {
+                let pack_ok: bool = h.pack_gen > 0u64 || db_crypto.ct_eq(h.pack_digest, [0u8; 32])
+                if h.seq == fseq && h.vault_id == vault_id && pack_ok
+                    && vo_find_epoch_id(chain_ids, h.epoch_id) < chain_ids.len() {
+                    let verified: bool = try {
+                        db_store.head_verify_in_epoch(h, latest)?
+                        true
+                    } catch {
+                        err => if err == db_store.StoreError.BadSignature || err == db_store.StoreError.BadVersion
+                            || err == db_store.StoreError.Corrupt {
+                            false
+                        } else {
+                            fail hx_map_store_err(err)
+                        }
+                    }
+                    if verified { return move h }
+                }
+            }
+        }
+    }
+    fail .Corrupt
+}
+
+priv fn rc_sort_members(mut members: Vec<db_vault.DeviceRecord>) {
+    let i: u64 = 1u64
+    while i < members.len() {
+        let key = members[i]
+        let j: u64 = i
+        while j > 0u64 && hx_cmp_bytes32(members[j - 1u64].device_id.bytes, key.device_id.bytes) > 0 {
+            members[j] = members[j - 1u64]
+            j -= 1u64
+        }
+        members[j] = key
+        i += 1u64
+    }
+}
+
+pub fn rc_recover(
+    vault_dir: str,
+    words_str: str,
+    move password: Vec<u8>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(move password)
+    defer pw_buf.zeroize()
+    let sh = vo_store_handle(vault_dir)?
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let (cw, erasures) = io_parse_recovery_words(words_str)?
+    defer hx_wipe_u16(mut cw)
+    let decoded: db_vault.RsDecoded = try {
+        db_vault.rec_rs_decode(cw, erasures)?
+    } catch {
+        err => if err == db_vault.VaultError.InvalidParam { fail .Usage } else { fail .Auth }
+    }
+    defer hx_wipe_u16(mut decoded.data)
+    defer hx_wipe_u16(mut decoded.codeword)
+    let corrected: u64 = decoded.errors_corrected.to_u64() + decoded.erasures_corrected.to_u64()
+    let root: db_vault.RecoveryRoot = try {
+        db_vault.rec_unpack_root(decoded.data)?
+    } catch {
+        _ => fail .Auth
+    }
+    defer db_crypto.wipe_bytes(mut root.entropy)
+    if root.header != db_vault.VAULT_VERSION { fail .Auth }
+
+    let obj_st = bt_stat_opt(std.path.OsPath.from_str(hx_join_path(sh.root, "objects")))?
+    let Option.Some { value: ost } = obj_st else { fail .NotFound }
+    if !(ost.kind is std.sys.FileKind.Dir) { fail .Corrupt }
+
+    let rec_seed = try { db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, root.entropy)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut rec_seed)
+    let rec_kem_sk = try { db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, root.entropy)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut rec_kem_sk)
+    let rec_pk = db_crypto.ed25519_public(rec_seed)
+    let rec_kem_pk = db_crypto.x25519_public(rec_kem_sk)
+    let rec_dev_id = try {
+        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, rec_pk, rec_kem_pk)?
+    } catch { _ => fail .Vault }
+    let rec_key_id = try { db_vault.recovery_key_id(root.entropy)? } catch { _ => fail .Vault }
+    let kdf = vo_select_kdf()
+
+    let out_vid: [u8; 32] = [0u8; 32]
+    let out_did: [u8; 32] = [0u8; 32]
+    let out_sk: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut out_sk)
+    let new_epoch_seq: u64 = 0u64
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let cands = rc_scan_candidates(sh, rec_pk)?
+        let (chain, ids, chain_hashes) = rc_find_best_chain(cands.view_of(), rec_pk, rec_dev_id, rec_kem_pk)?
+        let k_prev: u64 = chain.len()
+        let latest = bt_clone_manifest(chain[k_prev - 1u64])
+        let latest_eid = ids[k_prev - 1u64]
+        let gen_eid = ids[0u64]
+        let gen_mh = chain_hashes[0u64]
+        if latest.seq == RC_U64_MAX { fail .Corrupt }
+
+        let k_epoch = rc_unwrap_rec_key(latest, rec_dev_id, rec_kem_sk)?
+        defer db_crypto.wipe_bytes(mut k_epoch)
+        let prev_head = rc_load_latest_head(sh, latest.vault_id, latest, ids.view_of())?
+        if prev_head.seq == RC_U64_MAX { fail .Corrupt }
+
+        // 136 bytes: salt(16) + secret_key(32) + new_ed_seed(32) + new_kem_sk(32) + nonce24(24).
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(136u64)?)
+        defer rnd.zeroize()
+        let rv: [u8] = rnd.view_of()
+        let salt = hx_copy_16(rv, 0u64)
+        let secret_key = hx_copy_32(rv, 16u64)
+        let new_ed_seed = hx_copy_32(rv, 48u64)
+        let new_kem_sk = hx_copy_32(rv, 80u64)
+        let nonce24 = hx_copy_24(rv, 112u64)
+        let genesis_nonce = latest.genesis_nonce
+        defer vo_wipe4(mut secret_key, mut new_ed_seed, mut new_kem_sk, mut genesis_nonce)
+
+        let new_ed_pk = db_crypto.ed25519_public(new_ed_seed)
+        let new_kem_pk = db_crypto.x25519_public(new_kem_sk)
+        let new_dev_id = try {
+            db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, new_ed_pk, new_kem_pk)?
+        } catch { _ => fail .Vault }
+        let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(latest.members.len() + 1u64)
+        for mi in 0..latest.members.len() {
+            if latest.members[mi].device_id == new_dev_id { fail .Crypto }
+            members.push(latest.members[mi])
+        }
+        members.push(db_vault.DeviceRecord {
+            device_id: new_dev_id,
+            role: db_vault.MemberRole.Admin,
+            ed_pk: new_ed_pk,
+            kem_lr_pk: new_kem_pk,
+            active: true,
+        })
+        rc_sort_members(mut members)
+
+        let n_active: u64 = 0u64
+        for mi in 0..members.len() {
+            if members[mi].active { n_active += 1u64 }
+        }
+        let ikm_buf = std.bytes.Bytes.from_vec(hx_rand_bytes(n_active * 32u64)?)
+        defer ikm_buf.zeroize()
+        let iv: [u8] = ikm_buf.view_of()
+
+        let key_cmt = try { db_vault.epoch_key_commitment(k_epoch)? } catch { _ => fail .Vault }
+        new_epoch_seq = latest.seq + 1u64
+        let child = db_vault.EpochManifest {
+            version: db_vault.VAULT_VERSION,
+            vault_id: latest.vault_id,
+            genesis_nonce: genesis_nonce,
+            seq: new_epoch_seq,
+            parents: [latest_eid],
+            members: members,
+            key_cmt: key_cmt,
+            wrapped_keys: [],
+            signer: rec_dev_id,
+            sig: [0u8; 64],
+        }
+        let new_eid = try { db_vault.epoch_id(child)? } catch { _ => fail .Vault }
+        let active_i: u64 = 0u64
+        for mi in 0..child.members.len() {
+            if child.members[mi].active {
+                let rec = child.members[mi]
+                let wrapped = try {
+                    db_vault.epoch_wrap_key_x25519(
+                        latest.vault_id, new_eid, rec.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT,
+                        rec.kem_lr_pk, k_epoch, iv[active_i * 32u64..(active_i + 1u64) * 32u64],
+                    )?
+                } catch { _ => fail .Vault }
+                child.wrapped_keys.push(wrapped)
+                active_i += 1u64
+            }
+        }
+        try { db_vault.epoch_sign(mut child, rec_seed)? } catch { _ => fail .Vault }
+        try { db_vault.epoch_verify_child(child, latest)? } catch { _ => fail .Vault }
+
+        let child_bytes = bt_encode_manifest(child)?
+        let child_hash = try {
+            db_store.store_put_object(sh, child_bytes.view_of())?
+        } catch { err => fail hx_map_store_err(err) }
+        chain_hashes.push(child_hash)
+
+        let new_head = db_store.LocalHead {
+            version: db_store.STORE_VERSION,
+            vault_id: latest.vault_id,
+            seq: prev_head.seq + 1u64,
+            epoch_id: new_eid,
+            pack_gen: prev_head.pack_gen,
+            pack_digest: prev_head.pack_digest,
+            wal_seg: prev_head.wal_seg,
+            wal_offset: prev_head.wal_offset,
+            tips: prev_head.tips.clone(),
+            signer: new_dev_id,
+            sig: [0u8; 64],
+        }
+        try { db_store.head_sign(mut new_head, new_ed_seed)? } catch { err => fail hx_map_store_err(err) }
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
+
+        let boot_bytes = vo_build_bootstrap_bytes(
+            latest.vault_id, new_dev_id, gen_eid, gen_mh, new_eid, child_hash, chain_hashes.view_of(),
+            rec_key_id, rec_pk, new_ed_pk, new_kem_pk, salt, kdf, nonce24,
+            pw_buf.view_of(), secret_key, new_ed_seed, new_kem_sk, k_epoch, genesis_nonce,
+        )?
+        bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+
+        out_vid = latest.vault_id.bytes
+        out_did = new_dev_id.bytes
+        out_sk = secret_key
+    }
+    vo_unlock_vault(move lock_fd)?
+
+    let vid_hex = hx_encode(out_vid)
+    let did_hex = hx_encode(out_did)
+    let sk_hex = hx_encode(out_sk)
+    hx_write_out("recovered (epoch_seq=$new_epoch_seq corrected=$corrected)\nvault_id: $vid_hex\ndevice_id: $did_hex\nsecret_key: $sk_hex\n")?
+}

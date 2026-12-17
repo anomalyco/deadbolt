@@ -1,0 +1,497 @@
+/// Power-loss crash consistency and fault-injection tests for `db_store` (prefix `crt_`).
+/// Exercises `std.sim.SimDisk`, `std.sys.SimFs`, and `std.sim.sim_fs_cut_sweep` across every
+/// mutating filesystem boundary plus `EIO` / `ENOSPC` fault injection.
+namespace db_store;
+
+priv const CRT_SEED: [u8; 32] = [0x5au8; 32]
+priv const CRT_ROOT: str = "/crt"
+priv const CRT_F_OPEN: u8 = 1u8
+priv const CRT_F_STAT: u8 = 2u8
+priv const CRT_F_READ: u8 = 3u8
+
+priv fn crt_io_fail(code: i32, path: str) -> std.sys.IoError {
+    std.sys.io(std.sys.IoKind.Other { code }, path)
+}
+
+priv fn crt_map_err(err: StoreError) -> std.sys.IoError {
+    crt_io_fail(if err == StoreError.Io { std.os.EIO } else { 1i32 }, "store")
+}
+
+priv fn crt_pk() -> [u8; 32] {
+    db_crypto.ed25519_public(CRT_SEED)
+}
+
+priv fn crt_obj(step: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i: u64 in 0u64..len {
+        out.push(((step * 31u64 + i * 7u64 + 13u64) & 0xffu64).to_u8())
+    }
+    out
+}
+
+priv fn crt_blob_hash(data: [u8]) -> db_vault.BlobHash fails { StoreError } {
+    let digest: [u8; 32] = try { db_crypto.blake3_hash(data)? } catch { _ => fail StoreError.Crypto }
+    db_vault.BlobHash { bytes: digest }
+}
+
+priv fn crt_pack1() -> PackFile {
+    PackFile {
+        version: STORE_VERSION,
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] },
+        epoch_id: db_vault.EpochId { bytes: [0x22u8; 32] },
+        pack_gen: 1u64,
+        entries: [
+            PackEntry { item_id: [0x01u8; 16], sealed_overview: [0x10u8, 0x20u8, 0x30u8], sealed_detail: [0x40u8, 0x50u8, 0x60u8, 0x70u8] },
+            PackEntry { item_id: [0x02u8; 16], sealed_overview: [0xa1u8, 0xb2u8], sealed_detail: [0xc3u8, 0xd4u8, 0xe5u8] },
+        ],
+    }
+}
+
+priv fn crt_pack_digest(pack: PackFile) -> [u8; 32] fails { StoreError } {
+    let raw: Vec<u8> = pack_encode(pack)?
+    try { db_crypto.blake3_hash(raw.view_of())? } catch { _ => fail StoreError.Crypto }
+}
+
+priv fn crt_signed_head(
+    seq: u64,
+    pack_gen: u64,
+    pack_digest: [u8; 32],
+    wal_offset: u64,
+    tips: Vec<db_vault.BlobHash>,
+) -> LocalHead fails { StoreError } {
+    let head: LocalHead = LocalHead {
+        version: STORE_VERSION,
+        vault_id: db_vault.VaultId { bytes: [0x11u8; 32] },
+        seq,
+        epoch_id: db_vault.EpochId { bytes: [0x22u8; 32] },
+        pack_gen,
+        pack_digest,
+        wal_seg: 0u64,
+        wal_offset,
+        tips: tips.clone(),
+        signer: db_vault.DeviceId { bytes: [0x33u8; 32] },
+        sig: [0u8; 64],
+    }
+    head_sign(mut head, CRT_SEED)?
+    head
+}
+
+priv fn crt_commit_step1(sh: StoreHandle) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let obj1: Vec<u8> = crt_obj(1u64, 48u64)
+    let h1: db_vault.BlobHash = store_put_object(sh, obj1.view_of())?
+    let off1: u64 = store_append_wal(sh, 0u64, h1.bytes)?
+    store_write_head(sh, crt_signed_head(1u64, 0u64, [0u8; 32], off1, [h1])?)?
+    off1
+}
+
+priv fn crt_check_step1_state(sh: StoreHandle) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let obj1: Vec<u8> = crt_obj(1u64, 48u64)
+    let h1: db_vault.BlobHash = crt_blob_hash(obj1.view_of())?
+    let got: Vec<u8> = store_get_object(sh, h1)?
+    if !std.bytes.eq(got.view_of(), obj1.view_of()) {
+        return false
+    }
+    let scan: WalScanResult = store_read_wal(sh, 0u64)?
+    !scan.truncated && scan.records.len() == 1u64 && std.bytes.eq(scan.records[0u64].view_of(), h1.bytes)
+}
+
+priv fn crt_truncate_wal_if_tail(
+    sh: StoreHandle,
+    seg: u64,
+    valid_offset: u64,
+) needs { std.sys.Fs } fails { StoreError } {
+    let present: bool = try { std.sys.Fs.exists(wal_path(sh.root, seg))? } catch { _ => fail StoreError.Io }
+    if present {
+        let scan: WalScanResult = store_read_wal(sh, seg)?
+        if scan.truncated || scan.valid_offset > valid_offset {
+            store_truncate_wal(sh, seg, valid_offset)?
+        }
+    }
+}
+
+priv fn crt_verify_obj_wal_head() -> bool needs { std.sys.Fs } fails { StoreError } {
+    let sh: StoreHandle = StoreHandle { root: CRT_ROOT }
+    let Option.Some { value: head } = store_load_latest_head(sh, crt_pk())? else { return false }
+    if head.seq == 1u64 {
+        return crt_check_step1_state(sh)?
+    }
+    if head.seq != 0u64 || head.wal_offset != 0u64 {
+        return false
+    }
+    crt_truncate_wal_if_tail(sh, 0u64, 0u64)?
+    let off1: u64 = crt_commit_step1(sh)?
+    let Option.Some { value: after } = store_load_latest_head(sh, crt_pk())? else { return false }
+    after.seq == 1u64 && after.wal_offset == off1 && crt_check_step1_state(sh)?
+}
+
+priv fn crt_pack_matches(a: PackFile, b: PackFile) -> bool fails { StoreError } {
+    let ea: Vec<u8> = pack_encode(a)?
+    let eb: Vec<u8> = pack_encode(b)?
+    std.bytes.eq(ea.view_of(), eb.view_of())
+}
+
+priv fn crt_verify_pack_head() -> bool needs { std.sys.Fs } fails { StoreError } {
+    let sh: StoreHandle = StoreHandle { root: CRT_ROOT }
+    let pack1: PackFile = crt_pack1()
+    let pd: [u8; 32] = crt_pack_digest(pack1)?
+    let Option.Some { value: head } = store_load_latest_head(sh, crt_pk())? else { return false }
+    if head.seq == 2u64 {
+        return head.pack_gen == 1u64
+            && db_crypto.ct_eq(head.pack_digest, pd)
+            && crt_pack_matches(store_read_pack(sh, 1u64)?, pack1)?
+            && crt_check_step1_state(sh)?
+    }
+    if head.seq != 1u64 {
+        return false
+    }
+    // `store_write_pack` is write-once: if `gen-1.pack` already landed before `head-2`, retry sees
+    // `.AlreadyExists` and must decode cleanly; otherwise retry must succeed (never `.AlreadyExists`).
+    let pack_existed: bool = try { std.sys.Fs.exists(pack_path(sh.root, 1u64))? } catch { _ => fail StoreError.Io }
+    let wrote: bool = try {
+        store_write_pack(sh, pack1)?
+        true
+    } catch {
+        err => if err == StoreError.AlreadyExists && pack_existed { false } else { fail err }
+    }
+    if !wrote && !crt_pack_matches(store_read_pack(sh, 1u64)?, pack1)? {
+        return false
+    }
+    store_write_head(sh, crt_signed_head(2u64, 1u64, pd, head.wal_offset, head.tips)?)?
+    let Option.Some { value: after } = store_load_latest_head(sh, crt_pk())? else { return false }
+    after.seq == 2u64
+        && after.pack_gen == 1u64
+        && db_crypto.ct_eq(after.pack_digest, pd)
+        && crt_pack_matches(store_read_pack(sh, 1u64)?, pack1)?
+        && crt_check_step1_state(sh)?
+}
+
+priv layer crt_ObjWalTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        try {
+            let sh: StoreHandle = store_init(CRT_ROOT)?
+            store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+        } catch { err => fail crt_map_err(err) }
+    }
+    fn run() fails { std.sys.IoError } {
+        try { let _ = crt_commit_step1(StoreHandle { root: CRT_ROOT })? } catch { err => fail crt_map_err(err) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try { crt_verify_obj_wal_head()? } catch { err => fail crt_map_err(err) }
+    }
+}
+
+priv layer crt_PackHeadTarget: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        try {
+            let sh: StoreHandle = store_init(CRT_ROOT)?
+            store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+            let _ = crt_commit_step1(sh)?
+        } catch { err => fail crt_map_err(err) }
+    }
+    fn run() fails { std.sys.IoError } {
+        try {
+            let sh: StoreHandle = StoreHandle { root: CRT_ROOT }
+            let Option.Some { value: h1 } = store_load_latest_head(sh, crt_pk())? else { fail StoreError.NotFound }
+            let pack1: PackFile = crt_pack1()
+            let pd: [u8; 32] = crt_pack_digest(pack1)?
+            store_write_pack(sh, pack1)?
+            store_write_head(sh, crt_signed_head(2u64, 1u64, pd, h1.wal_offset, h1.tips)?)?
+        } catch { err => fail crt_map_err(err) }
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        try { crt_verify_pack_head()? } catch { err => fail crt_map_err(err) }
+    }
+}
+
+priv struct crt_FaultCfg {
+    kind: u8,
+    path: str,
+    read_fd: i32,
+    partial_errno: i32,
+    ops: u64,
+}
+
+priv service crt_FaultCtl {
+    fn clear();
+    fn arm_path(kind: u8, path: str);
+    fn arm_partial(errno: i32);
+    fn hit_path(kind: u8, path: str) -> bool;
+    fn track_open(path: str, raw: i32);
+    fn hit_read(fd: i32) -> bool;
+    fn drop_fd(fd: i32);
+    fn take_partial() -> i32;
+    fn bump_ops();
+    fn reset_ops();
+    fn ops() -> u64;
+}
+
+priv layer crt_FaultCtlLive: crt_FaultCtl {
+    let state: std.sync.Shared<std.sync.Mutex<crt_FaultCfg>> =
+        std.sync.Shared.new_mutex<crt_FaultCfg>(crt_FaultCfg { kind: 0u8, path: "", read_fd: -1i32, partial_errno: 0i32, ops: 0u64 });
+    fn clear() {
+        state.with_mutex(|mut s: crt_FaultCfg| { s.kind = 0u8; s.path = ""; s.read_fd = -1i32; s.partial_errno = 0i32 })
+    }
+    fn arm_path(kind: u8, path: str) {
+        state.with_mutex(|mut s: crt_FaultCfg| { s.kind = kind; s.path = path.clone(); s.read_fd = -1i32 })
+    }
+    fn arm_partial(errno: i32) {
+        state.with_mutex(|mut s: crt_FaultCfg| { s.partial_errno = errno })
+    }
+    fn hit_path(kind: u8, path: str) -> bool {
+        state.with_mutex(|mut s: crt_FaultCfg| -> bool { s.kind == kind && s.path.len() > 0u64 && s.path == path })
+    }
+    fn track_open(path: str, raw: i32) {
+        state.with_mutex(|mut s: crt_FaultCfg| { if s.kind == CRT_F_READ && s.path == path { s.read_fd = raw } })
+    }
+    fn hit_read(fd: i32) -> bool {
+        state.with_mutex(|mut s: crt_FaultCfg| -> bool { s.read_fd >= 0i32 && s.read_fd == fd })
+    }
+    fn drop_fd(fd: i32) {
+        state.with_mutex(|mut s: crt_FaultCfg| { if s.read_fd == fd { s.read_fd = -1i32 } })
+    }
+    fn take_partial() -> i32 {
+        state.with_mutex(|mut s: crt_FaultCfg| -> i32 { let v: i32 = s.partial_errno; s.partial_errno = 0i32; v })
+    }
+    fn bump_ops() { state.with_mutex(|mut s: crt_FaultCfg| { s.ops += 1u64 }) }
+    fn reset_ops() { state.with_mutex(|mut s: crt_FaultCfg| { s.ops = 0u64 }) }
+    fn ops() -> u64 { state.with_mutex(|mut s: crt_FaultCfg| -> u64 { s.ops }) }
+}
+
+priv layer crt_FaultDisk: std.sim.Disk needs { std.sim.Disk, crt_FaultCtl } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        match op {
+            std.sim.SimOp.Open { path, how } => {
+                if crt_FaultCtl.hit_path(CRT_F_OPEN, path) { fail crt_io_fail(std.os.EIO, path.clone()) }
+                let out: std.sim.SimOut = std.sim.Disk.run(std.sim.SimOp.Open { path: path.clone(), how })?
+                if out is std.sim.SimOut.Fd { raw } { crt_FaultCtl.track_open(path, raw) }
+                out
+            },
+            std.sim.SimOp.Stat { path } => {
+                if crt_FaultCtl.hit_path(CRT_F_STAT, path) { fail crt_io_fail(std.os.EIO, path.clone()) }
+                std.sim.Disk.run(std.sim.SimOp.Stat { path: path.clone() })?
+            },
+            std.sim.SimOp.ReadSome { fd } => {
+                if crt_FaultCtl.hit_read(fd) { fail crt_io_fail(std.os.EIO, "read") }
+                std.sim.Disk.run(std.sim.SimOp.ReadSome { fd })?
+            },
+            std.sim.SimOp.WriteFd { fd, bytes } => {
+                let errno: i32 = crt_FaultCtl.take_partial()
+                if errno != 0i32 {
+                    if bytes.len() > 0u64 {
+                        crt_FaultCtl.bump_ops()
+                        let half: u64 = if bytes.len() > 3u64 { 3u64 } else { 1u64 }
+                        let _ = std.sim.Disk.run(std.sim.SimOp.WriteFd { fd, bytes: bytes.slice(0u64, half) })?
+                    }
+                    fail crt_io_fail(errno, "write")
+                }
+                crt_FaultCtl.bump_ops()
+                std.sim.Disk.run(std.sim.SimOp.WriteFd { fd, bytes: bytes.clone() })?
+            },
+            std.sim.SimOp.Write { .. } | std.sim.SimOp.WriteAt { .. } | std.sim.SimOp.Sync { .. } | std.sim.SimOp.Truncate { .. } => {
+                crt_FaultCtl.bump_ops()
+                std.sim.Disk.run(op)?
+            },
+            std.sim.SimOp.Reset => { crt_FaultCtl.reset_ops(); std.sim.Disk.run(op)? },
+            std.sim.SimOp.Close { fd } => {
+                crt_FaultCtl.drop_fd(fd)
+                std.sim.Disk.run(std.sim.SimOp.Close { fd })?
+            },
+            other => std.sim.Disk.run(other)?,
+        }
+    }
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { std.sim.Disk.faults_from(mut t, max_eio_op, max_space) }
+}
+
+priv fn crt_put_is_io(sh: StoreHandle, data: [u8]) -> bool needs { std.sys.Fs } {
+    try { let _ = store_put_object(sh, data)?; false } catch { e => e == StoreError.Io }
+}
+
+priv fn crt_wal_is_io(sh: StoreHandle, seg: u64, data: [u8]) -> bool needs { std.sys.Fs } {
+    try { let _ = store_append_wal(sh, seg, data)?; false } catch { e => e == StoreError.Io }
+}
+
+priv fn crt_head_is_io(sh: StoreHandle) -> bool needs { std.sys.Fs } {
+    try { let _ = store_load_latest_head(sh, crt_pk())?; false } catch { e => e == StoreError.Io }
+}
+
+priv fn crt_no_faults() needs { std.sim.Disk } {
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 })
+}
+priv fn crt_eio_in(n: u64) needs { std.sim.Disk, crt_FaultCtl } {
+    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: crt_FaultCtl.ops() + n, space: 0u64 })
+}
+
+test "crt_cut_sweep_object_wal_head" {
+    let sweep: std.sim.CutSweep = provide { std.sim.SimDisk, std.sys.SimFs, crt_ObjWalTarget } { std.sim.sim_fs_cut_sweep()? }
+    let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
+    assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
+    assert sweep.edges() == 18u64 && sweep.checks() == 592u64
+}
+
+test "crt_cut_sweep_pack_and_head" {
+    let sweep: std.sim.CutSweep = provide { std.sim.SimDisk, std.sys.SimFs, crt_PackHeadTarget } { std.sim.sim_fs_cut_sweep()? }
+    let (bad_at, bad_before): (u64, bool) = sweep.first_bad()
+    assert sweep.baseline() && sweep.passed() && bad_at == 0u64 && !bad_before
+    assert sweep.edges() == 12u64 && sweep.checks() == 400u64
+}
+
+test "crt_fault_eio_and_enospc_cas_and_wal" {
+    provide { crt_FaultCtlLive } {
+        provide { std.sim.SimDisk } {
+            provide { std.sim.Disk = crt_FaultDisk } {
+                provide { std.sys.SimFs } {
+                    let sh: StoreHandle = store_init(CRT_ROOT)?
+                    let obj: Vec<u8> = crt_obj(1u64, 48u64)
+                    let obj_h: db_vault.BlobHash = crt_blob_hash(obj.view_of())?
+
+                    // SimFsFaults: EIO on write (+1) and sync (+2), plus ENOSPC cap.
+                    for op: u64 in [1u64, 2u64] {
+                        crt_eio_in(op)
+                        assert crt_put_is_io(sh, obj.view_of())
+                        crt_no_faults()
+                        assert !store_has_object(sh, obj_h)?
+                    }
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 8u64 })
+                    assert crt_put_is_io(sh, obj.view_of())
+                    crt_no_faults()
+                    assert !store_has_object(sh, obj_h)?
+
+                    // Partial write followed by EIO / ENOSPC on CAS must leave no wedged file.
+                    for errno: i32 in [std.os.EIO, std.os.ENOSPC] {
+                        crt_FaultCtl.arm_partial(errno)
+                        assert crt_put_is_io(sh, obj.view_of())
+                        assert !store_has_object(sh, obj_h)?
+                    }
+                    let got_h: db_vault.BlobHash = store_put_object(sh, obj.view_of())?
+                    assert db_crypto.ct_eq(got_h.bytes, obj_h.bytes)
+                    let got1: Vec<u8> = store_get_object(sh, got_h)?
+                    assert std.bytes.eq(got1.view_of(), obj.view_of())
+
+                    // EIO on shard dir sync (op 3) after link: fails `.Io`, retry verifies & succeeds.
+                    let obj2: Vec<u8> = crt_obj(2u64, 40u64)
+                    crt_eio_in(3u64)
+                    assert crt_put_is_io(sh, obj2.view_of())
+                    crt_no_faults()
+                    let got_h2: db_vault.BlobHash = store_put_object(sh, obj2.view_of())?
+                    let got2: Vec<u8> = store_get_object(sh, got_h2)?
+                    assert std.bytes.eq(got2.view_of(), obj2.view_of())
+
+                    // WAL: commit baseline record, then inject EIO and ENOSPC on next append.
+                    let off0: u64 = store_append_wal(sh, 0u64, b"seed")?
+                    crt_eio_in(1u64)
+                    assert crt_wal_is_io(sh, 0u64, b"blocked-eio")
+                    crt_no_faults()
+
+                    let used: u64 = obj.len() + obj2.len() + off0
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: used + 4u64 })
+                    assert crt_wal_is_io(sh, 0u64, b"blocked-enospc-payload")
+                    crt_no_faults()
+
+                    for errno: i32 in [std.os.EIO, std.os.ENOSPC] {
+                        crt_FaultCtl.arm_partial(errno)
+                        assert crt_wal_is_io(sh, 0u64, b"partial-wal-payload")
+                        let scan: WalScanResult = store_read_wal(sh, 0u64)?
+                        assert !scan.truncated && scan.records.len() == 1u64 && scan.valid_offset == off0
+                    }
+                    let off1: u64 = store_append_wal(sh, 0u64, b"after")?
+                    let final_scan: WalScanResult = store_read_wal(sh, 0u64)?
+                    assert off1 > off0 && !final_scan.truncated && final_scan.records.len() == 2u64
+                    assert std.bytes.eq(final_scan.records[1u64].view_of(), b"after")
+                }
+            }
+        }
+    }
+}
+
+test "crt_fault_eio_head_load_fails_closed" {
+    provide { crt_FaultCtlLive } {
+        provide { std.sim.SimDisk } {
+            provide { std.sim.Disk = crt_FaultDisk } {
+                provide { std.sys.SimFs } {
+                    let sh: StoreHandle = store_init(CRT_ROOT)?
+                    store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+                    store_write_head(sh, crt_signed_head(1u64, 0u64, [0u8; 32], 0u64, [])?)?
+                    let h1_path: str = head_path(sh.root, 1u64)
+                    let vid = db_vault.VaultId { bytes: [0x11u8; 32] }
+
+                    for kind: u8 in [CRT_F_OPEN, CRT_F_READ, CRT_F_STAT] {
+                        crt_FaultCtl.arm_path(kind, h1_path)
+                        assert crt_head_is_io(sh)
+                        let checked_io: bool = try {
+                            let _ = store_load_latest_head_checked(sh, vid, crt_pk(), 0u64)?
+                            false
+                        } catch { e => e == StoreError.Io }
+                        assert checked_io
+                        crt_FaultCtl.clear()
+                    }
+                    let Option.Some { value: latest } = store_load_latest_head(sh, crt_pk())? else {
+                        assert false
+                        return
+                    }
+                    assert latest.seq == 1u64
+                }
+            }
+        }
+    }
+}
+
+test "crt_repeated_crash_recovery_chain" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let sh: StoreHandle = store_init(CRT_ROOT)?
+        store_write_head(sh, crt_signed_head(0u64, 0u64, [0u8; 32], 0u64, [])?)?
+        let hashes: Vec<db_vault.BlobHash> = []
+        let committed_off: u64 = 0u64
+
+        for step: u64 in 1u64..4u64 {
+            let data: Vec<u8> = crt_obj(step + 10u64, 32u64)
+            let h: db_vault.BlobHash = crt_blob_hash(data.view_of())?
+            // Stage uncommitted object + WAL record + torn tail, then cut mid-head-write and crash.
+            let _ = store_put_object(sh, data.view_of())?
+            let _ = store_append_wal(sh, 0u64, h.bytes)?
+            let raw: Vec<u8> = std.sys.Fs.read(wal_path(sh.root, 0u64))?
+            raw.push(0x44u8)
+            raw.push(0x57u8)
+            std.sys.Fs.write(wal_path(sh.root, 0u64), raw)?
+            let _ = std.sim.Disk.run(std.sim.SimOp.Cut { at: 2u64, before: false })?
+            let cut_io: bool = try {
+                store_write_head(sh, crt_signed_head(step, 0u64, [0u8; 32], committed_off, [h])?)?
+                false
+            } catch { err => err == StoreError.Io }
+            assert cut_io
+            let _ = std.sim.Disk.run(std.sim.SimOp.CutCrash { seed: step * 7u64 })?
+
+            // Recover: reopen, confirm head stayed at step - 1, truncate WAL tail, retry, commit.
+            let reopened: StoreHandle = store_init(CRT_ROOT)?
+            let Option.Some { value: prev } = store_load_latest_head(reopened, crt_pk())? else {
+                assert false
+                return
+            }
+            assert prev.seq == step - 1u64 && prev.wal_offset == committed_off
+            crt_truncate_wal_if_tail(reopened, 0u64, prev.wal_offset)?
+            let rh: db_vault.BlobHash = store_put_object(reopened, data.view_of())?
+            let next_off: u64 = store_append_wal(reopened, 0u64, rh.bytes)?
+            store_write_head(reopened, crt_signed_head(step, 0u64, [0u8; 32], next_off, [rh])?)?
+            std.sim.Disk.crash(step * 13u64 + 1u64)
+            committed_off = next_off
+            hashes.push(rh)
+        }
+
+        let final_sh: StoreHandle = store_init(CRT_ROOT)?
+        let Option.Some { value: final_h } = store_load_latest_head(final_sh, crt_pk())? else {
+            assert false
+            return
+        }
+        assert final_h.seq == 3u64 && final_h.wal_offset == committed_off
+        let scan: WalScanResult = store_read_wal(final_sh, 0u64)?
+        assert !scan.truncated && scan.records.len() == 3u64 && scan.valid_offset == committed_off
+        for i: u64 in 0u64..3u64 {
+            assert std.bytes.eq(scan.records[i].view_of(), hashes[i].bytes)
+            let got: Vec<u8> = store_get_object(final_sh, hashes[i])?
+            let exp: Vec<u8> = crt_obj(i + 11u64, 32u64)
+            assert std.bytes.eq(got.view_of(), exp.view_of())
+        }
+    }
+}

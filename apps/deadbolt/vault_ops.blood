@@ -1,5 +1,5 @@
-/// Vault initialization, unlock, status, offline verification, and WAL repair
-/// (prefix `vo_`).
+/// Vault initialization, multi-epoch chain verification, unlock, status,
+/// offline verification, and WAL repair (prefix `vo_`).
 namespace deadbolt;
 
 priv const VO_MIN_ENVELOPE_BYTES: u64 = 72u64 // 24-byte nonce + 48-byte CMT-4 overhead
@@ -7,6 +7,8 @@ priv const VO_MIN_ENVELOPE_BYTES: u64 = 72u64 // 24-byte nonce + 48-byte CMT-4 o
 pub struct UnlockedVault {
     bootstrap: Bootstrap,
     manifest: db_vault.EpochManifest,
+    epoch_chain: Vec<db_vault.EpochManifest>,
+    epoch_ids: Vec<db_vault.EpochId>,
     ed_seed: [u8; 32],
     kem_sk: [u8; 32],
     k_epoch: [u8; 32],
@@ -20,23 +22,74 @@ pub fn vo_wipe_unlocked(mut u: UnlockedVault) {
     db_crypto.wipe_bytes(mut u.genesis_nonce)
 }
 
-priv fn vo_wipe4(mut a: [u8; 32], mut b: [u8; 32], mut c: [u8; 32], mut d: [u8; 32]) {
+pub fn vo_wipe4(mut a: [u8; 32], mut b: [u8; 32], mut c: [u8; 32], mut d: [u8; 32]) {
     db_crypto.wipe_bytes(mut a)
     db_crypto.wipe_bytes(mut b)
     db_crypto.wipe_bytes(mut c)
     db_crypto.wipe_bytes(mut d)
 }
 
-pub fn vo_load_verified_genesis(
+pub fn vo_select_kdf() -> db_crypto.Argon2Params needs { std.sys.Env, std.sys.Stdio } {
+    let is_fast: bool = std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast"
+    if is_fast {
+        std.sys.Stdio.eprintln("warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
+        db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
+    } else {
+        db_crypto.argon2_default()
+    }
+}
+
+priv fn vo_load_manifest_obj(
+    sh: db_store.StoreHandle,
+    hash: db_vault.BlobHash,
+) -> db_vault.EpochManifest needs { std.sys.Fs } fails { CliError } {
+    let raw = try { db_store.store_get_object(sh, hash)? }
+    catch { err => if err == db_store.StoreError.NotFound { fail .Corrupt } else { fail hx_map_store_err(err) } }
+    bt_decode_manifest(raw.view_of())?
+}
+
+pub fn vo_find_epoch_id(epoch_ids: [db_vault.EpochId], target: db_vault.EpochId) -> u64 {
+    let i: u64 = 0u64
+    while i < epoch_ids.len() {
+        if epoch_ids[i] == target {
+            return i
+        }
+        i += 1u64
+    }
+    epoch_ids.len()
+}
+
+pub fn vo_load_verified_epoch_chain(
     sh: db_store.StoreHandle,
     boot: Bootstrap,
-) -> db_vault.EpochManifest needs { std.sys.Fs } fails { CliError } {
-    let raw = try { db_store.store_get_object(sh, boot.genesis_manifest_hash)? }
-    catch { err => if err == db_store.StoreError.NotFound { fail .Corrupt } else { fail hx_map_store_err(err) } }
-    let manifest = bt_decode_manifest(raw.view_of())?
-    try { db_vault.epoch_verify_genesis(manifest, boot.recovery_pk)? } catch { _ => fail .Corrupt }
-    let eid = try { db_vault.epoch_id(manifest)? } catch { _ => fail .Corrupt }
-    if manifest.vault_id != boot.vault_id || eid != boot.genesis_epoch_id { fail .Corrupt }
+) -> (Vec<db_vault.EpochManifest>, Vec<db_vault.EpochId>) needs { std.sys.Fs } fails { CliError } {
+    let k: u64 = boot.epoch_chain_hashes.len()
+    if k == 0u64 || k > VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+    if boot.epoch_chain_hashes[0u64] != boot.genesis_manifest_hash
+        || boot.epoch_chain_hashes[k - 1u64] != boot.current_manifest_hash {
+        fail .Corrupt
+    }
+    let chain: Vec<db_vault.EpochManifest> = Vec.with_capacity<db_vault.EpochManifest>(k)
+    let ids: Vec<db_vault.EpochId> = Vec.with_capacity<db_vault.EpochId>(k)
+
+    let m0 = vo_load_manifest_obj(sh, boot.epoch_chain_hashes[0u64])?
+    try { db_vault.epoch_verify_genesis(m0, boot.recovery_pk)? } catch { _ => fail .Corrupt }
+    let eid0 = try { db_vault.epoch_id(m0)? } catch { _ => fail .Corrupt }
+    if m0.vault_id != boot.vault_id || eid0 != boot.genesis_epoch_id { fail .Corrupt }
+    chain.push(m0)
+    ids.push(eid0)
+
+    let i: u64 = 1u64
+    while i < k {
+        let mi = vo_load_manifest_obj(sh, boot.epoch_chain_hashes[i])?
+        try { db_vault.epoch_verify_child(mi, chain[i - 1u64])? } catch { _ => fail .Corrupt }
+        let eidi = try { db_vault.epoch_id(mi)? } catch { _ => fail .Corrupt }
+        chain.push(mi)
+        ids.push(eidi)
+        i += 1u64
+    }
+    if ids[k - 1u64] != boot.current_epoch_id { fail .Corrupt }
+
     let want_did = try {
         db_vault.device_id_from_keys(
             db_vault.KEM_ID_X25519,
@@ -47,8 +100,9 @@ pub fn vo_load_verified_genesis(
     } catch { _ => fail .Corrupt }
     if boot.device_id != want_did { fail .Corrupt }
     let dev_ok: bool = false
-    for i in 0..manifest.members.len() {
-        let m = manifest.members[i]
+    let latest_members: [db_vault.DeviceRecord] = chain[k - 1u64].members.view_of()
+    for mi_idx in 0..latest_members.len() {
+        let m = latest_members[mi_idx]
         if m.active
             && m.device_id == boot.device_id
             && db_crypto.ct_eq(m.ed_pk, boot.device_ed_pk)
@@ -58,7 +112,7 @@ pub fn vo_load_verified_genesis(
         }
     }
     if !dev_ok { fail .Corrupt }
-    manifest
+    (chain, ids)
 }
 
 pub fn vo_load_head_in_epoch(
@@ -69,18 +123,17 @@ pub fn vo_load_head_in_epoch(
     let opt = try { db_store.store_load_latest_head_checked(sh, boot.vault_id, boot.device_ed_pk, 0u64)? }
     catch { err => fail hx_map_store_err(err) }
     let Option.Some { value: head } = opt else { fail .Corrupt }
-    if head.epoch_id != boot.genesis_epoch_id
-        || head.signer != boot.device_id
-        || head.pack_gen != 0u64
-        || !db_crypto.ct_eq(head.pack_digest, [0u8; 32])
-        || head.wal_seg != 0u64 {
+    if head.epoch_id != boot.current_epoch_id || head.signer != boot.device_id {
+        fail .Corrupt
+    }
+    if head.pack_gen == 0u64 && !db_crypto.ct_eq(head.pack_digest, [0u8; 32]) {
         fail .Corrupt
     }
     try { db_store.head_verify_in_epoch(head, manifest)? } catch { _ => fail .Corrupt }
     head
 }
 
-priv fn vo_derive_unlock_key(
+pub fn vo_derive_unlock_key(
     password: [u8],
     salt: [u8; 16],
     params: db_crypto.Argon2Params,
@@ -123,6 +176,49 @@ priv fn vo_seal_bootstrap_secrets(
     sealed
 }
 
+pub fn vo_build_bootstrap_bytes(
+    vault_id: db_vault.VaultId,
+    device_id: db_vault.DeviceId,
+    genesis_epoch_id: db_vault.EpochId,
+    genesis_manifest_hash: db_vault.BlobHash,
+    current_epoch_id: db_vault.EpochId,
+    current_manifest_hash: db_vault.BlobHash,
+    chain_hashes: [db_vault.BlobHash],
+    rec_key_id: [u8; 16],
+    recovery_pk: [u8; 32],
+    device_ed_pk: [u8; 32],
+    device_kem_pk: [u8; 32],
+    salt: [u8; 16],
+    kdf: db_crypto.Argon2Params,
+    nonce24: [u8; 24],
+    password: [u8],
+    secret_key: [u8; 32],
+    dev_ed_seed: [u8; 32],
+    dev_kem_sk: [u8; 32],
+    k_epoch: [u8; 32],
+    genesis_nonce: [u8; 32],
+) -> Vec<u8> fails { CliError } {
+    let hdr = bt_build_header(
+        vault_id, device_id, genesis_epoch_id, genesis_manifest_hash,
+        current_epoch_id, current_manifest_hash, chain_hashes,
+        rec_key_id, recovery_pk, device_ed_pk, device_kem_pk, salt, kdf, nonce24,
+    )?
+    let plain = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_PLAIN_LEN)
+    defer plain.zeroize()
+    plain.push_bytes(dev_ed_seed)
+    plain.push_bytes(dev_kem_sk)
+    plain.push_bytes(k_epoch)
+    plain.push_bytes(genesis_nonce)
+    let k_unlock = vo_derive_unlock_key(password, salt, kdf, secret_key)?
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    let sealed = vo_seal_bootstrap_secrets(mut k_unlock, nonce24, hdr.view_of(), plain.view_of())?
+    let file_buf = std.bytes.Bytes.with_capacity(hdr.len() + 4u64 + sealed.len())
+    file_buf.push_bytes(hdr.view_of())
+    hx_push_u32_le(mut file_buf, sealed.len().to_u32())
+    file_buf.push_bytes(sealed.view_of())
+    file_buf.into_vec()
+}
+
 pub fn vo_init(
     vault_dir: str,
     move password: Vec<u8>,
@@ -133,15 +229,7 @@ pub fn vo_init(
     if pw_buf.len() == 0u64 { fail .Usage }
     let boot_path = vo_bootstrap_path(sh.root)
     if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
-    let is_fast: bool = std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast"
-    if is_fast {
-        std.sys.Stdio.eprintln("warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
-    }
-    let kdf = if is_fast {
-        db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
-    } else {
-        db_crypto.argon2_default()
-    }
+    let kdf = vo_select_kdf()
     // Single 288-byte draw: salt(16)+sk(32)+gn(32)+rec(24)+ed(32)+kem(32)+ke(32)+n24(24)+ikm(32)+rec_ikm(32).
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(288u64)?)
     defer rnd.zeroize()
@@ -218,22 +306,13 @@ pub fn vo_init(
     try { db_store.head_sign(mut head, dev_ed_seed)? } catch { err => fail hx_map_store_err(err) }
     try { db_store.store_write_head(init_sh, head)? } catch { err => fail hx_map_store_err(err) }
 
-    let hdr = bt_build_header(vault_id, dev_id, eid, manifest_hash, rec_key_id, rec_pk, dev_ed_pk, dev_kem_pk, salt, kdf, nonce24)
-    let plain = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_PLAIN_LEN)
-    defer plain.zeroize()
-    plain.push_bytes(dev_ed_seed)
-    plain.push_bytes(dev_kem_sk)
-    plain.push_bytes(k_epoch)
-    plain.push_bytes(genesis_nonce)
-    let k_unlock = vo_derive_unlock_key(pw_buf.view_of(), salt, kdf, secret_key)?
-    defer db_crypto.wipe_bytes(mut k_unlock)
-    let sealed = vo_seal_bootstrap_secrets(mut k_unlock, nonce24, hdr.view_of(), plain.view_of())?
-
-    let file_buf = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_AAD_LEN + 4u64 + sealed.len())
-    file_buf.push_bytes(hdr.view_of())
-    hx_push_u32_le(mut file_buf, sealed.len().to_u32())
-    file_buf.push_bytes(sealed.view_of())
-    bt_write_file_atomic(boot_path, file_buf.view_of())?
+    let chain_hashes: Vec<db_vault.BlobHash> = [manifest_hash]
+    let file_bytes = vo_build_bootstrap_bytes(
+        vault_id, dev_id, eid, manifest_hash, eid, manifest_hash, chain_hashes.view_of(),
+        rec_key_id, rec_pk, dev_ed_pk, dev_kem_pk, salt, kdf, nonce24,
+        pw_buf.view_of(), secret_key, dev_ed_seed, dev_kem_sk, k_epoch, genesis_nonce,
+    )?
+    bt_write_file_atomic(boot_path, file_bytes.view_of())?
 
     let vid_hex = hx_encode(vault_id.bytes)
     let did_hex = hx_encode(dev_id.bytes)
@@ -277,7 +356,8 @@ pub fn vo_unlock(
         || !db_crypto.ct_eq(db_crypto.x25519_public(kem_sk), boot.device_kem_pk) {
         fail .Auth
     }
-    let manifest = vo_load_verified_genesis(sh, boot)?
+    let (chain, ids) = vo_load_verified_epoch_chain(sh, boot)?
+    let manifest = bt_clone_manifest(chain[chain.len() - 1u64])
     let cmt = try { db_vault.epoch_key_commitment(k_epoch)? } catch { _ => fail .Vault }
     if !db_crypto.ct_eq(cmt, manifest.key_cmt) || !db_crypto.ct_eq(genesis_nonce, manifest.genesis_nonce) {
         fail .Corrupt
@@ -285,6 +365,8 @@ pub fn vo_unlock(
     UnlockedVault {
         bootstrap: boot,
         manifest: manifest,
+        epoch_chain: chain,
+        epoch_ids: ids,
         ed_seed: ed_seed,
         kem_sk: kem_sk,
         k_epoch: k_epoch,
@@ -310,10 +392,12 @@ pub fn vo_read_wal_records(
 pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
-    let manifest = vo_load_verified_genesis(sh, boot)?
-    let head = vo_load_head_in_epoch(sh, boot, manifest)?
+    let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+    let latest_idx: u64 = chain.len() - 1u64
+    let head = vo_load_head_in_epoch(sh, boot, chain[latest_idx])?
     let vid = hx_encode(boot.vault_id.bytes)
     let did = hx_encode(boot.device_id.bytes)
+    let eseq: u64 = chain[latest_idx].seq
     let hseq: u64 = head.seq
     let wseg: u64 = head.wal_seg
     let woff: u64 = head.wal_offset
@@ -322,14 +406,34 @@ pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
     let m: u32 = boot.kdf.mem_kib
     let t: u32 = boot.kdf.time_cost
     let p: u32 = boot.kdf.lanes
-    hx_write_out("vault_id: $vid\ndevice_id: $did\nhead_seq: $hseq\nwal_seg: $wseg\nwal_offset: $woff\npack_gen: $pgen\ntips: $ntips\nkdf: argon2id m=$m t=$t p=$p\n")?
+    hx_write_out("vault_id: $vid\ndevice_id: $did\nepoch_seq: $eseq\nhead_seq: $hseq\nwal_seg: $wseg\nwal_offset: $woff\npack_gen: $pgen\ntips: $ntips\nkdf: argon2id m=$m t=$t p=$p\n")?
+}
+
+pub fn vo_read_verified_pack_bytes(
+    sh: db_store.StoreHandle,
+    head: db_store.LocalHead,
+) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    let raw = try {
+        bt_read_file_bounded(db_store.pack_path(sh.root, head.pack_gen), db_store.PACK_MAX_BYTES)?
+    } catch {
+        err => if err == CliError.NotFound { fail .Corrupt } else { fail err }
+    }
+    let digest = try { db_crypto.blake3_hash(raw.view_of())? } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(digest, head.pack_digest) { fail .Corrupt }
+    raw
 }
 
 pub fn vo_verify(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
-    let manifest = vo_load_verified_genesis(sh, boot)?
-    let head = vo_load_head_in_epoch(sh, boot, manifest)?
+    let (chain, ids) = vo_load_verified_epoch_chain(sh, boot)?
+    let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
+    if head.pack_gen > 0u64 {
+        let pack_raw = vo_read_verified_pack_bytes(sh, head)?
+        let pack = try { db_store.pack_decode(pack_raw.view_of())? } catch { _ => fail .Corrupt }
+        if pack.vault_id != boot.vault_id || pack.pack_gen != head.pack_gen { fail .Corrupt }
+        if vo_find_epoch_id(ids.view_of(), pack.epoch_id) == ids.len() { fail .Corrupt }
+    }
     let records = vo_read_wal_records(sh, head)?
     let n: u64 = records.len()
     let seen: Vec<[u8; 32]> = Vec.with_capacity<[u8; 32]>(n)
@@ -360,10 +464,10 @@ pub fn vo_repair(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
     let target_off: u64 = 0u64
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
-        let manifest = vo_load_verified_genesis(sh, boot)?
-        let head = vo_load_head_in_epoch(sh, boot, manifest)?
+        let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+        let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
         target_off = head.wal_offset
-        let wal_file = db_store.wal_path(sh.root, 0u64)
+        let wal_file = db_store.wal_path(sh.root, head.wal_seg)
         let raw_opt: Option<Vec<u8>> = try {
             Option.Some { value: bt_read_file_bounded(wal_file, db_store.WAL_MAX_SEGMENT_BYTES)? }
         } catch {
@@ -382,7 +486,7 @@ pub fn vo_repair(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { Cli
             catch { err => fail hx_map_store_err(err) }
             if scan.valid_offset < target_off { fail .Corrupt }
             if file_size > target_off || scan.valid_offset > target_off {
-                try { db_store.store_truncate_wal(sh, 0u64, target_off)? }
+                try { db_store.store_truncate_wal(sh, head.wal_seg, target_off)? }
                 catch { err => fail hx_map_store_err(err) }
                 repaired = true
             }

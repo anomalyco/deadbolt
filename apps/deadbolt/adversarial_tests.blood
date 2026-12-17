@@ -237,7 +237,7 @@ test "at_bootstrap_tamper_kdf_dos_and_stale_tmp" {
         let sh = vo_store_handle("/ab0")?
         let boot = vo_read_bootstrap("/ab0")?
         boot.device_id.bytes[0] = boot.device_id.bytes[0] ^ 0x80u8
-        let e_did: bool = try { let _ = vo_load_verified_genesis(sh, boot)?; false } catch { e => e == CliError.Corrupt }
+        let e_did: bool = try { let _ = vo_load_verified_epoch_chain(sh, boot)?; false } catch { e => e == CliError.Corrupt }
         assert e_did
     }
 }
@@ -258,8 +258,8 @@ test "at_mid_commit_crash_and_repair" {
         let id_hex = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
         let sh = vo_store_handle("/am1")?
         let boot = vo_read_bootstrap("/am1")?
-        let man = vo_load_verified_genesis(sh, boot)?
-        let head = vo_load_head_in_epoch(sh, boot, man)?
+        let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+        let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
         let committed_off = head.wal_offset
         let _ = db_store.store_append_wal(sh, 0u64, [0xaau8; 32])?
 
@@ -335,7 +335,7 @@ test "at_split_key_isolation_and_notes_location" {
         defer db_crypto.wipe_bytes(mut k_ov)
         defer db_crypto.wipe_bytes(mut k_dt)
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        let rep = rp_replay_overviews(sh, u.bootstrap, u.manifest, head, k_ov)?
+        let rep = rp_replay_full(sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov)?
         assert rep.slots.len() == 1u64
 
         // Notes must live strictly in detail.notes, not duplicated in detail.fields.
@@ -415,7 +415,7 @@ test "at_sanitize_display_and_mvr_conflict" {
         defer db_crypto.wipe_bytes(mut k_ov)
         defer db_crypto.wipe_bytes(mut k_dt)
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        let rep = rp_replay_overviews(sh, u.bootstrap, u.manifest, head, k_ov)?
+        let rep = rp_replay_overviews(sh, u.bootstrap, u.epoch_chain.view_of(), u.epoch_ids.view_of(), head, k_ov)?
         let other = db_vault.DeviceId { bytes: [0x22u8; 32] }
         let m1 = db_vault.mvr_new()?
         let _ = db_vault.mvr_set(mut m1, u.bootstrap.device_id, b"alpha\t1")?
@@ -581,7 +581,7 @@ test "at_duplicate_wal_replay_and_kind_mismatch" {
         defer db_crypto.wipe_bytes(mut k_ov3)
         db_crypto.wipe_bytes(mut k_dt3)
         let h3 = vo_load_head_in_epoch(sh3, u3.bootstrap, u3.manifest)?
-        let rep3 = rp_replay_overviews(sh3, u3.bootstrap, u3.manifest, h3, k_ov3)?
+        let rep3 = rp_replay_overviews(sh3, u3.bootstrap, u3.epoch_chain.view_of(), u3.epoch_ids.view_of(), h3, k_ov3)?
         let ov3 = db_vault.ItemOverview {
             item_id: [0x12u8; 16], kind: db_vault.ItemKind.Login, title: "", subtitle: "",
             origins: [], favorite: false, trashed: true, deleted: true, tags: db_vault.orset_new()?, updated_at: 1u64,

@@ -309,8 +309,8 @@ test "ct_tampered_wal_and_cas_fail_corrupt" {
         io_add("/v5c", Option.None, "T", "u", "p", "", "")?
         let sh = vo_store_handle("/v5c")?
         let boot = vo_read_bootstrap("/v5c")?
-        let manifest = vo_load_verified_genesis(sh, boot)?
-        let head = vo_load_head_in_epoch(sh, boot, manifest)?
+        let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+        let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
         let recs = vo_read_wal_records(sh, head)?
         assert recs.len() == 1u64
         let obj_hash = db_vault.BlobHash { bytes: hx_copy_32(recs[0].view_of(), 0u64) }

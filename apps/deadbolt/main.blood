@@ -1,10 +1,10 @@
 /// Blood Deadbolt CLI entry point and argument dispatch (prefix `mn_`).
 namespace deadbolt;
 
-pub const VERSION: str = "0.0.0-wave2c.5"
+pub const VERSION: str = "0.0.0-wave2d"
 
 priv fn mn_usage() -> str {
-    "usage: deadbolt <command> [options]\n\ncommands:\n  version                                   Print version\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  repair [--vault DIR]                      Truncate uncommitted WAL tail to head offset\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  recover-verify --words \"W0..W23\" --key-id HEX\n  help                                      Show this message\n\nenvironment:\n  DEADBOLT_VAULT                            Default vault directory\n  DEADBOLT_PASSWORD                         Master password (overridden by --password/--master-password)\n  DEADBOLT_SECRET_KEY                       64-hex-char device secret key\n  DEADBOLT_ITEM_PASSWORD                    Item password for `add` when --password is omitted\n"
+    "usage: deadbolt <command> [options]\n\ncommands:\n  version                                   Print version\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  repair [--vault DIR]                      Truncate uncommitted WAL tail to head offset\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  edit [--vault DIR] <ID> [--title T] [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  compact [--vault DIR] [--password PW]     Compact active items into next gen-<n>.pack\n  recover [--vault DIR] --words \"W0..W23\" [--master-password PW]\n  recover-verify --words \"W0..W23\" --key-id HEX\n  help                                      Show this message\n\nenvironment:\n  DEADBOLT_VAULT                            Default vault directory\n  DEADBOLT_PASSWORD                         Master password (overridden by --password/--master-password)\n  DEADBOLT_SECRET_KEY                       64-hex-char device secret key\n  DEADBOLT_ITEM_PASSWORD                    Item password for `add`/`edit` when --password is omitted\n"
 }
 
 priv fn mn_selftest_broker_run() -> bool fails { db_broker.BrokerError } {
@@ -52,7 +52,7 @@ pub fn mn_selftest() -> bool {
     let ed_seed: [u8; 32] = [0x42u8; 32]
     defer db_crypto.wipe_bytes(mut ed_seed)
     let ed_pub = db_crypto.ed25519_public(ed_seed)
-    let msg: [u8] = b"deadbolt-wave2c-selftest"
+    let msg: [u8] = b"deadbolt-wave2d-selftest"
     let sig = db_crypto.ed25519_sign(ed_seed, msg)
     if !db_crypto.ed25519_verify(ed_pub, msg, sig) {
         return false
@@ -169,6 +169,60 @@ priv fn mn_parse_add(
     io_add(vault, master_pw, t, username, item_pw, url, notes)?
 }
 
+priv fn mn_parse_edit(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let id_opt: Option<str> = Option.None
+    let title: Option<str> = Option.None
+    let username: Option<str> = Option.None
+    let password_val: Option<str> = Option.None
+    let url: Option<str> = Option.None
+    let notes: Option<str> = Option.None
+    let master_pw: Option<str> = Option.None
+    let after_dd: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" {
+            after_dd = true
+        } else if !after_dd && a == "--vault" {
+            vault = mn_next_arg(args, mut i)?
+        } else if !after_dd && a == "--id" {
+            id_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--title" {
+            title = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--username" {
+            username = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--password" {
+            password_val = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--url" {
+            url = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--notes" {
+            notes = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--master-password" {
+            master_pw = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if id_opt is Option.None && (after_dd || a.len() == 0u64 || a.byte(0u64) != 45u8) {
+            id_opt = Option.Some { value: a }
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    let Option.Some { value: id } = id_opt else { fail .Usage }
+    if password_val is Option.None {
+        if std.sys.Env.var("DEADBOLT_ITEM_PASSWORD") is Option.Some { value } {
+            password_val = Option.Some { value: value }
+        }
+    }
+    if title is Option.None && username is Option.None && password_val is Option.None
+        && url is Option.None && notes is Option.None {
+        fail .Usage
+    }
+    io_edit(vault, master_pw, id, title, username, password_val, url, notes)?
+}
+
 priv fn mn_parse_vault_pw_id(
     args: Vec<str>,
     vault_in: str,
@@ -198,6 +252,35 @@ priv fn mn_parse_vault_pw_id(
         i += 1u64
     }
     (vault, pw, id)
+}
+
+priv fn mn_parse_recover(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let words: Option<str> = Option.None
+    let master_pw: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" {
+            vault = mn_next_arg(args, mut i)?
+        } else if a == "--words" {
+            words = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--master-password" || a == "--password" {
+            master_pw = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    let Option.Some { value: w } = words else { fail .Usage }
+    let pw: Vec<u8> = hx_read_password(master_pw, "DEADBOLT_PASSWORD")?
+    rc_recover(vault, w, move pw)?
 }
 
 priv fn mn_parse_recover_verify(args: Vec<str>) needs { std.sys.Stdio } fails { CliError } {
@@ -321,6 +404,10 @@ priv fn mn_run(
         mn_parse_add(rest, vault)?
         return ()
     }
+    if cmd == "edit" {
+        mn_parse_edit(rest, vault)?
+        return ()
+    }
     if cmd == "list" {
         let (v, pw_flag, _) = mn_parse_vault_pw_id(rest, vault, true, false)?
         io_list(v, pw_flag)?
@@ -336,6 +423,15 @@ priv fn mn_run(
         let (v, pw_flag, id_opt) = mn_parse_vault_pw_id(rest, vault, true, true)?
         let Option.Some { value: id } = id_opt else { fail .Usage }
         io_delete(v, pw_flag, id)?
+        return ()
+    }
+    if cmd == "compact" {
+        let (v, pw_flag, _) = mn_parse_vault_pw_id(rest, vault, true, false)?
+        cm_compact_cli(v, pw_flag)?
+        return ()
+    }
+    if cmd == "recover" {
+        mn_parse_recover(rest, vault)?
         return ()
     }
     if cmd == "recover-verify" {
