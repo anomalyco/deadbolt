@@ -1,0 +1,155 @@
+/// Noise Protocol Framework revision 34: `Noise_IKpsk2_25519_ChaChaPoly_SHA256` and
+/// `Noise_XXpsk0_25519_ChaChaPoly_SHA256` (Wave 2a hole `noise`, prefix `ns_`).
+/// Used by D5 pinned sync and D6 QR pairing; see `INTERFACE.md` §2.16.
+namespace db_crypto;
+
+/// Standard Noise rev 34 protocol name for pinned 1-RTT sync (D5).
+pub const NOISE_PROTO_IKPSK2: str = "Noise_IKpsk2_25519_ChaChaPoly_SHA256"
+/// Standard Noise rev 34 protocol name for QR pairing (D6).
+pub const NOISE_PROTO_XXPSK0: str = "Noise_XXpsk0_25519_ChaChaPoly_SHA256"
+/// X25519 DH / symmetric cipher key length in bytes.
+pub const NOISE_KEY_LEN: u64 = 32
+/// SHA-256 chaining key and handshake hash length in bytes.
+pub const NOISE_HASH_LEN: u64 = 32
+/// ChaChaPoly Poly1305 authentication tag length in bytes.
+pub const NOISE_TAG_LEN: u64 = 16
+/// Maximum Noise message length in bytes (Noise rev 34 §3).
+pub const NOISE_MAX_MSG_LEN: u64 = 65535
+/// Maximum usable 64-bit nonce (`2^64 - 2`); `u64::MAX` is reserved and fails `.MessageLimit`.
+pub const NOISE_MAX_NONCE: u64 = 0xffff_ffff_ffff_fffe
+
+/// Local party role in a Noise handshake.
+@derive(Copy, Eq, Show)
+pub enum NoiseRole {
+    Initiator,
+    Responder,
+}
+
+/// Supported Noise rev 34 PSK handshake patterns.
+@derive(Copy, Eq, Show)
+pub enum NoisePattern {
+    IKpsk2,
+    XXpsk0,
+}
+
+/// Noise rev 34 §5.1 CipherState (ChaChaPoly with 4 zero bytes || 64-bit LE nonce).
+@derive(Copy)
+pub struct NoiseCipherState {
+    priv k: [u8; 32],
+    priv n: u64,
+    priv has_key: bool,
+}
+
+/// Noise rev 34 §5.2–5.3 HandshakeState for `IKpsk2` and `XXpsk0`.
+/// Always call `noise_wipe_handshake` after `noise_split` or on abort.
+@derive(Copy)
+pub struct NoiseHandshake {
+    priv role: NoiseRole,
+    priv pattern: NoisePattern,
+    priv cs: NoiseCipherState,
+    priv ck: [u8; 32],
+    priv h: [u8; 32],
+    priv s_sk: [u8; 32],
+    priv s_pk: [u8; 32],
+    priv e_sk: [u8; 32],
+    priv e_pk: [u8; 32],
+    priv has_e: bool,
+    priv rs: [u8; 32],
+    priv has_rs: bool,
+    priv re: [u8; 32],
+    priv has_re: bool,
+    priv psk: [u8; 32],
+    priv msg_index: u8,
+    priv split_done: bool,
+}
+
+/// Noise rev 34 transport session returned by `noise_split`.
+/// `send_cipher` and `recv_cipher` are oriented for the local role.
+/// Always call `noise_wipe_transport` when finished.
+@derive(Copy)
+pub struct NoiseTransport {
+    send_cipher: NoiseCipherState,
+    recv_cipher: NoiseCipherState,
+    handshake_hash: [u8; 32],
+    remote_static: Option<[u8; 32]>,
+    priv wiped: bool,
+}
+
+// TODO(wave-2a): initialize Noise rev 34 `HandshakeState` for `IKpsk2` or `XXpsk0`.
+// `IKpsk2` Initiator requires `remote_static_pk = .Some(..)`; all other combinations require `.None`
+// (else `.BadParam`). Mix protocol name (>32 B -> SHA-256), prologue, and `IKpsk2` `<- s` pre-message.
+pub fn noise_init_handshake(
+    pattern: NoisePattern,
+    role: NoiseRole,
+    prologue: [u8],
+    local_static_sk: [u8; 32],
+    local_ephemeral_sk: [u8; 32],
+    remote_static_pk: Option<[u8; 32]>,
+    psk: [u8; 32],
+) -> NoiseHandshake fails { CryptoError } {
+    let _ = pattern
+    let _ = role
+    let _ = prologue
+    let _ = local_static_sk
+    let _ = local_ephemeral_sk
+    let _ = remote_static_pk
+    let _ = psk
+    fail .Unwired
+}
+
+// TODO(wave-2a): process the next outbound handshake message per Noise rev 34 §5.3 & §9.2
+// (remember PSK modifier calls `MixKey(e.public_key)` on `e`!). Reject wrong turn / completed
+// handshake with `.InvalidState`, output `> 65535` B with `.OutputTooLong`, and zero DH with `.BadKeyShare`.
+pub fn noise_write_message(mut hs: NoiseHandshake, payload: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = hs
+    let _ = payload
+    fail .Unwired
+}
+
+// TODO(wave-2a): process the next inbound handshake message per Noise rev 34 §5.3 & §9.2.
+// Roll back `hs` on any error (`.InvalidState`, `.InvalidEncoding`, `.BadKeyShare`, `.BadTag`,
+// `.OutputTooLong` if `message.len() > 65535`) so callers can silently drop tampered frames.
+pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = hs
+    let _ = message
+    fail .Unwired
+}
+
+// TODO(wave-2a): finalize a completed handshake via `HKDF(ck, b"", 2)` into `(c1, c2)`.
+// Initiator sends on `c1`/recvs on `c2`; Responder swaps. Fail `.InvalidState` if incomplete or
+// already split. Mark `split_done = true` and wipe `hs` secret material before returning.
+pub fn noise_split(mut hs: NoiseHandshake) -> NoiseTransport fails { CryptoError } {
+    let _ = hs
+    fail .Unwired
+}
+
+// TODO(wave-2a): `send_cipher.EncryptWithAd(aad, plain)`. Reject wiped transport with `.InvalidState`,
+// `n == u64::MAX` with `.MessageLimit`, and `plain.len() + 16 > 65535` with `.OutputTooLong`.
+pub fn noise_encrypt(mut tr: NoiseTransport, aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = tr
+    let _ = aad
+    let _ = plain
+    fail .Unwired
+}
+
+// TODO(wave-2a): `recv_cipher.DecryptWithAd(aad, ciphertext)`. Reject wiped transport with
+// `.InvalidState`, `n == u64::MAX` with `.MessageLimit`, `ciphertext.len() > 65535` with
+// `.OutputTooLong`, and auth/short errors with `.BadTag` WITHOUT incrementing `recv_cipher.n`.
+pub fn noise_decrypt(mut tr: NoiseTransport, aad: [u8], ciphertext: [u8]) -> Vec<u8> fails { CryptoError } {
+    let _ = tr
+    let _ = aad
+    let _ = ciphertext
+    fail .Unwired
+}
+
+// TODO(wave-2a): zero all secret fields of `hs` (`cs.k`, `ck`, `h`, `s_sk`, `e_sk`, `psk`) via
+// volatile stores and mark `split_done = true`.
+pub fn noise_wipe_handshake(mut hs: NoiseHandshake) {
+    let _ = hs
+}
+
+// TODO(wave-2a): zero `send_cipher.k`, `recv_cipher.k`, `handshake_hash`, and `remote_static` via
+// volatile stores and mark `wiped = true`.
+pub fn noise_wipe_transport(mut tr: NoiseTransport) {
+    let _ = tr
+}

@@ -1,11 +1,15 @@
-/// Locked Wave 1b spine for `db_vault`: errors, constants, 32-byte v1 identifiers, and causal dots.
-/// See `INTERFACE.md` §3 and `docs/ARCHITECTURE.md` (D2, D3).
+/// Locked Wave 2a spine for `db_vault`: errors, constants, 32-byte v1 identifiers, and causal dots.
+/// See `INTERFACE.md` §3 and `docs/ARCHITECTURE.md` (D1, D2, D3).
 namespace db_vault;
 
 /// Clean-sheet Deadbolt wire protocol version (pinned to 1).
 pub const VAULT_VERSION: u8 = 1u8
 /// Minimum Padmé-padded buffer length (256 bytes, including 4-byte length prefix).
 pub const PADME_FLOOR: u64 = 256
+/// Authoritative D1 suite IDs (immutable; never reassigned).
+pub const KEM_ID_X25519: u8 = 0x00u8
+pub const KEM_ID_XWING: u8 = 0x01u8
+pub const SIG_ID_ED25519: u8 = 0x01u8
 
 @derive(Copy, Eq, Show)
 pub enum VaultError {
@@ -16,6 +20,12 @@ pub enum VaultError {
     BadChecksum,
     Uncorrectable,
     DuplicateDot,
+    Equivocation,
+    Unauthorized,
+    MissingParent,
+    BadVersion,
+    InvalidFormat,
+    InvalidState,
     Crypto { err: db_crypto.CryptoError },
 }
 

@@ -1,6 +1,6 @@
 # Blood Deadbolt Interface Contract
 
-Behavioral contracts for clean-sheet v1 (Wave 1a live, Wave 1b locked). All core packages (`pkg/db_crypto`, `pkg/db_vault`) are pure Blood (`caps: []`, no `ffi:`, no `unsafe`). The normative architecture lives in `docs/ARCHITECTURE.md` (D1–D7); standard RFCs and primary specifications supply the external test vectors.
+Behavioral contracts for clean-sheet v1 (Wave 1a/1b live, Wave 2a locked). All core packages (`pkg/db_crypto`, `pkg/db_vault`) are pure Blood (`caps: []`, no `ffi:`, no `unsafe`). The normative architecture lives in `docs/ARCHITECTURE.md` (D1–D7); standard RFCs and primary specifications supply the external test vectors.
 
 Domain notation (from `docs/ARCHITECTURE.md` §3):
 - `kdf(s, x) = blake3_derive_key("deadbolt.v1." || s, x)`
@@ -36,6 +36,7 @@ pub enum CryptoError {
     MessageLimit,
     InvalidChunk,
     NonCanonical,
+    InvalidState,
 }
 
 @derive(Copy, Eq, Show)
@@ -61,6 +62,7 @@ pub struct Digest32 {
 | Function | Contract |
 |---|---|
 | `sha256(data: [u8]) -> [u8; 32]` | FIPS 180-4 SHA-256 via `std.crypto.sha256`. |
+| `sha512(data: [u8]) -> [u8; 64]` | FIPS 180-4 SHA-512 via `std.crypto.sha512` (used by CPace §2.17). |
 | `hmac_sha256(key: [u8], data: [u8]) -> [u8; 32]` | RFC 2104 / RFC 4231 HMAC-SHA-256 via `tls.hmac_into(HashAlg.Sha256, ...)`. |
 | `hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32]` | RFC 5869 §2.2 via `tls.hkdf_extract`. Empty `salt` equals 32 zero bytes. |
 | `hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }` | RFC 5869 §2.3 via `tls.hkdf_expand`. Fails `.OutputTooLong` when `out_len > 255 * 32` (8160). `out_len == 0` returns empty `Vec`. |
@@ -234,6 +236,100 @@ Prime-order group of order `L = 2^252 + 27742317777372353535851937790883648493` 
 - `r255_mul_base(scalar: [u8; 32]) -> RistrettoPoint fails { CryptoError }` — constant-time basepoint multiplication.
 - `r255_from_uniform_bytes(bytes: [u8; 64]) -> RistrettoPoint fails { CryptoError }` — RFC 9496 §4.3.4 (`MAP(bytes[0..32]) + MAP(bytes[32..64])` via Elligator 2).
 
+
+### 2.13 SHA-3 & SHAKE (`sha3.blood`, prefix `s3_`, FIPS 202 — Wave 2a)
+
+Keccak-f[1600] sponge functions used by ML-KEM-768 (§2.14) and X-Wing (§2.15):
+
+- Constants: `SHA3_256_LEN = 32`, `SHA3_512_LEN = 64`, `SHA3_256_RATE = 136`, `SHA3_512_RATE = 72`, `SHAKE128_RATE = 168`, `SHAKE256_RATE = 136`, `SHA3_DOMAIN_SEP = 0x06`, `SHAKE_DOMAIN_SEP = 0x1f`.
+- `ShakeState`: opaque `@derive(Copy)` streaming sponge state (`lanes: [u64; 25]`, `buf: [u8; 200]`, `rate`, `pos`, `squeezing`). Pass by `mut` to `shake_absorb`, `shake_squeeze`, and `shake_wipe`.
+- `sha3_256(data: [u8]) -> [u8; 32] fails { CryptoError }` — FIPS 202 §6.1 (`c = 512`, rate 136, pad10*1 with `0x06..0x80`).
+- `sha3_512(data: [u8]) -> [u8; 64] fails { CryptoError }` — FIPS 202 §6.1 (`c = 1024`, rate 72, pad10*1 with `0x06..0x80`).
+- `shake128_init(data: [u8]) -> ShakeState fails { CryptoError }` — initializes SHAKE128 (rate 168) and absorbs `data` without finalizing.
+- `shake256_init(data: [u8]) -> ShakeState fails { CryptoError }` — initializes SHAKE256 (rate 136) and absorbs `data` without finalizing.
+- `shake_absorb(mut st: ShakeState, data: [u8]) fails { CryptoError }` — absorbs additional bytes before squeezing; fails `.InvalidState` if `squeezing == true` or `rate`/`pos` are invalid.
+- `shake_squeeze(mut st: ShakeState, mut out: [u8]) fails { CryptoError }` — on first call (`!squeezing`), applies FIPS 202 §6.2 pad10*1 with `0x1f` (XORing `0x80` at byte `rate - 1`), permutes, and sets `squeezing = true`; copies `out.len()` bytes across arbitrary block boundaries. Fails `.InvalidState` if `rate`/`pos` are invalid.
+- `shake_wipe(mut st: ShakeState)` — wipes all sponge lanes and staging buffer via volatile stores (also wipes counters).
+- `shake128(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }` — one-shot SHAKE128 (`out_len == 0` returns empty `Vec`; wipes sponge state before returning).
+- `shake256(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }` — one-shot SHAKE256 (`out_len == 0` returns empty `Vec`; wipes sponge state before returning).
+- All one-shot functions wipe their sponge state before returning (including on error).
+
+### 2.14 ML-KEM-768 (`ml_kem_768.blood`, prefix `mlk_`, FIPS 203 — Wave 2a)
+
+NIST FIPS 203 final ML-KEM-768 (`n = 256`, `q = 3329`, `k = 3`, `eta_1 = 2`, `eta_2 = 2`, `d_u = 10`, `d_v = 4`), reusing `sha3_*` and `shake*` from §2.13:
+
+- Constants: `MLKEM768_K = 3`, `MLKEM768_EK_LEN = 1184`, `MLKEM768_DK_LEN = 2400`, `MLKEM768_CT_LEN = 1088`, `MLKEM768_SS_LEN = 32`, `MLKEM768_SEED_LEN = 32`.
+- `MlKem768Keypair { ek: Vec<u8>, dk: Vec<u8> }` (callers must wipe `dk` via `wipe_bytes`).
+- `MlKem768Encap { ct: Vec<u8>, ss: [u8; 32] }` (callers must wipe `ss` via `wipe_bytes`).
+- `mlkem768_keygen_internal(d: [u8; 32], z: [u8; 32]) -> MlKem768Keypair fails { CryptoError }`:
+  - FIPS 203 Algorithm 16 (`G(d || 3)` with final domain-separation byte `k = 3`). Returns `ek` (1,184 B) and `dk = dk_PKE || ek || H(ek) || z` (2,400 B).
+  - Wipes `(rho, sigma)`, secret polynomials `s`, `e`, and NTT scratch before returning.
+- `mlkem768_encaps_internal(ek: [u8], m: [u8; 32]) -> MlKem768Encap fails { CryptoError }`:
+  - FIPS 203 §7.2 encapsulation key check: rejects `ek.len() != 1184` with `.InvalidEncoding`; rejects any 12-bit decoded coefficient of `t_hat` `>= 3329` with `.NonCanonical`.
+  - FIPS 203 Algorithm 17: `(K, r) = G(m || H(ek))`, `ct = K-PKE.Encrypt(ek, m, r)`. Wipes `r`, noise polynomials, and scratch.
+- `mlkem768_decaps(dk: [u8], ct: [u8]) -> [u8; 32] fails { CryptoError }`:
+  - FIPS 203 §7.3 input checks: rejects `dk.len() != 2400` or `ct.len() != 1088` with `.InvalidEncoding`; rejects `ct_eq(H(dk[1152..2336]), dk[2336..2368]) == false` with `.InvalidEncoding`.
+  - FIPS 203 Algorithm 18: decrypts `m'`, computes `(K', r') = G(m' || h)`, `K_bar = J(z || ct)`, re-encrypts `ct' = K-PKE.Encrypt(ek, m', r')`, and selects `K'` iff `ct_eq(ct, ct')` else `K_bar` using **constant-time byte selection** (`std.crypto.ct_select_u8` — never branches or fails on ciphertext mismatch).
+  - Constant-time arithmetic throughout (Montgomery/Barrett reduction, no secret-dependent division or branches; `Compress`/`Decompress` use exact integer arithmetic with round-half-up via `((x << d) + 1664) * 80635 >> 28` or equivalent). Wipes all secret intermediates on every exit.
+
+### 2.15 X-Wing Hybrid KEM (`xwing.blood`, prefix `xw_`, ePrint 2024/039 — Wave 2a)
+
+Production v1 hybrid KEM (`kem_id = 0x01`, D1) combining FIPS 203 ML-KEM-768 and RFC 7748 X25519 per Barbosa et al. (IACR CiC 2024, ePrint 2024/039) and `draft-connolly-cfrg-xwing-kem`:
+
+- Constants: `XWING_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c]` (`\.//^\`), `XWING_PK_LEN = 1216`, `XWING_SK_LEN = 32` (compact seed), `XWING_ESEED_LEN = 64`, `XWING_CT_LEN = 1120`, `XWING_SS_LEN = 32`.
+- `XWingKeypair { pk: Vec<u8>, sk: [u8; 32] }` (callers must wipe `sk`).
+- `XWingEncap { ct: Vec<u8>, ss: [u8; 32] }` (callers must wipe `ss`).
+- `ExpandDecapsulationKey(seed[32])`: `expanded = shake256(seed, 96)`, `(pk_M, dk_M) = mlkem768_keygen_internal(expanded[0..32], expanded[32..64])`, `sk_X = expanded[64..96]`, `pk_X = x25519_public(sk_X)`.
+- `Combiner(ss_M, ss_X, ct_X, pk_X) = sha3_256(ss_M || ss_X || ct_X || pk_X || XWING_LABEL)` (134 bytes, verified against `draft-connolly-cfrg-xwing-kem` / ePrint 2024/039 test vectors).
+- Raw X25519 rule: per X-Wing's spec, `ss_X = X25519(sk, peer)` does **not** abort on all-zero outputs (catch `CryptoError.BadKeyShare` from `x25519_shared` and substitute `[0; 32]`) so `xwing_decaps` preserves IND-CCA2 implicit rejection even on low-order `ct_X`.
+- `xwing_keygen_derand(seed: [u8; 32]) -> XWingKeypair fails { CryptoError }`: expands `seed`, returns `pk = pk_M || pk_X` (1,216 B) and `sk = seed`, wiping `expanded`, `dk_M`, and `sk_X`.
+- `xwing_encaps_derand(pk: [u8], eseed: [u8; 64]) -> XWingEncap fails { CryptoError }`: rejects `pk.len() != 1216` with `.InvalidEncoding` (and non-canonical `pk_M` with `.NonCanonical`). Sets `ek_X = eseed[32..64]`, `ct_X = x25519_public(ek_X)`, `ss_X = raw_x25519(ek_X, pk[1184..1216])`, `(ct_M, ss_M) = mlkem768_encaps_internal(pk[0..1184], eseed[0..32])?`, `ct = ct_M || ct_X`, `ss = Combiner(ss_M, ss_X, ct_X, pk[1184..1216])`. Wipes `ek_X`, `ss_X`, `ss_M`, and combiner buffer.
+- `xwing_decaps(seed: [u8; 32], ct: [u8]) -> [u8; 32] fails { CryptoError }`: rejects `ct.len() != 1120` with `.InvalidEncoding`. Expands `seed`, computes `ss_M = mlkem768_decaps(dk_M, ct[0..1088])?`, `ss_X = raw_x25519(sk_X, ct[1088..1120])`, returns `Combiner(ss_M, ss_X, ct[1088..1120], pk_X)`. Wipes `expanded`, `dk_M`, `sk_X`, `ss_M`, `ss_X`, and combiner buffer on every exit.
+
+### 2.16 Noise Protocol Framework rev 34 (`noise.blood`, prefix `ns_` — Wave 2a)
+
+Strictly standard Noise rev 34 supporting `Noise_IKpsk2_25519_ChaChaPoly_SHA256` (D5 pinned 1-RTT sync) and `Noise_XXpsk0_25519_ChaChaPoly_SHA256` (D6 QR pairing), reusing `x25519_*`, `sha256`, `hmac_sha256`, `chacha20_poly1305_*`, and `wipe_bytes`:
+
+- Constants: `NOISE_PROTO_IKPSK2 = "Noise_IKpsk2_25519_ChaChaPoly_SHA256"`, `NOISE_PROTO_XXPSK0 = "Noise_XXpsk0_25519_ChaChaPoly_SHA256"`, `NOISE_KEY_LEN = 32`, `NOISE_HASH_LEN = 32`, `NOISE_TAG_LEN = 16`, `NOISE_MAX_MSG_LEN = 65535`, `NOISE_MAX_NONCE = 0xffff_ffff_ffff_fffe`.
+- Types: `NoiseRole { Initiator, Responder }`, `NoisePattern { IKpsk2, XXpsk0 }`, opaque `@derive(Copy)` `NoiseCipherState`, opaque `@derive(Copy)` `NoiseHandshake`, and `@derive(Copy)` `NoiseTransport { send_cipher: NoiseCipherState, recv_cipher: NoiseCipherState, handshake_hash: [u8; 32], remote_static: Option<[u8; 32]>, priv wiped: bool }`.
+- Noise rev 34 rules:
+  - Both protocol names are 36 bytes (`> 32`), so `InitializeSymmetric` sets `h = sha256(protocol_name)` and `ck = h`, then `MixHash(prologue)`.
+  - `HKDF(ck, ikm, num_outputs)` uses Noise's `hmac_sha256` (1, 2, or 3 outputs with trailing `0x01`/`0x02`/`0x03`).
+  - `ChaChaPoly` 12-byte nonce is `[0, 0, 0, 0] || u64_le(n)`. Reject `n == u64::MAX` with `.MessageLimit`.
+  - **PSK modifier (§9.2):** because both patterns contain a `psk` token, processing `e` MUST call `MixKey(e.public_key)` (when writing) and `MixKey(re)` (when reading) immediately after `MixHash`.
+  - `IKpsk2`: pre-message `<- s`; msg 0 (`I->R`): `e, es, s, ss`; msg 1 (`R->I`): `e, ee, se, psk`.
+  - `XXpsk0`: no pre-message; msg 0 (`I->R`): `psk, e`; msg 1 (`R->I`): `e, ee, s, es`; msg 2 (`I->R`): `s, se`.
+  - All DH outputs check for all-zero via `x25519_shared` (`.BadKeyShare`).
+- `noise_init_handshake(pattern, role, prologue, local_static_sk, local_ephemeral_sk, remote_static_pk, psk) -> NoiseHandshake fails { CryptoError }`: `IKpsk2` + `Initiator` requires `.Some(rs)`; all other combinations require `.None` (else `.BadParam`).
+- `noise_write_message(mut hs, payload) -> Vec<u8> fails { CryptoError }`: fails `.InvalidState` if wrong turn or handshake finished/split, `.OutputTooLong` if output `> 65535` bytes, `.BadKeyShare` on all-zero DH (rolling back `hs` on failure).
+- `noise_read_message(mut hs, message) -> Vec<u8> fails { CryptoError }`: fails `.InvalidState` if wrong turn or finished/split, `.OutputTooLong` if `message.len() > 65535`, `.InvalidEncoding` if truncated, `.BadKeyShare` on all-zero DH, `.BadTag` on AEAD failure. **Must restore `hs` to its pre-call snapshot on any error** so WireGuard-style silent drop cannot corrupt state.
+- `noise_split(mut hs) -> NoiseTransport fails { CryptoError }`: requires completed handshake (2 messages for `IKpsk2`, 3 for `XXpsk0`) and `!split_done` (else `.InvalidState`). Derives `(k1, k2) = HKDF(ck, b"", 2)`; `Initiator` sends on `k1`/recvs on `k2`, `Responder` swaps. Copies `handshake_hash = h` and `remote_static`, marks `split_done = true`, and wipes `hs` secret fields.
+- `noise_encrypt(mut tr, aad, plain) -> Vec<u8> fails { CryptoError }`: rejects `wiped` (`.InvalidState`), `send_cipher.n == u64::MAX` (`.MessageLimit`), `plain.len() + 16 > 65535` (`.OutputTooLong`). Increments `send_cipher.n`.
+- `noise_decrypt(mut tr, aad, ciphertext) -> Vec<u8> fails { CryptoError }`: rejects `wiped` (`.InvalidState`), `recv_cipher.n == u64::MAX` (`.MessageLimit`), `ciphertext.len() > 65535` (`.OutputTooLong`), short/tampered ciphertext (`.BadTag`) **without incrementing `recv_cipher.n`**.
+- `noise_wipe_handshake(mut hs)` / `noise_wipe_transport(mut tr)`: wipe all secret key/chaining fields via volatile stores and mark `split_done = true` / `wiped = true`.
+
+### 2.17 CPace Balanced PAKE (`cpace.blood`, prefix `cp_`, `draft-irtf-cfrg-cpace` — Wave 2a)
+
+Initiator-Responder (IR) mode `CPaceRistretto255` over Ristretto255 (§2.12) and SHA-512 (§2.2) for D6 spoken/typed-code pairing:
+
+- Constants: `CPACE_DSI = "CPaceRistretto255"`, `CPACE_S_IN_BYTES = 128`, `CPACE_MSG_LEN = 32`, `CPACE_SCALAR_LEN = 32`, `CPACE_ISK_LEN = 64`.
+- Types: `CpaceRole { Initiator, Responder }`, opaque non-`Copy` `CpaceState`.
+- Length-value concatenation `lv_cat(x_0, ..., x_k)`: `prepend_len(x_0) || ... || prepend_len(x_k)` where `prepend_len(x) = uleb128(x.len()) || x` (`draft-irtf-cfrg-cpace` §7.1).
+- `cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoint fails { CryptoError }`:
+  - `used = 1 + len(prepend_len(prs)) + len(prepend_len(CPACE_DSI))`; `len_zpad = if used >= 128 { 0 } else { 128 - used }`.
+  - `gen_str = lv_cat(CPACE_DSI, prs, zpad(len_zpad), ci, sid)`.
+  - Returns `r255_from_uniform_bytes(sha512(gen_str))?`, wiping `gen_str` and hash buffer before returning.
+- `cpace_init(role: CpaceRole, prs: [u8], ci: [u8], sid: [u8], ad: [u8], ephemeral_scalar: [u8; 32]) -> (CpaceState, [u8; 32]) fails { CryptoError }`:
+  - Computes `G = cpace_calculate_generator(prs, ci, sid)?`, `Y = r255_mul(G, ephemeral_scalar)?`.
+  - Rejects identity `Y` with `.BadKeyShare`. Encodes `msg = r255_encode(Y)?` and stores `(role, ephemeral_scalar, msg, sid, ad, finished: false)` in `CpaceState`.
+- `cpace_finish(mut state: CpaceState, peer_msg: [u8; 32], peer_ad: [u8]) -> [u8; 64] fails { CryptoError }`:
+  - Fails `.InvalidState` if `state.finished == true`.
+  - Decodes `peer_pt = r255_decode(peer_msg)?` (`.NonCanonical`); rejects identity `peer_pt` with `.BadKeyShare`.
+  - Computes `K_pt = r255_mul(peer_pt, state.scalar)?`; rejects identity `K_pt` with `.BadKeyShare`; encodes `K = r255_encode(K_pt)?`.
+  - Orders `(ya, ada, yb, adb)` as `(my_msg, ad, peer_msg, peer_ad)` for `Initiator` and `(peer_msg, peer_ad, my_msg, ad)` for `Responder`.
+  - Returns `ISK = sha512(lv_cat("CPaceRistretto255_ISK", sid, K, ya, ada, yb, adb))`.
+  - Marks `state.finished = true` and wipes `state.scalar`, `state.sid`, `state.ad`, `K`, and transcript buffer on **both** success and failure.
+- `cpace_wipe(mut state: CpaceState)`: wipes secret state buffers and marks `finished = true`.
 ## 3. `pkg/db_vault` (namespace `db_vault`)
 
 ### 3.1 Vault Types & Constants (`spine.blood`, locked)
@@ -241,6 +337,9 @@ Prime-order group of order `L = 2^252 + 27742317777372353535851937790883648493` 
 ```blood
 pub const VAULT_VERSION: u8 = 1u8
 pub const PADME_FLOOR: u64 = 256
+pub const KEM_ID_X25519: u8 = 0x00u8
+pub const KEM_ID_XWING: u8 = 0x01u8
+pub const SIG_ID_ED25519: u8 = 0x01u8
 
 @derive(Copy, Eq, Show)
 pub enum VaultError {
@@ -251,6 +350,12 @@ pub enum VaultError {
     BadChecksum,
     Uncorrectable,
     DuplicateDot,
+    Equivocation,
+    Unauthorized,
+    MissingParent,
+    BadVersion,
+    InvalidFormat,
+    InvalidState,
     Crypto { err: db_crypto.CryptoError },
 }
 
@@ -330,3 +435,82 @@ Implements D2/P5 delta-CRDT causal context, per-field Multi-Value Register, and 
 - **Polynomial layout:** for byte `b in 0..32`, `f_b(x) = secret[b] + sum_{d=1}^{t-1} coeffs[(d - 1) * 32 + b] * x^d`. Shares evaluate at `x = 1, 2, ..., shares`.
 - `rec_shamir_split(secret: [u8; 32], threshold: u8, shares: u8, coeffs: [u8]) -> Vec<ShamirShare> fails { VaultError }`: requires `1 <= threshold <= shares` and `coeffs.len() == (threshold - 1) * 32`, else `.InvalidParam`.
 - `rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError }`: requires `threshold >= 1`, `shares.len() >= threshold`, every `share.index in 1..=255`, and all provided indices distinct (else `.InvalidParam`). Interpolates at `x = 0` from the first `threshold` shares, and checks any additional provided shares match the interpolated polynomial (else `.BadChecksum`).
+### 3.5 Signed `EpochManifest` DAG (`epoch.blood`, prefix `ep_`, D3 — Wave 2a)
+
+Signed membership/key-rotation manifest nodes and `O(N)` HPKE Base X25519 epoch-key wrapping (D3):
+
+- Constants: `EPOCH_ID_DOMAIN = "deadbolt.v1.epoch"`, `EPOCH_SIG_DOMAIN = "deadbolt.v1.epoch-sig"`, `EPOCH_WRAP_DOMAIN = "deadbolt.v1.epoch-wrap"`, `EPOCH_KEY_LEN = 32`, `EPOCH_PREKEY_LAST_RESORT = 0`.
+- Types:
+  - `MemberRole { RecoveryRoot, Admin, Member, ReadOnly }` (wire tags `0, 1, 2, 3`).
+  - `DeviceRecord { device_id: DeviceId, role: MemberRole, ed_pk: [u8; 32], kem_lr_pk: [u8; 32], active: bool }`.
+  - `WrappedEpochKey { device_id: DeviceId, prekey_id: u64, kem_id: u8, enc: Vec<u8>, ct: Vec<u8> }`.
+  - `EpochManifest { version: u8, vault_id: VaultId, seq: u64, parents: Vec<EpochId>, members: Vec<DeviceRecord>, wrapped_keys: Vec<WrappedEpochKey>, signer: DeviceId, sig: [u8; 64] }`.
+- Canonical byte layout (`epoch_canonical_bytes`, excludes `sig`, all multi-byte integers little-endian):
+  - `version[1] || vault_id[32] || u64_le(seq)`
+  - `u32_le(|parents|) || parents[i].bytes[32]...`
+  - `u32_le(|members|) || (device_id[32] || role[1] || ed_pk[32] || kem_lr_pk[32] || active[1])...`
+  - `u32_le(|wrapped_keys|) || (device_id[32] || u64_le(prekey_id) || kem_id[1] || u32_le(|enc|) || enc || u32_le(|ct|) || ct)...`
+  - `signer[32]`
+- `epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError }`.
+- `epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError }` — `EpochId { bytes: db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, canonical) }`.
+- `epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails { VaultError }` — sets `manifest.sig = ed25519_sign(signer_ed_seed, blake3_derive_key(EPOCH_SIG_DOMAIN, canonical))`, wiping the digest.
+- `epoch_verify(manifest: EpochManifest) fails { VaultError }` — self-consistency checks (parent-transition & revocation-dominance merge rules live at the DAG layer):
+  1. `version == VAULT_VERSION` (else `.BadVersion`).
+  2. `seq == 0` requires `parents.len() == 0` (else `.InvalidFormat`); `seq > 0` requires `parents.len() > 0` (else `.MissingParent`).
+  3. `parents` strictly ascending by `bytes`, `members` strictly ascending by `device_id.bytes` (no duplicate devices), `wrapped_keys` strictly ascending by `(device_id.bytes, prekey_id)` (no duplicates) (else `.InvalidFormat`).
+  4. `signer` appears in `members` with `active == true` and role `RecoveryRoot` or `Admin`; genesis (`seq == 0`) requires `RecoveryRoot` (else `.Unauthorized`).
+  5. Strict `db_crypto.ed25519_verify(signer_rec.ed_pk, digest, manifest.sig)` (else `.Crypto { err: .BadSignature }`).
+- `epoch_wrap_key_x25519(vault_id, epoch, recipient, prekey_id, recipient_pk, epoch_key, ikm_e) -> WrappedEpochKey fails { VaultError }` — calls `db_crypto.hpke_seal_base_with_ephemeral` with `info = "deadbolt.v1.epoch-wrap" || vault_id[32] || epoch[32] || recipient[32] || u64_le(prekey_id)` and `aad = b""`, returning `kem_id = KEM_ID_X25519`. Maps `CryptoError` to `.Crypto`.
+- `epoch_unwrap_key_x25519(vault_id, epoch, wrapped, recipient_sk) -> [u8; 32] fails { VaultError }` — rejects `wrapped.kem_id != KEM_ID_X25519` or `wrapped.enc.len() != 32` with `.InvalidFormat`; calls `db_crypto.hpke_open_base` with matching `info` and `aad = b""`; verifies opened length == 32 (else wipes and fails `.InvalidFormat`); wipes temporary `Vec<u8>`.
+
+### 3.6 Split Item Schema & Envelopes (`item.blood`, prefix `itm_`, D2 — Wave 2a)
+
+Clean-sheet split `Overview` / `Detail` envelopes encrypted under distinct epoch subkeys derived from `K_e`, using Padmé padding (§3.2) and CMT-4 AEAD (§2.9):
+
+- Constants: `ITEM_ID_LEN = 16`, `ITEM_OVERVIEW_KEY_DOMAIN = "deadbolt.v1.epoch-overview"`, `ITEM_DETAIL_KEY_DOMAIN = "deadbolt.v1.epoch-detail"`, `ITEM_TIER_OVERVIEW = 0x01`, `ITEM_TIER_DETAIL = 0x02`.
+- Types:
+  - `ItemKind { Login, Note, Card, Identity, SshKey, ApiSecret, Passkey }` (wire tags `0..=6`).
+  - `ItemOverview { item_id: [u8; 16], kind: ItemKind, title: str, subtitle: str, origins: Vec<str>, favorite: bool, trashed: bool, tags: OrSet, updated_at: u64 }`.
+  - `SecretField { name: str, value: Mvr }`.
+  - `BlobRef { hash: BlobHash, key: [u8; 32], size: u64, mime: str }`.
+  - `ItemDetail { fields: Vec<SecretField>, notes: Mvr, blobs: Vec<BlobRef> }`.
+- `derive_epoch_subkeys(k_epoch: [u8; 32]) -> ([u8; 32], [u8; 32]) fails { VaultError }` — `(blake3_derive_key(ITEM_OVERVIEW_KEY_DOMAIN, k_epoch), blake3_derive_key(ITEM_DETAIL_KEY_DOMAIN, k_epoch))`.
+- Canonical wire encoding (all integers LE; strings/bytes prefixed by `u32_le(len)` + UTF-8 bytes; booleans `0x00`/`0x01`):
+  - `Dvv`: `u32_le(|entries|) || (device[32] || u64_le(counter))... || u32_le(|cloud|) || (device[32] || u64_le(counter))...` (decoder verifies `counter >= 1`, strict canonical sorting, and compacted cloud; else `.InvalidFormat`).
+  - `Mvr`: `u32_le(|entries|) || (device[32] || u64_le(counter) || u32_le(|value|) || value)... || Dvv` (decoder verifies strict sort by `(device, counter)` and `counter >= 1`).
+  - `OrSet`: `u32_le(|entries|) || (device[32] || u64_le(counter) || str(tag))... || Dvv` (decoder verifies strict sort by `(tag, device, counter)` and `counter >= 1`).
+  - `ItemOverview`: `VAULT_VERSION[1] || ITEM_TIER_OVERVIEW[1] || item_id[16] || kind[1] || str(title) || str(subtitle) || u32_le(|origins|) || str(origins[i])... || favorite[1] || trashed[1] || OrSet(tags) || u64_le(updated_at)`.
+  - `ItemDetail`: `VAULT_VERSION[1] || ITEM_TIER_DETAIL[1] || u32_le(|fields|) || (str(name) || Mvr(value))... || Mvr(notes) || u32_le(|blobs|) || (hash[32] || key[32] || u64_le(size) || str(mime))...`.
+  - Decoders (`item_decode_overview`, `item_decode_detail`) reject wrong version (`.BadVersion`), short input (`.Truncated`), wrong tier tag / unknown `ItemKind` / non-0..1 bool / invalid UTF-8 / non-canonical CRDT / trailing bytes (`.InvalidFormat`).
+- 82-byte CMT-4 AAD: `VAULT_VERSION[1] || vault_id[32] || epoch_id[32] || item_id[16] || tier[1]`.
+- `item_seal_overview(k_overview, nonce, vault_id, epoch_id, overview) -> Vec<u8> fails { VaultError }` — `encode -> padme_pad -> cmt_seal` (tier `0x01`); wipes encoded and padded buffers on every exit.
+- `item_open_overview(k_overview, nonce, vault_id, epoch_id, item_id, sealed) -> ItemOverview fails { VaultError }` — `cmt_open -> padme_unpad -> decode`; verifies `decoded.item_id == item_id` (else `.InvalidFormat`); wipes plaintext buffers on every exit.
+- `item_seal_detail(k_detail, nonce, vault_id, epoch_id, item_id, detail) -> Vec<u8> fails { VaultError }` — `encode -> padme_pad -> cmt_seal` (tier `0x02`); wipes encoded and padded buffers on every exit.
+- `item_open_detail(k_detail, nonce, vault_id, epoch_id, item_id, sealed) -> ItemDetail fails { VaultError }` — `cmt_open -> padme_unpad -> decode`; wipes plaintext buffers on every exit.
+
+### 3.7 Causal Signed Delta Log (`log.blood`, prefix `log_`, D2 — Wave 2a)
+
+Signed delta entries and an in-memory DAG/chain index with equivocation detection (P6, D2):
+
+- Constants: `DELTA_HASH_DOMAIN = "deadbolt.v1.delta-hash"`, `DELTA_SIG_DOMAIN = "deadbolt.v1.delta"`.
+- Types:
+  - `DeltaKind { Epoch, ItemPut, ItemDelete, PrekeyRefill }` (wire tags `0..=3`).
+  - `DeltaEntry { version: u8, vault_id: VaultId, epoch_id: EpochId, seq: u64, author: DeviceId, prev: Option<BlobHash>, parents: Vec<BlobHash>, kind: DeltaKind, payload: Vec<u8>, sig: [u8; 64] }`.
+  - `LogAuthorEntry { author: DeviceId, seq: u64, hash: BlobHash }`, `LogAuthorTip { author: DeviceId, seq: u64, hash: BlobHash }`.
+  - `LogIndex { heads: Vec<BlobHash>, seen: Vec<BlobHash>, tips: Vec<LogAuthorTip>, by_author_seq: Vec<LogAuthorEntry> }`.
+- Canonical wire layout (`delta_encode`, LE integers):
+  - Unsigned prefix: `version[1] || vault_id[32] || epoch_id[32] || u64_le(seq) || author[32] || has_prev[1] || (prev[32] if has_prev == 1) || u32_le(|parents|) || parents[i].bytes[32]... || kind[1] || u32_le(|payload|) || payload`.
+  - Full entry: `unsigned_prefix || sig[64]`.
+- `delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError }` — rejects wrong version (`.BadVersion`), short input (`.Truncated`), invalid `has_prev`/`kind`/unsorted or duplicate `parents`/inconsistent `seq == 0` vs `has_prev`/trailing bytes (`.InvalidFormat`).
+- `delta_hash(entry: DeltaEntry) -> BlobHash fails { VaultError }` — `BlobHash { bytes: db_crypto.blake3_derive_key(DELTA_HASH_DOMAIN, delta_encode(entry)?) }`.
+- `delta_sign(mut entry: DeltaEntry, author_ed_seed: [u8; 32]) fails { VaultError }` — sets `entry.sig = ed25519_sign(author_ed_seed, blake3_derive_key(DELTA_SIG_DOMAIN, unsigned_prefix))`, wiping the digest.
+- `delta_verify(entry: DeltaEntry, author_ed_pk: [u8; 32], author_role: MemberRole) fails { VaultError }` — rejects `version != VAULT_VERSION` (`.BadVersion`), `author_role == MemberRole.ReadOnly` (`.Unauthorized`), unsorted/duplicate `parents` or `(seq == 0) != (prev is .None)` (`.InvalidFormat`), and invalid strict Ed25519 signature (`.Crypto { err: .BadSignature }`).
+- `log_index_new() -> LogIndex fails { VaultError }`.
+- `log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails { VaultError }`:
+  - Computes `hash = delta_hash(entry)?`.
+  - Checks `entry.version == VAULT_VERSION` (`.BadVersion`), strictly sorted/unique `parents` and `(seq == 0) == (prev is .None)` (`.InvalidFormat`).
+  - **Equivocation check first:** if `(entry.author, entry.seq)` is already recorded with `existing != hash`, fail `.Equivocation`. If `existing == hash` (or `hash` already in `seen`), return `hash` (idempotent no-op).
+  - **Per-author chain check:** if `seq > 0`, `(author, seq - 1)` must already be indexed (else `.MissingParent`) and its recorded hash must equal `prev` (else `.InvalidFormat`).
+  - **Parent check:** every `p` in `entry.parents` must already be in `seen` (else `.MissingParent`).
+  - Inserts `hash` into sorted `seen`, inserts `(author, seq, hash)` into sorted `by_author_seq`, updates `tips` for `author`, removes `prev` (if any) and every `p` in `parents` from `heads`, inserts `hash` into sorted `heads`, and returns `hash`.
+- `log_index_heads(idx) -> Vec<BlobHash> fails { VaultError }`, `log_index_contains(idx, hash) -> bool fails { VaultError }`, `log_index_author_tip(idx, author) -> Option<LogAuthorTip> fails { VaultError }`, `log_index_len(idx) -> u64 fails { VaultError }`.

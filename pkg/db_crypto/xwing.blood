@@ -1,0 +1,58 @@
+/// X-Wing hybrid KEM: ML-KEM-768 + X25519 + SHA3-256 (Barbosa et al., ePrint 2024/039)
+/// (Wave 2a hole `xwing`, prefix `xw_`).
+/// Production v1 suite `kem_id = 0x01` in `docs/ARCHITECTURE.md` D1; see `INTERFACE.md` §2.15.
+namespace db_crypto;
+
+/// 6-byte X-Wing combiner domain label (`\.//^\` in ASCII).
+pub const XWING_LABEL: [u8; 6] = [0x5cu8, 0x2eu8, 0x2fu8, 0x2fu8, 0x5eu8, 0x5cu8]
+/// Encapsulation (public) key length in bytes (`MLKEM768_EK_LEN + X25519_KEY_LEN = 1216`).
+pub const XWING_PK_LEN: u64 = 1216
+/// Decapsulation (secret) key seed length in bytes (32-byte compact seed).
+pub const XWING_SK_LEN: u64 = 32
+/// Encapsulation randomness length in bytes (`m[32] || ek_X[32]`).
+pub const XWING_ESEED_LEN: u64 = 64
+/// Ciphertext length in bytes (`MLKEM768_CT_LEN + X25519_KEY_LEN = 1120`).
+pub const XWING_CT_LEN: u64 = 1120
+/// Combined shared secret length in bytes (256 bits).
+pub const XWING_SS_LEN: u64 = 32
+
+/// X-Wing keypair: public key `pk` (`pk_M[1184] || pk_X[32]`, 1,216 B) and 32-byte seed `sk`.
+/// Callers must wipe `sk` via `wipe_bytes` once finished.
+pub struct XWingKeypair {
+    pk: Vec<u8>,
+    sk: [u8; 32],
+}
+
+/// X-Wing encapsulation output: ciphertext `ct` (`ct_M[1088] || ct_X[32]`, 1,120 B) and `ss`.
+/// Callers must wipe `ss` via `wipe_bytes` once finished.
+pub struct XWingEncap {
+    ct: Vec<u8>,
+    ss: [u8; 32],
+}
+
+// TODO(wave-2a): implement `GenerateKeyPairDerand(seed)` per Barbosa et al. ePrint 2024/039.
+// Expand via `shake256(seed, 96)`, derive ML-KEM-768 and X25519 keys, return `pk_M || pk_X`,
+// and wipe `expanded`, `dk_M`, and `sk_X` before returning.
+pub fn xwing_keygen_derand(seed: [u8; 32]) -> XWingKeypair fails { CryptoError } {
+    let _ = seed
+    fail .Unwired
+}
+
+// TODO(wave-2a): implement `EncapsulateDerand(pk, eseed)` per ePrint 2024/039.
+// Reject `pk.len() != 1216` with `.InvalidEncoding` (and non-canonical `pk_M` with `.NonCanonical`).
+// Use raw X25519 (map `.BadKeyShare` to `[0; 32]`) and combine via SHA3-256. Wipe intermediates.
+pub fn xwing_encaps_derand(pk: [u8], eseed: [u8; 64]) -> XWingEncap fails { CryptoError } {
+    let _ = pk
+    let _ = eseed
+    fail .Unwired
+}
+
+// TODO(wave-2a): implement `Decapsulate(seed, ct)` per ePrint 2024/039.
+// Reject `ct.len() != 1120` with `.InvalidEncoding`. Re-expand `seed`, decapsulate `ct_M`
+// (implicit rejection), compute raw `X25519(sk_X, ct_X)` (map `.BadKeyShare` to `[0; 32]`),
+// combine via SHA3-256, and wipe all intermediates on every exit.
+pub fn xwing_decaps(seed: [u8; 32], ct: [u8]) -> [u8; 32] fails { CryptoError } {
+    let _ = seed
+    let _ = ct
+    fail .Unwired
+}

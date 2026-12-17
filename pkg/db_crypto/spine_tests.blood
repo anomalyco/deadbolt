@@ -1,4 +1,4 @@
-/// Tests for `db_crypto` spine wrappers, Wave 1a wired smoke checks, and Wave 1b negative controls.
+/// Tests for `db_crypto` spine wrappers, Wave 1a wired smoke checks, and Wave 2a negative controls.
 namespace db_crypto;
 
 priv fn sp_nibble(c: u8) -> u8 {
@@ -249,6 +249,121 @@ test "sp_wave1a_primitives_wired" {
     assert match sealed { Result.Ok { value: v } => v.len() == 19, Result.Err { error: _ } => false }
     let a2 = try argon2id_derive(fast, msg, salt, empty, empty, 32)
     assert match a2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+}
+
+test "sp_sha512 matches FIPS 180-4 empty and abc vectors" {
+    let empty: [u8] = b""
+    assert ct_eq(
+        sha512(empty),
+        sp_hex64("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"),
+    )
+    let abc: [u8] = b"abc"
+    assert ct_eq(
+        sha512(abc),
+        sp_hex64("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"),
+    )
+}
+
+priv fn sp_is_unwired(res: Result<bool, CryptoError>) -> bool {
+    match res {
+        Result.Err { error } => error == CryptoError.Unwired,
+        Result.Ok { .. } => false,
+    }
+}
+
+// Wave 2a negative controls: remove each section as its Wave 2a hole lands.
+test "sp_wave2a_stubs_fail_with_unwired" {
+    let empty: [u8] = b""
+    let k32: [u8; 32] = [0x11; 32]
+    let k64: [u8; 64] = [0x22; 64]
+    let out32: [u8; 32] = [0; 32]
+    let st = ShakeState { lanes: [0; 25], buf: [0; 200], rate: SHAKE128_RATE, pos: 0, squeezing: false }
+
+    // sha3
+    assert SHA3_256_LEN == 32 && SHA3_512_LEN == 64
+    assert sp_is_unwired(try { let _ = sha3_256(empty)?; true })
+    assert sp_is_unwired(try { let _ = sha3_512(empty)?; true })
+    assert sp_is_unwired(try { let _ = shake128(empty, 32)?; true })
+    assert sp_is_unwired(try { let _ = shake256(empty, 32)?; true })
+    assert sp_is_unwired(try { let _ = shake128_init(empty)?; true })
+    assert sp_is_unwired(try { let _ = shake256_init(empty)?; true })
+    assert sp_is_unwired(try { shake_absorb(mut st, empty)?; true })
+    assert sp_is_unwired(try { shake_squeeze(mut st, mut out32)?; true })
+    shake_wipe(mut st)
+
+    // ml_kem_768
+    assert MLKEM768_EK_LEN == 1184 && MLKEM768_DK_LEN == 2400 && MLKEM768_CT_LEN == 1088 && MLKEM768_SS_LEN == 32
+    assert sp_is_unwired(try { let _ = mlkem768_keygen_internal(k32, k32)?; true })
+    assert sp_is_unwired(try { let _ = mlkem768_encaps_internal(empty, k32)?; true })
+    assert sp_is_unwired(try { let _ = mlkem768_decaps(empty, empty)?; true })
+
+    // xwing
+    assert XWING_PK_LEN == 1216 && XWING_SK_LEN == 32 && XWING_CT_LEN == 1120
+    assert XWING_LABEL[0] == 0x5cu8 && XWING_LABEL[5] == 0x5cu8
+    assert sp_is_unwired(try { let _ = xwing_keygen_derand(k32)?; true })
+    assert sp_is_unwired(try { let _ = xwing_encaps_derand(empty, k64)?; true })
+    assert sp_is_unwired(try { let _ = xwing_decaps(k32, empty)?; true })
+
+    // noise
+    let zero_cs = NoiseCipherState { k: [0; 32], n: 0, has_key: false }
+    let hs = NoiseHandshake {
+        role: NoiseRole.Initiator,
+        pattern: NoisePattern.IKpsk2,
+        cs: zero_cs,
+        ck: [0; 32],
+        h: [0; 32],
+        s_sk: k32,
+        s_pk: k32,
+        e_sk: k32,
+        e_pk: k32,
+        has_e: false,
+        rs: k32,
+        has_rs: true,
+        re: [0; 32],
+        has_re: false,
+        psk: k32,
+        msg_index: 0,
+        split_done: false,
+    }
+    let tr = NoiseTransport {
+        send_cipher: zero_cs,
+        recv_cipher: zero_cs,
+        handshake_hash: [0; 32],
+        remote_static: .None,
+        wiped: false,
+    }
+    assert sp_is_unwired(try {
+        let _ = noise_init_handshake(NoisePattern.IKpsk2, NoiseRole.Initiator, empty, k32, k32, .Some(k32), k32)?
+        true
+    })
+    assert sp_is_unwired(try {
+        let _ = noise_init_handshake(NoisePattern.XXpsk0, NoiseRole.Responder, empty, k32, k32, .None, k32)?
+        true
+    })
+    assert sp_is_unwired(try { let _ = noise_write_message(mut hs, empty)?; true })
+    assert sp_is_unwired(try { let _ = noise_read_message(mut hs, empty)?; true })
+    assert sp_is_unwired(try { let _ = noise_split(mut hs)?; true })
+    assert sp_is_unwired(try { let _ = noise_encrypt(mut tr, empty, empty)?; true })
+    assert sp_is_unwired(try { let _ = noise_decrypt(mut tr, empty, empty)?; true })
+    noise_wipe_handshake(mut hs)
+    noise_wipe_transport(mut tr)
+
+    // cpace
+    let cp_st = CpaceState {
+        role: CpaceRole.Initiator,
+        scalar: k32,
+        my_msg: [0; 32],
+        sid: [],
+        ad: [],
+        finished: false,
+    }
+    assert sp_is_unwired(try { let _ = cpace_calculate_generator(b"pw", empty, empty)?; true })
+    assert sp_is_unwired(try {
+        let (_s, _m) = cpace_init(CpaceRole.Initiator, b"pw", empty, empty, empty, k32)?
+        true
+    })
+    assert sp_is_unwired(try { let _ = cpace_finish(mut cp_st, k32, empty)?; true })
+    cpace_wipe(mut cp_st)
 }
 
 

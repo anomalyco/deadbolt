@@ -1,0 +1,173 @@
+/// D2 clean-sheet split `Overview` / `Detail` item schema, canonical encoding,
+/// and Padmé-padded CMT-4 envelope sealing (Wave 2a hole `item`, prefix `itm_`).
+/// See `INTERFACE.md` §3.6 and `docs/ARCHITECTURE.md` (P2, P7, D2).
+namespace db_vault;
+
+/// Item identifier length in bytes (128-bit UUID/random ID).
+pub const ITEM_ID_LEN: u64 = 16
+/// BLAKE3 derive-key context for `K_overview(e)` derived from `K_e`.
+pub const ITEM_OVERVIEW_KEY_DOMAIN: str = "deadbolt.v1.epoch-overview"
+/// BLAKE3 derive-key context for `K_detail(e)` derived from `K_e`.
+pub const ITEM_DETAIL_KEY_DOMAIN: str = "deadbolt.v1.epoch-detail"
+/// AAD tier tag for sealed `ItemOverview` envelopes.
+pub const ITEM_TIER_OVERVIEW: u8 = 0x01u8
+/// AAD tier tag for sealed `ItemDetail` envelopes.
+pub const ITEM_TIER_DETAIL: u8 = 0x02u8
+
+/// Clean-sheet v1 vault item kind.
+@derive(Copy, Eq, Show)
+pub enum ItemKind {
+    Login,
+    Note,
+    Card,
+    Identity,
+    SshKey,
+    ApiSecret,
+    Passkey,
+}
+
+/// Non-secret searchable item header encrypted under `K_overview(e)` (D2).
+pub struct ItemOverview {
+    item_id: [u8; 16],
+    kind: ItemKind,
+    title: str,
+    subtitle: str,
+    origins: Vec<str>,
+    favorite: bool,
+    trashed: bool,
+    tags: OrSet,
+    updated_at: u64,
+}
+
+/// Named secret field whose concurrent offline writes are preserved as an `Mvr`.
+pub struct SecretField {
+    name: str,
+    value: Mvr,
+}
+
+/// Reference to an external Padmé-padded STREAM-encrypted attachment blob.
+/// Callers must wipe `key` via `db_crypto.wipe_bytes` once finished.
+pub struct BlobRef {
+    hash: BlobHash,
+    key: [u8; 32],
+    size: u64,
+    mime: str,
+}
+
+/// Secret item body encrypted under `K_detail(e)` (D2).
+pub struct ItemDetail {
+    fields: Vec<SecretField>,
+    notes: Mvr,
+    blobs: Vec<BlobRef>,
+}
+
+// TODO(wave-2a): derive `(k_overview, k_detail)` from `k_epoch` using `ITEM_OVERVIEW_KEY_DOMAIN`
+// and `ITEM_DETAIL_KEY_DOMAIN` via `db_crypto.blake3_derive_key`.
+pub fn derive_epoch_subkeys(k_epoch: [u8; 32]) -> ([u8; 32], [u8; 32]) fails { VaultError } {
+    let _ = k_epoch
+    fail .Unwired
+}
+
+// TODO(wave-2a): deterministic canonical encoding of `ItemOverview` (see `INTERFACE.md` §3.6).
+pub fn item_encode_overview(overview: ItemOverview) -> Vec<u8> fails { VaultError } {
+    let _ = overview
+    fail .Unwired
+}
+
+// TODO(wave-2a): strict canonical decoding of `ItemOverview`.
+// Reject bad version (`.BadVersion`), short input (`.Truncated`), invalid tags/bools/UTF-8/
+// non-canonical `OrSet` ordering/trailing bytes (`.InvalidFormat`).
+pub fn item_decode_overview(bytes: [u8]) -> ItemOverview fails { VaultError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-2a): deterministic canonical encoding of `ItemDetail` (see `INTERFACE.md` §3.6).
+pub fn item_encode_detail(detail: ItemDetail) -> Vec<u8> fails { VaultError } {
+    let _ = detail
+    fail .Unwired
+}
+
+// TODO(wave-2a): strict canonical decoding of `ItemDetail`.
+// Reject bad version (`.BadVersion`), short input (`.Truncated`), invalid UTF-8/non-canonical
+// `Mvr` ordering/trailing bytes (`.InvalidFormat`).
+pub fn item_decode_detail(bytes: [u8]) -> ItemDetail fails { VaultError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-2a): encode, `padme_pad`, and `db_crypto.cmt_seal` `overview` under `k_overview` with
+// AAD `VAULT_VERSION[1] || vault_id[32] || epoch_id[32] || overview.item_id[16] || ITEM_TIER_OVERVIEW`.
+// Wipe encoded and padded buffers on every exit.
+pub fn item_seal_overview(
+    k_overview: [u8; 32],
+    nonce: [u8; 24],
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    overview: ItemOverview,
+) -> Vec<u8> fails { VaultError } {
+    let _ = k_overview
+    let _ = nonce
+    let _ = vault_id
+    let _ = epoch_id
+    let _ = overview
+    fail .Unwired
+}
+
+// TODO(wave-2a): `cmt_open`, `padme_unpad`, and `item_decode_overview` with matching 82-byte AAD;
+// verify `decoded.item_id == item_id` (else `.InvalidFormat`). Wipe plaintext buffers on every exit.
+pub fn item_open_overview(
+    k_overview: [u8; 32],
+    nonce: [u8; 24],
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    item_id: [u8; 16],
+    sealed: [u8],
+) -> ItemOverview fails { VaultError } {
+    let _ = k_overview
+    let _ = nonce
+    let _ = vault_id
+    let _ = epoch_id
+    let _ = item_id
+    let _ = sealed
+    fail .Unwired
+}
+
+// TODO(wave-2a): encode, `padme_pad`, and `db_crypto.cmt_seal` `detail` under `k_detail` with
+// AAD `VAULT_VERSION[1] || vault_id[32] || epoch_id[32] || item_id[16] || ITEM_TIER_DETAIL`.
+// Wipe encoded and padded buffers on every exit.
+pub fn item_seal_detail(
+    k_detail: [u8; 32],
+    nonce: [u8; 24],
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    item_id: [u8; 16],
+    detail: ItemDetail,
+) -> Vec<u8> fails { VaultError } {
+    let _ = k_detail
+    let _ = nonce
+    let _ = vault_id
+    let _ = epoch_id
+    let _ = item_id
+    let _ = detail
+    fail .Unwired
+}
+
+// TODO(wave-2a): `cmt_open`, `padme_unpad`, and `item_decode_detail` with matching 82-byte AAD.
+// Wipe plaintext buffers on every exit.
+pub fn item_open_detail(
+    k_detail: [u8; 32],
+    nonce: [u8; 24],
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    item_id: [u8; 16],
+    sealed: [u8],
+) -> ItemDetail fails { VaultError } {
+    let _ = k_detail
+    let _ = nonce
+    let _ = vault_id
+    let _ = epoch_id
+    let _ = item_id
+    let _ = sealed
+    fail .Unwired
+}

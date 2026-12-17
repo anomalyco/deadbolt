@@ -1,10 +1,12 @@
-/// Tests for `db_vault` spine constants, identifiers, Padmé smoke check, and Wave 1b negative controls.
+/// Tests for `db_vault` spine constants, identifiers, Padmé smoke check, and Wave 2a negative controls.
 namespace db_vault;
-
 
 test "vault_constants_and_ids" {
     assert VAULT_VERSION == 1u8
     assert PADME_FLOOR == 256
+    assert KEM_ID_X25519 == 0x00u8
+    assert KEM_ID_XWING == 0x01u8
+    assert SIG_ID_ED25519 == 0x01u8
 
     let v = VaultId { bytes: [0; 32] }
     let d1 = DeviceId { bytes: [1; 32] }
@@ -41,5 +43,112 @@ test "vault_padme_wired" {
         Result.Err { error: _ } => false,
     }
     assert ok
+}
+
+priv fn vsp_is_unwired(res: Result<bool, VaultError>) -> bool {
+    match res {
+        Result.Err { error } => error == VaultError.Unwired,
+        Result.Ok { .. } => false,
+    }
+}
+
+// Wave 2a negative controls: remove each section as its Wave 2a hole lands.
+test "vault_wave2a_stubs_fail_with_unwired" {
+    let vid = VaultId { bytes: [0x01; 32] }
+    let did = DeviceId { bytes: [0x02; 32] }
+    let eid = EpochId { bytes: [0x03; 32] }
+    let bh = BlobHash { bytes: [0x04; 32] }
+    let k32: [u8; 32] = [0x11; 32]
+    let n24: [u8; 24] = [0x22; 24]
+    let iid: [u8; 16] = [0x33; 16]
+    let empty: [u8] = b""
+
+    // epoch
+    let rec = DeviceRecord {
+        device_id: did,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: k32,
+        kem_lr_pk: k32,
+        active: true,
+    }
+    let wrapped = WrappedEpochKey {
+        device_id: did,
+        prekey_id: EPOCH_PREKEY_LAST_RESORT,
+        kem_id: KEM_ID_X25519,
+        enc: [],
+        ct: [],
+    }
+    let manifest = EpochManifest {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        seq: 0,
+        parents: [],
+        members: [rec],
+        wrapped_keys: [],
+        signer: did,
+        sig: [0; 64],
+    }
+    assert vsp_is_unwired(try { let _ = epoch_canonical_bytes(manifest)?; true })
+    assert vsp_is_unwired(try { let _ = epoch_id(manifest)?; true })
+    assert vsp_is_unwired(try { epoch_sign(mut manifest, k32)?; true })
+    assert vsp_is_unwired(try { epoch_verify(manifest)?; true })
+    assert vsp_is_unwired(try { let _ = epoch_wrap_key_x25519(vid, eid, did, 0, k32, k32, k32)?; true })
+    assert vsp_is_unwired(try { let _ = epoch_unwrap_key_x25519(vid, eid, wrapped, k32)?; true })
+
+    // item
+    let overview = ItemOverview {
+        item_id: iid,
+        kind: ItemKind.Login,
+        title: "example",
+        subtitle: "user",
+        origins: ["https://example.com"],
+        favorite: false,
+        trashed: false,
+        tags: OrSet { entries: [], ctx: Dvv { entries: [], cloud: [] } },
+        updated_at: 0,
+    }
+    let detail = ItemDetail {
+        fields: [SecretField { name: "password", value: Mvr { entries: [], ctx: Dvv { entries: [], cloud: [] } } }],
+        notes: Mvr { entries: [], ctx: Dvv { entries: [], cloud: [] } },
+        blobs: [BlobRef { hash: bh, key: k32, size: 0, mime: "application/octet-stream" }],
+    }
+    assert vsp_is_unwired(try {
+        let (_ko, _kd) = derive_epoch_subkeys(k32)?
+        true
+    })
+    assert vsp_is_unwired(try { let _ = item_encode_overview(overview)?; true })
+    assert vsp_is_unwired(try { let _ = item_decode_overview(empty)?; true })
+    assert vsp_is_unwired(try { let _ = item_encode_detail(detail)?; true })
+    assert vsp_is_unwired(try { let _ = item_decode_detail(empty)?; true })
+    assert vsp_is_unwired(try { let _ = item_seal_overview(k32, n24, vid, eid, overview)?; true })
+    assert vsp_is_unwired(try { let _ = item_open_overview(k32, n24, vid, eid, iid, empty)?; true })
+    assert vsp_is_unwired(try { let _ = item_seal_detail(k32, n24, vid, eid, iid, detail)?; true })
+    assert vsp_is_unwired(try { let _ = item_open_detail(k32, n24, vid, eid, iid, empty)?; true })
+
+    // log
+    let entry = DeltaEntry {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        epoch_id: eid,
+        seq: 0,
+        author: did,
+        prev: .None,
+        parents: [],
+        kind: DeltaKind.ItemPut,
+        payload: [],
+        sig: [0; 64],
+    }
+    let idx = LogIndex { heads: [], seen: [], tips: [], by_author_seq: [] }
+    assert vsp_is_unwired(try { let _ = delta_encode(entry)?; true })
+    assert vsp_is_unwired(try { let _ = delta_decode(empty)?; true })
+    assert vsp_is_unwired(try { let _ = delta_hash(entry)?; true })
+    assert vsp_is_unwired(try { delta_sign(mut entry, k32)?; true })
+    assert vsp_is_unwired(try { delta_verify(entry, k32, MemberRole.Member)?; true })
+    assert vsp_is_unwired(try { let _ = log_index_new()?; true })
+    assert vsp_is_unwired(try { let _ = log_index_insert(mut idx, entry)?; true })
+    assert vsp_is_unwired(try { let _ = log_index_heads(idx)?; true })
+    assert vsp_is_unwired(try { let _ = log_index_contains(idx, bh)?; true })
+    assert vsp_is_unwired(try { let _ = log_index_author_tip(idx, did)?; true })
+    assert vsp_is_unwired(try { let _ = log_index_len(idx)?; true })
 }
 

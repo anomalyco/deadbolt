@@ -1,8 +1,9 @@
-/// Locked Wave 1b spine for `db_crypto`: shared types, constants, and live wrappers
+/// Locked Wave 2a spine for `db_crypto`: shared types, constants, and live wrappers
 /// over `std.crypto` and `tls`. See `INTERFACE.md` for exact behavioral contracts.
 namespace db_crypto;
 
 pub const SHA256_LEN: u64 = 32
+pub const SHA512_LEN: u64 = 64
 pub const HKDF_SHA256_MAX_LEN: u64 = 255 * 32
 pub const ED25519_SEED_LEN: u64 = 32
 pub const ED25519_PUBLIC_LEN: u64 = 32
@@ -41,6 +42,7 @@ pub enum CryptoError {
     MessageLimit,
     InvalidChunk,
     NonCanonical,
+    InvalidState,
 }
 
 @derive(Copy, Eq, Show)
@@ -73,6 +75,11 @@ pub fn argon2_default() -> Argon2Params {
 /// Computes FIPS 180-4 SHA-256 of `data`.
 pub fn sha256(data: [u8]) -> [u8; 32] {
     std.crypto.sha256(data)
+}
+
+/// Computes FIPS 180-4 SHA-512 of `data`.
+pub fn sha512(data: [u8]) -> [u8; 64] {
+    std.crypto.sha512(data)
 }
 
 /// Computes RFC 2104 HMAC-SHA-256 of `data` under `key`.

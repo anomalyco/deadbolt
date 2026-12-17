@@ -1,0 +1,135 @@
+/// D3 signed `EpochManifest` hash-DAG and single-use prekey HPKE Base wrapping
+/// (Wave 2a hole `epoch`, prefix `ep_`).
+/// See `INTERFACE.md` §3.5 and `docs/ARCHITECTURE.md` D3.
+namespace db_vault;
+
+/// BLAKE3 derive-key context for `EpochId` calculation.
+pub const EPOCH_ID_DOMAIN: str = "deadbolt.v1.epoch"
+/// BLAKE3 derive-key context for `EpochManifest` Ed25519 signature digest.
+pub const EPOCH_SIG_DOMAIN: str = "deadbolt.v1.epoch-sig"
+/// HPKE `info` domain prefix for wrapping `K_e` to a recipient prekey.
+pub const EPOCH_WRAP_DOMAIN: str = "deadbolt.v1.epoch-wrap"
+/// Epoch symmetric key `K_e` length in bytes (256 bits).
+pub const EPOCH_KEY_LEN: u64 = 32
+/// Reserved `prekey_id` for a device's signed last-resort prekey.
+pub const EPOCH_PREKEY_LAST_RESORT: u64 = 0
+
+/// Device authorization role inside an `EpochManifest` (per D3).
+@derive(Copy, Eq, Show)
+pub enum MemberRole {
+    RecoveryRoot,
+    Admin,
+    Member,
+    ReadOnly,
+}
+
+/// Member device entry inside an `EpochManifest`.
+@derive(Copy)
+pub struct DeviceRecord {
+    device_id: DeviceId,
+    role: MemberRole,
+    ed_pk: [u8; 32],
+    kem_lr_pk: [u8; 32],
+    active: bool,
+}
+
+impl std.Eq for DeviceRecord {
+    fn eq(a: Self, b: Self) -> bool {
+        a.device_id == b.device_id
+            && a.role == b.role
+            && db_crypto.ct_eq(a.ed_pk, b.ed_pk)
+            && db_crypto.ct_eq(a.kem_lr_pk, b.kem_lr_pk)
+            && a.active == b.active
+    }
+}
+
+/// One recipient's HPKE Base wrapped epoch key `K_e`.
+pub struct WrappedEpochKey {
+    device_id: DeviceId,
+    prekey_id: u64,
+    kem_id: u8,
+    enc: Vec<u8>,
+    ct: Vec<u8>,
+}
+
+/// Signed `EpochManifest` node in the D3 membership/key-rotation hash-DAG.
+pub struct EpochManifest {
+    version: u8,
+    vault_id: VaultId,
+    seq: u64,
+    parents: Vec<EpochId>,
+    members: Vec<DeviceRecord>,
+    wrapped_keys: Vec<WrappedEpochKey>,
+    signer: DeviceId,
+    sig: [u8; 64],
+}
+
+// TODO(wave-2a): deterministic canonical encoding of all `EpochManifest` fields excluding `sig`.
+// See `INTERFACE.md` §3.5 for exact little-endian wire layout.
+pub fn epoch_canonical_bytes(manifest: EpochManifest) -> Vec<u8> fails { VaultError } {
+    let _ = manifest
+    fail .Unwired
+}
+
+// TODO(wave-2a): compute `EpochId = kdf("epoch", epoch_canonical_bytes(manifest))`.
+pub fn epoch_id(manifest: EpochManifest) -> EpochId fails { VaultError } {
+    let _ = manifest
+    fail .Unwired
+}
+
+// TODO(wave-2a): sign `kdf("epoch-sig", epoch_canonical_bytes(manifest))` with `signer_ed_seed`
+// and store the 64-byte Ed25519 signature in `manifest.sig`. Wipe the digest before returning.
+pub fn epoch_sign(mut manifest: EpochManifest, signer_ed_seed: [u8; 32]) fails { VaultError } {
+    let _ = manifest
+    let _ = signer_ed_seed
+    fail .Unwired
+}
+
+// TODO(wave-2a): verify `manifest` self-consistency:
+// 1. `version == VAULT_VERSION` (else `.BadVersion`).
+// 2. `seq == 0` requires empty `parents`; `seq > 0` requires non-empty `parents` (else `.MissingParent` / `.InvalidFormat`).
+// 3. `parents`, `members` (by `device_id`), and `wrapped_keys` (by `(device_id, prekey_id)`) strictly sorted with no duplicates (else `.InvalidFormat`).
+// 4. `signer` exists in `members`, `active == true`, and role is `RecoveryRoot` or `Admin` (genesis `seq == 0` requires `RecoveryRoot`) (else `.Unauthorized`).
+// 5. Strict Ed25519 verification of `sig` under `signer.ed_pk` over `kdf("epoch-sig", canonical)` (else `.Crypto { err: .BadSignature }`).
+pub fn epoch_verify(manifest: EpochManifest) fails { VaultError } {
+    let _ = manifest
+    fail .Unwired
+}
+
+// TODO(wave-2a): wrap 32-byte `epoch_key` with HPKE Base X25519 (`kem_id = KEM_ID_X25519`)
+// using `info = "deadbolt.v1.epoch-wrap" || vault_id || epoch || recipient || u64_le(prekey_id)`
+// and `aad = b""`. Map `CryptoError` to `VaultError.Crypto`.
+pub fn epoch_wrap_key_x25519(
+    vault_id: VaultId,
+    epoch: EpochId,
+    recipient: DeviceId,
+    prekey_id: u64,
+    recipient_pk: [u8; 32],
+    epoch_key: [u8; 32],
+    ikm_e: [u8],
+) -> WrappedEpochKey fails { VaultError } {
+    let _ = vault_id
+    let _ = epoch
+    let _ = recipient
+    let _ = prekey_id
+    let _ = recipient_pk
+    let _ = epoch_key
+    let _ = ikm_e
+    fail .Unwired
+}
+
+// TODO(wave-2a): unwrap `wrapped` (require `kem_id == KEM_ID_X25519` and `enc.len() == 32`, else
+// `.InvalidFormat`) via `db_crypto.hpke_open_base` with matching `info` and `aad = b""`.
+// Require opened length == 32 (else wipe and fail `.InvalidFormat`); wipe temp `Vec<u8>`.
+pub fn epoch_unwrap_key_x25519(
+    vault_id: VaultId,
+    epoch: EpochId,
+    wrapped: WrappedEpochKey,
+    recipient_sk: [u8; 32],
+) -> [u8; 32] fails { VaultError } {
+    let _ = vault_id
+    let _ = epoch
+    let _ = wrapped
+    let _ = recipient_sk
+    fail .Unwired
+}

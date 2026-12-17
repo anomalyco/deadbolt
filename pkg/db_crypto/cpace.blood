@@ -1,0 +1,83 @@
+/// CPace balanced PAKE over Ristretto255 + SHA-512 (`draft-irtf-cfrg-cpace`, IR mode)
+/// (Wave 2a hole `cpace`, prefix `cp_`).
+/// Used by D6 spoken/typed-code pairing; see `INTERFACE.md` §2.17.
+namespace db_crypto;
+
+/// `draft-irtf-cfrg-cpace` domain separation identifier for `CPaceRistretto255`.
+pub const CPACE_DSI: str = "CPaceRistretto255"
+/// SHA-512 input block size in bytes (`s_in_bytes` for zero-padding `prs`).
+pub const CPACE_S_IN_BYTES: u64 = 128
+/// Encoded CPace message (`Y_a` / `Y_b`) byte length.
+pub const CPACE_MSG_LEN: u64 = 32
+/// Ephemeral scalar byte length (little-endian 32-byte scalar).
+pub const CPACE_SCALAR_LEN: u64 = 32
+/// Derived intermediary session key (ISK) byte length (SHA-512 output, 512 bits).
+pub const CPACE_ISK_LEN: u64 = 64
+
+/// Party role in Initiator-Responder (IR) CPace mode.
+@derive(Copy, Eq, Show)
+pub enum CpaceRole {
+    Initiator,
+    Responder,
+}
+
+/// One-shot CPace exchange state created by `cpace_init` and consumed by `cpace_finish`.
+/// Call `cpace_wipe` if aborting before `cpace_finish`.
+pub struct CpaceState {
+    priv role: CpaceRole,
+    priv scalar: [u8; 32],
+    priv my_msg: [u8; 32],
+    priv sid: Vec<u8>,
+    priv ad: Vec<u8>,
+    priv finished: bool,
+}
+
+// TODO(wave-2a): implement `calculate_generator(PRS, CI, sid)` for `CPaceRistretto255`:
+// `gen_str = lv_cat(CPACE_DSI, prs, zpad(len_zpad), ci, sid)` with unsigned LEB128 length prefixes
+// and `len_zpad = max(0, 128 - 1 - len(prepend_len(prs)) - len(prepend_len(CPACE_DSI)))`,
+// then `r255_from_uniform_bytes(sha512(gen_str))`. Wipe `gen_str` and hash buffer before returning.
+pub fn cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoint fails { CryptoError } {
+    let _ = prs
+    let _ = ci
+    let _ = sid
+    fail .Unwired
+}
+
+// TODO(wave-2a): compute `G = cpace_calculate_generator(prs, ci, sid)?`, `Y = r255_mul(G, ephemeral_scalar)?`,
+// reject identity `Y` with `.BadKeyShare`, encode `msg = r255_encode(Y)?`, and return `(state, msg)`.
+pub fn cpace_init(
+    role: CpaceRole,
+    prs: [u8],
+    ci: [u8],
+    sid: [u8],
+    ad: [u8],
+    ephemeral_scalar: [u8; 32],
+) -> (CpaceState, [u8; 32]) fails { CryptoError } {
+    let _ = role
+    let _ = prs
+    let _ = ci
+    let _ = sid
+    let _ = ad
+    let _ = ephemeral_scalar
+    fail .Unwired
+}
+
+// TODO(wave-2a): reject reused `state.finished` with `.InvalidState`; decode `peer_msg`
+// (`.NonCanonical`), reject identity peer or shared point with `.BadKeyShare`; compute
+// `ISK = sha512(lv_cat("CPaceRistretto255_ISK", sid, K, ya, ada, yb, adb))` (Initiator first,
+// Responder second). Mark `finished = true` and wipe secret state/intermediates on every exit.
+pub fn cpace_finish(
+    mut state: CpaceState,
+    peer_msg: [u8; 32],
+    peer_ad: [u8],
+) -> [u8; 64] fails { CryptoError } {
+    let _ = state
+    let _ = peer_msg
+    let _ = peer_ad
+    fail .Unwired
+}
+
+// TODO(wave-2a): wipe `state.scalar`, `state.sid`, and `state.ad` via volatile stores and mark `finished = true`.
+pub fn cpace_wipe(mut state: CpaceState) {
+    let _ = state
+}

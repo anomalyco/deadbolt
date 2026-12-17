@@ -1,5 +1,5 @@
 {
-  "wave": "1b",
+  "wave": "2a",
   "locked": [
     "AGENTS.md",
     "README.md",
@@ -19,30 +19,45 @@
     "pkg/db_crypto/xchacha20_tests.blood",
     "pkg/db_crypto/argon2id.blood",
     "pkg/db_crypto/argon2id_tests.blood",
+    "pkg/db_crypto/linear.blood",
+    "pkg/db_crypto/linear_tests.blood",
+    "pkg/db_crypto/cmt_aead.blood",
+    "pkg/db_crypto/cmt_aead_tests.blood",
+    "pkg/db_crypto/stream.blood",
+    "pkg/db_crypto/stream_tests.blood",
+    "pkg/db_crypto/hpke.blood",
+    "pkg/db_crypto/hpke_tests.blood",
+    "pkg/db_crypto/ristretto255.blood",
+    "pkg/db_crypto/ristretto255_tests.blood",
     "pkg/db_vault/package.blood",
     "pkg/db_vault/spine.blood",
     "pkg/db_vault/spine_tests.blood",
     "pkg/db_vault/padme.blood",
     "pkg/db_vault/padme_tests.blood",
+    "pkg/db_vault/crdt.blood",
+    "pkg/db_vault/crdt_tests.blood",
+    "pkg/db_vault/recovery.blood",
+    "pkg/db_vault/recovery_tests.blood",
     "apps/deadbolt/package.blood",
     "apps/deadbolt/main.blood"
   ],
   "integrator_notes": [
-    "All 7 Wave 1b holes are strictly independent and can be implemented in parallel against the locked spine and Wave 1a primitives.",
-    "cmt_aead and stream both follow docs/ARCHITECTURE.md D1 verbatim (CMT-4 wire = C || T[16] || P_cmt[32]; STREAM header = N[24] || P_hdr[32] with per-chunk RFC 8439 ChaCha20-Poly1305).",
-    "After all Wave 1b holes land, remove the temporary .Unwired negative-control tests from pkg/db_crypto/spine_tests.blood and pkg/db_vault/spine_tests.blood (and optionally replace with wired smoke checks + update apps/deadbolt selftest).",
+    "All 8 Wave 2a holes own strictly disjoint files and compile independently against the locked Wave 2a spine.",
+    "Runtime test dependency chain inside pkg/db_crypto: ml_kem_768 calls sha3, and xwing calls ml_kem_768 + sha3. The 6 other packets (sha3, noise, cpace, epoch, item, log) have zero runtime dependencies on unimplemented Wave 2a holes.",
+    "After each Wave 2a hole lands, remove its corresponding .Unwired negative-control block from pkg/db_crypto/spine_tests.blood or pkg/db_vault/spine_tests.blood.",
     "Per-worker allowlist check: verify each worker only modifies files listed in its own hole's files array, keeps every production .blood file <= 800 lines, and introduces zero unsafe, zero ffi:, and zero private paths."
   ],
   "gate": {
-    "check": "blood --no-color check --all-errors",
+    "check": "rm -rf .blood && blood --no-color check --all-errors",
     "lint": "blood --no-color lint pkg/db_crypto pkg/db_vault apps/deadbolt",
-    "test": "BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault",
-    "build": "blood --no-color build deadbolt.main -o .build/deadbolt && ./.build/deadbolt selftest && ./.build/deadbolt version"
+    "test": "BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color --frozen test --engine native --all-reaching pkg/db_crypto pkg/db_vault",
+    "build": "blood --no-color build deadbolt.main -o .build/deadbolt && ./.build/deadbolt selftest"
   },
   "holes": [
     {
-      "id": "linear",
-      "wave": "1b",
+      "id": "sha3",
+      "wave": "2a",
+      "depends_on": [],
       "locked": [
         "INTERFACE.md",
         "docs/ARCHITECTURE.md",
@@ -50,117 +65,152 @@
         "pkg/db_crypto/spine.blood"
       ],
       "files": [
-        "pkg/db_crypto/linear.blood",
-        "pkg/db_crypto/linear_tests.blood"
+        "pkg/db_crypto/sha3.blood",
+        "pkg/db_crypto/sha3_tests.blood"
       ],
-      "prefix": "lin_",
-      "work": "Implement SecretKey, Nonce24, and Nonce12 constructors and helpers in pkg/db_crypto/linear.blood matching the locked signatures and INTERFACE.md §2.8. Keep all private helpers/constants/tests prefixed with lin_. Ensure SecretKey.from_mut wipes the caller's stack array in place via std.crypto.Secret.from_mut, SecretKey.from_slice wipes its staging buffer, and Show for SecretKey always outputs \"<redacted>\". Add tests in pkg/db_crypto/linear_tests.blood.",
-      "acceptance": "Zero .Unwired in linear.blood; SecretKey.from_mut zeroes the source array; from_slice rejects wrong lengths with .InvalidEncoding and accepts exact lengths (32/24/12); expose_bytes returns exact bytes; SecretKey.zeroize zeroes in place before wipe; Show renders \"<redacted>\"; Nonce24/Nonce12 consume returns exact bytes and wipe consumes cleanly; blood check, lint, and scrubbed native tests pass."
+      "prefix": "s3_",
+      "work": "Implement FIPS 202 Keccak-f[1600] (sha3_256, sha3_512, shake128, shake256, plus streaming shake128_init, shake256_init, shake_absorb, shake_squeeze, shake_wipe) in pkg/db_crypto/sha3.blood matching INTERFACE.md §2.13. Keep all private helpers/constants/tests prefixed with s3_. Wipe sponge state before returning from one-shot functions and in shake_wipe. Reject absorbing after squeezing (or invalid rate/pos) with .InvalidState. Add FIPS 202 / NIST CAVP test vectors in pkg/db_crypto/sha3_tests.blood.",
+      "acceptance": "Zero .Unwired in sha3.blood; matches NIST FIPS 202 vectors for SHA3-256, SHA3-512, SHAKE128, and SHAKE256 (empty, \"abc\", single-block, multi-block, exact rate-boundary 135/136/137/167/168/169/71/72/73 bytes, 0-byte XOF, and multi-block XOF squeeze); streaming shake_absorb + incremental shake_squeeze matches one-shot byte-for-byte; shake_absorb after shake_squeeze fails .InvalidState; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
     },
     {
-      "id": "cmt_aead",
-      "wave": "1b",
+      "id": "ml_kem_768",
+      "wave": "2a",
+      "depends_on": ["sha3"],
       "locked": [
         "INTERFACE.md",
         "docs/ARCHITECTURE.md",
         "pkg/db_crypto/package.blood",
         "pkg/db_crypto/spine.blood",
-        "pkg/db_crypto/blake3.blood",
-        "pkg/db_crypto/xchacha20.blood"
+        "pkg/db_crypto/sha3.blood"
       ],
       "files": [
-        "pkg/db_crypto/cmt_aead.blood",
-        "pkg/db_crypto/cmt_aead_tests.blood"
+        "pkg/db_crypto/ml_kem_768.blood",
+        "pkg/db_crypto/ml_kem_768_tests.blood"
       ],
-      "prefix": "cmt_",
-      "work": "Implement D1 CMT-4 AEAD HtE+UtC(BLAKE3, XChaCha20-Poly1305) in pkg/db_crypto/cmt_aead.blood matching INTERFACE.md §2.9. Wire layout is C || T[16] || P_cmt[32] with context \"deadbolt.v1.aead\" and inner AAD b\"\". Verify P_cmt via ct_eq before opening the inner AEAD, return uniform .BadTag on any auth failure, and wipe all derived key/commitment/KDF-input intermediates on both success and failure. Add tests in pkg/db_crypto/cmt_aead_tests.blood.",
-      "acceptance": "Zero .Unwired in cmt_aead.blood; matches direct blake3_derive_key_xof + xchacha20_poly1305 reference derivation; empty and multi-block round-trips pass; distinct key, nonce, or AAD changes P_cmt and fails .BadTag; tampered C, T, P_cmt, and inputs < 48 bytes fail .BadTag; cross-key salamander/collision attempt (same C||T under distinct (K,N,A)) is rejected with .BadTag; blood check, lint, and scrubbed native tests pass."
+      "prefix": "mlk_",
+      "work": "Implement FIPS 203 final ML-KEM-768 (mlkem768_keygen_internal, mlkem768_encaps_internal, mlkem768_decaps) in pkg/db_crypto/ml_kem_768.blood matching INTERFACE.md §2.14, reusing sha3_256/sha3_512/shake128_init/shake_squeeze/shake256. Keep all private helpers/constants/tests prefixed with mlk_. Include domain byte k=3 in G(d || 3), enforce §7.2 encapsulation key modulus check (.NonCanonical) and §7.3 dk/ct/H(ek) check (.InvalidEncoding), and use constant-time implicit rejection (ct_select_u8) with no secret-dependent branches or divisions. Wipe secret intermediates on every exit. Stay <= 800 prod lines. Add FIPS 203 / NIST ACVP KAT vectors and round-trip/tamper tests in pkg/db_crypto/ml_kem_768_tests.blood.",
+      "acceptance": "Zero .Unwired in ml_kem_768.blood; matches FIPS 203 ML-KEM-768 ACVP KAT vectors (ek, dk, ct, ss, and implicit rejection); keygen/encaps/decaps round-trips for multiple seeds; rejects wrong ek/dk/ct lengths and corrupted H(ek) with .InvalidEncoding; rejects ek with any 12-bit coeff >= 3329 with .NonCanonical; tampered ct returns deterministic J(z || ct) matching across calls (not ss and not error); production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
     },
     {
-      "id": "stream",
-      "wave": "1b",
+      "id": "xwing",
+      "wave": "2a",
+      "depends_on": ["sha3", "ml_kem_768"],
       "locked": [
         "INTERFACE.md",
         "docs/ARCHITECTURE.md",
         "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood",
+        "pkg/db_crypto/sha3.blood",
+        "pkg/db_crypto/ml_kem_768.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/xwing.blood",
+        "pkg/db_crypto/xwing_tests.blood"
+      ],
+      "prefix": "xw_",
+      "work": "Implement X-Wing hybrid KEM (xwing_keygen_derand, xwing_encaps_derand, xwing_decaps) per Barbosa et al. ePrint 2024/039 and draft-connolly-cfrg-xwing-kem in pkg/db_crypto/xwing.blood matching INTERFACE.md §2.15, reusing shake256, sha3_256, mlkem768_*, and x25519_*. Keep all private helpers/constants/tests prefixed with xw_. Map CryptoError.BadKeyShare from x25519_shared to [0u8; 32] per X-Wing's raw-X25519 rule so decapsulation preserves implicit rejection. Wipe all intermediates on every exit. Add official test vectors and round-trip/tamper tests in pkg/db_crypto/xwing_tests.blood.",
+      "acceptance": "Zero .Unwired in xwing.blood; matches official X-Wing draft-connolly-cfrg-xwing-kem / ePrint 2024/039 test vectors (pk, ct, ss); round-trips across multiple seeds; rejects pk.len() != 1216 and ct.len() != 1120 with .InvalidEncoding and non-canonical pk_M with .NonCanonical; handles low-order ct_X without aborting and returns a different deterministic ss when ct_M is flipped; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+    },
+    {
+      "id": "noise",
+      "wave": "2a",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/noise.blood",
+        "pkg/db_crypto/noise_tests.blood"
+      ],
+      "prefix": "ns_",
+      "work": "Implement strictly standard Noise Protocol Framework rev 34 for Noise_IKpsk2_25519_ChaChaPoly_SHA256 and Noise_XXpsk0_25519_ChaChaPoly_SHA256 (noise_init_handshake, noise_write_message, noise_read_message, noise_split, noise_encrypt, noise_decrypt, noise_wipe_handshake, noise_wipe_transport) in pkg/db_crypto/noise.blood matching INTERFACE.md §2.16. Reuses db_crypto.x25519_*, sha256, hmac_sha256, chacha20_poly1305_*, and wipe_bytes. Enforce Noise §9.2 MixKey(e) for PSK patterns, 64-bit nonce rejecting u64::MAX with .MessageLimit, rollback of HandshakeState on read error, and no recv nonce increment on decrypt .BadTag. Wipe hs on noise_split. Add cacophony/Noise rev 34 test vectors and state-machine tests in pkg/db_crypto/noise_tests.blood.",
+      "acceptance": "Zero .Unwired in noise.blood; matches standard Noise rev 34 (cacophony/snow) test vectors for IKpsk2 and XXpsk0 (handshake messages, handshake_hash, and transport ciphertexts); rejects wrong-role remote_static_pk with .BadParam, out-of-turn/premature/double split and post-wipe calls with .InvalidState, n == u64::MAX with .MessageLimit, oversize > 65535 B with .OutputTooLong, zero DH with .BadKeyShare, and tampered frames with .BadTag while preserving pre-call handshake state and recv nonce; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+    },
+    {
+      "id": "cpace",
+      "wave": "2a",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_crypto/package.blood",
+        "pkg/db_crypto/spine.blood",
+        "pkg/db_crypto/ristretto255.blood"
+      ],
+      "files": [
+        "pkg/db_crypto/cpace.blood",
+        "pkg/db_crypto/cpace_tests.blood"
+      ],
+      "prefix": "cp_",
+      "work": "Implement CPace balanced PAKE (CPaceRistretto255, IR mode, draft-irtf-cfrg-cpace) over ristretto255 and sha512 (cpace_calculate_generator, cpace_init, cpace_finish, cpace_wipe) in pkg/db_crypto/cpace.blood matching INTERFACE.md §2.17. Keep all private helpers/constants/tests prefixed with cp_. Use unsigned LEB128 lv_cat, zpad clamping without underflow, identity rejection (.BadKeyShare), non-canonical peer rejection (.NonCanonical), one-shot state (.InvalidState on reuse), and wipe all secret state and intermediates on every exit. Add draft-irtf-cfrg-cpace vectors and mismatch tests in pkg/db_crypto/cpace_tests.blood.",
+      "acceptance": "Zero .Unwired in cpace.blood; matches draft-irtf-cfrg-cpace CPaceRistretto255 generator and ISK test vectors; initiator and responder derive identical 64-byte ISK; differing prs, ci, sid, ad, peer_ad, or swapped roles yield distinct ISKs; rejects non-canonical peer_msg with .NonCanonical, identity peer_msg or zero scalar with .BadKeyShare, and second cpace_finish with .InvalidState; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+    },
+    {
+      "id": "epoch",
+      "wave": "2a",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_vault/package.blood",
+        "pkg/db_vault/spine.blood",
+        "pkg/db_crypto/spine.blood",
+        "pkg/db_crypto/blake3.blood",
+        "pkg/db_crypto/hpke.blood"
+      ],
+      "files": [
+        "pkg/db_vault/epoch.blood",
+        "pkg/db_vault/epoch_tests.blood"
+      ],
+      "prefix": "ep_",
+      "work": "Implement D3 signed EpochManifest canonicalization, ID, signing, verification, and HPKE Base X25519 key wrapping (epoch_canonical_bytes, epoch_id, epoch_sign, epoch_verify, epoch_wrap_key_x25519, epoch_unwrap_key_x25519) in pkg/db_vault/epoch.blood matching INTERFACE.md §3.5. Keep all private helpers/constants/tests prefixed with ep_. Reuse db_crypto.blake3_derive_key, ed25519_sign/verify, hpke_seal_base_with_ephemeral, and hpke_open_base. Wipe digests and unwrapped temporary Vecs. Add thorough unit tests in pkg/db_vault/epoch_tests.blood.",
+      "acceptance": "Zero .Unwired in epoch.blood; genesis (RecoveryRoot) and child (Admin) manifests sign and verify; epoch_canonical_bytes is deterministic and excludes sig; rejects bad version (.BadVersion), genesis with parents (.InvalidFormat), non-genesis without parents (.MissingParent), unsorted/duplicate parents/members/wrapped_keys (.InvalidFormat), missing/inactive/Member/ReadOnly signer or Admin signing genesis (.Unauthorized), and tampered manifest/signature (.Crypto { err: .BadSignature }); epoch_wrap_key_x25519/unwrap round-trip and bind vault_id, epoch_id, recipient, prekey_id, rejecting wrong kem_id/enc length with .InvalidFormat; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+    },
+    {
+      "id": "item",
+      "wave": "2a",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_vault/package.blood",
+        "pkg/db_vault/spine.blood",
+        "pkg/db_vault/padme.blood",
+        "pkg/db_vault/crdt.blood",
+        "pkg/db_crypto/blake3.blood",
+        "pkg/db_crypto/cmt_aead.blood"
+      ],
+      "files": [
+        "pkg/db_vault/item.blood",
+        "pkg/db_vault/item_tests.blood"
+      ],
+      "prefix": "itm_",
+      "work": "Implement D2 split ItemOverview/ItemDetail schema, derive_epoch_subkeys, deterministic canonical encode/decode (including Dvv/Mvr/OrSet validation), and Padmé-padded CMT-4 item_seal_overview/item_open_overview/item_seal_detail/item_open_detail in pkg/db_vault/item.blood matching INTERFACE.md §3.6. Keep all private helpers/constants/tests prefixed with itm_. Wipe encoded and padded plaintext buffers on every exit. Add comprehensive tests in pkg/db_vault/item_tests.blood.",
+      "acceptance": "Zero .Unwired in item.blood; derive_epoch_subkeys yields distinct k_overview and k_detail; overview and detail canonical encode/decode round-trip all 7 ItemKinds, multi-sibling MVRs, OR-Set tags with compacted/cloud DVV, and BlobRefs; decoders reject bad version (.BadVersion), truncation (.Truncated), wrong tier/invalid ItemKind/non-bool/invalid UTF-8/non-canonical CRDT/trailing bytes (.InvalidFormat); seal/open outputs are Padmé-padded (>= 256 + 48 B) and reject wrong key, swapped overview/detail tier, wrong vault_id/epoch_id/item_id, or tampered bytes; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
+    },
+    {
+      "id": "log",
+      "wave": "2a",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "pkg/db_vault/package.blood",
+        "pkg/db_vault/spine.blood",
+        "pkg/db_vault/epoch.blood",
         "pkg/db_crypto/spine.blood",
         "pkg/db_crypto/blake3.blood"
       ],
       "files": [
-        "pkg/db_crypto/stream.blood",
-        "pkg/db_crypto/stream_tests.blood"
+        "pkg/db_vault/log.blood",
+        "pkg/db_vault/log_tests.blood"
       ],
-      "prefix": "stm_",
-      "work": "Implement D1 STREAM online AEAD over RFC 8439 ChaCha20-Poly1305 (stream_seal_header, stream_open_header, stream_seal_chunk, stream_open_chunk, stream_seal, stream_open) in pkg/db_crypto/stream.blood matching INTERFACE.md §2.10. Wire layout is N[24] || P_hdr[32] || chunk_0 || ... || chunk_k with context \"deadbolt.v1.stream\", 65536-byte chunks, and 12-byte chunk nonce u64le(i) || 0[3] || is_final. Reject i == u64::MAX with .MessageLimit, malformed chunk/stream lengths with .InvalidChunk, and auth failures with .BadTag. Wipe k_str and intermediates on all exits (and partial plaintext on failure). Add tests in pkg/db_crypto/stream_tests.blood.",
-      "acceptance": "Zero .Unwired in stream.blood; round-trips lengths 0, 1, 65535, 65536 (1 chunk), 65537 (2 chunks), 131072, and 131073; verifies header commitment first (wrong key/nonce/AAD fails .BadTag); rejects truncated stream, dropped final chunk, reordered chunks, duplicated chunks, and trailing bytes (1 byte and 16+ bytes); rejects index == u64::MAX with .MessageLimit and non-full non-final chunks with .InvalidChunk; streaming chunk API matches one-shot stream_seal/stream_open byte-for-byte; blood check, lint, and scrubbed native tests pass."
-    },
-    {
-      "id": "hpke",
-      "wave": "1b",
-      "locked": [
-        "INTERFACE.md",
-        "docs/ARCHITECTURE.md",
-        "pkg/db_crypto/package.blood",
-        "pkg/db_crypto/spine.blood"
-      ],
-      "files": [
-        "pkg/db_crypto/hpke.blood",
-        "pkg/db_crypto/hpke_tests.blood"
-      ],
-      "prefix": "hpke_",
-      "work": "Implement RFC 9180 HPKE Base single-shot (DHKEM(X25519, HKDF-SHA256) = 0x0020, HKDF-SHA256 = 0x0001, ChaCha20Poly1305 = 0x0003) in pkg/db_crypto/hpke.blood matching INTERFACE.md §2.11. Implement hpke_derive_keypair, hpke_seal_base_with_ephemeral, and hpke_open_base reusing db_crypto.hkdf_sha256_extract/expand, x25519_public/shared, and chacha20_poly1305_seal/open. Wipe all secret intermediates on every exit. Add RFC 9180 Appendix A.2.1 official test vectors in pkg/db_crypto/hpke_tests.blood.",
-      "acceptance": "Zero .Unwired in hpke.blood; matches RFC 9180 Appendix A.2.1 (X25519 + HKDF-SHA256 + ChaCha20Poly1305, Base mode) exact pkR, skR, pkE/enc, and ct for seq=0 (and additional round-trips with empty/non-empty info, aad, pt); rejects ikm/ikm_e < 32 bytes with .BadParam, all-zero X25519 shared secret with .BadKeyShare (seal) / .DecapFailed (open), and tampered ct/enc/info/aad/sk_r with .BadTag; blood check, lint, and scrubbed native tests pass."
-    },
-    {
-      "id": "ristretto255",
-      "wave": "1b",
-      "locked": [
-        "INTERFACE.md",
-        "docs/ARCHITECTURE.md",
-        "pkg/db_crypto/package.blood",
-        "pkg/db_crypto/spine.blood"
-      ],
-      "files": [
-        "pkg/db_crypto/ristretto255.blood",
-        "pkg/db_crypto/ristretto255_tests.blood"
-      ],
-      "prefix": "r255_",
-      "work": "Implement RFC 9496 Ristretto255 group operations in pkg/db_crypto/ristretto255.blood matching INTERFACE.md §2.12 using five radix-2^51 u64 limbs in GF(2^255 - 19) and constant-time arithmetic/scalar multiplication (no secret-dependent branches or table indexing). Stay <= 800 lines. Add RFC 9496 Appendix A test vectors in pkg/db_crypto/ristretto255_tests.blood.",
-      "acceptance": "Zero .Unwired in ristretto255.blood; matches RFC 9496 §A.1 basepoint multiples [0]B..[15]B, rejects all RFC 9496 §A.2 non-canonical/invalid 32-byte encodings with .NonCanonical, matches RFC 9496 §A.3 from_uniform_bytes vectors, satisfies group axioms (identity, basepoint, [L]B == identity, a + (-a) == identity, [a+b]P == [a]P + [b]P, [a]([b]B) == [ab]B), and r255_eq agrees with encoded equality across distinct internal representatives; production file <= 800 lines; blood check, lint, and scrubbed native tests pass."
-    },
-    {
-      "id": "crdt",
-      "wave": "1b",
-      "locked": [
-        "INTERFACE.md",
-        "docs/ARCHITECTURE.md",
-        "pkg/db_vault/package.blood",
-        "pkg/db_vault/spine.blood"
-      ],
-      "files": [
-        "pkg/db_vault/crdt.blood",
-        "pkg/db_vault/crdt_tests.blood"
-      ],
-      "prefix": "crdt_",
-      "work": "Implement Dvv (DotContext with contiguous prefix + compacted out-of-order dot cloud), Mvr (per-field Multi-Value Register), and OrSet (add-wins Observed-Remove Set) in pkg/db_vault/crdt.blood matching INTERFACE.md §3.3. Keep all private helpers/constants/tests prefixed with crdt_. Maintain canonical sorting on every output and reject equivocating duplicate dots with .DuplicateDot. Add tests in pkg/db_vault/crdt_tests.blood.",
-      "acceptance": "Zero .Unwired in crdt.blood; Dvv handles out-of-order insertion without filling gaps and compacts automatically once gaps close, rejects counter == 0 with .InvalidParam, duplicate dot with .DuplicateDot, and u64::MAX overflow with .InvalidParam; Mvr preserves concurrent siblings (mvr_is_conflicted == true), resolves siblings on dominating mvr_set, supports mvr_clear without resurrection, and rejects equivocating dot with differing value via .DuplicateDot; OrSet obeys add-wins semantics on concurrent add/remove, allows re-add after remove, rejects equivocating dot via .DuplicateDot, and returns deduplicated sorted orset_elements; dvv_merge, mvr_merge, and orset_merge satisfy commutativity, associativity, and idempotency; blood check, lint, and scrubbed native tests pass."
-    },
-    {
-      "id": "recovery",
-      "wave": "1b",
-      "locked": [
-        "INTERFACE.md",
-        "docs/ARCHITECTURE.md",
-        "pkg/db_vault/package.blood",
-        "pkg/db_vault/spine.blood"
-      ],
-      "files": [
-        "pkg/db_vault/recovery.blood",
-        "pkg/db_vault/recovery_tests.blood"
-      ],
-      "prefix": "rec_",
-      "work": "Implement RS(24, 20) over GF(2^10) (p(x) = x^10 + x^3 + 1 = 0x409, alpha = 2, FCR = 1, g(x) = x^4 + 30x^3 + 216x^2 + 960x + 9), MSB-first 25-byte <-> 20-symbol root packing, and Shamir secret sharing over GF(2^8) (p(x) = 0x11b) in pkg/db_vault/recovery.blood matching INTERFACE.md §3.4. Use branchless constant-time field multiply and Fermat inversion (no secret-indexed tables) and wipe sensitive intermediates on all exits. Add tests in pkg/db_vault/recovery_tests.blood.",
-      "acceptance": "Zero .Unwired in recovery.blood; rec_pack_root/rec_unpack_root round-trip arbitrary (header, 24-byte entropy) and reject symbols >= 1024 with .InvalidParam; rec_rs_encode matches reference parity [192, 517, 620, 260] for [0..19] and zero syndromes for j=1..4; rec_rs_decode corrects 0 errors, all 1-error, all C(24,2)=276 2-error patterns, 1 error + 2 erasures, and up to 4 erasures (even with out-of-range garbage in erased slots), rejects non-erased symbols >= 1024 with .InvalidParam, rejects >= 5 erasures and uncorrectable >= 3-error patterns with .Uncorrectable; rec_shamir_split/combine round-trip 1-of-1, 2-of-3, 3-of-5 across all subsets, reject bad params/duplicate/zero indices with .InvalidParam, and reject inconsistent extra shares with .BadChecksum; blood check, lint, and scrubbed native tests pass."
+      "prefix": "log_",
+      "work": "Implement D2 causal signed delta log (delta_encode, delta_decode, delta_hash, delta_sign, delta_verify) and in-memory equivocation-detecting LogIndex (log_index_new, log_index_insert, log_index_heads, log_index_contains, log_index_author_tip, log_index_len) in pkg/db_vault/log.blood matching INTERFACE.md §3.7. Keep all private helpers/constants/tests prefixed with log_. Reuse db_crypto.blake3_derive_key, ed25519_sign/verify, and MemberRole from epoch.blood. Add thorough tests in pkg/db_vault/log_tests.blood.",
+      "acceptance": "Zero .Unwired in log.blood; encode/decode round-trips all 4 DeltaKinds with prev None/Some and multiple parents; rejects bad version (.BadVersion), truncation (.Truncated), invalid flags/kind/unsorted or duplicate parents/seq-prev mismatch/trailing bytes (.InvalidFormat); delta_sign/delta_verify succeed for RecoveryRoot/Admin/Member, reject ReadOnly with .Unauthorized, and reject tampered entries with .Crypto { err: .BadSignature }; LogIndex tracks multi-author concurrent heads and merges, rejects missing prev/parents with .MissingParent and mismatched prev with .InvalidFormat, is idempotent on duplicate identical entries, and detects two distinct hashes at the same (author, seq) with .Equivocation; production file <= 800 lines; check, lint (0 findings), and scrubbed native tests pass."
     }
   ]
 }

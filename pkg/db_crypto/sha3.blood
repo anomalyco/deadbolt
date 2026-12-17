@@ -1,0 +1,95 @@
+/// FIPS 202 SHA-3 and SHAKE (Keccak-f[1600]) (Wave 2a hole `sha3`, prefix `s3_`).
+/// Used by ML-KEM-768 (FIPS 203) and X-Wing (ePrint 2024/039); see `INTERFACE.md` §2.13.
+namespace db_crypto;
+
+/// Output byte length of SHA3-256 (256 bits).
+pub const SHA3_256_LEN: u64 = 32
+/// Output byte length of SHA3-512 (512 bits).
+pub const SHA3_512_LEN: u64 = 64
+/// Sponge rate in bytes for SHA3-256 (`(1600 - 512) / 8`).
+pub const SHA3_256_RATE: u64 = 136
+/// Sponge rate in bytes for SHA3-512 (`(1600 - 1024) / 8`).
+pub const SHA3_512_RATE: u64 = 72
+/// Sponge rate in bytes for SHAKE128 (`(1600 - 256) / 8`).
+pub const SHAKE128_RATE: u64 = 168
+/// Sponge rate in bytes for SHAKE256 (`(1600 - 512) / 8`).
+pub const SHAKE256_RATE: u64 = 136
+/// FIPS 202 SHA-3 domain separation suffix + pad10*1 start byte (`01` || `1`).
+pub const SHA3_DOMAIN_SEP: u8 = 0x06u8
+/// FIPS 202 SHAKE domain separation suffix + pad10*1 start byte (`1111` || `1`).
+pub const SHAKE_DOMAIN_SEP: u8 = 0x1fu8
+
+/// Streaming FIPS 202 SHAKE128 / SHAKE256 sponge state.
+/// Pass by `mut` so `shake_absorb`, `shake_squeeze`, and `shake_wipe` mutate in place.
+/// Callers must call `shake_wipe` when finished if secret input was absorbed.
+@derive(Copy)
+pub struct ShakeState {
+    priv lanes: [u64; 25],
+    priv buf: [u8; 200],
+    priv rate: u64,
+    priv pos: u64,
+    priv squeezing: bool,
+}
+
+// TODO(wave-2a): implement FIPS 202 SHA3-256 via Keccak-f[1600] (rate 136, domain 0x06).
+// Wipe sponge state before returning.
+pub fn sha3_256(data: [u8]) -> [u8; 32] fails { CryptoError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2a): implement FIPS 202 SHA3-512 via Keccak-f[1600] (rate 72, domain 0x06).
+// Wipe sponge state before returning.
+pub fn sha3_512(data: [u8]) -> [u8; 64] fails { CryptoError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2a): initialize SHAKE128 sponge (rate 168) and absorb `data` (not yet finalized).
+pub fn shake128_init(data: [u8]) -> ShakeState fails { CryptoError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2a): initialize SHAKE256 sponge (rate 136) and absorb `data` (not yet finalized).
+pub fn shake256_init(data: [u8]) -> ShakeState fails { CryptoError } {
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2a): absorb additional bytes into a SHAKE sponge before squeezing.
+// Fail `.InvalidState` if `st` has already transitioned to squeezing (or has invalid rate/pos).
+pub fn shake_absorb(mut st: ShakeState, data: [u8]) fails { CryptoError } {
+    let _ = st
+    let _ = data
+    fail .Unwired
+}
+
+// TODO(wave-2a): squeeze `out.len()` bytes from a SHAKE sponge across arbitrary block boundaries.
+// On the first call, apply pad10*1 with `SHAKE_DOMAIN_SEP` (0x1f), permute, and set `squeezing = true`.
+pub fn shake_squeeze(mut st: ShakeState, mut out: [u8]) fails { CryptoError } {
+    let _ = st
+    let _ = out
+    fail .Unwired
+}
+
+// TODO(wave-2a): zero all sponge lanes, buffer bytes, and metadata via volatile stores.
+pub fn shake_wipe(mut st: ShakeState) {
+    let _ = st
+}
+
+// TODO(wave-2a): one-shot FIPS 202 SHAKE128 returning `out_len` bytes (`0` returns empty `Vec`).
+// Wipe sponge state before returning.
+pub fn shake128(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = data
+    let _ = out_len
+    fail .Unwired
+}
+
+// TODO(wave-2a): one-shot FIPS 202 SHAKE256 returning `out_len` bytes (`0` returns empty `Vec`).
+// Wipe sponge state before returning.
+pub fn shake256(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    let _ = data
+    let _ = out_len
+    fail .Unwired
+}

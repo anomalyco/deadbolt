@@ -1,0 +1,57 @@
+/// FIPS 203 ML-KEM-768 key encapsulation mechanism (Wave 2a hole `ml_kem_768`, prefix `mlk_`).
+/// Pure Blood over `sha3.blood` (FIPS 202); see `INTERFACE.md` §2.14.
+namespace db_crypto;
+
+/// Module rank `k = 3` for ML-KEM-768 (`n = 256`, `q = 3329`, `eta_1 = eta_2 = 2`, `d_u = 10`, `d_v = 4`).
+pub const MLKEM768_K: u64 = 3
+/// Encapsulation (public) key length in bytes (`384 * 3 + 32`).
+pub const MLKEM768_EK_LEN: u64 = 1184
+/// Decapsulation (secret) key length in bytes (`768 * 3 + 96`).
+pub const MLKEM768_DK_LEN: u64 = 2400
+/// Ciphertext length in bytes (`32 * (10 * 3 + 4)`).
+pub const MLKEM768_CT_LEN: u64 = 1088
+/// Shared secret length in bytes (256 bits).
+pub const MLKEM768_SS_LEN: u64 = 32
+/// Deterministic seed length (`d`, `z`, and `m`) in bytes.
+pub const MLKEM768_SEED_LEN: u64 = 32
+
+/// ML-KEM-768 keypair: encapsulation key `ek` (1,184 B) and decapsulation key `dk` (2,400 B).
+/// Callers must wipe `dk` via `wipe_bytes` once finished.
+pub struct MlKem768Keypair {
+    ek: Vec<u8>,
+    dk: Vec<u8>,
+}
+
+/// ML-KEM-768 encapsulation output: ciphertext `ct` (1,088 B) and 32-byte shared secret `ss`.
+/// Callers must wipe `ss` via `wipe_bytes` once finished.
+pub struct MlKem768Encap {
+    ct: Vec<u8>,
+    ss: [u8; 32],
+}
+
+// TODO(wave-2a): implement FIPS 203 Algorithm 16 `ML-KEM.KeyGen_internal(d, z)` for k = 3.
+// Note FIPS 203 final appends domain byte `k = 3` in `G(d || 3)`. Wipe all secret intermediates.
+pub fn mlkem768_keygen_internal(d: [u8; 32], z: [u8; 32]) -> MlKem768Keypair fails { CryptoError } {
+    let _ = d
+    let _ = z
+    fail .Unwired
+}
+
+// TODO(wave-2a): implement FIPS 203 Algorithm 17 `ML-KEM.Encaps_internal(ek, m)` for k = 3.
+// Enforce §7.2 encapsulation key check (`ek.len() == 1184` else `.InvalidEncoding`; every 12-bit
+// coefficient `< 3329` else `.NonCanonical`). Wipe all secret intermediates.
+pub fn mlkem768_encaps_internal(ek: [u8], m: [u8; 32]) -> MlKem768Encap fails { CryptoError } {
+    let _ = ek
+    let _ = m
+    fail .Unwired
+}
+
+// TODO(wave-2a): implement FIPS 203 Algorithm 18 `ML-KEM.Decaps_internal(dk, c)` for k = 3.
+// Enforce §7.3 input checks (`dk.len() == 2400`, `ct.len() == 1088`, and `ct_eq(H(ek), h)` else
+// `.InvalidEncoding`). Use constant-time implicit rejection selecting `K'` vs `J(z || ct)` with
+// no secret-dependent branches. Wipe all secret intermediates on every exit.
+pub fn mlkem768_decaps(dk: [u8], ct: [u8]) -> [u8; 32] fails { CryptoError } {
+    let _ = dk
+    let _ = ct
+    fail .Unwired
+}

@@ -1,0 +1,142 @@
+/// D2 causal signed delta log and in-memory equivocation-detecting `LogIndex`
+/// (Wave 2a hole `log`, prefix `log_`).
+/// See `INTERFACE.md` §3.7 and `docs/ARCHITECTURE.md` (P6, D2).
+namespace db_vault;
+
+/// BLAKE3 derive-key context for `delta_hash` over canonical encoded `DeltaEntry`.
+pub const DELTA_HASH_DOMAIN: str = "deadbolt.v1.delta-hash"
+/// BLAKE3 derive-key context for `DeltaEntry` Ed25519 signature digest (per D2).
+pub const DELTA_SIG_DOMAIN: str = "deadbolt.v1.delta"
+
+/// Payload kind carried by a `DeltaEntry`.
+@derive(Copy, Eq, Show)
+pub enum DeltaKind {
+    Epoch,
+    ItemPut,
+    ItemDelete,
+    PrekeyRefill,
+}
+
+/// Signed causal delta log entry.
+pub struct DeltaEntry {
+    version: u8,
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    seq: u64,
+    author: DeviceId,
+    prev: Option<BlobHash>,
+    parents: Vec<BlobHash>,
+    kind: DeltaKind,
+    payload: Vec<u8>,
+    sig: [u8; 64],
+}
+
+/// Indexed `(author, seq) -> hash` mapping used to detect equivocation.
+@derive(Copy, Eq)
+pub struct LogAuthorEntry {
+    author: DeviceId,
+    seq: u64,
+    hash: BlobHash,
+}
+
+/// Latest indexed `(seq, hash)` tip for a single author device.
+@derive(Copy, Eq)
+pub struct LogAuthorTip {
+    author: DeviceId,
+    seq: u64,
+    hash: BlobHash,
+}
+
+/// In-memory causal delta log index tracking sorted DAG heads, per-author `(seq, prev)` chains,
+/// and equivocation (two distinct hashes for the same `(author, seq)`).
+pub struct LogIndex {
+    heads: Vec<BlobHash>,
+    seen: Vec<BlobHash>,
+    tips: Vec<LogAuthorTip>,
+    by_author_seq: Vec<LogAuthorEntry>,
+}
+
+// TODO(wave-2a): deterministic canonical encoding of `DeltaEntry` including `sig[64]`.
+// See `INTERFACE.md` §3.7 for exact wire layout.
+pub fn delta_encode(entry: DeltaEntry) -> Vec<u8> fails { VaultError } {
+    let _ = entry
+    fail .Unwired
+}
+
+// TODO(wave-2a): strict canonical decoding of `DeltaEntry`.
+// Reject bad version (`.BadVersion`), short input (`.Truncated`), invalid tags/flags/
+// unsorted or duplicate `parents`/trailing bytes (`.InvalidFormat`).
+pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
+    let _ = bytes
+    fail .Unwired
+}
+
+// TODO(wave-2a): compute `BlobHash = kdf("delta-hash", delta_encode(entry))`.
+pub fn delta_hash(entry: DeltaEntry) -> BlobHash fails { VaultError } {
+    let _ = entry
+    fail .Unwired
+}
+
+// TODO(wave-2a): sign `kdf("delta", unsigned_canonical_bytes(entry))` with `author_ed_seed`
+// and store the 64-byte Ed25519 signature in `entry.sig`. Wipe digest before returning.
+pub fn delta_sign(mut entry: DeltaEntry, author_ed_seed: [u8; 32]) fails { VaultError } {
+    let _ = entry
+    let _ = author_ed_seed
+    fail .Unwired
+}
+
+// TODO(wave-2a): verify `entry.version == VAULT_VERSION` (`.BadVersion`), reject `MemberRole.ReadOnly`
+// (`.Unauthorized`), verify canonical sorted/unique `parents` and `seq/prev` consistency
+// (`.InvalidFormat`), and check strict Ed25519 `sig` under `author_ed_pk` (`.Crypto { err: .BadSignature }`).
+pub fn delta_verify(
+    entry: DeltaEntry,
+    author_ed_pk: [u8; 32],
+    author_role: MemberRole,
+) fails { VaultError } {
+    let _ = entry
+    let _ = author_ed_pk
+    let _ = author_role
+    fail .Unwired
+}
+
+// TODO(wave-2a): return an empty `LogIndex`.
+pub fn log_index_new() -> LogIndex fails { VaultError } {
+    fail .Unwired
+}
+
+// TODO(wave-2a): insert `entry` into `idx`, returning its `delta_hash`.
+// Check equivocation first (same `(author, seq)` with distinct hash -> `.Equivocation`).
+// Re-inserting an identical hash is an idempotent no-op. Validate per-author `seq`/`prev` linkage
+// and that every parent in `parents` is already indexed (`.MissingParent` / `.InvalidFormat`).
+// Keep `heads`, `seen`, `tips`, and `by_author_seq` canonically sorted.
+pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails { VaultError } {
+    let _ = idx
+    let _ = entry
+    fail .Unwired
+}
+
+// TODO(wave-2a): return cloned current DAG heads (strictly sorted by `bytes`).
+pub fn log_index_heads(idx: LogIndex) -> Vec<BlobHash> fails { VaultError } {
+    let _ = idx
+    fail .Unwired
+}
+
+// TODO(wave-2a): return `true` iff `hash` is currently indexed in `idx`.
+pub fn log_index_contains(idx: LogIndex, hash: BlobHash) -> bool fails { VaultError } {
+    let _ = idx
+    let _ = hash
+    fail .Unwired
+}
+
+// TODO(wave-2a): return the latest indexed `LogAuthorTip` for `author`, if any.
+pub fn log_index_author_tip(idx: LogIndex, author: DeviceId) -> Option<LogAuthorTip> fails { VaultError } {
+    let _ = idx
+    let _ = author
+    fail .Unwired
+}
+
+// TODO(wave-2a): return total number of unique entries indexed in `idx`.
+pub fn log_index_len(idx: LogIndex) -> u64 fails { VaultError } {
+    let _ = idx
+    fail .Unwired
+}
