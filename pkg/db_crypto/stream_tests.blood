@@ -1,0 +1,328 @@
+/// Tests for STREAM online AEAD (prefix `stm_`). See `INTERFACE.md` §2.10.
+namespace db_crypto;
+
+priv fn stm_test_key() -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = (i * 7 + 3).to_u8() }
+    out
+}
+
+priv fn stm_test_nonce() -> [u8; 24] {
+    let out: [u8; 24] = [0; 24]
+    for i: u64 in 0..24 { out[i] = (i * 5 + 11).to_u8() }
+    out
+}
+
+priv fn stm_test_aad() -> Vec<u8> {
+    std.bytes.of_str("deadbolt stream aad")
+}
+
+priv fn stm_pattern(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(((i * 31 + 7) % 251).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn stm_header_of(sealed: [u8]) -> [u8; 56] {
+    let out: [u8; 56] = [0; 56]
+    for i: u64 in 0..56 { out[i] = sealed[i] }
+    out
+}
+
+priv fn stm_open_err_is(key: [u8; 32], aad: [u8], sealed: [u8], want: CryptoError) -> bool {
+    try {
+        let _ = stream_open(key, aad, sealed)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn stm_open_header_err_is(key: [u8; 32], aad: [u8], header: [u8; 56], want: CryptoError) -> bool {
+    try {
+        let _ = stream_open_header(key, aad, header)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn stm_seal_chunk_err_is(key: [u8; 32], index: u64, is_final: bool, plain: [u8], want: CryptoError) -> bool {
+    try {
+        let _ = stream_seal_chunk(key, index, is_final, plain)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn stm_open_chunk_err_is(key: [u8; 32], index: u64, is_final: bool, sealed: [u8], want: CryptoError) -> bool {
+    try {
+        let _ = stream_open_chunk(key, index, is_final, sealed)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn stm_round_trip_ok(key: [u8; 32], nonce: [u8; 24], aad: [u8], n: u64) -> bool fails { CryptoError } {
+    let plain = stm_pattern(n)
+    let sealed = stream_seal(key, nonce, aad, plain.view_of())?
+    let non_final: u64 = if n == 0 { 0 } else { (n - 1) / STREAM_CHUNK_LEN }
+    let total_chunks: u64 = non_final + 1
+    let expect_len: u64 = STREAM_HEADER_LEN + n + total_chunks * POLY1305_TAG_LEN
+    if sealed.len() != expect_len { return false }
+    let opened = stream_open(key, aad, sealed.view_of())?
+    ct_eq(opened.view_of(), plain.view_of())
+}
+
+priv fn stm_manual_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let init = stream_seal_header(key, nonce, aad)?
+    let sk = init.stream_key
+    let n: u64 = plain.len()
+    let non_final: u64 = if n == 0 { 0 } else { (n - 1) / STREAM_CHUNK_LEN }
+    let total_chunks: u64 = non_final + 1
+    let out = std.bytes.Bytes.with_capacity(STREAM_HEADER_LEN + n + total_chunks * POLY1305_TAG_LEN)
+    out.push_bytes(init.header)
+    let i: u64 = 0
+    while i < non_final {
+        let start = i * STREAM_CHUNK_LEN
+        let end = start + STREAM_CHUNK_LEN
+        let chunk = stream_seal_chunk(sk, i, false, plain[start..end])?
+        out.push_bytes(chunk.view_of())
+        i += 1
+    }
+    let fstart = non_final * STREAM_CHUNK_LEN
+    let final_chunk = stream_seal_chunk(sk, non_final, true, plain[fstart..n])?
+    out.push_bytes(final_chunk.view_of())
+    wipe_bytes(mut sk)
+    out.into_vec()
+}
+
+priv fn stm_manual_open(key: [u8; 32], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let header: [u8; 56] = [0; 56]
+    for i: u64 in 0..56 { header[i] = sealed[i] }
+    let sk = stream_open_header(key, aad, header)?
+    let body_len: u64 = sealed.len() - STREAM_HEADER_LEN
+    let full_chunks: u64 = (body_len - 1) / STREAM_SEALED_CHUNK_LEN
+    let cap: u64 = body_len - (full_chunks + 1) * POLY1305_TAG_LEN
+    let out = std.bytes.Bytes.with_capacity(cap)
+    let i: u64 = 0
+    while i < full_chunks {
+        let start = STREAM_HEADER_LEN + i * STREAM_SEALED_CHUNK_LEN
+        let end = start + STREAM_SEALED_CHUNK_LEN
+        let chunk = stream_open_chunk(sk, i, false, sealed[start..end])?
+        out.push_bytes(chunk.view_of())
+        i += 1
+    }
+    let fstart = STREAM_HEADER_LEN + full_chunks * STREAM_SEALED_CHUNK_LEN
+    let final_chunk = stream_open_chunk(sk, full_chunks, true, sealed[fstart..sealed.len()])?
+    out.push_bytes(final_chunk.view_of())
+    wipe_bytes(mut sk)
+    out.into_vec()
+}
+
+priv fn stm_chunk_matches(n: u64) -> bool fails { CryptoError } {
+    let key = stm_test_key()
+    let nonce = stm_test_nonce()
+    let aad = stm_test_aad()
+    let plain = stm_pattern(n)
+    let one = stream_seal(key, nonce, aad.view_of(), plain.view_of())?
+    let streamed = stm_manual_seal(key, nonce, aad.view_of(), plain.view_of())?
+    if !ct_eq(one.view_of(), streamed.view_of()) { return false }
+    let opened_one = stream_open(key, aad.view_of(), streamed.view_of())?
+    let opened_stream = stm_manual_open(key, aad.view_of(), one.view_of())?
+    ct_eq(opened_one.view_of(), plain.view_of()) && ct_eq(opened_stream.view_of(), plain.view_of())
+}
+
+test "stm_stream_round_trips_boundary_lengths" {
+    let key = stm_test_key()
+    let nonce = stm_test_nonce()
+    let aad = stm_test_aad()
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 0)?
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 1)?
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 65535)?
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 65536)?
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 65537)?
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 131072)?
+    assert stm_round_trip_ok(key, nonce, aad.view_of(), 131073)?
+
+    let empty: [u8] = b""
+    let sealed_empty = stream_seal(key, nonce, aad.view_of(), empty)?
+    assert sealed_empty.len() == 72
+    let opened_empty = stream_open(key, aad.view_of(), sealed_empty.view_of())?
+    assert opened_empty.len() == 0
+}
+
+test "stm_chunk_api_matches_one_shot_byte_for_byte" {
+    assert stm_chunk_matches(0)?
+    assert stm_chunk_matches(1)?
+    assert stm_chunk_matches(65536)?
+    assert stm_chunk_matches(65537)?
+    assert stm_chunk_matches(131072)?
+    assert stm_chunk_matches(131073)?
+}
+
+test "stm_header_commitment_checked_first" {
+    let key = stm_test_key()
+    let nonce = stm_test_nonce()
+    let aad = stm_test_aad()
+    let plain = stm_pattern(1000)
+    let sealed = stream_seal(key, nonce, aad.view_of(), plain.view_of())?
+    let sv = sealed.view_of()
+
+    let wrong_key: [u8; 32] = key
+    wrong_key[0] = wrong_key[0] ^ 1u8
+    assert stm_open_err_is(wrong_key, aad.view_of(), sv, CryptoError.BadTag)
+    assert stm_open_err_is(wrong_key, aad.view_of(), sv[0..56], CryptoError.BadTag)
+
+    let bad_aad = aad.clone()
+    bad_aad.set(0, bad_aad[0] ^ 1u8)?
+    assert stm_open_err_is(key, bad_aad.view_of(), sv, CryptoError.BadTag)
+
+    let bad_nonce_hdr = sealed.clone()
+    bad_nonce_hdr.set(0, bad_nonce_hdr[0] ^ 1u8)?
+    assert stm_open_err_is(key, aad.view_of(), bad_nonce_hdr.view_of(), CryptoError.BadTag)
+
+    let bad_commit = sealed.clone()
+    bad_commit.set(30, bad_commit[30] ^ 1u8)?
+    assert stm_open_err_is(key, aad.view_of(), bad_commit.view_of(), CryptoError.BadTag)
+
+    let bad_body = sealed.clone()
+    bad_body.set(60, bad_body[60] ^ 1u8)?
+    assert stm_open_err_is(key, aad.view_of(), bad_body.view_of(), CryptoError.BadTag)
+
+    let init = stream_seal_header(key, nonce, aad.view_of())?
+    let opened_key = stream_open_header(key, aad.view_of(), init.header)?
+    assert ct_eq(opened_key, init.stream_key)
+    let header = stm_header_of(sv)
+    assert stm_open_header_err_is(wrong_key, aad.view_of(), header, CryptoError.BadTag)
+    assert stm_open_header_err_is(key, bad_aad.view_of(), header, CryptoError.BadTag)
+}
+
+test "stm_chunk_validation_and_message_limit" {
+    let key = stm_test_key()
+    let nonce = stm_test_nonce()
+    let aad = stm_test_aad()
+    let init = stream_seal_header(key, nonce, aad.view_of())?
+    let sk = init.stream_key
+    let full = stm_pattern(STREAM_CHUNK_LEN)
+    let small = stm_pattern(10)
+    let empty: [u8] = b""
+    let too_big = stm_pattern(STREAM_CHUNK_LEN + 1)
+
+    assert stm_seal_chunk_err_is(sk, 0, false, small.view_of(), CryptoError.InvalidChunk)
+    assert stm_seal_chunk_err_is(sk, 0, false, empty, CryptoError.InvalidChunk)
+    assert stm_seal_chunk_err_is(sk, 0, true, too_big.view_of(), CryptoError.InvalidChunk)
+
+    let c0 = stream_seal_chunk(sk, 0, false, full.view_of())?
+    assert c0.len() == STREAM_SEALED_CHUNK_LEN
+    let o0 = stream_open_chunk(sk, 0, false, c0.view_of())?
+    assert ct_eq(o0.view_of(), full.view_of())
+
+    let cf = stream_seal_chunk(sk, 0, true, empty)?
+    assert cf.len() == POLY1305_TAG_LEN
+    let of = stream_open_chunk(sk, 0, true, cf.view_of())?
+    assert of.len() == 0
+    let cff = stream_seal_chunk(sk, 5, true, full.view_of())?
+    assert cff.len() == STREAM_SEALED_CHUNK_LEN
+
+    assert stm_open_chunk_err_is(sk, 0, false, cf.view_of(), CryptoError.InvalidChunk)
+    assert stm_open_chunk_err_is(sk, 0, true, cf.view_of()[0..15], CryptoError.InvalidChunk)
+    let too_long = stm_pattern(STREAM_SEALED_CHUNK_LEN + 1)
+    assert stm_open_chunk_err_is(sk, 0, true, too_long.view_of(), CryptoError.InvalidChunk)
+
+    let bad_index: u64 = 0xffff_ffff_ffff_ffff
+    assert stm_seal_chunk_err_is(sk, bad_index, true, small.view_of(), CryptoError.MessageLimit)
+    assert stm_seal_chunk_err_is(sk, bad_index, false, small.view_of(), CryptoError.MessageLimit)
+    assert stm_open_chunk_err_is(sk, bad_index, true, cf.view_of(), CryptoError.MessageLimit)
+    assert stm_open_chunk_err_is(sk, bad_index, false, cf.view_of(), CryptoError.MessageLimit)
+
+    let cmax = stream_seal_chunk(sk, STREAM_MAX_INDEX, true, small.view_of())?
+    let omax = stream_open_chunk(sk, STREAM_MAX_INDEX, true, cmax.view_of())?
+    assert ct_eq(omax.view_of(), small.view_of())
+
+    assert stm_open_chunk_err_is(sk, 1, false, c0.view_of(), CryptoError.BadTag)
+    assert stm_open_chunk_err_is(sk, 0, true, c0.view_of(), CryptoError.BadTag)
+    assert stm_open_chunk_err_is(sk, 1, true, cf.view_of(), CryptoError.BadTag)
+    let bad_c0 = c0.clone()
+    let last = bad_c0.len() - 1
+    bad_c0.set(last, bad_c0[last] ^ 1u8)?
+    assert stm_open_chunk_err_is(sk, 0, false, bad_c0.view_of(), CryptoError.BadTag)
+    wipe_bytes(mut sk)
+}
+
+test "stm_rejects_truncation_trailing_reordering_duplication" {
+    let key = stm_test_key()
+    let nonce = stm_test_nonce()
+    let aad = stm_test_aad()
+    let av = aad.view_of()
+
+    let plain1 = stm_pattern(1000)
+    let sealed1 = stream_seal(key, nonce, av, plain1.view_of())?
+    let s1 = sealed1.view_of()
+    assert stm_open_err_is(key, av, s1[0..55], CryptoError.InvalidChunk)
+    assert stm_open_err_is(key, av, s1[0..56], CryptoError.InvalidChunk)
+    assert stm_open_err_is(key, av, s1[0..1071], CryptoError.BadTag)
+
+    let plain0 = stm_pattern(0)
+    let sealed0 = stream_seal(key, nonce, av, plain0.view_of())?
+    let s0 = sealed0.view_of()
+    assert stm_open_err_is(key, av, s0[0..71], CryptoError.InvalidChunk)
+    let trail_small = sealed0.clone()
+    trail_small.push(0xaa)
+    assert stm_open_err_is(key, av, trail_small.view_of(), CryptoError.BadTag)
+    let trail_small16 = sealed0.clone()
+    let j: u64 = 0
+    while j < 16 {
+        trail_small16.push(0xaa)
+        j += 1
+    }
+    assert stm_open_err_is(key, av, trail_small16.view_of(), CryptoError.BadTag)
+
+    let plain_full = stm_pattern(STREAM_CHUNK_LEN)
+    let sealed_full = stream_seal(key, nonce, av, plain_full.view_of())?
+    let trail_full1 = sealed_full.clone()
+    trail_full1.push(0xaa)
+    assert stm_open_err_is(key, av, trail_full1.view_of(), CryptoError.InvalidChunk)
+    let trail_full16 = sealed_full.clone()
+    let t: u64 = 0
+    while t < 16 {
+        trail_full16.push(0xaa)
+        t += 1
+    }
+    assert stm_open_err_is(key, av, trail_full16.view_of(), CryptoError.BadTag)
+
+    let plain_two = stm_pattern(65537)
+    let sealed_two = stream_seal(key, nonce, av, plain_two.view_of())?
+    let s2 = sealed_two.view_of()
+    let c0_end: u64 = STREAM_HEADER_LEN + STREAM_SEALED_CHUNK_LEN
+    assert s2.len() == c0_end + 17
+    assert stm_open_err_is(key, av, s2[0..c0_end], CryptoError.BadTag)
+
+    let plain_three = stm_pattern(131073)
+    let sealed_three = stream_seal(key, nonce, av, plain_three.view_of())?
+    let s3 = sealed_three.view_of()
+    let c1_end: u64 = c0_end + STREAM_SEALED_CHUNK_LEN
+    assert s3.len() == c1_end + 17
+
+    let reordered = std.bytes.Bytes.with_capacity(s3.len())
+    reordered.push_bytes(s3[0..STREAM_HEADER_LEN])
+    reordered.push_bytes(s3[c0_end..c1_end])
+    reordered.push_bytes(s3[STREAM_HEADER_LEN..c0_end])
+    reordered.push_bytes(s3[c1_end..s3.len()])
+    let re_v = reordered.into_vec()
+    assert stm_open_err_is(key, av, re_v.view_of(), CryptoError.BadTag)
+
+    let duplicated = std.bytes.Bytes.with_capacity(s3.len())
+    duplicated.push_bytes(s3[0..STREAM_HEADER_LEN])
+    duplicated.push_bytes(s3[STREAM_HEADER_LEN..c0_end])
+    duplicated.push_bytes(s3[STREAM_HEADER_LEN..c0_end])
+    duplicated.push_bytes(s3[c1_end..s3.len()])
+    let dup_v = duplicated.into_vec()
+    assert stm_open_err_is(key, av, dup_v.view_of(), CryptoError.BadTag)
+}

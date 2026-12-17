@@ -15,16 +15,24 @@ impl std.Show for SecretKey {
     }
 }
 
-// TODO(wave-1b): wrap `bytes` via `std.crypto.Secret.from_mut(mut bytes)`, wiping `bytes` in place.
+/// Wraps `bytes` via `std.crypto.Secret.from_mut(mut bytes)`, wiping `bytes` in place.
 pub fn SecretKey.from_mut(mut bytes: [u8; 32]) -> SecretKey fails { CryptoError } {
-    let _ = bytes[0]
-    fail .Unwired
+    let inner = std.crypto.Secret.from_mut(mut bytes)
+    SecretKey { inner: inner }
 }
 
-// TODO(wave-1b): validate `bytes.len() == 32` (else `.InvalidEncoding`), copy via wiped temp into `SecretKey.from_mut`.
+/// Validates `bytes.len() == 32` (else `.InvalidEncoding`), copies into a wiped staging
+/// array, and transfers ownership to `SecretKey.from_mut`.
 pub fn SecretKey.from_slice(bytes: [u8]) -> SecretKey fails { CryptoError } {
-    let _ = bytes
-    fail .Unwired
+    if bytes.len() != 32 {
+        fail .InvalidEncoding
+    }
+    let tmp: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 {
+        tmp[i] = bytes[i]
+    }
+    let key = SecretKey.from_mut(mut tmp)?
+    key
 }
 
 /// Borrow the 32 secret bytes as a read-only `[u8]` slice tied to `k`.
@@ -49,16 +57,21 @@ pub linear struct Nonce24 {
     priv bytes: [u8; 24],
 }
 
-// TODO(wave-1b): construct a `Nonce24` from a 24-byte array.
+/// Construct a `Nonce24` from a 24-byte array.
 pub fn Nonce24.from_bytes(bytes: [u8; 24]) -> Nonce24 fails { CryptoError } {
-    let _ = bytes
-    fail .Unwired
+    Nonce24 { bytes: bytes }
 }
 
-// TODO(wave-1b): validate `bytes.len() == 24` (else `.InvalidEncoding`) and construct `Nonce24`.
+/// Validate `bytes.len() == 24` (else `.InvalidEncoding`) and construct `Nonce24`.
 pub fn Nonce24.from_slice(bytes: [u8]) -> Nonce24 fails { CryptoError } {
-    let _ = bytes
-    fail .Unwired
+    if bytes.len() != 24 {
+        fail .InvalidEncoding
+    }
+    let tmp: [u8; 24] = [0; 24]
+    for i: u64 in 0..24 {
+        tmp[i] = bytes[i]
+    }
+    Nonce24.from_bytes(tmp)?
 }
 
 /// Borrow the 24 nonce bytes as a read-only `[u8]` slice tied to `n` without consuming it.
@@ -84,16 +97,21 @@ pub linear struct Nonce12 {
     priv bytes: [u8; 12],
 }
 
-// TODO(wave-1b): construct a `Nonce12` from a 12-byte array.
+/// Construct a `Nonce12` from a 12-byte array.
 pub fn Nonce12.from_bytes(bytes: [u8; 12]) -> Nonce12 fails { CryptoError } {
-    let _ = bytes
-    fail .Unwired
+    Nonce12 { bytes: bytes }
 }
 
-// TODO(wave-1b): validate `bytes.len() == 12` (else `.InvalidEncoding`) and construct `Nonce12`.
+/// Validate `bytes.len() == 12` (else `.InvalidEncoding`) and construct `Nonce12`.
 pub fn Nonce12.from_slice(bytes: [u8]) -> Nonce12 fails { CryptoError } {
-    let _ = bytes
-    fail .Unwired
+    if bytes.len() != 12 {
+        fail .InvalidEncoding
+    }
+    let tmp: [u8; 12] = [0; 12]
+    for i: u64 in 0..12 {
+        tmp[i] = bytes[i]
+    }
+    Nonce12.from_bytes(tmp)?
 }
 
 /// Borrow the 12 nonce bytes as a read-only `[u8]` slice tied to `n` without consuming it.

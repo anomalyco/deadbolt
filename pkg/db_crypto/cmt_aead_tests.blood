@@ -1,0 +1,229 @@
+/// Behavioral and negative tests for CMT-4 AEAD (prefix `cmt_`).
+namespace db_crypto;
+
+priv fn cmt_key(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 {
+        out[i] = seed + i.to_u8()
+    }
+    out
+}
+
+priv fn cmt_nonce(seed: u8) -> [u8; 24] {
+    let out: [u8; 24] = [0; 24]
+    for i: u64 in 0..24 {
+        out[i] = seed + i.to_u8()
+    }
+    out
+}
+
+priv fn cmt_bytes(n: u64, salt: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        out.push((salt.to_u64() + (i * 13 + 7) % 223).to_u8())
+        i += 1
+    }
+    out
+}
+
+priv fn cmt_commitment(sealed: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let start = sealed.len() - CMT_COMMIT_LEN
+    for i: u64 in 0..32 {
+        out[i] = sealed[start + i]
+    }
+    out
+}
+
+priv fn cmt_reference_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let input = std.bytes.Bytes.with_capacity(64 + aad.len())
+    defer input.zeroize()
+    input.push_bytes(key)
+    input.push_bytes(nonce)
+    input.push_u64_le(aad.len())
+    input.push_bytes(aad)
+    let okm = blake3_derive_key_xof(CMT_DOMAIN, input.view_of(), 64)?
+    let k_enc: [u8; 32] = [0; 32]
+    let p_cmt: [u8; 32] = [0; 32]
+    let okm_view: [u8] = okm.view_of()
+    for i: u64 in 0..32 {
+        k_enc[i] = okm_view[i]
+        p_cmt[i] = okm_view[32 + i]
+    }
+    let ct_tag = xchacha20_poly1305_seal(k_enc, nonce, b"", plain)?
+    let out = std.bytes.Bytes.with_capacity(ct_tag.len() + CMT_COMMIT_LEN)
+    out.push_bytes(ct_tag.view_of())
+    out.push_bytes(p_cmt)
+    out.into_vec()
+}
+
+priv fn cmt_is_badtag(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> bool {
+    try {
+        let _ = cmt_open(key, nonce, aad, sealed)?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+}
+
+test "cmt_constants match D1" {
+    assert CMT_DOMAIN == "deadbolt.v1.aead"
+    assert CMT_COMMIT_LEN == 32
+    assert CMT_OVERHEAD_LEN == 48
+}
+
+test "cmt_seal matches direct BLAKE3 derive-key XOF and XChaCha20-Poly1305 derivation" {
+    let key = cmt_key(1)
+    let nonce = cmt_nonce(40)
+    let aad: [u8] = b"header binding"
+    let plain = cmt_bytes(137, 3)
+    let sealed = cmt_seal(key, nonce, aad, plain.view_of())?
+    let want = cmt_reference_seal(key, nonce, aad, plain.view_of())?
+    assert sealed.len() == plain.len() + CMT_OVERHEAD_LEN
+    assert ct_eq(sealed.view_of(), want.view_of())
+
+    let empty: [u8] = b""
+    let sealed_empty = cmt_seal(key, nonce, empty, empty)?
+    let want_empty = cmt_reference_seal(key, nonce, empty, empty)?
+    assert sealed_empty.len() == CMT_OVERHEAD_LEN
+    assert ct_eq(sealed_empty.view_of(), want_empty.view_of())
+}
+
+test "cmt_open round-trips empty and multi-block plaintexts" {
+    let key = cmt_key(9)
+    let nonce = cmt_nonce(50)
+    let aad: [u8] = b"round-trip aad"
+    let lengths: [u64; 7] = [0, 1, 63, 64, 65, 1025, 4096]
+    for idx: u64 in 0..7 {
+        let n = lengths[idx]
+        let plain = cmt_bytes(n, 11)
+        let sealed = cmt_seal(key, nonce, aad, plain.view_of())?
+        assert sealed.len() == n + CMT_OVERHEAD_LEN
+        let opened = cmt_open(key, nonce, aad, sealed.view_of())?
+        assert opened.len() == n
+        assert ct_eq(opened.view_of(), plain.view_of())
+    }
+
+    let empty: [u8] = b""
+    let msg: [u8] = b"no aad"
+    let sealed_msg = cmt_seal(key, nonce, empty, msg)?
+    let opened_msg = cmt_open(key, nonce, empty, sealed_msg.view_of())?
+    assert ct_eq(opened_msg.view_of(), msg)
+}
+
+test "cmt_commitment changes for distinct key nonce and aad and rejects reuse" {
+    let key = cmt_key(13)
+    let nonce = cmt_nonce(60)
+    let aad: [u8] = b"context-a"
+    let plain: [u8] = b"commitment binding message"
+
+    let base = cmt_seal(key, nonce, aad, plain)?
+    let base_p = cmt_commitment(base.view_of())
+
+    let key2 = cmt_key(14)
+    let sealed_key2 = cmt_seal(key2, nonce, aad, plain)?
+    let key2_p = cmt_commitment(sealed_key2.view_of())
+    assert !ct_eq(base_p, key2_p)
+    assert cmt_is_badtag(key2, nonce, aad, base.view_of())
+    assert cmt_is_badtag(key, nonce, aad, sealed_key2.view_of())
+
+    let nonce2 = cmt_nonce(61)
+    let sealed_nonce2 = cmt_seal(key, nonce2, aad, plain)?
+    let nonce2_p = cmt_commitment(sealed_nonce2.view_of())
+    assert !ct_eq(base_p, nonce2_p)
+    assert cmt_is_badtag(key, nonce2, aad, base.view_of())
+
+    let aad2: [u8] = b"context-b"
+    let sealed_aad2 = cmt_seal(key, nonce, aad2, plain)?
+    let aad2_p = cmt_commitment(sealed_aad2.view_of())
+    assert !ct_eq(base_p, aad2_p)
+    assert cmt_is_badtag(key, nonce, aad2, base.view_of())
+}
+
+test "cmt_open rejects tampered ciphertext tag commitment and short inputs" {
+    let key = cmt_key(20)
+    let nonce = cmt_nonce(70)
+    let aad: [u8] = b"tamper check"
+    let plain = cmt_bytes(200, 29)
+    let sealed = cmt_seal(key, nonce, aad, plain.view_of())?
+    let body_len = sealed.len() - CMT_COMMIT_LEN
+    let tag_start = body_len - POLY1305_TAG_LEN
+
+    let bad_c = sealed.clone()
+    bad_c.set(0, bad_c[0] ^ 1u8)?
+    assert cmt_is_badtag(key, nonce, aad, bad_c.view_of())
+
+    let bad_c_mid = sealed.clone()
+    bad_c_mid.set(tag_start - 1, bad_c_mid[tag_start - 1] ^ 1u8)?
+    assert cmt_is_badtag(key, nonce, aad, bad_c_mid.view_of())
+
+    let bad_t = sealed.clone()
+    bad_t.set(tag_start, bad_t[tag_start] ^ 1u8)?
+    assert cmt_is_badtag(key, nonce, aad, bad_t.view_of())
+
+    let bad_t_last = sealed.clone()
+    bad_t_last.set(body_len - 1, bad_t_last[body_len - 1] ^ 1u8)?
+    assert cmt_is_badtag(key, nonce, aad, bad_t_last.view_of())
+
+    let bad_p = sealed.clone()
+    bad_p.set(body_len, bad_p[body_len] ^ 1u8)?
+    assert cmt_is_badtag(key, nonce, aad, bad_p.view_of())
+
+    let bad_p_last = sealed.clone()
+    let last = bad_p_last.len() - 1
+    bad_p_last.set(last, bad_p_last[last] ^ 1u8)?
+    assert cmt_is_badtag(key, nonce, aad, bad_p_last.view_of())
+
+    let short_lens: [u64; 4] = [0, 15, 32, 47]
+    for idx: u64 in 0..4 {
+        let short = cmt_bytes(short_lens[idx], 5)
+        assert cmt_is_badtag(key, nonce, aad, short.view_of())
+    }
+
+    let empty: [u8] = b""
+    let bad_48 = cmt_bytes(48, 7)
+    assert cmt_is_badtag(key, nonce, aad, bad_48.view_of())
+    let sealed_empty = cmt_seal(key, nonce, aad, empty)?
+    assert sealed_empty.len() == 48
+    let opened_empty = cmt_open(key, nonce, aad, sealed_empty.view_of())?
+    assert opened_empty.len() == 0
+}
+
+test "cmt_open rejects cross-context salamander ciphertext tag reuse" {
+    let key1 = cmt_key(31)
+    let nonce1 = cmt_nonce(80)
+    let aad1: [u8] = b"salamander-a"
+    let plain: [u8] = b"same ciphertext and tag moved across contexts"
+    let sealed1 = cmt_seal(key1, nonce1, aad1, plain)?
+    let body_len = sealed1.len() - CMT_COMMIT_LEN
+    let body1: [u8] = sealed1.view_of()[0..body_len]
+
+    let key2 = cmt_key(32)
+    let nonce2 = cmt_nonce(81)
+    let aad2: [u8] = b"salamander-b"
+    let sealed2 = cmt_seal(key2, nonce2, aad2, plain)?
+    let p2 = cmt_commitment(sealed2.view_of())
+
+    let forged = std.bytes.Bytes.with_capacity(sealed1.len())
+    forged.push_bytes(body1)
+    forged.push_bytes(p2)
+    let forged_view: [u8] = forged.view_of()
+
+    // Context 2's commitment matches (K2,N2,A2) but C||T came from context 1.
+    assert cmt_is_badtag(key2, nonce2, aad2, forged_view)
+    // Context 1 rejects context 2's commitment before the inner AEAD.
+    assert cmt_is_badtag(key1, nonce1, aad1, forged_view)
+
+    // Reusing the whole sealed1 under distinct (K,N,A) fails at the commitment check.
+    assert cmt_is_badtag(key2, nonce2, aad2, sealed1.view_of())
+    assert cmt_is_badtag(key1, nonce2, aad1, sealed1.view_of())
+    assert cmt_is_badtag(key1, nonce1, aad2, sealed1.view_of())
+
+    // Attacker swaps in context 2's commitment while keeping context 1's C||T and opening under context 1.
+    let swapped = std.bytes.Bytes.with_capacity(sealed1.len())
+    swapped.push_bytes(body1)
+    swapped.push_bytes(p2)
+    let swapped_view: [u8] = swapped.view_of()
+    assert cmt_is_badtag(key1, nonce1, aad1, swapped_view)
+}

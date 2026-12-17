@@ -26,6 +26,9 @@ pub const REC_GF256_POLY: u16 = 0x011bu16
 /// Shamir secret length in bytes (256 bits).
 pub const REC_SHAMIR_SECRET_LEN: u64 = 32
 
+/// Generator polynomial `g(x) = x^4 + 30x^3 + 216x^2 + 960x + 9` (high to low).
+priv const rec_rs_gen: [u16; 5] = [0x0001u16, 0x001eu16, 0x00d8u16, 0x03c0u16, 0x0009u16]
+
 /// Unpacked class-0 recovery root payload (8-bit header + 192-bit entropy = 200 bits).
 /// Callers must wipe `entropy` via `db_crypto.wipe_bytes` once finished.
 @derive(Copy)
@@ -51,54 +54,581 @@ pub struct ShamirShare {
     value: [u8; 32],
 }
 
-// TODO(wave-1b): MSB-first bit-pack `header[1] || entropy[24]` (200 bits) into 20 10-bit symbols (`0..=1023`).
+/// Opaque zero of a u16 array so LLVM cannot dead-store-eliminate the wipe.
+priv fn rec_wipe_u16(mut w: [u16]) {
+    for i: u64 in 0..w.len() { w[i] = 0u16.black_box() }
+    let seen: u16 = 0u16
+    for i: u64 in 0..w.len() { seen = seen | w[i.black_box()] }
+    let _kept: u16 = seen.black_box()
+}
+
+/// Constant-time zero predicate: returns `0xffff` when `v == 0`, else `0`.
+priv fn rec_gf10_zero_mask(v: u16) -> u16 {
+    let vv: u32 = v.to_u32()
+    let z: u32 = (0x10000u32 - vv) >> 16u32
+    (z * 0xffffu32).to_u16()
+}
+
+/// Branchless constant-time GF(2^10) multiply mod `x^10 + x^3 + 1` (no tables).
+priv fn rec_gf10_mul(a: u16, b: u16) -> u16 {
+    let x: u16 = a & 0x03ffu16
+    let y: u16 = b & 0x03ffu16
+    let acc: u16 = 0u16
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let bit: u16 = y & 1u16
+        let mask: u16 = bit * 0xffffu16
+        acc = acc ^ (x & mask)
+        let hi: u16 = (x >> 9u16) & 1u16
+        let hmask: u16 = hi * 0xffffu16
+        x = ((x << 1u16) ^ (REC_GF10_POLY & hmask)) & 0x03ffu16
+        y = y >> 1u16
+        i += 1u64
+    }
+    acc & 0x03ffu16
+}
+
+/// Branchless Fermat inversion in GF(2^10): `a^1022`.
+priv fn rec_gf10_inv(a: u16) -> u16 {
+    let r: u16 = 1u16
+    let base: u16 = a & 0x03ffu16
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r = rec_gf10_mul(r, base)
+    r = rec_gf10_mul(r, r)
+    r
+}
+
+/// GF(2^10) public-exponent powering (used only for public locators/roots).
+priv fn rec_gf10_pow(base: u16, exp: u64) -> u16 {
+    let result: u16 = 1u16
+    let b: u16 = base & 0x03ffu16
+    let e: u64 = exp
+    while e > 0u64 {
+        if (e & 1u64) == 1u64 {
+            result = rec_gf10_mul(result, b)
+        }
+        b = rec_gf10_mul(b, b)
+        e = e >> 1u64
+    }
+    result
+}
+
+/// Locator value `X = alpha^(n - 1 - pos)` for codeword position `pos`.
+priv fn rec_gf10_pos_x(pos: u64) -> u16 {
+    rec_gf10_pow(REC_GF10_ALPHA, (REC_RS_N - 1u64) - pos)
+}
+
+/// Four RS syndromes `S_j = W(alpha^(FCR + j))` for `j = 0..4`.
+priv fn rec_gf10_syndromes(w: [u16; 24]) -> [u16; 4] {
+    let syn: [u16; 4] = [0u16; 4]
+    let j: u64 = 0u64
+    while j < REC_RS_PARITY {
+        let root: u16 = rec_gf10_pow(REC_GF10_ALPHA, REC_RS_FCR.to_u64() + j)
+        let ev: u16 = 0u16
+        let i: u64 = 0u64
+        while i < REC_RS_N {
+            ev = rec_gf10_mul(ev, root) ^ (w[i] & 0x03ffu16)
+            i += 1u64
+        }
+        syn[j] = ev
+        j += 1u64
+    }
+    syn
+}
+
+/// Branchless constant-time GF(2^8) multiply mod `x^8 + x^4 + x^3 + x + 1` (no tables).
+priv fn rec_gf8_mul(a: u8, b: u8) -> u8 {
+    let x: u16 = a.to_u16()
+    let y: u16 = b.to_u16()
+    let acc: u16 = 0u16
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let bit: u16 = y & 1u16
+        let mask: u16 = bit * 0xffffu16
+        acc = acc ^ (x & mask)
+        let hi: u16 = (x >> 7u16) & 1u16
+        let hmask: u16 = hi * 0xffffu16
+        x = ((x << 1u16) ^ (REC_GF256_POLY & hmask)) & 0x00ffu16
+        y = y >> 1u16
+        i += 1u64
+    }
+    (acc & 0x00ffu16).to_u8()
+}
+
+/// Branchless Fermat inversion in GF(2^8): `a^254` (0 maps to 0).
+priv fn rec_gf8_inv(a: u8) -> u8 {
+    let r: u8 = 1u8
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r = rec_gf8_mul(r, a)
+    r = rec_gf8_mul(r, r)
+    r
+}
+
+/// MSB-first bit-pack `header[1] || entropy[24]` (200 bits) into 20 10-bit symbols.
 pub fn rec_pack_root(header: u8, entropy: [u8; 24]) -> [u16; 20] fails { VaultError } {
-    let _ = header
-    let _ = entropy
-    fail .Unwired
+    let out: [u16; 20] = [0u16; 20]
+    let sym: u64 = 0u64
+    while sym < 20u64 {
+        let val: u16 = 0u16
+        let b: u64 = 0u64
+        while b < 10u64 {
+            let bitpos: u64 = sym * 10u64 + b
+            let byteidx: u64 = bitpos / 8u64
+            let shift: u8 = (7u64 - (bitpos % 8u64)).to_u8()
+            let byteval: u8 = if byteidx == 0u64 { header } else { entropy[byteidx - 1u64] }
+            let bit: u16 = ((byteval >> shift) & 1u8).to_u16()
+            val = (val << 1u16) | bit
+            b += 1u64
+        }
+        out[sym] = val
+        sym += 1u64
+    }
+    out
 }
 
-// TODO(wave-1b): MSB-first bit-unpack 20 10-bit symbols (reject any `>= 1024` with `.InvalidParam`) into `RecoveryRoot`.
+/// MSB-first bit-unpack 20 10-bit symbols into `RecoveryRoot`; symbols `>= 1024` fail.
 pub fn rec_unpack_root(data: [u16; 20]) -> RecoveryRoot fails { VaultError } {
-    let _ = data
-    fail .Unwired
+    let sym: u64 = 0u64
+    while sym < 20u64 {
+        if data[sym] >= REC_GF10_ORDER {
+            fail .InvalidParam
+        }
+        sym += 1u64
+    }
+    let buf: [u8; 25] = [0u8; 25]
+    defer db_crypto.wipe_bytes(mut buf)
+    sym = 0u64
+    while sym < 20u64 {
+        let symval: u16 = data[sym]
+        let b: u64 = 0u64
+        while b < 10u64 {
+            let bitpos: u64 = sym * 10u64 + b
+            let byteidx: u64 = bitpos / 8u64
+            let shift: u8 = (7u64 - (bitpos % 8u64)).to_u8()
+            let bit: u16 = (symval >> (9u64 - b).to_u16()) & 1u16
+            let shifted: u8 = (bit.to_u8() << shift) & 0xffu8
+            buf[byteidx] = buf[byteidx] | shifted
+            b += 1u64
+        }
+        sym += 1u64
+    }
+    let ent: [u8; 24] = [0u8; 24]
+    let i: u64 = 0u64
+    while i < 24u64 {
+        ent[i] = buf[i + 1u64]
+        i += 1u64
+    }
+    RecoveryRoot { header: buf[0], entropy: ent }
 }
 
-// TODO(wave-1b): systematic RS(24, 20) over GF(2^10) (`0x409`, `alpha = 2`, `g(x) = prod_{j=1..4}(x - alpha^j)`).
-// Reject any `data[i] >= 1024` with `.InvalidParam`.
+/// Systematic RS(24, 20) encoding over GF(2^10).
 pub fn rec_rs_encode(data: [u16; 20]) -> [u16; 24] fails { VaultError } {
-    let _ = data
-    fail .Unwired
+    let i0: u64 = 0u64
+    while i0 < REC_RS_K {
+        if data[i0] >= REC_GF10_ORDER {
+            fail .InvalidParam
+        }
+        i0 += 1u64
+    }
+    let work: [u16; 24] = [0u16; 24]
+    defer rec_wipe_u16(mut work)
+    let i: u64 = 0u64
+    while i < REC_RS_K {
+        work[i] = data[i] & 0x03ffu16
+        i += 1u64
+    }
+    i = 0u64
+    while i < REC_RS_K {
+        let coef: u16 = work[i]
+        let j: u64 = 0u64
+        while j < 5u64 {
+            work[i + j] = work[i + j] ^ rec_gf10_mul(coef, rec_rs_gen[j])
+            j += 1u64
+        }
+        i += 1u64
+    }
+    let out: [u16; 24] = [0u16; 24]
+    i = 0u64
+    while i < REC_RS_K {
+        out[i] = data[i] & 0x03ffu16
+        i += 1u64
+    }
+    while i < REC_RS_N {
+        out[i] = work[i] & 0x03ffu16
+        i += 1u64
+    }
+    out
 }
 
-// TODO(wave-1b): decode RS(24, 20) correcting `2e + s <= 4` errors/erasures; verify all 4 syndromes == 0 after correction.
-// Reject non-erased `codeword[i] >= 1024` with `.InvalidParam`; reject `s > 4` or uncorrectable with `.Uncorrectable`.
+/// Decode RS(24, 20), correcting `2e + s <= 4` errors/erasures; verifies syndromes after.
 pub fn rec_rs_decode(codeword: [u16; 24], erasures: [bool; 24]) -> RsDecoded fails { VaultError } {
-    let _ = codeword
-    let _ = erasures
-    fail .Unwired
+    let s: u64 = 0u64
+    let i: u64 = 0u64
+    while i < REC_RS_N {
+        if erasures[i] {
+            s += 1u64
+        }
+        if !erasures[i] {
+            if codeword[i] >= REC_GF10_ORDER {
+                fail .InvalidParam
+            }
+        }
+        i += 1u64
+    }
+    if s > REC_RS_PARITY {
+        fail .Uncorrectable
+    }
+
+    let work: [u16; 24] = [0u16; 24]
+    defer rec_wipe_u16(mut work)
+    i = 0u64
+    while i < REC_RS_N {
+        if !erasures[i] {
+            work[i] = codeword[i] & 0x03ffu16
+        }
+        i += 1u64
+    }
+
+    let syn: [u16; 4] = rec_gf10_syndromes(work)
+    defer rec_wipe_u16(mut syn)
+
+    let gam: [u16; 5] = [0u16; 5]
+    defer rec_wipe_u16(mut gam)
+    gam[0] = 1u16
+    let deg_g: u64 = 0u64
+    i = 0u64
+    while i < REC_RS_N {
+        if erasures[i] {
+            let x: u16 = rec_gf10_pos_x(i)
+            let j: u64 = deg_g + 1u64
+            while j > 0u64 {
+                let prev: u64 = j - 1u64
+                gam[j] = gam[j] ^ rec_gf10_mul(gam[prev], x)
+                j = j - 1u64
+            }
+            deg_g += 1u64
+        }
+        i += 1u64
+    }
+
+    let n_avail: u64 = REC_RS_PARITY - s
+    let tpoly: [u16; 4] = [0u16; 4]
+    defer rec_wipe_u16(mut tpoly)
+    let ti: u64 = 0u64
+    while ti < n_avail {
+        let acc: u16 = 0u16
+        let l: u64 = 0u64
+        while l <= s {
+            acc = acc ^ rec_gf10_mul(gam[l], syn[ti + s - l])
+            l += 1u64
+        }
+        tpoly[ti] = acc
+        ti += 1u64
+    }
+
+    let cpg: [u16; 5] = [0u16; 5]
+    defer rec_wipe_u16(mut cpg)
+    let bpg: [u16; 5] = [0u16; 5]
+    defer rec_wipe_u16(mut bpg)
+    let tmp: [u16; 5] = [0u16; 5]
+    defer rec_wipe_u16(mut tmp)
+    cpg[0] = 1u16
+    bpg[0] = 1u16
+    let lc: u64 = 0u64
+    let m: u64 = 1u64
+    let bval: u16 = 1u16
+    let nidx: u64 = 0u64
+    while nidx < n_avail {
+        let d: u16 = tpoly[nidx]
+        let ii: u64 = 1u64
+        while ii <= lc {
+            d = d ^ rec_gf10_mul(cpg[ii], tpoly[nidx - ii])
+            ii += 1u64
+        }
+        if d == 0u16 {
+            m += 1u64
+        } else {
+            let cj: u64 = 0u64
+            while cj < 5u64 {
+                tmp[cj] = cpg[cj]
+                cj += 1u64
+            }
+            let coef: u16 = rec_gf10_mul(d, rec_gf10_inv(bval))
+            let j: u64 = 0u64
+            while j < 5u64 {
+                if j + m < 5u64 {
+                    cpg[j + m] = cpg[j + m] ^ rec_gf10_mul(coef, bpg[j])
+                }
+                j += 1u64
+            }
+            if 2u64 * lc <= nidx {
+                lc = nidx + 1u64 - lc
+                let bk: u64 = 0u64
+                while bk < 5u64 {
+                    bpg[bk] = tmp[bk]
+                    bk += 1u64
+                }
+                bval = d
+                m = 1u64
+            } else {
+                m += 1u64
+            }
+        }
+        nidx += 1u64
+    }
+
+    if lc + s > REC_RS_PARITY {
+        fail .Uncorrectable
+    }
+
+    let lambda: [u16; 5] = [0u16; 5]
+    defer rec_wipe_u16(mut lambda)
+    let gi: u64 = 0u64
+    while gi <= s {
+        let cj: u64 = 0u64
+        while cj <= lc {
+            lambda[gi + cj] = lambda[gi + cj] ^ rec_gf10_mul(gam[gi], cpg[cj])
+            cj += 1u64
+        }
+        gi += 1u64
+    }
+    let deg_l: u64 = s + lc
+
+    let omega: [u16; 4] = [0u16; 4]
+    defer rec_wipe_u16(mut omega)
+    let oi: u64 = 0u64
+    while oi < REC_RS_PARITY {
+        let acc: u16 = 0u16
+        let j: u64 = 0u64
+        while j <= deg_l {
+            if j <= oi {
+                acc = acc ^ rec_gf10_mul(syn[oi - j], lambda[j])
+            }
+            j += 1u64
+        }
+        omega[oi] = acc
+        oi += 1u64
+    }
+
+    let root_count: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos < REC_RS_N {
+        let x: u16 = rec_gf10_pos_x(pos)
+        let ev: u16 = 0u16
+        let j: u64 = 0u64
+        while j <= deg_l {
+            ev = rec_gf10_mul(ev, x) ^ lambda[j]
+            j += 1u64
+        }
+        let mask: u16 = rec_gf10_zero_mask(ev)
+        let xinv: u16 = rec_gf10_inv(x)
+        let om: u16 = 0u16
+        let k: u64 = 0u64
+        while k < REC_RS_PARITY {
+            om = rec_gf10_mul(om, xinv) ^ omega[REC_RS_PARITY - 1u64 - k]
+            k += 1u64
+        }
+        let xinv2: u16 = rec_gf10_mul(xinv, xinv)
+        let deriv: u16 = lambda[1] ^ rec_gf10_mul(lambda[3], xinv2)
+        let eval: u16 = rec_gf10_mul(om, rec_gf10_inv(deriv))
+        work[pos] = work[pos] ^ (eval & mask)
+        root_count += (mask & 1u16).to_u64()
+        pos += 1u64
+    }
+    if root_count != deg_l {
+        fail .Uncorrectable
+    }
+
+    let check_syn: [u16; 4] = rec_gf10_syndromes(work)
+    defer rec_wipe_u16(mut check_syn)
+    if (check_syn[0] ^ check_syn[1] ^ check_syn[2] ^ check_syn[3]) != 0u16 {
+        fail .Uncorrectable
+    }
+
+    let data: [u16; 20] = [0u16; 20]
+    let cw: [u16; 24] = [0u16; 24]
+    i = 0u64
+    while i < REC_RS_N {
+        if work[i] >= REC_GF10_ORDER {
+            fail .Uncorrectable
+        }
+        cw[i] = work[i]
+        if i < REC_RS_K {
+            data[i] = work[i]
+        }
+        i += 1u64
+    }
+    RsDecoded {
+        data: data,
+        codeword: cw,
+        errors_corrected: lc.to_u8(),
+        erasures_corrected: s.to_u8(),
+    }
 }
 
-// TODO(wave-1b): deterministic Shamir split over GF(2^8) (`0x11b`, branchless mul/inv).
-// Require `1 <= threshold <= shares` and `coeffs.len() == (threshold - 1) * 32`, else `.InvalidParam`.
+/// Deterministic Shamir split over GF(2^8) for a 32-byte secret.
 pub fn rec_shamir_split(
     secret: [u8; 32],
     threshold: u8,
     shares: u8,
     coeffs: [u8],
 ) -> Vec<ShamirShare> fails { VaultError } {
-    let _ = secret
-    let _ = threshold
-    let _ = shares
-    let _ = coeffs
-    fail .Unwired
+    let t: u64 = threshold.to_u64()
+    let n: u64 = shares.to_u64()
+    if t == 0u64 {
+        fail .InvalidParam
+    }
+    if t > n {
+        fail .InvalidParam
+    }
+    if coeffs.len() != (t - 1u64) * REC_SHAMIR_SECRET_LEN {
+        fail .InvalidParam
+    }
+    let out: Vec<ShamirShare> = Vec.with_capacity(n)
+    let si: u64 = 1u64
+    while si <= n {
+        let xi: u8 = si.to_u8()
+        let val: [u8; 32] = [0u8; 32]
+        let b: u64 = 0u64
+        while b < REC_SHAMIR_SECRET_LEN {
+            let acc: u8 = secret[b]
+            let pw: u8 = 1u8
+            let d: u64 = 1u64
+            while d < t {
+                pw = rec_gf8_mul(pw, xi)
+                let idx: u64 = (d - 1u64) * REC_SHAMIR_SECRET_LEN + b
+                acc = acc ^ rec_gf8_mul(coeffs[idx], pw)
+                d += 1u64
+            }
+            val[b] = acc
+            b += 1u64
+        }
+        out.push(ShamirShare { index: xi, value: val })
+        db_crypto.wipe_bytes(mut val)
+        si += 1u64
+    }
+    out
 }
 
-// TODO(wave-1b): Shamir Lagrange combine at `x = 0` over GF(2^8) (`0x11b`, branchless mul/inv).
-// Require `threshold >= 1`, `shares.len() >= threshold`, all `index in 1..=255`, distinct indices (else `.InvalidParam`).
-// Verify any extra shares beyond `threshold` lie on the interpolated polynomial (else `.BadChecksum`).
+/// Shamir Lagrange combine at `x = 0` over GF(2^8), checking any extra shares.
 pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError } {
-    let _ = shares
-    let _ = threshold
-    fail .Unwired
+    let t: u64 = threshold.to_u64()
+    let n: u64 = shares.len()
+    if t == 0u64 {
+        fail .InvalidParam
+    }
+    if n < t {
+        fail .InvalidParam
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if shares[i].index == 0u8 {
+            fail .InvalidParam
+        }
+        let j: u64 = i + 1u64
+        while j < n {
+            if shares[j].index == shares[i].index {
+                fail .InvalidParam
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+
+    let lags: [u8; 256] = [0u8; 256]
+    defer db_crypto.wipe_bytes(mut lags)
+
+    i = 0u64
+    while i < t {
+        let num: u8 = 1u8
+        let den: u8 = 1u8
+        let j: u64 = 0u64
+        while j < t {
+            if j != i {
+                num = rec_gf8_mul(num, shares[j].index)
+                den = rec_gf8_mul(den, shares[i].index ^ shares[j].index)
+            }
+            j += 1u64
+        }
+        lags[i] = rec_gf8_mul(num, rec_gf8_inv(den))
+        i += 1u64
+    }
+
+    let out: [u8; 32] = [0u8; 32]
+    i = 0u64
+    while i < t {
+        let coef: u8 = lags[i]
+        let b: u64 = 0u64
+        while b < REC_SHAMIR_SECRET_LEN {
+            out[b] = out[b] ^ rec_gf8_mul(shares[i].value[b], coef)
+            b += 1u64
+        }
+        i += 1u64
+    }
+
+    let k: u64 = t
+    while k < n {
+        let xk: u8 = shares[k].index
+        let ii: u64 = 0u64
+        while ii < t {
+            let num: u8 = 1u8
+            let den: u8 = 1u8
+            let j: u64 = 0u64
+            while j < t {
+                if j != ii {
+                    num = rec_gf8_mul(num, xk ^ shares[j].index)
+                    den = rec_gf8_mul(den, shares[ii].index ^ shares[j].index)
+                }
+                j += 1u64
+            }
+            lags[ii] = rec_gf8_mul(num, rec_gf8_inv(den))
+            ii += 1u64
+        }
+        let diff: u8 = 0u8
+        let b: u64 = 0u64
+        while b < REC_SHAMIR_SECRET_LEN {
+            let acc: u8 = 0u8
+            let ii: u64 = 0u64
+            while ii < t {
+                acc = acc ^ rec_gf8_mul(shares[ii].value[b], lags[ii])
+                ii += 1u64
+            }
+            diff = diff | (acc ^ shares[k].value[b])
+            b += 1u64
+        }
+        if diff != 0u8 {
+            db_crypto.wipe_bytes(mut out)
+            fail .BadChecksum
+        }
+        k += 1u64
+    }
+    out
 }

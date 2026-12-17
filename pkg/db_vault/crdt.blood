@@ -46,151 +46,565 @@ pub struct OrSet {
     ctx: Dvv,
 }
 
+priv fn crdt_cmp_device(a: DeviceId, b: DeviceId) -> i32 {
+    let i: u64 = 0
+    while i < 32 {
+        if a.bytes[i] < b.bytes[i] {
+            return -1
+        }
+        if a.bytes[i] > b.bytes[i] {
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn crdt_cmp_device_ord(a: DeviceId, b: DeviceId) -> Ordering {
+    let c: i32 = crdt_cmp_device(a, b)
+    if c < 0 {
+        return Ordering.Less
+    }
+    if c > 0 {
+        return Ordering.Greater
+    }
+    Ordering.Equal
+}
+
+priv fn crdt_cmp_dot_raw(a: Dot, b: Dot) -> i32 {
+    let c: i32 = crdt_cmp_device(a.device, b.device)
+    if c != 0 {
+        return c
+    }
+    if a.counter < b.counter {
+        return -1
+    }
+    if a.counter > b.counter {
+        return 1
+    }
+    0
+}
+
+priv fn crdt_cmp_dot_ord(a: Dot, b: Dot) -> Ordering {
+    let c: i32 = crdt_cmp_dot_raw(a, b)
+    if c < 0 {
+        return Ordering.Less
+    }
+    if c > 0 {
+        return Ordering.Greater
+    }
+    Ordering.Equal
+}
+
+priv fn crdt_entry_index(entries: [DvvEntry], device: DeviceId) -> u64 {
+    let i: u64 = 0
+    while i < entries.len() {
+        if crdt_cmp_device(entries[i].device, device) == 0 {
+            return i
+        }
+        i += 1
+    }
+    entries.len()
+}
+
+priv fn crdt_entry_counter(entries: [DvvEntry], device: DeviceId) -> u64 {
+    let idx: u64 = crdt_entry_index(entries, device)
+    if idx < entries.len() {
+        return entries[idx].counter
+    }
+    0
+}
+
+priv fn crdt_dvv_has(entries: [DvvEntry], cloud: [Dot], dot: Dot) -> bool {
+    if dot.counter == 0 {
+        return false
+    }
+    let ec: u64 = crdt_entry_counter(entries, dot.device)
+    if ec >= dot.counter {
+        return true
+    }
+    let i: u64 = 0
+    while i < cloud.len() {
+        if crdt_cmp_dot_raw(cloud[i], dot) == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn crdt_dvv_max_counter(entries: [DvvEntry], cloud: [Dot], device: DeviceId) -> u64 {
+    let mx: u64 = crdt_entry_counter(entries, device)
+    let i: u64 = 0
+    while i < cloud.len() {
+        if crdt_cmp_device(cloud[i].device, device) == 0 {
+            if cloud[i].counter > mx {
+                mx = cloud[i].counter
+            }
+        }
+        i += 1
+    }
+    mx
+}
+
+priv fn crdt_cloud_contains(cloud: [Dot], dot: Dot) -> bool {
+    let i: u64 = 0
+    while i < cloud.len() {
+        if crdt_cmp_dot_raw(cloud[i], dot) == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn crdt_dvv_normalize(mut dvv: Dvv) {
+    let entries: Vec<DvvEntry> = dvv.entries.clone()
+    entries.sort_by(|a: DvvEntry, b: DvvEntry| -> Ordering {
+        crdt_cmp_device_ord(a.device, b.device)
+    })
+    let uniq: Vec<DvvEntry> = Vec.with_capacity(entries.len())
+    let i: u64 = 0
+    while i < entries.len() {
+        let cur = entries[i]
+        if uniq.len() > 0 {
+            let last: u64 = uniq.len() - 1
+            if crdt_cmp_device(uniq[last].device, cur.device) == 0 {
+                if cur.counter > uniq[last].counter {
+                    uniq[last] = DvvEntry { device: cur.device, counter: cur.counter }
+                }
+            } else {
+                uniq.push(cur)
+            }
+        } else {
+            uniq.push(cur)
+        }
+        i += 1
+    }
+
+    let cloud: Vec<Dot> = dvv.cloud.clone()
+    cloud.sort_by(|a: Dot, b: Dot| -> Ordering {
+        crdt_cmp_dot_ord(a, b)
+    })
+    let filtered: Vec<Dot> = Vec.with_capacity(cloud.len())
+    let j: u64 = 0
+    while j < cloud.len() {
+        let dt = cloud[j]
+        if dt.counter != 0 {
+            let ec: u64 = crdt_entry_counter(uniq.view_of(), dt.device)
+            if dt.counter > ec && !crdt_cloud_contains(filtered.view_of(), dt) {
+                filtered.push(dt)
+            }
+        }
+        j += 1
+    }
+
+    let remaining: Vec<Dot> = Vec.with_capacity(filtered.len())
+    let additions: Vec<DvvEntry> = Vec.with_capacity(filtered.len())
+    let k: u64 = 0
+    while k < filtered.len() {
+        let dev: DeviceId = filtered[k].device
+        let start: u64 = k
+        while k < filtered.len() && crdt_cmp_device(filtered[k].device, dev) == 0 {
+            k += 1
+        }
+        let idx: u64 = crdt_entry_index(uniq.view_of(), dev)
+        let base: u64 = if idx < uniq.len() {
+            uniq[idx].counter
+        } else {
+            0
+        }
+        let prefix: u64 = base
+        let absorbing: bool = true
+        let grew: bool = false
+        let m: u64 = start
+        while m < k {
+            let dt = filtered[m]
+            if absorbing && dt.counter == prefix + 1 {
+                prefix = prefix + 1
+                grew = true
+            } else {
+                absorbing = false
+                remaining.push(dt)
+            }
+            m += 1
+        }
+        if grew {
+            if idx < uniq.len() {
+                uniq[idx] = DvvEntry { device: dev, counter: prefix }
+            } else {
+                additions.push(DvvEntry { device: dev, counter: prefix })
+            }
+        }
+    }
+    let a: u64 = 0
+    while a < additions.len() {
+        uniq.push(additions[a])
+        a += 1
+    }
+    if additions.len() > 0 {
+        uniq.sort_by(|x: DvvEntry, y: DvvEntry| -> Ordering {
+            crdt_cmp_device_ord(x.device, y.device)
+        })
+    }
+    dvv.entries = uniq
+    dvv.cloud = remaining
+}
+
 // --- Dvv ---
 
-// TODO(wave-1b): return an empty canonical `Dvv`.
+/// Return an empty canonical `Dvv`.
 pub fn dvv_new() -> Dvv fails { VaultError } {
-    fail .Unwired
+    Dvv { entries: Vec.with_capacity<DvvEntry>(0), cloud: Vec.with_capacity<Dot>(0) }
 }
 
-// TODO(wave-1b): return the contiguous observed counter for `device` (0 if absent).
+/// Return the contiguous observed counter for `device` (0 if absent).
 pub fn dvv_get(dvv: Dvv, device: DeviceId) -> u64 fails { VaultError } {
-    let _ = dvv
-    let _ = device
-    fail .Unwired
+    crdt_entry_counter(dvv.entries.view_of(), device)
 }
 
-// TODO(wave-1b): return true iff `dot` (counter >= 1) is in `dvv.entries` prefix or `dvv.cloud`.
+/// Return true iff `dot` (counter >= 1) is in `dvv.entries` prefix or `dvv.cloud`.
 pub fn dvv_contains(dvv: Dvv, dot: Dot) -> bool fails { VaultError } {
-    let _ = dvv
-    let _ = dot
-    fail .Unwired
+    crdt_dvv_has(dvv.entries.view_of(), dvv.cloud.view_of(), dot)
 }
 
-// TODO(wave-1b): allocate max(contiguous, max_cloud) + 1 for `device`, insert, compact, and return it.
-// Fail .InvalidParam if the counter would overflow u64::MAX.
+/// Allocate max(contiguous, max_cloud) + 1 for `device`, insert, compact, and return it.
+/// Fail .InvalidParam if the counter would overflow u64::MAX.
 pub fn dvv_next_dot(mut dvv: Dvv, device: DeviceId) -> Dot fails { VaultError } {
-    let _ = dvv.entries.len()
-    let _ = device
-    fail .Unwired
+    let mx: u64 = crdt_dvv_max_counter(dvv.entries.view_of(), dvv.cloud.view_of(), device)
+    if mx == 0xffff_ffff_ffff_ffff {
+        fail .InvalidParam
+    }
+    let dot: Dot = Dot { device: device, counter: mx + 1 }
+    dvv.cloud.push(dot)
+    crdt_dvv_normalize(mut dvv)
+    dot
 }
 
-// TODO(wave-1b): insert `dot` into `dvv` and compact. Fail .InvalidParam if counter == 0; .DuplicateDot if already present.
+/// Insert `dot` into `dvv` and compact. Fail .InvalidParam if counter == 0; .DuplicateDot if already present.
 pub fn dvv_insert(mut dvv: Dvv, dot: Dot) fails { VaultError } {
-    let _ = dvv.entries.len()
-    let _ = dot
-    fail .Unwired
+    if dot.counter == 0 {
+        fail .InvalidParam
+    }
+    if crdt_dvv_has(dvv.entries.view_of(), dvv.cloud.view_of(), dot) {
+        fail .DuplicateDot
+    }
+    dvv.cloud.push(dot)
+    crdt_dvv_normalize(mut dvv)
 }
 
-// TODO(wave-1b): return the canonical join (pointwise max + cloud union + compact) of `a` and `b`.
+/// Return the canonical join (pointwise max + cloud union + compact) of `a` and `b`.
 pub fn dvv_merge(a: Dvv, b: Dvv) -> Dvv fails { VaultError } {
-    let _ = a
-    let _ = b
-    fail .Unwired
+    let out: Dvv = dvv_new()?
+    let i: u64 = 0
+    while i < a.entries.len() {
+        out.entries.push(a.entries[i])
+        i += 1
+    }
+    let j: u64 = 0
+    while j < b.entries.len() {
+        out.entries.push(b.entries[j])
+        j += 1
+    }
+    let k: u64 = 0
+    while k < a.cloud.len() {
+        out.cloud.push(a.cloud[k])
+        k += 1
+    }
+    let l: u64 = 0
+    while l < b.cloud.len() {
+        out.cloud.push(b.cloud[l])
+        l += 1
+    }
+    crdt_dvv_normalize(mut out)
+    out
 }
 
-// TODO(wave-1b): return true iff every dot observed by `b` is also observed by `a`.
+/// Return true iff every dot observed by `b` is also observed by `a`.
 pub fn dvv_dominates(a: Dvv, b: Dvv) -> bool fails { VaultError } {
-    let _ = a
-    let _ = b
-    fail .Unwired
+    let i: u64 = 0
+    while i < b.entries.len() {
+        let be = b.entries[i]
+        let ac: u64 = crdt_entry_counter(a.entries.view_of(), be.device)
+        if ac < be.counter {
+            return false
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < b.cloud.len() {
+        if !crdt_dvv_has(a.entries.view_of(), a.cloud.view_of(), b.cloud[j]) {
+            return false
+        }
+        j += 1
+    }
+    true
 }
 
-// TODO(wave-1b): return true iff `a` and `b` observe the exact same set of dots.
+/// Return true iff `a` and `b` observe the exact same set of dots.
 pub fn dvv_eq(a: Dvv, b: Dvv) -> bool fails { VaultError } {
-    let _ = a
-    let _ = b
-    fail .Unwired
+    let ab: bool = dvv_dominates(a, b)?
+    let ba: bool = dvv_dominates(b, a)?
+    ab && ba
 }
 
 // --- Mvr ---
 
-// TODO(wave-1b): return an empty `Mvr` (no siblings, empty causal context).
+priv fn crdt_copy_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+priv fn crdt_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn crdt_mvr_find_active(entries: [MvrEntry], dot: Dot) -> u64 {
+    let i: u64 = 0
+    while i < entries.len() {
+        if crdt_cmp_dot_raw(entries[i].dot, dot) == 0 {
+            return i
+        }
+        i += 1
+    }
+    entries.len()
+}
+
+/// Return an empty `Mvr` (no siblings, empty causal context).
 pub fn mvr_new() -> Mvr fails { VaultError } {
-    fail .Unwired
+    let ctx: Dvv = dvv_new()?
+    Mvr { entries: Vec.with_capacity<MvrEntry>(0), ctx: ctx }
 }
 
-// TODO(wave-1b): allocate a new dot for `device` in `mvr.ctx` and replace all observed siblings with `value`.
+/// Allocate a new dot for `device` in `mvr.ctx` and replace all observed siblings with `value`.
 pub fn mvr_set(mut mvr: Mvr, device: DeviceId, value: [u8]) -> Dot fails { VaultError } {
-    let _ = mvr.entries.len()
-    let _ = device
-    let _ = value
-    fail .Unwired
+    let dot: Dot = dvv_next_dot(mut mvr.ctx, device)?
+    mvr.entries.clear()
+    mvr.entries.push(MvrEntry { dot: dot, value: crdt_copy_bytes(value) })
+    dot
 }
 
-// TODO(wave-1b): clear all currently observed siblings (observed-remove tombstone, preserving `mvr.ctx`).
+/// Clear all currently observed siblings (observed-remove tombstone, preserving `mvr.ctx`).
 pub fn mvr_clear(mut mvr: Mvr) fails { VaultError } {
-    let _ = mvr.entries.len()
-    fail .Unwired
+    mvr.entries.clear()
 }
 
-// TODO(wave-1b): apply a remote write `(dot, value)` that superseded `observed`.
-// Fail .InvalidParam if dot.counter == 0; .DuplicateDot if `dot` is already active with a different value.
+/// Apply a remote write `(dot, value)` that superseded `observed`.
+/// Fail .InvalidParam if dot.counter == 0; .DuplicateDot if `dot` is already active with a different value.
 pub fn mvr_apply(mut mvr: Mvr, dot: Dot, observed: Dvv, value: [u8]) fails { VaultError } {
-    let _ = mvr.entries.len()
-    let _ = dot
-    let _ = observed
-    let _ = value
-    fail .Unwired
+    if dot.counter == 0 {
+        fail .InvalidParam
+    }
+    let existing: u64 = crdt_mvr_find_active(mvr.entries.view_of(), dot)
+    if existing < mvr.entries.len() {
+        if !crdt_bytes_eq(mvr.entries[existing].value.view_of(), value) {
+            fail .DuplicateDot
+        }
+    }
+    let merged_ctx: Dvv = dvv_merge(mvr.ctx, observed)?
+    mvr.ctx = merged_ctx
+    if !crdt_dvv_has(mvr.ctx.entries.view_of(), mvr.ctx.cloud.view_of(), dot) {
+        dvv_insert(mut mvr.ctx, dot)?
+    }
+    let out: Vec<MvrEntry> = Vec.with_capacity(mvr.entries.len() + 1)
+    let i: u64 = 0
+    while i < mvr.entries.len() {
+        let ed: Dot = mvr.entries[i].dot
+        let keep: bool = crdt_cmp_dot_raw(ed, dot) == 0
+            || !crdt_dvv_has(observed.entries.view_of(), observed.cloud.view_of(), ed)
+        if keep {
+            out.push(MvrEntry { dot: ed, value: crdt_copy_bytes(mvr.entries[i].value.view_of()) })
+        }
+        i += 1
+    }
+    if existing == mvr.entries.len() {
+        out.push(MvrEntry { dot: dot, value: crdt_copy_bytes(value) })
+    }
+    out.sort_by(|a: MvrEntry, b: MvrEntry| -> Ordering {
+        crdt_cmp_dot_ord(a.dot, b.dot)
+    })
+    mvr.entries = out
 }
 
-// TODO(wave-1b): join two MVRs (comm/assoc/idem). Fail .DuplicateDot on equivocating dot with differing values.
+/// Join two MVRs (comm/assoc/idem). Fail .DuplicateDot on equivocating dot with differing values.
 pub fn mvr_merge(a: Mvr, b: Mvr) -> Mvr fails { VaultError } {
-    let _ = a
-    let _ = b
-    fail .Unwired
+    let i: u64 = 0
+    while i < a.entries.len() {
+        let da: Dot = a.entries[i].dot
+        let j: u64 = crdt_mvr_find_active(b.entries.view_of(), da)
+        if j < b.entries.len() {
+            if !crdt_bytes_eq(a.entries[i].value.view_of(), b.entries[j].value.view_of()) {
+                fail .DuplicateDot
+            }
+        }
+        i += 1
+    }
+    let out_ctx: Dvv = dvv_merge(a.ctx, b.ctx)?
+    let out_entries: Vec<MvrEntry> = Vec.with_capacity(a.entries.len() + b.entries.len())
+    let k: u64 = 0
+    while k < a.entries.len() {
+        let d: Dot = a.entries[k].dot
+        let in_b: u64 = crdt_mvr_find_active(b.entries.view_of(), d)
+        if in_b < b.entries.len() {
+            out_entries.push(MvrEntry { dot: d, value: crdt_copy_bytes(a.entries[k].value.view_of()) })
+        } else if !crdt_dvv_has(b.ctx.entries.view_of(), b.ctx.cloud.view_of(), d) {
+            out_entries.push(MvrEntry { dot: d, value: crdt_copy_bytes(a.entries[k].value.view_of()) })
+        }
+        k += 1
+    }
+    let m: u64 = 0
+    while m < b.entries.len() {
+        let d: Dot = b.entries[m].dot
+        let in_a: u64 = crdt_mvr_find_active(a.entries.view_of(), d)
+        if in_a >= a.entries.len() {
+            if !crdt_dvv_has(a.ctx.entries.view_of(), a.ctx.cloud.view_of(), d) {
+                out_entries.push(MvrEntry { dot: d, value: crdt_copy_bytes(b.entries[m].value.view_of()) })
+            }
+        }
+        m += 1
+    }
+    out_entries.sort_by(|x: MvrEntry, y: MvrEntry| -> Ordering {
+        crdt_cmp_dot_ord(x.dot, y.dot)
+    })
+    Mvr { entries: out_entries, ctx: out_ctx }
 }
 
-// TODO(wave-1b): return the number of active concurrent siblings.
+/// Return the number of active concurrent siblings.
 pub fn mvr_len(mvr: Mvr) -> u64 fails { VaultError } {
-    let _ = mvr
-    fail .Unwired
+    mvr.entries.len()
 }
 
-// TODO(wave-1b): return true iff `mvr` has strictly more than one unresolved concurrent sibling.
+/// Return true iff `mvr` has strictly more than one unresolved concurrent sibling.
 pub fn mvr_is_conflicted(mvr: Mvr) -> bool fails { VaultError } {
-    let _ = mvr
-    fail .Unwired
+    mvr.entries.len() > 1
 }
 
 // --- OrSet ---
 
-// TODO(wave-1b): return an empty `OrSet`.
+priv fn crdt_cmp_orset_entries_ord(a: OrSetEntry, b: OrSetEntry) -> Ordering {
+    match a.tag.cmp(b.tag) {
+        Ordering.Equal => crdt_cmp_dot_ord(a.dot, b.dot),
+        ord => ord,
+    }
+}
+
+priv fn crdt_orset_sort_vec(mut entries: Vec<OrSetEntry>) {
+    entries.sort_by(|a: OrSetEntry, b: OrSetEntry| -> Ordering {
+        crdt_cmp_orset_entries_ord(a, b)
+    })
+}
+
+priv fn crdt_orset_find_active(entries: [OrSetEntry], dot: Dot) -> u64 {
+    let i: u64 = 0
+    while i < entries.len() {
+        if crdt_cmp_dot_raw(entries[i].dot, dot) == 0 {
+            return i
+        }
+        i += 1
+    }
+    entries.len()
+}
+
+/// Return an empty `OrSet`.
 pub fn orset_new() -> OrSet fails { VaultError } {
-    fail .Unwired
+    let ctx: Dvv = dvv_new()?
+    OrSet { entries: Vec.with_capacity<OrSetEntry>(0), ctx: ctx }
 }
 
-// TODO(wave-1b): allocate a fresh dot for `device` and insert `(dot, tag)` (add-wins).
+/// Allocate a fresh dot for `device` and insert `(dot, tag)` (add-wins).
 pub fn orset_add(mut set: OrSet, device: DeviceId, tag: str) -> Dot fails { VaultError } {
-    let _ = set.entries.len()
-    let _ = device
-    let _ = tag
-    fail .Unwired
+    let dot: Dot = dvv_next_dot(mut set.ctx, device)?
+    set.entries.push(OrSetEntry { dot: dot, tag: tag.clone() })
+    crdt_orset_sort_vec(mut set.entries)
+    dot
 }
 
-// TODO(wave-1b): remove all currently observed entries matching `tag` (keeping their dots in `set.ctx`).
+/// Remove all currently observed entries matching `tag` (keeping their dots in `set.ctx`).
 pub fn orset_remove(mut set: OrSet, tag: str) fails { VaultError } {
-    let _ = set.entries.len()
-    let _ = tag
-    fail .Unwired
+    let kept: Vec<OrSetEntry> = Vec.with_capacity(set.entries.len())
+    let i: u64 = 0
+    while i < set.entries.len() {
+        if set.entries[i].tag != tag {
+            kept.push(OrSetEntry { dot: set.entries[i].dot, tag: set.entries[i].tag.clone() })
+        }
+        i += 1
+    }
+    set.entries = kept
 }
 
-// TODO(wave-1b): return true iff at least one active witness for `tag` exists in `set`.
+/// Return true iff at least one active witness for `tag` exists in `set`.
 pub fn orset_contains(set: OrSet, tag: str) -> bool fails { VaultError } {
-    let _ = set
-    let _ = tag
-    fail .Unwired
+    let i: u64 = 0
+    while i < set.entries.len() {
+        if set.entries[i].tag == tag {
+            return true
+        }
+        i += 1
+    }
+    false
 }
 
-// TODO(wave-1b): join two OR-Sets (add-wins, comm/assoc/idem). Fail .DuplicateDot on same dot with differing tags.
+/// Join two OR-Sets (add-wins, comm/assoc/idem). Fail .DuplicateDot on same dot with differing tags.
 pub fn orset_merge(a: OrSet, b: OrSet) -> OrSet fails { VaultError } {
-    let _ = a
-    let _ = b
-    fail .Unwired
+    let i: u64 = 0
+    while i < a.entries.len() {
+        let da: Dot = a.entries[i].dot
+        let j: u64 = crdt_orset_find_active(b.entries.view_of(), da)
+        if j < b.entries.len() {
+            if a.entries[i].tag != b.entries[j].tag {
+                fail .DuplicateDot
+            }
+        }
+        i += 1
+    }
+    let out_ctx: Dvv = dvv_merge(a.ctx, b.ctx)?
+    let out_entries: Vec<OrSetEntry> = Vec.with_capacity(a.entries.len() + b.entries.len())
+    let k: u64 = 0
+    while k < a.entries.len() {
+        let d: Dot = a.entries[k].dot
+        let in_b: u64 = crdt_orset_find_active(b.entries.view_of(), d)
+        if in_b < b.entries.len() {
+            out_entries.push(OrSetEntry { dot: d, tag: a.entries[k].tag.clone() })
+        } else if !crdt_dvv_has(b.ctx.entries.view_of(), b.ctx.cloud.view_of(), d) {
+            out_entries.push(OrSetEntry { dot: d, tag: a.entries[k].tag.clone() })
+        }
+        k += 1
+    }
+    let m: u64 = 0
+    while m < b.entries.len() {
+        let d: Dot = b.entries[m].dot
+        let in_a: u64 = crdt_orset_find_active(a.entries.view_of(), d)
+        if in_a >= a.entries.len() {
+            if !crdt_dvv_has(a.ctx.entries.view_of(), a.ctx.cloud.view_of(), d) {
+                out_entries.push(OrSetEntry { dot: d, tag: b.entries[m].tag.clone() })
+            }
+        }
+        m += 1
+    }
+    crdt_orset_sort_vec(mut out_entries)
+    OrSet { entries: out_entries, ctx: out_ctx }
 }
 
-// TODO(wave-1b): return the deduplicated, lexicographically sorted list of active tags.
+/// Return the deduplicated, lexicographically sorted list of active tags.
 pub fn orset_elements(set: OrSet) -> Vec<str> fails { VaultError } {
-    let _ = set
-    fail .Unwired
+    let out: Vec<str> = Vec.with_capacity(set.entries.len())
+    let i: u64 = 0
+    while i < set.entries.len() {
+        if i == 0 || set.entries[i - 1].tag != set.entries[i].tag {
+            out.push(set.entries[i].tag.clone())
+        }
+        i += 1
+    }
+    out
 }

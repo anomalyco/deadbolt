@@ -10,27 +10,65 @@ pub const CMT_COMMIT_LEN: u64 = 32
 /// Total ciphertext overhead in bytes: `T[16] || P_cmt[32]`.
 pub const CMT_OVERHEAD_LEN: u64 = POLY1305_TAG_LEN + CMT_COMMIT_LEN
 
-// TODO(wave-1b): implement D1 CMT-4 seal:
-//   (K_enc[32], P_cmt[32]) = blake3_derive_key_xof(CMT_DOMAIN, key || nonce || u64le(|aad|) || aad, 64)
-//   (C, T[16]) = xchacha20_poly1305_seal(K_enc, nonce, b"", plain)
-//   return C || T[16] || P_cmt[32] (wipe K_enc, OKM, and KDF input before returning).
-pub fn cmt_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
-    let _ = key
-    let _ = nonce
-    let _ = aad
-    let _ = plain
-    fail .Unwired
+/// Internal CMT-4 derived key and commitment pair. Callers must wipe both arrays.
+@derive(Copy)
+priv struct cmt_Material {
+    k_enc: [u8; 32],
+    p_cmt: [u8; 32],
 }
 
-// TODO(wave-1b): implement D1 CMT-4 open:
-//   reject sealed.len() < CMT_OVERHEAD_LEN with .BadTag;
-//   derive (K_enc, P_cmt); check ct_eq(P_cmt, sealed[len-32..len]) FIRST (fail .BadTag on mismatch);
-//   call xchacha20_poly1305_open(K_enc, nonce, b"", sealed[0..len-32]);
-//   wipe K_enc, OKM, and KDF input on both success and failure; return uniform .BadTag on auth failure.
+/// Derives `(K_enc, P_cmt)` from `key || nonce || u64le(|aad|) || aad` via BLAKE3 derive-key XOF,
+/// wiping the KDF input buffer and 64-byte OKM before returning.
+priv fn cmt_derive(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> cmt_Material fails { CryptoError } {
+    let input = std.bytes.Bytes.with_capacity(32 + 24 + 8 + aad.len())
+    defer input.zeroize()
+    input.push_bytes(key)
+    input.push_bytes(nonce)
+    input.push_u64_le(aad.len())
+    input.push_bytes(aad)
+    let okm = blake3_derive_key_xof(CMT_DOMAIN, input.view_of(), 64)?
+    let okm_bytes = okm.into_bytes()
+    defer okm_bytes.zeroize()
+    let okm_view: [u8] = okm_bytes.view_of()
+    let k_enc: [u8; 32] = [0; 32]
+    let p_cmt: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 {
+        k_enc[i] = okm_view[i]
+        p_cmt[i] = okm_view[32 + i]
+    }
+    cmt_Material { k_enc: k_enc, p_cmt: p_cmt }
+}
+
+/// Seals `plain` with CMT-4, returning `C || T[16] || P_cmt[32]` (selective-AAD HtE+UtC).
+pub fn cmt_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let mat = cmt_derive(key, nonce, aad)?
+    defer wipe_bytes(mut mat.k_enc)
+    defer wipe_bytes(mut mat.p_cmt)
+    let ct_tag = xchacha20_poly1305_seal(mat.k_enc, nonce, b"", plain)?
+    let out = std.bytes.Bytes.with_capacity(ct_tag.len() + CMT_COMMIT_LEN)
+    out.push_bytes(ct_tag.view_of())
+    out.push_bytes(mat.p_cmt)
+    out.into_vec()
+}
+
+/// Opens a CMT-4 sealed buffer, checking `P_cmt` before the inner XChaCha20-Poly1305 tag.
+/// Returns uniform `.BadTag` on any malformed or unauthentic input.
 pub fn cmt_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
-    let _ = key
-    let _ = nonce
-    let _ = aad
-    let _ = sealed
-    fail .Unwired
+    if sealed.len() < CMT_OVERHEAD_LEN {
+        fail .BadTag
+    }
+    let mat = cmt_derive(key, nonce, aad)?
+    defer wipe_bytes(mut mat.k_enc)
+    defer wipe_bytes(mut mat.p_cmt)
+    let body_len = sealed.len() - CMT_COMMIT_LEN
+    let expected_p_cmt = sealed[body_len..sealed.len()]
+    if !ct_eq(mat.p_cmt, expected_p_cmt) {
+        fail .BadTag
+    }
+    let body = sealed[0..body_len]
+    try {
+        xchacha20_poly1305_open(mat.k_enc, nonce, b"", body)?
+    } catch {
+        _err => fail .BadTag
+    }
 }

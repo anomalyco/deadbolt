@@ -1,0 +1,416 @@
+/// Wave 1b tests for causal CRDT primitives (`crdt`, prefix `crdt_`).
+namespace db_vault;
+
+priv fn crdt_dev(seed: u8) -> DeviceId {
+    let bytes: [u8; 32] = [0u8; 32]
+    bytes[0] = seed
+    bytes[31] = seed
+    DeviceId { bytes: bytes }
+}
+
+priv fn crdt_dot(device: DeviceId, counter: u64) -> Dot {
+    Dot { device: device, counter: counter }
+}
+
+priv fn crdt_is_invalid_param(res: Result<bool, VaultError>) -> bool {
+    match res {
+        Result.Err { error } => error == VaultError.InvalidParam,
+        Result.Ok { .. } => false,
+    }
+}
+
+priv fn crdt_is_duplicate_dot(res: Result<bool, VaultError>) -> bool {
+    match res {
+        Result.Err { error } => error == VaultError.DuplicateDot,
+        Result.Ok { .. } => false,
+    }
+}
+
+priv fn crdt_vec_u8_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn crdt_tags_eq(got: Vec<str>, want: [str]) -> bool {
+    if got.len() != want.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < got.len() {
+        if got[i] != want[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn crdt_mvr_eq(a: Mvr, b: Mvr) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() {
+        return false
+    }
+    if !dvv_eq(a.ctx, b.ctx)? {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.entries.len() {
+        if a.entries[i].dot != b.entries[i].dot {
+            return false
+        }
+        if !crdt_vec_u8_eq(a.entries[i].value.view_of(), b.entries[i].value.view_of()) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn crdt_orset_eq(a: OrSet, b: OrSet) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() {
+        return false
+    }
+    if !dvv_eq(a.ctx, b.ctx)? {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.entries.len() {
+        if a.entries[i].dot != b.entries[i].dot {
+            return false
+        }
+        if a.entries[i].tag != b.entries[i].tag {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+test "crdt_dvv_cloud_compaction_and_errors" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let c = crdt_dev(3u8)
+    let d = dvv_new()?
+    assert d.entries.len() == 0
+    assert d.cloud.len() == 0
+    assert dvv_get(d, a)? == 0
+    assert !dvv_contains(d, crdt_dot(a, 1))?
+    assert !dvv_contains(d, crdt_dot(a, 0))?
+    assert crdt_is_invalid_param(try { dvv_insert(mut d, crdt_dot(a, 0))?; true })
+
+    // Out-of-order insertion lands in the cloud without filling gaps.
+    dvv_insert(mut d, crdt_dot(a, 3))?
+    assert d.entries.len() == 0
+    assert d.cloud.len() == 1
+    assert dvv_get(d, a)? == 0
+    assert !dvv_contains(d, crdt_dot(a, 2))?
+    assert dvv_contains(d, crdt_dot(a, 3))?
+    assert crdt_is_duplicate_dot(try { dvv_insert(mut d, crdt_dot(a, 3))?; true })
+
+    // Inserting 1 compacts the prefix to 1, keeping the 3 in the cloud.
+    dvv_insert(mut d, crdt_dot(a, 1))?
+    assert dvv_get(d, a)? == 1
+    assert d.entries.len() == 1
+    assert d.cloud.len() == 1
+    assert d.entries[0].counter == 1
+    assert d.cloud[0].counter == 3
+    assert !dvv_contains(d, crdt_dot(a, 2))?
+    assert crdt_is_duplicate_dot(try { dvv_insert(mut d, crdt_dot(a, 1))?; true })
+
+    // Closing the gap compacts 2 and 3 into the prefix automatically.
+    dvv_insert(mut d, crdt_dot(a, 2))?
+    assert dvv_get(d, a)? == 3
+    assert d.entries.len() == 1
+    assert d.cloud.len() == 0
+    assert dvv_contains(d, crdt_dot(a, 1))?
+    assert dvv_contains(d, crdt_dot(a, 2))?
+    assert dvv_contains(d, crdt_dot(a, 3))?
+    assert !dvv_contains(d, crdt_dot(a, 4))?
+    let next = dvv_next_dot(mut d, a)?
+    assert next == crdt_dot(a, 4)
+    assert dvv_get(d, a)? == 4
+
+    // next_dot allocates max(contiguous, cloud max) + 1 for a sparse device.
+    dvv_insert(mut d, crdt_dot(b, 7))?
+    assert dvv_get(d, b)? == 0
+    let nb = dvv_next_dot(mut d, b)?
+    assert nb == crdt_dot(b, 8)
+    assert dvv_get(d, b)? == 0
+    assert d.cloud.len() == 2
+    assert d.cloud[0] == crdt_dot(b, 7)
+    assert d.cloud[1] == crdt_dot(b, 8)
+
+    // u64::MAX cloud counter cannot be incremented.
+    dvv_insert(mut d, crdt_dot(c, 0xffff_ffff_ffff_ffff))?
+    assert crdt_is_invalid_param(try { let _ = dvv_next_dot(mut d, c)?; true })
+}
+
+test "crdt_dvv_merge_algebra_and_dominance" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let x = dvv_new()?
+    dvv_insert(mut x, crdt_dot(a, 1))?
+    dvv_insert(mut x, crdt_dot(a, 2))?
+    dvv_insert(mut x, crdt_dot(b, 4))?
+    let y = dvv_new()?
+    dvv_insert(mut y, crdt_dot(b, 1))?
+    dvv_insert(mut y, crdt_dot(b, 2))?
+    dvv_insert(mut y, crdt_dot(a, 3))?
+    let z = dvv_new()?
+    dvv_insert(mut z, crdt_dot(b, 3))?
+
+    let xy = dvv_merge(x, y)?
+    let yx = dvv_merge(y, x)?
+    assert dvv_eq(xy, yx)?
+    assert dvv_get(xy, a)? == 3
+    assert dvv_get(xy, b)? == 2
+    assert xy.cloud.len() == 1
+    assert xy.cloud[0] == crdt_dot(b, 4)
+    assert dvv_dominates(xy, x)?
+    assert dvv_dominates(xy, y)?
+    assert !dvv_dominates(x, xy)?
+    assert !dvv_dominates(y, xy)?
+    assert dvv_eq(x, dvv_merge(x, x)?)?
+
+    let xyz_l = dvv_merge(xy, z)?
+    let yz = dvv_merge(y, z)?
+    let xyz_r = dvv_merge(x, yz)?
+    assert dvv_eq(xyz_l, xyz_r)?
+    assert dvv_get(xyz_l, a)? == 3
+    assert dvv_get(xyz_l, b)? == 4
+    assert xyz_l.cloud.len() == 0
+    assert xyz_l.entries.len() == 2
+    assert xyz_l.entries[0].device == a
+    assert xyz_l.entries[1].device == b
+    assert dvv_eq(xyz_l, dvv_merge(xyz_l, xyz_l)?)?
+    assert dvv_dominates(xyz_l, xy)?
+    assert dvv_dominates(xyz_l, z)?
+    assert dvv_dominates(xyz_l, x)?
+    assert !dvv_dominates(x, xyz_l)?
+}
+
+test "crdt_mvr_siblings_conflict_and_resolution" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let empty = dvv_new()?
+    let m = mvr_new()?
+    assert mvr_len(m)? == 0
+    assert !mvr_is_conflicted(m)?
+    let d1 = mvr_set(mut m, a, b"one")?
+    assert d1 == crdt_dot(a, 1)
+    assert mvr_len(m)? == 1
+    assert !mvr_is_conflicted(m)?
+    assert crdt_vec_u8_eq(m.entries[0].value.view_of(), b"one")
+
+    // Concurrent remote write preserves the sibling.
+    mvr_apply(mut m, crdt_dot(b, 1), empty, b"two")?
+    assert mvr_len(m)? == 2
+    assert mvr_is_conflicted(m)?
+    assert m.entries[0].dot == crdt_dot(a, 1)
+    assert m.entries[1].dot == crdt_dot(b, 1)
+    assert crdt_vec_u8_eq(m.entries[0].value.view_of(), b"one")
+    assert crdt_vec_u8_eq(m.entries[1].value.view_of(), b"two")
+
+    // A dominating write resolves all observed siblings.
+    let d2 = mvr_set(mut m, a, b"three")?
+    assert d2 == crdt_dot(a, 2)
+    assert mvr_len(m)? == 1
+    assert !mvr_is_conflicted(m)?
+    assert m.entries[0].dot == d2
+    assert crdt_vec_u8_eq(m.entries[0].value.view_of(), b"three")
+
+    // Re-applying the same (dot, value) is idempotent; equivocation fails.
+    mvr_apply(mut m, d2, empty, b"three")?
+    assert mvr_len(m)? == 1
+    assert crdt_is_duplicate_dot(try { mvr_apply(mut m, d2, empty, b"other")?; true })
+    assert crdt_is_invalid_param(try { mvr_apply(mut m, crdt_dot(a, 0), empty, b"x")?; true })
+}
+
+test "crdt_mvr_clear_no_resurrection" {
+    let a = crdt_dev(1u8)
+    let empty = dvv_new()?
+    let live = mvr_new()?
+    let stale = mvr_new()?
+    let d1 = crdt_dot(a, 1)
+    mvr_apply(mut live, d1, empty, b"secret")?
+    mvr_apply(mut stale, d1, empty, b"secret")?
+    mvr_clear(mut live)?
+    assert mvr_len(live)? == 0
+    assert !mvr_is_conflicted(live)?
+    assert dvv_contains(live.ctx, d1)?
+
+    // Merging with a stale replica does not resurrect the cleared sibling.
+    let after_l = mvr_merge(live, stale)?
+    let after_r = mvr_merge(stale, live)?
+    assert mvr_len(after_l)? == 0
+    assert mvr_len(after_r)? == 0
+
+    // A fresh write after clear survives the stale merge and removes the old sibling.
+    let d2 = mvr_set(mut live, a, b"fresh")?
+    assert d2 == crdt_dot(a, 2)
+    let merged = mvr_merge(live, stale)?
+    assert mvr_len(merged)? == 1
+    assert merged.entries[0].dot == d2
+    assert crdt_vec_u8_eq(merged.entries[0].value.view_of(), b"fresh")
+}
+
+test "crdt_mvr_merge_algebra_and_equivocation" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let c = crdt_dev(3u8)
+    let empty = dvv_new()?
+    let ma = mvr_new()?
+    mvr_apply(mut ma, crdt_dot(a, 1), empty, b"x")?
+    mvr_apply(mut ma, crdt_dot(b, 2), empty, b"y")?
+    let mb = mvr_new()?
+    mvr_apply(mut mb, crdt_dot(b, 2), empty, b"y")?
+    mvr_apply(mut mb, crdt_dot(c, 1), empty, b"z")?
+    let mc = mvr_new()?
+    mvr_apply(mut mc, crdt_dot(a, 2), empty, b"q")?
+    mvr_apply(mut mc, crdt_dot(c, 1), empty, b"z")?
+
+    let ab = mvr_merge(ma, mb)?
+    let ba = mvr_merge(mb, ma)?
+    assert crdt_mvr_eq(ab, ba)?
+    assert mvr_len(ab)? == 3
+    assert crdt_mvr_eq(ma, mvr_merge(ma, ma)?)?
+
+    let ab_c = mvr_merge(ab, mc)?
+    let bc = mvr_merge(mb, mc)?
+    let a_bc = mvr_merge(ma, bc)?
+    assert crdt_mvr_eq(ab_c, a_bc)?
+    assert mvr_len(ab_c)? == 4
+    assert mvr_is_conflicted(ab_c)?
+    assert crdt_mvr_eq(ab_c, mvr_merge(ab_c, ab_c)?)?
+
+    let e1 = mvr_new()?
+    let e2 = mvr_new()?
+    mvr_apply(mut e1, crdt_dot(a, 5), empty, b"left")?
+    mvr_apply(mut e2, crdt_dot(a, 5), empty, b"right")?
+    assert crdt_is_duplicate_dot(try { let _ = mvr_merge(e1, e2)?; true })
+}
+
+test "crdt_orset_add_remove_readd_and_order" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let s = orset_new()?
+    assert !orset_contains(s, "work")?
+    let d1 = orset_add(mut s, b, "work")?
+    assert d1 == crdt_dot(b, 1)
+    let d2 = orset_add(mut s, a, "work")?
+    assert d2 == crdt_dot(a, 1)
+    let d3 = orset_add(mut s, a, "home")?
+    assert d3 == crdt_dot(a, 2)
+    assert orset_contains(s, "work")?
+    assert orset_contains(s, "home")?
+    assert !orset_contains(s, "missing")?
+    assert s.entries.len() == 3
+    assert s.entries[0].tag == "home"
+    assert s.entries[0].dot == d3
+    assert s.entries[1].tag == "work"
+    assert s.entries[1].dot == d2
+    assert s.entries[2].tag == "work"
+    assert s.entries[2].dot == d1
+    assert crdt_tags_eq(orset_elements(s)?, ["home", "work"])
+
+    orset_remove(mut s, "work")?
+    assert !orset_contains(s, "work")?
+    assert orset_contains(s, "home")?
+    assert s.entries.len() == 1
+    assert dvv_contains(s.ctx, d1)?
+    assert dvv_contains(s.ctx, d2)?
+    assert crdt_tags_eq(orset_elements(s)?, ["home"])
+
+    // Re-add allocates a fresh dot and succeeds.
+    let d4 = orset_add(mut s, a, "work")?
+    assert d4 == crdt_dot(a, 3)
+    assert orset_contains(s, "work")?
+    assert crdt_tags_eq(orset_elements(s)?, ["home", "work"])
+    orset_remove(mut s, "missing")?
+    assert crdt_tags_eq(orset_elements(s)?, ["home", "work"])
+}
+
+test "crdt_orset_add_wins_concurrent_and_remove_observed" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+
+    // Remove that observed an add wins over that stale add.
+    let ra = orset_new()?
+    let stale = orset_new()?
+    let d1 = orset_add(mut ra, a, "only")?
+    let d1_s = orset_add(mut stale, a, "only")?
+    assert d1 == d1_s
+    orset_remove(mut ra, "only")?
+    let gone = orset_merge(ra, stale)?
+    assert !orset_contains(gone, "only")?
+    assert orset_elements(gone)?.len() == 0
+    let gone_r = orset_merge(stale, ra)?
+    assert !orset_contains(gone_r, "only")?
+
+    // Concurrent add and remove: old dot is removed, new concurrent witness survives.
+    let x = orset_new()?
+    let y = orset_new()?
+    let base = orset_add(mut x, a, "shared")?
+    let base_y = orset_add(mut y, a, "shared")?
+    assert base == base_y
+    orset_remove(mut x, "shared")?
+    assert !orset_contains(x, "shared")?
+    let fresh = orset_add(mut y, b, "shared")?
+    assert orset_contains(y, "shared")?
+    let m1 = orset_merge(x, y)?
+    let m2 = orset_merge(y, x)?
+    assert orset_contains(m1, "shared")?
+    assert crdt_tags_eq(orset_elements(m1)?, ["shared"])
+    assert m1.entries.len() == 1
+    assert m1.entries[0].dot == fresh
+    assert crdt_orset_eq(m1, m2)?
+}
+
+test "crdt_orset_merge_algebra_and_equivocation" {
+    let a = crdt_dev(1u8)
+    let b = crdt_dev(2u8)
+    let c = crdt_dev(3u8)
+    let sa = orset_new()?
+    let sb = orset_new()?
+    let sc = orset_new()?
+    let _ = orset_add(mut sa, a, "x")?
+    let _ = orset_add(mut sa, b, "m")?
+    let _ = orset_add(mut sb, b, "m")?
+    let _ = orset_add(mut sb, c, "a")?
+    let _ = orset_add(mut sc, a, "x")?
+    let _ = orset_add(mut sc, c, "a")?
+    let _ = orset_add(mut sc, c, "z")?
+
+    let ab = orset_merge(sa, sb)?
+    let ba = orset_merge(sb, sa)?
+    assert crdt_orset_eq(ab, ba)?
+    assert crdt_tags_eq(orset_elements(ab)?, ["a", "m", "x"])
+    assert crdt_orset_eq(sa, orset_merge(sa, sa)?)?
+
+    let ab_c = orset_merge(ab, sc)?
+    let bc = orset_merge(sb, sc)?
+    let a_bc = orset_merge(sa, bc)?
+    assert crdt_orset_eq(ab_c, a_bc)?
+    assert crdt_tags_eq(orset_elements(ab_c)?, ["a", "m", "x", "z"])
+    assert ab_c.entries.len() == 4
+    assert crdt_orset_eq(ab_c, orset_merge(ab_c, ab_c)?)?
+    // Entries are canonical: sorted by tag, then device bytes, then counter.
+    assert ab_c.entries[0].tag == "a"
+    assert ab_c.entries[1].tag == "m"
+    assert ab_c.entries[2].tag == "x"
+    assert ab_c.entries[3].tag == "z"
+
+    let e1 = orset_new()?
+    let e2 = orset_new()?
+    let _ = orset_add(mut e1, a, "left")?
+    let _ = orset_add(mut e2, a, "right")?
+    assert crdt_is_duplicate_dot(try { let _ = orset_merge(e1, e2)?; true })
+}
