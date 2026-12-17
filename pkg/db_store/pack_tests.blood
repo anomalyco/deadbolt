@@ -235,21 +235,17 @@ test "pk_decode_rejects_header_and_length_tamper" {
     let trailing = enc.clone()
     trailing.push(0u8)
     assert pk_test_decode_err(trailing.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(trailing.view_of(), StoreError.Corrupt)
 
     let ov_prefix_end: u64 = PACK_HEADER_LEN + n * PACK_INDEX_ENTRY_LEN
         + pk_test_ov_total(n) + PACK_DIGEST_LEN
-    let cuts: [u64; 5] = [0u64, 40u64, 99u64, 100u64, total - 1u64]
+    let cuts: [u64; 6] = [0u64, 40u64, 99u64, 100u64, ov_prefix_end + 1u64, total - 1u64]
     let ci: u64 = 0
-    while ci < 5 {
+    while ci < 6 {
         let cut = cuts[ci]
         let short = pk_test_slice(enc.view_of(), 0u64, cut)
         assert pk_test_decode_err(short.view_of(), StoreError.Truncated)
-        if cut < ov_prefix_end {
-            assert pk_test_read_err(short.view_of(), StoreError.Truncated)
-        } else {
-            let set = pack_read_overviews(short.view_of())?
-            assert pk_test_check_overviews(set, n)
-        }
+        assert pk_test_read_err(short.view_of(), StoreError.Truncated)
         ci += 1
     }
 }
@@ -281,6 +277,12 @@ test "pk_decode_rejects_order_offsets_and_digests" {
     let bad_dt_off = enc.clone()
     bad_dt_off[PACK_HEADER_LEN + PACK_INDEX_ENTRY_LEN + 28] = 0x7fu8
     assert pk_test_decode_err(bad_dt_off.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(bad_dt_off.view_of(), StoreError.Corrupt)
+
+    let bad_dt_len = enc.clone()
+    bad_dt_len[PACK_HEADER_LEN + 36] = bad_dt_len[PACK_HEADER_LEN + 36] ^ 0x01u8
+    assert pk_test_decode_err(bad_dt_len.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(bad_dt_len.view_of(), StoreError.Corrupt)
 
     let bad_ov = enc.clone()
     bad_ov[ov_base] = bad_ov[ov_base] ^ 1u8
@@ -326,4 +328,34 @@ test "pk_read_overviews_accepts_prefix_through_overview_digest" {
     bad_prefix_digest[ov_digest_end - 1u64] =
         bad_prefix_digest[ov_digest_end - 1u64] ^ 1u8
     assert pk_test_read_err(bad_prefix_digest.view_of(), StoreError.Corrupt)
+}
+
+test "pk_rejects_max_entries_plus_one_and_u64_overflow" {
+    let base = pack_encode(pk_test_pack(0))?
+    let too_many = base.clone()
+    let over: u64 = PACK_MAX_ENTRIES + 1u64
+    too_many[80] = (over & 0xffu64).to_u8()
+    too_many[81] = ((over >> 8u64) & 0xffu64).to_u8()
+    too_many[82] = ((over >> 16u64) & 0xffu64).to_u8()
+    too_many[83] = ((over >> 24u64) & 0xffu64).to_u8()
+    assert pk_test_decode_err(too_many.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(too_many.view_of(), StoreError.Corrupt)
+
+    let ov_overflow = base.clone()
+    let i: u64 = 0u64
+    while i < 8u64 {
+        ov_overflow[84u64 + i] = 0xffu8
+        i += 1u64
+    }
+    assert pk_test_decode_err(ov_overflow.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(ov_overflow.view_of(), StoreError.Corrupt)
+
+    let dt_overflow = base.clone()
+    let j: u64 = 0u64
+    while j < 8u64 {
+        dt_overflow[92u64 + j] = 0xffu8
+        j += 1u64
+    }
+    assert pk_test_decode_err(dt_overflow.view_of(), StoreError.Corrupt)
+    assert pk_test_read_err(dt_overflow.view_of(), StoreError.Corrupt)
 }

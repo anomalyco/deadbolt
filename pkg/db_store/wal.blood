@@ -128,8 +128,14 @@ pub fn wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError } {
                 records.push(value)
                 offset += frame_len
             }
-            Result.Err { .. } => {
-                done = true
+            Result.Err { error } => {
+                if error == StoreError.Truncated
+                    || error == StoreError.Corrupt
+                    || error == StoreError.BadVersion {
+                    done = true
+                } else {
+                    fail error
+                }
             }
         }
     }

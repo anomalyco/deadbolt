@@ -11,6 +11,8 @@ pub const PACK_MAGIC: [u8; 4] = [0x44, 0x50, 0x41, 0x4b]
 pub const HEAD_MAGIC: [u8; 4] = [0x44, 0x48, 0x45, 0x44]
 /// On-disk storage wire format version (pinned to 1).
 pub const STORE_VERSION: u8 = 1u8
+/// Maximum number of causal DAG tip hashes permitted in a `LocalHead`.
+pub const HEAD_MAX_TIPS: u64 = 1024
 
 @derive(Copy, Eq, Show)
 pub enum StoreError {
@@ -36,6 +38,8 @@ pub struct LocalHead {
     seq: u64,
     epoch_id: db_vault.EpochId,
     pack_gen: u64,
+    /// BLAKE3 digest pinning `gen-<pack_gen>.pack` (all-zero when `pack_gen == 0`).
+    pack_digest: [u8; 32],
     wal_seg: u64,
     wal_offset: u64,
     tips: Vec<db_vault.BlobHash>,

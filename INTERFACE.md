@@ -533,6 +533,7 @@ pub const WAL_MAGIC: [u8; 4] = [0x44, 0x57, 0x41, 0x4c]  // "DWAL"
 pub const PACK_MAGIC: [u8; 4] = [0x44, 0x50, 0x41, 0x4b] // "DPAK"
 pub const HEAD_MAGIC: [u8; 4] = [0x44, 0x48, 0x45, 0x44] // "DHED"
 pub const STORE_VERSION: u8 = 1u8
+pub const HEAD_MAX_TIPS: u64 = 1024
 
 @derive(Copy, Eq, Show)
 pub enum StoreError {
@@ -546,6 +547,7 @@ pub struct LocalHead {
     seq: u64,
     epoch_id: db_vault.EpochId,
     pack_gen: u64,
+    pack_digest: [u8; 32], // BLAKE3 digest pinning `gen-<pack_gen>.pack` (all-zero when `pack_gen == 0`)
     wal_seg: u64,
     wal_offset: u64,
     tips: Vec<db_vault.BlobHash>,
@@ -568,7 +570,7 @@ Live path helpers (trailing `/` trimmed from `root`; `"/"` preserved; `""` yield
 - `WalScanResult { records: Vec<Vec<u8>>, valid_offset: u64, truncated: bool }`.
 - `wal_encode_record(payload: [u8]) -> Vec<u8> fails { StoreError }` — rejects `payload.len() > WAL_MAX_RECORD_LEN` (`.InvalidParam`); maps crypto errors to `.Crypto`.
 - `wal_decode_record(bytes: [u8]) -> Vec<u8> fails { StoreError }` — single exact frame; rejects short input (`.Truncated`), bad magic / `len > WAL_MAX_RECORD_LEN` / trailing bytes / checksum mismatch via `db_crypto.ct_eq` (`.Corrupt`).
-- `wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError }` — scans consecutive frames from offset 0; stops cleanly at the first incomplete, oversized, or corrupt frame without failing, setting `valid_offset` to the end of the last valid record and `truncated = (valid_offset < bytes.len())`.
+- `wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError }` — scans consecutive frames from offset 0; stops cleanly at the first incomplete, oversized, or corrupt frame (`.Truncated`, `.Corrupt`, `.BadVersion`) setting `valid_offset` to the end of the last valid record and `truncated = (valid_offset < bytes.len())`, while propagating `.Crypto` and other unexpected errors.
 
 ### 4.3 Compacted Checkpoint Pack (`pack.blood`, prefix `pk_`, D4 — Wave 2b)
 
@@ -581,33 +583,37 @@ Live path helpers (trailing `/` trimmed from `root`; `"/"` preserved; `""` yield
   - Detail region (`dt_region_len` B) + `pack_digest[32] = blake3_hash(header || index || overview_region || overview_digest || detail_region)`.
 - `pack_encode(pack: PackFile) -> Vec<u8> fails { StoreError }` — rejects wrong version (`.BadVersion`), `n > PACK_MAX_ENTRIES`, unsorted/duplicate `item_id`, or envelope length `> u32::MAX` (`.InvalidParam`).
 - `pack_decode(bytes: [u8]) -> PackFile fails { StoreError }` — verifies header, magic, version, zero reserved bytes, exact length (no trailing bytes; short -> `.Truncated`), sorted unique `item_id`s, contiguous offsets, `overview_digest`, and `pack_digest`.
-- `pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError }` — zero-KDF overview-only reader (accepts either a full pack or a prefix ending at `overview_digest`). Verifies header, index table, contiguous overview offsets, and `overview_digest`. Must **never** slice, copy, hash, or decode the detail region or `pack_digest`.
+- `pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError }` — zero-KDF overview-only reader (accepts strictly `bytes.len() == prefix_len` or `bytes.len() == total`). Verifies header, index table (including `ov_*` and `dt_*` offset/length contiguity and bounds), and `overview_digest`. Must **never** slice, copy, hash, or decode the detail region or `pack_digest`.
 
 ### 4.4 Signed `LocalHead` (`head.blood`, prefix `hd_`, D4 — Wave 2b)
 
-- Constants: `HEAD_SIG_DOMAIN = "deadbolt.v1.local-head"`, `HEAD_SIG_LEN = 64`.
-- Canonical unsigned bytes (`head_canonical_bytes`): `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32] || u64_le(pack_gen) || u64_le(wal_seg) || u64_le(wal_offset) || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]`.
-- `head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError }` (rejects `|tips| > u32::MAX` with `.InvalidParam`).
-- `head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError }` — signs `blake3_derive_key(HEAD_SIG_DOMAIN, canonical)` via `db_crypto.ed25519_sign`; wipes digest.
-- `head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }` — checks `version == STORE_VERSION` (`.BadVersion`), strictly ascending unique `tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify` (`.BadSignature`); wipes digest.
-- `head_encode(head: LocalHead) -> Vec<u8> fails { StoreError }` — checks `version` (`.BadVersion`) and strictly ascending unique `tips` (`.InvalidParam`), returns `canonical || sig[64]`.
-- `head_decode(bytes: [u8]) -> LocalHead fails { StoreError }` — rejects short input (`.Truncated`), wrong magic / unsorted or duplicate `tips` / trailing bytes (`.Corrupt`), and bad version (`.BadVersion`).
+- Constants: `HEAD_SIG_DOMAIN = "deadbolt.v1.local-head"`, `HEAD_SIG_LEN = 64`, `HEAD_MAX_TIPS = 1024`.
+- Canonical unsigned bytes (`head_canonical_bytes`): `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32] || u64_le(pack_gen) || pack_digest[32] || u64_le(wal_seg) || u64_le(wal_offset) || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]` (`pack_digest` is all-zero when `pack_gen == 0`, otherwise the BLAKE3 digest pinning `gen-<pack_gen>.pack`).
+- `head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError }` (rejects `|tips| > HEAD_MAX_TIPS` with `.InvalidParam`).
+- `head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError }` — validates `version == STORE_VERSION` (`.BadVersion`), `|tips| <= HEAD_MAX_TIPS`, and strictly ascending unique `tips` (`.InvalidParam`), then signs `blake3_derive_key(HEAD_SIG_DOMAIN, canonical)` via `db_crypto.ed25519_sign`; wipes digest.
+- `head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }` — checks `version == STORE_VERSION` (`.BadVersion`), `|tips| <= HEAD_MAX_TIPS` and strictly ascending unique `tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify` (`.BadSignature`); wipes digest. **Precondition:** the caller must already bind `signer_ed_pk` to `head.signer` (`DeviceId`), e.g. via `head_verify_in_epoch`.
+- `head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) fails { StoreError }` — checks `head.vault_id == manifest.vault_id` (`.Corrupt`), finds `head.signer` as an active member in `manifest.members` (`.BadSignature`), verifies `db_vault.device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk) == head.signer` (`.Corrupt`), and calls `head_verify(head, m.ed_pk)`.
+- `head_encode(head: LocalHead) -> Vec<u8> fails { StoreError }` — checks `version` (`.BadVersion`), `|tips| <= HEAD_MAX_TIPS`, and strictly ascending unique `tips` (`.InvalidParam`), returns `canonical || sig[64]`.
+- `head_decode(bytes: [u8]) -> LocalHead fails { StoreError }` — rejects short input (`.Truncated`), wrong magic / `|tips| > HEAD_MAX_TIPS` / unsorted or duplicate `tips` / trailing bytes (`.Corrupt`), and bad version (`.BadVersion`).
 - `head_check_monotonic(prev_seq: u64, next_seq: u64) fails { StoreError }` — requires `next_seq > prev_seq`, else `.Rollback`.
 
 ### 4.5 Local Store (`store.blood`, prefix `str_`, D4 — Wave 2b)
 
 All functions declare `needs { std.sys.Fs } fails { StoreError }` and map `IoKind.NotFound` -> `.NotFound`, `IoKind.Exists` -> `.AlreadyExists` (except CAS idempotent puts below), and other IO errors -> `.Io`.
 - `StoreHandle { root: str }`.
-- `store_init(root: str) -> StoreHandle` — rejects empty `root` (`.InvalidParam`), trims trailing slashes (preserving `"/"`), creates `wal`, `packs`, `objects`, `blobs`, `heads` via `make_dir_all`, and flushes each via `sync_dir_os`. Idempotent on reopen.
-- `store_put_object(store, data: [u8]) -> BlobHash` / `store_put_blob(store, data: [u8]) -> BlobHash` — computes `hash = BlobHash { bytes: blake3_hash(data)? }`, ensures shard dir exists, opens `CreateNew`, calls `write_all`, `sync(fd, std.os.SyncMode.Stable)`, `close`, `sync_dir_os(shard_dir)`. If `IoKind.Exists`, reads existing file and returns `hash` idempotently iff its BLAKE3 matches (else `.Corrupt`).
-- `store_get_object(store, hash) -> Vec<u8>` / `store_get_blob(store, hash) -> Vec<u8>` — reads file (`.NotFound` if absent) and verifies `ct_eq(blake3_hash(bytes)?, hash.bytes)` (else `.Corrupt`).
-- `store_has_object(store, hash) -> bool` — returns `std.sys.Fs.exists(object_path(store.root, hash))`.
-- `store_append_wal(store, seg: u64, payload: [u8]) -> u64` — encodes via `wal_encode_record`, opens `OpenHow.Append`, `write_all`, `sync(fd, std.os.SyncMode.Stable)`, queries `size(fd)`, `close`, calls `sync_dir_os(wal_dir)`, returns new byte offset.
-- `store_read_wal(store, seg: u64) -> WalScanResult` — reads segment (`.NotFound` if absent) and runs `wal_scan_records`.
-- `store_write_pack(store, pack: PackFile)` — encodes via `pack_encode`, writes write-once (`OpenHow.CreateNew`, failing `.AlreadyExists` if present) with `SyncMode.Stable` + `sync_dir_os(packs_dir)`.
-- `store_read_pack(store, gen: u64) -> PackFile` — reads pack (`.NotFound` if absent) and runs `pack_decode`.
-- `store_write_head(store, head: LocalHead)` — encodes via `head_encode`, writes write-once (`OpenHow.CreateNew`, failing `.AlreadyExists` if present) with `SyncMode.Stable` + `sync_dir_os(heads_dir)`.
-- `store_load_latest_head(store, signer_ed_pk: [u8; 32]) -> Option<LocalHead>` — lists `heads/`, parses every `head-<u64>.signed` file, runs `head_decode` + verifies `head.seq == filename_seq` + runs `head_verify(head, signer_ed_pk)`, ignores torn/corrupt/bad-signature files, and returns the highest valid `seq` (or `.None`).
+- Bounded-read constants: `HEAD_MAX_BYTES = 1 MiB`, `WAL_MAX_SEGMENT_BYTES = 256 MiB`, `PACK_MAX_BYTES = 512 MiB`.
+- `store_init(root: str) -> StoreHandle` — rejects empty or NUL-containing `root` (`.InvalidParam`), trims trailing slashes (preserving `"/"`), creates missing directories with mode `0o700`, and flushes each via `sync_dir_os`. Idempotent on reopen.
+- `store_put_object(store, data: [u8]) -> BlobHash` / `store_put_blob(store, data: [u8]) -> BlobHash` — computes `hash = BlobHash { bytes: blake3_hash(data)? }`, ensures `<xx>` shard dir exists (mode `0o700`, syncing its parent `objects/` or `blobs/` when newly created), stages to a sibling `.<basename>.tmp` (mode `0o600`, unlinking stale temp file if present, `errdefer` cleanup), `write_all`, `sync(fd, SyncMode.Stable)`, `close`, `link_os` + `remove_os`, `sync_dir_os(shard_dir)`. If the target already exists, verifies its BLAKE3 matches (else `.Corrupt`) and syncs both the file and shard directory before returning `hash`.
+- `store_get_object(store, hash) -> Vec<u8>` / `store_get_blob(store, hash) -> Vec<u8>` — rejects symlinks/non-regular files (`.Io`), reads with size bound (`.NotFound` if absent), and verifies `ct_eq(blake3_hash(bytes)?, hash.bytes)` (else `.Corrupt`).
+- `store_has_object(store, hash) -> bool` — rejects symlinks (`.Io`) and returns `true` iff a regular file exists at `object_path`.
+- `store_truncate_wal(store, seg: u64, valid_offset: u64)` — locks WAL segment `seg` exclusively, rejects symlinks (`.Io`) and `valid_offset > size` (`.InvalidParam`), truncates to `valid_offset`, and flushes with `SyncMode.Stable`.
+- `store_append_wal(store, seg: u64, payload: [u8]) -> u64` — encodes via `wal_encode_record`, rejects symlinks (`.Io`), opens `OpenHow.Append` (mode `0o600`), acquires `FlockMode.Exclusive`, records pre-append `size`, runs `write_all` (truncating back to pre-append `size` on failure), `sync(fd, SyncMode.Stable)`, queries `size(fd)`, `close`, calls `sync_dir_os(wal_dir)`, returns new byte offset. Callers must call `store_truncate_wal` when `store_read_wal` reports `truncated`.
+- `store_read_wal(store, seg: u64) -> WalScanResult` — rejects symlinks (`.Io`), reads segment within `WAL_MAX_SEGMENT_BYTES` (`.NotFound` if absent), and runs `wal_scan_records`.
+- `store_write_pack(store, pack: PackFile)` — encodes via `pack_encode`, writes write-once via atomic staged link (`AlreadyExists` if present) with `SyncMode.Stable` + `sync_dir_os(packs_dir)`.
+- `store_read_pack(store, gen: u64) -> PackFile` — rejects symlinks (`.Io`), reads pack within `PACK_MAX_BYTES` (`.NotFound` if absent), runs `pack_decode`, and verifies `pack.pack_gen == gen` (else `.Corrupt`).
+- `store_write_head(store, head: LocalHead)` — validates `version`, `|tips| <= HEAD_MAX_TIPS`, and strictly ascending unique `tips`, encodes via `head_encode`, and writes write-once via atomic staged link (`AlreadyExists` if present) with `SyncMode.Stable` + `sync_dir_os(heads_dir)`.
+- `store_load_latest_head(store, signer_ed_pk: [u8; 32]) -> Option<LocalHead>` — lists `heads/`, parses canonical `head-<u64>.signed` names (rejecting leading zeros such as `head-05.signed`), sorts descending by `seq`, and returns the first valid decoded/verified head with `head.seq == filename_seq` without double decoding (or `.None`). Propagates real I/O errors (`.Io`); skips only vanished (`.NotFound`) or invalid/bad-signature files.
+- `store_load_latest_head_checked(store, expected_vault_id: VaultId, signer_ed_pk: [u8; 32], min_seq: u64) -> Option<LocalHead>` — calls `store_load_latest_head`, verifies `head.vault_id == expected_vault_id` (`.Corrupt`), and fails `.Rollback` if a head exists with `min_seq > 0` and `head.seq < min_seq`.
 
 ## 5. `pkg/db_sync` (namespace `db_sync`)
 
@@ -704,9 +710,10 @@ pub struct AuditEvent { seq: u64, timestamp: u64, peer_tag: [u8; 16], scope: Cap
 
 - `CapGrant`, `BrokerState`.
 - `brk_new(audit_cap: u64) -> BrokerState fails { BrokerError }` — rejects `audit_cap == 0` (`.InvalidParam`); initializes `next_audit_seq = 1`.
-- `brk_issue(mut state, handle_id: [u8; 16], peer: PeerId, policy: CapPolicy, approved: bool, now: u64) -> CapHandle fails { BrokerError }` — rejects all-zero `handle_id`, empty `policy.target`, `policy.max_uses == 0`, or `policy.expires_at <= now` (`.InvalidParam`); rejects duplicate `handle_id` (`.Conflicted`); if `policy.require_approval && !approved`, fails `.Unauthorized` without storing the grant.
-- `brk_use(mut state, handle: CapHandle, peer: PeerId, scope: CapScope, target: str, now: u64) fails { BrokerError }` — checks `audit.len() >= audit_cap` **first** (`.AuditFull`, fail-closed). Computes `peer_tag = blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)[0..16]`. Checks existence/non-revoked (`.InvalidHandle`), peer/scope/target/approval (`.Unauthorized`), `now < policy.expires_at` (`.Expired`), and `uses_left > 0` (`.Exhausted`). On success decrements `uses_left`. Appends an `AuditEvent` (monotonic `seq`, `timestamp = now`, `peer_tag`, `scope`, `allowed`, `reason`) on every decision (allowed or denied).
+- `brk_issue(mut state, handle_id: [u8; 16], peer: PeerId, policy: CapPolicy, approved: bool, now: u64) -> CapHandle fails { BrokerError }` — rejects all-zero `handle_id` (via `ct_eq`), empty / `> 1024`-byte / `\0`/`\r`/`\n`-containing `policy.target`, `policy.max_uses == 0`, or `policy.expires_at <= now` (`.InvalidParam`); checks `policy.require_approval && !approved` (`.Unauthorized`) **before** checking duplicate `handle_id` (`.Conflicted`, full scan via `ct_eq`).
+- `brk_use(mut state, handle: CapHandle, peer: PeerId, scope: CapScope, target: str, now: u64) fails { BrokerError }` — checks `audit.len() >= audit_cap || next_audit_seq == u64::MAX` **first** (`.AuditFull`, fail-closed). Computes `peer_tag = blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)[0..16]` and wipes the 32-byte digest. Checks existence/non-revoked (`.InvalidHandle`), peer/scope/target/approval (`.Unauthorized`), `now < policy.expires_at` (`.Expired`), and `uses_left > 0` (`.Exhausted`). On success decrements `uses_left`. Appends an `AuditEvent` (monotonic `seq`, `timestamp = now`, `peer_tag`, `scope`, `allowed`, `reason`) on every decision (allowed or denied).
 - `brk_revoke(mut state, handle: CapHandle) fails { BrokerError }` — revokes active grant matching `handle` (else `.InvalidHandle`).
 - `brk_revoke_peer(mut state, peer: PeerId) -> u64 fails { BrokerError }` — revokes all active grants for `peer`, returning count revoked.
 - `brk_prune_expired(mut state, now: u64) -> u64 fails { BrokerError }` — removes expired (`now >= expires_at`), revoked, or exhausted (`uses_left == 0`) grants, returning count removed.
 - `brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerError }` — returns cloned `AuditEvent`s in ascending `seq` order.
+- `brk_drain_audit(mut state: BrokerState) -> Vec<AuditEvent>` — returns all queued `AuditEvent`s in ascending `seq` order and clears `state.audit`, preserving `next_audit_seq` and `audit_cap`.

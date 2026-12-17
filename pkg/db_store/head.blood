@@ -114,20 +114,21 @@ priv fn hd_derive_digest(canonical: [u8]) -> [u8; 32] fails { StoreError } {
 
 /// Emit unsigned canonical bytes for `head` (excluding `sig`):
 /// `HEAD_MAGIC[4] || version[1] || vault_id[32] || u64_le(seq) || epoch_id[32]
-///  || u64_le(pack_gen) || u64_le(wal_seg) || u64_le(wal_offset)
+///  || u64_le(pack_gen) || pack_digest[32] || u64_le(wal_seg) || u64_le(wal_offset)
 ///  || u32_le(|tips|) || tips[i].bytes[32]... || signer[32]`.
-/// Rejects `tips.len() > u32::MAX` with `.InvalidParam`.
+/// Rejects `tips.len() > HEAD_MAX_TIPS` with `.InvalidParam`.
 pub fn head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError } {
-    if head.tips.len() > 0xffff_ffffu64 {
+    if head.tips.len() > HEAD_MAX_TIPS {
         fail .InvalidParam
     }
-    let out = std.bytes.Bytes.with_capacity(105u64 + head.tips.len() * 32u64 + 32u64)
+    let out = std.bytes.Bytes.with_capacity(137u64 + head.tips.len() * 32u64 + 32u64)
     out.push_bytes(HEAD_MAGIC)
     out.push_byte(head.version)
     out.push_bytes(head.vault_id.bytes)
     out.push_u64_le(head.seq)
     out.push_bytes(head.epoch_id.bytes)
     out.push_u64_le(head.pack_gen)
+    out.push_bytes(head.pack_digest)
     out.push_u64_le(head.wal_seg)
     out.push_u64_le(head.wal_offset)
     hd_push_u32_le(mut out, head.tips.len())?
@@ -140,23 +141,36 @@ pub fn head_canonical_bytes(head: LocalHead) -> Vec<u8> fails { StoreError } {
     out.into_vec()
 }
 
-/// Compute `digest = blake3_derive_key(HEAD_SIG_DOMAIN, head_canonical_bytes(head))`,
+/// Validate `head.version == STORE_VERSION` (`.BadVersion`), `tips.len() <= HEAD_MAX_TIPS`,
+/// and strictly ascending unique `tips` (`.InvalidParam`), then compute
+/// `digest = blake3_derive_key(HEAD_SIG_DOMAIN, head_canonical_bytes(head))`,
 /// set `head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)`, and wipe `digest`.
 pub fn head_sign(mut head: LocalHead, signer_ed_seed: [u8; 32]) fails { StoreError } {
+    if head.version != STORE_VERSION {
+        fail .BadVersion
+    }
+    if head.tips.len() > HEAD_MAX_TIPS || !hd_tips_strict(head.tips.view_of()) {
+        fail .InvalidParam
+    }
     let canonical = head_canonical_bytes(head)?
     let digest = hd_derive_digest(canonical.view_of())?
     defer db_crypto.wipe_bytes(mut digest)
     head.sig = db_crypto.ed25519_sign(signer_ed_seed, digest)
 }
 
-/// Verify `head.version == STORE_VERSION` (`.BadVersion`), strictly ascending unique
-/// `head.tips` (`.Corrupt`), and strict `db_crypto.ed25519_verify(signer_ed_pk, digest, head.sig)`
-/// (`.BadSignature`). Wipes `digest` before returning.
+/// Verify `head.version == STORE_VERSION` (`.BadVersion`), `tips.len() <= HEAD_MAX_TIPS`,
+/// strictly ascending unique `head.tips` (`.Corrupt`), and strict
+/// `db_crypto.ed25519_verify(signer_ed_pk, digest, head.sig)` (`.BadSignature`).
+/// Wipes `digest` before returning.
+///
+/// Precondition: the caller MUST have bound `signer_ed_pk` to `head.signer` (`DeviceId`)
+/// in a verified `EpochManifest` (for example via `head_verify_in_epoch`). This function
+/// checks only the Ed25519 signature under the supplied `signer_ed_pk`.
 pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError } {
     if head.version != STORE_VERSION {
         fail .BadVersion
     }
-    if !hd_tips_strict(head.tips.view_of()) {
+    if head.tips.len() > HEAD_MAX_TIPS || !hd_tips_strict(head.tips.view_of()) {
         fail .Corrupt
     }
     let canonical = head_canonical_bytes(head)?
@@ -167,13 +181,56 @@ pub fn head_verify(head: LocalHead, signer_ed_pk: [u8; 32]) fails { StoreError }
     }
 }
 
+/// Verify `head` against an already-verified `EpochManifest`:
+/// checks `head.vault_id == manifest.vault_id` (`.Corrupt`), locates `head.signer` as an
+/// active member in `manifest.members` (`.BadSignature`), confirms
+/// `device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, m.ed_pk, m.kem_lr_pk) == head.signer`
+/// (`.Corrupt`), and calls `head_verify(head, m.ed_pk)`.
+pub fn head_verify_in_epoch(head: LocalHead, manifest: db_vault.EpochManifest) fails { StoreError } {
+    if head.vault_id != manifest.vault_id {
+        fail .Corrupt
+    }
+    let found: bool = false
+    let ed_pk: [u8; 32] = [0u8; 32]
+    let kem_lr_pk: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < manifest.members.len() {
+        let m: db_vault.DeviceRecord = manifest.members[i]
+        if m.active && m.device_id == head.signer {
+            ed_pk = m.ed_pk
+            kem_lr_pk = m.kem_lr_pk
+            found = true
+            break
+        }
+        i += 1u64
+    }
+    if !found {
+        fail .BadSignature
+    }
+    let derived: db_vault.DeviceId = try {
+        db_vault.device_id_from_keys(
+            db_vault.KEM_ID_X25519,
+            db_vault.SIG_ID_ED25519,
+            ed_pk,
+            kem_lr_pk,
+        )?
+    } catch {
+        _ => fail .Vault
+    }
+    if derived != head.signer {
+        fail .Corrupt
+    }
+    head_verify(head, ed_pk)?
+}
+
 /// Encode `head_canonical_bytes(head) || head.sig[64]`.
-/// Rejects `head.version != STORE_VERSION` (`.BadVersion`) and unsorted/duplicate `tips` (`.InvalidParam`).
+/// Rejects `head.version != STORE_VERSION` (`.BadVersion`), `tips.len() > HEAD_MAX_TIPS`,
+/// and unsorted/duplicate `tips` (`.InvalidParam`).
 pub fn head_encode(head: LocalHead) -> Vec<u8> fails { StoreError } {
     if head.version != STORE_VERSION {
         fail .BadVersion
     }
-    if !hd_tips_strict(head.tips.view_of()) {
+    if head.tips.len() > HEAD_MAX_TIPS || !hd_tips_strict(head.tips.view_of()) {
         fail .InvalidParam
     }
     let out = head_canonical_bytes(head)?
@@ -186,8 +243,8 @@ pub fn head_encode(head: LocalHead) -> Vec<u8> fails { StoreError } {
 }
 
 /// Strictly decode `LocalHead` from `bytes`.
-/// Reject short input (`.Truncated`), wrong magic / unsorted or duplicate `tips` / trailing bytes
-/// (`.Corrupt`), and `version != STORE_VERSION` (`.BadVersion`).
+/// Rejects short input (`.Truncated`), wrong magic / `|tips| > HEAD_MAX_TIPS` / unsorted or
+/// duplicate `tips` / trailing bytes (`.Corrupt`), and `version != STORE_VERSION` (`.BadVersion`).
 pub fn head_decode(bytes: [u8]) -> LocalHead fails { StoreError } {
     if bytes.len() < 4u64 {
         fail .Truncated
@@ -208,9 +265,13 @@ pub fn head_decode(bytes: [u8]) -> LocalHead fails { StoreError } {
     let seq: u64 = hd_read_u64_le(mut r, bytes)?
     let epoch_bytes: [u8; 32] = hd_read_array32(mut r, bytes)?
     let pack_gen: u64 = hd_read_u64_le(mut r, bytes)?
+    let pack_digest: [u8; 32] = hd_read_array32(mut r, bytes)?
     let wal_seg: u64 = hd_read_u64_le(mut r, bytes)?
     let wal_offset: u64 = hd_read_u64_le(mut r, bytes)?
     let n: u64 = hd_read_u32_le(mut r, bytes)?
+    if n > HEAD_MAX_TIPS {
+        fail .Corrupt
+    }
     let need: u64 = n * 32u64 + 32u64 + 64u64
     if r.end - r.at < need {
         fail .Truncated
@@ -238,6 +299,7 @@ pub fn head_decode(bytes: [u8]) -> LocalHead fails { StoreError } {
         seq: seq,
         epoch_id: db_vault.EpochId { bytes: epoch_bytes },
         pack_gen: pack_gen,
+        pack_digest: pack_digest,
         wal_seg: wal_seg,
         wal_offset: wal_offset,
         tips: tips,

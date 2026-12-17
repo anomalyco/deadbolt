@@ -24,6 +24,7 @@ priv fn str_signed_head(seq: u64, seed: [u8; 32]) -> LocalHead fails { StoreErro
         seq,
         epoch_id: db_vault.EpochId { bytes: [0x02; 32] },
         pack_gen: 0u64,
+        pack_digest: [0u8; 32],
         wal_seg: 0u64,
         wal_offset: 0u64,
         tips: [],
@@ -34,25 +35,50 @@ priv fn str_signed_head(seq: u64, seed: [u8; 32]) -> LocalHead fails { StoreErro
     head
 }
 
+priv struct str_ProbeState {
+    events: Vec<str>,
+    fail_open_path: str,
+    fail_write_partial: bool,
+    symlink_path: str,
+}
+
 service str_RecProbe {
     fn reset();
     fn record(ev: str);
     fn index_of(ev: str) -> i64;
     fn count_of(ev: str) -> u64;
+    fn set_fail_open(path: str);
+    fn should_fail_open(path: str) -> bool;
+    fn set_fail_write_partial(on: bool);
+    fn take_fail_write_partial() -> bool;
+    fn set_symlink(path: str);
+    fn is_symlink(path: str) -> bool;
 }
 
 priv layer str_RecProbeLive: str_RecProbe {
-    let events: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([]);
+    let state: std.sync.Shared<std.sync.Mutex<str_ProbeState>> = std.sync.Shared.new_mutex<str_ProbeState>(
+        str_ProbeState {
+            events: [],
+            fail_open_path: "",
+            fail_write_partial: false,
+            symlink_path: "",
+        },
+    );
     fn reset() {
-        events.with_mutex(|mut s: Vec<str>| { s = std.Vec.new<str>(); })
+        state.with_mutex(|mut s: str_ProbeState| {
+            s.events = std.Vec.new<str>()
+            s.fail_open_path = ""
+            s.fail_write_partial = false
+            s.symlink_path = ""
+        })
     }
     fn record(ev: str) {
-        events.with_mutex(|mut s: Vec<str>| { s.push(ev.clone()); })
+        state.with_mutex(|mut s: str_ProbeState| { s.events.push(ev.clone()); })
     }
     fn index_of(ev: str) -> i64 {
-        events.with_mutex(|mut s: Vec<str>| -> i64 {
-            for i: u64 in 0u64..s.len() {
-                if s[i] == ev {
+        state.with_mutex(|mut s: str_ProbeState| -> i64 {
+            for i: u64 in 0u64..s.events.len() {
+                if s.events[i] == ev {
                     return i.to_i64()
                 }
             }
@@ -60,20 +86,51 @@ priv layer str_RecProbeLive: str_RecProbe {
         })
     }
     fn count_of(ev: str) -> u64 {
-        events.with_mutex(|mut s: Vec<str>| -> u64 {
+        state.with_mutex(|mut s: str_ProbeState| -> u64 {
             let n: u64 = 0u64
-            for i: u64 in 0u64..s.len() {
-                if s[i] == ev {
+            for i: u64 in 0u64..s.events.len() {
+                if s.events[i] == ev {
                     n = n + 1u64
                 }
             }
             n
         })
     }
+    fn set_fail_open(path: str) {
+        state.with_mutex(|mut s: str_ProbeState| { s.fail_open_path = path.clone(); })
+    }
+    fn should_fail_open(path: str) -> bool {
+        state.with_mutex(|mut s: str_ProbeState| -> bool {
+            s.fail_open_path.len() > 0u64 && s.fail_open_path == path
+        })
+    }
+    fn set_fail_write_partial(on: bool) {
+        state.with_mutex(|mut s: str_ProbeState| { s.fail_write_partial = on; })
+    }
+    fn take_fail_write_partial() -> bool {
+        state.with_mutex(|mut s: str_ProbeState| -> bool {
+            let v: bool = s.fail_write_partial
+            s.fail_write_partial = false
+            v
+        })
+    }
+    fn set_symlink(path: str) {
+        state.with_mutex(|mut s: str_ProbeState| { s.symlink_path = path.clone(); })
+    }
+    fn is_symlink(path: str) -> bool {
+        state.with_mutex(|mut s: str_ProbeState| -> bool {
+            s.symlink_path.len() > 0u64 && s.symlink_path == path
+        })
+    }
 }
 
 priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
-    fn read(path: str) -> std.Vec<u8> fails { std.sys.IoError } { std.sys.Fs.read(path)? }
+    fn read(path: str) -> std.Vec<u8> fails { std.sys.IoError } {
+        if str_RecProbe.should_fail_open(path) {
+            fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: path.clone() }
+        }
+        std.sys.Fs.read(path)?
+    }
     fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { std.sys.Fs.read_into(path, mut into)? }
     fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }
     fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } { std.sys.Fs.write(path, bytes)? }
@@ -89,6 +146,9 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
     fn make_dir_all(path: str) fails { std.sys.IoError } { std.sys.Fs.make_dir_all(path)? }
     fn remove_tree(path: str) fails { std.sys.IoError } { std.sys.Fs.remove_tree(path)? }
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if str_RecProbe.should_fail_open(path) {
+            fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: path.clone() }
+        }
         if how == std.sys.OpenHow.CreateNew {
             str_RecProbe.record("open-create-new")
         } else if how == std.sys.OpenHow.Append {
@@ -102,6 +162,13 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
     fn read_some(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_some(fd, mut into)? }
     fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
         str_RecProbe.record("write")
+        if str_RecProbe.take_fail_write_partial() {
+            if bytes.len() > 0u64 {
+                let half: u64 = if bytes.len() > 3u64 { 3u64 } else { 1u64 }
+                std.sys.Fs.write_all(fd, bytes[0..half])?
+            }
+            fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: "injected" }
+        }
         std.sys.Fs.write_all(fd, bytes)?
     }
     fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
@@ -112,14 +179,22 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
         }
         std.sys.Fs.sync(fd, how)?
     }
-    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } { std.sys.Fs.lock(fd, how)? }
+    fn lock(fd: std.os.Fd, how: std.os.FlockMode) fails { std.sys.IoError } {
+        if how is std.os.FlockMode.Exclusive {
+            str_RecProbe.record("lock")
+        }
+        std.sys.Fs.lock(fd, how)?
+    }
     fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
         str_RecProbe.record("size")
         std.sys.Fs.size(fd)?
     }
     fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Fs.read_at(fd, at, len, mut into)? }
     fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Fs.write_at(fd, at, bytes)? }
-    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } { std.sys.Fs.truncate(fd, len)? }
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        str_RecProbe.record("truncate")
+        std.sys.Fs.truncate(fd, len)?
+    }
     fn temp_seed(leaf: str) -> (i32, u64) { std.sys.Fs.temp_seed(leaf) }
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
         str_RecProbe.record("write")
@@ -130,8 +205,14 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
         std.sys.Fs.close(move fd)?
     }
     fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        let shown: str = path.display_safe()
+        if str_RecProbe.should_fail_open(shown) {
+            fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: shown }
+        }
         if how == std.sys.OpenHow.CreateNew {
             str_RecProbe.record("open-create-new")
+        } else if how == std.sys.OpenHow.Append {
+            str_RecProbe.record("open-append")
         } else {
             str_RecProbe.record("open")
         }
@@ -139,12 +220,24 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
     }
     fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { std.sys.Fs.read_into_os(path, mut into)? }
     fn write_os(path: std.path.OsPath, bytes: std.Vec<u8>) fails { std.sys.IoError } { std.sys.Fs.write_os(path, bytes)? }
-    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_os(path)? }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } {
+        let shown: str = path.display_safe()
+        if str_RecProbe.is_symlink(shown) {
+            return std.sys.Stat { kind: std.sys.FileKind.Symlink, len: 0u64, modified: std.time.Timestamp { ns: 0 }, inode: 0u64 }
+        }
+        std.sys.Fs.stat_os(path)?
+    }
     fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_follow_os(path)? }
     fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { std.sys.Fs.exists_os(path)? }
-    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.remove_os(path)? }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        str_RecProbe.record("remove")
+        std.sys.Fs.remove_os(path)?
+    }
     fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.rename_os(from, to)? }
-    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { std.sys.Fs.link_os(from, to)? }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        str_RecProbe.record("link")
+        std.sys.Fs.link_os(from, to)?
+    }
     fn create_dir_mode_os(path: std.path.OsPath, mode: u32) fails { std.sys.IoError } { std.sys.Fs.create_dir_mode_os(path, mode)? }
     fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } {
         str_RecProbe.record("sync-dir")
@@ -155,10 +248,17 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
     fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { std.sys.Fs.mmap_ro_os(path)? }
 }
 
-test "str_init_rejects_empty_trims_and_reopens" {
+test "str_init_rejects_empty_nul_trims_and_reopens" {
+    assert str_parent("/foo") == "/"
+    assert str_parent("/") == "/"
+    assert str_parent("/a/b") == "/a"
+    assert str_parent("foo") == ""
+
     provide { std.sys.Fs = std.sys.MemFs } {
-        let bad: bool = try { let _ = store_init("")?; false } catch { e => e == StoreError.InvalidParam };
+        let bad: bool = try { let _ = store_init("")?; false } catch { e => e == StoreError.InvalidParam }
         assert bad
+        let nul_root: bool = try { let _ = store_init("/bad\0root")?; false } catch { e => e == StoreError.InvalidParam }
+        assert nul_root
         let sh: StoreHandle = store_init("/vault///")?
         assert sh.root == "/vault"
         assert std.sys.Fs.exists("/vault/wal")?
@@ -189,13 +289,13 @@ test "str_objects_and_blobs_roundtrip_verify_and_idempotent" {
 
         let missing = db_vault.BlobHash { bytes: [7u8; 32] }
         assert !store_has_object(sh, missing)?
-        let nf_obj: bool = try { let _ = store_get_object(sh, missing)?; false } catch { e => e == StoreError.NotFound };
+        let nf_obj: bool = try { let _ = store_get_object(sh, missing)?; false } catch { e => e == StoreError.NotFound }
         assert nf_obj
 
         std.sys.Fs.write(object_path(sh.root, h), [1u8, 2u8, 3u8])?
-        let tampered_obj: bool = try { let _ = store_get_object(sh, h)?; false } catch { e => e == StoreError.Corrupt };
+        let tampered_obj: bool = try { let _ = store_get_object(sh, h)?; false } catch { e => e == StoreError.Corrupt }
         assert tampered_obj
-        let dup_bad_obj: bool = try { let _ = store_put_object(sh, b"hello")?; false } catch { e => e == StoreError.Corrupt };
+        let dup_bad_obj: bool = try { let _ = store_put_object(sh, b"hello")?; false } catch { e => e == StoreError.Corrupt }
         assert dup_bad_obj
 
         let bh = store_put_blob(sh, b"world")?
@@ -205,17 +305,17 @@ test "str_objects_and_blobs_roundtrip_verify_and_idempotent" {
         assert std.bytes.eq(bgot.view_of(), b"world")
         let bh2 = store_put_blob(sh, b"world")?
         assert db_crypto.ct_eq(bh.bytes, bh2.bytes)
-        let nf_blob: bool = try { let _ = store_get_blob(sh, missing)?; false } catch { e => e == StoreError.NotFound };
+        let nf_blob: bool = try { let _ = store_get_blob(sh, missing)?; false } catch { e => e == StoreError.NotFound }
         assert nf_blob
         std.sys.Fs.write(blob_path(sh.root, bh), [9u8])?
-        let tampered_blob: bool = try { let _ = store_get_blob(sh, bh)?; false } catch { e => e == StoreError.Corrupt };
+        let tampered_blob: bool = try { let _ = store_get_blob(sh, bh)?; false } catch { e => e == StoreError.Corrupt }
         assert tampered_blob
-        let dup_bad_blob: bool = try { let _ = store_put_blob(sh, b"world")?; false } catch { e => e == StoreError.Corrupt };
+        let dup_bad_blob: bool = try { let _ = store_put_blob(sh, b"world")?; false } catch { e => e == StoreError.Corrupt }
         assert dup_bad_blob
     }
 }
 
-test "str_wal_append_read_and_torn_tail" {
+test "str_wal_append_read_truncate_and_reappend" {
     provide { std.sys.Fs = std.sys.MemFs } {
         let sh: StoreHandle = store_init("/w")?
         let f1: Vec<u8> = wal_encode_record(b"one")?
@@ -242,47 +342,93 @@ test "str_wal_append_read_and_torn_tail" {
         assert scan2.valid_offset == off2
         assert scan2.truncated
 
-        let nf: bool = try { let _ = store_read_wal(sh, 9)?; false } catch { e => e == StoreError.NotFound };
+        // Truncating past EOF is rejected.
+        let bad_off: bool = try { store_truncate_wal(sh, 0, off2 + 100u64)?; false } catch { e => e == StoreError.InvalidParam }
+        assert bad_off
+        let nf_tr: bool = try { store_truncate_wal(sh, 9, 0u64)?; false } catch { e => e == StoreError.NotFound }
+        assert nf_tr
+
+        // Truncate torn tail, re-append, and reopen cleanly.
+        store_truncate_wal(sh, 0, scan2.valid_offset)?
+        let off3: u64 = store_append_wal(sh, 0, b"three")?
+        assert off3 == off2 + wal_encode_record(b"three")?.len()
+        let reopened: StoreHandle = store_init("/w")?
+        let scan3: WalScanResult = store_read_wal(reopened, 0)?
+        assert scan3.records.len() == 3u64
+        assert !scan3.truncated
+        assert scan3.valid_offset == off3
+        assert std.bytes.eq(scan3.records[2u64].view_of(), b"three")
+
+        let nf: bool = try { let _ = store_read_wal(sh, 9)?; false } catch { e => e == StoreError.NotFound }
         assert nf
     }
 }
 
-test "str_packs_and_heads_write_once" {
+test "str_packs_heads_write_once_and_gen_mismatch" {
     provide { std.sys.Fs = std.sys.MemFs } {
         let sh: StoreHandle = store_init("/p")?
         store_write_pack(sh, str_test_pack(3u64))?
         let read: PackFile = store_read_pack(sh, 3u64)?
         assert read.pack_gen == 3u64
         assert read.entries.len() == 1u64
-        let dup_pack: bool = try { store_write_pack(sh, str_test_pack(3u64))?; false } catch { e => e == StoreError.AlreadyExists };
+        let dup_pack: bool = try { store_write_pack(sh, str_test_pack(3u64))?; false } catch { e => e == StoreError.AlreadyExists }
         assert dup_pack
-        let nf_pack: bool = try { let _ = store_read_pack(sh, 9u64)?; false } catch { e => e == StoreError.NotFound };
+        let nf_pack: bool = try { let _ = store_read_pack(sh, 9u64)?; false } catch { e => e == StoreError.NotFound }
         assert nf_pack
+
+        // pack_gen mismatch against filename gen -> Corrupt.
+        let gen3_bytes: Vec<u8> = pack_encode(str_test_pack(3u64))?
+        std.sys.Fs.write(pack_path(sh.root, 4u64), gen3_bytes)?
+        let mismatch: bool = try { let _ = store_read_pack(sh, 4u64)?; false } catch { e => e == StoreError.Corrupt }
+        assert mismatch
 
         let seed: [u8; 32] = [0x11; 32]
         store_write_head(sh, str_signed_head(3u64, seed)?)?
-        let dup_head: bool = try { store_write_head(sh, str_signed_head(3u64, seed)?)?; false } catch { e => e == StoreError.AlreadyExists };
+        let dup_head: bool = try { store_write_head(sh, str_signed_head(3u64, seed)?)?; false } catch { e => e == StoreError.AlreadyExists }
         assert dup_head
+
+        // Invalid head rejected before writing.
+        let mut bad_ver = str_signed_head(4u64, seed)?
+        bad_ver.version = 0u8
+        assert (try { store_write_head(sh, bad_ver)?; false } catch { e => e == StoreError.BadVersion })
+        assert !std.sys.Fs.exists(head_path(sh.root, 4u64))?
+
+        let mut bad_tips = str_signed_head(4u64, seed)?
+        bad_tips.tips = [db_vault.BlobHash { bytes: [2u8; 32] }, db_vault.BlobHash { bytes: [1u8; 32] }]
+        assert (try { store_write_head(sh, bad_tips)?; false } catch { e => e == StoreError.InvalidParam })
+        assert !std.sys.Fs.exists(head_path(sh.root, 4u64))?
     }
 }
 
-test "str_load_latest_head_skips_torn_corrupt_and_forged" {
+test "str_load_latest_head_leading_zero_and_checked" {
     provide { std.sys.Fs = std.sys.MemFs } {
         let sh: StoreHandle = store_init("/h")?
         let seed_a: [u8; 32] = [0x11; 32]
         let seed_b: [u8; 32] = [0x22; 32]
         let pk_a: [u8; 32] = db_crypto.ed25519_public(seed_a)
-        let none: Option<LocalHead> = store_load_latest_head(sh, pk_a)?
-        assert none is Option.None
+        let vid = db_vault.VaultId { bytes: [0x01; 32] }
+        let other_vid = db_vault.VaultId { bytes: [0x09; 32] }
+
+        assert store_load_latest_head(sh, pk_a)? is Option.None
+        assert store_load_latest_head_checked(sh, vid, pk_a, 10u64)? is Option.None
+
+        // head-0.signed IS accepted; head-05.signed MUST be ignored (leading zero).
+        store_write_head(sh, str_signed_head(0u64, seed_a)?)?
+        let h5_bytes: Vec<u8> = head_encode(str_signed_head(5u64, seed_a)?)?
+        std.sys.Fs.write("/h/heads/head-05.signed", h5_bytes.clone())?
+        let z: Option<LocalHead> = store_load_latest_head(sh, pk_a)?
+        let z_ok: bool = match z {
+            Option.Some { value: b } => b.seq == 0u64,
+            Option.None => false,
+        }
+        assert z_ok
 
         store_write_head(sh, str_signed_head(2u64, seed_a)?)?
         store_write_head(sh, str_signed_head(5u64, seed_a)?)?
         store_write_head(sh, str_signed_head(7u64, seed_b)?)?
-        let wrong_name: Vec<u8> = head_encode(str_signed_head(5u64, seed_a)?)?
-        std.sys.Fs.write(head_path(sh.root, 6u64), wrong_name)?
+        std.sys.Fs.write(head_path(sh.root, 6u64), h5_bytes)?
         std.sys.Fs.write(head_path(sh.root, 9u64), [0x44u8, 0x48u8, 0x45u8])?
-        let junk: Vec<u8> = std.Vec.filled(200u64, 0u8)
-        std.sys.Fs.write(head_path(sh.root, 8u64), junk)?
+        std.sys.Fs.write(head_path(sh.root, 8u64), std.Vec.filled(200u64, 0u8))?
         std.sys.Fs.write(head_path(sh.root, 10u64), [0u8])?
 
         let latest: Option<LocalHead> = store_load_latest_head(sh, pk_a)?
@@ -291,6 +437,76 @@ test "str_load_latest_head_skips_torn_corrupt_and_forged" {
             Option.None => false,
         }
         assert ok
+
+        // Checked load: ok at min_seq 5, Rollback at min_seq 6, Corrupt on wrong vault_id.
+        let checked = store_load_latest_head_checked(sh, vid, pk_a, 5u64)?
+        assert (match checked { Option.Some { value: b } => b.seq == 5u64, Option.None => false })
+        let rb: bool = try { let _ = store_load_latest_head_checked(sh, vid, pk_a, 6u64)?; false } catch { e => e == StoreError.Rollback }
+        assert rb
+        let wv: bool = try { let _ = store_load_latest_head_checked(sh, other_vid, pk_a, 0u64)?; false } catch { e => e == StoreError.Corrupt }
+        assert wv
+    }
+}
+
+test "str_eio_head_stale_tmp_interrupted_write_and_symlink" {
+    provide { str_RecProbeLive } {
+        provide { std.sys.Fs = std.sys.MemFs } {
+            provide { std.sys.Fs = str_RecFs } {
+                let sh: StoreHandle = store_init("/f")?
+                let seed: [u8; 32] = [0x33; 32]
+                let pk: [u8; 32] = db_crypto.ed25519_public(seed)
+
+                // Stale temp file is cleaned up and write succeeds.
+                std.sys.Fs.write("/f/heads/.head-1.signed.tmp", [0xdeu8, 0xadu8])?
+                store_write_head(sh, str_signed_head(1u64, seed)?)?
+                assert !std.sys.Fs.exists("/f/heads/.head-1.signed.tmp")?
+                assert std.sys.Fs.exists(head_path(sh.root, 1u64))?
+
+                // Interrupted staged write leaves neither target nor temp file.
+                str_RecProbe.set_fail_write_partial(true)
+                let failed_head: bool = try { store_write_head(sh, str_signed_head(2u64, seed)?)?; false } catch { e => e == StoreError.Io }
+                assert failed_head
+                assert !std.sys.Fs.exists(head_path(sh.root, 2u64))?
+                assert !std.sys.Fs.exists("/f/heads/.head-2.signed.tmp")?
+
+                // Interrupted WAL append rolls back partial bytes to pre-append size.
+                let off1: u64 = store_append_wal(sh, 0u64, b"first")?
+                str_RecProbe.set_fail_write_partial(true)
+                let failed_wal: bool = try { let _ = store_append_wal(sh, 0u64, b"second-partial")?; false } catch { e => e == StoreError.Io }
+                assert failed_wal
+                let wal_bytes: Vec<u8> = std.sys.Fs.read(wal_path(sh.root, 0u64))?
+                assert wal_bytes.len() == off1
+                let scan: WalScanResult = store_read_wal(sh, 0u64)?
+                assert scan.records.len() == 1u64 && !scan.truncated
+
+                // Injected EIO on head read propagates as StoreError.Io (not silently skipped).
+                store_write_head(sh, str_signed_head(3u64, seed)?)?
+                str_RecProbe.set_fail_open(head_path(sh.root, 3u64))
+                let eio: bool = try { let _ = store_load_latest_head(sh, pk)?; false } catch { e => e == StoreError.Io }
+                assert eio
+                str_RecProbe.reset()
+
+                // Symlink rejection across object, blob, pack, and WAL reads.
+                let oh = store_put_object(sh, b"obj")?
+                let bh = store_put_blob(sh, b"blob")?
+                store_write_pack(sh, str_test_pack(1u64))?
+
+                str_RecProbe.set_symlink(object_path(sh.root, oh))
+                assert (try { let _ = store_get_object(sh, oh)?; false } catch { e => e == StoreError.Io })
+                assert (try { let _ = store_has_object(sh, oh)?; false } catch { e => e == StoreError.Io })
+
+                str_RecProbe.set_symlink(blob_path(sh.root, bh))
+                assert (try { let _ = store_get_blob(sh, bh)?; false } catch { e => e == StoreError.Io })
+
+                str_RecProbe.set_symlink(pack_path(sh.root, 1u64))
+                assert (try { let _ = store_read_pack(sh, 1u64)?; false } catch { e => e == StoreError.Io })
+
+                str_RecProbe.set_symlink(wal_path(sh.root, 0u64))
+                assert (try { let _ = store_read_wal(sh, 0u64)?; false } catch { e => e == StoreError.Io })
+                assert (try { store_truncate_wal(sh, 0u64, 0u64)?; false } catch { e => e == StoreError.Io })
+                str_RecProbe.reset()
+            }
+        }
     }
 }
 
@@ -306,27 +522,35 @@ test "str_recorded_sync_ordering" {
                 let w: i64 = str_RecProbe.index_of("write")
                 let s: i64 = str_RecProbe.index_of("sync-stable")
                 let c: i64 = str_RecProbe.index_of("close")
+                let l: i64 = str_RecProbe.index_of("link")
+                let r: i64 = str_RecProbe.index_of("remove")
                 let d: i64 = str_RecProbe.index_of("sync-dir")
-                assert o >= 0i64 && o < w && w < s && s < c && c < d
+                assert o >= 0i64 && o < w && w < s && s < c && c < l && l < r && r < d
                 assert str_RecProbe.count_of("sync-stable") == 1u64
-                assert str_RecProbe.count_of("sync-dir") == 1u64
+                // Shard dir + parent `objects/` dir synced on first creation of the shard.
+                assert str_RecProbe.count_of("sync-dir") == 2u64
 
+                // Duplicate put: no rewrite, but durable retry sync of file and shard dir.
                 str_RecProbe.reset()
                 let h2 = store_put_object(sh, b"abc")?
                 assert db_crypto.ct_eq(h.bytes, h2.bytes)
                 assert str_RecProbe.count_of("write") == 0u64
-                assert str_RecProbe.count_of("sync-stable") == 0u64
-                assert str_RecProbe.count_of("sync-dir") == 0u64
+                let ds: i64 = str_RecProbe.index_of("sync-stable")
+                let dc: i64 = str_RecProbe.index_of("close")
+                let dd: i64 = str_RecProbe.index_of("sync-dir")
+                assert ds >= 0i64 && ds < dc && dc < dd
+                assert str_RecProbe.count_of("sync-stable") == 1u64
+                assert str_RecProbe.count_of("sync-dir") == 1u64
 
                 str_RecProbe.reset()
                 let off: u64 = store_append_wal(sh, 0u64, b"rec")?
                 let wo: i64 = str_RecProbe.index_of("open-append")
+                let wl: i64 = str_RecProbe.index_of("lock")
                 let ww: i64 = str_RecProbe.index_of("write")
                 let ws: i64 = str_RecProbe.index_of("sync-stable")
-                let wz: i64 = str_RecProbe.index_of("size")
                 let wc: i64 = str_RecProbe.index_of("close")
                 let wd: i64 = str_RecProbe.index_of("sync-dir")
-                assert wo >= 0i64 && wo < ww && ww < ws && ws < wz && wz < wc && wc < wd
+                assert wo >= 0i64 && wo < wl && wl < ww && ww < ws && ws < wc && wc < wd
                 assert off == wal_encode_record(b"rec")?.len()
 
                 str_RecProbe.reset()
@@ -335,8 +559,21 @@ test "str_recorded_sync_ordering" {
                 let pw: i64 = str_RecProbe.index_of("write")
                 let ps: i64 = str_RecProbe.index_of("sync-stable")
                 let pc: i64 = str_RecProbe.index_of("close")
+                let pl: i64 = str_RecProbe.index_of("link")
+                let pr: i64 = str_RecProbe.index_of("remove")
                 let pd: i64 = str_RecProbe.index_of("sync-dir")
-                assert po >= 0i64 && po < pw && pw < ps && ps < pc && pc < pd
+                assert po >= 0i64 && po < pw && pw < ps && ps < pc && pc < pl && pl < pr && pr < pd
+
+                str_RecProbe.reset()
+                store_write_head(sh, str_signed_head(1u64, [0x44; 32])?)?
+                let ho: i64 = str_RecProbe.index_of("open-create-new")
+                let hw: i64 = str_RecProbe.index_of("write")
+                let hs: i64 = str_RecProbe.index_of("sync-stable")
+                let hc: i64 = str_RecProbe.index_of("close")
+                let hl: i64 = str_RecProbe.index_of("link")
+                let hr: i64 = str_RecProbe.index_of("remove")
+                let hd: i64 = str_RecProbe.index_of("sync-dir")
+                assert ho >= 0i64 && ho < hw && hw < hs && hs < hc && hc < hl && hl < hr && hr < hd
             }
         }
     }

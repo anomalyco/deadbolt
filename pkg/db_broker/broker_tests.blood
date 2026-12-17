@@ -259,7 +259,8 @@ test "brk_use_expiry_and_audit_full_fail_closed" {
     assert ev.len() == 2u64
     assert ev[1].seq == 2u64 && ev[1].allowed == false && ev[1].reason == "expired"
 
-    // AuditFull is checked before any decision: an unknown handle still yields AuditFull.
+    // Fill log from 0/1 to 1/1 with an unknown-handle denial; once at 1/1, both known
+    // and unknown handles hit AuditFull before any handle lookup or decision.
     let mut full = brk_new(1u64)?
     let hid2 = brk_test_handle(0x52u8)
     let h2 = brk_issue(
@@ -274,6 +275,11 @@ test "brk_use_expiry_and_audit_full_fail_closed" {
     assert brk_test_err(
         try { brk_use(mut full, unknown, peer, CapScope.InjectEnv, "ENV_VAR", 1u64)?; true },
         BrokerError.InvalidHandle,
+    )
+    assert full.audit.len() == 1u64
+    assert brk_test_err(
+        try { brk_use(mut full, unknown, peer, CapScope.InjectEnv, "ENV_VAR", 2u64)?; true },
+        BrokerError.AuditFull,
     )
     assert brk_test_err(
         try { brk_use(mut full, h2, peer, CapScope.InjectEnv, "ENV_VAR", 2u64)?; true },
@@ -462,4 +468,91 @@ test "brk_audit_events_ordered_and_isolated_copy" {
     assert st.audit.len() == 3u64
     let again = brk_audit_events(st)?
     assert again.len() == 3u64
+}
+
+test "brk_drain_audit_recovers_from_audit_full_and_preserves_seq" {
+    let peer = brk_test_peer(10u8)
+    let mut st = brk_new(2u64)?
+    let empty = brk_drain_audit(mut st)
+    assert empty.len() == 0u64
+
+    let h = brk_issue(
+        mut st,
+        brk_test_handle(0xa1u8),
+        peer,
+        brk_test_policy(CapScope.SignSsh, "ssh:prod", 100u64, 5u32, false),
+        false,
+        0u64,
+    )?
+    brk_use(mut st, h, peer, CapScope.SignSsh, "ssh:prod", 1u64)?
+    brk_use(mut st, h, peer, CapScope.SignSsh, "ssh:prod", 2u64)?
+    assert brk_test_err(
+        try { brk_use(mut st, h, peer, CapScope.SignSsh, "ssh:prod", 3u64)?; true },
+        BrokerError.AuditFull,
+    )
+
+    let drained = brk_drain_audit(mut st)
+    assert drained.len() == 2u64
+    assert drained[0].seq == 1u64 && drained[1].seq == 2u64
+    assert st.audit.len() == 0u64
+    assert st.audit_cap == 2u64
+    assert st.next_audit_seq == 3u64
+
+    brk_use(mut st, h, peer, CapScope.SignSsh, "ssh:prod", 4u64)?
+    let after = brk_audit_events(st)?
+    assert after.len() == 1u64 && after[0].seq == 3u64
+
+    // next_audit_seq == u64::MAX fails closed with AuditFull.
+    st.next_audit_seq = 0xffff_ffff_ffff_ffffu64
+    assert brk_test_err(
+        try { brk_use(mut st, h, peer, CapScope.SignSsh, "ssh:prod", 5u64)?; true },
+        BrokerError.AuditFull,
+    )
+    assert st.grants[0].uses_left == 2u32
+    assert st.audit.len() == 1u64
+}
+
+test "brk_target_validation_and_approval_before_duplicate" {
+    let peer = brk_test_peer(11u8)
+    let mut st = brk_new(8u64)?
+    let hid = brk_test_handle(0xb1u8)
+
+    assert brk_test_err(
+        try { let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, "a\0b", 100u64, 1u32, false), false, 0u64)?; true },
+        BrokerError.InvalidParam,
+    )
+    assert brk_test_err(
+        try { let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, "a\rb", 100u64, 1u32, false), false, 0u64)?; true },
+        BrokerError.InvalidParam,
+    )
+    assert brk_test_err(
+        try { let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, "a\nb", 100u64, 1u32, false), false, 0u64)?; true },
+        BrokerError.InvalidParam,
+    )
+
+    let ok_target: str = ""
+    let i: u64 = 0u64
+    while i < 1024u64 {
+        ok_target.push("x")
+        i += 1u64
+    }
+    let too_long: str = ok_target.clone()
+    too_long.push("y")
+    assert brk_test_err(
+        try { let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, too_long, 100u64, 1u32, false), false, 0u64)?; true },
+        BrokerError.InvalidParam,
+    )
+
+    let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, ok_target, 100u64, 1u32, false), false, 0u64)?
+
+    // require_approval && !approved MUST fail Unauthorized BEFORE duplicate handle check (Conflicted).
+    assert brk_test_err(
+        try { let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, "other", 100u64, 1u32, true), false, 0u64)?; true },
+        BrokerError.Unauthorized,
+    )
+    // With approval (or not requiring approval), duplicate handle fails Conflicted.
+    assert brk_test_err(
+        try { let _ = brk_issue(mut st, hid, peer, brk_test_policy(CapScope.InjectEnv, "other", 100u64, 1u32, true), true, 0u64)?; true },
+        BrokerError.Conflicted,
+    )
 }

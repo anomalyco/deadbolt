@@ -125,11 +125,6 @@ priv fn pk_take32(bytes: [u8], pos: u64) -> [u8; 32] {
     out
 }
 
-priv fn pk_copy_bytes(src: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(src.len())
-    out.push_bytes(src)
-    out
-}
 
 priv fn pk_copy_range(bytes: [u8], start: u64, len: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(len)
@@ -268,6 +263,10 @@ pub fn pack_decode(bytes: [u8]) -> PackFile fails { StoreError } {
     let hdr = pk_parse_header(bytes)?
     let index_len: u64 = hdr.n * PACK_INDEX_ENTRY_LEN
     let ov_base: u64 = pk_add(PACK_HEADER_LEN, index_len)?
+    let ov_end: u64 = pk_add(ov_base, hdr.ov_region_len)?
+    let ov_digest_end: u64 = pk_add(ov_end, PACK_DIGEST_LEN)?
+    let dt_end: u64 = pk_add(ov_digest_end, hdr.dt_region_len)?
+    let total: u64 = pk_add(dt_end, PACK_DIGEST_LEN)?
     if bytes.len() < ov_base {
         fail .Truncated
     }
@@ -297,10 +296,6 @@ pub fn pack_decode(bytes: [u8]) -> PackFile fails { StoreError } {
     if prev_ov_off != hdr.ov_region_len || prev_dt_off != hdr.dt_region_len {
         fail .Corrupt
     }
-    let ov_end: u64 = pk_add(ov_base, hdr.ov_region_len)?
-    let ov_digest_end: u64 = pk_add(ov_end, PACK_DIGEST_LEN)?
-    let dt_end: u64 = pk_add(ov_digest_end, hdr.dt_region_len)?
-    let total: u64 = pk_add(dt_end, PACK_DIGEST_LEN)?
     if bytes.len() < total {
         fail .Truncated
     }
@@ -349,11 +344,20 @@ pub fn pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError } 
     let ov_base: u64 = pk_add(PACK_HEADER_LEN, index_len)?
     let ov_end: u64 = pk_add(ov_base, hdr.ov_region_len)?
     let prefix_len: u64 = pk_add(ov_end, PACK_DIGEST_LEN)?
+    let dt_end: u64 = pk_add(prefix_len, hdr.dt_region_len)?
+    let total: u64 = pk_add(dt_end, PACK_DIGEST_LEN)?
     if bytes.len() < prefix_len {
         fail .Truncated
     }
+    if bytes.len() != prefix_len && bytes.len() != total {
+        if bytes.len() < total {
+            fail .Truncated
+        }
+        fail .Corrupt
+    }
 
     let mut prev_ov_off: u64 = 0
+    let mut prev_dt_off: u64 = 0
     let mut prev_id: [u8; 16] = [0; 16]
     let mut i: u64 = 0
     while i < hdr.n {
@@ -364,14 +368,17 @@ pub fn pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError } 
         }
         let ov_off = pk_read_u64_le(bytes, p + 16)
         let ov_len = pk_read_u32_le(bytes, p + 24).to_u64()
-        if ov_off != prev_ov_off {
+        let dt_off = pk_read_u64_le(bytes, p + 28)
+        let dt_len = pk_read_u32_le(bytes, p + 36).to_u64()
+        if ov_off != prev_ov_off || dt_off != prev_dt_off {
             fail .Corrupt
         }
         prev_ov_off = pk_add(prev_ov_off, ov_len)?
+        prev_dt_off = pk_add(prev_dt_off, dt_len)?
         prev_id = id
         i += 1
     }
-    if prev_ov_off != hdr.ov_region_len {
+    if prev_ov_off != hdr.ov_region_len || prev_dt_off != hdr.dt_region_len {
         fail .Corrupt
     }
 

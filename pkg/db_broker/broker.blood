@@ -4,6 +4,9 @@
 /// See `INTERFACE.md` §6.2 and `docs/ARCHITECTURE.md` (D7, P14).
 namespace db_broker;
 
+/// Maximum permitted byte length of `CapPolicy.target`.
+pub const BROKER_MAX_TARGET_LEN: u64 = 1024
+
 /// One active or revoked capability grant tracked by `BrokerState`.
 pub struct CapGrant {
     handle: CapHandle,
@@ -22,13 +25,36 @@ pub struct BrokerState {
     priv audit: Vec<AuditEvent>,
 }
 
-/// Derive the 16-byte blinded peer tag stored in `AuditEvent`.
+/// Validate that `target` is non-empty, at most `BROKER_MAX_TARGET_LEN` bytes,
+/// and contains no NUL, CR, or LF control characters.
+priv fn brk_valid_target(target: str) -> bool {
+    let n: u64 = target.len()
+    if n == 0u64 || n > BROKER_MAX_TARGET_LEN {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = target.byte(i)
+        if b == 0u8 || b == 10u8 || b == 13u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn brk_is_dead(grant: CapGrant, now: u64) -> bool {
+    now >= grant.policy.expires_at || grant.revoked || grant.uses_left == 0u32
+}
+
+/// Derive the 16-byte blinded peer tag stored in `AuditEvent`, wiping the 32-byte digest.
 priv fn brk_peer_tag(peer: PeerId) -> [u8; 16] fails { BrokerError } {
     let digest = try {
         db_crypto.blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)?
     } catch {
         _ => fail .InvalidParam
     }
+    defer db_crypto.wipe_bytes(mut digest)
     let out: [u8; 16] = [0u8; 16]
     let i: u64 = 0u64
     while i < BROKER_PEER_TAG_LEN {
@@ -80,18 +106,11 @@ pub fn brk_issue(
     approved: bool,
     now: u64,
 ) -> CapHandle fails { BrokerError } {
-    let nonzero: bool = false
-    let b: u64 = 0u64
-    while b < BROKER_HANDLE_LEN {
-        if handle_id[b] != 0u8 {
-            nonzero = true
-        }
-        b += 1u64
-    }
-    if !nonzero {
+    let zero: [u8; 16] = [0u8; 16]
+    if db_crypto.ct_eq(handle_id, zero) {
         fail .InvalidParam
     }
-    if policy.target.len() == 0u64 {
+    if !brk_valid_target(policy.target) {
         fail .InvalidParam
     }
     if policy.max_uses == 0u32 {
@@ -100,16 +119,20 @@ pub fn brk_issue(
     if policy.expires_at <= now {
         fail .InvalidParam
     }
+    if policy.require_approval && !approved {
+        fail .Unauthorized
+    }
     let self_handle = CapHandle { id: handle_id }
+    let dup: bool = false
     let i: u64 = 0u64
     while i < state.grants.len() {
-        if state.grants[i].handle == self_handle {
-            fail .Conflicted
+        if db_crypto.ct_eq(state.grants[i].handle.id, handle_id) {
+            dup = true
         }
         i += 1u64
     }
-    if policy.require_approval && !approved {
-        fail .Unauthorized
+    if dup {
+        fail .Conflicted
     }
     let maxu: u32 = policy.max_uses
     state.grants.push(CapGrant {
@@ -138,15 +161,16 @@ pub fn brk_use(
     target: str,
     now: u64,
 ) fails { BrokerError } {
-    if state.audit.len() >= state.audit_cap {
+    if state.audit.len() >= state.audit_cap
+        || state.next_audit_seq == 0xffff_ffff_ffff_ffffu64 {
         fail .AuditFull
     }
     let peer_tag = brk_peer_tag(peer)?
     let found: bool = false
     let idx: u64 = 0u64
     let i: u64 = 0u64
-    while i < state.grants.len() && !found {
-        if state.grants[i].handle == handle {
+    while i < state.grants.len() {
+        if db_crypto.ct_eq(state.grants[i].handle.id, handle.id) {
             idx = i
             found = true
         }
@@ -185,8 +209,8 @@ pub fn brk_revoke(mut state: BrokerState, handle: CapHandle) fails { BrokerError
     let found: bool = false
     let idx: u64 = 0u64
     let i: u64 = 0u64
-    while i < state.grants.len() && !found {
-        if state.grants[i].handle == handle {
+    while i < state.grants.len() {
+        if db_crypto.ct_eq(state.grants[i].handle.id, handle.id) {
             idx = i
             found = true
         }
@@ -213,17 +237,24 @@ pub fn brk_revoke_peer(mut state: BrokerState, peer: PeerId) -> u64 fails { Brok
 }
 
 /// Remove expired, revoked, or exhausted grants and return the count removed.
+/// Returns `0` immediately without allocating or copying when no grant is removable.
 pub fn brk_prune_expired(mut state: BrokerState, now: u64) -> u64 fails { BrokerError } {
-    let kept: Vec<CapGrant> = Vec.with_capacity(state.grants.len())
+    let n: u64 = state.grants.len()
     let removed: u64 = 0u64
-    let i: u64 = 0u64
-    while i < state.grants.len() {
-        let dead: bool = now >= state.grants[i].policy.expires_at
-            || state.grants[i].revoked
-            || state.grants[i].uses_left == 0u32
-        if dead {
+    let scan: u64 = 0u64
+    while scan < n {
+        if brk_is_dead(state.grants[scan], now) {
             removed += 1u64
-        } else {
+        }
+        scan += 1u64
+    }
+    if removed == 0u64 {
+        return 0u64
+    }
+    let kept: Vec<CapGrant> = Vec.with_capacity(n - removed)
+    let i: u64 = 0u64
+    while i < n {
+        if !brk_is_dead(state.grants[i], now) {
             kept.push(CapGrant {
                 handle: state.grants[i].handle,
                 peer: state.grants[i].peer,
@@ -260,5 +291,26 @@ pub fn brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerErr
         })
         i += 1u64
     }
+    out
+}
+
+/// Return all queued `AuditEvent`s in ascending `seq` order and clear `state.audit`,
+/// preserving `state.next_audit_seq` and `state.audit_cap`.
+pub fn brk_drain_audit(mut state: BrokerState) -> Vec<AuditEvent> {
+    let n: u64 = state.audit.len()
+    let out: Vec<AuditEvent> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(AuditEvent {
+            seq: state.audit[i].seq,
+            timestamp: state.audit[i].timestamp,
+            peer_tag: state.audit[i].peer_tag,
+            scope: state.audit[i].scope,
+            allowed: state.audit[i].allowed,
+            reason: state.audit[i].reason.clone(),
+        })
+        i += 1u64
+    }
+    state.audit = Vec.with_capacity<AuditEvent>(0)
     out
 }

@@ -142,9 +142,27 @@ test "wal_decode_rejects_corrupt_payload_and_tag" {
     bad_tag[enc.len() - 1] = enc[enc.len() - 1] ^ 0xffu8
     assert (try { let _ = wal_decode_record(bad_tag.view_of())?; false } catch { err => err == StoreError.Corrupt })
 
-    let bad_len = enc.clone()
-    bad_len[8] = bad_len[8] ^ 0x01u8
-    assert (try { let _ = wal_decode_record(bad_len.view_of())?; false } catch { err => err == StoreError.Corrupt })
+    let bad_len_short = enc.clone()
+    bad_len_short[4] = bad_len_short[4] ^ 0x04u8
+    assert (try { let _ = wal_decode_record(bad_len_short.view_of())?; false } catch { err => err == StoreError.Corrupt })
+
+    let bad_len_long = enc.clone()
+    bad_len_long[4] = bad_len_long[4] ^ 0x01u8
+    assert (try { let _ = wal_decode_record(bad_len_long.view_of())?; false } catch { err => err == StoreError.Truncated })
+}
+
+test "wal_scan_stops_before_valid_record_after_corrupt" {
+    let a = wal_encode_record(b"alpha")?
+    let b = wal_encode_record(b"bravo")?
+    let c = wal_encode_record(b"charlie")?
+    let bad_b = b.clone()
+    bad_b[bad_b.len() - 1] = bad_b[bad_b.len() - 1] ^ 0x01u8
+    let buf = wal_test_concat(wal_test_concat(a.clone(), bad_b), c.clone())
+    let scan = wal_scan_records(buf.view_of())?
+    assert scan.records.len() == 1
+    assert wal_test_bytes_eq(scan.records[0].view_of(), b"alpha")
+    assert scan.valid_offset == a.len()
+    assert scan.truncated
 }
 
 test "wal_decode_rejects_oversize_and_trailing_bytes" {
