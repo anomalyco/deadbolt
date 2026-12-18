@@ -20,9 +20,9 @@ case "$(uname -s)-$(uname -m)" in
     *) echo "error: no Blood toolchain for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 
-PKGS=(pkg/tls)
+PKGS=("${BLOOD_PKGS[0]}")
 if [[ "${1:-}" == "--ui" || "${1:-}" == "--all" ]]; then
-    PKGS+=(pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui pkg/ui_kit)
+    PKGS=("${BLOOD_PKGS[@]}")
 fi
 
 REPO="${GITHUB_REPOSITORY:-anomalyco/blood-deadbolt}"

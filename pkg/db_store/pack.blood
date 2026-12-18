@@ -85,24 +85,9 @@ priv fn pk_push_u64_le(mut out: Vec<u8>, v: u64) {
     out.push(((v >> 56u64) & 0xffu64).to_u8())
 }
 
-priv fn pk_read_u32_le(bytes: [u8], pos: u64) -> u32 {
-    let v: u64 = bytes[pos].to_u64()
-        | (bytes[pos + 1].to_u64() << 8)
-        | (bytes[pos + 2].to_u64() << 16)
-        | (bytes[pos + 3].to_u64() << 24)
-    v.to_u32()
-}
+priv fn pk_read_u32_le(bytes: [u8], pos: u64) -> u32 { std.bytes.load_u32_le(bytes, pos) }
 
-priv fn pk_read_u64_le(bytes: [u8], pos: u64) -> u64 {
-    bytes[pos].to_u64()
-        | (bytes[pos + 1].to_u64() << 8)
-        | (bytes[pos + 2].to_u64() << 16)
-        | (bytes[pos + 3].to_u64() << 24)
-        | (bytes[pos + 4].to_u64() << 32)
-        | (bytes[pos + 5].to_u64() << 40)
-        | (bytes[pos + 6].to_u64() << 48)
-        | (bytes[pos + 7].to_u64() << 56)
-}
+priv fn pk_read_u64_le(bytes: [u8], pos: u64) -> u64 { std.bytes.load_u64_le(bytes, pos) }
 
 priv fn pk_take16(bytes: [u8], pos: u64) -> [u8; 16] {
     let out: [u8; 16] = [0; 16]

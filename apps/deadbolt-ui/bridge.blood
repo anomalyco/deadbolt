@@ -91,13 +91,14 @@ pub fn dui_lock_state(mut s: AppState) {
     s.focus_title = false
     s.focus_search = false
     s.follow_selection = false
-    s.revoke_idx = .None
-    s.delete_armed = false
+    dui_clear_overlays(mut s, true)
     s.pair_command = ""
     s.pair_preview = ""
+    s.pair_uri_display = ""
+    s.pair_code_display = ""
+    s.pair_sas_display = ""
     s.unlock_error = ""
     s.modal = Modal.None
-    s.vault_menu_open = false
     s.pending_ops = []
     dui_discard_copy(mut s)
     s.items = []
@@ -108,9 +109,6 @@ pub fn dui_lock_state(mut s: AppState) {
     s.approval = .None
     s.selected_item = 0u64
     dui_clear_item_form(mut s)
-    if s.active_vault < s.vaults.len() {
-        s.vaults[s.active_vault].locked = true
-    }
     s.status_toast = ""
     s.toast_until_ns = 0
 }
@@ -140,7 +138,7 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
             false
         }
     }
-    let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), locked: true, in_registry: false }]
+    let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), in_registry: false }]
     dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, tpl_n, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed }, .None)
 }
 
@@ -159,21 +157,11 @@ pub fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std.
             found = true
             found_idx = out.len()
         }
-        out.push(VaultSummary {
-            name: r.name.clone(),
-            path: rp,
-            locked: if is_cur { s.locked } else { true },
-            in_registry: true,
-        })
+        out.push(VaultSummary { name: r.name.clone(), path: rp, in_registry: true })
     }
     if !found {
         found_idx = out.len()
-        out.push(VaultSummary {
-            name: dui_basename(clean_active),
-            path: clean_active,
-            locked: s.locked,
-            in_registry: false,
-        })
+        out.push(VaultSummary { name: dui_basename(clean_active), path: clean_active, in_registry: false })
     }
     s.vaults = move out
     s.active_vault = found_idx
@@ -281,7 +269,6 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
                 .Ok(_) => {
                     s.locked = false
                     s.unlock_error = ""
-                    if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].locked = false }
                     s.status_toast = ""
                     dui_push_activity(mut s, "Vault", "Unlocked vault", true)
                 }
@@ -290,6 +277,33 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
                     s.unlock_error = move msg
                 }
             }
+        }
+    }
+}
+
+priv fn dui_finish_item_op(
+    mut s: AppState, move res: Result<str, str>, from_modal: bool, verb: str, toast: str,
+) needs { std.sys.Fs } {
+    match move res {
+        .Ok(id_hex) => {
+            if from_modal {
+                dui_clear_item_form(mut s)
+                s.section = .Items
+                s.modal = Modal.None
+            }
+            let short: str = dui_short_id(id_hex)
+            let select_id: Option<str> = if from_modal { .Some(id_hex) } else { .None }
+            match dui_refresh_real_items(mut s, select_id) {
+                .Ok(_) => {
+                    dui_push_activity(mut s, "Item", "$verb item $short", true)
+                    s.status_toast = toast.clone()
+                }
+                .Err(msg) => { s.status_toast = move msg }
+            }
+        }
+        .Err(msg) => {
+            if from_modal { s.modal_error = msg.clone() }
+            s.status_toast = move msg
         }
     }
 }
@@ -331,75 +345,27 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
                 } catch { e => .Err(deadbolt.la_err_text(e)) },
                 .None => .Err("Vault is locked"),
             }
-            match move res {
-                .Ok(id_hex) => {
-                    dui_clear_item_form(mut s)
-                    s.section = .Items
-                    s.modal = Modal.None
-                    let short: str = dui_short_id(id_hex)
-                    match dui_refresh_real_items(mut s, .Some(id_hex)) {
-                        .Ok(_) => {
-                            dui_push_activity(mut s, "Item", "Added item $short", true)
-                            s.status_toast = "Saved item"
-                        }
-                        .Err(msg) => { s.status_toast = move msg }
-                    }
-                }
-                .Err(msg) => {
-                    s.modal_error = msg.clone()
-                    s.status_toast = move msg
-                }
-            }
+            dui_finish_item_op(mut s, move res, true, "Added", "Saved item")
         }
         PendingOp.SaveEditItem { id_hex, expected_seq, title, username, password, url, notes } => {
-            let res: Result<(), str> = match s.session {
+            let res: Result<str, str> = match s.session {
                 .Some(sess) => try {
                     deadbolt.la_edit_item(sess, id_hex, expected_seq, title, username, password, url, notes)?
-                    .Ok(())
+                    .Ok(id_hex)
                 } catch { e => .Err(deadbolt.la_err_text(e)) },
                 .None => .Err("Vault is locked"),
             }
-            match move res {
-                .Ok(_) => {
-                    dui_clear_item_form(mut s)
-                    s.section = .Items
-                    s.modal = Modal.None
-                    let short: str = dui_short_id(id_hex)
-                    match dui_refresh_real_items(mut s, .Some(id_hex)) {
-                        .Ok(_) => {
-                            dui_push_activity(mut s, "Item", "Updated item $short", true)
-                            s.status_toast = "Updated item"
-                        }
-                        .Err(msg) => { s.status_toast = move msg }
-                    }
-                }
-                .Err(msg) => {
-                    s.modal_error = msg.clone()
-                    s.status_toast = move msg
-                }
-            }
+            dui_finish_item_op(mut s, move res, true, "Updated", "Updated item")
         }
         PendingOp.DeleteItem { id_hex } => {
-            let res: Result<(), str> = match s.session {
+            let res: Result<str, str> = match s.session {
                 .Some(sess) => try {
                     deadbolt.la_delete_item(sess, id_hex)?
-                    .Ok(())
+                    .Ok(id_hex)
                 } catch { e => .Err(deadbolt.la_err_text(e)) },
                 .None => .Err("Vault is locked"),
             }
-            match move res {
-                .Ok(_) => {
-                    let short: str = dui_short_id(id_hex)
-                    match dui_refresh_real_items(mut s, .None) {
-                        .Ok(_) => {
-                            dui_push_activity(mut s, "Item", "Deleted item $short", true)
-                            s.status_toast = "Deleted item"
-                        }
-                        .Err(msg) => { s.status_toast = move msg }
-                    }
-                }
-                .Err(msg) => { s.status_toast = move msg }
-            }
+            dui_finish_item_op(mut s, move res, false, "Deleted", "Deleted item")
         }
     }
 }

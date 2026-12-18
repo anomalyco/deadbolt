@@ -192,16 +192,22 @@ function encodePushChunk(flags: number, items: Array<{ hash: Uint8Array; body: U
 
 export function packPushChunks(records: SyncRecord[], streamReply: boolean, isFinalBatch: boolean): Uint8Array[] {
   const baseFlags = streamReply ? PUSH_STREAM_REPLY : 0;
-  const decoded = records.map((r) => {
-    const hash = hexToBytes(r.hash_hex);
-    const body = hexToBytes(r.record_hex);
-    if (hash.length !== 32) throw new Error("invalid record hash length");
-    if (3 + 36 + body.length > MAX_PUSH_CHUNK_BYTES) {
-      body.fill(0);
-      throw new Error("sync record exceeds 48 KB chunk limit");
+  const decoded: Array<{ hash: Uint8Array; body: Uint8Array }> = [];
+  try {
+    for (const r of records) {
+      const hash = hexToBytes(r.hash_hex);
+      if (hash.length !== 32) throw new Error("invalid record hash length");
+      const body = hexToBytes(r.record_hex);
+      if (3 + 36 + body.length > MAX_PUSH_CHUNK_BYTES) {
+        body.fill(0);
+        throw new Error("sync record exceeds 48 KB chunk limit");
+      }
+      decoded.push({ hash, body });
     }
-    return { hash, body };
-  });
+  } catch (err) {
+    for (const item of decoded) item.body.fill(0);
+    throw err;
+  }
   if (decoded.length === 0) {
     return isFinalBatch ? [new Uint8Array([baseFlags | PUSH_FINAL, 0, 0])] : [];
   }

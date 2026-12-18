@@ -4,6 +4,7 @@ namespace deadbolt_ui;
 
 priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
 pub const DUI_NO_VAULT_HINT: str = "No vault configured. Run 'deadbolt init' or launch with --demo."
+pub const DUI_MAX_ACTIVITY: u64 = 100u64
 
 priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -16,7 +17,7 @@ pub enum Modal { None, AddDevice, NewItem, EditItem, Approval }
 @derive(Copy, Eq, Show)
 pub enum DuiVaultMode { Demo, Ready, Failed }
 
-pub struct VaultSummary { name: str, path: str, locked: bool, in_registry: bool }
+pub struct VaultSummary { name: str, path: str, in_registry: bool }
 
 pub struct ItemRow {
     id: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
@@ -46,7 +47,7 @@ pub struct ActivityRow {
 }
 
 pub struct ApprovalPrompt {
-    req_id: str, requester_fp: str, requester_name: str,
+    requester_fp: str, requester_name: str,
     query: str, reason: str, matches: Vec<ItemRow>, picked_idx: u64,
 }
 
@@ -174,7 +175,6 @@ pub struct AppState {
     pair_nonce: u64,
     next_item_num: u64,
     next_act_seq: u64,
-    template_count: u64,
     lock_subtitle: str,
 }
 
@@ -316,9 +316,10 @@ pub fn dui_hide_all_secrets(mut s: AppState) {
 pub fn dui_push_activity(mut s: AppState, kind: str, summary: str, allowed: bool) {
     let seq: u64 = s.next_act_seq
     s.next_act_seq += 1u64
-    let next: Vec<ActivityRow> = Vec.with_capacity<ActivityRow>(s.activity.len() + 1u64)
+    let keep: u64 = std.num.min<u64>(s.activity.len(), DUI_MAX_ACTIVITY - 1u64)
+    let next: Vec<ActivityRow> = Vec.with_capacity<ActivityRow>(keep + 1u64)
     next.push(ActivityRow { seq: seq, time_label: "just now", kind: kind.clone(), summary: summary.clone(), allowed: allowed })
-    for i in 0..s.activity.len() {
+    for i in 0..keep {
         let r = s.activity[i]
         next.push(ActivityRow { seq: r.seq, time_label: r.time_label.clone(), kind: r.kind.clone(), summary: r.summary.clone(), allowed: r.allowed })
     }
@@ -373,7 +374,7 @@ pub fn dui_base_state(
         lan_discovery: true, status_toast: "", vault_dir_opt: move vault_dir_opt, is_demo: is_demo,
         load_failed: load_failed, session: .None, pending_ops: [], pending_clip: .None,
         quit_requested: false, details: move details, pair_nonce: 1u64,
-        next_item_num: next_item_num, next_act_seq: next_act_seq, template_count: tpl_n,
+        next_item_num: next_item_num, next_act_seq: next_act_seq,
         lock_subtitle: sub,
     }
     if is_demo { dui_refresh_pairing(mut st, 1u64) }
@@ -396,8 +397,8 @@ pub fn dui_demo_state() -> AppState {
     let t_card: str = dui_tpl_name(builtins, "credit_card", "Credit Card")
 
     let vaults: Vec<VaultSummary> = [
-        VaultSummary { name: "Personal", path: "demo://personal", locked: true, in_registry: false },
-        VaultSummary { name: "Engineering", path: "demo://engineering", locked: true, in_registry: false },
+        VaultSummary { name: "Personal", path: "demo://personal", in_registry: false },
+        VaultSummary { name: "Engineering", path: "demo://engineering", in_registry: false },
     ]
     let items: Vec<ItemRow> = [
         ItemRow { id: "it-001", title: "GitHub", username: "alex@example.org", url: "https://github.com", template: t_login.clone(), has_conflict: false, seq: 0u64 },
@@ -467,7 +468,6 @@ pub fn dui_demo_state() -> AppState {
         ActivityRow { seq: 11u64, time_label: "3h ago", kind: "Epoch", summary: "Revoked Old Tablet (epoch seq 4)", allowed: true },
     ]
     let approval = ApprovalPrompt {
-        req_id: "req-842",
         requester_fp: "9f2a:41c8:77e0:3b15:d04a:6e92:18cb:54f1",
         requester_name: "CLI Agent (dev-box)",
         query: "Google",

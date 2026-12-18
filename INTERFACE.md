@@ -834,7 +834,7 @@ Pure-Blood peer-to-peer mesh transport primitives (`caps: []`, `test_caps: []`, 
 
 ### 7.1 Spine (`spine.blood`, prefix `ms_`)
 
-- Constants: `MESH_VERSION = 1`, `MESH_STUN_MAGIC = 0x2112_a442`, `MESH_STUN_HDR_LEN = 20`, `MESH_LAN_BEACON_PERIOD_SECS = 300`, `MESH_LAN_PREFER_MS = 50`, `MESH_HYSTERESIS_MS = 25`, `MESH_PING_INTERVAL_MS = 1000`, `MESH_KEEPALIVE_MS = 25000`, `MESH_FAILOVER_MISSES = 3`, `MESH_PUNCH_TIMEOUT_MS = 1000`, `MESH_MAX_CANDIDATES = 16`, `MESH_MAX_PENDING_PINGS = 32`, `MESH_MAX_RTT_MS = 60_000`, `MESH_MIN_CHUNK_SIZE = 64`, `MESH_MAX_UDP_PAYLOAD = 1200`.
+- Constants: `MESH_STUN_MAGIC = 0x2112_a442`, `MESH_STUN_HDR_LEN = 20`, `MESH_LAN_BEACON_PERIOD_SECS = 300`, `MESH_LAN_PREFER_MS = 50`, `MESH_HYSTERESIS_MS = 25`, `MESH_PING_INTERVAL_MS = 1000`, `MESH_FAILOVER_MISSES = 3`, `MESH_PUNCH_TIMEOUT_MS = 1000`, `MESH_MAX_CANDIDATES = 16`, `MESH_MAX_PENDING_PINGS = 32`, `MESH_MAX_RTT_MS = 60_000`, `MESH_MIN_CHUNK_SIZE = 64`, `MESH_MAX_UDP_PAYLOAD = 1200`.
 - `MeshError`: `InvalidParam`, `InvalidFormat`, `TooLarge`, `NotFound`, `HashMismatch`, `Timeout`, `Failed`, `Crypto`, `MessageLimit`, `Sync`.
 - `PathKind { Direct, Relay }`, `Endpoint { ip: u32, port: u16 }` (host-order IPv4). Helpers: `ms_ipv4`, `ms_is_lan_ip` (RFC 1918, `169.254/16`, `127/8`), `ms_parse_endpoint` (strict `a.b.c.d:port`, no port `0`), `ms_format_endpoint`.
 - `ms_lan_beacon_tag(k_epoch, now_secs) -> [u8; 8]` — `blake3_derive_key("deadbolt.v1.lan-beacon", k_epoch || u64_le(now_secs / 300))[0..8]`. `ms_lan_beacon_matches(k_epoch, now_secs, tag) -> bool` — constant-time check over `[w - 1, w, w + 1]` (guarding `w > 0` and `w < u64::MAX`). `LanBeacon` is strictly an unauthenticated discovery hint.

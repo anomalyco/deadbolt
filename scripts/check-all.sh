@@ -4,10 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# shellcheck disable=SC1091
+source "$ROOT_DIR/scripts/blood-rev"
+
 BLOOD="${BLOOD:-blood}"
 
 need_sync=0
-for staged_pkg in pkg/tls pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui pkg/ui_kit; do
+for staged_pkg in "${BLOOD_PKGS[@]}"; do
     if [[ ! -d "$staged_pkg" ]]; then
         need_sync=1
         break

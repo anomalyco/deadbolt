@@ -370,11 +370,8 @@ pub fn noise_init_handshake(
     }
     let s_pk = x25519_public(local_static_sk)
     let e_pk = x25519_public(local_ephemeral_sk)
-    let name_hash: [u8; 32] = if is_ik {
-        sha256(b"Noise_IKpsk2_25519_ChaChaPoly_SHA256")
-    } else {
-        sha256(b"Noise_XXpsk0_25519_ChaChaPoly_SHA256")
-    }
+    let proto: str = if is_ik { NOISE_PROTO_IKPSK2 } else { NOISE_PROTO_XXPSK0 }
+    let name_hash: [u8; 32] = sha256(proto)
     let hs = NoiseHandshake {
         role: role,
         pattern: pattern,

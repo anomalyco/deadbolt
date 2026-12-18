@@ -22,20 +22,6 @@ pub struct WalScanResult {
     truncated: bool,
 }
 
-priv fn wal_read_u32_le(src: [u8], at: u64) -> u64 {
-    src[at].to_u64()
-        | (src[at + 1].to_u64() << 8)
-        | (src[at + 2].to_u64() << 16)
-        | (src[at + 3].to_u64() << 24)
-}
-
-priv fn wal_push_u32_le(mut out: std.bytes.Bytes, v: u64) {
-    out.push_byte((v & 0xffu64).to_u8())
-    out.push_byte(((v >> 8) & 0xffu64).to_u8())
-    out.push_byte(((v >> 16) & 0xffu64).to_u8())
-    out.push_byte(((v >> 24) & 0xffu64).to_u8())
-}
-
 priv fn wal_hash_frame(frame: [u8], frames_len: u64) -> [u8; 32] fails { StoreError } {
     let digest: [u8; 32] = try {
         db_crypto.blake3_hash(frame[0..frames_len])?
@@ -52,7 +38,7 @@ pub fn wal_encode_record(payload: [u8]) -> Vec<u8> fails { StoreError } {
     }
     let body = std.bytes.Bytes.with_capacity(WAL_HEADER_LEN + payload.len())
     body.push_bytes(WAL_MAGIC)
-    wal_push_u32_le(mut body, payload.len())
+    body.push_u32_le(payload.len().to_u32())
     body.push_bytes(payload)
     let body_view: [u8] = body.view_of()
     let digest: [u8; 32] = wal_hash_frame(body_view, body_view.len())?
@@ -70,7 +56,7 @@ pub fn wal_decode_record(bytes: [u8]) -> Vec<u8> fails { StoreError } {
     if !db_crypto.ct_eq(bytes[0..4], WAL_MAGIC) {
         fail .Corrupt
     }
-    let len: u64 = wal_read_u32_le(bytes, 4)
+    let len: u64 = std.bytes.load_u32_le(bytes, 4).to_u64()
     if len > WAL_MAX_RECORD_LEN {
         fail .Corrupt
     }
@@ -108,7 +94,7 @@ pub fn wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError } {
             done = true
             continue
         }
-        let len: u64 = wal_read_u32_le(bytes, offset + 4)
+        let len: u64 = std.bytes.load_u32_le(bytes, offset + 4).to_u64()
         if len > WAL_MAX_RECORD_LEN {
             done = true
             continue

@@ -235,14 +235,6 @@ export function writeU32LE(dst: Uint8Array, offset: number, value: number): void
   dst[offset + 3] = (v >>> 24) & 0xff;
 }
 
-export function readU64LE(src: Uint8Array, offset: number): bigint {
-  let v = 0n;
-  for (let i = 0; i < 8; i += 1) {
-    v |= BigInt(src[offset + i]!) << BigInt(i * 8);
-  }
-  return v;
-}
-
 export function writeU64LE(dst: Uint8Array, offset: number, value: bigint): void {
   let v = value;
   for (let i = 0; i < 8; i += 1) {

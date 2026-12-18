@@ -17,6 +17,8 @@ export interface VaultManagerDeps {
   connectRelay: (url: string, routeIdHex: string) => void;
   disconnectRelay: (manual: boolean) => void;
   clearRelayError: () => void;
+  onDeviceRemoved?: (device: PairedDevice) => void;
+  onVaultReset?: () => void;
 }
 
 type UnlockListResp = WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] };
@@ -361,8 +363,10 @@ export class VaultManager {
   removeDevice(id: string): Promise<Record<string, unknown>> {
     return this.withVaultLock(async () => {
       const st = await this.deps.storage.load();
+      const removed = st.pairedDevices.find((d) => d.id === id);
       const next = st.pairedDevices.filter((d) => d.id !== id);
       await this.deps.storage.setDevices(next);
+      if (removed) this.deps.onDeviceRemoved?.(removed);
       await this.log("pair", "Removed paired device record");
       return { ok: true, pairedDevices: next };
     });
@@ -384,6 +388,7 @@ export class VaultManager {
   resetVault(): Promise<Record<string, unknown>> {
     return this.withVaultLock(async () => {
       this.lockSession();
+      this.deps.onVaultReset?.();
       await this.deps.storage.clearAll();
       return { ok: true };
     });

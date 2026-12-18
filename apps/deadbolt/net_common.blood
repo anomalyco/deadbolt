@@ -3,7 +3,6 @@
 namespace deadbolt;
 
 pub const NC_TAG_STUN_REQ: u8 = 0x00u8
-pub const NC_TAG_STUN_RESP: u8 = 0x01u8
 pub const NC_TAG_NOISE_MSG0: u8 = 0x10u8
 pub const NC_TAG_NOISE_MSG1: u8 = 0x11u8
 pub const NC_TAG_NOISE_DGRAM: u8 = 0x20u8
@@ -46,7 +45,7 @@ pub const NC_NODE_PROLOGUE: str = "deadbolt.v1.node"
 pub const NC_NODE_REG_DOMAIN: str = "deadbolt.v1.node-register"
 pub const NC_NODE_REG_LEN: u64 = 161u64
 pub const NC_NODE_ERR_LEN: u64 = 10u64
-pub const NC_U64_MAX: u64 = 18_446_744_073_709_551_615u64
+pub const NC_U64_MAX: u64 = std.u64.MAX
 
 pub fn nc_sat_add(a: u64, b: u64) -> u64 {
     if a > NC_U64_MAX - b { NC_U64_MAX } else { a + b }

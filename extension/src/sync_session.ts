@@ -114,6 +114,7 @@ export class SyncTransferEngine {
     const prev = this.rxQueues.get(key) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(fn);
     const tracked = next.finally(() => { if (this.rxQueues.get(key) === tracked) this.rxQueues.delete(key); });
+    tracked.catch(() => {});
     this.rxQueues.set(key, tracked);
     return next;
   }
@@ -186,6 +187,7 @@ export class SyncTransferEngine {
       const prev = this.responders.get(ev.srcId);
       if (prev) clearTimeout(prev.timer);
       const hashes = (await this.host.getLocalHashes?.()) ?? [];
+      if (this.host.getRouteKey(ev.srcId) !== keyHex) return;
       let sess!: SyncSession;
       const timer = setTimeout(() => this.dropResponder(ev.srcId, sess), this.host.timeoutMs);
       sess = makeSyncSession(false, keyHex, ev.routeIdHex, opened.syncIdHex, hashes, opened.seq, timer);

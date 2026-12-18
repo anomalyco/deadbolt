@@ -55,3 +55,19 @@ pub fn blake3_derive_key_xof(context: str, material: [u8], out_len: u64) -> Vec<
     }
     buf.into_vec()
 }
+
+/// Derives a 64-byte BLAKE3 derive-key XOF output from `key || nonce || u64le(|aad|) || aad`,
+/// streaming directly into `std.hash.Blake3` with volatile zeroization on return.
+priv fn b3_derive_okm64(domain: str, key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> [u8; 64] {
+    let h = std.hash.Blake3.derive_key(domain)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    let len_le: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut len_le, 0, aad.len())
+    h.update(key)
+    h.update(nonce)
+    h.update(len_le)
+    h.update(aad)
+    let out: [u8; 64] = [0; 64]
+    h.finish_into(mut out)
+    out
+}

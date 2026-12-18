@@ -25,30 +25,6 @@ pub struct StreamInit {
     header: [u8; 56],
 }
 
-/// Derives 64 bytes from `key || nonce || u64le(|aad|) || aad` and wipes the KDF input
-/// and returned buffer copies before returning.
-priv fn stm_derive_okm(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> [u8; 64] fails { CryptoError } {
-    let input = std.bytes.Bytes.with_capacity(32 + 24 + 8 + aad.len())
-    input.push_bytes(key)
-    input.push_bytes(nonce)
-    input.push_u64_le(aad.len())
-    input.push_bytes(aad)
-    let raw = try {
-        blake3_derive_key_xof(STREAM_DOMAIN, input.view_of(), 64)?
-    } catch {
-        err => {
-            input.zeroize()
-            fail err
-        }
-    }
-    input.zeroize()
-    let okm = std.bytes.Bytes.from_vec(move raw)
-    let out: [u8; 64] = [0; 64]
-    for i: u64 in 0..64 { out[i] = okm.byte(i) }
-    okm.zeroize()
-    out
-}
-
 /// Builds the 12-byte RFC 8439 chunk nonce `u64le(index) || 0[3] || is_final`.
 priv fn stm_chunk_nonce(index: u64, is_final: bool) -> [u8; 12] {
     let nonce: [u8; 12] = [0; 12]
@@ -61,7 +37,7 @@ priv fn stm_chunk_nonce(index: u64, is_final: bool) -> [u8; 12] {
 
 /// Derives STREAM key and header commitment from `key`, `nonce`, and `aad`.
 pub fn stream_seal_header(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> StreamInit fails { CryptoError } {
-    let okm = stm_derive_okm(key, nonce, aad)?
+    let okm = b3_derive_okm64(STREAM_DOMAIN, key, nonce, aad)
     let stream_key: [u8; 32] = [0; 32]
     for i: u64 in 0..32 { stream_key[i] = okm[i] }
     let header: [u8; 56] = [0; 56]
@@ -81,15 +57,7 @@ pub fn stream_open_header(key: [u8; 32], aad: [u8], header: [u8; 56]) -> [u8; 32
     let p_hdr: [u8; 32] = [0; 32]
     for i: u64 in 0..24 { nonce[i] = header[i] }
     for i: u64 in 0..32 { p_hdr[i] = header[24 + i] }
-    let okm = try {
-        stm_derive_okm(key, nonce, aad)?
-    } catch {
-        err => {
-            wipe_bytes(mut nonce)
-            wipe_bytes(mut p_hdr)
-            fail err
-        }
-    }
+    let okm = b3_derive_okm64(STREAM_DOMAIN, key, nonce, aad)
     let p_hdr_exp: [u8; 32] = [0; 32]
     for i: u64 in 0..32 { p_hdr_exp[i] = okm[32 + i] }
     if !ct_eq(p_hdr_exp, p_hdr) {

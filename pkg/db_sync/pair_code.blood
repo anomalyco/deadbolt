@@ -1,0 +1,130 @@
+/// Shared short-code pairing wordlist, formatting, strict parsing, and room-id
+/// derivation (prefix `pr_`, pure `caps: []`, zero `ffi:`, zero `unsafe`).
+/// Canonical source shared by CLI and WASM callers (Wave 8B/8C).
+namespace db_sync;
+
+/// Required ASCII length of the base32 room tag prefix in `<TAG>.w0-w1-w2-w3-w4`.
+pub const PAIR_CODE_TAG_LEN: u64 = 4u64
+/// Number of words in the canonical short-code pairing wordlist (8 bits/word).
+pub const PAIR_CODE_WORD_COUNT: u64 = 256u64
+/// BLAKE3 derive-key domain mapping an uppercase 4-char `room_tag` to a 16-byte `room_id`.
+pub const PAIR_CODE_ROOM_ID_DOMAIN: str = "deadbolt.v1.pair-code-room"
+/// Noise prologue prefix for short-code pairing (distinct from QR `PAIR_PROLOGUE`).
+pub const PAIR_CODE_PROLOGUE: str = "deadbolt.v1.pair-code"
+/// RFC 4648 uppercase base32 alphabet used for 20-bit short-code room tags.
+pub const PAIR_CODE_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+/// Canonical space-separated 256-word lowercase ASCII wordlist (indices `0..=255`).
+pub const PAIR_CODE_WORDS: str = "able acid actor adapt admit adult after again agent agree ahead alarm album alert alley allow almost alone along alter amber ample anchor angel anger angle angry ankle answer antler anvil apple april arbor arctic arena argue armor arrow ashen ashore asset atlas atom attic august aunt autumn avenue awake axis bacon badge bagel baker balance balcony bamboo banana banner barber barely barrel basket batch beach beacon beam beard beauty beaver become bedroom bee begin belief bell belt bench berry beside best better beyond bicycle bird biscuit bishop bitter black blade blame blanket blast blaze bleach blend bless blind blink block blossom blue blur board boat body boil bold bolt bonfire bonus book boost border borrow bottle bottom bounce bowl brain branch brave bread breeze brick bridge brief bright bring brisk broad bronze brook broom brown brush bubble bucket budge budget buffalo build bulb bullet bundle bunker burden burger burst cabin cable cactus candle candy cannon canoe canvas canyon carbon cargo carpet carrot castle casual cattle caught cause cavern cedar cell center chain chair chalk champion change channel chapter charge charm chart chase cheap check cheese cherry chest chicken chief child chimney choice choose chorus chosen cider cinema circle citizen city civil claim clap class clean clear clever click cliff climb clock close cloth cloud clover club coach coast cobble cocoa coffee coin cold collar colony color column combat comet comfort common compass concert connect copper coral corner cotton couch council count county couple course cousin cover coyote cradle craft crane crater crayon creek crest cricket"
+
+priv fn pr_code_is_tag_char(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 50u8 && b <= 55u8)
+}
+
+priv fn pr_code_word_exists(word: str) -> bool {
+    let n: u64 = PAIR_CODE_WORDS.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && PAIR_CODE_WORDS.byte(i) != 32u8 { i += 1u64 }
+        let seg: view str = PAIR_CODE_WORDS[start..i]
+        if word == seg { return true }
+        if i < n { i += 1u64 }
+    }
+    false
+}
+
+/// Returns the `idx`-th word (`0..256`) from `PAIR_CODE_WORDS`, or `""` if out of range.
+pub fn pr_code_word(idx: u64) -> str {
+    let n: u64 = PAIR_CODE_WORDS.len()
+    let i: u64 = 0u64
+    let w: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && PAIR_CODE_WORDS.byte(i) != 32u8 { i += 1u64 }
+        if w == idx {
+            let out: str = ""
+            let j: u64 = start
+            while j < i { out.push_byte(PAIR_CODE_WORDS.byte(j) & 127u8); j += 1u64 }
+            return out
+        }
+        w += 1u64
+        if i < n { i += 1u64 }
+    }
+    ""
+}
+
+/// Formats `<TAG>.<w0>-<w1>-<w2>-<w3>-<w4>` from a 4-char uppercase RFC 4648 base32
+/// `room_tag` and 5 entropy bytes (40 bits) indexed into `PAIR_CODE_WORDS`.
+pub fn pr_code_format(room_tag: str, entropy: [u8; 5]) -> str fails { SyncError } {
+    if room_tag.len() != PAIR_CODE_TAG_LEN { fail .InvalidParam }
+    for i: u64 in 0..PAIR_CODE_TAG_LEN {
+        if !pr_code_is_tag_char(room_tag.byte(i)) { fail .InvalidParam }
+    }
+    let out: str = room_tag.clone()
+    out.push_byte(46u8)
+    for i: u64 in 0..5u64 {
+        if i > 0u64 { out.push_byte(45u8) }
+        let w: str = pr_code_word(entropy[i].to_u64())
+        if w.len() == 0u64 { fail .InvalidFormat }
+        out.push(w)
+    }
+    out
+}
+
+/// Parses and normalizes `<TAG>.<w0>-<w1>-<w2>-<w3>-<w4>` into `(room_tag, phrase)`,
+/// accepting mixed case and rejecting malformed tags, syntax, trailing bytes, and unknown words.
+pub fn pr_code_parse(code: str) -> (str, str) fails { SyncError } {
+    if code.len() < PAIR_CODE_TAG_LEN + 1u64 { fail .InvalidFormat }
+    let tag: str = ""
+    for i: u64 in 0..PAIR_CODE_TAG_LEN {
+        let raw_b: u8 = code.byte(i)
+        let u: u8 = if raw_b >= 97u8 && raw_b <= 122u8 { raw_b - 32u8 } else { raw_b }
+        if !pr_code_is_tag_char(u) { fail .InvalidFormat }
+        tag.push_byte(u & 127u8)
+    }
+    if code.byte(PAIR_CODE_TAG_LEN) != 46u8 { fail .InvalidFormat }
+    let phrase: str = ""
+    let pos: u64 = PAIR_CODE_TAG_LEN + 1u64
+    for w: u64 in 0..5u64 {
+        if pos >= code.len() { fail .InvalidFormat }
+        let start: u64 = pos
+        let word: str = ""
+        while pos < code.len() && code.byte(pos) != 45u8 {
+            let b: u8 = code.byte(pos)
+            if b >= 65u8 && b <= 90u8 {
+                word.push_byte((b + 32u8) & 127u8)
+            } else if b >= 97u8 && b <= 122u8 {
+                word.push_byte(b & 127u8)
+            } else {
+                fail .InvalidFormat
+            }
+            pos += 1u64
+        }
+        if pos == start || !pr_code_word_exists(word) { fail .InvalidFormat }
+        if w > 0u64 { phrase.push_byte(45u8) }
+        phrase.push(word)
+        if w < 4u64 {
+            if pos >= code.len() || code.byte(pos) != 45u8 { fail .InvalidFormat }
+            pos += 1u64
+        }
+    }
+    if pos != code.len() { fail .InvalidFormat }
+    (tag, phrase)
+}
+
+/// Derives the 16-byte relay `room_id` from an uppercase 4-char `room_tag` via
+/// `blake3_derive_key(PAIR_CODE_ROOM_ID_DOMAIN, room_tag)[0..16]`, wiping temporary buffers.
+pub fn pr_code_room_id(room_tag: str) -> [u8; 16] fails { SyncError } {
+    let tag_buf = std.bytes.Bytes.with_capacity(room_tag.len())
+    defer tag_buf.zeroize()
+    tag_buf.push_str(room_tag)
+    let digest: [u8; 32] = try {
+        db_crypto.blake3_derive_key(PAIR_CODE_ROOM_ID_DOMAIN, tag_buf.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+    defer db_crypto.wipe_bytes(mut digest)
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16u64 { out[i] = digest[i] }
+    out
+}

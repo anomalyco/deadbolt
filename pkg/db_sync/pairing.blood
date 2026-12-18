@@ -675,9 +675,8 @@ pub fn pr_cpace_confirm(prs: [u8], sid: [u8], handshake_hash: [u8; 32], is_joine
     let tags = try { db_crypto.cpace_confirm_tags(isk, ya, yb)? } catch { _ => fail .Crypto }
     let my_mac: [u8; 32] = if is_joiner { tags.kc_i } else { tags.kc_r }
     let peer_mac: [u8; 32] = if is_joiner { tags.kc_r } else { tags.kc_i }
-    let tags_w = tags
-    db_crypto.wipe_bytes(mut tags_w.kc_i)
-    db_crypto.wipe_bytes(mut tags_w.kc_r)
+    db_crypto.wipe_bytes(mut tags.kc_i)
+    db_crypto.wipe_bytes(mut tags.kc_r)
     (my_mac, peer_mac)
 }
 

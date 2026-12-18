@@ -10,6 +10,7 @@ priv const NRW_INNER_SYNC: u8 = 0x01u8
 priv const NRW_INNER_DISCO: u8 = 0x02u8
 priv const NRW_SESS_IDLE_MS: u64 = 15_000u64
 priv const NRW_STUN_TIMEOUT_MS: u64 = 500u64
+priv const NRW_RBSR_MAX_RETRIES: u64 = 64u64
 
 priv struct nrw_RelayAddr { host: str, port: u16, path: str, use_tls: bool }
 
@@ -475,22 +476,6 @@ priv fn nrw_encode_msg(msg: db_sync.SyncMsg) -> Vec<u8> fails { CliError } {
 }
 
 
-priv fn nrw_diff_leaf(
-    local: [db_vault.BlobHash], lo: u64, hi: u64, peer_ids: [db_vault.BlobHash],
-    mut peer_missing: Vec<db_vault.BlobHash>, mut we_want: Vec<db_vault.BlobHash>,
-) {
-    let li = lo
-    let pi: u64 = 0u64
-    while li < hi && pi < peer_ids.len() {
-        let c = db_sync.rbsr_cmp_hash(local[li], peer_ids[pi])
-        if c < 0i32 { peer_missing.push(local[li]); li += 1u64 }
-        else if c > 0i32 { we_want.push(peer_ids[pi]); pi += 1u64 }
-        else { li += 1u64; pi += 1u64 }
-    }
-    while li < hi { peer_missing.push(local[li]); li += 1u64 }
-    while pi < peer_ids.len() { we_want.push(peer_ids[pi]); pi += 1u64 }
-}
-
 priv fn nrw_sync_rbsr(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32],
     mut sess: db_mesh.MeshSession, deadline: u64, local_sorted: [db_vault.BlobHash],
@@ -510,38 +495,17 @@ priv fn nrw_sync_rbsr(
         if rounds > 4096u64 { fail .Corrupt }
         let (lo, hi) = nw_range_bounds(local_sorted, range)
         let fp = try { db_sync.rbsr_fingerprint(local_sorted[lo..hi])? } catch { _ => fail .Crypto }
-        let entry = db_sync.RbsrEntry { range: range.clone(), payload: db_sync.RbsrPayload.Fingerprint { count: hi - lo, hash: fp } }
-        let req = nrw_encode_msg(db_sync.SyncMsg.RbsrReq { msg: db_sync.RbsrMsg { entries: [entry] } })?
-        let pt = nrw_rpc_raw(mut ws, udp, route_id, NRW_PEER_LISTENER, mut sess, deadline, req.view_of())?
-        let rmsg = match nrw_decode_plain(pt.view_of())? {
-            db_sync.SyncMsg.RbsrResp { msg } => msg, _ => continue,
-        }
-        if rmsg.entries.len() == 0u64 { continue }
-        let cur: Option<db_vault.BlobHash> = Option.Some { value: range.lower }
-        for i: u64 in 0..rmsg.entries.len() {
-            let er = rmsg.entries[i].range
-            if cur is Option.Some { value: cv } && db_sync.rbsr_cmp_hash(cv, er.lower) < 0i32 {
-                pending.push(db_sync.RbsrRange { lower: cv, upper: Option.Some { value: er.lower } })
+        let req = nrw_encode_msg(nw_make_rbsr_req(range, hi - lo, fp))?
+        let retries: u64 = 0u64
+        let rmsg: db_sync.RbsrMsg = loop {
+            if retries >= NRW_RBSR_MAX_RETRIES { fail .Corrupt }
+            retries += 1u64
+            let pt = nrw_rpc_raw(mut ws, udp, route_id, NRW_PEER_LISTENER, mut sess, deadline, req.view_of())?
+            if nrw_decode_plain(pt.view_of())? is db_sync.SyncMsg.RbsrResp { msg } && nw_resp_fits(range, msg) {
+                break msg
             }
-            let (elo, ehi) = nw_range_bounds(local_sorted, er)
-            match rmsg.entries[i].payload {
-                db_sync.RbsrPayload.IdList { ids } => {
-                    nrw_diff_leaf(local_sorted, elo, ehi, ids.view_of(), mut peer_missing, mut we_want)
-                }
-                db_sync.RbsrPayload.Fingerprint { count: pc, hash: pf } => {
-                    let lfp = try { db_sync.rbsr_fingerprint(local_sorted[elo..ehi])? } catch { _ => fail .Crypto }
-                    if ehi - elo != pc || !db_crypto.ct_eq(lfp, pf) { pending.push(er.clone()) }
-                }
-            }
-            cur = er.upper
         }
-        if cur is Option.Some { value: cv } {
-            let tail_ok: bool = match range.upper {
-                Option.None => true,
-                Option.Some { value: u } => db_sync.rbsr_cmp_hash(cv, u) < 0i32,
-            }
-            if tail_ok { pending.push(db_sync.RbsrRange { lower: cv, upper: range.upper }) }
-        }
+        nw_rbsr_apply_resp(local_sorted, range, rmsg, mut pending, mut peer_missing, mut we_want)?
     }
     (we_want, peer_missing)
 }
@@ -559,18 +523,7 @@ priv fn nrw_fetch_obj(
         let pt = nrw_rpc_raw(mut ws, udp, route_id, NRW_PEER_LISTENER, mut sess, deadline, req.view_of())?
         if nrw_decode_plain(pt.view_of())? is db_sync.SyncMsg.FetchResp { hash: rh, offset, total_len, data } {
             if rh == hash && offset == want_off {
-                let cwr = match recv_opt {
-                    Option.Some { value: r } => r,
-                    Option.None => try { db_mesh.cwr_new(hash, total_len, NC_CHUNK_SIZE)? } catch { _ => fail .Corrupt },
-                }
-                if total_len == 0u64 {
-                    recv_opt = Option.Some { value: cwr }
-                    done = true
-                } else {
-                    done = try { db_mesh.cwr_on_chunk(mut cwr, idx, data.view_of())? } catch { _ => fail .Corrupt }
-                    recv_opt = Option.Some { value: cwr }
-                    idx += 1u64
-                }
+                done = nw_fetch_apply_chunk(mut recv_opt, hash, total_len, mut idx, data.view_of())?
             }
         }
     }
@@ -591,13 +544,7 @@ priv fn nrw_push_obj(
         let c_hash = try { db_crypto.blake3_hash(chunk)? } catch { _ => fail .Crypto }
         let first_seq = msg_seq + 1u64
         msg_seq += 1u64
-        let sig = db_sync.sync_sign_write(
-            write_sk, db_sync.SYNC_OP_PUSH, route_id, conn_nonce, msg_seq, hash, offset, total, c_hash,
-        )
-        let req = nrw_encode_msg(db_sync.SyncMsg.PushChunk {
-            msg_seq: msg_seq, hash: hash, offset: offset, total_len: total,
-            data: std.slice.to_vec(chunk), sig: sig,
-        })?
+        let req = nrw_encode_msg(nw_make_push_chunk(write_sk, route_id, conn_nonce, msg_seq, hash, offset, total, chunk, c_hash))?
         let pt = nrw_rpc_raw(mut ws, udp, route_id, NRW_PEER_LISTENER, mut sess, deadline, req.view_of())?
         if nrw_decode_plain(pt.view_of())? is db_sync.SyncMsg.Ack { msg_seq: aseq, eviction_gen } {
             if aseq >= first_seq && aseq <= msg_seq {

@@ -170,22 +170,9 @@ pub fn sync_pin_op(kind: PinKind) -> u8 {
     }
 }
 
-priv fn sw_push_u16_le(mut out: std.bytes.Bytes, v: u64) {
-    out.push_byte((v & 0xffu64).to_u8())
-    out.push_byte(((v >> 8u32) & 0xffu64).to_u8())
-}
-
-priv fn sw_push_u32_le(mut out: std.bytes.Bytes, v: u64) {
-    for i: u64 in 0..4 {
-        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
-    }
-}
-
-priv fn sw_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
-    for i: u64 in 0..8 {
-        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
-    }
-}
+priv fn sw_push_u16_le(mut out: std.bytes.Bytes, v: u64) { out.push_u16_le(v.to_u16()) }
+priv fn sw_push_u32_le(mut out: std.bytes.Bytes, v: u64) { out.push_u32_le(v.to_u32()) }
+priv fn sw_push_u64_le(mut out: std.bytes.Bytes, v: u64) { out.push_u64_le(v) }
 
 priv fn sw_write_sig_input(
     op: u8,
@@ -467,27 +454,21 @@ priv fn sw_read_u8(src: [u8], mut pos: u64) -> u8 fails { SyncError } {
 
 priv fn sw_read_u16_le(src: [u8], mut pos: u64) -> u64 fails { SyncError } {
     sw_need(src, pos, 2u64)?
-    let v = src[pos].to_u64() | (src[pos + 1u64].to_u64() << 8u32)
+    let v: u64 = std.bytes.load_u16_le(src, pos).to_u64()
     pos += 2u64
     v
 }
 
 priv fn sw_read_u32_le(src: [u8], mut pos: u64) -> u64 fails { SyncError } {
     sw_need(src, pos, 4u64)?
-    let v: u64 = 0u64
-    for i: u64 in 0..4 {
-        v = v | (src[pos + i].to_u64() << (i * 8u64).to_u32())
-    }
+    let v: u64 = std.bytes.load_u32_le(src, pos).to_u64()
     pos += 4u64
     v
 }
 
 priv fn sw_read_u64_le(src: [u8], mut pos: u64) -> u64 fails { SyncError } {
     sw_need(src, pos, 8u64)?
-    let v: u64 = 0u64
-    for i: u64 in 0..8 {
-        v = v | (src[pos + i].to_u64() << (i * 8u64).to_u32())
-    }
+    let v: u64 = std.bytes.load_u64_le(src, pos)
     pos += 8u64
     v
 }

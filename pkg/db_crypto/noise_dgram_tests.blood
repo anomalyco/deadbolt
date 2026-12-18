@@ -46,13 +46,13 @@ priv fn ndgt_handshake_pair() -> (NoiseDatagramPair, NoiseDatagramPair) fails { 
 
 priv fn ndgt_tag_pkt(mut dg: NoiseDatagram, id: u64) -> Vec<u8> fails { CryptoError } {
     let body: [u8; 8] = [0u8; 8]
-    ndg_write_u64_le(mut body, 0u64, id)
+    std.bytes.store_u64_le_slice(mut body, 0u64, id)
     noise_dgram_encrypt(mut dg, b"aad", body)?
 }
 
 priv fn ndgt_expect_id(mut dg: NoiseDatagram, pkt: [u8], want: u64) -> bool {
     match try { noise_dgram_decrypt(mut dg, b"aad", pkt)? } {
-        Result.Ok { value: pt } => pt.len() == 8 && ndg_read_u64_le(pt.view_of(), 0u64) == want,
+        Result.Ok { value: pt } => pt.len() == 8 && std.bytes.load_u64_le(pt.view_of(), 0u64) == want,
         Result.Err { .. } => false,
     }
 }
@@ -171,7 +171,7 @@ test "ndgt_forged_mac_does_not_shift_window_or_poison" {
     // Forged huge counter must not advance max_seen or set failed.
     let forged = p0.clone()
     let hi_ctr: [u8; 8] = [0u8; 8]
-    ndg_write_u64_le(mut hi_ctr, 0u64, 999999u64)
+    std.bytes.store_u64_le_slice(mut hi_ctr, 0u64, 999999u64)
     for i: u64 in 0..8 { forged[1 + i] = hi_ctr[i] }
     assert ndgt_expect_err(mut pr.direct, forged.view_of(), CryptoError.BadTag)
 

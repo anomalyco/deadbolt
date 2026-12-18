@@ -97,14 +97,8 @@ priv fn ep_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
 }
 
 priv fn ep_push_u32_len(mut out: std.bytes.Bytes, n: u64) fails { VaultError } {
-    if n > 0xffff_ffffu64 {
-        fail .InvalidFormat
-    }
-    let v: u32 = n.to_u32()
-    out.push_byte((v & 0xffu32).to_u8())
-    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
-    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
-    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+    if n > 0xffff_ffffu64 { fail .InvalidFormat }
+    out.push_u32_le(n.to_u32())
 }
 
 priv fn ep_vec_from_32(a: [u8; 32]) -> Vec<u8> {

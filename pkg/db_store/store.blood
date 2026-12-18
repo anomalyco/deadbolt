@@ -187,31 +187,32 @@ priv fn str_ensure_dir(path: str) -> bool needs { std.sys.Fs } fails { StoreErro
     }
 }
 
-priv fn str_reject_non_regular_if_present(path: str) needs { std.sys.Fs } fails { StoreError } {
-    if str_stat_opt(std.path.OsPath.from_str(path))? is Option.Some { value: st } {
-        if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
-    }
-}
-
-priv fn str_open_regular_read(path: str, max_bytes: u64) -> std.os.Fd needs { std.sys.Fs } fails { StoreError } {
+priv fn str_open_regular(path: str, how: std.sys.OpenHow, mode: u32, must_exist: bool, max_bytes: Option<u64>) -> std.os.Fd needs { std.sys.Fs } fails { StoreError } {
     let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
-    let st: std.sys.Stat = try { std.sys.Fs.stat_os(os_path.clone())? } catch { err => fail str_map_io(err) }
-    if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
-    if st.len > max_bytes { fail StoreError.Corrupt }
-    let fd: std.os.Fd = try {
-        std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)?
-    } catch {
-        err => fail str_map_io(err)
+    let pre: Option<std.sys.Stat> = str_stat_opt(os_path.clone())?
+    if pre is Option.None && must_exist { fail StoreError.NotFound }
+    if pre is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
+        if max_bytes is Option.Some { value: lim } && st.len > lim { fail StoreError.Corrupt }
     }
+    let fd: std.os.Fd = try { std.sys.Fs.open_mode_os(os_path.clone(), how, mode)? } catch { err => fail str_map_io(err) }
     {
         errdefer std.sys.Fs.close_quiet(move fd)
+        let ref_st: std.sys.Stat = match pre {
+            Option.Some { value: st } => st,
+            Option.None => {
+                let post: std.sys.Stat = try { std.sys.Fs.stat_os(os_path)? } catch { err => fail str_map_io(err) }
+                if !(post.kind is std.sys.FileKind.File) { fail StoreError.Io }
+                post
+            },
+        }
         let st_fd: std.sys.Stat = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail str_map_io(err) }
         if !(st_fd.kind is std.sys.FileKind.File) { fail StoreError.Io }
-        if st.inode != 0u64 && st_fd.inode != 0u64
-            && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
+        if ref_st.inode != 0u64 && st_fd.inode != 0u64
+            && (ref_st.inode != st_fd.inode || ref_st.dev != st_fd.dev) {
             fail StoreError.Io
         }
-        if st_fd.len > max_bytes { fail StoreError.Corrupt }
+        if max_bytes is Option.Some { value: lim } && st_fd.len > lim { fail StoreError.Corrupt }
     }
     move fd
 }
@@ -227,7 +228,7 @@ priv fn str_read_fd_bounded(fd: std.os.Fd, max_bytes: u64) -> Vec<u8> needs { st
 }
 
 priv fn str_read_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
-    let fd: std.os.Fd = str_open_regular_read(path, max_bytes)?
+    let fd: std.os.Fd = str_open_regular(path, std.sys.OpenHow.Read, 0u32, true, Option.Some { value: max_bytes })?
     let bytes: Vec<u8> = []
     {
         errdefer std.sys.Fs.close_quiet(move fd)
@@ -310,7 +311,7 @@ priv fn str_verify_and_sync_existing(
     hash: db_vault.BlobHash,
     dir: str,
 ) needs { std.sys.Fs } fails { StoreError } {
-    let fd: std.os.Fd = str_open_regular_read(path, PACK_MAX_BYTES)?
+    let fd: std.os.Fd = str_open_regular(path, std.sys.OpenHow.Read, 0u32, true, Option.Some { value: PACK_MAX_BYTES })?
     {
         errdefer std.sys.Fs.close_quiet(move fd)
         let existing: Vec<u8> = str_read_fd_bounded(fd, PACK_MAX_BYTES)?
@@ -489,21 +490,7 @@ pub fn store_get_blob(store: StoreHandle, hash: db_vault.BlobHash) -> Vec<u8> ne
 /// with `SyncMode.Stable`. Rejects `valid_offset` beyond current size (`.InvalidParam`)
 /// and symlinks / non-regular files (`.Io`).
 pub fn store_truncate_wal(store: StoreHandle, seg: u64, valid_offset: u64) needs { std.sys.Fs } fails { StoreError } {
-    let path: str = wal_path(store.root, seg)
-    let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
-    let st: std.sys.Stat = try {
-        std.sys.Fs.stat_os(os_path.clone())?
-    } catch {
-        err => fail str_map_io(err)
-    }
-    if !(st.kind is std.sys.FileKind.File) {
-        fail StoreError.Io
-    }
-    let fd: std.os.Fd = try {
-        std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.ReadWrite, STR_MODE_FILE)?
-    } catch {
-        err => fail str_map_io(err)
-    }
+    let fd: std.os.Fd = str_open_regular(wal_path(store.root, seg), std.sys.OpenHow.ReadWrite, STR_MODE_FILE, true, Option.None)?
     {
         errdefer {
             str_unlock_quiet(fd)
@@ -540,13 +527,7 @@ pub fn store_truncate_wal(store: StoreHandle, seg: u64, valid_offset: u64) needs
 /// flag and call `store_truncate_wal(store, seg, scan.valid_offset)` before appending.
 pub fn store_append_wal(store: StoreHandle, seg: u64, payload: [u8]) -> u64 needs { std.sys.Fs } fails { StoreError } {
     let frame: Vec<u8> = wal_encode_record(payload)?
-    let path: str = wal_path(store.root, seg)
-    str_reject_non_regular_if_present(path)?
-    let fd: std.os.Fd = try {
-        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, STR_MODE_FILE)?
-    } catch {
-        err => fail str_map_io(err)
-    }
+    let fd: std.os.Fd = str_open_regular(wal_path(store.root, seg), std.sys.OpenHow.Append, STR_MODE_FILE, false, Option.None)?
     let new_size: u64 = 0u64
     {
         errdefer {
@@ -566,14 +547,12 @@ pub fn store_append_wal(store: StoreHandle, seg: u64, payload: [u8]) -> u64 need
             err => Result.Err { error: err }
         }
         if write_res is Result.Err { .. } {
-            let rollback: Result<bool, std.sys.IoError> = try {
+            try {
                 std.sys.Fs.truncate(fd, prev_size)?
                 std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
-                Result.Ok { value: true }
             } catch {
-                rerr => Result.Err { error: rerr }
+                _ => fail StoreError.Corrupt
             }
-            let _ = rollback
             fail StoreError.Io
         }
         try {

@@ -909,7 +909,7 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     assert decoded.template == ""
     assert decoded.tags.len() == 0u64
 
-    // Encoding/hashing a dirty tombstone normalizes all metadata fields to empty.
+    // Dirty tombstones are rejected as corrupt (no silent normalization); clean ones encode.
     let dirty = DbwItem {
         id: [0x91u8; 16], template: "login", title: "T", username: "U", password: "P",
         url: "https://x", notes: "N", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
@@ -918,15 +918,29 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
         id: [0x91u8; 16], template: "", title: "", username: "", password: "",
         url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
     }
-    let dirty_bytes = match try { dbw_encode_record(dirty)? } {
-        .Ok(b) => b,
+    assert (try { let _ = dbw_encode_record(dirty)?; true }) is .Err(DbwErr.Corrupt)
+    assert (try { let _ = dbw_encode_record(clean)?; true }) is .Ok
+    // Snapshot decode rejects dirty tombstones as corrupt and dbw_wipe_snap wipes manifest_bytes.
+    let open_raw = std.bytes.of_str("{\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\"}")
+    let open_req = match try { std.json.decode_value_bytes(open_raw.view_of(), DBW_MAX_JSON_DEPTH)? } {
+        .Ok(v) => v,
         .Err(_) => { assert false; return },
     }
-    let clean_bytes = match try { dbw_encode_record(clean)? } {
-        .Ok(b) => b,
+    let (snap, k_unlock) = match try { dbw_open_snap(open_req)? } {
+        .Ok(p) => p,
         .Err(_) => { assert false; return },
     }
-    assert db_crypto.ct_eq(dirty_bytes.view_of(), clean_bytes.view_of())
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    snap.items[0u64].title = "leaked"
+    let dirty_blob = match try { dbw_seal_snap(snap, k_unlock, [0xb4u8; 24])? } {
+        .Ok(b) => b,
+        .Err(_) => { dbw_wipe_snap(mut snap); assert false; return },
+    }
+    let bad_open = dbwt_call_str("{\"op\":\"vault_unlock_list\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$dirty_blob\"}")
+    assert !dbwt_json_ok(bad_open) && dbwt_json_str(bad_open, "error") == "corrupt data"
+    dbw_wipe_snap(mut snap)
+    let mi: u64 = 0u64
+    while mi < snap.manifest_bytes.len() { assert snap.manifest_bytes[mi] == 0u8; mi += 1u64 }
 
     // Tampered tombstone with non-empty template is rejected by decode and import.
     let bad_tpl = DbwItem {

@@ -10,41 +10,37 @@ pub const CMT_COMMIT_LEN: u64 = 32
 /// Total ciphertext overhead in bytes: `T[16] || P_cmt[32]`.
 pub const CMT_OVERHEAD_LEN: u64 = POLY1305_TAG_LEN + CMT_COMMIT_LEN
 
-/// Internal CMT-4 derived key and commitment pair. Callers must wipe both arrays.
-@derive(Copy)
-priv struct cmt_Material {
+/// Internal CMT-4 derived key and commitment pair. Linear so every path consumes it via `cmt_wipe`.
+priv linear struct cmt_Material {
     k_enc: [u8; 32],
     p_cmt: [u8; 32],
 }
 
+priv fn cmt_wipe(move m: cmt_Material) {
+    let cmt_Material { k_enc, p_cmt } = move m
+    wipe_bytes(mut k_enc)
+    wipe_bytes(mut p_cmt)
+}
+
 /// Derives `(K_enc, P_cmt)` from `key || nonce || u64le(|aad|) || aad` via BLAKE3 derive-key XOF,
-/// wiping the KDF input buffer and 64-byte OKM before returning.
-priv fn cmt_derive(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> cmt_Material fails { CryptoError } {
-    let input = std.bytes.Bytes.with_capacity(32 + 24 + 8 + aad.len())
-    defer input.zeroize()
-    input.push_bytes(key)
-    input.push_bytes(nonce)
-    input.push_u64_le(aad.len())
-    input.push_bytes(aad)
-    let okm = blake3_derive_key_xof(CMT_DOMAIN, input.view_of(), 64)?
-    let okm_bytes = okm.into_bytes()
-    defer okm_bytes.zeroize()
-    let okm_view: [u8] = okm_bytes.view_of()
+/// wiping intermediate buffers before returning.
+priv fn cmt_derive(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> cmt_Material {
+    let okm: [u8; 64] = b3_derive_okm64(CMT_DOMAIN, key, nonce, aad)
+    defer wipe_bytes(mut okm)
     let k_enc: [u8; 32] = [0; 32]
     defer wipe_bytes(mut k_enc)
     let p_cmt: [u8; 32] = [0; 32]
     for i: u64 in 0..32 {
-        k_enc[i] = okm_view[i]
-        p_cmt[i] = okm_view[32 + i]
+        k_enc[i] = okm[i]
+        p_cmt[i] = okm[32 + i]
     }
     cmt_Material { k_enc: k_enc, p_cmt: p_cmt }
 }
 
 /// Seals `plain` with CMT-4, returning `C || T[16] || P_cmt[32]` (selective-AAD HtE+UtC).
 pub fn cmt_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
-    let mat = cmt_derive(key, nonce, aad)?
-    defer wipe_bytes(mut mat.k_enc)
-    defer wipe_bytes(mut mat.p_cmt)
+    let mat = cmt_derive(key, nonce, aad)
+    defer cmt_wipe(move mat)
     let ct_tag = xchacha20_poly1305_seal(mat.k_enc, nonce, b"", plain)?
     let out = std.bytes.Bytes.with_capacity(ct_tag.len() + CMT_COMMIT_LEN)
     out.push_bytes(ct_tag.view_of())
@@ -78,9 +74,8 @@ pub fn cmt_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<
     if sealed.len() < CMT_OVERHEAD_LEN {
         fail .BadTag
     }
-    let mat = cmt_derive(key, nonce, aad)?
-    defer wipe_bytes(mut mat.k_enc)
-    defer wipe_bytes(mut mat.p_cmt)
+    let mat = cmt_derive(key, nonce, aad)
+    defer cmt_wipe(move mat)
     let body_len = sealed.len() - CMT_COMMIT_LEN
     let expected_p_cmt = sealed[body_len..sealed.len()]
     if !ct_eq(mat.p_cmt, expected_p_cmt) {

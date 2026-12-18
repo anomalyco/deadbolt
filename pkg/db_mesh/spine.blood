@@ -2,8 +2,6 @@
 /// for `db_mesh` (Wave 3b-1, prefix `ms_`).
 namespace db_mesh;
 
-/// Mesh discovery and framing protocol version (pinned to 1).
-pub const MESH_VERSION: u8 = 1u8
 /// RFC 5389 STUN fixed magic cookie (`0x2112a442`).
 pub const MESH_STUN_MAGIC: u32 = 0x2112_a442u32
 /// Fixed RFC 5389 STUN header length in bytes.
@@ -16,8 +14,6 @@ pub const MESH_LAN_PREFER_MS: u64 = 50u64
 pub const MESH_HYSTERESIS_MS: u64 = 25u64
 /// Expected interval (ms) between keepalive Disco pings on an active direct path.
 pub const MESH_PING_INTERVAL_MS: u64 = 1000u64
-/// NAT-mapping keepalive interval (ms) for idle direct paths.
-pub const MESH_KEEPALIVE_MS: u64 = 25000u64
 /// Consecutive missed Disco pings before failing over from `Direct` back to `Relay`.
 pub const MESH_FAILOVER_MISSES: u32 = 3u32
 /// Maximum duration (ms) spent hole-punching before marking `punch_exhausted`.
@@ -172,20 +168,6 @@ priv fn ms_read_u32_be(src: [u8], at: u64) -> u32 {
         | src[at + 3u64].to_u32()
 }
 
-priv fn ms_write_u64_le(mut dst: [u8], at: u64, v: u64) {
-    for i: u64 in 0..8u64 {
-        dst[at + i] = ((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8()
-    }
-}
-
-priv fn ms_read_u64_le(src: [u8], at: u64) -> u64 {
-    let out: u64 = 0u64
-    for i: u64 in 0..8u64 {
-        out = out | (src[at + i].to_u64() << (i * 8u64).to_u32())
-    }
-    out
-}
-
 priv fn ms_push_u16_be(mut out: std.bytes.Bytes, v: u16) {
     out.push_byte(((v >> 8u16) & 0xffu16).to_u8())
     out.push_byte((v & 0xffu16).to_u8())
@@ -198,19 +180,13 @@ priv fn ms_push_u32_be(mut out: std.bytes.Bytes, v: u32) {
     out.push_byte((v & 0xffu32).to_u8())
 }
 
-priv fn ms_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
-    for i: u64 in 0..8u64 {
-        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
-    }
-}
-
 priv fn ms_lan_beacon_tag_window(k_epoch: [u8; 32], window: u64) -> [u8; 8] fails { db_crypto.CryptoError } {
     let mat: [u8; 40] = [0u8; 40]
     defer db_crypto.wipe_bytes(mut mat)
     for i: u64 in 0..32u64 {
         mat[i] = k_epoch[i]
     }
-    ms_write_u64_le(mut mat, 32u64, window)
+    std.bytes.store_u64_le_slice(mut mat, 32u64, window)
     let digest: [u8; 32] = db_crypto.blake3_derive_key(MS_LAN_BEACON_DOMAIN, mat)?
     defer db_crypto.wipe_bytes(mut digest)
     let tag: [u8; 8] = [0u8; 8]

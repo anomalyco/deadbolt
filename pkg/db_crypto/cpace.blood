@@ -23,7 +23,7 @@ pub const CPACE_CONFIRM_RESP_DOMAIN: str = "deadbolt.v1.cpace-confirm-r"
 pub const CPACE_CONFIRM_LEN: u64 = 32
 
 /// Mutual explicit key confirmation tags derived from a CPace `ISK` and public messages.
-@derive(Copy)
+/// Non-`Copy` so confirmation tags cannot be duplicated silently by value copy.
 pub struct CpaceConfirm {
     kc_i: [u8; 32],
     kc_r: [u8; 32],
@@ -93,9 +93,8 @@ priv fn cp_wipe_state(mut st: CpaceState) {
 
 /// `calculate_generator(PRS, CI, sid)` for `CPaceRistretto255`.
 pub fn cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoint fails { CryptoError } {
-    let dsi: [u8] = b"CPaceRistretto255"
     let pl_prs: u64 = cp_uleb128_len(prs.len()) + prs.len()
-    let pl_dsi: u64 = cp_uleb128_len(dsi.len()) + dsi.len()
+    let pl_dsi: u64 = cp_uleb128_len(CPACE_DSI.len()) + CPACE_DSI.len()
     let used: u64 = 1 + pl_prs + pl_dsi
     let len_zpad: u64 = if used >= CPACE_S_IN_BYTES { 0 } else { CPACE_S_IN_BYTES - used }
     let cap: u64 = pl_dsi + pl_prs + cp_uleb128_len(len_zpad) + len_zpad
@@ -103,7 +102,8 @@ pub fn cpace_calculate_generator(prs: [u8], ci: [u8], sid: [u8]) -> RistrettoPoi
         + cp_uleb128_len(sid.len()) + sid.len()
     let buf = std.bytes.Bytes.with_capacity(cap)
     defer buf.zeroize()
-    cp_push_lv(mut buf, dsi)
+    cp_push_uleb128(mut buf, CPACE_DSI.len())
+    buf.push_str(CPACE_DSI)
     cp_push_lv(mut buf, prs)
     cp_push_uleb128(mut buf, len_zpad)
     for _: u64 in 0..len_zpad {
@@ -189,7 +189,9 @@ pub fn cpace_finish(
         + CPACE_MSG_LEN + state.ad.len() + CPACE_MSG_LEN + peer_ad.len()
     let transcript = std.bytes.Bytes.with_capacity(cap)
     defer transcript.zeroize()
-    cp_push_lv(mut transcript, b"CPaceRistretto255_ISK")
+    cp_push_uleb128(mut transcript, CPACE_DSI.len() + 4u64)
+    transcript.push_str(CPACE_DSI)
+    transcript.push_str("_ISK")
     cp_push_lv(mut transcript, state.sid.view_of())
     cp_push_lv(mut transcript, k_enc)
     match state.role {

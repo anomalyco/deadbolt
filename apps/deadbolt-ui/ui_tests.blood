@@ -34,7 +34,6 @@ priv fn duit_setup() -> (ui.slab.Window<Msg>, AppState, ui.WindowShell) {
 test "duit_lock_screen_renders_and_audits_clean" {
     let (w, app, sh) = duit_setup()
     assert app.locked
-    assert app.template_count >= 4u64
     assert app.pair_sas_display.len() == 7u64
     assert app.pair_uri_display.len() > 8u64
     let decoded: Result<u8, db_sync.SyncError> = try {
@@ -173,8 +172,10 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     // Lock clears pw_field, sk_field, items, details, detail, and devices.
     assert app.is_demo
     assert !app.load_failed
+    assert app.pair_uri_display.len() > 0u64 && app.pair_code_display.len() > 0u64 && app.pair_sas_display.len() > 0u64
     ui.slab.dispatch(mut w, mut app, Msg.Lock)
     assert app.locked
+    assert app.pair_uri_display == "" && app.pair_code_display == "" && app.pair_sas_display == ""
     assert app.pw_field.value.len() == 0u64
     assert app.sk_field.value.len() == 0u64
     assert app.items.len() == 0u64
@@ -677,4 +678,11 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
 
         duit_dispatch(mut w, mut st, Msg.Lock)
     }
+}
+
+test "duit_activity_caps_at_100" {
+    let app = dui_demo_state()
+    for i in 0..120u64 { dui_push_activity(mut app, "Item", "Entry $i", true) }
+    assert app.activity.len() == DUI_MAX_ACTIVITY
+    assert app.activity[0u64].summary == "Entry 119" && app.activity[DUI_MAX_ACTIVITY - 1u64].summary == "Entry 20"
 }

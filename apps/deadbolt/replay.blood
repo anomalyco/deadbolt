@@ -5,7 +5,6 @@ namespace deadbolt;
 
 pub const RP_ENV_NONCE_LEN: u64 = 24u64
 priv const RP_PAYLOAD_MIN_LEN: u64 = 72u64 // item_id(16) + nonce_ov(24) + len_ov(4) + nonce_dt(24) + len_dt(4)
-priv const RP_U64_MAX: u64 = 18_446_744_073_709_551_615u64
 
 pub struct rp_Payload {
     item_id: [u8; 16],
@@ -509,7 +508,7 @@ priv fn rp_replay_internal(
     let next_seq: u64 = 0u64
     let prev_hash: Option<db_vault.BlobHash> = Option.None
     if tip_opt is Option.Some { value: tip } {
-        if tip.seq == RP_U64_MAX { fail .Corrupt }
+        if tip.seq == std.u64.MAX { fail .Corrupt }
         next_seq = tip.seq + 1u64
         prev_hash = Option.Some { value: tip.hash }
     }
@@ -662,7 +661,7 @@ pub fn rp_append_delta(
     kind: db_vault.DeltaKind,
     move payload: Vec<u8>,
 ) needs { std.sys.Fs } fails { CliError } {
-    if head.seq == RP_U64_MAX { fail .Corrupt }
+    if head.seq == std.u64.MAX { fail .Corrupt }
     let parents: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
     let entry = db_vault.DeltaEntry {
         version: db_vault.VAULT_VERSION,

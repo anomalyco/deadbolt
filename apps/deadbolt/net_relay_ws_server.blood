@@ -20,7 +20,6 @@ priv struct nrw_Slot {
     conn: Option<NwsConn>,
     route_id: [u8; 32],
     peer_id: u64,
-    queued: u64,
     tokens: u64,
     token_rem: u64,
     last_refill_ms: u64,
@@ -38,7 +37,6 @@ priv fn nrw_slot_empty() -> nrw_Slot {
         conn: Option.None,
         route_id: [0u8; 32],
         peer_id: 0u64,
-        queued: 0u64,
         tokens: 0u64,
         token_rem: 0u64,
         last_refill_ms: 0u64,
@@ -51,7 +49,6 @@ priv fn nrw_slot_fresh(move conn: NwsConn, now_ms: u64) -> nrw_Slot {
         conn: Option.Some { value: move conn },
         route_id: [0u8; 32],
         peer_id: 0u64,
-        queued: 0u64,
         tokens: NRW_RL_BURST,
         token_rem: 0u64,
         last_refill_ms: now_ms,
@@ -160,7 +157,7 @@ priv fn nrw_slot_deliver(mut slot: nrw_Slot, inner: [u8]) needs { std.sys.Clock,
     match move cur.conn {
         Option.None => { slot = nrw_slot_empty() }
         Option.Some { value: conn } => {
-            if inner.len() > NRW_MAX_QUEUE_BYTES || nc_sat_add(cur.queued, inner.len()) > NRW_MAX_QUEUE_BYTES {
+            if inner.len() > NRW_MAX_QUEUE_BYTES {
                 let _ = try {
                     nws_send_throttle_close(mut conn, NRW_THROTTLE_RETRY_MS, "queue full")?
                 } catch {
@@ -178,7 +175,6 @@ priv fn nrw_slot_deliver(mut slot: nrw_Slot, inner: [u8]) needs { std.sys.Clock,
                         conn: Option.Some { value: move conn },
                         route_id: cur.route_id,
                         peer_id: cur.peer_id,
-                        queued: 0u64,
                         tokens: cur.tokens,
                         token_rem: cur.token_rem,
                         last_refill_ms: cur.last_refill_ms,
@@ -227,7 +223,6 @@ priv fn nrw_relay_poll_slot(mut slot: nrw_Slot, now_ms: u64) -> NrwAction
     match move cur.conn {
         Option.None => { slot = nrw_slot_empty() }
         Option.Some { value: conn } => {
-            let queued = cur.queued
             let rid = cur.route_id
             let pid = cur.peer_id
             let (t0, token_rem, refill) = nrw_refill_tokens(cur.tokens, cur.token_rem, cur.last_refill_ms, now_ms)
@@ -267,7 +262,7 @@ priv fn nrw_relay_poll_slot(mut slot: nrw_Slot, now_ms: u64) -> NrwAction
                             if toks == 0u64 {
                                 throttled = true
                                 close_reason = "rate limit"
-                            } else if pv.len() > NRW_MAX_QUEUE_BYTES || nc_sat_add(queued, pv.len()) > NRW_MAX_QUEUE_BYTES {
+                            } else if pv.len() > NRW_MAX_QUEUE_BYTES {
                                 toks -= 1u64
                                 throttled = true
                                 close_reason = "queue limit"
@@ -312,7 +307,6 @@ priv fn nrw_relay_poll_slot(mut slot: nrw_Slot, now_ms: u64) -> NrwAction
                     conn: Option.Some { value: move conn },
                     route_id: rid,
                     peer_id: pid,
-                    queued: queued,
                     tokens: toks,
                     token_rem: token_rem,
                     last_refill_ms: refill,

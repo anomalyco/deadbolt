@@ -532,19 +532,7 @@ priv fn aks_trim_ws(s: str) -> str {
 }
 
 priv fn aks_parse_index(s: str) -> Option<u64> {
-    if s.len() == 0u64 { return Option.None }
-    let val: u64 = 0u64
-    let max: u64 = 18_446_744_073_709_551_615u64
-    let i: u64 = 0u64
-    while i < s.len() {
-        let b: u8 = s.byte(i)
-        if b < 48u8 || b > 57u8 { return Option.None }
-        let d: u64 = (b - 48u8).to_u64()
-        if val > (max - d) / 10u64 { return Option.None }
-        val = val * 10u64 + d
-        i += 1u64
-    }
-    Option.Some { value: val }
+    Option.Some { value: hx_parse_u64(s) ?? return Option.None }
 }
 
 priv fn aks_read_line(max_len: u64) -> str needs { std.sys.Stdio } fails { CliError } {

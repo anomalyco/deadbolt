@@ -65,6 +65,7 @@ export class SyncCoordinator {
   private readonly pendingSyncs = new Map<string, PendingSync>();
   private readonly activeSyncByPeer = new Map<number, string>();
   private readonly routeKeys = new Map<number, string>();
+  private readonly peerByRoom = new Map<string, number>();
   private readonly engine: SyncTransferEngine;
 
   constructor(deps: SyncCoordinatorDeps) {
@@ -92,6 +93,34 @@ export class SyncCoordinator {
 
   getRouteKey(peerIdHex: string): string | undefined {
     try { return this.routeKeys.get(parsePeerId(peerIdHex)); } catch { return undefined; }
+  }
+
+  removeRouteKey(peerOrRoomId: string): void {
+    const key = peerOrRoomId.trim().toLowerCase();
+    if (!key) return;
+    let peerId = this.peerByRoom.get(key);
+    if (peerId !== undefined) this.peerByRoom.delete(key);
+    else try { peerId = parsePeerId(key); } catch { return; }
+    this.evictPeer(peerId);
+  }
+
+  clearRouteKeys(): void {
+    this.routeKeys.clear();
+    this.peerByRoom.clear();
+    this.engine.clearResponders();
+    for (const peerId of Array.from(this.activeSyncByPeer.keys())) this.evictPeer(peerId, "vault reset");
+  }
+
+  private evictPeer(peerId: number, reason = "device removed"): void {
+    this.routeKeys.delete(peerId);
+    for (const [room, pid] of this.peerByRoom) if (pid === peerId) this.peerByRoom.delete(room);
+    const resp = this.engine.getResponder(peerId);
+    if (resp) this.engine.dropResponder(peerId, resp);
+    const syncId = this.activeSyncByPeer.get(peerId);
+    if (syncId === undefined) return;
+    const pending = this.pendingSyncs.get(syncId);
+    if (pending) this.settleSync(pending, () => pending.reject(new Error(reason)));
+    else this.activeSyncByPeer.delete(peerId);
   }
 
   clearPending(reason = "cancelled"): void {
@@ -331,7 +360,10 @@ export class SyncCoordinator {
       }
       const routeKeyHex = fin.iskm_hex.slice(0, 64);
       const peerIdHex = formatPeerId(ev.srcId);
-      if (ev.srcId !== 0) this.routeKeys.set(ev.srcId, routeKeyHex);
+      if (ev.srcId !== 0) {
+        this.routeKeys.set(ev.srcId, routeKeyHex);
+        this.peerByRoom.set(roomIdHex.toLowerCase(), ev.srcId);
+      }
       const device: PairedDevice = {
         id: randomHex(8), label: pending.label || `Peer ${peerIdHex}`, roomIdHex, relayHint: "",
         hostPkHashHex: fin.confirm_hex, confirmHex: fin.confirm_hex, peerIdHex, pairedAt: this.now(),

@@ -29,6 +29,14 @@ pub const REC_SHAMIR_SECRET_LEN: u64 = 32
 pub const REC_KEY_ID_DOMAIN: str = "deadbolt.v1.recovery-key-id"
 /// Byte length of the truncated recovery key identifier.
 pub const REC_KEY_ID_LEN: u64 = 16
+/// BLAKE3 derive-key context for the 2SKD unlock key.
+pub const REC_UNLOCK_DOMAIN: str = "deadbolt.v1.unlock-key-2skd"
+/// BLAKE3 derive-key context for the recovery root Ed25519 signing seed.
+pub const REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
+/// BLAKE3 derive-key context for the recovery root KEM secret key seed.
+pub const REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
+/// BLAKE3 derive-key context for the recovery root Noise static secret key seed.
+pub const REC_NOISE_DOMAIN: str = "deadbolt.v1.recovery-root-noise"
 
 /// Generator polynomial `g(x) = x^4 + 30x^3 + 216x^2 + 960x + 9` (high to low).
 priv const rec_rs_gen: [u16; 5] = [0x0001u16, 0x001eu16, 0x00d8u16, 0x03c0u16, 0x0009u16]

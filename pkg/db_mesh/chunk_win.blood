@@ -83,7 +83,7 @@ pub fn cws_new(
     }
 }
 
-priv fn cw_remove_inflight(mut inflight: Vec<InflightChunk>, idx: u64) {
+priv fn cw_remove_inflight(mut inflight: Vec<InflightChunk>, idx: u64) -> bool {
     let i: u64 = 0u64
     while i < inflight.len() {
         if inflight[i].idx == idx {
@@ -92,10 +92,18 @@ priv fn cw_remove_inflight(mut inflight: Vec<InflightChunk>, idx: u64) {
                 inflight[i] = inflight[last]
             }
             let _ = try { inflight.pop()? }
-            return
+            return true
         }
         i += 1u64
     }
+    false
+}
+
+priv fn cw_in_retry(retry: [u64], idx: u64) -> bool {
+    for i: u64 in 0..retry.len() {
+        if retry[i] == idx { return true }
+    }
+    false
 }
 
 /// Returns chunk indices ready to transmit or retransmit at `now_ms`, up to the available
@@ -109,19 +117,11 @@ pub fn cws_next_to_send(mut s: ChunkSender, now_ms: u64) -> Vec<u64> {
     while i < s.inflight.len() {
         let entry: InflightChunk = s.inflight[i]
         if s.acked[entry.idx] {
-            let last: u64 = s.inflight.len() - 1u64
-            if i != last {
-                s.inflight[i] = s.inflight[last]
-            }
-            let _ = try { s.inflight.pop()? }
+            let _ = cw_remove_inflight(mut s.inflight, entry.idx)
         } else if now_ms >= entry.sent_ms && now_ms - entry.sent_ms >= s.rto_ms {
             timed_out = true
             s.retry.push(entry.idx)
-            let last: u64 = s.inflight.len() - 1u64
-            if i != last {
-                s.inflight[i] = s.inflight[last]
-            }
-            let _ = try { s.inflight.pop()? }
+            let _ = cw_remove_inflight(mut s.inflight, entry.idx)
         } else {
             i += 1u64
         }
@@ -181,10 +181,12 @@ pub fn cws_on_ack(mut s: ChunkSender, chunk_idx: u64) {
     if chunk_idx >= s.num_chunks || s.acked[chunk_idx] {
         return
     }
+    if !cw_remove_inflight(mut s.inflight, chunk_idx) && !cw_in_retry(s.retry.view_of(), chunk_idx) {
+        return
+    }
     s.acked[chunk_idx] = true
     s.acked_count += 1u64
     s.rto_ms = CW_DEFAULT_RTO_MS
-    cw_remove_inflight(mut s.inflight, chunk_idx)
     if s.cwnd < s.ssthresh {
         if s.cwnd < CW_MAX_CWND {
             s.cwnd += 1u64

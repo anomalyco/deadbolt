@@ -8,15 +8,14 @@ pub const VO_BOOTSTRAP_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x42u8, 0x54u8]
 pub const VO_BOOTSTRAP_VERSION: u8 = 1u8
 pub const VO_BOOTSTRAP_FIXED_LEN: u64 = 395u64
 pub const VO_BOOTSTRAP_MAX_EPOCHS: u64 = 64u64
-pub const VO_BOOTSTRAP_PLAIN_LEN: u64 = 160u64
 pub const VO_BOOTSTRAP_MAX_HIST: u64 = 64u64
 pub const VO_BOOTSTRAP_HIST_ENTRY_LEN: u64 = 64u64
 pub const VO_BOOTSTRAP_MIN_PLAIN_LEN: u64 = 162u64
 pub const VO_BOOTSTRAP_MAX_BYTES: u64 = 8192u64
-pub const VO_UNLOCK_DOMAIN: str = "deadbolt.v1.unlock-key-2skd"
-pub const VO_REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
-pub const VO_REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
-pub const VO_REC_NOISE_DOMAIN: str = "deadbolt.v1.recovery-root-noise"
+pub const VO_UNLOCK_DOMAIN: str = db_vault.REC_UNLOCK_DOMAIN
+pub const VO_REC_ED_DOMAIN: str = db_vault.REC_ED_DOMAIN
+pub const VO_REC_KEM_DOMAIN: str = db_vault.REC_KEM_DOMAIN
+pub const VO_REC_NOISE_DOMAIN: str = db_vault.REC_NOISE_DOMAIN
 priv const BT_MODE_FILE: u32 = 384u32 // 0o600
 
 pub struct Bootstrap {
@@ -68,8 +67,8 @@ priv fn bt_unlock_fd_quiet(fd: std.os.Fd) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.lock(fd, std.os.FlockMode.Unlock)? }
 }
 
-pub fn vo_lock_vault(sh: db_store.StoreHandle) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
-    let lock_os = std.path.OsPath.from_str(hx_join_path(sh.root, VO_LOCK_FILE))
+priv fn bt_lock_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    let lock_os = std.path.OsPath.from_str(path)
     let prev_st = bt_stat_opt(lock_os.clone())?
     if prev_st is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) { fail .Io }
@@ -92,6 +91,10 @@ pub fn vo_lock_vault(sh: db_store.StoreHandle) -> std.os.Fd needs { std.sys.Fs }
         try { std.sys.Fs.lock(fd, std.os.FlockMode.Exclusive)? } catch { err => fail bt_map_io(err) }
     }
     move fd
+}
+
+pub fn vo_lock_vault(sh: db_store.StoreHandle) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    bt_lock_file(hx_join_path(sh.root, VO_LOCK_FILE))?
 }
 
 pub fn vo_unlock_vault_quiet(move fd: std.os.Fd) needs { std.sys.Fs } {
@@ -378,10 +381,7 @@ pub fn bt_build_header(
     hdr
 }
 
-pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails { CliError } {
-    let sh = vo_store_handle(vault_dir)?
-    let raw = bt_read_file_bounded(vo_bootstrap_path(sh.root), VO_BOOTSTRAP_MAX_BYTES)?
-    let b: [u8] = raw.view_of()
+priv fn bt_decode_bootstrap(b: [u8]) -> Bootstrap fails { CliError } {
     if b.len() < VO_BOOTSTRAP_FIXED_LEN + 4u64 { fail .Corrupt }
     if !db_crypto.ct_eq(b[0..4], VO_BOOTSTRAP_MAGIC) || b[4] != VO_BOOTSTRAP_VERSION { fail .Corrupt }
     let chain_count: u64 = b[393u64].to_u64() | (b[394u64].to_u64() << 8u64)
@@ -427,4 +427,10 @@ pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails
         header_aad: std.slice.to_vec(b[0..aad_len]),
         sealed_secrets: std.slice.to_vec(b[aad_len + 4u64..b.len()]),
     }
+}
+
+pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let raw = bt_read_file_bounded(vo_bootstrap_path(sh.root), VO_BOOTSTRAP_MAX_BYTES)?
+    bt_decode_bootstrap(raw.view_of())?
 }

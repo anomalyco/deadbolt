@@ -129,32 +129,25 @@ export class BlindRouteDO {
     this.state.acceptWebSocket(server);
     const attachment: BlindAttachment = { routeId, connNonce: randomHex(16), lastSeq: "0" };
     (server as HibernatingSocket).serializeAttachment(attachment);
-    sendJson(server, {
-      type: "WELCOME",
-      version: 1,
-      role: "blind",
-      route_id: routeId,
-      conn_nonce: attachment.connNonce,
-      eviction_gen: formatU64(this.store.evictionGen()),
-    });
+    this.sendHandshake(server, "WELCOME", attachment);
     return upgradeResponse(client);
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (typeof message !== "string") {
-      if (toBytes(message).byteLength > WS_MAX_FRAME_PAYLOAD) {
-        closeQuiet(ws, WS_CLOSE_TOO_BIG, "message too large");
-        return;
-      }
-      sendJson(ws, { type: "ERROR", code: "InvalidFormat", message: "blind node expects JSON text frames" });
-      return;
-    }
-    if (utf8Exceeds(message, WS_MAX_FRAME_PAYLOAD)) {
+    const tooBig =
+      typeof message !== "string"
+        ? toBytes(message).byteLength > WS_MAX_FRAME_PAYLOAD
+        : utf8Exceeds(message, WS_MAX_FRAME_PAYLOAD);
+    if (tooBig) {
       closeQuiet(ws, WS_CLOSE_TOO_BIG, "message too large");
       return;
     }
     if (!allowToken(this.buckets, ws, RL_BURST, RL_RATE_PER_SEC)) {
       sendThrottleClose(ws, 1000, "rate limited");
+      return;
+    }
+    if (typeof message !== "string") {
+      sendJson(ws, { type: "ERROR", code: "InvalidFormat", message: "blind node expects JSON text frames" });
       return;
     }
     const run = this.queue.then(() => this.dispatch(ws, message));
@@ -231,15 +224,9 @@ export class BlindRouteDO {
     return att;
   }
 
-  private handleHello(ws: WebSocket, msg: Record<string, unknown>): void {
-    const att = this.requireAttachment(ws);
-    if (msg.route_id !== undefined || msg.routeId !== undefined) {
-      const rid = validateRouteId(msg.route_id ?? msg.routeId);
-      if (!rid || rid !== att.routeId) throw new BlindError("InvalidParam", "route mismatch");
-    }
-    // Never overwrite the server's CSPRNG connNonce or reset lastSeq on client HELLO.
+  private sendHandshake(ws: WebSocket, type: "WELCOME" | "HELLO", att: BlindAttachment): void {
     sendJson(ws, {
-      type: "HELLO",
+      type,
       version: 1,
       role: "blind",
       route_id: att.routeId,
@@ -248,12 +235,22 @@ export class BlindRouteDO {
     });
   }
 
+  private checkOptionalRoute(att: BlindAttachment, msg: Record<string, unknown>): void {
+    if (msg.route_id === undefined && msg.routeId === undefined) return;
+    const rid = validateRouteId(msg.route_id ?? msg.routeId);
+    if (!rid || rid !== att.routeId) throw new BlindError("InvalidParam", "route mismatch");
+  }
+
+  private handleHello(ws: WebSocket, msg: Record<string, unknown>): void {
+    const att = this.requireAttachment(ws);
+    this.checkOptionalRoute(att, msg);
+    // Never overwrite the server's CSPRNG connNonce or reset lastSeq on client HELLO.
+    this.sendHandshake(ws, "HELLO", att);
+  }
+
   private async handleRegister(ws: WebSocket, msg: Record<string, unknown>): Promise<void> {
     const att = this.requireAttachment(ws);
-    if (msg.route_id !== undefined || msg.routeId !== undefined) {
-      const rid = validateRouteId(msg.route_id ?? msg.routeId);
-      if (!rid || rid !== att.routeId) throw new BlindError("InvalidParam", "route mismatch");
-    }
+    this.checkOptionalRoute(att, msg);
     const writePk = hexToBytes(msg.write_pk ?? msg.writePk, 32);
     const adminPinPk = hexToBytes(msg.admin_pin_pk ?? msg.adminPinPk, 32);
     if (!writePk || !adminPinPk) {

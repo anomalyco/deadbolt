@@ -92,25 +92,6 @@ priv fn log_need(bytes: [u8], pos: u64, n: u64) fails { VaultError } {
     }
 }
 
-priv fn log_read_u32_le(bytes: [u8], pos: u64) -> u32 {
-    let v: u64 = bytes[pos].to_u64()
-        | (bytes[pos + 1].to_u64() << 8)
-        | (bytes[pos + 2].to_u64() << 16)
-        | (bytes[pos + 3].to_u64() << 24)
-    v.to_u32()
-}
-
-priv fn log_read_u64_le(bytes: [u8], pos: u64) -> u64 {
-    bytes[pos].to_u64()
-        | (bytes[pos + 1].to_u64() << 8)
-        | (bytes[pos + 2].to_u64() << 16)
-        | (bytes[pos + 3].to_u64() << 24)
-        | (bytes[pos + 4].to_u64() << 32)
-        | (bytes[pos + 5].to_u64() << 40)
-        | (bytes[pos + 6].to_u64() << 48)
-        | (bytes[pos + 7].to_u64() << 56)
-}
-
 priv fn log_take32(bytes: [u8], pos: u64) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]
     for i: u64 in 0..32 { out[i] = bytes[pos + i] }
@@ -332,7 +313,7 @@ pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
     let epoch_id = EpochId { bytes: log_take32(bytes, pos) }
     pos += 32
     log_need(bytes, pos, 8)?
-    let seq: u64 = log_read_u64_le(bytes, pos)
+    let seq: u64 = std.bytes.load_u64_le(bytes, pos)
     pos += 8
     log_need(bytes, pos, 32)?
     let author = DeviceId { bytes: log_take32(bytes, pos) }
@@ -350,7 +331,7 @@ pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
         pos += 32
     }
     log_need(bytes, pos, 4)?
-    let parent_count: u64 = log_read_u32_le(bytes, pos).to_u64()
+    let parent_count: u64 = std.bytes.load_u32_le(bytes, pos).to_u64()
     pos += 4
     log_need(bytes, pos, parent_count * 32)?
     let parents: Vec<BlobHash> = Vec.with_capacity<BlobHash>(parent_count)
@@ -370,7 +351,7 @@ pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
     let kind: DeltaKind = log_kind_from_tag(bytes[pos])?
     pos += 1
     log_need(bytes, pos, 4)?
-    let payload_len: u64 = log_read_u32_le(bytes, pos).to_u64()
+    let payload_len: u64 = std.bytes.load_u32_le(bytes, pos).to_u64()
     pos += 4
     log_need(bytes, pos, payload_len)?
     let payload: Vec<u8> = Vec.with_capacity(payload_len)

@@ -16,9 +16,9 @@ source "$REV_FILE"
 : "${BLOOD_TAG:?missing BLOOD_TAG in scripts/blood-rev}"
 : "${BLOOD_REV:?missing BLOOD_REV in scripts/blood-rev}"
 
-PKGS=(pkg/tls)
+PKGS=("${BLOOD_PKGS[0]}")
 if [[ "${1:-}" == "--ui" || "${1:-}" == "--all" ]]; then
-    PKGS+=(pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui pkg/ui_kit)
+    PKGS=("${BLOOD_PKGS[@]}")
 fi
 
 TMP_DIR="$(mktemp -d)"

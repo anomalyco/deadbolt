@@ -509,3 +509,21 @@ test "pr_cpace_spoken_code_roundtrip_and_rejections" {
         e => e == SyncError.InvalidFormat
     })
 }
+
+test "pr_code_roundtrip_and_room_id" {
+    assert pr_code_word(0u64) == "able"
+    assert pr_code_word(255u64) == "cricket"
+    assert pr_code_word(256u64) == ""
+    let ent: [u8; 5] = [0u8, 1u8, 2u8, 3u8, 255u8]
+    let formatted: str = pr_code_format("K7M2", ent)?
+    assert formatted == "K7M2.able-acid-actor-adapt-cricket"
+    let (tag, phrase) = pr_code_parse("k7m2.ABLE-Acid-actor-ADAPT-Cricket")?
+    assert tag == "K7M2" && phrase == "able-acid-actor-adapt-cricket"
+    assert (try { let _ = pr_code_format("k7m2", ent)?; false } catch { e => e == SyncError.InvalidParam })
+    assert (try { let _ = pr_code_format("K7M0", ent)?; false } catch { e => e == SyncError.InvalidParam })
+    assert (try { let _ = pr_code_parse("K7M2.able-acid-actor-adapt-zzzz")?; false } catch { e => e == SyncError.InvalidFormat })
+    assert (try { let _ = pr_code_parse("K7M2.able-acid-actor-adapt-cricket-x")?; false } catch { e => e == SyncError.InvalidFormat })
+    let r0 = pr_code_room_id("K7M2")?
+    let r1 = pr_code_room_id("A2Z7")?
+    assert db_crypto.ct_eq(r0, pr_code_room_id("K7M2")?) && !db_crypto.ct_eq(r0, r1)
+}

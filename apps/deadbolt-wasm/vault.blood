@@ -8,9 +8,6 @@ pub const DBW_MAX_STATE_BLOB_HEX: u64 = 3_500_000u64
 priv const DBW_INIT_RAND_LEN: u64 = 288u64
 pub const DBW_MAX_ITEMS: u64 = 8192u64
 pub const DBW_MAX_TAGS: u64 = 64u64
-priv const DBW_REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
-priv const DBW_REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
-priv const DBW_REC_NOISE_DOMAIN: str = "deadbolt.v1.recovery-root-noise"
 priv const DBW_REC_WRAP_IKM_DOMAIN: str = "deadbolt.v1.wasm-rec-wrap-ikm"
 
 pub struct DbwItem {
@@ -51,6 +48,7 @@ pub fn dbw_wipe_snap(mut s: DbwSnap) {
     db_crypto.wipe_bytes(mut s.dev_noise_sk)
     db_crypto.wipe_bytes(mut s.k_epoch)
     db_crypto.wipe_bytes(mut s.genesis_nonce)
+    dbw_wipe_vec(mut s.manifest_bytes)
 }
 
 priv fn dbw_derive_unlock(
@@ -67,7 +65,7 @@ priv fn dbw_derive_unlock(
         fail .Corrupt
     }
     let km_vec = try {
-        db_crypto.argon2id_derive_checked(kdf, password, salt, secret_key, b"deadbolt.v1.unlock-key-2skd", 32u64)?
+        db_crypto.argon2id_derive_checked(kdf, password, salt, secret_key, db_vault.REC_UNLOCK_DOMAIN, 32u64)?
     } catch { _ => fail .Corrupt }
     let km = std.bytes.Bytes.from_vec(move km_vec)
     defer km.zeroize()
@@ -135,6 +133,15 @@ priv fn dbw_encode_plain(s: DbwSnap) -> std.bytes.Bytes fails { DbwErr } {
     out
 }
 
+pub fn dbw_check_tombstone_clean(
+    template: str, title: str, username: str, password: str, url: str, notes: str, tag_count: u64,
+) fails { DbwErr } {
+    if template.len() != 0u64 || title.len() != 0u64 || username.len() != 0u64
+        || password.len() != 0u64 || url.len() != 0u64 || notes.len() != 0u64 || tag_count != 0u64 {
+        fail .Corrupt
+    }
+}
+
 priv fn dbw_decode_plain(
     plain: [u8],
     salt: [u8; 16],
@@ -189,14 +196,14 @@ priv fn dbw_decode_plain(
         let tn: u64 = dbw_read_u32_le(plain, pos)?.to_u64()
         pos += 4u64
         if tn > DBW_MAX_TAGS { fail .Corrupt }
+        if deleted {
+            dbw_check_tombstone_clean(template, title, username, password, url, notes, tn)?
+        }
         let tags: Vec<str> = Vec.with_capacity<str>(tn)
         let ti: u64 = 0u64
         while ti < tn {
             tags.push(dbw_read_lp_str(plain, mut pos)?)
             ti += 1u64
-        }
-        if deleted {
-            template = ""; title = ""; username = ""; password = ""; url = ""; notes = ""; tags = []
         }
         items.push(DbwItem {
             id: id, template: template, title: title, username: username,
@@ -330,11 +337,11 @@ pub fn dbw_op_vault_init(req: std.json.Value) -> str fails { DbwErr } {
 
     let rec_wrap_ikm = try { db_crypto.blake3_derive_key(DBW_REC_WRAP_IKM_DOMAIN, rv)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_wrap_ikm)
-    let rec_seed = try { db_crypto.blake3_derive_key(DBW_REC_ED_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
+    let rec_seed = try { db_crypto.blake3_derive_key(db_vault.REC_ED_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_seed)
-    let rec_kem_sk = try { db_crypto.blake3_derive_key(DBW_REC_KEM_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
+    let rec_kem_sk = try { db_crypto.blake3_derive_key(db_vault.REC_KEM_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_kem_sk)
-    let rec_noise_sk = try { db_crypto.blake3_derive_key(DBW_REC_NOISE_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
+    let rec_noise_sk = try { db_crypto.blake3_derive_key(db_vault.REC_NOISE_DOMAIN, rec_entropy)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut rec_noise_sk)
 
     let rec_pk = db_crypto.ed25519_public(rec_seed)
@@ -590,7 +597,7 @@ pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     let .Some { value: idx } = dbw_find_item(snap.items.view_of(), item_id) else { fail .NotFound }
     if snap.items[idx].deleted { fail .NotFound }
     let cur_u: u64 = snap.items[idx].updated_at
-    let next_ts: u64 = if cur_u == 18_446_744_073_709_551_615u64 { cur_u } else { cur_u + 1u64 }
+    let next_ts: u64 = if cur_u == std.u64.MAX { cur_u } else { cur_u + 1u64 }
     let deleted_at: u64 = if has_now { now_ms } else { next_ts }
     snap.items[idx].deleted = true
     snap.items[idx].deleted_at = deleted_at

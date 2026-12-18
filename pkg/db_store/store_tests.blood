@@ -41,6 +41,8 @@ priv struct str_ProbeState {
     events: Vec<str>,
     fail_open_path: str,
     fail_write_partial: bool,
+    fail_truncate: bool,
+    skew_stat_fd: bool,
     symlink_path: str,
 }
 
@@ -53,6 +55,10 @@ service str_RecProbe {
     fn should_fail_open(path: str) -> bool;
     fn set_fail_write_partial(on: bool);
     fn take_fail_write_partial() -> bool;
+    fn set_fail_truncate(on: bool);
+    fn take_fail_truncate() -> bool;
+    fn set_skew_stat_fd(on: bool);
+    fn is_skew_stat_fd() -> bool;
     fn set_symlink(path: str);
     fn is_symlink(path: str) -> bool;
 }
@@ -63,6 +69,8 @@ priv layer str_RecProbeLive: str_RecProbe {
             events: [],
             fail_open_path: "",
             fail_write_partial: false,
+            fail_truncate: false,
+            skew_stat_fd: false,
             symlink_path: "",
         },
     );
@@ -71,6 +79,8 @@ priv layer str_RecProbeLive: str_RecProbe {
             s.events = std.Vec.new<str>()
             s.fail_open_path = ""
             s.fail_write_partial = false
+            s.fail_truncate = false
+            s.skew_stat_fd = false
             s.symlink_path = ""
         })
     }
@@ -116,6 +126,22 @@ priv layer str_RecProbeLive: str_RecProbe {
             v
         })
     }
+    fn set_fail_truncate(on: bool) {
+        state.with_mutex(|mut s: str_ProbeState| { s.fail_truncate = on; })
+    }
+    fn take_fail_truncate() -> bool {
+        state.with_mutex(|mut s: str_ProbeState| -> bool {
+            let v: bool = s.fail_truncate
+            s.fail_truncate = false
+            v
+        })
+    }
+    fn set_skew_stat_fd(on: bool) {
+        state.with_mutex(|mut s: str_ProbeState| { s.skew_stat_fd = on; })
+    }
+    fn is_skew_stat_fd() -> bool {
+        state.with_mutex(|mut s: str_ProbeState| -> bool { s.skew_stat_fd })
+    }
     fn set_symlink(path: str) {
         state.with_mutex(|mut s: str_ProbeState| { s.symlink_path = path.clone(); })
     }
@@ -138,7 +164,11 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
     fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } { std.sys.Fs.write(path, bytes)? }
     fn list(dir: str) -> std.Vec<std.sys.DirEntry> fails { std.sys.IoError } { std.sys.Fs.list(dir)? }
     fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat(path)? }
-    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_fd(fd)? }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat_fd(fd)?
+        if str_RecProbe.is_skew_stat_fd() { st.inode = 2u64 }
+        st
+    }
     fn remove(path: str) fails { std.sys.IoError } { std.sys.Fs.remove(path)? }
     fn rename(from: str, to: str) fails { std.sys.IoError } { std.sys.Fs.rename(from, to)? }
     fn create_dir_mode(path: str, mode: u32) fails { std.sys.IoError } { std.sys.Fs.create_dir_mode(path, mode)? }
@@ -195,6 +225,9 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
     fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { std.sys.Fs.write_at(fd, at, bytes)? }
     fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
         str_RecProbe.record("truncate")
+        if str_RecProbe.take_fail_truncate() {
+            fail std.sys.IoError { kind: std.sys.IoKind.Other { code: 5i32 }, path: "injected" }
+        }
         std.sys.Fs.truncate(fd, len)?
     }
     fn temp_seed(leaf: str) -> (i32, u64) { std.sys.Fs.temp_seed(leaf) }
@@ -227,7 +260,9 @@ priv layer str_RecFs: std.sys.Fs needs { std.sys.Fs, str_RecProbe } {
         if str_RecProbe.is_symlink(shown) {
             return std.sys.Stat { kind: std.sys.FileKind.Symlink, len: 0u64, modified: std.time.Timestamp { ns: 0 }, inode: 0u64 }
         }
-        std.sys.Fs.stat_os(path)?
+        let st = std.sys.Fs.stat_os(path)?
+        if str_RecProbe.is_skew_stat_fd() { st.inode = 1u64 }
+        st
     }
     fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Fs.stat_follow_os(path)? }
     fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { std.sys.Fs.exists_os(path)? }
@@ -651,6 +686,25 @@ test "str_list_and_delete_objects" {
 
                 assert store_delete_object(sh, h_sym)?
                 assert store_list_objects(sh)?.len() == 0u64
+            }
+        }
+    }
+}
+
+test "str_wal_toctou_and_rollback_corrupt" {
+    provide { str_RecProbeLive } {
+        provide { std.sys.Fs = std.sys.MemFs } {
+            provide { std.sys.Fs = str_RecFs } {
+                let sh: StoreHandle = store_init("/wal-sec")?
+                let off0: u64 = store_append_wal(sh, 0u64, b"ok")?
+                str_RecProbe.set_skew_stat_fd(true)
+                assert (try { let _ = store_append_wal(sh, 0u64, b"swap")?; false } catch { e => e == StoreError.Io })
+                assert (try { store_truncate_wal(sh, 0u64, 0u64)?; false } catch { e => e == StoreError.Io })
+                str_RecProbe.set_skew_stat_fd(false)
+                str_RecProbe.set_fail_write_partial(true)
+                str_RecProbe.set_fail_truncate(true)
+                assert (try { let _ = store_append_wal(sh, 0u64, b"boom")?; false } catch { e => e == StoreError.Corrupt })
+                assert off0 > 0u64
             }
         }
     }

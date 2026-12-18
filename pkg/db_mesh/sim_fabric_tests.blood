@@ -476,7 +476,7 @@ priv fn sft_check_unique_nonce(
 ) {
     assert pkt.len() >= db_crypto.NOISE_DGRAM_HEADER_LEN
     let pid: u8 = pkt[0u64]
-    let counter: u64 = ms_read_u64_le(pkt, 1u64)
+    let counter: u64 = std.bytes.load_u64_le(pkt, 1u64)
     if pid == db_crypto.NOISE_PATH_DIRECT {
         for i: u64 in 0..seen_direct.len() {
             assert seen_direct[i] != counter
@@ -831,7 +831,7 @@ test "sft_path_selector_verified_pong_ticks_and_session" {
     sa.selector.active = PathKind.Relay
     let lim_pkt: [u8; 25] = [0u8; 25]
     lim_pkt[0u64] = db_crypto.NOISE_PATH_RELAY
-    ms_write_u64_le(mut lim_pkt, 1u64, 0xffff_ffff_ffff_ffffu64)
+    std.bytes.store_u64_le_slice(mut lim_pkt, 1u64, 0xffff_ffff_ffff_ffffu64)
     assert (try { let _ = msess_recv(mut sb, PathKind.Relay, b"", lim_pkt)?; false } catch { e => e == MeshError.MessageLimit })
     ps_add_candidate(mut sa.selector, ep)
     ps_record_ping(mut sa.selector, sft_a12(5u8), ep, 10u64)

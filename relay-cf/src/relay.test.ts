@@ -8,14 +8,11 @@ import {
   checkSortedChunkOverlap,
 } from "./blind_do";
 import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay } from "./index";
-import {
-  RelayRoomDO,
-  decodeRelayPeers,
-  encodeRelayFwd,
-  encodeRelayReg,
-} from "./relay_do";
+import { RELAY_FWD_HDR_LEN, RELAY_REG_LEN, RelayRoomDO } from "./relay_do";
 import {
   TAG_RELAY_FWD,
+  TAG_RELAY_PEERS,
+  TAG_RELAY_REG,
   U64_MAX,
   WS_CLOSE_POLICY,
   WS_CLOSE_THROTTLE,
@@ -29,16 +26,54 @@ import {
   parseJsonBigInt,
   parseU64,
   readU32LE,
-  readU64LE,
   textDecoder,
   textEncoder,
   toBytes,
+  writeU32LE,
   type BlindEnv,
   type BlindStateLike,
   type R2BucketLike,
   type RelayStateLike,
   type SqlStorageLike,
 } from "./shared";
+
+interface RelayPeersFrame {
+  selfId: number;
+  peers: number[];
+}
+
+function encodeRelayReg(routeId: Uint8Array, peerId = 0): Uint8Array {
+  const out = new Uint8Array(RELAY_REG_LEN);
+  out[0] = TAG_RELAY_REG;
+  out.set(routeId.subarray(0, 32), 1);
+  writeU32LE(out, 33, peerId >>> 0);
+  return out;
+}
+
+function encodeRelayFwd(routeId: Uint8Array, dstId: number, srcId: number, inner: Uint8Array): Uint8Array {
+  const out = new Uint8Array(RELAY_FWD_HDR_LEN + inner.length);
+  out[0] = TAG_RELAY_FWD;
+  out.set(routeId.subarray(0, 32), 1);
+  writeU32LE(out, 33, dstId >>> 0);
+  writeU32LE(out, 37, srcId >>> 0);
+  out.set(inner, RELAY_FWD_HDR_LEN);
+  return out;
+}
+
+function decodeRelayPeers(bytes: Uint8Array): RelayPeersFrame | null {
+  if (bytes.length < 6 || bytes[0] !== TAG_RELAY_PEERS) return null;
+  const count = bytes[5]!;
+  if (bytes.length !== 6 + count * 4) return null;
+  const peers: number[] = [];
+  for (let i = 0; i < count; i += 1) peers.push(readU32LE(bytes, 6 + i * 4));
+  return { selfId: readU32LE(bytes, 1), peers };
+}
+
+function readU64LE(src: Uint8Array, offset: number): bigint {
+  let v = 0n;
+  for (let i = 0; i < 8; i += 1) v |= BigInt(src[offset + i]!) << BigInt(i * 8);
+  return v;
+}
 
 class MockSocket {
   readyState = 1;
@@ -595,5 +630,23 @@ describe("BlindRouteDO", () => {
     expect(extra.attachmentCalls).toBe(0);
     expect(extra.binaryFrames()[0]![0]).toBe(WS_THROTTLE_PREFIX);
     expect(extra.closed[0]?.code).toBe(WS_CLOSE_THROTTLE);
+  });
+
+  test("small binary frames are rate-limited; oversized binary still closes 1009", async () => {
+    const { state, sockets } = makeBlindState();
+    const blind = new BlindRouteDO(state, {});
+    const { ws } = await openBlind(blind, sockets);
+    const tiny = new Uint8Array([1, 2, 3]).buffer;
+    for (let i = 0; i < 120; i += 1) await blind.webSocketMessage(ws as unknown as WebSocket, tiny);
+    expect(ws.lastJson().type).toBe("ERROR");
+    expect(ws.closed.length).toBe(0);
+    await blind.webSocketMessage(ws as unknown as WebSocket, tiny);
+    expect(ws.binaryFrames()[0]![0]).toBe(WS_THROTTLE_PREFIX);
+    expect(ws.closed[0]?.code).toBe(WS_CLOSE_THROTTLE);
+
+    const { ws: ws2 } = await openBlind(blind, sockets);
+    for (let i = 0; i < 120; i += 1) await blind.webSocketMessage(ws2 as unknown as WebSocket, tiny);
+    await blind.webSocketMessage(ws2 as unknown as WebSocket, new Uint8Array(WS_MAX_FRAME_PAYLOAD + 1).buffer);
+    expect(ws2.closed[0]?.code).toBe(WS_CLOSE_TOO_BIG);
   });
 });

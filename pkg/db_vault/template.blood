@@ -69,11 +69,7 @@ priv fn tpl_read_u8(mut r: tpl_Reader, src: [u8]) -> u8 fails { VaultError } {
 }
 
 priv fn tpl_read_u32_le(mut r: tpl_Reader, src: [u8]) -> u64 fails { VaultError } {
-    let at: u64 = tpl_take(mut r, 4u64)?
-    src[at].to_u64()
-        | (src[at + 1u64].to_u64() << 8u64)
-        | (src[at + 2u64].to_u64() << 16u64)
-        | (src[at + 3u64].to_u64() << 24u64)
+    std.bytes.load_u32_le(src, tpl_take(mut r, 4u64)?).to_u64()
 }
 
 priv fn tpl_read_str(mut r: tpl_Reader, src: [u8], max_len: u64) -> str fails { VaultError } {
@@ -97,10 +93,7 @@ priv fn tpl_read_bool(mut r: tpl_Reader, src: [u8]) -> bool fails { VaultError }
 
 priv fn tpl_push_u32_le(mut out: std.bytes.Bytes, v: u64) fails { VaultError } {
     if v > 0xffff_ffffu64 { fail .InvalidParam }
-    out.push_byte((v & 0xffu64).to_u8())
-    out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
-    out.push_byte(((v >> 16u64) & 0xffu64).to_u8())
-    out.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+    out.push_u32_le(v.to_u32())
 }
 
 priv fn tpl_push_str(mut out: std.bytes.Bytes, s: str) fails { VaultError } {
@@ -187,8 +180,7 @@ priv fn tpl_check_parts(id: str, name: str, fields: [TemplateFieldSpec]) -> bool
 }
 
 priv fn tpl_is_builtin_id(id: str) -> bool {
-    let bs: Vec<Template> = tpl_builtins()
-    tpl_has_id(bs.view_of(), id)
+    id == "login" || id == "credit_card" || id == "api_credential" || id == "ssh_key"
 }
 
 priv fn tpl_has_id(src: [Template], id: str) -> bool {

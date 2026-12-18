@@ -12,6 +12,29 @@ priv fn io_make_mvr(device: db_vault.DeviceId, text: str) -> db_vault.Mvr fails 
     mvr
 }
 
+priv fn io_apply_mvr(mut mvr: db_vault.Mvr, device: db_vault.DeviceId, text: str) fails { CliError } {
+    let observed = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let trusted = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let next_ctx = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let dot = try { db_vault.dvv_next_dot(mut next_ctx, device)? } catch { _ => fail .Vault }
+    let val: Vec<u8> = hx_str_to_vec(text)
+    defer hx_wipe_vec_mut(mut val)
+    try { db_vault.mvr_apply_bounded(mut mvr, dot, val, observed, trusted)? } catch { _ => fail .Vault }
+}
+
+priv fn io_seal_put_payload(
+    u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32], item_id: [u8; 16],
+    nonce_ov: [u8; 24], nonce_dt: [u8; 24], overview: db_vault.ItemOverview, detail: db_vault.ItemDetail,
+) -> Vec<u8> fails { CliError } {
+    let sealed_ov: Vec<u8> = try {
+        db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, overview)?
+    } catch { _ => fail .Vault }
+    let sealed_dt: Vec<u8> = try {
+        db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
+    } catch { _ => fail .Vault }
+    rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
+}
+
 priv fn io_update_mvr_bounded(
     mut mvr: db_vault.Mvr,
     device: db_vault.DeviceId,
@@ -23,13 +46,7 @@ priv fn io_update_mvr_bounded(
         std.sys.Stdio.eprintln("conflict: field '$field_name' has concurrent values; inspect with 'get' and pass --resolve to overwrite")
         fail .Vault
     }
-    let observed = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
-    let trusted = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
-    let next_ctx = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
-    let dot = try { db_vault.dvv_next_dot(mut next_ctx, device)? } catch { _ => fail .Vault }
-    let val: Vec<u8> = hx_str_to_vec(text)
-    defer hx_wipe_vec_mut(mut val)
-    try { db_vault.mvr_apply_bounded(mut mvr, dot, val, observed, trusted)? } catch { _ => fail .Vault }
+    io_apply_mvr(mut mvr, device, text)?
 }
 
 priv fn io_set_field_bounded(
@@ -193,13 +210,7 @@ pub fn io_add(
         tags: tags,
         updated_at: hx_now_secs(),
     }
-    let sealed_ov: Vec<u8> = try {
-        db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, overview)?
-    } catch { _ => fail .Vault }
-    let sealed_dt: Vec<u8> = try {
-        db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
-    } catch { _ => fail .Vault }
-    let payload: Vec<u8> = rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
+    let payload: Vec<u8> = io_seal_put_payload(u, k_ov, k_dt, item_id, nonce_ov, nonce_dt, overview, detail)?
 
     let lock_fd = vo_lock_vault(sh)?
     {
@@ -396,13 +407,7 @@ pub fn io_edit(
         let nonce_ov = hx_copy_24(rv, 0u64)
         let nonce_dt = hx_copy_24(rv, 24u64)
         let env_nonce = hx_copy_24(rv, 48u64)
-        let sealed_ov: Vec<u8> = try {
-            db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, updated_ov)?
-        } catch { _ => fail .Vault }
-        let sealed_dt: Vec<u8> = try {
-            db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
-        } catch { _ => fail .Vault }
-        let payload: Vec<u8> = rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
+        let payload: Vec<u8> = io_seal_put_payload(u, k_ov, k_dt, item_id, nonce_ov, nonce_dt, updated_ov, detail)?
         rp_append_delta(
             sh,
             u.bootstrap,

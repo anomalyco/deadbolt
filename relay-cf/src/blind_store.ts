@@ -512,11 +512,11 @@ export class BlindStore {
   }
 
   private usedBytes(): number {
-    return this.querySum("SELECT COALESCE(SUM(size + 64), 0) AS v FROM blobs");
+    return this.querySum("SELECT COALESCE(SUM(size + ?), 0) AS v FROM blobs", BLOB_OVERHEAD);
   }
 
   private pinnedBytes(): number {
-    return this.querySum("SELECT COALESCE(SUM(size + 64), 0) AS v FROM blobs WHERE pinned = 1");
+    return this.querySum("SELECT COALESCE(SUM(size + ?), 0) AS v FROM blobs WHERE pinned = 1", BLOB_OVERHEAD);
   }
 
   private blobCount(): number {
@@ -529,8 +529,8 @@ export class BlindStore {
 
   private inflightBytes(excludeHash?: string): number {
     return excludeHash !== undefined
-      ? this.querySum("SELECT COALESCE(SUM(received + 64), 0) AS v FROM inflight WHERE hash != ?", excludeHash)
-      : this.querySum("SELECT COALESCE(SUM(received + 64), 0) AS v FROM inflight");
+      ? this.querySum("SELECT COALESCE(SUM(received + ?), 0) AS v FROM inflight WHERE hash != ?", BLOB_OVERHEAD, excludeHash)
+      : this.querySum("SELECT COALESCE(SUM(received + ?), 0) AS v FROM inflight", BLOB_OVERHEAD);
   }
 
   private planEviction(avail: number, extraCount: number, msgSeq?: bigint): EvictRow[] {

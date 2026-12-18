@@ -8,7 +8,6 @@ priv const BO_MAX_JSON_FIELDS: u64 = 128u64
 priv const BO_MAX_BINDINGS: u64 = 4096u64
 priv const BO_MAX_TTL_SECS: u64 = 3600u64
 priv const BO_MAX_USES: u64 = 100u64
-priv const BO_U64_MAX: u64 = 18_446_744_073_709_551_615u64
 priv const BO_SIGN_KEY_DOMAIN: str = "deadbolt.v1.mcp-sign"
 priv const BO_MCP_PROTOCOL: str = "2024-11-05"
 
@@ -306,7 +305,7 @@ priv fn bo_tool_issue_handle(
     let now: u64 = hx_now_secs()
     if srv.bindings.len() >= BO_MAX_BINDINGS { bo_prune_bindings(mut srv, now) }
     if srv.bindings.len() >= BO_MAX_BINDINGS { return bo_rpc_ok(id_raw, bo_tool_err("audit_full")) }
-    let expires_at: u64 = if ttl_secs > BO_U64_MAX - now { BO_U64_MAX } else { now + ttl_secs }
+    let expires_at: u64 = if ttl_secs > std.u64.MAX - now { std.u64.MAX } else { now + ttl_secs }
     let rnd_v: Vec<u8> = hx_rand_bytes(16u64) ?? return bo_rpc_ok(id_raw, bo_tool_err("io_error"))
     let rnd = std.bytes.Bytes.from_vec(move rnd_v)
     defer rnd.zeroize()

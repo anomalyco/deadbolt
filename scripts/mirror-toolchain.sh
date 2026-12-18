@@ -16,7 +16,7 @@ SHORT="${BLOOD_REV:0:8}"
 VER="${BLOOD_TAG#v}"
 TAG="toolchain-$BLOOD_TAG-$SHORT"
 PKGS_TAR="blood-pkgs-$VER-$SHORT.tar.gz"
-PKGS=(pkg/tls pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui pkg/ui_kit)
+PKGS=("${BLOOD_PKGS[@]}")
 
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT

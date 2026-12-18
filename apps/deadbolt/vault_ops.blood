@@ -177,7 +177,7 @@ pub fn vo_derive_unlock_key(
             password,
             salt,
             secret_key,
-            b"deadbolt.v1.unlock-key-2skd",
+            VO_UNLOCK_DOMAIN,
             32u64,
         )?
     } catch { _ => fail .Corrupt }
@@ -202,7 +202,7 @@ priv fn vo_seal_bootstrap_secrets(
     sealed
 }
 
-pub fn vo_build_bootstrap_bytes(
+priv fn vo_seal_bootstrap_with_key(
     vault_id: db_vault.VaultId,
     device_id: db_vault.DeviceId,
     genesis_epoch_id: db_vault.EpochId,
@@ -218,8 +218,7 @@ pub fn vo_build_bootstrap_bytes(
     salt: [u8; 16],
     kdf: db_crypto.Argon2Params,
     nonce24: [u8; 24],
-    password: [u8],
-    secret_key: [u8; 32],
+    mut k_unlock: [u8; 32],
     dev_ed_seed: [u8; 32],
     dev_kem_sk: [u8; 32],
     dev_noise_sk: [u8; 32],
@@ -260,14 +259,61 @@ pub fn vo_build_bootstrap_bytes(
         plain.push_bytes(hist_keys[idx].0.bytes)
         plain.push_bytes(hist_keys[idx].1)
     }
-    let k_unlock = vo_derive_unlock_key(password, salt, kdf, secret_key)?
-    defer db_crypto.wipe_bytes(mut k_unlock)
     let sealed = vo_seal_bootstrap_secrets(mut k_unlock, nonce24, hdr.view_of(), plain.view_of())?
     let file_buf = std.bytes.Bytes.with_capacity(hdr.len() + 4u64 + sealed.len())
     file_buf.push_bytes(hdr.view_of())
     hx_push_u32_le(mut file_buf, sealed.len().to_u32())
     file_buf.push_bytes(sealed.view_of())
     file_buf.into_vec()
+}
+
+pub fn vo_build_bootstrap_bytes(
+    vault_id: db_vault.VaultId, device_id: db_vault.DeviceId,
+    genesis_epoch_id: db_vault.EpochId, genesis_manifest_hash: db_vault.BlobHash,
+    current_epoch_id: db_vault.EpochId, current_manifest_hash: db_vault.BlobHash,
+    chain_hashes: [db_vault.BlobHash], rec_key_id: [u8; 16], recovery_pk: [u8; 32],
+    device_ed_pk: [u8; 32], device_kem_pk: [u8; 32], device_noise_pk: [u8; 32],
+    salt: [u8; 16], kdf: db_crypto.Argon2Params, nonce24: [u8; 24],
+    password: [u8], secret_key: [u8; 32], dev_ed_seed: [u8; 32], dev_kem_sk: [u8; 32],
+    dev_noise_sk: [u8; 32], k_epoch: [u8; 32], genesis_nonce: [u8; 32],
+    hist_keys: [(db_vault.EpochId, [u8; 32])],
+) -> Vec<u8> fails { CliError } {
+    let k_unlock = vo_derive_unlock_key(password, salt, kdf, secret_key)?
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    vo_seal_bootstrap_with_key(
+        vault_id, device_id, genesis_epoch_id, genesis_manifest_hash,
+        current_epoch_id, current_manifest_hash, chain_hashes, rec_key_id, recovery_pk,
+        device_ed_pk, device_kem_pk, device_noise_pk, salt, kdf, nonce24, mut k_unlock,
+        dev_ed_seed, dev_kem_sk, dev_noise_sk, k_epoch, genesis_nonce, hist_keys,
+    )?
+}
+
+priv fn vo_reseal_bootstrap_with_key(
+    boot: Bootstrap, u: UnlockedVault, new_eid: db_vault.EpochId,
+    child_hash: db_vault.BlobHash, k_next: [u8; 32], mut k_unlock: [u8; 32],
+) -> Vec<u8> needs { std.sys.Random } fails { CliError } {
+    let chain_hashes: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(boot.epoch_chain_hashes.len() + 1u64)
+    for h in boot.epoch_chain_hashes { chain_hashes.push(h) }
+    chain_hashes.push(child_hash)
+    let rnd24 = std.bytes.Bytes.from_vec(hx_rand_bytes(24u64)?)
+    defer rnd24.zeroize()
+    let nonce24 = hx_copy_24(rnd24.view_of(), 0u64)
+    vo_seal_bootstrap_with_key(
+        boot.vault_id, boot.device_id, boot.genesis_epoch_id, boot.genesis_manifest_hash,
+        new_eid, child_hash, chain_hashes.view_of(), boot.recovery_key_id, boot.recovery_pk,
+        boot.device_ed_pk, boot.device_kem_pk, boot.device_noise_pk, boot.salt, boot.kdf,
+        nonce24, mut k_unlock, u.ed_seed, u.kem_sk, u.noise_sk, k_next, u.genesis_nonce,
+        u.epoch_keys.view_of(),
+    )?
+}
+
+priv fn vo_reseal_bootstrap(
+    boot: Bootstrap, u: UnlockedVault, new_eid: db_vault.EpochId,
+    child_hash: db_vault.BlobHash, k_next: [u8; 32], pw: [u8], sk: [u8; 32],
+) -> Vec<u8> needs { std.sys.Random } fails { CliError } {
+    let k_unlock = vo_derive_unlock_key(pw, boot.salt, boot.kdf, sk)?
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    vo_reseal_bootstrap_with_key(boot, u, new_eid, child_hash, k_next, mut k_unlock)?
 }
 
 pub fn vo_init(

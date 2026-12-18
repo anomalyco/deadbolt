@@ -602,4 +602,49 @@ describe("Wave 6B encrypted sync transfer, CRDT merge, and popup generator/TOTP"
       coordA.clearPending("done");
       coordB.clearPending("done");
     }
-  });});
+  });
+
+  test("device_remove evicts route key and rejects peer; reset_vault clears keys; relay_disconnect rejects pending", async () => {
+    const route = "ee".repeat(32);
+    const inbox = new Map<number, (data: ArrayBuffer) => void>();
+    const repliesFromB: Uint8Array[] = [];
+    const peerA = makeLoopbackPeer(1, route, inbox);
+    const peerB = makeLoopbackPeer(2, route, inbox, {
+      onSend: (pkt) => { repliesFromB.push(new Uint8Array(pkt.inner)); return pkt.inner; },
+    });
+    expect((await peerA.handle({ type: "init", password: "pw-a", fastKdf: true })).ok).toBe(true);
+    expect((await peerB.handle({ type: "init", password: "pw-b", fastKdf: true })).ok).toBe(true);
+    peerA.connectRelay("wss://relay.example/ws", route);
+    peerB.connectRelay("wss://relay.example/ws", route);
+
+    const code = "CD45.able-acid-actor-adapt-admit";
+    const [pairB, pairA] = await Promise.all([
+      peerB.sync.pairByCode(code, "00000001", { role: "responder", label: "A", timeoutMs: 3000 }),
+      peerA.sync.pairByCode(code, "00000002", { role: "initiator", label: "B", timeoutMs: 3000 }),
+    ]);
+    expect(peerB.sync.getRouteKey("00000001")).toBe(pairA.routeKeyHex);
+
+    const rm = await peerB.handle({ type: "device_remove", id: pairB.device.id });
+    expect(rm.ok).toBe(true);
+    expect(peerB.sync.getRouteKey("00000001")).toBeUndefined();
+    const syncNow = await peerB.handle({ type: "sync_now", peerIdHex: "00000001" });
+    expect(syncNow.ok).toBe(false);
+    expect(String(syncNow.error)).toContain("no derived session key");
+
+    repliesFromB.length = 0;
+    await expect(peerA.sync.syncWithPeer("00000002", pairA.routeKeyHex, [], 150)).rejects.toThrow("sync timed out");
+    expect(repliesFromB.length).toBe(0);
+
+    peerA.sync.removeRouteKey(pairA.device.roomIdHex);
+    expect(peerA.sync.getRouteKey("00000002")).toBeUndefined();
+
+    peerA.sync.setRouteKey("00000003", "12".repeat(32));
+    expect((await peerA.handle({ type: "reset_vault" })).ok).toBe(true);
+    expect(peerA.sync.getRouteKey("00000003")).toBeUndefined();
+
+    const pending = peerB.sync.pairByCode(code, "", { role: "responder", timeoutMs: 5000 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await peerB.handle({ type: "relay_disconnect" })).ok).toBe(true);
+    await expect(pending).rejects.toThrow("disconnected");
+  });
+});

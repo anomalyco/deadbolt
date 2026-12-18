@@ -29,22 +29,11 @@ priv fn hd_read_u8(mut r: hd_Reader, src: [u8]) -> u8 fails { StoreError } {
 }
 
 priv fn hd_read_u32_le(mut r: hd_Reader, src: [u8]) -> u64 fails { StoreError } {
-    let at: u64 = hd_take(mut r, 4)?
-    src[at].to_u64()
-        | (src[at + 1u64].to_u64() << 8)
-        | (src[at + 2u64].to_u64() << 16)
-        | (src[at + 3u64].to_u64() << 24)
+    std.bytes.load_u32_le(src, hd_take(mut r, 4)?).to_u64()
 }
 
 priv fn hd_read_u64_le(mut r: hd_Reader, src: [u8]) -> u64 fails { StoreError } {
-    let at: u64 = hd_take(mut r, 8)?
-    let v: u64 = 0
-    let i: u64 = 0
-    while i < 8u64 {
-        v = v | (src[at + i].to_u64() << (i * 8u64))
-        i += 1u64
-    }
-    v
+    std.bytes.load_u64_le(src, hd_take(mut r, 8)?)
 }
 
 priv fn hd_read_array32(mut r: hd_Reader, src: [u8]) -> [u8; 32] fails { StoreError } {
@@ -70,13 +59,8 @@ priv fn hd_read_array64(mut r: hd_Reader, src: [u8]) -> [u8; 64] fails { StoreEr
 }
 
 priv fn hd_push_u32_le(mut out: std.bytes.Bytes, v: u64) fails { StoreError } {
-    if v > 0xffff_ffffu64 {
-        fail .InvalidParam
-    }
-    out.push_byte((v & 0xffu64).to_u8())
-    out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
-    out.push_byte(((v >> 16u64) & 0xffu64).to_u8())
-    out.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+    if v > 0xffff_ffffu64 { fail .InvalidParam }
+    out.push_u32_le(v.to_u32())
 }
 
 priv fn hd_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {

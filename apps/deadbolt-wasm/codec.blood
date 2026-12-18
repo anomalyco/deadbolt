@@ -234,14 +234,13 @@ pub fn dbw_read_lp_str(src: [u8], mut pos: u64) -> str fails { DbwErr } {
 pub fn dbw_parse_u64(s: str) -> u64 fails { DbwErr } {
     let n: u64 = s.len()
     if n == 0u64 { fail .InvalidInput }
-    let max: u64 = 18_446_744_073_709_551_615u64
     let val: u64 = 0u64
     let i: u64 = 0u64
     while i < n {
         let b: u8 = s.byte(i)
         if b < 48u8 || b > 57u8 { fail .InvalidInput }
         let d: u64 = (b - 48u8).to_u64()
-        if val > (max - d) / 10u64 { fail .InvalidInput }
+        if val > (std.u64.MAX - d) / 10u64 { fail .InvalidInput }
         val = val * 10u64 + d
         i += 1u64
     }

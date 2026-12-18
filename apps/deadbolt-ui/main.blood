@@ -227,6 +227,12 @@ priv fn dui_delete_selected_item(mut s: AppState) {
     s.status_toast = "Deleted $title"
 }
 
+fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
+    s.revoke_idx = .None
+    s.delete_armed = false
+    if close_menu { s.vault_menu_open = false }
+}
+
 fn dui_clear_modal(mut s: AppState) {
     dui_clear_item_form(mut s)
     s.pair_preview = ""
@@ -282,14 +288,11 @@ impl ui.slab.App<Msg> for AppState {
         match msg {
             Msg.SelectSection { section } => {
                 if section != s.section { dui_hide_all_secrets(mut s) }
-                s.revoke_idx = .None
-                s.delete_armed = false
+                dui_clear_overlays(mut s, true)
                 s.section = section
-                s.vault_menu_open = false
             }
             Msg.ToggleVaultMenu => {
-                s.revoke_idx = .None
-                s.delete_armed = false
+                dui_clear_overlays(mut s, false)
                 s.vault_menu_open = !s.vault_menu_open
             }
             Msg.PickVault { idx } => {
@@ -329,12 +332,14 @@ impl ui.slab.App<Msg> for AppState {
                     s.items = move fresh.items
                     s.details = move fresh.details
                     s.devices = move fresh.devices
+                    s.pair_uri_display = move fresh.pair_uri_display
+                    s.pair_code_display = move fresh.pair_code_display
+                    s.pair_sas_display = move fresh.pair_sas_display
                     if s.approval is .None { s.approval = move fresh.approval }
                     s.selected_item = 0u64
                     dui_sync_selected_detail(mut s)
                     s.locked = false
                     s.unlock_error = ""
-                    if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].locked = false }
                     s.status_toast = ""
                     dui_push_activity(mut s, "Vault", "Unlocked ${dui_active_vault_name(s)}", true)
                 } else {
@@ -357,8 +362,7 @@ impl ui.slab.App<Msg> for AppState {
             .WindowBlur => {
                 dui_hide_all_secrets(mut s)
                 s.pending_caret = .None
-                s.revoke_idx = .None
-                s.delete_armed = false
+                dui_clear_overlays(mut s, false)
             }
             Msg.SearchChanged { change } => {
                 let _ = s.search_field.apply_change(change)
@@ -368,9 +372,7 @@ impl ui.slab.App<Msg> for AppState {
                 if s.locked { return .None }
                 s.focus_search = s.section != .Items || s.vault_menu_open
                 s.section = .Items
-                s.revoke_idx = .None
-                s.delete_armed = false
-                s.vault_menu_open = false
+                dui_clear_overlays(mut s, true)
                 return .One(.Focus(dui_search_key()))
             }
             .Escape => dui_escape(mut s)
@@ -396,9 +398,7 @@ impl ui.slab.App<Msg> for AppState {
                 dui_hide_all_secrets(mut s)
                 s.status_toast = ""
                 s.toast_until_ns = 0
-                s.vault_menu_open = false
-                s.revoke_idx = .None
-                s.delete_armed = false
+                dui_clear_overlays(mut s, true)
                 s.modal_error = ""
                 if modal == .NewItem {
                     dui_clear_item_form(mut s)
@@ -412,8 +412,7 @@ impl ui.slab.App<Msg> for AppState {
             }
             Msg.OpenEditItem => {
                 if !s.locked && s.detail is .Some(_) {
-                    s.revoke_idx = .None
-                    s.delete_armed = false
+                    dui_clear_overlays(mut s, false)
                     dui_hide_all_secrets(mut s)
                     dui_open_edit_item(mut s)
                 }
@@ -465,13 +464,12 @@ impl ui.slab.App<Msg> for AppState {
             .CancelRevoke => { s.revoke_idx = .None }
             .ConfirmRevoke { idx } => dui_confirm_revoke(mut s, idx)
             Msg.PickApprovalMatch { idx } => {
-                if s.approval is .Some(ap) && idx < ap.matches.len() {
-                    let next = ApprovalPrompt {
-                        req_id: ap.req_id.clone(), requester_fp: ap.requester_fp.clone(),
-                        requester_name: ap.requester_name.clone(), query: ap.query.clone(),
-                        reason: ap.reason.clone(), matches: ap.matches.clone(), picked_idx: idx,
-                    }
-                    s.approval = .Some(move next)
+                let prev = move s.approval
+                s.approval = .None
+                if prev is .Some(ap) {
+                    let cur = move ap
+                    if idx < cur.matches.len() { cur.picked_idx = idx }
+                    s.approval = .Some(move cur)
                 }
             }
             Msg.ApproveRequest => dui_resolve_approval(mut s, true),

@@ -199,7 +199,7 @@ pub fn hx_parse_u64(s: str) -> u64 fails { CliError } {
     if n == 0u64 {
         fail .Usage
     }
-    let max: u64 = 18_446_744_073_709_551_615u64
+    let max: u64 = std.u64.MAX
     let val: u64 = 0u64
     let i: u64 = 0u64
     while i < n {

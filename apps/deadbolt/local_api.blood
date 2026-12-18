@@ -30,19 +30,6 @@ pub struct LaVaultEntry { name: str, path: str, is_active: bool }
 
 // --- internal helpers ---
 
-priv fn la_is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
-
-priv fn la_trim_ws(s: str) -> str {
-    let start: u64 = 0u64
-    let end: u64 = s.len()
-    while start < end && la_is_ws(s.byte(start)) { start += 1u64 }
-    while end > start && la_is_ws(s.byte(end - 1u64)) { end -= 1u64 }
-    let seg: view str = s[start..end]
-    let out: str = ""
-    out.push(seg)
-    out
-}
-
 priv fn la_role_label(role: db_vault.MemberRole) -> str {
     match role {
         db_vault.MemberRole.RecoveryRoot => "Recovery Root",
@@ -121,13 +108,7 @@ priv fn la_mvr_first(mvr: db_vault.Mvr) -> str fails { CliError } {
 priv fn la_update_mvr(mut mvr: db_vault.Mvr, device: db_vault.DeviceId, text: str) fails { CliError } {
     if mvr.entries.len() > 1u64 { fail .Vault }
     if mvr.entries.len() == 1u64 && io_read_mvr_at(mvr, 0u64)? == text { return () }
-    let observed = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
-    let trusted = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
-    let next_ctx = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
-    let dot = try { db_vault.dvv_next_dot(mut next_ctx, device)? } catch { _ => fail .Vault }
-    let val: Vec<u8> = hx_str_to_vec(text)
-    defer hx_wipe_vec_mut(mut val)
-    try { db_vault.mvr_apply_bounded(mut mvr, dot, val, observed, trusted)? } catch { _ => fail .Vault }
+    io_apply_mvr(mut mvr, device, text)?
 }
 
 priv fn la_set_field(mut detail: db_vault.ItemDetail, device: db_vault.DeviceId, name: str, text: str) fails { CliError } {
@@ -138,19 +119,6 @@ priv fn la_set_field(mut detail: db_vault.ItemDetail, device: db_vault.DeviceId,
         }
     }
     detail.fields.push(db_vault.SecretField { name: name.clone(), value: io_make_mvr(device, text)? })
-}
-
-priv fn la_seal_put_payload(
-    u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32], item_id: [u8; 16],
-    nonce_ov: [u8; 24], nonce_dt: [u8; 24], overview: db_vault.ItemOverview, detail: db_vault.ItemDetail,
-) -> Vec<u8> fails { CliError } {
-    let sealed_ov: Vec<u8> = try {
-        db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, overview)?
-    } catch { _ => fail .Vault }
-    let sealed_dt: Vec<u8> = try {
-        db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
-    } catch { _ => fail .Vault }
-    rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
 }
 
 // --- public API ---
@@ -204,7 +172,7 @@ pub fn la_probe_vault(vault_dir: str) -> (Vec<LaDevice>, u64) needs { std.sys.Fs
 pub fn la_unlock(vault_dir: str, password: str, secret_key_hex: str) -> LaSession needs { std.sys.Fs } fails { CliError } {
     if password.len() == 0u64 { fail .Auth }
     let sh = vo_store_handle(vault_dir)?
-    let sk: [u8; 32] = try { hx_decode_32(la_trim_ws(secret_key_hex))? } catch { _ => fail .Auth }
+    let sk: [u8; 32] = try { hx_decode_32(aks_trim_ws(secret_key_hex))? } catch { _ => fail .Auth }
     defer db_crypto.wipe_bytes(mut sk)
     let pw: Vec<u8> = hx_str_to_vec(password)
     let u: UnlockedVault = vo_unlock(sh.root, move pw, sk)?
@@ -257,7 +225,7 @@ pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fa
 
 /// Decrypts and merges one item's detail fields, wiping intermediate `ItemDetail` bytes.
 pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs } fails { CliError } {
-    let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
     let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
@@ -315,7 +283,7 @@ pub fn la_add_item(
         subtitle: if la_totp_uri(username) { "" } else { username.clone() }, origins: origins, favorite: false, trashed: false,
         deleted: false, tags: tags, updated_at: hx_now_secs(),
     }
-    let payload = la_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail)?
+    let payload = io_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail)?
 
     let lock_fd = vo_lock_vault(sh)?
     {
@@ -338,7 +306,7 @@ pub fn la_edit_item(
     sess: LaSession, id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str,
 ) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
-    let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
     defer db_crypto.wipe_bytes(mut k_ov)
@@ -382,7 +350,7 @@ pub fn la_edit_item(
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()
         let rv: [u8] = rnd.view_of()
-        let payload = la_seal_put_payload(
+        let payload = io_seal_put_payload(
             u, k_ov, k_dt, item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), updated_ov, detail,
         )?
         rp_append_delta(
@@ -397,7 +365,7 @@ pub fn la_edit_item(
 /// Appends an encrypted tombstone delta deleting `id_hex` under the exclusive vault lock.
 pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
-    let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
     defer db_crypto.wipe_bytes(mut k_ov)
@@ -454,90 +422,21 @@ priv fn la_has_peer(u: UnlockedVault) -> bool {
     admin && peer
 }
 
-/// Derive a child exactly as in dv_revoke_device. An inactive device gets
-/// neither a wrap nor a route to the new key through the handoff.
-priv fn la_revoked_child(
-    u: UnlockedVault, target: db_vault.DeviceId, next: [u8; 32],
-) -> (db_vault.EpochManifest, db_vault.EpochId) needs { std.sys.Random } fails { CliError } {
-    if target == u.bootstrap.device_id { fail .Usage }
-    let members = u.manifest.members.clone()
-    let found = false
-    for member in mut members {
-        if member.device_id == target {
-            if !member.active || member.role is .RecoveryRoot { fail .Auth }
-            member.active = false
-            found = true
-        }
-    }
-    if !found { fail .NotFound }
-    if !la_has_peer(u) { fail .Auth }
-    if u.manifest.seq == DV_U64_MAX { fail .Corrupt }
-    let child = db_vault.EpochManifest {
-        version: db_vault.VAULT_VERSION, vault_id: u.bootstrap.vault_id,
-        genesis_nonce: u.genesis_nonce, seq: u.manifest.seq + 1,
-        parents: [u.bootstrap.current_epoch_id], members: move members,
-        key_cmt: db_vault.epoch_key_commitment(next) catch { _ => fail .Vault },
-        wrapped_keys: [], signer: u.bootstrap.device_id, sig: [0u8; 64],
-    }
-    let eid = db_vault.epoch_id(child) catch { _ => fail .Vault }
-    for m in child.members {
-        if !m.active { continue }
-        let ikm = nc_rand_32()?
-        defer db_crypto.wipe_bytes(mut ikm)
-        let wrapped = db_vault.epoch_wrap_key_x25519(
-            child.vault_id, eid, m.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT,
-            m.kem_lr_pk, next, ikm,
-        ) catch { _ => fail .Vault }
-        child.wrapped_keys.push(wrapped)
-    }
-    db_vault.epoch_sign(mut child, u.ed_seed) catch { _ => fail .Vault }
-    db_vault.epoch_verify_child(child, u.manifest) catch { _ => fail .Vault }
-    (move child, eid)
-}
-
 /// Same DBBT plaintext as vo_build_bootstrap_bytes, with the previous
 /// current key retained as the first historical entry.
 priv fn la_reseal(
     sess: LaSession, mut b: Bootstrap, eid: db_vault.EpochId,
     hash: db_vault.BlobHash, next: [u8; 32],
 ) -> std.bytes.Bytes needs { std.sys.Random } fails { CliError } {
-    let u = sess.unlocked
-    let n = u.epoch_keys.len()
     if sess.bootstrap_key.len() != 32 { fail .Auth }
-    if n > VO_BOOTSTRAP_MAX_HIST { fail .Corrupt }
-    b.current_epoch_id = eid
-    b.current_manifest_hash = hash
-    b.epoch_chain_hashes.push(hash)
-    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(24)?)
-    defer rnd.zeroize()
-    b.nonce24 = hx_copy_24(rnd.view_of(), 0)
-    let header = bt_build_header(
-        b.vault_id, b.device_id, b.genesis_epoch_id, b.genesis_manifest_hash,
-        eid, hash, b.epoch_chain_hashes.view_of(), b.recovery_key_id, b.recovery_pk,
-        b.device_ed_pk, b.device_kem_pk, b.device_noise_pk, b.salt, b.kdf, b.nonce24,
-    )?
-    let plain = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_MIN_PLAIN_LEN + n * VO_BOOTSTRAP_HIST_ENTRY_LEN)
-    defer plain.zeroize()
-    plain.push_bytes(u.ed_seed)
-    plain.push_bytes(u.kem_sk)
-    plain.push_bytes(u.noise_sk)
-    plain.push_bytes(next)
-    plain.push_bytes(u.genesis_nonce)
-    plain.push_byte((n & 255).to_u8())
-    plain.push_byte((n >> 8).to_u8())
-    for pair in u.epoch_keys {
-        if pair.0 == eid { fail .Corrupt }
-        plain.push_bytes(pair.0.bytes)
-        plain.push_bytes(pair.1)
-    }
+    for pair in sess.unlocked.epoch_keys { if pair.0 == eid { fail .Corrupt } }
     let key = hx_copy_32(sess.bootstrap_key.view_of(), 0)
     defer db_crypto.wipe_bytes(mut key)
-    b.sealed_secrets = vo_seal_bootstrap_secrets(mut key, b.nonce24, header.view_of(), plain.view_of())?
-    b.header_aad = header.into_vec()
-    let file = std.bytes.Bytes.with_capacity(b.header_aad.len() + 4 + b.sealed_secrets.len())
-    file.push_bytes(b.header_aad.view_of())
-    hx_push_u32_le(mut file, b.sealed_secrets.len().to_u32())
-    file.push_bytes(b.sealed_secrets.view_of())
+    let file = std.bytes.Bytes.from_vec(
+        vo_reseal_bootstrap_with_key(b, sess.unlocked, eid, hash, next, mut key)?,
+    )
+    errdefer file.zeroize()
+    b = bt_decode_bootstrap(file.view_of())?
     file
 }
 
@@ -565,25 +464,15 @@ pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
             fail .Exists
         }
         let head = vo_load_head_in_epoch(sh, boot, sess.unlocked.manifest)?
-        if head.seq == DV_U64_MAX { fail .Corrupt }
+        if head.seq == std.u64.MAX { fail .Corrupt }
         let next = nc_rand_32()?
         defer db_crypto.wipe_bytes(mut next)
-        let (child, eid) = la_revoked_child(sess.unlocked, target, next)?
-        let raw = bt_encode_manifest(child)?
-        let digest = db_crypto.blake3_hash(raw.view_of()) catch { _ => fail .Crypto }
-        let hash = db_vault.BlobHash { bytes: digest }
-        let meta = db_sync.sync_derive_meta_key(sess.unlocked.k_epoch) catch { _ => fail .Crypto }
-        defer db_crypto.wipe_bytes(mut meta)
-        let (_, sealed) = nm_seal_meta(meta, NM_META_AAD_MANIFEST, raw.view_of())?
-        let hs = dv_load_handoff_store(sh)?
-        db_sync.ho_put(mut hs, boot.current_epoch_id, eid, sealed.view_of()) catch { e => fail dv_map_sync(e) }
+        let (child, eid) = dv_revoked_child(sess.unlocked, target, next)?
+        let (raw, hash) = dv_encode_manifest_hash(child)?
+        let hs = dv_stage_handoff(sh, sess.unlocked.k_epoch, boot.current_epoch_id, eid, raw.view_of())?
         let file = la_reseal(sess, mut boot, eid, hash, next)?
         defer file.zeroize()
-        head.seq += 1
-        head.signer = sess.unlocked.bootstrap.device_id
-        head.epoch_id = eid
-        head.sig = [0u8; 64]
-        db_store.head_sign(mut head, sess.unlocked.ed_seed) catch { e => fail hx_map_store_err(e) }
+        head = dv_bump_head_epoch(head, eid, sess.unlocked.bootstrap.device_id, sess.unlocked.ed_seed)?
 
         let put = db_store.store_put_object(sh, raw.view_of()) catch { e => fail hx_map_store_err(e) }
         if put != hash { fail .Crypto }

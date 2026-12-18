@@ -71,11 +71,13 @@ export class ExtensionController {
       wasm: () => this.wasm(),
       now,
       connectRelay: (url, route) => this.relay.connect(url, route),
-      disconnectRelay: (manual) => {
-        this.relay.disconnect(manual);
-        this.sync.clearPending("disconnected");
-      },
+      disconnectRelay: (manual) => this.disconnectRelay(manual),
       clearRelayError: () => this.relay.clearError(),
+      onDeviceRemoved: (d) => {
+        if (d.peerIdHex) this.sync.removeRouteKey(d.peerIdHex);
+        if (d.roomIdHex) this.sync.removeRouteKey(d.roomIdHex);
+      },
+      onVaultReset: () => this.sync.clearRouteKeys(),
     });
 
     this.sync = new SyncCoordinator({
@@ -112,7 +114,10 @@ export class ExtensionController {
   }
 
   connectRelay(url: string, routeIdHex: string): void { this.relay.connect(url, routeIdHex); }
-  disconnectRelay(manual: boolean): void { this.relay.disconnect(manual); }
+  disconnectRelay(manual: boolean): void {
+    this.relay.disconnect(manual);
+    this.sync.clearPending("disconnected");
+  }
 
   onAlarm(name: string): Promise<void> {
     return this.relay.onAlarm(name, async () => (await this.vault.loadState()).relayUrl);
@@ -171,7 +176,7 @@ export class ExtensionController {
         case "relay_connect": return await this.onRelayConnect();
         case "relay_disconnect":
           return await this.vault.withVaultLock(async () => {
-            this.relay.disconnect(true);
+            this.disconnectRelay(true);
             await this.vault.log("relay", "Disconnected from relay");
             return { ok: true };
           });

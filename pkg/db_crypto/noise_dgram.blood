@@ -67,20 +67,6 @@ priv fn ndg_new(send_key: [u8; 32], recv_key: [u8; 32], path_id: u8) -> NoiseDat
     }
 }
 
-priv fn ndg_write_u64_le(mut dst: [u8], at: u64, v: u64) {
-    for i: u64 in 0..8 {
-        dst[at + i] = ((v >> (i * 8).to_u32()) & 0xffu64).to_u8()
-    }
-}
-
-priv fn ndg_read_u64_le(src: [u8], at: u64) -> u64 {
-    let out: u64 = 0u64
-    for i: u64 in 0..8 {
-        out = out | (src[at + i].to_u64() << (i * 8).to_u32())
-    }
-    out
-}
-
 priv fn ndg_is_replayed(dg: NoiseDatagram, counter: u64) -> bool {
     if !dg.has_seen || counter > dg.max_seen {
         return false
@@ -186,7 +172,7 @@ pub fn noise_dgram_encrypt(
     }
     let hdr: [u8; 9] = [0u8; 9]
     hdr[0] = dg.path_id
-    ndg_write_u64_le(mut hdr, 1u64, dg.send_nonce)
+    std.bytes.store_u64_le_slice(mut hdr, 1u64, dg.send_nonce)
 
     let full_aad = std.bytes.Bytes.with_capacity(NOISE_DGRAM_HEADER_LEN + aad.len())
     full_aad.push_bytes(hdr)
@@ -224,7 +210,7 @@ pub fn noise_dgram_decrypt(
         fail .OutputTooLong
     }
     let pid = packet[0]
-    let counter = ndg_read_u64_le(packet, 1u64)
+    let counter = std.bytes.load_u64_le(packet, 1u64)
     if pid != dg.path_id {
         fail .BadTag
     }

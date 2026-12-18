@@ -1,7 +1,6 @@
 /// WAL-to-checkpoint-pack compaction (`compact`, prefix `cm_`).
 namespace deadbolt;
 
-priv const CM_U64_MAX: u64 = 18_446_744_073_709_551_615u64
 priv const CM_MAX_ORPHAN_PROBES: u64 = 64u64
 
 priv fn cm_try_reuse_pack(
@@ -9,44 +8,24 @@ priv fn cm_try_reuse_pack(
     packs_dir: str,
     want_digest: [u8; 32],
 ) -> bool needs { std.sys.Fs } fails { CliError } {
-    let os_path = std.path.OsPath.from_str(path)
-    let st = try { std.sys.Fs.stat_os(os_path.clone())? } catch { err => fail bt_map_io(err) }
-    if !(st.kind is std.sys.FileKind.File) { fail .Io }
-    if st.len > db_store.PACK_MAX_BYTES { return false }
-    let fd = try { std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)? } catch { err => fail bt_map_io(err) }
-    let matched: bool = false
-    let buf = std.bytes.Bytes.new()
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(path.clone(), db_store.PACK_MAX_BYTES)? }
+    } catch {
+        err => if err == CliError.Corrupt { Option.None } else { fail err }
+    }
+    let Option.Some { value: raw } = raw_opt else { return false }
+    let got = try { db_crypto.blake3_hash(raw.view_of())? } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(got, want_digest) { return false }
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Read, 0u32)?
+    } catch { err => fail bt_map_io(err) }
     {
         errdefer std.sys.Fs.close_quiet(move fd)
-        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
-        if !(st_fd.kind is std.sys.FileKind.File) { fail .Io }
-        if st.inode != 0u64 && st_fd.inode != 0u64 && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
-            fail .Io
-        }
-        let oversized: bool = st_fd.len > db_store.PACK_MAX_BYTES
-        if !oversized {
-            loop {
-                let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { err => fail bt_map_io(err) }
-                if buf.len() > db_store.PACK_MAX_BYTES {
-                    oversized = true
-                    break
-                }
-                if n == 0u64 { break }
-            }
-        }
-        if !oversized {
-            let got = try { db_crypto.blake3_hash(buf.view_of())? } catch { _ => fail .Crypto }
-            if db_crypto.ct_eq(got, want_digest) {
-                try { std.sys.Fs.sync(fd, std.os.SyncMode.Stable)? } catch { err => fail bt_map_io(err) }
-                matched = true
-            }
-        }
+        try { std.sys.Fs.sync(fd, std.os.SyncMode.Stable)? } catch { err => fail bt_map_io(err) }
     }
     try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
-    if matched {
-        try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(packs_dir))? } catch { err => fail bt_map_io(err) }
-    }
-    matched
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(packs_dir))? } catch { err => fail bt_map_io(err) }
+    true
 }
 
 priv fn cm_prefix_nonce(nonce: [u8; 24], ct: [u8]) -> Vec<u8> {
@@ -83,7 +62,7 @@ pub fn cm_compact(
         defer db_crypto.wipe_bytes(mut k_dt)
 
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-        if head.seq == CM_U64_MAX || head.pack_gen == CM_U64_MAX || head.wal_seg == CM_U64_MAX {
+        if head.seq == std.u64.MAX || head.pack_gen == std.u64.MAX || head.wal_seg == std.u64.MAX {
             fail .Corrupt
         }
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
@@ -165,7 +144,7 @@ pub fn cm_compact(
                 pack_digest = digest
                 break
             }
-            if probes >= CM_MAX_ORPHAN_PROBES || new_gen == CM_U64_MAX { fail .Corrupt }
+            if probes >= CM_MAX_ORPHAN_PROBES || new_gen == std.u64.MAX { fail .Corrupt }
             probes += 1u64
             new_gen += 1u64
         }

@@ -2,7 +2,6 @@
 /// `pair_ops`, prefix `po_`).
 /// See `INTERFACE.md` §8.4 and `docs/ARCHITECTURE.md` (D6).
 namespace deadbolt;
-priv const PO_U64_MAX: u64 = 18_446_744_073_709_551_615u64
 priv const PO_BUNDLE_VERSION: u8 = 1u8
 priv const PO_MAX_MANIFEST_BYTES: u64 = 1_048_576u64
 priv const PO_MAX_BUNDLE_BYTES: u64 = 4 * 1024 * 1024u64
@@ -156,16 +155,6 @@ priv fn po_decode_bundle(buf: [u8]) -> po_Bundle fails { CliError } {
         chain: chain, hist_keys: hist_keys,
     }
 }
-priv fn po_sort_members(mut members: Vec<db_vault.DeviceRecord>) {
-    let i: u64 = 1u64
-    while i < members.len() {
-        let key = members[i]; let j = i
-        while j > 0u64 && hx_cmp_bytes32(members[j - 1u64].device_id.bytes, key.device_id.bytes) > 0 {
-            members[j] = members[j - 1u64]; j -= 1u64
-        }
-        members[j] = key; i += 1u64
-    }
-}
 priv fn po_host_accept_joiner(
     sh: db_store.StoreHandle,
     u: UnlockedVault,
@@ -186,7 +175,7 @@ priv fn po_host_accept_joiner(
         let (chain_now, ids_now) = vo_load_verified_epoch_chain(sh, boot)?
         let latest = bt_clone_manifest(chain_now[chain_now.len() - 1u64])
         let prev_head = vo_load_head_in_epoch(sh, boot, latest)?
-        if prev_head.seq == PO_U64_MAX || latest.seq == PO_U64_MAX
+        if prev_head.seq == std.u64.MAX || latest.seq == std.u64.MAX
             || u.epoch_keys.len() > VO_BOOTSTRAP_MAX_HIST
             || u.epoch_keys.len() != chain_now.len()
             || chain_now.len() != ids_now.len()
@@ -203,34 +192,16 @@ priv fn po_host_accept_joiner(
             members.push(m)
         }
         if !self_ok || n_active == 0u64 { fail .Auth }
-        members.push(jr.clone()); n_active += 1u64; po_sort_members(mut members)
+        members.push(jr.clone()); n_active += 1u64; dv_sort_members(mut members)
         let k_next = nc_rand_32()?; defer db_crypto.wipe_bytes(mut k_next)
-        let key_cmt = try { db_vault.epoch_key_commitment(k_next)? } catch { err => fail po_map_vault(err) }
-        let child = db_vault.EpochManifest {
-            version: db_vault.VAULT_VERSION, vault_id: boot.vault_id, genesis_nonce: u.genesis_nonce,
-            seq: latest.seq + 1u64, parents: [boot.current_epoch_id], members: members,
-            key_cmt: key_cmt, wrapped_keys: [], signer: boot.device_id, sig: [0u8; 64],
-        }
-        let new_eid = try { db_vault.epoch_id(child)? } catch { err => fail po_map_vault(err) }
         let ikm_buf = std.bytes.Bytes.from_vec(hx_rand_bytes(n_active * 32u64)?); defer ikm_buf.zeroize()
-        let iv: [u8] = ikm_buf.view_of(); let active_i: u64 = 0u64
-        for i: u64 in 0..child.members.len() {
-            let m = child.members[i]
-            if m.active {
-                let wrapped = try {
-                    db_vault.epoch_wrap_key_x25519(
-                        boot.vault_id, new_eid, m.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT,
-                        m.kem_lr_pk, k_next, iv[active_i * 32u64..(active_i + 1u64) * 32u64],
-                    )?
-                } catch { err => fail po_map_vault(err) }
-                child.wrapped_keys.push(wrapped); active_i += 1u64
-            }
-        }
-        try { db_vault.epoch_sign(mut child, u.ed_seed)? } catch { err => fail po_map_vault(err) }
-        try { db_vault.epoch_verify_child(child, latest)? } catch { err => fail po_map_vault(err) }
-        let child_bytes = bt_encode_manifest(child)?
-        let child_digest = try { db_crypto.blake3_hash(child_bytes.view_of())? } catch { _ => fail .Crypto }
-        let child_hash = db_vault.BlobHash { bytes: child_digest }
+        let (child, new_eid) = try {
+            dv_wrap_child_manifest(
+                latest, boot.current_epoch_id, u.genesis_nonce, move members,
+                k_next, boot.device_id, u.ed_seed, ikm_buf.view_of(),
+            )?
+        } catch { err => fail po_map_vault(err) }
+        let (child_bytes, child_hash) = dv_encode_manifest_hash(child)?
 
         let meta_key = try { db_sync.sync_derive_meta_key(u.k_epoch)? } catch { _ => fail .Crypto }
         defer db_crypto.wipe_bytes(mut meta_key)
@@ -238,27 +209,9 @@ priv fn po_host_accept_joiner(
         let hs = dv_load_handoff_store(sh)?
         try { db_sync.ho_put(mut hs, boot.current_epoch_id, new_eid, sealed.view_of())? } catch { err => fail po_map_sync(err) }
 
-        let chain_hashes: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(boot.epoch_chain_hashes.len() + 1u64)
-        for i: u64 in 0..boot.epoch_chain_hashes.len() { chain_hashes.push(boot.epoch_chain_hashes[i]) }
-        chain_hashes.push(child_hash)
-        let rnd24 = std.bytes.Bytes.from_vec(hx_rand_bytes(24u64)?); defer rnd24.zeroize()
-        let nonce24 = hx_copy_24(rnd24.view_of(), 0u64)
-        let boot_bytes = vo_build_bootstrap_bytes(
-            boot.vault_id, boot.device_id, boot.genesis_epoch_id,
-            boot.genesis_manifest_hash, new_eid, child_hash, chain_hashes.view_of(),
-            boot.recovery_key_id, boot.recovery_pk, boot.device_ed_pk,
-            boot.device_kem_pk, boot.device_noise_pk, boot.salt, boot.kdf,
-            nonce24, pw, sk, u.ed_seed, u.kem_sk, u.noise_sk, k_next, u.genesis_nonce, u.epoch_keys.view_of(),
-        )?
+        let boot_bytes = vo_reseal_bootstrap(boot, u, new_eid, child_hash, k_next, pw, sk)?
         defer hx_wipe_vec_mut(mut boot_bytes)
-        let new_head = db_store.LocalHead {
-            version: db_store.STORE_VERSION, vault_id: boot.vault_id, seq: prev_head.seq + 1u64,
-            epoch_id: new_eid, pack_gen: prev_head.pack_gen, pack_digest: prev_head.pack_digest,
-            wal_seg: prev_head.wal_seg, wal_offset: prev_head.wal_offset, tips: prev_head.tips.clone(),
-            author_tips: prev_head.author_tips.clone(), baseline_tips: prev_head.baseline_tips.clone(),
-            signer: boot.device_id, sig: [0u8; 64],
-        }
-        try { db_store.head_sign(mut new_head, u.ed_seed)? } catch { err => fail hx_map_store_err(err) }
+        let new_head = dv_bump_head_epoch(prev_head, new_eid, boot.device_id, u.ed_seed)?
 
         let put_hash = try { db_store.store_put_object(sh, child_bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
@@ -692,9 +645,11 @@ pub fn po_pair_host(
         let now = nc_now_ms()
         if now >= deadline { fail .Timeout }
         if po_recv_enc(fd, peer, mut r.pair.direct, po_until(now, deadline)) is Option.Some { value: pt } {
-            if pt.len() >= 1u64 && pt[0u64] == PO_MSG_JOIN { join_plain = pt }
+            if pt.len() >= 1u64 && pt[0u64] == PO_MSG_JOIN { join_plain = move pt }
+            else { hx_wipe_vec_mut(mut pt) }
         }
     }
+    defer hx_wipe_vec_mut(mut join_plain)
     if join_plain.len() != 97u64 { fail .Corrupt }
     let j_ed = hx_copy_32(join_plain, 1u64); let j_kem = hx_copy_32(join_plain, 33u64)
     let j_noise = hx_copy_32(join_plain, 65u64)

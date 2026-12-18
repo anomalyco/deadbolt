@@ -214,27 +214,7 @@ priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
 priv fn vr_lock_registry(reg_path: str) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
     if !vr_valid_path(reg_path) { fail .Usage }
     vr_ensure_dir(hx_parent_dir(reg_path))?
-    let lock_os = std.path.OsPath.from_str("$reg_path.lock")
-    let prev_st = bt_stat_opt(lock_os.clone())?
-    if prev_st is Option.Some { value: st } {
-        if !(st.kind is std.sys.FileKind.File) { fail .Io }
-    }
-    let fd = try {
-        std.sys.Fs.open_mode_os(lock_os, std.sys.OpenHow.ReadWriteCreateNoFollow, 384u32)?
-    } catch { err => fail bt_map_io(err) }
-    {
-        errdefer std.sys.Fs.close_quiet(move fd)
-        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
-        if !(st_fd.kind is std.sys.FileKind.File) { fail .Io }
-        if prev_st is Option.Some { value: st } {
-            if st.inode != 0u64 && st_fd.inode != 0u64
-                && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
-                fail .Io
-            }
-        }
-        try { std.sys.Fs.lock(fd, std.os.FlockMode.Exclusive)? } catch { err => fail bt_map_io(err) }
-    }
-    move fd
+    bt_lock_file("$reg_path.lock")?
 }
 
 /// Validates and atomically persists `reg` to `reg_path`.

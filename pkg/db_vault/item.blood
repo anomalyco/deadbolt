@@ -91,22 +91,11 @@ priv fn itm_read_u8(mut r: itm_Reader, src: [u8]) -> u8 fails { VaultError } {
 }
 
 priv fn itm_read_u32_le(mut r: itm_Reader, src: [u8]) -> u64 fails { VaultError } {
-    let at: u64 = itm_take(mut r, 4)?
-    src[at].to_u64()
-        | (src[at + 1].to_u64() << 8)
-        | (src[at + 2].to_u64() << 16)
-        | (src[at + 3].to_u64() << 24)
+    std.bytes.load_u32_le(src, itm_take(mut r, 4)?).to_u64()
 }
 
 priv fn itm_read_u64_le(mut r: itm_Reader, src: [u8]) -> u64 fails { VaultError } {
-    let at: u64 = itm_take(mut r, 8)?
-    let v: u64 = 0
-    let i: u64 = 0
-    while i < 8 {
-        v = v | (src[at + i].to_u64() << (i * 8))
-        i += 1
-    }
-    v
+    std.bytes.load_u64_le(src, itm_take(mut r, 8)?)
 }
 
 priv fn itm_read_array16(mut r: itm_Reader, src: [u8]) -> [u8; 16] fails { VaultError } {
@@ -163,19 +152,10 @@ priv fn itm_read_device(mut r: itm_Reader, src: [u8]) -> DeviceId fails { VaultE
 
 priv fn itm_push_u32_le(mut out: std.bytes.Bytes, v: u64) fails { VaultError } {
     if v > 0xffff_ffffu64 { fail .InvalidFormat }
-    out.push_byte((v & 0xffu64).to_u8())
-    out.push_byte(((v >> 8) & 0xffu64).to_u8())
-    out.push_byte(((v >> 16) & 0xffu64).to_u8())
-    out.push_byte(((v >> 24) & 0xffu64).to_u8())
+    out.push_u32_le(v.to_u32())
 }
 
-priv fn itm_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
-    let i: u64 = 0
-    while i < 8 {
-        out.push_byte(((v >> (i * 8)) & 0xffu64).to_u8())
-        i += 1
-    }
-}
+priv fn itm_push_u64_le(mut out: std.bytes.Bytes, v: u64) { out.push_u64_le(v) }
 
 priv fn itm_push_str(mut out: std.bytes.Bytes, s: str) fails { VaultError } {
     itm_push_u32_le(mut out, s.len)?

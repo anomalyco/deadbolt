@@ -626,7 +626,7 @@ pub fn ws_encode_throttle(retry_after_ms: u64, reason: str) -> Vec<u8> {
     }
     let out = std.bytes.Bytes.with_capacity(WS_THROTTLE_HDR_LEN + keep)
     out.push_byte(WS_THROTTLE_PREFIX)
-    ms_push_u64_le(mut out, retry_after_ms)
+    out.push_u64_le(retry_after_ms)
     out.push_str_range(reason, 0u64, keep)
     out.into_vec()
 }
@@ -639,7 +639,7 @@ pub fn ws_decode_throttle(payload: [u8]) -> (u64, str) fails { MeshError } {
     if payload.len() > WS_MAX_CTRL_PAYLOAD {
         fail .TooLarge
     }
-    let retry_ms: u64 = ms_read_u64_le(payload, 1u64)
+    let retry_ms: u64 = std.bytes.load_u64_le(payload, 1u64)
     let reason: str = try {
         std.text.from_utf8_slice(payload[WS_THROTTLE_HDR_LEN..payload.len()])?
     } catch {

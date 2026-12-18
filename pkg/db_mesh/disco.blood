@@ -61,7 +61,7 @@ pub fn disco_encode(msg: DiscoMsg) -> Vec<u8> fails { MeshError } {
             let out = std.bytes.Bytes.with_capacity(DSC_PING_LEN)
             out.push_byte(DSC_TAG_PING)
             out.push_bytes(tx_id)
-            ms_push_u64_le(mut out, sent_ms)
+            out.push_u64_le(sent_ms)
             out.into_vec()
         }
         DiscoMsg.Pong { tx_id, echo_ms, observed } => {
@@ -71,7 +71,7 @@ pub fn disco_encode(msg: DiscoMsg) -> Vec<u8> fails { MeshError } {
             let out = std.bytes.Bytes.with_capacity(DSC_PONG_LEN)
             out.push_byte(DSC_TAG_PONG)
             out.push_bytes(tx_id)
-            ms_push_u64_le(mut out, echo_ms)
+            out.push_u64_le(echo_ms)
             ms_push_u32_be(mut out, observed.ip)
             ms_push_u16_be(mut out, observed.port)
             out.into_vec()
@@ -125,7 +125,7 @@ pub fn disco_decode(buf: [u8]) -> DiscoMsg fails { MeshError } {
         }
         DiscoMsg.Ping {
             tx_id: dsc_copy_12(buf, 1u64),
-            sent_ms: ms_read_u64_le(buf, 13u64),
+            sent_ms: std.bytes.load_u64_le(buf, 13u64),
         }
     } else if tag == DSC_TAG_PONG {
         if n != DSC_PONG_LEN {
@@ -138,7 +138,7 @@ pub fn disco_decode(buf: [u8]) -> DiscoMsg fails { MeshError } {
         }
         DiscoMsg.Pong {
             tx_id: dsc_copy_12(buf, 1u64),
-            echo_ms: ms_read_u64_le(buf, 13u64),
+            echo_ms: std.bytes.load_u64_le(buf, 13u64),
             observed: Endpoint { ip: ip, port: port },
         }
     } else if tag == DSC_TAG_LAN_BEACON {
@@ -382,6 +382,7 @@ pub fn ps_on_tick(mut ps: PathSelector, now_ms: u64) -> PathKind {
             ps.active_is_lan = false
             ps.missed_pings = 0u32
             ps.punch_started_ms = Option.None
+            ps.pending_pings = []
         }
     } else if ps.punch_started_ms is Option.Some { value: t0 } {
         if now_ms >= t0 && now_ms - t0 >= MESH_PUNCH_TIMEOUT_MS {

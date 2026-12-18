@@ -47,35 +47,7 @@ interface RelayAttachment {
   joinedAt: number;
 }
 
-export interface RelayPeersFrame {
-  selfId: number;
-  peers: number[];
-}
-
-export function encodeRelayReg(routeId: Uint8Array, peerId = 0): Uint8Array {
-  const out = new Uint8Array(RELAY_REG_LEN);
-  out[0] = TAG_RELAY_REG;
-  out.set(routeId.subarray(0, 32), 1);
-  writeU32LE(out, 33, peerId >>> 0);
-  return out;
-}
-
-export function encodeRelayFwd(
-  routeId: Uint8Array,
-  dstId: number,
-  srcId: number,
-  inner: Uint8Array,
-): Uint8Array {
-  const out = new Uint8Array(RELAY_FWD_HDR_LEN + inner.length);
-  out[0] = TAG_RELAY_FWD;
-  out.set(routeId.subarray(0, 32), 1);
-  writeU32LE(out, 33, dstId >>> 0);
-  writeU32LE(out, 37, srcId >>> 0);
-  out.set(inner, RELAY_FWD_HDR_LEN);
-  return out;
-}
-
-export function encodeRelayPeers(selfId: number, peers: ReadonlyArray<number>): Uint8Array {
+function encodeRelayPeers(selfId: number, peers: ReadonlyArray<number>): Uint8Array {
   const count = Math.min(peers.length, 255);
   const out = new Uint8Array(6 + count * 4);
   out[0] = TAG_RELAY_PEERS;
@@ -85,18 +57,6 @@ export function encodeRelayPeers(selfId: number, peers: ReadonlyArray<number>): 
     writeU32LE(out, 6 + i * 4, peers[i]! >>> 0);
   }
   return out;
-}
-
-export function decodeRelayPeers(bytes: Uint8Array): RelayPeersFrame | null {
-  if (bytes.length < 6 || bytes[0] !== TAG_RELAY_PEERS) return null;
-  const count = bytes[5]!;
-  if (bytes.length !== 6 + count * 4) return null;
-  const selfId = readU32LE(bytes, 1);
-  const peers: number[] = [];
-  for (let i = 0; i < count; i += 1) {
-    peers.push(readU32LE(bytes, 6 + i * 4));
-  }
-  return { selfId, peers };
 }
 
 export class RelayRoomDO {
