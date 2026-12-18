@@ -85,13 +85,15 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 # --node-pk <64-hex> (printed by `deadbolt node`) is required; unpinned sync is rejected
 ./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
 
-# Zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (stdio)
-./.build/deadbolt mcp --vault ./my-vault [--peer-id <64-hex>]
+# Zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (stdio; fails closed without --auto-approve)
+./.build/deadbolt mcp --vault ./my-vault [--peer-id <64-hex>] [--auto-approve]
 ```
 
 > **Note on `recover`:** `recover` performs **device-loss re-enrollment**, not compromise revocation. It reuses `k_epoch` so historical items stay readable without re-encryption, and prior devices remain `active: true`. After `recover`, update `DEADBOLT_PASSWORD` and `DEADBOLT_SECRET_KEY` to the new credentials printed for the enrolled device.
 
 > **Note on `edit`:** `edit` refuses to silently overwrite a field with unresolved concurrent MVR sibling values unless `--resolve` is passed, and never reads ambient `DEADBOLT_ITEM_PASSWORD` unless `--password-env` is explicitly given.
+
+> **Note on `mcp`:** Approval is strictly host-controlled: `deadbolt_issue_handle` ignores any agent-supplied approval flag, caps `ttl_secs <= 3600` and `max_uses <= 100`, and fails closed (`approval required from host`) unless the host starts `deadbolt mcp --auto-approve`. `sign_ssh` / `sign_passkey` derive Ed25519 keys from the bound item's `private_key` (or `password`) via BLAKE3 (`deadbolt.v1.mcp-sign`), so public keys persist across epoch rotations without exporting secret bytes.
 
 **Commands (17):** `init`, `status`, `verify`, `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`), `relay` / `node`, `listen` / `sync`, `mcp`.
 **Utility commands:** `selftest`, `bench-argon2`, `version`, `help`.

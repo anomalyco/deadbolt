@@ -198,18 +198,21 @@ test "bkt_mcp_protocol_tools_handles_audit_and_errors" {
         defer db_crypto.wipe_bytes(mut sk)
         let u = vo_unlock("/bkt1", hx_str_to_vec("master-pass-bkt"), sk)?
         defer vo_wipe_unlocked(mut u)
-        let srv = bo_server_new("/bkt1", [0x55u8; 32])?
+        let srv_strict = bo_server_new("/bkt1", [0x55u8; 32], false)?
+        let srv = bo_server_new("/bkt1", [0x55u8; 32], true)?
 
-        // 1. initialize, notification, ping
+        // 1. initialize, notification (suppressed only when id absent), ping
         let r_init = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"))
         assert bkt_contains(r_init, "\"protocolVersion\":\"2024-11-05\"")
         assert bkt_contains(r_init, "\"name\":\"blood-deadbolt\"")
         assert bkt_contains(r_init, "\"capabilities\":{\"tools\":{}}")
         assert bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is Option.None
+        let r_notif_id = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"notifications/initialized\"}"))
+        assert bkt_contains(r_notif_id, "-32601") && bkt_contains(r_notif_id, "\"id\":99")
         let r_ping = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"))
         assert r_ping == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"
 
-        // 2. tools/list has all 6 tools and zero occurrence of "reveal" (case-insensitive)
+        // 2. tools/list has all 6 tools, zero "reveal", and no agent-supplied "approved" field
         let r_tools = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"))
         assert bkt_contains(r_tools, "deadbolt_list_items")
         assert bkt_contains(r_tools, "deadbolt_get_item_meta")
@@ -218,6 +221,7 @@ test "bkt_mcp_protocol_tools_handles_audit_and_errors" {
         assert bkt_contains(r_tools, "deadbolt_revoke_handle")
         assert bkt_contains(r_tools, "deadbolt_audit_drain")
         assert !bkt_contains_ci(r_tools, "reveal")
+        assert !bkt_contains(r_tools, "\"approved\"")
 
         // 3. deadbolt_list_items shows overview, never password
         let r_list = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_list_items\",\"arguments\":{}}}"))
@@ -233,47 +237,61 @@ test "bkt_mcp_protocol_tools_handles_audit_and_errors" {
         assert bkt_contains(r_meta, "has_conflict\\\":false")
         assert !bkt_contains(r_meta, "s3cr3t-pw-never-leak")
 
-        // 5. issue_handle (max_uses:1, sign_ssh) -> use returns valid 128-hex Ed25519 sig -> 2nd use fails exhausted
-        let r_unapp = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":false}}}"))
-        assert bkt_contains(r_unapp, "\"isError\":true") && bkt_contains(r_unapp, "unauthorized")
+        // 5. allow_auto_approve==false fails closed even when attacker injects "approved":true; ttl/max_uses caps -> -32602
+        let r_unapp = bkt_unwrap(bo_handle_line(mut srv_strict, u, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"))
+        assert bkt_contains(r_unapp, "\"isError\":true") && bkt_contains(r_unapp, "approval required from host")
+        assert srv_strict.bindings.len() == 0u64
 
-        let r_iss = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"))
+        let r_ttl = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":3601,\"max_uses\":1}}}"))
+        assert bkt_contains(r_ttl, "-32602")
+        let r_uses = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":62,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":101}}}"))
+        assert bkt_contains(r_uses, "-32602")
+
+        // 6. issue_handle (max_uses:1, sign_ssh) -> persistent item-secret Ed25519 sig + public_key_hex -> binding cleaned up on uses_left==0
+        let r_iss = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1}}}"))
         assert !bkt_contains(r_iss, "\"isError\":true")
+        assert srv.bindings.len() == 1u64
         let h1: str = bkt_extract_hex_after(r_iss, "handle\\\":\\\"", 32u64)
         assert h1.len() == 32u64
 
         let ctx_hex: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-        let r_use1 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h1\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        // Inject bogus item_id in args; server must ignore it and use srv.bindings
+        let r_use1 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h1\",\"item_id\":\"00000000000000000000000000000000\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
         assert !bkt_contains(r_use1, "\"isError\":true")
         assert !bkt_contains(r_use1, "s3cr3t-pw-never-leak")
+        assert srv.bindings.len() == 0u64
         let sig_hex: str = bkt_extract_hex_after(r_use1, "signature_hex\\\":\\\"", 128u64)
-        assert sig_hex.len() == 128u64
+        let pk_hex: str = bkt_extract_hex_after(r_use1, "public_key_hex\\\":\\\"", 64u64)
+        assert sig_hex.len() == 128u64 && pk_hex.len() == 64u64
         let sig_vec = hx_decode(sig_hex)?
         assert sig_vec.len() == 64u64
         let sig_arr = hx_copy_64(sig_vec.view_of(), 0u64)
+        let pk_arr = hx_decode_32(pk_hex.clone())?
+        let ctx_arr = hx_decode_32(ctx_hex.clone())?
+        assert db_crypto.ed25519_verify(pk_arr, ctx_arr, sig_arr)
         let mat = std.bytes.Bytes.with_capacity(64u64)
         defer mat.zeroize()
-        mat.push_bytes(u.k_epoch)
+        mat.push_bytes(b"s3cr3t-pw-never-leak")
         mat.push_bytes(hx_decode_16(id_hex.clone())?)
-        mat.push_str("sign_ssh")
-        let exp_seed = db_crypto.blake3_derive_key("deadbolt.v1.broker-sign-key", mat.view_of())?
+        mat.push_byte(1u8)
+        let exp_seed = db_crypto.blake3_derive_key("deadbolt.v1.mcp-sign", mat.view_of())?
         defer db_crypto.wipe_bytes(mut exp_seed)
         let exp_pk = db_crypto.ed25519_public(exp_seed)
-        assert db_crypto.ed25519_verify(exp_pk, hx_decode_32(ctx_hex.clone())?, sig_arr)
+        assert db_crypto.ct_eq(pk_arr, exp_pk)
 
         let r_use2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h1\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
         assert bkt_contains(r_use2, "\"isError\":true") && bkt_contains(r_use2, "exhausted")
 
-        // 6. revoke_handle blocks subsequent use
-        let r_iss2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"inject_http_header\",\"target\":\"api.github.com\",\"ttl_secs\":60,\"max_uses\":3,\"approved\":true}}}"))
+        // 7. revoke_handle blocks subsequent use and removes binding
+        let r_iss2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"inject_http_header\",\"target\":\"api.github.com\",\"ttl_secs\":3600,\"max_uses\":100}}}"))
         let h2: str = bkt_extract_hex_after(r_iss2, "handle\\\":\\\"", 32u64)
-        assert h2.len() == 32u64
+        assert h2.len() == 32u64 && srv.bindings.len() == 1u64
         let r_rev = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_revoke_handle\",\"arguments\":{\"handle\":\"$h2\"}}}"))
-        assert bkt_contains(r_rev, "revoked\\\":true")
+        assert bkt_contains(r_rev, "revoked\\\":true") && srv.bindings.len() == 0u64
         let r_use_rev = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h2\",\"scope\":\"inject_http_header\",\"target\":\"api.github.com\"}}}"))
         assert bkt_contains(r_use_rev, "\"isError\":true") && bkt_contains(r_use_rev, "invalid_handle")
 
-        // 7. audit_drain returns recorded events and clears queue
+        // 8. audit_drain returns recorded events and clears queue
         let r_aud1 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_audit_drain\",\"arguments\":{}}}"))
         assert bkt_contains(r_aud1, "allowed\\\":true")
         assert bkt_contains(r_aud1, "exhausted")
@@ -282,21 +300,42 @@ test "bkt_mcp_protocol_tools_handles_audit_and_errors" {
         let r_aud2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_audit_drain\",\"arguments\":{}}}"))
         assert bkt_contains(r_aud2, "\"text\":\"[]\"")
 
-        // 8. issue_handle on conflicted item (2 MVR siblings) fails closed
+        // 9. issue_handle on conflicted item (2 MVR siblings) fails closed
         let cid: str = bkt_add_conflicted_item("/bkt1", u)?
         let r_cmeta = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_get_item_meta\",\"arguments\":{\"item_id\":\"$cid\"}}}"))
         assert bkt_contains(r_cmeta, "has_conflict\\\":true")
         assert !bkt_contains(r_cmeta, "sibling-pw-a") && !bkt_contains(r_cmeta, "sibling-pw-b")
-        let r_ciss = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$cid\",\"scope\":\"token_exchange\",\"target\":\"bank.example\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"))
+        let r_ciss = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$cid\",\"scope\":\"token_exchange\",\"target\":\"bank.example\",\"ttl_secs\":60,\"max_uses\":1}}}"))
         assert bkt_contains(r_ciss, "\"isError\":true") && bkt_contains(r_ciss, "conflicted")
 
-        // 9. broker-side non-sign scope, unknown method -> -32601, malformed JSON -> -32700
-        let r_iss3 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"inject_env\",\"target\":\"API_TOKEN\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"))
+        // 10. sign_passkey uses distinct scope byte; empty password fails closed
+        let r_issp = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":161,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_passkey\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        let hp: str = bkt_extract_hex_after(r_issp, "handle\\\":\\\"", 32u64)
+        let r_usep = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":162,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$hp\",\"scope\":\"sign_passkey\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        let pkp_hex: str = bkt_extract_hex_after(r_usep, "public_key_hex\\\":\\\"", 64u64)
+        let sigp_vec = hx_decode(bkt_extract_hex_after(r_usep, "signature_hex\\\":\\\"", 128u64))?
+        assert pkp_hex != pk_hex && db_crypto.ed25519_verify(hx_decode_32(pkp_hex)?, ctx_arr, hx_copy_64(sigp_vec.view_of(), 0u64))
+        std.r#test.MemStdioTape.clear_stdout()
+        io_add("/bkt1", Option.None, "Empty", "nobody", "", "", "")?
+        let eid: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let r_isse = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":163,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$eid\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        let he: str = bkt_extract_hex_after(r_isse, "handle\\\":\\\"", 32u64)
+        let r_usee = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":164,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$he\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        assert bkt_contains(r_usee, "\"isError\":true") && bkt_contains(r_usee, "missing_secret")
+
+        // 11. broker-side non-sign scope, unknown method -> -32601, non-object JSON -> -32600, malformed JSON -> -32700
+        let r_iss3 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"inject_env\",\"target\":\"API_TOKEN\",\"ttl_secs\":60,\"max_uses\":1}}}"))
         let h3: str = bkt_extract_hex_after(r_iss3, "handle\\\":\\\"", 32u64)
         let r_use3 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h3\",\"scope\":\"inject_env\",\"target\":\"API_TOKEN\"}}}"))
         assert bkt_contains(r_use3, "broker-side execution only") && !bkt_contains(r_use3, "s3cr3t-pw-never-leak")
         let r_unk = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"nope\"}"))
         assert bkt_contains(r_unk, "-32601")
+        let r_num = bkt_unwrap(bo_handle_line(mut srv, u, "123"))
+        assert bkt_contains(r_num, "-32600") && !bkt_contains(r_num, "-32700")
+        let r_arr = bkt_unwrap(bo_handle_line(mut srv, u, "[]"))
+        assert bkt_contains(r_arr, "-32600")
+        let r_str = bkt_unwrap(bo_handle_line(mut srv, u, "\"hi\""))
+        assert bkt_contains(r_str, "-32600")
         let r_bad = bkt_unwrap(bo_handle_line(mut srv, u, "{not valid json"))
         assert bkt_contains(r_bad, "-32700")
         let r_trail = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"ping\"} junk"))
@@ -317,15 +356,23 @@ test "bkt_mcp_loop_stdio_and_cli_args" {
     } {
         std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
         std.r#test.StepTimeTape.set_step(1_000_000_000u64)
-        let (_, _) = bkt_setup("/bkt2")?
-        std.r#test.MemStdioTape.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"two\",\"method\":\"tools/list\"}\n{bad\n")
+        let (_, id2) = bkt_setup("/bkt2")?
+        let req_iss: str = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id2\",\"scope\":\"inject_env\",\"target\":\"TOK\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"
+        std.r#test.MemStdioTape.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"two\",\"method\":\"tools/list\"}\n$req_iss\n123\n{bad\n")
         assert mn_dispatch(["mcp", "--vault", "/bkt2"]) == 0u8
         let lines = bkt_lines(std.r#test.MemStdioTape.stdout_text()?)
-        assert lines.len() == 3u64
+        assert lines.len() == 5u64
         assert bkt_contains(lines[0u64], "\"id\":1")
         assert bkt_contains(lines[1u64], "\"id\":\"two\"") && bkt_contains(lines[1u64], "deadbolt_list_items")
         assert !bkt_contains_ci(lines[1u64], "reveal")
-        assert bkt_contains(lines[2u64], "-32700")
+        assert bkt_contains(lines[2u64], "approval required from host")
+        assert bkt_contains(lines[3u64], "-32600")
+        assert bkt_contains(lines[4u64], "-32700")
+        std.r#test.MemStdioTape.clear_stdout()
+        std.r#test.MemStdioTape.feed_text("$req_iss\n")
+        assert mn_dispatch(["mcp", "--vault", "/bkt2", "--auto-approve"]) == 0u8
+        let auto_out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert !bkt_contains(auto_out, "\"isError\":true") && bkt_contains(auto_out, "handle")
         assert mn_dispatch(["mcp", "--vault", "/bkt2", "--bogus"]) == 2u8
         assert mn_dispatch(["mcp", "--vault", "/bkt2", "--peer-id", "short"]) == 2u8
     }
