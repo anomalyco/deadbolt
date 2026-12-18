@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  relay-cf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Test and build relay-cf
+        working-directory: relay-cf
+        run: |
+          bun test
+          bun run build
+          grep -q "RelayRoomDO" dist/index.js
+          grep -q "BlindRouteDO" dist/index.js
+          rm -rf dist
+
+  blood-linux:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.BLOOD_PRIVATE_TOKEN }}
+    steps:
+      - name: Require BLOOD_PRIVATE_TOKEN
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::BLOOD_PRIVATE_TOKEN secret is required to fetch blood-private"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install pinned Blood compiler (Linux)
+        run: |
+          set -euo pipefail
+          source scripts/blood-rev
+          mkdir -p "$RUNNER_TEMP/blood-dl" "$RUNNER_TEMP/blood"
+          ASSET="blood-${BLOOD_TAG#v}-linux-x86_64.tar.gz"
+          gh release download "$BLOOD_TAG" -R "$BLOOD_REPO" -p "$ASSET" -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood-dl"
+          (cd "$RUNNER_TEMP/blood-dl" && grep "$ASSET" SHA256SUMS.txt | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/blood-dl/$ASSET" -C "$RUNNER_TEMP/blood"
+          BLOOD_BIN="$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -n 1)"
+          if [ -z "$BLOOD_BIN" ]; then
+            echo "::error::blood binary not found in release archive"
+            exit 1
+          fi
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+
+      - name: Sync pkg/tls and UI sources (required by workspace.blood)
+        run: bash scripts/sync-blood.sh --all
+
+      - name: Typecheck
+        run: blood --no-color check --all-errors
+
+      - name: Lint
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+
+      - name: Test (native, scrubbed)
+        env:
+          BLOOD_RT_SCRUB: "1"
+          BLOOD_RT_NOCACHE: "1"
+        run: blood --no-color --frozen test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+
+      - name: Build CLI and selftest
+        run: |
+          set -euo pipefail
+          blood --no-color --frozen build deadbolt.main -o .build/deadbolt
+          ./.build/deadbolt selftest
+
+      - name: Build WASM
+        run: blood --no-color --frozen build deadbolt_wasm.main --target wasm32-unknown-unknown --cdylib --release -o extension/dist/deadbolt.wasm
+
+      - name: Extension build and tests
+        working-directory: extension
+        run: |
+          bun run build:js
+          bun test
+
+      - name: Hygiene grep
+        run: |
+          set -euo pipefail
+          if grep -RIn --include='*.blood' -w 'unsafe' pkg/db_* apps/deadbolt* | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
+            echo "::error::found forbidden unsafe in pkg/db_* or apps/deadbolt*"
+            exit 1
+          fi
+          if grep -RIn --include='*.blood' -w 'reveal' pkg/db_broker apps/deadbolt/broker_ops.blood apps/deadbolt/ask_ops.blood apps/deadbolt-wasm; then
+            echo "::error::found forbidden reveal in broker surface"
+            exit 1
+          fi
+
+  blood-macos-ui:
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ secrets.BLOOD_PRIVATE_TOKEN }}
+    steps:
+      - name: Require BLOOD_PRIVATE_TOKEN
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::BLOOD_PRIVATE_TOKEN secret is required to fetch blood-private"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Blood compiler (macOS)
+        run: |
+          set -euo pipefail
+          source scripts/blood-rev
+          mkdir -p "$RUNNER_TEMP/blood-dl" "$RUNNER_TEMP/blood"
+          ASSET="blood-${BLOOD_TAG#v}-macos-arm64.tar.gz"
+          gh release download "$BLOOD_TAG" -R "$BLOOD_REPO" -p "$ASSET" -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood-dl"
+          (cd "$RUNNER_TEMP/blood-dl" && grep "$ASSET" SHA256SUMS.txt | shasum -a 256 -c -)
+          tar -xzf "$RUNNER_TEMP/blood-dl/$ASSET" -C "$RUNNER_TEMP/blood"
+          BLOOD_BIN="$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -n 1)"
+          if [ -z "$BLOOD_BIN" ]; then
+            echo "::error::blood binary not found in release archive"
+            exit 1
+          fi
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+
+      - name: Sync pkg/tls and UI packages
+        run: bash scripts/sync-blood.sh --all
+
+      - name: Typecheck
+        run: blood --no-color check --all-errors
+
+      - name: Lint UI
+        run: blood --no-color lint apps/deadbolt-ui
+
+      - name: Test UI (native, scrubbed)
+        env:
+          BLOOD_RT_SCRUB: "1"
+          BLOOD_RT_NOCACHE: "1"
+        run: blood --no-color --frozen test --engine native apps/deadbolt-ui
+
+      - name: Build UI
+        run: blood --no-color --frozen build deadbolt_ui.main -o .build/deadbolt-ui

@@ -374,10 +374,24 @@ pub fn dbw_opt_str_or(v: std.json.Value, key: str, fallback: str) -> str fails {
     }
 }
 
+pub fn dbw_req_bool(v: std.json.Value, key: str) -> bool fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .Some(.Bool { value }) => value,
+        _ => fail .InvalidInput,
+    }
+}
+
 pub fn dbw_opt_bool(v: std.json.Value, key: str, fallback: bool) -> bool fails { DbwErr } {
     match dbw_get_opt(v, key) {
         .None => fallback,
         .Some(.Bool { value }) => value,
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_req_u64(v: std.json.Value, key: str) -> u64 fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .Some(.Number { value }) => dbw_parse_u64(value.text)?,
         _ => fail .InvalidInput,
     }
 }

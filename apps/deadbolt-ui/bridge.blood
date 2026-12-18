@@ -1,0 +1,394 @@
+/// Real-vault adapter and deferred-op runner connecting `deadbolt_ui`
+/// to `deadbolt.la_*` headless helpers (prefix `dui_`).
+namespace deadbolt_ui;
+
+priv fn dui_short_id(id_hex: str) -> str {
+    let n: u64 = if id_hex.len() < 8u64 { id_hex.len() } else { 8u64 }
+    dui_slice_str(id_hex, 0u64, n)
+}
+
+priv fn dui_field_label(name: str) -> str {
+    let builtins: Vec<db_vault.Template> = db_vault.tpl_builtins()
+    for ti in 0..builtins.len() {
+        for fi in 0..builtins[ti].fields.len() {
+            if builtins[ti].fields[fi].name == name {
+                return builtins[ti].fields[fi].label.clone()
+            }
+        }
+    }
+    name.clone()
+}
+
+pub fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
+    let out: Vec<ItemRow> = Vec.with_capacity<ItemRow>(src.len())
+    for i in 0..src.len() {
+        let o = src[i]
+        out.push(ItemRow {
+            id: o.id_hex.clone(),
+            title: o.title.clone(),
+            username: o.username.clone(),
+            url: o.url.clone(),
+            template: o.template.clone(),
+            has_conflict: o.has_conflict,
+        })
+    }
+    out
+}
+
+pub fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
+    let fields: Vec<FieldRow> = Vec.with_capacity<FieldRow>(d.fields.len())
+    for i in 0..d.fields.len() {
+        let f = d.fields[i]
+        fields.push(FieldRow {
+            name: f.name.clone(),
+            label: dui_field_label(f.name),
+            value: f.value.clone(),
+            is_secret: f.is_secret,
+            revealed: false,
+        })
+    }
+    ItemDetailView {
+        id: d.id_hex.clone(),
+        title: d.title.clone(),
+        template: d.template.clone(),
+        fields: fields,
+        notes: d.notes.clone(),
+        has_conflict: d.has_conflict,
+    }
+}
+
+pub fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
+    let out: Vec<DeviceRow> = Vec.with_capacity<DeviceRow>(src.len())
+    for i in 0..src.len() {
+        let d = src[i]
+        out.push(DeviceRow {
+            id_short: d.id_short.clone(),
+            name: d.name.clone(),
+            role: d.role.clone(),
+            active: d.active,
+            is_current: d.is_current,
+        })
+    }
+    out
+}
+
+/// Zeroizes and clears any unlocked session held in `s`.
+pub fn dui_wipe_session(mut s: AppState) {
+    let taken: Option<deadbolt.LaSession> = move s.session
+    s.session = .None
+    match taken {
+        .Some(sess) => {
+            let owned: deadbolt.LaSession = move sess
+            deadbolt.la_wipe(mut owned)
+        }
+        .None => ()
+    }
+}
+
+/// Clears unlocked state and wipes key material and inputs.
+pub fn dui_lock_state(mut s: AppState) {
+    dui_wipe_session(mut s)
+    s.locked = true
+    s.pw_field.set("")
+    s.sk_field.set("")
+    s.unlock_error = ""
+    s.modal = Modal.None
+    s.vault_menu_open = false
+    s.pending_ops = []
+    s.pending_clip = .None
+    dui_hide_all_secrets(mut s)
+    s.items = []
+    s.details = []
+    s.detail = .None
+    s.devices = []
+    s.approval = .None
+    s.selected_item = 0u64
+    s.edit_item_id = ""
+    s.edit_notes = ""
+    if s.active_vault < s.vaults.len() {
+        s.vaults[s.active_vault].locked = true
+    }
+    s.status_toast = ""
+}
+
+/// Loads a real vault's locked state using zero-KDF bootstrap and manifest verification.
+pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
+    let clean: str = dui_trim_slash(vault_dir)
+    let name: str = dui_basename(clean)
+    let tpl_n: u64 = db_vault.tpl_builtins().len()
+    let devices: Vec<DeviceRow> = []
+    let activity: Vec<ActivityRow> = []
+    let err_msg: str = ""
+    let loaded: bool = try {
+        let (la_devs, seq) = deadbolt.la_probe_vault(clean)?
+        devices = dui_map_devices(la_devs)
+        activity.push(ActivityRow {
+            seq: 1u64, time_label: "loaded", kind: "Vault",
+            summary: "Verified epoch seq $seq (zero-KDF)", allowed: true,
+        })
+        true
+    } catch {
+        e => {
+            err_msg = match e {
+                .Corrupt | .Vault => "Vault bootstrap or epoch manifest failed verification.",
+                _ => "Could not open bootstrap.dbv or epoch manifest.",
+            }
+            false
+        }
+    }
+    let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), locked: true, in_registry: false }]
+    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, tpl_n, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed }, .None)
+}
+
+/// Populates `s.vaults` with registry entries plus `active_path`, selecting `active_path`.
+pub fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std.sys.Env, std.sys.Fs } {
+    let clean_active: str = dui_trim_slash(active_path)
+    let regs: Vec<deadbolt.LaVaultEntry> = deadbolt.la_list_vaults()
+    let out: Vec<VaultSummary> = Vec.with_capacity<VaultSummary>(regs.len() + 1u64)
+    let found: bool = false
+    let found_idx: u64 = 0u64
+    for i in 0..regs.len() {
+        let r = regs[i]
+        let rp: str = dui_trim_slash(r.path)
+        let is_cur: bool = rp == clean_active
+        if is_cur && !found {
+            found = true
+            found_idx = out.len()
+        }
+        out.push(VaultSummary {
+            name: r.name.clone(),
+            path: rp,
+            locked: if is_cur { s.locked } else { true },
+            in_registry: true,
+        })
+    }
+    if !found {
+        found_idx = out.len()
+        out.push(VaultSummary {
+            name: dui_basename(clean_active),
+            path: clean_active,
+            locked: s.locked,
+            in_registry: false,
+        })
+    }
+    s.vaults = move out
+    s.active_vault = found_idx
+}
+
+/// Selects the initial `AppState` for `--demo`, `--vault`, registry default, or empty state.
+pub fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState needs { std.sys.Env, std.sys.Fs } {
+    if demo { return dui_demo_state() }
+    if vault_dir_opt is .Some(dir) {
+        let st = dui_load_state_from_vault(dir)
+        dui_merge_registry_vaults(mut st, dir)
+        return st
+    }
+    let regs: Vec<deadbolt.LaVaultEntry> = deadbolt.la_list_vaults()
+    if regs.len() == 0u64 { return dui_empty_state() }
+    let pick: u64 = 0u64
+    for i in 0..regs.len() {
+        if regs[i].is_active { pick = i; break }
+    }
+    let chosen: str = regs[pick].path.clone()
+    let st = dui_load_state_from_vault(chosen)
+    dui_merge_registry_vaults(mut st, chosen)
+    st
+}
+
+priv fn dui_fetch_detail_for(s: AppState, id_hex: str) -> Result<ItemDetailView, str> needs { std.sys.Fs } {
+    let .Some(sess) = s.session else { return .Err("Vault is locked") }
+    try {
+        .Ok(dui_map_detail(deadbolt.la_get_item(sess, id_hex)?))
+    } catch {
+        e => .Err(deadbolt.la_err_text(e))
+    }
+}
+
+priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let fetched: Result<Vec<ItemRow>, str> = match s.session {
+        .Some(sess) => try {
+            .Ok(dui_map_overviews(deadbolt.la_list_items(sess)?))
+        } catch {
+            e => .Err(deadbolt.la_err_text(e))
+        },
+        .None => .Err("Vault is locked"),
+    }
+    let rows = match move fetched {
+        .Ok(v) => move v,
+        .Err(msg) => return .Err(move msg),
+    }
+    s.items = move rows
+    s.details = []
+    if s.items.len() == 0u64 {
+        s.selected_item = 0u64
+        s.detail = .None
+        return .Ok(())
+    }
+    if select_id is .Some(want) {
+        let matched: bool = false
+        for i in 0..s.items.len() {
+            if s.items[i].id == want { s.selected_item = i; matched = true; break }
+        }
+        if !matched && s.selected_item >= s.items.len() {
+            s.selected_item = s.items.len() - 1u64
+        }
+    } else if s.selected_item >= s.items.len() {
+        s.selected_item = s.items.len() - 1u64
+    }
+    let cur_id: str = s.items[s.selected_item].id.clone()
+    match dui_fetch_detail_for(s, cur_id) {
+        .Ok(dv) => { s.detail = .Some(move dv); .Ok(()) }
+        .Err(msg) => { s.detail = .None; .Err(move msg) }
+    }
+}
+
+priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_key_hex: str) needs { std.sys.Fs } {
+    let path_ok: bool = match s.vault_dir_opt {
+        .Some(vdir) => vdir == vault_dir
+            && (s.active_vault >= s.vaults.len() || s.vaults[s.active_vault].path == vdir),
+        .None => false,
+    }
+    if !path_ok {
+        s.locked = true
+        s.unlock_error = "Invalid password or secret key"
+        return ()
+    }
+    let res: Result<deadbolt.LaSession, str> = try {
+        .Ok(deadbolt.la_unlock(vault_dir, password, secret_key_hex)?)
+    } catch {
+        e => .Err(deadbolt.la_err_text(e))
+    }
+    match move res {
+        .Err(msg) => {
+            s.locked = true
+            s.unlock_error = move msg
+        }
+        .Ok(sess) => {
+            dui_wipe_session(mut s)
+            s.session = .Some(move sess)
+            s.selected_item = 0u64
+            let devs: Vec<DeviceRow> = match s.session {
+                .Some(cur) => dui_map_devices(deadbolt.la_list_devices(cur)),
+                .None => [],
+            }
+            s.devices = move devs
+            match dui_refresh_real_items(mut s, .None) {
+                .Ok(_) => {
+                    s.locked = false
+                    s.unlock_error = ""
+                    if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].locked = false }
+                    s.status_toast = "Vault unlocked"
+                    dui_push_activity(mut s, "Vault", "Unlocked vault", true)
+                }
+                .Err(msg) => {
+                    dui_lock_state(mut s)
+                    s.unlock_error = move msg
+                }
+            }
+        }
+    }
+}
+
+priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+    match move op {
+        PendingOp.Unlock { vault_dir, password, secret_key_hex } => {
+            dui_exec_unlock(mut s, vault_dir, password, secret_key_hex)
+        }
+        PendingOp.PickVault { name, path, in_registry } => {
+            let switch_err: str = if in_registry {
+                let r: Result<(), deadbolt.CliError> = try { deadbolt.la_use_vault(name)?; .Ok(()) } catch { e => .Err(e) }
+                match r { .Ok(_) => "", .Err(e) => deadbolt.la_err_text(e) }
+            } else { "" }
+            dui_wipe_session(mut s)
+            let next = dui_load_state_from_vault(path)
+            dui_merge_registry_vaults(mut next, path)
+            if switch_err.len() > 0u64 { next.status_toast = move switch_err }
+            s = move next
+        }
+        PendingOp.SelectItem { id_hex } => {
+            match dui_fetch_detail_for(s, id_hex) {
+                .Ok(dv) => { s.detail = .Some(move dv) }
+                .Err(msg) => { s.detail = .None; s.status_toast = move msg }
+            }
+        }
+        PendingOp.SaveNewItem { title, username, password, url, notes, template } => {
+            let res: Result<str, str> = match s.session {
+                .Some(sess) => try {
+                    .Ok(deadbolt.la_add_item(sess, title, username, password, url, notes, template)?)
+                } catch { e => .Err(deadbolt.la_err_text(e)) },
+                .None => .Err("Vault is locked"),
+            }
+            match move res {
+                .Ok(id_hex) => {
+                    let short: str = dui_short_id(id_hex)
+                    match dui_refresh_real_items(mut s, .Some(id_hex)) {
+                        .Ok(_) => {
+                            dui_push_activity(mut s, "Item", "Added item $short", true)
+                            s.status_toast = "Saved item"
+                        }
+                        .Err(msg) => { s.status_toast = move msg }
+                    }
+                }
+                .Err(msg) => { s.status_toast = move msg }
+            }
+        }
+        PendingOp.SaveEditItem { id_hex, title, username, password, url, notes } => {
+            let res: Result<(), str> = match s.session {
+                .Some(sess) => try {
+                    deadbolt.la_edit_item(sess, id_hex, title, username, password, url, notes)?
+                    .Ok(())
+                } catch { e => .Err(deadbolt.la_err_text(e)) },
+                .None => .Err("Vault is locked"),
+            }
+            match move res {
+                .Ok(_) => {
+                    let short: str = dui_short_id(id_hex)
+                    match dui_refresh_real_items(mut s, .Some(id_hex)) {
+                        .Ok(_) => {
+                            dui_push_activity(mut s, "Item", "Updated item $short", true)
+                            s.status_toast = "Updated item"
+                        }
+                        .Err(msg) => { s.status_toast = move msg }
+                    }
+                }
+                .Err(msg) => { s.status_toast = move msg }
+            }
+        }
+        PendingOp.DeleteItem { id_hex } => {
+            let res: Result<(), str> = match s.session {
+                .Some(sess) => try {
+                    deadbolt.la_delete_item(sess, id_hex)?
+                    .Ok(())
+                } catch { e => .Err(deadbolt.la_err_text(e)) },
+                .None => .Err("Vault is locked"),
+            }
+            match move res {
+                .Ok(_) => {
+                    let short: str = dui_short_id(id_hex)
+                    match dui_refresh_real_items(mut s, .None) {
+                        .Ok(_) => {
+                            dui_push_activity(mut s, "Item", "Deleted item $short", true)
+                            s.status_toast = "Deleted item"
+                        }
+                        .Err(msg) => { s.status_toast = move msg }
+                    }
+                }
+                .Err(msg) => { s.status_toast = move msg }
+            }
+        }
+    }
+}
+
+/// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.
+pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+    if s.pending_ops.len() == 0u64 { return false }
+    let ops: Vec<PendingOp> = move s.pending_ops
+    s.pending_ops = []
+    ops.reverse()
+    loop {
+        if ops.len() == 0u64 { break }
+        let op = try { ops.pop()? } catch { std.NotFound {} => { break } }
+        dui_exec_op(mut s, move op)
+    }
+    true
+}

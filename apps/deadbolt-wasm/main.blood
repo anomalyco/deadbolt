@@ -25,6 +25,20 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str fails { DbwErr } {
     if op == "vault_edit" { return dbw_op_vault_edit(req)? }
     if op == "vault_delete" { return dbw_op_vault_delete(req)? }
     if op == "vault_recover_verify" { return dbw_op_vault_recover_verify(req)? }
+    if op == "cpace_start" { return dbw_op_cpace_start(req)? }
+    if op == "cpace_finish" { return dbw_op_cpace_finish(req)? }
+    if op == "ask_keygen" { return dbw_op_ask_keygen(req)? }
+    if op == "ask_seal_request" { return dbw_op_ask_seal_request(req)? }
+    if op == "ask_open_grant" { return dbw_op_ask_open_grant(req)? }
+    if op == "ask_open_deny" { return dbw_op_ask_open_deny(req)? }
+    if op == "pair_code_parse" { return dbw_op_pair_code_parse(req)? }
+    if op == "sync_seal_frame" { return dbw_op_sync_seal_frame(req)? }
+    if op == "sync_open_frame" { return dbw_op_sync_open_frame(req)? }
+    if op == "gen_password" { return dbw_op_gen_password(req)? }
+    if op == "gen_passphrase" { return dbw_op_gen_passphrase(req)? }
+    if op == "totp_code" { return dbw_op_totp_code(req)? }
+    if op == "totp_parse_uri" { return dbw_op_totp_parse_uri(req)? }
+    if op == "totp_from_uri" { return dbw_op_totp_from_uri(req)? }
     fail .UnknownOp
 }
 

@@ -383,3 +383,51 @@ test "ct_recover_verify_and_hex_helpers" {
         assert rej
     }
 }
+
+test "ct_gen_and_totp" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = ct_DetRandom,
+    } {
+        assert mn_dispatch(["gen", "--len", "24", "--no-ambiguous"]) == 0u8
+        let pw: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        assert pw.len() == 24u64
+        std.r#test.MemStdioTape.clear_stdout()
+
+        assert mn_dispatch(["gen", "--words", "5", "--sep", "-"]) == 0u8
+        let pp: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        assert std.text.split(pp, "-").len() == 5u64
+        std.r#test.MemStdioTape.clear_stdout()
+
+        assert mn_dispatch(["gen", "--len", "20", "--words", "5"]) == 2u8
+        assert mn_dispatch(["gen", "--sep", "-"]) == 2u8
+        assert mn_dispatch(["gen", "--len", "4"]) == 2u8
+        assert mn_dispatch(["gen", "--no-lower", "--no-upper", "--no-digits", "--no-symbols"]) == 2u8
+        assert mn_dispatch(["gen", "--bogus"]) == 2u8
+        assert mn_dispatch(["--vault", "/v1", "gen"]) == 2u8
+
+        std.r#test.StepTimeTape.advance(59_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(0u64)
+        let uri: str = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8"
+        assert mn_dispatch(["totp", "--uri", uri]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.r#test.MemStdioTape.clear_stdout()
+
+        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "8", "--algo", "sha1", "--period", "30"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+
+        assert mn_dispatch(["totp"]) == 2u8
+        assert mn_dispatch(["totp", "--uri", "otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+        assert mn_dispatch(["totp", "--uri", "otpauth://totp/a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "7"]) == 2u8
+        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--algo", "md5"]) == 2u8
+        assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--period", "0"]) == 2u8
+        assert mn_dispatch(["--vault", "/v1", "totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+    }
+}

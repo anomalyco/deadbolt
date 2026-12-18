@@ -1,0 +1,146 @@
+/// Tests for password and passphrase generation (prefix `pg_`).
+namespace db_crypto;
+
+priv fn pg_seed(tag: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 {
+        out[i] = tag ^ ((i * 31 + 17) & 0xff).to_u8()
+    }
+    out
+}
+
+priv fn pg_has_any_in(s: str, alphabet: str) -> bool {
+    for i: u64 in 0..s.len() {
+        let b: u8 = s.byte(i)
+        for j: u64 in 0..alphabet.len() {
+            if b == alphabet.byte(j) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn pg_expect_err(opts: PassgenOpts, entropy: [u8], want: PassgenErr) -> bool {
+    let got: Option<PassgenErr> = try {
+        let _ = pg_generate_password(opts, entropy)?
+        Option.None
+    } catch {
+        e => Option.Some(e)
+    }
+    got == Option.Some(want)
+}
+
+priv fn pg_expect_phrase_err(words: u64, sep: str, entropy: [u8], want: PassgenErr) -> bool {
+    let got: Option<PassgenErr> = try {
+        let _ = pg_passphrase(words, sep, entropy)?
+        Option.None
+    } catch {
+        e => Option.Some(e)
+    }
+    got == Option.Some(want)
+}
+
+test "pg_password_bounds_and_errors" {
+    let seed = pg_seed(1u8)
+    let short_seed: [u8; 31] = [7u8; 31]
+    let d = pg_default_opts()
+    assert d.len == 20 && d.lower && d.upper && d.digits && d.symbols && !d.avoid_ambiguous
+    assert PG_MIN_LEN == 8 && PG_MAX_LEN == 128
+
+    let too_short = PassgenOpts { len: 7, lower: true, upper: true, digits: true, symbols: true, avoid_ambiguous: false }
+    let too_long = PassgenOpts { len: 129, lower: true, upper: true, digits: true, symbols: true, avoid_ambiguous: false }
+    let empty_cls = PassgenOpts { len: 16, lower: false, upper: false, digits: false, symbols: false, avoid_ambiguous: false }
+
+    assert pg_expect_err(too_short, seed, PassgenErr.InvalidLength)
+    assert pg_expect_err(too_long, seed, PassgenErr.InvalidLength)
+    assert pg_expect_err(empty_cls, seed, PassgenErr.EmptyCharset)
+    assert pg_expect_err(d, short_seed, PassgenErr.InsufficientEntropy)
+
+    let min_opts = PassgenOpts { len: 8, lower: true, upper: true, digits: true, symbols: true, avoid_ambiguous: false }
+    let max_opts = PassgenOpts { len: 128, lower: true, upper: true, digits: true, symbols: true, avoid_ambiguous: false }
+    assert pg_generate_password(min_opts, seed)?.len() == 8
+    assert pg_generate_password(max_opts, seed)?.len() == 128
+}
+
+test "pg_password_class_guarantee_32_seeds" {
+    let opts = pg_default_opts()
+    for s: u64 in 0..32 {
+        let seed = pg_seed(s.to_u8())
+        let pw = pg_generate_password(opts, seed)?
+        assert pw.len() == 20
+        assert pg_has_any_in(pw, "abcdefghijklmnopqrstuvwxyz")
+        assert pg_has_any_in(pw, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        assert pg_has_any_in(pw, "0123456789")
+        assert pg_has_any_in(pw, "!@#$%^&*()-_=+[]{}.,?")
+    }
+}
+
+test "pg_password_avoid_ambiguous" {
+    let opts = PassgenOpts { len: 128, lower: true, upper: true, digits: true, symbols: true, avoid_ambiguous: true }
+    for s: u64 in 0..16 {
+        let seed = pg_seed(s.to_u8() + 64u8)
+        let pw = pg_generate_password(opts, seed)?
+        assert pw.len() == 128
+        assert !pg_has_any_in(pw, "lI1O0")
+        assert pg_has_any_in(pw, "abcdefghijkmnopqrstuvwxyz")
+        assert pg_has_any_in(pw, "ABCDEFGHJKLMNPQRSTUVWXYZ")
+        assert pg_has_any_in(pw, "23456789")
+        assert pg_has_any_in(pw, "!@#$%^&*()-_=+[]{}.,?")
+    }
+}
+
+test "pg_password_determinism_and_uniqueness" {
+    let opts = pg_default_opts()
+    let s1 = pg_seed(10u8)
+    let s2 = pg_seed(11u8)
+    let a = pg_generate_password(opts, s1)?
+    let b = pg_generate_password(opts, s1)?
+    let c = pg_generate_password(opts, s2)?
+    assert a == b
+    assert a != c
+
+    // Single-class subset check (digits only).
+    let d_opts = PassgenOpts { len: 16, lower: false, upper: false, digits: true, symbols: false, avoid_ambiguous: false }
+    let digits_only = pg_generate_password(d_opts, s1)?
+    assert digits_only.len() == 16
+    for i: u64 in 0..digits_only.len() {
+        let ch: u8 = digits_only.byte(i)
+        assert ch >= 48u8 && ch <= 57u8
+    }
+
+    // Extra entropy beyond 32 bytes is accepted.
+    let big: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..32 { big[i] = s1[i] }
+    assert pg_generate_password(opts, big)? == a
+}
+
+test "pg_passphrase_wordlist_and_bounds" {
+    assert pg_WORDS.len() == 256
+    for i: u64 in 0..256 {
+        let w: str = pg_WORDS[i]
+        assert w.len() >= 3 && w.len() <= 6
+        for k: u64 in 0..w.len() {
+            let ch: u8 = w.byte(k)
+            assert ch >= 97u8 && ch <= 122u8
+        }
+        let j: u64 = i + 1
+        while j < 256 {
+            assert w != pg_WORDS[j]
+            j += 1
+        }
+    }
+
+    let seed = pg_seed(42u8)
+    let short_seed: [u8; 31] = [9u8; 31]
+    assert pg_expect_phrase_err(3, "-", seed, PassgenErr.InvalidLength)
+    assert pg_expect_phrase_err(13, "-", seed, PassgenErr.InvalidLength)
+    assert pg_expect_phrase_err(6, "-", short_seed, PassgenErr.InsufficientEntropy)
+
+    let p4 = pg_passphrase(4, "-", seed)?
+    let p4_again = pg_passphrase(4, "-", seed)?
+    assert p4 == p4_again
+    assert std.text.split(p4, "-").len() == 4
+    assert std.text.split(pg_passphrase(12, ".", seed)?, ".").len() == 12
+    assert p4 != pg_passphrase(4, "-", pg_seed(43u8))?
+}

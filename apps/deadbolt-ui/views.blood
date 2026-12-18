@@ -261,6 +261,7 @@ priv fn dui_draw_items(s: AppState, mut v: ui.slab.View<Msg>) {
         let dhdr = v.aligned("dhdr", .Fill, .Fixed(36.0), 10.0, .Center)
         dui_lbl(mut v, "dtitle", d.title, .Fill, 26.0, 20.0, ui.FACE_SEMIBOLD, .Title)
         dui_pill(mut v, "tpl", d.template, 112.0, dui_border(), .Quiet)
+        dui_btn(mut v, "edit", "Edit", .Fixed(64.0), 32.0, 12.0, dui_border(), .Text, Msg.OpenEditItem)
         dui_btn(mut v, "del", "Delete", .Fixed(76.0), 32.0, 12.0, dui_danger_bg(), .Danger, Msg.DeleteSelectedItem)
         v.end(move dhdr)
 
@@ -275,6 +276,7 @@ priv fn dui_draw_items(s: AppState, mut v: ui.slab.View<Msg>) {
             v.style(ui.slab.Style { tone: .Raised, radius: 10.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(14.0, 10.0), clip_children: true })
             let ftop = v.aligned("ft", .Fill, .Fixed(22.0), 8.0, .Center)
             dui_lbl(mut v, "fl", f.label, .Fill, 16.0, 11.0, ui.FACE_MEDIUM, .Quiet)
+            dui_btn(mut v, "cpy", "Copy", .Fixed(56.0), 22.0, 11.0, dui_border(), .Text, Msg.CopyField { idx: fi })
             if f.is_secret {
                 let lbl: str = if f.revealed { "Hide" } else { "Show" }
                 dui_btn(mut v, "rev", lbl, .Fixed(56.0), 22.0, 11.0, dui_border(), .Text, Msg.ToggleFieldReveal { idx: fi })
@@ -405,6 +407,19 @@ priv fn dui_draw_settings(s: AppState, mut v: ui.slab.View<Msg>) {
 
 // --- 5. Modal overlay ---
 
+priv fn dui_draw_item_form(s: AppState, mut v: ui.slab.View<Msg>, heading: str, move save_msg: Msg) {
+    dui_lbl(mut v, "t", heading, .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
+    dui_styled_field(mut v, "nt", "Title", s.new_title, dui_on_new_title)
+    dui_styled_field(mut v, "nu", "Username", s.new_user, dui_on_new_user)
+    dui_styled_field(mut v, "np", "Password", s.new_pass, dui_on_new_pass)
+    dui_styled_field(mut v, "nl", "URL", s.new_url, dui_on_new_url)
+    let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
+    v.spacer("as", .Fill, .Fixed(1.0))
+    dui_btn(mut v, "cancel", "Cancel", .Fixed(88.0), 36.0, 12.5, dui_border(), .Text, Msg.CloseModal)
+    dui_accent_btn(mut v, "save", "Save", .Fixed(88.0), 36.0, 12.5, move save_msg)
+    v.end(move acts)
+}
+
 pub fn dui_draw_modal(s: AppState, mut v: ui.slab.View<Msg>) {
     let bg = v.col("modal_bg", .Fill, .Fill, 0.0)
     v.style(ui.slab.Style { overlay: true, fill_color: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.62)), clip_children: true })
@@ -440,18 +455,8 @@ pub fn dui_draw_modal(s: AppState, mut v: ui.slab.View<Msg>) {
             dui_accent_btn(mut v, "close", "Close", .Fixed(88.0), 36.0, 12.5, Msg.CloseModal)
             v.end(move acts)
         }
-        Modal.NewItem => {
-            dui_lbl(mut v, "t", "New Item", .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
-            dui_styled_field(mut v, "nt", "Title", s.new_title, dui_on_new_title)
-            dui_styled_field(mut v, "nu", "Username", s.new_user, dui_on_new_user)
-            dui_styled_field(mut v, "np", "Password", s.new_pass, dui_on_new_pass)
-            dui_styled_field(mut v, "nl", "URL", s.new_url, dui_on_new_url)
-            let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
-            v.spacer("as", .Fill, .Fixed(1.0))
-            dui_btn(mut v, "cancel", "Cancel", .Fixed(88.0), 36.0, 12.5, dui_border(), .Text, Msg.CloseModal)
-            dui_accent_btn(mut v, "save", "Save", .Fixed(88.0), 36.0, 12.5, Msg.SaveNewItem)
-            v.end(move acts)
-        }
+        Modal.NewItem => dui_draw_item_form(s, mut v, "New Item", Msg.SaveNewItem)
+        Modal.EditItem => dui_draw_item_form(s, mut v, "Edit Item", Msg.SaveEditItem)
         Modal.Approval => {
             dui_lbl(mut v, "t", "Credential Approval", .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
             if s.approval is .Some(ap) {

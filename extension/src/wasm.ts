@@ -17,7 +17,7 @@ export interface WasmCallOptions {
   initialCap?: number;
 }
 
-interface DeadboltExports extends WebAssembly.Exports {
+interface DeadboltExports {
   memory: WebAssembly.Memory;
   blood_alloc: (size: number, align: number) => number;
   blood_free: (ptr: number, size: number) => void;

@@ -111,6 +111,21 @@
         </section>
         <section class="card">
           <details>
+            <summary class="summary-link">Ask Device (Locked)</summary>
+            <form id="form-ask-locked" class="stack mt-sm">
+              <input id="ask-locked-peer" type="text" placeholder="Peer ID (hex)" required autocomplete="off" />
+              <input id="ask-locked-vault" type="text" placeholder="Vault ID (64 hex)" required autocomplete="off" />
+              <input id="ask-locked-dev" type="text" placeholder="Device ID (64 hex)" required autocomplete="off" />
+              <input id="ask-locked-kem" type="text" placeholder="Approver KEM PK (64 hex)" required autocomplete="off" />
+              <input id="ask-locked-ed" type="text" placeholder="Approver Ed25519 PK (64 hex)" required autocomplete="off" />
+              <input id="ask-locked-query" type="text" placeholder="Query (e.g. github)" required autocomplete="off" />
+              <input id="ask-locked-reason" type="text" placeholder="Reason" required autocomplete="off" />
+              <button id="btn-ask-locked" class="btn btn-secondary" type="submit">Ask Device (Locked)</button>
+            </form>
+          </details>
+        </section>
+        <section class="card">
+          <details>
             <summary class="summary-link">Import snapshot or reset</summary>
             <form id="form-import-unlock" class="stack mt-sm">
               <textarea id="import-unlock-blob" rows="3" placeholder="44425753..."></textarea>
@@ -152,6 +167,7 @@
             <div class="row between">
               <button id="btn-detail-back" class="btn btn-xs btn-ghost" type="button">Back</button>
               <div class="row">
+                <button id="btn-detail-fill" class="btn btn-xs btn-primary" type="button">Fill</button>
                 <button id="btn-detail-edit" class="btn btn-xs btn-secondary" type="button">Edit</button>
                 <button id="btn-detail-delete" class="btn btn-xs btn-danger" type="button">Delete</button>
               </div>
@@ -239,7 +255,26 @@
               <span id="relay-peers-badge" class="badge">0 peers</span>
             </div>
             <code id="this-device-id" class="mono-box"></code>
+            <button id="btn-sync-now" class="btn btn-secondary btn-xs" type="button">Sync Now</button>
           </div>
+          <form id="form-pair-code" class="card stack">
+            <h2 class="card-title">Pair via 5-Word Code</h2>
+            <label class="field">
+              <span>Code (XXXX.w1-w2-w3-w4-w5)</span>
+              <input id="pair-code" type="text" placeholder="AB23.able-acid-actor-adapt-admit" required autocomplete="off" spellcheck="false" />
+            </label>
+            <div class="row">
+              <label class="field flex-1">
+                <span>Peer ID (hex)</span>
+                <input id="pair-code-peer" type="text" placeholder="00000002" required autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="field flex-1">
+                <span>Label</span>
+                <input id="pair-code-label" type="text" placeholder="Phone" autocomplete="off" />
+              </label>
+            </div>
+            <button class="btn btn-primary" type="submit">Pair Code</button>
+          </form>
           <form id="form-pair" class="card stack">
             <h2 class="card-title">Pair via QR URI</h2>
             <label class="field">
@@ -252,6 +287,21 @@
             </label>
             <button class="btn btn-primary" type="submit">Parse &amp; Pair</button>
           </form>
+          <section class="card">
+            <details>
+              <summary class="summary-link">Ask Device (Locked)</summary>
+              <form id="form-ask-dev" class="stack mt-sm">
+                <input id="ask-dev-peer" type="text" placeholder="Peer ID (hex)" required autocomplete="off" />
+                <input id="ask-dev-vault" type="text" placeholder="Vault ID (optional if unlocked)" autocomplete="off" />
+                <input id="ask-dev-dev" type="text" placeholder="Requester Device ID (optional)" autocomplete="off" />
+                <input id="ask-dev-kem" type="text" placeholder="Approver KEM PK (64 hex)" required autocomplete="off" />
+                <input id="ask-dev-ed" type="text" placeholder="Approver Ed25519 PK (64 hex)" required autocomplete="off" />
+                <input id="ask-dev-query" type="text" placeholder="Query (e.g. github)" required autocomplete="off" />
+                <input id="ask-dev-reason" type="text" placeholder="Reason" required autocomplete="off" />
+                <button id="btn-ask-device" class="btn btn-secondary" type="submit">Ask Device (Locked)</button>
+              </form>
+            </details>
+          </section>
           <div id="devices-list" class="list"></div>
         </section>
 

@@ -224,3 +224,193 @@ test "dbwt_vault_lifecycle_and_recovery" {
     assert !dbwt_json_ok(huge_res)
     assert dbwt_json_str(huge_res, "error") == "input too large"
 }
+
+test "dbwt_cpace_roundtrip_and_seal_guards" {
+    let sid = dbwt_repeat_hex("ab", 16u64)
+    let r_i = dbwt_repeat_hex("11", 32u64)
+    let r_r = dbwt_repeat_hex("22", 32u64)
+    let sk_i = dbwt_repeat_hex("33", 32u64)
+    let sk_r = dbwt_repeat_hex("44", 32u64)
+    let bad_sk = dbwt_repeat_hex("55", 32u64)
+
+    let si = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}")
+    let sr = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_r\",\"session_key_hex\":\"$sk_r\"}")
+    assert dbwt_json_ok(si)
+    assert dbwt_json_ok(sr)
+    let msg_i = dbwt_json_str(si, "msg_hex")
+    let st_i = dbwt_json_str(si, "state_hex")
+    let msg_r = dbwt_json_str(sr, "msg_hex")
+    let st_r = dbwt_json_str(sr, "state_hex")
+    assert msg_i.len() == 64u64
+    assert msg_r.len() == 64u64
+    assert st_i.starts_with("01")
+
+    // Wrong session key fails.
+    let bad_fin = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$bad_sk\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":true}")
+    assert !dbwt_json_ok(bad_fin)
+
+    let fi = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":true}")
+    let fr = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"is_initiator\":false}")
+    assert dbwt_json_ok(fi)
+    assert dbwt_json_ok(fr)
+    assert dbwt_json_str(fi, "iskm_hex").len() == 128u64
+    assert dbwt_json_str(fi, "iskm_hex") == dbwt_json_str(fr, "iskm_hex")
+    assert dbwt_json_str(fi, "confirm_hex") == dbwt_json_str(fr, "confirm_hex")
+    assert dbwt_json_str(fi, "my_confirm_hex") == dbwt_json_str(fr, "peer_confirm_hex")
+    assert dbwt_json_str(fi, "peer_confirm_hex") == dbwt_json_str(fr, "my_confirm_hex")
+}
+
+test "dbwt_ask_keygen_seal_open_deny_and_grant" {
+    let ask_rnd = dbwt_repeat_hex("12", 32u64)
+    let kg = dbwt_call_str("{\"op\":\"ask_keygen\",\"rand_hex\":\"$ask_rnd\"}")
+    assert dbwt_json_ok(kg)
+    let ask_sk = dbwt_json_str(kg, "ask_sk_hex")
+    let ask_pk = dbwt_json_str(kg, "ask_pk_hex")
+    let fp = dbwt_json_str(kg, "fingerprint_hex")
+    assert ask_sk.len() == 64u64
+    assert ask_pk.len() == 64u64
+    assert fp.len() == 32u64
+
+    let app_kem_ikm: [u8; 32] = [0x34u8; 32]
+    let app_kem = match try { db_crypto.hpke_derive_keypair(app_kem_ikm)? } {
+        .Ok(k) => k,
+        .Err(_) => { assert false; return },
+    }
+    let app_kem_pk_hex = dbw_hex_encode(app_kem.pk)
+    let app_ed_sk: [u8; 32] = [0x56u8; 32]
+    let app_ed_pk = db_crypto.ed25519_public(app_ed_sk)
+    let app_ed_pk_hex = dbw_hex_encode(app_ed_pk)
+
+    let vid = dbwt_repeat_hex("78", 32u64)
+    let did = dbwt_repeat_hex("9a", 32u64)
+    let skey = dbwt_repeat_hex("bc", 32u64)
+    let req_rnd = dbwt_repeat_hex("de", 96u64)
+    let sealed = dbwt_call_str("{\"op\":\"ask_seal_request\",\"vault_id_hex\":\"$vid\",\"requester_device_id_hex\":\"$did\",\"ask_sk_hex\":\"$ask_sk\",\"approver_kem_pk_hex\":\"$app_kem_pk_hex\",\"session_key_hex\":\"$skey\",\"query\":\"github\",\"reason\":\"login\",\"now_secs\":1700000000,\"ttl_secs\":120,\"rand_hex\":\"$req_rnd\"}")
+    assert dbwt_json_ok(sealed)
+    let req_id_hex = dbwt_json_str(sealed, "req_id_hex")
+    let eph_sealed = dbwt_json_str(sealed, "eph_sk_sealed_hex")
+    let enc_hex = dbwt_json_str(sealed, "enc_hex")
+    let ct_hex = dbwt_json_str(sealed, "ct_hex")
+    assert req_id_hex == dbwt_repeat_hex("de", 16u64)
+
+    // Approver opens & verifies CredRequest via db_sync directly.
+    let enc_b = match try { dbw_hex_decode(enc_hex)? } { .Ok(v) => v, .Err(_) => { assert false; return } }
+    let ct_b = match try { dbw_hex_decode(ct_hex)? } { .Ok(v) => v, .Err(_) => { assert false; return } }
+    let opened_req = match try { db_sync.ap_open_request(app_kem.sk, enc_b.view_of(), ct_b.view_of())? } {
+        .Ok(r) => r,
+        .Err(_) => { assert false; return },
+    }
+    let ask_pk_b = db_crypto.ed25519_public([0x12u8; 32])
+    assert (try { db_sync.ap_verify_request(opened_req, ask_pk_b, 1700000010u64)? }) is .Ok { .. }
+    assert opened_req.query == "github"
+
+    // Seal a CredDeny and open it via ask_open_deny.
+    let deny = db_sync.CredDeny {
+        version: db_sync.AP_VERSION,
+        req_id: opened_req.req_id,
+        vault_id: opened_req.vault_id,
+        approver_device_id: db_vault.DeviceId { bytes: [0x66u8; 32] },
+        reason: "user denied",
+        issued_at: 1700000015u64,
+        sig: [0u8; 64],
+    }
+    assert (try { db_sync.ap_sign_deny(mut deny, app_ed_sk)? }) is .Ok { .. }
+    let deny_ikm: [u8; 32] = [0x77u8; 32]
+    let (d_enc, d_ct) = match try { db_sync.ap_seal_deny(opened_req.reply_eph_pk, deny, deny_ikm)? } {
+        .Ok(p) => p,
+        .Err(_) => { assert false; return },
+    }
+    let d_enc_hex = dbw_hex_encode(d_enc.view_of())
+    let d_ct_hex = dbw_hex_encode(d_ct.view_of())
+    let d_res = dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\"}")
+    assert dbwt_json_ok(d_res)
+    assert dbwt_json_str(d_res, "req_id_hex") == req_id_hex
+    assert dbwt_json_str(d_res, "reason") == "user denied"
+
+    // Seal a CredGrant and open + verify via ask_open_grant.
+    let grant = db_sync.CredGrant {
+        version: db_sync.AP_VERSION,
+        req_id: opened_req.req_id,
+        vault_id: opened_req.vault_id,
+        approver_device_id: db_vault.DeviceId { bytes: [0x66u8; 32] },
+        item_id: [0x88u8; 16],
+        title: "GitHub",
+        fields: [
+            db_sync.CredGrantField { name: "username", value: std.bytes.of_str("octo") },
+            db_sync.CredGrantField { name: "password", value: std.bytes.of_str("hunter2") },
+        ],
+        issued_at: 1700000015u64,
+        expires_at: 1700000135u64,
+        sig: [0u8; 64],
+    }
+    assert (try { db_sync.ap_sign_grant(mut grant, app_ed_sk)? }) is .Ok { .. }
+    let grant_ikm: [u8; 32] = [0x99u8; 32]
+    let (g_enc, g_ct) = match try { db_sync.ap_seal_grant(opened_req.reply_eph_pk, grant, grant_ikm)? } {
+        .Ok(p) => p,
+        .Err(_) => { assert false; return },
+    }
+    let g_enc_hex = dbw_hex_encode(g_enc.view_of())
+    let g_ct_hex = dbw_hex_encode(g_ct.view_of())
+    let g_res = dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"now_secs\":1700000020}")
+    assert dbwt_json_ok(g_res)
+    assert dbwt_json_str(g_res, "title") == "GitHub"
+}
+
+test "dbwt_pair_code_parse_and_sync_frame" {
+    let ok = dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"ab23.Able-ACID-actor-adapt-cricket\"}")
+    assert dbwt_json_ok(ok)
+    assert dbwt_json_str(ok, "room_id_hex").len() == 32u64
+    assert dbwt_json_str(ok, "words_str") == "able-acid-actor-adapt-cricket"
+
+    // Uppercase and lowercase yield identical room_id_hex.
+    let ok2 = dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt-cricket\"}")
+    assert dbwt_json_str(ok, "room_id_hex") == dbwt_json_str(ok2, "room_id_hex")
+
+    // Invalid codes rejected.
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB01.able-acid-actor-adapt-admit\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23-able-acid-actor-adapt-admit\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt-zzz\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"pair_code_parse\",\"code\":\" AB23.able-acid-actor-adapt-admit\"}"))
+
+    let k = dbwt_repeat_hex("aa", 32u64)
+    let n = dbwt_repeat_hex("bb", 24u64)
+    let sealed = dbwt_call_str("{\"op\":\"sync_seal_frame\",\"key_hex\":\"$k\",\"nonce_hex\":\"$n\",\"aad_hex\":\"616164\",\"plaintext_hex\":\"68656c6c6f\"}")
+    assert dbwt_json_ok(sealed)
+    let ct = dbwt_json_str(sealed, "ct_hex")
+    let opened = dbwt_call_str("{\"op\":\"sync_open_frame\",\"key_hex\":\"$k\",\"nonce_hex\":\"$n\",\"aad_hex\":\"616164\",\"ct_hex\":\"$ct\"}")
+    assert dbwt_json_ok(opened)
+    assert dbwt_json_str(opened, "plaintext_hex") == "68656c6c6f"
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"sync_open_frame\",\"key_hex\":\"$k\",\"nonce_hex\":\"$n\",\"aad_hex\":\"626262\",\"ct_hex\":\"$ct\"}"))
+}
+
+test "dbwt_passgen_and_totp" {
+    let rnd = dbwt_repeat_hex("42", 32u64)
+    let pw = dbwt_call_str("{\"op\":\"gen_password\",\"rand_hex\":\"$rnd\",\"len\":24}")
+    assert dbwt_json_ok(pw)
+    assert dbwt_json_str(pw, "password").len() == 24u64
+    let pp = dbwt_call_str("{\"op\":\"gen_passphrase\",\"rand_hex\":\"$rnd\",\"words\":5,\"sep\":\"-\"}")
+    assert dbwt_json_ok(pp)
+    assert std.text.split(dbwt_json_str(pp, "passphrase"), "-").len() == 5u64
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"gen_password\",\"rand_hex\":\"42\",\"len\":20}"))
+
+    let b32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    let tc = dbwt_call_str("{\"op\":\"totp_code\",\"secret_base32\":\"$b32\",\"unix_secs\":59,\"digits\":8}")
+    assert dbwt_json_ok(tc)
+    assert dbwt_json_str(tc, "code") == "94287082"
+
+    let uri = "otpauth://totp/Example:alice?secret=$b32&issuer=Example&digits=8"
+    let parsed = dbwt_call_str("{\"op\":\"totp_parse_uri\",\"uri\":\"$uri\"}")
+    assert dbwt_json_ok(parsed)
+    assert dbwt_json_str(parsed, "label") == "Example:alice"
+    assert dbwt_json_str(parsed, "issuer") == "Example"
+    assert dbwt_json_str(parsed, "algo") == "sha1"
+    assert std.text.contains(parsed, "\"secret_len\":20")
+    assert !std.text.contains(parsed, b32)
+
+    let from_uri = dbwt_call_str("{\"op\":\"totp_from_uri\",\"uri\":\"$uri\",\"unix_secs\":59}")
+    assert dbwt_json_ok(from_uri)
+    assert dbwt_json_str(from_uri, "code") == "94287082"
+    assert std.text.contains(from_uri, "\"remaining_secs\":1")
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"totp_from_uri\",\"uri\":\"otpauth://hotp/x?secret=$b32\",\"unix_secs\":59}"))
+}

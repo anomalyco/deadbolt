@@ -1,0 +1,343 @@
+/// Serialized vault lifecycle and CRUD manager over `DeadboltWasm` + `VaultStorage`.
+/// Enforces `withVaultLock`, `MAX_STATE_BLOB_HEX`, staged verified `pending_import`,
+/// volatile-only credentials, and opaque activity logs (zero plaintext titles/secrets).
+
+import type { ActivityEntry, PairedDevice, PersistedState, VaultStorage } from "./storage";
+import { randomHex, type WasmResponse } from "./wasm";
+import {
+  MAX_STATE_BLOB_HEX, isValidRelayUrl, isValidStateBlobHex,
+  type PopupRequest, type VaultItemOverview, type VolatileSession, type WasmCore,
+} from "./types";
+
+export interface VaultManagerDeps {
+  storage: VaultStorage;
+  wasm: () => Promise<WasmCore>;
+  now: () => number;
+  connectRelay: (url: string, routeIdHex: string) => void;
+  disconnectRelay: (manual: boolean) => void;
+  clearRelayError: () => void;
+}
+
+type UnlockListResp = WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] };
+type MutateResp = WasmResponse & { id: string; state_blob: string };
+
+export class VaultManager {
+  private readonly deps: VaultManagerDeps;
+  private vaultLock: Promise<void> = Promise.resolve();
+  private session: VolatileSession | null = null;
+
+  constructor(deps: VaultManagerDeps) { this.deps = deps; }
+  getSession(): VolatileSession | null { return this.session; }
+  loadState(): Promise<PersistedState> { return this.deps.storage.load(); }
+
+  async withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.vaultLock;
+    let release!: () => void;
+    this.vaultLock = new Promise<void>((resolve) => { release = resolve; });
+    await prev;
+    try { return await fn(); } finally { release(); }
+  }
+
+  async log(kind: ActivityEntry["kind"], detail: string): Promise<void> {
+    await this.deps.storage.appendActivity({ ts: this.deps.now(), kind, detail });
+  }
+
+  logLocked(kind: ActivityEntry["kind"], detail: string): void {
+    void this.withVaultLock(() => this.log(kind, detail));
+  }
+
+  private async writeStateBlob(stateBlob: string): Promise<void> {
+    if (stateBlob.length > MAX_STATE_BLOB_HEX) throw new Error("encrypted snapshot exceeds maximum size");
+    await this.deps.storage.setBlob(stateBlob);
+  }
+
+  private requireSession(): VolatileSession {
+    if (!this.session) throw new Error("vault is locked");
+    return this.session;
+  }
+
+  async requireBlob(): Promise<string> {
+    const persisted = await this.deps.storage.load();
+    if (!persisted.stateBlob) throw new Error("vault not initialized");
+    return persisted.stateBlob;
+  }
+
+  private callUnlockList(core: WasmCore, password: string, secretKey: string, stateBlob: string): UnlockListResp {
+    return core.call<UnlockListResp>({
+      op: "vault_unlock_list",
+      password,
+      secret_key: secretKey,
+      state_blob: stateBlob,
+    });
+  }
+
+  async ensureRouteId(stateBlob?: string): Promise<string | null> {
+    if (!this.session) return null;
+    if (this.session.routeIdHex) return this.session.routeIdHex;
+    const blob = stateBlob ?? (await this.requireBlob());
+    const core = await this.deps.wasm();
+    const res = core.call<WasmResponse & { route_id_hex: string }>({
+      op: "vault_route",
+      password: this.session.password,
+      secret_key: this.session.secretKey,
+      state_blob: blob,
+    });
+    if (!res.ok) return null;
+    this.session.routeIdHex = res.route_id_hex;
+    return res.route_id_hex;
+  }
+
+  private async connectIfConfigured(relayUrl: string, stateBlob?: string): Promise<void> {
+    if (!relayUrl || !this.session) return;
+    const route = await this.ensureRouteId(stateBlob);
+    if (route) this.deps.connectRelay(relayUrl, route);
+  }
+
+  private lockSession(): void {
+    this.session = null;
+    this.deps.disconnectRelay(true);
+  }
+
+  lock(): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      this.lockSession();
+      await this.log("vault", "Vault locked");
+      return { ok: true };
+    });
+  }
+
+  init(req: Extract<PopupRequest, { type: "init" }>): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const relayUrl = (req.relayUrl ?? "").trim();
+      const vaultName = (req.vaultName ?? "").trim() || "Personal";
+      if (!isValidRelayUrl(relayUrl)) return { ok: false, error: "relay URL must use ws:// or wss://" };
+      const core = await this.deps.wasm();
+      const res = core.call<WasmResponse & {
+        vault_id: string; device_id: string; secret_key: string;
+        recovery_key_id: string; recovery_words: string; state_blob: string;
+      }>({ op: "vault_init", password: req.password, rand_hex: randomHex(288), fast_kdf: req.fastKdf ?? false });
+      if (!res.ok) return { ok: false, error: res.error ?? "vault init failed" };
+
+      await this.writeStateBlob(res.state_blob);
+      await this.deps.storage.setPendingImport(null);
+      await this.deps.storage.setMeta(vaultName, relayUrl);
+      await this.log("vault", "vault_initialized");
+      this.session = {
+        password: req.password, secretKey: res.secret_key,
+        vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null,
+      };
+      this.deps.clearRelayError();
+      await this.connectIfConfigured(relayUrl, res.state_blob);
+      return {
+        ok: true, vault_id: res.vault_id, device_id: res.device_id,
+        secret_key: res.secret_key, recovery_key_id: res.recovery_key_id, recovery_words: res.recovery_words,
+      };
+    });
+  }
+
+  private async commitVerifiedImport(
+    stateBlob: string, password: string, secretKey: string,
+    res: { vault_id: string; device_id: string; items: VaultItemOverview[] }, vaultName?: string,
+  ): Promise<Record<string, unknown>> {
+    await this.writeStateBlob(stateBlob);
+    const st = await this.deps.storage.load();
+    if (vaultName?.trim()) await this.deps.storage.setMeta(vaultName.trim(), st.relayUrl);
+    await this.deps.storage.setPendingImport(null);
+    this.deps.disconnectRelay(true);
+    this.session = { password, secretKey, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
+    this.deps.clearRelayError();
+    await this.log("vault", "vault_imported");
+    await this.connectIfConfigured(st.relayUrl, stateBlob);
+    return { ok: true, pending: false, imported: true, vault_id: res.vault_id, device_id: res.device_id, items: res.items };
+  }
+
+  importBlob(req: Extract<PopupRequest, { type: "import_blob" }>): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const blob = req.stateBlob.trim();
+      if (blob.length > MAX_STATE_BLOB_HEX) return { ok: false, error: "encrypted snapshot exceeds maximum size" };
+      if (!isValidStateBlobHex(blob)) return { ok: false, error: "invalid encrypted snapshot hex" };
+      const normalized = blob.toLowerCase();
+      const hasExplicit = req.password !== undefined || req.secretKey !== undefined;
+      let password: string;
+      let secretKey: string;
+      if (hasExplicit) {
+        password = req.password ?? "";
+        secretKey = (req.secretKey ?? "").trim();
+        if (!password || !secretKey) return { ok: false, error: "password and secret key are required to import" };
+      } else if (this.session) {
+        password = this.session.password;
+        secretKey = this.session.secretKey;
+      } else {
+        const name = req.vaultName?.trim();
+        await this.deps.storage.setPendingImport(
+          name ? { stateBlob: normalized, vaultName: name } : { stateBlob: normalized },
+        );
+        await this.log("vault", "pending_import_staged");
+        return { ok: true, pending: true };
+      }
+      const res = this.callUnlockList(await this.deps.wasm(), password, secretKey, normalized);
+      if (!res.ok) return { ok: false, error: res.error ?? "import authentication failed" };
+      return this.commitVerifiedImport(normalized, password, secretKey, res, req.vaultName);
+    });
+  }
+
+  unlock(req: Extract<PopupRequest, { type: "unlock" }>): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const persisted = await this.deps.storage.load();
+      const secretKey = req.secretKey.trim();
+      const core = await this.deps.wasm();
+      if (persisted.pendingImport) {
+        const pending = persisted.pendingImport;
+        if (!isValidStateBlobHex(pending.stateBlob)) {
+          await this.deps.storage.setPendingImport(null);
+          if (!persisted.stateBlob) return { ok: false, error: "invalid staged encrypted snapshot" };
+        } else {
+          const pRes = this.callUnlockList(core, req.password, secretKey, pending.stateBlob);
+          if (pRes.ok) {
+            return this.commitVerifiedImport(pending.stateBlob, req.password, secretKey, pRes, pending.vaultName);
+          }
+          if (!persisted.stateBlob) return { ok: false, error: pRes.error ?? "unlock failed" };
+        }
+      }
+      if (!persisted.stateBlob) return { ok: false, error: "vault not initialized" };
+      const res = this.callUnlockList(core, req.password, secretKey, persisted.stateBlob);
+      if (!res.ok) return { ok: false, error: res.error ?? "unlock failed" };
+      if (persisted.pendingImport) await this.deps.storage.setPendingImport(null);
+      this.session = { password: req.password, secretKey, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
+      this.deps.clearRelayError();
+      await this.log("vault", "Vault unlocked");
+      await this.connectIfConfigured(persisted.relayUrl, persisted.stateBlob);
+      return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: res.items };
+    });
+  }
+
+  async list(query: string): Promise<Record<string, unknown>> {
+    const s = this.requireSession();
+    const core = await this.deps.wasm();
+    const res = this.callUnlockList(core, s.password, s.secretKey, await this.requireBlob());
+    if (!res.ok) return { ok: false, error: res.error ?? "list failed" };
+    const trimmed = query.trim();
+    if (!trimmed) return res as unknown as Record<string, unknown>;
+    const filtered = res.items.filter((item) => {
+      const m = core.call<WasmResponse & { matched: boolean }>({
+        op: "approval_match", query: trimmed, title: item.title,
+        username: item.username, url: item.url, tags: item.tags,
+      });
+      return m.ok && m.matched;
+    });
+    return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
+  }
+
+  private mutateItem(
+    payload: Record<string, unknown>,
+    verb: "added" | "edited" | "deleted",
+    failMsg: string,
+  ): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const s = this.requireSession();
+      const core = await this.deps.wasm();
+      const res = core.call<MutateResp>({
+        ...payload, password: s.password, secret_key: s.secretKey,
+        state_blob: await this.requireBlob(), nonce_hex: randomHex(24),
+      });
+      if (!res.ok) return { ok: false, error: res.error ?? failMsg };
+      await this.writeStateBlob(res.state_blob);
+      await this.log("item", `item_${verb} (${res.id.slice(0, 8)})`);
+      return { ok: true, id: res.id };
+    });
+  }
+
+  add(req: Extract<PopupRequest, { type: "add" }>): Promise<Record<string, unknown>> {
+    return this.mutateItem({
+      op: "vault_add", item_id_hex: randomHex(16), title: req.title, username: req.username,
+      password_val: req.passwordVal, url: req.url, notes: req.notes,
+      template: req.template ?? "login", tags: req.tags ?? [],
+    }, "added", "add failed");
+  }
+
+  async get(id: string): Promise<Record<string, unknown>> {
+    const s = this.requireSession();
+    return (await this.deps.wasm()).call({
+      op: "vault_get", password: s.password, secret_key: s.secretKey,
+      state_blob: await this.requireBlob(), id,
+    }) as unknown as Record<string, unknown>;
+  }
+
+  edit(req: Extract<PopupRequest, { type: "edit" }>): Promise<Record<string, unknown>> {
+    const payload: Record<string, unknown> = { op: "vault_edit", id: req.id };
+    if (req.title !== undefined) payload.title = req.title;
+    if (req.username !== undefined) payload.username = req.username;
+    if (req.passwordVal !== undefined) payload.password_val = req.passwordVal;
+    if (req.url !== undefined) payload.url = req.url;
+    if (req.notes !== undefined) payload.notes = req.notes;
+    if (req.template !== undefined) payload.template = req.template;
+    if (req.tags !== undefined) payload.tags = req.tags;
+    return this.mutateItem(payload, "edited", "edit failed");
+  }
+
+  del(id: string): Promise<Record<string, unknown>> {
+    return this.mutateItem({ op: "vault_delete", id }, "deleted", "delete failed");
+  }
+
+  async savePairedDevice(device: PairedDevice): Promise<void> {
+    await this.withVaultLock(async () => {
+      const st = await this.deps.storage.load();
+      const next = [device, ...st.pairedDevices.filter((d) => d.roomIdHex !== device.roomIdHex)];
+      await this.deps.storage.setDevices(next);
+    });
+  }
+
+  pairParse(uri: string, label: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const parsed = (await this.deps.wasm()).call<WasmResponse & {
+        version: number; room_id_hex: string; psk_hex: string; relay_hint: string; host_pk_hash_hex: string;
+      }>({ op: "qr_parse", uri: uri.trim() });
+      if (!parsed.ok) return { ok: false, error: parsed.error ?? "invalid pairing URI" };
+      const st = await this.deps.storage.load();
+      const device: PairedDevice = {
+        id: randomHex(8), label: label.trim() || `Peer ${parsed.host_pk_hash_hex.slice(0, 8)}`,
+        roomIdHex: parsed.room_id_hex, relayHint: parsed.relay_hint,
+        hostPkHashHex: parsed.host_pk_hash_hex, pairedAt: this.deps.now(),
+      };
+      await this.deps.storage.setDevices([device, ...st.pairedDevices.filter((d) => d.roomIdHex !== device.roomIdHex)]);
+      await this.log("pair", `Paired room ${parsed.room_id_hex.slice(0, 8)}`);
+      const relay = parsed.relay_hint && isValidRelayUrl(parsed.relay_hint) ? parsed.relay_hint : st.relayUrl;
+      await this.connectIfConfigured(relay, st.stateBlob ?? undefined);
+      return {
+        ok: true, device, version: parsed.version, room_id_hex: parsed.room_id_hex,
+        relay_hint: parsed.relay_hint, host_pk_hash_hex: parsed.host_pk_hash_hex,
+      };
+    });
+  }
+
+  removeDevice(id: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const st = await this.deps.storage.load();
+      const next = st.pairedDevices.filter((d) => d.id !== id);
+      await this.deps.storage.setDevices(next);
+      await this.log("pair", "Removed paired device record");
+      return { ok: true, pairedDevices: next };
+    });
+  }
+
+  saveSettings(vaultNameRaw: string, relayUrlRaw: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const relayUrl = relayUrlRaw.trim();
+      const vaultName = vaultNameRaw.trim() || "Personal";
+      if (!isValidRelayUrl(relayUrl)) return { ok: false, error: "relay URL must use ws:// or wss://" };
+      await this.deps.storage.setMeta(vaultName, relayUrl);
+      await this.log("vault", relayUrl ? "relay_updated" : "relay_cleared");
+      this.deps.disconnectRelay(true);
+      await this.connectIfConfigured(relayUrl);
+      return { ok: true };
+    });
+  }
+
+  resetVault(): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      this.lockSession();
+      await this.deps.storage.clearAll();
+      return { ok: true };
+    });
+  }
+}

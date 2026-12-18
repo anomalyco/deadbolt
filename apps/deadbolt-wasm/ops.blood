@@ -324,3 +324,118 @@ pub fn dbw_op_vault_recover_verify(req: std.json.Value) -> str fails { DbwErr } 
     let corrected: u64 = dec.errors_corrected.to_u64() + dec.erasures_corrected.to_u64()
     dbw_ok_json("\"corrected\":$corrected")
 }
+
+priv fn dbw_opt_u64(v: std.json.Value, key: str, fallback: u64) -> u64 fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .None => fallback,
+        .Some(.Number { value }) => dbw_parse_u64(value.text)?,
+        _ => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_parse_totp_algo(v: std.json.Value, key: str) -> db_crypto.TotpAlgo fails { DbwErr } {
+    match dbw_opt_str(v, key)? {
+        .None => db_crypto.TotpAlgo.Sha1,
+        .Some { value } => {
+            if std.text.eq_ignore_ascii_case(value, "sha1") {
+                db_crypto.TotpAlgo.Sha1
+            } else if std.text.eq_ignore_ascii_case(value, "sha256") {
+                db_crypto.TotpAlgo.Sha256
+            } else {
+                fail .InvalidInput
+            }
+        }
+    }
+}
+
+priv fn dbw_totp_algo_str(algo: db_crypto.TotpAlgo) -> str {
+    match algo {
+        db_crypto.TotpAlgo.Sha1 => "sha1",
+        db_crypto.TotpAlgo.Sha256 => "sha256",
+    }
+}
+
+pub fn dbw_op_gen_password(req: std.json.Value) -> str fails { DbwErr } {
+    let rand = dbw_hex_decode(dbw_req_str(req, "rand_hex")?)?
+    defer dbw_wipe_vec(mut rand)
+    let def = db_crypto.pg_default_opts()
+    let opts = db_crypto.PassgenOpts {
+        len: dbw_opt_u64(req, "len", def.len)?,
+        lower: dbw_opt_bool(req, "lower", def.lower)?,
+        upper: dbw_opt_bool(req, "upper", def.upper)?,
+        digits: dbw_opt_bool(req, "digits", def.digits)?,
+        symbols: dbw_opt_bool(req, "symbols", def.symbols)?,
+        avoid_ambiguous: dbw_opt_bool(req, "avoid_ambiguous", def.avoid_ambiguous)?,
+    }
+    let pw = try { db_crypto.pg_generate_password(opts, rand.view_of())? } catch { _ => fail .InvalidInput }
+    let out: str = "\"password\":"
+    out.push(dbw_jstr(pw))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_gen_passphrase(req: std.json.Value) -> str fails { DbwErr } {
+    let rand = dbw_hex_decode(dbw_req_str(req, "rand_hex")?)?
+    defer dbw_wipe_vec(mut rand)
+    let words: u64 = dbw_opt_u64(req, "words", 5u64)?
+    let sep: str = dbw_opt_str_or(req, "sep", "-")?
+    let phrase = try { db_crypto.pg_passphrase(words, sep, rand.view_of())? } catch { _ => fail .InvalidInput }
+    let out: str = "\"passphrase\":"
+    out.push(dbw_jstr(phrase))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_totp_code(req: std.json.Value) -> str fails { DbwErr } {
+    let b32 = dbw_req_str(req, "secret_base32")?
+    let unix_secs: u64 = dbw_req_u64(req, "unix_secs")?
+    let algo = dbw_parse_totp_algo(req, "algo")?
+    let digits_u64: u64 = dbw_opt_u64(req, "digits", 6u64)?
+    let digits: u8 = if digits_u64 == 6u64 { 6u8 } else if digits_u64 == 8u64 { 8u8 } else { fail .InvalidInput }
+    let period: u64 = dbw_opt_u64(req, "period", 30u64)?
+    let secret = try { db_crypto.totp_base32_decode(b32)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut secret)
+    let (code, rem) = try { db_crypto.totp_code(secret.view_of(), unix_secs, algo, digits, period)? } catch {
+        _ => fail .InvalidInput
+    }
+    let out: str = "\"code\":"
+    out.push(dbw_jstr(code))
+    out.push(",\"remaining_secs\":$rem")
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_totp_parse_uri(req: std.json.Value) -> str fails { DbwErr } {
+    let uri = dbw_req_str(req, "uri")?
+    let spec = try { db_crypto.totp_parse_uri(uri)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut spec.secret)
+    let digits: u64 = spec.digits.to_u64()
+    let period: u64 = spec.period
+    let secret_len: u64 = spec.secret.len()
+    let out: str = "\"label\":"
+    out.push(dbw_jstr(spec.label))
+    out.push(",\"issuer\":")
+    out.push(dbw_jstr(spec.issuer))
+    out.push(",\"algo\":")
+    out.push(dbw_jstr(dbw_totp_algo_str(spec.algo)))
+    out.push(",\"digits\":$digits,\"period\":$period,\"secret_len\":$secret_len")
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_totp_from_uri(req: std.json.Value) -> str fails { DbwErr } {
+    let uri = dbw_req_str(req, "uri")?
+    let unix_secs: u64 = dbw_req_u64(req, "unix_secs")?
+    let spec = try { db_crypto.totp_parse_uri(uri)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut spec.secret)
+    let (code, rem) = try {
+        db_crypto.totp_code(spec.secret.view_of(), unix_secs, spec.algo, spec.digits, spec.period)?
+    } catch {
+        _ => fail .InvalidInput
+    }
+    let period: u64 = spec.period
+    let out: str = "\"code\":"
+    out.push(dbw_jstr(code))
+    out.push(",\"remaining_secs\":$rem,\"label\":")
+    out.push(dbw_jstr(spec.label))
+    out.push(",\"issuer\":")
+    out.push(dbw_jstr(spec.issuer))
+    out.push(",\"period\":$period")
+    dbw_ok_json(out)
+}

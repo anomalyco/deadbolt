@@ -9,12 +9,14 @@ export interface PairedDevice {
   roomIdHex: string;
   relayHint: string;
   hostPkHashHex: string;
+  confirmHex?: string;
+  peerIdHex?: string;
   pairedAt: number;
 }
 
 export interface ActivityEntry {
   ts: number;
-  kind: "vault" | "item" | "relay" | "pair" | "throttle" | "error";
+  kind: "vault" | "item" | "relay" | "pair" | "sync" | "ask" | "throttle" | "error";
   detail: string;
 }
 

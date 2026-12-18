@@ -1,0 +1,161 @@
+/// Tests for Base32 (RFC 4648), HOTP (RFC 4226), TOTP (RFC 6238), and otpauth URIs.
+namespace db_crypto;
+
+priv fn totp_b32_eq(input: str, want: [u8]) -> bool fails { TotpErr } {
+    let got = totp_base32_decode(input)?
+    ct_eq(got.view_of(), want)
+}
+
+priv fn totp_b32_fails(input: str) -> bool {
+    let failed: bool = try {
+        let _ = totp_base32_decode(input)?
+        false
+    } catch {
+        e => e == TotpErr.InvalidSecret
+    }
+    failed
+}
+
+priv fn totp_uri_err(uri: str, want: TotpErr) -> bool {
+    let got: Option<TotpErr> = try {
+        let _ = totp_parse_uri(uri)?
+        Option.None
+    } catch {
+        e => Option.Some(e)
+    }
+    got == Option.Some(want)
+}
+
+priv fn totp_hotp_err(secret: [u8], counter: u64, algo: TotpAlgo, digits: u8, want: TotpErr) -> bool {
+    let got: Option<TotpErr> = try {
+        let _ = totp_hotp(secret, counter, algo, digits)?
+        Option.None
+    } catch {
+        e => Option.Some(e)
+    }
+    got == Option.Some(want)
+}
+
+test "totp_rfc4226_appendix_d_all_10" {
+    let secret: [u8] = b"12345678901234567890"
+    let expected: [u32; 10] = [
+        755224u32, 287082u32, 359152u32, 969429u32, 338314u32,
+        254676u32, 287922u32, 162583u32, 399871u32, 520489u32,
+    ]
+    for c: u64 in 0..10 {
+        let got: u32 = totp_hotp(secret, c, TotpAlgo.Sha1, 6u8)?
+        assert got == expected[c]
+    }
+    // Bounds: secret length and digits.
+    assert totp_hotp_err(b"123456789", 0, TotpAlgo.Sha1, 6u8, TotpErr.InvalidSecret)
+    let huge: [u8; 1025] = [1u8; 1025]
+    assert totp_hotp_err(huge, 0, TotpAlgo.Sha1, 6u8, TotpErr.InvalidSecret)
+    let max_ok: [u8; 1024] = [2u8; 1024]
+    assert totp_hotp(max_ok, 0, TotpAlgo.Sha1, 6u8)? < 1000000u32
+    assert totp_hotp(max_ok, 0, TotpAlgo.Sha256, 8u8)? < 100000000u32
+    assert totp_hotp_err(secret, 0, TotpAlgo.Sha1, 7u8, TotpErr.InvalidDigits)
+}
+
+test "totp_rfc6238_appendix_b_sha1_and_sha256" {
+    let s1: [u8] = b"12345678901234567890"
+    let s256: [u8] = b"12345678901234567890123456789012"
+    let times: [u64; 6] = [
+        59u64, 1111111109u64, 1111111111u64, 1234567890u64, 2000000000u64, 20000000000u64,
+    ]
+    let want_sha1: [str; 6] = [
+        "94287082", "07081804", "14050471", "89005924", "69279037", "65353130",
+    ]
+    let want_sha256: [str; 6] = [
+        "46119246", "68084774", "67062674", "91819424", "90698825", "77737706",
+    ]
+    for i: u64 in 0..6 {
+        let t: u64 = times[i]
+        let (c1, rem1) = totp_code(s1, t, TotpAlgo.Sha1, 8u8, 30u64)?
+        assert c1 == want_sha1[i]
+        assert rem1 == 30u64 - (t % 30u64)
+        let (c256, rem256) = totp_code(s256, t, TotpAlgo.Sha256, 8u8, 30u64)?
+        assert c256 == want_sha256[i]
+        assert rem256 == rem1
+    }
+    let bad0: bool = try {
+        let _ = totp_code(s1, 0, TotpAlgo.Sha1, 6u8, 0u64)?
+        false
+    } catch {
+        e => e == TotpErr.InvalidPeriod
+    }
+    let bad301: bool = try {
+        let _ = totp_code(s1, 0, TotpAlgo.Sha1, 6u8, 301u64)?
+        false
+    } catch {
+        e => e == TotpErr.InvalidPeriod
+    }
+    assert bad0 && bad301
+}
+
+test "totp_base32_decode_rfc4648_and_errors" {
+    assert totp_b32_eq("MY======", b"f")?
+    assert totp_b32_eq("MZXQ====", b"fo")?
+    assert totp_b32_eq("MZXW6===", b"foo")?
+    assert totp_b32_eq("MZXW6YQ=", b"foob")?
+    assert totp_b32_eq("MZXW6YTB", b"fooba")?
+    assert totp_b32_eq("MZXW6YTBOI======", b"foobar")?
+    // Unpadded, lowercase, spaces, hyphens.
+    assert totp_b32_eq("mzxw 6ytb-oi", b"foobar")?
+    let raw = totp_base32_decode("JBSW-Y3DP ehpk 3pxp")?
+    let want: [u8; 10] = [0x48u8, 0x65u8, 0x6cu8, 0x6cu8, 0x6fu8, 0x21u8, 0xdeu8, 0xadu8, 0xbeu8, 0xefu8]
+    assert ct_eq(raw.view_of(), want)
+
+    // Invalid inputs.
+    assert totp_b32_fails("")
+    assert totp_b32_fails("   ---  ")
+    assert totp_b32_fails("========")
+    assert totp_b32_fails("0189")
+    assert totp_b32_fails("MY=MY===")
+    assert totp_b32_fails("MY=")
+    assert totp_b32_fails("M")
+    assert totp_b32_fails("MZX")
+    assert totp_b32_fails("MZXW6Y")
+    // Non-canonical trailing non-zero bits (Z = 25 = 11001 vs Y = 24 = 11000).
+    assert totp_b32_fails("MZ======")
+    assert totp_b32_fails("MZ")
+}
+
+test "totp_parse_uri_valid_and_invalid" {
+    let s1 = totp_parse_uri("otpauth://totp/Example%3Aalice%20smith?secret=JBSWY3DPEHPK3PXP&issuer=My%20Corp")?
+    assert s1.algo == TotpAlgo.Sha1
+    assert s1.digits == 6u8
+    assert s1.period == 30u64
+    assert s1.label == "Example:alice smith"
+    assert s1.issuer == "My Corp"
+    assert s1.secret.len() == 10
+    let s1_copy = s1.clone()
+    assert s1_copy == s1
+
+    let s2 = totp_parse_uri("otpauth://totp/Acme:bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA%3D%3D%3D%3D&algorithm=sha256&digits=8&period=60&issuer=Acme")?
+    assert s2.algo == TotpAlgo.Sha256
+    assert s2.digits == 8u8
+    assert s2.period == 60u64
+    assert s2.label == "Acme:bob"
+    assert s2.issuer == "Acme"
+    assert ct_eq(s2.secret.view_of(), b"12345678901234567890123456789012")
+
+    assert totp_uri_err("otpauth://hotp/Acme:bob?secret=JBSWY3DPEHPK3PXP&counter=1", TotpErr.InvalidUri)
+    assert totp_uri_err("https://example.com?secret=JBSWY3DPEHPK3PXP", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/?secret=JBSWY3DPEHPK3PXP", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme:bob", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme:bob?issuer=Acme", TotpErr.InvalidSecret)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=", TotpErr.InvalidSecret)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=MZXW6YTBOI======", TotpErr.InvalidSecret)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512", TotpErr.UnsupportedAlgo)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&algorithm=MD5", TotpErr.UnsupportedAlgo)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&digits=7", TotpErr.InvalidDigits)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&period=0", TotpErr.InvalidPeriod)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&period=301", TotpErr.InvalidPeriod)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&period=+30", TotpErr.InvalidPeriod)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&secret=JBSWY3DPEHPK3PXP", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&foo=1&foo=2", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&&issuer=Acme", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&badparam", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme%ZZ?secret=JBSWY3DPEHPK3PXP", TotpErr.InvalidUri)
+    assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP#frag", TotpErr.InvalidUri)
+}

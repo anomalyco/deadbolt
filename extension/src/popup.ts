@@ -1,33 +1,19 @@
 /// Deadbolt MV3 popup controller.
 /// Zero `eval`, zero inline scripts, zero `innerHTML` with untrusted data.
 
-import type { ExtensionStatus, PopupRequest, VaultItemOverview } from "./sw";
-
-interface TemplateInfo {
-  id: string;
-  name: string;
-}
-
-interface ItemDetail {
-  id: string;
-  title: string;
-  username: string;
-  password: string;
-  url: string;
-  notes: string;
-  template: string;
-  tags: string[];
-}
-
-function el<T extends HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`missing element #${id}`);
-  return node as T;
-}
+import type { ApprovalOutcome, ExtensionStatus, FillResult, PopupRequest, VaultItemOverview } from "./types";
+import {
+  el, renderActivity, renderDetail, renderDevices, renderHeader, renderItems,
+  renderSettings, renderTemplates, showItemsView, showScreen, showTab,
+  type ItemDetail, type TemplateInfo,
+} from "./popup_views";
 
 async function send<T extends { ok: boolean; error?: string }>(req: PopupRequest): Promise<T> {
   return (await chrome.runtime.sendMessage(req)) as T;
 }
+
+const val = (id: string): string => (el<HTMLInputElement | HTMLTextAreaElement>(id)).value;
+const setVal = (id: string, v: string): void => { (el<HTMLInputElement | HTMLTextAreaElement>(id)).value = v; };
 
 let status: ExtensionStatus | null = null;
 let templates: TemplateInfo[] = [{ id: "login", name: "Login" }];
@@ -54,223 +40,27 @@ async function copyText(text: string, label: string): Promise<void> {
   }
 }
 
-function showScreen(name: "init" | "kit" | "unlock" | "main"): void {
-  el("screen-init").classList.toggle("hidden", name !== "init");
-  el("screen-kit").classList.toggle("hidden", name !== "kit");
-  el("screen-unlock").classList.toggle("hidden", name !== "unlock");
-  el("screen-main").classList.toggle("hidden", name !== "main");
-  el("btn-lock").classList.toggle("hidden", name !== "main");
-}
-
-function showTab(name: "items" | "devices" | "activity" | "settings"): void {
-  for (const btn of document.querySelectorAll<HTMLButtonElement>(".tab")) {
-    btn.classList.toggle("active", btn.dataset.tab === name);
-  }
-  el("tab-items").classList.toggle("hidden", name !== "items");
-  el("tab-devices").classList.toggle("hidden", name !== "devices");
-  el("tab-activity").classList.toggle("hidden", name !== "activity");
-  el("tab-settings").classList.toggle("hidden", name !== "settings");
-}
-
-function showItemsView(view: "list" | "detail" | "form"): void {
-  el("items-list-view").classList.toggle("hidden", view !== "list");
-  el("item-detail-view").classList.toggle("hidden", view !== "detail");
-  el("item-form-view").classList.toggle("hidden", view !== "form");
-}
-
-function renderHeader(): void {
-  if (!status) return;
-  el("vault-title").textContent = status.vaultName || "Deadbolt";
-  const pill = el("relay-pill");
-  pill.classList.remove("pill-muted", "pill-ok", "pill-warn");
-  if (status.relayStatus === "connected") {
-    pill.textContent = "Relay";
-    pill.classList.add("pill-ok");
-  } else if (status.relayStatus === "throttled") {
-    pill.textContent = "Throttled";
-    pill.classList.add("pill-warn");
-  } else if (status.relayStatus === "connecting") {
-    pill.textContent = "Connecting";
-    pill.classList.add("pill-warn");
-  } else {
-    pill.textContent = "Offline";
-    pill.classList.add("pill-muted");
-  }
-}
-
-function renderTemplates(): void {
-  const sel = el<HTMLSelectElement>("item-template");
-  sel.replaceChildren();
-  for (const t of templates) {
-    const opt = document.createElement("option");
-    opt.value = t.id;
-    opt.textContent = t.name;
-    sel.appendChild(opt);
-  }
-}
-
-function renderItems(items: VaultItemOverview[]): void {
-  const list = el("items-list");
-  list.replaceChildren();
-  if (items.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No items yet. Click + New to add one.";
-    list.appendChild(empty);
-    return;
-  }
-  for (const item of items) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "item-row";
-    btn.addEventListener("click", () => void openItem(item.id));
-
-    const main = document.createElement("div");
-    main.className = "item-main";
-    const title = document.createElement("div");
-    title.className = "item-title";
-    title.textContent = item.title;
-    const sub = document.createElement("div");
-    sub.className = "item-sub";
-    sub.textContent = item.username || item.url || "No subtitle";
-    main.append(title, sub);
-
-    const badge = document.createElement("span");
-    badge.className = "badge";
-    badge.textContent = item.template;
-
-    btn.append(main, badge);
-    list.appendChild(btn);
-  }
-}
-
-function renderDetail(): void {
-  if (!activeDetail) return;
-  el("detail-title").textContent = activeDetail.title;
-  el("detail-template").textContent = activeDetail.template;
-  el("detail-username").textContent = activeDetail.username || "—";
-  el("detail-password").textContent = activeDetail.password
-    ? passwordVisible
-      ? activeDetail.password
-      : "••••••••••••"
-    : "—";
-  el("btn-toggle-pw").textContent = passwordVisible ? "Hide" : "Show";
-  el("detail-url").textContent = activeDetail.url || "—";
-  el("detail-notes").textContent = activeDetail.notes || "—";
-
-  const tagsEl = el("detail-tags");
-  tagsEl.replaceChildren();
-  if (activeDetail.tags.length === 0) {
-    const none = document.createElement("span");
-    none.className = "muted";
-    none.textContent = "—";
-    tagsEl.appendChild(none);
-  } else {
-    for (const tag of activeDetail.tags) {
-      const chip = document.createElement("span");
-      chip.className = "badge";
-      chip.textContent = tag;
-      tagsEl.appendChild(chip);
-    }
-  }
-}
-
-function renderDevices(): void {
-  if (!status) return;
-  el("this-device-id").textContent = status.deviceId ?? "—";
-  el("relay-peers-badge").textContent = `${status.peers.length} peers`;
-  const list = el("devices-list");
-  list.replaceChildren();
-  if (status.pairedDevices.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No paired devices yet.";
-    list.appendChild(empty);
-    return;
-  }
-  for (const dev of status.pairedDevices) {
-    const card = document.createElement("div");
-    card.className = "card row between";
-    const info = document.createElement("div");
-    info.className = "item-main";
-    const name = document.createElement("div");
-    name.className = "item-title";
-    name.textContent = dev.label;
-    const sub = document.createElement("div");
-    sub.className = "item-sub mono";
-    sub.textContent = `room ${dev.roomIdHex.slice(0, 12)}…`;
-    info.append(name, sub);
-
-    const rm = document.createElement("button");
-    rm.type = "button";
-    rm.className = "btn btn-xs btn-ghost";
-    rm.textContent = "Remove";
-    rm.addEventListener("click", async () => {
-      const res = await send({ type: "device_remove", id: dev.id });
-      if (!res.ok) return showToast(res.error ?? "Failed", true);
-      await refreshStatus();
-    });
-    card.append(info, rm);
-    list.appendChild(card);
-  }
-}
-
-function renderActivity(): void {
-  if (!status) return;
-  const list = el("activity-list");
-  list.replaceChildren();
-  if (status.activity.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = "No activity recorded yet.";
-    list.appendChild(empty);
-    return;
-  }
-  for (const entry of status.activity) {
-    const row = document.createElement("div");
-    row.className = "activity-row";
-    const meta = document.createElement("div");
-    meta.className = "activity-meta";
-    const kind = document.createElement("span");
-    kind.textContent = entry.kind.toUpperCase();
-    const ts = document.createElement("span");
-    ts.textContent = new Date(entry.ts).toLocaleTimeString();
-    meta.append(kind, ts);
-    const detail = document.createElement("div");
-    detail.textContent = entry.detail;
-    row.append(meta, detail);
-    list.appendChild(row);
-  }
-}
-
-function renderSettings(): void {
-  if (!status) return;
-  el<HTMLInputElement>("set-vault-name").value = status.vaultName;
-  el<HTMLInputElement>("set-relay-url").value = status.relayUrl;
-  el("btn-relay-toggle").textContent =
-    status.relayStatus === "connected" || status.relayStatus === "connecting"
-      ? "Disconnect"
-      : "Connect";
-}
-
 async function refreshItems(): Promise<void> {
-  const query = el<HTMLInputElement>("search-input").value;
   const res = await send<{ ok: boolean; error?: string; items?: VaultItemOverview[] }>({
-    type: "list",
-    query,
+    type: "list", query: val("search-input"),
   });
   if (!res.ok) return showToast(res.error ?? "Failed to load items", true);
-  renderItems(res.items ?? []);
+  renderItems(res.items ?? [], (id) => void openItem(id));
 }
 
 async function refreshStatus(switchScreen = false): Promise<void> {
   const res = await send<ExtensionStatus | { ok: false; error: string }>({ type: "status" });
   if (!res.ok) return showToast(res.error ?? "Status error", true);
   status = res;
-  renderHeader();
-  renderDevices();
-  renderActivity();
-  renderSettings();
+  renderHeader(status);
+  renderDevices(status, (id) => {
+    void send({ type: "device_remove", id }).then(async (r) => {
+      if (!r.ok) return showToast(r.error ?? "Failed", true);
+      await refreshStatus();
+    });
+  });
+  renderActivity(status);
+  renderSettings(status);
   if (switchScreen) {
     if (!status.initialized && !status.hasPendingImport) showScreen("init");
     else if (!status.unlocked) showScreen("unlock");
@@ -286,38 +76,54 @@ async function openItem(id: string): Promise<void> {
   const res = await send<{ ok: boolean; error?: string } & Partial<ItemDetail>>({ type: "get", id });
   if (!res.ok || !res.id) return showToast(res.error ?? "Item not found", true);
   activeDetail = {
-    id: res.id,
-    title: res.title ?? "",
-    username: res.username ?? "",
-    password: res.password ?? "",
-    url: res.url ?? "",
-    notes: res.notes ?? "",
-    template: res.template ?? "login",
-    tags: res.tags ?? [],
+    id: res.id, title: res.title ?? "", username: res.username ?? "", password: res.password ?? "",
+    url: res.url ?? "", notes: res.notes ?? "", template: res.template ?? "login", tags: res.tags ?? [],
   };
   passwordVisible = false;
-  renderDetail();
+  renderDetail(activeDetail, passwordVisible);
   showItemsView("detail");
 }
 
 function openForm(existing?: ItemDetail): void {
   el("item-form-heading").textContent = existing ? "Edit Item" : "New Item";
-  el<HTMLInputElement>("item-id").value = existing?.id ?? "";
+  setVal("item-id", existing?.id ?? "");
   el<HTMLSelectElement>("item-template").value = existing?.template ?? "login";
-  el<HTMLInputElement>("item-title").value = existing?.title ?? "";
-  el<HTMLInputElement>("item-username").value = existing?.username ?? "";
-  el<HTMLInputElement>("item-password").value = existing?.password ?? "";
-  el<HTMLInputElement>("item-url").value = existing?.url ?? "";
-  el<HTMLInputElement>("item-tags").value = existing?.tags.join(", ") ?? "";
-  el<HTMLTextAreaElement>("item-notes").value = existing?.notes ?? "";
+  setVal("item-title", existing?.title ?? "");
+  setVal("item-username", existing?.username ?? "");
+  setVal("item-password", existing?.password ?? "");
+  setVal("item-url", existing?.url ?? "");
+  setVal("item-tags", existing?.tags.join(", ") ?? "");
+  setVal("item-notes", existing?.notes ?? "");
   showItemsView("form");
+}
+
+function wireAskForm(prefix: string): void {
+  el<HTMLFormElement>(`form-ask-${prefix}`).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await send<{ ok: boolean; error?: string; outcome?: ApprovalOutcome }>({
+      type: "ask_device",
+      peerIdHex: val(`ask-${prefix}-peer`),
+      vaultIdHex: val(`ask-${prefix}-vault`) || status?.vaultId || "",
+      requesterDeviceIdHex: val(`ask-${prefix}-dev`) || status?.deviceId || "",
+      approverKemPkHex: val(`ask-${prefix}-kem`),
+      approverEdPkHex: val(`ask-${prefix}-ed`),
+      query: val(`ask-${prefix}-query`),
+      reason: val(`ask-${prefix}-reason`),
+    });
+    if (!res.ok || !res.outcome) return showToast(res.error ?? "Ask request failed", true);
+    if (res.outcome.kind === "deny") {
+      showToast(`Denied: ${res.outcome.reason || "rejected"}`, true);
+    } else {
+      showToast(`Approved: ${res.outcome.grant.title} (${res.outcome.grant.fields.length} fields)`);
+    }
+    await refreshStatus();
+  });
 }
 
 function wireEvents(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>(".tab")) {
     btn.addEventListener("click", () => {
-      const tab = btn.dataset.tab as "items" | "devices" | "activity" | "settings";
-      showTab(tab);
+      showTab(btn.dataset.tab as "items" | "devices" | "activity" | "settings");
       void refreshStatus();
     });
   }
@@ -334,20 +140,10 @@ function wireEvents(): void {
     btn.disabled = true;
     btn.textContent = "Deriving keys…";
     try {
-      const pwInput = el<HTMLInputElement>("init-password");
       const res = await send<{
-        ok: boolean;
-        error?: string;
-        secret_key?: string;
-        recovery_key_id?: string;
-        recovery_words?: string;
-      }>({
-        type: "init",
-        vaultName: el<HTMLInputElement>("init-name").value,
-        password: pwInput.value,
-        relayUrl: el<HTMLInputElement>("init-relay").value,
-      });
-      pwInput.value = "";
+        ok: boolean; error?: string; secret_key?: string; recovery_key_id?: string; recovery_words?: string;
+      }>({ type: "init", vaultName: val("init-name"), password: val("init-password"), relayUrl: val("init-relay") });
+      setVal("init-password", "");
       if (!res.ok) return showToast(res.error ?? "Create failed", true);
       el("kit-secret-key").textContent = res.secret_key ?? "";
       el("kit-rkid").textContent = res.recovery_key_id ?? "";
@@ -360,15 +156,9 @@ function wireEvents(): void {
     }
   });
 
-  el("btn-copy-sk").addEventListener("click", () =>
-    void copyText(el("kit-secret-key").textContent ?? "", "Secret key"),
-  );
-  el("btn-copy-rkid").addEventListener("click", () =>
-    void copyText(el("kit-rkid").textContent ?? "", "Recovery key ID"),
-  );
-  el("btn-copy-words").addEventListener("click", () =>
-    void copyText(el("kit-words").textContent ?? "", "Recovery symbols"),
-  );
+  el("btn-copy-sk").addEventListener("click", () => void copyText(el("kit-secret-key").textContent ?? "", "Secret key"));
+  el("btn-copy-rkid").addEventListener("click", () => void copyText(el("kit-rkid").textContent ?? "", "Recovery key ID"));
+  el("btn-copy-words").addEventListener("click", () => void copyText(el("kit-words").textContent ?? "", "Recovery symbols"));
   el("btn-kit-done").addEventListener("click", async () => {
     el("kit-secret-key").textContent = "";
     el("kit-rkid").textContent = "";
@@ -385,11 +175,9 @@ function wireEvents(): void {
     btn.disabled = true;
     btn.textContent = "Unlocking…";
     try {
-      const pw = el<HTMLInputElement>("unlock-password");
-      const sk = el<HTMLInputElement>("unlock-secret-key");
-      const res = await send({ type: "unlock", password: pw.value, secretKey: sk.value });
-      pw.value = "";
-      sk.value = "";
+      const res = await send({ type: "unlock", password: val("unlock-password"), secretKey: val("unlock-secret-key") });
+      setVal("unlock-password", "");
+      setVal("unlock-secret-key", "");
       if (!res.ok) return showToast(res.error ?? "Unlock failed", true);
       await refreshStatus(true);
     } finally {
@@ -401,13 +189,11 @@ function wireEvents(): void {
   const wireImport = (formId: string, boxId: string) => {
     el<HTMLFormElement>(formId).addEventListener("submit", async (e) => {
       e.preventDefault();
-      const box = el<HTMLTextAreaElement>(boxId);
       const res = await send<{ ok: boolean; error?: string; pending?: boolean }>({
-        type: "import_blob",
-        stateBlob: box.value,
+        type: "import_blob", stateBlob: val(boxId),
       });
       if (!res.ok) return showToast(res.error ?? "Import failed", true);
-      box.value = "";
+      setVal(boxId, "");
       showToast(res.pending ? "Snapshot staged — unlock to verify" : "Snapshot imported");
       await refreshStatus(true);
     });
@@ -426,9 +212,16 @@ function wireEvents(): void {
     passwordVisible = false;
     showItemsView("list");
   });
-  el("btn-detail-edit").addEventListener("click", () => {
-    if (activeDetail) openForm(activeDetail);
+  el("btn-detail-fill").addEventListener("click", async () => {
+    if (!activeDetail) return;
+    const res = await send<{ ok: boolean; error?: string } & Partial<FillResult>>({
+      type: "fill_active_tab", id: activeDetail.id,
+    });
+    if (!res.ok) return showToast(res.error ?? "Autofill failed", true);
+    if (!res.filledPassword && !res.filledUsername) return showToast("No visible login fields found", true);
+    showToast("Filled active tab");
   });
+  el("btn-detail-edit").addEventListener("click", () => { if (activeDetail) openForm(activeDetail); });
   el("btn-detail-delete").addEventListener("click", async () => {
     if (!activeDetail) return;
     const res = await send({ type: "delete", id: activeDetail.id });
@@ -439,38 +232,24 @@ function wireEvents(): void {
     await refreshItems();
     await refreshStatus();
   });
-  el("btn-copy-user").addEventListener("click", () => {
-    if (activeDetail?.username) void copyText(activeDetail.username, "Username");
-  });
+  el("btn-copy-user").addEventListener("click", () => { if (activeDetail?.username) void copyText(activeDetail.username, "Username"); });
   el("btn-toggle-pw").addEventListener("click", () => {
     passwordVisible = !passwordVisible;
-    renderDetail();
+    if (activeDetail) renderDetail(activeDetail, passwordVisible);
   });
-  el("btn-copy-pw").addEventListener("click", () => {
-    if (activeDetail?.password) void copyText(activeDetail.password, "Password");
-  });
+  el("btn-copy-pw").addEventListener("click", () => { if (activeDetail?.password) void copyText(activeDetail.password, "Password"); });
 
   el<HTMLFormElement>("item-form-view").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const id = el<HTMLInputElement>("item-id").value;
-    const tags = el<HTMLInputElement>("item-tags")
-      .value.split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const id = val("item-id");
+    const tags = val("item-tags").split(",").map((t) => t.trim()).filter(Boolean);
     const common = {
-      title: el<HTMLInputElement>("item-title").value,
-      username: el<HTMLInputElement>("item-username").value,
-      passwordVal: el<HTMLInputElement>("item-password").value,
-      url: el<HTMLInputElement>("item-url").value,
-      notes: el<HTMLTextAreaElement>("item-notes").value,
-      template: el<HTMLSelectElement>("item-template").value,
-      tags,
+      title: val("item-title"), username: val("item-username"), passwordVal: val("item-password"),
+      url: val("item-url"), notes: val("item-notes"), template: el<HTMLSelectElement>("item-template").value, tags,
     };
-    const res = id
-      ? await send({ type: "edit", id, ...common })
-      : await send({ type: "add", ...common });
+    const res = id ? await send({ type: "edit", id, ...common }) : await send({ type: "add", ...common });
     if (!res.ok) return showToast(res.error ?? "Save failed", true);
-    el<HTMLInputElement>("item-password").value = "";
+    setVal("item-password", "");
     showToast(id ? "Item updated" : "Item added");
     showItemsView("list");
     await refreshItems();
@@ -479,23 +258,41 @@ function wireEvents(): void {
 
   el<HTMLFormElement>("form-pair").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const uriBox = el<HTMLTextAreaElement>("pair-uri");
-    const labelBox = el<HTMLInputElement>("pair-label");
-    const res = await send({ type: "pair_parse", uri: uriBox.value, label: labelBox.value });
+    const res = await send({ type: "pair_parse", uri: val("pair-uri"), label: val("pair-label") });
     if (!res.ok) return showToast(res.error ?? "Invalid pairing URI", true);
-    uriBox.value = "";
-    labelBox.value = "";
+    setVal("pair-uri", "");
+    setVal("pair-label", "");
     showToast("Pairing URI verified");
     await refreshStatus();
   });
 
+  el<HTMLFormElement>("form-pair-code").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await send<{ ok: boolean; error?: string; confirmHex?: string }>({
+      type: "pair_code", code: val("pair-code"), peerIdHex: val("pair-code-peer"), label: val("pair-code-label"),
+    });
+    if (!res.ok) return showToast(res.error ?? "Code pairing failed", true);
+    setVal("pair-code", "");
+    setVal("pair-code-label", "");
+    showToast(`Paired (SAS ${(res.confirmHex ?? "").slice(0, 8)})`);
+    await refreshStatus();
+  });
+
+  el("btn-sync-now").addEventListener("click", async () => {
+    const res = await send<{ ok: boolean; error?: string; weWant?: string[]; peerMissing?: string[] }>({
+      type: "sync_now",
+    });
+    if (!res.ok) return showToast(res.error ?? "Sync failed", true);
+    showToast(`Synced (want ${res.weWant?.length ?? 0}, missing ${res.peerMissing?.length ?? 0})`);
+    await refreshStatus();
+  });
+
+  wireAskForm("locked");
+  wireAskForm("dev");
+
   el<HTMLFormElement>("form-settings").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const res = await send({
-      type: "settings_save",
-      vaultName: el<HTMLInputElement>("set-vault-name").value,
-      relayUrl: el<HTMLInputElement>("set-relay-url").value,
-    });
+    const res = await send({ type: "settings_save", vaultName: val("set-vault-name"), relayUrl: val("set-relay-url") });
     if (!res.ok) return showToast(res.error ?? "Save failed", true);
     showToast("Settings saved");
     await refreshStatus();
@@ -511,9 +308,7 @@ function wireEvents(): void {
   el<HTMLFormElement>("form-verify-rec").addEventListener("submit", async (e) => {
     e.preventDefault();
     const res = await send<{ ok: boolean; error?: string; corrected?: number }>({
-      type: "recover_verify",
-      keyIdHex: el<HTMLInputElement>("rec-key-id").value,
-      words: el<HTMLTextAreaElement>("rec-words").value,
+      type: "recover_verify", keyIdHex: val("rec-key-id"), words: val("rec-words"),
     });
     if (!res.ok) return showToast(res.error ?? "Verification failed", true);
     showToast(`Recovery valid (corrected: ${res.corrected ?? 0})`);
@@ -526,9 +321,7 @@ function wireEvents(): void {
   });
 
   el("btn-export-blob").addEventListener("click", async () => {
-    const res = await send<{ ok: boolean; error?: string; stateBlob?: string }>({
-      type: "export_blob",
-    });
+    const res = await send<{ ok: boolean; error?: string; stateBlob?: string }>({ type: "export_blob" });
     if (!res.ok || !res.stateBlob) return showToast(res.error ?? "Export failed", true);
     await copyText(res.stateBlob, "Encrypted snapshot");
   });
@@ -546,10 +339,8 @@ function wireEvents(): void {
 async function boot(): Promise<void> {
   wireEvents();
   const tplRes = await send<{ ok: boolean; templates?: TemplateInfo[] }>({ type: "templates" });
-  if (tplRes.ok && tplRes.templates && tplRes.templates.length > 0) {
-    templates = tplRes.templates;
-  }
-  renderTemplates();
+  if (tplRes.ok && tplRes.templates && tplRes.templates.length > 0) templates = tplRes.templates;
+  renderTemplates(templates);
   await refreshStatus(true);
 }
 

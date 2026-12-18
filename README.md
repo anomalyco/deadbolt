@@ -103,6 +103,12 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 # --node-pk <64-hex> (printed by `deadbolt node`) is required; unpinned sync is rejected
 ./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
 
+# Generate passwords/passphrases and RFC 6238 TOTP codes (no vault unlock required)
+./.build/deadbolt gen [--len 20] [--no-symbols] [--no-digits] [--no-upper] [--no-lower] [--no-ambiguous]
+./.build/deadbolt gen --words 5 [--sep "-"]
+./.build/deadbolt totp --uri "otpauth://totp/Example:alice?secret=BASE32&issuer=Example"
+./.build/deadbolt totp --secret BASE32 [--algo sha1|sha256] [--digits 6|8] [--period 30]
+
 # Zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (stdio; fails closed without --auto-approve)
 ./.build/deadbolt mcp --vault ./my-vault [--peer-id <64-hex>] [--auto-approve]
 ```
@@ -114,7 +120,7 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 > **Note on `mcp`:** Approval is strictly host-controlled: `deadbolt_issue_handle` ignores any agent-supplied approval flag, caps `ttl_secs <= 3600` and `max_uses <= 100`, and fails closed (`approval required from host`) unless the host starts `deadbolt mcp --auto-approve`. `sign_ssh` / `sign_passkey` derive Ed25519 keys from the bound item's `private_key` (or `password`) via BLAKE3 (`deadbolt.v1.mcp-sign`), so public keys persist across epoch rotations without exporting secret bytes.
 
 **Commands (21):** `init`, `status`, `verify`, `vaults` (`list` / `add` / `remove` / `use`), `templates` (`list` / `show` / `create` / `delete`), `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`, QR or `--code`), `ask`, `approve`, `relay` / `node`, `listen` / `sync`, `mcp`.
-**Utility commands:** `selftest`, `bench-argon2`, `version`, `help`.
+**Utility commands:** `gen`, `totp`, `selftest`, `bench-argon2`, `version`, `help`.
 **Environment variables:** `DEADBOLT_VAULT` (overrides active registry entry), `DEADBOLT_REGISTRY` (default `~/.config/deadbolt/vaults.dbv`), `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
 
 For an optional, standalone Cloudflare Workers deployment (hibernating stateless WS relay + SQLite/R2 ciphertext-only blind node), see [`relay-cf/`](relay-cf/README.md).
@@ -147,5 +153,11 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 ## Clients & WebAssembly
 
-- **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host — the extension pairs as its own independent device over `ws(s)://`. Build & test: `cd extension && bun run build && bun test`.
+- **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host or broad host permissions — the extension pairs as its own independent device over `ws(s)://` and uses `activeTab` + `scripting` for explicit, on-demand autofill. Build & test: `cd extension && bun run build && bun test`.
 - **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.slab.App`, Metal/wgpu/D3D12, `~1.1 MB` binary, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Stage UI dependencies with `bash scripts/sync-blood.sh --all`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.
+
+## CI & Local Verification
+
+Run `scripts/check-all.sh` to mirror CI locally: it cleans `.blood`, runs `check`, `lint`, scrubbed native tests (`--all-reaching`), builds and runs the CLI `selftest`, builds the WASM extension and runs its JS build + tests, builds and tests `relay-cf`, and runs the `unsafe` / `reveal` hygiene greps (plus UI lint/test/build when `pkg/ui` is staged). Override the compiler with `BLOOD=/path/to/blood`.
+
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs three jobs on pushes and PRs to `dev` / `main`: `relay-cf` (ubuntu), `blood-linux` (ubuntu, full check/lint/test/CLI/WASM/extension), and `blood-macos-ui` (macos-15, UI check/lint/test/build). The `blood-linux` and `blood-macos-ui` jobs download the pinned `blood` binary from `anomalyco/blood-private` and stage `pkg/tls` / UI packages, so they require a `BLOOD_PRIVATE_TOKEN` repository secret with read access to `anomalyco/blood-private`.

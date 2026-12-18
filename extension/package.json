@@ -6,7 +6,7 @@
   "scripts": {
     "build": "bun run build:wasm && bun run build:js",
     "build:wasm": "mkdir -p dist && cd .. && ${BLOOD:-blood} --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --cdylib --release -o extension/dist/deadbolt.wasm",
-    "build:js": "bun build src/sw.ts src/popup.ts --outdir dist --target browser --format esm",
+    "build:js": "bun build src/sw.ts src/popup.ts src/content.ts --outdir dist --target browser --format esm",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test"
   }

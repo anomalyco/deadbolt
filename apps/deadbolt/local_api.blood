@@ -1,0 +1,403 @@
+/// Headless, data-returning local vault API wrapping existing `deadbolt` CLI
+/// helpers with zero stdout/stderr output (prefix `la_`).
+namespace deadbolt;
+
+/// Unlocked vault session holding verified epoch state and zeroizable keys.
+pub struct LaSession { vault_dir: str, unlocked: UnlockedVault }
+
+/// Non-secret item overview row (never contains decrypted passwords or secrets).
+pub struct LaOverview {
+    id_hex: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
+}
+
+/// One decrypted item field with sensitivity flag.
+pub struct LaField { name: str, value: str, is_secret: bool }
+
+/// Decrypted item detail returned by `la_get_item`.
+pub struct LaDetail {
+    id_hex: str, title: str, template: str, fields: Vec<LaField>, notes: str, has_conflict: bool,
+}
+
+/// Member device entry from the verified `EpochManifest`.
+pub struct LaDevice {
+    id_short: str, id_hex: str, name: str, role: str, active: bool, is_current: bool,
+}
+
+/// Named vault entry from the local multi-vault registry.
+pub struct LaVaultEntry { name: str, path: str, is_active: bool }
+
+// --- internal helpers ---
+
+priv fn la_is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+priv fn la_trim_ws(s: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = s.len()
+    while start < end && la_is_ws(s.byte(start)) { start += 1u64 }
+    while end > start && la_is_ws(s.byte(end - 1u64)) { end -= 1u64 }
+    let seg: view str = s[start..end]
+    let out: str = ""
+    out.push(seg)
+    out
+}
+
+priv fn la_role_label(role: db_vault.MemberRole) -> str {
+    match role {
+        db_vault.MemberRole.RecoveryRoot => "Recovery Root",
+        db_vault.MemberRole.Admin => "Admin",
+        db_vault.MemberRole.Member => "Member",
+        db_vault.MemberRole.ReadOnly => "Read-Only",
+    }
+}
+
+priv fn la_kind_label(kind: db_vault.ItemKind) -> str {
+    match kind {
+        db_vault.ItemKind.Login => "Login",
+        db_vault.ItemKind.Note => "Note",
+        db_vault.ItemKind.Card => "Credit Card",
+        db_vault.ItemKind.Identity => "Identity",
+        db_vault.ItemKind.SshKey => "SSH Key",
+        db_vault.ItemKind.ApiSecret => "API Credential",
+        db_vault.ItemKind.Passkey => "Passkey",
+    }
+}
+
+priv fn la_parse_kind(template: str) -> db_vault.ItemKind {
+    if template == "note" || template == "Note" { return db_vault.ItemKind.Note }
+    if template == "credit_card" || template == "card" || template == "Credit Card" { return db_vault.ItemKind.Card }
+    if template == "identity" || template == "Identity" { return db_vault.ItemKind.Identity }
+    if template == "ssh_key" || template == "SSH Key" { return db_vault.ItemKind.SshKey }
+    if template == "api_credential" || template == "api_secret" || template == "API Credential" { return db_vault.ItemKind.ApiSecret }
+    if template == "passkey" || template == "Passkey" { return db_vault.ItemKind.Passkey }
+    db_vault.ItemKind.Login
+}
+
+priv fn la_is_secret_field(name: str) -> bool {
+    let builtins: Vec<db_vault.Template> = db_vault.tpl_builtins()
+    for ti in 0..builtins.len() {
+        for fi in 0..builtins[ti].fields.len() {
+            let spec = builtins[ti].fields[fi]
+            if spec.name == name {
+                return spec.kind == db_vault.FieldKind.Secret || spec.kind == db_vault.FieldKind.Totp
+            }
+        }
+    }
+    name == "password" || name == "passphrase" || name == "secret"
+        || name == "token" || name == "private_key" || name == "cvv" || name == "pin"
+}
+
+priv fn la_map_devices(members: [db_vault.DeviceRecord], local_did: db_vault.DeviceId) -> Vec<LaDevice> {
+    let out: Vec<LaDevice> = Vec.with_capacity<LaDevice>(members.len())
+    for i in 0..members.len() {
+        let m = members[i]
+        let is_cur: bool = m.device_id == local_did
+        out.push(LaDevice {
+            id_short: hx_encode(m.device_id.bytes[0..4]),
+            id_hex: hx_encode(m.device_id.bytes),
+            name: if is_cur { "This Device" } else { "Device ${i + 1u64}" },
+            role: la_role_label(m.role),
+            active: m.active,
+            is_current: is_cur,
+        })
+    }
+    out
+}
+
+priv fn la_mvr_first(mvr: db_vault.Mvr) -> str fails { CliError } {
+    if mvr.entries.len() == 0u64 { return "" }
+    io_read_mvr_at(mvr, 0u64)?
+}
+
+priv fn la_update_mvr(mut mvr: db_vault.Mvr, device: db_vault.DeviceId, text: str) fails { CliError } {
+    if mvr.entries.len() > 1u64 { fail .Vault }
+    if mvr.entries.len() == 1u64 && io_read_mvr_at(mvr, 0u64)? == text { return () }
+    let observed = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let trusted = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let next_ctx = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let dot = try { db_vault.dvv_next_dot(mut next_ctx, device)? } catch { _ => fail .Vault }
+    let val: Vec<u8> = hx_str_to_vec(text)
+    defer hx_wipe_vec_mut(mut val)
+    try { db_vault.mvr_apply_bounded(mut mvr, dot, val, observed, trusted)? } catch { _ => fail .Vault }
+}
+
+priv fn la_set_field(mut detail: db_vault.ItemDetail, device: db_vault.DeviceId, name: str, text: str) fails { CliError } {
+    for i in 0..detail.fields.len() {
+        if detail.fields[i].name == name {
+            la_update_mvr(mut detail.fields[i].value, device, text)?
+            return ()
+        }
+    }
+    detail.fields.push(db_vault.SecretField { name: name.clone(), value: io_make_mvr(device, text)? })
+}
+
+priv fn la_seal_put_payload(
+    u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32], item_id: [u8; 16],
+    nonce_ov: [u8; 24], nonce_dt: [u8; 24], overview: db_vault.ItemOverview, detail: db_vault.ItemDetail,
+) -> Vec<u8> fails { CliError } {
+    let sealed_ov: Vec<u8> = try {
+        db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, overview)?
+    } catch { _ => fail .Vault }
+    let sealed_dt: Vec<u8> = try {
+        db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
+    } catch { _ => fail .Vault }
+    rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
+}
+
+// --- public API ---
+
+/// Human-readable message for a `CliError`.
+pub fn la_err_text(e: CliError) -> str {
+    match e {
+        CliError.Auth => "Invalid password or secret key",
+        CliError.Usage => "Invalid input",
+        CliError.NotFound => "Vault or item not found",
+        CliError.Exists => "Already exists",
+        CliError.Corrupt => "Vault data failed verification",
+        CliError.Io => "Filesystem error accessing vault",
+        CliError.Crypto => "Cryptographic operation failed",
+        CliError.Vault => "Vault operation failed",
+        CliError.Store => "Vault store error",
+        CliError.Broker => "Broker error",
+        CliError.Net => "Network error",
+        CliError.Timeout => "Operation timed out",
+    }
+}
+
+/// Lists vaults registered in the local registry; returns empty if absent or `HOME` is unset.
+pub fn la_list_vaults() -> Vec<LaVaultEntry> needs { std.sys.Env, std.sys.Fs } {
+    let reg_path_res: Result<str, CliError> = try { .Ok(vr_default_path()?) } catch { e => .Err(e) }
+    let .Ok(reg_path) = reg_path_res else { return [] }
+    let reg_res: Result<VrRegistry, CliError> = try { .Ok(vr_load(reg_path)?) } catch { e => .Err(e) }
+    let .Ok(reg) = reg_res else { return [] }
+    let out: Vec<LaVaultEntry> = Vec.with_capacity<LaVaultEntry>(reg.entries.len())
+    for i in 0..reg.entries.len() {
+        let e = reg.entries[i]
+        let active: bool = match reg.active { .Some(act) => act == e.name, .None => false }
+        out.push(LaVaultEntry { name: e.name.clone(), path: e.path.clone(), is_active: active })
+    }
+    out
+}
+
+/// Marks a registered vault `name` as active in the local registry.
+pub fn la_use_vault(name: str) needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    vr_use(vr_default_path()?, name)?
+}
+
+/// Zero-KDF probe of a vault's public bootstrap and verified epoch manifest chain.
+pub fn la_probe_vault(vault_dir: str) -> (Vec<LaDevice>, u64) needs { std.sys.Fs } fails { CliError } {
+    let (_, boot, chain) = vo_load_bootstrap_public(vault_dir)?
+    let latest = chain[chain.len() - 1u64]
+    (la_map_devices(latest.members.view_of(), boot.device_id), latest.seq)
+}
+
+/// Unlocks a vault using its stored Argon2id parameters, password, and 64-hex secret key.
+pub fn la_unlock(vault_dir: str, password: str, secret_key_hex: str) -> LaSession needs { std.sys.Fs } fails { CliError } {
+    if password.len() == 0u64 { fail .Auth }
+    let sh = vo_store_handle(vault_dir)?
+    let sk: [u8; 32] = try { hx_decode_32(la_trim_ws(secret_key_hex))? } catch { _ => fail .Auth }
+    defer db_crypto.wipe_bytes(mut sk)
+    let pw: Vec<u8> = hx_str_to_vec(password)
+    let u: UnlockedVault = vo_unlock(sh.root, move pw, sk)?
+    LaSession { vault_dir: sh.root.clone(), unlocked: move u }
+}
+
+/// Zeroizes all secret key material held by an unlocked session.
+pub fn la_wipe(mut sess: LaSession) { vo_wipe_unlocked(mut sess.unlocked) }
+
+/// Lists active item overviews without decrypting secret item details.
+pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_overviews(sh, sess.unlocked, head)?
+    let order: Vec<u64> = []
+    for i in 0..replay.slots.len() {
+        if !replay.slots[i].overview.deleted { order.push(i) }
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: Vec<LaOverview> = Vec.with_capacity<LaOverview>(order.len())
+    for k in 0..order.len() {
+        let slot = replay.slots[order[k]]
+        let url: str = if slot.overview.origins.len() > 0u64 {
+            hx_sanitize_display(slot.overview.origins[0u64])
+        } else { "" }
+        out.push(LaOverview {
+            id_hex: hx_encode(slot.item_id),
+            title: hx_sanitize_display(slot.overview.title),
+            username: hx_sanitize_display(slot.overview.subtitle),
+            url: url,
+            template: la_kind_label(slot.overview.kind),
+            has_conflict: slot.delta_details.len() > 1u64,
+            seq: head.seq,
+        })
+    }
+    out
+}
+
+/// Decrypts and merges one item's detail fields, wiping intermediate `ItemDetail` bytes.
+pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs } fails { CliError } {
+    let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
+    let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+    if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+    let slot = replay.slots[idx]
+    let detail: db_vault.ItemDetail = rp_open_merged_detail(sess.unlocked, slot)?
+    defer io_wipe_detail(mut detail)
+    let has_conflict: bool = slot.delta_details.len() > 1u64 || detail.notes.entries.len() > 1u64
+    let fields: Vec<LaField> = Vec.with_capacity<LaField>(detail.fields.len())
+    for fi in 0..detail.fields.len() {
+        let f = detail.fields[fi]
+        if f.value.entries.len() > 1u64 { has_conflict = true }
+        fields.push(LaField { name: f.name.clone(), value: la_mvr_first(f.value)?, is_secret: la_is_secret_field(f.name) })
+    }
+    let notes: str = la_mvr_first(detail.notes)?
+    LaDetail {
+        id_hex: hx_encode(item_id),
+        title: hx_sanitize_display(slot.overview.title),
+        template: la_kind_label(slot.overview.kind),
+        fields: fields, notes: notes, has_conflict: has_conflict,
+    }
+}
+
+/// Encrypts and appends a new item delta under the exclusive vault lock; returns `id_hex`.
+pub fn la_add_item(
+    sess: LaSession, title: str, username: str, password: str, url: str, notes: str, template: str,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let item_id: [u8; 16] = hx_copy_16(rv, 0u64)
+
+    let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
+    defer io_wipe_detail(mut detail)
+    let did = u.bootstrap.device_id
+    detail.fields.push(db_vault.SecretField { name: "username", value: io_make_mvr(did, username)? })
+    detail.fields.push(db_vault.SecretField { name: "password", value: io_make_mvr(did, password)? })
+    detail.fields.push(db_vault.SecretField { name: "url", value: io_make_mvr(did, url)? })
+    detail.notes = io_make_mvr(did, notes)?
+
+    let origins: Vec<str> = []
+    if url.len() > 0u64 { origins.push(url.clone()) }
+    let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    let overview = db_vault.ItemOverview {
+        item_id: item_id, kind: la_parse_kind(template), title: title.clone(),
+        subtitle: username.clone(), origins: origins, favorite: false, trashed: false,
+        deleted: false, tags: tags, updated_at: hx_now_secs(),
+    }
+    let payload = la_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail)?
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 64u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemPut, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+    hx_encode(item_id)
+}
+
+/// Merges edits into an existing item's MVR detail and appends an encrypted delta.
+pub fn la_edit_item(
+    sess: LaSession, id_hex: str, title: str, username: str, password: str, url: str, notes: str,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
+        defer io_wipe_detail(mut detail)
+        let did = u.bootstrap.device_id
+        la_set_field(mut detail, did, "username", username)?
+        la_set_field(mut detail, did, "password", password)?
+        la_set_field(mut detail, did, "url", url)?
+        la_update_mvr(mut detail.notes, did, notes)?
+
+        let origins: Vec<str> = []
+        if url.len() > 0u64 { origins.push(url.clone()) }
+        let prev_ov = replay.slots[idx].overview
+        let updated_ov = db_vault.ItemOverview {
+            item_id: item_id, kind: prev_ov.kind, title: title.clone(),
+            subtitle: username.clone(), origins: origins, favorite: prev_ov.favorite,
+            trashed: prev_ov.trashed, deleted: false, tags: io_clone_orset(prev_ov.tags),
+            updated_at: hx_now_secs(),
+        }
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+        defer rnd.zeroize()
+        let rv: [u8] = rnd.view_of()
+        let payload = la_seal_put_payload(
+            u, k_ov, k_dt, item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), updated_ov, detail,
+        )?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 48u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemPut, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+}
+
+/// Appends an encrypted tombstone delta deleting `id_hex` under the exclusive vault lock.
+pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    db_crypto.wipe_bytes(mut k_dt)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(48u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let nonce_ov: [u8; 24] = hx_copy_24(rv, 0u64)
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+        let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+        let tomb = db_vault.ItemOverview {
+            item_id: item_id, kind: replay.slots[idx].overview.kind, title: "",
+            subtitle: "", origins: [], favorite: false, trashed: true, deleted: true,
+            tags: tags, updated_at: hx_now_secs(),
+        }
+        let sealed_ov: Vec<u8> = try {
+            db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
+        } catch { _ => fail .Vault }
+        let payload: Vec<u8> = rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), [0u8; 24], b"")?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 24u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemDelete, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+}
+
+/// Lists member devices from the unlocked session's verified epoch manifest.
+pub fn la_list_devices(sess: LaSession) -> Vec<LaDevice> {
+    la_map_devices(sess.unlocked.manifest.members.view_of(), sess.unlocked.bootstrap.device_id)
+}

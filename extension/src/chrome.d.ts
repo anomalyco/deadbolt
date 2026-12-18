@@ -37,4 +37,23 @@ declare namespace chrome {
       function addListener(cb: (alarm: Alarm) => void): void;
     }
   }
+  namespace tabs {
+    interface Tab {
+      id?: number;
+      url?: string;
+    }
+    interface QueryInfo {
+      active?: boolean;
+      currentWindow?: boolean;
+    }
+    function query(info: QueryInfo): Promise<Tab[]>;
+    function sendMessage<T = unknown>(tabId: number, message: unknown): Promise<T>;
+  }
+  namespace scripting {
+    interface ScriptInjection {
+      target: { tabId: number };
+      files: string[];
+    }
+    function executeScript(injection: ScriptInjection): Promise<unknown[]>;
+  }
 }
