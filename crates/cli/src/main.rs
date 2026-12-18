@@ -34,11 +34,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use deadbolt_client::{export, paths};
 use deadbolt_net::PairingCode;
 use deadbolt_proto::daemon as protocol;
+use zeroize::Zeroizing;
 
 use crate::paths::Paths;
 use crate::protocol::{
@@ -228,7 +229,7 @@ enum Commands {
     Read(secrets::ReadArgs),
     /// Import logins, cards, secure notes, SSH keys, identities, API
     /// credentials, documents and the rest from 1Password, Apple Passwords,
-    /// Bitwarden or CSV.
+    /// Bitwarden, KeePass (a .kdbx database, as Passbolt exports it) or CSV.
     ///
     /// The format is detected from the file. To export:
     ///
@@ -238,6 +239,10 @@ enum Commands {
     ///   (Safari: File › Export › Passwords…)
     ///
     ///   Bitwarden: Tools › Export vault › .json
+    ///
+    ///   KeePass: File › Export, or Passbolt's export to .kdbx. Its passphrase
+    ///   is the database's own: DEADBOLT_KDBX_PASSPHRASE, or asked here. A
+    ///   database protected by a key file alone takes --key-file instead.
     ///
     /// Any other CSV with a password column also works (title, url,
     /// username, password, notes, otpauth). 1Password categories map to
@@ -272,6 +277,10 @@ enum Commands {
         /// vaults, creating those missing.
         #[arg(long, conflicts_with = "vault")]
         by_vault: bool,
+        /// A KeePass database's key file, for a database protected by one
+        /// (with or without a passphrase).
+        #[arg(long, value_name = "FILE")]
+        key_file: Option<PathBuf>,
     },
     /// Send files, a secret or vault items through a one-time link: open it
     /// with `deadbolt receive <link>` or in any browser (deadbolt.pw/r, no
@@ -853,28 +862,64 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             file,
             dry_run,
             by_vault,
+            key_file,
         } => {
-            let export = match file.filter(|f| f.as_os_str() != "-") {
-                Some(file) => export::read(&file)?,
-                None => {
-                    if std::io::stdin().is_terminal() {
-                        bail!("pass the export file, or pipe it on stdin");
-                    }
-                    if from_stdin {
-                        bail!("--passphrase-stdin cannot be used when the export comes from stdin");
-                    }
-                    export::read_from(std::io::stdin().lock())?
+            // A `.kdbx` is not text: the daemon opens it with its own
+            // passphrase, so it never goes through `export::read`.
+            let kdbx = file
+                .as_deref()
+                .filter(|path| path.as_os_str() != "-" && import::keepass::is_kdbx(path));
+            let (report, created) = if let Some(kdbx) = kdbx {
+                if by_vault {
+                    bail!("--by-vault is for a 1Password .1pux, not a KeePass .kdbx");
                 }
+                let path = std::fs::canonicalize(kdbx)
+                    .with_context(|| format!("opening {}", kdbx.display()))?;
+                let key_file = key_file
+                    .map(|path| {
+                        std::fs::canonicalize(&path)
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .with_context(|| format!("opening the key file {}", path.display()))
+                    })
+                    .transpose()?;
+                let passphrase = kdbx_passphrase(key_file.is_some())?;
+                client::ensure_running(&paths).await?;
+                let command = Command::ImportKeepass {
+                    vault,
+                    path: path.to_string_lossy().into_owned(),
+                    passphrase: Secret::new(passphrase.as_str()),
+                    key_file,
+                    apply: !dry_run,
+                };
+                request(&paths, command, from_stdin).await?.import()?
+            } else {
+                if key_file.is_some() {
+                    bail!("--key-file is for a KeePass .kdbx database");
+                }
+                let export = match file.filter(|f| f.as_os_str() != "-") {
+                    Some(file) => export::read(&file)?,
+                    None => {
+                        if std::io::stdin().is_terminal() {
+                            bail!("pass the export file, or pipe it on stdin");
+                        }
+                        if from_stdin {
+                            bail!(
+                                "--passphrase-stdin cannot be used when the export comes from stdin"
+                            );
+                        }
+                        export::read_from(std::io::stdin().lock())?
+                    }
+                };
+                client::ensure_running(&paths).await?;
+                let command = Command::Import {
+                    vault,
+                    export: export.text.into(),
+                    files: export.files,
+                    apply: !dry_run,
+                    by_vault,
+                };
+                request(&paths, command, from_stdin).await?.import()?
             };
-            client::ensure_running(&paths).await?;
-            let command = Command::Import {
-                vault,
-                export: export.text.into(),
-                files: export.files,
-                apply: !dry_run,
-                by_vault,
-            };
-            let (report, created) = request(&paths, command, from_stdin).await?.import()?;
             for line in report.lines(!dry_run) {
                 println!("{line}");
             }
@@ -1281,6 +1326,33 @@ fn can_try_quick_unlock(from_stdin: bool) -> bool {
     !from_stdin
         && config::env("DEADBOLT_PASSPHRASE").is_err()
         && config::env("SSH_CONNECTION").is_err()
+}
+
+/// A KeePass database's own passphrase, which is not the vault's:
+/// `DEADBOLT_KDBX_PASSPHRASE`, else asked on a terminal. A database protected
+/// by a key file may have no passphrase.
+fn kdbx_passphrase(key_file: bool) -> Result<Zeroizing<String>> {
+    let passphrase = match config::env("DEADBOLT_KDBX_PASSPHRASE") {
+        Ok(value) => Zeroizing::new(value),
+        Err(_) if prompt::interactive() => {
+            let prompt = if key_file {
+                "KeePass database passphrase (empty if it uses only a key file): "
+            } else {
+                "KeePass database passphrase: "
+            };
+            Zeroizing::new(rpassword::prompt_password(prompt)?)
+        }
+        // With a key file, an absent passphrase means the database is
+        // protected by the key file alone.
+        Err(_) if key_file => Zeroizing::new(String::new()),
+        Err(_) => bail!(
+            "set DEADBOLT_KDBX_PASSPHRASE to the KeePass database's passphrase, or run on a terminal"
+        ),
+    };
+    if passphrase.is_empty() && !key_file {
+        bail!("a KeePass database's passphrase cannot be empty without a key file");
+    }
+    Ok(passphrase)
 }
 
 /// Sends a request. If the store is locked, unlocks inline when it may
