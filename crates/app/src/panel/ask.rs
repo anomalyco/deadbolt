@@ -739,7 +739,7 @@ impl App {
     /// Arms the `ARM_DELAY` clickjacking settle window on any active `Ask`.
     pub(crate) fn arm_ask(&mut self, tx: &mut Tx) {
         if let Some(ask) = &mut self.ask {
-            ask.armed_at = Some(self.clock + ARM_DELAY);
+            ask.armed_at = Some(tx.clock() + ARM_DELAY);
             tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));
         }
     }
@@ -761,6 +761,9 @@ impl App {
         if self.closed_ask_id.as_deref() == Some(prompt.id.as_str()) {
             return;
         }
+        // The panel update can run before the first poll after idle. Use the
+        // arrival time, since self.clock still belongs to the previous poll.
+        let now = tx.clock();
         if let Some(current) = &mut self.ask
             && current.id.as_deref() == Some(prompt.id.as_str())
         {
@@ -772,7 +775,7 @@ impl App {
             let prev_deciding = current.deciding;
             let prev_error = current.error.take();
             let prev_armed = current.armed_at;
-            let next = Ask::from_prompt(prompt, self.clock);
+            let next = Ask::from_prompt(prompt, now);
             let target_changed = was_awaiting_unlock != next.awaiting_unlock_refresh()
                 || current.service != next.service
                 || current.vault != next.vault
@@ -807,7 +810,7 @@ impl App {
             return;
         }
         self.cancel_pending_ask();
-        self.ask = Some(Ask::from_prompt(prompt, self.clock));
+        self.ask = Some(Ask::from_prompt(prompt, now));
         tx.scroll_to_instant("ask-cand-scroll", 0.0, 0.0);
         tx.scroll_to_instant("ask-body-scroll", 0.0, 0.0);
         tx.wake_after(Duration::from_secs_f64(ARM_DELAY + 1e-3));

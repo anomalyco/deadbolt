@@ -1721,6 +1721,51 @@ fn live_ask_prompt(id: &str) -> deadbolt_proto::daemon::AskPrompt {
     }
 }
 
+#[test]
+fn live_ask_after_idle_counts_from_arrival_and_expires_once() {
+    use deadbolt_proto::daemon::AskDecision;
+
+    let mut rt = runtime("empty", true);
+    press(&mut rt, Key::Escape);
+    frames(&mut rt, 24);
+    assert_eq!(phase(&rt), Phase::Hidden);
+    // No panel poll while idle. The queued update precedes the poll on wake.
+    let poll = rt.poll.take();
+    rt.frame(85.0);
+    rt.poll = poll;
+    let (daemon, jobs, _replies) = Daemon::scripted();
+    rt.state.daemon = daemon;
+    let decisions = || {
+        jobs.try_iter()
+            .filter_map(|j| match j {
+                Job::AskDecide { id, decision, .. } => Some((id, decision)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    rt.update(|s, tx| s.summon_ask(live_ask_prompt("after-idle"), tx));
+    rt.frame(FRAME);
+    assert_eq!(decisions(), vec![], "no decision on the first frame");
+    assert_eq!(phase(&rt), Phase::Open);
+    assert!(shows(&rt, "58s"));
+    press(&mut rt, Key::Enter);
+    assert!(decisions().is_empty(), "the new card still needs to settle");
+
+    // An ordinary repeat of the same prompt must not extend its deadline.
+    rt.frame(3.0);
+    rt.update(|s, tx| s.summon_ask(live_ask_prompt("after-idle"), tx));
+    rt.frame(54.5);
+    assert!(shows(&rt, "1s"));
+    assert!(decisions().is_empty());
+    rt.frame(1.0);
+    frames(&mut rt, 24);
+    assert_eq!(phase(&rt), Phase::Hidden);
+    assert_eq!(
+        decisions(),
+        vec![("after-idle".to_owned(), AskDecision::Cancel)]
+    );
+}
+
 /// Pressing ⇧⌘Space (`toggle_panel`, `show_panel`, or `panel_shortcut`) while an
 /// `Ask` is open — or fading out after an answer — cancels any unanswered `Ask`
 /// once and opens the normal search panel fresh and at rest.
