@@ -85,7 +85,13 @@ export class ExtensionController {
       onLog: (kind, detail) => this.vault.withVaultLock(() => this.vault.log(kind, detail)),
       getLocalHashes: () => this.vault.getInventoryHashes(),
       exportRecords: (hashes) => this.vault.exportRecords(hashes),
-      importRecords: (records) => this.vault.importRecords(records),
+      importRecords: async (records) => {
+        const res = await this.vault.importRecords(records);
+        if (res.added + res.updated > 0 && typeof chrome !== "undefined") {
+          void chrome.runtime?.sendMessage?.({ type: "vault_changed" })?.catch?.(() => {});
+        }
+        return res;
+      },
       now,
     });
     this.relay.setForwardHandler((ev) => this.sync.handleForward(ev));

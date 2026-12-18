@@ -170,12 +170,14 @@ fn dui_secret_shortcut(sh: ui.WindowShell, mut w: ui.slab.Window<Msg>, mut s: Ap
     // A windowless shell uses the local queue. A native cut must flush it
     // before deleting the selection. The expiry timer uses a monotonic clock.
     if !queued || (sh.host_handle() != 0 && dui_sync_clip(mut s, sh, std.perf.now_ns())) {
-        s.modal_error = "Clipboard unavailable"
-        s.status_toast = "Clipboard unavailable"
+        if queued || s.status_toast.len() == 0 { s.status_toast = "Clipboard unavailable" }
+        s.modal_error = s.status_toast.clone()
         w.invalidate()
         return
     }
-    if s.modal_error == "Clipboard unavailable" { s.modal_error = "" }
+    if s.modal_error == "Clipboard unavailable" || s.modal_error == "Secret too large to copy safely" {
+        s.modal_error = ""
+    }
     let change = ui.FieldChange {
         operation: .Cut, selection: range, time_ns: now, basis: .Some(s.new_pass.rev),
     }

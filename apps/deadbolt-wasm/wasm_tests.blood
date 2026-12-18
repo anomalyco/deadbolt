@@ -709,7 +709,7 @@ test "dbwt_tombstone_no_resurrection_and_equal_ts" {
         id: [0x77u8; 16], template: "", title: "", username: "", password: "leak",
         url: "", notes: "", tags: [], updated_at: 99u64, deleted: true, deleted_at: 99u64,
     }
-    let bad_bytes = match try { dbw_encode_record(bad_it)? } {
+    let bad_bytes = match try { dbwt_forge_tombstone(bad_it)? } {
         .Ok(b) => b,
         .Err(_) => { assert false; return },
     }
@@ -866,6 +866,18 @@ test "dbwt_ms_delete_beats_earlier_edit" {
     assert dbwt_call_str("{\"op\":\"vault_inventory\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}") == dbwt_call_str("{\"op\":\"vault_inventory\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\"}")
 }
 
+priv fn dbwt_forge_tombstone(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } {
+    let live = DbwItem {
+        id: item.id, template: item.template.clone(), title: item.title.clone(),
+        username: item.username.clone(), password: item.password.clone(), url: item.url.clone(),
+        notes: item.notes.clone(), tags: item.tags.clone(), updated_at: item.updated_at,
+        deleted: false, deleted_at: item.deleted_at,
+    }
+    let raw = dbw_encode_record(live)?.into_vec()
+    raw[29u64] = 1u8
+    std.bytes.Bytes.from_vec(move raw)
+}
+
 test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     let r = dbwt_make_rand288(41u64)
     let init = dbwt_call_str("{\"op\":\"vault_init\",\"password\":\"pw\",\"rand_hex\":\"$r\",\"fast_kdf\":true}")
@@ -897,12 +909,31 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     assert decoded.template == ""
     assert decoded.tags.len() == 0u64
 
+    // Encoding/hashing a dirty tombstone normalizes all metadata fields to empty.
+    let dirty = DbwItem {
+        id: [0x91u8; 16], template: "login", title: "T", username: "U", password: "P",
+        url: "https://x", notes: "N", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+    }
+    let clean = DbwItem {
+        id: [0x91u8; 16], template: "", title: "", username: "", password: "",
+        url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+    }
+    let dirty_bytes = match try { dbw_encode_record(dirty)? } {
+        .Ok(b) => b,
+        .Err(_) => { assert false; return },
+    }
+    let clean_bytes = match try { dbw_encode_record(clean)? } {
+        .Ok(b) => b,
+        .Err(_) => { assert false; return },
+    }
+    assert db_crypto.ct_eq(dirty_bytes.view_of(), clean_bytes.view_of())
+
     // Tampered tombstone with non-empty template is rejected by decode and import.
     let bad_tpl = DbwItem {
         id: [0x91u8; 16], template: "login", title: "", username: "", password: "",
         url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
     }
-    let bad_tpl_bytes = match try { dbw_encode_record(bad_tpl)? } {
+    let bad_tpl_bytes = match try { dbwt_forge_tombstone(bad_tpl)? } {
         .Ok(b) => b,
         .Err(_) => { assert false; return },
     }
@@ -921,7 +952,7 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
         id: [0x92u8; 16], template: "", title: "", username: "", password: "",
         url: "", notes: "", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
     }
-    let bad_tags_bytes = match try { dbw_encode_record(bad_tags)? } {
+    let bad_tags_bytes = match try { dbwt_forge_tombstone(bad_tags)? } {
         .Ok(b) => b,
         .Err(_) => { assert false; return },
     }

@@ -175,6 +175,12 @@ function wireEvents(): void {
   const onHide = (): void => { detailGen += 1; stopTotp(); };
   window.addEventListener("pagehide", onHide);
   window.addEventListener("unload", onHide);
+  if (typeof chrome !== "undefined") chrome.runtime?.onMessage?.addListener((msg) => {
+    if ((msg as { type?: unknown } | null)?.type !== "vault_changed") return;
+    if (activeDetail) showItemsView("list");
+    clearDetail();
+    if (status?.unlocked) void refreshItems();
+  });
   for (const btn of document.querySelectorAll<HTMLButtonElement>(".tab")) {
     btn.addEventListener("click", () => {
       detailGen += 1;

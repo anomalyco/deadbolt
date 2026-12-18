@@ -1247,33 +1247,43 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     a.sync.setRouteKey("00000002", routeKey);
     b.sync.setRouteKey("00000001", routeKey);
 
-    // Initiate from A (2 items) -> B (0 items) without localHashes: transfers A's 2 items to B.
-    const resAB = await a.handle({ type: "sync_now", peerIdHex: "00000002" });
-    expect(resAB).toEqual({
-      ok: true, weWant: 0, peerMissing: 2, fetched: 0, pushed: 2, added: 0, updated: 0, skipped: 0, rounds: 1, transferred: true,
-    });
-    const statusB = await b.getStatus();
-    expect(statusB.activity.some((e) => e.detail === "sync_step want=2 missing=0")).toBe(true);
-
-    // Initiate from fresh C (0 items) -> A (2 items) without localHashes: fetches A's 2 items via responder inventory.
+    const g = globalThis as Record<string, unknown>;
+    const prevChrome = g.chrome;
+    const sent: unknown[] = [];
+    g.chrome = { runtime: { sendMessage: (m: unknown) => { sent.push(m); return Promise.reject(new Error("no popup")); } } };
     const c = makeCtrl(3, route, inbox);
-    expect((await c.handle({ type: "init", password: "pw", fastKdf: true })).ok).toBe(true);
-    c.connectRelay("wss://relay.example/ws", route);
-    c.sync.setRouteKey("00000001", routeKey);
-    a.sync.setRouteKey("00000003", routeKey);
-    const resCA = await c.handle({ type: "sync_now", peerIdHex: "00000001" });
-    expect(resCA).toEqual({
-      ok: true, weWant: 2, peerMissing: 0, fetched: 2, pushed: 0, added: 2, updated: 0, skipped: 0, rounds: 1, transferred: true,
-    });
-    const statusA = await a.getStatus();
-    expect(statusA.activity.some((e) => e.detail === "sync_step want=0 missing=2")).toBe(true);
+    try {
+      // Initiate from A (2 items) -> B (0 items) without localHashes: transfers A's 2 items to B.
+      const resAB = await a.handle({ type: "sync_now", peerIdHex: "00000002" });
+      expect(resAB).toEqual({
+        ok: true, weWant: 0, peerMissing: 2, fetched: 0, pushed: 2, added: 0, updated: 0, skipped: 0, rounds: 1, transferred: true,
+      });
+      const statusB = await b.getStatus();
+      expect(statusB.activity.some((e) => e.detail === "sync_step want=2 missing=0")).toBe(true);
 
-    // Fingerprint round (> leaf threshold) from B -> A surfaces A's 2 real inventory hashes in weWant.
-    const many = Array.from({ length: 40 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
-    const resFp = await b.handle({ type: "sync_now", peerIdHex: "00000001", localHashes: many });
-    expect(resFp).toEqual({
-      ok: true, weWant: 2, peerMissing: 40, fetched: 2, pushed: 0, added: 0, updated: 0, skipped: 2, rounds: 2, transferred: true,
-    });
+      // Initiate from fresh C (0 items) -> A (2 items) without localHashes: fetches A's 2 items via responder inventory.
+      expect((await c.handle({ type: "init", password: "pw", fastKdf: true })).ok).toBe(true);
+      c.connectRelay("wss://relay.example/ws", route);
+      c.sync.setRouteKey("00000001", routeKey);
+      a.sync.setRouteKey("00000003", routeKey);
+      const resCA = await c.handle({ type: "sync_now", peerIdHex: "00000001" });
+      expect(resCA).toEqual({
+        ok: true, weWant: 2, peerMissing: 0, fetched: 2, pushed: 0, added: 2, updated: 0, skipped: 0, rounds: 1, transferred: true,
+      });
+      const statusA = await a.getStatus();
+      expect(statusA.activity.some((e) => e.detail === "sync_step want=0 missing=2")).toBe(true);
+
+      // Fingerprint round (> leaf threshold) from B -> A surfaces A's 2 real inventory hashes in weWant.
+      const many = Array.from({ length: 40 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+      const resFp = await b.handle({ type: "sync_now", peerIdHex: "00000001", localHashes: many });
+      expect(resFp).toEqual({
+        ok: true, weWant: 2, peerMissing: 40, fetched: 2, pushed: 0, added: 0, updated: 0, skipped: 2, rounds: 2, transferred: true,
+      });
+      expect(sent).toEqual([{ type: "vault_changed" }, { type: "vault_changed" }]);
+    } finally {
+      if (prevChrome === undefined) delete g.chrome;
+      else g.chrome = prevChrome;
+    }
 
     // Editing an item changes its deterministic blake3 hash; locking clears inventory to [].
     const listA = await a.handle({ type: "list" }) as { items: Array<{ id: string }> };

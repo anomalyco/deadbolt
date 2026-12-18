@@ -43,7 +43,6 @@ priv fn dbw_sorted_tags(tags: [str]) -> Vec<str> fails { DbwErr } {
 /// Encodes one `DbwItem` into its canonical binary record format:
 /// `"DBWR" || 1u8 || id(16) || updated_at(u64_le) || deleted(u8) || deleted_at(u64_le) || lp(template..notes) || u32_le(ntags) || lp(sorted_tags)`.
 pub fn dbw_encode_record(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } {
-    let stags = dbw_sorted_tags(item.tags.view_of())?
     let out = std.bytes.Bytes.with_capacity(128u64)
     errdefer out.zeroize()
     out.push_bytes(b"DBWR")
@@ -52,6 +51,13 @@ pub fn dbw_encode_record(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } {
     dbw_push_u64_le(mut out, item.updated_at)
     out.push_byte(if item.deleted { 1u8 } else { 0u8 })
     dbw_push_u64_le(mut out, item.deleted_at)
+    if item.deleted {
+        let z: u64 = 0u64
+        while z < 6u64 { dbw_push_lp_str(mut out, "")?; z += 1u64 }
+        dbw_push_u32_le(mut out, 0u32)
+        return out
+    }
+    let stags = dbw_sorted_tags(item.tags.view_of())?
     dbw_push_lp_str(mut out, item.template)?
     dbw_push_lp_str(mut out, item.title)?
     dbw_push_lp_str(mut out, item.username)?

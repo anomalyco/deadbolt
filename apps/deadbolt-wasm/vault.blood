@@ -195,6 +195,9 @@ priv fn dbw_decode_plain(
             tags.push(dbw_read_lp_str(plain, mut pos)?)
             ti += 1u64
         }
+        if deleted {
+            template = ""; title = ""; username = ""; password = ""; url = ""; notes = ""; tags = []
+        }
         items.push(DbwItem {
             id: id, template: template, title: title, username: username,
             password: password, url: url, notes: notes, tags: tags, updated_at: updated_at,
