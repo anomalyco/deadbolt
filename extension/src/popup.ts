@@ -272,7 +272,7 @@ async function refreshStatus(switchScreen = false): Promise<void> {
   renderActivity();
   renderSettings();
   if (switchScreen) {
-    if (!status.initialized) showScreen("init");
+    if (!status.initialized && !status.hasPendingImport) showScreen("init");
     else if (!status.unlocked) showScreen("unlock");
     else {
       showScreen("main");
@@ -402,10 +402,13 @@ function wireEvents(): void {
     el<HTMLFormElement>(formId).addEventListener("submit", async (e) => {
       e.preventDefault();
       const box = el<HTMLTextAreaElement>(boxId);
-      const res = await send({ type: "import_blob", stateBlob: box.value });
+      const res = await send<{ ok: boolean; error?: string; pending?: boolean }>({
+        type: "import_blob",
+        stateBlob: box.value,
+      });
       if (!res.ok) return showToast(res.error ?? "Import failed", true);
       box.value = "";
-      showToast("Snapshot imported");
+      showToast(res.pending ? "Snapshot staged — unlock to verify" : "Snapshot imported");
       await refreshStatus(true);
     });
   };

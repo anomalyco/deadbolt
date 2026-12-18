@@ -7,6 +7,80 @@ priv const DUI_MIN_W: f32 = 820.0
 priv const DUI_MIN_H: f32 = 540.0
 priv const DUI_SLAB_CAP: u64 = 2048u64
 
+priv fn dui_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn dui_hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    .None
+}
+
+priv fn dui_parse_hex_32(raw: str) -> Option<[u8; 32]> {
+    let start: u64 = 0u64
+    let end: u64 = raw.len()
+    while start < end && dui_is_ws(raw.byte(start)) { start += 1u64 }
+    while end > start && dui_is_ws(raw.byte(end - 1u64)) { end -= 1u64 }
+    if end - start != 64u64 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        let .Some(hi) = dui_hex_val(raw.byte(start + i * 2u64)) else {
+            db_crypto.wipe_bytes(mut out)
+            return .None
+        }
+        let .Some(lo) = dui_hex_val(raw.byte(start + i * 2u64 + 1u64)) else {
+            db_crypto.wipe_bytes(mut out)
+            return .None
+        }
+        out[i] = (hi << 4u8) | lo
+        i += 1u64
+    }
+    .Some(out)
+}
+
+priv fn dui_verify_boot_auth(auth: DuiBootAuth, pw_str: str, sk_str: str) -> bool {
+    let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
+    defer pw.zeroize()
+    if pw.len() == 0u64 { return false }
+    let .Some(sk) = dui_parse_hex_32(sk_str) else { return false }
+    defer db_crypto.wipe_bytes(mut sk)
+    let work: u64 = auth.kdf.mem_kib.to_u64() * auth.kdf.time_cost.to_u64()
+    if auth.kdf.mem_kib > db_crypto.ARGON2_MAX_M_COST_KIB
+        || auth.kdf.time_cost > db_crypto.ARGON2_MAX_T_COST
+        || auth.kdf.lanes > db_crypto.ARGON2_MAX_P_COST
+        || work > db_crypto.ARGON2_MAX_WORK_KIB {
+        return false
+    }
+    let km_vec = match try {
+        db_crypto.argon2id_derive_checked(auth.kdf, pw.view_of(), auth.salt, sk, b"deadbolt.v1.unlock-key-2skd", 32u64)?
+    } {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    let km = std.bytes.Bytes.from_vec(move km_vec)
+    defer km.zeroize()
+    if km.len() != 32u64 { return false }
+    let k_unlock = dui_copy32(km.view_of(), 0u64)
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    let plain_vec = match try {
+        db_crypto.cmt_open(k_unlock, auth.nonce24, auth.header_aad.view_of(), auth.sealed_secrets.view_of())?
+    } {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    let plain = std.bytes.Bytes.from_vec(move plain_vec)
+    defer plain.zeroize()
+    plain.len() >= DUI_BOOT_MIN_PLAIN_LEN
+}
+
+priv fn dui_wipe_unlock_inputs(mut s: AppState) {
+    s.pw_field.set("")
+    s.sk_field.set("")
+}
+
 priv fn dui_search_key() -> ui.Id {
     ui.key("root")
         .child("shell")
@@ -128,36 +202,76 @@ impl ui.slab.App<Msg> for AppState {
             }
             Msg.PwChanged { change } => {
                 let _ = s.pw_field.apply_change(change)
-                if s.unlock_error.len() > 0u64 { s.unlock_error = "" }
+                if !s.load_failed && s.unlock_error.len() > 0u64 { s.unlock_error = "" }
             }
             Msg.SkChanged { change } => {
                 let _ = s.sk_field.apply_change(change)
+                if !s.load_failed && s.unlock_error.len() > 0u64 { s.unlock_error = "" }
             }
             Msg.Unlock => {
-                if s.pw_field.value.len() == 0u64 {
+                if s.load_failed {
+                    s.locked = true
+                    dui_wipe_unlock_inputs(mut s)
+                    if s.unlock_error.len() == 0u64 {
+                        s.unlock_error = "Vault failed to load."
+                    }
+                } else if s.pw_field.value.len() == 0u64 {
                     s.unlock_error = "Enter your master password to unlock."
-                } else {
+                } else if s.is_demo {
+                    let fresh = dui_demo_state()
+                    s.items = move fresh.items
+                    s.details = move fresh.details
+                    s.devices = move fresh.devices
+                    if s.approval is .None { s.approval = move fresh.approval }
+                    s.selected_item = 0u64
+                    dui_sync_selected_detail(mut s)
                     s.locked = false
                     s.unlock_error = ""
                     if s.active_vault < s.vaults.len() {
                         s.vaults[s.active_vault].locked = false
                     }
-                    s.status_toast = if s.vault_dir_opt is .Some(_) {
-                        "Opened metadata view"
-                    } else {
-                        "Vault unlocked"
-                    }
+                    s.status_toast = "Vault unlocked"
                     dui_push_activity(mut s, "Vault", "Unlocked ${dui_active_vault_name(s)}", true)
+                } else {
+                    let verified: bool = match s.vault_dir_opt {
+                        .Some(vdir) => match s.boot_auth {
+                            .Some(auth) => {
+                                let path_ok: bool = auth.vault_dir == vdir
+                                    && (s.active_vault >= s.vaults.len() || s.vaults[s.active_vault].path == vdir)
+                                path_ok && dui_verify_boot_auth(auth, s.pw_field.value, s.sk_field.value)
+                            }
+                            .None => false,
+                        }
+                        .None => false,
+                    }
+                    dui_wipe_unlock_inputs(mut s)
+                    if verified {
+                        s.locked = false
+                        s.unlock_error = ""
+                        if s.active_vault < s.vaults.len() {
+                            s.vaults[s.active_vault].locked = false
+                        }
+                        s.status_toast = "Opened metadata view"
+                        dui_push_activity(mut s, "Vault", "Unlocked ${dui_active_vault_name(s)}", true)
+                    } else {
+                        s.locked = true
+                        s.unlock_error = "Invalid password or secret key"
+                    }
                 }
             }
             Msg.Lock => {
                 s.locked = true
-                s.pw_field.set("")
-                s.sk_field.set("")
+                dui_wipe_unlock_inputs(mut s)
                 s.unlock_error = ""
                 s.modal = Modal.None
                 s.vault_menu_open = false
                 dui_hide_all_secrets(mut s)
+                s.items = []
+                s.details = []
+                s.detail = Option.None
+                s.devices = []
+                s.approval = Option.None
+                s.selected_item = 0u64
                 if s.active_vault < s.vaults.len() {
                     s.vaults[s.active_vault].locked = true
                 }

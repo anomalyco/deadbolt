@@ -168,12 +168,26 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     assert app.items.len() == count_before_del - 1u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
-    // Lock clears pw_field, sk_field, and re-masks revealed fields.
+    // Lock clears pw_field, sk_field, items, details, detail, and devices.
+    assert app.is_demo
+    assert !app.load_failed
     ui.slab.dispatch(mut w, mut app, Msg.Lock)
     assert app.locked
     assert app.pw_field.value.len() == 0u64
     assert app.sk_field.value.len() == 0u64
-    assert !app.details[1u64].fields[1u64].revealed
+    assert app.items.len() == 0u64
+    assert app.details.len() == 0u64
+    assert app.detail is .None
+    assert app.devices.len() == 0u64
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    // Re-unlocking demo reloads sample items cleanly with zero audit warnings.
+    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    assert !app.locked
+    assert app.items.len() > 0u64
+    assert app.detail is .Some(_)
+    assert app.devices.len() > 0u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 }
 
@@ -223,11 +237,200 @@ test "duit_deny_approval_and_quit_flag" {
     assert w.quit
 }
 
+priv fn duit_push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte((v & 0xffu32).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn duit_seed_vault(dir: str, pw: str, sk: [u8; 32]) needs { std.sys.Fs } {
+    let sh = match try { db_store.store_init(dir)? } {
+        .Ok(h) => h,
+        .Err(_) => { assert false; return },
+    }
+    let rec_seed: [u8; 32] = [0x11u8; 32]
+    let rec_kem_sk: [u8; 32] = [0x12u8; 32]
+    let rec_noise_sk: [u8; 32] = [0x13u8; 32]
+    let genesis_nonce: [u8; 32] = [0x14u8; 32]
+    let k_epoch: [u8; 32] = [0x15u8; 32]
+    let wrap_ikm: [u8; 32] = [0x16u8; 32]
+    let salt: [u8; 16] = [0x17u8; 16]
+    let nonce24: [u8; 24] = [0x18u8; 24]
+    let rec_key_id: [u8; 16] = [0x19u8; 16]
+    let rec_pk = db_crypto.ed25519_public(rec_seed)
+    let rec_kem_pk = db_crypto.x25519_public(rec_kem_sk)
+    let rec_noise_pk = db_crypto.x25519_public(rec_noise_sk)
+    let vault_id = match try { db_vault.vault_id_from_recovery(rec_pk, genesis_nonce)? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let dev_id = match try {
+        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, rec_pk, rec_kem_pk, rec_noise_pk)?
+    } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let rec = db_vault.DeviceRecord {
+        device_id: dev_id, role: db_vault.MemberRole.RecoveryRoot,
+        ed_pk: rec_pk, kem_lr_pk: rec_kem_pk, noise_pk: rec_noise_pk, active: true,
+    }
+    let key_cmt = match try { db_vault.epoch_key_commitment(k_epoch)? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let manifest = db_vault.EpochManifest {
+        version: db_vault.VAULT_VERSION, vault_id: vault_id, genesis_nonce: genesis_nonce,
+        seq: 0u64, parents: [], members: [rec], key_cmt: key_cmt, wrapped_keys: [],
+        signer: dev_id, sig: [0u8; 64],
+    }
+    let eid = match try { db_vault.epoch_id(manifest)? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let wrapped = match try {
+        db_vault.epoch_wrap_key_x25519(vault_id, eid, dev_id, db_vault.EPOCH_PREKEY_LAST_RESORT, rec_kem_pk, k_epoch, wrap_ikm)?
+    } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    manifest.wrapped_keys.push(wrapped)
+    assert (match try { db_vault.epoch_sign(mut manifest, rec_seed)? } { .Ok(_) => true, .Err(_) => false })
+    let canon = match try { db_vault.epoch_canonical_bytes(manifest)? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let mb = std.bytes.Bytes.with_capacity(canon.len() + 64u64)
+    mb.push_bytes(canon.view_of())
+    mb.push_bytes(manifest.sig)
+    let mh = match try { db_store.store_put_object(sh, mb.view_of())? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let kdf = db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
+    let hdr = std.bytes.Bytes.with_capacity(427u64)
+    hdr.push_bytes(b"DBBT")
+    hdr.push_byte(1u8)
+    hdr.push_bytes(vault_id.bytes)
+    hdr.push_bytes(dev_id.bytes)
+    hdr.push_bytes(eid.bytes)
+    hdr.push_bytes(mh.bytes)
+    hdr.push_bytes(rec_key_id)
+    hdr.push_bytes(rec_pk)
+    hdr.push_bytes(rec_pk)
+    hdr.push_bytes(rec_kem_pk)
+    hdr.push_bytes(rec_noise_pk)
+    hdr.push_bytes(salt)
+    duit_push_u32_le(mut hdr, kdf.mem_kib)
+    duit_push_u32_le(mut hdr, kdf.time_cost)
+    duit_push_u32_le(mut hdr, kdf.lanes)
+    hdr.push_bytes(nonce24)
+    hdr.push_bytes(eid.bytes)
+    hdr.push_bytes(mh.bytes)
+    hdr.push_byte(1u8)
+    hdr.push_byte(0u8)
+    hdr.push_bytes(mh.bytes)
+    let pw_bytes = std.bytes.of_str(pw)
+    let km = match try {
+        db_crypto.argon2id_derive_checked(kdf, pw_bytes.view_of(), salt, sk, b"deadbolt.v1.unlock-key-2skd", 32u64)?
+    } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let k_unlock = dui_copy32(km.view_of(), 0u64)
+    let plain: [u8; 162] = [0x22u8; 162]
+    let sealed = match try { db_crypto.cmt_seal(k_unlock, nonce24, hdr.view_of(), plain)? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let file = std.bytes.Bytes.with_capacity(hdr.len() + 4u64 + sealed.len())
+    file.push_bytes(hdr.view_of())
+    duit_push_u32_le(mut file, sealed.len().to_u32())
+    file.push_bytes(sealed.view_of())
+    let p = std.path.OsPath.from_str("$dir/bootstrap.dbv")
+    let fd = match try { std.sys.Fs.open_mode_os(p, std.sys.OpenHow.CreateNew, 384u32)? } {
+        .Ok(f) => f,
+        .Err(_) => { assert false; return },
+    }
+    let wrote: bool = match try { std.sys.Fs.write_all(fd, file.view_of())? } { .Ok(_) => true, .Err(_) => false }
+    std.sys.Fs.close_quiet(move fd)
+    assert wrote
+}
+
 test "duit_load_missing_vault_fails_closed_locked" {
     provide { std.sys.Fs = std.sys.MemFs } {
         let st = dui_load_state_from_vault("/no-such-vault")
+        assert !st.is_demo
+        assert st.load_failed
         assert st.locked
         assert st.devices.len() == 0u64
         assert st.unlock_error.len() > 0u64
+        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        w.prefer(.Instant)
+        let sh = ui.WindowShell.headless(.Dark)
+        ui.slab.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("non-empty-password") })
+        ui.slab.dispatch(mut w, mut st, Msg.Unlock)
+        assert st.locked
+        assert st.pw_field.value.len() == 0u64
+        assert st.sk_field.value.len() == 0u64
+        assert st.unlock_error.len() > 0u64
+        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+    }
+}
+
+test "duit_real_vault_unlock_verifies_bootstrap" {
+    let sk: [u8; 32] = [0x3au8; 32]
+    let sk_hex: str = "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+    let bad_sk: str = "3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+    provide { std.sys.Fs = std.sys.MemFs } {
+        duit_seed_vault("/real-vault", "vault-pass-99", sk)
+        let st = dui_load_state_from_vault("/real-vault")
+        assert !st.is_demo
+        assert !st.load_failed
+        assert st.locked
+        assert st.devices.len() == 1u64
+        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        w.prefer(.Instant)
+        let sh = ui.WindowShell.headless(.Dark)
+
+        // Wrong password stays locked and wipes inputs.
+        ui.slab.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
+        ui.slab.dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+        ui.slab.dispatch(mut w, mut st, Msg.Unlock)
+        assert st.locked
+        assert st.pw_field.value.len() == 0u64
+        assert st.sk_field.value.len() == 0u64
+        assert st.unlock_error == "Invalid password or secret key"
+
+        // Wrong secret key stays locked.
+        ui.slab.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+        ui.slab.dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(bad_sk) })
+        ui.slab.dispatch(mut w, mut st, Msg.Unlock)
+        assert st.locked
+        assert st.unlock_error == "Invalid password or secret key"
+
+        // Mismatched vault_dir_opt fails closed even with right credentials.
+        st.vault_dir_opt = .Some("/other-vault")
+        ui.slab.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+        ui.slab.dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+        ui.slab.dispatch(mut w, mut st, Msg.Unlock)
+        assert st.locked
+        st.vault_dir_opt = .Some("/real-vault")
+
+        // Valid credentials unlock cleanly.
+        ui.slab.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+        ui.slab.dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+        ui.slab.dispatch(mut w, mut st, Msg.Unlock)
+        assert !st.locked
+        assert st.pw_field.value.len() == 0u64
+        assert st.sk_field.value.len() == 0u64
+        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+
+        // Lock clears items, detail, and devices.
+        ui.slab.dispatch(mut w, mut st, Msg.Lock)
+        assert st.locked
+        assert st.items.len() == 0u64
+        assert st.detail is .None
+        assert st.devices.len() == 0u64
     }
 }

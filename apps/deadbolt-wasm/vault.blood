@@ -4,6 +4,7 @@ namespace deadbolt_wasm;
 
 priv const DBW_SNAP_VERSION: u8 = 1u8
 priv const DBW_SNAP_HDR_LEN: u64 = 121u64
+pub const DBW_MAX_STATE_BLOB_HEX: u64 = 3_500_000u64
 priv const DBW_INIT_RAND_LEN: u64 = 288u64
 priv const DBW_MAX_ITEMS: u64 = 8192u64
 priv const DBW_MAX_TAGS: u64 = 64u64
@@ -196,11 +197,14 @@ priv fn dbw_decode_plain(
 
 priv fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str fails { DbwErr } {
     let hdr = dbw_encode_header(s.salt, s.kdf, nonce24, s.vault_id, s.device_id)
+    let max_raw: u64 = DBW_MAX_STATE_BLOB_HEX / 2u64
     let plain = dbw_encode_plain(s)?
     defer plain.zeroize()
+    if plain.len() > max_raw { fail .TooLarge }
     let padded_vec = try { db_vault.padme_pad(plain.view_of())? } catch { _ => fail .Vault }
     let padded = std.bytes.Bytes.from_vec(move padded_vec)
     defer padded.zeroize()
+    if padded.len() > max_raw { fail .TooLarge }
     let k_copy: [u8; 32] = k_unlock
     let sk_lin = try { db_crypto.SecretKey.from_mut(mut k_copy)? } catch { _ => fail .Crypto }
     let n_lin = try { db_crypto.Nonce24.from_bytes(nonce24)? }
@@ -209,11 +213,15 @@ priv fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str 
         db_crypto.cmt_seal_linear(sk_lin, move n_lin, hdr.view_of(), padded.view_of())?
     } catch { _ => { db_crypto.SecretKey.wipe(move sk_lin); fail .Crypto } }
     db_crypto.SecretKey.wipe(move sk_lin)
-    let blob = std.bytes.Bytes.with_capacity(hdr.len() + 4u64 + sealed.len())
+    let total_len: u64 = hdr.len() + 4u64 + sealed.len()
+    if total_len > max_raw { fail .TooLarge }
+    let blob = std.bytes.Bytes.with_capacity(total_len)
     blob.push_bytes(hdr.view_of())
     dbw_push_u32_le(mut blob, sealed.len().to_u32())
     blob.push_bytes(sealed.view_of())
-    dbw_hex_encode(blob.view_of())
+    let hex = dbw_hex_encode(blob.view_of())
+    if hex.len() > DBW_MAX_STATE_BLOB_HEX { fail .TooLarge }
+    hex
 }
 
 priv fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr } {

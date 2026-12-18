@@ -204,4 +204,23 @@ test "dbwt_vault_lifecycle_and_recovery" {
     let blob4 = dbwt_json_str(del, "state_blob")
     let gone = dbwt_call_str("{\"op\":\"vault_get\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob4\",\"id\":\"$iid\"}")
     assert !dbwt_json_ok(gone)
+
+    // Oversized snapshot guard: newly encoded state_blob exceeding DBW_MAX_STATE_BLOB_HEX is rejected.
+    assert DBW_MAX_STATE_BLOB_HEX == 3_500_000u64
+    let pad: str = "aaaaaaaaaaaaaaaa"
+    let step: u64 = 0u64
+    while pad.len() < 1_800_000u64 && step < 20u64 {
+        let copy: str = pad.clone()
+        pad.push(copy)
+        step += 1u64
+    }
+    let iid2 = dbwt_repeat_hex("43", 16u64)
+    let n4 = dbwt_repeat_hex("a4", 24u64)
+    let huge_req: str = "{\"op\":\"vault_add\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob4\",\"item_id_hex\":\"$iid2\",\"nonce_hex\":\"$n4\",\"title\":\"Big\",\"notes\":\""
+    huge_req.push(pad)
+    huge_req.push("\"}")
+    assert huge_req.len() <= DBW_MAX_REQ_BYTES
+    let huge_res = dbwt_call_str(huge_req)
+    assert !dbwt_json_ok(huge_res)
+    assert dbwt_json_str(huge_res, "error") == "input too large"
 }

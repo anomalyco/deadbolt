@@ -18,8 +18,14 @@ export interface ActivityEntry {
   detail: string;
 }
 
+export interface PendingImport {
+  stateBlob: string;
+  vaultName?: string;
+}
+
 export interface PersistedState {
   stateBlob: string | null;
+  pendingImport: PendingImport | null;
   vaultName: string;
   relayUrl: string;
   pairedDevices: PairedDevice[];
@@ -33,11 +39,19 @@ export interface KvBackend {
 }
 
 const KEY_STATE_BLOB = "state_blob";
+const KEY_PENDING_IMPORT = "pending_import";
 const KEY_VAULT_NAME = "vault_name";
 const KEY_RELAY_URL = "relay_url";
 const KEY_DEVICES = "paired_devices";
 const KEY_ACTIVITY = "activity";
-const ALL_KEYS = [KEY_STATE_BLOB, KEY_VAULT_NAME, KEY_RELAY_URL, KEY_DEVICES, KEY_ACTIVITY];
+const ALL_KEYS = [
+  KEY_STATE_BLOB,
+  KEY_PENDING_IMPORT,
+  KEY_VAULT_NAME,
+  KEY_RELAY_URL,
+  KEY_DEVICES,
+  KEY_ACTIVITY,
+];
 const MAX_ACTIVITY = 100;
 
 export class MemoryStorage implements KvBackend {
@@ -86,8 +100,22 @@ export class VaultStorage {
 
   async load(): Promise<PersistedState> {
     const raw = await this.kv.get(ALL_KEYS);
+    const rawPending = raw[KEY_PENDING_IMPORT];
+    let pendingImport: PendingImport | null = null;
+    if (
+      rawPending &&
+      typeof rawPending === "object" &&
+      typeof (rawPending as { stateBlob?: unknown }).stateBlob === "string"
+    ) {
+      const p = rawPending as { stateBlob: string; vaultName?: unknown };
+      pendingImport =
+        typeof p.vaultName === "string"
+          ? { stateBlob: p.stateBlob, vaultName: p.vaultName }
+          : { stateBlob: p.stateBlob };
+    }
     return {
       stateBlob: typeof raw[KEY_STATE_BLOB] === "string" ? raw[KEY_STATE_BLOB] : null,
+      pendingImport,
       vaultName: typeof raw[KEY_VAULT_NAME] === "string" ? raw[KEY_VAULT_NAME] : "Personal",
       relayUrl: typeof raw[KEY_RELAY_URL] === "string" ? raw[KEY_RELAY_URL] : "",
       pairedDevices: Array.isArray(raw[KEY_DEVICES])
@@ -99,6 +127,14 @@ export class VaultStorage {
 
   async setBlob(stateBlob: string): Promise<void> {
     await this.kv.set({ [KEY_STATE_BLOB]: stateBlob });
+  }
+
+  async setPendingImport(pending: PendingImport | null): Promise<void> {
+    if (pending === null) {
+      await this.kv.remove([KEY_PENDING_IMPORT]);
+    } else {
+      await this.kv.set({ [KEY_PENDING_IMPORT]: pending });
+    }
   }
 
   async setMeta(vaultName: string, relayUrl: string): Promise<void> {

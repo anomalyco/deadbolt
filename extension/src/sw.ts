@@ -14,7 +14,10 @@ import { VaultStorage, type ActivityEntry, type PairedDevice } from "./storage";
 
 export const PING_ALARM = "deadbolt-relay-ping";
 export const RECONNECT_ALARM = "deadbolt-relay-reconnect";
-export const PING_INTERVAL_MINUTES = 20 / 60;
+export const HEARTBEAT_INTERVAL_MS = 20_000;
+export const PING_INTERVAL_MINUTES = 0.5;
+export const MAX_STATE_BLOB_HEX = 3_500_000;
+const MIN_STATE_BLOB_HEX = 256;
 const TAG_RELAY_FWD = 0x30;
 const TAG_RELAY_REG = 0x31;
 const TAG_RELAY_PEERS = 0x32;
@@ -38,6 +41,7 @@ export interface VaultItemOverview {
 export interface ExtensionStatus {
   ok: true;
   initialized: boolean;
+  hasPendingImport: boolean;
   unlocked: boolean;
   vaultName: string;
   vaultId: string | null;
@@ -91,7 +95,7 @@ export type PopupRequest =
   | { type: "relay_connect" }
   | { type: "relay_disconnect" }
   | { type: "export_blob" }
-  | { type: "import_blob"; stateBlob: string; vaultName?: string }
+  | { type: "import_blob"; stateBlob: string; vaultName?: string; password?: string; secretKey?: string }
   | { type: "reset_vault" };
 
 interface VolatileSession {
@@ -135,13 +139,26 @@ export function decodeRelayPeers(bytes: Uint8Array): { selfId: number; peers: nu
   return { selfId, peers };
 }
 
+type IntervalHandle = ReturnType<typeof setInterval>;
+
 export interface ControllerDeps {
   loadWasm: () => Promise<DeadboltWasm>;
   storage?: VaultStorage;
   createSocket?: (url: string) => WebSocket;
   scheduleAlarm?: (name: string, info: { delayInMinutes?: number; periodInMinutes?: number }) => void;
   clearAlarm?: (name: string) => void;
+  setInterval?: (fn: () => void, ms: number) => IntervalHandle;
+  clearInterval?: (id: IntervalHandle) => void;
   now?: () => number;
+}
+
+export function isValidStateBlobHex(blob: string): boolean {
+  return (
+    blob.length >= MIN_STATE_BLOB_HEX &&
+    blob.length <= MAX_STATE_BLOB_HEX &&
+    (blob.length & 1) === 0 &&
+    /^[0-9a-fA-F]+$/.test(blob)
+  );
 }
 
 export class ExtensionController {
@@ -153,11 +170,15 @@ export class ExtensionController {
     info: { delayInMinutes?: number; periodInMinutes?: number },
   ) => void;
   private readonly clearAlarm: (name: string) => void;
+  private readonly setIntervalFn: (fn: () => void, ms: number) => IntervalHandle;
+  private readonly clearIntervalFn: (id: IntervalHandle) => void;
   private readonly now: () => number;
 
   private wasmPromise: Promise<DeadboltWasm> | null = null;
+  private vaultLock: Promise<void> = Promise.resolve();
   private session: VolatileSession | null = null;
   private ws: WebSocket | null = null;
+  private heartbeatTimer: IntervalHandle | null = null;
   private relayStatus: RelayStatus = "disconnected";
   private activeRouteHex: string | null = null;
   private selfPeerId = 0;
@@ -173,7 +194,30 @@ export class ExtensionController {
     this.createSocket = deps.createSocket ?? ((url) => new WebSocket(url));
     this.scheduleAlarm = deps.scheduleAlarm ?? (() => {});
     this.clearAlarm = deps.clearAlarm ?? (() => {});
+    this.setIntervalFn = deps.setInterval ?? ((fn, ms) => setInterval(fn, ms));
+    this.clearIntervalFn = deps.clearInterval ?? ((id) => clearInterval(id));
     this.now = deps.now ?? (() => Date.now());
+  }
+
+  async withVaultLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.vaultLock;
+    let release!: () => void;
+    this.vaultLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  private async writeStateBlob(stateBlob: string): Promise<void> {
+    if (stateBlob.length > MAX_STATE_BLOB_HEX) {
+      throw new Error("encrypted snapshot exceeds maximum size");
+    }
+    await this.storage.setBlob(stateBlob);
   }
 
   async wasm(): Promise<DeadboltWasm> {
@@ -233,23 +277,25 @@ export class ExtensionController {
           return core.call({ op: "templates_list" }) as unknown as Record<string, unknown>;
         }
         case "init":
-          return await this.onInit(req);
+          return await this.withVaultLock(() => this.onInit(req));
         case "unlock":
-          return await this.onUnlock(req);
+          return await this.withVaultLock(() => this.onUnlock(req));
         case "lock":
-          this.lockSession();
-          await this.log("vault", "Vault locked");
-          return { ok: true };
+          return await this.withVaultLock(async () => {
+            this.lockSession();
+            await this.log("vault", "Vault locked");
+            return { ok: true };
+          });
         case "list":
           return await this.onList(req.query ?? "");
         case "add":
-          return await this.onAdd(req);
+          return await this.withVaultLock(() => this.onAdd(req));
         case "get":
           return await this.onGet(req.id);
         case "edit":
-          return await this.onEdit(req);
+          return await this.withVaultLock(() => this.onEdit(req));
         case "delete":
-          return await this.onDelete(req.id);
+          return await this.withVaultLock(() => this.onDelete(req.id));
         case "recover_verify": {
           const core = await this.wasm();
           return core.call({
@@ -259,29 +305,31 @@ export class ExtensionController {
           }) as unknown as Record<string, unknown>;
         }
         case "pair_parse":
-          return await this.onPairParse(req.uri, req.label ?? "");
-        case "device_remove": {
-          const st = await this.storage.load();
-          const next = st.pairedDevices.filter((d) => d.id !== req.id);
-          await this.storage.setDevices(next);
-          await this.log("pair", "Removed paired device record");
-          return { ok: true, pairedDevices: next };
-        }
-        case "settings_save": {
-          const relayUrl = req.relayUrl.trim();
-          const vaultName = req.vaultName.trim() || "Personal";
-          if (!isValidRelayUrl(relayUrl)) {
-            return { ok: false, error: "relay URL must use ws:// or wss://" };
-          }
-          await this.storage.setMeta(vaultName, relayUrl);
-          await this.log("vault", relayUrl ? `Relay set to ${relayUrl}` : "Relay cleared");
-          this.disconnectRelay(true);
-          if (relayUrl && this.session) {
-            const route = await this.ensureRouteId();
-            if (route) this.connectRelay(relayUrl, route);
-          }
-          return { ok: true };
-        }
+          return await this.withVaultLock(() => this.onPairParse(req.uri, req.label ?? ""));
+        case "device_remove":
+          return await this.withVaultLock(async () => {
+            const st = await this.storage.load();
+            const next = st.pairedDevices.filter((d) => d.id !== req.id);
+            await this.storage.setDevices(next);
+            await this.log("pair", "Removed paired device record");
+            return { ok: true, pairedDevices: next };
+          });
+        case "settings_save":
+          return await this.withVaultLock(async () => {
+            const relayUrl = req.relayUrl.trim();
+            const vaultName = req.vaultName.trim() || "Personal";
+            if (!isValidRelayUrl(relayUrl)) {
+              return { ok: false, error: "relay URL must use ws:// or wss://" };
+            }
+            await this.storage.setMeta(vaultName, relayUrl);
+            await this.log("vault", relayUrl ? "relay_updated" : "relay_cleared");
+            this.disconnectRelay(true);
+            if (relayUrl && this.session) {
+              const route = await this.ensureRouteId();
+              if (route) this.connectRelay(relayUrl, route);
+            }
+            return { ok: true };
+          });
         case "relay_connect": {
           const st = await this.storage.load();
           if (!st.relayUrl) return { ok: false, error: "no relay URL configured" };
@@ -291,31 +339,23 @@ export class ExtensionController {
           return { ok: true };
         }
         case "relay_disconnect":
-          this.disconnectRelay(true);
-          await this.log("relay", "Disconnected from relay");
-          return { ok: true };
+          return await this.withVaultLock(async () => {
+            this.disconnectRelay(true);
+            await this.log("relay", "Disconnected from relay");
+            return { ok: true };
+          });
         case "export_blob": {
           const blob = await this.requireBlob();
           return { ok: true, stateBlob: blob };
         }
-        case "import_blob": {
-          const blob = req.stateBlob.trim();
-          if (!/^[0-9a-fA-F]+$/.test(blob) || blob.length < 256) {
-            return { ok: false, error: "invalid encrypted snapshot hex" };
-          }
-          this.lockSession();
-          await this.storage.setBlob(blob.toLowerCase());
-          if (req.vaultName?.trim()) {
-            const st = await this.storage.load();
-            await this.storage.setMeta(req.vaultName.trim(), st.relayUrl);
-          }
-          await this.log("vault", "Imported encrypted vault snapshot");
-          return { ok: true };
-        }
+        case "import_blob":
+          return await this.withVaultLock(() => this.onImportBlob(req));
         case "reset_vault":
-          this.lockSession();
-          await this.storage.clearAll();
-          return { ok: true };
+          return await this.withVaultLock(async () => {
+            this.lockSession();
+            await this.storage.clearAll();
+            return { ok: true };
+          });
         default:
           return { ok: false, error: "unknown request" };
       }
@@ -350,9 +390,10 @@ export class ExtensionController {
     });
     if (!res.ok) return { ok: false, error: res.error ?? "vault init failed" };
 
-    await this.storage.setBlob(res.state_blob);
+    await this.writeStateBlob(res.state_blob);
+    await this.storage.setPendingImport(null);
     await this.storage.setMeta(vaultName, relayUrl);
-    await this.log("vault", `Initialized vault "${vaultName}"`);
+    await this.log("vault", "vault_initialized");
 
     this.session = {
       password: req.password,
@@ -377,11 +418,125 @@ export class ExtensionController {
     };
   }
 
+  private async commitVerifiedImport(
+    stateBlob: string,
+    password: string,
+    secretKey: string,
+    res: { vault_id: string; device_id: string; items: VaultItemOverview[] },
+    vaultName?: string,
+  ): Promise<Record<string, unknown>> {
+    await this.writeStateBlob(stateBlob);
+    const st = await this.storage.load();
+    if (vaultName?.trim()) {
+      await this.storage.setMeta(vaultName.trim(), st.relayUrl);
+    }
+    await this.storage.setPendingImport(null);
+    this.disconnectRelay(true);
+    this.session = {
+      password,
+      secretKey,
+      vaultId: res.vault_id,
+      deviceId: res.device_id,
+      routeIdHex: null,
+    };
+    this.lastError = null;
+    await this.log("vault", "vault_imported");
+    if (st.relayUrl) {
+      const routeIdHex = await this.ensureRouteId(stateBlob);
+      if (routeIdHex) this.connectRelay(st.relayUrl, routeIdHex);
+    }
+    return {
+      ok: true,
+      pending: false,
+      imported: true,
+      vault_id: res.vault_id,
+      device_id: res.device_id,
+      items: res.items,
+    };
+  }
+
+  private async onImportBlob(
+    req: Extract<PopupRequest, { type: "import_blob" }>,
+  ): Promise<Record<string, unknown>> {
+    const blob = req.stateBlob.trim();
+    if (blob.length > MAX_STATE_BLOB_HEX) {
+      return { ok: false, error: "encrypted snapshot exceeds maximum size" };
+    }
+    if (!isValidStateBlobHex(blob)) {
+      return { ok: false, error: "invalid encrypted snapshot hex" };
+    }
+    const normalized = blob.toLowerCase();
+    const hasExplicitCreds = req.password !== undefined || req.secretKey !== undefined;
+    let password: string;
+    let secretKey: string;
+    if (hasExplicitCreds) {
+      password = req.password ?? "";
+      secretKey = (req.secretKey ?? "").trim();
+      if (!password || !secretKey) {
+        return { ok: false, error: "password and secret key are required to import" };
+      }
+    } else if (this.session) {
+      password = this.session.password;
+      secretKey = this.session.secretKey;
+    } else {
+      const trimmedName = req.vaultName?.trim();
+      await this.storage.setPendingImport(
+        trimmedName ? { stateBlob: normalized, vaultName: trimmedName } : { stateBlob: normalized },
+      );
+      await this.log("vault", "pending_import_staged");
+      return { ok: true, pending: true };
+    }
+
+    const core = await this.wasm();
+    const res = core.call<
+      WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] }
+    >({
+      op: "vault_unlock_list",
+      password,
+      secret_key: secretKey,
+      state_blob: normalized,
+    });
+    if (!res.ok) return { ok: false, error: res.error ?? "import authentication failed" };
+    return await this.commitVerifiedImport(normalized, password, secretKey, res, req.vaultName);
+  }
+
   private async onUnlock(req: Extract<PopupRequest, { type: "unlock" }>): Promise<Record<string, unknown>> {
     const persisted = await this.storage.load();
-    if (!persisted.stateBlob) return { ok: false, error: "vault not initialized" };
-    const core = await this.wasm();
     const secretKey = req.secretKey.trim();
+    const core = await this.wasm();
+
+    if (persisted.pendingImport) {
+      const pending = persisted.pendingImport;
+      if (!isValidStateBlobHex(pending.stateBlob)) {
+        await this.storage.setPendingImport(null);
+        if (!persisted.stateBlob) {
+          return { ok: false, error: "invalid staged encrypted snapshot" };
+        }
+      } else {
+        const pendingRes = core.call<
+          WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] }
+        >({
+          op: "vault_unlock_list",
+          password: req.password,
+          secret_key: secretKey,
+          state_blob: pending.stateBlob,
+        });
+        if (pendingRes.ok) {
+          return await this.commitVerifiedImport(
+            pending.stateBlob,
+            req.password,
+            secretKey,
+            pendingRes,
+            pending.vaultName,
+          );
+        }
+        if (!persisted.stateBlob) {
+          return { ok: false, error: pendingRes.error ?? "unlock failed" };
+        }
+      }
+    }
+
+    if (!persisted.stateBlob) return { ok: false, error: "vault not initialized" };
     const res = core.call<
       WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] }
     >({
@@ -392,6 +547,9 @@ export class ExtensionController {
     });
     if (!res.ok) return { ok: false, error: res.error ?? "unlock failed" };
 
+    if (persisted.pendingImport) {
+      await this.storage.setPendingImport(null);
+    }
     this.session = {
       password: req.password,
       secretKey,
@@ -457,8 +615,8 @@ export class ExtensionController {
       tags: req.tags ?? [],
     });
     if (!res.ok) return { ok: false, error: res.error ?? "add failed" };
-    await this.storage.setBlob(res.state_blob);
-    await this.log("item", `Added "${req.title.trim()}"`);
+    await this.writeStateBlob(res.state_blob);
+    await this.log("item", `item_added (${res.id.slice(0, 8)})`);
     return { ok: true, id: res.id };
   }
 
@@ -497,8 +655,8 @@ export class ExtensionController {
 
     const res = core.call<WasmResponse & { id: string; state_blob: string }>(payload);
     if (!res.ok) return { ok: false, error: res.error ?? "edit failed" };
-    await this.storage.setBlob(res.state_blob);
-    await this.log("item", `Updated item ${req.id.slice(0, 8)}`);
+    await this.writeStateBlob(res.state_blob);
+    await this.log("item", `item_edited (${res.id.slice(0, 8)})`);
     return { ok: true, id: res.id };
   }
 
@@ -515,8 +673,8 @@ export class ExtensionController {
       id,
     });
     if (!res.ok) return { ok: false, error: res.error ?? "delete failed" };
-    await this.storage.setBlob(res.state_blob);
-    await this.log("item", `Deleted item ${id.slice(0, 8)}`);
+    await this.writeStateBlob(res.state_blob);
+    await this.log("item", `item_deleted (${id.slice(0, 8)})`);
     return { ok: true, id: res.id };
   }
 
@@ -582,6 +740,7 @@ export class ExtensionController {
       return;
     }
 
+    this.stopHeartbeat();
     if (this.ws) {
       try {
         this.ws.close(1000, "reconnecting");
@@ -610,8 +769,9 @@ export class ExtensionController {
       this.throttledUntil = 0;
       this.lastError = null;
       this.sendRegister();
+      this.startHeartbeat();
       this.scheduleAlarm(PING_ALARM, { periodInMinutes: PING_INTERVAL_MINUTES });
-      void this.log("relay", "Connected to relay");
+      void this.withVaultLock(() => this.log("relay", "Connected to relay"));
     });
 
     sock.addEventListener("message", (ev) => {
@@ -622,6 +782,7 @@ export class ExtensionController {
     sock.addEventListener("close", (ev) => {
       if (this.ws !== sock) return;
       this.ws = null;
+      this.stopHeartbeat();
       this.clearAlarm(PING_ALARM);
       this.peers = [];
       if (this.manualDisconnect) {
@@ -635,7 +796,7 @@ export class ExtensionController {
         this.relayStatus = "throttled";
         this.lastError = ev.reason || "relay throttled (4029)";
         this.scheduleAlarm(RECONNECT_ALARM, { delayInMinutes: Math.max(waitMs / 60_000, 0.05) });
-        void this.log("throttle", `Close 4029: retry in ${waitMs}ms`);
+        void this.withVaultLock(() => this.log("throttle", `Close 4029: retry in ${waitMs}ms`));
         return;
       }
       this.relayStatus = "disconnected";
@@ -648,12 +809,32 @@ export class ExtensionController {
 
     sock.addEventListener("error", () => {
       if (this.ws !== sock) return;
+      this.stopHeartbeat();
       this.lastError = "relay socket error";
     });
   }
 
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = this.setIntervalFn(() => {
+      if (this.ws && this.ws.readyState === 1) {
+        this.sendRegister();
+      } else {
+        this.stopHeartbeat();
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      this.clearIntervalFn(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
   disconnectRelay(manual: boolean): void {
     this.manualDisconnect = manual;
+    this.stopHeartbeat();
     this.clearAlarm(PING_ALARM);
     this.clearAlarm(RECONNECT_ALARM);
     if (this.ws) {
@@ -692,10 +873,10 @@ export class ExtensionController {
           this.throttledUntil = this.now() + waitMs;
           this.relayStatus = "throttled";
           this.lastError = `throttled: ${dec.reason}`;
-          await this.log("throttle", `THROTTLE ${waitMs}ms (${dec.reason})`);
+          await this.withVaultLock(() => this.log("throttle", `THROTTLE ${waitMs}ms (${dec.reason})`));
         }
       } catch {
-        await this.log("throttle", "Received undecodable THROTTLE frame");
+        await this.withVaultLock(() => this.log("throttle", "Received undecodable THROTTLE frame"));
       }
       return;
     }
@@ -708,15 +889,14 @@ export class ExtensionController {
       return;
     }
     if (tag === TAG_RELAY_FWD) {
-      await this.log("relay", `Received relay frame (${bytes.length} B)`);
+      await this.withVaultLock(() => this.log("relay", `Received relay frame (${bytes.length} B)`));
     }
   }
 
   async onAlarm(name: string): Promise<void> {
     if (name === PING_ALARM) {
-      if (this.ws && this.ws.readyState === 1) {
-        this.sendRegister();
-      } else if (!this.manualDisconnect && this.activeRouteHex) {
+      // Packaged MV3 alarm (30 s minimum) is used solely for wake/reconnect recovery.
+      if ((!this.ws || this.ws.readyState !== 1) && !this.manualDisconnect && this.activeRouteHex) {
         const st = await this.storage.load();
         if (st.relayUrl) this.connectRelay(st.relayUrl, this.activeRouteHex);
       }
@@ -733,6 +913,7 @@ export class ExtensionController {
     return {
       ok: true,
       initialized: persisted.stateBlob !== null,
+      hasPendingImport: persisted.pendingImport !== null,
       unlocked: this.session !== null,
       vaultName: persisted.vaultName,
       vaultId: this.session?.vaultId ?? null,

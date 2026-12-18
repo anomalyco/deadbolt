@@ -1,8 +1,16 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { DeadboltWasm, bytesToHex, randomHex, type WasmResponse } from "./wasm";
-import { MemoryStorage, VaultStorage } from "./storage";
-import { ExtensionController, PING_ALARM, RECONNECT_ALARM, type ExtensionStatus } from "./sw";
+import { MemoryStorage, VaultStorage, type KvBackend } from "./storage";
+import {
+  ExtensionController,
+  HEARTBEAT_INTERVAL_MS,
+  MAX_STATE_BLOB_HEX,
+  PING_ALARM,
+  PING_INTERVAL_MINUTES,
+  RECONNECT_ALARM,
+  type ExtensionStatus,
+} from "./sw";
 
 const WASM_PATH = resolve(import.meta.dir, "../dist/deadbolt.wasm");
 const MANIFEST_PATH = resolve(import.meta.dir, "../manifest.json");
@@ -376,7 +384,7 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
     await ctrl.handle({
       type: "add",
       title: "SecretEntry",
-      username: "user",
+      username: "alice-unique",
       passwordVal: "never-persist-item-secret",
       url: "https://example.org",
       notes: "hidden-note",
@@ -400,13 +408,25 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
     expect(dumped).not.toContain(secretKey);
     expect(dumped).not.toContain("never-persist-item-secret");
     expect(dumped).not.toContain("hidden-note");
+    expect(dumped).not.toContain("SecretEntry");
+    expect(dumped).not.toContain("alice-unique");
     expect(dumped).not.toContain(psk);
+    const snap = mem.snapshot();
+    const activity = snap.activity as Array<{ kind: string; detail: string }>;
+    const itemLog = activity.find((a) => a.kind === "item");
+    expect(itemLog?.detail).toMatch(/^item_added \([0-9a-f]{8}\)$/);
   });
 
-  test("relay handles RelayReg, RelayPeers, binary THROTTLE (0x54), and Close 4029", async () => {
+  test("relay uses 20s heartbeat timer while OPEN and 30s alarm solely for reconnect", async () => {
+    expect(HEARTBEAT_INTERVAL_MS).toBe(20_000);
+    expect(PING_INTERVAL_MINUTES).toBe(0.5);
     const sent: Uint8Array[] = [];
     const listeners = new Map<string, Array<(ev: unknown) => void>>();
-    const alarms: string[] = [];
+    const alarms: Array<{ name: string; info: { delayInMinutes?: number; periodInMinutes?: number } }> = [];
+    let socketCount = 0;
+    const intervals = new Map<number, { fn: () => void; ms: number }>();
+    let nextTimer = 1;
+    let clearedTimers = 0;
     const fakeSock = {
       binaryType: "blob",
       readyState: 1,
@@ -429,8 +449,19 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
     const ctrl = new ExtensionController({
       loadWasm: async () => wasm,
       storage: new VaultStorage(mem),
-      createSocket: () => fakeSock as unknown as WebSocket,
-      scheduleAlarm: (name) => alarms.push(name),
+      createSocket: () => {
+        socketCount += 1;
+        return fakeSock as unknown as WebSocket;
+      },
+      scheduleAlarm: (name, info) => alarms.push({ name, info }),
+      setInterval: (fn, ms) => {
+        const id = nextTimer++;
+        intervals.set(id, { fn, ms });
+        return id as unknown as ReturnType<typeof setInterval>;
+      },
+      clearInterval: (id) => {
+        if (intervals.delete(id as unknown as number)) clearedTimers += 1;
+      },
       now: () => nowMs,
     });
     await ctrl.handle({
@@ -443,7 +474,11 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
     expect(sent.length).toBe(1);
     expect(sent[0]!.length).toBe(41);
     expect(sent[0]![0]).toBe(0x31);
-    expect(alarms).toContain(PING_ALARM);
+    const pingAlarm = alarms.find((a) => a.name === PING_ALARM);
+    expect(pingAlarm?.info.periodInMinutes).toBe(0.5);
+    expect(intervals.size).toBe(1);
+    const hb = [...intervals.values()][0]!;
+    expect(hb.ms).toBe(20_000);
 
     // RelayPeers: selfId=7, peers=[7, 9]
     const peersFrame = new Uint8Array(6 + 8);
@@ -454,8 +489,19 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
     pdv.setUint32(6, 7, true);
     pdv.setUint32(10, 9, true);
     emit("message", { data: peersFrame.buffer });
+
+    // PING_ALARM does not send duplicate ping while OPEN; 20s interval timer does.
     await ctrl.onAlarm(PING_ALARM);
+    expect(sent.length).toBe(1);
+    hb.fn();
     expect(sent.length).toBe(2);
+
+    // Socket error clears the heartbeat interval; re-open restarts it so close also clears it.
+    emit("error", {});
+    expect(intervals.size).toBe(0);
+    expect(clearedTimers).toBe(1);
+    emit("open", {});
+    expect(intervals.size).toBe(1);
 
     // Binary THROTTLE: 0x54 || u64_le(5000) || "busy"
     const th = new Uint8Array(13);
@@ -466,10 +512,147 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
     await Bun.sleep(5);
 
     emit("close", { code: 4029, reason: "busy" });
+    expect(intervals.size).toBe(0);
+    expect(clearedTimers).toBe(2);
     const st = (await ctrl.handle({ type: "status" })) as unknown as ExtensionStatus;
     expect(st.relayStatus).toBe("throttled");
     expect(st.throttledUntil).toBe(nowMs + 5000);
-    expect(alarms).toContain(RECONNECT_ALARM);
+    expect(alarms.some((a) => a.name === RECONNECT_ALARM)).toBe(true);
+
+    // After throttle window passes, PING_ALARM reconnects when socket is closed.
+    nowMs += 6_000;
+    const beforeSockets = socketCount;
+    await ctrl.onAlarm(PING_ALARM);
+    expect(socketCount).toBe(beforeSockets + 1);
+  });
+
+  test("import_blob validates hex/size, verifies before overwrite, and stages when locked", async () => {
+    expect(MAX_STATE_BLOB_HEX).toBe(3_500_000);
+    const v1 = wasm.call<WasmResponse & { secret_key: string; state_blob: string }>({
+      op: "vault_init",
+      password: "pw1",
+      rand_hex: randomHex(288),
+      fast_kdf: true,
+    });
+    const v2 = wasm.call<WasmResponse & { secret_key: string; state_blob: string }>({
+      op: "vault_init",
+      password: "pw2",
+      rand_hex: randomHex(288),
+      fast_kdf: true,
+    });
+    expect(v1.ok && v2.ok).toBe(true);
+
+    const mem = new MemoryStorage();
+    const ctrl = new ExtensionController({
+      loadWasm: async () => wasm,
+      storage: new VaultStorage(mem),
+    });
+    const init = await ctrl.handle({ type: "init", password: "pw0", fastKdf: true });
+    expect(init.ok).toBe(true);
+    const origBlob = String(mem.snapshot().state_blob);
+    const origSk = String(init.secret_key);
+
+    // Reject odd-length, non-hex, and oversized blobs without touching storage.
+    expect((await ctrl.handle({ type: "import_blob", stateBlob: "a".repeat(257) })).ok).toBe(false);
+    expect((await ctrl.handle({ type: "import_blob", stateBlob: "zz".repeat(128) })).ok).toBe(false);
+    expect((await ctrl.handle({ type: "import_blob", stateBlob: "ab".repeat(1_750_001) })).ok).toBe(false);
+    // Reject wrong credentials while unlocked without overwriting existing snapshot.
+    expect(
+      (await ctrl.handle({ type: "import_blob", stateBlob: v1.state_blob, password: "wrong", secretKey: v1.secret_key })).ok,
+    ).toBe(false);
+    expect(mem.snapshot().state_blob).toBe(origBlob);
+
+    // Lock, then import without credentials -> staged as pending_import, state_blob untouched.
+    await ctrl.handle({ type: "lock" });
+    const staged = await ctrl.handle({ type: "import_blob", stateBlob: v1.state_blob, vaultName: "Imported" });
+    expect(staged.ok).toBe(true);
+    expect(staged.pending).toBe(true);
+    expect(mem.snapshot().state_blob).toBe(origBlob);
+    expect((mem.snapshot().pending_import as { stateBlob: string }).stateBlob).toBe(v1.state_blob);
+
+    // Wrong unlock keeps state_blob untouched.
+    expect((await ctrl.handle({ type: "unlock", password: "bad", secretKey: v1.secret_key })).ok).toBe(false);
+    expect(mem.snapshot().state_blob).toBe(origBlob);
+
+    // Valid unlock commits pending_import and clears pending_import.
+    const unlocked = await ctrl.handle({ type: "unlock", password: "pw1", secretKey: v1.secret_key });
+    expect(unlocked.ok).toBe(true);
+    expect(unlocked.imported).toBe(true);
+    expect(mem.snapshot().state_blob).toBe(v1.state_blob);
+    expect(mem.snapshot().pending_import).toBeUndefined();
+
+    // Direct verified import with explicit credentials replaces snapshot immediately.
+    const direct = await ctrl.handle({
+      type: "import_blob",
+      stateBlob: v2.state_blob,
+      password: "pw2",
+      secretKey: v2.secret_key,
+    });
+    expect(direct.ok).toBe(true);
+    expect(mem.snapshot().state_blob).toBe(v2.state_blob);
+
+    // Confirm old credentials no longer unlock v2.
+    await ctrl.handle({ type: "lock" });
+    expect((await ctrl.handle({ type: "unlock", password: "pw0", secretKey: origSk })).ok).toBe(false);
+  });
+
+  test("withVaultLock serializes concurrent add mutations without clobbering", async () => {
+    const inner = new MemoryStorage();
+    const slow: KvBackend = {
+      async get(keys) {
+        await Bun.sleep(2);
+        return inner.get(keys);
+      },
+      async set(items) {
+        await Bun.sleep(2);
+        return inner.set(items);
+      },
+      async remove(keys) {
+        await Bun.sleep(1);
+        return inner.remove(keys);
+      },
+    };
+    const ctrl = new ExtensionController({
+      loadWasm: async () => wasm,
+      storage: new VaultStorage(slow),
+    });
+    expect((await ctrl.handle({ type: "init", password: "pw", fastKdf: true })).ok).toBe(true);
+    const results = await Promise.all([
+      ctrl.handle({ type: "add", title: "One", username: "u1", passwordVal: "p1", url: "", notes: "" }),
+      ctrl.handle({ type: "add", title: "Two", username: "u2", passwordVal: "p2", url: "", notes: "" }),
+      ctrl.handle({ type: "add", title: "Three", username: "u3", passwordVal: "p3", url: "", notes: "" }),
+    ]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    const listed = (await ctrl.handle({ type: "list" })) as { ok: boolean; items: Array<{ title: string }> };
+    expect(listed.ok).toBe(true);
+    expect(listed.items.map((i) => i.title).sort()).toEqual(["One", "Three", "Two"]);
+  });
+
+  test("rejects oversized state_blob before writing to storage.local", async () => {
+    const mem = new MemoryStorage();
+    const fakeWasm = {
+      call(req: Record<string, unknown>) {
+        if (req.op === "vault_init") {
+          return {
+            ok: true,
+            vault_id: "11".repeat(32),
+            device_id: "22".repeat(32),
+            secret_key: "33".repeat(32),
+            recovery_key_id: "44".repeat(16),
+            recovery_words: "0 ".repeat(24).trim(),
+            state_blob: "aa".repeat(1_750_001),
+          };
+        }
+        return { ok: false, error: "unexpected" };
+      },
+    } as unknown as DeadboltWasm;
+    const ctrl = new ExtensionController({
+      loadWasm: async () => fakeWasm,
+      storage: new VaultStorage(mem),
+    });
+    const res = await ctrl.handle({ type: "init", password: "pw", fastKdf: true });
+    expect(res.ok).toBe(false);
+    expect(mem.snapshot().state_blob).toBeUndefined();
   });
 
   test("rejects wrong secret_key, tampered state_blob, and duplicate JSON keys", () => {

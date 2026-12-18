@@ -7,6 +7,7 @@ priv const DUI_BOOT_VERSION: u8 = 1u8
 priv const DUI_BOOT_FIXED_LEN: u64 = 395u64
 priv const DUI_BOOT_MAX_EPOCHS: u64 = 64u64
 priv const DUI_BOOT_MAX_BYTES: u64 = 8192u64
+pub const DUI_BOOT_MIN_PLAIN_LEN: u64 = 162u64
 priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
 
 priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
@@ -24,6 +25,15 @@ pub enum Section { Items, Devices, Activity, Settings }
 pub enum Modal { None, AddDevice, NewItem, Approval }
 
 pub struct VaultSummary { name: str, path: str, locked: bool }
+
+pub struct DuiBootAuth {
+    vault_dir: str,
+    salt: [u8; 16],
+    kdf: db_crypto.Argon2Params,
+    nonce24: [u8; 24],
+    header_aad: Vec<u8>,
+    sealed_secrets: Vec<u8>,
+}
 
 pub struct ItemRow {
     id: str, title: str, username: str, url: str, template: str, has_conflict: bool,
@@ -111,6 +121,9 @@ pub struct AppState {
     lan_discovery: bool,
     status_toast: str,
     vault_dir_opt: Option<str>,
+    is_demo: bool,
+    load_failed: bool,
+    boot_auth: Option<DuiBootAuth>,
     quit_requested: bool,
     details: Vec<ItemDetailView>,
     pair_nonce: u64,
@@ -204,7 +217,19 @@ priv fn dui_u64_le(src: [u8], at: u64) -> u64 {
     dui_u32_le(src, at).to_u64() | (dui_u32_le(src, at + 4u64).to_u64() << 32u32)
 }
 
-priv fn dui_copy32(src: [u8], at: u64) -> [u8; 32] {
+priv fn dui_copy16(src: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = src[at + i] }
+    out
+}
+
+priv fn dui_copy24(src: [u8], at: u64) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    for i in 0..24u64 { out[i] = src[at + i] }
+    out
+}
+
+pub fn dui_copy32(src: [u8], at: u64) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]
     for i in 0..32u64 { out[i] = src[at + i] }
     out
@@ -343,7 +368,7 @@ priv fn dui_base_state(
     move vaults: Vec<VaultSummary>, move items: Vec<ItemRow>, move details: Vec<ItemDetailView>,
     move devices: Vec<DeviceRow>, move activity: Vec<ActivityRow>, move approval: Option<ApprovalPrompt>,
     unlock_error: str, move vault_dir_opt: Option<str>, next_item_num: u64, next_act_seq: u64,
-    tpl_n: u64, is_demo: bool,
+    tpl_n: u64, is_demo: bool, load_failed: bool, move boot_auth: Option<DuiBootAuth>,
 ) -> AppState {
     let sub: str = dui_format_subtitle(devices.len(), tpl_n, is_demo)
     let first: Option<ItemDetailView> = if details.len() > 0u64 { .Some(dui_clone_detail(details[0u64])) } else { .None }
@@ -356,7 +381,8 @@ priv fn dui_base_state(
         pair_sas_display: "", new_title: ui.TextField {}, new_user: ui.TextField {},
         new_pass: ui.TextField {}, new_url: ui.TextField {}, approval: move approval,
         relay_url: DUI_DEFAULT_RELAY, blind_node_enabled: false, lan_discovery: true,
-        status_toast: "", vault_dir_opt: move vault_dir_opt, quit_requested: false,
+        status_toast: "", vault_dir_opt: move vault_dir_opt, is_demo: is_demo,
+        load_failed: load_failed, boot_auth: move boot_auth, quit_requested: false,
         details: move details, pair_nonce: 1u64, next_item_num: next_item_num,
         next_act_seq: next_act_seq, template_count: tpl_n, lock_subtitle: sub,
     }
@@ -457,7 +483,7 @@ pub fn dui_demo_state() -> AppState {
         ],
         picked_idx: 0u64,
     }
-    dui_base_state(move vaults, move items, move details, move devices, move activity, .Some(move approval), "", .None, 7u64, 15u64, tpl_n, true)
+    dui_base_state(move vaults, move items, move details, move devices, move activity, .Some(move approval), "", .None, 7u64, 15u64, tpl_n, true, false, .None)
 }
 
 // --- real zero-KDF bootstrap.dbv + EpochManifest loader ---
@@ -549,16 +575,28 @@ priv fn dui_decode_manifest(bytes: [u8]) -> db_vault.EpochManifest fails { dui_L
     }
 }
 
-priv fn dui_read_vault_devices(clean_dir: str) -> (Vec<DeviceRow>, u64) needs { std.sys.Fs } fails { dui_LoadErr } {
+priv fn dui_read_vault_devices(clean_dir: str) -> (Vec<DeviceRow>, u64, DuiBootAuth) needs { std.sys.Fs } fails { dui_LoadErr } {
     let raw = dui_read_bounded("$clean_dir/bootstrap.dbv", DUI_BOOT_MAX_BYTES)?
     let b: [u8] = raw.view_of()
     if b.len() < DUI_BOOT_FIXED_LEN + 4u64 { fail .Corrupt }
     if !db_crypto.ct_eq(b[0..4], DUI_BOOT_MAGIC) || b[4u64] != DUI_BOOT_VERSION { fail .Corrupt }
     let chain_n: u64 = b[393u64].to_u64() | (b[394u64].to_u64() << 8u64)
     if chain_n == 0u64 || chain_n > DUI_BOOT_MAX_EPOCHS { fail .Corrupt }
-    if b.len() < DUI_BOOT_FIXED_LEN + chain_n * 32u64 + 4u64 { fail .Corrupt }
-    let local_did = db_vault.DeviceId { bytes: dui_copy32(b, 37u64) }
+    let aad_len: u64 = DUI_BOOT_FIXED_LEN + chain_n * 32u64
+    if b.len() < aad_len + 4u64 { fail .Corrupt }
+    let sealed_len: u64 = dui_u32_le(b, aad_len).to_u64()
+    let min_sealed: u64 = DUI_BOOT_MIN_PLAIN_LEN + db_crypto.CMT_OVERHEAD_LEN
+    let max_sealed: u64 = min_sealed + DUI_BOOT_MAX_EPOCHS * 64u64
+    if sealed_len < min_sealed || sealed_len > max_sealed { fail .Corrupt }
+    if (sealed_len - min_sealed) % 64u64 != 0u64 || b.len() != aad_len + 4u64 + sealed_len { fail .Corrupt }
+    let gen_eid = db_vault.EpochId { bytes: dui_copy32(b, 69u64) }
+    let gen_mh = db_vault.BlobHash { bytes: dui_copy32(b, 101u64) }
+    let cur_eid = db_vault.EpochId { bytes: dui_copy32(b, 329u64) }
     let cur_mh = db_vault.BlobHash { bytes: dui_copy32(b, 361u64) }
+    let first_mh = db_vault.BlobHash { bytes: dui_copy32(b, DUI_BOOT_FIXED_LEN) }
+    let last_mh = db_vault.BlobHash { bytes: dui_copy32(b, DUI_BOOT_FIXED_LEN + (chain_n - 1u64) * 32u64) }
+    if first_mh != gen_mh || last_mh != cur_mh || (chain_n == 1u64 && cur_eid != gen_eid) { fail .Corrupt }
+    let local_did = db_vault.DeviceId { bytes: dui_copy32(b, 37u64) }
     let m_raw = try { db_store.store_get_object(db_store.StoreHandle { root: clean_dir.clone() }, cur_mh)? } catch { _ => fail .Io }
     let manifest = dui_decode_manifest(m_raw.view_of())?
     try { db_vault.epoch_verify(manifest)? } catch { _ => fail .Corrupt }
@@ -569,7 +607,15 @@ priv fn dui_read_vault_devices(clean_dir: str) -> (Vec<DeviceRow>, u64) needs { 
         let label: str = if is_cur { "This Device" } else { "Device ${i + 1u64}" }
         rows.push(DeviceRow { id_short: dui_hex_short(m.device_id.bytes, 6u64), name: label, role: dui_role_label(m.role), active: m.active, is_current: is_cur })
     }
-    (rows, manifest.seq)
+    let auth = DuiBootAuth {
+        vault_dir: clean_dir.clone(),
+        salt: dui_copy16(b, 277u64),
+        kdf: db_crypto.Argon2Params { mem_kib: dui_u32_le(b, 293u64), time_cost: dui_u32_le(b, 297u64), lanes: dui_u32_le(b, 301u64) },
+        nonce24: dui_copy24(b, 305u64),
+        header_aad: std.slice.to_vec(b[0..aad_len]),
+        sealed_secrets: std.slice.to_vec(b[aad_len + 4u64..b.len()]),
+    }
+    (rows, manifest.seq, auth)
 }
 
 pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
@@ -578,10 +624,12 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
     let tpl_n: u64 = db_vault.tpl_builtins().len()
     let devices: Vec<DeviceRow> = []
     let activity: Vec<ActivityRow> = []
+    let boot_auth: Option<DuiBootAuth> = .None
     let err_msg: str = ""
     let loaded: bool = try {
-        let (rows, seq) = dui_read_vault_devices(clean)?
+        let (rows, seq, auth) = dui_read_vault_devices(clean)?
         devices = move rows
+        boot_auth = .Some(move auth)
         activity.push(ActivityRow { seq: 1u64, time_label: "loaded", kind: "Vault", summary: "Verified epoch seq $seq (zero-KDF)", allowed: true })
         true
     } catch {
@@ -594,5 +642,5 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
         }
     }
     let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), locked: true }]
-    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, tpl_n, false)
+    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, tpl_n, false, !loaded, move boot_auth)
 }
