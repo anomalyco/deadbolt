@@ -456,6 +456,40 @@ final class DeadboltIOSTests: XCTestCase {
         XCTAssertEqual(FileImport.plan(Data(#"{"hello":"world"}"#.utf8)).failureOnly, .unknownJSON)
     }
 
+    func testCredentialExchangeItemsWithoutWebsitesMatchSavedLogins() {
+        func basic(_ user: String, _ password: String?) -> ASImportableCredential {
+            .basicAuthentication(.init(
+                userName: ASImportableEditableField(id: nil, fieldType: .string, value: user),
+                password: password.map { ASImportableEditableField(id: nil, fieldType: .concealedString, value: $0) }
+            ))
+        }
+        func passkey(_ rp: String, _ user: String) -> ASImportableCredential {
+            .passkey(.init(credentialID: Data(rp.utf8), relyingPartyIdentifier: rp, userName: user,
+                           userDisplayName: user, userHandle: Data("u".utf8), key: Data([0x30])))
+        }
+        func item(_ title: String, _ credentials: [ASImportableCredential]) -> ASImportableItem {
+            ASImportableItem(id: Data(title.utf8), title: title, credentials: credentials)
+        }
+        let data = ASExportedCredentialData(
+            accounts: [ASImportableAccount(id: Data("a".utf8), userName: "sam", email: "sam@example.com", collections: [], items: [
+                item("Costco", [basic("sam", "pw-1"), passkey("signin.costco.com", "sam")]),
+                item("coinbase.com", [basic("sam", "pw-2")]),
+                item("Example", [basic("sam", nil), passkey("accounts.example.com", "sam")]),
+                item("Notes app", [basic("sam", "pw-3")]),
+            ])],
+            formatVersion: .v1, exporterRelyingPartyIdentifier: "com.apple.Passwords",
+            exporterDisplayName: "Passwords", timestamp: Date()
+        )
+        let plan = CredentialExchangeImport.plan(data)
+        let logins = plan.items.filter { $0.kind == "login" }
+        XCTAssertEqual(logins.map { $0.value("url") }, ["https://signin.costco.com", "https://coinbase.com", nil])
+        XCTAssertEqual(plan.items.filter { $0.kind == "passkey" }.count, 2, "a username-only login beside its passkey is dropped")
+
+        var existing = ImportExisting()
+        existing.logins = ["signin.costco.com|sam", "coinbase.com|sam"]
+        XCTAssertEqual(logins.map(existing.contains), [true, true, false])
+    }
+
     // MARK: Helpers
 
     private func identity(
