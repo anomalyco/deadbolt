@@ -56,9 +56,27 @@ DEADBOLT_ITEM_PASSWORD="rotated-secret-2" ./.build/deadbolt edit "$ID" --passwor
 # Compact active items from WAL into the next immutable gen-<n>.pack
 ./.build/deadbolt compact
 
-# Pair a second device (Noise_XXpsk0 + 6-digit SAS over UDP; --yes skips prompt in scripts)
+# Manage named vaults in the local registry (DEADBOLT_REGISTRY / ~/.config/deadbolt/vaults.dbv)
+./.build/deadbolt vaults add main ./my-vault
+./.build/deadbolt vaults use main
+./.build/deadbolt vaults list
+./.build/deadbolt vaults remove main
+
+# Inspect and manage item templates (4 built-ins plus CMT-4-sealed custom templates)
+./.build/deadbolt templates list
+./.build/deadbolt templates create bank "Bank" routing:text account:secret
+./.build/deadbolt templates show bank
+./.build/deadbolt templates delete bank
+
+# Pair a second device via QR URI or copyable short code (Noise_XXpsk0 + CPace + 6-digit SAS)
 ./.build/deadbolt pair host --vault ./my-vault --udp-listen 127.0.0.1:0
 ./.build/deadbolt pair join --vault ./device-b --uri "dbpair1:<...>" [--peer 127.0.0.1:<port>]
+./.build/deadbolt pair host --vault ./my-vault --code --udp-listen 127.0.0.1:0 [--yes]
+./.build/deadbolt pair join --vault ./device-b --code "TAG.w0-w1-w2-w3" --peer 127.0.0.1:<port> [--yes]
+
+# Request a credential from a locked device (no password/secret key/KDF) and approve from an unlocked peer
+./.build/deadbolt approve --vault ./my-vault --udp-listen 127.0.0.1:0 [--pick N | --deny REASON] [--timeout-ms MS]
+./.build/deadbolt ask --vault ./device-b --approver 127.0.0.1:<port> [--approver-device HEX] [--query TEXT] [--item HEX] [--reason TEXT] [--timeout-ms MS]
 
 # Revoke a device (rotates epoch + k_{e+1}, records e -> e+1 handoff, optional blind-node pin)
 ./.build/deadbolt revoke --vault ./my-vault <64-hex-device-id> [--node IP:PORT --node-pk <64-hex>] [--timeout-ms MS]
@@ -95,9 +113,9 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 > **Note on `mcp`:** Approval is strictly host-controlled: `deadbolt_issue_handle` ignores any agent-supplied approval flag, caps `ttl_secs <= 3600` and `max_uses <= 100`, and fails closed (`approval required from host`) unless the host starts `deadbolt mcp --auto-approve`. `sign_ssh` / `sign_passkey` derive Ed25519 keys from the bound item's `private_key` (or `password`) via BLAKE3 (`deadbolt.v1.mcp-sign`), so public keys persist across epoch rotations without exporting secret bytes.
 
-**Commands (17):** `init`, `status`, `verify`, `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`), `relay` / `node`, `listen` / `sync`, `mcp`.
+**Commands (21):** `init`, `status`, `verify`, `vaults` (`list` / `add` / `remove` / `use`), `templates` (`list` / `show` / `create` / `delete`), `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`, QR or `--code`), `ask`, `approve`, `relay` / `node`, `listen` / `sync`, `mcp`.
 **Utility commands:** `selftest`, `bench-argon2`, `version`, `help`.
-**Environment variables:** `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
+**Environment variables:** `DEADBOLT_VAULT` (overrides active registry entry), `DEADBOLT_REGISTRY` (default `~/.config/deadbolt/vaults.dbv`), `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
 
 For an optional, standalone Cloudflare Workers deployment (hibernating stateless WS relay + SQLite/R2 ciphertext-only blind node), see [`relay-cf/`](relay-cf/README.md).
 

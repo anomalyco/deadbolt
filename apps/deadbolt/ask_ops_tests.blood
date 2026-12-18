@@ -1,0 +1,178 @@
+/// Unit tests for locked-client remote approval CLI framing, ask.key key loading,
+/// approver selection/error paths, and query matching (prefix `ao_`).
+namespace deadbolt;
+
+priv layer ao_test_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0000_a055u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64; i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+test "ao_key_file_create_load_and_corrupt" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Random = ao_test_DetRandom,
+    } {
+        let dir = "/ao_key_test"
+        std.sys.Fs.make_dir_all(dir)?
+        let path = hx_join_path(dir, AO_ASK_KEY_FILE)
+        let k1 = ao_load_or_create_ask_key(dir)?
+        assert std.sys.Fs.exists(path.clone())?
+        let raw = bt_read_file_bounded(path.clone(), 32u64)?
+        assert raw.len() == 32u64
+        assert db_crypto.ct_eq(raw.view_of(), k1)
+        let k2 = ao_load_or_create_ask_key(dir)?
+        assert db_crypto.ct_eq(k1, k2)
+
+        bt_write_file_atomic_replace(path.clone(), [1u8, 2u8, 3u8])?
+        assert try { let _ = ao_load_or_create_ask_key(dir)?; false }
+            catch { e => e == CliError.Corrupt }
+        assert try { let _ = ao_load_or_create_ask_key("")?; false }
+            catch { e => e == CliError.Usage }
+    }
+}
+
+test "ao_approval_frame_codec" {
+    let enc: [u8] = [0x11u8; 32]
+    let ct: [u8] = [0x22u8; 20]
+    let pkt = ao_pack_sealed(NC_TAG_CRED_REQ, enc, ct)?
+    assert pkt.len() == 55u64
+    assert pkt[0u64] == NC_TAG_CRED_REQ
+    assert pkt[1u64] == 32u8 && pkt[2u64] == 0u8
+    let (e, c) = ao_unpack_sealed(pkt.view_of(), NC_TAG_CRED_REQ)?
+    assert db_crypto.ct_eq(e.view_of(), enc)
+    assert db_crypto.ct_eq(c.view_of(), ct)
+    assert try { let _ = ao_unpack_sealed(pkt.view_of(), NC_TAG_CRED_GRANT)?; false }
+        catch { err => err == CliError.Corrupt }
+    let cut: [u8] = pkt.view_of()[0u64..50u64]
+    assert try { let _ = ao_unpack_sealed(cut, NC_TAG_CRED_REQ)?; false }
+        catch { err => err == CliError.Corrupt }
+    let mut bad_len = pkt.clone()
+    bad_len[1u64] = 31u8
+    assert try { let _ = ao_unpack_sealed(bad_len.view_of(), NC_TAG_CRED_REQ)?; false }
+        catch { err => err == CliError.Corrupt }
+    let short_enc: [u8] = [0x33u8; 31]
+    assert try { let _ = ao_pack_sealed(NC_TAG_CRED_REQ, short_enc, ct)?; false }
+        catch { err => err == CliError.Usage }
+
+    let body: [u8] = [1u8, 2u8, 3u8]
+    let tpkt = ao_pack_tagged(NC_TAG_CRED_DENY, body)?
+    assert tpkt.len() == 4u64 && tpkt[0u64] == NC_TAG_CRED_DENY
+    let got = ao_unpack_tagged(tpkt.view_of(), NC_TAG_CRED_DENY)?
+    assert got.len() == 3u64 && got[0u64] == 1u8 && got[2u64] == 3u8
+    assert try { let _ = ao_unpack_tagged(tpkt.view_of(), NC_TAG_CRED_REQ)?; false }
+        catch { err => err == CliError.Corrupt }
+    let empty_body: [u8] = []
+    assert try { let _ = ao_pack_tagged(NC_TAG_CRED_DENY, empty_body)?; false }
+        catch { err => err == CliError.Usage }
+}
+
+test "ao_item_matching_and_selection_helpers" {
+    let id: [u8; 16] = [0x01u8; 16]
+    let other: [u8; 16] = [0x02u8; 16]
+    let tags: [str] = ["work", "Google"]
+    assert ao_item_matches("gmail", Option.None, id, "Gmail", "me", "https://mail.example", tags)
+    assert ao_item_matches("WORK", Option.None, id, "Other", "me", "https://x.example", tags)
+    assert !ao_item_matches("   ", Option.None, id, "Gmail", "me", "https://mail.example", tags)
+    assert ao_item_matches("nothing", Option.Some { value: id }, id, "Other", "me", "https://x.example", tags)
+    assert !ao_item_matches("nothing", Option.Some { value: other }, id, "Other", "me", "https://x.example", tags)
+    assert ao_parse_index(" 0 ") is Option.None
+    let trimmed = ao_trim_ws(" 12 \t")
+    let parsed = ao_parse_index(trimmed)
+    if parsed is Option.Some { value: pv } { assert pv == 12u64 } else { assert false }
+    assert ao_parse_index("12a") is Option.None
+    assert ao_trim_ws("  deny me  ") == "deny me"
+}
+
+test "ao_select_approver_skips_recovery_root" {
+    let rec_id = db_vault.DeviceId { bytes: [0x01u8; 32] }
+    let adm_id = db_vault.DeviceId { bytes: [0x02u8; 32] }
+    let self_id = db_vault.DeviceId { bytes: [0x03u8; 32] }
+    let members: [db_vault.DeviceRecord] = [
+        db_vault.DeviceRecord {
+            device_id: rec_id, role: db_vault.MemberRole.RecoveryRoot,
+            ed_pk: [0x10u8; 32], kem_lr_pk: [0x11u8; 32], noise_pk: [0x12u8; 32], active: true,
+        },
+        db_vault.DeviceRecord {
+            device_id: adm_id, role: db_vault.MemberRole.Admin,
+            ed_pk: [0x20u8; 32], kem_lr_pk: [0x21u8; 32], noise_pk: [0x22u8; 32], active: true,
+        },
+        db_vault.DeviceRecord {
+            device_id: self_id, role: db_vault.MemberRole.Admin,
+            ed_pk: [0x30u8; 32], kem_lr_pk: [0x31u8; 32], noise_pk: [0x32u8; 32], active: true,
+        },
+    ]
+    let picked = ao_select_approver(self_id, members, Option.None)?
+    assert db_crypto.ct_eq(picked.device_id.bytes, adm_id.bytes)
+    assert try { let _ = ao_select_approver(self_id, members, Option.Some { value: hx_encode(rec_id.bytes) })?; false }
+        catch { e => e == CliError.NotFound }
+}
+
+test "ao_ask_input_and_vault_error_paths" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = ao_test_DetRandom,
+        std.sys.SystemClock,
+        std.sys.SystemSleep,
+        std.sys.SystemNet,
+    } {
+        assert try {
+            ao_ask("/ao_missing", "bad-addr", Option.None, "Google", Option.None, "login", 10u64)?
+            false
+        } catch { e => e == CliError.Usage }
+        assert try {
+            ao_ask("/ao_missing", "127.0.0.1:1", Option.None, "Google", Option.Some { value: "xy" }, "login", 10u64)?
+            false
+        } catch { e => e == CliError.Usage }
+        let long_q: str = ""
+        while long_q.len() <= db_sync.AP_MAX_QUERY { long_q.push_byte(97u8) }
+        assert try {
+            ao_ask("/ao_missing", "127.0.0.1:1", Option.None, long_q, Option.None, "login", 10u64)?
+            false
+        } catch { e => e == CliError.Usage }
+        assert try {
+            ao_ask("/ao_missing", "127.0.0.1:1", Option.None, "Google", Option.None, "login", 10u64)?
+            false
+        } catch { e => e == CliError.NotFound }
+        assert !std.sys.Fs.exists(hx_join_path("/ao_missing", AO_ASK_KEY_FILE))?
+    }
+}
+
+test "ao_approve_listen_and_usage_errors" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = ao_test_DetRandom,
+        std.sys.SystemClock,
+        std.sys.SystemSleep,
+        std.sys.SystemNet,
+    } {
+        assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, 10u64)?; false }
+            catch { e => e == CliError.Usage }
+        assert try { ao_approve("/ao_missing", "not-an-addr", Option.None, Option.None, 10u64)?; false }
+            catch { e => e == CliError.Usage }
+    }
+}

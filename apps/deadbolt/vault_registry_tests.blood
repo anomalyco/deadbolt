@@ -1,0 +1,393 @@
+/// Unit tests for the local multi-vault registry (prefix `vr_`).
+namespace deadbolt;
+
+priv fn vr_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn vr_build_raw(
+    active: Option<str>,
+    names: [str],
+    paths: [str],
+) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    b.push_bytes(VR_MAGIC)
+    b.push_byte(VR_VERSION)
+    match active {
+        Option.Some { value: a } => {
+            b.push_byte(1u8)
+            hx_push_u32_le(mut b, a.len().to_u32())
+            b.push_str(a)
+        }
+        Option.None => b.push_byte(0u8),
+    }
+    hx_push_u32_le(mut b, names.len().to_u32())
+    let i: u64 = 0u64
+    while i < names.len() {
+        hx_push_u32_le(mut b, names[i].len().to_u32())
+        b.push_str(names[i])
+        hx_push_u32_le(mut b, paths[i].len().to_u32())
+        b.push_str(paths[i])
+        i += 1u64
+    }
+    b.into_vec()
+}
+
+priv fn vr_write_raw(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
+    bt_write_file_atomic_replace(path, bytes)?
+}
+
+priv fn vr_gen_long(n: u64, ch: str) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < n {
+        out.push(ch)
+        i += 1u64
+    }
+    out
+}
+
+test "vr_missing_registry_loads_empty" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let reg = vr_load("/vr_absent/vaults.dbv")?
+        assert reg.entries.len() == 0u64
+        assert reg.active is Option.None
+    }
+}
+
+test "vr_add_use_remove_list_roundtrip" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+    } {
+        std.r#test.MemStdioTape.clear_stdout()
+        std.r#test.MemStdioTape.clear_stderr()
+        std.sys.Fs.create_dir_mode("/vr_rt", 448u32)?
+        let path = "/vr_rt/vaults.dbv"
+        vr_add(path, "work", "/vaults/work")?
+        vr_add(path, "personal", "/vaults/personal")?
+        let reg0 = vr_load(path)?
+        assert reg0.entries.len() == 2u64
+        assert reg0.entries[0u64].name == "work"
+        assert reg0.entries[0u64].path == "/vaults/work"
+        assert reg0.entries[1u64].name == "personal"
+        assert reg0.active is Option.None
+
+        assert try { vr_add(path, "work", "/other")?; false }
+            catch { e => e == CliError.Exists }
+
+        vr_use(path, "work")?
+        let reg1 = vr_load(path)?
+        assert reg1.active is Option.Some { value: a1 } && a1 == "work"
+
+        std.r#test.MemStdioTape.clear_stdout()
+        vr_list(path)?
+        let out1: str = std.r#test.MemStdioTape.stdout_text()?
+        assert vr_contains(out1, "* work\t/vaults/work\n")
+        assert vr_contains(out1, "  personal\t/vaults/personal\n")
+
+        vr_remove(path, "work")?
+        let reg2 = vr_load(path)?
+        assert reg2.entries.len() == 1u64
+        assert reg2.entries[0u64].name == "personal"
+        assert reg2.active is Option.None
+
+        assert try { vr_remove(path, "work")?; false }
+            catch { e => e == CliError.NotFound }
+        assert try { vr_use(path, "missing")?; false }
+            catch { e => e == CliError.NotFound }
+
+        vr_use(path, "personal")?
+        let reg3 = vr_load(path)?
+        assert reg3.active is Option.Some { value: a3 } && a3 == "personal"
+        vr_remove(path, "personal")?
+        let reg4 = vr_load(path)?
+        assert reg4.entries.len() == 0u64
+        assert reg4.active is Option.None
+    }
+}
+
+test "vr_add_enforces_caps_and_validation" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/vr_cap", 448u32)?
+        let path = "/vr_cap/vaults.dbv"
+        let long_name: str = vr_gen_long(VR_MAX_NAME_LEN + 1u64, "a")
+        let long_path: str = vr_gen_long(VR_MAX_PATH_LEN + 1u64, "p")
+        assert try { vr_add(path, "", "/v")?; false }
+            catch { e => e == CliError.Usage }
+        assert try { vr_add(path, long_name, "/v")?; false }
+            catch { e => e == CliError.Usage }
+        assert try { vr_add(path, "line\nbreak", "/v")?; false }
+            catch { e => e == CliError.Usage }
+        assert try { vr_add(path, "ok", "")?; false }
+            catch { e => e == CliError.Usage }
+        assert try { vr_add(path, "ok", long_path)?; false }
+            catch { e => e == CliError.Usage }
+
+        let max_name: str = vr_gen_long(VR_MAX_NAME_LEN, "n")
+        let max_path: str = vr_gen_long(VR_MAX_PATH_LEN, "/")
+        vr_add(path, max_name, max_path)?
+        let i: u64 = 1u64
+        while i < VR_MAX_VAULTS {
+            let nm: str = "v$i"
+            let pth: str = "/vaults/$i"
+            vr_add(path, nm, pth)?
+            i += 1u64
+        }
+        let full = vr_load(path)?
+        assert full.entries.len() == VR_MAX_VAULTS
+        assert try { vr_add(path, "overflow", "/overflow")?; false }
+            catch { e => e == CliError.Usage }
+    }
+}
+
+test "vr_save_load_roundtrip_and_validation" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/vr_save", 448u32)?
+        let path = "/vr_save/vaults.dbv"
+        let entries: Vec<VrEntry> = [
+            VrEntry { name: "alpha", path: "/a" },
+            VrEntry { name: "beta", path: "/b/c" },
+        ]
+        let reg = VrRegistry { active: Option.Some { value: "beta" }, entries: entries }
+        vr_save(path, reg)?
+        let loaded = vr_load(path)?
+        assert loaded.entries.len() == 2u64
+        assert loaded.entries[0u64].name == "alpha"
+        assert loaded.entries[0u64].path == "/a"
+        assert loaded.entries[1u64].name == "beta"
+        assert loaded.entries[1u64].path == "/b/c"
+        assert loaded.active is Option.Some { value: act } && act == "beta"
+
+        let raw = bt_read_file_bounded(path.clone(), 1_000_000u64)?
+        assert raw.len() >= 10u64
+        assert raw.view_of()[0u64] == 0x44u8 && raw.view_of()[1u64] == 0x42u8
+        assert raw.view_of()[2u64] == 0x56u8 && raw.view_of()[3u64] == 0x52u8
+        assert raw.view_of()[4u64] == VR_VERSION
+        assert raw.view_of()[5u64] == 1u8
+
+        let dup_entries: Vec<VrEntry> = [
+            VrEntry { name: "dup", path: "/d1" },
+            VrEntry { name: "dup", path: "/d2" },
+        ]
+        let dup_reg = VrRegistry { active: Option.None, entries: dup_entries }
+        assert try { vr_save(path, dup_reg)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        let unknown_active = VrRegistry {
+            active: Option.Some { value: "ghost" },
+            entries: [VrEntry { name: "real", path: "/r" }],
+        }
+        assert try { vr_save(path, unknown_active)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        let bad_name = VrRegistry {
+            active: Option.None,
+            entries: [VrEntry { name: "", path: "/r" }],
+        }
+        assert try { vr_save(path, bad_name)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        let many: Vec<VrEntry> = Vec.with_capacity<VrEntry>(VR_MAX_VAULTS + 1u64)
+        let i: u64 = 0u64
+        while i <= VR_MAX_VAULTS {
+            let nm: str = "m$i"
+            many.push(VrEntry { name: nm, path: "/m" })
+            i += 1u64
+        }
+        let too_many = VrRegistry { active: Option.None, entries: many }
+        assert try { vr_save(path, too_many)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Failed saves must not clobber the previously persisted registry.
+        let still = vr_load(path)?
+        assert still.entries.len() == 2u64
+        assert still.active is Option.Some { value: act2 } && act2 == "beta"
+    }
+}
+
+test "vr_load_rejects_strict_framing" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/vr_bad", 448u32)?
+        let path = "/vr_bad/vaults.dbv"
+
+        // Bad magic.
+        let bad_magic: [u8; 10] = [0x44u8, 0x42u8, 0x56u8, 0x58u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        vr_write_raw(path, bad_magic[0u64..10u64])?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Bad version.
+        let bad_ver: [u8; 10] = [0x44u8, 0x42u8, 0x56u8, 0x52u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        vr_write_raw(path, bad_ver[0u64..10u64])?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Invalid has_active tag.
+        let bad_flag: [u8; 10] = [0x44u8, 0x42u8, 0x56u8, 0x52u8, 1u8, 2u8, 0u8, 0u8, 0u8, 0u8]
+        vr_write_raw(path, bad_flag[0u64..10u64])?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Truncated header.
+        let cut: [u8; 5] = [0x44u8, 0x42u8, 0x56u8, 0x52u8, 1u8]
+        vr_write_raw(path, cut[0u64..5u64])?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Truncated body.
+        let empty = vr_build_raw(Option.None, [], [])
+        let short = std.slice.to_vec(empty.view_of()[0u64..empty.len() - 1u64])
+        vr_write_raw(path, short.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Trailing bytes.
+        let trailing = std.bytes.Bytes.from_vec(vr_build_raw(Option.None, [], []))
+        trailing.push_byte(0u8)
+        let trailing_vec: Vec<u8> = trailing.into_vec()
+        vr_write_raw(path, trailing_vec.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Entry count overflow.
+        let over = std.bytes.Bytes.with_capacity(16u64)
+        over.push_bytes(VR_MAGIC)
+        over.push_byte(VR_VERSION)
+        over.push_byte(0u8)
+        hx_push_u32_le(mut over, (VR_MAX_VAULTS + 1u64).to_u32())
+        let over_vec: Vec<u8> = over.into_vec()
+        vr_write_raw(path, over_vec.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Invalid UTF-8 in active name.
+        let bad_utf8 = std.bytes.Bytes.with_capacity(16u64)
+        bad_utf8.push_bytes(VR_MAGIC)
+        bad_utf8.push_byte(VR_VERSION)
+        bad_utf8.push_byte(1u8)
+        hx_push_u32_le(mut bad_utf8, 1u32)
+        bad_utf8.push_byte(0xffu8)
+        hx_push_u32_le(mut bad_utf8, 0u32)
+        let bad_utf8_vec: Vec<u8> = bad_utf8.into_vec()
+        vr_write_raw(path, bad_utf8_vec.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Unknown active alias.
+        let unknown = vr_build_raw(
+            Option.Some { value: "ghost" },
+            ["work"],
+            ["/w"],
+        )
+        vr_write_raw(path, unknown.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Duplicate names.
+        let dup = vr_build_raw(Option.None, ["same", "same"], ["/a", "/b"])
+        vr_write_raw(path, dup.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Oversized name.
+        let long_name: str = vr_gen_long(VR_MAX_NAME_LEN + 1u64, "x")
+        let big_name = vr_build_raw(Option.None, [long_name], ["/a"])
+        vr_write_raw(path, big_name.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Empty name.
+        let empty_name = vr_build_raw(Option.None, [""], ["/a"])
+        vr_write_raw(path, empty_name.view_of())?
+        assert try { let _ = vr_load(path)?; false }
+            catch { e => e == CliError.Corrupt }
+
+        // Valid file still loads after failed cases.
+        let ok = vr_build_raw(Option.Some { value: "work" }, ["work"], ["/w"])
+        vr_write_raw(path, ok.view_of())?
+        let loaded = vr_load(path)?
+        assert loaded.entries.len() == 1u64
+        assert loaded.active is Option.Some { value: a } && a == "work"
+    }
+}
+
+test "vr_default_path_precedence" {
+    provide {
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+    } {
+        std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
+        std.r#test.MemEnvTape.unset("HOME")
+        assert vr_default_path() == "vaults.dbv"
+
+        std.r#test.MemEnvTape.set("HOME", "/home/tester")
+        assert vr_default_path() == "/home/tester/.config/deadbolt/vaults.dbv"
+
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
+        assert vr_default_path() == "/etc/deadbolt/vaults.dbv"
+
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "")
+        assert vr_default_path() == "/home/tester/.config/deadbolt/vaults.dbv"
+
+        std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
+        std.r#test.MemEnvTape.unset("HOME")
+        assert vr_default_path() == "vaults.dbv"
+    }
+}
+
+test "vr_resolve_vault_precedence_and_fallback" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+    } {
+        std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
+        std.r#test.MemEnvTape.unset("DEADBOLT_VAULT")
+        std.sys.Fs.create_dir_mode("/vr_rv", 448u32)?
+        let reg_path = "/vr_rv/vaults.dbv"
+        vr_add(reg_path, "work", "/vaults/work")?
+        vr_add(reg_path, "personal", "/vaults/personal")?
+        vr_use(reg_path, "work")?
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", reg_path.clone())
+
+        assert vr_resolve_vault(Option.Some { value: "/flag/vault" }) == "/flag/vault"
+        assert vr_resolve_vault(Option.None) == "/vaults/work"
+
+        std.r#test.MemEnvTape.set("DEADBOLT_VAULT", "/env/vault")
+        assert vr_resolve_vault(Option.Some { value: "/flag/vault" }) == "/flag/vault"
+        assert vr_resolve_vault(Option.Some { value: "" }) == "/env/vault"
+        assert vr_resolve_vault(Option.None) == "/env/vault"
+
+        std.r#test.MemEnvTape.unset("DEADBOLT_VAULT")
+        vr_use(reg_path, "personal")?
+        assert vr_resolve_vault(Option.None) == "/vaults/personal"
+
+        vr_remove(reg_path, "personal")?
+        assert vr_resolve_vault(Option.None) == "."
+
+        // Corrupt registry falls back to ".".
+        let bad: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+        vr_write_raw(reg_path, bad[0u64..4u64])?
+        assert vr_resolve_vault(Option.None) == "."
+
+        // Missing registry falls back to ".".
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/vr_rv/missing.dbv")
+        assert vr_resolve_vault(Option.None) == "."
+    }
+}

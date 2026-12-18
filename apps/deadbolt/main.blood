@@ -4,7 +4,7 @@ namespace deadbolt;
 pub const VERSION: str = "0.0.0-v1"
 
 priv fn mn_usage() -> str {
-    "usage: deadbolt <command> [options]\n\ncommands:\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  edit [--vault DIR] <ID> [--title T] [--username U] [--password P | --password-env] [--url URL] [--notes N] [--resolve] [--master-password PW]\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  compact [--vault DIR] [--password PW]     Compact active items into next gen-<n>.pack\n  recover [--vault DIR] --words \"W0..W23\" [--master-password PW]\n  recover-verify --words \"W0..W23\" --key-id HEX\n  repair [--vault DIR]                      Truncate uncommitted WAL tail to head offset\n  devices [--vault DIR]                     List active and revoked devices (zero-KDF)\n  revoke [--vault DIR] <DEVICE_ID_HEX> [--node IP:PORT --node-pk <64-hex>] [--timeout-ms MS]\n  pair host [--vault DIR] [--udp-listen IP:PORT] [--relay-hint HINT] [--yes] [--timeout-ms MS]\n  pair join [--vault DIR] --uri dbpair1:... [--peer IP:PORT] [--yes] [--timeout-ms MS]\n  relay (--udp-listen IP:PORT [--once N] | --ws-listen IP:PORT) [--timeout-ms MS]\n  node --data DIR --udp-listen IP:PORT [--quota-mib N] [--max-routes N] [--max-total-mib N] [--timeout-ms MS]\n  listen [--vault DIR] (--udp-listen IP:PORT [--peer-pk HEX] | --relay ADDR [--udp-listen IP:PORT] [--udp-relay IP:PORT]) [--timeout-ms MS]\n  sync [--vault DIR] (--peer IP:PORT [--peer-pk HEX] | --relay ADDR [--udp-relay IP:PORT] [--relay-only] [--peer-pk HEX] | --node IP:PORT --node-pk <64-hex>) [--timeout-ms MS]\n  mcp [--vault DIR] [--peer-id <64-hex>] [--auto-approve]  Run opaque zero-export MCP server over stdio\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  version                                   Print version\n  help                                      Show this message\n\nenvironment:\n  DEADBOLT_VAULT                            Default vault directory\n  DEADBOLT_PASSWORD                         Master password (overridden by --password/--master-password)\n  DEADBOLT_SECRET_KEY                       64-hex-char device secret key\n  DEADBOLT_ITEM_PASSWORD                    Item password for `add` (when --password omitted) or `edit --password-env`\n"
+    "usage: deadbolt <command> [options]\n\ncommands:\n  init [--vault DIR] [--password PW]        Initialize a new vault\n  status [--vault DIR]                      Show vault status (zero-KDF)\n  verify [--vault DIR]                      Verify vault integrity offline (zero-KDF)\n  add [--vault DIR] --title T [--username U] [--password P] [--url URL] [--notes N] [--master-password PW]\n  list [--vault DIR] [--password PW]        List item overviews\n  get [--vault DIR] [--password PW] <ID>    Show one item including secret detail\n  edit [--vault DIR] <ID> [--title T] [--username U] [--password P | --password-env] [--url URL] [--notes N] [--resolve] [--master-password PW]\n  delete [--vault DIR] [--password PW] <ID> Delete (tombstone) one item\n  compact [--vault DIR] [--password PW]     Compact active items into next gen-<n>.pack\n  recover [--vault DIR] --words \"W0..W23\" [--master-password PW]\n  recover-verify --words \"W0..W23\" --key-id HEX\n  repair [--vault DIR]                      Truncate uncommitted WAL tail to head offset\n  devices [--vault DIR]                     List active and revoked devices (zero-KDF)\n  revoke [--vault DIR] <DEVICE_ID_HEX> [--node IP:PORT --node-pk <64-hex>] [--timeout-ms MS]\n  vaults (list | add NAME PATH | remove NAME | use NAME)  Manage named vault registry\n  templates [--vault DIR] (list | show ID | create ID NAME FIELD_SPEC... | delete ID)\n  pair host [--vault DIR] [--udp-listen IP:PORT] [--relay-hint HINT] [--yes] [--timeout-ms MS]\n  pair host [--vault DIR] --code [--udp-listen IP:PORT] [--yes] [--timeout-ms MS]\n  pair join [--vault DIR] --uri dbpair1:... [--peer IP:PORT] [--yes] [--timeout-ms MS]\n  pair join [--vault DIR] --code CODE --peer IP:PORT [--yes] [--timeout-ms MS]\n  ask [--vault DIR] --approver IP:PORT [--approver-device HEX] [--query TEXT] [--item HEX] [--reason TEXT] [--timeout-ms MS]\n  approve [--vault DIR] --udp-listen IP:PORT [--pick N | --deny REASON] [--timeout-ms MS]\n  relay (--udp-listen IP:PORT [--once N] | --ws-listen IP:PORT) [--timeout-ms MS]\n  node --data DIR --udp-listen IP:PORT [--quota-mib N] [--max-routes N] [--max-total-mib N] [--timeout-ms MS]\n  listen [--vault DIR] (--udp-listen IP:PORT [--peer-pk HEX] | --relay ADDR [--udp-listen IP:PORT] [--udp-relay IP:PORT]) [--timeout-ms MS]\n  sync [--vault DIR] (--peer IP:PORT [--peer-pk HEX] | --relay ADDR [--udp-relay IP:PORT] [--relay-only] [--peer-pk HEX] | --node IP:PORT --node-pk <64-hex>) [--timeout-ms MS]\n  mcp [--vault DIR] [--peer-id <64-hex>] [--auto-approve]  Run opaque zero-export MCP server over stdio\n  selftest                                  Run crypto, vault, and broker self-tests\n  bench-argon2                              Run default Argon2id benchmark\n  version                                   Print version\n  help                                      Show this message\n\nenvironment:\n  DEADBOLT_VAULT                            Default vault directory (overrides active registry entry)\n  DEADBOLT_REGISTRY                         Vault registry path (default ~/.config/deadbolt/vaults.dbv)\n  DEADBOLT_PASSWORD                         Master password (overridden by --password/--master-password)\n  DEADBOLT_SECRET_KEY                       64-hex-char device secret key\n  DEADBOLT_ITEM_PASSWORD                    Item password for `add` (when --password omitted) or `edit --password-env`\n"
 }
 
 priv fn mn_selftest_broker_run() -> bool fails { db_broker.BrokerError } {
@@ -111,11 +111,8 @@ pub fn mn_next_arg(args: Vec<str>, mut i: u64) -> str fails { CliError } {
     next
 }
 
-priv fn mn_default_vault() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("DEADBOLT_VAULT") is Option.Some { value } && value.len() > 0u64 {
-        return value
-    }
-    "."
+priv fn mn_default_vault() -> str needs { std.sys.Env, std.sys.Fs } {
+    vr_resolve_vault(Option.None)
 }
 
 priv fn mn_parse_add(
@@ -449,6 +446,14 @@ priv fn mn_run(
         dv_list_devices(v)?
         return ()
     }
+    if cmd == "vaults" {
+        vr_cli(rest)?
+        return ()
+    }
+    if cmd == "templates" {
+        to_cli(rest, vault)?
+        return ()
+    }
     if cmd == "mcp" {
         mn_parse_mcp(rest, vault)?
         return ()
@@ -505,6 +510,14 @@ priv fn mn_parse_mcp(
     bo_mcp_cli(vault, peer_id, allow_auto_approve)?
 }
 
+priv fn mn_has_flag(args: Vec<str>, flag: str) -> bool {
+    for i in 0u64..args.len() {
+        if args[i] == "--" { return false }
+        if args[i] == flag { return true }
+    }
+    false
+}
+
 priv fn mn_parse_pair(
     args: Vec<str>,
     vault_in: str,
@@ -513,9 +526,13 @@ priv fn mn_parse_pair(
     let sub: str = args[0u64].clone()
     let sub_rest: Vec<str> = []
     for r in 1u64..args.len() { sub_rest.push(args[r].clone()) }
-    if sub == "host" { po_parse_pair_host(sub_rest, vault_in)? }
-    else if sub == "join" { po_parse_pair_join(sub_rest, vault_in)? }
-    else { fail .Usage }
+    if sub == "host" {
+        if mn_has_flag(sub_rest, "--code") { pc_parse_pair_host(sub_rest, vault_in)? }
+        else { po_parse_pair_host(sub_rest, vault_in)? }
+    } else if sub == "join" {
+        if mn_has_flag(sub_rest, "--code") { pc_parse_pair_join(sub_rest, vault_in)? }
+        else { po_parse_pair_join(sub_rest, vault_in)? }
+    } else { fail .Usage }
 }
 
 priv fn mn_parse_revoke(
@@ -555,6 +572,8 @@ priv fn mn_run_net(
     else if cmd == "listen" { ns_listen_cli(rest, vault)? }
     else if cmd == "sync" { ns_sync_cli(rest, vault)? }
     else if cmd == "pair" { mn_parse_pair(rest, vault)? }
+    else if cmd == "ask" { ao_ask_cli(rest, vault)? }
+    else if cmd == "approve" { ao_approve_cli(rest, vault)? }
     else { mn_parse_revoke(rest, vault)? }
 }
 
@@ -572,7 +591,7 @@ priv fn mn_dispatch_live(
     }
     if scan_ok && idx < args.len() {
         let cmd: str = args[idx].clone()
-        if cmd == "relay" || cmd == "node" || cmd == "listen" || cmd == "sync" || cmd == "pair" || cmd == "revoke" {
+        if cmd == "relay" || cmd == "node" || cmd == "listen" || cmd == "sync" || cmd == "pair" || cmd == "revoke" || cmd == "ask" || cmd == "approve" {
             let rest: Vec<str> = []
             for r in idx + 1u64..args.len() { rest.push(args[r].clone()) }
             return try {

@@ -500,7 +500,7 @@
       "prefix": "tpl_",
       "work": "Implement tpl_builtins (login, credit_card, api_credential, ssh_key), tpl_find, tpl_validate, tpl_encode_list, and tpl_decode_list in pkg/db_vault/template.blood matching INTERFACE.md §3.8. Keep caps: [], zero unsafe/ffi:, all public types/constants/signatures intact, and all private helpers/tests prefixed with tpl_. Add thorough unit tests (built-ins, lookup precedence, validation edge cases, round-trip, bad version/truncation/trailing bytes/invalid UTF-8/duplicates/built-in collision/is_builtin=true rejection) in pkg/db_vault/template_tests.blood.",
       "acceptance": "Zero // STUB: WAVE 4B in template.blood; 4 built-in templates match spec; codec round-trips and rejects malformed inputs; production file <= 780 lines; check, lint (0 findings), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "approval",
@@ -523,7 +523,7 @@
       "prefix": "ap_",
       "work": "Implement ap_request_encode/decode, ap_seal_request/ap_open_request, ap_sign_request/ap_verify_request, ap_grant_encode/decode, ap_seal_grant/ap_open_grant, ap_sign_grant/ap_verify_grant, ap_deny_encode/decode, ap_sign_deny/ap_verify_deny, ap_match_query, and preserve/harden ap_wipe_grant in pkg/db_sync/approval.blood matching INTERFACE.md §5.7. Use db_crypto.hpke_seal_base_with_ephemeral and db_crypto.hpke_open_base (info = AP_REQ_INFO / AP_GRANT_INFO, aad = b\"\"), strict Ed25519 over blake3_derive_key domain digests, ct_eq for req_id/ask_pk checks, and wipe all encoded/decoded plaintext buffers and digests on every exit. Keep caps: [], zero unsafe/ffi:, prefix ap_. Add unit tests in pkg/db_sync/approval_tests.blood.",
       "acceptance": "Zero // STUB: WAVE 4B in approval.blood; full encode/decode, HPKE seal/open, sign/verify round-trips pass; rejects wrong key, wrong req_id, expired/oversize TTL, tampered ciphertext/signature, bad version, oversize/UTF-8/trailing bytes; ap_match_query handles case-insensitive matches and empty queries; ap_wipe_grant zeros secret values/req_id/sig; production file <= 780 lines; check, lint (0 findings), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "vault_registry",
@@ -545,7 +545,7 @@
       "prefix": "vr_",
       "work": "Implement vr_load, vr_save, vr_add, vr_remove, vr_use, vr_list, vr_default_path, and vr_resolve_vault in apps/deadbolt/vault_registry.blood matching INTERFACE.md §9.1. Add the exact needs clauses required by INTERFACE.md §9.1 (0 unused_needs). Use bt_write_file_atomic_replace for atomic persistence and strict bounded DBVR v1 binary framing (reject bad magic/version/UTF-8/truncation/trailing bytes/duplicates/VR_MAX_VAULTS overflow/unknown active). Add unit tests over MemFs/MemEnv/MemStdio in apps/deadbolt/vault_registry_tests.blood.",
       "acceptance": "Zero // STUB: WAVE 4B in vault_registry.blood; missing registry loads empty; add/use/remove/list/save/load round-trip and enforce caps/uniqueness; vr_default_path and vr_resolve_vault honor precedence; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "template_ops",
@@ -572,7 +572,7 @@
       "prefix": "to_",
       "work": "Implement to_list, to_show, to_create, and to_delete in apps/deadbolt/template_ops.blood matching INTERFACE.md §9.2. Add the exact needs clauses listed in INTERFACE.md §9.2 (0 unused_needs). Unlock vault with io_unlock_env (wiping UnlockedVault with defer), persist custom templates CMT-4-sealed in templates.dbv under blake3_derive_key(TO_TEMPLATES_KEY_DOMAIN, vo_epoch_key(u, epoch_id)) via bt_write_file_atomic_replace, parse field_specs (name[:kind[:required[:label]]]), and reject deleting built-in templates with CliError.Usage. Add unit tests in apps/deadbolt/template_ops_tests.blood (without assuming template.blood is already wired if running before merge).",
       "acceptance": "Zero // STUB: WAVE 4B in template_ops.blood; list/show/create/delete work cleanly and wipe secret material; rejects bad field specs, tampered templates.dbv, and deleting built-ins; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "ask_ops",
@@ -601,7 +601,7 @@
       "prefix": "ao_",
       "work": "Implement ao_ask and ao_approve in apps/deadbolt/ask_ops.blood matching INTERFACE.md §9.3. Add the exact needs clauses listed in INTERFACE.md §9.3 (0 unused_needs; ao_ask must NOT need std.sys.Env). ao_ask stays strictly locked (zero KDF / zero master password): call vo_load_bootstrap_public, load or create <vault>/ask.key (0o600, 32-byte Ed25519 seed, request-only), generate ephemeral X25519 HPKE keypair, build/sign CredRequest, HPKE-seal to approver's kem_lr_pk from latest EpochManifest, send NC_TAG_CRED_REQ, wait for verified NC_TAG_CRED_GRANT or NC_TAG_CRED_DENY (verifying approver ed_pk, vault_id, req_id, expiry), print granted fields, wipe secrets. ao_approve unlocks vault, listens for NC_TAG_CRED_REQ, opens with u.kem_sk, verifies request, displays sanitized requester device_id + 8-hex ask_pk fingerprint + query + reason + matching items, selects via pick_opt or stdin (or denies via deny_reason_opt/stdin), sends signed HPKE-sealed NC_TAG_CRED_GRANT or signed NC_TAG_CRED_DENY, wipes secrets. Never add any reveal identifier to db_broker/broker_ops. Add codec/unit tests in apps/deadbolt/ask_ops_tests.blood.",
       "acceptance": "Zero // STUB: WAVE 4B in ask_ops.blood; ao_ask has zero std.sys.Env/password/KDF usage; framing/key-loading/error paths tested; all secrets and linear Fds wiped/closed on every path; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
-      "status": "open"
+      "status": "done"
     },
     {
       "id": "pair_code",
@@ -628,7 +628,7 @@
       "prefix": "pc_",
       "work": "Implement pc_format_code, pc_parse_code, pc_host_code, and pc_join_code in apps/deadbolt/pair_code.blood matching INTERFACE.md §9.4. Include a clean 256-word built-in lowercase unique wordlist (1 byte per word from entropy: [u8; 4]), formatting <TAG>.<w0>-<w1>-<w2>-<w3> with 4 uppercase RFC 4648 base32 chars. Add the exact needs clauses listed in INTERFACE.md §9.4 (0 unused_needs). Use db_crypto.noise_init_handshake(NoisePattern.XXpsk0, ...) with PUBLIC psk = [0u8; 32] (never derived from the phrase!) and prologue PAIR_PROLOGUE || room_id, split via noise_split_datagram, then authenticate pair.handshake_hash via single-attempt CPace (db_sync.pr_cpace_public / pr_cpace_confirm / pr_cpace_verify), aborting loudly on first mismatch before confirming and transferring the rotated epoch e+1 onboarding bundle. Add unit tests (format/parse round-trip, case normalization, uniqueness of 256 words, invalid tag/word rejection, and local codec tests) in apps/deadbolt/pair_code_tests.blood.",
       "acceptance": "Zero // STUB: WAVE 4B in pair_code.blood; 256 unique lowercase words; format/parse round-trip and reject malformed inputs; CPace binds handshake_hash with single-attempt abort; never uses phrase as Noise PSK; wipes all secrets and closes linear Fds; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
-      "status": "open"
+      "status": "done"
     }
   ]
 }

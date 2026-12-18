@@ -1,7 +1,5 @@
 /// Local multi-vault registry and active-vault resolution (Wave 4b hole
 /// `vault_registry`, prefix `vr_`).
-/// Note: stubs omit `needs` so `blood 0.0.7` reports zero `unused_needs`;
-/// leaf implementations add the exact `needs` clauses listed in `INTERFACE.md` §9.1.
 namespace deadbolt;
 
 /// Maximum vault entries stored in one local registry.
@@ -15,6 +13,8 @@ pub const VR_MAX_NAME_LEN: u64 = 64u64
 /// Maximum UTF-8 byte length of a vault directory `path`.
 pub const VR_MAX_PATH_LEN: u64 = 4096u64
 
+priv const VR_MAX_FILE_BYTES: u64 = 266_830u64
+
 /// One named vault directory registered on this device.
 pub struct VrEntry {
     name: str,
@@ -27,62 +27,352 @@ pub struct VrRegistry {
     entries: Vec<VrEntry>,
 }
 
-// STUB: WAVE 4B — load registry from `reg_path` (empty registry if absent).
-// Leaf adds: needs { std.sys.Fs }
-pub fn vr_load(reg_path: str) -> VrRegistry fails { CliError } {
-    let _ = reg_path
-    fail CliError.Usage
+priv fn vr_valid_name(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0u64 || n > VR_MAX_NAME_LEN { return false }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = name.byte(i)
+        if b == 0u8 || b < 32u8 || b == 127u8 { return false }
+        i += 1u64
+    }
+    true
 }
 
-// STUB: WAVE 4B — validate and atomically persist `reg` to `reg_path`.
-// Leaf adds: needs { std.sys.Fs }
-pub fn vr_save(reg_path: str, reg: VrRegistry) fails { CliError } {
-    let _ = reg_path
-    let _ = reg
-    fail CliError.Usage
+priv fn vr_valid_path(path: str) -> bool {
+    let n: u64 = path.len()
+    if n == 0u64 || n > VR_MAX_PATH_LEN { return false }
+    let i: u64 = 0u64
+    while i < n {
+        if path.byte(i) == 0u8 { return false }
+        i += 1u64
+    }
+    true
 }
 
-// STUB: WAVE 4B — add `(name, path)` to the registry (reject duplicate/full/invalid).
-// Leaf adds: needs { std.sys.Fs }
-pub fn vr_add(reg_path: str, name: str, path: str) fails { CliError } {
-    let _ = reg_path
-    let _ = name
-    let _ = path
-    fail CliError.Usage
+priv fn vr_push_str(mut out: std.bytes.Bytes, s: str) {
+    hx_push_u32_le(mut out, s.len().to_u32())
+    out.push_str(s)
 }
 
-// STUB: WAVE 4B — remove `name` from the registry (clearing `active` if it matched).
-// Leaf adds: needs { std.sys.Fs }
-pub fn vr_remove(reg_path: str, name: str) fails { CliError } {
-    let _ = reg_path
-    let _ = name
-    fail CliError.Usage
+priv fn vr_encode(reg: VrRegistry) -> Vec<u8> fails { CliError } {
+    let n: u64 = reg.entries.len()
+    if n > VR_MAX_VAULTS { fail .Corrupt }
+    let i: u64 = 0u64
+    while i < n {
+        let e = reg.entries[i]
+        if !vr_valid_name(e.name) || !vr_valid_path(e.path) { fail .Corrupt }
+        let j: u64 = 0u64
+        while j < i {
+            if reg.entries[j].name == e.name { fail .Corrupt }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    let active_has: bool = match reg.active {
+        Option.Some { value: act } => {
+            if !vr_valid_name(act) { fail .Corrupt }
+            let found: bool = false
+            let k: u64 = 0u64
+            while k < n {
+                if reg.entries[k].name == act { found = true }
+                k += 1u64
+            }
+            if !found { fail .Corrupt }
+            true
+        }
+        Option.None => false,
+    }
+    let out = std.bytes.Bytes.with_capacity(VR_MAX_FILE_BYTES)
+    out.push_bytes(VR_MAGIC)
+    out.push_byte(VR_VERSION)
+    if active_has {
+        out.push_byte(1u8)
+        match reg.active {
+            Option.Some { value: act } => vr_push_str(mut out, act),
+            Option.None => (),
+        }
+    } else {
+        out.push_byte(0u8)
+    }
+    hx_push_u32_le(mut out, n.to_u32())
+    let m: u64 = 0u64
+    while m < n {
+        let e = reg.entries[m]
+        vr_push_str(mut out, e.name)
+        vr_push_str(mut out, e.path)
+        m += 1u64
+    }
+    out.into_vec()
 }
 
-// STUB: WAVE 4B — set `active = Some(name)` (failing `.NotFound` if absent).
-// Leaf adds: needs { std.sys.Fs }
-pub fn vr_use(reg_path: str, name: str) fails { CliError } {
-    let _ = reg_path
-    let _ = name
-    fail CliError.Usage
+priv fn vr_read_str(src: [u8], mut at: u64, max_len: u64) -> (str, u64) fails { CliError } {
+    if src.len() - at < 4u64 { fail .Corrupt }
+    let n: u64 = hx_read_u32_le(src, at)?.to_u64()
+    at += 4u64
+    if n > max_len { fail .Corrupt }
+    if src.len() - at < n { fail .Corrupt }
+    let raw: [u8] = src[at..at + n]
+    let s: str = try {
+        std.text.from_utf8_slice(raw)?
+    } catch {
+        _ => fail .Corrupt
+    }
+    at += n
+    (s, at)
 }
 
-// STUB: WAVE 4B — print registered vaults to stdout, marking the active vault.
-// Leaf adds: needs { std.sys.Fs, std.sys.Stdio }
-pub fn vr_list(reg_path: str) fails { CliError } {
-    let _ = reg_path
-    fail CliError.Usage
+priv fn vr_decode(raw: Vec<u8>) -> VrRegistry fails { CliError } {
+    let b: [u8] = raw.view_of()
+    if b.len() < 6u64 { fail .Corrupt }
+    if !db_crypto.ct_eq(b[0..4], VR_MAGIC) { fail .Corrupt }
+    if b[4] != VR_VERSION { fail .Corrupt }
+    let has_active: u8 = b[5]
+    if has_active > 1u8 { fail .Corrupt }
+    let mut at: u64 = 6u64
+    let active: Option<str> = Option.None
+    if has_active == 1u8 {
+        let (act, next_at) = vr_read_str(b, mut at, VR_MAX_NAME_LEN)?
+        if !vr_valid_name(act) { fail .Corrupt }
+        active = Option.Some { value: act }
+        at = next_at
+    }
+    if b.len() - at < 4u64 { fail .Corrupt }
+    let count: u64 = hx_read_u32_le(b, at)?.to_u64()
+    at += 4u64
+    if count > VR_MAX_VAULTS { fail .Corrupt }
+    let entries: Vec<VrEntry> = Vec.with_capacity<VrEntry>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let (name, next_name) = vr_read_str(b, mut at, VR_MAX_NAME_LEN)?
+        at = next_name
+        if !vr_valid_name(name) { fail .Corrupt }
+        let (path, next_path) = vr_read_str(b, mut at, VR_MAX_PATH_LEN)?
+        at = next_path
+        if !vr_valid_path(path) { fail .Corrupt }
+        let j: u64 = 0u64
+        while j < entries.len() {
+            if entries[j].name == name { fail .Corrupt }
+            j += 1u64
+        }
+        entries.push(VrEntry { name: name, path: path })
+        i += 1u64
+    }
+    if at != b.len() { fail .Corrupt }
+    match active {
+        Option.Some { value: act } => {
+            let found: bool = false
+            let k: u64 = 0u64
+            while k < entries.len() {
+                if entries[k].name == act { found = true }
+                k += 1u64
+            }
+            if !found { fail .Corrupt }
+        }
+        Option.None => (),
+    }
+    VrRegistry { active: active, entries: entries }
 }
 
-// STUB: WAVE 4B — return `DEADBOLT_REGISTRY`, else `$HOME/.config/deadbolt/vaults.dbv`, else `"vaults.dbv"`.
-// Leaf adds: needs { std.sys.Env }
-pub fn vr_default_path() -> str {
-    ""
+pub fn vr_load(reg_path: str) -> VrRegistry needs { std.sys.Fs } fails { CliError } {
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(reg_path, VR_MAX_FILE_BYTES)? }
+    } catch {
+        err => if err == CliError.NotFound { Option.None } else { fail err }
+    }
+    let Option.Some { value: raw } = raw_opt else {
+        return VrRegistry { active: Option.None, entries: [] }
+    }
+    vr_decode(raw)?
 }
 
-// STUB: WAVE 4B — resolve vault dir: `flag_opt` -> `DEADBOLT_VAULT` -> active registry entry -> `"."`.
-// Leaf adds: needs { std.sys.Env, std.sys.Fs }
-pub fn vr_resolve_vault(flag_opt: Option<str>) -> str {
-    let _ = flag_opt
-    ""
+priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
+    if dir.len() == 0u64 || dir == "/" || dir == "." { return () }
+    try {
+        std.sys.Fs.create_dir_mode(dir.clone(), 448u32)?
+    } catch {
+        err => if err.kind is std.sys.IoKind.Exists {
+            let st = try { std.sys.Fs.stat(dir)? } catch { e => fail bt_map_io(e) }
+            if !(st.kind is std.sys.FileKind.Dir) { fail .Io }
+        } else if err.kind is std.sys.IoKind.NotFound {
+            let parent = hx_parent_dir(dir)
+            if parent.len() == 0u64 || parent == dir { fail bt_map_io(err) }
+            vr_ensure_dir(parent)?
+            try { std.sys.Fs.create_dir_mode(dir.clone(), 448u32)? } catch {
+                e2 => if e2.kind is std.sys.IoKind.Exists {
+                    let st = try { std.sys.Fs.stat(dir)? } catch { e3 => fail bt_map_io(e3) }
+                    if !(st.kind is std.sys.FileKind.Dir) { fail .Io }
+                } else { fail bt_map_io(e2) }
+            }
+        } else { fail bt_map_io(err) }
+    }
+}
+
+/// Validates and atomically persists `reg` to `reg_path`.
+pub fn vr_save(reg_path: str, reg: VrRegistry) needs { std.sys.Fs } fails { CliError } {
+    let encoded: Vec<u8> = vr_encode(reg)?
+    vr_ensure_dir(hx_parent_dir(reg_path))?
+    bt_write_file_atomic_replace(reg_path, encoded.view_of())?
+}
+
+pub fn vr_add(reg_path: str, name: str, path: str) needs { std.sys.Fs } fails { CliError } {
+    if !vr_valid_name(name) || !vr_valid_path(path) { fail .Usage }
+    let reg = vr_load(reg_path)?
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        if reg.entries[i].name == name { fail .Exists }
+        i += 1u64
+    }
+    if reg.entries.len() >= VR_MAX_VAULTS { fail .Usage }
+    reg.entries.push(VrEntry { name: name.clone(), path: path.clone() })
+    vr_save(reg_path, reg)?
+}
+
+pub fn vr_remove(reg_path: str, name: str) needs { std.sys.Fs } fails { CliError } {
+    let reg = vr_load(reg_path)?
+    let found: bool = false
+    let next: Vec<VrEntry> = Vec.with_capacity<VrEntry>(reg.entries.len())
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        let e = reg.entries[i]
+        if e.name == name {
+            found = true
+        } else {
+            next.push(VrEntry { name: e.name, path: e.path })
+        }
+        i += 1u64
+    }
+    if !found { fail .NotFound }
+    reg.entries = next
+    match reg.active {
+        Option.Some { value: act } => {
+            if act == name { reg.active = Option.None }
+        }
+        Option.None => (),
+    }
+    vr_save(reg_path, reg)?
+}
+
+pub fn vr_use(reg_path: str, name: str) needs { std.sys.Fs } fails { CliError } {
+    let reg = vr_load(reg_path)?
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        if reg.entries[i].name == name { found = true }
+        i += 1u64
+    }
+    if !found { fail .NotFound }
+    reg.active = Option.Some { value: name.clone() }
+    vr_save(reg_path, reg)?
+}
+
+pub fn vr_list(reg_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let reg = vr_load(reg_path)?
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < reg.entries.len() {
+        let e = reg.entries[i]
+        let nm: str = hx_sanitize_display(e.name)
+        let pth: str = hx_sanitize_display(e.path)
+        let is_active: bool = match reg.active {
+            Option.Some { value: act } => act == e.name,
+            Option.None => false,
+        }
+        if is_active {
+            out.push("* $nm\t$pth\n")
+        } else {
+            out.push("  $nm\t$pth\n")
+        }
+        i += 1u64
+    }
+    hx_write_out(out)?
+}
+
+pub fn vr_default_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("DEADBOLT_REGISTRY") is Option.Some { value } && value.len() > 0u64 {
+        return value.clone()
+    }
+    if std.sys.Env.var("HOME") is Option.Some { value } && value.len() > 0u64 {
+        return hx_join_path(value, ".config/deadbolt/vaults.dbv")
+    }
+    "vaults.dbv"
+}
+
+pub fn vr_resolve_vault(flag_opt: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    if flag_opt is Option.Some { value } && value.len() > 0u64 {
+        return value.clone()
+    }
+    if std.sys.Env.var("DEADBOLT_VAULT") is Option.Some { value } && value.len() > 0u64 {
+        return value.clone()
+    }
+    let reg_opt: Option<VrRegistry> = try {
+        Option.Some { value: vr_load(vr_default_path())? }
+    } catch {
+        err => match err {
+            CliError.Usage
+                | CliError.Auth
+                | CliError.NotFound
+                | CliError.Exists
+                | CliError.Corrupt
+                | CliError.Io
+                | CliError.Crypto
+                | CliError.Vault
+                | CliError.Store
+                | CliError.Broker
+                | CliError.Net
+                | CliError.Timeout => Option.None,
+        }
+    }
+    let Option.Some { value: reg } = reg_opt else { return "." }
+    match reg.active {
+        Option.Some { value: act } => {
+            let i: u64 = 0u64
+            while i < reg.entries.len() {
+                if reg.entries[i].name == act {
+                    return reg.entries[i].path.clone()
+                }
+                i += 1u64
+            }
+        }
+        Option.None => (),
+    }
+    "."
+}
+
+/// Parse and execute `deadbolt vaults <list|add|remove|use>`.
+pub fn vr_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    if args.len() == 0u64 { fail .Usage }
+    let sub: str = args[0u64].clone()
+    let pos: Vec<str> = []
+    let after_dd: bool = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" {
+            after_dd = true
+        } else if !after_dd && a.len() >= 1u64 && a.byte(0u64) == 45u8 {
+            fail .Usage
+        } else {
+            pos.push(a)
+        }
+        i += 1u64
+    }
+    let reg_path: str = vr_default_path()
+    if sub == "list" {
+        if pos.len() != 0u64 { fail .Usage }
+        vr_list(reg_path)?
+    } else if sub == "add" {
+        if pos.len() != 2u64 { fail .Usage }
+        vr_add(reg_path, pos[0u64].clone(), pos[1u64].clone())?
+    } else if sub == "remove" {
+        if pos.len() != 1u64 { fail .Usage }
+        vr_remove(reg_path, pos[0u64].clone())?
+    } else if sub == "use" {
+        if pos.len() != 1u64 { fail .Usage }
+        vr_use(reg_path, pos[0u64].clone())?
+    } else {
+        fail .Usage
+    }
 }
