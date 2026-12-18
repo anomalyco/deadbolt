@@ -53,21 +53,86 @@ struct RefState {
     authorized_frames: BTreeSet<FrameId>,
 }
 
+type ForkMap = BTreeMap<DeviceId, BTreeSet<u64>>;
+type OuterForks<'a> = (&'a ForkMap, &'a ForkMap);
+type PinMap = BTreeMap<DeviceId, BTreeMap<u64, FrameId>>;
+type PinChain = Vec<(u64, FrameId)>;
+type RemoveRank = (u8, u64, FrameId, u64, FrameId);
+
+fn ref_eff_fork(seqs: &BTreeSet<u64>, max_pin: Option<u64>) -> Option<u64> {
+    let min_raw = *seqs.first()?;
+    match max_pin {
+        Some(pin) if min_raw <= pin => pin.checked_add(1),
+        _ => Some(min_raw),
+    }
+}
+
+fn ref_eff_map(raw: &ForkMap, pins: &PinMap) -> BTreeMap<DeviceId, u64> {
+    raw.iter()
+        .filter_map(|(&a, seqs)| {
+            let max_pin = pins.get(&a).and_then(|m| m.keys().next_back().copied());
+            ref_eff_fork(seqs, max_pin).map(|s| (a, s))
+        })
+        .collect()
+}
+
+fn ref_void(f: &Frame, pins: &PinMap, eff: &BTreeMap<DeviceId, u64>) -> bool {
+    let h = f.header();
+    if let Some(pid) = pins.get(&h.author).and_then(|m| m.get(&h.seq)) {
+        return f.id() != *pid;
+    }
+    eff.get(&h.author).is_some_and(|&s| h.seq >= s)
+}
+
+fn ref_chain(frames: &[&Frame], mut idx: usize) -> Vec<(u64, FrameId)> {
+    let mut out = Vec::new();
+    loop {
+        let f = frames[idx];
+        out.push((f.header().seq, f.id()));
+        if f.header().seq == 0 {
+            break;
+        }
+        let Some(p) = frames.iter().position(|x| x.id() == f.header().prev) else {
+            break;
+        };
+        idx = p;
+    }
+    out.reverse();
+    out
+}
+
+fn ref_compat(existing: Option<&BTreeMap<u64, FrameId>>, chain: &[(u64, FrameId)]) -> bool {
+    existing.is_none_or(|m| chain.iter().all(|(s, id)| m.get(s).is_none_or(|e| e == id)))
+}
+
+fn ref_apply_pin(pins: &mut PinMap, author: DeviceId, chain: &[(u64, FrameId)]) -> bool {
+    if !ref_compat(pins.get(&author), chain) {
+        return false;
+    }
+    let e = pins.entry(author).or_default();
+    let mut added = false;
+    for &(s, id) in chain {
+        if e.insert(s, id).is_none() {
+            added = true;
+        }
+    }
+    added
+}
+
 struct RefGraph<'a> {
+    vault: VaultId,
     frames: Vec<&'a Frame>,
     past: Vec<BTreeSet<usize>>,
     depth: Vec<u64>,
     void: Vec<bool>,
     rotation_ok: Vec<bool>,
     member_fork_seq: BTreeMap<DeviceId, u64>,
-    data_fork_seq: BTreeMap<DeviceId, u64>,
+    raw_data_forks: ForkMap,
     genesis: Option<usize>,
     lineage: BTreeSet<DeviceId>,
     lineage_order: Vec<DeviceId>,
     retired: BTreeMap<DeviceId, usize>,
 }
-
-type OuterForks<'a> = (&'a BTreeMap<DeviceId, u64>, &'a BTreeMap<DeviceId, u64>);
 
 impl<'a> RefGraph<'a> {
     fn build(vault: VaultId, all_frames: &'a [Frame], proofs: &[FraudProof]) -> Self {
@@ -87,10 +152,10 @@ impl<'a> RefGraph<'a> {
         outer_forks: Option<OuterForks<'_>>,
         checked: Option<&BTreeMap<FrameId, bool>>,
     ) -> Self {
-        let mut member_fork_seq: BTreeMap<DeviceId, u64> = outer_forks
+        let mut raw_member_forks: ForkMap = outer_forks
             .map(|(member, _)| member.clone())
             .unwrap_or_default();
-        let mut data_fork_seq: BTreeMap<DeviceId, u64> = outer_forks
+        let mut raw_data_forks: ForkMap = outer_forks
             .map(|(_, data)| data.clone())
             .unwrap_or_default();
 
@@ -100,16 +165,10 @@ impl<'a> RefGraph<'a> {
             if v.vault == vault {
                 match v.log {
                     LogKind::Member => {
-                        member_fork_seq
-                            .entry(v.author)
-                            .and_modify(|s| *s = (*s).min(v.seq))
-                            .or_insert(v.seq);
+                        raw_member_forks.entry(v.author).or_default().insert(v.seq);
                     }
                     LogKind::Data => {
-                        data_fork_seq
-                            .entry(v.author)
-                            .and_modify(|s| *s = (*s).min(v.seq))
-                            .or_insert(v.seq);
+                        raw_data_forks.entry(v.author).or_default().insert(v.seq);
                     }
                 }
             }
@@ -129,16 +188,13 @@ impl<'a> RefGraph<'a> {
                 {
                     match hi.kind.log_kind() {
                         LogKind::Member => {
-                            member_fork_seq
+                            raw_member_forks
                                 .entry(hi.author)
-                                .and_modify(|s| *s = (*s).min(hi.seq))
-                                .or_insert(hi.seq);
+                                .or_default()
+                                .insert(hi.seq);
                         }
                         LogKind::Data => {
-                            data_fork_seq
-                                .entry(hi.author)
-                                .and_modify(|s| *s = (*s).min(hi.seq))
-                                .or_insert(hi.seq);
+                            raw_data_forks.entry(hi.author).or_default().insert(hi.seq);
                         }
                     }
                 }
@@ -199,32 +255,6 @@ impl<'a> RefGraph<'a> {
             }
         }
 
-        let void: Vec<bool> = frames
-            .iter()
-            .map(|f| {
-                member_fork_seq
-                    .get(&f.header().author)
-                    .is_some_and(|&s| f.header().seq >= s)
-            })
-            .collect();
-
-        let genesis = (0..frames.len())
-            .filter(|&i| {
-                !void[i]
-                    && frames[i].header().seq == 0
-                    && frames[i].header().prev.is_zero()
-                    && matches!(
-                        frames[i].member_body(),
-                        Some(MemberBody {
-                            deps,
-                            op: Some(MemberOp::Create { nonce, .. }),
-                            rotate: Some(rot),
-                        }) if rot.wraps.iter().any(|(id, _)| *id == frames[i].header().author)
-                            && deps.is_empty() && derive_vault_id(&frames[i].header().author, nonce) == vault
-                    )
-            })
-            .min_by_key(|&i| (depth[i], frames[i].id()));
-
         let rotation_ok = if let Some(checked) = checked {
             frames.iter().map(|f| checked[&f.id()]).collect::<Vec<_>>()
         } else {
@@ -263,14 +293,14 @@ impl<'a> RefGraph<'a> {
                     let unforked = recipients(
                         Self::build_checked(vault, &causal, &[], None, Some(&checked)).solve(),
                     );
-                    let with_forks = (!member_fork_seq.is_empty() || !data_fork_seq.is_empty())
+                    let with_forks = (!raw_member_forks.is_empty() || !raw_data_forks.is_empty())
                         .then(|| {
                             recipients(
                                 Self::build_checked(
                                     vault,
                                     &causal,
                                     &[],
-                                    Some((&member_fork_seq, &data_fork_seq)),
+                                    Some((&raw_member_forks, &raw_data_forks)),
                                     Some(&checked),
                                 )
                                 .solve(),
@@ -293,72 +323,356 @@ impl<'a> RefGraph<'a> {
             ok
         };
 
-        // Compute pure recovery lineage chain in topological order.
-        let mut lineage = BTreeSet::new();
-        let mut lineage_order = Vec::new();
-        let mut retired: BTreeMap<DeviceId, usize> = BTreeMap::new();
-        let mut root_admit: BTreeMap<DeviceId, usize> = BTreeMap::new();
-        if let Some(g) = genesis {
-            let r0 = frames[g].header().author;
-            lineage.insert(r0);
-            lineage_order.push(r0);
-            root_admit.insert(r0, g);
-            let mut order: Vec<usize> = (0..frames.len()).collect();
-            order.sort_by_key(|&i| (depth[i], frames[i].id()));
-            for i in order {
-                if i == g || void[i] || !rotation_ok[i] {
+        let mut pins = PinMap::new();
+        let make = |pins: &PinMap| -> Self {
+            let eff = ref_eff_map(&raw_member_forks, pins);
+            let void: Vec<bool> = frames.iter().map(|f| ref_void(f, pins, &eff)).collect();
+            let mut g = Self {
+                vault,
+                frames: frames.clone(),
+                past: past.clone(),
+                depth: depth.clone(),
+                void,
+                rotation_ok: rotation_ok.clone(),
+                member_fork_seq: eff,
+                raw_data_forks: raw_data_forks.clone(),
+                genesis: None,
+                lineage: BTreeSet::new(),
+                lineage_order: Vec::new(),
+                retired: BTreeMap::new(),
+            };
+            g.recompute_lineage();
+            g
+        };
+
+        let mut topo: Vec<usize> = (0..frames.len()).collect();
+        topo.sort_by_key(|&i| (depth[i], frames[i].id()));
+
+        let remove_pin = |r: usize| -> Option<(DeviceId, usize)> {
+            let f = frames[r];
+            let Some(MemberOp::Remove {
+                device,
+                pinned_member: Some((pseq, pid)),
+                ..
+            }) = f.member_body().and_then(|b| b.op.as_ref())
+            else {
+                return None;
+            };
+            if f.header().author == *device {
+                return None;
+            }
+            let p = frames.iter().position(|x| x.id() == *pid)?;
+            (frames[p].header().author == *device
+                && frames[p].header().seq == *pseq
+                && past[r].contains(&p))
+            .then_some((*device, p))
+        };
+
+        let rot_pin = |r: usize| -> Option<DeviceId> {
+            let f = frames[r];
+            let h = f.header();
+            let Some(MemberOp::RotateRecovery {
+                new,
+                pinned_prev_member: Some((pseq, pid)),
+                ..
+            }) = f.member_body().and_then(|b| b.op.as_ref())
+            else {
+                return None;
+            };
+            (h.seq > 0 && *pseq == h.seq - 1 && *pid == h.prev && *new != h.author).then_some(*new)
+        };
+
+        if raw_member_forks.is_empty() {
+            return make(&pins);
+        }
+
+        loop {
+            let cur = make(&pins);
+            let winners = cur.winners();
+            let mut changed = false;
+            for &r in &winners {
+                if let Some((dev, p)) = remove_pin(r) {
+                    changed |= ref_apply_pin(&mut pins, dev, &ref_chain(&frames, p));
+                }
+            }
+            for (&root, &ret) in &cur.retired {
+                if rot_pin(ret).is_some() {
+                    changed |= ref_apply_pin(&mut pins, root, &ref_chain(&frames, ret));
+                }
+            }
+            for &r in &topo {
+                if !rotation_ok[r] {
                     continue;
                 }
-                let author = frames[i].header().author;
+                let Some(new_root) = rot_pin(r) else {
+                    continue;
+                };
+                let h = frames[r].header();
+                if cur.retired.contains_key(&h.author)
+                    || raw_member_forks
+                        .get(&h.author)
+                        .is_some_and(|s| s.contains(&h.seq))
+                    || cur.lineage.contains(&new_root)
+                {
+                    continue;
+                }
+                let earlier = (0..frames.len()).any(|o| {
+                    o != r
+                        && rotation_ok[o]
+                        && frames[o].header().author == h.author
+                        && frames[o].header().seq <= h.seq
+                        && matches!(
+                            frames[o].member_body().and_then(|b| b.op.as_ref()),
+                            Some(MemberOp::RotateRecovery { .. })
+                        )
+                });
+                if earlier {
+                    continue;
+                }
+                let chain = ref_chain(&frames, r);
+                let g_ok = frames
+                    .iter()
+                    .find(|x| x.id() == chain[0].1)
+                    .is_some_and(|x| Self::is_genesis_frame(vault, x));
+                let root_ok = cur
+                    .root_admit(&h.author)
+                    .is_some_and(|a| past[r].contains(&a))
+                    || (cur.lineage_order.is_empty() && g_ok);
+                let added_as_dev = past[r].iter().any(|&j| {
+                    let is_add = matches!(
+                        frames[j].member_body().and_then(|b| b.op.as_ref()),
+                        Some(MemberOp::Add { device, .. }) if *device == new_root
+                    );
+                    is_add
+                        && (!cur.void[j]
+                            || (frames[j].header().author == h.author
+                                && chain.contains(&(frames[j].header().seq, frames[j].id()))))
+                });
+                if root_ok && !added_as_dev && ref_apply_pin(&mut pins, h.author, &chain) {
+                    changed = true;
+                    break;
+                }
+            }
+            if changed {
+                continue;
+            }
+            let mut best: Option<(RemoveRank, PinMap)> = None;
+            for &r in &topo {
+                if cur.void[r] || !rotation_ok[r] || winners.contains(&r) {
+                    continue;
+                }
+                let Some((victim, p)) = remove_pin(r) else {
+                    continue;
+                };
+                let chain = ref_chain(&frames, p);
+                if !ref_compat(pins.get(&victim), &chain) {
+                    continue;
+                }
+                let mut trial = pins.clone();
+                ref_apply_pin(&mut trial, victim, &chain);
+                let mut used = vec![r];
+                loop {
+                    let eff = ref_eff_map(&raw_member_forks, &trial);
+                    let mut prog = false;
+                    for &q in &topo {
+                        if !past[r].contains(&q) || !rotation_ok[q] || used.contains(&q) {
+                            continue;
+                        }
+                        if ref_void(frames[q], &trial, &eff) {
+                            continue;
+                        }
+                        if let Some((qv, qp)) = remove_pin(q)
+                            && ref_apply_pin(&mut trial, qv, &ref_chain(&frames, qp))
+                        {
+                            used.push(q);
+                            prog = true;
+                        }
+                    }
+                    if !prog {
+                        break;
+                    }
+                }
+                if trial == pins {
+                    continue;
+                }
+                let tg = make(&trial);
+                let Some(rank_a) = tg.seniority(frames[r].header().author) else {
+                    continue;
+                };
+                let rank = (rank_a.0, rank_a.1, rank_a.2, depth[r], frames[r].id());
+                let tw = tg.winners();
+                if used.iter().all(|q| tw.contains(q))
+                    && best.as_ref().is_none_or(|(br, _)| rank < *br)
+                {
+                    best = Some((rank, trial));
+                }
+            }
+            if let Some((_, trial)) = best {
+                pins = trial;
+                continue;
+            }
+            let victims: BTreeSet<DeviceId> = winners.iter().map(|&r| cur.target(r)).collect();
+            let mut cands: Vec<(DeviceId, PinChain)> = Vec::new();
+            for &a in &topo {
+                if !cur.void[a] {
+                    continue;
+                }
+                let adder = frames[a].header().author;
+                let a_seq = frames[a].header().seq;
+                let Some(MemberOp::Add {
+                    device: admittee, ..
+                }) = frames[a].member_body().and_then(|b| b.op.as_ref())
+                else {
+                    continue;
+                };
+                if *admittee == adder || cur.lineage.contains(admittee) || victims.contains(&adder)
+                {
+                    continue;
+                }
+                let adopters: Vec<usize> = topo
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        !cur.void[m]
+                            && rotation_ok[m]
+                            && frames[m].header().author == *admittee
+                            && past[m].contains(&a)
+                            && !past[m].iter().any(|&s| {
+                                s != a
+                                    && frames[s].header().author == adder
+                                    && frames[s].header().seq == a_seq
+                            })
+                    })
+                    .collect();
+                if adopters.is_empty() {
+                    continue;
+                }
+                let chain = ref_chain(&frames, a);
+                if !ref_compat(pins.get(&adder), &chain) {
+                    continue;
+                }
+                let mut trial = pins.clone();
+                ref_apply_pin(&mut trial, adder, &chain);
+                let tg = make(&trial);
+                let tw = tg.winners();
+                if adopters.iter().any(|&m| tg.authorized(m, &[])) && tg.authorized(a, &tw) {
+                    cands.push((adder, chain));
+                }
+            }
+            for i in 0..cands.len() {
+                let (adder, chain) = &cands[i];
+                let conflicts = cands.iter().enumerate().any(|(j, (a2, c2))| {
+                    j != i && a2 == adder && {
+                        let n = chain.len().min(c2.len());
+                        chain[..n] != c2[..n]
+                    }
+                });
+                if !conflicts {
+                    changed |= ref_apply_pin(&mut pins, *adder, chain);
+                }
+            }
+            if !changed {
+                return cur;
+            }
+        }
+    }
+
+    fn is_genesis_frame(vault: VaultId, frame: &Frame) -> bool {
+        frame.header().seq == 0
+            && frame.header().prev.is_zero()
+            && matches!(
+                frame.member_body(),
+                Some(MemberBody {
+                    deps,
+                    op: Some(MemberOp::Create { nonce, .. }),
+                    rotate: Some(rot),
+                }) if rot.wraps.iter().any(|(id, _)| *id == frame.header().author)
+                    && deps.is_empty()
+                    && derive_vault_id(&frame.header().author, nonce) == vault
+            )
+    }
+
+    fn root_admit(&self, root: &DeviceId) -> Option<usize> {
+        let g = self.genesis?;
+        if self.frames[g].header().author == *root {
+            return Some(g);
+        }
+        (0..self.frames.len()).find(|&i| {
+            self.retired.values().any(|&r| r == i)
+                && matches!(self.op(i), Some(MemberOp::RotateRecovery { new, .. }) if new == root)
+        })
+    }
+
+    fn recompute_lineage(&mut self) {
+        self.genesis = (0..self.frames.len())
+            .filter(|&i| !self.void[i] && Self::is_genesis_frame(self.vault, self.frames[i]))
+            .min_by_key(|&i| (self.depth[i], self.frames[i].id()));
+        self.lineage.clear();
+        self.lineage_order.clear();
+        self.retired.clear();
+        let mut root_admit: BTreeMap<DeviceId, usize> = BTreeMap::new();
+        if let Some(g) = self.genesis {
+            let r0 = self.frames[g].header().author;
+            self.lineage.insert(r0);
+            self.lineage_order.push(r0);
+            root_admit.insert(r0, g);
+            let mut order: Vec<usize> = (0..self.frames.len()).collect();
+            order.sort_by_key(|&i| (self.depth[i], self.frames[i].id()));
+            for i in order {
+                if i == g || self.void[i] || !self.rotation_ok[i] {
+                    continue;
+                }
+                let author = self.frames[i].header().author;
                 let Some(&admit) = root_admit.get(&author) else {
                     continue;
                 };
-                if !past[i].contains(&admit) {
-                    continue;
-                }
-                if retired
-                    .get(&author)
-                    .is_some_and(|&r| r != i && !past[r].contains(&i))
-                {
+                if !self.past[i].contains(&admit) || self.retired.contains_key(&author) {
                     continue;
                 }
                 let added_as_device = |dev: &DeviceId| {
-                    (0..frames.len()).any(|j| {
-                        !void[j]
-                            && past[i].contains(&j)
-                            && matches!(
-                                frames[j].member_body().and_then(|b| b.op.as_ref()),
-                                Some(MemberOp::Add { device, .. }) if device == dev
-                            )
+                    (0..self.frames.len()).any(|j| {
+                        !self.void[j]
+                            && self.past[i].contains(&j)
+                            && matches!(self.op(j), Some(MemberOp::Add { device, .. }) if device == dev)
                     })
                 };
-                if let Some(MemberOp::RotateRecovery { new, .. }) =
-                    frames[i].member_body().and_then(|b| b.op.as_ref())
-                    && !retired.contains_key(&author)
-                    && !lineage.contains(new)
+                if let Some(MemberOp::RotateRecovery { new, .. }) = self.op(i)
+                    && !self.lineage.contains(new)
                     && !added_as_device(new)
                 {
-                    lineage.insert(*new);
-                    lineage_order.push(*new);
-                    retired.insert(author, i);
-                    root_admit.insert(*new, i);
+                    let new = *new;
+                    self.lineage.insert(new);
+                    self.lineage_order.push(new);
+                    self.retired.insert(author, i);
+                    root_admit.insert(new, i);
                 }
             }
         }
+    }
 
-        Self {
-            frames,
-            past,
-            depth,
-            void,
-            rotation_ok,
-            member_fork_seq,
-            data_fork_seq,
-            genesis,
-            lineage,
-            lineage_order,
-            retired,
-        }
+    fn winners(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.frames.len())
+            .filter(|&i| {
+                matches!(self.op(i), Some(MemberOp::Remove { .. })) && self.authorized(i, &[])
+            })
+            .collect();
+        order.sort_by_key(|&r| {
+            let rank = self.seniority(self.frames[r].header().author).unwrap();
+            (rank, self.depth[r], self.frames[r].id())
+        });
+        assert!(order.len() <= 12, "reference model is exponential");
+        (0..1usize << order.len())
+            .rev()
+            .map(|mask| {
+                order
+                    .iter()
+                    .enumerate()
+                    .filter(|(bit, _)| mask & (1 << (order.len() - 1 - bit)) != 0)
+                    .map(|(_, &r)| r)
+                    .collect::<Vec<_>>()
+            })
+            .find(|set| self.valid(set))
+            .expect("empty set is always valid")
     }
 
     fn op(&self, i: usize) -> Option<&MemberOp> {
@@ -466,28 +780,44 @@ impl<'a> RefGraph<'a> {
     }
 
     fn solve(&self) -> RefState {
-        let mut order: Vec<usize> = (0..self.frames.len())
-            .filter(|&i| {
-                matches!(self.op(i), Some(MemberOp::Remove { .. })) && self.authorized(i, &[])
+        let winners = self.winners();
+
+        let mut devices: BTreeSet<DeviceId> = (0..self.frames.len())
+            .filter(|&i| self.authorized(i, &winners))
+            .filter_map(|i| match self.op(i) {
+                Some(MemberOp::Add { device, .. }) => Some(*device),
+                _ => None,
             })
             .collect();
-        order.sort_by_key(|&r| {
-            let rank = self.seniority(self.frames[r].header().author).unwrap();
-            (rank, self.depth[r], self.frames[r].id())
-        });
-        assert!(order.len() <= 12, "reference model is exponential");
-        let winners = (0..1usize << order.len())
-            .rev()
-            .map(|mask| {
-                order
-                    .iter()
-                    .enumerate()
-                    .filter(|(bit, _)| mask & (1 << (order.len() - 1 - bit)) != 0)
-                    .map(|(_, &r)| r)
-                    .collect::<Vec<_>>()
+        let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
+        let mut pinned_data: BTreeMap<DeviceId, (u64, FrameId)> = BTreeMap::new();
+        for &r in &winners {
+            let remover = self.frames[r].header().author;
+            if let Some(MemberOp::Remove {
+                device,
+                last_seen_seq,
+                pinned_data: pin,
+                ..
+            }) = self.op(r)
+            {
+                devices.remove(device);
+                let cutoff = removed.entry(*device).or_default();
+                *cutoff = (*cutoff).max(*last_seen_seq);
+                if remover != *device
+                    && let (Some(seq), Some(id)) = (*last_seen_seq, *pin)
+                    && pinned_data.get(device).is_none_or(|&(cur, _)| seq > cur)
+                {
+                    pinned_data.insert(*device, (seq, id));
+                }
+            }
+        }
+        let data_fork_seq: BTreeMap<DeviceId, u64> = self
+            .raw_data_forks
+            .iter()
+            .filter_map(|(&a, seqs)| {
+                ref_eff_fork(seqs, pinned_data.get(&a).map(|&(s, _)| s)).map(|s| (a, s))
             })
-            .find(|set| self.valid(set))
-            .expect("empty set is always valid");
+            .collect();
 
         let genesis_forked = (0..self.frames.len()).any(|i| {
             self.frames[i].header().seq == 0
@@ -499,9 +829,10 @@ impl<'a> RefGraph<'a> {
                 .get(root)
                 .is_some_and(|&s| s <= self.frames[r].header().seq)
         });
-        let active_forked = self.lineage_order.last().is_some_and(|r| {
-            self.member_fork_seq.contains_key(r) || self.data_fork_seq.contains_key(r)
-        });
+        let active_forked = self
+            .lineage_order
+            .last()
+            .is_some_and(|r| self.member_fork_seq.contains_key(r) || data_fork_seq.contains_key(r));
         let recovery_frozen = genesis_forked || retired_forked || active_forked;
         let active_recovery = if recovery_frozen {
             None
@@ -509,27 +840,8 @@ impl<'a> RefGraph<'a> {
             self.lineage_order.last().copied()
         };
 
-        let mut devices: BTreeSet<DeviceId> = (0..self.frames.len())
-            .filter(|&i| self.authorized(i, &winners))
-            .filter_map(|i| match self.op(i) {
-                Some(MemberOp::Add { device, .. }) => Some(*device),
-                _ => None,
-            })
-            .collect();
-        let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
-        for &r in &winners {
-            if let Some(MemberOp::Remove {
-                device,
-                last_seen_seq,
-            }) = self.op(r)
-            {
-                devices.remove(device);
-                let cutoff = removed.entry(*device).or_default();
-                *cutoff = (*cutoff).max(*last_seen_seq);
-            }
-        }
         let mut data_fork_ejected: BTreeSet<DeviceId> = BTreeSet::new();
-        for (&author, &fork_seq) in &self.data_fork_seq {
+        for (&author, &fork_seq) in &data_fork_seq {
             if self.lineage.contains(&author) {
                 continue;
             }

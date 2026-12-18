@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::{DeviceId, VaultId};
 
 use super::crypto::{EpochId, FrameId, KemPublic, NetPublic};
+mod pins;
+
+use self::pins::{apply_voids, collect_member_pins, effective_fork_seq, extract_explicit_pins};
 use super::dag::{DagNode, build_dag, fork_descendants};
 use super::frame::{Frame, FrameKind, LogKind, MemberOp};
 pub use super::fraud::{
@@ -38,10 +41,18 @@ pub struct ResolvedMembership {
     pub authorized_frames: BTreeSet<FrameId>,
     /// Structurally authorized mutual removal pairs `(a, b)` with `a < b`, for parking detection.
     pub mutual_removals: BTreeSet<(DeviceId, DeviceId)>,
-    /// Minimum `Member` fork seq per author (from fraud proofs and observed forks).
+    /// Effective `Member` fork seq per author after protecting pinned/adopted prefixes.
     pub member_fork_seq: BTreeMap<DeviceId, u64>,
-    /// Minimum `Data` fork seq per author (from fraud proofs and observed forks).
+    /// Effective `Data` fork seq per author after protecting pinned removal prefixes.
     pub data_fork_seq: BTreeMap<DeviceId, u64>,
+    /// Pinned `Data` frame tips `(seq, id)` from chosen non-self `MemberOp::Remove` frames.
+    /// Fraud proofs at `seq <= pin_seq` cannot clamp `removed[device]` below `pin_seq`.
+    pub pinned_data: BTreeMap<DeviceId, (u64, FrameId)>,
+    /// Highest pinned `Member` frame `(seq, id)` per author (from chosen non-self `Remove`s,
+    /// unforked `RotateRecovery`s, and unambiguously admittee-adopted `Add`s).
+    pub pinned_member: BTreeMap<DeviceId, (u64, FrameId)>,
+    /// Full pinned `Member` prefix per author (`seq -> FrameId`), for exact twin filtering.
+    pinned_member_chain: BTreeMap<DeviceId, BTreeMap<u64, FrameId>>,
     /// `Member` frames placed in the causal DAG (every `dep` and `prev` present, and `prev`
     /// continuing the author's own log). Builders only cite these.
     pub dag_frames: BTreeSet<FrameId>,
@@ -121,6 +132,14 @@ impl ResolvedMembership {
         self.fork_descendants.contains_key(frame)
     }
 
+    /// True iff `(author, seq)` is already pinned in the `Member` log to a different `FrameId`.
+    pub fn is_pinned_member_conflict(&self, author: &DeviceId, seq: u64, id: &FrameId) -> bool {
+        self.pinned_member_chain
+            .get(author)
+            .and_then(|chain| chain.get(&seq))
+            .is_some_and(|pinned| pinned != id)
+    }
+
     /// True iff a data frame by `author` at `seq` with membership view `mheads` counts.
     ///
     /// For an author that forked in `Member`, every head must be a placed frame outside its
@@ -192,7 +211,9 @@ pub fn resolve<'a>(
     resolve_checked(vault, frames, fraud_proofs, None, None)
 }
 
-type OuterForks<'a> = (&'a BTreeMap<DeviceId, u64>, &'a BTreeMap<DeviceId, u64>);
+type ForkMap = BTreeMap<DeviceId, BTreeSet<u64>>;
+type OuterForks<'a> = (&'a ForkMap, &'a ForkMap);
+type MemberPins = BTreeMap<DeviceId, BTreeMap<u64, FrameId>>;
 
 // A causal sub-view reuses coverage decisions already made in topological order.
 fn resolve_checked<'a>(
@@ -207,14 +228,14 @@ fn resolve_checked<'a>(
         .filter(|f| f.header().vault == *vault)
         .collect();
 
-    let mut member_fork_seq: BTreeMap<DeviceId, u64> = outer_forks
+    let mut raw_member_forks: ForkMap = outer_forks
         .map(|(member, _)| member.clone())
         .unwrap_or_default();
-    let mut data_fork_seq: BTreeMap<DeviceId, u64> = outer_forks
+    let mut raw_data_forks: ForkMap = outer_forks
         .map(|(_, data)| data.clone())
         .unwrap_or_default();
-    // A proven fork frame is void whether or not this peer holds it.
-    let mut proven_fork_frames: Vec<(FrameId, DeviceId)> = Vec::new();
+    // Every proven `Member` fork frame is void unless it is the exact pinned frame at its slot.
+    let mut proven_member_forks: Vec<(DeviceId, u64, FrameId)> = Vec::new();
 
     // A `FraudProof` was strictly verified when it was built or decoded: read that result
     // instead of verifying both signatures again on every resolve.
@@ -227,18 +248,19 @@ fn resolve_checked<'a>(
     {
         match verified.log {
             LogKind::Member => {
-                member_fork_seq
+                raw_member_forks
                     .entry(verified.author)
-                    .and_modify(|s| *s = (*s).min(verified.seq))
-                    .or_insert(verified.seq);
-                proven_fork_frames
-                    .extend([verified.id_a, verified.id_b].map(|id| (id, verified.author)));
+                    .or_default()
+                    .insert(verified.seq);
+                proven_member_forks.extend(
+                    [verified.id_a, verified.id_b].map(|id| (verified.author, verified.seq, id)),
+                );
             }
             LogKind::Data => {
-                data_fork_seq
+                raw_data_forks
                     .entry(verified.author)
-                    .and_modify(|s| *s = (*s).min(verified.seq))
-                    .or_insert(verified.seq);
+                    .or_default()
+                    .insert(verified.seq);
             }
         }
     }
@@ -250,20 +272,104 @@ fn resolve_checked<'a>(
         }
     }
 
-    let dag = build_dag(&by_id, &member_fork_seq);
-    let nodes = dag.nodes;
+    let dag = build_dag(&by_id);
+    let mut nodes = dag.nodes;
+    let index_of = dag.index_of;
     let dag_frames: BTreeSet<FrameId> = nodes.iter().map(|n| n.frame.id()).collect();
-    let mut fork_descendants = fork_descendants(&nodes);
-    for (id, author) in proven_fork_frames {
-        fork_descendants.entry(id).or_default().insert(author);
-    }
 
     let rotation_ok = match checked {
         Some(checked) => nodes.iter().map(|n| checked[&n.frame.id()]).collect(),
-        None => rotation_coverage(vault, &nodes, &member_fork_seq, &data_fork_seq),
+        None => rotation_coverage(vault, &nodes, &raw_member_forks, &raw_data_forks),
     };
-    let lineage = recovery_lineage(vault, &nodes, &rotation_ok);
-    let structural = authorize(vault, &nodes, &[], &lineage, &rotation_ok);
+
+    let (pins, member_fork_seq, lineage, mutual_removals, chosen, authority) =
+        if raw_member_forks.is_empty() {
+            let lineage = recovery_lineage(vault, &nodes, &rotation_ok);
+            let structural = authorize(vault, &nodes, &[], &lineage, &rotation_ok);
+            let mutual_removals = find_mutual_removals(&nodes, &structural, &lineage);
+            let (chosen, authority) =
+                choose_removals(vault, &nodes, structural, &lineage, &rotation_ok);
+            let pins = extract_explicit_pins(&nodes, &index_of, &chosen, &lineage);
+            (
+                pins,
+                BTreeMap::new(),
+                lineage,
+                mutual_removals,
+                chosen,
+                authority,
+            )
+        } else {
+            let pins = collect_member_pins(
+                vault,
+                &mut nodes,
+                &index_of,
+                &rotation_ok,
+                &raw_member_forks,
+            );
+            let member_fork_seq = apply_voids(&mut nodes, &pins, &raw_member_forks);
+            let lineage = recovery_lineage(vault, &nodes, &rotation_ok);
+            let structural = authorize(vault, &nodes, &[], &lineage, &rotation_ok);
+            let mutual_removals = find_mutual_removals(&nodes, &structural, &lineage);
+            let (chosen, authority) =
+                choose_removals(vault, &nodes, structural, &lineage, &rotation_ok);
+            (
+                pins,
+                member_fork_seq,
+                lineage,
+                mutual_removals,
+                chosen,
+                authority,
+            )
+        };
+
+    let mut fork_descendants = fork_descendants(&nodes);
+    for (author, seq, id) in proven_member_forks {
+        if pins.get(&author).and_then(|chain| chain.get(&seq)) != Some(&id) {
+            fork_descendants.entry(id).or_default().insert(author);
+        }
+    }
+
+    let mut devices: BTreeSet<DeviceId> = authority
+        .admissions
+        .keys()
+        .copied()
+        .filter(|id| !lineage.contains(id))
+        .collect();
+    let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
+    let mut pinned_data: BTreeMap<DeviceId, (u64, FrameId)> = BTreeMap::new();
+    let mut chosen_ids: BTreeSet<FrameId> = BTreeSet::new();
+    for &idx in &chosen {
+        let frame = nodes[idx].frame;
+        let remover = frame.header().author;
+        chosen_ids.insert(frame.id());
+        if let Some(MemberOp::Remove {
+            device,
+            last_seen_seq,
+            pinned_data: pin,
+            ..
+        }) = frame.member_body().and_then(|b| b.op.as_ref())
+        {
+            devices.remove(device);
+            let cutoff = removed.entry(*device).or_default();
+            *cutoff = (*cutoff).max(*last_seen_seq);
+            // `chosen` is in canonical seniority order; a higher seq wins, ties keep senior.
+            if remover != *device
+                && let (Some(seq), Some(id)) = (*last_seen_seq, *pin)
+                && pinned_data.get(device).is_none_or(|&(cur, _)| seq > cur)
+            {
+                pinned_data.insert(*device, (seq, id));
+            }
+        }
+    }
+
+    let data_fork_seq: BTreeMap<DeviceId, u64> = raw_data_forks
+        .iter()
+        .filter_map(|(&author, seqs)| {
+            let pin_seq = pinned_data.get(&author).map(|&(s, _)| s);
+            effective_fork_seq(seqs, pin_seq).map(|s| (author, s))
+        })
+        .collect();
+
     let genesis_creator_forked = nodes.iter().any(|n| {
         n.frame.header().seq == 0
             && matches!(
@@ -272,12 +378,9 @@ fn resolve_checked<'a>(
             )
             && member_fork_seq.get(&n.frame.header().author) == Some(&0)
     });
-    let mutual_removals = find_mutual_removals(&nodes, &structural, &lineage);
-    let (chosen, authority) = choose_removals(vault, &nodes, structural, &lineage, &rotation_ok);
-
-    // A retired root's handoff is a non-void frame, so any later `Member` fork of that root is
-    // above its retire seq and cannot undo it; recovery roots never write counted data either.
-    // Only the active root forking, or a root forking at or before its own handoff, freezes.
+    // A retired root's handoff is a non-void frame, and its `pinned_prev_member` lifts any
+    // retroactive fork at `seq < retire_seq` past `retire_seq`. Only the active root forking,
+    // or an unpinned fork at or before a retired root's handoff, freezes recovery.
     let retired_root_forked = lineage.retired.iter().any(|(root, &ret_idx)| {
         let retire_seq = nodes[ret_idx].frame.header().seq;
         member_fork_seq.get(root).is_some_and(|&s| s <= retire_seq)
@@ -292,28 +395,6 @@ fn resolve_checked<'a>(
     } else {
         lineage.order.last().copied()
     };
-
-    let mut devices: BTreeSet<DeviceId> = authority
-        .admissions
-        .keys()
-        .copied()
-        .filter(|id| !lineage.contains(id))
-        .collect();
-    let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
-    let mut chosen_ids: BTreeSet<FrameId> = BTreeSet::new();
-    for &idx in &chosen {
-        let frame = nodes[idx].frame;
-        chosen_ids.insert(frame.id());
-        if let Some(MemberOp::Remove {
-            device,
-            last_seen_seq,
-        }) = frame.member_body().and_then(|b| b.op.as_ref())
-        {
-            devices.remove(device);
-            let cutoff = removed.entry(*device).or_default();
-            *cutoff = (*cutoff).max(*last_seen_seq);
-        }
-    }
 
     let mut data_fork_ejected: BTreeSet<DeviceId> = BTreeSet::new();
     for (&author, &fork_seq) in &data_fork_seq {
@@ -369,6 +450,11 @@ fn resolve_checked<'a>(
         kem_keys.insert(root, kem);
     }
 
+    let pinned_member = pins
+        .iter()
+        .filter_map(|(&author, chain)| chain.iter().next_back().map(|(&s, &id)| (author, (s, id))))
+        .collect();
+
     ResolvedMembership {
         devices,
         active_recovery,
@@ -382,6 +468,9 @@ fn resolve_checked<'a>(
         mutual_removals,
         member_fork_seq,
         data_fork_seq,
+        pinned_data,
+        pinned_member,
+        pinned_member_chain: pins,
         dag_frames,
         unplaced_frames: dag.unplaced,
         fork_descendants,
@@ -411,8 +500,8 @@ impl Authority {
 fn rotation_coverage(
     vault: &VaultId,
     nodes: &[DagNode<'_>],
-    member_forks: &BTreeMap<DeviceId, u64>,
-    data_forks: &BTreeMap<DeviceId, u64>,
+    member_forks: &ForkMap,
+    data_forks: &ForkMap,
 ) -> Vec<bool> {
     let mut checked = BTreeMap::new();
     let mut ok = Vec::with_capacity(nodes.len());
@@ -470,8 +559,9 @@ fn rotation_coverage(
                     } else if !uncovered_add {
                         // Every root and admission wrapped: the complete-wrap fast path.
                         true
-                    } else if !saw_remove {
-                        // No `Remove` here can have taken the unwrapped device out.
+                    } else if !saw_remove || !member_forks.is_empty() {
+                        // No `Remove` here can have taken the unwrapped device out, or forks exist
+                        // and need pin-aware resolution over `past`.
                         false
                     } else {
                         // The past frames this node saw whose own rotation check passed.

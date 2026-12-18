@@ -65,6 +65,7 @@ fn rotate_recovery_beats_depth1_backdating_stolen_laptop() {
         r1.recovery_id(),
         r1.kem_public(),
         sign_rotate_recovery_consent(r1_sk, &vault, &r0.recovery_id(), &r1.kem_public()),
+        Some((2, add_phone.id())),
         &k1,
         vec![e0],
         &ring,
@@ -85,6 +86,8 @@ fn rotate_recovery_beats_depth1_backdating_stolen_laptop() {
             op: Some(MemberOp::Remove {
                 device: phone.device_id(),
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate([r0.recovery_id(), laptop.device_id()], 10)),
         },
@@ -104,6 +107,8 @@ fn rotate_recovery_beats_depth1_backdating_stolen_laptop() {
             op: Some(MemberOp::Remove {
                 device: r1.recovery_id(),
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(dummy_rotate(vec![e1], laptop.device_id(), 11)),
         },
@@ -124,6 +129,8 @@ fn rotate_recovery_beats_depth1_backdating_stolen_laptop() {
         vec![rot_rec.id()],
         laptop.device_id(),
         Some(4),
+        None,
+        None,
         &k2,
         vec![e1],
         &ring,
@@ -194,6 +201,7 @@ fn competing_root_rotations_freeze_lineage_with_no_hash_lottery() {
                     &r0.recovery_id(),
                     &r1a.kem_public(),
                 ),
+                pinned_prev_member: Some((1, add_dev.id())),
             }),
             rotate: Some(covered_rotate([r1a.recovery_id(), dev.device_id()], 1)),
         },
@@ -215,6 +223,7 @@ fn competing_root_rotations_freeze_lineage_with_no_hash_lottery() {
                     &r0.recovery_id(),
                     &r1b.kem_public(),
                 ),
+                pinned_prev_member: Some((1, add_dev.id())),
             }),
             rotate: Some(covered_rotate([r1b.recovery_id(), dev.device_id()], 2)),
         },
@@ -400,6 +409,8 @@ fn exhaustive_small_scope_all_delivery_permutations_and_removal_cycles() {
             op: Some(MemberOp::Remove {
                 device: b.device_id(),
                 last_seen_seq: Some(1),
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate(
                 [r0.recovery_id(), a.device_id(), c.device_id()],
@@ -418,6 +429,8 @@ fn exhaustive_small_scope_all_delivery_permutations_and_removal_cycles() {
             op: Some(MemberOp::Remove {
                 device: c.device_id(),
                 last_seen_seq: Some(2),
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate(
                 [r0.recovery_id(), a.device_id(), b.device_id()],
@@ -436,6 +449,8 @@ fn exhaustive_small_scope_all_delivery_permutations_and_removal_cycles() {
             op: Some(MemberOp::Remove {
                 device: a.device_id(),
                 last_seen_seq: Some(3),
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate(
                 [r0.recovery_id(), b.device_id(), c.device_id()],
@@ -461,6 +476,7 @@ fn exhaustive_small_scope_all_delivery_permutations_and_removal_cycles() {
                     &r0.recovery_id(),
                     &r1.kem_public(),
                 ),
+                pinned_prev_member: Some((3, add_c.id())),
             }),
             rotate: Some(covered_rotate(
                 [
@@ -484,6 +500,8 @@ fn exhaustive_small_scope_all_delivery_permutations_and_removal_cycles() {
             op: Some(MemberOp::Remove {
                 device: a.device_id(),
                 last_seen_seq: Some(0),
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate(
                 [r1.recovery_id(), b.device_id(), c.device_id()],
@@ -612,6 +630,8 @@ fn retrospective_member_equivocation_cannot_resurrect_a_removed_device() {
                 op: Some(MemberOp::Remove {
                     device: c.device_id(),
                     last_seen_seq: None,
+                    pinned_data: None,
+                    pinned_member: None,
                 }),
                 rotate: Some(covered_rotate([root, b.device_id(), d.device_id()], 1)),
             },
@@ -631,6 +651,8 @@ fn retrospective_member_equivocation_cannot_resurrect_a_removed_device() {
                 op: Some(MemberOp::Remove {
                     device: b.device_id(),
                     last_seen_seq: None,
+                    pinned_data: None,
+                    pinned_member: None,
                 }),
                 rotate: Some(covered_rotate([root, d.device_id()], 2)),
             },
@@ -642,6 +664,8 @@ fn retrospective_member_equivocation_cannot_resurrect_a_removed_device() {
         fork_body.op = Some(MemberOp::Remove {
             device: c.device_id(),
             last_seen_seq: Some(0),
+            pinned_data: None,
+            pinned_member: None,
         });
         frames
             .push(Frame::sign_member(b.sign_key(), p.vault, 0, FrameId::ZERO, fork_body).unwrap());
@@ -707,6 +731,7 @@ fn under_inclusive_handoff_does_not_steal_the_next_roots_seniority() {
                             &r0,
                             &p.roots[i].kem_public(),
                         ),
+                        pinned_prev_member: Some((frames.len() as u64 - 1, prev)),
                     }),
                     rotate: Some(covered_rotate(recipients, i as u8)),
                 },
@@ -725,6 +750,8 @@ fn under_inclusive_handoff_does_not_steal_the_next_roots_seniority() {
             op: Some(MemberOp::Remove {
                 device: b.device_id(),
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate([r2, c.device_id(), d.device_id()], 3)),
         },
@@ -740,6 +767,8 @@ fn under_inclusive_handoff_does_not_steal_the_next_roots_seniority() {
             op: Some(MemberOp::Remove {
                 device: c.device_id(),
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate([r0, b.device_id(), d.device_id()], 4)),
         },
@@ -788,6 +817,7 @@ fn concurrent_removal_and_recovery_handoff_keep_their_causal_recipients() {
                     &r0,
                     &p.roots[1].kem_public(),
                 ),
+                pinned_prev_member: Some((3, tip)),
             }),
             rotate: Some(covered_rotate(
                 [r1, b.device_id(), c.device_id(), d.device_id()],
@@ -806,6 +836,8 @@ fn concurrent_removal_and_recovery_handoff_keep_their_causal_recipients() {
             op: Some(MemberOp::Remove {
                 device: c.device_id(),
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate([r0, b.device_id(), d.device_id()], 2)),
         },
@@ -876,6 +908,8 @@ fn a_fork_voided_admission_does_not_block_an_honest_removal() {
             op: Some(MemberOp::Remove {
                 device: a.device_id(),
                 last_seen_seq: None,
+                pinned_data: None,
+                pinned_member: None,
             }),
             rotate: Some(covered_rotate([root, b.device_id(), d.device_id()], 2)),
         },
@@ -901,4 +935,745 @@ fn a_fork_voided_admission_does_not_block_an_honest_removal() {
             assert_eq!(resolve(&p.vault, &shuffled(&view, seed), &proofs), got);
         }
     }
+}
+
+fn set_item(id: u8, val: &str) -> DataOp {
+    DataOp::SetField {
+        item: crate::id::ItemId::from_bytes([id; 16]),
+        field: "v".into(),
+        value: FieldValue {
+            kind: "text".into(),
+            value: val.into(),
+        },
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn seal_item(
+    signer: &DeviceKeys,
+    vault: crate::id::VaultId,
+    seq: u64,
+    prev: FrameId,
+    epoch: EpochId,
+    key: &EpochKey,
+    mheads: Vec<FrameId>,
+    item_id: u8,
+    val: &str,
+) -> (Frame, DataFrame) {
+    let payload = DataPayload {
+        mheads,
+        dclock: DeltaClock::default(),
+        timestamp_ms: 100 + seq,
+        ops: vec![set_item(item_id, val)],
+    };
+    let raw = payload
+        .seal(signer.sign_key(), vault, seq, prev, epoch, key)
+        .unwrap();
+    let opened = DataFrame::open(&raw, key).unwrap();
+    (raw, opened)
+}
+
+#[test]
+fn removed_device_member_and_data_fraud_proof_cannot_erase_history_or_reinstate() {
+    let p = pool();
+    let (r0, r0_sk) = (&p.roots[0], &p.root_sks[0]);
+    let (d1, d2) = (&p.devices[0], &p.devices[1]);
+    let k0 = EpochKey::from_bytes([0x11; 32]);
+    let create = build_create_frame(r0, p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+
+    let add_d1 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create]),
+        1,
+        create.id(),
+        vec![create.id()],
+        d1.device_id(),
+        d1.kem_public(),
+        sign_join_consent(d1, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let (d0_raw, d0) = seal_item(
+        d1,
+        vault,
+        0,
+        FrameId::ZERO,
+        e0,
+        &k0,
+        vec![add_d1.id()],
+        1,
+        "a",
+    );
+    let (d1_raw, d1f) = seal_item(d1, vault, 1, d0.id, e0, &k0, vec![add_d1.id()], 2, "b");
+
+    let add_d2 = build_add_frame(
+        d1.sign_key(),
+        vault,
+        &view(&[&create, &add_d1]),
+        0,
+        FrameId::ZERO,
+        vec![add_d1.id()],
+        d2.device_id(),
+        d2.kem_public(),
+        sign_join_consent(d2, &vault, &d1.device_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let (d2_raw, d2f) = seal_item(
+        d2,
+        vault,
+        0,
+        FrameId::ZERO,
+        e0,
+        &k0,
+        vec![add_d2.id()],
+        3,
+        "c",
+    );
+    let (d3_raw, d3f) = seal_item(d2, vault, 1, d2f.id, e0, &k0, vec![add_d2.id()], 4, "d");
+
+    let k1 = EpochKey::from_bytes([0x12; 32]);
+    let mut ring = EpochKeyring::new();
+    ring.insert(e0, k0.clone());
+    let mut rec = BTreeMap::new();
+    rec.insert(r0.recovery_id(), r0.kem_public());
+    rec.insert(d2.device_id(), d2.kem_public());
+    let rem_d1 = build_remove_frame(
+        d2.sign_key(),
+        vault,
+        &view(&[&create, &add_d1, &add_d2]),
+        0,
+        FrameId::ZERO,
+        vec![add_d2.id()],
+        d1.device_id(),
+        Some(1),
+        Some(d1f.id),
+        Some((0, add_d2.id())),
+        &k1,
+        vec![e0],
+        &ring,
+        &rec,
+    )
+    .unwrap();
+
+    // Removed D1 generates Member seq=0 and Data seq=0 twins and FraudProofs.
+    let fake_m0 = Frame::sign_member(
+        d1.sign_key(),
+        vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![add_d1.id()],
+            op: None,
+            rotate: Some(covered_rotate([r0.recovery_id(), d1.device_id()], 0x99)),
+        },
+    )
+    .unwrap();
+    let (fake_d0_raw, fake_d0) = seal_item(
+        d1,
+        vault,
+        0,
+        FrameId::ZERO,
+        e0,
+        &k0,
+        vec![add_d1.id()],
+        1,
+        "EVIL",
+    );
+    let m_proof = FraudProof::from_frames(&add_d2, &fake_m0).unwrap();
+    let d_proof = FraudProof::from_frames(&d0_raw, &fake_d0_raw).unwrap();
+
+    // Check both proof-only and with the unpinned twin frames inserted directly.
+    for include_twins in [false, true] {
+        let mut frames = vec![
+            create.clone(),
+            add_d1.clone(),
+            add_d2.clone(),
+            rem_d1.clone(),
+        ];
+        let mut data = vec![&d0, &d1f, &d2f, &d3f];
+        if include_twins {
+            frames.push(fake_m0.clone());
+            data.push(&fake_d0);
+        }
+        let proofs = vec![m_proof, d_proof];
+        let got = assert_matches_ref(vault, &frames, &proofs);
+        assert!(got.is_active_device(&d2.device_id()));
+        assert!(!got.is_active_device(&d1.device_id()));
+        assert_eq!(got.removed.get(&d1.device_id()), Some(&Some(1)));
+        assert!(!got.recovery_frozen);
+        assert!(!got.is_fork_void(&add_d2.id()));
+        assert!(got.is_fork_void(&fake_m0.id()));
+        assert_eq!(
+            check_parking(&[d1.device_id()].into(), &got).reasons,
+            Vec::new()
+        );
+        let adders = adders_from_frames(&got, &frames);
+        let ctx = FoldContext {
+            membership: &got,
+            adders: &adders,
+        };
+        let state = fold_from_scratch(&ctx, data);
+        assert_eq!(state.items.len(), 4);
+        assert_eq!(
+            state.items[&crate::id::ItemId::from_bytes([1; 16])].fields["v"]
+                .winner()
+                .unwrap()
+                .value
+                .as_ref()
+                .unwrap()
+                .value,
+            "a"
+        );
+        for seed in 1..=6 {
+            assert_eq!(
+                resolve(
+                    &vault,
+                    &shuffled(&frames, seed),
+                    &shuffled(&proofs, seed + 3)
+                ),
+                got
+            );
+        }
+    }
+    let _ = (d2_raw, d3_raw, d1_raw);
+}
+
+#[test]
+fn removed_device_post_removal_fork_above_pin_still_ignored() {
+    let p = pool();
+    let (r0, r0_sk) = (&p.roots[0], &p.root_sks[0]);
+    let (d1, d2) = (&p.devices[0], &p.devices[1]);
+    let k0 = EpochKey::from_bytes([0x21; 32]);
+    let create = build_create_frame(r0, p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+    let add_d1 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create]),
+        1,
+        create.id(),
+        vec![create.id()],
+        d1.device_id(),
+        d1.kem_public(),
+        sign_join_consent(d1, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let add_d2 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create, &add_d1]),
+        2,
+        add_d1.id(),
+        vec![add_d1.id()],
+        d2.device_id(),
+        d2.kem_public(),
+        sign_join_consent(d2, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let (_, d0) = seal_item(d1, vault, 0, FrameId::ZERO, e0, &k0, vec![], 1, "ok0");
+    let (_, d1f) = seal_item(d1, vault, 1, d0.id, e0, &k0, vec![], 2, "ok1");
+    let (d2a_raw, d2a) = seal_item(d1, vault, 2, d1f.id, e0, &k0, vec![], 3, "bad2a");
+    let (d2b_raw, d2b) = seal_item(d1, vault, 2, d1f.id, e0, &k0, vec![], 4, "bad2b");
+
+    let k1 = EpochKey::from_bytes([0x22; 32]);
+    let mut ring = EpochKeyring::new();
+    ring.insert(e0, k0);
+    let rec = [
+        (r0.recovery_id(), r0.kem_public()),
+        (d2.device_id(), d2.kem_public()),
+    ]
+    .into();
+    let rem = build_remove_frame(
+        d2.sign_key(),
+        vault,
+        &view(&[&create, &add_d1, &add_d2]),
+        0,
+        FrameId::ZERO,
+        vec![add_d2.id()],
+        d1.device_id(),
+        Some(1),
+        Some(d1f.id),
+        None,
+        &k1,
+        vec![e0],
+        &ring,
+        &rec,
+    )
+    .unwrap();
+    let frames = vec![create, add_d1, add_d2, rem];
+    let proof = FraudProof::from_frames(&d2a_raw, &d2b_raw).unwrap();
+    let got = assert_matches_ref(vault, &frames, &[proof]);
+    assert_eq!(got.removed.get(&d1.device_id()), Some(&Some(1)));
+    assert!(!got.counts_data(&d1.device_id(), 2, &[]));
+    let adders = adders_from_frames(&got, &frames);
+    let state = fold_from_scratch(
+        &FoldContext {
+            membership: &got,
+            adders: &adders,
+        },
+        [&d0, &d1f, &d2a, &d2b],
+    );
+    assert_eq!(state.items.len(), 2);
+}
+
+#[test]
+fn pre_removal_fork_pinned_twin_survives_unpinned_dropped() {
+    let p = pool();
+    let (r0, r0_sk) = (&p.roots[0], &p.root_sks[0]);
+    let (d1, d2) = (&p.devices[0], &p.devices[1]);
+    let k0 = EpochKey::from_bytes([0x31; 32]);
+    let create = build_create_frame(r0, p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+    let add_d1 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create]),
+        1,
+        create.id(),
+        vec![create.id()],
+        d1.device_id(),
+        d1.kem_public(),
+        sign_join_consent(d1, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let add_d2 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create, &add_d1]),
+        2,
+        add_d1.id(),
+        vec![add_d1.id()],
+        d2.device_id(),
+        d2.kem_public(),
+        sign_join_consent(d2, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let (_, d0) = seal_item(d1, vault, 0, FrameId::ZERO, e0, &k0, vec![], 1, "base");
+    let (d1a_raw, d1a) = seal_item(d1, vault, 1, d0.id, e0, &k0, vec![], 2, "pinned");
+    let (d1b_raw, d1b) = seal_item(d1, vault, 1, d0.id, e0, &k0, vec![], 3, "unpinned");
+
+    let k1 = EpochKey::from_bytes([0x32; 32]);
+    let mut ring = EpochKeyring::new();
+    ring.insert(e0, k0);
+    let rec = [
+        (r0.recovery_id(), r0.kem_public()),
+        (d2.device_id(), d2.kem_public()),
+    ]
+    .into();
+    let rem = build_remove_frame(
+        d2.sign_key(),
+        vault,
+        &view(&[&create, &add_d1, &add_d2]),
+        0,
+        FrameId::ZERO,
+        vec![add_d2.id()],
+        d1.device_id(),
+        Some(1),
+        Some(d1a.id),
+        None,
+        &k1,
+        vec![e0],
+        &ring,
+        &rec,
+    )
+    .unwrap();
+    let frames = vec![create, add_d1, add_d2, rem, d1a_raw, d1b_raw];
+    let got = assert_matches_ref(vault, &frames, &[]);
+    let adders = adders_from_frames(&got, &frames);
+    let state = fold_from_scratch(
+        &FoldContext {
+            membership: &got,
+            adders: &adders,
+        },
+        [&d0, &d1b, &d1a],
+    );
+    assert!(
+        state
+            .items
+            .contains_key(&crate::id::ItemId::from_bytes([1; 16]))
+    );
+    assert!(
+        state
+            .items
+            .contains_key(&crate::id::ItemId::from_bytes([2; 16]))
+    );
+    assert!(
+        !state
+            .items
+            .contains_key(&crate::id::ItemId::from_bytes([3; 16]))
+    );
+}
+
+#[test]
+fn retired_recovery_root_fork_at_or_below_pin_does_not_freeze() {
+    let p = pool();
+    let (r0, r1) = (&p.roots[0], &p.roots[1]);
+    let (r0_sk, r1_sk) = (&p.root_sks[0], &p.root_sks[1]);
+    let d1 = &p.devices[0];
+    let k0 = EpochKey::from_bytes([0x41; 32]);
+    let create = build_create_frame(r0, p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+    let add_d1 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create]),
+        1,
+        create.id(),
+        vec![create.id()],
+        d1.device_id(),
+        d1.kem_public(),
+        sign_join_consent(d1, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let k1 = EpochKey::from_bytes([0x42; 32]);
+    let mut ring = EpochKeyring::new();
+    ring.insert(e0, k0);
+    let rec = [
+        (r1.recovery_id(), r1.kem_public()),
+        (d1.device_id(), d1.kem_public()),
+    ]
+    .into();
+    let rot = build_rotate_recovery_frame(
+        r0_sk,
+        vault,
+        &view(&[&create, &add_d1]),
+        2,
+        add_d1.id(),
+        vec![add_d1.id()],
+        r1.recovery_id(),
+        r1.kem_public(),
+        sign_rotate_recovery_consent(r1_sk, &vault, &r0.recovery_id(), &r1.kem_public()),
+        Some((1, add_d1.id())),
+        &k1,
+        vec![e0],
+        &ring,
+        &rec,
+    )
+    .unwrap();
+
+    // Retired R0 forks at seq 0 (twin of Create with same nonce, different rotate).
+    let fake_create = build_create_frame(r0, p.nonce, &EpochKey::from_bytes([0x43; 32])).unwrap();
+    let proof0 = FraudProof::from_frames(&create, &fake_create).unwrap();
+    let frames = vec![create.clone(), add_d1.clone(), rot.clone()];
+    for view_frames in [
+        frames.clone(),
+        vec![create, add_d1.clone(), rot.clone(), fake_create],
+    ] {
+        let got = assert_matches_ref(vault, &view_frames, &[proof0]);
+        assert!(!got.recovery_frozen);
+        assert_eq!(got.active_recovery, Some(r1.recovery_id()));
+        assert!(got.is_active_device(&d1.device_id()));
+        assert!(got.authorized_frames.contains(&add_d1.id()));
+        assert!(got.authorized_frames.contains(&rot.id()));
+    }
+}
+
+#[test]
+fn active_device_seq0_fork_with_adopted_add_does_not_strip_other_devices() {
+    let p = pool();
+    let (r0, r0_sk) = (&p.roots[0], &p.root_sks[0]);
+    let (d1, d2) = (&p.devices[0], &p.devices[1]);
+    let k0 = EpochKey::from_bytes([0x51; 32]);
+    let create = build_create_frame(r0, p.nonce, &k0).unwrap();
+    let vault = create.header().vault;
+    let e0 = EpochId::from_frame_id(create.id());
+    let add_d1 = build_add_frame(
+        r0_sk,
+        vault,
+        &view(&[&create]),
+        1,
+        create.id(),
+        vec![create.id()],
+        d1.device_id(),
+        d1.kem_public(),
+        sign_join_consent(d1, &vault, &r0.recovery_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let add_d2 = build_add_frame(
+        d1.sign_key(),
+        vault,
+        &view(&[&create, &add_d1]),
+        0,
+        FrameId::ZERO,
+        vec![add_d1.id()],
+        d2.device_id(),
+        d2.kem_public(),
+        sign_join_consent(d2, &vault, &d1.device_id()),
+        Some((e0, &k0)),
+    )
+    .unwrap();
+    let d2_rot = Frame::sign_member(
+        d2.sign_key(),
+        vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![add_d2.id()],
+            op: None,
+            rotate: Some(covered_rotate(
+                [r0.recovery_id(), d1.device_id(), d2.device_id()],
+                0x52,
+            )),
+        },
+    )
+    .unwrap();
+    let fake_m0 = Frame::sign_member(
+        d1.sign_key(),
+        vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![add_d1.id()],
+            op: None,
+            rotate: Some(covered_rotate([r0.recovery_id(), d1.device_id()], 0x53)),
+        },
+    )
+    .unwrap();
+    // A later frame by D1 at seq 1 must still be voided because D1 equivocated at seq 0.
+    let d1_future = Frame::sign_member(
+        d1.sign_key(),
+        vault,
+        1,
+        add_d2.id(),
+        MemberBody {
+            deps: vec![add_d2.id()],
+            op: None,
+            rotate: Some(covered_rotate(
+                [r0.recovery_id(), d1.device_id(), d2.device_id()],
+                0x54,
+            )),
+        },
+    )
+    .unwrap();
+    let proof = FraudProof::from_frames(&add_d2, &fake_m0).unwrap();
+    let frames = vec![
+        create,
+        add_d1,
+        add_d2.clone(),
+        d2_rot.clone(),
+        d1_future.clone(),
+    ];
+    let got = assert_matches_ref(vault, &frames, &[proof]);
+    assert!(got.is_active_device(&d2.device_id()));
+    assert!(got.authorized_frames.contains(&add_d2.id()));
+    assert!(got.authorized_frames.contains(&d2_rot.id()));
+    assert!(!got.authorized_frames.contains(&d1_future.id()));
+    assert_eq!(got.member_fork_seq.get(&d1.device_id()), Some(&1));
+}
+
+#[test]
+fn concurrent_removes_tie_break_deterministically() {
+    let p = pool();
+    let (d1, d2, d3) = (&p.devices[0], &p.devices[1], &p.devices[2]);
+    let root = p.roots[0].recovery_id();
+    let base = coverage_base();
+    let tip = base.last().unwrap().id();
+    let m0a = Frame::sign_member(
+        d1.sign_key(),
+        p.vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![tip],
+            op: None,
+            rotate: Some(covered_rotate(
+                [root, d1.device_id(), d2.device_id(), d3.device_id()],
+                1,
+            )),
+        },
+    )
+    .unwrap();
+    let m0b = Frame::sign_member(
+        d1.sign_key(),
+        p.vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![tip],
+            op: None,
+            rotate: Some(covered_rotate(
+                [root, d1.device_id(), d2.device_id(), d3.device_id()],
+                2,
+            )),
+        },
+    )
+    .unwrap();
+    let rem_by_d2 = Frame::sign_member(
+        d2.sign_key(),
+        p.vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![m0a.id()],
+            op: Some(MemberOp::Remove {
+                device: d1.device_id(),
+                last_seen_seq: Some(0),
+                pinned_data: Some(FrameId::from_bytes([0xaa; 32])),
+                pinned_member: Some((0, m0a.id())),
+            }),
+            rotate: Some(covered_rotate([root, d2.device_id(), d3.device_id()], 3)),
+        },
+    )
+    .unwrap();
+    let rem_by_d3 = Frame::sign_member(
+        d3.sign_key(),
+        p.vault,
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![m0b.id()],
+            op: Some(MemberOp::Remove {
+                device: d1.device_id(),
+                last_seen_seq: Some(0),
+                pinned_data: Some(FrameId::from_bytes([0xbb; 32])),
+                pinned_member: Some((0, m0b.id())),
+            }),
+            rotate: Some(covered_rotate([root, d2.device_id(), d3.device_id()], 4)),
+        },
+    )
+    .unwrap();
+    let mut frames = base;
+    frames.extend([m0a.clone(), m0b.clone(), rem_by_d2, rem_by_d3]);
+    let expected = assert_matches_ref(p.vault, &frames, &[]);
+    // D2 was admitted before D3, so D2's pin (m0a, 0xaa) wins deterministically.
+    assert_eq!(
+        expected.pinned_member.get(&d1.device_id()),
+        Some(&(0, m0a.id()))
+    );
+    assert_eq!(
+        expected.pinned_data.get(&d1.device_id()),
+        Some(&(0, FrameId::from_bytes([0xaa; 32])))
+    );
+    for seed in 1..=12 {
+        assert_eq!(resolve(&p.vault, &shuffled(&frames, seed), &[]), expected);
+    }
+}
+
+#[test]
+fn full_vault_recover_with_removed_device_fraud_proofs() {
+    use crate::vault::testing::{author, recovery};
+    use crate::{Error, Field, FieldType, Vault};
+
+    let root = recovery();
+    let a1 = author(1);
+    let a2 = author(2);
+    let (mut v1, _) = Vault::create(&root, &a1, "work", "d1").unwrap();
+    let f = |s: &str| vec![("v".into(), Field::new(FieldType::Text, s))];
+    v1.create_item(&a1, "login", Some("i1".into()), f("1"))
+        .unwrap();
+    let (i2_id, d_last) = v1
+        .create_item(&a1, "login", Some("i2".into()), f("2"))
+        .unwrap();
+
+    // Clone v1 before adding D2 so we can forge a Member seq=0 twin, and forge a Data seq=0 twin.
+    let v1_pre_add = v1.clone();
+    let consent = a2.join_consent(&v1.id(), &a1.id());
+    let add_id = v1
+        .transact(
+            |w| w.add(&a1, a2.id(), a2.keys().kem_public(), consent),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+
+    let mut v2 = Vault::open(a2.keys(), v1.frames().cloned()).unwrap();
+    v2.create_item(&a2, "login", Some("i3".into()), f("3"))
+        .unwrap();
+    v2.create_item(&a2, "login", Some("i4".into()), f("4"))
+        .unwrap();
+    let rem_id = v2
+        .transact(|w| w.remove(&a2, a1.id()), |_, _| Ok::<_, Error>(()))
+        .unwrap();
+    let a3 = author(3);
+    let c3 = a3.join_consent(&v2.id(), &a2.id());
+    v2.transact(
+        |w| w.add(&a2, a3.id(), a3.keys().kem_public(), c3),
+        |_, _| Ok::<_, Error>(()),
+    )
+    .unwrap();
+    let cp = v2
+        .transact(
+            |w| w.checkpoint(&a2, |pack, _| Ok(pack.meta.encode().unwrap())),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+    v2.set_base(cp.frame, cp.pack.clone());
+
+    // Forge Member seq=0 twin plus Data seq=0 and seq=last twins from removed D1.
+    let add_frame = v1.frame(&add_id).unwrap().clone();
+    let tip = v1_pre_add
+        .membership()
+        .dag_frames
+        .iter()
+        .copied()
+        .max()
+        .unwrap();
+    let fake_m0 = Frame::sign_member(
+        a1.keys().sign_key(),
+        v1.id(),
+        0,
+        FrameId::ZERO,
+        MemberBody {
+            deps: vec![tip],
+            op: None,
+            rotate: Some(covered_rotate([root.recovery_id(), a1.id()], 0x77)),
+        },
+    )
+    .unwrap();
+    let m_proof = FraudProof::from_frames(&add_frame, &fake_m0).unwrap();
+    let forge_data_proof = |real: &Frame, tag: u8| {
+        let fake = Frame::seal_data(
+            a1.keys().sign_key(),
+            v1.id(),
+            real.header().seq,
+            real.header().prev,
+            real.header().epoch,
+            &EpochKey::from_bytes([tag; 32]),
+            b"evil",
+        )
+        .unwrap();
+        FraudProof::from_frames(real, &fake).unwrap()
+    };
+    let real_d0 = v1
+        .frames()
+        .find(|fr| {
+            fr.header().kind.log_kind() == LogKind::Data
+                && fr.header().author == a1.id()
+                && fr.header().seq == 0
+        })
+        .unwrap()
+        .clone();
+    let d0_proof = forge_data_proof(&real_d0, 0x87);
+    let d_proof = forge_data_proof(v1.frame(&d_last).unwrap(), 0x88);
+    let proofs = [m_proof, d0_proof, d_proof];
+
+    // Deliver all proofs to D2 (live replica) and to a fresh recovery-kit restore.
+    assert_eq!(v2.add_proofs(proofs), 3);
+    assert!(v2.is_member(&a2.id()) && v2.is_member(&a3.id()));
+    assert!(v2.was_removed(&a1.id()));
+    assert!(v2.parked().is_empty());
+    assert_eq!(v2.items().len(), 4);
+    assert!(v2.item(&i2_id).is_some());
+    assert!(v2.membership().authorized_frames.contains(&rem_id));
+
+    let mut recovered =
+        Vault::open_as(root.recovery_id(), &root.kem_secret(), v2.frames().cloned()).unwrap();
+    recovered.add_proofs(proofs);
+    assert!(recovered.adopt_base(cp.frame, cp.pack, &cp.sealed));
+    assert_eq!(recovered.recovery_root(), Some(root.recovery_id()));
+    assert!(recovered.is_member(&a2.id()) && recovered.is_member(&a3.id()));
+    assert!(recovered.was_removed(&a1.id()));
+    assert_eq!(recovered.items().len(), 4);
 }
