@@ -547,6 +547,33 @@ fn clicking_away_closes_it_and_forgets() {
     }
 }
 
+/// On Linux the panel is an overlay over the whole display: a click on the
+/// card keeps it, a click beside it closes the search panel as clicking away
+/// from the window does, and an approval card stays up for its answer.
+#[test]
+fn clicking_beside_the_overlay_card() {
+    for (scene, closes) in [("filtering", true), ("ask-broker", false)] {
+        let app = rune::tooling::initial_state(&panel::spec(), Some(scene));
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(app, panel::window::overlay_view, (1600.0, 900.0), env);
+        rt.poll = Some(|s, now, tx| s.poll(now, tx));
+        rt.frame(0.0);
+        frames(&mut rt, 2);
+        rt.pointer_down(800.0, 200.0);
+        rt.pointer_up(800.0, 200.0);
+        rt.frame(FRAME);
+        assert_eq!(phase(&rt), Phase::Open, "{scene}: a click on the card");
+        rt.pointer_down(40.0, 800.0);
+        rt.pointer_up(40.0, 800.0);
+        rt.frame(FRAME);
+        let closing = matches!(phase(&rt), Phase::Closing { .. });
+        assert_eq!(closing, closes, "{scene}: a click beside the card");
+    }
+}
+
 /// Losing focus to its own copy's close, or once hidden, changes nothing.
 #[test]
 fn focus_loss_while_closing_keeps_the_copy() {

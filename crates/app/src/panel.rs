@@ -266,13 +266,19 @@ impl App {
         }
     }
 
-    /// The global shortcut, registered on the panel's `App`: up if it's away
-    /// (or replacing an agent's `Ask` with the search panel), away if it's up.
+    /// The global shortcut, registered on the panel's `App` (on the main
+    /// window's when the panel is an overlay, which passes it on): up if it's
+    /// away (or replacing an agent's `Ask` with the search panel), away if
+    /// it's up.
     pub fn toggle_panel(&mut self, tx: &mut Tx) {
         match self.panel_phase() {
             Some(Phase::Open | Phase::Copied { .. }) if self.ask.is_none() => self.dismiss(tx),
             Some(_) => self.show_panel(tx),
-            None => self.open_panel(),
+            None => {
+                if let Some(windows) = &self.windows {
+                    windows.toggle_panel();
+                }
+            }
         }
     }
 
