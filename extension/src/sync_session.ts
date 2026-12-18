@@ -26,6 +26,8 @@ export interface SyncSession {
   deferredQueue: string[];
   weWant: Set<string>;
   peerMissing: Set<string>;
+  requestedHashes: Set<string>;
+  receivedHashes: Set<string>;
   rbsrDone: boolean;
   peerRbsrDone: boolean;
   needPullDone: boolean;
@@ -68,6 +70,7 @@ export function makeSyncSession(
     isInit, routeKeyHex, routeIdHex, syncIdHex, localHashes,
     dirOut: isInit ? DIR_INIT : DIR_RESP, dirIn: isInit ? DIR_RESP : DIR_INIT,
     rxSeq, rounds: 1, deferredQueue: [], weWant: new Set(), peerMissing: new Set(),
+    requestedHashes: new Set(), receivedHashes: new Set(),
     rbsrDone: false, peerRbsrDone: false,
     needPullDone: false, needPushAck: false, needReplyAck: false,
     waitPeerPush: false, waitPeerFetch: false,
@@ -214,6 +217,7 @@ export class SyncTransferEngine {
       !sess.rbsrDone || !sess.peerRbsrDone || sess.needPullDone || sess.needPushAck ||
       sess.needReplyAck || sess.waitPeerPush || sess.waitPeerFetch
     ) return;
+    this.assertRequestedReceived(sess);
     if (!sess.isInit) this.dropResponder(ev.srcId, sess);
     await onDone({
       weWant: sess.weWant.size, peerMissing: sess.peerMissing.size,
@@ -274,7 +278,9 @@ export class SyncTransferEngine {
     if (missing.length > 0) sess.needPushAck = true;
     for (let i = 0; i < want.length; i += MAX_FETCH_HASHES) {
       const f = i + MAX_FETCH_HASHES >= want.length ? FETCH_FINAL : 0;
-      this.sendFrame(core, peerId, TAG_SYNC_FETCH, sess, encodeFetch(f, want.slice(i, i + MAX_FETCH_HASHES)));
+      const batch = want.slice(i, i + MAX_FETCH_HASHES);
+      for (const h of batch) sess.requestedHashes.add(h);
+      this.sendFrame(core, peerId, TAG_SYNC_FETCH, sess, encodeFetch(f, batch));
     }
     for (let i = 0; i < missing.length; i += MAX_FETCH_HASHES) {
       const isLast = i + MAX_FETCH_HASHES >= missing.length;
@@ -319,10 +325,22 @@ export class SyncTransferEngine {
         sess.updated += imp.updated;
         sess.skipped += imp.skipped;
       }
+      for (const r of dec.records) sess.receivedHashes.add(r.hash_hex);
     }
     if ((dec.flags & PUSH_FINAL) !== 0) {
+      if (isReply) {
+        this.assertRequestedReceived(sess);
+        sess.needPullDone = false;
+      } else {
+        sess.waitPeerPush = false;
+      }
       this.sendFrame(core, peerId, TAG_SYNC_PUSH, sess, encodePushAck(isReply));
-      if (isReply) sess.needPullDone = false; else sess.waitPeerPush = false;
     }
+  }
+
+  private assertRequestedReceived(sess: SyncSession): void {
+    let missing = 0;
+    for (const h of sess.requestedHashes) if (!sess.receivedHashes.has(h)) missing += 1;
+    if (missing > 0) throw new Error(`sync incomplete: missing ${missing} requested record(s)`);
   }
 }

@@ -298,7 +298,7 @@ export class VaultManager {
     return this.mutateItem({
       op: "vault_add", item_id_hex: randomHex(16), title: req.title, username: req.username,
       password_val: req.passwordVal, url: req.url, notes: req.notes,
-      template: req.template ?? "login", tags: req.tags ?? [], updated_at: Math.floor(this.deps.now()),
+      template: req.template ?? "login", tags: req.tags ?? [], now_ms: Math.floor(this.deps.now()),
     }, "added", "add failed");
   }
 
@@ -319,12 +319,12 @@ export class VaultManager {
     if (req.notes !== undefined) payload.notes = req.notes;
     if (req.template !== undefined) payload.template = req.template;
     if (req.tags !== undefined) payload.tags = req.tags;
-    payload.updated_at = Math.floor(this.deps.now());
+    payload.now_ms = Math.floor(this.deps.now());
     return this.mutateItem(payload, "edited", "edit failed");
   }
 
   del(id: string): Promise<Record<string, unknown>> {
-    return this.mutateItem({ op: "vault_delete", id, now_secs: Math.floor(this.deps.now() / 1000) }, "deleted", "delete failed");
+    return this.mutateItem({ op: "vault_delete", id, now_ms: Math.floor(this.deps.now()) }, "deleted", "delete failed");
   }
 
   async savePairedDevice(device: PairedDevice): Promise<void> {

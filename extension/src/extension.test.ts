@@ -1020,6 +1020,7 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       onPaired: async (d) => { pairedB.push(d); },
       onLog: (_k, detail) => { logsB.push(detail); },
       getLocalHashes: async () => [...shared, extra],
+      exportRecords: async (hs) => (hs ?? []).filter((h) => h === extra).map((h) => ({ hash_hex: h, record_hex: "00" })),
       timeoutMs: 2000,
     });
     peers.set(1, coordA);
@@ -1036,10 +1037,10 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     expect(pairedB.length).toBe(1);
     expect(pairedA[0]!.confirmHex).toBe(resA.confirmHex);
 
-    // Follow-up encrypted RBSR sync using derived routeKeyHex (no record store wired, so fetched/pushed are 0).
+    // Follow-up encrypted RBSR sync using derived routeKeyHex delivers the missing record.
     const syncRes = await coordA.syncWithPeer("00000002", resA.routeKeyHex, shared);
     expect(syncRes).toEqual({
-      weWant: 1, peerMissing: 0, fetched: 0, pushed: 0, added: 0, updated: 0, skipped: 0, rounds: 2, transferred: true,
+      weWant: 1, peerMissing: 0, fetched: 1, pushed: 0, added: 0, updated: 0, skipped: 0, rounds: 2, transferred: true,
     });
     expect(logsB.some((l) => l.startsWith("sync_step "))).toBe(true);
 

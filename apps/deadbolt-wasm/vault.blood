@@ -22,6 +22,7 @@ pub struct DbwItem {
     url: str,
     notes: str,
     tags: Vec<str>,
+    // Unix epoch milliseconds (supplied uniformly as `now_ms` by vault_add/edit/delete).
     updated_at: u64,
     deleted: bool,
     deleted_at: u64,
@@ -484,7 +485,8 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
     let url = dbw_opt_str_or(req, "url", "")?
     let notes = dbw_opt_str_or(req, "notes", "")?
     let template = dbw_opt_str_or(req, "template", "login")?
-    let updated_at: u64 = dbw_opt_u64(req, "updated_at", 0u64)?
+    // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
+    let updated_at: u64 = dbw_opt_u64(req, "now_ms", 0u64)?
     let tags: Vec<str> = match dbw_opt_str_arr(req, "tags")? {
         .Some { value } => value,
         .None => [],
@@ -545,8 +547,9 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     let new_notes = dbw_opt_str(req, "notes")?
     let new_tpl = dbw_opt_str(req, "template")?
     let new_tags = dbw_opt_str_arr(req, "tags")?
-    let has_updated: bool = dbw_get_opt(req, "updated_at") is .Some { .. }
-    let new_updated: u64 = dbw_opt_u64(req, "updated_at", 0u64)?
+    // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
+    let has_updated: bool = dbw_get_opt(req, "now_ms") is .Some { .. }
+    let new_updated: u64 = dbw_opt_u64(req, "now_ms", 0u64)?
     if new_title is .Some { value: t } && dbw_trim(t).len() == 0u64 { fail .InvalidInput }
     if new_tags is .Some { value: ts } && ts.len() > DBW_MAX_TAGS { fail .TooLarge }
     let (snap, k_unlock) = dbw_open_snap(req)?
@@ -574,8 +577,9 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
 pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
-    let has_now: bool = dbw_get_opt(req, "now_secs") is .Some { .. }
-    let now_secs: u64 = if has_now { dbw_req_u64(req, "now_secs")? } else { 0u64 }
+    // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
+    let has_now: bool = dbw_get_opt(req, "now_ms") is .Some { .. }
+    let now_ms: u64 = if has_now { dbw_req_u64(req, "now_ms")? } else { 0u64 }
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     defer dbw_wipe_snap(mut snap)
@@ -584,10 +588,11 @@ pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     if snap.items[idx].deleted { fail .NotFound }
     let cur_u: u64 = snap.items[idx].updated_at
     let next_ts: u64 = if cur_u == 18_446_744_073_709_551_615u64 { cur_u } else { cur_u + 1u64 }
-    let deleted_at: u64 = if has_now { now_secs } else { next_ts }
+    let deleted_at: u64 = if has_now { now_ms } else { next_ts }
     snap.items[idx].deleted = true
     snap.items[idx].deleted_at = deleted_at
     snap.items[idx].updated_at = if deleted_at > next_ts { deleted_at } else { next_ts }
+    snap.items[idx].template = ""
     snap.items[idx].title = ""
     snap.items[idx].username = ""
     snap.items[idx].password = ""

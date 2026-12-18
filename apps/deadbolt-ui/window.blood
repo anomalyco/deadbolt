@@ -110,7 +110,8 @@ fn dui_prepare_list(mut w: ui.slab.Window<Msg>, mut s: AppState) {
 fn dui_sync_caret(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     let .Some(next) = s.pending_caret else { return }
     s.pending_caret = .None
-    if w.eph.focus != next.field { return }
+    // Blur keeps the field focused but removes its caret until EV_FOCUS.
+    if w.eph.focus != next.field || w.eph.caret is .None { return }
     let _ = w.eph.cancel_preedit()
     let _ = w.eph.caret_to(next.field, next.at)
 }
@@ -147,7 +148,8 @@ fn dui_after_layout(mut w: ui.slab.Window<Msg>, mut s: AppState) {
 
 /// The host writes a selection before dispatching the edit. Intercept
 /// both wire key variants first, using the live (possibly reversed) range.
-fn dui_secret_shortcut(mut w: ui.slab.Window<Msg>, mut s: AppState, cut: bool, now: u64) {
+fn dui_secret_shortcut(sh: ui.WindowShell, mut w: ui.slab.Window<Msg>, mut s: AppState,
+    cut: bool, now: u64) needs { ui.WindowHost } {
     let id = w.eph.focus
     let .Some(sel) = w.eph.selection else { return }
     if sel.field != id || w.field_route(id) is .None { return }
@@ -162,7 +164,18 @@ fn dui_secret_shortcut(mut w: ui.slab.Window<Msg>, mut s: AppState, cut: bool, n
         caret: ui.edit_snap(s.new_pass.value, 0, n, sel.head.to_u64()),
     }
     let text = dui_slice_str(s.new_pass.value, range.start(), range.end())
-    if !dui_queue_copy(mut s, move text, true) || !cut || s.new_pass.read_only { return }
+    if text.len() == 0 { return }
+    let queued = dui_queue_copy(mut s, move text, true)
+    if !cut || s.new_pass.read_only { return }
+    // A windowless shell uses the local queue. A native cut must flush it
+    // before deleting the selection. The expiry timer uses a monotonic clock.
+    if !queued || (sh.host_handle() != 0 && dui_sync_clip(mut s, sh, std.perf.now_ns())) {
+        s.modal_error = "Clipboard unavailable"
+        s.status_toast = "Clipboard unavailable"
+        w.invalidate()
+        return
+    }
+    if s.modal_error == "Clipboard unavailable" { s.modal_error = "" }
     let change = ui.FieldChange {
         operation: .Cut, selection: range, time_ns: now, basis: .Some(s.new_pass.rev),
     }
@@ -198,7 +211,7 @@ fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<M
         if raw > 0 {
             let edit = ui.edit_key(ui.mac_key(raw), ui.mac_mods(ev.mods))
             if edit is .Copy | .Cut {
-                dui_secret_shortcut(mut w, mut s, edit is .Cut, ev.t_ns)
+                dui_secret_shortcut(sh, mut w, mut s, edit is .Cut, ev.t_ns)
                 return true
             }
         }

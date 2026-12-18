@@ -341,11 +341,10 @@ function wireEvents(): void {
   });
 
   el("btn-sync-now").addEventListener("click", async () => {
-    const res = await send<{ ok: boolean; error?: string } & Partial<SyncResult>>({
-      type: "sync_now",
-    });
-    if (!res.ok) return showToast(res.error ?? "Sync failed", true);
-    showToast(formatSyncStatus({
+    let res: { ok: boolean; error?: string } & Partial<SyncResult>;
+    try { res = await send({ type: "sync_now" }); } finally { clearDetail(); showItemsView("list"); }
+    if (!res.ok) showToast(res.error ?? "Sync failed", true);
+    else showToast(formatSyncStatus({
       weWant: res.weWant ?? 0, peerMissing: res.peerMissing ?? 0,
       fetched: res.fetched ?? 0, pushed: res.pushed ?? 0,
       added: res.added ?? 0, updated: res.updated ?? 0, skipped: res.skipped ?? 0,

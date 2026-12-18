@@ -536,18 +536,18 @@ test "dbwt_record_export_import_convergence_and_tamper" {
     let n4 = dbwt_repeat_hex("04", 24u64)
 
     // A: Stripe (ts=10) + GitHub (ts=20, pw=from-a)
-    let a1 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a0\",\"item_id_hex\":\"$id_stripe\",\"nonce_hex\":\"$n1\",\"title\":\"Stripe\",\"username\":\"a@stripe\",\"password_val\":\"sk_a\",\"updated_at\":10,\"tags\":[\"pay\",\"prod\"]}")
+    let a1 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a0\",\"item_id_hex\":\"$id_stripe\",\"nonce_hex\":\"$n1\",\"title\":\"Stripe\",\"username\":\"a@stripe\",\"password_val\":\"sk_a\",\"now_ms\":10,\"tags\":[\"pay\",\"prod\"]}")
     assert dbwt_json_ok(a1)
     let blob_a1 = dbwt_json_str(a1, "state_blob")
-    let a2 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a1\",\"item_id_hex\":\"$id_github\",\"nonce_hex\":\"$n2\",\"title\":\"GitHub\",\"username\":\"octo\",\"password_val\":\"from-a\",\"updated_at\":20}")
+    let a2 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a1\",\"item_id_hex\":\"$id_github\",\"nonce_hex\":\"$n2\",\"title\":\"GitHub\",\"username\":\"octo\",\"password_val\":\"from-a\",\"now_ms\":20}")
     assert dbwt_json_ok(a2)
     let blob_a = dbwt_json_str(a2, "state_blob")
 
     // B: Linear (ts=10) + concurrent GitHub (same ts=20, pw=from-b -> hash tie-break)
-    let b1 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b0\",\"item_id_hex\":\"$id_linear\",\"nonce_hex\":\"$n1\",\"title\":\"Linear\",\"username\":\"b@linear\",\"password_val\":\"lin_b\",\"updated_at\":10}")
+    let b1 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b0\",\"item_id_hex\":\"$id_linear\",\"nonce_hex\":\"$n1\",\"title\":\"Linear\",\"username\":\"b@linear\",\"password_val\":\"lin_b\",\"now_ms\":10}")
     assert dbwt_json_ok(b1)
     let blob_b1 = dbwt_json_str(b1, "state_blob")
-    let b2 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b1\",\"item_id_hex\":\"$id_github\",\"nonce_hex\":\"$n2\",\"title\":\"GitHub\",\"username\":\"octo\",\"password_val\":\"from-b\",\"updated_at\":20}")
+    let b2 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b1\",\"item_id_hex\":\"$id_github\",\"nonce_hex\":\"$n2\",\"title\":\"GitHub\",\"username\":\"octo\",\"password_val\":\"from-b\",\"now_ms\":20}")
     assert dbwt_json_ok(b2)
     let blob_b = dbwt_json_str(b2, "state_blob")
 
@@ -588,7 +588,7 @@ test "dbwt_record_export_import_convergence_and_tamper" {
     assert inv_a == inv_b
 
     // Higher updated_at beats lower updated_at and identical records are skipped.
-    let ed_a = dbwt_call_str("{\"op\":\"vault_edit\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n4\",\"id\":\"$id_github\",\"password_val\":\"winner-ts30\",\"updated_at\":30}")
+    let ed_a = dbwt_call_str("{\"op\":\"vault_edit\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n4\",\"id\":\"$id_github\",\"password_val\":\"winner-ts30\",\"now_ms\":30}")
     assert dbwt_json_ok(ed_a)
     let blob_a2 = dbwt_json_str(ed_a, "state_blob")
     let exp_a2 = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a2\"}")
@@ -649,7 +649,7 @@ test "dbwt_tombstone_no_resurrection_and_equal_ts" {
     let n2 = dbwt_repeat_hex("22", 24u64)
     let n3 = dbwt_repeat_hex("33", 24u64)
 
-    let add_a = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"item_id_hex\":\"$id_lin\",\"nonce_hex\":\"$n1\",\"title\":\"Linear\",\"username\":\"lin-user\",\"password_val\":\"s3cr3t-lin\",\"url\":\"https://linear.example\",\"notes\":\"keep-out\",\"updated_at\":100}")
+    let add_a = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"item_id_hex\":\"$id_lin\",\"nonce_hex\":\"$n1\",\"title\":\"Linear\",\"username\":\"lin-user\",\"password_val\":\"s3cr3t-lin\",\"url\":\"https://linear.example\",\"notes\":\"keep-out\",\"now_ms\":100}")
     assert dbwt_json_ok(add_a)
     blob_a = dbwt_json_str(add_a, "state_blob")
     let exp_live = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}")
@@ -659,7 +659,7 @@ test "dbwt_tombstone_no_resurrection_and_equal_ts" {
     assert dbwt_json_ok(imp_b)
     blob_b = dbwt_json_str(imp_b, "state_blob")
 
-    let del_a = dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n2\",\"id\":\"$id_lin\",\"now_secs\":200}")
+    let del_a = dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n2\",\"id\":\"$id_lin\",\"now_ms\":200}")
     assert dbwt_json_ok(del_a)
     blob_a = dbwt_json_str(del_a, "state_blob")
     assert dbwt_json_str(dbwt_call_str("{\"op\":\"vault_get\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"id\":\"$id_lin\"}"), "error") == "not found"
@@ -690,9 +690,9 @@ test "dbwt_tombstone_no_resurrection_and_equal_ts" {
     let n4 = dbwt_repeat_hex("44", 24u64)
     let n5 = dbwt_repeat_hex("55", 24u64)
     let n6 = dbwt_repeat_hex("66", 24u64)
-    blob_a = dbwt_json_str(dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"item_id_hex\":\"$id_eq\",\"nonce_hex\":\"$n4\",\"title\":\"Eq\",\"updated_at\":50}"), "state_blob")
+    blob_a = dbwt_json_str(dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"item_id_hex\":\"$id_eq\",\"nonce_hex\":\"$n4\",\"title\":\"Eq\",\"now_ms\":50}"), "state_blob")
     blob_a = dbwt_json_str(dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n5\",\"id\":\"$id_eq\"}"), "state_blob")
-    blob_b = dbwt_json_str(dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\",\"item_id_hex\":\"$id_eq\",\"nonce_hex\":\"$n4\",\"title\":\"Eq\",\"updated_at\":51}"), "state_blob")
+    blob_b = dbwt_json_str(dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\",\"item_id_hex\":\"$id_eq\",\"nonce_hex\":\"$n4\",\"title\":\"Eq\",\"now_ms\":51}"), "state_blob")
     let ea = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}")
     let eb = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\"}")
     let ta_h = dbwt_rec_field(ea, 1u64, "hash_hex")
@@ -706,7 +706,7 @@ test "dbwt_tombstone_no_resurrection_and_equal_ts" {
 
     // Forged tombstone carrying plaintext password is rejected as corrupt.
     let bad_it = DbwItem {
-        id: [0x77u8; 16], template: "login", title: "", username: "", password: "leak",
+        id: [0x77u8; 16], template: "", title: "", username: "", password: "leak",
         url: "", notes: "", tags: [], updated_at: 99u64, deleted: true, deleted_at: 99u64,
     }
     let bad_bytes = match try { dbw_encode_record(bad_it)? } {
@@ -815,4 +815,123 @@ test "dbwt_rbsr_deferred_ranges_256_disjoint" {
     assert saw_deferred
     assert qa.len() == 0u64 && qb.len() == 0u64
     assert a_only.len() == 256u64 && b_only.len() == 256u64
+}
+test "dbwt_ms_delete_beats_earlier_edit" {
+    let ra = dbwt_make_rand288(31u64)
+    let rb = dbwt_make_rand288(32u64)
+    let init_a = dbwt_call_str("{\"op\":\"vault_init\",\"password\":\"pw-a\",\"rand_hex\":\"$ra\",\"fast_kdf\":true}")
+    let init_b = dbwt_call_str("{\"op\":\"vault_init\",\"password\":\"pw-b\",\"rand_hex\":\"$rb\",\"fast_kdf\":true}")
+    let sk_a = dbwt_json_str(init_a, "secret_key")
+    let sk_b = dbwt_json_str(init_b, "secret_key")
+    let blob_a = dbwt_json_str(init_a, "state_blob")
+    let blob_b = dbwt_json_str(init_b, "state_blob")
+    let iid = dbwt_repeat_hex("88", 16u64)
+    let n1 = dbwt_repeat_hex("a1", 24u64)
+    let n2 = dbwt_repeat_hex("a2", 24u64)
+    let n3 = dbwt_repeat_hex("a3", 24u64)
+
+    // Peer A creates at t=1000 ms, syncs to Peer B.
+    let add_a = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"item_id_hex\":\"$iid\",\"nonce_hex\":\"$n1\",\"title\":\"Item\",\"password_val\":\"v1\",\"now_ms\":1000}")
+    assert dbwt_json_ok(add_a)
+    blob_a = dbwt_json_str(add_a, "state_blob")
+    let exp0 = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}")
+    let h0 = dbwt_rec_field(exp0, 0u64, "hash_hex")
+    let r0 = dbwt_rec_field(exp0, 0u64, "record_hex")
+    let imp_b0 = dbwt_call_str("{\"op\":\"vault_import_records\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\",\"nonce_hex\":\"$n1\",\"records\":[{\"hash_hex\":\"$h0\",\"record_hex\":\"$r0\"}]}")
+    assert dbwt_json_ok(imp_b0)
+    blob_b = dbwt_json_str(imp_b0, "state_blob")
+
+    // Peer B edits at t=2000 ms (+1 s); Peer A deletes at t=3000 ms (+2 s).
+    let ed_b = dbwt_call_str("{\"op\":\"vault_edit\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\",\"nonce_hex\":\"$n2\",\"id\":\"$iid\",\"password_val\":\"v2\",\"now_ms\":2000}")
+    assert dbwt_json_ok(ed_b)
+    blob_b = dbwt_json_str(ed_b, "state_blob")
+    let del_a = dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n2\",\"id\":\"$iid\",\"now_ms\":3000}")
+    assert dbwt_json_ok(del_a)
+    blob_a = dbwt_json_str(del_a, "state_blob")
+
+    // Cross-import: deletion (3000 ms) beats edit (2000 ms) on both peers.
+    let exp_a = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}")
+    let exp_b = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\"}")
+    let ha = dbwt_rec_field(exp_a, 0u64, "hash_hex")
+    let ra_hex = dbwt_rec_field(exp_a, 0u64, "record_hex")
+    let hb = dbwt_rec_field(exp_b, 0u64, "hash_hex")
+    let rb_hex = dbwt_rec_field(exp_b, 0u64, "record_hex")
+    let imp_a = dbwt_call_str("{\"op\":\"vault_import_records\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\",\"nonce_hex\":\"$n3\",\"records\":[{\"hash_hex\":\"$hb\",\"record_hex\":\"$rb_hex\"}]}")
+    let imp_b = dbwt_call_str("{\"op\":\"vault_import_records\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\",\"nonce_hex\":\"$n3\",\"records\":[{\"hash_hex\":\"$ha\",\"record_hex\":\"$ra_hex\"}]}")
+    assert dbwt_json_ok(imp_a) && dbwt_json_ok(imp_b)
+    blob_a = dbwt_json_str(imp_a, "state_blob")
+    blob_b = dbwt_json_str(imp_b, "state_blob")
+    assert std.text.contains(dbwt_call_str("{\"op\":\"vault_unlock_list\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}"), "\"items\":[]")
+    assert std.text.contains(dbwt_call_str("{\"op\":\"vault_unlock_list\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\"}"), "\"items\":[]")
+    assert dbwt_call_str("{\"op\":\"vault_inventory\",\"password\":\"pw-a\",\"secret_key\":\"$sk_a\",\"state_blob\":\"$blob_a\"}") == dbwt_call_str("{\"op\":\"vault_inventory\",\"password\":\"pw-b\",\"secret_key\":\"$sk_b\",\"state_blob\":\"$blob_b\"}")
+}
+
+test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
+    let r = dbwt_make_rand288(41u64)
+    let init = dbwt_call_str("{\"op\":\"vault_init\",\"password\":\"pw\",\"rand_hex\":\"$r\",\"fast_kdf\":true}")
+    let sk = dbwt_json_str(init, "secret_key")
+    let blob = dbwt_json_str(init, "state_blob")
+    let iid = dbwt_repeat_hex("99", 16u64)
+    let n1 = dbwt_repeat_hex("b1", 24u64)
+    let n2 = dbwt_repeat_hex("b2", 24u64)
+    let n3 = dbwt_repeat_hex("b3", 24u64)
+
+    let add = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\",\"item_id_hex\":\"$iid\",\"nonce_hex\":\"$n1\",\"title\":\"Key\",\"template\":\"ssh_key\",\"tags\":[\"ops\",\"prod\"],\"now_ms\":1000}")
+    assert dbwt_json_ok(add)
+    blob = dbwt_json_str(add, "state_blob")
+    let del = dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\",\"nonce_hex\":\"$n2\",\"id\":\"$iid\",\"now_ms\":2000}")
+    assert dbwt_json_ok(del)
+    blob = dbwt_json_str(del, "state_blob")
+
+    let exp = dbwt_call_str("{\"op\":\"vault_export_records\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\"}")
+    let rec_hex = dbwt_rec_field(exp, 0u64, "record_hex")
+    let rec_raw = match try { dbw_hex_decode(rec_hex)? } {
+        .Ok(v) => v,
+        .Err(_) => { assert false; return },
+    }
+    let decoded = match try { dbw_decode_record(rec_raw.view_of())? } {
+        .Ok(it) => it,
+        .Err(_) => { assert false; return },
+    }
+    assert decoded.deleted
+    assert decoded.template == ""
+    assert decoded.tags.len() == 0u64
+
+    // Tampered tombstone with non-empty template is rejected by decode and import.
+    let bad_tpl = DbwItem {
+        id: [0x91u8; 16], template: "login", title: "", username: "", password: "",
+        url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+    }
+    let bad_tpl_bytes = match try { dbw_encode_record(bad_tpl)? } {
+        .Ok(b) => b,
+        .Err(_) => { assert false; return },
+    }
+    assert (try { let _ = dbw_decode_record(bad_tpl_bytes.view_of())?; true }) is .Err
+    let tpl_h = match try { db_crypto.blake3_hash(bad_tpl_bytes.view_of())? } {
+        .Ok(h) => dbw_hex_encode(h),
+        .Err(_) => { assert false; return },
+    }
+    let tpl_r = dbw_hex_encode(bad_tpl_bytes.view_of())
+    let imp_tpl = dbwt_call_str("{\"op\":\"vault_import_records\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\",\"nonce_hex\":\"$n3\",\"records\":[{\"hash_hex\":\"$tpl_h\",\"record_hex\":\"$tpl_r\"}]}")
+    assert !dbwt_json_ok(imp_tpl)
+    assert dbwt_json_str(imp_tpl, "error") == "corrupt data"
+
+    // Tampered tombstone with non-empty tags is rejected by decode and import.
+    let bad_tags = DbwItem {
+        id: [0x92u8; 16], template: "", title: "", username: "", password: "",
+        url: "", notes: "", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+    }
+    let bad_tags_bytes = match try { dbw_encode_record(bad_tags)? } {
+        .Ok(b) => b,
+        .Err(_) => { assert false; return },
+    }
+    assert (try { let _ = dbw_decode_record(bad_tags_bytes.view_of())?; true }) is .Err
+    let tag_h = match try { db_crypto.blake3_hash(bad_tags_bytes.view_of())? } {
+        .Ok(h) => dbw_hex_encode(h),
+        .Err(_) => { assert false; return },
+    }
+    let tag_r = dbw_hex_encode(bad_tags_bytes.view_of())
+    let imp_tags = dbwt_call_str("{\"op\":\"vault_import_records\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\",\"nonce_hex\":\"$n3\",\"records\":[{\"hash_hex\":\"$tag_h\",\"record_hex\":\"$tag_r\"}]}")
+    assert !dbwt_json_ok(imp_tags)
+    assert dbwt_json_str(imp_tags, "error") == "corrupt data"
 }

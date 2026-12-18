@@ -482,4 +482,124 @@ describe("Wave 6B encrypted sync transfer, CRDT merge, and popup generator/TOTP"
     });
     expect(overRes).toEqual({ ok: false, error: "input too large" });
   });
-});
+
+  test("Wave 7 P1: millisecond timestamps ensure later delete (t=3000) beats earlier edit (t=2000) on both peers", async () => {
+    const route = "c1".repeat(32);
+    const routeKey = "c2".repeat(32);
+    const inbox = new Map<number, (data: ArrayBuffer) => void>();
+    let clock = 1000;
+    const peerA = makeLoopbackPeer(1, route, inbox, { now: () => clock });
+    const peerB = makeLoopbackPeer(2, route, inbox, { now: () => clock });
+    await peerA.handle({ type: "init", password: "pw-a", fastKdf: true });
+    await peerB.handle({ type: "init", password: "pw-b", fastKdf: true });
+
+    const added = await peerA.handle({
+      type: "add", title: "Deploy Key", username: "ops", passwordVal: "k-1",
+      url: "https://ops.example", notes: "note", template: "ssh_key", tags: ["prod-only"],
+    }) as { ok: boolean; id: string };
+    expect(added.ok).toBe(true);
+
+    peerA.connectRelay("wss://relay.example/ws", route);
+    peerB.connectRelay("wss://relay.example/ws", route);
+    peerA.sync.setRouteKey("00000002", routeKey);
+    peerB.sync.setRouteKey("00000001", routeKey);
+
+    await peerB.sync.syncWithPeer("00000001", routeKey, await peerB.vault.getInventoryHashes(), 5000);
+    expect(((await peerB.handle({ type: "list" })) as { items: unknown[] }).items.length).toBe(1);
+
+    clock = 2000;
+    expect((await peerB.handle({ type: "edit", id: added.id, title: "Deploy Key Edited" })).ok).toBe(true);
+
+    clock = 3000;
+    expect((await peerA.handle({ type: "delete", id: added.id })).ok).toBe(true);
+
+    // Exported tombstone must not carry template or tag metadata.
+    const tombs = await peerA.vault.exportRecords();
+    expect(tombs.length).toBe(1);
+    const tombText = new TextDecoder("latin1").decode(hexToBytes(tombs[0]!.record_hex));
+    expect(tombText).not.toContain("ssh_key");
+    expect(tombText).not.toContain("prod-only");
+
+    // Sync A <-> B in both directions: deletion wins on both peers.
+    await peerA.sync.syncWithPeer("00000002", routeKey, await peerA.vault.getInventoryHashes(), 5000);
+    await peerB.sync.syncWithPeer("00000001", routeKey, await peerB.vault.getInventoryHashes(), 5000);
+    expect(((await peerA.handle({ type: "list" })) as { items: unknown[] }).items).toEqual([]);
+    expect(((await peerB.handle({ type: "list" })) as { items: unknown[] }).items).toEqual([]);
+    expect((await peerA.handle({ type: "get", id: added.id })).ok).toBe(false);
+    expect((await peerB.handle({ type: "get", id: added.id })).ok).toBe(false);
+    expect(await peerA.vault.getInventoryHashes()).toEqual(await peerB.vault.getInventoryHashes());
+  });
+
+  test("Wave 7 P2: sync rejects honestly when responder misses a requested FETCH hash", async () => {
+    const route = "d1".repeat(32);
+    const routeKey = "d2".repeat(32);
+    const peerB = new ExtensionController({
+      loadWasm: async () => wasm,
+      storage: new VaultStorage(new MemoryStorage()),
+      now: () => 10_000,
+    });
+    await peerB.handle({ type: "init", password: "pw-b", fastKdf: true });
+    await peerB.handle({ type: "add", title: "Keep", username: "u", passwordVal: "p", url: "", notes: "" });
+    const race = await peerB.handle({
+      type: "add", title: "Race", username: "u", passwordVal: "p1", url: "", notes: "",
+    }) as { ok: boolean; id: string };
+    expect(race.ok).toBe(true);
+
+    // > RBSR_LEAF_THRESHOLD (32) hashes on initiator triggers responder IdList + initiator FETCH (0x52).
+    const initHashes = Array.from({ length: 40 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    const peers = new Map<number, SyncCoordinator>();
+    let sawFetch = false;
+    let editedAfterInv = false;
+    const makeRelay = (selfId: number) => ({
+      forward(dst: number, inner: Uint8Array) {
+        if (selfId === 1 && inner[0] === TAG_SYNC_FETCH) sawFetch = true;
+        const target = peers.get(dst);
+        if (!target) return false;
+        const copy = new Uint8Array(inner);
+        queueMicrotask(() => void target.handleForward({
+          routeIdHex: route, dstId: dst, srcId: selfId, srcPeerHex: selfId.toString(16).padStart(8, "0"),
+          inner: copy, rawLen: 41 + copy.length,
+        }));
+        return true;
+      },
+      getSelfPeerId: () => selfId,
+      getActiveRouteHex: () => route,
+    });
+
+    const coordA = new SyncCoordinator({
+      relay: makeRelay(1),
+      wasm: async () => wasm,
+      getLocalHashes: async () => initHashes,
+      exportRecords: async () => [],
+      importRecords: async (rs) => ({ added: rs.length, updated: 0, skipped: 0 }),
+      timeoutMs: 3000,
+    });
+    const coordB = new SyncCoordinator({
+      relay: makeRelay(2),
+      wasm: async () => wasm,
+      getLocalHashes: () => peerB.vault.getInventoryHashes(),
+      exportRecords: async (hashes) => {
+        if (!editedAfterInv) {
+          editedAfterInv = true;
+          // Mutate item after inventory capture so its requested hash disappears from export.
+          await peerB.handle({ type: "edit", id: race.id, passwordVal: "p2" });
+        }
+        return peerB.vault.exportRecords(hashes);
+      },
+      timeoutMs: 3000,
+    });
+    coordA.setRouteKey("00000002", routeKey);
+    coordB.setRouteKey("00000001", routeKey);
+    peers.set(1, coordA);
+    peers.set(2, coordB);
+
+    try {
+      await expect(coordA.syncWithPeer("00000002", routeKey, initHashes, 3000))
+        .rejects.toThrow("sync incomplete: missing 1 requested record(s)");
+      expect(sawFetch).toBe(true);
+      expect(editedAfterInv).toBe(true);
+    } finally {
+      coordA.clearPending("done");
+      coordB.clearPending("done");
+    }
+  });});

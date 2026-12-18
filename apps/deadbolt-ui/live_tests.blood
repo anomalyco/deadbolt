@@ -158,6 +158,38 @@ test "duit_revealed_copy_and_cut_use_live_range_and_clear_on_lock" {
     }
 }
 
+test "duit_password_cut_preserves_selection_when_clipboard_write_fails" {
+    provide { ui.WindowHost } {
+        if ui.host_capabilities().is_empty() { return }
+        // An offscreen host always rejects clipboard writes.
+        let sh = ui.WindowShell.open(128, 64, "Cut", .Dark, .Headless {})
+        defer sh.close()
+        assert sh.is_open()
+        let t = duit_password_form(true)
+        duit_type(mut t, 'p')
+        duit_key(mut t, 'a', true)
+        let cut = ui.HostEvent { kind: ui.EV_KEY, a: 'x', b: 0, mods: 1, t_ns: t.ns }
+        assert dui_route_event(sh, cut, mut t.w, mut t.app)
+        duit_frame(mut t)
+        assert t.app.new_pass.value == "p" && t.w.eph.selection is .Some(_)
+        assert t.app.pending_clip is .None && !t.app.pending_secret
+        assert t.app.modal_error == "Clipboard unavailable" && t.app.status_toast == t.app.modal_error
+        assert t.w.slab.shown.find(dui_dialog_id().child("error")) is .Some(_)
+    }
+}
+
+test "duit_password_generation_and_blur_in_one_poll_leave_caret_inactive" {
+    provide { ui.WindowHost } {
+        let t = duit_password_form(false)
+        let generate = ui.HostEvent { kind: ui.EV_KEY, a: 'g', b: 0, mods: 1, t_ns: t.ns }
+        assert dui_route_event(t.sh, generate, mut t.w, mut t.app)
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
+        assert t.app.pending_caret is .None && t.w.eph.caret is .None
+        assert t.w.slab.shown.ime_cursor.active == 0
+    }
+}
+
 test "duit_paste_and_enter_in_one_poll_leave_no_unlock_plaintext" {
     provide { ui.WindowHost } {
         let t = duit_dst_start()
