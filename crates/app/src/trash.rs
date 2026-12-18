@@ -434,7 +434,7 @@ fn restore_button(s: &App, k: &Kit, id: &str, keys: bool) -> El {
         .disabled(s.trash.restoring.is_some())
         .help("Restore");
     if keys {
-        button = button.shortcut("⌘R");
+        button = button.shortcut(crate::view::keycap::shortcut("⌘R"));
     }
     let id = id.to_owned();
     button

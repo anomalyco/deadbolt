@@ -45,11 +45,7 @@ fn text(rt: &mut Runtime<App>, t: &str) {
 }
 
 fn command(rt: &mut Runtime<App>, c: char) {
-    let mods = Mods {
-        cmd: true,
-        ..Mods::default()
-    };
-    press(rt, Key::Command(c), mods);
+    press(rt, Key::Command(c), super::edit::cmd());
 }
 
 /// Where the element keyed `key` is drawn: x, y, width, height.
@@ -95,6 +91,10 @@ fn j_k_and_command_digits_move_through_the_list() {
     assert_eq!(rt.state.search.text, "j");
     tap(&mut rt, Key::Escape);
 
+    // ⌘1–9 jump on macOS; elsewhere Ctrl+1–4 are the sections.
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     command(&mut rt, '1');
     assert_eq!(at(&rt), 0, "⌘1");
     command(&mut rt, '4');
@@ -183,10 +183,13 @@ fn tab_moves_into_the_fields_and_back() {
     assert!(rt.state.editing());
     tap(&mut rt, Key::Escape);
 
-    // A new selection leaves the fields.
-    tap(&mut rt, Key::Tab);
-    command(&mut rt, '1');
-    assert_eq!(rt.state.nav.field, None);
+    // A new selection leaves the fields (⌘1, macOS only: elsewhere Ctrl+1
+    // is a section).
+    if cfg!(target_os = "macos") {
+        tap(&mut rt, Key::Tab);
+        command(&mut rt, '1');
+        assert_eq!(rt.state.nav.field, None);
+    }
 }
 
 /// ⇥ remembers the field by name. A sync or an edit that inserts a field

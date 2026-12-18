@@ -16,6 +16,7 @@ use deadbolt_proto::daemon::{
 use rune::{Key, KeyEvent, Tx};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
+use crate::keys::ctrl;
 use crate::model::App;
 
 pub use view::page;
@@ -217,7 +218,7 @@ impl App {
         let step_row = match &ev.key {
             Key::Up => Some(at.saturating_sub(1)),
             Key::Down => Some((at + 1).min(last)),
-            Key::Tab if !ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl => Some(if ev.mods.shift {
+            Key::Tab if !ev.mods.cmd && !ev.mods.alt && !ctrl(ev.mods) => Some(if ev.mods.shift {
                 at.saturating_sub(1)
             } else {
                 (at + 1).min(last)
