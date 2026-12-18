@@ -20,6 +20,7 @@ pub const NC_TAG_HANDOFF_FRAME: u8 = 0x51u8
 pub const NC_TAG_CRED_REQ: u8 = 0x61u8
 pub const NC_TAG_CRED_GRANT: u8 = 0x62u8
 pub const NC_TAG_CRED_DENY: u8 = 0x63u8
+pub const NC_TAG_CRED_ACK: u8 = 0x64u8
 
 pub const NC_ERR_AUTH: u8 = 1u8
 pub const NC_ERR_NOT_FOUND: u8 = 2u8

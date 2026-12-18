@@ -334,20 +334,20 @@ test "vr_default_path_precedence" {
     } {
         std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
         std.r#test.MemEnvTape.unset("HOME")
-        assert vr_default_path() == "vaults.dbv"
+        assert try { let _ = vr_default_path()?; false } catch { e => e == CliError.NotFound }
 
         std.r#test.MemEnvTape.set("HOME", "/home/tester")
-        assert vr_default_path() == "/home/tester/.config/deadbolt/vaults.dbv"
+        assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
 
         std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
-        assert vr_default_path() == "/etc/deadbolt/vaults.dbv"
+        assert vr_default_path()? == "/etc/deadbolt/vaults.dbv"
 
         std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "")
-        assert vr_default_path() == "/home/tester/.config/deadbolt/vaults.dbv"
+        assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
 
         std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
         std.r#test.MemEnvTape.unset("HOME")
-        assert vr_default_path() == "vaults.dbv"
+        assert try { let _ = vr_default_path()?; false } catch { e => e == CliError.NotFound }
     }
 }
 
@@ -359,35 +359,47 @@ test "vr_resolve_vault_precedence_and_fallback" {
     } {
         std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
         std.r#test.MemEnvTape.unset("DEADBOLT_VAULT")
+        std.r#test.MemEnvTape.unset("HOME")
+        // Unset HOME + DEADBOLT_REGISTRY falls back to "." without reading ./vaults.dbv.
+        vr_add("vaults.dbv", "cwd", "/cwd/vault")?
+        vr_use("vaults.dbv", "cwd")?
+        assert vr_resolve_vault(Option.None)? == "."
+
         std.sys.Fs.create_dir_mode("/vr_rv", 448u32)?
         let reg_path = "/vr_rv/vaults.dbv"
         vr_add(reg_path, "work", "/vaults/work")?
         vr_add(reg_path, "personal", "/vaults/personal")?
         vr_use(reg_path, "work")?
+        assert std.sys.Fs.exists("/vr_rv/vaults.dbv.lock")?
         std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", reg_path.clone())
 
-        assert vr_resolve_vault(Option.Some { value: "/flag/vault" }) == "/flag/vault"
-        assert vr_resolve_vault(Option.None) == "/vaults/work"
+        assert vr_resolve_vault(Option.Some { value: "/flag/vault" })? == "/flag/vault"
+        assert vr_resolve_vault(Option.None)? == "/vaults/work"
 
         std.r#test.MemEnvTape.set("DEADBOLT_VAULT", "/env/vault")
-        assert vr_resolve_vault(Option.Some { value: "/flag/vault" }) == "/flag/vault"
-        assert vr_resolve_vault(Option.Some { value: "" }) == "/env/vault"
-        assert vr_resolve_vault(Option.None) == "/env/vault"
+        assert vr_resolve_vault(Option.Some { value: "/flag/vault" })? == "/flag/vault"
+        assert vr_resolve_vault(Option.Some { value: "" })? == "/env/vault"
+        assert vr_resolve_vault(Option.None)? == "/env/vault"
 
         std.r#test.MemEnvTape.unset("DEADBOLT_VAULT")
         vr_use(reg_path, "personal")?
-        assert vr_resolve_vault(Option.None) == "/vaults/personal"
+        assert vr_resolve_vault(Option.None)? == "/vaults/personal"
 
         vr_remove(reg_path, "personal")?
-        assert vr_resolve_vault(Option.None) == "."
+        assert vr_resolve_vault(Option.None)? == "."
 
-        // Corrupt registry falls back to ".".
+        // Corrupt registry surfaces CliError.Corrupt.
         let bad: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
         vr_write_raw(reg_path, bad[0u64..4u64])?
-        assert vr_resolve_vault(Option.None) == "."
+        assert try { let _ = vr_resolve_vault(Option.None)?; false } catch { e => e == CliError.Corrupt }
+
+        // Directory at registry path surfaces CliError.Io.
+        std.sys.Fs.create_dir_mode("/vr_rv/isdir", 448u32)?
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/vr_rv/isdir")
+        assert try { let _ = vr_resolve_vault(Option.None)?; false } catch { e => e == CliError.Io }
 
         // Missing registry falls back to ".".
         std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/vr_rv/missing.dbv")
-        assert vr_resolve_vault(Option.None) == "."
+        assert vr_resolve_vault(Option.None)? == "."
     }
 }

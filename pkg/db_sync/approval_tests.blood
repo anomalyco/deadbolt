@@ -237,6 +237,20 @@ test "ap_request_sign_verify" {
 
     let bad_q = ap_t_req(ask_pk, Option.None, ap_t_repeat(97u8, AP_MAX_QUERY + 1u64), "r", 100u64, 200u64)
     assert (try { ap_sign_request(mut bad_q, ask_sk)?; false } catch { e => e == SyncError.TooLarge })
+
+    // Forward clock skew & far-future post-dated requests.
+    assert AP_CLOCK_SKEW_SECS == 60u64
+    ap_verify_request(signed, ask_pk, 40u64)?
+    assert (try { ap_verify_request(signed, ask_pk, 39u64)?; false } catch { e => e == SyncError.InvalidParam })
+    let future = ap_t_req(ask_pk, Option.None, "q", "r", 10_000u64, 10_100u64)
+    ap_sign_request(mut future, ask_sk)?
+    assert (try { ap_verify_request(future, ask_pk, 100u64)?; false } catch { e => e == SyncError.InvalidParam })
+    // Saturating boundary near u64::MAX must not wrap.
+    let umax: u64 = 18_446_744_073_709_551_615u64
+    let near_max = ap_t_req(ask_pk, Option.None, "q", "r", umax - 10u64, umax)
+    ap_sign_request(mut near_max, ask_sk)?
+    ap_verify_request(near_max, ask_pk, umax - 5u64)?
+    assert (try { ap_verify_request(near_max, ask_pk, umax - 100u64)?; false } catch { e => e == SyncError.InvalidParam })
 }
 
 test "ap_request_hpke_seal_open" {
@@ -284,6 +298,8 @@ test "ap_grant_codec_sign_verify_and_seal" {
     let signed = g.clone()
     ap_sign_grant(mut signed, approver_sk)?
     ap_verify_grant(signed, approver_pk, rid, 150u64)?
+    ap_verify_grant(signed, approver_pk, rid, 40u64)?
+    assert (try { ap_verify_grant(signed, approver_pk, rid, 39u64)?; false } catch { e => e == SyncError.InvalidParam })
     assert (try { ap_verify_grant(signed, approver_pk, rid, 200u64)?; false } catch { e => e == SyncError.Expired })
     let wrong_rid = ap_t_a16(0x13u8)
     assert (try { ap_verify_grant(signed, approver_pk, wrong_rid, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
@@ -417,6 +433,22 @@ test "ap_deny_codec_sign_verify" {
     let long_reason = ap_t_deny(rid, 100u64)
     long_reason.reason = ap_t_repeat(97u8, AP_MAX_REASON + 1u64)
     assert (try { let _ = ap_deny_encode(long_reason)?; false } catch { e => e == SyncError.TooLarge })
+
+    // HPKE seal/open round-trip and domain separation from grant/request.
+    assert AP_DENY_INFO == "deadbolt.v1.cred-deny"
+    let kp = db_crypto.hpke_derive_keypair(ap_t_ikm(0x77u8))?
+    defer db_crypto.wipe_bytes(mut kp.sk)
+    let (denc, dct) = ap_seal_deny(kp.pk, signed, ap_t_ikm(0x88u8))?
+    assert denc.len() == 32u64
+    let opened = ap_open_deny(kp.sk, denc.view_of(), dct.view_of())?
+    assert ap_t_deny_eq(opened, signed)
+    ap_verify_deny(opened, approver_pk, rid)?
+    let kp_bad = db_crypto.hpke_derive_keypair(ap_t_ikm(0x99u8))?
+    defer db_crypto.wipe_bytes(mut kp_bad.sk)
+    assert (try { let _ = ap_open_deny(kp_bad.sk, denc.view_of(), dct.view_of())?; false } catch { e => e == SyncError.Crypto })
+    let dct_bad = ap_t_flip(dct, 0u64)
+    assert (try { let _ = ap_open_deny(kp.sk, denc.view_of(), dct_bad.view_of())?; false } catch { e => e == SyncError.Crypto })
+    assert (try { let _ = ap_open_grant(kp.sk, denc.view_of(), dct.view_of())?; false } catch { e => e == SyncError.Crypto })
 }
 
 test "ap_match_query_case_insensitive_and_trimmed" {

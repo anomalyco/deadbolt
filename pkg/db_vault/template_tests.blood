@@ -415,4 +415,22 @@ test "tpl_decode_rejections" {
     dup_field.push_byte(1u8)
     dup_field.push_byte(0u8)
     assert tpl_t_dec_code(dup_field.view_of()) == 3u8
+
+    // Oversized string length prefix rejected before taking/allocating slice.
+    let over_id = std.bytes.Bytes.with_capacity(24u64)
+    over_id.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut over_id, 1u64)
+    tpl_t_push_u32(mut over_id, TPL_MAX_ID_LEN + 1u64)
+    let pad: u64 = 0u64
+    while pad < 8u64 { over_id.push_byte(97u8); pad += 1u64 }
+    assert tpl_t_dec_code(over_id.view_of()) == 3u8
+
+    let over_name = std.bytes.Bytes.with_capacity(32u64)
+    over_name.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut over_name, 1u64)
+    tpl_t_push_str(mut over_name, "ok")
+    tpl_t_push_u32(mut over_name, TPL_MAX_NAME_LEN + 1u64)
+    let pad2: u64 = 0u64
+    while pad2 < 8u64 { over_name.push_byte(98u8); pad2 += 1u64 }
+    assert tpl_t_dec_code(over_name.view_of()) == 3u8
 }

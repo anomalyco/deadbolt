@@ -58,10 +58,12 @@ priv fn vr_push_str(mut out: std.bytes.Bytes, s: str) {
 priv fn vr_encode(reg: VrRegistry) -> Vec<u8> fails { CliError } {
     let n: u64 = reg.entries.len()
     if n > VR_MAX_VAULTS { fail .Corrupt }
+    let exact: u64 = 4u64 + 1u64 + 1u64 + 4u64
     let i: u64 = 0u64
     while i < n {
         let e = reg.entries[i]
         if !vr_valid_name(e.name) || !vr_valid_path(e.path) { fail .Corrupt }
+        exact += 4u64 + e.name.len() + 4u64 + e.path.len()
         let j: u64 = 0u64
         while j < i {
             if reg.entries[j].name == e.name { fail .Corrupt }
@@ -72,6 +74,7 @@ priv fn vr_encode(reg: VrRegistry) -> Vec<u8> fails { CliError } {
     let active_has: bool = match reg.active {
         Option.Some { value: act } => {
             if !vr_valid_name(act) { fail .Corrupt }
+            exact += 4u64 + act.len()
             let found: bool = false
             let k: u64 = 0u64
             while k < n {
@@ -83,7 +86,7 @@ priv fn vr_encode(reg: VrRegistry) -> Vec<u8> fails { CliError } {
         }
         Option.None => false,
     }
-    let out = std.bytes.Bytes.with_capacity(VR_MAX_FILE_BYTES)
+    let out = std.bytes.Bytes.with_capacity(exact)
     out.push_bytes(VR_MAGIC)
     out.push_byte(VR_VERSION)
     if active_has {
@@ -208,6 +211,32 @@ priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
     }
 }
 
+priv fn vr_lock_registry(reg_path: str) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    if !vr_valid_path(reg_path) { fail .Usage }
+    vr_ensure_dir(hx_parent_dir(reg_path))?
+    let lock_os = std.path.OsPath.from_str("$reg_path.lock")
+    let prev_st = bt_stat_opt(lock_os.clone())?
+    if prev_st is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) { fail .Io }
+    }
+    let fd = try {
+        std.sys.Fs.open_mode_os(lock_os, std.sys.OpenHow.ReadWriteCreateNoFollow, 384u32)?
+    } catch { err => fail bt_map_io(err) }
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
+        if !(st_fd.kind is std.sys.FileKind.File) { fail .Io }
+        if prev_st is Option.Some { value: st } {
+            if st.inode != 0u64 && st_fd.inode != 0u64
+                && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
+                fail .Io
+            }
+        }
+        try { std.sys.Fs.lock(fd, std.os.FlockMode.Exclusive)? } catch { err => fail bt_map_io(err) }
+    }
+    move fd
+}
+
 /// Validates and atomically persists `reg` to `reg_path`.
 pub fn vr_save(reg_path: str, reg: VrRegistry) needs { std.sys.Fs } fails { CliError } {
     let encoded: Vec<u8> = vr_encode(reg)?
@@ -217,53 +246,68 @@ pub fn vr_save(reg_path: str, reg: VrRegistry) needs { std.sys.Fs } fails { CliE
 
 pub fn vr_add(reg_path: str, name: str, path: str) needs { std.sys.Fs } fails { CliError } {
     if !vr_valid_name(name) || !vr_valid_path(path) { fail .Usage }
-    let reg = vr_load(reg_path)?
-    let i: u64 = 0u64
-    while i < reg.entries.len() {
-        if reg.entries[i].name == name { fail .Exists }
-        i += 1u64
+    let lock_fd = vr_lock_registry(reg_path)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let reg = vr_load(reg_path)?
+        let i: u64 = 0u64
+        while i < reg.entries.len() {
+            if reg.entries[i].name == name { fail .Exists }
+            i += 1u64
+        }
+        if reg.entries.len() >= VR_MAX_VAULTS { fail .Usage }
+        reg.entries.push(VrEntry { name: name.clone(), path: path.clone() })
+        vr_save(reg_path, reg)?
     }
-    if reg.entries.len() >= VR_MAX_VAULTS { fail .Usage }
-    reg.entries.push(VrEntry { name: name.clone(), path: path.clone() })
-    vr_save(reg_path, reg)?
+    vo_unlock_vault(move lock_fd)?
 }
 
 pub fn vr_remove(reg_path: str, name: str) needs { std.sys.Fs } fails { CliError } {
-    let reg = vr_load(reg_path)?
-    let found: bool = false
-    let next: Vec<VrEntry> = Vec.with_capacity<VrEntry>(reg.entries.len())
-    let i: u64 = 0u64
-    while i < reg.entries.len() {
-        let e = reg.entries[i]
-        if e.name == name {
-            found = true
-        } else {
-            next.push(VrEntry { name: e.name, path: e.path })
+    let lock_fd = vr_lock_registry(reg_path)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let reg = vr_load(reg_path)?
+        let found: bool = false
+        let next: Vec<VrEntry> = Vec.with_capacity<VrEntry>(reg.entries.len())
+        let i: u64 = 0u64
+        while i < reg.entries.len() {
+            let e = reg.entries[i]
+            if e.name == name {
+                found = true
+            } else {
+                next.push(VrEntry { name: e.name, path: e.path })
+            }
+            i += 1u64
         }
-        i += 1u64
-    }
-    if !found { fail .NotFound }
-    reg.entries = next
-    match reg.active {
-        Option.Some { value: act } => {
-            if act == name { reg.active = Option.None }
+        if !found { fail .NotFound }
+        reg.entries = next
+        match reg.active {
+            Option.Some { value: act } => {
+                if act == name { reg.active = Option.None }
+            }
+            Option.None => (),
         }
-        Option.None => (),
+        vr_save(reg_path, reg)?
     }
-    vr_save(reg_path, reg)?
+    vo_unlock_vault(move lock_fd)?
 }
 
 pub fn vr_use(reg_path: str, name: str) needs { std.sys.Fs } fails { CliError } {
-    let reg = vr_load(reg_path)?
-    let found: bool = false
-    let i: u64 = 0u64
-    while i < reg.entries.len() {
-        if reg.entries[i].name == name { found = true }
-        i += 1u64
+    let lock_fd = vr_lock_registry(reg_path)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let reg = vr_load(reg_path)?
+        let found: bool = false
+        let i: u64 = 0u64
+        while i < reg.entries.len() {
+            if reg.entries[i].name == name { found = true }
+            i += 1u64
+        }
+        if !found { fail .NotFound }
+        reg.active = Option.Some { value: name.clone() }
+        vr_save(reg_path, reg)?
     }
-    if !found { fail .NotFound }
-    reg.active = Option.Some { value: name.clone() }
-    vr_save(reg_path, reg)?
+    vo_unlock_vault(move lock_fd)?
 }
 
 pub fn vr_list(reg_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
@@ -288,40 +332,33 @@ pub fn vr_list(reg_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliErr
     hx_write_out(out)?
 }
 
-pub fn vr_default_path() -> str needs { std.sys.Env } {
+pub fn vr_default_path() -> str needs { std.sys.Env } fails { CliError } {
     if std.sys.Env.var("DEADBOLT_REGISTRY") is Option.Some { value } && value.len() > 0u64 {
         return value.clone()
     }
     if std.sys.Env.var("HOME") is Option.Some { value } && value.len() > 0u64 {
         return hx_join_path(value, ".config/deadbolt/vaults.dbv")
     }
-    "vaults.dbv"
+    fail .NotFound
 }
 
-pub fn vr_resolve_vault(flag_opt: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn vr_resolve_vault(flag_opt: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { CliError } {
     if flag_opt is Option.Some { value } && value.len() > 0u64 {
         return value.clone()
     }
     if std.sys.Env.var("DEADBOLT_VAULT") is Option.Some { value } && value.len() > 0u64 {
         return value.clone()
     }
-    let reg_opt: Option<VrRegistry> = try {
-        Option.Some { value: vr_load(vr_default_path())? }
+    let reg_path_opt: Option<str> = try {
+        Option.Some { value: vr_default_path()? }
     } catch {
-        err => match err {
-            CliError.Usage
-                | CliError.Auth
-                | CliError.NotFound
-                | CliError.Exists
-                | CliError.Corrupt
-                | CliError.Io
-                | CliError.Crypto
-                | CliError.Vault
-                | CliError.Store
-                | CliError.Broker
-                | CliError.Net
-                | CliError.Timeout => Option.None,
-        }
+        err => if err == CliError.NotFound { Option.None } else { fail err }
+    }
+    let Option.Some { value: reg_path } = reg_path_opt else { return "." }
+    let reg_opt: Option<VrRegistry> = try {
+        Option.Some { value: vr_load(reg_path)? }
+    } catch {
+        err => if err == CliError.NotFound { Option.None } else { fail err }
     }
     let Option.Some { value: reg } = reg_opt else { return "." }
     match reg.active {
@@ -359,7 +396,7 @@ pub fn vr_cli(
         }
         i += 1u64
     }
-    let reg_path: str = vr_default_path()
+    let reg_path: str = vr_default_path()?
     if sub == "list" {
         if pos.len() != 0u64 { fail .Usage }
         vr_list(reg_path)?

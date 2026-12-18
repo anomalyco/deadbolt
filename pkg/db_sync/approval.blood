@@ -9,6 +9,8 @@ namespace db_sync;
 pub const AP_VERSION: u8 = 1u8
 /// Maximum request/grant TTL in seconds (5 minutes).
 pub const AP_MAX_TTL_SECS: u64 = 300u64
+/// Allowed forward clock skew in seconds for request/grant timestamps.
+pub const AP_CLOCK_SKEW_SECS: u64 = 60u64
 /// Maximum UTF-8 byte length of `CredRequest.query`.
 pub const AP_MAX_QUERY: u64 = 256u64
 /// Maximum UTF-8 byte length of `CredRequest.reason` or `CredDeny.reason`.
@@ -26,6 +28,8 @@ pub const AP_MAX_TITLE: u64 = 256u64
 pub const AP_REQ_INFO: str = "deadbolt.v1.cred-req-hpke"
 /// HPKE Base `info` string for sealing `CredGrant` to a requester's ephemeral key.
 pub const AP_GRANT_INFO: str = "deadbolt.v1.cred-grant-hpke"
+/// HPKE Base `info` string for sealing `CredDeny` to a requester's ephemeral key.
+pub const AP_DENY_INFO: str = "deadbolt.v1.cred-deny"
 /// BLAKE3 derive-key domain for `CredRequest` Ed25519 signature digest.
 pub const AP_REQ_SIG_DOMAIN: str = "deadbolt.v1.cred-req-sig"
 /// BLAKE3 derive-key domain for `CredGrant` Ed25519 signature digest.
@@ -113,14 +117,21 @@ priv fn ap_str_to_vec(s: str) -> Vec<u8> {
     out.into_vec()
 }
 
+priv fn ap_sat_add(a: u64, b: u64) -> u64 {
+    let max: u64 = 18_446_744_073_709_551_615u64
+    if a > max - b { max } else { a + b }
+}
+
 priv fn ap_request_unsigned(req: CredRequest) -> Vec<u8> fails { SyncError } {
     if req.version != AP_VERSION { fail .InvalidParam }
     if req.query.len() > AP_MAX_QUERY || req.reason.len() > AP_MAX_REASON {
         fail .TooLarge
     }
-    let cap: u64 = 1u64 + 16u64 + 32u64 + 32u64 + 32u64 + 32u64 + 1u64 + 16u64
-        + 4u64 + req.query.len() + 4u64 + req.reason.len() + 8u64 + 8u64 + 64u64
+    let item_len: u64 = if req.item_id is Option.Some { .. } { 16u64 } else { 0u64 }
+    let cap: u64 = 1u64 + 16u64 + 32u64 + 32u64 + 32u64 + 32u64 + 1u64 + item_len
+        + 4u64 + req.query.len() + 4u64 + req.reason.len() + 8u64 + 8u64
     let out = std.bytes.Bytes.with_capacity(cap)
+    errdefer out.zeroize()
     out.push_byte(req.version)
     out.push_bytes(req.req_id)
     out.push_bytes(req.vault_id.bytes)
@@ -145,16 +156,18 @@ priv fn ap_grant_unsigned(grant: CredGrant) -> Vec<u8> fails { SyncError } {
     if grant.version != AP_VERSION { fail .InvalidParam }
     if grant.title.len() > AP_MAX_TITLE { fail .TooLarge }
     if grant.fields.len() > AP_MAX_FIELDS { fail .TooLarge }
+    let cap: u64 = 1u64 + 16u64 + 32u64 + 32u64 + 16u64 + 4u64 + grant.title.len()
+        + 4u64 + 8u64 + 8u64
     let i: u64 = 0u64
     while i < grant.fields.len() {
         let f = grant.fields[i]
         if f.name.len() > AP_MAX_FIELD_NAME { fail .TooLarge }
         if f.value.len() > AP_MAX_FIELD_VALUE { fail .TooLarge }
+        cap += 4u64 + f.name.len() + 4u64 + f.value.len()
         i += 1u64
     }
-    let cap: u64 = 1u64 + 16u64 + 32u64 + 32u64 + 16u64 + 4u64 + grant.title.len()
-        + 4u64 + 8u64 + 8u64 + 64u64
     let out = std.bytes.Bytes.with_capacity(cap)
+    errdefer out.zeroize()
     out.push_byte(grant.version)
     out.push_bytes(grant.req_id)
     out.push_bytes(grant.vault_id.bytes)
@@ -177,9 +190,9 @@ priv fn ap_grant_unsigned(grant: CredGrant) -> Vec<u8> fails { SyncError } {
 priv fn ap_deny_unsigned(deny: CredDeny) -> Vec<u8> fails { SyncError } {
     if deny.version != AP_VERSION { fail .InvalidParam }
     if deny.reason.len() > AP_MAX_REASON { fail .TooLarge }
-    let cap: u64 = 1u64 + 16u64 + 32u64 + 32u64 + 4u64 + deny.reason.len()
-        + 8u64 + 64u64
+    let cap: u64 = 1u64 + 16u64 + 32u64 + 32u64 + 4u64 + deny.reason.len() + 8u64
     let out = std.bytes.Bytes.with_capacity(cap)
+    errdefer out.zeroize()
     out.push_byte(deny.version)
     out.push_bytes(deny.req_id)
     out.push_bytes(deny.vault_id.bytes)
@@ -310,8 +323,11 @@ priv fn ap_hpke_open(
 
 /// Encodes canonical `CredRequest` (`unsigned_prefix || sig[64]`).
 pub fn ap_request_encode(req: CredRequest) -> Vec<u8> fails { SyncError } {
-    let out = std.bytes.Bytes.with_capacity(256u64)
-    out.push_bytes(ap_request_unsigned(req)?)
+    let unsigned = ap_request_unsigned(req)?
+    let uv: [u8] = unsigned.view_of_mut()
+    defer db_crypto.wipe_bytes(mut uv)
+    let out = std.bytes.Bytes.with_capacity(uv.len() + 64u64)
+    out.push_bytes(uv)
     out.push_bytes(req.sig)
     out.into_vec()
 }
@@ -402,6 +418,11 @@ pub fn ap_verify_request(
     if req.expires_at <= req.created_at || req.expires_at - req.created_at > AP_MAX_TTL_SECS {
         fail .InvalidParam
     }
+    let max_created: u64 = ap_sat_add(now_secs, AP_CLOCK_SKEW_SECS)
+    let max_expires: u64 = ap_sat_add(ap_sat_add(now_secs, AP_MAX_TTL_SECS), AP_CLOCK_SKEW_SECS)
+    if req.created_at > max_created || req.expires_at > max_expires {
+        fail .InvalidParam
+    }
     if now_secs >= req.expires_at { fail .Expired }
     let unsigned = ap_request_unsigned(req)?
     let uv: [u8] = unsigned.view_of_mut()
@@ -413,8 +434,11 @@ pub fn ap_verify_request(
 
 /// Encodes canonical `CredGrant` (`unsigned_prefix || sig[64]`).
 pub fn ap_grant_encode(grant: CredGrant) -> Vec<u8> fails { SyncError } {
-    let out = std.bytes.Bytes.with_capacity(256u64)
-    out.push_bytes(ap_grant_unsigned(grant)?)
+    let unsigned = ap_grant_unsigned(grant)?
+    let uv: [u8] = unsigned.view_of_mut()
+    defer db_crypto.wipe_bytes(mut uv)
+    let out = std.bytes.Bytes.with_capacity(uv.len() + 64u64)
+    out.push_bytes(uv)
     out.push_bytes(grant.sig)
     out.into_vec()
 }
@@ -514,6 +538,9 @@ pub fn ap_verify_grant(
     if grant.expires_at <= grant.issued_at || grant.expires_at - grant.issued_at > AP_MAX_TTL_SECS {
         fail .InvalidParam
     }
+    if grant.issued_at > ap_sat_add(now_secs, AP_CLOCK_SKEW_SECS) {
+        fail .InvalidParam
+    }
     if now_secs >= grant.expires_at { fail .Expired }
     let unsigned = ap_grant_unsigned(grant)?
     let uv: [u8] = unsigned.view_of_mut()
@@ -525,8 +552,11 @@ pub fn ap_verify_grant(
 
 /// Encodes canonical `CredDeny` (`unsigned_prefix || sig[64]`).
 pub fn ap_deny_encode(deny: CredDeny) -> Vec<u8> fails { SyncError } {
-    let out = std.bytes.Bytes.with_capacity(128u64)
-    out.push_bytes(ap_deny_unsigned(deny)?)
+    let unsigned = ap_deny_unsigned(deny)?
+    let uv: [u8] = unsigned.view_of_mut()
+    defer db_crypto.wipe_bytes(mut uv)
+    let out = std.bytes.Bytes.with_capacity(uv.len() + 64u64)
+    out.push_bytes(uv)
     out.push_bytes(deny.sig)
     out.into_vec()
 }
@@ -552,6 +582,30 @@ pub fn ap_deny_decode(buf: [u8]) -> CredDeny fails { SyncError } {
         issued_at: issued_at,
         sig: sig,
     }
+}
+
+/// HPKE-seals `ap_deny_encode(deny)` to `req_eph_pk` with `info = AP_DENY_INFO`.
+pub fn ap_seal_deny(
+    req_eph_pk: [u8; 32],
+    deny: CredDeny,
+    ikm: [u8],
+) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+    let plain = ap_deny_encode(deny)?
+    let pv: [u8] = plain.view_of_mut()
+    defer db_crypto.wipe_bytes(mut pv)
+    ap_hpke_seal(req_eph_pk, AP_DENY_INFO, pv, ikm)?
+}
+
+/// HPKE-opens `(enc, ct)` with `req_eph_sk` and decodes `CredDeny`, wiping plaintext.
+pub fn ap_open_deny(
+    req_eph_sk: [u8; 32],
+    enc: [u8],
+    ct: [u8],
+) -> CredDeny fails { SyncError } {
+    let pt = ap_hpke_open(req_eph_sk, AP_DENY_INFO, enc, ct)?
+    let pv: [u8] = pt.view_of_mut()
+    defer db_crypto.wipe_bytes(mut pv)
+    ap_deny_decode(pv)?
 }
 
 /// Sets `deny.sig` using `ed25519_sign(approver_ed_sk, blake3_derive_key(AP_DENY_SIG_DOMAIN, unsigned))`.
@@ -637,11 +691,8 @@ pub fn ap_match_query(
 priv fn ap_wipe_field_values(mut fields: Vec<CredGrantField>) {
     let i: u64 = 0u64
     while i < fields.len() {
-        let j: u64 = 0u64
-        while j < fields[i].value.len() {
-            fields[i].value[j] = 0u8.black_box()
-            j += 1u64
-        }
+        let fv: [u8] = fields[i].value.view_of_mut()
+        db_crypto.wipe_bytes(mut fv)
         i += 1u64
     }
 }

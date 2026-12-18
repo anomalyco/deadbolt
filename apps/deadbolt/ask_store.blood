@@ -1,0 +1,627 @@
+/// TOFU requester pin store (`ask-pins.dbv`), bounded replay cache (`ask-seen.dbv`),
+/// active-member checks, and ACKed chunked `CredGrant` framing/transport (prefix `aks_`).
+/// All files are written atomically with mode `0o600` under `vo_lock_vault`.
+namespace deadbolt;
+
+/// Filename of the `0o600` TOFU requester key pin store inside a vault directory.
+pub const AKS_PINS_FILE: str = "ask-pins.dbv"
+/// Filename of the `0o600` bounded approval replay cache inside a vault directory.
+pub const AKS_SEEN_FILE: str = "ask-seen.dbv"
+/// Maximum pinned `(requester_device_id, ask_pk)` entries in `ask-pins.dbv`.
+pub const AKS_MAX_PINS: u64 = 256u64
+/// Maximum unexpired `(vault_id, req_id, expires_at)` entries in `ask-seen.dbv`.
+pub const AKS_MAX_SEEN: u64 = 256u64
+/// Maximum payload bytes per `NC_TAG_CRED_GRANT` chunk (`23 + 1077 = 1100 B` UDP max).
+pub const AKS_GRANT_CHUNK_DATA: u64 = 1077u64
+/// Maximum chunks permitted for one `CredGrant`.
+pub const AKS_GRANT_MAX_CHUNKS: u64 = 256u64
+
+priv const aks_pins_magic: [u8; 4] = [0x44u8, 0x42u8, 0x41u8, 0x50u8] // "DBAP"
+priv const aks_seen_magic: [u8; 4] = [0x44u8, 0x42u8, 0x41u8, 0x53u8] // "DBAS"
+priv const aks_store_ver: u8 = 1u8
+priv const aks_pin_entry_len: u64 = 64u64
+priv const aks_seen_entry_len: u64 = 56u64
+priv const aks_grant_hdr_len: u64 = 23u64
+priv const aks_ack_len: u64 = 19u64
+priv const aks_asm_stale_ms: u64 = 1_000u64
+
+@derive(Copy, Eq)
+priv enum aks_PinStatus {
+    Unpinned,
+    PinnedMatch,
+    PinnedMismatch,
+}
+
+@derive(Copy)
+priv struct aks_Pin {
+    device_id: db_vault.DeviceId,
+    ask_pk: [u8; 32],
+}
+
+@derive(Copy)
+priv struct aks_Seen {
+    vault_id: db_vault.VaultId,
+    req_id: [u8; 16],
+    expires_at: u64,
+}
+
+priv struct aks_GrantChunk {
+    req_id: [u8; 16],
+    idx: u64,
+    total: u64,
+    enc_len: u64,
+    data: Vec<u8>,
+}
+
+priv struct aks_GrantAsm {
+    total: u64,
+    enc_len: u64,
+    have: u64,
+    present: Vec<bool>,
+    chunks: Vec<Vec<u8>>,
+    started_ms: u64,
+}
+
+priv fn aks_is_active_member(members: [db_vault.DeviceRecord], dev_id: db_vault.DeviceId) -> bool {
+    let i: u64 = 0u64
+    while i < members.len() {
+        let m = members[i]
+        if db_crypto.ct_eq(m.device_id.bytes, dev_id.bytes) {
+            return m.active && m.role != db_vault.MemberRole.RecoveryRoot
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn aks_push_u16_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8())
+    out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+}
+
+priv fn aks_read_u16_le(src: [u8], at: u64) -> u64 {
+    src[at].to_u64() | (src[at + 1u64].to_u64() << 8u64)
+}
+
+priv fn aks_pins_path(sh: db_store.StoreHandle) -> str { hx_join_path(sh.root, AKS_PINS_FILE) }
+priv fn aks_seen_path(sh: db_store.StoreHandle) -> str { hx_join_path(sh.root, AKS_SEEN_FILE) }
+
+priv fn aks_load_pins_locked(sh: db_store.StoreHandle) -> Vec<aks_Pin> needs { std.sys.Fs } fails { CliError } {
+    let max_bytes: u64 = 9u64 + AKS_MAX_PINS * aks_pin_entry_len
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(aks_pins_path(sh), max_bytes)? }
+    } catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
+    let Option.Some { value: raw } = raw_opt else { return [] }
+    let b: [u8] = raw.view_of()
+    if b.len() < 9u64 || !db_crypto.ct_eq(b[0..4], aks_pins_magic) || b[4] != aks_store_ver {
+        fail .Corrupt
+    }
+    let count: u64 = hx_read_u32_le(b, 5u64)?.to_u64()
+    if count > AKS_MAX_PINS || b.len() != 9u64 + count * aks_pin_entry_len { fail .Corrupt }
+    let out: Vec<aks_Pin> = Vec.with_capacity<aks_Pin>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let off: u64 = 9u64 + i * aks_pin_entry_len
+        let did = db_vault.DeviceId { bytes: hx_copy_32(b, off) }
+        let pk = hx_copy_32(b, off + 32u64)
+        let j: u64 = 0u64
+        while j < out.len() {
+            if db_crypto.ct_eq(out[j].device_id.bytes, did.bytes) { fail .Corrupt }
+            j += 1u64
+        }
+        out.push(aks_Pin { device_id: did, ask_pk: pk })
+        i += 1u64
+    }
+    out
+}
+
+priv fn aks_save_pins_locked(sh: db_store.StoreHandle, pins: [aks_Pin]) needs { std.sys.Fs } fails { CliError } {
+    if pins.len() > AKS_MAX_PINS { fail .Store }
+    let out = std.bytes.Bytes.with_capacity(9u64 + pins.len() * aks_pin_entry_len)
+    out.push_bytes(aks_pins_magic)
+    out.push_byte(aks_store_ver)
+    hx_push_u32_le(mut out, pins.len().to_u32())
+    let i: u64 = 0u64
+    while i < pins.len() {
+        out.push_bytes(pins[i].device_id.bytes)
+        out.push_bytes(pins[i].ask_pk)
+        i += 1u64
+    }
+    let vec: Vec<u8> = out.into_vec()
+    bt_write_file_atomic_replace(aks_pins_path(sh), vec.view_of())?
+}
+
+priv fn aks_find_pin(pins: [aks_Pin], dev_id: db_vault.DeviceId, ask_pk: [u8; 32]) -> aks_PinStatus {
+    let i: u64 = 0u64
+    while i < pins.len() {
+        if db_crypto.ct_eq(pins[i].device_id.bytes, dev_id.bytes) {
+            if db_crypto.ct_eq(pins[i].ask_pk, ask_pk) {
+                return aks_PinStatus.PinnedMatch
+            }
+            return aks_PinStatus.PinnedMismatch
+        }
+        i += 1u64
+    }
+    aks_PinStatus.Unpinned
+}
+
+priv fn aks_load_seen_pruned_locked(
+    sh: db_store.StoreHandle,
+    now_secs: u64,
+) -> Vec<aks_Seen> needs { std.sys.Fs } fails { CliError } {
+    let max_bytes: u64 = 9u64 + AKS_MAX_SEEN * aks_seen_entry_len
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(aks_seen_path(sh), max_bytes)? }
+    } catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
+    let Option.Some { value: raw } = raw_opt else { return [] }
+    let b: [u8] = raw.view_of()
+    if b.len() < 9u64 || !db_crypto.ct_eq(b[0..4], aks_seen_magic) || b[4] != aks_store_ver {
+        fail .Corrupt
+    }
+    let count: u64 = hx_read_u32_le(b, 5u64)?.to_u64()
+    if count > AKS_MAX_SEEN || b.len() != 9u64 + count * aks_seen_entry_len { fail .Corrupt }
+    let out: Vec<aks_Seen> = Vec.with_capacity<aks_Seen>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let off: u64 = 9u64 + i * aks_seen_entry_len
+        let vid = db_vault.VaultId { bytes: hx_copy_32(b, off) }
+        let rid = hx_copy_16(b, off + 32u64)
+        let exp = hx_read_u64_le(b, off + 48u64)?
+        if exp > now_secs {
+            out.push(aks_Seen { vault_id: vid, req_id: rid, expires_at: exp })
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn aks_save_seen_locked(sh: db_store.StoreHandle, seen: [aks_Seen]) needs { std.sys.Fs } fails { CliError } {
+    if seen.len() > AKS_MAX_SEEN { fail .Store }
+    let out = std.bytes.Bytes.with_capacity(9u64 + seen.len() * aks_seen_entry_len)
+    out.push_bytes(aks_seen_magic)
+    out.push_byte(aks_store_ver)
+    hx_push_u32_le(mut out, seen.len().to_u32())
+    let i: u64 = 0u64
+    while i < seen.len() {
+        out.push_bytes(seen[i].vault_id.bytes)
+        out.push_bytes(seen[i].req_id)
+        hx_push_u64_le(mut out, seen[i].expires_at)
+        i += 1u64
+    }
+    let vec: Vec<u8> = out.into_vec()
+    bt_write_file_atomic_replace(aks_seen_path(sh), vec.view_of())?
+}
+
+priv fn aks_has_seen(seen: [aks_Seen], vault_id: db_vault.VaultId, req_id: [u8; 16]) -> bool {
+    let i: u64 = 0u64
+    while i < seen.len() {
+        if db_crypto.ct_eq(seen[i].vault_id.bytes, vault_id.bytes)
+            && db_crypto.ct_eq(seen[i].req_id, req_id) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Checks `(vault_id, req_id)` replay and TOFU `ask_pk` status under `vo_lock_vault`.
+priv fn aks_preflight_request(
+    sh: db_store.StoreHandle,
+    vault_id: db_vault.VaultId,
+    req_id: [u8; 16],
+    req_dev_id: db_vault.DeviceId,
+    ask_pk: [u8; 32],
+    now_secs: u64,
+) -> aks_PinStatus needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let lock_fd = vo_lock_vault(sh)?
+    let status: aks_PinStatus = aks_PinStatus.Unpinned
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let seen = aks_load_seen_pruned_locked(sh, now_secs)?
+        if aks_has_seen(seen.view_of(), vault_id, req_id) {
+            std.sys.Stdio.eprintln("rejected: replayed request id")
+            fail .Auth
+        }
+        let pins = aks_load_pins_locked(sh)?
+        status = aks_find_pin(pins.view_of(), req_dev_id, ask_pk)
+    }
+    vo_unlock_vault(move lock_fd)?
+    status
+}
+
+/// Atomically records `(vault_id, req_id, expires_at)` (and optionally pins `ask_pk`)
+/// under `vo_lock_vault`, rejecting duplicates, full caches, or conflicting pins.
+priv fn aks_commit_decision(
+    sh: db_store.StoreHandle,
+    vault_id: db_vault.VaultId,
+    req_id: [u8; 16],
+    expires_at: u64,
+    now_secs: u64,
+    pin_opt: Option<(db_vault.DeviceId, [u8; 32])>,
+) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let seen = aks_load_seen_pruned_locked(sh, now_secs)?
+        if aks_has_seen(seen.view_of(), vault_id, req_id) {
+            std.sys.Stdio.eprintln("rejected: replayed request id")
+            fail .Auth
+        }
+        if seen.len() >= AKS_MAX_SEEN {
+            std.sys.Stdio.eprintln("rejected: replay cache full")
+            fail .Auth
+        }
+        let write_pins: bool = false
+        let pins: Vec<aks_Pin> = []
+        if pin_opt is Option.Some { value: (dev_id, ask_pk) } {
+            pins = aks_load_pins_locked(sh)?
+            let st = aks_find_pin(pins.view_of(), dev_id, ask_pk)
+            if st == aks_PinStatus.PinnedMismatch {
+                std.sys.Stdio.eprintln("rejected: ask_pk mismatch for pinned requester device")
+                fail .Auth
+            }
+            if st == aks_PinStatus.Unpinned {
+                if pins.len() >= AKS_MAX_PINS { fail .Store }
+                pins.push(aks_Pin { device_id: dev_id, ask_pk: ask_pk })
+                write_pins = true
+            }
+        }
+        seen.push(aks_Seen { vault_id: vault_id, req_id: req_id, expires_at: expires_at })
+        aks_save_seen_locked(sh, seen.view_of())?
+        if write_pins {
+            aks_save_pins_locked(sh, pins.view_of())?
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+}
+
+priv fn aks_pack_grant_chunk(
+    req_id: [u8; 16],
+    idx: u64,
+    total: u64,
+    enc_len: u64,
+    data: [u8],
+) -> Vec<u8> fails { CliError } {
+    if total == 0u64 || total > AKS_GRANT_MAX_CHUNKS || idx >= total
+        || enc_len != db_crypto.HPKE_NENC || data.len() == 0u64 || data.len() > AKS_GRANT_CHUNK_DATA {
+        fail .Usage
+    }
+    let out = std.bytes.Bytes.with_capacity(aks_grant_hdr_len + data.len())
+    out.push_byte(NC_TAG_CRED_GRANT)
+    out.push_bytes(req_id)
+    aks_push_u16_le(mut out, idx)
+    aks_push_u16_le(mut out, total)
+    aks_push_u16_le(mut out, enc_len)
+    out.push_bytes(data)
+    out.into_vec()
+}
+
+priv fn aks_unpack_grant_chunk(pkt: [u8]) -> aks_GrantChunk fails { CliError } {
+    if pkt.len() <= aks_grant_hdr_len || pkt[0u64] != NC_TAG_CRED_GRANT { fail .Corrupt }
+    let req_id = hx_copy_16(pkt, 1u64)
+    let idx = aks_read_u16_le(pkt, 17u64)
+    let total = aks_read_u16_le(pkt, 19u64)
+    let enc_len = aks_read_u16_le(pkt, 21u64)
+    let dlen = pkt.len() - aks_grant_hdr_len
+    if total == 0u64 || total > AKS_GRANT_MAX_CHUNKS || idx >= total
+        || enc_len != db_crypto.HPKE_NENC || dlen == 0u64 || dlen > AKS_GRANT_CHUNK_DATA {
+        fail .Corrupt
+    }
+    aks_GrantChunk {
+        req_id: req_id,
+        idx: idx,
+        total: total,
+        enc_len: enc_len,
+        data: std.slice.to_vec(pkt[aks_grant_hdr_len..pkt.len()]),
+    }
+}
+
+priv fn aks_pack_ack(req_id: [u8; 16], idx: u64) -> [u8; 19] {
+    let out: [u8; 19] = [0u8; 19]
+    out[0u64] = NC_TAG_CRED_ACK
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[1u64 + i] = req_id[i]
+        i += 1u64
+    }
+    out[17u64] = (idx & 0xffu64).to_u8()
+    out[18u64] = ((idx >> 8u64) & 0xffu64).to_u8()
+    out
+}
+
+priv fn aks_unpack_ack(pkt: [u8]) -> ([u8; 16], u64) fails { CliError } {
+    if pkt.len() != aks_ack_len || pkt[0u64] != NC_TAG_CRED_ACK { fail .Corrupt }
+    let req_id = hx_copy_16(pkt, 1u64)
+    let idx = aks_read_u16_le(pkt, 17u64)
+    (req_id, idx)
+}
+
+priv fn aks_asm_new() -> aks_GrantAsm {
+    aks_GrantAsm { total: 0u64, enc_len: 0u64, have: 0u64, present: [], chunks: [], started_ms: 0u64 }
+}
+
+priv fn aks_asm_reset(mut asm: aks_GrantAsm) {
+    asm.total = 0u64
+    asm.enc_len = 0u64
+    asm.have = 0u64
+    asm.present = []
+    asm.chunks = []
+    asm.started_ms = 0u64
+}
+
+priv fn aks_asm_push(mut asm: aks_GrantAsm, c: aks_GrantChunk, now_ms: u64) -> bool {
+    if asm.total == 0u64 || (asm.total != c.total && nc_expired(now_ms, asm.started_ms, aks_asm_stale_ms)) {
+        asm.total = c.total
+        asm.enc_len = c.enc_len
+        asm.have = 0u64
+        asm.present = Vec.with_capacity<bool>(c.total)
+        asm.chunks = Vec.with_capacity<Vec<u8>>(c.total)
+        let i: u64 = 0u64
+        while i < c.total {
+            asm.present.push(false)
+            let empty: Vec<u8> = []
+            asm.chunks.push(empty)
+            i += 1u64
+        }
+        asm.started_ms = now_ms
+    } else if asm.total != c.total {
+        return false
+    }
+    if !asm.present[c.idx] {
+        asm.present[c.idx] = true
+        asm.have += 1u64
+    }
+    asm.chunks[c.idx] = c.data.clone()
+    asm.have == asm.total
+}
+
+priv fn aks_asm_finish(asm: aks_GrantAsm) -> (Vec<u8>, Vec<u8>) fails { CliError } {
+    if asm.total == 0u64 || asm.have != asm.total { fail .Corrupt }
+    let total_len: u64 = 0u64
+    let i: u64 = 0u64
+    while i < asm.total {
+        total_len += asm.chunks[i].len()
+        i += 1u64
+    }
+    if asm.enc_len != db_crypto.HPKE_NENC || total_len < asm.enc_len + db_crypto.HPKE_TAG_LEN {
+        fail .Corrupt
+    }
+    let full = std.bytes.Bytes.with_capacity(total_len)
+    let j: u64 = 0u64
+    while j < asm.total {
+        full.push_bytes(asm.chunks[j].view_of())
+        j += 1u64
+    }
+    let fv: [u8] = full.view_of()
+    let enc = std.slice.to_vec(fv[0u64..asm.enc_len])
+    let ct = std.slice.to_vec(fv[asm.enc_len..fv.len()])
+    (enc, ct)
+}
+
+priv fn aks_send_grant_chunks(
+    fd: std.os.Fd,
+    peer: db_mesh.Endpoint,
+    req_id: [u8; 16],
+    enc: [u8],
+    ct: [u8],
+    deadline: u64,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    if enc.len() != db_crypto.HPKE_NENC || ct.len() < db_crypto.HPKE_TAG_LEN { fail .Usage }
+    let payload_len: u64 = enc.len() + ct.len()
+    let total: u64 = (payload_len + AKS_GRANT_CHUNK_DATA - 1u64) / AKS_GRANT_CHUNK_DATA
+    if total == 0u64 || total > AKS_GRANT_MAX_CHUNKS { fail .Corrupt }
+    let payload = std.bytes.Bytes.with_capacity(payload_len)
+    payload.push_bytes(enc)
+    payload.push_bytes(ct)
+    let pv: [u8] = payload.view_of()
+    let rx = std.bytes.Bytes.new()
+    let idx: u64 = 0u64
+    while idx < total {
+        let start: u64 = idx * AKS_GRANT_CHUNK_DATA
+        let end: u64 = if start + AKS_GRANT_CHUNK_DATA < payload_len {
+            start + AKS_GRANT_CHUNK_DATA
+        } else {
+            payload_len
+        }
+        let pkt = aks_pack_grant_chunk(req_id, idx, total, enc.len(), pv[start..end])?
+        let sent: bool = false
+        let last_send: u64 = 0u64
+        let acked: bool = false
+        while !acked {
+            let now = nc_now_ms()
+            if now >= deadline { fail .Timeout }
+            if !sent || nc_expired(now, last_send, NC_RTO_MS) {
+                nc_send_raw(fd, peer, pkt.view_of())?
+                sent = true
+                last_send = now
+            }
+            if nc_try_recv(fd, mut rx) is Option.Some { value: src } {
+                if nc_valid_src(src) && src == peer {
+                    let ack_res = try { aks_unpack_ack(rx.view_of())? }
+                    if ack_res is Result.Ok { value: (ack_rid, ack_idx) } {
+                        if db_crypto.ct_eq(ack_rid, req_id) && ack_idx == idx {
+                            acked = true
+                        }
+                    }
+                }
+            }
+            if !acked { nc_sleep_tick() }
+        }
+        idx += 1u64
+    }
+}
+priv fn aks_key_from_bytes(move raw: Vec<u8>) -> [u8; 32] fails { CliError } {
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    if buf.len() != 32u64 { fail .Corrupt }
+    hx_copy_32(buf.view_of(), 0u64)
+}
+
+/// Loads `<vault>/ask.key` or atomically creates it (`0o600`, 32-byte Ed25519 seed)
+/// under `vo_lock_vault`. Returns `(seed, created)`.
+priv fn aks_load_or_create_ask_key(
+    vault_dir: str,
+) -> ([u8; 32], bool) needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    if vault_dir.len() == 0u64 { fail .Usage }
+    let sh = vo_store_handle(vault_dir)?
+    let path = hx_join_path(sh.root, AO_ASK_KEY_FILE)
+    if bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. } {
+        let raw = bt_read_file_bounded(path, 32u64)?
+        return (aks_key_from_bytes(move raw)?, false)
+    }
+    let lock_fd = vo_lock_vault(sh)?
+    let seed: [u8; 32] = [0u8; 32]
+    let created: bool = false
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        if bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. } {
+            let raw = bt_read_file_bounded(path, 32u64)?
+            seed = aks_key_from_bytes(move raw)?
+        } else {
+            seed = nc_rand_32()?
+            errdefer db_crypto.wipe_bytes(mut seed)
+            bt_write_file_atomic(path.clone(), seed)?
+            created = true
+        }
+    }
+    errdefer db_crypto.wipe_bytes(mut seed)
+    vo_unlock_vault(move lock_fd)?
+    (seed, created)
+}
+
+priv fn aks_pack_sealed(tag: u8, enc: [u8], ct: [u8]) -> Vec<u8> fails { CliError } {
+    if enc.len() != db_crypto.HPKE_NENC || ct.len() < db_crypto.HPKE_TAG_LEN || enc.len() > 65535u64 {
+        fail .Usage
+    }
+    let out = std.bytes.Bytes.with_capacity(3u64 + enc.len() + ct.len())
+    out.push_byte(tag)
+    aks_push_u16_le(mut out, enc.len())
+    out.push_bytes(enc)
+    out.push_bytes(ct)
+    out.into_vec()
+}
+
+priv fn aks_unpack_sealed(pkt: [u8], want_tag: u8) -> (Vec<u8>, Vec<u8>) fails { CliError } {
+    if pkt.len() < 3u64 || pkt[0u64] != want_tag { fail .Corrupt }
+    let enc_len: u64 = aks_read_u16_le(pkt, 1u64)
+    if enc_len != db_crypto.HPKE_NENC { fail .Corrupt }
+    let ct_start: u64 = 3u64 + enc_len
+    if pkt.len() < ct_start + db_crypto.HPKE_TAG_LEN { fail .Corrupt }
+    let enc: Vec<u8> = std.slice.to_vec(pkt[3u64..ct_start])
+    let ct: Vec<u8> = std.slice.to_vec(pkt[ct_start..pkt.len()])
+    (enc, ct)
+}
+
+priv fn aks_trim_ws(s: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = s.len()
+    while start < end {
+        let b = s.byte(start)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { start += 1u64 } else { break }
+    }
+    while end > start {
+        let b = s.byte(end - 1u64)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { end -= 1u64 } else { break }
+    }
+    let out: str = ""
+    if start < end {
+        let prefix: view str = s[start..end]
+        out.push(prefix)
+    }
+    out
+}
+
+priv fn aks_parse_index(s: str) -> Option<u64> {
+    if s.len() == 0u64 { return Option.None }
+    let val: u64 = 0u64
+    let max: u64 = 18_446_744_073_709_551_615u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 { return Option.None }
+        let d: u64 = (b - 48u8).to_u64()
+        if val > (max - d) / 10u64 { return Option.None }
+        val = val * 10u64 + d
+        i += 1u64
+    }
+    Option.Some { value: val }
+}
+
+priv fn aks_read_line(max_len: u64) -> str needs { std.sys.Stdio } fails { CliError } {
+    let raw = std.bytes.Bytes.with_capacity(max_len + 1u64)
+    errdefer raw.zeroize()
+    let chunk = std.bytes.Bytes.with_capacity(128u64)
+    defer chunk.zeroize()
+    loop {
+        chunk.clear()
+        let n: u64 = try { std.sys.Stdio.read_in(mut chunk)? } catch { _ => fail .Io }
+        if n == 0u64 { break }
+        let cv: [u8] = chunk.view_of()
+        let saw_nl: bool = false
+        let j: u64 = 0u64
+        while j < cv.len() {
+            if cv[j] == 10u8 { saw_nl = true; break }
+            if raw.len() < max_len { raw.push_byte(cv[j]) }
+            j += 1u64
+        }
+        if saw_nl || raw.len() >= max_len { break }
+    }
+    let bytes: Vec<u8> = std.slice.to_vec(raw.view_of())
+    raw.zeroize()
+    hx_vec_to_str(bytes)?
+}
+
+priv fn aks_wipe_fields(mut fields: Vec<db_sync.CredGrantField>) {
+    let i: u64 = 0u64
+    while i < fields.len() {
+        let fv: [u8] = fields[i].value.view_of_mut()
+        db_crypto.wipe_bytes(mut fv)
+        i += 1u64
+    }
+}
+
+priv fn aks_collect_grant_fields(src: [db_vault.SecretField]) -> Vec<db_sync.CredGrantField> fails { CliError } {
+    let fields: Vec<db_sync.CredGrantField> = Vec.with_capacity(src.len())
+    errdefer aks_wipe_fields(mut fields)
+    let i: u64 = 0u64
+    while i < src.len() {
+        if fields.len() >= db_sync.AP_MAX_FIELDS { fail .Corrupt }
+        let name = src[i].name.clone()
+        if name.len() > db_sync.AP_MAX_FIELD_NAME { fail .Corrupt }
+        let mvr = src[i].value
+        let val: Vec<u8> = if mvr.entries.len() == 0u64 { [] }
+        else if mvr.entries.len() == 1u64 { std.slice.to_vec(mvr.entries[0u64].value.view_of()) }
+        else { fail .Vault }
+        if val.len() > db_sync.AP_MAX_FIELD_VALUE {
+            let vv: [u8] = val.view_of_mut()
+            db_crypto.wipe_bytes(mut vv)
+            fail .Corrupt
+        }
+        fields.push(db_sync.CredGrantField { name: name, value: val })
+        i += 1u64
+    }
+    fields
+}
+priv fn aks_map_sync(err: db_sync.SyncError) -> CliError {
+    match err {
+        db_sync.SyncError.NotFound => CliError.NotFound,
+        db_sync.SyncError.Unauthorized => CliError.Auth,
+        db_sync.SyncError.Crypto => CliError.Crypto,
+        db_sync.SyncError.Vault => CliError.Vault,
+        db_sync.SyncError.InvalidParam => CliError.Usage,
+        db_sync.SyncError.InvalidFormat => CliError.Corrupt,
+        db_sync.SyncError.TooLarge => CliError.Corrupt,
+        db_sync.SyncError.HashMismatch => CliError.Corrupt,
+        db_sync.SyncError.Replay => CliError.Auth,
+        db_sync.SyncError.QuotaExceeded => CliError.Store,
+        db_sync.SyncError.Expired => CliError.Timeout,
+    }
+}
+
+priv fn aks_decode_item_id_opt(item_hex_opt: Option<str>) -> Option<[u8; 16]> fails { CliError } {
+    if item_hex_opt is Option.Some { value: hex } {
+        Option.Some { value: hx_decode_16(hx_trim_line(hex.clone()))? }
+    } else {
+        Option.None
+    }
+}

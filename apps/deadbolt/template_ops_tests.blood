@@ -196,7 +196,7 @@ test "to_custom_template_roundtrip_and_tamper" {
         assert try { to_delete("/to_rt", "absent")?; false }
             catch { e => e == CliError.NotFound }
         assert try { to_create("/to_rt", "my_card", "Dup", ["x:text"])?; false }
-            catch { e => e == CliError.Usage }
+            catch { e => e == CliError.Exists }
         assert try { to_create("/to_rt", "login", "Collide", ["x:text"])?; false }
             catch { e => e == CliError.Usage }
 

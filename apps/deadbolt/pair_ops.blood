@@ -492,7 +492,7 @@ priv fn po_recv_bundle(
         let now = nc_now_ms()
         if now >= deadline { fail .Timeout }
         if !got_any && (!sent || nc_expired(now, last_send, NC_RTO_MS)) {
-            nc_send_tagged(fd, peer, PO_TAG_M2, m2)?
+            if m2.len() > 0u64 { nc_send_tagged(fd, peer, PO_TAG_M2, m2)? }
             po_send_enc(fd, peer, mut dg, join_req)?
             sent = true; last_send = now
         }

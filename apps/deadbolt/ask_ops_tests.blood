@@ -30,18 +30,20 @@ test "ao_key_file_create_load_and_corrupt" {
         let dir = "/ao_key_test"
         std.sys.Fs.make_dir_all(dir)?
         let path = hx_join_path(dir, AO_ASK_KEY_FILE)
-        let k1 = ao_load_or_create_ask_key(dir)?
+        let (k1, c1) = aks_load_or_create_ask_key(dir)?
+        assert c1
         assert std.sys.Fs.exists(path.clone())?
+        assert std.sys.Fs.exists(hx_join_path(dir, VO_LOCK_FILE))?
         let raw = bt_read_file_bounded(path.clone(), 32u64)?
         assert raw.len() == 32u64
         assert db_crypto.ct_eq(raw.view_of(), k1)
-        let k2 = ao_load_or_create_ask_key(dir)?
-        assert db_crypto.ct_eq(k1, k2)
+        let (k2, c2) = aks_load_or_create_ask_key(dir)?
+        assert !c2 && db_crypto.ct_eq(k1, k2)
 
         bt_write_file_atomic_replace(path.clone(), [1u8, 2u8, 3u8])?
-        assert try { let _ = ao_load_or_create_ask_key(dir)?; false }
+        assert try { let _ = aks_load_or_create_ask_key(dir)?; false }
             catch { e => e == CliError.Corrupt }
-        assert try { let _ = ao_load_or_create_ask_key("")?; false }
+        assert try { let _ = aks_load_or_create_ask_key("")?; false }
             catch { e => e == CliError.Usage }
     }
 }
@@ -49,35 +51,46 @@ test "ao_key_file_create_load_and_corrupt" {
 test "ao_approval_frame_codec" {
     let enc: [u8] = [0x11u8; 32]
     let ct: [u8] = [0x22u8; 20]
-    let pkt = ao_pack_sealed(NC_TAG_CRED_REQ, enc, ct)?
+    let pkt = aks_pack_sealed(NC_TAG_CRED_REQ, enc, ct)?
     assert pkt.len() == 55u64
     assert pkt[0u64] == NC_TAG_CRED_REQ
     assert pkt[1u64] == 32u8 && pkt[2u64] == 0u8
-    let (e, c) = ao_unpack_sealed(pkt.view_of(), NC_TAG_CRED_REQ)?
+    let (e, c) = aks_unpack_sealed(pkt.view_of(), NC_TAG_CRED_REQ)?
     assert db_crypto.ct_eq(e.view_of(), enc)
     assert db_crypto.ct_eq(c.view_of(), ct)
-    assert try { let _ = ao_unpack_sealed(pkt.view_of(), NC_TAG_CRED_GRANT)?; false }
+    assert try { let _ = aks_unpack_sealed(pkt.view_of(), NC_TAG_CRED_DENY)?; false }
         catch { err => err == CliError.Corrupt }
     let cut: [u8] = pkt.view_of()[0u64..50u64]
-    assert try { let _ = ao_unpack_sealed(cut, NC_TAG_CRED_REQ)?; false }
+    assert try { let _ = aks_unpack_sealed(cut, NC_TAG_CRED_REQ)?; false }
         catch { err => err == CliError.Corrupt }
     let mut bad_len = pkt.clone()
     bad_len[1u64] = 31u8
-    assert try { let _ = ao_unpack_sealed(bad_len.view_of(), NC_TAG_CRED_REQ)?; false }
+    assert try { let _ = aks_unpack_sealed(bad_len.view_of(), NC_TAG_CRED_REQ)?; false }
         catch { err => err == CliError.Corrupt }
     let short_enc: [u8] = [0x33u8; 31]
-    assert try { let _ = ao_pack_sealed(NC_TAG_CRED_REQ, short_enc, ct)?; false }
+    assert try { let _ = aks_pack_sealed(NC_TAG_CRED_REQ, short_enc, ct)?; false }
         catch { err => err == CliError.Usage }
 
-    let body: [u8] = [1u8, 2u8, 3u8]
-    let tpkt = ao_pack_tagged(NC_TAG_CRED_DENY, body)?
-    assert tpkt.len() == 4u64 && tpkt[0u64] == NC_TAG_CRED_DENY
-    let got = ao_unpack_tagged(tpkt.view_of(), NC_TAG_CRED_DENY)?
-    assert got.len() == 3u64 && got[0u64] == 1u8 && got[2u64] == 3u8
-    assert try { let _ = ao_unpack_tagged(tpkt.view_of(), NC_TAG_CRED_REQ)?; false }
-        catch { err => err == CliError.Corrupt }
-    let empty_body: [u8] = []
-    assert try { let _ = ao_pack_tagged(NC_TAG_CRED_DENY, empty_body)?; false }
+    // Chunked CredGrant + ACK round-trip (multi-chunk, out-of-order).
+    let rid: [u8; 16] = [0xabu8; 16]
+    let full = std.bytes.Bytes.with_capacity(52u64)
+    full.push_bytes(enc)
+    full.push_bytes(ct)
+    let fv: [u8] = full.view_of()
+    let c0 = aks_pack_grant_chunk(rid, 0u64, 2u64, 32u64, fv[0u64..26u64])?
+    let c1 = aks_pack_grant_chunk(rid, 1u64, 2u64, 32u64, fv[26u64..52u64])?
+    assert c0.len() <= 1100u64 && c1.len() <= 1100u64
+    let asm = aks_asm_new()
+    assert !aks_asm_push(mut asm, aks_unpack_grant_chunk(c1.view_of())?, 10u64)
+    assert aks_asm_push(mut asm, aks_unpack_grant_chunk(c0.view_of())?, 20u64)
+    let (ae, ac) = aks_asm_finish(asm)?
+    assert db_crypto.ct_eq(ae.view_of(), enc) && db_crypto.ct_eq(ac.view_of(), ct)
+    let ack = aks_pack_ack(rid, 1u64)
+    let (arid, aidx) = aks_unpack_ack(ack)?
+    assert db_crypto.ct_eq(arid, rid) && aidx == 1u64
+    assert try { let _ = aks_pack_grant_chunk(rid, 2u64, 2u64, 32u64, fv[0u64..1u64])?; false }
+        catch { err => err == CliError.Usage }
+    assert try { let _ = aks_pack_grant_chunk(rid, 0u64, AKS_GRANT_MAX_CHUNKS + 1u64, 32u64, fv[0u64..1u64])?; false }
         catch { err => err == CliError.Usage }
 }
 
@@ -90,12 +103,12 @@ test "ao_item_matching_and_selection_helpers" {
     assert !ao_item_matches("   ", Option.None, id, "Gmail", "me", "https://mail.example", tags)
     assert ao_item_matches("nothing", Option.Some { value: id }, id, "Other", "me", "https://x.example", tags)
     assert !ao_item_matches("nothing", Option.Some { value: other }, id, "Other", "me", "https://x.example", tags)
-    assert ao_parse_index(" 0 ") is Option.None
-    let trimmed = ao_trim_ws(" 12 \t")
-    let parsed = ao_parse_index(trimmed)
+    assert aks_parse_index(" 0 ") is Option.None
+    let trimmed = aks_trim_ws(" 12 \t")
+    let parsed = aks_parse_index(trimmed)
     if parsed is Option.Some { value: pv } { assert pv == 12u64 } else { assert false }
-    assert ao_parse_index("12a") is Option.None
-    assert ao_trim_ws("  deny me  ") == "deny me"
+    assert aks_parse_index("12a") is Option.None
+    assert aks_trim_ws("  deny me  ") == "deny me"
 }
 
 test "ao_select_approver_skips_recovery_root" {
@@ -170,9 +183,62 @@ test "ao_approve_listen_and_usage_errors" {
         std.sys.SystemSleep,
         std.sys.SystemNet,
     } {
-        assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, 10u64)?; false }
+        assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, Option.None, 10u64)?; false }
             catch { e => e == CliError.Usage }
-        assert try { ao_approve("/ao_missing", "not-an-addr", Option.None, Option.None, 10u64)?; false }
+        assert try { ao_approve("/ao_missing", "not-an-addr", Option.None, Option.None, Option.None, 10u64)?; false }
             catch { e => e == CliError.Usage }
+    }
+}
+
+test "aks_pins_replay_and_active_member_checks" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+    } {
+        std.sys.Fs.make_dir_all("/aks_t")?
+        let sh = vo_store_handle("/aks_t")?
+        let vid = db_vault.VaultId { bytes: [0x11u8; 32] }
+        let dev = db_vault.DeviceId { bytes: [0x22u8; 32] }
+        let rev = db_vault.DeviceId { bytes: [0x33u8; 32] }
+        let members: [db_vault.DeviceRecord] = [
+            db_vault.DeviceRecord {
+                device_id: dev, role: db_vault.MemberRole.Admin,
+                ed_pk: [1u8; 32], kem_lr_pk: [2u8; 32], noise_pk: [3u8; 32], active: true,
+            },
+            db_vault.DeviceRecord {
+                device_id: rev, role: db_vault.MemberRole.Admin,
+                ed_pk: [4u8; 32], kem_lr_pk: [5u8; 32], noise_pk: [6u8; 32], active: false,
+            },
+        ]
+        assert aks_is_active_member(members, dev)
+        assert !aks_is_active_member(members, rev)
+        assert !aks_is_active_member(members, db_vault.DeviceId { bytes: [0x44u8; 32] })
+
+        let pk1: [u8; 32] = [0x55u8; 32]
+        let pk2: [u8; 32] = [0x66u8; 32]
+        let rid1: [u8; 16] = [0x01u8; 16]
+        let rid2: [u8; 16] = [0x02u8; 16]
+        assert aks_preflight_request(sh, vid, rid1, dev, pk1, 100u64)? == aks_PinStatus.Unpinned
+        // Non-interactive pick without --allow-ask-pk fails .Auth when unpinned.
+        assert try { let _ = ao_check_pin_policy(aks_PinStatus.Unpinned, pk1, true, Option.None)?; false }
+            catch { e => e == CliError.Auth }
+        // Succeeds with matching --allow-ask-pk.
+        assert !ao_check_pin_policy(aks_PinStatus.Unpinned, pk1, true, Option.Some { value: pk1 })?
+        // Commit records seen + pin.
+        aks_commit_decision(sh, vid, rid1, 200u64, 100u64, Option.Some { value: (dev, pk1) })?
+        assert std.sys.Fs.exists(hx_join_path("/aks_t", AKS_PINS_FILE))?
+        assert std.sys.Fs.exists(hx_join_path("/aks_t", AKS_SEEN_FILE))?
+        // Duplicate req_id rejected while unexpired.
+        assert try { let _ = aks_preflight_request(sh, vid, rid1, dev, pk1, 150u64)?; false }
+            catch { e => e == CliError.Auth }
+        // Fresh req_id sees PinnedMatch for pk1 and PinnedMismatch for pk2.
+        assert aks_preflight_request(sh, vid, rid2, dev, pk1, 150u64)? == aks_PinStatus.PinnedMatch
+        assert ao_check_pin_policy(aks_PinStatus.PinnedMatch, pk1, true, Option.None)?
+        assert aks_preflight_request(sh, vid, rid2, dev, pk2, 150u64)? == aks_PinStatus.PinnedMismatch
+        assert try { let _ = ao_check_pin_policy(aks_PinStatus.PinnedMismatch, pk2, false, Option.None)?; false }
+            catch { e => e == CliError.Auth }
+        // Expired req_id is pruned on load.
+        assert aks_preflight_request(sh, vid, rid1, dev, pk1, 200u64)? == aks_PinStatus.PinnedMatch
     }
 }

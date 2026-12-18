@@ -76,8 +76,9 @@ priv fn tpl_read_u32_le(mut r: tpl_Reader, src: [u8]) -> u64 fails { VaultError 
         | (src[at + 3u64].to_u64() << 24u64)
 }
 
-priv fn tpl_read_str(mut r: tpl_Reader, src: [u8]) -> str fails { VaultError } {
+priv fn tpl_read_str(mut r: tpl_Reader, src: [u8], max_len: u64) -> str fails { VaultError } {
     let n: u64 = tpl_read_u32_le(mut r, src)?
+    if n > max_len { fail .InvalidFormat }
     let at: u64 = tpl_take(mut r, n)?
     let text: str = try {
         std.text.from_utf8_slice(src[at..at + n])?
@@ -186,7 +187,8 @@ priv fn tpl_check_parts(id: str, name: str, fields: [TemplateFieldSpec]) -> bool
 }
 
 priv fn tpl_is_builtin_id(id: str) -> bool {
-    id == "login" || id == "credit_card" || id == "api_credential" || id == "ssh_key"
+    let bs: Vec<Template> = tpl_builtins()
+    tpl_has_id(bs.view_of(), id)
 }
 
 priv fn tpl_has_id(src: [Template], id: str) -> bool {
@@ -326,8 +328,8 @@ pub fn tpl_encode_list(custom: [Template]) -> Vec<u8> fails { VaultError } {
 }
 
 priv fn tpl_read_template(mut r: tpl_Reader, src: [u8]) -> Template fails { VaultError } {
-    let id: str = tpl_read_str(mut r, src)?
-    let name: str = tpl_read_str(mut r, src)?
+    let id: str = tpl_read_str(mut r, src, TPL_MAX_ID_LEN)?
+    let name: str = tpl_read_str(mut r, src, TPL_MAX_NAME_LEN)?
     let nf: u64 = tpl_read_u32_le(mut r, src)?
     if nf > TPL_MAX_FIELDS {
         fail .InvalidFormat
@@ -338,8 +340,8 @@ priv fn tpl_read_template(mut r: tpl_Reader, src: [u8]) -> Template fails { Vaul
     let fields: Vec<TemplateFieldSpec> = Vec.with_capacity(nf)
     let j: u64 = 0u64
     while j < nf {
-        let fname: str = tpl_read_str(mut r, src)?
-        let flabel: str = tpl_read_str(mut r, src)?
+        let fname: str = tpl_read_str(mut r, src, TPL_MAX_ID_LEN)?
+        let flabel: str = tpl_read_str(mut r, src, TPL_MAX_NAME_LEN)?
         let kind: FieldKind = tpl_parse_kind(tpl_read_u8(mut r, src)?)?
         let required: bool = tpl_read_bool(mut r, src)?
         fields.push(TemplateFieldSpec { name: fname, label: flabel, kind: kind, required: required })

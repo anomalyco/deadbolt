@@ -138,6 +138,14 @@ priv fn to_derive_templates_key(u: UnlockedVault, eid: db_vault.EpochId) -> [u8;
     try { db_crypto.blake3_derive_key(TO_TEMPLATES_KEY_DOMAIN, base)? } catch { _ => fail .Crypto }
 }
 
+priv fn to_templates_aad(vault_id: db_vault.VaultId, eid: db_vault.EpochId) -> std.bytes.Bytes {
+    let aad = std.bytes.Bytes.with_capacity(32u64 + TO_TEMPLATES_KEY_DOMAIN.len() + 32u64)
+    aad.push_bytes(vault_id.bytes)
+    aad.push_str(TO_TEMPLATES_KEY_DOMAIN)
+    aad.push_bytes(eid.bytes)
+    aad
+}
+
 priv fn to_load_custom(u: UnlockedVault, path: str) -> Vec<db_vault.Template> needs { std.sys.Fs } fails { CliError } {
     let raw_opt: Option<Vec<u8>> = try {
         Option.Some { value: bt_read_file_bounded(path, TO_TEMPLATES_MAX_BYTES)? }
@@ -152,7 +160,8 @@ priv fn to_load_custom(u: UnlockedVault, path: str) -> Vec<db_vault.Template> ne
     let ct: [u8] = rv[56u64..rv.len()]
     let key = to_derive_templates_key(u, eid)?
     defer db_crypto.wipe_bytes(mut key)
-    let opened = try { db_crypto.cmt_open(key, nonce, eid.bytes, ct)? } catch { _ => fail .Corrupt }
+    let aad = to_templates_aad(u.bootstrap.vault_id, eid)
+    let opened = try { db_crypto.cmt_open(key, nonce, aad.view_of(), ct)? } catch { _ => fail .Corrupt }
     let plain = std.bytes.Bytes.from_vec(move opened)
     defer plain.zeroize()
     try { db_vault.tpl_decode_list(plain.view_of())? } catch {
@@ -176,7 +185,8 @@ priv fn to_save_custom(
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(24u64)?)
     defer rnd.zeroize()
     let nonce: [u8; 24] = hx_copy_24(rnd.view_of(), 0u64)
-    let ct = try { db_crypto.cmt_seal(key, nonce, eid.bytes, plain.view_of())? }
+    let aad = to_templates_aad(u.bootstrap.vault_id, eid)
+    let ct = try { db_crypto.cmt_seal(key, nonce, aad.view_of(), plain.view_of())? }
     catch { _ => fail .Crypto }
     let out = std.bytes.Bytes.with_capacity(32u64 + 24u64 + ct.len())
     out.push_bytes(eid.bytes)
@@ -261,14 +271,24 @@ pub fn to_create(
     let u: UnlockedVault = io_unlock_env(sh, Option.None)?
     defer vo_wipe_unlocked(mut u)
     let fields = to_parse_field_specs(field_specs)?
-    let path: str = to_templates_path(sh)
-    let custom = to_load_custom(u, path)?
     let t = db_vault.Template { id: id.clone(), name: name.clone(), fields: fields, is_builtin: false }
     try { db_vault.tpl_validate(t)? } catch {
         err => fail to_map_vault_err(err)
     }
-    custom.push(t)
-    to_save_custom(u, path, custom.view_of())?
+    let path: str = to_templates_path(sh)
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let custom = to_load_custom(u, path)?
+        let i: u64 = 0u64
+        while i < custom.len() {
+            if custom[i].id == id { fail .Exists }
+            i += 1u64
+        }
+        custom.push(t)
+        to_save_custom(u, path, custom.view_of())?
+    }
+    vo_unlock_vault(move lock_fd)?
     hx_write_out("created $id\n")?
 }
 
@@ -278,24 +298,29 @@ pub fn to_delete(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.s
     defer vo_wipe_unlocked(mut u)
     if to_is_builtin(id) { fail .Usage }
     let path: str = to_templates_path(sh)
-    let custom = to_load_custom(u, path)?
-    let idx: u64 = custom.len()
-    let i: u64 = 0u64
-    while i < custom.len() {
-        if custom[i].id == id {
-            idx = i
-            break
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let custom = to_load_custom(u, path)?
+        let idx: u64 = custom.len()
+        let i: u64 = 0u64
+        while i < custom.len() {
+            if custom[i].id == id {
+                idx = i
+                break
+            }
+            i += 1u64
         }
-        i += 1u64
+        if idx == custom.len() { fail .NotFound }
+        let next: Vec<db_vault.Template> = Vec.with_capacity<db_vault.Template>(custom.len() - 1u64)
+        let j: u64 = 0u64
+        while j < custom.len() {
+            if j != idx { next.push(custom[j].clone()) }
+            j += 1u64
+        }
+        to_save_custom(u, path, next.view_of())?
     }
-    if idx == custom.len() { fail .NotFound }
-    let next: Vec<db_vault.Template> = Vec.with_capacity<db_vault.Template>(custom.len() - 1u64)
-    let j: u64 = 0u64
-    while j < custom.len() {
-        if j != idx { next.push(custom[j].clone()) }
-        j += 1u64
-    }
-    to_save_custom(u, path, next.view_of())?
+    vo_unlock_vault(move lock_fd)?
     hx_write_out("deleted $id\n")?
 }
 
