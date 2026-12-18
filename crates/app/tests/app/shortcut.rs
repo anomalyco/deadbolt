@@ -3,6 +3,7 @@
 //! Settings' recorder changes, saves and resets it, and headless scripts reach
 //! the panel through it and through the menus' "Open Quick Panel".
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use deadbolt_app::model::{App, VaultPane};
@@ -513,4 +514,18 @@ fn a_panel_start_opens_the_panel_and_the_shortcut_brings_it_back() {
     assert_eq!(up, 1.0);
     let back = card_after(&[FLAG], json!([press(0.1), press(1.0)])).unwrap();
     assert_eq!(back, 1.0);
+}
+
+/// Hyprland binds a portal shortcut by name in its config, so there the
+/// shortcut keeps one name; GNOME, KDE and the rest name it by its chord.
+#[test]
+fn only_hyprland_binds_the_shortcut_by_name() {
+    let by_name = |desktops: Option<&str>| shortcut::binds_by_name(desktops.map(OsStr::new));
+    assert!(by_name(Some("Hyprland")));
+    assert!(by_name(Some("hyprland")));
+    assert!(by_name(Some("Hyprland:wlroots")));
+    assert!(!by_name(Some("GNOME")));
+    assert!(!by_name(Some("ubuntu:GNOME")));
+    assert!(!by_name(Some("KDE")));
+    assert!(!by_name(None));
 }
