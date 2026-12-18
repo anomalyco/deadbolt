@@ -83,9 +83,9 @@ export function findAndFillLogin(doc: DocumentLike, username: string, password: 
   return { filledUsername, filledPassword };
 }
 
-const g = globalThis as { __deadboltContentLoaded?: boolean };
-if (!g.__deadboltContentLoaded && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-  g.__deadboltContentLoaded = true;
+const g = globalThis as Record<string, unknown>;
+if (!g.__deadboltContentInstalled && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+  g.__deadboltContentInstalled = true;
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const msg = message as Partial<FillMessage> | null;
     if (!msg || msg.type !== "deadbolt_fill") return false;

@@ -111,8 +111,39 @@ pub fn uo_gen_cli(args: Vec<str>) needs { std.sys.Random, std.sys.Stdio } fails 
     hx_write_out("$out\n")?
 }
 
-/// Runs `deadbolt totp [--uri OTPAUTH_URI | --secret BASE32] [--algo sha1|sha256] [--digits 6|8] [--period SECS]`.
-pub fn uo_totp_cli(args: Vec<str>) needs { std.sys.Stdio, std.sys.Time } fails { CliError } {
+priv const uo_TOTP_MAX_LINE: u64 = 4160u64
+
+priv fn uo_read_stdin_line(max_len: u64) -> Vec<u8> needs { std.sys.Stdio } fails { CliError } {
+    let raw = std.bytes.Bytes.with_capacity(256u64)
+    defer raw.zeroize()
+    let chunk = std.bytes.Bytes.with_capacity(128u64)
+    defer chunk.zeroize()
+    loop {
+        chunk.clear()
+        let n: u64 = try { std.sys.Stdio.read_in(mut chunk)? } catch { _ => fail .Io }
+        if n == 0u64 { break }
+        let cv: [u8] = chunk.view_of()
+        let saw_nl: bool = false
+        let j: u64 = 0u64
+        while j < cv.len() {
+            if cv[j] == 10u8 { saw_nl = true; break }
+            if raw.len() >= max_len { fail .Usage }
+            raw.push_byte(cv[j])
+            j += 1u64
+        }
+        if saw_nl { break }
+    }
+    let v: [u8] = raw.view_of()
+    let start: u64 = 0u64
+    let end: u64 = v.len()
+    while start < end && (v[start] == 32u8 || v[start] == 9u8 || v[start] == 13u8) { start += 1u64 }
+    while end > start && (v[end - 1u64] == 32u8 || v[end - 1u64] == 9u8 || v[end - 1u64] == 13u8) { end -= 1u64 }
+    std.slice.to_vec(v[start..end])
+}
+
+/// Runs `deadbolt totp [--uri OTPAUTH_URI|- | --secret BASE32|-] [--algo sha1|sha256] [--digits 6|8] [--period SECS]`.
+/// When neither flag is given, reads `DEADBOLT_TOTP_URI` or `DEADBOLT_TOTP_SECRET` (not both).
+pub fn uo_totp_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, std.sys.Time } fails { CliError } {
     let uri_opt: Option<str> = Option.None
     let secret_opt: Option<str> = Option.None
     let algo_opt: Option<db_crypto.TotpAlgo> = Option.None
@@ -144,19 +175,42 @@ pub fn uo_totp_cli(args: Vec<str>) needs { std.sys.Stdio, std.sys.Time } fails {
         }
         i += 1u64
     }
+    let uri_stdin: bool = uri_opt is Option.Some { value } && value == "-"
+    let secret_stdin: bool = secret_opt is Option.Some { value } && value == "-"
+    if uri_opt is Option.None && secret_opt is Option.None {
+        if std.sys.Env.var("DEADBOLT_TOTP_URI") is Option.Some { value } && value.len() > 0u64 {
+            uri_opt = Option.Some { value: value }
+        }
+        if std.sys.Env.var("DEADBOLT_TOTP_SECRET") is Option.Some { value } && value.len() > 0u64 {
+            secret_opt = Option.Some { value: value }
+        }
+    }
     let has_uri: bool = uri_opt is Option.Some { .. }
     let has_secret: bool = secret_opt is Option.Some { .. }
     if has_uri == has_secret { fail .Usage }
     let now: u64 = hx_now_secs()
-    if uri_opt is Option.Some { value: uri } {
-        let spec = try { db_crypto.totp_parse_uri(uri)? } catch { _ => fail .Usage }
+    if uri_opt is Option.Some { value: uri_arg } {
+        let spec: db_crypto.TotpSpec = if uri_stdin {
+            let line: Vec<u8> = uo_read_stdin_line(uo_TOTP_MAX_LINE)?
+            defer db_crypto.wipe_bytes(mut line.view_of_mut())
+            let uri_s: str = try { std.text.from_utf8_slice(line.view_of())? } catch { _ => fail .Usage }
+            try { db_crypto.totp_parse_uri(uri_s)? } catch { _ => fail .Usage }
+        } else {
+            try { db_crypto.totp_parse_uri(uri_arg)? } catch { _ => fail .Usage }
+        }
         defer db_crypto.wipe_bytes(mut spec.secret.view_of_mut())
         let algo = match algo_opt { Option.Some { value } => value, Option.None => spec.algo }
         let digits = match digits_opt { Option.Some { value } => value, Option.None => spec.digits }
         let period = match period_opt { Option.Some { value } => value, Option.None => spec.period }
         hx_write_out(uo_totp_format(spec.secret.view_of(), now, algo, digits, period)?)?
     } else if secret_opt is Option.Some { value: b32 } {
-        let secret: Vec<u8> = try { db_crypto.totp_base32_decode(b32)? } catch { _ => fail .Usage }
+        let secret: Vec<u8> = if secret_stdin {
+            let line: Vec<u8> = uo_read_stdin_line(uo_TOTP_MAX_LINE)?
+            defer db_crypto.wipe_bytes(mut line.view_of_mut())
+            try { db_crypto.totp_base32_decode_bytes(line.view_of())? } catch { _ => fail .Usage }
+        } else {
+            try { db_crypto.totp_base32_decode(b32)? } catch { _ => fail .Usage }
+        }
         defer db_crypto.wipe_bytes(mut secret.view_of_mut())
         let algo = match algo_opt { Option.Some { value } => value, Option.None => db_crypto.TotpAlgo.Sha1 }
         let digits = match digits_opt { Option.Some { value } => value, Option.None => 6u8 }

@@ -151,7 +151,7 @@ pub fn la_err_text(e: CliError) -> str {
         CliError.Auth => "Invalid password or secret key",
         CliError.Usage => "Invalid input",
         CliError.NotFound => "Vault or item not found",
-        CliError.Exists => "Already exists",
+        CliError.Exists => "Conflict: item changed concurrently; reload to retry",
         CliError.Corrupt => "Vault data failed verification",
         CliError.Io => "Filesystem error accessing vault",
         CliError.Crypto => "Cryptographic operation failed",
@@ -309,8 +309,9 @@ pub fn la_add_item(
 }
 
 /// Merges edits into an existing item's MVR detail and appends an encrypted delta.
+/// Fails with `CliError.Exists` if the vault head `seq` differs from `expected_seq`.
 pub fn la_edit_item(
-    sess: LaSession, id_hex: str, title: str, username: str, password: str, url: str, notes: str,
+    sess: LaSession, id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str,
 ) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(la_trim_ws(id_hex))?
@@ -326,6 +327,7 @@ pub fn la_edit_item(
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
         if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+        if head.seq != expected_seq { fail .Exists }
         let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
         defer io_wipe_detail(mut detail)
         let did = u.bootstrap.device_id
@@ -334,9 +336,19 @@ pub fn la_edit_item(
         la_set_field(mut detail, did, "url", url)?
         la_update_mvr(mut detail.notes, did, notes)?
 
-        let origins: Vec<str> = []
-        if url.len() > 0u64 { origins.push(url.clone()) }
         let prev_ov = replay.slots[idx].overview
+        let origins: Vec<str> = []
+        let first_prev: str = if prev_ov.origins.len() > 0u64 { prev_ov.origins[0u64] } else { "" }
+        if url == first_prev {
+            for oi in 0..prev_ov.origins.len() { origins.push(prev_ov.origins[oi].clone()) }
+        } else {
+            if url.len() > 0u64 { origins.push(url.clone()) }
+            let oi: u64 = 1u64
+            while oi < prev_ov.origins.len() {
+                if prev_ov.origins[oi] != url { origins.push(prev_ov.origins[oi].clone()) }
+                oi += 1u64
+            }
+        }
         let updated_ov = db_vault.ItemOverview {
             item_id: item_id, kind: prev_ov.kind, title: title.clone(),
             subtitle: username.clone(), origins: origins, favorite: prev_ov.favorite,

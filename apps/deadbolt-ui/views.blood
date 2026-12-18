@@ -309,8 +309,15 @@ priv fn dui_draw_devices(s: AppState, mut v: ui.slab.View<Msg>) {
     v.style(ui.slab.Style { tone: .Base, pad: ui.slab.Insets.all(24.0), clip_children: true })
     let hdr = v.aligned("hdr", .Fill, .Fixed(36.0), 10.0, .Center)
     dui_lbl(mut v, "t", "Devices", .Fill, 26.0, 20.0, ui.FACE_SEMIBOLD, .Title)
-    dui_accent_btn(mut v, "add", "+ Add Device", .Fixed(126.0), 34.0, 12.5, Msg.OpenModal { modal: Modal.AddDevice })
+    if s.is_demo {
+        dui_accent_btn(mut v, "add", "+ Add Device", .Fixed(126.0), 34.0, 12.5, Msg.OpenModal { modal: Modal.AddDevice })
+    } else {
+        dui_lbl(mut v, "pair_hint", "Pair via CLI: deadbolt pair host --code", .Hug, 18.0, 12.0, ui.FACE_MONO, .Quiet)
+    }
     v.end(move hdr)
+    if !s.is_demo {
+        dui_lbl(mut v, "revoke_hint", "Revoke via CLI: deadbolt revoke <id>", .Fill, 18.0, 11.5, ui.FACE_REGULAR, .Quiet)
+    }
 
     let sc = v.scroll("dev_list", .Fill, .Fill, 8.0)
     for i in 0..s.devices.len() {
@@ -329,7 +336,7 @@ priv fn dui_draw_devices(s: AppState, mut v: ui.slab.View<Msg>) {
         dui_pill(mut v, "role", d.role, 104.0, dui_border(), .Quiet)
         if d.active { dui_pill(mut v, "st", "Active", 72.0, dui_ok_bg(), .Ok) }
         else { dui_pill(mut v, "st", "Revoked", 72.0, dui_danger_bg(), .Danger) }
-        if d.active && !d.is_current {
+        if s.is_demo && d.active && !d.is_current {
             dui_btn(mut v, "rev", "Revoke", .Fixed(72.0), 28.0, 12.0, dui_danger_bg(), .Danger, Msg.RevokeDevice { idx: i })
         } else {
             v.spacer("rev_sp", .Fixed(72.0), .Fixed(28.0))
@@ -413,6 +420,9 @@ priv fn dui_draw_item_form(s: AppState, mut v: ui.slab.View<Msg>, heading: str, 
     dui_styled_field(mut v, "nu", "Username", s.new_user, dui_on_new_user)
     dui_styled_field(mut v, "np", "Password", s.new_pass, dui_on_new_pass)
     dui_styled_field(mut v, "nl", "URL", s.new_url, dui_on_new_url)
+    if s.modal_error.len() > 0u64 {
+        dui_banner(mut v, "merr", s.modal_error, dui_danger_bg(), .Danger)
+    }
     let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
     v.spacer("as", .Fill, .Fixed(1.0))
     dui_btn(mut v, "cancel", "Cancel", .Fixed(88.0), 36.0, 12.5, dui_border(), .Text, Msg.CloseModal)
@@ -439,19 +449,25 @@ pub fn dui_draw_modal(s: AppState, mut v: ui.slab.View<Msg>) {
     match s.modal {
         Modal.AddDevice => {
             dui_lbl(mut v, "t", "Add Device", .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
-            ui_kit.segments(mut v, "mode", ["QR Code", "5-Word Code"], if s.pair_tab_code { 1u64 } else { 0u64 }, 240.0, dui_on_pair_seg)
-            let code_box = v.col("code_box", .Fill, .Fixed(64.0), 0.0)
-            v.style(ui.slab.Style { tone: .Sunken, radius: 9.0, pad: ui.slab.Insets.all(12.0), clip_children: true })
-            let payload: str = if s.pair_tab_code { s.pair_code_display } else { s.pair_uri_display }
-            dui_lbl(mut v, "code", payload, .Fill, 40.0, 12.0, ui.FACE_MONO, .Text)
-            v.end(move code_box)
-            let sas_row = v.aligned("sas_r", .Fill, .Fixed(28.0), 8.0, .Center)
-            dui_lbl(mut v, "sas_l", "SAS Verification", .Fill, 18.0, 12.0, ui.FACE_REGULAR, .Quiet)
-            dui_pill(mut v, "sas_v", s.pair_sas_display, 96.0, dui_accent_tint(), .Accent)
-            v.end(move sas_row)
+            if s.is_demo {
+                ui_kit.segments(mut v, "mode", ["QR Code", "5-Word Code"], if s.pair_tab_code { 1u64 } else { 0u64 }, 240.0, dui_on_pair_seg)
+                let code_box = v.col("code_box", .Fill, .Fixed(64.0), 0.0)
+                v.style(ui.slab.Style { tone: .Sunken, radius: 9.0, pad: ui.slab.Insets.all(12.0), clip_children: true })
+                let payload: str = if s.pair_tab_code { s.pair_code_display } else { s.pair_uri_display }
+                dui_lbl(mut v, "code", payload, .Fill, 40.0, 12.0, ui.FACE_MONO, .Text)
+                v.end(move code_box)
+                let sas_row = v.aligned("sas_r", .Fill, .Fixed(28.0), 8.0, .Center)
+                dui_lbl(mut v, "sas_l", "SAS Verification", .Fill, 18.0, 12.0, ui.FACE_REGULAR, .Quiet)
+                dui_pill(mut v, "sas_v", s.pair_sas_display, 96.0, dui_accent_tint(), .Accent)
+                v.end(move sas_row)
+            } else {
+                dui_lbl(mut v, "pair_cli", "Pair via CLI: deadbolt pair host --code", .Fill, 22.0, 12.5, ui.FACE_MONO, .Quiet)
+            }
             let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
             v.spacer("as", .Fill, .Fixed(1.0))
-            dui_btn(mut v, "regen", "Regenerate", .Fixed(110.0), 36.0, 12.5, dui_border(), .Text, Msg.GeneratePairCode)
+            if s.is_demo {
+                dui_btn(mut v, "regen", "Regenerate", .Fixed(110.0), 36.0, 12.5, dui_border(), .Text, Msg.GeneratePairCode)
+            }
             dui_accent_btn(mut v, "close", "Close", .Fixed(88.0), 36.0, 12.5, Msg.CloseModal)
             v.end(move acts)
         }

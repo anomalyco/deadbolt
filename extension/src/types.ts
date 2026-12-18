@@ -91,6 +91,7 @@ export interface ApprovalRequestParams {
   requesterDeviceIdHex: string;
   approverKemPkHex: string;
   approverEdPkHex: string;
+  approverDeviceIdHex?: string;
   query: string;
   reason: string;
   peerIdHex: string;
@@ -112,10 +113,10 @@ export interface PairCodeResult {
 }
 
 export interface SyncResult {
-  weWant: string[];
-  peerMissing: string[];
-  done: boolean;
+  weWant: number;
+  peerMissing: number;
   deferredCount: number;
+  transferred: false;
 }
 
 export interface FillMessage {

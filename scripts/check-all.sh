@@ -6,7 +6,14 @@ cd "$ROOT_DIR"
 
 BLOOD="${BLOOD:-blood}"
 
-if [[ ! -d pkg/tls || ! -d pkg/abi ]]; then
+need_sync=0
+for staged_pkg in pkg/tls pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui pkg/ui_kit; do
+    if [[ ! -d "$staged_pkg" ]]; then
+        need_sync=1
+        break
+    fi
+done
+if [[ "$need_sync" -eq 1 ]]; then
     echo "==> staging workspace packages (scripts/sync-blood.sh --all)"
     bash scripts/sync-blood.sh --all
 fi

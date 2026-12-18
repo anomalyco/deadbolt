@@ -538,10 +538,14 @@ test "duit_real_vault_on_disk_round_trip" {
 }
 
 test "duit_parse_args_and_registry_pick_vault" {
-    let (v0, d0) = dui_parse_args(["--demo"])
-    assert d0 && (v0 is .None)
-    let (v1, d1) = dui_parse_args(["--vault", "/tmp/v1"])
-    assert !d1 && (v1 is .Some("/tmp/v1"))
+    assert match dui_parse_args([]) { .Ok((v, d)) => !d && (v is .None), .Err(_) => false }
+    assert match dui_parse_args(["--demo"]) { .Ok((v, d)) => d && (v is .None), .Err(_) => false }
+    assert match dui_parse_args(["--vault", "/tmp/v1"]) { .Ok((v, d)) => !d && (v is .Some("/tmp/v1")), .Err(_) => false }
+    assert dui_parse_args(["--vault"]) is .Err(_)
+    assert dui_parse_args(["--vault", "--demo"]) is .Err(_)
+    assert dui_parse_args(["--demo", "--vault", "/x"]) is .Err(_)
+    assert dui_parse_args(["--vault", "/x", "--demo"]) is .Err(_)
+    assert dui_parse_args(["--unknown"]) is .Err(_)
 
     provide {
         std.sys.Fs = std.sys.MemFs,
@@ -579,5 +583,97 @@ test "duit_parse_args_and_registry_pick_vault" {
 
         duit_dispatch(mut w, mut st, Msg.Quit)
         assert st.quit_requested && (st.session is .None)
+    }
+}
+
+test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
+    let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") ?? "/tmp" }
+    let clean_base: str = dui_trim_slash(tmp_base)
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemRandom,
+        std.sys.SystemTime,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+    } {
+        let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
+        let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
+        let vdir: str = "$clean_base/deadbolt-ui-stale-$tag_hex"
+        defer duit_cleanup_dir(vdir.clone())
+
+        let sk_hex = duit_init_fast_vault(vdir, "stale-pass-7")?
+        let st = dui_load_state_from_vault(vdir)
+        assert st.pair_uri_display.len() == 0u64 && st.pair_code_display.len() == 0u64
+        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        w.prefer(.Instant)
+        let sh = ui.WindowShell.headless(.Dark)
+        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
+        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+        duit_dispatch(mut w, mut st, Msg.Unlock)
+        assert !st.locked
+
+        // Add initial item via a second session and refresh UI.
+        let sess2 = deadbolt.la_unlock(vdir, "stale-pass-7", sk_hex)?
+        defer deadbolt.la_wipe(mut sess2)
+        let id_hex = deadbolt.la_add_item(sess2, "Alpha", "alice", "pw1", "https://a.example", "", "login")?
+        duit_dispatch(mut w, mut st, Msg.Lock)
+        duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
+        duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+        duit_dispatch(mut w, mut st, Msg.Unlock)
+        assert st.items.len() == 1u64
+        let seq0: u64 = st.items[0u64].seq
+
+        // Open edit modal (captures seq0), modify draft fields.
+        duit_dispatch(mut w, mut st, Msg.OpenEditItem)
+        assert st.modal == Modal.EditItem && st.edit_expected_seq == seq0
+        assert st.edit_orig_url == "https://a.example"
+        duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_replace_change(st.new_title.value.len(), "Stale Draft") })
+        duit_dispatch(mut w, mut st, Msg.NewUserChanged { change: duit_replace_change(st.new_user.value.len(), "draft-u") })
+        duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_replace_change(st.new_pass.value.len(), "draft-p") })
+        duit_dispatch(mut w, mut st, Msg.NewUrlChanged { change: duit_replace_change(st.new_url.value.len(), "https://draft.example") })
+
+        // Concurrent write advances vault seq on disk.
+        deadbolt.la_edit_item(sess2, id_hex, seq0, "Concurrent Win", "alice", "pw1", "https://a.example", "")?
+
+        // Saving stale draft fails, preserves modal + draft, and does not overwrite disk.
+        duit_dispatch(mut w, mut st, Msg.SaveEditItem)
+        assert st.modal == Modal.EditItem
+        assert st.modal_error.len() > 0u64
+        assert st.new_title.value == "Stale Draft"
+        assert st.new_user.value == "draft-u"
+        assert st.new_pass.value == "draft-p"
+        assert st.new_url.value == "https://draft.example"
+        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+        let on_disk = deadbolt.la_get_item(sess2, id_hex)?
+        assert on_disk.title == "Concurrent Win"
+        duit_dispatch(mut w, mut st, Msg.CloseModal)
+
+        // Real-vault AddDevice stays closed with CLI hint; RevokeDevice does not mutate active/activity.
+        duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.AddDevice })
+        assert st.modal == Modal.None
+        assert st.status_toast == "Pair via CLI: deadbolt pair host --code"
+        let peer_idx: u64 = st.devices.len()
+        st.devices.push(DeviceRow { id_short: "deadbeef", name: "Peer", role: "Member", active: true, is_current: false })
+        duit_dispatch(mut w, mut st, Msg.SelectSection { section: Section.Devices })
+        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+        let act_n: u64 = st.activity.len()
+        duit_dispatch(mut w, mut st, Msg.RevokeDevice { idx: peer_idx })
+        assert st.devices[peer_idx].active
+        assert st.activity.len() == act_n
+        assert st.status_toast == "Revoke via CLI: deadbolt revoke deadbeef"
+
+        // Failed SaveNewItem (no session) keeps modal open and draft intact.
+        dui_wipe_session(mut st)
+        duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.NewItem })
+        duit_dispatch(mut w, mut st, Msg.NewTitleChanged { change: duit_commit_change("Keep Me") })
+        duit_dispatch(mut w, mut st, Msg.NewPassChanged { change: duit_commit_change("pw-keep") })
+        duit_dispatch(mut w, mut st, Msg.SaveNewItem)
+        assert st.modal == Modal.NewItem && st.modal_error.len() > 0u64
+        assert st.new_title.value == "Keep Me" && st.new_pass.value == "pw-keep"
+        assert duit_step_and_audit(mut w, st, mut sh) == 0u64
+
+        duit_dispatch(mut w, mut st, Msg.Lock)
     }
 }

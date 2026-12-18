@@ -115,9 +115,22 @@ test "totp_base32_decode_rfc4648_and_errors" {
     assert totp_b32_fails("M")
     assert totp_b32_fails("MZX")
     assert totp_b32_fails("MZXW6Y")
+    // Extra '=' padding blocks rejected.
+    assert totp_b32_fails("MZXW6YTB========")
+    assert totp_b32_fails("MY==============")
     // Non-canonical trailing non-zero bits (Z = 25 = 11001 vs Y = 24 = 11000).
     assert totp_b32_fails("MZ======")
     assert totp_b32_fails("MZ")
+    // Raw-byte decoder works directly.
+    let direct = totp_base32_decode_bytes(b"JBSWY3DPEHPK3PXP")?
+    assert ct_eq(direct.view_of(), want)
+    // 1024-byte decoded cap: 1639 'A' chars -> 1024 zero bytes (ok); 1640 -> 1025 bytes (rejected).
+    let max_b32: str = ""
+    for _i: u64 in 0..1639 { max_b32.push("A") }
+    let max_dec = totp_base32_decode(max_b32)?
+    assert max_dec.len() == 1024u64
+    max_b32.push("A")
+    assert totp_b32_fails(max_b32)
 }
 
 test "totp_parse_uri_valid_and_invalid" {
@@ -129,7 +142,12 @@ test "totp_parse_uri_valid_and_invalid" {
     assert s1.issuer == "My Corp"
     assert s1.secret.len() == 10
     let s1_copy = s1.clone()
-    assert s1_copy == s1
+    assert s1_copy.algo == s1.algo
+    assert s1_copy.digits == s1.digits
+    assert s1_copy.period == s1.period
+    assert s1_copy.label == s1.label
+    assert s1_copy.issuer == s1.issuer
+    assert ct_eq(s1_copy.secret.view_of(), s1.secret.view_of())
 
     let s2 = totp_parse_uri("otpauth://totp/Acme:bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA%3D%3D%3D%3D&algorithm=sha256&digits=8&period=60&issuer=Acme")?
     assert s2.algo == TotpAlgo.Sha256
@@ -158,4 +176,16 @@ test "totp_parse_uri_valid_and_invalid" {
     assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP&badparam", TotpErr.InvalidUri)
     assert totp_uri_err("otpauth://totp/Acme%ZZ?secret=JBSWY3DPEHPK3PXP", TotpErr.InvalidUri)
     assert totp_uri_err("otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP#frag", TotpErr.InvalidUri)
+    // Oversized URI (> 4096 bytes) rejected.
+    let big_uri: str = "otpauth://totp/"
+    while big_uri.len() + 24 <= 4097 { big_uri.push("a") }
+    big_uri.push("?secret=JBSWY3DPEHPK3PXP")
+    assert big_uri.len() > 4096u64
+    assert totp_uri_err(big_uri, TotpErr.InvalidUri)
+    // Query parameter cap (<= 32 ok, 33 rejected).
+    let many: str = "otpauth://totp/Acme:bob?secret=JBSWY3DPEHPK3PXP"
+    for k: u64 in 1..32 { many.push("&k$k=1") }
+    let _ok32 = totp_parse_uri(many)?
+    many.push("&k32=1")
+    assert totp_uri_err(many, TotpErr.InvalidUri)
 }

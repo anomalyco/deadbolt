@@ -106,8 +106,9 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 # Generate passwords/passphrases and RFC 6238 TOTP codes (no vault unlock required)
 ./.build/deadbolt gen [--len 20] [--no-symbols] [--no-digits] [--no-upper] [--no-lower] [--no-ambiguous]
 ./.build/deadbolt gen --words 5 [--sep "-"]
+# Pass - to read one trimmed line from stdin, or omit flags to use DEADBOLT_TOTP_URI / DEADBOLT_TOTP_SECRET
 ./.build/deadbolt totp --uri "otpauth://totp/Example:alice?secret=BASE32&issuer=Example"
-./.build/deadbolt totp --secret BASE32 [--algo sha1|sha256] [--digits 6|8] [--period 30]
+./.build/deadbolt totp --secret - [--algo sha1|sha256] [--digits 6|8] [--period 30]
 
 # Zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (stdio; fails closed without --auto-approve)
 ./.build/deadbolt mcp --vault ./my-vault [--peer-id <64-hex>] [--auto-approve]
@@ -121,7 +122,7 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 **Commands (21):** `init`, `status`, `verify`, `vaults` (`list` / `add` / `remove` / `use`), `templates` (`list` / `show` / `create` / `delete`), `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`, QR or `--code`), `ask`, `approve`, `relay` / `node`, `listen` / `sync`, `mcp`.
 **Utility commands:** `gen`, `totp`, `selftest`, `bench-argon2`, `version`, `help`.
-**Environment variables:** `DEADBOLT_VAULT` (overrides active registry entry), `DEADBOLT_REGISTRY` (default `~/.config/deadbolt/vaults.dbv`), `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
+**Environment variables:** `DEADBOLT_VAULT` (overrides active registry entry), `DEADBOLT_REGISTRY` (default `~/.config/deadbolt/vaults.dbv`), `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed), and `DEADBOLT_TOTP_URI` / `DEADBOLT_TOTP_SECRET` (used by `totp` when neither `--uri` nor `--secret` is passed; mutually exclusive).
 
 For an optional, standalone Cloudflare Workers deployment (hibernating stateless WS relay + SQLite/R2 ciphertext-only blind node), see [`relay-cf/`](relay-cf/README.md).
 

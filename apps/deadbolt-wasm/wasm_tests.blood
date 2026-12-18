@@ -233,8 +233,15 @@ test "dbwt_cpace_roundtrip_and_seal_guards" {
     let sk_r = dbwt_repeat_hex("44", 32u64)
     let bad_sk = dbwt_repeat_hex("55", 32u64)
 
+    // Reject empty session_key_hex and empty password.
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}"))
+
     let si = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}")
-    let sr = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_r\",\"session_key_hex\":\"$sk_r\"}")
+    let si_alt = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-adult\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_i\",\"session_key_hex\":\"$sk_i\"}")
+    let sr = dbwt_call_str("{\"op\":\"cpace_start\",\"password\":\"able-acid-actor-adapt-admit\",\"sid_hex\":\"$sid\",\"rand_hex\":\"$r_r\",\"session_key_hex\":\"$sk_r\",\"is_initiator\":false}")
+    assert dbwt_json_ok(si_alt)
+    let st_i_alt = dbwt_json_str(si_alt, "state_hex")
     assert dbwt_json_ok(si)
     assert dbwt_json_ok(sr)
     let msg_i = dbwt_json_str(si, "msg_hex")
@@ -244,10 +251,25 @@ test "dbwt_cpace_roundtrip_and_seal_guards" {
     assert msg_i.len() == 64u64
     assert msg_r.len() == 64u64
     assert st_i.starts_with("01")
+    // SIV-style nonce derivation: different password under same (sk, rand, sid) yields distinct nonce.
+    let n_i: view str = st_i[2u64..50u64]
+    let n_alt: view str = st_i_alt[2u64..50u64]
+    let n_i_s: str = ""
+    n_i_s.push(n_i)
+    let n_alt_s: str = ""
+    n_alt_s.push(n_alt)
+    assert n_i_s != n_alt_s
 
-    // Wrong session key fails.
+    // Wrong session key, empty session key, role mismatch, and raw state with empty password fail.
     let bad_fin = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$bad_sk\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":true}")
     assert !dbwt_json_ok(bad_fin)
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"\",\"peer_msg_hex\":\"$msg_r\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":false}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"is_initiator\":true}"))
+    let empty_pw_state: str = "000201$r_i$msg_i"
+    empty_pw_state.push("10000000$sid")
+    empty_pw_state.push("00000000")
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$empty_pw_state\",\"peer_msg_hex\":\"$msg_r\"}"))
 
     let fi = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"is_initiator\":true}")
     let fr = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"is_initiator\":false}")
@@ -258,6 +280,16 @@ test "dbwt_cpace_roundtrip_and_seal_guards" {
     assert dbwt_json_str(fi, "confirm_hex") == dbwt_json_str(fr, "confirm_hex")
     assert dbwt_json_str(fi, "my_confirm_hex") == dbwt_json_str(fr, "peer_confirm_hex")
     assert dbwt_json_str(fi, "peer_confirm_hex") == dbwt_json_str(fr, "my_confirm_hex")
+
+    // Role omitted defaults to encoded state role; optional ad_hex / peer_ad_hex bind handshake hash.
+    let fi_omitted = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\"}")
+    assert dbwt_json_ok(fi_omitted)
+    assert dbwt_json_str(fi_omitted, "iskm_hex") == dbwt_json_str(fi, "iskm_hex")
+    let fi_ad = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_i\",\"session_key_hex\":\"$sk_i\",\"peer_msg_hex\":\"$msg_r\",\"ad_hex\":\"cafe\",\"peer_ad_hex\":\"babe\"}")
+    let fr_ad = dbwt_call_str("{\"op\":\"cpace_finish\",\"state_hex\":\"$st_r\",\"session_key_hex\":\"$sk_r\",\"peer_msg_hex\":\"$msg_i\",\"ad_hex\":\"babe\",\"peer_ad_hex\":\"cafe\"}")
+    assert dbwt_json_ok(fi_ad) && dbwt_json_ok(fr_ad)
+    assert dbwt_json_str(fi_ad, "iskm_hex") == dbwt_json_str(fr_ad, "iskm_hex")
+    assert dbwt_json_str(fi_ad, "iskm_hex") != dbwt_json_str(fi, "iskm_hex")
 }
 
 test "dbwt_ask_keygen_seal_open_deny_and_grant" {
@@ -292,6 +324,21 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
     let enc_hex = dbwt_json_str(sealed, "enc_hex")
     let ct_hex = dbwt_json_str(sealed, "ct_hex")
     assert req_id_hex == dbwt_repeat_hex("de", 16u64)
+    // SIV-style nonce on eph_sk sealing changes when session_key or eph_sk changes.
+    let skey2 = dbwt_repeat_hex("bd", 32u64)
+    let sealed_sk2 = dbwt_call_str("{\"op\":\"ask_seal_request\",\"vault_id_hex\":\"$vid\",\"requester_device_id_hex\":\"$did\",\"ask_sk_hex\":\"$ask_sk\",\"approver_kem_pk_hex\":\"$app_kem_pk_hex\",\"session_key_hex\":\"$skey2\",\"query\":\"github\",\"reason\":\"login\",\"now_secs\":1700000000,\"ttl_secs\":120,\"rand_hex\":\"$req_rnd\"}")
+    assert dbwt_json_ok(sealed_sk2)
+    let req_rnd_eph2: str = dbwt_repeat_hex("de", 16u64)
+    req_rnd_eph2.push(dbwt_repeat_hex("df", 32u64))
+    req_rnd_eph2.push(dbwt_repeat_hex("de", 48u64))
+    let sealed_eph2 = dbwt_call_str("{\"op\":\"ask_seal_request\",\"vault_id_hex\":\"$vid\",\"requester_device_id_hex\":\"$did\",\"ask_sk_hex\":\"$ask_sk\",\"approver_kem_pk_hex\":\"$app_kem_pk_hex\",\"session_key_hex\":\"$skey\",\"query\":\"github\",\"reason\":\"login\",\"now_secs\":1700000000,\"ttl_secs\":120,\"rand_hex\":\"$req_rnd_eph2\"}")
+    assert dbwt_json_ok(sealed_eph2)
+    let es1: str = ""; es1.push(eph_sealed[2u64..50u64])
+    let es2_full = dbwt_json_str(sealed_sk2, "eph_sk_sealed_hex")
+    let es2: str = ""; es2.push(es2_full[2u64..50u64])
+    let es3_full = dbwt_json_str(sealed_eph2, "eph_sk_sealed_hex")
+    let es3: str = ""; es3.push(es3_full[2u64..50u64])
+    assert es1 != es2 && es1 != es3
 
     // Approver opens & verifies CredRequest via db_sync directly.
     let enc_b = match try { dbw_hex_decode(enc_hex)? } { .Ok(v) => v, .Err(_) => { assert false; return } }
@@ -322,12 +369,25 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
     }
     let d_enc_hex = dbw_hex_encode(d_enc.view_of())
     let d_ct_hex = dbw_hex_encode(d_ct.view_of())
-    let d_res = dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\"}")
+    let app_dev_hex = dbwt_repeat_hex("66", 32u64)
+    let wrong_32 = dbwt_repeat_hex("00", 32u64)
+    let wrong_16 = dbwt_repeat_hex("00", 16u64)
+    // Fail-closed ask_open_deny: missing/wrong approver_ed_pk_hex or expected_req_id_hex or vault/device IDs fail.
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$wrong_16\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"expected_vault_id_hex\":\"\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"expected_vault_id_hex\":\"$wrong_32\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"expected_approver_device_id_hex\":\"\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"expected_approver_device_id_hex\":\"$wrong_32\"}"))
+
+    let d_res = dbwt_call_str("{\"op\":\"ask_open_deny\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$d_enc_hex\",\"ct_hex\":\"$d_ct_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"expected_vault_id_hex\":\"$vid\",\"expected_approver_device_id_hex\":\"$app_dev_hex\"}")
     assert dbwt_json_ok(d_res)
     assert dbwt_json_str(d_res, "req_id_hex") == req_id_hex
     assert dbwt_json_str(d_res, "reason") == "user denied"
 
-    // Seal a CredGrant and open + verify via ask_open_grant.
+    // Seal a CredGrant and open + verify via ask_open_grant (including expanded secret allowlist).
     let grant = db_sync.CredGrant {
         version: db_sync.AP_VERSION,
         req_id: opened_req.req_id,
@@ -338,6 +398,11 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
         fields: [
             db_sync.CredGrantField { name: "username", value: std.bytes.of_str("octo") },
             db_sync.CredGrantField { name: "password", value: std.bytes.of_str("hunter2") },
+            db_sync.CredGrantField { name: "totp_seed", value: std.bytes.of_str("s1") },
+            db_sync.CredGrantField { name: "api_secret", value: std.bytes.of_str("s2") },
+            db_sync.CredGrantField { name: "passkey_key", value: std.bytes.of_str("s3") },
+            db_sync.CredGrantField { name: "ssh_key", value: std.bytes.of_str("s4") },
+            db_sync.CredGrantField { name: "recovery_codes", value: std.bytes.of_str("s5") },
         ],
         issued_at: 1700000015u64,
         expires_at: 1700000135u64,
@@ -351,9 +416,18 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
     }
     let g_enc_hex = dbw_hex_encode(g_enc.view_of())
     let g_ct_hex = dbw_hex_encode(g_ct.view_of())
-    let g_res = dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"now_secs\":1700000020}")
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_vault_id_hex\":\"\",\"now_secs\":1700000020}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_vault_id_hex\":\"$wrong_32\",\"now_secs\":1700000020}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_approver_device_id_hex\":\"\",\"now_secs\":1700000020}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_approver_device_id_hex\":\"$wrong_32\",\"now_secs\":1700000020}"))
+    let g_res = dbwt_call_str("{\"op\":\"ask_open_grant\",\"eph_sk_sealed_hex\":\"$eph_sealed\",\"session_key_hex\":\"$skey\",\"enc_hex\":\"$g_enc_hex\",\"ct_hex\":\"$g_ct_hex\",\"expected_req_id_hex\":\"$req_id_hex\",\"approver_ed_pk_hex\":\"$app_ed_pk_hex\",\"expected_vault_id_hex\":\"$vid\",\"expected_approver_device_id_hex\":\"$app_dev_hex\",\"now_secs\":1700000020}")
     assert dbwt_json_ok(g_res)
     assert dbwt_json_str(g_res, "title") == "GitHub"
+    assert std.text.contains(g_res, "\"name\":\"totp_seed\",\"value\":\"s1\",\"is_secret\":true")
+    assert std.text.contains(g_res, "\"name\":\"api_secret\",\"value\":\"s2\",\"is_secret\":true")
+    assert std.text.contains(g_res, "\"name\":\"passkey_key\",\"value\":\"s3\",\"is_secret\":true")
+    assert std.text.contains(g_res, "\"name\":\"ssh_key\",\"value\":\"s4\",\"is_secret\":true")
+    assert std.text.contains(g_res, "\"name\":\"recovery_codes\",\"value\":\"s5\",\"is_secret\":true")
 }
 
 test "dbwt_pair_code_parse_and_sync_frame" {

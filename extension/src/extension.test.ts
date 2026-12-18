@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { DeadboltWasm, bytesToHex, randomHex, type WasmResponse } from "./wasm";
+import { DeadboltWasm, bytesToHex, hexToBytes, randomHex, type WasmResponse } from "./wasm";
 import { MemoryStorage, VaultStorage, type KvBackend, type PairedDevice } from "./storage";
 import {
   ExtensionController,
@@ -9,12 +9,21 @@ import {
   PING_ALARM,
   PING_INTERVAL_MINUTES,
   RECONNECT_ALARM,
+  RelayClient,
   SyncCoordinator,
+  encodeRelayFwd,
   formatPeerId,
   type ExtensionStatus,
 } from "./sw";
-import type { RelayTransport } from "./types";
+import {
+  TAG_CRED_DENY,
+  TAG_CRED_GRANT,
+  TAG_SYNC_STEP,
+  type RelayTransport,
+  type WasmCore,
+} from "./types";
 import { findAndFillLogin, type InputLike } from "./content";
+import { formatSyncStatus } from "./popup_views";
 
 const WASM_PATH = resolve(import.meta.dir, "../dist/deadbolt.wasm");
 const MANIFEST_PATH = resolve(import.meta.dir, "../manifest.json");
@@ -733,6 +742,7 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       sid_hex: sid,
       rand_hex: randomHex(32),
       session_key_hex: skR,
+      is_initiator: false,
     });
     expect(si.ok && sr.ok).toBe(true);
     expect(si.msg_hex).toMatch(/^[0-9a-f]{64}$/);
@@ -768,6 +778,18 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     expect(fi.confirm_hex).toBe(fr.confirm_hex);
     expect(fi.my_confirm_hex).toBe(fr.peer_confirm_hex);
     expect(fi.peer_confirm_hex).toBe(fr.my_confirm_hex);
+
+    // Reject empty session_key_hex, empty password, and role mismatch; support AD binding.
+    expect(wasm.call({ op: "cpace_start", password: "pw", sid_hex: sid, rand_hex: randomHex(32), session_key_hex: "" }).ok).toBe(false);
+    expect(wasm.call({ op: "cpace_start", password: "", sid_hex: sid, rand_hex: randomHex(32), session_key_hex: skI }).ok).toBe(false);
+    expect(wasm.call({ op: "cpace_finish", state_hex: si.state_hex, session_key_hex: skI, peer_msg_hex: sr.msg_hex, is_initiator: false }).ok).toBe(false);
+    const fiAd = wasm.call<WasmResponse & { iskm_hex: string }>({
+      op: "cpace_finish", state_hex: si.state_hex, session_key_hex: skI, peer_msg_hex: sr.msg_hex, ad_hex: "0102", peer_ad_hex: "0304",
+    });
+    const frAd = wasm.call<WasmResponse & { iskm_hex: string }>({
+      op: "cpace_finish", state_hex: sr.state_hex, session_key_hex: skR, peer_msg_hex: si.msg_hex, ad_hex: "0304", peer_ad_hex: "0102",
+    });
+    expect(fiAd.ok && frAd.ok && fiAd.iskm_hex === frAd.iskm_hex && fiAd.iskm_hex !== fi.iskm_hex).toBe(true);
   });
 
   test("ask_keygen -> ask_seal_request -> ask_open_deny and ask_open_grant round-trip", () => {
@@ -809,29 +831,25 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       session_key_hex: sessionKey,
       enc_hex: denyEnc,
       ct_hex: denyCt,
+      approver_ed_pk_hex: appEdPk,
+      expected_req_id_hex: sealed.req_id_hex,
+      expected_vault_id_hex: "78".repeat(32),
+      expected_approver_device_id_hex: "66".repeat(32),
     });
     expect(deny).toEqual({ ok: true, req_id_hex: sealed.req_id_hex, reason: "user denied" });
 
-    // Wrong session key and tampered ciphertext fail.
-    expect(
-      wasm.call({
-        op: "ask_open_deny",
-        eph_sk_sealed_hex: sealed.eph_sk_sealed_hex,
-        session_key_hex: "00".repeat(32),
-        enc_hex: denyEnc,
-        ct_hex: denyCt,
-      }).ok,
-    ).toBe(false);
-    const badDenyCt = denyCt.slice(0, -1) + (denyCt.endsWith("0") ? "1" : "0");
-    expect(
-      wasm.call({
-        op: "ask_open_deny",
-        eph_sk_sealed_hex: sealed.eph_sk_sealed_hex,
-        session_key_hex: sessionKey,
-        enc_hex: denyEnc,
-        ct_hex: badDenyCt,
-      }).ok,
-    ).toBe(false);
+    // Missing/wrong approver key, req_id, vault_id, session key, or tampered ciphertext fail.
+    for (const badReq of [
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey, enc_hex: denyEnc, ct_hex: denyCt },
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey, enc_hex: denyEnc, ct_hex: denyCt, approver_ed_pk_hex: appEdPk },
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey, enc_hex: denyEnc, ct_hex: denyCt, approver_ed_pk_hex: appEdPk, expected_req_id_hex: "00".repeat(16) },
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey, enc_hex: denyEnc, ct_hex: denyCt, approver_ed_pk_hex: appEdPk, expected_req_id_hex: sealed.req_id_hex, expected_vault_id_hex: "" },
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey, enc_hex: denyEnc, ct_hex: denyCt, approver_ed_pk_hex: appEdPk, expected_req_id_hex: sealed.req_id_hex, expected_vault_id_hex: "00".repeat(32) },
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: "00".repeat(32), enc_hex: denyEnc, ct_hex: denyCt, approver_ed_pk_hex: appEdPk, expected_req_id_hex: sealed.req_id_hex },
+      { eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey, enc_hex: denyEnc, ct_hex: denyCt.slice(0, -1) + (denyCt.endsWith("0") ? "1" : "0"), approver_ed_pk_hex: appEdPk, expected_req_id_hex: sealed.req_id_hex },
+    ]) {
+      expect(wasm.call({ op: "ask_open_deny", ...badReq }).ok).toBe(false);
+    }
 
     const grantEnc = "07907fcd42e3d8f77323c558a15c3a116668c45d5b10b79039482dc76b5ec862";
     const grantCt =
@@ -846,9 +864,16 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       ct_hex: grantCt,
       expected_req_id_hex: sealed.req_id_hex,
       approver_ed_pk_hex: appEdPk,
+      expected_vault_id_hex: "78".repeat(32),
+      expected_approver_device_id_hex: "66".repeat(32),
       now_secs: 1700000020,
     });
     expect(grant.ok).toBe(true);
+    expect(wasm.call({
+      op: "ask_open_grant", eph_sk_sealed_hex: sealed.eph_sk_sealed_hex, session_key_hex: sessionKey,
+      enc_hex: grantEnc, ct_hex: grantCt, expected_req_id_hex: sealed.req_id_hex, approver_ed_pk_hex: appEdPk,
+      expected_vault_id_hex: "00".repeat(32), now_secs: 1700000020,
+    }).ok).toBe(false);
     expect(grant.title).toBe("GitHub");
     expect(grant.fields).toEqual([
       { name: "username", value: "octo", is_secret: false },
@@ -1011,11 +1036,9 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     expect(pairedB.length).toBe(1);
     expect(pairedA[0]!.confirmHex).toBe(resA.confirmHex);
 
-    // Follow-up encrypted RBSR sync using derived routeKeyHex (fingerprint round -> initiator gets missing hash).
+    // Follow-up encrypted RBSR sync using derived routeKeyHex (reconciliation counts only; no transfer yet).
     const syncRes = await coordA.syncWithPeer("00000002", resA.routeKeyHex, shared);
-    expect(syncRes.done).toBe(true);
-    expect(syncRes.weWant).toEqual([extra]);
-    expect(syncRes.peerMissing).toEqual([]);
+    expect(syncRes).toEqual({ weWant: 1, peerMissing: 0, deferredCount: 0, transferred: false });
     expect(logsB.some((l) => l.startsWith("sync_step "))).toBe(true);
 
     // Mismatched code fails confirmation on initiator.
@@ -1143,5 +1166,323 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       digits: 8,
     });
     expect(direct).toEqual({ ok: true, code: "94287082", remaining_secs: 1 });
+  });
+
+  test("dist/content.js parses as a classic script and guards repeated listener installs", async () => {
+    const code = await Bun.file(resolve(import.meta.dir, "../dist/content.js")).text();
+    const fn = new Function(code);
+    const g = globalThis as Record<string, unknown>;
+    const prevChrome = g.chrome;
+    const prevFlag = g.__deadboltContentInstalled;
+    let added = 0;
+    try {
+      delete g.__deadboltContentInstalled;
+      g.chrome = { runtime: { onMessage: { addListener: () => { added += 1; } } } };
+      fn();
+      fn();
+      expect(added).toBe(1);
+      expect(g.__deadboltContentInstalled).toBe(true);
+    } finally {
+      if (prevChrome === undefined) delete g.chrome;
+      else g.chrome = prevChrome;
+      if (prevFlag === undefined) delete g.__deadboltContentInstalled;
+      else g.__deadboltContentInstalled = prevFlag;
+    }
+  });
+
+  test("getInventoryHashes uses WASM blake3, returns [] when locked, and wires both sides of sync_now", async () => {
+    const makeCtrl = (peerId: number, route: string, inbox: Map<number, (data: ArrayBuffer) => void>) => {
+      let onMsg: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      const sock = {
+        binaryType: "arraybuffer",
+        readyState: 1,
+        send(data: Uint8Array) {
+          if (data[0] !== 0x30) return;
+          const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+          const dst = dv.getUint32(33, true);
+          const inner = data.subarray(41);
+          const fwd = encodeRelayFwd(route, dst, inner, peerId);
+          const deliver = inbox.get(dst);
+          if (deliver) queueMicrotask(() => deliver(fwd.buffer.slice(fwd.byteOffset, fwd.byteOffset + fwd.byteLength)));
+        },
+        close() {},
+        addEventListener(type: string, cb: (ev: { data: ArrayBuffer }) => void) {
+          if (type === "message") onMsg = cb;
+        },
+      };
+      inbox.set(peerId, (buf) => onMsg?.({ data: buf }));
+      return new ExtensionController({
+        loadWasm: async () => wasm,
+        storage: new VaultStorage(new MemoryStorage()),
+        createSocket: () => sock as unknown as WebSocket,
+        setInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+        clearInterval: () => {},
+      });
+    };
+
+    const route = "cc".repeat(32);
+    const routeKey = "dd".repeat(32);
+    const inbox = new Map<number, (data: ArrayBuffer) => void>();
+    const a = makeCtrl(1, route, inbox);
+    const b = makeCtrl(2, route, inbox);
+
+    expect(await a.vault.getInventoryHashes()).toEqual([]);
+    expect((await a.handle({ type: "init", password: "pw", fastKdf: true })).ok).toBe(true);
+    expect((await b.handle({ type: "init", password: "pw", fastKdf: true })).ok).toBe(true);
+    expect((await a.handle({ type: "add", title: "Alpha", username: "u", passwordVal: "p", url: "", notes: "", tags: ["b", "a"] })).ok).toBe(true);
+    expect((await a.handle({ type: "add", title: "Beta", username: "u2", passwordVal: "p2", url: "", notes: "" })).ok).toBe(true);
+
+    const hashes1 = await a.vault.getInventoryHashes();
+    const hashes2 = await a.vault.getInventoryHashes();
+    expect(hashes1).toEqual(hashes2);
+    expect(hashes1.length).toBe(2);
+    expect(hashes1.every((h) => /^[0-9a-f]{64}$/.test(h))).toBe(true);
+    expect(hashes1[0]! < hashes1[1]!).toBe(true);
+
+    a.connectRelay("wss://relay.example/ws", route);
+    b.connectRelay("wss://relay.example/ws", route);
+    a.sync.setRouteKey("00000002", routeKey);
+    b.sync.setRouteKey("00000001", routeKey);
+
+    // Initiate from A (2 items) -> B (0 items) without localHashes: proves initiator uses getInventoryHashes.
+    const resAB = await a.handle({ type: "sync_now", peerIdHex: "00000002" });
+    expect(resAB.ok).toBe(true);
+    expect(resAB.transferred).toBe(false);
+    const statusB = await b.getStatus();
+    expect(statusB.activity.some((e) => e.detail === "sync_step want=2 missing=0")).toBe(true);
+
+    // Initiate from B (0 items) -> A (2 items) without localHashes: proves responder uses getInventoryHashes.
+    const resBA = await b.handle({ type: "sync_now", peerIdHex: "00000001" });
+    expect(resBA.ok).toBe(true);
+    expect(resBA.transferred).toBe(false);
+    const statusA = await a.getStatus();
+    expect(statusA.activity.some((e) => e.detail === "sync_step want=0 missing=2")).toBe(true);
+
+    // Fingerprint round (> leaf threshold) from B -> A surfaces A's 2 real inventory hashes in weWant.
+    const many = Array.from({ length: 40 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    const resFp = await b.handle({ type: "sync_now", peerIdHex: "00000001", localHashes: many });
+    expect(resFp).toEqual({ ok: true, weWant: 2, peerMissing: 40, deferredCount: 0, transferred: false });
+
+    // Editing an item changes its deterministic blake3 hash; locking clears inventory to [].
+    const listA = await a.handle({ type: "list" }) as { items: Array<{ id: string }> };
+    await a.handle({ type: "edit", id: listA.items[0]!.id, title: "Alpha-2" });
+    const hashesAfter = await a.vault.getInventoryHashes();
+    expect(hashesAfter).not.toEqual(hashes1);
+    expect(hashesAfter.length).toBe(2);
+
+    expect(await a.vault.lock()).toEqual({ ok: true });
+    expect(await a.vault.getInventoryHashes()).toEqual([]);
+
+    expect(formatSyncStatus({ weWant: 0, peerMissing: 0, deferredCount: 0, transferred: false })).toBe("In sync (0 diffs)");
+    expect(formatSyncStatus({ weWant: 2, peerMissing: 1, deferredCount: 0, transferred: false }))
+      .toBe("Reconciled: 2 to fetch, 1 to push (transfer pending)");
+    expect(formatSyncStatus({ weWant: 0, peerMissing: 0, deferredCount: 3, transferred: false }))
+      .toContain("transfer pending");
+  });
+
+  test("SyncCoordinator rejects superseded pending requests and scopes stale timers", async () => {
+    const relay: RelayTransport = {
+      forward: () => true,
+      getSelfPeerId: () => 1,
+      getActiveRouteHex: () => "aa".repeat(32),
+    };
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const captured: Array<() => void> = [];
+    const cleared: number[] = [];
+    let nextId = 100;
+    const fixedReqId = "12".repeat(16);
+    const mockCore: WasmCore = {
+      call(req) {
+        if (req.op === "pair_code_parse") return { ok: true, room_id_hex: "34".repeat(16), words_str: "w" } as never;
+        if (req.op === "cpace_start") return { ok: true, msg_hex: "56".repeat(32), state_hex: "78".repeat(32) } as never;
+        if (req.op === "rbsr_init") return { ok: true, msg_hex: "00" } as never;
+        if (req.op === "sync_seal_frame") return { ok: true, ct_hex: "00".repeat(17) } as never;
+        if (req.op === "ask_keygen") return { ok: true, ask_sk_hex: "9a".repeat(32) } as never;
+        if (req.op === "ask_seal_request") {
+          return { ok: true, req_id_hex: fixedReqId, eph_sk_sealed_hex: "ab".repeat(32), enc_hex: "cd".repeat(4), ct_hex: "ef".repeat(4) } as never;
+        }
+        return { ok: false, error: "unexpected" } as never;
+      },
+    };
+    try {
+      globalThis.setTimeout = ((cb: () => void) => {
+        captured.push(cb);
+        return nextId++ as unknown as ReturnType<typeof setTimeout>;
+      }) as unknown as typeof setTimeout;
+      globalThis.clearTimeout = ((id: number) => {
+        cleared.push(Number(id));
+      }) as unknown as typeof clearTimeout;
+
+      const coord = new SyncCoordinator({ relay, wasm: async () => mockCore, timeoutMs: 5000 });
+      const p1 = coord.pairByCode("AB23.able-acid-actor-adapt-admit", "00000002", { role: "responder" });
+      await Promise.resolve();
+      const p2 = coord.pairByCode("AB23.able-acid-actor-adapt-admit", "00000002", { role: "responder" });
+      await expect(p1).rejects.toThrow("superseded by newer request");
+      expect(cleared).toContain(100);
+      // Firing stale timer from p1 must NOT clobber p2.
+      captured[0]!();
+      let p2Settled = false;
+      void p2.then(() => { p2Settled = true; }, () => { p2Settled = true; });
+      await Promise.resolve();
+      expect(p2Settled).toBe(false);
+      captured[1]!();
+      await expect(p2).rejects.toThrow("pairing timed out");
+
+      const s1 = coord.syncWithPeer("00000002", "dd".repeat(32), []);
+      await Promise.resolve();
+      const s2 = coord.syncWithPeer("00000002", "dd".repeat(32), []);
+      await expect(s1).rejects.toThrow("superseded by newer request");
+      captured[2]!();
+      let s2Settled = false;
+      void s2.then(() => { s2Settled = true; }, () => { s2Settled = true; });
+      await Promise.resolve();
+      expect(s2Settled).toBe(false);
+      captured[3]!();
+      await expect(s2).rejects.toThrow("sync timed out");
+
+      const askParams = {
+        vaultIdHex: "11".repeat(32), requesterDeviceIdHex: "22".repeat(32),
+        approverKemPkHex: "33".repeat(32), approverEdPkHex: "44".repeat(32),
+        query: "q", reason: "r", peerIdHex: "00000002",
+      };
+      const a1 = coord.requestApproval(askParams);
+      await Promise.resolve();
+      const a2 = coord.requestApproval(askParams);
+      await expect(a1).rejects.toThrow("superseded by newer request");
+      captured[4]!();
+      let a2Settled = false;
+      void a2.then(() => { a2Settled = true; }, () => { a2Settled = true; });
+      await Promise.resolve();
+      expect(a2Settled).toBe(false);
+      captured[5]!();
+      await expect(a2).rejects.toThrow("approval request timed out");
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+    }
+  });
+
+  test("SyncCoordinator reply handlers catch async errors and RelayClient catches rejecting forward handlers", async () => {
+    const relay: RelayTransport = {
+      forward: () => true,
+      getSelfPeerId: () => 1,
+      getActiveRouteHex: () => "aa".repeat(32),
+    };
+    const reqId = "21".repeat(16);
+    let failNextWasm = false;
+    let failOnLog = false;
+    const seenOpenCalls: Array<Record<string, unknown>> = [];
+    const mockCore: WasmCore = {
+      call(req) {
+        if (failNextWasm) throw new Error("wasm boom");
+        if (req.op === "rbsr_init") return { ok: true, msg_hex: "00" } as never;
+        if (req.op === "sync_seal_frame") return { ok: true, ct_hex: "00".repeat(17) } as never;
+        if (req.op === "sync_open_frame") return { ok: true, plaintext_hex: "00" } as never;
+        if (req.op === "rbsr_step") return { ok: true, next_hex: "00", deferred_count: 0, we_want: [], peer_missing: [], done: true } as never;
+        if (req.op === "ask_keygen") return { ok: true, ask_sk_hex: "9a".repeat(32) } as never;
+        if (req.op === "ask_seal_request") {
+          return { ok: true, req_id_hex: reqId, eph_sk_sealed_hex: "ab".repeat(32), enc_hex: "cd".repeat(4), ct_hex: "ef".repeat(4) } as never;
+        }
+        if (req.op === "ask_open_grant") {
+          seenOpenCalls.push(req);
+          return { ok: true, req_id_hex: reqId, item_id_hex: "00".repeat(16), title: "t", fields: [], issued_at: 1 } as never;
+        }
+        if (req.op === "ask_open_deny") {
+          seenOpenCalls.push(req);
+          return { ok: true, req_id_hex: reqId, reason: "nope" } as never;
+        }
+        return { ok: false, error: "unexpected" } as never;
+      },
+    };
+    const coord = new SyncCoordinator({
+      relay,
+      wasm: async () => mockCore,
+      onLog: async () => { if (failOnLog) throw new Error("log boom"); },
+      timeoutMs: 2000,
+    });
+
+    // WASM exception in onSyncStep rejects caller cleanly.
+    const sp = coord.syncWithPeer("00000002", "dd".repeat(32), []);
+    await Promise.resolve();
+    failNextWasm = true;
+    await coord.handleForward({
+      routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
+      inner: new Uint8Array([TAG_SYNC_STEP, ...new Uint8Array(25)]), rawLen: 67,
+    });
+    await expect(sp).rejects.toThrow("wasm boom");
+    failNextWasm = false;
+
+    // onLog exception in onCredReply rejects caller cleanly.
+    const ap = coord.requestApproval({
+      vaultIdHex: "11".repeat(32), requesterDeviceIdHex: "22".repeat(32),
+      approverKemPkHex: "33".repeat(32), approverEdPkHex: "44".repeat(32),
+      query: "q", reason: "r", peerIdHex: "00000002",
+    });
+    await Promise.resolve();
+    failOnLog = true;
+    const grantFrame = new Uint8Array(20);
+    grantFrame[0] = TAG_CRED_GRANT;
+    grantFrame.set(hexToBytes(reqId), 1);
+    await coord.handleForward({
+      routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
+      inner: grantFrame, rawLen: 61,
+    });
+    await expect(ap).rejects.toThrow("log boom");
+    expect(seenOpenCalls[0]).toMatchObject({
+      op: "ask_open_grant", approver_ed_pk_hex: "44".repeat(32),
+      expected_req_id_hex: reqId, expected_vault_id_hex: "11".repeat(32),
+    });
+
+    // Deny reply forwards approver key, req_id, vault_id, and optional approver_device_id.
+    failOnLog = false;
+    const dp = coord.requestApproval({
+      vaultIdHex: "11".repeat(32), requesterDeviceIdHex: "22".repeat(32),
+      approverKemPkHex: "33".repeat(32), approverEdPkHex: "44".repeat(32),
+      approverDeviceIdHex: "55".repeat(32), query: "q", reason: "r", peerIdHex: "00000002",
+    });
+    await Promise.resolve();
+    const denyFrame = new Uint8Array(20);
+    denyFrame[0] = TAG_CRED_DENY;
+    denyFrame.set(hexToBytes(reqId), 1);
+    await coord.handleForward({
+      routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
+      inner: denyFrame, rawLen: 61,
+    });
+    await expect(dp).resolves.toEqual({ kind: "deny", reqIdHex: reqId, reason: "nope" });
+    expect(seenOpenCalls[1]).toMatchObject({
+      op: "ask_open_deny", approver_ed_pk_hex: "44".repeat(32),
+      expected_req_id_hex: reqId, expected_vault_id_hex: "11".repeat(32),
+      expected_approver_device_id_hex: "55".repeat(32),
+    });
+
+    // RelayClient swallows rejecting forward handler without unhandled rejection.
+    let onMsg: ((ev: { data: ArrayBuffer }) => void) | null = null;
+    const errLogs: string[] = [];
+    const client = new RelayClient({
+      wasm: async () => mockCore,
+      createSocket: () => ({
+        binaryType: "arraybuffer",
+        readyState: 1,
+        send() {},
+        close() {},
+        addEventListener(type: string, cb: (ev: { data: ArrayBuffer }) => void) {
+          if (type === "message") onMsg = cb;
+        },
+      }) as unknown as WebSocket,
+      scheduleAlarm: () => {},
+      clearAlarm: () => {},
+      setInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+      clearInterval: () => {},
+      now: () => 1000,
+      onLog: (kind, detail) => { if (kind === "error") errLogs.push(detail); },
+      onForward: async () => { throw new Error("forward boom"); },
+    });
+    client.connect("wss://relay.example/ws", "aa".repeat(32));
+    const fwd = encodeRelayFwd("aa".repeat(32), 1, new Uint8Array([0x99]), 2);
+    onMsg!({ data: fwd.buffer.slice(fwd.byteOffset, fwd.byteOffset + fwd.byteLength) });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(client.getLastError()).toBe("forward boom");
+    expect(errLogs.some((l) => l.includes("forward boom"))).toBe(true);
   });
 });

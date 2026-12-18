@@ -1,7 +1,15 @@
 /// Pure DOM rendering helpers for the Deadbolt MV3 popup.
 /// Zero `innerHTML` with untrusted data; uses `textContent` exclusively.
 
-import type { ExtensionStatus, VaultItemOverview } from "./types";
+import type { ExtensionStatus, SyncResult, VaultItemOverview } from "./types";
+
+export function formatSyncStatus(res: SyncResult): string {
+  if (res.weWant === 0 && res.peerMissing === 0 && res.deferredCount === 0) {
+    return "In sync (0 diffs)";
+  }
+  const deferred = res.deferredCount > 0 ? `, ${res.deferredCount} deferred` : "";
+  return `Reconciled: ${res.weWant} to fetch, ${res.peerMissing} to push${deferred} (transfer pending)`;
+}
 
 export interface TemplateInfo {
   id: string;

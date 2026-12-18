@@ -1,9 +1,9 @@
 /// Deadbolt MV3 popup controller.
 /// Zero `eval`, zero inline scripts, zero `innerHTML` with untrusted data.
 
-import type { ApprovalOutcome, ExtensionStatus, FillResult, PopupRequest, VaultItemOverview } from "./types";
+import type { ApprovalOutcome, ExtensionStatus, FillResult, PopupRequest, SyncResult, VaultItemOverview } from "./types";
 import {
-  el, renderActivity, renderDetail, renderDevices, renderHeader, renderItems,
+  el, formatSyncStatus, renderActivity, renderDetail, renderDevices, renderHeader, renderItems,
   renderSettings, renderTemplates, showItemsView, showScreen, showTab,
   type ItemDetail, type TemplateInfo,
 } from "./popup_views";
@@ -279,11 +279,16 @@ function wireEvents(): void {
   });
 
   el("btn-sync-now").addEventListener("click", async () => {
-    const res = await send<{ ok: boolean; error?: string; weWant?: string[]; peerMissing?: string[] }>({
+    const res = await send<{ ok: boolean; error?: string } & Partial<SyncResult>>({
       type: "sync_now",
     });
     if (!res.ok) return showToast(res.error ?? "Sync failed", true);
-    showToast(`Synced (want ${res.weWant?.length ?? 0}, missing ${res.peerMissing?.length ?? 0})`);
+    showToast(formatSyncStatus({
+      weWant: res.weWant ?? 0,
+      peerMissing: res.peerMissing ?? 0,
+      deferredCount: res.deferredCount ?? 0,
+      transferred: false,
+    }));
     await refreshStatus();
   });
 

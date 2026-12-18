@@ -141,7 +141,9 @@ export class RelayClient implements RelayTransport {
 
     sock.addEventListener("message", (ev) => {
       if (this.ws !== sock) return;
-      void this.onMessage(ev.data);
+      void Promise.resolve()
+        .then(() => this.onMessage(ev.data))
+        .catch((err) => this.reportHandlerError(err));
     });
 
     sock.addEventListener("close", (ev) => {
@@ -266,7 +268,25 @@ export class RelayClient implements RelayTransport {
     if (tag === TAG_RELAY_FWD) {
       this.deps.onLog("relay", `Received relay frame (${bytes.length} B)`);
       const fwd = decodeRelayFwd(bytes);
-      if (fwd && this.onForwardHandler) await this.onForwardHandler(fwd);
+      const handler = this.onForwardHandler;
+      if (fwd && handler) {
+        await Promise.resolve()
+          .then(() => handler(fwd))
+          .catch((err) => this.reportHandlerError(err));
+      }
+    }
+  }
+
+  private reportHandlerError(err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    this.lastError = msg;
+    try {
+      const res: unknown = this.deps.onLog("error", `relay handler error: ${msg}`);
+      if (res && typeof (res as PromiseLike<unknown>).then === "function") {
+        void (res as PromiseLike<unknown>).then(undefined, () => {});
+      }
+    } catch {
+      // never let logging throw inside an error path
     }
   }
 }

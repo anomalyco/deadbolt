@@ -3,7 +3,9 @@
 /// volatile-only credentials, and opaque activity logs (zero plaintext titles/secrets).
 
 import type { ActivityEntry, PairedDevice, PersistedState, VaultStorage } from "./storage";
-import { randomHex, type WasmResponse } from "./wasm";
+import { bytesToHex, randomHex, type WasmResponse } from "./wasm";
+
+const textEncoder = new TextEncoder();
 import {
   MAX_STATE_BLOB_HEX, isValidRelayUrl, isValidStateBlobHex,
   type PopupRequest, type VaultItemOverview, type VolatileSession, type WasmCore,
@@ -43,7 +45,7 @@ export class VaultManager {
   }
 
   logLocked(kind: ActivityEntry["kind"], detail: string): void {
-    void this.withVaultLock(() => this.log(kind, detail));
+    void this.withVaultLock(() => this.log(kind, detail)).catch(() => {});
   }
 
   private async writeStateBlob(stateBlob: string): Promise<void> {
@@ -226,6 +228,39 @@ export class VaultManager {
       return m.ok && m.matched;
     });
     return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
+  }
+
+  async getInventoryHashes(): Promise<string[]> {
+    const s = this.session;
+    if (!s) return [];
+    const persisted = await this.deps.storage.load();
+    if (!persisted.stateBlob) return [];
+    const core = await this.deps.wasm();
+    const res = this.callUnlockList(core, s.password, s.secretKey, persisted.stateBlob);
+    if (!res.ok) throw new Error(res.error ?? "list failed");
+    const seen = new Set<string>();
+    for (const item of res.items) {
+      const canonical = JSON.stringify([
+        "deadbolt.v1.item",
+        item.id,
+        item.template,
+        item.title,
+        item.username,
+        item.url,
+        [...item.tags].sort(),
+      ]);
+      const raw = textEncoder.encode(canonical);
+      let dataHex: string;
+      try {
+        dataHex = bytesToHex(raw);
+      } finally {
+        raw.fill(0);
+      }
+      const digest = core.call<WasmResponse & { hash_hex: string }>({ op: "blake3", data_hex: dataHex });
+      if (!digest.ok || !digest.hash_hex) throw new Error(digest.error ?? "blake3 failed");
+      seen.add(digest.hash_hex.toLowerCase());
+    }
+    return Array.from(seen).sort();
   }
 
   private mutateItem(

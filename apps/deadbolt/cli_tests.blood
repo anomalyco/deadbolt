@@ -415,7 +415,7 @@ test "ct_gen_and_totp" {
         std.r#test.StepTimeTape.advance(59_000_000_000u64)
         std.r#test.StepTimeTape.set_step(0u64)
         let uri: str = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8"
-        assert mn_dispatch(["totp", "--uri", uri]) == 0u8
+        assert mn_dispatch(["totp", "--uri", uri.clone()]) == 0u8
         assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
         std.r#test.MemStdioTape.clear_stdout()
 
@@ -429,5 +429,31 @@ test "ct_gen_and_totp" {
         assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--algo", "md5"]) == 2u8
         assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--period", "0"]) == 2u8
         assert mn_dispatch(["--vault", "/v1", "totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
+
+        // Env var support (DEADBOLT_TOTP_URI / DEADBOLT_TOTP_SECRET) and mutual exclusion.
+        std.r#test.MemEnvTape.set("DEADBOLT_TOTP_URI", uri.clone())
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["totp"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.r#test.MemEnvTape.set("DEADBOLT_TOTP_SECRET", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+        assert mn_dispatch(["totp"]) == 2u8
+        std.r#test.MemEnvTape.unset("DEADBOLT_TOTP_URI")
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["totp", "--digits", "8"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.r#test.MemEnvTape.unset("DEADBOLT_TOTP_SECRET")
+
+        // Stdin support (--uri - / --secret -) reads one trimmed line; empty or both fail.
+        assert mn_dispatch(["totp", "--uri", "-", "--secret", "-"]) == 2u8
+        assert mn_dispatch(["totp", "--uri", "-"]) == 2u8
+        assert mn_dispatch(["totp", "--secret", "-"]) == 2u8
+        std.r#test.MemStdioTape.clear_stdout()
+        std.r#test.MemStdioTape.feed_text("  $uri  \r\n")
+        assert mn_dispatch(["totp", "--uri", "-"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.r#test.MemStdioTape.clear_stdout()
+        std.r#test.MemStdioTape.feed_text("  GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ  \nignored-second-line\n")
+        assert mn_dispatch(["totp", "--secret", "-", "--digits", "8"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
     }
 }

@@ -81,6 +81,7 @@ export class ExtensionController {
       wasm: () => this.wasm(),
       onPaired: (device) => this.vault.savePairedDevice(device),
       onLog: (kind, detail) => this.vault.withVaultLock(() => this.vault.log(kind, detail)),
+      getLocalHashes: () => this.vault.getInventoryHashes(),
       now,
     });
     this.relay.setForwardHandler((ev) => this.sync.handleForward(ev));
@@ -184,7 +185,8 @@ export class ExtensionController {
     if (!peerIdHex) return { ok: false, error: "no connected relay peer" };
     const routeKeyHex = req.routeKeyHex?.trim() || this.sync.getRouteKey(peerIdHex) || "";
     if (routeKeyHex.length !== 64) return { ok: false, error: "no derived session key for peer; pair via code first" };
-    const result = await this.sync.syncWithPeer(peerIdHex, routeKeyHex, req.localHashes ?? []);
+    const localHashes = req.localHashes ?? (await this.vault.getInventoryHashes());
+    const result = await this.sync.syncWithPeer(peerIdHex, routeKeyHex, localHashes);
     return { ok: true, ...result };
   }
 
@@ -227,6 +229,6 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
     return true;
   });
   if (chrome.alarms && chrome.alarms.onAlarm) {
-    chrome.alarms.onAlarm.addListener((alarm) => { void controller.onAlarm(alarm.name); });
+    chrome.alarms.onAlarm.addListener((alarm) => { void controller.onAlarm(alarm.name).catch(() => {}); });
   }
 }

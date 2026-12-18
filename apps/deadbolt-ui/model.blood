@@ -25,7 +25,7 @@ pub enum DuiVaultMode { Demo, Ready, Failed }
 pub struct VaultSummary { name: str, path: str, locked: bool, in_registry: bool }
 
 pub struct ItemRow {
-    id: str, title: str, username: str, url: str, template: str, has_conflict: bool,
+    id: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
 }
 
 pub struct FieldRow {
@@ -55,7 +55,7 @@ pub enum PendingOp {
     PickVault { name: str, path: str, in_registry: bool },
     SelectItem { id_hex: str },
     SaveNewItem { title: str, username: str, password: str, url: str, notes: str, template: str },
-    SaveEditItem { id_hex: str, title: str, username: str, password: str, url: str, notes: str },
+    SaveEditItem { id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str },
     DeleteItem { id_hex: str },
 }
 
@@ -119,6 +119,9 @@ pub struct AppState {
     new_url: ui.TextField,
     edit_item_id: str,
     edit_notes: str,
+    edit_expected_seq: u64,
+    edit_orig_url: str,
+    modal_error: str,
     approval: Option<ApprovalPrompt>,
     relay_url: str,
     blind_node_enabled: bool,
@@ -208,6 +211,12 @@ priv fn dui_format_sas(digits: [u8; 6]) -> str {
 }
 
 pub fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
+    if !s.is_demo {
+        s.pair_uri_display = ""
+        s.pair_code_display = ""
+        s.pair_sas_display = ""
+        return ()
+    }
     let msg: [u8; 8] = [0u8; 8]
     for i in 0..8u64 { msg[i] = ((seed_tag >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
     let psk: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-psk", msg) ?? [0x42u8; 32]
@@ -333,6 +342,7 @@ pub fn dui_base_state(
         modal: Modal.None, pair_tab_code: false, pair_uri_display: "", pair_code_display: "",
         pair_sas_display: "", new_title: ui.TextField {}, new_user: ui.TextField {},
         new_pass: ui.TextField {}, new_url: ui.TextField {}, edit_item_id: "", edit_notes: "",
+        edit_expected_seq: 0u64, edit_orig_url: "", modal_error: "",
         approval: move approval, relay_url: DUI_DEFAULT_RELAY, blind_node_enabled: false,
         lan_discovery: true, status_toast: "", vault_dir_opt: move vault_dir_opt, is_demo: is_demo,
         load_failed: load_failed, session: .None, pending_ops: [], pending_clip: .None,
@@ -340,7 +350,7 @@ pub fn dui_base_state(
         next_item_num: next_item_num, next_act_seq: next_act_seq, template_count: tpl_n,
         lock_subtitle: sub,
     }
-    dui_refresh_pairing(mut st, 1u64)
+    if is_demo { dui_refresh_pairing(mut st, 1u64) }
     st
 }
 
@@ -364,11 +374,11 @@ pub fn dui_demo_state() -> AppState {
         VaultSummary { name: "Engineering", path: "demo://engineering", locked: true, in_registry: false },
     ]
     let items: Vec<ItemRow> = [
-        ItemRow { id: "it-001", title: "GitHub", username: "alex@example.org", url: "https://github.com", template: t_login.clone(), has_conflict: false },
-        ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: t_login.clone(), has_conflict: true },
-        ItemRow { id: "it-003", title: "Cloudflare API", username: "deploy-token", url: "https://dash.cloudflare.com", template: t_api.clone(), has_conflict: false },
-        ItemRow { id: "it-004", title: "Prod Bastion", username: "ops", url: "ssh://bastion.example", template: t_ssh.clone(), has_conflict: false },
-        ItemRow { id: "it-005", title: "Team Card", username: "Alex Rivera", url: "", template: t_card.clone(), has_conflict: false },
+        ItemRow { id: "it-001", title: "GitHub", username: "alex@example.org", url: "https://github.com", template: t_login.clone(), has_conflict: false, seq: 0u64 },
+        ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: t_login.clone(), has_conflict: true, seq: 0u64 },
+        ItemRow { id: "it-003", title: "Cloudflare API", username: "deploy-token", url: "https://dash.cloudflare.com", template: t_api.clone(), has_conflict: false, seq: 0u64 },
+        ItemRow { id: "it-004", title: "Prod Bastion", username: "ops", url: "ssh://bastion.example", template: t_ssh.clone(), has_conflict: false, seq: 0u64 },
+        ItemRow { id: "it-005", title: "Team Card", username: "Alex Rivera", url: "", template: t_card.clone(), has_conflict: false, seq: 0u64 },
     ]
     let details: Vec<ItemDetailView> = [
         ItemDetailView {
@@ -437,8 +447,8 @@ pub fn dui_demo_state() -> AppState {
         query: "Google",
         reason: "Fetch OAuth session cookie for staging deploy",
         matches: [
-            ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: "Login", has_conflict: true },
-            ItemRow { id: "it-006", title: "Google Personal", username: "alex@example.org", url: "https://accounts.google.com", template: "Login", has_conflict: false },
+            ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: "Login", has_conflict: true, seq: 0u64 },
+            ItemRow { id: "it-006", title: "Google Personal", username: "alex@example.org", url: "https://accounts.google.com", template: "Login", has_conflict: false, seq: 0u64 },
         ],
         picked_idx: 0u64,
     }
