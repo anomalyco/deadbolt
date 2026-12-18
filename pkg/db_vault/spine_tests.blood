@@ -45,4 +45,29 @@ test "vault_padme_wired" {
     assert ok
 }
 
+priv fn sp4_is_vault_invalid(res: Result<bool, VaultError>) -> bool {
+    match res {
+        Result.Err { error } => error == VaultError.InvalidParam,
+        Result.Ok { .. } => false,
+    }
+}
+
+test "sp4_template_stubs_fail" {
+    assert TPL_VERSION == 1u8
+    assert TPL_MAX_FIELDS == 32u64
+    assert TPL_MAX_CUSTOM == 64u64
+    let empty: Vec<Template> = []
+    assert tpl_builtins().len() == 0u64
+    assert tpl_find("login", empty.view_of()) is Option.None
+    let t = Template {
+        id: "login",
+        name: "Login",
+        fields: [TemplateFieldSpec { name: "user", label: "User", kind: FieldKind.Text, required: true }],
+        is_builtin: false,
+    }
+    assert sp4_is_vault_invalid(try { tpl_validate(t)?; true })
+    assert sp4_is_vault_invalid(try { let _ = tpl_encode_list(empty.view_of())?; true })
+    assert sp4_is_vault_invalid(try { let _ = tpl_decode_list(b"")?; true })
+}
+
 

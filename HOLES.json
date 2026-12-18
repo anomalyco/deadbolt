@@ -1,5 +1,5 @@
 {
-  "wave": "3cd",
+  "wave": "4b",
   "locked": [
     "AGENTS.md",
     "README.md",
@@ -100,15 +100,40 @@
     "apps/deadbolt/cli_tests.blood",
     "apps/deadbolt/wave2d_tests.blood",
     "apps/deadbolt/wave3c_tests.blood",
-    "apps/deadbolt/adversarial_tests.blood"
+    "apps/deadbolt/adversarial_tests.blood",
+    "pkg/db_store/wal.blood",
+    "pkg/db_store/wal_tests.blood",
+    "pkg/db_store/pack.blood",
+    "pkg/db_store/pack_tests.blood",
+    "pkg/db_store/head.blood",
+    "pkg/db_store/head_tests.blood",
+    "pkg/db_store/store.blood",
+    "pkg/db_store/store_tests.blood",
+    "pkg/db_store/crash_tests.blood",
+    "pkg/db_broker/broker.blood",
+    "pkg/db_broker/broker_tests.blood",
+    "pkg/db_sync/pairing.blood",
+    "pkg/db_sync/pairing_tests.blood",
+    "apps/deadbolt/net_ws.blood",
+    "apps/deadbolt/net_ws_tests.blood",
+    "apps/deadbolt/net_relay_ws.blood",
+    "apps/deadbolt/net_relay_ws_server.blood",
+    "apps/deadbolt/pair_ops.blood",
+    "apps/deadbolt/pair_tests.blood",
+    "apps/deadbolt/device_ops.blood",
+    "apps/deadbolt/device_tests.blood",
+    "apps/deadbolt/broker_ops.blood",
+    "apps/deadbolt/broker_tests.blood",
+    "apps/deadbolt/spine_w4b_tests.blood"
   ],
   "integrator_notes": [
-    "All 6 Wave 3cd holes own strictly disjoint files and compile independently against the locked Wave 3cd spine.",
-    "Runtime dependency chain: pairing, net_ws, device_ops, and relay_cf have zero runtime dependencies on other open Wave 3cd holes; net_relay_ws calls net_ws (nws_*), and pair_ops calls pairing (pr_*) and optionally net_ws (nws_*).",
-    "pkg/tls is staged read-only (caps: [], zero ffi:). In blood 0.0.4, std.sys.TlsRoots and std.sys.Dns are standard services gated under existing .Fs/.Net caps (not separate Package.caps keywords). Remember to provide std.sys.SystemDns and std.sys.SystemTlsRoots in apps/deadbolt/main.blood when wiring the new CLI subcommands.",
-    "blood-lint.json temporarily sets \"allow\": [\"unwired_export\"] because @allow is not_built_yet in blood 0.0.4 and the 20 new apps/deadbolt CLI stubs are unreachable from main.blood until wired. Revert \"allow\" to [] once Wave 3cd integrates and wires main.blood.",
-    "After pairing lands, remove syp_pairing_stubs_fail_with_unwired from pkg/db_sync/spine_tests.blood. After net_ws, net_relay_ws, pair_ops, and device_ops land, remove their corresponding .Unwired assertions from apps/deadbolt/spine_w3cd_tests.blood (keeping sp3_multi_epoch_keyring_rotation).",
-    "Per-worker allowlist check: verify each worker only modifies files listed in its own hole's files array, keeps every production .blood file <= 780 lines, and introduces zero unsafe, zero ffi:, zero private paths, and 0 lint findings."
+    "All 6 Wave 4b holes (template, approval, vault_registry, template_ops, ask_ops, pair_code) own strictly disjoint files and compile against the locked Wave 4b spine.",
+    "DBBT v1 bootstrap header is unchanged. vo_load_bootstrap_public returns (db_store.StoreHandle, Bootstrap, Vec<db_vault.EpochManifest>) with zero KDF / zero password (note: struct is named Bootstrap, not bt_Bootstrap).",
+    "No Unwired enum variants were added; Wave 4b stubs carry // STUB: WAVE 4B and fail with VaultError.InvalidParam / SyncError.InvalidParam / CliError.Usage (or empty/None/false for infallible lookups).",
+    "blood-lint.json temporarily sets \"allow\": [\"unwired_export\"] until Wave 4b wires new CLI commands in apps/deadbolt/main.blood. Revert \"allow\" to [] in the finisher.",
+    "Because blood 0.0.7 checks unused_needs, the 4 apps/deadbolt CLI stub files omit needs clauses until implemented; each leaf worker must add the exact needs listed in INTERFACE.md §9 (and keep 0 unused_needs warnings). spine_w4b_tests.blood already wraps each sp4_*_stubs_fail test in provide { ... } for all declared INTERFACE.md §9 needs; drop each sp4_*_stubs_fail test in the finisher as its leaf lands.",
+    "When finishing Wave 4b, remove sp4_template_stubs_fail (pkg/db_vault/spine_tests.blood), sp4_approval_stubs_fail (pkg/db_sync/spine_tests.blood), and sp4_*_stubs_fail (apps/deadbolt/spine_w4b_tests.blood), keeping sp4_cred_udp_tags and sp4_vo_load_bootstrap_public_zero_kdf.",
+    "Verify zero occurrences of reveal in pkg/db_broker and apps/deadbolt/broker_ops.blood, caps: [] on pkg/db_vault and pkg/db_sync, zero unsafe/ffi:, every production .blood file <= 780 lines, and 0 lint findings."
   ],
   "gate": {
     "check": "rm -rf .blood && blood --no-color check --all-errors",
@@ -455,6 +480,155 @@
       "work": "Implement the stateless Cloudflare Worker WebSocket relay (RelayDO) and blind ciphertext-addressed storage node (BlindDO) in TypeScript under relay-cf/. RelayDO matches the single-destination RelayFwd signaling protocol with zero persistent storage, per-room connection cap, and THROTTLE (0x54 prefix) + WebSocket Close 4029 backpressure. BlindDO stores only opaque BLAKE3-verified ciphertext blobs and monotonic pinned slots matching pkg/db_sync/blind_node.blood semantics (zero plaintext, per-route quota with unpinned FIFO eviction and eviction_gen). Include clean package.json, strict tsconfig.json, wrangler.toml (no private account IDs or credentials), and concise README.md.",
       "acceptance": "All 7 files created under relay-cf/; zero private account IDs, routes, or secrets; RelayDO is strictly stateless with THROTTLE + Close 4029 under load; BlindDO enforces BLAKE3 integrity, quota eviction of unpinned blobs only, and monotonic pin seq; TypeScript compiles cleanly with strict mode.",
       "status": "done"
+    },
+    {
+      "id": "template",
+      "wave": "4b",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "blood-lint.json",
+        "pkg/db_vault/package.blood",
+        "pkg/db_vault/spine.blood",
+        "pkg/db_vault/spine_tests.blood"
+      ],
+      "files": [
+        "pkg/db_vault/template.blood",
+        "pkg/db_vault/template_tests.blood"
+      ],
+      "prefix": "tpl_",
+      "work": "Implement tpl_builtins (login, credit_card, api_credential, ssh_key), tpl_find, tpl_validate, tpl_encode_list, and tpl_decode_list in pkg/db_vault/template.blood matching INTERFACE.md §3.8. Keep caps: [], zero unsafe/ffi:, all public types/constants/signatures intact, and all private helpers/tests prefixed with tpl_. Add thorough unit tests (built-ins, lookup precedence, validation edge cases, round-trip, bad version/truncation/trailing bytes/invalid UTF-8/duplicates/built-in collision/is_builtin=true rejection) in pkg/db_vault/template_tests.blood.",
+      "acceptance": "Zero // STUB: WAVE 4B in template.blood; 4 built-in templates match spec; codec round-trips and rejects malformed inputs; production file <= 780 lines; check, lint (0 findings), and tests pass.",
+      "status": "open"
+    },
+    {
+      "id": "approval",
+      "wave": "4b",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "blood-lint.json",
+        "pkg/db_sync/package.blood",
+        "pkg/db_sync/spine.blood",
+        "pkg/db_sync/spine_tests.blood",
+        "pkg/db_crypto/hpke.blood",
+        "pkg/db_crypto/spine.blood"
+      ],
+      "files": [
+        "pkg/db_sync/approval.blood",
+        "pkg/db_sync/approval_tests.blood"
+      ],
+      "prefix": "ap_",
+      "work": "Implement ap_request_encode/decode, ap_seal_request/ap_open_request, ap_sign_request/ap_verify_request, ap_grant_encode/decode, ap_seal_grant/ap_open_grant, ap_sign_grant/ap_verify_grant, ap_deny_encode/decode, ap_sign_deny/ap_verify_deny, ap_match_query, and preserve/harden ap_wipe_grant in pkg/db_sync/approval.blood matching INTERFACE.md §5.7. Use db_crypto.hpke_seal_base_with_ephemeral and db_crypto.hpke_open_base (info = AP_REQ_INFO / AP_GRANT_INFO, aad = b\"\"), strict Ed25519 over blake3_derive_key domain digests, ct_eq for req_id/ask_pk checks, and wipe all encoded/decoded plaintext buffers and digests on every exit. Keep caps: [], zero unsafe/ffi:, prefix ap_. Add unit tests in pkg/db_sync/approval_tests.blood.",
+      "acceptance": "Zero // STUB: WAVE 4B in approval.blood; full encode/decode, HPKE seal/open, sign/verify round-trips pass; rejects wrong key, wrong req_id, expired/oversize TTL, tampered ciphertext/signature, bad version, oversize/UTF-8/trailing bytes; ap_match_query handles case-insensitive matches and empty queries; ap_wipe_grant zeros secret values/req_id/sig; production file <= 780 lines; check, lint (0 findings), and tests pass.",
+      "status": "open"
+    },
+    {
+      "id": "vault_registry",
+      "wave": "4b",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "blood-lint.json",
+        "apps/deadbolt/package.blood",
+        "apps/deadbolt/hex.blood",
+        "apps/deadbolt/boot.blood",
+        "apps/deadbolt/spine_w4b_tests.blood"
+      ],
+      "files": [
+        "apps/deadbolt/vault_registry.blood",
+        "apps/deadbolt/vault_registry_tests.blood"
+      ],
+      "prefix": "vr_",
+      "work": "Implement vr_load, vr_save, vr_add, vr_remove, vr_use, vr_list, vr_default_path, and vr_resolve_vault in apps/deadbolt/vault_registry.blood matching INTERFACE.md §9.1. Add the exact needs clauses required by INTERFACE.md §9.1 (0 unused_needs). Use bt_write_file_atomic_replace for atomic persistence and strict bounded DBVR v1 binary framing (reject bad magic/version/UTF-8/truncation/trailing bytes/duplicates/VR_MAX_VAULTS overflow/unknown active). Add unit tests over MemFs/MemEnv/MemStdio in apps/deadbolt/vault_registry_tests.blood.",
+      "acceptance": "Zero // STUB: WAVE 4B in vault_registry.blood; missing registry loads empty; add/use/remove/list/save/load round-trip and enforce caps/uniqueness; vr_default_path and vr_resolve_vault honor precedence; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
+      "status": "open"
+    },
+    {
+      "id": "template_ops",
+      "wave": "4b",
+      "depends_on": [
+        "template"
+      ],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "blood-lint.json",
+        "pkg/db_vault/template.blood",
+        "apps/deadbolt/package.blood",
+        "apps/deadbolt/hex.blood",
+        "apps/deadbolt/boot.blood",
+        "apps/deadbolt/vault_ops.blood",
+        "apps/deadbolt/item_ops.blood",
+        "apps/deadbolt/spine_w4b_tests.blood"
+      ],
+      "files": [
+        "apps/deadbolt/template_ops.blood",
+        "apps/deadbolt/template_ops_tests.blood"
+      ],
+      "prefix": "to_",
+      "work": "Implement to_list, to_show, to_create, and to_delete in apps/deadbolt/template_ops.blood matching INTERFACE.md §9.2. Add the exact needs clauses listed in INTERFACE.md §9.2 (0 unused_needs). Unlock vault with io_unlock_env (wiping UnlockedVault with defer), persist custom templates CMT-4-sealed in templates.dbv under blake3_derive_key(TO_TEMPLATES_KEY_DOMAIN, vo_epoch_key(u, epoch_id)) via bt_write_file_atomic_replace, parse field_specs (name[:kind[:required[:label]]]), and reject deleting built-in templates with CliError.Usage. Add unit tests in apps/deadbolt/template_ops_tests.blood (without assuming template.blood is already wired if running before merge).",
+      "acceptance": "Zero // STUB: WAVE 4B in template_ops.blood; list/show/create/delete work cleanly and wipe secret material; rejects bad field specs, tampered templates.dbv, and deleting built-ins; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
+      "status": "open"
+    },
+    {
+      "id": "ask_ops",
+      "wave": "4b",
+      "depends_on": [
+        "approval"
+      ],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "blood-lint.json",
+        "pkg/db_sync/approval.blood",
+        "apps/deadbolt/package.blood",
+        "apps/deadbolt/hex.blood",
+        "apps/deadbolt/boot.blood",
+        "apps/deadbolt/vault_ops.blood",
+        "apps/deadbolt/item_ops.blood",
+        "apps/deadbolt/replay.blood",
+        "apps/deadbolt/net_common.blood",
+        "apps/deadbolt/spine_w4b_tests.blood"
+      ],
+      "files": [
+        "apps/deadbolt/ask_ops.blood",
+        "apps/deadbolt/ask_ops_tests.blood"
+      ],
+      "prefix": "ao_",
+      "work": "Implement ao_ask and ao_approve in apps/deadbolt/ask_ops.blood matching INTERFACE.md §9.3. Add the exact needs clauses listed in INTERFACE.md §9.3 (0 unused_needs; ao_ask must NOT need std.sys.Env). ao_ask stays strictly locked (zero KDF / zero master password): call vo_load_bootstrap_public, load or create <vault>/ask.key (0o600, 32-byte Ed25519 seed, request-only), generate ephemeral X25519 HPKE keypair, build/sign CredRequest, HPKE-seal to approver's kem_lr_pk from latest EpochManifest, send NC_TAG_CRED_REQ, wait for verified NC_TAG_CRED_GRANT or NC_TAG_CRED_DENY (verifying approver ed_pk, vault_id, req_id, expiry), print granted fields, wipe secrets. ao_approve unlocks vault, listens for NC_TAG_CRED_REQ, opens with u.kem_sk, verifies request, displays sanitized requester device_id + 8-hex ask_pk fingerprint + query + reason + matching items, selects via pick_opt or stdin (or denies via deny_reason_opt/stdin), sends signed HPKE-sealed NC_TAG_CRED_GRANT or signed NC_TAG_CRED_DENY, wipes secrets. Never add any reveal identifier to db_broker/broker_ops. Add codec/unit tests in apps/deadbolt/ask_ops_tests.blood.",
+      "acceptance": "Zero // STUB: WAVE 4B in ask_ops.blood; ao_ask has zero std.sys.Env/password/KDF usage; framing/key-loading/error paths tested; all secrets and linear Fds wiped/closed on every path; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
+      "status": "open"
+    },
+    {
+      "id": "pair_code",
+      "wave": "4b",
+      "depends_on": [],
+      "locked": [
+        "INTERFACE.md",
+        "docs/ARCHITECTURE.md",
+        "blood-lint.json",
+        "pkg/db_sync/pairing.blood",
+        "pkg/db_crypto/noise.blood",
+        "pkg/db_crypto/noise_dgram.blood",
+        "apps/deadbolt/package.blood",
+        "apps/deadbolt/hex.blood",
+        "apps/deadbolt/boot.blood",
+        "apps/deadbolt/vault_ops.blood",
+        "apps/deadbolt/net_common.blood",
+        "apps/deadbolt/spine_w4b_tests.blood"
+      ],
+      "files": [
+        "apps/deadbolt/pair_code.blood",
+        "apps/deadbolt/pair_code_tests.blood"
+      ],
+      "prefix": "pc_",
+      "work": "Implement pc_format_code, pc_parse_code, pc_host_code, and pc_join_code in apps/deadbolt/pair_code.blood matching INTERFACE.md §9.4. Include a clean 256-word built-in lowercase unique wordlist (1 byte per word from entropy: [u8; 4]), formatting <TAG>.<w0>-<w1>-<w2>-<w3> with 4 uppercase RFC 4648 base32 chars. Add the exact needs clauses listed in INTERFACE.md §9.4 (0 unused_needs). Use db_crypto.noise_init_handshake(NoisePattern.XXpsk0, ...) with PUBLIC psk = [0u8; 32] (never derived from the phrase!) and prologue PAIR_PROLOGUE || room_id, split via noise_split_datagram, then authenticate pair.handshake_hash via single-attempt CPace (db_sync.pr_cpace_public / pr_cpace_confirm / pr_cpace_verify), aborting loudly on first mismatch before confirming and transferring the rotated epoch e+1 onboarding bundle. Add unit tests (format/parse round-trip, case normalization, uniqueness of 256 words, invalid tag/word rejection, and local codec tests) in apps/deadbolt/pair_code_tests.blood.",
+      "acceptance": "Zero // STUB: WAVE 4B in pair_code.blood; 256 unique lowercase words; format/parse round-trip and reject malformed inputs; CPace binds handshake_hash with single-attempt abort; never uses phrase as Noise PSK; wipes all secrets and closes linear Fds; production file <= 780 lines; check, lint (0 findings, 0 unused_needs), and tests pass.",
+      "status": "open"
     }
   ]
 }

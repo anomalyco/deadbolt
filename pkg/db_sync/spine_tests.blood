@@ -25,3 +25,60 @@ test "syp_constants" {
     assert PAIR_SAS_LEN == 6u64
     assert PAIR_MAX_RELAY_HINT_LEN == 128u64
 }
+
+priv fn sp4_is_sync_invalid(res: Result<bool, SyncError>) -> bool {
+    match res {
+        Result.Err { error } => error == SyncError.InvalidParam,
+        Result.Ok { .. } => false,
+    }
+}
+
+test "sp4_approval_stubs_fail" {
+    assert AP_VERSION == 1u8
+    assert AP_MAX_TTL_SECS == 300u64
+    assert AP_MAX_QUERY == 256u64
+    assert AP_MAX_REASON == 256u64
+    assert AP_MAX_FIELDS == 16u64
+    let vid = db_vault.VaultId { bytes: [1u8; 32] }
+    let did = db_vault.DeviceId { bytes: [2u8; 32] }
+    let pk: [u8; 32] = [3u8; 32]
+    let sk: [u8; 32] = [4u8; 32]
+    let rid: [u8; 16] = [5u8; 16]
+    let req = CredRequest {
+        version: AP_VERSION, req_id: rid, vault_id: vid, requester_device_id: did,
+        ask_pk: pk, reply_eph_pk: pk, item_id: Option.None, query: "Google",
+        reason: "sign in", created_at: 100u64, expires_at: 200u64, sig: [0u8; 64],
+    }
+    assert sp4_is_sync_invalid(try { let _ = ap_request_encode(req)?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_request_decode(b"")?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_seal_request(pk, req, sk)?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_open_request(sk, pk, b"")?; true })
+    assert sp4_is_sync_invalid(try { ap_sign_request(mut req, sk)?; true })
+    assert sp4_is_sync_invalid(try { ap_verify_request(req, pk, 150u64)?; true })
+    let grant = CredGrant {
+        version: AP_VERSION, req_id: rid, vault_id: vid, approver_device_id: did,
+        item_id: rid, title: "Google",
+        fields: [CredGrantField { name: "password", value: [0x41u8, 0x42u8] }],
+        issued_at: 100u64, expires_at: 200u64, sig: [0x99u8; 64],
+    }
+    assert sp4_is_sync_invalid(try { let _ = ap_grant_encode(grant)?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_grant_decode(b"")?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_seal_grant(pk, grant, sk)?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_open_grant(sk, pk, b"")?; true })
+    assert sp4_is_sync_invalid(try { ap_sign_grant(mut grant, sk)?; true })
+    assert sp4_is_sync_invalid(try { ap_verify_grant(grant, pk, rid, 150u64)?; true })
+    let deny = CredDeny {
+        version: AP_VERSION, req_id: rid, vault_id: vid, approver_device_id: did,
+        reason: "no", issued_at: 100u64, sig: [0u8; 64],
+    }
+    assert sp4_is_sync_invalid(try { let _ = ap_deny_encode(deny)?; true })
+    assert sp4_is_sync_invalid(try { let _ = ap_deny_decode(b"")?; true })
+    assert sp4_is_sync_invalid(try { ap_sign_deny(mut deny, sk)?; true })
+    assert sp4_is_sync_invalid(try { ap_verify_deny(deny, pk, rid)?; true })
+    let tags: Vec<str> = []
+    assert !ap_match_query("Google", "Google", "a", "https://google.com", tags.view_of())
+    ap_wipe_grant(mut grant)
+    assert grant.fields[0u64].value[0u64] == 0u8 && grant.fields[0u64].value[1u64] == 0u8
+    assert db_crypto.ct_eq(grant.req_id, [0u8; 16])
+    assert db_crypto.ct_eq(grant.sig, [0u8; 64])
+}

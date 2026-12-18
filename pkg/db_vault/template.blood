@@ -1,0 +1,78 @@
+/// Lean built-in item templates, custom template validation, and canonical
+/// binary list codec (Wave 4b hole `template`, prefix `tpl_`).
+/// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+/// See `INTERFACE.md` §3.8 and `docs/ARCHITECTURE.md` (D2).
+namespace db_vault;
+
+/// Template wire format version (pinned to 1).
+pub const TPL_VERSION: u8 = 1u8
+/// Maximum fields allowed in a single template.
+pub const TPL_MAX_FIELDS: u64 = 32u64
+/// Maximum user-created custom templates allowed per vault.
+pub const TPL_MAX_CUSTOM: u64 = 64u64
+/// Maximum UTF-8 byte length of a template or field identifier.
+pub const TPL_MAX_ID_LEN: u64 = 64u64
+/// Maximum UTF-8 byte length of a human-readable template name or field label.
+pub const TPL_MAX_NAME_LEN: u64 = 128u64
+
+/// Input/rendering kind for a template field (wire tags `0..=5`).
+@derive(Copy, Eq, Show)
+pub enum FieldKind {
+    Text,
+    Secret,
+    Url,
+    Email,
+    Multiline,
+    Totp,
+}
+
+/// One typed field definition inside a `Template`.
+pub struct TemplateFieldSpec {
+    name: str,
+    label: str,
+    kind: FieldKind,
+    required: bool,
+}
+
+/// Built-in or user-created vault item template.
+pub struct Template {
+    id: str,
+    name: str,
+    fields: Vec<TemplateFieldSpec>,
+    is_builtin: bool,
+}
+
+// STUB: WAVE 4B — return the 4 built-in templates (`login`, `credit_card`,
+// `api_credential`, `ssh_key`), each with `is_builtin = true`.
+pub fn tpl_builtins() -> Vec<Template> {
+    []
+}
+
+// STUB: WAVE 4B — look up `id` in `tpl_builtins()` first, then `custom`.
+pub fn tpl_find(id: str, custom: [Template]) -> Option<Template> {
+    let _ = id
+    let _ = custom
+    Option.None
+}
+
+// STUB: WAVE 4B — validate template id, name, and field specs (non-empty,
+// charset, bounds, unique field names). Fail `VaultError.InvalidParam` on error.
+pub fn tpl_validate(t: Template) fails { VaultError } {
+    let _ = t
+    fail VaultError.InvalidParam
+}
+
+// STUB: WAVE 4B — encode a custom template list (rejecting `> TPL_MAX_CUSTOM`,
+// invalid entries, `is_builtin = true`, or duplicate/built-in-colliding ids).
+pub fn tpl_encode_list(custom: [Template]) -> Vec<u8> fails { VaultError } {
+    let _ = custom
+    fail VaultError.InvalidParam
+}
+
+// STUB: WAVE 4B — strictly decode a custom template list emitted by `tpl_encode_list`,
+// rejecting bad version (`.BadVersion`), truncation (`.Truncated`), trailing bytes,
+// invalid UTF-8, duplicates, `is_builtin = true`, or built-in id collisions (`.InvalidFormat`).
+pub fn tpl_decode_list(buf: [u8]) -> Vec<Template> fails { VaultError } {
+    let _ = buf
+    fail VaultError.InvalidParam
+}

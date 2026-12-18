@@ -1,0 +1,63 @@
+/// Copyable short-code device pairing using `CPace` (`pr_cpace_public` /
+/// `pr_cpace_confirm` / `pr_cpace_verify`) + `Noise_XXpsk0` (Wave 4b hole
+/// `pair_code`, prefix `pc_`).
+/// Note: stubs omit `needs` so `blood 0.0.7` reports zero `unused_needs`;
+/// leaf implementations add the exact `needs` clauses listed in `INTERFACE.md` §9.4.
+namespace deadbolt;
+
+/// Required ASCII length of the base32 room tag prefix in `<TAG>.w0-w1-w2-w3`.
+pub const PC_ROOM_TAG_LEN: u64 = 4u64
+/// BLAKE3 derive-key domain mapping an uppercase 4-char `room_tag` to a 16-byte `room_id`.
+pub const PC_ROOM_ID_DOMAIN: str = "deadbolt.v1.pair-code-room"
+
+// STUB: WAVE 4B — format `<TAG>.<w0>-<w1>-<w2>-<w3>` from a 4-char base32 `room_tag`
+// and 4 entropy bytes indexed into a built-in 256-word list. Reject bad `room_tag` with `.Usage`.
+pub fn pc_format_code(room_tag: str, entropy: [u8; 4]) -> str fails { CliError } {
+    let _ = room_tag
+    let _ = entropy
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — parse and normalize `<TAG>.<w0>-<w1>-<w2>-<w3>` into `(room_tag, phrase)`.
+// Reject bad syntax, invalid base32 tag, or unknown words with `.Usage`.
+pub fn pc_parse_code(code: str) -> (str, str) fails { CliError } {
+    let _ = code
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — host a short-code pairing session: unlock vault, generate and print
+// `<TAG>.<w0>-<w1>-<w2>-<w3>`, run `Noise_XXpsk0` (public PSK `[0; 32]`, never the code),
+// authenticate with single-attempt `CPace` bound to `handshake_hash`, confirm unless
+// `auto_yes`, mint rotated `Epoch e+1`, and deliver onboarding bundle.
+// Leaf adds: needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio }
+pub fn pc_host_code(
+    vault_dir: str,
+    listen_str: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) fails { CliError } {
+    let _ = vault_dir
+    let _ = listen_str
+    let _ = auto_yes
+    let _ = timeout_ms
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — join a short-code pairing session: parse `code`, connect to `peer_str`,
+// run `Noise_XXpsk0` + single-attempt `CPace` confirmation bound to `handshake_hash`,
+// confirm unless `auto_yes`, verify received epoch chain, and initialize `bootstrap.dbv`.
+// Leaf adds: needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio }
+pub fn pc_join_code(
+    vault_dir: str,
+    code: str,
+    peer_str: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) fails { CliError } {
+    let _ = vault_dir
+    let _ = code
+    let _ = peer_str
+    let _ = auto_yes
+    let _ = timeout_ms
+    fail CliError.Usage
+}

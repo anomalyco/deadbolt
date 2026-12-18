@@ -1,0 +1,56 @@
+/// Locked-client remote credential approval CLI workflows (`deadbolt ask` and
+/// `deadbolt approve`, Wave 4b hole `ask_ops`, prefix `ao_`).
+/// `ao_ask` runs strictly LOCKED (zero master password / zero KDF / no `std.sys.Env`),
+/// authenticating requests with a dedicated `<vault>/ask.key` (`0o600`, 32-byte Ed25519
+/// seed) that cannot decrypt vault items or sign deltas/epochs.
+/// Note: stubs omit `needs` so `blood 0.0.7` reports zero `unused_needs`;
+/// leaf implementations add the exact `needs` clauses listed in `INTERFACE.md` §9.3.
+namespace deadbolt;
+
+/// Filename of the request-only Ed25519 seed (`0o600`) inside a vault directory.
+pub const AO_ASK_KEY_FILE: str = "ask.key"
+/// Default TTL (seconds) assigned to newly minted `CredRequest` and `CredGrant` payloads.
+pub const AO_DEFAULT_TTL_SECS: u64 = 120u64
+
+// STUB: WAVE 4B — LOCKED remote request: read `vo_load_bootstrap_public`, load/create
+// `ask.key`, HPKE-seal signed `CredRequest` to approver's `kem_lr_pk`, send `NC_TAG_CRED_REQ`,
+// await verified `NC_TAG_CRED_GRANT` (or `NC_TAG_CRED_DENY`), print fields, wipe secrets.
+// Leaf adds: needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time }
+pub fn ao_ask(
+    vault_dir: str,
+    approver_addr: str,
+    approver_dev_hex_opt: Option<str>,
+    query: str,
+    item_id_hex_opt: Option<str>,
+    reason: str,
+    timeout_ms: u64,
+) fails { CliError } {
+    let _ = vault_dir
+    let _ = approver_addr
+    let _ = approver_dev_hex_opt
+    let _ = query
+    let _ = item_id_hex_opt
+    let _ = reason
+    let _ = timeout_ms
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — unlocked approver listener: receive `NC_TAG_CRED_REQ`, open with
+// `u.kem_sk`, verify request, display requester device_id + 8-hex ask_pk fingerprint +
+// query + reason + matching items, pick via `pick_opt`/stdin or deny via `deny_reason_opt`/stdin,
+// and reply with `NC_TAG_CRED_GRANT` or `NC_TAG_CRED_DENY`.
+// Leaf adds: needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time }
+pub fn ao_approve(
+    vault_dir: str,
+    listen_str: str,
+    pick_opt: Option<u64>,
+    deny_reason_opt: Option<str>,
+    timeout_ms: u64,
+) fails { CliError } {
+    let _ = vault_dir
+    let _ = listen_str
+    let _ = pick_opt
+    let _ = deny_reason_opt
+    let _ = timeout_ms
+    fail CliError.Usage
+}

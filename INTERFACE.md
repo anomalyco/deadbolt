@@ -533,6 +533,21 @@ Signed delta entries and an in-memory DAG/chain index with equivocation detectio
 - `log_index_heads(idx) -> Vec<BlobHash> fails { VaultError }`, `log_index_contains(idx, hash) -> bool fails { VaultError }`, `log_index_author_tip(idx, author) -> Option<LogAuthorTip> fails { VaultError }`, `log_index_export_authors(idx) -> Vec<LogAuthorTip>` (strictly ascending by `author.bytes`), `log_index_len(idx) -> u64 fails { VaultError }`.
 - `log_index_seed(mut idx: LogIndex, authors: Vec<LogAuthorTip>, heads: Vec<BlobHash>) fails { VaultError }` — seeds an empty `LogIndex` (else `.InvalidState`) with strictly ascending unique `authors` and `heads` (else `.InvalidParam`) so post-compaction inserts continue from `tip.seq + 1` with `prev == Some(tip.hash)`, accept seeded `heads`/`author` tips as parents, and reject replayed/lower `seq <= tip.seq` with `.Equivocation`.
 
+### 3.8 Item Templates (`template.blood`, prefix `tpl_`, D2 — Wave 4b)
+
+Lean built-in item templates, user-created custom templates, validation, and canonical binary list encoding (pure `caps: []`, zero `ffi:`, zero `unsafe`):
+
+- Constants: `TPL_VERSION = 1u8`, `TPL_MAX_FIELDS = 32u64`, `TPL_MAX_CUSTOM = 64u64`, `TPL_MAX_ID_LEN = 64u64`, `TPL_MAX_NAME_LEN = 128u64`.
+- Types:
+  - `FieldKind { Text, Secret, Url, Email, Multiline, Totp }` (`@derive(Copy, Eq, Show)`, wire tags `0..=5`).
+  - `TemplateFieldSpec { name: str, label: str, kind: FieldKind, required: bool }`.
+  - `Template { id: str, name: str, fields: Vec<TemplateFieldSpec>, is_builtin: bool }`.
+- `tpl_builtins() -> Vec<Template>` — returns the 4 built-in templates (`login`, `credit_card`, `api_credential`, `ssh_key`), each with `is_builtin = true`.
+- `tpl_find(id: str, custom: [Template]) -> Option<Template>` — searches `tpl_builtins()` first, then `custom`.
+- `tpl_validate(t: Template) fails { VaultError }` — validates non-empty `id` (`[a-z0-9_-]`, `<= TPL_MAX_ID_LEN`), non-empty `name` (`<= TPL_MAX_NAME_LEN`), `fields.len() <= TPL_MAX_FIELDS`, non-empty unique field `name` (`[a-z0-9_-]`, `<= TPL_MAX_ID_LEN`), non-empty `label` (`<= TPL_MAX_NAME_LEN`). Fails `.InvalidParam` on error.
+- `tpl_encode_list(custom: [Template]) -> Vec<u8> fails { VaultError }` — rejects `custom.len() > TPL_MAX_CUSTOM`, `is_builtin == true`, invalid templates, duplicate `id`s, or `id`s colliding with `tpl_builtins()` (`.InvalidParam`). Canonical layout: `TPL_VERSION[1] || u32_le(|custom|) || (str(id) || str(name) || u32_le(|fields|) || (str(name) || str(label) || kind[1] || required[1])...)...` (all strings `u32_le(len) || utf8`).
+- `tpl_decode_list(buf: [u8]) -> Vec<Template> fails { VaultError }` — rejects wrong version (`.BadVersion`), truncation (`.Truncated`), trailing bytes, invalid UTF-8, unknown `FieldKind`, non-`0..=1` bool, `> TPL_MAX_CUSTOM`, duplicate/built-in-colliding `id`s, or invalid templates (`.InvalidFormat`). Sets `is_builtin = false` on every decoded entry.
+
 ## 4. `pkg/db_store` (namespace `db_store`)
 
 Local immutable storage over `std.sys.Fs` (`caps: [.Fs]`, `test_caps: [.Fs]`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto` (`caps: []`), `db_vault` (`caps: []`). Production code uses `std.os.SyncMode.Stable` (`F_FULLFSYNC` on Darwin, `fsync` on Linux/BSD) and `std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))`; tests run deterministically with `provide { std.sys.Fs = std.sys.MemFs } { ... }`.
@@ -744,6 +759,35 @@ pub enum SyncError {
   - `pr_cpace_public(prs, sid, is_joiner, my_scalar) -> [u8; 32] fails { SyncError }` — returns `Y_a` (`Initiator`) if `is_joiner` else `Y_b` (`Responder`), wiping the temporary `CpaceState`.
   - `pr_cpace_confirm(prs, sid, handshake_hash, is_joiner, peer_ya, my_scalar) -> ([u8; 32], [u8; 32]) fails { SyncError }` — returns `(my_mac, expected_peer_mac)` (`(kc_i, kc_r)` for joiner, `(kc_r, kc_i)` for host), wiping `CpaceState`, `isk`, and temporary tags.
 
+### 5.7 Locked-Client Remote Approval (`approval.blood`, prefix `ap_`, D7 — Wave 4b)
+
+Zero-knowledge remote credential approval messages signed with strict Ed25519 and sealed with RFC 9180 HPKE Base (`db_crypto.hpke_seal_base_with_ephemeral` / `db_crypto.hpke_open_base`; note `db_crypto` has no `hpke_seal_base` alias). Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+
+- Constants: `AP_VERSION = 1u8`, `AP_MAX_TTL_SECS = 300u64`, `AP_MAX_QUERY = 256u64`, `AP_MAX_REASON = 256u64`, `AP_MAX_FIELDS = 16u64`, `AP_MAX_FIELD_NAME = 64u64`, `AP_MAX_FIELD_VALUE = 16384u64`, `AP_MAX_TITLE = 256u64`.
+- Domain strings: `AP_REQ_INFO = "deadbolt.v1.cred-req-hpke"`, `AP_GRANT_INFO = "deadbolt.v1.cred-grant-hpke"`, `AP_REQ_SIG_DOMAIN = "deadbolt.v1.cred-req-sig"`, `AP_GRANT_SIG_DOMAIN = "deadbolt.v1.cred-grant-sig"`, `AP_DENY_SIG_DOMAIN = "deadbolt.v1.cred-deny-sig"`.
+- Types:
+  - `CredRequest { version: u8, req_id: [u8; 16], vault_id: db_vault.VaultId, requester_device_id: db_vault.DeviceId, ask_pk: [u8; 32], reply_eph_pk: [u8; 32], item_id: Option<[u8; 16]>, query: str, reason: str, created_at: u64, expires_at: u64, sig: [u8; 64] }`.
+  - `CredGrantField { name: str, value: Vec<u8> }`.
+  - `CredGrant { version: u8, req_id: [u8; 16], vault_id: db_vault.VaultId, approver_device_id: db_vault.DeviceId, item_id: [u8; 16], title: str, fields: Vec<CredGrantField>, issued_at: u64, expires_at: u64, sig: [u8; 64] }`.
+  - `CredDeny { version: u8, req_id: [u8; 16], vault_id: db_vault.VaultId, approver_device_id: db_vault.DeviceId, reason: str, issued_at: u64, sig: [u8; 64] }`.
+- Canonical wire layouts (all LE; strings/bytes prefixed by `u32_le(len)`; `unsigned_prefix || sig[64]`; decoders reject bad version/bounds/UTF-8/truncation/trailing bytes with `.InvalidFormat` or `.TooLarge`):
+  - `CredRequest`: `version[1] || req_id[16] || vault_id[32] || requester_device_id[32] || ask_pk[32] || reply_eph_pk[32] || has_item_id[1] || (item_id[16] if 1) || str(query) || str(reason) || u64_le(created_at) || u64_le(expires_at) || sig[64]`.
+  - `CredGrant`: `version[1] || req_id[16] || vault_id[32] || approver_device_id[32] || item_id[16] || str(title) || u32_le(|fields|) || (str(name) || bytes(value))... || u64_le(issued_at) || u64_le(expires_at) || sig[64]`.
+  - `CredDeny`: `version[1] || req_id[16] || vault_id[32] || approver_device_id[32] || str(reason) || u64_le(issued_at) || sig[64]`.
+- Functions (all fallible functions `fails { SyncError }`):
+  - `ap_request_encode(req) -> Vec<u8>`, `ap_request_decode(buf: [u8]) -> CredRequest`.
+  - `ap_seal_request(approver_kem_pk: [u8; 32], req: CredRequest, ikm: [u8]) -> (Vec<u8>, Vec<u8>)` — encodes `req`, seals via `hpke_seal_base_with_ephemeral` (`info = AP_REQ_INFO`, `aad = b""`), wipes plaintext buffer, returns `(enc[32], ct)`.
+  - `ap_open_request(approver_kem_sk: [u8; 32], enc: [u8], ct: [u8]) -> CredRequest` — requires `enc.len() == HPKE_NENC`, opens via `hpke_open_base`, wipes plaintext buffer, decodes.
+  - `ap_sign_request(mut req, ask_sk: [u8; 32])` — signs `blake3_derive_key(AP_REQ_SIG_DOMAIN, unsigned_prefix)` with `ask_sk`.
+  - `ap_verify_request(req, ask_pk: [u8; 32], now_secs: u64)` — checks `version == AP_VERSION`, bounds, `ct_eq(req.ask_pk, ask_pk)`, `expires_at > created_at && expires_at - created_at <= AP_MAX_TTL_SECS`, `now_secs < expires_at` (else `.Expired`), and strict Ed25519 sig (else `.Unauthorized`).
+  - `ap_grant_encode(grant) -> Vec<u8>`, `ap_grant_decode(buf: [u8]) -> CredGrant`.
+  - `ap_seal_grant(req_eph_pk: [u8; 32], grant: CredGrant, ikm: [u8]) -> (Vec<u8>, Vec<u8>)`, `ap_open_grant(req_eph_sk: [u8; 32], enc: [u8], ct: [u8]) -> CredGrant` (`info = AP_GRANT_INFO`, `aad = b""`; wipes plaintext buffers).
+  - `ap_sign_grant(mut grant, approver_ed_sk: [u8; 32])`, `ap_verify_grant(grant, approver_ed_pk: [u8; 32], expected_req_id: [u8; 16], now_secs: u64)` (checks `ct_eq(grant.req_id, expected_req_id)`, TTL, `now_secs < expires_at`, and sig).
+  - `ap_deny_encode(deny) -> Vec<u8>`, `ap_deny_decode(buf: [u8]) -> CredDeny`.
+  - `ap_sign_deny(mut deny, approver_ed_sk: [u8; 32])`, `ap_verify_deny(deny, approver_ed_pk: [u8; 32], expected_req_id: [u8; 16])` (checks `ct_eq(deny.req_id, expected_req_id)` and sig).
+  - `ap_match_query(query: str, title: str, username: str, url: str, tags: [str]) -> bool` — ASCII case-insensitive substring match against `title`, `username`, `url`, or any tag (empty/whitespace-only `query` returns `false`).
+  - `ap_wipe_grant(mut g: CredGrant)` — volatile-zeros every `g.fields[i].value`, `g.req_id`, and `g.sig`.
+
 ## 6. `pkg/db_broker` (namespace `db_broker`)
 
 Pure-Blood agent capability broker (`caps: []`, `test_caps: []`, zero `ffi:`, zero `unsafe`). Dependencies: `db_crypto` (`caps: []`), `db_vault` (`caps: []`). **Invariant (D7, P14):** intentionally defines **no** raw-secret export variant or function anywhere in the package.
@@ -855,3 +899,40 @@ CLI binary (`entry: "deadbolt.main"`, `caps: [.Stdio, .Env, .Fs, .Random, .Clock
 - `dv_revoke_device(vault_dir, target_id_hex, node_addr_opt, node_pk_opt, timeout_ms)`.
 - `dv_load_handoff_store(sh) -> db_sync.HandoffStore`, `dv_save_handoff_store(sh, hs)`.
 - `dv_apply_handoff(vault_dir, u, next_epoch, sealed_manifest, pw, sk) -> UnlockedVault`.
+
+## 9. `apps/deadbolt` (namespace `deadbolt` — Wave 4b Spine)
+
+All four Wave 4b CLI stub files keep `DBBT` v1 untouched and add zero new `Unwired` enum variants (stubs fail with `CliError.Usage` / `VaultError.InvalidParam` / `SyncError.InvalidParam` and carry `// STUB: WAVE 4B`). Because `blood 0.0.7` enforces `unused_needs`, CLI stubs omit `needs` clauses until implemented; each leaf adds the exact `needs` listed below (keeping 0 `unused_needs` warnings).
+
+### 9.0 Shared Zero-KDF Helper & Approval UDP Tags
+
+- `vault_ops.blood`: `vo_load_bootstrap_public(vault_dir: str) -> (db_store.StoreHandle, Bootstrap, Vec<db_vault.EpochManifest>) needs { std.sys.Fs } fails { CliError }` — reads `DBBT` v1 plaintext `Bootstrap` (the actual struct name in `boot.blood`) and verifies the epoch manifest chain from genesis with zero KDF / zero master password.
+- `net_common.blood`: outer UDP tags `NC_TAG_CRED_REQ = 0x61u8`, `NC_TAG_CRED_GRANT = 0x62u8`, `NC_TAG_CRED_DENY = 0x63u8`.
+
+### 9.1 Multi-Vault Registry (`vault_registry.blood`, prefix `vr_`)
+
+- Constants: `VR_MAX_VAULTS = 64u64`, `VR_VERSION = 1u8`, `VR_MAGIC = "DBVR"`, `VR_MAX_NAME_LEN = 64u64`, `VR_MAX_PATH_LEN = 4096u64`.
+- Types: `VrEntry { name: str, path: str }`, `VrRegistry { active: Option<str>, entries: Vec<VrEntry> }`.
+- Binary format: `VR_MAGIC[4] || VR_VERSION[1] || has_active[1] || (str(active) if 1) || u32_le(|entries|) || (str(name) || str(path))...` (atomic write via `bt_write_file_atomic_replace`; missing file yields empty registry).
+- `vr_load(reg_path) -> VrRegistry` (`Fs`), `vr_save(reg_path, reg)` (`Fs`), `vr_add(reg_path, name, path)` (`Fs`), `vr_remove(reg_path, name)` (`Fs`), `vr_use(reg_path, name)` (`Fs`), `vr_list(reg_path)` (`Fs, Stdio`), `vr_default_path() -> str` (`Env`; `DEADBOLT_REGISTRY` else `$HOME/.config/deadbolt/vaults.dbv` else `"vaults.dbv"`), `vr_resolve_vault(flag_opt: Option<str>) -> str` (`Env, Fs`; `flag_opt` -> `DEADBOLT_VAULT` -> active registry entry -> `"."`).
+
+### 9.2 Template CLI Operations (`template_ops.blood`, prefix `to_`)
+
+- Constants: `TO_TEMPLATES_FILE = "templates.dbv"`, `TO_TEMPLATES_KEY_DOMAIN = "deadbolt.v1.templates"`.
+- Sealed persistence: `epoch_id[32] || nonce24[24] || cmt_seal(blake3_derive_key(TO_TEMPLATES_KEY_DOMAIN, vo_epoch_key(u, epoch_id)), nonce24, aad, tpl_encode_list(custom))` written via `bt_write_file_atomic_replace`; missing file yields empty custom list.
+- `to_list(vault_dir)` (`Env, Fs, Stdio`), `to_show(vault_dir, id)` (`Env, Fs, Stdio`), `to_create(vault_dir, id, name, field_specs: [str])` (`Env, Fs, Random, Stdio`; each spec `name[:kind[:required[:label]]]`), `to_delete(vault_dir, id)` (`Env, Fs, Random, Stdio`; rejects built-ins with `.Usage`).
+
+### 9.3 Locked-Client Remote Approval CLI (`ask_ops.blood`, prefix `ao_`)
+
+- Constants: `AO_ASK_KEY_FILE = "ask.key"` (`0o600`, 32-byte Ed25519 seed, created on demand by `ao_ask`; request-only, cannot decrypt items or sign deltas/epochs), `AO_DEFAULT_TTL_SECS = 120u64`.
+- UDP payload layout: `NC_TAG_CRED_REQ || u16_le(|enc|) || enc || ct`, `NC_TAG_CRED_GRANT || u16_le(|enc|) || enc || ct`, `NC_TAG_CRED_DENY || ap_deny_encode(deny)`.
+- `ao_ask(vault_dir, approver_addr, approver_dev_hex_opt, query, item_id_hex_opt, reason, timeout_ms)` — **strictly locked** (`Clock, Fs, Net, Random, Sleep, Stdio, Time`; **no** `std.sys.Env` / zero master password / zero KDF). Loads public manifest via `vo_load_bootstrap_public`, signs `CredRequest` with `ask.key`, HPKE-seals to approver's `kem_lr_pk`, awaits and verifies `CredGrant`/`CredDeny`, prints granted fields, wipes ephemeral secret and grant.
+- `ao_approve(vault_dir, listen_str, pick_opt, deny_reason_opt, timeout_ms)` — unlocked (`Clock, Env, Fs, Net, Random, Sleep, Stdio, Time`). Opens `CredRequest` with `u.kem_sk`, verifies request, prints requester `device_id` + 8-hex `ask_pk` fingerprint + `query` + `reason` + matching items, selects via `pick_opt` or stdin (or denies via `deny_reason_opt`/stdin), and replies with signed HPKE-sealed `CredGrant` or signed `CredDeny`.
+
+### 9.4 Copyable Short-Code Pairing (`pair_code.blood`, prefix `pc_`)
+
+- Constants: `PC_ROOM_TAG_LEN = 4u64`, `PC_ROOM_ID_DOMAIN = "deadbolt.v1.pair-code-room"`.
+- Uses a built-in 256-word list (1 byte per word from `entropy: [u8; 4]`, 32 bits) formatted as `<TAG>.<w0>-<w1>-<w2>-<w3>` where `<TAG>` is 4 uppercase RFC 4648 base32 chars (`A-Z2-7`).
+- Handshake security note: `db_crypto.NoisePattern` provides `XXpsk0` (not bare `XX`) and `pr_joiner_new_qr` requires an upfront `host_pk_hash`. `pc_host_code` / `pc_join_code` therefore invoke `db_crypto.noise_init_handshake(NoisePattern.XXpsk0, ...)` with a **public** `psk = [0u8; 32]` (never derived from the phrase, avoiding offline dictionary oracles), prologue `PAIR_PROLOGUE || room_id`, split via `noise_split_datagram`, and authenticate `pair.handshake_hash` with single-attempt CPace (`pr_cpace_public` / `pr_cpace_confirm` / `pr_cpace_verify`), aborting loudly on first mismatch before confirming and sending the rotated epoch `e+1` onboarding bundle.
+- `pc_format_code(room_tag: str, entropy: [u8; 4]) -> str fails { CliError }`, `pc_parse_code(code: str) -> (str, str) fails { CliError }`.
+- `pc_host_code(vault_dir, listen_str, auto_yes, timeout_ms)` and `pc_join_code(vault_dir, code, peer_str, auto_yes, timeout_ms)` (`Clock, Env, Fs, Net, Random, Sleep, Stdio`).

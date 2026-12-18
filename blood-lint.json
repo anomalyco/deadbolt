@@ -1,5 +1,7 @@
 {
-  "allow": [],
+  "allow": [
+    "unwired_export"
+  ],
   "affine": [
     "db_crypto.NoiseCipherState",
     "db_crypto.NoiseHandshake",

@@ -1,0 +1,130 @@
+/// Wave 4b spine negative-control tests for CLI stubs and `vo_load_bootstrap_public`
+/// zero-KDF loader check (prefix `sp4_`).
+/// Each stub test wraps its calls in `provide { ... }` covering the `needs` clauses
+/// listed in `INTERFACE.md` §9 so leaf packets keep compiling when they add `needs`.
+namespace deadbolt;
+
+priv fn sp4_is_usage(res: Result<bool, CliError>) -> bool {
+    match res {
+        Result.Err { error } => error == CliError.Usage,
+        Result.Ok { .. } => false,
+    }
+}
+
+test "sp4_cred_udp_tags" {
+    assert NC_TAG_CRED_REQ == 0x61u8
+    assert NC_TAG_CRED_GRANT == 0x62u8
+    assert NC_TAG_CRED_DENY == 0x63u8
+    assert VR_MAX_VAULTS == 64u64
+    assert AO_ASK_KEY_FILE == "ask.key"
+    assert TO_TEMPLATES_FILE == "templates.dbv"
+    assert PC_ROOM_TAG_LEN == 4u64
+}
+
+test "sp4_vault_registry_stubs_fail" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+    } {
+        let empty_reg = VrRegistry { active: Option.None, entries: [] }
+        assert sp4_is_usage(try { let _ = vr_load("/sp4/vaults.dbv")?; true })
+        assert sp4_is_usage(try { vr_save("/sp4/vaults.dbv", empty_reg)?; true })
+        assert sp4_is_usage(try { vr_add("/sp4/vaults.dbv", "work", "/sp4/w")?; true })
+        assert sp4_is_usage(try { vr_remove("/sp4/vaults.dbv", "work")?; true })
+        assert sp4_is_usage(try { vr_use("/sp4/vaults.dbv", "work")?; true })
+        assert sp4_is_usage(try { vr_list("/sp4/vaults.dbv")?; true })
+        assert vr_default_path() == ""
+        assert vr_resolve_vault(Option.None) == ""
+    }
+}
+
+test "sp4_template_ops_stubs_fail" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        let specs: [str] = []
+        assert sp4_is_usage(try { to_list("/sp4")?; true })
+        assert sp4_is_usage(try { to_show("/sp4", "login")?; true })
+        assert sp4_is_usage(try { to_create("/sp4", "custom", "Custom", specs)?; true })
+        assert sp4_is_usage(try { to_delete("/sp4", "custom")?; true })
+    }
+}
+
+test "sp4_ask_ops_stubs_fail" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+        std.sys.SystemClock,
+        std.sys.SystemSleep,
+        std.sys.SystemNet,
+    } {
+        assert sp4_is_usage(try {
+            ao_ask("/sp4", "127.0.0.1:1", Option.None, "Google", Option.None, "login", 10u64)?
+            true
+        })
+        assert sp4_is_usage(try {
+            ao_approve("/sp4", "127.0.0.1:0", Option.None, Option.None, 10u64)?
+            true
+        })
+    }
+}
+
+test "sp4_pair_code_stubs_fail" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+        std.sys.SystemClock,
+        std.sys.SystemSleep,
+        std.sys.SystemNet,
+    } {
+        let ent: [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+        assert sp4_is_usage(try { let _ = pc_format_code("K7M2", ent)?; true })
+        assert sp4_is_usage(try { let _ = pc_parse_code("K7M2.a-b-c-d")?; true })
+        assert sp4_is_usage(try { pc_host_code("/sp4", "127.0.0.1:0", true, 10u64)?; true })
+        assert sp4_is_usage(try { pc_join_code("/sp4", "K7M2.a-b-c-d", "127.0.0.1:1", true, 10u64)?; true })
+    }
+}
+
+test "sp4_vo_load_bootstrap_public_zero_kdf" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        let _ = w2d_setup("/sp4pub")?
+        let (sh, boot, chain) = vo_load_bootstrap_public("/sp4pub")?
+        assert sh.root == "/sp4pub"
+        assert chain.len() == 1u64
+        assert chain[0u64].vault_id == boot.vault_id
+        assert chain[0u64].members.len() >= 1u64
+        let missing = try { let _ = vo_load_bootstrap_public("/sp4missing")?; true }
+        assert missing is Result.Err { .. }
+    }
+}

@@ -1,0 +1,88 @@
+/// Local multi-vault registry and active-vault resolution (Wave 4b hole
+/// `vault_registry`, prefix `vr_`).
+/// Note: stubs omit `needs` so `blood 0.0.7` reports zero `unused_needs`;
+/// leaf implementations add the exact `needs` clauses listed in `INTERFACE.md` §9.1.
+namespace deadbolt;
+
+/// Maximum vault entries stored in one local registry.
+pub const VR_MAX_VAULTS: u64 = 64u64
+/// Registry binary file format version (pinned to 1).
+pub const VR_VERSION: u8 = 1u8
+/// Registry file magic bytes (`"DBVR"`).
+pub const VR_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x56u8, 0x52u8]
+/// Maximum UTF-8 byte length of a vault alias `name`.
+pub const VR_MAX_NAME_LEN: u64 = 64u64
+/// Maximum UTF-8 byte length of a vault directory `path`.
+pub const VR_MAX_PATH_LEN: u64 = 4096u64
+
+/// One named vault directory registered on this device.
+pub struct VrEntry {
+    name: str,
+    path: str,
+}
+
+/// Local multi-vault registry.
+pub struct VrRegistry {
+    active: Option<str>,
+    entries: Vec<VrEntry>,
+}
+
+// STUB: WAVE 4B — load registry from `reg_path` (empty registry if absent).
+// Leaf adds: needs { std.sys.Fs }
+pub fn vr_load(reg_path: str) -> VrRegistry fails { CliError } {
+    let _ = reg_path
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — validate and atomically persist `reg` to `reg_path`.
+// Leaf adds: needs { std.sys.Fs }
+pub fn vr_save(reg_path: str, reg: VrRegistry) fails { CliError } {
+    let _ = reg_path
+    let _ = reg
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — add `(name, path)` to the registry (reject duplicate/full/invalid).
+// Leaf adds: needs { std.sys.Fs }
+pub fn vr_add(reg_path: str, name: str, path: str) fails { CliError } {
+    let _ = reg_path
+    let _ = name
+    let _ = path
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — remove `name` from the registry (clearing `active` if it matched).
+// Leaf adds: needs { std.sys.Fs }
+pub fn vr_remove(reg_path: str, name: str) fails { CliError } {
+    let _ = reg_path
+    let _ = name
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — set `active = Some(name)` (failing `.NotFound` if absent).
+// Leaf adds: needs { std.sys.Fs }
+pub fn vr_use(reg_path: str, name: str) fails { CliError } {
+    let _ = reg_path
+    let _ = name
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — print registered vaults to stdout, marking the active vault.
+// Leaf adds: needs { std.sys.Fs, std.sys.Stdio }
+pub fn vr_list(reg_path: str) fails { CliError } {
+    let _ = reg_path
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — return `DEADBOLT_REGISTRY`, else `$HOME/.config/deadbolt/vaults.dbv`, else `"vaults.dbv"`.
+// Leaf adds: needs { std.sys.Env }
+pub fn vr_default_path() -> str {
+    ""
+}
+
+// STUB: WAVE 4B — resolve vault dir: `flag_opt` -> `DEADBOLT_VAULT` -> active registry entry -> `"."`.
+// Leaf adds: needs { std.sys.Env, std.sys.Fs }
+pub fn vr_resolve_vault(flag_opt: Option<str>) -> str {
+    let _ = flag_opt
+    ""
+}

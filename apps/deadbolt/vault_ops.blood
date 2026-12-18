@@ -484,10 +484,19 @@ pub fn vo_read_wal_records(
     scan.records
 }
 
-pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+/// Loads the store handle, plaintext `DBBT` v1 `Bootstrap` header, and verified
+/// epoch manifest chain with zero KDF / zero master password.
+pub fn vo_load_bootstrap_public(
+    vault_dir: str,
+) -> (db_store.StoreHandle, Bootstrap, Vec<db_vault.EpochManifest>) needs { std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
     let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+    (sh, boot, chain)
+}
+
+pub fn vo_status(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let (sh, boot, chain) = vo_load_bootstrap_public(vault_dir)?
     let latest_idx: u64 = chain.len() - 1u64
     let head = vo_load_head_in_epoch(sh, boot, chain[latest_idx])?
     let vid = hx_encode(boot.vault_id.bytes)

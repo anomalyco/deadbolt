@@ -1,0 +1,50 @@
+/// CLI workflows for listing, inspecting, creating, and deleting item templates
+/// (Wave 4b hole `template_ops`, prefix `to_`).
+/// Note: stubs omit `needs` so `blood 0.0.7` reports zero `unused_needs`;
+/// leaf implementations add the exact `needs` clauses listed in `INTERFACE.md` §9.2.
+namespace deadbolt;
+
+/// Filename storing the CMT-4-sealed custom template list inside a vault directory.
+pub const TO_TEMPLATES_FILE: str = "templates.dbv"
+/// BLAKE3 derive-key context for deriving the custom template envelope key from `K_e`.
+pub const TO_TEMPLATES_KEY_DOMAIN: str = "deadbolt.v1.templates"
+
+// STUB: WAVE 4B — unlock vault and print built-in + custom templates to stdout.
+// Leaf adds: needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+pub fn to_list(vault_dir: str) fails { CliError } {
+    let _ = vault_dir
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — print full field schema for built-in or custom template `id`.
+// Leaf adds: needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+pub fn to_show(vault_dir: str, id: str) fails { CliError } {
+    let _ = vault_dir
+    let _ = id
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — parse `field_specs` (`name[:kind[:required[:label]]]`), validate,
+// append to custom templates, and atomically write sealed `templates.dbv`.
+// Leaf adds: needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+pub fn to_create(
+    vault_dir: str,
+    id: str,
+    name: str,
+    field_specs: [str],
+) fails { CliError } {
+    let _ = vault_dir
+    let _ = id
+    let _ = name
+    let _ = field_specs
+    fail CliError.Usage
+}
+
+// STUB: WAVE 4B — delete custom template `id` (rejecting built-ins with `.Usage`
+// and missing ids with `.NotFound`) and atomically persist `templates.dbv`.
+// Leaf adds: needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+pub fn to_delete(vault_dir: str, id: str) fails { CliError } {
+    let _ = vault_dir
+    let _ = id
+    fail CliError.Usage
+}

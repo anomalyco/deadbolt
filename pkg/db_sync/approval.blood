@@ -1,0 +1,263 @@
+/// Locked-client remote approval messages (`CredRequest`, `CredGrant`, `CredDeny`),
+/// Ed25519 signing/verification, RFC 9180 HPKE Base sealing/opening, and intent query
+/// matching (Wave 4b hole `approval`, prefix `ap_`).
+/// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+/// See `INTERFACE.md` §5.7 and `docs/ARCHITECTURE.md` (D7).
+namespace db_sync;
+
+/// Approval protocol wire version (pinned to 1).
+pub const AP_VERSION: u8 = 1u8
+/// Maximum request/grant TTL in seconds (5 minutes).
+pub const AP_MAX_TTL_SECS: u64 = 300u64
+/// Maximum UTF-8 byte length of `CredRequest.query`.
+pub const AP_MAX_QUERY: u64 = 256u64
+/// Maximum UTF-8 byte length of `CredRequest.reason` or `CredDeny.reason`.
+pub const AP_MAX_REASON: u64 = 256u64
+/// Maximum fields carried in one `CredGrant`.
+pub const AP_MAX_FIELDS: u64 = 16u64
+/// Maximum UTF-8 byte length of `CredGrantField.name`.
+pub const AP_MAX_FIELD_NAME: u64 = 64u64
+/// Maximum byte length of `CredGrantField.value`.
+pub const AP_MAX_FIELD_VALUE: u64 = 16384u64
+/// Maximum UTF-8 byte length of `CredGrant.title`.
+pub const AP_MAX_TITLE: u64 = 256u64
+
+/// HPKE Base `info` string for sealing `CredRequest` to an approver's `kem_lr_pk`.
+pub const AP_REQ_INFO: str = "deadbolt.v1.cred-req-hpke"
+/// HPKE Base `info` string for sealing `CredGrant` to a requester's ephemeral key.
+pub const AP_GRANT_INFO: str = "deadbolt.v1.cred-grant-hpke"
+/// BLAKE3 derive-key domain for `CredRequest` Ed25519 signature digest.
+pub const AP_REQ_SIG_DOMAIN: str = "deadbolt.v1.cred-req-sig"
+/// BLAKE3 derive-key domain for `CredGrant` Ed25519 signature digest.
+pub const AP_GRANT_SIG_DOMAIN: str = "deadbolt.v1.cred-grant-sig"
+/// BLAKE3 derive-key domain for `CredDeny` Ed25519 signature digest.
+pub const AP_DENY_SIG_DOMAIN: str = "deadbolt.v1.cred-deny-sig"
+
+/// Zero-knowledge credential approval request sent from a locked client (signed by `ask.key`).
+pub struct CredRequest {
+    version: u8,
+    req_id: [u8; 16],
+    vault_id: db_vault.VaultId,
+    requester_device_id: db_vault.DeviceId,
+    ask_pk: [u8; 32],
+    reply_eph_pk: [u8; 32],
+    item_id: Option<[u8; 16]>,
+    query: str,
+    reason: str,
+    created_at: u64,
+    expires_at: u64,
+    sig: [u8; 64],
+}
+
+/// One named credential field returned inside an approved `CredGrant`.
+pub struct CredGrantField {
+    name: str,
+    value: Vec<u8>,
+}
+
+/// Signed credential grant returned by an unlocked approver device (HPKE-sealed to `reply_eph_pk`).
+pub struct CredGrant {
+    version: u8,
+    req_id: [u8; 16],
+    vault_id: db_vault.VaultId,
+    approver_device_id: db_vault.DeviceId,
+    item_id: [u8; 16],
+    title: str,
+    fields: Vec<CredGrantField>,
+    issued_at: u64,
+    expires_at: u64,
+    sig: [u8; 64],
+}
+
+/// Signed denial returned by an unlocked approver device.
+pub struct CredDeny {
+    version: u8,
+    req_id: [u8; 16],
+    vault_id: db_vault.VaultId,
+    approver_device_id: db_vault.DeviceId,
+    reason: str,
+    issued_at: u64,
+    sig: [u8; 64],
+}
+
+// STUB: WAVE 4B — encode canonical `CredRequest` (unsigned prefix || sig[64]).
+pub fn ap_request_encode(req: CredRequest) -> Vec<u8> fails { SyncError } {
+    let _ = req
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — strictly decode `CredRequest`, checking version, bounds, UTF-8, and trailing bytes.
+pub fn ap_request_decode(buf: [u8]) -> CredRequest fails { SyncError } {
+    let _ = buf
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — HPKE-seal `ap_request_encode(req)` to `approver_kem_pk` via
+// `db_crypto.hpke_seal_base_with_ephemeral` with `info = AP_REQ_INFO`; return `(enc, ct)`.
+pub fn ap_seal_request(
+    approver_kem_pk: [u8; 32],
+    req: CredRequest,
+    ikm: [u8],
+) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+    let _ = approver_kem_pk
+    let _ = req
+    let _ = ikm
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — HPKE-open `(enc, ct)` with `approver_kem_sk` via `db_crypto.hpke_open_base`
+// and decode `CredRequest`, wiping plaintext buffer before returning.
+pub fn ap_open_request(
+    approver_kem_sk: [u8; 32],
+    enc: [u8],
+    ct: [u8],
+) -> CredRequest fails { SyncError } {
+    let _ = approver_kem_sk
+    let _ = enc
+    let _ = ct
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — set `req.sig` using `ed25519_sign(ask_sk, blake3_derive_key(AP_REQ_SIG_DOMAIN, unsigned))`.
+pub fn ap_sign_request(mut req: CredRequest, ask_sk: [u8; 32]) fails { SyncError } {
+    let _ = req
+    let _ = ask_sk
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — verify `req.version`, `ct_eq(req.ask_pk, ask_pk)`, TTL bounds, expiry at `now_secs`,
+// and strict Ed25519 signature.
+pub fn ap_verify_request(
+    req: CredRequest,
+    ask_pk: [u8; 32],
+    now_secs: u64,
+) fails { SyncError } {
+    let _ = req
+    let _ = ask_pk
+    let _ = now_secs
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — encode canonical `CredGrant` (unsigned prefix || sig[64]).
+pub fn ap_grant_encode(grant: CredGrant) -> Vec<u8> fails { SyncError } {
+    let _ = grant
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — strictly decode `CredGrant`, checking version, bounds, UTF-8, and trailing bytes.
+pub fn ap_grant_decode(buf: [u8]) -> CredGrant fails { SyncError } {
+    let _ = buf
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — HPKE-seal `ap_grant_encode(grant)` to `req_eph_pk` via
+// `db_crypto.hpke_seal_base_with_ephemeral` with `info = AP_GRANT_INFO`; return `(enc, ct)`.
+pub fn ap_seal_grant(
+    req_eph_pk: [u8; 32],
+    grant: CredGrant,
+    ikm: [u8],
+) -> (Vec<u8>, Vec<u8>) fails { SyncError } {
+    let _ = req_eph_pk
+    let _ = grant
+    let _ = ikm
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — HPKE-open `(enc, ct)` with `req_eph_sk` via `db_crypto.hpke_open_base`
+// and decode `CredGrant`, wiping plaintext buffer before returning.
+pub fn ap_open_grant(
+    req_eph_sk: [u8; 32],
+    enc: [u8],
+    ct: [u8],
+) -> CredGrant fails { SyncError } {
+    let _ = req_eph_sk
+    let _ = enc
+    let _ = ct
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — set `grant.sig` using `ed25519_sign(approver_ed_sk, blake3_derive_key(AP_GRANT_SIG_DOMAIN, unsigned))`.
+pub fn ap_sign_grant(mut grant: CredGrant, approver_ed_sk: [u8; 32]) fails { SyncError } {
+    let _ = grant
+    let _ = approver_ed_sk
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — verify `grant.version`, `ct_eq(grant.req_id, expected_req_id)`, TTL bounds,
+// expiry at `now_secs`, and strict Ed25519 signature under `approver_ed_pk`.
+pub fn ap_verify_grant(
+    grant: CredGrant,
+    approver_ed_pk: [u8; 32],
+    expected_req_id: [u8; 16],
+    now_secs: u64,
+) fails { SyncError } {
+    let _ = grant
+    let _ = approver_ed_pk
+    let _ = expected_req_id
+    let _ = now_secs
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — encode canonical `CredDeny` (unsigned prefix || sig[64]).
+pub fn ap_deny_encode(deny: CredDeny) -> Vec<u8> fails { SyncError } {
+    let _ = deny
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — strictly decode `CredDeny`, checking version, bounds, UTF-8, and trailing bytes.
+pub fn ap_deny_decode(buf: [u8]) -> CredDeny fails { SyncError } {
+    let _ = buf
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — set `deny.sig` using `ed25519_sign(approver_ed_sk, blake3_derive_key(AP_DENY_SIG_DOMAIN, unsigned))`.
+pub fn ap_sign_deny(mut deny: CredDeny, approver_ed_sk: [u8; 32]) fails { SyncError } {
+    let _ = deny
+    let _ = approver_ed_sk
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — verify `deny.version`, `ct_eq(deny.req_id, expected_req_id)`,
+// and strict Ed25519 signature under `approver_ed_pk`.
+pub fn ap_verify_deny(
+    deny: CredDeny,
+    approver_ed_pk: [u8; 32],
+    expected_req_id: [u8; 16],
+) fails { SyncError } {
+    let _ = deny
+    let _ = approver_ed_pk
+    let _ = expected_req_id
+    fail SyncError.InvalidParam
+}
+
+// STUB: WAVE 4B — ASCII case-insensitive substring/token match of `query` against
+// `title`, `username`, `url`, or any entry of `tags` (empty `query` returns `false`).
+pub fn ap_match_query(
+    query: str,
+    title: str,
+    username: str,
+    url: str,
+    tags: [str],
+) -> bool {
+    let _ = query
+    let _ = title
+    let _ = username
+    let _ = url
+    let _ = tags
+    false
+}
+
+/// Volatile-zeros every secret field value, `req_id`, and `sig` inside `g`.
+pub fn ap_wipe_grant(mut g: CredGrant) {
+    let i: u64 = 0u64
+    while i < g.fields.len() {
+        let j: u64 = 0u64
+        while j < g.fields[i].value.len() {
+            g.fields[i].value[j] = 0u8.black_box()
+            j += 1u64
+        }
+        i += 1u64
+    }
+    db_crypto.wipe_bytes(mut g.req_id)
+    db_crypto.wipe_bytes(mut g.sig)
+}
