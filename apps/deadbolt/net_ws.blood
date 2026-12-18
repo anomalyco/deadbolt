@@ -187,7 +187,7 @@ priv fn nws_write_plain(mut c: NwsConn, bytes: [u8]) needs { std.sys.Clock, std.
         Option.Some { value: s } => {
             tx_buf.clear()
             tx_buf.reserve(tls.sealed_len(bytes.len()) + 256u64)
-            let sealed: Result<(), tls.TlsError> = provide { tls.NativeAes } { s.seal(bytes, mut tx_buf) }
+            let sealed: Result<(), tls.TlsError> = s.seal(bytes, mut tx_buf)
             match sealed {
                 Result.Ok { .. } => {
                     let sent: Result<(), CliError> = try { nws_write_all(fd, tx_buf.view_of())?; Result.Ok { value: () } } catch { err => Result.Err { error: err } }
@@ -235,7 +235,7 @@ priv fn nws_pump_tls(
         }
         let before: u64 = plain_buf.len()
         tx_buf.reserve(tls.sealed_len(2u64) + 512u64)
-        let op: tls.Opened = try { provide { tls.NativeAes } { s.open(mut rx_buf, mut plain_buf, mut tx_buf)? } } catch {
+        let op: tls.Opened = try { s.open(mut rx_buf, mut plain_buf, mut tx_buf)? } catch {
             _ => { nws_write_all_quiet(fd, tx_buf.view_of()); tx_buf.clear(); tls.TlsSession.abort(move s); fail .Net }
         }
         if tx_buf.len() > 0u64 {
@@ -307,7 +307,7 @@ priv fn nws_tls_handshake_client(fd: std.os.Fd, host: str, deadline: u64)
     let tx = std.bytes.Bytes.new()
     defer tx.zeroize()
     loop (cur: tls.TlsHandshake = first) {
-        let progress: Result<tls.Progress, tls.TlsError> = try { provide { tls.NativeAes } { Result.Ok { value: cur.step(mut rx, mut tx)? } } } catch { err => Result.Err { error: err } }
+        let progress: Result<tls.Progress, tls.TlsError> = try { Result.Ok { value: cur.step(mut rx, mut tx)? } } catch { err => Result.Err { error: err } }
         match progress {
             Result.Err { .. } => {
                 nws_write_all_quiet(fd, tx.view_of())
@@ -577,7 +577,7 @@ pub fn nws_close(move c: NwsConn) needs { std.sys.Clock, std.sys.Net, std.sys.Sl
         Option.Some { value: s } => {
             tx_buf.clear()
             tx_buf.reserve(tls.sealed_len(2u64) + 256u64)
-            provide { tls.NativeAes } { s.close_notify(mut tx_buf) }
+            s.close_notify(mut tx_buf)
             nws_write_all_quiet(fd, tx_buf.view_of())
             tx_buf.clear()
         }
