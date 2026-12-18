@@ -305,7 +305,7 @@ vault-list change. Anything that fails undoes what came before it.
   sheet's contents are hidden. Allow is disabled meanwhile; Deny and Not now
   stay.
 - **Auto-lock** (Settings › Locking: Immediately, 1 minute (default),
-  5 minutes, 15 minutes) is how long the app may sit in the background on an
+  5 minutes, 15 minutes, 1 hour, 8 hours, 1 day) is how long the app may sit in the background on an
   unlocked device. Leaving starts a monotonic clock (`CLOCK_MONOTONIC_RAW`,
   which keeps counting while the device sleeps and ignores changes to the
   date and time) and stops polling and the network node. On
