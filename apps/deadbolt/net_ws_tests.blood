@@ -210,12 +210,7 @@ priv fn nws_t_bad_accept_server(move listener: std.os.Fd) -> bool needs { std.sy
         defer std.sys.Net.close_quiet(move srv_fd)
         let bad = std.bytes.Bytes.with_capacity(200u64)
         bad.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n")
-        let sent: Result<(), std.sys.IoError> = try {
-            Result.Ok { value: std.sys.Net.send(srv_fd, bad.view_of())? }
-        } catch {
-            err => Result.Err { error: err }
-        }
-        if sent is Result.Err { .. } { fail CliError.Net }
+        nws_write_all(srv_fd, bad.view_of())?
         Result.Ok { value: true }
     } catch {
         err => Result.Err { error: err }
@@ -274,7 +269,7 @@ test "nws_rejects_unmasked_client_frame" {
         }
         let req_bytes = std.bytes.Bytes.from_vec(req)
         std.sys.Net.send(client_fd, req_bytes.view_of())?
-        let srv_fd: std.os.Fd = std.sys.Net.accept(listener)?
+        let srv_fd: std.os.Fd = nws_t_accept(listener)?
         let srv = nws_accept_ws(move srv_fd, 2000u64)?
         defer nws_close(move srv)
         let unmasked = std.bytes.Bytes.with_capacity(4u64)
@@ -339,7 +334,7 @@ priv fn nws_t_tls_hs(mut fd: std.os.Fd) -> tls.TlsSession needs { std.sys.Net } 
             }
             Result.Ok { value: tls.ServerProgress.NeedMore { hs: next } } => {
                 if tx.len() > 0u64 {
-                    try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { next.abort(); fail .Net } }
+                    try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { let _ = next.abort(); fail .Net } }
                     tx.clear()
                 }
                 let wants: bool = rx.len() == 0u64
@@ -348,8 +343,8 @@ priv fn nws_t_tls_hs(mut fd: std.os.Fd) -> tls.TlsSession needs { std.sys.Net } 
                     wants = fr is Result.Ok { value: tls.Frame.Partial }
                 }
                 if wants {
-                    let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { _ => { next.abort(); fail .Net } }
-                    if n == 0u64 { next.abort(); fail .Net }
+                    let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { _ => { let _ = next.abort(); fail .Net } }
+                    if n == 0u64 { let _ = next.abort(); fail .Net }
                 }
                 continue(next)
             }
@@ -518,7 +513,7 @@ test "nws_eof_marks_closed_immediately" {
         let srv: NwsConn = {
             errdefer std.sys.Net.close_quiet(move client_fd)
             std.sys.Net.send(client_fd, rb.view_of())?
-            let srv_fd: std.os.Fd = std.sys.Net.accept(listener)?
+            let srv_fd: std.os.Fd = nws_t_accept(listener)?
             nws_accept_ws(move srv_fd, 2000u64)?
         }
         defer nws_close(move srv)

@@ -1,0 +1,407 @@
+/// Native operations run with reproducible entropy, a simulated clock and
+/// a real encrypted vault on MemFs. Never use the system clipboard here.
+namespace deadbolt_ui;
+
+test "duit_generate_password_and_five_words_in_both_forms" {
+    provide {
+        std.sys.Random = duit_DetRandom,
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+    } {
+        let (w, app, _) = duit_setup()
+        duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
+        duit_dispatch(mut w, mut app, .Unlock)
+        for edit in [false, true] {
+            if edit { duit_dispatch(mut w, mut app, .OpenEditItem) }
+            else { duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem }) }
+            let original = app.new_pass.value.clone()
+            ui.slab.dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+            assert app.pending_ops.len() == 1 && app.pending_ops[0] is .GeneratePassword(false)
+            assert app.new_pass.value == original
+            assert dui_drain_pending(mut app)
+            assert app.new_pass.value.len() == db_crypto.pg_default_opts().len
+            assert app.new_pass.value != original && !app.draft_revealed
+            assert app.new_mask.value.len() == app.new_pass.value.len() * 3
+            let generated = app.new_pass.value.clone()
+            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: true })
+            assert app.new_pass.value != generated && app.modal_error == ""
+            let separators: u64 = 0
+            for i in 0..app.new_pass.value.len() {
+                let b = app.new_pass.value.byte(i)
+                if b == 45 { separators += 1 } else { assert b >= 97 && b <= 122 }
+            }
+            assert separators == 4
+            duit_dispatch(mut w, mut app, .CloseModal)
+            assert app.new_pass.value == "" && app.new_mask.value == ""
+        }
+        duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+        assert app.pending_ops.len() == 0 && app.new_pass.value == ""
+    }
+}
+
+test "duit_totp_rfc6238_grouping_tick_and_copy" {
+    // RFC 6238 Appendix B, SHA-1, including a leading-zero code.
+    let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    let uri = "otpauth://totp/Example?secret=$seed&digits=8&period=30"
+    let six = dui_code(seed, 59)?
+    assert six.raw == "287082" && six.display == "287 082" && six.countdown == "1s"
+    assert std.f32.abs(six.fraction - 1.0 / 30.0) < 0.001
+    let eight = dui_code(uri, 1_111_111_109)?
+    assert eight.raw == "07081804" && eight.display == "0708 1804"
+    assert eight.countdown == "1s" && dui_code(uri, 60)?.fraction == 1.0
+    for name in ["totp", "totp_seed", "otp", "otpauth", "OTP"] {
+        let f = dui_field(name, "Key", seed, false)
+        assert f.is_secret && f.is_otp
+    }
+    assert dui_field("link", "URL", uri, false).is_otp
+    assert !dui_field("username", "Name", "alice", false).is_otp
+
+    let (w, app, _) = duit_setup()
+    app.locked = false
+    app.details[0].fields[3] = dui_field("uri", "URI", uri, false)
+    dui_sync_selected_detail(mut app)
+    assert dui_update_totp(mut app, 59)
+    let before = std.perf.heap_allocs()
+    assert !dui_update_totp(mut app, 59)
+    assert std.perf.heap_allocs() == before
+    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 3 })
+    assert app.pending_clip is .None
+    ui.slab.dispatch(mut w, mut app, .CopyCode { idx: 3 })
+    assert app.pending_clip == .Some("94287082") && app.pending_secret
+    assert app.status_toast == "Copied (clears in 30s)"
+    assert dui_update_totp(mut app, 60)
+    assert !dui_update_totp(mut app, 60)
+    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 1 })
+    assert !dui_update_totp(mut app, 60)
+    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 0 })
+    assert dui_update_totp(mut app, 60)
+    app.details[0].fields[3] = dui_field("otp", "Key", "broken!!", false)
+    dui_sync_selected_detail(mut app)
+    assert !dui_update_totp(mut app, 60)
+    assert app.detail is .Some(d) && d.fields[3].code.raw == ""
+}
+
+priv fn duit_publish(mut s: AppState, now: u64) {
+    let pending = move s.pending_clip
+    s.pending_clip = .None
+    let .Some(text) = pending else { assert false; return }
+    dui_clip_written(mut s, text, now)
+}
+
+test "duit_secret_clipboard_deadlines_and_lock_quit" {
+    let (w, app, _) = duit_setup()
+    app.locked = false
+    let now: u64 = 999
+    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 1 })
+    assert app.pending_secret && app.status_toast == "Copied (clears in 30s)"
+    duit_publish(mut app, now)
+    assert app.clip_clear_at_ns == 30_000_000_999
+    assert !dui_clip_expired(mut app, 30_000_000_998)
+    assert dui_clip_expired(mut app, 30_000_000_999)
+    assert app.clip_clear_at_ns == 0 && !dui_clip_expired(mut app, 30_000_001_000)
+    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 1 })
+    duit_publish(mut app, now)
+    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 0 })
+    duit_publish(mut app, now + 1)
+    assert app.clip_clear_at_ns == 0 && app.status_toast == "Copied"
+    assert dui_update_totp(mut app, 59)
+    ui.slab.dispatch(mut w, mut app, .CopyCode { idx: 3 })
+    duit_publish(mut app, now)
+    assert app.clip_clear_at_ns == 30_000_000_999
+    ui.slab.dispatch(mut w, mut app, .Lock)
+    assert app.clip_clear_at_ns == 0 && app.clear_clip
+    assert dui_clip_expired(mut app, now)
+    ui.slab.dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("again") })
+    ui.slab.dispatch(mut w, mut app, .Unlock)
+    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 1 })
+    duit_publish(mut app, now)
+    ui.slab.dispatch(mut w, mut app, .Quit)
+    assert app.quit_requested && app.clip_clear_at_ns == 0 && app.clear_clip
+    assert dui_clip_expired(mut app, now)
+}
+
+priv fn duit_password_form(show: bool) -> DuitSim needs { ui.WindowHost } {
+    let t = duit_dst_start()
+    duit_dst_unlock(mut t)
+    duit_key(mut t, 'n', true)
+    if show { duit_hit(mut t, duit_dst_password_row().child("reveal")) }
+    duit_hit(mut t, dui_password_id())
+    assert t.w.eph.focus == dui_password_id() && t.app.draft_revealed == show
+    t
+}
+
+test "duit_revealed_copy_and_cut_use_live_range_and_clear_on_lock" {
+    provide { ui.WindowHost } {
+        let t = duit_password_form(true)
+        let id = dui_password_id()
+        t.w.clipboard = "aéz"
+        duit_key(mut t, 'v', true)
+        assert t.w.clipboard == "" && !t.w.clipboard_dirty && t.app.new_pass.value == "aéz"
+        assert t.w.eph.select(id, 3, 1)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_secret && t.app.pending_clip == .Some("é")
+        assert t.app.new_pass.value == "aéz" && t.w.clipboard == "" && !t.w.clipboard_dirty
+        duit_publish(mut t.app, t.ns)
+        assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
+        assert db_crypto.ct_eq(t.app.clip_hash, std.hash.blake3("é"))
+        duit_route(mut t, ui.EV_TEXT, 0, 'X', true)
+        assert t.app.pending_secret && t.app.pending_clip == .Some("é")
+        assert t.w.clipboard == "" && !t.w.clipboard_dirty
+        assert t.app.new_pass.value == "az" && t.app.new_mask.value == "••"
+        assert t.w.eph.selection is .None && t.w.eph.caret is .Some(c) && c.at == 1
+        duit_publish(mut t.app, t.ns)
+        duit_key(mut t, 'z', true)
+        assert t.app.new_pass.value == "aéz"
+        duit_key(mut t, 'l', true)
+        assert t.app.locked && t.app.clear_clip && t.app.clip_clear_at_ns == 0
+    }
+}
+
+test "duit_paste_and_enter_in_one_poll_leave_no_unlock_plaintext" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_hit(mut t, duit_dst_master())
+        t.w.clipboard = "demo password"
+        let paste = ui.HostEvent { kind: ui.EV_KEY, a: 'v', b: 0, mods: 1, t_ns: t.ns }
+        assert dui_route_event(t.sh, paste, mut t.w, mut t.app)
+        assert t.w.clipboard == "" && t.app.pw_field.value == "demo password"
+        let enter = ui.HostEvent { a: ui.HOST_KEY_ENTER, mods: 0, ..paste }
+        assert dui_route_event(t.sh, enter, mut t.w, mut t.app)
+        assert !t.app.locked && t.app.pw_field.value == "" && t.w.clipboard == ""
+    }
+}
+
+test "duit_blur_cancels_revealed_selection_and_preedit_before_masked_edit" {
+    provide { ui.WindowHost } {
+        let t = duit_password_form(true)
+        let id = dui_password_id()
+        t.w.clipboard = "aéz"
+        duit_key(mut t, 'v', true)
+        assert t.w.eph.select(id, 1, 3)
+        assert t.w.eph.set_preedit(id, b"ime", 0, 3)
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert !t.app.draft_revealed && t.w.eph.caret is .None && t.w.eph.selection is .None
+        assert t.w.eph.preedit is .None && t.w.eph.preedit_bytes.len() == 0
+        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_key(mut t, ui.HOST_KEY_RIGHT, false)
+        duit_type(mut t, 'x')
+        assert t.app.new_pass.value == "axéz" && t.app.new_mask.value == "••••"
+        assert t.w.eph.caret is .Some(c) && c.at == 6
+        duit_key(mut t, ui.HOST_KEY_DELETE, false)
+        assert t.app.new_pass.value == "axz"
+    }
+}
+
+test "duit_generate_and_toggle_sync_the_focused_password_projection" {
+    provide { ui.WindowHost } {
+        let t = duit_password_form(false)
+        let id = dui_password_id()
+        duit_type(mut t, 'x')
+        for visible in [false, true] {
+            duit_key(mut t, 'a', true)
+            assert t.w.eph.set_preedit(id, b"ime", 0, 3)
+            duit_key(mut t, 'g', true)
+            let value = t.app.new_pass.value.clone()
+            let end = if visible { value.len() } else { t.app.new_mask.value.len() }
+            assert t.w.eph.caret is .Some(c) && c.at.to_u64() == end
+            assert t.w.eph.selection is .None && t.w.eph.preedit is .None
+            duit_type(mut t, '!')
+            assert t.app.new_pass.value == "$value!"
+            duit_key(mut t, 'a', true)
+            assert t.w.eph.set_preedit(id, b"ime", 0, 3)
+            ui.slab.dispatch(mut t.w, mut t.app, .ToggleDraftReveal)
+            duit_frame(mut t)
+            assert t.app.draft_revealed != visible && t.w.eph.selection is .None && t.w.eph.preedit is .None
+            let next = if visible { t.app.new_mask.value.len() } else { t.app.new_pass.value.len() }
+            assert t.w.eph.caret is .Some(after) && after.at.to_u64() == next
+        }
+    }
+}
+
+test "duit_masked_shortcuts_and_totp_projection_changes" {
+    provide { ui.WindowHost } {
+        let t = duit_password_form(false)
+        for id in [dui_password_id(), dui_user_id(), dui_url_id()] {
+            duit_hit(mut t, id)
+            assert t.w.eph.set_preedit(id, b"ime", 0, 3)
+            t.w.clipboard = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
+            let masked_len = t.w.clipboard.len() * 3
+            duit_key(mut t, 'v', true)
+            assert dui_masked(t.app, id) && t.w.clipboard == ""
+            assert t.w.eph.caret is .Some(c) && c.at.to_u64() == masked_len
+            if id != dui_password_id() { assert t.w.eph.preedit is .None }
+            let _ = t.w.eph.set_preedit(id, b"ime", 0, 3)
+            duit_route(mut t, ui.EV_PREEDIT, 0, 0, false)
+            assert t.w.eph.preedit is .None
+            duit_key(mut t, 'a', true)
+            duit_key(mut t, 'c', true)
+            duit_key(mut t, 'x', true)
+            assert t.w.eph.selection is .None && t.app.pending_clip is .None && t.w.clipboard == ""
+            duit_key(mut t, 'a', true)
+            assert t.w.eph.set_preedit(id, b"ime", 0, 3)
+            t.w.clipboard = "plain"
+            duit_key(mut t, 'v', true)
+            if id != dui_password_id() {
+                assert !dui_masked(t.app, id) && t.w.eph.preedit is .None && t.w.eph.selection is .None
+                assert t.w.eph.caret is .Some(after) && after.at == 5
+            }
+        }
+        assert t.app.new_user.value == "plain" && t.app.new_url.value == "plain"
+    }
+}
+
+test "duit_pair_command_quotes_opaque_paths_and_demo_regenerates" {
+    assert dui_pair_command("/A B/O'Brien", true) == "deadbolt pair host --vault '/A B/O'\\''Brien' --code"
+    assert dui_pair_command("/bad\nline", true) == ""
+    let (w, app, _) = duit_setup()
+    app.locked = false
+    ui.slab.dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
+    assert !app.pair_tab_code && app.pair_command == ""
+    let uri = app.pair_uri_display.clone()
+    let _ = deadbolt.pc_parse_code(app.pair_code_display)?
+    ui.slab.dispatch(mut w, mut app, .GeneratePairCode)
+    assert app.pair_uri_display != uri
+    let _ = deadbolt.pc_parse_code(app.pair_code_display)?
+}
+
+
+priv fn duit_check_real_pairing(mut w: ui.slab.Window<Msg>, mut st: AppState, mut sh: ui.WindowShell, vdir: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } fails { deadbolt.CliError } {
+    duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
+    assert st.modal == .AddDevice && st.pair_tab_code
+    assert st.pair_command == "deadbolt pair host --vault '$vdir' --code"
+    assert st.pair_preview.len() > 0 && st.pair_uri_display == "" && st.pair_sas_display == ""
+    let _ = deadbolt.pc_parse_code(st.pair_preview)?
+    let previous = st.pair_preview.clone()
+    duit_dispatch(mut w, mut st, .CopyCommand)
+    assert st.pending_clip == .Some(st.pair_command.clone()) && !st.pending_secret
+    duit_dispatch(mut w, mut st, .SetPairMode { code: false })
+    assert st.pair_command == "deadbolt pair host --vault '$vdir'" && st.pair_preview == ""
+    assert duit_step_and_audit(mut w, st, mut sh) == 0
+    duit_dispatch(mut w, mut st, .CloseModal)
+    duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
+    assert st.pair_preview != previous && st.pair_uri_display == "" && st.pair_sas_display == ""
+    assert duit_step_and_audit(mut w, st, mut sh) == 0
+    duit_dispatch(mut w, mut st, .CloseModal)
+    assert st.pair_preview == "" && st.pair_command == ""
+}
+
+test "duit_real_revoke_rotates_epoch_and_reseals_session" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+        std.sys.Random = duit_DetRandom,
+    } {
+        let dir = "/dui-rotate"
+        let password = "test-recovery"
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000)
+        std.r#test.StepTimeTape.set_step(1_000_000_000)
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.r#test.MemStdioTape.clear_stdout()
+        deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(password))?
+        let init = std.r#test.MemStdioTape.stdout_text()?
+        let first = duit_field_value(init, "device_id")
+        let words = duit_field_value(init, "recovery_words")
+        let a = deadbolt.la_unlock(dir, password, duit_field_value(init, "secret_key"))?
+        let old_id = deadbolt.la_add_item(a, "Original", "alex", "before", "https://a.example", "", "login")?
+        deadbolt.la_wipe(mut a)
+        std.r#test.MemStdioTape.clear_stdout()
+        deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
+        let recovered = std.r#test.MemStdioTape.stdout_text()?
+        let second = duit_field_value(recovered, "device_id")
+        let key = duit_field_value(recovered, "secret_key")
+        assert second != first && key.len() == 64
+        std.r#test.MemStdioTape.clear_stdout()
+
+        let stale = deadbolt.la_unlock(dir, password, key)?
+        defer deadbolt.la_wipe(mut stale)
+        assert stale.unlocked.manifest.seq == 1 && stale.bootstrap_key.len() == 32
+        let epoch = stale.unlocked.bootstrap.current_epoch_id
+        let concurrent = dui_load_state_from_vault(dir)
+        defer dui_wipe_session(mut concurrent)
+        dui_exec_unlock(mut concurrent, dir, password, key)
+        assert !concurrent.locked && concurrent.session is .Some(old) && old.bootstrap_key.len() == 32
+        let app = dui_load_state_from_vault(dir)
+        defer dui_wipe_session(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, 1080.0, 720.0)
+        w.prefer(.Instant)
+        duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change(password) })
+        duit_dispatch(mut w, mut app, .SkChanged { change: duit_commit_change(key) })
+        duit_dispatch(mut w, mut app, .Unlock)
+        assert !app.locked && app.items.len() == 1
+        let initial_seq = app.items[0].seq
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+        assert app.new_pass.value.len() == db_crypto.pg_default_opts().len
+        duit_dispatch(mut w, mut app, .CloseModal)
+        duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
+        let target = app.devices.len()
+        for i in 0..app.devices.len() {
+            let d = app.devices[i]
+            if d.id_hex == first { target = i }
+            if d.is_current || d.role == "Recovery Root" { assert !dui_device_can_revoke(app, i) }
+            if d.role == "Recovery Root" {
+                assert try {
+                    deadbolt.la_revoke_device(mut stale, d.id_hex)?
+                    false
+                } catch { e => e == deadbolt.CliError.Auth }
+                assert stale.bootstrap_key.is_empty()
+            }
+        }
+        assert try {
+            deadbolt.la_revoke_device(mut stale, second)?
+            false
+        } catch { e => e == deadbolt.CliError.Usage }
+        assert target < app.devices.len()
+        duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
+        assert app.devices[target].active && app.revoke_idx is .None
+        duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
+        assert app.devices[target].active && app.revoke_idx == .Some(target)
+        duit_dispatch(mut w, mut app, .CancelRevoke)
+        assert app.devices[target].active && app.revoke_idx is .None
+        duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
+        duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
+        assert !app.devices[target].active && app.revoke_idx is .None
+        assert app.activity[0].kind == "Epoch" && app.items[0].seq == initial_seq + 1
+        let .Some(fresh) = app.session else { assert false; return }
+        let u = fresh.unlocked
+        assert u.manifest.seq == 2 && u.epoch_chain.len() == 3 && u.epoch_ids.len() == 3
+        assert u.epoch_keys.len() == 3 && u.epoch_ids[2] == u.bootstrap.current_epoch_id
+        assert !db_crypto.ct_eq(u.k_epoch, stale.unlocked.k_epoch)
+        assert db_crypto.ct_eq(deadbolt.vo_epoch_key(u, epoch)?, stale.unlocked.k_epoch)
+        assert u.manifest.wrapped_keys.len() == 2
+        for wrap in u.manifest.wrapped_keys { assert deadbolt.hx_encode(wrap.device_id.bytes) != first }
+        let store = deadbolt.dv_load_handoff_store(deadbolt.vo_store_handle(dir)?)?
+        assert db_sync.ho_get(store, epoch) is .Some(handoff) && handoff.0 == u.bootstrap.current_epoch_id
+        assert deadbolt.la_get_item(fresh, old_id)?.title == "Original"
+        let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
+        let new_id = deadbolt.la_add_item(fresh, "New", "sam", "after", uri, "", "login")?
+        for row in deadbolt.la_list_items(fresh)? { assert row.url != uri }
+        let detail = dui_map_detail(deadbolt.la_get_item(fresh, new_id)?)
+        assert detail.fields[2].is_secret && detail.fields[2].is_otp
+        assert std.r#test.MemStdioTape.stdout_text()? == ""
+        assert try {
+            deadbolt.la_revoke_device(mut stale, first)?
+            false
+        } catch { e => e == deadbolt.CliError.Exists }
+        assert stale.bootstrap_key.is_empty() && db_crypto.ct_eq(stale.unlocked.k_epoch, [0u8; 32])
+        dui_revoke_real(mut concurrent, first)
+        assert concurrent.locked && concurrent.session is .None && concurrent.items.len() == 0
+        assert concurrent.detail is .None && concurrent.devices.len() == 0
+        assert concurrent.unlock_error == "Vault changed. Unlock again."
+        duit_dispatch(mut w, mut app, .Lock)
+        assert app.session is .None
+        let reopened = deadbolt.la_unlock(dir, password, key)?
+        defer deadbolt.la_wipe(mut reopened)
+        assert reopened.unlocked.manifest.seq == 2 && reopened.unlocked.epoch_keys.len() == 3
+        assert deadbolt.la_get_item(reopened, old_id)?.title == "Original"
+        assert deadbolt.la_get_item(reopened, new_id)?.title == "New"
+        assert try {
+            deadbolt.la_revoke_device(mut reopened, first)?
+            false
+        } catch { e => e == deadbolt.CliError.Auth }
+    }
+}

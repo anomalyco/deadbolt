@@ -4,11 +4,49 @@
 import type { ExtensionStatus, SyncResult, VaultItemOverview } from "./types";
 
 export function formatSyncStatus(res: SyncResult): string {
-  if (res.weWant === 0 && res.peerMissing === 0 && res.deferredCount === 0) {
-    return "In sync (0 diffs)";
+  if (res.fetched === 0 && res.pushed === 0 && res.weWant === 0 && res.peerMissing === 0) {
+    return "In sync";
   }
-  const deferred = res.deferredCount > 0 ? `, ${res.deferredCount} deferred` : "";
-  return `Reconciled: ${res.weWant} to fetch, ${res.peerMissing} to push${deferred} (transfer pending)`;
+  if (res.fetched === 0 && res.pushed === 0) {
+    return `Synced: ${res.weWant} wanted, ${res.peerMissing} missing`;
+  }
+  const parts: string[] = [];
+  if (res.fetched > 0) parts.push(`+${res.fetched} fetched`);
+  if (res.pushed > 0) parts.push(`${res.pushed} pushed`);
+  return `Synced: ${parts.join(", ")}`;
+}
+
+export function extractTotpUri(detail: { totp?: string; otpauth?: string; notes: string }): string | null {
+  for (const cand of [detail.totp, detail.otpauth]) {
+    const trimmed = (cand ?? "").trim();
+    if (trimmed.startsWith("otpauth://totp/")) return trimmed;
+  }
+  for (const line of detail.notes.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("otpauth://totp/")) return trimmed;
+  }
+  return null;
+}
+
+export function formatTotpCode(code: string): string {
+  if (code.length === 6) return `${code.slice(0, 3)} ${code.slice(3)}`;
+  if (code.length === 8) return `${code.slice(0, 4)} ${code.slice(4)}`;
+  return code;
+}
+
+export function renderTotp(formattedCode: string | null, remainingSecs: number | null): void {
+  const row = el("detail-totp-row");
+  if (formattedCode === null) {
+    row.classList.add("hidden");
+    el("detail-totp-code").textContent = "——— ———";
+    el("detail-totp-rem").textContent = "";
+    return;
+  }
+  row.classList.remove("hidden");
+  el("detail-totp-code").textContent = formattedCode;
+  const remEl = el("detail-totp-rem");
+  remEl.textContent = remainingSecs === null ? "" : `${remainingSecs}s`;
+  remEl.classList.toggle("totp-low", remainingSecs !== null && remainingSecs <= 5);
 }
 
 export interface TemplateInfo {
@@ -25,6 +63,8 @@ export interface ItemDetail {
   notes: string;
   template: string;
   tags: string[];
+  totp?: string;
+  otpauth?: string;
 }
 
 export function el<T extends HTMLElement>(id: string): T {

@@ -1,17 +1,22 @@
 /// Live protocol coordinator over `RelayTransport` + `WasmCore`.
 /// Holds an ephemeral per-SW-RAM 32-byte `sessionKeyHex` (never persisted) to seal
-/// CPace PAKE state and HPKE approval reply keys inside WASM calls.
+/// CPace PAKE state and HPKE approval reply keys inside WASM calls, and delegates
+/// multi-round RBSR + CMT-4 record sync to `SyncTransferEngine`.
 
 import type { ActivityEntry, PairedDevice } from "./storage";
 import { bytesToHex, hexToBytes, randomHex, type WasmResponse } from "./wasm";
 import {
   DEFAULT_PROTOCOL_TIMEOUT_MS, TAG_CRED_DENY, TAG_CRED_GRANT, TAG_CRED_REQ,
-  TAG_PAIR_INIT, TAG_PAIR_RESP, TAG_SYNC_INIT, TAG_SYNC_STEP,
+  TAG_PAIR_INIT, TAG_PAIR_RESP, TAG_SYNC_FETCH, TAG_SYNC_INIT, TAG_SYNC_PUSH, TAG_SYNC_STEP,
   formatPeerId, parsePeerId,
-  type ApprovalOutcome, type ApprovalRequestParams, type GrantResult,
+  type ApprovalOutcome, type ApprovalRequestParams, type GrantResult, type ImportRecordsResult,
   type PairCodeOptions, type PairCodeResult, type RelayForwardEvent,
-  type RelayTransport, type SyncResult, type WasmCore,
+  type RelayTransport, type SyncRecord, type SyncResult, type WasmCore,
 } from "./types";
+import {
+  DIR_INIT, ctHexEq, generateSyncId, packSealed, parseSyncHeader, toError, unpackTaggedSealed,
+} from "./sync_wire";
+import { SyncTransferEngine, buildSyncInitFrame, makeSyncSession, type SyncSession } from "./sync_session";
 
 export interface SyncCoordinatorDeps {
   relay: RelayTransport;
@@ -19,8 +24,12 @@ export interface SyncCoordinatorDeps {
   onPaired?: (device: PairedDevice) => Promise<void>;
   onLog?: (kind: ActivityEntry["kind"], detail: string) => void | Promise<void>;
   getLocalHashes?: () => Promise<string[]>;
+  exportRecords?: (hashes?: string[]) => Promise<SyncRecord[]>;
+  importRecords?: (records: SyncRecord[]) => Promise<ImportRecordsResult>;
   now?: () => number;
   timeoutMs?: number;
+  rbsrMaxRanges?: number;
+  rbsrMaxBytes?: number;
 }
 
 interface PendingBase {
@@ -40,44 +49,10 @@ interface PendingApproval extends PendingBase {
   resolve: (res: ApprovalOutcome) => void;
 }
 
-interface PendingSync extends PendingBase {
-  routeKeyHex: string; localHashes: string[];
+interface PendingSync extends SyncSession, PendingBase {
+  isInit: true;
+  peerId: number;
   resolve: (res: SyncResult) => void;
-}
-
-function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err));
-}
-
-function ctHexEq(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-function packSealed(tag: number, enc: Uint8Array, ct: Uint8Array): Uint8Array {
-  const out = new Uint8Array(3 + enc.length + ct.length);
-  out[0] = tag;
-  new DataView(out.buffer).setUint16(1, enc.length, true);
-  out.set(enc, 3);
-  out.set(ct, 3 + enc.length);
-  return out;
-}
-
-function unpackTaggedSealed(inner: Uint8Array): { reqIdHex: string; encHex: string; ctHex: string } | null {
-  if (inner.length < 19) return null;
-  const encLen = new DataView(inner.buffer, inner.byteOffset, inner.byteLength).getUint16(17, true);
-  if (inner.length < 19 + encLen) return null;
-  return {
-    reqIdHex: bytesToHex(inner.subarray(1, 17)),
-    encHex: bytesToHex(inner.subarray(19, 19 + encLen)),
-    ctHex: bytesToHex(inner.subarray(19 + encLen)),
-  };
-}
-
-function syncAadHex(tag: number, routeIdHex: string): string {
-  return `646273796e63${tag.toString(16).padStart(2, "0")}${routeIdHex}`;
 }
 
 export class SyncCoordinator {
@@ -87,13 +62,28 @@ export class SyncCoordinator {
   private readonly defaultTimeoutMs: number;
   private readonly pendingPairs = new Map<string, PendingPair>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
-  private readonly pendingSyncs = new Map<number, PendingSync>();
+  private readonly pendingSyncs = new Map<string, PendingSync>();
+  private readonly activeSyncByPeer = new Map<number, string>();
   private readonly routeKeys = new Map<number, string>();
+  private readonly engine: SyncTransferEngine;
 
   constructor(deps: SyncCoordinatorDeps) {
     this.deps = deps;
     this.now = deps.now ?? (() => Date.now());
     this.defaultTimeoutMs = deps.timeoutMs ?? DEFAULT_PROTOCOL_TIMEOUT_MS;
+    this.engine = new SyncTransferEngine({
+      wasm: deps.wasm,
+      forward: (peerId, inner) => deps.relay.forward(peerId, inner),
+      getActiveRouteHex: () => deps.relay.getActiveRouteHex(),
+      getRouteKey: (peerId) => this.routeKeys.get(peerId),
+      getLocalHashes: deps.getLocalHashes,
+      exportRecords: deps.exportRecords,
+      importRecords: deps.importRecords,
+      onLog: deps.onLog ? (kind, detail) => deps.onLog?.(kind, detail) : undefined,
+      timeoutMs: this.defaultTimeoutMs,
+      rbsrMaxRanges: deps.rbsrMaxRanges,
+      rbsrMaxBytes: deps.rbsrMaxBytes,
+    });
   }
 
   setRouteKey(peerIdHex: string, routeKeyHex: string): void {
@@ -112,7 +102,16 @@ export class SyncCoordinator {
     };
     drop(this.pendingPairs);
     drop(this.pendingApprovals);
+    this.activeSyncByPeer.clear();
     drop(this.pendingSyncs);
+    this.engine.clearResponders();
+  }
+
+  private settleSync(entry: PendingSync, finish: () => void): void {
+    if (this.activeSyncByPeer.get(entry.peerId) === entry.syncIdHex) {
+      this.activeSyncByPeer.delete(entry.peerId);
+    }
+    this.settlePending(this.pendingSyncs, entry.syncIdHex, entry, finish);
   }
 
   private settlePending<K, V extends PendingBase>(map: Map<K, V>, key: K, entry: V, finish: () => void): void {
@@ -224,15 +223,29 @@ export class SyncCoordinator {
   ): Promise<SyncResult> {
     const peerId = parsePeerId(peerIdHex);
     const core = await this.deps.wasm();
-    const init = core.call<WasmResponse & { msg_hex: string }>({ op: "rbsr_init", hashes: localHashes });
-    if (!init.ok) throw new Error(init.error ?? "rbsr init failed");
-
     const routeId = this.deps.relay.getActiveRouteHex() ?? "00".repeat(32);
-    const frame = this.sealSyncFrame(core, TAG_SYNC_INIT, routeKeyHex, routeId, init.msg_hex);
+    const syncIdHex = generateSyncId();
+    const frame = buildSyncInitFrame(
+      core, routeKeyHex, routeId, syncIdHex, localHashes, this.engine.nextTxSeq(peerId, DIR_INIT),
+    );
     return new Promise<SyncResult>((resolve, reject) => {
+      const prevId = this.activeSyncByPeer.get(peerId);
+      if (prevId !== undefined) {
+        const prev = this.pendingSyncs.get(prevId);
+        if (prev) this.settleSync(prev, () => prev.reject(new Error("superseded by newer request")));
+        else this.activeSyncByPeer.delete(peerId);
+      }
+      this.activeSyncByPeer.set(peerId, syncIdHex);
+      const rejectAndClear = (err: Error) => {
+        if (this.activeSyncByPeer.get(peerId) === syncIdHex) this.activeSyncByPeer.delete(peerId);
+        reject(err);
+      };
       this.sendPending(
-        this.pendingSyncs, peerId, timeoutMs ?? this.defaultTimeoutMs, "sync timed out",
-        (timer) => ({ routeKeyHex, localHashes, resolve, reject, timer, busy: false }),
+        this.pendingSyncs, syncIdHex, timeoutMs ?? this.defaultTimeoutMs, "sync timed out",
+        (timer) => ({
+          ...makeSyncSession(true, routeKeyHex, routeId, syncIdHex, [...localHashes], 0n, timer),
+          isInit: true as const, peerId, resolve, reject: rejectAndClear, busy: false,
+        }),
         () => this.deps.relay.forward(peerId, frame),
       );
     });
@@ -244,8 +257,45 @@ export class SyncCoordinator {
     if (tag === TAG_PAIR_RESP) return this.onPairFrame(ev, "initiator", 81);
     if (tag === TAG_CRED_GRANT) return this.onCredReply(ev, "grant");
     if (tag === TAG_CRED_DENY) return this.onCredReply(ev, "deny");
-    if (tag === TAG_SYNC_INIT) return this.onSyncInit(ev);
-    if (tag === TAG_SYNC_STEP) return this.onSyncStep(ev);
+    if (tag === TAG_SYNC_INIT) return this.engine.enqueue(ev.srcId, "r", () => this.engine.onInit(ev));
+    if (tag === TAG_SYNC_STEP || tag === TAG_SYNC_FETCH || tag === TAG_SYNC_PUSH) {
+      const hdr = parseSyncHeader(ev.inner);
+      if (!hdr) return;
+      const bucket = hdr.dir === DIR_INIT ? "r" : "i";
+      return this.engine.enqueue(ev.srcId, bucket, () => this.onSyncMsg(ev, tag, bucket, hdr.syncIdHex));
+    }
+  }
+
+  private async onSyncMsg(ev: RelayForwardEvent, tag: number, bucket: "i" | "r", syncIdHex: string): Promise<void> {
+    if (bucket === "i") {
+      const pending = this.pendingSyncs.get(syncIdHex);
+      if (!pending || pending.peerId !== ev.srcId || this.activeSyncByPeer.get(ev.srcId) !== syncIdHex) return;
+      try {
+        await this.engine.processMessage(
+          ev, tag, pending, () => this.pendingSyncs.get(syncIdHex) === pending,
+          async (result) => {
+            await this.deps.onLog?.("sync", `sync_done fetched=${result.fetched} pushed=${result.pushed} rounds=${result.rounds}`);
+            this.settleSync(pending, () => pending.resolve(result));
+          },
+        );
+      } catch (err) {
+        this.settleSync(pending, () => pending.reject(toError(err)));
+      }
+      return;
+    }
+    const resp = this.engine.getResponder(ev.srcId);
+    if (!resp || resp.syncIdHex !== syncIdHex) return;
+    try {
+      await this.engine.processMessage(
+        ev, tag, resp, () => this.engine.getResponder(ev.srcId) === resp,
+        async (result) => {
+          await this.deps.onLog?.("sync", `sync_done fetched=${result.fetched} pushed=${result.pushed} rounds=${result.rounds}`);
+        },
+      );
+    } catch (err) {
+      this.engine.dropResponder(ev.srcId, resp);
+      this.logQuietly("error", `sync failed: ${toError(err).message}`);
+    }
   }
 
   private async onPairFrame(ev: RelayForwardEvent, role: "initiator" | "responder", wantLen: number): Promise<void> {
@@ -268,8 +318,9 @@ export class SyncCoordinator {
       });
       if (!fin.ok) throw new Error(fin.error ?? "cpace finish failed");
       if (isInit) {
-        const peerMacHex = bytesToHex(ev.inner.subarray(49, 81));
-        if (!ctHexEq(peerMacHex, fin.peer_confirm_hex)) throw new Error("pairing confirmation mismatch");
+        if (!ctHexEq(bytesToHex(ev.inner.subarray(49, 81)), fin.peer_confirm_hex)) {
+          throw new Error("pairing confirmation mismatch");
+        }
       } else {
         const resp = new Uint8Array(81);
         resp[0] = TAG_PAIR_RESP;
@@ -319,86 +370,13 @@ export class SyncCoordinator {
           pending.resolve({ kind: "grant", grant: res }));
         return;
       }
-      const res = core.call<WasmResponse & { req_id_hex: string; reason: string }>({
-        op: "ask_open_deny", ...base,
-      });
+      const res = core.call<WasmResponse & { req_id_hex: string; reason: string }>({ op: "ask_open_deny", ...base });
       if (!res.ok) throw new Error(res.error ?? "deny open failed");
       await this.deps.onLog?.("ask", `ask_denied (${pending.reqIdHex.slice(0, 8)})`);
       this.settlePending(this.pendingApprovals, parsed.reqIdHex, pending, () =>
         pending.resolve({ kind: "deny", reqIdHex: res.req_id_hex, reason: res.reason }));
     } catch (err) {
       this.settlePending(this.pendingApprovals, parsed.reqIdHex, pending, () => pending.reject(toError(err)));
-    }
-  }
-
-  private sealSyncFrame(core: WasmCore, tag: number, keyHex: string, routeId: string, ptHex: string): Uint8Array {
-    const nonceHex = randomHex(24);
-    const sealed = core.call<WasmResponse & { ct_hex: string }>({
-      op: "sync_seal_frame", key_hex: keyHex, nonce_hex: nonceHex,
-      aad_hex: syncAadHex(tag, routeId), plaintext_hex: ptHex,
-    });
-    if (!sealed.ok) throw new Error(sealed.error ?? "sync seal failed");
-    const ct = hexToBytes(sealed.ct_hex);
-    const out = new Uint8Array(25 + ct.length);
-    out[0] = tag;
-    out.set(hexToBytes(nonceHex), 1);
-    out.set(ct, 25);
-    return out;
-  }
-
-  private openSyncFrame(core: WasmCore, tag: number, keyHex: string, routeId: string, inner: Uint8Array): string | null {
-    if (inner.length < 26) return null;
-    const res = core.call<WasmResponse & { plaintext_hex: string }>({
-      op: "sync_open_frame", key_hex: keyHex, nonce_hex: bytesToHex(inner.subarray(1, 25)),
-      aad_hex: syncAadHex(tag, routeId), ct_hex: bytesToHex(inner.subarray(25)),
-    });
-    return res.ok ? res.plaintext_hex : null;
-  }
-
-  private async onSyncInit(ev: RelayForwardEvent): Promise<void> {
-    try {
-      const keyHex = this.routeKeys.get(ev.srcId);
-      if (!keyHex) return;
-      const core = await this.deps.wasm();
-      const ptHex = this.openSyncFrame(core, TAG_SYNC_INIT, keyHex, ev.routeIdHex, ev.inner);
-      if (!ptHex) return;
-      const step = core.call<WasmResponse & { next_hex: string; we_want: string[]; peer_missing: string[] }>({
-        op: "rbsr_step", hashes: (await this.deps.getLocalHashes?.()) ?? [], incoming_hex: ptHex,
-      });
-      if (!step.ok) return;
-      this.deps.relay.forward(ev.srcId, this.sealSyncFrame(core, TAG_SYNC_STEP, keyHex, ev.routeIdHex, step.next_hex));
-      await this.deps.onLog?.("sync", `sync_step want=${step.we_want.length} missing=${step.peer_missing.length}`);
-    } catch (err) {
-      this.logQuietly("error", `sync_init failed: ${toError(err).message}`);
-    }
-  }
-
-  private async onSyncStep(ev: RelayForwardEvent): Promise<void> {
-    const pending = this.pendingSyncs.get(ev.srcId);
-    if (!pending || pending.busy) return;
-    pending.busy = true;
-    try {
-      const core = await this.deps.wasm();
-      if (this.pendingSyncs.get(ev.srcId) !== pending) return;
-      const ptHex = this.openSyncFrame(core, TAG_SYNC_STEP, pending.routeKeyHex, ev.routeIdHex, ev.inner);
-      if (!ptHex) throw new Error("sync frame authentication failed");
-      const step = core.call<WasmResponse & {
-        deferred_count: number; we_want: string[]; peer_missing: string[]; done: boolean;
-      }>({ op: "rbsr_step", hashes: pending.localHashes, incoming_hex: ptHex });
-      if (!step.ok) throw new Error(step.error ?? "rbsr step failed");
-      const result: SyncResult = {
-        weWant: step.we_want.length,
-        peerMissing: step.peer_missing.length,
-        deferredCount: step.deferred_count,
-        transferred: false,
-      };
-      await this.deps.onLog?.(
-        "sync",
-        `sync_reconciled want=${result.weWant} missing=${result.peerMissing} deferred=${result.deferredCount}`,
-      );
-      this.settlePending(this.pendingSyncs, ev.srcId, pending, () => pending.resolve(result));
-    } catch (err) {
-      this.settlePending(this.pendingSyncs, ev.srcId, pending, () => pending.reject(toError(err)));
     }
   }
 }

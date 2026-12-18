@@ -10,12 +10,20 @@ priv const DUI_SLAB_CAP: u64 = 2048u64
 priv fn dui_wipe_unlock_inputs(mut s: AppState) {
     s.pw_field.set("")
     s.sk_field.set("")
+    s.pw_mask.set("")
+    s.sk_mask.set("")
 }
 
 pub fn dui_clear_item_form(mut s: AppState) {
     s.new_title.set("")
     s.new_user.set("")
+    s.user_mask.set("")
+    s.url_mask.set("")
     s.new_pass.set("")
+    s.new_mask.set("")
+    s.pending_caret = .None
+    dui_reveal_draft(mut s, false)
+    s.focus_title = false
     s.new_url.set("")
     s.edit_item_id = ""
     s.edit_notes = ""
@@ -37,6 +45,8 @@ priv fn dui_search_key() -> ui.Id {
 priv fn dui_queue_select_item(mut s: AppState, idx: u64) {
     if idx >= s.items.len() { return () }
     s.selected_item = idx
+    s.follow_selection = true
+    s.delete_armed = false
     if s.is_demo {
         dui_sync_selected_detail(mut s)
     } else {
@@ -55,7 +65,7 @@ priv fn dui_find_field_value(fields: Vec<FieldRow>, name: str) -> str {
 priv fn dui_set_demo_field(mut fields: Vec<FieldRow>, name: str, label: str, value: str, is_secret: bool) {
     for i in 0..fields.len() {
         if fields[i].name == name {
-            fields[i].value = value.clone()
+            fields[i] = dui_field(name, label, value, is_secret)
             return ()
         }
     }
@@ -97,6 +107,8 @@ priv fn dui_save_new_item(mut s: AppState) {
         notes: "", has_conflict: false,
     })
     s.selected_item = s.items.len() - 1u64
+    s.section = .Items
+    dui_reset_filter(mut s)
     dui_sync_selected_detail(mut s)
     dui_push_activity(mut s, "Item", "Created $title", true)
     s.status_toast = "Saved $title"
@@ -132,8 +144,13 @@ priv fn dui_open_edit_item(mut s: AppState) {
     s.modal_error = ""
     s.new_title.set(title)
     s.new_user.set(user)
+    if deadbolt.la_totp_uri(user) { dui_update_mask(s.new_user, mut s.user_mask) }
     s.new_pass.set(pass)
+    dui_update_mask(s.new_pass, mut s.new_mask)
+    dui_reveal_draft(mut s, false)
+    s.focus_title = true
     s.new_url.set(url)
+    if deadbolt.la_totp_uri(url) { dui_update_mask(s.new_url, mut s.url_mask) }
     s.modal = Modal.EditItem
     s.vault_menu_open = false
 }
@@ -180,6 +197,8 @@ priv fn dui_save_edit_item(mut s: AppState) {
         dui_set_demo_field(mut s.details[idx].fields, "password", "Password", pass, true)
         dui_set_demo_field(mut s.details[idx].fields, "url", "URL", url, false)
     }
+    s.section = .Items
+    dui_reset_filter(mut s)
     dui_sync_selected_detail(mut s)
     dui_push_activity(mut s, "Item", "Updated $title", true)
     s.status_toast = "Updated $title"
@@ -202,18 +221,29 @@ priv fn dui_delete_selected_item(mut s: AppState) {
     if s.selected_item > 0u64 && s.selected_item >= s.items.len() {
         s.selected_item -= 1u64
     }
+    dui_reset_filter(mut s)
     dui_sync_selected_detail(mut s)
     dui_push_activity(mut s, "Item", "Deleted $title", true)
     s.status_toast = "Deleted $title"
 }
 
-priv fn dui_copy_field(mut s: AppState, idx: u64) {
-    let .Some(d) = s.detail else { return () }
-    if idx >= d.fields.len() { return () }
-    let label: str = d.fields[idx].label.clone()
-    let val: str = d.fields[idx].value.clone()
-    s.pending_clip = .Some(val)
-    s.status_toast = "Copied $label"
+fn dui_clear_modal(mut s: AppState) {
+    dui_clear_item_form(mut s)
+    s.pair_preview = ""
+    s.pair_command = ""
+    s.focus_title = false
+    s.modal = .None
+}
+
+fn dui_escape(mut s: AppState) {
+    if s.modal != .None { dui_clear_modal(mut s) }
+    else if s.vault_menu_open { s.vault_menu_open = false }
+    else if s.revoke_idx is .Some(_) { s.revoke_idx = .None }
+    else if s.delete_armed { s.delete_armed = false }
+    else if s.section == .Items && s.search_field.value.len() > 0 {
+        s.search_field.set("")
+        dui_filter(mut s)
+    }
 }
 
 priv fn dui_resolve_approval(mut s: AppState, approve: bool) {
@@ -251,10 +281,15 @@ impl ui.slab.App<Msg> for AppState {
     fn on(mut s: AppState, msg: Msg) -> ui.Cmd<Msg> {
         match msg {
             Msg.SelectSection { section } => {
+                if section != s.section { dui_hide_all_secrets(mut s) }
+                s.revoke_idx = .None
+                s.delete_armed = false
                 s.section = section
                 s.vault_menu_open = false
             }
             Msg.ToggleVaultMenu => {
+                s.revoke_idx = .None
+                s.delete_armed = false
                 s.vault_menu_open = !s.vault_menu_open
             }
             Msg.PickVault { idx } => {
@@ -274,11 +309,11 @@ impl ui.slab.App<Msg> for AppState {
                 s.vault_menu_open = false
             }
             Msg.PwChanged { change } => {
-                let _ = s.pw_field.apply_change(change)
+                dui_secret_change(mut s.pw_field, mut s.pw_mask, change, false)
                 if !s.load_failed && s.unlock_error.len() > 0u64 { s.unlock_error = "" }
             }
             Msg.SkChanged { change } => {
-                let _ = s.sk_field.apply_change(change)
+                dui_secret_change(mut s.sk_field, mut s.sk_mask, change, false)
                 if !s.load_failed && s.unlock_error.len() > 0u64 { s.unlock_error = "" }
             }
             Msg.Unlock => {
@@ -289,6 +324,7 @@ impl ui.slab.App<Msg> for AppState {
                 } else if s.pw_field.value.len() == 0u64 {
                     s.unlock_error = "Enter your master password to unlock."
                 } else if s.is_demo {
+                    dui_wipe_unlock_inputs(mut s)
                     let fresh = dui_demo_state()
                     s.items = move fresh.items
                     s.details = move fresh.details
@@ -299,7 +335,7 @@ impl ui.slab.App<Msg> for AppState {
                     s.locked = false
                     s.unlock_error = ""
                     if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].locked = false }
-                    s.status_toast = "Vault unlocked"
+                    s.status_toast = ""
                     dui_push_activity(mut s, "Vault", "Unlocked ${dui_active_vault_name(s)}", true)
                 } else {
                     let pw: str = s.pw_field.value.clone()
@@ -318,91 +354,116 @@ impl ui.slab.App<Msg> for AppState {
                 }
             }
             Msg.Lock => dui_lock_state(mut s),
+            .WindowBlur => {
+                dui_hide_all_secrets(mut s)
+                s.pending_caret = .None
+                s.revoke_idx = .None
+                s.delete_armed = false
+            }
             Msg.SearchChanged { change } => {
                 let _ = s.search_field.apply_change(change)
-                let q: str = s.search_field.value.clone()
-                if s.selected_item >= s.items.len() || !dui_item_matches(s.items[s.selected_item], q) {
-                    let found: bool = false
-                    let target: u64 = 0u64
-                    for i in 0..s.items.len() {
-                        if dui_item_matches(s.items[i], q) {
-                            target = i
-                            found = true
-                            break
-                        }
-                    }
-                    if found { dui_queue_select_item(mut s, target) } else { s.detail = .None }
-                }
+                dui_filter(mut s)
             }
             Msg.FocusSearch => {
-                s.section = Section.Items
-                s.modal = Modal.None
+                if s.locked { return .None }
+                s.focus_search = s.section != .Items || s.vault_menu_open
+                s.section = .Items
+                s.revoke_idx = .None
+                s.delete_armed = false
                 s.vault_menu_open = false
-                return ui.Cmd<Msg>.One { effect: ui.Effect<Msg>.Focus { key: dui_search_key() } }
+                return .One(.Focus(dui_search_key()))
             }
-            Msg.SelectItem { idx } => dui_queue_select_item(mut s, idx),
+            .Escape => dui_escape(mut s)
+            .MoveSelection { forward } => dui_move_selection(mut s, forward)
+            Msg.SelectItem { idx } => dui_queue_select_item(mut s, idx)
             Msg.ToggleFieldReveal { idx } => {
-                if s.is_demo {
-                    if s.selected_item < s.details.len() && idx < s.details[s.selected_item].fields.len() {
-                        let cur: bool = s.details[s.selected_item].fields[idx].revealed
-                        s.details[s.selected_item].fields[idx].revealed = !cur
-                        dui_sync_selected_detail(mut s)
-                    }
-                } else if s.detail is .Some(d) && idx < d.fields.len() {
-                    let updated = dui_clone_detail(d)
+                if s.detail is .Some(d) && idx < d.fields.len() && !d.fields[idx].is_otp {
+                    let updated = d.clone()
                     updated.fields[idx].revealed = !updated.fields[idx].revealed
                     s.detail = .Some(move updated)
                 }
             }
-            Msg.CopyField { idx } => dui_copy_field(mut s, idx),
-            Msg.OpenModal { modal } => {
-                s.vault_menu_open = false
-                if !s.is_demo && modal == Modal.AddDevice {
-                    s.status_toast = "Pair via CLI: deadbolt pair host --code"
-                } else {
-                    if modal == Modal.NewItem { dui_clear_item_form(mut s) }
-                    s.modal = modal
+            .CopyField { idx } => dui_copy_field(mut s, idx, false)
+            .CopyCode { idx } => dui_copy_field(mut s, idx, true)
+            .CopyCommand => {
+                if s.modal == .AddDevice && !s.is_demo {
+                    let command = s.pair_command.clone()
+                    let _ = dui_queue_copy(mut s, move command, false)
                 }
             }
-            Msg.OpenEditItem => dui_open_edit_item(mut s),
-            Msg.CloseModal => {
-                dui_clear_item_form(mut s)
-                s.modal = Modal.None
+            Msg.OpenModal { modal } => {
+                if s.locked { return .None }
+                dui_hide_all_secrets(mut s)
+                s.status_toast = ""
+                s.toast_until_ns = 0
+                s.vault_menu_open = false
+                s.revoke_idx = .None
+                s.delete_armed = false
+                s.modal_error = ""
+                if modal == .NewItem {
+                    dui_clear_item_form(mut s)
+                    s.focus_title = true
+                }
+                s.modal = modal
+                if modal == .AddDevice {
+                    s.pair_tab_code = !s.is_demo
+                    dui_prepare_pairing(mut s)
+                }
             }
-            Msg.SetPairMode { code } => { s.pair_tab_code = code }
+            Msg.OpenEditItem => {
+                if !s.locked && s.detail is .Some(_) {
+                    s.revoke_idx = .None
+                    s.delete_armed = false
+                    dui_hide_all_secrets(mut s)
+                    dui_open_edit_item(mut s)
+                }
+            }
+            Msg.CloseModal => dui_clear_modal(mut s)
+            Msg.SetPairMode { code } => {
+                s.pair_tab_code = code
+                dui_prepare_pairing(mut s)
+            }
             Msg.GeneratePairCode => {
-                if !s.is_demo {
-                    s.status_toast = "Pair via CLI: deadbolt pair host --code"
-                } else {
-                    s.pair_nonce += 1u64
-                    let n: u64 = s.pair_nonce
+                if s.is_demo {
+                    s.pair_nonce += 1
+                    let n = s.pair_nonce
                     dui_refresh_pairing(mut s, n)
-                    s.status_toast = "Pairing code refreshed"
+                } else { dui_prepare_pairing(mut s) }
+            }
+            .GeneratePassword { phrase } => {
+                if dui_editing(s) { s.pending_ops.push(.GeneratePassword { phrase }) }
+            }
+            .ToggleDraftReveal => {
+                if dui_editing(s) {
+                    let show = !s.draft_revealed
+                    dui_reveal_draft(mut s, show)
                 }
             }
             Msg.NewTitleChanged { change } => {
                 let _ = s.new_title.apply_change(change)
                 if s.modal_error.len() > 0u64 { s.modal_error = "" }
             }
-            Msg.NewUserChanged { change } => { let _ = s.new_user.apply_change(change) }
-            Msg.NewPassChanged { change } => { let _ = s.new_pass.apply_change(change) }
-            Msg.NewUrlChanged { change } => { let _ = s.new_url.apply_change(change) }
+            Msg.NewUserChanged { change } => {
+                s.pending_caret = dui_account_change(mut s.new_user, mut s.user_mask, change, dui_user_id())
+            }
+            Msg.NewPassChanged { change } => {
+                dui_secret_change(mut s.new_pass, mut s.new_mask, change, s.draft_revealed)
+            }
+            Msg.NewUrlChanged { change } => {
+                s.pending_caret = dui_account_change(mut s.new_url, mut s.url_mask, change, dui_url_id())
+            }
             Msg.SaveNewItem => dui_save_new_item(mut s),
             Msg.SaveEditItem => dui_save_edit_item(mut s),
-            Msg.DeleteSelectedItem => dui_delete_selected_item(mut s),
-            Msg.RevokeDevice { idx } => {
-                if idx < s.devices.len() && s.devices[idx].active && !s.devices[idx].is_current {
-                    if !s.is_demo {
-                        let did: str = s.devices[idx].id_short.clone()
-                        s.status_toast = "Revoke via CLI: deadbolt revoke $did"
-                    } else {
-                        s.devices[idx].active = false
-                        let dname: str = s.devices[idx].name.clone()
-                        dui_push_activity(mut s, "Epoch", "Revoked $dname", true)
-                        s.status_toast = "Revoked $dname"
-                    }
-                }
+            .AskDelete => { s.delete_armed = true }
+            .DeleteSelectedItem => {
+                s.delete_armed = false
+                dui_delete_selected_item(mut s)
             }
+            .RevokeDevice { idx } => {
+                if dui_device_can_revoke(s, idx) { s.revoke_idx = .Some(idx) }
+            }
+            .CancelRevoke => { s.revoke_idx = .None }
+            .ConfirmRevoke { idx } => dui_confirm_revoke(mut s, idx)
             Msg.PickApprovalMatch { idx } => {
                 if s.approval is .Some(ap) && idx < ap.matches.len() {
                     let next = ApprovalPrompt {
@@ -458,7 +519,7 @@ pub fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
 
 priv fn dui_run(
     args: Vec<str>,
-) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time, ui.WindowHost } {
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Time, ui.WindowHost } {
     let (vault_dir, demo) = match dui_parse_args(args) {
         .Ok(parsed) => parsed,
         .Err(msg) => {
@@ -479,32 +540,33 @@ priv fn dui_run(
     let empty_ev = ui.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let ev: buf<ui.HostEvent> = std.buf.filled<ui.HostEvent>(32u64, empty_ev)
     let text = ui.slab.OutlineText {}
-    let init_kind = w.step_host(app, mut sh)
-    if !(init_kind is ui.slab.FrameKind.Idle) {
-        let _ = sh.present(mut w, init_kind, w.wants_frame())
-    }
-    let open: bool = !w.quit
+    let open = true
     while open {
-        open = {
-            let into: [ui.HostEvent] = std.buf.slice_mut<ui.HostEvent>(mut ev, 0u64, 32u64)
-            sh.poll_inputs(16u64, mut into, mut w, mut app, text)
-        }
-        if dui_drain_pending(mut app) {
-            w.invalidate()
-        }
-        if app.pending_clip is .Some(txt) {
-            let clip: str = txt.clone()
-            app.pending_clip = .None
-            let _ = sh.clipboard_write(clip)
-        }
-        if open {
+        if dui_drain_pending(mut app) { w.invalidate() }
+        let now = std.sys.Clock.now()
+        if dui_update_totp(mut app, deadbolt.hx_now_secs()) { w.invalidate() }
+        if dui_sync_clip(mut app, sh, now) { w.invalidate() }
+        if dui_expire_toast(mut app, now) { w.invalidate() }
+        dui_prepare_frame(mut w, mut app)
+        if w.wants_frame() {
             let kind = w.step_host(app, mut sh)
-            if !(kind is ui.slab.FrameKind.Idle) {
+            if !(kind is .Idle) {
+                dui_after_layout(mut w, mut app)
                 let _ = sh.present(mut w, kind, w.wants_frame())
             }
-            if w.quit { open = false }
+        }
+        let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
+        let into = std.buf.slice_mut<ui.HostEvent>(mut ev, 0, 32)
+        let count = sh.poll_window(wait_ms, mut into, mut w, text)
+        for i in 0..count {
+            if !dui_route_event(sh, into[i], mut w, mut app) {
+                open = false
+                break
+            }
         }
     }
+    dui_lock_state(mut app)
+    let _ = dui_sync_clip(mut app, sh, std.sys.Clock.now())
     0u8
 }
 
@@ -515,6 +577,7 @@ pub fn main() -> u8 {
         std.sys.SystemFs,
         std.sys.SystemRandom,
         std.sys.SystemTime,
+        std.sys.SystemClock,
         ui.WindowHost,
     } {
         dui_run(std.os.args())

@@ -22,7 +22,7 @@ priv fn nm_is_active_member(manifest: db_vault.EpochManifest, author: db_vault.D
 
 priv fn nm_find_baseline_tip(tips: [db_vault.LogAuthorTip], author: db_vault.DeviceId) -> Option<db_vault.LogAuthorTip> {
     for i: u64 in 0..tips.len() {
-        if tips[i].author == author { return Option.Some { value: tips[i] } }
+        if tips[i].author == author { return Option.Some { value: tips[i].clone() } }
     }
     Option.None
 }

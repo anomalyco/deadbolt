@@ -1,0 +1,503 @@
+/// Deterministic parser fuzzing, RS(24, 20) erasure-bound verification, and CRDT
+/// commutativity/idempotency sweeps for `db_vault` (Wave 6C, prefix `dvf_`).
+namespace db_vault;
+
+@derive(Copy)
+priv struct DvfRng {
+    s: u64,
+}
+
+priv fn dvf_rng(seed: u64) -> DvfRng {
+    DvfRng { s: if seed == 0u64 { 0x9e37_79b9_7f4a_7c15u64 } else { seed } }
+}
+
+priv fn dvf_next(mut r: DvfRng) -> u64 {
+    let x: u64 = r.s
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 7u32)
+    x = x ^ (x << 17u32)
+    r.s = x
+    x
+}
+
+priv fn dvf_u64(mut r: DvfRng, bound: u64) -> u64 {
+    if bound == 0u64 { 0u64 } else { dvf_next(mut r) % bound }
+}
+
+priv fn dvf_u8(mut r: DvfRng) -> u8 {
+    (dvf_next(mut r) & 0xffu64).to_u8()
+}
+
+priv fn dvf_bytes(mut r: DvfRng, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for _: u64 in 0..len {
+        out.push(dvf_u8(mut r))
+    }
+    out
+}
+
+priv fn dvf_arr32(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 {
+        out[i] = ((seed.to_u64() + i * 7u64) & 0xffu64).to_u8()
+    }
+    out
+}
+
+priv fn dvf_copy(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+priv fn dvf_fuzz_buf(mut r: DvfRng, valid: [u8], i: u64) -> Vec<u8> {
+    let mode: u64 = i % 5u64
+    if mode == 0u64 && valid.len() > 0u64 {
+        let out = dvf_copy(valid)
+        let flips: u64 = 1u64 + dvf_u64(mut r, 3u64)
+        for _: u64 in 0..flips {
+            let idx: u64 = dvf_u64(mut r, out.len())
+            out[idx] = out[idx] ^ (1u8 << dvf_u64(mut r, 8u64).to_u8())
+        }
+        out
+    } else if mode == 1u64 && valid.len() > 0u64 {
+        let keep: u64 = dvf_u64(mut r, valid.len())
+        let out: Vec<u8> = Vec.with_capacity(keep)
+        for j: u64 in 0..keep { out.push(valid[j]) }
+        out
+    } else if mode == 2u64 {
+        let out = dvf_copy(valid)
+        let extra: u64 = 1u64 + dvf_u64(mut r, 24u64)
+        for _: u64 in 0..extra { out.push(dvf_u8(mut r)) }
+        out
+    } else if mode == 3u64 && i % 25u64 == 3u64 {
+        { let n: u64 = 1024u64 + dvf_u64(mut r, 2048u64); dvf_bytes(mut r, n) }
+    } else {
+        { let n: u64 = dvf_u64(mut r, 256u64); dvf_bytes(mut r, n) }
+    }
+}
+
+priv fn dvf_flip_one(mut r: DvfRng, valid: [u8]) -> Vec<u8> {
+    let out = dvf_copy(valid)
+    let idx: u64 = dvf_u64(mut r, out.len())
+    out[idx] = out[idx] ^ (1u8 << dvf_u64(mut r, 8u64).to_u8())
+    out
+}
+
+priv fn dvf_dev(tag: u8) -> DeviceId {
+    let b: [u8; 32] = [0u8; 32]
+    b[0u64] = tag
+    b[31u64] = tag
+    DeviceId { bytes: b }
+}
+
+priv fn dvf_mvr_eq(a: Mvr, b: Mvr) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() { return false }
+    if !dvv_eq(a.ctx, b.ctx)? { return false }
+    for i: u64 in 0..a.entries.len() {
+        if a.entries[i].dot != b.entries[i].dot { return false }
+        if !db_crypto.ct_eq(a.entries[i].value.view_of(), b.entries[i].value.view_of()) { return false }
+    }
+    true
+}
+
+priv fn dvf_orset_eq(a: OrSet, b: OrSet) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() { return false }
+    if !dvv_eq(a.ctx, b.ctx)? { return false }
+    for i: u64 in 0..a.entries.len() {
+        if a.entries[i].dot != b.entries[i].dot { return false }
+        if a.entries[i].tag != b.entries[i].tag { return false }
+    }
+    true
+}
+
+priv fn dvf_tag_name(idx: u64) -> str {
+    if idx == 0u64 { "work" }
+    else if idx == 1u64 { "personal" }
+    else if idx == 2u64 { "finance" }
+    else if idx == 3u64 { "ssh" }
+    else if idx == 4u64 { "dev" }
+    else if idx == 5u64 { "ops" }
+    else if idx == 6u64 { "shared" }
+    else { "archive" }
+}
+
+priv fn dvf_clone_mvr(src: Mvr) -> Mvr {
+    let entries: Vec<MvrEntry> = Vec.with_capacity(src.entries.len())
+    for i: u64 in 0..src.entries.len() {
+        entries.push(MvrEntry { dot: src.entries[i].dot, value: dvf_copy(src.entries[i].value.view_of()) })
+    }
+    let dentries: Vec<DvvEntry> = Vec.with_capacity(src.ctx.entries.len())
+    for i: u64 in 0..src.ctx.entries.len() { dentries.push(src.ctx.entries[i]) }
+    let cloud: Vec<Dot> = Vec.with_capacity(src.ctx.cloud.len())
+    for i: u64 in 0..src.ctx.cloud.len() { cloud.push(src.ctx.cloud[i]) }
+    Mvr { entries: entries, ctx: Dvv { entries: dentries, cloud: cloud } }
+}
+
+priv fn dvf_clone_orset(src: OrSet) -> OrSet {
+    let entries: Vec<OrSetEntry> = Vec.with_capacity(src.entries.len())
+    for i: u64 in 0..src.entries.len() {
+        entries.push(OrSetEntry { dot: src.entries[i].dot, tag: src.entries[i].tag.clone() })
+    }
+    let dentries: Vec<DvvEntry> = Vec.with_capacity(src.ctx.entries.len())
+    for i: u64 in 0..src.ctx.entries.len() { dentries.push(src.ctx.entries[i]) }
+    let cloud: Vec<Dot> = Vec.with_capacity(src.ctx.cloud.len())
+    for i: u64 in 0..src.ctx.cloud.len() { cloud.push(src.ctx.cloud[i]) }
+    OrSet { entries: entries, ctx: Dvv { entries: dentries, cloud: cloud } }
+}
+
+test "dvf_template_item_envelope_decoders_fuzz_500" {
+    let rng = dvf_rng(0xd0f1_0001u64)
+
+    // Valid encoded template list.
+    let flds: Vec<TemplateFieldSpec> = [
+        TemplateFieldSpec { name: "user", label: "Username", kind: FieldKind.Text, required: true },
+        TemplateFieldSpec { name: "pass", label: "Password", kind: FieldKind.Secret, required: true },
+    ]
+    let custom: Vec<Template> = [
+        Template { id: "custom-1", name: "Custom", fields: flds, is_builtin: false },
+    ]
+    let valid_tpl = tpl_encode_list(custom.view_of())?
+
+    // Valid encoded & sealed ItemOverview / ItemDetail / DeltaEntry.
+    let dev = dvf_dev(1u8)
+    let tags = orset_new()?
+    let _ = orset_add(mut tags, dev, "work")?
+    let item_id: [u8; 16] = [0x12u8; 16]
+    let ov = ItemOverview {
+        item_id: item_id,
+        kind: ItemKind.Login,
+        title: "Example",
+        subtitle: "alice",
+        origins: ["https://example.com"],
+        favorite: true,
+        trashed: false,
+        deleted: false,
+        tags: tags,
+        updated_at: 1700000000u64,
+    }
+    let valid_ov = item_encode_overview(ov)?
+
+    let fv = mvr_new()?
+    let _ = mvr_set(mut fv, dev, b"hunter2")?
+    let notes = mvr_new()?
+    let _ = mvr_set(mut notes, dev, b"note")?
+    let det = ItemDetail {
+        fields: [SecretField { name: "password", value: fv }],
+        notes: notes,
+        blobs: [],
+    }
+    let valid_det = item_encode_detail(det)?
+
+    let vid = VaultId { bytes: dvf_arr32(2u8) }
+    let eid = EpochId { bytes: dvf_arr32(3u8) }
+    let k_ov = dvf_arr32(4u8)
+    let k_det = dvf_arr32(5u8)
+    let nonce: [u8; 24] = [0x33u8; 24]
+    let sealed_ov = item_seal_overview(k_ov, nonce, vid, eid, ov)?
+    let sealed_det = item_seal_detail(k_det, nonce, vid, eid, item_id, det)?
+    let valid_padded = padme_pad(valid_ov.view_of())?
+
+    let delta = DeltaEntry {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        epoch_id: eid,
+        seq: 1u64,
+        author: dev,
+        prev: Option.None,
+        parents: [],
+        kind: DeltaKind.ItemPut,
+        payload: dvf_copy(valid_ov.view_of()),
+        sig: [0u8; 64],
+    }
+    let valid_delta = delta_encode(delta)?
+    let sealed_delta = delta_seal_envelope(k_ov, nonce, delta)?
+
+    let tamper_ok: u64 = 0u64
+    for i: u64 in 0..500u64 {
+        let bt = dvf_fuzz_buf(mut rng, valid_tpl.view_of(), i)
+        let _ = try { let _ = tpl_decode_list(bt.view_of())?; true }
+
+        let bo = dvf_fuzz_buf(mut rng, valid_ov.view_of(), i)
+        let _ = try { let _ = item_decode_overview(bo.view_of())?; true }
+
+        let bd = dvf_fuzz_buf(mut rng, valid_det.view_of(), i)
+        let _ = try { let _ = item_decode_detail(bd.view_of())?; true }
+
+        let bp = dvf_fuzz_buf(mut rng, valid_padded.view_of(), i)
+        let _ = try { let _ = padme_unpad(bp.view_of())?; true }
+
+        let bl = dvf_fuzz_buf(mut rng, valid_delta.view_of(), i)
+        let _ = try { let _ = delta_decode(bl.view_of())?; true }
+
+        let bso = if i % 2u64 == 0u64 { dvf_flip_one(mut rng, sealed_ov.view_of()) } else { dvf_fuzz_buf(mut rng, sealed_ov.view_of(), i) }
+        let ok_so: bool = (try { let _ = item_open_overview(k_ov, nonce, vid, eid, item_id, bso.view_of())?; true }) is Result.Ok
+        if i % 2u64 == 0u64 && ok_so { tamper_ok += 1u64 }
+
+        let bsd = if i % 2u64 == 0u64 { dvf_flip_one(mut rng, sealed_det.view_of()) } else { dvf_fuzz_buf(mut rng, sealed_det.view_of(), i) }
+        let ok_sd: bool = (try { let _ = item_open_detail(k_det, nonce, vid, eid, item_id, bsd.view_of())?; true }) is Result.Ok
+        if i % 2u64 == 0u64 && ok_sd { tamper_ok += 1u64 }
+
+        let bsl = if i % 2u64 == 0u64 { dvf_flip_one(mut rng, sealed_delta.view_of()) } else { dvf_fuzz_buf(mut rng, sealed_delta.view_of(), i) }
+        let ok_sl: bool = (try { let _ = delta_open_envelope(k_ov, nonce, bsl.view_of())?; true }) is Result.Ok
+        if i % 2u64 == 0u64 && ok_sl { tamper_ok += 1u64 }
+    }
+    assert tamper_ok == 0u64
+}
+
+test "dvf_epoch_manifest_verify_and_unwrap_fuzz_500" {
+    // `EpochManifest` has no standalone binary decoder; fuzz `epoch_verify`,
+    // `epoch_verify_genesis`, `epoch_unwrap_key_x25519`, and `epoch_unwrap_key_verified`.
+    let rng = dvf_rng(0xd0f2_0002u64)
+    let rec_seed = dvf_arr32(0x11u8)
+    let rec_pk = db_crypto.ed25519_public(rec_seed)
+    let g_nonce = dvf_arr32(0x22u8)
+    let vid = vault_id_from_recovery(rec_pk, g_nonce)?
+    let kem_kp = try { db_crypto.hpke_derive_keypair(dvf_arr32(0x33u8))? } catch { err => fail VaultError.Crypto { err: err } }
+    defer db_crypto.wipe_bytes(mut kem_kp.sk)
+    let noise_pk = dvf_arr32(0x44u8)
+    let did = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, rec_pk, kem_kp.pk, noise_pk)?
+    let k_epoch = dvf_arr32(0x55u8)
+    let k_cmt = epoch_key_commitment(k_epoch)?
+    let member = DeviceRecord {
+        device_id: did,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: rec_pk,
+        kem_lr_pk: kem_kp.pk,
+        noise_pk: noise_pk,
+        active: true,
+    }
+    let m0 = EpochManifest {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        genesis_nonce: g_nonce,
+        seq: 0u64,
+        parents: [],
+        members: [member.clone()],
+        key_cmt: k_cmt,
+        wrapped_keys: [],
+        signer: did,
+        sig: [0u8; 64],
+    }
+    let eid = epoch_id(m0)?
+    let wrapped = epoch_wrap_key_x25519(vid, eid, did, 0u64, kem_kp.pk, k_epoch, dvf_arr32(0x66u8))?
+    m0.wrapped_keys = [wrapped]
+    epoch_sign(mut m0, rec_seed)?
+    epoch_verify_genesis(m0, rec_pk)?
+    let got_k = epoch_unwrap_key_verified(m0, m0.wrapped_keys[0u64], kem_kp.sk)?
+    assert db_crypto.ct_eq(got_k, k_epoch)
+
+    let bad_ok: u64 = 0u64
+    let base_enc = dvf_copy(m0.wrapped_keys[0u64].enc.view_of())
+    let base_ct = dvf_copy(m0.wrapped_keys[0u64].ct.view_of())
+    for i: u64 in 0..500u64 {
+        let mut_m = EpochManifest {
+            version: m0.version,
+            vault_id: m0.vault_id,
+            genesis_nonce: m0.genesis_nonce,
+            seq: m0.seq,
+            parents: [],
+            members: [member.clone()],
+            key_cmt: m0.key_cmt,
+            wrapped_keys: [WrappedEpochKey {
+                device_id: did,
+                prekey_id: 0u64,
+                kem_id: KEM_ID_X25519,
+                enc: dvf_copy(base_enc.view_of()),
+                ct: dvf_copy(base_ct.view_of()),
+            }],
+            signer: m0.signer,
+            sig: m0.sig,
+        }
+        let kind: u64 = i % 6u64
+        if kind == 0u64 {
+            let p: u64 = dvf_u64(mut rng, 64u64)
+            mut_m.sig[p] = mut_m.sig[p] ^ 0x01u8
+        } else if kind == 1u64 {
+            mut_m.version = (1u64 + dvf_u64(mut rng, 255u64)).to_u8()
+            if mut_m.version == VAULT_VERSION { mut_m.version = 2u8 }
+        } else if kind == 2u64 {
+            mut_m.seq = 1u64 + dvf_u64(mut rng, 1000u64)
+        } else if kind == 3u64 {
+            let p: u64 = dvf_u64(mut rng, 32u64)
+            mut_m.key_cmt[p] = mut_m.key_cmt[p] ^ 0x80u8
+        } else if kind == 4u64 {
+            let p: u64 = dvf_u64(mut rng, 32u64)
+            mut_m.vault_id.bytes[p] = mut_m.vault_id.bytes[p] ^ 0x40u8
+        } else {
+            mut_m.parents.push(eid)
+        }
+        let vg: bool = (try { epoch_verify_genesis(mut_m, rec_pk)?; true }) is Result.Ok
+        if vg { bad_ok += 1u64 }
+        let vv: bool = (try { epoch_verify(mut_m)?; true }) is Result.Ok
+        if vv { bad_ok += 1u64 }
+
+        let bad_w = WrappedEpochKey {
+            device_id: did,
+            prekey_id: if i % 7u64 == 0u64 { 1u64 + dvf_u64(mut rng, 100u64) } else { 0u64 },
+            kem_id: if i % 9u64 == 0u64 { 2u8 } else { KEM_ID_X25519 },
+            enc: if i % 3u64 == 0u64 { dvf_flip_one(mut rng, base_enc.view_of()) } else { dvf_fuzz_buf(mut rng, base_enc.view_of(), i) },
+            ct: if i % 3u64 == 1u64 { dvf_flip_one(mut rng, base_ct.view_of()) } else { dvf_fuzz_buf(mut rng, base_ct.view_of(), i) },
+        }
+        let uw1: bool = (try { let _ = epoch_unwrap_key_x25519(vid, eid, bad_w, kem_kp.sk)?; true }) is Result.Ok
+        let uw2: bool = (try { let _ = epoch_unwrap_key_verified(m0, bad_w, kem_kp.sk)?; true }) is Result.Ok
+        if (i % 3u64 == 0u64 || i % 3u64 == 1u64) && (uw1 || uw2) { bad_ok += 1u64 }
+    }
+    assert bad_ok == 0u64
+}
+
+test "dvf_recovery_rs_fuzz_and_erasure_bounds" {
+    let rng = dvf_rng(0xd0f3_0003u64)
+
+    // 500 random 24-symbol words (including out-of-range >= 1024) + random erasure masks.
+    for i: u64 in 0..500u64 {
+        let cw: [u16; 24] = [0u16; 24]
+        let er: [bool; 24] = [false; 24]
+        for j: u64 in 0..24u64 {
+            cw[j] = if i % 4u64 == 0u64 {
+                (dvf_next(mut rng) & 0x0fffu64).to_u16()
+            } else {
+                (dvf_next(mut rng) & 0x03ffu64).to_u16()
+            }
+            er[j] = (dvf_u64(mut rng, 4u64) == 0u64)
+        }
+        let kid: [u8; 16] = [0u8; 16]
+        for j: u64 in 0..16u64 { kid[j] = dvf_u8(mut rng) }
+        let _ = try { let _ = rec_rs_decode_verified(cw, er, kid)?; true }
+    }
+
+    // 100 valid codewords: 0..4 erasures ALWAYS recover; wrong key_id & 5..24 erasures ALWAYS fail.
+    for _: u64 in 0..100u64 {
+        let header: u8 = dvf_u8(mut rng)
+        let ent: [u8; 24] = [0u8; 24]
+        for j: u64 in 0..24u64 { ent[j] = dvf_u8(mut rng) }
+        let data = rec_pack_root(header, ent)?
+        let cw0 = rec_rs_encode(data)?
+        let kid = recovery_key_id(ent)?
+
+        // Fisher-Yates permutation of 0..24.
+        let perm: [u64; 24] = [
+            0u64, 1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64,
+            8u64, 9u64, 10u64, 11u64, 12u64, 13u64, 14u64, 15u64,
+            16u64, 17u64, 18u64, 19u64, 20u64, 21u64, 22u64, 23u64,
+        ]
+        for k: u64 in 0..24u64 {
+            let swap_i: u64 = k + dvf_u64(mut rng, 24u64 - k)
+            let tmp = perm[k]
+            perm[k] = perm[swap_i]
+            perm[swap_i] = tmp
+        }
+
+        for e: u64 in 0..5u64 {
+            let cw = cw0
+            let er: [bool; 24] = [false; 24]
+            for k: u64 in 0..e {
+                let p = perm[k]
+                er[p] = true
+                cw[p] = (dvf_next(mut rng) & 0x03ffu64).to_u16()
+            }
+            let dec = rec_rs_decode_verified(cw, er, kid)?
+            for k: u64 in 0..20u64 { assert dec.data[k] == data[k] }
+            for k: u64 in 0..24u64 { assert dec.codeword[k] == cw0[k] }
+        }
+
+        // Wrong key ID must fail even with 0 erasures.
+        let bad_kid = kid
+        bad_kid[0u64] = bad_kid[0u64] ^ 0x01u8
+        let no_er: [bool; 24] = [false; 24]
+        assert (try { let _ = rec_rs_decode_verified(cw0, no_er, bad_kid)?; true }) is Result.Err
+
+        // 5..24 erasures must ALWAYS fail.
+        for e: u64 in 5..9u64 {
+            let cw = cw0
+            let er: [bool; 24] = [false; 24]
+            for k: u64 in 0..e {
+                let p = perm[k]
+                er[p] = true
+                cw[p] = (dvf_next(mut rng) & 0x03ffu64).to_u16()
+            }
+            assert (try { let _ = rec_rs_decode_verified(cw, er, kid)?; true }) is Result.Err
+        }
+        let e_hi: u64 = 5u64 + dvf_u64(mut rng, 20u64)
+        let cw_hi = cw0
+        let er_hi: [bool; 24] = [false; 24]
+        for k: u64 in 0..e_hi {
+            let p = perm[k]
+            er_hi[p] = true
+            cw_hi[p] = 0u16
+        }
+        assert (try { let _ = rec_rs_decode_verified(cw_hi, er_hi, kid)?; true }) is Result.Err
+    }
+}
+
+test "dvf_crdt_mvr_orset_comm_idem_50_seeds" {
+    let d0 = dvf_dev(1u8)
+    let d1 = dvf_dev(2u8)
+    let d2 = dvf_dev(3u8)
+    let d3 = dvf_dev(4u8)
+
+    for seed: u64 in 1..51u64 {
+        let rng = dvf_rng((seed * 1315423911u64) ^ 0x9e37_79b9_7f4a_7c15u64)
+        let ma = mvr_new()?
+        let mb = mvr_new()?
+        let oa = orset_new()?
+        let ob = orset_new()?
+
+        for step: u64 in 0..24u64 {
+            let mop: u64 = dvf_u64(mut rng, 6u64)
+            let vlen: u64 = dvf_u64(mut rng, 8u64)
+            let val = dvf_bytes(mut rng, vlen)
+            if mop == 0u64 {
+                let da = if dvf_u64(mut rng, 2u64) == 0u64 { d0 } else { d1 }
+                let _ = mvr_set(mut ma, da, val.view_of())?
+            } else if mop == 1u64 {
+                let db = if dvf_u64(mut rng, 2u64) == 0u64 { d2 } else { d3 }
+                let _ = mvr_set(mut mb, db, val.view_of())?
+            } else if mop == 2u64 {
+                mvr_clear(mut ma)?
+            } else if mop == 3u64 {
+                mvr_clear(mut mb)?
+            } else if mop == 4u64 {
+                ma = mvr_merge(ma, mb)?
+            } else {
+                mb = mvr_merge(mb, ma)?
+            }
+
+            let oop: u64 = dvf_u64(mut rng, 6u64)
+            let tag = dvf_tag_name(dvf_u64(mut rng, 8u64))
+            if oop == 0u64 {
+                let da = if dvf_u64(mut rng, 2u64) == 0u64 { d0 } else { d1 }
+                let _ = orset_add(mut oa, da, tag)?
+            } else if oop == 1u64 {
+                let db = if dvf_u64(mut rng, 2u64) == 0u64 { d2 } else { d3 }
+                let _ = orset_add(mut ob, db, tag)?
+            } else if oop == 2u64 {
+                orset_remove(mut oa, tag)?
+            } else if oop == 3u64 {
+                orset_remove(mut ob, tag)?
+            } else if oop == 4u64 {
+                oa = orset_merge(oa, ob)?
+            } else {
+                ob = orset_merge(ob, oa)?
+            }
+
+            if step % 6u64 == 5u64 {
+                let mab = mvr_merge(ma, mb)?
+                let mba = mvr_merge(mb, ma)?
+                assert dvf_mvr_eq(mab, mba)?
+                let maa = mvr_merge(dvf_clone_mvr(ma), dvf_clone_mvr(ma))?
+                assert dvf_mvr_eq(maa, ma)?
+                let mbb = mvr_merge(dvf_clone_mvr(mb), dvf_clone_mvr(mb))?
+                assert dvf_mvr_eq(mbb, mb)?
+
+                let oab = orset_merge(oa, ob)?
+                let oba = orset_merge(ob, oa)?
+                assert dvf_orset_eq(oab, oba)?
+                let oaa = orset_merge(dvf_clone_orset(oa), dvf_clone_orset(oa))?
+                assert dvf_orset_eq(oaa, oa)?
+                let obb = orset_merge(dvf_clone_orset(ob), dvf_clone_orset(ob))?
+                assert dvf_orset_eq(obb, ob)?
+            }
+        }
+    }
+}

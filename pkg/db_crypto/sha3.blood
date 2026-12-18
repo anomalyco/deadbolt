@@ -22,7 +22,6 @@ pub const SHAKE_DOMAIN_SEP: u8 = 0x1fu8
 /// Streaming FIPS 202 SHAKE128 / SHAKE256 sponge state.
 /// Pass by `mut` so `shake_absorb`, `shake_squeeze`, and `shake_wipe` mutate in place.
 /// Callers must call `shake_wipe` when finished if secret input was absorbed.
-@derive(Copy)
 pub struct ShakeState {
     priv lanes: [u64; 25],
     priv rate: u64,

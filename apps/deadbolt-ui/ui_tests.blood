@@ -57,7 +57,7 @@ test "duit_lock_screen_renders_and_audits_clean" {
 
 test "duit_unlock_and_all_four_sections_audit_clean" {
     let (w, app, sh) = duit_setup()
-    let _ = duit_step_and_audit(mut w, app, mut sh)
+    assert duit_step_and_audit(mut w, app, mut sh) == 0
 
     ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("correct-horse-battery") })
     ui.slab.dispatch(mut w, mut app, Msg.Unlock)
@@ -89,7 +89,7 @@ test "duit_modals_add_device_new_item_and_approval" {
     let (w, app, sh) = duit_setup()
     ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("secret-pw") })
     ui.slab.dispatch(mut w, mut app, Msg.Unlock)
-    let _ = duit_step_and_audit(mut w, app, mut sh)
+    assert duit_step_and_audit(mut w, app, mut sh) == 0
 
     // AddDevice modal: QR -> 5-word code -> regenerate.
     ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.AddDevice })
@@ -133,7 +133,7 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     let (w, app, sh) = duit_setup()
     ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
     ui.slab.dispatch(mut w, mut app, Msg.Unlock)
-    let _ = duit_step_and_audit(mut w, app, mut sh)
+    assert duit_step_and_audit(mut w, app, mut sh) == 0
 
     // Filter search to Google (item index 1).
     ui.slab.dispatch(mut w, mut app, Msg.SearchChanged { change: duit_commit_change("google") })
@@ -159,6 +159,8 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     ui.slab.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 0u64 })
     assert app.devices[0u64].active
     ui.slab.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 1u64 })
+    assert app.devices[1u64].active && app.revoke_idx == .Some(1)
+    ui.slab.dispatch(mut w, mut app, Msg.ConfirmRevoke { idx: 1u64 })
     assert !app.devices[1u64].active
 
     // Delete an item (index 4) and verify count decrements cleanly.
@@ -650,10 +652,9 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
         assert on_disk.title == "Concurrent Win"
         duit_dispatch(mut w, mut st, Msg.CloseModal)
 
-        // Real-vault AddDevice stays closed with CLI hint; RevokeDevice does not mutate active/activity.
-        duit_dispatch(mut w, mut st, Msg.OpenModal { modal: Modal.AddDevice })
-        assert st.modal == Modal.None
-        assert st.status_toast == "Pair via CLI: deadbolt pair host --code"
+        duit_check_real_pairing(mut w, mut st, mut sh, vdir)?
+
+        // A fabricated short id still cannot revoke a real device.
         let peer_idx: u64 = st.devices.len()
         st.devices.push(DeviceRow { id_short: "deadbeef", name: "Peer", role: "Member", active: true, is_current: false })
         duit_dispatch(mut w, mut st, Msg.SelectSection { section: Section.Devices })
@@ -662,7 +663,7 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
         duit_dispatch(mut w, mut st, Msg.RevokeDevice { idx: peer_idx })
         assert st.devices[peer_idx].active
         assert st.activity.len() == act_n
-        assert st.status_toast == "Revoke via CLI: deadbolt revoke deadbeef"
+        assert st.revoke_idx is .None && st.pending_ops.len() == 0
 
         // Failed SaveNewItem (no session) keeps modal open and draft intact.
         dui_wipe_session(mut st)

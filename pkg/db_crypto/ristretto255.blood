@@ -11,7 +11,6 @@ pub const R255_UNIFORM_LEN: u64 = 64
 
 /// Opaque Ristretto255 group element in extended twisted Edwards coordinates `(X, Y, Z, T)`
 /// over `GF(2^255 - 19)` using five radix-`2^51` limbs per coordinate.
-@derive(Copy)
 pub struct RistrettoPoint {
     priv x: [u64; 5],
     priv y: [u64; 5],

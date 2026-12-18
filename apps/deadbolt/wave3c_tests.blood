@@ -23,7 +23,6 @@ priv layer w3ct_DetRandom: std.sys.Random {
     }
 }
 
-@derive(Copy)
 priv struct w3ct_Dev {
     id: db_vault.DeviceId,
     ed_seed: [u8; 32],

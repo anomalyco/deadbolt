@@ -17,6 +17,8 @@ export const TAG_PAIR_INIT = 0x41;
 export const TAG_PAIR_RESP = 0x42;
 export const TAG_SYNC_INIT = 0x50;
 export const TAG_SYNC_STEP = 0x51;
+export const TAG_SYNC_FETCH = 0x52;
+export const TAG_SYNC_PUSH = 0x53;
 export const TAG_THROTTLE = 0x54;
 export const TAG_CRED_REQ = 0x61;
 export const TAG_CRED_GRANT = 0x62;
@@ -27,6 +29,7 @@ export const MIN_BACKOFF_MS = 5_000;
 export const MAX_BACKOFF_MS = 300_000;
 export const RELAY_REG_LEN = 41;
 export const RELAY_FWD_HDR_LEN = 41;
+export const SYNC_ID_BYTES = 8;
 export const DEFAULT_PROTOCOL_TIMEOUT_MS = 30_000;
 
 export type RelayStatus = "disconnected" | "connecting" | "connected" | "throttled";
@@ -112,11 +115,27 @@ export interface PairCodeResult {
   routeKeyHex: string;
 }
 
+export interface SyncRecord {
+  hash_hex: string;
+  record_hex: string;
+}
+
+export interface ImportRecordsResult {
+  added: number;
+  updated: number;
+  skipped: number;
+}
+
 export interface SyncResult {
   weWant: number;
   peerMissing: number;
-  deferredCount: number;
-  transferred: false;
+  fetched: number;
+  pushed: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  rounds: number;
+  transferred: true;
 }
 
 export interface FillMessage {
@@ -162,6 +181,8 @@ export type PopupRequest =
   | { type: "edit"; id: string; title?: string; username?: string; passwordVal?: string; url?: string; notes?: string; template?: string; tags?: string[] }
   | { type: "delete"; id: string }
   | { type: "fill_active_tab"; id: string }
+  | { type: "gen_password"; len?: number; lower?: boolean; upper?: boolean; digits?: boolean; symbols?: boolean; avoidAmbiguous?: boolean }
+  | { type: "totp_from_uri"; uri: string; unixSecs?: number }
   | { type: "recover_verify"; words: string; keyIdHex: string }
   | { type: "pair_parse"; uri: string; label?: string }
   | { type: "pair_code"; code: string; peerIdHex: string; label?: string; role?: "initiator" | "responder" }

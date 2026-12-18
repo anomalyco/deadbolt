@@ -24,6 +24,9 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str fails { DbwErr } {
     if op == "vault_get" { return dbw_op_vault_get(req)? }
     if op == "vault_edit" { return dbw_op_vault_edit(req)? }
     if op == "vault_delete" { return dbw_op_vault_delete(req)? }
+    if op == "vault_inventory" { return dbw_op_vault_inventory(req)? }
+    if op == "vault_export_records" { return dbw_op_vault_export_records(req)? }
+    if op == "vault_import_records" { return dbw_op_vault_import_records(req)? }
     if op == "vault_recover_verify" { return dbw_op_vault_recover_verify(req)? }
     if op == "cpace_start" { return dbw_op_cpace_start(req)? }
     if op == "cpace_finish" { return dbw_op_cpace_finish(req)? }

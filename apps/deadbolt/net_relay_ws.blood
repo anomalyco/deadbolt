@@ -510,7 +510,7 @@ priv fn nrw_sync_rbsr(
         if rounds > 4096u64 { fail .Corrupt }
         let (lo, hi) = nw_range_bounds(local_sorted, range)
         let fp = try { db_sync.rbsr_fingerprint(local_sorted[lo..hi])? } catch { _ => fail .Crypto }
-        let entry = db_sync.RbsrEntry { range: range, payload: db_sync.RbsrPayload.Fingerprint { count: hi - lo, hash: fp } }
+        let entry = db_sync.RbsrEntry { range: range.clone(), payload: db_sync.RbsrPayload.Fingerprint { count: hi - lo, hash: fp } }
         let req = nrw_encode_msg(db_sync.SyncMsg.RbsrReq { msg: db_sync.RbsrMsg { entries: [entry] } })?
         let pt = nrw_rpc_raw(mut ws, udp, route_id, NRW_PEER_LISTENER, mut sess, deadline, req.view_of())?
         let rmsg = match nrw_decode_plain(pt.view_of())? {
@@ -530,7 +530,7 @@ priv fn nrw_sync_rbsr(
                 }
                 db_sync.RbsrPayload.Fingerprint { count: pc, hash: pf } => {
                     let lfp = try { db_sync.rbsr_fingerprint(local_sorted[elo..ehi])? } catch { _ => fail .Crypto }
-                    if ehi - elo != pc || !db_crypto.ct_eq(lfp, pf) { pending.push(er) }
+                    if ehi - elo != pc || !db_crypto.ct_eq(lfp, pf) { pending.push(er.clone()) }
                 }
             }
             cur = er.upper

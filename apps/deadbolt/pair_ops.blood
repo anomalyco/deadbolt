@@ -199,10 +199,11 @@ priv fn po_host_accept_joiner(
             if m.device_id == jr.device_id { fail .Exists }
             if m.device_id == boot.device_id && m.active
                 && (m.role == db_vault.MemberRole.Admin || m.role == db_vault.MemberRole.RecoveryRoot) { self_ok = true }
-            members.push(m); if m.active { n_active += 1u64 }
+            if m.active { n_active += 1u64 }
+            members.push(m)
         }
         if !self_ok || n_active == 0u64 { fail .Auth }
-        members.push(jr); n_active += 1u64; po_sort_members(mut members)
+        members.push(jr.clone()); n_active += 1u64; po_sort_members(mut members)
         let k_next = nc_rand_32()?; defer db_crypto.wipe_bytes(mut k_next)
         let key_cmt = try { db_vault.epoch_key_commitment(k_next)? } catch { err => fail po_map_vault(err) }
         let child = db_vault.EpochManifest {

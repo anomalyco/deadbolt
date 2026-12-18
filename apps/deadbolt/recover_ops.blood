@@ -479,7 +479,7 @@ pub fn rc_recover(
         let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(latest.members.len() + 1u64)
         for mi in 0..latest.members.len() {
             if latest.members[mi].device_id == new_dev_id { fail .Crypto }
-            members.push(latest.members[mi])
+            members.push(latest.members[mi].clone())
         }
         members.push(db_vault.DeviceRecord {
             device_id: new_dev_id,

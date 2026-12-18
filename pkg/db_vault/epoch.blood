@@ -30,7 +30,6 @@ pub enum MemberRole {
 }
 
 /// Member device entry inside an `EpochManifest`.
-@derive(Copy)
 pub struct DeviceRecord {
     device_id: DeviceId,
     role: MemberRole,

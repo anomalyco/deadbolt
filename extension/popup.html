@@ -194,6 +194,16 @@
                   </div>
                 </div>
               </div>
+              <div id="detail-totp-row" class="kv hidden">
+                <span class="label">One-Time Code</span>
+                <div class="row between">
+                  <div class="row totp-group">
+                    <span id="detail-totp-code" class="totp-code mono">——— ———</span>
+                    <span id="detail-totp-rem" class="totp-rem mono muted"></span>
+                  </div>
+                  <button id="btn-copy-totp" class="btn btn-xs btn-ghost" type="button">Copy</button>
+                </div>
+              </div>
               <div class="kv">
                 <span class="label">URL</span>
                 <span id="detail-url" class="mono truncate muted"></span>
@@ -227,10 +237,13 @@
               <span>Username</span>
               <input id="item-username" type="text" autocomplete="off" />
             </label>
-            <label class="field">
-              <span>Password / Secret</span>
-              <input id="item-password" type="password" autocomplete="new-password" />
-            </label>
+            <div class="field">
+              <label class="label" for="item-password">Password / Secret</label>
+              <div class="row">
+                <input id="item-password" class="flex-1" type="password" autocomplete="new-password" />
+                <button id="btn-gen-pw" class="btn btn-xs btn-secondary" type="button">Generate</button>
+              </div>
+            </div>
             <label class="field">
               <span>URL</span>
               <input id="item-url" type="text" placeholder="https://example.com" autocomplete="off" />

@@ -3,12 +3,11 @@
 /// volatile-only credentials, and opaque activity logs (zero plaintext titles/secrets).
 
 import type { ActivityEntry, PairedDevice, PersistedState, VaultStorage } from "./storage";
-import { bytesToHex, randomHex, type WasmResponse } from "./wasm";
-
-const textEncoder = new TextEncoder();
+import { randomHex, type WasmResponse } from "./wasm";
 import {
   MAX_STATE_BLOB_HEX, isValidRelayUrl, isValidStateBlobHex,
-  type PopupRequest, type VaultItemOverview, type VolatileSession, type WasmCore,
+  type ImportRecordsResult, type PopupRequest, type SyncRecord, type VaultItemOverview,
+  type VolatileSession, type WasmCore,
 } from "./types";
 
 export interface VaultManagerDeps {
@@ -230,37 +229,50 @@ export class VaultManager {
     return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
   }
 
-  async getInventoryHashes(): Promise<string[]> {
-    const s = this.session;
-    if (!s) return [];
-    const persisted = await this.deps.storage.load();
-    if (!persisted.stateBlob) return [];
-    const core = await this.deps.wasm();
-    const res = this.callUnlockList(core, s.password, s.secretKey, persisted.stateBlob);
-    if (!res.ok) throw new Error(res.error ?? "list failed");
-    const seen = new Set<string>();
-    for (const item of res.items) {
-      const canonical = JSON.stringify([
-        "deadbolt.v1.item",
-        item.id,
-        item.template,
-        item.title,
-        item.username,
-        item.url,
-        [...item.tags].sort(),
-      ]);
-      const raw = textEncoder.encode(canonical);
-      let dataHex: string;
-      try {
-        dataHex = bytesToHex(raw);
-      } finally {
-        raw.fill(0);
-      }
-      const digest = core.call<WasmResponse & { hash_hex: string }>({ op: "blake3", data_hex: dataHex });
-      if (!digest.ok || !digest.hash_hex) throw new Error(digest.error ?? "blake3 failed");
-      seen.add(digest.hash_hex.toLowerCase());
-    }
-    return Array.from(seen).sort();
+  getInventoryHashes(): Promise<string[]> {
+    return this.withVaultLock(async () => {
+      const s = this.session;
+      if (!s) return [];
+      const persisted = await this.deps.storage.load();
+      if (!persisted.stateBlob) return [];
+      const res = (await this.deps.wasm()).call<WasmResponse & { hashes: string[] }>({
+        op: "vault_inventory", password: s.password, secret_key: s.secretKey, state_blob: persisted.stateBlob,
+      });
+      if (!res.ok) throw new Error(res.error ?? "inventory failed");
+      return res.hashes;
+    });
+  }
+
+  exportRecords(hashes?: string[]): Promise<SyncRecord[]> {
+    return this.withVaultLock(async () => {
+      const s = this.session;
+      if (!s) return [];
+      const persisted = await this.deps.storage.load();
+      if (!persisted.stateBlob) return [];
+      const req: Record<string, unknown> = {
+        op: "vault_export_records", password: s.password, secret_key: s.secretKey, state_blob: persisted.stateBlob,
+      };
+      if (hashes !== undefined) req.hashes = hashes;
+      const res = (await this.deps.wasm()).call<WasmResponse & { records: SyncRecord[] }>(req);
+      if (!res.ok) throw new Error(res.error ?? "export records failed");
+      return res.records;
+    });
+  }
+
+  importRecords(records: SyncRecord[]): Promise<ImportRecordsResult> {
+    return this.withVaultLock(async () => {
+      if (records.length === 0) return { added: 0, updated: 0, skipped: 0 };
+      const s = this.requireSession();
+      const res = (await this.deps.wasm()).call<
+        WasmResponse & ImportRecordsResult & { state_blob: string }
+      >({
+        op: "vault_import_records", password: s.password, secret_key: s.secretKey,
+        state_blob: await this.requireBlob(), records, nonce_hex: randomHex(24),
+      });
+      if (!res.ok) throw new Error(res.error ?? "import records failed");
+      if (res.added > 0 || res.updated > 0) await this.writeStateBlob(res.state_blob);
+      return { added: res.added, updated: res.updated, skipped: res.skipped };
+    });
   }
 
   private mutateItem(
@@ -286,7 +298,7 @@ export class VaultManager {
     return this.mutateItem({
       op: "vault_add", item_id_hex: randomHex(16), title: req.title, username: req.username,
       password_val: req.passwordVal, url: req.url, notes: req.notes,
-      template: req.template ?? "login", tags: req.tags ?? [],
+      template: req.template ?? "login", tags: req.tags ?? [], updated_at: Math.floor(this.deps.now()),
     }, "added", "add failed");
   }
 
@@ -307,11 +319,12 @@ export class VaultManager {
     if (req.notes !== undefined) payload.notes = req.notes;
     if (req.template !== undefined) payload.template = req.template;
     if (req.tags !== undefined) payload.tags = req.tags;
+    payload.updated_at = Math.floor(this.deps.now());
     return this.mutateItem(payload, "edited", "edit failed");
   }
 
   del(id: string): Promise<Record<string, unknown>> {
-    return this.mutateItem({ op: "vault_delete", id }, "deleted", "delete failed");
+    return this.mutateItem({ op: "vault_delete", id, now_secs: Math.floor(this.deps.now() / 1000) }, "deleted", "delete failed");
   }
 
   async savePairedDevice(device: PairedDevice): Promise<void> {

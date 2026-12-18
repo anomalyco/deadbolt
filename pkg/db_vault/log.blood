@@ -32,7 +32,6 @@ pub struct DeltaEntry {
 }
 
 /// Fraud proof witnessing two distinct entries signed by the same `(author, seq)`.
-@derive(Copy)
 pub struct EquivocationProof {
     author: DeviceId,
     seq: u64,
@@ -43,7 +42,6 @@ pub struct EquivocationProof {
 }
 
 /// Indexed `(author, seq) -> (hash, sig)` mapping used to detect and prove equivocation.
-@derive(Copy)
 pub struct LogAuthorEntry {
     author: DeviceId,
     seq: u64,
@@ -52,7 +50,7 @@ pub struct LogAuthorEntry {
 }
 
 /// Latest indexed `(seq, hash)` tip for a single author device.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct LogAuthorTip {
     author: DeviceId,
     seq: u64,

@@ -1,0 +1,237 @@
+/// Window scheduling and viewport-dependent list behavior.
+namespace deadbolt_ui;
+
+const DUI_ROW: f32 = 64.0
+const DUI_LIST_CHROME: f32 = 128.0 + DUI_SCROLL_FADE
+
+fn dui_list_id() -> ui.Id {
+    ui.key("root").child("shell").child("main").child("items_pane").child("list_col").child("list").child("scroll")
+}
+
+fn dui_fields_id() -> ui.Id {
+    ui.key("root").child("shell").child("main").child("items_pane").child("detail_col").child("fields").child("scroll")
+}
+
+fn dui_dialog_id() -> ui.Id {
+    ui.key("root").child("modal_bg").child("mm").child("modal_card")
+}
+
+fn dui_password_id() -> ui.Id { dui_dialog_id().child("pass_group").child("password_row").child("np") }
+fn dui_user_id() -> ui.Id { dui_dialog_id().child("user_group").child("nu") }
+fn dui_url_id() -> ui.Id { dui_dialog_id().child("url_group").child("nl") }
+
+fn dui_masked(s: AppState, id: ui.Id) -> bool {
+    // Both unlock fields (pw and sk) are always masked.
+    s.locked || (id == dui_password_id() && !s.draft_revealed)
+        || (id == dui_user_id() && deadbolt.la_totp_uri(s.new_user.value))
+        || (id == dui_url_id() && deadbolt.la_totp_uri(s.new_url.value))
+}
+
+fn dui_reset_filter(mut s: AppState) {
+    s.search_field.set("")
+    s.filtered.clear()
+    s.list_start = 0
+    s.follow_selection = true
+}
+
+fn dui_results(s: AppState) -> u64 {
+    if s.search_field.value.len() == 0 { s.items.len() } else { s.filtered.len() }
+}
+
+fn dui_result_index(s: AppState, row: u64) -> u64 {
+    if s.search_field.value.len() == 0 { row } else { s.filtered[row] }
+}
+
+/// The filter is in overview order. Find the selected row without
+/// re-searching every username and URL on each arrow-key repeat.
+fn dui_selected_row(s: AppState) -> u64 {
+    if s.search_field.value.len() == 0 { return s.selected_item }
+    let lo: u64 = 0
+    let hi = s.filtered.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if s.filtered[mid] < s.selected_item { lo = mid + 1 }
+        else { hi = mid }
+    }
+    lo
+}
+
+fn dui_move_selection(mut s: AppState, forward: bool) {
+    if s.locked || s.section != .Items || s.modal != .None || s.vault_menu_open { return }
+    let row = dui_selected_row(s)
+    let count = dui_results(s)
+    if row >= count || (forward && row + 1 == count) || (!forward && row == 0) { return }
+    let next = dui_result_index(s, if forward { row + 1 } else { row - 1 })
+    dui_queue_select_item(mut s, next)
+}
+
+fn dui_filter(mut s: AppState) {
+    s.filtered.clear()
+    s.list_start = 0
+    s.delete_armed = false
+    s.follow_selection = true
+    let q = s.search_field.value
+    if q.len() != 0 {
+        for i in 0..s.items.len() {
+            if dui_item_matches(s.items[i], q) { s.filtered.push(i) }
+        }
+    }
+    if dui_results(s) == 0 {
+        s.detail = .None
+    } else if s.detail is .None || s.selected_item >= s.items.len() || !dui_item_matches(s.items[s.selected_item], q) {
+        let first = dui_result_index(s, 0)
+        dui_queue_select_item(mut s, first)
+    }
+}
+
+/// Keep keyboard selection in view in the very same frame. The two
+/// spacers in the list maintain the full scroll extent on large vaults.
+fn dui_prepare_list(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+    let id = dui_list_id()
+    let viewport = ui.nonneg_f32(w.slab.v.vh - DUI_LIST_CHROME)
+    let count = dui_results(s)
+    let most = ui.nonneg_f32(count.to_f32() * DUI_ROW - viewport)
+    let y = w.eph.scroll_at(id, w.now_ns).x
+    if s.follow_selection {
+        let row = dui_selected_row(s)
+        let top = row.to_f32() * DUI_ROW
+        let target = std.num.max<f32>(top + DUI_ROW - viewport, std.num.min<f32>(y, top))
+        let _ = w.eph.scroll_by(id, target - y, most, w.now_ns)
+        y = w.eph.scroll_at(id, w.now_ns).x
+        let _ = w.eph.scroll_by(dui_fields_id(), 0.0, 0.0, w.now_ns)
+        s.follow_selection = false
+    }
+    let first = (ui.nonneg_f32(std.num.min<f32>(most, y) - 2.0 * DUI_ROW) / DUI_ROW).to_u64()
+    if s.list_start != first { s.list_start = first; w.invalidate() }
+}
+
+/// Byte offsets belong to a single projection. Apply changes before the
+/// next event in a batch, or after deferred password generation.
+fn dui_sync_caret(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+    let .Some(next) = s.pending_caret else { return }
+    s.pending_caret = .None
+    if w.eph.focus != next.field { return }
+    let _ = w.eph.cancel_preedit()
+    let _ = w.eph.caret_to(next.field, next.at)
+}
+
+fn dui_prepare_frame(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+    dui_sync_caret(mut w, mut s)
+    if s.hover != w.eph.hover {
+        s.hover = w.eph.hover
+        w.invalidate()
+    }
+    if s.locked { return }
+    if s.section == .Items { dui_prepare_list(mut w, mut s) }
+    if w.pending is .Rebuild(_) {
+        let field_count = match s.detail { .Some(d) => d.fields.len(), .None => 0u64 }
+        let max_rows = std.num.max<u64>(s.devices.len(), s.activity.len())
+        // Only visible item rows are mounted. Reserve before laying out a
+        // larger detail, registry, or history than the initial slab fits.
+        w.reserve(512 + (w.slab.v.vh / DUI_ROW).to_u64() * 16 + s.vaults.len() * 3
+            + field_count * 12 + max_rows * 16)
+    }
+}
+
+/// A focus effect issued while mounting a section sees the previous
+/// presentation. Resolve it as soon as the new field owns its route.
+fn dui_after_layout(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+    if s.focus_title && dui_editing(s) {
+        s.focus_title = false
+        w.input(mut s, .Focus { id: dui_dialog_id().child("title_group").child("nt") })
+    } else if s.focus_search && !s.locked && s.section == .Items && s.modal == .None {
+        s.focus_search = false
+        w.input(mut s, .Focus { id: dui_search_key() })
+    }
+}
+
+/// The host writes a selection before dispatching the edit. Intercept
+/// both wire key variants first, using the live (possibly reversed) range.
+fn dui_secret_shortcut(mut w: ui.slab.Window<Msg>, mut s: AppState, cut: bool, now: u64) {
+    let id = w.eph.focus
+    let .Some(sel) = w.eph.selection else { return }
+    if sel.field != id || w.field_route(id) is .None { return }
+    if id != dui_password_id() || !dui_editing(s) || !s.draft_revealed {
+        // Masked values, including authenticator seeds, never leave the field.
+        if cut && w.eph.caret_to(id, sel.head) { w.pending = w.pending.join(.Paint) }
+        return
+    }
+    let n = s.new_pass.value.len()
+    let range = ui.FieldSelection {
+        anchor: ui.edit_snap(s.new_pass.value, 0, n, sel.anchor.to_u64()),
+        caret: ui.edit_snap(s.new_pass.value, 0, n, sel.head.to_u64()),
+    }
+    let text = dui_slice_str(s.new_pass.value, range.start(), range.end())
+    if !dui_queue_copy(mut s, move text, true) || !cut || s.new_pass.read_only { return }
+    let change = ui.FieldChange {
+        operation: .Cut, selection: range, time_ns: now, basis: .Some(s.new_pass.rev),
+    }
+    if w.edit_field(mut s, id, change) {
+        let _ = w.eph.cancel_preedit()
+        let _ = w.eph.caret_to(id, s.new_pass.selection.caret.to_u32())
+    }
+}
+
+fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<Msg>, mut s: AppState)
+    -> bool needs { ui.WindowHost } {
+    defer {
+        // Paste uses this buffer only during routing. The next event can
+        // unlock the vault before another frame has a chance to run.
+        w.clipboard = ""
+        w.clipboard_dirty = false
+        dui_sync_caret(mut w, mut s)
+    }
+    let id = w.eph.focus
+    if ev.kind == ui.EV_BLUR {
+        // Stage the hidden projection now, even if more input is batched.
+        ui.slab.dispatch(mut w, mut s, .WindowBlur)
+        let _ = w.eph.cancel_preedit()
+        w.eph.caret = .None
+        w.eph.selection = .None
+    } else if ev.kind == ui.EV_FOCUS && w.eph.caret is .None && w.field_route(id) is .Some(_) {
+        let _ = w.eph.caret_to(id, 0)
+        w.pending = w.pending.join(.Paint)
+    }
+    if ev.kind == ui.EV_PREEDIT && ev.mods != 0 && dui_masked(s, id) { return true }
+    if (ev.kind == ui.EV_KEY || ev.kind == ui.EV_TEXT) && (id == dui_password_id() || dui_masked(s, id)) {
+        let raw = if ev.kind == ui.EV_KEY { ev.a } else { ev.b }
+        if raw > 0 {
+            let edit = ui.edit_key(ui.mac_key(raw), ui.mac_mods(ev.mods))
+            if edit is .Copy | .Cut {
+                dui_secret_shortcut(mut w, mut s, edit is .Cut, ev.t_ns)
+                return true
+            }
+        }
+    }
+    sh.route_event(ev, mut w, mut s)
+}
+
+fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
+    if s.status_toast.len() == 0 { s.toast_until_ns = 0; return false }
+    if s.toast_until_ns == 0 { s.toast_until_ns = now_ns + 3_000_000_000u64 }
+    if now_ns < s.toast_until_ns { return false }
+    s.toast_until_ns = 0
+    s.status_toast = ""
+    true
+}
+
+fn dui_wait_ms(w: ui.slab.Window<Msg>, s: AppState, now_ns: u64) -> u64 needs { std.sys.Time } {
+    if w.wants_frame() { return 8 }
+    let wait: u64 = 60_000
+    if !s.locked && s.section == .Items && s.modal == .None && s.detail is .Some(d) {
+        for field in d.fields {
+            if field.code.raw.len() != 0 {
+                let wall = std.time.wall_ns()
+                let sub = if wall < 0 { 0u64 } else { wall.to_u64() % 1_000_000_000 }
+                wait = 1_000 - sub / 1_000_000
+                break
+            }
+        }
+    }
+    for at in [s.clip_clear_at_ns, s.toast_until_ns] {
+        if at == 0 { continue }
+        if at <= now_ns { return 0 }
+        wait = std.num.min<u64>(wait, (at - now_ns + 999_999) / 1_000_000)
+    }
+    wait
+}

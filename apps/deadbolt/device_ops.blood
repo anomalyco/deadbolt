@@ -215,8 +215,8 @@ pub fn dv_revoke_device(
                     kem_lr_pk: m.kem_lr_pk, noise_pk: m.noise_pk, active: false,
                 })
             } else {
-                members.push(m)
                 if m.active { n_active += 1u64 }
+                members.push(m)
             }
         }
         if n_active == 0u64 { fail .Auth }

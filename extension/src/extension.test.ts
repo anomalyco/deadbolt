@@ -1036,9 +1036,11 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     expect(pairedB.length).toBe(1);
     expect(pairedA[0]!.confirmHex).toBe(resA.confirmHex);
 
-    // Follow-up encrypted RBSR sync using derived routeKeyHex (reconciliation counts only; no transfer yet).
+    // Follow-up encrypted RBSR sync using derived routeKeyHex (no record store wired, so fetched/pushed are 0).
     const syncRes = await coordA.syncWithPeer("00000002", resA.routeKeyHex, shared);
-    expect(syncRes).toEqual({ weWant: 1, peerMissing: 0, deferredCount: 0, transferred: false });
+    expect(syncRes).toEqual({
+      weWant: 1, peerMissing: 0, fetched: 0, pushed: 0, added: 0, updated: 0, skipped: 0, rounds: 2, transferred: true,
+    });
     expect(logsB.some((l) => l.startsWith("sync_step "))).toBe(true);
 
     // Mismatched code fails confirmation on initiator.
@@ -1244,24 +1246,33 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     a.sync.setRouteKey("00000002", routeKey);
     b.sync.setRouteKey("00000001", routeKey);
 
-    // Initiate from A (2 items) -> B (0 items) without localHashes: proves initiator uses getInventoryHashes.
+    // Initiate from A (2 items) -> B (0 items) without localHashes: transfers A's 2 items to B.
     const resAB = await a.handle({ type: "sync_now", peerIdHex: "00000002" });
-    expect(resAB.ok).toBe(true);
-    expect(resAB.transferred).toBe(false);
+    expect(resAB).toEqual({
+      ok: true, weWant: 0, peerMissing: 2, fetched: 0, pushed: 2, added: 0, updated: 0, skipped: 0, rounds: 1, transferred: true,
+    });
     const statusB = await b.getStatus();
     expect(statusB.activity.some((e) => e.detail === "sync_step want=2 missing=0")).toBe(true);
 
-    // Initiate from B (0 items) -> A (2 items) without localHashes: proves responder uses getInventoryHashes.
-    const resBA = await b.handle({ type: "sync_now", peerIdHex: "00000001" });
-    expect(resBA.ok).toBe(true);
-    expect(resBA.transferred).toBe(false);
+    // Initiate from fresh C (0 items) -> A (2 items) without localHashes: fetches A's 2 items via responder inventory.
+    const c = makeCtrl(3, route, inbox);
+    expect((await c.handle({ type: "init", password: "pw", fastKdf: true })).ok).toBe(true);
+    c.connectRelay("wss://relay.example/ws", route);
+    c.sync.setRouteKey("00000001", routeKey);
+    a.sync.setRouteKey("00000003", routeKey);
+    const resCA = await c.handle({ type: "sync_now", peerIdHex: "00000001" });
+    expect(resCA).toEqual({
+      ok: true, weWant: 2, peerMissing: 0, fetched: 2, pushed: 0, added: 2, updated: 0, skipped: 0, rounds: 1, transferred: true,
+    });
     const statusA = await a.getStatus();
     expect(statusA.activity.some((e) => e.detail === "sync_step want=0 missing=2")).toBe(true);
 
     // Fingerprint round (> leaf threshold) from B -> A surfaces A's 2 real inventory hashes in weWant.
     const many = Array.from({ length: 40 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
     const resFp = await b.handle({ type: "sync_now", peerIdHex: "00000001", localHashes: many });
-    expect(resFp).toEqual({ ok: true, weWant: 2, peerMissing: 40, deferredCount: 0, transferred: false });
+    expect(resFp).toEqual({
+      ok: true, weWant: 2, peerMissing: 40, fetched: 2, pushed: 0, added: 0, updated: 0, skipped: 2, rounds: 2, transferred: true,
+    });
 
     // Editing an item changes its deterministic blake3 hash; locking clears inventory to [].
     const listA = await a.handle({ type: "list" }) as { items: Array<{ id: string }> };
@@ -1273,11 +1284,12 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     expect(await a.vault.lock()).toEqual({ ok: true });
     expect(await a.vault.getInventoryHashes()).toEqual([]);
 
-    expect(formatSyncStatus({ weWant: 0, peerMissing: 0, deferredCount: 0, transferred: false })).toBe("In sync (0 diffs)");
-    expect(formatSyncStatus({ weWant: 2, peerMissing: 1, deferredCount: 0, transferred: false }))
-      .toBe("Reconciled: 2 to fetch, 1 to push (transfer pending)");
-    expect(formatSyncStatus({ weWant: 0, peerMissing: 0, deferredCount: 3, transferred: false }))
-      .toContain("transfer pending");
+    const zeroSync = {
+      weWant: 0, peerMissing: 0, fetched: 0, pushed: 0, added: 0, updated: 0, skipped: 0, rounds: 1, transferred: true as const,
+    };
+    expect(formatSyncStatus(zeroSync)).toBe("In sync");
+    expect(formatSyncStatus({ ...zeroSync, weWant: 2, peerMissing: 1, fetched: 2, pushed: 1 }))
+      .toBe("Synced: +2 fetched, 1 pushed");
   });
 
   test("SyncCoordinator rejects superseded pending requests and scopes stale timers", async () => {
@@ -1364,8 +1376,9 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
   });
 
   test("SyncCoordinator reply handlers catch async errors and RelayClient catches rejecting forward handlers", async () => {
+    let lastSyncInner: Uint8Array | null = null;
     const relay: RelayTransport = {
-      forward: () => true,
+      forward: (_peerId, inner) => { lastSyncInner = new Uint8Array(inner); return true; },
       getSelfPeerId: () => 1,
       getActiveRouteHex: () => "aa".repeat(32),
     };
@@ -1405,10 +1418,14 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     // WASM exception in onSyncStep rejects caller cleanly.
     const sp = coord.syncWithPeer("00000002", "dd".repeat(32), []);
     await Promise.resolve();
+    const stepInner = new Uint8Array(34);
+    stepInner[0] = TAG_SYNC_STEP;
+    stepInner.set(lastSyncInner!.subarray(1, 9), 1);
+    stepInner[9] = 0x02;
     failNextWasm = true;
     await coord.handleForward({
       routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
-      inner: new Uint8Array([TAG_SYNC_STEP, ...new Uint8Array(25)]), rawLen: 67,
+      inner: stepInner, rawLen: 75,
     });
     await expect(sp).rejects.toThrow("wasm boom");
     failNextWasm = false;

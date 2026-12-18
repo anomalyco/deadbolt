@@ -40,13 +40,7 @@ pub fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
     let fields: Vec<FieldRow> = Vec.with_capacity<FieldRow>(d.fields.len())
     for i in 0..d.fields.len() {
         let f = d.fields[i]
-        fields.push(FieldRow {
-            name: f.name.clone(),
-            label: dui_field_label(f.name),
-            value: f.value.clone(),
-            is_secret: f.is_secret,
-            revealed: false,
-        })
+        fields.push(dui_field(f.name, dui_field_label(f.name), f.value, f.is_secret))
     }
     ItemDetailView {
         id: d.id_hex.clone(),
@@ -64,6 +58,7 @@ pub fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
         let d = src[i]
         out.push(DeviceRow {
             id_short: d.id_short.clone(),
+            id_hex: d.id_hex.clone(),
             name: d.name.clone(),
             role: d.role.clone(),
             active: d.active,
@@ -90,18 +85,26 @@ pub fn dui_wipe_session(mut s: AppState) {
 pub fn dui_lock_state(mut s: AppState) {
     dui_wipe_session(mut s)
     s.locked = true
-    s.pw_field.set("")
-    s.sk_field.set("")
+    dui_wipe_unlock_inputs(mut s)
+    dui_reset_filter(mut s)
+    s.section = .Items
+    s.focus_title = false
+    s.focus_search = false
+    s.follow_selection = false
+    s.revoke_idx = .None
+    s.delete_armed = false
+    s.pair_command = ""
+    s.pair_preview = ""
     s.unlock_error = ""
     s.modal = Modal.None
     s.vault_menu_open = false
     s.pending_ops = []
-    s.pending_clip = .None
-    dui_hide_all_secrets(mut s)
+    dui_discard_copy(mut s)
     s.items = []
     s.details = []
     s.detail = .None
     s.devices = []
+    s.activity = []
     s.approval = .None
     s.selected_item = 0u64
     dui_clear_item_form(mut s)
@@ -109,6 +112,7 @@ pub fn dui_lock_state(mut s: AppState) {
         s.vaults[s.active_vault].locked = true
     }
     s.status_toast = ""
+    s.toast_until_ns = 0
 }
 
 /// Loads a real vault's locked state using zero-KDF bootstrap and manifest verification.
@@ -218,6 +222,7 @@ priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Resul
         .Err(msg) => return .Err(move msg),
     }
     s.items = move rows
+    dui_reset_filter(mut s)
     s.details = []
     if s.items.len() == 0u64 {
         s.selected_item = 0u64
@@ -277,7 +282,7 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
                     s.locked = false
                     s.unlock_error = ""
                     if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].locked = false }
-                    s.status_toast = "Vault unlocked"
+                    s.status_toast = ""
                     dui_push_activity(mut s, "Vault", "Unlocked vault", true)
                 }
                 .Err(msg) => {
@@ -291,6 +296,9 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
 
 priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
     match move op {
+        .GeneratePassword { phrase } => dui_generate(mut s, phrase)
+        .PairPreview => dui_preview_code(mut s)
+        .RevokeDevice { id_hex } => dui_revoke_real(mut s, id_hex)
         PendingOp.Unlock { vault_dir, password, secret_key_hex } => {
             dui_exec_unlock(mut s, vault_dir, password, secret_key_hex)
         }
@@ -303,9 +311,14 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
             let next = dui_load_state_from_vault(path)
             dui_merge_registry_vaults(mut next, path)
             if switch_err.len() > 0u64 { next.status_toast = move switch_err }
+            next.clear_clip = s.clear_clip
+            next.clip_hash = s.clip_hash
             s = move next
         }
         PendingOp.SelectItem { id_hex } => {
+            // A batch of host events can change the query again before I/O.
+            if s.selected_item >= s.items.len() || s.items[s.selected_item].id != id_hex
+                || !dui_item_matches(s.items[s.selected_item], s.search_field.value) { return }
             match dui_fetch_detail_for(s, id_hex) {
                 .Ok(dv) => { s.detail = .Some(move dv) }
                 .Err(msg) => { s.detail = .None; s.status_toast = move msg }
@@ -321,6 +334,7 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
             match move res {
                 .Ok(id_hex) => {
                     dui_clear_item_form(mut s)
+                    s.section = .Items
                     s.modal = Modal.None
                     let short: str = dui_short_id(id_hex)
                     match dui_refresh_real_items(mut s, .Some(id_hex)) {
@@ -348,6 +362,7 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
             match move res {
                 .Ok(_) => {
                     dui_clear_item_form(mut s)
+                    s.section = .Items
                     s.modal = Modal.None
                     let short: str = dui_short_id(id_hex)
                     match dui_refresh_real_items(mut s, .Some(id_hex)) {
@@ -389,6 +404,45 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
     }
 }
 
+fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random } {
+    let session = move s.session
+    s.session = .None
+    match move session {
+        .None => { s.status_toast = "Vault is locked" }
+        .Some(value) => {
+            let sess = move value
+            let result: Result<(), deadbolt.CliError> = try {
+                deadbolt.la_revoke_device(mut sess, id)?
+                .Ok(())
+            } catch { e => .Err(e) }
+            s.session = .Some(move sess)
+            if result is .Err(e) {
+                if e == .Exists {
+                    dui_lock_state(mut s)
+                    s.unlock_error = "Vault changed. Unlock again."
+                } else {
+                    s.status_toast = if e == .Auth { "Revocation denied" } else { deadbolt.la_err_text(e) }
+                }
+                return
+            }
+            if s.session is .Some(current) {
+                s.devices = dui_map_devices(deadbolt.la_list_devices(current))
+            }
+            let short = dui_short_id(id)
+            dui_push_activity(mut s, "Epoch", "Revoked device $short", true)
+            // Head sequence advanced. Edit conflict checks must use the
+            // refreshed overview, and the old detail must not stay revealed.
+            let selected: Option<str> = if s.selected_item < s.items.len() {
+                Option.Some(s.items[s.selected_item].id.clone())
+            } else { .None }
+            match dui_refresh_real_items(mut s, selected) {
+                .Ok(_) => { s.status_toast = "Revoked $short" }
+                .Err(msg) => { dui_lock_state(mut s); s.unlock_error = move msg }
+            }
+        }
+    }
+}
+
 /// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.
 pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
     if s.pending_ops.len() == 0u64 { return false }
@@ -398,7 +452,9 @@ pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.F
     loop {
         if ops.len() == 0u64 { break }
         let op = try { ops.pop()? } catch { std.NotFound {} => { break } }
+        let was_locked = s.locked
         dui_exec_op(mut s, move op)
+        if !was_locked && s.locked { break }
     }
     true
 }

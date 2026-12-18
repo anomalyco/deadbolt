@@ -1,0 +1,303 @@
+/// Secrets never enter the slab as unmasked text unless explicitly revealed.
+/// Blood 0.0.7 has no secure field: project one bullet per grapheme and map
+/// the editor's byte offsets back to the original document on changes.
+namespace deadbolt_ui;
+
+fn dui_label_caps(label: str) -> str {
+    let result = ""
+    let i: u64 = 0
+    while i < label.len() {
+        let cp = std.text.decode_char(label, i)
+        result.push_char(if cp.c >= 97 && cp.c <= 122 { std.text.Char(cp.c - 32) } else { cp.c })
+        i += cp.len
+    }
+    result
+}
+
+fn dui_update_mask(field: ui.TextField, mut mask: ui.TextField) {
+    let dots = ""
+    let sel = ui.FieldSelection {}
+    let i: u64 = 0
+    while i < field.value.len() {
+        dots.push("•")
+        if i < field.selection.anchor { sel.anchor += 3 }
+        if i < field.selection.caret { sel.caret += 3 }
+        i = field.value.next_grapheme(i)
+    }
+    mask.set(dots)
+    mask.rev = field.rev
+    mask.selection = sel
+}
+
+fn dui_unmask_offset(text: str, byte: u64) -> u64 {
+    let off: u64 = 0
+    for _ in 0..(byte / 3) {
+        if off >= text.len() { break }
+        off = text.next_grapheme(off)
+    }
+    off
+}
+
+fn dui_secret_change(mut field: ui.TextField, mut mask: ui.TextField, change: ui.FieldChange, visible: bool) {
+    if visible || change.basis is .None {
+        let _ = field.apply_change(change)
+    } else {
+        let sel = ui.FieldSelection {
+            anchor: dui_unmask_offset(field.value, change.selection.anchor),
+            caret: dui_unmask_offset(field.value, change.selection.caret),
+        }
+        let _ = field.apply_change(ui.FieldChange {
+            operation: change.operation, selection: sel, text: change.text.clone(),
+            time_ns: change.time_ns, basis: change.basis,
+        })
+    }
+    dui_update_mask(field, mut mask)
+}
+
+/// An authenticator URI pasted into a login's username or website must
+/// remain editable without projecting its seed into a text run.
+fn dui_account_change(mut field: ui.TextField, mut mask: ui.TextField, change: ui.FieldChange,
+    id: ui.Id) -> Option<ui.slab.Caret> {
+    let was_masked = deadbolt.la_totp_uri(field.value)
+    if was_masked {
+        dui_secret_change(mut field, mut mask, change, false)
+    } else {
+        let _ = field.apply_change(change)
+    }
+    let masked = deadbolt.la_totp_uri(field.value)
+    if masked == was_masked { return .None }
+    if masked { dui_update_mask(field, mut mask) }
+    let at = if masked { mask.selection.caret } else { field.selection.caret }
+    .Some(ui.slab.Caret { field: id, at: at.to_u32() })
+}
+
+fn dui_editing(s: AppState) -> bool {
+    !s.locked && (s.modal is .NewItem | .EditItem)
+}
+
+fn dui_reset_password_caret(mut s: AppState) {
+    let end = if s.draft_revealed { s.new_pass.value.len() } else { s.new_mask.value.len() }
+    s.pending_caret = .Some(ui.slab.Caret { field: dui_password_id(), at: end.to_u32() })
+}
+
+fn dui_reveal_draft(mut s: AppState, show: bool) {
+    if show == s.draft_revealed { return }
+    s.draft_revealed = show
+    dui_reset_password_caret(mut s)
+}
+
+fn dui_generate(mut s: AppState, phrase: bool) needs { std.sys.Random } {
+    if !dui_editing(s) { return }
+    let entropy = std.sys.Random.bytes(32) ?? []
+    defer db_crypto.wipe_bytes(mut entropy.view_of_mut())
+    if entropy.len() != 32 {
+        s.modal_error = "Could not get secure random bytes. Try again."
+        return
+    }
+    let result: Result<str, db_crypto.PassgenErr> = try {
+        if phrase { .Ok(db_crypto.pg_passphrase(5, "-", entropy.view_of())?) }
+        else { .Ok(db_crypto.pg_generate_password(db_crypto.pg_default_opts(), entropy.view_of())?) }
+    } catch { e => .Err(e) }
+    let .Ok(value) = result else {
+        s.modal_error = "Password generation failed. Try again."
+        return
+    }
+    s.new_pass.set(value)
+    dui_update_mask(s.new_pass, mut s.new_mask)
+    dui_reset_password_caret(mut s)
+    s.modal_error = ""
+}
+
+fn dui_code(value: str, second: u64) -> DuiCode fails { db_crypto.TotpErr } {
+    let spec = if deadbolt.la_totp_uri(value) {
+        db_crypto.totp_parse_uri(value)?
+    } else {
+        db_crypto.TotpSpec {
+            secret: db_crypto.totp_base32_decode(value)?, algo: .Sha1,
+            digits: 6, period: 30, label: "", issuer: "",
+        }
+    }
+    defer db_crypto.wipe_bytes(mut spec.secret.view_of_mut())
+    let (code, left) = db_crypto.totp_code(spec.secret.view_of(), second, spec.algo, spec.digits, spec.period)?
+    let split = code.len() / 2
+    let display = "${code[0..split]} ${code[split..]}"
+    DuiCode {
+        raw: move code, display: move display, countdown: "${left}s",
+        fraction: left.to_f32() / spec.period.to_f32(),
+    }
+}
+
+/// A fetched detail starts unstamped, even if selected within the same
+/// second. Never retain decoded seeds or invalidate a view without a timer.
+fn dui_update_totp(mut s: AppState, second: u64) -> bool {
+    if s.locked || s.section != .Items || s.modal != .None { return false }
+    let .Some(cur) = s.detail else { return false }
+    if cur.code_second == .Some(second) { return false }
+    let prev = move s.detail
+    s.detail = .None
+    let visible = false
+    match move prev {
+        .None => ()
+        .Some(d) => {
+            let detail = move d
+            for f in mut detail.fields {
+                if f.is_otp {
+                    f.code = dui_code(f.value, second) ?? DuiCode {}
+                    if f.code.raw.len() > 0 { visible = true }
+                }
+            }
+            detail.code_second = .Some(second)
+            s.detail = .Some(move detail)
+        }
+    }
+    visible
+}
+
+fn dui_queue_copy(mut s: AppState, move text: str, secret: bool) -> bool {
+    if s.locked || text.len() == 0 { return false }
+    // The host refuses to read back anything larger. Do not publish
+    // a secret we would be unable to identify at the deadline.
+    if secret && text.len() > ui.FIELD_HISTORY_BYTES {
+        s.status_toast = "Secret too large to copy safely"
+        s.toast_until_ns = 0
+        return false
+    }
+    s.pending_clip = .Some(move text)
+    s.pending_secret = secret
+    s.status_toast = if secret { "Copied (clears in 30s)" } else { "Copied" }
+    s.toast_until_ns = 0
+    true
+}
+
+fn dui_copy_field(mut s: AppState, idx: u64, code: bool) {
+    let .Some(d) = s.detail else { return }
+    if idx >= d.fields.len() { return }
+    let f = d.fields[idx]
+    // Only the current digits leave the app. A seed is never a copy target.
+    if f.is_otp != code { return }
+    let secret = code || f.is_secret
+    let text = if code { f.code.raw.clone() } else { f.value.clone() }
+    let _ = dui_queue_copy(mut s, move text, secret)
+}
+
+fn dui_discard_copy(mut s: AppState) {
+    s.pending_clip = .None
+    s.pending_secret = false
+    if s.clip_clear_at_ns != 0 { s.clear_clip = true }
+    s.clip_clear_at_ns = 0
+}
+
+fn dui_clip_expired(mut s: AppState, now_ns: u64) -> bool {
+    if !s.clear_clip && (s.clip_clear_at_ns == 0 || now_ns < s.clip_clear_at_ns) { return false }
+    s.clear_clip = false
+    s.clip_clear_at_ns = 0
+    true
+}
+
+/// Arm on successful publication, using the monotonic clock. A subsequent
+/// non-secret copy disarms the previous deadline.
+fn dui_clip_written(mut s: AppState, text: str, now_ns: u64) {
+    db_crypto.wipe_bytes(mut s.clip_hash)
+    if s.pending_secret {
+        s.clip_hash = std.hash.blake3(text)
+        s.clip_clear_at_ns = now_ns + 30_000_000_000u64
+    } else {
+        s.clip_clear_at_ns = 0
+    }
+    s.pending_secret = false
+}
+
+fn dui_sync_clip(mut s: AppState, sh: ui.WindowShell, now_ns: u64) -> bool needs { ui.WindowHost } {
+    if dui_clip_expired(mut s, now_ns) {
+        // Do not erase a newer copy from another app. Both the 0.0.7
+        // wrapper and the Mac host reject a zero-length write; overwrite
+        // with one blank in that case so the secret really is removed.
+        if sh.clipboard_read() is .Some(current) {
+            let digest = std.hash.blake3(current)
+            defer db_crypto.wipe_bytes(mut digest)
+            if db_crypto.ct_eq(digest, s.clip_hash) && !sh.clipboard_write("") {
+                let _ = sh.clipboard_write(" ")
+            }
+        }
+        db_crypto.wipe_bytes(mut s.clip_hash)
+    }
+    let clip = move s.pending_clip
+    s.pending_clip = .None
+    if clip is .Some(txt) {
+        if !sh.clipboard_write(txt) {
+            s.status_toast = "Clipboard unavailable"
+            if s.modal == .AddDevice { s.modal_error = "Clipboard unavailable" }
+            s.pending_secret = false
+            return true
+        }
+        if s.modal == .AddDevice { s.modal_error = "" }
+        dui_clip_written(mut s, txt, now_ns)
+    }
+    false
+}
+
+fn dui_pair_command(dir: str, code: bool) -> str {
+    if dir.len() == 0 || dir.starts_with("--") || dir.contains("\n") || dir.contains("\r") { return "" }
+    // POSIX single quotes protect spaces, substitutions and metacharacters.
+    let quoted = dir.replace("'", "'\\''")
+    let mode = if code { " --code" } else { "" }
+    "deadbolt pair host --vault '$quoted'$mode"
+}
+
+fn dui_prepare_pairing(mut s: AppState) {
+    if s.is_demo || s.modal != .AddDevice || s.locked { return }
+    s.pair_preview = ""
+    s.pair_command = match s.session {
+        .Some(session) => dui_pair_command(session.vault_dir, s.pair_tab_code),
+        .None => "",
+    }
+    s.modal_error = ""
+    if s.pair_command.len() == 0 {
+        s.modal_error = "Could not prepare a command for this vault."
+    } else if s.pair_tab_code {
+        s.pending_ops.push(.PairPreview)
+    }
+}
+
+/// An independent format preview. The terminal generates the only code
+/// that can join a listener. There is no live room, URI, or SAS here.
+fn dui_preview_code(mut s: AppState) needs { std.sys.Random } {
+    if s.is_demo || s.modal != .AddDevice || !s.pair_tab_code || s.locked { return }
+    let rnd = std.sys.Random.bytes(9) ?? []
+    defer db_crypto.wipe_bytes(mut rnd.view_of_mut())
+    if rnd.len() != 9 {
+        s.modal_error = "Could not generate a preview."
+        return
+    }
+    let tag = ""
+    for i in 0..4u64 { tag.push_byte(DUI_PAIR_B32.byte(rnd[i].to_u64() & 31) & 127u8) }
+    let entropy: [u8; 5] = [rnd[4], rnd[5], rnd[6], rnd[7], rnd[8]]
+    defer db_crypto.wipe_bytes(mut entropy)
+    s.pair_preview = deadbolt.pc_format_code(tag, entropy) ?? ""
+}
+
+fn dui_device_can_revoke(s: AppState, idx: u64) -> bool {
+    if s.locked || idx >= s.devices.len() { return false }
+    let device = s.devices[idx]
+    if !device.active || device.is_current || device.role == "Recovery Root" { return false }
+    if s.is_demo { return true }
+    for me in s.devices {
+        if me.is_current && me.active && (me.role == "Admin" || me.role == "Recovery Root") {
+            return device.id_hex.len() == 64
+        }
+    }
+    false
+}
+
+fn dui_confirm_revoke(mut s: AppState, idx: u64) {
+    if s.revoke_idx != .Some(idx) || !dui_device_can_revoke(s, idx) { return }
+    s.revoke_idx = .None
+    if !s.is_demo {
+        s.pending_ops.push(.RevokeDevice { id_hex: s.devices[idx].id_hex.clone() })
+        return
+    }
+    s.devices[idx].active = false
+    let name = s.devices[idx].name.clone()
+    dui_push_activity(mut s, "Epoch", "Revoked $name", true)
+    s.status_toast = "Revoked $name"
+}

@@ -4,7 +4,6 @@ namespace db_crypto;
 
 /// Opaque streaming BLAKE2b state (matches `std.crypto.Sha256`; always pass by `mut`
 /// so updates, `blake2b_finish`, and `blake2b_wipe` operate directly on the caller's slot).
-@derive(Copy)
 pub struct Blake2bState {
     priv h: [u64; 8],
     priv t_lo: u64,

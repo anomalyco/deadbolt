@@ -2,7 +2,7 @@
 /// Thin message router wiring `VaultManager`, `RelayClient`, `SyncCoordinator`,
 /// `chrome.alarms` wake/reconnect, and on-demand `fill_active_tab` injection.
 
-import { DeadboltWasm } from "./wasm";
+import { DeadboltWasm, randomHex } from "./wasm";
 import { VaultStorage } from "./storage";
 import { RelayClient } from "./relay";
 import { VaultManager } from "./vault_mgr";
@@ -42,6 +42,7 @@ async function defaultFillActiveTab(username: string, password: string): Promise
 export class ExtensionController {
   private readonly loadWasmFn: () => Promise<DeadboltWasm>;
   private readonly fillTabFn: (username: string, password: string) => Promise<FillResult>;
+  private readonly now: () => number;
   private wasmPromise: Promise<DeadboltWasm> | null = null;
   readonly relay: RelayClient;
   readonly vault: VaultManager;
@@ -51,6 +52,7 @@ export class ExtensionController {
     this.loadWasmFn = deps.loadWasm;
     this.fillTabFn = deps.fillActiveTab ?? defaultFillActiveTab;
     const now = deps.now ?? (() => Date.now());
+    this.now = now;
     const storage = deps.storage ?? new VaultStorage();
 
     this.relay = new RelayClient({
@@ -82,6 +84,8 @@ export class ExtensionController {
       onPaired: (device) => this.vault.savePairedDevice(device),
       onLog: (kind, detail) => this.vault.withVaultLock(() => this.vault.log(kind, detail)),
       getLocalHashes: () => this.vault.getInventoryHashes(),
+      exportRecords: (hashes) => this.vault.exportRecords(hashes),
+      importRecords: (records) => this.vault.importRecords(records),
       now,
     });
     this.relay.setForwardHandler((ev) => this.sync.handleForward(ev));
@@ -126,6 +130,20 @@ export class ExtensionController {
         case "edit": return await this.vault.edit(req);
         case "delete": return await this.vault.del(req.id);
         case "fill_active_tab": return await this.onFillActiveTab(req.id);
+        case "gen_password":
+          return (await this.wasm()).call({
+            op: "gen_password", rand_hex: randomHex(32),
+            ...(req.len !== undefined ? { len: req.len } : {}),
+            ...(req.lower !== undefined ? { lower: req.lower } : {}),
+            ...(req.upper !== undefined ? { upper: req.upper } : {}),
+            ...(req.digits !== undefined ? { digits: req.digits } : {}),
+            ...(req.symbols !== undefined ? { symbols: req.symbols } : {}),
+            ...(req.avoidAmbiguous !== undefined ? { avoid_ambiguous: req.avoidAmbiguous } : {}),
+          }) as unknown as Record<string, unknown>;
+        case "totp_from_uri":
+          return (await this.wasm()).call({
+            op: "totp_from_uri", uri: req.uri, unix_secs: req.unixSecs ?? Math.floor(this.now() / 1000),
+          }) as unknown as Record<string, unknown>;
         case "recover_verify":
           return (await this.wasm()).call({
             op: "vault_recover_verify", words: req.words, key_id_hex: req.keyIdHex.trim(),

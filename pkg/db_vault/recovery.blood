@@ -42,7 +42,6 @@ pub struct RecoveryRoot {
 }
 
 /// Output of `rec_rs_decode`: corrected 20-symbol payload, full 24-symbol codeword, and counts.
-@derive(Copy)
 pub struct RsDecoded {
     data: [u16; 20],
     codeword: [u16; 24],

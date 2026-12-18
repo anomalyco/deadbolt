@@ -312,7 +312,7 @@ pub fn nw_rbsr_diff(
             if now >= deadline_ms { fail .Timeout }
             if !sent || nc_expired(now, last_send, NC_RTO_MS) {
                 let entry = db_sync.RbsrEntry {
-                    range: range,
+                    range: range.clone(),
                     payload: db_sync.RbsrPayload.Fingerprint { count: hi - lo, hash: fp },
                 }
                 let req = db_sync.SyncMsg.RbsrReq { msg: db_sync.RbsrMsg { entries: [entry] } }
@@ -343,7 +343,7 @@ pub fn nw_rbsr_diff(
                 }
                 db_sync.RbsrPayload.Fingerprint { count: pc, hash: pf } => {
                     let lfp = try { db_sync.rbsr_fingerprint(local_sorted[elo..ehi])? } catch { _ => fail .Crypto }
-                    if ehi - elo != pc || !db_crypto.ct_eq(lfp, pf) { pending.push(er) }
+                    if ehi - elo != pc || !db_crypto.ct_eq(lfp, pf) { pending.push(er.clone()) }
                 }
             }
             cur = er.upper

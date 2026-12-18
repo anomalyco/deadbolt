@@ -1,0 +1,400 @@
+/// Deterministic parser fuzzing and AEAD/HPKE tamper sweeps for `db_crypto`
+/// (Wave 6C, prefix `dcf_`). Zero randomness, zero host capabilities, zero panics.
+namespace db_crypto;
+
+@derive(Copy)
+priv struct DcfRng {
+    s: u64,
+}
+
+priv fn dcf_rng(seed: u64) -> DcfRng {
+    DcfRng { s: if seed == 0u64 { 0x9e37_79b9_7f4a_7c15u64 } else { seed } }
+}
+
+priv fn dcf_next(mut r: DcfRng) -> u64 {
+    let x: u64 = r.s
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 7u32)
+    x = x ^ (x << 17u32)
+    r.s = x
+    x
+}
+
+priv fn dcf_u64(mut r: DcfRng, bound: u64) -> u64 {
+    if bound == 0u64 { 0u64 } else { dcf_next(mut r) % bound }
+}
+
+priv fn dcf_u8(mut r: DcfRng) -> u8 {
+    (dcf_next(mut r) & 0xffu64).to_u8()
+}
+
+priv fn dcf_bool(mut r: DcfRng) -> bool {
+    (dcf_next(mut r) & 1u64) == 1u64
+}
+
+priv fn dcf_bytes(mut r: DcfRng, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for _: u64 in 0..len {
+        out.push(dcf_u8(mut r))
+    }
+    out
+}
+
+priv fn dcf_arr32(mut r: DcfRng) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 {
+        out[i] = dcf_u8(mut r)
+    }
+    out
+}
+
+priv fn dcf_arr24(mut r: DcfRng) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..24u64 {
+        out[i] = dcf_u8(mut r)
+    }
+    out
+}
+
+priv fn dcf_copy_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+priv fn dcf_mutate_bytes(mut r: DcfRng, src: [u8]) -> Vec<u8> {
+    let out = dcf_copy_bytes(src)
+    let mode: u64 = dcf_u64(mut r, 4u64)
+    if mode == 0u64 && out.len() > 0u64 {
+        let flips: u64 = 1u64 + dcf_u64(mut r, 4u64)
+        for _: u64 in 0..flips {
+            let idx: u64 = dcf_u64(mut r, out.len())
+            let bit: u8 = (1u8 << dcf_u64(mut r, 8u64).to_u8())
+            out[idx] = out[idx] ^ bit
+        }
+    } else if mode == 1u64 && out.len() > 0u64 {
+        let keep: u64 = dcf_u64(mut r, out.len())
+        let trunc: Vec<u8> = Vec.with_capacity(keep)
+        for i: u64 in 0..keep {
+            trunc.push(out[i])
+        }
+        return trunc
+    } else if mode == 2u64 {
+        let extra: u64 = 1u64 + dcf_u64(mut r, 16u64)
+        for _: u64 in 0..extra {
+            out.push(dcf_u8(mut r))
+        }
+    } else if out.len() > 0u64 {
+        let idx: u64 = dcf_u64(mut r, out.len())
+        out[idx] = out[idx] ^ 0xffu8
+    }
+    out
+}
+
+priv fn dcf_ascii(mut r: DcfRng, len: u64) -> str {
+    let out: str = ""
+    for _: u64 in 0..len {
+        out.push_byte(dcf_u8(mut r) & 127u8)
+    }
+    out
+}
+
+priv fn dcf_repeat_byte(b: u8, len: u64) -> str {
+    let out: str = ""
+    for _: u64 in 0..len {
+        out.push_byte(b & 127u8)
+    }
+    out
+}
+
+priv fn dcf_mutate_uri(mut r: DcfRng, base: str, kind: u64) -> str {
+    if kind == 0u64 {
+        // Flip 1..3 ASCII bytes inside valid URI.
+        let n: u64 = base.len()
+        let buf: Vec<u8> = Vec.with_capacity(n)
+        for i: u64 in 0..n {
+            buf.push(base.byte(i) & 127u8)
+        }
+        let flips: u64 = 1u64 + dcf_u64(mut r, 3u64)
+        for _: u64 in 0..flips {
+            if n > 0u64 {
+                let idx: u64 = dcf_u64(mut r, n)
+                buf[idx] = dcf_u8(mut r) & 127u8
+            }
+        }
+        let out: str = ""
+        for i: u64 in 0..n {
+            out.push_byte(buf[i] & 127u8)
+        }
+        out
+    } else if kind == 1u64 {
+        // Truncate valid URI.
+        let keep: u64 = dcf_u64(mut r, base.len())
+        let out: str = ""
+        for i: u64 in 0..keep {
+            out.push_byte(base.byte(i) & 127u8)
+        }
+        out
+    } else if kind == 2u64 {
+        // Inject NUL byte inside label/secret/query.
+        let pos: u64 = dcf_u64(mut r, base.len() + 1u64)
+        let out: str = ""
+        for i: u64 in 0..base.len() {
+            if i == pos {
+                out.push_byte(0u8)
+            }
+            out.push_byte(base.byte(i) & 127u8)
+        }
+        if pos == base.len() {
+            out.push_byte(0u8)
+        }
+        out
+    } else if kind == 3u64 {
+        // Malformed percent encoding.
+        let out: str = "otpauth://totp/Ac"
+        let sub: u64 = dcf_u64(mut r, 4u64)
+        if sub == 0u64 {
+            out.push("%zz?secret=JBSWY3DPEHPK3PXP")
+        } else if sub == 1u64 {
+            out.push("me?secret=%ZZ")
+            out.push(dcf_ascii(mut r, 12u64))
+        } else if sub == 2u64 {
+            out.push("me?secret=JBSWY3DPEHPK3PXP&issuer=%2")
+        } else {
+            out.push("me%00?secret=JBSWY3DPEHPK3PXP&issuer=%G1")
+        }
+        out
+    } else if kind == 4u64 {
+        // Huge `=` runs (including near/over 4096-byte URI cap).
+        let run: u64 = if dcf_u64(mut r, 5u64) == 0u64 { 4100u64 } else { 1u64 + dcf_u64(mut r, 128u64) }
+        let out: str = "otpauth://totp/Acme:a?secret=JBSWY3DPEHPK3PXP"
+        out.push(dcf_repeat_byte(61u8, run))
+        out
+    } else if kind == 5u64 {
+        // Duplicate parameters & random extra params.
+        let out: str = base.clone()
+        let sub: u64 = dcf_u64(mut r, 4u64)
+        if sub == 0u64 {
+            out.push("&secret=JBSWY3DPEHPK3PXP")
+        } else if sub == 1u64 {
+            out.push("&digits=8")
+        } else if sub == 2u64 {
+            out.push("&period=30")
+        } else {
+            out.push("&x=1&x=2")
+        }
+        out
+    } else if kind == 6u64 {
+        // Prefix + biased URI alphabet.
+        let alpha: [u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=?&%#:/0123456789+z-"
+        let out: str = "otpauth://totp/"
+        let n: u64 = dcf_u64(mut r, 160u64)
+        for _: u64 in 0..n {
+            out.push_byte(alpha[dcf_u64(mut r, alpha.len())] & 127u8)
+        }
+        out
+    } else {
+        // Completely random ASCII.
+        { let n: u64 = dcf_u64(mut r, 256u64); dcf_ascii(mut r, n) }
+    }
+}
+
+priv fn dcf_check_uri(uri: str) -> bool {
+    let res = try {
+        let spec = totp_parse_uri(uri)?
+        defer wipe_bytes(mut spec.secret.view_of_mut())
+        assert spec.secret.len() >= 10u64
+        assert spec.secret.len() <= 1024u64
+        assert spec.digits == 6u8 || spec.digits == 8u8
+        true
+    }
+    res is Result.Ok
+}
+
+test "dcf_totp_base32_and_uri_fuzz_500" {
+    let rng = dcf_rng(0xdcf1_0001u64)
+    let b32_ok: u64 = 0u64
+    let base_b32: [u8] = b"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+    for i: u64 in 0..500u64 {
+        let inp: Vec<u8> = if i % 4u64 == 0u64 {
+            dcf_mutate_bytes(mut rng, base_b32)
+        } else if i % 25u64 == 1u64 {
+            { let n: u64 = 1024u64 + dcf_u64(mut rng, 1024u64); dcf_bytes(mut rng, n) }
+        } else {
+            { let n: u64 = dcf_u64(mut rng, 256u64); dcf_bytes(mut rng, n) }
+        }
+        let res = try {
+            let dec = totp_base32_decode_bytes(inp.view_of())?
+            wipe_bytes(mut dec.view_of_mut())
+            true
+        }
+        let ok: bool = res is Result.Ok
+        if ok { b32_ok += 1u64 }
+    }
+    let _ = b32_ok
+
+    let valid_uri: str = "otpauth://totp/Acme:alice?secret=JBSWY3DPEHPK3PXP&issuer=Acme&algorithm=SHA1&digits=6&period=30"
+    let valid_uri_8: str = "otpauth://totp/Acme:bob?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8&period=60"
+    let uri_ok: u64 = 0u64
+    assert dcf_check_uri(valid_uri)
+    assert dcf_check_uri(valid_uri_8)
+    uri_ok += 2u64
+    for i: u64 in 0..500u64 {
+        let base: str = if i % 2u64 == 0u64 { valid_uri } else { valid_uri_8 }
+        let kind: u64 = i % 8u64
+        let uri: str = dcf_mutate_uri(mut rng, base, kind)
+        if dcf_check_uri(uri) {
+            uri_ok += 1u64
+        }
+    }
+    assert uri_ok >= 2u64
+}
+
+test "dcf_passgen_fuzz_500" {
+    let rng = dcf_rng(0xdcf2_0002u64)
+    let ok_count: u64 = 0u64
+    let err_count: u64 = 0u64
+    for i: u64 in 0..500u64 {
+        let len: u64 = if i % 20u64 == 0u64 {
+            1000u64 + dcf_u64(mut rng, 100000u64)
+        } else if i % 3u64 == 0u64 {
+            PG_MIN_LEN + dcf_u64(mut rng, PG_MAX_LEN - PG_MIN_LEN + 1u64)
+        } else {
+            dcf_u64(mut rng, 200u64)
+        }
+        let opts = PassgenOpts {
+            len: len,
+            lower: dcf_bool(mut rng),
+            upper: dcf_bool(mut rng),
+            digits: dcf_bool(mut rng),
+            symbols: dcf_bool(mut rng),
+            avoid_ambiguous: dcf_bool(mut rng),
+        }
+        let ent_len: u64 = if i % 3u64 == 0u64 {
+            32u64 + dcf_u64(mut rng, 64u64)
+        } else {
+            dcf_u64(mut rng, 96u64)
+        }
+        let ent = dcf_bytes(mut rng, ent_len)
+        let res = try {
+            let pw: str = pg_generate_password(opts, ent.view_of())?
+            assert pw.len() == opts.len
+            assert opts.len >= PG_MIN_LEN && opts.len <= PG_MAX_LEN
+            true
+        }
+        let ok: bool = res is Result.Ok
+        if ok { ok_count += 1u64 } else { err_count += 1u64 }
+    }
+    assert ok_count > 0u64 && err_count > 0u64
+}
+
+test "dcf_cmt_open_fuzz_500" {
+    let rng = dcf_rng(0xdcf3_0003u64)
+    let key = dcf_arr32(mut rng)
+    let nonce = dcf_arr24(mut rng)
+    let aad: [u8] = b"deadbolt-cmt-fuzz-aad"
+    let plain: [u8] = b"sensitive payload bytes for deterministic CMT-4 tamper sweep"
+    let valid_sealed = cmt_seal(key, nonce, aad, plain)?
+    let rt = cmt_open(key, nonce, aad, valid_sealed.view_of())?
+    assert ct_eq(rt.view_of(), plain)
+
+    let mutated_ok: u64 = 0u64
+    for i: u64 in 0..500u64 {
+        let mode: u64 = i % 5u64
+        if mode == 0u64 {
+            // Bit-flip single byte in sealed ciphertext/tag/commitment.
+            let bad = dcf_copy_bytes(valid_sealed.view_of())
+            let idx: u64 = dcf_u64(mut rng, bad.len())
+            let bit: u8 = (1u8 << dcf_u64(mut rng, 8u64).to_u8())
+            bad[idx] = bad[idx] ^ bit
+            let ok: bool = (try { let _ = cmt_open(key, nonce, aad, bad.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else if mode == 1u64 {
+            // Truncate sealed.
+            let keep: u64 = dcf_u64(mut rng, valid_sealed.len())
+            let bad: Vec<u8> = Vec.with_capacity(keep)
+            for j: u64 in 0..keep { bad.push(valid_sealed[j]) }
+            let ok: bool = (try { let _ = cmt_open(key, nonce, aad, bad.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else if mode == 2u64 {
+            // Mutate AAD.
+            let bad_aad = dcf_copy_bytes(aad)
+            let idx: u64 = dcf_u64(mut rng, bad_aad.len())
+            bad_aad[idx] = bad_aad[idx] ^ 0x01u8
+            let ok: bool = (try { let _ = cmt_open(key, nonce, bad_aad.view_of(), valid_sealed.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else if mode == 3u64 {
+            // Mutate key or nonce.
+            let bk = key
+            let bn = nonce
+            if dcf_bool(mut rng) {
+                let p: u64 = dcf_u64(mut rng, 32u64)
+                bk[p] = bk[p] ^ 0x80u8
+            } else {
+                let p: u64 = dcf_u64(mut rng, 24u64)
+                bn[p] = bn[p] ^ 0x40u8
+            }
+            let _ = try { let _ = cmt_open(bk, bn, aad, valid_sealed.view_of())?; true }
+        } else {
+            // Fully random ciphertext/key/nonce/aad.
+            let rk = dcf_arr32(mut rng)
+            let rn = dcf_arr24(mut rng)
+            let ralen: u64 = dcf_u64(mut rng, 64u64)
+            let ra = dcf_bytes(mut rng, ralen)
+            let rslen: u64 = dcf_u64(mut rng, 256u64)
+            let rs = dcf_bytes(mut rng, rslen)
+            let _ = try { let _ = cmt_open(rk, rn, ra.view_of(), rs.view_of())?; true }
+        }
+    }
+    assert mutated_ok == 0u64
+}
+
+test "dcf_hpke_open_fuzz_500" {
+    let rng = dcf_rng(0xdcf4_0004u64)
+    let ikm_r = dcf_arr32(mut rng)
+    let ikm_e = dcf_arr32(mut rng)
+    let kp = hpke_derive_keypair(ikm_r)?
+    defer wipe_bytes(mut kp.sk)
+    let info: [u8] = b"deadbolt-hpke-fuzz-info"
+    let aad: [u8] = b"deadbolt-hpke-fuzz-aad"
+    let pt: [u8] = b"hpke secret payload"
+    let sealed = hpke_seal_base_with_ephemeral(kp.pk, info, aad, pt, ikm_e)?
+    let rt = hpke_open_base(sealed.enc, kp.sk, info, aad, sealed.ct.view_of())?
+    assert ct_eq(rt.view_of(), pt)
+
+    let mutated_ok: u64 = 0u64
+    for i: u64 in 0..500u64 {
+        let mode: u64 = i % 5u64
+        if mode == 0u64 {
+            let bad_enc = sealed.enc
+            let idx: u64 = dcf_u64(mut rng, 32u64)
+            bad_enc[idx] = bad_enc[idx] ^ (1u8 << dcf_u64(mut rng, 8u64).to_u8())
+            let ok: bool = (try { let _ = hpke_open_base(bad_enc, kp.sk, info, aad, sealed.ct.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else if mode == 1u64 {
+            let bad_ct = dcf_copy_bytes(sealed.ct.view_of())
+            let idx: u64 = dcf_u64(mut rng, bad_ct.len())
+            bad_ct[idx] = bad_ct[idx] ^ (1u8 << dcf_u64(mut rng, 8u64).to_u8())
+            let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, aad, bad_ct.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else if mode == 2u64 {
+            let keep: u64 = dcf_u64(mut rng, sealed.ct.len())
+            let bad_ct: Vec<u8> = Vec.with_capacity(keep)
+            for j: u64 in 0..keep { bad_ct.push(sealed.ct[j]) }
+            let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, aad, bad_ct.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else if mode == 3u64 {
+            let bad_aad = dcf_copy_bytes(aad)
+            let idx: u64 = dcf_u64(mut rng, bad_aad.len())
+            bad_aad[idx] = bad_aad[idx] ^ 0x01u8
+            let ok: bool = (try { let _ = hpke_open_base(sealed.enc, kp.sk, info, bad_aad.view_of(), sealed.ct.view_of())?; true }) is Result.Ok
+            if ok { mutated_ok += 1u64 }
+        } else {
+            let renc = if i % 25u64 == 4u64 { [0u8; 32] } else { dcf_arr32(mut rng) }
+            let rctlen: u64 = dcf_u64(mut rng, 128u64)
+            let rct = dcf_bytes(mut rng, rctlen)
+            let _ = try { let _ = hpke_open_base(renc, kp.sk, info, aad, rct.view_of())?; true }
+        }
+    }
+    assert mutated_ok == 0u64
+}

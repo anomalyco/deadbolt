@@ -11,7 +11,7 @@ priv const RBSR_MIN_WIRE_BYTES: u64 = 109u64
 
 /// Half-open lexicographic interval `[lower, upper)` over 256-bit `BlobHash` IDs.
 /// `upper = .None` denotes unbounded top (`+infinity`), including `[0xff; 32]`.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct RbsrRange {
     lower: db_vault.BlobHash,
     upper: Option<db_vault.BlobHash>,
@@ -105,7 +105,7 @@ priv fn rbsr_make_fp_entry(
     range: RbsrRange,
 ) -> RbsrEntry fails { SyncError } {
     let fp = rbsr_hash_slice(ids, start, end)?
-    RbsrEntry { range: range, payload: RbsrPayload.Fingerprint { count: end - start, hash: fp } }
+    RbsrEntry { range: range.clone(), payload: RbsrPayload.Fingerprint { count: end - start, hash: fp } }
 }
 
 priv fn rbsr_make_idlist_entry(
@@ -120,7 +120,7 @@ priv fn rbsr_make_idlist_entry(
         out.push(ids[i])
         i += 1u64
     }
-    RbsrEntry { range: range, payload: RbsrPayload.IdList { ids: out } }
+    RbsrEntry { range: range.clone(), payload: RbsrPayload.IdList { ids: out } }
 }
 
 priv fn rbsr_make_entry(

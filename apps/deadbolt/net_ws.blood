@@ -324,7 +324,7 @@ priv fn nws_tls_handshake_client(fd: std.os.Fd, host: str, deadline: u64)
             Result.Ok { value: tls.Progress.NeedMore { hs: next } } => {
                 let flushed: bool = try { nws_write_all(fd, tx.view_of())?; true } catch { err => { let _ = err; false } }
                 tx.clear()
-                if !flushed { next.abort(); rx.zeroize(); fail .Net }
+                if !flushed { let _ = next.abort(); rx.zeroize(); fail .Net }
                 if nws_tls_rx_wants_read(rx.view_of()) {
                     let got: Option<u64> = try {
                         loop {
@@ -338,7 +338,7 @@ priv fn nws_tls_handshake_client(fd: std.os.Fd, host: str, deadline: u64)
                         }
                     } catch {
                         err => {
-                            next.abort()
+                            let _ = next.abort()
                             tx.zeroize()
                             rx.zeroize()
                             fail err
@@ -346,7 +346,7 @@ priv fn nws_tls_handshake_client(fd: std.os.Fd, host: str, deadline: u64)
                     }
                     match got {
                         Option.Some { value: n } => if n == 0u64 {
-                            next.abort()
+                            let _ = next.abort()
                             tx.zeroize()
                             rx.zeroize()
                             fail .Net

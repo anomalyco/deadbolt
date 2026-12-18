@@ -20,7 +20,6 @@ pub const STREAM_MAX_INDEX: u64 = 0xffff_ffff_ffff_fffe
 
 /// Derived STREAM session key and 56-byte wire header (`N[24] || P_hdr[32]`).
 /// Callers must wipe `stream_key` via `wipe_bytes` once finished.
-@derive(Copy)
 pub struct StreamInit {
     stream_key: [u8; 32],
     header: [u8; 56],

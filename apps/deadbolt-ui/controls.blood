@@ -1,0 +1,220 @@
+/// Obsidian surfaces, Soft Flare accents, and shared control geometry.
+namespace deadbolt_ui;
+
+const DUI_MASK: str = "••••••••••••"
+const DUI_HEADER_TOP: f32 = 24.0
+const DUI_SCROLL_FADE: f32 = 8.0
+
+fn dui_base() -> ui.Color { ui.Color.from_rgb(0x0b0c10, 1.0) }
+fn dui_sunken() -> ui.Color { ui.Color.from_rgb(0x08090c, 1.0) }
+fn dui_surface() -> ui.Color { ui.Color.from_rgb(0x12141b, 1.0) }
+fn dui_hover() -> ui.Color { ui.Color.from_rgb(0x181b24, 1.0) }
+fn dui_selected() -> ui.Color { ui.Color.from_rgb(0x1e2230, 1.0) }
+fn dui_seam() -> ui.Color { ui.Color.from_rgb(0x1a1e28, 1.0) }
+fn dui_border() -> ui.Color { ui.Color.from_rgb(0x222633, 1.0) }
+fn dui_rim() -> ui.Color { ui.Color.from_rgb(0x2b3040, 1.0) }
+fn dui_modal_surface() -> ui.Color { ui.Color.from_rgb(0x12151d, 1.0) }
+fn dui_accent() -> ui.Color { ui.Color.from_rgb(0xff5a36, 1.0) }
+fn dui_soft() -> ui.Color { ui.Color.from_rgb(0xff7a45, 1.0) }
+fn dui_tint() -> ui.Color { ui.Color.from_rgb(0xff5a36, 0.14) }
+
+fn dui_ink(ink: ui.Ink) -> ui.Color {
+    match ink {
+        .Title => ui.Color.from_rgb(0xf2f4f8, 1.0)
+        .Text => ui.Color.from_rgb(0xd0d5e0, 1.0)
+        .Quiet => ui.Color.from_rgb(0x8b93a7, 1.0)
+        .Faint => ui.Color.from_rgb(0x5e667a, 1.0)
+        .Accent => dui_soft()
+        _ => ui.Color.from_rgb(ui.Theme.Dark.ink(ink).rgb, 1.0)
+    }
+}
+
+fn dui_wash(ink: ui.Ink) -> ui.Color {
+    match ink {
+        .Accent => dui_tint()
+        .Ok | .Warn | .Danger | .Link => ui.Color.from_rgb(ui.Theme.Dark.ink(ink).rgb, 0.12)
+        _ => dui_selected()
+    }
+}
+
+fn dui_card(x: f32, y: f32) -> ui.slab.Style {
+    ui.slab.Style {
+        fill_color: .Some(dui_surface()), radius: 12.0, border_w: 1.0,
+        border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(x, y),
+        transition: .Some(ui.motion.SETTLE.enter), clip_children: true,
+    }
+}
+
+fn dui_line(mut v: ui.slab.View<Msg>, key: str) {
+    let line = v.col(key, .Fill, .Fixed(1.0), 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(dui_border()) })
+    v.end(move line)
+}
+
+fn dui_divider(mut v: ui.slab.View<Msg>) {
+    let line = v.col("divider", .Fixed(1.0), .Fill, 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(dui_seam()) })
+    v.end(move line)
+}
+
+linear struct DuiScroll { layer: ui.slab.Group, content: ui.slab.Group }
+
+/// Clip flush under the header. The last row can scroll clear of the bottom fade.
+fn dui_scroll(mut v: ui.slab.View<Msg>, key: str, h: ui.slab.Len, gap: f32) -> DuiScroll {
+    let layer = v.stack(key, .Fill, h)
+    let content = v.scroll("scroll", .Fill, .Fill, gap)
+    v.pad(ui.slab.Insets { bottom: DUI_SCROLL_FADE, ..ui.slab.Insets.zero() })
+    DuiScroll { layer: move layer, content: move content }
+}
+
+fn dui_end_scroll(mut v: ui.slab.View<Msg>, move sc: DuiScroll, surface: ui.Color) {
+    let DuiScroll { layer, content } = move sc
+    v.end(move content)
+    let mask = v.col("mask", .Fill, .Fill, 0.0)
+    v.decorative()
+    v.spacer("above", .Fill, .Fill)
+    let fade = v.col("bottom", .Fill, .Fixed(DUI_SCROLL_FADE), 0.0)
+    v.style(ui.slab.Style {
+        overlay: true, blocks_input: false,
+        gradient: .Some(ui.Gradient { from: ui.Color { a: 0.0, ..surface }, to: surface, vertical: true }),
+    })
+    v.end(move fade)
+    v.end(move mask)
+    v.end(move layer)
+}
+
+fn dui_icon(mut v: ui.slab.View<Msg>, key: str, symbol: str, size: f32, pt: f32, ink: ui.Ink) {
+    v.sf_symbol(key, symbol, size, pt, ui.FACE_MEDIUM, .Color { color: dui_ink(ink) })
+    v.decorative()
+}
+
+fn dui_tile(mut v: ui.slab.View<Msg>, symbol: str, ink: ui.Ink, size: f32) {
+    let tile = v.col("tile", .Fixed(size), .Fixed(size), 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(dui_wash(ink)), radius: 8.0 })
+    v.decorative()
+    dui_icon(mut v, "glyph", symbol, size, size * 0.46, ink)
+    v.end(move tile)
+}
+
+fn dui_label_style(ink: ui.Ink) -> ui.slab.Style {
+    ui.slab.Style { ink, ink_color: .Some(dui_ink(ink)) }
+}
+
+fn dui_lbl(mut v: ui.slab.View<Msg>, key: str, text: str, w: ui.slab.Len, h: f32, pt: f32, face: u8, ink: ui.Ink) {
+    v.text_box(key, text, w, .Fixed(h), ui.slab.Font.sized(pt, face))
+    v.style(dui_label_style(ink))
+}
+
+fn dui_center(mut v: ui.slab.View<Msg>, key: str, text: str, h: f32, pt: f32, face: u8, ink: ui.Ink) {
+    v.text_box(key, text, .Fill, .Fixed(h), ui.slab.Font.aligned(pt, face, .Center))
+    v.style(dui_label_style(ink))
+}
+
+fn dui_caption(mut v: ui.slab.View<Msg>, key: str, text: str) {
+    dui_lbl(mut v, key, text, .Fill, 16.0, 11.0, ui.FACE_SEMIBOLD, .Quiet)
+}
+
+fn dui_title(mut v: ui.slab.View<Msg>, label: str) {
+    dui_lbl(mut v, "title", label, .Fill, 28.0, 22.0, ui.FACE_SEMIBOLD, .Title)
+}
+
+fn dui_pill(mut v: ui.slab.View<Msg>, key: str, label: str, w: f32, ink: ui.Ink) {
+    dui_badge(mut v, key, label, w, ink, false)
+}
+
+fn dui_badge(mut v: ui.slab.View<Msg>, key: str, label: str, w: f32, ink: ui.Ink, raised: bool) {
+    let pill = v.col(key, .Fixed(w), .Fixed(20.0), 0.0)
+    v.style(ui.slab.Style {
+        corners: .Capsule,
+        fill_color: .Some(if raised { ui.Color.from_rgb(0x2b3242, 1.0) } else { dui_wash(ink) }),
+        border_w: if raised { 1.0 } else { 0.0 },
+        border_color: if raised { .Some(ui.Color.from_rgb(0x384154, 1.0)) } else { .None },
+        pad: ui.slab.Insets.xy(6.0, 2.0),
+    })
+    dui_center(mut v, "text", label, 16.0, 11.0, ui.FACE_MEDIUM, ink)
+    v.end(move pill)
+}
+
+fn dui_banner(mut v: ui.slab.View<Msg>, key: str, text: str, ink: ui.Ink) {
+    let banner = v.col(key, .Fill, .Hug, 0.0)
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_wash(ink)), radius: 8.0, pad: ui.slab.Insets.xy(12.0, 8.0),
+    })
+    v.text_box("message", text, .Fill, .Hug, ui.slab.Font.sized(12.0, ui.FACE_MEDIUM))
+    v.style(dui_label_style(ink))
+    v.end(move banner)
+}
+
+@derive(Copy)
+enum DuiButton { Primary, Secondary, Danger, Warm, Quiet }
+
+fn dui_btn(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, w: ui.slab.Len,
+    h: f32, kind: DuiButton, move msg: Msg) {
+    let pt: f32 = if h < 36.0 { 12.0 } else { 13.0 }
+    let face = if kind is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    v.button_box(key, label, w, .Fixed(h), ui.slab.Font.aligned(pt, face, .Center), move msg)
+    let id = v.last_id()
+    let hot = s.hover == id
+    let fill = match kind {
+        .Primary => if hot { dui_soft() } else { dui_accent() }
+        .Secondary => if hot { dui_rim() } else { dui_selected() }
+        .Quiet => if hot { dui_selected() } else { dui_hover() }
+        .Danger => if hot { ui.Color.from_rgb(0xfb9890, 0.22) } else { dui_wash(.Danger) }
+        .Warm => if hot { ui.Color.from_rgb(0xff5a36, 0.24) } else { dui_tint() }
+    }
+    let fg = match kind {
+        .Primary => dui_sunken()
+        .Warm => ui.Color.from_rgb(0xff8559, 1.0)
+        .Danger => dui_ink(.Danger)
+        _ => dui_ink(if hot { .Title } else { .Text })
+    }
+    v.style(ui.slab.Style {
+        fill_color: .Some(fill), ink_color: .Some(fg), radius: 8.0, focus_for: id,
+        pad: ui.slab.Insets.xy(8.0, (h - 20.0) * 0.5),
+    })
+}
+
+/// In v0.0.7 field_in copies the displayed string, including long password
+/// masks. Keep the real field for edits. On warm draws bind the same revision
+/// and append long values and their accessibility labels directly to the slab.
+fn dui_field_in(mut v: ui.slab.View<Msg>, key: str, label: str, h: ui.slab.Len, f: ui.TextField,
+    send: fn(move ui.FieldChange) -> Msg) {
+    let font = ui.slab.Font.sized(13.0, ui.FACE_REGULAR)
+    if v.request is .Some(_) || (f.value.len() <= 23 && label.len() <= 23) {
+        v.field_in(key, label, .Fill, h, font, f, send)
+        return
+    }
+    let binding = ui.TextField { rev: f.rev, selection: f.selection, read_only: f.read_only }
+    v.field_in(key, "", .Fill, h, font, binding, send)
+    let field = v.fields.len() - 1
+    let node = v.fields[field].node.to_u64()
+    let mark = v.decl.marks.len() - 1
+    let n = f.value.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, f.value)
+    let label_at = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, label)
+    v.decl.text_len[node] = if n == 0 && !f.read_only { label.len().to_u32() } else { n }
+    v.decl.marks[mark].field_label = .Some((label_at, label.len().to_u32()))
+    v.decl.marks[mark].value_len = n
+    v.fields[field].value_len = n
+    v.fields[field].stop_count = f.append_stops(mut v.field_stops)
+}
+
+fn dui_input(mut v: ui.slab.View<Msg>, key: str, placeholder: str, f: ui.TextField,
+    send: fn(move ui.FieldChange) -> Msg) {
+    dui_field_in(mut v, key, placeholder, .Fixed(36.0), f, send)
+    let id = v.last_id()
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_base()), border_w: 1.0, border_color: .Some(dui_rim()),
+        ink_color: .Some(dui_ink(if f.value.len() > 0 { .Title } else { .Quiet })),
+        radius: 8.0, pad: ui.slab.Insets.xy(12.0, 8.0), focus_for: id,
+    })
+}
+
+fn dui_labeled_input(mut v: ui.slab.View<Msg>, group: str, key: str, label: str,
+    placeholder: str, f: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
+    let field = v.col(group, .Fill, .Hug, 4.0)
+    dui_lbl(mut v, "label", label, .Fill, 16.0, 12.0, ui.FACE_MEDIUM, .Text)
+    dui_input(mut v, key, placeholder, f, send)
+    v.end(move field)
+}

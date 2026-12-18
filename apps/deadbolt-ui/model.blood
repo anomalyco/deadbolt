@@ -6,12 +6,6 @@ priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
 pub const DUI_NO_VAULT_HINT: str = "No vault configured. Run 'deadbolt init' or launch with --demo."
 
 priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-priv const DUI_PAIR_WORDS: [str; 32] = [
-    "amber", "anchor", "atlas", "beacon", "birch", "canyon", "cedar", "cinder",
-    "cobalt", "comet", "copper", "coral", "crest", "drift", "ember", "falcon",
-    "flint", "forge", "glacier", "granite", "harbor", "horizon", "ivory", "jasper",
-    "lantern", "marble", "nebula", "obsidian", "onyx", "quartz", "ridge", "timber",
-]
 
 @derive(Copy, Eq, Show)
 pub enum Section { Items, Devices, Activity, Settings }
@@ -28,16 +22,23 @@ pub struct ItemRow {
     id: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
 }
 
+/// Display and copy forms are separate, so a leading zero always survives.
+pub struct DuiCode {
+    raw: str = "", display: str = "", countdown: str = "", fraction: f32 = 0.0,
+}
+
 pub struct FieldRow {
     name: str, label: str, value: str, is_secret: bool, revealed: bool,
+    is_otp: bool = false, code: DuiCode = DuiCode {},
 }
 
 pub struct ItemDetailView {
     id: str, title: str, template: str, fields: Vec<FieldRow>, notes: str, has_conflict: bool,
+    code_second: Option<u64> = .None,
 }
 
 pub struct DeviceRow {
-    id_short: str, name: str, role: str, active: bool, is_current: bool,
+    id_short: str, name: str, role: str, active: bool, is_current: bool, id_hex: str = "",
 }
 
 pub struct ActivityRow {
@@ -57,6 +58,9 @@ pub enum PendingOp {
     SaveNewItem { title: str, username: str, password: str, url: str, notes: str, template: str },
     SaveEditItem { id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str },
     DeleteItem { id_hex: str },
+    GeneratePassword { phrase: bool },
+    PairPreview,
+    RevokeDevice { id_hex: str },
 }
 
 pub enum Msg {
@@ -67,23 +71,33 @@ pub enum Msg {
     SkChanged { change: ui.FieldChange },
     Unlock,
     Lock,
+    WindowBlur,
     SearchChanged { change: ui.FieldChange },
     FocusSearch,
+    Escape,
+    MoveSelection { forward: bool },
     SelectItem { idx: u64 },
     ToggleFieldReveal { idx: u64 },
     CopyField { idx: u64 },
+    CopyCode { idx: u64 },
+    CopyCommand,
     OpenModal { modal: Modal },
     OpenEditItem,
     CloseModal,
     SetPairMode { code: bool },
     GeneratePairCode,
+    GeneratePassword { phrase: bool },
+    ToggleDraftReveal,
     NewTitleChanged { change: ui.FieldChange },
     NewUserChanged { change: ui.FieldChange },
     NewPassChanged { change: ui.FieldChange },
     NewUrlChanged { change: ui.FieldChange },
     SaveNewItem,
     SaveEditItem,
+    AskDelete,
     DeleteSelectedItem,
+    ConfirmRevoke { idx: u64 },
+    CancelRevoke,
     RevokeDevice { idx: u64 },
     PickApprovalMatch { idx: u64 },
     ApproveRequest,
@@ -100,9 +114,19 @@ pub struct AppState {
     locked: bool,
     pw_field: ui.TextField,
     sk_field: ui.TextField,
+    pw_mask: ui.TextField = ui.TextField {},
+    sk_mask: ui.TextField = ui.TextField {},
     unlock_error: str,
     section: Section,
     search_field: ui.TextField,
+    focus_search: bool = false,
+    hover: ui.Id = ui.NO_KEY,
+    list_start: u64 = 0,
+    filtered: Vec<u64> = [],
+    focus_title: bool = false,
+    follow_selection: bool = false,
+    delete_armed: bool = false,
+    revoke_idx: Option<u64> = .None,
     items: Vec<ItemRow>,
     selected_item: u64,
     detail: Option<ItemDetailView>,
@@ -113,9 +137,16 @@ pub struct AppState {
     pair_uri_display: str,
     pair_code_display: str,
     pair_sas_display: str,
+    pair_command: str = "",
+    pair_preview: str = "",
     new_title: ui.TextField,
     new_user: ui.TextField,
+    user_mask: ui.TextField = ui.TextField {},
+    url_mask: ui.TextField = ui.TextField {},
     new_pass: ui.TextField,
+    new_mask: ui.TextField = ui.TextField {},
+    draft_revealed: bool = false,
+    pending_caret: Option<ui.slab.Caret> = .None,
     new_url: ui.TextField,
     edit_item_id: str,
     edit_notes: str,
@@ -133,6 +164,11 @@ pub struct AppState {
     session: Option<deadbolt.LaSession>,
     pending_ops: Vec<PendingOp>,
     pending_clip: Option<str>,
+    pending_secret: bool = false,
+    clip_clear_at_ns: u64 = 0,
+    clear_clip: bool = false,
+    clip_hash: [u8; 32] = [0u8; 32],
+    toast_until_ns: u64 = 0,
     quit_requested: bool,
     details: Vec<ItemDetailView>,
     pair_nonce: u64,
@@ -174,8 +210,8 @@ pub fn dui_contains_ci(hay: str, needle: str) -> bool {
 pub fn dui_item_matches(item: ItemRow, query: str) -> bool {
     if query.len() == 0u64 { return true }
     dui_contains_ci(item.title, query)
-        || dui_contains_ci(item.username, query)
-        || dui_contains_ci(item.url, query)
+        || (!deadbolt.la_totp_uri(item.username) && dui_contains_ci(item.username, query))
+        || (!deadbolt.la_totp_uri(item.url) && dui_contains_ci(item.url, query))
         || dui_contains_ci(item.template, query)
 }
 
@@ -235,43 +271,25 @@ pub fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
 
     let code: str = ""
     for i in 0..4u64 { code.push_byte(DUI_PAIR_B32.byte(room_full[i].to_u64() & 31u64) & 127u8) }
-    code.push_byte(46u8)
-    for w in 0..5u64 {
-        if w > 0u64 { code.push_byte(45u8) }
-        code.push(DUI_PAIR_WORDS[psk[w].to_u64() & 31u64])
-    }
+    let entropy: [u8; 5] = [psk[0], psk[1], psk[2], psk[3], psk[4]]
+    defer db_crypto.wipe_bytes(mut entropy)
+    let phrase = deadbolt.pc_format_code(code, entropy) ?? "Code unavailable"
     db_crypto.wipe_bytes(mut psk)
     db_crypto.wipe_bytes(mut room_full)
     db_crypto.wipe_bytes(mut hs_hash)
     s.pair_uri_display = uri
-    s.pair_code_display = code
+    s.pair_code_display = phrase
     s.pair_sas_display = dui_format_sas(sas_digits)
 }
 
-// --- cloning, selection & activity helpers ---
-
-pub fn dui_clone_fields(src: Vec<FieldRow>) -> Vec<FieldRow> {
-    let out: Vec<FieldRow> = Vec.with_capacity<FieldRow>(src.len())
-    for i in 0..src.len() {
-        let f = src[i]
-        out.push(FieldRow { name: f.name.clone(), label: f.label.clone(), value: f.value.clone(), is_secret: f.is_secret, revealed: f.revealed })
-    }
-    out
-}
-
-pub fn dui_clone_detail(d: ItemDetailView) -> ItemDetailView {
-    ItemDetailView {
-        id: d.id.clone(), title: d.title.clone(), template: d.template.clone(),
-        fields: dui_clone_fields(d.fields), notes: d.notes.clone(), has_conflict: d.has_conflict,
-    }
-}
+// --- selection & activity helpers ---
 
 pub fn dui_sync_selected_detail(mut s: AppState) {
     if s.selected_item < s.details.len() {
-        s.detail = .Some(dui_clone_detail(s.details[s.selected_item]))
+        s.detail = .Some(s.details[s.selected_item].clone())
     } else if s.details.len() > 0u64 {
         s.selected_item = 0u64
-        s.detail = .Some(dui_clone_detail(s.details[0u64]))
+        s.detail = .Some(s.details[0u64].clone())
     } else {
         s.selected_item = 0u64
         s.detail = .None
@@ -279,13 +297,19 @@ pub fn dui_sync_selected_detail(mut s: AppState) {
 }
 
 pub fn dui_hide_all_secrets(mut s: AppState) {
-    for di in 0..s.details.len() {
-        for fi in 0..s.details[di].fields.len() { s.details[di].fields[fi].revealed = false }
-    }
-    if s.detail is .Some(d) {
-        let updated = dui_clone_detail(d)
-        for fi in 0..updated.fields.len() { updated.fields[fi].revealed = false }
-        s.detail = .Some(move updated)
+    dui_reveal_draft(mut s, false)
+    // Only the selected detail owns reveal state. Leave the demo source
+    // and the encrypted vault alone on focus and navigation changes.
+    let .Some(d) = s.detail else { return }
+    let shown = false
+    for field in d.fields { if field.revealed { shown = true; break } }
+    if !shown { return }
+    let previous = move s.detail
+    s.detail = .None
+    if previous is .Some(value) {
+        let current = move value
+        for field in mut current.fields { field.revealed = false }
+        s.detail = .Some(move current)
     }
 }
 
@@ -313,12 +337,14 @@ pub fn dui_active_vault_name(s: AppState) -> str {
 }
 
 priv fn dui_format_subtitle(dev_count: u64, tpl_count: u64, is_demo: bool) -> str {
-    let tag: str = if is_demo { "Preview" } else { "Locked" }
-    "$tag · $dev_count devices · $tpl_count templates"
+    if is_demo { return "Enter any password to try the demo." }
+    "$dev_count devices · $tpl_count templates"
 }
 
 pub fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow {
-    FieldRow { name: name.clone(), label: label.clone(), value: value.clone(), is_secret: is_secret, revealed: false }
+    let otp = deadbolt.la_totp_field(name, value)
+    FieldRow { name: name.clone(), label: dui_label_caps(label), value: value.clone(),
+        is_secret: is_secret || otp, revealed: false, is_otp: otp }
 }
 
 pub fn dui_base_state(
@@ -333,7 +359,7 @@ pub fn dui_base_state(
         .Some(ov) => ov.clone(),
         .None => dui_format_subtitle(devices.len(), tpl_n, is_demo),
     }
-    let first: Option<ItemDetailView> = if details.len() > 0u64 { .Some(dui_clone_detail(details[0u64])) } else { .None }
+    let first: Option<ItemDetailView> = if details.len() > 0u64 { .Some(details[0u64].clone()) } else { .None }
     let st = AppState {
         vaults: move vaults, active_vault: 0u64, vault_menu_open: false, locked: true,
         pw_field: ui.TextField {}, sk_field: ui.TextField {}, unlock_error: unlock_error.clone(),

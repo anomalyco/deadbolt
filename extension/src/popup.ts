@@ -3,8 +3,8 @@
 
 import type { ApprovalOutcome, ExtensionStatus, FillResult, PopupRequest, SyncResult, VaultItemOverview } from "./types";
 import {
-  el, formatSyncStatus, renderActivity, renderDetail, renderDevices, renderHeader, renderItems,
-  renderSettings, renderTemplates, showItemsView, showScreen, showTab,
+  el, extractTotpUri, formatSyncStatus, formatTotpCode, renderActivity, renderDetail, renderDevices,
+  renderHeader, renderItems, renderSettings, renderTemplates, renderTotp, showItemsView, showScreen, showTab,
   type ItemDetail, type TemplateInfo,
 } from "./popup_views";
 
@@ -21,6 +21,10 @@ let activeDetail: ItemDetail | null = null;
 let passwordVisible = false;
 let toastTimer: number | null = null;
 let searchTimer: number | null = null;
+let totpTimer: number | null = null;
+let activeTotpUri: string | null = null;
+let activeTotpCode = "";
+let detailGen = 0;
 
 function showToast(msg: string, isError = false): void {
   const node = el("toast");
@@ -38,6 +42,47 @@ async function copyText(text: string, label: string): Promise<void> {
   } catch {
     showToast("Clipboard permission denied", true);
   }
+}
+
+function stopTotp(): void {
+  if (totpTimer !== null) {
+    window.clearInterval(totpTimer);
+    totpTimer = null;
+  }
+  activeTotpUri = null;
+  activeTotpCode = "";
+  renderTotp(null, null);
+}
+
+const clearDetail = (): void => {
+  detailGen += 1;
+  activeDetail = null;
+  passwordVisible = false;
+  stopTotp();
+};
+
+async function refreshTotp(uri: string, gen: number): Promise<void> {
+  const res = await send<{ ok: boolean; code?: string; remaining_secs?: number }>({
+    type: "totp_from_uri", uri, unixSecs: Math.floor(Date.now() / 1000),
+  });
+  if (activeTotpUri !== uri || gen !== detailGen || !status?.unlocked) return;
+  if (!res.ok || !res.code) {
+    activeTotpCode = "";
+    renderTotp("invalid", null);
+    return;
+  }
+  activeTotpCode = res.code;
+  renderTotp(formatTotpCode(res.code), res.remaining_secs ?? 0);
+}
+
+function startTotp(detail: ItemDetail): void {
+  stopTotp();
+  const uri = extractTotpUri(detail);
+  if (!uri) return;
+  const gen = detailGen;
+  activeTotpUri = uri;
+  void refreshTotp(uri, gen);
+  totpTimer = window.setInterval(() => void refreshTotp(uri, gen), 1000);
 }
 
 async function refreshItems(): Promise<void> {
@@ -61,6 +106,7 @@ async function refreshStatus(switchScreen = false): Promise<void> {
   });
   renderActivity(status);
   renderSettings(status);
+  if (!status.unlocked) clearDetail();
   if (switchScreen) {
     if (!status.initialized && !status.hasPendingImport) showScreen("init");
     else if (!status.unlocked) showScreen("unlock");
@@ -73,18 +119,23 @@ async function refreshStatus(switchScreen = false): Promise<void> {
 }
 
 async function openItem(id: string): Promise<void> {
+  const gen = ++detailGen;
   const res = await send<{ ok: boolean; error?: string } & Partial<ItemDetail>>({ type: "get", id });
+  if (gen !== detailGen || !status?.unlocked) return;
   if (!res.ok || !res.id) return showToast(res.error ?? "Item not found", true);
   activeDetail = {
     id: res.id, title: res.title ?? "", username: res.username ?? "", password: res.password ?? "",
     url: res.url ?? "", notes: res.notes ?? "", template: res.template ?? "login", tags: res.tags ?? [],
+    ...(res.totp ? { totp: res.totp } : {}), ...(res.otpauth ? { otpauth: res.otpauth } : {}),
   };
   passwordVisible = false;
   renderDetail(activeDetail, passwordVisible);
+  startTotp(activeDetail);
   showItemsView("detail");
 }
 
 function openForm(existing?: ItemDetail): void {
+  clearDetail();
   el("item-form-heading").textContent = existing ? "Edit Item" : "New Item";
   setVal("item-id", existing?.id ?? "");
   el<HTMLSelectElement>("item-template").value = existing?.template ?? "login";
@@ -121,15 +172,20 @@ function wireAskForm(prefix: string): void {
 }
 
 function wireEvents(): void {
+  const onHide = (): void => { detailGen += 1; stopTotp(); };
+  window.addEventListener("pagehide", onHide);
+  window.addEventListener("unload", onHide);
   for (const btn of document.querySelectorAll<HTMLButtonElement>(".tab")) {
     btn.addEventListener("click", () => {
+      detailGen += 1;
+      if (btn.dataset.tab !== "items") stopTotp(); else if (activeDetail) startTotp(activeDetail);
       showTab(btn.dataset.tab as "items" | "devices" | "activity" | "settings");
       void refreshStatus();
     });
   }
 
   el("btn-lock").addEventListener("click", async () => {
-    activeDetail = null;
+    clearDetail();
     await send({ type: "lock" });
     await refreshStatus(true);
   });
@@ -208,8 +264,7 @@ function wireEvents(): void {
   el("btn-new-item").addEventListener("click", () => openForm());
   el("btn-form-cancel").addEventListener("click", () => showItemsView("list"));
   el("btn-detail-back").addEventListener("click", () => {
-    activeDetail = null;
-    passwordVisible = false;
+    clearDetail();
     showItemsView("list");
   });
   el("btn-detail-fill").addEventListener("click", async () => {
@@ -226,7 +281,7 @@ function wireEvents(): void {
     if (!activeDetail) return;
     const res = await send({ type: "delete", id: activeDetail.id });
     if (!res.ok) return showToast(res.error ?? "Delete failed", true);
-    activeDetail = null;
+    clearDetail();
     showToast("Item deleted");
     showItemsView("list");
     await refreshItems();
@@ -238,6 +293,13 @@ function wireEvents(): void {
     if (activeDetail) renderDetail(activeDetail, passwordVisible);
   });
   el("btn-copy-pw").addEventListener("click", () => { if (activeDetail?.password) void copyText(activeDetail.password, "Password"); });
+  el("btn-copy-totp").addEventListener("click", () => { if (activeTotpCode) void copyText(activeTotpCode, "TOTP code"); });
+  el("btn-gen-pw").addEventListener("click", async () => {
+    const res = await send<{ ok: boolean; error?: string; password?: string }>({ type: "gen_password" });
+    if (!res.ok || !res.password) return showToast(res.error ?? "Generate failed", true);
+    setVal("item-password", res.password);
+    showToast("Password generated");
+  });
 
   el<HTMLFormElement>("item-form-view").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -284,12 +346,13 @@ function wireEvents(): void {
     });
     if (!res.ok) return showToast(res.error ?? "Sync failed", true);
     showToast(formatSyncStatus({
-      weWant: res.weWant ?? 0,
-      peerMissing: res.peerMissing ?? 0,
-      deferredCount: res.deferredCount ?? 0,
-      transferred: false,
+      weWant: res.weWant ?? 0, peerMissing: res.peerMissing ?? 0,
+      fetched: res.fetched ?? 0, pushed: res.pushed ?? 0,
+      added: res.added ?? 0, updated: res.updated ?? 0, skipped: res.skipped ?? 0,
+      rounds: res.rounds ?? 1, transferred: true,
     }));
     await refreshStatus();
+    if (status?.unlocked) await refreshItems();
   });
 
   wireAskForm("locked");
@@ -333,7 +396,7 @@ function wireEvents(): void {
 
   const doReset = async () => {
     await send({ type: "reset_vault" });
-    activeDetail = null;
+    clearDetail();
     showToast("Local vault cleared");
     await refreshStatus(true);
   };

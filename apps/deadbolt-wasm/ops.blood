@@ -260,9 +260,13 @@ pub fn dbw_op_rbsr_init(req: std.json.Value) -> str fails { DbwErr } {
     dbw_ok_json(out)
 }
 
+priv const DBW_MAX_RBSR_DEFERRED_MSGS: u64 = 1024u64
+
 pub fn dbw_op_rbsr_step(req: std.json.Value) -> str fails { DbwErr } {
     let ids = dbw_parse_sorted_hashes(req, "hashes")?
     let inc_bytes = dbw_hex_decode(dbw_req_str(req, "incoming_hex")?)?
+    let max_ranges: u64 = dbw_opt_u64(req, "max_ranges", db_sync.SYNC_MAX_RBSR_RANGES)?
+    let max_bytes: u64 = dbw_opt_u64(req, "max_bytes", db_sync.SYNC_DGRAM_MAX_PLAIN)?
     let decoded = try { db_sync.sync_msg_decode(inc_bytes.view_of())? } catch { _ => fail .Sync }
     let incoming: db_sync.RbsrMsg = match decoded {
         db_sync.SyncMsg.RbsrReq { msg } => msg,
@@ -270,15 +274,33 @@ pub fn dbw_op_rbsr_step(req: std.json.Value) -> str fails { DbwErr } {
         _ => fail .InvalidInput,
     }
     let step = try {
-        db_sync.rbsr_step(ids.view_of(), incoming, db_sync.SYNC_MAX_RBSR_RANGES, db_sync.SYNC_DGRAM_MAX_PLAIN)?
+        db_sync.rbsr_step(ids.view_of(), incoming, max_ranges, max_bytes)?
     } catch { _ => fail .Sync }
     let next_wire = try {
         db_sync.sync_msg_encode(db_sync.SyncMsg.RbsrResp { msg: move step.next })?
     } catch { _ => fail .Sync }
     let def_n: u64 = step.deferred.len()
+    let def_hexes: Vec<str> = []
+    let rem = step.deferred
+    let batches: u64 = 0u64
+    while rem.len() > 0u64 {
+        if batches >= DBW_MAX_RBSR_DEFERRED_MSGS { fail .TooLarge }
+        let (batch, rest) = try {
+            db_sync.rbsr_pack_ranges(ids.view_of(), rem.view_of(), max_ranges, max_bytes)?
+        } catch { _ => fail .Sync }
+        if batch.entries.len() == 0u64 { fail .Sync }
+        let wire = try {
+            db_sync.sync_msg_encode(db_sync.SyncMsg.RbsrResp { msg: move batch })?
+        } catch { _ => fail .Sync }
+        def_hexes.push(dbw_hex_encode(wire.view_of()))
+        rem = rest
+        batches += 1u64
+    }
     let out: str = "\"next_hex\":"
     out.push(dbw_jstr(dbw_hex_encode(next_wire.view_of())))
-    out.push(",\"deferred_count\":$def_n,\"we_want\":")
+    out.push(",\"deferred_count\":$def_n,\"deferred_ranges\":")
+    dbw_jpush_str_arr(mut out, def_hexes.view_of())
+    out.push(",\"we_want\":")
     dbw_jpush_hash_arr(mut out, step.we_want.view_of())
     out.push(",\"peer_missing\":")
     dbw_jpush_hash_arr(mut out, step.peer_missing.view_of())
@@ -325,7 +347,7 @@ pub fn dbw_op_vault_recover_verify(req: std.json.Value) -> str fails { DbwErr } 
     dbw_ok_json("\"corrected\":$corrected")
 }
 
-priv fn dbw_opt_u64(v: std.json.Value, key: str, fallback: u64) -> u64 fails { DbwErr } {
+pub fn dbw_opt_u64(v: std.json.Value, key: str, fallback: u64) -> u64 fails { DbwErr } {
     match dbw_get_opt(v, key) {
         .None => fallback,
         .Some(.Number { value }) => dbw_parse_u64(value.text)?,

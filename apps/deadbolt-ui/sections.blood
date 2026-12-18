@@ -1,0 +1,162 @@
+/// Device membership, vault activity and local settings.
+namespace deadbolt_ui;
+
+fn dui_section_style() -> ui.slab.Style {
+    ui.slab.Style { pad: ui.slab.Insets { top: DUI_HEADER_TOP, ..ui.slab.Insets.all(28.0) }, clip_children: true }
+}
+
+fn dui_device_tile(mut v: ui.slab.View<Msg>, d: DeviceRow) {
+    if d.is_current { dui_tile(mut v, "desktopcomputer", .Accent, 36.0) }
+    else if !d.active { dui_tile(mut v, "minus.circle", .Quiet, 36.0) }
+    else if d.role == "Recovery Root" { dui_tile(mut v, "key", .Warn, 36.0) }
+    else if d.name == "Phone" { dui_tile(mut v, "iphone", .Quiet, 36.0) }
+    else { dui_tile(mut v, "laptopcomputer", .Quiet, 36.0) }
+}
+
+fn dui_device_row(s: AppState, mut v: ui.slab.View<Msg>, i: u64) {
+    let d = s.devices[i]
+    let row = v.col_ix(i, .Fill, .Hug, 0.0)
+    v.style(dui_card(16.0, 16.0))
+    let body = v.aligned("device", .Fill, .Hug, 12.0, .Center)
+    dui_device_tile(mut v, d)
+    let info = v.col("info", .Fill, .Hug, 4.0)
+    dui_lbl(mut v, "name", d.name, .Fill, 20.0, 14.0, ui.FACE_SEMIBOLD, if d.active { .Title } else { .Quiet })
+    dui_lbl(mut v, "id", d.id_short, .Fill, 16.0, 12.0, ui.FACE_TABULAR_MONO, .Quiet)
+    v.end(move info)
+    if s.revoke_idx == .Some(i) {
+        dui_btn(s, mut v, "confirm", "Confirm Revoke", .Fixed(124.0), 32.0, .Danger, .ConfirmRevoke { idx: i })
+        dui_btn(s, mut v, "cancel", "Cancel", .Fixed(76.0), 32.0, .Secondary, .CancelRevoke)
+    } else {
+        v.text_box("role", d.role, .Fixed(88.0), .Fixed(20.0), ui.slab.Font.aligned(12.0, ui.FACE_MEDIUM, .Right))
+        v.style(dui_label_style(.Quiet))
+        if d.active { dui_pill(mut v, "status", "Active", 68.0, .Ok) }
+        else { dui_pill(mut v, "status", "Revoked", 68.0, .Danger) }
+        if d.is_current {
+            dui_pill(mut v, "current", "This device", 88.0, .Accent)
+        } else if dui_device_can_revoke(s, i) {
+            dui_btn(s, mut v, "revoke", "Revoke", .Fixed(88.0), 32.0, .Danger, .RevokeDevice { idx: i })
+        } else {
+            v.spacer("empty", .Fixed(88.0), .Fixed(32.0))
+        }
+    }
+    v.end(move body)
+    v.end(move row)
+}
+
+fn dui_draw_devices(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("devices_pane", .Fill, .Fill, 24.0)
+    v.style(dui_section_style())
+    let head = v.aligned("header", .Fill, .Fixed(36.0), 12.0, .Start)
+    dui_title(mut v, "Devices")
+    dui_btn(s, mut v, "add", "+ Add Device", .Fixed(124.0), 36.0, .Primary, .OpenModal { modal: .AddDevice })
+    v.end(move head)
+    let sc = dui_scroll(mut v, "device_list", .Fill, 12.0)
+    for i in 0..s.devices.len() { dui_device_row(s, mut v, i) }
+    dui_end_scroll(mut v, move sc, dui_base())
+    v.end(move pane)
+}
+
+fn dui_event_icon(mut v: ui.slab.View<Msg>, kind: str) {
+    if kind == "Sync" { dui_tile(mut v, "arrow.triangle.2.circlepath", .Link, 32.0) }
+    else if kind == "Broker" || kind == "Approval" { dui_tile(mut v, "person.badge.key", .Quiet, 32.0) }
+    else if kind == "Epoch" { dui_tile(mut v, "lock.rotation", .Warn, 32.0) }
+    else if kind == "Vault" { dui_tile(mut v, "lock.open", .Accent, 32.0) }
+    else { dui_tile(mut v, "key", .Quiet, 32.0) }
+}
+
+fn dui_draw_activity(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("activity_pane", .Fill, .Fill, 24.0)
+    v.style(dui_section_style())
+    let head = v.aligned("header", .Fill, .Fixed(36.0), 12.0, .Start)
+    dui_title(mut v, "Activity")
+    if s.approval is .Some(_) {
+        dui_btn(s, mut v, "pending", "Pending Approval", .Fixed(148.0), 36.0, .Warm, .OpenModal { modal: .Approval })
+    }
+    v.end(move head)
+    let sc = dui_scroll(mut v, "events", .Fill, 0.0)
+    if s.activity.len() == 0 {
+        dui_lbl(mut v, "empty", "No activity in this session.", .Fill, 24.0, 13.0, ui.FACE_REGULAR, .Quiet)
+    } else {
+        let card = v.col("history", .Fill, .Hug, 12.0)
+        v.style(dui_card(16.0, 16.0))
+        for i in 0..s.activity.len() {
+            let a = s.activity[i]
+            let slot = v.col_ix(i, .Fill, .Hug, 12.0)
+            if i > 0 { dui_line(mut v, "separator") }
+            let row = v.aligned("event", .Fill, .Hug, 12.0, .Center)
+            dui_event_icon(mut v, a.kind)
+            let info = v.col("info", .Fill, .Hug, 4.0)
+            v.text_box("action", a.summary, .Fill, .Hug, ui.slab.Font.sized(13.0, ui.FACE_MEDIUM))
+            v.style(dui_label_style(.Title))
+            let meta = v.aligned("meta", .Fill, .Fixed(16.0), 8.0, .Center)
+            dui_lbl(mut v, "kind", a.kind, .Hug, 16.0, 12.0, ui.FACE_REGULAR, .Quiet)
+            dui_lbl(mut v, "seq", "#${a.seq}", .Hug, 16.0, 11.0, ui.FACE_TABULAR_MONO, .Faint)
+            v.end(move meta)
+            v.end(move info)
+            dui_lbl(mut v, "when", a.time_label, .Fixed(64.0), 16.0, 12.0, ui.FACE_REGULAR, .Quiet)
+            if a.allowed { dui_pill(mut v, "result", "Allowed", 68.0, .Ok) }
+            else { dui_pill(mut v, "result", "Denied", 68.0, .Danger) }
+            v.end(move row)
+            v.end(move slot)
+        }
+        v.end(move card)
+    }
+    dui_end_scroll(mut v, move sc, dui_base())
+    v.end(move pane)
+}
+
+fn dui_setting_note(mut v: ui.slab.View<Msg>, key: str, label: str) {
+    let note = v.col(key, .Fill, .Hug, 0.0)
+    v.pad(ui.slab.Insets.xy(16.0, 0.0))
+    v.text_box("text", label, .Fill, .Hug, ui.slab.Font.sized(12.0, ui.FACE_REGULAR))
+    v.style(dui_label_style(.Quiet))
+    v.end(move note)
+}
+
+fn dui_draw_settings(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("settings_pane", .Fill, .Fill, 24.0)
+    v.style(dui_section_style())
+    let head = v.aligned("header", .Fill, .Fixed(36.0), 12.0, .Start)
+    dui_title(mut v, "Settings")
+    v.end(move head)
+
+    let sc = dui_scroll(mut v, "sections", .Fill, 16.0)
+    let security = v.col("security", .Fill, .Hug, 12.0)
+    v.style(dui_card(20.0, 20.0))
+    dui_caption(mut v, "label", "SECURITY")
+    let content = v.aligned("content", .Fill, .Hug, 16.0, .Center)
+    let info = v.col("info", .Fill, .Hug, 4.0)
+    dui_vault_name(s, mut v, false)
+    dui_lbl(mut v, "ttl", "Copied secrets clear after 30 seconds.", .Fill, 16.0, 12.0, ui.FACE_REGULAR, .Quiet)
+    v.end(move info)
+    dui_btn(s, mut v, "lock", "Lock Vault", .Fixed(108.0), 36.0, .Secondary, .Lock)
+    v.end(move content)
+    v.end(move security)
+
+    let card = v.col("sync", .Fill, .Hug, 12.0)
+    v.style(dui_card(20.0, 20.0))
+    let title = v.aligned("row", .Fill, .Fixed(20.0), 8.0, .Center)
+    dui_caption(mut v, "label", "SYNC")
+    dui_pill(mut v, "preview", "Preview", 64.0, .Quiet)
+    v.end(move title)
+    let relay = v.aligned("relay", .Fill, .Fixed(40.0), 12.0, .Center)
+    v.style(ui.slab.Style { fill_color: .Some(dui_base()), radius: 8.0, pad: ui.slab.Insets.xy(16.0, 8.0) })
+    dui_lbl(mut v, "label", "Relay URL", .Hug, 16.0, 12.0, ui.FACE_MEDIUM, .Quiet)
+    dui_lbl(mut v, "url", s.relay_url, .Fill, 20.0, 12.0, ui.FACE_TABULAR_MONO, .Text)
+    v.end(move relay)
+    let pal = ui_kit.SwitchPalette { on: dui_accent(), off: dui_rim(), thumb: dui_ink(.Title) }
+    let blind = v.col("node", .Fill, .Hug, 0.0)
+    ui_kit.toggle(mut v, "blind", "Blind Node", s.blind_node_enabled, .ToggleBlindNode, pal)
+    dui_setting_note(mut v, "hint", if s.blind_node_enabled { "Cache encrypted updates while devices sleep." }
+        else { "Devices must be online together to sync." })
+    v.end(move blind)
+    dui_line(mut v, "rule")
+    let lan = v.col("lan", .Fill, .Hug, 0.0)
+    ui_kit.toggle(mut v, "discovery", "LAN Discovery", s.lan_discovery, .ToggleLanDiscovery, pal)
+    dui_setting_note(mut v, "hint", if s.lan_discovery { "Find nearby devices with a rotating beacon." }
+        else { "Find devices through the relay only." })
+    v.end(move lan)
+    v.end(move card)
+    dui_end_scroll(mut v, move sc, dui_base())
+    v.end(move pane)
+}

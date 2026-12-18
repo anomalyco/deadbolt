@@ -28,7 +28,6 @@ pub struct HpkeSealed {
     ct: Vec<u8>,
 }
 
-@derive(Copy)
 priv struct hpke_BaseContext {
     key: [u8; 32],
     base_nonce: [u8; 12],

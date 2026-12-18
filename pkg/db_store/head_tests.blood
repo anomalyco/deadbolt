@@ -411,7 +411,7 @@ test "hd_author_and_baseline_tips_roundtrip_and_rejections" {
     let at1 = db_vault.LogAuthorTip { author: hd_t_device(0x10), seq: 5u64, hash: hd_t_tip(0x11) }
     let at2 = db_vault.LogAuthorTip { author: hd_t_device(0x20), seq: 9u64, hash: hd_t_tip(0x22) }
     let h = hd_t_head([hd_t_tip(0x30)])
-    h.author_tips = [at1, at2]
+    h.author_tips = [at1.clone(), at2.clone()]
     h.baseline_tips = [hd_t_tip(0x11), hd_t_tip(0x22)]
     head_sign(mut h, seed)?
     let enc = head_encode(h)?
@@ -426,14 +426,14 @@ test "hd_author_and_baseline_tips_roundtrip_and_rejections" {
 
     // Unsorted / duplicate author_tips rejected in canonical, sign, encode, verify, decode.
     let bad_unsorted = hd_t_head([])
-    bad_unsorted.author_tips = [at2, at1]
+    bad_unsorted.author_tips = [at2, at1.clone()]
     assert try { let _ = head_canonical_bytes(bad_unsorted)?; false } catch { e => e == StoreError.InvalidParam }
     assert hd_t_sign_err(bad_unsorted, seed, StoreError.InvalidParam)
     assert hd_t_encode_err(bad_unsorted, StoreError.InvalidParam)
     assert hd_t_verify_err(bad_unsorted, pk, StoreError.Corrupt)
 
     let bad_dup = hd_t_head([])
-    bad_dup.author_tips = [at1, at1]
+    bad_dup.author_tips = [at1.clone(), at1]
     assert hd_t_sign_err(bad_dup, seed, StoreError.InvalidParam)
     assert hd_t_verify_err(bad_dup, pk, StoreError.Corrupt)
 

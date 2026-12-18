@@ -1,0 +1,548 @@
+/// Deterministic parser fuzzing, approval single-byte tamper verification, and
+/// multi-seed RBSR convergence tests for `db_sync` (Wave 6C, prefix `dsf_`).
+namespace db_sync;
+
+@derive(Copy)
+priv struct DsfRng {
+    s: u64,
+}
+
+priv fn dsf_rng(seed: u64) -> DsfRng {
+    DsfRng { s: if seed == 0u64 { 0x9e37_79b9_7f4a_7c15u64 } else { seed } }
+}
+
+priv fn dsf_next(mut r: DsfRng) -> u64 {
+    let x: u64 = r.s
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 7u32)
+    x = x ^ (x << 17u32)
+    r.s = x
+    x
+}
+
+priv fn dsf_u64(mut r: DsfRng, bound: u64) -> u64 {
+    if bound == 0u64 { 0u64 } else { dsf_next(mut r) % bound }
+}
+
+priv fn dsf_u8(mut r: DsfRng) -> u8 {
+    (dsf_next(mut r) & 0xffu64).to_u8()
+}
+
+priv fn dsf_bytes(mut r: DsfRng, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for _: u64 in 0..len { out.push(dsf_u8(mut r)) }
+    out
+}
+
+priv fn dsf_arr16(v: u8) -> [u8; 16] {
+    [v; 16]
+}
+
+priv fn dsf_arr32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 {
+        out[i] = ((v.to_u64() + i * 5u64) & 0xffu64).to_u8()
+    }
+    out
+}
+
+priv fn dsf_copy(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+priv fn dsf_fuzz_buf(mut r: DsfRng, valid: [u8], i: u64) -> Vec<u8> {
+    let mode: u64 = i % 5u64
+    if mode == 0u64 && valid.len() > 0u64 {
+        let out = dsf_copy(valid)
+        let flips: u64 = 1u64 + dsf_u64(mut r, 3u64)
+        for _: u64 in 0..flips {
+            let idx: u64 = dsf_u64(mut r, out.len())
+            out[idx] = out[idx] ^ (1u8 << dsf_u64(mut r, 8u64).to_u8())
+        }
+        out
+    } else if mode == 1u64 && valid.len() > 0u64 {
+        let keep: u64 = dsf_u64(mut r, valid.len())
+        let out: Vec<u8> = Vec.with_capacity(keep)
+        for j: u64 in 0..keep { out.push(valid[j]) }
+        out
+    } else if mode == 2u64 {
+        let out = dsf_copy(valid)
+        let extra: u64 = 1u64 + dsf_u64(mut r, 24u64)
+        for _: u64 in 0..extra { out.push(dsf_u8(mut r)) }
+        out
+    } else if mode == 3u64 && i % 25u64 == 3u64 {
+        { let n: u64 = 1024u64 + dsf_u64(mut r, 1024u64); dsf_bytes(mut r, n) }
+    } else {
+        { let n: u64 = dsf_u64(mut r, 256u64); dsf_bytes(mut r, n) }
+    }
+}
+
+priv fn dsf_hash_rng(mut r: DsfRng) -> db_vault.BlobHash {
+    let b: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 { b[i] = dsf_u8(mut r) }
+    db_vault.BlobHash { bytes: b }
+}
+
+priv fn dsf_hash_u64(n: u64) -> db_vault.BlobHash fails { SyncError } {
+    let b: [u8; 8] = [0u8; 8]
+    for i: u64 in 0..8u64 { b[i] = ((n >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
+    let d = try { db_crypto.blake3_hash(b)? } catch { _ => fail SyncError.Crypto }
+    db_vault.BlobHash { bytes: d }
+}
+
+priv fn dsf_sort_hashes(mut xs: Vec<db_vault.BlobHash>) {
+    let i: u64 = 1u64
+    while i < xs.len() {
+        let j: u64 = i
+        while j > 0u64 && rbsr_cmp_hash(xs[j - 1u64], xs[j]) > 0i32 {
+            let t = xs[j - 1u64]
+            xs[j - 1u64] = xs[j]
+            xs[j] = t
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn dsf_contains(xs: [db_vault.BlobHash], h: db_vault.BlobHash) -> bool {
+    for i: u64 in 0..xs.len() {
+        if xs[i] == h { return true }
+    }
+    false
+}
+
+priv fn dsf_push_unique(mut xs: Vec<db_vault.BlobHash>, h: db_vault.BlobHash) {
+    if !dsf_contains(xs.view_of(), h) {
+        xs.push(h)
+    }
+}
+
+priv fn dsf_hashes_eq(a: [db_vault.BlobHash], b: [db_vault.BlobHash]) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() {
+        if !(a[i] == b[i]) { return false }
+    }
+    true
+}
+
+priv fn dsf_ascii(mut r: DsfRng, len: u64) -> str {
+    let out: str = ""
+    for _: u64 in 0..len { out.push_byte(dsf_u8(mut r) & 127u8) }
+    out
+}
+
+priv fn dsf_mutate_str(mut r: DsfRng, base: str, mode: u64) -> str {
+    if mode == 0u64 && base.len() > 0u64 {
+        let buf: Vec<u8> = Vec.with_capacity(base.len())
+        for i: u64 in 0..base.len() { buf.push(base.byte(i) & 127u8) }
+        let idx: u64 = dsf_u64(mut r, buf.len())
+        buf[idx] = dsf_u8(mut r) & 127u8
+        let out: str = ""
+        for i: u64 in 0..buf.len() { out.push_byte(buf[i] & 127u8) }
+        out
+    } else if mode == 1u64 && base.len() > 0u64 {
+        let keep: u64 = dsf_u64(mut r, base.len())
+        let out: str = ""
+        for i: u64 in 0..keep { out.push_byte(base.byte(i) & 127u8) }
+        out
+    } else if mode == 2u64 {
+        let out: str = base.clone()
+        let n: u64 = 1u64 + dsf_u64(mut r, 32u64)
+        out.push(dsf_ascii(mut r, n))
+        out
+    } else if mode == 3u64 {
+        let out: str = "dbpair1:"
+        let n: u64 = dsf_u64(mut r, 256u64)
+        out.push(dsf_ascii(mut r, n))
+        out
+    } else {
+        let n: u64 = dsf_u64(mut r, 256u64)
+        dsf_ascii(mut r, n)
+    }
+}
+
+test "dsf_sync_wire_and_rbsr_fuzz_500" {
+    let rng = dsf_rng(0xd5f1_0001u64)
+    let local: Vec<db_vault.BlobHash> = []
+    for k: u64 in 0..16u64 { local.push(dsf_hash_u64(k)?) }
+    dsf_sort_hashes(mut local)
+    let init_rbsr = rbsr_init(local.view_of())?
+
+    let m0 = sync_msg_encode(SyncMsg.Hello {
+        version: SYNC_VERSION,
+        role: NodeRole.Member,
+        route_id: dsf_arr32(1u8),
+        conn_nonce: dsf_arr16(2u8),
+        eviction_gen: 7u64,
+    })?
+    let m1 = sync_msg_encode(SyncMsg.PinListResp {
+        pins: [PinEntry { kind: PinKind.Head, hash: local[0u64], seq: 1u64, size: 128u64 }],
+    })?
+    let m2 = sync_msg_encode(SyncMsg.RbsrReq { msg: init_rbsr })?
+    let m3 = sync_msg_encode(SyncMsg.Have { hashes: [local[0u64], local[1u64]] })?
+    let m4 = sync_msg_encode(SyncMsg.FetchResp {
+        hash: local[0u64],
+        offset: 0u64,
+        total_len: 4u64,
+        data: [1u8, 2u8, 3u8, 4u8],
+    })?
+
+    for i: u64 in 0..500u64 {
+        let pick: u64 = i % 5u64
+        let buf: Vec<u8> = if pick == 0u64 {
+            dsf_fuzz_buf(mut rng, m0.view_of(), i)
+        } else if pick == 1u64 {
+            dsf_fuzz_buf(mut rng, m1.view_of(), i)
+        } else if pick == 2u64 {
+            dsf_fuzz_buf(mut rng, m2.view_of(), i)
+        } else if pick == 3u64 {
+            dsf_fuzz_buf(mut rng, m3.view_of(), i)
+        } else {
+            dsf_fuzz_buf(mut rng, m4.view_of(), i)
+        }
+        let decoded = try { sync_msg_decode(buf.view_of())? }
+        match decoded {
+            Result.Ok { value: SyncMsg.RbsrReq { msg } } => {
+                let _ = try { let _ = rbsr_step(local.view_of(), msg, SYNC_MAX_RBSR_RANGES, 64000u64)?; true }
+            }
+            Result.Ok { value: SyncMsg.RbsrResp { msg } } => {
+                let _ = try { let _ = rbsr_step(local.view_of(), msg, SYNC_MAX_RBSR_RANGES, 64000u64)?; true }
+            }
+            _ => ()
+        }
+    }
+
+    // 500 random/malformed RbsrMsg + budget fuzz inputs to rbsr_step.
+    for i: u64 in 0..500u64 {
+        let n_entries: u64 = if i % 50u64 == 0u64 { SYNC_MAX_RBSR_RANGES + 1u64 } else { dsf_u64(mut rng, 8u64) }
+        let entries: Vec<RbsrEntry> = Vec.with_capacity(n_entries)
+        for _: u64 in 0..n_entries {
+            let lo = dsf_hash_rng(mut rng)
+            let hi: Option<db_vault.BlobHash> = if dsf_u64(mut rng, 3u64) == 0u64 {
+                Option.None
+            } else {
+                Option.Some { value: dsf_hash_rng(mut rng) }
+            }
+            let payload: RbsrPayload = if dsf_u64(mut rng, 2u64) == 0u64 {
+                RbsrPayload.Fingerprint { count: dsf_next(mut rng), hash: dsf_hash_rng(mut rng).bytes }
+            } else {
+                let ni: u64 = if dsf_u64(mut rng, 20u64) == 0u64 { SYNC_MAX_RBSR_IDS + 2u64 } else { dsf_u64(mut rng, 6u64) }
+                let ids: Vec<db_vault.BlobHash> = Vec.with_capacity(ni)
+                for _: u64 in 0..ni { ids.push(dsf_hash_rng(mut rng)) }
+                RbsrPayload.IdList { ids: ids }
+            }
+            entries.push(RbsrEntry { range: RbsrRange { lower: lo, upper: hi }, payload: payload })
+        }
+        let max_r: u64 = dsf_u64(mut rng, 300u64)
+        let max_b: u64 = if i % 5u64 == 0u64 { dsf_u64(mut rng, 120u64) } else { dsf_u64(mut rng, 4096u64) }
+        let _ = try { let _ = rbsr_step(local.view_of(), RbsrMsg { entries: entries }, max_r, max_b)?; true }
+    }
+}
+
+test "dsf_approval_and_pairing_fuzz_500" {
+    let rng = dsf_rng(0xd5f2_0002u64)
+    let ask_seed = dsf_arr32(0x11u8)
+    let ask_pk = db_crypto.ed25519_public(ask_seed)
+    let app_seed = dsf_arr32(0x22u8)
+    let app_pk = db_crypto.ed25519_public(app_seed)
+    let kem = try { db_crypto.hpke_derive_keypair(dsf_arr32(0x33u8))? } catch { _ => fail SyncError.Crypto }
+    defer db_crypto.wipe_bytes(mut kem.sk)
+
+    let req = CredRequest {
+        version: AP_VERSION,
+        req_id: dsf_arr16(0x01u8),
+        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+        requester_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x55u8) },
+        ask_pk: ask_pk,
+        reply_eph_pk: kem.pk,
+        item_id: Option.None,
+        query: "github",
+        reason: "deploy",
+        created_at: 1000u64,
+        expires_at: 1120u64,
+        sig: [0u8; 64],
+    }
+    ap_sign_request(mut req, ask_seed)?
+    let req_raw = ap_request_encode(req)?
+    let (req_enc, req_ct) = ap_seal_request(kem.pk, req, dsf_arr32(0x61u8))?
+
+    let grant = CredGrant {
+        version: AP_VERSION,
+        req_id: dsf_arr16(0x01u8),
+        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+        item_id: dsf_arr16(0x02u8),
+        title: "GitHub",
+        fields: [CredGrantField { name: "token", value: [0x61u8, 0x62u8, 0x63u8] }],
+        issued_at: 1010u64,
+        expires_at: 1120u64,
+        sig: [0u8; 64],
+    }
+    defer ap_wipe_grant(mut grant)
+    ap_sign_grant(mut grant, app_seed)?
+    let grant_raw = ap_grant_encode(grant)?
+    let (grant_enc, grant_ct) = ap_seal_grant(kem.pk, grant, dsf_arr32(0x62u8))?
+
+    let deny = CredDeny {
+        version: AP_VERSION,
+        req_id: dsf_arr16(0x01u8),
+        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+        reason: "rejected",
+        issued_at: 1010u64,
+        sig: [0u8; 64],
+    }
+    ap_sign_deny(mut deny, app_seed)?
+    let deny_raw = ap_deny_encode(deny)?
+    let (deny_enc, deny_ct) = ap_seal_deny(kem.pk, deny, dsf_arr32(0x63u8))?
+
+    let qr = QrPayload {
+        version: PAIR_VERSION,
+        psk: dsf_arr32(0x77u8),
+        room_id: dsf_arr16(0x03u8),
+        relay_hint: "relay.example",
+        host_pk_hash: dsf_arr32(0x88u8),
+    }
+    let qr_raw = pr_qr_encode(qr)?
+    let qr_uri = pr_qr_uri_encode(qr)?
+
+    for i: u64 in 0..500u64 {
+        let br = dsf_fuzz_buf(mut rng, req_raw.view_of(), i)
+        let dr = try { ap_request_decode(br.view_of())? }
+        if dr is Result.Ok { value: rv } {
+            let _ = try { ap_verify_request(rv, ask_pk, 1050u64)?; true }
+        }
+        let bg = dsf_fuzz_buf(mut rng, grant_raw.view_of(), i)
+        let dg = try { ap_grant_decode(bg.view_of())? }
+        if dg is Result.Ok { value: gv } {
+            let _ = try { ap_verify_grant(gv, app_pk, dsf_arr16(0x01u8), 1050u64)?; true }
+        }
+        let bd = dsf_fuzz_buf(mut rng, deny_raw.view_of(), i)
+        let dd = try { ap_deny_decode(bd.view_of())? }
+        if dd is Result.Ok { value: dv } {
+            let _ = try { ap_verify_deny(dv, app_pk, dsf_arr16(0x01u8))?; true }
+        }
+
+        // Mutated sealed enc/ct (varying lengths & random bytes).
+        let re = dsf_fuzz_buf(mut rng, req_enc.view_of(), i)
+        let rc = dsf_fuzz_buf(mut rng, req_ct.view_of(), i + 1u64)
+        let _ = try { let _ = ap_open_request(kem.sk, re.view_of(), rc.view_of())?; true }
+
+        let ge = dsf_fuzz_buf(mut rng, grant_enc.view_of(), i + 2u64)
+        let gc = dsf_fuzz_buf(mut rng, grant_ct.view_of(), i)
+        let _ = try { let _ = ap_open_grant(kem.sk, ge.view_of(), gc.view_of())?; true }
+
+        let de = dsf_fuzz_buf(mut rng, deny_enc.view_of(), i)
+        let dc = dsf_fuzz_buf(mut rng, deny_ct.view_of(), i + 3u64)
+        let _ = try { let _ = ap_open_deny(kem.sk, de.view_of(), dc.view_of())?; true }
+
+        // Mutated verify parameters (sig/time/req_id).
+        let bad_req = req
+        let sp: u64 = dsf_u64(mut rng, 64u64)
+        bad_req.sig[sp] = bad_req.sig[sp] ^ 0x01u8
+        let _ = try { ap_verify_request(bad_req, ask_pk, dsf_next(mut rng))?; true }
+
+        let bad_grant = grant
+        bad_grant.sig[sp] = bad_grant.sig[sp] ^ 0x01u8
+        let _ = try { ap_verify_grant(bad_grant, app_pk, dsf_arr16(0x01u8), dsf_next(mut rng))?; true }
+
+        let bad_deny = deny
+        bad_deny.sig[sp] = bad_deny.sig[sp] ^ 0x01u8
+        let _ = try { ap_verify_deny(bad_deny, app_pk, dsf_arr16(0x01u8))?; true }
+
+        // Pairing QR binary + URI fuzz.
+        let bq = dsf_fuzz_buf(mut rng, qr_raw.view_of(), i)
+        let _ = try { let _ = pr_qr_decode(bq.view_of())?; true }
+        let su = dsf_mutate_str(mut rng, qr_uri, i % 5u64)
+        let _ = try { let _ = pr_qr_uri_decode(su)?; true }
+    }
+}
+
+test "dsf_approval_single_byte_flip_fails" {
+    let ask_seed = dsf_arr32(0x11u8)
+    let ask_pk = db_crypto.ed25519_public(ask_seed)
+    let app_seed = dsf_arr32(0x22u8)
+    let app_pk = db_crypto.ed25519_public(app_seed)
+    let kem = try { db_crypto.hpke_derive_keypair(dsf_arr32(0x33u8))? } catch { _ => fail SyncError.Crypto }
+    defer db_crypto.wipe_bytes(mut kem.sk)
+
+    let req = CredRequest {
+        version: AP_VERSION,
+        req_id: dsf_arr16(0x01u8),
+        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+        requester_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x55u8) },
+        ask_pk: ask_pk,
+        reply_eph_pk: kem.pk,
+        item_id: Option.Some { value: dsf_arr16(0x09u8) },
+        query: "stripe",
+        reason: "invoice",
+        created_at: 2000u64,
+        expires_at: 2100u64,
+        sig: [0u8; 64],
+    }
+    ap_sign_request(mut req, ask_seed)?
+    let (renc, rct) = ap_seal_request(kem.pk, req, dsf_arr32(0x71u8))?
+    let ropen = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?
+    ap_verify_request(ropen, ask_pk, 2050u64)?
+    assert renc.len() == 32u64 && rct.len() > 16u64
+    for i: u64 in 0..renc.len() {
+        renc[i] = renc[i] ^ 0x01u8
+        assert (try { let _ = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?; true }) is Result.Err
+        renc[i] = renc[i] ^ 0x01u8
+    }
+    for i: u64 in 0..rct.len() {
+        rct[i] = rct[i] ^ 0x01u8
+        assert (try { let _ = ap_open_request(kem.sk, renc.view_of(), rct.view_of())?; true }) is Result.Err
+        rct[i] = rct[i] ^ 0x01u8
+    }
+
+    let grant = CredGrant {
+        version: AP_VERSION,
+        req_id: dsf_arr16(0x01u8),
+        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+        item_id: dsf_arr16(0x09u8),
+        title: "Stripe",
+        fields: [CredGrantField { name: "key", value: [0x73u8, 0x6bu8, 0x5fu8, 0x74u8] }],
+        issued_at: 2010u64,
+        expires_at: 2100u64,
+        sig: [0u8; 64],
+    }
+    defer ap_wipe_grant(mut grant)
+    ap_sign_grant(mut grant, app_seed)?
+    let (genc, gct) = ap_seal_grant(kem.pk, grant, dsf_arr32(0x72u8))?
+    let gopen = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?
+    defer ap_wipe_grant(mut gopen)
+    ap_verify_grant(gopen, app_pk, dsf_arr16(0x01u8), 2050u64)?
+    assert genc.len() == 32u64 && gct.len() > 16u64
+    for i: u64 in 0..genc.len() {
+        genc[i] = genc[i] ^ 0x01u8
+        assert (try { let _ = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?; true }) is Result.Err
+        genc[i] = genc[i] ^ 0x01u8
+    }
+    for i: u64 in 0..gct.len() {
+        gct[i] = gct[i] ^ 0x01u8
+        assert (try { let _ = ap_open_grant(kem.sk, genc.view_of(), gct.view_of())?; true }) is Result.Err
+        gct[i] = gct[i] ^ 0x01u8
+    }
+
+    let deny = CredDeny {
+        version: AP_VERSION,
+        req_id: dsf_arr16(0x01u8),
+        vault_id: db_vault.VaultId { bytes: dsf_arr32(0x44u8) },
+        approver_device_id: db_vault.DeviceId { bytes: dsf_arr32(0x66u8) },
+        reason: "denied",
+        issued_at: 2010u64,
+        sig: [0u8; 64],
+    }
+    ap_sign_deny(mut deny, app_seed)?
+    let (denc, dct) = ap_seal_deny(kem.pk, deny, dsf_arr32(0x73u8))?
+    let dopen = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?
+    ap_verify_deny(dopen, app_pk, dsf_arr16(0x01u8))?
+    assert denc.len() == 32u64 && dct.len() > 16u64
+    for i: u64 in 0..denc.len() {
+        denc[i] = denc[i] ^ 0x01u8
+        assert (try { let _ = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?; true }) is Result.Err
+        denc[i] = denc[i] ^ 0x01u8
+    }
+    for i: u64 in 0..dct.len() {
+        dct[i] = dct[i] ^ 0x01u8
+        assert (try { let _ = ap_open_deny(kem.sk, denc.view_of(), dct.view_of())?; true }) is Result.Err
+        dct[i] = dct[i] ^ 0x01u8
+    }
+}
+
+priv fn dsf_run_rbsr(
+    a: [db_vault.BlobHash],
+    b: [db_vault.BlobHash],
+) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) fails { SyncError } {
+    let a_only: Vec<db_vault.BlobHash> = []
+    let b_only: Vec<db_vault.BlobHash> = []
+    let msg = rbsr_init(a)?
+    let to_b: bool = true
+    let rounds: u64 = 0u64
+    while msg.entries.len() > 0u64 && rounds < 32u64 {
+        rounds += 1u64
+        if to_b {
+            let res = rbsr_step(b, msg, SYNC_MAX_RBSR_RANGES, 64000u64)?
+            assert res.deferred.len() == 0u64
+            for i: u64 in 0..res.peer_missing.len() { dsf_push_unique(mut b_only, res.peer_missing[i]) }
+            for i: u64 in 0..res.we_want.len() { dsf_push_unique(mut a_only, res.we_want[i]) }
+            msg = res.next
+            to_b = false
+        } else {
+            let res = rbsr_step(a, msg, SYNC_MAX_RBSR_RANGES, 64000u64)?
+            assert res.deferred.len() == 0u64
+            for i: u64 in 0..res.peer_missing.len() { dsf_push_unique(mut a_only, res.peer_missing[i]) }
+            for i: u64 in 0..res.we_want.len() { dsf_push_unique(mut b_only, res.we_want[i]) }
+            msg = res.next
+            to_b = true
+        }
+    }
+    assert msg.entries.len() == 0u64
+    dsf_sort_hashes(mut a_only)
+    dsf_sort_hashes(mut b_only)
+    (a_only, b_only)
+}
+
+test "dsf_rbsr_convergence_30_seeds" {
+    for seed: u64 in 0..30u64 {
+        let rng = dsf_rng((seed * 2654435761u64) ^ 0x517c_c1b7_2722_0a95u64)
+        let a: Vec<db_vault.BlobHash> = []
+        let b: Vec<db_vault.BlobHash> = []
+        let base: u64 = seed * 1000u64
+        if seed == 0u64 {
+            // empty vs empty
+            ()
+        } else if seed == 1u64 {
+            for i: u64 in 0..37u64 { b.push(dsf_hash_u64(base + i)?) }
+        } else if seed == 2u64 {
+            for i: u64 in 0..42u64 { a.push(dsf_hash_u64(base + i)?) }
+        } else if seed == 3u64 {
+            for i: u64 in 0..64u64 {
+                let h = dsf_hash_u64(base + i)?
+                a.push(h)
+                b.push(h)
+            }
+        } else if seed == 4u64 {
+            for i: u64 in 0..50u64 { a.push(dsf_hash_u64(base + i)?) }
+            for i: u64 in 50..100u64 { b.push(dsf_hash_u64(base + i)?) }
+        } else {
+            let n_a: u64 = dsf_u64(mut rng, 65u64)
+            let n_b: u64 = dsf_u64(mut rng, 65u64)
+            let max_shared: u64 = if n_a < n_b { n_a } else { n_b }
+            let n_shared: u64 = dsf_u64(mut rng, max_shared + 1u64)
+            let cursor: u64 = 0u64
+            for _: u64 in 0..n_shared {
+                let h = dsf_hash_u64(base + cursor)?
+                cursor += 1u64
+                a.push(h)
+                b.push(h)
+            }
+            for _: u64 in n_shared..n_a {
+                a.push(dsf_hash_u64(base + cursor)?)
+                cursor += 1u64
+            }
+            for _: u64 in n_shared..n_b {
+                b.push(dsf_hash_u64(base + cursor)?)
+                cursor += 1u64
+            }
+        }
+        dsf_sort_hashes(mut a)
+        dsf_sort_hashes(mut b)
+        let (got_a_only, got_b_only) = dsf_run_rbsr(a.view_of(), b.view_of())?
+
+        let want_a_only: Vec<db_vault.BlobHash> = []
+        for i: u64 in 0..a.len() {
+            if !dsf_contains(b.view_of(), a[i]) { want_a_only.push(a[i]) }
+        }
+        let want_b_only: Vec<db_vault.BlobHash> = []
+        for i: u64 in 0..b.len() {
+            if !dsf_contains(a.view_of(), b[i]) { want_b_only.push(b[i]) }
+        }
+        assert dsf_hashes_eq(got_a_only.view_of(), want_a_only.view_of())
+        assert dsf_hashes_eq(got_b_only.view_of(), want_b_only.view_of())
+    }
+}

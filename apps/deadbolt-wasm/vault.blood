@@ -2,12 +2,12 @@
 /// All sensitive buffers are wiped via `defer db_crypto.wipe_bytes` / `zeroize()`.
 namespace deadbolt_wasm;
 
-priv const DBW_SNAP_VERSION: u8 = 1u8
+priv const DBW_SNAP_VERSION: u8 = 2u8
 priv const DBW_SNAP_HDR_LEN: u64 = 121u64
 pub const DBW_MAX_STATE_BLOB_HEX: u64 = 3_500_000u64
 priv const DBW_INIT_RAND_LEN: u64 = 288u64
-priv const DBW_MAX_ITEMS: u64 = 8192u64
-priv const DBW_MAX_TAGS: u64 = 64u64
+pub const DBW_MAX_ITEMS: u64 = 8192u64
+pub const DBW_MAX_TAGS: u64 = 64u64
 priv const DBW_REC_ED_DOMAIN: str = "deadbolt.v1.recovery-root-ed25519"
 priv const DBW_REC_KEM_DOMAIN: str = "deadbolt.v1.recovery-root-kem-sk"
 priv const DBW_REC_NOISE_DOMAIN: str = "deadbolt.v1.recovery-root-noise"
@@ -22,9 +22,12 @@ pub struct DbwItem {
     url: str,
     notes: str,
     tags: Vec<str>,
+    updated_at: u64,
+    deleted: bool,
+    deleted_at: u64,
 }
 
-priv struct DbwSnap {
+pub struct DbwSnap {
     salt: [u8; 16],
     kdf: db_crypto.Argon2Params,
     nonce24: [u8; 24],
@@ -41,7 +44,7 @@ priv struct DbwSnap {
     items: Vec<DbwItem>,
 }
 
-priv fn dbw_wipe_snap(mut s: DbwSnap) {
+pub fn dbw_wipe_snap(mut s: DbwSnap) {
     db_crypto.wipe_bytes(mut s.dev_ed_seed)
     db_crypto.wipe_bytes(mut s.dev_kem_sk)
     db_crypto.wipe_bytes(mut s.dev_noise_sk)
@@ -109,6 +112,9 @@ priv fn dbw_encode_plain(s: DbwSnap) -> std.bytes.Bytes fails { DbwErr } {
     let i: u64 = 0u64
     while i < s.items.len() {
         out.push_bytes(s.items[i].id)
+        dbw_push_u64_le(mut out, s.items[i].updated_at)
+        out.push_byte(if s.items[i].deleted { 1u8 } else { 0u8 })
+        dbw_push_u64_le(mut out, s.items[i].deleted_at)
         dbw_push_lp_str(mut out, s.items[i].template)?
         dbw_push_lp_str(mut out, s.items[i].title)?
         dbw_push_lp_str(mut out, s.items[i].username)?
@@ -162,9 +168,17 @@ priv fn dbw_decode_plain(
     let items: Vec<DbwItem> = Vec.with_capacity<DbwItem>(count)
     let i: u64 = 0u64
     while i < count {
-        if plain.len() - pos < 16u64 { fail .Corrupt }
+        if plain.len() - pos < 33u64 { fail .Corrupt }
         let id = dbw_copy_16(plain, pos)
         pos += 16u64
+        let updated_at: u64 = dbw_read_u64_le(plain, pos)?
+        pos += 8u64
+        let del_b: u8 = plain[pos]
+        pos += 1u64
+        if del_b > 1u8 { fail .Corrupt }
+        let deleted: bool = del_b == 1u8
+        let deleted_at: u64 = dbw_read_u64_le(plain, pos)?
+        pos += 8u64
         let template = dbw_read_lp_str(plain, mut pos)?
         let title = dbw_read_lp_str(plain, mut pos)?
         let username = dbw_read_lp_str(plain, mut pos)?
@@ -182,7 +196,8 @@ priv fn dbw_decode_plain(
         }
         items.push(DbwItem {
             id: id, template: template, title: title, username: username,
-            password: password, url: url, notes: notes, tags: tags,
+            password: password, url: url, notes: notes, tags: tags, updated_at: updated_at,
+            deleted: deleted, deleted_at: deleted_at,
         })
         i += 1u64
     }
@@ -195,7 +210,7 @@ priv fn dbw_decode_plain(
     }
 }
 
-priv fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str fails { DbwErr } {
+pub fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str fails { DbwErr } {
     let hdr = dbw_encode_header(s.salt, s.kdf, nonce24, s.vault_id, s.device_id)
     let max_raw: u64 = DBW_MAX_STATE_BLOB_HEX / 2u64
     let plain = dbw_encode_plain(s)?
@@ -224,17 +239,21 @@ priv fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str 
     hex
 }
 
-priv fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr } {
+pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr } {
     let pw_str = dbw_req_str(req, "password")?
     let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
     defer pw.zeroize()
     if pw.len() == 0u64 { fail .InvalidInput }
     let sk = dbw_hex_32(dbw_trim(dbw_req_str(req, "secret_key")?))?
     defer db_crypto.wipe_bytes(mut sk)
-    let raw_vec = dbw_hex_decode(dbw_trim(dbw_req_str(req, "state_blob")?))?
+    let blob_raw = dbw_req_str(req, "state_blob")?
+    if blob_raw.len() > DBW_MAX_STATE_BLOB_HEX { fail .TooLarge }
+    let raw_vec = dbw_hex_decode(dbw_trim(blob_raw))?
     let raw: [u8] = raw_vec.view_of()
     if raw.len() < DBW_SNAP_HDR_LEN + 4u64 + db_crypto.CMT_OVERHEAD_LEN { fail .Corrupt }
-    if !db_crypto.ct_eq(raw[0u64..4u64], b"DBWS") || raw[4u64] != DBW_SNAP_VERSION { fail .Corrupt }
+    if !db_crypto.ct_eq(raw[0u64..4u64], b"DBWS") { fail .Corrupt }
+    // Clean-sheet alpha: reject non-current snapshot versions without migration shims.
+    if raw[4u64] != DBW_SNAP_VERSION { fail .UnsupportedVersion }
     let salt = dbw_copy_16(raw, 5u64)
     let kdf = db_crypto.Argon2Params {
         mem_kib: dbw_read_u32_le(raw, 21u64)?,
@@ -260,7 +279,7 @@ priv fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr
     (snap, k_unlock)
 }
 
-priv fn dbw_find_item(items: [DbwItem], target: [u8; 16]) -> Option<u64> {
+pub fn dbw_find_item(items: [DbwItem], target: [u8; 16]) -> Option<u64> {
     let i: u64 = 0u64
     while i < items.len() {
         if db_crypto.ct_eq(items[i].id, target) { return Option.Some { value: i } }
@@ -415,22 +434,26 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
     out.push(",\"device_id\":")
     out.push(dbw_jstr(dbw_hex_encode(snap.device_id.bytes)))
     out.push(",\"items\":[")
+    let emitted: u64 = 0u64
     let i: u64 = 0u64
     while i < snap.items.len() {
-        if i > 0u64 { out.push(",") }
-        out.push("{\"id\":")
-        out.push(dbw_jstr(dbw_hex_encode(snap.items[i].id)))
-        out.push(",\"title\":")
-        out.push(dbw_jstr(snap.items[i].title))
-        out.push(",\"username\":")
-        out.push(dbw_jstr(snap.items[i].username))
-        out.push(",\"url\":")
-        out.push(dbw_jstr(snap.items[i].url))
-        out.push(",\"tags\":")
-        dbw_jpush_str_arr(mut out, snap.items[i].tags.view_of())
-        out.push(",\"template\":")
-        out.push(dbw_jstr(snap.items[i].template))
-        out.push("}")
+        if !snap.items[i].deleted {
+            if emitted > 0u64 { out.push(",") }
+            out.push("{\"id\":")
+            out.push(dbw_jstr(dbw_hex_encode(snap.items[i].id)))
+            out.push(",\"title\":")
+            out.push(dbw_jstr(snap.items[i].title))
+            out.push(",\"username\":")
+            out.push(dbw_jstr(snap.items[i].username))
+            out.push(",\"url\":")
+            out.push(dbw_jstr(snap.items[i].url))
+            out.push(",\"tags\":")
+            dbw_jpush_str_arr(mut out, snap.items[i].tags.view_of())
+            out.push(",\"template\":")
+            out.push(dbw_jstr(snap.items[i].template))
+            out.push("}")
+            emitted += 1u64
+        }
         i += 1u64
     }
     out.push("]")
@@ -461,6 +484,7 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
     let url = dbw_opt_str_or(req, "url", "")?
     let notes = dbw_opt_str_or(req, "notes", "")?
     let template = dbw_opt_str_or(req, "template", "login")?
+    let updated_at: u64 = dbw_opt_u64(req, "updated_at", 0u64)?
     let tags: Vec<str> = match dbw_opt_str_arr(req, "tags")? {
         .Some { value } => value,
         .None => [],
@@ -474,7 +498,8 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
     if dbw_find_item(snap.items.view_of(), item_id) is .Some { .. } { fail .Duplicate }
     snap.items.push(DbwItem {
         id: item_id, template: template, title: title, username: username,
-        password: password_val, url: url, notes: notes, tags: tags,
+        password: password_val, url: url, notes: notes, tags: tags, updated_at: updated_at,
+        deleted: false, deleted_at: 0u64,
     })
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
@@ -490,6 +515,7 @@ pub fn dbw_op_vault_get(req: std.json.Value) -> str fails { DbwErr } {
     defer db_crypto.wipe_bytes(mut k_unlock)
     defer dbw_wipe_snap(mut snap)
     let .Some { value: idx } = dbw_find_item(snap.items.view_of(), item_id) else { fail .NotFound }
+    if snap.items[idx].deleted { fail .NotFound }
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(snap.items[idx].id)))
     out.push(",\"title\":")
@@ -519,6 +545,8 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     let new_notes = dbw_opt_str(req, "notes")?
     let new_tpl = dbw_opt_str(req, "template")?
     let new_tags = dbw_opt_str_arr(req, "tags")?
+    let has_updated: bool = dbw_get_opt(req, "updated_at") is .Some { .. }
+    let new_updated: u64 = dbw_opt_u64(req, "updated_at", 0u64)?
     if new_title is .Some { value: t } && dbw_trim(t).len() == 0u64 { fail .InvalidInput }
     if new_tags is .Some { value: ts } && ts.len() > DBW_MAX_TAGS { fail .TooLarge }
     let (snap, k_unlock) = dbw_open_snap(req)?
@@ -526,6 +554,7 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     defer dbw_wipe_snap(mut snap)
     if db_crypto.ct_eq(snap.nonce24, nonce24) { fail .InvalidInput }
     let .Some { value: idx } = dbw_find_item(snap.items.view_of(), item_id) else { fail .NotFound }
+    if snap.items[idx].deleted { fail .NotFound }
     if new_title is .Some { value: v } { snap.items[idx].title = v }
     if new_user is .Some { value: v } { snap.items[idx].username = v }
     if new_pw is .Some { value: v } { snap.items[idx].password = v }
@@ -533,6 +562,7 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     if new_notes is .Some { value: v } { snap.items[idx].notes = v }
     if new_tpl is .Some { value: v } { snap.items[idx].template = v }
     if new_tags is .Some { value: v } { snap.items[idx].tags = v }
+    if has_updated { snap.items[idx].updated_at = new_updated }
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
@@ -544,30 +574,26 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
 pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
+    let has_now: bool = dbw_get_opt(req, "now_secs") is .Some { .. }
+    let now_secs: u64 = if has_now { dbw_req_u64(req, "now_secs")? } else { 0u64 }
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
     defer dbw_wipe_snap(mut snap)
     if db_crypto.ct_eq(snap.nonce24, nonce24) { fail .InvalidInput }
     let .Some { value: idx } = dbw_find_item(snap.items.view_of(), item_id) else { fail .NotFound }
-    let kept: Vec<DbwItem> = Vec.with_capacity<DbwItem>(snap.items.len() - 1u64)
-    let i: u64 = 0u64
-    while i < snap.items.len() {
-        if i != idx {
-            let cur = DbwItem {
-                id: snap.items[i].id,
-                template: snap.items[i].template.clone(),
-                title: snap.items[i].title.clone(),
-                username: snap.items[i].username.clone(),
-                password: snap.items[i].password.clone(),
-                url: snap.items[i].url.clone(),
-                notes: snap.items[i].notes.clone(),
-                tags: snap.items[i].tags.clone(),
-            }
-            kept.push(cur)
-        }
-        i += 1u64
-    }
-    snap.items = kept
+    if snap.items[idx].deleted { fail .NotFound }
+    let cur_u: u64 = snap.items[idx].updated_at
+    let next_ts: u64 = if cur_u == 18_446_744_073_709_551_615u64 { cur_u } else { cur_u + 1u64 }
+    let deleted_at: u64 = if has_now { now_secs } else { next_ts }
+    snap.items[idx].deleted = true
+    snap.items[idx].deleted_at = deleted_at
+    snap.items[idx].updated_at = if deleted_at > next_ts { deleted_at } else { next_ts }
+    snap.items[idx].title = ""
+    snap.items[idx].username = ""
+    snap.items[idx].password = ""
+    snap.items[idx].url = ""
+    snap.items[idx].notes = ""
+    snap.items[idx].tags = []
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))

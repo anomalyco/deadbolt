@@ -715,7 +715,7 @@ test "w2d_recover_fork_fails_and_ignores_bogus" {
             let ns_p = db_crypto.x25519_public(ns_s)
             let did = db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_p, km_p, ns_p)?
             let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(u_f.manifest.members.len() + 1u64)
-            for mi in 0..u_f.manifest.members.len() { members.push(u_f.manifest.members[mi]) }
+            for mi in 0..u_f.manifest.members.len() { members.push(u_f.manifest.members[mi].clone()) }
             members.push(db_vault.DeviceRecord {
                 device_id: did, role: db_vault.MemberRole.Member, ed_pk: ed_p, kem_lr_pk: km_p, noise_pk: ns_p, active: true,
             })

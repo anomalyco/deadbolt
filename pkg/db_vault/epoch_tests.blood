@@ -309,11 +309,11 @@ test "ep_verify_rejects_version_and_parent_rules" {
     let vid = ep_vault(0x01)
     let root_id = ep_device(0x10)
     let root = ep_member(root_id, MemberRole.RecoveryRoot, 0x10, true)
-    let base = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let base = ep_manifest(vid, 0u64, [], [root.clone()], [], root_id)
     base.version = 2u8
     assert ep_verify_eq(base, VaultError.BadVersion)
 
-    let with_parent = ep_manifest(vid, 0u64, [ep_epoch(0x01)], [root], [], root_id)
+    let with_parent = ep_manifest(vid, 0u64, [ep_epoch(0x01)], [root.clone()], [], root_id)
     assert ep_verify_eq(with_parent, VaultError.InvalidFormat)
 
     let no_parent = ep_manifest(vid, 1u64, [], [root], [], root_id)
@@ -327,28 +327,28 @@ test "ep_verify_rejects_unsorted_or_duplicate_lists" {
     let rec1 = ep_member(id1, MemberRole.RecoveryRoot, 0x10, true)
     let rec2 = ep_member(id2, MemberRole.RecoveryRoot, 0x20, true)
 
-    let bad_parents = ep_manifest(vid, 1u64, [ep_epoch(0x02), ep_epoch(0x01)], [rec1], [], id1)
+    let bad_parents = ep_manifest(vid, 1u64, [ep_epoch(0x02), ep_epoch(0x01)], [rec1.clone()], [], id1)
     assert ep_verify_eq(bad_parents, VaultError.InvalidFormat)
 
-    let dup_parents = ep_manifest(vid, 1u64, [ep_epoch(0x01), ep_epoch(0x01)], [rec1], [], id1)
+    let dup_parents = ep_manifest(vid, 1u64, [ep_epoch(0x01), ep_epoch(0x01)], [rec1.clone()], [], id1)
     assert ep_verify_eq(dup_parents, VaultError.InvalidFormat)
 
-    let bad_members = ep_manifest(vid, 0u64, [], [rec2, rec1], [], id2)
+    let bad_members = ep_manifest(vid, 0u64, [], [rec2, rec1.clone()], [], id2)
     assert ep_verify_eq(bad_members, VaultError.InvalidFormat)
 
-    let dup_members = ep_manifest(vid, 0u64, [], [rec1, rec1], [], id1)
+    let dup_members = ep_manifest(vid, 0u64, [], [rec1.clone(), rec1.clone()], [], id1)
     assert ep_verify_eq(dup_members, VaultError.InvalidFormat)
 
     let w_hi = ep_empty_wrapped(id2, 1u64)
     let w_lo = ep_empty_wrapped(id1, 1u64)
-    let bad_wrapped = ep_manifest(vid, 0u64, [], [rec1], [w_hi, w_lo], id1)
+    let bad_wrapped = ep_manifest(vid, 0u64, [], [rec1.clone()], [w_hi, w_lo], id1)
     assert ep_verify_eq(bad_wrapped, VaultError.InvalidFormat)
 
     let dup_wrapped = ep_manifest(
         vid,
         0u64,
         [],
-        [rec1],
+        [rec1.clone()],
         [ep_empty_wrapped(id1, 0u64), ep_empty_wrapped(id1, 0u64)],
         id1,
     )
@@ -403,12 +403,12 @@ test "ep_verify_rejects_tampered_manifest_and_signature" {
     let root = ep_member(root_id, MemberRole.RecoveryRoot, 0x10, true)
     let bad_sig = VaultError.Crypto { err: db_crypto.CryptoError.BadSignature }
 
-    let m1 = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let m1 = ep_manifest(vid, 0u64, [], [root.clone()], [], root_id)
     epoch_sign(mut m1, seed_root)?
     m1.vault_id = ep_vault(0x02)
     assert ep_verify_eq(m1, bad_sig)
 
-    let m2 = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let m2 = ep_manifest(vid, 0u64, [], [root.clone()], [], root_id)
     epoch_sign(mut m2, seed_root)?
     m2.sig[0] = m2.sig[0] ^ 0x01u8
     assert ep_verify_eq(m2, bad_sig)
@@ -605,7 +605,7 @@ priv fn ep_derived_member(seed: u8, role: MemberRole, active: bool) -> DeviceRec
 }
 
 priv fn ep_sorted_pair(a: DeviceRecord, b: DeviceRecord) -> Vec<DeviceRecord> {
-    if ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes) <= 0 { [a, b] } else { [b, a] }
+    if ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes) <= 0 { [a.clone(), b.clone()] } else { [b.clone(), a.clone()] }
 }
 
 priv fn ep_genesis_err(m: EpochManifest, recovery_pk: [u8; 32], want: VaultError) -> bool {
@@ -624,7 +624,7 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
     let k0 = ep_fill32(0xb0)
     let cmt0 = epoch_key_commitment(k0)?
 
-    let genesis = ep_manifest_full(vid, gnonce, 0u64, [], [root], cmt0, [], root.device_id)
+    let genesis = ep_manifest_full(vid, gnonce, 0u64, [], [root.clone()], cmt0, [], root.device_id)
     epoch_sign(mut genesis, root_seed)?
     epoch_verify_genesis(genesis, root.ed_pk)?
 
@@ -632,13 +632,14 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
     let atk_seed = ep_fill32(0x99)
     let atk_admin = ep_derived_member(0x99, MemberRole.Admin, true)?
     let atk_vid = vault_id_from_recovery(atk_admin.ed_pk, gnonce)?
-    let fake_gen1 = ep_manifest_full(atk_vid, gnonce, 0u64, [], [atk_admin], cmt0, [], atk_admin.device_id)
+    let fake_gen1 = ep_manifest_full(atk_vid, gnonce, 0u64, [], [atk_admin.clone()], cmt0, [], atk_admin.device_id)
     epoch_sign(mut fake_gen1, atk_seed)?
     assert ep_genesis_err(fake_gen1, root.ed_pk, VaultError.Unauthorized)
     assert ep_genesis_err(fake_gen1, atk_admin.ed_pk, VaultError.Unauthorized)
 
     let atk_root = ep_derived_member(0x99, MemberRole.RecoveryRoot, true)?
-    let fake_gen2 = ep_manifest_full(vid, gnonce, 0u64, [], [atk_root], cmt0, [], atk_root.device_id)
+    let atk_root_id = atk_root.device_id
+    let fake_gen2 = ep_manifest_full(vid, gnonce, 0u64, [], [atk_root], cmt0, [], atk_root_id)
     epoch_sign(mut fake_gen2, atk_seed)?
     assert ep_genesis_err(fake_gen2, root.ed_pk, VaultError.Unauthorized)
 
@@ -651,7 +652,8 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
         noise_pk: root.noise_pk,
         active: true,
     }
-    let bad_gen = ep_manifest_full(vid, gnonce, 0u64, [], [bad_root], cmt0, [], bad_root.device_id)
+    let bad_root_id = bad_root.device_id
+    let bad_gen = ep_manifest_full(vid, gnonce, 0u64, [], [bad_root], cmt0, [], bad_root_id)
     epoch_sign(mut bad_gen, root_seed)?
     assert ep_genesis_err(bad_gen, root.ed_pk, VaultError.InvalidFormat)
 
@@ -664,7 +666,7 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
 
     // Self-authorizing attacker (not in parent.members, lists self as Admin) rejected!
     let c1_id = epoch_id(child1)?
-    let evil_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], [atk_admin], cmt0, [], atk_admin.device_id)
+    let evil_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], [atk_admin.clone()], cmt0, [], atk_admin.device_id)
     epoch_sign(mut evil_child, atk_seed)?
     assert ep_child_err(evil_child, child1, VaultError.Unauthorized)
 
@@ -725,7 +727,8 @@ test "ep_unwrap_key_verified_rejects_split_key_wrap" {
     let k_evil = ep_fill32(0x72)
     let cmt = epoch_key_commitment(k_good)?
 
-    let m = ep_manifest_full(vid, gnonce, 0u64, [], [root], cmt, [], root.device_id)
+    let root_id = root.device_id
+    let m = ep_manifest_full(vid, gnonce, 0u64, [], [root], cmt, [], root_id)
     let eid = epoch_id(m)?
     let w_a = epoch_wrap_key_x25519(vid, eid, ep_device(0x01), 1u64, pk_a, k_good, ep_fill32(0x81))?
     let w_b = epoch_wrap_key_x25519(vid, eid, ep_device(0x02), 1u64, pk_b, k_evil, ep_fill32(0x82))?

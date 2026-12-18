@@ -43,7 +43,6 @@ pub struct PackOverviewSet {
     overviews: Vec<PackOverview>,
 }
 
-@derive(Copy)
 priv struct PkHeader {
     version: u8,
     vault_id: db_vault.VaultId,

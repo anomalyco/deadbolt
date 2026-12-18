@@ -457,3 +457,31 @@ textarea {
   font-size: 10.5px;
   margin-bottom: 2px;
 }
+
+.totp-group {
+  gap: 8px;
+}
+
+.totp-code {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--accent-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.totp-rem {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.totp-rem.totp-low {
+  color: var(--warn);
+  border-color: rgba(255, 176, 32, 0.35);
+  background: rgba(255, 176, 32, 0.08);
+}
