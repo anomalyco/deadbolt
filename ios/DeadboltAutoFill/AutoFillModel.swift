@@ -100,6 +100,8 @@ final class AutoFillModel {
             case .cancelled:
                 phase = .locked
                 finish(.cancel(.userCanceled))
+            case .notInteractive:
+                phase = .locked
             case .unavailable(let message):
                 clearSensitiveState()
                 phase = .unavailable(message)

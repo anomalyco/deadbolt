@@ -23,7 +23,6 @@ struct AutoFillPickerView: View {
         // The extension has no asset catalog, so no AccentColor: the app's
         // monochrome accent is the primary color.
         .tint(.primary)
-        .task { await model.unlock() }
     }
 
     @ViewBuilder private var content: some View {
