@@ -85,7 +85,7 @@ priv fn w3ct_init_vault_for(
 
 priv fn w3ct_setup_four(
     prefix: str,
-) -> [u8; 32] needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.r#test.MemStdioTape } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
+) -> [u8; 32] needs { std.r#test.MemEnvTape, std.sys.Fs, std.r#test.MemStdioTape } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
     let rec_entropy: [u8; 24] = [0x10u8; 24]
     let rec_seed = db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, rec_entropy)?
     let rec_kem_sk = db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, rec_entropy)?

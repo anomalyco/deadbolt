@@ -661,7 +661,7 @@ pub fn po_pair_host(
     relay_hint: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     if relay_hint.len() > db_sync.PAIR_MAX_RELAY_HINT_LEN { fail .Usage }
     let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(Option.None, "DEADBOLT_PASSWORD")?)
@@ -727,7 +727,7 @@ pub fn po_pair_join(
     peer_str: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is Option.Some { .. } { fail .Exists }
     let qr = try { db_sync.pr_qr_uri_decode(uri)? } catch { err => fail po_map_sync(err) }
@@ -763,14 +763,14 @@ pub fn po_pair_join(
 pub fn po_parse_pair_host(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let c = po_parse_host_config(args, vault_in)?
     po_pair_host(c.vault, c.listen, c.relay_hint, c.auto_yes, c.timeout_ms)?
 }
 pub fn po_parse_pair_join(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let c = po_parse_join_config(args, vault_in)?
     po_pair_join(c.vault, c.uri, c.peer, c.auto_yes, c.timeout_ms)?
 }

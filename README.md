@@ -84,13 +84,16 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 ./.build/deadbolt sync --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-relay IP:PORT] [--relay-only] [--peer-pk HEX] [--timeout-ms MS]
 # --node-pk <64-hex> (printed by `deadbolt node`) is required; unpinned sync is rejected
 ./.build/deadbolt sync --vault ./my-vault --node 127.0.0.1:<port> --node-pk <64-hex> [--timeout-ms MS]
+
+# Zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (stdio)
+./.build/deadbolt mcp --vault ./my-vault [--peer-id <64-hex>]
 ```
 
 > **Note on `recover`:** `recover` performs **device-loss re-enrollment**, not compromise revocation. It reuses `k_epoch` so historical items stay readable without re-encryption, and prior devices remain `active: true`. After `recover`, update `DEADBOLT_PASSWORD` and `DEADBOLT_SECRET_KEY` to the new credentials printed for the enrolled device.
 
 > **Note on `edit`:** `edit` refuses to silently overwrite a field with unresolved concurrent MVR sibling values unless `--resolve` is passed, and never reads ambient `DEADBOLT_ITEM_PASSWORD` unless `--password-env` is explicitly given.
 
-**Commands (16):** `init`, `status`, `verify`, `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`), `relay` / `node`, `listen` / `sync`.
+**Commands (17):** `init`, `status`, `verify`, `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`), `relay` / `node`, `listen` / `sync`, `mcp`.
 **Utility commands:** `selftest`, `bench-argon2`, `version`, `help`.
 **Environment variables:** `DEADBOLT_VAULT`, `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, and `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed).
 
@@ -114,7 +117,7 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 - **Implemented (`0.0.0-v1`):** **100% pure Blood**, **0 C FFI**, and **0 `unsafe`** across all core packages and the CLI binary (`pkg/db_*` and `pkg/tls` are strictly `caps: []` except `pkg/db_store` `[.Fs]`). Covers RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) key ring, pack-aware replay with `compact`, offline `RS(24,20)` `recover`, `Noise_XXpsk0` device pairing (`pair host|join`), `devices`, `revoke` with rotated epochs and persisted `handoffs.dbv` (served direct-only over UDP `HandoffReq`/`HandoffResp`), direct UDP + blind-node sync, pure-Blood TLS 1.3 + RFC 6455 WebSocket relay (`relay --ws-listen`, `listen --relay`, `sync --relay [--relay-only]`), and the standalone `relay-cf/` Worker.
 - **Not yet wired / upstream stdlib asks:**
-  - Background daemon / MCP server and hardware-gated unlock are deferred beyond the CLI v1 binary.
+  - Background daemon and hardware-gated unlock are deferred beyond the CLI v1 binary (stdio `mcp` capability broker is wired).
   - Automatic zero-relay LAN mDNS discovery and IPv6 endpoints await upstream Blood stdlib networking primitives: `local_addrs`, `join_multicast_v4`, and `AF_INET6`. Explicit `--peer`, `--relay`, and `--node` over IPv4 work today.
 - **Pending v1 scope decisions** (tracked in `docs/ARCHITECTURE.md` §6):
   1. Gating external vaults on hybrid `X-Wing` (`kem_id=0x01`) vs. internal-only dogfooding on `X25519` (`kem_id=0x00`) (current CLI wraps epoch keys with `kem_id=0x00`).
