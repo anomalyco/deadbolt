@@ -32,36 +32,13 @@ jobs:
   blood-linux:
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: ${{ secrets.BLOOD_PRIVATE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Require BLOOD_PRIVATE_TOKEN
-        run: |
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::BLOOD_PRIVATE_TOKEN secret is required to fetch blood-private"
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
 
-      - name: Install pinned Blood compiler (Linux)
-        run: |
-          set -euo pipefail
-          source scripts/blood-rev
-          mkdir -p "$RUNNER_TEMP/blood-dl" "$RUNNER_TEMP/blood"
-          ASSET="blood-${BLOOD_TAG#v}-linux-x86_64.tar.gz"
-          gh release download "$BLOOD_TAG" -R "$BLOOD_REPO" -p "$ASSET" -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood-dl"
-          (cd "$RUNNER_TEMP/blood-dl" && grep "$ASSET" SHA256SUMS.txt | sha256sum -c -)
-          tar -xzf "$RUNNER_TEMP/blood-dl/$ASSET" -C "$RUNNER_TEMP/blood"
-          BLOOD_BIN="$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -n 1)"
-          if [ -z "$BLOOD_BIN" ]; then
-            echo "::error::blood binary not found in release archive"
-            exit 1
-          fi
-          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
-
-      - name: Sync pkg/tls and UI sources (required by workspace.blood)
-        run: bash scripts/sync-blood.sh --all
+      - name: Install pinned Blood toolchain (Linux)
+        run: bash scripts/install-toolchain.sh --all >> "$GITHUB_PATH"
 
       - name: Typecheck
         run: blood --no-color check --all-errors
@@ -105,35 +82,12 @@ jobs:
   blood-macos-ui:
     runs-on: macos-15
     env:
-      GH_TOKEN: ${{ secrets.BLOOD_PRIVATE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Require BLOOD_PRIVATE_TOKEN
-        run: |
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::BLOOD_PRIVATE_TOKEN secret is required to fetch blood-private"
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
 
-      - name: Install pinned Blood compiler (macOS)
-        run: |
-          set -euo pipefail
-          source scripts/blood-rev
-          mkdir -p "$RUNNER_TEMP/blood-dl" "$RUNNER_TEMP/blood"
-          ASSET="blood-${BLOOD_TAG#v}-macos-arm64.tar.gz"
-          gh release download "$BLOOD_TAG" -R "$BLOOD_REPO" -p "$ASSET" -p SHA256SUMS.txt -D "$RUNNER_TEMP/blood-dl"
-          (cd "$RUNNER_TEMP/blood-dl" && grep "$ASSET" SHA256SUMS.txt | shasum -a 256 -c -)
-          tar -xzf "$RUNNER_TEMP/blood-dl/$ASSET" -C "$RUNNER_TEMP/blood"
-          BLOOD_BIN="$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -n 1)"
-          if [ -z "$BLOOD_BIN" ]; then
-            echo "::error::blood binary not found in release archive"
-            exit 1
-          fi
-          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
-
-      - name: Sync pkg/tls and UI packages
-        run: bash scripts/sync-blood.sh --all
+      - name: Install pinned Blood toolchain (macOS)
+        run: bash scripts/install-toolchain.sh --all >> "$GITHUB_PATH"
 
       - name: Typecheck
         run: blood --no-color check --all-errors

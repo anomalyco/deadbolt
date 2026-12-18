@@ -1,3 +1,11 @@
 BLOOD_REPO=anomalyco/blood-private
 BLOOD_TAG=v0.0.7
 BLOOD_REV=e8d2c6943be3812f7b2d6a7683fdb26e936c73e4
+
+# CI mirror of the above in this repo's releases (scripts/install-toolchain.sh).
+# Refresh with scripts/mirror-toolchain.sh whenever BLOOD_TAG/BLOOD_REV change.
+TOOLCHAIN_TAG=toolchain-v0.0.7-e8d2c694
+TOOLCHAIN_PKGS=blood-pkgs-0.0.7-e8d2c694.tar.gz
+TOOLCHAIN_PKGS_SHA256=0adc9bd3b711e1d49a7359a813ebac0eac7e25e16751dcedd076a54e173361ef
+TOOLCHAIN_LINUX_X86_64_SHA256=e82764f92801b0aeb9bc9875ddead68fc035f9b451b0d5cfd1eb24e4f42322ff
+TOOLCHAIN_MACOS_ARM64_SHA256=d0ffed16d9cf3c70dc0f4e623f1734d19d897d722aeeef642fc1832b3bd5758c
