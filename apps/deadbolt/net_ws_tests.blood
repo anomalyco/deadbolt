@@ -308,7 +308,7 @@ priv const nws_t_KEY: str = "fe342124635834258ddf04d2975d9b352672b8546cfa440f384
 
 priv fn nws_t_hexed(s: str) -> Vec<u8> { std.text.from_hex(s) ?? [] }
 
-priv fn nws_t_tls_hs(mut fd: std.os.Fd) -> tls.TlsSession needs { std.sys.Net } fails { CliError } {
+priv fn nws_t_tls_hs(mut fd: std.os.Fd, mut rx: std.bytes.Bytes) -> tls.TlsSession needs { std.sys.Net } fails { CliError } {
     let leaf: Vec<u8> = nws_t_hexed(nws_t_LEAF)
     let kb: Vec<u8> = nws_t_hexed(nws_t_KEY)
     let key = tls.ServerKey.ed25519(hx_copy_32(kb.view_of(), 0u64))
@@ -319,7 +319,6 @@ priv fn nws_t_tls_hs(mut fd: std.os.Fd) -> tls.TlsSession needs { std.sys.Net } 
     let srv: tls.TlsServer = try { tls.TlsServer.from_config(cfg)? } catch { _ => fail .Net }
     let hs0 = srv.handshake([0x5au8; 32])
     srv.close()
-    let rx = std.bytes.Bytes.new()
     let tx = std.bytes.Bytes.new()
     loop (cur: tls.ServerHandshake = hs0) {
         let p: Result<tls.ServerProgress, tls.TlsError> = try { Result.Ok { value: cur.step(mut rx, mut tx)? } } catch { err => Result.Err { error: err } }
@@ -434,8 +433,8 @@ priv fn nws_t_tls_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock
         let srv_fd: std.os.Fd = nws_t_accept(listener)?
         defer std.sys.Net.close_quiet(move srv_fd)
         try { std.sys.Net.set_nonblocking(srv_fd, false)? } catch { _ => fail CliError.Net }
-        let s: tls.TlsSession = nws_t_tls_hs(mut srv_fd)?
         let raw = std.bytes.Bytes.new()
+        let s: tls.TlsSession = nws_t_tls_hs(mut srv_fd, mut raw)?
         let ok: bool = nws_t_tls_serve_ws(mut srv_fd, move s, mut raw)?
         Result.Ok { value: ok }
     } catch {
