@@ -1,4 +1,31 @@
 Workspace {
-    members: ["pkg/tls", "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_mesh", "pkg/db_broker", "apps/deadbolt"]
-    default: ["pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_mesh", "pkg/db_broker", "apps/deadbolt"]
+    members: [
+        "pkg/tls",
+        "pkg/abi",
+        "pkg/ui_authority",
+        "pkg/ui_doc",
+        "pkg/ui_handoff",
+        "pkg/ui_render_plan",
+        "pkg/ui",
+        "pkg/ui_kit",
+        "pkg/db_crypto",
+        "pkg/db_vault",
+        "pkg/db_store",
+        "pkg/db_sync",
+        "pkg/db_mesh",
+        "pkg/db_broker",
+        "apps/deadbolt",
+        "apps/deadbolt-wasm",
+        "apps/deadbolt-ui"
+    ]
+    default: [
+        "pkg/db_crypto",
+        "pkg/db_vault",
+        "pkg/db_store",
+        "pkg/db_sync",
+        "pkg/db_mesh",
+        "pkg/db_broker",
+        "apps/deadbolt",
+        "apps/deadbolt-wasm"
+    ]
 }

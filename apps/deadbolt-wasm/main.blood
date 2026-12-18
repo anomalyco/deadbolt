@@ -1,0 +1,85 @@
+/// Exported WASM entrypoint for `deadbolt_wasm` (`caps: []`, zero `unsafe`).
+namespace deadbolt_wasm;
+
+pub fn main() -> i32 { 0i32 }
+
+priv fn dbw_dispatch_json(req: std.json.Value) -> str fails { DbwErr } {
+    let op = dbw_req_str(req, "op")?
+    if op == "version" { return dbw_op_version() }
+    if op == "selftest" { return dbw_op_selftest()? }
+    if op == "templates_list" { return dbw_op_templates_list() }
+    if op == "blake3" { return dbw_op_blake3(req)? }
+    if op == "qr_parse" { return dbw_op_qr_parse(req)? }
+    if op == "qr_encode" { return dbw_op_qr_encode(req)? }
+    if op == "sas_code" { return dbw_op_sas_code(req)? }
+    if op == "sync_derive_route" { return dbw_op_sync_derive_route(req)? }
+    if op == "rbsr_init" { return dbw_op_rbsr_init(req)? }
+    if op == "rbsr_step" { return dbw_op_rbsr_step(req)? }
+    if op == "approval_match" { return dbw_op_approval_match(req)? }
+    if op == "ws_throttle_decode" { return dbw_op_ws_throttle_decode(req)? }
+    if op == "vault_init" { return dbw_op_vault_init(req)? }
+    if op == "vault_unlock_list" { return dbw_op_vault_unlock_list(req)? }
+    if op == "vault_route" { return dbw_op_vault_route(req)? }
+    if op == "vault_add" { return dbw_op_vault_add(req)? }
+    if op == "vault_get" { return dbw_op_vault_get(req)? }
+    if op == "vault_edit" { return dbw_op_vault_edit(req)? }
+    if op == "vault_delete" { return dbw_op_vault_delete(req)? }
+    if op == "vault_recover_verify" { return dbw_op_vault_recover_verify(req)? }
+    fail .UnknownOp
+}
+
+pub fn dbw_handle_bytes(req: [u8]) -> str {
+    if req.len() > DBW_MAX_REQ_BYTES {
+        return dbw_err_json(dbw_err_msg(DbwErr.TooLarge))
+    }
+    let parsed: std.json.Value = match try { std.json.decode_value_bytes(req, DBW_MAX_JSON_DEPTH)? } {
+        .Ok(v) => v,
+        .Err(_) => return dbw_err_json("invalid json"),
+    }
+    if !dbw_root_obj_ok(parsed) {
+        return dbw_err_json("invalid json object or duplicate key")
+    }
+    match try { dbw_dispatch_json(parsed)? } {
+        .Ok(res) => res,
+        .Err(err) => dbw_err_json(dbw_err_msg(err)),
+    }
+}
+
+pub fn dbw_selftest_impl() -> i32 {
+    match try { dbw_run_selftest()? } {
+        .Ok(_) => DBW_OK,
+        .Err(_) => 1i32,
+    }
+}
+
+pub fn dbw_call_impl(req: [u8], mut out: [u8], mut written: u64) -> i32 {
+    let res_str = dbw_handle_bytes(req)
+    let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(res_str))
+    defer raw.zeroize()
+    let need: u64 = raw.len()
+    written = need
+    if out.len() < need {
+        return DBW_BUFFER_TOO_SMALL
+    }
+    let rv: [u8] = raw.view_of()
+    let i: u64 = 0u64
+    while i < need {
+        out[i] = rv[i]
+        i += 1u64
+    }
+    DBW_OK
+}
+
+/// Runs BLAKE3, Ed25519, X25519, CMT-4, Argon2id (32 KiB smoke), Padme, and RS(24,20).
+/// Returns 0 on success, non-zero on failure.
+@export("dbw_selftest")
+pub fn dbw_selftest() -> i32 {
+    dbw_selftest_impl()
+}
+
+/// Retry-safe JSON-in / JSON-out dispatcher.
+/// Returns 0 on success; sets `written` and returns 2 (`BUFFER_TOO_SMALL`) if `out` is too short.
+@export("dbw_call")
+pub fn dbw_call(req: [u8], mut out: [u8], mut written: u64) -> i32 {
+    dbw_call_impl(req, mut out, mut written)
+}

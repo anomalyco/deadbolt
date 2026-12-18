@@ -1,0 +1,529 @@
+/// Obsidian `#04 Soft Flare` view tree for `deadbolt_ui` on `ui.slab` (prefix `dui_`).
+/// Strict LIFO `v.end(move g)` on every `linear struct Group`; zero sparkle icons.
+namespace deadbolt_ui;
+
+priv const DUI_MASK: str = "••••••••••••"
+
+priv fn dui_accent() -> ui.Color { ui.Color.srgb(255u8, 90u8, 54u8, 1.0) }
+priv fn dui_accent_soft() -> ui.Color { ui.Color.srgb(255u8, 122u8, 69u8, 1.0) }
+priv fn dui_accent_tint() -> ui.Color { ui.Color.srgb(255u8, 90u8, 54u8, 0.16) }
+priv fn dui_border() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.08) }
+priv fn dui_warn_bg() -> ui.Color { ui.Color.srgb(224u8, 174u8, 87u8, 0.16) }
+priv fn dui_ok_bg() -> ui.Color { ui.Color.srgb(124u8, 205u8, 142u8, 0.16) }
+priv fn dui_danger_bg() -> ui.Color { ui.Color.srgb(251u8, 152u8, 144u8, 0.16) }
+priv fn dui_white() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+
+priv fn dui_switch_palette() -> ui_kit.SwitchPalette {
+    ui_kit.SwitchPalette { on: dui_accent(), off: ui.Color.srgb(115u8, 120u8, 127u8, 0.42), thumb: dui_white() }
+}
+
+// --- field & control message adapters ---
+
+priv fn dui_on_pw(move c: ui.FieldChange) -> Msg { Msg.PwChanged { change: move c } }
+priv fn dui_on_sk(move c: ui.FieldChange) -> Msg { Msg.SkChanged { change: move c } }
+priv fn dui_on_search(move c: ui.FieldChange) -> Msg { Msg.SearchChanged { change: move c } }
+priv fn dui_on_new_title(move c: ui.FieldChange) -> Msg { Msg.NewTitleChanged { change: move c } }
+priv fn dui_on_new_user(move c: ui.FieldChange) -> Msg { Msg.NewUserChanged { change: move c } }
+priv fn dui_on_new_pass(move c: ui.FieldChange) -> Msg { Msg.NewPassChanged { change: move c } }
+priv fn dui_on_new_url(move c: ui.FieldChange) -> Msg { Msg.NewUrlChanged { change: move c } }
+priv fn dui_on_pair_seg(ix: u64) -> Msg { Msg.SetPairMode { code: ix == 1u64 } }
+
+// --- vector bolt emblem (no sparkle icons) ---
+
+priv fn dui_paint_mark(_tag: u8, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
+    let ctr = ui.canvas.Pt.new(22.0, 22.0)
+    c.ring(ctr, 17.0, 0.0, 6.283, 1.0, ui.canvas.StrokeStyle { width: 2.5, ink: dui_accent(), caps: ui.CAP_ROUND })
+    c.ring(ctr, 9.0, -2.2, 2.2, 1.0, ui.canvas.StrokeStyle { width: 2.0, ink: dui_accent_soft(), caps: ui.CAP_ROUND })
+    let bolt = ui.canvas.StrokeStyle { width: 2.5, ink: dui_white(), caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(22.0, 17.0), ui.canvas.Pt.new(22.0, 27.0), bolt)
+    c.line(ui.canvas.Pt.new(17.0, 22.0), ui.canvas.Pt.new(27.0, 22.0), bolt)
+    c
+}
+
+// --- reusable micro-helpers ---
+
+priv fn dui_lbl(mut v: ui.slab.View<Msg>, key: str, text: str, w: ui.slab.Len, h: f32, pt: f32, face: u8, ink: ui.Ink) {
+    v.text_box(key, text, w, .Fixed(h), ui.slab.Font.sized(pt, face))
+    v.style(ui.slab.Style { ink: ink })
+}
+
+priv fn dui_btn(mut v: ui.slab.View<Msg>, key: str, label: str, w: ui.slab.Len, h: f32, pt: f32, bg: ui.Color, ink: ui.Ink, move msg: Msg) {
+    let py: f32 = std.num.max<f32>((h - pt - 5.0) * 0.5, 3.0)
+    v.button_box(key, label, w, .Fixed(h), ui.slab.Font.aligned(pt, ui.FACE_MEDIUM, .Center), move msg)
+    let id = v.last_id()
+    v.style(ui.slab.Style { fill_color: .Some(bg), ink: ink, radius: 8.0, pad: ui.slab.Insets.xy(10.0, py), focus_for: id })
+}
+
+priv fn dui_accent_btn(mut v: ui.slab.View<Msg>, key: str, label: str, w: ui.slab.Len, h: f32, pt: f32, move msg: Msg) {
+    let py: f32 = std.num.max<f32>((h - pt - 5.0) * 0.5, 3.0)
+    v.button_box(key, label, w, .Fixed(h), ui.slab.Font.aligned(pt, ui.FACE_SEMIBOLD, .Center), move msg)
+    let id = v.last_id()
+    v.style(ui.slab.Style { fill_color: .Some(dui_accent()), ink_color: .Some(dui_white()), radius: 8.0, pad: ui.slab.Insets.xy(10.0, py), focus_for: id })
+}
+
+priv fn dui_styled_field(mut v: ui.slab.View<Msg>, key: str, placeholder: str, f: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
+    v.field_in(key, placeholder, .Fill, .Fixed(36.0), ui.slab.Font.sized(13.0, ui.FACE_REGULAR), f, send)
+    let id = v.last_id()
+    v.style(ui.slab.Style {
+        tone: .Sunken, pad: ui.slab.Insets.xy(12.0, 8.0), radius: 8.0,
+        border_w: 1.0, border_color: .Some(dui_border()), focus_for: id,
+    })
+}
+
+priv fn dui_pill(mut v: ui.slab.View<Msg>, key: str, label: str, w: f32, bg: ui.Color, ink: ui.Ink) {
+    let box = v.col(key, .Fixed(w), .Fixed(22.0), 0.0)
+    v.style(ui.slab.Style { corners: .Capsule, fill_color: .Some(bg), pad: ui.slab.Insets.xy(8.0, 3.0), clip_children: true })
+    v.text_box("t", label, .Fill, .Fixed(16.0), ui.slab.Font.aligned(11.0, ui.FACE_MEDIUM, .Center))
+    v.style(ui.slab.Style { ink: ink })
+    v.end(move box)
+}
+
+priv fn dui_banner(mut v: ui.slab.View<Msg>, key: str, text: str, bg: ui.Color, ink: ui.Ink) {
+    let box = v.col(key, .Fill, .Hug, 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(bg), radius: 8.0, pad: ui.slab.Insets.xy(12.0, 8.0), clip_children: true })
+    dui_lbl(mut v, "t", text, .Fill, 18.0, 12.0, ui.FACE_MEDIUM, ink)
+    v.end(move box)
+}
+
+// --- 1. Lock screen ---
+
+pub fn dui_draw_lock(s: AppState, mut v: ui.slab.View<Msg>) {
+    let root = v.col("root", .Fill, .Fill, 0.0)
+    v.style(ui.slab.Style { tone: .Base, clip_children: true })
+    v.key(ui.slab.KeyIn.Enter, ui.slab.Mods {}, Msg.Unlock)
+    v.key(ui.slab.KeyIn.Char { ch: 113u32 }, ui.slab.Mods { cmd: true }, Msg.Quit)
+
+    let flare = v.col("flare_bar", .Fill, .Fixed(2.0), 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(dui_accent()) })
+    v.end(move flare)
+
+    v.spacer("top", .Fill, .Fill)
+    let mid = v.row("mid", .Fill, .Hug, 0.0)
+    v.spacer("left", .Fill, .Fixed(1.0))
+
+    let card = v.col("lock_card", .Fixed(420.0), .Hug, 12.0)
+    v.style(ui.slab.Style {
+        tone: .Raised, pad: ui.slab.Insets.all(28.0),
+        radii: .Some(ui.CornerRadii.new(16.0, 16.0, 16.0, 16.0)),
+        border_w: 1.0, border_color: .Some(dui_border()), clip_children: true,
+    })
+
+    let hdr = v.aligned("hdr", .Fill, .Fixed(48.0), 14.0, .Center)
+    let badge = v.col("badge", .Fixed(44.0), .Fixed(44.0), 0.0)
+    v.style(ui.slab.Style { corners: .Circle, fill_color: .Some(dui_accent_tint()) })
+    v.canvas("mark", ui.slab.Size { w: 44.0, h: 44.0 }, 0u8, dui_paint_mark)
+    v.end(move badge)
+    let titles = v.col("titles", .Fill, .Hug, 2.0)
+    dui_lbl(mut v, "brand", "Deadbolt", .Fill, 24.0, 20.0, ui.FACE_SEMIBOLD, .Title)
+    dui_lbl(mut v, "vault", dui_active_vault_name(s), .Fill, 18.0, 13.0, ui.FACE_REGULAR, .Quiet)
+    v.end(move titles)
+    v.end(move hdr)
+
+    dui_lbl(mut v, "sub", s.lock_subtitle, .Fill, 16.0, 11.5, ui.FACE_REGULAR, .Faint)
+    dui_lbl(mut v, "pw_lbl", "Master Password", .Fill, 16.0, 12.0, ui.FACE_MEDIUM, .Quiet)
+    dui_styled_field(mut v, "pw", "Enter master password", s.pw_field, dui_on_pw)
+    dui_lbl(mut v, "sk_lbl", "Secret Key", .Fill, 16.0, 12.0, ui.FACE_MEDIUM, .Quiet)
+    dui_styled_field(mut v, "sk", "Optional 64-hex device key", s.sk_field, dui_on_sk)
+
+    if s.unlock_error.len() > 0u64 {
+        dui_banner(mut v, "err", s.unlock_error, dui_danger_bg(), .Danger)
+    }
+
+    v.spacer("gap", .Fill, .Fixed(4.0))
+    dui_accent_btn(mut v, "unlock", "Unlock Vault", .Fill, 40.0, 13.5, Msg.Unlock)
+    v.text_box("foot", "Obsidian Soft Flare · 100% pure Blood", .Fill, .Fixed(16.0), ui.slab.Font.aligned(11.0, ui.FACE_REGULAR, .Center))
+    v.style(ui.slab.Style { ink: .Faint })
+
+    v.end(move card)
+    v.spacer("right", .Fill, .Fixed(1.0))
+    v.end(move mid)
+    v.spacer("bot", .Fill, .Fill)
+    v.end(move root)
+}
+
+// --- 2. Sidebar ---
+
+priv fn dui_nav_item(mut v: ui.slab.View<Msg>, key: str, label: str, target: Section, current: Section) {
+    let active: bool = target == current
+    let slot = v.stack(key, .Fill, .Fixed(36.0))
+    if active {
+        let plate = v.aligned("plate", .Fill, .Fill, 0.0, .Center)
+        v.style(ui.slab.Style { tone: .Selected, radius: 8.0, pad: ui.slab.Insets { left: 4.0, top: 6.0, right: 0.0, bottom: 6.0 } })
+        v.shared("active-nav")
+        v.decorative()
+        let bar = v.col("bar", .Fixed(3.0), .Fixed(18.0), 0.0)
+        v.style(ui.slab.Style { corners: .Capsule, fill_color: .Some(dui_accent()) })
+        v.end(move bar)
+        v.end(move plate)
+    }
+    let face: u8 = if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    v.button_box("btn", label, .Fill, .Fill, ui.slab.Font.sized(13.0, face), Msg.SelectSection { section: target })
+    let bid = v.last_id()
+    v.style(ui.slab.Style {
+        fill_color: .Some(ui.Color.clear()), radius: 8.0,
+        pad: ui.slab.Insets { left: 16.0, top: 9.0, right: 12.0, bottom: 9.0 },
+        ink: if active { .Title } else { .Quiet }, focus_for: bid,
+    })
+    v.end(move slot)
+}
+
+priv fn dui_draw_sidebar(s: AppState, mut v: ui.slab.View<Msg>) {
+    let sb = v.col("sidebar", .Fixed(220.0), .Fill, 6.0)
+    v.style(ui.slab.Style { tone: .Sunken, pad: ui.slab.Insets.all(14.0), border_w: 1.0, border_color: .Some(dui_border()), clip_children: true })
+
+    let vlabel: str = dui_active_vault_name(s)
+    v.button_box("vault_btn", "$vlabel  ▾", .Fill, .Fixed(38.0), ui.slab.Font.sized(13.5, ui.FACE_SEMIBOLD), Msg.ToggleVaultMenu)
+    let vid = v.last_id()
+    v.style(ui.slab.Style { tone: .Raised, radius: 9.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(12.0, 9.0), ink: .Title, focus_for: vid })
+
+    v.spacer("nav_gap", .Fill, .Fixed(8.0))
+    dui_nav_item(mut v, "nav_items", "Items", Section.Items, s.section)
+    dui_nav_item(mut v, "nav_devices", "Devices", Section.Devices, s.section)
+    dui_nav_item(mut v, "nav_activity", "Activity", Section.Activity, s.section)
+    dui_nav_item(mut v, "nav_settings", "Settings", Section.Settings, s.section)
+    v.spacer("sb_fill", .Fill, .Fill)
+
+    if s.status_toast.len() > 0u64 {
+        let toast = v.col("toast", .Fill, .Hug, 0.0)
+        v.style(ui.slab.Style { tone: .Raised, radius: 7.0, pad: ui.slab.Insets.xy(10.0, 6.0), clip_children: true })
+        dui_lbl(mut v, "toast_t", s.status_toast, .Fill, 16.0, 11.0, ui.FACE_REGULAR, .Quiet)
+        v.end(move toast)
+    }
+
+    dui_btn(mut v, "lock_btn", "Lock Vault", .Fill, 34.0, 12.5, ui.Color.srgb(255u8, 255u8, 255u8, 0.07), .Text, Msg.Lock)
+    v.text_box("pure", "100% pure Blood", .Fill, .Fixed(16.0), ui.slab.Font.aligned(10.5, ui.FACE_REGULAR, .Center))
+    v.style(ui.slab.Style { ink: .Faint })
+    v.end(move sb)
+}
+
+// --- 3. Items split pane ---
+
+priv fn dui_draw_items(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.row("items_pane", .Fill, .Fill, 0.0)
+
+    let list_col = v.col("list_col", .Fixed(260.0), .Fill, 10.0)
+    v.style(ui.slab.Style { tone: .Base, pad: ui.slab.Insets.all(14.0), border_w: 1.0, border_color: .Some(dui_border()), clip_children: true })
+
+    let lhdr = v.aligned("lhdr", .Fill, .Fixed(30.0), 8.0, .Center)
+    dui_lbl(mut v, "lt", "Items", .Fill, 22.0, 16.0, ui.FACE_SEMIBOLD, .Title)
+    dui_accent_btn(mut v, "new_btn", "+ New", .Fixed(66.0), 28.0, 12.0, Msg.OpenModal { modal: Modal.NewItem })
+    v.end(move lhdr)
+
+    let sbox = v.col("search_box", .Fill, .Fixed(36.0), 0.0)
+    dui_styled_field(mut v, "search", "Search  Cmd+K", s.search_field, dui_on_search)
+    v.end(move sbox)
+
+    let sc = v.scroll("list", .Fill, .Fill, 6.0)
+    let q: str = s.search_field.value
+    let shown: u64 = 0u64
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        if !dui_item_matches(it, q) { continue }
+        shown += 1u64
+        let sel: bool = i == s.selected_item
+        let slot = v.col_ix(i, .Fill, .Fixed(58.0), 0.0)
+        let card = v.stack("c", .Fill, .Fill)
+        let body = v.col("b", .Fill, .Fill, 3.0)
+        v.style(ui.slab.Style {
+            tone: if sel { .Selected } else { .Raised }, radius: 9.0,
+            pad: ui.slab.Insets.xy(12.0, 9.0),
+            border_w: if sel { 1.0 } else { 0.0 }, border_color: .Some(dui_accent_soft()), clip_children: true,
+        })
+        v.decorative()
+        let top_r = v.aligned("tr", .Fill, .Fixed(22.0), 6.0, .Center)
+        dui_lbl(mut v, "title", it.title, .Fill, 18.0, 13.0, ui.FACE_SEMIBOLD, .Title)
+        if it.has_conflict { dui_pill(mut v, "conf", "Conflict", 64.0, dui_warn_bg(), .Warn) }
+        v.end(move top_r)
+        // Item list rows never display passwords or secret values.
+        dui_lbl(mut v, "user", it.username, .Fill, 16.0, 11.5, ui.FACE_REGULAR, .Quiet)
+        v.end(move body)
+        v.button_box("pick", "", .Fill, .Fill, ui.slab.Font.body(), Msg.SelectItem { idx: i })
+        v.style(ui.slab.Style { fill_color: .Some(ui.Color.clear()), radius: 9.0 })
+        v.end(move card)
+        v.end(move slot)
+    }
+    if shown == 0u64 { dui_lbl(mut v, "empty_list", "No matching items.", .Fill, 20.0, 12.5, ui.FACE_REGULAR, .Faint) }
+    v.end(move sc)
+    v.end(move list_col)
+
+    let detail_col = v.col("detail_col", .Fill, .Fill, 14.0)
+    v.style(ui.slab.Style { tone: .Base, pad: ui.slab.Insets.all(24.0), clip_children: true })
+    if s.detail is .Some(d) {
+        let dhdr = v.aligned("dhdr", .Fill, .Fixed(36.0), 10.0, .Center)
+        dui_lbl(mut v, "dtitle", d.title, .Fill, 26.0, 20.0, ui.FACE_SEMIBOLD, .Title)
+        dui_pill(mut v, "tpl", d.template, 112.0, dui_border(), .Quiet)
+        dui_btn(mut v, "del", "Delete", .Fixed(76.0), 32.0, 12.0, dui_danger_bg(), .Danger, Msg.DeleteSelectedItem)
+        v.end(move dhdr)
+
+        if d.has_conflict {
+            dui_banner(mut v, "conf_banner", "Conflict detected: resolve concurrent edits in CLI.", dui_warn_bg(), .Warn)
+        }
+
+        let fscroll = v.scroll("fields", .Fill, .Fill, 10.0)
+        for fi in 0..d.fields.len() {
+            let f = d.fields[fi]
+            let fcard = v.col_ix(fi, .Fill, .Fixed(64.0), 4.0)
+            v.style(ui.slab.Style { tone: .Raised, radius: 10.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(14.0, 10.0), clip_children: true })
+            let ftop = v.aligned("ft", .Fill, .Fixed(22.0), 8.0, .Center)
+            dui_lbl(mut v, "fl", f.label, .Fill, 16.0, 11.0, ui.FACE_MEDIUM, .Quiet)
+            if f.is_secret {
+                let lbl: str = if f.revealed { "Hide" } else { "Show" }
+                dui_btn(mut v, "rev", lbl, .Fixed(56.0), 22.0, 11.0, dui_border(), .Text, Msg.ToggleFieldReveal { idx: fi })
+            }
+            v.end(move ftop)
+            let shown_val: str = if f.is_secret && !f.revealed { DUI_MASK } else { f.value }
+            let face: u8 = if f.is_secret { ui.FACE_MONO } else { ui.FACE_REGULAR }
+            dui_lbl(mut v, "fv", shown_val, .Fill, 18.0, 13.0, face, .Text)
+            v.end(move fcard)
+        }
+        if d.notes.len() > 0u64 {
+            let ncard = v.col("notes", .Fill, .Hug, 4.0)
+            v.style(ui.slab.Style { tone: .Raised, radius: 10.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(14.0, 10.0), clip_children: true })
+            dui_lbl(mut v, "nl", "Notes", .Fill, 16.0, 11.0, ui.FACE_MEDIUM, .Quiet)
+            dui_lbl(mut v, "nv", d.notes, .Fill, 20.0, 12.5, ui.FACE_REGULAR, .Text)
+            v.end(move ncard)
+        }
+        v.end(move fscroll)
+    } else {
+        dui_lbl(mut v, "no_sel", "Select an item to view details.", .Fill, 22.0, 13.5, ui.FACE_REGULAR, .Faint)
+    }
+    v.end(move detail_col)
+    v.end(move pane)
+}
+
+// --- 4. Devices, Activity, Settings ---
+
+priv fn dui_draw_devices(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("devices_pane", .Fill, .Fill, 14.0)
+    v.style(ui.slab.Style { tone: .Base, pad: ui.slab.Insets.all(24.0), clip_children: true })
+    let hdr = v.aligned("hdr", .Fill, .Fixed(36.0), 10.0, .Center)
+    dui_lbl(mut v, "t", "Devices", .Fill, 26.0, 20.0, ui.FACE_SEMIBOLD, .Title)
+    dui_accent_btn(mut v, "add", "+ Add Device", .Fixed(126.0), 34.0, 12.5, Msg.OpenModal { modal: Modal.AddDevice })
+    v.end(move hdr)
+
+    let sc = v.scroll("dev_list", .Fill, .Fill, 8.0)
+    for i in 0..s.devices.len() {
+        let d = s.devices[i]
+        let wrap = v.col_ix(i, .Fill, .Fixed(64.0), 0.0)
+        let r = v.aligned("r", .Fill, .Fill, 10.0, .Center)
+        v.style(ui.slab.Style { tone: .Raised, radius: 10.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(16.0, 10.0), clip_children: true })
+        let info = v.col("info", .Fill, .Hug, 2.0)
+        let nr = v.aligned("nr", .Fill, .Fixed(22.0), 8.0, .Center)
+        dui_lbl(mut v, "nm", d.name, .Hug, 18.0, 13.5, ui.FACE_SEMIBOLD, .Title)
+        if d.is_current { dui_pill(mut v, "cur", "This device", 86.0, dui_accent_tint(), .Accent) }
+        v.spacer("ns", .Fill, .Fixed(1.0))
+        v.end(move nr)
+        dui_lbl(mut v, "id", d.id_short, .Fill, 16.0, 11.5, ui.FACE_MONO, .Quiet)
+        v.end(move info)
+        dui_pill(mut v, "role", d.role, 104.0, dui_border(), .Quiet)
+        if d.active { dui_pill(mut v, "st", "Active", 72.0, dui_ok_bg(), .Ok) }
+        else { dui_pill(mut v, "st", "Revoked", 72.0, dui_danger_bg(), .Danger) }
+        if d.active && !d.is_current {
+            dui_btn(mut v, "rev", "Revoke", .Fixed(72.0), 28.0, 12.0, dui_danger_bg(), .Danger, Msg.RevokeDevice { idx: i })
+        } else {
+            v.spacer("rev_sp", .Fixed(72.0), .Fixed(28.0))
+        }
+        v.end(move r)
+        v.end(move wrap)
+    }
+    v.end(move sc)
+    v.end(move pane)
+}
+
+priv fn dui_draw_activity(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("activity_pane", .Fill, .Fill, 14.0)
+    v.style(ui.slab.Style { tone: .Base, pad: ui.slab.Insets.all(24.0), clip_children: true })
+    let hdr = v.aligned("hdr", .Fill, .Fixed(36.0), 10.0, .Center)
+    dui_lbl(mut v, "t", "Activity", .Fill, 26.0, 20.0, ui.FACE_SEMIBOLD, .Title)
+    if s.approval is .Some(_) {
+        dui_btn(mut v, "pending", "Pending Approval", .Fixed(148.0), 32.0, 12.0, dui_accent_tint(), .Accent, Msg.OpenModal { modal: Modal.Approval })
+    }
+    v.end(move hdr)
+
+    let sc = v.scroll("act_list", .Fill, .Fill, 6.0)
+    for i in 0..s.activity.len() {
+        let a = s.activity[i]
+        let wrap = v.col_ix(i, .Fill, .Fixed(48.0), 0.0)
+        let r = v.aligned("r", .Fill, .Fill, 10.0, .Center)
+        v.style(ui.slab.Style { tone: .Raised, radius: 8.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.xy(14.0, 8.0), clip_children: true })
+        dui_lbl(mut v, "seq", "#${a.seq}", .Fixed(42.0), 16.0, 11.5, ui.FACE_TABULAR_MONO, .Faint)
+        dui_lbl(mut v, "tm", a.time_label, .Fixed(78.0), 16.0, 11.5, ui.FACE_REGULAR, .Quiet)
+        dui_pill(mut v, "kind", a.kind, 84.0, dui_border(), .Quiet)
+        dui_lbl(mut v, "sum", a.summary, .Fill, 18.0, 12.5, ui.FACE_REGULAR, .Text)
+        if a.allowed { dui_pill(mut v, "ok", "Allowed", 74.0, dui_ok_bg(), .Ok) }
+        else { dui_pill(mut v, "ok", "Denied", 74.0, dui_danger_bg(), .Danger) }
+        v.end(move r)
+        v.end(move wrap)
+    }
+    v.end(move sc)
+    v.end(move pane)
+}
+
+priv fn dui_draw_settings(s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("settings_pane", .Fill, .Fill, 16.0)
+    v.style(ui.slab.Style { tone: .Base, pad: ui.slab.Insets.all(24.0), clip_children: true })
+    dui_lbl(mut v, "t", "Settings", .Fill, 26.0, 20.0, ui.FACE_SEMIBOLD, .Title)
+
+    let card = v.col("card", .Fill, .Hug, 12.0)
+    v.style(ui.slab.Style { tone: .Raised, radius: 12.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.all(20.0), clip_children: true })
+    dui_lbl(mut v, "rl_lbl", "Relay URL", .Fill, 16.0, 12.0, ui.FACE_MEDIUM, .Quiet)
+    let rl_box = v.col("rl_box", .Fill, .Fixed(36.0), 0.0)
+    v.style(ui.slab.Style { tone: .Sunken, radius: 8.0, pad: ui.slab.Insets.xy(12.0, 9.0), clip_children: true })
+    dui_lbl(mut v, "rl_val", s.relay_url, .Fill, 18.0, 12.5, ui.FACE_MONO, .Text)
+    v.end(move rl_box)
+
+    let pal = dui_switch_palette()
+    ui_kit.toggle(mut v, "blind", "Blind Node", s.blind_node_enabled, Msg.ToggleBlindNode, pal)
+    let blind_note: str = if s.blind_node_enabled {
+        "On — encrypted blind node caches sealed epochs while devices sleep"
+    } else {
+        "Off — devices must be online together; sheet-only restore requires a blind node"
+    }
+    dui_lbl(mut v, "blind_n", blind_note, .Fill, 18.0, 11.5, ui.FACE_REGULAR, .Quiet)
+
+    ui_kit.toggle(mut v, "lan", "LAN Discovery", s.lan_discovery, Msg.ToggleLanDiscovery, pal)
+    let lan_note: str = if s.lan_discovery { "On — rotating 64-bit beacon" } else { "Off — relay-only peer discovery" }
+    dui_lbl(mut v, "lan_n", lan_note, .Fill, 18.0, 11.5, ui.FACE_REGULAR, .Quiet)
+
+    v.spacer("s_gap", .Fill, .Fixed(6.0))
+    let frow = v.row("frow", .Fill, .Fixed(36.0), 10.0)
+    dui_accent_btn(mut v, "lock", "Lock Vault", .Fixed(120.0), 36.0, 12.5, Msg.Lock)
+    v.spacer("fs", .Fill, .Fixed(1.0))
+    v.end(move frow)
+    v.end(move card)
+    v.end(move pane)
+}
+
+// --- 5. Modal overlay ---
+
+pub fn dui_draw_modal(s: AppState, mut v: ui.slab.View<Msg>) {
+    let bg = v.col("modal_bg", .Fill, .Fill, 0.0)
+    v.style(ui.slab.Style { overlay: true, fill_color: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.62)), clip_children: true })
+    v.key(ui.slab.KeyIn.Escape, ui.slab.Mods {}, Msg.CloseModal)
+
+    v.spacer("mt", .Fill, .Fill)
+    let mid = v.row("mm", .Fill, .Hug, 0.0)
+    v.spacer("ml", .Fill, .Fixed(1.0))
+
+    let card = v.col("modal_card", .Fixed(500.0), .Hug, 12.0)
+    v.style(ui.slab.Style {
+        tone: .Overlay, radius: 14.0, border_w: 1.0, border_color: .Some(dui_border()),
+        pad: ui.slab.Insets.all(24.0), clip_children: true,
+    })
+    v.describe_dialog()
+
+    match s.modal {
+        Modal.AddDevice => {
+            dui_lbl(mut v, "t", "Add Device", .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
+            ui_kit.segments(mut v, "mode", ["QR Code", "5-Word Code"], if s.pair_tab_code { 1u64 } else { 0u64 }, 240.0, dui_on_pair_seg)
+            let code_box = v.col("code_box", .Fill, .Fixed(64.0), 0.0)
+            v.style(ui.slab.Style { tone: .Sunken, radius: 9.0, pad: ui.slab.Insets.all(12.0), clip_children: true })
+            let payload: str = if s.pair_tab_code { s.pair_code_display } else { s.pair_uri_display }
+            dui_lbl(mut v, "code", payload, .Fill, 40.0, 12.0, ui.FACE_MONO, .Text)
+            v.end(move code_box)
+            let sas_row = v.aligned("sas_r", .Fill, .Fixed(28.0), 8.0, .Center)
+            dui_lbl(mut v, "sas_l", "SAS Verification", .Fill, 18.0, 12.0, ui.FACE_REGULAR, .Quiet)
+            dui_pill(mut v, "sas_v", s.pair_sas_display, 96.0, dui_accent_tint(), .Accent)
+            v.end(move sas_row)
+            let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
+            v.spacer("as", .Fill, .Fixed(1.0))
+            dui_btn(mut v, "regen", "Regenerate", .Fixed(110.0), 36.0, 12.5, dui_border(), .Text, Msg.GeneratePairCode)
+            dui_accent_btn(mut v, "close", "Close", .Fixed(88.0), 36.0, 12.5, Msg.CloseModal)
+            v.end(move acts)
+        }
+        Modal.NewItem => {
+            dui_lbl(mut v, "t", "New Item", .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
+            dui_styled_field(mut v, "nt", "Title", s.new_title, dui_on_new_title)
+            dui_styled_field(mut v, "nu", "Username", s.new_user, dui_on_new_user)
+            dui_styled_field(mut v, "np", "Password", s.new_pass, dui_on_new_pass)
+            dui_styled_field(mut v, "nl", "URL", s.new_url, dui_on_new_url)
+            let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
+            v.spacer("as", .Fill, .Fixed(1.0))
+            dui_btn(mut v, "cancel", "Cancel", .Fixed(88.0), 36.0, 12.5, dui_border(), .Text, Msg.CloseModal)
+            dui_accent_btn(mut v, "save", "Save", .Fixed(88.0), 36.0, 12.5, Msg.SaveNewItem)
+            v.end(move acts)
+        }
+        Modal.Approval => {
+            dui_lbl(mut v, "t", "Credential Approval", .Fill, 24.0, 18.0, ui.FACE_SEMIBOLD, .Title)
+            if s.approval is .Some(ap) {
+                dui_lbl(mut v, "req", ap.requester_name, .Fill, 18.0, 13.5, ui.FACE_SEMIBOLD, .Text)
+                dui_lbl(mut v, "fp", ap.requester_fp, .Fill, 16.0, 11.0, ui.FACE_MONO, .Quiet)
+                dui_lbl(mut v, "q", "Query: ${ap.query}", .Fill, 18.0, 12.5, ui.FACE_MEDIUM, .Accent)
+                dui_lbl(mut v, "rsn", ap.reason, .Fill, 18.0, 12.0, ui.FACE_REGULAR, .Quiet)
+                for mi in 0..ap.matches.len() {
+                    let m = ap.matches[mi]
+                    let picked: bool = mi == ap.picked_idx
+                    let label: str = "${mi + 1u64}. ${m.title}"
+                    let mrow = v.col_ix(mi, .Fill, .Fixed(38.0), 0.0)
+                    let face: u8 = if picked { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                    v.button_box("pick", label, .Fill, .Fill, ui.slab.Font.sized(13.0, face), Msg.PickApprovalMatch { idx: mi })
+                    v.style(ui.slab.Style {
+                        tone: if picked { .Selected } else { .Sunken }, radius: 8.0,
+                        border_w: if picked { 1.0 } else { 0.0 }, border_color: .Some(dui_accent()),
+                        pad: ui.slab.Insets.xy(12.0, 9.0), ink: .Title,
+                    })
+                    v.end(move mrow)
+                }
+            }
+            let acts = v.row("acts", .Fill, .Fixed(36.0), 10.0)
+            v.spacer("as", .Fill, .Fixed(1.0))
+            dui_btn(mut v, "deny", "Deny", .Fixed(88.0), 36.0, 12.5, dui_danger_bg(), .Danger, Msg.DenyRequest)
+            dui_accent_btn(mut v, "approve", "Approve Selected", .Fixed(150.0), 36.0, 12.5, Msg.ApproveRequest)
+            v.end(move acts)
+        }
+        Modal.None => ()
+    }
+
+    v.end(move card)
+    v.spacer("mr", .Fill, .Fixed(1.0))
+    v.end(move mid)
+    v.spacer("mb", .Fill, .Fill)
+    v.end(move bg)
+}
+
+// --- 6. Unlocked shell ---
+
+priv fn dui_draw_vault_menu(s: AppState, mut v: ui.slab.View<Msg>) {
+    let wrap = v.col("vault_menu_bg", .Fill, .Fill, 0.0)
+    v.style(ui.slab.Style {
+        overlay: true, fill_color: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.22)),
+        pad: ui.slab.Insets { left: 14.0, top: 58.0, right: 0.0, bottom: 0.0 }, clip_children: true,
+    })
+    v.key(ui.slab.KeyIn.Escape, ui.slab.Mods {}, Msg.ToggleVaultMenu)
+    let menu = v.col("vault_menu", .Fixed(220.0), .Hug, 4.0)
+    v.style(ui.slab.Style { tone: .Overlay, radius: 10.0, border_w: 1.0, border_color: .Some(dui_border()), pad: ui.slab.Insets.all(6.0), clip_children: true })
+    for vi in 0..s.vaults.len() {
+        let vt = s.vaults[vi]
+        let cur: bool = vi == s.active_vault
+        let row = v.col_ix(vi, .Fill, .Fixed(32.0), 0.0)
+        let face: u8 = if cur { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+        v.button_box("v", vt.name, .Fill, .Fill, ui.slab.Font.sized(12.5, face), Msg.PickVault { idx: vi })
+        v.style(ui.slab.Style { tone: if cur { .Selected } else { .Inherit }, radius: 7.0, pad: ui.slab.Insets.xy(10.0, 7.0), ink: if cur { .Title } else { .Text } })
+        v.end(move row)
+    }
+    v.end(move menu)
+    v.end(move wrap)
+}
+
+pub fn dui_draw_shell(s: AppState, mut v: ui.slab.View<Msg>) {
+    let root = v.stack("root", .Fill, .Fill)
+    v.key(ui.slab.KeyIn.Char { ch: 107u32 }, ui.slab.Mods { cmd: true }, Msg.FocusSearch)
+    v.key(ui.slab.KeyIn.Char { ch: 113u32 }, ui.slab.Mods { cmd: true }, Msg.Quit)
+
+    let shell = v.row("shell", .Fill, .Fill, 0.0)
+    dui_draw_sidebar(s, mut v)
+    let main = v.col("main", .Fill, .Fill, 0.0)
+    v.style(ui.slab.Style { tone: .Base, clip_children: true })
+    match s.section {
+        Section.Items => dui_draw_items(s, mut v),
+        Section.Devices => dui_draw_devices(s, mut v),
+        Section.Activity => dui_draw_activity(s, mut v),
+        Section.Settings => dui_draw_settings(s, mut v),
+    }
+    v.end(move main)
+    v.end(move shell)
+
+    if s.vault_menu_open && (s.modal is Modal.None) { dui_draw_vault_menu(s, mut v) }
+    if !(s.modal is Modal.None) { dui_draw_modal(s, mut v) }
+    v.end(move root)
+}

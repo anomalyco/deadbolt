@@ -144,3 +144,8 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
   2. Hosted relay free-tier admission (PoW + rate limits vs. Privacy Pass VOPRF behind platform attestation).
   3. Day-1 mandatory 2SKD `S_local` backup UX vs. deferred prompt.
 - **Security gate:** Do **not** store real user passwords yet. External release is gated on an independent **binary-level constant-time (CT) audit** of compiled `db_crypto`/`tls`/`db_vault` code, compiler spill/zeroization review, and X-Wing epoch wrapping.
+
+## Clients & WebAssembly
+
+- **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host — the extension pairs as its own independent device over `ws(s)://`. Build & test: `cd extension && bun run build && bun test`.
+- **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.slab.App`, Metal/wgpu/D3D12, `~1.1 MB` binary, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Stage UI dependencies with `bash scripts/sync-blood.sh --all`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.

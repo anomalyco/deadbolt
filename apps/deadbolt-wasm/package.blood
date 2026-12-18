@@ -1,0 +1,17 @@
+/// Pure-Blood WebAssembly core for the standalone Chromium MV3 extension.
+Package {
+    name: "deadbolt_wasm"
+    caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [] }
+        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_sync", caps: [] }
+        Dep { name: "db_mesh", caps: [] }
+        Dep { name: "db_broker", caps: [] }
+    ]
+    ffi: .Some { value: Ffi { symbols: ["dbw_call", "dbw_selftest"] } }
+    batches: [
+        Batch { name: "deadbolt_wasm", include: ["apps/deadbolt-wasm/*.blood"], exclude: ["apps/deadbolt-wasm/*_tests.blood"] }
+        Batch { name: "deadbolt_wasm-tests", marks: [.Leaf], include: ["apps/deadbolt-wasm/*_tests.blood"] }
+    ]
+}

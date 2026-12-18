@@ -1,0 +1,313 @@
+/// `ui.slab.App<Msg>` state transitions and native desktop entry point (prefix `dui_`).
+namespace deadbolt_ui;
+
+priv const DUI_WIN_W: u64 = 1080u64
+priv const DUI_WIN_H: u64 = 720u64
+priv const DUI_MIN_W: f32 = 820.0
+priv const DUI_MIN_H: f32 = 540.0
+priv const DUI_SLAB_CAP: u64 = 2048u64
+
+priv fn dui_search_key() -> ui.Id {
+    ui.key("root")
+        .child("shell")
+        .child("main")
+        .child("items_pane")
+        .child("list_col")
+        .child("search_box")
+        .child("search")
+}
+
+priv fn dui_save_new_item(mut s: AppState) {
+    let title: str = s.new_title.value.clone()
+    if title.len() == 0u64 {
+        s.status_toast = "Title is required"
+        return
+    }
+    let user: str = s.new_user.value.clone()
+    let pass: str = s.new_pass.value.clone()
+    let url: str = s.new_url.value.clone()
+    let id: str = "it-${s.next_item_num}"
+    s.next_item_num += 1u64
+
+    s.items.push(ItemRow {
+        id: id.clone(),
+        title: title.clone(),
+        username: user.clone(),
+        url: url.clone(),
+        template: "Login",
+        has_conflict: false,
+    })
+    s.details.push(ItemDetailView {
+        id: id,
+        title: title.clone(),
+        template: "Login",
+        fields: [
+            FieldRow { name: "username", label: "Username", value: user, is_secret: false, revealed: false },
+            FieldRow { name: "password", label: "Password", value: pass, is_secret: true, revealed: false },
+            FieldRow { name: "url", label: "URL", value: url, is_secret: false, revealed: false },
+        ],
+        notes: "",
+        has_conflict: false,
+    })
+    s.selected_item = s.items.len() - 1u64
+    dui_sync_selected_detail(mut s)
+    dui_push_activity(mut s, "Item", "Created $title", true)
+    s.new_title.set("")
+    s.new_user.set("")
+    s.new_pass.set("")
+    s.new_url.set("")
+    s.modal = Modal.None
+    s.status_toast = "Saved $title"
+}
+
+priv fn dui_delete_selected_item(mut s: AppState) {
+    if s.selected_item >= s.items.len() { return }
+    let idx: u64 = s.selected_item
+    let title: str = s.items[idx].title.clone()
+    let _ = try { s.items.remove(idx)? } catch { std.NotFound { .. } => return }
+    if idx < s.details.len() {
+        let dropped: bool = try { let _ = s.details.remove(idx)?; true } catch { std.NotFound { .. } => false }
+        if !dropped { s.status_toast = "Detail out of sync" }
+    }
+    if s.selected_item > 0u64 && s.selected_item >= s.items.len() {
+        s.selected_item -= 1u64
+    }
+    dui_sync_selected_detail(mut s)
+    dui_push_activity(mut s, "Item", "Deleted $title", true)
+    s.status_toast = "Deleted $title"
+}
+
+priv fn dui_resolve_approval(mut s: AppState, approve: bool) {
+    let .Some(ap) = s.approval else {
+        s.modal = Modal.None
+        return
+    }
+    let req: str = ap.requester_name.clone()
+    if approve {
+        let picked_title: str = if ap.picked_idx < ap.matches.len() {
+            ap.matches[ap.picked_idx].title.clone()
+        } else {
+            ap.query.clone()
+        }
+        dui_push_activity(mut s, "Approval", "Approved $picked_title for $req", true)
+        s.status_toast = "Approved $picked_title"
+    } else {
+        let q: str = ap.query.clone()
+        dui_push_activity(mut s, "Approval", "Denied $q for $req", false)
+        s.status_toast = "Denied request"
+    }
+    s.approval = .None
+    s.modal = Modal.None
+}
+
+impl ui.slab.App<Msg> for AppState {
+    fn draw(s: AppState, mut v: ui.slab.View<Msg>) {
+        if s.locked {
+            dui_draw_lock(s, mut v)
+        } else {
+            dui_draw_shell(s, mut v)
+        }
+    }
+
+    fn on(mut s: AppState, msg: Msg) -> ui.Cmd<Msg> {
+        match msg {
+            Msg.SelectSection { section } => {
+                s.section = section
+                s.vault_menu_open = false
+            }
+            Msg.ToggleVaultMenu => {
+                s.vault_menu_open = !s.vault_menu_open
+            }
+            Msg.PickVault { idx } => {
+                if idx < s.vaults.len() {
+                    s.active_vault = idx
+                    let vname: str = s.vaults[idx].name.clone()
+                    s.status_toast = "Switched to $vname"
+                }
+                s.vault_menu_open = false
+            }
+            Msg.PwChanged { change } => {
+                let _ = s.pw_field.apply_change(change)
+                if s.unlock_error.len() > 0u64 { s.unlock_error = "" }
+            }
+            Msg.SkChanged { change } => {
+                let _ = s.sk_field.apply_change(change)
+            }
+            Msg.Unlock => {
+                if s.pw_field.value.len() == 0u64 {
+                    s.unlock_error = "Enter your master password to unlock."
+                } else {
+                    s.locked = false
+                    s.unlock_error = ""
+                    if s.active_vault < s.vaults.len() {
+                        s.vaults[s.active_vault].locked = false
+                    }
+                    s.status_toast = if s.vault_dir_opt is .Some(_) {
+                        "Opened metadata view"
+                    } else {
+                        "Vault unlocked"
+                    }
+                    dui_push_activity(mut s, "Vault", "Unlocked ${dui_active_vault_name(s)}", true)
+                }
+            }
+            Msg.Lock => {
+                s.locked = true
+                s.pw_field.set("")
+                s.sk_field.set("")
+                s.unlock_error = ""
+                s.modal = Modal.None
+                s.vault_menu_open = false
+                dui_hide_all_secrets(mut s)
+                if s.active_vault < s.vaults.len() {
+                    s.vaults[s.active_vault].locked = true
+                }
+                s.status_toast = ""
+            }
+            Msg.SearchChanged { change } => {
+                let _ = s.search_field.apply_change(change)
+                let q: str = s.search_field.value.clone()
+                if s.selected_item >= s.items.len() || !dui_item_matches(s.items[s.selected_item], q) {
+                    let found: bool = false
+                    for i in 0..s.items.len() {
+                        if dui_item_matches(s.items[i], q) {
+                            s.selected_item = i
+                            found = true
+                            break
+                        }
+                    }
+                    if found { dui_sync_selected_detail(mut s) } else { s.detail = .None }
+                }
+            }
+            Msg.FocusSearch => {
+                s.section = Section.Items
+                s.modal = Modal.None
+                s.vault_menu_open = false
+                return ui.Cmd<Msg>.One { effect: ui.Effect<Msg>.Focus { key: dui_search_key() } }
+            }
+            Msg.SelectItem { idx } => {
+                if idx < s.items.len() {
+                    s.selected_item = idx
+                    dui_sync_selected_detail(mut s)
+                }
+            }
+            Msg.ToggleFieldReveal { idx } => {
+                if s.selected_item < s.details.len() && idx < s.details[s.selected_item].fields.len() {
+                    let cur: bool = s.details[s.selected_item].fields[idx].revealed
+                    s.details[s.selected_item].fields[idx].revealed = !cur
+                    dui_sync_selected_detail(mut s)
+                }
+            }
+            Msg.OpenModal { modal } => {
+                s.modal = modal
+                s.vault_menu_open = false
+            }
+            Msg.CloseModal => {
+                s.modal = Modal.None
+            }
+            Msg.SetPairMode { code } => {
+                s.pair_tab_code = code
+            }
+            Msg.GeneratePairCode => {
+                s.pair_nonce += 1u64
+                let n: u64 = s.pair_nonce
+                dui_refresh_pairing(mut s, n)
+                s.status_toast = "Pairing code refreshed"
+            }
+            Msg.NewTitleChanged { change } => {
+                let _ = s.new_title.apply_change(change)
+            }
+            Msg.NewUserChanged { change } => {
+                let _ = s.new_user.apply_change(change)
+            }
+            Msg.NewPassChanged { change } => {
+                let _ = s.new_pass.apply_change(change)
+            }
+            Msg.NewUrlChanged { change } => {
+                let _ = s.new_url.apply_change(change)
+            }
+            Msg.SaveNewItem => dui_save_new_item(mut s),
+            Msg.DeleteSelectedItem => dui_delete_selected_item(mut s),
+            Msg.RevokeDevice { idx } => {
+                if idx < s.devices.len() && s.devices[idx].active && !s.devices[idx].is_current {
+                    s.devices[idx].active = false
+                    let dname: str = s.devices[idx].name.clone()
+                    dui_push_activity(mut s, "Epoch", "Revoked $dname", true)
+                    s.status_toast = "Revoked $dname"
+                }
+            }
+            Msg.PickApprovalMatch { idx } => {
+                if s.approval is .Some(ap) && idx < ap.matches.len() {
+                    let next = ApprovalPrompt {
+                        req_id: ap.req_id.clone(),
+                        requester_fp: ap.requester_fp.clone(),
+                        requester_name: ap.requester_name.clone(),
+                        query: ap.query.clone(),
+                        reason: ap.reason.clone(),
+                        matches: ap.matches.clone(),
+                        picked_idx: idx,
+                    }
+                    s.approval = .Some(move next)
+                }
+            }
+            Msg.ApproveRequest => dui_resolve_approval(mut s, true),
+            Msg.DenyRequest => dui_resolve_approval(mut s, false),
+            Msg.ToggleBlindNode => {
+                s.blind_node_enabled = !s.blind_node_enabled
+            }
+            Msg.ToggleLanDiscovery => {
+                s.lan_discovery = !s.lan_discovery
+            }
+            Msg.Quit => {
+                s.quit_requested = true
+                return ui.Cmd<Msg>.One { effect: ui.Effect<Msg>.Quit }
+            }
+        }
+        ui.Cmd.none<Msg>()
+    }
+}
+
+priv fn dui_parse_args(args: Vec<str>) -> (Option<str>, bool) {
+    let vault_dir: Option<str> = .None
+    let demo: bool = false
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a: str = args[i]
+        if a == "--demo" {
+            demo = true
+        } else if a == "--vault" && i + 1u64 < args.len() {
+            vault_dir = .Some(args[i + 1u64].clone())
+            i += 1u64
+        }
+        i += 1u64
+    }
+    (vault_dir, demo)
+}
+
+priv fn dui_run(args: Vec<str>) -> u8 needs { std.sys.Fs, ui.WindowHost } {
+    let (vault_dir, demo) = dui_parse_args(args)
+    let app: AppState = if demo {
+        dui_demo_state()
+    } else if vault_dir is .Some(dir) {
+        dui_load_state_from_vault(dir)
+    } else {
+        dui_demo_state()
+    }
+    let sh = ui.WindowShell.open(
+        DUI_WIN_W,
+        DUI_WIN_H,
+        "Deadbolt",
+        ui.Theme.Dark,
+        ui.SurfaceMode.Standard { min_w_pt: DUI_MIN_W, min_h_pt: DUI_MIN_H },
+    )
+    if !sh.is_open() { return 1u8 }
+    defer sh.close()
+    let w = ui.slab.Window.open<Msg>(DUI_SLAB_CAP, DUI_WIN_W.to_f32(), DUI_WIN_H.to_f32())
+    sh.run_app(mut w, mut app, 16u64)
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, ui.WindowHost } {
+        dui_run(std.os.args())
+    }
+}

@@ -1,0 +1,207 @@
+/// Native unit tests for `deadbolt_wasm` JSON dispatch and vault ops (prefix `dbwt_`).
+namespace deadbolt_wasm;
+
+priv fn dbwt_call_str(req_s: str) -> str {
+    let req_bytes = std.bytes.of_str(req_s)
+    let out: Vec<u8> = Vec.with_capacity<u8>(64u64)
+    let i: u64 = 0u64
+    while i < 64u64 {
+        out.push(0u8)
+        i += 1u64
+    }
+    let written: u64 = 0u64
+    let rc: i32 = dbw_call_impl(req_bytes.view_of(), mut out.view_of_mut(), mut written)
+    if rc == DBW_BUFFER_TOO_SMALL {
+        let big: Vec<u8> = Vec.with_capacity<u8>(written)
+        let j: u64 = 0u64
+        while j < written {
+            big.push(0u8)
+            j += 1u64
+        }
+        let w2: u64 = 0u64
+        let rc2: i32 = dbw_call_impl(req_bytes.view_of(), mut big.view_of_mut(), mut w2)
+        assert rc2 == DBW_OK
+        assert w2 == written
+        return match try { std.text.from_utf8_slice(big.view_of()[0u64..w2])? } {
+            .Ok(s) => s,
+            .Err(_) => "",
+        }
+    }
+    assert rc == DBW_OK
+    match try { std.text.from_utf8_slice(out.view_of()[0u64..written])? } {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+priv fn dbwt_repeat_hex(byte_hex: str, count: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < count {
+        out.push(byte_hex)
+        i += 1u64
+    }
+    out
+}
+
+priv fn dbwt_json_str(doc: str, key: str) -> str {
+    let raw = std.bytes.of_str(doc)
+    let v = match try { std.json.decode_value_bytes(raw.view_of(), 32u64)? } {
+        .Ok(x) => x,
+        .Err(_) => return "",
+    }
+    match dbw_get_opt(v, key) {
+        .Some(.Str { value }) => value,
+        _ => "",
+    }
+}
+
+priv fn dbwt_json_ok(doc: str) -> bool {
+    let raw = std.bytes.of_str(doc)
+    let v = match try { std.json.decode_value_bytes(raw.view_of(), 32u64)? } {
+        .Ok(x) => x,
+        .Err(_) => return false,
+    }
+    match dbw_get_opt(v, "ok") {
+        .Some(.Bool { value }) => value,
+        _ => false,
+    }
+}
+
+test "dbwt_selftest_and_version" {
+    assert dbw_selftest_impl() == DBW_OK
+    let ver = dbwt_call_str("{\"op\":\"version\"}")
+    assert dbwt_json_ok(ver)
+    assert dbwt_json_str(ver, "version") == "0.0.0-v1"
+    assert dbwt_json_str(ver, "core") == "blood-wasm"
+    let st = dbwt_call_str("{\"op\":\"selftest\"}")
+    assert dbwt_json_ok(st)
+}
+
+test "dbwt_duplicate_key_and_unknown_op" {
+    let dup = dbwt_call_str("{\"op\":\"version\",\"op\":\"selftest\"}")
+    assert !dbwt_json_ok(dup)
+    let unk = dbwt_call_str("{\"op\":\"no_such_op\"}")
+    assert !dbwt_json_ok(unk)
+    let bad = dbwt_call_str("{not-json")
+    assert !dbwt_json_ok(bad)
+}
+
+test "dbwt_blake3_and_templates_and_retry" {
+    let h = dbwt_call_str("{\"op\":\"blake3\",\"data_hex\":\"616263\"}")
+    assert dbwt_json_ok(h)
+    assert dbwt_json_str(h, "hash_hex") == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    // Forces BUFFER_TOO_SMALL retry since templates JSON > 64 bytes.
+    let tpl = dbwt_call_str("{\"op\":\"templates_list\"}")
+    assert dbwt_json_ok(tpl)
+    let raw = std.bytes.of_str(tpl)
+    let v = match try { std.json.decode_value_bytes(raw.view_of(), 32u64)? } {
+        .Ok(x) => x,
+        .Err(_) => { assert false; return },
+    }
+    match dbw_get_opt(v, "templates") {
+        .Some(.List { items }) => assert items.len() == 4u64,
+        _ => assert false,
+    }
+}
+
+test "dbwt_qr_sas_route_rbsr_approval_throttle" {
+    let psk = dbwt_repeat_hex("11", 32u64)
+    let room = dbwt_repeat_hex("22", 16u64)
+    let hpk = dbwt_repeat_hex("33", 32u64)
+    let enc = dbwt_call_str("{\"op\":\"qr_encode\",\"psk_hex\":\"$psk\",\"room_id_hex\":\"$room\",\"relay_hint\":\"wss://relay.example\",\"host_pk_hash_hex\":\"$hpk\"}")
+    assert dbwt_json_ok(enc)
+    let uri = dbwt_json_str(enc, "uri")
+    let dec = dbwt_call_str("{\"op\":\"qr_parse\",\"uri\":\"$uri\"}")
+    assert dbwt_json_ok(dec)
+    assert dbwt_json_str(dec, "psk_hex") == psk
+    assert dbwt_json_str(dec, "room_id_hex") == room
+    assert dbwt_json_str(dec, "relay_hint") == "wss://relay.example"
+    assert dbwt_json_str(dec, "host_pk_hash_hex") == hpk
+
+    let sas = dbwt_call_str("{\"op\":\"sas_code\",\"handshake_hash_hex\":\"$psk\"}")
+    assert dbwt_json_ok(sas)
+    assert dbwt_json_str(sas, "sas").len() == 6u64
+
+    let rt = dbwt_call_str("{\"op\":\"sync_derive_route\",\"k_epoch_hex\":\"$psk\",\"vault_id_hex\":\"$hpk\"}")
+    assert dbwt_json_ok(rt)
+    assert dbwt_json_str(rt, "route_id_hex").len() == 64u64
+    assert dbwt_json_str(rt, "write_pk_hex").len() == 64u64
+
+    let h1 = dbwt_repeat_hex("aa", 32u64)
+    let h2 = dbwt_repeat_hex("bb", 32u64)
+    let ri = dbwt_call_str("{\"op\":\"rbsr_init\",\"hashes\":[\"$h1\"]}")
+    assert dbwt_json_ok(ri)
+    let msg_hex = dbwt_json_str(ri, "msg_hex")
+    let rs = dbwt_call_str("{\"op\":\"rbsr_step\",\"hashes\":[\"$h1\",\"$h2\"],\"incoming_hex\":\"$msg_hex\"}")
+    assert dbwt_json_ok(rs)
+
+    let am = dbwt_call_str("{\"op\":\"approval_match\",\"query\":\"git\",\"title\":\"GitHub\",\"username\":\"alice\",\"url\":\"https://github.com\",\"tags\":[\"dev\"]}")
+    assert dbwt_json_ok(am)
+
+    // 0x54 || u64_le(5000 = 0x1388) || "busy" (62757379)
+    let th = dbwt_call_str("{\"op\":\"ws_throttle_decode\",\"payload_hex\":\"54881300000000000062757379\"}")
+    assert dbwt_json_ok(th)
+    assert dbwt_json_str(th, "reason") == "busy"
+}
+
+test "dbwt_vault_lifecycle_and_recovery" {
+    let rnd: str = ""
+    let b: u64 = 0u64
+    while b < 288u64 {
+        let bv: u8 = ((b * 17u64 + 3u64) & 0xffu64).to_u8()
+        let arr: [u8; 1] = [bv]
+        rnd.push(dbw_hex_encode(arr))
+        b += 1u64
+    }
+    let init = dbwt_call_str("{\"op\":\"vault_init\",\"password\":\"correct-horse\",\"rand_hex\":\"$rnd\",\"fast_kdf\":true}")
+    assert dbwt_json_ok(init)
+    let sk = dbwt_json_str(init, "secret_key")
+    let blob1 = dbwt_json_str(init, "state_blob")
+    let rkid = dbwt_json_str(init, "recovery_key_id")
+    let words = dbwt_json_str(init, "recovery_words")
+    assert sk.len() == 64u64
+    assert rkid.len() == 32u64
+
+    let toks = dbw_split_ws(words)
+    assert toks.len() == 24u64
+    let erased: str = ""
+    let wi: u64 = 0u64
+    while wi < 24u64 {
+        if wi > 0u64 { erased.push(" ") }
+        if wi == 2u64 || wi == 19u64 { erased.push("?") } else { erased.push(toks[wi]) }
+        wi += 1u64
+    }
+    let rv = dbwt_call_str("{\"op\":\"vault_recover_verify\",\"words\":\"$erased\",\"key_id_hex\":\"$rkid\"}")
+    assert dbwt_json_ok(rv)
+
+    let iid = dbwt_repeat_hex("42", 16u64)
+    let n1 = dbwt_repeat_hex("a1", 24u64)
+    let add = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob1\",\"item_id_hex\":\"$iid\",\"nonce_hex\":\"$n1\",\"title\":\"Mail\",\"username\":\"a@b.c\",\"password_val\":\"s3cr3t\",\"url\":\"https://mail.example\",\"notes\":\"n1\"}")
+    assert dbwt_json_ok(add)
+    let blob2 = dbwt_json_str(add, "state_blob")
+
+    let lst = dbwt_call_str("{\"op\":\"vault_unlock_list\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob2\"}")
+    assert dbwt_json_ok(lst)
+    let got = dbwt_call_str("{\"op\":\"vault_get\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob2\",\"id\":\"$iid\"}")
+    assert dbwt_json_ok(got)
+    assert dbwt_json_str(got, "password") == "s3cr3t"
+
+    let n2 = dbwt_repeat_hex("a2", 24u64)
+    let ed = dbwt_call_str("{\"op\":\"vault_edit\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob2\",\"nonce_hex\":\"$n2\",\"id\":\"$iid\",\"title\":\"Mail2\",\"password_val\":\"newpw\"}")
+    assert dbwt_json_ok(ed)
+    let blob3 = dbwt_json_str(ed, "state_blob")
+    let got2 = dbwt_call_str("{\"op\":\"vault_get\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob3\",\"id\":\"$iid\"}")
+    assert dbwt_json_str(got2, "title") == "Mail2"
+    assert dbwt_json_str(got2, "password") == "newpw"
+
+    let bad = dbwt_call_str("{\"op\":\"vault_unlock_list\",\"password\":\"wrong\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob3\"}")
+    assert !dbwt_json_ok(bad)
+
+    let n3 = dbwt_repeat_hex("a3", 24u64)
+    let del = dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob3\",\"nonce_hex\":\"$n3\",\"id\":\"$iid\"}")
+    assert dbwt_json_ok(del)
+    let blob4 = dbwt_json_str(del, "state_blob")
+    let gone = dbwt_call_str("{\"op\":\"vault_get\",\"password\":\"correct-horse\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob4\",\"id\":\"$iid\"}")
+    assert !dbwt_json_ok(gone)
+}

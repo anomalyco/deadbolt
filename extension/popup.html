@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deadbolt</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div class="brand-text">
+            <h1 id="vault-title">Deadbolt</h1>
+            <span id="relay-pill" class="pill pill-muted">Offline</span>
+          </div>
+        </div>
+        <button id="btn-lock" class="btn btn-ghost hidden" type="button">Lock</button>
+      </header>
+
+      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <!-- Screen: Initialize Vault -->
+      <main id="screen-init" class="screen hidden">
+        <section class="card flare-card">
+          <h2 class="card-title">Create Local Vault</h2>
+          <p class="muted">
+            Zero native host. All encryption runs inside a standalone pure-Blood WebAssembly core.
+          </p>
+          <form id="form-init" class="stack">
+            <label class="field">
+              <span>Vault Name</span>
+              <input id="init-name" type="text" value="Personal" maxlength="64" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Master Password</span>
+              <input id="init-password" type="password" required autocomplete="new-password" />
+            </label>
+            <label class="field">
+              <span>Relay URL (optional)</span>
+              <input id="init-relay" type="url" placeholder="wss://relay.example/ws" autocomplete="off" />
+            </label>
+            <button id="btn-init-submit" class="btn btn-primary" type="submit">Create Vault</button>
+          </form>
+        </section>
+
+        <section class="card">
+          <details>
+            <summary class="summary-link">Import encrypted snapshot</summary>
+            <form id="form-import-init" class="stack mt-sm">
+              <label class="field">
+                <span>Encrypted Snapshot (hex)</span>
+                <textarea id="import-init-blob" rows="3" placeholder="44425753..."></textarea>
+              </label>
+              <button class="btn btn-secondary" type="submit">Import Snapshot</button>
+            </form>
+          </details>
+        </section>
+      </main>
+
+      <!-- Screen: One-Time Recovery Kit -->
+      <main id="screen-kit" class="screen hidden">
+        <section class="card flare-card stack">
+          <h2 class="card-title">Save Your Recovery Kit</h2>
+          <p class="muted">
+            Neither your secret key nor recovery words are stored in this browser. Save them now.
+          </p>
+          <div class="kit-block">
+            <div class="kit-head">
+              <span class="label">Secret Key</span>
+              <button id="btn-copy-sk" class="btn btn-xs btn-ghost" type="button">Copy</button>
+            </div>
+            <code id="kit-secret-key" class="mono-box"></code>
+          </div>
+          <div class="kit-block">
+            <div class="kit-head">
+              <span class="label">Recovery Key ID</span>
+              <button id="btn-copy-rkid" class="btn btn-xs btn-ghost" type="button">Copy</button>
+            </div>
+            <code id="kit-rkid" class="mono-box"></code>
+          </div>
+          <div class="kit-block">
+            <div class="kit-head">
+              <span class="label">Recovery Symbols (24 RS(24,20))</span>
+              <button id="btn-copy-words" class="btn btn-xs btn-ghost" type="button">Copy</button>
+            </div>
+            <code id="kit-words" class="mono-box"></code>
+          </div>
+          <button id="btn-kit-done" class="btn btn-primary" type="button">
+            I have saved these
+          </button>
+        </section>
+      </main>
+
+      <!-- Screen: Unlock Vault -->
+      <main id="screen-unlock" class="screen hidden">
+        <section class="card flare-card">
+          <h2 class="card-title">Unlock Vault</h2>
+          <form id="form-unlock" class="stack">
+            <label class="field">
+              <span>Master Password</span>
+              <input id="unlock-password" type="password" required autocomplete="current-password" />
+            </label>
+            <label class="field">
+              <span>Secret Key (64 hex chars)</span>
+              <input id="unlock-secret-key" type="password" required autocomplete="off" spellcheck="false" />
+            </label>
+            <button id="btn-unlock-submit" class="btn btn-primary" type="submit">Unlock</button>
+          </form>
+        </section>
+        <section class="card">
+          <details>
+            <summary class="summary-link">Import snapshot or reset</summary>
+            <form id="form-import-unlock" class="stack mt-sm">
+              <textarea id="import-unlock-blob" rows="3" placeholder="44425753..."></textarea>
+              <div class="row">
+                <button class="btn btn-secondary flex-1" type="submit">Import</button>
+                <button id="btn-reset-unlock" class="btn btn-danger" type="button">Reset</button>
+              </div>
+            </form>
+          </details>
+        </section>
+      </main>
+
+      <!-- Screen: Unlocked Shell -->
+      <main id="screen-main" class="screen hidden">
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="items" role="tab" type="button">Items</button>
+          <button class="tab" data-tab="devices" role="tab" type="button">Devices</button>
+          <button class="tab" data-tab="activity" role="tab" type="button">Activity</button>
+          <button class="tab" data-tab="settings" role="tab" type="button">Settings</button>
+        </nav>
+
+        <!-- Tab: Items -->
+        <section id="tab-items" class="tab-panel">
+          <div id="items-list-view" class="stack">
+            <div class="row">
+              <input
+                id="search-input"
+                class="flex-1"
+                type="search"
+                placeholder="Search title, user, URL, tags..."
+                autocomplete="off"
+              />
+              <button id="btn-new-item" class="btn btn-primary" type="button">+ New</button>
+            </div>
+            <div id="items-list" class="list"></div>
+          </div>
+
+          <div id="item-detail-view" class="stack hidden">
+            <div class="row between">
+              <button id="btn-detail-back" class="btn btn-xs btn-ghost" type="button">Back</button>
+              <div class="row">
+                <button id="btn-detail-edit" class="btn btn-xs btn-secondary" type="button">Edit</button>
+                <button id="btn-detail-delete" class="btn btn-xs btn-danger" type="button">Delete</button>
+              </div>
+            </div>
+            <div class="card stack">
+              <div class="row between">
+                <h2 id="detail-title" class="card-title"></h2>
+                <span id="detail-template" class="badge"></span>
+              </div>
+              <div class="kv">
+                <span class="label">Username</span>
+                <div class="row between">
+                  <span id="detail-username" class="mono truncate"></span>
+                  <button id="btn-copy-user" class="btn btn-xs btn-ghost" type="button">Copy</button>
+                </div>
+              </div>
+              <div class="kv">
+                <span class="label">Password</span>
+                <div class="row between">
+                  <span id="detail-password" class="mono truncate"></span>
+                  <div class="row">
+                    <button id="btn-toggle-pw" class="btn btn-xs btn-ghost" type="button">Show</button>
+                    <button id="btn-copy-pw" class="btn btn-xs btn-ghost" type="button">Copy</button>
+                  </div>
+                </div>
+              </div>
+              <div class="kv">
+                <span class="label">URL</span>
+                <span id="detail-url" class="mono truncate muted"></span>
+              </div>
+              <div class="kv">
+                <span class="label">Tags</span>
+                <div id="detail-tags" class="tags"></div>
+              </div>
+              <div class="kv">
+                <span class="label">Notes</span>
+                <pre id="detail-notes" class="notes-box"></pre>
+              </div>
+            </div>
+          </div>
+
+          <form id="item-form-view" class="card stack hidden">
+            <div class="row between">
+              <h2 id="item-form-heading" class="card-title">New Item</h2>
+              <button id="btn-form-cancel" class="btn btn-xs btn-ghost" type="button">Cancel</button>
+            </div>
+            <input id="item-id" type="hidden" />
+            <label class="field">
+              <span>Template</span>
+              <select id="item-template"></select>
+            </label>
+            <label class="field">
+              <span>Title</span>
+              <input id="item-title" type="text" required autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Username</span>
+              <input id="item-username" type="text" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Password / Secret</span>
+              <input id="item-password" type="password" autocomplete="new-password" />
+            </label>
+            <label class="field">
+              <span>URL</span>
+              <input id="item-url" type="text" placeholder="https://example.com" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Tags (comma-separated)</span>
+              <input id="item-tags" type="text" placeholder="work, dev" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Notes</span>
+              <textarea id="item-notes" rows="2"></textarea>
+            </label>
+            <button id="btn-item-save" class="btn btn-primary" type="submit">Save Item</button>
+          </form>
+        </section>
+
+        <!-- Tab: Devices -->
+        <section id="tab-devices" class="tab-panel hidden stack">
+          <div class="card stack">
+            <div class="row between">
+              <span class="label">This Device</span>
+              <span id="relay-peers-badge" class="badge">0 peers</span>
+            </div>
+            <code id="this-device-id" class="mono-box"></code>
+          </div>
+          <form id="form-pair" class="card stack">
+            <h2 class="card-title">Pair via QR URI</h2>
+            <label class="field">
+              <span>Label (optional)</span>
+              <input id="pair-label" type="text" placeholder="Laptop" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Pairing URI (dbpair1:...)</span>
+              <textarea id="pair-uri" rows="2" placeholder="dbpair1:..." required></textarea>
+            </label>
+            <button class="btn btn-primary" type="submit">Parse &amp; Pair</button>
+          </form>
+          <div id="devices-list" class="list"></div>
+        </section>
+
+        <!-- Tab: Activity -->
+        <section id="tab-activity" class="tab-panel hidden stack">
+          <div id="activity-list" class="list"></div>
+        </section>
+
+        <!-- Tab: Settings -->
+        <section id="tab-settings" class="tab-panel hidden stack">
+          <form id="form-settings" class="card stack">
+            <h2 class="card-title">Vault &amp; Relay</h2>
+            <label class="field">
+              <span>Vault Name</span>
+              <input id="set-vault-name" type="text" maxlength="64" />
+            </label>
+            <label class="field">
+              <span>Relay WebSocket URL</span>
+              <input id="set-relay-url" type="url" placeholder="wss://relay.example/ws" />
+            </label>
+            <div class="row">
+              <button class="btn btn-primary flex-1" type="submit">Save</button>
+              <button id="btn-relay-toggle" class="btn btn-secondary" type="button">Connect</button>
+            </div>
+          </form>
+
+          <form id="form-verify-rec" class="card stack">
+            <h2 class="card-title">Verify Recovery Symbols</h2>
+            <label class="field">
+              <span>Recovery Key ID (32 hex)</span>
+              <input id="rec-key-id" type="text" required spellcheck="false" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>24 Symbols (use ? for erasures)</span>
+              <textarea id="rec-words" rows="2" required spellcheck="false"></textarea>
+            </label>
+            <button class="btn btn-secondary" type="submit">Verify</button>
+          </form>
+
+          <div class="card stack">
+            <h2 class="card-title">Maintenance</h2>
+            <div class="row">
+              <button id="btn-selftest" class="btn btn-secondary flex-1" type="button">
+                Run Self-Test
+              </button>
+              <button id="btn-export-blob" class="btn btn-secondary flex-1" type="button">
+                Copy Snapshot
+              </button>
+            </div>
+            <button id="btn-reset-main" class="btn btn-danger" type="button">
+              Reset Local Vault
+            </button>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="dist/popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,233 @@
+/// Headless CPU UI verification tests for `deadbolt_ui` (prefix `duit_`).
+/// Uses `ui.WindowShell.headless(.Dark)` + `ui.slab.OutlineText {}` — never opens a window.
+namespace deadbolt_ui;
+
+priv const DUIT_W: f32 = 1080.0
+priv const DUIT_H: f32 = 720.0
+
+priv fn duit_step_and_audit(mut w: ui.slab.Window<Msg>, app: AppState, mut sh: ui.WindowShell) -> u64 {
+    let _ = w.step(app, mut sh, ui.slab.OutlineText {})
+    let warns: Vec<ui.AuditWarning> = []
+    let cfg = ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, DUIT_W, DUIT_H) }
+    ui.audit_frame(sh.core.fb, [], [], [], cfg, mut warns)
+    warns.len()
+}
+
+priv fn duit_commit_change(text: str) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: ui.FieldOperation.Commit,
+        selection: ui.FieldSelection { anchor: 0u64, caret: 0u64 },
+        text: text.clone(),
+        time_ns: 1u64,
+        basis: .None,
+    }
+}
+
+priv fn duit_setup() -> (ui.slab.Window<Msg>, AppState, ui.WindowShell) {
+    let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+    w.prefer(.Instant)
+    let app = dui_demo_state()
+    let sh = ui.WindowShell.headless(.Dark)
+    (move w, move app, move sh)
+}
+
+test "duit_lock_screen_renders_and_audits_clean" {
+    let (w, app, sh) = duit_setup()
+    assert app.locked
+    assert app.template_count >= 4u64
+    assert app.pair_sas_display.len() == 7u64
+    assert app.pair_uri_display.len() > 8u64
+    let decoded: Result<u8, db_sync.SyncError> = try {
+        Result.Ok { value: db_sync.pr_qr_uri_decode(app.pair_uri_display)?.version }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    assert decoded is Result.Ok { value: 1u8 }
+    let warns = duit_step_and_audit(mut w, app, mut sh)
+    assert warns == 0u64
+    assert sh.core.fb.quads.len() > 0u64
+
+    // Empty password keeps vault locked and shows error banner.
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    assert app.locked
+    assert app.unlock_error.len() > 0u64
+    let warns_err = duit_step_and_audit(mut w, app, mut sh)
+    assert warns_err == 0u64
+}
+
+test "duit_unlock_and_all_four_sections_audit_clean" {
+    let (w, app, sh) = duit_setup()
+    let _ = duit_step_and_audit(mut w, app, mut sh)
+
+    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("correct-horse-battery") })
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    assert !app.locked
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Devices })
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Activity })
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Settings })
+    ui.slab.dispatch(mut w, mut app, Msg.ToggleBlindNode)
+    ui.slab.dispatch(mut w, mut app, Msg.ToggleLanDiscovery)
+    assert app.blind_node_enabled
+    assert !app.lan_discovery
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    // Vault switcher overlay.
+    ui.slab.dispatch(mut w, mut app, Msg.ToggleVaultMenu)
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.PickVault { idx: 1u64 })
+    assert app.active_vault == 1u64
+    assert !app.vault_menu_open
+}
+
+test "duit_modals_add_device_new_item_and_approval" {
+    let (w, app, sh) = duit_setup()
+    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("secret-pw") })
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    let _ = duit_step_and_audit(mut w, app, mut sh)
+
+    // AddDevice modal: QR -> 5-word code -> regenerate.
+    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.AddDevice })
+    let old_code: str = app.pair_code_display.clone()
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.SetPairMode { code: true })
+    assert app.pair_tab_code
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.GeneratePairCode)
+    assert app.pair_code_display != old_code
+    ui.slab.dispatch(mut w, mut app, Msg.CloseModal)
+    assert app.modal == Modal.None
+
+    // NewItem modal: save new login.
+    let before_items: u64 = app.items.len()
+    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.NewItem })
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.NewTitleChanged { change: duit_commit_change("Linear") })
+    ui.slab.dispatch(mut w, mut app, Msg.NewUserChanged { change: duit_commit_change("alex@acme.example") })
+    ui.slab.dispatch(mut w, mut app, Msg.NewPassChanged { change: duit_commit_change("lin-pass-99") })
+    ui.slab.dispatch(mut w, mut app, Msg.NewUrlChanged { change: duit_commit_change("https://linear.app") })
+    ui.slab.dispatch(mut w, mut app, Msg.SaveNewItem)
+    assert app.modal == Modal.None
+    assert app.items.len() == before_items + 1u64
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    // Approval modal: pick match #1, approve -> activity appended & modal closed.
+    let before_act: u64 = app.activity.len()
+    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.Approval })
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.PickApprovalMatch { idx: 1u64 })
+    ui.slab.dispatch(mut w, mut app, Msg.ApproveRequest)
+    assert app.modal == Modal.None
+    assert app.approval is .None
+    assert app.activity.len() == before_act + 1u64
+    assert app.activity[0u64].allowed
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+}
+
+test "duit_search_select_reveal_revoke_delete_and_lock" {
+    let (w, app, sh) = duit_setup()
+    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    let _ = duit_step_and_audit(mut w, app, mut sh)
+
+    // Filter search to Google (item index 1).
+    ui.slab.dispatch(mut w, mut app, Msg.SearchChanged { change: duit_commit_change("google") })
+    assert app.selected_item == 1u64
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    // Select item explicitly and clear search.
+    ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: 2u64 })
+    assert app.selected_item == 2u64
+    ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: 1u64 })
+    assert app.selected_item == 1u64
+
+    // Toggle secret field reveal (password at index 1).
+    ui.slab.dispatch(mut w, mut app, Msg.ToggleFieldReveal { idx: 1u64 })
+    if app.detail is .Some(d) {
+        assert d.fields[1u64].revealed
+    } else {
+        assert false
+    }
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    // Revoke non-current active device (index 1); current device (index 0) stays active.
+    ui.slab.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 0u64 })
+    assert app.devices[0u64].active
+    ui.slab.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 1u64 })
+    assert !app.devices[1u64].active
+
+    // Delete an item (index 4) and verify count decrements cleanly.
+    let count_before_del: u64 = app.items.len()
+    ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: count_before_del - 1u64 })
+    ui.slab.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
+    assert app.items.len() == count_before_del - 1u64
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+
+    // Lock clears pw_field, sk_field, and re-masks revealed fields.
+    ui.slab.dispatch(mut w, mut app, Msg.Lock)
+    assert app.locked
+    assert app.pw_field.value.len() == 0u64
+    assert app.sk_field.value.len() == 0u64
+    assert !app.details[1u64].fields[1u64].revealed
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+}
+
+test "duit_tape_warm_frame_stability" {
+    let (w, app, sh) = duit_setup()
+    let tape = ui.slab.Tape {
+        steps: [
+            ui.slab.Input.Tick { now_ns: 0u64 },
+            ui.slab.Input.Tick { now_ns: 16_000_000u64 },
+            ui.slab.Input.Tick { now_ns: 32_000_000u64 },
+            ui.slab.Input.Tick { now_ns: 48_000_000u64 },
+        ],
+    }
+    let run = tape.run(mut w, mut app, mut sh, ui.slab.OutlineText {})
+    assert run.allocs_from(1u64) == 0u64
+    assert run.kinds[1u64] is ui.slab.FrameKind.Idle
+    assert run.kinds[3u64] is ui.slab.FrameKind.Idle
+
+    // Unlocked steady state also stabilizes with zero warm allocations.
+    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("pw") })
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    let tape2 = ui.slab.Tape {
+        steps: [
+            ui.slab.Input.Tick { now_ns: 64_000_000u64 },
+            ui.slab.Input.Tick { now_ns: 80_000_000u64 },
+            ui.slab.Input.Tick { now_ns: 96_000_000u64 },
+        ],
+    }
+    let run2 = tape2.run(mut w, mut app, mut sh, ui.slab.OutlineText {})
+    assert run2.allocs_from(1u64) == 0u64
+}
+
+test "duit_deny_approval_and_quit_flag" {
+    let (w, app, sh) = duit_setup()
+    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("pw") })
+    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    let before_act: u64 = app.activity.len()
+    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.Approval })
+    ui.slab.dispatch(mut w, mut app, Msg.DenyRequest)
+    assert app.modal == Modal.None
+    assert app.approval is .None
+    assert app.activity.len() == before_act + 1u64
+    assert !app.activity[0u64].allowed
+    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.Quit)
+    assert app.quit_requested
+    assert w.quit
+}
+
+test "duit_load_missing_vault_fails_closed_locked" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let st = dui_load_state_from_vault("/no-such-vault")
+        assert st.locked
+        assert st.devices.len() == 0u64
+        assert st.unlock_error.len() > 0u64
+    }
+}

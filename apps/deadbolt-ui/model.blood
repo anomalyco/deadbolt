@@ -1,0 +1,598 @@
+/// State model, sample preview vault, and zero-KDF bootstrap/manifest loader
+/// for the native Deadbolt desktop app (prefix `dui_`).
+namespace deadbolt_ui;
+
+priv const DUI_BOOT_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x42u8, 0x54u8]
+priv const DUI_BOOT_VERSION: u8 = 1u8
+priv const DUI_BOOT_FIXED_LEN: u64 = 395u64
+priv const DUI_BOOT_MAX_EPOCHS: u64 = 64u64
+priv const DUI_BOOT_MAX_BYTES: u64 = 8192u64
+priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
+
+priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+priv const DUI_PAIR_WORDS: [str; 32] = [
+    "amber", "anchor", "atlas", "beacon", "birch", "canyon", "cedar", "cinder",
+    "cobalt", "comet", "copper", "coral", "crest", "drift", "ember", "falcon",
+    "flint", "forge", "glacier", "granite", "harbor", "horizon", "ivory", "jasper",
+    "lantern", "marble", "nebula", "obsidian", "onyx", "quartz", "ridge", "timber",
+]
+
+@derive(Copy, Eq, Show)
+pub enum Section { Items, Devices, Activity, Settings }
+
+@derive(Copy, Eq, Show)
+pub enum Modal { None, AddDevice, NewItem, Approval }
+
+pub struct VaultSummary { name: str, path: str, locked: bool }
+
+pub struct ItemRow {
+    id: str, title: str, username: str, url: str, template: str, has_conflict: bool,
+}
+
+pub struct FieldRow {
+    name: str, label: str, value: str, is_secret: bool, revealed: bool,
+}
+
+pub struct ItemDetailView {
+    id: str, title: str, template: str, fields: Vec<FieldRow>, notes: str, has_conflict: bool,
+}
+
+pub struct DeviceRow {
+    id_short: str, name: str, role: str, active: bool, is_current: bool,
+}
+
+pub struct ActivityRow {
+    seq: u64, time_label: str, kind: str, summary: str, allowed: bool,
+}
+
+pub struct ApprovalPrompt {
+    req_id: str, requester_fp: str, requester_name: str,
+    query: str, reason: str, matches: Vec<ItemRow>, picked_idx: u64,
+}
+
+pub enum Msg {
+    SelectSection { section: Section },
+    ToggleVaultMenu,
+    PickVault { idx: u64 },
+    PwChanged { change: ui.FieldChange },
+    SkChanged { change: ui.FieldChange },
+    Unlock,
+    Lock,
+    SearchChanged { change: ui.FieldChange },
+    FocusSearch,
+    SelectItem { idx: u64 },
+    ToggleFieldReveal { idx: u64 },
+    OpenModal { modal: Modal },
+    CloseModal,
+    SetPairMode { code: bool },
+    GeneratePairCode,
+    NewTitleChanged { change: ui.FieldChange },
+    NewUserChanged { change: ui.FieldChange },
+    NewPassChanged { change: ui.FieldChange },
+    NewUrlChanged { change: ui.FieldChange },
+    SaveNewItem,
+    DeleteSelectedItem,
+    RevokeDevice { idx: u64 },
+    PickApprovalMatch { idx: u64 },
+    ApproveRequest,
+    DenyRequest,
+    ToggleBlindNode,
+    ToggleLanDiscovery,
+    Quit,
+}
+
+pub struct AppState {
+    vaults: Vec<VaultSummary>,
+    active_vault: u64,
+    vault_menu_open: bool,
+    locked: bool,
+    pw_field: ui.TextField,
+    sk_field: ui.TextField,
+    unlock_error: str,
+    section: Section,
+    search_field: ui.TextField,
+    items: Vec<ItemRow>,
+    selected_item: u64,
+    detail: Option<ItemDetailView>,
+    devices: Vec<DeviceRow>,
+    activity: Vec<ActivityRow>,
+    modal: Modal,
+    pair_tab_code: bool,
+    pair_uri_display: str,
+    pair_code_display: str,
+    pair_sas_display: str,
+    new_title: ui.TextField,
+    new_user: ui.TextField,
+    new_pass: ui.TextField,
+    new_url: ui.TextField,
+    approval: Option<ApprovalPrompt>,
+    relay_url: str,
+    blind_node_enabled: bool,
+    lan_discovery: bool,
+    status_toast: str,
+    vault_dir_opt: Option<str>,
+    quit_requested: bool,
+    details: Vec<ItemDetailView>,
+    pair_nonce: u64,
+    next_item_num: u64,
+    next_act_seq: u64,
+    template_count: u64,
+    lock_subtitle: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum dui_LoadErr { Io, Corrupt }
+
+// --- pure byte/string helpers ---
+
+priv fn dui_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn dui_contains_ci(hay: str, needle: str) -> bool {
+    let nlen: u64 = needle.len()
+    if nlen == 0u64 { return true }
+    let hlen: u64 = hay.len()
+    if nlen > hlen { return false }
+    let limit: u64 = hlen - nlen + 1u64
+    let i: u64 = 0u64
+    while i < limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < nlen {
+            if dui_lower_ascii(hay.byte(i + j)) != dui_lower_ascii(needle.byte(j)) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+pub fn dui_item_matches(item: ItemRow, query: str) -> bool {
+    if query.len() == 0u64 { return true }
+    dui_contains_ci(item.title, query)
+        || dui_contains_ci(item.username, query)
+        || dui_contains_ci(item.url, query)
+        || dui_contains_ci(item.template, query)
+}
+
+priv fn dui_hex_nibble(v: u8) -> u8 {
+    let n: u8 = v & 0x0fu8
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+priv fn dui_hex_short(bytes: [u8], take: u64) -> str {
+    let n: u64 = if bytes.len() < take { bytes.len() } else { take }
+    let out: str = ""
+    for i in 0..n {
+        let b: u8 = bytes[i]
+        out.push_byte(dui_hex_nibble(b >> 4u8) & 127u8)
+        out.push_byte(dui_hex_nibble(b) & 127u8)
+    }
+    out
+}
+
+priv fn dui_slice_ascii(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    for i in from..to { out.push_byte(s.byte(i) & 127u8) }
+    out
+}
+
+priv fn dui_trim_slash(path: str) -> str {
+    let end: u64 = path.len()
+    while end > 1u64 && path.byte(end - 1u64) == 47u8 { end -= 1u64 }
+    dui_slice_ascii(path, 0u64, end)
+}
+
+priv fn dui_basename(path: str) -> str {
+    let n: u64 = path.len()
+    let i: u64 = n
+    while i > 0u64 && path.byte(i - 1u64) != 47u8 { i -= 1u64 }
+    if i >= n { "Vault" } else { dui_slice_ascii(path, i, n) }
+}
+
+priv fn dui_u32_le(src: [u8], at: u64) -> u32 {
+    src[at].to_u32() | (src[at + 1u64].to_u32() << 8u32)
+        | (src[at + 2u64].to_u32() << 16u32) | (src[at + 3u64].to_u32() << 24u32)
+}
+
+priv fn dui_u64_le(src: [u8], at: u64) -> u64 {
+    dui_u32_le(src, at).to_u64() | (dui_u32_le(src, at + 4u64).to_u64() << 32u32)
+}
+
+priv fn dui_copy32(src: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = src[at + i] }
+    out
+}
+
+priv fn dui_copy64(src: [u8], at: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 { out[i] = src[at + i] }
+    out
+}
+
+priv fn dui_take(mut at: u64, end: u64, n: u64) -> u64 fails { dui_LoadErr } {
+    if end - at < n { fail .Corrupt }
+    let start: u64 = at
+    at = start + n
+    start
+}
+
+// --- pairing display generation (db_crypto + db_sync) ---
+
+priv fn dui_format_sas(digits: [u8; 6]) -> str {
+    let out: str = ""
+    for i in 0..6u64 {
+        if i == 3u64 { out.push_byte(32u8) }
+        out.push_byte((48u8 + (digits[i] % 10u8)) & 127u8)
+    }
+    out
+}
+
+pub fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
+    let msg: [u8; 8] = [0u8; 8]
+    for i in 0..8u64 { msg[i] = ((seed_tag >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
+    let psk: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-psk", msg) ?? [0x42u8; 32]
+    let room_full: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-room", msg) ?? [0x19u8; 32]
+    let host_hash: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-host", msg) ?? [0x7bu8; 32]
+    let hs_hash: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-sas", msg) ?? [0x33u8; 32]
+    let room: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { room[i] = room_full[i] }
+
+    let qr = db_sync.QrPayload {
+        version: db_vault.VAULT_VERSION, psk: psk, room_id: room,
+        relay_hint: s.relay_url.clone(), host_pk_hash: host_hash,
+    }
+    let uri: str = db_sync.pr_qr_uri_encode(qr) ?? "dbpair1:unavailable"
+    let sas_digits: [u8; 6] = db_sync.pr_sas_code(hs_hash) ?? [0u8; 6]
+
+    let code: str = ""
+    for i in 0..4u64 { code.push_byte(DUI_PAIR_B32.byte(room_full[i].to_u64() & 31u64) & 127u8) }
+    code.push_byte(46u8)
+    for w in 0..5u64 {
+        if w > 0u64 { code.push_byte(45u8) }
+        code.push(DUI_PAIR_WORDS[psk[w].to_u64() & 31u64])
+    }
+    db_crypto.wipe_bytes(mut psk)
+    db_crypto.wipe_bytes(mut room_full)
+    db_crypto.wipe_bytes(mut hs_hash)
+    s.pair_uri_display = uri
+    s.pair_code_display = code
+    s.pair_sas_display = dui_format_sas(sas_digits)
+}
+
+// --- cloning, selection & activity helpers ---
+
+pub fn dui_clone_fields(src: Vec<FieldRow>) -> Vec<FieldRow> {
+    let out: Vec<FieldRow> = Vec.with_capacity<FieldRow>(src.len())
+    for i in 0..src.len() {
+        let f = src[i]
+        out.push(FieldRow { name: f.name.clone(), label: f.label.clone(), value: f.value.clone(), is_secret: f.is_secret, revealed: f.revealed })
+    }
+    out
+}
+
+pub fn dui_clone_detail(d: ItemDetailView) -> ItemDetailView {
+    ItemDetailView {
+        id: d.id.clone(), title: d.title.clone(), template: d.template.clone(),
+        fields: dui_clone_fields(d.fields), notes: d.notes.clone(), has_conflict: d.has_conflict,
+    }
+}
+
+pub fn dui_sync_selected_detail(mut s: AppState) {
+    if s.selected_item < s.details.len() {
+        s.detail = .Some(dui_clone_detail(s.details[s.selected_item]))
+    } else if s.details.len() > 0u64 {
+        s.selected_item = 0u64
+        s.detail = .Some(dui_clone_detail(s.details[0u64]))
+    } else {
+        s.selected_item = 0u64
+        s.detail = .None
+    }
+}
+
+pub fn dui_hide_all_secrets(mut s: AppState) {
+    for di in 0..s.details.len() {
+        for fi in 0..s.details[di].fields.len() { s.details[di].fields[fi].revealed = false }
+    }
+    if s.detail is .Some(d) {
+        let updated = dui_clone_detail(d)
+        for fi in 0..updated.fields.len() { updated.fields[fi].revealed = false }
+        s.detail = .Some(move updated)
+    }
+}
+
+pub fn dui_push_activity(mut s: AppState, kind: str, summary: str, allowed: bool) {
+    let seq: u64 = s.next_act_seq
+    s.next_act_seq += 1u64
+    let next: Vec<ActivityRow> = Vec.with_capacity<ActivityRow>(s.activity.len() + 1u64)
+    next.push(ActivityRow { seq: seq, time_label: "just now", kind: kind.clone(), summary: summary.clone(), allowed: allowed })
+    for i in 0..s.activity.len() {
+        let r = s.activity[i]
+        next.push(ActivityRow { seq: r.seq, time_label: r.time_label.clone(), kind: r.kind.clone(), summary: r.summary.clone(), allowed: r.allowed })
+    }
+    s.activity = move next
+}
+
+priv fn dui_tpl_name(builtins: Vec<db_vault.Template>, id: str, fallback: str) -> str {
+    for i in 0..builtins.len() {
+        if builtins[i].id == id { return builtins[i].name.clone() }
+    }
+    fallback.clone()
+}
+
+pub fn dui_active_vault_name(s: AppState) -> str {
+    if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].name.clone() } else { "Vault" }
+}
+
+priv fn dui_format_subtitle(dev_count: u64, tpl_count: u64, is_demo: bool) -> str {
+    let tag: str = if is_demo { "Preview" } else { "Locked" }
+    "$tag · $dev_count devices · $tpl_count templates"
+}
+
+priv fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow {
+    FieldRow { name: name.clone(), label: label.clone(), value: value.clone(), is_secret: is_secret, revealed: false }
+}
+
+priv fn dui_base_state(
+    move vaults: Vec<VaultSummary>, move items: Vec<ItemRow>, move details: Vec<ItemDetailView>,
+    move devices: Vec<DeviceRow>, move activity: Vec<ActivityRow>, move approval: Option<ApprovalPrompt>,
+    unlock_error: str, move vault_dir_opt: Option<str>, next_item_num: u64, next_act_seq: u64,
+    tpl_n: u64, is_demo: bool,
+) -> AppState {
+    let sub: str = dui_format_subtitle(devices.len(), tpl_n, is_demo)
+    let first: Option<ItemDetailView> = if details.len() > 0u64 { .Some(dui_clone_detail(details[0u64])) } else { .None }
+    let st = AppState {
+        vaults: move vaults, active_vault: 0u64, vault_menu_open: false, locked: true,
+        pw_field: ui.TextField {}, sk_field: ui.TextField {}, unlock_error: unlock_error.clone(),
+        section: Section.Items, search_field: ui.TextField {}, items: move items,
+        selected_item: 0u64, detail: move first, devices: move devices, activity: move activity,
+        modal: Modal.None, pair_tab_code: false, pair_uri_display: "", pair_code_display: "",
+        pair_sas_display: "", new_title: ui.TextField {}, new_user: ui.TextField {},
+        new_pass: ui.TextField {}, new_url: ui.TextField {}, approval: move approval,
+        relay_url: DUI_DEFAULT_RELAY, blind_node_enabled: false, lan_discovery: true,
+        status_toast: "", vault_dir_opt: move vault_dir_opt, quit_requested: false,
+        details: move details, pair_nonce: 1u64, next_item_num: next_item_num,
+        next_act_seq: next_act_seq, template_count: tpl_n, lock_subtitle: sub,
+    }
+    dui_refresh_pairing(mut st, 1u64)
+    st
+}
+
+// --- sample preview state ---
+
+pub fn dui_demo_state() -> AppState {
+    let builtins: Vec<db_vault.Template> = db_vault.tpl_builtins()
+    let tpl_n: u64 = builtins.len()
+    let t_login: str = dui_tpl_name(builtins, "login", "Login")
+    let t_api: str = dui_tpl_name(builtins, "api_credential", "API Credential")
+    let t_ssh: str = dui_tpl_name(builtins, "ssh_key", "SSH Key")
+    let t_card: str = dui_tpl_name(builtins, "credit_card", "Credit Card")
+
+    let vaults: Vec<VaultSummary> = [
+        VaultSummary { name: "Personal", path: "demo://personal", locked: true },
+        VaultSummary { name: "Engineering", path: "demo://engineering", locked: true },
+    ]
+    let items: Vec<ItemRow> = [
+        ItemRow { id: "it-001", title: "GitHub", username: "alex@example.org", url: "https://github.com", template: t_login.clone(), has_conflict: false },
+        ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: t_login.clone(), has_conflict: true },
+        ItemRow { id: "it-003", title: "Cloudflare API", username: "deploy-token", url: "https://dash.cloudflare.com", template: t_api.clone(), has_conflict: false },
+        ItemRow { id: "it-004", title: "Prod Bastion", username: "ops", url: "ssh://bastion.example", template: t_ssh.clone(), has_conflict: false },
+        ItemRow { id: "it-005", title: "Team Card", username: "Alex Rivera", url: "", template: t_card.clone(), has_conflict: false },
+    ]
+    let details: Vec<ItemDetailView> = [
+        ItemDetailView {
+            id: "it-001", title: "GitHub", template: t_login.clone(), has_conflict: false,
+            notes: "Hardware security key is enrolled as primary 2FA.",
+            fields: [
+                dui_field("username", "Username", "alex@example.org", false),
+                dui_field("password", "Password", "demo-gh-94kQ!m2", true),
+                dui_field("url", "URL", "https://github.com", false),
+                dui_field("totp_seed", "Authenticator Key", "JBSWY3DPEHPK3PXP", true),
+            ],
+        },
+        ItemDetailView {
+            id: "it-002", title: "Google Work", template: t_login, has_conflict: true,
+            notes: "Rotated offline on laptop while workstation was asleep.",
+            fields: [
+                dui_field("username", "Username", "alex@acme.example", false),
+                dui_field("password", "Password", "demo-goog-71xR#p8", true),
+                dui_field("url", "URL", "https://accounts.google.com", false),
+            ],
+        },
+        ItemDetailView {
+            id: "it-003", title: "Cloudflare API", template: t_api, has_conflict: false,
+            notes: "Scoped strictly to DNS edit on example.org.",
+            fields: [
+                dui_field("service", "Service", "Cloudflare", false),
+                dui_field("key_id", "Key ID", "cf-tok-9821a", false),
+                dui_field("api_secret", "API Secret", "demo-cf-token-3029", true),
+            ],
+        },
+        ItemDetailView {
+            id: "it-004", title: "Prod Bastion", template: t_ssh, has_conflict: false,
+            notes: "Ed25519 key used via opaque SSH broker.",
+            fields: [
+                dui_field("username", "Username", "ops", false),
+                dui_field("host", "Host", "bastion.example:22", false),
+                dui_field("passphrase", "Passphrase", "demo-ssh-pass-55", true),
+            ],
+        },
+        ItemDetailView {
+            id: "it-005", title: "Team Card", template: t_card, has_conflict: false,
+            notes: "Software infrastructure billing only.",
+            fields: [
+                dui_field("cardholder", "Cardholder Name", "Alex Rivera", false),
+                dui_field("expiry", "Expiry", "09/2029", false),
+                dui_field("cvv", "Security Code", "408", true),
+            ],
+        },
+    ]
+    let devices: Vec<DeviceRow> = [
+        DeviceRow { id_short: "7a1c9f04b21e", name: "Workstation", role: "Admin", active: true, is_current: true },
+        DeviceRow { id_short: "3d84e120a9c5", name: "Travel Laptop", role: "Member", active: true, is_current: false },
+        DeviceRow { id_short: "91b20c67f044", name: "Phone", role: "Member", active: true, is_current: false },
+        DeviceRow { id_short: "0f5e8811d3a0", name: "Old Tablet", role: "Read-Only", active: false, is_current: false },
+    ]
+    let activity: Vec<ActivityRow> = [
+        ActivityRow { seq: 14u64, time_label: "2m ago", kind: "Sync", summary: "Pulled 2 deltas from Travel Laptop", allowed: true },
+        ActivityRow { seq: 13u64, time_label: "18m ago", kind: "Broker", summary: "Signed SSH challenge for bastion.example", allowed: true },
+        ActivityRow { seq: 12u64, time_label: "1h ago", kind: "Broker", summary: "Denied unapproved export for GitHub", allowed: false },
+        ActivityRow { seq: 11u64, time_label: "3h ago", kind: "Epoch", summary: "Revoked Old Tablet (epoch seq 4)", allowed: true },
+    ]
+    let approval = ApprovalPrompt {
+        req_id: "req-842",
+        requester_fp: "9f2a:41c8:77e0:3b15:d04a:6e92:18cb:54f1",
+        requester_name: "CLI Agent (dev-box)",
+        query: "Google",
+        reason: "Fetch OAuth session cookie for staging deploy",
+        matches: [
+            ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: "Login", has_conflict: true },
+            ItemRow { id: "it-006", title: "Google Personal", username: "alex@example.org", url: "https://accounts.google.com", template: "Login", has_conflict: false },
+        ],
+        picked_idx: 0u64,
+    }
+    dui_base_state(move vaults, move items, move details, move devices, move activity, .Some(move approval), "", .None, 7u64, 15u64, tpl_n, true)
+}
+
+// --- real zero-KDF bootstrap.dbv + EpochManifest loader ---
+
+priv fn dui_read_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { dui_LoadErr } {
+    let os_path = std.path.OsPath.from_str(path)
+    let st = try { std.sys.Fs.stat_os(os_path.clone())? } catch { _ => fail .Io }
+    if !(st.kind is std.sys.FileKind.File) || st.len > max_bytes { fail .Corrupt }
+    let fd = try { std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)? } catch { _ => fail .Io }
+    let buf = std.bytes.Bytes.new()
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        loop {
+            let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { _ => fail .Io }
+            if buf.len() > max_bytes { fail .Corrupt }
+            if n == 0u64 { break }
+        }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { _ => fail .Io }
+    buf.into_vec()
+}
+
+priv fn dui_decode_role(tag: u8) -> db_vault.MemberRole fails { dui_LoadErr } {
+    match tag {
+        0u8 => db_vault.MemberRole.RecoveryRoot,
+        1u8 => db_vault.MemberRole.Admin,
+        2u8 => db_vault.MemberRole.Member,
+        3u8 => db_vault.MemberRole.ReadOnly,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn dui_role_label(r: db_vault.MemberRole) -> str {
+    match r {
+        db_vault.MemberRole.RecoveryRoot => "Recovery Root",
+        db_vault.MemberRole.Admin => "Admin",
+        db_vault.MemberRole.Member => "Member",
+        db_vault.MemberRole.ReadOnly => "Read-Only",
+    }
+}
+
+priv fn dui_decode_manifest(bytes: [u8]) -> db_vault.EpochManifest fails { dui_LoadErr } {
+    let end: u64 = bytes.len()
+    let at: u64 = 0u64
+    let version: u8 = bytes[dui_take(mut at, end, 1u64)?]
+    let vault_id = db_vault.VaultId { bytes: dui_copy32(bytes, dui_take(mut at, end, 32u64)?) }
+    let genesis_nonce = dui_copy32(bytes, dui_take(mut at, end, 32u64)?)
+    let seq: u64 = dui_u64_le(bytes, dui_take(mut at, end, 8u64)?)
+    let np: u64 = dui_u32_le(bytes, dui_take(mut at, end, 4u64)?).to_u64()
+    if np > (end - at) / 32u64 { fail .Corrupt }
+    let parents: Vec<db_vault.EpochId> = Vec.with_capacity<db_vault.EpochId>(np)
+    for _ in 0..np { parents.push(db_vault.EpochId { bytes: dui_copy32(bytes, dui_take(mut at, end, 32u64)?) }) }
+    let nm: u64 = dui_u32_le(bytes, dui_take(mut at, end, 4u64)?).to_u64()
+    if nm > (end - at) / 130u64 { fail .Corrupt }
+    let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(nm)
+    for _ in 0..nm {
+        let did = db_vault.DeviceId { bytes: dui_copy32(bytes, dui_take(mut at, end, 32u64)?) }
+        let role = dui_decode_role(bytes[dui_take(mut at, end, 1u64)?])?
+        let ed_pk = dui_copy32(bytes, dui_take(mut at, end, 32u64)?)
+        let kem_pk = dui_copy32(bytes, dui_take(mut at, end, 32u64)?)
+        let noise_pk = dui_copy32(bytes, dui_take(mut at, end, 32u64)?)
+        let act: u8 = bytes[dui_take(mut at, end, 1u64)?]
+        if act > 1u8 { fail .Corrupt }
+        members.push(db_vault.DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_pk, noise_pk: noise_pk, active: act == 1u8 })
+    }
+    let key_cmt = dui_copy32(bytes, dui_take(mut at, end, 32u64)?)
+    let nw: u64 = dui_u32_le(bytes, dui_take(mut at, end, 4u64)?).to_u64()
+    if nw > (end - at) / 49u64 { fail .Corrupt }
+    let wrapped: Vec<db_vault.WrappedEpochKey> = Vec.with_capacity<db_vault.WrappedEpochKey>(nw)
+    for _ in 0..nw {
+        let wd = db_vault.DeviceId { bytes: dui_copy32(bytes, dui_take(mut at, end, 32u64)?) }
+        let prekey_id: u64 = dui_u64_le(bytes, dui_take(mut at, end, 8u64)?)
+        let kem_id: u8 = bytes[dui_take(mut at, end, 1u64)?]
+        let el: u64 = dui_u32_le(bytes, dui_take(mut at, end, 4u64)?).to_u64()
+        let ep: u64 = dui_take(mut at, end, el)?
+        let cl: u64 = dui_u32_le(bytes, dui_take(mut at, end, 4u64)?).to_u64()
+        let cp: u64 = dui_take(mut at, end, cl)?
+        wrapped.push(db_vault.WrappedEpochKey {
+            device_id: wd, prekey_id: prekey_id, kem_id: kem_id,
+            enc: std.slice.to_vec(bytes[ep..ep + el]), ct: std.slice.to_vec(bytes[cp..cp + cl]),
+        })
+    }
+    let signer = db_vault.DeviceId { bytes: dui_copy32(bytes, dui_take(mut at, end, 32u64)?) }
+    let sig = dui_copy64(bytes, dui_take(mut at, end, 64u64)?)
+    if at != end { fail .Corrupt }
+    db_vault.EpochManifest {
+        version: version, vault_id: vault_id, genesis_nonce: genesis_nonce, seq: seq,
+        parents: parents, members: members, key_cmt: key_cmt, wrapped_keys: wrapped, signer: signer, sig: sig,
+    }
+}
+
+priv fn dui_read_vault_devices(clean_dir: str) -> (Vec<DeviceRow>, u64) needs { std.sys.Fs } fails { dui_LoadErr } {
+    let raw = dui_read_bounded("$clean_dir/bootstrap.dbv", DUI_BOOT_MAX_BYTES)?
+    let b: [u8] = raw.view_of()
+    if b.len() < DUI_BOOT_FIXED_LEN + 4u64 { fail .Corrupt }
+    if !db_crypto.ct_eq(b[0..4], DUI_BOOT_MAGIC) || b[4u64] != DUI_BOOT_VERSION { fail .Corrupt }
+    let chain_n: u64 = b[393u64].to_u64() | (b[394u64].to_u64() << 8u64)
+    if chain_n == 0u64 || chain_n > DUI_BOOT_MAX_EPOCHS { fail .Corrupt }
+    if b.len() < DUI_BOOT_FIXED_LEN + chain_n * 32u64 + 4u64 { fail .Corrupt }
+    let local_did = db_vault.DeviceId { bytes: dui_copy32(b, 37u64) }
+    let cur_mh = db_vault.BlobHash { bytes: dui_copy32(b, 361u64) }
+    let m_raw = try { db_store.store_get_object(db_store.StoreHandle { root: clean_dir.clone() }, cur_mh)? } catch { _ => fail .Io }
+    let manifest = dui_decode_manifest(m_raw.view_of())?
+    try { db_vault.epoch_verify(manifest)? } catch { _ => fail .Corrupt }
+    let rows: Vec<DeviceRow> = Vec.with_capacity<DeviceRow>(manifest.members.len())
+    for i in 0..manifest.members.len() {
+        let m = manifest.members[i]
+        let is_cur: bool = m.device_id == local_did
+        let label: str = if is_cur { "This Device" } else { "Device ${i + 1u64}" }
+        rows.push(DeviceRow { id_short: dui_hex_short(m.device_id.bytes, 6u64), name: label, role: dui_role_label(m.role), active: m.active, is_current: is_cur })
+    }
+    (rows, manifest.seq)
+}
+
+pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
+    let clean: str = dui_trim_slash(vault_dir)
+    let name: str = dui_basename(clean)
+    let tpl_n: u64 = db_vault.tpl_builtins().len()
+    let devices: Vec<DeviceRow> = []
+    let activity: Vec<ActivityRow> = []
+    let err_msg: str = ""
+    let loaded: bool = try {
+        let (rows, seq) = dui_read_vault_devices(clean)?
+        devices = move rows
+        activity.push(ActivityRow { seq: 1u64, time_label: "loaded", kind: "Vault", summary: "Verified epoch seq $seq (zero-KDF)", allowed: true })
+        true
+    } catch {
+        e => {
+            err_msg = match e {
+                .Io => "Could not open bootstrap.dbv or epoch manifest.",
+                .Corrupt => "Vault bootstrap or epoch manifest failed verification.",
+            }
+            false
+        }
+    }
+    let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), locked: true }]
+    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, tpl_n, false)
+}
