@@ -5,7 +5,7 @@ Package {
     entry: "deadbolt_ui.main"
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
     test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
-    // Empty Ffi {} (zero C sources/symbols) is required by blood v0.0.7 so main() may wire `ui.WindowHost`.
+    // Empty Ffi {} (zero C sources/symbols) so main() may wire `ui.WindowHost` and `std.os.Libc`.
     ffi: .Some { value: Ffi {} }
     deps: [
         Dep { name: "db_crypto", caps: [] }
@@ -16,7 +16,6 @@ Package {
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process] }
         Dep { name: "ui_tokens", caps: [] }
         Dep { name: "ui", allow_ffi: true }
-        Dep { name: "ui_kit", allow_ffi: true }
     ]
     batches: [
         Batch { name: "deadbolt_ui", include: ["apps/deadbolt-ui/*.blood"], exclude: ["apps/deadbolt-ui/*_tests.blood"] }

@@ -166,7 +166,7 @@ fn dui_icon_button(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: st
     v.end(move slot)
 }
 
-/// In v0.0.7 field_in copies the displayed string, including long password
+/// On v0.0.11 field_in still copies the displayed string, including long password
 /// masks. Keep the real field for edits. On warm draws bind the same revision
 /// and append long values and their accessibility labels directly to the slab.
 fn dui_field_in(mut v: ui.slab.View<Msg>, key: str, label: str, h: ui.slab.Len, font: ui.slab.Font, f: ui.TextField,

@@ -8,7 +8,6 @@ Workspace {
         "pkg/ui_render_plan",
         "pkg/ui_tokens",
         "pkg/ui",
-        "pkg/ui_kit",
         "pkg/zip",
         "pkg/db_crypto",
         "pkg/db_vault",
