@@ -1,8 +1,8 @@
 /// Window scheduling and viewport-dependent list behavior.
 namespace deadbolt_ui;
 
-const DUI_ROW: f32 = 64.0
-const DUI_LIST_CHROME: f32 = 128.0 + DUI_SCROLL_FADE
+const DUI_ROW: f32 = 48.0
+const DUI_LIST_CHROME: f32 = 108.0 + DUI_SCROLL_FADE
 
 fn dui_list_id() -> ui.Id {
     ui.key("root").child("shell").child("main").child("items_pane").child("list_col").child("list").child("scroll")
@@ -12,17 +12,29 @@ fn dui_fields_id() -> ui.Id {
     ui.key("root").child("shell").child("main").child("items_pane").child("detail_col").child("fields").child("scroll")
 }
 
-fn dui_dialog_id() -> ui.Id {
-    ui.key("root").child("modal_bg").child("mm").child("modal_card")
+fn dui_master_id() -> ui.Id {
+    ui.key("root").child("canvas").child("mid").child("panel").child("inputs").child("master").child("pw")
 }
 
-fn dui_password_id() -> ui.Id { dui_dialog_id().child("pass_group").child("password_row").child("np") }
-fn dui_user_id() -> ui.Id { dui_dialog_id().child("user_group").child("nu") }
-fn dui_url_id() -> ui.Id { dui_dialog_id().child("url_group").child("nl") }
+fn dui_editor_id() -> ui.Id {
+    ui.key("root").child("shell").child("main").child("items_pane").child("detail_col").child("editor")
+}
+
+fn dui_form_id() -> ui.Id { dui_editor_id().child("form").child("scroll") }
+fn dui_password_id() -> ui.Id { dui_form_id().child("pass_group").child("password_row").child("np") }
+fn dui_user_id() -> ui.Id { dui_form_id().child("user_group").child("nu") }
+fn dui_url_id() -> ui.Id { dui_form_id().child("url_group").child("nl") }
+fn dui_otp_id() -> ui.Id { dui_form_id().child("otp_group").child("otp_row").child("otp") }
+
+fn dui_notes_id(s: AppState) -> ui.Id {
+    let group = dui_form_id().child("notes_group")
+    if s.draft.template == "Note" { group.child("note_row").child("notes") } else { group.child("notes") }
+}
 
 fn dui_masked(s: AppState, id: ui.Id) -> bool {
     // Both unlock fields (pw and sk) are always masked.
-    s.locked || (id == dui_password_id() && !s.draft_revealed)
+    s.locked || id == dui_otp_id() || (id == dui_password_id() && (!s.draft_revealed || deadbolt.la_totp_uri(s.new_pass.value)))
+        || (id == dui_notes_id(s) && s.draft.template == "Note" && !s.draft.show_note)
         || (id == dui_user_id() && deadbolt.la_totp_uri(s.new_user.value))
         || (id == dui_url_id() && deadbolt.la_totp_uri(s.new_url.value))
 }
@@ -68,7 +80,7 @@ fn dui_move_selection(mut s: AppState, forward: bool) {
 fn dui_filter(mut s: AppState) {
     s.filtered.clear()
     s.list_start = 0
-    s.delete_armed = false
+    s.deletion = .None
     s.follow_selection = true
     let q = s.search_field.value
     if q.len() != 0 {
@@ -123,7 +135,10 @@ fn dui_prepare_frame(mut w: ui.slab.Window<Msg>, mut s: AppState) {
         w.invalidate()
     }
     if s.locked { return }
-    if s.section == .Items { dui_prepare_list(mut w, mut s) }
+    if s.section == .Items {
+        dui_prepare_list(mut w, mut s)
+        if s.focus_title { let _ = w.eph.scroll_by(dui_form_id(), 0.0, 0.0, w.now_ns) }
+    }
     if w.pending is .Rebuild(_) {
         let field_count = match s.detail { .Some(d) => d.fields.len(), .None => 0u64 }
         let max_rows = std.num.max<u64>(s.devices.len(), s.activity.len())
@@ -137,9 +152,12 @@ fn dui_prepare_frame(mut w: ui.slab.Window<Msg>, mut s: AppState) {
 /// A focus effect issued while mounting a section sees the previous
 /// presentation. Resolve it as soon as the new field owns its route.
 fn dui_after_layout(mut w: ui.slab.Window<Msg>, mut s: AppState) {
-    if s.focus_title && dui_editing(s) {
+    if s.focus_passphrase && s.locked && !s.load_failed {
+        s.focus_passphrase = false
+        w.input(mut s, .Focus { id: dui_master_id() })
+    } else if s.focus_title && dui_editing(s) {
         s.focus_title = false
-        w.input(mut s, .Focus { id: dui_dialog_id().child("title_group").child("nt") })
+        w.input(mut s, .Focus { id: dui_editor_id().child("title_group").child("nt") })
     } else if s.focus_search && !s.locked && s.section == .Items && s.modal == .None {
         s.focus_search = false
         w.input(mut s, .Focus { id: dui_search_key() })
@@ -153,20 +171,24 @@ fn dui_secret_shortcut(sh: ui.WindowShell, mut w: ui.slab.Window<Msg>, mut s: Ap
     let id = w.eph.focus
     let .Some(sel) = w.eph.selection else { return }
     if sel.field != id || w.field_route(id) is .None { return }
-    if id != dui_password_id() || !dui_editing(s) || !s.draft_revealed {
+    let notes = id == dui_notes_id(s)
+    if !dui_editing(s) || (!notes && id != dui_password_id()) || dui_masked(s, id) {
         // Masked values, including authenticator seeds, never leave the field.
         if cut && w.eph.caret_to(id, sel.head) { w.pending = w.pending.join(.Paint) }
         return
     }
-    let n = s.new_pass.value.len()
+    let field = if notes { s.draft.notes } else { s.new_pass }
+    let rev = field.rev
+    let read_only = field.read_only
+    let n = field.value.len()
     let range = ui.FieldSelection {
-        anchor: ui.edit_snap(s.new_pass.value, 0, n, sel.anchor.to_u64()),
-        caret: ui.edit_snap(s.new_pass.value, 0, n, sel.head.to_u64()),
+        anchor: ui.edit_snap(field.value, 0, n, sel.anchor.to_u64()),
+        caret: ui.edit_snap(field.value, 0, n, sel.head.to_u64()),
     }
-    let text = dui_slice_str(s.new_pass.value, range.start(), range.end())
+    let text = dui_slice_str(field.value, range.start(), range.end())
     if text.len() == 0 { return }
     let queued = dui_queue_copy(mut s, move text, true)
-    if !cut || s.new_pass.read_only { return }
+    if !cut || read_only { return }
     // A windowless shell uses the local queue. A native cut must flush it
     // before deleting the selection. The expiry timer uses a monotonic clock.
     if !queued || (sh.host_handle() != 0 && dui_sync_clip(mut s, sh, std.perf.now_ns())) {
@@ -179,11 +201,12 @@ fn dui_secret_shortcut(sh: ui.WindowShell, mut w: ui.slab.Window<Msg>, mut s: Ap
         s.modal_error = ""
     }
     let change = ui.FieldChange {
-        operation: .Cut, selection: range, time_ns: now, basis: .Some(s.new_pass.rev),
+        operation: .Cut, selection: range, time_ns: now, basis: .Some(rev),
     }
     if w.edit_field(mut s, id, change) {
         let _ = w.eph.cancel_preedit()
-        let _ = w.eph.caret_to(id, s.new_pass.selection.caret.to_u32())
+        let at = if notes { s.draft.notes.selection.caret } else { s.new_pass.selection.caret }
+        let _ = w.eph.caret_to(id, at.to_u32())
     }
 }
 
@@ -197,6 +220,10 @@ fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<M
         dui_sync_caret(mut w, mut s)
     }
     let id = w.eph.focus
+    if ev.kind == ui.EV_KEY || ev.kind == ui.EV_TEXT || ev.kind == ui.EV_DOWN || ev.kind == ui.EV_SCROLL
+        || ev.kind == ui.EV_COMMIT || ev.kind == ui.EV_A11Y_ACTION {
+        s.last_input_ns = 0
+    }
     if ev.kind == ui.EV_BLUR {
         // Stage the hidden projection now, even if more input is batched.
         ui.slab.dispatch(mut w, mut s, .WindowBlur)
@@ -208,7 +235,7 @@ fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<M
         w.pending = w.pending.join(.Paint)
     }
     if ev.kind == ui.EV_PREEDIT && ev.mods != 0 && dui_masked(s, id) { return true }
-    if (ev.kind == ui.EV_KEY || ev.kind == ui.EV_TEXT) && (id == dui_password_id() || dui_masked(s, id)) {
+    if (ev.kind == ui.EV_KEY || ev.kind == ui.EV_TEXT) && (id == dui_password_id() || id == dui_notes_id(s) || dui_masked(s, id)) {
         let raw = if ev.kind == ui.EV_KEY { ev.a } else { ev.b }
         if raw > 0 {
             let edit = ui.edit_key(ui.mac_key(raw), ui.mac_mods(ev.mods))
@@ -221,12 +248,35 @@ fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<M
     sh.route_event(ev, mut w, mut s)
 }
 
+/// The real host exposes keyboard and pointer events but no system lock
+/// notifications. Inactivity is measured on the same clock as clip expiry.
+fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
+    if s.locked { return false }
+    if s.last_input_ns == 0 || now < s.last_input_ns {
+        s.last_input_ns = now
+        return false
+    }
+    if now - s.last_input_ns < s.idle_hours * 3_600_000_000_000 { return false }
+    dui_lock_state(mut s)
+    true
+}
+
 fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
     if s.status_toast.len() == 0 { s.toast_until_ns = 0; return false }
+    if s.status_toast == DUI_COPY_STATUS && s.clip_clear_at_ns > now_ns {
+        let left = s.clip_clear_at_ns - now_ns
+        let sec = (left + 999_999_999) / 1_000_000_000
+        if s.copy_secs == sec { return false }
+        s.copy_secs = sec
+        s.copy_notice = if sec < 10 { "Copied, clears in 0:0$sec" } else { "Copied, clears in 0:$sec" }
+        s.copy_fraction = left.to_f32() / 30_000_000_000.0
+        return true
+    }
     if s.toast_until_ns == 0 { s.toast_until_ns = now_ns + 3_000_000_000u64 }
     if now_ns < s.toast_until_ns { return false }
     s.toast_until_ns = 0
     s.status_toast = ""
+    s.copied = .None
     true
 }
 
@@ -242,6 +292,12 @@ fn dui_wait_ms(w: ui.slab.Window<Msg>, s: AppState, now_ns: u64) -> u64 needs { 
                 break
             }
         }
+    }
+    if s.clip_clear_at_ns != 0 && s.status_toast == DUI_COPY_STATUS { wait = std.num.min<u64>(wait, 1000) }
+    if !s.locked && s.last_input_ns != 0 {
+        let until = s.last_input_ns + s.idle_hours * 3_600_000_000_000
+        if until <= now_ns { return 0 }
+        wait = std.num.min<u64>(wait, (until - now_ns + 999_999) / 1_000_000)
     }
     for at in [s.clip_clear_at_ns, s.toast_until_ns] {
         if at == 0 { continue }

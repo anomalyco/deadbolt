@@ -1,203 +1,161 @@
-/// Deadbolt desktop shell, lock screen and vault navigation.
+/// The sidebar sits on the window background. Only the content pane has a rim.
 namespace deadbolt_ui;
 
 fn dui_on_pw(move c: ui.FieldChange) -> Msg { .PwChanged { change: move c } }
 fn dui_on_sk(move c: ui.FieldChange) -> Msg { .SkChanged { change: move c } }
 
-/// Two continuous shield contours share their shoulder and lower tangent.
-/// The upper arc throws a narrow warm highlight across the keyhole.
-fn dui_paint_mark(_tag: u8, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
-    let edge = ui.canvas.StrokeStyle { width: 4.0, ink: dui_accent(), caps: ui.CAP_ROUND }
-    let light = ui.canvas.StrokeStyle { width: 4.0, ink: dui_soft(), caps: ui.CAP_ROUND }
-    let inner = ui.canvas.StrokeStyle { width: 2.0, ink: dui_soft(), caps: ui.CAP_ROUND }
-    let key = ui.canvas.StrokeStyle { width: 5.0, ink: dui_ink(.Title), caps: ui.CAP_ROUND }
-    let head = ui.canvas.StrokeStyle { width: 12.0, ink: dui_ink(.Title), caps: ui.CAP_ROUND }
-    let apex = ui.canvas.Pt.new(36.0, 6.0)
-    let left = ui.canvas.Pt.new(14.0, 14.0)
-    let right = ui.canvas.Pt.new(58.0, 14.0)
-    let bl = ui.canvas.Pt.new(12.0, 32.0)
-    let br = ui.canvas.Pt.new(60.0, 32.0)
-    let foot = ui.canvas.Pt.new(36.0, 66.0)
-    c.quad_bezier(left, ui.canvas.Pt.new(24.0, 11.5), apex, light)
-    c.quad_bezier(apex, ui.canvas.Pt.new(48.0, 11.5), right, light)
-    c.quad_bezier(left, ui.canvas.Pt.new(11.0, 14.0), bl, light)
-    c.quad_bezier(right, ui.canvas.Pt.new(61.0, 14.0), br, edge)
-    c.quad_bezier(bl, ui.canvas.Pt.new(12.0, 54.0), foot, edge)
-    c.quad_bezier(br, ui.canvas.Pt.new(60.0, 54.0), foot, edge)
-    c.quad_bezier(ui.canvas.Pt.new(19.0, 32.0), ui.canvas.Pt.new(19.0, 48.0),
-        ui.canvas.Pt.new(36.0, 58.0), inner)
-    c.quad_bezier(ui.canvas.Pt.new(36.0, 58.0), ui.canvas.Pt.new(53.0, 48.0),
-        ui.canvas.Pt.new(53.0, 32.0), inner)
-    c.arc(ui.canvas.Pt.new(36.0, 31.0), 12.0, -2.96, -0.68, light)
-    c.line(ui.canvas.Pt.new(35.95, 31.0), ui.canvas.Pt.new(36.05, 31.0), head)
-    c.line(ui.canvas.Pt.new(36.0, 34.0), ui.canvas.Pt.new(36.0, 44.0), key)
-    c
+fn dui_wordmark(mut v: ui.slab.View<Msg>, welcome: bool) {
+    dui_lbl(mut v, "wordmark", "Deadbolt", .Fill, if welcome { 46.0 } else { 32.0 },
+        if welcome { 40.0 } else { 28.0 }, if welcome { DUI_WELCOME } else { DUI_WORDMARK }, .Title)
+    if !welcome { let _ = v.slide_text(0.0, 0.5, 0.0) }
 }
 
-fn dui_vault_name(s: AppState, mut v: ui.slab.View<Msg>, center: bool) {
-    if s.active_vault < s.vaults.len() { dui_vault_label(mut v, s.vaults[s.active_vault].name, center) }
-    else { dui_vault_label(mut v, "No Vault", center) }
+fn dui_welcome_action(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str,
+    glyph: DuiGlyph, page: DuiGuide) {
+    let action = v.stack(key, .Fill, .Fixed(56.0))
+    v.button_box("open", "", .Fill, .Fill, ui.slab.Font.body(), .Guide {
+        page: if s.guide == page { .None } else { page },
+    })
+    let id = v.last_id()
+    v.style(ui.slab.Style {
+        fill_color: .Some(if s.hover == id { dui_selected() } else { dui_group() }),
+        border_w: 1.0, radius: 8.0, border_color: .Some(dui_selected()), focus_for: id,
+        shadow_alpha: 0.18, shadow_blur: 4.0, shadow_dy: 2.0,
+    })
+    v.describe(if s.guide == page { ui.slab.EXPANDED } else { 0 }, label)
+    let contents = v.aligned("contents", .Fill, .Fill, 12.0, .Center)
+    v.pad(ui.slab.Insets.xy(14.0, 0.0))
+    v.decorative()
+    let tile = v.col("tile", .Fixed(32.0), .Fixed(32.0), 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(dui_selected()), radius: 6.0, pad: ui.slab.Insets.all(8.0) })
+    dui_glyph(mut v, "icon", glyph, 16.0, .Accent)
+    v.end(move tile)
+    dui_lbl(mut v, "label", label, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
+    dui_glyph(mut v, "arrow", if s.guide == page { .Down } else { .Next }, 14.0, .Faint)
+    v.end(move contents)
+    v.end(move action)
 }
 
-fn dui_vault_label(mut v: ui.slab.View<Msg>, title: str, center: bool) {
-    if center {
-        dui_center(mut v, "vault", title, 20.0, 13.0, ui.FACE_MEDIUM, .Text)
+fn dui_welcome(s: AppState, mut v: ui.slab.View<Msg>) {
+    v.key(.Escape, ui.slab.Mods {}, .Guide { page: .None })
+    dui_wordmark(mut v, true)
+    v.spacer("title_gap", .Fill, .Fixed(28.0))
+    dui_welcome_action(s, mut v, "create", "Create a vault", .Plus, .Create)
+    v.spacer("row_gap", .Fill, .Fixed(8.0))
+    dui_welcome_action(s, mut v, "join", "Join from another device", .Devices, .Join)
+    if s.guide != .None {
+        v.spacer("help_gap", .Fill, .Fixed(12.0))
+        let text = if s.guide == .Create {
+            "Run deadbolt init in Terminal. Keep your secret key somewhere safe, then open Deadbolt with --vault and the vault directory."
+        } else {
+            "Choose Add device on the other device. Here, run deadbolt pair join --vault <directory> --uri '<pairing link>' in Terminal. Compare the verification digits on both devices."
+        }
+        dui_banner(mut v, "instructions", text, .Quiet)
+    }
+}
+
+fn dui_unlock_input(mut v: ui.slab.View<Msg>, group: str, key: str, title: str, mask: ui.TextField,
+    invalid: bool, send: fn(move ui.FieldChange) -> Msg) {
+    let line = v.stack(group, .Fill, .Fixed(32.0))
+    dui_field_in(mut v, key, title, .Fill, ui.slab.Font.sized(13.0, DUI_BODY), mask, send)
+    let color: ui.Ink = if invalid { .Danger } else { .Text }
+    v.style(ui.slab.Style {
+        pad: ui.slab.Insets.xy(8.0, 9.5),
+        border_w: if invalid { 1.0 } else { 0.0 }, radius: 6.0,
+        border_color: .Some(dui_ink(.Danger)), ink_color: .Some(dui_ink(color)),
+        ..dui_field_style(false, 8.0, 8.0)
+    })
+    if mask.value.len() == 0 { dui_placeholder(mut v, title, 8.0, if invalid { .Danger } else { .Faint }) }
+    v.end(move line)
+}
+
+fn dui_unlock(s: AppState, mut v: ui.slab.View<Msg>) {
+    v.spacer("rim", .Fill, .Fixed(0.5))
+    dui_wordmark(mut v, false)
+    v.spacer("title_gap", .Fill, .Fixed(20.0))
+    dui_lbl(mut v, "about", s.lock_subtitle, .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
+    let _ = v.slide_text(0.0, 0.5, 0.0)
+    v.spacer("field_gap", .Fill, .Fixed(12.0))
+    let inputs = v.col("inputs", .Fill, .Hug, 12.0)
+    if !s.load_failed {
+        v.key(.Enter, ui.slab.Mods {}, .Unlock)
+        dui_unlock_input(mut v, "master", "pw", "Passphrase", s.pw_mask, s.unlock_error.len() > 0, dui_on_pw)
+        if !s.is_demo { dui_unlock_input(mut v, "device", "sk", "Secret key", s.sk_mask, s.unlock_error.len() > 0, dui_on_sk) }
+    }
+    if s.unlock_error.len() != 0 {
+        if s.load_failed { dui_banner(mut v, "error", s.unlock_error, .Danger) }
+        else {
+            let error = v.aligned("error", .Fill, .Hug, 0.0, .Center)
+            v.spacer("min", .Fixed(0.0), .Fixed(20.0))
+            v.text_box("reason", s.unlock_error, .Fill, .Hug, ui.slab.Font.sized(13.0, DUI_TEXT))
+            v.style(dui_label_style(.Danger))
+            v.end(move error)
+        }
+    }
+    v.end(move inputs)
+    v.spacer("action_gap", .Fill, .Fixed(15.5))
+    if s.load_failed {
+        dui_btn(s, mut v, "quit", "Quit", .Fill, 28.0, .Secondary, .Quit)
     } else {
-        dui_lbl(mut v, "vault", title, .Fill, 20.0, 13.0, ui.FACE_SEMIBOLD, .Title)
+        let empty = s.pw_field.value.len() == 0 || (!s.is_demo && s.sk_field.value.len() == 0)
+        dui_btn(s, mut v, "unlock", "Unlock", .Fill, 29.0, if empty { .Inactive } else { .Primary }, .Unlock)
     }
 }
 
 pub fn dui_draw_lock(s: AppState, mut v: ui.slab.View<Msg>) {
+    let welcome = s.load_failed && s.vaults.len() == 0
     let root = v.col("root", .Fill, .Fill, 0.0)
-    v.style(ui.slab.Style { fill_color: .Some(dui_base()), clip_children: true })
-    v.key(.Enter, ui.slab.Mods {}, .Unlock)
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_base()), clip_children: true,
+        pad: ui.slab.Insets { top: 48.0, ..ui.slab.Insets.all(8.0) },
+    })
     v.key(.Char { ch: 'q' }, ui.slab.Mods { cmd: true }, .Quit)
+    let page = v.col("canvas", .Fill, .Fill, 0.0)
+    v.style(dui_canvas_style())
     v.spacer("top", .Fill, .Fill)
     let mid = v.row("mid", .Fill, .Hug, 0.0)
     v.spacer("left", .Fill, .Fixed(1.0))
-    let card = v.col("lock_card", .Fixed(396.0), .Hug, 20.0)
-    v.style(ui.slab.Style {
-        radius: 16.0, border_color: .Some(dui_rim()),
-        shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: 0.30, ..dui_card(28.0, 28.0)
-    })
-    let intro = v.col("intro", .Fill, .Hug, 4.0)
-    let crest = v.row("crest", .Fill, .Fixed(80.0), 0.0)
-    v.spacer("before", .Fill, .Fill)
-    v.canvas("mark", ui.slab.Size { w: 72.0, h: 72.0 }, 0u8, dui_paint_mark)
-    v.spacer("after", .Fill, .Fill)
-    v.end(move crest)
-    dui_center(mut v, "brand", "Deadbolt", 32.0, 26.0, ui.FACE_SEMIBOLD, .Title)
-    dui_vault_name(s, mut v, true)
-    v.end(move intro)
-    if s.load_failed {
-        dui_banner(mut v, "err", s.unlock_error, .Danger)
-        dui_btn(s, mut v, "quit", "Quit", .Fill, 40.0, .Secondary, .Quit)
-    } else {
-        let inputs = v.col("inputs", .Fill, .Hug, 12.0)
-        if s.is_demo {
-            dui_labeled_input(mut v, "master", "pw", "Demo password", "Enter any password", s.pw_mask, dui_on_pw)
-        } else {
-            dui_labeled_input(mut v, "master", "pw", "Master password", "Enter master password", s.pw_mask, dui_on_pw)
-            dui_labeled_input(mut v, "device", "sk", "Secret key", "64 hexadecimal characters", s.sk_mask, dui_on_sk)
-        }
-        if s.unlock_error.len() > 0 { dui_banner(mut v, "err", s.unlock_error, .Danger) }
-        v.end(move inputs)
-        let actions = v.col("actions", .Fill, .Hug, 12.0)
-        dui_btn(s, mut v, "unlock", "Unlock Vault", .Fill, 40.0, .Primary, .Unlock)
-        if s.is_demo {
-            dui_center(mut v, "sub", "Demo data stays on this device.", 16.0, 12.0, ui.FACE_REGULAR, .Quiet)
-        } else {
-            dui_center(mut v, "sub", s.lock_subtitle, 16.0, 12.0, ui.FACE_REGULAR, .Quiet)
-        }
-        v.end(move actions)
-    }
-    v.end(move card)
+    let panel = v.col("panel", .Fixed(if welcome { 400.0 } else { 320.0 }), .Hug, 0.0)
+    if welcome { dui_welcome(s, mut v) } else { dui_unlock(s, mut v) }
+    v.end(move panel)
     v.spacer("right", .Fill, .Fixed(1.0))
     v.end(move mid)
     v.spacer("bottom", .Fill, .Fill)
+    v.end(move page)
     v.end(move root)
 }
 
-fn dui_nav_item(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str,
-    icon: str, target: Section, count: Option<u64>) {
-    let active = target == s.section
-    let slot = v.stack(key, .Fill, .Fixed(40.0))
-    let button_id = v.last_id().child("btn")
-    if active {
-        let plate = v.aligned("plate", .Fill, .Fill, 0.0, .Center)
-        v.style(ui.slab.Style {
-            fill_color: .Some(dui_tint()), radius: 8.0, pad: ui.slab.Insets.xy(4.0, 8.0),
-            transition: .Some(ui.motion.SETTLE.enter),
-        })
-        v.shared("active-nav")
-        v.decorative()
-        let bar = v.col("bar", .Fixed(3.0), .Fixed(20.0), 0.0)
-        v.style(ui.slab.Style { corners: .Capsule, fill_color: .Some(dui_accent()) })
-        v.end(move bar)
-        v.end(move plate)
-    }
-    let ink: ui.Ink = if active { .Accent } else { .Text }
-    let face = if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
-    v.button_box("btn", label, .Fill, .Fill, ui.slab.Font.sized(13.0, face), .SelectSection { section: target })
-    v.style(ui.slab.Style {
-        fill_color: .Some(if !active && s.hover == button_id { dui_hover() } else { ui.Color.clear() }),
-        radius: 8.0, focus_for: button_id, ink_color: .Some(dui_ink(ink)),
-        pad: ui.slab.Insets { left: 44.0, top: 10.0, right: 52.0, bottom: 10.0 },
-    })
-    v.describe(if active { ui.slab.SELECTED | ui.slab.SELECTABLE } else { ui.slab.SELECTABLE }, "")
-    let decor = v.aligned("decor", .Fill, .Fill, 0.0, .Center)
-    v.pad(ui.slab.Insets.xy(12.0, 8.0))
+fn dui_nav_item(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, icon: DuiGlyph, target: Section) {
+    let active = s.section == target
+    let slot = v.stack(key, .Fill, .Fixed(32.0))
+    let hot = dui_hit(s, mut v, "btn", label, active, .SelectSection { section: target })
+    let decor = v.aligned("decor", .Fill, .Fill, 8.0, .Center)
+    v.pad(ui.slab.Insets.xy(12.0, 0.0))
     v.decorative()
-    dui_icon(mut v, "icon", icon, 20.0, 15.0, if active { .Accent } else { .Quiet })
-    v.spacer("gap", .Fill, .Fill)
-    if count is .Some(n) {
-        let num = if n > 999 { "999+" } else { "$n" }
-        dui_pill(mut v, "count", num, if n >= 100 { 44.0 } else { 32.0 }, if active { .Accent } else { .Quiet })
-    }
+    dui_glyph(mut v, "icon", icon, 14.0, if active || hot { .Accent } else { .Faint })
+    dui_lbl(mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, if active { .Title } else { .Text })
     v.end(move decor)
     v.end(move slot)
 }
 
 fn dui_draw_sidebar(s: AppState, mut v: ui.slab.View<Msg>) {
-    let sidebar = v.col("sidebar", .Fixed(224.0), .Fill, 4.0)
-    v.style(ui.slab.Style {
-        fill_color: .Some(dui_sunken()), pad: ui.slab.Insets.xy(12.0, 16.0), clip_children: true,
-    })
-    let switcher = v.stack("switcher", .Fill, .Fixed(48.0))
-    v.button_box("vault_btn", "", .Fill, .Fill, ui.slab.Font.body(), .ToggleVaultMenu)
-    let button_id = v.last_id()
-    v.style(ui.slab.Style {
-        radius: 10.0, border_w: 1.0, border_color: .Some(dui_border()), focus_for: button_id,
-        fill_color: .Some(if s.hover == button_id { dui_hover() } else { dui_surface() }),
-        pad: ui.slab.Insets.all(8.0),
-    })
+    let sidebar = v.col("sidebar", .Fixed(184.0), .Fill, 0.0)
+    v.pad(ui.slab.Insets { left: 12.0, top: 44.0, right: 12.0, bottom: 12.0 })
+    let switcher = v.stack("switcher", .Fill, .Fixed(32.0))
+    let _ = dui_hit(s, mut v, "vault_btn", "Switch vault", false, .ToggleVaultMenu)
+    let brand = v.aligned("brand", .Fill, .Fill, 7.0, .Center)
+    v.pad(ui.slab.Insets.xy(12.0, 0.0))
     if s.active_vault < s.vaults.len() {
-        v.describe(if s.vault_menu_open { ui.slab.EXPANDED } else { 0 }, s.vaults[s.active_vault].name)
+        dui_lbl(mut v, "name", s.vaults[s.active_vault].name, .Hug, 20.0, 13.0, DUI_MEDIUM, .Title)
     }
-    let brand = v.aligned("brand", .Fill, .Fill, 8.0, .Center)
-    v.pad(ui.slab.Insets.xy(12.0, 8.0))
-    v.decorative()
-    dui_icon(mut v, "lock", "lock.shield.fill", 24.0, 20.0, .Accent)
-    dui_vault_name(s, mut v, false)
-    dui_icon(mut v, "more", "chevron.up.chevron.down", 16.0, 11.0, .Quiet)
+    dui_glyph(mut v, "more", .Down, 10.0, .Faint)
     v.end(move brand)
     v.end(move switcher)
-    v.spacer("gap", .Fill, .Fixed(16.0))
-    dui_nav_item(s, mut v, "nav_items", "Items", "square.grid.2x2", .Items, .Some(s.items.len()))
-    dui_nav_item(s, mut v, "nav_devices", "Devices", "laptopcomputer", .Devices, .Some(s.devices.len()))
-    dui_nav_item(s, mut v, "nav_activity", "Activity", "clock", .Activity, .Some(s.activity.len()))
-    dui_nav_item(s, mut v, "nav_settings", "Settings", "gearshape", .Settings, .None)
-    v.spacer("fill", .Fill, .Fill)
-    if s.status_toast.len() > 0 && s.modal == .None {
-        let toast = v.col("toast", .Fill, .Hug, 0.0)
-        v.style(ui.slab.Style {
-            fill_color: .Some(dui_surface()), pad: ui.slab.Insets.xy(12.0, 8.0), radius: 8.0,
-            transition: .Some(ui.motion.SNAP.enter), fade_enter: true, enter_dy: 4.0,
-        })
-        v.text_box("status", s.status_toast, .Fill, .Hug, ui.slab.Font.sized(12.0, ui.FACE_MEDIUM))
-        v.style(dui_label_style(.Text))
-        v.end(move toast)
-        v.spacer("footer_gap", .Fill, .Fixed(8.0))
-    }
-    dui_line(mut v, "rule")
-    v.spacer("lock_gap", .Fill, .Fixed(4.0))
-    let foot = v.stack("footer", .Fill, .Fixed(40.0))
-    v.button_box("lock_btn", "Lock Vault", .Fill, .Fill, ui.slab.Font.sized(13.0, ui.FACE_MEDIUM), .Lock)
-    let id = v.last_id()
-    v.style(ui.slab.Style {
-        fill_color: .Some(if s.hover == id { dui_hover() } else { ui.Color.clear() }),
-        radius: 8.0, ink_color: .Some(dui_ink(.Text)), focus_for: id,
-        pad: ui.slab.Insets { left: 44.0, top: 10.0, right: 64.0, bottom: 10.0 },
-    })
-    let chrome = v.aligned("chrome", .Fill, .Fill, 0.0, .Center)
-    v.pad(ui.slab.Insets.xy(12.0, 8.0))
-    v.decorative()
-    dui_icon(mut v, "key", "lock", 20.0, 15.0, .Quiet)
-    v.spacer("fill", .Fill, .Fill)
-    if s.is_demo { dui_pill(mut v, "demo", "DEMO", 52.0, .Warn) }
-    else { dui_lbl(mut v, "shortcut", "⌘L", .Hug, 16.0, 12.0, ui.FACE_REGULAR, .Quiet) }
-    v.end(move chrome)
-    v.end(move foot)
+    v.spacer("gap", .Fill, .Fixed(6.0))
+    dui_nav_item(s, mut v, "nav_items", "Items", .Key, .Items)
+    dui_nav_item(s, mut v, "nav_devices", "Devices", .Devices, .Devices)
+    dui_nav_item(s, mut v, "nav_activity", "Activity", .Clock, .Activity)
+    dui_nav_item(s, mut v, "nav_settings", "Settings", .Sliders, .Settings)
     v.end(move sidebar)
 }
 
@@ -211,56 +169,99 @@ fn dui_draw_vault_menu(s: AppState, mut v: ui.slab.View<Msg>) {
     let wrap = v.stack("vault_menu_bg", .Fill, .Fill)
     v.style(ui.slab.Style { overlay: true, clip_children: true })
     v.button_box("dismiss", "", .Fill, .Fill, ui.slab.Font.body(), .ToggleVaultMenu)
-    v.style(ui.slab.Style { fill_color: .Some(ui.Color.from_rgb(0x000000, 0.20)) })
+    v.style(ui.slab.Style { fill_color: .Some(ui.Color.from_rgb(0, 0.14)) })
     v.decorative()
     let anchor = v.col("anchor", .Fill, .Fill, 0.0)
-    v.pad(ui.slab.Insets { left: 12.0, top: 68.0, right: 12.0, bottom: 12.0 })
-    let height = std.num.min<f32>(v.height() - 96.0, s.vaults.len().to_f32() * 36.0 + 16.0 + DUI_SCROLL_FADE)
-    let menu = v.col("vault_menu", .Fixed(200.0), .Fixed(height), 0.0)
+    v.pad(ui.slab.Insets { left: 12.0, top: 84.0, right: 12.0, bottom: 12.0 })
+    let h = std.num.min<f32>(v.height() - 96.0, s.vaults.len().to_f32() * 32.0 + 12.0)
+    let menu = v.col("vault_menu", .Fixed(200.0), .Fixed(h), 0.0)
     v.style(ui.slab.Style {
-        overlay: true, radius: 10.0, border_color: .Some(dui_rim()),
-        shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.28,
-        transition: .Some(ui.motion.SNAP.enter), enter_dy: 4.0, ..dui_card(8.0, 8.0)
+        radius: 10.0, fill_color: .Some(dui_group()), border_w: 1.0, border_color: .Some(dui_rim()),
+        pad: ui.slab.Insets.all(6.0), shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.28,
     })
     dui_global_keys(mut v)
     let list = dui_scroll(mut v, "vaults", .Fill, 0.0)
     for i in 0..s.vaults.len() {
-        let row = v.col_ix(i, .Fill, .Fixed(36.0), 0.0)
+        let row = v.col_ix(i, .Fill, .Fixed(32.0), 0.0)
         let cur = i == s.active_vault
-        v.button_box("vault", s.vaults[i].name, .Fill, .Fill, ui.slab.Font.sized(13.0, ui.FACE_MEDIUM), .PickVault { idx: i })
+        v.button_box("vault", s.vaults[i].name, .Fill, .Fill,
+            ui.slab.Font.sized(13.0, DUI_BODY), .PickVault { idx: i })
         let id = v.last_id()
-        let bg = if cur { dui_tint() } else if id == s.hover { dui_hover() } else { ui.Color.clear() }
+        let bg = if cur || s.hover == id { dui_selected() } else { ui.Color.clear() }
         v.style(ui.slab.Style {
-            fill_color: .Some(bg), ink_color: .Some(dui_ink(if cur { .Accent } else { .Text })),
-            radius: 6.0, pad: ui.slab.Insets.xy(12.0, 8.0), focus_for: id,
+            fill_color: .Some(bg), ink_color: .Some(dui_ink(.Text)),
+            radius: 6.0, pad: ui.slab.Insets.xy(10.0, 6.0), focus_for: id,
         })
         v.end(move row)
     }
-    dui_end_scroll(mut v, move list, dui_surface())
+    dui_end_scroll(mut v, move list, 0.0)
     v.end(move menu)
     v.end(move anchor)
     v.end(move wrap)
 }
 
+fn dui_copy_footer(s: AppState) -> bool {
+    s.section == .Items && !s.trash && s.detail is .Some(_) && !dui_editing(s)
+        && (s.status_toast == DUI_COPY_STATUS || s.status_toast == "Clipboard cleared")
+}
+
+fn dui_toast(s: AppState, mut v: ui.slab.View<Msg>) {
+    let secret = s.status_toast == DUI_COPY_STATUS
+    let box = v.col("toast", .Fixed(296.0), .Hug, 10.0)
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_group()), border_w: 0.5, border_color: .Some(dui_rgb(0x424242)),
+        radius: 8.0, pad: ui.slab.Insets.all(12.0), shadow_alpha: 0.45, shadow_dy: 5.0, shadow_blur: 12.0,
+    })
+    let text = v.aligned("message", .Fill, .Hug, 8.0, .Center)
+    if s.status_toast.starts_with("Copied") || s.status_toast == "Clipboard cleared" {
+        dui_glyph(mut v, "check", .Check, 16.0, .Accent)
+    }
+    if secret { dui_lbl(mut v, "text", s.copy_notice, .Fill, 16.0, 11.0, DUI_SMALL, .Text) }
+    else {
+        v.text_box("text", s.status_toast, .Fill, .Hug, ui.slab.Font.sized(12.0, DUI_BODY))
+        v.style(dui_label_style(.Text))
+    }
+    v.end(move text)
+    if secret { dui_progress(mut v, 272.0, 2.0, s.copy_fraction) }
+    v.end(move box)
+}
+
+fn dui_notice(s: AppState, mut v: ui.slab.View<Msg>) {
+    let layer = v.col("notice", .Fill, .Fill, 0.0)
+    v.style(ui.slab.Style { overlay: true, blocks_input: false,
+        pad: ui.slab.Insets { right: 40.0, bottom: 28.0, ..ui.slab.Insets.zero() } })
+    v.spacer("top", .Fill, .Fill)
+    let row = v.row("row", .Fill, .Hug, 0.0)
+    v.spacer("left", .Fill, .Fixed(1.0))
+    dui_toast(s, mut v)
+    v.end(move row)
+    v.end(move layer)
+}
+
+fn dui_shell_keys(s: AppState, mut v: ui.slab.View<Msg>) {
+    if s.vault_menu_open || s.modal is .AddDevice | .Approval { return }
+    dui_global_keys(mut v)
+    let cmd = ui.slab.Mods { cmd: true }
+    if dui_editing(s) { return }
+    v.key(.Char { ch: 'k' }, cmd, .FocusSearch)
+    v.key(.Char { ch: 'n' }, cmd, .OpenModal { modal: .NewItem })
+    if s.approval is .Some(_) { v.key(.Char { ch: 'p' }, cmd, .OpenModal { modal: .Approval }) }
+    if !s.trash && s.detail is .Some(_) { v.key(.Char { ch: 'e' }, cmd, .OpenEditItem) }
+    if s.section == .Items && !s.trash {
+        v.key(.Up, ui.slab.Mods {}, .MoveSelection { forward: false })
+        v.key(.Down, ui.slab.Mods {}, .MoveSelection { forward: true })
+    }
+}
+
 pub fn dui_draw_shell(s: AppState, mut v: ui.slab.View<Msg>) {
     let root = v.stack("root", .Fill, .Fill)
     v.style(ui.slab.Style { fill_color: .Some(dui_base()), clip_children: true })
-    if s.modal == .None && !s.vault_menu_open {
-        dui_global_keys(mut v)
-        let cmd = ui.slab.Mods { cmd: true }
-        v.key(.Char { ch: 'k' }, cmd, .FocusSearch)
-        v.key(.Char { ch: 'n' }, cmd, .OpenModal { modal: .NewItem })
-        if s.detail is .Some(_) { v.key(.Char { ch: 'e' }, cmd, .OpenEditItem) }
-        if s.section == .Items {
-            v.key(.Up, ui.slab.Mods {}, .MoveSelection { forward: false })
-            v.key(.Down, ui.slab.Mods {}, .MoveSelection { forward: true })
-        }
-    }
+    dui_shell_keys(s, mut v)
     let shell = v.row("shell", .Fill, .Fill, 0.0)
+    v.pad(ui.slab.Insets { left: 0.0, ..ui.slab.Insets.all(8.0) })
     dui_draw_sidebar(s, mut v)
-    dui_divider(mut v)
     let body = v.col("main", .Fill, .Fill, 0.0)
-    v.clip()
+    v.style(dui_canvas_style())
     match s.section {
         .Items => dui_draw_items(s, mut v)
         .Devices => dui_draw_devices(s, mut v)
@@ -269,13 +270,8 @@ pub fn dui_draw_shell(s: AppState, mut v: ui.slab.View<Msg>) {
     }
     v.end(move body)
     v.end(move shell)
-    let rim = v.col("shell_rim", .Fill, .Fill, 0.0)
-    v.decorative()
-    v.style(ui.slab.Style {
-        overlay: true, blocks_input: false, border_w: 0.5, border_color: .Some(dui_seam()),
-    })
-    v.end(move rim)
-    if s.modal != .None { dui_draw_modal(s, mut v) }
+    if s.modal is .AddDevice | .Approval { dui_draw_modal(s, mut v) }
     else if s.vault_menu_open { dui_draw_vault_menu(s, mut v) }
+    else if s.status_toast.len() != 0 && !dui_editing(s) && !dui_copy_footer(s) { dui_notice(s, mut v) }
     v.end(move root)
 }

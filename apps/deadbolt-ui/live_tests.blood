@@ -59,7 +59,7 @@ test "duit_totp_rfc6238_grouping_tick_and_copy" {
 
     let (w, app, _) = duit_setup()
     app.locked = false
-    app.details[0].fields[3] = dui_field("uri", "URI", uri, false)
+    app.details[1].fields[3] = dui_field("uri", "URI", uri, false)
     dui_sync_selected_detail(mut app)
     assert dui_update_totp(mut app, 59)
     let before = std.perf.heap_allocs()
@@ -72,11 +72,11 @@ test "duit_totp_rfc6238_grouping_tick_and_copy" {
     assert app.status_toast == "Copied (clears in 30s)"
     assert dui_update_totp(mut app, 60)
     assert !dui_update_totp(mut app, 60)
-    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 1 })
+    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 2 })
     assert !dui_update_totp(mut app, 60)
-    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 0 })
+    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 1 })
     assert dui_update_totp(mut app, 60)
-    app.details[0].fields[3] = dui_field("otp", "Key", "broken!!", false)
+    app.details[1].fields[3] = dui_field("otp", "Key", "broken!!", false)
     dui_sync_selected_detail(mut app)
     assert !dui_update_totp(mut app, 60)
     assert app.detail is .Some(d) && d.fields[3].code.raw == ""
@@ -125,7 +125,7 @@ priv fn duit_password_form(show: bool) -> DuitSim needs { ui.WindowHost } {
     let t = duit_dst_start()
     duit_dst_unlock(mut t)
     duit_key(mut t, 'n', true)
-    if show { duit_hit(mut t, duit_dst_password_row().child("reveal")) }
+    if show { duit_hit(mut t, duit_dst_password_row().child("reveal").child("hit")) }
     duit_hit(mut t, dui_password_id())
     assert t.w.eph.focus == dui_password_id() && t.app.draft_revealed == show
     t
@@ -174,7 +174,7 @@ test "duit_password_cut_preserves_selection_when_clipboard_write_fails" {
         assert t.app.new_pass.value == "p" && t.w.eph.selection is .Some(_)
         assert t.app.pending_clip is .None && !t.app.pending_secret
         assert t.app.modal_error == "Clipboard unavailable" && t.app.status_toast == t.app.modal_error
-        assert t.w.slab.shown.find(dui_dialog_id().child("error")) is .Some(_)
+        assert t.w.slab.shown.find(dui_editor_id().child("error")) is .Some(_)
     }
 }
 

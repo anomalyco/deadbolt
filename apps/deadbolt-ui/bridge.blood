@@ -85,6 +85,12 @@ pub fn dui_wipe_session(mut s: AppState) {
 pub fn dui_lock_state(mut s: AppState) {
     dui_wipe_session(mut s)
     s.locked = true
+    s.focus_passphrase = true
+    s.last_input_ns = 0
+    s.name_field.set("")
+    s.trash = false
+    s.deleted = []
+    s.copied = .None
     dui_wipe_unlock_inputs(mut s)
     dui_reset_filter(mut s)
     s.section = .Items
@@ -117,7 +123,6 @@ pub fn dui_lock_state(mut s: AppState) {
 pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
     let clean: str = dui_trim_slash(vault_dir)
     let name: str = dui_basename(clean)
-    let tpl_n: u64 = db_vault.tpl_builtins().len()
     let devices: Vec<DeviceRow> = []
     let activity: Vec<ActivityRow> = []
     let err_msg: str = ""
@@ -139,7 +144,7 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
         }
     }
     let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), in_registry: false }]
-    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, tpl_n, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed }, .None)
+    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed })
 }
 
 /// Populates `s.vaults` with registry entries plus `active_path`, selecting `active_path`.
@@ -165,6 +170,7 @@ pub fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std.
     }
     s.vaults = move out
     s.active_vault = found_idx
+    dui_vault_labels(mut s)
 }
 
 /// Selects the initial `AppState` for `--demo`, `--vault`, registry default, or empty state.
@@ -268,6 +274,7 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
             match dui_refresh_real_items(mut s, .None) {
                 .Ok(_) => {
                     s.locked = false
+                    s.focus_search = s.items.len() > 0
                     s.unlock_error = ""
                     s.status_toast = ""
                     dui_push_activity(mut s, "Vault", "Unlocked vault", true)

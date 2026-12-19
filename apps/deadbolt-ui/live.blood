@@ -3,17 +3,6 @@
 /// the editor's byte offsets back to the original document on changes.
 namespace deadbolt_ui;
 
-fn dui_label_caps(label: str) -> str {
-    let result = ""
-    let i: u64 = 0
-    while i < label.len() {
-        let cp = std.text.decode_char(label, i)
-        result.push_char(if cp.c >= 97 && cp.c <= 122 { std.text.Char(cp.c - 32) } else { cp.c })
-        i += cp.len
-    }
-    result
-}
-
 fn dui_update_mask(field: ui.TextField, mut mask: ui.TextField) {
     let dots = ""
     let sel = ui.FieldSelection {}
@@ -87,7 +76,7 @@ fn dui_reveal_draft(mut s: AppState, show: bool) {
 }
 
 fn dui_generate(mut s: AppState, phrase: bool) needs { std.sys.Random } {
-    if !dui_editing(s) { return }
+    if !dui_editing(s) || !dui_login_fields(s) { return }
     let entropy = std.sys.Random.bytes(32) ?? []
     defer db_crypto.wipe_bytes(mut entropy.view_of_mut())
     if entropy.len() != 32 {
@@ -102,6 +91,7 @@ fn dui_generate(mut s: AppState, phrase: bool) needs { std.sys.Random } {
         s.modal_error = "Password generation failed. Try again."
         return
     }
+    s.draft.generated = true
     s.new_pass.set(value)
     dui_update_mask(s.new_pass, mut s.new_mask)
     dui_reset_password_caret(mut s)
@@ -153,6 +143,8 @@ fn dui_update_totp(mut s: AppState, second: u64) -> bool {
     visible
 }
 
+const DUI_COPY_STATUS: str = "Copied (clears in 30s)"
+
 fn dui_queue_copy(mut s: AppState, move text: str, secret: bool) -> bool {
     if s.locked || text.len() == 0 { return false }
     // The host refuses to read back anything larger. Do not publish
@@ -162,9 +154,13 @@ fn dui_queue_copy(mut s: AppState, move text: str, secret: bool) -> bool {
         s.toast_until_ns = 0
         return false
     }
+    s.copied = .None
+    s.copy_secs = 30
+    s.copy_notice = "Copied, clears in 0:30"
+    s.copy_fraction = 1.0
     s.pending_clip = .Some(move text)
     s.pending_secret = secret
-    s.status_toast = if secret { "Copied (clears in 30s)" } else { "Copied" }
+    s.status_toast = if secret { DUI_COPY_STATUS } else { "Copied" }
     s.toast_until_ns = 0
     true
 }
@@ -177,7 +173,7 @@ fn dui_copy_field(mut s: AppState, idx: u64, code: bool) {
     if f.is_otp != code { return }
     let secret = code || f.is_secret
     let text = if code { f.code.raw.clone() } else { f.value.clone() }
-    let _ = dui_queue_copy(mut s, move text, secret)
+    if dui_queue_copy(mut s, move text, secret) { s.copied = .Some(idx) }
 }
 
 fn dui_discard_copy(mut s: AppState) {
@@ -207,19 +203,28 @@ fn dui_clip_written(mut s: AppState, text: str, now_ns: u64) {
     s.pending_secret = false
 }
 
+fn dui_owns_clip(s: AppState, text: str) -> bool {
+    let digest = std.hash.blake3(text)
+    defer db_crypto.wipe_bytes(mut digest)
+    db_crypto.ct_eq(digest, s.clip_hash)
+}
+
 fn dui_sync_clip(mut s: AppState, sh: ui.WindowShell, now_ns: u64) -> bool needs { ui.WindowHost } {
+    let changed = false
     if dui_clip_expired(mut s, now_ns) {
-        // Do not erase a newer copy from another app. Both the 0.0.7
-        // wrapper and the Mac host reject a zero-length write; overwrite
-        // with one blank in that case so the secret really is removed.
-        if sh.clipboard_read() is .Some(current) {
-            let digest = std.hash.blake3(current)
-            defer db_crypto.wipe_bytes(mut digest)
-            if db_crypto.ct_eq(digest, s.clip_hash) && !sh.clipboard_write("") {
-                let _ = sh.clipboard_write(" ")
-            }
+        // Do not erase a newer copy from another app. The Mac host rejects
+        // a zero-length write; a blank also removes the secret in that case.
+        let cleared = false
+        if sh.clipboard_read() is .Some(current) && dui_owns_clip(s, current) {
+            cleared = sh.clipboard_write("") || sh.clipboard_write(" ")
         }
         db_crypto.wipe_bytes(mut s.clip_hash)
+        if s.pending_clip is .None && s.status_toast == DUI_COPY_STATUS {
+            s.status_toast = if cleared { "Clipboard cleared" } else { "" }
+            s.copied = .None
+            s.toast_until_ns = 0
+            changed = true
+        }
     }
     let clip = move s.pending_clip
     s.pending_clip = .None
@@ -228,12 +233,13 @@ fn dui_sync_clip(mut s: AppState, sh: ui.WindowShell, now_ns: u64) -> bool needs
             s.status_toast = "Clipboard unavailable"
             if s.modal == .AddDevice { s.modal_error = "Clipboard unavailable" }
             s.pending_secret = false
+            s.copied = .None
             return true
         }
         if s.modal == .AddDevice { s.modal_error = "" }
         dui_clip_written(mut s, txt, now_ns)
     }
-    false
+    changed
 }
 
 fn dui_pair_command(dir: str, code: bool) -> str {

@@ -1,0 +1,74 @@
+/// Rune's OpenCode theme uses Inter at 440 and 530 with larger optical
+/// sizes for headings. CoreText file registrations name a single face.
+namespace deadbolt_ui;
+
+const DUI_BODY: u8 = ui.FACE_USER
+const DUI_MEDIUM: u8 = ui.FACE_USER + 1
+const DUI_HEADING: u8 = ui.FACE_USER + 2
+const DUI_WORDMARK: u8 = ui.FACE_USER + 3
+const DUI_MONO: u8 = ui.FACE_USER + 4
+const DUI_TEXT: u8 = ui.FACE_USER + 5
+const DUI_FACT: u8 = ui.FACE_USER + 6
+const DUI_CAPTION: u8 = ui.FACE_USER + 7
+const DUI_SMALL: u8 = ui.FACE_USER + 8
+const DUI_WELCOME: u8 = ui.FACE_USER + 9
+const DUI_SECTION: u8 = ui.FACE_USER + 10
+const DUI_BADGE: u8 = ui.FACE_USER + 11
+const DUI_ABOUT: u8 = ui.FACE_USER + 12
+const DUI_LABEL: u8 = ui.FACE_USER + 13
+const DUI_HINT: u8 = ui.FACE_USER + 14
+const DUI_MONO_HINT: u8 = ui.FACE_USER + 15
+const DUI_SUBHEADING: u8 = ui.FACE_USER + 16
+
+fn dui_register_fonts(mut sh: ui.WindowShell, dir: str) -> bool needs { ui.WindowHost } {
+    if !sh.font(DUI_BODY, "$dir/Book.ttf", 0) { return false }
+    sh.font(DUI_MEDIUM, "$dir/Medium.ttf", 1) &&
+        sh.font(DUI_HEADING, "$dir/Title.ttf", 2) &&
+        sh.font(DUI_WORDMARK, "$dir/Wordmark.ttf", 2) &&
+        sh.font(DUI_MONO, "$dir/Mono.ttf", 0) &&
+        sh.font(DUI_TEXT, "$dir/Text.ttf", 0) &&
+        sh.font(DUI_FACT, "$dir/Fact.ttf", 0) &&
+        sh.font(DUI_CAPTION, "$dir/Caption.ttf", 1) &&
+        sh.font(DUI_SMALL, "$dir/Small.ttf", 0) &&
+        sh.font(DUI_WELCOME, "$dir/Welcome.ttf", 2) &&
+        sh.font(DUI_SECTION, "$dir/Section.ttf", 2) &&
+        sh.font(DUI_BADGE, "$dir/Badge.ttf", 1) &&
+        sh.font(DUI_ABOUT, "$dir/About.ttf", 0) &&
+        sh.font(DUI_LABEL, "$dir/Label.ttf", 1) &&
+        sh.font(DUI_HINT, "$dir/Hint.ttf", 0) &&
+        sh.font(DUI_MONO_HINT, "$dir/MonoHint.ttf", 0) &&
+        sh.font(DUI_SUBHEADING, "$dir/Subheading.ttf", 1)
+}
+
+fn dui_load_fonts(mut sh: ui.WindowShell) needs { ui.WindowHost, std.os.Libc } {
+    // Resolve assets from the executable, never from a vault or the caller's cwd.
+    let path = std.os.self_path() ?? ""
+    let suffix = "/MacOS/Deadbolt"
+    if path.ends_with(suffix) {
+        let bundle = dui_slice_str(path, 0, path.len() - suffix.len())
+        if dui_register_fonts(mut sh, "$bundle/Resources/Fonts") { return }
+    }
+    for tail in ["/.build/deadbolt-ui", "/.build/Deadbolt.app/Contents/MacOS/Deadbolt"] {
+        if path.ends_with(tail) {
+            let root = dui_slice_str(path, 0, path.len() - tail.len())
+            if dui_register_fonts(mut sh, "$root/apps/deadbolt-ui/fonts") { return }
+        }
+    }
+    let _ = sh.font(DUI_BODY, "SF Pro Text", 0)
+    let _ = sh.font(DUI_MEDIUM, "SF Pro Text", 1)
+    let _ = sh.font(DUI_HEADING, "SF Pro Display", 2)
+    let _ = sh.font(DUI_WORDMARK, "SF Pro Display", 2)
+    let _ = sh.font(DUI_MONO, "Menlo", 0)
+    let _ = sh.font(DUI_TEXT, "SF Pro Text", 0)
+    let _ = sh.font(DUI_FACT, "SF Pro Text", 0)
+    let _ = sh.font(DUI_CAPTION, "SF Pro Text", 1)
+    let _ = sh.font(DUI_SMALL, "SF Pro Text", 0)
+    let _ = sh.font(DUI_WELCOME, "SF Pro Display", 2)
+    let _ = sh.font(DUI_SECTION, "SF Pro Text", 2)
+    let _ = sh.font(DUI_BADGE, "SF Pro Text", 1)
+    let _ = sh.font(DUI_ABOUT, "SF Pro Text", 0)
+    let _ = sh.font(DUI_LABEL, "SF Pro Text", 1)
+    let _ = sh.font(DUI_HINT, "SF Pro Text", 0)
+    let _ = sh.font(DUI_MONO_HINT, "Menlo", 0)
+    let _ = sh.font(DUI_SUBHEADING, "SF Pro Display", 1)
+}

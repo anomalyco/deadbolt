@@ -76,7 +76,8 @@ test "duit_unlock_and_all_four_sections_audit_clean" {
     assert !app.lan_discovery
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
-    // Vault switcher overlay.
+    // Exercise switching in a registry with a second vault.
+    app.vaults.push(VaultSummary { name: "work", path: "demo://work", in_registry: false })
     ui.slab.dispatch(mut w, mut app, Msg.ToggleVaultMenu)
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
     ui.slab.dispatch(mut w, mut app, Msg.PickVault { idx: 1u64 })
@@ -134,8 +135,8 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     ui.slab.dispatch(mut w, mut app, Msg.Unlock)
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
-    // Filter search to Google (item index 1).
-    ui.slab.dispatch(mut w, mut app, Msg.SearchChanged { change: duit_commit_change("google") })
+    // Filter search to GitHub (item index 1).
+    ui.slab.dispatch(mut w, mut app, Msg.SearchChanged { change: duit_commit_change("github") })
     assert app.selected_item == 1u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
@@ -162,9 +163,12 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     ui.slab.dispatch(mut w, mut app, Msg.ConfirmRevoke { idx: 1u64 })
     assert !app.devices[1u64].active
 
-    // Delete an item (index 4) and verify count decrements cleanly.
+    // Delete the last item and verify count decrements cleanly.
     let count_before_del: u64 = app.items.len()
     ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: count_before_del - 1u64 })
+    ui.slab.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
+    assert app.items.len() == count_before_del
+    ui.slab.dispatch(mut w, mut app, Msg.AskDelete)
     ui.slab.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
     assert app.items.len() == count_before_del - 1u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
@@ -531,6 +535,10 @@ test "duit_real_vault_on_disk_round_trip" {
         }
 
         // Delete item and verify empty + clean audit.
+        duit_dispatch(mut w2, mut st2, Msg.DeleteSelectedItem)
+        assert st2.items.len() == 1u64
+        duit_dispatch(mut w2, mut st2, Msg.AskDelete)
+        assert st2.deletion is .Some(arm) && arm.id == st2.items[0].id
         duit_dispatch(mut w2, mut st2, Msg.DeleteSelectedItem)
         assert st2.items.len() == 0u64
         assert st2.detail is .None

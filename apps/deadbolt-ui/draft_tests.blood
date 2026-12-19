@@ -1,0 +1,193 @@
+/// The inline editor, underlying selection and clipboard must stay separate
+/// even when the window delivers several actions before the next paint.
+namespace deadbolt_ui;
+
+test "duit_inline_real_title_change_preserves_notes_password_and_authenticator" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+        std.sys.Random = duit_DetRandom,
+    } {
+        let dir = "/edit"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
+        defer deadbolt.la_wipe(mut owner)
+        let uri = "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        let notes = "first line\r\nsecond line\n\tlast line"
+        let password = "a\tb"
+        let id = deadbolt.la_add_item(owner, "Original", "s", password, uri, notes, "login")?
+        let s = dui_load_state_from_vault(dir)
+        defer dui_wipe_session(mut s)
+        let w = ui.slab.Window.open<Msg>(2048, 820.0, 540.0)
+        w.prefer(.Instant)
+        dui_exec_unlock(mut s, dir, "test passphrase", key)
+        assert !s.locked && s.items.len() == 1 && s.items[0].url == ""
+        let seq = s.items[0].seq
+        duit_dispatch(mut w, mut s, .OpenEditItem)
+        assert s.draft.keep_notes && s.draft.notes.value == ""
+        assert s.draft.has_otp && s.draft.otp.value == "" && dui_masked(s, dui_url_id())
+        assert s.edit_item_id == id && s.edit_expected_seq == seq
+        duit_dispatch(mut w, mut s, .SelectSection { section: .Devices })
+        assert s.section == .Items && s.modal == .EditItem && s.edit_item_id == id
+        duit_dispatch(mut w, mut s, .NewTitleChanged { change: duit_replace_change(8, "Renamed") })
+        ui.slab.dispatch(mut w, mut s, .SaveEditItem)
+        ui.slab.dispatch(mut w, mut s, .SaveEditItem)
+        assert s.pending_ops.len() == 1
+        assert dui_drain_pending(mut s) && s.modal == .None
+        let saved = deadbolt.la_get_item(owner, id)?
+        assert saved.title == "Renamed" && saved.notes == notes
+        assert saved.fields[1].value == password && saved.fields[2].value == uri
+        assert s.items[0].seq == seq + 1 && s.items[0].url == ""
+        assert dui_update_totp(mut s, 59)
+        assert s.detail is .Some(d) && d.fields[2].code.raw == "287082"
+        duit_dispatch(mut w, mut s, .OpenEditItem)
+        duit_dispatch(mut w, mut s, .NewNotesChanged { change: duit_commit_change("updated") })
+        duit_dispatch(mut w, mut s, .SaveEditItem)
+        assert deadbolt.la_get_item(owner, id)?.notes == "updated"
+    }
+}
+
+test "duit_inline_tags_filter_removal_and_existing_otp" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        let first = dui_fields_id().child("heading").child("titles").child("tags").index(0).index(0).child("tag")
+        duit_hit(mut t, first)
+        assert t.app.search_field.value == "#dev" && dui_results(t.app) == 1
+        duit_key(mut t, 'e', true)
+        assert t.app.modal == .EditItem && t.app.draft.chips.len() == 2
+        assert t.app.draft.has_otp && t.app.draft.otp.value == ""
+        let tags = dui_form_id().child("tags")
+        duit_hit(mut t, tags.index(0).index(0).child("chip").child("remove"))
+        assert t.app.draft.chips.len() == 1 && t.app.items[1].tags.len() == 2
+        duit_hit(mut t, tags.child("add").child("tags"))
+        t.w.clipboard = "#team,work/aws team"
+        duit_key(mut t, 'v', true)
+        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        assert t.app.modal == .None && t.app.items[1].tags.len() == 2
+        assert t.app.items[1].tags[0] == "#work/aws" && t.app.items[1].tags[1] == "#team"
+        assert t.app.search_field.value == "" && t.app.draft.tags.value == ""
+        assert t.app.detail is .Some(d) && d.fields.len() == 4 && d.fields[3].code.raw.len() == 6
+        duit_key(mut t, 'e', true)
+        duit_hit(mut t, dui_editor_id().child("title_group").child("favorite").child("hit"))
+        assert !t.app.draft.favorite && t.app.items[1].favorite
+        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        assert t.app.items[1].favorite && t.app.pending_caret is .None
+    }
+}
+
+test "duit_inline_note_masks_on_blur_and_cannot_generate_passwords" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        duit_key(mut t, 'n', true)
+        duit_type(mut t, 'A')
+        let editor = dui_editor_id()
+        duit_hit(mut t, editor.child("type").child("choose"))
+        duit_hit(mut t, editor.child("templates").child("note"))
+        assert t.app.draft.template == "Note"
+        duit_key(mut t, 'g', true)
+        ui.slab.dispatch(mut t.w, mut t.app, .GeneratePassword { phrase: true })
+        assert t.app.new_pass.value == "" && t.app.pending_ops.is_empty()
+        let id = dui_notes_id(t.app)
+        duit_hit(mut t, id)
+        t.w.clipboard = "éx"
+        duit_key(mut t, 'v', true)
+        assert t.app.draft.note_mask.value == "••" && dui_masked(t.app, id)
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_clip is .None
+        let show = dui_form_id().child("notes_group").child("note_row").child("reveal").child("hit")
+        duit_hit(mut t, show)
+        assert !dui_masked(t.app, id)
+        duit_hit(mut t, id)
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_secret && t.app.pending_clip == .Some("éx")
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert dui_masked(t.app, id) && t.w.eph.caret is .None && t.w.eph.selection is .None
+        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        assert t.app.detail is .Some(d) && d.template == "Note" && !d.notes_revealed && d.notes == "éx"
+        assert t.app.draft.notes.value == "" && t.app.draft.note_mask.value == ""
+        let reveal = dui_fields_id().child("notes").child("actions").child("reveal").child("hit")
+        duit_hit(mut t, reveal)
+        assert t.app.detail is .Some(visible) && visible.notes_revealed
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert t.app.detail is .Some(hidden) && !hidden.notes_revealed
+    }
+}
+
+test "duit_inline_delete_requires_current_confirmation_and_can_restore_demo_item" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        let pane = ui.key("root").child("shell").child("main").child("items_pane")
+        let trash = pane.child("detail_col").child("toolbar").child("trash").child("hit")
+        let confirm = dui_fields_id().child("confirm").child("actions").child("delete")
+        duit_hit(mut t, trash)
+        assert t.app.deletion is .Some(del) && del.id == "github.com"
+        duit_key(mut t, ui.HOST_KEY_DOWN, false)
+        assert t.app.deletion is .None && t.app.selected_item == 2
+        ui.slab.dispatch(mut t.w, mut t.app, .DeleteSelectedItem)
+        assert t.app.items.len() == 7
+        duit_hit(mut t, trash)
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert t.app.deletion is .None && t.w.slab.shown.find(confirm) is .None
+        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_hit(mut t, trash)
+        duit_hit(mut t, confirm)
+        assert t.app.items.len() == 6 && t.app.deleted.len() == 1 && t.app.deleted[0].item.id == "fly.io"
+        duit_hit(mut t, pane.child("list_col").child("recent").child("open"))
+        let recent = pane.child("detail_col").child("trash").child("scroll")
+        duit_hit(mut t, recent.index(0).child("restore"))
+        assert t.app.items.len() == 7 && t.app.deleted.is_empty() && !t.app.trash
+        assert t.app.detail is .Some(d) && d.id == "fly.io"
+    }
+}
+
+test "duit_inline_pasted_authenticator_cannot_be_exposed_as_a_password" {
+    provide { ui.WindowHost } {
+        let t = duit_password_form(true)
+        let id = dui_password_id()
+        let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
+        t.w.clipboard = uri.clone()
+        duit_key(mut t, 'v', true)
+        assert t.app.new_pass.value == uri && !t.app.draft_revealed
+        assert t.w.eph.caret is .Some(c) && c.at.to_u64() == t.app.new_mask.value.len()
+        assert t.w.slab.shown.find(duit_dst_password_row().child("reveal").child("hit")) is .None
+        ui.slab.dispatch(mut t.w, mut t.app, .ToggleDraftReveal)
+        assert dui_masked(t.app, id) && !t.app.draft_revealed
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'x', true)
+        assert t.app.new_pass.value == uri && t.app.pending_clip is .None
+        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        assert t.app.new_pass.value == "" && t.app.pending_caret is .None
+    }
+}
+
+test "duit_inline_clipboard_countdown_ownership_and_idle_lock" {
+    let (w, s, _) = duit_setup()
+    s.locked = false
+    let now: u64 = 5_000_000
+    ui.slab.dispatch(mut w, mut s, .CopyField { idx: 1 })
+    duit_publish(mut s, now)
+    assert dui_owns_clip(s, "correct-horse-battery-staple") && !dui_owns_clip(s, "more recent copy")
+    assert !dui_expire_toast(mut s, now)
+    assert dui_expire_toast(mut s, now + 21_000_000_000)
+    assert s.copy_notice == "Copied, clears in 0:09"
+    assert std.f32.abs(s.copy_fraction - 0.3) < 0.001
+    ui.slab.dispatch(mut w, mut s, .SetAutoLock { hours: 1 })
+    ui.slab.dispatch(mut w, mut s, .OpenEditItem)
+    ui.slab.dispatch(mut w, mut s, .ToggleDraftReveal)
+    assert !dui_idle_lock(mut s, now)
+    assert !dui_idle_lock(mut s, now + 3_599_999_999_999)
+    assert dui_idle_lock(mut s, now + 3_600_000_000_000)
+    assert s.locked && s.modal == .None && s.detail is .None && !s.draft_revealed
+    assert s.pending_caret is .None && s.new_pass.value == "" && s.pending_clip is .None && s.clear_clip
+    ui.slab.dispatch(mut w, mut s, .NewPassChanged { change: duit_commit_change("late") })
+    assert s.new_pass.value == "" && s.new_mask.value == ""
+    assert s.lock_subtitle == "Locked · personal · 1 vault"
+}

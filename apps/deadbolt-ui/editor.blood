@@ -1,0 +1,237 @@
+/// Name and actions stay in place while the middle of the editor scrolls.
+namespace deadbolt_ui;
+
+fn dui_on_new_title(move c: ui.FieldChange) -> Msg { .NewTitleChanged { change: move c } }
+fn dui_on_new_user(move c: ui.FieldChange) -> Msg { .NewUserChanged { change: move c } }
+fn dui_on_new_pass(move c: ui.FieldChange) -> Msg { .NewPassChanged { change: move c } }
+fn dui_on_new_url(move c: ui.FieldChange) -> Msg { .NewUrlChanged { change: move c } }
+fn dui_on_new_otp(move c: ui.FieldChange) -> Msg { .NewOtpChanged { change: move c } }
+fn dui_on_new_tags(move c: ui.FieldChange) -> Msg { .NewTagsChanged { change: move c } }
+fn dui_on_new_notes(move c: ui.FieldChange) -> Msg { .NewNotesChanged { change: move c } }
+
+fn dui_editor_type(s: AppState, mut v: ui.slab.View<Msg>) {
+    let login = s.draft.template == "Login"
+    let type_row = v.stack("type", .Fixed(100.0), .Fixed(25.0))
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_group()), border_w: 0.5, border_color: .Some(dui_rgb(0x484848)), radius: 6.0,
+        shadow_alpha: 0.25, shadow_blur: 2.0, shadow_dy: 1.0,
+    })
+    let _ = dui_hit(s, mut v, "choose", "Item type", false, .SetPicker { picker: .Type })
+    let label = v.aligned("label", .Fill, .Fill, 6.0, .Center)
+    v.pad(ui.slab.Insets { left: 12.5, right: 14.0, ..ui.slab.Insets.zero() })
+    dui_glyph(mut v, "key", if login { .Key } else { .Note }, 16.0, .Text)
+    dui_lbl(mut v, "kind", s.draft.template, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
+    dui_glyph(mut v, "down", .Down, 12.0, .Text)
+    v.end(move label)
+    v.end(move type_row)
+    if s.picker == .Type {
+        let choices = v.row("templates", .Fill, .Fixed(32.0), 6.0)
+        dui_btn(s, mut v, "login", "Login", .Fill, 30.0, .Secondary, .ChooseType { note: false })
+        dui_btn(s, mut v, "note", "Note", .Fill, 30.0, .Secondary, .ChooseType { note: true })
+        v.end(move choices)
+    }
+    v.spacer("type_gap", .Fill, .Fixed(13.0))
+}
+
+fn dui_editor_title(s: AppState, mut v: ui.slab.View<Msg>) {
+    let row = v.aligned("title_group", .Fill, .Fixed(33.0), 5.5, .Center)
+    v.pad(ui.slab.Insets { right: 0.5, ..ui.slab.Insets.zero() })
+    dui_input(mut v, "nt", "Name", s.new_title, dui_on_new_title)
+    v.pad(ui.slab.Insets.xy(8.5, 10.0))
+    dui_icon_button(s, mut v, "favorite", if s.draft.favorite { "Remove favorite" } else { "Add favorite" },
+        if s.draft.favorite { .FilledStar } else { .Star }, 24.0, .ToggleFavorite)
+    v.end(move row)
+}
+
+fn dui_editor_line(mut v: ui.slab.View<Msg>, group: str, key: str, label: str,
+    hint: str, field: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
+    let line = v.col(group, .Fill, .Fixed(46.5), 5.5)
+    dui_caption(mut v, "label", label)
+    let _ = v.slide_text(0.5, 0.0, 0.0)
+    dui_input(mut v, key, hint, field, send)
+    v.end(move line)
+}
+
+fn dui_secret_row(mut v: ui.slab.View<Msg>, key: str) -> ui.slab.Group {
+    let row = v.aligned(key, .Fill, .Fixed(31.0), 0.0, .Center)
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_surface()), border_w: 0.5, border_color: .Some(dui_rgb(0x3d3d3d)),
+        pad: ui.slab.Insets { right: 9.5, ..ui.slab.Insets.zero() }, radius: 7.0,
+    })
+    row
+}
+
+fn dui_editor_password(s: AppState, mut v: ui.slab.View<Msg>) {
+    let group = v.col("pass_group", .Fill, .Hug, 5.5)
+    dui_caption(mut v, "label", "Password")
+    let _ = v.slide_text(0.5, 0.0, 0.0)
+    let row = dui_secret_row(mut v, "password_row")
+    let font = ui.slab.Font.sized(12.0, DUI_MONO)
+    if s.draft_revealed { dui_field_in(mut v, "np", "", .Fill, font, s.new_pass, dui_on_new_pass) }
+    else { dui_field_in(mut v, "np", "", .Fill, font, s.new_mask, dui_on_new_pass) }
+    v.style(dui_field_style(false, 8.5, 4.0))
+    dui_icon_button(s, mut v, "generate", "Generate password", .Rotate, 22.0, .GeneratePassword { phrase: false })
+    if !deadbolt.la_totp_uri(s.new_pass.value) {
+        dui_icon_button(s, mut v, "reveal", if s.draft_revealed { "Hide password" } else { "Reveal password" },
+            if s.draft_revealed { .Hide } else { .Reveal }, 22.0, .ToggleDraftReveal)
+    }
+    v.end(move row)
+    if s.draft.generated {
+        let actions = v.row("generator", .Fill, .Fixed(28.0), 6.0)
+        dui_btn(s, mut v, "password", "Password", .Fill, 28.0, .Secondary, .GeneratePassword { phrase: false })
+        dui_btn(s, mut v, "phrase", "5 words", .Fill, 28.0, .Secondary, .GeneratePassword { phrase: true })
+        v.end(move actions)
+    }
+    v.end(move group)
+}
+
+fn dui_editor_otp(s: AppState, mut v: ui.slab.View<Msg>) {
+    let group = v.col("otp_group", .Fill, .Hug, 5.5)
+    dui_caption(mut v, "label", "OTP")
+    let _ = v.slide_text(0.5, 0.0, 0.0)
+    let row = dui_secret_row(mut v, "otp_row")
+    let hint = if s.draft.has_otp { "Kept · type to replace" } else { "otpauth:// link or secret" }
+    let font = ui.slab.Font.sized(12.0, if s.draft.otp.value.len() == 0 { DUI_MONO_HINT } else { DUI_MONO })
+    if s.draft.reveal { dui_field_in(mut v, "otp", hint, .Fill, font, s.draft.otp, dui_on_new_otp) }
+    else { dui_field_in(mut v, "otp", hint, .Fill, font, s.draft.mask, dui_on_new_otp) }
+    v.style(dui_field_style(s.draft.otp.value.len() == 0, 8.5, 4.0))
+    if !s.draft.has_otp || s.draft.otp.value.len() > 0 {
+        dui_icon_button(s, mut v, "reveal", if s.draft.reveal { "Hide key" } else { "Reveal key" },
+            if s.draft.reveal { .Hide } else { .Reveal }, 22.0, .ToggleDraftOtp)
+    }
+    v.end(move row)
+    v.end(move group)
+}
+
+fn dui_sign_in(s: AppState, mut v: ui.slab.View<Msg>) {
+    let group = v.col("signin", .Fill, .Hug, 4.5)
+    dui_lbl(mut v, "label", "Sign in with", .Fill, 12.0, 11.0, DUI_LABEL, .Quiet)
+    let _ = v.slide_text(0.5, 0.0, 0.0)
+    let picker = v.stack("picker", .Fixed(if s.draft.sign_in == "None" { 75.0 } else { 95.0 }), .Fixed(25.0))
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_group()), border_w: 0.5, border_color: .Some(dui_rgb(0x484848)), radius: 6.0,
+        shadow_alpha: 0.25, shadow_blur: 2.0, shadow_dy: 1.0,
+    })
+    let _ = dui_hit(s, mut v, "trigger", "Sign in with", false, .SetPicker { picker: .SignIn })
+    let label = v.aligned("label", .Fill, .Fill, 4.0, .Center)
+    v.pad(ui.slab.Insets.xy(12.5, 0.0))
+    dui_lbl(mut v, "value", s.draft.sign_in, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
+    dui_glyph(mut v, "down", .Down, 12.0, .Text)
+    v.end(move label)
+    v.end(move picker)
+    if s.picker == .SignIn {
+        let choices = v.row("options", .Fill, .Fixed(28.0), 6.0)
+        for service in ["None", "Apple", "Google"] {
+            dui_btn(s, mut v, service, service, .Fill, 28.0, .Secondary, .SetSignIn { service: service.clone() })
+        }
+        v.end(move choices)
+    }
+    v.end(move group)
+}
+
+fn dui_editor_tags(s: AppState, mut v: ui.slab.View<Msg>) {
+    let group = v.col("tags", .Fill, .Hug, 5.5)
+    dui_caption(mut v, "label", "Tags")
+    let _ = v.slide_text(0.5, 0.0, 0.0)
+    let i: u64 = 0
+    while i < s.draft.chips.len() {
+        let row = v.row_ix(i, .Fill, .Fixed(24.0), 6.0)
+        let limit = std.num.min<u64>(s.draft.chips.len(), i + 2)
+        while i < limit {
+            let chip = v.row_ix(i, .Hug, .Fill, 0.0)
+            let remove = v.stack("chip", .Hug, .Fill)
+            v.button_box("remove", "", .Fill, .Fill, ui.slab.Font.body(), .RemoveTag { idx: i })
+            v.style(ui.slab.Style { fill_color: .Some(dui_selected()), radius: 6.0 })
+            v.describe(0, "Remove tag")
+            let text = v.aligned("contents", .Hug, .Fill, 6.0, .Center)
+            v.pad(ui.slab.Insets.xy(8.0, 0.0))
+            dui_lbl(mut v, "label", s.draft.chips[i], .Hug, 14.0, 11.0, DUI_CAPTION, .Text)
+            dui_glyph(mut v, "clear", .Close, 12.0, .Faint)
+            v.end(move text)
+            v.end(move remove)
+            v.end(move chip)
+            i += 1
+        }
+        v.end(move row)
+    }
+    let add = v.col("add", .Fill, .Fixed(29.0), 0.0)
+    dui_input(mut v, "tags", "Add a tag", s.draft.tags, dui_on_new_tags)
+    v.end(move add)
+    v.end(move group)
+}
+
+fn dui_editor_notes(s: AppState, mut v: ui.slab.View<Msg>) {
+    // TextField is single-line. Keep existing line breaks intact until a
+    // user explicitly supplies replacement notes.
+    let hint = if s.draft.keep_notes { "Leave blank to keep notes" } else { "" }
+    if s.draft.template != "Note" {
+        dui_editor_line(mut v, "notes_group", "notes", "Notes", hint, s.draft.notes, dui_on_new_notes)
+        return
+    }
+    let group = v.col("notes_group", .Fill, .Hug, 5.5)
+    dui_caption(mut v, "label", "Notes")
+    let _ = v.slide_text(0.5, 0.0, 0.0)
+    let row = dui_secret_row(mut v, "note_row")
+    let font = ui.slab.Font.sized(12.0, DUI_MONO)
+    if s.draft.show_note { dui_field_in(mut v, "notes", hint, .Fill, font, s.draft.notes, dui_on_new_notes) }
+    else { dui_field_in(mut v, "notes", hint, .Fill, font, s.draft.note_mask, dui_on_new_notes) }
+    v.style(dui_field_style(s.draft.notes.value.len() == 0, 8.5, 4.0))
+    dui_icon_button(s, mut v, "reveal", if s.draft.show_note { "Hide note" } else { "Reveal note" },
+        if s.draft.show_note { .Hide } else { .Reveal }, 22.0, .ToggleDraftNote)
+    v.end(move row)
+    v.end(move group)
+}
+
+fn dui_editor_fields(s: AppState, mut v: ui.slab.View<Msg>) {
+    let sc = dui_scroll(mut v, "form", .Fill, 13.5)
+    v.pad(ui.slab.Insets { top: 3.0, bottom: 26.0, ..ui.slab.Insets.zero() })
+    if dui_login_fields(s) {
+        if deadbolt.la_totp_uri(s.new_user.value) {
+            dui_editor_line(mut v, "user_group", "nu", "Username", "", s.user_mask, dui_on_new_user)
+        } else { dui_editor_line(mut v, "user_group", "nu", "Username", "", s.new_user, dui_on_new_user) }
+        dui_editor_password(s, mut v)
+        if deadbolt.la_totp_uri(s.new_url.value) {
+            dui_editor_line(mut v, "url_group", "nl", "URL", "example.com", s.url_mask, dui_on_new_url)
+        } else { dui_editor_line(mut v, "url_group", "nl", "URL", "example.com", s.new_url, dui_on_new_url) }
+        // la_add_item and la_edit_item accept credentials and notes only.
+        // Never offer an input that will silently discard an authenticator.
+        if s.is_demo {
+            dui_editor_otp(s, mut v)
+            dui_sign_in(s, mut v)
+        } else if s.draft.has_otp {
+            dui_lbl(mut v, "kept", "One-time code will be kept.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
+        }
+    }
+    if s.draft.template == "Note" { dui_editor_notes(s, mut v) }
+    if s.is_demo { dui_editor_tags(s, mut v) }
+    if s.draft.template != "Note" { dui_editor_notes(s, mut v) }
+    dui_end_scroll(mut v, move sc, 24.0)
+}
+
+fn dui_item_form(s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
+    let edit = s.modal == .EditItem
+    let body = v.col("editor", .Fill, .Fill, 0.0)
+    // Rune strokes each field just outside its bounds. Allow half a point
+    // for the hairline while keeping the label and text origins fixed.
+    v.pad(ui.slab.Insets { left: inset + 2.5, right: inset + 2.5, top: 3.5, bottom: 19.5 })
+    if dui_login_fields(s) {
+        v.key(.Char { ch: 'g' }, ui.slab.Mods { cmd: true }, .GeneratePassword { phrase: false })
+        v.key(.Char { ch: 'g' }, ui.slab.Mods { cmd: true, shift: true }, .GeneratePassword { phrase: true })
+    }
+    v.key(.Enter, ui.slab.Mods {}, if edit { .SaveEditItem } else { .SaveNewItem })
+    if !edit { dui_editor_type(s, mut v) }
+    dui_editor_title(s, mut v)
+    if s.modal_error.len() > 0 {
+        v.spacer("above_error", .Fill, .Fixed(6.0))
+        dui_banner(mut v, "error", s.modal_error, .Danger)
+    }
+    v.spacer("before", .Fill, .Fixed(15.5))
+    dui_editor_fields(s, mut v)
+    v.spacer("after", .Fill, .Fixed(15.5))
+    let footer = v.aligned("footer", .Fill, .Fixed(25.0), 8.5, .Center)
+    v.spacer("gap", .Fill, .Fill)
+    dui_btn(s, mut v, "cancel", "Cancel", .Fixed(64.0), 24.0, .Quiet, .CloseModal)
+    dui_btn(s, mut v, "save", "Save", .Fixed(55.5), 25.0, .Primary, if edit { .SaveEditItem } else { .SaveNewItem })
+    v.end(move footer)
+    v.end(move body)
+}

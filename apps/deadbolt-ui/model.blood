@@ -20,6 +20,7 @@ pub enum DuiVaultMode { Demo, Ready, Failed }
 pub struct VaultSummary { name: str, path: str, in_registry: bool }
 
 pub struct ItemRow {
+    favorite: bool = false, tags: Vec<str> = [], sign_in: str = "None",
     id: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
 }
 
@@ -35,14 +36,16 @@ pub struct FieldRow {
 
 pub struct ItemDetailView {
     id: str, title: str, template: str, fields: Vec<FieldRow>, notes: str, has_conflict: bool,
-    code_second: Option<u64> = .None,
+    notes_revealed: bool = false, code_second: Option<u64> = .None,
 }
 
 pub struct DeviceRow {
+    online: bool = false, seen: str = "",
     id_short: str, name: str, role: str, active: bool, is_current: bool, id_hex: str = "",
 }
 
 pub struct ActivityRow {
+    source: str = "Deadbolt",
     seq: u64, time_label: str, kind: str, summary: str, allowed: bool,
 }
 
@@ -64,7 +67,50 @@ pub enum PendingOp {
     RevokeDevice { id_hex: str },
 }
 
+@derive(Eq, Copy)
+enum DuiGuide { None, Create, Join }
+
+@derive(Eq, Copy)
+enum DuiPicker { None, Type, SignIn, AutoLock, Clear, Leave }
+
+/// Extra controls in the inline editor. An untouched authenticator stays
+/// on the original item; opening a draft never copies its seed.
+struct DuiDraft {
+    otp: ui.TextField = ui.TextField {},
+    mask: ui.TextField = ui.TextField {},
+    tags: ui.TextField = ui.TextField {}, chips: Vec<str> = [],
+    notes: ui.TextField = ui.TextField {}, note_mask: ui.TextField = ui.TextField {},
+    keep_notes: bool = false, show_note: bool = false,
+    has_otp: bool = false, reveal: bool = false, favorite: bool = false,
+    generated: bool = false, template: str = "Login", sign_in: str = "None",
+}
+
+struct DuiDeletion { id: str, question: str }
+struct DuiDeleted { item: ItemRow, detail: ItemDetailView }
+
 pub enum Msg {
+    Guide { page: DuiGuide },
+    ToggleFavorite,
+    FilterTag { idx: u64 },
+    RemoveTag { idx: u64 },
+    ToggleDraftOtp,
+    ToggleNote,
+    ToggleDraftNote,
+    SetPicker { picker: DuiPicker },
+    ChooseType { note: bool },
+    SetSignIn { service: str },
+    NewOtpChanged { change: ui.FieldChange },
+    NewTagsChanged { change: ui.FieldChange },
+    NewNotesChanged { change: ui.FieldChange },
+    CopyNotes,
+    ToggleTrash,
+    Restore { idx: u64 },
+    VaultNameChanged { change: ui.FieldChange },
+    RenameVault,
+    ToggleSleep,
+    ToggleScreenLock,
+    SetAutoLock { hours: u64 },
+    Explain { text: str },
     SelectSection { section: Section },
     ToggleVaultMenu,
     PickVault { idx: u64 },
@@ -109,6 +155,17 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    guide: DuiGuide = .None,
+    picker: DuiPicker = .None,
+    draft: DuiDraft = DuiDraft {},
+    name_field: ui.TextField = ui.TextField {},
+    lock_sleep: bool = true, lock_screen: bool = true,
+    idle_hours: u64 = 8, last_input_ns: u64 = 0,
+    trash: bool = false, deleted: Vec<DuiDeleted> = [],
+    copied: Option<u64> = .None,
+    copy_notice: str = "Copied, clears in 0:30", copy_fraction: f32 = 1.0, copy_secs: u64 = 30,
+    deletion: Option<DuiDeletion> = .None,
+    focus_passphrase: bool = true,
     vaults: Vec<VaultSummary>,
     active_vault: u64,
     vault_menu_open: bool,
@@ -126,7 +183,6 @@ pub struct AppState {
     filtered: Vec<u64> = [],
     focus_title: bool = false,
     follow_selection: bool = false,
-    delete_armed: bool = false,
     revoke_idx: Option<u64> = .None,
     items: Vec<ItemRow>,
     selected_item: u64,
@@ -150,7 +206,6 @@ pub struct AppState {
     pending_caret: Option<ui.slab.Caret> = .None,
     new_url: ui.TextField,
     edit_item_id: str,
-    edit_notes: str,
     edit_expected_seq: u64,
     edit_orig_url: str,
     modal_error: str,
@@ -176,6 +231,7 @@ pub struct AppState {
     next_item_num: u64,
     next_act_seq: u64,
     lock_subtitle: str,
+    empty_heading: str = "",
 }
 
 // --- pure text & path helpers ---
@@ -212,7 +268,7 @@ pub fn dui_item_matches(item: ItemRow, query: str) -> bool {
     dui_contains_ci(item.title, query)
         || (!deadbolt.la_totp_uri(item.username) && dui_contains_ci(item.username, query))
         || (!deadbolt.la_totp_uri(item.url) && dui_contains_ci(item.url, query))
-        || dui_contains_ci(item.template, query)
+        || dui_contains_ci(item.template, query) || dui_tag_match(item.tags, query)
 }
 
 pub fn dui_slice_str(s: str, from: u64, to: u64) -> str {
@@ -297,17 +353,20 @@ pub fn dui_sync_selected_detail(mut s: AppState) {
 }
 
 pub fn dui_hide_all_secrets(mut s: AppState) {
+    s.draft.reveal = false
+    s.draft.show_note = false
     dui_reveal_draft(mut s, false)
     // Only the selected detail owns reveal state. Leave the demo source
     // and the encrypted vault alone on focus and navigation changes.
     let .Some(d) = s.detail else { return }
-    let shown = false
+    let shown = d.notes_revealed
     for field in d.fields { if field.revealed { shown = true; break } }
     if !shown { return }
     let previous = move s.detail
     s.detail = .None
     if previous is .Some(value) {
         let current = move value
+        current.notes_revealed = false
         for field in mut current.fields { field.revealed = false }
         s.detail = .Some(move current)
     }
@@ -321,30 +380,27 @@ pub fn dui_push_activity(mut s: AppState, kind: str, summary: str, allowed: bool
     next.push(ActivityRow { seq: seq, time_label: "just now", kind: kind.clone(), summary: summary.clone(), allowed: allowed })
     for i in 0..keep {
         let r = s.activity[i]
-        next.push(ActivityRow { seq: r.seq, time_label: r.time_label.clone(), kind: r.kind.clone(), summary: r.summary.clone(), allowed: r.allowed })
+        next.push(ActivityRow { seq: r.seq, source: r.source.clone(), time_label: r.time_label.clone(), kind: r.kind.clone(), summary: r.summary.clone(), allowed: r.allowed })
     }
     s.activity = move next
-}
-
-priv fn dui_tpl_name(builtins: Vec<db_vault.Template>, id: str, fallback: str) -> str {
-    for i in 0..builtins.len() {
-        if builtins[i].id == id { return builtins[i].name.clone() }
-    }
-    fallback.clone()
 }
 
 pub fn dui_active_vault_name(s: AppState) -> str {
     if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].name.clone() } else { "No Vault" }
 }
 
-priv fn dui_format_subtitle(dev_count: u64, tpl_count: u64, is_demo: bool) -> str {
-    if is_demo { return "Enter any password to try the demo." }
-    "$dev_count devices · $tpl_count templates"
+fn dui_vault_labels(mut s: AppState) {
+    let n = s.vaults.len()
+    let name = dui_active_vault_name(s)
+    s.empty_heading = "$name is empty"
+    s.lock_subtitle = if n == 0 { "No vault configured" } else if n == 1 {
+        "Locked · $name · 1 vault"
+    } else { "Locked · $name · $n vaults" }
 }
 
 pub fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow {
     let otp = deadbolt.la_totp_field(name, value)
-    FieldRow { name: name.clone(), label: dui_label_caps(label), value: value.clone(),
+    FieldRow { name: name.clone(), label: if otp { "One-time code" } else { label.clone() }, value: value.clone(),
         is_secret: is_secret || otp, revealed: false, is_otp: otp }
 }
 
@@ -352,14 +408,10 @@ pub fn dui_base_state(
     move vaults: Vec<VaultSummary>, move items: Vec<ItemRow>, move details: Vec<ItemDetailView>,
     move devices: Vec<DeviceRow>, move activity: Vec<ActivityRow>, move approval: Option<ApprovalPrompt>,
     unlock_error: str, move vault_dir_opt: Option<str>, next_item_num: u64, next_act_seq: u64,
-    tpl_n: u64, mode: DuiVaultMode, subtitle_override: Option<str>,
+    mode: DuiVaultMode,
 ) -> AppState {
     let is_demo: bool = mode == DuiVaultMode.Demo
     let load_failed: bool = mode == DuiVaultMode.Failed
-    let sub: str = match subtitle_override {
-        .Some(ov) => ov.clone(),
-        .None => dui_format_subtitle(devices.len(), tpl_n, is_demo),
-    }
     let first: Option<ItemDetailView> = if details.len() > 0u64 { .Some(details[0u64].clone()) } else { .None }
     let st = AppState {
         vaults: move vaults, active_vault: 0u64, vault_menu_open: false, locked: true,
@@ -368,15 +420,16 @@ pub fn dui_base_state(
         selected_item: 0u64, detail: move first, devices: move devices, activity: move activity,
         modal: Modal.None, pair_tab_code: false, pair_uri_display: "", pair_code_display: "",
         pair_sas_display: "", new_title: ui.TextField {}, new_user: ui.TextField {},
-        new_pass: ui.TextField {}, new_url: ui.TextField {}, edit_item_id: "", edit_notes: "",
+        new_pass: ui.TextField {}, new_url: ui.TextField {}, edit_item_id: "",
         edit_expected_seq: 0u64, edit_orig_url: "", modal_error: "",
         approval: move approval, relay_url: DUI_DEFAULT_RELAY, blind_node_enabled: false,
         lan_discovery: true, status_toast: "", vault_dir_opt: move vault_dir_opt, is_demo: is_demo,
         load_failed: load_failed, session: .None, pending_ops: [], pending_clip: .None,
         quit_requested: false, details: move details, pair_nonce: 1u64,
         next_item_num: next_item_num, next_act_seq: next_act_seq,
-        lock_subtitle: sub,
+        lock_subtitle: "",
     }
+    dui_vault_labels(mut st)
     if is_demo { dui_refresh_pairing(mut st, 1u64) }
     st
 }
@@ -384,99 +437,5 @@ pub fn dui_base_state(
 // --- sample preview & empty states ---
 
 pub fn dui_empty_state() -> AppState {
-    let tpl_n: u64 = db_vault.tpl_builtins().len()
-    dui_base_state([], [], [], [], [], .None, DUI_NO_VAULT_HINT, .None, 1u64, 1u64, tpl_n, DuiVaultMode.Failed, .Some("No vault configured"))
-}
-
-pub fn dui_demo_state() -> AppState {
-    let builtins: Vec<db_vault.Template> = db_vault.tpl_builtins()
-    let tpl_n: u64 = builtins.len()
-    let t_login: str = dui_tpl_name(builtins, "login", "Login")
-    let t_api: str = dui_tpl_name(builtins, "api_credential", "API Credential")
-    let t_ssh: str = dui_tpl_name(builtins, "ssh_key", "SSH Key")
-    let t_card: str = dui_tpl_name(builtins, "credit_card", "Credit Card")
-
-    let vaults: Vec<VaultSummary> = [
-        VaultSummary { name: "Personal", path: "demo://personal", in_registry: false },
-        VaultSummary { name: "Engineering", path: "demo://engineering", in_registry: false },
-    ]
-    let items: Vec<ItemRow> = [
-        ItemRow { id: "it-001", title: "GitHub", username: "alex@example.org", url: "https://github.com", template: t_login.clone(), has_conflict: false, seq: 0u64 },
-        ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: t_login.clone(), has_conflict: true, seq: 0u64 },
-        ItemRow { id: "it-003", title: "Cloudflare API", username: "deploy-token", url: "https://dash.cloudflare.com", template: t_api.clone(), has_conflict: false, seq: 0u64 },
-        ItemRow { id: "it-004", title: "Prod Bastion", username: "ops", url: "ssh://bastion.example", template: t_ssh.clone(), has_conflict: false, seq: 0u64 },
-        ItemRow { id: "it-005", title: "Team Card", username: "Alex Rivera", url: "", template: t_card.clone(), has_conflict: false, seq: 0u64 },
-    ]
-    let details: Vec<ItemDetailView> = [
-        ItemDetailView {
-            id: "it-001", title: "GitHub", template: t_login.clone(), has_conflict: false,
-            notes: "Hardware security key is enrolled as primary 2FA.",
-            fields: [
-                dui_field("username", "Username", "alex@example.org", false),
-                dui_field("password", "Password", "demo-gh-94kQ!m2", true),
-                dui_field("url", "URL", "https://github.com", false),
-                dui_field("totp_seed", "Authenticator Key", "JBSWY3DPEHPK3PXP", true),
-            ],
-        },
-        ItemDetailView {
-            id: "it-002", title: "Google Work", template: t_login, has_conflict: true,
-            notes: "Rotated offline on laptop while workstation was asleep.",
-            fields: [
-                dui_field("username", "Username", "alex@acme.example", false),
-                dui_field("password", "Password", "demo-goog-71xR#p8", true),
-                dui_field("url", "URL", "https://accounts.google.com", false),
-            ],
-        },
-        ItemDetailView {
-            id: "it-003", title: "Cloudflare API", template: t_api, has_conflict: false,
-            notes: "Scoped strictly to DNS edit on example.org.",
-            fields: [
-                dui_field("service", "Service", "Cloudflare", false),
-                dui_field("key_id", "Key ID", "cf-tok-9821a", false),
-                dui_field("api_secret", "API Secret", "demo-cf-token-3029", true),
-            ],
-        },
-        ItemDetailView {
-            id: "it-004", title: "Prod Bastion", template: t_ssh, has_conflict: false,
-            notes: "Ed25519 key used via opaque SSH broker.",
-            fields: [
-                dui_field("username", "Username", "ops", false),
-                dui_field("host", "Host", "bastion.example:22", false),
-                dui_field("passphrase", "Passphrase", "demo-ssh-pass-55", true),
-            ],
-        },
-        ItemDetailView {
-            id: "it-005", title: "Team Card", template: t_card, has_conflict: false,
-            notes: "Software infrastructure billing only.",
-            fields: [
-                dui_field("cardholder", "Cardholder Name", "Alex Rivera", false),
-                dui_field("expiry", "Expiry", "09/2029", false),
-                dui_field("cvv", "Security Code", "408", true),
-            ],
-        },
-    ]
-    let devices: Vec<DeviceRow> = [
-        DeviceRow { id_short: "7a1c9f04", name: "Workstation", role: "Admin", active: true, is_current: true },
-        DeviceRow { id_short: "3d84e120", name: "Travel Laptop", role: "Member", active: true, is_current: false },
-        DeviceRow { id_short: "91b20c67", name: "Phone", role: "Member", active: true, is_current: false },
-        DeviceRow { id_short: "0f5e8811", name: "Old Tablet", role: "Read-Only", active: false, is_current: false },
-    ]
-    let activity: Vec<ActivityRow> = [
-        ActivityRow { seq: 14u64, time_label: "2m ago", kind: "Sync", summary: "Pulled 2 deltas from Travel Laptop", allowed: true },
-        ActivityRow { seq: 13u64, time_label: "18m ago", kind: "Broker", summary: "Signed SSH challenge for bastion.example", allowed: true },
-        ActivityRow { seq: 12u64, time_label: "1h ago", kind: "Broker", summary: "Denied unapproved export for GitHub", allowed: false },
-        ActivityRow { seq: 11u64, time_label: "3h ago", kind: "Epoch", summary: "Revoked Old Tablet (epoch seq 4)", allowed: true },
-    ]
-    let approval = ApprovalPrompt {
-        requester_fp: "9f2a:41c8:77e0:3b15:d04a:6e92:18cb:54f1",
-        requester_name: "CLI Agent (dev-box)",
-        query: "Google",
-        reason: "Fetch OAuth session cookie for staging deploy",
-        matches: [
-            ItemRow { id: "it-002", title: "Google Work", username: "alex@acme.example", url: "https://accounts.google.com", template: "Login", has_conflict: true, seq: 0u64 },
-            ItemRow { id: "it-006", title: "Google Personal", username: "alex@example.org", url: "https://accounts.google.com", template: "Login", has_conflict: false, seq: 0u64 },
-        ],
-        picked_idx: 0u64,
-    }
-    dui_base_state(move vaults, move items, move details, move devices, move activity, .Some(move approval), "", .None, 7u64, 15u64, tpl_n, DuiVaultMode.Demo, .None)
+    dui_base_state([], [], [], [], [], .None, DUI_NO_VAULT_HINT, .None, 1u64, 1u64, DuiVaultMode.Failed)
 }

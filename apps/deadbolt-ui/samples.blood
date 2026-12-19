@@ -1,0 +1,74 @@
+/// Synthetic values only. The live clock and copy routes are the same as
+/// for a real vault; the two authenticators use the RFC 6238 SHA-1 example.
+namespace deadbolt_ui;
+
+priv fn dui_sample(title: str, user: str, url: str) -> ItemRow {
+    let row = ItemRow {
+        id: title.clone(), title: title.clone(), username: user.clone(), url: url.clone(),
+        template: if url.len() == 0 { "Credit Card" } else { "Login" },
+        has_conflict: false, seq: 0,
+        favorite: title == "github.com" || title == "Cloudflare",
+    }
+    if title == "github.com" { row.tags = ["#dev", "#work/aws"] }
+    row
+}
+
+priv fn dui_sample_detail(row: ItemRow) -> ItemDetailView {
+    let fields: Vec<FieldRow> = []
+    if row.template == "Credit Card" {
+        fields.push(dui_field("card_number", "Number", "4242424242424242", true))
+        fields.push(dui_field("expiry", "Expiry", "2029-08", false))
+        fields.push(dui_field("cvv", "CVV", "123", true))
+        fields.push(dui_field("cardholder", "Cardholder", "Sam Rivera", false))
+    } else {
+        fields.push(dui_field("username", "Username", row.username, false))
+        fields.push(dui_field("password", "Password", "correct-horse-battery-staple", true))
+        fields.push(dui_field("url", "URL", row.url, false))
+        if row.favorite {
+            fields.push(dui_field("otp", "One-time code", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", true))
+        }
+    }
+    ItemDetailView {
+        id: row.id.clone(), title: row.title.clone(), template: row.template.clone(),
+        fields: move fields, notes: if row.template == "Login" { "Recovery codes are in the safe." } else { "" },
+        has_conflict: false,
+    }
+}
+
+pub fn dui_demo_state() -> AppState {
+    let items: Vec<ItemRow> = [
+        dui_sample("Cloudflare", "sam@example.com", "https://cloudflare.com"),
+        dui_sample("github.com", "sam", "https://github.com"),
+        dui_sample("fly.io", "ops@example.com", "https://fly.io"),
+        dui_sample("gitlab.com", "sam", "https://gitlab.com"),
+        dui_sample("Hetzner", "billing@example.com", "https://hetzner.com"),
+        dui_sample("Linear", "sam@example.com", "https://linear.app"),
+        dui_sample("Visa •••• 4242", "08/29", ""),
+    ]
+    let details: Vec<ItemDetailView> = []
+    for item in items { details.push(dui_sample_detail(item)) }
+    let devices: Vec<DeviceRow> = [
+        DeviceRow { id_short: "7a1c9f04", name: "apollo", role: "Admin", active: true, is_current: true },
+        DeviceRow { id_short: "3d84e120", name: "Chrome", role: "Member", active: true, is_current: false, online: true },
+        DeviceRow { id_short: "91b20c67", name: "serenity", role: "Member", active: true, is_current: false, seen: "37d" },
+        DeviceRow { id_short: "0f5e8811", name: "Dax’s iPhone", role: "Member", active: true, is_current: false, seen: "2d" },
+    ]
+    let activity: Vec<ActivityRow> = [
+        ActivityRow { seq: 4, time_label: "now", source: "Deadbolt", kind: "Copied", summary: "github.com", allowed: true },
+        ActivityRow { seq: 3, time_label: "2m", source: "Ghostty › zsh › deadbolt", kind: "Read", summary: "fly.io", allowed: true },
+        ActivityRow { seq: 2, time_label: "9m", source: "Brave › Deadbolt extension", kind: "Autofilled", summary: "Linear", allowed: true },
+        ActivityRow { seq: 1, time_label: "3h", source: "Terminal › python3", kind: "Refused", summary: "Hetzner", allowed: false },
+    ]
+    let approval = ApprovalPrompt {
+        requester_fp: "9f2a:41c8:77e0:3b15:d04a:6e92:18cb:54f1",
+        requester_name: "Terminal › deadbolt", query: "Git",
+        reason: "Sign in to publish a release.",
+        matches: [items[1].clone(), items[3].clone()], picked_idx: 0,
+    }
+    let vaults: Vec<VaultSummary> = [VaultSummary { name: "personal", path: "demo://personal", in_registry: false }]
+    let app = dui_base_state(move vaults, move items, move details, move devices, move activity,
+        .Some(move approval), "", .None, 8, 5, .Demo)
+    app.selected_item = 1
+    dui_sync_selected_detail(mut app)
+    app
+}

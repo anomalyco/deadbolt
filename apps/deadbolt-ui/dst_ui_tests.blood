@@ -21,7 +21,7 @@ priv fn duit_dst_resize(mut t: DuitSim, pick: u64) needs { ui.WindowHost } {
 }
 
 priv fn duit_dst_master() -> ui.Id {
-    ui.key("root").child("mid").child("lock_card").child("inputs").child("master").child("pw")
+    dui_master_id()
 }
 
 priv fn duit_dst_unlock(mut t: DuitSim) needs { ui.WindowHost } {
@@ -81,13 +81,13 @@ priv fn duit_dst_item(mut t: DuitSim) needs { ui.WindowHost } {
 }
 
 priv fn duit_dst_password_row() -> ui.Id {
-    dui_dialog_id().child("pass_group").child("password_row")
+    dui_form_id().child("pass_group").child("password_row")
 }
 
 priv fn duit_dst_reveal(mut t: DuitSim) needs { ui.WindowHost } {
     if dui_editing(t.app) {
         let before = t.app.draft_revealed
-        duit_hit(mut t, duit_dst_password_row().child("reveal"))
+        duit_hit(mut t, duit_dst_password_row().child("reveal").child("hit"))
         assert t.app.draft_revealed != before
         return
     }
@@ -96,8 +96,8 @@ priv fn duit_dst_reveal(mut t: DuitSim) needs { ui.WindowHost } {
     for i in 0..d.fields.len() {
         if !d.fields[i].is_secret || d.fields[i].is_otp { continue }
         let before = d.fields[i].revealed
-        let row = dui_fields_id().child("credentials").index(i).child("value_row")
-        duit_hit(mut t, row.child("reveal"))
+        let row = dui_fields_id().child("credentials").index(i).child("value_row").child("actions")
+        duit_hit(mut t, row.child("reveal").child("hit"))
         assert t.app.detail is .Some(next) && next.fields[i].revealed != before
         return
     }
@@ -110,7 +110,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
     match target {
         .NewItem => {
             duit_dst_section(mut t, .Items)
-            duit_hit(mut t, main.child("items_pane").child("list_col").child("header").child("new_btn"))
+            duit_hit(mut t, main.child("items_pane").child("detail_col").child("toolbar").child("new_btn").child("hit"))
         }
         .EditItem => {
             duit_dst_item(mut t)
@@ -122,7 +122,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
         }
         .AddDevice => {
             duit_dst_section(mut t, .Devices)
-            duit_hit(mut t, main.child("devices_pane").child("header").child("add"))
+            duit_hit(mut t, main.child("devices_pane").child("header").child("add").child("button"))
         }
         .None => { assert false }
     }
@@ -132,14 +132,14 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
 priv fn duit_dst_toggle(mut t: DuitSim, blind: bool) needs { ui.WindowHost } {
     duit_dst_section(mut t, .Settings)
     let pane = ui.key("root").child("shell").child("main").child("settings_pane")
-    let sync = pane.child("sections").child("scroll").child("sync")
+    let sync = pane.child("sections").child("scroll").child("sync").child("card")
     if blind {
         let before = t.app.blind_node_enabled
-        duit_hit(mut t, sync.child("node").child("blind").child("action"))
+        duit_hit(mut t, sync.child("node").child("switch").child("action"))
         assert t.app.blind_node_enabled != before
     } else {
         let before = t.app.lan_discovery
-        duit_hit(mut t, sync.child("lan").child("discovery").child("action"))
+        duit_hit(mut t, sync.child("lan").child("switch").child("action"))
         assert t.app.lan_discovery != before
     }
 }
@@ -169,7 +169,7 @@ priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
         17 | 18 => duit_dst_toggle(mut t, op == 17)
         19 => {
             if !dui_editing(t.app) { duit_dst_dialog(mut t, .NewItem) }
-            duit_hit(mut t, duit_dst_password_row().child("generate"))
+            duit_hit(mut t, duit_dst_password_row().child("generate").child("hit"))
             assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
         }
         20 => {
@@ -244,7 +244,7 @@ test "duit_dst_long_fields_preserve_mask_label_and_edit_route" {
             if mark.node.to_u64() != i { continue }
             if mark.field_label is .Some((start, len)) {
                 let a = start.to_u64()
-                assert std.bytes.eq(bytes[a..a + len.to_u64()], b"Enter any password")
+                assert std.bytes.eq(bytes[a..a + len.to_u64()], b"Passphrase")
                 assert mark.value_len == 27 && mark.value_at.to_u64() == at
                 labeled = true
             }

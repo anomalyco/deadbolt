@@ -1,0 +1,202 @@
+/// Item details are a single scrollable page, with actions aligned to
+/// the first line even when an address, note or revealed secret wraps.
+namespace deadbolt_ui;
+
+fn dui_progress(mut v: ui.slab.View<Msg>, w: f32, h: f32, fraction: f32) {
+    let track = v.stack("track", .Fixed(w), .Fixed(h))
+    v.style(ui.slab.Style { fill_color: .Some(dui_rgb(0x3a3a3a)), corners: .Capsule })
+    if fraction > 0.0 {
+        let fill = v.col("progress", .Fixed(w * ui.clamp01(fraction)), .Fill, 0.0)
+        v.style(ui.slab.Style { fill_color: .Some(dui_ink(.Link)), corners: .Capsule })
+        v.end(move fill)
+    }
+    v.end(move track)
+}
+
+fn dui_tags(mut v: ui.slab.View<Msg>, item: ItemRow) {
+    v.spacer("above_tags", .Fill, .Fixed(4.0))
+    let rows = v.col("tags", .Fill, .Hug, 6.0)
+    let i: u64 = 0
+    while i < item.tags.len() {
+        let row = v.row_ix(i, .Fill, .Fixed(22.0), 6.0)
+        let limit = std.num.min<u64>(item.tags.len(), i + 2)
+        while i < limit {
+            let chip = v.col_ix(i, .Hug, .Fill, 0.0)
+            v.button_box("tag", item.tags[i], .Hug, .Fill, ui.slab.Font.sized(11.0, DUI_SMALL), .FilterTag { idx: i })
+            v.style(ui.slab.Style {
+                radius: 6.0, fill_color: .Some(dui_selected()), ink_color: .Some(dui_ink(.Quiet)),
+                pad: ui.slab.Insets.xy(8.0, 3.0),
+            })
+            v.end(move chip)
+            i += 1
+        }
+        v.end(move row)
+    }
+    v.end(move rows)
+}
+
+fn dui_detail_header(mut v: ui.slab.View<Msg>, item: ItemRow, d: ItemDetailView) {
+    let row = v.aligned("heading", .Fill, .Hug, 14.0, .Start)
+    v.pad(ui.slab.Insets { bottom: 24.0, ..ui.slab.Insets.zero() })
+    let badge = v.col("badge", .Fixed(44.0), .Hug, 0.0)
+    v.spacer("offset", .Fill, .Fixed(2.0))
+    let tile = v.col("tile", .Fill, .Fixed(44.0), 0.0)
+    v.style(ui.slab.Style { radius: 11.0, fill_color: .Some(dui_selected()), pad: ui.slab.Insets.all(11.0) })
+    dui_glyph(mut v, "brand", dui_service(item), 22.0, .Accent)
+    v.end(move tile)
+    v.end(move badge)
+    let titles = v.col("titles", .Fill, .Hug, 2.0)
+    dui_lbl(mut v, "title", d.title, .Fill, 28.0, 22.0, DUI_HEADING, .Title)
+    dui_lbl(mut v, "kind", dui_kind_label(d.template), .Fill, 19.5, 13.0, DUI_TEXT, .Quiet)
+    if item.tags.len() > 0 { dui_tags(mut v, item) }
+    v.end(move titles)
+    v.end(move row)
+}
+
+fn dui_delete_confirm(s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetailView, question: str) {
+    let box = v.col("confirm", .Fill, .Hug, 11.5)
+    v.style(ui.slab.Style {
+        fill_color: .Some(dui_rgb(0x2c201f)), border_w: 1.0,
+        border_color: .Some(dui_rgb(0x583231)), radius: 7.0, pad: ui.slab.Insets.all(12.0),
+    })
+    let words = v.col("words", .Fill, .Hug, 2.0)
+    dui_lbl(mut v, "question", question, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
+    dui_lbl(mut v, "about", if s.is_demo { "It’s deleted on all your devices." } else { "This cannot be undone." },
+        .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
+    v.end(move words)
+    let row = v.row("actions", .Fill, .Fixed(24.0), 8.0)
+    v.spacer("gap", .Fill, .Fill)
+    dui_btn(s, mut v, "cancel", "Cancel", .Fixed(65.0), 24.0, .Quiet, .Escape)
+    dui_btn(s, mut v, "delete", if d.template == "Login" { "Delete login" } else { "Delete item" },
+        .Fixed(98.0), 24.0, .Danger, .DeleteSelectedItem)
+    v.end(move row)
+    v.end(move box)
+    v.spacer("after_confirm", .Fill, .Fixed(20.0))
+}
+
+fn dui_copy_icon(s: AppState, mut v: ui.slab.View<Msg>, idx: u64, move action: Msg) {
+    let checked = s.copied == .Some(idx) && s.status_toast.starts_with("Copied")
+    dui_icon_button(s, mut v, "copy", "Copy", if checked { .Check } else { .Copy }, 26.0, move action)
+}
+
+fn dui_detail_value(mut v: ui.slab.View<Msg>, label: str, text: str, mono: bool) {
+    let info = v.col("info", .Fill, .Hug, 3.0)
+    v.pad(ui.slab.Insets { top: 8.0, bottom: if mono { 8.0 } else { 13.0 },
+        right: if mono { 16.0 } else { 0.0 }, ..ui.slab.Insets.zero() })
+    dui_caption(mut v, "name", label)
+    let line = v.aligned("line", .Fill, .Hug, 0.0, .Center)
+    v.spacer("min", .Fixed(0.0), .Fixed(20.0))
+    let font = if mono { ui.slab.Font.sized(12.0, DUI_MONO) } else { ui.slab.Font.sized(13.0, DUI_BODY) }
+    v.text_box("value", if text.len() == 0 { "Not set" } else { text }, .Fill, .Hug, font)
+    v.style(dui_label_style(if text.len() == 0 { .Faint } else { .Text }))
+    v.end(move line)
+    v.end(move info)
+}
+
+fn dui_actions(mut v: ui.slab.View<Msg>, count: f32) -> ui.slab.Group {
+    let row = v.aligned("actions", .Fixed(17.0 + count * 26.0), .Fixed(56.0), 0.0, .Center)
+    v.pad(ui.slab.Insets { right: 17.0, ..ui.slab.Insets.zero() })
+    row
+}
+
+fn dui_field_row(s: AppState, mut v: ui.slab.View<Msg>, f: FieldRow, idx: u64) {
+    let slot = v.col_ix(idx, .Fill, .Hug, 0.0)
+    let row = v.aligned("value_row", .Fill, .Hug, 0.0, .Start)
+    if f.is_secret && !f.revealed { dui_detail_value(mut v, f.label, DUI_MASK, true) }
+    else { dui_detail_value(mut v, f.label, f.value, f.is_secret) }
+    if f.value.len() > 0 {
+        let controls = dui_actions(mut v, if f.is_secret { 2.0 } else { 1.0 })
+        if f.is_secret {
+            dui_icon_button(s, mut v, "reveal", if f.revealed { "Hide" } else { "Reveal" },
+                if f.revealed { .Hide } else { .Reveal }, 26.0, .ToggleFieldReveal { idx })
+        }
+        dui_copy_icon(s, mut v, idx, .CopyField { idx })
+        v.end(move controls)
+    }
+    v.end(move row)
+    v.end(move slot)
+}
+
+fn dui_code_row(s: AppState, mut v: ui.slab.View<Msg>, f: FieldRow, idx: u64) {
+    let slot = v.col_ix(idx, .Fill, .Hug, 0.0)
+    let row = v.aligned("otp", .Fill, .Fixed(56.0), 0.0, .Start)
+    let info = v.col("info", .Fill, .Fill, 3.0)
+    v.pad(ui.slab.Insets { top: 8.0, ..ui.slab.Insets.zero() })
+    dui_caption(mut v, "name", "One-time code")
+    if f.code.raw.len() == 0 {
+        dui_lbl(mut v, "problem", "Check the authenticator key", .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
+    } else {
+        let value = v.aligned("value", .Fill, .Fixed(20.0), 12.0, .Center)
+        dui_lbl(mut v, "digits", f.code.display, .Hug, 20.0, 15.0, DUI_MONO, .Title)
+        dui_progress(mut v, 40.0, 3.0, f.code.fraction)
+        v.end(move value)
+    }
+    v.end(move info)
+    if f.code.raw.len() > 0 {
+        let action = dui_actions(mut v, 1.0)
+        dui_copy_icon(s, mut v, idx, .CopyCode { idx })
+        v.end(move action)
+    }
+    v.end(move row)
+    v.end(move slot)
+}
+
+fn dui_detail(s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetailView, inset: f32) {
+    let sc = dui_scroll(mut v, "fields", .Fill, 0.0)
+    let footer = dui_copy_footer(s)
+    v.pad(ui.slab.Insets { left: inset, right: inset, top: 6.0, bottom: if !footer && s.status_toast.len() > 0 { 92.0 } else { 20.0 } })
+    let item = s.items[s.selected_item]
+    dui_detail_header(mut v, item, d)
+    if s.deletion is .Some(target) && target.id == d.id { dui_delete_confirm(s, mut v, d, target.question) }
+    if d.has_conflict { dui_banner(mut v, "warning", "Concurrent changes. Resolve them before editing.", .Quiet) }
+    let has_fields = false
+    let fields = v.col("credentials", .Fill, .Hug, 2.0)
+    // Preserve storage indices in hit targets even when a login's
+    // password is moved above the username for presentation.
+    for password in [true, false] {
+        for i in 0..d.fields.len() {
+            let f = d.fields[i]
+            if f.value.len() == 0 && d.template != "Login" { continue }
+            if !f.is_otp && (f.name == "password") == password {
+                dui_field_row(s, mut v, f, i)
+                has_fields = true
+            }
+        }
+    }
+    if item.sign_in != "None" { dui_detail_value(mut v, "Sign in with", item.sign_in, false) }
+    v.end(move fields)
+    for i in 0..d.fields.len() {
+        if d.fields[i].is_otp {
+            has_fields = true
+            let gap = v.col_ix(i + d.fields.len(), .Fill, .Fixed(2.0), 0.0)
+            v.end(move gap)
+            dui_code_row(s, mut v, d.fields[i], i)
+        }
+    }
+    if d.notes.len() > 0 {
+        if has_fields { v.spacer("above_notes", .Fill, .Fixed(18.0)) }
+        let notes = v.aligned("notes", .Fill, .Hug, 0.0, .Start)
+        let secure = d.template == "Note"
+        if secure && !d.notes_revealed { dui_detail_value(mut v, "Notes", DUI_MASK, true) }
+        else { dui_detail_value(mut v, "Notes", d.notes, secure) }
+        let actions = dui_actions(mut v, if secure { 2.0 } else { 1.0 })
+        if secure {
+            dui_icon_button(s, mut v, "reveal", if d.notes_revealed { "Hide note" } else { "Reveal note" },
+                if d.notes_revealed { .Hide } else { .Reveal }, 26.0, .ToggleNote)
+        }
+        dui_copy_icon(s, mut v, d.fields.len(), .CopyNotes)
+        v.end(move actions)
+        v.end(move notes)
+    }
+    dui_end_scroll(mut v, move sc, if footer { 24.0 } else { 0.0 })
+    if footer {
+        // The notice takes its own space so the last field can scroll
+        // clear of it, including on the minimum-height window.
+        let row = v.row("notice", .Fill, .Hug, 0.0)
+        v.pad(ui.slab.Insets.xy(0.0, 20.0))
+        v.spacer("left", .Fill, .Fixed(1.0))
+        dui_toast(s, mut v)
+        v.spacer("right", .Fill, .Fixed(1.0))
+        v.end(move row)
+    }
+}
