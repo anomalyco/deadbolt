@@ -191,8 +191,8 @@ priv fn nrw_slot_deliver(mut slot: nrw_Slot, inner: [u8]) needs { std.sys.Clock,
 
 priv fn nrw_rewrite_fwd_src(pv: [u8], src_id: u64) -> Vec<u8> {
     let out = std.slice.to_vec(pv)
-    for k: u64 in 0..8u64 {
-        out[33u64 + k] = ((src_id >> (k * 8u64).to_u32()) & 0xffu64).to_u8()
+    for k: u64 in 0..4u64 {
+        out[37u64 + k] = ((src_id >> (k * 8u64).to_u32()) & 0xffu64).to_u8()
     }
     out
 }
@@ -269,13 +269,17 @@ priv fn nrw_relay_poll_slot(mut slot: nrw_Slot, now_ms: u64) -> NrwAction
                             } else {
                                 toks -= 1u64
                                 if pv.len() == NRW_REG_LEN && pv[0] == NC_TAG_RELAY_REG {
-                                    let p = nrw_read_u64(pv, 33u64)
-                                    if p != 0u64 {
+                                    let p = (hx_read_u32_le(pv, 33u64) ?? 0u32).to_u64()
+                                    let hi = hx_read_u32_le(pv, 37u64) ?? 1u32
+                                    if hi != 0u32 {
+                                        throttled = true
+                                        close_reason = "invalid peer_id"
+                                    } else if p != 0u64 {
                                         action = NrwAction.Reg { route_id: hx_copy_32(pv, 1u64), peer_id: p }
                                     }
                                 } else if pv.len() > NRW_FWD_HDR_LEN && pv[0] == NC_TAG_RELAY_FWD {
                                     let r = hx_copy_32(pv, 1u64)
-                                    let dst = nrw_read_u64(pv, 33u64)
+                                    let dst = (hx_read_u32_le(pv, 33u64) ?? 0u32).to_u64()
                                     if pid == 0u64 || dst == 0u64 || dst == pid || !db_crypto.ct_eq(rid, r) {
                                         ()
                                     } else if pv.len() - NRW_FWD_HDR_LEN > NC_MAX_RELAY_FWD {

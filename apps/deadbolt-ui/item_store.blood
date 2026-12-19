@@ -41,8 +41,19 @@ priv fn dui_edit_metadata(sess: deadbolt.LaSession, id: str, expected: u64)
     (move tags, ov.favorite)
 }
 
+priv fn dui_tags_equal(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let found = false
+        for j in 0..b.len() { if a[i] == b[j] { found = true; break } }
+        if !found { return false }
+    }
+    true
+}
+
 priv fn dui_store_full(s: AppState, sess: deadbolt.LaSession)
     -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    if s.draft.type_index >= s.templates.len() { fail .Usage }
     let title = s.new_title.value
     let template = s.templates[s.draft.type_index].id
     let user = if dui_login_fields(s) { dui_saved_field(s, "username", s.new_user) }
@@ -51,12 +62,13 @@ priv fn dui_store_full(s: AppState, sess: deadbolt.LaSession)
     let url = if dui_login_fields(s) { dui_saved_field(s, "url", s.new_url) } else { "" }
     let notes = dui_saved_notes(s)
     let fields = dui_extra_values(s)
+    let draft_tags = dui_draft_raw_tags(s)
     if s.modal == .NewItem {
-        if dui_login_fields(s) && fields.len() == 0 && s.draft.chips.len() == 0 {
+        if dui_login_fields(s) && fields.len() == 0 && draft_tags.len() == 0 && !s.draft.favorite {
             return deadbolt.la_add_item(sess, title, user, pass, url, notes, template)?
         }
         return deadbolt.la_add_item_full(sess, title, template, user, pass, url, notes,
-            s.draft.chips.view_of(), fields.view_of())?
+            draft_tags.view_of(), s.draft.favorite, fields.view_of())?
     }
     let id = s.edit_item_id
     let .Some(detail) = s.detail else { fail .NotFound }
@@ -64,12 +76,13 @@ priv fn dui_store_full(s: AppState, sess: deadbolt.LaSession)
     for f in detail.fields { if dui_private_key(f) { fail .Usage } }
     // Ordinary edits still get the API's in-lock sequence check. The full
     // replacement API has no sequence argument; preflight its head last.
-    if s.draft.next_extra == 0 && dui_login_fields(s) {
+    let (prev_tags, prev_fav) = dui_edit_metadata(sess, id, s.edit_expected_seq)?
+    let meta_changed = prev_fav != s.draft.favorite || !dui_tags_equal(prev_tags.view_of(), draft_tags.view_of())
+    if s.draft.next_extra == 0 && dui_login_fields(s) && !meta_changed {
         deadbolt.la_edit_item(sess, id, s.edit_expected_seq, title, user, pass, url, notes)?
     } else {
-        let (tags, favorite) = dui_edit_metadata(sess, id, s.edit_expected_seq)?
         deadbolt.la_edit_item_full(sess, id, title, template, user, pass, url, notes,
-            tags.view_of(), favorite, fields.view_of())?
+            draft_tags.view_of(), s.draft.favorite, fields.view_of())?
     }
     id.clone()
 }

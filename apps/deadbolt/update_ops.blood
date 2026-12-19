@@ -130,9 +130,110 @@ pub fn up_parse_manifest(json_bytes: [u8]) -> UpManifest fails { CliError } {
     }
 }
 
-/// Verifies `bytes` length and SHA-256 digest against `manifest`, and (when
-/// `pinned_ed_pk` is `.Some`) checks the Ed25519 signature over
-/// `"deadbolt.v1.update:" || version || ":" || sha256_hex`.
+priv fn up_parse_u64_strict(s: str) -> Option<u64> {
+    if s.len() == 0u64 || (s.len() > 1u64 && s.byte(0u64) == 48u8) { return Option.None }
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 { return Option.None }
+        let d: u64 = (b - 48u8).to_u64()
+        if v > (std.u64.MAX - d) / 10u64 { return Option.None }
+        v = v * 10u64 + d
+        i += 1u64
+    }
+    Option.Some { value: v }
+}
+
+priv fn up_split_byte(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= s.len() {
+        if i == s.len() || s.byte(i) == sep {
+            out.push(s[start..i].clone())
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn up_parse_semver(s: str) -> Option<(u64, u64, u64, str)> {
+    let end: u64 = s.len()
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == 43u8 { end = i; break } // ignore +build metadata
+        i += 1u64
+    }
+    let dash: u64 = end
+    let j: u64 = 0u64
+    while j < end {
+        if s.byte(j) == 45u8 { dash = j; break }
+        j += 1u64
+    }
+    let parts = up_split_byte(s[0u64..dash].clone(), 46u8)
+    if parts.len() != 3u64 { return Option.None }
+    let maj = up_parse_u64_strict(parts[0u64]) ?? return Option.None
+    let min = up_parse_u64_strict(parts[1u64]) ?? return Option.None
+    let pat = up_parse_u64_strict(parts[2u64]) ?? return Option.None
+    let pre: str = if dash < end { s[dash + 1u64..end].clone() } else { "" }
+    if dash < end && pre.len() == 0u64 { return Option.None }
+    Option.Some { value: (maj, min, pat, pre) }
+}
+
+priv fn up_cmp_str_ascii(a: str, b: str) -> i32 {
+    let lim: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0u64
+    while i < lim {
+        if a.byte(i) < b.byte(i) { return -1i32 }
+        if a.byte(i) > b.byte(i) { return 1i32 }
+        i += 1u64
+    }
+    if a.len() < b.len() { -1i32 } else if a.len() > b.len() { 1i32 } else { 0i32 }
+}
+
+/// Compares two SemVer 2.0.0 strings (`MAJOR.MINOR.PATCH[-pre][+build]`), returning
+/// `-1`, `0`, or `1`, or `.None` when either string is not valid SemVer.
+pub fn up_cmp_version(a: str, b: str) -> Option<i32> {
+    let (a0, a1, a2, apre) = up_parse_semver(a) ?? return Option.None
+    let (b0, b1, b2, bpre) = up_parse_semver(b) ?? return Option.None
+    if a0 != b0 { return Option.Some { value: if a0 < b0 { -1i32 } else { 1i32 } } }
+    if a1 != b1 { return Option.Some { value: if a1 < b1 { -1i32 } else { 1i32 } } }
+    if a2 != b2 { return Option.Some { value: if a2 < b2 { -1i32 } else { 1i32 } } }
+    if apre.len() == 0u64 && bpre.len() == 0u64 { return Option.Some { value: 0i32 } }
+    if apre.len() == 0u64 { return Option.Some { value: 1i32 } }
+    if bpre.len() == 0u64 { return Option.Some { value: -1i32 } }
+    let ap = up_split_byte(apre, 46u8)
+    let bp = up_split_byte(bpre, 46u8)
+    for k: u64 in 0..ap.len() { if ap[k].len() == 0u64 { return Option.None } }
+    for k: u64 in 0..bp.len() { if bp[k].len() == 0u64 { return Option.None } }
+    let lim: u64 = if ap.len() < bp.len() { ap.len() } else { bp.len() }
+    let i: u64 = 0u64
+    while i < lim {
+        let an = up_parse_u64_strict(ap[i])
+        let bn = up_parse_u64_strict(bp[i])
+        match (an, bn) {
+            (Option.Some { value: av }, Option.Some { value: bv }) => {
+                if av != bv { return Option.Some { value: if av < bv { -1i32 } else { 1i32 } } }
+            }
+            (Option.Some { .. }, Option.None) => return Option.Some { value: -1i32 },
+            (Option.None, Option.Some { .. }) => return Option.Some { value: 1i32 },
+            (Option.None, Option.None) => {
+                let c = up_cmp_str_ascii(ap[i], bp[i])
+                if c != 0i32 { return Option.Some { value: c } }
+            }
+        }
+        i += 1u64
+    }
+    if ap.len() < bp.len() { Option.Some { value: -1i32 } }
+    else if ap.len() > bp.len() { Option.Some { value: 1i32 } }
+    else { Option.Some { value: 0i32 } }
+}
+
+/// Verifies `bytes` length, SHA-256 digest, and mandatory Ed25519 signature under
+/// `pinned_ed_pk` over `"deadbolt.v1.update:" || version || ":" || sha256_hex`.
+/// Fails closed with `.Crypto` when `pinned_ed_pk` is `.None`.
 pub fn up_verify_artifact(bytes: [u8], manifest: UpManifest, pinned_ed_pk: Option<[u8; 32]>) fails { CliError } {
     if !up_valid_version(manifest.version) { fail .Corrupt }
     if manifest.size == 0u64 || manifest.size > UP_MAX_ARTIFACT_BYTES { fail .Corrupt }
@@ -141,18 +242,17 @@ pub fn up_verify_artifact(bytes: [u8], manifest: UpManifest, pinned_ed_pk: Optio
     let got: [u8; 32] = [0u8; 32]
     tls.hash_into(tls.HashAlg.Sha256, bytes, mut got)
     if !db_crypto.ct_eq(got, want) { fail .Corrupt }
-    if pinned_ed_pk is Option.Some { value: pk } {
-        if !up_is_hex(manifest.sig_hex, 128u64) { fail .Crypto }
-        let sig_vec: Vec<u8> = try { hx_decode(manifest.sig_hex)? } catch { _ => fail .Crypto }
-        if sig_vec.len() != 64u64 { fail .Crypto }
-        let sig: [u8; 64] = hx_copy_64(sig_vec.view_of(), 0u64)
-        let msg = std.bytes.Bytes.with_capacity(UP_SIG_DOMAIN.len() + manifest.version.len() + 1u64 + manifest.sha256_hex.len())
-        msg.push_str(UP_SIG_DOMAIN)
-        msg.push_str(manifest.version)
-        msg.push_byte(58u8)
-        msg.push_str(manifest.sha256_hex)
-        if !db_crypto.ed25519_verify(pk, msg.view_of(), sig) { fail .Crypto }
-    }
+    let Option.Some { value: pk } = pinned_ed_pk else { fail .Crypto }
+    if !up_is_hex(manifest.sig_hex, 128u64) { fail .Crypto }
+    let sig_vec: Vec<u8> = try { hx_decode(manifest.sig_hex)? } catch { _ => fail .Crypto }
+    if sig_vec.len() != 64u64 { fail .Crypto }
+    let sig: [u8; 64] = hx_copy_64(sig_vec.view_of(), 0u64)
+    let msg = std.bytes.Bytes.with_capacity(UP_SIG_DOMAIN.len() + manifest.version.len() + 1u64 + manifest.sha256_hex.len())
+    msg.push_str(UP_SIG_DOMAIN)
+    msg.push_str(manifest.version)
+    msg.push_byte(58u8)
+    msg.push_str(manifest.sha256_hex)
+    if !db_crypto.ed25519_verify(pk, msg.view_of(), sig) { fail .Crypto }
 }
 
 priv fn up_open_stage_exec(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
@@ -266,13 +366,25 @@ pub fn up_run_to(
     let manifest = up_parse_manifest(resp.body.view_of())?
     if manifest.channel != eff_ch { fail .Corrupt }
     let safe_ver: str = hx_sanitize_display(manifest.version)
-    if manifest.version == UP_CURRENT_VERSION {
+    let cmp: i32 = match up_cmp_version(manifest.version, UP_CURRENT_VERSION) {
+        Option.Some { value } => value,
+        Option.None => fail .Corrupt,
+    }
+    if cmp == 0i32 {
         hx_write_out("up to date ($UP_CURRENT_VERSION)\n")?
         return ()
+    }
+    if cmp < 0i32 {
+        std.sys.Stdio.eprintln("update: refusing downgrade ($UP_CURRENT_VERSION -> $safe_ver)")
+        fail .Corrupt
     }
     if check_only {
         hx_write_out("update available: $UP_CURRENT_VERSION -> $safe_ver\n")?
         return ()
+    }
+    if pinned_ed_pk is Option.None {
+        std.sys.Stdio.eprintln("update: refusing unverified install; pass --pubkey <64-hex>")
+        fail .Usage
     }
     let target: str = match target_opt {
         Option.Some { value: t } => {

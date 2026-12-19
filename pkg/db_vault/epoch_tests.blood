@@ -657,10 +657,12 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
     epoch_sign(mut bad_gen, root_seed)?
     assert ep_genesis_err(bad_gen, root.ed_pk, VaultError.InvalidFormat)
 
-    // Valid child adding an admin and a member passes epoch_verify_child.
+    // Valid child adding an admin passes epoch_verify_child when RecoveryRoot is preserved and wrapped.
     let g_id = epoch_id(genesis)?
     let admin = ep_derived_member(0x20, MemberRole.Admin, true)?
     let child1 = ep_manifest_full(vid, gnonce, 1u64, [g_id], ep_sorted_pair(root, admin), cmt0, [], root.device_id)
+    let c1_eid = epoch_id(child1)?
+    child1.wrapped_keys.push(epoch_wrap_key_x25519(vid, c1_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x31))?)
     epoch_sign(mut child1, root_seed)?
     epoch_verify_child(child1, genesis)?
 
@@ -703,13 +705,45 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
         noise_pk: admin.noise_pk,
         active: false,
     }
+    // Dropping, deactivating, demoting, or omitting the RecoveryRoot wrap is rejected.
+    let drop_root = ep_manifest_full(vid, gnonce, 2u64, [c1_id], [admin.clone()], cmt0, [], admin.device_id)
+    epoch_sign(mut drop_root, ep_fill32(0x20))?
+    assert ep_child_err(drop_root, child1, VaultError.Unauthorized)
+
+    let off_root = DeviceRecord {
+        device_id: root.device_id, role: MemberRole.RecoveryRoot,
+        ed_pk: root.ed_pk, kem_lr_pk: root.kem_lr_pk, noise_pk: root.noise_pk, active: false,
+    }
+    let off_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(off_root, admin), cmt0, [], admin.device_id)
+    let off_eid = epoch_id(off_child)?
+    off_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, off_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x34))?)
+    epoch_sign(mut off_child, ep_fill32(0x20))?
+    assert ep_child_err(off_child, child1, VaultError.Unauthorized)
+
+    let dem_root = DeviceRecord {
+        device_id: root.device_id, role: MemberRole.Admin,
+        ed_pk: root.ed_pk, kem_lr_pk: root.kem_lr_pk, noise_pk: root.noise_pk, active: true,
+    }
+    let dem_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(dem_root, admin), cmt0, [], admin.device_id)
+    let dem_eid = epoch_id(dem_child)?
+    dem_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, dem_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x35))?)
+    epoch_sign(mut dem_child, ep_fill32(0x20))?
+    assert ep_child_err(dem_child, child1, VaultError.Unauthorized)
+
+    let nowrap_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    epoch_sign(mut nowrap_child, ep_fill32(0x20))?
+    assert ep_child_err(nowrap_child, child1, VaultError.Unauthorized)
+
     let child2 = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, rev_admin), cmt0, [], admin.device_id)
+    let c2_id = epoch_id(child2)?
+    child2.wrapped_keys.push(epoch_wrap_key_x25519(vid, c2_id, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x32))?)
     epoch_sign(mut child2, ep_fill32(0x20))?
     epoch_verify_child(child2, child1)?
 
     // Revoked admin can no longer sign the next child.
-    let c2_id = epoch_id(child2)?
     let child3 = ep_manifest_full(vid, gnonce, 3u64, [c2_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    let c3_id = epoch_id(child3)?
+    child3.wrapped_keys.push(epoch_wrap_key_x25519(vid, c3_id, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x33))?)
     epoch_sign(mut child3, ep_fill32(0x20))?
     assert ep_child_err(child3, child2, VaultError.Unauthorized)
 }

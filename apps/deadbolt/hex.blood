@@ -264,37 +264,6 @@ pub fn hx_sanitize_display(s: str) -> str {
     out
 }
 
-pub fn hx_split_ws(s: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let n: u64 = s.len()
-    let i: u64 = 0u64
-    while i < n {
-        while i < n {
-            let b: u8 = s.byte(i)
-            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
-                i += 1u64
-            } else {
-                break
-            }
-        }
-        let start: u64 = i
-        while i < n {
-            let b: u8 = s.byte(i)
-            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
-                break
-            }
-            i += 1u64
-        }
-        if i > start {
-            let part: view str = s[start..i]
-            let tok: str = ""
-            tok.push(part)
-            out.push(tok)
-        }
-    }
-    out
-}
-
 pub fn hx_trim_dir(dir: str) -> str {
     let end: u64 = dir.len()
     while end > 1u64 && dir.byte(end - 1u64) == 47u8 {

@@ -296,10 +296,8 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         }
     }
     if dui_template_is(s, "secure_note") { dui_editor_notes(p, s, mut v) }
-    if s.is_demo {
-        dui_line(p, mut v, "tags_rule")
-        dui_editor_tags(p, s, mut v)
-    }
+    dui_line(p, mut v, "tags_rule")
+    dui_editor_tags(p, s, mut v)
     if !dui_template_is(s, "secure_note") {
         dui_line(p, mut v, "notes_rule")
         dui_editor_notes(p, s, mut v)

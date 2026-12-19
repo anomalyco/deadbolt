@@ -7,6 +7,7 @@ import { VaultStorage } from "./storage";
 import { RelayClient } from "./relay";
 import { VaultManager } from "./vault_mgr";
 import { SyncCoordinator } from "./sync";
+import { scoreItemForOrigin } from "./match";
 import {
   formatPeerId,
   type ControllerDeps, type ExtensionStatus, type FillMessage, type FillResult, type PopupRequest,
@@ -22,15 +23,26 @@ export { RelayClient, decodeRelayFwd, decodeRelayPeers, encodeRelayFwd, encodeRe
 export { VaultManager } from "./vault_mgr";
 export { SyncCoordinator } from "./sync";
 
-async function defaultFillActiveTab(username: string, password: string): Promise<FillResult> {
+async function defaultFillActiveTab(
+  username: string,
+  password: string,
+  expectedOrigin?: string,
+): Promise<FillResult> {
   if (typeof chrome === "undefined" || !chrome.tabs || !chrome.scripting) {
     throw new Error("tab scripting API unavailable");
   }
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const tab = tabs[0];
   if (!tab || typeof tab.id !== "number") throw new Error("no active tab");
-  if (tab.url && !/^https?:\/\//i.test(tab.url)) {
+  if (!tab.url || !/^https?:\/\//i.test(tab.url)) {
     throw new Error("cannot autofill restricted browser page");
+  }
+  if (expectedOrigin) {
+    let curOrigin: string | null = null;
+    try { curOrigin = new URL(tab.url).origin; } catch { curOrigin = null; }
+    if (curOrigin !== expectedOrigin) {
+      throw new Error("active tab origin changed before autofill");
+    }
   }
   await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["dist/content.js"] });
   const msg: FillMessage = { type: "deadbolt_fill", username, password };
@@ -54,7 +66,7 @@ async function defaultGetActiveTabOrigin(): Promise<string | null> {
 
 export class ExtensionController {
   private readonly loadWasmFn: () => Promise<DeadboltWasm>;
-  private readonly fillTabFn: (username: string, password: string) => Promise<FillResult>;
+  private readonly fillTabFn: (username: string, password: string, expectedOrigin?: string) => Promise<FillResult>;
   private readonly getTabOriginFn: () => Promise<string | null>;
   private readonly now: () => number;
   private wasmPromise: Promise<DeadboltWasm> | null = null;
@@ -207,9 +219,16 @@ export class ExtensionController {
   }
 
   private async onFillActiveTab(id: string): Promise<Record<string, unknown>> {
-    const item = (await this.vault.get(id)) as { ok?: boolean; error?: string; username?: string; password?: string };
+    const item = (await this.vault.get(id)) as {
+      ok?: boolean; error?: string; username?: string; password?: string; url?: string;
+    };
     if (!item.ok) return { ok: false, error: item.error ?? "item not found" };
-    const result = await this.fillTabFn(item.username ?? "", item.password ?? "");
+    const tabOrigin = await this.getTabOriginFn();
+    if (!tabOrigin) return { ok: false, error: "cannot determine active tab origin" };
+    if (scoreItemForOrigin(item.url ?? "", tabOrigin) === 0) {
+      return { ok: false, error: "item URL does not match active tab origin" };
+    }
+    const result = await this.fillTabFn(item.username ?? "", item.password ?? "", tabOrigin);
     await this.vault.withVaultLock(() => this.vault.log("item", `item_filled (${id.slice(0, 8)})`));
     return { ok: true, ...result };
   }

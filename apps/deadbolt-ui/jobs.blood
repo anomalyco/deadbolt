@@ -198,7 +198,8 @@ fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
         }
         if job != .Breaches && !dui_reload_after_sync(mut s) {
             dui_lock_state(mut s)
-            s.unlock_error = "Vault changed. Unlock to refresh devices."
+            s.unlock_error = if reply.error.len() > 0 { move reply.error }
+                else { "Vault changed. Unlock to refresh devices." }
             return
         }
     }

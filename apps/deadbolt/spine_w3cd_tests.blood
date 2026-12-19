@@ -127,3 +127,48 @@ test "sp3_multi_epoch_keyring_rotation" {
         assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw1"
     }
 }
+
+test "sp3cd_load_head_accepts_parent_epoch_after_bootstrap_crash" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+        std.sys.Random = w2d_DetRandom,
+    } {
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        let (_, _, sk_hex, _) = w2d_setup("/sp3cr")?
+        let sk = hx_decode_32(sk_hex)?
+        let sh = vo_store_handle("/sp3cr")?
+        let u0 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
+        let k1: [u8; 32] = [0x9bu8; 32]
+        let (child, e1) = dv_build_child_manifest(
+            u0.manifest, u0.bootstrap.current_epoch_id, u0.genesis_nonce,
+            u0.manifest.members.clone(), k1, u0.bootstrap.device_id, u0.ed_seed,
+        )?
+        let (cbytes, chash) = dv_encode_manifest_hash(child)?
+        let _ = db_store.store_put_object(sh, cbytes.view_of())?
+        let boot_bytes = vo_reseal_bootstrap(u0.bootstrap, u0, e1, chash, k1, b"init-pass-1", sk)?
+        vo_wipe_unlocked(mut u0)
+        // Simulate crash immediately after replacing bootstrap.dbv and before store_write_head(h1).
+        bt_write_file_atomic_replace(vo_bootstrap_path("/sp3cr"), boot_bytes.view_of())?
+        let u1 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
+        defer vo_wipe_unlocked(mut u1)
+        let recovered_head = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?
+        assert recovered_head.seq == 0u64
+        // Subsequent write promotes head to e1 cleanly without filename collision.
+        let _ = w2d_add("/sp3cr", "AfterCrash", "u", "p", "", "")?
+        let promoted = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?
+        assert promoted.epoch_id == e1 && promoted.seq == 1u64
+        // An unrelated epoch head (neither current nor parent) is still rejected.
+        let bogus = u1.bootstrap.clone()
+        bogus.current_epoch_id = db_vault.EpochId { bytes: [0x55u8; 32] }
+        let bogus_m = bt_clone_manifest(u1.manifest)
+        bogus_m.parents = [db_vault.EpochId { bytes: [0x44u8; 32] }]
+        assert try { let _ = vo_load_head_in_epoch(sh, bogus, bogus_m)?; false } catch { e => e == CliError.Corrupt }
+    }
+}

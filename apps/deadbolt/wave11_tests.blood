@@ -180,8 +180,13 @@ test "w11_custom_fields_add_edit" {
         ]
         let id = la_add_item_full(
             sess, "AWS", "login", "admin", "pw1", "https://aws.amazon.com", "prod",
-            tags1.view_of(), extra1.view_of(),
+            tags1.view_of(), false, extra1.view_of(),
         )?
+        let ov1 = la_list_items(sess)?
+        assert ov1.len() == 1u64 && !ov1[0u64].favorite && ov1[0u64].tags.len() == 2u64
+        la_set_favorite(sess, id.clone(), true)?
+        let ov1f = la_list_items(sess)?
+        assert ov1f[0u64].favorite
         let d1 = la_get_item(sess, id)?
         let Option.Some { value: f_reg } = w11_find_field(d1.fields.view_of(), "region") else { assert false; return }
         assert f_reg.value == "us-east-1" && !f_reg.is_secret
@@ -233,7 +238,7 @@ test "w11_export_and_backup_roundtrip" {
         ]
         let _ = la_add_item_full(
             src, "GitHub", "login", "octo", "gh-secret", "https://github.com", "main",
-            tags.view_of(), extra.view_of(),
+            tags.view_of(), true, extra.view_of(),
         )?
         let tid = la_add_item(src, "OldSite", "old", "oldpw", "https://old.example", "", "login")?
         la_trash_item(src, tid)?

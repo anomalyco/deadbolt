@@ -98,6 +98,19 @@ priv fn ct_setup_vault(
     (sk, rkid, words)
 }
 
+priv fn hx_split_ws(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (s.byte(i) == 32u8 || s.byte(i) == 9u8 || s.byte(i) == 10u8 || s.byte(i) == 13u8) { i += 1u64 }
+        let start: u64 = i
+        while i < n && s.byte(i) != 32u8 && s.byte(i) != 9u8 && s.byte(i) != 10u8 && s.byte(i) != 13u8 { i += 1u64 }
+        if i > start { out.push(s[start..i].clone()) }
+    }
+    out
+}
+
 priv fn ct_corrupt_byte(path: str, offset: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let os_path = std.path.OsPath.from_str(path)
     let fd = std.sys.Fs.open_mode_os(os_path.clone(), std.sys.OpenHow.Read, 0u32)?
@@ -362,12 +375,12 @@ test "ct_recover_verify_and_hex_helpers" {
         assert std.r#test.MemStdioTape.stdout_text()? == "ok (corrected=2)\n"
         std.r#test.MemStdioTape.clear_stdout()
 
-        let flipped_val: u64 = hx_parse_u64(toks[7u64])? ^ 0x15u64
+        let flipped_word: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[7u64])? ^ 0x15u16)?
         let corrupted: str = ""
         let j: u64 = 0u64
         while j < 24u64 {
             if j > 0u64 { corrupted.push(" ") }
-            if j == 7u64 { corrupted.push("$flipped_val") } else { corrupted.push(toks[j]) }
+            if j == 7u64 { corrupted.push(flipped_word) } else { corrupted.push(toks[j]) }
             j += 1u64
         }
         io_recover_verify(corrupted, rkid)?

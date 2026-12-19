@@ -26,6 +26,8 @@ struct DuiForm {
     saved: bool = false,
     words: Vec<str> = [],
     secret_key: str = "",
+    secret_key_hi: str = "",
+    secret_key_lo: str = "",
     created: Option<deadbolt.LaSession> = .None,
     open_error: str = "",
 }

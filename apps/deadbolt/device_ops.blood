@@ -317,8 +317,8 @@ pub fn dv_revoke_device(
         } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
         dv_save_handoff_store(sh, hs)?
-        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         pin_vault_id = u.bootstrap.vault_id
         pin_genesis_eid = u.bootstrap.genesis_epoch_id
         head_for_pin = Option.Some { value: new_head }
@@ -482,8 +482,8 @@ pub fn dv_apply_handoff(
             db_store.store_put_object(sh, child_bytes.view_of())?
         } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
-        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         let boot2 = vo_read_bootstrap(sh.root)?
 
         let new_epoch_chain: Vec<db_vault.EpochManifest> = Vec.with_capacity(chain.len() + 1u64)

@@ -10,6 +10,7 @@ pub struct LaSession {
 /// Non-secret item overview row (never contains decrypted passwords or secrets).
 pub struct LaOverview {
     id_hex: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
+    favorite: bool = false, tags: Vec<str> = [],
 }
 
 /// One decrypted item field with sensitivity flag.
@@ -198,14 +199,12 @@ pub fn la_unlock(vault_dir: str, password: str, secret_key_hex: str) -> LaSessio
     let sk: [u8; 32] = try { hx_decode_32(aks_trim_ws(secret_key_hex))? } catch { _ => fail .Auth }
     defer db_crypto.wipe_bytes(mut sk)
     let pw: Vec<u8> = hx_str_to_vec(password)
-    let u: UnlockedVault = vo_unlock(sh.root, move pw, sk)?
+    let (u, key) = vo_unlock_with_key(sh.root, move pw, sk)?
+    defer db_crypto.wipe_bytes(mut key)
     errdefer vo_wipe_unlocked(mut u)
     let bootstrap_key = std.bytes.Bytes.new()
     if la_has_peer(u) {
-        // vo_unlock deliberately destroys its temporary key. Never retain
-        // either input credential, even for a vault with multiple members.
-        let key = vo_derive_unlock_key(password, u.bootstrap.salt, u.bootstrap.kdf, sk)?
-        defer db_crypto.wipe_bytes(mut key)
+        // Retain only the derived unlock key for peer-epoch resealing, never the credentials.
         bootstrap_key.push_bytes(key)
     }
     LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: move bootstrap_key }
@@ -229,19 +228,7 @@ pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fa
     rp_sort_indices(replay.slots.view_of(), mut order)
     let out: Vec<LaOverview> = Vec.with_capacity<LaOverview>(order.len())
     for k in 0..order.len() {
-        let slot = replay.slots[order[k]]
-        let url: str = if slot.overview.origins.len() > 0u64 {
-            hx_sanitize_display(slot.overview.origins[0u64])
-        } else { "" }
-        out.push(LaOverview {
-            id_hex: hx_encode(slot.item_id),
-            title: hx_sanitize_display(slot.overview.title),
-            username: if la_totp_uri(slot.overview.subtitle) { "" } else { hx_sanitize_display(slot.overview.subtitle) },
-            url: if la_totp_uri(url) { "" } else { url },
-            template: la_kind_label(slot.overview.kind),
-            has_conflict: slot.delta_details.len() > 1u64,
-            seq: head.seq,
-        })
+        out.push(la_overview_from_slot(replay.slots[order[k]], head.seq))
     }
     out
 }
@@ -503,8 +490,8 @@ pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
         let put = db_store.store_put_object(sh, raw.view_of()) catch { e => fail hx_map_store_err(e) }
         if put != hash { fail .Crypto }
         dv_save_handoff_store(sh, hs)?
-        db_store.store_write_head(sh, head) catch { e => fail hx_map_store_err(e) }
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), file.view_of())?
+        db_store.store_write_head(sh, head) catch { e => fail hx_map_store_err(e) }
 
         let keys = Vec.with_capacity<(db_vault.EpochId, [u8; 32])>(sess.unlocked.epoch_keys.len() + 1)
         keys.push((eid, next))

@@ -367,9 +367,46 @@ pub fn epoch_verify_genesis(manifest: EpochManifest, recovery_pk: [u8; 32]) fail
     epoch_verify(manifest)?
 }
 
+priv fn ep_check_recovery_roots(manifest: EpochManifest, parent: EpochManifest) fails { VaultError } {
+    let pi: u64 = 0u64
+    while pi < parent.members.len() {
+        let pm = parent.members[pi]
+        if pm.active && pm.role == MemberRole.RecoveryRoot {
+            let kept: bool = false
+            let mi: u64 = 0u64
+            while mi < manifest.members.len() {
+                let cm = manifest.members[mi]
+                if cm.device_id == pm.device_id
+                    && cm.active
+                    && cm.role == MemberRole.RecoveryRoot
+                    && db_crypto.ct_eq(cm.ed_pk, pm.ed_pk)
+                    && db_crypto.ct_eq(cm.kem_lr_pk, pm.kem_lr_pk)
+                    && db_crypto.ct_eq(cm.noise_pk, pm.noise_pk) {
+                    kept = true
+                    break
+                }
+                mi += 1u64
+            }
+            if !kept { fail .Unauthorized }
+            let wrapped: bool = false
+            let wi: u64 = 0u64
+            while wi < manifest.wrapped_keys.len() {
+                if manifest.wrapped_keys[wi].device_id == pm.device_id {
+                    wrapped = true
+                    break
+                }
+                wi += 1u64
+            }
+            if !wrapped { fail .Unauthorized }
+        }
+        pi += 1u64
+    }
+}
+
 /// Verify a child `EpochManifest` against its verified `parent`.
 /// Authorizes `manifest.signer` strictly against `parent.members` (active `RecoveryRoot` or
-/// `Admin`) and verifies the signature against the parent-recorded `ed_pk`.
+/// `Admin`), preserves and requires a wrapped epoch key for every active `RecoveryRoot`,
+/// and verifies the signature against the parent-recorded `ed_pk`.
 pub fn epoch_verify_child(manifest: EpochManifest, parent: EpochManifest) fails { VaultError } {
     ep_check_structure(manifest)?
     if manifest.vault_id != parent.vault_id { fail .Unauthorized }
@@ -386,6 +423,7 @@ pub fn epoch_verify_child(manifest: EpochManifest, parent: EpochManifest) fails 
     }
     if !has_parent { fail .MissingParent }
     ep_check_member_ids(manifest.members.view_of())?
+    ep_check_recovery_roots(manifest, parent)?
     let signer_ok: bool = false
     let signer_ed_pk: [u8; 32] = [0u8; 32]
     let si: u64 = 0u64

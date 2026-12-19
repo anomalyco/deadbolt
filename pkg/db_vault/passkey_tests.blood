@@ -231,6 +231,13 @@ test "pk_rp_id_matches_origin_strict" {
     assert !pk_rp_id_matches_origin("github.com", "https://user@github.com")
     assert !pk_rp_id_matches_origin("github.com", "https://.github.com")
     assert !pk_rp_id_matches_origin("", "https://github.com")
+    // Public suffixes rejected; registrable subdomains under them remain valid.
+    assert !pk_rp_id_matches_origin("com", "https://github.com")
+    assert !pk_rp_id_matches_origin("co.uk", "https://bank.co.uk")
+    assert !pk_rp_id_matches_origin("github.io", "https://alice.github.io")
+    assert !pk_rp_id_matches_origin("pages.dev", "https://app.pages.dev")
+    assert pk_rp_id_matches_origin("bank.co.uk", "https://bank.co.uk")
+    assert pk_rp_id_matches_origin("alice.github.io", "https://alice.github.io")
 }
 
 test "pk_cose_key_es256_canonical_bytes" {

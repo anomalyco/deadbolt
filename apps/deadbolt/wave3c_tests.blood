@@ -390,3 +390,54 @@ test "w3ct_concurrent_delete_wins_deterministically" {
         assert (try { io_get("/w3t-ba", Option.None, id_hex)?; false } catch { e => e == CliError.NotFound })
     }
 }
+
+test "w3ct_merge_rejects_new_equivocation_without_advancing_head" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+        std.sys.Random = w3ct_DetRandom,
+    } {
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        let (_, _, sk_hex, _) = w2d_setup("/w3eq")?
+        let sk = hx_decode_32(sk_hex)?
+        let _ = w2d_add("/w3eq", "First", "u1", "p1", "", "")?
+        let sh = vo_store_handle("/w3eq")?
+        let u = vo_unlock("/w3eq", hx_str_to_vec("init-pass-1"), sk)?
+        defer vo_wipe_unlocked(mut u)
+        let head_before = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        // Craft a conflicting delta at seq=0 by the same author with different payload.
+        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov)
+        defer db_crypto.wipe_bytes(mut k_dt)
+        let eid2: [u8; 16] = [0x99u8; 16]
+        let ov2 = db_vault.ItemOverview {
+            item_id: eid2, kind: db_vault.ItemKind.Login, title: "Evil", subtitle: "",
+            origins: [], favorite: false, trashed: false, deleted: false,
+            tags: db_vault.orset_new()?, updated_at: 1_700_000_001u64,
+        }
+        let dt2 = db_vault.ItemDetail { notes: db_vault.mvr_new()?, fields: [], blobs: [] }
+        let evil_payload = io_seal_put_payload(u, k_ov, k_dt, eid2, [0xc1u8; 24], [0xc2u8; 24], ov2, dt2)?
+        let evil = db_vault.DeltaEntry {
+            version: db_vault.VAULT_VERSION, vault_id: u.bootstrap.vault_id,
+            epoch_id: u.bootstrap.current_epoch_id, seq: 0u64, author: u.bootstrap.device_id,
+            prev: Option.None, parents: [], kind: db_vault.DeltaKind.ItemPut,
+            payload: move evil_payload, sig: [0u8; 64],
+        }
+        db_vault.delta_sign(mut evil, u.ed_seed)?
+        let nonce: [u8; 24] = [0xeeu8; 24]
+        let env = db_vault.delta_seal_envelope(k_ov, nonce, evil)?
+        let obj = std.bytes.Bytes.with_capacity(24u64 + env.len())
+        obj.push_bytes(nonce); obj.push_bytes(env.view_of())
+        let _ = db_store.store_put_object(sh, obj.view_of())?
+        let rejected: bool = try { let _ = nm_merge_deltas(sh, u)?; false } catch { e => e == CliError.Corrupt }
+        assert rejected
+        let head_after = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        assert head_after.seq == head_before.seq
+    }
+}

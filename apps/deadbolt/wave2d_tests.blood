@@ -381,11 +381,11 @@ test "w2d_recover_erasure_chain_and_items" {
         vo_verify("/wr1")?
 
         // Second recovery (with 1 corrupted symbol) atomically replaces existing bootstrap.dbv.
-        let flipped: u64 = hx_parse_u64(toks[5u64])? ^ 0x2au64
+        let flipped: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[5u64])? ^ 0x2au16)?
         let bad1: str = ""
         for i in 0..24u64 {
             if i > 0u64 { bad1.push(" ") }
-            if i == 5u64 { bad1.push("$flipped") } else { bad1.push(toks[i]) }
+            if i == 5u64 { bad1.push(flipped) } else { bad1.push(toks[i]) }
         }
         std.r#test.MemStdioTape.clear_stdout()
         rc_recover("/wr1", bad1, hx_str_to_vec("new-master-3"))?
@@ -431,8 +431,8 @@ test "w2d_recover_wrong_words_fails" {
         for i in 0..24u64 {
             if i > 0u64 { c3.push(" ") }
             if i < 3u64 {
-                let fv: u64 = hx_parse_u64(toks[i])? ^ 0x1fu64
-                c3.push("$fv")
+                let fw: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[i])? ^ 0x1fu16)?
+                c3.push(fw)
             } else { c3.push(toks[i]) }
         }
         assert try { rc_recover("/wra", c3, hx_str_to_vec("pw"))?; false } catch { e => e == CliError.Auth || e == CliError.NotFound }
@@ -731,6 +731,16 @@ test "w2d_recover_fork_fails_and_ignores_bogus" {
                 wrapped_keys: [],
                 signer: u_f.bootstrap.device_id,
                 sig: [0u8; 64],
+            }
+            let c_eid = db_vault.epoch_id(child)?
+            for mi in 0..u_f.manifest.members.len() {
+                let rm = u_f.manifest.members[mi]
+                if rm.active && rm.role == db_vault.MemberRole.RecoveryRoot {
+                    child.wrapped_keys.push(db_vault.epoch_wrap_key_x25519(
+                        u_f.bootstrap.vault_id, c_eid, rm.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT,
+                        rm.kem_lr_pk, u_f.k_epoch, [tag_b + 0x30u8; 32],
+                    )?)
+                }
             }
             db_vault.epoch_sign(mut child, u_f.ed_seed)?
             db_vault.epoch_verify_child(child, u_f.manifest)?

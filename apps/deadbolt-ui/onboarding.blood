@@ -70,11 +70,16 @@ fn dui_start_setup(mut s: AppState, join: bool) {
         if s.is_demo { dui_open_preview(mut s, "Joined demo vault"); return }
         dui_start_job(mut s, .Join, "Joining device…")
     } else if s.is_demo {
-        dui_show_recovery(mut s, [
-            "stone", "oak", "quiet", "creek", "tide", "path", "linen", "orbit",
-            "copper", "plant", "meadow", "finch", "bay", "slate", "dune", "clear",
-            "cedar", "spring", "book", "brush", "ember", "lime", "field", "river",
-        ], "cb990511bc32479a976dcac31ca1ec9a76cf04e5e8bc166cf1707d7ddb2600ab")
+        let sample_words: Vec<str> = match try {
+            let data = db_vault.rec_pack_root(1u8, [0x42u8; 24])?
+            let cw = db_vault.rec_rs_encode(data)?
+            db_vault.rec_format_words(cw)?
+        } {
+            Result.Ok { value } => value,
+            Result.Err { .. } => [],
+        }
+        dui_show_recovery(mut s, move sample_words,
+            "cb990511bc32479a976dcac31ca1ec9a76cf04e5e8bc166cf1707d7ddb2600ab")
     } else { s.pending_ops.push(.CreateVault) }
 }
 
@@ -83,6 +88,13 @@ priv fn dui_show_recovery(mut s: AppState, move words: Vec<str>, move key: str) 
     s.form.confirm = DuiSecret {}
     s.form.focus = .None
     s.form.words = move words
+    if key.len() > 32 {
+        s.form.secret_key_hi = dui_slice_str(key, 0, 32)
+        s.form.secret_key_lo = dui_slice_str(key, 32, key.len())
+    } else {
+        s.form.secret_key_hi = key.clone()
+        s.form.secret_key_lo = ""
+    }
     s.form.secret_key = move key
     s.modal = .Recovery
     s.form.saved = false
@@ -177,10 +189,10 @@ fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     }
     let grid = v.col("words", .Fill, .Hug, 3.0)
     v.style(ui.slab.Style { radius: 8.0, fill_color: .Some(p.card), pad: ui.slab.Insets.xy(14.0, 10.0) })
-    for i in 0..8u64 {
+    for i in 0..6u64 {
         let row = v.row_ix(i, .Fill, .Fixed(17.0), 10.0)
-        for j in 0..3u64 {
-            let idx = i + j * 8
+        for j in 0..4u64 {
+            let idx = i * 4 + j
             let cell = v.row_ix(j, .Fill, .Fill, 6.0)
             if idx < s.form.words.len() {
                 dui_lbl(p, mut v, "index", "${idx + 1}", .Fixed(20.0), 17.0, 11.0, DUI_MONO, .Faint)
@@ -192,9 +204,12 @@ fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     }
     v.end(move grid)
     let key = v.aligned("key", .Fill, .Hug, 8.0, .Center)
-    let secret = v.col("text", .Fill, .Hug, 4.0)
+    let secret = v.col("text", .Fill, .Hug, 2.0)
     dui_caption(p, mut v, "label", "Secret key")
-    dui_lbl(p, mut v, "hex", s.form.secret_key, .Fill, 17.0, 12.0, DUI_MONO, .Text)
+    dui_lbl(p, mut v, "hex0", s.form.secret_key_hi, .Fill, 17.0, 12.0, DUI_MONO, .Text)
+    if s.form.secret_key_lo.len() > 0 {
+        dui_lbl(p, mut v, "hex1", s.form.secret_key_lo, .Fill, 17.0, 12.0, DUI_MONO, .Text)
+    }
     v.end(move secret)
     dui_icon_button(p, s, mut v, "copy", "Copy secret key", .Copy, 28.0, .CopyRecoveryKey)
     v.end(move key)

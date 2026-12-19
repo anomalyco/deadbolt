@@ -1061,14 +1061,16 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     await badResp;
   });
 
-  test("fill_active_tab fills explicit item and logs opaque entry; ask_device works while locked", async () => {
-    const filled: Array<{ u: string; p: string }> = [];
+  test("fill_active_tab enforces active tab origin and logs opaque entry; ask_device works while locked", async () => {
+    const filled: Array<{ u: string; p: string; origin?: string }> = [];
+    let currentOrigin: string | null = "https://bank.example";
     const mem = new MemoryStorage();
     const ctrl = new ExtensionController({
       loadWasm: async () => wasm,
       storage: new VaultStorage(mem),
-      fillActiveTab: async (u, p) => {
-        filled.push({ u, p });
+      getActiveTabOrigin: async () => currentOrigin,
+      fillActiveTab: async (u, p, origin) => {
+        filled.push({ u, p, origin });
         return { filledUsername: true, filledPassword: true };
       },
     });
@@ -1082,9 +1084,30 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       notes: "",
     });
     expect(added.ok).toBe(true);
+    const noUrl = await ctrl.handle({
+      type: "add",
+      title: "NoUrl",
+      username: "u0",
+      passwordVal: "p0",
+      url: "",
+      notes: "",
+    });
+    expect(noUrl.ok).toBe(true);
+
     const fillRes = await ctrl.handle({ type: "fill_active_tab", id: String(added.id) });
     expect(fillRes).toEqual({ ok: true, filledUsername: true, filledPassword: true });
-    expect(filled).toEqual([{ u: "user1", p: "pw1" }]);
+    expect(filled).toEqual([{ u: "user1", p: "pw1", origin: "https://bank.example" }]);
+
+    // Reject mismatched origin, HTTP downgrade, missing tab origin, and URL-less item.
+    currentOrigin = "https://evil.example";
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(added.id) })).ok).toBe(false);
+    currentOrigin = "http://bank.example";
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(added.id) })).ok).toBe(false);
+    currentOrigin = null;
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(added.id) })).ok).toBe(false);
+    currentOrigin = "https://bank.example";
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(noUrl.id) })).ok).toBe(false);
+    expect(filled.length).toBe(1);
     const dumped = JSON.stringify(mem.snapshot());
     expect(dumped).not.toContain("BankSecret");
     expect(dumped).toContain(`item_filled (${String(added.id).slice(0, 8)})`);

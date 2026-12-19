@@ -48,7 +48,10 @@ test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
         duit_publish(mut t.app, t.ns)
         assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
         duit_hit(mut t, modal.child("footer").child("phrase"))
-        assert t.app.pending_secret && t.app.pending_clip is .Some(p) && p.starts_with("stone oak ") && p.ends_with("field river")
+        let expected_demo = db_vault.rec_format_words(db_vault.rec_rs_encode(db_vault.rec_pack_root(1u8, [0x42u8; 24])?)?)?
+        let demo_first = expected_demo[0]
+        let demo_last = expected_demo[23]
+        assert t.app.pending_secret && t.app.pending_clip is .Some(p) && p.starts_with("$demo_first ") && p.ends_with(" $demo_last")
         duit_publish(mut t.app, t.ns)
         assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
         duit_route(mut t, ui.EV_BLUR, 0, 0, false)

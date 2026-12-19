@@ -23,6 +23,11 @@ pub fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
     let out: Vec<ItemRow> = Vec.with_capacity<ItemRow>(src.len())
     for i in 0..src.len() {
         let o = src[i]
+        let tags: Vec<str> = Vec.with_capacity<str>(o.tags.len())
+        for t in o.tags {
+            if t.starts_with("#") { tags.push(t.clone()) }
+            else if t.len() > 0u64 { tags.push("#$t") }
+        }
         out.push(ItemRow {
             id: o.id_hex.clone(),
             title: o.title.clone(),
@@ -31,6 +36,8 @@ pub fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
             template: o.template.clone(),
             has_conflict: o.has_conflict,
             seq: o.seq,
+            favorite: o.favorite,
+            tags: move tags,
         })
     }
     out
@@ -244,23 +251,45 @@ priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Resul
     s.breaches = []
     dui_resolve_templates(mut rows, s.templates)
     s.items = move rows
-    dui_reset_filter(mut s)
     s.details = []
     if s.items.len() == 0u64 {
+        s.filtered.clear()
+        s.list_start = 0
         s.selected_item = 0u64
         s.detail = .None
         return .Ok(())
     }
+    let picked_explicit: bool = false
     if select_id is .Some(want) {
-        let matched: bool = false
         for i in 0..s.items.len() {
-            if s.items[i].id == want { s.selected_item = i; matched = true; break }
+            if s.items[i].id == want { s.selected_item = i; picked_explicit = true; break }
         }
-        if !matched && s.selected_item >= s.items.len() {
+        if !picked_explicit && s.selected_item >= s.items.len() {
             s.selected_item = s.items.len() - 1u64
         }
     } else if s.selected_item >= s.items.len() {
         s.selected_item = s.items.len() - 1u64
+    }
+    if s.search_field.value.len() > 0u64 {
+        if picked_explicit && !dui_item_matches(s.items[s.selected_item], s.search_field.value) {
+            dui_reset_filter(mut s)
+        } else {
+            s.filtered.clear()
+            for i in 0..s.items.len() {
+                if dui_item_matches(s.items[i], s.search_field.value) { s.filtered.push(i) }
+            }
+            if s.filtered.len() == 0u64 {
+                s.detail = .None
+                return .Ok(())
+            }
+            if !dui_item_matches(s.items[s.selected_item], s.search_field.value) {
+                s.selected_item = s.filtered[0u64]
+            }
+            s.list_start = 0
+            s.follow_selection = true
+        }
+    } else {
+        s.filtered.clear()
     }
     let cur_id: str = s.items[s.selected_item].id.clone()
     match dui_fetch_detail_for(s, cur_id) {
@@ -367,16 +396,17 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
         .Export => dui_exec_export(mut s)
         .PairPreview => dui_preview_code(mut s)
         .RevokeDevice { id_hex } => dui_revoke_real(mut s, id_hex)
+        .ToggleFavorite { id_hex, favorite } => dui_exec_favorite(mut s, id_hex, favorite)
         PendingOp.Unlock { vault_dir, password, secret_key_hex } => {
             dui_exec_unlock(mut s, vault_dir, password, secret_key_hex)
         }
         PendingOp.PickVault { name, path, in_registry } => {
-            let switch_err: str = if in_registry {
+            let next = dui_load_state_from_vault(path)
+            let switch_err: str = if in_registry && !next.load_failed {
                 let r: Result<(), deadbolt.CliError> = try { deadbolt.la_use_vault(name)?; .Ok(()) } catch { e => .Err(e) }
                 match r { .Ok(_) => "", .Err(e) => deadbolt.la_err_text(e) }
             } else { "" }
             dui_wipe_session(mut s)
-            let next = dui_load_state_from_vault(path)
             dui_merge_registry_vaults(mut next, path)
             if switch_err.len() > 0u64 { next.status_toast = move switch_err }
             next.clear_clip = s.clear_clip
@@ -392,6 +422,18 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
                 .Err(msg) => { s.detail = .None; s.status_toast = move msg }
             }
         }
+    }
+}
+
+priv fn dui_exec_favorite(mut s: AppState, id_hex: str, favorite: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Some(sess) = s.session else { s.status_toast = "Vault is locked"; return }
+    let res: Result<(), str> = try { deadbolt.la_set_favorite(sess, id_hex, favorite)?; .Ok(()) }
+        catch { e => .Err(deadbolt.la_err_text(e)) }
+    match move res {
+        .Ok(_) => {
+            if dui_refresh_real_items(mut s, .Some(id_hex.clone())) is .Err(msg) { s.status_toast = move msg }
+        }
+        .Err(msg) => { s.status_toast = move msg }
     }
 }
 

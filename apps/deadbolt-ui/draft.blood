@@ -43,13 +43,30 @@ priv fn dui_append_tags(mut tags: Vec<str>, text: str) {
     }
 }
 
+fn dui_draft_raw_tags(s: AppState) -> Vec<str> {
+    let chips = s.draft.chips.clone()
+    dui_append_tags(mut chips, s.draft.tags.value)
+    let raw: Vec<str> = Vec.with_capacity<str>(chips.len())
+    for c in chips {
+        if c.starts_with("#") {
+            let stripped = dui_slice_str(c, 1u64, c.len())
+            if stripped.len() > 0u64 { raw.push(move stripped) }
+        } else if c.len() > 0u64 { raw.push(c.clone()) }
+    }
+    raw
+}
+
 fn dui_toggle_favorite(mut s: AppState) {
-    if !s.is_demo {
-        dui_explain(mut s, "Favorites aren’t available in this vault.")
-    } else if dui_editing(s) {
+    if dui_editing(s) {
         s.draft.favorite = !s.draft.favorite
     } else if s.selected_item < s.items.len() {
-        s.items[s.selected_item].favorite = !s.items[s.selected_item].favorite
+        if s.is_demo {
+            s.items[s.selected_item].favorite = !s.items[s.selected_item].favorite
+        } else {
+            let id_hex = s.items[s.selected_item].id.clone()
+            let next = !s.items[s.selected_item].favorite
+            s.pending_ops.push(.ToggleFavorite { id_hex, favorite: next })
+        }
     }
 }
 

@@ -72,6 +72,7 @@ pub enum PendingOp {
     CreateSend,
     PairPreview,
     RevokeDevice { id_hex: str },
+    ToggleFavorite { id_hex: str, favorite: bool },
 }
 
 @derive(Eq, Copy)

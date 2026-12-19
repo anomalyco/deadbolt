@@ -494,27 +494,7 @@ pub fn io_delete(
 }
 
 pub fn io_parse_recovery_words(words_str: str) -> ([u16; 24], [bool; 24]) fails { CliError } {
-    let tokens: Vec<str> = hx_split_ws(words_str)
-    if tokens.len() != 24u64 {
-        fail .Usage
-    }
-    let cw: [u16; 24] = [0u16; 24]
-    errdefer hx_wipe_u16(mut cw)
-    let erasures: [bool; 24] = [false; 24]
-    let i: u64 = 0u64
-    while i < 24u64 {
-        if tokens[i] == "?" {
-            erasures[i] = true
-        } else {
-            let v: u64 = hx_parse_u64(tokens[i])?
-            if v >= 1024u64 {
-                fail .Usage
-            }
-            cw[i] = v.to_u16()
-        }
-        i += 1u64
-    }
-    (cw, erasures)
+    try { db_vault.rec_parse_phrase(words_str)? } catch { _ => fail .Usage }
 }
 
 pub fn io_recover_verify(

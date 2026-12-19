@@ -8,6 +8,12 @@ priv fn la_overview_from_slot(slot: rp_ItemSlot, seq: u64) -> LaOverview {
     let url: str = if slot.overview.origins.len() > 0u64 {
         hx_sanitize_display(slot.overview.origins[0u64])
     } else { "" }
+    let raw_tags: Vec<str> = match try { db_vault.orset_elements(slot.overview.tags)? } {
+        Result.Ok { value } => value,
+        Result.Err { .. } => [],
+    }
+    let tags: Vec<str> = Vec.with_capacity<str>(raw_tags.len())
+    for ti in 0u64..raw_tags.len() { tags.push(hx_sanitize_display(raw_tags[ti])) }
     LaOverview {
         id_hex: hx_encode(slot.item_id),
         title: hx_sanitize_display(slot.overview.title),
@@ -16,11 +22,13 @@ priv fn la_overview_from_slot(slot: rp_ItemSlot, seq: u64) -> LaOverview {
         template: la_kind_label(slot.overview.kind),
         has_conflict: slot.delta_details.len() > 1u64,
         seq: seq,
+        favorite: slot.overview.favorite,
+        tags: move tags,
     }
 }
 
-priv fn la_set_trashed(
-    sess: LaSession, id_hex: str, trashed: bool,
+priv fn la_set_flags(
+    sess: LaSession, id_hex: str, set_trash: bool, trashed: bool, set_fav: bool, favorite: bool,
 ) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
@@ -44,8 +52,8 @@ priv fn la_set_trashed(
             title: prev.title.clone(),
             subtitle: prev.subtitle.clone(),
             origins: prev.origins.clone(),
-            favorite: prev.favorite,
-            trashed: trashed,
+            favorite: if set_fav { favorite } else { prev.favorite },
+            trashed: if set_trash { trashed } else { prev.trashed },
             deleted: false,
             tags: io_clone_orset(prev.tags),
             updated_at: hx_now_secs(),
@@ -67,12 +75,17 @@ priv fn la_set_trashed(
 
 /// Moves an active item to the trash while preserving all overview metadata and secret detail.
 pub fn la_trash_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
-    la_set_trashed(sess, id_hex, true)?
+    la_set_flags(sess, id_hex, true, true, false, false)?
 }
 
 /// Restores a trashed item back to the active item list.
 pub fn la_restore_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
-    la_set_trashed(sess, id_hex, false)?
+    la_set_flags(sess, id_hex, true, false, false, false)?
+}
+
+/// Updates an item's favorite flag while preserving all other overview metadata and secret detail.
+pub fn la_set_favorite(sess: LaSession, id_hex: str, favorite: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    la_set_flags(sess, id_hex, false, false, true, favorite)?
 }
 
 /// Lists all trashed (non-deleted) item overviews in deterministic sorted order.
@@ -245,14 +258,8 @@ pub fn la_import_backup(
         }
         let id_hex: str = la_add_item_full(
             sess, it.title, it.template, it.username, it.password, it.url, it.notes,
-            it.tags.view_of(), extra.view_of(),
+            it.tags.view_of(), it.favorite, extra.view_of(),
         )?
-        if it.favorite {
-            la_edit_item_full(
-                sess, id_hex.clone(), it.title, it.template, it.username, it.password, it.url, it.notes,
-                it.tags.view_of(), true, extra.view_of(),
-            )?
-        }
         if it.trashed { la_trash_item(sess, id_hex)? }
         count += 1u64
     }
@@ -341,7 +348,7 @@ priv fn la_set_in_vec(
 /// Encrypts and appends a new item with explicit tags and custom fields; returns `id_hex`.
 pub fn la_add_item_full(
     sess: LaSession, title: str, template: str, username: str, password: str,
-    url: str, notes: str, tags: [str], extra_fields: [LaField],
+    url: str, notes: str, tags: [str], favorite: bool, extra_fields: [LaField],
 ) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
@@ -389,7 +396,7 @@ pub fn la_add_item_full(
     let overview = db_vault.ItemOverview {
         item_id: item_id, kind: kind, title: title.clone(),
         subtitle: la_overview_subtitle(kind, tpl_id, username),
-        origins: origins, favorite: false, trashed: false, deleted: false,
+        origins: origins, favorite: favorite, trashed: false, deleted: false,
         tags: tag_set, updated_at: hx_now_secs(),
     }
     let payload = io_seal_put_payload(

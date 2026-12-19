@@ -172,8 +172,28 @@ priv fn pk_valid_hostname_span(s: str, start: u64, end: u64) -> bool {
     !label_all_digits
 }
 
+priv fn pk_is_public_suffix(host: str) -> bool {
+    let has_dot: bool = false
+    let i: u64 = 0u64
+    while i < host.len() {
+        if host.byte(i) == 46u8 { has_dot = true; break }
+        i += 1u64
+    }
+    if !has_dot { return true }
+    host == "co.uk" || host == "org.uk" || host == "ac.uk" || host == "gov.uk" || host == "net.uk"
+        || host == "co.jp" || host == "ne.jp" || host == "or.jp" || host == "go.jp"
+        || host == "com.au" || host == "net.au" || host == "org.au" || host == "gov.au"
+        || host == "co.nz" || host == "co.kr" || host == "com.br" || host == "com.cn"
+        || host == "com.mx" || host == "com.tw" || host == "com.sg" || host == "com.hk"
+        || host == "co.in" || host == "co.za" || host == "co.il" || host == "com.tr"
+        || host == "com.ar" || host == "com.pl" || host == "github.io" || host == "gitlab.io"
+        || host == "pages.dev" || host == "workers.dev" || host == "vercel.app"
+        || host == "netlify.app" || host == "herokuapp.com"
+}
+
 priv fn pk_valid_rp_id(rp_id: str) -> bool {
-    pk_valid_hostname_span(rp_id, 0u64, rp_id.len())
+    if !pk_valid_hostname_span(rp_id, 0u64, rp_id.len()) { return false }
+    rp_id == "localhost" || !pk_is_public_suffix(rp_id)
 }
 
 priv fn pk_derive_scalar(seed: [u8; 32]) -> [u8; 32] fails { PasskeyErr } {

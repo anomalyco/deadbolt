@@ -417,8 +417,8 @@ pub fn dbw_op_vault_init(req: std.json.Value) -> str fails { DbwErr } {
     let ci: u64 = 0u64
     while ci < 24u64 {
         if ci > 0u64 { words.push(" ") }
-        let sym: u64 = codeword[ci].to_u64()
-        words.push("$sym")
+        let w = try { db_vault.rec_word(codeword[ci])? } catch { _ => fail .Vault }
+        words.push(w)
         ci += 1u64
     }
     let out: str = "\"vault_id\":"

@@ -206,7 +206,7 @@ export interface ControllerDeps {
   setInterval?: (fn: () => void, ms: number) => IntervalHandle;
   clearInterval?: (id: IntervalHandle) => void;
   now?: () => number;
-  fillActiveTab?: (username: string, password: string) => Promise<FillResult>;
+  fillActiveTab?: (username: string, password: string, expectedOrigin?: string) => Promise<FillResult>;
   getActiveTabOrigin?: () => Promise<string | null>;
 }
 

@@ -166,10 +166,8 @@ test "at_recovery_wrap_and_fast_kdf_warning" {
         assert u.manifest.wrapped_keys.len() == 2u64
         assert hx_cmp_bytes32(u.manifest.wrapped_keys[0].device_id.bytes, u.manifest.wrapped_keys[1].device_id.bytes) < 0
 
-        let toks = hx_split_ws(words)
-        let cw: [u16; 24] = [0u16; 24]
+        let (cw, _) = io_parse_recovery_words(words)?
         defer hx_wipe_u16(mut cw)
-        for i in 0..24u64 { cw[i] = hx_parse_u64(toks[i])?.to_u16() }
         let dec = db_vault.rec_rs_decode_verified(cw, [false; 24], hx_decode_16(rkid_hex)?)?
         let root = db_vault.rec_unpack_root(dec.data)?
         defer db_crypto.wipe_bytes(mut root.entropy)
@@ -482,8 +480,8 @@ test "at_cli_hygiene_notfound_and_recover_edges" {
         for i in 0..24u64 {
             if i > 0u64 { w3err.push(" ") }
             if i < 3u64 {
-                let fv: u64 = hx_parse_u64(toks[i])? ^ 0x3fu64
-                w3err.push("$fv")
+                let fw: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[i])? ^ 0x3fu16)?
+                w3err.push(fw)
             } else { w3err.push(toks[i]) }
         }
         assert try { io_recover_verify(w3err, rkid)?; false } catch { e => e == CliError.Vault || e == CliError.Auth }

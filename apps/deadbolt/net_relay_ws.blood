@@ -14,11 +14,7 @@ priv const NRW_RBSR_MAX_RETRIES: u64 = 64u64
 
 priv struct nrw_RelayAddr { host: str, port: u16, path: str, use_tls: bool }
 
-priv fn nrw_read_u64(src: [u8], at: u64) -> u64 {
-    let v: u64 = 0u64
-    for i: u64 in 0..8u64 { v = v | (src[at + i].to_u64() << (i * 8u64).to_u32()) }
-    v
-}
+priv const NRW_MAX_PEER_ID: u64 = 0xffff_ffffu64
 
 priv fn nrw_copy12(src: [u8], at: u64) -> [u8; 12] {
     let out: [u8; 12] = [0u8; 12]
@@ -29,7 +25,7 @@ priv fn nrw_copy12(src: [u8], at: u64) -> [u8; 12] {
 priv fn nrw_rand_client_id() -> u64 needs { std.sys.Random } fails { CliError } {
     loop {
         let r = nc_rand_16()?
-        let id = nrw_read_u64(r, 0u64)
+        let id = hx_read_u32_le(r, 0u64)?.to_u64()
         if id != 0u64 && id != NRW_PEER_LISTENER { return id }
     }
 }
@@ -88,10 +84,12 @@ priv fn nrw_parse_relay_addr(s: str) -> nrw_RelayAddr fails { CliError } {
 
 priv fn nrw_relay_send_fwd(mut ws: NwsConn, route_id: [u8; 32], dst_id: u64, tag: u8, body: [u8])
     needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    if dst_id == 0u64 || dst_id > NRW_MAX_PEER_ID { fail .Usage }
     let out = std.bytes.Bytes.with_capacity(NRW_FWD_HDR_LEN + 1u64 + body.len())
     out.push_byte(NC_TAG_RELAY_FWD)
     out.push_bytes(route_id)
-    hx_push_u64_le(mut out, dst_id)
+    hx_push_u32_le(mut out, dst_id.to_u32())
+    hx_push_u32_le(mut out, 0u32)
     out.push_byte(tag)
     out.push_bytes(body)
     nws_send_binary(mut ws, out.view_of())?
@@ -99,10 +97,12 @@ priv fn nrw_relay_send_fwd(mut ws: NwsConn, route_id: [u8; 32], dst_id: u64, tag
 
 priv fn nrw_relay_register(mut ws: NwsConn, route_id: [u8; 32], peer_id: u64)
     needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    if peer_id == 0u64 || peer_id > NRW_MAX_PEER_ID { fail .Usage }
     let out = std.bytes.Bytes.with_capacity(NRW_REG_LEN)
     out.push_byte(NC_TAG_RELAY_REG)
     out.push_bytes(route_id)
-    hx_push_u64_le(mut out, peer_id)
+    hx_push_u32_le(mut out, peer_id.to_u32())
+    hx_push_u32_le(mut out, 0u32)
     nws_send_binary(mut ws, out.view_of())?
 }
 
@@ -119,11 +119,13 @@ priv fn nrw_recv_relay(mut ws: NwsConn, route_id: [u8; 32]) -> Option<(u64, Vec<
                 }
                 if frame.opcode != db_mesh.WsOpcode.Binary { return Option.None }
                 let pv: [u8] = frame.payload.view_of()
+                if pv.len() > 0u64 && pv[0] == NC_TAG_RELAY_PEERS { continue }
                 if pv.len() <= NRW_FWD_HDR_LEN || pv[0] != NC_TAG_RELAY_FWD
                     || !db_crypto.ct_eq(hx_copy_32(pv, 1u64), route_id) {
                     return Option.None
                 }
-                let src_id = nrw_read_u64(pv, 33u64)
+                let src_id = hx_read_u32_le(pv, 37u64)?.to_u64()
+                if src_id == 0u64 { return Option.None }
                 return Option.Some { value: (src_id, std.slice.to_vec(pv[NRW_FWD_HDR_LEN..pv.len()])) }
             }
         }

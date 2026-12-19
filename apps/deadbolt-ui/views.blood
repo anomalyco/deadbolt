@@ -70,6 +70,19 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move inputs)
     v.spacer("action_gap", .Fill, .Fixed(12.0))
     if s.load_failed {
+        if s.vaults.len() > 1 {
+            dui_caption(p, mut v, "switch_lbl", "Switch vault")
+            v.spacer("switch_gap", .Fill, .Fixed(6.0))
+            let shown: u64 = 0
+            for vi in 0..s.vaults.len() {
+                if vi == s.active_vault || shown >= 4 { continue }
+                let row = v.col_ix(vi, .Fill, .Hug, 0.0)
+                dui_btn(p, s, mut v, "switch", s.vaults[vi].name, .Fill, 34.0, .Secondary, .PickVault { idx: vi })
+                v.spacer("gap", .Fill, .Fixed(6.0))
+                v.end(move row)
+                shown += 1
+            }
+        }
         dui_btn(p, s, mut v, "quit", "Quit", .Fill, 36.0, .Secondary, .Quit)
     } else {
         let empty = s.pw_field.value.len() == 0 || (!s.is_demo && s.sk_field.value.len() == 0)

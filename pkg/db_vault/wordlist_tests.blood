@@ -1,0 +1,48 @@
+/// Tests for the canonical 1,024-word unique-4-char-prefix recovery wordlist (prefix `rec_`).
+namespace db_vault;
+
+test "rec_wordlist_size_chars_and_unique_4_prefix" {
+    let seen_p4: Vec<u32> = Vec.with_capacity<u32>(1024u64)
+    for i: u64 in 0..1024u64 {
+        let w = rec_word(i.to_u16())?
+        assert w.len() >= 3u64 && w.len() <= 8u64
+        for k: u64 in 0..w.len() {
+            let b = w.byte(k)
+            assert b >= 97u8 && b <= 122u8
+        }
+        let key: u32 = 0u32
+        for k: u64 in 0..4u64 {
+            let b: u32 = if k < w.len() { w.byte(k).to_u32() } else { 0u32 }
+            key = (key << 8u32) | b
+        }
+        for p in seen_p4 { assert p != key }
+        seen_p4.push(key)
+        assert rec_lookup_word(w)? == i.to_u16()
+        if w.len() > 4u64 {
+            let pref: str = ""
+            for k: u64 in 0..4u64 { pref.push_byte((w.byte(k) - 32u8) & 127u8) }
+            assert rec_lookup_word(pref)? == i.to_u16()
+        }
+    }
+    assert try { let _ = rec_word(1024u16)?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { let _ = rec_lookup_word("0")?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { let _ = rec_lookup_word("abandx")?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { let _ = rec_lookup_word("")?; false } catch { e => e == VaultError.InvalidParam }
+}
+
+test "rec_parse_phrase_roundtrip_and_erasure" {
+    let cw: [u16; 24] = [0u16; 24]
+    for i: u64 in 0..24u64 { cw[i] = ((i * 41u64 + 7u64) % 1024u64).to_u16() }
+    let ws = rec_format_words(cw)?
+    assert ws.len() == 24u64
+    let phrase: str = ""
+    for i: u64 in 0..24u64 {
+        if i > 0u64 { phrase.push(" ") }
+        if i == 5u64 { phrase.push("?") } else { phrase.push(ws[i]) }
+    }
+    let (got, er) = rec_parse_phrase(phrase)?
+    for i: u64 in 0..24u64 {
+        if i == 5u64 { assert er[i] } else { assert !er[i] && got[i] == cw[i] }
+    }
+    assert try { let _ = rec_parse_phrase("abandon able")?; false } catch { e => e == VaultError.InvalidParam }
+}

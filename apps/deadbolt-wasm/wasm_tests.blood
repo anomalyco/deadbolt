@@ -163,7 +163,15 @@ test "dbwt_vault_lifecycle_and_recovery" {
     assert sk.len() == 64u64
     assert rkid.len() == 32u64
 
-    let toks = dbw_split_ws(words)
+    let toks: Vec<str> = []
+    let wn: u64 = words.len()
+    let wi0: u64 = 0u64
+    while wi0 < wn {
+        while wi0 < wn && dbw_is_ws(words.byte(wi0)) { wi0 += 1u64 }
+        let ws0: u64 = wi0
+        while wi0 < wn && !dbw_is_ws(words.byte(wi0)) { wi0 += 1u64 }
+        if wi0 > ws0 { toks.push(words[ws0..wi0].clone()) }
+    }
     assert toks.len() == 24u64
     let erased: str = ""
     let wi: u64 = 0u64
