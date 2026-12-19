@@ -1,0 +1,200 @@
+/// Per-vault user settings persistence with strict JSON framing and bounds
+/// validation (Wave 10D, prefix `ss_`).
+namespace deadbolt;
+
+/// Settings filename stored inside each vault directory.
+pub const SS_FILE: str = "settings.dbv"
+/// Follow the operating system appearance.
+pub const SS_THEME_SYSTEM: u8 = 0u8
+/// Dark appearance.
+pub const SS_THEME_DARK: u8 = 1u8
+/// Light appearance.
+pub const SS_THEME_LIGHT: u8 = 2u8
+
+priv const SS_MAGIC: str = "deadbolt.settings.v1"
+priv const SS_VERSION: u64 = 1u64
+priv const SS_MAX_BYTES: u64 = 16_384u64
+priv const SS_MAX_JSON_DEPTH: u64 = 8u64
+priv const SS_FIELD_COUNT: u64 = 10u64
+priv const SS_MAX_AUTO_LOCK_MINS: u32 = 10_080u32
+priv const SS_MAX_CLIPBOARD_SECS: u32 = 3_600u32
+priv const SS_MAX_RELAY_URL_LEN: u64 = 512u64
+
+/// Local per-vault preferences saved as `settings.dbv`.
+@derive(Eq)
+pub struct VaultSettings {
+    auto_lock_mins: u32,
+    lock_on_sleep: bool,
+    lock_on_screen_lock: bool,
+    clear_clipboard_secs: u32,
+    theme: u8,
+    blind_node_enabled: bool,
+    lan_discovery: bool,
+    relay_url: str,
+}
+
+/// Returns the default settings for a vault without a settings file.
+pub fn ss_default() -> VaultSettings {
+    VaultSettings {
+        auto_lock_mins: 480u32,
+        lock_on_sleep: true,
+        lock_on_screen_lock: true,
+        clear_clipboard_secs: 30u32,
+        theme: SS_THEME_DARK,
+        blind_node_enabled: false,
+        lan_discovery: true,
+        relay_url: "",
+    }
+}
+
+/// Returns `true` iff every setting is within its accepted bounds.
+pub fn ss_validate(s: VaultSettings) -> bool {
+    if s.auto_lock_mins > SS_MAX_AUTO_LOCK_MINS { return false }
+    if s.clear_clipboard_secs > SS_MAX_CLIPBOARD_SECS { return false }
+    if s.theme > SS_THEME_LIGHT { return false }
+    if s.relay_url.len() > SS_MAX_RELAY_URL_LEN { return false }
+    let i: u64 = 0u64
+    while i < s.relay_url.len() {
+        let b: u8 = s.relay_url.byte(i)
+        if b == 0u8 || b == 10u8 || b == 13u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ss_bool_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+priv fn ss_encode(s: VaultSettings) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256u64 + s.relay_url.len())
+    out.push_str("{\"magic\":")
+    out.push_str(std.json.encode<str>(SS_MAGIC))
+    out.push_str(",\"version\":1,\"auto_lock_mins\":")
+    out.push_u64(s.auto_lock_mins.to_u64())
+    out.push_str(",\"lock_on_sleep\":")
+    out.push_str(ss_bool_str(s.lock_on_sleep))
+    out.push_str(",\"lock_on_screen_lock\":")
+    out.push_str(ss_bool_str(s.lock_on_screen_lock))
+    out.push_str(",\"clear_clipboard_secs\":")
+    out.push_u64(s.clear_clipboard_secs.to_u64())
+    out.push_str(",\"theme\":")
+    out.push_u64(s.theme.to_u64())
+    out.push_str(",\"blind_node_enabled\":")
+    out.push_str(ss_bool_str(s.blind_node_enabled))
+    out.push_str(",\"lan_discovery\":")
+    out.push_str(ss_bool_str(s.lan_discovery))
+    out.push_str(",\"relay_url\":")
+    out.push_str(std.json.encode<str>(s.relay_url))
+    out.push_str("}\n")
+    out.into_vec()
+}
+
+priv fn ss_check_obj(v: std.json.Value) fails { CliError } {
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = keys.len()
+            if n != values.len() || n != SS_FIELD_COUNT { fail .Corrupt }
+            let i: u64 = 0u64
+            while i < n {
+                let j: u64 = i + 1u64
+                while j < n {
+                    if keys[i] == keys[j] { fail .Corrupt }
+                    j += 1u64
+                }
+                i += 1u64
+            }
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => fail .Corrupt,
+    }
+}
+
+priv fn ss_field(v: std.json.Value, key: str) -> std.json.Value fails { CliError } {
+    match bo_get_opt(v, key) {
+        Option.Some { value } => value,
+        Option.None => fail .Corrupt,
+    }
+}
+
+priv fn ss_req_str(v: std.json.Value, key: str) -> str fails { CliError } {
+    match ss_field(v, key)? {
+        .Str { value } => value,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn ss_req_bool(v: std.json.Value, key: str) -> bool fails { CliError } {
+    match ss_field(v, key)? {
+        .Bool { value } => value,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn ss_req_u64(v: std.json.Value, key: str) -> u64 fails { CliError } {
+    match ss_field(v, key)? {
+        .Number { value } => try { hx_parse_u64(value.text)? } catch { _ => fail .Corrupt },
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn ss_decode(raw: [u8]) -> VaultSettings fails { CliError } {
+    let v: std.json.Value = try {
+        std.json.decode_value_bytes(raw, SS_MAX_JSON_DEPTH)?
+    } catch {
+        _ => fail .Corrupt
+    }
+    ss_check_obj(v)?
+    let magic: str = ss_req_str(v, "magic")?
+    if magic != SS_MAGIC { fail .Corrupt }
+    let version: u64 = ss_req_u64(v, "version")?
+    if version != SS_VERSION { fail .Corrupt }
+    let auto_lock: u64 = ss_req_u64(v, "auto_lock_mins")?
+    let clip: u64 = ss_req_u64(v, "clear_clipboard_secs")?
+    let theme: u64 = ss_req_u64(v, "theme")?
+    if auto_lock > SS_MAX_AUTO_LOCK_MINS.to_u64() { fail .Corrupt }
+    if clip > SS_MAX_CLIPBOARD_SECS.to_u64() { fail .Corrupt }
+    if theme > SS_THEME_LIGHT.to_u64() { fail .Corrupt }
+    let s = VaultSettings {
+        auto_lock_mins: auto_lock.to_u32(),
+        lock_on_sleep: ss_req_bool(v, "lock_on_sleep")?,
+        lock_on_screen_lock: ss_req_bool(v, "lock_on_screen_lock")?,
+        clear_clipboard_secs: clip.to_u32(),
+        theme: theme.to_u8(),
+        blind_node_enabled: ss_req_bool(v, "blind_node_enabled")?,
+        lan_discovery: ss_req_bool(v, "lan_discovery")?,
+        relay_url: ss_req_str(v, "relay_url")?,
+    }
+    if !ss_validate(s) { fail .Corrupt }
+    s
+}
+
+/// Loads `settings.dbv` from `vault_dir`, returning `ss_default()` when missing.
+/// Fails with `CliError.Corrupt` on invalid JSON, wrong magic/version, oversize
+/// (> 16 KiB), or out-of-bounds values.
+pub fn ss_load(vault_dir: str) -> VaultSettings needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let path: str = hx_join_path(sh.root, SS_FILE)
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(path, SS_MAX_BYTES)? }
+    } catch {
+        err => if err == CliError.NotFound { Option.None } else { fail err }
+    }
+    let Option.Some { value: raw } = raw_opt else {
+        return ss_default()
+    }
+    ss_decode(raw.view_of())?
+}
+
+/// Validates and atomically writes `settings.dbv` (mode `0o600`) under the
+/// exclusive vault lock `<vault>/.lock`.
+pub fn ss_save(vault_dir: str, s: VaultSettings) needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    if !ss_validate(s) { fail .Usage }
+    let encoded: Vec<u8> = ss_encode(s)
+    let lock_fd = bt_lock_file(hx_join_path(sh.root, VO_LOCK_FILE))?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        bt_write_file_atomic_replace(hx_join_path(sh.root, SS_FILE), encoded.view_of())?
+    }
+    vo_unlock_vault(move lock_fd)?
+}

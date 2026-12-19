@@ -209,27 +209,26 @@ priv fn to_is_builtin(id: str) -> bool {
 pub fn to_list(vault_dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u: UnlockedVault = io_unlock_env(sh, Option.None)?
-    defer vo_wipe_unlocked(mut u)
-    let custom = to_load_custom(u, to_templates_path(sh))?
-    let builtins = db_vault.tpl_builtins()
-    let out: str = ""
-    let i: u64 = 0u64
-    while i < builtins.len() {
-        let t = builtins[i]
-        let tid: str = hx_sanitize_display(t.id)
-        let tname: str = hx_sanitize_display(t.name)
-        let nf: u64 = t.fields.len()
-        out.push("$tid\t$tname\tbuiltin\t$nf\n")
-        i += 1u64
+    let sess = LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: std.bytes.Bytes.new() }
+    defer la_wipe(mut sess)
+    let path: str = to_templates_path(sh)
+    let has_file: bool = bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. }
+    let all: Vec<db_vault.Template> = if has_file {
+        let custom = to_load_custom(sess.unlocked, path)?
+        let merged = db_vault.tpl_builtins()
+        for j in 0u64..custom.len() { merged.push(custom[j].clone()) }
+        merged
+    } else {
+        la_list_templates(sess)
     }
-    let j: u64 = 0u64
-    while j < custom.len() {
-        let t = custom[j]
+    let out: str = ""
+    for i in 0u64..all.len() {
+        let t = all[i]
         let tid: str = hx_sanitize_display(t.id)
         let tname: str = hx_sanitize_display(t.name)
+        let kind: str = if t.is_builtin { "builtin" } else { "custom" }
         let nf: u64 = t.fields.len()
-        out.push("$tid\t$tname\tcustom\t$nf\n")
-        j += 1u64
+        out.push("$tid\t$tname\t$kind\t$nf\n")
     }
     hx_write_out(out)?
 }

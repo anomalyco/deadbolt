@@ -1,0 +1,302 @@
+/// Tests for WebAuthn/FIDO2 ES256 passkey core (`passkey.blood`, prefix `pk_`)
+/// and `db_crypto` P-256 / SHA-256 wrapper (`p256.blood`).
+namespace db_vault;
+
+priv fn pk_t_rand64(seed_byte: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..64 {
+        out[i] = ((seed_byte.to_u64() + i * 17u64) & 0xffu64).to_u8()
+    }
+    out[0] = if seed_byte == 0u8 { 1u8 } else { seed_byte }
+    out
+}
+
+priv fn pk_t_flip(src: Vec<u8>, idx: u64) -> Vec<u8> {
+    let out: Vec<u8> = src.clone()
+    out[idx] = out[idx] ^ 0x01u8
+    out
+}
+
+priv fn pk_t_decode_err(bytes: [u8]) -> bool {
+    try {
+        let rec = pk_decode_record(bytes)?
+        pk_wipe_record(mut rec)
+        false
+    } catch {
+        e => e == PasskeyErr.Corrupt
+    }
+}
+
+test "pk_create_sign_verify_and_tamper" {
+    let rand64 = pk_t_rand64(0x2au8)
+    let uid: [u8; 4] = [0x01u8, 0x02u8, 0x03u8, 0x04u8]
+    let (rec, reg_auth) = pk_create(
+        "github.com",
+        "GitHub",
+        uid,
+        "octocat",
+        "The Octocat",
+        1_700_000_000u64,
+        rand64,
+    )?
+    defer pk_wipe_record(mut rec)
+
+    assert rec.sign_count == 0u32
+    assert rec.pub_key[0] == 0x04u8
+    assert db_crypto.p256_scalar_valid(rec.priv_key)
+    assert db_crypto.ct_eq(rec.cred_id, rand64[32..64])
+    // 32 rpIdHash + 1 flags + 4 signCount + 16 aaguid + 2 credIdLen + 32 credId + 77 cose = 164
+    assert reg_auth.len() == 164u64
+    let rp_raw = std.bytes.of_str("github.com")
+    let expected_rp = db_crypto.sha256_hash(rp_raw.view_of())
+    assert db_crypto.ct_eq(reg_auth[0..32], expected_rp)
+    assert reg_auth[32] == 0x45u8
+    assert reg_auth[53] == 0x00u8 && reg_auth[54] == 0x20u8
+    assert db_crypto.ct_eq(reg_auth[55..87], rec.cred_id)
+
+    let cd: [u8] = b"{\"type\":\"webauthn.get\",\"challenge\":\"abc\",\"origin\":\"https://github.com\"}"
+    let (auth1, sig1) = pk_sign_assertion(mut rec, cd, true)?
+    assert rec.sign_count == 1u32
+    assert auth1.len() == 37u64
+    assert db_crypto.ct_eq(auth1[0..32], expected_rp)
+    assert auth1[32] == 0x05u8
+    assert auth1[33] == 0u8 && auth1[34] == 0u8 && auth1[35] == 0u8 && auth1[36] == 1u8
+    assert pk_verify_assertion(rec.pub_key, auth1.view_of(), cd, sig1.view_of())
+
+    // Second assertion with UV=false and backup flags enabled increments sign_count monotonically.
+    rec.backup_eligible = true
+    rec.backup_state = true
+    let (auth2, sig2) = pk_sign_assertion(mut rec, cd, false)?
+    assert rec.sign_count == 2u32
+    assert auth2[32] == 0x19u8
+    assert auth2[36] == 2u8
+    assert pk_verify_assertion(rec.pub_key, auth2.view_of(), cd, sig2.view_of())
+
+    // Tampered client_data, auth_data, signature, and wrong key must all be rejected.
+    let bad_cd: Vec<u8> = pk_t_flip(std.bytes.of_str("{\"type\":\"webauthn.get\",\"challenge\":\"abc\",\"origin\":\"https://github.com\"}"), 10u64)
+    assert !pk_verify_assertion(rec.pub_key, auth1.view_of(), bad_cd.view_of(), sig1.view_of())
+    let bad_auth: Vec<u8> = pk_t_flip(auth1.clone(), 32u64)
+    assert !pk_verify_assertion(rec.pub_key, bad_auth.view_of(), cd, sig1.view_of())
+    let bad_sig: Vec<u8> = pk_t_flip(sig1.clone(), sig1.len() - 1u64)
+    assert !pk_verify_assertion(rec.pub_key, auth1.view_of(), cd, bad_sig.view_of())
+    assert !pk_verify_assertion(rec.pub_key, auth1[0..36], cd, sig1.view_of())
+    let bad_pk: [u8; 65] = rec.pub_key
+    bad_pk[0] = 0x02u8
+    assert !pk_verify_assertion(bad_pk, auth1.view_of(), cd, sig1.view_of())
+    let (other, _oa) = pk_create("github.com", "GitHub", uid, "other", "Other", 1u64, pk_t_rand64(0x99u8))?
+    defer pk_wipe_record(mut other)
+    assert !pk_verify_assertion(other.pub_key, auth1.view_of(), cd, sig1.view_of())
+}
+
+test "pk_scalar_fallback_and_counter_overflow" {
+    // All-zero first 32 bytes is an invalid P-256 scalar; pk_create must derive via SHA-256 counter.
+    let rand_zero: [u8; 64] = [0u8; 64]
+    rand_zero[32] = 0x77u8
+    let (rec, _auth) = pk_create("example.com", "Example", b"u1", "alice", "Alice", 42u64, rand_zero)?
+    defer pk_wipe_record(mut rec)
+    assert db_crypto.p256_scalar_valid(rec.priv_key)
+    let expected_pk = db_crypto.p256_public_key(rec.priv_key)
+    assert db_crypto.ct_eq(rec.pub_key, expected_pk)
+    let zero32: [u8; 32] = [0u8; 32]
+    assert !db_crypto.p256_scalar_valid(zero32)
+    let ff32: [u8; 32] = [0xffu8; 32]
+    assert !db_crypto.p256_scalar_valid(ff32)
+
+    // Counter overflow at u32::MAX fails with CounterOverflow.
+    rec.sign_count = 0xffff_ffffu32
+    let overflowed: bool = try {
+        let _ = pk_sign_assertion(mut rec, b"{}", true)?
+        false
+    } catch {
+        e => e == PasskeyErr.CounterOverflow
+    }
+    assert overflowed
+    assert rec.sign_count == 0xffff_ffffu32
+
+    // Invalid inputs rejected.
+    let bad_rp: bool = try {
+        let _ = pk_create("Example.com", "Ex", b"u1", "a", "A", 1u64, rand_zero)?
+        false
+    } catch {
+        e => e == PasskeyErr.InvalidInput
+    }
+    assert bad_rp
+    let empty_uid: bool = try {
+        let _ = pk_create("example.com", "Ex", b"", "a", "A", 1u64, rand_zero)?
+        false
+    } catch {
+        e => e == PasskeyErr.InvalidInput
+    }
+    assert empty_uid
+
+    // Wipe zeroes priv_key.
+    pk_wipe_record(mut rec)
+    assert db_crypto.ct_eq(rec.priv_key, zero32)
+}
+
+test "pk_record_roundtrip_and_corruption" {
+    let (rec, _auth) = pk_create(
+        "app.example.org",
+        "Example App",
+        b"user-42",
+        "kit@example.org",
+        "Kit",
+        1_750_000_123u64,
+        pk_t_rand64(0x51u8),
+    )?
+    defer pk_wipe_record(mut rec)
+    rec.sign_count = 19u32
+    rec.backup_eligible = true
+    let wire: Vec<u8> = pk_encode_record(rec)
+    assert wire[0] == 0x44u8 && wire[1] == 0x42u8 && wire[2] == 0x50u8 && wire[3] == 0x4bu8
+    assert wire[4] == 1u8
+    let dec = pk_decode_record(wire.view_of())?
+    defer pk_wipe_record(mut dec)
+    assert db_crypto.ct_eq(dec.cred_id, rec.cred_id)
+    assert dec.rp_id == "app.example.org"
+    assert dec.rp_name == "Example App"
+    assert db_crypto.ct_eq(dec.user_id.view_of(), b"user-42")
+    assert dec.user_name == "kit@example.org"
+    assert dec.user_display == "Kit"
+    assert db_crypto.ct_eq(dec.priv_key, rec.priv_key)
+    assert db_crypto.ct_eq(dec.pub_key, rec.pub_key)
+    assert dec.sign_count == 19u32
+    assert dec.backup_eligible
+    assert !dec.backup_state
+    assert dec.created_at == 1_750_000_123u64
+
+    // Bad magic, bad version, truncated, trailing byte, invalid priv_key, invalid pub_key prefix.
+    let bad_magic = pk_t_flip(wire.clone(), 0u64)
+    assert pk_t_decode_err(bad_magic.view_of())
+    let bad_ver = pk_t_flip(wire.clone(), 4u64)
+    assert pk_t_decode_err(bad_ver.view_of())
+    assert pk_t_decode_err(wire[0..wire.len() - 1u64])
+    let trailing: Vec<u8> = wire.clone()
+    trailing.push(0u8)
+    assert pk_t_decode_err(trailing.view_of())
+
+    let zero_priv = PasskeyRecord {
+        cred_id: rec.cred_id,
+        rp_id: "example.org",
+        rp_name: "Ex",
+        user_id: std.bytes.of_str("u"),
+        user_name: "u",
+        user_display: "U",
+        priv_key: [0u8; 32],
+        pub_key: rec.pub_key,
+        sign_count: 0u32,
+        created_at: 0u64,
+        backup_eligible: false,
+        backup_state: false,
+    }
+    let zp_wire = pk_encode_record(zero_priv)
+    assert pk_t_decode_err(zp_wire.view_of())
+    zero_priv.priv_key = rec.priv_key
+    zero_priv.pub_key[0] = 0x03u8
+    let bad_pk_wire = pk_encode_record(zero_priv)
+    assert pk_t_decode_err(bad_pk_wire.view_of())
+    pk_wipe_record(mut zero_priv)
+}
+
+test "pk_rp_id_matches_origin_strict" {
+    // Valid matches.
+    assert pk_rp_id_matches_origin("github.com", "https://github.com")
+    assert pk_rp_id_matches_origin("github.com", "https://github.com:8443")
+    assert pk_rp_id_matches_origin("github.com", "https://gist.github.com")
+    assert pk_rp_id_matches_origin("github.com", "https://a.b.github.com:443")
+    assert pk_rp_id_matches_origin("localhost", "http://localhost")
+    assert pk_rp_id_matches_origin("localhost", "http://localhost:3000")
+    assert pk_rp_id_matches_origin("localhost", "https://localhost:8443")
+
+    // Rejections: suffix spoof, http non-localhost, IP, trailing dot, uppercase, scheme/path, port.
+    assert !pk_rp_id_matches_origin("github.com", "https://evilgithub.com")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com.evil.com")
+    assert !pk_rp_id_matches_origin("github.com", "http://github.com")
+    assert !pk_rp_id_matches_origin("127.0.0.1", "http://127.0.0.1")
+    assert !pk_rp_id_matches_origin("127.0.0.1", "http://127.0.0.1:8080")
+    assert !pk_rp_id_matches_origin("127.0.0.1", "https://127.0.0.1")
+    assert !pk_rp_id_matches_origin("localhost", "http://127.0.0.1")
+    assert !pk_rp_id_matches_origin("localhost", "http://sub.localhost")
+    assert !pk_rp_id_matches_origin("github.com.", "https://github.com")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com.")
+    assert !pk_rp_id_matches_origin("GitHub.com", "https://github.com")
+    assert !pk_rp_id_matches_origin("github.com", "https://GitHub.com")
+    assert !pk_rp_id_matches_origin("https://github.com", "https://github.com")
+    assert !pk_rp_id_matches_origin("github.com/a", "https://github.com")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com/")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com/login")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com:")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com:0")
+    assert !pk_rp_id_matches_origin("github.com", "https://github.com:65536")
+    assert !pk_rp_id_matches_origin("github.com", "https://user@github.com")
+    assert !pk_rp_id_matches_origin("github.com", "https://.github.com")
+    assert !pk_rp_id_matches_origin("", "https://github.com")
+}
+
+test "pk_cose_key_es256_canonical_bytes" {
+    let pub_key: [u8; 65] = [0u8; 65]
+    pub_key[0] = 0x04u8
+    for i: u64 in 0..32 {
+        pub_key[1u64 + i] = (0x10u64 + i).to_u8()
+        pub_key[33u64 + i] = (0x80u64 + i).to_u8()
+    }
+    let cose: Vec<u8> = pk_cose_key_es256(pub_key)?
+    assert cose.len() == 77u64
+    let hdr: [u8; 10] = [0xa5u8, 0x01u8, 0x02u8, 0x03u8, 0x26u8, 0x20u8, 0x01u8, 0x21u8, 0x58u8, 0x20u8]
+    assert db_crypto.ct_eq(cose[0..10], hdr)
+    assert db_crypto.ct_eq(cose[10..42], pub_key[1..33])
+    assert cose[42] == 0x22u8 && cose[43] == 0x58u8 && cose[44] == 0x20u8
+    assert db_crypto.ct_eq(cose[45..77], pub_key[33..65])
+
+    pub_key[0] = 0x02u8
+    let bad: bool = try {
+        let _ = pk_cose_key_es256(pub_key)?
+        false
+    } catch {
+        e => e == PasskeyErr.InvalidKey
+    }
+    assert bad
+}
+
+test "pk_p256_wrapper_direct_and_invalid_key" {
+    let abc_hash: [u8; 32] = db_crypto.sha256_hash(b"abc")
+    let want: [u8; 32] = [
+        0xbau8, 0x78u8, 0x16u8, 0xbfu8, 0x8fu8, 0x01u8, 0xcfu8, 0xeau8,
+        0x41u8, 0x41u8, 0x40u8, 0xdeu8, 0x5du8, 0xaeu8, 0x22u8, 0x23u8,
+        0xb0u8, 0x03u8, 0x61u8, 0xa3u8, 0x96u8, 0x17u8, 0x7au8, 0x9cu8,
+        0xb4u8, 0x10u8, 0xffu8, 0x61u8, 0xf2u8, 0x00u8, 0x15u8, 0xadu8,
+    ]
+    assert db_crypto.ct_eq(abc_hash, want)
+    let d: [u8; 32] = [0u8; 32]
+    d[31] = 7u8
+    assert db_crypto.p256_scalar_valid(d)
+    let pk: [u8; 65] = db_crypto.p256_public_key(d)
+    let sig: Vec<u8> = db_crypto.p256_sign_digest(d, abc_hash)
+    assert db_crypto.p256_verify_digest(pk, abc_hash, sig.view_of())
+    let bad_d = abc_hash
+    bad_d[0] = bad_d[0] ^ 1u8
+    assert !db_crypto.p256_verify_digest(pk, bad_d, sig.view_of())
+
+    let bad_rec = PasskeyRecord {
+        cred_id: [0u8; 32],
+        rp_id: "example.com",
+        rp_name: "Ex",
+        user_id: std.bytes.of_str("u"),
+        user_name: "u",
+        user_display: "U",
+        priv_key: [0u8; 32],
+        pub_key: pk,
+        sign_count: 0u32,
+        created_at: 0u64,
+        backup_eligible: false,
+        backup_state: false,
+    }
+    let rejected: bool = try {
+        let _ = pk_sign_assertion(mut bad_rec, b"{}", false)?
+        false
+    } catch {
+        e => e == PasskeyErr.InvalidKey
+    }
+    assert rejected
+    assert bad_rec.sign_count == 0u32
+}

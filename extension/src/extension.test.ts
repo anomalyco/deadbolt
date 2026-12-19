@@ -78,7 +78,7 @@ describe("deadbolt.wasm module & manifest", () => {
       { initialCap: 8 },
     );
     expect(tpls.ok).toBe(true);
-    expect(tpls.templates.length).toBe(4);
+    expect(tpls.templates.length).toBe(14);
 
     const unk = wasm.call({ op: "does_not_exist" });
     expect(unk.ok).toBe(false);
@@ -86,7 +86,7 @@ describe("deadbolt.wasm module & manifest", () => {
 });
 
 describe("stateless crypto & protocol ops", () => {
-  test("templates_list returns all 4 built-in templates", () => {
+  test("templates_list returns all 14 built-in templates", () => {
     const res = wasm.call<
       WasmResponse & { templates: Array<{ id: string; name: string; fields: unknown[] }> }
     >({ op: "templates_list" });
@@ -96,6 +96,16 @@ describe("stateless crypto & protocol ops", () => {
       "credit_card",
       "api_credential",
       "ssh_key",
+      "secure_note",
+      "identity",
+      "passkey",
+      "database",
+      "wifi",
+      "document",
+      "passport",
+      "bank_account",
+      "software_license",
+      "server",
     ]);
     for (const t of res.templates) {
       expect(t.name.length).toBeGreaterThan(0);
@@ -1512,5 +1522,268 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(client.getLastError()).toBe("forward boom");
     expect(errLogs.some((l) => l.includes("forward boom"))).toBe(true);
+  });
+});
+describe("health_check, import_parse, send, and passkey ops via WASM", () => {
+  const toB64url = (text: string): string => {
+    const bytes = new TextEncoder().encode(text);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  };
+
+  test("health_check analyzes unlocked snapshot without echoing plaintext passwords", () => {
+    const randHex = Array.from({ length: 288 }, (_, i) =>
+      ((i * 19 + 5) & 0xff).toString(16).padStart(2, "0"),
+    ).join("");
+    const init = wasm.call<WasmResponse & { secret_key: string; state_blob: string }>({
+      op: "vault_init",
+      password: "master-password",
+      rand_hex: randHex,
+      fast_kdf: true,
+    });
+    expect(init.ok).toBe(true);
+
+    const a1 = wasm.call<WasmResponse & { state_blob: string }>({
+      op: "vault_add",
+      password: "master-password",
+      secret_key: init.secret_key,
+      state_blob: init.state_blob,
+      item_id_hex: "11".repeat(16),
+      nonce_hex: "c1".repeat(24),
+      title: "Weak1",
+      password_val: "password",
+      now_ms: 1_700_000_000_000,
+    });
+    expect(a1.ok).toBe(true);
+
+    const a2 = wasm.call<WasmResponse & { state_blob: string }>({
+      op: "vault_add",
+      password: "master-password",
+      secret_key: init.secret_key,
+      state_blob: a1.state_blob,
+      item_id_hex: "22".repeat(16),
+      nonce_hex: "c2".repeat(24),
+      title: "Weak2",
+      password_val: "password",
+      now_ms: 1_700_000_000_000,
+    });
+    expect(a2.ok).toBe(true);
+
+    const rep = wasm.call<
+      WasmResponse & {
+        score: number;
+        total_items: number;
+        weak_count: number;
+        reused_count: number;
+        common_count: number;
+        old_count: number;
+        missing_2fa_count: number;
+        expiring_count: number;
+        findings: Array<{ id_hex: string; title: string; kind: string; severity: string; detail: string; entropy_bits: number }>;
+      }
+    >({
+      op: "health_check",
+      password: "master-password",
+      secret_key: init.secret_key,
+      state_blob: a2.state_blob,
+      now_secs: 1_700_000_100,
+      salt_hex: "7e".repeat(32),
+    });
+    expect(rep.ok).toBe(true);
+    expect(rep.total_items).toBe(2);
+    expect(rep.common_count).toBe(2);
+    expect(rep.reused_count).toBe(2);
+    expect(rep.missing_2fa_count).toBe(2);
+    expect(rep.old_count).toBe(0);
+    expect(rep.expiring_count).toBe(0);
+    expect(rep.score).toBeLessThan(100);
+    expect(rep.findings.some((f) => f.kind === "common_password" && f.severity === "critical")).toBe(true);
+    expect(JSON.stringify(rep)).not.toContain("\"password\"");
+    expect(JSON.stringify(rep)).not.toContain("master-password");
+  });
+
+  test("import_parse detects Chrome CSV and rejects invalid format", () => {
+    const csv = "name,url,username,password,note\nExample,https://example.com,bob,s3cr3t!,hi\n";
+    const res = wasm.call<
+      WasmResponse & {
+        format: string;
+        count: number;
+        skipped: number;
+        items: Array<{ title: string; template: string; username: string; password: string; url: string; notes: string; totp: string; tags: string[] }>;
+      }
+    >({ op: "import_parse", data_utf8: csv });
+    expect(res.ok).toBe(true);
+    expect(res.format).toBe("chrome_csv");
+    expect(res.count).toBe(1);
+    expect(res.skipped).toBe(0);
+    expect(res.items[0]).toEqual({
+      title: "Example",
+      template: "login",
+      username: "bob",
+      password: "s3cr3t!",
+      url: "https://example.com",
+      notes: "hi",
+      totp: "",
+      tags: [],
+    });
+
+    expect(wasm.call<WasmResponse>({ op: "import_parse", data_utf8: csv, format: "unknown" }).ok).toBe(false);
+    expect(wasm.call<WasmResponse>({ op: "import_parse", data_utf8: "   " }).ok).toBe(false);
+  });
+
+  test("send_seal, send_parse_link, and send_open round-trip and enforce checks", () => {
+    const bodyB64 = toB64url("top secret payload");
+    const fragKey = "51".repeat(32);
+    const idHex = "62".repeat(16);
+    const sealed = wasm.call<WasmResponse & { link: string; envelope_b64url: string }>({
+      op: "send_seal",
+      base_url: "https://send.example",
+      name: "secret.txt",
+      body_b64url: bodyB64,
+      max_views: 2,
+      expires_at: 5000,
+      passphrase: "kdf-phrase",
+      frag_key_hex: fragKey,
+      id_hex: idHex,
+      salt_hex: "73".repeat(16),
+      nonce_hex: "84".repeat(24),
+      fast_kdf: true,
+    });
+    expect(sealed.ok).toBe(true);
+    expect(sealed.link.startsWith(`https://send.example/s/${idHex}#`)).toBe(true);
+
+    const parsed = wasm.call<WasmResponse & { id_hex: string; frag_key_hex: string }>({
+      op: "send_parse_link",
+      link: sealed.link,
+    });
+    expect(parsed).toEqual({ ok: true, id_hex: idHex, frag_key_hex: fragKey });
+
+    const opened = wasm.call<WasmResponse & { name: string; body_b64url: string }>({
+      op: "send_open",
+      link: sealed.link,
+      envelope_b64url: sealed.envelope_b64url,
+      passphrase: "kdf-phrase",
+      now_secs: 4000,
+      fast_kdf: true,
+    });
+    expect(opened).toEqual({ ok: true, name: "secret.txt", body_b64url: bodyB64 });
+
+    expect(
+      wasm.call<WasmResponse>({
+        op: "send_open",
+        link: sealed.link,
+        envelope_b64url: sealed.envelope_b64url,
+        passphrase: "wrong",
+        now_secs: 4000,
+        fast_kdf: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      wasm.call<WasmResponse>({
+        op: "send_open",
+        link: sealed.link,
+        envelope_b64url: sealed.envelope_b64url,
+        passphrase: "kdf-phrase",
+        now_secs: 5000,
+        fast_kdf: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      wasm.call<WasmResponse>({
+        op: "send_open",
+        link: sealed.link.replace(idHex, "ff".repeat(16)),
+        envelope_b64url: sealed.envelope_b64url,
+        passphrase: "kdf-phrase",
+        now_secs: 4000,
+        fast_kdf: true,
+      }).ok,
+    ).toBe(false);
+  });
+
+  test("passkey_create, passkey_sign, passkey_verify, and passkey_rp_matches", () => {
+    const created = wasm.call<
+      WasmResponse & { cred_id_hex: string; record_b64url: string; auth_data_hex: string; pub_key_hex: string }
+    >({
+      op: "passkey_create",
+      rp_id: "example.com",
+      rp_name: "Example",
+      user_id_hex: "0a0b0c0d",
+      user_name: "alice",
+      user_display: "Alice",
+      now_secs: 1_700_000_000,
+      rand64_hex: "37".repeat(64),
+    });
+    expect(created.ok).toBe(true);
+    expect(created.cred_id_hex).toMatch(/^[0-9a-f]{64}$/);
+    expect(created.pub_key_hex).toMatch(/^04[0-9a-f]{128}$/);
+    expect(created.auth_data_hex.length).toBe(164 * 2);
+
+    const cdHex = bytesToHex(
+      new TextEncoder().encode(JSON.stringify({ type: "webauthn.get", challenge: "xyz", origin: "https://sub.example.com" })),
+    );
+    const s1 = wasm.call<
+      WasmResponse & { record_b64url: string; auth_data_hex: string; sig_hex: string; sign_count: number }
+    >({
+      op: "passkey_sign",
+      record_b64url: created.record_b64url,
+      origin: "https://sub.example.com",
+      client_data_json_hex: cdHex,
+      user_verified: true,
+    });
+    expect(s1.ok).toBe(true);
+    expect(s1.sign_count).toBe(1);
+
+    const s2 = wasm.call<WasmResponse & { sign_count: number }>({
+      op: "passkey_sign",
+      record_b64url: s1.record_b64url,
+      origin: "https://example.com",
+      client_data_json_hex: cdHex,
+      user_verified: false,
+    });
+    expect(s2.ok).toBe(true);
+    expect(s2.sign_count).toBe(2);
+
+    expect(
+      wasm.call<WasmResponse & { valid: boolean }>({
+        op: "passkey_verify",
+        pub_key_hex: created.pub_key_hex,
+        auth_data_hex: s1.auth_data_hex,
+        client_data_json_hex: cdHex,
+        sig_hex: s1.sig_hex,
+      }),
+    ).toEqual({ ok: true, valid: true });
+    expect(
+      wasm.call<WasmResponse & { valid: boolean }>({
+        op: "passkey_verify",
+        pub_key_hex: created.pub_key_hex,
+        auth_data_hex: s1.auth_data_hex,
+        client_data_json_hex: "00",
+        sig_hex: s1.sig_hex,
+      }),
+    ).toEqual({ ok: true, valid: false });
+    expect(
+      wasm.call<WasmResponse>({
+        op: "passkey_sign",
+        record_b64url: created.record_b64url,
+        origin: "https://evil.example.net",
+        client_data_json_hex: cdHex,
+        user_verified: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      wasm.call<WasmResponse & { matches: boolean }>({
+        op: "passkey_rp_matches",
+        rp_id: "example.com",
+        origin: "https://app.example.com",
+      }),
+    ).toEqual({ ok: true, matches: true });
+    expect(
+      wasm.call<WasmResponse & { matches: boolean }>({
+        op: "passkey_rp_matches",
+        rp_id: "example.com",
+        origin: "http://example.com",
+      }),
+    ).toEqual({ ok: true, matches: false });
   });
 });

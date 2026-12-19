@@ -22,6 +22,11 @@ if [[ -d "$ROOT/apps/deadbolt-ui/fonts" ]]; then
   mkdir -p "$OUT/Contents/Resources/Fonts"
   cp "$ROOT/apps/deadbolt-ui/fonts/"*.ttf "$ROOT/apps/deadbolt-ui/fonts/"*-LICENSE.txt "$OUT/Contents/Resources/Fonts/"
 fi
+if [[ -f "$ROOT/.build/deadbolt-enclave" ]]; then
+  mkdir -p "$OUT/Contents/Helpers"
+  cp "$ROOT/.build/deadbolt-enclave" "$OUT/Contents/Helpers/deadbolt-enclave"
+  chmod +x "$OUT/Contents/Helpers/deadbolt-enclave"
+fi
 
 cat > "$OUT/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -10,9 +10,17 @@ class_name = "RelayRoomDO"
 name = "BLIND_DO"
 class_name = "BlindRouteDO"
 
+[[durable_objects.bindings]]
+name = "SEND_DO"
+class_name = "SendDO"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RelayRoomDO", "BlindRouteDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SendDO"]
 
 # Optional: without this bucket, BlindRouteDO rejects objects larger than 64 KiB.
 [[r2_buckets]]

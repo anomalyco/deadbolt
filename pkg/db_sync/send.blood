@@ -1,0 +1,342 @@
+/// Zero-knowledge Deadbolt Send links and CMT-4 sealed envelopes (prefix `snd_`).
+/// The fragment key lives exclusively in the URL `#fragment` and is never sent to servers.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+namespace db_sync;
+
+/// Maximum unencrypted Send body length in bytes (1 MiB).
+pub const SND_MAX_BODY_BYTES: u64 = 1_048_576u64
+/// Maximum allowed Send TTL in seconds (30 days).
+pub const SND_MAX_TTL_SECS: u64 = 2_592_000u64
+
+priv const SND_MAGIC_0: u8 = 0x44u8 // 'D'
+priv const SND_MAGIC_1: u8 = 0x42u8 // 'B'
+priv const SND_MAGIC_2: u8 = 0x53u8 // 'S'
+priv const SND_MAGIC_3: u8 = 0x44u8 // 'D'
+priv const SND_VERSION: u8 = 1u8
+priv const SND_KEY_DOMAIN: str = "deadbolt.v1.send-key"
+priv const SND_MAX_NAME_BYTES: u64 = 1024u64
+priv const SND_ENV_HDR_LEN: u64 = 78u64
+priv const SND_HEX_ID_LEN: u64 = 32u64
+priv const SND_B64_KEY_LEN: u64 = 43u64
+priv const SND_MIN_LINK_LEN: u64 = 79u64
+priv const SND_MAX_CT_BYTES: u64 = 4u64 + SND_MAX_NAME_BYTES + SND_MAX_BODY_BYTES + db_crypto.CMT_OVERHEAD_LEN
+
+/// Errors returned by Deadbolt Send link and envelope operations.
+@derive(Copy, Eq, Show)
+pub enum SendErr {
+    InvalidInput,
+    TooLarge,
+    Expired,
+    InvalidLink,
+    AuthFailed,
+    Corrupt,
+}
+
+/// Metadata accompanying a Send payload prior to sealing.
+pub struct SendMeta {
+    id: [u8; 16],
+    max_views: u32,
+    expires_at: u64,
+    has_passphrase: bool,
+    name: str,
+}
+
+/// Blinded Send envelope stored server-side and authenticated via CMT-4 AAD.
+pub struct SendEnvelope {
+    id: [u8; 16],
+    max_views: u32,
+    expires_at: u64,
+    has_passphrase: bool,
+    salt: [u8; 16],
+    nonce: [u8; 24],
+    ct: Vec<u8>,
+}
+
+priv fn snd_hex_ch(nibble: u8) -> u8 {
+    let x: u8 = nibble & 0x0fu8
+    if x < 10u8 { 48u8 + x } else { 87u8 + x }
+}
+
+priv fn snd_hex_val(c: u8) -> u8 fails { SendErr } {
+    if c >= 48u8 && c <= 57u8 { return c - 48u8 }
+    if c >= 97u8 && c <= 102u8 { return c - 87u8 }
+    if c >= 65u8 && c <= 70u8 { return c - 55u8 }
+    fail .InvalidLink
+}
+
+priv fn snd_encode_hex16(id: [u8; 16]) -> str {
+    let out: str = ""
+    for i: u64 in 0..16 {
+        let b: u8 = id[i]
+        out.push_byte(snd_hex_ch(b >> 4u8) & 127u8)
+        out.push_byte(snd_hex_ch(b) & 127u8)
+    }
+    out
+}
+
+priv fn snd_decode_hex16(s: str, start: u64) -> [u8; 16] fails { SendErr } {
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 {
+        let hi: u8 = snd_hex_val(s.byte(start + i * 2u64))?
+        let lo: u8 = snd_hex_val(s.byte(start + i * 2u64 + 1u64))?
+        out[i] = (hi << 4u8) | lo
+    }
+    out
+}
+
+priv fn snd_copy_16(src: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = src[at + i] }
+    out
+}
+
+priv fn snd_copy_24(src: [u8], at: u64) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..24 { out[i] = src[at + i] }
+    out
+}
+
+priv fn snd_build_aad(
+    id: [u8; 16],
+    max_views: u32,
+    expires_at: u64,
+    has_passphrase: bool,
+    salt: [u8; 16],
+) -> [u8; 45] {
+    let aad: [u8; 45] = [0u8; 45]
+    for i: u64 in 0..16 { aad[i] = id[i] }
+    for i: u64 in 0..4 {
+        aad[16u64 + i] = ((max_views >> (i * 8u64).to_u32()) & 0xffu32).to_u8()
+    }
+    std.bytes.store_u64_le_slice(mut aad, 20u64, expires_at)
+    aad[28] = if has_passphrase { 1u8 } else { 0u8 }
+    for i: u64 in 0..16 { aad[29u64 + i] = salt[i] }
+    aad
+}
+
+priv fn snd_kdf_params(fast_kdf: bool) -> db_crypto.Argon2Params {
+    if fast_kdf {
+        db_crypto.Argon2Params {
+            mem_kib: db_crypto.ARGON2_MIN_MEM_KIB,
+            time_cost: 1u32,
+            lanes: 1u32,
+        }
+    } else {
+        db_crypto.argon2_default()
+    }
+}
+
+priv fn snd_derive_key(
+    frag_key: [u8; 32],
+    passphrase_opt: Option<str>,
+    salt: [u8; 16],
+    fast_kdf: bool,
+) -> [u8; 32] fails { SendErr } {
+    match passphrase_opt {
+        Option.None => {
+            let mat: [u8; 33] = [0u8; 33]
+            defer db_crypto.wipe_bytes(mut mat)
+            for i: u64 in 0..32 { mat[1u64 + i] = frag_key[i] }
+            try { db_crypto.blake3_derive_key(SND_KEY_DOMAIN, mat)? } catch { _ => fail .Corrupt }
+        }
+        Option.Some { value: pw } => {
+            let pw_buf = std.bytes.Bytes.from_vec(std.bytes.of_str(pw))
+            defer pw_buf.zeroize()
+            let params = snd_kdf_params(fast_kdf)
+            let pw_vec: Vec<u8> = try {
+                db_crypto.argon2id_derive_checked(params, pw_buf.view_of(), salt, b"", b"", 32u64)?
+            } catch {
+                _ => fail .Corrupt
+            }
+            let pw_key = std.bytes.Bytes.from_vec(move pw_vec)
+            defer pw_key.zeroize()
+            let pv: [u8] = pw_key.view_of()
+            let mat: [u8; 65] = [0u8; 65]
+            defer db_crypto.wipe_bytes(mut mat)
+            mat[0] = 1u8
+            for i: u64 in 0..32 {
+                mat[1u64 + i] = frag_key[i]
+                mat[33u64 + i] = pv[i]
+            }
+            try { db_crypto.blake3_derive_key(SND_KEY_DOMAIN, mat)? } catch { _ => fail .Corrupt }
+        }
+    }
+}
+
+/// Formats a Send link `"${base_url}/s/${id_hex}#${base64url(frag_key)}"`.
+pub fn snd_encode_link(base_url: str, id: [u8; 16], frag_key: [u8; 32]) -> str {
+    let id_hex: str = snd_encode_hex16(id)
+    let key_b64: str = db_crypto.base64url_encode(frag_key)
+    let out: str = ""
+    out.push(base_url)
+    out.push("/s/")
+    out.push(id_hex)
+    out.push("#")
+    out.push(key_b64)
+    out
+}
+
+/// Strictly parses a Send link ending in `/s/<32-hex>#<43-b64url>`.
+pub fn snd_parse_link(link: str) -> ([u8; 16], [u8; 32]) fails { SendErr } {
+    let n: u64 = link.len()
+    if n < SND_MIN_LINK_LEN { fail .InvalidLink }
+    let hash_pos: u64 = n - SND_B64_KEY_LEN - 1u64
+    let id_start: u64 = hash_pos - SND_HEX_ID_LEN
+    let slash_pos: u64 = id_start - 3u64
+    if link.byte(slash_pos) != 47u8 || link.byte(slash_pos + 1u64) != 115u8
+        || link.byte(slash_pos + 2u64) != 47u8 || link.byte(hash_pos) != 35u8 {
+        fail .InvalidLink
+    }
+    let i: u64 = 0u64
+    while i < slash_pos {
+        let c: u8 = link.byte(i)
+        if c <= 32u8 || c == 35u8 || c == 63u8 || c == 127u8 { fail .InvalidLink }
+        i += 1u64
+    }
+    let id: [u8; 16] = snd_decode_hex16(link, id_start)?
+    let frag: str = ""
+    let j: u64 = hash_pos + 1u64
+    while j < n {
+        let c: u8 = link.byte(j)
+        if c >= 128u8 { fail .InvalidLink }
+        frag.push_byte(c & 127u8)
+        j += 1u64
+    }
+    let raw_vec: Vec<u8> = match db_crypto.base64url_decode(frag) {
+        Option.Some { value: v } => v,
+        Option.None => fail .InvalidLink,
+    }
+    let raw = std.bytes.Bytes.from_vec(move raw_vec)
+    defer raw.zeroize()
+    if raw.len() != 32u64 { fail .InvalidLink }
+    let rv: [u8] = raw.view_of()
+    let key: [u8; 32] = [0u8; 32]
+    for k: u64 in 0..32 { key[k] = rv[k] }
+    (id, key)
+}
+
+/// Seals `meta.name` and `body` under CMT-4 with key derived from `frag_key` and optional passphrase.
+pub fn snd_seal(
+    meta: SendMeta,
+    body: [u8],
+    passphrase_opt: Option<str>,
+    frag_key: [u8; 32],
+    salt: [u8; 16],
+    nonce: [u8; 24],
+    fast_kdf: bool,
+) -> SendEnvelope fails { SendErr } {
+    if body.len() > SND_MAX_BODY_BYTES || meta.name.len() > SND_MAX_NAME_BYTES { fail .TooLarge }
+    let has_pw: bool = passphrase_opt is Option.Some { .. }
+    if has_pw != meta.has_passphrase { fail .InvalidInput }
+    let key: [u8; 32] = snd_derive_key(frag_key, passphrase_opt, salt, fast_kdf)?
+    defer db_crypto.wipe_bytes(mut key)
+    let aad: [u8; 45] = snd_build_aad(meta.id, meta.max_views, meta.expires_at, meta.has_passphrase, salt)
+    let plain = std.bytes.Bytes.with_capacity(4u64 + meta.name.len() + body.len())
+    defer plain.zeroize()
+    plain.push_u32_le(meta.name.len().to_u32())
+    plain.push_str(meta.name)
+    plain.push_bytes(body)
+    let ct: Vec<u8> = try {
+        db_crypto.cmt_seal(key, nonce, aad, plain.view_of())?
+    } catch {
+        _ => fail .Corrupt
+    }
+    SendEnvelope {
+        id: meta.id,
+        max_views: meta.max_views,
+        expires_at: meta.expires_at,
+        has_passphrase: meta.has_passphrase,
+        salt: salt,
+        nonce: nonce,
+        ct: ct,
+    }
+}
+
+/// Opens a `SendEnvelope`, enforcing expiry and verifying CMT-4 authentication before returning `(name, body)`.
+pub fn snd_open(
+    env: SendEnvelope,
+    frag_key: [u8; 32],
+    passphrase_opt: Option<str>,
+    now_secs: u64,
+    fast_kdf: bool,
+) -> (str, Vec<u8>) fails { SendErr } {
+    if now_secs >= env.expires_at { fail .Expired }
+    if env.ct.len() > SND_MAX_CT_BYTES { fail .TooLarge }
+    let has_pw: bool = passphrase_opt is Option.Some { .. }
+    if has_pw != env.has_passphrase { fail .AuthFailed }
+    let key: [u8; 32] = snd_derive_key(frag_key, passphrase_opt, env.salt, fast_kdf)?
+    defer db_crypto.wipe_bytes(mut key)
+    let aad: [u8; 45] = snd_build_aad(env.id, env.max_views, env.expires_at, env.has_passphrase, env.salt)
+    let plain_vec: Vec<u8> = try {
+        db_crypto.cmt_open(key, env.nonce, aad, env.ct.view_of())?
+    } catch {
+        _ => fail .AuthFailed
+    }
+    let plain = std.bytes.Bytes.from_vec(move plain_vec)
+    defer plain.zeroize()
+    let pv: [u8] = plain.view_of()
+    if pv.len() < 4u64 { fail .Corrupt }
+    let name_len: u64 = std.bytes.load_u32_le(pv, 0u64).to_u64()
+    if name_len > SND_MAX_NAME_BYTES || 4u64 + name_len > pv.len() { fail .Corrupt }
+    let body_len: u64 = pv.len() - 4u64 - name_len
+    if body_len > SND_MAX_BODY_BYTES { fail .TooLarge }
+    let name: str = try {
+        std.text.from_utf8_slice(pv[4u64..4u64 + name_len])?
+    } catch {
+        _ => fail .Corrupt
+    }
+    let body: Vec<u8> = Vec.with_capacity(body_len)
+    body.push_bytes(pv[4u64 + name_len..pv.len()])
+    (name, body)
+}
+
+/// Encodes a `SendEnvelope` using magic `"DBSD"` v1 binary framing.
+pub fn snd_encode_envelope(env: SendEnvelope) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(SND_ENV_HDR_LEN + env.ct.len())
+    out.push_byte(SND_MAGIC_0)
+    out.push_byte(SND_MAGIC_1)
+    out.push_byte(SND_MAGIC_2)
+    out.push_byte(SND_MAGIC_3)
+    out.push_byte(SND_VERSION)
+    out.push_bytes(env.id)
+    out.push_u32_le(env.max_views)
+    out.push_u64_le(env.expires_at)
+    out.push_byte(if env.has_passphrase { 1u8 } else { 0u8 })
+    out.push_bytes(env.salt)
+    out.push_bytes(env.nonce)
+    out.push_u32_le(env.ct.len().to_u32())
+    out.push_bytes(env.ct.view_of())
+    out.into_vec()
+}
+
+/// Decodes and validates a `"DBSD"` v1 `SendEnvelope` (bounded, rejects trailing bytes).
+pub fn snd_decode_envelope(bytes: [u8]) -> SendEnvelope fails { SendErr } {
+    if bytes.len() < SND_ENV_HDR_LEN || bytes.len() > SND_ENV_HDR_LEN + SND_MAX_CT_BYTES {
+        fail .Corrupt
+    }
+    if bytes[0] != SND_MAGIC_0 || bytes[1] != SND_MAGIC_1 || bytes[2] != SND_MAGIC_2
+        || bytes[3] != SND_MAGIC_3 || bytes[4] != SND_VERSION {
+        fail .Corrupt
+    }
+    let id: [u8; 16] = snd_copy_16(bytes, 5u64)
+    let max_views: u32 = std.bytes.load_u32_le(bytes, 21u64)
+    let expires_at: u64 = std.bytes.load_u64_le(bytes, 25u64)
+    let hp_byte: u8 = bytes[33]
+    if hp_byte != 0u8 && hp_byte != 1u8 { fail .Corrupt }
+    let has_passphrase: bool = hp_byte == 1u8
+    let salt: [u8; 16] = snd_copy_16(bytes, 34u64)
+    let nonce: [u8; 24] = snd_copy_24(bytes, 50u64)
+    let ct_len: u64 = std.bytes.load_u32_le(bytes, 74u64).to_u64()
+    if ct_len > SND_MAX_CT_BYTES || SND_ENV_HDR_LEN + ct_len != bytes.len() { fail .Corrupt }
+    let ct: Vec<u8> = Vec.with_capacity(ct_len)
+    ct.push_bytes(bytes[SND_ENV_HDR_LEN..bytes.len()])
+    SendEnvelope {
+        id: id,
+        max_views: max_views,
+        expires_at: expires_at,
+        has_passphrase: has_passphrase,
+        salt: salt,
+        nonce: nonce,
+        ct: ct,
+    }
+}

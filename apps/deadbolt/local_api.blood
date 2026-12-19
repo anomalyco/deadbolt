@@ -52,7 +52,7 @@ priv fn la_kind_label(kind: db_vault.ItemKind) -> str {
 }
 
 priv fn la_parse_kind(template: str) -> db_vault.ItemKind {
-    if template == "note" || template == "Note" { return db_vault.ItemKind.Note }
+    if template == "note" || template == "Note" || template == "secure_note" || template == "Secure Note" { return db_vault.ItemKind.Note }
     if template == "credit_card" || template == "card" || template == "Credit Card" { return db_vault.ItemKind.Card }
     if template == "identity" || template == "Identity" { return db_vault.ItemKind.Identity }
     if template == "ssh_key" || template == "SSH Key" { return db_vault.ItemKind.SshKey }
@@ -493,4 +493,249 @@ pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
         if !la_has_peer(sess.unlocked) { sess.bootstrap_key.zeroize() }
     }
     vo_unlock_vault(move fd)?
+}
+priv fn la_kind_id(kind: db_vault.ItemKind) -> str {
+    match kind {
+        db_vault.ItemKind.Login => "login",
+        db_vault.ItemKind.Note => "secure_note",
+        db_vault.ItemKind.Card => "credit_card",
+        db_vault.ItemKind.Identity => "identity",
+        db_vault.ItemKind.SshKey => "ssh_key",
+        db_vault.ItemKind.ApiSecret => "api_credential",
+        db_vault.ItemKind.Passkey => "passkey",
+    }
+}
+
+priv fn la_b64_encode(bytes: [u8]) -> str {
+    let out: str = ""
+    std.enc.push_base64(mut out, bytes, bytes.len(), std.enc.Base64.Standard)
+    out
+}
+
+priv fn la_b64_decode(s: str, max_out: u64) -> Vec<u8> fails { CliError } {
+    if s.len() == 0u64 { return [] }
+    let max_in: u64 = ((max_out + 2u64) / 3u64) * 4u64
+    if s.len() > max_in || (s.len() & 3u64) != 0u64 { fail .Corrupt }
+    let cap: u64 = (s.len() / 4u64) * 3u64
+    let buf = std.bytes.Bytes.with_capacity(cap)
+    errdefer buf.zeroize()
+    for _ in 0u64..cap { buf.push_byte(0u8) }
+    let written: u64 = try {
+        std.enc.base64_decode_into(s, std.enc.Base64.Standard, mut buf.slice_mut(0u64, cap))?
+    } catch {
+        _ => fail .Corrupt
+    }
+    if written > max_out { fail .Corrupt }
+    let out: Vec<u8> = std.slice.to_vec(buf.view_of()[0u64..written])
+    buf.zeroize()
+    out
+}
+
+priv fn la_map_import_err(err: db_vault.ImportErr) -> CliError {
+    match err {
+        db_vault.ImportErr.TooLarge | db_vault.ImportErr.TooManyRows
+            | db_vault.ImportErr.TooManyCols | db_vault.ImportErr.Empty => CliError.Usage,
+        db_vault.ImportErr.MalformedCsv | db_vault.ImportErr.MalformedJson => CliError.Corrupt,
+    }
+}
+
+priv fn la_map_send_err(err: db_sync.SendErr) -> CliError {
+    match err {
+        db_sync.SendErr.InvalidInput | db_sync.SendErr.TooLarge
+            | db_sync.SendErr.InvalidLink => CliError.Usage,
+        db_sync.SendErr.Expired => CliError.Timeout,
+        db_sync.SendErr.AuthFailed => CliError.Auth,
+        db_sync.SendErr.Corrupt => CliError.Corrupt,
+    }
+}
+
+priv fn la_wipe_health_inputs(mut items: Vec<db_vault.HealthItemInput>) {
+    for i in 0u64..items.len() { items[i].password = "" }
+    items.clear()
+}
+
+priv fn la_wipe_imported(mut items: Vec<db_vault.ImportedItem>) {
+    for i in 0u64..items.len() { items[i].password = ""; items[i].totp = "" }
+    items.clear()
+}
+
+priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInput> needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
+    let order: Vec<u64> = []
+    for i in 0u64..replay.slots.len() {
+        if !replay.slots[i].overview.deleted { order.push(i) }
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: Vec<db_vault.HealthItemInput> = Vec.with_capacity<db_vault.HealthItemInput>(order.len())
+    errdefer la_wipe_health_inputs(mut out)
+    for k in 0u64..order.len() {
+        let slot = replay.slots[order[k]]
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(sess.unlocked, slot)?
+        defer io_wipe_detail(mut detail)
+        let pw: str = ""
+        let has_totp: bool = false
+        let expiry: str = ""
+        for fi in 0u64..detail.fields.len() {
+            let f = detail.fields[fi]
+            let val: str = la_mvr_first(f.value)?
+            if la_totp_field(f.name, val) && val.len() > 0u64 {
+                has_totp = true
+            } else if f.name == "password" && pw.len() == 0u64 {
+                pw = move val
+            } else if f.name == "expiry" && expiry.len() == 0u64 {
+                expiry = move val
+            }
+        }
+        out.push(db_vault.HealthItemInput {
+            id_hex: hx_encode(slot.item_id),
+            title: hx_sanitize_display(slot.overview.title),
+            template: la_kind_id(slot.overview.kind),
+            password: move pw,
+            has_totp: has_totp,
+            updated_at_secs: slot.overview.updated_at,
+            expiry: move expiry,
+        })
+    }
+    out
+}
+
+priv fn la_import_write(
+    sess: LaSession, items: [db_vault.ImportedItem],
+) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    if items.len() == 0u64 { return () }
+    let sh = vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let did = u.bootstrap.device_id
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        for i in 0u64..items.len() {
+            let it = items[i]
+            let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
+            defer rnd.zeroize()
+            let rv: [u8] = rnd.view_of()
+            let item_id: [u8; 16] = hx_copy_16(rv, 0u64)
+            let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+            let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
+            defer io_wipe_detail(mut detail)
+            detail.fields.push(db_vault.SecretField { name: "username", value: io_make_mvr(did, it.username)? })
+            detail.fields.push(db_vault.SecretField { name: "password", value: io_make_mvr(did, it.password)? })
+            detail.fields.push(db_vault.SecretField { name: "url", value: io_make_mvr(did, it.url)? })
+            if it.totp.len() > 0u64 {
+                detail.fields.push(db_vault.SecretField { name: "totp_seed", value: io_make_mvr(did, it.totp)? })
+            }
+            detail.notes = io_make_mvr(did, it.notes)?
+            let origins: Vec<str> = []
+            if it.url.len() > 0u64 && !la_totp_uri(it.url) { origins.push(it.url.clone()) }
+            let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+            for ti in 0u64..it.tags.len() {
+                let _ = try { db_vault.orset_add(mut tags, did, it.tags[ti])? } catch { _ => fail .Vault }
+            }
+            let overview = db_vault.ItemOverview {
+                item_id: item_id, kind: la_parse_kind(it.template), title: it.title.clone(),
+                subtitle: if la_totp_uri(it.username) { "" } else { it.username.clone() },
+                origins: origins, favorite: false, trashed: false, deleted: false,
+                tags: tags, updated_at: hx_now_secs(),
+            }
+            let payload = io_seal_put_payload(
+                u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail,
+            )?
+            let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+            let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+            rp_append_delta(
+                sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 64u64),
+                mut replay.log_idx, replay.next_seq, replay.prev_hash,
+                db_vault.DeltaKind.ItemPut, move payload,
+            )?
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+}
+
+priv fn la_seal_send_ex(
+    name: str, body: [u8], max_views: u32, ttl_secs: u64, base_url: str,
+    passphrase: Option<str>, fast_kdf: bool,
+) -> (str, str, str, u64) needs { std.sys.Random, std.sys.Time } fails { CliError } {
+    if max_views == 0u32 || ttl_secs == 0u64 || ttl_secs > db_sync.SND_MAX_TTL_SECS { fail .Usage }
+    let now: u64 = hx_now_secs()
+    if now > std.u64.MAX - ttl_secs { fail .Usage }
+    let expires_at: u64 = now + ttl_secs
+    let eff_base: str = if base_url.len() == 0u64 { "https://send.deadbolt.local" } else { hx_trim_dir(base_url) }
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let id: [u8; 16] = hx_copy_16(rv, 0u64)
+    let frag_key: [u8; 32] = hx_copy_32(rv, 16u64)
+    defer db_crypto.wipe_bytes(mut frag_key)
+    let salt: [u8; 16] = hx_copy_16(rv, 48u64)
+    let nonce: [u8; 24] = hx_copy_24(rv, 64u64)
+    let meta = db_sync.SendMeta {
+        id: id, max_views: max_views, expires_at: expires_at,
+        has_passphrase: passphrase is Option.Some { .. }, name: name.clone(),
+    }
+    let env = try { db_sync.snd_seal(meta, body, passphrase, frag_key, salt, nonce, fast_kdf)? }
+    catch { e => fail la_map_send_err(e) }
+    let wire: Vec<u8> = db_sync.snd_encode_envelope(env)
+    let env_b64: str = la_b64_encode(wire.view_of())
+    let link: str = db_sync.snd_encode_link(eff_base, id, frag_key)
+    (hx_encode(id), link, env_b64, expires_at)
+}
+
+/// Loads `settings.dbv` from `vault_dir`, falling back to defaults if missing or invalid.
+pub fn la_load_settings(vault_dir: str) -> VaultSettings needs { std.sys.Fs } {
+    let res: Result<VaultSettings, CliError> = try { .Ok(ss_load(vault_dir)?) } catch { e => .Err(e) }
+    match res { .Ok(s) => s, .Err(_) => ss_default() }
+}
+
+/// Validates and atomically saves `settings.dbv` in `vault_dir`.
+pub fn la_save_settings(vault_dir: str, s: VaultSettings) needs { std.sys.Fs } fails { CliError } {
+    ss_save(vault_dir, s)?
+}
+
+/// Analyzes active items in `sess` for password health issues using a fresh random reuse salt.
+pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    let items = la_collect_health_inputs(sess)?
+    defer la_wipe_health_inputs(mut items)
+    let salt: [u8; 32] = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut salt)
+    db_vault.hl_analyze(items.view_of(), hx_now_secs(), salt)
+}
+
+/// Imports CSV or 1PUX bytes into `sess` (unless `dry_run`), returning `(imported_or_would_import, skipped)`.
+pub fn la_import_csv(
+    sess: LaSession, data: [u8], fmt: db_vault.ImportFormat, dry_run: bool,
+) -> (u64, u64) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    let res = try { db_vault.ic_import_bytes(data, fmt)? } catch { e => fail la_map_import_err(e) }
+    defer la_wipe_imported(mut res.items)
+    let count: u64 = res.items.len()
+    let skipped: u64 = res.skipped
+    if !dry_run { la_import_write(sess, res.items.view_of())? }
+    (count, skipped)
+}
+
+/// Seals a Send payload offline with a fresh random fragment key, returning `(link, envelope_b64)`.
+pub fn la_create_send_offline(
+    name: str, body: [u8], max_views: u32, ttl_secs: u64, base_url: str,
+) -> (str, str) needs { std.sys.Random, std.sys.Time } fails { CliError } {
+    let (_, link, env_b64, _) = la_seal_send_ex(name, body, max_views, ttl_secs, base_url, Option.None, false)?
+    (link, env_b64)
+}
+
+/// Returns all 14 built-in templates followed by any valid custom templates for `sess`.
+pub fn la_list_templates(sess: LaSession) -> Vec<db_vault.Template> needs { std.sys.Fs } {
+    let out: Vec<db_vault.Template> = db_vault.tpl_builtins()
+    let custom_res: Result<Vec<db_vault.Template>, CliError> = try {
+        let sh = vo_store_handle(sess.vault_dir)?
+        .Ok(to_load_custom(sess.unlocked, to_templates_path(sh))?)
+    } catch {
+        e => .Err(e)
+    }
+    let custom: Vec<db_vault.Template> = match custom_res { .Ok(v) => v, .Err(_) => [] }
+    for i in 0u64..custom.len() { out.push(custom[i].clone()) }
+    out
 }

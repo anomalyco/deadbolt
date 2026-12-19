@@ -39,9 +39,23 @@ async function defaultFillActiveTab(username: string, password: string): Promise
   return { filledUsername: Boolean(resp.filledUsername), filledPassword: Boolean(resp.filledPassword) };
 }
 
+async function defaultGetActiveTabOrigin(): Promise<string | null> {
+  if (typeof chrome === "undefined" || !chrome.tabs) return null;
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const rawUrl = tabs[0]?.url;
+  if (!rawUrl) return null;
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 export class ExtensionController {
   private readonly loadWasmFn: () => Promise<DeadboltWasm>;
   private readonly fillTabFn: (username: string, password: string) => Promise<FillResult>;
+  private readonly getTabOriginFn: () => Promise<string | null>;
   private readonly now: () => number;
   private wasmPromise: Promise<DeadboltWasm> | null = null;
   readonly relay: RelayClient;
@@ -51,6 +65,7 @@ export class ExtensionController {
   constructor(deps: ControllerDeps) {
     this.loadWasmFn = deps.loadWasm;
     this.fillTabFn = deps.fillActiveTab ?? defaultFillActiveTab;
+    this.getTabOriginFn = deps.getActiveTabOrigin ?? defaultGetActiveTabOrigin;
     const now = deps.now ?? (() => Date.now());
     this.now = now;
     const storage = deps.storage ?? new VaultStorage();
@@ -141,6 +156,7 @@ export class ExtensionController {
         case "edit": return await this.vault.edit(req);
         case "delete": return await this.vault.del(req.id);
         case "fill_active_tab": return await this.onFillActiveTab(req.id);
+        case "get_active_tab_origin": return { ok: true, origin: await this.getTabOriginFn() };
         case "gen_password":
           return (await this.wasm()).call({
             op: "gen_password", rand_hex: randomHex(32),

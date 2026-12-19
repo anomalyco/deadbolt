@@ -100,7 +100,7 @@ test "dbwt_blake3_and_templates_and_retry" {
         .Err(_) => { assert false; return },
     }
     match dbw_get_opt(v, "templates") {
-        .Some(.List { items }) => assert items.len() == 4u64,
+        .Some(.List { items }) => assert items.len() == 14u64,
         _ => assert false,
     }
 }
@@ -979,4 +979,108 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     let imp_tags = dbwt_call_str("{\"op\":\"vault_import_records\",\"password\":\"pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob\",\"nonce_hex\":\"$n3\",\"records\":[{\"hash_hex\":\"$tag_h\",\"record_hex\":\"$tag_r\"}]}")
     assert !dbwt_json_ok(imp_tags)
     assert dbwt_json_str(imp_tags, "error") == "corrupt data"
+}
+test "dbwt_health_check_and_import_parse" {
+    let rnd = dbwt_make_rand288(7u64)
+    let init = dbwt_call_str("{\"op\":\"vault_init\",\"password\":\"master-pw\",\"rand_hex\":\"$rnd\",\"fast_kdf\":true}")
+    assert dbwt_json_ok(init)
+    let sk = dbwt_json_str(init, "secret_key")
+    let blob0 = dbwt_json_str(init, "state_blob")
+
+    let id1 = dbwt_repeat_hex("11", 16u64)
+    let id2 = dbwt_repeat_hex("22", 16u64)
+    let id3 = dbwt_repeat_hex("33", 16u64)
+    let n1 = dbwt_repeat_hex("b1", 24u64)
+    let n2 = dbwt_repeat_hex("b2", 24u64)
+    let n3 = dbwt_repeat_hex("b3", 24u64)
+    let n4 = dbwt_repeat_hex("b4", 24u64)
+    let a1 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"master-pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob0\",\"item_id_hex\":\"$id1\",\"nonce_hex\":\"$n1\",\"title\":\"SiteA\",\"password_val\":\"password\",\"now_ms\":1700000000000}")
+    assert dbwt_json_ok(a1)
+    let blob1 = dbwt_json_str(a1, "state_blob")
+    let a2 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"master-pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob1\",\"item_id_hex\":\"$id2\",\"nonce_hex\":\"$n2\",\"title\":\"SiteB\",\"password_val\":\"password\",\"now_ms\":1700000000000}")
+    assert dbwt_json_ok(a2)
+    let blob2 = dbwt_json_str(a2, "state_blob")
+    let a3 = dbwt_call_str("{\"op\":\"vault_add\",\"password\":\"master-pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob2\",\"item_id_hex\":\"$id3\",\"nonce_hex\":\"$n3\",\"title\":\"Gone\",\"password_val\":\"UniqueSecret99!\",\"now_ms\":1700000000000}")
+    assert dbwt_json_ok(a3)
+    let blob3 = dbwt_json_str(a3, "state_blob")
+    let del = dbwt_call_str("{\"op\":\"vault_delete\",\"password\":\"master-pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob3\",\"id\":\"$id3\",\"nonce_hex\":\"$n4\",\"now_ms\":1700000001000}")
+    assert dbwt_json_ok(del)
+    let blob4 = dbwt_json_str(del, "state_blob")
+
+    let salt = dbwt_repeat_hex("5a", 32u64)
+    let hc = dbwt_call_str("{\"op\":\"health_check\",\"password\":\"master-pw\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob4\",\"now_secs\":1700000100,\"salt_hex\":\"$salt\"}")
+    assert dbwt_json_ok(hc)
+    assert std.text.contains(hc, "\"total_items\":2")
+    assert std.text.contains(hc, "\"common_count\":2")
+    assert std.text.contains(hc, "\"reused_count\":2")
+    assert std.text.contains(hc, "\"missing_2fa_count\":2")
+    assert std.text.contains(hc, "\"old_count\":0")
+    assert std.text.contains(hc, "\"kind\":\"common_password\"")
+    assert !std.text.contains(hc, "\"password\"")
+    assert !std.text.contains(hc, "UniqueSecret99!")
+    // Wrong password fails.
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"health_check\",\"password\":\"nope\",\"secret_key\":\"$sk\",\"state_blob\":\"$blob4\",\"now_secs\":1700000100,\"salt_hex\":\"$salt\"}"))
+
+    let csv = "name,url,username,password,note\\nGitHub,https://github.com,alice,pw123,dev"
+    let imp = dbwt_call_str("{\"op\":\"import_parse\",\"data_utf8\":\"$csv\"}")
+    assert dbwt_json_ok(imp)
+    assert dbwt_json_str(imp, "format") == "chrome_csv"
+    assert std.text.contains(imp, "\"count\":1")
+    assert std.text.contains(imp, "\"skipped\":0")
+    assert std.text.contains(imp, "\"title\":\"GitHub\"")
+    assert std.text.contains(imp, "\"username\":\"alice\"")
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"import_parse\",\"data_utf8\":\"$csv\",\"format\":\"nope\"}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"import_parse\",\"data_utf8\":\"\"}"))
+}
+
+test "dbwt_send_and_passkey_ops" {
+    let fkey = dbwt_repeat_hex("3c", 32u64)
+    let sid = dbwt_repeat_hex("1a", 16u64)
+    let salt = dbwt_repeat_hex("2b", 16u64)
+    let nonce = dbwt_repeat_hex("4d", 24u64)
+    // "hello" in base64url is "aGVsbG8"
+    let sealed = dbwt_call_str("{\"op\":\"send_seal\",\"base_url\":\"https://send.example\",\"name\":\"note.txt\",\"body_b64url\":\"aGVsbG8\",\"max_views\":3,\"expires_at\":2000,\"passphrase\":\"open-sesame\",\"frag_key_hex\":\"$fkey\",\"id_hex\":\"$sid\",\"salt_hex\":\"$salt\",\"nonce_hex\":\"$nonce\",\"fast_kdf\":true}")
+    assert dbwt_json_ok(sealed)
+    let link = dbwt_json_str(sealed, "link")
+    let env = dbwt_json_str(sealed, "envelope_b64url")
+    let parsed = dbwt_call_str("{\"op\":\"send_parse_link\",\"link\":\"$link\"}")
+    assert dbwt_json_ok(parsed)
+    assert dbwt_json_str(parsed, "id_hex") == sid
+    assert dbwt_json_str(parsed, "frag_key_hex") == fkey
+
+    let opened = dbwt_call_str("{\"op\":\"send_open\",\"link\":\"$link\",\"envelope_b64url\":\"$env\",\"passphrase\":\"open-sesame\",\"now_secs\":1500,\"fast_kdf\":true}")
+    assert dbwt_json_ok(opened)
+    assert dbwt_json_str(opened, "name") == "note.txt"
+    assert dbwt_json_str(opened, "body_b64url") == "aGVsbG8"
+    // Reject wrong passphrase, expired, and mismatched link ID.
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"send_open\",\"link\":\"$link\",\"envelope_b64url\":\"$env\",\"passphrase\":\"wrong\",\"now_secs\":1500,\"fast_kdf\":true}"))
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"send_open\",\"link\":\"$link\",\"envelope_b64url\":\"$env\",\"passphrase\":\"open-sesame\",\"now_secs\":2000,\"fast_kdf\":true}"))
+    let other_id: [u8; 16] = [0x99u8; 16]
+    let other_key: [u8; 32] = [0x3cu8; 32]
+    let bad_link = db_sync.snd_encode_link("https://send.example", other_id, other_key)
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"send_open\",\"link\":\"$bad_link\",\"envelope_b64url\":\"$env\",\"passphrase\":\"open-sesame\",\"now_secs\":1500,\"fast_kdf\":true}"))
+
+    let rand64 = dbwt_repeat_hex("2a", 64u64)
+    let created = dbwt_call_str("{\"op\":\"passkey_create\",\"rp_id\":\"github.com\",\"rp_name\":\"GitHub\",\"user_id_hex\":\"01020304\",\"user_name\":\"octo\",\"user_display\":\"Octo\",\"now_secs\":1700000000,\"rand64_hex\":\"$rand64\"}")
+    assert dbwt_json_ok(created)
+    let rec1 = dbwt_json_str(created, "record_b64url")
+    let pk = dbwt_json_str(created, "pub_key_hex")
+    assert dbwt_json_str(created, "cred_id_hex").len() == 64u64
+    assert pk.len() == 130u64
+
+    let cd_hex = dbw_hex_encode(b"{\"type\":\"webauthn.get\",\"challenge\":\"abc\"}")
+    let signed = dbwt_call_str("{\"op\":\"passkey_sign\",\"record_b64url\":\"$rec1\",\"origin\":\"https://github.com\",\"client_data_json_hex\":\"$cd_hex\",\"user_verified\":true}")
+    assert dbwt_json_ok(signed)
+    assert std.text.contains(signed, "\"sign_count\":1")
+    let auth_hex = dbwt_json_str(signed, "auth_data_hex")
+    let sig_hex = dbwt_json_str(signed, "sig_hex")
+    let ver = dbwt_call_str("{\"op\":\"passkey_verify\",\"pub_key_hex\":\"$pk\",\"auth_data_hex\":\"$auth_hex\",\"client_data_json_hex\":\"$cd_hex\",\"sig_hex\":\"$sig_hex\"}")
+    assert dbwt_json_ok(ver)
+    assert std.text.contains(ver, "\"valid\":true")
+    let bad_ver = dbwt_call_str("{\"op\":\"passkey_verify\",\"pub_key_hex\":\"$pk\",\"auth_data_hex\":\"$auth_hex\",\"client_data_json_hex\":\"00\",\"sig_hex\":\"$sig_hex\"}")
+    assert dbwt_json_ok(bad_ver)
+    assert std.text.contains(bad_ver, "\"valid\":false")
+    assert !dbwt_json_ok(dbwt_call_str("{\"op\":\"passkey_sign\",\"record_b64url\":\"$rec1\",\"origin\":\"https://evil.com\",\"client_data_json_hex\":\"$cd_hex\",\"user_verified\":true}"))
+    assert std.text.contains(dbwt_call_str("{\"op\":\"passkey_rp_matches\",\"rp_id\":\"example.com\",\"origin\":\"https://app.example.com\"}"), "\"matches\":true")
+    assert std.text.contains(dbwt_call_str("{\"op\":\"passkey_rp_matches\",\"rp_id\":\"example.com\",\"origin\":\"https://notexample.com\"}"), "\"matches\":false")
 }

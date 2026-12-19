@@ -80,6 +80,7 @@ export interface BlindEnv {
 export interface WorkerEnv extends BlindEnv {
   RELAY_DO: DurableObjectNamespaceLike;
   BLIND_DO: DurableObjectNamespaceLike;
+  SEND_DO?: DurableObjectNamespaceLike;
 }
 
 export interface TokenBucket {

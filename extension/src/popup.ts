@@ -4,7 +4,7 @@
 import type { ApprovalOutcome, ExtensionStatus, FillResult, PopupRequest, SyncResult, VaultItemOverview } from "./types";
 import {
   el, extractTotpUri, formatSyncStatus, formatTotpCode, renderActivity, renderDetail, renderDevices,
-  renderHeader, renderItems, renderSettings, renderTemplates, renderTotp, showItemsView, showScreen, showTab,
+  renderHeader, renderItems, renderSettings, renderTemplates, renderTotp, showItemsView, showScreen, showTab, showToast,
   type ItemDetail, type TemplateInfo,
 } from "./popup_views";
 
@@ -19,20 +19,18 @@ let status: ExtensionStatus | null = null;
 let templates: TemplateInfo[] = [{ id: "login", name: "Login" }];
 let activeDetail: ItemDetail | null = null;
 let passwordVisible = false;
-let toastTimer: number | null = null;
+let activeTabOrigin: string | null = null;
 let searchTimer: number | null = null;
 let totpTimer: number | null = null;
 let activeTotpUri: string | null = null;
 let activeTotpCode = "";
 let detailGen = 0;
 
-function showToast(msg: string, isError = false): void {
-  const node = el("toast");
-  node.textContent = msg;
-  node.classList.remove("hidden", "toast-ok", "toast-err");
-  node.classList.add(isError ? "toast-err" : "toast-ok");
-  if (toastTimer !== null) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => node.classList.add("hidden"), 3000);
+async function fillItem(id: string): Promise<void> {
+  const res = await send<{ ok: boolean; error?: string } & Partial<FillResult>>({ type: "fill_active_tab", id });
+  if (!res.ok) return showToast(res.error ?? "Autofill failed", true);
+  if (!res.filledPassword && !res.filledUsername) return showToast("No visible login fields found", true);
+  showToast("Filled active tab");
 }
 
 async function copyText(text: string, label: string): Promise<void> {
@@ -90,7 +88,7 @@ async function refreshItems(): Promise<void> {
     type: "list", query: val("search-input"),
   });
   if (!res.ok) return showToast(res.error ?? "Failed to load items", true);
-  renderItems(res.items ?? [], (id) => void openItem(id));
+  renderItems(res.items ?? [], (id) => void openItem(id), (id) => void fillItem(id), activeTabOrigin);
 }
 
 async function refreshStatus(switchScreen = false): Promise<void> {
@@ -273,15 +271,7 @@ function wireEvents(): void {
     clearDetail();
     showItemsView("list");
   });
-  el("btn-detail-fill").addEventListener("click", async () => {
-    if (!activeDetail) return;
-    const res = await send<{ ok: boolean; error?: string } & Partial<FillResult>>({
-      type: "fill_active_tab", id: activeDetail.id,
-    });
-    if (!res.ok) return showToast(res.error ?? "Autofill failed", true);
-    if (!res.filledPassword && !res.filledUsername) return showToast("No visible login fields found", true);
-    showToast("Filled active tab");
-  });
+  el("btn-detail-fill").addEventListener("click", () => { if (activeDetail) void fillItem(activeDetail.id); });
   el("btn-detail-edit").addEventListener("click", () => { if (activeDetail) openForm(activeDetail); });
   el("btn-detail-delete").addEventListener("click", async () => {
     if (!activeDetail) return;
@@ -411,7 +401,11 @@ function wireEvents(): void {
 
 async function boot(): Promise<void> {
   wireEvents();
-  const tplRes = await send<{ ok: boolean; templates?: TemplateInfo[] }>({ type: "templates" });
+  const [tplRes, tabRes] = await Promise.all([
+    send<{ ok: boolean; templates?: TemplateInfo[] }>({ type: "templates" }),
+    send<{ ok: boolean; origin?: string | null }>({ type: "get_active_tab_origin" }),
+  ]);
+  activeTabOrigin = tabRes.ok ? (tabRes.origin ?? null) : null;
   if (tplRes.ok && tplRes.templates && tplRes.templates.length > 0) templates = tplRes.templates;
   renderTemplates(templates);
   await refreshStatus(true);

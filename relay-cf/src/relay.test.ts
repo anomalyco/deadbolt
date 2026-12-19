@@ -7,7 +7,8 @@ import {
   buildSigInput,
   checkSortedChunkOverlap,
 } from "./blind_do";
-import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay } from "./index";
+import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay, SendDO as ExportedSend } from "./index";
+import { SendDO } from "./send_do";
 import { RELAY_FWD_HDR_LEN, RELAY_REG_LEN, RelayRoomDO } from "./relay_do";
 import {
   TAG_RELAY_FWD,
@@ -648,5 +649,148 @@ describe("BlindRouteDO", () => {
     for (let i = 0; i < 120; i += 1) await blind.webSocketMessage(ws2 as unknown as WebSocket, tiny);
     await blind.webSocketMessage(ws2 as unknown as WebSocket, new Uint8Array(WS_MAX_FRAME_PAYLOAD + 1).buffer);
     expect(ws2.closed[0]?.code).toBe(WS_CLOSE_TOO_BIG);
+  });
+});
+
+describe("SendDO zero-knowledge burn-after-read", () => {
+  const SEND_ID = "0123456789abcdef0123456789abcdef";
+  const postCreate = (doInst: SendDO, body: Record<string, unknown>) =>
+    doInst.fetch(new Request("https://relay.example/send", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+  const postOpen = (doInst: SendDO, id: string) =>
+    doInst.fetch(new Request(`https://relay.example/send/${id}/open`, { method: "POST" }));
+  const delSend = (doInst: SendDO, id: string, token?: string) =>
+    doInst.fetch(new Request(`https://relay.example/send/${id}`, {
+      method: "DELETE",
+      headers: token !== undefined ? { Authorization: `Bearer ${token}` } : {},
+    }));
+
+  test("routes /send endpoints via worker and rejects invalid IDs/methods", async () => {
+    expect(ExportedSend).toBe(SendDO);
+    const seen: string[] = [];
+    const makeNs = () => ({
+      idFromName: (name: string) => name,
+      get: (id: unknown) => ({
+        fetch: async () => {
+          seen.push(String(id));
+          return new Response("ok", { status: 200 });
+        },
+      }),
+    });
+    const env = { RELAY_DO: makeNs(), BLIND_DO: makeNs(), SEND_DO: makeNs() };
+    const nowSec = Math.floor(Date.now() / 1000);
+    expect((await worker.fetch(new Request("https://x/send", {
+      method: "POST",
+      body: JSON.stringify({ id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+    }), env, {})).status).toBe(200);
+    expect((await worker.fetch(new Request(`https://x/send/${SEND_ID}/open`, { method: "POST" }), env, {})).status).toBe(200);
+    expect((await worker.fetch(new Request(`https://x/send/${SEND_ID}`, { method: "DELETE" }), env, {})).status).toBe(200);
+    expect((await worker.fetch(new Request("https://x/send", { method: "GET" }), env, {})).status).toBe(405);
+    expect((await worker.fetch(new Request("https://x/send/badid/open", { method: "POST" }), env, {})).status).toBe(404);
+    expect((await worker.fetch(new Request("https://x/send", { method: "POST", body: JSON.stringify({ id: "nope" }) }), env, {})).status).toBe(400);
+    expect(seen).toEqual([SEND_ID, SEND_ID, SEND_ID]);
+  });
+
+  test("create, duplicate 409, burn-after-read max_views=1, and max_views=2", async () => {
+    let nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const { state, db } = makeBlindState();
+    const send = new SendDO(state, {}, () => nowMs);
+    const payload = bytesToBase64(textEncoder.encode("opaque-ciphertext"));
+
+    const created = await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 120, blob_b64: payload });
+    expect(created.status).toBe(201);
+    const cBody = (await created.json()) as { id: string; delete_token: string };
+    expect(cBody.id).toBe(SEND_ID);
+    expect(cBody.delete_token).toMatch(/^[0-9a-f]{64}$/);
+    // Delete token must be hashed, never stored in plaintext.
+    const rawRow = db.query("SELECT token_hash FROM sends WHERE id = ?").get(SEND_ID) as { token_hash: Uint8Array };
+    expect(bytesToHex(toBytes(rawRow.token_hash))).not.toBe(cBody.delete_token);
+
+    // Duplicate rejected with 409.
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 120, blob_b64: payload })).status).toBe(409);
+
+    // Burn-after-read: first open succeeds with 0 remaining, second returns 404.
+    const o1 = await postOpen(send, SEND_ID);
+    expect(o1.status).toBe(200);
+    expect(await o1.json()).toEqual({ blob_b64: payload, views_remaining: 0 });
+    expect((await postOpen(send, SEND_ID)).status).toBe(404);
+
+    // max_views = 2 opens twice then burns.
+    const id2 = "fedcba9876543210fedcba9876543210";
+    expect((await postCreate(send, { id: id2, max_views: 2, expires_at: nowSec + 120, blob_b64: payload })).status).toBe(201);
+    const v1 = await postOpen(send, id2);
+    expect(v1.status).toBe(200);
+    expect(await v1.json()).toEqual({ blob_b64: payload, views_remaining: 1 });
+    const v2 = await postOpen(send, id2);
+    expect(v2.status).toBe(200);
+    expect(await v2.json()).toEqual({ blob_b64: payload, views_remaining: 0 });
+    expect((await postOpen(send, id2)).status).toBe(404);
+  });
+
+  test("expiry returns 410 and deletes; delete validates bearer token; oversized returns 413; R2 offload works", async () => {
+    let nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const { state } = makeBlindState();
+    const { r2, objects } = makeR2();
+    const send = new SendDO(state, { BLIND_R2: r2 }, () => nowMs);
+    const payload = bytesToBase64(new Uint8Array([1, 2, 3, 4]));
+
+    // Invalid TTL / max_views rejected.
+    expect((await postCreate(send, { id: SEND_ID, max_views: 0, expires_at: nowSec + 60, blob_b64: payload })).status).toBe(400);
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1001, expires_at: nowSec + 60, blob_b64: payload })).status).toBe(400);
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec - 1, blob_b64: payload })).status).toBe(400);
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 31 * 86400, blob_b64: payload })).status).toBe(400);
+
+    // Oversized (> 1 MiB + 16 KiB) rejected with 413.
+    const tooBig = bytesToBase64(new Uint8Array(1_048_576 + 16_384 + 1));
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: tooBig })).status).toBe(413);
+
+    // > 64 KiB without BLIND_R2 rejected with 413.
+    const sendNoR2 = new SendDO(makeBlindState().state, {}, () => nowMs);
+    const bigB64 = bytesToBase64(new Uint8Array(70_000).fill(7));
+    expect((await postCreate(sendNoR2, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(413);
+
+    // > 64 KiB WITH BLIND_R2 offloads and cleans up R2 on burn.
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(201);
+    expect(objects.has(`send/${SEND_ID}`)).toBe(true);
+    const openedBig = await postOpen(send, SEND_ID);
+    expect(openedBig.status).toBe(200);
+    expect((await openedBig.json() as { blob_b64: string }).blob_b64).toBe(bigB64);
+    expect(objects.size).toBe(0);
+
+    // Expiry -> 410 then 404.
+    const expId = "aa".repeat(16);
+    expect((await postCreate(send, { id: expId, max_views: 3, expires_at: nowSec + 10, blob_b64: payload })).status).toBe(201);
+    nowMs += 10_000;
+    expect((await postOpen(send, expId)).status).toBe(410);
+    expect((await postOpen(send, expId)).status).toBe(404);
+
+    // Delete with missing/wrong token -> 403, right token -> 204, missing id -> 404.
+    const delId = "bb".repeat(16);
+    const cDel = (await (await postCreate(send, { id: delId, max_views: 5, expires_at: Math.floor(nowMs / 1000) + 60, blob_b64: payload })).json()) as { delete_token: string };
+    expect((await delSend(send, delId)).status).toBe(403);
+    expect((await delSend(send, delId, "00".repeat(32))).status).toBe(403);
+    expect((await delSend(send, delId, cDel.delete_token)).status).toBe(204);
+    expect((await delSend(send, delId, cDel.delete_token)).status).toBe(404);
+  });
+
+  test("enforces per-DO create (60/min) and open (120/min) rate limits", async () => {
+    const nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const send = new SendDO(makeBlindState().state, {}, () => nowMs);
+    for (let i = 0; i < 60; i += 1) {
+      const id = i.toString(16).padStart(32, "0");
+      expect((await postCreate(send, { id, max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" })).status).toBe(201);
+    }
+    expect((await postCreate(send, { id: "ff".repeat(16), max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" })).status).toBe(429);
+
+    for (let i = 0; i < 120; i += 1) {
+      expect((await postOpen(send, "ee".repeat(16))).status).toBe(404);
+    }
+    expect((await postOpen(send, "ee".repeat(16))).status).toBe(429);
   });
 });

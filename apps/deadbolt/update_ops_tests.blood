@@ -1,0 +1,291 @@
+/// Unit tests for release manifests, verification, atomic install, and HTTP
+/// URL/client handling (prefix `up_`).
+namespace deadbolt;
+
+priv fn up_t_sha256_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = [0u8; 32]
+    tls.hash_into(tls.HashAlg.Sha256, data, mut digest)
+    hx_encode(digest)
+}
+
+priv fn up_t_sign_hex(seed: [u8; 32], version: str, sha_hex: str) -> str {
+    let msg = std.bytes.Bytes.with_capacity(UP_SIG_DOMAIN.len() + version.len() + 1u64 + sha_hex.len())
+    msg.push_str(UP_SIG_DOMAIN)
+    msg.push_str(version)
+    msg.push_byte(58u8)
+    msg.push_str(sha_hex)
+    let sig: [u8; 64] = db_crypto.ed25519_sign(seed, msg.view_of())
+    hx_encode(sig)
+}
+
+priv fn up_t_manifest_json(ver: str, ch: str, url: str, sha: str, size: u64, sig: Option<str>) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    b.push_str("{\"version\":")
+    b.push_str(std.json.encode<str>(ver))
+    b.push_str(",\"channel\":")
+    b.push_str(std.json.encode<str>(ch))
+    b.push_str(",\"url\":")
+    b.push_str(std.json.encode<str>(url))
+    b.push_str(",\"sha256_hex\":")
+    b.push_str(std.json.encode<str>(sha))
+    b.push_str(",\"size\":")
+    b.push_u64(size)
+    if sig is Option.Some { value: s } {
+        b.push_str(",\"sig_hex\":")
+        b.push_str(std.json.encode<str>(s))
+    }
+    b.push_str("}")
+    b.into_vec()
+}
+
+test "up_hc_parse_url_policy" {
+    let (tls1, h1, p1, path1) = hc_parse_url("https://anoma.ly/release/blood-deadbolt/stable.json")?
+    assert tls1 && h1 == "anoma.ly" && p1 == 443u16 && path1 == "/release/blood-deadbolt/stable.json"
+
+    let (tls2, h2, p2, path2) = hc_parse_url("http://127.0.0.1:8080")?
+    assert !tls2 && h2 == "127.0.0.1" && p2 == 8080u16 && path2 == "/"
+
+    let (tls3, h3, p3, path3) = hc_parse_url("http://localhost/ping?x=1#frag")?
+    assert !tls3 && h3 == "localhost" && p3 == 80u16 && path3 == "/ping?x=1"
+
+    let (tls4, h4, p4, path4) = hc_parse_url("https://example.com:8443?q=2")?
+    assert tls4 && h4 == "example.com" && p4 == 8443u16 && path4 == "/?q=2"
+
+    assert try { let _ = hc_parse_url("http://example.com")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("http://localhost.evil.com/x")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("http://127.0.0.2/x")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("ftp://anoma.ly/x")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("https://user:pw@anoma.ly/x")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("https://anoma.ly/x\r\nEvil: 1")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("https://anoma.ly:0/x")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = hc_parse_url("https://anoma.ly:70000/x")?; false } catch { e => e == CliError.Usage }
+}
+
+test "up_manifest_parse_valid_and_invalid" {
+    let payload: [u8] = b"deadbolt-binary-bytes"
+    let sha: str = up_t_sha256_hex(payload)
+    let raw_ok = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/r/db", sha, payload.len(), Option.None)
+    let m = up_parse_manifest(raw_ok.view_of())?
+    assert m.version == "0.2.0"
+    assert m.channel == "stable"
+    assert m.url == "https://anoma.ly/r/db"
+    assert m.sha256_hex == sha
+    assert m.size == payload.len()
+    assert m.sig_hex == ""
+
+    // Valid optional 128-hex signature.
+    let sig_hex: str = "$sha$sha"
+    let raw_sig = up_t_manifest_json("0.2.0", "dev", "https://anoma.ly/r/db", sha, 67_108_864u64, Option.Some { value: sig_hex })
+    let ms = up_parse_manifest(raw_sig.view_of())?
+    assert ms.sig_hex.len() == 128u64 && ms.size == 67_108_864u64
+
+    // Plain http:// rejected (even loopback).
+    let bad_http = up_t_manifest_json("0.2.0", "stable", "http://127.0.0.1/db", sha, 10u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_http.view_of())?; false } catch { e => e == CliError.Corrupt }
+
+    // Bad sha256 rejected (short and non-hex).
+    let bad_sha1 = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", "abcd", 10u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_sha1.view_of())?; false } catch { e => e == CliError.Corrupt }
+    let bad_sha_str: str = "z${sha[1u64..64u64]}"
+    let bad_sha2 = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", bad_sha_str, 10u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_sha2.view_of())?; false } catch { e => e == CliError.Corrupt }
+
+    // Zero and oversized size rejected.
+    let bad_zero = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", sha, 0u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_zero.view_of())?; false } catch { e => e == CliError.Corrupt }
+    let bad_huge = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", sha, 67_108_865u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_huge.view_of())?; false } catch { e => e == CliError.Corrupt }
+
+    // Bad sig_hex length, bad channel, colon in version rejected.
+    let bad_sig = up_t_manifest_json("0.2.0", "stable", "https://anoma.ly/db", sha, 10u64, Option.Some { value: sha.clone() })
+    assert try { let _ = up_parse_manifest(bad_sig.view_of())?; false } catch { e => e == CliError.Corrupt }
+    let bad_ch = up_t_manifest_json("0.2.0", "../evil", "https://anoma.ly/db", sha, 10u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_ch.view_of())?; false } catch { e => e == CliError.Corrupt }
+    let bad_ver = up_t_manifest_json("0.2:0", "stable", "https://anoma.ly/db", sha, 10u64, Option.None)
+    assert try { let _ = up_parse_manifest(bad_ver.view_of())?; false } catch { e => e == CliError.Corrupt }
+}
+
+test "up_verify_artifact_hash_size_and_ed25519" {
+    let payload: Vec<u8> = std.bytes.of_str("ELF-deadbolt-v0.2.0-release")
+    let sha: str = up_t_sha256_hex(payload.view_of())
+    let seed: [u8; 32] = [0x42u8; 32]
+    let pk: [u8; 32] = db_crypto.ed25519_public(seed)
+    let sig_hex: str = up_t_sign_hex(seed, "0.2.0", sha)
+    let manifest = UpManifest {
+        version: "0.2.0",
+        channel: "stable",
+        url: "https://anoma.ly/r/db",
+        sha256_hex: sha,
+        size: payload.len(),
+        sig_hex: sig_hex.clone(),
+    }
+
+    // Valid unsigned and signed.
+    up_verify_artifact(payload.view_of(), manifest, Option.None)?
+    up_verify_artifact(payload.view_of(), manifest, Option.Some { value: pk })?
+
+    // Wrong size rejected.
+    let short = std.slice.to_vec(payload.view_of()[0u64..payload.len() - 1u64])
+    assert try { up_verify_artifact(short.view_of(), manifest, Option.None)?; false } catch { e => e == CliError.Corrupt }
+
+    // 1-bit tamper rejected.
+    let tampered = payload.clone()
+    tampered[5u64] = tampered[5u64] ^ 0x01u8
+    assert try { up_verify_artifact(tampered.view_of(), manifest, Option.None)?; false } catch { e => e == CliError.Corrupt }
+
+    // Wrong public key rejected.
+    let wrong_pk: [u8; 32] = db_crypto.ed25519_public([0x99u8; 32])
+    assert try { up_verify_artifact(payload.view_of(), manifest, Option.Some { value: wrong_pk })?; false } catch { e => e == CliError.Crypto }
+
+    // Missing or tampered signature rejected when pk is pinned.
+    let no_sig = manifest.clone()
+    no_sig.sig_hex = ""
+    assert try { up_verify_artifact(payload.view_of(), no_sig, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
+
+    let bad_sig = manifest.clone()
+    let flip: str = if sig_hex.byte(0u64) == 48u8 { "1" } else { "0" }
+    bad_sig.sig_hex = "$flip${sig_hex[1u64..128u64]}"
+    assert try { up_verify_artifact(payload.view_of(), bad_sig, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
+
+    // Version swap invalidates signature.
+    let swap_ver = manifest.clone()
+    swap_ver.version = "0.2.1"
+    assert try { up_verify_artifact(payload.view_of(), swap_ver, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
+}
+
+test "up_install_atomic_replaces_cleanly" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/up_bin", 448u32)?
+        let target = "/up_bin/deadbolt"
+        up_install_atomic(target, b"old-binary")?
+        let got1 = bt_read_file_bounded(target, 1024u64)?
+        assert db_crypto.ct_eq(got1.view_of(), b"old-binary")
+
+        up_install_atomic(target, b"new-binary-v2")?
+        let got2 = bt_read_file_bounded(target, 1024u64)?
+        assert db_crypto.ct_eq(got2.view_of(), b"new-binary-v2")
+
+        // No leftover temp file beside target.
+        let entries = std.sys.Fs.list("/up_bin")?
+        assert entries.len() == 1u64
+
+        // Directory target rejected.
+        std.sys.Fs.create_dir_mode("/up_bin/dir", 448u32)?
+        assert try { up_install_atomic("/up_bin/dir", b"x")?; false } catch { e => e == CliError.Io }
+    }
+}
+
+priv fn up_t_serve_once(move listener: std.os.Fd, reply: str) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } {
+    defer std.sys.Net.close_quiet(move listener)
+    let ok: Result<bool, CliError> = try {
+        let fd = nws_t_accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let rx = std.bytes.Bytes.new()
+        let deadline = nws_deadline_ns(3000u64)
+        loop {
+            if hc_find_crlf2(rx.view_of()) is Option.Some { .. } { break }
+            match nws_read_nonblock(fd, mut rx, 4096u64)? {
+                Option.Some { value: 0u64 } => break,
+                Option.Some { .. } => (),
+                Option.None => {
+                    if nws_expired(deadline) { fail CliError.Timeout }
+                    std.sys.Sleep.sleep(nws_POLL_NS)
+                }
+            }
+        }
+        let raw = std.bytes.of_str(reply)
+        nws_write_all(fd, raw.view_of())?
+        Result.Ok { value: true }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    match ok { Result.Ok { value: v } => v, Result.Err { .. } => false }
+}
+
+test "up_hc_loopback_chunked_and_injection" {
+    provide {
+        std.sys.SystemClock,
+        std.sys.SystemDns,
+        std.sys.SystemNet,
+        std.sys.SystemRandom,
+        std.sys.SystemSleep,
+        std.sys.SystemTime,
+        std.r#test.EmptyTlsRoots,
+        std.tasks.Tasks = std.tasks.BlockingTasks,
+    } {
+        // Header injection rejected before opening any socket.
+        assert try {
+            let _ = hc_request("GET", "http://127.0.0.1:1/", Option.Some { value: "tok\r\nX: 1" }, Option.None, Option.None, b"", 1024u64, 500u64)?
+            false
+        } catch { e => e == CliError.Usage }
+        assert try {
+            let _ = hc_request("GET", "http://127.0.0.1:1/", Option.None, Option.Some { value: "\"a\"\n" }, Option.None, b"", 1024u64, 500u64)?
+            false
+        } catch { e => e == CliError.Usage }
+
+        // Chunked response with ETag over loopback.
+        let (listener, port) = nws_t_listen()?
+        let reply = "HTTP/1.1 200 OK\r\nETag: \"v2\"\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+        let ok: bool = scope {
+            let task = fork {
+                let r: Result<bool, CliError> = try {
+                    let resp = hc_get("http://127.0.0.1:$port/manifest", 1024u64, 3000u64)?
+                    Result.Ok { value: resp.status == 200u16 && resp.etag == "\"v2\"" && db_crypto.ct_eq(resp.body.view_of(), b"hello world") }
+                } catch { err => Result.Err { error: err } }
+                match r { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            }
+            let srv = up_t_serve_once(move listener, reply)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok
+
+        // Content-Length happy path.
+        let (l1, p1) = nws_t_listen()?
+        let r1 = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabcde"
+        let ok1: bool = scope {
+            let task = fork {
+                match try { hc_get("http://127.0.0.1:$p1/ok", 5u64, 3000u64)? } {
+                    Result.Ok { value: resp } => resp.status == 200u16 && db_crypto.ct_eq(resp.body.view_of(), b"abcde"),
+                    Result.Err { .. } => false,
+                }
+            }
+            let srv = up_t_serve_once(move l1, r1)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok1
+
+        // Content-Length max_bytes rejection, and 304 ETag with empty body.
+        let (l2, p2) = nws_t_listen()?
+        let r2 = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabcde"
+        let ok2: bool = scope {
+            let task = fork {
+                match try { hc_get("http://127.0.0.1:$p2/cl", 4u64, 3000u64)? } {
+                    Result.Err { error: e } => e == CliError.Corrupt,
+                    Result.Ok { .. } => false,
+                }
+            }
+            let srv = up_t_serve_once(move l2, r2)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok2
+
+        let (l3, p3) = nws_t_listen()?
+        let r3 = "HTTP/1.1 304 Not Modified\r\nETag: \"v2\"\r\n\r\n"
+        let ok3: bool = scope {
+            let task = fork {
+                match try { hc_request("GET", "http://127.0.0.1:$p3/m", Option.None, Option.Some { value: "\"v2\"" }, Option.None, b"", 64u64, 3000u64)? } {
+                    Result.Ok { value: resp } => resp.status == 304u16 && resp.etag == "\"v2\"" && resp.body.len() == 0u64,
+                    Result.Err { .. } => false,
+                }
+            }
+            let srv = up_t_serve_once(move l3, r3)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok3
+    }
+}

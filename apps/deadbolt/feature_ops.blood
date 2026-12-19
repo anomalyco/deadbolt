@@ -1,0 +1,362 @@
+/// CLI entrypoints for vault health, import, settings, and self-update (prefix `fo_`).
+namespace deadbolt;
+
+priv const FO_HTTP_TIMEOUT_MS: u64 = 15_000u64
+priv const FO_HIBP_MAX_BYTES: u64 = 524_288u64
+
+priv fn fo_resolve_vault(vault_opt: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    match vault_opt {
+        Option.Some { value } => value.clone(),
+        Option.None => vr_resolve_vault(Option.None)?,
+    }
+}
+
+priv fn fo_open_session(vault_dir: str) -> LaSession needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, Option.None)?
+    LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: std.bytes.Bytes.new() }
+}
+
+priv fn fo_fast_kdf() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast"
+}
+
+priv fn fo_take_once(args: Vec<str>, mut i: u64, already: bool) -> str fails { CliError } {
+    if already { fail .Usage }
+    mn_next_arg(args, mut i)?
+}
+
+priv fn fo_sev_label(sev: db_vault.HealthSeverity) -> str {
+    match sev {
+        db_vault.HealthSeverity.Ok => "ok",
+        db_vault.HealthSeverity.Low => "low",
+        db_vault.HealthSeverity.Medium => "medium",
+        db_vault.HealthSeverity.High => "high",
+        db_vault.HealthSeverity.Critical => "critical",
+    }
+}
+
+priv fn fo_hkind_label(kind: db_vault.HealthKind) -> str {
+    match kind {
+        db_vault.HealthKind.WeakPassword => "weak_password",
+        db_vault.HealthKind.ReusedPassword => "reused_password",
+        db_vault.HealthKind.CommonPassword => "common_password",
+        db_vault.HealthKind.OldPassword => "old_password",
+        db_vault.HealthKind.MissingTotp => "missing_totp",
+        db_vault.HealthKind.ExpiringCard => "expiring_card",
+        db_vault.HealthKind.ExpiredCard => "expired_card",
+    }
+}
+
+priv fn fo_parse_health_args(args: Vec<str>, allow_breach: bool) -> (Option<str>, bool) fails { CliError } {
+    let vault_opt: Option<str> = Option.None
+    let breach: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" {
+            vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? }
+        } else if a == "--breach" {
+            if !allow_breach || breach { fail .Usage }
+            breach = true
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    (vault_opt, breach)
+}
+
+priv fn fo_format_health(report: db_vault.HealthReport) -> str {
+    let out: str = ""
+    let sc: u8 = report.score
+    let tot: u64 = report.total_items
+    let wk: u64 = report.weak_count
+    let ru: u64 = report.reused_count
+    let cm: u64 = report.common_count
+    let ol: u64 = report.old_count
+    let m2: u64 = report.missing_2fa_count
+    let ex: u64 = report.expiring_count
+    out.push("score: $sc/100\nitems: $tot\nweak: $wk\nreused: $ru\ncommon: $cm\nold: $ol\nmissing_2fa: $m2\nexpiring: $ex\n")
+    for i in 0u64..report.findings.len() {
+        let f = report.findings[i]
+        let sev: str = fo_sev_label(f.severity)
+        let kind: str = fo_hkind_label(f.kind)
+        let id: str = f.id_hex.clone()
+        let title: str = hx_sanitize_display(f.title)
+        let detail: str = hx_sanitize_display(f.detail)
+        let bits: u16 = f.entropy_bits
+        out.push("finding: [$sev] $kind $id $title - $detail ($bits bits)\n")
+    }
+    out
+}
+
+priv fn fo_hibp_fetch(
+    prefix: str, mut cache: Vec<(str, str)>,
+) -> str needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    for i in 0u64..cache.len() {
+        if cache[i].0 == prefix { return cache[i].1.clone() }
+    }
+    let url: str = "https://api.pwnedpasswords.com/range/$prefix"
+    let resp = hc_get(url, FO_HIBP_MAX_BYTES, FO_HTTP_TIMEOUT_MS)?
+    if resp.status != 200u16 { fail .Net }
+    let body: str = try { std.text.from_utf8_slice(resp.body.view_of())? } catch { _ => fail .Corrupt }
+    cache.push((prefix.clone(), body.clone()))
+    body
+}
+
+priv fn fo_health_offline(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let (vault_opt, _) = fo_parse_health_args(args, false)?
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    let report = la_health(sess)?
+    hx_write_out(fo_format_health(report))?
+}
+
+/// Runs `deadbolt health [--breach] [--vault DIR]` without ever printing plaintext passwords.
+pub fn fo_health_cli(
+    args: Vec<str>,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let (vault_opt, breach) = fo_parse_health_args(args, true)?
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    let report = la_health(sess)?
+    let out: str = fo_format_health(report)
+    if breach {
+        let inputs = la_collect_health_inputs(sess)?
+        defer la_wipe_health_inputs(mut inputs)
+        let cache: Vec<(str, str)> = []
+        let breached: u64 = 0u64
+        for i in 0u64..inputs.len() {
+            let it = inputs[i]
+            if it.password.len() == 0u64 { continue }
+            let (prefix, suffix) = db_vault.hl_hibp_sha1_split(it.password)
+            if prefix.len() != 5u64 || suffix.len() == 0u64 { continue }
+            let body: str = fo_hibp_fetch(prefix, mut cache)?
+            let cnt: u64 = db_vault.hl_hibp_parse_count(body, suffix)
+            if cnt > 0u64 {
+                breached += 1u64
+                let id: str = it.id_hex.clone()
+                let title: str = hx_sanitize_display(it.title)
+                out.push("breach: $id $title - seen $cnt times in breaches\n")
+            }
+        }
+        out.push("breached: $breached\n")
+    }
+    hx_write_out(out)?
+}
+
+priv fn fo_parse_import_fmt(s: str) -> db_vault.ImportFormat fails { CliError } {
+    if s == "auto" { return db_vault.ImportFormat.Auto }
+    if s == "1password" { return db_vault.ImportFormat.OnePasswordCsv }
+    if s == "1pux" { return db_vault.ImportFormat.OnePassword1Pux }
+    if s == "chrome" { return db_vault.ImportFormat.ChromeCsv }
+    if s == "bitwarden" { return db_vault.ImportFormat.BitwardenCsv }
+    if s == "csv" { return db_vault.ImportFormat.GenericCsv }
+    fail .Usage
+}
+
+priv fn fo_import_fmt_name(fmt: db_vault.ImportFormat) -> str {
+    match fmt {
+        db_vault.ImportFormat.Auto => "auto",
+        db_vault.ImportFormat.OnePasswordCsv => "1password",
+        db_vault.ImportFormat.OnePassword1Pux => "1pux",
+        db_vault.ImportFormat.ChromeCsv => "chrome",
+        db_vault.ImportFormat.BitwardenCsv => "bitwarden",
+        db_vault.ImportFormat.GenericCsv => "csv",
+    }
+}
+
+/// Runs `deadbolt import <file> [--format auto|1password|1pux|chrome|bitwarden|csv] [--dry-run] [--vault DIR]`.
+pub fn fo_import_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
+    let file_opt: Option<str> = Option.None
+    let fmt_opt: Option<str> = Option.None
+    let vault_opt: Option<str> = Option.None
+    let dry_run: bool = false
+    let after_dd: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" {
+            after_dd = true
+        } else if !after_dd && a == "--format" {
+            fmt_opt = Option.Some { value: fo_take_once(args, mut i, fmt_opt is Option.Some { .. })? }
+        } else if !after_dd && a == "--vault" {
+            vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? }
+        } else if !after_dd && a == "--dry-run" {
+            if dry_run { fail .Usage }
+            dry_run = true
+        } else if file_opt is Option.None && (after_dd || a.len() == 0u64 || a.byte(0u64) != 45u8) {
+            file_opt = Option.Some { value: a }
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    let Option.Some { value: path } = file_opt else { fail .Usage }
+    let fmt: db_vault.ImportFormat = match fmt_opt {
+        Option.Some { value } => fo_parse_import_fmt(value)?,
+        Option.None => db_vault.ImportFormat.Auto,
+    }
+    let data: Vec<u8> = bt_read_file_bounded(path, db_vault.IC_MAX_BYTES)?
+    defer hx_wipe_vec_mut(mut data)
+    let preview = try { db_vault.ic_import_bytes(data.view_of(), fmt)? } catch { e => fail la_map_import_err(e) }
+    defer la_wipe_imported(mut preview.items)
+    let detected: str = fo_import_fmt_name(preview.format)
+    let warnings: Vec<str> = preview.warnings.clone()
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    let (count, skipped) = la_import_csv(sess, data.view_of(), fmt, dry_run)?
+    let dr: str = if dry_run { "true" } else { "false" }
+    let nw: u64 = warnings.len()
+    let out: str = "format: $detected\ndry_run: $dr\nimported: $count\nskipped: $skipped\nwarnings: $nw\n"
+    for wi in 0u64..warnings.len() {
+        let w: str = hx_sanitize_display(warnings[wi])
+        out.push("warning: $w\n")
+    }
+    hx_write_out(out)?
+}
+
+priv fn fo_parse_bool(s: str) -> bool fails { CliError } {
+    if s == "true" { return true }
+    if s == "false" { return false }
+    fail .Usage
+}
+
+priv fn fo_theme_name(t: u8) -> str {
+    if t == SS_THEME_SYSTEM { return "system" }
+    if t == SS_THEME_DARK { return "dark" }
+    if t == SS_THEME_LIGHT { return "light" }
+    "unknown"
+}
+
+priv fn fo_parse_theme(s: str) -> u8 fails { CliError } {
+    if s == "system" { return SS_THEME_SYSTEM }
+    if s == "dark" { return SS_THEME_DARK }
+    if s == "light" { return SS_THEME_LIGHT }
+    fail .Usage
+}
+
+priv fn fo_parse_u32(s: str) -> u32 fails { CliError } {
+    let v: u64 = hx_parse_u64(s)?
+    if v > 0xffff_ffffu64 { fail .Usage }
+    v.to_u32()
+}
+
+priv fn fo_bstr(v: bool) -> str { if v { "true" } else { "false" } }
+
+/// Runs `deadbolt settings show [--vault DIR]` or `deadbolt settings set KEY VALUE [--vault DIR]`.
+pub fn fo_settings_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let vault_opt: Option<str> = Option.None
+    let idx: u64 = 0u64
+    while idx < args.len() && args[idx] == "--vault" {
+        vault_opt = Option.Some { value: fo_take_once(args, mut idx, vault_opt is Option.Some { .. })? }
+        idx += 1u64
+    }
+    if idx >= args.len() { fail .Usage }
+    let sub: str = args[idx].clone()
+    let pos: Vec<str> = []
+    let after_dd: bool = false
+    let i: u64 = idx + 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" {
+            after_dd = true
+        } else if !after_dd && a == "--vault" {
+            vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? }
+        } else if !after_dd && a.len() >= 1u64 && a.byte(0u64) == 45u8 {
+            fail .Usage
+        } else {
+            pos.push(a)
+        }
+        i += 1u64
+    }
+    let vault: str = fo_resolve_vault(vault_opt)?
+    if sub == "show" {
+        if pos.len() != 0u64 { fail .Usage }
+        let s: VaultSettings = la_load_settings(vault)
+        let al: u32 = s.auto_lock_mins
+        let ls: str = fo_bstr(s.lock_on_sleep)
+        let lsl: str = fo_bstr(s.lock_on_screen_lock)
+        let cc: u32 = s.clear_clipboard_secs
+        let th: str = fo_theme_name(s.theme)
+        let bn: str = fo_bstr(s.blind_node_enabled)
+        let ld: str = fo_bstr(s.lan_discovery)
+        let ru: str = hx_sanitize_display(s.relay_url)
+        hx_write_out("auto_lock_mins: $al\nlock_on_sleep: $ls\nlock_on_screen_lock: $lsl\nclear_clipboard_secs: $cc\ntheme: $th\nblind_node_enabled: $bn\nlan_discovery: $ld\nrelay_url: $ru\n")?
+    } else if sub == "set" {
+        if pos.len() != 2u64 { fail .Usage }
+        let key: str = pos[0u64].clone()
+        let val: str = pos[1u64].clone()
+        let s: VaultSettings = ss_load(vault)?
+        if key == "auto_lock_mins" { s.auto_lock_mins = fo_parse_u32(val)? }
+        else if key == "lock_on_sleep" { s.lock_on_sleep = fo_parse_bool(val)? }
+        else if key == "lock_on_screen_lock" { s.lock_on_screen_lock = fo_parse_bool(val)? }
+        else if key == "clear_clipboard_secs" { s.clear_clipboard_secs = fo_parse_u32(val)? }
+        else if key == "theme" { s.theme = fo_parse_theme(val)? }
+        else if key == "blind_node_enabled" { s.blind_node_enabled = fo_parse_bool(val)? }
+        else if key == "lan_discovery" { s.lan_discovery = fo_parse_bool(val)? }
+        else if key == "relay_url" { s.relay_url = val.clone() }
+        else { fail .Usage }
+        la_save_settings(vault, s)?
+        hx_write_out("updated $key\n")?
+    } else {
+        fail .Usage
+    }
+}
+
+/// Runs `deadbolt update [--check] [--channel dev|stable] [--url BASE] [--pubkey HEX]`.
+pub fn fo_update_cli(
+    args: Vec<str>,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+    let check_only: bool = false
+    let ch_opt: Option<str> = Option.None
+    let url_opt: Option<str> = Option.None
+    let pk_opt: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--check" {
+            if check_only { fail .Usage }
+            check_only = true
+        } else if a == "--channel" {
+            ch_opt = Option.Some { value: fo_take_once(args, mut i, ch_opt is Option.Some { .. })? }
+        } else if a == "--url" {
+            url_opt = Option.Some { value: fo_take_once(args, mut i, url_opt is Option.Some { .. })? }
+        } else if a == "--pubkey" {
+            pk_opt = Option.Some { value: fo_take_once(args, mut i, pk_opt is Option.Some { .. })? }
+        } else {
+            fail .Usage
+        }
+        i += 1u64
+    }
+    let channel: str = match ch_opt {
+        Option.Some { value } => {
+            if value != "dev" && value != "stable" { fail .Usage }
+            value
+        }
+        Option.None => "",
+    }
+    let base_url: str = match url_opt {
+        Option.Some { value } => { if value.len() == 0u64 { fail .Usage }; value }
+        Option.None => "",
+    }
+    let pubkey: Option<[u8; 32]> = match pk_opt {
+        Option.Some { value } => Option.Some { value: hx_decode_32(aks_trim_ws(value))? },
+        Option.None => Option.None,
+    }
+    up_run(check_only, channel, base_url, pubkey)?
+}

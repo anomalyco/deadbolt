@@ -1,0 +1,277 @@
+/// Release manifest parsing, SHA-256 + Ed25519 artifact verification, and
+/// atomic self-update installation (Wave 10D, prefix `up_`).
+namespace deadbolt;
+
+/// Current CLI release version reported during update checks.
+pub const UP_CURRENT_VERSION: str = "0.1.0-alpha"
+/// Default HTTPS base URL hosting release channel manifests.
+pub const UP_DEFAULT_BASE_URL: str = "https://anoma.ly/release/blood-deadbolt"
+
+priv const UP_MAX_MANIFEST_BYTES: u64 = 65_536u64
+priv const UP_MAX_ARTIFACT_BYTES: u64 = 67_108_864u64
+priv const UP_MAX_JSON_DEPTH: u64 = 8u64
+priv const UP_MAX_URL_LEN: u64 = 2048u64
+priv const UP_MAX_TOKEN_LEN: u64 = 64u64
+priv const UP_HTTP_TIMEOUT_MS: u64 = 15_000u64
+priv const UP_DOWNLOAD_TIMEOUT_MS: u64 = 120_000u64
+priv const UP_MODE_EXEC: u32 = 493u32 // 0o755
+priv const UP_SIG_DOMAIN: str = "deadbolt.v1.update:"
+
+/// Validated release manifest describing one update artifact.
+@derive(Eq)
+pub struct UpManifest {
+    version: str,
+    channel: str,
+    url: str,
+    sha256_hex: str,
+    size: u64,
+    sig_hex: str,
+}
+
+priv fn up_is_token_byte(b: u8) -> bool {
+    (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 45u8 || b == 46u8 || b == 95u8
+}
+
+priv fn up_valid_channel(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > UP_MAX_TOKEN_LEN { return false }
+    if s == "." || s == ".." { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if !up_is_token_byte(b) { return false }
+        if i + 1u64 < s.len() && b == 46u8 && s.byte(i + 1u64) == 46u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn up_valid_version(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > UP_MAX_TOKEN_LEN { return false }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b <= 32u8 || b == 127u8 || b == 58u8 || b == 47u8 || b == 92u8 { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn up_is_hex(s: str, want_len: u64) -> bool {
+    if s.len() != want_len { return false }
+    let i: u64 = 0u64
+    while i < want_len {
+        let b: u8 = s.byte(i)
+        let ok: bool = (b >= 48u8 && b <= 57u8)
+            || (b >= 97u8 && b <= 102u8)
+            || (b >= 65u8 && b <= 70u8)
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn up_req_str(v: std.json.Value, key: str) -> str fails { CliError } {
+    match bo_get_opt(v, key) {
+        Option.Some { value: .Str { value: s } } => s,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn up_req_u64(v: std.json.Value, key: str) -> u64 fails { CliError } {
+    match bo_get_opt(v, key) {
+        Option.Some { value: .Number { value: n } } => try { hx_parse_u64(n.text)? } catch { _ => fail .Corrupt },
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn up_opt_sig(v: std.json.Value) -> str fails { CliError } {
+    match bo_get_opt(v, "sig_hex") {
+        Option.None => "",
+        Option.Some { value: .Null } => "",
+        Option.Some { value: .Str { value: s } } => s,
+        _ => fail .Corrupt,
+    }
+}
+
+/// Parses and validates a JSON update manifest.
+/// Requires an `https://` artifact URL, a 64-hex SHA-256 digest,
+/// `0 < size <= 67_108_864`, and an optional 128-hex Ed25519 signature.
+pub fn up_parse_manifest(json_bytes: [u8]) -> UpManifest fails { CliError } {
+    if json_bytes.len() == 0u64 || json_bytes.len() > UP_MAX_MANIFEST_BYTES { fail .Corrupt }
+    let v: std.json.Value = try {
+        std.json.decode_value_bytes(json_bytes, UP_MAX_JSON_DEPTH)?
+    } catch {
+        _ => fail .Corrupt
+    }
+    if !bo_obj_ok(v) { fail .Corrupt }
+    let version: str = up_req_str(v, "version")?
+    let channel: str = up_req_str(v, "channel")?
+    let url: str = up_req_str(v, "url")?
+    let sha256_hex: str = up_req_str(v, "sha256_hex")?
+    let size: u64 = up_req_u64(v, "size")?
+    let sig_hex: str = up_opt_sig(v)?
+    if !up_valid_version(version) || !up_valid_channel(channel) { fail .Corrupt }
+    if url.len() > UP_MAX_URL_LEN || !url.starts_with("https://") { fail .Corrupt }
+    let (use_tls, _, _, _) = try { hc_parse_url(url)? } catch { _ => fail .Corrupt }
+    if !use_tls { fail .Corrupt }
+    if !up_is_hex(sha256_hex, 64u64) { fail .Corrupt }
+    if size == 0u64 || size > UP_MAX_ARTIFACT_BYTES { fail .Corrupt }
+    if sig_hex.len() != 0u64 && !up_is_hex(sig_hex, 128u64) { fail .Corrupt }
+    UpManifest {
+        version: version,
+        channel: channel,
+        url: url,
+        sha256_hex: sha256_hex,
+        size: size,
+        sig_hex: sig_hex,
+    }
+}
+
+/// Verifies `bytes` length and SHA-256 digest against `manifest`, and (when
+/// `pinned_ed_pk` is `.Some`) checks the Ed25519 signature over
+/// `"deadbolt.v1.update:" || version || ":" || sha256_hex`.
+pub fn up_verify_artifact(bytes: [u8], manifest: UpManifest, pinned_ed_pk: Option<[u8; 32]>) fails { CliError } {
+    if !up_valid_version(manifest.version) { fail .Corrupt }
+    if manifest.size == 0u64 || manifest.size > UP_MAX_ARTIFACT_BYTES { fail .Corrupt }
+    if bytes.len() != manifest.size { fail .Corrupt }
+    let want: [u8; 32] = try { hx_decode_32(manifest.sha256_hex)? } catch { _ => fail .Corrupt }
+    let got: [u8; 32] = [0u8; 32]
+    tls.hash_into(tls.HashAlg.Sha256, bytes, mut got)
+    if !db_crypto.ct_eq(got, want) { fail .Corrupt }
+    if pinned_ed_pk is Option.Some { value: pk } {
+        if !up_is_hex(manifest.sig_hex, 128u64) { fail .Crypto }
+        let sig_vec: Vec<u8> = try { hx_decode(manifest.sig_hex)? } catch { _ => fail .Crypto }
+        if sig_vec.len() != 64u64 { fail .Crypto }
+        let sig: [u8; 64] = hx_copy_64(sig_vec.view_of(), 0u64)
+        let msg = std.bytes.Bytes.with_capacity(UP_SIG_DOMAIN.len() + manifest.version.len() + 1u64 + manifest.sha256_hex.len())
+        msg.push_str(UP_SIG_DOMAIN)
+        msg.push_str(manifest.version)
+        msg.push_byte(58u8)
+        msg.push_str(manifest.sha256_hex)
+        if !db_crypto.ed25519_verify(pk, msg.view_of(), sig) { fail .Crypto }
+    }
+}
+
+priv fn up_open_stage_exec(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    let first: Result<std.os.Fd, std.sys.IoError> = try {
+        Result.Ok {
+            value: std.sys.Fs.open_mode_os(tmp_os.clone(), std.sys.OpenHow.CreateNew, UP_MODE_EXEC)?,
+        }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    match first {
+        Result.Ok { value: fd } => return move fd,
+        Result.Err { error } => if !(error.kind is std.sys.IoKind.Exists) { fail bt_map_io(error) },
+    }
+    if bt_stat_opt(tmp_os.clone())? is Option.Some { value: st } {
+        if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
+            bt_remove_quiet(tmp_os.clone())
+        } else {
+            fail .Io
+        }
+    }
+    try {
+        std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, UP_MODE_EXEC)?
+    } catch {
+        err => if err.kind is std.sys.IoKind.Exists { fail .Io } else { fail bt_map_io(err) }
+    }
+}
+
+/// Atomically installs `bytes` at `target_path` via a synced sibling temp file
+/// created with mode `0o755`, never leaving a partial target binary on failure.
+pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
+    if target_path.len() == 0u64 { fail .Usage }
+    let i: u64 = 0u64
+    while i < target_path.len() {
+        if target_path.byte(i) == 0u8 { fail .Usage }
+        i += 1u64
+    }
+    if target_path.byte(target_path.len() - 1u64) == 47u8 { fail .Usage }
+    let base: str = hx_basename(target_path)
+    if base.len() == 0u64 || base == "." || base == ".." { fail .Usage }
+    let target_os = std.path.OsPath.from_str(target_path)
+    if bt_stat_opt(target_os.clone())? is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) { fail .Io }
+    }
+    let dir: str = hx_parent_dir(target_path)
+    let sync_dir: str = if dir.len() == 0u64 { "." } else { dir.clone() }
+    let (pid, nonce) = std.sys.Fs.temp_seed(base)
+    let tmp_name: str = ".$base.$pid.$nonce.new"
+    let tmp_str: str = if dir.len() == 0u64 { tmp_name } else { hx_join_path(dir, tmp_name) }
+    let tmp_os = std.path.OsPath.from_str(tmp_str)
+    let fd = up_open_stage_exec(tmp_os.clone())?
+    errdefer bt_remove_quiet(tmp_os.clone())
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        try {
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        } catch {
+            err => fail bt_map_io(err)
+        }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    try { std.sys.Fs.rename_os(tmp_os, target_os)? } catch { err => fail bt_map_io(err) }
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
+}
+
+priv fn up_self_exe() -> Option<str> needs { std.sys.Fs } fails { CliError } {
+    let link: Option<str> = try {
+        Option.Some { value: std.sys.Fs.read_link("/proc/self/exe")? }
+    } catch {
+        err => if err.kind is std.sys.IoKind.NotFound { Option.None } else { fail bt_map_io(err) }
+    }
+    match link {
+        Option.Some { value: p } => {
+            if p.len() == 0u64 { return Option.None }
+            let resolved: str = try { std.sys.Fs.resolve(p)? } catch { err => fail bt_map_io(err) }
+            Option.Some { value: resolved }
+        }
+        Option.None => Option.None,
+    }
+}
+
+/// Checks `base_url` (or `UP_DEFAULT_BASE_URL` if empty) for the latest
+/// release on `channel` (default `"stable"`), printing status and — unless
+/// `check_only` is `true` — downloading, verifying, and atomically installing.
+pub fn up_run(
+    check_only: bool,
+    channel: str,
+    base_url: str,
+    pinned_ed_pk: Option<[u8; 32]>,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots }
+    fails { CliError } {
+    let eff_ch: str = if channel.len() == 0u64 { "stable" } else { channel.clone() }
+    if !up_valid_channel(eff_ch) { fail .Usage }
+    let eff_base: str = if base_url.len() == 0u64 { UP_DEFAULT_BASE_URL } else { base_url.clone() }
+    let trimmed: str = hx_trim_dir(eff_base)
+    let manifest_url: str = "$trimmed/$eff_ch.json"
+    let resp = hc_get(manifest_url, UP_MAX_MANIFEST_BYTES, UP_HTTP_TIMEOUT_MS)?
+    if resp.status == 404u16 { fail .NotFound }
+    if resp.status != 200u16 { fail .Net }
+    let manifest = up_parse_manifest(resp.body.view_of())?
+    if manifest.channel != eff_ch { fail .Corrupt }
+    let safe_ver: str = hx_sanitize_display(manifest.version)
+    if manifest.version == UP_CURRENT_VERSION {
+        hx_write_out("up to date ($UP_CURRENT_VERSION)\n")?
+        return ()
+    }
+    if check_only {
+        hx_write_out("update available: $UP_CURRENT_VERSION -> $safe_ver\n")?
+        return ()
+    }
+    let Option.Some { value: target } = up_self_exe()? else {
+        std.sys.Stdio.eprintln("update: cannot resolve current executable path without Env; install via up_install_atomic")
+        fail .NotFound
+    }
+    let art = hc_get(manifest.url, manifest.size, UP_DOWNLOAD_TIMEOUT_MS)?
+    if art.status != 200u16 { fail .Net }
+    up_verify_artifact(art.body.view_of(), manifest, pinned_ed_pk)?
+    up_install_atomic(target, art.body.view_of())?
+    let safe_target: str = hx_sanitize_display(target)
+    hx_write_out("updated to $safe_ver ($safe_target)\n")?
+}

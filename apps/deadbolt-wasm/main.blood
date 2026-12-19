@@ -42,6 +42,15 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str fails { DbwErr } {
     if op == "totp_code" { return dbw_op_totp_code(req)? }
     if op == "totp_parse_uri" { return dbw_op_totp_parse_uri(req)? }
     if op == "totp_from_uri" { return dbw_op_totp_from_uri(req)? }
+    if op == "health_check" { return dbw_op_health_check(req)? }
+    if op == "import_parse" { return dbw_op_import_parse(req)? }
+    if op == "send_seal" { return dbw_op_send_seal(req)? }
+    if op == "send_open" { return dbw_op_send_open(req)? }
+    if op == "send_parse_link" { return dbw_op_send_parse_link(req)? }
+    if op == "passkey_create" { return dbw_op_passkey_create(req)? }
+    if op == "passkey_sign" { return dbw_op_passkey_sign(req)? }
+    if op == "passkey_verify" { return dbw_op_passkey_verify(req)? }
+    if op == "passkey_rp_matches" { return dbw_op_passkey_rp_matches(req)? }
     fail .UnknownOp
 }
 

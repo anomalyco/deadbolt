@@ -68,6 +68,7 @@ echo "==> relay-cf test + build"
     bun run build
     grep -q "RelayRoomDO" dist/index.js
     grep -q "BlindRouteDO" dist/index.js
+    grep -q "SendDO" dist/index.js
     rm -rf dist
 )
 

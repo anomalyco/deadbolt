@@ -62,7 +62,7 @@ DEADBOLT_ITEM_PASSWORD="rotated-secret-2" ./.build/deadbolt edit "$ID" --passwor
 ./.build/deadbolt vaults list
 ./.build/deadbolt vaults remove main
 
-# Inspect and manage item templates (4 built-ins plus CMT-4-sealed custom templates)
+# Inspect and manage item templates (14 built-ins plus CMT-4-sealed custom templates)
 ./.build/deadbolt templates list
 ./.build/deadbolt templates create bank "Bank" routing:text account:secret
 ./.build/deadbolt templates show bank
@@ -112,6 +112,14 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 # Zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (stdio; fails closed without --auto-approve)
 ./.build/deadbolt mcp --vault ./my-vault [--peer-id <64-hex>] [--auto-approve]
+
+# Wave 10 additions
+./.build/deadbolt health [--breach]                       # password health (local checks; --breach opt-in)
+./.build/deadbolt import --format 1password|1pux|chrome|bitwarden|csv <file>
+./.build/deadbolt send --vault ./my-vault --item "$ID"    # zero-knowledge #fragment burn-after-read link
+./.build/deadbolt passkey --vault ./my-vault [--create ...] # WebAuthn ES256 passkeys
+./.build/deadbolt settings get|set <key> [value]          # persistent settings.dbv
+./.build/deadbolt update                                  # SHA-256 + Ed25519 verified atomic self-update
 ```
 
 > **Note on `recover`:** `recover` performs **device-loss re-enrollment**, not compromise revocation. It reuses `k_epoch` so historical items stay readable without re-encryption, and prior devices remain `active: true`. After `recover`, update `DEADBOLT_PASSWORD` and `DEADBOLT_SECRET_KEY` to the new credentials printed for the enrolled device.
@@ -120,7 +128,7 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 
 > **Note on `mcp`:** Approval is strictly host-controlled: `deadbolt_issue_handle` ignores any agent-supplied approval flag, caps `ttl_secs <= 3600` and `max_uses <= 100`, and fails closed (`approval required from host`) unless the host starts `deadbolt mcp --auto-approve`. `sign_ssh` / `sign_passkey` derive Ed25519 keys from the bound item's `private_key` (or `password`) via BLAKE3 (`deadbolt.v1.mcp-sign`), so public keys persist across epoch rotations without exporting secret bytes.
 
-**Commands (21):** `init`, `status`, `verify`, `vaults` (`list` / `add` / `remove` / `use`), `templates` (`list` / `show` / `create` / `delete`), `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`, QR or `--code`), `ask`, `approve`, `relay` / `node`, `listen` / `sync`, `mcp`.
+**Commands (27):** `init`, `status`, `verify`, `vaults` (`list` / `add` / `remove` / `use`), `templates` (`list` / `show` / `create` / `delete`), `add`, `list`, `get`, `edit`, `delete`, `compact`, `recover` (plus `recover-verify`), `repair`, `devices`, `revoke`, `pair` (`host` / `join`, QR or `--code`), `ask`, `approve`, `relay` / `node`, `listen` / `sync`, `mcp`, `health`, `import`, `send`, `passkey`, `settings`, `update`.
 **Utility commands:** `gen`, `totp`, `selftest`, `bench-argon2`, `version`, `help`.
 **Environment variables:** `DEADBOLT_VAULT` (overrides active registry entry), `DEADBOLT_REGISTRY` (default `~/.config/deadbolt/vaults.dbv`), `DEADBOLT_PASSWORD` (overridden by `--password` / `--master-password`), `DEADBOLT_SECRET_KEY`, `DEADBOLT_ITEM_PASSWORD` (item password for `add` when `--password` is omitted, or for `edit` only when `--password-env` is passed), and `DEADBOLT_TOTP_URI` / `DEADBOLT_TOTP_SECRET` (used by `totp` when neither `--uri` nor `--secret` is passed; mutually exclusive).
 
@@ -138,7 +146,7 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 | `pkg/db_sync` | `[]` | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, direct-only epoch handoff store, and `Noise_XXpsk0` + CPace device pairing. |
 | `pkg/db_mesh` | `[]` | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
 | `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
-| `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO` + `BlindRouteDO`, zero dependencies, zero vault secrets). |
+| `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, `BlindRouteDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
 
 ## Architecture & Current Status
 
@@ -155,10 +163,11 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 ## Clients & WebAssembly
 
 - **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host or broad host permissions — the extension pairs as its own independent device over `ws(s)://` and uses `activeTab` + `scripting` for explicit, on-demand autofill. Build & test: `cd extension && bun run build && bun test`.
+- **macOS integration:** `macos/enclave` is a Swift Touch ID helper, `macos/autofill` is the `.appex` AutoFill scaffold, and `scripts/package-app.sh` packages and signs `Deadbolt.app`.
 - **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.slab.App`, Metal/wgpu/D3D12, `~1.1 MB` binary, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Stage UI dependencies with `bash scripts/sync-blood.sh --all`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.
 
 ## CI & Local Verification
 
 Run `scripts/check-all.sh` to mirror CI locally: it cleans `.blood`, runs `check`, `lint`, scrubbed native tests (`--all-reaching`), builds and runs the CLI `selftest`, builds the WASM extension and runs its JS build + tests, builds and tests `relay-cf`, and runs the `unsafe` / `reveal` hygiene greps (plus UI lint/test/build when `pkg/ui` is staged). Override the compiler with `BLOOD=/path/to/blood`.
 
-GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs three jobs on pushes and PRs to `dev` / `main`: `relay-cf` (ubuntu), `blood-linux` (ubuntu, full check/lint/test/CLI/WASM/extension), and `blood-macos-ui` (macos-15, UI check/lint/test/build). The `blood-linux` and `blood-macos-ui` jobs run `scripts/install-toolchain.sh`, which installs the pinned `blood` binary and `pkg/tls` / UI packages from this repo's `toolchain-*` mirror release (SHA-256s pinned in `scripts/blood-rev`) using `GITHUB_TOKEN`, so CI needs no secrets. After bumping `BLOOD_TAG` / `BLOOD_REV`, run `scripts/mirror-toolchain.sh` and paste the printed `TOOLCHAIN_*` lines into `scripts/blood-rev`.
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs three jobs on pushes and PRs to `dev` / `main`: `relay-cf` (ubuntu), `blood-linux` (ubuntu, full check/lint/test/CLI/WASM/extension), and `blood-macos-ui` (macos-15, UI check/lint/test/build, Swift Touch ID helper build, AutoFill typecheck, and `Deadbolt.app` packaging/codesign verification). The `blood-linux` and `blood-macos-ui` jobs run `scripts/install-toolchain.sh`, which installs the pinned `blood` binary and `pkg/tls` / UI packages from this repo's `toolchain-*` mirror release (SHA-256s pinned in `scripts/blood-rev`) using `GITHUB_TOKEN`, so CI needs no secrets. After bumping `BLOOD_TAG` / `BLOOD_REV`, run `scripts/mirror-toolchain.sh` and paste the printed `TOOLCHAIN_*` lines into `scripts/blood-rev`.

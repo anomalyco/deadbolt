@@ -352,6 +352,36 @@ textarea {
   border-color: var(--border-strong);
   background: var(--surface-2);
 }
+.list-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 4px 2px 1px;
+}
+
+.item-row-suggested {
+  border-color: rgba(69, 100, 246, 0.45);
+  cursor: default;
+}
+
+.item-hit {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+
+.item-fill {
+  flex-shrink: 0;
+}
 
 .item-row.active,
 .item-row.selected {

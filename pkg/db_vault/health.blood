@@ -1,0 +1,459 @@
+/// Pure password health analysis and HIBP k-anonymity helpers (prefix `hl_`).
+/// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+namespace db_vault;
+
+priv const HL_OLD_SECS: u64 = 365u64 * 86400u64
+priv const HL_EXPIRING_SECS: u64 = 60u64 * 86400u64
+priv const HL_MAX_ENTROPY: u64 = 256u64
+
+/// Severity of a vault health finding.
+@derive(Copy, Eq, Show)
+pub enum HealthSeverity {
+    Ok,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// Category of a vault health finding.
+@derive(Copy, Eq, Show)
+pub enum HealthKind {
+    WeakPassword,
+    ReusedPassword,
+    CommonPassword,
+    OldPassword,
+    MissingTotp,
+    ExpiringCard,
+    ExpiredCard,
+}
+
+/// Input projection for one vault item analyzed by `hl_analyze`.
+pub struct HealthItemInput {
+    id_hex: str,
+    title: str,
+    template: str,
+    password: str,
+    has_totp: bool,
+    updated_at_secs: u64,
+    expiry: str,
+}
+
+/// One issue detected by `hl_analyze`. Never contains plaintext passwords.
+pub struct HealthFinding {
+    id_hex: str,
+    title: str,
+    kind: HealthKind,
+    severity: HealthSeverity,
+    detail: str,
+    entropy_bits: u16,
+}
+
+/// Aggregate health score, counters, and findings returned by `hl_analyze`.
+pub struct HealthReport {
+    score: u8,
+    total_items: u64,
+    weak_count: u64,
+    reused_count: u64,
+    common_count: u64,
+    old_count: u64,
+    missing_2fa_count: u64,
+    expiring_count: u64,
+    findings: Vec<HealthFinding>,
+}
+
+priv const HL_COMMON: [str; 100] = [
+    "123456", "password", "123456789", "12345678", "12345", "qwerty", "1234567", "111111", "1234567890", "123123",
+    "abc123", "1234", "password1", "iloveyou", "1q2w3e4r", "000000", "qwerty123", "zaq12wsx", "dragon", "sunshine",
+    "princess", "letmein", "654321", "monkey", "27653", "1qaz2wsx", "123321", "qwertyuiop", "superman", "asdfghjkl",
+    "admin", "welcome", "football", "baseball", "shadow", "master", "michael", "jennifer", "11111111", "222222",
+    "333333", "444444", "555555", "666666", "777777", "888888", "999999", "7777777", "88888888", "987654321",
+    "qwerty1", "passw0rd", "p@ssw0rd", "p@ssword", "password123", "admin123", "root", "toor", "guest", "test",
+    "test123", "changeme", "default", "secret", "pass", "trustno1", "starwars", "batman", "access", "killer",
+    "soccer", "hockey", "george", "charlie", "thomas", "robert", "daniel", "matthew", "ashley", "bailey",
+    "jessica", "joshua", "andrew", "mustang", "harley", "hunter", "buster", "tigger", "ginger", "pepper",
+    "shadow1", "login", "hunter2", "loveme", "freedom", "whatever", "qazwsx", "asdfgh", "zxcvbnm", "1q2w3e",
+]
+
+priv fn hl_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+}
+
+priv fn hl_trim_bounds(s: str) -> (u64, u64) {
+    let lo: u64 = 0u64
+    let hi: u64 = s.len()
+    while lo < hi && hl_is_ws(s.byte(lo)) { lo += 1u64 }
+    while hi > lo && hl_is_ws(s.byte(hi - 1u64)) { hi -= 1u64 }
+    (lo, hi)
+}
+
+priv fn hl_eq_lower_slice(s: str, lo: u64, hi: u64, pat: str) -> bool {
+    let n: u64 = hi - lo
+    if n != pat.len() { return false }
+    let i: u64 = 0u64
+    while i < n {
+        if std.text.ascii_lower(s.byte(lo + i)) != pat.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Compute `floor(log2(pool) * 256)` using pure integer fixed-point squaring.
+priv fn hl_log2_x256(pool: u64) -> u64 {
+    if pool <= 1u64 { return 0u64 }
+    let k: u64 = 0u64
+    let v: u64 = pool
+    while v >= 2u64 {
+        v = v >> 1u64
+        k += 1u64
+    }
+    let x: u64 = (pool << 16u64) >> k
+    let frac: u64 = 0u64
+    let b: u64 = 0u64
+    while b < 8u64 {
+        x = (x * x) >> 16u64
+        frac = frac << 1u64
+        if x >= 131072u64 {
+            x = x >> 1u64
+            frac = frac | 1u64
+        }
+        b += 1u64
+    }
+    (k << 8u64) | frac
+}
+
+/// Estimate password entropy in bits from character-class pool size and
+/// Unicode scalar length, capped at `256`.
+pub fn hl_entropy_bits(pw: str) -> u16 {
+    if pw.len() == 0u64 { return 0u16 }
+    let has_lower: bool = false
+    let has_upper: bool = false
+    let has_digit: bool = false
+    let has_symbol: bool = false
+    let has_other: bool = false
+    let chars: u64 = 0u64
+    let i: u64 = 0u64
+    while i < pw.len() {
+        let b: u8 = pw.byte(i)
+        if (b & 0xc0u8) != 0x80u8 { chars += 1u64 }
+        if b >= 97u8 && b <= 122u8 { has_lower = true }
+        else if b >= 65u8 && b <= 90u8 { has_upper = true }
+        else if b >= 48u8 && b <= 57u8 { has_digit = true }
+        else if b >= 32u8 && b <= 126u8 { has_symbol = true }
+        else { has_other = true }
+        i += 1u64
+    }
+    let pool: u64 = 0u64
+    if has_lower { pool += 26u64 }
+    if has_upper { pool += 26u64 }
+    if has_digit { pool += 10u64 }
+    if has_symbol { pool += 33u64 }
+    if has_other { pool += 64u64 }
+    if pool <= 1u64 { return 0u16 }
+    if chars >= HL_MAX_ENTROPY { return HL_MAX_ENTROPY.to_u16() }
+    let bits: u64 = (chars * hl_log2_x256(pool)) >> 8u64
+    if bits > HL_MAX_ENTROPY { HL_MAX_ENTROPY.to_u16() } else { bits.to_u16() }
+}
+
+/// Return `true` when trimmed, ASCII-lowercased `pw` is in the top-100 common password list.
+pub fn hl_is_common(pw: str) -> bool {
+    let (lo, hi) = hl_trim_bounds(pw)
+    let n: u64 = hi - lo
+    if n == 0u64 || n > 32u64 { return false }
+    let i: u64 = 0u64
+    while i < 100u64 {
+        if hl_eq_lower_slice(pw, lo, hi, HL_COMMON[i]) { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn hl_reuse_tag(salt: [u8; 32], pw: str) -> [u8; 32] {
+    let h = std.hash.Blake3.keyed(salt)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    h.update(pw)
+    h.finish()
+}
+
+priv fn hl_tag_lt(a: [u8; 32], b: [u8; 32]) -> bool {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if a[i] != b[i] { return a[i] < b[i] }
+        i += 1u64
+    }
+    false
+}
+
+priv fn hl_sift_down(tags: [[u8; 32]], mut order: Vec<u64>, start: u64, end: u64) {
+    let root: u64 = start
+    loop {
+        let child: u64 = root * 2u64 + 1u64
+        if child >= end { break }
+        let swap: u64 = root
+        if hl_tag_lt(tags[order[swap]], tags[order[child]]) { swap = child }
+        if child + 1u64 < end && hl_tag_lt(tags[order[swap]], tags[order[child + 1u64]]) {
+            swap = child + 1u64
+        }
+        if swap == root { break }
+        let tmp: u64 = order[root]
+        order[root] = order[swap]
+        order[swap] = tmp
+        root = swap
+    }
+}
+
+priv fn hl_wipe_tags(mut tags: Vec<[u8; 32]>) {
+    let i: u64 = 0u64
+    while i < tags.len() {
+        let mut t: [u8; 32] = tags[i]
+        db_crypto.wipe_bytes(mut t)
+        tags[i] = t
+        i += 1u64
+    }
+}
+
+priv fn hl_reuse_counts(items: [HealthItemInput], salt: [u8; 32]) -> Vec<u64> {
+    let n: u64 = items.len()
+    let counts: Vec<u64> = Vec.with_capacity(n)
+    let tags: Vec<[u8; 32]> = Vec.with_capacity(n)
+    defer hl_wipe_tags(mut tags)
+    let orig: Vec<u64> = Vec.with_capacity(n)
+    let order: Vec<u64> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        counts.push(0u64)
+        if items[i].password.len() > 0u64 {
+            let slot: u64 = tags.len()
+            tags.push(hl_reuse_tag(salt, items[i].password))
+            orig.push(i)
+            order.push(slot)
+        }
+        i += 1u64
+    }
+    let m: u64 = order.len()
+    if m < 2u64 {
+        if m == 1u64 { counts[orig[0u64]] = 1u64 }
+        return counts
+    }
+    let s: u64 = m / 2u64
+    while s > 0u64 {
+        s -= 1u64
+        hl_sift_down(tags.view_of(), mut order, s, m)
+    }
+    let end: u64 = m
+    while end > 1u64 {
+        end -= 1u64
+        let tmp: u64 = order[end]
+        order[end] = order[0u64]
+        order[0u64] = tmp
+        hl_sift_down(tags.view_of(), mut order, 0u64, end)
+    }
+    let p: u64 = 0u64
+    while p < m {
+        let q: u64 = p + 1u64
+        while q < m && db_crypto.ct_eq(tags[order[p]], tags[order[q]]) { q += 1u64 }
+        let run: u64 = q - p
+        let k: u64 = p
+        while k < q {
+            counts[orig[order[k]]] = run
+            k += 1u64
+        }
+        p = q
+    }
+    counts
+}
+
+priv fn hl_parse_digits(s: str, at: u64, len: u64) -> Option<u64> {
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = s.byte(at + i)
+        if b < 48u8 || b > 57u8 { return Option.None }
+        v = v * 10u64 + (b - 48u8).to_u64()
+        i += 1u64
+    }
+    Option.Some { value: v }
+}
+
+priv fn hl_days_from_civil(year: u64, month: u64) -> Option<u64> {
+    if year < 1970u64 || year > 9999u64 || month < 1u64 || month > 12u64 { return Option.None }
+    let y0: i64 = year.to_i64() - (if month <= 2u64 { 1i64 } else { 0i64 })
+    let era: i64 = y0 / 400i64
+    let yoe: i64 = y0 - era * 400i64
+    let mp: i64 = if month > 2u64 { month.to_i64() - 3i64 } else { month.to_i64() + 9i64 }
+    let doy: i64 = (153i64 * mp + 2i64) / 5i64
+    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    let days: i64 = era * 146097i64 + doe - 719468i64
+    if days < 0i64 { Option.None } else { Option.Some { value: days.to_u64() } }
+}
+
+/// Parse `MM/YY` or `MM/YYYY` into UTC epoch seconds at the start of the following month.
+priv fn hl_expiry_end_secs(expiry: str) -> Option<u64> {
+    let (lo, hi) = hl_trim_bounds(expiry)
+    let n: u64 = hi - lo
+    if (n != 5u64 && n != 7u64) || expiry.byte(lo + 2u64) != 47u8 { return Option.None }
+    let Option.Some { value: month } = hl_parse_digits(expiry, lo, 2u64) else { return Option.None }
+    if month < 1u64 || month > 12u64 { return Option.None }
+    let Option.Some { value: raw_y } = hl_parse_digits(expiry, lo + 3u64, n - 3u64) else { return Option.None }
+    let year: u64 = if n == 5u64 { 2000u64 + raw_y } else { raw_y }
+    let next_m: u64 = if month == 12u64 { 1u64 } else { month + 1u64 }
+    let next_y: u64 = if month == 12u64 { year + 1u64 } else { year }
+    let Option.Some { value: days } = hl_days_from_civil(next_y, next_m) else { return Option.None }
+    Option.Some { value: days * 86400u64 }
+}
+
+priv fn hl_push_finding(
+    mut findings: Vec<HealthFinding>, item: HealthItemInput,
+    kind: HealthKind, severity: HealthSeverity, detail: str, entropy_bits: u16,
+) {
+    findings.push(HealthFinding {
+        id_hex: item.id_hex.clone(), title: item.title.clone(),
+        kind: kind, severity: severity, detail: detail.clone(), entropy_bits: entropy_bits,
+    })
+}
+
+priv fn hl_penalty(sev: HealthSeverity) -> u64 {
+    match sev {
+        HealthSeverity.Ok => 0u64, HealthSeverity.Low => 3u64, HealthSeverity.Medium => 8u64,
+        HealthSeverity.High => 15u64, HealthSeverity.Critical => 25u64,
+    }
+}
+
+/// Analyze vault items for common/weak/reused/old passwords, missing login TOTP,
+/// and expired/expiring cards. Reuse is detected via keyed BLAKE3 under `reuse_salt`
+/// and plaintext passwords are never placed in `HealthFinding.detail`.
+pub fn hl_analyze(items: [HealthItemInput], now_secs: u64, reuse_salt: [u8; 32]) -> HealthReport {
+    let reuse: Vec<u64> = hl_reuse_counts(items, reuse_salt)
+    let findings: Vec<HealthFinding> = []
+    let weak_count: u64 = 0u64
+    let reused_count: u64 = 0u64
+    let common_count: u64 = 0u64
+    let old_count: u64 = 0u64
+    let missing_2fa_count: u64 = 0u64
+    let expiring_count: u64 = 0u64
+    let penalty: u64 = 0u64
+
+    let i: u64 = 0u64
+    while i < items.len() {
+        let it = items[i]
+        let ent: u16 = hl_entropy_bits(it.password)
+        if it.password.len() > 0u64 {
+            if hl_is_common(it.password) {
+                hl_push_finding(mut findings, it, HealthKind.CommonPassword, HealthSeverity.Critical, "Password is on the common password list", ent)
+                common_count += 1u64
+                penalty += hl_penalty(HealthSeverity.Critical)
+            } else if it.password.len() < 12u64 || ent < 50u16 {
+                hl_push_finding(mut findings, it, HealthKind.WeakPassword, HealthSeverity.High, "Password is weak or shorter than 12 characters", ent)
+                weak_count += 1u64
+                penalty += hl_penalty(HealthSeverity.High)
+            } else if ent < 70u16 {
+                hl_push_finding(mut findings, it, HealthKind.WeakPassword, HealthSeverity.Medium, "Password has moderate entropy", ent)
+                weak_count += 1u64
+                penalty += hl_penalty(HealthSeverity.Medium)
+            }
+            if reuse[i] >= 2u64 {
+                let rc: u64 = reuse[i]
+                hl_push_finding(mut findings, it, HealthKind.ReusedPassword, HealthSeverity.High, "Password is reused across $rc items", ent)
+                reused_count += 1u64
+                penalty += hl_penalty(HealthSeverity.High)
+            }
+            if now_secs > it.updated_at_secs && now_secs - it.updated_at_secs > HL_OLD_SECS {
+                hl_push_finding(mut findings, it, HealthKind.OldPassword, HealthSeverity.Low, "Password has not been updated in over 365 days", ent)
+                old_count += 1u64
+                penalty += hl_penalty(HealthSeverity.Low)
+            }
+        }
+        if it.template == "login" && !it.has_totp {
+            hl_push_finding(mut findings, it, HealthKind.MissingTotp, HealthSeverity.Low, "Login is missing two-factor authentication", ent)
+            missing_2fa_count += 1u64
+            penalty += hl_penalty(HealthSeverity.Low)
+        }
+        if it.expiry.len() > 0u64 {
+            if hl_expiry_end_secs(it.expiry) is Option.Some { value: exp_secs } {
+                if now_secs >= exp_secs {
+                    hl_push_finding(mut findings, it, HealthKind.ExpiredCard, HealthSeverity.Medium, "Card has expired", ent)
+                    expiring_count += 1u64
+                    penalty += hl_penalty(HealthSeverity.Medium)
+                } else if exp_secs - now_secs <= HL_EXPIRING_SECS {
+                    hl_push_finding(mut findings, it, HealthKind.ExpiringCard, HealthSeverity.Low, "Card expires within 60 days", ent)
+                    expiring_count += 1u64
+                    penalty += hl_penalty(HealthSeverity.Low)
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    let score: u8 = if penalty >= 100u64 { 0u8 } else { (100u64 - penalty).to_u8() }
+    HealthReport {
+        score: score,
+        total_items: items.len(),
+        weak_count: weak_count,
+        reused_count: reused_count,
+        common_count: common_count,
+        old_count: old_count,
+        missing_2fa_count: missing_2fa_count,
+        expiring_count: expiring_count,
+        findings: findings,
+    }
+}
+
+/// Return the uppercase 5-hex SHA-1 prefix and 35-hex suffix of `pw` for HIBP k-anonymity lookup.
+pub fn hl_hibp_sha1_split(pw: str) -> (str, str) {
+    if pw.len() >= (1u64 << 61u64) { return ("", "") }
+    let mut digest: [u8; 20] = std.crypto.sha1(pw)
+    defer db_crypto.wipe_bytes(mut digest)
+    let hex: str = ""
+    std.enc.push_hex_in(mut hex, digest, 20u64, std.enc.Case.Upper)
+    let prefix: str = ""
+    prefix.push(hex[0u64..5u64])
+    let suffix: str = ""
+    suffix.push(hex[5u64..40u64])
+    (prefix, suffix)
+}
+
+priv fn hl_parse_u64_sat(body: [u8], at: u64, end: u64) -> Option<u64> {
+    if at >= end { return Option.None }
+    let v: u64 = 0u64
+    let i: u64 = at
+    while i < end {
+        let b: u8 = body[i]
+        if b < 48u8 || b > 57u8 { return Option.None }
+        let d: u64 = (b - 48u8).to_u64()
+        if v > (0xffff_ffff_ffff_ffffu64 - d) / 10u64 {
+            v = 0xffff_ffff_ffff_ffffu64
+        } else {
+            v = v * 10u64 + d
+        }
+        i += 1u64
+    }
+    Option.Some { value: v }
+}
+
+priv fn hl_hibp_scan(bv: [u8], wv: [u8]) -> u64 {
+    let n: u64 = bv.len()
+    let found: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && bv[i] != 10u8 { i += 1u64 }
+        let end: u64 = if i > start && bv[i - 1u64] == 13u8 { i - 1u64 } else { i }
+        if i < n { i += 1u64 }
+        let colon: u64 = start
+        while colon < end && bv[colon] != 58u8 { colon += 1u64 }
+        if colon < end {
+            let eq: bool = db_crypto.ct_eq(bv[start..colon], wv)
+            if hl_parse_u64_sat(bv, colon + 1u64, end) is Option.Some { value: cnt } {
+                if eq { found = cnt }
+            }
+        }
+    }
+    found
+}
+
+/// Parse a HIBP range response (`SUFFIX:COUNT\r\n`) using constant-time comparison
+/// (`db_crypto.ct_eq`) against `suffix_upper`, returning the breach count or `0`.
+pub fn hl_hibp_parse_count(response_body: str, suffix_upper: str) -> u64 {
+    if suffix_upper.len() == 0u64 { return 0u64 }
+    hl_hibp_scan(response_body, suffix_upper)
+}

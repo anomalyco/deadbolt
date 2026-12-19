@@ -1,0 +1,340 @@
+/// Vault health, CSV/1PUX import, Deadbolt Send, and WebAuthn ES256 passkey ops
+/// for `deadbolt_wasm` (`caps: []`, prefix `dbw_`). Secrets are wiped via `defer`.
+namespace deadbolt_wasm;
+
+priv const DBW_EX_U32_MAX: u64 = 0xffff_ffffu64
+
+priv fn dbw_ex_opt_str(v: std.json.Value, key: str) -> Option<str> fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .None | .Some(.Null) => Option.None,
+        .Some(.Str { value }) => Option.Some { value: value },
+        _ => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_ex_b64url_decode(s: str) -> Vec<u8> fails { DbwErr } {
+    match db_crypto.base64url_decode(s) {
+        Option.Some { value } => value,
+        Option.None => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_ex_hex_64(s: str) -> [u8; 64] fails { DbwErr } {
+    if s.len() != 128u64 { fail .InvalidInput }
+    let raw = dbw_hex_decode(s)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    let src: [u8] = buf.view_of()
+    let out: [u8; 64] = [0u8; 64]
+    for i: u64 in 0..64 { out[i] = src[i] }
+    out
+}
+
+priv fn dbw_ex_hex_65(s: str) -> [u8; 65] fails { DbwErr } {
+    if s.len() != 130u64 { fail .InvalidInput }
+    let raw = dbw_hex_decode(s)?
+    let src: [u8] = raw.view_of()
+    let out: [u8; 65] = [0u8; 65]
+    for i: u64 in 0..65 { out[i] = src[i] }
+    out
+}
+
+priv fn dbw_ex_push_kv(mut out: str, prefix: str, val: str) {
+    out.push(prefix)
+    out.push(dbw_jstr(val))
+}
+
+priv fn dbw_ex_health_kind(k: db_vault.HealthKind) -> str {
+    match k {
+        db_vault.HealthKind.WeakPassword => "weak_password",
+        db_vault.HealthKind.ReusedPassword => "reused_password",
+        db_vault.HealthKind.CommonPassword => "common_password",
+        db_vault.HealthKind.OldPassword => "old_password",
+        db_vault.HealthKind.MissingTotp => "missing_totp",
+        db_vault.HealthKind.ExpiringCard => "expiring_card",
+        db_vault.HealthKind.ExpiredCard => "expired_card",
+    }
+}
+
+priv fn dbw_ex_health_sev(s: db_vault.HealthSeverity) -> str {
+    match s {
+        db_vault.HealthSeverity.Ok => "ok",
+        db_vault.HealthSeverity.Low => "low",
+        db_vault.HealthSeverity.Medium => "medium",
+        db_vault.HealthSeverity.High => "high",
+        db_vault.HealthSeverity.Critical => "critical",
+    }
+}
+
+priv fn dbw_ex_import_fmt_str(f: db_vault.ImportFormat) -> str {
+    match f {
+        db_vault.ImportFormat.Auto => "auto",
+        db_vault.ImportFormat.OnePasswordCsv => "1password_csv",
+        db_vault.ImportFormat.OnePassword1Pux => "1password_1pux",
+        db_vault.ImportFormat.ChromeCsv => "chrome_csv",
+        db_vault.ImportFormat.BitwardenCsv => "bitwarden_csv",
+        db_vault.ImportFormat.GenericCsv => "generic_csv",
+    }
+}
+
+priv fn dbw_ex_eq(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
+
+priv fn dbw_ex_parse_import_fmt(req: std.json.Value) -> db_vault.ImportFormat fails { DbwErr } {
+    let Option.Some { value: raw } = dbw_ex_opt_str(req, "format")? else { return db_vault.ImportFormat.Auto }
+    if raw.len() == 0u64 || dbw_ex_eq(raw, "auto") { db_vault.ImportFormat.Auto }
+    else if dbw_ex_eq(raw, "1password_csv") || dbw_ex_eq(raw, "onepassword_csv") || dbw_ex_eq(raw, "1password") {
+        db_vault.ImportFormat.OnePasswordCsv
+    } else if dbw_ex_eq(raw, "1password_1pux") || dbw_ex_eq(raw, "onepassword_1pux") || dbw_ex_eq(raw, "1pux") {
+        db_vault.ImportFormat.OnePassword1Pux
+    } else if dbw_ex_eq(raw, "chrome_csv") || dbw_ex_eq(raw, "chrome") { db_vault.ImportFormat.ChromeCsv }
+    else if dbw_ex_eq(raw, "bitwarden_csv") || dbw_ex_eq(raw, "bitwarden") { db_vault.ImportFormat.BitwardenCsv }
+    else if dbw_ex_eq(raw, "generic_csv") || dbw_ex_eq(raw, "generic") || dbw_ex_eq(raw, "csv") {
+        db_vault.ImportFormat.GenericCsv
+    } else { fail .InvalidInput }
+}
+
+priv fn dbw_ex_import_err(e: db_vault.ImportErr) -> DbwErr {
+    match e {
+        db_vault.ImportErr.TooLarge | db_vault.ImportErr.TooManyRows | db_vault.ImportErr.TooManyCols => DbwErr.TooLarge,
+        db_vault.ImportErr.MalformedCsv | db_vault.ImportErr.MalformedJson | db_vault.ImportErr.Empty => DbwErr.InvalidInput,
+    }
+}
+
+priv fn dbw_ex_send_err(e: db_sync.SendErr) -> DbwErr {
+    match e {
+        db_sync.SendErr.InvalidInput | db_sync.SendErr.InvalidLink => DbwErr.InvalidInput,
+        db_sync.SendErr.TooLarge => DbwErr.TooLarge,
+        db_sync.SendErr.AuthFailed | db_sync.SendErr.Expired => DbwErr.Auth,
+        db_sync.SendErr.Corrupt => DbwErr.Corrupt,
+    }
+}
+
+priv fn dbw_ex_pk_err(e: db_vault.PasskeyErr) -> DbwErr {
+    match e {
+        db_vault.PasskeyErr.InvalidInput => DbwErr.InvalidInput,
+        db_vault.PasskeyErr.InvalidKey => DbwErr.Crypto,
+        db_vault.PasskeyErr.InvalidOrigin => DbwErr.Auth,
+        db_vault.PasskeyErr.CounterOverflow => DbwErr.Vault,
+        db_vault.PasskeyErr.Corrupt => DbwErr.Corrupt,
+    }
+}
+
+/// Unlocks a vault snapshot and runs password health analysis without emitting plaintext passwords.
+pub fn dbw_op_health_check(req: std.json.Value) -> str fails { DbwErr } {
+    let now_secs: u64 = dbw_req_u64(req, "now_secs")?
+    let salt: [u8; 32] = dbw_hex_32(dbw_req_str(req, "salt_hex")?)?
+    defer db_crypto.wipe_bytes(mut salt)
+    let (snap, k_unlock) = dbw_open_snap(req)?
+    defer db_crypto.wipe_bytes(mut k_unlock)
+    defer dbw_wipe_snap(mut snap)
+
+    let items: Vec<db_vault.HealthItemInput> = Vec.with_capacity<db_vault.HealthItemInput>(snap.items.len())
+    let i: u64 = 0u64
+    while i < snap.items.len() {
+        if !snap.items[i].deleted {
+            items.push(db_vault.HealthItemInput {
+                id_hex: dbw_hex_encode(snap.items[i].id),
+                title: snap.items[i].title.clone(),
+                template: snap.items[i].template.clone(),
+                password: snap.items[i].password.clone(),
+                has_totp: false,
+                updated_at_secs: snap.items[i].updated_at / 1000u64,
+                expiry: "",
+            })
+        }
+        i += 1u64
+    }
+    let rep = db_vault.hl_analyze(items.view_of(), now_secs, salt)
+    let score: u64 = rep.score.to_u64()
+    let total: u64 = rep.total_items
+    let weak: u64 = rep.weak_count
+    let reused: u64 = rep.reused_count
+    let common: u64 = rep.common_count
+    let old: u64 = rep.old_count
+    let m2fa: u64 = rep.missing_2fa_count
+    let exp: u64 = rep.expiring_count
+    let out: str = "\"score\":$score,\"total_items\":$total,\"weak_count\":$weak,\"reused_count\":$reused,\"common_count\":$common,\"old_count\":$old,\"missing_2fa_count\":$m2fa,\"expiring_count\":$exp,\"findings\":["
+    let fi: u64 = 0u64
+    while fi < rep.findings.len() {
+        if fi > 0u64 { out.push(",") }
+        let ent: u64 = rep.findings[fi].entropy_bits.to_u64()
+        dbw_ex_push_kv(mut out, "{\"id_hex\":", rep.findings[fi].id_hex)
+        dbw_ex_push_kv(mut out, ",\"title\":", rep.findings[fi].title)
+        dbw_ex_push_kv(mut out, ",\"kind\":", dbw_ex_health_kind(rep.findings[fi].kind))
+        dbw_ex_push_kv(mut out, ",\"severity\":", dbw_ex_health_sev(rep.findings[fi].severity))
+        dbw_ex_push_kv(mut out, ",\"detail\":", rep.findings[fi].detail)
+        out.push(",\"entropy_bits\":$ent}")
+        fi += 1u64
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}
+
+/// Parses CSV or 1Password 1PUX `export.data` UTF-8 bytes into normalized items.
+pub fn dbw_op_import_parse(req: std.json.Value) -> str fails { DbwErr } {
+    let data_buf = std.bytes.Bytes.from_vec(std.bytes.of_str(dbw_req_str(req, "data_utf8")?))
+    defer data_buf.zeroize()
+    let fmt = dbw_ex_parse_import_fmt(req)?
+    let res = try { db_vault.ic_import_bytes(data_buf.view_of(), fmt)? }
+    catch { e => fail dbw_ex_import_err(e) }
+    let count: u64 = res.items.len()
+    let skipped: u64 = res.skipped
+    let out: str = ""
+    dbw_ex_push_kv(mut out, "\"format\":", dbw_ex_import_fmt_str(res.format))
+    out.push(",\"count\":$count,\"skipped\":$skipped,\"items\":[")
+    let i: u64 = 0u64
+    while i < count {
+        if i > 0u64 { out.push(",") }
+        dbw_ex_push_kv(mut out, "{\"title\":", res.items[i].title)
+        dbw_ex_push_kv(mut out, ",\"template\":", res.items[i].template)
+        dbw_ex_push_kv(mut out, ",\"username\":", res.items[i].username)
+        dbw_ex_push_kv(mut out, ",\"password\":", res.items[i].password)
+        dbw_ex_push_kv(mut out, ",\"url\":", res.items[i].url)
+        dbw_ex_push_kv(mut out, ",\"notes\":", res.items[i].notes)
+        dbw_ex_push_kv(mut out, ",\"totp\":", res.items[i].totp)
+        out.push(",\"tags\":")
+        dbw_jpush_str_arr(mut out, res.items[i].tags.view_of())
+        out.push("}")
+        i += 1u64
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}
+
+/// Seals a Deadbolt Send payload into a fragment-key link and base64url CMT-4 envelope.
+pub fn dbw_op_send_seal(req: std.json.Value) -> str fails { DbwErr } {
+    let base_url = dbw_req_str(req, "base_url")?
+    let name = dbw_req_str(req, "name")?
+    let body_raw = dbw_ex_b64url_decode(dbw_req_str(req, "body_b64url")?)?
+    let body = std.bytes.Bytes.from_vec(move body_raw)
+    defer body.zeroize()
+    let mv_u64: u64 = dbw_req_u64(req, "max_views")?
+    if mv_u64 > DBW_EX_U32_MAX { fail .InvalidInput }
+    let expires_at: u64 = dbw_req_u64(req, "expires_at")?
+    let passphrase = dbw_ex_opt_str(req, "passphrase")?
+    let frag_key: [u8; 32] = dbw_hex_32(dbw_req_str(req, "frag_key_hex")?)?
+    defer db_crypto.wipe_bytes(mut frag_key)
+    let id: [u8; 16] = dbw_hex_16(dbw_req_str(req, "id_hex")?)?
+    let salt: [u8; 16] = dbw_hex_16(dbw_req_str(req, "salt_hex")?)?
+    let nonce: [u8; 24] = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
+    let fast_kdf: bool = dbw_opt_bool(req, "fast_kdf", false)?
+    let has_pw: bool = passphrase is Option.Some { .. }
+    let meta = db_sync.SendMeta { id: id, max_views: mv_u64.to_u32(), expires_at: expires_at, has_passphrase: has_pw, name: name }
+    let env = try { db_sync.snd_seal(meta, body.view_of(), passphrase, frag_key, salt, nonce, fast_kdf)? }
+    catch { e => fail dbw_ex_send_err(e) }
+    let env_bytes = db_sync.snd_encode_envelope(env)
+    let link = db_sync.snd_encode_link(base_url, id, frag_key)
+    let out: str = ""
+    dbw_ex_push_kv(mut out, "\"link\":", link)
+    dbw_ex_push_kv(mut out, ",\"envelope_b64url\":", db_crypto.base64url_encode(env_bytes.view_of()))
+    dbw_ok_json(out)
+}
+
+/// Parses a Deadbolt Send link and opens its CMT-4 envelope, checking ID binding and expiry.
+pub fn dbw_op_send_open(req: std.json.Value) -> str fails { DbwErr } {
+    let link = dbw_req_str(req, "link")?
+    let env_b64 = dbw_req_str(req, "envelope_b64url")?
+    let passphrase = dbw_ex_opt_str(req, "passphrase")?
+    let now_secs: u64 = dbw_req_u64(req, "now_secs")?
+    let fast_kdf: bool = dbw_opt_bool(req, "fast_kdf", false)?
+    let (link_id, frag_key) = try { db_sync.snd_parse_link(link)? }
+    catch { e => fail dbw_ex_send_err(e) }
+    defer db_crypto.wipe_bytes(mut frag_key)
+    let env_bytes = dbw_ex_b64url_decode(env_b64)?
+    let env = try { db_sync.snd_decode_envelope(env_bytes.view_of())? }
+    catch { e => fail dbw_ex_send_err(e) }
+    if !db_crypto.ct_eq(link_id, env.id) { fail .Auth }
+    let (name, body_raw) = try { db_sync.snd_open(env, frag_key, passphrase, now_secs, fast_kdf)? }
+    catch { e => fail dbw_ex_send_err(e) }
+    let body = std.bytes.Bytes.from_vec(move body_raw)
+    defer body.zeroize()
+    let out: str = ""
+    dbw_ex_push_kv(mut out, "\"name\":", name)
+    dbw_ex_push_kv(mut out, ",\"body_b64url\":", db_crypto.base64url_encode(body.view_of()))
+    dbw_ok_json(out)
+}
+
+/// Strictly parses a Deadbolt Send link into `id_hex` and `frag_key_hex`.
+pub fn dbw_op_send_parse_link(req: std.json.Value) -> str fails { DbwErr } {
+    let link = dbw_req_str(req, "link")?
+    let (id, frag_key) = try { db_sync.snd_parse_link(link)? }
+    catch { e => fail dbw_ex_send_err(e) }
+    defer db_crypto.wipe_bytes(mut frag_key)
+    let out: str = ""
+    dbw_ex_push_kv(mut out, "\"id_hex\":", dbw_hex_encode(id))
+    dbw_ex_push_kv(mut out, ",\"frag_key_hex\":", dbw_hex_encode(frag_key))
+    dbw_ok_json(out)
+}
+
+/// Creates a new WebAuthn ES256 passkey record and its attestation authenticator data.
+pub fn dbw_op_passkey_create(req: std.json.Value) -> str fails { DbwErr } {
+    let rp_id = dbw_req_str(req, "rp_id")?
+    let rp_name = dbw_req_str(req, "rp_name")?
+    let uid_raw = dbw_hex_decode(dbw_req_str(req, "user_id_hex")?)?
+    let uid = std.bytes.Bytes.from_vec(move uid_raw)
+    defer uid.zeroize()
+    let user_name = dbw_req_str(req, "user_name")?
+    let user_display = dbw_req_str(req, "user_display")?
+    let now_secs: u64 = dbw_req_u64(req, "now_secs")?
+    let rand64: [u8; 64] = dbw_ex_hex_64(dbw_req_str(req, "rand64_hex")?)?
+    defer db_crypto.wipe_bytes(mut rand64)
+    let (rec, auth_data) = try {
+        db_vault.pk_create(rp_id, rp_name, uid.view_of(), user_name, user_display, now_secs, rand64)?
+    } catch { e => fail dbw_ex_pk_err(e) }
+    defer db_vault.pk_wipe_record(mut rec)
+    let rec_raw = db_vault.pk_encode_record(rec)
+    let rec_buf = std.bytes.Bytes.from_vec(move rec_raw)
+    defer rec_buf.zeroize()
+    let out: str = ""
+    dbw_ex_push_kv(mut out, "\"cred_id_hex\":", dbw_hex_encode(rec.cred_id))
+    dbw_ex_push_kv(mut out, ",\"record_b64url\":", db_crypto.base64url_encode(rec_buf.view_of()))
+    dbw_ex_push_kv(mut out, ",\"auth_data_hex\":", dbw_hex_encode(auth_data.view_of()))
+    dbw_ex_push_kv(mut out, ",\"pub_key_hex\":", dbw_hex_encode(rec.pub_key))
+    dbw_ok_json(out)
+}
+
+/// Verifies `origin` against the stored RP ID, increments `sign_count`, and signs an ES256 assertion.
+pub fn dbw_op_passkey_sign(req: std.json.Value) -> str fails { DbwErr } {
+    let rec_raw = dbw_ex_b64url_decode(dbw_req_str(req, "record_b64url")?)?
+    let rec_in = std.bytes.Bytes.from_vec(move rec_raw)
+    defer rec_in.zeroize()
+    let origin = dbw_req_str(req, "origin")?
+    let cd = dbw_hex_decode(dbw_req_str(req, "client_data_json_hex")?)?
+    let user_verified: bool = dbw_req_bool(req, "user_verified")?
+    let rec = try { db_vault.pk_decode_record(rec_in.view_of())? }
+    catch { e => fail dbw_ex_pk_err(e) }
+    defer db_vault.pk_wipe_record(mut rec)
+    if !db_vault.pk_rp_id_matches_origin(rec.rp_id, origin) { fail .Auth }
+    let (auth_data, sig) = try { db_vault.pk_sign_assertion(mut rec, cd.view_of(), user_verified)? }
+    catch { e => fail dbw_ex_pk_err(e) }
+    let next_raw = db_vault.pk_encode_record(rec)
+    let next_buf = std.bytes.Bytes.from_vec(move next_raw)
+    defer next_buf.zeroize()
+    let sc: u64 = rec.sign_count.to_u64()
+    let out: str = ""
+    dbw_ex_push_kv(mut out, "\"record_b64url\":", db_crypto.base64url_encode(next_buf.view_of()))
+    dbw_ex_push_kv(mut out, ",\"auth_data_hex\":", dbw_hex_encode(auth_data.view_of()))
+    dbw_ex_push_kv(mut out, ",\"sig_hex\":", dbw_hex_encode(sig.view_of()))
+    out.push(",\"sign_count\":$sc")
+    dbw_ok_json(out)
+}
+
+/// Verifies a DER-encoded ES256 assertion signature against an uncompressed P-256 public key.
+pub fn dbw_op_passkey_verify(req: std.json.Value) -> str fails { DbwErr } {
+    let pub_key: [u8; 65] = dbw_ex_hex_65(dbw_req_str(req, "pub_key_hex")?)?
+    let auth_data = dbw_hex_decode(dbw_req_str(req, "auth_data_hex")?)?
+    let cd = dbw_hex_decode(dbw_req_str(req, "client_data_json_hex")?)?
+    let sig = dbw_hex_decode(dbw_req_str(req, "sig_hex")?)?
+    let valid: bool = db_vault.pk_verify_assertion(pub_key, auth_data.view_of(), cd.view_of(), sig.view_of())
+    let out: str = "\"valid\":"
+    out.push(dbw_jbool(valid))
+    dbw_ok_json(out)
+}
+
+/// Checks whether a WebAuthn `rp_id` strictly matches the effective domain of `origin`.
+pub fn dbw_op_passkey_rp_matches(req: std.json.Value) -> str fails { DbwErr } {
+    let matches: bool = db_vault.pk_rp_id_matches_origin(dbw_req_str(req, "rp_id")?, dbw_req_str(req, "origin")?)
+    let out: str = "\"matches\":"
+    out.push(dbw_jbool(matches))
+    dbw_ok_json(out)
+}

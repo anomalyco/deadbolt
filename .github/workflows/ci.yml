@@ -27,6 +27,7 @@ jobs:
           bun run build
           grep -q "RelayRoomDO" dist/index.js
           grep -q "BlindRouteDO" dist/index.js
+          grep -q "SendDO" dist/index.js
           rm -rf dist
 
   blood-linux:
@@ -103,3 +104,12 @@ jobs:
 
       - name: Build UI
         run: blood --no-color --frozen build deadbolt_ui.main -o .build/deadbolt-ui
+
+      - name: Build Swift Touch ID helper
+        run: bash macos/enclave/build.sh
+
+      - name: Typecheck AutoFill extension
+        run: swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit macos/autofill/CredentialProviderViewController.swift
+
+      - name: Package Deadbolt.app
+        run: bash scripts/package-app.sh && codesign --verify --deep --strict .build/Deadbolt.app

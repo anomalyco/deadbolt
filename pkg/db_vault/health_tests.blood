@@ -1,0 +1,168 @@
+/// Unit tests for password health analysis and HIBP helpers (`health.blood`, prefix `hl_`).
+namespace db_vault;
+
+priv fn hl_t_item(
+    id: str,
+    title: str,
+    template: str,
+    pw: str,
+    totp: bool,
+    updated: u64,
+    expiry: str,
+) -> HealthItemInput {
+    HealthItemInput {
+        id_hex: id.clone(),
+        title: title.clone(),
+        template: template.clone(),
+        password: pw.clone(),
+        has_totp: totp,
+        updated_at_secs: updated,
+        expiry: expiry.clone(),
+    }
+}
+
+priv fn hl_t_has(
+    findings: [HealthFinding],
+    id: str,
+    kind: HealthKind,
+    sev: HealthSeverity,
+) -> bool {
+    let i: u64 = 0u64
+    while i < findings.len() {
+        if findings[i].id_hex == id && findings[i].kind == kind && findings[i].severity == sev {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn hl_t_contains(hay: str, needle: str) -> bool {
+    std.text.contains(hay, needle)
+}
+
+test "hl_entropy_and_common" {
+    assert hl_entropy_bits("") == 0u16
+    assert hl_entropy_bits("1234") == 13u16
+    assert hl_entropy_bits("abcdefghijkl") >= 50u16 && hl_entropy_bits("abcdefghijkl") < 70u16
+    assert hl_entropy_bits(r"Ab3!kL9@mN2#pQ5$") >= 90u16
+    let huge: str = ""
+    let i: u64 = 0u64
+    while i < 400u64 {
+        huge.push("A1!a")
+        i += 1u64
+    }
+    assert hl_entropy_bits(huge) == 256u16
+
+    assert hl_is_common("password")
+    assert hl_is_common("  PASSWORD123 \r\n")
+    assert hl_is_common("123456")
+    assert hl_is_common("P@ssw0rd")
+    assert hl_is_common("1q2w3e")
+    assert !hl_is_common("")
+    assert !hl_is_common("   ")
+    assert !hl_is_common(r"X9!vQ2#mL7@pR4$k")
+}
+
+test "hl_analyze_empty_and_clean" {
+    let salt: [u8; 32] = [0x42u8; 32]
+    let now: u64 = 1_767_225_600u64
+    let empty: Vec<HealthItemInput> = []
+    let r0: HealthReport = hl_analyze(empty.view_of(), now, salt)
+    assert r0.score == 100u8
+    assert r0.total_items == 0u64
+    assert r0.findings.len() == 0u64
+
+    let clean: Vec<HealthItemInput> = [
+        hl_t_item("01", "GitHub", "login", r"X9!vQ2#mL7@pR4$kT8", true, now - 100u64, ""),
+        hl_t_item("02", "Visa", "credit_card", "", false, now - 100u64, "12/2030"),
+        hl_t_item("03", "Note", "secure_note", "", false, 0u64, ""),
+    ]
+    let r1: HealthReport = hl_analyze(clean.view_of(), now, salt)
+    assert r1.score == 100u8
+    assert r1.total_items == 3u64
+    assert r1.weak_count == 0u64
+    assert r1.reused_count == 0u64
+    assert r1.common_count == 0u64
+    assert r1.old_count == 0u64
+    assert r1.missing_2fa_count == 0u64
+    assert r1.expiring_count == 0u64
+    assert r1.findings.len() == 0u64
+}
+
+test "hl_analyze_all_findings_and_no_plaintext_leak" {
+    let salt: [u8; 32] = [0x99u8; 32]
+    // 2026-01-01T00:00:00Z = 1767225600
+    let now: u64 = 1_767_225_600u64
+    let secret_reused: str = "Sup3r!UniqueSharedPass#99"
+    let items: Vec<HealthItemInput> = [
+        hl_t_item("a1", "Common", "login", "Qwerty123", true, now, ""),
+        hl_t_item("a2", "Weak", "login", "zQ9!xK2", true, now, ""),
+        hl_t_item("a3", "Mod", "login", "abcdefghijkl", true, now, ""),
+        hl_t_item("a4", "Reuse1", "login", secret_reused, true, now, ""),
+        hl_t_item("a5", "Reuse2", "login", secret_reused, false, now - (366u64 * 86400u64), ""),
+        hl_t_item("a6", "Expired", "credit_card", "", false, now, "12/25"),
+        hl_t_item("a7", "Expiring", "credit_card", "", false, now, "01/2026"),
+        hl_t_item("a8", "FarCard", "credit_card", "", false, now, "06/26"),
+        hl_t_item("a9", "BadExp", "credit_card", "", false, now, "13/26"),
+    ]
+    let rep: HealthReport = hl_analyze(items.view_of(), now, salt)
+    let fv: [HealthFinding] = rep.findings.view_of()
+    assert rep.total_items == 9u64
+    assert rep.common_count == 1u64
+    assert rep.weak_count == 2u64
+    assert rep.reused_count == 2u64
+    assert rep.old_count == 1u64
+    assert rep.missing_2fa_count == 1u64
+    assert rep.expiring_count == 2u64
+    assert hl_t_has(fv, "a1", HealthKind.CommonPassword, HealthSeverity.Critical)
+    assert hl_t_has(fv, "a2", HealthKind.WeakPassword, HealthSeverity.High)
+    assert hl_t_has(fv, "a3", HealthKind.WeakPassword, HealthSeverity.Medium)
+    assert hl_t_has(fv, "a4", HealthKind.ReusedPassword, HealthSeverity.High)
+    assert hl_t_has(fv, "a5", HealthKind.ReusedPassword, HealthSeverity.High)
+    assert hl_t_has(fv, "a5", HealthKind.OldPassword, HealthSeverity.Low)
+    assert hl_t_has(fv, "a5", HealthKind.MissingTotp, HealthSeverity.Low)
+    assert hl_t_has(fv, "a6", HealthKind.ExpiredCard, HealthSeverity.Medium)
+    assert hl_t_has(fv, "a7", HealthKind.ExpiringCard, HealthSeverity.Low)
+    assert rep.score < 50u8
+
+    // Plaintext passwords must never appear in any finding detail.
+    let i: u64 = 0u64
+    while i < fv.len() {
+        assert !hl_t_contains(fv[i].detail, secret_reused)
+        assert !hl_t_contains(fv[i].detail, "zQ9!xK2")
+        assert !hl_t_contains(fv[i].detail, "Qwerty123")
+        i += 1u64
+    }
+
+    // Score clamps to 0 when penalties exceed 100.
+    let bad: Vec<HealthItemInput> = []
+    let k: u64 = 0u64
+    while k < 10u64 {
+        bad.push(hl_t_item("x$k", "Bad", "login", "123456", false, 0u64, ""))
+        k += 1u64
+    }
+    let rb: HealthReport = hl_analyze(bad.view_of(), now, salt)
+    assert rb.score == 0u8
+}
+
+test "hl_hibp_sha1_and_parse" {
+    let (p1, s1) = hl_hibp_sha1_split("password")
+    assert p1 == "5BAA6"
+    assert s1 == "1E4C9B93F3F0682250B6CF8331B7EE68FD8"
+
+    let (p0, s0) = hl_hibp_sha1_split("")
+    assert p0 == "DA39A"
+    assert s0 == "3EE5E6B4B0D3255BFEF95601890AFD80709"
+
+    let body: str = "00000000000000000000000000000000001:4\r\n"
+    body.push("1E4C9B93F3F0682250B6CF8331B7EE68FD8:3861493\r\n")
+    body.push("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF:12\n")
+    body.push("MALFORMED_LINE\n")
+    body.push("BADCOUNT:abc\r\n")
+    assert hl_hibp_parse_count(body, s1) == 3861493u64
+    assert hl_hibp_parse_count(body, "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF") == 12u64
+    assert hl_hibp_parse_count(body, "1E4C9B93F3F0682250B6CF8331B7EE68FD9") == 0u64
+    assert hl_hibp_parse_count(body, "") == 0u64
+    assert hl_hibp_parse_count("", s1) == 0u64
+}

@@ -1,0 +1,341 @@
+/// End-to-end tests for Wave 10b-1 CLI entrypoints and `local_api` wrappers (prefix `fo_t_`).
+namespace deadbolt;
+
+priv layer fo_t_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0010_b001u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64
+                    i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn fo_t_setup(
+    dir: str,
+) -> str needs {
+    std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random,
+    std.sys.Stdio, std.r#test.MemStdioTape, std.r#test.StepTimeTape,
+} fails { CliError, std.Malformed } {
+    std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+    std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "master-pass-10b")
+    std.r#test.MemStdioTape.clear_stdout()
+    std.r#test.MemStdioTape.clear_stderr()
+    vo_init(dir, hx_str_to_vec("master-pass-10b"))?
+    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let sk: str = fo_t_field(out, "secret_key")
+    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
+    std.r#test.MemStdioTape.clear_stdout()
+    sk
+}
+
+priv fn fo_t_field(output: str, key: str) -> str {
+    let prefix: str = "$key: "
+    let n: u64 = output.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && output.byte(i) != 10u8 { i += 1u64 }
+        let line: str = output[start..i].clone()
+        if line.starts_with(prefix) {
+            return hx_trim_line(line[prefix.len()..line.len()].clone())
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn fo_t_json_u64(raw: [u8], key: str) -> u64 fails { CliError } {
+    let v = try { std.json.decode_value_bytes(raw, 8u64)? } catch { _ => fail .Corrupt }
+    match bo_get_opt(v, key) {
+        Option.Some { value: .Number { value } } => hx_parse_u64(value.text)?,
+        _ => fail .Corrupt,
+    }
+}
+
+test "fo_t_health_and_no_plaintext_leak" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+    } {
+        let sk: str = fo_t_setup("/fo_hl")?
+        let sess = la_unlock("/fo_hl", "master-pass-10b", sk)?
+        defer la_wipe(mut sess)
+        let _ = la_add_item(sess, "SiteA", "alice", "password123", "https://a.test", "", "login")?
+        let _ = la_add_item(sess, "SiteB", "bob", "ReusedSecret!99", "https://b.test", "", "login")?
+        let _ = la_add_item(sess, "SiteC", "carol", "ReusedSecret!99", "https://c.test", "", "login")?
+        let _ = la_add_item(sess, "Strong", "dave", "V3ry!Str0ng#Un1qu3%P@ssw0rd9", "https://d.test", "", "login")?
+
+        let rep = la_health(sess)?
+        assert rep.total_items == 4u64
+        assert rep.common_count == 1u64
+        assert rep.reused_count == 2u64
+        assert rep.missing_2fa_count == 4u64
+        assert rep.score < 100u8
+
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["health", "--vault", "/fo_hl"]) == 0u8
+        let out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(out, "score: ")
+        assert std.text.contains(out, "common: 1\n")
+        assert std.text.contains(out, "reused: 2\n")
+        assert std.text.contains(out, "common_password")
+        assert std.text.contains(out, "reused_password")
+        assert !std.text.contains(out, "password123")
+        assert !std.text.contains(out, "ReusedSecret!99")
+        assert !std.text.contains(out, "V3ry!Str0ng#Un1qu3%P@ssw0rd9")
+
+        assert mn_dispatch(["health", "--vault", "/fo_hl", "--bogus"]) == 2u8
+        assert mn_dispatch(["health", "--vault", "/fo_hl", "extra"]) == 2u8
+    }
+}
+
+test "fo_t_import_dry_run_real_and_templates" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+    } {
+        let sk: str = fo_t_setup("/fo_imp")?
+        let csv: str = "Title,Website,Username,Password,NotesPlain,Type,OTPAuth,Tags\nGitHub,https://github.com,kit,s3cr3t-gh,dev,Login,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,work;code\n,,,,,,,\nMemo,,,,\"line1\nline2\",Secure Note,,personal\n"
+        let csv_b = std.bytes.of_str(csv)
+        bt_write_file_atomic_replace("/import.csv", csv_b.view_of())?
+
+        assert mn_dispatch(["import", "/import.csv", "--dry-run", "--vault", "/fo_imp"]) == 0u8
+        let dry_out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(dry_out, "format: 1password\n")
+        assert std.text.contains(dry_out, "dry_run: true\n")
+        assert std.text.contains(dry_out, "imported: 2\n")
+        assert std.text.contains(dry_out, "skipped: 1\n")
+
+        let sess = la_unlock("/fo_imp", "master-pass-10b", sk)?
+        defer la_wipe(mut sess)
+        assert la_list_items(sess)?.len() == 0u64
+
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["import", "/import.csv", "--format", "1password", "--vault", "/fo_imp"]) == 0u8
+        let real_out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(real_out, "dry_run: false\n")
+        assert std.text.contains(real_out, "imported: 2\n")
+
+        let items = la_list_items(sess)?
+        assert items.len() == 2u64
+        let saw_gh: bool = false
+        let saw_note: bool = false
+        for i in 0u64..items.len() {
+            let it = items[i]
+            if it.title == "GitHub" {
+                saw_gh = true
+                assert it.template == "Login"
+                let det = la_get_item(sess, it.id_hex)?
+                let has_totp: bool = false
+                for fi in 0u64..det.fields.len() {
+                    if det.fields[fi].name == "totp_seed" && det.fields[fi].is_secret { has_totp = true }
+                }
+                assert has_totp
+            } else if it.title == "Memo" {
+                saw_note = true
+                assert it.template == "Note"
+            }
+        }
+        assert saw_gh && saw_note
+
+        assert mn_dispatch(["import", "--vault", "/fo_imp"]) == 2u8
+        assert mn_dispatch(["import", "/import.csv", "--format", "nope", "--vault", "/fo_imp"]) == 2u8
+
+        assert la_list_templates(sess).len() == 14u64
+        std.r#test.MemStdioTape.clear_stdout()
+        to_create("/fo_imp", "custom_k", "Custom K", ["k:text:true"])?
+        assert la_list_templates(sess).len() == 15u64
+    }
+}
+
+test "fo_t_send_offline_roundtrip_and_passphrase" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+    } {
+        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+
+        assert mn_dispatch(["send", "create", "hello secret send", "--name", "note.txt", "--max-views", "2", "--ttl-secs", "3600"]) == 0u8
+        let out: str = std.r#test.MemStdioTape.stdout_text()?
+        let link: str = fo_t_field(out, "link")
+        let env_b64: str = fo_t_field(out, "envelope")
+        assert std.text.contains(link, "/s/") && std.text.contains(link, "#")
+        assert env_b64.len() > 40u64
+        let env_b = std.bytes.of_str("$env_b64\n")
+        bt_write_file_atomic_replace("/send.b64", env_b.view_of())?
+
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["send", "open", link.clone(), "--blob-file", "/send.b64"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "hello secret send"
+
+        // Passphrase-protected via --file + --passphrase-env.
+        bt_write_file_atomic_replace("/payload.bin", b"top-secret-file")?
+        std.r#test.MemEnvTape.set("SEND_PW", "correct horse")
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["send", "create", "--file", "/payload.bin", "--passphrase-env", "SEND_PW"]) == 0u8
+        let out2: str = std.r#test.MemStdioTape.stdout_text()?
+        let link2: str = fo_t_field(out2, "link")
+        let env2_b = std.bytes.of_str(fo_t_field(out2, "envelope"))
+        bt_write_file_atomic_replace("/send2.b64", env2_b.view_of())?
+
+        std.r#test.MemEnvTape.set("SEND_PW_BAD", "wrong")
+        assert mn_dispatch(["send", "open", link2.clone(), "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW_BAD"]) == 1u8
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["send", "open", link2, "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW"]) == 0u8
+        assert std.r#test.MemStdioTape.stdout_text()? == "top-secret-file"
+
+        // Strict exit-2 arg checks.
+        assert mn_dispatch(["send", "create"]) == 2u8
+        assert mn_dispatch(["send", "create", "hi", "--file", "/payload.bin"]) == 2u8
+        assert mn_dispatch(["send", "create", "hi", "--max-views", "0"]) == 2u8
+        assert mn_dispatch(["send", "open", link.clone()]) == 2u8
+        assert mn_dispatch(["--vault", "/x", "send", "create", "hi"]) == 2u8
+    }
+}
+
+test "fo_t_passkey_create_list_sign_and_origin_check" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+    } {
+        let sk: str = fo_t_setup("/fo_pk")?
+        assert mn_dispatch(["passkey", "create", "--rp-id", "example.com", "--rp-name", "Example", "--user", "alice", "--display", "Alice A", "--vault", "/fo_pk"]) == 0u8
+        let c_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let item_id: str = fo_t_field(c_out, "id")
+        let cred_id: str = fo_t_field(c_out, "cred_id")
+        assert item_id.len() == 32u64 && cred_id.len() == 43u64
+
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["passkey", "list", "--vault", "/fo_pk"]) == 0u8
+        let l_out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(l_out, "$item_id\tExample\texample.com\talice\n")
+
+        let chal: str = db_crypto.base64url_encode(b"challenge-bytes-1234")
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://app.example.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 0u8
+        let s1: str = std.r#test.MemStdioTape.stdout_text()?
+        let s1_bytes: Vec<u8> = std.bytes.of_str(s1)
+        assert fo_json_req_str(s1_bytes.view_of(), "cred_id")? == cred_id
+        assert fo_t_json_u64(s1_bytes.view_of(), "sign_count")? == 1u64
+        let auth_b64: str = fo_json_req_str(s1_bytes.view_of(), "auth_data")?
+        let sig_b64: str = fo_json_req_str(s1_bytes.view_of(), "signature")?
+
+        // Verify signature against stored DBPK public key.
+        let sess = la_unlock("/fo_pk", "master-pass-10b", sk)?
+        defer la_wipe(mut sess)
+        let det = la_get_item(sess, item_id.clone())?
+        let pk_b64: str = ""
+        for fi in 0u64..det.fields.len() {
+            if det.fields[fi].name == "passkey_key" { pk_b64 = det.fields[fi].value.clone() }
+        }
+        let Option.Some { value: raw_pk } = db_crypto.base64url_decode(pk_b64) else { assert false; return () }
+        let rec = try { db_vault.pk_decode_record(raw_pk.view_of())? } catch { _ => { assert false; return () } }
+        defer db_vault.pk_wipe_record(mut rec)
+        assert rec.sign_count == 1u32
+        let Option.Some { value: auth_raw } = db_crypto.base64url_decode(auth_b64) else { assert false; return () }
+        let Option.Some { value: sig_raw } = db_crypto.base64url_decode(sig_b64) else { assert false; return () }
+        let cd: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$chal\",\"origin\":\"https://app.example.com\",\"crossOrigin\":false}"
+        assert db_vault.pk_verify_assertion(rec.pub_key, auth_raw.view_of(), cd, sig_raw.view_of())
+
+        // Wrong origin fails without incrementing sign_count.
+        assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://evil.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 1u8
+        assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://example.com", "--challenge", "bad===", "--vault", "/fo_pk"]) == 2u8
+
+        // Second valid sign increments counter to 2.
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["passkey", "sign", "--id", item_id, "--origin", "https://example.com", "--challenge", chal, "--vault", "/fo_pk"]) == 0u8
+        let s2: str = std.r#test.MemStdioTape.stdout_text()?
+        let s2_b = std.bytes.of_str(s2)
+        assert fo_t_json_u64(s2_b.view_of(), "sign_count")? == 2u64
+    }
+}
+
+test "fo_t_settings_show_set_and_validation" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+    } {
+        std.sys.Fs.create_dir_mode("/fo_set", 448u32)?
+        assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
+        let def_out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(def_out, "auto_lock_mins: 480\n")
+        assert std.text.contains(def_out, "theme: dark\n")
+
+        assert mn_dispatch(["--vault", "/fo_set", "settings", "set", "auto_lock_mins", "15"]) == 0u8
+        assert mn_dispatch(["settings", "set", "lock_on_sleep", "false", "--vault", "/fo_set"]) == 0u8
+        assert mn_dispatch(["settings", "set", "lock_on_screen_lock", "false", "--vault", "/fo_set"]) == 0u8
+        assert mn_dispatch(["settings", "set", "clear_clipboard_secs", "60", "--vault", "/fo_set"]) == 0u8
+        assert mn_dispatch(["settings", "set", "theme", "light", "--vault", "/fo_set"]) == 0u8
+        assert mn_dispatch(["settings", "set", "blind_node_enabled", "true", "--vault", "/fo_set"]) == 0u8
+        assert mn_dispatch(["settings", "set", "lan_discovery", "false", "--vault", "/fo_set"]) == 0u8
+        assert mn_dispatch(["settings", "set", "relay_url", "wss://r.example/ws", "--vault", "/fo_set"]) == 0u8
+
+        std.r#test.MemStdioTape.clear_stdout()
+        assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
+        let out: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(out, "auto_lock_mins: 15\n")
+        assert std.text.contains(out, "lock_on_sleep: false\n")
+        assert std.text.contains(out, "lock_on_screen_lock: false\n")
+        assert std.text.contains(out, "clear_clipboard_secs: 60\n")
+        assert std.text.contains(out, "theme: light\n")
+        assert std.text.contains(out, "blind_node_enabled: true\n")
+        assert std.text.contains(out, "lan_discovery: false\n")
+        assert std.text.contains(out, "relay_url: wss://r.example/ws\n")
+
+        assert mn_dispatch(["settings", "set", "theme", "system", "--vault", "/fo_set"]) == 0u8
+        assert la_load_settings("/fo_set").theme == SS_THEME_SYSTEM
+
+        assert mn_dispatch(["settings", "set", "unknown_key", "1", "--vault", "/fo_set"]) == 2u8
+        assert mn_dispatch(["settings", "set", "theme", "neon", "--vault", "/fo_set"]) == 2u8
+        assert mn_dispatch(["settings", "set", "lock_on_sleep", "yes", "--vault", "/fo_set"]) == 2u8
+        assert mn_dispatch(["settings", "set", "auto_lock_mins", "99999", "--vault", "/fo_set"]) == 2u8
+        assert mn_dispatch(["settings", "set", "only_key", "--vault", "/fo_set"]) == 2u8
+        assert mn_dispatch(["settings", "show", "extra", "--vault", "/fo_set"]) == 2u8
+        assert mn_dispatch(["settings", "bogus"]) == 2u8
+    }
+}

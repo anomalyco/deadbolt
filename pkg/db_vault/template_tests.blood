@@ -131,15 +131,27 @@ priv fn tpl_t_raw_template(mut b: std.bytes.Bytes, id: str, name: str) {
     tpl_t_push_u32(mut b, 0u64)
 }
 
+priv fn tpl_t_has_field(t: Template, fname: str, kind: FieldKind) -> bool {
+    let i: u64 = 0u64
+    while i < t.fields.len() {
+        if t.fields[i].name == fname && t.fields[i].kind == kind { return true }
+        i += 1u64
+    }
+    false
+}
+
 test "tpl_builtins_and_find" {
     let bs = tpl_builtins()
-    assert bs.len() == 4u64
-    assert bs[0u64].id == "login"
-    assert bs[1u64].id == "credit_card"
-    assert bs[2u64].id == "api_credential"
-    assert bs[3u64].id == "ssh_key"
+    assert bs.len() == 14u64
+    let expected: [str; 14] = [
+        "login", "credit_card", "api_credential", "ssh_key",
+        "secure_note", "identity", "passkey", "database", "wifi",
+        "document", "passport", "bank_account", "software_license", "server",
+    ]
     let i: u64 = 0u64
     while i < bs.len() {
+        assert bs[i].id == expected[i]
+        assert tpl_is_builtin_id(bs[i].id)
         assert bs[i].is_builtin
         assert bs[i].name.len > 0u64
         assert bs[i].fields.len() > 0u64
@@ -151,18 +163,25 @@ test "tpl_builtins_and_find" {
         }
         i += 1u64
     }
+    assert !tpl_is_builtin_id("")
+    assert !tpl_is_builtin_id("custom_one")
+    assert !tpl_is_builtin_id("LOGIN")
+
+    // Verify original 4 field counts and key new secret fields.
+    assert bs[0u64].fields.len() == 4u64 && bs[1u64].fields.len() == 5u64
+    assert bs[2u64].fields.len() == 4u64 && bs[3u64].fields.len() == 5u64
+    assert bs[4u64].name == "Secure Note" && tpl_t_has_field(bs[4u64], "note", FieldKind.Secret)
+    assert bs[5u64].name == "Identity" && bs[5u64].fields.len() == 6u64
+    assert bs[6u64].name == "Passkey" && tpl_t_has_field(bs[6u64], "passkey_key", FieldKind.Secret)
+    assert bs[7u64].name == "Database" && tpl_t_has_field(bs[7u64], "password", FieldKind.Secret)
+    assert bs[8u64].name == "Wi-Fi" && tpl_t_has_field(bs[8u64], "password", FieldKind.Secret)
+    assert bs[9u64].name == "Document" && tpl_t_has_field(bs[9u64], "content", FieldKind.Secret)
+    assert bs[10u64].name == "Passport" && tpl_t_has_field(bs[10u64], "number", FieldKind.Secret)
+    assert bs[11u64].name == "Bank Account" && tpl_t_has_field(bs[11u64], "account_number", FieldKind.Secret)
+    assert bs[12u64].name == "Software License" && tpl_t_has_field(bs[12u64], "license_key", FieldKind.Secret)
+    assert bs[13u64].name == "Server" && tpl_t_has_field(bs[13u64], "ssh_key", FieldKind.Secret)
 
     let empty_custom: Vec<Template> = Vec.with_capacity(0u64)
-    let found_login = tpl_find("login", empty_custom.view_of())
-    assert match found_login {
-        Option.Some { value: t } => t.id == "login" && t.name == "Login" && t.is_builtin,
-        Option.None => false,
-    }
-    let found_ssh = tpl_find("ssh_key", empty_custom.view_of())
-    assert match found_ssh {
-        Option.Some { value: t } => t.id == "ssh_key" && t.is_builtin,
-        Option.None => false,
-    }
     assert tpl_find("missing", empty_custom.view_of()) is Option.None
 
     let customs: Vec<Template> = Vec.with_capacity(1u64)
@@ -173,13 +192,24 @@ test "tpl_builtins_and_find" {
         Option.None => false,
     }
 
-    // Built-ins take precedence over a shadowing custom id.
-    let shadow: Vec<Template> = Vec.with_capacity(1u64)
-    shadow.push(tpl_t_make("login", "Shadow Login", false))
-    let found_shadow = tpl_find("login", shadow.view_of())
-    assert match found_shadow {
-        Option.Some { value: t } => t.id == "login" && t.name == "Login" && t.is_builtin,
-        Option.None => false,
+    // All 14 built-ins are protected from shadowing in find, encode, and decode.
+    let k: u64 = 0u64
+    while k < 14u64 {
+        let bid: str = expected[k]
+        let bname: str = bs[k].name.clone()
+        let shadow: Vec<Template> = Vec.with_capacity(1u64)
+        shadow.push(tpl_t_make(bid, "Shadow", false))
+        assert match tpl_find(bid, shadow.view_of()) {
+            Option.Some { value: t } => t.id == bid && t.name == bname && t.is_builtin,
+            Option.None => false,
+        }
+        assert tpl_t_enc_invalid(shadow.view_of())
+        let raw = std.bytes.Bytes.with_capacity(48u64)
+        raw.push_byte(TPL_VERSION)
+        tpl_t_push_u32(mut raw, 1u64)
+        tpl_t_raw_template(mut raw, bid, "Shadow")
+        assert tpl_t_dec_code(raw.view_of()) == 3u8
+        k += 1u64
     }
 }
 

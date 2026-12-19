@@ -181,6 +181,7 @@ export type PopupRequest =
   | { type: "edit"; id: string; title?: string; username?: string; passwordVal?: string; url?: string; notes?: string; template?: string; tags?: string[] }
   | { type: "delete"; id: string }
   | { type: "fill_active_tab"; id: string }
+  | { type: "get_active_tab_origin" }
   | { type: "gen_password"; len?: number; lower?: boolean; upper?: boolean; digits?: boolean; symbols?: boolean; avoidAmbiguous?: boolean }
   | { type: "totp_from_uri"; uri: string; unixSecs?: number }
   | { type: "recover_verify"; words: string; keyIdHex: string }
@@ -206,6 +207,7 @@ export interface ControllerDeps {
   clearInterval?: (id: IntervalHandle) => void;
   now?: () => number;
   fillActiveTab?: (username: string, password: string) => Promise<FillResult>;
+  getActiveTabOrigin?: () => Promise<string | null>;
 }
 
 export function isValidRelayUrl(raw: string): boolean {

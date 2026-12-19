@@ -1,0 +1,250 @@
+/// Tests for Deadbolt Send links and CMT-4 envelopes (`send.blood`, prefix `snd_`)
+/// and strict `db_crypto.base64url_{encode,decode}` (`p256.blood`).
+namespace db_sync;
+
+priv fn snd_t_id(v: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = ((v.to_u64() + i * 3u64) & 0xffu64).to_u8() }
+    out
+}
+
+priv fn snd_t_salt(v: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = ((v.to_u64() + i * 7u64) & 0xffu64).to_u8() }
+    out
+}
+
+priv fn snd_t_nonce(v: u8) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..24 { out[i] = ((v.to_u64() + i * 5u64) & 0xffu64).to_u8() }
+    out
+}
+
+priv fn snd_t_key(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { out[i] = ((v.to_u64() + i * 11u64) & 0xffu64).to_u8() }
+    out
+}
+
+priv fn snd_t_bad_link(link: str) -> bool {
+    try {
+        let _ = snd_parse_link(link)?
+        false
+    } catch {
+        e => e == SendErr.InvalidLink
+    }
+}
+
+priv fn snd_t_open_err(
+    env: SendEnvelope,
+    key: [u8; 32],
+    pw: Option<str>,
+    now: u64,
+    want: SendErr,
+) -> bool {
+    try {
+        let _ = snd_open(env, key, pw, now, true)?
+        false
+    } catch {
+        e => e == want
+    }
+}
+
+test "snd_base64url_rfc4648_and_strict" {
+    assert db_crypto.base64url_encode(b"") == ""
+    assert db_crypto.base64url_encode(b"f") == "Zg"
+    assert db_crypto.base64url_encode(b"fo") == "Zm8"
+    assert db_crypto.base64url_encode(b"foo") == "Zm9v"
+    assert db_crypto.base64url_encode(b"foob") == "Zm9vYg"
+    assert db_crypto.base64url_encode(b"fooba") == "Zm9vYmE"
+    assert db_crypto.base64url_encode(b"foobar") == "Zm9vYmFy"
+    let url_bytes: [u8; 2] = [0xfbu8, 0xffu8]
+    assert db_crypto.base64url_encode(url_bytes) == "-_8"
+
+    assert db_crypto.base64url_decode("") is Option.Some { .. }
+    match db_crypto.base64url_decode("Zm9vYmFy") {
+        Option.Some { value: v } => assert db_crypto.ct_eq(v.view_of(), b"foobar"),
+        Option.None => assert false,
+    }
+    match db_crypto.base64url_decode("-_8") {
+        Option.Some { value: v } => assert db_crypto.ct_eq(v.view_of(), url_bytes),
+        Option.None => assert false,
+    }
+    // Reject padding, '+', '/', invalid length mod 4 == 1, invalid chars, and non-canonical pad bits.
+    assert db_crypto.base64url_decode("Zg==") is Option.None
+    assert db_crypto.base64url_decode("Zm8=") is Option.None
+    assert db_crypto.base64url_decode("+/8") is Option.None
+    assert db_crypto.base64url_decode("A") is Option.None
+    assert db_crypto.base64url_decode("Zm9v!") is Option.None
+    assert db_crypto.base64url_decode("Zh") is Option.None
+    assert db_crypto.base64url_decode("-_9") is Option.None
+}
+
+test "snd_link_encode_parse_and_reject" {
+    let id = snd_t_id(0x10u8)
+    let key = snd_t_key(0x20u8)
+    let link = snd_encode_link("https://send.deadbolt.app", id, key)
+    let (got_id, got_key) = snd_parse_link(link)?
+    assert db_crypto.ct_eq(got_id, id)
+    assert db_crypto.ct_eq(got_key, key)
+
+    // Relative path and zero base URL.
+    let rel = snd_encode_link("", id, key)
+    let (rid, rkey) = snd_parse_link(rel)?
+    assert db_crypto.ct_eq(rid, id)
+    assert db_crypto.ct_eq(rkey, key)
+
+    // Invalid links.
+    let good_hex: str = "0123456789abcdef0123456789abcdef"
+    let good_b64: str = db_crypto.base64url_encode(key)
+    assert good_b64.len() == 43u64
+    assert snd_t_bad_link("")
+    assert snd_t_bad_link("https://send.deadbolt.app/s/$good_hex")
+    assert snd_t_bad_link("https://send.deadbolt.app/x/$good_hex#$good_b64")
+    assert snd_t_bad_link("https://send.deadbolt.app/s/0123#$good_b64")
+    assert snd_t_bad_link("https://send.deadbolt.app/s/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz#$good_b64")
+    assert snd_t_bad_link("https://send.deadbolt.app/s/$good_hex#short")
+    assert snd_t_bad_link("https://send.deadbolt.app/s/$good_hex#${good_b64}=")
+    assert snd_t_bad_link("https://send.deadbolt.app/s/$good_hex#${good_b64}A")
+    assert snd_t_bad_link("https://send.deadbolt.app#x/s/$good_hex#$good_b64")
+    assert snd_t_bad_link("https://send.deadbolt.app?x=/s/$good_hex#$good_b64")
+    // Non-canonical 43-char base64url (last char 'B' has low 2 bits non-zero for 32 bytes).
+    let noncanon: str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    assert snd_t_bad_link("https://send.deadbolt.app/s/$good_hex#${noncanon}B")
+}
+
+test "snd_seal_open_no_passphrase_and_tamper" {
+    let id = snd_t_id(0x31u8)
+    let key = snd_t_key(0x42u8)
+    let salt = snd_t_salt(0x53u8)
+    let nonce = snd_t_nonce(0x64u8)
+    let meta = SendMeta {
+        id: id,
+        max_views: 3u32,
+        expires_at: 2_000u64,
+        has_passphrase: false,
+        name: "secret.txt",
+    }
+    let body: [u8] = b"launch codes: 0000"
+    let env = snd_seal(meta, body, Option.None, key, salt, nonce, true)?
+    let (name, got) = snd_open(env, key, Option.None, 1_999u64, true)?
+    assert name == "secret.txt"
+    assert db_crypto.ct_eq(got.view_of(), body)
+
+    // Expired at exact boundary and beyond.
+    assert snd_t_open_err(env, key, Option.None, 2_000u64, SendErr.Expired)
+    assert snd_t_open_err(env, key, Option.None, 9_999u64, SendErr.Expired)
+
+    // Wrong fragment key and unexpected passphrase.
+    let bad_key = key
+    bad_key[0] = bad_key[0] ^ 1u8
+    assert snd_t_open_err(env, bad_key, Option.None, 100u64, SendErr.AuthFailed)
+    assert snd_t_open_err(env, key, Option.Some("pw"), 100u64, SendErr.AuthFailed)
+
+    // Tampered AAD fields (max_views, expires_at, id, salt) and ciphertext.
+    let wire = snd_encode_envelope(env)
+    let t_mv = snd_decode_envelope(wire.view_of())?
+    t_mv.max_views = 99u32
+    assert snd_t_open_err(t_mv, key, Option.None, 100u64, SendErr.AuthFailed)
+    let t_exp = snd_decode_envelope(wire.view_of())?
+    t_exp.expires_at = 5_000u64
+    assert snd_t_open_err(t_exp, key, Option.None, 100u64, SendErr.AuthFailed)
+    let t_id = snd_decode_envelope(wire.view_of())?
+    t_id.id[0] = t_id.id[0] ^ 0x80u8
+    assert snd_t_open_err(t_id, key, Option.None, 100u64, SendErr.AuthFailed)
+    let t_salt = snd_decode_envelope(wire.view_of())?
+    t_salt.salt[0] = t_salt.salt[0] ^ 1u8
+    assert snd_t_open_err(t_salt, key, Option.None, 100u64, SendErr.AuthFailed)
+    let t_ct = snd_decode_envelope(wire.view_of())?
+    t_ct.ct[0] = t_ct.ct[0] ^ 1u8
+    assert snd_t_open_err(t_ct, key, Option.None, 100u64, SendErr.AuthFailed)
+}
+
+test "snd_seal_open_with_passphrase" {
+    let id = snd_t_id(0x71u8)
+    let key = snd_t_key(0x82u8)
+    let salt = snd_t_salt(0x93u8)
+    let nonce = snd_t_nonce(0xa4u8)
+    let meta = SendMeta {
+        id: id,
+        max_views: 1u32,
+        expires_at: 10_000u64,
+        has_passphrase: true,
+        name: "key.pem",
+    }
+    let env = snd_seal(meta, b"private-blob", Option.Some("correct-horse"), key, salt, nonce, true)?
+    let (name, got) = snd_open(env, key, Option.Some("correct-horse"), 5_000u64, true)?
+    assert name == "key.pem"
+    assert db_crypto.ct_eq(got.view_of(), b"private-blob")
+
+    // Wrong passphrase or omitted passphrase fails with AuthFailed.
+    assert snd_t_open_err(env, key, Option.Some("wrong-horse"), 5_000u64, SendErr.AuthFailed)
+    assert snd_t_open_err(env, key, Option.None, 5_000u64, SendErr.AuthFailed)
+
+    // Mismatched meta.has_passphrase fails with InvalidInput.
+    let mismatch: bool = try {
+        let _ = snd_seal(meta, b"x", Option.None, key, salt, nonce, true)?
+        false
+    } catch {
+        e => e == SendErr.InvalidInput
+    }
+    assert mismatch
+}
+
+test "snd_oversized_and_envelope_roundtrip" {
+    let id = snd_t_id(0x11u8)
+    let key = snd_t_key(0x22u8)
+    let salt = snd_t_salt(0x33u8)
+    let nonce = snd_t_nonce(0x44u8)
+    let meta = SendMeta {
+        id: id,
+        max_views: 5u32,
+        expires_at: 500u64,
+        has_passphrase: false,
+        name: "note",
+    }
+    let huge: Vec<u8> = std.Vec.filled(SND_MAX_BODY_BYTES + 1u64, 0x41u8)
+    let too_big: bool = try {
+        let _ = snd_seal(meta, huge.view_of(), Option.None, key, salt, nonce, true)?
+        false
+    } catch {
+        e => e == SendErr.TooLarge
+    }
+    assert too_big
+    assert SND_MAX_TTL_SECS == 2_592_000u64
+
+    let env = snd_seal(meta, b"hello", Option.None, key, salt, nonce, true)?
+    let wire = snd_encode_envelope(env)
+    assert wire[0] == 0x44u8 && wire[1] == 0x42u8 && wire[2] == 0x53u8 && wire[3] == 0x44u8
+    assert wire[4] == 1u8
+    let dec = snd_decode_envelope(wire.view_of())?
+    assert db_crypto.ct_eq(dec.id, env.id)
+    assert dec.max_views == 5u32
+    assert dec.expires_at == 500u64
+    assert !dec.has_passphrase
+    assert db_crypto.ct_eq(dec.salt, salt)
+    assert db_crypto.ct_eq(dec.nonce, nonce)
+    assert db_crypto.ct_eq(dec.ct.view_of(), env.ct.view_of())
+
+    // Corrupt envelope: bad magic, bad version, truncated, trailing byte, bad bool.
+    let bad_magic = wire.clone()
+    bad_magic[0] = 0x58u8
+    let bad_ver = wire.clone()
+    bad_ver[4] = 2u8
+    let bad_bool = wire.clone()
+    bad_bool[33] = 2u8
+    let trailing = wire.clone()
+    trailing.push(0u8)
+    assert (try { let _ = snd_decode_envelope(bad_magic.view_of())?; false } catch { e => e == SendErr.Corrupt })
+    assert (try { let _ = snd_decode_envelope(bad_ver.view_of())?; false } catch { e => e == SendErr.Corrupt })
+    assert (try { let _ = snd_decode_envelope(bad_bool.view_of())?; false } catch { e => e == SendErr.Corrupt })
+    assert (try { let _ = snd_decode_envelope(wire[0..wire.len() - 1u64])?; false } catch { e => e == SendErr.Corrupt })
+    assert (try { let _ = snd_decode_envelope(trailing.view_of())?; false } catch { e => e == SendErr.Corrupt })
+
+    // Empty body and UTF-8 filename round-trip cleanly.
+    let umeta = SendMeta { id: id, max_views: 0u32, expires_at: 500u64, has_passphrase: false, name: "café.txt" }
+    let uenv = snd_seal(umeta, b"", Option.None, key, salt, nonce, true)?
+    let (uname, ubody) = snd_open(uenv, key, Option.None, 0u64, true)?
+    assert uname == "café.txt"
+    assert ubody.len() == 0u64
+}

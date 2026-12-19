@@ -2,6 +2,7 @@
 /// Zero `innerHTML` with untrusted data; uses `textContent` exclusively.
 
 import type { ExtensionStatus, SyncResult, VaultItemOverview } from "./types";
+import { sortItemsForOrigin } from "./match";
 
 export function formatSyncStatus(res: SyncResult): string {
   if (res.fetched === 0 && res.pushed === 0 && res.weWant === 0 && res.peerMissing === 0) {
@@ -127,7 +128,75 @@ export function renderTemplates(templates: TemplateInfo[]): void {
   }
 }
 
-export function renderItems(items: VaultItemOverview[], onOpen: (id: string) => void): void {
+let toastTimer: number | null = null;
+
+export function showToast(msg: string, isError = false): void {
+  const node = el("toast");
+  node.textContent = msg;
+  node.classList.remove("hidden", "toast-ok", "toast-err");
+  node.classList.add(isError ? "toast-err" : "toast-ok");
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => node.classList.add("hidden"), 3000);
+}
+
+function buildItemMain(item: VaultItemOverview): HTMLDivElement {
+  const main = document.createElement("div");
+  main.className = "item-main";
+  const title = document.createElement("div");
+  title.className = "item-title";
+  title.textContent = item.title;
+  const sub = document.createElement("div");
+  sub.className = "item-sub";
+  sub.textContent = item.username || item.url || "No subtitle";
+  main.append(title, sub);
+  return main;
+}
+
+function buildItemRow(
+  item: VaultItemOverview,
+  onOpen: (id: string) => void,
+  onFill?: (id: string) => void,
+): HTMLElement {
+  if (onFill) {
+    const row = document.createElement("div");
+    row.className = "item-row item-row-suggested";
+    const hit = document.createElement("button");
+    hit.type = "button";
+    hit.className = "item-hit";
+    hit.addEventListener("click", () => onOpen(item.id));
+    hit.appendChild(buildItemMain(item));
+    const fill = document.createElement("button");
+    fill.type = "button";
+    fill.className = "btn btn-xs btn-primary item-fill";
+    fill.textContent = "Fill";
+    fill.addEventListener("click", () => onFill(item.id));
+    row.append(hit, fill);
+    return row;
+  }
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "item-row";
+  btn.addEventListener("click", () => onOpen(item.id));
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = item.template;
+  btn.append(buildItemMain(item), badge);
+  return btn;
+}
+
+function addSectionLabel(list: HTMLElement, text: string): void {
+  const label = document.createElement("div");
+  label.className = "list-section-label";
+  label.textContent = text;
+  list.appendChild(label);
+}
+
+export function renderItems(
+  items: VaultItemOverview[],
+  onOpen: (id: string) => void,
+  onFill?: (id: string) => void,
+  tabOrigin?: string | null,
+): void {
   const list = el("items-list");
   list.replaceChildren();
   if (items.length === 0) {
@@ -137,26 +206,13 @@ export function renderItems(items: VaultItemOverview[], onOpen: (id: string) => 
     list.appendChild(empty);
     return;
   }
-  for (const item of items) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "item-row";
-    btn.addEventListener("click", () => onOpen(item.id));
-    const main = document.createElement("div");
-    main.className = "item-main";
-    const title = document.createElement("div");
-    title.className = "item-title";
-    title.textContent = item.title;
-    const sub = document.createElement("div");
-    sub.className = "item-sub";
-    sub.textContent = item.username || item.url || "No subtitle";
-    main.append(title, sub);
-    const badge = document.createElement("span");
-    badge.className = "badge";
-    badge.textContent = item.template;
-    btn.append(main, badge);
-    list.appendChild(btn);
+  const { suggested, others } = tabOrigin ? sortItemsForOrigin(items, tabOrigin) : { suggested: [], others: items };
+  if (suggested.length > 0) {
+    addSectionLabel(list, "Suggested");
+    for (const item of suggested) list.appendChild(buildItemRow(item, onOpen, onFill));
+    if (others.length > 0) addSectionLabel(list, "Other Items");
   }
+  for (const item of others) list.appendChild(buildItemRow(item, onOpen));
 }
 
 export function renderDetail(detail: ItemDetail, passwordVisible: boolean): void {
