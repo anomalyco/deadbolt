@@ -96,8 +96,13 @@ pub fn dui_lock_state(mut s: AppState) {
     s.relay_field.set(s.settings.relay_url)
     if !s.is_demo { s.templates = [] }
     s.name_field.set("")
-    s.trash = false
-    s.deleted = []
+    s.trash_items = []
+    s.trash_details = []
+    s.trash_start = 0
+    s.breaches = []
+    dui_clear_form(mut s)
+    s.live = .None
+    s.watcher_failed = false
     s.copied = .None
     dui_wipe_unlock_inputs(mut s)
     dui_reset_filter(mut s)
@@ -153,7 +158,10 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
     }
     let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), in_registry: false }]
     let state = dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed })
-    if loaded { dui_load_settings(mut state, vault_dir) }
+    if loaded {
+        dui_load_settings(mut state, vault_dir)
+        state.touch.enrolled = deadbolt.la_touchid_has(vault_dir)
+    }
     state
 }
 
@@ -227,6 +235,13 @@ priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Resul
         .Ok(v) => move v,
         .Err(msg) => return .Err(move msg),
     }
+    let .Some(session) = s.session else { return .Err("Vault is locked") }
+    let trash = try { dui_map_overviews(deadbolt.la_list_trash(session)?) }
+        catch { e => return .Err(deadbolt.la_err_text(e)) }
+    dui_resolve_templates(mut trash, s.templates)
+    s.trash_items = move trash
+    dui_clear_trash_selection(mut s)
+    s.breaches = []
     dui_resolve_templates(mut rows, s.templates)
     s.items = move rows
     dui_reset_filter(mut s)
@@ -254,7 +269,8 @@ priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Resul
     }
 }
 
-priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_key_hex: str) needs { std.sys.Fs } {
+priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_key_hex: str)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let path_ok: bool = match s.vault_dir_opt {
         .Some(vdir) => vdir == vault_dir
             && (s.active_vault >= s.vaults.len() || s.vaults[s.active_vault].path == vdir),
@@ -270,6 +286,11 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
     } catch {
         e => .Err(deadbolt.la_err_text(e))
     }
+    dui_finish_unlock(mut s, vault_dir, move res)
+}
+
+fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<deadbolt.LaSession, str>)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     match move res {
         .Err(msg) => {
             s.locked = true
@@ -278,6 +299,9 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
         .Ok(sess) => {
             dui_wipe_session(mut s)
             dui_load_settings(mut s, vault_dir)
+            s.touch.enrolled = deadbolt.la_touchid_has(vault_dir)
+            s.touch.checked = false
+            let _ = deadbolt.la_purge_expired_trash(sess, 2_592_000u64) ?? 0u64
             s.templates = deadbolt.la_list_templates(sess)
             s.session = .Some(move sess)
             s.selected_item = 0u64
@@ -336,7 +360,11 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
         .Health => dui_exec_health(mut s)
         .Import { commit } => dui_exec_import(mut s, commit)
         .CreateSend => dui_exec_send(mut s)
-        .SaveTemplate => dui_exec_template(mut s)
+        .SaveItem => dui_exec_save(mut s)
+        .Trash { action, id } => dui_exec_trash(mut s, action, id)
+        .CreateVault => dui_exec_create(mut s)
+        .OpenVault => dui_open_created(mut s)
+        .Export => dui_exec_export(mut s)
         .PairPreview => dui_preview_code(mut s)
         .RevokeDevice { id_hex } => dui_revoke_real(mut s, id_hex)
         PendingOp.Unlock { vault_dir, password, secret_key_hex } => {
@@ -363,35 +391,6 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
                 .Ok(dv) => { s.detail = .Some(move dv) }
                 .Err(msg) => { s.detail = .None; s.status_toast = move msg }
             }
-        }
-        PendingOp.SaveNewItem { title, username, password, url, notes, template } => {
-            let res: Result<str, str> = match s.session {
-                .Some(sess) => try {
-                    .Ok(deadbolt.la_add_item(sess, title, username, password, url, notes, template)?)
-                } catch { e => .Err(deadbolt.la_err_text(e)) },
-                .None => .Err("Vault is locked"),
-            }
-            dui_finish_item_op(mut s, move res, true, "Added", "Saved item")
-        }
-        PendingOp.SaveEditItem { id_hex, expected_seq, title, username, password, url, notes } => {
-            let res: Result<str, str> = match s.session {
-                .Some(sess) => try {
-                    deadbolt.la_edit_item(sess, id_hex, expected_seq, title, username, password, url, notes)?
-                    .Ok(id_hex)
-                } catch { e => .Err(deadbolt.la_err_text(e)) },
-                .None => .Err("Vault is locked"),
-            }
-            dui_finish_item_op(mut s, move res, true, "Updated", "Updated item")
-        }
-        PendingOp.DeleteItem { id_hex } => {
-            let res: Result<str, str> = match s.session {
-                .Some(sess) => try {
-                    deadbolt.la_delete_item(sess, id_hex)?
-                    .Ok(id_hex)
-                } catch { e => .Err(deadbolt.la_err_text(e)) },
-                .None => .Err("Vault is locked"),
-            }
-            dui_finish_item_op(mut s, move res, false, "Deleted", "Deleted item")
         }
     }
 }

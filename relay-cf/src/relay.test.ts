@@ -873,4 +873,93 @@ describe("SendDO zero-knowledge burn-after-read", () => {
     expect((await opened.json() as { blob_b64: string }).blob_b64).toBe(expectedB64);
     expect(objects.size).toBe(0);
   });
+
+  test("GET /s/:id serves viewer with strict security headers and never consumes a 1-view Send", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const { state } = makeBlindState();
+    const send = new SendDO(state, {}, () => nowSec * 1000);
+    const payload = bytesToBase64(textEncoder.encode("secret-envelope"));
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 120, blob_b64: payload })).status).toBe(201);
+
+    let sendDoCalls = 0;
+    const dummyNs = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: async () => new Response("unused", { status: 500 }) }),
+    };
+    const sendNs = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (req: Request) => {
+          sendDoCalls += 1;
+          return send.fetch(req);
+        },
+      }),
+    };
+    const env = { RELAY_DO: dummyNs, BLIND_DO: dummyNs, SEND_DO: sendNs };
+
+    const res = await worker.fetch(new Request(`https://relay.example/s/${SEND_ID}`), env, {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    const html = await res.text();
+    expect(html).toContain(SEND_ID);
+    expect(html).toContain("<svg ");
+    expect(html).not.toContain("innerHTML");
+    expect(sendDoCalls).toBe(0);
+
+    // HEAD works and also does not touch SEND_DO.
+    const head = await worker.fetch(new Request(`https://relay.example/s/${SEND_ID}`, { method: "HEAD" }), env, {});
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+    expect(sendDoCalls).toBe(0);
+
+    // 1-view Send is still intact and opens once.
+    const opened = await worker.fetch(new Request(`https://relay.example/send/${SEND_ID}/open`, { method: "POST" }), env, {});
+    expect(opened.status).toBe(200);
+    expect(await opened.json()).toEqual({ blob_b64: payload, views_remaining: 0 });
+    expect((await worker.fetch(new Request(`https://relay.example/send/${SEND_ID}/open`, { method: "POST" }), env, {})).status).toBe(404);
+
+    // Invalid IDs return 404; non-GET/HEAD returns 405.
+    expect((await worker.fetch(new Request("https://relay.example/s/not-valid"), env, {})).status).toBe(404);
+    expect((await worker.fetch(new Request(`https://relay.example/s/${SEND_ID.toUpperCase()}`), env, {})).status).toBe(404);
+    expect((await worker.fetch(new Request(`https://relay.example/s/${SEND_ID}`, { method: "POST" }), env, {})).status).toBe(405);
+  });
+
+  test("GET /s/deadbolt.wasm serves from ASSETS when bound and 404 otherwise", async () => {
+    const dummyNs = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: async () => new Response("unused", { status: 500 }) }),
+    };
+    const noAssets = { RELAY_DO: dummyNs, BLIND_DO: dummyNs };
+    expect((await worker.fetch(new Request("https://relay.example/s/deadbolt.wasm"), noAssets, {})).status).toBe(404);
+    expect((await worker.fetch(new Request("https://relay.example/s/deadbolt.wasm", { method: "POST" }), noAssets, {})).status).toBe(405);
+
+    const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const requested: string[] = [];
+    const withAssets = {
+      ...noAssets,
+      ASSETS: {
+        async fetch(req: Request) {
+          requested.push(new URL(req.url).pathname);
+          if (new URL(req.url).pathname === "/deadbolt.wasm") {
+            return new Response(wasmBytes, { status: 200 });
+          }
+          return new Response("not found", { status: 404 });
+        },
+      },
+    };
+    const ok = await worker.fetch(new Request("https://relay.example/s/deadbolt.wasm"), withAssets, {});
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("content-type")).toBe("application/wasm");
+    expect(ok.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(new Uint8Array(await ok.arrayBuffer())).toEqual(wasmBytes);
+    expect(requested).toEqual(["/deadbolt.wasm"]);
+  });
 });

@@ -6,6 +6,7 @@ Package {
     test_caps: []
     deps: [
         Dep { name: "db_crypto", caps: [] }
+        Dep { name: "zip", caps: [] }
     ]
     batches: [
         Batch { name: "db_vault", include: ["pkg/db_vault/*.blood"], exclude: ["pkg/db_vault/*_tests.blood"] }

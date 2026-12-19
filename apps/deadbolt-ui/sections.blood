@@ -86,6 +86,8 @@ fn dui_draw_devices(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let header = v.aligned("header", .Fill, .Fixed(28.0), 8.0, .Center)
     v.pad(ui.slab.Insets { left: 4.0, ..ui.slab.Insets.zero() })
     dui_lbl(p, mut v, "title", "Devices", .Fill, 20.0, 15.0, DUI_SECTION, .Title)
+    dui_btn(p, s, mut v, "sync", if s.live == .Sync { "Syncing…" } else { "Sync now" },
+        .Fixed(90.0), 28.0, if s.live == .None { .Secondary } else { .Inactive }, .SyncNow)
     let add = v.stack("add", .Fixed(108.0), .Fixed(28.0))
     v.style(ui.slab.Style {
         fill_color: .Some(p.detail), radius: 7.0, border_w: 0.75, border_color: .Some(p.rim),

@@ -2,8 +2,8 @@
 Package {
     name: "deadbolt"
     entry: "deadbolt.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
-    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
     // Empty Ffi {} (zero C sources/symbols) so main() may wire std.os.Libc for std.os.self_path().
     ffi: .Some { value: Ffi {} }
     deps: [

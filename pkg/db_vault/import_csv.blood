@@ -714,10 +714,42 @@ priv fn ic_import_1pux(src: [u8]) -> ImportResult fails { ImportErr } {
     ImportResult { format: ImportFormat.OnePassword1Pux, items: move items, skipped: skipped, warnings: move warnings }
 }
 
-/// Import items from raw CSV or 1Password 1PUX `export.data` JSON bytes.
+priv fn ic_import_1pux_zip(data: [u8]) -> ImportResult fails { ImportErr } {
+    let opts = zip.Options {
+        max_entries: 1024u64,
+        max_archive_bytes: IC_MAX_BYTES,
+        max_entry_bytes: 32_000_000u64,
+        max_inflated_bytes: 64_000_000u64,
+        max_inflate_bytes: 32_000_000u64,
+    }
+    let arch = try { zip.Archive.from_bytes_with(data, opts)? } catch { _ => fail .MalformedJson }
+    let entries = zip.Archive.entries(arch)
+    for i in 0u64..entries.len() {
+        let p: str = entries[i].path
+        if std.text.starts_with(p, "/") || std.text.contains(p, "\\") || p == ".."
+            || std.text.starts_with(p, "../") || std.text.ends_with(p, "/..")
+            || std.text.contains(p, "/../") { fail .MalformedJson }
+    }
+    let raw: Vec<u8> = try { zip.Archive.bytes(arch, "export.data", opts)? } catch { _ => fail .MalformedJson }
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    let src: [u8] = ic_strip_bom(buf.view_of())
+    if !std.bytes.is_valid_utf8(src) { fail .MalformedJson }
+    let first: u64 = 0u64
+    while first < src.len() && ic_is_ws(src[first]) { first += 1u64 }
+    if first == src.len() { fail .MalformedJson }
+    ic_import_1pux(src[first..src.len()])?
+}
+
+/// Import items from raw CSV or 1Password 1PUX (ZIP container or `export.data` JSON) bytes.
 pub fn ic_import_bytes(data: [u8], fmt: ImportFormat) -> ImportResult fails { ImportErr } {
     if data.len() > IC_MAX_BYTES { fail .TooLarge }
-    if ic_is_zip_magic_at(data) { fail .MalformedJson }
+    if ic_is_zip_magic_at(data) {
+        if fmt == ImportFormat.Auto || fmt == ImportFormat.OnePassword1Pux {
+            return ic_import_1pux_zip(data)?
+        }
+        fail .MalformedJson
+    }
     let src: [u8] = ic_strip_bom(data)
     let first: u64 = 0u64
     while first < src.len() && ic_is_ws(src[first]) { first += 1u64 }

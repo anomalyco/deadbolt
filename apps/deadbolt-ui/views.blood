@@ -5,18 +5,16 @@ fn dui_on_pw(move c: ui.FieldChange) -> Msg { .PwChanged { change: move c } }
 fn dui_on_sk(move c: ui.FieldChange) -> Msg { .SkChanged { change: move c } }
 
 fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str,
-    glyph: DuiGlyph, page: DuiGuide) {
+    glyph: DuiGlyph, modal: Modal) {
     let action = v.stack(key, .Fill, .Fixed(56.0))
-    v.button_box("open", "", .Fill, .Fill, ui.slab.Font.body(), .Guide {
-        page: if s.guide == page { .None } else { page },
-    })
+    v.button_box("open", "", .Fill, .Fill, ui.slab.Font.body(), .OpenModal { modal })
     let id = v.last_id()
     v.style(ui.slab.Style {
         fill_color: .Some(if s.hover == id { p.selected } else { p.card }),
         border_w: 1.0, radius: 8.0, border_color: .Some(p.selected), focus_for: id,
         shadow_alpha: 0.18, shadow_blur: 4.0, shadow_dy: 2.0,
     })
-    v.describe(if s.guide == page { ui.slab.EXPANDED } else { 0 }, label)
+    v.describe(0, label)
     let contents = v.aligned("contents", .Fill, .Fill, 12.0, .Center)
     v.pad(ui.slab.Insets.xy(14.0, 0.0))
     v.decorative()
@@ -25,29 +23,19 @@ fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key:
     dui_glyph(p, mut v, "icon", glyph, 16.0, .Accent)
     v.end(move tile)
     dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
-    dui_glyph(p, mut v, "arrow", if s.guide == page { .Down } else { .Next }, 14.0, .Faint)
+    dui_glyph(p, mut v, "arrow", .Next, 14.0, .Faint)
     v.end(move contents)
     v.end(move action)
 }
 
 fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    if s.modal == .None { v.key(.Escape, ui.slab.Mods {}, .Guide { page: .None }) }
     dui_lbl(p, mut v, "wordmark", "Deadbolt", .Fill, 46.0, 40.0, DUI_WELCOME, .Title)
     v.spacer("title_gap", .Fill, .Fixed(28.0))
-    dui_welcome_action(p, s, mut v, "create", "Create a vault", .Plus, .Create)
+    dui_welcome_action(p, s, mut v, "create", "Create a vault", .Plus, .CreateVault)
     v.spacer("row_gap", .Fill, .Fixed(8.0))
-    dui_welcome_action(p, s, mut v, "join", "Join from another device", .Devices, .Join)
+    dui_welcome_action(p, s, mut v, "join", "Join from another device", .Devices, .JoinDevice)
     v.spacer("import_gap", .Fill, .Fixed(10.0))
-    dui_btn(p, s, mut v, "import", "Import from 1Password / CSV", .Fill, 36.0, .Secondary, .OpenModal { modal: .Import })
-    if s.guide != .None {
-        v.spacer("help_gap", .Fill, .Fixed(12.0))
-        let text = if s.guide == .Create {
-            "Run deadbolt init in Terminal. Keep your secret key somewhere safe, then open Deadbolt with --vault and the vault directory."
-        } else {
-            "Choose Add device on the other device. Here, run deadbolt pair join --vault <directory> --uri '<pairing link>' in Terminal. Compare the verification digits on both devices."
-        }
-        dui_banner(p, mut v, "instructions", text, .Quiet)
-    }
+    dui_btn(p, s, mut v, "import", "Import passwords…", .Fill, 36.0, .Secondary, .OpenModal { modal: .Import })
 }
 
 fn dui_unlock_input(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, group: str, key: str, title: str,
@@ -86,6 +74,10 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     } else {
         let empty = s.pw_field.value.len() == 0 || (!s.is_demo && s.sk_field.value.len() == 0)
         dui_btn(p, s, mut v, "unlock", "Unlock", .Fill, 36.0, if empty { .Inactive } else { .Primary }, .Unlock)
+        if !s.is_demo && s.touch.enrolled {
+            v.spacer("touch_gap", .Fill, .Fixed(8.0))
+            dui_btn(p, s, mut v, "touch", "Unlock with Touch ID", .Fill, 36.0, .Secondary, .TouchUnlock)
+        }
     }
 }
 
@@ -111,7 +103,8 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("bottom", .Fill, .Fill)
     v.end(move page)
     v.end(move lock)
-    if welcome && s.modal == .Import { dui_draw_modal(p, s, mut v) }
+    if welcome && s.modal != .None { dui_draw_modal(p, s, mut v) }
+    else if !welcome && s.status_toast.len() > 0 { dui_notice(p, s, mut v) }
     v.end(move root)
 }
 
@@ -124,6 +117,9 @@ fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, 
     v.decorative()
     dui_glyph(p, mut v, "icon", icon, 14.0, if active || hot { .Accent } else { .Faint })
     dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, if active { .Title } else { .Text })
+    if target == .Trash && s.trash_items.len() > 0 {
+        dui_lbl(p, mut v, "count", "${s.trash_items.len()}", .Hug, 16.0, 11.0, DUI_MONO, .Faint)
+    }
     v.end(move decor)
     v.end(move slot)
 }
@@ -146,6 +142,7 @@ fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_nav_item(p, s, mut v, "nav_devices", "Devices", .Devices, .Devices)
     dui_nav_item(p, s, mut v, "nav_activity", "Activity", .Clock, .Activity)
     dui_nav_item(p, s, mut v, "nav_health", "Health", .Health, .Health)
+    dui_nav_item(p, s, mut v, "nav_trash", "Trash", .Trash, .Trash)
     dui_nav_item(p, s, mut v, "nav_settings", "Settings", .Sliders, .Settings)
     v.end(move sidebar)
 }
@@ -164,7 +161,7 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.decorative()
     let anchor = v.col("anchor", .Fill, .Fill, 0.0)
     v.pad(ui.slab.Insets { left: 12.0, top: 84.0, right: 12.0, bottom: 12.0 })
-    let h = std.num.min<f32>(v.height() - 96.0, s.vaults.len().to_f32() * 32.0 + 12.0)
+    let h = std.num.min<f32>(v.height() - 96.0, s.vaults.len().to_f32() * 32.0 + 85.0)
     let menu = v.col("vault_menu", .Fixed(200.0), .Fixed(h), 0.0)
     v.style(ui.slab.Style {
         radius: 10.0, fill_color: .Some(p.card), border_w: 1.0, border_color: .Some(p.rim),
@@ -186,13 +183,30 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         v.end(move row)
     }
     dui_end_scroll(mut v, move list, 0.0, p.detail)
+    v.spacer("above_actions", .Fill, .Fixed(4.0))
+    dui_line(p, mut v, "rule")
+    v.spacer("below_rule", .Fill, .Fixed(4.0))
+    dui_menu_action(p, s, mut v, "create", "New vault…", .Plus, .CreateVault)
+    dui_menu_action(p, s, mut v, "join", "Join device…", .Devices, .JoinDevice)
     v.end(move menu)
     v.end(move anchor)
     v.end(move wrap)
 }
 
+fn dui_menu_action(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, icon: DuiGlyph, modal: Modal) {
+    let slot = v.stack(key, .Fill, .Fixed(32.0))
+    let _ = dui_hit(p, s, mut v, "open", label, false, .OpenModal { modal })
+    let row = v.aligned("caption", .Fill, .Fill, 8.0, .Center)
+    v.pad(ui.slab.Insets.xy(10.0, 0.0))
+    v.decorative()
+    dui_glyph(p, mut v, "icon", icon, 14.0, .Quiet)
+    dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, .Text)
+    v.end(move row)
+    v.end(move slot)
+}
+
 fn dui_copy_footer(s: AppState) -> bool {
-    s.section == .Items && !s.trash && s.detail is .Some(_) && !dui_editing(s)
+    s.section == .Items && s.detail is .Some(_) && !dui_editing(s)
         && (dui_timed_copy(s) || s.status_toast == "Clipboard cleared")
 }
 
@@ -230,15 +244,15 @@ fn dui_notice(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
 }
 
 fn dui_shell_keys(s: AppState, mut v: ui.slab.View<Msg>) {
-    if s.vault_menu_open || s.modal is .AddDevice | .Approval | .Import | .Send { return }
+    if s.vault_menu_open || (s.modal != .None && !dui_editing(s)) { return }
     dui_global_keys(mut v)
     let cmd = ui.slab.Mods { cmd: true }
     if dui_editing(s) { return }
     v.key(.Char { ch: 'k' }, cmd, .FocusSearch)
     v.key(.Char { ch: 'n' }, cmd, .OpenModal { modal: .NewItem })
     if s.approval is .Some(_) { v.key(.Char { ch: 'p' }, cmd, .OpenModal { modal: .Approval }) }
-    if !s.trash && s.detail is .Some(_) { v.key(.Char { ch: 'e' }, cmd, .OpenEditItem) }
-    if s.section == .Items && !s.trash {
+    if s.section == .Items && s.detail is .Some(_) { v.key(.Char { ch: 'e' }, cmd, .OpenEditItem) }
+    if s.section == .Items {
         v.key(.Up, ui.slab.Mods {}, .MoveSelection { forward: false })
         v.key(.Down, ui.slab.Mods {}, .MoveSelection { forward: true })
     }
@@ -258,11 +272,12 @@ pub fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         .Devices => dui_draw_devices(p, s, mut v)
         .Activity => dui_draw_activity(p, s, mut v)
         .Health => dui_draw_health(p, s, mut v)
+        .Trash => dui_draw_trash(p, s, mut v)
         .Settings => dui_draw_settings(p, s, mut v)
     }
     v.end(move body)
     v.end(move shell)
-    if s.modal is .AddDevice | .Approval | .Import | .Send { dui_draw_modal(p, s, mut v) }
+    if (s.modal != .None && !dui_editing(s)) { dui_draw_modal(p, s, mut v) }
     else if s.vault_menu_open { dui_draw_vault_menu(p, s, mut v) }
     else if s.status_toast.len() != 0 && !dui_editing(s) && !dui_copy_footer(s) { dui_notice(p, s, mut v) }
     v.end(move root)

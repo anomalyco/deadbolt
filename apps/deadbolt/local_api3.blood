@@ -1,0 +1,398 @@
+/// Wave 11 local vault API network/enclave wrappers and CLI subcommands
+/// for `trash`, `export`, and `touchid` (prefix `la_`).
+namespace deadbolt;
+
+/// One breached password finding returned by `la_check_breaches`.
+pub struct LaBreachHit { item_id: str, title: str, count: u64 }
+
+/// Result of creating and uploading a zero-knowledge Deadbolt Send.
+pub struct LaSendResult { link: str, id_hex: str, delete_token_hex: str, uploaded: bool }
+
+/// Checks active (non-deleted, non-trashed) item passwords against HIBP k-anonymity
+/// using `Add-Padding: true` and deduplicated 5-char SHA-1 prefixes.
+pub fn la_check_breaches(
+    sess: LaSession,
+) -> Vec<LaBreachHit> needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } fails { CliError } {
+    let inputs = la_collect_health_inputs(sess)?
+    defer la_wipe_health_inputs(mut inputs)
+    let cache: Vec<(str, str)> = []
+    let hits: Vec<LaBreachHit> = []
+    for i in 0u64..inputs.len() {
+        let it = inputs[i]
+        if it.password.len() == 0u64 { continue }
+        let (prefix, suffix) = db_vault.hl_hibp_sha1_split(it.password)
+        if prefix.len() != 5u64 || suffix.len() == 0u64 { continue }
+        let body: str = fo_hibp_fetch(prefix, mut cache)?
+        let cnt: u64 = db_vault.hl_hibp_parse_count(body, suffix)
+        if cnt > 0u64 {
+            hits.push(LaBreachHit { item_id: it.id_hex.clone(), title: it.title.clone(), count: cnt })
+        }
+    }
+    hits
+}
+
+priv fn la_find_substr(hay: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0u64 || hay.len() < from + needle.len() { return Option.None }
+    let limit: u64 = hay.len() - needle.len() + 1u64
+    for i in from..limit {
+        if hay[i..i + needle.len()] == needle { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+priv fn la_normalize_send_base(relay_url: str) -> str fails { CliError } {
+    let trimmed: str = aks_trim_ws(relay_url)
+    let base: str = if trimmed.starts_with("wss://") {
+        let tail: str = trimmed[6u64..trimmed.len()].clone()
+        "https://$tail"
+    } else if trimmed.starts_with("https://") {
+        trimmed
+    } else {
+        fail .Usage
+    }
+    if nrw_find_byte(base, 8u64, 35u8) is Option.Some { value: fp } { base = base[0u64..fp].clone() }
+    if nrw_find_byte(base, 8u64, 63u8) is Option.Some { value: qp } { base = base[0u64..qp].clone() }
+    base = hx_trim_dir(base)
+    if la_find_substr(base, "/relay/", 8u64) is Option.Some { value: rp } {
+        base = base[0u64..rp].clone()
+    } else if base.len() > 14u64 && base[base.len() - 6u64..base.len()] == "/relay" {
+        base = base[0u64..base.len() - 6u64].clone()
+    }
+    if base.len() > 11u64 && base[base.len() - 3u64..base.len()] == "/ws" {
+        base = base[0u64..base.len() - 3u64].clone()
+    }
+    base = hx_trim_dir(base)
+    let _ = hc_parse_url(base)?
+    base
+}
+
+/// Seals a Send payload and uploads it to `<base>/send` over HTTPS, returning the `<base>/s/<id>#<key>` link.
+pub fn la_create_send_online(
+    relay_url: str, title: str, body: str, max_views: u32, ttl_secs: u64, passphrase: str,
+) -> LaSendResult needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } fails { CliError } {
+    if body.len() > db_sync.SND_MAX_BODY_BYTES { fail .Usage }
+    let base: str = la_normalize_send_base(relay_url)?
+    let body_vec: Vec<u8> = hx_str_to_vec(body)
+    defer hx_wipe_vec_mut(mut body_vec)
+    let pw_opt: Option<str> = if passphrase.len() == 0u64 { Option.None } else { Option.Some { value: passphrase.clone() } }
+    let (id_hex, link, env_b64, expires_at) = la_seal_send_ex(
+        title, body_vec.view_of(), max_views, ttl_secs, base, pw_opt, fo_fast_kdf(),
+    )?
+    let payload: str = "{\"id\":\"$id_hex\",\"max_views\":$max_views,\"expires_at\":$expires_at,\"blob_b64\":\"$env_b64\"}"
+    let resp = hc_request(
+        "POST", "$base/send", Option.None, Option.None, Option.Some { value: "application/json" },
+        payload, 16_384u64, FO_HTTP_TIMEOUT_MS,
+    )?
+    if resp.status == 409u16 { fail .Exists }
+    if resp.status != 200u16 && resp.status != 201u16 { fail .Net }
+    let del_tok: str = fo_json_req_str(resp.body.view_of(), "delete_token")?
+    LaSendResult { link: link, id_hex: id_hex, delete_token_hex: del_tok, uploaded: true }
+}
+
+// --- Touch ID wrappers ---
+
+/// Returns Touch ID / Secure Enclave availability status (fail-closed).
+pub fn la_touchid_status() -> EncStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    enc_available()
+}
+
+/// Returns `true` iff `vault_dir` has an enrolled `touchid.blob`.
+pub fn la_touchid_has(vault_dir: str) -> bool needs { std.sys.Fs } {
+    enc_has_vault_blob(vault_dir)
+}
+
+/// Packs `u32_le(pw.len()) || pw || sk_hex` as base64 and enrolls it in the Secure Enclave.
+/// Returns `""` on success or a concise error message on failure.
+pub fn la_touchid_enroll(
+    vault_dir: str, vault_id_hex: str, password: str, secret_key_hex: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if vault_id_hex.len() == 0u64 || password.len() == 0u64 || password.len() > HX_PASSWORD_MAX_BYTES {
+        return "invalid enrollment credentials"
+    }
+    let sk_trim: str = aks_trim_ws(secret_key_hex)
+    let sk_res: Result<(), CliError> = try {
+        let sk: [u8; 32] = hx_decode_32(sk_trim)?
+        defer db_crypto.wipe_bytes(mut sk)
+        Result.Ok { value: () }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    if !(sk_res is Result.Ok { .. }) { return "invalid secret key" }
+    let buf = std.bytes.Bytes.with_capacity(4u64 + password.len() + sk_trim.len())
+    defer buf.zeroize()
+    hx_push_u32_le(mut buf, password.len().to_u32())
+    buf.push_str(password)
+    buf.push_str(sk_trim)
+    let b64: str = la_b64_encode(buf.view_of())
+    enc_enroll_vault(vault_dir, vault_id_hex, b64)
+}
+
+/// Unwraps `vault_dir`'s Touch ID blob and unlocks the vault session.
+pub fn la_touchid_unlock(
+    vault_dir: str, vault_id_hex: str, reason: str,
+) -> LaSession needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    let key_b64: str = enc_unlock_vault(vault_dir, vault_id_hex, reason)?
+    let raw_vec: Vec<u8> = la_b64_decode(key_b64, 4u64 + HX_PASSWORD_MAX_BYTES + 128u64)?
+    let raw = std.bytes.Bytes.from_vec(move raw_vec)
+    defer raw.zeroize()
+    let rv: [u8] = raw.view_of()
+    if rv.len() < 5u64 { fail .Corrupt }
+    let pw_len: u64 = hx_read_u32_le(rv, 0u64)?.to_u64()
+    if pw_len == 0u64 || pw_len > HX_PASSWORD_MAX_BYTES || 4u64 + pw_len >= rv.len() { fail .Corrupt }
+    let pw: str = try { std.text.from_utf8_slice(rv[4u64..4u64 + pw_len])? } catch { _ => fail .Corrupt }
+    let sk_hex: str = try { std.text.from_utf8_slice(rv[4u64 + pw_len..rv.len()])? } catch { _ => fail .Corrupt }
+    la_unlock(vault_dir, pw, sk_hex)?
+}
+
+/// Removes Touch ID enrollment for `vault_dir` (best-effort enclave delete + blob removal).
+pub fn la_touchid_unenroll(vault_dir: str, vault_id_hex: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    enc_unenroll_vault(vault_dir, vault_id_hex)
+}
+
+// --- Live sync & pairing wrappers ---
+
+priv fn la_has_other_device(u: UnlockedVault) -> bool {
+    for m in u.manifest.members {
+        if m.active && m.device_id != u.bootstrap.device_id && !(m.role is .RecoveryRoot) {
+            return true
+        }
+    }
+    false
+}
+
+/// Runs extension bridge sync (if paired peers exist) and/or device relay sync (if configured).
+pub fn la_sync_once(
+    sess: LaSession, relay_url: str, timeout_ms: u64,
+) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Sleep, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
+    let eff_to: u64 = if timeout_ms == 0u64 { 15_000u64 } else if timeout_ms > 120_000u64 { 120_000u64 } else { timeout_ms }
+    let relay: str = aks_trim_ws(relay_url)
+    if relay.len() == 0u64 { relay = aks_trim_ws(la_load_settings(sess.vault_dir).relay_url) }
+    let peers: Vec<EbPeer> = eb_load_peers(sess.vault_dir)?
+    defer eb_wipe_peers(mut peers)
+    let has_dev: bool = la_has_other_device(sess.unlocked)
+    let pulled: u64 = 0u64
+    let pushed: u64 = 0u64
+    let deleted: u64 = 0u64
+    let ran: bool = false
+    if peers.len() > 0u64 {
+        if relay.len() == 0u64 { fail .Usage }
+        let r = eb_sync_all(sess, relay, eff_to)?
+        pulled += r.pulled
+        pushed += r.pushed
+        deleted += r.deleted
+        ran = true
+    }
+    if has_dev && relay.len() > 0u64 {
+        let sh = vo_store_handle(sess.vault_dir)?
+        let dev_res: Result<(u64, u64, u64), CliError> = try {
+            Result.Ok { value: nrw_sync_via_relay_unlocked(sh, sess.unlocked, relay, Option.None, Option.None, true, eff_to)? }
+        } catch {
+            e => Result.Err { error: e }
+        }
+        match dev_res {
+            Result.Ok { value: (sent, recv, _) } => { pushed += sent; pulled += recv; ran = true }
+            Result.Err { error } => { if !ran || error != CliError.Timeout { fail error } }
+        }
+    }
+    if !ran {
+        if has_dev { return "No relay URL configured" }
+        return "No paired devices or extensions"
+    }
+    if pulled == 0u64 && pushed == 0u64 && deleted == 0u64 { return "Already up to date" }
+    if deleted > 0u64 { return "Synced ($pulled pulled, $pushed pushed, $deleted deleted)" }
+    "Synced ($pulled pulled, $pushed pushed)"
+}
+
+/// Hosts one device pairing session with a bounded timeout (wraps `po_pair_host`).
+pub fn la_pair_host_once(
+    sess: LaSession, relay_url: str, code: str, timeout_ms: u64,
+) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+    let eff_to: u64 = if timeout_ms == 0u64 { 30_000u64 } else if timeout_ms > 300_000u64 { 300_000u64 } else { timeout_ms }
+    let listen: str = if code.len() > 0u64 && nrw_find_byte(code, 0u64, 58u8) is Option.Some { .. } {
+        code.clone()
+    } else { PO_DEFAULT_LISTEN }
+    po_pair_host(sess.vault_dir, listen, relay_url, true, eff_to)?
+    "Paired"
+}
+
+/// Joins an existing vault pairing session (`dbpair1:` URI or short code) and registers `name` if non-empty.
+pub fn la_pair_join_once(
+    vault_dir: str, name: str, password: str, code: str, relay_url: str,
+) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+    if vault_dir.len() == 0u64 || password.len() == 0u64 || code.len() == 0u64 { fail .Usage }
+    let clean_dir: str = hx_trim_dir(vault_dir)
+    let reg_path_opt: Option<str> = if name.len() > 0u64 {
+        if !vr_valid_name(name) || !vr_valid_path(clean_dir) { fail .Usage }
+        Option.Some { value: vr_default_path()? }
+    } else { Option.None }
+    let trimmed: str = aks_trim_ws(code)
+    if trimmed.starts_with("dbpair1:") {
+        po_pair_join_with_pw(clean_dir.clone(), trimmed, relay_url, hx_str_to_vec(password), true, 60_000u64)?
+    } else {
+        pc_join_code_with_pw(clean_dir.clone(), trimmed, relay_url, hx_str_to_vec(password), true, 60_000u64)?
+    }
+    if reg_path_opt is Option.Some { value: rp } {
+        vr_add(rp, name, clean_dir)?
+    }
+    "Paired"
+}
+
+// --- CLI handlers (`trash`, `export`, `touchid`) ---
+
+priv fn la_cli_leading_vault(args: Vec<str>) -> (Option<str>, u64) fails { CliError } {
+    let vault_opt: Option<str> = Option.None
+    let idx: u64 = 0u64
+    while idx < args.len() && args[idx] == "--vault" {
+        vault_opt = Option.Some { value: fo_take_once(args, mut idx, vault_opt is Option.Some { .. })? }
+        idx += 1u64
+    }
+    (vault_opt, idx)
+}
+
+/// Runs `deadbolt trash (list | <id> | restore <id> | empty | purge [--days N]) [--vault DIR]`.
+pub fn la_trash_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let (vault_opt, idx) = la_cli_leading_vault(args)?
+    if idx >= args.len() { fail .Usage }
+    let sub: str = args[idx].clone()
+    let days_opt: Option<u64> = Option.None
+    let pos: Vec<str> = []
+    let after_dd: bool = false
+    let i: u64 = idx + 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" { after_dd = true }
+        else if !after_dd && a == "--vault" {
+            vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? }
+        } else if !after_dd && a == "--days" {
+            if sub != "purge" || days_opt is Option.Some { .. } { fail .Usage }
+            days_opt = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        } else if !after_dd && a.len() > 0u64 && a.byte(0u64) == 45u8 { fail .Usage }
+        else { pos.push(a) }
+        i += 1u64
+    }
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    if sub == "list" {
+        if pos.len() != 0u64 { fail .Usage }
+        let rows = la_list_trash(sess)?
+        let out: str = ""
+        for k in 0u64..rows.len() {
+            let r = rows[k]
+            out.push("${r.id_hex}\t${r.title}\t${r.username}\t${r.url}\n")
+        }
+        hx_write_out(out)?
+    } else if sub == "restore" {
+        if pos.len() != 1u64 { fail .Usage }
+        la_restore_item(sess, pos[0u64])?
+        hx_write_out("restored ${pos[0u64]}\n")?
+    } else if sub == "empty" {
+        if pos.len() != 0u64 { fail .Usage }
+        let n: u64 = la_empty_trash(sess)?
+        hx_write_out("emptied $n\n")?
+    } else if sub == "purge" {
+        if pos.len() != 0u64 { fail .Usage }
+        let days: u64 = match days_opt { Option.Some { value } => value, Option.None => 30u64 }
+        if days > std.u64.MAX / 86_400u64 { fail .Usage }
+        let n: u64 = la_purge_expired_trash(sess, days * 86_400u64)?
+        hx_write_out("purged $n\n")?
+    } else {
+        if pos.len() != 0u64 { fail .Usage }
+        la_trash_item(sess, sub)?
+        hx_write_out("trashed $sub\n")?
+    }
+}
+
+/// Runs `deadbolt export --format csv|encrypted --out PATH [--passphrase-env VAR] [--vault DIR]`.
+pub fn la_export_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault_opt: Option<str> = Option.None
+    let fmt_opt: Option<str> = Option.None
+    let out_opt: Option<str> = Option.None
+    let pw_env: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" { if i + 1u64 < args.len() { fail .Usage }; break }
+        else if a == "--vault" { vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? } }
+        else if a == "--format" { fmt_opt = Option.Some { value: fo_take_once(args, mut i, fmt_opt is Option.Some { .. })? } }
+        else if a == "--out" { out_opt = Option.Some { value: fo_take_once(args, mut i, out_opt is Option.Some { .. })? } }
+        else if a == "--passphrase-env" { pw_env = Option.Some { value: fo_take_once(args, mut i, pw_env is Option.Some { .. })? } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: fmt } = fmt_opt else { fail .Usage }
+    let Option.Some { value: out_path } = out_opt else { fail .Usage }
+    if out_path.len() == 0u64 { fail .Usage }
+    if fmt != "csv" && fmt != "encrypted" { fail .Usage }
+    if fmt == "csv" && pw_env is Option.Some { .. } { fail .Usage }
+    let pw_opt: Option<str> = if fmt == "encrypted" { fo_read_pw_env(pw_env)? } else { Option.None }
+    if fmt == "encrypted" && !(pw_opt is Option.Some { .. }) { fail .Usage }
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    if fmt == "csv" {
+        let csv: str = la_export_csv(sess)?
+        let bytes = std.bytes.Bytes.from_vec(hx_str_to_vec(csv))
+        defer bytes.zeroize()
+        bt_write_file_atomic_replace(out_path, bytes.view_of())?
+        hx_write_out("exported csv to $out_path\n")?
+    } else {
+        let Option.Some { value: pw } = pw_opt else { fail .Usage }
+        let blob: Vec<u8> = la_export_encrypted(sess, pw)?
+        bt_write_file_atomic_replace(out_path, blob.view_of())?
+        hx_write_out("exported encrypted to $out_path\n")?
+    }
+}
+
+/// Runs `deadbolt touchid (status | enroll | unenroll) [--vault DIR]`.
+pub fn la_touchid_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { CliError } {
+    let (vault_opt, idx) = la_cli_leading_vault(args)?
+    if idx >= args.len() { fail .Usage }
+    let sub: str = args[idx].clone()
+    let i: u64 = idx + 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" { if i + 1u64 < args.len() { fail .Usage }; break }
+        else if a == "--vault" { vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    if sub == "status" {
+        let st = la_touchid_status()
+        let out: str = "helper_found: ${fo_bstr(st.helper_found)}\nbiometry: ${fo_bstr(st.biometry)}\nsecure_enclave: ${fo_bstr(st.secure_enclave)}\nkind: ${st.kind}\n"
+        if vault_opt is Option.Some { value: v } { out.push("enrolled: ${fo_bstr(la_touchid_has(v))}\n") }
+        if st.error.len() > 0u64 { out.push("error: ${hx_sanitize_display(st.error)}\n") }
+        hx_write_out(out)?
+    } else if sub == "enroll" {
+        let vault: str = fo_resolve_vault(vault_opt)?
+        let pw_vec: Vec<u8> = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
+        let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
+        defer pw_buf.zeroize()
+        let pw: str = try { std.text.from_utf8_slice(pw_buf.view_of())? } catch { _ => fail .Usage }
+        let sk: [u8; 32] = hx_read_secret_key()?
+        defer db_crypto.wipe_bytes(mut sk)
+        let sk_hex: str = hx_encode(sk)
+        let sess = la_unlock(vault, pw, sk_hex)?
+        defer la_wipe(mut sess)
+        let vid_hex: str = hx_encode(sess.unlocked.bootstrap.vault_id.bytes)
+        let err_msg: str = la_touchid_enroll(vault, vid_hex, pw, sk_hex)
+        if err_msg.len() > 0u64 {
+            std.sys.Stdio.eprintln("touchid: ${hx_sanitize_display(err_msg)}")
+            fail .Crypto
+        }
+        hx_write_out("enrolled touchid for $vid_hex\n")?
+    } else if sub == "unenroll" {
+        let vault: str = fo_resolve_vault(vault_opt)?
+        let boot = vo_read_bootstrap(vault)?
+        la_touchid_unenroll(vault, hx_encode(boot.vault_id.bytes))
+        hx_write_out("unenrolled touchid\n")?
+    } else {
+        fail .Usage
+    }
+}

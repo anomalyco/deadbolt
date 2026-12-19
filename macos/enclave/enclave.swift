@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -30,6 +31,24 @@ private func emit(_ res: Response) -> Never {
     exit(res.ok ? 0 : 1)
 }
 private func fail(_ msg: String) -> Never { emit(Response(ok: false, error: msg)) }
+
+private let stdoutLock = NSLock()
+
+private func writeLine(_ line: String) {
+    let bytes = Array(line.utf8)
+    stdoutLock.lock()
+    defer { stdoutLock.unlock() }
+    bytes.withUnsafeBufferPointer { buf in
+        guard let base = buf.baseAddress else { return }
+        var off = 0
+        while off < buf.count {
+            let n = Darwin.write(STDOUT_FILENO, base.advanced(by: off), buf.count - off)
+            if n > 0 { off += n }
+            else if n < 0 && errno == EINTR { continue }
+            else { exit(0) }
+        }
+    }
+}
 private func wipe(_ data: inout Data) { if !data.isEmpty { data.resetBytes(in: 0 ..< data.count) } }
 
 private func readLineBytes() -> Data? {
@@ -184,6 +203,50 @@ private func opDelete(_ req: Request) -> Never {
     statusError(status, "delete failed")
 }
 
+@MainActor
+private func opWatchLock() -> Never {
+    signal(SIGPIPE, SIG_IGN)
+    let sleepObs = NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.willSleepNotification,
+        object: nil,
+        queue: nil
+    ) { @Sendable _ in
+        writeLine("{\"event\":\"sleep\"}\n")
+    }
+    let lockObs = DistributedNotificationCenter.default().addObserver(
+        forName: NSNotification.Name("com.apple.screenIsLocked"),
+        object: nil,
+        queue: nil
+    ) { @Sendable _ in
+        writeLine("{\"event\":\"screen_lock\"}\n")
+    }
+    let keepAlive = Port()
+    RunLoop.main.add(keepAlive, forMode: .default)
+    writeLine("{\"ok\":true,\"watching\":true}\n")
+
+    if getppid() == 1 { exit(0) }
+    let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+    timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2))
+    timer.setEventHandler { @Sendable in
+        if getppid() == 1 { exit(0) }
+    }
+    timer.resume()
+
+    DispatchQueue(label: "anomaly.blood-deadbolt.enclave.stdin").async { @Sendable in
+        var byte: UInt8 = 0
+        while true {
+            let n = Darwin.read(STDIN_FILENO, &byte, 1)
+            if n < 0 && errno == EINTR { continue }
+            if n <= 0 { exit(0) }
+        }
+    }
+
+    withExtendedLifetime((sleepObs, lockObs, keepAlive, timer)) {
+        RunLoop.main.run()
+    }
+    exit(0)
+}
+
 @main
 private enum DeadboltEnclave {
     static func main() async {
@@ -198,6 +261,7 @@ private enum DeadboltEnclave {
         case "wrap": opWrap(req)
         case "unwrap": opUnwrap(req)
         case "delete": opDelete(req)
+        case "watch-lock": opWatchLock()
         default: fail("unknown op")
         }
     }

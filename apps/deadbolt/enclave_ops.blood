@@ -1,0 +1,402 @@
+/// macOS Touch ID / Secure Enclave helper IPC and sleep/screen-lock watcher (prefix `enc_`).
+namespace deadbolt;
+
+priv const ENC_BLOB_FILE: str = "touchid.blob"
+priv const ENC_MAX_BLOB_BYTES: u64 = 16_384u64
+priv const ENC_STATUS_TIMEOUT_MS: u64 = 5_000u64
+priv const ENC_AUTH_TIMEOUT_MS: u64 = 120_000u64
+priv const ENC_WATCH_BUF_MAX: u64 = 8_192u64
+priv const ENC_SIGTERM: i32 = 15i32
+
+/// Availability snapshot returned by the `deadbolt-enclave` helper.
+pub struct EncStatus {
+    helper_found: bool,
+    biometry: bool,
+    secure_enclave: bool,
+    kind: str,
+    error: str,
+}
+
+/// Live `deadbolt-enclave` process watching macOS sleep and screen-lock events.
+/// Keeping `stdin_fd` open keeps the helper alive; call `enc_stop_lock_watcher` on shutdown.
+pub struct EncLockWatcher {
+    pid: i32,
+    stdin_fd: i32,
+    stdout_fd: i32,
+    buf: Vec<u8>,
+    alive: bool,
+}
+
+priv fn enc_is_file(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0u64 { return false }
+    let res: Result<bool, std.sys.IoError> = try {
+        let st = std.sys.Fs.stat_os(std.path.OsPath.from_str(path))?
+        Result.Ok { value: st.kind is std.sys.FileKind.File }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    match res { Result.Ok { value } => value, Result.Err { .. } => false }
+}
+
+priv fn enc_blob_path(vault_dir: str) -> str {
+    hx_join_path(hx_trim_dir(vault_dir), ENC_BLOB_FILE)
+}
+
+priv fn enc_first_line(s: str) -> str {
+    let end: u64 = 0u64
+    while end < s.len() && s.byte(end) != 10u8 && s.byte(end) != 13u8 { end += 1u64 }
+    s[0u64..end].clone()
+}
+
+priv fn enc_json_bool(v: std.json.Value, key: str) -> bool {
+    match bo_get_opt(v, key) {
+        Option.Some { value: .Bool { value } } => value,
+        _ => false,
+    }
+}
+
+priv fn enc_json_str(v: std.json.Value, key: str) -> str {
+    match bo_get_opt(v, key) {
+        Option.Some { value: .Str { value } } => value,
+        _ => "",
+    }
+}
+
+priv fn enc_call_helper_raw(
+    helper: str, req_bytes: [u8], timeout_ms: u64,
+) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Process.ignore_sigpipe()
+    let cmd = std.sys.command(helper)
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, timeout_ms * 1_000_000u64)
+    let child: std.sys.PipeChild = std.sys.spawn_stdin(cmd)?
+    let write_res: Result<(), std.sys.IoError> = try {
+        std.sys.PipeChild.write_all(mut child, req_bytes)?
+        Result.Ok { value: () }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    match write_res {
+        Result.Ok { .. } => std.sys.PipeChild.close(move child)?,
+        Result.Err { error } => {
+            std.sys.PipeChild.abort(move child)
+            fail error
+        }
+    }
+}
+
+priv fn enc_call_helper(helper: str, req_bytes: [u8], timeout_ms: u64) -> (bool, str, str) needs { std.sys.Process } {
+    let res: Result<std.sys.Output, std.sys.IoError> = try {
+        Result.Ok { value: enc_call_helper_raw(helper, req_bytes, timeout_ms)? }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    match res {
+        Result.Ok { value: out } => (true, enc_first_line(out.stdout), ""),
+        Result.Err { error } => {
+            let msg: str = if error.kind is std.sys.IoKind.TimedOut { "enclave helper timed out" }
+                else if error.kind is std.sys.IoKind.NotFound { "enclave helper not found" }
+                else { "failed to run enclave helper" }
+            (false, "", msg)
+        }
+    }
+}
+
+priv fn enc_status_err(found: bool, msg: str) -> EncStatus {
+    EncStatus { helper_found: found, biometry: false, secure_enclave: false, kind: "none", error: msg.clone() }
+}
+
+/// Locates `deadbolt-enclave` via `$DEADBOLT_ENCLAVE`, relative to `self_path()`
+/// (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`), or `.build/deadbolt-enclave`.
+pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
+        let p: str = aks_trim_ws(env_p)
+        if enc_is_file(p) { return Option.Some { value: p } }
+    }
+    let self_res: Result<str, std.sys.IoError> = try {
+        Result.Ok { value: std.sys.Process.self_path()? }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    if self_res is Result.Ok { value: raw_self } && raw_self.len() > 0u64 {
+        let resolved: str = match try { std.sys.Fs.resolve(raw_self.clone())? } {
+            Result.Ok { value: r } => if r.len() > 0u64 { r } else { raw_self },
+            Result.Err { .. } => raw_self,
+        }
+        let dir: str = hx_parent_dir(resolved)
+        if dir.len() > 0u64 {
+            let parent: str = hx_parent_dir(dir)
+            let helpers: str = if parent.len() > 0u64 {
+                hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
+            } else { "Helpers/deadbolt-enclave" }
+            if enc_is_file(helpers) { return Option.Some { value: helpers } }
+            let sibling: str = hx_join_path(dir, "deadbolt-enclave")
+            if enc_is_file(sibling) { return Option.Some { value: sibling } }
+        }
+    }
+    if enc_is_file(".build/deadbolt-enclave") {
+        return Option.Some { value: ".build/deadbolt-enclave" }
+    }
+    Option.None
+}
+
+/// Queries the enclave helper with `{"op":"available"}`; fails closed on any error.
+pub fn enc_available() -> EncStatus needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let Option.Some { value: helper } = enc_find_helper() else {
+        return enc_status_err(false, "enclave helper not found")
+    }
+    let (io_ok, line, io_err) = enc_call_helper(helper, b"{\"op\":\"available\"}\n", ENC_STATUS_TIMEOUT_MS)
+    if !io_ok { return enc_status_err(true, io_err) }
+    if line.len() == 0u64 { return enc_status_err(true, "empty enclave response") }
+    let Result.Ok { value: v } = try { std.json.decode_value_bytes(line, 8u64)? } else {
+        return enc_status_err(true, "invalid enclave response")
+    }
+    if !enc_json_bool(v, "ok") {
+        let msg: str = enc_json_str(v, "error")
+        return enc_status_err(true, if msg.len() > 0u64 { msg } else { "enclave unavailable" })
+    }
+    let kind: str = enc_json_str(v, "kind")
+    EncStatus {
+        helper_found: true,
+        biometry: enc_json_bool(v, "biometry"),
+        secure_enclave: enc_json_bool(v, "secure_enclave"),
+        kind: if kind.len() > 0u64 { kind } else { "none" },
+        error: "",
+    }
+}
+
+/// Returns `true` iff `<vault>/touchid.blob` exists as a regular file.
+pub fn enc_has_vault_blob(vault_dir: str) -> bool needs { std.sys.Fs } {
+    if vault_dir.len() == 0u64 { return false }
+    enc_is_file(enc_blob_path(vault_dir))
+}
+
+/// Wraps `key_b64` in the Secure Enclave and atomically writes `<vault>/touchid.blob` (`0o600`).
+/// Returns `""` on success or a concise error message on failure (never writes plaintext).
+pub fn enc_enroll_vault(
+    vault_dir: str, label: str, key_b64: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if vault_dir.len() == 0u64 || label.len() == 0u64 || label.len() > 255u64 || key_b64.len() == 0u64 {
+        return "invalid enrollment input"
+    }
+    let Option.Some { value: helper } = enc_find_helper() else { return "enclave helper not found" }
+    let req = std.bytes.Bytes.with_capacity(64u64 + label.len() + key_b64.len())
+    defer req.zeroize()
+    req.push_str("{\"op\":\"wrap\",\"label\":")
+    req.push_str(std.json.encode<str>(label))
+    req.push_str(",\"key_b64\":")
+    req.push_str(std.json.encode<str>(key_b64))
+    req.push_str("}\n")
+    let (io_ok, line, io_err) = enc_call_helper(helper, req.view_of(), ENC_AUTH_TIMEOUT_MS)
+    if !io_ok { return io_err }
+    let Result.Ok { value: v } = try { std.json.decode_value_bytes(line, 8u64)? } else {
+        return "invalid enclave response"
+    }
+    if !enc_json_bool(v, "ok") {
+        let msg: str = enc_json_str(v, "error")
+        return if msg.len() > 0u64 { msg } else { "enclave wrap failed" }
+    }
+    let blob_b64: str = aks_trim_ws(enc_json_str(v, "blob_b64"))
+    if blob_b64.len() == 0u64 || blob_b64.len() > ENC_MAX_BLOB_BYTES { return "invalid enclave blob" }
+    let blob_check: Result<Vec<u8>, CliError> = try {
+        Result.Ok { value: la_b64_decode(blob_b64, ENC_MAX_BLOB_BYTES)? }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    if !(blob_check is Result.Ok { value: dec }) || dec.len() == 0u64 { return "invalid enclave blob" }
+    let wr: Result<(), CliError> = try {
+        bt_write_file_atomic_replace(enc_blob_path(vault_dir), blob_b64)?
+        Result.Ok { value: () }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    match wr { Result.Ok { .. } => "", Result.Err { error } => la_err_text(error) }
+}
+
+/// Unwraps `<vault>/touchid.blob` via Touch ID and returns `key_b64`.
+pub fn enc_unlock_vault(
+    vault_dir: str, label: str, reason: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if vault_dir.len() == 0u64 || label.len() == 0u64 || label.len() > 255u64 { fail .Usage }
+    let raw_blob: Vec<u8> = bt_read_file_bounded(enc_blob_path(vault_dir), ENC_MAX_BLOB_BYTES)?
+    let blob_text: str = try { std.text.from_utf8_slice(raw_blob.view_of())? } catch { _ => fail .Corrupt }
+    let blob_b64: str = aks_trim_ws(blob_text)
+    if blob_b64.len() == 0u64 { fail .Corrupt }
+    let Option.Some { value: helper } = enc_find_helper() else { fail .NotFound }
+    let eff_reason: str = if reason.len() > 0u64 { reason.clone() } else { "Unlock Deadbolt" }
+    let req = std.bytes.Bytes.with_capacity(96u64 + label.len() + blob_b64.len() + eff_reason.len())
+    defer req.zeroize()
+    req.push_str("{\"op\":\"unwrap\",\"label\":")
+    req.push_str(std.json.encode<str>(label))
+    req.push_str(",\"blob_b64\":")
+    req.push_str(std.json.encode<str>(blob_b64))
+    req.push_str(",\"reason\":")
+    req.push_str(std.json.encode<str>(eff_reason))
+    req.push_str("}\n")
+    let (io_ok, line, _) = enc_call_helper(helper, req.view_of(), ENC_AUTH_TIMEOUT_MS)
+    if !io_ok || line.len() == 0u64 { fail .Crypto }
+    let v: std.json.Value = try { std.json.decode_value_bytes(line, 8u64)? } catch { _ => fail .Crypto }
+    if !enc_json_bool(v, "ok") {
+        let msg: str = enc_json_str(v, "error")
+        if std.text.contains(msg, "auth") || std.text.contains(msg, "cancel")
+            || std.text.contains(msg, "-128") || std.text.contains(msg, "-25293") {
+            fail .Auth
+        }
+        fail .Crypto
+    }
+    let key_b64: str = aks_trim_ws(enc_json_str(v, "key_b64"))
+    if key_b64.len() == 0u64 { fail .Crypto }
+    key_b64
+}
+
+/// Deletes the Secure Enclave key (best-effort) and removes `<vault>/touchid.blob`.
+pub fn enc_unenroll_vault(vault_dir: str, label: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if label.len() > 0u64 && label.len() <= 255u64 {
+        if enc_find_helper() is Option.Some { value: helper } {
+            let req: str = "{\"op\":\"delete\",\"label\":${std.json.encode<str>(label)}}\n"
+            let _ = enc_call_helper(helper, req, ENC_STATUS_TIMEOUT_MS)
+        }
+    }
+    if vault_dir.len() > 0u64 {
+        bt_remove_quiet(std.path.OsPath.from_str(enc_blob_path(vault_dir)))
+    }
+}
+
+priv fn enc_close_fd(mut fd: i32) needs { std.os.Libc } {
+    if fd >= 0i32 { std.sys.close_raw(fd); fd = -1i32 }
+}
+
+priv fn enc_make_pipe() -> Option<(i32, i32)> needs { std.os.Libc, std.sys.ProcSys } {
+    let p = std.sys.PipePair { read: -1i32, write: -1i32 }
+    let ok: bool = try {
+        let _ = std.sys.ProcSys.pipe(mut p)?
+        std.sys.close_on_exec(p.read)?
+        std.sys.close_on_exec(p.write)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+    if !ok {
+        enc_close_fd(mut p.read)
+        enc_close_fd(mut p.write)
+        return Option.None
+    }
+    Option.Some { value: (p.read, p.write) }
+}
+
+/// Spawns `deadbolt-enclave` with stdin/stdout pipes and sends `{"op":"watch-lock"}\n`.
+/// Keeps stdin open so the helper stays alive and exposes non-blocking `enc_poll_lock_events`.
+pub fn enc_spawn_lock_watcher() -> Option<EncLockWatcher> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
+    if std.os.target_os() == 2u8 || std.os.target_os() == 3u8 { return Option.None }
+    let Option.Some { value: helper } = enc_find_helper() else { return Option.None }
+    std.sys.Process.ignore_sigpipe()
+    let Option.Some { value: (in_r0, in_w0) } = enc_make_pipe() else { return Option.None }
+    let in_r: i32 = in_r0
+    let in_w: i32 = in_w0
+    let Option.Some { value: (out_r0, out_w0) } = enc_make_pipe() else {
+        enc_close_fd(mut in_r); enc_close_fd(mut in_w); return Option.None
+    }
+    let out_r: i32 = out_r0
+    let out_w: i32 = out_w0
+    let nb_ok: bool = try { std.os.fcntl_nonblocking(out_r, true)?; true } catch { std.os.Errno { .. } => false }
+    if !nb_ok {
+        enc_close_fd(mut in_r); enc_close_fd(mut in_w); enc_close_fd(mut out_r); enc_close_fd(mut out_w)
+        return Option.None
+    }
+    let acts = std.sys.SpawnActions { words: [0u64; 12] }
+    if std.sys.ProcSys.actions_init(mut acts) != 0i32 {
+        enc_close_fd(mut in_r); enc_close_fd(mut in_w); enc_close_fd(mut out_r); enc_close_fd(mut out_w)
+        return Option.None
+    }
+    let rc_a: i32 = std.sys.ProcSys.actions_dup(mut acts, in_r, 0i32)
+        | std.sys.ProcSys.actions_dup(mut acts, out_w, 1i32)
+        | std.sys.ProcSys.actions_open(mut acts, 2i32, "/dev/null", std.os.O_WRONLY, 0u16)
+    let pid = std.sys.SpawnPid { value: -1i32 }
+    let spawned: bool = if rc_a == 0i32 {
+        let argv: Vec<str> = [helper.clone()]
+        let envp: Vec<str> = std.sys.inherited_env()
+        try {
+            std.sys.ProcSys.spawn_attrs(mut pid, helper, Option.Some { value: acts }, Option.None, argv, envp)? == 0i32
+        } catch { std.os.Errno { .. } => false }
+    } else { false }
+    let _ = std.sys.ProcSys.actions_destroy(mut acts)
+    enc_close_fd(mut in_r)
+    enc_close_fd(mut out_w)
+    if !spawned || pid.value <= 0i32 {
+        enc_close_fd(mut in_w); enc_close_fd(mut out_r); return Option.None
+    }
+    let wrote: bool = try { std.os.write_raw_all(in_w, b"{\"op\":\"watch-lock\"}\n")?; true } catch { std.os.Errno { .. } => false }
+    if !wrote {
+        enc_close_fd(mut in_w); enc_close_fd(mut out_r)
+        let _ = std.sys.ProcSys.kill(pid.value, std.sys.SIGKILL)
+        let st = std.sys.SpawnStatus { value: 0i32 }
+        let _ = try { std.sys.ProcSys.wait(pid.value, mut st, 0i32)? }
+        return Option.None
+    }
+    Option.Some { value: EncLockWatcher { pid: pid.value, stdin_fd: in_w, stdout_fd: out_r, buf: [], alive: true } }
+}
+
+/// Drains available stdout lines from `w` without blocking and returns `"sleep"` / `"screen_lock"` events.
+pub fn enc_poll_lock_events(mut w: EncLockWatcher) -> Vec<str> needs { std.os.Libc } {
+    let events: Vec<str> = []
+    if !w.alive || w.stdout_fd < 0i32 { return events }
+    let tmp: [u8; 512] = [0u8; 512]
+    loop {
+        let step: Result<u64, i32> = try {
+            Result.Ok { value: std.sys.read_raw(w.stdout_fd, mut tmp)? }
+        } catch {
+            std.os.Errno { code } => Result.Err { error: code }
+        }
+        match step {
+            Result.Ok { value: n } => {
+                if n == 0u64 { w.alive = false; break }
+                for i in 0u64..n {
+                    if w.buf.len() < ENC_WATCH_BUF_MAX { w.buf.push(tmp[i]) }
+                }
+                if n < 512u64 { break }
+            }
+            Result.Err { error: code } => {
+                if code == std.os.EINTR { continue }
+                if code != std.os.EAGAIN { w.alive = false }
+                break
+            }
+        }
+    }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < w.buf.len() {
+        if w.buf[i] == 10u8 {
+            let end: u64 = if i > start && w.buf[i - 1u64] == 13u8 { i - 1u64 } else { i }
+            if end > start {
+                let slice_b: Vec<u8> = std.slice.to_vec(w.buf.view_of()[start..end])
+                if try { std.json.decode_value_bytes(slice_b.view_of(), 4u64)? } is Result.Ok { value: v } {
+                    let ev: str = enc_json_str(v, "event")
+                    if ev == "sleep" || ev == "screen_lock" { events.push(ev) }
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start > 0u64 {
+        w.buf = std.slice.to_vec(w.buf.view_of()[start..w.buf.len()])
+    } else if w.buf.len() >= ENC_WATCH_BUF_MAX {
+        w.buf.clear()
+    }
+    events
+}
+
+/// Closes `w`'s pipes, terminates the helper if still running, and reaps its PID.
+pub fn enc_stop_lock_watcher(mut w: EncLockWatcher) needs { std.os.Libc, std.sys.ProcSys } {
+    w.alive = false
+    enc_close_fd(mut w.stdin_fd)
+    enc_close_fd(mut w.stdout_fd)
+    if w.pid > 0i32 {
+        let _ = std.sys.ProcSys.kill(w.pid, ENC_SIGTERM)
+        let st = std.sys.SpawnStatus { value: 0i32 }
+        let _ = try { std.sys.ProcSys.wait(w.pid, mut st, 0i32)? }
+        w.pid = -1i32
+    }
+    w.buf.clear()
+}

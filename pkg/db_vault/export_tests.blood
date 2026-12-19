@@ -1,0 +1,220 @@
+/// Unit tests for CSV and `DBBK` v1 encrypted backup export (`export.blood`, prefix `exp_`).
+namespace db_vault;
+
+priv fn exp_t_fast_kdf() -> db_crypto.Argon2Params {
+    db_crypto.Argon2Params { mem_kib: 64u32, time_cost: 1u32, lanes: 1u32 }
+}
+
+priv fn exp_t_salt() -> [u8; 16] {
+    let s: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { s[i] = (i + 1u64).to_u8() }
+    s
+}
+
+priv fn exp_t_nonce() -> [u8; 24] {
+    let n: [u8; 24] = [0u8; 24]
+    for i in 0u64..24u64 { n[i] = (i + 0x20u64).to_u8() }
+    n
+}
+
+priv fn exp_t_sample_items() -> Vec<ExportItem> {
+    let items: Vec<ExportItem> = []
+    let t1: Vec<str> = ["work", "sso"]
+    let e1: Vec<(str, str)> = [("org", "Acme"), ("recovery", "a1-b2")]
+    items.push(ExportItem {
+        title: "Acme, \"Inc.\"",
+        template: "login",
+        username: "alice@acme.example",
+        password: "p@\"ss,word",
+        url: "https://acme.example/login",
+        totp: "otpauth://totp/Acme?secret=JBSWY3DPEHPK3PXP",
+        notes: "line1\nline2\r\nend",
+        tags: move t1,
+        extra_fields: move e1,
+        favorite: true,
+        trashed: false,
+    })
+    let t2: Vec<str> = ["finance"]
+    let e2: Vec<(str, str)> = [("card_number", "4111111111111111"), ("cvv", "123")]
+    items.push(ExportItem {
+        title: "Café Card 🔐",
+        template: "credit_card",
+        username: "",
+        password: "",
+        url: "",
+        totp: "",
+        notes: "old card",
+        tags: move t2,
+        extra_fields: move e2,
+        favorite: false,
+        trashed: true,
+    })
+    items
+}
+
+priv fn exp_t_open_err(blob: [u8], pass: str, want: ExportErr) -> bool {
+    try {
+        let _ = exp_open_backup(blob, pass)?
+        false
+    } catch {
+        e => e == want
+    }
+}
+
+priv fn exp_t_seal_err(items: [ExportItem], pass: str, kdf: db_crypto.Argon2Params, want: ExportErr) -> bool {
+    try {
+        let _ = exp_seal_backup(items, pass, exp_t_salt(), exp_t_nonce(), kdf)?
+        false
+    } catch {
+        e => e == want
+    }
+}
+
+test "exp_csv_escaping_and_roundtrip" {
+    let empty: Vec<ExportItem> = []
+    assert exp_csv(empty.view_of()) == "title,template,username,password,url,totp,notes,tags,favorite\r\n"
+
+    let items = exp_t_sample_items()
+    let csv: str = exp_csv(items.view_of())
+    assert std.text.contains(csv, "\"Acme, \"\"Inc.\"\"\"")
+    assert std.text.contains(csv, "\"p@\"\"ss,word\"")
+    assert std.text.contains(csv, "\"line1\nline2\r\nend\"")
+    assert std.text.contains(csv, "work;sso,true\r\n")
+    assert std.text.contains(csv, "Café Card 🔐,credit_card")
+
+    let parsed = ic_import_bytes(csv, ImportFormat.Auto)?
+    assert parsed.format == ImportFormat.GenericCsv
+    assert parsed.items.len() == 2u64
+    assert parsed.items[0u64].title == "Acme, \"Inc.\""
+    assert parsed.items[0u64].template == "login"
+    assert parsed.items[0u64].username == "alice@acme.example"
+    assert parsed.items[0u64].password == "p@\"ss,word"
+    assert parsed.items[0u64].url == "https://acme.example/login"
+    assert parsed.items[0u64].totp == "otpauth://totp/Acme?secret=JBSWY3DPEHPK3PXP"
+    assert parsed.items[0u64].notes == "line1\nline2\r\nend"
+    assert parsed.items[0u64].tags.len() == 2u64
+    assert parsed.items[0u64].tags[0u64] == "work" && parsed.items[0u64].tags[1u64] == "sso"
+    assert parsed.items[1u64].title == "Café Card 🔐"
+    assert parsed.items[1u64].template == "credit_card"
+    assert parsed.items[1u64].tags.len() == 1u64 && parsed.items[1u64].tags[0u64] == "finance"
+}
+
+test "exp_backup_roundtrip_and_empty" {
+    let items = exp_t_sample_items()
+    let blob: Vec<u8> = exp_seal_backup(items.view_of(), "correct horse battery", exp_t_salt(), exp_t_nonce(), exp_t_fast_kdf())?
+    assert exp_is_backup_magic(blob.view_of())
+    assert blob[4u64] == 1u8
+    assert blob.len() > EXP_HEADER_LEN + db_crypto.CMT_OVERHEAD_LEN
+
+    let got = exp_open_backup(blob.view_of(), "correct horse battery")?
+    assert got.len() == 2u64
+    assert got[0u64].title == "Acme, \"Inc.\""
+    assert got[0u64].password == "p@\"ss,word"
+    assert got[0u64].notes == "line1\nline2\r\nend"
+    assert got[0u64].tags.len() == 2u64 && got[0u64].tags[1u64] == "sso"
+    assert got[0u64].extra_fields.len() == 2u64
+    assert got[0u64].extra_fields[0u64].0 == "org" && got[0u64].extra_fields[0u64].1 == "Acme"
+    assert got[0u64].favorite && !got[0u64].trashed
+    assert got[1u64].title == "Café Card 🔐"
+    assert got[1u64].extra_fields[1u64].0 == "cvv" && got[1u64].extra_fields[1u64].1 == "123"
+    assert !got[1u64].favorite && got[1u64].trashed
+
+    let empty: Vec<ExportItem> = []
+    let eb = exp_seal_backup(empty.view_of(), "pw", exp_t_salt(), exp_t_nonce(), exp_t_fast_kdf())?
+    let eg = exp_open_backup(eb.view_of(), "pw")?
+    assert eg.len() == 0u64
+}
+
+test "exp_backup_auth_and_tamper" {
+    let items = exp_t_sample_items()
+    let blob: Vec<u8> = exp_seal_backup(items.view_of(), "secret-pass", exp_t_salt(), exp_t_nonce(), exp_t_fast_kdf())?
+
+    // Wrong passphrase -> AuthFailed.
+    assert exp_t_open_err(blob.view_of(), "wrong-pass", ExportErr.AuthFailed)
+    assert exp_t_open_err(blob.view_of(), "", ExportErr.AuthFailed)
+
+    // Tampered header salt, nonce, and valid KDF parameter -> AuthFailed.
+    let bad_salt: Vec<u8> = blob.clone()
+    bad_salt[10u64] = bad_salt[10u64] ^ 1u8
+    assert exp_t_open_err(bad_salt.view_of(), "secret-pass", ExportErr.AuthFailed)
+
+    let bad_nonce: Vec<u8> = blob.clone()
+    bad_nonce[30u64] = bad_nonce[30u64] ^ 1u8
+    assert exp_t_open_err(bad_nonce.view_of(), "secret-pass", ExportErr.AuthFailed)
+
+    let bad_t: Vec<u8> = blob.clone()
+    bad_t[49u64] = 2u8
+    assert exp_t_open_err(bad_t.view_of(), "secret-pass", ExportErr.AuthFailed)
+
+    // Tampered ciphertext and tag bytes -> AuthFailed.
+    let bad_ct: Vec<u8> = blob.clone()
+    bad_ct[EXP_HEADER_LEN] = bad_ct[EXP_HEADER_LEN] ^ 0x80u8
+    assert exp_t_open_err(bad_ct.view_of(), "secret-pass", ExportErr.AuthFailed)
+
+    let bad_tag: Vec<u8> = blob.clone()
+    let last: u64 = bad_tag.len() - 1u64
+    bad_tag[last] = bad_tag[last] ^ 1u8
+    assert exp_t_open_err(bad_tag.view_of(), "secret-pass", ExportErr.AuthFailed)
+}
+
+priv fn exp_t_put_u32_le(mut buf: Vec<u8>, at: u64, v: u32) {
+    buf[at] = (v & 0xffu32).to_u8()
+    buf[at + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    buf[at + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    buf[at + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
+test "exp_backup_invalid_headers_and_trailing_bytes" {
+    assert !exp_is_backup_magic(b"")
+    assert !exp_is_backup_magic(b"DBB")
+    assert !exp_is_backup_magic(b"DBBX")
+    assert exp_is_backup_magic(b"DBBK\x01")
+
+    let items = exp_t_sample_items()
+    assert exp_t_seal_err(items.view_of(), "", exp_t_fast_kdf(), ExportErr.InvalidFormat)
+
+    let blob: Vec<u8> = exp_seal_backup(items.view_of(), "pw", exp_t_salt(), exp_t_nonce(), exp_t_fast_kdf())?
+    let min_len: u64 = EXP_HEADER_LEN + db_crypto.CMT_OVERHEAD_LEN
+    assert exp_t_open_err(b"", "pw", ExportErr.InvalidFormat)
+    assert exp_t_open_err(blob[0u64..min_len - 1u64], "pw", ExportErr.InvalidFormat)
+
+    let bad_magic: Vec<u8> = blob.clone()
+    bad_magic[3u64] = 88u8
+    assert exp_t_open_err(bad_magic.view_of(), "pw", ExportErr.InvalidFormat)
+
+    let bad_ver: Vec<u8> = blob.clone()
+    bad_ver[4u64] = 2u8
+    assert exp_t_open_err(bad_ver.view_of(), "pw", ExportErr.InvalidFormat)
+
+    // Excessive/invalid Argon2id params -> InvalidFormat.
+    let big_m: Vec<u8> = blob.clone()
+    exp_t_put_u32_le(mut big_m, 45u64, 524_289u32)
+    assert exp_t_open_err(big_m.view_of(), "pw", ExportErr.InvalidFormat)
+
+    let small_m: Vec<u8> = blob.clone()
+    exp_t_put_u32_le(mut small_m, 45u64, 4u32)
+    assert exp_t_open_err(small_m.view_of(), "pw", ExportErr.InvalidFormat)
+
+    let big_t: Vec<u8> = blob.clone()
+    exp_t_put_u32_le(mut big_t, 49u64, 33u32)
+    assert exp_t_open_err(big_t.view_of(), "pw", ExportErr.InvalidFormat)
+
+    let big_p: Vec<u8> = blob.clone()
+    exp_t_put_u32_le(mut big_p, 53u64, 9u32)
+    assert exp_t_open_err(big_p.view_of(), "pw", ExportErr.InvalidFormat)
+
+    let ratio_bad: Vec<u8> = blob.clone()
+    exp_t_put_u32_le(mut ratio_bad, 45u64, 8u32)
+    exp_t_put_u32_le(mut ratio_bad, 53u64, 2u32)
+    assert exp_t_open_err(ratio_bad.view_of(), "pw", ExportErr.InvalidFormat)
+
+    // Authenticated plaintext with trailing byte -> InvalidFormat.
+    let hdr: [u8] = blob[0u64..EXP_HEADER_LEN]
+    let ikm = db_crypto.argon2id_derive(exp_t_fast_kdf(), b"pw", exp_t_salt(), b"", b"", 32u64)?
+    let key = db_crypto.blake3_derive_key("deadbolt.v1.backup-key", ikm.view_of())?
+    let forged_ct = db_crypto.cmt_seal(key, exp_t_nonce(), hdr, b"\x00\x00\x00\x00\xff")?
+    let forged = std.bytes.Bytes.with_capacity(EXP_HEADER_LEN + forged_ct.len())
+    forged.push_bytes(hdr)
+    forged.push_bytes(forged_ct.view_of())
+    assert exp_t_open_err(forged.view_of(), "pw", ExportErr.InvalidFormat)
+}

@@ -1,0 +1,535 @@
+/// Exercise the same actions as the native event loop. The isolated Fs and
+/// deterministic providers touch neither a user's vault nor a live relay.
+namespace deadbolt_ui;
+
+priv fn duit_fill(mut app: AppState, field: DuiInput, value: str) {
+    let _ = ui.slab.App.on(mut app, Msg.FormChanged { field, change: duit_commit_change(value) })
+}
+
+priv fn duit_extra(mut app: AppState, name: str, value: str, secret: bool) {
+    let idx = app.draft.extra_fields.len()
+    let _ = ui.slab.App.on(mut app, Msg.AddField)
+    let _ = ui.slab.App.on(mut app, Msg.ExtraChanged { idx, label: true, change: duit_commit_change(name) })
+    if secret { let _ = ui.slab.App.on(mut app, Msg.ToggleSecret { idx }) }
+    let _ = ui.slab.App.on(mut app, Msg.ExtraChanged { idx, label: false, change: duit_commit_change(value) })
+}
+
+test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        let root = ui.key("root")
+        let switcher = root.child("shell").child("sidebar").child("switcher").child("vault_btn")
+        let menu = root.child("vault_menu_bg").child("anchor").child("vault_menu")
+        let modal = duit_dialog_id()
+        let previous = t.app.vaults.len()
+        duit_hit(mut t, switcher)
+        duit_hit(mut t, menu.child("create").child("open"))
+        assert !t.app.vault_menu_open && t.app.modal == .CreateVault
+        assert t.app.form.name.value == "personal" && t.w.eph.focus == dui_input_id(.Name)
+        for field in [DuiInput.Password, DuiInput.Confirm] {
+            duit_hit(mut t, dui_input_id(field))
+            assert dui_masked(t.app, t.w.eph.focus)
+            t.w.clipboard = "sample phrase"
+            duit_key(mut t, 'v', true)
+        }
+        let rendered = std.text.from_utf8_slice(t.w.slab.v.decl.bytes.view_of())?
+        assert !rendered.contains("sample phrase")
+        duit_hit(mut t, modal.child("footer").child("submit"))
+        assert t.app.modal == .Recovery && t.app.form.words.len() == 24 && t.app.form.secret_key.len() == 64
+        assert t.app.form.password.field.value == "" && t.app.form.confirm.field.value == ""
+        assert t.app.form.created is .None && t.app.pending_ops.is_empty()
+        duit_warm(mut t)
+        duit_hit(mut t, modal.child("footer").child("open"))
+        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        assert t.app.modal == .Recovery && !t.app.form.saved && t.app.vaults.len() == previous
+        duit_hit(mut t, modal.child("key").child("copy").child("hit"))
+        assert t.app.pending_secret && t.app.pending_clip == .Some(t.app.form.secret_key.clone())
+        duit_publish(mut t.app, t.ns)
+        assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
+        duit_hit(mut t, modal.child("footer").child("phrase"))
+        assert t.app.pending_secret && t.app.pending_clip is .Some(p) && p.starts_with("stone oak ") && p.ends_with("field river")
+        duit_publish(mut t.app, t.ns)
+        assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert t.app.form.hidden && t.w.slab.shown.find(modal.child("words")) is .None
+        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_hit(mut t, modal.child("reveal"))
+        duit_hit(mut t, modal.child("saved").child("toggle"))
+        assert t.app.form.saved && t.app.vaults.len() == previous
+        duit_hit(mut t, modal.child("footer").child("open"))
+        assert t.app.modal == .None && t.app.section == .Items && t.app.active_vault == previous
+        assert t.app.form.words.is_empty() && t.app.form.secret_key.len() == 0 && t.app.clear_clip
+        duit_hit(mut t, switcher)
+        duit_hit(mut t, menu.child("join").child("open"))
+        assert t.app.modal == .JoinDevice && t.app.form.name.value == "personal"
+        duit_dst_dismiss(mut t)
+    }
+}
+
+test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
+    } {
+        std.r#test.MemEnvTape.set("HOME", "/home")
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        let app = dui_startup_state(.None, false)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        assert app.locked && app.load_failed && app.vaults.is_empty()
+        assert dui_setup_path("Team vault!", "") == "/home/.local/share/deadbolt/vaults/team-vault"
+        assert dui_setup_path("Company", "~/custom") == "/home/custom"
+        assert dui_setup_path("Company", "../other") == ""
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .CreateVault })
+        assert app.form.name.value == "personal"
+        duit_fill(mut app, .Password, "a sample password")
+        duit_fill(mut app, .Confirm, "a sample password")
+        duit_dispatch(mut w, mut app, .CreateVault)
+        let dir = "/home/.local/share/deadbolt/vaults/personal"
+        assert app.modal == .Recovery && app.form.path.value == dir
+        assert app.locked && app.session is .None && app.form.created is .Some(_)
+        assert app.form.secret_key.len() == 64 && app.form.words.len() == 24
+        assert app.form.password.field.value == "" && app.form.confirm.field.value == ""
+        assert deadbolt.la_list_vaults().len() == 1
+        duit_dispatch(mut w, mut app, .OpenVault)
+        assert app.session is .None && app.modal == .Recovery && app.locked
+        duit_dispatch(mut w, mut app, .CopyRecovery)
+        assert app.pending_secret && app.pending_clip is .Some(phrase) && phrase.contains(" ")
+        duit_publish(mut app, 100)
+        let key = app.form.secret_key.clone()
+        duit_dispatch(mut w, mut app, .SavedRecovery)
+        duit_dispatch(mut w, mut app, .OpenVault)
+        assert !app.locked && !app.is_demo && app.session is .Some(sess) && sess.vault_dir == dir
+        assert app.form.created is .None && app.form.secret_key == "" && app.form.words.is_empty()
+        assert app.modal == .None && app.section == .Items && app.clear_clip && app.clip_clear_at_ns == 0
+        assert app.vaults.len() == 1 && app.vaults[app.active_vault].in_registry
+        duit_dispatch(mut w, mut app, .Lock)
+        assert app.locked && app.session is .None
+        dui_exec_unlock(mut app, dir, "a sample password", key)
+        assert !app.locked && app.session is .Some(_)
+    }
+}
+
+test "duit_trash_real_restore_erase_empty_and_reload" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Random = duit_DetRandom,
+    } {
+        let dir = "/trash"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
+        defer deadbolt.la_wipe(mut owner)
+        for name in ["First", "Second", "Third"] {
+            let _ = deadbolt.la_add_item(owner, name, "sam", "example", "", "", "login")?
+        }
+        let app = dui_load_state_from_vault(dir)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        let id = app.items[0].id.clone()
+        duit_dispatch(mut w, mut app, .AskDelete)
+        duit_dispatch(mut w, mut app, .DeleteSelectedItem)
+        assert app.items.len() == 2 && app.trash_items.len() == 1 && app.trash_items[0].id == id
+        assert app.status_toast == "Moved to Trash" && deadbolt.la_list_trash(owner)?.len() == 1
+        duit_dispatch(mut w, mut app, .Lock)
+        assert app.trash_items.is_empty()
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        duit_dispatch(mut w, mut app, .SelectSection { section: .Trash })
+        assert app.trash_items[0].id == id
+        duit_dispatch(mut w, mut app, .SelectTrash { idx: 0 })
+        duit_dispatch(mut w, mut app, .AskErase { all: false })
+        assert app.erase == .Item && deadbolt.la_list_trash(owner)?.len() == 1
+        duit_dispatch(mut w, mut app, .Escape)
+        duit_dispatch(mut w, mut app, .ConfirmErase)
+        assert app.trash_items.len() == 1
+        duit_dispatch(mut w, mut app, .Restore { idx: 0 })
+        assert app.section == .Items && app.items.len() == 3 && app.trash_items.is_empty()
+        assert app.detail is .Some(d) && d.id == id && d.fields[1].value == "example"
+        for _ in 0..3u64 {
+            duit_dispatch(mut w, mut app, .AskDelete)
+            duit_dispatch(mut w, mut app, .DeleteSelectedItem)
+        }
+        assert app.items.is_empty() && app.trash_items.len() == 3
+        duit_dispatch(mut w, mut app, .SelectSection { section: .Trash })
+        duit_dispatch(mut w, mut app, .SelectTrash { idx: 1 })
+        duit_dispatch(mut w, mut app, .AskErase { all: false })
+        duit_dispatch(mut w, mut app, .ConfirmErase)
+        assert app.trash_items.len() == 2 && app.trash_selection is .None
+        duit_dispatch(mut w, mut app, .AskErase { all: true })
+        assert app.erase == .All && deadbolt.la_list_trash(owner)?.len() == 2
+        duit_dispatch(mut w, mut app, .ConfirmErase)
+        assert app.trash_items.is_empty() && deadbolt.la_list_trash(owner)?.is_empty()
+        assert deadbolt.la_list_items(owner)?.is_empty() && app.status_toast == "Emptied Trash"
+
+        let expiring = deadbolt.la_add_item(owner, "Expiring", "", "", "", "", "login")?
+        deadbolt.la_trash_item(owner, expiring)?
+        duit_dispatch(mut w, mut app, .Lock)
+        std.r#test.StepClockTape.advance(2_591_999_000_000_000)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        assert !app.locked && app.trash_items.len() == 1 && app.trash_items[0].id == expiring
+        duit_dispatch(mut w, mut app, .Lock)
+        std.r#test.StepClockTape.advance(1_000_000_000)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        assert !app.locked && app.trash_items.is_empty() && deadbolt.la_list_trash(owner)?.is_empty()
+    }
+}
+
+test "duit_custom_field_edit_routes_remain_stable_after_removal" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        duit_key(mut t, 'e', true)
+        let add = dui_form_id().child("extra").child("footer").child("add")
+        duit_hit(mut t, add)
+        assert t.w.eph.focus == dui_extra_id(0).child("name")
+        duit_type(mut t, 'a')
+        duit_hit(mut t, add)
+        let row = dui_extra_id(1)
+        assert t.w.eph.focus == row.child("name")
+        duit_type(mut t, 'b')
+        duit_hit(mut t, row.child("secret").child("hit"))
+        duit_hit(mut t, row.child("value"))
+        t.w.clipboard = "simple example"
+        duit_key(mut t, 'v', true)
+        assert dui_masked(t.app, row.child("value"))
+        let rendered = std.text.from_utf8_slice(t.w.slab.v.decl.bytes.view_of())?
+        assert !rendered.contains("simple example")
+        duit_hit(mut t, dui_extra_id(0).child("remove").child("hit"))
+        assert t.app.draft.extra_fields.len() == 1 && t.app.draft.extra_fields[0].serial == 1
+        duit_hit(mut t, row.child("name"))
+        duit_key(mut t, 'a', true)
+        t.w.clipboard = "Code"
+        duit_key(mut t, 'v', true)
+        assert t.app.draft.extra_fields[0].name.value == "Code" && t.app.draft.extra_fields[0].is_secret
+        duit_warm(mut t)
+        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        assert t.app.modal == .None && t.app.detail is .Some(d) && d.fields.len() == 5
+        assert t.app.detail is .Some(saved) && saved.fields[4].value == "simple example" && saved.fields[4].is_secret
+        duit_key(mut t, 'e', true)
+        assert t.app.draft.extra_fields.len() == 1 && t.app.draft.extra_fields[0].mask.value.len() == 42
+        duit_hit(mut t, dui_extra_id(0).child("remove").child("hit"))
+        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        assert t.app.detail is .Some(remaining) && remaining.fields.len() == 4 && remaining.fields[3].is_otp
+    }
+}
+
+test "duit_real_custom_fields_round_trip_and_keep_existing_credentials" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Random = duit_DetRandom,
+    } {
+        let dir = "/fields"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        let app = dui_load_state_from_vault(dir)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
+        duit_dispatch(mut w, mut app, .NewTitleChanged { change: duit_commit_change("Example") })
+        duit_dispatch(mut w, mut app, .NewPassChanged { change: duit_commit_change("example password") })
+        duit_extra(mut app, "Account number", "1234", true)
+        duit_extra(mut app, "Location", "home", false)
+        duit_dispatch(mut w, mut app, .SaveNewItem)
+        assert app.modal == .None && app.items.len() == 1
+        assert app.detail is .Some(d) && d.fields.len() == 5 && d.fields[3].value == "1234" && d.fields[3].is_secret
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        assert app.draft.extra_fields.len() == 2 && app.draft.extra_fields[1].name.value == "Location"
+        duit_dispatch(mut w, mut app, .RemoveField { idx: 1 })
+        duit_extra(mut app, "Account number", "x", false)
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        assert app.modal == .EditItem && app.modal_error.contains("unique")
+        duit_dispatch(mut w, mut app, .RemoveField { idx: 1 })
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        assert app.modal == .None && app.detail is .Some(one) && one.fields.len() == 4
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        duit_dispatch(mut w, mut app, .RemoveField { idx: 0 })
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        assert app.modal == .None && app.detail is .Some(final) && final.fields.len() == 3 && final.fields[1].value == "example password"
+    }
+}
+
+test "duit_export_controls_change_format_and_clear_passphrase" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        duit_dst_section(mut t, .Settings)
+        let scroll = ui.key("root").child("shell").child("main").child("settings_pane").child("sections").child("scroll")
+        duit_hit(mut t, scroll.child("vault").child("card").child("import").child("export"))
+        let modal = duit_dialog_id()
+        assert t.app.modal == .Export && !t.app.form.csv && t.w.eph.focus == dui_input_id(.Path)
+        duit_hit(mut t, dui_input_id(.Password))
+        duit_type(mut t, 'x')
+        assert t.app.form.password.mask.value == "•"
+        duit_hit(mut t, modal.child("format").child("csv"))
+        assert t.app.form.csv && t.app.form.password.field.value == "" && t.w.slab.shown.find(dui_input_id(.Confirm)) is .None
+        let text = std.text.from_utf8_slice(t.w.slab.v.decl.bytes.view_of())?
+        assert text.contains("CSV stores passwords in plain text.")
+        duit_warm(mut t)
+        duit_hit(mut t, modal.child("format").child("encrypted"))
+        assert !t.app.form.csv && t.w.slab.shown.find(dui_input_id(.Confirm)) is .Some(_)
+        duit_dst_dismiss(mut t)
+    }
+}
+
+test "duit_export_backup_preview_authenticate_and_restore" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Random = duit_DetRandom,
+    } {
+        let dir = "/exports"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
+        defer deadbolt.la_wipe(mut owner)
+        let _ = deadbolt.la_add_item(owner, "Example", "sam", "demo-password", "", "note", "login")?
+        let app = dui_load_state_from_vault(dir)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .Export })
+        let path = "/exports/sample.dbbk"
+        std.r#test.MemEnvTape.set("HOME", dir)
+        duit_fill(mut app, .Path, "~/sample.dbbk")
+        duit_fill(mut app, .Password, "backup test")
+        duit_fill(mut app, .Confirm, "backup")
+        duit_dispatch(mut w, mut app, .Export)
+        assert app.modal_error.contains("match") && deadbolt.bt_stat_opt(std.path.OsPath.from_str(path))? is .None
+        duit_dispatch(mut w, mut app, .FormChanged { field: .Confirm, change: duit_replace_change(18, "backup test") })
+        duit_dispatch(mut w, mut app, .Export)
+        assert app.modal == .None && app.form.password.field.value == ""
+        let sealed = deadbolt.bt_read_file_bounded(path, 100_000)?
+        assert db_vault.exp_is_backup_magic(sealed.view_of())
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .Export })
+        duit_dispatch(mut w, mut app, .ExportMode { csv: true })
+        duit_fill(mut app, .Path, path)
+        duit_dispatch(mut w, mut app, .Export)
+        assert app.modal == .Export && app.modal_error.contains("exists")
+        let stored = deadbolt.bt_read_file_bounded(path, 100_000)?
+        assert std.bytes.eq(stored.view_of(), sealed.view_of())
+        let csv = "/exports/sample.csv"
+        duit_dispatch(mut w, mut app, .FormChanged { field: .Path, change: duit_replace_change(path.len(), csv) })
+        duit_dispatch(mut w, mut app, .Export)
+        assert app.modal == .None && app.status_toast == "Exported CSV"
+        let plain = deadbolt.bt_read_file_bounded(csv, 100_000)?
+        assert std.text.from_utf8_slice(plain.view_of())?.contains("demo-password")
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .Import })
+        duit_dispatch(mut w, mut app, .ImportPathChanged { change: duit_commit_change("~/sample.dbbk") })
+        duit_dispatch(mut w, mut app, .PreviewImport)
+        assert app.incoming.backup && !dui_can_import(app) && app.form.focus == .Some(.Password)
+        duit_fill(mut app, .Password, "wrong")
+        duit_dispatch(mut w, mut app, .ConfirmImport)
+        assert app.modal == .Import && app.modal_error.contains("passphrase") && app.items.len() == 1
+        assert app.form.password.field.value.len() == 0
+        duit_fill(mut app, .Password, "backup test")
+        assert dui_can_import(app)
+        duit_dispatch(mut w, mut app, .ConfirmImport)
+        assert app.modal == .None && app.items.len() == 2 && app.section == .Items && !app.incoming.backup
+        assert app.form.password.field.value == "" && deadbolt.la_list_items(owner)?.len() == 2
+    }
+}
+
+test "duit_online_send_toggle_handoff_and_completion_without_network" {
+    provide {
+        ui.WindowHost, std.sys.Fs = std.sys.MemFs, std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
+    } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        t.app.is_demo = false
+        let send = ui.key("root").child("shell").child("main").child("items_pane").child("detail_col").child("toolbar").child("send").child("hit")
+        let dialog = duit_dialog_id()
+        let check = dialog.child("offline").child("toggle")
+        duit_hit(mut t, send)
+        assert t.app.send.offline_only
+        duit_hit(mut t, check)
+        duit_hit(mut t, dialog.child("footer").child("create"))
+        assert t.app.modal_error.contains("relay") && t.app.live == .None
+        duit_dst_dismiss(mut t)
+        t.app.settings.relay_url = "wss://relay.example.org/relay"
+        duit_hit(mut t, send)
+        assert !t.app.send.offline_only
+        duit_hit(mut t, dui_input_id(.Password))
+        duit_type(mut t, 'x')
+        assert t.app.form.password.mask.value == "•"
+        duit_hit(mut t, check)
+        assert t.app.send.offline_only && t.app.form.password.field.value == ""
+        duit_hit(mut t, check)
+        duit_hit(mut t, dui_input_id(.Password))
+        duit_type(mut t, 'y')
+        duit_hit(mut t, dialog.child("footer").child("create"))
+        assert t.app.live == .Send && t.app.pending_ops.is_empty()
+        let .Some(req) = dui_take_work(mut t.app) else { assert false; return }
+        assert req.job == .Send && req.password == "y" && t.app.form.password.field.value == ""
+        assert req.title == "github.com" && req.body == "correct-horse-battery-staple" && req.relay == t.app.settings.relay_url
+        let link = db_sync.snd_encode_link("https://relay.example.org", [0u8; 16], [0u8; 32])
+        dui_apply_reply(mut t.app, DuiReply { job: .Send, message: link.clone() })
+        assert t.app.send.uploaded && t.app.send.link == link && t.app.send.fragment.starts_with("#")
+        duit_warm(mut t)
+        let rendered = std.text.from_utf8_slice(t.w.slab.v.decl.bytes.view_of())?
+        assert rendered.contains("Uploaded · key stays in URL fragment") && !rendered.contains("Copy payload")
+        duit_hit(mut t, dialog.child("footer").child("copy"))
+        assert t.app.pending_secret && t.app.pending_clip == .Some(link.clone())
+    }
+}
+
+test "duit_exposed_rows_link_to_the_matching_login_and_demo_stays_offline" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        duit_dst_section(mut t, .Health)
+        let pane = ui.key("root").child("shell").child("main").child("health_pane")
+        duit_hit(mut t, pane.child("header").child("breaches"))
+        assert t.app.status_toast == "0 breaches found" && t.app.live == .None
+        dui_apply_breaches(mut t.app, [deadbolt.LaBreachHit { item_id: "fly.io", title: "fly.io", count: 12 }])
+        duit_warm(mut t)
+        let text = std.text.from_utf8_slice(t.w.slab.v.decl.bytes.view_of())?
+        assert text.contains("Exposed · 12×") && text.contains("Only 5-character SHA-1 prefixes are sent to Have I Been Pwned.")
+        duit_hit(mut t, dui_findings_id().index(0).child("finding").child("open"))
+        assert t.app.section == .Items && t.app.detail is .Some(d) && d.id == "fly.io"
+        duit_dst_section(mut t, .Devices)
+        let _ = ui.slab.App.on(mut t.app, Msg.SyncNow)
+        assert t.app.live == .None && t.app.status_toast == "Already up to date"
+    }
+}
+
+test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemEnvTapeMem, std.r#test.MemEnv, DuiPairMemory,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
+    } {
+        let app = dui_empty_state()
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        std.r#test.MemEnvTape.set("HOME", "/home")
+        app.settings.relay_url = "192.0.2.1:8000"
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .JoinDevice })
+        assert app.form.relay.value == app.settings.relay_url && app.form.name.value == "personal"
+        duit_fill(mut app, .Code, "example-code")
+        duit_fill(mut app, .Password, "example")
+        duit_dispatch(mut w, mut app, .JoinDevice)
+        assert app.live == .Join && app.status_toast.contains("Joining")
+        let .Some(work) = dui_take_work(mut app) else { assert false; return }
+        assert work.code == "example-code" && work.password == "example" && work.relay == app.settings.relay_url
+        assert work.dir == "/home/.local/share/deadbolt/vaults/personal"
+        assert app.form.password.field.value == "" && app.form.code.field.value == ""
+        duit_dispatch(mut w, mut app, .Lock)
+        dui_apply_reply(mut app, DuiReply { job: .Join, name: "personal", dir: work.dir.clone() })
+        assert app.locked && app.vaults.is_empty() && app.modal == .None
+        DuiPairBridge.configure("/test-registry", "")
+        DuiPairBridge.begin("sample", "test-key")
+        provide { DuiJobEnv, DuiPairOutput } {
+            assert std.sys.Env.var("DEADBOLT_PASSWORD") == .Some("sample")
+            assert std.sys.Env.var("DEADBOLT_SECRET_KEY") == .Some("test-key")
+            assert std.sys.Env.var("DEADBOLT_REGISTRY") == .Some("/test-registry")
+            std.sys.Stdio.write_out(b"pair_code: ABCD.one-two-three-four-five\n")?
+            assert DuiPairBridge.take() == "ABCD.one-two-three-four-five"
+            std.sys.Stdio.write_out(b"pair_uri: dbpair1:sample\n")?
+            assert DuiPairBridge.take() == "dbpair1:sample"
+            std.sys.Stdio.write_out(b"sas: 123456\n")?
+            assert DuiPairBridge.take() == ""
+        }
+        assert std.sys.Env.var("DEADBOLT_PASSWORD") is .None && std.sys.Env.var("DEADBOLT_SECRET_KEY") is .None
+    }
+}
+
+test "duit_touch_prompt_lock_event_settings_and_late_unlock" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Random = duit_DetRandom, std.r#test.FakeProcess,
+    } {
+        let dir = "/touch"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        let app = dui_load_state_from_vault(dir)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        assert dui_lock_event(app, "sleep") && dui_lock_event(app, "screen_lock") && !dui_lock_event(app, "other")
+        app.settings.lock_on_sleep = false
+        assert !dui_lock_event(app, "sleep") && dui_lock_event(app, "screen_lock")
+        duit_dispatch(mut w, mut app, .SelectSection { section: .Settings })
+        assert dui_touch_status(mut app) && !app.touch.available
+        app.touch.available = true
+        duit_dispatch(mut w, mut app, .ToggleTouchID)
+        assert app.modal == .TouchID && app.form.password.field.value.len() == 0
+        duit_fill(mut app, .Password, "test passphrase")
+        duit_fill(mut app, .Key, key)
+        duit_dispatch(mut w, mut app, .EnableTouchID)
+        let .Some(req) = dui_take_work(mut app) else { assert false; return }
+        assert req.job == .EnableTouch && req.dir == dir && req.key == key
+        assert app.form.key.field.value == "" && app.form.password.field.value == ""
+        dui_apply_reply(mut app, DuiReply { job: .EnableTouch, message: "Touch ID enabled" })
+        assert app.touch.enrolled && app.modal == .None
+        duit_dispatch(mut w, mut app, .Lock)
+        duit_dispatch(mut w, mut app, .TouchUnlock)
+        assert app.live == .TouchUnlock
+        duit_dispatch(mut w, mut app, .Lock)
+        let fresh = deadbolt.la_unlock(dir, "test passphrase", key)?
+        dui_apply_reply(mut app, DuiReply { job: .TouchUnlock, dir, session: .Some(move fresh) })
+        assert app.locked && app.session is .None && app.live == .None
+    }
+}
+
+test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.sys.Random = duit_DetRandom,
+        std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimTapeStore, std.sim.SimClock, std.sim.SimNet,
+        std.sys.MemDnsStore, std.sys.MemDns, std.r#test.NoSleep, std.r#test.EmptyTlsRoots,
+        std.r#test.FakeProcess, DuiPairMemory, std.tasks.BlockingTasks,
+    } {
+        let dir = "/worker"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        let app = dui_load_state_from_vault(dir)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        dui_exec_unlock(mut app, dir, "test passphrase", key)
+        let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
+        defer deadbolt.la_wipe(mut owner)
+        let active = deadbolt.la_add_item(owner, "Active", "", "", "", "", "login")?
+        let old = deadbolt.la_add_item(owner, "Old", "", "", "", "", "login")?
+        deadbolt.la_trash_item(owner, old)?
+        assert app.items.is_empty() && app.trash_items.is_empty()
+        duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
+        app.devices = []
+        duit_dispatch(mut w, mut app, .SyncNow)
+        let .Some(req) = dui_take_work(mut app) else { assert false; return }
+        assert req.job == .Sync && req.session is .Some(_) && app.session is .None
+        let input = std.sync.Channel.new<DuiWork>(1)
+        let output = std.sync.Channel.new<DuiReply>(1)
+        scope {
+            let worker = fork { dui_worker(input, output) }
+            assert input.send(move req) is .Ok(_)
+            input.close()
+            let _ = std.tasks.Task.join(move worker)
+        }
+        input.release()
+        let reply = output.try_recv()
+        output.release()
+        let .Ok(done) = move reply else { assert false; return }
+        dui_apply_reply(mut app, move done)
+        assert app.live == .None && !app.locked && app.session is .Some(_)
+        assert app.status_toast == "No paired devices or extensions" && !app.devices.is_empty()
+        assert app.items.len() == 1 && app.items[0].id == active
+        assert app.trash_items.len() == 1 && app.trash_items[0].id == old
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
+        duit_dispatch(mut w, mut app, .Listen)
+        assert app.form.hosting && app.live == .None
+        duit_fill(mut app, .Path, "192.0.2.1:8000")
+        duit_fill(mut app, .Password, "test passphrase")
+        duit_fill(mut app, .Key, key)
+        duit_dispatch(mut w, mut app, .Listen)
+        let .Some(host) = dui_take_work(mut app) else { assert false; return }
+        assert host.job == .Listen && host.short && host.code == "192.0.2.1:8000"
+        assert app.form.key.field.value == "" && app.form.password.field.value == ""
+        DuiPairBridge.publish("ABCD.one-two-three-four-five")
+        assert dui_poll_invitation(mut app)
+        duit_dispatch(mut w, mut app, .CopyPairing)
+        assert app.pending_secret && app.pending_clip == .Some("ABCD.one-two-three-four-five")
+        dui_apply_reply(mut app, DuiReply { job: .Listen, session: move host.session, error: "Operation timed out" })
+        assert app.status_toast == "" && app.modal_error == "Operation timed out"
+        assert app.session is .Some(_) && app.form.invitation == "" && app.pending_clip is .None
+    }
+}

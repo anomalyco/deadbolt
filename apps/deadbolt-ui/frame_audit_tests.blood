@@ -208,22 +208,100 @@ priv fn duit_screen(name: str) -> AppState {
         let _ = ui.slab.App.on(mut app, Msg.PwChanged { change: duit_commit_change("sample") })
         return app
     }
-    if name == "welcome_create" || name == "welcome_join" {
+    if name == "welcome_create" || name == "welcome_join" || name == "join_error" || name == "joining" {
         let empty = dui_empty_state()
-        empty.guide = if name == "welcome_create" { .Create } else { .Join }
+        let _ = ui.slab.App.on(mut empty, Msg.OpenModal { modal: if name == "welcome_create" { .CreateVault } else { .JoinDevice } })
+        if name == "join_error" { empty.modal_error = "Check the pairing details and use an IP address and port." }
+        if name == "joining" { dui_start_job(mut empty, .Join, "Joining device…") }
         return empty
     }
     if name == "locked-error" {
         app.unlock_error = "That passphrase didn’t unlock this device."
         return app
     }
-    if name == "real_locked" { app.is_demo = false; return app }
+    if name == "real_locked" || name == "touch_locked" || name == "touch_ready" {
+        app.is_demo = false
+        app.touch.enrolled = name != "real_locked"
+        if name == "touch_locked" { app.unlock_error = "Touch ID didn’t unlock this vault." }
+        return app
+    }
     app.locked = false
     // The Rune fixture uses this instant in the RFC 6238 example period.
     let _ = dui_update_totp(mut app, 1_999_999_992)
     if name == "vault" || name == "revealed" || name == "copied" || name == "delete-confirm" {
         app.focus_search = true
         assert app.detail is .Some(d) && d.fields[3].code.display == "279 037"
+    }
+    if name == "recovery" || name == "recovery_copied" {
+        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .CreateVault })
+        duit_fill(mut app, .Password, "sample")
+        duit_fill(mut app, .Confirm, "sample")
+        let _ = ui.slab.App.on(mut app, Msg.CreateVault)
+        assert app.modal == .Recovery && app.form.words.len() == 24
+        if name == "recovery_copied" {
+            let _ = ui.slab.App.on(mut app, Msg.CopyRecovery)
+            let _ = ui.slab.App.on(mut app, Msg.SavedRecovery)
+        }
+    }
+    if name == "export" || name == "export_csv" || name == "backup_preview" {
+        app.section = .Settings
+        if name == "backup_preview" {
+            app.is_demo = false
+            let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Import })
+            app.incoming.path.set("/exports/personal.dbbk")
+            app.incoming.backup = true
+            app.incoming.preview = "Encrypted Deadbolt backup"
+            duit_fill(mut app, .Password, "sample")
+        } else {
+            let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Export })
+            assert app.modal == .Export
+            if name == "export_csv" { let _ = ui.slab.App.on(mut app, Msg.ExportMode { csv: true }) }
+        }
+    }
+    if name == "extra_fields" {
+        dui_open_edit_item(mut app)
+        duit_extra(mut app, "Account number", "0001", false)
+        duit_extra(mut app, "Recovery PIN", "723368", true)
+    }
+    if name == "listen" || name == "listening" {
+        app.is_demo = false
+        app.section = .Devices
+        app.modal = .AddDevice
+        app.pair_tab_code = true
+        app.form.hosting = true
+        app.form.path.set("192.0.2.1:8081")
+        if name == "listening" {
+            app.live = .Listen
+            app.status_toast = "Listening for 30 seconds"
+            app.form.invitation = "ABCDEF.oak-river-sky-garden-birch"
+        }
+    }
+    if name == "touch" || name == "touch_settings" || name == "settings_ready" {
+        app.section = .Settings
+        app.is_demo = false
+        app.touch.checked = true
+        app.touch.enrolled = name == "settings_ready"
+        app.touch.available = true
+        if name == "touch" {
+            app.modal = .TouchID
+            dui_begin_form(mut app, .TouchID)
+        } else { app.watcher_failed = name == "touch_settings" }
+    }
+    if name == "health_exposed" {
+        let _ = ui.slab.App.on(mut app, Msg.SelectSection { section: .Health })
+        dui_apply_breaches(mut app, [deadbolt.LaBreachHit { item_id: "fly.io", title: "fly.io", count: 12 }])
+        app.status_toast = ""
+    }
+    if name == "online_send" || name == "upload_done" || name == "send_error" {
+        app.is_demo = false
+        app.settings.relay_url = "wss://relay.example.org/relay"
+        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Send })
+        assert !app.send.offline_only
+        if name == "upload_done" {
+            let link = db_sync.snd_encode_link("https://relay.example.org", [0u8; 16], [0u8; 32])
+            dui_send_result(mut app, move link, "", true)
+        }
+        if name == "send_error" { app.modal_error = "Set a relay URL in Settings or use an offline link." }
     }
     if name == "revealed" { let _ = ui.slab.App.on(mut app, Msg.ToggleFieldReveal { idx: 1 }) }
     if name == "copied" { dui_copy_field(mut app, 1, false) }
@@ -285,10 +363,17 @@ priv fn duit_screen(name: str) -> AppState {
     if name == "real_settings" { app.section = .Settings; app.is_demo = false }
     if name == "auto_lock" { app.section = .Settings; app.picker = .AutoLock }
     if name == "no_match" { app.search_field.set("missing"); dui_filter(mut app) }
-    if name == "recently_deleted" {
-        dui_arm_delete(mut app)
-        dui_delete_selected_item(mut app)
-        dui_trash(mut app)
+    if name == "recently_deleted" || name.starts_with("trash_") {
+        if name != "trash_empty" {
+            for _ in 0..3u64 {
+                dui_arm_delete(mut app)
+                dui_delete_selected_item(mut app)
+            }
+            assert app.trash_items.len() == 3
+        }
+        let _ = ui.slab.App.on(mut app, Msg.SelectSection { section: .Trash })
+        dui_select_trash(mut app, 0)
+        if name == "trash_erase" || name == "trash_all" { dui_arm_erase(mut app, name == "trash_all") }
         app.status_toast = ""
     }
     if name == "new_note" || name == "secure_note" {
@@ -330,12 +415,20 @@ priv fn duit_screen(name: str) -> AppState {
 
 priv fn duit_shot_name(name: str, light: bool) -> str {
     let mode = if light { "light" } else { "dark" }
-    if name == "locked" || name == "vault" || name == "settings" { return "$name-$mode" }
+    if name == "vault" { return "vault-$mode" }
+    if name == "touch_ready" { return "locked-$mode" }
+    if name == "settings_ready" { return "settings-$mode" }
     if light { return "" }
+    if name == "recently_deleted" { return "trash-dark" }
+    if name == "welcome_create" { return "create-vault-dark" }
+    if name == "online_send" { return "send-dark" }
+    if name == "upload_done" { return "send-uploaded-dark" }
+    if name == "health_exposed" { return "health-dark" }
+    if name == "export" || name == "recovery" { return "$name-dark" }
     if name == "activity_pending" { return "activity-dark" }
     if name == "new_login" { return "new-login-dark" }
     if name == "modal_approval" { return "modal-approval-dark" }
-    if name == "devices" || name == "health" || name == "send" { return "$name-dark" }
+    if name == "devices" { return "devices-dark" }
     ""
 }
 
@@ -415,7 +508,11 @@ test "duit_retina_coretext_screens_and_viewports" {
                     "import", "import_preview", "welcome_import", "passkey", "custom", "clipboard",
                     "new_credit_card", "new_api_credential", "new_ssh_key", "new_identity", "new_passkey", "new_database",
                     "new_wifi", "new_document", "new_passport", "new_bank_account", "new_software_license", "new_server",
-                    "custom_saved", "custom_picker", "locked_enabled", "send_hidden", "settings_bottom"] {
+                    "custom_saved", "custom_picker", "locked_enabled", "send_hidden", "settings_bottom",
+                    "recovery", "recovery_copied", "export", "export_csv", "backup_preview", "extra_fields",
+                    "health_exposed", "touch", "touch_settings", "touch_locked", "listen", "listening",
+                    "touch_ready", "settings_ready", "join_error", "joining",
+                    "online_send", "upload_done", "send_error", "trash_empty", "trash_erase", "trash_all"] {
                     findings += duit_retina(mut sh, width, height, name, dir)
                 }
             }

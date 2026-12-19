@@ -1,0 +1,507 @@
+/// Wave 11 local vault API extensions: trash, export/backup, vault creation,
+/// and full custom-field item add/edit (prefix `la_`).
+namespace deadbolt;
+
+priv const LA_SECRET_PREFIX: str = "secret:"
+
+priv fn la_overview_from_slot(slot: rp_ItemSlot, seq: u64) -> LaOverview {
+    let url: str = if slot.overview.origins.len() > 0u64 {
+        hx_sanitize_display(slot.overview.origins[0u64])
+    } else { "" }
+    LaOverview {
+        id_hex: hx_encode(slot.item_id),
+        title: hx_sanitize_display(slot.overview.title),
+        username: if la_totp_uri(slot.overview.subtitle) { "" } else { hx_sanitize_display(slot.overview.subtitle) },
+        url: if la_totp_uri(url) { "" } else { url },
+        template: la_kind_label(slot.overview.kind),
+        has_conflict: slot.delta_details.len() > 1u64,
+        seq: seq,
+    }
+}
+
+priv fn la_set_trashed(
+    sess: LaSession, id_hex: str, trashed: bool,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
+        defer io_wipe_detail(mut detail)
+        let prev = replay.slots[idx].overview
+        let ov = db_vault.ItemOverview {
+            item_id: item_id,
+            kind: prev.kind,
+            title: prev.title.clone(),
+            subtitle: prev.subtitle.clone(),
+            origins: prev.origins.clone(),
+            favorite: prev.favorite,
+            trashed: trashed,
+            deleted: false,
+            tags: io_clone_orset(prev.tags),
+            updated_at: hx_now_secs(),
+        }
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+        defer rnd.zeroize()
+        let rv: [u8] = rnd.view_of()
+        let payload = io_seal_put_payload(
+            u, k_ov, k_dt, item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), ov, detail,
+        )?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 48u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemPut, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+}
+
+/// Moves an active item to the trash while preserving all overview metadata and secret detail.
+pub fn la_trash_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    la_set_trashed(sess, id_hex, true)?
+}
+
+/// Restores a trashed item back to the active item list.
+pub fn la_restore_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    la_set_trashed(sess, id_hex, false)?
+}
+
+/// Lists all trashed (non-deleted) item overviews in deterministic sorted order.
+pub fn la_list_trash(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_overviews(sh, sess.unlocked, head)?
+    let order: Vec<u64> = []
+    for i in 0u64..replay.slots.len() {
+        let ov = replay.slots[i].overview
+        if ov.trashed && !ov.deleted { order.push(i) }
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: Vec<LaOverview> = Vec.with_capacity<LaOverview>(order.len())
+    for k in 0u64..order.len() {
+        out.push(la_overview_from_slot(replay.slots[order[k]], head.seq))
+    }
+    out
+}
+
+/// Permanently deletes all trashed items via `la_delete_item` and returns the deleted count.
+pub fn la_empty_trash(sess: LaSession) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let rows = la_list_trash(sess)?
+    let count: u64 = 0u64
+    for i in 0u64..rows.len() {
+        la_delete_item(sess, rows[i].id_hex)?
+        count += 1u64
+    }
+    count
+}
+
+/// Permanently deletes trashed items with `updated_at + max_age_secs <= now_secs`; returns count.
+pub fn la_purge_expired_trash(
+    sess: LaSession, max_age_secs: u64,
+) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let now: u64 = hx_now_secs()
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_overviews(sh, sess.unlocked, head)?
+    let ids: Vec<str> = []
+    for i in 0u64..replay.slots.len() {
+        let ov = replay.slots[i].overview
+        if ov.trashed && !ov.deleted && ov.updated_at <= now && now - ov.updated_at >= max_age_secs {
+            ids.push(hx_encode(replay.slots[i].item_id))
+        }
+    }
+    let count: u64 = 0u64
+    for i in 0u64..ids.len() {
+        la_delete_item(sess, ids[i])?
+        count += 1u64
+    }
+    count
+}
+
+// --- Export & encrypted backup ---
+
+priv fn la_map_export_err(err: db_vault.ExportErr) -> CliError {
+    match err {
+        db_vault.ExportErr.TooLarge => CliError.Usage,
+        db_vault.ExportErr.InvalidFormat => CliError.Corrupt,
+        db_vault.ExportErr.AuthFailed => CliError.Auth,
+        db_vault.ExportErr.Crypto => CliError.Crypto,
+    }
+}
+
+priv fn la_wipe_export_items(mut items: Vec<db_vault.ExportItem>) {
+    for i in 0u64..items.len() {
+        items[i].password = ""
+        items[i].totp = ""
+        for fi in 0u64..items[i].extra_fields.len() { items[i].extra_fields[fi] = ("", "") }
+        items[i].extra_fields.clear()
+    }
+    items.clear()
+}
+
+priv fn la_collect_export_items(sess: LaSession) -> Vec<db_vault.ExportItem> needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
+    let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
+    let order: Vec<u64> = []
+    for i in 0u64..replay.slots.len() {
+        if !replay.slots[i].overview.deleted { order.push(i) }
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: Vec<db_vault.ExportItem> = Vec.with_capacity<db_vault.ExportItem>(order.len())
+    errdefer la_wipe_export_items(mut out)
+    for k in 0u64..order.len() {
+        let slot = replay.slots[order[k]]
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(sess.unlocked, slot)?
+        defer io_wipe_detail(mut detail)
+        let username: str = ""
+        let password: str = ""
+        let url: str = ""
+        let totp: str = ""
+        let extra: Vec<(str, str)> = []
+        for fi in 0u64..detail.fields.len() {
+            let f = detail.fields[fi]
+            let val: str = la_mvr_first(f.value)?
+            if f.name == "username" && username.len() == 0u64 { username = move val }
+            else if f.name == "password" && password.len() == 0u64 { password = move val }
+            else if f.name == "url" && url.len() == 0u64 { url = move val }
+            else if (f.name == "totp_seed" || f.name == "totp") && totp.len() == 0u64 { totp = move val }
+            else { extra.push((f.name.clone(), move val)) }
+        }
+        if url.len() == 0u64 && slot.overview.origins.len() > 0u64 {
+            url = slot.overview.origins[0u64].clone()
+        }
+        let notes: str = la_mvr_first(detail.notes)?
+        let tags: Vec<str> = try { db_vault.orset_elements(slot.overview.tags)? } catch { _ => fail .Vault }
+        out.push(db_vault.ExportItem {
+            title: slot.overview.title.clone(),
+            template: la_tpl_or(slot.overview, la_kind_id(slot.overview.kind)),
+            username: move username,
+            password: move password,
+            url: move url,
+            totp: move totp,
+            notes: move notes,
+            tags: move tags,
+            extra_fields: move extra,
+            favorite: slot.overview.favorite,
+            trashed: slot.overview.trashed,
+        })
+    }
+    out
+}
+
+/// Exports all non-deleted (active and trashed) items as RFC 4180 CSV.
+pub fn la_export_csv(sess: LaSession) -> str needs { std.sys.Fs } fails { CliError } {
+    let items = la_collect_export_items(sess)?
+    defer la_wipe_export_items(mut items)
+    db_vault.exp_csv(items.view_of())
+}
+
+/// Exports all non-deleted items into an authenticated encrypted `DBBK` v1 backup blob.
+pub fn la_export_encrypted(
+    sess: LaSession, passphrase: str,
+) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+    if passphrase.len() == 0u64 { fail .Usage }
+    let items = la_collect_export_items(sess)?
+    defer la_wipe_export_items(mut items)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(40u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let salt: [u8; 16] = hx_copy_16(rv, 0u64)
+    let nonce: [u8; 24] = hx_copy_24(rv, 16u64)
+    let kdf = vo_select_kdf_quiet()
+    try { db_vault.exp_seal_backup(items.view_of(), passphrase, salt, nonce, kdf)? }
+    catch { e => fail la_map_export_err(e) }
+}
+
+/// Opens an encrypted `DBBK` v1 backup blob and imports its items via `la_add_item_full`; returns count.
+pub fn la_import_backup(
+    sess: LaSession, blob: [u8], passphrase: str,
+) -> u64 needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let items = try { db_vault.exp_open_backup(blob, passphrase)? } catch { e => fail la_map_export_err(e) }
+    defer la_wipe_export_items(mut items)
+    let count: u64 = 0u64
+    for i in 0u64..items.len() {
+        let it = items[i]
+        let extra: Vec<LaField> = Vec.with_capacity<LaField>(it.extra_fields.len() + 1u64)
+        if it.totp.len() > 0u64 {
+            extra.push(LaField { name: "totp_seed", value: it.totp.clone(), is_secret: true })
+        }
+        for ei in 0u64..it.extra_fields.len() {
+            let (raw_k, fv) = it.extra_fields[ei]
+            let is_pref: bool = raw_k.starts_with(LA_SECRET_PREFIX)
+            let k: str = if is_pref { raw_k[7u64..raw_k.len()].clone() } else { raw_k.clone() }
+            let sec: bool = is_pref || la_is_secret_field(k) || la_totp_field(k, fv)
+            extra.push(LaField { name: move k, value: fv.clone(), is_secret: sec })
+        }
+        let id_hex: str = la_add_item_full(
+            sess, it.title, it.template, it.username, it.password, it.url, it.notes,
+            it.tags.view_of(), extra.view_of(),
+        )?
+        if it.favorite {
+            la_edit_item_full(
+                sess, id_hex.clone(), it.title, it.template, it.username, it.password, it.url, it.notes,
+                it.tags.view_of(), true, extra.view_of(),
+            )?
+        }
+        if it.trashed { la_trash_item(sess, id_hex)? }
+        count += 1u64
+    }
+    count
+}
+
+// --- Vault creation ---
+
+/// Initializes a new vault at `vault_dir` headlessly and registers `name -> vault_dir`.
+pub fn la_create_vault(
+    name: str, vault_dir: str, password: str,
+) -> VoInitResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
+    if name.len() == 0u64 || vault_dir.len() == 0u64 || password.len() == 0u64 { fail .Usage }
+    let clean_dir: str = hx_trim_dir(vault_dir)
+    if !vr_valid_name(name) || !vr_valid_path(clean_dir) { fail .Usage }
+    let reg_path: str = vr_default_path()?
+    let existing = vr_load(reg_path.clone())?
+    for i in 0u64..existing.entries.len() {
+        if existing.entries[i].name == name { fail .Exists }
+    }
+    if existing.entries.len() >= VR_MAX_VAULTS { fail .Usage }
+    let res = vo_init_headless(clean_dir.clone(), hx_str_to_vec(password))?
+    vr_add(reg_path, name, clean_dir)?
+    res
+}
+
+// --- Full custom-field item add / edit ---
+
+priv fn la_stored_field_name(name: str, value: str, is_secret: bool) -> str {
+    let base: str = if name.starts_with(LA_SECRET_PREFIX) { name[7u64..name.len()].clone() } else { name.clone() }
+    if is_secret && !la_is_secret_field(base) && !la_totp_field(base, value) {
+        "$LA_SECRET_PREFIX$base"
+    } else {
+        base
+    }
+}
+
+priv fn la_take_existing_mvr(
+    prev: [db_vault.SecretField], mut used: Vec<bool>, base: str,
+) -> Option<db_vault.Mvr> {
+    let pref: str = "$LA_SECRET_PREFIX$base"
+    for i in 0u64..prev.len() {
+        if !used[i] && (prev[i].name == base || prev[i].name == pref) {
+            used[i] = true
+            return Option.Some { value: prev[i].value.clone() }
+        }
+    }
+    Option.None
+}
+
+priv fn la_str_in(xs: [str], needle: str) -> bool {
+    for i in 0u64..xs.len() {
+        if xs[i] == needle { return true }
+    }
+    false
+}
+
+priv fn la_set_in_vec(
+    mut fields: Vec<db_vault.SecretField>,
+    prev: [db_vault.SecretField],
+    mut used: Vec<bool>,
+    did: db_vault.DeviceId,
+    base_name: str,
+    stored_name: str,
+    value: str,
+) fails { CliError } {
+    for i in 0u64..fields.len() {
+        let fnm = fields[i].name
+        if fnm == base_name || fnm == stored_name || fnm == "$LA_SECRET_PREFIX$base_name" {
+            la_update_mvr(mut fields[i].value, did, value)?
+            fields[i].name = stored_name.clone()
+            return ()
+        }
+    }
+    let mvr: db_vault.Mvr = match la_take_existing_mvr(prev, mut used, base_name) {
+        Option.Some { value: existing } => {
+            let m = existing
+            la_update_mvr(mut m, did, value)?
+            m
+        }
+        Option.None => io_make_mvr(did, value)?,
+    }
+    fields.push(db_vault.SecretField { name: stored_name.clone(), value: move mvr })
+}
+
+/// Encrypts and appends a new item with explicit tags and custom fields; returns `id_hex`.
+pub fn la_add_item_full(
+    sess: LaSession, title: str, template: str, username: str, password: str,
+    url: str, notes: str, tags: [str], extra_fields: [LaField],
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let item_id: [u8; 16] = hx_copy_16(rv, 0u64)
+    let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
+    defer io_wipe_detail(mut detail)
+    let did = u.bootstrap.device_id
+    let tpl_id: str = la_norm_template_id(template)
+    let kind: db_vault.ItemKind = la_parse_kind(tpl_id)
+    let is_login: bool = kind == db_vault.ItemKind.Login
+    let empty_prev: Vec<db_vault.SecretField> = []
+    let empty_used: Vec<bool> = []
+    if is_login || username.len() > 0u64 {
+        la_set_in_vec(mut detail.fields, empty_prev.view_of(), mut empty_used, did, "username", "username", username)?
+    }
+    if is_login || password.len() > 0u64 {
+        la_set_in_vec(mut detail.fields, empty_prev.view_of(), mut empty_used, did, "password", "password", password)?
+    }
+    if is_login || url.len() > 0u64 {
+        la_set_in_vec(mut detail.fields, empty_prev.view_of(), mut empty_used, did, "url", "url", url)?
+    }
+    for fi in 0u64..extra_fields.len() {
+        let ef = extra_fields[fi]
+        let base: str = if ef.name.starts_with(LA_SECRET_PREFIX) { ef.name[7u64..ef.name.len()].clone() } else { ef.name.clone() }
+        if base.len() == 0u64 { continue }
+        let stored: str = la_stored_field_name(base, ef.value, ef.is_secret)
+        la_set_in_vec(mut detail.fields, empty_prev.view_of(), mut empty_used, did, base, stored, ef.value)?
+    }
+    detail.notes = io_make_mvr(did, notes)?
+    let origins: Vec<str> = []
+    if url.len() > 0u64 && !la_totp_uri(url) { origins.push(url.clone()) }
+    let tag_set = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    for ti in 0u64..tags.len() {
+        if tags[ti].len() > 0u64 {
+            let _ = try { db_vault.orset_add(mut tag_set, did, tags[ti])? } catch { _ => fail .Vault }
+        }
+    }
+    let overview = db_vault.ItemOverview {
+        item_id: item_id, kind: kind, title: title.clone(),
+        subtitle: la_overview_subtitle(kind, tpl_id, username),
+        origins: origins, favorite: false, trashed: false, deleted: false,
+        tags: tag_set, updated_at: hx_now_secs(),
+    }
+    let payload = io_seal_put_payload(
+        u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail,
+    )?
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 64u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemPut, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+    hx_encode(item_id)
+}
+
+/// Replaces an existing item's metadata, tags, favorite flag, core fields, and custom fields
+/// while preserving per-field MVR and tag OR-Set causality.
+pub fn la_edit_item_full(
+    sess: LaSession, id_hex: str, title: str, template: str, username: str, password: str,
+    url: str, notes: str, tags: [str], favorite: bool, extra_fields: [LaField],
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
+        defer io_wipe_detail(mut detail)
+        let did = u.bootstrap.device_id
+        let tpl_id: str = la_norm_template_id(template)
+        let kind: db_vault.ItemKind = la_parse_kind(tpl_id)
+        let is_login: bool = kind == db_vault.ItemKind.Login
+        let prev_fields: Vec<db_vault.SecretField> = detail.fields.clone()
+        let used: Vec<bool> = Vec.filled<bool>(prev_fields.len(), false)
+        let next_fields: Vec<db_vault.SecretField> = []
+        if is_login || username.len() > 0u64 {
+            la_set_in_vec(mut next_fields, prev_fields.view_of(), mut used, did, "username", "username", username)?
+        }
+        if is_login || password.len() > 0u64 {
+            la_set_in_vec(mut next_fields, prev_fields.view_of(), mut used, did, "password", "password", password)?
+        }
+        if is_login || url.len() > 0u64 {
+            la_set_in_vec(mut next_fields, prev_fields.view_of(), mut used, did, "url", "url", url)?
+        }
+        for fi in 0u64..extra_fields.len() {
+            let ef = extra_fields[fi]
+            let base: str = if ef.name.starts_with(LA_SECRET_PREFIX) { ef.name[7u64..ef.name.len()].clone() } else { ef.name.clone() }
+            if base.len() == 0u64 { continue }
+            let stored: str = la_stored_field_name(base, ef.value, ef.is_secret)
+            la_set_in_vec(mut next_fields, prev_fields.view_of(), mut used, did, base, stored, ef.value)?
+        }
+        for pi in 0u64..prev_fields.len() { io_wipe_mvr(mut prev_fields[pi].value) }
+        for oi in 0u64..detail.fields.len() { io_wipe_mvr(mut detail.fields[oi].value) }
+        detail.fields = move next_fields
+        la_update_mvr(mut detail.notes, did, notes)?
+
+        let prev_ov = replay.slots[idx].overview
+        let origins: Vec<str> = []
+        let first_prev: str = if prev_ov.origins.len() > 0u64 { prev_ov.origins[0u64] } else { "" }
+        if url == first_prev {
+            for origin in prev_ov.origins { if !la_totp_uri(origin) { origins.push(origin.clone()) } }
+        } else {
+            if url.len() > 0u64 && !la_totp_uri(url) { origins.push(url.clone()) }
+            for oi in 1u64..prev_ov.origins.len() {
+                if prev_ov.origins[oi] != url && !la_totp_uri(prev_ov.origins[oi]) {
+                    origins.push(prev_ov.origins[oi].clone())
+                }
+            }
+        }
+        let tag_set = io_clone_orset(prev_ov.tags)
+        let cur_tags: Vec<str> = try { db_vault.orset_elements(tag_set)? } catch { _ => fail .Vault }
+        for ci in 0u64..cur_tags.len() {
+            if !la_str_in(tags, cur_tags[ci]) {
+                try { db_vault.orset_remove(mut tag_set, cur_tags[ci])? } catch { _ => fail .Vault }
+            }
+        }
+        for ti in 0u64..tags.len() {
+            if tags[ti].len() > 0u64 && !la_str_in(cur_tags.view_of(), tags[ti]) {
+                let _ = try { db_vault.orset_add(mut tag_set, did, tags[ti])? } catch { _ => fail .Vault }
+            }
+        }
+        let updated_ov = db_vault.ItemOverview {
+            item_id: item_id, kind: kind, title: title.clone(),
+            subtitle: la_overview_subtitle(kind, tpl_id, username),
+            origins: origins, favorite: favorite,
+            trashed: prev_ov.trashed, deleted: false, tags: tag_set,
+            updated_at: hx_now_secs(),
+        }
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+        defer rnd.zeroize()
+        let rv: [u8] = rnd.view_of()
+        let payload = io_seal_put_payload(
+            u, k_ov, k_dt, item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), updated_ov, detail,
+        )?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 48u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemPut, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+}

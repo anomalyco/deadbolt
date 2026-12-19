@@ -98,7 +98,7 @@ priv fn dui_saved_field(s: AppState, name: str, edit: ui.TextField) -> str {
 priv fn dui_check_draft(mut s: AppState) -> bool {
     if !dui_editing(s) { return false }
     for op in s.pending_ops {
-        if op is PendingOp.SaveNewItem { .. } || op is PendingOp.SaveEditItem { .. } || op is .SaveTemplate { return false }
+        if op is .SaveItem { return false }
     }
     if s.new_title.value.len() == 0 {
         s.modal_error = "Title is required"
@@ -108,6 +108,8 @@ priv fn dui_check_draft(mut s: AppState) -> bool {
         s.modal_error = "Fill in the required fields."
         return false
     }
+    let problem = dui_extra_error(s)
+    if problem.len() != 0 { s.modal_error = move problem; return false }
     if s.draft.otp.value.len() != 0 {
         if !s.is_demo {
             s.modal_error = "This vault can’t save a new authenticator."
@@ -124,6 +126,7 @@ priv fn dui_check_draft(mut s: AppState) -> bool {
 
 priv fn dui_save_demo_fields(mut s: AppState, idx: u64) {
     dui_save_demo_typed(mut s, idx)
+    dui_save_demo_extra(mut s, idx)
     s.items[idx].favorite = s.draft.favorite
     let tags = s.draft.chips.clone()
     dui_append_tags(mut tags, s.draft.tags.value)
@@ -138,28 +141,6 @@ priv fn dui_save_demo_fields(mut s: AppState, idx: u64) {
 fn dui_explain(mut s: AppState, text: str) {
     if dui_editing(s) { s.modal_error = text.clone() }
     else { s.status_toast = text.clone(); s.toast_until_ns = 0 }
-}
-
-fn dui_trash(mut s: AppState) {
-    if !s.is_demo {
-        dui_explain(mut s, "This vault deletes items permanently.")
-        return
-    }
-    dui_hide_all_secrets(mut s)
-    dui_clear_overlays(mut s, true)
-    s.trash = !s.trash
-}
-
-fn dui_restore(mut s: AppState, idx: u64) {
-    if !s.is_demo || !s.trash || idx >= s.deleted.len() { return }
-    let old = try { s.deleted.remove(idx)? } catch { std.NotFound { .. } => return }
-    s.items.push(move old.item)
-    s.details.push(move old.detail)
-    s.trash = false
-    s.selected_item = s.items.len() - 1
-    dui_reset_filter(mut s)
-    dui_sync_selected_detail(mut s)
-    dui_push_activity(mut s, "Restored", s.items[s.selected_item].title.clone(), true)
 }
 
 fn dui_rename_demo(mut s: AppState) {
@@ -188,19 +169,11 @@ priv fn dui_set_demo_field(mut fields: Vec<FieldRow>, name: str, label: str, val
 
 priv fn dui_save_new_item(mut s: AppState) {
     if s.modal != .NewItem || !dui_check_draft(mut s) { return }
+    if !s.is_demo { s.modal_error = ""; s.pending_ops.push(.SaveItem); return }
     let title: str = s.new_title.value.clone()
     let user: str = s.new_user.value.clone()
     let pass: str = s.new_pass.value.clone()
     let url: str = s.new_url.value.clone()
-    if !s.is_demo {
-        s.modal_error = ""
-        if dui_specialized(s) { s.pending_ops.push(.SaveTemplate); return }
-        s.pending_ops.push(PendingOp.SaveNewItem {
-            title, username: user, password: pass, url, notes: s.draft.notes.value.clone(),
-            template: s.draft.template.clone(),
-        })
-        return ()
-    }
     let id: str = "it-${s.next_item_num}"
     s.next_item_num += 1u64
     s.items.push(ItemRow {
@@ -258,9 +231,9 @@ priv fn dui_open_edit_item(mut s: AppState) {
     if url.len() == 0u64 && orig_url.len() > 0u64 { url = orig_url.clone() }
     s.edit_item_id = id
     s.section = .Items
-    s.trash = false
     s.draft = DuiDraft { template, has_otp, keep_notes }
     dui_load_typed(mut s, type_index)
+    dui_load_extra(mut s)
     if s.selected_item < s.items.len() {
         let row = s.items[s.selected_item]
         s.draft.favorite = row.favorite
@@ -292,24 +265,13 @@ priv fn dui_save_edit_item(mut s: AppState) {
     let pass = dui_saved_field(s, "password", s.new_pass)
     let url = dui_saved_field(s, "url", s.new_url)
     let id = s.edit_item_id.clone()
-    let expected_seq: u64 = s.edit_expected_seq
     let url_changed: bool = url != s.edit_orig_url
     if id.len() == 0u64 {
         dui_clear_item_form(mut s)
         s.modal = Modal.None
         return ()
     }
-    if !s.is_demo {
-        s.modal_error = ""
-        if dui_specialized(s) { s.pending_ops.push(.SaveTemplate); return }
-        let notes = dui_saved_notes(s)
-        let send_url: str = if url_changed { url } else { s.edit_orig_url.clone() }
-        s.pending_ops.push(PendingOp.SaveEditItem {
-            id_hex: id, expected_seq: expected_seq,
-            title: title, username: user, password: pass, url: send_url, notes: notes,
-        })
-        return ()
-    }
+    if !s.is_demo { s.modal_error = ""; s.pending_ops.push(.SaveItem); return }
     let idx: u64 = s.selected_item
     if idx < s.items.len() && s.items[idx].id == id {
         s.items[idx].title = title.clone()
@@ -336,10 +298,10 @@ priv fn dui_save_edit_item(mut s: AppState) {
 
 /// Confirmation belongs to the item whose name is in the question.
 fn dui_arm_delete(mut s: AppState) {
-    if s.locked || s.section != .Items || s.modal != .None || s.trash || s.vault_menu_open { return }
+    if s.locked || s.section != .Items || s.modal != .None || s.vault_menu_open { return }
     let .Some(d) = s.detail else { return }
     if s.selected_item >= s.items.len() || s.items[s.selected_item].id != d.id { return }
-    s.deletion = .Some(DuiDeletion { id: d.id.clone(), question: "Delete “${d.title}”?" })
+    s.deletion = .Some(DuiDeletion { id: d.id.clone(), question: "Move “${d.title}” to Trash?" })
     s.follow_selection = true
 }
 
@@ -347,26 +309,25 @@ priv fn dui_delete_selected_item(mut s: AppState) {
     let armed = move s.deletion
     s.deletion = .None
     let .Some(target) = armed else { return }
-    if s.locked || s.section != .Items || s.modal != .None || s.trash || s.vault_menu_open { return }
+    if s.locked || s.section != .Items || s.modal != .None || s.vault_menu_open { return }
     let idx = s.selected_item
     if idx >= s.items.len() || s.items[idx].id != target.id { return }
     let .Some(current) = s.detail else { return }
     if current.id != target.id { return }
     if !s.is_demo {
         let id_hex: str = s.items[idx].id.clone()
-        s.pending_ops.push(PendingOp.DeleteItem { id_hex: id_hex })
+        s.pending_ops.push(.Trash { action: .Move, id: id_hex })
         return ()
     }
-    let title: str = s.items[idx].title.clone()
     if idx >= s.details.len() || s.details[idx].id != s.items[idx].id { return }
     let item = try { s.items.remove(idx)? } catch { std.NotFound { .. } => return }
     let detail = try { s.details.remove(idx)? } catch { std.NotFound { .. } => return }
-    s.deleted.push(DuiDeleted { item, detail })
+    s.trash_items.push(move item)
+    s.trash_details.push(move detail)
     if s.selected_item > 0u64 && s.selected_item >= s.items.len() {
         s.selected_item -= 1u64
     }
     dui_reset_filter(mut s)
     dui_sync_selected_detail(mut s)
-    dui_push_activity(mut s, "Item", "Deleted $title", true)
-    s.status_toast = "Deleted $title"
+    dui_trash_notice(mut s, .Move)
 }

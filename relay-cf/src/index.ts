@@ -2,6 +2,7 @@
 /// Routes `/ws`, strict 64-char hex route IDs, and 32-char hex `/send` IDs to Durable Objects.
 
 import { SEND_ID_RE, SEND_ITEM_RE, SEND_OPEN_RE, readBoundedBody } from "./send_do";
+import { SEND_VIEW_HEADERS, SEND_VIEW_RE, renderSendViewerHtml } from "./send_viewer";
 import type { WorkerEnv } from "./shared";
 import { ROUTE_ID_RE } from "./shared";
 
@@ -61,6 +62,34 @@ export default {
 
     if (url.pathname === "/send" || url.pathname.startsWith("/send/")) {
       return routeSend(request, url, env);
+    }
+
+    if (url.pathname === "/s/deadbolt.wasm") {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      if (!env.ASSETS) return new Response("not found", { status: 404 });
+      const assetResp = await env.ASSETS.fetch(new Request(new URL("/deadbolt.wasm", url), request));
+      if (!assetResp.ok && assetResp.status !== 304) return assetResp;
+      const headers = new Headers(assetResp.headers);
+      headers.set("content-type", "application/wasm");
+      headers.set("cache-control", "public, max-age=3600");
+      headers.set("x-content-type-options", "nosniff");
+      return new Response(request.method === "HEAD" ? null : assetResp.body, {
+        status: assetResp.status,
+        headers,
+      });
+    }
+
+    const viewMatch = SEND_VIEW_RE.exec(url.pathname);
+    if (viewMatch) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      return new Response(request.method === "HEAD" ? null : renderSendViewerHtml(viewMatch[1]!), {
+        status: 200,
+        headers: SEND_VIEW_HEADERS,
+      });
     }
 
     const isSharedWs = url.pathname === "/ws";

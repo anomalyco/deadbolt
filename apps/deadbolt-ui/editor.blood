@@ -304,6 +304,7 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_line(p, mut v, "notes_rule")
         dui_editor_notes(p, s, mut v)
     }
+    dui_editor_extra(p, s, mut v)
     v.end(move group)
     dui_end_scroll(mut v, move sc, 10.0, p.detail)
 }

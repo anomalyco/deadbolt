@@ -139,11 +139,14 @@ test "duit_inline_delete_requires_current_confirmation_and_can_restore_demo_item
         duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
         duit_hit(mut t, trash)
         duit_hit(mut t, confirm)
-        assert t.app.items.len() == 6 && t.app.deleted.len() == 1 && t.app.deleted[0].item.id == "fly.io"
-        duit_hit(mut t, pane.child("list_col").child("recent").child("open"))
-        let recent = pane.child("detail_col").child("trash").child("scroll")
-        duit_hit(mut t, recent.index(0).child("restore"))
-        assert t.app.items.len() == 7 && t.app.deleted.is_empty() && !t.app.trash
+        assert t.app.items.len() == 6 && t.app.trash_items.len() == 1 && t.app.trash_items[0].id == "fly.io"
+        assert t.app.status_toast == "Moved to Trash"
+        let shell = ui.key("root").child("shell")
+        duit_hit(mut t, shell.child("sidebar").child("nav_trash").child("btn"))
+        let recent = shell.child("main").child("trash_pane").child("list").child("scroll").index(0).child("row")
+        duit_hit(mut t, recent.child("item").child("open"))
+        duit_hit(mut t, recent.child("restore"))
+        assert t.app.items.len() == 7 && t.app.trash_items.is_empty() && t.app.section == .Items
         assert t.app.detail is .Some(d) && d.id == "fly.io"
     }
 }

@@ -134,7 +134,8 @@ test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
             duit_dispatch(mut w, mut s, .SelectItem { idx: i })
             assert !dui_can_send(s)
             let .Some(d) = s.detail else { assert false; return }
-            let k = d.fields.len()
+            let initial = d.fields.len()
+            let k = initial
             for j in 0..d.fields.len() { if dui_private_key(d.fields[j]) { k = j } }
             assert k < d.fields.len()
             duit_dispatch(mut w, mut s, .ToggleFieldReveal { idx: k })
@@ -144,6 +145,16 @@ test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
             assert s.draft.typed.is_empty()
             duit_dispatch(mut w, mut s, .SaveEditItem)
             assert s.modal == .None && s.detail is .Some(updated) && updated.fields[k].value == DUI_MASK
+            duit_dispatch(mut w, mut s, .OpenEditItem)
+            assert s.draft.extra_fields.is_empty()
+            duit_extra(mut s, "Account hint", "sample", true)
+            duit_dispatch(mut w, mut s, .SaveEditItem)
+            assert s.detail is .Some(added) && added.fields.len() == initial + 1 && added.fields[k].value == DUI_MASK
+            duit_dispatch(mut w, mut s, .OpenEditItem)
+            assert s.draft.extra_fields.len() == 1 && s.draft.extra_fields[0].is_secret
+            duit_dispatch(mut w, mut s, .RemoveField { idx: 0 })
+            duit_dispatch(mut w, mut s, .SaveEditItem)
+            assert s.detail is .Some(clean) && clean.fields.len() == initial && clean.fields[k].value == DUI_MASK
             break
         }
         for i in 0..s.items.len() {
@@ -155,6 +166,16 @@ test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
         duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(6, "New issuer") })
         duit_dispatch(mut w, mut s, .SaveEditItem)
         assert s.modal == .None && s.detail is .Some(edited) && edited.fields[0].value == "New issuer"
+        duit_dispatch(mut w, mut s, .OpenEditItem)
+        assert s.draft.extra_fields.is_empty()
+        duit_extra(mut s, "Region", "Europe", false)
+        duit_dispatch(mut w, mut s, .SaveEditItem)
+        assert s.detail is .Some(full) && full.template == "Distribution credentials" && full.fields[2].value == "Europe"
+        duit_dispatch(mut w, mut s, .OpenEditItem)
+        assert s.draft.typed.len() == 2 && s.draft.extra_fields.len() == 1
+        duit_dispatch(mut w, mut s, .RemoveField { idx: 0 })
+        duit_dispatch(mut w, mut s, .SaveEditItem)
+        assert s.detail is .Some(stripped) && stripped.fields.len() == 2
         duit_dispatch(mut w, mut s, .OpenEditItem)
         let other = deadbolt.la_unlock(dir, "test passphrase", key)?
         defer deadbolt.la_wipe(mut other)

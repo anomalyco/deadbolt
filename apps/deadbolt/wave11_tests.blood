@@ -1,0 +1,302 @@
+/// Wave 11 tests: headless init, vault creation, trash lifecycle/purge,
+/// custom fields, CSV & encrypted backup round-trip, and enclave availability (prefix `w11_`).
+namespace deadbolt;
+
+priv layer w11_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0011_b201u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64
+                    i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn w11_setup_env(
+    dir: str,
+) -> (str, str) needs {
+    std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random,
+    std.r#test.StepClockTape,
+} fails { CliError } {
+    std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+    std.r#test.StepClockTape.set_step(1_000_000_000u64)
+    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "w11-master-pass")
+    let res = vo_init_headless(dir, hx_str_to_vec("w11-master-pass"))?
+    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", res.secret_key_hex)
+    (res.vault_id_hex, res.secret_key_hex)
+}
+
+priv fn w11_find_field(fields: [LaField], name: str) -> Option<LaField> {
+    for i in 0u64..fields.len() {
+        if fields[i].name == name {
+            return Option.Some { value: LaField { name: fields[i].name.clone(), value: fields[i].value.clone(), is_secret: fields[i].is_secret } }
+        }
+    }
+    Option.None
+}
+
+test "w11_init_headless_and_create_vault" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = w11_DetRandom,
+    } {
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/w11_reg.dbv")
+
+        let r1 = vo_init_headless("/w11_v1", hx_str_to_vec("pass-one"))?
+        assert r1.recovery_words.len() == 24u64
+        assert r1.secret_key_hex.len() == 64u64
+        assert r1.vault_id_hex.len() == 64u64
+        assert r1.device_id_hex.len() == 64u64
+        let s1 = la_unlock("/w11_v1", "pass-one", r1.secret_key_hex)?
+        defer la_wipe(mut s1)
+        assert la_list_items(s1)?.len() == 0u64
+
+        let r2 = la_create_vault("personal", "/w11_v2", "pass-two")?
+        assert r2.recovery_words.len() == 24u64
+        assert r2.secret_key_hex.len() == 64u64
+        let vaults = la_list_vaults()
+        assert vaults.len() == 1u64
+        assert vaults[0u64].name == "personal"
+        assert vaults[0u64].path == "/w11_v2"
+        let s2 = la_unlock("/w11_v2", "pass-two", r2.secret_key_hex)?
+        defer la_wipe(mut s2)
+
+        // Duplicate name rejected before creating vault.
+        let dup_failed: bool = try {
+            let _ = la_create_vault("personal", "/w11_v3", "pass-three")?
+            false
+        } catch {
+            e => e == CliError.Exists
+        }
+        assert dup_failed
+    }
+}
+
+test "w11_trash_lifecycle" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = w11_DetRandom,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+    } {
+        let (_, sk) = w11_setup_env("/w11_tr")?
+        let sess = la_unlock("/w11_tr", "w11-master-pass", sk)?
+        defer la_wipe(mut sess)
+        let id1 = la_add_item(sess, "Keep", "u1", "p1", "https://keep.example", "n1", "login")?
+        let id2 = la_add_item(sess, "Discard", "u2", "p2", "https://drop.example", "n2", "login")?
+        let id3 = la_add_item(sess, "Discard2", "u3", "p3", "https://drop2.example", "n3", "login")?
+        assert la_list_items(sess)?.len() == 3u64
+        assert la_list_trash(sess)?.len() == 0u64
+
+        la_trash_item(sess, id2)?
+        assert la_list_items(sess)?.len() == 2u64
+        let tr1 = la_list_trash(sess)?
+        assert tr1.len() == 1u64
+        assert tr1[0u64].id_hex == id2
+        assert tr1[0u64].title == "Discard"
+
+        la_restore_item(sess, id2)?
+        assert la_list_items(sess)?.len() == 3u64
+        assert la_list_trash(sess)?.len() == 0u64
+        assert la_get_item(sess, id2)?.notes == "n2"
+
+        la_trash_item(sess, id2)?
+        la_trash_item(sess, id3)?
+        let emptied: u64 = la_empty_trash(sess)?
+        assert emptied == 2u64
+        assert la_list_trash(sess)?.len() == 0u64
+        let rem = la_list_items(sess)?
+        assert rem.len() == 1u64
+        assert rem[0u64].id_hex == id1
+
+        let gone: bool = try { let _ = la_get_item(sess, id2)?; false } catch { e => e == CliError.NotFound }
+        assert gone
+    }
+}
+
+test "w11_purge_expired_trash" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = w11_DetRandom,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+    } {
+        let (_, sk) = w11_setup_env("/w11_pg")?
+        let sess = la_unlock("/w11_pg", "w11-master-pass", sk)?
+        defer la_wipe(mut sess)
+        let old_id = la_add_item(sess, "Old", "a", "pa", "", "", "login")?
+        let new_id = la_add_item(sess, "Fresh", "b", "pb", "", "", "login")?
+        la_trash_item(sess, old_id)?
+        // Advance 40 days.
+        std.r#test.StepClockTape.advance(40u64 * 86_400u64 * 1_000_000_000u64)
+        la_trash_item(sess, new_id)?
+
+        let purged: u64 = la_purge_expired_trash(sess, 30u64 * 86_400u64)?
+        assert purged == 1u64
+        let tr = la_list_trash(sess)?
+        assert tr.len() == 1u64
+        assert tr[0u64].id_hex == new_id
+    }
+}
+
+test "w11_custom_fields_add_edit" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = w11_DetRandom,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+    } {
+        let (_, sk) = w11_setup_env("/w11_cf")?
+        let sess = la_unlock("/w11_cf", "w11-master-pass", sk)?
+        defer la_wipe(mut sess)
+        let tags1: Vec<str> = ["work", "cloud"]
+        let extra1: Vec<LaField> = [
+            LaField { name: "region", value: "us-east-1", is_secret: false },
+            LaField { name: "pin", value: "9021", is_secret: true },
+            LaField { name: "custom_code", value: "top-secret-xyz", is_secret: true },
+        ]
+        let id = la_add_item_full(
+            sess, "AWS", "login", "admin", "pw1", "https://aws.amazon.com", "prod",
+            tags1.view_of(), extra1.view_of(),
+        )?
+        let d1 = la_get_item(sess, id)?
+        let Option.Some { value: f_reg } = w11_find_field(d1.fields.view_of(), "region") else { assert false; return }
+        assert f_reg.value == "us-east-1" && !f_reg.is_secret
+        let Option.Some { value: f_pin } = w11_find_field(d1.fields.view_of(), "pin") else { assert false; return }
+        assert f_pin.value == "9021" && f_pin.is_secret
+        let Option.Some { value: f_cc } = w11_find_field(d1.fields.view_of(), "custom_code") else { assert false; return }
+        assert f_cc.value == "top-secret-xyz" && f_cc.is_secret
+
+        let tags2: Vec<str> = ["prod"]
+        let extra2: Vec<LaField> = [
+            LaField { name: "region", value: "eu-west-1", is_secret: false },
+            LaField { name: "custom_code", value: "rotated-abc", is_secret: true },
+            LaField { name: "env_label", value: "primary", is_secret: false },
+        ]
+        la_edit_item_full(
+            sess, id, "AWS Prod", "login", "admin", "pw2", "https://console.aws.amazon.com", "updated",
+            tags2.view_of(), true, extra2.view_of(),
+        )?
+        let d2 = la_get_item(sess, id)?
+        assert d2.title == "AWS Prod" && d2.notes == "updated"
+        let Option.Some { value: f_reg2 } = w11_find_field(d2.fields.view_of(), "region") else { assert false; return }
+        assert f_reg2.value == "eu-west-1" && !f_reg2.is_secret
+        let Option.Some { value: f_cc2 } = w11_find_field(d2.fields.view_of(), "custom_code") else { assert false; return }
+        assert f_cc2.value == "rotated-abc" && f_cc2.is_secret
+        let Option.Some { value: f_env } = w11_find_field(d2.fields.view_of(), "env_label") else { assert false; return }
+        assert f_env.value == "primary" && !f_env.is_secret
+        assert w11_find_field(d2.fields.view_of(), "pin") is Option.None
+    }
+}
+
+test "w11_export_and_backup_roundtrip" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = w11_DetRandom,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+    } {
+        let (_, sk1) = w11_setup_env("/w11_src")?
+        let src = la_unlock("/w11_src", "w11-master-pass", sk1)?
+        defer la_wipe(mut src)
+        let tags: Vec<str> = ["dev"]
+        let extra: Vec<LaField> = [
+            LaField { name: "workspace", value: "core", is_secret: false },
+            LaField { name: "custom_tok", value: "tok-999", is_secret: true },
+        ]
+        let _ = la_add_item_full(
+            src, "GitHub", "login", "octo", "gh-secret", "https://github.com", "main",
+            tags.view_of(), extra.view_of(),
+        )?
+        let tid = la_add_item(src, "OldSite", "old", "oldpw", "https://old.example", "", "login")?
+        la_trash_item(src, tid)?
+
+        let csv: str = la_export_csv(src)?
+        assert csv.starts_with("title,template,username,password,url,totp,notes,tags,favorite\r\n")
+        assert std.text.contains(csv, "GitHub")
+        assert std.text.contains(csv, "OldSite")
+
+        let blob: Vec<u8> = la_export_encrypted(src, "backup-passphrase")?
+        assert db_vault.exp_is_backup_magic(blob.view_of())
+
+        let dst_res = vo_init_headless("/w11_dst", hx_str_to_vec("dst-pass"))?
+        let dst = la_unlock("/w11_dst", "dst-pass", dst_res.secret_key_hex)?
+        defer la_wipe(mut dst)
+
+        let bad_pw: bool = try {
+            let _ = la_import_backup(dst, blob.view_of(), "wrong-pass")?
+            false
+        } catch {
+            e => e == CliError.Auth
+        }
+        assert bad_pw
+        assert la_list_items(dst)?.len() == 0u64
+
+        let n: u64 = la_import_backup(dst, blob.view_of(), "backup-passphrase")?
+        assert n == 2u64
+        let active = la_list_items(dst)?
+        assert active.len() == 1u64
+        assert active[0u64].title == "GitHub"
+        let det = la_get_item(dst, active[0u64].id_hex)?
+        let Option.Some { value: fw } = w11_find_field(det.fields.view_of(), "workspace") else { assert false; return }
+        assert fw.value == "core" && !fw.is_secret
+        let Option.Some { value: ft } = w11_find_field(det.fields.view_of(), "custom_tok") else { assert false; return }
+        assert ft.value == "tok-999" && ft.is_secret
+        let trashed = la_list_trash(dst)?
+        assert trashed.len() == 1u64
+        assert trashed[0u64].title == "OldSite"
+
+        // CLI export + import + trash smoke.
+        std.r#test.MemEnvTape.set("BK_PW", "cli-backup-pw")
+        assert mn_dispatch(["export", "--vault", "/w11_src", "--format", "csv", "--out", "/w11_out.csv"]) == 0u8
+        assert mn_dispatch(["export", "--vault", "/w11_src", "--format", "encrypted", "--out", "/w11_out.dbbk", "--passphrase-env", "BK_PW"]) == 0u8
+        let cli_dst = vo_init_headless("/w11_cdst", hx_str_to_vec("w11-master-pass"))?
+        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", cli_dst.secret_key_hex)
+        assert mn_dispatch(["import", "/w11_out.dbbk", "--vault", "/w11_cdst", "--passphrase-env", "BK_PW"]) == 0u8
+        assert mn_dispatch(["trash", "list", "--vault", "/w11_cdst"]) == 0u8
+        assert mn_dispatch(["trash", "empty", "--vault", "/w11_cdst"]) == 0u8
+    }
+}
+
+test "w11_enclave_available_and_blob" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Process = std.r#test.FakeProcess,
+    } {
+        assert !enc_has_vault_blob("/w11_fresh")
+        let st = enc_available()
+        assert !st.helper_found
+        assert !st.biometry
+        assert !st.secure_enclave
+        assert st.kind == "none"
+    }
+}

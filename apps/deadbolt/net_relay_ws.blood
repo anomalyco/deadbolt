@@ -565,18 +565,15 @@ priv fn nrw_connect_relay(relay_addr: str, timeout_ms: u64) -> NwsConn
     nws_connect_ws(ra.host.clone(), ra.port, ra.path.clone(), ra.use_tls, conn_ms)?
 }
 
-/// Syncs a vault with a peer through a WebSocket relay, with optional authenticated UDP upgrade.
-pub fn nrw_sync_via_relay(
-    vault_dir: str, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
+/// Syncs an already-unlocked vault with a peer through a WebSocket relay; returns `(sent, recv, merged)`.
+pub fn nrw_sync_via_relay_unlocked(
+    sh: db_store.StoreHandle, u: UnlockedVault, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
     udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
+) -> (u64, u64, u64) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     let stun_ep_opt: Option<db_mesh.Endpoint> = if udp_relay_opt is Option.Some { value: s } {
         Option.Some { value: nc_parse_peer_addr(s)? }
     } else { Option.None }
-    let sh = vo_store_handle(vault_dir)?
-    let u = io_unlock_env(sh, Option.None)?
-    defer vo_wipe_unlocked(mut u)
     let route_id = try { db_sync.sync_derive_route_id(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut write_sk)
@@ -640,5 +637,18 @@ pub fn nrw_sync_via_relay(
         sent_cnt += 1u64
     }
     let merged = nm_merge_deltas(sh, u)?
+    (sent_cnt, recv_cnt, merged)
+}
+
+/// Syncs a vault with a peer through a WebSocket relay, with optional authenticated UDP upgrade.
+pub fn nrw_sync_via_relay(
+    vault_dir: str, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
+    udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
+    fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u = io_unlock_env(sh, Option.None)?
+    defer vo_wipe_unlocked(mut u)
+    let (sent_cnt, recv_cnt, merged) = nrw_sync_via_relay_unlocked(sh, u, relay_addr, peer_pk_opt, udp_relay_opt, relay_only, timeout_ms)?
     hx_write_out("synced (sent=$sent_cnt recv=$recv_cnt merged=$merged)\n")?
 }

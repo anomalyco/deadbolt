@@ -64,7 +64,7 @@ fn dui_resolve_detail(s: AppState, mut d: ItemDetailView) {
                     break
                 }
             }
-            if !found && item.type_id.len() > 0 { f.is_secret = true }
+            if !found && i >= s.templates.len() { f.is_secret = true }
         }
         return
     }
@@ -113,7 +113,7 @@ fn dui_type_choice(mut s: AppState, idx: u64) {
     let busy = s.new_pass.value.len() != 0 || s.new_user.value.len() != 0 || s.new_url.value.len() != 0
         || s.draft.otp.value.len() != 0 || s.draft.sign_in != "None"
     for f in s.draft.typed { if f.field.value.len() != 0 { busy = true } }
-    if busy || (dui_template_is(s, "secure_note") && s.draft.notes.value.len() > 0) {
+    if busy || s.draft.extra_fields.len() > 0 || (dui_template_is(s, "secure_note") && s.draft.notes.value.len() > 0) {
         s.modal_error = "Clear the current fields before switching types."
         return
     }

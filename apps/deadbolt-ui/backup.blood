@@ -1,0 +1,69 @@
+/// Never overwrite an existing destination. Both formats are staged as
+/// owner-only files and published atomically by the vault's Fs writer.
+namespace deadbolt_ui;
+
+fn dui_export_mode(mut s: AppState, csv: bool) {
+    if s.modal != .Export || s.form.csv == csv { return }
+    s.modal_error = ""
+    s.form.csv = csv
+    s.form.password = DuiSecret {}
+    s.form.confirm = DuiSecret {}
+    s.form.focus = .Some(.Path)
+}
+
+fn dui_request_export(mut s: AppState) {
+    if s.locked || s.modal != .Export || s.form.path.value.len() == 0 { return }
+    if !s.form.csv && !dui_confirm_password(mut s) { return }
+    if s.is_demo {
+        dui_clear_modal(mut s)
+        dui_explain(mut s, "Demo preview · no file written")
+        return
+    }
+    if s.session is .Some(_) { s.pending_ops.push(.Export) }
+}
+
+priv fn dui_write_export(sess: deadbolt.LaSession, path: str, csv: bool, password: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { deadbolt.CliError } {
+    let payload = if csv { deadbolt.hx_str_to_vec(deadbolt.la_export_csv(sess)?) }
+        else { deadbolt.la_export_encrypted(sess, password)? }
+    let data = std.bytes.Bytes.from_vec(move payload)
+    defer data.zeroize()
+    deadbolt.bt_write_file_atomic(path, data.view_of())?
+}
+
+fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if s.locked || s.modal != .Export || s.is_demo { return }
+    if !s.form.csv && !dui_confirm_password(mut s) { return }
+    let .Some(sess) = s.session else { return }
+    let dest = dui_transfer_path(s.form.path.value)
+    if dest.len() == 0 { s.modal_error = "Enter a destination file path."; return }
+    try { dui_write_export(sess, dest, s.form.csv, s.form.password.field.value)? } catch {
+        e => {
+            s.modal_error = if e == .Exists { "File already exists. Choose a new path." }
+                else { "Couldn’t export. Check the destination and try again." }
+            return
+        }
+    }
+    let message = if s.form.csv { "Exported CSV" } else { "Saved encrypted backup" }
+    dui_clear_modal(mut s)
+    dui_push_activity(mut s, "Export", message, true)
+    dui_explain(mut s, message)
+}
+
+fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    dui_dialog_title(p, mut v, "Export vault", "Save a copy of your items, including Recently Deleted.")
+    let csv = s.form.csv
+    let mode = dui_segments(p, mut v, "format", .Fill)
+    dui_segment(p, s, mut v, "encrypted", "Encrypted (.dbbk)", !csv, .ExportMode { csv: false })
+    dui_segment(p, s, mut v, "csv", "CSV (unencrypted)", csv, .ExportMode { csv: true })
+    v.end(move mode)
+    dui_form_input(p, s, mut v, .Path, "Destination", if csv { "~/Documents/vault.csv" } else { "~/Documents/vault.dbbk" })
+    if csv { dui_banner(p, mut v, "warning", "CSV stores passwords in plain text.", .Danger) }
+    else { dui_pass_fields(p, s, mut v) }
+    if s.is_demo {
+        dui_lbl(p, mut v, "preview", "Demo preview. No file will be written.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
+    }
+    let ready = s.form.path.value.len() > 0 && (csv || dui_pass_ready(s))
+    if ready { v.key(.Enter, ui.slab.Mods {}, .Export) }
+    dui_form_footer(p, s, mut v, "Export", ready, .Export)
+}

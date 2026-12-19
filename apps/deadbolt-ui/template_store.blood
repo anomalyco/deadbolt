@@ -1,6 +1,5 @@
-/// la_add_item and la_edit_item accept only login fields and notes. Other
-/// templates use the vault's named MVR fields and the same signed ItemPut
-/// operation, without packing secrets into notes or creating a side file.
+/// In-place template updates preserve the signed passkey record and
+/// keep the revision check under the vault lock.
 namespace deadbolt_ui;
 
 priv fn dui_set_value(mut value: db_vault.Mvr, device: db_vault.DeviceId, data: str) fails { deadbolt.CliError } {
@@ -81,6 +80,30 @@ priv fn dui_seal_template(boot: deadbolt.Bootstrap, overview: db_vault.ItemOverv
     deadbolt.rp_encode_payload(overview.item_id, a, ov.view_of(), b, dt.view_of())?
 }
 
+priv fn dui_passkey_extras(s: AppState, mut detail: db_vault.ItemDetail, device: db_vault.DeviceId)
+    fails { deadbolt.CliError } {
+    if s.draft.next_extra == 0 { return }
+    let i = detail.fields.len()
+    while i > 0 {
+        i -= 1
+        let name = detail.fields[i].name
+        let base = if name.starts_with("secret:") { dui_slice_str(name, 7, name.len()) } else { name.clone() }
+        if dui_primary_field(s, base) || deadbolt.la_totp_field(base, "") { continue }
+        let keep = false
+        if s.detail is .Some(d) && s.edit_item_id == d.id {
+            for f in d.fields { if f.name == base && f.is_otp { keep = true } }
+        }
+        if keep { continue }
+        let old = try { detail.fields.remove(i)? } catch { _ => fail .Vault }
+        for entry in mut old.value.entries { db_crypto.wipe_bytes(mut entry.value.view_of_mut()) }
+    }
+    for f in s.draft.extra_fields {
+        let name = f.name.value
+        let stored = if dui_extra_secret(f) { "secret:$name" } else { name.clone() }
+        dui_set_typed_value(mut detail, device, stored, dui_extra_value(s, f))?
+    }
+}
+
 priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     let sh = deadbolt.vo_store_handle(sess.vault_dir)?
@@ -119,6 +142,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
         }
         let now = deadbolt.hx_now_secs()
         if !edit && dui_template_is(s, "passkey") { dui_make_passkey(mut detail, device, s.draft, now)? }
+        if dui_template_is(s, "passkey") { dui_passkey_extras(s, mut detail, device)? }
         let payload = if edit {
             // Keep tags, origins, other clients' fields and attachments.
             replay.slots[idx].overview.title = s.new_title.value.clone()

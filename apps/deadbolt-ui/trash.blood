@@ -1,0 +1,203 @@
+/// Trash keeps only overviews. The demo mirrors the vault with a separate
+/// backing detail list so a restore also preserves its custom fields.
+namespace deadbolt_ui;
+
+@derive(Copy, Eq)
+enum DuiTrashAction { Move, Restore, Erase, Empty }
+
+@derive(Copy, Eq)
+enum DuiErase { None, Item, All }
+
+fn dui_clear_trash_selection(mut s: AppState) {
+    s.trash_selection = .None
+    s.erase = .None
+}
+
+fn dui_in_trash(s: AppState) -> bool {
+    !s.locked && s.section == .Trash && s.modal == .None && !s.vault_menu_open
+}
+
+fn dui_select_trash(mut s: AppState, idx: u64) {
+    if !dui_in_trash(s) || idx >= s.trash_items.len() { return }
+    s.trash_selection = if s.trash_selection == .Some(idx) { .None } else { .Some(idx) }
+    s.erase = .None
+    s.status_toast = ""
+}
+
+fn dui_arm_erase(mut s: AppState, all: bool) {
+    if !dui_in_trash(s) || s.trash_items.len() == 0 { return }
+    if all {
+        s.trash_selection = .None
+        s.erase = .All
+    } else if s.trash_selection is .Some(i) && i < s.trash_items.len() {
+        s.erase = .Item
+    }
+}
+
+fn dui_confirm_erase(mut s: AppState) {
+    if !dui_in_trash(s) || s.trash_items.len() == 0 || s.erase == .None { return }
+    if s.erase == .All {
+        if s.is_demo {
+            s.trash_items = []
+            s.trash_details = []
+            dui_trash_notice(mut s, .Empty)
+        } else { s.pending_ops.push(.Trash { action: .Empty, id: "" }) }
+    } else if s.erase == .Item && s.trash_selection is .Some(i) && i < s.trash_items.len() {
+        if s.is_demo {
+            let _ = try { let _ = s.trash_items.remove(i)?; let _ = s.trash_details.remove(i)?; true }
+                catch { std.NotFound { .. } => false }
+            dui_trash_notice(mut s, .Erase)
+        } else { s.pending_ops.push(.Trash { action: .Erase, id: s.trash_items[i].id.clone() }) }
+    }
+    dui_clear_trash_selection(mut s)
+}
+
+fn dui_restore(mut s: AppState, idx: u64) {
+    if !dui_in_trash(s) || idx >= s.trash_items.len() || s.trash_selection != .Some(idx) || s.erase != .None { return }
+    if !s.is_demo {
+        s.pending_ops.push(.Trash { action: .Restore, id: s.trash_items[idx].id.clone() })
+        return
+    }
+    if idx >= s.trash_details.len() { return }
+    let item = try { s.trash_items.remove(idx)? } catch { std.NotFound { .. } => return }
+    let detail = try { s.trash_details.remove(idx)? } catch { std.NotFound { .. } => return }
+    s.items.push(move item)
+    s.details.push(move detail)
+    s.selected_item = s.items.len() - 1
+    dui_reset_filter(mut s)
+    dui_sync_selected_detail(mut s)
+    dui_trash_notice(mut s, .Restore)
+}
+
+fn dui_trash_notice(mut s: AppState, action: DuiTrashAction) {
+    dui_clear_trash_selection(mut s)
+    if action == .Restore { s.section = .Items }
+    s.breaches = []
+    s.copied = .None
+    let text = match action {
+        .Move => "Moved to Trash"
+        .Restore => "Restored item"
+        .Erase => "Permanently deleted item"
+        .Empty => "Emptied Trash"
+    }
+    dui_push_activity(mut s, "Item", text, true)
+    dui_explain(mut s, text)
+}
+
+fn dui_write_trash(sess: deadbolt.LaSession, action: DuiTrashAction, id: str)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    match action {
+        .Move => deadbolt.la_trash_item(sess, id)?
+        .Restore => deadbolt.la_restore_item(sess, id)?
+        .Empty => { let _ = deadbolt.la_empty_trash(sess)? }
+        .Erase => {
+            // A second device may have restored this row since the confirmation opened.
+            for row in deadbolt.la_list_trash(sess)? {
+                if row.id_hex == id { deadbolt.la_delete_item(sess, id)?; return }
+            }
+            fail .NotFound
+        }
+    }
+}
+
+fn dui_exec_trash(mut s: AppState, action: DuiTrashAction, id: str)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Some(sess) = s.session else { return }
+    let error = try { dui_write_trash(sess, action, id)?; "" } catch { e => deadbolt.la_err_text(e) }
+    let select: Option<str> = if action == .Restore { .Some(id.clone()) } else { .None }
+    // Empty Trash may have committed a prefix before an I/O failure.
+    match dui_refresh_real_items(mut s, select) {
+        .Ok(_) => {
+            if error.len() == 0 { dui_trash_notice(mut s, action) }
+            else { dui_explain(mut s, error) }
+        }
+        .Err(message) => { dui_lock_state(mut s); s.unlock_error = move message }
+    }
+}
+
+priv const DUI_TRASH_ROW: f32 = 56.0
+
+fn dui_prepare_trash(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+    let id = ui.key("root").child("shell").child("main").child("trash_pane").child("list").child("scroll")
+    let y = w.eph.scroll_at(id, w.now_ns).x
+    let first = (ui.nonneg_f32(y - 2.0 * DUI_TRASH_ROW) / DUI_TRASH_ROW).to_u64()
+    let next = std.num.min<u64>(first, s.trash_items.len())
+    if next != s.trash_start { s.trash_start = next; w.invalidate() }
+}
+
+priv fn dui_trash_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u64) {
+    let item = s.trash_items[idx]
+    let selected = s.trash_selection == .Some(idx)
+    let confirm = selected && s.erase == .Item
+    let outer = v.col_ix(idx, .Fill, .Fixed(DUI_TRASH_ROW), 0.0)
+    v.pad(ui.slab.Insets.xy(0.0, 2.0))
+    let row = v.aligned("row", .Fill, .Fill, 6.0, .Center)
+    v.style(ui.slab.Style { radius: 8.0, fill_color: .Some(if selected { p.selected } else { p.card }),
+        pad: ui.slab.Insets.xy(8.0, 0.0) })
+    let target = v.stack("item", .Fill, .Fill)
+    let _ = dui_hit(p, s, mut v, "open", item.title, false, .SelectTrash { idx })
+    let text = v.aligned("contents", .Fill, .Fill, 12.0, .Center)
+    v.pad(ui.slab.Insets.xy(6.0, 0.0))
+    v.decorative()
+    dui_glyph(p, mut v, "icon", dui_service(item), 17.0, if selected { .Text } else { .Quiet })
+    let labels = v.col("labels", .Fill, .Hug, 1.0)
+    dui_lbl(p, mut v, "title", item.title, .Fill, 19.0, 13.0, DUI_MEDIUM, .Title)
+    if confirm { dui_lbl(p, mut v, "warn", "This cannot be undone.", .Fill, 16.0, 12.0, DUI_BODY, .Danger) }
+    else if item.username.len() > 0 && !deadbolt.la_totp_uri(item.username) {
+        dui_lbl(p, mut v, "account", item.username, .Fill, 16.0, 12.0, DUI_FACT, .Quiet)
+    } else { dui_kind_label(p, mut v, "kind", item.template, 16.0, 12.0, DUI_FACT, .Quiet) }
+    v.end(move labels)
+    if !selected { dui_glyph(p, mut v, "next", .Next, 13.0, .Faint) }
+    v.end(move text)
+    v.end(move target)
+    if selected {
+        if confirm {
+            dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(68.0), 28.0, .Quiet, .Escape)
+            dui_btn(p, s, mut v, "confirm", "Confirm deletion", .Fixed(132.0), 28.0, .Danger, .ConfirmErase)
+        } else {
+            dui_btn(p, s, mut v, "restore", "Restore", .Fixed(76.0), 28.0, .Secondary, .Restore { idx })
+            dui_btn(p, s, mut v, "erase", "Delete permanently", .Fixed(148.0), 28.0, .Danger, .AskErase { all: false })
+        }
+    }
+    v.end(move row)
+    v.end(move outer)
+}
+
+fn dui_draw_trash(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("trash_pane", .Fill, .Fill, 16.0)
+    let inset = dui_section_inset(mut v)
+    v.pad(ui.slab.Insets { left: inset, right: inset, top: 24.0, bottom: 8.0 })
+    let header = v.aligned("header", .Fill, .Hug, 8.0, .Center)
+    let titles = v.col("titles", .Fill, .Hug, 4.0)
+    dui_lbl(p, mut v, "title", "Recently Deleted", .Fill, 22.0, 15.0, DUI_SECTION, .Title)
+    dui_lbl(p, mut v, "subtitle", "Items are permanently removed after 30 days.", .Fill, 18.0, 12.0, DUI_TEXT, .Quiet)
+    v.end(move titles)
+    let n = s.trash_items.len()
+    if n > 0 && s.erase != .All {
+        dui_btn(p, s, mut v, "empty", "Empty Trash", .Fixed(104.0), 28.0, .Secondary, .AskErase { all: true })
+    }
+    v.end(move header)
+    if s.erase == .All {
+        let warning = v.aligned("warning", .Fill, .Fixed(48.0), 8.0, .Center)
+        v.style(ui.slab.Style { fill_color: .Some(p.danger_bg), radius: 8.0, pad: ui.slab.Insets.xy(12.0, 0.0) })
+        dui_lbl(p, mut v, "label", "Permanently delete all items?", .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
+        dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(68.0), 28.0, .Quiet, .Escape)
+        dui_btn(p, s, mut v, "delete", "Delete all", .Fixed(88.0), 28.0, .Danger, .ConfirmErase)
+        v.end(move warning)
+    }
+    if n == 0 {
+        v.spacer("top", .Fill, .Fill)
+        dui_center(p, mut v, "clear", "Trash is empty", 24.0, 14.0, DUI_MEDIUM, .Quiet)
+        v.spacer("bottom", .Fill, .Fill)
+    } else {
+        let list = dui_scroll(mut v, "list", .Fill, 0.0)
+        v.pad(ui.slab.Insets { bottom: 32.0, ..ui.slab.Insets.zero() })
+        let first = std.num.min<u64>(s.trash_start, n)
+        let end = std.num.min<u64>(n, first + (v.height() / DUI_TRASH_ROW).to_u64() + 6)
+        if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * DUI_TRASH_ROW)) }
+        for i in first..end { dui_trash_row(p, s, mut v, i) }
+        if end < n { v.spacer("below", .Fill, .Fixed((n - end).to_f32() * DUI_TRASH_ROW)) }
+        dui_end_scroll(mut v, move list, 0.0, p.detail)
+    }
+    v.end(move pane)
+}

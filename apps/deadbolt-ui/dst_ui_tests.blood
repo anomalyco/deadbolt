@@ -46,6 +46,7 @@ priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { ui.WindowHost
         .Devices => "nav_devices"
         .Activity => "nav_activity"
         .Health => "nav_health"
+        .Trash => "nav_trash"
         .Settings => "nav_settings"
     }
     duit_hit(mut t, ui.key("root").child("shell").child("sidebar").child(nav).child("btn"))
@@ -125,7 +126,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
             duit_dst_section(mut t, .Devices)
             duit_hit(mut t, main.child("devices_pane").child("header").child("add").child("button"))
         }
-        .None | .Import | .Send => { assert false }
+        .None | .Import | .Send | .CreateVault | .JoinDevice | .Recovery | .Export | .TouchID => { assert false }
     }
     assert t.app.modal == target && !t.app.vault_menu_open
 }

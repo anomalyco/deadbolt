@@ -52,14 +52,21 @@ pub fn vo_wipe4(mut a: [u8; 32], mut b: [u8; 32], mut c: [u8; 32], mut d: [u8; 3
     db_crypto.wipe_bytes(mut d)
 }
 
-pub fn vo_select_kdf() -> db_crypto.Argon2Params needs { std.sys.Env, std.sys.Stdio } {
+pub fn vo_select_kdf_quiet() -> db_crypto.Argon2Params needs { std.sys.Env } {
     let is_fast: bool = std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast"
     if is_fast {
-        std.sys.Stdio.eprintln("warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
         db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
     } else {
         db_crypto.argon2_default()
     }
+}
+
+pub fn vo_select_kdf() -> db_crypto.Argon2Params needs { std.sys.Env, std.sys.Stdio } {
+    let is_fast: bool = std.sys.Env.var("DEADBOLT_KDF") is Option.Some { value } && value == "fast"
+    if is_fast {
+        std.sys.Stdio.eprintln("warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
+    }
+    vo_select_kdf_quiet()
 }
 
 priv fn vo_load_manifest_obj(
@@ -316,17 +323,24 @@ priv fn vo_reseal_bootstrap(
     vo_reseal_bootstrap_with_key(boot, u, new_eid, child_hash, k_next, mut k_unlock)?
 }
 
-pub fn vo_init(
+pub struct VoInitResult {
+    vault_id_hex: str,
+    secret_key_hex: str,
+    recovery_words: Vec<str>,
+    device_id_hex: str,
+}
+
+pub fn vo_init_headless(
     vault_dir: str,
     move password: Vec<u8>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) -> VoInitResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
     if pw_buf.len() == 0u64 { fail .Usage }
     let boot_path = vo_bootstrap_path(sh.root)
     if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
-    let kdf = vo_select_kdf()
+    let kdf = vo_select_kdf_quiet()
     // Single 320-byte draw: salt(16)+sk(32)+gn(32)+rec(24)+ed(32)+kem(32)+ke(32)+n24(24)+ikm(32)+rec_ikm(32)+noise(32).
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(320u64)?)
     defer rnd.zeroize()
@@ -419,14 +433,34 @@ pub fn vo_init(
     )?
     bt_write_file_atomic(boot_path, file_bytes.view_of())?
 
-    let vid_hex = hx_encode(vault_id.bytes)
-    let did_hex = hx_encode(dev_id.bytes)
-    let rkid_hex = hx_encode(rec_key_id)
-    let sk_hex = hx_encode(secret_key)
-    let out: str = "vault_id: $vid_hex\ndevice_id: $did_hex\nrecovery_key_id: $rkid_hex\nsecret_key: $sk_hex\nrecovery_words:"
+    let words: Vec<str> = Vec.with_capacity<str>(24u64)
     for ci in 0..24u64 {
         let sym: u64 = codeword[ci].to_u64()
-        out.push(" $sym")
+        words.push("$sym")
+    }
+    VoInitResult {
+        vault_id_hex: hx_encode(vault_id.bytes),
+        secret_key_hex: hx_encode(secret_key),
+        recovery_words: move words,
+        device_id_hex: hx_encode(dev_id.bytes),
+    }
+}
+
+pub fn vo_init(
+    vault_dir: str,
+    move password: Vec<u8>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let res = vo_init_headless(vault_dir, move password)?
+    let _ = vo_select_kdf()
+    let boot = vo_read_bootstrap(vault_dir)?
+    let vid_hex = res.vault_id_hex.clone()
+    let did_hex = res.device_id_hex.clone()
+    let rkid_hex = hx_encode(boot.recovery_key_id)
+    let sk_hex = res.secret_key_hex.clone()
+    let out: str = "vault_id: $vid_hex\ndevice_id: $did_hex\nrecovery_key_id: $rkid_hex\nsecret_key: $sk_hex\nrecovery_words:"
+    for ci in 0..res.recovery_words.len() {
+        let w = res.recovery_words[ci].clone()
+        out.push(" $w")
     }
     out.push("\nnote: direct-only mode (default). devices must be online together to sync, and sheet-only restore requires a blind node or local vault folder backup.\n")
     hx_write_out(out)?

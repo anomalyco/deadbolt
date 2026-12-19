@@ -1,0 +1,489 @@
+/// Unit and vault integration tests for `ext_bridge.blood` (prefix `eb_t_`).
+namespace deadbolt;
+
+priv fn eb_t_rec(id_b: u8, ts: u64, title: str, pw: str, tags: Vec<str>) -> EbRecord {
+    EbRecord {
+        id: [id_b; 16],
+        updated_at: ts,
+        deleted: false,
+        deleted_at: 0u64,
+        template: "login",
+        title: title.clone(),
+        username: "alice",
+        password: pw.clone(),
+        url: "https://example.test",
+        notes: "note",
+        tags: tags.clone(),
+    }
+}
+
+priv fn eb_t_tomb(id_b: u8, ts: u64) -> EbRecord {
+    EbRecord {
+        id: [id_b; 16],
+        updated_at: ts,
+        deleted: true,
+        deleted_at: ts,
+        template: "",
+        title: "",
+        username: "",
+        password: "",
+        url: "",
+        notes: "",
+        tags: [],
+    }
+}
+
+priv fn eb_t_bytes_eq(a: [u8], b: [u8]) -> bool {
+    a.len() == b.len() && db_crypto.ct_eq(a, b)
+}
+
+test "eb_t_dbwr_roundtrip_and_canonical_layout" {
+    let rec = eb_t_rec(0x42u8, 0x0102_0304_0506_0708u64, "GitHub", "s3cr3t", ["work", "alpha", "mid"])
+    let enc: Vec<u8> = eb_encode_record(rec)?
+    let ev: [u8] = enc.view_of()
+    // Header: "DBWR" || 1 || id(16) || updated_at(u64_le) || deleted(0) || deleted_at(0)
+    assert eb_t_bytes_eq(ev[0u64..5u64], b"DBWR\x01")
+    assert eb_t_bytes_eq(ev[5u64..21u64], [0x42u8; 16])
+    assert ev[21u64] == 0x08u8 && ev[28u64] == 0x01u8
+    assert ev[29u64] == 0u8
+    assert hx_read_u64_le(ev, 30u64)? == 0u64
+    // template = "login" (u32_le(5) + "login")
+    assert hx_read_u32_le(ev, 38u64)? == 5u32
+    assert eb_t_bytes_eq(ev[42u64..47u64], b"login")
+    // Trailing garbage rejected.
+    let mut_bad: Vec<u8> = enc.clone()
+    mut_bad.push(0x00u8)
+    assert try { let _ = eb_decode_record(mut_bad.view_of())?; false } catch { e => e == CliError.Corrupt }
+
+    let dec = eb_decode_record(ev)?
+    assert dec.id == [0x42u8; 16]
+    assert dec.updated_at == 0x0102_0304_0506_0708u64
+    assert !dec.deleted
+    assert dec.template == "login"
+    assert dec.title == "GitHub"
+    assert dec.password == "s3cr3t"
+    // Tags must be sorted ascending on encode.
+    assert dec.tags.len() == 3u64
+    assert dec.tags[0u64] == "alpha" && dec.tags[1u64] == "mid" && dec.tags[2u64] == "work"
+    // Re-encoding with different tag order yields identical bytes and hash.
+    let rec2 = eb_t_rec(0x42u8, 0x0102_0304_0506_0708u64, "GitHub", "s3cr3t", ["alpha", "mid", "work"])
+    let enc2: Vec<u8> = eb_encode_record(rec2)?
+    assert eb_t_bytes_eq(enc2.view_of(), ev)
+    assert eb_record_hash(rec)? == eb_record_hash(rec2)?
+    // Clean tombstone round-trip.
+    let tb = eb_t_tomb(0x99u8, 123_000u64)
+    let tb_raw: Vec<u8> = eb_encode_record(tb)?
+    let tb_dec = eb_decode_record(tb_raw.view_of())?
+    assert tb_dec.deleted && tb_dec.deleted_at == 123_000u64 && tb_dec.title == "" && tb_dec.tags.len() == 0u64
+}
+
+test "eb_t_dirty_tombstone_and_unsorted_tags_rejected" {
+    let dirty_title = eb_t_tomb(1u8, 1000u64)
+    dirty_title.title = "leak"
+    assert try { let _ = eb_encode_record(dirty_title)?; false } catch { e => e == CliError.Corrupt }
+
+    let dirty_pw = eb_t_tomb(1u8, 1000u64)
+    dirty_pw.password = "pw"
+    assert try { let _ = eb_encode_record(dirty_pw)?; false } catch { e => e == CliError.Corrupt }
+
+    let dirty_tag = eb_t_tomb(1u8, 1000u64)
+    dirty_tag.tags = ["x"]
+    assert try { let _ = eb_encode_record(dirty_tag)?; false } catch { e => e == CliError.Corrupt }
+
+    // Wire-level dirty tombstone (flip deleted byte on a live encoded record).
+    let live_raw: Vec<u8> = eb_encode_record(eb_t_rec(2u8, 1000u64, "Live", "pw", []))?
+    live_raw[29u64] = 1u8
+    assert try { let _ = eb_decode_record(live_raw.view_of())?; false } catch { e => e == CliError.Corrupt }
+
+    // Wire-level unsorted tags rejected on decode.
+    let raw_tags: Vec<u8> = eb_encode_record(eb_t_rec(3u8, 1000u64, "T", "p", ["aa", "bb"]))?
+    let n: u64 = raw_tags.len()
+    // Last two tags are lp("aa") (6 bytes) + lp("bb") (6 bytes); swap to "bb", "aa".
+    raw_tags[n - 8u64] = 98u8
+    raw_tags[n - 7u64] = 98u8
+    raw_tags[n - 2u64] = 97u8
+    raw_tags[n - 1u64] = 97u8
+    assert try { let _ = eb_decode_record(raw_tags.view_of())?; false } catch { e => e == CliError.Corrupt }
+
+    // Blank title on non-deleted record rejected on decode.
+    let blank_raw: Vec<u8> = eb_encode_record(eb_t_rec(4u8, 1000u64, "   ", "p", []))?
+    assert try { let _ = eb_decode_record(blank_raw.view_of())?; false } catch { e => e == CliError.Corrupt }
+}
+
+test "eb_t_merge_crdt_tiebreak" {
+    let a_old: Vec<EbRecord> = [eb_t_rec(1u8, 1000u64, "Old", "p1", [])]
+    let a_new: Vec<EbRecord> = [eb_t_rec(1u8, 2000u64, "New", "p2", [])]
+    let (m1, u1, d1) = eb_merge_records(a_old.view_of(), a_new.view_of())
+    assert u1 == 1u64 && d1 == 0u64 && m1.len() == 1u64 && m1[0u64].title == "New"
+
+    // Older remote loses.
+    let (m2, u2, d2) = eb_merge_records(a_new.view_of(), a_old.view_of())
+    assert u2 == 0u64 && d2 == 0u64 && m2[0u64].title == "New"
+
+    // Equal updated_at: deleted == true wins.
+    let b_live: Vec<EbRecord> = [eb_t_rec(2u8, 5000u64, "Alive", "p", [])]
+    let b_del: Vec<EbRecord> = [eb_t_tomb(2u8, 5000u64)]
+    let (m3, u3, d3) = eb_merge_records(b_live.view_of(), b_del.view_of())
+    assert u3 == 0u64 && d3 == 1u64 && m3[0u64].deleted
+    let (m4, u4, d4) = eb_merge_records(b_del.view_of(), b_live.view_of())
+    assert u4 == 0u64 && d4 == 0u64 && m4[0u64].deleted
+
+    // Equal updated_at and deleted: higher BLAKE3 hash wins regardless of direction.
+    let c1: Vec<EbRecord> = [eb_t_rec(3u8, 7000u64, "CandA", "p1", [])]
+    let c2: Vec<EbRecord> = [eb_t_rec(3u8, 7000u64, "CandB", "p2", [])]
+    let h1: [u8; 32] = eb_record_hash(c1[0u64])?
+    let h2: [u8; 32] = eb_record_hash(c2[0u64])?
+    let want_title: str = if hx_cmp_bytes32(h1, h2) > 0i32 { "CandA" } else { "CandB" }
+    let (m5, _, _) = eb_merge_records(c1.view_of(), c2.view_of())
+    let (m6, _, _) = eb_merge_records(c2.view_of(), c1.view_of())
+    assert m5[0u64].title == want_title && m6[0u64].title == want_title
+}
+
+test "eb_t_sync_frame_roundtrip_and_tamper" {
+    provide { std.sys.Random = fo_t_DetRandom } {
+        let key: [u8; 32] = [0xabu8; 32]
+        let route_id: [u8; 32] = [0x11u8; 32]
+        let sync_id: [u8; 8] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8]
+        let seq: u64 = 0x0102_0304_0506_0708u64
+        let frame: Vec<u8> = eb_encode_sync_frame(
+            EB_TAG_SYNC_STEP, sync_id, EB_DIR_INIT, seq, key, route_id, b"hello sync",
+        )?
+        assert frame[0u64] == EB_TAG_SYNC_STEP
+        assert eb_t_bytes_eq(frame.view_of()[1u64..9u64], sync_id)
+        assert frame[9u64] == EB_DIR_INIT
+        // Nonce seq is big-endian at bytes 10..18.
+        assert frame[10u64] == 0x01u8 && frame[17u64] == 0x08u8
+        let dec = eb_decode_sync_frame(frame.view_of(), key, route_id)?
+        assert dec.tag == EB_TAG_SYNC_STEP && dec.dir == EB_DIR_INIT && dec.seq == seq
+        assert eb_t_bytes_eq(dec.sync_id, sync_id)
+        assert eb_t_bytes_eq(dec.plain.view_of(), b"hello sync")
+
+        // Verify AAD matches "dbsync" || route_id || sync_id || tag via raw cmt_open.
+        let aad = std.bytes.Bytes.new()
+        aad.push_bytes(b"dbsync")
+        aad.push_bytes(route_id)
+        aad.push_bytes(sync_id)
+        aad.push_byte(EB_TAG_SYNC_STEP)
+        let raw_pt = db_crypto.cmt_open(key, dec.nonce, aad.view_of(), frame.view_of()[33u64..frame.len()])?
+        assert eb_t_bytes_eq(raw_pt.view_of(), b"hello sync")
+
+        // Tamper ciphertext, tag, sync_id, nonce, and aad_extra.
+        let t_ct: Vec<u8> = frame.clone()
+        let last: u64 = t_ct.len() - 1u64
+        t_ct[last] = t_ct[last] ^ 0x01u8
+        assert try { let _ = eb_decode_sync_frame(t_ct.view_of(), key, route_id)?; false } catch { e => e == CliError.Auth }
+
+        let t_tag: Vec<u8> = frame.clone()
+        t_tag[0u64] = EB_TAG_SYNC_PUSH
+        assert try { let _ = eb_decode_sync_frame(t_tag.view_of(), key, route_id)?; false } catch { e => e == CliError.Auth }
+
+        let bad_route: [u8; 32] = [0x22u8; 32]
+        assert try { let _ = eb_decode_sync_frame(frame.view_of(), key, bad_route)?; false } catch { e => e == CliError.Auth }
+
+        let bad_key: [u8; 32] = [0xcdu8; 32]
+        assert try { let _ = eb_decode_sync_frame(frame.view_of(), bad_key, route_id)?; false } catch { e => e == CliError.Auth }
+    }
+}
+
+test "eb_t_peers_persistence_roundtrip" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/eb_p", 448u32)?
+        assert eb_load_peers("/eb_p")?.len() == 0u64
+        let route_hex: str = hx_encode([0x5au8; 32])
+        let p1 = EbPeer {
+            peer_id_hex: "00000002",
+            route_id_hex: route_hex.clone(),
+            route_key: [0x77u8; 32],
+            label: "Chrome Laptop",
+        }
+        eb_save_peer("/eb_p", p1)?
+        let pfile: str = "/eb_p/ext_peers.dbv"
+        assert std.sys.Fs.exists(pfile)?
+        let loaded = eb_load_peers("/eb_p")?
+        assert loaded.len() == 1u64
+        assert loaded[0u64].peer_id_hex == "00000002"
+        assert loaded[0u64].route_id_hex == route_hex
+        assert eb_t_bytes_eq(loaded[0u64].route_key, [0x77u8; 32])
+        assert loaded[0u64].label == "Chrome Laptop"
+        // Upsert replaces matching (route, peer).
+        let p1_upd = EbPeer {
+            peer_id_hex: "00000002",
+            route_id_hex: route_hex.clone(),
+            route_key: [0x88u8; 32],
+            label: "Chrome Updated",
+        }
+        eb_save_peer("/eb_p", p1_upd)?
+        let loaded2 = eb_load_peers("/eb_p")?
+        assert loaded2.len() == 1u64
+        assert eb_t_bytes_eq(loaded2[0u64].route_key, [0x88u8; 32])
+        assert loaded2[0u64].label == "Chrome Updated"
+    }
+}
+
+test "eb_t_vault_export_and_apply_roundtrip" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+    } {
+        let sk_a: str = fo_t_setup("/eb_va")?
+        let sess_a = la_unlock("/eb_va", "master-pass-10b", sk_a)?
+        defer la_wipe(mut sess_a)
+        let id_hex: str = la_add_item(
+            sess_a, "Mail", "kit@example.test", "SuperSecret!1", "https://mail.example.test", "inbox", "login",
+        )?
+        let exp: Vec<EbRecord> = eb_export_vault(sess_a)?
+        assert exp.len() == 1u64
+        assert hx_encode(exp[0u64].id) == id_hex
+        assert exp[0u64].template == "login"
+        assert exp[0u64].title == "Mail"
+        assert exp[0u64].username == "kit@example.test"
+        assert exp[0u64].password == "SuperSecret!1"
+        assert exp[0u64].url == "https://mail.example.test"
+        assert exp[0u64].notes == "inbox"
+        assert exp[0u64].updated_at >= 1_700_000_000_000u64
+
+        // Apply exported record into a second vault and verify round-trip + idempotency.
+        let sk_b: str = fo_t_setup("/eb_vb")?
+        let sess_b = la_unlock("/eb_vb", "master-pass-10b", sk_b)?
+        defer la_wipe(mut sess_b)
+        let (up1, del1) = eb_apply_remote(sess_b, exp.view_of())?
+        assert up1 == 1u64 && del1 == 0u64
+        let (up2, del2) = eb_apply_remote(sess_b, exp.view_of())?
+        assert up2 == 0u64 && del2 == 0u64
+        let exp_b: Vec<EbRecord> = eb_export_vault(sess_b)?
+        assert exp_b.len() == 1u64 && exp_b[0u64] == exp[0u64]
+
+        // Apply newer remote edit (with tags) and verify it updates in place.
+        let edit_ts: u64 = exp[0u64].updated_at + 10_000u64
+        let edited = eb_t_rec(0u8, edit_ts, "Mail2", "NewPass!2", ["work", "alpha"])
+        edited.id = exp[0u64].id
+        let (up3, del3) = eb_apply_remote(sess_b, [edited])?
+        assert up3 == 1u64 && del3 == 0u64
+        let exp_b2: Vec<EbRecord> = eb_export_vault(sess_b)?
+        assert exp_b2[0u64].title == "Mail2" && exp_b2[0u64].password == "NewPass!2"
+        assert exp_b2[0u64].tags.len() == 2u64 && exp_b2[0u64].tags[0u64] == "alpha" && exp_b2[0u64].tags[1u64] == "work"
+
+        // Apply newer remote tombstone and verify deletion.
+        let tomb = eb_t_tomb(0u8, edit_ts + 10_000u64)
+        tomb.id = exp[0u64].id
+        let (up4, del4) = eb_apply_remote(sess_b, [tomb])?
+        assert up4 == 0u64 && del4 == 1u64
+        assert eb_export_vault(sess_b)?.len() == 0u64
+    }
+}
+test "eb_t_peers_corrupt_and_mode" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/eb_pc", 448u32)?
+        let p = "/eb_pc/ext_peers.dbv"
+        let route_hex: str = hx_encode([0x12u8; 32])
+        eb_save_peer("/eb_pc", EbPeer { peer_id_hex: "0000000000000002", route_id_hex: route_hex.clone(), route_key: [0x34u8; 32], label: "Ext" })?
+        if bt_stat_opt(std.path.OsPath.from_str(p))? is .Some(st) {
+            assert st.kind is std.sys.FileKind.File
+            assert st.mode == 0u16 || (st.mode & 511u16) == 384u16
+        } else { assert false }
+        let raw: Vec<u8> = bt_read_file_bounded(p, 4096u64)?
+        // Trailing byte rejected.
+        let trail: Vec<u8> = raw.clone(); trail.push(0u8)
+        bt_write_file_atomic_replace(p, trail.view_of())?
+        assert try { let _ = eb_load_peers("/eb_pc")?; false } catch { e => e == CliError.Corrupt }
+        // Wrong version rejected.
+        let badv: Vec<u8> = raw.clone(); badv[4u64] = 2u8
+        bt_write_file_atomic_replace(p, badv.view_of())?
+        assert try { let _ = eb_load_peers("/eb_pc")?; false } catch { e => e == CliError.Corrupt }
+        // Wrong magic rejected.
+        let badm: Vec<u8> = raw.clone(); badm[0u64] = 88u8
+        bt_write_file_atomic_replace(p, badm.view_of())?
+        assert try { let _ = eb_load_peers("/eb_pc")?; false } catch { e => e == CliError.Corrupt }
+    }
+}
+
+test "eb_t_relay_target_and_peers_msg" {
+    let r: str = hx_encode([0xaau8; 32])
+    let (h1, p1, path1, tls1) = eb_relay_target("wss://relay.example.com", r)?
+    assert h1 == "relay.example.com" && p1 == 443u16 && path1 == "/relay/$r" && tls1
+    let (_, _, path2, _) = eb_relay_target("ws://127.0.0.1:8787/", r)?
+    assert path2 == "/relay/$r"
+    let (_, _, path3, tls3) = eb_relay_target("ws://127.0.0.1:8787/ws", r)?
+    assert path3 == "/ws" && !tls3
+    let (_, _, path4, _) = eb_relay_target("wss://relay.example.com/relay/$r", r)?
+    assert path4 == "/relay/$r"
+    assert eb_parse_peer_u32("")? == 0u32
+    assert eb_parse_peer_u32("00000002")? == 2u32
+    assert eb_parse_peer_u32("0000000000000002")? == 2u32
+    // RelayPeers: self=1, peers=[1, 0, 7, 9]
+    let msg = std.bytes.Bytes.new()
+    msg.push_byte(NC_TAG_RELAY_PEERS); hx_push_u32_le(mut msg, 1u32); msg.push_byte(4u8)
+    hx_push_u32_le(mut msg, 1u32); hx_push_u32_le(mut msg, 0u32); hx_push_u32_le(mut msg, 7u32); hx_push_u32_le(mut msg, 9u32)
+    let .Some((s_any, p_any)) = eb_parse_peers_msg(msg.view_of(), 0u32) else { assert false; return () }
+    assert s_any == 1u32 && p_any == 7u32
+    let .Some((_, p_want)) = eb_parse_peers_msg(msg.view_of(), 9u32) else { assert false; return () }
+    assert p_want == 9u32
+}
+
+test "eb_t_cli_pair_and_list_no_key_leak" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.SystemNet, std.sys.SystemSleep, std.sys.SystemDns, std.r#test.EmptyTlsRoots,
+    } {
+        std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
+        let route_hex: str = hx_encode([0x1au8; 32])
+        let secret_key_hex: str = hx_encode([0xefu8; 32])
+        std.r#test.MemEnvTape.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
+        std.r#test.MemStdioTape.clear_stdout()
+        let pair_args: Vec<str> = ["ext", "pair", "--route", route_hex.clone(), "--key-env", "EB_TEST_ROUTE_KEY", "--peer", "00000002", "--label", "Brave"]
+        eb_cli("/eb_cli", pair_args.view_of(), 1u64)?
+        let out1: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(out1, "Brave") && !std.text.contains(out1, secret_key_hex)
+        std.r#test.MemStdioTape.clear_stdout()
+        let list_args: Vec<str> = ["ext", "list"]
+        eb_cli("/eb_cli", list_args.view_of(), 1u64)?
+        let out2: str = std.r#test.MemStdioTape.stdout_text()?
+        assert std.text.contains(out2, "Brave") && std.text.contains(out2, "00000002") && !std.text.contains(out2, secret_key_hex)
+    }
+}
+
+priv fn eb_t_wait_bin(mut ws: NwsConn, deadline: u64) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    loop {
+        if nc_now_ms() >= deadline { fail .Timeout }
+        if eb_ws_poll_bin(mut ws)? is .Some(pkt) { return pkt }
+        nc_sleep_tick()
+    }
+}
+
+priv fn eb_t_srv_fwd(mut ws: NwsConn, route_id: [u8; 32], dst: u32, src: u32, inner: [u8])
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    let out = std.bytes.Bytes.with_capacity(41u64 + inner.len())
+    out.push_byte(NC_TAG_RELAY_FWD); out.push_bytes(route_id)
+    hx_push_u32_le(mut out, dst); hx_push_u32_le(mut out, src); out.push_bytes(inner)
+    nws_send_binary(mut ws, out.view_of())?
+}
+
+priv fn eb_t_mock_relay(
+    move listener: std.os.Fd, route_id: [u8; 32], route_key: [u8; 32], rem_ts: u64,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    let dl: u64 = nc_sat_add(nc_now_ms(), 5000u64)
+    let cfd: std.os.Fd = {
+        errdefer std.sys.Net.close_quiet(move listener)
+        nws_t_accept(listener)?
+    }
+    std.sys.Net.close_quiet(move listener)
+    let ws = nws_accept_ws(move cfd, 5000u64)?
+    defer nws_close(move ws)
+    let rec_b = eb_t_rec(0xbbu8, rem_ts, "RemoteItem", "RemPw!9", ["ext"])
+    let bytes_b: Vec<u8> = eb_encode_record(rec_b)?
+    let hash_b: [u8; 32] = eb_record_hash(rec_b)?
+    let reg = eb_t_wait_bin(mut ws, dl)?
+    let rv: [u8] = reg.view_of()
+    if rv.len() != 41u64 || rv[0u64] != NC_TAG_RELAY_REG || !db_crypto.ct_eq(rv[1u64..33u64], route_id) { fail .Corrupt }
+    if hx_read_u32_le(rv, 33u64)? != 0u32 || hx_read_u32_le(rv, 37u64)? != 0u32 { fail .Corrupt }
+    let peers = std.bytes.Bytes.new()
+    peers.push_byte(NC_TAG_RELAY_PEERS); hx_push_u32_le(mut peers, 1u32); peers.push_byte(2u8)
+    hx_push_u32_le(mut peers, 1u32); hx_push_u32_le(mut peers, 2u32)
+    nws_send_binary(mut ws, peers.view_of())?
+    let fwd0 = eb_t_wait_bin(mut ws, dl)?; let fv0: [u8] = fwd0.view_of()
+    if fv0.len() <= 41u64 || fv0[0u64] != NC_TAG_RELAY_FWD || hx_read_u32_le(fv0, 33u64)? != 2u32 { fail .Corrupt }
+    let init = eb_decode_sync_frame(fv0[41u64..fv0.len()], route_key, route_id)?
+    if init.tag != EB_TAG_SYNC_INIT || init.dir != EB_DIR_INIT || init.seq != 1u64 { fail .Auth }
+    let sid: [u8; 8] = init.sync_id
+    let rmsg = match (try { db_sync.sync_msg_decode(init.plain.view_of())? } catch { _ => fail .Corrupt }) {
+        db_sync.SyncMsg.RbsrReq { msg } => msg, _ => fail .Corrupt,
+    }
+    let step = try { db_sync.rbsr_step([db_vault.BlobHash { bytes: hash_b }], rmsg, 256u64, 49_152u64)? } catch { _ => fail .Corrupt }
+    if !step.done || step.we_want.len() != 1u64 || step.peer_missing.len() != 1u64 || step.peer_missing[0u64].bytes != hash_b { fail .Corrupt }
+    let hash_a: [u8; 32] = step.we_want[0u64].bytes
+    let f1 = eb_encode_sync_frame(EB_TAG_SYNC_STEP, sid, EB_DIR_RESP, 1u64, route_key, route_id, [EB_STEP_DONE | EB_STEP_WILL_PUSH | EB_STEP_WILL_FETCH])?
+    eb_t_srv_fwd(mut ws, route_id, 1u32, 2u32, f1.view_of())?
+    let fetch_pt = std.bytes.Bytes.new(); fetch_pt.push_byte(1u8); eb_push_u16_le(mut fetch_pt, 1u16); fetch_pt.push_bytes(hash_a)
+    let f2 = eb_encode_sync_frame(EB_TAG_SYNC_FETCH, sid, EB_DIR_RESP, 2u64, route_key, route_id, fetch_pt.view_of())?
+    eb_t_srv_fwd(mut ws, route_id, 1u32, 2u32, f2.view_of())?
+    let push_pt = std.bytes.Bytes.new(); push_pt.push_byte(EB_PUSH_FINAL); eb_push_u16_le(mut push_pt, 1u16)
+    push_pt.push_bytes(hash_b); hx_push_u32_le(mut push_pt, bytes_b.len().to_u32()); push_pt.push_bytes(bytes_b.view_of())
+    let f3 = eb_encode_sync_frame(EB_TAG_SYNC_PUSH, sid, EB_DIR_RESP, 3u64, route_key, route_id, push_pt.view_of())?
+    eb_t_srv_fwd(mut ws, route_id, 1u32, 2u32, f3.view_of())?
+    let got_done: bool = false; let got_a: bool = false; let got_ack: bool = false; let rx_seq: u64 = 1u64
+    while !(got_done && got_a && got_ack) {
+        let pkt = eb_t_wait_bin(mut ws, dl)?; let pv: [u8] = pkt.view_of()
+        let dec = eb_decode_sync_frame(pv[41u64..pv.len()], route_key, route_id)?
+        if dec.dir != EB_DIR_INIT || dec.seq <= rx_seq { fail .Auth }
+        rx_seq = dec.seq
+        let d: [u8] = dec.plain.view_of()
+        if dec.tag == EB_TAG_SYNC_STEP && d[0u64] == EB_STEP_DONE { got_done = true }
+        else if dec.tag == EB_TAG_SYNC_PUSH && d[0u64] == EB_PUSH_ACK { got_ack = true }
+        else if dec.tag == EB_TAG_SYNC_PUSH && d[0u64] == (EB_PUSH_STREAM_REPLY | EB_PUSH_FINAL) {
+            if eb_read_u16_le(d, 1u64)? != 1u16 || !db_crypto.ct_eq(d[3u64..35u64], hash_a) { fail .Corrupt }
+            let rl: u64 = hx_read_u32_le(d, 35u64)?.to_u64()
+            let rec_a = eb_decode_record(d[39u64..39u64 + rl])?
+            if rec_a.title != "LocalItem" || rec_a.password != "LocPw!1" { fail .Corrupt }
+            got_a = true
+            let f4 = eb_encode_sync_frame(EB_TAG_SYNC_PUSH, sid, EB_DIR_RESP, 4u64, route_key, route_id, [EB_PUSH_ACK | EB_PUSH_STREAM_REPLY, 0u8, 0u8])?
+            eb_t_srv_fwd(mut ws, route_id, 1u32, 2u32, f4.view_of())?
+        }
+    }
+    std.sys.Sleep.sleep(15_000_000u64)
+}
+
+priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32]) -> bool
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+    } {
+        let r: Result<bool, CliError> = try {
+            std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+            std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "pw-loopback")
+            std.r#test.MemStdioTape.clear_stdout()
+            vo_init("/eb_ls", hx_str_to_vec("pw-loopback"))?
+            let out: str = std.r#test.MemStdioTape.stdout_text() ?? ""
+            let sk: str = fo_t_field(out, "secret_key")
+            let sess = la_unlock("/eb_ls", "pw-loopback", sk)?
+            defer la_wipe(mut sess)
+            let _ = la_add_item(sess, "LocalItem", "u1", "LocPw!1", "https://local.test", "", "login")?
+            let peer = EbPeer { peer_id_hex: "00000002", route_id_hex: hx_encode(route_id), route_key: route_key, label: "Mock" }
+            let sr = eb_sync_with_peer(sess, "ws://127.0.0.1:$port", peer, 5000u64)?
+            if sr.pulled != 1u64 || sr.pushed != 1u64 || sr.deleted != 0u64 { return false }
+            let after = eb_export_vault(sess)?
+            if after.len() != 2u64 { return false }
+            let saw_rem: bool = false
+            for i in 0u64..after.len() {
+                if after[i].title == "RemoteItem" && after[i].password == "RemPw!9" && after[i].tags.len() == 1u64 && after[i].tags[0u64] == "ext" {
+                    saw_rem = true
+                }
+            }
+            Result.Ok(saw_rem)
+        } catch { e => Result.Err(e) }
+        match r { .Ok(v) => v, .Err(_) => false }
+    }
+}
+
+test "eb_t_sync_with_peer_loopback" {
+    provide {
+        std.sys.SystemClock, std.sys.SystemDns, std.sys.SystemNet,
+        std.sys.SystemRandom, std.sys.SystemSleep, std.r#test.EmptyTlsRoots,
+        std.tasks.Tasks = std.tasks.BlockingTasks,
+    } {
+        let route_id: [u8; 32] = [0x44u8; 32]
+        let route_key: [u8; 32] = [0x55u8; 32]
+        let rem_ts: u64 = 1_800_000_000_000u64
+        let (listener, port) = nws_t_listen()?
+        let (cli_ok, srv_ok): (bool, bool) = scope {
+            let task = fork { eb_t_loopback_client(port, route_id, route_key) }
+            let serr: Option<CliError> = try { eb_t_mock_relay(move listener, route_id, route_key, rem_ts)?; Option.None } catch { err => Option.Some { value: err } }
+            let cok: bool = match std.tasks.Task.join(move task) { .Ok(v) => v, .Err(_) => false }
+            (cok, serr is Option.None)
+        }
+        assert srv_ok
+        assert cli_ok
+    }
+}

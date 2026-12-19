@@ -1,0 +1,175 @@
+/// Modal forms share the same masked edit projection as the lock screen.
+/// Raw credentials live only for the lifetime of the relevant prompt.
+namespace deadbolt_ui;
+
+@derive(Copy, Eq)
+enum DuiInput { Name, Path, Password, Confirm, Key, Code, Relay }
+
+struct DuiSecret {
+    field: ui.TextField = ui.TextField {},
+    mask: ui.TextField = ui.TextField {},
+}
+
+struct DuiForm {
+    name: ui.TextField = ui.TextField {},
+    path: ui.TextField = ui.TextField {},
+    relay: ui.TextField = ui.TextField {},
+    password: DuiSecret = DuiSecret {},
+    confirm: DuiSecret = DuiSecret {},
+    key: DuiSecret = DuiSecret {},
+    code: DuiSecret = DuiSecret {},
+    focus: Option<DuiInput> = .None,
+    csv: bool = false,
+    hosting: bool = false,
+    invitation: str = "",
+    hidden: bool = false,
+    saved: bool = false,
+    words: Vec<str> = [],
+    secret_key: str = "",
+    created: Option<deadbolt.LaSession> = .None,
+    open_error: str = "",
+}
+
+fn dui_clear_form(mut s: AppState) {
+    let pending = move s.form.created
+    s.form.created = .None
+    if pending is .Some(sess) {
+        let owned = move sess
+        deadbolt.la_wipe(mut owned)
+    }
+    s.form = DuiForm {}
+}
+
+fn dui_begin_form(mut s: AppState, modal: Modal) {
+    dui_clear_form(mut s)
+    if modal is .CreateVault | .JoinDevice {
+        s.form.name.set("personal")
+        s.form.relay.set(s.settings.relay_url)
+        s.form.focus = .Some(.Name)
+    }
+    if modal == .Export { s.form.focus = .Some(.Path) }
+    if modal == .TouchID { s.form.focus = .Some(.Password) }
+    if modal == .Send {
+        s.send.offline_only = s.settings.relay_url.len() == 0
+        if s.detail is .Some(d) { s.send.id = d.id.clone() }
+    }
+}
+
+fn dui_input_key(field: DuiInput) -> str {
+    match field {
+        .Name => "name"
+        .Path => "destination"
+        .Password => "password"
+        .Confirm => "confirm"
+        .Key => "key"
+        .Code => "code"
+        .Relay => "relay"
+    }
+}
+
+fn dui_modal_id() -> ui.Id {
+    ui.key("root").child("modal_bg").child("mm").child("modal_card")
+}
+
+fn dui_input_id(field: DuiInput) -> ui.Id {
+    dui_modal_id().child(dui_input_key(field)).child("input")
+}
+
+fn dui_modal_secret(id: ui.Id) -> bool {
+    id == dui_input_id(.Password) || id == dui_input_id(.Confirm)
+        || id == dui_input_id(.Key) || id == dui_input_id(.Code)
+}
+
+fn dui_form_secret(mut secret: DuiSecret, change: ui.FieldChange) {
+    dui_secret_change(mut secret.field, mut secret.mask, change, false)
+}
+
+fn dui_form_changed(mut s: AppState, field: DuiInput, change: ui.FieldChange) {
+    if !(s.modal is .CreateVault | .JoinDevice | .Export | .TouchID | .Send | .Import | .AddDevice) { return }
+    if s.modal == .Send && (s.send.offline_only || s.send.link.len() > 0) { return }
+    if s.modal == .Import && !s.incoming.backup { return }
+    if s.modal == .Export && s.form.csv && field != .Path { return }
+    match field {
+        .Name => { let _ = s.form.name.apply_change(change) }
+        .Path => { let _ = s.form.path.apply_change(change) }
+        .Relay => { let _ = s.form.relay.apply_change(change) }
+        .Password => dui_form_secret(mut s.form.password, change)
+        .Confirm => dui_form_secret(mut s.form.confirm, change)
+        .Key => dui_form_secret(mut s.form.key, change)
+        .Code => dui_form_secret(mut s.form.code, change)
+    }
+    s.modal_error = ""
+}
+
+fn dui_on_form_name(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Name, change: move change } }
+fn dui_on_form_path(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Path, change: move change } }
+fn dui_on_form_relay(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Relay, change: move change } }
+fn dui_on_form_pass(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Password, change: move change } }
+fn dui_on_form_confirm(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Confirm, change: move change } }
+fn dui_on_form_key(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Key, change: move change } }
+fn dui_on_form_code(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Code, change: move change } }
+
+fn dui_form_input(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, field: DuiInput, title: str, hint: str) {
+    let row = v.aligned(dui_input_key(field), .Fill, .Fixed(34.0), 8.0, .Center)
+    dui_lbl(p, mut v, "label", title, .Fixed(136.0), 20.0, 13.0, DUI_MEDIUM, .Text)
+    match field {
+        .Name => dui_input(p, s, mut v, "input", hint, s.form.name, dui_on_form_name)
+        .Path => dui_input(p, s, mut v, "input", hint, s.form.path, dui_on_form_path)
+        .Relay => dui_input(p, s, mut v, "input", hint, s.form.relay, dui_on_form_relay)
+        .Password => dui_input(p, s, mut v, "input", hint, s.form.password.mask, dui_on_form_pass)
+        .Confirm => dui_input(p, s, mut v, "input", hint, s.form.confirm.mask, dui_on_form_confirm)
+        .Key => dui_input(p, s, mut v, "input", hint, s.form.key.mask, dui_on_form_key)
+        .Code => dui_input(p, s, mut v, "input", hint, s.form.code.mask, dui_on_form_code)
+    }
+    v.end(move row)
+}
+
+fn dui_checkbox(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
+    let group = v.stack(key, .Fill, .Fixed(30.0))
+    v.button_box("toggle", "", .Fill, .Fill, ui.slab.Font.body(), move msg)
+    let id = v.last_id()
+    v.style(ui.slab.Style { focus_for: id, radius: 5.0, fill_color: .Some(ui.Color.clear()) })
+    v.describe(if checked { ui.slab.CHECKED } else { 0 }, label)
+    let content = v.aligned("content", .Fill, .Fill, 8.0, .Center)
+    v.decorative()
+    let box = v.col("box", .Fixed(16.0), .Fixed(16.0), 0.0)
+    v.style(ui.slab.Style { fill_color: .Some(if checked { p.primary } else { p.input }), radius: 4.0,
+        border_w: if checked { 0.0 } else { 1.0 }, border_color: .Some(if s.hover == id || s.focus == id { p.text } else { p.faint }) })
+    if checked { dui_symbol(mut v, "mark", .Check, 16.0, p.primary_ink) }
+    v.end(move box)
+    dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, .Text)
+    v.end(move content)
+    v.end(move group)
+}
+
+fn dui_form_footer(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, label: str, ready: bool, move action: Msg) {
+    dui_dialog_error(p, s, mut v)
+    let row = v.aligned("footer", .Fill, .Fixed(32.0), 8.0, .Center)
+    if s.live == .None { dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(72.0), 32.0, .Quiet, .CloseModal) }
+    else { dui_lbl(p, mut v, "progress", s.status_toast, .Fill, 20.0, 12.0, DUI_BODY, .Quiet) }
+    v.spacer("space", .Fill, .Fill)
+    dui_btn(p, s, mut v, "submit", label, .Fixed(142.0), 32.0,
+        if ready && s.live == .None { .Primary } else { .Inactive }, move action)
+    v.end(move row)
+}
+
+fn dui_pass_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    dui_form_input(p, s, mut v, .Password, "Passphrase", "Enter a passphrase")
+    dui_form_input(p, s, mut v, .Confirm, "Confirm passphrase", "Repeat passphrase")
+}
+
+fn dui_pass_ready(s: AppState) -> bool {
+    s.form.password.field.value.len() > 0 && s.form.confirm.field.value.len() > 0
+}
+
+fn dui_confirm_password(mut s: AppState) -> bool {
+    if !dui_pass_ready(s) {
+        s.modal_error = "Enter and confirm your passphrase."
+        return false
+    }
+    if s.form.password.field.value != s.form.confirm.field.value {
+        s.modal_error = "Passphrases don’t match."
+        return false
+    }
+    true
+}

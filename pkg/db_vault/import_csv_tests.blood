@@ -198,6 +198,7 @@ test "ic_t_zip_magic_blank_rows_and_unrecognized_header" {
     assert ic_is_zip_magic(zip2.view_of())
     assert ic_is_zip_magic(zip3.view_of())
     assert !ic_is_zip_magic(b"PK\x01\x02")
+    // Corrupt/truncated ZIP headers fail with MalformedJson across all modes.
     assert ic_t_err_import(zip1.view_of(), ImportFormat.Auto, ImportErr.MalformedJson)
     assert ic_t_err_import(zip2.view_of(), ImportFormat.OnePassword1Pux, ImportErr.MalformedJson)
     assert ic_t_err_import(zip3.view_of(), ImportFormat.GenericCsv, ImportErr.MalformedJson)
@@ -275,4 +276,52 @@ test "ic_t_extra_fields_csv_and_1pux_and_14_templates" {
     assert rp.items[1u64].template == "ssh_key"
     assert ic_t_extra(rp.items[1u64], "private_key") == "PRIV"
     assert ic_t_extra(rp.items[1u64], "public_key") == "PUB"
+}
+
+test "ic_t_import_1pux_zip" {
+    let sample: str = r#"{"accounts":[{"vaults":[{"items":[
+      {"categoryUuid":"001","overview":{"title":"ZipLogin","url":"https://zip.example","tags":["cloud"]},
+       "details":{"notesPlain":"packed","loginFields":[
+         {"designation":"username","value":"zoe"},
+         {"designation":"password","value":"zpass"}
+       ],"sections":[{"fields":[
+         {"id":"TOTP_1","value":{"totp":"otpauth://totp/Zip?secret=ABC"}},
+         {"id":"account_id","title":"Account ID","value":{"string":"acct-42"}}
+       ]}]}}
+    ]}]}]}"#
+    let payload: Vec<u8> = std.bytes.of_str(sample)
+
+    let arch = zip.Archive.new()
+    arch.put("export.data", payload.view_of(), zip.Method.Deflated)?
+    arch.put("files/readme.txt", b"attachment", zip.Method.Stored)?
+    let zbytes: Vec<u8> = zip.Archive.to_bytes(arch)
+    assert ic_is_zip_magic(zbytes.view_of())
+
+    let r_auto = ic_import_bytes(zbytes.view_of(), ImportFormat.Auto)?
+    assert r_auto.format == ImportFormat.OnePassword1Pux
+    assert r_auto.items.len() == 1u64
+    assert r_auto.items[0u64].title == "ZipLogin"
+    assert r_auto.items[0u64].username == "zoe" && r_auto.items[0u64].password == "zpass"
+    assert r_auto.items[0u64].totp == "otpauth://totp/Zip?secret=ABC"
+    assert r_auto.items[0u64].tags.len() == 1u64 && r_auto.items[0u64].tags[0u64] == "cloud"
+    assert ic_t_extra(r_auto.items[0u64], "account_id") == "acct-42"
+
+    let r_pux = ic_import_bytes(zbytes.view_of(), ImportFormat.OnePassword1Pux)?
+    assert r_pux.items.len() == 1u64 && r_pux.items[0u64].title == "ZipLogin"
+
+    // Non-1PUX explicit format rejects ZIP container.
+    assert ic_t_err_import(zbytes.view_of(), ImportFormat.GenericCsv, ImportErr.MalformedJson)
+
+    // ZIP missing export.data -> MalformedJson.
+    let no_data = zip.Archive.new()
+    no_data.put("other.txt", b"hi", zip.Method.Stored)?
+    let no_data_bytes: Vec<u8> = zip.Archive.to_bytes(no_data)
+    assert ic_t_err_import(no_data_bytes.view_of(), ImportFormat.Auto, ImportErr.MalformedJson)
+
+    // ZIP with path traversal entry -> MalformedJson.
+    let trav = zip.Archive.new()
+    trav.put("export.data", payload.view_of(), zip.Method.Stored)?
+    trav.put("../evil.txt", b"x", zip.Method.Stored)?
+    let trav_bytes: Vec<u8> = zip.Archive.to_bytes(trav)
+    assert ic_t_err_import(trav_bytes.view_of(), ImportFormat.Auto, ImportErr.MalformedJson)
 }

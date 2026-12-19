@@ -53,7 +53,7 @@ fn dui_detail_header(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, d: 
     v.end(move row)
 }
 
-fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetailView, question: str) {
+fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, question: str) {
     let box = v.col("confirm", .Fill, .Hug, 11.5)
     v.style(ui.slab.Style {
         fill_color: .Some(p.danger_bg), border_w: 1.0,
@@ -61,14 +61,14 @@ fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: I
     })
     let words = v.col("words", .Fill, .Hug, 2.0)
     dui_lbl(p, mut v, "question", question, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
-    dui_lbl(p, mut v, "about", if s.is_demo { "It’s deleted on all your devices." } else { "This cannot be undone." },
+    dui_lbl(p, mut v, "about", "You can restore it for 30 days.",
         .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
     v.end(move words)
     let row = v.row("actions", .Fill, .Fixed(24.0), 8.0)
     v.spacer("gap", .Fill, .Fill)
     dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(65.0), 24.0, .Quiet, .Escape)
-    dui_btn(p, s, mut v, "delete", if d.template == "Login" { "Delete login" } else { "Delete item" },
-        .Fixed(98.0), 24.0, .Danger, .DeleteSelectedItem)
+    dui_btn(p, s, mut v, "delete", "Move to Trash",
+        .Fixed(114.0), 24.0, .Danger, .DeleteSelectedItem)
     v.end(move row)
     v.end(move box)
     v.spacer("after_confirm", .Fill, .Fixed(20.0))
@@ -150,7 +150,7 @@ fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetai
         bottom: if !footer && s.status_toast.len() > 0 { 92.0 } else { 20.0 } })
     let item = s.items[s.selected_item]
     dui_detail_header(p, mut v, item, d)
-    if s.deletion is .Some(target) && target.id == d.id { dui_delete_confirm(p, s, mut v, d, target.question) }
+    if s.deletion is .Some(target) && target.id == d.id { dui_delete_confirm(p, s, mut v, target.question) }
     if d.has_conflict { dui_banner(p, mut v, "warning", "Concurrent changes. Resolve them before editing.", .Quiet) }
     let has_fields = false
     let fields = v.col("credentials", .Fill, .Hug, 2.0)

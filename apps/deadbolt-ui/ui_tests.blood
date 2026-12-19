@@ -54,7 +54,7 @@ test "duit_lock_screen_renders_and_audits_clean" {
     assert warns_err == 0u64
 }
 
-test "duit_unlock_and_all_five_sections_audit_clean" {
+test "duit_unlock_and_all_six_sections_audit_clean" {
     let (w, app, sh) = duit_setup()
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
@@ -71,6 +71,8 @@ test "duit_unlock_and_all_five_sections_audit_clean" {
 
     ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Health })
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
+    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Trash })
+    assert app.section == .Trash && duit_step_and_audit(mut w, app, mut sh) == 0u64
     ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Settings })
     ui.slab.dispatch(mut w, mut app, Msg.ToggleBlindNode)
     ui.slab.dispatch(mut w, mut app, Msg.ToggleLanDiscovery)

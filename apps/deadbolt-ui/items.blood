@@ -85,7 +85,7 @@ fn dui_list(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     if start > 0 { v.spacer("above", .Fill, .Fixed(start.to_f32() * DUI_ROW)) }
     for r in start..end {
         let i = dui_result_index(s, r)
-        let on = i == s.selected_item && !s.trash && s.modal != .NewItem
+        let on = i == s.selected_item &&  s.modal != .NewItem
         dui_item_row(p, mut v, s.items[i], i, on, s.hover)
     }
     if end < count { v.spacer("below", .Fill, .Fixed((count - end).to_f32() * DUI_ROW)) }
@@ -93,17 +93,6 @@ fn dui_list(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_center(p, mut v, "empty", "No matching items", 36.0, 13.0, DUI_BODY, .Quiet)
     }
     dui_end_scroll(mut v, move sc, DUI_SCROLL_FADE, p.list)
-    let recent = v.stack("recent", .Fill, .Fixed(32.0))
-    let hot = dui_hit(p, s, mut v, "open", "Recently Deleted", s.trash, .ToggleTrash)
-    let inner = v.aligned("inner", .Fill, .Fill, 10.0, .Center)
-    v.pad(ui.slab.Insets.xy(10.0, 0.0))
-    v.decorative()
-    let fg: ui_tokens.Ink = if hot || s.trash { .Quiet } else { .Faint }
-    dui_glyph(p, mut v, "bin", .Trash, 16.0, fg)
-    dui_lbl(p, mut v, "title", "Recently Deleted", .Fill, 20.0, 13.0, DUI_TEXT, fg)
-    let _ = v.slide_text(0.0, 0.5, 0.0)
-    v.end(move inner)
-    v.end(move recent)
     v.end(move col)
 }
 
@@ -111,12 +100,12 @@ fn dui_toolbar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let toolbar = v.aligned("toolbar", .Fill, .Fixed(54.0), 2.0, .Center)
     v.pad(ui.slab.Insets.xy(18.0, 0.0))
     v.spacer("space", .Fill, .Fill)
-    if !s.trash && s.detail is .Some(_) && s.selected_item < s.items.len() {
+    if s.detail is .Some(_) && s.selected_item < s.items.len() {
         let favorite = s.items[s.selected_item].favorite
         dui_icon_button(p, s, mut v, "favorite", if favorite { "Remove favorite" } else { "Add favorite" },
             if favorite { .FilledStar } else { .Star }, 30.0, .ToggleFavorite)
         if s.deletion is .None {
-            dui_icon_button(p, s, mut v, "trash", "Delete item", .Trash, 30.0, .AskDelete)
+            dui_icon_button(p, s, mut v, "trash", "Move to Trash", .Trash, 30.0, .AskDelete)
         }
         if dui_can_send(s) {
             dui_icon_button(p, s, mut v, "send", "Deadbolt Send", .Share, 30.0, .OpenModal { modal: .Send })
@@ -125,23 +114,6 @@ fn dui_toolbar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_btn(p, s, mut v, "edit", "Edit", .Fixed(52.0), 28.0, .Secondary, .OpenEditItem)
     }
     v.end(move toolbar)
-}
-
-fn dui_trash_page(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
-    let list = dui_scroll(mut v, "trash", .Fill, 12.0)
-    v.pad(ui.slab.Insets.xy(inset, 6.0))
-    dui_lbl(p, mut v, "heading", "Recently Deleted", .Fill, 28.0, 20.0, DUI_SUBHEADING, .Title)
-    if s.deleted.len() == 0 {
-        dui_lbl(p, mut v, "none", "No recently deleted items.", .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
-    }
-    for i in 0..s.deleted.len() {
-        let row = v.row_ix(i, .Fill, .Fixed(32.0), 10.0)
-        dui_lbl(p, mut v, "name", s.deleted[i].item.title, .Fill, 32.0, 13.0, DUI_BODY, .Text)
-        dui_btn(p, s, mut v, "restore", "Restore", .Fixed(72.0), 30.0, .Secondary, .Restore { idx: i })
-        v.end(move row)
-    }
-    dui_btn(p, s, mut v, "back", "Back to items", .Fixed(112.0), 28.0, .Quiet, .ToggleTrash)
-    dui_end_scroll(mut v, move list, 0.0, p.list)
 }
 
 fn dui_start_tip(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, label: str, help: str) {
@@ -164,7 +136,7 @@ fn dui_empty_vault(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: 
     dui_glyph(p, mut v, "key", .Key, 16.0, .Quiet)
     dui_lbl(p, mut v, "heading", "Add your first item", .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
     v.end(move row)
-    if s.deleted.len() == 0 {
+    if s.trash_items.len() == 0 {
         let tips = v.col("tips", .Fill, .Hug, 5.5)
         dui_start_tip(p, mut v, "login", "Login", "Save a username and password.")
         dui_start_tip(p, mut v, "note", "Secure note", "Keep recovery codes or private text.")
@@ -181,7 +153,7 @@ fn dui_empty_vault(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: 
 
 fn dui_draw_items(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let pane = v.row("items_pane", .Fill, .Fill, 0.0)
-    let listing = s.items.len() > 0 || s.trash || s.search_field.value.len() > 0 || s.deleted.len() > 0
+    let listing = s.items.len() > 0 || s.search_field.value.len() > 0
     if listing {
         dui_list(p, s, mut v)
         let divider = v.col("divider", .Fixed(1.0), .Fill, 0.0)
@@ -196,7 +168,6 @@ fn dui_draw_items(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let gutter = std.num.clamp<f32>((room - 263.0) * 0.5, 20.0, 40.0)
     let inset = std.num.max<f32>((room - 560.0) * 0.5, gutter)
     if dui_editing(s) { dui_item_form(p, s, mut v, inset) }
-    else if s.trash { dui_trash_page(p, s, mut v, inset) }
     else if s.items.len() == 0 && s.search_field.value.len() == 0 { dui_empty_vault(p, s, mut v, inset) }
     else if s.detail is .Some(d) && s.selected_item < s.items.len() { dui_detail(p, s, mut v, d, inset) }
     v.end(move detail)

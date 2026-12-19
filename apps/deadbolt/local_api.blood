@@ -224,7 +224,7 @@ pub fn la_list_items(sess: LaSession) -> Vec<LaOverview> needs { std.sys.Fs } fa
     let replay: rp_Replay = rp_replay_overviews(sh, sess.unlocked, head)?
     let order: Vec<u64> = []
     for i in 0..replay.slots.len() {
-        if !replay.slots[i].overview.deleted { order.push(i) }
+        if !replay.slots[i].overview.deleted && !replay.slots[i].overview.trashed { order.push(i) }
     }
     rp_sort_indices(replay.slots.view_of(), mut order)
     let out: Vec<LaOverview> = Vec.with_capacity<LaOverview>(order.len())
@@ -263,8 +263,9 @@ pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs 
         let f = detail.fields[fi]
         if f.value.entries.len() > 1u64 { has_conflict = true }
         let value = la_mvr_first(f.value)?
-        let secret = la_totp_field(f.name, value) || la_is_secret_field(f.name)
-        fields.push(LaField { name: f.name.clone(), value: move value, is_secret: secret })
+        let is_pref = f.name.starts_with("secret:")
+        let fname = if is_pref { f.name[7u64..f.name.len()].clone() } else { f.name.clone() }
+        fields.push(LaField { name: fname.clone(), value: value.clone(), is_secret: is_pref || la_totp_field(fname, value) || la_is_secret_field(fname) })
     }
     let notes: str = la_mvr_first(detail.notes)?
     LaDetail {
@@ -594,7 +595,7 @@ priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInpu
     let replay: rp_Replay = rp_replay_full(sh, sess.unlocked, head)?
     let order: Vec<u64> = []
     for i in 0u64..replay.slots.len() {
-        if !replay.slots[i].overview.deleted { order.push(i) }
+        if !replay.slots[i].overview.deleted && !replay.slots[i].overview.trashed { order.push(i) }
     }
     rp_sort_indices(replay.slots.view_of(), mut order)
     let out: Vec<db_vault.HealthItemInput> = Vec.with_capacity<db_vault.HealthItemInput>(order.len())

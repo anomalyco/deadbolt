@@ -357,7 +357,7 @@ test "fo_t_import_typed_fields_template_ids_and_zip_diag" {
         std.r#test.MemStdioTape.clear_stderr()
         assert mn_dispatch(["import", "/bad.1pux", "--vault", "/fo_imp2"]) == 1u8
         let err_txt: str = std.r#test.MemStdioTape.stderr_text()?
-        assert std.text.contains(err_txt, "unzip -p file.1pux export.data")
+        assert std.text.contains(err_txt, "corrupt .1pux archive or missing export.data")
 
         // Typed CSV import preserves extra_fields, secret flags, and exact template IDs.
         let csv: str = "title,type,card_number,cvv,expiry,host,port,password\nVisa,credit_card,4111000011112222,321,08/2029,,,\nProdDB,database,,,,db.local,5432,s3cr3t\n"

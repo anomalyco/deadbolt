@@ -2,6 +2,33 @@
 /// item IDs, so a click can safely leave a filtered view or a stale list.
 namespace deadbolt_ui;
 
+struct DuiExposure { id: str, title: str, badge: str }
+
+fn dui_check_breaches(mut s: AppState) {
+    if s.section != .Health || s.modal != .None || s.locked { return }
+    s.health_error = ""
+    if s.is_demo {
+        s.breaches = []
+        dui_explain(mut s, "0 breaches found")
+    } else if s.session is .Some(_) { dui_start_job(mut s, .Breaches, "Checking breaches…") }
+}
+
+fn dui_apply_breaches(mut s: AppState, hits: Vec<deadbolt.LaBreachHit>) {
+    s.breaches = []
+    for hit in hits {
+        s.breaches.push(DuiExposure { id: hit.item_id.clone(), title: hit.title.clone(), badge: "Exposed · ${hit.count}×" })
+    }
+    s.health_start = 0
+    let n = hits.len()
+    dui_explain(mut s, if n == 1 { "1 breach found" } else { "$n breaches found" })
+}
+
+fn dui_select_breach(mut s: AppState, idx: u64) {
+    if s.locked || s.section != .Health || s.modal != .None || idx >= s.breaches.len() { return }
+    let id = s.breaches[idx].id.clone()
+    dui_jump_health(mut s, id)
+}
+
 fn dui_demo_health(s: AppState) -> db_vault.HealthReport {
     let inputs: Vec<db_vault.HealthItemInput> = []
     let now: u64 = 1_800_000_000
@@ -44,7 +71,11 @@ fn dui_jump_finding(mut s: AppState, idx: u64) {
     if s.locked || s.section != .Health || s.modal != .None { return }
     let .Some(report) = s.health else { return }
     if idx >= report.findings.len() { return }
-    let id = report.findings[idx].id_hex
+    let id = report.findings[idx].id_hex.clone()
+    dui_jump_health(mut s, id)
+}
+
+priv fn dui_jump_health(mut s: AppState, id: str) {
     for i in 0..s.items.len() {
         if s.items[i].id == id {
             s.section = .Items
@@ -67,7 +98,7 @@ fn dui_prepare_health(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     let .Some(report) = s.health else { return }
     let y = w.eph.scroll_at(dui_findings_id(), w.now_ns).x
     let first = (ui.nonneg_f32(y - 2.0 * DUI_FINDING_HEIGHT) / DUI_FINDING_HEIGHT).to_u64()
-    let next = std.num.min<u64>(first, report.findings.len())
+    let next = std.num.min<u64>(first, report.findings.len() + s.breaches.len())
     if s.health_start != next { s.health_start = next; w.invalidate() }
 }
 
@@ -83,16 +114,22 @@ priv fn dui_finding_kind(kind: db_vault.HealthKind) -> str {
     }
 }
 
-priv fn dui_finding(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, i: u64, f: db_vault.HealthFinding) {
+priv fn dui_finding(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, i: u64,
+    title: str, issue: str, move action: Msg) {
     let slot = v.col_ix(i, .Fill, .Fixed(DUI_FINDING_HEIGHT), 0.0)
     if i > 0 { dui_line(p, mut v, "line") }
     let row = v.stack("finding", .Fill, .Fill)
-    let _ = dui_hit(p, s, mut v, "open", f.title, false, .SelectFinding { idx: i })
+    let _ = dui_hit(p, s, mut v, "open", title, false, move action)
     let content = v.aligned("content", .Fill, .Fill, 10.0, .Center)
     v.pad(ui.slab.Insets.xy(8.0, 0.0))
     v.decorative()
-    dui_lbl(p, mut v, "title", f.title, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
-    dui_lbl(p, mut v, "issue", dui_finding_kind(f.kind), .Hug, 18.0, 12.0, DUI_TEXT, .Quiet)
+    dui_lbl(p, mut v, "title", title, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
+    if i < s.breaches.len() {
+        let badge = v.col("exposed", .Hug, .Fixed(22.0), 0.0)
+        v.style(ui.slab.Style { radius: 5.0, fill_color: .Some(p.danger_bg), pad: ui.slab.Insets.xy(8.0, 2.0) })
+        dui_lbl(p, mut v, "issue", issue, .Hug, 18.0, 12.0, DUI_MEDIUM, .Danger)
+        v.end(move badge)
+    } else { dui_lbl(p, mut v, "issue", issue, .Hug, 18.0, 12.0, DUI_TEXT, .Quiet) }
     dui_glyph(p, mut v, "go", .Next, 12.0, .Faint)
     v.end(move content)
     v.end(move row)
@@ -118,7 +155,12 @@ fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_lbl(p, mut v, "score", "${report.score}", .Hug, 30.0, 24.0, DUI_HEADING, .Text)
         dui_lbl(p, mut v, "scale", "/ 100", .Hug, 20.0, 13.0, DUI_BODY, .Quiet)
     }
+    v.spacer("gap", .Fixed(10.0), .Fill)
+    dui_btn(p, s, mut v, "breaches", if s.live == .Breaches { "Checking…" } else { "Check breaches" },
+        .Fixed(128.0), 28.0, if s.live == .None { .Secondary } else { .Inactive }, .CheckBreaches)
     v.end(move header)
+    dui_lbl(p, mut v, "privacy", "Only 5-character SHA-1 prefixes are sent to Have I Been Pwned.",
+        .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
     if s.health_error.len() != 0 { dui_banner(p, mut v, "error", s.health_error, .Danger) }
     if s.health is .Some(report) {
         let chips = v.row("summary", .Fill, .Fixed(52.0), 6.0)
@@ -129,7 +171,7 @@ fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_health_chip(p, mut v, "No 2FA", report.missing_2fa_count)
         dui_health_chip(p, mut v, "Expiring", report.expiring_count)
         v.end(move chips)
-        let count = report.findings.len()
+        let count = report.findings.len() + s.breaches.len()
         let sc = dui_scroll(mut v, "findings", .Fill, 0.0)
         v.pad(ui.slab.Insets { bottom: 32.0, ..ui.slab.Insets.zero() })
         if count == 0 {
@@ -139,7 +181,16 @@ fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         let first = std.num.min<u64>(s.health_start, count)
         let end = std.num.min<u64>(first + (v.height() / DUI_FINDING_HEIGHT).to_u64() + 6, count)
         if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * DUI_FINDING_HEIGHT)) }
-        for i in first..end { dui_finding(p, s, mut v, i, report.findings[i]) }
+        for i in first..end {
+            if i < s.breaches.len() {
+                let hit = s.breaches[i]
+                dui_finding(p, s, mut v, i, hit.title, hit.badge, .SelectBreach { idx: i })
+            } else {
+                let idx = i - s.breaches.len()
+                let f = report.findings[idx]
+                dui_finding(p, s, mut v, i, f.title, dui_finding_kind(f.kind), .SelectFinding { idx })
+            }
+        }
         if end < count { v.spacer("below", .Fill, .Fixed((count - end).to_f32() * DUI_FINDING_HEIGHT)) }
         dui_end_scroll(mut v, move sc, 0.0, p.detail)
     }

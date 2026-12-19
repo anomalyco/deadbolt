@@ -3,8 +3,8 @@
 Package {
     name: "deadbolt_ui"
     entry: "deadbolt_ui.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
-    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
     // Empty Ffi {} (zero C sources/symbols) is required by blood v0.0.7 so main() may wire `ui.WindowHost`.
     ffi: .Some { value: Ffi {} }
     deps: [
@@ -13,7 +13,7 @@ Package {
         Dep { name: "db_store", caps: [.Fs] }
         Dep { name: "db_sync", caps: [] }
         Dep { name: "db_broker", caps: [] }
-        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep] }
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process] }
         Dep { name: "ui_tokens", caps: [] }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui_kit", allow_ffi: true }

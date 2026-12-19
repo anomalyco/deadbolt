@@ -101,7 +101,8 @@ priv fn fo_hibp_fetch(
         if cache[i].0 == prefix { return cache[i].1.clone() }
     }
     let url: str = "https://api.pwnedpasswords.com/range/$prefix"
-    let resp = hc_get(url, FO_HIBP_MAX_BYTES, FO_HTTP_TIMEOUT_MS)?
+    let hdrs: Vec<(str, str)> = [("Add-Padding", "true")]
+    let resp = hc_get_with_headers(url, hdrs.view_of(), FO_HIBP_MAX_BYTES, FO_HTTP_TIMEOUT_MS)?
     if resp.status != 200u16 { fail .Net }
     let body: str = try { std.text.from_utf8_slice(resp.body.view_of())? } catch { _ => fail .Corrupt }
     cache.push((prefix.clone(), body.clone()))
@@ -181,6 +182,7 @@ pub fn fo_import_cli(
     let file_opt: Option<str> = Option.None
     let fmt_opt: Option<str> = Option.None
     let vault_opt: Option<str> = Option.None
+    let pw_env: Option<str> = Option.None
     let dry_run: bool = false
     let after_dd: bool = false
     let i: u64 = 0u64
@@ -192,6 +194,8 @@ pub fn fo_import_cli(
             fmt_opt = Option.Some { value: fo_take_once(args, mut i, fmt_opt is Option.Some { .. })? }
         } else if !after_dd && a == "--vault" {
             vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? }
+        } else if !after_dd && a == "--passphrase-env" {
+            pw_env = Option.Some { value: fo_take_once(args, mut i, pw_env is Option.Some { .. })? }
         } else if !after_dd && a == "--dry-run" {
             if dry_run { fail .Usage }
             dry_run = true
@@ -203,16 +207,35 @@ pub fn fo_import_cli(
         i += 1u64
     }
     let Option.Some { value: path } = file_opt else { fail .Usage }
+    let data: Vec<u8> = bt_read_file_bounded(path, db_vault.IC_MAX_BYTES)?
+    defer hx_wipe_vec_mut(mut data)
+    if db_vault.exp_is_backup_magic(data.view_of()) {
+        if fmt_opt is Option.Some { value: fv } && fv != "auto" && fv != "encrypted" { fail .Usage }
+        let Option.Some { value: pw } = fo_read_pw_env(pw_env)? else { fail .Usage }
+        let vault: str = fo_resolve_vault(vault_opt)?
+        let sess = fo_open_session(vault)?
+        defer la_wipe(mut sess)
+        let count: u64 = if dry_run {
+            let opened = try { db_vault.exp_open_backup(data.view_of(), pw)? } catch { e => fail la_map_export_err(e) }
+            let n: u64 = opened.len()
+            la_wipe_export_items(mut opened)
+            n
+        } else {
+            la_import_backup(sess, data.view_of(), pw)?
+        }
+        let dr: str = if dry_run { "true" } else { "false" }
+        hx_write_out("format: encrypted\ndry_run: $dr\nimported: $count\nskipped: 0\nwarnings: 0\n")?
+        return ()
+    }
+    if pw_env is Option.Some { .. } { fail .Usage }
     let fmt: db_vault.ImportFormat = match fmt_opt {
         Option.Some { value } => fo_parse_import_fmt(value)?,
         Option.None => db_vault.ImportFormat.Auto,
     }
-    let data: Vec<u8> = bt_read_file_bounded(path, db_vault.IC_MAX_BYTES)?
-    defer hx_wipe_vec_mut(mut data)
     let preview = try { db_vault.ic_import_bytes(data.view_of(), fmt)? } catch {
         e => {
-            if db_vault.ic_is_zip_magic(data.view_of()) {
-                std.sys.Stdio.eprintln("import: file is a .1pux ZIP archive; extract export.data first: unzip -p file.1pux export.data > export.json")
+            if e == db_vault.ImportErr.MalformedJson && db_vault.ic_is_zip_magic(data.view_of()) {
+                std.sys.Stdio.eprintln("import: corrupt .1pux archive or missing export.data")
             }
             fail la_map_import_err(e)
         }

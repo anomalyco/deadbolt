@@ -3,6 +3,7 @@
 namespace deadbolt_ui;
 
 struct DuiImport {
+    backup: bool = false,
     path: ui.TextField = ui.TextField {},
     focus: bool = false,
     digest: [u8; 32] = [0u8; 32],
@@ -11,6 +12,8 @@ struct DuiImport {
 }
 
 struct DuiSend {
+    offline_only: bool = true,
+    uploaded: bool = false,
     id: str = "",
     views: u32 = 1,
     ttl: u64 = 86400,
@@ -37,6 +40,8 @@ fn dui_import_change(mut s: AppState, change: ui.FieldChange) {
     let rev = s.incoming.path.rev
     let _ = s.incoming.path.apply_change(change)
     if s.incoming.path.rev != rev {
+        s.incoming.backup = false
+        s.form.password = DuiSecret {}
         s.incoming.count = 0
         s.incoming.preview = ""
         s.modal_error = ""
@@ -44,7 +49,8 @@ fn dui_import_change(mut s: AppState, change: ui.FieldChange) {
 }
 
 fn dui_can_import(s: AppState) -> bool {
-    !s.locked && !s.is_demo && s.session is .Some(_) && s.incoming.count > 0
+    !s.locked && !s.is_demo && s.session is .Some(_)
+        && (if s.incoming.backup { s.form.password.field.value.len() > 0 } else { s.incoming.count > 0 })
 }
 
 fn dui_request_import(mut s: AppState, commit: bool) {
@@ -73,7 +79,7 @@ priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.
             s.modal_error = match err {
                 .Empty => "This export is empty."
                 .TooLarge | .TooManyRows | .TooManyCols => "This export exceeds the import limits."
-                .MalformedJson | .MalformedCsv => "Choose a CSV file or extract export.data from a 1PUX archive."
+                .MalformedJson | .MalformedCsv => "Choose a valid CSV, 1PUX archive or Deadbolt backup."
             }
             return
         }
@@ -97,13 +103,18 @@ priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.
     s.incoming.preview = "Detected $name: $items ($skipped skipped)"
 }
 
-fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn dui_transfer_path(path: str) -> str needs { std.sys.Env } {
+    if path.starts_with("~/") { dui_setup_path("", path) } else { path.clone() }
+}
+
+fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .Import || (commit && !dui_can_import(s)) { return }
     s.incoming.preview = ""
     s.incoming.count = 0
     s.modal_error = ""
     let bytes = try {
-        std.bytes.Bytes.from_vec(deadbolt.bt_read_file_bounded(s.incoming.path.value, db_vault.IC_MAX_BYTES)?)
+        let path = dui_transfer_path(s.incoming.path.value)
+        std.bytes.Bytes.from_vec(deadbolt.bt_read_file_bounded(path, db_vault.IC_MAX_BYTES)?)
     } catch {
         err => {
             s.modal_error = if err == .NotFound { "File not found. Check the path." }
@@ -113,16 +124,35 @@ fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Fs, std.sys.Ra
     }
     defer bytes.zeroize()
     let data = bytes.view_of()
-    if !commit { dui_preview_import(mut s, data); return }
+    if !commit {
+        s.incoming.backup = db_vault.exp_is_backup_magic(data)
+        if s.incoming.backup {
+            s.incoming.digest = std.hash.blake3(data)
+            s.incoming.preview = "Encrypted Deadbolt backup"
+            if !s.is_demo && !s.locked { s.form.focus = .Some(.Password) }
+        } else { dui_preview_import(mut s, data) }
+        return
+    }
     if !db_crypto.ct_eq(s.incoming.digest, std.hash.blake3(data)) {
+        s.incoming.backup = false
+        s.form.password = DuiSecret {}
         s.modal_error = "The file changed. Preview it again before importing."
         return
     }
     let .Some(sess) = s.session else { return }
-    let (count, skipped) = try { deadbolt.la_import_csv(sess, data, .Auto, false)? } catch {
+    let (count, skipped) = try {
+        if s.incoming.backup { (deadbolt.la_import_backup(sess, data, s.form.password.field.value)?, 0u64) }
+        else { deadbolt.la_import_csv(sess, data, .Auto, false)? }
+    } catch {
         err => {
             // An interrupted write can have appended a subset of the rows.
             let _ = dui_refresh_real_items(mut s, .None)
+            if s.incoming.backup {
+                s.form.password = DuiSecret {}
+                s.form.focus = .Some(.Password)
+                s.incoming.preview = "Encrypted Deadbolt backup"
+                if err == .Auth { s.modal_error = "Check the backup passphrase."; return }
+            }
             let cause = deadbolt.la_err_text(err)
             s.modal_error = "$cause. Check the vault before retrying."
             return
@@ -130,7 +160,6 @@ fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Fs, std.sys.Ra
     }
     dui_clear_modal(mut s)
     s.section = .Items
-    s.trash = false
     s.selected_item = 0
     let items = dui_import_count(count)
     dui_push_activity(mut s, "Import", "Imported $items", true)
@@ -141,11 +170,14 @@ fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Fs, std.sys.Ra
 }
 
 fn dui_import_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    dui_dialog_title(p, mut v, "Import passwords", "Choose a CSV file or 1Password’s extracted export.data.")
+    dui_dialog_title(p, mut v, "Import passwords", "Supports 1Password (.1pux, .csv), Chrome, Bitwarden, generic CSV, and Deadbolt backups (.dbbk).")
     let row = v.col("file", .Fill, .Fixed(36.0), 0.0)
     dui_input(p, s, mut v, "path", "File path", s.incoming.path, dui_on_import)
     v.end(move row)
     if s.incoming.preview.len() > 0 { dui_banner(p, mut v, "result", s.incoming.preview, .Text) }
+    if s.incoming.backup && !s.is_demo && !s.locked {
+        dui_form_input(p, s, mut v, .Password, "Passphrase", "Backup passphrase")
+    }
     if s.locked {
         dui_lbl(p, mut v, "notice", "Create or unlock a vault to finish importing.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
     } else if s.is_demo {
@@ -157,7 +189,8 @@ fn dui_import_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("space", .Fill, .Fill)
     let path = s.incoming.path.value.len() != 0
     let ready = dui_can_import(s)
-    if path && !ready { v.key(.Enter, ui.slab.Mods {}, .PreviewImport) }
+    if path && !ready && !s.incoming.backup { v.key(.Enter, ui.slab.Mods {}, .PreviewImport) }
+    if ready && s.incoming.backup { v.key(.Enter, ui.slab.Mods {}, .ConfirmImport) }
     dui_btn(p, s, mut v, "preview", "Preview", .Fixed(88.0), 32.0,
         if !path { .Inactive } else if ready { .Secondary } else { .Primary }, .PreviewImport)
     if !s.is_demo && !s.locked {
@@ -183,8 +216,23 @@ priv fn dui_send_field(d: ItemDetailView) -> u64 {
 
 fn dui_can_send(s: AppState) -> bool {
     let .Some(d) = s.detail else { return false }
-    !s.locked && !s.trash && !d.has_conflict && d.template != "Passkey" && s.selected_item < s.items.len()
+    !s.locked && s.section == .Items && !d.has_conflict && d.template != "Passkey" && s.selected_item < s.items.len()
         && s.items[s.selected_item].id == d.id && (d.notes.len() > 0 || dui_send_field(d) < d.fields.len())
+}
+
+fn dui_toggle_offline(mut s: AppState) {
+    if s.modal != .Send || s.send.link.len() > 0 { return }
+    s.send.offline_only = !s.send.offline_only
+    s.modal_error = ""
+    if s.send.offline_only { s.form.password = DuiSecret {} }
+}
+
+fn dui_request_send(mut s: AppState) {
+    if s.modal != .Send || s.send.link.len() > 0 || !dui_can_send(s) { return }
+    if !s.send.offline_only && !s.is_demo {
+        if s.settings.relay_url.len() == 0 { s.modal_error = "Set a relay URL in Settings or use an offline link."; return }
+        dui_start_job(mut s, .Send, "Uploading…")
+    } else { s.pending_ops.push(.CreateSend) }
 }
 
 fn dui_exec_send(mut s: AppState) needs { std.sys.Random, std.sys.Clock } {
@@ -198,18 +246,27 @@ fn dui_exec_send(mut s: AppState) needs { std.sys.Random, std.sys.Clock } {
     } catch {
         e => { s.modal_error = deadbolt.la_err_text(e); return }
     }
-    // The last 44 ASCII bytes are '#' and the 32-byte base64url key.
-    let split = link.len() - 44
+    dui_send_result(mut s, move link, move envelope, false)
+}
+
+fn dui_send_result(mut s: AppState, move link: str, move envelope: str, uploaded: bool) {
+    s.form.password = DuiSecret {}
+    let split = link.len()
+    while split > 0 && link.byte(split - 1) != 35 { split -= 1 }
+    if split == 0 { s.modal_error = "Missing link key."; return }
+    split -= 1
+    s.send.uploaded = uploaded
     s.send.base = dui_slice_str(link, 0, split)
     s.send.fragment = dui_slice_str(link, split, link.len())
     s.send.link = move link
     s.send.envelope = move envelope
     s.modal_error = ""
-    dui_push_activity(mut s, "Send", "Created an offline link", true)
+    dui_push_activity(mut s, "Send", if uploaded { "Uploaded encrypted Send" } else { "Created an offline link" }, true)
 }
 
 fn dui_copy_send(mut s: AppState, envelope: bool) {
     if s.modal != .Send || s.send.link.len() == 0 { return }
+    if envelope && s.send.uploaded { return }
     let text = if envelope { s.send.envelope.clone() } else { s.send.link.clone() }
     if !dui_queue_copy(mut s, move text, true) { s.modal_error = s.status_toast.clone() }
 }
@@ -254,15 +311,31 @@ fn dui_send_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     if created {
         let link = v.col("link", .Fill, .Hug, 4.0)
         v.style(ui.slab.Style { fill_color: .Some(p.input), radius: 7.0, pad: ui.slab.Insets.all(12.0) })
-        dui_lbl(p, mut v, "base", s.send.base, .Fill, 16.0, 11.5, DUI_MONO, .Text)
+        let address = v.scroll("address", .Fill, if s.send.base.len() > 200 { .Fixed(72.0) } else { .Hug }, 0.0)
+        v.style(ui.slab.Style { clip_children: true })
+        v.text_box("base", s.send.base, .Fill, .Hug, ui.slab.Font.sized(11.5, DUI_MONO))
+        v.style(dui_label_style(p, .Text))
+        v.end(move address)
         if s.send.hidden { dui_lbl(p, mut v, "key", DUI_MASK, .Fill, 16.0, 11.5, DUI_MONO, .Quiet) }
         else { dui_lbl(p, mut v, "key", s.send.fragment, .Fill, 16.0, 11.5, DUI_MONO, .Link) }
         v.end(move link)
-    } else { dui_send_options(p, s, mut v) }
+    } else {
+        dui_send_options(p, s, mut v)
+        if !s.send.offline_only && !s.is_demo {
+            dui_form_input(p, s, mut v, .Password, "Passphrase", "Optional")
+        }
+        dui_checkbox(p, s, mut v, "offline", "Offline link only", s.send.offline_only, .ToggleOffline)
+    }
     let note = v.col("explanation", .Fill, .Hug, 3.0)
-    dui_lbl(p, mut v, "fragment", "The key stays in the URL fragment. The server never sees it.", .Fill, 17.0, 12.0, DUI_BODY, .Quiet)
-    dui_lbl(p, mut v, "offline", "Offline only. Share the encrypted payload separately.", .Fill, 17.0, 12.0, DUI_BODY, .Quiet)
-    dui_lbl(p, mut v, "limits", "A delivery service must enforce these limits.", .Fill, 17.0, 12.0, DUI_BODY, .Quiet)
+    if s.send.uploaded {
+        dui_lbl(p, mut v, "uploaded", "Uploaded · key stays in URL fragment", .Fill, 18.0, 13.0, DUI_MEDIUM, .Ok)
+    } else if s.is_demo || s.send.offline_only {
+        let hint = if s.is_demo { "Demo links are always offline." } else { "Share the encrypted payload separately." }
+        dui_lbl(p, mut v, "offline", hint, .Fill, 17.0, 12.0, DUI_BODY, .Quiet)
+        dui_lbl(p, mut v, "limits", "A delivery service must enforce these limits.", .Fill, 17.0, 12.0, DUI_BODY, .Quiet)
+    } else {
+        dui_lbl(p, mut v, "fragment", "The key stays in the URL fragment. The server never sees it.", .Fill, 17.0, 12.0, DUI_BODY, .Quiet)
+    }
     v.end(move note)
     dui_dialog_error(p, s, mut v)
     let footer = v.aligned("footer", .Fill, .Fixed(32.0), 8.0, .Center)
@@ -272,10 +345,12 @@ fn dui_send_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     }
     v.spacer("space", .Fill, .Fill)
     if created {
-        dui_btn(p, s, mut v, "payload", "Copy payload", .Fixed(116.0), 32.0, .Secondary, .CopySend { envelope: true })
+        if !s.send.uploaded {
+            dui_btn(p, s, mut v, "payload", "Copy payload", .Fixed(116.0), 32.0, .Secondary, .CopySend { envelope: true })
+        }
         dui_btn(p, s, mut v, "copy", "Copy link", .Fixed(104.0), 32.0, .Primary, .CopySend { envelope: false })
     } else {
-        dui_btn(p, s, mut v, "create", "Create link", .Fixed(112.0), 32.0, if ready { .Primary } else { .Inactive }, .CreateSend)
+        dui_btn(p, s, mut v, "create", if s.live == .Send { "Uploading…" } else { "Create link" }, .Fixed(112.0), 32.0, if ready && s.live == .None { .Primary } else { .Inactive }, .CreateSend)
     }
     v.end(move footer)
 }

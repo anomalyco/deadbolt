@@ -31,7 +31,7 @@ fn dui_pref_rule(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str) {
 }
 
 fn dui_pref(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, title: str) -> ui.slab.Group {
-    let row = v.aligned(key, .Fill, .Fixed(44.0), 16.0, .Center)
+    let row = v.aligned(key, .Fill, .Fixed(40.0), 16.0, .Center)
     // Allow the outside hairline to extend half a point past the text.
     v.pad(ui.slab.Insets { right: 13.5, ..ui.slab.Insets.xy(14.0, 0.0) })
     dui_lbl(p, mut v, "title", title, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
@@ -122,8 +122,9 @@ fn dui_pref_vault(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move bar)
     v.end(move appearance)
     dui_pref_rule(p, mut v, "import_rule")
-    let import_row = dui_pref(p, mut v, "import", "1Password or CSV")
+    let import_row = dui_pref(p, mut v, "import", "Import & Export")
     dui_btn(p, s, mut v, "open", "Import…", .Fixed(80.0), 28.0, .Secondary, .OpenModal { modal: .Import })
+    dui_btn(p, s, mut v, "export", "Export…", .Fixed(80.0), 28.0, .Secondary, .OpenModal { modal: .Export })
     v.end(move import_row)
     dui_pref_end(mut v, move group)
 }
@@ -164,7 +165,16 @@ fn dui_time_options(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, lock: 
 }
 
 fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let group = dui_pref_group(p, mut v, "locking", "Locking")
+    let group = dui_pref_group(p, mut v, "locking", "Security")
+    if s.touch.available && !s.is_demo {
+        dui_pref_toggle(p, mut v, "touch", "Touch ID", s.touch.enrolled, .ToggleTouchID)
+    } else {
+        let touch = dui_pref(p, mut v, "touch", "Touch ID")
+        dui_lbl(p, mut v, "state", if s.is_demo { "Unavailable in demo" } else { s.touch.status },
+            .Hug, 20.0, 12.0, DUI_BODY, .Quiet)
+        v.end(move touch)
+    }
+    dui_pref_rule(p, mut v, "touch_rule")
     let auto = dui_pref(p, mut v, "timer", "Auto-lock")
     dui_select(p, s, mut v, dui_lock_label(s.settings.auto_lock_mins), .AutoLock)
     v.end(move auto)
@@ -173,10 +183,12 @@ fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_pref_toggle(p, mut v, "sleep", "Lock on sleep", s.settings.lock_on_sleep, .ToggleSleep)
     dui_pref_rule(p, mut v, "sleep_rule")
     dui_pref_toggle(p, mut v, "screen", "Lock on screen lock", s.settings.lock_on_screen_lock, .ToggleScreenLock)
-    let note = v.col("note", .Fill, .Fixed(24.0), 0.0)
-    v.pad(ui.slab.Insets.xy(14.0, 0.0))
-    dui_lbl(p, mut v, "about", "Sleep and screen lock detection is unavailable in this build.", .Fill, 14.0, 11.5, DUI_FACT, .Quiet)
-    v.end(move note)
+    if s.watcher_failed {
+        let note = v.col("note", .Fill, .Fixed(24.0), 0.0)
+        v.pad(ui.slab.Insets.xy(14.0, 0.0))
+        dui_lbl(p, mut v, "about", "Sleep and screen lock detection is unavailable.", .Fill, 14.0, 11.5, DUI_FACT, .Quiet)
+        v.end(move note)
+    }
     dui_pref_rule(p, mut v, "screen_rule")
     let lock = dui_pref(p, mut v, "lock", "⌘L")
     dui_btn(p, s, mut v, "now", "Lock vault", .Fixed(96.0), 28.0, .Secondary, .Lock)

@@ -28,7 +28,6 @@ priv fn dui_search_key() -> ui.Id {
 priv fn dui_queue_select_item(mut s: AppState, idx: u64) {
     if idx >= s.items.len() { return () }
     s.copied = .None
-    s.trash = false
     s.selected_item = idx
     s.follow_selection = true
     s.deletion = .None
@@ -44,10 +43,12 @@ fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
     s.revoke_idx = .None
     s.picker = .None
     s.deletion = .None
+    dui_clear_trash_selection(mut s)
     if close_menu { s.vault_menu_open = false }
 }
 
 fn dui_clear_modal(mut s: AppState) {
+    dui_clear_form(mut s)
     dui_clear_transfer(mut s)
     dui_clear_item_form(mut s)
     s.pair_preview = ""
@@ -60,7 +61,8 @@ fn dui_escape(mut s: AppState) {
     if s.picker != .None { s.picker = .None }
     else if s.modal != .None { dui_clear_modal(mut s) }
     else if s.vault_menu_open { s.vault_menu_open = false }
-    else if s.trash { s.trash = false }
+    else if s.erase != .None { s.erase = .None }
+    else if s.trash_selection is .Some(_) { dui_clear_trash_selection(mut s) }
     else if s.revoke_idx is .Some(_) { s.revoke_idx = .None }
     else if s.deletion is .Some(_) { s.deletion = .None }
     else if s.section == .Items && s.search_field.value.len() > 0 {
@@ -106,25 +108,68 @@ impl ui.slab.App<Msg> for AppState {
         // A timeout can lock the vault between the host poll and dispatch.
         // Ignore any controls from the previous presentation.
         let welcome = s.locked && s.load_failed && s.vaults.len() == 0
-        let preview = welcome && (msg is .OpenModal { modal: .Import }
-            || (s.modal == .Import && msg is .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal))
-        if s.locked && !preview && !(msg is .Guide(_) | .PwChanged(_) | .SkChanged(_) | .Unlock | .Lock | .Quit | .WindowBlur) {
+        let priority = msg is .Lock | .Quit | .WindowBlur
+        if s.live != .None && !priority && !(msg is .CopyPairing) { return .None }
+        if s.modal == .Recovery && !priority && !(msg is .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey | .RevealRecovery) {
             return .None
         }
-        if !s.locked && msg is .Guide(_) | .PwChanged(_) | .SkChanged(_) | .Unlock { return .None }
-        // A typed commit consumes the bound draft at the next I/O boundary.
+        let setup = welcome && match msg {
+            .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice
+            .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged { .. }
+                | .CreateVault | .JoinDevice | .CopyRecovery | .CopyRecoveryKey | .SavedRecovery
+                | .OpenVault | .RevealRecovery => s.modal != .None
+            _ => false
+        }
+        if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock) {
+            return .None
+        }
+        if !s.locked && msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock { return .None }
+        // A single dispatch owns the form, selection and destination until I/O.
         for op in s.pending_ops {
-            if op is .SaveTemplate && !(msg is .Lock | .Quit | .WindowBlur) { return .None }
+            let exclusive = match op {
+                .SaveItem | .CreateVault | .OpenVault | .Export | .Import(_) | .Trash { .. }
+                    | .Unlock { .. } | .CreateSend => true
+                _ => false
+            }
+            if !priority && exclusive { return .None }
         }
         // The surrounding vault remains visible during editing. A stray
         // click cannot change the item that owns the optimistic revision.
-        if dui_editing(s) && msg is .SelectSection(_) | .SelectItem(_) | .ToggleTrash | .ToggleVaultMenu
+        if dui_editing(s) && msg is .SelectSection(_) | .SelectItem(_) | .ToggleVaultMenu
             | .FocusSearch | .SearchChanged(_) | .PickVault(_) | .OpenModal(_) | .OpenEditItem | .FilterTag(_) {
             s.modal_error = "Save or cancel this item first."
             return .None
         }
         match msg {
-            .Guide { page } => { s.guide = page }
+            .FormChanged { field, change } => dui_form_changed(mut s, field, change)
+            .CreateVault => dui_start_setup(mut s, false)
+            .JoinDevice => dui_start_setup(mut s, true)
+            .CopyRecovery => dui_copy_recovery(mut s, false)
+            .CopyRecoveryKey => dui_copy_recovery(mut s, true)
+            .SavedRecovery => {
+                if s.modal == .Recovery && !s.form.hidden { s.form.saved = !s.form.saved }
+            }
+            .RevealRecovery => { if s.modal == .Recovery { s.form.hidden = false } }
+            .OpenVault => dui_request_open(mut s)
+            .ExportMode { csv } => dui_export_mode(mut s, csv)
+            .Export => dui_request_export(mut s)
+            .ToggleOffline => dui_toggle_offline(mut s)
+            .CheckBreaches => dui_check_breaches(mut s)
+            .SelectBreach { idx } => dui_select_breach(mut s, idx)
+            .SyncNow => dui_sync_now(mut s)
+            .Listen => dui_listen(mut s)
+            .CopyPairing => dui_copy_pairing(mut s)
+            .ToggleTouchID => dui_request_touch(mut s)
+            .TouchUnlock => dui_request_touch_unlock(mut s)
+            .EnableTouchID => {
+                if s.modal == .TouchID && !s.is_demo && s.touch.available && dui_credentials_ready(s) {
+                    dui_start_job(mut s, .EnableTouch, "Enabling Touch ID…")
+                }
+            }
+            .AddField => dui_add_field(mut s)
+            .ExtraChanged { idx, label, change } => dui_extra_change(mut s, idx, label, change)
+            .ToggleSecret { idx } => dui_toggle_secret(mut s, idx)
+            .RemoveField { idx } => dui_remove_field(mut s, idx)
             .FilterTag { idx } => {
                 if s.selected_item < s.items.len() && idx < s.items[s.selected_item].tags.len() {
                     s.search_field.set(s.items[s.selected_item].tags[idx])
@@ -162,7 +207,9 @@ impl ui.slab.App<Msg> for AppState {
                     if dui_queue_copy(mut s, move text, true) { s.copied = .Some(idx) }
                 }
             }
-            .ToggleTrash => dui_trash(mut s)
+            .SelectTrash { idx } => dui_select_trash(mut s, idx)
+            .AskErase { all } => dui_arm_erase(mut s, all)
+            .ConfirmErase => dui_confirm_erase(mut s)
             .Restore { idx } => dui_restore(mut s, idx)
             .VaultNameChanged { change } => { let _ = s.name_field.apply_change(change) }
             .RenameVault => dui_rename_demo(mut s)
@@ -214,15 +261,12 @@ impl ui.slab.App<Msg> for AppState {
                     s.send.ttl = secs
                 }
             }
-            .CreateSend => {
-                if s.modal == .Send && s.send.link.len() == 0 { s.pending_ops.push(.CreateSend) }
-            }
+            .CreateSend => dui_request_send(mut s)
             .CopySend { envelope } => dui_copy_send(mut s, envelope)
             .Explain { text } => dui_explain(mut s, text)
             Msg.SelectSection { section } => {
                 if section != s.section { dui_hide_all_secrets(mut s) }
                 dui_clear_overlays(mut s, true)
-                s.trash = false
                 s.section = section
                 if section == .Health { dui_request_health(mut s) }
             }
@@ -301,6 +345,7 @@ impl ui.slab.App<Msg> for AppState {
             Msg.Lock => dui_lock_state(mut s),
             .WindowBlur => {
                 if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = true }
+                if s.modal is .Recovery | .AddDevice { s.form.hidden = true }
                 dui_hide_all_secrets(mut s)
                 s.pending_caret = .None
                 dui_clear_overlays(mut s, false)
@@ -311,8 +356,7 @@ impl ui.slab.App<Msg> for AppState {
             }
             Msg.FocusSearch => {
                 if s.locked { return .None }
-                s.focus_search = s.section != .Items || s.vault_menu_open || s.trash
-                s.trash = false
+                s.focus_search = s.section != .Items || s.vault_menu_open
                 s.section = .Items
                 dui_clear_overlays(mut s, true)
                 return .One(.Focus(dui_search_key()))
@@ -336,7 +380,8 @@ impl ui.slab.App<Msg> for AppState {
                 }
             }
             Msg.OpenModal { modal } => {
-                if s.locked && !preview { return .None }
+                if s.locked && !setup { return .None }
+                if modal is .Recovery | .TouchID || s.modal != .None { return .None }
                 if modal == .Send && !dui_can_send(s) { return .None }
                 dui_clear_transfer(mut s)
                 dui_hide_all_secrets(mut s)
@@ -346,12 +391,11 @@ impl ui.slab.App<Msg> for AppState {
                 s.modal_error = ""
                 if modal == .NewItem {
                     s.section = .Items
-                    s.trash = false
                     dui_clear_item_form(mut s)
                     s.focus_title = true
                 }
                 s.modal = modal
-                if modal == .Send && s.detail is .Some(d) { s.send.id = d.id.clone() }
+                dui_begin_form(mut s, modal)
                 if modal == .Import { s.incoming.focus = true }
                 if modal == .AddDevice {
                     s.pair_tab_code = !s.is_demo
@@ -359,7 +403,7 @@ impl ui.slab.App<Msg> for AppState {
                 }
             }
             Msg.OpenEditItem => {
-                if !s.locked && s.detail is .Some(_) {
+                if !s.locked && s.detail is .Some(_) && s.modal == .None {
                     dui_clear_overlays(mut s, false)
                     dui_hide_all_secrets(mut s)
                     dui_open_edit_item(mut s)
@@ -461,7 +505,8 @@ pub fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
 
 priv fn dui_run(
     args: Vec<str>,
-) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc } {
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc,
+    std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.Sleep, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, DuiPairBridge } {
     let (vault_dir, demo) = match dui_parse_args(args) {
         .Ok(parsed) => parsed,
         .Err(msg) => {
@@ -477,46 +522,88 @@ priv fn dui_run(
         ui.SurfaceMode.Standard { min_w_pt: DUI_MIN_W, min_h_pt: DUI_MIN_H, unified_toolbar: true },
     )
     if !sh.is_open() { return 1u8 }
-    defer sh.close()
     dui_load_fonts(mut sh)
     let w = ui.slab.Window.open<Msg>(DUI_SLAB_CAP, DUI_WIN_W.to_f32(), DUI_WIN_H.to_f32())
     let empty_ev = ui.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let ev: buf<ui.HostEvent> = std.buf.filled<ui.HostEvent>(32u64, empty_ev)
     let text = ui.slab.OutlineText {}
-    let open = true
-    while open {
-        if dui_drain_pending(mut app) { w.invalidate() }
-        let now = std.sys.Clock.now()
-        if dui_idle_lock(mut app, now) { w.invalidate() }
-        if dui_update_totp(mut app, deadbolt.hx_now_secs()) { w.invalidate() }
-        if dui_sync_clip(mut app, sh, now) { w.invalidate() }
-        if dui_expire_toast(mut app, now) { w.invalidate() }
-        sh.core.theme = dui_theme(app.is_light)
-        dui_prepare_frame(mut w, mut app)
-        if w.wants_frame() {
-            let kind = w.step_host(app, mut sh)
-            if !(kind is .Idle) {
-                dui_after_layout(mut w, mut app)
-                let _ = sh.present(mut w, kind, w.wants_frame())
+    let watcher: Option<deadbolt.EncLockWatcher> = .None
+    let input = std.sync.Channel.new<DuiWork>(1)
+    let output = std.sync.Channel.new<DuiReply>(1)
+    // getenv is process-global. Forward only the two host paths the worker
+    // needs; the pairing prompt supplies its credentials for one call.
+    DuiPairBridge.configure(deadbolt.vr_default_path() ?? "", std.sys.Env.var("DEADBOLT_ENCLAVE") ?? "")
+    scope {
+        let worker = fork { dui_worker(input, output) }
+        let open = true
+        let busy = false
+        let discard = false
+        while open {
+            if dui_watch_lock(mut watcher, mut app) { w.invalidate() }
+            if dui_drain_pending(mut app) { w.invalidate() }
+            if dui_touch_status(mut app) { w.invalidate() }
+            if busy {
+                if app.live == .None { discard = true }
+                if !discard && dui_poll_invitation(mut app) { w.invalidate() }
+                if output.try_recv() is .Ok(reply) {
+                    if discard { dui_drop_session(move reply.session) }
+                    else { dui_apply_reply(mut app, move reply) }
+                    busy = false
+                    discard = false
+                    w.invalidate()
+                }
+            }
+            if !busy && app.live != .None {
+                if dui_take_work(mut app) is .Some(req) {
+                    let _ = input.send(move req)
+                    busy = true
+                }
+                w.invalidate()
+            }
+            let now = std.sys.Clock.now()
+            if dui_idle_lock(mut app, now) { w.invalidate() }
+            if dui_update_totp(mut app, deadbolt.hx_now_secs()) { w.invalidate() }
+            if dui_sync_clip(mut app, sh, now) { w.invalidate() }
+            if dui_expire_toast(mut app, now) { w.invalidate() }
+            sh.core.theme = dui_theme(app.is_light)
+            dui_prepare_frame(mut w, mut app)
+            if w.wants_frame() {
+                let kind = w.step_host(app, mut sh)
+                if !(kind is .Idle) {
+                    dui_after_layout(mut w, mut app)
+                    let _ = sh.present(mut w, kind, w.wants_frame())
+                }
+            }
+            let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
+            if watcher is .Some(_) { wait_ms = std.num.min<u64>(wait_ms, 250) }
+            if busy { wait_ms = std.num.min<u64>(wait_ms, 50) }
+            let into = std.buf.slice_mut<ui.HostEvent>(mut ev, 0, 32)
+            let count = sh.poll_window(wait_ms, mut into, mut w, text)
+            // Enforce the deadline before accepting a late input after a long wait.
+            let input_ns = std.sys.Clock.now()
+            if dui_watch_lock(mut watcher, mut app) { w.invalidate() }
+            if dui_idle_lock(mut app, input_ns) { w.invalidate() }
+            for i in 0..count {
+                // Lock and a new unlock request can share a single input batch.
+                if busy && app.live == .None { discard = true }
+                dui_record_activity(mut app, into[i].kind, input_ns)
+                if !dui_route_event(sh, into[i], mut w, mut app) {
+                    open = false
+                    break
+                }
             }
         }
-        let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
-        let into = std.buf.slice_mut<ui.HostEvent>(mut ev, 0, 32)
-        let count = sh.poll_window(wait_ms, mut into, mut w, text)
-        // Enforce the deadline before accepting a late input after a long wait.
-        let input_ns = std.sys.Clock.now()
-        if dui_idle_lock(mut app, input_ns) { w.invalidate() }
-        for i in 0..count {
-            dui_record_activity(mut app, into[i].kind, input_ns)
-            if !dui_route_event(sh, into[i], mut w, mut app) {
-                open = false
-                break
-            }
-        }
+        if app.settings_dirty { dui_persist_settings(mut app) }
+        dui_stop_watcher(mut watcher)
+        dui_lock_state(mut app)
+        let _ = dui_sync_clip(mut app, sh, std.sys.Clock.now())
+        // A pending network call can take seconds. Retire the window first.
+        sh.close()
+        input.close()
+        let _ = std.tasks.Task.join(move worker)
     }
-    if app.settings_dirty { dui_persist_settings(mut app) }
-    dui_lock_state(mut app)
-    let _ = dui_sync_clip(mut app, sh, std.sys.Clock.now())
+    input.release()
+    output.close_drain(|move reply: DuiReply| { dui_drop_session(move reply.session) })
     0u8
 }
 
@@ -527,6 +614,14 @@ pub fn main() -> u8 {
         std.sys.SystemFs,
         std.sys.SystemRandom,
         std.sys.SystemClock,
+        std.sys.SystemNet,
+        std.sys.SystemSleep,
+        std.sys.SystemDns,
+        std.sys.SystemTlsRoots,
+        std.sys.SystemProcess,
+        std.sys.ProcSys,
+        std.tasks.BlockingTasks,
+        DuiPairMemory,
         ui.WindowHost,
         std.os.Libc,
     } {

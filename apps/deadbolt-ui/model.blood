@@ -3,16 +3,16 @@
 namespace deadbolt_ui;
 
 priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
-pub const DUI_NO_VAULT_HINT: str = "No vault configured. Run 'deadbolt init' or launch with --demo."
+pub const DUI_NO_VAULT_HINT: str = "Create a vault or join from another device."
 pub const DUI_MAX_ACTIVITY: u64 = 100u64
 
 priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 @derive(Copy, Eq, Show)
-pub enum Section { Items, Devices, Activity, Health, Settings }
+pub enum Section { Items, Devices, Activity, Health, Trash, Settings }
 
 @derive(Copy, Eq, Show)
-pub enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send }
+pub enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, Recovery, Export, TouchID }
 
 @derive(Copy, Eq, Show)
 pub enum DuiVaultMode { Demo, Ready, Failed }
@@ -61,20 +61,18 @@ pub enum PendingOp {
     Unlock { vault_dir: str, password: str, secret_key_hex: str },
     PickVault { name: str, path: str, in_registry: bool },
     SelectItem { id_hex: str },
-    SaveNewItem { title: str, username: str, password: str, url: str, notes: str, template: str },
-    SaveEditItem { id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str },
-    DeleteItem { id_hex: str },
+    SaveItem,
+    Trash { action: DuiTrashAction, id: str },
+    CreateVault,
+    OpenVault,
+    Export,
     GeneratePassword { phrase: bool },
     Health,
     Import { commit: bool },
     CreateSend,
-    SaveTemplate,
     PairPreview,
     RevokeDevice { id_hex: str },
 }
-
-@derive(Eq, Copy)
-enum DuiGuide { None, Create, Join }
 
 @derive(Eq, Copy)
 enum DuiPicker { None, Type, SignIn, AutoLock, Clear, Leave }
@@ -84,6 +82,7 @@ enum DuiPicker { None, Type, SignIn, AutoLock, Clear, Leave }
 struct DuiDraft {
     type_index: u64 = 0,
     typed: Vec<DuiTyped> = [],
+    extra_fields: Vec<DuiExtra> = [], next_extra: u64 = 0, focus_extra: bool = false,
     otp: ui.TextField = ui.TextField {},
     mask: ui.TextField = ui.TextField {},
     tags: ui.TextField = ui.TextField {}, chips: Vec<str> = [],
@@ -94,10 +93,31 @@ struct DuiDraft {
 }
 
 struct DuiDeletion { id: str, question: str }
-struct DuiDeleted { item: ItemRow, detail: ItemDetailView }
 
 pub enum Msg {
-    Guide { page: DuiGuide },
+    FormChanged { field: DuiInput, change: ui.FieldChange },
+    CreateVault,
+    JoinDevice,
+    CopyRecovery,
+    CopyRecoveryKey,
+    SavedRecovery,
+    RevealRecovery,
+    OpenVault,
+    ExportMode { csv: bool },
+    Export,
+    ToggleOffline,
+    CheckBreaches,
+    SelectBreach { idx: u64 },
+    SyncNow,
+    Listen,
+    CopyPairing,
+    TouchUnlock,
+    ToggleTouchID,
+    EnableTouchID,
+    AddField,
+    ExtraChanged { idx: u64, label: bool, change: ui.FieldChange },
+    ToggleSecret { idx: u64 },
+    RemoveField { idx: u64 },
     ToggleFavorite,
     FilterTag { idx: u64 },
     RemoveTag { idx: u64 },
@@ -113,7 +133,9 @@ pub enum Msg {
     NewTagsChanged { change: ui.FieldChange },
     NewNotesChanged { change: ui.FieldChange },
     CopyNotes,
-    ToggleTrash,
+    SelectTrash { idx: u64 },
+    AskErase { all: bool },
+    ConfirmErase,
     Restore { idx: u64 },
     VaultNameChanged { change: ui.FieldChange },
     RenameVault,
@@ -177,7 +199,11 @@ pub enum Msg {
 }
 
 pub struct AppState {
-    guide: DuiGuide = .None,
+    form: DuiForm = DuiForm {},
+    live: DuiJob = .None,
+    touch: DuiTouch = DuiTouch {},
+    watcher_failed: bool = false,
+    breaches: Vec<DuiExposure> = [],
     picker: DuiPicker = .None,
     shown_picker: DuiPicker = .None,
     draft: DuiDraft = DuiDraft {},
@@ -194,7 +220,11 @@ pub struct AppState {
     health_start: u64 = 0,
     incoming: DuiImport = DuiImport {},
     send: DuiSend = DuiSend {},
-    trash: bool = false, deleted: Vec<DuiDeleted> = [],
+    trash_items: Vec<ItemRow> = [],
+    trash_details: Vec<ItemDetailView> = [],
+    trash_selection: Option<u64> = .None,
+    trash_start: u64 = 0,
+    erase: DuiErase = .None,
     copied: Option<u64> = .None,
     copy_notice: str = "Copied, clears in 0:30", copy_fraction: f32 = 1.0, copy_secs: u64 = 30,
     deletion: Option<DuiDeletion> = .None,
