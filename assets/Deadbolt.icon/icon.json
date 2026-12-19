@@ -1,8 +1,8 @@
 {
   "fill": {
     "linear-gradient": [
-      "srgb:0.1686,0.1725,0.1922,1.0000",
-      "srgb:0.0431,0.0471,0.0549,1.0000"
+      "srgb:0.5608,0.0784,0.1255,1.0000",
+      "srgb:0.1451,0.0157,0.0275,1.0000"
     ],
     "orientation": {
       "start": {
@@ -30,7 +30,7 @@
       },
       "translucency": {
         "enabled": true,
-        "value": 0.25
+        "value": 0.22
       },
       "specular": true,
       "lighting": "combined"

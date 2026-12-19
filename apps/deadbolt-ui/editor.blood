@@ -321,6 +321,7 @@ fn dui_item_form(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: f3
             v.key(.Char { ch: 'g' }, ui.slab.Mods { cmd: true }, .GeneratePassword { phrase: false })
             v.key(.Char { ch: 'g' }, ui.slab.Mods { cmd: true, shift: true }, .GeneratePassword { phrase: true })
         }
+        v.key(.Char { ch: 's' }, ui.slab.Mods { cmd: true }, if edit { .SaveEditItem } else { .SaveNewItem })
         v.key(.Enter, ui.slab.Mods {}, if edit { .SaveEditItem } else { .SaveNewItem })
         dui_editor_title(p, s, mut v)
         if s.modal_error.len() > 0 {

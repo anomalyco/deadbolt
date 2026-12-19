@@ -89,7 +89,12 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         fill_color: .Some(p.rail), clip_children: true,
         pad: ui.slab.Insets { top: 48.0, ..ui.slab.Insets.all(8.0) },
     })
-    v.key(.Char { ch: 'q' }, ui.slab.Mods { cmd: true }, .Quit)
+    if !(welcome && s.modal != .None) {
+        let cmd = ui.slab.Mods { cmd: true }
+        v.key(.Char { ch: 'q' }, cmd, .Quit)
+        v.key(.Char { ch: 'w' }, cmd, .Quit)
+        if !welcome { v.key(.Escape, ui.slab.Mods {}, .Escape) }
+    }
     let page = v.col("canvas", .Fill, .Fill, 0.0)
     v.style(dui_canvas_style(p))
     v.spacer("top", .Fill, .Fill)
@@ -148,9 +153,11 @@ fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
 }
 
 fn dui_global_keys(mut v: ui.slab.View<Msg>) {
+    let cmd = ui.slab.Mods { cmd: true }
     v.key(.Escape, ui.slab.Mods {}, .Escape)
-    v.key(.Char { ch: 'l' }, ui.slab.Mods { cmd: true }, .Lock)
-    v.key(.Char { ch: 'q' }, ui.slab.Mods { cmd: true }, .Quit)
+    v.key(.Char { ch: 'l' }, cmd, .Lock)
+    v.key(.Char { ch: 'q' }, cmd, .Quit)
+    v.key(.Char { ch: 'w' }, cmd, .Quit)
 }
 
 fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
@@ -250,6 +257,8 @@ fn dui_shell_keys(s: AppState, mut v: ui.slab.View<Msg>) {
     let cmd = ui.slab.Mods { cmd: true }
     if dui_editing(s) { return }
     v.key(.Char { ch: 'k' }, cmd, .FocusSearch)
+    v.key(.Char { ch: 'f' }, cmd, .FocusSearch)
+    v.key(.Char { ch: ',' }, cmd, .SelectSection { section: .Settings })
     v.key(.Char { ch: 'n' }, cmd, .OpenModal { modal: .NewItem })
     if s.approval is .Some(_) { v.key(.Char { ch: 'p' }, cmd, .OpenModal { modal: .Approval }) }
     if s.section == .Items && s.detail is .Some(_) { v.key(.Char { ch: 'e' }, cmd, .OpenEditItem) }

@@ -58,6 +58,10 @@ fn dui_clear_modal(mut s: AppState) {
 }
 
 fn dui_escape(mut s: AppState) {
+    if s.locked && s.modal == .None {
+        if !s.load_failed && s.unlock_error.len() > 0 { s.unlock_error = "" }
+        return
+    }
     if s.picker != .None { s.picker = .None }
     else if s.modal != .None { dui_clear_modal(mut s) }
     else if s.vault_menu_open { s.vault_menu_open = false }
@@ -120,7 +124,7 @@ impl ui.slab.App<Msg> for AppState {
                 | .OpenVault | .RevealRecovery => s.modal != .None
             _ => false
         }
-        if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock) {
+        if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .Escape) {
             return .None
         }
         if !s.locked && msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock { return .None }
