@@ -82,7 +82,7 @@ priv fn dui_seal_template(boot: deadbolt.Bootstrap, overview: db_vault.ItemOverv
 }
 
 priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
-    -> str needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { deadbolt.CliError } {
+    -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     let sh = deadbolt.vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
     let device = u.bootstrap.device_id
@@ -139,7 +139,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     deadbolt.hx_encode(item_id)
 }
 
-fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Time } {
+fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !dui_editing(s) || !dui_specialized(s) || dui_missing_field(s) { return }
     let .Some(sess) = s.session else { return }
     let result: Result<str, str> = try { .Ok(dui_store_template(s, sess)?) }

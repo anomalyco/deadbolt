@@ -55,7 +55,7 @@ pub fn nc_now_ms() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() / 1_000_000u64
 }
 
-pub fn nc_now_secs() -> u64 needs { std.sys.Time } { hx_now_secs() }
+pub fn nc_now_secs() -> u64 needs { std.sys.Clock } { hx_now_secs() }
 
 pub fn nc_sleep_tick() needs { std.sys.Sleep } { std.sys.Sleep.sleep(NC_POLL_SLEEP_NS) }
 

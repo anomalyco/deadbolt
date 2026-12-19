@@ -9,7 +9,7 @@ priv fn duit_step_and_audit(mut w: ui.slab.Window<Msg>, app: AppState, mut sh: u
     let _ = w.step(app, mut sh, ui.slab.OutlineText {})
     let warns: Vec<ui.AuditWarning> = []
     let cfg = ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, DUIT_W, DUIT_H) }
-    ui.audit_frame(sh.core.fb, [], [], [], cfg, mut warns)
+    ui.audit_frame_panes(sh.core.fb, [], [], [], [], [], [], [], [], [], [], cfg, mut warns)
     warns.len()
 }
 
@@ -296,7 +296,7 @@ priv fn duit_dispatch(
     mut w: ui.slab.Window<Msg>,
     mut app: AppState,
     msg: Msg,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     ui.slab.dispatch(mut w, mut app, msg)
     if dui_drain_pending(mut app) { w.invalidate() }
 }
@@ -371,8 +371,8 @@ test "duit_real_vault_unlock_verifies_bootstrap" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = duit_DetRandom,
     } {
         let sk_hex = duit_init_fast_vault("/real-vault", "vault-pass-99")?
@@ -443,7 +443,7 @@ test "duit_real_vault_on_disk_round_trip" {
     provide {
         std.sys.SystemFs,
         std.sys.SystemRandom,
-        std.sys.SystemTime,
+        std.sys.SystemClock,
         std.r#test.MemStdioTapeMem,
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
@@ -566,8 +566,8 @@ test "duit_parse_args_and_registry_pick_vault" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = duit_DetRandom,
     } {
         std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
@@ -605,7 +605,7 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
     provide {
         std.sys.SystemFs,
         std.sys.SystemRandom,
-        std.sys.SystemTime,
+        std.sys.SystemClock,
         std.r#test.MemStdioTapeMem,
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,

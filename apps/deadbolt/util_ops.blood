@@ -143,7 +143,7 @@ priv fn uo_read_stdin_line(max_len: u64) -> Vec<u8> needs { std.sys.Stdio } fail
 
 /// Runs `deadbolt totp [--uri OTPAUTH_URI|- | --secret BASE32|-] [--algo sha1|sha256] [--digits 6|8] [--period SECS]`.
 /// When neither flag is given, reads `DEADBOLT_TOTP_URI` or `DEADBOLT_TOTP_SECRET` (not both).
-pub fn uo_totp_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, std.sys.Time } fails { CliError } {
+pub fn uo_totp_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let uri_opt: Option<str> = Option.None
     let secret_opt: Option<str> = Option.None
     let algo_opt: Option<db_crypto.TotpAlgo> = Option.None

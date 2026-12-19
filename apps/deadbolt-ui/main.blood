@@ -461,7 +461,7 @@ pub fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
 
 priv fn dui_run(
     args: Vec<str>,
-) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Time, ui.WindowHost, std.os.Libc } {
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc } {
     let (vault_dir, demo) = match dui_parse_args(args) {
         .Ok(parsed) => parsed,
         .Err(msg) => {
@@ -526,7 +526,6 @@ pub fn main() -> u8 {
         std.sys.SystemEnv,
         std.sys.SystemFs,
         std.sys.SystemRandom,
-        std.sys.SystemTime,
         std.sys.SystemClock,
         ui.WindowHost,
         std.os.Libc,

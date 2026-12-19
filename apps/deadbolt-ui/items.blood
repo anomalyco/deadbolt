@@ -5,7 +5,7 @@ namespace deadbolt_ui;
 fn dui_on_search(move c: ui.FieldChange) -> Msg { .SearchChanged { change: move c } }
 
 fn dui_kind_label(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, template: str,
-    h: f32, pt: f32, face: u8, ink: ui.Ink) {
+    h: f32, pt: f32, face: u8, ink: ui_tokens.Ink) {
     // Borrow long custom names directly, as we do for titles.
     let label = if template == "Credit Card" { "Card" } else if template == "Note" { "Secure note" } else { template }
     dui_lbl(p, mut v, key, label, .Fill, h, pt, face, ink)
@@ -55,7 +55,7 @@ fn dui_item_row(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, idx: u64
     let contents = v.aligned("contents", .Fill, .Fill, 10.0, .Center)
     v.pad(ui.slab.Insets.xy(10.0, 0.0))
     v.decorative()
-    let icon: ui.Ink = if selected { .Accent } else { .Faint }
+    let icon: ui_tokens.Ink = if selected { .Accent } else { .Faint }
     dui_glyph(p, mut v, "icon", dui_service(item), 16.0, icon)
     let labels = v.col("labels", .Fill, .Hug, 1.0)
     let top = v.aligned("top", .Fill, .Fixed(20.0), 5.0, .Center)
@@ -98,7 +98,7 @@ fn dui_list(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let inner = v.aligned("inner", .Fill, .Fill, 10.0, .Center)
     v.pad(ui.slab.Insets.xy(10.0, 0.0))
     v.decorative()
-    let fg: ui.Ink = if hot || s.trash { .Quiet } else { .Faint }
+    let fg: ui_tokens.Ink = if hot || s.trash { .Quiet } else { .Faint }
     dui_glyph(p, mut v, "bin", .Trash, 16.0, fg)
     dui_lbl(p, mut v, "title", "Recently Deleted", .Fill, 20.0, 13.0, DUI_TEXT, fg)
     let _ = v.slide_text(0.0, 0.5, 0.0)

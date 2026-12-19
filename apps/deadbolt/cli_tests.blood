@@ -130,12 +130,12 @@ test "ct_init_status_verify_and_selftest" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = ct_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let _ = ct_setup_vault("/v1")?
         assert std.sys.Fs.exists("/v1/bootstrap.dbv")?
 
@@ -184,12 +184,12 @@ test "ct_add_list_get_and_delete" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = ct_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let _ = ct_setup_vault("/v3")?
 
         assert mn_dispatch(["add", "--vault", "/v3", "--title", "GitHub", "--username", "alice", "--password", "s3cr3t!", "--url", "https://github.com", "--notes", "work account"]) == 0u8
@@ -290,8 +290,8 @@ test "ct_tampered_wal_and_cas_fail_corrupt" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = ct_DetRandom,
     } {
         let _ = ct_setup_vault("/v5w")?
@@ -391,8 +391,8 @@ test "ct_gen_and_totp" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = ct_DetRandom,
     } {
         assert mn_dispatch(["gen", "--len", "24", "--no-ambiguous"]) == 0u8
@@ -412,8 +412,8 @@ test "ct_gen_and_totp" {
         assert mn_dispatch(["gen", "--bogus"]) == 2u8
         assert mn_dispatch(["--vault", "/v1", "gen"]) == 2u8
 
-        std.r#test.StepTimeTape.advance(59_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(0u64)
+        std.r#test.StepClockTape.advance(59_000_000_000u64)
+        std.r#test.StepClockTape.set_step(0u64)
         let uri: str = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8"
         assert mn_dispatch(["totp", "--uri", uri.clone()]) == 0u8
         assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"

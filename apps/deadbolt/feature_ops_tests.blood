@@ -26,10 +26,10 @@ priv fn fo_t_setup(
     dir: str,
 ) -> str needs {
     std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random,
-    std.sys.Stdio, std.r#test.MemStdioTape, std.r#test.StepTimeTape,
+    std.sys.Stdio, std.r#test.MemStdioTape, std.r#test.StepClockTape,
 } fails { CliError, std.Malformed } {
-    std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-    std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+    std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+    std.r#test.StepClockTape.set_step(1_000_000_000u64)
     std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
     std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "master-pass-10b")
     std.r#test.MemStdioTape.clear_stdout()
@@ -74,8 +74,8 @@ test "fo_t_health_and_no_plaintext_leak" {
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
     } {
         let sk: str = fo_t_setup("/fo_hl")?
         let sess = la_unlock("/fo_hl", "master-pass-10b", sk)?
@@ -117,8 +117,8 @@ test "fo_t_import_dry_run_real_and_templates" {
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
     } {
         let sk: str = fo_t_setup("/fo_imp")?
         let csv: str = "Title,Website,Username,Password,NotesPlain,Type,OTPAuth,Tags\nGitHub,https://github.com,kit,s3cr3t-gh,dev,Login,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,work;code\n,,,,,,,\nMemo,,,,\"line1\nline2\",Secure Note,,personal\n"
@@ -182,10 +182,10 @@ test "fo_t_send_offline_roundtrip_and_passphrase" {
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
         std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
 
         assert mn_dispatch(["send", "create", "hello secret send", "--name", "note.txt", "--max-views", "2", "--ttl-secs", "3600"]) == 0u8
@@ -234,8 +234,8 @@ test "fo_t_passkey_create_list_sign_and_origin_check" {
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
     } {
         let sk: str = fo_t_setup("/fo_pk")?
         assert mn_dispatch(["passkey", "create", "--rp-id", "example.com", "--rp-name", "Example", "--user", "alice", "--display", "Alice A", "--vault", "/fo_pk"]) == 0u8
@@ -297,8 +297,8 @@ test "fo_t_settings_show_set_and_validation" {
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
     } {
         std.sys.Fs.create_dir_mode("/fo_set", 448u32)?
         assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
@@ -347,8 +347,8 @@ test "fo_t_import_typed_fields_template_ids_and_zip_diag" {
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
     } {
         let sk: str = fo_t_setup("/fo_imp2")?
         // ZIP magic produces explicit .1pux unzip diagnostic on stderr.

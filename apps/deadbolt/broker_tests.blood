@@ -111,7 +111,7 @@ priv fn bkt_lines(s: str) -> Vec<str> {
 
 priv fn bkt_setup(
     dir: str,
-) -> (str, str) needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape, std.sys.Time } fails { CliError, std.Malformed } {
+) -> (str, str) needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape, std.sys.Clock } fails { CliError, std.Malformed } {
     std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
     std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "master-pass-bkt")
     std.r#test.MemStdioTape.clear_stdout()
@@ -130,7 +130,7 @@ priv fn bkt_setup(
 priv fn bkt_add_conflicted_item(
     dir: str,
     u: UnlockedVault,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError, db_vault.VaultError } {
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError, db_vault.VaultError } {
     let sh = vo_store_handle(dir)?
     let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
     defer db_crypto.wipe_bytes(mut k_ov)
@@ -187,12 +187,12 @@ test "bkt_mcp_protocol_tools_handles_audit_and_errors" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = bkt_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let (sk_hex, id_hex) = bkt_setup("/bkt1")?
         let sk = hx_decode_32(sk_hex)?
         defer db_crypto.wipe_bytes(mut sk)
@@ -350,12 +350,12 @@ test "bkt_mcp_loop_stdio_and_cli_args" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = bkt_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let (_, id2) = bkt_setup("/bkt2")?
         let req_iss: str = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id2\",\"scope\":\"inject_env\",\"target\":\"TOK\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"
         std.r#test.MemStdioTape.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"two\",\"method\":\"tools/list\"}\n$req_iss\n123\n{bad\n")

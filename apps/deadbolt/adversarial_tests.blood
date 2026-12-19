@@ -254,8 +254,8 @@ test "at_mid_commit_crash_and_repair" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = at_DetRandom,
     } {
         let _ = at_setup("/am1")?
@@ -303,8 +303,8 @@ test "at_torn_committed_wal_refuses_repair" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = at_DetRandom,
     } {
         let _ = at_setup("/am2")?
@@ -326,8 +326,8 @@ test "at_split_key_isolation_and_notes_location" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = at_DetRandom,
     } {
         let (sk_hex, _, _) = at_setup("/as1")?
@@ -380,8 +380,8 @@ test "at_sanitize_display_and_mvr_conflict" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = at_DetRandom,
     } {
         let ctrl: str = "a"
@@ -454,8 +454,8 @@ test "at_cli_hygiene_notfound_and_recover_edges" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = at_DetRandom,
     } {
         let (_, rkid, words) = at_setup("/ah1")?
@@ -531,8 +531,8 @@ test "at_duplicate_wal_replay_and_kind_mismatch" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = at_DetRandom,
     } {
         // 1. Exact duplicate WAL record (replayed ItemPut after ItemDelete).

@@ -210,7 +210,6 @@ test "up_hc_loopback_chunked_and_injection" {
         std.sys.SystemNet,
         std.sys.SystemRandom,
         std.sys.SystemSleep,
-        std.sys.SystemTime,
         std.r#test.EmptyTlsRoots,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
@@ -297,7 +296,6 @@ test "up_hc_skips_1xx_interim_and_caps_at_8" {
         std.sys.SystemNet,
         std.sys.SystemRandom,
         std.sys.SystemSleep,
-        std.sys.SystemTime,
         std.r#test.EmptyTlsRoots,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {

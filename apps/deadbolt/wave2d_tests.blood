@@ -111,7 +111,7 @@ priv fn w2d_add(
     pw: str,
     url: str,
     notes: str,
-) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape, std.sys.Time } fails { CliError, std.Malformed } {
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape, std.sys.Clock } fails { CliError, std.Malformed } {
     std.r#test.MemStdioTape.clear_stdout()
     io_add(dir, Option.None, title, user, pw, url, notes)?
     let id: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
@@ -160,12 +160,12 @@ test "w2d_edit_partial_and_errors" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let _ = w2d_setup("/we1")?
         let id = w2d_add("/we1", "GitHub", "alice", "old-pw", "https://github.com", "keep-note")?
 
@@ -248,12 +248,12 @@ test "w2d_compact_replay_and_tamper" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let (_, _, sk_hex, _) = w2d_setup("/wc1")?
         let id1 = w2d_add("/wc1", "Alpha", "u1", "p1", "https://a.io", "n1")?
         let id2 = w2d_add("/wc1", "Beta", "u2", "p2", "https://b.io", "n2")?
@@ -312,12 +312,12 @@ test "w2d_recover_erasure_chain_and_items" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let (orig_vid, orig_did, orig_sk_hex, words) = w2d_setup("/wr1")?
         let id0 = w2d_add("/wr1", "EpochZero", "root", "pw-zero", "https://e0.io", "pre-rec")?
 
@@ -449,12 +449,12 @@ test "w2d_double_compact_after_edit_and_delete" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let _ = w2d_setup("/wdc")?
         let id1 = w2d_add("/wdc", "One", "u1", "p1", "https://1.io", "keep-1")?
         let id2 = w2d_add("/wdc", "Two", "u2", "p2", "https://2.io", "keep-2")?
@@ -531,12 +531,12 @@ test "w2d_compact_seq_continuation_and_empty" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
 
         // Empty vault compact -> verify -> list -> add.
         let _ = w2d_setup("/wce")?
@@ -612,12 +612,12 @@ test "w2d_compact_interrupted_retry" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let _ = w2d_setup("/wcr")?
         let id = w2d_add("/wcr", "Item", "u", "pw-1", "", "")?
 
@@ -660,12 +660,12 @@ test "w2d_recover_fork_fails_and_ignores_bogus" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
 
         // 1. 500 bogus/unsigned objects are ignored cleanly without failing recovery.
         let (_, _, sk_b_hex, words_b) = w2d_setup("/wrbog")?
@@ -753,12 +753,12 @@ test "w2d_edit_conflict_guard_and_resolve" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let (_, _, sk_hex, _) = w2d_setup("/wcf")?
         let id_hex = w2d_add("/wcf", "Shared", "alice", "init", "", "note")?
         let item_id = hx_decode_16(id_hex.clone())?

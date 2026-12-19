@@ -7,7 +7,7 @@ test "duit_generate_password_and_five_words_in_both_forms" {
         std.sys.Random = duit_DetRandom,
         std.sys.Fs = std.sys.MemFs,
         std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock,
     } {
         let (w, app, _) = duit_setup()
         duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
@@ -299,7 +299,7 @@ test "duit_pair_command_quotes_opaque_paths_and_demo_regenerates" {
 
 
 priv fn duit_check_real_pairing(mut w: ui.slab.Window<Msg>, mut st: AppState, mut sh: ui.WindowShell, vdir: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } fails { deadbolt.CliError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
     assert st.modal == .AddDevice && st.pair_tab_code
     assert st.pair_command == "deadbolt pair host --vault '$vdir' --code"
@@ -324,13 +324,13 @@ test "duit_real_revoke_rotates_epoch_and_reseals_session" {
         std.sys.Fs = std.sys.MemFs,
         std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/dui-rotate"
         let password = "test-recovery"
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000)
-        std.r#test.StepTimeTape.set_step(1_000_000_000)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000)
+        std.r#test.StepClockTape.set_step(1_000_000_000)
         std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
         std.r#test.MemStdioTape.clear_stdout()
         deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(password))?

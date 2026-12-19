@@ -135,7 +135,7 @@ pub fn ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64] {
 pub fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool {
     let identity: [u8; 32] = [0; 32]
     identity[0] = 1
-    if tls.ct_eq(sig[0..32], identity) {
+    if std.crypto.ct_eq(sig[0..32], identity) {
         return false
     }
     std.crypto.ed25519_verify_bytes(pub_key, msg, sig) is std.crypto.SignatureCheck.Valid
@@ -143,24 +143,34 @@ pub fn ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool {
 
 /// Derives the RFC 7748 X25519 public key `X25519(secret, 9)`.
 pub fn x25519_public(secret: [u8; 32]) -> [u8; 32] {
-    tls.x25519_public(secret)
+    std.crypto.x25519_public(secret)
 }
 
 /// Computes the RFC 7748 X25519 shared secret, rejecting all-zero outputs with `.BadKeyShare`.
 pub fn x25519_shared(secret: [u8; 32], peer: [u8; 32]) -> [u8; 32] fails { CryptoError } {
-    let shared = try { tls.x25519_shared(secret, peer)? } catch {
-        tls.BadKeyShare { .. } => fail .BadKeyShare
+    try {
+        std.crypto.x25519_shared(secret, peer)?
+    } catch {
+        std.crypto.X25519Error.LowOrderPoint => fail .BadKeyShare
     }
-    let out: [u8; 32] = shared.expose()
-    shared.zeroize()
-    shared.wipe()
-    out
 }
+
+priv fn sp_aead_ok(done: bool) requires done { () }
 
 /// Seals `plain` with RFC 8439 AEAD_CHACHA20_POLY1305, returning `ciphertext || tag[16]`.
 pub fn chacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(plain.len() + POLY1305_TAG_LEN)
-    tls.chacha20_poly1305_seal(key, nonce, aad, plain, mut out)
+    try {
+        std.crypto.chacha20_poly1305_seal(key, nonce, aad, plain, mut out)?
+    } catch {
+        std.crypto.AeadError.BadTag
+        | std.crypto.AeadError.InvalidKeyLength
+        | std.crypto.AeadError.InvalidNonceLength
+        | std.crypto.AeadError.InputTooLong => {
+            out.zeroize()
+            sp_aead_ok(false)
+        }
+    }
     out.into_vec()
 }
 
@@ -170,9 +180,12 @@ pub fn chacha20_poly1305_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], sealed:
     let cap: u64 = if sealed.len() >= POLY1305_TAG_LEN { sealed.len() - POLY1305_TAG_LEN } else { 0 }
     let out = std.bytes.Bytes.with_capacity(cap)
     try {
-        tls.chacha20_poly1305_open(key, nonce, aad, sealed, mut out)?
+        std.crypto.chacha20_poly1305_open(key, nonce, aad, sealed, mut out)?
     } catch {
-        tls.BadTag { .. } => {
+        std.crypto.AeadError.BadTag
+        | std.crypto.AeadError.InvalidKeyLength
+        | std.crypto.AeadError.InvalidNonceLength
+        | std.crypto.AeadError.InputTooLong => {
             out.zeroize()
             fail .BadTag
         }
@@ -182,7 +195,7 @@ pub fn chacha20_poly1305_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], sealed:
 
 /// Constant-time equality for equal-length byte slices (unequal lengths return `false`).
 pub fn ct_eq(a: [u8], b: [u8]) -> bool {
-    tls.ct_eq(a, b)
+    std.crypto.ct_eq(a, b)
 }
 
 /// Overwrites `buf` with zeros using a volatile store the optimizer cannot eliminate.

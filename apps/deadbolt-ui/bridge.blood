@@ -330,7 +330,7 @@ priv fn dui_finish_item_op(
     }
 }
 
-priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     match move op {
         .GeneratePassword { phrase } => dui_generate(mut s, phrase)
         .Health => dui_exec_health(mut s)
@@ -436,7 +436,7 @@ fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random 
 }
 
 /// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.
-pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let dirty = s.settings_dirty
     if dirty { dui_persist_settings(mut s) }
     if s.pending_ops.len() == 0u64 { return dirty }

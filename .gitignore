@@ -7,8 +7,10 @@
 /pkg/ui_doc/
 /pkg/ui_handoff/
 /pkg/ui_render_plan/
+/pkg/ui_tokens/
 /pkg/ui/
 /pkg/ui_kit/
+/pkg/zip/
 /extension/dist/
 /relay-cf/dist/
 node_modules/

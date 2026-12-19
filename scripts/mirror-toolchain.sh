@@ -22,7 +22,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
 gh release download "$BLOOD_TAG" -R "$BLOOD_REPO" -p "blood-$VER-*.tar.gz" -p SHA256SUMS.txt -D "$OUT"
-(cd "$OUT" && sha256sum -c SHA256SUMS.txt && rm SHA256SUMS.txt)
+(cd "$OUT" && grep -F '.tar.gz' SHA256SUMS.txt | sha256sum -c - && rm SHA256SUMS.txt)
 git -C "$BLOOD_PRIVATE_DIR" fetch -q origin "$BLOOD_REV" 2>/dev/null || true
 git -C "$BLOOD_PRIVATE_DIR" archive --format=tar.gz "$BLOOD_REV" "${PKGS[@]}" > "$OUT/$PKGS_TAR"
 (cd "$OUT" && sha256sum ./*.tar.gz | sed 's| \./| |' > SHA256SUMS.txt)

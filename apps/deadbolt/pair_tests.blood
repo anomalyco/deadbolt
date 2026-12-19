@@ -197,12 +197,12 @@ test "po_host_joiner_multi_epoch_keyring" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = po_test_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
         std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
         std.r#test.MemStdioTape.clear_stdout()

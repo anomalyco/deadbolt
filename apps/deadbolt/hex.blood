@@ -448,7 +448,7 @@ pub fn hx_rand_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { CliErro
     out
 }
 
-pub fn hx_now_secs() -> u64 needs { std.sys.Time } {
+pub fn hx_now_secs() -> u64 needs { std.sys.Clock } {
     let ns: i64 = std.time.wall_ns()
     if ns <= 0 {
         return 0u64

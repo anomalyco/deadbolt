@@ -63,7 +63,7 @@ priv fn duit_template_value(name: str) -> str {
 }
 
 priv fn duit_make_typed(mut w: ui.slab.Window<Msg>, mut app: AppState, idx: u64)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let label = app.templates[idx].name.clone()
     let kind = if app.templates[idx].id == "secure_note" { "Note" } else { label.clone() }
     duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
@@ -108,7 +108,7 @@ test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
         std.sys.Fs = std.sys.MemFs,
         std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+        std.r#test.StepClockTapeMem, std.r#test.StepClock,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/templates"

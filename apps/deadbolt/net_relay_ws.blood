@@ -558,7 +558,7 @@ priv fn nrw_push_obj(
 }
 
 priv fn nrw_connect_relay(relay_addr: str, timeout_ms: u64) -> NwsConn
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
     fails { CliError } {
     let ra = nrw_parse_relay_addr(relay_addr)?
     let conn_ms = if timeout_ms == 0u64 { NC_DEFAULT_SYNC_TIMEOUT_MS } else { timeout_ms }
@@ -569,7 +569,7 @@ priv fn nrw_connect_relay(relay_addr: str, timeout_ms: u64) -> NwsConn
 pub fn nrw_sync_via_relay(
     vault_dir: str, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
     udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots }
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     let stun_ep_opt: Option<db_mesh.Endpoint> = if udp_relay_opt is Option.Some { value: s } {
         Option.Some { value: nc_parse_peer_addr(s)? }

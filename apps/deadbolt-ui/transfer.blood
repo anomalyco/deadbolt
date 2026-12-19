@@ -65,7 +65,7 @@ priv fn dui_import_format(fmt: db_vault.ImportFormat) -> str {
 
 priv fn dui_import_count(n: u64) -> str { if n == 1 { "1 item" } else { "$n items" } }
 
-priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Time } {
+priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     // The vault API returns only counts. The same parser supplies the format
     // label and permits a read-only preview without a session.
     let parsed = try { db_vault.ic_import_bytes(data, .Auto)? } catch {
@@ -97,7 +97,7 @@ priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.
     s.incoming.preview = "Detected $name: $items ($skipped skipped)"
 }
 
-fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Time } {
+fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .Import || (commit && !dui_can_import(s)) { return }
     s.incoming.preview = ""
     s.incoming.count = 0
@@ -187,7 +187,7 @@ fn dui_can_send(s: AppState) -> bool {
         && s.items[s.selected_item].id == d.id && (d.notes.len() > 0 || dui_send_field(d) < d.fields.len())
 }
 
-fn dui_exec_send(mut s: AppState) needs { std.sys.Random, std.sys.Time } {
+fn dui_exec_send(mut s: AppState) needs { std.sys.Random, std.sys.Clock } {
     if s.modal != .Send || s.send.link.len() != 0 || !dui_can_send(s) { return }
     let .Some(d) = s.detail else { return }
     if d.id != s.send.id { return }

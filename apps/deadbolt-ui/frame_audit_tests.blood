@@ -70,7 +70,7 @@ priv fn duit_scroll_parent(w: ui.slab.Window<Msg>, i: u64) -> Option<ui.Rect> {
 }
 
 priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palette: DuiPalette,
-    mut targets: Vec<ui.AuditItem>) -> u64 needs { std.sys.Stdio } {
+    mut targets: Vec<ui.AuditItem>, mut item_pane: Vec<i32>) -> u64 needs { std.sys.Stdio } {
     let d = w.slab.v.decl
     let shown = w.slab.shown
     let list = shown.find(dui_list_id())
@@ -127,7 +127,8 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
             let in_scroll_vp = list is .Some(ix) && ix < i && i < d.end[ix].to_u64()
             // Keep selected rows uncut so offscreen selections still fail.
             let rect = if selected || sc is .None { r } else { visible }
-            targets.push(ui.AuditItem { ref_id: "${d.id[i].bits}", rect, layer, selected, in_scroll_vp })
+            targets.push(ui.AuditItem { ref_id: "${d.id[i].bits}", rect, layer, selected })
+            item_pane.push(if in_scroll_vp { 0i32 } else { ui.NO_AUDIT_PANE })
         }
     }
     assert canvases == 1 && targets.len() > 0
@@ -136,13 +137,16 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
 
 priv fn duit_audit_config(w: ui.slab.Window<Msg>) -> ui.AuditConfig {
     let viewport = ui.Rect.new(0.0, 0.0, w.slab.v.vw, w.slab.v.vh)
-    let cfg = ui.AuditConfig { viewport, check_all_text_runs: true }
+    ui.AuditConfig { viewport, check_all_text_runs: true }
+}
+
+priv fn duit_audit_panes(w: ui.slab.Window<Msg>) -> Vec<ui.AuditPane> {
+    let panes: Vec<ui.AuditPane> = []
     if w.slab.shown.find(dui_list_id()) is .Some(i) {
         let r = w.slab.shown.presented[i]
-        cfg.list_viewport = r
-        cfg.crisp_viewport = ui.Rect { h: r.h - DUI_SCROLL_FADE, ..r }
+        panes.push(ui.AuditPane { clip: r, crisp: ui.Rect { h: r.h - DUI_SCROLL_FADE, ..r } })
     }
-    cfg
+    panes
 }
 
 priv fn duit_advances(w: ui.slab.Window<Msg>, sh: ui.WindowShell, viewport: ui.Rect)
@@ -183,11 +187,13 @@ priv fn duit_advances(w: ui.slab.Window<Msg>, sh: ui.WindowShell, viewport: ui.R
 priv fn duit_audit_frame(w: ui.slab.Window<Msg>, sh: ui.WindowShell, tag: str)
     -> u64 needs { ui.WindowHost, std.sys.Stdio } {
     let cfg = duit_audit_config(w)
+    let panes = duit_audit_panes(w)
     let targets: Vec<ui.AuditItem> = []
-    let geometry = duit_geometry(w, cfg.viewport, tag, dui_palette(sh.core.theme is .Light), mut targets)
+    let item_pane: Vec<i32> = []
+    let geometry = duit_geometry(w, cfg.viewport, tag, dui_palette(sh.core.theme is .Light), mut targets, mut item_pane)
     let advances = duit_advances(w, sh, cfg.viewport)
     let warnings: Vec<ui.AuditWarning> = []
-    ui.audit_frame(sh.core.fb, [], advances.view_of(), targets.view_of(), cfg, mut warnings)
+    ui.audit_frame_panes(sh.core.fb, [], advances.view_of(), targets.view_of(), panes.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut warnings)
     for warn in warnings {
         std.sys.Stdio.eprintln("$tag ${warn.kind.slug()} ${warn.ref_id}: ${warn.detail} ${duit_bounds(warn.rect)} in ${duit_bounds(warn.limit_rect)}")
     }
@@ -432,7 +438,7 @@ priv fn duit_frame(mut t: DuitSim) {
         provide {
             std.sys.Fs = std.sys.MemFs,
             std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-            std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+            std.r#test.StepClockTapeMem, std.r#test.StepClock,
             std.sys.Random = duit_DetRandom,
         } {
             if dui_drain_pending(mut t.app) { t.w.invalidate() }

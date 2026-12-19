@@ -325,7 +325,7 @@ pub fn nn_run(
     max_routes: u64,
     max_total_bytes: u64,
     timeout_ms: Option<u64>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let sh = try { db_store.store_init(data_dir)? } catch { err => fail hx_map_store_err(err) }
     let lock_fd = vo_lock_vault(sh)?
     defer vo_unlock_vault_quiet(move lock_fd)
@@ -366,7 +366,7 @@ pub fn nn_run(
 
 pub fn nn_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let data_dir: Option<str> = Option.None
     let listen_addr: Option<str> = Option.None
     let quota_mib: u64 = 32u64

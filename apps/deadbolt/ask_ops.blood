@@ -143,7 +143,7 @@ pub fn ao_ask(
     item_id_hex_opt: Option<str>,
     reason: str,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let target = nc_parse_peer_addr(approver_addr)?
     if query.len() > db_sync.AP_MAX_QUERY || reason.len() > db_sync.AP_MAX_REASON { fail .Usage }
     let item_id_opt = aks_decode_item_id_opt(item_id_hex_opt)?
@@ -283,7 +283,7 @@ priv fn ao_wait_request(
     vault_id: db_vault.VaultId,
     members: [db_vault.DeviceRecord],
     deadline: u64,
-) -> (db_mesh.Endpoint, db_sync.CredRequest) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep, std.sys.Time } fails { CliError } {
+) -> (db_mesh.Endpoint, db_sync.CredRequest) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
     let rx = std.bytes.Bytes.new()
     loop {
         if nc_now_ms() >= deadline { fail .Timeout }
@@ -427,7 +427,7 @@ pub fn ao_approve(
     deny_reason_opt: Option<str>,
     allow_ask_pk_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let (fd, _) = nc_bind_udp_labeled(listen_str, "")?
     defer std.sys.Net.close_quiet(move fd)
@@ -537,7 +537,7 @@ pub fn ao_approve(
 pub fn ao_ask_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let print_pk: bool = false
     let approver_opt: Option<str> = Option.None
@@ -597,7 +597,7 @@ pub fn ao_ask_cli(
 pub fn ao_approve_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let listen_opt: Option<str> = Option.None
     let pick_opt: Option<u64> = Option.None

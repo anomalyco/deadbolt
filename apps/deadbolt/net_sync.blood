@@ -630,7 +630,7 @@ pub fn ns_sync(
 pub fn ns_listen_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let vault = vault_in.clone()
     let pw: Option<str> = Option.None
     let addr_opt: Option<str> = Option.None
@@ -665,7 +665,7 @@ pub fn ns_listen_cli(
 pub fn ns_sync_cli(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let vault = vault_in.clone()
     let pw: Option<str> = Option.None
     let peer_opt: Option<str> = Option.None

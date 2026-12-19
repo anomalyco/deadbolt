@@ -96,7 +96,7 @@ priv fn fo_format_health(report: db_vault.HealthReport) -> str {
 
 priv fn fo_hibp_fetch(
     prefix: str, mut cache: Vec<(str, str)>,
-) -> str needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) -> str needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } fails { CliError } {
     for i in 0u64..cache.len() {
         if cache[i].0 == prefix { return cache[i].1.clone() }
     }
@@ -110,7 +110,7 @@ priv fn fo_hibp_fetch(
 
 priv fn fo_health_offline(
     args: Vec<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let (vault_opt, _) = fo_parse_health_args(args, false)?
     let vault: str = fo_resolve_vault(vault_opt)?
     let sess = fo_open_session(vault)?
@@ -122,7 +122,7 @@ priv fn fo_health_offline(
 /// Runs `deadbolt health [--breach] [--vault DIR]` without ever printing plaintext passwords.
 pub fn fo_health_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let (vault_opt, breach) = fo_parse_health_args(args, true)?
     let vault: str = fo_resolve_vault(vault_opt)?
     let sess = fo_open_session(vault)?
@@ -177,7 +177,7 @@ priv fn fo_import_fmt_name(fmt: db_vault.ImportFormat) -> str {
 /// Runs `deadbolt import <file> [--format auto|1password|1pux|chrome|bitwarden|csv] [--dry-run] [--vault DIR]`.
 pub fn fo_import_cli(
     args: Vec<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Time } fails { CliError } {
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let file_opt: Option<str> = Option.None
     let fmt_opt: Option<str> = Option.None
     let vault_opt: Option<str> = Option.None
@@ -352,7 +352,7 @@ pub fn fo_settings_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.
 /// Runs `deadbolt update [--check] [--channel dev|stable] [--url BASE] [--pubkey HEX] [--target PATH]`.
 pub fn fo_update_cli(
     args: Vec<str>,
-) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let check_only: bool = false
     let ch_opt: Option<str> = Option.None
     let url_opt: Option<str> = Option.None

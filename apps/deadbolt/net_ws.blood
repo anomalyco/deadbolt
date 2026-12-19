@@ -37,6 +37,7 @@ priv fn nws_expired(deadline_ns: u64) -> bool needs { std.sys.Clock } {
 
 priv fn nws_is_errno(err: std.sys.IoError, code: i32) -> bool {
     match err.kind {
+        std.sys.IoKind.WouldBlock => code == std.os.EAGAIN,
         std.sys.IoKind.Other { code: c } => c == code,
         _ => false,
     }
@@ -295,14 +296,14 @@ priv fn nws_tls_pump(mut c: NwsConn) -> u64 needs { std.sys.Clock, std.sys.Net, 
 /// Advances a TLS 1.3 client handshake under the wall-clock deadline.
 priv fn nws_tls_handshake_client(fd: std.os.Fd, host: str, deadline: u64)
     -> (tls.TlsSession, std.bytes.Bytes)
-    needs { std.sys.Clock, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots, std.sys.Random, std.sys.Net }
+    needs { std.sys.Clock, std.sys.Sleep, std.sys.TlsRoots, std.sys.Random, std.sys.Net }
     fails { CliError } {
     let name: tls.ServerName = try { tls.ServerName.parse(host)? } catch { _ => fail .Usage }
     let roots: tls.TrustStore = try { tls.TrustStore.system()? } catch { _ => fail .Net }
     let cfg = tls.ClientConfig { server_name: name, roots: roots, alpn: [] }
     let seed: [u8; 32] = nws_rand32()?
     defer db_crypto.wipe_bytes(mut seed)
-    let first: tls.TlsHandshake = tls.TlsHandshake.client(cfg, seed, std.sys.Time.now())
+    let first: tls.TlsHandshake = tls.TlsHandshake.client(cfg, seed, std.sys.Clock.wall())
     let rx = std.bytes.Bytes.new()
     let tx = std.bytes.Bytes.new()
     defer tx.zeroize()
@@ -402,7 +403,7 @@ pub fn nws_connect_ws(
     path: str,
     use_tls: bool,
     timeout_ms: u64,
-) -> NwsConn needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) -> NwsConn needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } fails { CliError } {
     let ip: u32 = nws_resolve_host(host)?
     let deadline: u64 = nws_deadline_ns(timeout_ms)
     let timeout_opt: std.Option<std.os.Timespec> = if timeout_ms == 0u64 {

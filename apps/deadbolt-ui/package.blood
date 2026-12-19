@@ -14,6 +14,7 @@ Package {
         Dep { name: "db_sync", caps: [] }
         Dep { name: "db_broker", caps: [] }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep] }
+        Dep { name: "ui_tokens", caps: [] }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui_kit", allow_ffi: true }
     ]

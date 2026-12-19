@@ -193,12 +193,12 @@ test "w3ct_concurrent_disjoint_fields_converge" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let sk = w3ct_setup_four("/w3d")?
         let id_hex = w2d_add("/w3d-a", "GitHub", "alice", "pw1", "https://gh.io", "n1")?
         let item_id = hx_decode_16(id_hex.clone())?
@@ -269,12 +269,12 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let sk = w3ct_setup_four("/w3c")?
         let id_hex = w2d_add("/w3c-a", "Bank", "alice", "pw1", "", "note")?
         let item_id = hx_decode_16(id_hex.clone())?
@@ -361,12 +361,12 @@ test "w3ct_concurrent_delete_wins_deterministically" {
         std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem,
         std.r#test.MemEnv,
-        std.r#test.StepTimeTapeMem,
-        std.r#test.StepTime,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepTimeTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepTimeTape.set_step(1_000_000_000u64)
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
         let sk = w3ct_setup_four("/w3t")?
         let id_hex = w2d_add("/w3t-a", "Temp", "u", "p", "", "")?
         let d0 = w3ct_last_wal_obj("/w3t-a", sk)?
@@ -377,7 +377,7 @@ test "w3ct_concurrent_delete_wins_deterministically" {
         // A edits earlier; B deletes later (higher updated_at).
         io_edit("/w3t-a", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "p2" }, Option.None, Option.None, false)?
         let da = w3ct_last_wal_obj("/w3t-a", sk)?
-        std.r#test.StepTimeTape.advance(10_000_000_000u64)
+        std.r#test.StepClockTape.advance(10_000_000_000u64)
         io_delete("/w3t-b", Option.None, id_hex.clone())?
         let db = w3ct_last_wal_obj("/w3t-b", sk)?
 

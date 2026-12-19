@@ -278,7 +278,7 @@ pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs 
 /// Encrypts and appends a new item delta under the exclusive vault lock; returns `id_hex`.
 pub fn la_add_item(
     sess: LaSession, title: str, username: str, password: str, url: str, notes: str, template: str,
-) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
     let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
@@ -329,7 +329,7 @@ pub fn la_add_item(
 /// Fails with `CliError.Exists` if the vault head `seq` differs from `expected_seq`.
 pub fn la_edit_item(
     sess: LaSession, id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -388,7 +388,7 @@ pub fn la_edit_item(
 }
 
 /// Appends an encrypted tombstone delta deleting `id_hex` under the exclusive vault lock.
-pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let u = sess.unlocked
@@ -633,7 +633,7 @@ priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInpu
 priv fn la_add_imported_item(
     sh: db_store.StoreHandle, u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32],
     did: db_vault.DeviceId, it: db_vault.ImportedItem,
-) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
     defer rnd.zeroize()
     let rv: [u8] = rnd.view_of()
@@ -679,7 +679,7 @@ priv fn la_add_imported_item(
 
 priv fn la_import_write(
     sess: LaSession, items: [db_vault.ImportedItem],
-) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     if items.len() == 0u64 { return () }
     let sh = vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
@@ -700,7 +700,7 @@ priv fn la_import_write(
 priv fn la_seal_send_ex(
     name: str, body: [u8], max_views: u32, ttl_secs: u64, base_url: str,
     passphrase: Option<str>, fast_kdf: bool,
-) -> (str, str, str, u64) needs { std.sys.Random, std.sys.Time } fails { CliError } {
+) -> (str, str, str, u64) needs { std.sys.Random, std.sys.Clock } fails { CliError } {
     if max_views == 0u32 || ttl_secs == 0u64 || ttl_secs > db_sync.SND_MAX_TTL_SECS { fail .Usage }
     let now: u64 = hx_now_secs()
     if now > std.u64.MAX - ttl_secs { fail .Usage }
@@ -738,7 +738,7 @@ pub fn la_save_settings(vault_dir: str, s: VaultSettings) needs { std.sys.Fs } f
 }
 
 /// Analyzes active items in `sess` for password health issues using a fresh random reuse salt.
-pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let items = la_collect_health_inputs(sess)?
     defer la_wipe_health_inputs(mut items)
     let salt: [u8; 32] = nc_rand_32()?
@@ -749,7 +749,7 @@ pub fn la_health(sess: LaSession) -> db_vault.HealthReport needs { std.sys.Fs, s
 /// Imports CSV or 1PUX bytes into `sess` (unless `dry_run`), returning `(imported_or_would_import, skipped)`.
 pub fn la_import_csv(
     sess: LaSession, data: [u8], fmt: db_vault.ImportFormat, dry_run: bool,
-) -> (u64, u64) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+) -> (u64, u64) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let res = try { db_vault.ic_import_bytes(data, fmt)? } catch { e => fail la_map_import_err(e) }
     defer la_wipe_imported(mut res.items)
     let count: u64 = res.items.len()
@@ -761,7 +761,7 @@ pub fn la_import_csv(
 /// Seals a Send payload offline with a fresh random fragment key, returning `(link, envelope_b64)`.
 pub fn la_create_send_offline(
     name: str, body: [u8], max_views: u32, ttl_secs: u64, base_url: str,
-) -> (str, str) needs { std.sys.Random, std.sys.Time } fails { CliError } {
+) -> (str, str) needs { std.sys.Random, std.sys.Clock } fails { CliError } {
     let (_, link, env_b64, _) = la_seal_send_ex(name, body, max_views, ttl_secs, base_url, Option.None, false)?
     (link, env_b64)
 }

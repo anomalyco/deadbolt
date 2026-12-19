@@ -120,6 +120,11 @@ fn dui_prepare_list(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     if s.list_start != first { s.list_start = first; w.invalidate() }
 }
 
+priv fn dui_clear_selection_sync(mut w: ui.slab.Window<Msg>) {
+    w.eph.declared_selection = .None
+    w.eph.deferred_selection = .None
+}
+
 /// Byte offsets belong to a single projection. Apply changes before the
 /// next event in a batch, or after deferred password generation.
 fn dui_sync_caret(mut w: ui.slab.Window<Msg>, mut s: AppState) {
@@ -128,11 +133,13 @@ fn dui_sync_caret(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     // Blur keeps the field focused but removes its caret until EV_FOCUS.
     if w.eph.focus != next.field || w.eph.caret is .None { return }
     let _ = w.eph.cancel_preedit()
+    dui_clear_selection_sync(mut w)
     let _ = w.eph.caret_to(next.field, next.at)
 }
 
 fn dui_prepare_frame(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     dui_sync_caret(mut w, mut s)
+    if w.eph.caret is .None { dui_clear_selection_sync(mut w) }
     if s.hover != w.eph.hover || s.focus != w.eph.focus {
         s.focus = w.eph.focus
         s.hover = w.eph.hover
@@ -271,11 +278,14 @@ fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<M
     let id = w.eph.focus
     if ev.kind == ui.EV_BLUR {
         // Stage the hidden projection now, even if more input is batched.
+        dui_clear_selection_sync(mut w)
         ui.slab.dispatch(mut w, mut s, .WindowBlur)
         let _ = w.eph.cancel_preedit()
         w.eph.caret = .None
         w.eph.selection = .None
+        dui_clear_selection_sync(mut w)
     } else if ev.kind == ui.EV_FOCUS && w.eph.caret is .None && w.field_route(id) is .Some(_) {
+        dui_clear_selection_sync(mut w)
         let _ = w.eph.caret_to(id, 0)
         w.pending = w.pending.join(.Paint)
     }
@@ -311,7 +321,7 @@ fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
     true
 }
 
-fn dui_wait_ms(w: ui.slab.Window<Msg>, s: AppState, now_ns: u64) -> u64 needs { std.sys.Time } {
+fn dui_wait_ms(w: ui.slab.Window<Msg>, s: AppState, now_ns: u64) -> u64 needs { std.sys.Clock } {
     if w.wants_frame() { return 8 }
     let wait: u64 = 60_000
     if !s.locked && s.section == .Items && s.modal == .None && s.detail is .Some(d) {

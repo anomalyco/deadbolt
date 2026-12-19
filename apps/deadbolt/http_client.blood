@@ -92,7 +92,7 @@ priv fn hc_trim_ows(s: str) -> str {
 
 priv fn hc_connect(host: str, port: u16, use_tls: bool, deadline: u64, timeout_ms: u64)
     -> NwsConn
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
     fails { CliError } {
     let ip: u32 = nws_resolve_host(host)?
     let to_opt: std.Option<std.os.Timespec> = if timeout_ms == 0u64 { Option.None } else {
@@ -272,7 +272,7 @@ pub fn hc_request(
     method: str, url: str, auth_bearer: Option<str>, if_none_match: Option<str>,
     content_type: Option<str>, body: [u8], max_bytes: u64, timeout_ms: u64,
 ) -> HcResponse
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
     fails { CliError } {
     if !hc_is_method_safe(method) { fail .Usage }
     let (use_tls, host, port, path) = hc_parse_url(url)?
@@ -322,7 +322,7 @@ pub fn hc_request(
 
 /// Convenience HTTP/1.1 GET with no extra headers or request body.
 pub fn hc_get(url: str, max_bytes: u64, timeout_ms: u64) -> HcResponse
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Time, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
     fails { CliError } {
     hc_request("GET", url, Option.None, Option.None, Option.None, b"", max_bytes, timeout_ms)?
 }
