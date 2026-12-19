@@ -45,11 +45,11 @@ test "duit_totp_rfc6238_grouping_tick_and_copy" {
     let seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
     let uri = "otpauth://totp/Example?secret=$seed&digits=8&period=30"
     let six = dui_code(seed, 59)?
-    assert six.raw == "287082" && six.display == "287 082" && six.countdown == "1s"
+    assert six.raw == "287082" && six.display == "287 082" && six.period == 30
     assert std.f32.abs(six.fraction - 1.0 / 30.0) < 0.001
     let eight = dui_code(uri, 1_111_111_109)?
     assert eight.raw == "07081804" && eight.display == "0708 1804"
-    assert eight.countdown == "1s" && dui_code(uri, 60)?.fraction == 1.0
+    assert std.f32.abs(eight.fraction - 1.0 / 30.0) < 0.001 && dui_code(uri, 60)?.fraction == 1.0
     for name in ["totp", "totp_seed", "otp", "otpauth", "OTP"] {
         let f = dui_field(name, "Key", seed, false)
         assert f.is_secret && f.is_otp
@@ -61,25 +61,28 @@ test "duit_totp_rfc6238_grouping_tick_and_copy" {
     app.locked = false
     app.details[1].fields[3] = dui_field("uri", "URI", uri, false)
     dui_sync_selected_detail(mut app)
-    assert dui_update_totp(mut app, 59)
+    assert dui_update_totp(mut app, 59_000_000_000)
     let before = std.perf.heap_allocs()
-    assert !dui_update_totp(mut app, 59)
+    assert !dui_update_totp(mut app, 59_500_000_000)
+    assert app.detail is .Some(at) && std.f32.abs(at.fields[3].code.fraction - 0.5 / 30.0) < 0.00001
     assert std.perf.heap_allocs() == before
     ui.slab.dispatch(mut w, mut app, .CopyField { idx: 3 })
     assert app.pending_clip is .None
     ui.slab.dispatch(mut w, mut app, .CopyCode { idx: 3 })
     assert app.pending_clip == .Some("94287082") && app.pending_secret
     assert app.status_toast == "Copied (clears in 30s)"
-    assert dui_update_totp(mut app, 60)
-    assert !dui_update_totp(mut app, 60)
+    assert dui_update_totp(mut app, 60_000_000_000)
+    assert !dui_update_totp(mut app, 60_000_000_000)
     ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 2 })
-    assert !dui_update_totp(mut app, 60)
+    assert !dui_update_totp(mut app, 60_000_000_000)
     ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 1 })
-    assert dui_update_totp(mut app, 60)
+    assert dui_update_totp(mut app, 60_000_000_000)
     app.details[1].fields[3] = dui_field("otp", "Key", "broken!!", false)
     dui_sync_selected_detail(mut app)
-    assert !dui_update_totp(mut app, 60)
+    assert !dui_update_totp(mut app, 60_000_000_000)
     assert app.detail is .Some(d) && d.fields[3].code.raw == ""
+    let bad = std.perf.heap_allocs()
+    assert !dui_update_totp(mut app, 90_000_000_000) && std.perf.heap_allocs() == bad
 }
 
 priv fn duit_publish(mut s: AppState, now: u64) {
@@ -87,6 +90,95 @@ priv fn duit_publish(mut s: AppState, now: u64) {
     s.pending_clip = .None
     let .Some(text) = pending else { assert false; return }
     dui_clip_written(mut s, text, now)
+}
+
+test "duit_live_clocks_paint_only_between_independent_rollovers" {
+    provide { ui.WindowHost } {
+        let (w, app, sh) = duit_setup()
+        app.locked = false
+        let other = "otpauth://totp/Example?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=45"
+        app.details[1].fields.push(dui_field("otp", "Second code", other, true))
+        dui_sync_selected_detail(mut app)
+        let wall = 58_500_000_000u64
+        let now = 2_000_000_000u64
+        assert dui_update_totp(mut app, wall)
+        dui_present_frames(mut w, mut app, mut sh)
+        assert dui_wait_ms(w, app, now) == 8
+        dui_copy_field(mut app, 1, false)
+        duit_publish(mut app, now)
+        for _ in 0..2u64 {
+            w.invalidate()
+            dui_present_frames(mut w, mut app, mut sh)
+        }
+        assert w.slab.v.decl.paints.len() == 3
+        let before = std.perf.heap_allocs()
+        for i in 1..121u64 {
+            let elapsed = i * 8_333_333
+            let prev = w.slab.v.decl.paints[0].mark.at.w
+            assert !dui_update_totp(mut app, wall + elapsed)
+            assert !dui_expire_toast(mut app, now + elapsed)
+            dui_present_frames(mut w, mut app, mut sh)
+            assert w.slab.ran.len() == 2 && w.slab.ran[0] == .Paint && w.slab.ran[1] == .Present
+            assert w.slab.v.decl.paints[0].mark.at.w < prev
+            assert dui_wait_ms(w, app, now + elapsed) == 8
+        }
+        assert std.perf.heap_allocs() == before
+        assert app.copy_secs == 30 && app.copy_notice == "Copied, clears in 0:30"
+        assert std.f32.abs(app.copy_fraction - 29.0 / 30.0) < 0.00001
+        assert std.f32.abs(w.slab.v.decl.paints[1].mark.at.w - 40.0 * 30.5 / 45.0) < 0.0001
+        assert std.f32.abs(w.slab.v.decl.paints[2].mark.at.w - 272.0 * app.copy_fraction) < 0.0001
+        assert dui_expire_toast(mut app, now + DUI_SECOND_NS)
+        assert app.copy_notice == "Copied, clears in 0:29"
+        assert dui_update_totp(mut app, 60_000_000_000)
+        assert app.detail is .Some(d) && d.fields[3].code.fraction == 1.0
+            && d.fields[3].code.raw != "287082" && d.fields[4].code.raw == "287082"
+        assert dui_update_totp(mut app, 59_900_000_000)
+        assert app.detail is .Some(back) && back.fields[3].code.raw == "287082"
+
+        // With no authenticator in view, the separate toast still animates.
+        app.section = .Devices
+        w.invalidate()
+        dui_present_frames(mut w, mut app, mut sh)
+        let at = app.clip_clear_at_ns
+        assert dui_wait_ms(w, app, now + DUI_SECOND_NS) == 8
+        assert dui_wait_ms(w, app, at - 1_500_000) == 2 && dui_wait_ms(w, app, at) == 0
+        app.status_toast = ""
+        assert dui_clip_expired(mut app, at)
+        w.invalidate()
+        dui_present_frames(mut w, mut app, mut sh)
+        assert dui_wait_ms(w, app, at) == 60_000
+    }
+}
+
+test "duit_live_clocks_follow_staged_input_and_clipping" {
+    provide { ui.WindowHost } {
+        let (w, app, sh) = duit_setup()
+        app.locked = false
+        let now = DUI_SECOND_NS
+        assert dui_update_totp(mut app, 15_000_000_000)
+        dui_present_frames(mut w, mut app, mut sh)
+        assert w.slab.v.decl.paints[0].mark.at.w == 20.0
+        // Input can prepare the next declaration before the next clock sample.
+        ui.slab.dispatch(mut w, mut app, .ToggleFieldReveal { idx: 1 })
+        assert w.staged
+        assert !dui_update_totp(mut app, 15_750_000_000)
+        dui_present_frames(mut w, mut app, mut sh)
+        assert w.slab.v.decl.paints[0].mark.at.w == 19.0
+
+        // A valid code below the fold needs no animation until scrolled into view.
+        for _ in 0..16u64 { app.details[1].fields.push(dui_field("extra", "Extra", "value", false)) }
+        dui_sync_selected_detail(mut app)
+        assert dui_update_totp(mut app, 15_750_000_000)
+        w.invalidate()
+        dui_present_frames(mut w, mut app, mut sh)
+        assert w.slab.v.decl.paints.len() == 1 && dui_wait_ms(w, app, now) == 60_000
+        for r in w.routing.displayed.scrolls {
+            if r.key == dui_fields_id().bits { assert w.eph.scroll_by(dui_fields_id(), r.most, r.most, w.now_ns) }
+        }
+        w.pending = .Paint
+        dui_present_frames(mut w, mut app, mut sh)
+        assert dui_wait_ms(w, app, now) == 8
+    }
 }
 
 test "duit_secret_clipboard_deadlines_and_lock_quit" {
@@ -105,7 +197,7 @@ test "duit_secret_clipboard_deadlines_and_lock_quit" {
     ui.slab.dispatch(mut w, mut app, .CopyField { idx: 0 })
     duit_publish(mut app, now + 1)
     assert app.clip_clear_at_ns == 0 && app.status_toast == "Copied"
-    assert dui_update_totp(mut app, 59)
+    assert dui_update_totp(mut app, 59_000_000_000)
     ui.slab.dispatch(mut w, mut app, .CopyCode { idx: 3 })
     duit_publish(mut app, now)
     assert app.clip_clear_at_ns == 30_000_000_999

@@ -3,9 +3,10 @@
 namespace deadbolt_ui;
 
 struct DuiPalette {
-    rail: ui.Color, rail_selection: ui.Color, list: ui.Color, detail: ui.Color,
+    rail: ui.Color, rail_hover: ui.Color, rail_selection: ui.Color, list: ui.Color, detail: ui.Color,
     card: ui.Color, tile: ui.Color, selected: ui.Color, hover: ui.Color,
     divider: ui.Color, hairline: ui.Color, edge: ui.Color, rim: ui.Color,
+    search: ui.Color, search_edge: ui.Color,
     input: ui.Color, focus: ui.Color, text: ui.Color, quiet: ui.Color, faint: ui.Color,
     primary: ui.Color, primary_ink: ui.Color, disabled: ui.Color, disabled_ink: ui.Color,
     danger: ui.Color, danger_bg: ui.Color, otp: ui.Color, online: ui.Color,
@@ -19,12 +20,13 @@ fn dui_theme(light: bool) -> ui_tokens.Theme { if light { .Light } else { .Dark 
 fn dui_palette(light: bool) -> DuiPalette {
     if light {
         return DuiPalette {
-            rail: dui_rgb(0xfafafa), rail_selection: dui_rgb(0xe6e6e6),
+            rail: dui_rgb(0xfafafa), rail_hover: dui_rgb(0xf0f0f2), rail_selection: dui_rgb(0xe5e5ea),
             list: dui_rgb(0xffffff), detail: dui_rgb(0xffffff),
             card: dui_rgb(0xf9f9f9), tile: dui_rgb(0xf2f2f2),
             selected: dui_rgb(0xebebeb), hover: dui_rgb(0xf2f2f2),
-            divider: dui_rgb(0xe2e2e6), hairline: dui_rgb(0xe7e7e7),
-            edge: dui_rgb(0xebebeb), rim: dui_rgb(0xcacacf),
+            divider: dui_rgb(0xeaeaef), hairline: dui_rgb(0xe7e7e7),
+            edge: dui_rgb(0xdcdce0), rim: dui_rgb(0xcacacf),
+            search: dui_rgb(0xf7f7f9), search_edge: dui_rgb(0xe4e4e8),
             input: dui_rgb(0xf5f5f7), focus: dui_rgb(0x888891),
             text: dui_rgb(0x111111), quiet: dui_rgb(0x5a5a60), faint: dui_rgb(0x727278),
             primary: dui_rgb(0x141414), primary_ink: dui_rgb(0xffffff),
@@ -35,12 +37,13 @@ fn dui_palette(light: bool) -> DuiPalette {
         }
     }
     DuiPalette {
-        rail: dui_rgb(0x0b0b0b), rail_selection: dui_rgb(0x292929),
+        rail: dui_rgb(0x0b0b0b), rail_hover: dui_rgb(0x19191b), rail_selection: dui_rgb(0x26262a),
         list: dui_rgb(0x121212), detail: dui_rgb(0x191919),
         card: dui_rgb(0x1d1d1d), tile: dui_rgb(0x262626),
         selected: dui_rgb(0x292929), hover: dui_rgb(0x222222),
-        divider: dui_rgb(0x343434), hairline: dui_rgb(0x303030),
-        edge: dui_rgb(0x282828), rim: dui_rgb(0x434343),
+        divider: dui_rgb(0x242427), hairline: dui_rgb(0x303030),
+        edge: dui_rgb(0x323236), rim: dui_rgb(0x434343),
+        search: dui_rgb(0x1b1b1d), search_edge: dui_rgb(0x29292d),
         input: dui_rgb(0x111111), focus: dui_rgb(0xbcbcc2),
         text: dui_rgb(0xf2f2f2), quiet: dui_rgb(0xb2b2b6), faint: dui_rgb(0x96969c),
         primary: dui_rgb(0xf2f2f2), primary_ink: dui_rgb(0x0b0b0b),

@@ -27,7 +27,7 @@ pub struct ItemRow {
 
 /// Display and copy forms are separate, so a leading zero always survives.
 pub struct DuiCode {
-    raw: str = "", display: str = "", countdown: str = "", fraction: f32 = 0.0,
+    raw: str = "", display: str = "", period: u64 = 0, fraction: f32 = 0.0,
 }
 
 pub struct FieldRow {
@@ -242,6 +242,7 @@ pub struct AppState {
     search_field: ui.TextField,
     focus_search: bool = false,
     hover: ui.Id = ui.NO_KEY,
+    visible_rows: u64 = DUI_MIN_ROWS,
     list_start: u64 = 0,
     filtered: Vec<u64> = [],
     focus_title: bool = false,

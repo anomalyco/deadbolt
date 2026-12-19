@@ -47,7 +47,7 @@ priv fn duit_card(w: ui.slab.Window<Msg>, i: u64, tag: str, palette: DuiPalette)
     if d.id[i] == duit_dialog_id() {
         assert style.frost == 0.0 && style.radius == 12.0 && style.radii is .None
         assert style.fill_color == .Some(palette.detail)
-        assert style.border_w == 1.0 && style.border_color == .Some(palette.divider)
+        assert style.border_w == 1.0 && style.border_color == .Some(palette.edge)
         assert p.left == p.top && p.top == 24.0 && style.overlay
         assert r.x >= 24.0 && r.y >= 24.0
         assert std.f32.abs(r.x + r.right() - w.slab.v.vw) < 1.0
@@ -94,7 +94,8 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
             let top: f32 = if lock { 48.0 } else { 8.0 }
             assert r == ui.Rect.new(left, top, viewport.w - left - 8.0, viewport.h - top - 8.0)
             assert st.fill_color == .Some(palette.detail) && st.border_color == .Some(palette.edge)
-            assert st.radius == 12.0 && st.border_w == 1.0 && st.clip_children
+            assert st.radius == 10.0 && st.border_w == 1.0 && st.clip_children
+            assert st.pad == ui.slab.Insets.all(1.0)
             canvases += 1
         }
         if d.id[i] == duit_dialog_id() || d.id[i] == root.child("notice").child("row").child("toast")
@@ -227,7 +228,7 @@ priv fn duit_screen(name: str) -> AppState {
     }
     app.locked = false
     // The Rune fixture uses this instant in the RFC 6238 example period.
-    let _ = dui_update_totp(mut app, 1_999_999_992)
+    let _ = dui_update_totp(mut app, 1_999_999_992_000_000_000)
     if name == "vault" || name == "revealed" || name == "copied" || name == "delete-confirm" {
         app.focus_search = true
         assert app.detail is .Some(d) && d.fields[3].code.display == "279 037"
@@ -304,7 +305,10 @@ priv fn duit_screen(name: str) -> AppState {
         if name == "send_error" { app.modal_error = "Set a relay URL in Settings or use an offline link." }
     }
     if name == "revealed" { let _ = ui.slab.App.on(mut app, Msg.ToggleFieldReveal { idx: 1 }) }
-    if name == "copied" { dui_copy_field(mut app, 1, false) }
+    if name == "copied" {
+        dui_copy_field(mut app, 1, false)
+        duit_publish(mut app, DUI_SECOND_NS)
+    }
     if name == "delete-confirm" { let _ = ui.slab.App.on(mut app, Msg.AskDelete) }
     if name == "empty" { app.items = []; app.details = []; app.detail = .None }
     if name == "devices" || name == "modal_add_device" { app.section = .Devices }
@@ -413,11 +417,92 @@ priv fn duit_screen(name: str) -> AppState {
     app
 }
 
+priv fn duit_resize_ready(w: ui.slab.Window<Msg>) {
+    assert !w.slab.v.reads_viewport && w.auto_confirm
+        && w.slab.v.decl.surfaces.len() == 0 && w.slab.shown.surfaces.len() == 0
+    assert w.slab.v.decl.len() > 0 && !(w.pending is .Rebuild(_)) && !w.needs_routes_step()
+}
+
+priv fn duit_resize_geometry(w: ui.slab.Window<Msg>, name: str) {
+    let shown = w.slab.shown
+    let main = ui.key("root").child("shell").child("main")
+    if name == "vault" || name == "vault_menu" {
+        let pane = main.child("items_pane")
+        let list = pane.child("list_col")
+        let .Some(seam) = shown.find(pane.child("divider")) else { assert false; return }
+        let .Some(header) = shown.find(list.child("search_row")) else { assert false; return }
+        let .Some(field) = shown.find(dui_search_key()) else { assert false; return }
+        let .Some(add) = shown.find(list.child("search_row").child("new_btn")) else { assert false; return }
+        let .Some(toolbar) = shown.find(dui_detail_id().child("toolbar")) else { assert false; return }
+        let .Some(heading) = shown.find(dui_fields_id().child("heading")) else { assert false; return }
+        let p = dui_palette(false)
+        assert shown.presented[seam] == ui.Rect.new(449.0, 9.0, 1.0, w.slab.v.vh - 18.0)
+        assert shown.style[seam].fill_color == .Some(p.divider)
+        assert shown.style[field].border_w == 1.0
+        assert shown.style[field].border_color == .Some(if name == "vault" { p.focus } else { p.search_edge })
+        for i in [header, toolbar] { assert shown.presented[i].y == 9.0 && shown.presented[i].h == 54.0 }
+        for i in [field, add] { assert shown.presented[i].y + shown.presented[i].h * 0.5 == 36.0 }
+        assert shown.presented[heading].x == 498.0
+        assert shown.presented[heading].w == std.num.min<f32>(620.0, w.slab.v.vw - 555.0)
+    }
+    for key in ["devices_pane", "activity_pane", "health_pane", "trash_pane", "settings_pane"] {
+        if shown.find(main.child(key)) is .Some(i) {
+            let r = shown.presented[i]
+            let pad = shown.style[i].pad
+            assert pad.left == 44.0 && pad.right == 44.0
+            assert r.w == std.num.min<f32>(768.0, w.slab.v.vw - 194.0)
+            assert r.x + r.right() == w.slab.v.vw + 176.0
+        }
+    }
+}
+
+test "duit_live_resize_all_screens_reuse_the_presented_declaration" {
+    provide { ui.WindowHost } {
+        for name in ["vault", "vault_menu", "devices", "activity", "health", "recently_deleted",
+            "settings", "locked", "new_login", "welcome_create", "export", "send", "clipboard", "type_picker"] {
+            let w = ui.slab.Window.open<Msg>(2048, 820.0, 540.0)
+            let app = duit_screen(name)
+            let sh = ui.WindowShell.headless(.Dark)
+            dui_present_frames(mut w, mut app, mut sh)
+            duit_resize_ready(w)
+            duit_resize_geometry(w, name)
+            w.input(mut app, .Resize { width: 1440.0, height: 900.0 })
+            assert w.step_host(app, mut sh) is .Relayout
+            duit_resize_ready(w)
+            duit_resize_geometry(w, name)
+        }
+    }
+}
+
+test "duit_live_resize_tall_vault_menu_keeps_actions_in_view" {
+    provide { ui.WindowHost } {
+        let app = duit_screen("vault_menu")
+        for i in 1..48u64 { app.vaults.push(VaultSummary { name: "Vault $i", path: "", in_registry: true }) }
+        let w = ui.slab.Window.open<Msg>(2048, 1440.0, 900.0)
+        let sh = ui.WindowShell.headless(.Dark)
+        let key = ui.key("root").child("vault_menu_bg").child("anchor").child("vault_menu")
+        for size in [(1440.0f32, 900.0f32), (760.0f32, 480.0f32)] {
+            let (width, height) = size
+            w.input(mut app, .Resize { width, height })
+            dui_present_frames(mut w, mut app, mut sh)
+            duit_resize_ready(w)
+            let .Some(menu) = w.slab.shown.find(key) else { assert false; return }
+            let .Some(open) = w.slab.shown.find(key.child("join").child("open")) else { assert false; return }
+            let .Some(list) = w.slab.shown.find(key.child("vaults").child("scroll")) else { assert false; return }
+            let pane = w.slab.shown.presented[menu]
+            assert pane == ui.Rect.new(12.0, 88.0, 200.0, height - 100.0)
+            assert w.slab.shown.presented[open].bottom() == pane.bottom() - 6.0
+            assert w.slab.shown.presented[list].h == pane.h - 85.0
+        }
+    }
+}
+
 priv fn duit_shot_name(name: str, light: bool) -> str {
     let mode = if light { "light" } else { "dark" }
     if name == "vault" { return "vault-$mode" }
     if name == "touch_ready" { return "locked-$mode" }
     if name == "settings_ready" { return "settings-$mode" }
+    if name == "vault_menu" { return "menu-$mode" }
     if light { return "" }
     if name == "recently_deleted" { return "trash-dark" }
     if name == "welcome_create" { return "create-vault-dark" }
@@ -448,7 +533,7 @@ priv fn duit_retina(mut sh: ui.WindowShell, width: u64, height: u64, name: str, 
         w.invalidate()
         dui_prepare_frame(mut w, mut app)
         let k = w.step_host(app, mut sh)
-        dui_after_layout(mut w, mut app)
+        let _ = dui_after_layout(mut w, mut app)
         if name == "settings_bottom" {
             for r in w.routing.displayed.scrolls {
                 let _ = w.eph.scroll_by(ui.Id { bits: r.key }, r.most, r.most, w.now_ns)
@@ -456,23 +541,34 @@ priv fn duit_retina(mut sh: ui.WindowShell, width: u64, height: u64, name: str, 
         }
         let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), k, false)
     }
+    let ticking = name == "vault" || name == "copied"
     let before = std.perf.heap_allocs()
+    if ticking { assert !dui_update_totp(mut app, 1_999_999_992_008_333_333) }
+    if name == "copied" { assert !dui_expire_toast(mut app, 1_008_333_333) }
     w.invalidate()
     dui_prepare_frame(mut w, mut app)
     let kind = w.step_host(app, mut sh)
     let rebuilds = std.perf.heap_allocs() - before
     assert kind is .Rebuild(_)
     let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), kind, false)
-    w.pending = .Paint
     let start = std.perf.heap_allocs()
+    if ticking {
+        assert !dui_update_totp(mut app, 1_999_999_992_016_666_666)
+        if name == "copied" { assert !dui_expire_toast(mut app, 1_016_666_666) }
+        dui_prepare_frame(mut w, mut app)
+    } else { w.pending = .Paint }
     let paint = w.step_host(app, mut sh)
     let paints = std.perf.heap_allocs() - start
     assert paint is .Paint
     let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), paint, false)
     assert !w.wants_frame()
+    duit_resize_ready(w)
     let n = duit_audit_frame(w, sh, tag)
     let shot = duit_shot_name(name, light)
-    if dir.len() > 0 && width == 820 && shot.len() > 0 { assert sh.screenshot("$dir/$shot.png") }
+    if dir.len() > 0 && (width == 820 || width == 1440) && shot.len() > 0 {
+        let file = if name == "vault" || width == 1440 { "$shot-$width" } else { shot }
+        assert sh.screenshot("$dir/$file.png")
+    }
     std.sys.Stdio.eprintln("$tag: ${sh.core.fb.runs.len()} runs, $n findings, warm allocations $rebuilds/$paints")
     n + rebuilds + paints
 }
@@ -541,13 +637,16 @@ priv fn duit_frame(mut t: DuitSim) {
             if dui_drain_pending(mut t.app) { t.w.invalidate() }
         }
     }
-    if dui_update_totp(mut t.app, 1_700_000_023 + t.ns / 1_000_000_000) { t.w.invalidate() }
+    if dui_update_totp(mut t.app, 1_700_000_023_000_000_000 + t.ns) { t.w.invalidate() }
     if dui_expire_toast(mut t.app, t.ns) { t.w.invalidate() }
     t.sh.core.theme = dui_theme(t.app.is_light)
-    dui_prepare_frame(mut t.w, mut t.app)
-    if t.w.wants_frame() {
+    // As on desktop, a restored scroll offset or focus transfer may move
+    // the next input target. Present its final geometry before returning.
+    loop {
+        dui_prepare_frame(mut t.w, mut t.app)
+        if !t.w.wants_frame() { return }
         let k = t.w.step(t.app, mut t.sh, ui.slab.OutlineText {})
-        if !(k is .Idle) { dui_after_layout(mut t.w, mut t.app) }
+        if k is .Idle || !dui_after_layout(mut t.w, mut t.app) { return }
     }
 }
 
@@ -767,6 +866,17 @@ test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
         }
         duit_frame(mut t)
         assert t.w.slab.v.decl.len() < 512
+        // The native resize callback can double the window height without
+        // rerunning draw. A real row still covers the new bottom edge.
+        t.w.input(mut t.app, .Resize { width: 820.0, height: 1080.0 })
+        assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Relayout
+        let .Some(view) = t.w.slab.shown.find(dui_list_id()) else { assert false; return }
+        let .Some(last) = t.w.slab.shown.find(dui_list_id().index(20)) else { assert false; return }
+        let bottom = t.w.slab.shown.presented[view].bottom()
+        let row_at_edge = t.w.slab.shown.presented[last]
+        assert row_at_edge.y < bottom && row_at_edge.bottom() >= bottom
+        t.w.input(mut t.app, .Resize { width: 820.0, height: 540.0 })
+        assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Relayout
         for row in 2..12u64 {
             duit_key(mut t, 63233, false)
             duit_assert_selected(t, row)
@@ -783,6 +893,15 @@ test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
         assert dui_results(t.app) == 4096
         duit_assert_selected(t, 4095)
         assert t.app.list_start > 4000 && t.w.slab.v.decl.len() < 512
+        // On return from a live drag, a previous bottom offset can be
+        // beyond the new range. The last row should still meet the fade.
+        t.w.input(mut t.app, .Resize { width: 1440.0, height: 900.0 })
+        assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Relayout
+        duit_frame(mut t)
+        let .Some(tall) = t.w.slab.shown.find(dui_list_id()) else { assert false; return }
+        let .Some(tail) = t.w.slab.shown.find(dui_list_id().index(4095)) else { assert false; return }
+        let end = t.w.slab.shown.presented[tall].bottom() - DUI_SCROLL_FADE
+        assert t.w.slab.shown.presented[tail].bottom() == end
         duit_settle(mut t)
         duit_warm(mut t)
     }

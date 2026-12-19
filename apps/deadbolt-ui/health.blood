@@ -98,7 +98,9 @@ fn dui_prepare_health(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     let .Some(report) = s.health else { return }
     let y = w.eph.scroll_at(dui_findings_id(), w.now_ns).x
     let first = (ui.nonneg_f32(y - 2.0 * DUI_FINDING_HEIGHT) / DUI_FINDING_HEIGHT).to_u64()
-    let next = std.num.min<u64>(first, report.findings.len() + s.breaches.len())
+    let count = report.findings.len() + s.breaches.len()
+    let next = std.num.min<u64>(first, count)
+    dui_prepare_rows(mut w, mut s, DUI_FINDING_HEIGHT, count)
     if s.health_start != next { s.health_start = next; w.invalidate() }
 }
 
@@ -146,9 +148,7 @@ priv fn dui_health_chip(p: DuiPalette, mut v: ui.slab.View<Msg>, name: str, n: u
 }
 
 fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let pane = v.col("health_pane", .Fill, .Fill, 14.0)
-    let inset = dui_section_inset(mut v)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 22.0, bottom: 8.0 })
+    let pane = dui_section(mut v, "health_pane", 14.0)
     let header = v.aligned("header", .Fill, .Fixed(32.0), 5.0, .Center)
     dui_lbl(p, mut v, "title", "Password health", .Fill, 22.0, 15.0, DUI_SECTION, .Title)
     if s.health is .Some(report) {
@@ -179,7 +179,7 @@ fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
                 .Fill, 28.0, 13.0, DUI_BODY, .Quiet)
         }
         let first = std.num.min<u64>(s.health_start, count)
-        let end = std.num.min<u64>(first + (v.height() / DUI_FINDING_HEIGHT).to_u64() + 6, count)
+        let end = std.num.min<u64>(first + s.visible_rows, count)
         if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * DUI_FINDING_HEIGHT)) }
         for i in first..end {
             if i < s.breaches.len() {

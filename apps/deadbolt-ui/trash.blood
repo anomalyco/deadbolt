@@ -121,7 +121,9 @@ fn dui_prepare_trash(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     let id = ui.key("root").child("shell").child("main").child("trash_pane").child("list").child("scroll")
     let y = w.eph.scroll_at(id, w.now_ns).x
     let first = (ui.nonneg_f32(y - 2.0 * DUI_TRASH_ROW) / DUI_TRASH_ROW).to_u64()
-    let next = std.num.min<u64>(first, s.trash_items.len())
+    let count = s.trash_items.len()
+    let next = std.num.min<u64>(first, count)
+    dui_prepare_rows(mut w, mut s, DUI_TRASH_ROW, count)
     if next != s.trash_start { s.trash_start = next; w.invalidate() }
 }
 
@@ -164,9 +166,7 @@ priv fn dui_trash_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx:
 }
 
 fn dui_draw_trash(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let pane = v.col("trash_pane", .Fill, .Fill, 16.0)
-    let inset = dui_section_inset(mut v)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 24.0, bottom: 8.0 })
+    let pane = dui_section(mut v, "trash_pane", 16.0)
     let header = v.aligned("header", .Fill, .Hug, 8.0, .Center)
     let titles = v.col("titles", .Fill, .Hug, 4.0)
     dui_lbl(p, mut v, "title", "Recently Deleted", .Fill, 22.0, 15.0, DUI_SECTION, .Title)
@@ -193,7 +193,7 @@ fn dui_draw_trash(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         let list = dui_scroll(mut v, "list", .Fill, 0.0)
         v.pad(ui.slab.Insets { bottom: 32.0, ..ui.slab.Insets.zero() })
         let first = std.num.min<u64>(s.trash_start, n)
-        let end = std.num.min<u64>(n, first + (v.height() / DUI_TRASH_ROW).to_u64() + 6)
+        let end = std.num.min<u64>(n, first + s.visible_rows)
         if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * DUI_TRASH_ROW)) }
         for i in first..end { dui_trash_row(p, s, mut v, i) }
         if end < n { v.spacer("below", .Fill, .Fixed((n - end).to_f32() * DUI_TRASH_ROW)) }

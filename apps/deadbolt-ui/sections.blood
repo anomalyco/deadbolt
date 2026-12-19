@@ -1,8 +1,13 @@
 /// Membership and activity share the content canvas with Items.
 namespace deadbolt_ui;
 
-fn dui_section_inset(mut v: ui.slab.View<Msg>) -> f32 {
-    std.num.max<f32>(26.0, (v.width() - 192.0 - 560.0) * 0.5)
+fn dui_section(mut v: ui.slab.View<Msg>, key: str, gap: f32) -> ui.slab.Group {
+    let pane = v.col(key, .Hug, .Fill, gap)
+    // The first gap follows the zero-height width guide. Settings carries
+    // its own top and bottom insets inside the scroll view.
+    v.pad(ui.slab.Insets.xy(44.0, if gap > 0.0 { 8.0 } else { 0.0 }))
+    dui_preferred_width(mut v, 680.0)
+    pane
 }
 
 fn dui_device_tile(p: DuiPalette, mut v: ui.slab.View<Msg>, d: DeviceRow, online: bool) {
@@ -80,9 +85,7 @@ fn dui_device_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u64
 }
 
 fn dui_draw_devices(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let inset = dui_section_inset(mut v)
-    let pane = v.col("devices_pane", .Fill, .Fill, 14.0)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 22.0, bottom: 8.0 })
+    let pane = dui_section(mut v, "devices_pane", 14.0)
     let header = v.aligned("header", .Fill, .Fixed(28.0), 8.0, .Center)
     v.pad(ui.slab.Insets { left: 4.0, ..ui.slab.Insets.zero() })
     dui_lbl(p, mut v, "title", "Devices", .Fill, 20.0, 15.0, DUI_SECTION, .Title)
@@ -113,9 +116,7 @@ fn dui_draw_devices(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
 }
 
 fn dui_draw_activity(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let pane = v.col("activity_pane", .Fill, .Fill, 14.0)
-    let inset = dui_section_inset(mut v)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 22.0, bottom: 8.0 })
+    let pane = dui_section(mut v, "activity_pane", 14.0)
     let header = v.aligned("header", .Fill, .Fixed(28.0), 8.0, .Center)
     dui_lbl(p, mut v, "title", "Activity", .Fill, 22.0, 15.0, DUI_SECTION, .Title)
     if s.approval is .Some(_) {

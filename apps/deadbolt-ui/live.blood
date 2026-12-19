@@ -98,6 +98,8 @@ fn dui_generate(mut s: AppState, phrase: bool) needs { std.sys.Random } {
     s.modal_error = ""
 }
 
+const DUI_SECOND_NS: u64 = 1_000_000_000
+
 fn dui_code(value: str, second: u64) -> DuiCode fails { db_crypto.TotpErr } {
     let spec = if deadbolt.la_totp_uri(value) {
         db_crypto.totp_parse_uri(value)?
@@ -112,43 +114,48 @@ fn dui_code(value: str, second: u64) -> DuiCode fails { db_crypto.TotpErr } {
     let split = code.len() / 2
     let display = "${code[0..split]} ${code[split..]}"
     DuiCode {
-        raw: move code, display: move display, countdown: "${left}s",
+        raw: move code, display: move display, period: spec.period,
         fraction: left.to_f32() / spec.period.to_f32(),
     }
 }
 
-/// A fetched detail starts unstamped, even if selected within the same
-/// second. Never retain decoded seeds or invalidate a view without a timer.
-fn dui_update_totp(mut s: AppState, second: u64) -> bool {
+/// Only a new detail or a change of counter needs fresh digits and a
+/// rebuild. Invalid seeds (period zero) stay dormant until the next fetch.
+fn dui_update_totp(mut s: AppState, wall_ns: u64) -> bool {
     if s.locked || s.section != .Items || s.modal != .None { return false }
-    let .Some(cur) = s.detail else { return false }
-    if cur.code_second == .Some(second) { return false }
     let prev = move s.detail
     s.detail = .None
-    let visible = false
-    match move prev {
-        .None => ()
-        .Some(d) => {
-            let detail = move d
-            for f in mut detail.fields {
-                if f.is_otp {
-                    f.code = dui_code(f.value, second) ?? DuiCode {}
-                    if f.code.raw.len() > 0 { visible = true }
-                }
-            }
-            detail.code_second = .Some(second)
-            s.detail = .Some(move detail)
+    let .Some(d) = prev else { return false }
+    let detail = move d
+    let second = wall_ns / DUI_SECOND_NS
+    let changed = false
+    for f in mut detail.fields {
+        if !f.is_otp { continue }
+        let period = f.code.period
+        let refresh = match detail.code_second {
+            .None => true
+            .Some(last) => period > 0 && last / period != second / period
+        }
+        if refresh {
+            f.code = dui_code(f.value, second) ?? DuiCode {}
+            if period > 0 || f.code.period > 0 { changed = true }
+        }
+        if f.code.period > 0 {
+            let span = f.code.period * DUI_SECOND_NS
+            f.code.fraction = (span - wall_ns % span).to_f32() / span.to_f32()
         }
     }
-    visible
+    detail.code_second = .Some(second)
+    s.detail = .Some(move detail)
+    changed
 }
 
 fn dui_countdown(mut s: AppState, secs: u64) {
+    if s.copy_secs == secs { return }
     let m = secs / 60
     let n = secs % 60
     s.copy_secs = secs
     s.copy_notice = if n < 10 { "Copied, clears in $m:0$n" } else { "Copied, clears in $m:$n" }
-    s.copy_fraction = if s.copy_timeout == 0 { 0.0 } else { secs.to_f32() / s.copy_timeout.to_f32() }
 }
 
 fn dui_timed_copy(s: AppState) -> bool {
@@ -167,6 +174,7 @@ fn dui_queue_copy(mut s: AppState, move text: str, secret: bool) -> bool {
     s.copied = .None
     let secs = if s.modal is .Recovery | .AddDevice { 30u64 } else { s.settings.clear_clipboard_secs.to_u64() }
     s.copy_timeout = secs
+    s.copy_fraction = if secs == 0 { 0.0 } else { 1.0 }
     dui_countdown(mut s, secs)
     s.pending_clip = .Some(move text)
     s.pending_secret = secret
@@ -209,7 +217,7 @@ fn dui_clip_written(mut s: AppState, text: str, now_ns: u64) {
     if s.pending_secret {
         s.clip_hash = std.hash.blake3(text)
         let secs = s.copy_timeout
-        s.clip_clear_at_ns = if secs > 0 { now_ns + secs * 1_000_000_000 } else { 0 }
+        s.clip_clear_at_ns = if secs > 0 { now_ns + secs * DUI_SECOND_NS } else { 0 }
     } else {
         s.clip_clear_at_ns = 0
     }

@@ -3,12 +3,24 @@ namespace deadbolt_ui;
 
 const DUI_MASK: str = "••••••••••••"
 const DUI_SCROLL_FADE: f32 = 8.0
+const DUI_SHEET_RADIUS: f32 = 10.0
+const DUI_SHEET_RIM: f32 = 1.0
+const DUI_TOOLBAR_H: f32 = 54.0
 
 fn dui_canvas_style(p: DuiPalette) -> ui.slab.Style {
     ui.slab.Style {
-        fill_color: .Some(p.detail), radius: 12.0, clip_children: true,
-        border_color: .Some(p.edge), border_w: 1.0,
+        fill_color: .Some(p.detail), radius: DUI_SHEET_RADIUS, clip_children: true,
+        border_color: .Some(p.edge), border_w: DUI_SHEET_RIM, pad: ui.slab.Insets.all(DUI_SHEET_RIM),
     }
+}
+
+/// The slab clamps Hug to the available width. A track without cells
+/// gives a Hug column its preferred width without an overflowing child.
+fn dui_preferred_width(mut v: ui.slab.View<Msg>, width: f32) {
+    let guide = v.grid("measure", .Fill, .Fixed(0.0), 0.0)
+    v.track(guide, .Fixed(width))
+    v.decorative()
+    v.end(move guide)
 }
 
 fn dui_line(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str) {
@@ -128,12 +140,15 @@ fn dui_hit(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label
     // through other choices. Navigation targets carry selection instead.
     let state = if !selection { 0u8 } else if msg is .ChooseType(_) { ui.slab.CHECKED }
         else { ui.slab.SELECTED | ui.slab.SELECTABLE }
+    let rail = msg is .SelectSection(_) | .ToggleVaultMenu
     v.button_box(key, "", .Fill, .Fill, ui.slab.Font.body(), move msg)
     let id = v.last_id()
     let hot = id == s.hover
+    let hover = if rail { p.rail_hover } else { p.hover }
     v.style(ui.slab.Style {
         radius: 6.0, focus_for: id,
-        fill_color: .Some(if selection { p.rail_selection } else if hot { p.hover } else { ui.Color.clear() }),
+        fill_color: .Some(if selection { p.rail_selection } else if hot { hover } else { ui.Color.clear() }),
+        border_w: if rail && selection { 0.5 } else { 0.0 }, border_color: .Some(p.edge),
     })
     v.describe(state, label)
     hot

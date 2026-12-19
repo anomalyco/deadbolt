@@ -562,18 +562,12 @@ priv fn dui_run(
             }
             let now = std.sys.Clock.now()
             if dui_idle_lock(mut app, now) { w.invalidate() }
-            if dui_update_totp(mut app, deadbolt.hx_now_secs()) { w.invalidate() }
+            let wall = std.time.wall_ns()
+            if dui_update_totp(mut app, if wall > 0 { wall.to_u64() } else { 0u64 }) { w.invalidate() }
             if dui_sync_clip(mut app, sh, now) { w.invalidate() }
             if dui_expire_toast(mut app, now) { w.invalidate() }
             sh.core.theme = dui_theme(app.is_light)
-            dui_prepare_frame(mut w, mut app)
-            if w.wants_frame() {
-                let kind = w.step_host(app, mut sh)
-                if !(kind is .Idle) {
-                    dui_after_layout(mut w, mut app)
-                    let _ = sh.present(mut w, kind, w.wants_frame())
-                }
-            }
+            dui_present_frames(mut w, mut app, mut sh)
             let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
             if watcher is .Some(_) { wait_ms = std.num.min<u64>(wait_ms, 250) }
             if busy { wait_ms = std.num.min<u64>(wait_ms, 50) }

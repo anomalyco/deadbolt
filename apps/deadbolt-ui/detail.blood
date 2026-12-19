@@ -5,11 +5,11 @@ namespace deadbolt_ui;
 fn dui_progress(p: DuiPalette, mut v: ui.slab.View<Msg>, w: f32, h: f32, fraction: f32) {
     let track = v.stack("track", .Fixed(w), .Fixed(h))
     v.style(ui.slab.Style { fill_color: .Some(p.hairline), corners: .Capsule })
-    if fraction > 0.0 {
-        let fill = v.col("progress", .Fixed(w * ui.clamp01(fraction)), .Fill, 0.0)
-        v.style(ui.slab.Style { fill_color: .Some(dui_ink(p, .Link)), corners: .Capsule })
-        v.end(move fill)
-    }
+    let width = w * ui.clamp01(fraction)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(0.0, 0.0, width, h), fill: dui_ink(p, .Link),
+        radius: std.num.min<f32>(width, h) * 0.5,
+    })
     v.end(move track)
 }
 
@@ -35,6 +35,14 @@ fn dui_tags(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow) {
     v.end(move rows)
 }
 
+/// Titles and field captions come from the vault. Let long ones wrap
+/// within the same gutters as their values, including on a narrow window.
+priv fn dui_detail_label(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, text: str,
+    pt: f32, face: u8, ink: ui_tokens.Ink) {
+    v.text_box(key, text, .Fill, .Hug, ui.slab.Font.sized(pt, face))
+    v.style(dui_label_style(p, ink))
+}
+
 fn dui_detail_header(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, d: ItemDetailView) {
     let row = v.aligned("heading", .Fill, .Hug, 14.0, .Start)
     v.pad(ui.slab.Insets { bottom: 24.0, ..ui.slab.Insets.zero() })
@@ -46,7 +54,7 @@ fn dui_detail_header(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, d: 
     v.end(move tile)
     v.end(move badge)
     let titles = v.col("titles", .Fill, .Hug, 2.0)
-    dui_lbl(p, mut v, "title", d.title, .Fill, 28.0, 22.0, DUI_HEADING, .Title)
+    dui_detail_label(p, mut v, "title", d.title, 22.0, DUI_HEADING, .Title)
     dui_kind_label(p, mut v, "kind", d.template, 19.5, 13.0, DUI_TEXT, .Quiet)
     if item.tags.len() > 0 { dui_tags(p, mut v, item) }
     v.end(move titles)
@@ -60,13 +68,12 @@ fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, ques
         border_color: .Some(p.divider), radius: 7.0, pad: ui.slab.Insets.all(12.0),
     })
     let words = v.col("words", .Fill, .Hug, 2.0)
-    dui_lbl(p, mut v, "question", question, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
-    dui_lbl(p, mut v, "about", "You can restore it for 30 days.",
-        .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
+    dui_detail_label(p, mut v, "question", question, 13.0, DUI_MEDIUM, .Title)
+    dui_detail_label(p, mut v, "about", "You can restore it for 30 days.", 13.0, DUI_TEXT, .Quiet)
     v.end(move words)
-    let row = v.row("actions", .Fill, .Fixed(24.0), 8.0)
+    let row = v.row("actions", .Fill, .Fixed(24.0), 4.0)
     v.spacer("gap", .Fill, .Fill)
-    dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(65.0), 24.0, .Quiet, .Escape)
+    dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(58.0), 24.0, .Quiet, .Escape)
     dui_btn(p, s, mut v, "delete", "Move to Trash",
         .Fixed(114.0), 24.0, .Danger, .DeleteSelectedItem)
     v.end(move row)
@@ -83,7 +90,7 @@ fn dui_detail_value(p: DuiPalette, mut v: ui.slab.View<Msg>, label: str, text: s
     let info = v.col("info", .Fill, .Hug, 3.0)
     v.pad(ui.slab.Insets { top: 8.0, bottom: if mono { 8.0 } else { 13.0 },
         right: if mono { 16.0 } else { 0.0 }, ..ui.slab.Insets.zero() })
-    dui_caption(p, mut v, "name", label)
+    dui_detail_label(p, mut v, "name", label, 11.0, DUI_CAPTION, .Faint)
     let line = v.aligned("line", .Fill, .Hug, 0.0, .Center)
     v.spacer("min", .Fixed(0.0), .Fixed(20.0))
     let font = if mono { ui.slab.Font.sized(12.0, DUI_MONO) } else { ui.slab.Font.sized(13.0, DUI_BODY) }
@@ -145,8 +152,7 @@ fn dui_code_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, f: FieldRo
 fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetailView, inset: f32) {
     let sc = dui_scroll(mut v, "fields", .Fill, 0.0)
     let footer = dui_copy_footer(s)
-    // The left gutter already includes the one-point pane divider.
-    v.pad(ui.slab.Insets { left: inset - 1.0, right: inset, top: 0.0,
+    v.pad(ui.slab.Insets { left: inset, right: inset, top: 0.0,
         bottom: if !footer && s.status_toast.len() > 0 { 92.0 } else { 20.0 } })
     let item = s.items[s.selected_item]
     dui_detail_header(p, mut v, item, d)

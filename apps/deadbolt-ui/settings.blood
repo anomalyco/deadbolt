@@ -214,9 +214,7 @@ fn dui_pref_sync(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
 }
 
 fn dui_draw_settings(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let pane = v.col("settings_pane", .Fill, .Fill, 0.0)
-    let inset = dui_section_inset(mut v)
-    v.pad(ui.slab.Insets.xy(inset, 0.0))
+    let pane = dui_section(mut v, "settings_pane", 0.0)
     let sc = dui_scroll(mut v, "sections", .Fill, 24.0)
     v.pad(ui.slab.Insets { top: 24.0, bottom: 44.0, ..ui.slab.Insets.zero() })
     dui_pref_vault(p, s, mut v)

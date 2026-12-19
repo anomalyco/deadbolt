@@ -2,23 +2,24 @@
 namespace deadbolt_ui;
 
 const DUI_ROW: f32 = 48.0
-const DUI_LIST_CHROME: f32 = 76.0 + DUI_SCROLL_FADE
+const DUI_MIN_ROWS: u64 = 36
+const DUI_LIST_CHROME: f32 = 16.0 + 2.0 * DUI_SHEET_RIM + DUI_TOOLBAR_H + 6.0 + DUI_SCROLL_FADE
 
 fn dui_list_id() -> ui.Id {
     ui.key("root").child("shell").child("main").child("items_pane").child("list_col").child("list").child("scroll")
 }
 
-fn dui_fields_id() -> ui.Id {
-    ui.key("root").child("shell").child("main").child("items_pane").child("detail_col").child("fields").child("scroll")
+fn dui_detail_id() -> ui.Id {
+    ui.key("root").child("shell").child("main").child("items_pane").child("detail_col")
 }
+
+fn dui_fields_id() -> ui.Id { dui_detail_id().child("fields").child("scroll") }
 
 fn dui_master_id() -> ui.Id {
     ui.key("root").child("lock").child("canvas").child("mid").child("panel").child("inputs").child("master").child("pw")
 }
 
-fn dui_editor_id() -> ui.Id {
-    ui.key("root").child("shell").child("main").child("items_pane").child("detail_col").child("editor")
-}
+fn dui_editor_id() -> ui.Id { dui_detail_id().child("editor") }
 
 fn dui_form_scroll() -> ui.Id { dui_editor_id().child("form").child("scroll") }
 fn dui_form_id() -> ui.Id { dui_form_scroll().child("group") }
@@ -100,12 +101,22 @@ fn dui_filter(mut s: AppState) {
     }
 }
 
+/// During a native drag the host reuses the last declaration. Cover a
+/// doubling in height plus partially visible and preceding rows.
+fn dui_prepare_rows(mut w: ui.slab.Window<Msg>, mut s: AppState, row_h: f32, count: u64) {
+    let rows = std.num.max<u64>(DUI_MIN_ROWS, (2.0 * w.slab.v.vh / row_h).to_u64() + 8)
+    if rows == s.visible_rows { return }
+    if count > std.num.min<u64>(s.visible_rows, rows) { w.invalidate() }
+    s.visible_rows = rows
+}
+
 /// Keep keyboard selection in view in the very same frame. The two
 /// spacers in the list maintain the full scroll extent on large vaults.
 fn dui_prepare_list(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     let id = dui_list_id()
     let viewport = ui.nonneg_f32(w.slab.v.vh - DUI_LIST_CHROME)
     let count = dui_results(s)
+    dui_prepare_rows(mut w, mut s, DUI_ROW, count)
     let most = ui.nonneg_f32(count.to_f32() * DUI_ROW - viewport)
     let y = w.eph.scroll_at(id, w.now_ns).x
     if s.follow_selection {
@@ -139,13 +150,68 @@ fn dui_sync_caret(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     let _ = w.eph.caret_to(next.field, next.at)
 }
 
+/// Match the retained track, including the two possible toast placements.
+/// No paint indices survive a rebuild or a change of selected item.
+priv fn dui_bar_fraction(s: AppState, id: ui.Id) -> Option<f32> {
+    if s.modal != .None { return .None }
+    if s.clip_clear_at_ns != 0 && dui_timed_copy(s) {
+        let parent = if dui_copy_footer(s) { dui_detail_id().child("notice") }
+            else { ui.key("root").child("notice").child("row") }
+        if id == parent.child("toast").child("track") { return .Some(s.copy_fraction) }
+    }
+    if s.locked || s.section != .Items { return .None }
+    let .Some(d) = s.detail else { return .None }
+    for i in 0..d.fields.len() {
+        if d.fields[i].code.period == 0 { continue }
+        let row = dui_fields_id().index(i).child("otp").child("info").child("value")
+        if id == row.child("track") { return .Some(d.fields[i].code.fraction) }
+    }
+    .None
+}
+
+/// Both tracks have fixed widths. Keep the latest sample on the declaration
+/// that will be presented, including one staged by input before this tick.
+priv fn dui_paint_bars(mut decl: ui.slab.Decl, s: AppState) -> bool {
+    let changed = false
+    for paint in mut decl.paints {
+        let i = paint.node.to_u64()
+        let .Some(fraction) = dui_bar_fraction(s, decl.id[i]) else { continue }
+        let .Fixed(track) = decl.w[i] else { continue }
+        let width = track * ui.clamp01(fraction)
+        if paint.mark.at.w == width { continue }
+        paint.mark.at.w = width
+        paint.mark.radius = std.num.min<f32>(width, paint.mark.at.h) * 0.5
+        changed = true
+    }
+    changed
+}
+
+/// Growing a viewport can strand a previous bottom offset past its new
+/// range. Check the resting target so a live trackpad bounce stays intact.
+priv fn dui_clamp_scroll(mut w: ui.slab.Window<Msg>) {
+    for bounds in w.routing.displayed.scrolls {
+        let id = ui.Id { bits: bounds.key }
+        if w.eph.scroll_of(id) > bounds.most && w.eph.scroll_by(id, 0.0, bounds.most, w.now_ns) {
+            w.scroll_moved = true
+            w.pending = w.pending.join(.Paint)
+        }
+    }
+}
+
 fn dui_prepare_frame(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+    if w.pending is .Idle && w.needs_routes_step() { w.invalidate() }
+    // The host can publish new scroll bounds inside poll_window.
+    dui_clamp_scroll(mut w)
     dui_sync_caret(mut w, mut s)
     if w.eph.caret is .None { dui_clear_selection_sync(mut w) }
     if s.hover != w.eph.hover || s.focus != w.eph.focus {
         s.focus = w.eph.focus
         s.hover = w.eph.hover
         w.invalidate()
+    }
+    if w.staged { let _ = dui_paint_bars(mut w.draft.decl, s) }
+    else if !(w.pending is .Rebuild(_)) && dui_paint_bars(mut w.slab.v.decl, s) {
+        w.pending = w.pending.join(.Paint)
     }
     if s.locked { return }
     if s.section == .Health { dui_prepare_health(mut w, mut s) }
@@ -159,7 +225,7 @@ fn dui_prepare_frame(mut w: ui.slab.Window<Msg>, mut s: AppState) {
         let max_rows = std.num.max<u64>(s.devices.len(), s.activity.len())
         // Only visible item rows are mounted. Reserve before laying out a
         // larger detail, registry, or history than the initial slab fits.
-        w.reserve(512 + (w.slab.v.vh / DUI_ROW).to_u64() * 16 + s.vaults.len() * 3
+        w.reserve(512 + s.visible_rows * 16 + s.vaults.len() * 3
             + field_count * 12 + max_rows * 16 + s.draft.extra_fields.len() * 20)
     }
 }
@@ -205,7 +271,9 @@ priv fn dui_show_target(mut w: ui.slab.Window<Msg>, scroll: ui.Id, target: ui.Id
 
 /// A focus effect issued while mounting a section sees the previous
 /// presentation. Resolve it as soon as the new field owns its route.
-fn dui_after_layout(mut w: ui.slab.Window<Msg>, mut s: AppState) {
+/// Return true when the host must step again before accepting more input.
+fn dui_after_layout(mut w: ui.slab.Window<Msg>, mut s: AppState) -> bool {
+    if w.slab.ran.len() > 0 && w.slab.ran[0] != .Paint { dui_clamp_scroll(mut w) }
     if s.shown_picker != s.picker {
         s.shown_picker = s.picker
         if s.picker != .None { dui_show_picker(mut w, s) }
@@ -230,6 +298,22 @@ fn dui_after_layout(mut w: ui.slab.Window<Msg>, mut s: AppState) {
     } else if s.focus_search && !s.locked && s.section == .Items && s.modal == .None {
         s.focus_search = false
         w.input(mut s, .Focus { id: dui_search_key() })
+    }
+    !(w.pending is .Idle) || w.needs_routes_step()
+}
+
+/// Focus transfer and scrolling a newly opened picker can request another
+/// frame. Drain those changes before poll_window borrows the declaration.
+/// Animations with no pending work resume on the next host tick.
+fn dui_present_frames(mut w: ui.slab.Window<Msg>, mut s: AppState, mut sh: ui.WindowShell) needs { ui.WindowHost } {
+    loop {
+        dui_prepare_frame(mut w, mut s)
+        if !w.wants_frame() { return }
+        let kind = w.step_host(s, mut sh)
+        if kind is .Idle { return }
+        let again = dui_after_layout(mut w, mut s)
+        let _ = sh.present(mut w, kind, w.wants_frame())
+        if !again { return }
     }
 }
 
@@ -321,9 +405,10 @@ fn dui_route_event(sh: ui.WindowShell, ev: ui.HostEvent, mut w: ui.slab.Window<M
 
 fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
     if s.status_toast.len() == 0 || s.live != .None { s.toast_until_ns = 0; return false }
-    if dui_timed_copy(s) && s.clip_clear_at_ns > now_ns {
+    if dui_timed_copy(s) && s.clip_clear_at_ns > now_ns && s.copy_timeout > 0 {
         let left = s.clip_clear_at_ns - now_ns
-        let sec = (left + 999_999_999) / 1_000_000_000
+        s.copy_fraction = ui.clamp01(left.to_f32() / (s.copy_timeout * DUI_SECOND_NS).to_f32())
+        let sec = (left + DUI_SECOND_NS - 1) / DUI_SECOND_NS
         if s.copy_secs == sec { return false }
         dui_countdown(mut s, sec)
         return true
@@ -336,20 +421,23 @@ fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
     true
 }
 
-fn dui_wait_ms(w: ui.slab.Window<Msg>, s: AppState, now_ns: u64) -> u64 needs { std.sys.Clock } {
-    if w.wants_frame() { return 8 }
-    let wait: u64 = 60_000
-    if !s.locked && s.section == .Items && s.modal == .None && s.detail is .Some(d) {
-        for field in d.fields {
-            if field.code.raw.len() != 0 {
-                let wall = std.time.wall_ns()
-                let sub = if wall < 0 { 0u64 } else { wall.to_u64() % 1_000_000_000 }
-                wait = 1_000 - sub / 1_000_000
-                break
-            }
-        }
+priv fn dui_bar_visible(w: ui.slab.Window<Msg>, s: AppState) -> bool {
+    let shown = w.slab.shown
+    for p in w.slab.v.decl.paints {
+        let i = p.node.to_u64()
+        if dui_bar_fraction(s, shown.id[i]) is .Some(_) &&
+            ui.slab.clip_to(shown.clip[i], shown.presented[i]).w > 0.0 { return true }
     }
-    if s.clip_clear_at_ns != 0 && dui_timed_copy(s) { wait = std.num.min<u64>(wait, 1000) }
+    false
+}
+
+fn dui_wait_ms(w: ui.slab.Window<Msg>, s: AppState, now_ns: u64) -> u64 {
+    let wait = if w.wants_frame() || dui_bar_visible(w, s) { 8u64 } else { 60_000u64 }
+    // Recovery shows a countdown label without a bar.
+    if s.modal == .Recovery && dui_timed_copy(s) && s.clip_clear_at_ns > now_ns {
+        let until = (s.clip_clear_at_ns - now_ns - 1) % DUI_SECOND_NS + 1
+        wait = std.num.min<u64>(wait, (until + 999_999) / 1_000_000)
+    }
     if !s.locked && s.last_activity_ns != 0 && s.settings.auto_lock_mins != 0 && now_ns >= s.last_activity_ns {
         let elapsed = now_ns - s.last_activity_ns
         let limit = dui_idle_ns(s)

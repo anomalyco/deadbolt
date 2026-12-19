@@ -126,7 +126,7 @@ fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, 
 
 fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let sidebar = v.col("sidebar", .Fixed(184.0), .Fill, 0.0)
-    v.pad(ui.slab.Insets { left: 12.0, top: 44.0, right: 12.0, bottom: 12.0 })
+    v.pad(ui.slab.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 })
     let switcher = v.stack("switcher", .Fill, .Fixed(32.0))
     let _ = dui_hit(p, s, mut v, "vault_btn", "Switch vault", false, .ToggleVaultMenu)
     let brand = v.aligned("brand", .Fill, .Fill, 7.0, .Center)
@@ -159,10 +159,11 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.button_box("dismiss", "", .Fill, .Fill, ui.slab.Font.body(), .ToggleVaultMenu)
     v.style(ui.slab.Style { fill_color: .Some(ui.Color.from_rgb(0, 0.14)) })
     v.decorative()
-    let anchor = v.col("anchor", .Fill, .Fill, 0.0)
-    v.pad(ui.slab.Insets { left: 12.0, top: 84.0, right: 12.0, bottom: 12.0 })
-    let h = std.num.min<f32>(v.height() - 96.0, s.vaults.len().to_f32() * 32.0 + 85.0)
-    let menu = v.col("vault_menu", .Fixed(200.0), .Fixed(h), 0.0)
+    // Stack clamps a Hug child to its padded bounds. The scroll view
+    // takes the remaining space above the two fixed actions.
+    let anchor = v.stack("anchor", .Fill, .Fill)
+    v.pad(ui.slab.Insets { left: 12.0, top: 88.0, right: 12.0, bottom: 12.0 })
+    let menu = v.col("vault_menu", .Fixed(200.0), .Hug, 0.0)
     v.style(ui.slab.Style {
         radius: 10.0, fill_color: .Some(p.card), border_w: 1.0, border_color: .Some(p.rim),
         pad: ui.slab.Insets.all(6.0), shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.28,
@@ -265,8 +266,9 @@ pub fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let shell = v.row("shell", .Fill, .Fill, 0.0)
     v.pad(ui.slab.Insets { left: 0.0, ..ui.slab.Insets.all(8.0) })
     dui_draw_sidebar(p, s, mut v)
-    let body = v.col("main", .Fill, .Fill, 0.0)
+    let body = v.row("main", .Fill, .Fill, 0.0)
     v.style(dui_canvas_style(p))
+    if s.section != .Items { v.spacer("left", .Fill, .Fill) }
     match s.section {
         .Items => dui_draw_items(p, s, mut v)
         .Devices => dui_draw_devices(p, s, mut v)
@@ -275,6 +277,7 @@ pub fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         .Trash => dui_draw_trash(p, s, mut v)
         .Settings => dui_draw_settings(p, s, mut v)
     }
+    if s.section != .Items { v.spacer("right", .Fill, .Fill) }
     v.end(move body)
     v.end(move shell)
     if (s.modal != .None && !dui_editing(s)) { dui_draw_modal(p, s, mut v) }

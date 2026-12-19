@@ -12,7 +12,7 @@ fn dui_kind_label(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, template: s
 }
 
 fn dui_search(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let row = v.aligned("search_row", .Fill, .Fixed(36.0), 4.0, .Center)
+    let row = v.aligned("search_row", .Fill, .Fixed(DUI_TOOLBAR_H), 4.0, .Center)
     let slot = v.stack("search_box", .Fill, .Fixed(36.0))
     let empty = s.search_field.value.len() == 0
     if dui_editing(s) {
@@ -21,8 +21,10 @@ fn dui_search(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     } else {
         dui_field_in(mut v, "search", "Search", .Fill, ui.slab.Font.sized(13.0, DUI_BODY), s.search_field, dui_on_search)
     }
+    let focused = !dui_editing(s) && s.focus == v.last_id()
     v.style(ui.slab.Style {
-        fill_color: .Some(p.tile), radius: 8.0,
+        fill_color: .Some(p.search), radius: 8.0, border_w: 1.0,
+        border_color: .Some(if focused { p.focus } else { p.search_edge }),
         pad: ui.slab.Insets { left: 28.0, top: 11.5, bottom: 11.5, right: 10.0 },
         ..dui_field_style(p, dui_editing(s) && empty, 28.0, 10.0)
     })
@@ -74,14 +76,17 @@ fn dui_item_row(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, idx: u64
 
 fn dui_list(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let col = v.col("list_col", .Fixed(264.0), .Fill, 0.0)
-    v.style(ui.slab.Style { fill_color: .Some(p.list), pad: ui.slab.Insets { top: 9.0, ..ui.slab.Insets.all(6.0) } })
+    let radius = DUI_SHEET_RADIUS - DUI_SHEET_RIM
+    v.style(ui.slab.Style {
+        fill_color: .Some(p.list), radii: .Some(ui.CornerRadii.new(radius, 0.0, 0.0, radius)),
+        pad: ui.slab.Insets { top: 0.0, ..ui.slab.Insets.all(6.0) },
+    })
     dui_search(p, s, mut v)
-    v.spacer("search_gap", .Fill, .Fixed(9.0))
     let sc = dui_scroll(mut v, "list", .Fill, 0.0)
     v.pad(ui.slab.Insets { bottom: DUI_SCROLL_FADE, ..ui.slab.Insets.zero() })
     let count = dui_results(s)
     let start = std.num.min<u64>(s.list_start, count)
-    let end = std.num.min<u64>(start + (v.height() / DUI_ROW).to_u64() + 6, count)
+    let end = std.num.min<u64>(start + s.visible_rows, count)
     if start > 0 { v.spacer("above", .Fill, .Fixed(start.to_f32() * DUI_ROW)) }
     for r in start..end {
         let i = dui_result_index(s, r)
@@ -97,7 +102,7 @@ fn dui_list(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
 }
 
 fn dui_toolbar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let toolbar = v.aligned("toolbar", .Fill, .Fixed(54.0), 2.0, .Center)
+    let toolbar = v.aligned("toolbar", .Fill, .Fixed(DUI_TOOLBAR_H), 2.0, .Center)
     v.pad(ui.slab.Insets.xy(18.0, 0.0))
     v.spacer("space", .Fill, .Fill)
     if s.detail is .Some(_) && s.selected_item < s.items.len() {
@@ -160,13 +165,10 @@ fn dui_draw_items(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         v.style(ui.slab.Style { fill_color: .Some(p.divider) })
         v.end(move divider)
     }
-    let detail = v.col("detail_col", .Fill, .Fill, 0.0)
+    let detail = v.col("detail_col", .Hug, .Fill, 0.0)
+    let inset = if dui_editing(s) { 20.0f32 } else { 48.0f32 }
+    dui_preferred_width(mut v, 620.0 + inset * 2.0)
     if !dui_editing(s) { dui_toolbar(p, s, mut v) }
-    let room = v.width() - if listing { 457.0 } else { 192.0 }
-    // Keep the same gutter as the light reference, shrinking it first
-    // on narrow windows so the form still has at least 263 pt.
-    let gutter = std.num.clamp<f32>((room - 263.0) * 0.5, 20.0, 40.0)
-    let inset = std.num.max<f32>((room - 560.0) * 0.5, gutter)
     if dui_editing(s) { dui_item_form(p, s, mut v, inset) }
     else if s.items.len() == 0 && s.search_field.value.len() == 0 { dui_empty_vault(p, s, mut v, inset) }
     else if s.detail is .Some(d) && s.selected_item < s.items.len() { dui_detail(p, s, mut v, d, inset) }

@@ -146,7 +146,7 @@ pub fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let card = v.col("modal_card", .Fixed(if s.modal == .Recovery { 576.0 } else { 480.0 }), .Hug, 12.0)
     v.style(ui.slab.Style {
         overlay: true, radius: 12.0, clip_children: true,
-        border_w: 1.0, border_color: .Some(p.divider), pad: ui.slab.Insets.all(24.0),
+        border_w: 1.0, border_color: .Some(p.edge), pad: ui.slab.Insets.all(24.0),
         fill_color: .Some(p.detail), shadow_blur: 32.0,
         shadow_alpha: 0.32, shadow_dy: 12.0, enter_dy: 12.0,
         transition: .Some(ui.motion.SETTLE.enter),

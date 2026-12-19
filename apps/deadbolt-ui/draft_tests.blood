@@ -40,7 +40,7 @@ test "duit_inline_real_title_change_preserves_notes_password_and_authenticator" 
         assert saved.title == "Renamed" && saved.notes == notes
         assert saved.fields[1].value == password && saved.fields[2].value == uri
         assert s.items[0].seq == seq + 1 && s.items[0].url == ""
-        assert dui_update_totp(mut s, 59)
+        assert dui_update_totp(mut s, 59_000_000_000)
         assert s.detail is .Some(d) && d.fields[2].code.raw == "287082"
         duit_dispatch(mut w, mut s, .OpenEditItem)
         duit_dispatch(mut w, mut s, .NewNotesChanged { change: duit_commit_change("updated") })
