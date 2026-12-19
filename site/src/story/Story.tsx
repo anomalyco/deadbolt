@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { Knobs } from "knobs/react"
 import { useCues, type Flight, type SceneCue } from "../sound/useCues"
 import { createRenderer, emptyLight, pack, packedLength, toneColor, type Light, type Renderer } from "./light"
+import { afterFirstPaint } from "../webgl"
 import { clamp01, ease, span, springAt, springs, type Point } from "./motion"
 import { onFrame } from "./ticker"
 import { lightParams, lightTuning } from "./tuning"
@@ -166,12 +167,14 @@ export function Story({ scene }: { scene: StoryScene }) {
     const element = canvas.current
     if (!element) return
     let alive = true, made: Renderer | null = null
-    createRenderer(element).then(r => {
-      made = r
-      if (alive) setRenderer(r)
-      else r?.dispose()
+    const cancelPaint = afterFirstPaint(() => {
+      createRenderer(element, () => !alive).then(r => {
+        made = r
+        if (alive) setRenderer(r)
+        else r?.dispose()
+      })
     })
-    return () => { alive = false; made?.dispose() }
+    return () => { alive = false; cancelPaint(); made?.dispose() }
   }, [])
 
   const light = emptyLight()
