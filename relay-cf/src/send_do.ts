@@ -132,7 +132,7 @@ export class SendDO {
     }
     const deleteToken = randomHex(32);
     const tokenHash = await sha256(deleteToken);
-    const r2Key = bytes.length > INLINE_LIMIT ? `send/${id}` : null;
+    const r2Key = bytes.length > INLINE_LIMIT ? `send/${id}/${randomHex(16)}` : null;
     if (r2Key) await this.env.BLIND_R2!.put(r2Key, toArrayBuffer(bytes));
     let dup = false;
     try {
@@ -162,35 +162,81 @@ export class SendDO {
       const rows = this.storage.sql
         .exec<SendRow>("SELECT max_views, views, expires_at, token_hash, r2_key, data FROM sends WHERE id = ?", id)
         .toArray();
-      if (rows.length === 0) return { kind: "missing" as const };
+      if (rows.length === 0) return { kind: "missing" as const, r2Key: null };
       const row = rows[0]!;
       const r2Key = row.r2_key ? String(row.r2_key) : null;
       if (nowSec >= Number(row.expires_at)) {
         this.storage.sql.exec("DELETE FROM sends WHERE id = ?", id);
         return { kind: "expired" as const, r2Key };
       }
-      const nextViews = Number(row.views) + 1;
+      const views = Number(row.views);
       const maxViews = Number(row.max_views);
-      const burned = nextViews >= maxViews;
-      if (burned) this.storage.sql.exec("DELETE FROM sends WHERE id = ?", id);
+      if (views >= maxViews) {
+        this.storage.sql.exec("DELETE FROM sends WHERE id = ?", id);
+        return { kind: "missing" as const, r2Key };
+      }
+      if (r2Key) return { kind: "r2" as const, r2Key };
+      const nextViews = views + 1;
+      if (nextViews >= maxViews) this.storage.sql.exec("DELETE FROM sends WHERE id = ?", id);
       else this.storage.sql.exec("UPDATE sends SET views = ? WHERE id = ?", nextViews, id);
-      return { kind: "ok" as const, remaining: Math.max(0, maxViews - nextViews), burned, r2Key, data: row.data ? toBytes(row.data).slice() : null };
+      return {
+        kind: "inline" as const,
+        remaining: Math.max(0, maxViews - nextViews),
+        data: row.data ? toBytes(row.data).slice() : new Uint8Array(0),
+      };
     });
-    if (outcome.kind === "missing") return jsonResp(404, { error: "not found" });
+    if (outcome.kind === "missing") {
+      await this.deleteR2(outcome.r2Key);
+      return jsonResp(404, { error: "not found" });
+    }
     if (outcome.kind === "expired") {
       await this.deleteR2(outcome.r2Key);
       return jsonResp(410, { error: "expired" });
     }
+    if (outcome.kind === "inline") {
+      return jsonResp(200, { blob_b64: bytesToBase64(outcome.data), views_remaining: outcome.remaining });
+    }
     let bytes: Uint8Array;
-    if (outcome.r2Key) {
+    try {
       const obj = await this.env.BLIND_R2?.get(outcome.r2Key);
       if (!obj) return jsonResp(404, { error: "not found" });
       bytes = new Uint8Array(await obj.arrayBuffer());
-      if (outcome.burned) await this.deleteR2(outcome.r2Key);
-    } else {
-      bytes = outcome.data ?? new Uint8Array(0);
+    } catch {
+      return jsonResp(502, { error: "storage error" });
     }
-    return jsonResp(200, { blob_b64: bytesToBase64(bytes), views_remaining: outcome.remaining });
+    const commitSec = Math.floor(this.now() / 1000);
+    const commit = runInTx(this.storage, () => {
+      this.storage.sql.exec(
+        "UPDATE sends SET views = views + 1 WHERE id = ? AND r2_key = ? AND views < max_views AND expires_at > ?",
+        id, outcome.r2Key, commitSec,
+      );
+      const changed = Number(this.storage.sql.exec<{ n: number }>("SELECT changes() AS n").one().n);
+      if (changed === 0) {
+        const cur = this.storage.sql
+          .exec<Pick<SendRow, "expires_at" | "r2_key">>("SELECT expires_at, r2_key FROM sends WHERE id = ?", id)
+          .toArray();
+        if (cur.length > 0 && cur[0]!.r2_key === outcome.r2Key && commitSec >= Number(cur[0]!.expires_at)) {
+          this.storage.sql.exec("DELETE FROM sends WHERE id = ? AND r2_key = ?", id, outcome.r2Key);
+          return { kind: "expired" as const };
+        }
+        return { kind: "missing" as const };
+      }
+      const cur = this.storage.sql
+        .exec<Pick<SendRow, "views" | "max_views">>("SELECT views, max_views FROM sends WHERE id = ? AND r2_key = ?", id, outcome.r2Key)
+        .one();
+      const views = Number(cur.views);
+      const maxViews = Number(cur.max_views);
+      const burned = views >= maxViews;
+      if (burned) this.storage.sql.exec("DELETE FROM sends WHERE id = ? AND r2_key = ?", id, outcome.r2Key);
+      return { kind: "ok" as const, remaining: Math.max(0, maxViews - views), burned };
+    });
+    if (commit.kind === "expired") {
+      await this.deleteR2(outcome.r2Key);
+      return jsonResp(410, { error: "expired" });
+    }
+    if (commit.kind === "missing") return jsonResp(404, { error: "not found" });
+    if (commit.burned) await this.deleteR2(outcome.r2Key);
+    return jsonResp(200, { blob_b64: bytesToBase64(bytes), views_remaining: commit.remaining });
   }
 
   private async handleDelete(id: string, request: Request): Promise<Response> {

@@ -18,8 +18,7 @@ priv fn dui_site(url: str, domain: str) -> bool {
 }
 
 fn dui_service(item: ItemRow) -> DuiGlyph {
-    if item.template == "Credit Card" || item.template == "Card" { return .Card }
-    if item.template == "Note" { return .Note }
+    if item.template != "Login" { return dui_template_icon(item.template) }
     let url = item.url
     if dui_site(url, "github.com") { return .GitHub }
     if dui_site(url, "cloudflare.com") || dui_site(url, "dash.cloudflare.com") { return .Cloudflare }

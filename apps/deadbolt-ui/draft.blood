@@ -60,27 +60,7 @@ fn dui_toggle_otp(mut s: AppState) {
     s.pending_caret = .Some(ui.slab.Caret { field: dui_otp_id(), at: end.to_u32() })
 }
 
-fn dui_type_choice(mut s: AppState, note: bool) {
-    s.picker = .None
-    if s.modal != .NewItem { return }
-    if note && (s.new_pass.value.len() != 0 || s.new_user.value.len() != 0 || s.new_url.value.len() != 0
-        || s.draft.otp.value.len() != 0 || s.draft.sign_in != "None") {
-        s.modal_error = "Clear the login fields before switching to a note."
-        return
-    }
-    if !note && s.draft.template == "Note" && s.draft.notes.value.len() > 0 {
-        s.modal_error = "Clear the note before switching to a login."
-        return
-    }
-    s.modal_error = ""
-    s.draft.show_note = false
-    if note { dui_update_mask(s.draft.notes, mut s.draft.note_mask) }
-    s.draft.template = if note { "Note" } else { "Login" }
-}
-
-fn dui_login_fields(s: AppState) -> bool {
-    s.draft.template != "Note" && (!s.is_demo || s.draft.template == "Login")
-}
+fn dui_login_fields(s: AppState) -> bool { dui_template_is(s, "login") }
 
 fn dui_draft_notes_changed(mut s: AppState, change: ui.FieldChange) {
     if s.draft.template == "Note" {
@@ -118,10 +98,14 @@ priv fn dui_saved_field(s: AppState, name: str, edit: ui.TextField) -> str {
 priv fn dui_check_draft(mut s: AppState) -> bool {
     if !dui_editing(s) { return false }
     for op in s.pending_ops {
-        if op is PendingOp.SaveNewItem { .. } || op is PendingOp.SaveEditItem { .. } { return false }
+        if op is PendingOp.SaveNewItem { .. } || op is PendingOp.SaveEditItem { .. } || op is .SaveTemplate { return false }
     }
     if s.new_title.value.len() == 0 {
         s.modal_error = "Title is required"
+        return false
+    }
+    if dui_missing_field(s) {
+        s.modal_error = "Fill in the required fields."
         return false
     }
     if s.draft.otp.value.len() != 0 {
@@ -139,6 +123,7 @@ priv fn dui_check_draft(mut s: AppState) -> bool {
 }
 
 priv fn dui_save_demo_fields(mut s: AppState, idx: u64) {
+    dui_save_demo_typed(mut s, idx)
     s.items[idx].favorite = s.draft.favorite
     let tags = s.draft.chips.clone()
     dui_append_tags(mut tags, s.draft.tags.value)
@@ -209,6 +194,7 @@ priv fn dui_save_new_item(mut s: AppState) {
     let url: str = s.new_url.value.clone()
     if !s.is_demo {
         s.modal_error = ""
+        if dui_specialized(s) { s.pending_ops.push(.SaveTemplate); return }
         s.pending_ops.push(PendingOp.SaveNewItem {
             title, username: user, password: pass, url, notes: s.draft.notes.value.clone(),
             template: s.draft.template.clone(),
@@ -223,7 +209,7 @@ priv fn dui_save_new_item(mut s: AppState) {
     })
     s.details.push(ItemDetailView {
         id: id, title: title.clone(), template: s.draft.template.clone(),
-        fields: if s.draft.template == "Note" { [] } else { [
+        fields: if !dui_login_fields(s) { [] } else { [
             dui_field("username", "Username", user, false),
             dui_field("password", "Password", pass, true),
             dui_field("url", "URL", url, false),
@@ -248,6 +234,8 @@ priv fn dui_open_edit_item(mut s: AppState) {
     let notes = ui.field_single_line(d.notes)
     let keep_notes = notes != d.notes
     let template = d.template.clone()
+    let type_id = if s.selected_item < s.items.len() { s.items[s.selected_item].type_id.clone() } else { "" }
+    let type_index = dui_template_index(s.templates, template, type_id)
     let has_otp = false
     for f in d.fields { if f.is_otp { has_otp = true } }
     let user: str = dui_find_field_value(d.fields, "username")
@@ -272,6 +260,7 @@ priv fn dui_open_edit_item(mut s: AppState) {
     s.section = .Items
     s.trash = false
     s.draft = DuiDraft { template, has_otp, keep_notes }
+    dui_load_typed(mut s, type_index)
     if s.selected_item < s.items.len() {
         let row = s.items[s.selected_item]
         s.draft.favorite = row.favorite
@@ -312,6 +301,7 @@ priv fn dui_save_edit_item(mut s: AppState) {
     }
     if !s.is_demo {
         s.modal_error = ""
+        if dui_specialized(s) { s.pending_ops.push(.SaveTemplate); return }
         let notes = dui_saved_notes(s)
         let send_url: str = if url_changed { url } else { s.edit_orig_url.clone() }
         s.pending_ops.push(PendingOp.SaveEditItem {
@@ -323,13 +313,13 @@ priv fn dui_save_edit_item(mut s: AppState) {
     let idx: u64 = s.selected_item
     if idx < s.items.len() && s.items[idx].id == id {
         s.items[idx].title = title.clone()
-        if s.draft.template == "Login" { s.items[idx].username = user.clone() }
+        if dui_login_fields(s) { s.items[idx].username = user.clone() }
         if url_changed { s.items[idx].url = url.clone() }
     }
     if idx < s.details.len() && s.details[idx].id == id {
         s.details[idx].title = title.clone()
         dui_save_demo_fields(mut s, idx)
-        if s.draft.template == "Login" {
+        if dui_login_fields(s) {
             dui_set_demo_field(mut s.details[idx].fields, "username", "Username", user, false)
             dui_set_demo_field(mut s.details[idx].fields, "password", "Password", pass, true)
             dui_set_demo_field(mut s.details[idx].fields, "url", "URL", url, false)

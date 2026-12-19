@@ -12,6 +12,7 @@ priv const HC_MAX_CHUNK_LINE: u64 = 64u64
 priv const HC_MAX_ETAG_LEN: u64 = 512u64
 priv const HC_WRITE_CHUNK: u64 = 16_384u64
 priv const HC_INIT_BODY_CAP: u64 = 65_536u64
+priv const HC_MAX_INTERIM: u64 = 8u64
 
 priv fn hc_no_ctl(s: str, min_byte: u8, allow_tab: bool) -> bool {
     let i: u64 = 0u64
@@ -246,6 +247,20 @@ priv fn hc_read_body(mut c: NwsConn, cl_opt: Option<u64>, chunked: bool, max_byt
     }
 }
 
+priv fn hc_read_headers(mut conn: NwsConn, deadline: u64) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    loop {
+        if hc_find_crlf2(conn.plain_buf.view_of()) is Option.Some { value: p } {
+            if p > HC_MAX_HEADER_BYTES { fail .Corrupt }
+            let hb = std.slice.to_vec(conn.plain_buf.view_of()[0u64..p])
+            conn.plain_buf.consume(p + 4u64)
+            return hb
+        }
+        if conn.plain_buf.len() > HC_MAX_HEADER_BYTES + 3u64 { fail .Corrupt }
+        if !hc_pump_wait(mut conn, deadline)? { fail .Net }
+    }
+}
+
 priv fn hc_check_opt_hdr(v: Option<str>) fails { CliError } {
     if v is Option.Some { value: s } && (s.len() == 0u64 || !hc_no_ctl(s, 32u8, false)) { fail .Usage }
 }
@@ -289,18 +304,18 @@ pub fn hc_request(
         nws_write_plain(mut conn, rv[off..end])?
         off = end
     }
-    let hdr_bytes: Vec<u8> = loop {
-        if hc_find_crlf2(conn.plain_buf.view_of()) is Option.Some { value: p } {
-            if p > HC_MAX_HEADER_BYTES { fail .Corrupt }
-            let hb = std.slice.to_vec(conn.plain_buf.view_of()[0u64..p])
-            conn.plain_buf.consume(p + 4u64)
-            break hb
+    let interim: u64 = 0u64
+    let (status, cl_opt, chunked, etag) = loop {
+        let hdr_bytes: Vec<u8> = hc_read_headers(mut conn, deadline)?
+        let (st, cl, ch, et) = hc_parse_headers(hdr_bytes.view_of())?
+        if st >= 100u16 && st < 200u16 {
+            interim += 1u64
+            if interim > HC_MAX_INTERIM { fail .Net }
+            continue
         }
-        if conn.plain_buf.len() > HC_MAX_HEADER_BYTES + 3u64 { fail .Corrupt }
-        if !hc_pump_wait(mut conn, deadline)? { fail .Net }
+        break (st, cl, ch, et)
     }
-    let (status, cl_opt, chunked, etag) = hc_parse_headers(hdr_bytes.view_of())?
-    let no_body: bool = method == "HEAD" || status == 204u16 || status == 304u16 || status < 200u16
+    let no_body: bool = method == "HEAD" || status == 204u16 || status == 304u16
     let resp_body: Vec<u8> = if no_body { [] } else { hc_read_body(mut conn, cl_opt, chunked, max_bytes, deadline)? }
     HcResponse { status: status, etag: etag, body: resp_body }
 }

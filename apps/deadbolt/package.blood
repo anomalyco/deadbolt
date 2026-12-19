@@ -4,6 +4,8 @@ Package {
     entry: "deadbolt.main"
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
     test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]
+    // Empty Ffi {} (zero C sources/symbols) so main() may wire std.os.Libc for std.os.self_path().
+    ffi: .Some { value: Ffi {} }
     deps: [
         Dep { name: "db_crypto", caps: [] }
         Dep { name: "db_vault", caps: [] }

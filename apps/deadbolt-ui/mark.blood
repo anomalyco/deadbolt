@@ -1,0 +1,71 @@
+/// Cubics from Deadbolt.icon/Assets/mark.svg in its 1024-unit viewBox.
+/// Split the silhouette at the neck. Only exterior edges need antialiasing.
+namespace deadbolt_ui;
+
+@derive(Copy)
+priv struct DuiFan { ink: ui.Color, mid: ui.canvas.Pt }
+
+priv fn dui_mark_pt(x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(24.0 + (x - 512.0) * 0.065, 24.0 + (y - 505.79) * 0.065)
+}
+
+priv fn dui_mark_edge(mut c: ui.canvas.Ctx, f: DuiFan, a: ui.canvas.Pt, b: ui.canvas.Pt, interior: bool) {
+    let m = f.mid
+    let center = ui.canvas.Pt.new((a.x + b.x + m.x) / 3.0, (a.y + b.y + m.y) / 3.0)
+    let flags = ui.TRI_SHARP_BC | ui.TRI_SHARP_CA | if interior { ui.TRI_SHARP_AB } else { 0u32 }
+    c.tri_solid(dui_extend(a, center), dui_extend(b, center), dui_extend(m, center), f.ink, flags)
+}
+
+priv fn dui_curve(mut c: ui.canvas.Ctx, f: DuiFan, n: u64, xy: [f32; 8]) {
+    let last = dui_mark_pt(xy[0], xy[1])
+    for k in 1..(n + 1) {
+        let t = k.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let a = u * u * u
+        let b = 3.0 * u * u * t
+        let d = 3.0 * u * t * t
+        let e = t * t * t
+        let here = dui_mark_pt(a * xy[0] + b * xy[2] + d * xy[4] + e * xy[6],
+            a * xy[1] + b * xy[3] + d * xy[5] + e * xy[7])
+        dui_mark_edge(mut c, f, last, here, false)
+        last = here
+    }
+}
+
+priv fn dui_paint_mark(p: DuiPalette, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
+    let head = DuiFan { ink: p.text, mid: dui_mark_pt(512.0, 416.0) }
+    dui_curve(mut c, head, 4, [443.62, 604.1, 447.2, 586.34, 438.59, 572.58, 422.24, 564.78])
+    dui_curve(mut c, head, 12, [422.24, 564.78, 334.21, 522.84, 286.98, 425.52, 308.48, 330.41])
+    dui_curve(mut c, head, 12, [308.48, 330.41, 329.99, 235.3, 414.49, 167.77, 512.0, 167.77])
+    dui_curve(mut c, head, 12, [512.0, 167.77, 609.51, 167.77, 694.01, 235.3, 715.52, 330.41])
+    dui_curve(mut c, head, 12, [715.52, 330.41, 737.02, 425.52, 689.78, 522.84, 601.76, 564.78])
+    dui_curve(mut c, head, 4, [601.76, 564.78, 585.41, 572.58, 576.8, 586.34, 580.38, 604.1])
+    let left = dui_mark_pt(443.62, 604.1)
+    let right = dui_mark_pt(580.38, 604.1)
+    dui_mark_edge(mut c, head, right, left, true)
+    let foot = DuiFan { ink: p.text, mid: dui_mark_pt(512.0, 735.0) }
+    dui_mark_edge(mut c, foot, left, right, true)
+    dui_mark_edge(mut c, foot, right, dui_mark_pt(633.89, 802.5), false)
+    dui_curve(mut c, foot, 6, [633.89, 802.5, 639.65, 825.26, 624.44, 843.81, 600.98, 843.81])
+    dui_mark_edge(mut c, foot, dui_mark_pt(600.98, 843.81), dui_mark_pt(423.02, 843.81), false)
+    dui_curve(mut c, foot, 6, [423.02, 843.81, 399.56, 843.81, 384.35, 825.26, 390.11, 802.5])
+    dui_mark_edge(mut c, foot, dui_mark_pt(390.11, 802.5), left, false)
+    for x in [0.0f32, 166.92f32] {
+        let eye = DuiFan { ink: p.detail, mid: dui_mark_pt(x + 428.54, 392.0) }
+        dui_mark_edge(mut c, eye, dui_mark_pt(x + 390.24, 357.57), dui_mark_pt(x + 466.83, 357.57), false)
+        dui_curve(mut c, eye, 5, [x + 466.83, 357.57, x + 482.66, 357.57, x + 493.18, 369.34, x + 488.7, 386.62])
+        dui_curve(mut c, eye, 5, [x + 488.7, 386.62, x + 479.69, 421.43, x + 455.59, 444.71, x + 428.54, 444.71])
+        dui_curve(mut c, eye, 5, [x + 428.54, 444.71, x + 401.5, 444.71, x + 377.39, 421.43, x + 368.37, 386.62])
+        dui_curve(mut c, eye, 5, [x + 368.37, 386.62, x + 363.9, 369.34, x + 374.42, 357.57, x + 390.24, 357.57])
+    }
+    c
+}
+
+fn dui_mark(p: DuiPalette, mut v: ui.slab.View<Msg>) {
+    let row = v.row("logo", .Fill, .Fixed(48.0), 0.0)
+    v.spacer("left", .Fill, .Fill)
+    v.canvas("keyhole", ui.slab.Size { w: 48.0, h: 48.0 }, p, dui_paint_mark)
+    v.decorative()
+    v.spacer("right", .Fill, .Fill)
+    v.end(move row)
+}

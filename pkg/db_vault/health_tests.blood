@@ -166,3 +166,24 @@ test "hl_hibp_sha1_and_parse" {
     assert hl_hibp_parse_count(body, "") == 0u64
     assert hl_hibp_parse_count("", s1) == 0u64
 }
+
+test "hl_t_unicode_scalar_min_length" {
+    let salt: [u8; 32] = [0x55u8; 32]
+    let now: u64 = 1_767_225_600u64
+    // 10 Unicode scalars (17 UTF-8 bytes) with high entropy (>= 70 bits): must be flagged WeakPassword (High).
+    let short_u: str = "A1!ééééééé"
+    assert short_u.len() == 17u64
+    assert hl_entropy_bits(short_u) >= 50u16
+    // 12 Unicode scalars (21 UTF-8 bytes): meets minimum length and has high entropy -> no weak finding.
+    let ok_u: str = "A1!ééééééééé"
+    assert ok_u.len() == 21u64
+    let items: Vec<HealthItemInput> = [
+        hl_t_item("u1", "ShortU", "login", short_u, true, now, ""),
+        hl_t_item("u2", "OkU", "login", ok_u, true, now, ""),
+    ]
+    let rep: HealthReport = hl_analyze(items.view_of(), now, salt)
+    assert rep.weak_count == 1u64
+    assert hl_t_has(rep.findings.view_of(), "u1", HealthKind.WeakPassword, HealthSeverity.High)
+    assert !hl_t_has(rep.findings.view_of(), "u2", HealthKind.WeakPassword, HealthSeverity.High)
+    assert !hl_t_has(rep.findings.view_of(), "u2", HealthKind.WeakPassword, HealthSeverity.Medium)
+}

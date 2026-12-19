@@ -9,10 +9,10 @@ pub const DUI_MAX_ACTIVITY: u64 = 100u64
 priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 @derive(Copy, Eq, Show)
-pub enum Section { Items, Devices, Activity, Settings }
+pub enum Section { Items, Devices, Activity, Health, Settings }
 
 @derive(Copy, Eq, Show)
-pub enum Modal { None, AddDevice, NewItem, EditItem, Approval }
+pub enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send }
 
 @derive(Copy, Eq, Show)
 pub enum DuiVaultMode { Demo, Ready, Failed }
@@ -20,6 +20,7 @@ pub enum DuiVaultMode { Demo, Ready, Failed }
 pub struct VaultSummary { name: str, path: str, in_registry: bool }
 
 pub struct ItemRow {
+    type_id: str = "",
     favorite: bool = false, tags: Vec<str> = [], sign_in: str = "None",
     id: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
 }
@@ -30,6 +31,7 @@ pub struct DuiCode {
 }
 
 pub struct FieldRow {
+    abbreviated: str = "",
     name: str, label: str, value: str, is_secret: bool, revealed: bool,
     is_otp: bool = false, code: DuiCode = DuiCode {},
 }
@@ -63,6 +65,10 @@ pub enum PendingOp {
     SaveEditItem { id_hex: str, expected_seq: u64, title: str, username: str, password: str, url: str, notes: str },
     DeleteItem { id_hex: str },
     GeneratePassword { phrase: bool },
+    Health,
+    Import { commit: bool },
+    CreateSend,
+    SaveTemplate,
     PairPreview,
     RevokeDevice { id_hex: str },
 }
@@ -76,6 +82,8 @@ enum DuiPicker { None, Type, SignIn, AutoLock, Clear, Leave }
 /// Extra controls in the inline editor. An untouched authenticator stays
 /// on the original item; opening a draft never copies its seed.
 struct DuiDraft {
+    type_index: u64 = 0,
+    typed: Vec<DuiTyped> = [],
     otp: ui.TextField = ui.TextField {},
     mask: ui.TextField = ui.TextField {},
     tags: ui.TextField = ui.TextField {}, chips: Vec<str> = [],
@@ -97,7 +105,9 @@ pub enum Msg {
     ToggleNote,
     ToggleDraftNote,
     SetPicker { picker: DuiPicker },
-    ChooseType { note: bool },
+    ChooseType { idx: u64 },
+    TypedChanged { idx: u64, change: ui.FieldChange },
+    ToggleTyped { idx: u64 },
     SetSignIn { service: str },
     NewOtpChanged { change: ui.FieldChange },
     NewTagsChanged { change: ui.FieldChange },
@@ -109,7 +119,19 @@ pub enum Msg {
     RenameVault,
     ToggleSleep,
     ToggleScreenLock,
-    SetAutoLock { hours: u64 },
+    SetAutoLock { mins: u32 },
+    SetClipboard { secs: u32 },
+    SetAppearance { light: bool },
+    RelayChanged { change: ui.FieldChange },
+    SaveRelay,
+    SelectFinding { idx: u64 },
+    ImportPathChanged { change: ui.FieldChange },
+    PreviewImport,
+    ConfirmImport,
+    SendViews { views: u32 },
+    SendExpiry { secs: u64 },
+    CreateSend,
+    CopySend { envelope: bool },
     Explain { text: str },
     SelectSection { section: Section },
     ToggleVaultMenu,
@@ -157,10 +179,21 @@ pub enum Msg {
 pub struct AppState {
     guide: DuiGuide = .None,
     picker: DuiPicker = .None,
+    shown_picker: DuiPicker = .None,
     draft: DuiDraft = DuiDraft {},
     name_field: ui.TextField = ui.TextField {},
-    lock_sleep: bool = true, lock_screen: bool = true,
-    idle_hours: u64 = 8, last_input_ns: u64 = 0,
+    settings: deadbolt.VaultSettings,
+    settings_dirty: bool = false,
+    is_light: bool = false,
+    relay_field: ui.TextField = ui.TextField {},
+    last_activity_ns: u64 = 0,
+    focus: ui.Id = ui.NO_KEY,
+    templates: Vec<db_vault.Template>,
+    health: Option<db_vault.HealthReport> = .None,
+    health_error: str = "",
+    health_start: u64 = 0,
+    incoming: DuiImport = DuiImport {},
+    send: DuiSend = DuiSend {},
     trash: bool = false, deleted: Vec<DuiDeleted> = [],
     copied: Option<u64> = .None,
     copy_notice: str = "Copied, clears in 0:30", copy_fraction: f32 = 1.0, copy_secs: u64 = 30,
@@ -210,9 +243,6 @@ pub struct AppState {
     edit_orig_url: str,
     modal_error: str,
     approval: Option<ApprovalPrompt>,
-    relay_url: str,
-    blind_node_enabled: bool,
-    lan_discovery: bool,
     status_toast: str,
     vault_dir_opt: Option<str>,
     is_demo: bool,
@@ -222,6 +252,8 @@ pub struct AppState {
     pending_clip: Option<str>,
     pending_secret: bool = false,
     clip_clear_at_ns: u64 = 0,
+    clip_tracked: bool = false,
+    copy_timeout: u64 = 0,
     clear_clip: bool = false,
     clip_hash: [u8; 32] = [0u8; 32],
     toast_until_ns: u64 = 0,
@@ -320,7 +352,7 @@ pub fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
 
     let qr = db_sync.QrPayload {
         version: db_vault.VAULT_VERSION, psk: psk, room_id: room,
-        relay_hint: s.relay_url.clone(), host_pk_hash: host_hash,
+        relay_hint: if s.settings.relay_url.len() == 0 { DUI_DEFAULT_RELAY } else { s.settings.relay_url.clone() }, host_pk_hash: host_hash,
     }
     let uri: str = db_sync.pr_qr_uri_encode(qr) ?? "dbpair1:unavailable"
     let sas_digits: [u8; 6] = db_sync.pr_sas_code(hs_hash) ?? [0u8; 6]
@@ -353,6 +385,7 @@ pub fn dui_sync_selected_detail(mut s: AppState) {
 }
 
 pub fn dui_hide_all_secrets(mut s: AppState) {
+    for f in mut s.draft.typed { f.revealed = false }
     s.draft.reveal = false
     s.draft.show_note = false
     dui_reveal_draft(mut s, false)
@@ -400,7 +433,14 @@ fn dui_vault_labels(mut s: AppState) {
 
 pub fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow {
     let otp = deadbolt.la_totp_field(name, value)
-    FieldRow { name: name.clone(), label: if otp { "One-time code" } else { label.clone() }, value: value.clone(),
+    let abbreviated = ""
+    if name == "cred_id" && value.len() > 16 && !otp {
+        let end: u64 = 0
+        for _ in 0..12u64 { if end < value.len() { end = value.next_grapheme(end) } }
+        abbreviated = dui_slice_str(value, 0, end)
+        if end < value.len() { abbreviated.push("…") }
+    }
+    FieldRow { abbreviated, name: name.clone(), label: if otp { "One-time code" } else { label.clone() }, value: value.clone(),
         is_secret: is_secret || otp, revealed: false, is_otp: otp }
 }
 
@@ -422,8 +462,8 @@ pub fn dui_base_state(
         pair_sas_display: "", new_title: ui.TextField {}, new_user: ui.TextField {},
         new_pass: ui.TextField {}, new_url: ui.TextField {}, edit_item_id: "",
         edit_expected_seq: 0u64, edit_orig_url: "", modal_error: "",
-        approval: move approval, relay_url: DUI_DEFAULT_RELAY, blind_node_enabled: false,
-        lan_discovery: true, status_toast: "", vault_dir_opt: move vault_dir_opt, is_demo: is_demo,
+        approval: move approval, settings: deadbolt.ss_default(), templates: db_vault.tpl_builtins(),
+        status_toast: "", vault_dir_opt: move vault_dir_opt, is_demo: is_demo,
         load_failed: load_failed, session: .None, pending_ops: [], pending_clip: .None,
         quit_requested: false, details: move details, pair_nonce: 1u64,
         next_item_num: next_item_num, next_act_seq: next_act_seq,

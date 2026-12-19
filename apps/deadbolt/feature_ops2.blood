@@ -27,6 +27,7 @@ priv fn fo_read_pw_env(env_opt: Option<str>) -> Option<str> needs { std.sys.Env 
     let Option.Some { value: var } = env_opt else { return Option.None }
     if var.len() == 0u64 { fail .Usage }
     let Option.Some { value } = std.sys.Env.var(var) else { fail .Usage }
+    if value.len() == 0u64 { fail .Usage }
     Option.Some { value: value }
 }
 
@@ -126,11 +127,10 @@ priv fn fo_parse_send_open(args: Vec<str>, allow_server: bool) -> fo_SendOpenArg
 }
 
 priv fn fo_send_decrypt_emit(
-    id: [u8; 16], frag_key: [u8; 32], wire: [u8], pw_env: Option<str>,
+    id: [u8; 16], frag_key: [u8; 32], wire: [u8], pw: Option<str>,
 ) needs { std.sys.Env, std.sys.Stdio, std.sys.Time } fails { CliError } {
     let env = try { db_sync.snd_decode_envelope(wire)? } catch { e => fail la_map_send_err(e) }
     if !db_crypto.ct_eq(env.id, id) { fail .Corrupt }
-    let pw = fo_read_pw_env(pw_env)?
     let (_, plain) = try { db_sync.snd_open(env, frag_key, pw, hx_now_secs(), fo_fast_kdf())? }
     catch { e => fail la_map_send_err(e) }
     defer hx_wipe_vec_mut(mut plain)
@@ -159,11 +159,12 @@ priv fn fo_send_offline(
         fo_send_create_offline(rest)?
     } else if sub == "open" {
         let oa = fo_parse_send_open(rest, false)?
+        let pw = fo_read_pw_env(oa.pw_env)?
         let (id, frag_key) = try { db_sync.snd_parse_link(oa.link)? } catch { e => fail la_map_send_err(e) }
         defer db_crypto.wipe_bytes(mut frag_key)
         let Option.Some { value: path } = oa.blob_file else { fail .Usage }
         let wire: Vec<u8> = fo_send_read_blob_file(path)?
-        fo_send_decrypt_emit(id, frag_key, wire.view_of(), oa.pw_env)?
+        fo_send_decrypt_emit(id, frag_key, wire.view_of(), pw)?
     } else {
         fail .Usage
     }
@@ -228,6 +229,8 @@ pub fn fo_send_cli(
         hx_write_out("link: $link\nid: $id_hex\ndelete_token: $del_tok\n")?
     } else if sub == "open" {
         let oa = fo_parse_send_open(rest, true)?
+        // Resolve and validate passphrase env before POST /send/:id/open so a missing/empty var never consumes a view.
+        let pw = fo_read_pw_env(oa.pw_env)?
         let (id, frag_key) = try { db_sync.snd_parse_link(oa.link)? } catch { e => fail la_map_send_err(e) }
         defer db_crypto.wipe_bytes(mut frag_key)
         let wire: Vec<u8> = if oa.server is Option.Some { value: srv } {
@@ -243,7 +246,7 @@ pub fn fo_send_cli(
             let Option.Some { value: path } = oa.blob_file else { fail .Usage }
             fo_send_read_blob_file(path)?
         }
-        fo_send_decrypt_emit(id, frag_key, wire.view_of(), oa.pw_env)?
+        fo_send_decrypt_emit(id, frag_key, wire.view_of(), pw)?
     } else if sub == "delete" {
         fo_send_delete(rest)?
     } else {

@@ -1,0 +1,64 @@
+/// All appearance and timer changes take effect in the same dispatch.
+/// Apply I/O once per input batch, before a queued vault switch.
+namespace deadbolt_ui;
+
+fn dui_load_settings(mut s: AppState, dir: str) needs { std.sys.Fs } {
+    s.settings = deadbolt.la_load_settings(dir)
+    s.settings_dirty = false
+    s.relay_field.set(s.settings.relay_url)
+    s.is_light = s.settings.theme == deadbolt.SS_THEME_LIGHT
+}
+
+fn dui_changed_settings(mut s: AppState) {
+    s.picker = .None
+    s.is_light = s.settings.theme == deadbolt.SS_THEME_LIGHT
+    s.settings_dirty = !s.is_demo && s.session is .Some(_)
+}
+
+fn dui_apply_relay(mut s: AppState) {
+    let url = s.relay_field.value
+    if url.len() > 512 || (url.len() > 0 && !url.starts_with("wss://") && !url.starts_with("ws://")) {
+        dui_explain(mut s, "Enter a WebSocket URL or clear the field for the default relay.")
+        return
+    }
+    s.settings.relay_url = url.clone()
+    dui_changed_settings(mut s)
+    if s.is_demo { dui_refresh_pairing(mut s, s.pair_nonce) }
+}
+
+fn dui_persist_settings(mut s: AppState) needs { std.sys.Fs } {
+    s.settings_dirty = false
+    if s.is_demo { return }
+    let .Some(path) = s.vault_dir_opt else { return }
+    let saved: Result<(), deadbolt.CliError> = try { deadbolt.la_save_settings(path, s.settings)?; .Ok(()) }
+        catch { e => .Err(e) }
+    if saved is .Err(err) {
+        let dir = path.clone()
+        dui_load_settings(mut s, dir)
+        let message = if err == .Usage { "Check the relay URL and try again." }
+            else { "Couldn’t save settings. Check vault permissions." }
+        if s.locked { s.unlock_error = move message }
+        else { dui_explain(mut s, message) }
+    }
+}
+
+fn dui_record_activity(mut s: AppState, kind: u32, now_ns: u64) {
+    if kind == ui.EV_MOVE || kind == ui.EV_DOWN || kind == ui.EV_UP || kind == ui.EV_SCROLL
+        || kind == ui.EV_KEY || kind == ui.EV_TEXT || kind == ui.EV_COMMIT || kind == ui.EV_PREEDIT
+        || kind == ui.EV_A11Y_ACTION || kind == ui.EV_HOTKEY {
+        s.last_activity_ns = now_ns
+    }
+}
+
+fn dui_idle_ns(s: AppState) -> u64 { s.settings.auto_lock_mins.to_u64() * 60_000_000_000 }
+
+fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
+    if s.locked { return false }
+    if s.last_activity_ns == 0 || now < s.last_activity_ns {
+        s.last_activity_ns = now
+        return false
+    }
+    if s.settings.auto_lock_mins == 0 || now - s.last_activity_ns < dui_idle_ns(s) { return false }
+    let _ = ui.slab.App.on(mut s, Msg.Lock)
+    true
+}

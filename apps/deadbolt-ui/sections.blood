@@ -1,18 +1,22 @@
 /// Membership and activity share the content canvas with Items.
 namespace deadbolt_ui;
 
-fn dui_device_tile(mut v: ui.slab.View<Msg>, d: DeviceRow, online: bool) {
+fn dui_section_inset(mut v: ui.slab.View<Msg>) -> f32 {
+    std.num.max<f32>(26.0, (v.width() - 192.0 - 560.0) * 0.5)
+}
+
+fn dui_device_tile(p: DuiPalette, mut v: ui.slab.View<Msg>, d: DeviceRow, online: bool) {
     // Reserve the three points of overhang for the status ring.
-    let badge = v.stack("badge", .Fixed(35.0), .Fixed(38.0))
+    let badge = v.stack("badge", .Fixed(31.0), .Fixed(34.0))
     let base = v.col("base", .Fill, .Fill, 0.0)
     v.pad(ui.slab.Insets { left: 0.0, ..ui.slab.Insets.all(3.0) })
     let tile = v.col("tile", .Fill, .Fill, 0.0)
-    v.style(ui.slab.Style { fill_color: .Some(dui_rgb(0x333333)), radius: 8.0, pad: ui.slab.Insets.all(6.5) })
+    v.style(ui.slab.Style { fill_color: .Some(p.selected), radius: 7.0, pad: ui.slab.Insets.all(5.0) })
     let glyph: DuiGlyph = if d.role == "Recovery Root" { .Key }
         else if dui_contains_ci(d.name, "phone") { .Phone }
         else if dui_contains_ci(d.name, "chrome") || dui_contains_ci(d.name, "brave") { .Browser }
         else { .Laptop }
-    dui_glyph(mut v, "glyph", glyph, 19.0, if online { .Accent } else { .Faint })
+    dui_glyph(p, mut v, "glyph", glyph, 18.0, if online { .Accent } else { .Faint })
     v.end(move tile)
     v.end(move base)
     if online {
@@ -20,8 +24,8 @@ fn dui_device_tile(mut v: ui.slab.View<Msg>, d: DeviceRow, online: bool) {
         v.spacer("left", .Fill, .Fill)
         let dot = v.col("online", .Fixed(11.0), .Fill, 0.0)
         v.style(ui.slab.Style {
-            fill_color: .Some(dui_rgb(0x30d158)), corners: .Circle,
-            border_color: .Some(dui_group()), border_w: 2.5,
+            fill_color: .Some(p.online), corners: .Circle,
+            border_color: .Some(p.card), border_w: 2.5,
         })
         v.end(move dot)
         v.end(move top)
@@ -29,17 +33,17 @@ fn dui_device_tile(mut v: ui.slab.View<Msg>, d: DeviceRow, online: bool) {
     v.end(move badge)
 }
 
-fn dui_device_row(s: AppState, mut v: ui.slab.View<Msg>, idx: u64) {
+fn dui_device_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u64) {
     let d = s.devices[idx]
     let online = d.active && (d.is_current || d.online)
     let slot = v.col_ix(idx, .Fill, .Hug, 0.0)
     if idx > 0 {
         let rule = v.col("rule", .Fill, .Fixed(1.0), 0.0)
-        v.pad(ui.slab.Insets { left: 44.0, right: 4.0, ..ui.slab.Insets.zero() })
-        dui_line(mut v, "line")
+        v.pad(ui.slab.Insets { left: 40.0, right: 4.0, ..ui.slab.Insets.zero() })
+        dui_line(p, mut v, "line")
         v.end(move rule)
     }
-    let row = v.stack("device", .Fill, .Fixed(52.0))
+    let row = v.stack("device", .Fill, .Fixed(44.0))
     let confirming = s.revoke_idx == .Some(idx)
     let hot = false
     if !confirming && dui_device_can_revoke(s, idx) {
@@ -51,87 +55,93 @@ fn dui_device_row(s: AppState, mut v: ui.slab.View<Msg>, idx: u64) {
     }
     let body = v.aligned("body", .Fill, .Fill, 9.0, .Center)
     v.pad(ui.slab.Insets { right: 4.0, ..ui.slab.Insets.zero() })
-    dui_device_tile(mut v, d, online)
+    dui_device_tile(p, mut v, d, online)
     let labels = v.aligned("labels", .Hug, .Fill, 12.0, .Center)
-    dui_lbl(mut v, "name", d.name, .Hug, 20.0, 13.0, DUI_MEDIUM, if online { .Title } else { .Quiet })
-    if d.is_current { dui_pill(mut v, "current", "This device", 72.5, .Quiet) }
+    dui_lbl(p, mut v, "name", d.name, .Hug, 20.0, 13.0, DUI_MEDIUM, if online { .Title } else { .Quiet })
+    if d.is_current { dui_pill(p, mut v, "current", "This device", 72.5, .Quiet) }
     v.end(move labels)
     v.spacer("between", .Fill, .Fill)
     if confirming {
-        dui_btn(s, mut v, "cancel", "Cancel", .Fixed(62.0), 28.0, .Quiet, .CancelRevoke)
-        dui_btn(s, mut v, "confirm", "Revoke device", .Fixed(114.0), 28.0, .Danger, .ConfirmRevoke { idx })
+        dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(62.0), 28.0, .Quiet, .CancelRevoke)
+        dui_btn(p, s, mut v, "confirm", "Revoke device", .Fixed(114.0), 28.0, .Danger, .ConfirmRevoke { idx })
     } else if hot {
-        dui_lbl(mut v, "revoke", "Revoke…", .Hug, 20.0, 12.0, DUI_BODY, .Quiet)
+        dui_lbl(p, mut v, "revoke", "Revoke…", .Hug, 20.0, 12.0, DUI_BODY, .Quiet)
     } else if !d.active {
-        dui_lbl(mut v, "revoked", "Revoked", .Hug, 20.0, 12.0, DUI_BODY, .Faint)
+        dui_lbl(p, mut v, "revoked", "Revoked", .Hug, 20.0, 12.0, DUI_BODY, .Faint)
     } else if !s.is_demo {
-        dui_lbl(mut v, "role", d.role, .Hug, 20.0, 11.0, DUI_BODY, .Quiet)
-        dui_lbl(mut v, "id", d.id_short, .Hug, 20.0, 11.0, DUI_MONO, .Faint)
+        dui_lbl(p, mut v, "role", d.role, .Hug, 20.0, 11.0, DUI_BODY, .Quiet)
+        dui_lbl(p, mut v, "id", d.id_short, .Hug, 20.0, 11.0, DUI_MONO, .Faint)
     } else if d.seen.len() > 0 {
-        dui_lbl(mut v, "last_seen", d.seen, .Hug, 20.0, 11.0, DUI_SMALL, .Faint)
+        dui_lbl(p, mut v, "last_seen", d.seen, .Hug, 20.0, 11.0, DUI_SMALL, .Faint)
     }
     v.end(move body)
     v.end(move row)
     v.end(move slot)
 }
 
-fn dui_draw_devices(s: AppState, mut v: ui.slab.View<Msg>) {
-    let inset = std.num.max<f32>(40.0, (v.width() - 192.0 - 560.0) * 0.5)
+fn dui_draw_devices(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    let inset = dui_section_inset(mut v)
     let pane = v.col("devices_pane", .Fill, .Fill, 14.0)
     v.pad(ui.slab.Insets { left: inset, right: inset, top: 22.0, bottom: 8.0 })
     let header = v.aligned("header", .Fill, .Fixed(28.0), 8.0, .Center)
     v.pad(ui.slab.Insets { left: 4.0, ..ui.slab.Insets.zero() })
-    dui_lbl(mut v, "title", "Devices", .Fill, 20.0, 15.0, DUI_SECTION, .Title)
-    let add = v.stack("add", .Fixed(100.0), .Fixed(22.0))
+    dui_lbl(p, mut v, "title", "Devices", .Fill, 20.0, 15.0, DUI_SECTION, .Title)
+    let add = v.stack("add", .Fixed(108.0), .Fixed(28.0))
     v.style(ui.slab.Style {
-        fill_color: .Some(dui_group()), radius: 5.0, border_w: 0.5, border_color: .Some(dui_rgb(0x484848)),
-        shadow_alpha: 0.3, shadow_blur: 2.0, shadow_dy: 1.5,
+        fill_color: .Some(p.detail), radius: 7.0, border_w: 0.75, border_color: .Some(p.rim),
     })
-    let _ = dui_hit(s, mut v, "button", "Add device", false, .OpenModal { modal: .AddDevice })
+    let _ = dui_hit(p, s, mut v, "button", "Add device", false, .OpenModal { modal: .AddDevice })
     let label = v.aligned("label", .Fill, .Fill, 6.0, .Center)
     v.pad(ui.slab.Insets.xy(10.0, 0.0))
-    dui_glyph(mut v, "plus", .Plus, 14.0, .Text)
-    dui_lbl(mut v, "text", "Add device", .Fill, 16.0, 11.0, DUI_LABEL, .Text)
+    dui_glyph(p, mut v, "plus", .Plus, 14.0, .Text)
+    dui_lbl(p, mut v, "text", "Add device", .Fill, 18.0, 12.0, DUI_LABEL, .Text)
     v.end(move label)
     v.end(move add)
     v.end(move header)
     let sc = dui_scroll(mut v, "device_list", .Fill, 0.0)
+    v.pad(ui.slab.Insets { bottom: 36.0, ..ui.slab.Insets.zero() })
     if s.devices.len() > 0 {
         let devices = v.col("devices", .Fill, .Hug, 0.0)
-        v.style(ui.slab.Style { radius: 12.0, fill_color: .Some(dui_group()), pad: ui.slab.Insets.xy(14.0, 4.0) })
-        for i in 0..s.devices.len() { dui_device_row(s, mut v, i) }
+        v.style(ui.slab.Style { radius: 9.0, fill_color: .Some(p.card), border_w: 1.0, border_color: .Some(p.edge), pad: ui.slab.Insets.xy(14.0, 4.0) })
+        for i in 0..s.devices.len() { dui_device_row(p, s, mut v, i) }
         v.end(move devices)
     }
-    dui_end_scroll(mut v, move sc, 0.0)
+    dui_end_scroll(mut v, move sc, 0.0, p.detail)
     v.end(move pane)
 }
 
-fn dui_draw_activity(s: AppState, mut v: ui.slab.View<Msg>) {
-    let pane = v.col("activity_pane", .Fill, .Fill, 0.0)
-    let inset = std.num.max<f32>(40.0, (v.width() - 192.0 - 560.0) * 0.5)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 14.0, bottom: 14.0 })
+fn dui_draw_activity(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    let pane = v.col("activity_pane", .Fill, .Fill, 14.0)
+    let inset = dui_section_inset(mut v)
+    v.pad(ui.slab.Insets { left: inset, right: inset, top: 22.0, bottom: 8.0 })
+    let header = v.aligned("header", .Fill, .Fixed(28.0), 8.0, .Center)
+    dui_lbl(p, mut v, "title", "Activity", .Fill, 22.0, 15.0, DUI_SECTION, .Title)
     if s.approval is .Some(_) {
-        let header = v.aligned("header", .Fill, .Fixed(36.0), 0.0, .Center)
-        v.spacer("lead", .Fill, .Fill)
-        dui_btn(s, mut v, "pending", "Pending approval", .Fixed(142.0), 28.0, .Secondary, .OpenModal { modal: .Approval })
-        v.end(move header)
+        dui_btn(p, s, mut v, "pending", "Pending approval", .Fixed(136.0), 28.0, .Secondary, .OpenModal { modal: .Approval })
     }
+    v.end(move header)
     let sc = dui_scroll(mut v, "events", .Fill, 0.0)
+    v.pad(ui.slab.Insets { bottom: 32.0, ..ui.slab.Insets.zero() })
     if s.activity.len() == 0 {
-        dui_lbl(mut v, "empty", "No activity yet.", .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
+        dui_lbl(p, mut v, "empty", "No activity yet.", .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
     }
     for i in 0..s.activity.len() {
         let a = s.activity[i]
-        // Preserve the 76/188/116 pt column advances. Let wider fallback
-        // glyphs use half the gutter before truncating a caller name.
-        let row = v.row_ix(i, .Fill, .Fixed(32.0), 6.0)
-        v.pad(ui.slab.Insets { top: 6.5, bottom: 5.5, ..ui.slab.Insets.zero() })
-        dui_lbl(mut v, "time", a.time_label, .Fixed(70.0), 20.0, 13.0, DUI_TEXT, .Faint)
-        dui_lbl(mut v, "from", a.source, .Fixed(182.0), 20.0, 13.0, DUI_TEXT, .Quiet)
-        dui_lbl(mut v, "kind", a.kind, .Fixed(110.0), 20.0, 13.0, DUI_TEXT, if a.allowed { .Text } else { .Faint })
-        dui_lbl(mut v, "about", a.summary, .Fill, 20.0, 13.0, DUI_TEXT, if a.allowed { .Title } else { .Quiet })
+        let row = v.col_ix(i, .Fill, .Fixed(48.0), 0.0)
+        if i > 0 { dui_line(p, mut v, "line") }
+        let body = v.aligned("entry", .Fill, .Fill, 12.0, .Center)
+        let info = v.col("details", .Fill, .Hug, 1.0)
+        let action = v.aligned("action", .Fill, .Fixed(18.0), 5.0, .Center)
+        if !a.allowed { dui_glyph(p, mut v, "blocked", .Blocked, 14.0, .Quiet) }
+        dui_lbl(p, mut v, "summary", a.summary, .Fill, 18.0, 13.0, DUI_MEDIUM, if a.allowed { .Text } else { .Quiet })
+        v.end(move action)
+        dui_lbl(p, mut v, "source", a.source, .Fill, 15.0, 11.5, DUI_FACT, .Faint)
+        v.end(move info)
+        v.text_box("time", a.time_label, .Fixed(84.0), .Fixed(20.0), ui.slab.Font.aligned(11.5, DUI_MONO, .Right))
+        v.style(dui_label_style(p, .Quiet))
+        v.end(move body)
         v.end(move row)
     }
-    dui_end_scroll(mut v, move sc, 0.0)
+    dui_end_scroll(mut v, move sc, 0.0, p.detail)
     v.end(move pane)
 }

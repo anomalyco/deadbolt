@@ -22,7 +22,12 @@ priv fn dui_sample_detail(row: ItemRow) -> ItemDetailView {
         fields.push(dui_field("cardholder", "Cardholder", "Sam Rivera", false))
     } else {
         fields.push(dui_field("username", "Username", row.username, false))
-        fields.push(dui_field("password", "Password", "correct-horse-battery-staple", true))
+        // The two favorites share a password. Other examples let Health
+        // distinguish reuse from weak and unique passwords.
+        let example = if row.favorite { "correct-horse-battery-staple" }
+            else if row.title == "fly.io" { "sample7" }
+            else { "fixture-${row.id}-unique!2026" }
+        fields.push(dui_field("password", "Password", example, true))
         fields.push(dui_field("url", "URL", row.url, false))
         if row.favorite {
             fields.push(dui_field("otp", "One-time code", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", true))
@@ -54,10 +59,10 @@ pub fn dui_demo_state() -> AppState {
         DeviceRow { id_short: "0f5e8811", name: "Dax’s iPhone", role: "Member", active: true, is_current: false, seen: "2d" },
     ]
     let activity: Vec<ActivityRow> = [
-        ActivityRow { seq: 4, time_label: "now", source: "Deadbolt", kind: "Copied", summary: "github.com", allowed: true },
-        ActivityRow { seq: 3, time_label: "2m", source: "Ghostty › zsh › deadbolt", kind: "Read", summary: "fly.io", allowed: true },
-        ActivityRow { seq: 2, time_label: "9m", source: "Brave › Deadbolt extension", kind: "Autofilled", summary: "Linear", allowed: true },
-        ActivityRow { seq: 1, time_label: "3h", source: "Terminal › python3", kind: "Refused", summary: "Hetzner", allowed: false },
+        ActivityRow { seq: 4, time_label: "now", source: "Deadbolt", kind: "Copied", summary: "Copied github.com", allowed: true },
+        ActivityRow { seq: 3, time_label: "2m", source: "Ghostty › zsh › deadbolt", kind: "Read", summary: "Read fly.io", allowed: true },
+        ActivityRow { seq: 2, time_label: "9m", source: "Brave › Deadbolt extension", kind: "Autofilled", summary: "Autofilled Linear", allowed: true },
+        ActivityRow { seq: 1, time_label: "3h", source: "Terminal › python3", kind: "Refused", summary: "Refused Hetzner", allowed: false },
     ]
     let approval = ApprovalPrompt {
         requester_fp: "9f2a:41c8:77e0:3b15:d04a:6e92:18cb:54f1",

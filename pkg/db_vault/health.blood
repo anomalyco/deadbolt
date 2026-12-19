@@ -122,6 +122,16 @@ priv fn hl_log2_x256(pool: u64) -> u64 {
     (k << 8u64) | frac
 }
 
+priv fn hl_scalar_len(s: str) -> u64 {
+    let chars: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        if (s.byte(i) & 0xc0u8) != 0x80u8 { chars += 1u64 }
+        i += 1u64
+    }
+    chars
+}
+
 /// Estimate password entropy in bits from character-class pool size and
 /// Unicode scalar length, capped at `256`.
 pub fn hl_entropy_bits(pw: str) -> u16 {
@@ -342,7 +352,7 @@ pub fn hl_analyze(items: [HealthItemInput], now_secs: u64, reuse_salt: [u8; 32])
                 hl_push_finding(mut findings, it, HealthKind.CommonPassword, HealthSeverity.Critical, "Password is on the common password list", ent)
                 common_count += 1u64
                 penalty += hl_penalty(HealthSeverity.Critical)
-            } else if it.password.len() < 12u64 || ent < 50u16 {
+            } else if hl_scalar_len(it.password) < 12u64 || ent < 50u16 {
                 hl_push_finding(mut findings, it, HealthKind.WeakPassword, HealthSeverity.High, "Password is weak or shorter than 12 characters", ent)
                 weak_count += 1u64
                 penalty += hl_penalty(HealthSeverity.High)

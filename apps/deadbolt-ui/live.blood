@@ -143,7 +143,17 @@ fn dui_update_totp(mut s: AppState, second: u64) -> bool {
     visible
 }
 
-const DUI_COPY_STATUS: str = "Copied (clears in 30s)"
+fn dui_countdown(mut s: AppState, secs: u64) {
+    let m = secs / 60
+    let n = secs % 60
+    s.copy_secs = secs
+    s.copy_notice = if n < 10 { "Copied, clears in $m:0$n" } else { "Copied, clears in $m:$n" }
+    s.copy_fraction = if s.copy_timeout == 0 { 0.0 } else { secs.to_f32() / s.copy_timeout.to_f32() }
+}
+
+fn dui_timed_copy(s: AppState) -> bool {
+    s.status_toast.starts_with("Copied (clears in ")
+}
 
 fn dui_queue_copy(mut s: AppState, move text: str, secret: bool) -> bool {
     if s.locked || text.len() == 0 { return false }
@@ -155,12 +165,12 @@ fn dui_queue_copy(mut s: AppState, move text: str, secret: bool) -> bool {
         return false
     }
     s.copied = .None
-    s.copy_secs = 30
-    s.copy_notice = "Copied, clears in 0:30"
-    s.copy_fraction = 1.0
+    let secs = s.settings.clear_clipboard_secs.to_u64()
+    s.copy_timeout = secs
+    dui_countdown(mut s, secs)
     s.pending_clip = .Some(move text)
     s.pending_secret = secret
-    s.status_toast = if secret { DUI_COPY_STATUS } else { "Copied" }
+    s.status_toast = if secret && secs > 0 { "Copied (clears in ${secs}s)" } else { "Copied" }
     s.toast_until_ns = 0
     true
 }
@@ -170,7 +180,7 @@ fn dui_copy_field(mut s: AppState, idx: u64, code: bool) {
     if idx >= d.fields.len() { return }
     let f = d.fields[idx]
     // Only the current digits leave the app. A seed is never a copy target.
-    if f.is_otp != code { return }
+    if f.is_otp != code || dui_private_key(f) { return }
     let secret = code || f.is_secret
     let text = if code { f.code.raw.clone() } else { f.value.clone() }
     if dui_queue_copy(mut s, move text, secret) { s.copied = .Some(idx) }
@@ -179,13 +189,14 @@ fn dui_copy_field(mut s: AppState, idx: u64, code: bool) {
 fn dui_discard_copy(mut s: AppState) {
     s.pending_clip = .None
     s.pending_secret = false
-    if s.clip_clear_at_ns != 0 { s.clear_clip = true }
+    if s.clip_tracked { s.clear_clip = true }
     s.clip_clear_at_ns = 0
 }
 
 fn dui_clip_expired(mut s: AppState, now_ns: u64) -> bool {
     if !s.clear_clip && (s.clip_clear_at_ns == 0 || now_ns < s.clip_clear_at_ns) { return false }
     s.clear_clip = false
+    s.clip_tracked = false
     s.clip_clear_at_ns = 0
     true
 }
@@ -194,9 +205,11 @@ fn dui_clip_expired(mut s: AppState, now_ns: u64) -> bool {
 /// non-secret copy disarms the previous deadline.
 fn dui_clip_written(mut s: AppState, text: str, now_ns: u64) {
     db_crypto.wipe_bytes(mut s.clip_hash)
+    s.clip_tracked = s.pending_secret
     if s.pending_secret {
         s.clip_hash = std.hash.blake3(text)
-        s.clip_clear_at_ns = now_ns + 30_000_000_000u64
+        let secs = s.settings.clear_clipboard_secs.to_u64()
+        s.clip_clear_at_ns = if secs > 0 { now_ns + secs * 1_000_000_000 } else { 0 }
     } else {
         s.clip_clear_at_ns = 0
     }
@@ -219,7 +232,7 @@ fn dui_sync_clip(mut s: AppState, sh: ui.WindowShell, now_ns: u64) -> bool needs
             cleared = sh.clipboard_write("") || sh.clipboard_write(" ")
         }
         db_crypto.wipe_bytes(mut s.clip_hash)
-        if s.pending_clip is .None && s.status_toast == DUI_COPY_STATUS {
+        if s.pending_clip is .None && dui_timed_copy(s) {
             s.status_toast = if cleared { "Clipboard cleared" } else { "" }
             s.copied = .None
             s.toast_until_ns = 0
@@ -231,12 +244,12 @@ fn dui_sync_clip(mut s: AppState, sh: ui.WindowShell, now_ns: u64) -> bool needs
     if clip is .Some(txt) {
         if !sh.clipboard_write(txt) {
             s.status_toast = "Clipboard unavailable"
-            if s.modal == .AddDevice { s.modal_error = "Clipboard unavailable" }
+            if s.modal is .AddDevice | .Send { s.modal_error = "Clipboard unavailable" }
             s.pending_secret = false
             s.copied = .None
             return true
         }
-        if s.modal == .AddDevice { s.modal_error = "" }
+        if s.modal is .AddDevice | .Send { s.modal_error = "" }
         dui_clip_written(mut s, txt, now_ns)
     }
     changed

@@ -5,7 +5,19 @@ import { bytesToHex, hexToBytes } from "./wasm";
 
 const B64URL_RE = /^[A-Za-z0-9_-]*={0,2}$/;
 const HEX_RE = /^[0-9a-fA-F]*$/;
-const RP_ID_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
+const MAX_RP_ID_LEN = 253;
+const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const PORT_RE = /^[1-9][0-9]{0,4}$/;
+const ALL_DIGITS_RE = /^[0-9]+$/;
+
+function isValidHostname(host: string): boolean {
+  if (!host || host.length > MAX_RP_ID_LEN || !HOSTNAME_RE.test(host)) return false;
+  return !ALL_DIGITS_RE.test(host.slice(host.lastIndexOf(".") + 1));
+}
+
+function isValidPort(port: string): boolean {
+  return PORT_RE.test(port) && Number(port) <= 65535;
+}
 
 export function b64urlToHex(input: string): string {
   if (!B64URL_RE.test(input)) throw new Error("invalid base64url");
@@ -36,22 +48,27 @@ export function hexToB64url(hex: string): string {
 }
 
 export function rpIdMatchesOrigin(rpId: string, origin: string): boolean {
-  const rp = rpId.trim().toLowerCase();
-  if (!rp || !RP_ID_RE.test(rp) || isIpHost(rp)) return false;
-  if (rp !== "localhost" && isPublicSuffix(rp)) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(origin);
-  } catch {
+  if (!isValidHostname(rpId) || isIpHost(rpId)) return false;
+  if (rpId !== "localhost" && isPublicSuffix(rpId)) return false;
+  let isHttps = false;
+  let rest: string;
+  if (origin.startsWith("https://")) {
+    isHttps = true;
+    rest = origin.slice(8);
+  } else if (origin.startsWith("http://")) {
+    rest = origin.slice(7);
+  } else {
     return false;
   }
-  const host = parsed.hostname.toLowerCase();
-  if (!host || isIpHost(host)) return false;
-  if (parsed.username || parsed.password) return false;
-  const isLocal = host === "localhost" || host.endsWith(".localhost");
-  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLocal)) return false;
-  if (host === rp) return true;
-  return host.endsWith(`.${rp}`);
+  const colon = rest.indexOf(":");
+  const host = colon === -1 ? rest : rest.slice(0, colon);
+  if (colon !== -1 && !isValidPort(rest.slice(colon + 1))) return false;
+  if (isHttps) {
+    if (!isValidHostname(host)) return false;
+  } else if (host !== "localhost" && host !== "127.0.0.1") {
+    return false;
+  }
+  return host === rpId || host.endsWith(`.${rpId}`);
 }
 
 export function buildClientDataJson(

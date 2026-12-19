@@ -103,11 +103,15 @@ describe("passkey.ts WebAuthn helpers", () => {
 
   test("rpIdMatchesOrigin enforces WebAuthn domain and scheme boundaries", () => {
     expect(rpIdMatchesOrigin("github.com", "https://github.com")).toBe(true);
-    expect(rpIdMatchesOrigin("GitHub.COM", "https://login.github.com:8443")).toBe(true);
+    expect(rpIdMatchesOrigin("github.com", "https://login.github.com:8443")).toBe(true);
     expect(rpIdMatchesOrigin("example.co.uk", "https://app.example.co.uk")).toBe(true);
     expect(rpIdMatchesOrigin("localhost", "http://localhost:3000")).toBe(true);
     expect(rpIdMatchesOrigin("localhost", "https://localhost")).toBe(true);
-    expect(rpIdMatchesOrigin("localhost", "http://sub.localhost:3000")).toBe(true);
+
+    expect(rpIdMatchesOrigin("GitHub.com", "https://github.com")).toBe(false);
+    expect(rpIdMatchesOrigin("GitHub.COM", "https://login.github.com:8443")).toBe(false);
+    expect(rpIdMatchesOrigin("localhost", "http://sub.localhost")).toBe(false);
+    expect(rpIdMatchesOrigin("localhost", "http://sub.localhost:3000")).toBe(false);
 
     expect(rpIdMatchesOrigin("sub.github.com", "https://github.com")).toBe(false);
     expect(rpIdMatchesOrigin("github.com", "https://evilgithub.com")).toBe(false);

@@ -194,6 +194,19 @@ pub fn dbw_op_import_parse(req: std.json.Value) -> str fails { DbwErr } {
         dbw_ex_push_kv(mut out, ",\"totp\":", res.items[i].totp)
         out.push(",\"tags\":")
         dbw_jpush_str_arr(mut out, res.items[i].tags.view_of())
+        if res.items[i].extra_fields.len() > 0u64 {
+            out.push(",\"extra_fields\":[")
+            for ei in 0u64..res.items[i].extra_fields.len() {
+                if ei > 0u64 { out.push(",") }
+                let (ek, ev) = res.items[i].extra_fields[ei]
+                out.push("[")
+                out.push(dbw_jstr(ek))
+                out.push(",")
+                out.push(dbw_jstr(ev))
+                out.push("]")
+            }
+            out.push("]")
+        }
         out.push("}")
         i += 1u64
     }

@@ -51,14 +51,36 @@ priv fn la_kind_label(kind: db_vault.ItemKind) -> str {
     }
 }
 
+priv fn la_norm_template_id(r: str) -> str {
+    if r.len() == 0u64 || r == "login" || r == "Login" { "login" }
+    else if r == "note" || r == "Note" || r == "secure_note" || r == "Secure Note" { "secure_note" }
+    else if r == "credit_card" || r == "card" || r == "Credit Card" { "credit_card" }
+    else if r == "identity" || r == "Identity" { "identity" }
+    else if r == "ssh_key" || r == "SSH Key" { "ssh_key" }
+    else if r == "api_credential" || r == "api_secret" || r == "API Credential" { "api_credential" }
+    else if r == "passkey" || r == "Passkey" { "passkey" }
+    else if r == "Database" { "database" } else if r == "Wi-Fi" { "wifi" } else if r == "Document" { "document" }
+    else if r == "Passport" { "passport" } else if r == "Bank Account" { "bank_account" }
+    else if r == "Software License" { "software_license" } else if r == "Server" { "server" }
+    else { r.clone() }
+}
+
 priv fn la_parse_kind(template: str) -> db_vault.ItemKind {
-    if template == "note" || template == "Note" || template == "secure_note" || template == "Secure Note" { return db_vault.ItemKind.Note }
-    if template == "credit_card" || template == "card" || template == "Credit Card" { return db_vault.ItemKind.Card }
-    if template == "identity" || template == "Identity" { return db_vault.ItemKind.Identity }
-    if template == "ssh_key" || template == "SSH Key" { return db_vault.ItemKind.SshKey }
-    if template == "api_credential" || template == "api_secret" || template == "API Credential" { return db_vault.ItemKind.ApiSecret }
-    if template == "passkey" || template == "Passkey" { return db_vault.ItemKind.Passkey }
-    db_vault.ItemKind.Login
+    let id: str = la_norm_template_id(template)
+    if id == "login" { db_vault.ItemKind.Login } else if id == "credit_card" { db_vault.ItemKind.Card }
+    else if id == "identity" { db_vault.ItemKind.Identity } else if id == "ssh_key" { db_vault.ItemKind.SshKey }
+    else if id == "api_credential" { db_vault.ItemKind.ApiSecret } else if id == "passkey" { db_vault.ItemKind.Passkey }
+    else { db_vault.ItemKind.Note }
+}
+
+priv fn la_tpl_or(ov: db_vault.ItemOverview, fallback: str) -> str {
+    if ov.kind == db_vault.ItemKind.Note && ov.subtitle.starts_with("template:") { ov.subtitle[9u64..ov.subtitle.len()].clone() }
+    else { fallback }
+}
+
+priv fn la_overview_subtitle(kind: db_vault.ItemKind, tpl_id: str, username: str) -> str {
+    if kind == db_vault.ItemKind.Note && tpl_id != "secure_note" { "template:$tpl_id" }
+    else if la_totp_uri(username) { "" } else { username.clone() }
 }
 
 pub fn la_totp_uri(value: str) -> bool { value.starts_with("otpauth://totp/") }
@@ -81,6 +103,7 @@ priv fn la_is_secret_field(name: str) -> bool {
     }
     name == "password" || name == "passphrase" || name == "secret"
         || name == "token" || name == "private_key" || name == "cvv" || name == "pin"
+        || name == "passport_number" || name == "api_key" || name == "ssn" || name == "recovery_code" || name == "recovery_codes"
 }
 
 priv fn la_map_devices(members: [db_vault.DeviceRecord], local_did: db_vault.DeviceId) -> Vec<LaDevice> {
@@ -247,7 +270,7 @@ pub fn la_get_item(sess: LaSession, id_hex: str) -> LaDetail needs { std.sys.Fs 
     LaDetail {
         id_hex: hx_encode(item_id),
         title: hx_sanitize_display(slot.overview.title),
-        template: la_kind_label(slot.overview.kind),
+        template: la_tpl_or(slot.overview, la_kind_label(slot.overview.kind)),
         fields: fields, notes: notes, has_conflict: has_conflict,
     }
 }
@@ -278,9 +301,11 @@ pub fn la_add_item(
     let origins: Vec<str> = []
     if url.len() > 0u64 && !la_totp_uri(url) { origins.push(url.clone()) }
     let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    let tpl_id: str = la_norm_template_id(template)
+    let kind: db_vault.ItemKind = la_parse_kind(tpl_id)
     let overview = db_vault.ItemOverview {
-        item_id: item_id, kind: la_parse_kind(template), title: title.clone(),
-        subtitle: if la_totp_uri(username) { "" } else { username.clone() }, origins: origins, favorite: false, trashed: false,
+        item_id: item_id, kind: kind, title: title.clone(),
+        subtitle: la_overview_subtitle(kind, tpl_id, username), origins: origins, favorite: false, trashed: false,
         deleted: false, tags: tags, updated_at: hx_now_secs(),
     }
     let payload = io_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail)?
@@ -555,7 +580,11 @@ priv fn la_wipe_health_inputs(mut items: Vec<db_vault.HealthItemInput>) {
 }
 
 priv fn la_wipe_imported(mut items: Vec<db_vault.ImportedItem>) {
-    for i in 0u64..items.len() { items[i].password = ""; items[i].totp = "" }
+    for i in 0u64..items.len() {
+        items[i].password = ""; items[i].totp = ""
+        for fi in 0u64..items[i].extra_fields.len() { items[i].extra_fields[fi] = ("", "") }
+        items[i].extra_fields.clear()
+    }
     items.clear()
 }
 
@@ -591,7 +620,7 @@ priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInpu
         out.push(db_vault.HealthItemInput {
             id_hex: hx_encode(slot.item_id),
             title: hx_sanitize_display(slot.overview.title),
-            template: la_kind_id(slot.overview.kind),
+            template: la_tpl_or(slot.overview, la_kind_id(slot.overview.kind)),
             password: move pw,
             has_totp: has_totp,
             updated_at_secs: slot.overview.updated_at,
@@ -599,6 +628,53 @@ priv fn la_collect_health_inputs(sess: LaSession) -> Vec<db_vault.HealthItemInpu
         })
     }
     out
+}
+
+priv fn la_add_imported_item(
+    sh: db_store.StoreHandle, u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32],
+    did: db_vault.DeviceId, it: db_vault.ImportedItem,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Time } fails { CliError } {
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let item_id: [u8; 16] = hx_copy_16(rv, 0u64)
+    let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
+    defer io_wipe_detail(mut detail)
+    let tpl_id: str = la_norm_template_id(it.template)
+    let kind: db_vault.ItemKind = la_parse_kind(tpl_id)
+    let is_login: bool = kind == db_vault.ItemKind.Login
+    if is_login || it.username.len() > 0u64 { detail.fields.push(db_vault.SecretField { name: "username", value: io_make_mvr(did, it.username)? }) }
+    if is_login || it.password.len() > 0u64 { detail.fields.push(db_vault.SecretField { name: "password", value: io_make_mvr(did, it.password)? }) }
+    if is_login || it.url.len() > 0u64 { detail.fields.push(db_vault.SecretField { name: "url", value: io_make_mvr(did, it.url)? }) }
+    if it.totp.len() > 0u64 { detail.fields.push(db_vault.SecretField { name: "totp_seed", value: io_make_mvr(did, it.totp)? }) }
+    for fi in 0u64..it.extra_fields.len() {
+        let (fname, fval) = it.extra_fields[fi]
+        if fname.len() > 0u64 && fval.len() > 0u64 { la_set_field(mut detail, did, fname, fval)? }
+    }
+    detail.notes = io_make_mvr(did, it.notes)?
+    let origins: Vec<str> = []
+    if it.url.len() > 0u64 && !la_totp_uri(it.url) { origins.push(it.url.clone()) }
+    let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    for ti in 0u64..it.tags.len() {
+        let _ = try { db_vault.orset_add(mut tags, did, it.tags[ti])? } catch { _ => fail .Vault }
+    }
+    let overview = db_vault.ItemOverview {
+        item_id: item_id, kind: kind, title: it.title.clone(),
+        subtitle: la_overview_subtitle(kind, tpl_id, it.username),
+        origins: origins, favorite: false, trashed: false, deleted: false,
+        tags: tags, updated_at: hx_now_secs(),
+    }
+    let payload = io_seal_put_payload(
+        u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail,
+    )?
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+    rp_append_delta(
+        sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 64u64),
+        mut replay.log_idx, replay.next_seq, replay.prev_hash,
+        db_vault.DeltaKind.ItemPut, move payload,
+    )?
 }
 
 priv fn la_import_write(
@@ -615,43 +691,7 @@ priv fn la_import_write(
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
         for i in 0u64..items.len() {
-            let it = items[i]
-            let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
-            defer rnd.zeroize()
-            let rv: [u8] = rnd.view_of()
-            let item_id: [u8; 16] = hx_copy_16(rv, 0u64)
-            let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
-            let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
-            defer io_wipe_detail(mut detail)
-            detail.fields.push(db_vault.SecretField { name: "username", value: io_make_mvr(did, it.username)? })
-            detail.fields.push(db_vault.SecretField { name: "password", value: io_make_mvr(did, it.password)? })
-            detail.fields.push(db_vault.SecretField { name: "url", value: io_make_mvr(did, it.url)? })
-            if it.totp.len() > 0u64 {
-                detail.fields.push(db_vault.SecretField { name: "totp_seed", value: io_make_mvr(did, it.totp)? })
-            }
-            detail.notes = io_make_mvr(did, it.notes)?
-            let origins: Vec<str> = []
-            if it.url.len() > 0u64 && !la_totp_uri(it.url) { origins.push(it.url.clone()) }
-            let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
-            for ti in 0u64..it.tags.len() {
-                let _ = try { db_vault.orset_add(mut tags, did, it.tags[ti])? } catch { _ => fail .Vault }
-            }
-            let overview = db_vault.ItemOverview {
-                item_id: item_id, kind: la_parse_kind(it.template), title: it.title.clone(),
-                subtitle: if la_totp_uri(it.username) { "" } else { it.username.clone() },
-                origins: origins, favorite: false, trashed: false, deleted: false,
-                tags: tags, updated_at: hx_now_secs(),
-            }
-            let payload = io_seal_put_payload(
-                u, k_ov, k_dt, item_id, hx_copy_24(rv, 16u64), hx_copy_24(rv, 40u64), overview, detail,
-            )?
-            let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
-            let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
-            rp_append_delta(
-                sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 64u64),
-                mut replay.log_idx, replay.next_seq, replay.prev_hash,
-                db_vault.DeltaKind.ItemPut, move payload,
-            )?
+            la_add_imported_item(sh, u, k_ov, k_dt, did, items[i])?
         }
     }
     vo_unlock_vault(move lock_fd)?

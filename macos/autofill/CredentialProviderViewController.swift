@@ -27,8 +27,11 @@ private enum AutofillStore {
     }
 
     static func match(_ entries: [AutofillEntry], recordID: String?, service: String, user: String) -> AutofillEntry? {
+        if let recordID, !recordID.isEmpty {
+            return entries.first { $0.id == recordID }
+        }
         let target = host(service)
-        return entries.first { $0.id == recordID || (host($0.service) == target && $0.username == user) }
+        return entries.first { host($0.service) == target && $0.username == user }
     }
 }
 

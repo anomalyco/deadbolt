@@ -4,14 +4,16 @@ namespace deadbolt_ui;
 
 fn dui_on_search(move c: ui.FieldChange) -> Msg { .SearchChanged { change: move c } }
 
-fn dui_kind_label(template: str) -> str {
-    if template == "Credit Card" { return "Card" }
-    if template == "Note" { return "Secure note" }
-    template.clone()
+fn dui_kind_label(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, template: str,
+    h: f32, pt: f32, face: u8, ink: ui.Ink) {
+    // Borrow long custom names directly, as we do for titles.
+    let label = if template == "Credit Card" { "Card" } else if template == "Note" { "Secure note" } else { template }
+    dui_lbl(p, mut v, key, label, .Fill, h, pt, face, ink)
 }
 
-fn dui_search(s: AppState, mut v: ui.slab.View<Msg>) {
-    let slot = v.stack("search_box", .Fill, .Fixed(30.0))
+fn dui_search(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    let row = v.aligned("search_row", .Fill, .Fixed(36.0), 4.0, .Center)
+    let slot = v.stack("search_box", .Fill, .Fixed(36.0))
     let empty = s.search_field.value.len() == 0
     if dui_editing(s) {
         v.button_box("paused", if empty { "Search" } else { s.search_field.value },
@@ -20,52 +22,61 @@ fn dui_search(s: AppState, mut v: ui.slab.View<Msg>) {
         dui_field_in(mut v, "search", "Search", .Fill, ui.slab.Font.sized(13.0, DUI_BODY), s.search_field, dui_on_search)
     }
     v.style(ui.slab.Style {
-        fill_color: .Some(dui_group()), radius: 8.0,
-        pad: ui.slab.Insets { left: 28.0, top: 8.5, bottom: 8.5, right: 10.0 },
-        ..dui_field_style(dui_editing(s) && empty, 28.0, 10.0)
+        fill_color: .Some(p.tile), radius: 8.0,
+        pad: ui.slab.Insets { left: 28.0, top: 11.5, bottom: 11.5, right: 10.0 },
+        ..dui_field_style(p, dui_editing(s) && empty, 28.0, 10.0)
     })
-    if empty && !dui_editing(s) { dui_placeholder(mut v, "Search", 28.0, .Faint) }
+    if empty && !dui_editing(s) { dui_placeholder(p, mut v, "Search", 28.0, .Faint) }
     let glass = v.aligned("hint", .Fill, .Fill, 0.0, .Center)
     v.pad(ui.slab.Insets.xy(9.0, 0.0))
     v.decorative()
-    dui_glyph(mut v, "glass", .Search, 12.0, .Faint)
+    dui_glyph(p, mut v, "glass", .Search, 12.0, .Faint)
     v.end(move glass)
     v.end(move slot)
+    if dui_editing(s) {
+        let paused = v.col("disabled", .Fixed(32.0), .Fixed(32.0), 0.0)
+        v.pad(ui.slab.Insets.all(8.0))
+        dui_symbol(mut v, "plus", .Plus, 16.0, p.disabled_ink)
+        v.end(move paused)
+    } else {
+        dui_icon_button(p, s, mut v, "new_btn", "New item", .Plus, 32.0, .OpenModal { modal: .NewItem })
+    }
+    v.end(move row)
 }
 
-fn dui_item_row(mut v: ui.slab.View<Msg>, item: ItemRow, idx: u64, selected: bool, hover: ui.Id) {
+fn dui_item_row(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, idx: u64, selected: bool, hover: ui.Id) {
     let slot = v.col_ix(idx, .Fill, .Fixed(DUI_ROW), 0.0)
     let row = v.stack("row", .Fill, .Fixed(46.0))
     v.button_box("pick", "", .Fill, .Fill, ui.slab.Font.body(), .SelectItem { idx })
     let id = v.last_id()
-    let bg = if selected { dui_selected() } else if id == hover { dui_hover() } else { ui.Color.clear() }
+    let bg = if selected { p.selected } else if id == hover { p.hover } else { ui.Color.clear() }
     v.style(ui.slab.Style { fill_color: .Some(bg), radius: 8.0, focus_for: id })
     v.describe(if selected { ui.slab.SELECTED | ui.slab.SELECTABLE } else { ui.slab.SELECTABLE }, item.title)
     let contents = v.aligned("contents", .Fill, .Fill, 10.0, .Center)
     v.pad(ui.slab.Insets.xy(10.0, 0.0))
     v.decorative()
     let icon: ui.Ink = if selected { .Accent } else { .Faint }
-    dui_glyph(mut v, "icon", dui_service(item), 16.0, icon)
+    dui_glyph(p, mut v, "icon", dui_service(item), 16.0, icon)
     let labels = v.col("labels", .Fill, .Hug, 1.0)
     let top = v.aligned("top", .Fill, .Fixed(20.0), 5.0, .Center)
-    dui_lbl(mut v, "title", item.title, .Hug, 20.0, 13.0, DUI_BODY, if selected { .Title } else { .Text })
-    if item.favorite { dui_glyph(mut v, "favorite", .FilledStar, 11.0, if selected { .Accent } else { .Faint }) }
+    dui_lbl(p, mut v, "title", item.title, .Hug, 20.0, 13.0, DUI_BODY, if selected { .Title } else { .Text })
+    if item.favorite { dui_glyph(p, mut v, "favorite", .FilledStar, 11.0, if selected { .Accent } else { .Faint }) }
     v.end(move top)
     let user = if item.username.len() > 0 { item.username } else { item.url }
     if user.len() == 0 || deadbolt.la_totp_uri(user) {
-        dui_lbl(mut v, "subtitle", dui_kind_label(item.template), .Fill, 14.0, 11.5, DUI_FACT, .Faint)
-    } else { dui_lbl(mut v, "subtitle", user, .Fill, 14.0, 11.5, DUI_FACT, .Faint) }
+        dui_kind_label(p, mut v, "subtitle", item.template, 14.0, 11.5, DUI_FACT, .Faint)
+    } else { dui_lbl(p, mut v, "subtitle", user, .Fill, 14.0, 11.5, DUI_FACT, .Faint) }
     v.end(move labels)
     v.end(move contents)
     v.end(move row)
     v.end(move slot)
 }
 
-fn dui_list(s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_list(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let col = v.col("list_col", .Fixed(264.0), .Fill, 0.0)
-    v.pad(ui.slab.Insets { top: 9.0, ..ui.slab.Insets.all(6.0) })
-    dui_search(s, mut v)
-    v.spacer("search_gap", .Fill, .Fixed(15.0))
+    v.style(ui.slab.Style { fill_color: .Some(p.list), pad: ui.slab.Insets { top: 9.0, ..ui.slab.Insets.all(6.0) } })
+    dui_search(p, s, mut v)
+    v.spacer("search_gap", .Fill, .Fixed(9.0))
     let sc = dui_scroll(mut v, "list", .Fill, 0.0)
     v.pad(ui.slab.Insets { bottom: DUI_SCROLL_FADE, ..ui.slab.Insets.zero() })
     let count = dui_results(s)
@@ -75,114 +86,119 @@ fn dui_list(s: AppState, mut v: ui.slab.View<Msg>) {
     for r in start..end {
         let i = dui_result_index(s, r)
         let on = i == s.selected_item && !s.trash && s.modal != .NewItem
-        dui_item_row(mut v, s.items[i], i, on, s.hover)
+        dui_item_row(p, mut v, s.items[i], i, on, s.hover)
     }
     if end < count { v.spacer("below", .Fill, .Fixed((count - end).to_f32() * DUI_ROW)) }
     if count == 0 {
-        dui_center(mut v, "empty", "No matching items", 36.0, 13.0, DUI_BODY, .Quiet)
+        dui_center(p, mut v, "empty", "No matching items", 36.0, 13.0, DUI_BODY, .Quiet)
     }
-    dui_end_scroll(mut v, move sc, DUI_SCROLL_FADE)
+    dui_end_scroll(mut v, move sc, DUI_SCROLL_FADE, p.list)
     let recent = v.stack("recent", .Fill, .Fixed(32.0))
-    let hot = dui_hit(s, mut v, "open", "Recently Deleted", s.trash, .ToggleTrash)
+    let hot = dui_hit(p, s, mut v, "open", "Recently Deleted", s.trash, .ToggleTrash)
     let inner = v.aligned("inner", .Fill, .Fill, 10.0, .Center)
     v.pad(ui.slab.Insets.xy(10.0, 0.0))
     v.decorative()
     let fg: ui.Ink = if hot || s.trash { .Quiet } else { .Faint }
-    dui_symbol(mut v, "bin", .Trash, 16.0, if fg is .Faint { dui_rgb(0x5c5c5c) } else { dui_ink(fg) })
-    dui_lbl(mut v, "title", "Recently Deleted", .Fill, 20.0, 13.0, DUI_TEXT, fg)
+    dui_glyph(p, mut v, "bin", .Trash, 16.0, fg)
+    dui_lbl(p, mut v, "title", "Recently Deleted", .Fill, 20.0, 13.0, DUI_TEXT, fg)
     let _ = v.slide_text(0.0, 0.5, 0.0)
     v.end(move inner)
     v.end(move recent)
     v.end(move col)
 }
 
-fn dui_toolbar(s: AppState, mut v: ui.slab.View<Msg>) {
-    let toolbar = v.aligned("toolbar", .Fill, .Fixed(48.0), 0.0, .Center)
-    v.pad(ui.slab.Insets.xy(14.0, 0.0))
+fn dui_toolbar(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    let toolbar = v.aligned("toolbar", .Fill, .Fixed(54.0), 2.0, .Center)
+    v.pad(ui.slab.Insets.xy(18.0, 0.0))
     v.spacer("space", .Fill, .Fill)
-    if dui_editing(s) {
-        let plus = v.col("disabled", .Fixed(28.0), .Fixed(28.0), 0.0)
-        v.style(ui.slab.Style { pad: ui.slab.Insets.all(6.0) })
-        dui_symbol(mut v, "plus", .Plus, 16.0, dui_rgb(0x484848))
-        v.end(move plus)
-    } else if !s.trash {
-        if s.detail is .Some(_) && s.selected_item < s.items.len() {
-            let favorite = s.items[s.selected_item].favorite
-            dui_icon_button(s, mut v, "favorite", if favorite { "Remove favorite" } else { "Add favorite" },
-                if favorite { .FilledStar } else { .Star }, 28.0, .ToggleFavorite)
-            if s.deletion is .None { dui_icon_button(s, mut v, "trash", "Delete item", .Trash, 28.0, .AskDelete) }
-            v.spacer("before_edit", .Fixed(1.5), .Fill)
-            dui_btn(s, mut v, "edit", "Edit", .Fixed(48.5), 25.0, .Secondary, .OpenEditItem)
-            v.spacer("after_edit", .Fixed(1.5), .Fill)
+    if !s.trash && s.detail is .Some(_) && s.selected_item < s.items.len() {
+        let favorite = s.items[s.selected_item].favorite
+        dui_icon_button(p, s, mut v, "favorite", if favorite { "Remove favorite" } else { "Add favorite" },
+            if favorite { .FilledStar } else { .Star }, 30.0, .ToggleFavorite)
+        if s.deletion is .None {
+            dui_icon_button(p, s, mut v, "trash", "Delete item", .Trash, 30.0, .AskDelete)
         }
-        dui_icon_button(s, mut v, "new_btn", "New item", .Plus, 28.0, .OpenModal { modal: .NewItem })
+        if dui_can_send(s) {
+            dui_icon_button(p, s, mut v, "send", "Deadbolt Send", .Share, 30.0, .OpenModal { modal: .Send })
+        }
+        v.spacer("before_edit", .Fixed(4.0), .Fill)
+        dui_btn(p, s, mut v, "edit", "Edit", .Fixed(52.0), 28.0, .Secondary, .OpenEditItem)
     }
     v.end(move toolbar)
 }
 
-fn dui_trash_page(s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
+fn dui_trash_page(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
     let list = dui_scroll(mut v, "trash", .Fill, 12.0)
     v.pad(ui.slab.Insets.xy(inset, 6.0))
-    dui_lbl(mut v, "heading", "Recently Deleted", .Fill, 28.0, 20.0, DUI_SUBHEADING, .Title)
+    dui_lbl(p, mut v, "heading", "Recently Deleted", .Fill, 28.0, 20.0, DUI_SUBHEADING, .Title)
     if s.deleted.len() == 0 {
-        dui_lbl(mut v, "none", "No recently deleted items.", .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
+        dui_lbl(p, mut v, "none", "No recently deleted items.", .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
     }
     for i in 0..s.deleted.len() {
         let row = v.row_ix(i, .Fill, .Fixed(32.0), 10.0)
-        dui_lbl(mut v, "name", s.deleted[i].item.title, .Fill, 32.0, 13.0, DUI_BODY, .Text)
-        dui_btn(s, mut v, "restore", "Restore", .Fixed(72.0), 30.0, .Secondary, .Restore { idx: i })
+        dui_lbl(p, mut v, "name", s.deleted[i].item.title, .Fill, 32.0, 13.0, DUI_BODY, .Text)
+        dui_btn(p, s, mut v, "restore", "Restore", .Fixed(72.0), 30.0, .Secondary, .Restore { idx: i })
         v.end(move row)
     }
-    dui_btn(s, mut v, "back", "Back to items", .Fixed(112.0), 28.0, .Quiet, .ToggleTrash)
-    dui_end_scroll(mut v, move list, 0.0)
+    dui_btn(p, s, mut v, "back", "Back to items", .Fixed(112.0), 28.0, .Quiet, .ToggleTrash)
+    dui_end_scroll(mut v, move list, 0.0, p.list)
 }
 
-/// The local API supports creating the first item, but has no export-file
-/// importer. Keep the empty page's two-column guide and offer a real action.
-fn dui_start_tip(mut v: ui.slab.View<Msg>, key: str, label: str, help: str) {
+fn dui_start_tip(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, label: str, help: str) {
     let line = v.row(key, .Fill, .Fixed(20.0), 8.0)
-    dui_lbl(mut v, "label", label, .Fixed(128.0), 20.0, 13.0, DUI_BODY, .Text)
-    dui_lbl(mut v, "hint", help, .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
+    dui_lbl(p, mut v, "label", label, .Fixed(128.0), 20.0, 13.0, DUI_BODY, .Text)
+    dui_lbl(p, mut v, "hint", help, .Fill, 20.0, 13.0, DUI_TEXT, .Quiet)
     v.end(move line)
 }
 
-fn dui_empty_vault(s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
+fn dui_empty_vault(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
     let container = v.col("empty", .Fill, .Fill, 20.0)
     v.pad(ui.slab.Insets { top: 6.0, ..ui.slab.Insets.xy(inset, 0.0) })
-    dui_lbl(mut v, "heading", s.empty_heading, .Fill, 26.0, 20.0, DUI_SUBHEADING, .Title)
+    dui_lbl(p, mut v, "heading", s.empty_heading, .Fill, 26.0, 20.0, DUI_SUBHEADING, .Title)
     let box = v.col("first_item", .Fill, .Hug, 14.0)
     v.style(ui.slab.Style {
-        fill_color: .Some(dui_group()), radius: 9.0, border_w: 1.0,
-        border_color: .Some(dui_rim()), pad: ui.slab.Insets.all(16.0),
+        fill_color: .Some(p.card), radius: 9.0, border_w: 1.0,
+        border_color: .Some(p.rim), pad: ui.slab.Insets.all(16.0),
     })
     let row = v.aligned("add", .Fill, .Fixed(20.0), 10.0, .Center)
-    dui_glyph(mut v, "key", .Key, 16.0, .Quiet)
-    dui_lbl(mut v, "heading", "Add your first item", .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
+    dui_glyph(p, mut v, "key", .Key, 16.0, .Quiet)
+    dui_lbl(p, mut v, "heading", "Add your first item", .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
     v.end(move row)
     if s.deleted.len() == 0 {
         let tips = v.col("tips", .Fill, .Hug, 5.5)
-        dui_start_tip(mut v, "login", "Login", "Save a username and password.")
-        dui_start_tip(mut v, "note", "Secure note", "Keep recovery codes or private text.")
-        dui_start_tip(mut v, "generate", "New password", "Press ⌘G while editing a login.")
+        dui_start_tip(p, mut v, "login", "Login", "Save a username and password.")
+        dui_start_tip(p, mut v, "note", "Secure note", "Keep recovery codes or private text.")
+        dui_start_tip(p, mut v, "generate", "New password", "Press ⌘G while editing a login.")
         v.end(move tips)
     }
-    dui_btn(s, mut v, "new_btn", "New item", .Fixed(108.0), 24.0, .Raised, .OpenModal { modal: .NewItem })
+    let actions = v.row("actions", .Fill, .Fixed(32.0), 8.0)
+    dui_btn(p, s, mut v, "new_btn", "New item", .Fixed(96.0), 32.0, .Primary, .OpenModal { modal: .NewItem })
+    dui_btn(p, s, mut v, "import", "Import passwords", .Fixed(144.0), 32.0, .Secondary, .OpenModal { modal: .Import })
+    v.end(move actions)
     v.end(move box)
     v.end(move container)
 }
 
-fn dui_draw_items(s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_draw_items(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let pane = v.row("items_pane", .Fill, .Fill, 0.0)
     let listing = s.items.len() > 0 || s.trash || s.search_field.value.len() > 0 || s.deleted.len() > 0
-    if listing { dui_list(s, mut v) }
+    if listing {
+        dui_list(p, s, mut v)
+        let divider = v.col("divider", .Fixed(1.0), .Fill, 0.0)
+        v.style(ui.slab.Style { fill_color: .Some(p.divider) })
+        v.end(move divider)
+    }
     let detail = v.col("detail_col", .Fill, .Fill, 0.0)
-    dui_toolbar(s, mut v)
-    let room = v.width() - if listing { 456.0 } else { 192.0 }
-    let inset = std.num.max<f32>((room - 560.0) * 0.5, if room < 344.0 { 24.0 } else { 40.0 })
-    if dui_editing(s) { dui_item_form(s, mut v, inset) }
-    else if s.trash { dui_trash_page(s, mut v, inset) }
-    else if s.items.len() == 0 && s.search_field.value.len() == 0 { dui_empty_vault(s, mut v, inset) }
-    else if s.detail is .Some(d) && s.selected_item < s.items.len() { dui_detail(s, mut v, d, inset) }
+    if !dui_editing(s) { dui_toolbar(p, s, mut v) }
+    let room = v.width() - if listing { 457.0 } else { 192.0 }
+    // Keep the same gutter as the light reference, shrinking it first
+    // on narrow windows so the form still has at least 263 pt.
+    let gutter = std.num.clamp<f32>((room - 263.0) * 0.5, 20.0, 40.0)
+    let inset = std.num.max<f32>((room - 560.0) * 0.5, gutter)
+    if dui_editing(s) { dui_item_form(p, s, mut v, inset) }
+    else if s.trash { dui_trash_page(p, s, mut v, inset) }
+    else if s.items.len() == 0 && s.search_field.value.len() == 0 { dui_empty_vault(p, s, mut v, inset) }
+    else if s.detail is .Some(d) && s.selected_item < s.items.len() { dui_detail(p, s, mut v, d, inset) }
     v.end(move detail)
     v.end(move pane)
 }

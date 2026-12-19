@@ -1,0 +1,237 @@
+/// Test both the host's field routes and the vault's serialized item kinds.
+namespace deadbolt_ui;
+
+test "duit_picker_hosts_all_types_and_routes_secret_edits_by_index" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        duit_dst_unlock(mut t)
+        duit_key(mut t, 'n', true)
+        let editor = dui_editor_id()
+        let choice = editor.child("type").child("choose")
+        let menu = editor.child("templates").child("scroll")
+        assert t.app.templates.len() == 14
+        for i in 0..t.app.templates.len() {
+            duit_hit(mut t, choice)
+            assert t.app.picker == .Type
+            duit_hit(mut t, menu.index(i).child("option").child("pick"))
+            assert t.app.picker == .None && t.app.draft.type_index == i
+            assert t.app.templates[i].is_builtin
+        }
+        duit_hit(mut t, choice)
+        duit_hit(mut t, menu.index(1).child("option").child("pick"))
+        assert t.app.draft.template == "Credit Card"
+        let id = dui_typed_id(1)
+        duit_hit(mut t, id)
+        t.w.clipboard = "1234 5678 9012 3456"
+        duit_key(mut t, 'v', true)
+        assert t.app.draft.typed[0].field.value == ""
+        assert t.app.draft.typed[1].field.value == "1234 5678 9012 3456"
+        assert dui_masked(t.app, id)
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_clip is .None
+        let bytes = std.text.from_utf8_slice(t.w.slab.v.decl.bytes.view_of())?
+        assert !bytes.contains("1234 5678")
+        duit_warm(mut t)
+        duit_hit(mut t, dui_form_id().index(1).child("input").child("reveal").child("hit"))
+        assert !dui_masked(t.app, id)
+        duit_hit(mut t, id)
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_secret && t.app.pending_clip == .Some("1234 5678 9012 3456")
+        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        assert dui_masked(t.app, id) && t.w.eph.selection is .None
+        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_hit(mut t, choice)
+        duit_hit(mut t, menu.index(4).child("option").child("pick"))
+        assert t.app.draft.type_index == 1 && t.app.modal_error.len() > 0
+        duit_key(mut t, 'l', true)
+        assert t.app.locked && t.app.draft.typed.is_empty() && t.app.pending_clip is .None
+    }
+}
+
+priv fn duit_template_value(name: str) -> str {
+    if name == "rp_id" { return "example.org" }
+    if name == "rp_name" { return "Example" }
+    if name == "username" { return "sam" }
+    if name == "expiry" { return "2031-08" }
+    if name == "port" { return "5432" }
+    if name == "endpoint" { return "https://example.org/api" }
+    if name == "email" { return "sam@example.org" }
+    if name == "access_code" { return "long example value for a user-defined secret field" }
+    "Sample"
+}
+
+priv fn duit_make_typed(mut w: ui.slab.Window<Msg>, mut app: AppState, idx: u64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
+    let label = app.templates[idx].name.clone()
+    let kind = if app.templates[idx].id == "secure_note" { "Note" } else { label.clone() }
+    duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
+    duit_dispatch(mut w, mut app, .ChooseType { idx })
+    assert app.draft.type_index == idx && app.draft.template == kind
+    duit_dispatch(mut w, mut app, .NewTitleChanged { change: duit_commit_change(label) })
+    duit_dispatch(mut w, mut app, .NewNotesChanged { change: duit_commit_change("Initial notes") })
+    if idx == 0 {
+        duit_dispatch(mut w, mut app, .NewUserChanged { change: duit_commit_change("sam") })
+        duit_dispatch(mut w, mut app, .NewPassChanged { change: duit_commit_change("test password") })
+    }
+    for j in 0..app.draft.typed.len() {
+        let value = duit_template_value(app.draft.typed[j].spec.name)
+        duit_dispatch(mut w, mut app, .TypedChanged { idx: j, change: duit_commit_change(value) })
+        if app.draft.typed[j].secret { assert dui_masked(app, dui_typed_id(j)) }
+    }
+    assert !dui_missing_field(app)
+    duit_dispatch(mut w, mut app, .SaveNewItem)
+    assert app.modal_error == ""
+    assert app.modal == .None && app.items.len() == idx + 1
+    let .Some(d) = app.detail else { assert false; return }
+    assert d.title == label && d.template == kind && !d.has_conflict
+    assert d.notes == "Initial notes"
+    if idx == 0 || idx == 4 { return }
+    for spec in app.templates[idx].fields {
+        let found = false
+        for f in d.fields {
+            if f.name != spec.name { continue }
+            found = true
+            if spec.kind == .Secret { assert f.is_secret && !f.revealed }
+            if f.name == "passkey_key" { assert f.value == DUI_MASK && dui_private_key(f) }
+            else if f.name == "cred_id" { assert f.abbreviated.len() > 0 && f.abbreviated.len() < f.value.len() }
+            else if f.name == "sign_count" { assert f.value == "0" }
+            else { assert f.value == duit_template_value(f.name) }
+        }
+        assert found
+    }
+}
+
+test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.r#test.StepTimeTapeMem, std.r#test.StepTime,
+        std.sys.Random = duit_DetRandom,
+    } {
+        let dir = "/templates"
+        let key = duit_init_fast_vault(dir, "test passphrase")?
+        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "test passphrase")
+        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", key)
+        deadbolt.to_create(dir, "badge", "Distribution credentials",
+            ["issuer:text:true:Issuer", "access_code:secret:true:Access code"])?
+        let s = dui_load_state_from_vault(dir)
+        defer dui_wipe_session(mut s)
+        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        dui_exec_unlock(mut s, dir, "test passphrase", key)
+        assert !s.locked && s.templates.len() == 15 && s.templates[14].id == "badge"
+        for i in 0..s.templates.len() { duit_make_typed(mut w, mut s, i) }
+        let id = s.items[s.selected_item].id.clone()
+        assert s.items[s.selected_item].type_id == "badge" && s.items[s.selected_item].username == ""
+        duit_dispatch(mut w, mut s, .Lock)
+        assert s.templates.is_empty()
+        dui_exec_unlock(mut s, dir, "test passphrase", key)
+        assert s.items.len() == 15
+        for i in 0..s.items.len() {
+            if s.items[i].template != "Passkey" { continue }
+            duit_dispatch(mut w, mut s, .SelectItem { idx: i })
+            assert !dui_can_send(s)
+            let .Some(d) = s.detail else { assert false; return }
+            let k = d.fields.len()
+            for j in 0..d.fields.len() { if dui_private_key(d.fields[j]) { k = j } }
+            assert k < d.fields.len()
+            duit_dispatch(mut w, mut s, .ToggleFieldReveal { idx: k })
+            duit_dispatch(mut w, mut s, .CopyField { idx: k })
+            assert s.pending_clip is .None && s.detail is .Some(masked) && !masked.fields[k].revealed
+            duit_dispatch(mut w, mut s, .OpenEditItem)
+            assert s.draft.typed.is_empty()
+            duit_dispatch(mut w, mut s, .SaveEditItem)
+            assert s.modal == .None && s.detail is .Some(updated) && updated.fields[k].value == DUI_MASK
+            break
+        }
+        for i in 0..s.items.len() {
+            if s.items[i].id == id { duit_dispatch(mut w, mut s, .SelectItem { idx: i }); break }
+        }
+        duit_dispatch(mut w, mut s, .OpenEditItem)
+        assert s.draft.type_index == 14 && s.draft.typed[1].secret
+        assert s.draft.typed[1].field.value == duit_template_value("access_code")
+        duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(6, "New issuer") })
+        duit_dispatch(mut w, mut s, .SaveEditItem)
+        assert s.modal == .None && s.detail is .Some(edited) && edited.fields[0].value == "New issuer"
+        duit_dispatch(mut w, mut s, .OpenEditItem)
+        let other = deadbolt.la_unlock(dir, "test passphrase", key)?
+        defer deadbolt.la_wipe(mut other)
+        let _ = deadbolt.la_add_item(other, "Other", "sam", "example", "", "", "login")?
+        duit_dispatch(mut w, mut s, .TypedChanged { idx: 0, change: duit_replace_change(10, "Stale") })
+        duit_dispatch(mut w, mut s, .SaveEditItem)
+        assert s.modal == .EditItem && s.modal_error.len() > 0
+        let saved = deadbolt.la_get_item(other, id)?
+        assert saved.fields[0].value == "New issuer" && saved.fields[1].value == duit_template_value("access_code")
+    }
+}
+
+
+/// Use the same messages and template index as the picker, including
+/// long values outside the inline string buffer and a scrolled selection.
+priv fn duit_template_screen(mut app: AppState, name: str) {
+    let custom = name == "custom" || name == "custom_saved" || name == "custom_picker"
+    if custom {
+        app.templates.push(db_vault.Template {
+            id: "developer", name: "Distribution credentials", is_builtin: false,
+            fields: [db_vault.TemplateFieldSpec {
+                name: "signing_secret", label: "Distribution signing secret", kind: .Secret, required: true,
+            }],
+        })
+    }
+    let id = if custom { "developer" } else { dui_slice_str(name, 4, name.len()) }
+    let idx = dui_template_index(app.templates, "", id)
+    assert idx < app.templates.len()
+    let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .NewItem })
+    dui_type_choice(mut app, idx)
+    app.new_title.set("Example")
+    if custom {
+        dui_typed_change(mut app, 0, duit_commit_change("Example value for an audit with more than 23 bytes"))
+        if name == "custom_saved" {
+            dui_save_new_item(mut app)
+            app.status_toast = ""
+        }
+        if name == "custom_picker" { app.picker = .Type }
+    }
+}
+
+priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { ui.WindowHost } {
+    let .Some(i) = t.w.slab.shown.find(id) else { assert false; return ui.Rect.zero() }
+    let view = t.w.slab.shown.presented[i]
+    let x = ((view.x + view.w * 0.5) * 16.0).to_i32()
+    let y = ((view.y + view.h * 0.5) * 16.0).to_i32()
+    duit_route(mut t, ui.EV_MOVE, x, y, false)
+    duit_route(mut t, ui.EV_SCROLL, 0, 16_000, false)
+    duit_settle(mut t)
+    view
+}
+
+test "duit_scrolled_template_choices_and_fields_clear_the_fixed_footer" {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        let t = DuitSim {
+            w: ui.slab.Window.open<Msg>(2048, 760.0, 480.0),
+            app: duit_screen("type_picker"), sh: ui.WindowShell.headless(.Dark),
+        }
+        t.w.prefer(.Instant)
+        duit_frame(mut t)
+        let picker = dui_editor_id().child("templates").child("scroll")
+        let choices = duit_scroll_end(mut t, picker)
+        let last = t.app.templates.len() - 1
+        let opt = picker.index(last).child("option").child("pick")
+        let .Some(i) = t.w.slab.shown.find(opt) else { assert false; return }
+        assert duit_inside(t.w.slab.shown.presented[i], choices)
+        assert duit_audit_frame(t.w, t.sh, "picker at end") == 0
+        duit_hit(mut t, opt)
+        assert t.app.draft.type_index == last && t.app.picker == .None
+        let form = duit_scroll_end(mut t, dui_form_scroll())
+        let .Some(footer) = t.w.slab.shown.find(dui_editor_id().child("footer")) else { assert false; return }
+        assert form.bottom() < t.w.slab.shown.presented[footer].y
+        for id in [dui_form_id().child("tags"), dui_notes_id(t.app)] {
+            let .Some(row) = t.w.slab.shown.find(id) else { assert false; return }
+            assert duit_inside(t.w.slab.shown.presented[row], form)
+        }
+        assert duit_audit_frame(t.w, t.sh, "form at end") == 0
+        duit_warm(mut t)
+    }
+}

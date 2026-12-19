@@ -209,7 +209,14 @@ pub fn fo_import_cli(
     }
     let data: Vec<u8> = bt_read_file_bounded(path, db_vault.IC_MAX_BYTES)?
     defer hx_wipe_vec_mut(mut data)
-    let preview = try { db_vault.ic_import_bytes(data.view_of(), fmt)? } catch { e => fail la_map_import_err(e) }
+    let preview = try { db_vault.ic_import_bytes(data.view_of(), fmt)? } catch {
+        e => {
+            if db_vault.ic_is_zip_magic(data.view_of()) {
+                std.sys.Stdio.eprintln("import: file is a .1pux ZIP archive; extract export.data first: unzip -p file.1pux export.data > export.json")
+            }
+            fail la_map_import_err(e)
+        }
+    }
     defer la_wipe_imported(mut preview.items)
     let detected: str = fo_import_fmt_name(preview.format)
     let warnings: Vec<str> = preview.warnings.clone()
@@ -255,6 +262,42 @@ priv fn fo_parse_u32(s: str) -> u32 fails { CliError } {
 
 priv fn fo_bstr(v: bool) -> str { if v { "true" } else { "false" } }
 
+priv enum FoSettingPatch {
+    AutoLock { v: u32 },
+    LockSleep { v: bool },
+    LockScreen { v: bool },
+    ClearClip { v: u32 },
+    Theme { v: u8 },
+    BlindNode { v: bool },
+    LanDisc { v: bool },
+    RelayUrl { v: str },
+}
+
+priv fn fo_parse_setting_patch(key: str, val: str) -> FoSettingPatch fails { CliError } {
+    if key == "auto_lock_mins" { return FoSettingPatch.AutoLock { v: fo_parse_u32(val)? } }
+    if key == "lock_on_sleep" { return FoSettingPatch.LockSleep { v: fo_parse_bool(val)? } }
+    if key == "lock_on_screen_lock" { return FoSettingPatch.LockScreen { v: fo_parse_bool(val)? } }
+    if key == "clear_clipboard_secs" { return FoSettingPatch.ClearClip { v: fo_parse_u32(val)? } }
+    if key == "theme" { return FoSettingPatch.Theme { v: fo_parse_theme(val)? } }
+    if key == "blind_node_enabled" { return FoSettingPatch.BlindNode { v: fo_parse_bool(val)? } }
+    if key == "lan_discovery" { return FoSettingPatch.LanDisc { v: fo_parse_bool(val)? } }
+    if key == "relay_url" { return FoSettingPatch.RelayUrl { v: val.clone() } }
+    fail .Usage
+}
+
+priv fn fo_apply_setting_patch(mut s: VaultSettings, p: FoSettingPatch) {
+    match p {
+        .AutoLock { v } => { s.auto_lock_mins = v },
+        .LockSleep { v } => { s.lock_on_sleep = v },
+        .LockScreen { v } => { s.lock_on_screen_lock = v },
+        .ClearClip { v } => { s.clear_clipboard_secs = v },
+        .Theme { v } => { s.theme = v },
+        .BlindNode { v } => { s.blind_node_enabled = v },
+        .LanDisc { v } => { s.lan_discovery = v },
+        .RelayUrl { v } => { s.relay_url = v.clone() },
+    }
+}
+
 /// Runs `deadbolt settings show [--vault DIR]` or `deadbolt settings set KEY VALUE [--vault DIR]`.
 pub fn fo_settings_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
     let vault_opt: Option<str> = Option.None
@@ -298,31 +341,23 @@ pub fn fo_settings_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.
         if pos.len() != 2u64 { fail .Usage }
         let key: str = pos[0u64].clone()
         let val: str = pos[1u64].clone()
-        let s: VaultSettings = ss_load(vault)?
-        if key == "auto_lock_mins" { s.auto_lock_mins = fo_parse_u32(val)? }
-        else if key == "lock_on_sleep" { s.lock_on_sleep = fo_parse_bool(val)? }
-        else if key == "lock_on_screen_lock" { s.lock_on_screen_lock = fo_parse_bool(val)? }
-        else if key == "clear_clipboard_secs" { s.clear_clipboard_secs = fo_parse_u32(val)? }
-        else if key == "theme" { s.theme = fo_parse_theme(val)? }
-        else if key == "blind_node_enabled" { s.blind_node_enabled = fo_parse_bool(val)? }
-        else if key == "lan_discovery" { s.lan_discovery = fo_parse_bool(val)? }
-        else if key == "relay_url" { s.relay_url = val.clone() }
-        else { fail .Usage }
-        la_save_settings(vault, s)?
+        let patch = fo_parse_setting_patch(key, val)?
+        let _ = ss_update(vault, |mut cur: VaultSettings| { fo_apply_setting_patch(mut cur, patch) })?
         hx_write_out("updated $key\n")?
     } else {
         fail .Usage
     }
 }
 
-/// Runs `deadbolt update [--check] [--channel dev|stable] [--url BASE] [--pubkey HEX]`.
+/// Runs `deadbolt update [--check] [--channel dev|stable] [--url BASE] [--pubkey HEX] [--target PATH]`.
 pub fn fo_update_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
+) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots } fails { CliError } {
     let check_only: bool = false
     let ch_opt: Option<str> = Option.None
     let url_opt: Option<str> = Option.None
     let pk_opt: Option<str> = Option.None
+    let tgt_opt: Option<str> = Option.None
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -338,6 +373,8 @@ pub fn fo_update_cli(
             url_opt = Option.Some { value: fo_take_once(args, mut i, url_opt is Option.Some { .. })? }
         } else if a == "--pubkey" {
             pk_opt = Option.Some { value: fo_take_once(args, mut i, pk_opt is Option.Some { .. })? }
+        } else if a == "--target" {
+            tgt_opt = Option.Some { value: fo_take_once(args, mut i, tgt_opt is Option.Some { .. })? }
         } else {
             fail .Usage
         }
@@ -358,5 +395,9 @@ pub fn fo_update_cli(
         Option.Some { value } => Option.Some { value: hx_decode_32(aks_trim_ws(value))? },
         Option.None => Option.None,
     }
-    up_run(check_only, channel, base_url, pubkey)?
+    let target_opt: Option<str> = match tgt_opt {
+        Option.Some { value } => { if value.len() == 0u64 { fail .Usage }; Option.Some { value: value } }
+        Option.None => Option.None,
+    }
+    up_run_to(check_only, channel, base_url, pubkey, target_opt)?
 }

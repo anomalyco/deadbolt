@@ -45,6 +45,7 @@ priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { ui.WindowHost
         .Items => "nav_items"
         .Devices => "nav_devices"
         .Activity => "nav_activity"
+        .Health => "nav_health"
         .Settings => "nav_settings"
     }
     duit_hit(mut t, ui.key("root").child("shell").child("sidebar").child(nav).child("btn"))
@@ -110,7 +111,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
     match target {
         .NewItem => {
             duit_dst_section(mut t, .Items)
-            duit_hit(mut t, main.child("items_pane").child("detail_col").child("toolbar").child("new_btn").child("hit"))
+            duit_hit(mut t, main.child("items_pane").child("list_col").child("search_row").child("new_btn").child("hit"))
         }
         .EditItem => {
             duit_dst_item(mut t)
@@ -124,7 +125,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
             duit_dst_section(mut t, .Devices)
             duit_hit(mut t, main.child("devices_pane").child("header").child("add").child("button"))
         }
-        .None => { assert false }
+        .None | .Import | .Send => { assert false }
     }
     assert t.app.modal == target && !t.app.vault_menu_open
 }
@@ -134,13 +135,13 @@ priv fn duit_dst_toggle(mut t: DuitSim, blind: bool) needs { ui.WindowHost } {
     let pane = ui.key("root").child("shell").child("main").child("settings_pane")
     let sync = pane.child("sections").child("scroll").child("sync").child("card")
     if blind {
-        let before = t.app.blind_node_enabled
+        let before = t.app.settings.blind_node_enabled
         duit_hit(mut t, sync.child("node").child("switch").child("action"))
-        assert t.app.blind_node_enabled != before
+        assert t.app.settings.blind_node_enabled != before
     } else {
-        let before = t.app.lan_discovery
+        let before = t.app.settings.lan_discovery
         duit_hit(mut t, sync.child("lan").child("switch").child("action"))
-        assert t.app.lan_discovery != before
+        assert t.app.settings.lan_discovery != before
     }
 }
 
@@ -207,7 +208,6 @@ priv fn duit_dst_walk(seed: u64) -> u64 needs { ui.WindowHost, std.sys.Stdio } {
         let before = t.steps
         duit_dst_step(mut t, duit_dst_rng(mut state))
         assert t.steps > before
-        if step % 15 != 0 { continue }
         duit_settle(mut t)
         assert !t.w.wants_frame()
         assert duit_audit_frame(t.w, t.sh, "seed $seed step $step") == 0
@@ -220,7 +220,7 @@ priv fn duit_dst_walk(seed: u64) -> u64 needs { ui.WindowHost, std.sys.Stdio } {
 test "duit_dst_three_seeded_120_step_walks" {
     provide { ui.WindowHost, std.sys.SystemStdio } {
         for seed in [0x57A7EFA1C0000001u64, 0xD34DB0175EEDBEEFu64, 0x9E3779B97F4A7C15u64] {
-            assert duit_dst_walk(seed) == 8
+            assert duit_dst_walk(seed) == 120
         }
     }
 }

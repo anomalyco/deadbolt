@@ -40,7 +40,9 @@ pub fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
     let fields: Vec<FieldRow> = Vec.with_capacity<FieldRow>(d.fields.len())
     for i in 0..d.fields.len() {
         let f = d.fields[i]
-        fields.push(dui_field(f.name, dui_field_label(f.name), f.value, f.is_secret))
+        if f.name == "passkey_key" {
+            fields.push(dui_field(f.name, "Private key", DUI_MASK, true))
+        } else { fields.push(dui_field(f.name, dui_field_label(f.name), f.value, f.is_secret)) }
     }
     ItemDetailView {
         id: d.id_hex.clone(),
@@ -86,7 +88,13 @@ pub fn dui_lock_state(mut s: AppState) {
     dui_wipe_session(mut s)
     s.locked = true
     s.focus_passphrase = true
-    s.last_input_ns = 0
+    s.last_activity_ns = 0
+    s.health = .None
+    s.health_error = ""
+    s.health_start = 0
+    dui_clear_transfer(mut s)
+    s.relay_field.set(s.settings.relay_url)
+    if !s.is_demo { s.templates = [] }
     s.name_field.set("")
     s.trash = false
     s.deleted = []
@@ -144,7 +152,9 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
         }
     }
     let vaults: Vec<VaultSummary> = [VaultSummary { name: name, path: clean.clone(), in_registry: false }]
-    dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed })
+    let state = dui_base_state(move vaults, [], [], move devices, move activity, .None, err_msg, .Some(move clean), 1u64, if loaded { 2u64 } else { 1u64 }, if loaded { DuiVaultMode.Ready } else { DuiVaultMode.Failed })
+    if loaded { dui_load_settings(mut state, vault_dir) }
+    state
 }
 
 /// Populates `s.vaults` with registry entries plus `active_path`, selecting `active_path`.
@@ -196,7 +206,9 @@ pub fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState nee
 priv fn dui_fetch_detail_for(s: AppState, id_hex: str) -> Result<ItemDetailView, str> needs { std.sys.Fs } {
     let .Some(sess) = s.session else { return .Err("Vault is locked") }
     try {
-        .Ok(dui_map_detail(deadbolt.la_get_item(sess, id_hex)?))
+        let d = dui_map_detail(deadbolt.la_get_item(sess, id_hex)?)
+        dui_resolve_detail(s, mut d)
+        .Ok(move d)
     } catch {
         e => .Err(deadbolt.la_err_text(e))
     }
@@ -215,6 +227,7 @@ priv fn dui_refresh_real_items(mut s: AppState, select_id: Option<str>) -> Resul
         .Ok(v) => move v,
         .Err(msg) => return .Err(move msg),
     }
+    dui_resolve_templates(mut rows, s.templates)
     s.items = move rows
     dui_reset_filter(mut s)
     s.details = []
@@ -264,6 +277,8 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
         }
         .Ok(sess) => {
             dui_wipe_session(mut s)
+            dui_load_settings(mut s, vault_dir)
+            s.templates = deadbolt.la_list_templates(sess)
             s.session = .Some(move sess)
             s.selected_item = 0u64
             let devs: Vec<DeviceRow> = match s.session {
@@ -318,6 +333,10 @@ priv fn dui_finish_item_op(
 priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
     match move op {
         .GeneratePassword { phrase } => dui_generate(mut s, phrase)
+        .Health => dui_exec_health(mut s)
+        .Import { commit } => dui_exec_import(mut s, commit)
+        .CreateSend => dui_exec_send(mut s)
+        .SaveTemplate => dui_exec_template(mut s)
         .PairPreview => dui_preview_code(mut s)
         .RevokeDevice { id_hex } => dui_revoke_real(mut s, id_hex)
         PendingOp.Unlock { vault_dir, password, secret_key_hex } => {
@@ -418,7 +437,9 @@ fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random 
 
 /// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.
 pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Time } {
-    if s.pending_ops.len() == 0u64 { return false }
+    let dirty = s.settings_dirty
+    if dirty { dui_persist_settings(mut s) }
+    if s.pending_ops.len() == 0u64 { return dirty }
     let ops: Vec<PendingOp> = move s.pending_ops
     s.pending_ops = []
     ops.reverse()

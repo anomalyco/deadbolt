@@ -219,15 +219,13 @@ pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fai
     try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
 }
 
-priv fn up_self_exe() -> Option<str> needs { std.sys.Fs } fails { CliError } {
-    let link: Option<str> = try {
-        Option.Some { value: std.sys.Fs.read_link("/proc/self/exe")? }
-    } catch {
-        err => if err.kind is std.sys.IoKind.NotFound { Option.None } else { fail bt_map_io(err) }
+priv fn up_self_exe() -> Option<str> needs { std.os.Libc, std.sys.Fs } fails { CliError } {
+    let self_opt: Option<str> = match try { std.os.self_path()? } {
+        Result.Ok { value: p } => if p.len() > 0u64 { Option.Some { value: p } } else { Option.None },
+        Result.Err { .. } => Option.None,
     }
-    match link {
+    match self_opt {
         Option.Some { value: p } => {
-            if p.len() == 0u64 { return Option.None }
             let resolved: str = try { std.sys.Fs.resolve(p)? } catch { err => fail bt_map_io(err) }
             Option.Some { value: resolved }
         }
@@ -243,7 +241,19 @@ pub fn up_run(
     channel: str,
     base_url: str,
     pinned_ed_pk: Option<[u8; 32]>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots }
+) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots }
+    fails { CliError } {
+    up_run_to(check_only, channel, base_url, pinned_ed_pk, Option.None)?
+}
+
+/// Like `up_run`, installing to `target_opt` when supplied instead of `std.os.self_path()`.
+pub fn up_run_to(
+    check_only: bool,
+    channel: str,
+    base_url: str,
+    pinned_ed_pk: Option<[u8; 32]>,
+    target_opt: Option<str>,
+) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.Time, std.sys.TlsRoots }
     fails { CliError } {
     let eff_ch: str = if channel.len() == 0u64 { "stable" } else { channel.clone() }
     if !up_valid_channel(eff_ch) { fail .Usage }
@@ -264,9 +274,18 @@ pub fn up_run(
         hx_write_out("update available: $UP_CURRENT_VERSION -> $safe_ver\n")?
         return ()
     }
-    let Option.Some { value: target } = up_self_exe()? else {
-        std.sys.Stdio.eprintln("update: cannot resolve current executable path without Env; install via up_install_atomic")
-        fail .NotFound
+    let target: str = match target_opt {
+        Option.Some { value: t } => {
+            if t.len() == 0u64 { fail .Usage }
+            t
+        }
+        Option.None => match up_self_exe()? {
+            Option.Some { value: t } => t,
+            Option.None => {
+                std.sys.Stdio.eprintln("update: cannot resolve current executable path; pass --target PATH")
+                fail .NotFound
+            }
+        },
     }
     let art = hc_get(manifest.url, manifest.size, UP_DOWNLOAD_TIMEOUT_MS)?
     if art.status != 200u16 { fail .Net }

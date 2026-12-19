@@ -171,9 +171,8 @@ priv fn ss_decode(raw: [u8]) -> VaultSettings fails { CliError } {
 /// Loads `settings.dbv` from `vault_dir`, returning `ss_default()` when missing.
 /// Fails with `CliError.Corrupt` on invalid JSON, wrong magic/version, oversize
 /// (> 16 KiB), or out-of-bounds values.
-pub fn ss_load(vault_dir: str) -> VaultSettings needs { std.sys.Fs } fails { CliError } {
-    let sh = vo_store_handle(vault_dir)?
-    let path: str = hx_join_path(sh.root, SS_FILE)
+priv fn ss_load_unlocked(root: str) -> VaultSettings needs { std.sys.Fs } fails { CliError } {
+    let path: str = hx_join_path(root, SS_FILE)
     let raw_opt: Option<Vec<u8>> = try {
         Option.Some { value: bt_read_file_bounded(path, SS_MAX_BYTES)? }
     } catch {
@@ -183,6 +182,11 @@ pub fn ss_load(vault_dir: str) -> VaultSettings needs { std.sys.Fs } fails { Cli
         return ss_default()
     }
     ss_decode(raw.view_of())?
+}
+
+pub fn ss_load(vault_dir: str) -> VaultSettings needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    ss_load_unlocked(sh.root)?
 }
 
 /// Validates and atomically writes `settings.dbv` (mode `0o600`) under the
@@ -197,4 +201,25 @@ pub fn ss_save(vault_dir: str, s: VaultSettings) needs { std.sys.Fs } fails { Cl
         bt_write_file_atomic_replace(hx_join_path(sh.root, SS_FILE), encoded.view_of())?
     }
     vo_unlock_vault(move lock_fd)?
+}
+
+/// Atomically loads, transforms via `mutate`, validates, and saves `settings.dbv`
+/// while holding the exclusive vault lock `<vault>/.lock` across the full RMW.
+pub fn ss_update(
+    vault_dir: str,
+    mutate: |mut VaultSettings|,
+) -> VaultSettings needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let lock_fd = bt_lock_file(hx_join_path(sh.root, VO_LOCK_FILE))?
+    let next: VaultSettings = {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let cur: VaultSettings = ss_load_unlocked(sh.root)?
+        mutate(mut cur)
+        if !ss_validate(cur) { fail .Usage }
+        let encoded: Vec<u8> = ss_encode(cur)
+        bt_write_file_atomic_replace(hx_join_path(sh.root, SS_FILE), encoded.view_of())?
+        move cur
+    }
+    vo_unlock_vault(move lock_fd)?
+    next
 }

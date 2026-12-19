@@ -20,6 +20,7 @@ priv fn dui_search_key() -> ui.Id {
         .child("main")
         .child("items_pane")
         .child("list_col")
+        .child("search_row")
         .child("search_box")
         .child("search")
 }
@@ -47,6 +48,7 @@ fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
 }
 
 fn dui_clear_modal(mut s: AppState) {
+    dui_clear_transfer(mut s)
     dui_clear_item_form(mut s)
     s.pair_preview = ""
     s.pair_command = ""
@@ -92,20 +94,28 @@ priv fn dui_resolve_approval(mut s: AppState, approve: bool) {
 
 impl ui.slab.App<Msg> for AppState {
     fn draw(s: AppState, mut v: ui.slab.View<Msg>) {
+        let p = dui_palette(s.is_light)
         if s.locked {
-            dui_draw_lock(s, mut v)
+            dui_draw_lock(p, s, mut v)
         } else {
-            dui_draw_shell(s, mut v)
+            dui_draw_shell(p, s, mut v)
         }
     }
 
     fn on(mut s: AppState, msg: Msg) -> ui.Cmd<Msg> {
         // A timeout can lock the vault between the host poll and dispatch.
         // Ignore any controls from the previous presentation.
-        if s.locked && !(msg is .Guide(_) | .PwChanged(_) | .SkChanged(_) | .Unlock | .Lock | .Quit | .WindowBlur) {
+        let welcome = s.locked && s.load_failed && s.vaults.len() == 0
+        let preview = welcome && (msg is .OpenModal { modal: .Import }
+            || (s.modal == .Import && msg is .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal))
+        if s.locked && !preview && !(msg is .Guide(_) | .PwChanged(_) | .SkChanged(_) | .Unlock | .Lock | .Quit | .WindowBlur) {
             return .None
         }
         if !s.locked && msg is .Guide(_) | .PwChanged(_) | .SkChanged(_) | .Unlock { return .None }
+        // A typed commit consumes the bound draft at the next I/O boundary.
+        for op in s.pending_ops {
+            if op is .SaveTemplate && !(msg is .Lock | .Quit | .WindowBlur) { return .None }
+        }
         // The surrounding vault remains visible during editing. A stray
         // click cannot change the item that owns the optimistic revision.
         if dui_editing(s) && msg is .SelectSection(_) | .SelectItem(_) | .ToggleTrash | .ToggleVaultMenu
@@ -127,7 +137,9 @@ impl ui.slab.App<Msg> for AppState {
             .ToggleFavorite => dui_toggle_favorite(mut s)
             .ToggleDraftOtp => dui_toggle_otp(mut s)
             .SetPicker { picker } => { s.picker = if s.picker == picker { .None } else { picker } }
-            .ChooseType { note } => dui_type_choice(mut s, note)
+            .ChooseType { idx } => dui_type_choice(mut s, idx)
+            .TypedChanged { idx, change } => dui_typed_change(mut s, idx, change)
+            .ToggleTyped { idx } => dui_toggle_typed(mut s, idx)
             .SetSignIn { service } => { s.draft.sign_in = service.clone(); s.picker = .None }
             .NewOtpChanged { change } => {
                 dui_secret_change(mut s.draft.otp, mut s.draft.mask, change, s.draft.reveal)
@@ -154,18 +166,65 @@ impl ui.slab.App<Msg> for AppState {
             .Restore { idx } => dui_restore(mut s, idx)
             .VaultNameChanged { change } => { let _ = s.name_field.apply_change(change) }
             .RenameVault => dui_rename_demo(mut s)
-            .ToggleSleep => { if s.is_demo { s.lock_sleep = !s.lock_sleep } }
-            .ToggleScreenLock => { if s.is_demo { s.lock_screen = !s.lock_screen } }
-            .SetAutoLock { hours } => {
-                if hours == 1 || hours == 4 || hours == 8 { s.idle_hours = hours }
-                s.picker = .None
+            .ToggleSleep => {
+                s.settings.lock_on_sleep = !s.settings.lock_on_sleep
+                dui_changed_settings(mut s)
             }
+            .ToggleScreenLock => {
+                s.settings.lock_on_screen_lock = !s.settings.lock_on_screen_lock
+                dui_changed_settings(mut s)
+            }
+            .SetAutoLock { mins } => {
+                if mins == 15 || mins == 60 || mins == 480 || mins == 0 {
+                    s.settings.auto_lock_mins = mins
+                    dui_changed_settings(mut s)
+                }
+            }
+            .SetClipboard { secs } => {
+                if secs == 15 || secs == 30 || secs == 60 || secs == 300 || secs == 0 {
+                    s.settings.clear_clipboard_secs = secs
+                    dui_changed_settings(mut s)
+                }
+            }
+            .SetAppearance { light } => {
+                s.settings.theme = if light { deadbolt.SS_THEME_LIGHT } else { deadbolt.SS_THEME_DARK }
+                dui_changed_settings(mut s)
+            }
+            .ToggleBlindNode => {
+                s.settings.blind_node_enabled = !s.settings.blind_node_enabled
+                dui_changed_settings(mut s)
+            }
+            .ToggleLanDiscovery => {
+                s.settings.lan_discovery = !s.settings.lan_discovery
+                dui_changed_settings(mut s)
+            }
+            .RelayChanged { change } => { let _ = s.relay_field.apply_change(change) }
+            .SaveRelay => dui_apply_relay(mut s)
+            .SelectFinding { idx } => dui_jump_finding(mut s, idx)
+            .ImportPathChanged { change } => dui_import_change(mut s, change)
+            .PreviewImport => dui_request_import(mut s, false)
+            .ConfirmImport => dui_request_import(mut s, true)
+            .SendViews { views } => {
+                if s.modal == .Send && s.send.link.len() == 0 && (views == 1 || views == 3 || views == 5) {
+                    s.send.views = views
+                }
+            }
+            .SendExpiry { secs } => {
+                if s.modal == .Send && s.send.link.len() == 0 && (secs == 3600 || secs == 86400 || secs == 604800) {
+                    s.send.ttl = secs
+                }
+            }
+            .CreateSend => {
+                if s.modal == .Send && s.send.link.len() == 0 { s.pending_ops.push(.CreateSend) }
+            }
+            .CopySend { envelope } => dui_copy_send(mut s, envelope)
             .Explain { text } => dui_explain(mut s, text)
             Msg.SelectSection { section } => {
                 if section != s.section { dui_hide_all_secrets(mut s) }
                 dui_clear_overlays(mut s, true)
                 s.trash = false
                 s.section = section
+                if section == .Health { dui_request_health(mut s) }
             }
             Msg.ToggleVaultMenu => {
                 dui_clear_overlays(mut s, false)
@@ -241,6 +300,7 @@ impl ui.slab.App<Msg> for AppState {
             }
             Msg.Lock => dui_lock_state(mut s),
             .WindowBlur => {
+                if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = true }
                 dui_hide_all_secrets(mut s)
                 s.pending_caret = .None
                 dui_clear_overlays(mut s, false)
@@ -261,7 +321,7 @@ impl ui.slab.App<Msg> for AppState {
             .MoveSelection { forward } => dui_move_selection(mut s, forward)
             Msg.SelectItem { idx } => dui_queue_select_item(mut s, idx)
             Msg.ToggleFieldReveal { idx } => {
-                if !s.locked && s.detail is .Some(d) && idx < d.fields.len() && !d.fields[idx].is_otp {
+                if !s.locked && s.detail is .Some(d) && idx < d.fields.len() && !d.fields[idx].is_otp && !dui_private_key(d.fields[idx]) {
                     let updated = d.clone()
                     updated.fields[idx].revealed = !updated.fields[idx].revealed
                     s.detail = .Some(move updated)
@@ -276,7 +336,9 @@ impl ui.slab.App<Msg> for AppState {
                 }
             }
             Msg.OpenModal { modal } => {
-                if s.locked { return .None }
+                if s.locked && !preview { return .None }
+                if modal == .Send && !dui_can_send(s) { return .None }
+                dui_clear_transfer(mut s)
                 dui_hide_all_secrets(mut s)
                 s.status_toast = ""
                 s.toast_until_ns = 0
@@ -289,6 +351,8 @@ impl ui.slab.App<Msg> for AppState {
                     s.focus_title = true
                 }
                 s.modal = modal
+                if modal == .Send && s.detail is .Some(d) { s.send.id = d.id.clone() }
+                if modal == .Import { s.incoming.focus = true }
                 if modal == .AddDevice {
                     s.pair_tab_code = !s.is_demo
                     dui_prepare_pairing(mut s)
@@ -336,7 +400,7 @@ impl ui.slab.App<Msg> for AppState {
             Msg.NewUrlChanged { change } => {
                 s.pending_caret = dui_account_change(mut s.new_url, mut s.url_mask, change, dui_url_id())
             }
-            Msg.SaveNewItem => dui_save_new_item(mut s),
+            Msg.SaveNewItem => { if s.picker != .Type { dui_save_new_item(mut s) } },
             Msg.SaveEditItem => dui_save_edit_item(mut s),
             .AskDelete => dui_arm_delete(mut s)
             .DeleteSelectedItem => dui_delete_selected_item(mut s)
@@ -356,8 +420,6 @@ impl ui.slab.App<Msg> for AppState {
             }
             Msg.ApproveRequest => dui_resolve_approval(mut s, true),
             Msg.DenyRequest => dui_resolve_approval(mut s, false),
-            Msg.ToggleBlindNode => { s.blind_node_enabled = !s.blind_node_enabled }
-            Msg.ToggleLanDiscovery => { s.lan_discovery = !s.lan_discovery }
             Msg.Quit => {
                 dui_lock_state(mut s)
                 s.quit_requested = true
@@ -411,7 +473,7 @@ priv fn dui_run(
     let app: AppState = dui_startup_state(vault_dir, demo)
     defer dui_wipe_session(mut app)
     let sh = ui.WindowShell.open(
-        DUI_WIN_W, DUI_WIN_H, "Deadbolt", ui.Theme.Dark,
+        DUI_WIN_W, DUI_WIN_H, "Deadbolt", dui_theme(app.is_light),
         ui.SurfaceMode.Standard { min_w_pt: DUI_MIN_W, min_h_pt: DUI_MIN_H, unified_toolbar: true },
     )
     if !sh.is_open() { return 1u8 }
@@ -429,6 +491,7 @@ priv fn dui_run(
         if dui_update_totp(mut app, deadbolt.hx_now_secs()) { w.invalidate() }
         if dui_sync_clip(mut app, sh, now) { w.invalidate() }
         if dui_expire_toast(mut app, now) { w.invalidate() }
+        sh.core.theme = dui_theme(app.is_light)
         dui_prepare_frame(mut w, mut app)
         if w.wants_frame() {
             let kind = w.step_host(app, mut sh)
@@ -441,14 +504,17 @@ priv fn dui_run(
         let into = std.buf.slice_mut<ui.HostEvent>(mut ev, 0, 32)
         let count = sh.poll_window(wait_ms, mut into, mut w, text)
         // Enforce the deadline before accepting a late input after a long wait.
-        if dui_idle_lock(mut app, std.sys.Clock.now()) { w.invalidate() }
+        let input_ns = std.sys.Clock.now()
+        if dui_idle_lock(mut app, input_ns) { w.invalidate() }
         for i in 0..count {
+            dui_record_activity(mut app, into[i].kind, input_ns)
             if !dui_route_event(sh, into[i], mut w, mut app) {
                 open = false
                 break
             }
         }
     }
+    if app.settings_dirty { dui_persist_settings(mut app) }
     dui_lock_state(mut app)
     let _ = dui_sync_clip(mut app, sh, std.sys.Clock.now())
     0u8

@@ -86,7 +86,7 @@ test "duit_inline_note_masks_on_blur_and_cannot_generate_passwords" {
         duit_type(mut t, 'A')
         let editor = dui_editor_id()
         duit_hit(mut t, editor.child("type").child("choose"))
-        duit_hit(mut t, editor.child("templates").child("note"))
+        duit_hit(mut t, editor.child("templates").child("scroll").index(4).child("option").child("pick"))
         assert t.app.draft.template == "Note"
         duit_key(mut t, 'g', true)
         ui.slab.dispatch(mut t.w, mut t.app, .GeneratePassword { phrase: true })
@@ -179,7 +179,7 @@ test "duit_inline_clipboard_countdown_ownership_and_idle_lock" {
     assert dui_expire_toast(mut s, now + 21_000_000_000)
     assert s.copy_notice == "Copied, clears in 0:09"
     assert std.f32.abs(s.copy_fraction - 0.3) < 0.001
-    ui.slab.dispatch(mut w, mut s, .SetAutoLock { hours: 1 })
+    ui.slab.dispatch(mut w, mut s, .SetAutoLock { mins: 60 })
     ui.slab.dispatch(mut w, mut s, .OpenEditItem)
     ui.slab.dispatch(mut w, mut s, .ToggleDraftReveal)
     assert !dui_idle_lock(mut s, now)

@@ -756,7 +756,9 @@ describe("SendDO zero-knowledge burn-after-read", () => {
 
     // > 64 KiB WITH BLIND_R2 offloads and cleans up R2 on burn.
     expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(201);
-    expect(objects.has(`send/${SEND_ID}`)).toBe(true);
+    const storedKeys = [...objects.keys()];
+    expect(storedKeys.length).toBe(1);
+    expect(storedKeys[0]).toMatch(new RegExp(`^send/${SEND_ID}/[0-9a-f]{32}$`));
     const openedBig = await postOpen(send, SEND_ID);
     expect(openedBig.status).toBe(200);
     expect((await openedBig.json() as { blob_b64: string }).blob_b64).toBe(bigB64);
@@ -792,5 +794,83 @@ describe("SendDO zero-knowledge burn-after-read", () => {
       expect((await postOpen(send, "ee".repeat(16))).status).toBe(404);
     }
     expect((await postOpen(send, "ee".repeat(16))).status).toBe(429);
+  });
+
+  test("failed R2 get does not consume a 1-view Send and retry succeeds", async () => {
+    const nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const { state } = makeBlindState();
+    const { r2: baseR2, objects } = makeR2();
+    let mode: "throw" | "null" | "ok" = "throw";
+    const r2: R2BucketLike = {
+      put: (k, v) => baseR2.put(k, v),
+      delete: (k) => baseR2.delete(k),
+      async get(k) {
+        if (mode === "throw") throw new Error("transient R2 error");
+        if (mode === "null") return null;
+        return baseR2.get(k);
+      },
+    };
+    const send = new SendDO(state, { BLIND_R2: r2 }, () => nowMs);
+    const bigB64 = bytesToBase64(new Uint8Array(70_000).fill(5));
+    expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(201);
+    expect(objects.size).toBe(1);
+
+    expect((await postOpen(send, SEND_ID)).status).toBe(502);
+    expect(objects.size).toBe(1);
+
+    mode = "null";
+    expect((await postOpen(send, SEND_ID)).status).toBe(404);
+    expect(objects.size).toBe(1);
+
+    mode = "ok";
+    const ok = await postOpen(send, SEND_ID);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ blob_b64: bigB64, views_remaining: 0 });
+    expect(objects.size).toBe(0);
+    expect((await postOpen(send, SEND_ID)).status).toBe(404);
+  });
+
+  test("concurrent duplicate create uses unique R2 keys and never deletes the winner's key", async () => {
+    const nowMs = 1_750_000_000_000;
+    const nowSec = Math.floor(nowMs / 1000);
+    const { state } = makeBlindState();
+    const { r2: baseR2, objects, deletes } = makeR2();
+    const putKeys: string[] = [];
+    let releasePuts!: () => void;
+    const bothPutting = new Promise<void>((resolve) => { releasePuts = resolve; });
+    const r2: R2BucketLike = {
+      get: (k) => baseR2.get(k),
+      delete: (k) => baseR2.delete(k),
+      async put(k, v) {
+        await baseR2.put(k, v);
+        putKeys.push(k);
+        if (putKeys.length === 2) releasePuts();
+        else await bothPutting;
+      },
+    };
+    const send = new SendDO(state, { BLIND_R2: r2 }, () => nowMs);
+    const big1 = bytesToBase64(new Uint8Array(70_000).fill(1));
+    const big2 = bytesToBase64(new Uint8Array(70_000).fill(2));
+    const [r1, r2Res] = await Promise.all([
+      postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: big1 }),
+      postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: big2 }),
+    ]);
+
+    expect(putKeys.length).toBe(2);
+    expect(putKeys[0]).not.toBe(putKeys[1]);
+    expect([r1.status, r2Res.status].sort((a, b) => a - b)).toEqual([201, 409]);
+    expect(deletes.length).toBe(1);
+    expect(objects.size).toBe(1);
+    const winnerKey = [...objects.keys()][0]!;
+    expect(deletes[0]).not.toBe(winnerKey);
+    expect(putKeys).toContain(winnerKey);
+    expect(putKeys).toContain(deletes[0]!);
+
+    const expectedB64 = r1.status === 201 ? big1 : big2;
+    const opened = await postOpen(send, SEND_ID);
+    expect(opened.status).toBe(200);
+    expect((await opened.json() as { blob_b64: string }).blob_b64).toBe(expectedB64);
+    expect(objects.size).toBe(0);
   });
 });

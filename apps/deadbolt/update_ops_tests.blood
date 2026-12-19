@@ -289,3 +289,68 @@ test "up_hc_loopback_chunked_and_injection" {
         assert ok3
     }
 }
+
+test "up_hc_skips_1xx_interim_and_caps_at_8" {
+    provide {
+        std.sys.SystemClock,
+        std.sys.SystemDns,
+        std.sys.SystemNet,
+        std.sys.SystemRandom,
+        std.sys.SystemSleep,
+        std.sys.SystemTime,
+        std.r#test.EmptyTlsRoots,
+        std.tasks.Tasks = std.tasks.BlockingTasks,
+    } {
+        // 100 Continue + 103 Early Hints skipped before 200 OK.
+        let (l1, p1) = nws_t_listen()?
+        let r1 = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"
+        let ok1: bool = scope {
+            let task = fork {
+                match try { hc_get("http://127.0.0.1:$p1/i", 64u64, 3000u64)? } {
+                    Result.Ok { value: resp } => resp.status == 200u16 && db_crypto.ct_eq(resp.body.view_of(), b"done"),
+                    Result.Err { .. } => false,
+                }
+            }
+            let srv = up_t_serve_once(move l1, r1)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok1
+
+        // Exactly 8 interim responses succeed.
+        let r8: str = ""
+        for _ in 0u64..8u64 { r8.push("HTTP/1.1 103 Early Hints\r\n\r\n") }
+        r8.push("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        let (l8, p8) = nws_t_listen()?
+        let ok8: bool = scope {
+            let task = fork {
+                match try { hc_get("http://127.0.0.1:$p8/i8", 64u64, 3000u64)? } {
+                    Result.Ok { value: resp } => resp.status == 200u16 && db_crypto.ct_eq(resp.body.view_of(), b"ok"),
+                    Result.Err { .. } => false,
+                }
+            }
+            let srv = up_t_serve_once(move l8, r8)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok8
+
+        // 9 interim responses fail with CliError.Net.
+        let r9: str = ""
+        for _ in 0u64..9u64 { r9.push("HTTP/1.1 100 Continue\r\n\r\n") }
+        r9.push("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno")
+        let (l9, p9) = nws_t_listen()?
+        let ok9: bool = scope {
+            let task = fork {
+                match try { hc_get("http://127.0.0.1:$p9/i9", 64u64, 3000u64)? } {
+                    Result.Err { error: e } => e == CliError.Net,
+                    Result.Ok { .. } => false,
+                }
+            }
+            let srv = up_t_serve_once(move l9, r9)
+            let cli = match std.tasks.Task.join(move task) { Result.Ok { value: v } => v, Result.Err { .. } => false }
+            srv && cli
+        }
+        assert ok9
+    }
+}

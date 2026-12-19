@@ -11,6 +11,7 @@ pub const IC_MAX_COLS: u64 = 64u64
 
 priv const IC_MAX_JSON_DEPTH: u64 = 32u64
 priv const IC_MAX_WARNINGS: u64 = 64u64
+priv const IC_MAX_EXTRA_FIELDS: u64 = 128u64
 priv const IC_NONE_COL: u64 = 0xffff_ffff_ffff_ffffu64
 
 /// Supported vault import formats.
@@ -45,6 +46,7 @@ pub struct ImportedItem {
     notes: str,
     totp: str,
     tags: Vec<str>,
+    extra_fields: Vec<(str, str)>,
 }
 
 /// Result of importing a CSV or 1PUX `export.data` payload.
@@ -67,6 +69,174 @@ priv struct ic_Cols {
     folder: u64,
 }
 
+priv fn ic_is_zip_magic_at(data: [u8]) -> bool {
+    if data.len() < 4u64 || data[0u64] != 0x50u8 || data[1u64] != 0x4bu8 { return false }
+    (data[2u64] == 0x03u8 && data[3u64] == 0x04u8)
+        || (data[2u64] == 0x05u8 && data[3u64] == 0x06u8)
+        || (data[2u64] == 0x07u8 && data[3u64] == 0x08u8)
+}
+
+/// Returns `true` when `data` begins with a ZIP archive signature (`.1pux` container).
+pub fn ic_is_zip_magic(data: [u8]) -> bool { ic_is_zip_magic_at(data) }
+
+priv fn ic_push_extra(mut out: Vec<(str, str)>, key: str, val: str) {
+    let k: str = std.text.trim(key)
+    let v: str = std.text.trim(val)
+    if k.len() == 0u64 || v.len() == 0u64 || out.len() >= IC_MAX_EXTRA_FIELDS { return () }
+    for i in 0u64..out.len() {
+        if out[i].0 == k { return () }
+    }
+    out.push((k, v))
+}
+
+priv fn ic_norm_field_key(raw: str, tpl: str) -> str {
+    let k: str = ic_norm_lower(raw, true)
+    if k.len() == 0u64 { return "" }
+    if k == "ccnum" || k == "card_no" || k == "cardnumber" || k == "card_num"
+        || (k == "number" && tpl == "credit_card") { return "card_number" }
+    if k == "cvc" || k == "cvv2" || k == "cvc2" || k == "cid"
+        || k == "security_code" || k == "verification_number"
+        || (k == "code" && tpl == "credit_card") { return "cvv" }
+    if k == "cardholder_name" || k == "card_holder" || k == "name_on_card" { return "cardholder" }
+    if k == "expiry_date" || k == "expiration" || k == "expiration_date"
+        || k == "exp" || k == "exp_date" || k == "valid_thru" {
+        return if tpl == "passport" || tpl == "document" { "expires" } else { "expiry" }
+    }
+    if k == "bank_routing" || k == "routing" || k == "routing_no" || k == "routingno" || k == "aba" { return "routing_number" }
+    if k == "account_no" || k == "accountno" || k == "accountnumber" || k == "acct_number" || k == "iban" { return "account_number" }
+    if k == "bank" || k == "bankname" || k == "institution" { return "bank_name" }
+    if k == "accounttype" { return "account_type" }
+    if k == "swift_bic" || k == "swift_/_bic" || k == "bic" || k == "swift_code" { return "swift" }
+    if k == "network_name" || k == "network_name_(ssid)" || k == "wifi_ssid" || k == "wifi_name"
+        || k == "wireless_network_name" || (k == "name" && tpl == "wifi") { return "ssid" }
+    if k == "wireless_security" || k == "security_type" || k == "encryption" { return "security" }
+    if k == "hostname" || k == "server" || k == "db_host" || k == "database_host" { return "host" }
+    if k == "db_port" || k == "database_port" { return "port" }
+    if k == "database_type" || k == "db_type" || k == "db_engine" || (k == "type" && tpl == "database") { return "engine" }
+    if k == "database_name" || k == "db_name" || k == "sid" { return "database" }
+    if k == "privatekey" || k == "ssh_private_key" { return "private_key" }
+    if k == "publickey" || k == "ssh_public_key" { return "public_key" }
+    if k == "passport_no" || (k == "passport_number" && tpl == "passport") { return "number" }
+    if k == "license" || k == "licensekey" || k == "product_key" || k == "serial"
+        || k == "serial_number" || k == "reg_code" { return "license_key" }
+    if k == "firstname" || k == "given_name" { return "first_name" }
+    if k == "lastname" || k == "family_name" || k == "surname" { return "last_name" }
+    if k == "fullname" { return "full_name" }
+    if k == "phone_number" || k == "telephone" || k == "mobile" { return "phone" }
+    if k == "email_address" { return "email" }
+    if k == "organization" || k == "org" { return "company" }
+    if k == "credential" || k == "api_key" || k == "apikey" || k == "secret_key" || k == "access_token" { return "api_secret" }
+    if k == "access_key" || k == "access_key_id" || k == "client_id" { return "key_id" }
+    if k == "endpoint_url" { return "endpoint" }
+    if k == "document_number" || k == "doc_no" { return "doc_number" }
+    if k == "issue_date" || k == "date_of_issue" || k == "issued_on" { return "issued" }
+    k
+}
+
+priv fn ic_is_known_field(k: str) -> bool {
+    let bs: Vec<Template> = tpl_builtins()
+    for ti in 0u64..bs.len() {
+        for fi in 0u64..bs[ti].fields.len() {
+            if bs[ti].fields[fi].name == k { return true }
+        }
+    }
+    false
+}
+
+priv fn ic_1pux_field_key(f: std.json.Value, tpl: str) -> str {
+    let ki: str = ic_norm_field_key(ic_jstr(f, "id"), tpl)
+    let kt: str = ic_norm_field_key(ic_jstr(f, "title"), tpl)
+    if ki.len() == 0u64 { return kt }
+    if kt.len() > 0u64 && !ic_is_known_field(ki) && (ic_is_known_field(kt) || ki.len() >= 20u64 || std.text.starts_with(ki, "field_")) {
+        return kt
+    }
+    ki
+}
+
+priv fn ic_format_month_year(raw: str) -> str {
+    if raw.len() == 6u64 {
+        let ok: bool = true
+        for i in 0u64..6u64 {
+            let b: u8 = raw.byte(i)
+            if b < 48u8 || b > 57u8 { ok = false; break }
+        }
+        if ok {
+            let mm: str = raw[4u64..6u64].clone()
+            let yyyy: str = raw[0u64..4u64].clone()
+            return "$mm/$yyyy"
+        }
+    }
+    raw.clone()
+}
+
+priv fn ic_1pux_addr(a: std.json.Value) -> str {
+    let parts: [str; 5] = ["street", "city", "state", "zip", "country"]
+    let out: str = ""
+    for i in 0u64..5u64 {
+        let p: str = std.text.trim(ic_jstr(a, parts[i]))
+        if p.len() > 0u64 {
+            if out.len() > 0u64 { out.push(", ") }
+            out.push(p)
+        }
+    }
+    out
+}
+
+priv fn ic_1pux_val_push(fv: std.json.Value, key: str, mut extra: Vec<(str, str)>) {
+    match fv {
+        .Object { keys, values } => {
+            if ic_jget(fv, "sshKey") is Option.Some { value: sk } {
+                ic_push_extra(mut extra, "private_key", ic_jstr(sk, "privateKey"))
+                let pub_k: str = ic_jstr(sk, "publicKey")
+                if pub_k.len() == 0u64 {
+                    if ic_jget(sk, "metadata") is Option.Some { value: md } { pub_k = ic_jstr(md, "publicKey") }
+                }
+                ic_push_extra(mut extra, "public_key", pub_k)
+                return ()
+            }
+            let str_keys: [str; 9] = [
+                "string", "concealed", "creditCardNumber", "creditCardType",
+                "url", "phone", "reference", "menu", "gender",
+            ]
+            for i in 0u64..9u64 {
+                let sv: str = ic_jstr(fv, str_keys[i])
+                if sv.len() > 0u64 { ic_push_extra(mut extra, key, sv); return () }
+            }
+            if ic_jget(fv, "email") is Option.Some { value: ev } {
+                match ev {
+                    .Str { value: es } => ic_push_extra(mut extra, key, es),
+                    .Object { .. } => ic_push_extra(mut extra, key, ic_jstr(ev, "email_address")),
+                    _ => (),
+                }
+                return ()
+            }
+            if ic_jget(fv, "monthYear") is Option.Some { value: .Number { value: nv } } {
+                ic_push_extra(mut extra, key, ic_format_month_year(nv.text))
+                return ()
+            }
+            if ic_jget(fv, "date") is Option.Some { value: .Number { value: nv } } {
+                ic_push_extra(mut extra, key, nv.text)
+                return ()
+            }
+            if ic_jget(fv, "address") is Option.Some { value: av } {
+                ic_push_extra(mut extra, key, ic_1pux_addr(av))
+                return ()
+            }
+            if keys.len() == 1u64 && values.len() == 1u64 {
+                match values[0u64] {
+                    .Str { value: s } => ic_push_extra(mut extra, key, s),
+                    .Number { value: n } => ic_push_extra(mut extra, key, n.text),
+                    .Bool { value: b } => ic_push_extra(mut extra, key, if b { "true" } else { "false" }),
+                    _ => (),
+                }
+            }
+        }
+        .Str { value: s } => ic_push_extra(mut extra, key, s),
+        .Number { value: n } => ic_push_extra(mut extra, key, n.text),
+        .Bool { value: b } => ic_push_extra(mut extra, key, if b { "true" } else { "false" }),
+        _ => (),
+    }
+}
 priv fn ic_is_ws(b: u8) -> bool {
     b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
 }
@@ -175,18 +345,19 @@ pub fn ic_parse_csv_rows(data: [u8]) -> Vec<Vec<str>> fails { ImportErr } {
 priv fn ic_map_template(raw: str) -> str {
     let k: str = ic_norm_lower(raw, true)
     if k == "credit_card" || k == "creditcard" || k == "card" || k == "3" || k == "002" { return "credit_card" }
-    if k == "api_credential" || k == "apicredential" || k == "api_key" || k == "api" || k == "112" { return "api_credential" }
+    if k == "api_credential" || k == "apicredential" || k == "api_secret" || k == "api_key" || k == "api" || k == "112" { return "api_credential" }
     if k == "ssh_key" || k == "sshkey" || k == "ssh" || k == "5" || k == "114" { return "ssh_key" }
     if k == "secure_note" || k == "securenote" || k == "note" || k == "2" || k == "003" { return "secure_note" }
     if k == "identity" || k == "4" || k == "004" { return "identity" }
     if k == "passkey" || k == "115" { return "passkey" }
     if k == "database" || k == "db" || k == "102" { return "database" }
-    if k == "wifi" || k == "wi_fi" || k == "wireless_router" || k == "wireless" || k == "109" { return "wifi" }
+    if k == "wifi" || k == "wi_fi" || k == "wi_fi_network" || k == "wifi_network" || k == "wireless_router" || k == "wireless" || k == "109" { return "wifi" }
     if k == "document" || k == "006" { return "document" }
     if k == "passport" || k == "106" { return "passport" }
     if k == "bank_account" || k == "bankaccount" || k == "bank" || k == "101" { return "bank_account" }
     if k == "software_license" || k == "softwarelicense" || k == "license" || k == "100" { return "software_license" }
     if k == "server" || k == "110" { return "server" }
+    if k == "login" || k == "001" || k == "005" || k == "1" { return "login" }
     "login"
 }
 
@@ -308,10 +479,17 @@ priv fn ic_row_blank(row: [str]) -> bool {
     true
 }
 
+priv fn ic_is_mapped_col(ci: u64, cols: ic_Cols) -> bool {
+    ci == cols.title || ci == cols.template || ci == cols.username || ci == cols.password
+        || ci == cols.url || ci == cols.notes || ci == cols.totp || ci == cols.tags || ci == cols.folder
+}
+
 priv fn ic_import_csv(src: [u8], fmt_in: ImportFormat) -> ImportResult fails { ImportErr } {
     let rows: Vec<Vec<str>> = ic_parse_csv_rows(src)?
-    if rows.len() == 0u64 { fail .Empty }
-    let raw_hdr: [str] = rows[0u64].view_of()
+    let hdr_row: u64 = 0u64
+    while hdr_row < rows.len() && ic_row_blank(rows[hdr_row].view_of()) { hdr_row += 1u64 }
+    if hdr_row == rows.len() { fail .Empty }
+    let raw_hdr: [str] = rows[hdr_row].view_of()
     let hdr: Vec<str> = Vec.with_capacity(raw_hdr.len())
     let hi: u64 = 0u64
     while hi < raw_hdr.len() {
@@ -324,10 +502,14 @@ priv fn ic_import_csv(src: [u8], fmt_in: ImportFormat) -> ImportResult fails { I
         fmt_in
     }
     let cols: ic_Cols = ic_resolve_cols(hdr.view_of(), fmt)
+    if cols.title == IC_NONE_COL && cols.username == IC_NONE_COL && cols.password == IC_NONE_COL
+        && cols.url == IC_NONE_COL && cols.notes == IC_NONE_COL && cols.totp == IC_NONE_COL {
+        fail .MalformedCsv
+    }
     let items: Vec<ImportedItem> = []
     let warnings: Vec<str> = []
     let skipped: u64 = 0u64
-    let ri: u64 = 1u64
+    let ri: u64 = hdr_row + 1u64
     while ri < rows.len() {
         let rv: [str] = rows[ri].view_of()
         if ic_row_blank(rv) {
@@ -341,11 +523,37 @@ priv fn ic_import_csv(src: [u8], fmt_in: ImportFormat) -> ImportResult fails { I
             ic_split_tags(mut tags, ic_cell(rv, cols.tags))
             ic_push_tag(mut tags, ic_cell(rv, cols.folder))
             let tpl: str = ic_map_template(ic_cell(rv, cols.template))
+            let username: str = ic_cell(rv, cols.username)
+            let url: str = ic_cell(rv, cols.url)
+            let extra: Vec<(str, str)> = []
+            if cols.url != IC_NONE_COL && hdr[cols.url] == "host"
+                && (tpl == "database" || tpl == "server" || tpl == "ssh_key") {
+                ic_push_extra(mut extra, "host", url)
+            }
+            if cols.username != IC_NONE_COL && hdr[cols.username] == "email"
+                && (tpl == "identity" || tpl == "software_license") {
+                ic_push_extra(mut extra, "email", username)
+            }
+            let ci: u64 = 0u64
+            while ci < hdr.len() && ci < rv.len() {
+                if !ic_is_mapped_col(ci, cols) {
+                    let h: str = hdr[ci]
+                    let skip_bw: bool = fmt == ImportFormat.BitwardenCsv && (h == "favorite" || h == "reprompt")
+                    if !skip_bw {
+                        let k: str = ic_norm_field_key(h, tpl)
+                        if k != "username" && k != "password" && k != "url" && k != "totp" && k != "totp_seed" {
+                            ic_push_extra(mut extra, k, rv[ci])
+                        }
+                    }
+                }
+                ci += 1u64
+            }
             items.push(ImportedItem {
                 title: ic_cell(rv, cols.title), template: tpl,
-                username: ic_cell(rv, cols.username), password: ic_cell(rv, cols.password),
-                url: ic_cell(rv, cols.url), notes: ic_cell(rv, cols.notes),
+                username: username, password: ic_cell(rv, cols.password),
+                url: url, notes: ic_cell(rv, cols.notes),
                 totp: ic_cell(rv, cols.totp), tags: move tags,
+                extra_fields: move extra,
             })
         }
         ri += 1u64
@@ -402,6 +610,7 @@ priv fn ic_parse_1pux_item(it: std.json.Value) -> Option<ImportedItem> {
     let password: str = ""
     let notes: str = ""
     let totp: str = ""
+    let extra: Vec<(str, str)> = []
     if ic_jget(it, "details") is Option.Some { value: det } {
         notes = ic_jstr(det, "notesPlain")
         if ic_jget(det, "loginFields") is Option.Some { value: .List { items: lfs } } {
@@ -424,14 +633,25 @@ priv fn ic_parse_1pux_item(it: std.json.Value) -> Option<ImportedItem> {
                     while fi < flds.len() {
                         let f = flds.get(fi)
                         if ic_jget(f, "value") is Option.Some { value: fv } {
+                            let handled_totp: bool = false
                             if fv is .Object { .. } {
                                 let tv: str = ic_jstr(fv, "totp")
-                                if tv.len() > 0u64 && totp.len() == 0u64 { totp = tv }
+                                if tv.len() > 0u64 {
+                                    if totp.len() == 0u64 { totp = tv }
+                                    handled_totp = true
+                                }
                             } else if fv is .Str { value: sv } {
-                                if totp.len() == 0u64 && (std.text.starts_with(sv, "otpauth://")
+                                if std.text.starts_with(sv, "otpauth://")
                                     || ic_looks_totp_label(ic_jstr(f, "id"))
-                                    || ic_looks_totp_label(ic_jstr(f, "title"))) {
-                                    totp = sv.clone()
+                                    || ic_looks_totp_label(ic_jstr(f, "title")) {
+                                    if totp.len() == 0u64 { totp = sv.clone() }
+                                    handled_totp = true
+                                }
+                            }
+                            if !handled_totp {
+                                let fk: str = ic_1pux_field_key(f, template)
+                                if fk != "totp" && fk != "totp_seed" && fk != "username" && fk != "password" && fk != "url" {
+                                    ic_1pux_val_push(fv, fk, mut extra)
                                 }
                             }
                         }
@@ -443,16 +663,18 @@ priv fn ic_parse_1pux_item(it: std.json.Value) -> Option<ImportedItem> {
         }
     }
     if ic_is_blank(title) && ic_is_blank(username) && ic_is_blank(password)
-        && ic_is_blank(url) && ic_is_blank(notes) && ic_is_blank(totp) {
+        && ic_is_blank(url) && ic_is_blank(notes) && ic_is_blank(totp)
+        && extra.len() == 0u64 {
         return Option.None
     }
     Option.Some { value: ImportedItem {
         title: title, template: template, username: username, password: password,
-        url: url, notes: notes, totp: totp, tags: move tags,
+        url: url, notes: notes, totp: totp, tags: move tags, extra_fields: move extra,
     } }
 }
 
 priv fn ic_import_1pux(src: [u8]) -> ImportResult fails { ImportErr } {
+    if ic_is_zip_magic_at(src) { fail .MalformedJson }
     let root: std.json.Value = try {
         std.json.decode_value_bytes(src, IC_MAX_JSON_DEPTH)?
     } catch {
@@ -495,6 +717,7 @@ priv fn ic_import_1pux(src: [u8]) -> ImportResult fails { ImportErr } {
 /// Import items from raw CSV or 1Password 1PUX `export.data` JSON bytes.
 pub fn ic_import_bytes(data: [u8], fmt: ImportFormat) -> ImportResult fails { ImportErr } {
     if data.len() > IC_MAX_BYTES { fail .TooLarge }
+    if ic_is_zip_magic_at(data) { fail .MalformedJson }
     let src: [u8] = ic_strip_bom(data)
     let first: u64 = 0u64
     while first < src.len() && ic_is_ws(src[first]) { first += 1u64 }

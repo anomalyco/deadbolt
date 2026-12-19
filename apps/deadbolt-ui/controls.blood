@@ -4,38 +4,16 @@ namespace deadbolt_ui;
 const DUI_MASK: str = "••••••••••••"
 const DUI_SCROLL_FADE: f32 = 8.0
 
-fn dui_rgb(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
-
-fn dui_base() -> ui.Color { dui_rgb(0x080808) }
-fn dui_surface() -> ui.Color { dui_rgb(0x161616) }
-fn dui_hover() -> ui.Color { dui_rgb(0x212121) }
-fn dui_group() -> ui.Color { dui_rgb(0x242424) }
-fn dui_selected() -> ui.Color { dui_rgb(0x2e2e2e) }
-fn dui_border() -> ui.Color { dui_rgb(0x282828) }
-fn dui_rim() -> ui.Color { dui_rgb(0x383838) }
-
-fn dui_ink(ink: ui.Ink) -> ui.Color {
-    match ink {
-        .Title => dui_rgb(0xededed)
-        .Text => dui_rgb(0xfafafa)
-        .Quiet => dui_rgb(0xaeaeae)
-        .Faint => dui_rgb(0x808080)
-        .Danger => dui_rgb(0xff6d71)
-        .Link => dui_rgb(0xa2bcff)
-        _ => dui_rgb(0xdbdbdb)
-    }
-}
-
-fn dui_canvas_style() -> ui.slab.Style {
+fn dui_canvas_style(p: DuiPalette) -> ui.slab.Style {
     ui.slab.Style {
-        fill_color: .Some(dui_surface()), radius: 12.0, clip_children: true,
-        border_color: .Some(dui_border()), border_w: 1.0,
+        fill_color: .Some(p.detail), radius: 12.0, clip_children: true,
+        border_color: .Some(p.edge), border_w: 1.0,
     }
 }
 
-fn dui_line(mut v: ui.slab.View<Msg>, key: str) {
+fn dui_line(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str) {
     let line = v.col(key, .Fill, .Fixed(1.0), 0.0)
-    v.style(ui.slab.Style { fill_color: .Some(dui_border()) })
+    v.style(ui.slab.Style { fill_color: .Some(p.hairline) })
     v.end(move line)
 }
 
@@ -48,7 +26,7 @@ fn dui_scroll(mut v: ui.slab.View<Msg>, key: str, h: ui.slab.Len, gap: f32) -> D
     DuiScroll { layer: move layer, content: move content }
 }
 
-fn dui_end_scroll(mut v: ui.slab.View<Msg>, move sc: DuiScroll, fade_h: f32) {
+fn dui_end_scroll(mut v: ui.slab.View<Msg>, move sc: DuiScroll, fade_h: f32, color: ui.Color) {
     let DuiScroll { layer, content } = move sc
     v.end(move content)
     if fade_h > 0.0 {
@@ -63,8 +41,8 @@ fn dui_end_scroll(mut v: ui.slab.View<Msg>, move sc: DuiScroll, fade_h: f32) {
             v.style(ui.slab.Style {
                 overlay: true, blocks_input: false,
                 gradient: .Some(ui.Gradient {
-                    from: ui.Color.from_rgb(0x161616, alpha[i]),
-                    to: ui.Color.from_rgb(0x161616, alpha[i + 1]), vertical: true,
+                    from: ui.Color { a: alpha[i], ..color },
+                    to: ui.Color { a: alpha[i + 1], ..color }, vertical: true,
                 }),
             })
             v.end(move strip)
@@ -74,112 +52,101 @@ fn dui_end_scroll(mut v: ui.slab.View<Msg>, move sc: DuiScroll, fade_h: f32) {
     v.end(move layer)
 }
 
-fn dui_label_style(ink: ui.Ink) -> ui.slab.Style {
-    ui.slab.Style { ink, ink_color: .Some(dui_ink(ink)) }
+fn dui_label_style(p: DuiPalette, ink: ui.Ink) -> ui.slab.Style {
+    ui.slab.Style { ink, ink_color: .Some(dui_ink(p, ink)) }
 }
 
-fn dui_lbl(mut v: ui.slab.View<Msg>, key: str, text: str, w: ui.slab.Len, h: f32, pt: f32, face: u8, ink: ui.Ink) {
+fn dui_lbl(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, text: str, w: ui.slab.Len, h: f32, pt: f32, face: u8, ink: ui.Ink) {
     v.text_box(key, text, w, .Fixed(h), ui.slab.Font.sized(pt, face))
-    v.style(dui_label_style(ink))
+    v.style(dui_label_style(p, ink))
 }
 
-fn dui_center(mut v: ui.slab.View<Msg>, key: str, text: str, h: f32, pt: f32, face: u8, ink: ui.Ink) {
+fn dui_center(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, text: str, h: f32, pt: f32, face: u8, ink: ui.Ink) {
     v.text_box(key, text, .Fill, .Fixed(h), ui.slab.Font.aligned(pt, face, .Center))
-    v.style(dui_label_style(ink))
+    v.style(dui_label_style(p, ink))
 }
 
-fn dui_caption(mut v: ui.slab.View<Msg>, key: str, text: str) {
-    dui_lbl(mut v, key, text, .Fill, 12.0, 11.0, DUI_CAPTION, .Faint)
+fn dui_caption(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, text: str) {
+    dui_lbl(p, mut v, key, text, .Fill, 12.0, 11.0, DUI_CAPTION, .Faint)
 }
 
-fn dui_pill(mut v: ui.slab.View<Msg>, key: str, label: str, w: f32, ink: ui.Ink) {
+fn dui_pill(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, label: str, w: f32, ink: ui.Ink) {
     let pill = v.col(key, .Fixed(w), .Fixed(18.0), 0.0)
-    v.style(ui.slab.Style { radius: 5.0, fill_color: .Some(dui_rgb(0x333333)) })
-    dui_center(mut v, "text", label, 18.0, 11.0, DUI_BADGE, ink)
+    v.style(ui.slab.Style { radius: 5.0, fill_color: .Some(p.selected) })
+    dui_center(p, mut v, "text", label, 18.0, 11.0, DUI_BADGE, ink)
     v.end(move pill)
 }
 
-fn dui_banner(mut v: ui.slab.View<Msg>, key: str, text: str, ink: ui.Ink) {
+fn dui_banner(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, text: str, ink: ui.Ink) {
     let banner = v.col(key, .Fill, .Hug, 0.0)
     v.style(ui.slab.Style {
-        fill_color: .Some(if ink == .Danger { dui_rgb(0x2c2020) } else { dui_group() }),
+        fill_color: .Some(if ink == .Danger { p.danger_bg } else { p.card }),
         radius: 7.0, pad: ui.slab.Insets.xy(10.0, 7.0),
     })
     v.text_box("message", text, .Fill, .Hug, ui.slab.Font.sized(12.0, DUI_BODY))
-    v.style(dui_label_style(ink))
+    v.style(dui_label_style(p, ink))
     v.end(move banner)
 }
 
 @derive(Copy)
 enum DuiButton { Primary, Inactive, Secondary, Raised, Danger, Quiet, Selected }
 
-fn dui_btn(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, w: ui.slab.Len,
+fn dui_btn(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, w: ui.slab.Len,
     h: f32, kind: DuiButton, move msg: Msg) {
-    let pt: f32 = if h < 24.0 { 11.0 } else { 13.0 }
     let face = if kind is .Quiet { DUI_BODY } else { DUI_MEDIUM }
-    v.button_box(key, label, w, .Fixed(h), ui.slab.Font.aligned(pt, face, .Center), move msg)
+    v.button_box(key, label, w, .Fixed(h), ui.slab.Font.aligned(13.0, face, .Center), move msg)
     let id = v.last_id()
     let hot = s.hover == id
-    let secondary = kind is .Secondary | .Raised | .Danger
+    let outline = kind is .Secondary | .Raised
     let bg = match kind {
-        .Danger => dui_rgb(0x382d2c)
-        .Raised => dui_rgb(0x313131)
-        .Secondary => dui_group()
-        .Selected => dui_rim()
-        _ => ui.Color.clear()
+        .Primary => p.primary
+        .Inactive => p.disabled
+        .Danger => p.danger_bg
+        .Selected => p.selected
+        .Raised | .Secondary => if hot { p.selected } else { p.detail }
+        .Quiet => if hot { p.hover } else { ui.Color.clear() }
     }
     let fg = match kind {
-        .Primary => dui_rgb(0xffffff)
-        .Inactive => dui_rgb(0x737373)
-        .Danger => dui_ink(.Danger)
-        .Quiet => dui_ink(if hot { .Text } else { .Quiet })
-        _ => dui_ink(.Text)
+        .Primary => p.primary_ink
+        .Inactive => p.disabled_ink
+        .Danger => p.danger
+        .Quiet => if hot { p.text } else { p.quiet }
+        _ => p.text
     }
-    let st = ui.slab.Style {
-        fill_color: .Some(if hot { dui_selected() } else { bg }), ink_color: .Some(fg),
-        radius: if h < 25.0 { 6.0 } else { 7.0 }, focus_for: id,
-        border_w: if secondary { 0.5 } else { 0.0 }, border_color: .Some(dui_rgb(0x484848)),
-        shadow_alpha: if secondary { 0.22 } else { 0.0 }, shadow_blur: 2.0, shadow_dy: 1.0,
-        pad: ui.slab.Insets.xy(5.0, 1.0),
-    }
-    if kind is .Primary | .Inactive {
-        let dim = kind is .Inactive
-        st.border_w = 0.5
-        st.gradient = .Some(ui.Gradient {
-            from: if dim { dui_rgb(0x3f3f3f) } else if hot { dui_rgb(0x888888) } else { dui_rgb(0x7d7d7d) },
-            to: if dim { dui_rgb(0x323232) } else { dui_rgb(0x5b5b5b) },
-            vertical: true, rim_alpha: if dim { 0.015 } else { 0.064 },
-        })
-        st.radius = if h > 26.0 { 8.0 } else { 6.0 }
-        st.shadow_blur = 2.0
-        st.shadow_dy = 1.0
-        st.shadow_alpha = 0.22
-    }
-    v.style(st)
+    v.style(ui.slab.Style {
+        fill_color: .Some(bg), ink_color: .Some(fg), radius: 7.0, focus_for: id,
+        border_w: if outline { 0.75 } else { 0.0 }, border_color: .Some(p.rim),
+        pad: ui.slab.Insets.xy(5.0, (h - 16.0) * 0.5),
+    })
+    if kind is .Inactive { v.describe(ui.slab.DISABLED, label) }
 }
 
 /// Keep the hit area independent from a glyph's optical size.
-fn dui_hit(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, selection: bool,
+fn dui_hit(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str, selection: bool,
     move msg: Msg) -> bool {
+    // A menu checkmark denotes the current type while the user scrolls
+    // through other choices. Navigation targets carry selection instead.
+    let state = if !selection { 0u8 } else if msg is .ChooseType(_) { ui.slab.CHECKED }
+        else { ui.slab.SELECTED | ui.slab.SELECTABLE }
     v.button_box(key, "", .Fill, .Fill, ui.slab.Font.body(), move msg)
     let id = v.last_id()
     let hot = id == s.hover
     v.style(ui.slab.Style {
         radius: 6.0, focus_for: id,
-        fill_color: .Some(if selection { dui_hover() } else if hot { dui_group() } else { ui.Color.clear() }),
+        fill_color: .Some(if selection { p.rail_selection } else if hot { p.hover } else { ui.Color.clear() }),
     })
-    v.describe(if selection { ui.slab.SELECTED | ui.slab.SELECTABLE } else { 0 }, label)
+    v.describe(state, label)
     hot
 }
 
-fn dui_icon_button(s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str,
+fn dui_icon_button(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, label: str,
     icon: DuiGlyph, size: f32, move msg: Msg) {
     let slot = v.stack(key, .Fixed(size), .Fixed(size))
-    let hot = dui_hit(s, mut v, "hit", label, false, move msg)
+    let hot = dui_hit(p, s, mut v, "hit", label, false, move msg)
     let center = v.col("center", .Fill, .Fill, 0.0)
     v.pad(ui.slab.Insets.all((size - 16.0) / 2.0))
     v.decorative()
-    dui_glyph(mut v, "mark", icon, 16.0, if hot { .Text } else { .Faint })
+    dui_glyph(p, mut v, "mark", icon, 16.0, if hot { .Text } else { .Faint })
     v.end(move center)
     v.end(move slot)
 }
@@ -211,29 +178,34 @@ fn dui_field_in(mut v: ui.slab.View<Msg>, key: str, label: str, h: ui.slab.Len, 
 
 /// The slab draws the caret using the field's text color. Keep its label
 /// for accessibility and paint only the placeholder in the dimmer ink.
-fn dui_placeholder(mut v: ui.slab.View<Msg>, text: str, left: f32, ink: ui.Ink) {
+fn dui_placeholder(p: DuiPalette, mut v: ui.slab.View<Msg>, text: str, left: f32, ink: ui.Ink) {
     v.decl.text_len[v.decl.len() - 1] = 0
     let hint = v.aligned("placeholder", .Fill, .Fill, 0.0, .Center)
     v.pad(ui.slab.Insets { left, ..ui.slab.Insets.zero() })
     v.decorative()
-    dui_lbl(mut v, "label", text, .Fill, 20.0, 13.0, DUI_HINT, ink)
+    dui_lbl(p, mut v, "label", text, .Fill, 20.0, 13.0, DUI_HINT, ink)
     v.end(move hint)
 }
 
-fn dui_field_style(empty: bool, left: f32, right: f32) -> ui.slab.Style {
+fn dui_field_style(p: DuiPalette, empty: bool, left: f32, right: f32) -> ui.slab.Style {
     ui.slab.Style {
         fill_color: .Some(ui.Color.clear()),
-        ink_color: .Some(dui_ink(if empty { .Faint } else { .Text })),
+        ink_color: .Some(dui_ink(p, if empty { .Faint } else { .Text })),
         pad: ui.slab.Insets { left, right, top: 7.5, bottom: 7.5 },
     }
 }
 
-fn dui_input(mut v: ui.slab.View<Msg>, key: str, placeholder: str, f: ui.TextField,
-    send: fn(move ui.FieldChange) -> Msg) {
-    let face = if f.value.len() == 0 { DUI_HINT } else { DUI_BODY }
-    dui_field_in(mut v, key, placeholder, .Fill, ui.slab.Font.sized(13.0, face), f, send)
+/// Empty fields and captions share a baseline. The outline follows
+/// pointer and keyboard focus, including a focus request after mounting.
+fn dui_input(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str,
+    placeholder: str, f: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
+    let empty = f.value.len() == 0
+    let font = ui.slab.Font.sized(13.0, if empty { DUI_HINT } else { DUI_BODY })
+    dui_field_in(mut v, key, placeholder, .Fill, font, f, send)
+    let focused = s.focus == v.last_id()
     v.style(ui.slab.Style {
-        fill_color: .Some(dui_surface()), border_w: 0.5, border_color: .Some(dui_rgb(0x3d3d3d)),
-        radius: 7.0, ..dui_field_style(f.value.len() == 0, 8.5, 8.5)
+        fill_color: .Some(p.input), border_w: if focused { 1.0 } else { 0.5 },
+        border_color: .Some(if focused { p.focus } else { p.rim }),
+        radius: 7.0, ..dui_field_style(p, empty, 10.0, 10.0)
     })
 }

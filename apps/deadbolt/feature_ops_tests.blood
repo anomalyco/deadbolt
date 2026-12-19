@@ -339,3 +339,69 @@ test "fo_t_settings_show_set_and_validation" {
         assert mn_dispatch(["settings", "bogus"]) == 2u8
     }
 }
+test "fo_t_import_typed_fields_template_ids_and_zip_diag" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.sys.Random = fo_t_DetRandom,
+        std.r#test.StepTimeTapeMem,
+        std.r#test.StepTime,
+    } {
+        let sk: str = fo_t_setup("/fo_imp2")?
+        // ZIP magic produces explicit .1pux unzip diagnostic on stderr.
+        let zip_b: Vec<u8> = [0x50u8, 0x4bu8, 0x03u8, 0x04u8, 0x14u8, 0x00u8]
+        bt_write_file_atomic_replace("/bad.1pux", zip_b.view_of())?
+        std.r#test.MemStdioTape.clear_stderr()
+        assert mn_dispatch(["import", "/bad.1pux", "--vault", "/fo_imp2"]) == 1u8
+        let err_txt: str = std.r#test.MemStdioTape.stderr_text()?
+        assert std.text.contains(err_txt, "unzip -p file.1pux export.data")
+
+        // Typed CSV import preserves extra_fields, secret flags, and exact template IDs.
+        let csv: str = "title,type,card_number,cvv,expiry,host,port,password\nVisa,credit_card,4111000011112222,321,08/2029,,,\nProdDB,database,,,,db.local,5432,s3cr3t\n"
+        let csv_b = std.bytes.of_str(csv)
+        bt_write_file_atomic_replace("/typed.csv", csv_b.view_of())?
+        assert mn_dispatch(["import", "/typed.csv", "--vault", "/fo_imp2"]) == 0u8
+        let sess = la_unlock("/fo_imp2", "master-pass-10b", sk)?
+        defer la_wipe(mut sess)
+        let items = la_list_items(sess)?
+        assert items.len() == 2u64
+        let saw_card: bool = false
+        let saw_db: bool = false
+        for i in 0u64..items.len() {
+            let it = items[i]
+            if it.title == "Visa" {
+                saw_card = true
+                assert it.template == "Credit Card"
+                let det = la_get_item(sess, it.id_hex)?
+                let got_num: bool = false
+                let got_cvv: bool = false
+                for fi in 0u64..det.fields.len() {
+                    if det.fields[fi].name == "card_number" && det.fields[fi].value == "4111000011112222" && det.fields[fi].is_secret { got_num = true }
+                    if det.fields[fi].name == "cvv" && det.fields[fi].value == "321" && det.fields[fi].is_secret { got_cvv = true }
+                }
+                assert got_num && got_cvv
+            } else if it.title == "ProdDB" {
+                saw_db = true
+                assert it.template == "Note" && it.username == "template:database"
+                let det = la_get_item(sess, it.id_hex)?
+                assert det.template == "database"
+                let got_host: bool = false
+                let got_port: bool = false
+                for fi in 0u64..det.fields.len() {
+                    if det.fields[fi].name == "host" && det.fields[fi].value == "db.local" && !det.fields[fi].is_secret { got_host = true }
+                    if det.fields[fi].name == "port" && det.fields[fi].value == "5432" && !det.fields[fi].is_secret { got_port = true }
+                }
+                assert got_host && got_port
+            }
+        }
+        assert saw_card && saw_db
+
+        // Missing or empty --passphrase-env fails Usage (exit 2) before opening server/blob.
+        std.r#test.MemEnvTape.set("EMPTY_SEND_PW", "")
+        assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "MISSING_SEND_PW"]) == 2u8
+        assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "EMPTY_SEND_PW"]) == 2u8
+    }
+}

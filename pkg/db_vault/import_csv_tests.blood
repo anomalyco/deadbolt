@@ -189,3 +189,90 @@ test "ic_t_import_1pux" {
     assert ic_t_err_import_s("{}", ImportFormat.OnePassword1Pux, ImportErr.MalformedJson)
     assert ic_t_err_import_s("[]", ImportFormat.OnePassword1Pux, ImportErr.MalformedJson)
 }
+
+test "ic_t_zip_magic_blank_rows_and_unrecognized_header" {
+    let zip1: Vec<u8> = [0x50u8, 0x4bu8, 0x03u8, 0x04u8, 0x14u8, 0x00u8]
+    let zip2: Vec<u8> = [0x50u8, 0x4bu8, 0x05u8, 0x06u8, 0x00u8, 0x00u8]
+    let zip3: Vec<u8> = [0x50u8, 0x4bu8, 0x07u8, 0x08u8, 0x00u8, 0x00u8]
+    assert ic_is_zip_magic(zip1.view_of())
+    assert ic_is_zip_magic(zip2.view_of())
+    assert ic_is_zip_magic(zip3.view_of())
+    assert !ic_is_zip_magic(b"PK\x01\x02")
+    assert ic_t_err_import(zip1.view_of(), ImportFormat.Auto, ImportErr.MalformedJson)
+    assert ic_t_err_import(zip2.view_of(), ImportFormat.OnePassword1Pux, ImportErr.MalformedJson)
+    assert ic_t_err_import(zip3.view_of(), ImportFormat.GenericCsv, ImportErr.MalformedJson)
+
+    // Leading blank rows (whitespace and comma-only rows) skipped before header.
+    let led: str = "\r\n,,\r\n   ,   ,   \r\nTitle,Username,Password\r\nAcme,alice,pw\r\n"
+    let r_led = ic_import_bytes(led, ImportFormat.Auto)?
+    assert r_led.items.len() == 1u64
+    assert r_led.items[0u64].title == "Acme" && r_led.items[0u64].username == "alice"
+
+    // Only blank rows -> Empty.
+    assert ic_t_err_import_s(",,\n , , \n", ImportFormat.Auto, ImportErr.Empty)
+
+    // Unrecognized header columns -> MalformedCsv (never empty items).
+    assert ic_t_err_import_s("foo,bar,baz\n1,2,3\n", ImportFormat.Auto, ImportErr.MalformedCsv)
+    assert ic_t_err_import_s("alpha,beta\nx,y\n", ImportFormat.GenericCsv, ImportErr.MalformedCsv)
+}
+
+priv fn ic_t_extra(it: ImportedItem, key: str) -> str {
+    for i in 0u64..it.extra_fields.len() {
+        if it.extra_fields[i].0 == key { return it.extra_fields[i].1.clone() }
+    }
+    ""
+}
+
+test "ic_t_extra_fields_csv_and_1pux_and_14_templates" {
+    let csv: str = "title,type,card_number,cvv,expiry,ssid,host,port,database,routing_number,account_number,license_key,passport_number,first_name,email,password\n"
+    csv.push("Card,credit_card,4111222233334444,999,12/2030,,,,,,,,,,,\n")
+    csv.push("Net,wifi,,,,HomeNet,,,,,,,,,,wpass\n")
+    csv.push("PG,database,,,,,db.internal,5432,prod,,,,,,,dbpass\n")
+    csv.push("Checking,bank_account,,,,,,, ,021000021,987654321,,,,,,\n")
+    csv.push("App,software_license,,,,,,,,,,KEY-123,,,me@ex.com,\n")
+    csv.push("Pass,passport,,,,,,,,,,,P12345,,,,\n")
+    csv.push("Me,identity,,,,,,,,,,,,Ada,ada@ex.com,\n")
+    let rc = ic_import_bytes(csv, ImportFormat.Auto)?
+    assert rc.items.len() == 7u64
+    assert rc.items[0u64].template == "credit_card"
+    assert ic_t_extra(rc.items[0u64], "card_number") == "4111222233334444"
+    assert ic_t_extra(rc.items[0u64], "cvv") == "999"
+    assert ic_t_extra(rc.items[0u64], "expiry") == "12/2030"
+    assert rc.items[1u64].template == "wifi" && ic_t_extra(rc.items[1u64], "ssid") == "HomeNet"
+    assert rc.items[2u64].template == "database" && ic_t_extra(rc.items[2u64], "host") == "db.internal" && ic_t_extra(rc.items[2u64], "port") == "5432" && ic_t_extra(rc.items[2u64], "database") == "prod"
+    assert rc.items[3u64].template == "bank_account" && ic_t_extra(rc.items[3u64], "routing_number") == "021000021" && ic_t_extra(rc.items[3u64], "account_number") == "987654321"
+    assert rc.items[4u64].template == "software_license" && ic_t_extra(rc.items[4u64], "license_key") == "KEY-123" && ic_t_extra(rc.items[4u64], "email") == "me@ex.com"
+    assert rc.items[5u64].template == "passport" && ic_t_extra(rc.items[5u64], "number") == "P12345"
+    assert rc.items[6u64].template == "identity" && ic_t_extra(rc.items[6u64], "first_name") == "Ada" && ic_t_extra(rc.items[6u64], "email") == "ada@ex.com"
+
+    // Verify all 14 template IDs map properly via CSV and 1PUX.
+    let all14: str = "title,type\nA,login\nB,credit_card\nC,api_credential\nD,ssh_key\nE,secure_note\nF,identity\nG,passkey\nH,database\nI,wifi\nJ,document\nK,passport\nL,bank_account\nM,software_license\nN,server\n"
+    let r14 = ic_import_bytes(all14, ImportFormat.Auto)?
+    let want: [str; 14] = [
+        "login", "credit_card", "api_credential", "ssh_key", "secure_note", "identity", "passkey",
+        "database", "wifi", "document", "passport", "bank_account", "software_license", "server",
+    ]
+    assert r14.items.len() == 14u64
+    for i in 0u64..14u64 { assert r14.items[i].template == want[i] }
+
+    // 1PUX sections[*].fields extraction (card, monthYear, concealed, sshKey, item with only extra fields).
+    let pux: str = r#"{"accounts":[{"vaults":[{"items":[
+      {"categoryUuid":"002","overview":{"title":"Corp Visa"},"details":{"sections":[{"fields":[
+        {"id":"ccnum","title":"number","value":{"creditCardNumber":"4000111122223333"}},
+        {"id":"cvv","title":"cvv","value":{"concealed":"777"}},
+        {"id":"expiry","title":"expiry date","value":{"monthYear":203105}}
+      ]}]}},
+      {"categoryUuid":"114","overview":{"title":"BoxKey"},"details":{"sections":[{"fields":[
+        {"id":"private_key","title":"private key","value":{"sshKey":{"privateKey":"PRIV","metadata":{"publicKey":"PUB"}}}}
+      ]}]}}
+    ]}]}]}"#
+    let rp = ic_import_bytes(pux, ImportFormat.OnePassword1Pux)?
+    assert rp.items.len() == 2u64
+    assert rp.items[0u64].template == "credit_card"
+    assert ic_t_extra(rp.items[0u64], "card_number") == "4000111122223333"
+    assert ic_t_extra(rp.items[0u64], "cvv") == "777"
+    assert ic_t_extra(rp.items[0u64], "expiry") == "05/2031"
+    assert rp.items[1u64].template == "ssh_key"
+    assert ic_t_extra(rp.items[1u64], "private_key") == "PRIV"
+    assert ic_t_extra(rp.items[1u64], "public_key") == "PUB"
+}

@@ -131,3 +131,19 @@ test "ss_corrupt_files_rejected" {
         assert try { let _ = ss_load("/ss_bad")?; false } catch { e => e == CliError.Corrupt }
     }
 }
+
+test "ss_update_locked_rmw_and_rejects_invalid" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/ss_upd", 448u32)?
+        let s1 = ss_update("/ss_upd", |mut s: VaultSettings| { s.theme = SS_THEME_LIGHT })?
+        assert s1.theme == SS_THEME_LIGHT && s1.auto_lock_mins == 480u32
+        let s2 = ss_update("/ss_upd", |mut s: VaultSettings| { s.auto_lock_mins = 120u32 })?
+        assert s2.theme == SS_THEME_LIGHT && s2.auto_lock_mins == 120u32
+        assert try {
+            let _ = ss_update("/ss_upd", |mut s: VaultSettings| { s.auto_lock_mins = 99_999u32 })?
+            false
+        } catch { e => e == CliError.Usage }
+        let kept = ss_load("/ss_upd")?
+        assert kept.theme == SS_THEME_LIGHT && kept.auto_lock_mins == 120u32
+    }
+}
