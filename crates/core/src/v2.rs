@@ -74,6 +74,7 @@ pub use gc::{
     CHECKPOINT_TRIGGER_BYTES, CHECKPOINT_TRIGGER_FRAMES, Eligibility, GC_GRACE_MS, GcCheckpoint,
     GcFrame, GcPlan, plan_gc, removal_last_seen, should_checkpoint,
 };
+pub(crate) use membership::walk_data_chain;
 pub use membership::{ParkingReason, ParkingStatus, ResolvedMembership, check_parking, resolve};
 pub use pack::{Pack, PackMeta};
 pub use state::{

@@ -315,6 +315,7 @@ impl Vault {
         self.graph = Some(graph);
         self.adders = v2::adders_from_frames(&self.resolved, self.members.values());
         prepare(self);
+        self.confirm_base_self_pins();
         self.fold();
         self.note_removed();
     }
@@ -340,6 +341,10 @@ impl Vault {
             None => v2::fold_from_scratch(&ctx, self.fold_inputs()),
         };
         if self.drop_untrusted_base() {
+            if !self.resolved.self_pinned_data.is_empty() {
+                let frames = self.members.values().chain(self.data.values());
+                self.resolved = v2::resolve(&self.id, frames, &self.proofs);
+            }
             let ctx = self.fold_ctx();
             self.state = v2::fold_from_scratch(&ctx, self.fold_inputs());
         }
@@ -402,7 +407,8 @@ impl Vault {
     }
 
     /// Whether `device` can be named by a new `Remove` frame: admitted and not
-    /// yet cut by a chosen `MemberOp::Remove` (includes data-fork-ejected devices).
+    /// yet cut by a chosen non-self `MemberOp::Remove` (includes data-fork-ejected
+    /// and self-removed devices).
     pub fn can_remove(&self, device: &DeviceId) -> bool {
         self.resolved.can_remove(device)
     }
@@ -412,8 +418,8 @@ impl Vault {
         self.resolved.devices.iter().copied()
     }
 
-    /// Admitted ordinary devices not yet cut by a chosen `MemberOp::Remove`:
-    /// devices ejected only by a `Data` fork first, then active members.
+    /// Admitted ordinary devices not yet cut by a chosen non-self `MemberOp::Remove`:
+    /// devices ejected only by a `Data` fork first, then self-removed, then active members.
     pub fn removable_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
         self.resolved.removable_devices()
     }

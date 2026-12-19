@@ -52,7 +52,8 @@ impl VaultWrite<'_> {
         device: DeviceId,
         stolen: Option<Option<u64>>,
     ) -> Result<FrameId, Error> {
-        if !self.can_remove(&device) {
+        let me = signer.device_id();
+        if !self.can_remove(&device) || (me == device && !self.is_member(&device)) {
             return Err(Error::RemoveNonMember);
         }
         // Frames behind the base checkpoint may be gone (a store collected
@@ -65,17 +66,29 @@ impl VaultWrite<'_> {
             .and_then(|b| b.meta.frontier.get(&device))
             .copied();
         let collected_count = collected.map_or(0, |(seq, _)| seq.saturating_add(1));
-        // Never pin past an already-known `Data` fork of `device`.
+        // Never pin past an already-known `Data` fork of `device`, and never raise
+        // a verified self-removal's cutoff when superseding it.
         let fork_cap = self
             .resolved
             .data_fork_seq
             .get(&device)
             .copied()
             .unwrap_or(u64::MAX);
+        let self_cap = if self.resolved.self_removed.contains(&device) {
+            self.resolved
+                .removed
+                .get(&device)
+                .copied()
+                .flatten()
+                .map_or(0, |c| c.saturating_add(1))
+        } else {
+            u64::MAX
+        };
+        let cap = fork_cap.min(self_cap);
         let mut counted = 0u64;
         let mut data_prev = FrameId::ZERO;
         let mut pinned_data = None;
-        while counted < fork_cap {
+        while counted < cap {
             let mut matches = self.data.values().filter(|f| {
                 let h = f.header();
                 h.author == device && h.seq == counted && h.prev == data_prev
@@ -85,7 +98,7 @@ impl VaultWrite<'_> {
             let Some(f) = first else {
                 if let Some((c_seq, c_id)) = collected
                     && counted < collected_count
-                    && c_seq < fork_cap
+                    && c_seq < cap
                 {
                     counted = collected_count;
                     data_prev = c_id;
@@ -117,13 +130,22 @@ impl VaultWrite<'_> {
         // removed) are left out of the view the removal is built in, so the
         // new key skips whoever it added and reaches whoever it removed.
         let view = stolen.map(|_| self.pre_theft_view(&device));
+        let superseding_self = self.resolved.self_removed.contains(&device);
         let (resolved, deps, parents) = match &view {
             Some((resolved, graph, skip)) => (
                 resolved,
                 member_heads(&self.members, resolved, skip),
-                self.held_tips(graph),
+                self.held_tips(graph, superseding_self.then_some(&device)),
             ),
-            None => (&self.resolved, self.mheads(), self.parents()),
+            None => (
+                &self.resolved,
+                self.mheads(),
+                if superseding_self {
+                    self.held_tips(self.graph(), Some(&device))
+                } else {
+                    self.parents()
+                },
+            ),
         };
         let mut recipients: BTreeMap<DeviceId, KemPublic> = resolved
             .eligible_recipients()
@@ -132,11 +154,13 @@ impl VaultWrite<'_> {
             .collect();
         recipients.remove(&device);
         let key = EpochKey::generate().map_err(frame_err)?;
-        let me = signer.device_id();
         let (seq, prev) = self.position(&me, LogKind::Member);
         let remove_deps = Self::member_deps(prev, deps);
-        let (pinned_data, pinned_member) = if me == device {
-            (None, None)
+        // Self-removals always keep `pinned_data` (the resolver ignores an unpinned
+        // self-removal cutoff), while leaving `pinned_member` unset so a device cannot
+        // unilaterally self-pin a forked `Member` log.
+        let pinned_member = if me == device {
+            None
         } else {
             let mut past = BTreeSet::new();
             let mut stack = remove_deps.clone();
@@ -153,8 +177,7 @@ impl VaultWrite<'_> {
                     }
                 }
             }
-            let pinned_member = past
-                .iter()
+            past.iter()
                 .filter_map(|id| self.members.get(id))
                 .filter(|f| {
                     f.header().author == device
@@ -162,8 +185,7 @@ impl VaultWrite<'_> {
                         && !resolved.is_fork_void(&f.id())
                 })
                 .max_by_key(|f| (f.header().seq, f.id()))
-                .map(|f| (f.header().seq, f.id()));
-            (pinned_data, pinned_member)
+                .map(|f| (f.header().seq, f.id()))
         };
         let frame = v2::build_remove_frame(
             signer,
@@ -217,13 +239,26 @@ impl VaultWrite<'_> {
         (resolved, graph, skip)
     }
 
-    /// The newest epochs `graph` authorizes that this device holds keys for.
-    fn held_tips(&self, graph: &EpochGraph) -> Vec<EpochId> {
+    /// The newest epochs `graph` authorizes that this device holds keys for,
+    /// optionally skipping a self-signed `Remove` epoch of `skip_self_remove` that
+    /// this removal is about to supersede and deauthorize.
+    fn held_tips(&self, graph: &EpochGraph, skip_self_remove: Option<&DeviceId>) -> Vec<EpochId> {
         let held: BTreeSet<EpochId> = self
             .keyring
             .epoch_ids()
             .into_iter()
             .filter(|e| graph.get(e).is_some_and(|i| i.authorized))
+            .filter(|e| {
+                skip_self_remove.is_none_or(|dev| {
+                    !self.members.get(&e.as_frame_id()).is_some_and(|f| {
+                        f.header().author == *dev
+                            && matches!(
+                                f.member_body().and_then(|b| b.op.as_ref()),
+                                Some(v2::MemberOp::Remove { device, .. }) if device == dev
+                            )
+                    })
+                })
+            })
             .collect();
         graph.maximal_epochs_in(&held)
     }

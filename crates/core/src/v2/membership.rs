@@ -8,9 +8,10 @@ use crate::id::{DeviceId, VaultId};
 use super::crypto::{EpochId, FrameId, KemPublic, NetPublic};
 mod pins;
 
+pub(crate) use self::pins::walk_data_chain;
 use self::pins::{apply_voids, collect_member_pins, effective_fork_seq, extract_explicit_pins};
 use super::dag::{DagNode, build_dag, fork_descendants};
-use super::frame::{Frame, FrameKind, LogKind, MemberOp};
+use super::frame::{Frame, LogKind, MemberOp};
 pub use super::fraud::{
     FRAUD_PROOF_LEN, FraudError, FraudProof, VerifiedFraud, detect_fraud_in_frames,
 };
@@ -32,6 +33,10 @@ pub struct ResolvedMembership {
     /// yet cut by a chosen `MemberOp::Remove`. They are still removable so their `Member`
     /// authority can be revoked.
     pub data_fork_ejected: BTreeSet<DeviceId>,
+    /// Admitted ordinary devices currently cut only by their own self-signed `MemberOp::Remove`
+    /// (no non-self `Remove` of them is chosen). Any other member or the recovery root can still
+    /// remove them to supersede their self-signed cutoff and pin their history.
+    pub self_removed: BTreeSet<DeviceId>,
     /// Canonical X25519 KEM public keys for active devices and the active recovery root.
     pub kem_keys: BTreeMap<DeviceId, KemPublic>,
     /// Every admitted device's transport key (`D_net`), removed ones included, from its
@@ -48,6 +53,13 @@ pub struct ResolvedMembership {
     /// Pinned `Data` frame tips `(seq, id)` from chosen non-self `MemberOp::Remove` frames.
     /// Fraud proofs at `seq <= pin_seq` cannot clamp `removed[device]` below `pin_seq`.
     pub pinned_data: BTreeMap<DeviceId, (u64, FrameId)>,
+    /// Declared `Data` frame tips `(seq, id)` from chosen self-signed `MemberOp::Remove` frames.
+    /// Kept separate from `pinned_data` so a self-removal never overrides a `Data` fraud proof;
+    /// its cutoff counts in `removed` only once the full `prev`-chain ending at `id` is proven.
+    pub self_pinned_data: BTreeMap<DeviceId, (u64, FrameId)>,
+    /// `self_removed` devices for which an authorized non-self `Remove` exists in the DAG but
+    /// lost to a higher-priority removal (e.g. a senior device's own side removal).
+    contested_self_removed: BTreeSet<DeviceId>,
     /// Highest pinned `Member` frame `(seq, id)` per author (from chosen non-self `Remove`s,
     /// unforked `RotateRecovery`s, and unambiguously admittee-adopted `Add`s).
     pub pinned_member: BTreeMap<DeviceId, (u64, FrameId)>,
@@ -70,23 +82,60 @@ impl ResolvedMembership {
         self.devices.contains(device)
     }
 
-    /// True iff `device` is an admitted ordinary member whose `Member` authority
-    /// has not yet been cut by a chosen `MemberOp::Remove` (active members plus
-    /// devices ejected only by a `Data` fork).
+    /// True iff `device` is an admitted ordinary member not yet cut by a chosen
+    /// non-self `MemberOp::Remove` (active members, data-fork-ejected devices,
+    /// and devices whose only chosen removal is self-signed).
     pub fn can_remove(&self, device: &DeviceId) -> bool {
-        self.devices.contains(device) || self.data_fork_ejected.contains(device)
+        self.devices.contains(device)
+            || self.data_fork_ejected.contains(device)
+            || self.self_removed.contains(device)
     }
 
-    /// Admitted ordinary devices not yet cut by a chosen `MemberOp::Remove`:
-    /// data-fork-ejected devices first, then active devices (disjoint sets).
+    /// Admitted ordinary devices not yet cut by a chosen non-self `MemberOp::Remove`:
+    /// data-fork-ejected first, then self-removed, then active devices (disjoint sets).
     /// Yielding data-fork-ejected devices first lets sequential recovery
     /// `Remove` chains pass `rotation_coverage` on peers lacking the `Data`
     /// fraud proof.
     pub fn removable_devices(&self) -> impl Iterator<Item = DeviceId> + '_ {
         self.data_fork_ejected
             .iter()
+            .chain(self.self_removed.iter())
             .chain(self.devices.iter())
             .copied()
+    }
+
+    /// Confirms any unverified self-signed `Remove` cutoffs whose `pinned_data` tip
+    /// chains back to a verified checkpoint frontier `anchors` (already bounded below
+    /// a self-authored checkpoint's own `seq`).
+    pub(crate) fn confirm_self_pins(
+        &mut self,
+        data: &BTreeMap<FrameId, Frame>,
+        anchors: &BTreeMap<DeviceId, (u64, FrameId)>,
+    ) {
+        if self.self_pinned_data.is_empty() || anchors.is_empty() {
+            return;
+        }
+        for (&author, &(pin_seq, pin_id)) in &self.self_pinned_data {
+            let Some(&anchor) = anchors.get(&author) else {
+                continue;
+            };
+            if walk_data_chain(
+                &author,
+                pin_seq,
+                pin_id,
+                Some(anchor),
+                |id| data.get(id),
+                None,
+            ) {
+                let cap = self
+                    .data_fork_seq
+                    .get(&author)
+                    .map_or(Some(pin_seq), |&fork| {
+                        fork.checked_sub(1).map(|c| c.min(pin_seq))
+                    });
+                self.removed.insert(author, cap);
+            }
+        }
     }
 
     /// Returns `members_now ∪ {recovery_now}` (eligible epoch wrap recipient set for E4).
@@ -192,7 +241,7 @@ pub fn check_parking(
         reasons.push(ParkingReason::RecoveryLineageFrozen);
     }
     for &device in previously_removed {
-        if resolved.is_active_device(&device) {
+        if resolved.is_active_device(&device) || resolved.contested_self_removed.contains(&device) {
             reasons.push(ParkingReason::ReinstatedRemovedDevice { device });
         }
     }
@@ -266,9 +315,15 @@ fn resolve_checked<'a>(
     }
 
     let mut by_id: BTreeMap<FrameId, &'a Frame> = BTreeMap::new();
+    let mut data_by_id: BTreeMap<FrameId, &'a Frame> = BTreeMap::new();
     for frame in all_frames {
-        if frame.header().kind == FrameKind::Member {
-            by_id.insert(frame.id(), frame);
+        match frame.header().kind.log_kind() {
+            LogKind::Member => {
+                by_id.insert(frame.id(), frame);
+            }
+            LogKind::Data => {
+                data_by_id.insert(frame.id(), frame);
+            }
         }
     }
 
@@ -336,7 +391,9 @@ fn resolve_checked<'a>(
         .filter(|id| !lineage.contains(id))
         .collect();
     let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
+    let mut self_removed: BTreeSet<DeviceId> = BTreeSet::new();
     let mut pinned_data: BTreeMap<DeviceId, (u64, FrameId)> = BTreeMap::new();
+    let mut self_pinned_data: BTreeMap<DeviceId, (u64, FrameId)> = BTreeMap::new();
     let mut chosen_ids: BTreeSet<FrameId> = BTreeSet::new();
     for &idx in &chosen {
         let frame = nodes[idx].frame;
@@ -350,17 +407,54 @@ fn resolve_checked<'a>(
         }) = frame.member_body().and_then(|b| b.op.as_ref())
         {
             devices.remove(device);
+            if remover == *device {
+                // A self-signed removal's cutoff is untrusted unless bound to a `FrameId`
+                // whose full contiguous `Data` chain ending at `(seq, id)` is present.
+                // It never enters `pinned_data`, so it cannot override a `Data` fraud proof.
+                // A non-self and self removal of the same device are mutually exclusive in
+                // `chosen` (and non-self sorts first); guard here too so self never raises it.
+                if removed.contains_key(device) && !self_removed.contains(device) {
+                    continue;
+                }
+                self_removed.insert(*device);
+                let proven = if let (Some(seq), Some(id)) = (*last_seen_seq, *pin) {
+                    self_pinned_data.insert(*device, (seq, id));
+                    walk_data_chain(
+                        device,
+                        seq,
+                        id,
+                        None,
+                        |fid| data_by_id.get(fid).copied(),
+                        None,
+                    )
+                    .then_some(seq)
+                } else {
+                    None
+                };
+                removed.insert(*device, proven);
+                continue;
+            }
+            self_removed.remove(device);
+            self_pinned_data.remove(device);
             let cutoff = removed.entry(*device).or_default();
             *cutoff = (*cutoff).max(*last_seen_seq);
             // `chosen` is in canonical seniority order; a higher seq wins, ties keep senior.
-            if remover != *device
-                && let (Some(seq), Some(id)) = (*last_seen_seq, *pin)
+            if let (Some(seq), Some(id)) = (*last_seen_seq, *pin)
                 && pinned_data.get(device).is_none_or(|&(cur, _)| seq > cur)
             {
                 pinned_data.insert(*device, (seq, id));
             }
         }
     }
+    let contested_self_removed: BTreeSet<DeviceId> = authority
+        .removals
+        .iter()
+        .filter_map(|&idx| {
+            let victim = remove_target(nodes[idx].frame)?;
+            let remover = nodes[idx].frame.header().author;
+            (remover != victim && self_removed.contains(&victim)).then_some(victim)
+        })
+        .collect();
 
     let data_fork_seq: BTreeMap<DeviceId, u64> = raw_data_forks
         .iter()
@@ -422,6 +516,9 @@ fn resolve_checked<'a>(
     let mut authorized_frames = authority.non_removal_frames;
     authorized_frames.extend(chosen_ids);
 
+    let still_removable = |id: &DeviceId| {
+        devices.contains(id) || data_fork_ejected.contains(id) || self_removed.contains(id)
+    };
     let mutual_removals: BTreeSet<(DeviceId, DeviceId)> = mutual_removals
         .into_iter()
         .filter(|(pair, between)| {
@@ -429,8 +526,7 @@ fn resolve_checked<'a>(
                 &nodes,
                 &lineage,
                 &authorized_frames,
-                &devices,
-                &data_fork_ejected,
+                still_removable,
                 *pair,
                 between,
             )
@@ -462,6 +558,7 @@ fn resolve_checked<'a>(
         recovery_frozen,
         removed,
         data_fork_ejected,
+        self_removed,
         kem_keys,
         nets: authority.nets,
         authorized_frames,
@@ -469,6 +566,8 @@ fn resolve_checked<'a>(
         member_fork_seq,
         data_fork_seq,
         pinned_data,
+        self_pinned_data,
+        contested_self_removed,
         pinned_member,
         pinned_member_chain: pins,
         dag_frames,
@@ -906,7 +1005,16 @@ fn choose_removals(
     let mut candidates: Vec<usize> = structural.removals.iter().copied().collect();
     candidates.sort_by_key(|&idx| {
         let author = nodes[idx].frame.header().author;
-        let class = u8::from(!lineage.contains(&author));
+        // 0: recovery root, 1: non-self member, 2: self-removal. A self-signed removal
+        // never outranks another device's removal, so a stolen senior device cannot drop
+        // its own revocation or keep an inflated cutoff.
+        let class = if lineage.contains(&author) {
+            0u8
+        } else if remove_target(nodes[idx].frame) == Some(author) {
+            2u8
+        } else {
+            1u8
+        };
         let first_idx = structural.admissions[&author][0];
         (
             class,
@@ -1015,16 +1123,11 @@ fn settled_by_root(
     nodes: &[DagNode<'_>],
     lineage: &RecoveryLineage,
     authorized: &BTreeSet<FrameId>,
-    devices: &BTreeSet<DeviceId>,
-    data_fork_ejected: &BTreeSet<DeviceId>,
+    still_removable: impl Fn(&DeviceId) -> bool,
     (a, b): (DeviceId, DeviceId),
     between: &[usize],
 ) -> bool {
-    if devices.contains(&a)
-        || data_fork_ejected.contains(&a)
-        || devices.contains(&b)
-        || data_fork_ejected.contains(&b)
-    {
+    if still_removable(&a) || still_removable(&b) {
         return false;
     }
     nodes.iter().any(|n| {
