@@ -1,22 +1,36 @@
 #!/usr/bin/env bash
-# Package .build/deadbolt-ui into .build/Deadbolt.app with the official Deadbolt icon.
+# Package .build/deadbolt-ui into .build/Deadbolt.app with the Deadbolt icon.
+# Usage: package-app.sh [--icon blood|crimson|obsidian] [bin] [out.app]
 set -euo pipefail
 [[ "$(uname -s)" == "Darwin" ]] || { echo "package-app.sh requires macOS" >&2; exit 1; }
+
+ICON="${DEADBOLT_ICON:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --icon) ICON="$2"; shift 2 ;;
+    --icon=*) ICON="${1#--icon=}"; shift ;;
+    *) break ;;
+  esac
+done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="${1:-$ROOT/.build/deadbolt-ui}"
 OUT="${2:-$ROOT/.build/Deadbolt.app}"
+ICON_DIR="$ROOT/assets"
+if [[ -n "$ICON" ]]; then
+  ICON_DIR="$ROOT/assets/icons/$ICON"
+fi
 
 [[ -x "$BIN" ]] || { echo "missing executable: $BIN (build deadbolt_ui.main first)" >&2; exit 1; }
-[[ -f "$ROOT/assets/Deadbolt.icns" ]] || { echo "missing $ROOT/assets/Deadbolt.icns" >&2; exit 1; }
+[[ -f "$ICON_DIR/Deadbolt.icns" ]] || { echo "missing $ICON_DIR/Deadbolt.icns (valid icons: blood, crimson, obsidian)" >&2; exit 1; }
 
 rm -rf "$OUT"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 cp "$BIN" "$OUT/Contents/MacOS/Deadbolt"
 chmod +x "$OUT/Contents/MacOS/Deadbolt"
-cp "$ROOT/assets/Deadbolt.icns" "$OUT/Contents/Resources/Deadbolt.icns"
-if [[ -f "$ROOT/assets/Assets.car" ]]; then
-  cp "$ROOT/assets/Assets.car" "$OUT/Contents/Resources/Assets.car"
+cp "$ICON_DIR/Deadbolt.icns" "$OUT/Contents/Resources/Deadbolt.icns"
+if [[ -f "$ICON_DIR/Assets.car" ]]; then
+  cp "$ICON_DIR/Assets.car" "$OUT/Contents/Resources/Assets.car"
 fi
 if [[ -d "$ROOT/apps/deadbolt-ui/fonts" ]]; then
   mkdir -p "$OUT/Contents/Resources/Fonts"

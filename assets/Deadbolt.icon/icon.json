@@ -1,18 +1,12 @@
 {
   "fill": {
     "linear-gradient": [
-      "srgb:0.5608,0.0784,0.1255,1.0000",
-      "srgb:0.1451,0.0157,0.0275,1.0000"
+      "srgb:0.1686,0.1725,0.1922,1.0000",
+      "srgb:0.0431,0.0471,0.0549,1.0000"
     ],
     "orientation": {
-      "start": {
-        "x": 0.5,
-        "y": 0
-      },
-      "stop": {
-        "x": 0.5,
-        "y": 1
-      }
+      "start": { "x": 0.5, "y": 0 },
+      "stop": { "x": 0.5, "y": 1 }
     }
   },
   "groups": [
@@ -24,22 +18,11 @@
           "glass": true
         }
       ],
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.45
-      },
-      "translucency": {
-        "enabled": true,
-        "value": 0.22
-      },
+      "shadow": { "kind": "neutral", "opacity": 0.5 },
+      "translucency": { "enabled": true, "value": 0.18 },
       "specular": true,
       "lighting": "combined"
     }
   ],
-  "supported-platforms": {
-    "circles": [
-      "watchOS"
-    ],
-    "squares": "shared"
-  }
+  "supported-platforms": { "circles": ["watchOS"], "squares": "shared" }
 }
