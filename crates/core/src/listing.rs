@@ -393,6 +393,84 @@ pub fn searchable(item: &Item) -> Vec<String> {
     texts.into_iter().map(|t| t.to_lowercase()).collect()
 }
 
+/// Relevance rank of an item's `label` for plain query words joined with spaces
+/// (lower is better).
+///
+/// Returns `0` for an empty or whitespace-only query so callers keep their
+/// default order; otherwise:
+/// - `0`: exact match (case-insensitive)
+/// - `1`: prefix of `label`
+/// - `2`: prefix of a word inside `label` (after whitespace or punctuation)
+/// - `3`: substring of `label`, or every whitespace-separated word appears
+///   somewhere in `label`
+/// - `4`: matched only outside `label` (username, URL, tag, kind, short id)
+pub fn search_rank(label: &str, query: &str) -> u8 {
+    let query = query.trim();
+    if query.is_empty() {
+        return 0;
+    }
+    if label.is_ascii()
+        && query.is_ascii()
+        && !query.contains("  ")
+        && !query.bytes().any(|b| b.is_ascii_whitespace() && b != b' ')
+    {
+        return search_rank_ascii(label.as_bytes(), query.as_bytes());
+    }
+    let label = label.to_lowercase();
+    let query = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if label == query {
+        0
+    } else if label.starts_with(&query) {
+        1
+    } else if label.match_indices(&query).any(|(i, _)| {
+        label[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric())
+    }) {
+        2
+    } else if label.contains(&query)
+        || (query.contains(' ') && query.split(' ').all(|w| label.contains(w)))
+    {
+        3
+    } else {
+        4
+    }
+}
+
+fn search_rank_ascii(label: &[u8], query: &[u8]) -> u8 {
+    if label.eq_ignore_ascii_case(query) {
+        0
+    } else if label
+        .get(..query.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(query))
+    {
+        1
+    } else if label.windows(query.len()).enumerate().any(|(i, w)| {
+        i > 0 && !label[i - 1].is_ascii_alphanumeric() && w.eq_ignore_ascii_case(query)
+    }) {
+        2
+    } else if contains_ascii(label, query)
+        || (query.contains(&b' ')
+            && query
+                .split(|&b| b == b' ')
+                .all(|w| contains_ascii(label, w)))
+    {
+        3
+    } else {
+        4
+    }
+}
+
+fn contains_ascii(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
 /// Normalizes common input forms: card numbers without spaces or dashes,
 /// `MM/YY` and `MM/YYYY` months, URLs without a scheme (https), an
 /// identity's or membership's international phone number in E.164 form and
@@ -534,5 +612,36 @@ mod provider_hosts_tests {
                 "raw={raw:?}"
             );
         }
+    }
+
+    #[test]
+    fn search_rank_orders_exact_prefix_word_substring_and_outside() {
+        use super::search_rank;
+
+        assert_eq!(search_rank("American Express", ""), 0);
+        assert_eq!(search_rank("American Express", "   "), 0);
+
+        assert_eq!(search_rank("X", "x"), 0);
+        assert_eq!(search_rank("x", "X"), 0);
+        assert_eq!(search_rank("X Money", "x"), 1);
+        assert_eq!(search_rank("x.com", "x"), 1);
+        assert_eq!(search_rank("Sign in with X", "x"), 2);
+        assert_eq!(search_rank("api.x.com", "x"), 2);
+        assert_eq!(search_rank("American Express", "x"), 3);
+        assert_eq!(search_rank("Bird App", "x"), 4);
+
+        assert_eq!(search_rank("GitHub", "github"), 0);
+        assert_eq!(search_rank("GitHub Token", "github"), 1);
+        assert_eq!(search_rank("Sign in with GitHub", "github"), 2);
+        assert_eq!(search_rank("mygithub", "github"), 3);
+
+        // Multi-word queries, collapsed whitespace, per-word fallback, and non-ASCII.
+        assert_eq!(search_rank("GitHub Token", "github   token"), 0);
+        assert_eq!(search_rank("My GitHub Token", "github token"), 2);
+        assert_eq!(search_rank("Token for GitHub", "github token"), 3);
+        assert_eq!(search_rank("GitHub Token", "git tok"), 3);
+        assert_eq!(search_rank("GitHub", "github token"), 4);
+        assert_eq!(search_rank("CAFÉ", "café"), 0);
+        assert_eq!(search_rank("Le Café", "café"), 2);
     }
 }

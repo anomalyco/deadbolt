@@ -131,8 +131,12 @@ impl App {
             .collect()
     }
 
-    /// [`App::visible`] as positions in `items`.
+    /// [`App::visible`] as positions in `items`, ranked by label relevance
+    /// when the search has text words (preserving `items` order on ties).
     pub fn visible_at(&self) -> Vec<usize> {
+        use std::borrow::Cow;
+
+        use deadbolt_core::listing::search_rank;
         use deadbolt_core::tag::{Query, fold_tag, item_has_tag};
 
         let q = Query::parse(&self.search.text);
@@ -151,7 +155,8 @@ impl App {
             .filter(|_| trailing_tag)
             .map(String::as_str)
             .map(fold_tag);
-        self.items
+        let mut matched: Vec<usize> = self
+            .items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
@@ -184,7 +189,15 @@ impl App {
                 })
             })
             .map(|(at, _)| at)
-            .collect()
+            .collect();
+        if !q.words.is_empty() {
+            let text = match q.words.as_slice() {
+                [only] => Cow::Borrowed(only.as_str()),
+                words => Cow::Owned(words.join(" ")),
+            };
+            matched.sort_by_key(|&i| search_rank(&self.items[i].label, &text));
+        }
+        matched
     }
 
     pub fn selected_item(&self) -> Option<&ItemInfo> {
@@ -480,5 +493,70 @@ fn contains_folded(haystack: &str, lower_needle: &str) -> bool {
             .any(|w| w.eq_ignore_ascii_case(n))
     } else {
         haystack.to_lowercase().contains(lower_needle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::Daemon;
+    use crate::model::favorite::sort_items;
+
+    fn info(id: &str, label: &str, detail: Option<&str>, favorite: bool) -> ItemInfo {
+        ItemInfo {
+            id: id.into(),
+            short: id.into(),
+            kind: "login".into(),
+            label: label.into(),
+            detail: detail.map(str::to_owned),
+            fields: Vec::new(),
+            favorite,
+            tags: Vec::new(),
+            deleted_at: None,
+        }
+    }
+
+    fn labels(app: &mut App, query: &str) -> Vec<String> {
+        app.search = rune::TextEdit::new(query);
+        app.visible().into_iter().map(|i| i.label.clone()).collect()
+    }
+
+    #[test]
+    fn visible_ranks_exact_and_prefix_matches_and_keeps_tie_order() {
+        let (daemon, _jobs, _replies) = Daemon::scripted();
+        let mut app = App::new(daemon);
+        app.items = vec![
+            info("0001", "American Express", None, true),
+            info("0002", "Bird App", Some("https://x.com"), false),
+            info("0003", "x.com", None, false),
+            info("0004", "X Money", None, false),
+            info("0005", "X", None, false),
+            info("0006", "Sign in with GitHub", None, false),
+            info("0007", "GitHub Token", None, true),
+            info("0008", "GitHub", None, false),
+        ];
+        sort_items(&mut app.items);
+
+        assert_eq!(
+            labels(&mut app, ""),
+            [
+                "American Express",
+                "GitHub Token",
+                "Bird App",
+                "GitHub",
+                "Sign in with GitHub",
+                "X",
+                "X Money",
+                "x.com",
+            ]
+        );
+        assert_eq!(
+            labels(&mut app, "x"),
+            ["X", "X Money", "x.com", "American Express", "Bird App"]
+        );
+        assert_eq!(
+            labels(&mut app, "github"),
+            ["GitHub", "GitHub Token", "Sign in with GitHub"]
+        );
     }
 }
