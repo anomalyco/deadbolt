@@ -278,7 +278,6 @@ test "dv_list_revoke_handoff_apply" {
         std.r#test.StepClockTapeMem,
         std.r#test.StepClock,
         std.sys.Random = dv_DetRandom,
-        std.sys.SystemSleep,
         std.sys.SystemNet,
         std.sys.SystemDns,
         std.r#test.EmptyTlsRoots,

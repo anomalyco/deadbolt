@@ -279,7 +279,7 @@ pub fn blake2b_512(data: [u8]) -> [u8; 64] fails { CryptoError } {
     for i: u64 in 0..64 {
         out[i] = digest[i]
     }
-    let bytes = digest.into_bytes()
+    let bytes = std.bytes.Bytes.from_vec(move digest)
     bytes.zeroize()
     out
 }

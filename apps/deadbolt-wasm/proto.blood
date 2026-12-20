@@ -102,7 +102,7 @@ pub fn dbw_op_cpace_start(req: std.json.Value) -> str fails { DbwErr } {
     }
     let role = if is_init { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
 
-    let ci = std.text.to_bytes(db_sync.PAIR_CPACE_CI)
+    let ci = std.bytes.of_str(db_sync.PAIR_CPACE_CI)
     let (st, msg) = try {
         db_crypto.cpace_init_checked(role, pw.view_of(), ci.view_of(), sid.view_of(), b"", scalar)?
     } catch { _ => fail .Crypto }
@@ -189,7 +189,7 @@ pub fn dbw_op_cpace_finish(req: std.json.Value) -> str fails { DbwErr } {
     if pw.len() == 0u64 { fail .InvalidInput }
 
     let role = if is_init { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
-    let ci = std.text.to_bytes(db_sync.PAIR_CPACE_CI)
+    let ci = std.bytes.of_str(db_sync.PAIR_CPACE_CI)
     let (st, re_msg) = try {
         db_crypto.cpace_init_checked(role, pw.view_of(), ci.view_of(), sid.view_of(), ad.view_of(), scalar)?
     } catch { _ => fail .Crypto }

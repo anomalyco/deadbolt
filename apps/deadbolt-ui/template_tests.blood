@@ -39,9 +39,9 @@ test "duit_picker_hosts_all_types_and_routes_secret_edits_by_index" {
         duit_key(mut t, 'a', true)
         duit_key(mut t, 'c', true)
         assert t.app.pending_secret && t.app.pending_clip == .Some("1234 5678 9012 3456")
-        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_BLUR, 0, 0, false)
         assert dui_masked(t.app, id) && t.w.eph.selection is .None
-        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_FOCUS, 0, 0, false)
         duit_hit(mut t, choice)
         duit_hit(mut t, menu.index(4).child("option").child("pick"))
         assert t.app.draft.type_index == 1 && t.app.modal_error.len() > 0
@@ -62,7 +62,7 @@ priv fn duit_template_value(name: str) -> str {
     "Sample"
 }
 
-priv fn duit_make_typed(mut w: ui.slab.Window<Msg>, mut app: AppState, idx: u64)
+priv fn duit_make_typed(mut w: ui.Scene<Msg>, mut app: AppState, idx: u64)
     needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let label = app.templates[idx].name.clone()
     let kind = if app.templates[idx].id == "secure_note" { "Note" } else { label.clone() }
@@ -119,7 +119,7 @@ test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
             ["issuer:text:true:Issuer", "access_code:secret:true:Access code"])?
         let s = dui_load_state_from_vault(dir)
         defer dui_wipe_session(mut s)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut s, dir, "test passphrase", key)
         assert !s.locked && s.templates.len() == 15 && s.templates[14].id == "badge"
         for i in 0..s.templates.len() { duit_make_typed(mut w, mut s, i) }
@@ -204,7 +204,7 @@ priv fn duit_template_screen(mut app: AppState, name: str) {
     let id = if custom { "developer" } else { dui_slice_str(name, 4, name.len()) }
     let idx = dui_template_index(app.templates, "", id)
     assert idx < app.templates.len()
-    let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .NewItem })
+    dui_on(mut app, Msg.OpenModal { modal: .NewItem })
     dui_type_choice(mut app, idx)
     app.new_title.set("Example")
     if custom {
@@ -222,8 +222,8 @@ priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { ui.WindowH
     let view = t.w.slab.shown.presented[i]
     let x = ((view.x + view.w * 0.5) * 16.0).to_i32()
     let y = ((view.y + view.h * 0.5) * 16.0).to_i32()
-    duit_route(mut t, ui.EV_MOVE, x, y, false)
-    duit_route(mut t, ui.EV_SCROLL, 0, 16_000, false)
+    duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
+    duit_route(mut t, ui.engine.EV_SCROLL, 0, 16_000, false)
     duit_settle(mut t)
     view
 }
@@ -231,8 +231,8 @@ priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { ui.WindowH
 test "duit_scrolled_template_choices_and_fields_clear_the_fixed_footer" {
     provide { ui.WindowHost, std.sys.SystemStdio } {
         let t = DuitSim {
-            w: ui.slab.Window.open<Msg>(2048, 760.0, 480.0),
-            app: duit_screen("type_picker"), sh: ui.WindowShell.headless(.Dark),
+            w: ui.Scene.open<Msg>(2048, 760.0, 480.0),
+            app: duit_screen("type_picker"), sh: ui.Window.headless(.Dark),
         }
         t.w.prefer(.Instant)
         duit_frame(mut t)

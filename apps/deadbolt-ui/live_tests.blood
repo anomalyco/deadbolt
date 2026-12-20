@@ -16,7 +16,7 @@ test "duit_generate_password_and_five_words_in_both_forms" {
             if edit { duit_dispatch(mut w, mut app, .OpenEditItem) }
             else { duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem }) }
             let original = app.new_pass.value.clone()
-            ui.slab.dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+            ui.dispatch(mut w, mut app, .GeneratePassword { phrase: false })
             assert app.pending_ops.len() == 1 && app.pending_ops[0] is .GeneratePassword(false)
             assert app.new_pass.value == original
             assert dui_drain_pending(mut app)
@@ -66,16 +66,16 @@ test "duit_totp_rfc6238_grouping_tick_and_copy" {
     assert !dui_update_totp(mut app, 59_500_000_000)
     assert app.detail is .Some(at) && std.f32.abs(at.fields[3].code.fraction - 0.5 / 30.0) < 0.00001
     assert std.perf.heap_allocs() == before
-    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 3 })
+    ui.dispatch(mut w, mut app, .CopyField { idx: 3 })
     assert app.pending_clip is .None
-    ui.slab.dispatch(mut w, mut app, .CopyCode { idx: 3 })
+    ui.dispatch(mut w, mut app, .CopyCode { idx: 3 })
     assert app.pending_clip == .Some("94287082") && app.pending_secret
     assert app.status_toast == "Copied (clears in 30s)"
     assert dui_update_totp(mut app, 60_000_000_000)
     assert !dui_update_totp(mut app, 60_000_000_000)
-    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 2 })
+    ui.dispatch(mut w, mut app, .SelectItem { idx: 2 })
     assert !dui_update_totp(mut app, 60_000_000_000)
-    ui.slab.dispatch(mut w, mut app, .SelectItem { idx: 1 })
+    ui.dispatch(mut w, mut app, .SelectItem { idx: 1 })
     assert dui_update_totp(mut app, 60_000_000_000)
     app.details[1].fields[3] = dui_field("otp", "Key", "broken!!", false)
     dui_sync_selected_detail(mut app)
@@ -159,7 +159,7 @@ test "duit_live_clocks_follow_staged_input_and_clipping" {
         dui_present_frames(mut w, mut app, mut sh)
         assert w.slab.v.decl.paints[0].mark.at.w == 20.0
         // Input can prepare the next declaration before the next clock sample.
-        ui.slab.dispatch(mut w, mut app, .ToggleFieldReveal { idx: 1 })
+        ui.dispatch(mut w, mut app, .ToggleFieldReveal { idx: 1 })
         assert w.staged
         assert !dui_update_totp(mut app, 15_750_000_000)
         dui_present_frames(mut w, mut app, mut sh)
@@ -185,30 +185,30 @@ test "duit_secret_clipboard_deadlines_and_lock_quit" {
     let (w, app, _) = duit_setup()
     app.locked = false
     let now: u64 = 999
-    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 1 })
+    ui.dispatch(mut w, mut app, .CopyField { idx: 1 })
     assert app.pending_secret && app.status_toast == "Copied (clears in 30s)"
     duit_publish(mut app, now)
     assert app.clip_clear_at_ns == 30_000_000_999
     assert !dui_clip_expired(mut app, 30_000_000_998)
     assert dui_clip_expired(mut app, 30_000_000_999)
     assert app.clip_clear_at_ns == 0 && !dui_clip_expired(mut app, 30_000_001_000)
-    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 1 })
+    ui.dispatch(mut w, mut app, .CopyField { idx: 1 })
     duit_publish(mut app, now)
-    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 0 })
+    ui.dispatch(mut w, mut app, .CopyField { idx: 0 })
     duit_publish(mut app, now + 1)
     assert app.clip_clear_at_ns == 0 && app.status_toast == "Copied"
     assert dui_update_totp(mut app, 59_000_000_000)
-    ui.slab.dispatch(mut w, mut app, .CopyCode { idx: 3 })
+    ui.dispatch(mut w, mut app, .CopyCode { idx: 3 })
     duit_publish(mut app, now)
     assert app.clip_clear_at_ns == 30_000_000_999
-    ui.slab.dispatch(mut w, mut app, .Lock)
+    ui.dispatch(mut w, mut app, .Lock)
     assert app.clip_clear_at_ns == 0 && app.clear_clip
     assert dui_clip_expired(mut app, now)
-    ui.slab.dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("again") })
-    ui.slab.dispatch(mut w, mut app, .Unlock)
-    ui.slab.dispatch(mut w, mut app, .CopyField { idx: 1 })
+    ui.dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("again") })
+    ui.dispatch(mut w, mut app, .Unlock)
+    ui.dispatch(mut w, mut app, .CopyField { idx: 1 })
     duit_publish(mut app, now)
-    ui.slab.dispatch(mut w, mut app, .Quit)
+    ui.dispatch(mut w, mut app, .Quit)
     assert app.quit_requested && app.clip_clear_at_ns == 0 && app.clear_clip
     assert dui_clip_expired(mut app, now)
 }
@@ -237,7 +237,7 @@ test "duit_revealed_copy_and_cut_use_live_range_and_clear_on_lock" {
         duit_publish(mut t.app, t.ns)
         assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
         assert db_crypto.ct_eq(t.app.clip_hash, std.hash.blake3("é"))
-        duit_route(mut t, ui.EV_TEXT, 0, 'X', true)
+        duit_route(mut t, ui.engine.EV_TEXT, 0, 'X', true)
         assert t.app.pending_secret && t.app.pending_clip == .Some("é")
         assert t.w.clipboard == "" && !t.w.clipboard_dirty
         assert t.app.new_pass.value == "az" && t.app.new_mask.value == "••"
@@ -254,13 +254,13 @@ test "duit_password_cut_preserves_selection_when_clipboard_write_fails" {
     provide { ui.WindowHost } {
         if ui.host_capabilities().is_empty() { return }
         // An offscreen host always rejects clipboard writes.
-        let sh = ui.WindowShell.open(128, 64, "Cut", .Dark, .Headless {})
+        let sh = ui.Window.open(128.0, 64.0, "Cut", .Dark, .Headless {})
         defer sh.close()
         assert sh.is_open()
         let t = duit_password_form(true)
         duit_type(mut t, 'p')
         duit_key(mut t, 'a', true)
-        let cut = ui.HostEvent { kind: ui.EV_KEY, a: 'x', b: 0, mods: 1, t_ns: t.ns }
+        let cut = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 'x', b: 0, mods: 1, t_ns: t.ns }
         assert dui_route_event(sh, cut, mut t.w, mut t.app)
         duit_frame(mut t)
         assert t.app.new_pass.value == "p" && t.w.eph.selection is .Some(_)
@@ -273,9 +273,9 @@ test "duit_password_cut_preserves_selection_when_clipboard_write_fails" {
 test "duit_password_generation_and_blur_in_one_poll_leave_caret_inactive" {
     provide { ui.WindowHost } {
         let t = duit_password_form(false)
-        let generate = ui.HostEvent { kind: ui.EV_KEY, a: 'g', b: 0, mods: 1, t_ns: t.ns }
+        let generate = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 'g', b: 0, mods: 1, t_ns: t.ns }
         assert dui_route_event(t.sh, generate, mut t.w, mut t.app)
-        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_BLUR, 0, 0, false)
         assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
         assert t.app.pending_caret is .None && t.w.eph.caret is .None
         assert t.w.slab.shown.ime_cursor.active == 0
@@ -287,10 +287,10 @@ test "duit_paste_and_enter_in_one_poll_leave_no_unlock_plaintext" {
         let t = duit_dst_start()
         duit_hit(mut t, duit_dst_master())
         t.w.clipboard = "demo password"
-        let paste = ui.HostEvent { kind: ui.EV_KEY, a: 'v', b: 0, mods: 1, t_ns: t.ns }
+        let paste = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: 'v', b: 0, mods: 1, t_ns: t.ns }
         assert dui_route_event(t.sh, paste, mut t.w, mut t.app)
         assert t.w.clipboard == "" && t.app.pw_field.value == "demo password"
-        let enter = ui.HostEvent { a: ui.HOST_KEY_ENTER, mods: 0, ..paste }
+        let enter = ui.engine.HostEvent { a: ui.engine.HOST_KEY_ENTER, mods: 0, ..paste }
         assert dui_route_event(t.sh, enter, mut t.w, mut t.app)
         assert !t.app.locked && t.app.pw_field.value == "" && t.w.clipboard == ""
     }
@@ -304,15 +304,15 @@ test "duit_blur_cancels_revealed_selection_and_preedit_before_masked_edit" {
         duit_key(mut t, 'v', true)
         assert t.w.eph.select(id, 1, 3)
         assert t.w.eph.set_preedit(id, b"ime", 0, 3)
-        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_BLUR, 0, 0, false)
         assert !t.app.draft_revealed && t.w.eph.caret is .None && t.w.eph.selection is .None
         assert t.w.eph.preedit is .None && t.w.eph.preedit_bytes.len() == 0
-        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
-        duit_key(mut t, ui.HOST_KEY_RIGHT, false)
+        duit_route(mut t, ui.engine.EV_FOCUS, 0, 0, false)
+        duit_key(mut t, ui.engine.HOST_KEY_RIGHT, false)
         duit_type(mut t, 'x')
         assert t.app.new_pass.value == "axéz" && t.app.new_mask.value == "••••"
         assert t.w.eph.caret is .Some(c) && c.at == 6
-        duit_key(mut t, ui.HOST_KEY_DELETE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_DELETE, false)
         assert t.app.new_pass.value == "axz"
     }
 }
@@ -334,7 +334,7 @@ test "duit_generate_and_toggle_sync_the_focused_password_projection" {
             assert t.app.new_pass.value == "$value!"
             duit_key(mut t, 'a', true)
             assert t.w.eph.set_preedit(id, b"ime", 0, 3)
-            ui.slab.dispatch(mut t.w, mut t.app, .ToggleDraftReveal)
+            ui.dispatch(mut t.w, mut t.app, .ToggleDraftReveal)
             duit_frame(mut t)
             assert t.app.draft_revealed != visible && t.w.eph.selection is .None && t.w.eph.preedit is .None
             let next = if visible { t.app.new_mask.value.len() } else { t.app.new_pass.value.len() }
@@ -356,7 +356,7 @@ test "duit_masked_shortcuts_and_totp_projection_changes" {
             assert t.w.eph.caret is .Some(c) && c.at.to_u64() == masked_len
             if id != dui_password_id() { assert t.w.eph.preedit is .None }
             let _ = t.w.eph.set_preedit(id, b"ime", 0, 3)
-            duit_route(mut t, ui.EV_PREEDIT, 0, 0, false)
+            duit_route(mut t, ui.engine.EV_PREEDIT, 0, 0, false)
             assert t.w.eph.preedit is .None
             duit_key(mut t, 'a', true)
             duit_key(mut t, 'c', true)
@@ -380,17 +380,17 @@ test "duit_pair_command_quotes_opaque_paths_and_demo_regenerates" {
     assert dui_pair_command("/bad\nline", true) == ""
     let (w, app, _) = duit_setup()
     app.locked = false
-    ui.slab.dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
+    ui.dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
     assert !app.pair_tab_code && app.pair_command == ""
     let uri = app.pair_uri_display.clone()
     let _ = deadbolt.pc_parse_code(app.pair_code_display)?
-    ui.slab.dispatch(mut w, mut app, .GeneratePairCode)
+    ui.dispatch(mut w, mut app, .GeneratePairCode)
     assert app.pair_uri_display != uri
     let _ = deadbolt.pc_parse_code(app.pair_code_display)?
 }
 
 
-priv fn duit_check_real_pairing(mut w: ui.slab.Window<Msg>, mut st: AppState, mut sh: ui.WindowShell, vdir: str)
+priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: ui.Window, vdir: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
     assert st.modal == .AddDevice && st.pair_tab_code
@@ -450,7 +450,7 @@ test "duit_real_revoke_rotates_epoch_and_reseals_session" {
         assert !concurrent.locked && concurrent.session is .Some(old) && old.bootstrap_key.len() == 32
         let app = dui_load_state_from_vault(dir)
         defer dui_wipe_session(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, 1080.0, 720.0)
+        let w = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
         w.prefer(.Instant)
         duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change(password) })
         duit_dispatch(mut w, mut app, .SkChanged { change: duit_commit_change(key) })

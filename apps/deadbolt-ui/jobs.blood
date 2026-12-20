@@ -86,7 +86,7 @@ fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } {
 
 priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
-        std.sys.Sleep, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge }
+        std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge }
     fails { deadbolt.CliError } {
     match req.job {
         .None => fail .Usage
@@ -142,7 +142,7 @@ fn dui_drop_session(move session: Option<deadbolt.LaSession>) {
 
 fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<DuiReply>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
-        std.sys.Sleep, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge } {
+        std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge } {
     loop {
         let request = try { input.recv()? } catch { std.sync.ChannelClosed {} => break }
         let reply = DuiReply { job: request.job }

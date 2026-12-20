@@ -418,14 +418,14 @@ priv fn eb_relay_target(relay_url: str, route_hex: str) -> (str, u16, str, bool)
     (ra.host, ra.port, path, ra.use_tls)
 }
 priv fn eb_ws_send_hdr(mut ws: NwsConn, tag: u8, route_id: [u8; 32], id_a: u32, inner: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let out = std.bytes.Bytes.with_capacity(NRW_FWD_HDR_LEN + inner.len())
     out.push_byte(tag); out.push_bytes(route_id); hx_push_u32_le(mut out, id_a); hx_push_u32_le(mut out, 0u32)
     if inner.len() > 0u64 { out.push_bytes(inner) }
     nws_send_binary(mut ws, out.view_of())?
 }
 priv fn eb_ws_poll_bin(mut ws: NwsConn) -> Option<Vec<u8>>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     loop {
         let .Some(frame) = nws_recv_poll(mut ws)? else { return Option.None }
         if frame.opcode == db_mesh.WsOpcode.Close { fail .Net }
@@ -451,7 +451,7 @@ priv fn eb_parse_peers_msg(pv: [u8], want: u32) -> Option<(u32, u32)> {
 
 // --- 5. Live RBSR + FETCH/PUSH sync session ---
 priv fn eb_send_sync(mut ws: NwsConn, mut st: EbSyncState, tag: u8, pt: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     st.tx_seq += 1u64
     let f = eb_encode_sync_frame(tag, st.sync_id, EB_DIR_INIT, st.tx_seq, st.route_key, st.route_id, pt)?
     eb_ws_send_hdr(mut ws, NC_TAG_RELAY_FWD, st.route_id, st.target_peer, f.view_of())?
@@ -459,7 +459,7 @@ priv fn eb_send_sync(mut ws: NwsConn, mut st: EbSyncState, tag: u8, pt: [u8])
 priv fn eb_send_chunk(
     mut ws: NwsConn, mut st: EbSyncState, flags: u8, items: [u64],
     hashes: [db_vault.BlobHash], order: [u64], blobs: [Vec<u8>],
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let pt = std.bytes.Bytes.with_capacity(256u64); defer pt.zeroize()
     pt.push_byte(flags); eb_push_u16_le(mut pt, items.len().to_u16())
     for i in 0u64..items.len() {
@@ -471,7 +471,7 @@ priv fn eb_send_chunk(
 priv fn eb_push_hashes(
     mut ws: NwsConn, mut st: EbSyncState, want: [db_vault.BlobHash],
     hashes: [db_vault.BlobHash], order: [u64], blobs: [Vec<u8>], is_reply: bool, is_final: bool,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let bf: u8 = if is_reply { EB_PUSH_STREAM_REPLY } else { 0u8 }; let matched: Vec<u64> = []
     for i in 0u64..want.len() {
         let p: u64 = nc_lower_bound(hashes, want[i])
@@ -494,7 +494,7 @@ priv fn eb_push_hashes(
 }
 priv fn eb_mark_done(
     mut ws: NwsConn, mut st: EbSyncState, hashes: [db_vault.BlobHash], order: [u64], blobs: [Vec<u8>],
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     st.rbsr_done = true
     let fl: u8 = EB_STEP_DONE | (if st.peer_missing.len() > 0u64 { EB_STEP_WILL_PUSH } else { 0u8 })
         | (if st.we_want.len() > 0u64 { EB_STEP_WILL_FETCH } else { 0u8 })
@@ -542,7 +542,7 @@ priv fn eb_check_received(st: EbSyncState) fails { CliError } {
 priv fn eb_handle_msg(
     mut ws: NwsConn, mut st: EbSyncState, tag: u8, pt: [u8],
     hashes: [db_vault.BlobHash], order: [u64], blobs: [Vec<u8>],
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     if tag == EB_TAG_SYNC_STEP {
         if pt.len() < 1u64 { fail .Corrupt }; let fl: u8 = pt[0u64]
         if (fl & EB_STEP_DONE) != 0u8 {
@@ -615,7 +615,7 @@ priv fn eb_build_inventory(sess: LaSession) -> (Vec<db_vault.BlobHash>, Vec<u64>
 
 /// Runs one bidirectional encrypted `DBWR` v1 RBSR sync with `peer` over `relay_url`.
 pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_ms: u64) -> EbSyncResult
-    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Sleep, std.sys.Dns, std.sys.TlsRoots }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
     let route_hex: str = eb_lower_hex(peer.route_id_hex, 64u64, 64u64)?
     let route_id: [u8; 32] = hx_decode_32(route_hex)?; let want_peer: u32 = eb_parse_peer_u32(peer.peer_id_hex)?
@@ -663,7 +663,7 @@ pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_
 
 /// Syncs with every paired extension peer saved in `sess.vault_dir`.
 pub fn eb_sync_all(sess: LaSession, relay_url: str, timeout_ms: u64) -> EbSyncResult
-    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Sleep, std.sys.Dns, std.sys.TlsRoots }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
     let peers: Vec<EbPeer> = eb_load_peers(sess.vault_dir)?; defer eb_wipe_peers(mut peers)
     let acc = EbSyncResult { pulled: 0u64, pushed: 0u64, deleted: 0u64 }
@@ -682,7 +682,7 @@ priv fn eb_next_arg(args: [str], mut i: u64) -> str fails { CliError } {
 
 /// Dispatches `deadbolt ext (pair | list | sync)` starting at `args[from]`.
 pub fn eb_cli(vault_dir: str, args: [str], from: u64)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Sleep, std.sys.Dns, std.sys.TlsRoots }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
     if from >= args.len() { fail .Usage }
     let sub: str = args[from].clone(); let vault: str = vault_dir.clone(); let i: u64 = from + 1u64

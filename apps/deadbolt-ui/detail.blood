@@ -2,9 +2,9 @@
 /// the first line even when an address, note or revealed secret wraps.
 namespace deadbolt_ui;
 
-fn dui_progress(p: DuiPalette, mut v: ui.slab.View<Msg>, w: f32, h: f32, fraction: f32) {
-    let track = v.stack("track", .Fixed(w), .Fixed(h))
-    v.style(ui.slab.Style { fill_color: .Some(p.hairline), corners: .Capsule })
+fn dui_progress(p: DuiPalette, mut v: ui.View<Msg>, w: f32, h: f32, fraction: f32) {
+    let track = v.open_stack("track", ui.Box { w: .Fixed(w), h: .Fixed(h) })
+    v.style(ui.Style { fill_color: .Some(p.hairline), corners: .Capsule })
     let width = w * ui.clamp01(fraction)
     let _ = v.paint_rect(ui.PaintRect {
         at: ui.Rect.new(0.0, 0.0, width, h), fill: dui_ink(p, .Link),
@@ -13,19 +13,19 @@ fn dui_progress(p: DuiPalette, mut v: ui.slab.View<Msg>, w: f32, h: f32, fractio
     v.end(move track)
 }
 
-fn dui_tags(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow) {
+fn dui_tags(p: DuiPalette, mut v: ui.View<Msg>, item: ItemRow) {
     v.spacer("above_tags", .Fill, .Fixed(4.0))
-    let rows = v.col("tags", .Fill, .Hug, 6.0)
+    let rows = v.open_col("tags", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
     let i: u64 = 0
     while i < item.tags.len() {
-        let row = v.row_ix(i, .Fill, .Fixed(22.0), 6.0)
+        let row = v.open_row_ix(i, ui.Box { w: .Fill, h: .Fixed(22.0), gap: 6.0 })
         let limit = std.num.min<u64>(item.tags.len(), i + 2)
         while i < limit {
-            let chip = v.col_ix(i, .Hug, .Fill, 0.0)
-            v.button_box("tag", item.tags[i], .Hug, .Fill, ui.slab.Font.sized(11.0, DUI_SMALL), .FilterTag { idx: i })
-            v.style(ui.slab.Style {
+            let chip = v.open_col_ix(i, ui.Box { w: .Hug, h: .Fill, gap: 0.0 })
+            v.button_box("tag", item.tags[i], .Hug, .Fill, ui.Font.sized(11.0, DUI_SMALL), .FilterTag { idx: i })
+            v.style(ui.Style {
                 radius: 6.0, fill_color: .Some(p.tile), ink_color: .Some(dui_ink(p, .Quiet)),
-                pad: ui.slab.Insets.xy(8.0, 3.0),
+                pad: ui.Insets.xy(8.0, 3.0),
             })
             v.end(move chip)
             i += 1
@@ -37,23 +37,23 @@ fn dui_tags(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow) {
 
 /// Titles and field captions come from the vault. Let long ones wrap
 /// within the same gutters as their values, including on a narrow window.
-priv fn dui_detail_label(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, text: str,
+priv fn dui_detail_label(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str,
     pt: f32, face: u8, ink: ui_tokens.Ink) {
-    v.text_box(key, text, .Fill, .Hug, ui.slab.Font.sized(pt, face))
+    v.text_box(key, text, .Fill, .Hug, ui.Font.sized(pt, face))
     v.style(dui_label_style(p, ink))
 }
 
-fn dui_detail_header(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, d: ItemDetailView) {
-    let row = v.aligned("heading", .Fill, .Hug, 14.0, .Start)
-    v.pad(ui.slab.Insets { bottom: 24.0, ..ui.slab.Insets.zero() })
-    let badge = v.col("badge", .Fixed(44.0), .Hug, 0.0)
+fn dui_detail_header(p: DuiPalette, mut v: ui.View<Msg>, item: ItemRow, d: ItemDetailView) {
+    let row = v.open_row("heading", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start })
+    v.pad(ui.Insets { bottom: 24.0, ..ui.Insets.zero() })
+    let badge = v.open_col("badge", ui.Box { w: .Fixed(44.0), h: .Hug, gap: 0.0 })
     v.spacer("offset", .Fill, .Fixed(2.0))
-    let tile = v.col("tile", .Fill, .Fixed(44.0), 0.0)
-    v.style(ui.slab.Style { radius: 11.0, fill_color: .Some(p.tile), pad: ui.slab.Insets.all(11.0) })
+    let tile = v.open_col("tile", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 0.0 })
+    v.style(ui.Style { radius: 11.0, fill_color: .Some(p.tile), pad: ui.Insets.all(11.0) })
     dui_glyph(p, mut v, "brand", dui_service(item), 22.0, .Accent)
     v.end(move tile)
     v.end(move badge)
-    let titles = v.col("titles", .Fill, .Hug, 2.0)
+    let titles = v.open_col("titles", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
     dui_detail_label(p, mut v, "title", d.title, 22.0, DUI_HEADING, .Title)
     dui_kind_label(p, mut v, "kind", d.template, 19.5, 13.0, DUI_TEXT, .Quiet)
     if item.tags.len() > 0 { dui_tags(p, mut v, item) }
@@ -61,17 +61,17 @@ fn dui_detail_header(p: DuiPalette, mut v: ui.slab.View<Msg>, item: ItemRow, d: 
     v.end(move row)
 }
 
-fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, question: str) {
-    let box = v.col("confirm", .Fill, .Hug, 11.5)
-    v.style(ui.slab.Style {
+fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, question: str) {
+    let box = v.open_col("confirm", ui.Box { w: .Fill, h: .Hug, gap: 11.5 })
+    v.style(ui.Style {
         fill_color: .Some(p.danger_bg), border_w: 1.0,
-        border_color: .Some(p.divider), radius: 7.0, pad: ui.slab.Insets.all(12.0),
+        border_color: .Some(p.divider), radius: 7.0, pad: ui.Insets.all(12.0),
     })
-    let words = v.col("words", .Fill, .Hug, 2.0)
+    let words = v.open_col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
     dui_detail_label(p, mut v, "question", question, 13.0, DUI_MEDIUM, .Title)
     dui_detail_label(p, mut v, "about", "You can restore it for 30 days.", 13.0, DUI_TEXT, .Quiet)
     v.end(move words)
-    let row = v.row("actions", .Fill, .Fixed(24.0), 4.0)
+    let row = v.open_row("actions", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 4.0 })
     v.spacer("gap", .Fill, .Fill)
     dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(58.0), 24.0, .Quiet, .Escape)
     dui_btn(p, s, mut v, "delete", "Move to Trash",
@@ -81,34 +81,34 @@ fn dui_delete_confirm(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, ques
     v.spacer("after_confirm", .Fill, .Fixed(20.0))
 }
 
-fn dui_copy_icon(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u64, move action: Msg) {
+fn dui_copy_icon(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, idx: u64, move action: Msg) {
     let checked = s.copied == .Some(idx) && s.status_toast.starts_with("Copied")
     dui_icon_button(p, s, mut v, "copy", "Copy", if checked { .Check } else { .Copy }, 26.0, move action)
 }
 
-fn dui_detail_value(p: DuiPalette, mut v: ui.slab.View<Msg>, label: str, text: str, mono: bool) {
-    let info = v.col("info", .Fill, .Hug, 3.0)
-    v.pad(ui.slab.Insets { top: 8.0, bottom: if mono { 8.0 } else { 13.0 },
-        right: if mono { 16.0 } else { 0.0 }, ..ui.slab.Insets.zero() })
+fn dui_detail_value(p: DuiPalette, mut v: ui.View<Msg>, label: str, text: str, mono: bool) {
+    let info = v.open_col("info", ui.Box { w: .Fill, h: .Hug, gap: 3.0 })
+    v.pad(ui.Insets { top: 8.0, bottom: if mono { 8.0 } else { 13.0 },
+        right: if mono { 16.0 } else { 0.0 }, ..ui.Insets.zero() })
     dui_detail_label(p, mut v, "name", label, 11.0, DUI_CAPTION, .Faint)
-    let line = v.aligned("line", .Fill, .Hug, 0.0, .Center)
+    let line = v.open_row("line", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Center })
     v.spacer("min", .Fixed(0.0), .Fixed(20.0))
-    let font = if mono { ui.slab.Font.sized(12.0, DUI_MONO) } else { ui.slab.Font.sized(13.0, DUI_BODY) }
+    let font = if mono { ui.Font.sized(12.0, DUI_MONO) } else { ui.Font.sized(13.0, DUI_BODY) }
     v.text_box("value", if text.len() == 0 { "Not set" } else { text }, .Fill, .Hug, font)
     v.style(dui_label_style(p, if text.len() == 0 { .Faint } else { .Text }))
     v.end(move line)
     v.end(move info)
 }
 
-fn dui_actions(mut v: ui.slab.View<Msg>, count: f32) -> ui.slab.Group {
-    let row = v.aligned("actions", .Fixed(17.0 + count * 26.0), .Fixed(56.0), 0.0, .Center)
-    v.pad(ui.slab.Insets { right: 17.0, ..ui.slab.Insets.zero() })
+fn dui_actions(mut v: ui.View<Msg>, count: f32) -> ui.Group {
+    let row = v.open_row("actions", ui.Box { w: .Fixed(17.0 + count * 26.0), h: .Fixed(56.0), gap: 0.0, align: .Center })
+    v.pad(ui.Insets { right: 17.0, ..ui.Insets.zero() })
     row
 }
 
-fn dui_field_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, f: FieldRow, idx: u64) {
-    let slot = v.col_ix(idx, .Fill, .Hug, 0.0)
-    let row = v.aligned("value_row", .Fill, .Hug, 0.0, .Start)
+fn dui_field_row(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, f: FieldRow, idx: u64) {
+    let slot = v.open_col_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
+    let row = v.open_row("value_row", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start })
     if dui_private_key(f) || (f.is_secret && !f.revealed) { dui_detail_value(p, mut v, f.label, DUI_MASK, true) }
     else if f.abbreviated.len() > 0 && !f.is_secret { dui_detail_value(p, mut v, f.label, f.abbreviated, true) }
     else { dui_detail_value(p, mut v, f.label, f.value, f.is_secret) }
@@ -125,16 +125,16 @@ fn dui_field_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, f: FieldR
     v.end(move slot)
 }
 
-fn dui_code_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, f: FieldRow, idx: u64) {
-    let slot = v.col_ix(idx, .Fill, .Hug, 0.0)
-    let row = v.aligned("otp", .Fill, .Fixed(56.0), 0.0, .Start)
-    let info = v.col("info", .Fill, .Fill, 3.0)
-    v.pad(ui.slab.Insets { top: 8.0, ..ui.slab.Insets.zero() })
+fn dui_code_row(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, f: FieldRow, idx: u64) {
+    let slot = v.open_col_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
+    let row = v.open_row("otp", ui.Box { w: .Fill, h: .Fixed(56.0), gap: 0.0, align: .Start })
+    let info = v.open_col("info", ui.Box { w: .Fill, h: .Fill, gap: 3.0 })
+    v.pad(ui.Insets { top: 8.0, ..ui.Insets.zero() })
     dui_caption(p, mut v, "name", "One-time code")
     if f.code.raw.len() == 0 {
         dui_lbl(p, mut v, "problem", "Check the authenticator key", .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
     } else {
-        let value = v.aligned("value", .Fill, .Fixed(20.0), 12.0, .Center)
+        let value = v.open_row("value", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 12.0, align: .Center })
         dui_lbl(p, mut v, "digits", f.code.display, .Hug, 20.0, 15.0, DUI_MONO, .Title)
         dui_progress(p, mut v, 40.0, 3.0, f.code.fraction)
         v.end(move value)
@@ -149,10 +149,10 @@ fn dui_code_row(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, f: FieldRo
     v.end(move slot)
 }
 
-fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetailView, inset: f32) {
+fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, d: ItemDetailView, inset: f32) {
     let sc = dui_scroll(mut v, "fields", .Fill, 0.0)
     let footer = dui_copy_footer(s)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 0.0,
+    v.pad(ui.Insets { left: inset, right: inset, top: 0.0,
         bottom: if !footer && s.status_toast.len() > 0 { 92.0 } else { 20.0 } })
     let item = s.items[s.selected_item]
     dui_detail_header(p, mut v, item, d)
@@ -161,14 +161,14 @@ fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetai
         if s.is_demo {
             dui_banner(p, mut v, "warning", "Concurrent changes. Resolve them before editing.", .Quiet)
         } else {
-            let crow = v.aligned("warning_row", .Fill, .Hug, 8.0, .Center)
+            let crow = v.open_row("warning_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
             dui_lbl(p, mut v, "warning", "Concurrent changes. Resolve them before editing.", .Fill, 20.0, 12.0, DUI_BODY, .Quiet)
             dui_btn(p, s, mut v, "resolve", "Resolve…", .Fixed(88.0), 28.0, .Secondary, .OpenModal { modal: .ResolveConflict })
             v.end(move crow)
         }
     }
     let has_fields = false
-    let fields = v.col("credentials", .Fill, .Hug, 2.0)
+    let fields = v.open_col("credentials", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
     // Preserve storage indices in hit targets even when a login's
     // password is moved above the username for presentation.
     if d.template == "Passkey" {
@@ -198,14 +198,14 @@ fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetai
     for i in 0..d.fields.len() {
         if d.fields[i].is_otp {
             has_fields = true
-            let gap = v.col_ix(i + d.fields.len(), .Fill, .Fixed(2.0), 0.0)
+            let gap = v.open_col_ix(i + d.fields.len(), ui.Box { w: .Fill, h: .Fixed(2.0), gap: 0.0 })
             v.end(move gap)
             dui_code_row(p, s, mut v, d.fields[i], i)
         }
     }
     if d.notes.len() > 0 {
         if has_fields { v.spacer("above_notes", .Fill, .Fixed(18.0)) }
-        let notes = v.aligned("notes", .Fill, .Hug, 0.0, .Start)
+        let notes = v.open_row("notes", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start })
         let secure = d.template == "Note"
         if secure && !d.notes_revealed { dui_detail_value(p, mut v, "Notes", DUI_MASK, true) }
         else { dui_detail_value(p, mut v, "Notes", d.notes, secure) }
@@ -222,8 +222,8 @@ fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, d: ItemDetai
     if footer {
         // The notice takes its own space so the last field can scroll
         // clear of it, including on the minimum-height window.
-        let row = v.row("notice", .Fill, .Hug, 0.0)
-        v.pad(ui.slab.Insets.xy(0.0, 20.0))
+        let row = v.open_row("notice", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
+        v.pad(ui.Insets.xy(0.0, 20.0))
         v.spacer("left", .Fill, .Fixed(1.0))
         dui_toast(p, s, mut v)
         v.spacer("right", .Fill, .Fixed(1.0))

@@ -20,14 +20,4 @@ Workspace {
         "apps/deadbolt-wasm",
         "apps/deadbolt-ui"
     ]
-    default: [
-        "pkg/db_crypto",
-        "pkg/db_vault",
-        "pkg/db_store",
-        "pkg/db_sync",
-        "pkg/db_mesh",
-        "pkg/db_broker",
-        "apps/deadbolt",
-        "apps/deadbolt-wasm"
-    ]
 }

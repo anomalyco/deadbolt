@@ -20,7 +20,7 @@ const DUI_HINT: u8 = ui.FACE_USER + 14
 const DUI_MONO_HINT: u8 = ui.FACE_USER + 15
 const DUI_SUBHEADING: u8 = ui.FACE_USER + 16
 
-fn dui_register_fonts(mut sh: ui.WindowShell, dir: str) -> bool needs { ui.WindowHost } {
+fn dui_register_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost } {
     if !sh.font(DUI_BODY, "$dir/Book.ttf", 0) { return false }
     sh.font(DUI_MEDIUM, "$dir/Medium.ttf", 1) &&
         sh.font(DUI_HEADING, "$dir/Title.ttf", 2) &&
@@ -40,7 +40,7 @@ fn dui_register_fonts(mut sh: ui.WindowShell, dir: str) -> bool needs { ui.Windo
         sh.font(DUI_SUBHEADING, "$dir/Subheading.ttf", 1)
 }
 
-fn dui_load_fonts(mut sh: ui.WindowShell) needs { ui.WindowHost, std.os.Libc } {
+fn dui_load_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.os.Libc } {
     // Resolve assets from the executable, never from a vault or the caller's cwd.
     let path = std.os.self_path() ?? ""
     let suffix = "/MacOS/Deadbolt"

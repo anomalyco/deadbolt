@@ -333,7 +333,7 @@ test "eb_t_cli_pair_and_list_no_key_leak" {
         std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
         std.sys.Random = fo_t_DetRandom,
         std.r#test.StepClockTapeMem, std.r#test.StepClock,
-        std.sys.SystemNet, std.sys.SystemSleep, std.sys.SystemDns, std.r#test.EmptyTlsRoots,
+        std.sys.SystemNet, std.sys.SystemDns, std.r#test.EmptyTlsRoots,
     } {
         std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
         let route_hex: str = hx_encode([0x1au8; 32])
@@ -353,7 +353,7 @@ test "eb_t_cli_pair_and_list_no_key_leak" {
 }
 
 priv fn eb_t_wait_bin(mut ws: NwsConn, deadline: u64) -> Vec<u8>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     loop {
         if nc_now_ms() >= deadline { fail .Timeout }
         if eb_ws_poll_bin(mut ws)? is .Some(pkt) { return pkt }
@@ -362,7 +362,7 @@ priv fn eb_t_wait_bin(mut ws: NwsConn, deadline: u64) -> Vec<u8>
 }
 
 priv fn eb_t_srv_fwd(mut ws: NwsConn, route_id: [u8; 32], dst: u32, src: u32, inner: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let out = std.bytes.Bytes.with_capacity(41u64 + inner.len())
     out.push_byte(NC_TAG_RELAY_FWD); out.push_bytes(route_id)
     hx_push_u32_le(mut out, dst); hx_push_u32_le(mut out, src); out.push_bytes(inner)
@@ -371,7 +371,7 @@ priv fn eb_t_srv_fwd(mut ws: NwsConn, route_id: [u8; 32], dst: u32, src: u32, in
 
 priv fn eb_t_mock_relay(
     move listener: std.os.Fd, route_id: [u8; 32], route_key: [u8; 32], rem_ts: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let dl: u64 = nc_sat_add(nc_now_ms(), 5000u64)
     let cfd: std.os.Fd = {
         errdefer std.sys.Net.close_quiet(move listener)
@@ -430,11 +430,11 @@ priv fn eb_t_mock_relay(
             eb_t_srv_fwd(mut ws, route_id, 1u32, 2u32, f4.view_of())?
         }
     }
-    std.sys.Sleep.sleep(15_000_000u64)
+    std.sys.Clock.sleep(std.time.Duration { ns: 15_000_000u64.to_i64() })
 }
 
 priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32]) -> bool
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } {
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
     provide {
         std.sys.Fs = std.sys.MemFs,
         std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
@@ -470,7 +470,7 @@ priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32])
 test "eb_t_sync_with_peer_loopback" {
     provide {
         std.sys.SystemClock, std.sys.SystemDns, std.sys.SystemNet,
-        std.sys.SystemRandom, std.sys.SystemSleep, std.r#test.EmptyTlsRoots,
+        std.sys.SystemRandom, std.r#test.EmptyTlsRoots,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         let route_id: [u8; 32] = [0x44u8; 32]

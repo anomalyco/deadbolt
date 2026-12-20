@@ -56,7 +56,7 @@ pub struct ApprovalPrompt {
     query: str, reason: str, matches: Vec<ItemRow>, picked_idx: u64,
 }
 
-/// Deferred effect queued by pure `ui.slab.App.on` and executed by `dui_drain_pending`.
+/// Deferred effect queued by pure `ui.App.on` and executed by `dui_drain_pending`.
 pub enum PendingOp {
     Unlock { vault_dir: str, password: str, secret_key_hex: str },
     PickVault { name: str, path: str, in_registry: bool },
@@ -292,7 +292,7 @@ pub struct AppState {
     new_pass: ui.TextField,
     new_mask: ui.TextField = ui.TextField {},
     draft_revealed: bool = false,
-    pending_caret: Option<ui.slab.Caret> = .None,
+    pending_caret: Option<ui.engine.Caret> = .None,
     new_url: ui.TextField,
     edit_item_id: str,
     edit_expected_seq: u64,

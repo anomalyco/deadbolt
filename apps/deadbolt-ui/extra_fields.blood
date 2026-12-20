@@ -80,7 +80,7 @@ fn dui_toggle_secret(mut s: AppState, idx: u64) {
 
 priv fn dui_refresh_extra_mask(mut f: DuiExtra) { dui_update_mask(f.value, mut f.mask) }
 
-priv fn dui_change_extra(mut f: DuiExtra, label: bool, change: ui.FieldChange) -> Option<ui.slab.Caret> {
+priv fn dui_change_extra(mut f: DuiExtra, label: bool, change: ui.FieldChange) -> Option<ui.engine.Caret> {
     let secret = dui_extra_secret(f)
     if label {
         let _ = f.name.apply_change(change)
@@ -93,7 +93,7 @@ priv fn dui_change_extra(mut f: DuiExtra, label: bool, change: ui.FieldChange) -
     if secret == dui_extra_secret(f) { return .None }
     dui_update_mask(f.value, mut f.mask)
     let at = if secret { f.value.selection.caret } else { f.mask.selection.caret }
-    .Some(ui.slab.Caret { field: dui_extra_id(f.serial).child("value"), at: at.to_u32() })
+    .Some(ui.engine.Caret { field: dui_extra_id(f.serial).child("value"), at: at.to_u32() })
 }
 
 fn dui_extra_change(mut s: AppState, idx: u64, label: bool, change: ui.FieldChange) {
@@ -146,7 +146,7 @@ fn dui_save_demo_extra(mut s: AppState, idx: u64) {
 
 priv fn dui_on_extra(move change: ui.FieldChange) -> Msg { .ExtraChanged { idx: 0, label: false, change: move change } }
 
-priv fn dui_extra_input(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u64, label: bool) {
+priv fn dui_extra_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, idx: u64, label: bool) {
     let f = s.draft.extra_fields[idx]
     let pending = v.request is .Some(_)
     if label { dui_input(p, s, mut v, "name", "Label", f.name, dui_on_extra) }
@@ -164,12 +164,12 @@ priv fn dui_extra_input(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, id
     }
 }
 
-fn dui_editor_extra(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_editor_extra(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_line(p, mut v, "extra_rule")
-    let group = v.col("extra", .Fill, .Hug, 6.0)
+    let group = v.open_col("extra", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
     for i in 0..s.draft.extra_fields.len() {
         let f = s.draft.extra_fields[i]
-        let row = v.row_ix(f.serial, .Fill, .Fixed(30.0), 4.0)
+        let row = v.open_row_ix(f.serial, ui.Box { w: .Fill, h: .Fixed(30.0), gap: 4.0 })
         dui_extra_input(p, s, mut v, i, true)
         dui_extra_input(p, s, mut v, i, false)
         let secret = dui_extra_secret(f)
@@ -178,7 +178,7 @@ fn dui_editor_extra(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_icon_button(p, s, mut v, "remove", "Remove field", .Close, 28.0, .RemoveField { idx: i })
         v.end(move row)
     }
-    let footer = v.aligned("footer", .Fill, .Fixed(30.0), 0.0, .Center)
+    let footer = v.open_row("footer", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 0.0, align: .Center })
     dui_btn(p, s, mut v, "add", "+ Add field", .Fixed(96.0), 28.0, .Secondary, .AddField)
     v.end(move footer)
     v.end(move group)

@@ -43,9 +43,9 @@ fn dui_persist_settings(mut s: AppState) needs { std.sys.Fs } {
 }
 
 fn dui_record_activity(mut s: AppState, kind: u32, now_ns: u64) {
-    if kind == ui.EV_MOVE || kind == ui.EV_DOWN || kind == ui.EV_UP || kind == ui.EV_SCROLL
-        || kind == ui.EV_KEY || kind == ui.EV_TEXT || kind == ui.EV_COMMIT || kind == ui.EV_PREEDIT
-        || kind == ui.EV_A11Y_ACTION || kind == ui.EV_HOTKEY {
+    if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_SCROLL
+        || kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT
+        || kind == ui.engine.EV_A11Y_ACTION || kind == ui.engine.EV_HOTKEY {
         s.last_activity_ns = now_ns
     }
 }
@@ -60,6 +60,6 @@ fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
     }
     if s.modal == .Recovery && !s.form.saved { return false }
     if s.settings.auto_lock_mins == 0 || now - s.last_activity_ns < dui_idle_ns(s) { return false }
-    let _ = ui.slab.App.on(mut s, Msg.Lock)
+    dui_on(mut s, Msg.Lock)
     true
 }

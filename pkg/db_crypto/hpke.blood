@@ -69,7 +69,7 @@ priv fn hpke_labeled_expand(
 
 /// Wipes an owned byte vector's backing bytes.
 priv fn hpke_wipe_vec(move v: Vec<u8>) {
-    let bytes = v.into_bytes()
+    let bytes = std.bytes.Bytes.from_vec(move v)
     bytes.zeroize()
 }
 

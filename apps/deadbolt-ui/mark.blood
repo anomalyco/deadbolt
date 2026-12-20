@@ -12,7 +12,7 @@ priv fn dui_mark_pt(x: f32, y: f32) -> ui.canvas.Pt {
 priv fn dui_mark_edge(mut c: ui.canvas.Ctx, f: DuiFan, a: ui.canvas.Pt, b: ui.canvas.Pt, interior: bool) {
     let m = f.mid
     let center = ui.canvas.Pt.new((a.x + b.x + m.x) / 3.0, (a.y + b.y + m.y) / 3.0)
-    let flags = ui.TRI_SHARP_BC | ui.TRI_SHARP_CA | if interior { ui.TRI_SHARP_AB } else { 0u32 }
+    let flags = ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA | if interior { ui.engine.TRI_SHARP_AB } else { 0u32 }
     c.tri_solid(dui_extend(a, center), dui_extend(b, center), dui_extend(m, center), f.ink, flags)
 }
 
@@ -61,10 +61,10 @@ priv fn dui_paint_mark(p: DuiPalette, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     c
 }
 
-fn dui_mark(p: DuiPalette, mut v: ui.slab.View<Msg>) {
-    let row = v.row("logo", .Fill, .Fixed(48.0), 0.0)
+fn dui_mark(p: DuiPalette, mut v: ui.View<Msg>) {
+    let row = v.open_row("logo", ui.Box { w: .Fill, h: .Fixed(48.0), gap: 0.0 })
     v.spacer("left", .Fill, .Fill)
-    v.canvas("keyhole", ui.slab.Size { w: 48.0, h: 48.0 }, p, dui_paint_mark)
+    v.canvas("keyhole", ui.Size { w: 48.0, h: 48.0 }, |mut c, _| { c = dui_paint_mark(p, mut c) })
     v.decorative()
     v.spacer("right", .Fill, .Fill)
     v.end(move row)

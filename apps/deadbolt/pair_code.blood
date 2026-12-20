@@ -166,7 +166,7 @@ priv fn pc_host_hs(
     psk: [u8; 32],
     room_id: [u8; 16],
     deadline: u64,
-) -> (db_mesh.Endpoint, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> (db_mesh.Endpoint, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let peer = db_mesh.Endpoint { ip: 0u32, port: 0u16 }
     let prologue = pc_prologue(room_id)
     defer prologue.zeroize()
@@ -244,7 +244,7 @@ priv fn pc_join_hs(
     room_id: [u8; 16],
     eph_sk: [u8; 32],
     deadline: u64,
-) -> (Vec<u8>, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> (Vec<u8>, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let prologue = pc_prologue(room_id)
     defer prologue.zeroize()
     let pv: [u8] = prologue.view_of()
@@ -282,7 +282,7 @@ priv fn pc_host_cpace(
     hh: [u8; 32],
     scalar: [u8; 32],
     deadline: u64,
-) -> pc_JoinKeys needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> pc_JoinKeys needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let j_pub: [u8; 32] = [0u8; 32]
     let got_pub: bool = false
     while !got_pub {
@@ -359,7 +359,7 @@ priv fn pc_join_cpace(
     keys: pc_JoinKeys,
     auto_yes: bool,
     deadline: u64,
-) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { CliError } {
     let my_share = try {
         db_sync.pr_cpace_public(prs, sid, true, scalar)?
     } catch { err => fail po_map_sync(err) }
@@ -441,7 +441,7 @@ pub fn pc_host_code(
     listen_str: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(Option.None, "DEADBOLT_PASSWORD")?)
     defer pw_buf.zeroize()
@@ -520,7 +520,7 @@ pub fn pc_join_code(
     peer_str: str,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
     pc_join_code_with_pw(vault_dir, code, peer_str, move pw, auto_yes, timeout_ms)?
 }
@@ -532,7 +532,7 @@ pub fn pc_join_code_with_pw(
     move password: Vec<u8>,
     auto_yes: bool,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
@@ -591,7 +591,7 @@ pub fn pc_join_code_with_pw(
 pub fn pc_parse_pair_host(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let listen_opt: Option<str> = Option.None
     let saw_code: bool = false
@@ -628,7 +628,7 @@ pub fn pc_parse_pair_host(
 pub fn pc_parse_pair_join(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault: str = vault_in.clone()
     let code_opt: Option<str> = Option.None
     let peer_opt: Option<str> = Option.None

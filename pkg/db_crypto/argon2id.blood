@@ -48,7 +48,7 @@ priv fn a2id_wipe_matrix(mut mem: Vec<u64>) {
 
 /// Wipes a byte vector's contents (the buffer is consumed by the caller).
 priv fn a2id_wipe_owned(move v: Vec<u8>) {
-    let bytes = v.into_bytes()
+    let bytes = std.bytes.Bytes.from_vec(move v)
     bytes.zeroize()
 }
 

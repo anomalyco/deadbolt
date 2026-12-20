@@ -82,7 +82,7 @@ pub fn xwing_keygen_derand(seed: [u8; 32]) -> XWingKeypair fails { CryptoError }
     let pk: Vec<u8> = Vec.with_capacity(XWING_PK_LEN)
     for i: u64 in 0..kp_m.ek.len() { pk.push(kp_m.ek[i]) }
     for i: u64 in 0..32 { pk.push(pk_x[i]) }
-    let dk_bytes = kp_m.dk.into_bytes()
+    let dk_bytes = std.bytes.Bytes.from_vec(move kp_m.dk)
     defer dk_bytes.zeroize()
     XWingKeypair { pk: pk, sk: seed }
 }
@@ -131,7 +131,7 @@ pub fn xwing_decaps(seed: [u8; 32], ct: [u8]) -> [u8; 32] fails { CryptoError } 
     defer wipe_bytes(mut sk_x)
     let pk_x = x25519_public(sk_x)
     let kp_m = mlkem768_keygen_internal(d, z)?
-    let dk_bytes = kp_m.dk.into_bytes()
+    let dk_bytes = std.bytes.Bytes.from_vec(move kp_m.dk)
     defer dk_bytes.zeroize()
     let ss_m = mlkem768_decaps(dk_bytes.view_of(), ct[0..MLKEM768_CT_LEN])?
     defer wipe_bytes(mut ss_m)

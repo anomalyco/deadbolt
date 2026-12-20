@@ -135,12 +135,12 @@ fn dui_typed_secret(s: AppState, id: ui.Id) -> u64 {
     s.draft.typed.len()
 }
 
-priv fn dui_apply_typed(mut f: DuiTyped, id: ui.Id, change: ui.FieldChange) -> Option<ui.slab.Caret> {
+priv fn dui_apply_typed(mut f: DuiTyped, id: ui.Id, change: ui.FieldChange) -> Option<ui.engine.Caret> {
     if !f.secret { return dui_account_change(mut f.field, mut f.mask, change, id) }
     dui_secret_change(mut f.field, mut f.mask, change, f.revealed)
     if f.revealed && deadbolt.la_totp_uri(f.field.value) {
         f.revealed = false
-        return .Some(ui.slab.Caret { field: id, at: f.mask.selection.caret.to_u32() })
+        return .Some(ui.engine.Caret { field: id, at: f.mask.selection.caret.to_u32() })
     }
     .None
 }
@@ -158,7 +158,7 @@ fn dui_toggle_typed(mut s: AppState, idx: u64) {
     let visible = !f.revealed
     let at = if visible { f.field.value.len() } else { f.mask.value.len() }
     s.draft.typed[idx].revealed = visible
-    s.pending_caret = .Some(ui.slab.Caret { field: dui_typed_id(idx), at: at.to_u32() })
+    s.pending_caret = .Some(ui.engine.Caret { field: dui_typed_id(idx), at: at.to_u32() })
 }
 
 fn dui_missing_field(s: AppState) -> bool {

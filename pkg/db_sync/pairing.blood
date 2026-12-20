@@ -641,7 +641,7 @@ pub fn pr_cpace_public(prs: [u8], sid: [u8], is_joiner: bool, my_scalar: [u8; 32
     let scalar: [u8; 32] = my_scalar
     defer db_crypto.wipe_bytes(mut scalar)
     let role: db_crypto.CpaceRole = if is_joiner { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
-    let ci = std.text.to_bytes(PAIR_CPACE_CI)
+    let ci = std.bytes.of_str(PAIR_CPACE_CI)
     let state_pair = try { db_crypto.cpace_init_checked(role, prs, ci.view_of(), sid, b"", scalar)? } catch { err => fail pr_map_cpace_err(err) }
     let state = state_pair.0
     let msg = state_pair.1
@@ -658,7 +658,7 @@ pub fn pr_cpace_confirm(prs: [u8], sid: [u8], handshake_hash: [u8; 32], is_joine
     let hh: [u8; 32] = handshake_hash
     defer db_crypto.wipe_bytes(mut hh)
     let role: db_crypto.CpaceRole = if is_joiner { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
-    let ci = std.text.to_bytes(PAIR_CPACE_CI)
+    let ci = std.bytes.of_str(PAIR_CPACE_CI)
     let state_pair = try { db_crypto.cpace_init_checked(role, prs, ci.view_of(), sid, hh, scalar)? } catch { err => fail pr_map_cpace_err(err) }
     let state = state_pair.0
     let my_msg: [u8; 32] = state_pair.1

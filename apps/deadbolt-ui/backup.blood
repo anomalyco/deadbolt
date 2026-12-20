@@ -50,7 +50,7 @@ fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ran
     dui_explain(mut s, message)
 }
 
-fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Export vault", "Save a copy of your items, including Recently Deleted.")
     let csv = s.form.csv
     let mode = dui_segments(p, mut v, "format", .Fill)
@@ -64,6 +64,6 @@ fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_lbl(p, mut v, "preview", "Demo preview. No file will be written.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
     }
     let ready = s.form.path.value.len() > 0 && (csv || dui_pass_ready(s))
-    if ready { v.key(.Enter, ui.slab.Mods {}, .Export) }
+    if ready { v.key(.Enter, ui.Mods {}, .Export) }
     dui_form_footer(p, s, mut v, "Export", ready, .Export)
 }

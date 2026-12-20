@@ -341,7 +341,7 @@ pub fn up_run(
     channel: str,
     base_url: str,
     pinned_ed_pk: Option<[u8; 32]>,
-) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
+) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     up_run_to(check_only, channel, base_url, pinned_ed_pk, Option.None)?
 }
@@ -353,7 +353,7 @@ pub fn up_run_to(
     base_url: str,
     pinned_ed_pk: Option<[u8; 32]>,
     target_opt: Option<str>,
-) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
+) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     let eff_ch: str = if channel.len() == 0u64 { "stable" } else { channel.clone() }
     if !up_valid_channel(eff_ch) { fail .Usage }

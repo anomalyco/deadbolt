@@ -46,7 +46,7 @@ fn dui_secret_change(mut field: ui.TextField, mut mask: ui.TextField, change: ui
 /// An authenticator URI pasted into a login's username or website must
 /// remain editable without projecting its seed into a text run.
 fn dui_account_change(mut field: ui.TextField, mut mask: ui.TextField, change: ui.FieldChange,
-    id: ui.Id) -> Option<ui.slab.Caret> {
+    id: ui.Id) -> Option<ui.engine.Caret> {
     let was_masked = deadbolt.la_totp_uri(field.value)
     if was_masked {
         dui_secret_change(mut field, mut mask, change, false)
@@ -57,7 +57,7 @@ fn dui_account_change(mut field: ui.TextField, mut mask: ui.TextField, change: u
     if masked == was_masked { return .None }
     if masked { dui_update_mask(field, mut mask) }
     let at = if masked { mask.selection.caret } else { field.selection.caret }
-    .Some(ui.slab.Caret { field: id, at: at.to_u32() })
+    .Some(ui.engine.Caret { field: id, at: at.to_u32() })
 }
 
 fn dui_editing(s: AppState) -> bool {
@@ -66,7 +66,7 @@ fn dui_editing(s: AppState) -> bool {
 
 fn dui_reset_password_caret(mut s: AppState) {
     let end = if s.draft_revealed { s.new_pass.value.len() } else { s.new_mask.value.len() }
-    s.pending_caret = .Some(ui.slab.Caret { field: dui_password_id(), at: end.to_u32() })
+    s.pending_caret = .Some(ui.engine.Caret { field: dui_password_id(), at: end.to_u32() })
 }
 
 fn dui_reveal_draft(mut s: AppState, show: bool) {
@@ -230,7 +230,7 @@ fn dui_owns_clip(s: AppState, text: str) -> bool {
     db_crypto.ct_eq(digest, s.clip_hash)
 }
 
-fn dui_sync_clip(mut s: AppState, sh: ui.WindowShell, now_ns: u64) -> bool needs { ui.WindowHost } {
+fn dui_sync_clip(mut s: AppState, sh: ui.Window, now_ns: u64) -> bool needs { ui.WindowHost } {
     let changed = false
     if dui_clip_expired(mut s, now_ns) {
         // Do not erase a newer copy from another app. The Mac host rejects

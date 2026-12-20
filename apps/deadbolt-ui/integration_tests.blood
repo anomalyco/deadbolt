@@ -36,7 +36,7 @@ test "duit_real_settings_reload_and_enforce_idle_and_clipboard" {
         let dir = "/settings"
         let key = duit_init_fast_vault(dir, "test passphrase")?
         let s = dui_load_state_from_vault(dir)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         defer dui_wipe_session(mut s)
         dui_exec_unlock(mut s, dir, "test passphrase", key)
         assert !s.locked && s.settings == deadbolt.ss_default()
@@ -68,9 +68,9 @@ test "duit_real_settings_reload_and_enforce_idle_and_clipboard" {
         assert saved == s.settings && !saved.lock_on_sleep && !saved.lock_on_screen_lock
         assert saved.relay_url == "wss://relay.example.org/sync" && saved.blind_node_enabled && !saved.lan_discovery
         assert saved.auto_lock_mins == 15 && saved.clear_clipboard_secs == 0
-        dui_record_activity(mut s, ui.EV_KEY, start)
-        dui_record_activity(mut s, ui.EV_MOVE, start + 30)
-        dui_record_activity(mut s, ui.EV_TICK, start + 1000)
+        dui_record_activity(mut s, ui.engine.EV_KEY, start)
+        dui_record_activity(mut s, ui.engine.EV_MOVE, start + 30)
+        dui_record_activity(mut s, ui.engine.EV_TICK, start + 1000)
         assert s.last_activity_ns == start + 30
         assert !dui_idle_lock(mut s, start + 900_000_000_029)
         assert dui_idle_lock(mut s, start + 900_000_000_030)
@@ -81,7 +81,7 @@ test "duit_real_settings_reload_and_enforce_idle_and_clipboard" {
         dui_exec_unlock(mut next, dir, "test passphrase", key)
         assert !next.locked && next.is_light && next.settings == saved
         duit_dispatch(mut w, mut next, .SetAutoLock { mins: 0 })
-        dui_record_activity(mut next, ui.EV_TEXT, start)
+        dui_record_activity(mut next, ui.engine.EV_TEXT, start)
         assert !dui_idle_lock(mut next, start + 999_000_000_000_000)
         duit_dispatch(mut w, mut next, .Lock)
         assert next.locked && next.settings.auto_lock_mins == 0
@@ -138,10 +138,10 @@ test "duit_send_seals_one_field_and_tracks_copy" {
         assert t.app.pending_secret && t.app.pending_clip == .Some(link.clone())
         duit_publish(mut t.app, t.ns)
         assert dui_owns_clip(t.app, link) && t.app.clip_clear_at_ns == t.ns + 30_000_000_000
-        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_BLUR, 0, 0, false)
         assert t.app.send.hidden
-        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
-        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        duit_route(mut t, ui.engine.EV_FOCUS, 0, 0, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
         assert t.app.send.link == "" && t.app.send.envelope == "" && t.app.modal == .None
     }
 }
@@ -155,7 +155,7 @@ test "duit_welcome_and_demo_preview_1password_without_writing" {
         std.sys.Fs.write("/export.data", std.bytes.of_str(export))?
         for welcome in [false, true] {
             let s = if welcome { dui_empty_state() } else { duit_screen("empty") }
-            let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+            let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
             duit_dispatch(mut w, mut s, .OpenModal { modal: .Import })
             assert s.modal == .Import
             duit_dispatch(mut w, mut s, .ImportPathChanged { change: duit_commit_change("/export.data") })
@@ -182,7 +182,7 @@ test "duit_real_csv_rechecks_preview_then_commits_and_refreshes_health" {
         let key = duit_init_fast_vault(dir, "test passphrase")?
         let app = dui_load_state_from_vault(dir)
         defer dui_wipe_session(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         std.sys.Fs.write("/data.csv", b"Title,Website,Username,Password,NotesPlain\nSite,https://example.org,sam,test,note\n")?
         duit_dispatch(mut w, mut app, .SelectSection { section: .Settings })
@@ -212,8 +212,8 @@ test "duit_import_launchers_focus_path_and_leave_preview_on_dismiss" {
     provide { ui.WindowHost } {
         for entry in ["welcome", "empty", "settings"] {
             let t = DuitSim {
-                w: ui.slab.Window.open<Msg>(2048, 820.0, 540.0),
-                app: duit_screen(entry), sh: ui.WindowShell.headless(.Dark),
+                w: ui.Scene.open<Msg>(2048, 820.0, 540.0),
+                app: duit_screen(entry), sh: ui.Window.headless(.Dark),
             }
             t.w.prefer(.Instant)
             duit_frame(mut t)
@@ -238,7 +238,7 @@ test "duit_import_launchers_focus_path_and_leave_preview_on_dismiss" {
             duit_hit(mut t, duit_dialog_id().child("footer").child("preview"))
             assert t.app.modal_error.len() > 0 && !dui_can_import(t.app)
             duit_warm(mut t)
-            duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+            duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
             assert t.app.modal == .None && t.app.incoming.path.value == ""
             assert t.app.locked == (entry == "welcome")
         }
@@ -271,7 +271,7 @@ test "duit_settings_choices_stay_visible_and_idle_deadline_wakes_the_window" {
             duit_hit(mut t, locking.child("choices").child(dui_lock_label(mins)))
             assert t.app.settings.auto_lock_mins == mins && t.app.picker == .None
             duit_settle(mut t)
-            dui_record_activity(mut t.app, ui.EV_SCROLL, t.ns)
+            dui_record_activity(mut t.app, ui.engine.EV_SCROLL, t.ns)
             if mins != 0 {
                 let at = t.ns + mins.to_u64() * 60_000_000_000
                 assert dui_wait_ms(t.w, t.app, at - 1_500_000) == 2

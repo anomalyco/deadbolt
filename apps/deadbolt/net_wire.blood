@@ -62,7 +62,7 @@ pub fn nw_handshake_init(
     remote_pk: [u8; 32],
     psk: [u8; 32],
     deadline_ms: u64,
-) -> (db_crypto.NoiseDatagramPair, [u8; 16]) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> (db_crypto.NoiseDatagramPair, [u8; 16]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let eph_sk = nc_rand_32()?
     defer db_crypto.wipe_bytes(mut eph_sk)
     let msg0: Vec<u8> = {
@@ -120,7 +120,7 @@ pub fn nw_register_route(
     write_pk: [u8; 32],
     admin_pk: [u8; 32],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let sig_in = nc_node_reg_sig_input(conn_nonce, route_id, write_pk, admin_pk)
     let sig = db_crypto.ed25519_sign(write_sk, sig_in.view_of())
     let body = std.bytes.Bytes.with_capacity(NC_NODE_REG_LEN)
@@ -159,7 +159,7 @@ pub fn nw_hello(
     route_id: [u8; 32],
     expect_role: db_sync.NodeRole,
     deadline_ms: u64,
-) -> ([u8; 16], u64) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> ([u8; 16], u64) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let my_nonce = nc_rand_16()?
     let rx = std.bytes.Bytes.new()
     let sent: bool = false
@@ -197,7 +197,7 @@ pub fn nw_pin_list(
     frame_tag: u8,
     mut dg: db_crypto.NoiseDatagram,
     deadline_ms: u64,
-) -> Vec<db_sync.PinEntry> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> Vec<db_sync.PinEntry> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let rx = std.bytes.Bytes.new()
     let sent: bool = false
     let last_send: u64 = 0u64
@@ -353,7 +353,7 @@ pub fn nw_rbsr_diff(
     mut dg: db_crypto.NoiseDatagram,
     local_sorted: [db_vault.BlobHash],
     deadline_ms: u64,
-) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let pending: Vec<db_sync.RbsrRange> = [
         db_sync.RbsrRange { lower: db_vault.BlobHash { bytes: [0u8; 32] }, upper: Option.None },
     ]
@@ -401,7 +401,7 @@ pub fn nw_fetch_obj(
     mut dg: db_crypto.NoiseDatagram,
     hash: db_vault.BlobHash,
     deadline_ms: u64,
-) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let rx_buf = std.bytes.Bytes.new()
     let recv_opt: Option<db_mesh.ChunkReceiver> = Option.None
     let idx: u64 = 0u64
@@ -450,7 +450,7 @@ pub fn nw_push_obj(
     hash: db_vault.BlobHash,
     data: [u8],
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let total: u64 = data.len()
     let rx_buf = std.bytes.Bytes.new()
     let offset: u64 = 0u64
@@ -503,7 +503,7 @@ pub fn nw_pin_set(
     mut msg_seq: u64,
     entry: db_sync.PinEntry,
     deadline_ms: u64,
-) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let op = db_sync.sync_pin_op(entry.kind)
     let first_seq: u64 = msg_seq + 1u64
     let rx_buf = std.bytes.Bytes.new()

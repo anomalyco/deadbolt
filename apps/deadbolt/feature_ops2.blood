@@ -172,7 +172,7 @@ priv fn fo_send_offline(
 
 priv fn fo_send_delete(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let id_opt: Option<str> = Option.None
     let tok_opt: Option<str> = Option.None
     let srv_opt: Option<str> = Option.None
@@ -206,7 +206,7 @@ priv fn fo_send_delete(
 /// Runs `deadbolt send create|open|delete ...` (offline or against a `--server`).
 pub fn fo_send_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let (sub, rest) = fo_split_sub(args)?
     if sub == "create" {
         let ca = fo_parse_send_create(rest, true)?

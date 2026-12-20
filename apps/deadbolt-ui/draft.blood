@@ -74,7 +74,7 @@ fn dui_toggle_otp(mut s: AppState) {
     if !dui_editing(s) { return }
     s.draft.reveal = !s.draft.reveal
     let end = if s.draft.reveal { s.draft.otp.value.len() } else { s.draft.mask.value.len() }
-    s.pending_caret = .Some(ui.slab.Caret { field: dui_otp_id(), at: end.to_u32() })
+    s.pending_caret = .Some(ui.engine.Caret { field: dui_otp_id(), at: end.to_u32() })
 }
 
 fn dui_login_fields(s: AppState) -> bool { dui_template_is(s, "login") }
@@ -91,7 +91,7 @@ fn dui_toggle_draft_note(mut s: AppState) {
     if !dui_editing(s) || s.draft.template != "Note" { return }
     s.draft.show_note = !s.draft.show_note
     let end = if s.draft.show_note { s.draft.notes.value.len() } else { s.draft.note_mask.value.len() }
-    s.pending_caret = .Some(ui.slab.Caret { field: dui_notes_id(s), at: end.to_u32() })
+    s.pending_caret = .Some(ui.engine.Caret { field: dui_notes_id(s), at: end.to_u32() })
 }
 
 priv fn dui_saved_notes(s: AppState) -> str {

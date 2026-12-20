@@ -92,7 +92,7 @@ priv fn hc_trim_ows(s: str) -> str {
 
 priv fn hc_connect(host: str, port: u16, use_tls: bool, deadline: u64, timeout_ms: u64)
     -> NwsConn
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     let ip: u32 = nws_resolve_host(host)?
     let to_opt: std.Option<std.os.Timespec> = if timeout_ms == 0u64 { Option.None } else {
@@ -115,12 +115,12 @@ priv fn hc_connect(host: str, port: u16, use_tls: bool, deadline: u64, timeout_m
 }
 
 priv fn hc_pump_wait(mut c: NwsConn, deadline: u64) -> bool
-    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     loop {
         if nws_tls_pump(mut c)? > 0u64 { return true }
         if c.closed { return false }
         if nws_expired(deadline) { fail .Timeout }
-        std.sys.Sleep.sleep(nws_POLL_NS)
+        std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
     }
 }
 
@@ -182,7 +182,7 @@ priv fn hc_parse_hex_size(line: [u8]) -> u64 fails { CliError } {
 }
 
 priv fn hc_read_line(mut c: NwsConn, max_len: u64, deadline: u64) -> Vec<u8>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     loop {
         if hc_find_crlf(c.plain_buf.view_of(), 0u64) is Option.Some { value: p } {
             if p > max_len { fail .Corrupt }
@@ -196,7 +196,7 @@ priv fn hc_read_line(mut c: NwsConn, max_len: u64, deadline: u64) -> Vec<u8>
 }
 
 priv fn hc_read_exact(mut c: NwsConn, need: u64, mut out: std.bytes.Bytes, deadline: u64)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let rem: u64 = need
     while rem > 0u64 {
         if c.plain_buf.len() == 0u64 && !hc_pump_wait(mut c, deadline)? { fail .Net }
@@ -209,7 +209,7 @@ priv fn hc_read_exact(mut c: NwsConn, need: u64, mut out: std.bytes.Bytes, deadl
 }
 
 priv fn hc_read_body(mut c: NwsConn, cl_opt: Option<u64>, chunked: bool, max_bytes: u64, deadline: u64)
-    -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    -> Vec<u8> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     if chunked {
         let out = std.bytes.Bytes.new()
         loop {
@@ -248,7 +248,7 @@ priv fn hc_read_body(mut c: NwsConn, cl_opt: Option<u64>, chunked: bool, max_byt
 }
 
 priv fn hc_read_headers(mut conn: NwsConn, deadline: u64) -> Vec<u8>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     loop {
         if hc_find_crlf2(conn.plain_buf.view_of()) is Option.Some { value: p } {
             if p > HC_MAX_HEADER_BYTES { fail .Corrupt }
@@ -272,7 +272,7 @@ pub fn hc_request(
     method: str, url: str, auth_bearer: Option<str>, if_none_match: Option<str>,
     content_type: Option<str>, body: [u8], max_bytes: u64, timeout_ms: u64,
 ) -> HcResponse
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     let empty: Vec<(str, str)> = []
     hc_request_ex(method, url, auth_bearer, if_none_match, content_type, empty.view_of(), body, max_bytes, timeout_ms)?
@@ -282,7 +282,7 @@ priv fn hc_request_ex(
     method: str, url: str, auth_bearer: Option<str>, if_none_match: Option<str>,
     content_type: Option<str>, extra_headers: [(str, str)], body: [u8], max_bytes: u64, timeout_ms: u64,
 ) -> HcResponse
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     if !hc_is_method_safe(method) { fail .Usage }
     let (use_tls, host, port, path) = hc_parse_url(url)?
@@ -341,14 +341,14 @@ priv fn hc_request_ex(
 
 /// Convenience HTTP/1.1 GET with no extra headers or request body.
 pub fn hc_get(url: str, max_bytes: u64, timeout_ms: u64) -> HcResponse
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     hc_request("GET", url, Option.None, Option.None, Option.None, b"", max_bytes, timeout_ms)?
 }
 
 /// HTTP/1.1 GET with validated extra request headers (e.g. `Add-Padding: true`).
 pub fn hc_get_with_headers(url: str, extra_headers: [(str, str)], max_bytes: u64, timeout_ms: u64) -> HcResponse
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     hc_request_ex("GET", url, Option.None, Option.None, Option.None, extra_headers, b"", max_bytes, timeout_ms)?
 }

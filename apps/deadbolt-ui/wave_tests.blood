@@ -3,15 +3,15 @@
 namespace deadbolt_ui;
 
 priv fn duit_fill(mut app: AppState, field: DuiInput, value: str) {
-    let _ = ui.slab.App.on(mut app, Msg.FormChanged { field, change: duit_commit_change(value) })
+    dui_on(mut app, Msg.FormChanged { field, change: duit_commit_change(value) })
 }
 
 priv fn duit_extra(mut app: AppState, name: str, value: str, secret: bool) {
     let idx = app.draft.extra_fields.len()
-    let _ = ui.slab.App.on(mut app, Msg.AddField)
-    let _ = ui.slab.App.on(mut app, Msg.ExtraChanged { idx, label: true, change: duit_commit_change(name) })
-    if secret { let _ = ui.slab.App.on(mut app, Msg.ToggleSecret { idx }) }
-    let _ = ui.slab.App.on(mut app, Msg.ExtraChanged { idx, label: false, change: duit_commit_change(value) })
+    dui_on(mut app, Msg.AddField)
+    dui_on(mut app, Msg.ExtraChanged { idx, label: true, change: duit_commit_change(name) })
+    if secret { dui_on(mut app, Msg.ToggleSecret { idx }) }
+    dui_on(mut app, Msg.ExtraChanged { idx, label: false, change: duit_commit_change(value) })
 }
 
 test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
@@ -41,7 +41,7 @@ test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
         assert t.app.form.created is .None && t.app.pending_ops.is_empty()
         duit_warm(mut t)
         duit_hit(mut t, modal.child("footer").child("open"))
-        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
         assert t.app.modal == .Recovery && !t.app.form.saved && t.app.vaults.len() == previous
         duit_hit(mut t, modal.child("key").child("copy").child("hit"))
         assert t.app.pending_secret && t.app.pending_clip == .Some(t.app.form.secret_key.clone())
@@ -54,9 +54,9 @@ test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
         assert t.app.pending_secret && t.app.pending_clip is .Some(p) && p.starts_with("$demo_first ") && p.ends_with(" $demo_last")
         duit_publish(mut t.app, t.ns)
         assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
-        duit_route(mut t, ui.EV_BLUR, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_BLUR, 0, 0, false)
         assert t.app.form.hidden && t.w.slab.shown.find(modal.child("words")) is .None
-        duit_route(mut t, ui.EV_FOCUS, 0, 0, false)
+        duit_route(mut t, ui.engine.EV_FOCUS, 0, 0, false)
         duit_hit(mut t, modal.child("reveal"))
         duit_hit(mut t, modal.child("saved").child("toggle"))
         assert t.app.form.saved && t.app.vaults.len() == previous
@@ -79,7 +79,7 @@ test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
         std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
         let app = dui_startup_state(.None, false)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         assert app.locked && app.load_failed && app.vaults.is_empty()
         assert dui_setup_path("Team vault!", "") == "/home/.local/share/deadbolt/vaults/team-vault"
         assert dui_setup_path("Company", "~/custom") == "/home/custom"
@@ -129,7 +129,7 @@ test "duit_trash_real_restore_erase_empty_and_reload" {
         }
         let app = dui_load_state_from_vault(dir)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         let id = app.items[0].id.clone()
         duit_dispatch(mut w, mut app, .AskDelete)
@@ -207,13 +207,13 @@ test "duit_custom_field_edit_routes_remain_stable_after_removal" {
         duit_key(mut t, 'v', true)
         assert t.app.draft.extra_fields[0].name.value == "Code" && t.app.draft.extra_fields[0].is_secret
         duit_warm(mut t)
-        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
         assert t.app.modal == .None && t.app.detail is .Some(d) && d.fields.len() == 5
         assert t.app.detail is .Some(saved) && saved.fields[4].value == "simple example" && saved.fields[4].is_secret
         duit_key(mut t, 'e', true)
         assert t.app.draft.extra_fields.len() == 1 && t.app.draft.extra_fields[0].mask.value.len() == 42
         duit_hit(mut t, dui_extra_id(0).child("remove").child("hit"))
-        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
         assert t.app.detail is .Some(remaining) && remaining.fields.len() == 4 && remaining.fields[3].is_otp
     }
 }
@@ -228,7 +228,7 @@ test "duit_real_custom_fields_round_trip_and_keep_existing_credentials" {
         let key = duit_init_fast_vault(dir, "test passphrase")?
         let app = dui_load_state_from_vault(dir)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
         duit_dispatch(mut w, mut app, .NewTitleChanged { change: duit_commit_change("Example") })
@@ -290,7 +290,7 @@ test "duit_export_backup_preview_authenticate_and_restore" {
         let _ = deadbolt.la_add_item(owner, "Example", "sam", "demo-password", "", "note", "login")?
         let app = dui_load_state_from_vault(dir)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         duit_dispatch(mut w, mut app, .OpenModal { modal: .Export })
         let path = "/exports/sample.dbbk"
@@ -393,7 +393,7 @@ test "duit_exposed_rows_link_to_the_matching_login_and_demo_stays_offline" {
         duit_hit(mut t, dui_findings_id().index(0).child("finding").child("open"))
         assert t.app.section == .Items && t.app.detail is .Some(d) && d.id == "fly.io"
         duit_dst_section(mut t, .Devices)
-        let _ = ui.slab.App.on(mut t.app, Msg.SyncNow)
+        dui_on(mut t.app, Msg.SyncNow)
         assert t.app.live == .None && t.app.status_toast == "Already up to date"
     }
 }
@@ -404,7 +404,7 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
         std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
     } {
         let app = dui_empty_state()
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         std.r#test.MemEnvTape.set("HOME", "/home")
         app.settings.relay_url = "192.0.2.1:8000"
         duit_dispatch(mut w, mut app, .OpenModal { modal: .JoinDevice })
@@ -447,7 +447,7 @@ test "duit_touch_prompt_lock_event_settings_and_late_unlock" {
         let key = duit_init_fast_vault(dir, "test passphrase")?
         let app = dui_load_state_from_vault(dir)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         assert dui_lock_event(app, "sleep") && dui_lock_event(app, "screen_lock") && !dui_lock_event(app, "other")
         app.settings.lock_on_sleep = false
@@ -480,14 +480,14 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
         std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
         std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.sys.Random = duit_DetRandom,
         std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimTapeStore, std.sim.SimClock, std.sim.SimNet,
-        std.sys.MemDnsStore, std.sys.MemDns, std.r#test.NoSleep, std.r#test.EmptyTlsRoots,
+        std.sys.MemDnsStore, std.sys.MemDns, std.r#test.EmptyTlsRoots,
         std.r#test.FakeProcess, DuiPairMemory, std.tasks.BlockingTasks,
     } {
         let dir = "/worker"
         let key = duit_init_fast_vault(dir, "test passphrase")?
         let app = dui_load_state_from_vault(dir)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         let owner = deadbolt.la_unlock(dir, "test passphrase", key)?
         defer deadbolt.la_wipe(mut owner)
@@ -562,8 +562,8 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         // Real-vault editor favorite toggle + OTP save / preserve / replace (no duplicate OTP).
         let app = dui_load_state_from_vault(dir)
         defer dui_lock_state(mut app)
-        let w = ui.slab.Window.open<Msg>(2048, 760.0, 480.0)
-        let sh_win = ui.WindowShell.headless(.Dark)
+        let w = ui.Scene.open<Msg>(2048, 760.0, 480.0)
+        let sh_win = ui.Window.headless(.Dark)
         app.vaults.push(VaultSummary { name: "other", path: other.clone(), in_registry: false })
         // Lock-screen PickVault requires opening the vault switcher unless load_failed is true.
         duit_dispatch(mut w, mut app, .PickVault { idx: 1 })

@@ -3,58 +3,58 @@ namespace deadbolt_ui;
 
 fn dui_on_name(move c: ui.FieldChange) -> Msg { .VaultNameChanged { change: move c } }
 
-linear struct DuiGroup { column: ui.slab.Group, card: ui.slab.Group }
+linear struct DuiGroup { column: ui.Group, card: ui.Group }
 
-fn dui_pref_group(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, title: str) -> DuiGroup {
-    let column = v.col(key, .Fill, .Hug, 7.0)
-    let head = v.col("head", .Fill, .Fixed(12.0), 0.0)
-    v.pad(ui.slab.Insets.xy(14.0, 0.0))
+fn dui_pref_group(p: DuiPalette, mut v: ui.View<Msg>, key: str, title: str) -> DuiGroup {
+    let column = v.open_col(key, ui.Box { w: .Fill, h: .Hug, gap: 7.0 })
+    let head = v.open_col("head", ui.Box { w: .Fill, h: .Fixed(12.0), gap: 0.0 })
+    v.pad(ui.Insets.xy(14.0, 0.0))
     dui_lbl(p, mut v, "name", title, .Fill, 12.0, 11.0, DUI_LABEL, .Quiet)
     v.end(move head)
-    let card = v.col("card", .Fill, .Hug, 0.0)
-    v.style(ui.slab.Style { radius: 9.0, fill_color: .Some(p.card), clip_children: true,
+    let card = v.open_col("card", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
+    v.style(ui.Style { radius: 9.0, fill_color: .Some(p.card), clip_children: true,
         border_w: 1.0, border_color: .Some(p.edge) })
     DuiGroup { column: move column, card: move card }
 }
 
-fn dui_pref_end(mut v: ui.slab.View<Msg>, move group: DuiGroup) {
+fn dui_pref_end(mut v: ui.View<Msg>, move group: DuiGroup) {
     let DuiGroup { column, card } = move group
     v.end(move card)
     v.end(move column)
 }
 
-fn dui_pref_rule(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str) {
-    let rule = v.col(key, .Fill, .Fixed(1.0), 0.0)
-    v.pad(ui.slab.Insets.xy(14.0, 0.0))
+fn dui_pref_rule(p: DuiPalette, mut v: ui.View<Msg>, key: str) {
+    let rule = v.open_col(key, ui.Box { w: .Fill, h: .Fixed(1.0), gap: 0.0 })
+    v.pad(ui.Insets.xy(14.0, 0.0))
     dui_line(p, mut v, "line")
     v.end(move rule)
 }
 
-fn dui_pref(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, title: str) -> ui.slab.Group {
-    let row = v.aligned(key, .Fill, .Fixed(40.0), 16.0, .Center)
+fn dui_pref(p: DuiPalette, mut v: ui.View<Msg>, key: str, title: str) -> ui.Group {
+    let row = v.open_row(key, ui.Box { w: .Fill, h: .Fixed(40.0), gap: 16.0, align: .Center })
     // Allow the outside hairline to extend half a point past the text.
-    v.pad(ui.slab.Insets { right: 13.5, ..ui.slab.Insets.xy(14.0, 0.0) })
+    v.pad(ui.Insets { right: 13.5, ..ui.Insets.xy(14.0, 0.0) })
     dui_lbl(p, mut v, "title", title, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
     row
 }
 
-fn dui_pref_toggle(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, title: str, on: bool, move action: Msg) {
+fn dui_pref_toggle(p: DuiPalette, mut v: ui.View<Msg>, key: str, title: str, on: bool, move action: Msg) {
     let row = dui_pref(p, mut v, key, title)
-    let control = v.stack("switch", .Fixed(36.5), .Fixed(32.0))
-    v.button_box("action", "", .Fill, .Fill, ui.slab.Font.body(), move action)
+    let control = v.open_stack("switch", ui.Box { w: .Fixed(36.5), h: .Fixed(32.0) })
+    v.button_box("action", "", .Fill, .Fill, ui.Font.body(), move action)
     let id = v.last_id()
-    v.style(ui.slab.Style { fill_color: .Some(ui.Color.clear()) })
+    v.style(ui.Style { fill_color: .Some(ui.Color.clear()) })
     v.describe_switch(on)
-    let track = v.col("placement", .Fill, .Fill, 0.0)
-    v.pad(ui.slab.Insets { right: 0.5, ..ui.slab.Insets.xy(0.0, 5.5) })
-    let pill = v.row("pill", .Fill, .Fill, 0.0)
-    v.style(ui.slab.Style {
-        corners: .Capsule, pad: ui.slab.Insets.all(1.5), focus_for: id,
+    let track = v.open_col("placement", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
+    v.pad(ui.Insets { right: 0.5, ..ui.Insets.xy(0.0, 5.5) })
+    let pill = v.open_row("pill", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
+    v.style(ui.Style {
+        corners: .Capsule, pad: ui.Insets.all(1.5), focus_for: id,
         fill_color: .Some(if on { p.toggle } else { p.track }),
     })
     if on { v.spacer("left", .Fill, .Fill) }
-    let knob = v.col("thumb", .Fixed(18.0), .Fill, 0.0)
-    v.style(ui.slab.Style {
+    let knob = v.open_col("thumb", ui.Box { w: .Fixed(18.0), h: .Fill, gap: 0.0 })
+    v.style(ui.Style {
         fill_color: .Some(p.thumb),
         corners: .Capsule, shadow_alpha: 0.15, shadow_dy: 0.5, shadow_blur: 1.0,
     })
@@ -67,17 +67,17 @@ fn dui_pref_toggle(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, title: str
 
 fn dui_on_relay(move change: ui.FieldChange) -> Msg { .RelayChanged { change: move change } }
 
-fn dui_select(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, text: str, picker: DuiPicker) {
-    let input = v.stack("select", .Fixed(154.0), .Fixed(30.0))
-    v.button_box("trigger", text, .Fill, .Fill, ui.slab.Font.sized(13.0, DUI_BODY), .SetPicker { picker })
+fn dui_select(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, text: str, picker: DuiPicker) {
+    let input = v.open_stack("select", ui.Box { w: .Fixed(154.0), h: .Fixed(30.0) })
+    v.button_box("trigger", text, .Fill, .Fill, ui.Font.sized(13.0, DUI_BODY), .SetPicker { picker })
     let id = v.last_id()
-    v.style(ui.slab.Style {
+    v.style(ui.Style {
         fill_color: .Some(p.detail), ink_color: .Some(p.text), radius: 6.0,
         border_w: 0.75, border_color: .Some(if s.hover == id || s.picker == picker { p.focus } else { p.rim }),
-        focus_for: id, pad: ui.slab.Insets { left: 10.0, top: 4.0, right: 28.0, bottom: 4.0 },
+        focus_for: id, pad: ui.Insets { left: 10.0, top: 4.0, right: 28.0, bottom: 4.0 },
     })
-    let end = v.aligned("end", .Fill, .Fill, 0.0, .Center)
-    v.pad(ui.slab.Insets.xy(10.0, 0.0))
+    let end = v.open_row("end", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center })
+    v.pad(ui.Insets.xy(10.0, 0.0))
     v.decorative()
     v.spacer("gap", .Fill, .Fill)
     dui_glyph(p, mut v, "more", .Down, 14.0, .Quiet)
@@ -85,21 +85,21 @@ fn dui_select(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, text: str, p
     v.end(move input)
 }
 
-fn dui_segment(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, key: str, text: str,
+fn dui_segment(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, text: str,
     active: bool, move msg: Msg) {
     dui_btn(p, s, mut v, key, text, .Fill, 28.0, if active { .Selected } else { .Quiet }, move msg)
     // A checked setting remains in force when the row scrolls away.
-    v.describe(if active { ui.slab.CHECKED } else { 0 }, text)
+    v.describe(if active { ui.CHECKED } else { 0 }, text)
 }
 
-fn dui_segments(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, w: ui.slab.Len) -> ui.slab.Group {
-    let bar = v.row(key, w, .Fixed(34.0), 2.0)
-    v.style(ui.slab.Style { radius: 9.0, border_w: 0.5, border_color: .Some(p.rim),
-        fill_color: .Some(p.detail), pad: ui.slab.Insets.all(3.0) })
+fn dui_segments(p: DuiPalette, mut v: ui.View<Msg>, key: str, w: ui.Sizing) -> ui.Group {
+    let bar = v.open_row(key, ui.Box { w, h: .Fixed(34.0), gap: 2.0 })
+    v.style(ui.Style { radius: 9.0, border_w: 0.5, border_color: .Some(p.rim),
+        fill_color: .Some(p.detail), pad: ui.Insets.all(3.0) })
     bar
 }
 
-fn dui_pref_vault(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_pref_vault(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     if s.active_vault >= s.vaults.len() { return }
     let group = dui_pref_group(p, mut v, "vault", s.vaults[s.active_vault].name)
     let row = dui_pref(p, mut v, "name", "Name")
@@ -107,7 +107,7 @@ fn dui_pref_vault(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         if s.name_field.value.len() > 0 {
             dui_btn(p, s, mut v, "save", "Save", .Fixed(56.0), 28.0, .Primary, .RenameVault)
         }
-        let field = v.col("field", .Fixed(154.0), .Fixed(32.0), 0.0)
+        let field = v.open_col("field", ui.Box { w: .Fixed(154.0), h: .Fixed(32.0), gap: 0.0 })
         dui_input(p, s, mut v, "input", "Name", s.name_field, dui_on_name)
         v.end(move field)
     } else {
@@ -147,9 +147,9 @@ fn dui_clear_label(secs: u32) -> str {
     }
 }
 
-fn dui_time_options(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, lock: bool) {
-    let choices = v.row("choices", .Fill, .Fixed(40.0), 6.0)
-    v.pad(ui.slab.Insets.xy(14.0, 0.0))
+fn dui_time_options(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, lock: bool) {
+    let choices = v.open_row("choices", ui.Box { w: .Fill, h: .Fixed(40.0), gap: 6.0 })
+    v.pad(ui.Insets.xy(14.0, 0.0))
     if lock {
         for mins in [15u32, 60u32, 480u32, 0u32] {
             let text = dui_lock_label(mins)
@@ -164,7 +164,7 @@ fn dui_time_options(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, lock: 
     v.end(move choices)
 }
 
-fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = dui_pref_group(p, mut v, "locking", "Security")
     if s.touch.available && !s.is_demo {
         dui_pref_toggle(p, mut v, "touch", "Touch ID", s.touch.enrolled, .ToggleTouchID)
@@ -184,8 +184,8 @@ fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_pref_rule(p, mut v, "sleep_rule")
     dui_pref_toggle(p, mut v, "screen", "Lock on screen lock", s.settings.lock_on_screen_lock, .ToggleScreenLock)
     if s.watcher_failed {
-        let note = v.col("note", .Fill, .Fixed(24.0), 0.0)
-        v.pad(ui.slab.Insets.xy(14.0, 0.0))
+        let note = v.open_col("note", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 0.0 })
+        v.pad(ui.Insets.xy(14.0, 0.0))
         dui_lbl(p, mut v, "about", "Sleep and screen lock detection is unavailable.", .Fill, 14.0, 11.5, DUI_FACT, .Quiet)
         v.end(move note)
     }
@@ -196,13 +196,13 @@ fn dui_pref_locking(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_pref_end(mut v, move group)
 }
 
-fn dui_pref_sync(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_pref_sync(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = dui_pref_group(p, mut v, "sync", "Sync")
     let relay = dui_pref(p, mut v, "relay", "Relay URL")
     if s.settings.relay_url != s.relay_field.value {
         dui_btn(p, s, mut v, "save", "Save", .Fixed(56.0), 28.0, .Primary, .SaveRelay)
     }
-    let field = v.col("field", .Fixed(268.0), .Fixed(32.0), 0.0)
+    let field = v.open_col("field", ui.Box { w: .Fixed(268.0), h: .Fixed(32.0), gap: 0.0 })
     dui_input(p, s, mut v, "input", "Default relay", s.relay_field, dui_on_relay)
     v.end(move field)
     v.end(move relay)
@@ -213,10 +213,10 @@ fn dui_pref_sync(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_pref_end(mut v, move group)
 }
 
-fn dui_draw_settings(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+fn dui_draw_settings(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let pane = dui_section(mut v, "settings_pane", 0.0)
     let sc = dui_scroll(mut v, "sections", .Fill, 24.0)
-    v.pad(ui.slab.Insets { top: 24.0, bottom: 44.0, ..ui.slab.Insets.zero() })
+    v.pad(ui.Insets { top: 24.0, bottom: 44.0, ..ui.Insets.zero() })
     dui_pref_vault(p, s, mut v)
     dui_pref_locking(p, s, mut v)
     let privacy = dui_pref_group(p, mut v, "privacy", "Privacy")

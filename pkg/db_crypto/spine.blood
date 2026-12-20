@@ -163,10 +163,7 @@ pub fn chacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: 
     try {
         std.crypto.chacha20_poly1305_seal(key, nonce, aad, plain, mut out)?
     } catch {
-        std.crypto.AeadError.BadTag
-        | std.crypto.AeadError.InvalidKeyLength
-        | std.crypto.AeadError.InvalidNonceLength
-        | std.crypto.AeadError.InputTooLong => {
+        std.crypto.AeadSealError.InputTooLong => {
             out.zeroize()
             sp_aead_ok(false)
         }
@@ -182,10 +179,8 @@ pub fn chacha20_poly1305_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], sealed:
     try {
         std.crypto.chacha20_poly1305_open(key, nonce, aad, sealed, mut out)?
     } catch {
-        std.crypto.AeadError.BadTag
-        | std.crypto.AeadError.InvalidKeyLength
-        | std.crypto.AeadError.InvalidNonceLength
-        | std.crypto.AeadError.InputTooLong => {
+        std.crypto.AeadOpenError.BadTag
+        | std.crypto.AeadOpenError.InputTooLong => {
             out.zeroize()
             fail .BadTag
         }

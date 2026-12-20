@@ -1,7 +1,7 @@
 /// Loopback TCP WebSocket adapter tests (prefix `nws_`).
 namespace deadbolt;
 
-priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let deadline: u64 = nws_deadline_ns(5000u64)
     loop {
         let got: Result<std.os.Fd, std.sys.IoError> = try {
@@ -14,7 +14,7 @@ priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, st
             Result.Err { error: err } => {
                 if nws_is_errno(err, std.os.EAGAIN) || nws_is_errno(err, std.os.EINTR) {
                     if nws_expired(deadline) { fail .Timeout }
-                    std.sys.Sleep.sleep(nws_POLL_NS)
+                    std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
                 } else {
                     fail CliError.Net
                 }
@@ -23,14 +23,14 @@ priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, st
     }
 }
 
-priv fn nws_t_wait(mut c: NwsConn, tries: u64) -> Option<db_mesh.WsFrame> needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+priv fn nws_t_wait(mut c: NwsConn, tries: u64) -> Option<db_mesh.WsFrame> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let i: u64 = 0u64
     while i < tries {
         let got = nws_recv_poll(mut c)?
         if got is Option.Some { .. } {
             return got
         }
-        std.sys.Sleep.sleep(nws_POLL_NS)
+        std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
         i += 1u64
     }
     Option.None
@@ -41,7 +41,7 @@ priv fn nws_t_bytes_eq(a: [u8], b: [u8]) -> bool {
 }
 
 priv fn nws_t_client_roundtrip(port: u16) -> bool
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     let c = nws_connect_ws("127.0.0.1", port, "/ws/relay", false, 3000u64)?
     defer nws_close(move c)
@@ -97,7 +97,7 @@ priv fn nws_t_client_roundtrip(port: u16) -> bool
 }
 
 priv fn nws_t_server_roundtrip(move listener: std.os.Fd) -> bool
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     defer std.sys.Net.close_quiet(move listener)
     let res: Result<bool, CliError> = try {
         let srv_fd: std.os.Fd = nws_t_accept(listener)?
@@ -159,7 +159,6 @@ test "nws_loopback_ws_roundtrip_binary_ping_throttle_close" {
         std.sys.SystemDns,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.sys.SystemSleep,
         std.r#test.EmptyTlsRoots,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
@@ -188,7 +187,7 @@ test "nws_loopback_ws_roundtrip_binary_ping_throttle_close" {
 }
 
 priv fn nws_t_bad_accept_client(port: u16) -> bool
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } {
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
     let rejected: Result<bool, CliError> = try {
         let c = nws_connect_ws("127.0.0.1", port, "/ws", false, 3000u64)?
         nws_close(move c)
@@ -202,7 +201,7 @@ priv fn nws_t_bad_accept_client(port: u16) -> bool
     }
 }
 
-priv fn nws_t_bad_accept_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } {
+priv fn nws_t_bad_accept_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock, std.sys.Net } {
     defer std.sys.Net.close_quiet(move listener)
     let res: Result<bool, CliError> = try {
         let srv_fd: std.os.Fd = nws_t_accept(listener)?
@@ -226,7 +225,6 @@ test "nws_rejects_bad_sec_websocket_accept" {
         std.sys.SystemDns,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.sys.SystemSleep,
         std.r#test.EmptyTlsRoots,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
@@ -249,7 +247,6 @@ test "nws_rejects_unmasked_client_frame" {
         std.sys.SystemClock,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.sys.SystemSleep,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         defer std.sys.Net.close_quiet(move listener)
@@ -286,7 +283,7 @@ test "nws_rejects_unmasked_client_frame" {
                     err => fail err
                 }
                 if !got {
-                    std.sys.Sleep.sleep(nws_POLL_NS)
+                    std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
                     i += 1u64
                 }
             }
@@ -424,7 +421,7 @@ priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.TlsSession, mut raw: s
     }
 }
 
-priv fn nws_t_tls_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } {
+priv fn nws_t_tls_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock, std.sys.Net } {
     defer std.sys.Net.close_quiet(move listener)
     let res: Result<bool, CliError> = try {
         let srv_fd: std.os.Fd = nws_t_accept(listener)?
@@ -443,7 +440,7 @@ priv fn nws_t_tls_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock
     }
 }
 
-priv fn nws_t_tls_client(port: u16) -> bool needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } {
+priv fn nws_t_tls_client(port: u16) -> bool needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
     let res: Result<bool, CliError> = try {
         let c = nws_connect_ws("example.test", port, "/tls", true, 4000u64)?
         defer nws_close(move c)
@@ -469,7 +466,6 @@ test "nws_tls13_loopback_ws_roundtrip" {
         std.sys.SystemClock,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.sys.SystemSleep,
         std.r#test.FixedTlsRootsTapeMem,
         std.r#test.FixedTlsRoots,
         std.tasks.Tasks = std.tasks.BlockingTasks,
@@ -495,7 +491,6 @@ test "nws_eof_marks_closed_immediately" {
         std.sys.SystemClock,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.sys.SystemSleep,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         defer std.sys.Net.close_quiet(move listener)
@@ -523,7 +518,7 @@ test "nws_eof_marks_closed_immediately" {
                 err => fail err
             }
             if !saw_eof {
-                std.sys.Sleep.sleep(nws_POLL_NS)
+                std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
                 i += 1u64
             }
         }

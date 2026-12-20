@@ -405,7 +405,7 @@ priv fn aks_send_grant_chunks(
     enc: [u8],
     ct: [u8],
     deadline: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     if enc.len() != db_crypto.HPKE_NENC || ct.len() < db_crypto.HPKE_TAG_LEN { fail .Usage }
     let payload_len: u64 = enc.len() + ct.len()
     let total: u64 = (payload_len + AKS_GRANT_CHUNK_DATA - 1u64) / AKS_GRANT_CHUNK_DATA

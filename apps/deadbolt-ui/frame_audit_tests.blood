@@ -18,7 +18,7 @@ priv fn duit_dialog_id() -> ui.Id {
     ui.key("root").child("modal_bg").child("mm").child("modal_card")
 }
 
-priv fn duit_card(w: ui.slab.Window<Msg>, i: u64, tag: str, palette: DuiPalette) -> u64 needs { std.sys.Stdio } {
+priv fn duit_card(w: ui.Scene<Msg>, i: u64, tag: str, palette: DuiPalette) -> u64 needs { std.sys.Stdio } {
     let d = w.slab.v.decl
     let shown = w.slab.shown
     let r = shown.presented[i]
@@ -58,7 +58,7 @@ priv fn duit_card(w: ui.slab.Window<Msg>, i: u64, tag: str, palette: DuiPalette)
 
 /// Only a scroll container may lay out children past its vertical
 /// bounds. Outside that viewport a row has neither pixels nor a hit area.
-priv fn duit_scroll_parent(w: ui.slab.Window<Msg>, i: u64) -> Option<ui.Rect> {
+priv fn duit_scroll_parent(w: ui.Scene<Msg>, i: u64) -> Option<ui.Rect> {
     let d = w.slab.v.decl
     let p = d.parent[i]
     while p != ui.NO_NODE {
@@ -69,7 +69,7 @@ priv fn duit_scroll_parent(w: ui.slab.Window<Msg>, i: u64) -> Option<ui.Rect> {
     .None
 }
 
-priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palette: DuiPalette,
+priv fn duit_geometry(w: ui.Scene<Msg>, viewport: ui.Rect, tag: str, palette: DuiPalette,
     mut targets: Vec<ui.AuditItem>, mut item_pane: Vec<i32>) -> u64 needs { std.sys.Stdio } {
     let d = w.slab.v.decl
     let shown = w.slab.shown
@@ -95,7 +95,7 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
             assert r == ui.Rect.new(left, top, viewport.w - left - 8.0, viewport.h - top - 8.0)
             assert st.fill_color == .Some(palette.detail) && st.border_color == .Some(palette.edge)
             assert st.radius == 10.0 && st.border_w == 1.0 && st.clip_children
-            assert st.pad == ui.slab.Insets.all(1.0)
+            assert st.pad == ui.Insets.all(1.0)
             canvases += 1
         }
         if d.id[i] == duit_dialog_id() || d.id[i] == root.child("notice").child("row").child("toast")
@@ -105,14 +105,14 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
         if !(d.kind[i] is .Text | .Button) { continue }
         let clip = shown.clip[i]
         let sc = duit_scroll_parent(w, i)
-        let visible = ui.slab.clip_to(clip, r)
+        let visible = ui.engine.clip_to(clip, r)
         let clipped = false
         if sc is .Some(bounds) {
-            clipped = ui.slab.is_no_clip(clip) || (visible.w > 0.0 && visible.h > 0.0
+            clipped = ui.engine.is_no_clip(clip) || (visible.w > 0.0 && visible.h > 0.0
                 && (!duit_inside(visible, bounds) || !duit_inside(visible, viewport)))
                 || r.x < bounds.x - 0.5 || r.right() > bounds.right() + 0.5
         } else {
-            clipped = !duit_inside(r, viewport) || (!ui.slab.is_no_clip(clip) && !duit_inside(r, clip))
+            clipped = !duit_inside(r, viewport) || (!ui.engine.is_no_clip(clip) && !duit_inside(r, clip))
         }
         if clipped {
             std.sys.Stdio.eprintln("$tag node $i clipped: ${duit_bounds(r)} in ${duit_bounds(clip)}")
@@ -121,7 +121,7 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
         if d.kind[i] is .Button {
             let selected = false
             for mark in d.marks {
-                if mark.node.to_u64() == i && (mark.flags & ui.slab.SELECTED) != 0 { selected = true }
+                if mark.node.to_u64() == i && (mark.flags & ui.SELECTED) != 0 { selected = true }
             }
             assert r.w > 0.0 && r.h > 0.0
             let layer: u8 = if !st.overlay { 0 } else if d.id[i] == backdrop { 1 } else { 2 }
@@ -136,12 +136,12 @@ priv fn duit_geometry(w: ui.slab.Window<Msg>, viewport: ui.Rect, tag: str, palet
     issues
 }
 
-priv fn duit_audit_config(w: ui.slab.Window<Msg>) -> ui.AuditConfig {
+priv fn duit_audit_config(w: ui.Scene<Msg>) -> ui.AuditConfig {
     let viewport = ui.Rect.new(0.0, 0.0, w.slab.v.vw, w.slab.v.vh)
     ui.AuditConfig { viewport, check_all_text_runs: true }
 }
 
-priv fn duit_audit_panes(w: ui.slab.Window<Msg>) -> Vec<ui.AuditPane> {
+priv fn duit_audit_panes(w: ui.Scene<Msg>) -> Vec<ui.AuditPane> {
     let panes: Vec<ui.AuditPane> = []
     if w.slab.shown.find(dui_list_id()) is .Some(i) {
         let r = w.slab.shown.presented[i]
@@ -150,7 +150,7 @@ priv fn duit_audit_panes(w: ui.slab.Window<Msg>) -> Vec<ui.AuditPane> {
     panes
 }
 
-priv fn duit_advances(w: ui.slab.Window<Msg>, sh: ui.WindowShell, viewport: ui.Rect)
+priv fn duit_advances(w: ui.Scene<Msg>, sh: ui.Window, viewport: ui.Rect)
     -> Vec<f32> needs { ui.WindowHost } {
     let fb = sh.core.fb
     let bytes = if fb.text.len() > 0 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
@@ -164,18 +164,18 @@ priv fn duit_advances(w: ui.slab.Window<Msg>, sh: ui.WindowShell, viewport: ui.R
         let rect = ui.Rect.new(base.x + shift[0], base.y + shift[1], base.w, base.h)
         // The auditor resolves per-run clips (including indexed rounded
         // clips) and checks every visible pixel against this viewport.
-        assert duit_inside(rect, viewport) || !ui.slab.is_no_clip(duit_rect(run.clip))
-            || (run.align & ui.RUN_CLIP_INDEX) != 0
+        assert duit_inside(rect, viewport) || !ui.engine.is_no_clip(duit_rect(run.clip))
+            || (run.align & ui.engine.RUN_CLIP_INDEX) != 0
         let size = run.size_milli.to_f32() / 16.0
         let width = if end == start { 0.0f32 }
             else if sh.is_open() { sh.measure_bytes(bytes[start..end], size, run.face, bytes[0..0]) }
             else {
-                let font = ui.slab.Font.sized(size, run.face)
-                let text = ui.slab.OutlineText {}
+                let font = ui.Font.sized(size, run.face)
+                let text = ui.OutlineText {}
                 if fb.text.len() > 0 {
-                    ui.slab.TextSystem.line(text, font, fb.text, run.byte_off, run.byte_len).w
+                    ui.engine.TextSystem.line(text, font, fb.text, run.byte_off, run.byte_len).w
                 } else {
-                    ui.slab.TextSystem.line(text, font, w.slab.v.decl.bytes, run.byte_off, run.byte_len).w
+                    ui.engine.TextSystem.line(text, font, w.slab.v.decl.bytes, run.byte_off, run.byte_len).w
                 }
             }
         assert width > 0.0 || end == start
@@ -185,7 +185,7 @@ priv fn duit_advances(w: ui.slab.Window<Msg>, sh: ui.WindowShell, viewport: ui.R
     advances
 }
 
-priv fn duit_audit_frame(w: ui.slab.Window<Msg>, sh: ui.WindowShell, tag: str)
+priv fn duit_audit_frame(w: ui.Scene<Msg>, sh: ui.Window, tag: str)
     -> u64 needs { ui.WindowHost, std.sys.Stdio } {
     let cfg = duit_audit_config(w)
     let panes = duit_audit_panes(w)
@@ -206,12 +206,12 @@ priv fn duit_screen(name: str) -> AppState {
     let app = dui_demo_state()
     if name == "locked" { return app }
     if name == "locked_enabled" {
-        let _ = ui.slab.App.on(mut app, Msg.PwChanged { change: duit_commit_change("sample") })
+        dui_on(mut app, Msg.PwChanged { change: duit_commit_change("sample") })
         return app
     }
     if name == "welcome_create" || name == "welcome_join" || name == "join_error" || name == "joining" {
         let empty = dui_empty_state()
-        let _ = ui.slab.App.on(mut empty, Msg.OpenModal { modal: if name == "welcome_create" { .CreateVault } else { .JoinDevice } })
+        dui_on(mut empty, Msg.OpenModal { modal: if name == "welcome_create" { .CreateVault } else { .JoinDevice } })
         if name == "join_error" { empty.modal_error = "Check the pairing details and use an IP address and port." }
         if name == "joining" { dui_start_job(mut empty, .Join, "Joining device…") }
         return empty
@@ -234,29 +234,29 @@ priv fn duit_screen(name: str) -> AppState {
         assert app.detail is .Some(d) && d.fields[3].code.display == "279 037"
     }
     if name == "recovery" || name == "recovery_copied" {
-        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .CreateVault })
+        dui_on(mut app, Msg.OpenModal { modal: .CreateVault })
         duit_fill(mut app, .Password, "sample")
         duit_fill(mut app, .Confirm, "sample")
-        let _ = ui.slab.App.on(mut app, Msg.CreateVault)
+        dui_on(mut app, Msg.CreateVault)
         assert app.modal == .Recovery && app.form.words.len() == 24
         if name == "recovery_copied" {
-            let _ = ui.slab.App.on(mut app, Msg.CopyRecovery)
-            let _ = ui.slab.App.on(mut app, Msg.SavedRecovery)
+            dui_on(mut app, Msg.CopyRecovery)
+            dui_on(mut app, Msg.SavedRecovery)
         }
     }
     if name == "export" || name == "export_csv" || name == "backup_preview" {
         app.section = .Settings
         if name == "backup_preview" {
             app.is_demo = false
-            let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Import })
+            dui_on(mut app, Msg.OpenModal { modal: .Import })
             app.incoming.path.set("/exports/personal.dbbk")
             app.incoming.backup = true
             app.incoming.preview = "Encrypted Deadbolt backup"
             duit_fill(mut app, .Password, "sample")
         } else {
-            let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Export })
+            dui_on(mut app, Msg.OpenModal { modal: .Export })
             assert app.modal == .Export
-            if name == "export_csv" { let _ = ui.slab.App.on(mut app, Msg.ExportMode { csv: true }) }
+            if name == "export_csv" { dui_on(mut app, Msg.ExportMode { csv: true }) }
         }
     }
     if name == "extra_fields" {
@@ -289,14 +289,14 @@ priv fn duit_screen(name: str) -> AppState {
         } else { app.watcher_failed = name == "touch_settings" }
     }
     if name == "health_exposed" {
-        let _ = ui.slab.App.on(mut app, Msg.SelectSection { section: .Health })
+        dui_on(mut app, Msg.SelectSection { section: .Health })
         dui_apply_breaches(mut app, [deadbolt.LaBreachHit { item_id: "fly.io", title: "fly.io", count: 12 }])
         app.status_toast = ""
     }
     if name == "online_send" || name == "upload_done" || name == "send_error" {
         app.is_demo = false
         app.settings.relay_url = "wss://relay.example.org/relay"
-        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Send })
+        dui_on(mut app, Msg.OpenModal { modal: .Send })
         assert !app.send.offline_only
         if name == "upload_done" {
             let link = db_sync.snd_encode_link("https://relay.example.org", [0u8; 16], [0u8; 32])
@@ -304,20 +304,20 @@ priv fn duit_screen(name: str) -> AppState {
         }
         if name == "send_error" { app.modal_error = "Set a relay URL in Settings or use an offline link." }
     }
-    if name == "revealed" { let _ = ui.slab.App.on(mut app, Msg.ToggleFieldReveal { idx: 1 }) }
+    if name == "revealed" { dui_on(mut app, Msg.ToggleFieldReveal { idx: 1 }) }
     if name == "copied" {
         dui_copy_field(mut app, 1, false)
         duit_publish(mut app, DUI_SECOND_NS)
     }
-    if name == "delete-confirm" { let _ = ui.slab.App.on(mut app, Msg.AskDelete) }
+    if name == "delete-confirm" { dui_on(mut app, Msg.AskDelete) }
     if name == "empty" { app.items = []; app.details = []; app.detail = .None }
     if name == "devices" || name == "modal_add_device" { app.section = .Devices }
     if name == "activity" || name == "activity_pending" || name == "modal_approval" { app.section = .Activity }
     if name == "activity" { app.approval = .None }
     if name == "settings" || name == "settings_bottom" { app.section = .Settings }
-    if name == "health" { let _ = ui.slab.App.on(mut app, Msg.SelectSection { section: .Health }) }
+    if name == "health" { dui_on(mut app, Msg.SelectSection { section: .Health }) }
     if name == "send" || name == "send_ready" || name == "send_hidden" {
-        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Send })
+        dui_on(mut app, Msg.OpenModal { modal: .Send })
         if name == "send_ready" || name == "send_hidden" {
             app.send.hidden = name == "send_hidden"
             let link = db_sync.snd_encode_link("https://deadbolt.pw", [0u8; 16], [0u8; 32])
@@ -329,7 +329,7 @@ priv fn duit_screen(name: str) -> AppState {
     if name == "welcome_import" || name == "import" || name == "import_preview" {
         if name == "welcome_import" { app = dui_empty_state() }
         if name == "import_preview" { app.is_demo = false }
-        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .Import })
+        dui_on(mut app, Msg.OpenModal { modal: .Import })
         if name == "import_preview" {
             app.incoming.path.set("/exports/1Password export.csv")
             app.incoming.preview = "Detected 1Password CSV: 29 items (1 skipped)"
@@ -354,7 +354,7 @@ priv fn duit_screen(name: str) -> AppState {
         dui_sync_selected_detail(mut app)
     }
     if name == "clipboard" { app.section = .Settings; app.picker = .Clear }
-    if name == "new_login" { let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .NewItem }) }
+    if name == "new_login" { dui_on(mut app, Msg.OpenModal { modal: .NewItem }) }
     if name == "card" {
         dui_queue_select_item(mut app, 6)
         app.focus_search = true
@@ -375,13 +375,13 @@ priv fn duit_screen(name: str) -> AppState {
             }
             assert app.trash_items.len() == 3
         }
-        let _ = ui.slab.App.on(mut app, Msg.SelectSection { section: .Trash })
+        dui_on(mut app, Msg.SelectSection { section: .Trash })
         dui_select_trash(mut app, 0)
         if name == "trash_erase" || name == "trash_all" { dui_arm_erase(mut app, name == "trash_all") }
         app.status_toast = ""
     }
     if name == "new_note" || name == "secure_note" {
-        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .NewItem })
+        dui_on(mut app, Msg.OpenModal { modal: .NewItem })
         dui_type_choice(mut app, 4)
         app.new_title.set("Alarm codes")
         dui_draft_notes_changed(mut app, duit_commit_change("Sample secure note text."))
@@ -392,12 +392,12 @@ priv fn duit_screen(name: str) -> AppState {
     }
     if name == "real_edit" { app.is_demo = false; dui_open_edit_item(mut app) }
     if name == "otp_error" || name == "signin" || name == "type_picker" {
-        let _ = ui.slab.App.on(mut app, Msg.OpenModal { modal: .NewItem })
+        dui_on(mut app, Msg.OpenModal { modal: .NewItem })
         if name == "type_picker" { app.picker = .Type }
         if name == "signin" { app.picker = .SignIn }
         if name == "otp_error" {
             app.new_title.set("Example")
-            let _ = ui.slab.App.on(mut app, Msg.NewOtpChanged { change: duit_commit_change("invalid!!!") })
+            dui_on(mut app, Msg.NewOtpChanged { change: duit_commit_change("invalid!!!") })
             dui_save_new_item(mut app)
             assert app.modal_error.len() != 0
         }
@@ -417,13 +417,13 @@ priv fn duit_screen(name: str) -> AppState {
     app
 }
 
-priv fn duit_resize_ready(w: ui.slab.Window<Msg>) {
+priv fn duit_resize_ready(w: ui.Scene<Msg>) {
     assert !w.slab.v.reads_viewport && w.auto_confirm
         && w.slab.v.decl.surfaces.len() == 0 && w.slab.shown.surfaces.len() == 0
     assert w.slab.v.decl.len() > 0 && !(w.pending is .Rebuild(_)) && !w.needs_routes_step()
 }
 
-priv fn duit_resize_geometry(w: ui.slab.Window<Msg>, name: str) {
+priv fn duit_resize_geometry(w: ui.Scene<Msg>, name: str) {
     let shown = w.slab.shown
     let main = ui.key("root").child("shell").child("main")
     if name == "vault" || name == "vault_menu" {
@@ -460,9 +460,9 @@ test "duit_live_resize_all_screens_reuse_the_presented_declaration" {
     provide { ui.WindowHost } {
         for name in ["vault", "vault_menu", "devices", "activity", "health", "recently_deleted",
             "settings", "locked", "new_login", "welcome_create", "export", "send", "clipboard", "type_picker"] {
-            let w = ui.slab.Window.open<Msg>(2048, 820.0, 540.0)
+            let w = ui.Scene.open<Msg>(2048, 820.0, 540.0)
             let app = duit_screen(name)
-            let sh = ui.WindowShell.headless(.Dark)
+            let sh = ui.Window.headless(.Dark)
             dui_present_frames(mut w, mut app, mut sh)
             duit_resize_ready(w)
             duit_resize_geometry(w, name)
@@ -478,8 +478,8 @@ test "duit_live_resize_tall_vault_menu_keeps_actions_in_view" {
     provide { ui.WindowHost } {
         let app = duit_screen("vault_menu")
         for i in 1..48u64 { app.vaults.push(VaultSummary { name: "Vault $i", path: "", in_registry: true }) }
-        let w = ui.slab.Window.open<Msg>(2048, 1440.0, 900.0)
-        let sh = ui.WindowShell.headless(.Dark)
+        let w = ui.Scene.open<Msg>(2048, 1440.0, 900.0)
+        let sh = ui.Window.headless(.Dark)
         let key = ui.key("root").child("vault_menu_bg").child("anchor").child("vault_menu")
         for size in [(1440.0f32, 900.0f32), (760.0f32, 480.0f32)] {
             let (width, height) = size
@@ -517,9 +517,9 @@ priv fn duit_shot_name(name: str, light: bool) -> str {
     ""
 }
 
-priv fn duit_retina(mut sh: ui.WindowShell, width: u64, height: u64, name: str, dir: str)
+priv fn duit_retina(mut sh: ui.Window, width: u64, height: u64, name: str, dir: str)
     -> u64 needs { ui.WindowHost, std.sys.Stdio } {
-    let w = ui.slab.Window.open<Msg>(2048, width.to_f32(), height.to_f32())
+    let w = ui.Scene.open<Msg>(2048, width.to_f32(), height.to_f32())
     w.prefer(.Instant)
     let app = duit_screen(name)
     let light = sh.core.theme is .Light
@@ -585,7 +585,7 @@ test "duit_retina_coretext_screens_and_viewports" {
         for light in [false, true] {
             for size in [(820u64, 540u64), (1080u64, 720u64), (1440u64, 900u64), (760u64, 480u64)] {
                 let (width, height) = size
-                let sh = ui.WindowShell.open(width, height, "Deadbolt", dui_theme(light), .Headless { scale: .Retina2x })
+                let sh = ui.Window.open(width.to_f32(), height.to_f32(), "Deadbolt", dui_theme(light), .Headless { scale: .Retina2x })
                 if !sh.is_open() {
                     std.sys.Stdio.eprintln("GPU unavailable: offscreen ${width}x$height")
                     continue
@@ -622,7 +622,7 @@ test "duit_retina_coretext_screens_and_viewports" {
 /// Real HostEvents, deterministic time and the same draft/focus handoff as
 /// the desktop loop. Hit points come from the last presented geometry.
 priv struct DuitSim {
-    w: ui.slab.Window<Msg>, app: AppState, sh: ui.WindowShell,
+    w: ui.Scene<Msg>, app: AppState, sh: ui.Window,
     ns: u64 = 1_000_000_000, steps: u64 = 0,
 }
 
@@ -645,31 +645,31 @@ priv fn duit_frame(mut t: DuitSim) {
     loop {
         dui_prepare_frame(mut t.w, mut t.app)
         if !t.w.wants_frame() { return }
-        let k = t.w.step(t.app, mut t.sh, ui.slab.OutlineText {})
+        let k = t.w.step(t.app, mut t.sh, ui.OutlineText {})
         if k is .Idle || !dui_after_layout(mut t.w, mut t.app) { return }
     }
 }
 
 priv fn duit_route(mut t: DuitSim, kind: u32, a: i32, b: i32, cmd: bool) needs { ui.WindowHost } {
     t.ns += 8_333_333
-    let ev = ui.HostEvent { kind, mods: ui.mac_mod_bits(ui.slab.Mods { cmd }), a, b, t_ns: t.ns }
+    let ev = ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(ui.Mods { cmd }), a, b, t_ns: t.ns }
     assert dui_route_event(t.sh, ev, mut t.w, mut t.app)
     duit_frame(mut t)
 }
 
 priv fn duit_settle(mut t: DuitSim) needs { ui.WindowHost } {
     t.ns += 2_000_000_000
-    duit_route(mut t, ui.EV_TICK, 0, 0, false)
+    duit_route(mut t, ui.engine.EV_TICK, 0, 0, false)
     assert !t.w.wants_frame()
 }
 
 priv fn duit_key(mut t: DuitSim, code: i32, cmd: bool) needs { ui.WindowHost } {
-    duit_route(mut t, ui.EV_KEY, code, 0, cmd)
+    duit_route(mut t, ui.engine.EV_KEY, code, 0, cmd)
     t.steps += 1
 }
 
 priv fn duit_type(mut t: DuitSim, ch: i32) needs { ui.WindowHost } {
-    duit_route(mut t, ui.EV_TEXT, 0, ch, false)
+    duit_route(mut t, ui.engine.EV_TEXT, 0, ch, false)
     t.steps += 1
 }
 
@@ -680,18 +680,18 @@ priv fn duit_hit(mut t: DuitSim, id: ui.Id) needs { ui.WindowHost } {
     if duit_scroll_parent(t.w, i) is .Some(view) && !duit_inside(r, view) {
         let x = ((view.x + view.w * 0.5) * 16.0).to_i32()
         let y = ((view.y + view.h * 0.5) * 16.0).to_i32()
-        duit_route(mut t, ui.EV_MOVE, x, y, false)
+        duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
         let dy = r.y + r.h * 0.5 - view.y - view.h * 0.5
-        duit_route(mut t, ui.EV_SCROLL, 0, (dy * 16.0).to_i32(), false)
+        duit_route(mut t, ui.engine.EV_SCROLL, 0, (dy * 16.0).to_i32(), false)
         let .Some(at) = t.w.slab.shown.find(id) else { assert false; return }
         r = t.w.slab.shown.presented[at]
         assert duit_inside(r, view)
     }
     let x = ((r.x + r.w * 0.5) * 16.0).to_i32()
     let y = ((r.y + r.h * 0.5) * 16.0).to_i32()
-    duit_route(mut t, ui.EV_MOVE, x, y, false)
-    duit_route(mut t, ui.EV_DOWN, x, y, false)
-    duit_route(mut t, ui.EV_UP, x, y, false)
+    duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
+    duit_route(mut t, ui.engine.EV_DOWN, x, y, false)
+    duit_route(mut t, ui.engine.EV_UP, x, y, false)
     t.steps += 1
 }
 
@@ -703,22 +703,22 @@ priv fn duit_warm(mut t: DuitSim) {
     assert std.perf.heap_allocs() == before
     assert !t.w.wants_frame()
     t.w.pending = .Paint
-    assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Paint
+    assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Paint
     assert std.perf.heap_allocs() == before && !t.w.wants_frame()
 }
 
 test "duit_long_username_and_url_warm_frames" {
     let t = DuitSim {
-        w: ui.slab.Window.open<Msg>(2048, 1080.0, 720.0),
-        app: duit_screen("modal_edit_item"), sh: ui.WindowShell.headless(.Dark),
+        w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+        app: duit_screen("modal_edit_item"), sh: ui.Window.headless(.Dark),
     }
     t.w.prefer(.Instant)
     duit_warm(mut t)
     let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
     let user = duit_replace_change(t.app.new_user.value.len(), uri)
     let url = duit_replace_change(t.app.new_url.value.len(), uri)
-    ui.slab.dispatch(mut t.w, mut t.app, .NewUserChanged { change: move user })
-    ui.slab.dispatch(mut t.w, mut t.app, .NewUrlChanged { change: move url })
+    ui.dispatch(mut t.w, mut t.app, .NewUserChanged { change: move user })
+    ui.dispatch(mut t.w, mut t.app, .NewUrlChanged { change: move url })
     assert t.app.user_mask.value.len() == uri.len() * 3 && t.app.url_mask.value.len() == uri.len() * 3
     duit_warm(mut t)
 }
@@ -735,8 +735,8 @@ priv fn duit_assert_selected(t: DuitSim, idx: u64) {
 test "duit_host_events_unlock_to_approval_and_lock" {
     provide { ui.WindowHost } {
         let t = DuitSim {
-            w: ui.slab.Window.open<Msg>(2048, 1080.0, 720.0),
-            app: dui_demo_state(), sh: ui.WindowShell.headless(.Dark),
+            w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+            app: dui_demo_state(), sh: ui.Window.headless(.Dark),
         }
         let root = ui.key("root")
         let sidebar = root.child("shell").child("sidebar")
@@ -850,8 +850,8 @@ test "duit_host_events_unlock_to_approval_and_lock" {
 test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
     provide { ui.WindowHost } {
         let t = DuitSim {
-            w: ui.slab.Window.open<Msg>(2048, 820.0, 540.0),
-            app: dui_demo_state(), sh: ui.WindowShell.headless(.Dark),
+            w: ui.Scene.open<Msg>(2048, 820.0, 540.0),
+            app: dui_demo_state(), sh: ui.Window.headless(.Dark),
         }
         t.app.locked = false
         t.app.vaults[0].name = "A vault with a long display name"
@@ -869,14 +869,14 @@ test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
         // The native resize callback can double the window height without
         // rerunning draw. A real row still covers the new bottom edge.
         t.w.input(mut t.app, .Resize { width: 820.0, height: 1080.0 })
-        assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Relayout
+        assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Relayout
         let .Some(view) = t.w.slab.shown.find(dui_list_id()) else { assert false; return }
         let .Some(last) = t.w.slab.shown.find(dui_list_id().index(20)) else { assert false; return }
         let bottom = t.w.slab.shown.presented[view].bottom()
         let row_at_edge = t.w.slab.shown.presented[last]
         assert row_at_edge.y < bottom && row_at_edge.bottom() >= bottom
         t.w.input(mut t.app, .Resize { width: 820.0, height: 540.0 })
-        assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Relayout
+        assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Relayout
         for row in 2..12u64 {
             duit_key(mut t, 63233, false)
             duit_assert_selected(t, row)
@@ -896,7 +896,7 @@ test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
         // On return from a live drag, a previous bottom offset can be
         // beyond the new range. The last row should still meet the fade.
         t.w.input(mut t.app, .Resize { width: 1440.0, height: 900.0 })
-        assert t.w.step(t.app, mut t.sh, ui.slab.OutlineText {}) is .Relayout
+        assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Relayout
         duit_frame(mut t)
         let .Some(tall) = t.w.slab.shown.find(dui_list_id()) else { assert false; return }
         let .Some(tail) = t.w.slab.shown.find(dui_list_id().index(4095)) else { assert false; return }

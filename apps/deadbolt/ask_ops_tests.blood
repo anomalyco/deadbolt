@@ -143,7 +143,6 @@ test "ao_ask_input_and_vault_error_paths" {
         std.r#test.StepClockTapeMem,
         std.r#test.StepClock,
         std.sys.Random = ao_test_DetRandom,
-        std.sys.SystemSleep,
         std.sys.SystemNet,
     } {
         assert try {
@@ -178,7 +177,6 @@ test "ao_approve_listen_and_usage_errors" {
         std.r#test.StepClockTapeMem,
         std.r#test.StepClock,
         std.sys.Random = ao_test_DetRandom,
-        std.sys.SystemSleep,
         std.sys.SystemNet,
     } {
         assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, Option.None, 10u64)?; false }

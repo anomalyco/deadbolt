@@ -193,11 +193,11 @@ fn dui_paint(d: DuiDrawing, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     c
 }
 
-fn dui_glyph(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui_tokens.Ink) {
+fn dui_glyph(p: DuiPalette, mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui_tokens.Ink) {
     dui_symbol(mut v, key, glyph, size, dui_ink(p, ink))
 }
 
-fn dui_symbol(mut v: ui.slab.View<Msg>, key: str, glyph: DuiGlyph, size: f32, color: ui.Color) {
+fn dui_symbol(mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, color: ui.Color) {
     let device = glyph is .Laptop | .Phone | .Browser
     let scale = size / if device { 24.0 } else { 16.0 }
     let weight: f32 = match glyph {
@@ -210,6 +210,7 @@ fn dui_symbol(mut v: ui.slab.View<Msg>, key: str, glyph: DuiGlyph, size: f32, co
         _ => 1.2
     }
     let stroke = ui.canvas.StrokeStyle { ink: color, width: weight * scale, caps: ui.CAP_ROUND }
-    v.canvas(key, ui.slab.Size { w: size, h: size }, DuiDrawing { glyph, scale, stroke }, dui_paint)
+    let draw = DuiDrawing { glyph, scale, stroke }
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { c = dui_paint(draw, mut c) })
     v.decorative()
 }
