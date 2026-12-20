@@ -506,10 +506,12 @@ pub fn rc_recover_headless(
         )?
         let new_head = dv_bump_head_epoch(prev_head, new_eid, new_dev_id, new_ed_seed)?
 
+        let hs = dv_stage_handoff(sh, hist_keys[k_prev - 1u64].1, latest_eid, new_eid, child_bytes.view_of())?
         let put_hash = try {
             db_store.store_put_object(sh, child_bytes.view_of())?
         } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
+        dv_save_handoff_store(sh, hs)?
         // Commit bootstrap.dbv before head so a crash between writes still unlocks
         // via parent-epoch fallback instead of stranding the vault on the old bootstrap.
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?

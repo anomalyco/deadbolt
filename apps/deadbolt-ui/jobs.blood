@@ -204,6 +204,7 @@ fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
         }
     }
     if reply.error.len() > 0 {
+        if job == .Breaches { s.health_error = reply.error.clone() }
         if s.modal != .None { s.modal_error = move reply.error }
         else { dui_explain(mut s, reply.error) }
         return

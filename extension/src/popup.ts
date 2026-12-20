@@ -52,11 +52,18 @@ function stopTotp(): void {
   renderTotp(null, null);
 }
 
+const clearForm = (): void => {
+  for (const id of ["item-id", "item-title", "item-username", "item-password", "item-url", "item-tags", "item-notes"]) {
+    setVal(id, "");
+  }
+};
+
 const clearDetail = (): void => {
   detailGen += 1;
   activeDetail = null;
   passwordVisible = false;
   stopTotp();
+  clearForm();
 };
 
 async function refreshTotp(uri: string, gen: number): Promise<void> {
@@ -266,7 +273,7 @@ function wireEvents(): void {
     searchTimer = window.setTimeout(() => void refreshItems(), 180);
   });
   el("btn-new-item").addEventListener("click", () => openForm());
-  el("btn-form-cancel").addEventListener("click", () => showItemsView("list"));
+  el("btn-form-cancel").addEventListener("click", () => { clearForm(); showItemsView("list"); });
   el("btn-detail-back").addEventListener("click", () => {
     clearDetail();
     showItemsView("list");
@@ -308,6 +315,7 @@ function wireEvents(): void {
     const res = id ? await send({ type: "edit", id, ...common }) : await send({ type: "add", ...common });
     if (!res.ok) return showToast(res.error ?? "Save failed", true);
     setVal("item-password", "");
+    clearForm();
     showToast(id ? "Item updated" : "Item added");
     showItemsView("list");
     await refreshItems();

@@ -194,7 +194,7 @@ export type PopupRequest =
   | { type: "relay_connect" }
   | { type: "relay_disconnect" }
   | { type: "export_blob" }
-  | { type: "import_blob"; stateBlob: string; vaultName?: string; password?: string; secretKey?: string }
+  | { type: "import_blob"; stateBlob: string; vaultName?: string; password?: string; secretKey?: string; allowRollback?: boolean }
   | { type: "reset_vault" };
 
 export interface ControllerDeps {

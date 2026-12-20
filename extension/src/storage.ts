@@ -32,6 +32,8 @@ export interface PersistedState {
   relayUrl: string;
   pairedDevices: PairedDevice[];
   activity: ActivityEntry[];
+  lastVaultId: string | null;
+  lastMaxUpdatedAt: number;
 }
 
 export interface KvBackend {
@@ -46,6 +48,8 @@ const KEY_VAULT_NAME = "vault_name";
 const KEY_RELAY_URL = "relay_url";
 const KEY_DEVICES = "paired_devices";
 const KEY_ACTIVITY = "activity";
+const KEY_LAST_VAULT_ID = "last_vault_id";
+const KEY_LAST_MAX_UPDATED_AT = "last_max_updated_at";
 const ALL_KEYS = [
   KEY_STATE_BLOB,
   KEY_PENDING_IMPORT,
@@ -53,6 +57,8 @@ const ALL_KEYS = [
   KEY_RELAY_URL,
   KEY_DEVICES,
   KEY_ACTIVITY,
+  KEY_LAST_VAULT_ID,
+  KEY_LAST_MAX_UPDATED_AT,
 ];
 const MAX_ACTIVITY = 100;
 
@@ -124,11 +130,18 @@ export class VaultStorage {
         ? (raw[KEY_DEVICES] as PairedDevice[])
         : [],
       activity: Array.isArray(raw[KEY_ACTIVITY]) ? (raw[KEY_ACTIVITY] as ActivityEntry[]) : [],
+      lastVaultId: typeof raw[KEY_LAST_VAULT_ID] === "string" ? raw[KEY_LAST_VAULT_ID] : null,
+      lastMaxUpdatedAt: typeof raw[KEY_LAST_MAX_UPDATED_AT] === "number" && Number.isFinite(raw[KEY_LAST_MAX_UPDATED_AT])
+        ? raw[KEY_LAST_MAX_UPDATED_AT] : 0,
     };
   }
 
   async setBlob(stateBlob: string): Promise<void> {
     await this.kv.set({ [KEY_STATE_BLOB]: stateBlob });
+  }
+
+  async setWatermark(vaultId: string, maxUpdatedAt: number): Promise<void> {
+    await this.kv.set({ [KEY_LAST_VAULT_ID]: vaultId, [KEY_LAST_MAX_UPDATED_AT]: maxUpdatedAt });
   }
 
   async setPendingImport(pending: PendingImport | null): Promise<void> {

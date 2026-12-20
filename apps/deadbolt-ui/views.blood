@@ -60,7 +60,11 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("mark_gap", .Fill, .Fixed(10.0))
     dui_center(p, mut v, "wordmark", "Deadbolt", 33.0, 28.0, DUI_WORDMARK, .Title)
     v.spacer("title_gap", .Fill, .Fixed(4.0))
-    dui_center(p, mut v, "about", s.lock_subtitle, 20.0, 13.0, DUI_TEXT, .Quiet)
+    if !s.load_failed && s.vaults.len() > 1 {
+        dui_btn(p, s, mut v, "about", s.lock_subtitle, .Fill, 20.0, .Quiet, .ToggleVaultMenu)
+    } else {
+        dui_center(p, mut v, "about", s.lock_subtitle, 20.0, 13.0, DUI_TEXT, .Quiet)
+    }
     v.spacer("field_gap", .Fill, .Fixed(24.0))
     let inputs = v.col("inputs", .Fill, .Hug, 10.0)
     if !s.load_failed {
@@ -132,6 +136,7 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move page)
     v.end(move lock)
     if s.modal != .None { dui_draw_modal(p, s, mut v) }
+    else if !welcome && s.vault_menu_open { dui_draw_vault_menu(p, s, mut v) }
     else if !welcome && s.status_toast.len() > 0 { dui_notice(p, s, mut v) }
     v.end(move root)
 }

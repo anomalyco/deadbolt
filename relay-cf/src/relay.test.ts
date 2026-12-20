@@ -196,20 +196,34 @@ function makeBlindState(db = new Database(":memory:")): {
   };
 }
 
-function makeR2(onPut?: () => void): { r2: R2BucketLike; objects: Map<string, Uint8Array>; deletes: string[] } {
+function makeR2(onPut?: () => void): {
+  r2: R2BucketLike;
+  objects: Map<string, Uint8Array>;
+  deletes: string[];
+  ranges: Array<{ key: string; offset: number; length: number } | { key: string; full: true }>;
+} {
   const objects = new Map<string, Uint8Array>();
   const deletes: string[] = [];
+  const ranges: Array<{ key: string; offset: number; length: number } | { key: string; full: true }> = [];
   return {
     objects,
     deletes,
+    ranges,
     r2: {
       async put(key, value) {
         objects.set(key, toBytes(value).slice());
         onPut?.();
       },
-      async get(key) {
+      async get(key, options) {
         const buf = objects.get(key);
         if (!buf) return null;
+        const r = options?.range;
+        if (r) {
+          ranges.push({ key, offset: r.offset, length: r.length });
+          const sub = buf.subarray(r.offset, r.offset + r.length).slice();
+          return { async arrayBuffer() { return sub.buffer; } };
+        }
+        ranges.push({ key, full: true });
         return { async arrayBuffer() { return buf.slice().buffer; } };
       },
       async delete(key) {
@@ -605,7 +619,7 @@ describe("BlindRouteDO", () => {
 
     // Multi-chunk > 64 KiB WITH BLIND_R2 survives hibernation and rolls back R2 on SQLite commit failure
     let failOnPut = true;
-    const { r2, objects, deletes } = makeR2(() => {
+    const { r2, objects, deletes, ranges } = makeR2(() => {
       if (failOnPut) { failOnPut = false; setFailNextTx(true); }
     });
     const envR2: BlindEnv = { BLIND_R2: r2, BLIND_QUOTA_BYTES: "200000" };
@@ -623,6 +637,17 @@ describe("BlindRouteDO", () => {
     expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 8n, bigH, 0, big.length, big.subarray(0, 35000))).type).toBe("CHUNK_ACK");
     expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 9n, bigH, 35000, big.length, big.subarray(35000))).type).toBe("ACK");
     expect(objects.size).toBe(1);
+
+    // FETCH on R2-offloaded blob uses byte-range get rather than reading the entire object.
+    ranges.length = 0;
+    await afterWake.webSocketMessage(ws, JSON.stringify({ type: "FETCH", hash: bigH, offset: 40000, len: 1234 }));
+    const fetched = ws.lastJson() as { type: string; offset: number; len: number; total_len: number; data: string };
+    expect(fetched.type).toBe("FETCH_RESP");
+    expect(fetched.offset).toBe(40000);
+    expect(fetched.len).toBe(1234);
+    expect(fetched.total_len).toBe(big.length);
+    expect(fetched.data).toBe(bytesToBase64(big.subarray(40000, 41234)));
+    expect(ranges).toEqual([{ key: `${ROUTE_HEX}/blobs/${bigH}`, offset: 40000, length: 1234 }]);
 
     // BlindRouteDO max connections (16) sends binary THROTTLE + Close 4029 without attachment
     for (let i = sockets.length; i < 16; i += 1) await openBlind(afterWake, sockets);

@@ -25,8 +25,7 @@ pub fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
         let o = src[i]
         let tags: Vec<str> = Vec.with_capacity<str>(o.tags.len())
         for t in o.tags {
-            if t.starts_with("#") { tags.push(t.clone()) }
-            else if t.len() > 0u64 { tags.push("#$t") }
+            if t.len() > 0u64 { tags.push("#$t") }
         }
         out.push(ItemRow {
             id: o.id_hex.clone(),

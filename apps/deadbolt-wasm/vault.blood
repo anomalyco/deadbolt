@@ -462,8 +462,11 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
     out.push(dbw_jstr(dbw_hex_encode(snap.device_id.bytes)))
     out.push(",\"items\":[")
     let emitted: u64 = 0u64
+    let max_ts: u64 = 0u64
     let i: u64 = 0u64
     while i < snap.items.len() {
+        if snap.items[i].updated_at > max_ts { max_ts = snap.items[i].updated_at }
+        if snap.items[i].deleted_at > max_ts { max_ts = snap.items[i].deleted_at }
         if !snap.items[i].deleted {
             if emitted > 0u64 { out.push(",") }
             out.push("{\"id\":")
@@ -483,7 +486,7 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
         }
         i += 1u64
     }
-    out.push("],\"unlock_key_hex\":")
+    out.push("],\"max_updated_at\":$max_ts,\"unlock_key_hex\":")
     out.push(dbw_jstr(dbw_hex_encode(k_unlock)))
     dbw_ok_json(out)
 }

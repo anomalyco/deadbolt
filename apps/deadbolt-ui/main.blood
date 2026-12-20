@@ -126,8 +126,8 @@ impl ui.slab.App<Msg> for AppState {
             .Escape | .CloseModal | .FormChanged { .. } | .RecoverVault => s.modal == .RecoverVault
             _ => false
         }
-        let lock_switch = s.locked && !welcome && s.load_failed && s.vaults.len() > 1
-            && s.modal == .None && msg is .PickVault { .. }
+        let lock_switch = s.locked && !welcome && s.vaults.len() > 1 && s.modal == .None
+            && (msg is .ToggleVaultMenu || (msg is .PickVault { .. } && (s.load_failed || s.vault_menu_open)))
         let setup = (welcome && match msg {
             .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault
             .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged { .. }
@@ -141,8 +141,9 @@ impl ui.slab.App<Msg> for AppState {
         // A single dispatch owns the form, selection and destination until I/O.
         for op in s.pending_ops {
             let exclusive = match op {
-                .SaveItem | .CreateVault | .RecoverVault | .OpenVault | .ResolveConflict | .Export | .Import(_) | .Trash { .. }
-                    | .Unlock { .. } | .CreateSend => true
+                .SaveItem | .CreateVault | .RecoverVault | .OpenVault | .ResolveConflict
+                    | .LoadConflicts { .. } | .PickVault { .. } | .RevokeDevice { .. }
+                    | .Export | .Import(_) | .Trash { .. } | .Unlock { .. } | .CreateSend => true
                 _ => false
             }
             if !priority && exclusive { return .None }

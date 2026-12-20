@@ -1484,12 +1484,26 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     });
     await Promise.resolve();
     failOnLog = true;
-    const grantFrame = new Uint8Array(20);
-    grantFrame[0] = TAG_CRED_GRANT;
-    grantFrame.set(hexToBytes(reqId), 1);
+    const mkGrantChunk = (idx: number, total: number, encLen: number, data: Uint8Array) => {
+      const f = new Uint8Array(23 + data.length);
+      f[0] = TAG_CRED_GRANT;
+      f.set(hexToBytes(reqId), 1);
+      const dv = new DataView(f.buffer);
+      dv.setUint16(17, idx, true);
+      dv.setUint16(19, total, true);
+      dv.setUint16(21, encLen, true);
+      f.set(data, 23);
+      return f;
+    };
+    const grantPayload = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
     await coord.handleForward({
       routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
-      inner: grantFrame, rawLen: 61,
+      inner: mkGrantChunk(1, 2, 2, grantPayload.subarray(2)), rawLen: 61,
+    });
+    expect(seenOpenCalls.length).toBe(0);
+    await coord.handleForward({
+      routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
+      inner: mkGrantChunk(0, 2, 2, grantPayload.subarray(0, 2)), rawLen: 61,
     });
     await expect(ap).rejects.toThrow("log boom");
     expect(seenOpenCalls[0]).toMatchObject({
@@ -1505,9 +1519,7 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       approverDeviceIdHex: "55".repeat(32), query: "q", reason: "r", peerIdHex: "00000002",
     });
     await Promise.resolve();
-    const denyFrame = new Uint8Array(20);
-    denyFrame[0] = TAG_CRED_DENY;
-    denyFrame.set(hexToBytes(reqId), 1);
+    const denyFrame = new Uint8Array([TAG_CRED_DENY, 2, 0, 0x11, 0x22, 0x33]);
     await coord.handleForward({
       routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
       inner: denyFrame, rawLen: 61,
@@ -1821,7 +1833,10 @@ describe("health_check, import_parse, send, and passkey ops via WASM", () => {
       },
     } as DeadboltWasm;
     const mem = new MemoryStorage();
-    const ctrl = new ExtensionController({ loadWasm: async () => spyWasm, storage: new VaultStorage(mem) });
+    let fakeNow = 1_750_000_000_000;
+    const ctrl = new ExtensionController({
+      loadWasm: async () => spyWasm, storage: new VaultStorage(mem), now: () => (fakeNow += 1000),
+    });
     const init = await ctrl.handle({ type: "init", password: "pw", fastKdf: true });
     expect(init.ok).toBe(true);
     expect("unlock_key_hex" in init).toBe(false);
@@ -1877,6 +1892,15 @@ describe("health_check, import_parse, send, and passkey ops via WASM", () => {
     };
     expect(findAndFillLogin(sameFormDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: true, filledPassword: true });
     expect(findAndFillLogin(crossFormDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: false, filledPassword: true });
+    // Snapshot import rejects an older snapshot of the same vault unless allowRollback is true.
+    const olderBlob = mem.snapshot().state_blob as string;
+    const added2 = await ctrl.handle({ type: "add", title: "Newer", username: "u2", passwordVal: "p2", url: "https://n.example", notes: "" });
+    expect(added2.ok).toBe(true);
+    const rb = await ctrl.handle({ type: "import_blob", stateBlob: olderBlob });
+    expect(rb.ok).toBe(false);
+    expect(String(rb.error)).toContain("rollback");
+    const rbOk = await ctrl.handle({ type: "import_blob", stateBlob: olderBlob, allowRollback: true });
+    expect(rbOk.ok).toBe(true);
     // list() and get() fail cleanly once lock() runs.
     await ctrl.handle({ type: "lock" });
     expect((await ctrl.handle({ type: "get", id: String(added.id) })).ok).toBe(false);

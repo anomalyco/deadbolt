@@ -107,13 +107,24 @@ priv fn enc_status_err(found: bool, msg: str) -> EncStatus {
     EncStatus { helper_found: found, biometry: false, secure_enclave: false, kind: "none", error: msg.clone() }
 }
 
+priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let Option.Some { value: raw_pin } = std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") else { return true }
+    let pin_hex: str = aks_trim_ws(raw_pin)
+    if pin_hex.len() == 0u64 { return true }
+    let Result.Ok { value: expected } = (try { hx_decode_32(pin_hex)? }) else { return false }
+    let Result.Ok { value: bytes } = (try { bt_read_file_bounded(path, 16u64 * 1024u64 * 1024u64)? }) else { return false }
+    db_crypto.ct_eq(db_crypto.sha256(bytes.view_of()), expected)
+}
+
 /// Locates `deadbolt-enclave` via an absolute `$DEADBOLT_ENCLAVE` override or relative to the
 /// resolved `self_path()` (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`).
 /// Never resolves a relative path from the current working directory.
+/// If `$DEADBOLT_ENCLAVE_SHA256` is set, rejects any helper whose SHA-256 differs.
 pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if std.sys.Env.var("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
         let p: str = aks_trim_ws(env_p)
-        if p.starts_with("/") && enc_is_file(p) { return Option.Some { value: p } }
+        if p.starts_with("/") && enc_is_file(p) && enc_verify_pin(p.clone()) { return Option.Some { value: p } }
+        return Option.None
     }
     let self_res: Result<str, std.sys.IoError> = try {
         Result.Ok { value: std.sys.Process.self_path()? }
@@ -130,10 +141,10 @@ pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
             let parent: str = hx_parent_dir(dir)
             if parent.starts_with("/") && parent.len() > 0u64 {
                 let helpers: str = hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
-                if enc_is_file(helpers) { return Option.Some { value: helpers } }
+                if enc_is_file(helpers) && enc_verify_pin(helpers.clone()) { return Option.Some { value: helpers } }
             }
             let sibling: str = hx_join_path(dir, "deadbolt-enclave")
-            if enc_is_file(sibling) { return Option.Some { value: sibling } }
+            if enc_is_file(sibling) && enc_verify_pin(sibling.clone()) { return Option.Some { value: sibling } }
         }
     }
     Option.None

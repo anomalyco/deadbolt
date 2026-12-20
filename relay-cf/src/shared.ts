@@ -69,7 +69,7 @@ export interface R2ObjectLike {
 
 export interface R2BucketLike {
   put(key: string, value: Uint8Array | ArrayBuffer): Promise<unknown>;
-  get(key: string): Promise<R2ObjectLike | null>;
+  get(key: string, options?: { range?: { offset: number; length: number } }): Promise<R2ObjectLike | null>;
   delete(key: string): Promise<void>;
 }
 

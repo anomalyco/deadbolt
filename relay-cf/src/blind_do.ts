@@ -431,22 +431,20 @@ export class BlindRouteDO {
     const offset = Number(offsetU64);
     const len = Number(lenU64);
 
-    const row = this.store.getBlobRow(hashHex);
-    if (!row) throw new BlindError("NotFound", "blob not found");
-    const totalLen = Number(row.size);
+    const meta = this.store.getBlobMeta(hashHex);
+    if (!meta) throw new BlindError("NotFound", "blob not found");
+    const totalLen = Number(meta.size);
     if (offset > totalLen) throw new BlindError("InvalidParam", "offset past end of blob");
 
-    const content = await this.store.readBlobBytes(row);
-    if (content.length !== totalLen) throw new BlindError("NotFound", "blob length mismatch");
-
     const take = Math.min(len, totalLen - offset);
+    const slice = await this.store.readBlobSlice(meta, offset, take);
     sendJson(ws, {
       type: "FETCH_RESP",
       hash: hashHex,
       offset,
       total_len: totalLen,
       len: take,
-      data: bytesToBase64(content.subarray(offset, offset + take)),
+      data: bytesToBase64(slice),
     });
   }
 

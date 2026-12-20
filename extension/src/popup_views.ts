@@ -306,8 +306,11 @@ export function renderActivity(status: ExtensionStatus): void {
 }
 
 export function renderSettings(status: ExtensionStatus): void {
-  el<HTMLInputElement>("set-vault-name").value = status.vaultName;
-  el<HTMLInputElement>("set-relay-url").value = status.relayUrl;
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const nameInput = el<HTMLInputElement>("set-vault-name");
+  const relayInput = el<HTMLInputElement>("set-relay-url");
+  if (active !== nameInput) nameInput.value = status.vaultName;
+  if (active !== relayInput) relayInput.value = status.relayUrl;
   el("btn-relay-toggle").textContent =
     status.relayStatus === "connected" || status.relayStatus === "connecting" ? "Disconnect" : "Connect";
 }

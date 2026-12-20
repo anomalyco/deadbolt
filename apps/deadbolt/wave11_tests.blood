@@ -311,6 +311,17 @@ test "w11_enclave_available_and_blob" {
         let st = enc_available()
         std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", ".build/deadbolt-enclave")
         assert enc_find_helper() is Option.None
+        bt_write_file_atomic_replace("/w11_helper", b"fake-helper-bin")?
+        let good_pin = hx_encode(db_crypto.sha256(b"fake-helper-bin"))
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", "/w11_helper")
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
+        assert enc_find_helper() is Option.None
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", "not-hex")
+        assert enc_find_helper() is Option.None
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", good_pin)
+        assert enc_find_helper() is Option.Some { .. }
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", "")
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", "")
         assert !st.helper_found
         assert !st.biometry
         assert !st.secure_enclave
@@ -378,5 +389,27 @@ test "w13_recover_headless_and_resolve_conflicts" {
         defer la_wipe(mut s2)
         let kept = la_get_item(s2, item_id)?
         assert kept.title == "KeepMe"
+        let rsh = vo_store_handle("/w13_v")?
+        let ho = dv_load_handoff_store(rsh)?
+        assert db_sync.ho_len(ho) >= 1u64
+        let r_a: [u8; 32] = [0x11u8; 32]
+        let r_b: [u8; 32] = [0x22u8; 32]
+        assert nn_route_allowed(false, [], r_a)
+        assert !nn_route_allowed(true, [], r_a)
+        assert !nn_route_allowed(true, [r_a], r_a)
+        assert nn_route_allowed(false, [r_a], r_a)
+        assert !nn_route_allowed(false, [r_a], r_b)
+        // Blind-node store rejects a tampered same-size object file on load.
+        let nsh = try { db_store.store_init("/w14_node")? } catch { e => fail hx_map_store_err(e) }
+        let orig_bytes = b"deadbolt-blind-blob-v1"
+        let bh = try { db_store.store_put_object(nsh, orig_bytes)? } catch { e => fail hx_map_store_err(e) }
+        let meta = nns_RouteMeta {
+            route_id: r_a, write_pk: r_a, admin_pin_pk: r_b, eviction_gen: 0u64,
+            blobs: [bh], fifo: [nns_BlobRef { hash: bh, size: orig_bytes.len() }], pins: [],
+        }
+        nns_save_routes(nsh.root, [meta])?
+        assert nns_load_routes(nsh)?.len() == 1u64
+        bt_write_file_atomic_replace(db_store.object_path(nsh.root, bh), b"DEADBOLT-blind-blob-v1")?
+        assert (try { nns_load_routes(nsh)? }) is Result.Err { error: .Corrupt }
     }
 }

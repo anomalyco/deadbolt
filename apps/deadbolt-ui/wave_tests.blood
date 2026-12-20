@@ -565,9 +565,17 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         let w = ui.slab.Window.open<Msg>(2048, 760.0, 480.0)
         let sh_win = ui.WindowShell.headless(.Dark)
         app.vaults.push(VaultSummary { name: "other", path: other.clone(), in_registry: false })
-        // Lock-screen PickVault is ignored while load_failed is false.
+        // Lock-screen PickVault requires opening the vault switcher unless load_failed is true.
         duit_dispatch(mut w, mut app, .PickVault { idx: 1 })
         assert app.active_vault == 0 && app.vaults[app.active_vault].path == dir
+        duit_dispatch(mut w, mut app, .ToggleVaultMenu)
+        assert app.vault_menu_open
+        duit_dispatch(mut w, mut app, .PickVault { idx: 1 })
+        assert app.vaults[app.active_vault].path == other && app.locked
+        app.vaults.push(VaultSummary { name: "w13_main", path: dir.clone(), in_registry: false })
+        duit_dispatch(mut w, mut app, .ToggleVaultMenu)
+        duit_dispatch(mut w, mut app, .PickVault { idx: app.vaults.len() - 1u64 })
+        assert app.vaults[app.active_vault].path == dir
 
         dui_exec_unlock(mut app, dir, "orig-pass", init.secret_key_hex)
         assert !app.locked
@@ -710,6 +718,21 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         duit_dispatch(mut w, mut app, .RevealSend)
         assert !app.send.hidden
         duit_dispatch(mut w, mut app, .CloseModal)
+        app.live = .Breaches
+        app.health_error = ""
+        let b_sess = move app.session
+        app.session = .None
+        dui_apply_reply(mut app, DuiReply { job: .Breaches, session: move b_sess, error: "Breach service unreachable" })
+        assert app.health_error == "Breach service unreachable"
+        let mapped = dui_map_overviews([deadbolt.LaOverview {
+            id_hex: "aa", title: "T", username: "", url: "", template: "login",
+            has_conflict: false, seq: 1u64, favorite: false, tags: ["#urgent", "work"],
+        }])
+        assert mapped[0].tags.len() == 2 && mapped[0].tags[0] == "##urgent" && mapped[0].tags[1] == "#work"
+        app.draft.chips = mapped[0].tags.clone()
+        app.draft.tags.set("")
+        let raw_tags = dui_draft_raw_tags(app)
+        assert raw_tags.len() == 2 && raw_tags[0] == "#urgent" && raw_tags[1] == "work"
 
         // Lock-screen PickVault succeeds when load_failed && vaults.len() > 1.
         let broken = dui_load_state_from_vault("/home/does_not_exist")
