@@ -1509,6 +1509,7 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     expect(seenOpenCalls[0]).toMatchObject({
       op: "ask_open_grant", approver_ed_pk_hex: "44".repeat(32),
       expected_req_id_hex: reqId, expected_vault_id_hex: "11".repeat(32),
+      enc_hex: "aabb", ct_hex: "ccddee",
     });
 
     // Deny reply forwards approver key, req_id, vault_id, and optional approver_device_id.

@@ -571,15 +571,23 @@ pub fn la_recover_vault(
     res
 }
 
-/// One conflicted MVR field (or `"notes"`) with its competing values.
+/// One conflicted MVR field (or item notes when `is_notes` is `true`) with its competing values.
 pub struct LaConflict {
     field: str,
+    raw_name: str,
+    is_notes: bool,
     values: Vec<str>,
     is_secret: bool,
 }
 
-/// Returns all fields (and `"notes"`) that currently hold more than one concurrent MVR value.
-pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> Vec<LaConflict> needs { std.sys.Fs } fails { CliError } {
+/// Snapshot of an item's concurrent MVR conflicts paired with the head sequence it was read from.
+pub struct LaConflictSet {
+    seq: u64,
+    conflicts: Vec<LaConflict>,
+}
+
+/// Returns the head sequence and all fields (and item notes) holding more than one MVR value.
+pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> LaConflictSet needs { std.sys.Fs } fails { CliError } {
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
     let sh = vo_store_handle(sess.vault_dir)?
     let head = vo_load_head_in_epoch(sh, sess.unlocked.bootstrap, sess.unlocked.manifest)?
@@ -603,6 +611,8 @@ pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> Vec<LaConflict> needs {
             }
             out.push(LaConflict {
                 field: base.clone(),
+                raw_name: f.name.clone(),
+                is_notes: false,
                 values: move vals,
                 is_secret: is_pref || any_totp || la_is_secret_field(base),
             })
@@ -612,15 +622,16 @@ pub fn la_get_conflicts(sess: LaSession, id_hex: str) -> Vec<LaConflict> needs {
         let vals: Vec<str> = Vec.with_capacity<str>(detail.notes.entries.len())
         for ei in 0u64..detail.notes.entries.len() { vals.push(io_read_mvr_at(detail.notes, ei)?) }
         let sec = replay.slots[idx].overview.kind == db_vault.ItemKind.Note
-        out.push(LaConflict { field: "notes", values: move vals, is_secret: sec })
+        out.push(LaConflict { field: "notes", raw_name: "", is_notes: true, values: move vals, is_secret: sec })
     }
-    out
+    LaConflictSet { seq: head.seq, conflicts: move out }
 }
 
-/// Collapses all concurrent MVR conflicts on `id_hex` by applying `picks` (matching field name,
-/// or `"notes"` for the item's notes) and keeping the first shown value for any unpicked conflict.
+/// Collapses all concurrent MVR conflicts (and consolidates multi-delta non-overlapping merges) on
+/// `id_hex` after verifying `head.seq == expected_seq` under the vault lock.
+/// `picks` match stored field `raw_name` (or unprefixed name); `notes_pick` targets item notes only.
 pub fn la_resolve_item(
-    sess: LaSession, id_hex: str, picks: [LaField],
+    sess: LaSession, id_hex: str, expected_seq: u64, picks: [LaField], notes_pick: Option<str>,
 ) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
@@ -632,6 +643,7 @@ pub fn la_resolve_item(
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        if head.seq != expected_seq { fail .Exists }
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
         if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
@@ -639,36 +651,68 @@ pub fn la_resolve_item(
         defer io_wipe_detail(mut detail)
         let did = u.bootstrap.device_id
         for fi in 0u64..detail.fields.len() {
+            if detail.fields[fi].value.entries.len() <= 1u64 { continue }
             let raw_name = detail.fields[fi].name
             let base = if raw_name.starts_with(LA_SECRET_PREFIX) { raw_name[7u64..raw_name.len()].clone() } else { raw_name.clone() }
             let chosen: Option<str> = Option.None
             for pi in 0u64..picks.len() {
-                if picks[pi].name == base || picks[pi].name == raw_name {
+                if picks[pi].name == raw_name {
                     chosen = Option.Some { value: picks[pi].value.clone() }
                     break
                 }
             }
-            if chosen is Option.Some { value: v } {
-                io_apply_mvr(mut detail.fields[fi].value, did, v)?
-            } else if detail.fields[fi].value.entries.len() > 1u64 {
-                let first = la_mvr_first(detail.fields[fi].value)?
-                io_apply_mvr(mut detail.fields[fi].value, did, first)?
+            if chosen is Option.None {
+                for pi in 0u64..picks.len() {
+                    if picks[pi].name == base {
+                        chosen = Option.Some { value: picks[pi].value.clone() }
+                        break
+                    }
+                }
             }
+            let val = match move chosen {
+                Option.Some { value: v } => v,
+                Option.None => la_mvr_first(detail.fields[fi].value)?,
+            }
+            io_apply_mvr(mut detail.fields[fi].value, did, val)?
         }
-        let notes_chosen: Option<str> = Option.None
-        for pi in 0u64..picks.len() {
-            if picks[pi].name == "notes" { notes_chosen = Option.Some { value: picks[pi].value.clone() }; break }
-        }
-        if notes_chosen is Option.Some { value: nv } {
+        if detail.notes.entries.len() > 1u64 {
+            let nv = match notes_pick {
+                Option.Some { value: v } => v.clone(),
+                Option.None => la_mvr_first(detail.notes)?,
+            }
             io_apply_mvr(mut detail.notes, did, nv)?
-        } else if detail.notes.entries.len() > 1u64 {
-            let first = la_mvr_first(detail.notes)?
-            io_apply_mvr(mut detail.notes, did, first)?
         }
         let prev = replay.slots[idx].overview
+        let resolved_user: Option<str> = Option.None
+        let resolved_url: Option<str> = Option.None
+        for fi in 0u64..detail.fields.len() {
+            if detail.fields[fi].name == "username" { resolved_user = Option.Some { value: la_mvr_first(detail.fields[fi].value)? } }
+            else if detail.fields[fi].name == "url" { resolved_url = Option.Some { value: la_mvr_first(detail.fields[fi].value)? } }
+        }
+        let next_subtitle: str = if prev.kind == db_vault.ItemKind.Note && prev.subtitle.starts_with("template:") {
+            prev.subtitle.clone()
+        } else if resolved_user is Option.Some { value: uname } {
+            la_overview_subtitle(prev.kind, if prev.kind == db_vault.ItemKind.Note { "secure_note" } else { "" }, uname)
+        } else { prev.subtitle.clone() }
+        let next_origins: Vec<str> = match resolved_url {
+            Option.None => prev.origins.clone(),
+            Option.Some { value: url } => {
+                let first_prev: str = if prev.origins.len() > 0u64 { prev.origins[0u64] } else { "" }
+                let origs: Vec<str> = []
+                if url == first_prev {
+                    for o in prev.origins { if !la_totp_uri(o) { origs.push(o.clone()) } }
+                } else {
+                    if url.len() > 0u64 && !la_totp_uri(url) { origs.push(url.clone()) }
+                    for oi in 1u64..prev.origins.len() {
+                        if prev.origins[oi] != url && !la_totp_uri(prev.origins[oi]) { origs.push(prev.origins[oi].clone()) }
+                    }
+                }
+                origs
+            }
+        }
         let ov = db_vault.ItemOverview {
-            item_id: item_id, kind: prev.kind, title: prev.title.clone(), subtitle: prev.subtitle.clone(),
-            origins: prev.origins.clone(), favorite: prev.favorite, trashed: prev.trashed, deleted: false,
+            item_id: item_id, kind: prev.kind, title: prev.title.clone(), subtitle: move next_subtitle,
+            origins: move next_origins, favorite: prev.favorite, trashed: prev.trashed, deleted: false,
             tags: io_clone_orset(prev.tags), updated_at: hx_now_secs(),
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)

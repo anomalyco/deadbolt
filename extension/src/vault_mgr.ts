@@ -25,7 +25,7 @@ type UnlockListResp = WasmResponse & {
   vault_id: string; device_id: string; items: VaultItemOverview[];
   unlock_key_hex?: string; max_updated_at?: number;
 };
-type MutateResp = WasmResponse & { id: string; state_blob: string };
+type MutateResp = WasmResponse & { id: string; state_blob: string; max_updated_at?: number };
 
 export class VaultManager {
   private readonly deps: VaultManagerDeps;
@@ -302,13 +302,16 @@ export class VaultManager {
       if (records.length === 0) return { added: 0, updated: 0, skipped: 0 };
       const s = this.requireSession();
       const res = (await this.deps.wasm()).call<
-        WasmResponse & ImportRecordsResult & { state_blob: string }
+        WasmResponse & ImportRecordsResult & { state_blob: string; max_updated_at?: number }
       >({
         op: "vault_import_records", unlock_key_hex: s.unlockKeyHex,
         state_blob: await this.requireBlob(), records, nonce_hex: randomHex(24),
       });
       if (!res.ok) throw new Error(res.error ?? "import records failed");
-      if (res.added > 0 || res.updated > 0) await this.writeStateBlob(res.state_blob);
+      if (res.added > 0 || res.updated > 0) {
+        await this.writeStateBlob(res.state_blob);
+        if (typeof res.max_updated_at === "number") await this.bumpWatermark(s.vaultId, res.max_updated_at);
+      }
       return { added: res.added, updated: res.updated, skipped: res.skipped };
     });
   }
@@ -327,8 +330,8 @@ export class VaultManager {
       });
       if (!res.ok) return { ok: false, error: res.error ?? failMsg };
       await this.writeStateBlob(res.state_blob);
-      const ts = typeof payload.now_ms === "number" ? payload.now_ms : Math.floor(this.deps.now());
-      await this.bumpWatermark(s.vaultId, ts);
+      const fallbackTs = typeof payload.now_ms === "number" ? payload.now_ms : Math.floor(this.deps.now());
+      await this.bumpWatermark(s.vaultId, res.max_updated_at ?? fallbackTs);
       await this.log("item", `item_${verb} (${res.id.slice(0, 8)})`);
       return { ok: true, id: res.id };
     });

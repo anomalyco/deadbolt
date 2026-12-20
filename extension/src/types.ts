@@ -23,6 +23,7 @@ export const TAG_THROTTLE = 0x54;
 export const TAG_CRED_REQ = 0x61;
 export const TAG_CRED_GRANT = 0x62;
 export const TAG_CRED_DENY = 0x63;
+export const TAG_CRED_ACK = 0x64;
 
 export const WS_CLOSE_THROTTLE = 4029;
 export const MIN_BACKOFF_MS = 5_000;

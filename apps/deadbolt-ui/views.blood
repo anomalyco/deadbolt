@@ -222,9 +222,13 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("above_actions", .Fill, .Fixed(4.0))
     dui_line(p, mut v, "rule")
     v.spacer("below_rule", .Fill, .Fixed(4.0))
-    dui_menu_action(p, s, mut v, "create", "New vault…", .Plus, .CreateVault)
-    dui_menu_action(p, s, mut v, "join", "Join device…", .Devices, .JoinDevice)
-    dui_menu_action(p, s, mut v, "recover", "Recover vault…", .Key, .RecoverVault)
+    if !s.locked {
+        dui_menu_action(p, s, mut v, "create", "New vault…", .Plus, .CreateVault)
+        dui_menu_action(p, s, mut v, "join", "Join device…", .Devices, .JoinDevice)
+    }
+    if !s.is_demo || !s.locked {
+        dui_menu_action(p, s, mut v, "recover", "Recover vault…", .Key, .RecoverVault)
+    }
     v.end(move menu)
     v.end(move anchor)
     v.end(move wrap)

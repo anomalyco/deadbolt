@@ -11,9 +11,16 @@ priv fn dui_extra_values(s: AppState, replace_otp: bool) -> Vec<deadbolt.LaField
         } else { typed.field.value.clone() }
         fields.push(deadbolt.LaField { name: name.clone(), value, is_secret: typed.secret })
     }
-    if !replace_otp && s.detail is .Some(d) && d.id == s.edit_item_id {
+    if s.detail is .Some(d) && d.id == s.edit_item_id {
+        let has_named_otp = false
+        for f in d.fields { if f.is_otp && f.name == "otp" { has_named_otp = true; break } }
+        let dropped_one = false
         for f in d.fields {
             if f.is_otp && !dui_primary_field(s, f.name) {
+                if replace_otp && !dropped_one && (!has_named_otp || f.name == "otp") {
+                    dropped_one = true
+                    continue
+                }
                 fields.push(deadbolt.LaField { name: f.name.clone(), value: f.value.clone(), is_secret: true })
             }
         }

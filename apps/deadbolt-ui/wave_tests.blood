@@ -570,6 +570,10 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         assert app.active_vault == 0 && app.vaults[app.active_vault].path == dir
         duit_dispatch(mut w, mut app, .ToggleVaultMenu)
         assert app.vault_menu_open
+        duit_dispatch(mut w, mut app, .Escape)
+        assert !app.vault_menu_open
+        duit_dispatch(mut w, mut app, .ToggleVaultMenu)
+        assert app.vault_menu_open
         duit_dispatch(mut w, mut app, .PickVault { idx: 1 })
         assert app.vaults[app.active_vault].path == other && app.locked
         app.vaults.push(VaultSummary { name: "w13_main", path: dir.clone(), in_registry: false })
@@ -624,6 +628,30 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
             for f in d3.fields { if f.is_otp { otp_count += 1u64; otp_val = f.value.clone() } }
         }
         assert otp_count == 1u64 && otp_val == "MFRGGZDFMZTWQ2LK"
+        // Adding a second OTP field via full edit, then replacing primary OTP preserves the second one.
+        if app.session is .Some(esess) && app.items.len() > 0 {
+            let pid = app.items[0].id.clone()
+            let pseq = app.items[0].seq
+            deadbolt.la_edit_item_full(esess, pid.clone(), pseq, "Portal v2", "login", "alice", "s3cr3t", "", "", [], true, [
+                deadbolt.LaField { name: "otp", value: "MFRGGZDFMZTWQ2LK", is_secret: true },
+                deadbolt.LaField { name: "backup_totp", value: "otpauth://totp/Backup?secret=JBSWY3DPEHPK3PXP", is_secret: true },
+            ])?
+            assert dui_refresh_real_items(mut app, .Some(pid)) is .Ok(_)
+        }
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        duit_dispatch(mut w, mut app, .NewOtpChanged { change: duit_commit_change("JBSWY3DPEHPK3PXP") })
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        let otp_after: u64 = 0u64
+        let kept_backup = false
+        if app.detail is .Some(d4) {
+            for f in d4.fields {
+                if f.is_otp {
+                    otp_after += 1u64
+                    if f.name == "backup_totp" { kept_backup = true }
+                }
+            }
+        }
+        assert otp_after == 2u64 && kept_backup
 
         // Inject a concurrent MVR conflict on a new item and resolve it via Modal.ResolveConflict.
         let sess = deadbolt.la_unlock(dir, "orig-pass", init.secret_key_hex)?

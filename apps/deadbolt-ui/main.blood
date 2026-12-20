@@ -55,12 +55,14 @@ fn dui_clear_modal(mut s: AppState) {
     s.pair_command = ""
     s.focus_title = false
     s.conflict_item_id = ""
+    s.conflict_expected_seq = 0
     s.conflicts = []
     s.modal = .None
 }
 
 fn dui_escape(mut s: AppState) {
     if s.locked && s.modal == .None {
+        if s.vault_menu_open { s.vault_menu_open = false; return }
         if !s.load_failed && s.unlock_error.len() > 0 { s.unlock_error = "" }
         return
     }

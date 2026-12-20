@@ -14,7 +14,7 @@ import {
   type RelayTransport, type SyncRecord, type SyncResult, type WasmCore,
 } from "./types";
 import {
-  DIR_INIT, MAX_GRANT_BYTES, ctHexEq, generateSyncId, packSealed, parseSyncHeader, toError, unpackGrantChunk, unpackSealed,
+  DIR_INIT, MAX_GRANT_BYTES, ctHexEq, generateSyncId, packGrantAck, packSealed, parseSyncHeader, toError, unpackGrantChunk, unpackSealed,
 } from "./sync_wire";
 import { SyncTransferEngine, buildSyncInitFrame, makeSyncSession, type SyncSession } from "./sync_session";
 
@@ -414,8 +414,12 @@ export class SyncCoordinator {
       }
       return;
     }
-    const chunk = unpackGrantChunk(ev.inner);
-    if (!chunk) return;
+    const decoded = unpackGrantChunk(ev.inner);
+    if (!decoded.ok) {
+      await this.deps.onLog?.("error", decoded.reason);
+      return;
+    }
+    const chunk = decoded;
     const pending = this.pendingApprovals.get(chunk.reqIdHex);
     if (!pending || pending.busy) return;
     if (pending.total === undefined) {
@@ -424,14 +428,20 @@ export class SyncCoordinator {
       pending.totalBytes = 0;
       pending.chunks = new Map();
     } else if (pending.total !== chunk.total || pending.encLen !== chunk.encLen) {
+      await this.deps.onLog?.("error", "grant chunk metadata mismatch");
       return;
     }
     if (!pending.chunks!.has(chunk.idx)) {
       const nextBytes = (pending.totalBytes ?? 0) + chunk.data.byteLength;
-      if (nextBytes > MAX_GRANT_BYTES) return;
+      if (nextBytes > MAX_GRANT_BYTES) {
+        await this.deps.onLog?.("error", "grant payload exceeds max size");
+        return;
+      }
       pending.chunks!.set(chunk.idx, chunk.data.slice());
       pending.totalBytes = nextBytes;
     }
+    // Acknowledge accepted chunks and retransmissions so CLI stop-and-wait advances.
+    this.deps.relay.forward(ev.srcId, packGrantAck(chunk.reqIdHex, chunk.idx));
     if (pending.chunks!.size !== pending.total) return;
     const full = new Uint8Array(pending.totalBytes ?? 0);
     let off = 0;

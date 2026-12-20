@@ -355,16 +355,25 @@ test "w13_recover_headless_and_resolve_conflicts" {
         let item_id = la_add_item(s1, "KeepMe", "alice", "pw-1", "https://keep.example", "", "login")?
         let cid = bkt_add_conflicted_item("/w13_v", s1.unlocked)?
 
-        let conflicts = la_get_conflicts(s1, cid)?
-        assert conflicts.len() == 1u64
-        assert conflicts[0u64].field == "password"
-        assert conflicts[0u64].is_secret
-        assert conflicts[0u64].values.len() == 2u64
-        let picked_val = conflicts[0u64].values[1u64].clone()
-        la_resolve_item(s1, cid, [LaField { name: "password", value: picked_val.clone(), is_secret: true }])?
-        assert la_get_conflicts(s1, cid)?.len() == 0u64
+        let cset = la_get_conflicts(s1, cid)?
+        assert cset.conflicts.len() == 1u64
+        assert cset.conflicts[0u64].field == "password" && !cset.conflicts[0u64].is_notes
+        assert cset.conflicts[0u64].is_secret
+        assert cset.conflicts[0u64].values.len() == 2u64
+        let picked_val = cset.conflicts[0u64].values[1u64].clone()
+        // Stale expected_seq is rejected atomically under the vault lock.
+        let bad_seq: u64 = if cset.seq > 0u64 { cset.seq - 1u64 } else { 999u64 }
+        assert (try {
+            la_resolve_item(s1, cid, bad_seq, [LaField { name: "password", value: picked_val.clone(), is_secret: true }], Option.None)?
+        }) is Result.Err { error: .Exists }
+        // Passing a custom field named "notes" does not overwrite unrelated item notes when notes is not conflicted.
+        la_resolve_item(s1, cid, cset.seq, [
+            LaField { name: "password", value: picked_val.clone(), is_secret: true },
+            LaField { name: "notes", value: "should-not-touch-notes", is_secret: false },
+        ], Option.None)?
+        assert la_get_conflicts(s1, cid)?.conflicts.len() == 0u64
         let det = la_get_item(s1, cid)?
-        assert !det.has_conflict
+        assert !det.has_conflict && det.notes == ""
         let Option.Some { value: pf } = w11_find_field(det.fields.view_of(), "password") else { assert false; return }
         assert pf.value == picked_val
         la_wipe(mut s1)

@@ -42,6 +42,17 @@ pub struct DbwSnap {
     items: Vec<DbwItem>,
 }
 
+pub fn dbw_snap_max_ts(s: DbwSnap) -> u64 {
+    let max_ts: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.items.len() {
+        if s.items[i].updated_at > max_ts { max_ts = s.items[i].updated_at }
+        if s.items[i].deleted_at > max_ts { max_ts = s.items[i].deleted_at }
+        i += 1u64
+    }
+    max_ts
+}
+
 pub fn dbw_wipe_snap(mut s: DbwSnap) {
     db_crypto.wipe_bytes(mut s.dev_ed_seed)
     db_crypto.wipe_bytes(mut s.dev_kem_sk)
@@ -461,12 +472,10 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
     out.push(",\"device_id\":")
     out.push(dbw_jstr(dbw_hex_encode(snap.device_id.bytes)))
     out.push(",\"items\":[")
+    let max_ts: u64 = dbw_snap_max_ts(snap)
     let emitted: u64 = 0u64
-    let max_ts: u64 = 0u64
     let i: u64 = 0u64
     while i < snap.items.len() {
-        if snap.items[i].updated_at > max_ts { max_ts = snap.items[i].updated_at }
-        if snap.items[i].deleted_at > max_ts { max_ts = snap.items[i].deleted_at }
         if !snap.items[i].deleted {
             if emitted > 0u64 { out.push(",") }
             out.push("{\"id\":")
@@ -533,10 +542,11 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
         password: password_val, url: url, notes: notes, tags: tags, updated_at: updated_at,
         deleted: false, deleted_at: 0u64,
     })
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
-    out.push(",\"state_blob\":")
+    out.push(",\"max_updated_at\":$max_ts,\"state_blob\":")
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }
@@ -596,10 +606,11 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     if new_tpl is .Some { value: v } { snap.items[idx].template = v }
     if new_tags is .Some { value: v } { snap.items[idx].tags = v }
     if has_updated { snap.items[idx].updated_at = new_updated }
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
-    out.push(",\"state_blob\":")
+    out.push(",\"max_updated_at\":$max_ts,\"state_blob\":")
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }
@@ -629,10 +640,11 @@ pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     snap.items[idx].url = ""
     snap.items[idx].notes = ""
     snap.items[idx].tags = []
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
-    out.push(",\"state_blob\":")
+    out.push(",\"max_updated_at\":$max_ts,\"state_blob\":")
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }
