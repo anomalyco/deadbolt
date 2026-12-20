@@ -135,7 +135,7 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
         cancel(code: .credentialIdentityNotFound)
     }
 
-    private func authenticateAndComplete(reason: String, _ onSuccess: @escaping () -> Void) {
+    private func authenticateAndComplete(reason: String, _ onSuccess: @escaping @MainActor @Sendable () -> Void) {
         let ctx = LAContext()
         let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
             ? .deviceOwnerAuthenticationWithBiometrics
