@@ -64,8 +64,7 @@ export interface VaultItemOverview {
 }
 
 export interface VolatileSession {
-  password: string;
-  secretKey: string;
+  unlockKeyHex: string;
   vaultId: string;
   deviceId: string;
   routeIdHex: string | null;
@@ -142,6 +141,7 @@ export interface FillMessage {
   type: "deadbolt_fill";
   username: string;
   password: string;
+  expectedOrigin?: string;
 }
 
 export interface FillResult {

@@ -392,7 +392,10 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
         .SaveItem => dui_exec_save(mut s)
         .Trash { action, id } => dui_exec_trash(mut s, action, id)
         .CreateVault => dui_exec_create(mut s)
+        .RecoverVault => dui_exec_recover(mut s)
         .OpenVault => dui_open_created(mut s)
+        .LoadConflicts { id_hex } => dui_exec_load_conflicts(mut s, id_hex)
+        .ResolveConflict => dui_exec_resolve_conflict(mut s)
         .Export => dui_exec_export(mut s)
         .PairPreview => dui_preview_code(mut s)
         .RevokeDevice { id_hex } => dui_revoke_real(mut s, id_hex)
@@ -474,6 +477,63 @@ fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random 
             }
         }
     }
+}
+
+fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs } {
+    if s.modal != .ResolveConflict || s.conflict_item_id != id_hex { return }
+    let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
+    let raw = try { deadbolt.la_get_conflicts(sess, id_hex)? } catch { e => {
+        s.modal_error = deadbolt.la_err_text(e)
+        return
+    } }
+    if raw.len() == 0u64 {
+        dui_clear_modal(mut s)
+        s.status_toast = "No conflicts remaining"
+        return
+    }
+    let out: Vec<DuiConflict> = []
+    for fi in 0..raw.len() {
+        let c = raw[fi]
+        let choices: Vec<DuiConflictChoice> = []
+        for ci in 0..c.values.len() {
+            let v = c.values[ci]
+            let line = ui.field_single_line(v)
+            let shown = if line.len() == 0 { "(empty)" } else { line }
+            let n = ci + 1
+            choices.push(DuiConflictChoice {
+                shown: move shown,
+                hidden: "Version $n",
+                value: v.clone(),
+            })
+        }
+        out.push(DuiConflict { field: c.field.clone(), is_secret: c.is_secret, choices: move choices })
+    }
+    s.conflicts = move out
+}
+
+fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.modal != .ResolveConflict || s.conflicts.len() == 0u64 || s.conflict_item_id.len() == 0u64 { return }
+    let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
+    let id_hex = s.conflict_item_id.clone()
+    let picks: Vec<deadbolt.LaField> = []
+    for fi in 0..s.conflicts.len() {
+        let c = s.conflicts[fi]
+        let idx = if c.selected < c.choices.len() { c.selected } else { 0u64 }
+        if idx < c.choices.len() {
+            picks.push(deadbolt.LaField {
+                name: c.field.clone(), value: c.choices[idx].value.clone(), is_secret: c.is_secret,
+            })
+        }
+    }
+    let res: Result<str, str> = try {
+        deadbolt.la_resolve_item(sess, id_hex, picks.view_of())?
+        .Ok(id_hex)
+    } catch { e => .Err(deadbolt.la_err_text(e)) }
+    if res is .Ok(_) {
+        s.conflict_item_id = ""
+        s.conflicts = []
+    }
+    dui_finish_item_op(mut s, move res, true, "Resolved", "Resolved conflict")
 }
 
 /// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.

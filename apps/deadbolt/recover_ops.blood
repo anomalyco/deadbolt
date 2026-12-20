@@ -373,11 +373,22 @@ priv fn rc_load_latest_head(
     fail .Corrupt
 }
 
-pub fn rc_recover(
+/// Result returned by headless vault recovery (`rc_recover_headless`).
+pub struct RcRecoverResult {
+    vault_id_hex: str,
+    device_id_hex: str,
+    secret_key_hex: str,
+    recovery_words: Vec<str>,
+    epoch_seq: u64,
+    corrected: u64,
+}
+
+/// Recovers a vault from a 24-word recovery phrase without writing to stdout/stderr.
+pub fn rc_recover_headless(
     vault_dir: str,
     words_str: str,
     move password: Vec<u8>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) -> RcRecoverResult needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sh = vo_store_handle(vault_dir)?
@@ -417,7 +428,7 @@ pub fn rc_recover(
         db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, rec_pk, rec_kem_pk, rec_noise_pk)?
     } catch { _ => fail .Vault }
     let rec_key_id = try { db_vault.recovery_key_id(root.entropy)? } catch { _ => fail .Vault }
-    let kdf = vo_select_kdf()
+    let kdf = vo_select_kdf_quiet()
 
     let out_vid: [u8; 32] = [0u8; 32]
     let out_did: [u8; 32] = [0u8; 32]
@@ -508,8 +519,28 @@ pub fn rc_recover(
     }
     vo_unlock_vault(move lock_fd)?
 
-    let vid_hex = hx_encode(out_vid)
-    let did_hex = hx_encode(out_did)
-    let sk_hex = hx_encode(out_sk)
-    hx_write_out("recovered (epoch_seq=$new_epoch_seq corrected=$corrected)\nvault_id: $vid_hex\ndevice_id: $did_hex\nsecret_key: $sk_hex\n")?
+    let words_out = try { db_vault.rec_format_words(decoded.codeword)? } catch { _ => fail .Vault }
+    RcRecoverResult {
+        vault_id_hex: hx_encode(out_vid),
+        device_id_hex: hx_encode(out_did),
+        secret_key_hex: hx_encode(out_sk),
+        recovery_words: move words_out,
+        epoch_seq: new_epoch_seq,
+        corrected: corrected,
+    }
+}
+
+pub fn rc_recover(
+    vault_dir: str,
+    words_str: str,
+    move password: Vec<u8>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let _ = vo_select_kdf()
+    let res = rc_recover_headless(vault_dir, words_str, move password)?
+    let vid_hex = res.vault_id_hex
+    let did_hex = res.device_id_hex
+    let sk_hex = res.secret_key_hex
+    let seq = res.epoch_seq
+    let corr = res.corrected
+    hx_write_out("recovered (epoch_seq=$seq corrected=$corr)\nvault_id: $vid_hex\ndevice_id: $did_hex\nsecret_key: $sk_hex\n")?
 }

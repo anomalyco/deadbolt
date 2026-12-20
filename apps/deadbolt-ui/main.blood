@@ -54,6 +54,8 @@ fn dui_clear_modal(mut s: AppState) {
     s.pair_preview = ""
     s.pair_command = ""
     s.focus_title = false
+    s.conflict_item_id = ""
+    s.conflicts = []
     s.modal = .None
 }
 
@@ -117,13 +119,23 @@ impl ui.slab.App<Msg> for AppState {
         if s.modal == .Recovery && !priority && !(msg is .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey | .RevealRecovery) {
             return .None
         }
-        let setup = welcome && match msg {
-            .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice
-            .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged { .. }
-                | .CreateVault | .JoinDevice | .CopyRecovery | .CopyRecoveryKey | .SavedRecovery
-                | .OpenVault | .RevealRecovery => s.modal != .None
+        let lock_recover = s.locked && !welcome && !s.is_demo && match msg {
+            .OpenModal { modal } => modal == .RecoverVault
+            .Escape | .CloseModal | .FormChanged { .. } | .RecoverVault | .CopyRecovery
+                | .CopyRecoveryKey | .SavedRecovery | .OpenVault | .RevealRecovery => {
+                s.modal is .RecoverVault | .Recovery
+            }
             _ => false
         }
+        let lock_switch = s.locked && !welcome && s.load_failed && s.vaults.len() > 1
+            && s.modal == .None && msg is .PickVault { .. }
+        let setup = (welcome && match msg {
+            .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault
+            .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged { .. }
+                | .CreateVault | .JoinDevice | .RecoverVault | .CopyRecovery | .CopyRecoveryKey | .SavedRecovery
+                | .OpenVault | .RevealRecovery => s.modal != .None
+            _ => false
+        }) || lock_recover || lock_switch
         if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .Escape) {
             return .None
         }
@@ -131,7 +143,7 @@ impl ui.slab.App<Msg> for AppState {
         // A single dispatch owns the form, selection and destination until I/O.
         for op in s.pending_ops {
             let exclusive = match op {
-                .SaveItem | .CreateVault | .OpenVault | .Export | .Import(_) | .Trash { .. }
+                .SaveItem | .CreateVault | .RecoverVault | .OpenVault | .ResolveConflict | .Export | .Import(_) | .Trash { .. }
                     | .Unlock { .. } | .CreateSend => true
                 _ => false
             }
@@ -148,6 +160,25 @@ impl ui.slab.App<Msg> for AppState {
             .FormChanged { field, change } => dui_form_changed(mut s, field, change)
             .CreateVault => dui_start_setup(mut s, false)
             .JoinDevice => dui_start_setup(mut s, true)
+            .RecoverVault => dui_start_recover(mut s)
+            .PickConflict { field_idx, choice_idx } => {
+                if s.modal == .ResolveConflict && field_idx < s.conflicts.len()
+                    && choice_idx < s.conflicts[field_idx].choices.len() {
+                    s.conflicts[field_idx].selected = choice_idx
+                }
+            }
+            .ToggleConflictReveal { field_idx } => {
+                if s.modal == .ResolveConflict && field_idx < s.conflicts.len()
+                    && s.conflicts[field_idx].is_secret {
+                    s.conflicts[field_idx].revealed = !s.conflicts[field_idx].revealed
+                }
+            }
+            .ResolveConflict => {
+                if s.modal == .ResolveConflict && !s.is_demo && s.conflicts.len() > 0 && s.conflict_item_id.len() > 0 {
+                    s.modal_error = ""
+                    s.pending_ops.push(.ResolveConflict)
+                }
+            }
             .CopyRecovery => dui_copy_recovery(mut s, false)
             .CopyRecoveryKey => dui_copy_recovery(mut s, true)
             .SavedRecovery => {
@@ -350,6 +381,7 @@ impl ui.slab.App<Msg> for AppState {
             .WindowBlur => {
                 if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = true }
                 if s.modal is .Recovery | .AddDevice { s.form.hidden = true }
+            for i in 0..s.conflicts.len() { s.conflicts[i].revealed = false }
                 dui_hide_all_secrets(mut s)
                 s.pending_caret = .None
                 dui_clear_overlays(mut s, false)
@@ -387,6 +419,22 @@ impl ui.slab.App<Msg> for AppState {
                 if s.locked && !setup { return .None }
                 if modal is .Recovery | .TouchID || s.modal != .None { return .None }
                 if modal == .Send && !dui_can_send(s) { return .None }
+                if modal == .ResolveConflict {
+                    let .Some(d) = s.detail else { return .None }
+                    if s.is_demo || !d.has_conflict { return .None }
+                    let cid = d.id.clone()
+                    dui_clear_transfer(mut s)
+                    dui_hide_all_secrets(mut s)
+                    s.status_toast = ""
+                    s.toast_until_ns = 0
+                    dui_clear_overlays(mut s, true)
+                    s.modal_error = ""
+                    s.modal = .ResolveConflict
+                    s.conflict_item_id = cid.clone()
+                    s.conflicts = []
+                    s.pending_ops.push(.LoadConflicts { id_hex: cid })
+                    return .None
+                }
                 dui_clear_transfer(mut s)
                 dui_hide_all_secrets(mut s)
                 s.status_toast = ""

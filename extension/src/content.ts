@@ -86,12 +86,30 @@ export function findAndFillLogin(doc: DocumentLike, username: string, password: 
 const g = globalThis as Record<string, unknown>;
 if (!g.__deadboltContentInstalled && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   g.__deadboltContentInstalled = true;
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!sender || sender.id !== chrome.runtime.id || sender.tab !== undefined) return false;
     const msg = message as Partial<FillMessage> | null;
     if (!msg || msg.type !== "deadbolt_fill") return false;
     if (typeof msg.username !== "string" || typeof msg.password !== "string") {
       sendResponse({ ok: false, error: "invalid fill payload" });
       return false;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        if (window.top && window.top !== window) {
+          sendResponse({ ok: false, error: "subframe rejected" });
+          return false;
+        }
+      } catch {
+        sendResponse({ ok: false, error: "subframe rejected" });
+        return false;
+      }
+      if (window.location) {
+        if (typeof msg.expectedOrigin !== "string" || window.location.origin !== msg.expectedOrigin) {
+          sendResponse({ ok: false, error: "origin mismatch" });
+          return false;
+        }
+      }
     }
     const res = findAndFillLogin(document, msg.username, msg.password);
     sendResponse({ ok: true, ...res });

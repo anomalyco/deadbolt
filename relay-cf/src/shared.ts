@@ -51,6 +51,7 @@ export interface SqlStorageLike {
 export interface StorageLike {
   sql: SqlStorageLike;
   transactionSync?<T>(closure: () => T): T;
+  setAlarm?(scheduledTime: number): Promise<void>;
 }
 
 export interface RelayStateLike {

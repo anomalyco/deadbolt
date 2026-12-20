@@ -58,10 +58,8 @@ fn dui_editor_title(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.style(ui.slab.Style { fill_color: .Some(p.input), border_w: if focused { 1.0 } else { 0.0 },
         border_color: .Some(p.focus), radius: 7.0, ink_color: .Some(if empty { p.faint } else { p.text }),
         pad: ui.slab.Insets.xy(10.0, 10.0) })
-    if s.is_demo {
-        dui_icon_button(p, s, mut v, "favorite", if s.draft.favorite { "Remove favorite" } else { "Add favorite" },
-            if s.draft.favorite { .FilledStar } else { .Star }, 28.0, .ToggleFavorite)
-    }
+    dui_icon_button(p, s, mut v, "favorite", if s.draft.favorite { "Remove favorite" } else { "Add favorite" },
+        if s.draft.favorite { .FilledStar } else { .Star }, 28.0, .ToggleFavorite)
     v.end(move row)
 }
 
@@ -279,14 +277,11 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         } else {
             dui_editor_line(p, s, mut v, "url_group", "nl", "URL", "example.com", s.new_url, dui_on_new_url)
         }
-        // The local login API preserves existing authenticator fields.
+        dui_line(p, mut v, "url_rule")
+        dui_editor_otp(p, s, mut v)
         if s.is_demo {
-            dui_line(p, mut v, "url_rule")
-            dui_editor_otp(p, s, mut v)
             dui_line(p, mut v, "otp_rule")
             dui_sign_in(p, s, mut v)
-        } else if s.draft.has_otp {
-            dui_lbl(p, mut v, "kept", "One-time code will be kept.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
         }
     } else if dui_specialized(s) {
         for i in 0..s.draft.typed.len() { dui_editor_typed(p, s, mut v, i) }

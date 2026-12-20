@@ -37,16 +37,17 @@ async function defaultFillActiveTab(
   if (!tab.url || !/^https?:\/\//i.test(tab.url)) {
     throw new Error("cannot autofill restricted browser page");
   }
-  if (expectedOrigin) {
-    let curOrigin: string | null = null;
-    try { curOrigin = new URL(tab.url).origin; } catch { curOrigin = null; }
-    if (curOrigin !== expectedOrigin) {
-      throw new Error("active tab origin changed before autofill");
-    }
+  let curOrigin: string | null = null;
+  try { curOrigin = new URL(tab.url).origin; } catch { curOrigin = null; }
+  if (!curOrigin || curOrigin === "null") {
+    throw new Error("cannot determine active tab origin");
   }
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["dist/content.js"] });
-  const msg: FillMessage = { type: "deadbolt_fill", username, password };
-  const resp = (await chrome.tabs.sendMessage(tab.id, msg)) as { ok?: boolean } & Partial<FillResult>;
+  if (expectedOrigin && curOrigin !== expectedOrigin) {
+    throw new Error("active tab origin changed before autofill");
+  }
+  await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["dist/content.js"] });
+  const msg: FillMessage = { type: "deadbolt_fill", username, password, expectedOrigin: curOrigin };
+  const resp = (await chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 })) as { ok?: boolean } & Partial<FillResult>;
   if (!resp || !resp.ok) throw new Error("content script rejected fill");
   return { filledUsername: Boolean(resp.filledUsername), filledPassword: Boolean(resp.filledPassword) };
 }
@@ -278,18 +279,38 @@ export class ExtensionController {
   }
 }
 
+export function isTrustedExtensionSender(
+  sender: unknown,
+  runtimeId: string | undefined,
+  baseUrl: string,
+): boolean {
+  if (!runtimeId || !sender || typeof sender !== "object") return false;
+  const s = sender as { id?: unknown; tab?: unknown; frameId?: unknown; url?: unknown };
+  if (s.id !== runtimeId || s.tab !== undefined) return false;
+  if (s.frameId !== undefined && s.frameId !== 0) return false;
+  return typeof s.url === "string" && s.url.startsWith(baseUrl);
+}
+
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   const controller = new ExtensionController({
     loadWasm: () => DeadboltWasm.load(chrome.runtime.getURL("dist/deadbolt.wasm")),
     scheduleAlarm: (name, info) => chrome.alarms.create(name, info),
     clearAlarm: (name) => { void chrome.alarms.clear(name); },
   });
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const extBaseUrl = chrome.runtime.getURL("");
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isTrustedExtensionSender(sender, chrome.runtime.id, extBaseUrl)) {
+      sendResponse({ ok: false, error: "unauthorized sender" });
+      return false;
+    }
     if (!message || typeof message !== "object" || typeof (message as { type?: unknown }).type !== "string") {
       sendResponse({ ok: false, error: "invalid message" });
       return false;
     }
-    void controller.handle(message as PopupRequest).then(sendResponse);
+    void controller.handle(message as PopupRequest).then(
+      sendResponse,
+      (err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+    );
     return true;
   });
   if (chrome.alarms && chrome.alarms.onAlarm) {

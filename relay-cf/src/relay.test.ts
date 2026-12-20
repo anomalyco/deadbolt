@@ -7,8 +7,8 @@ import {
   buildSigInput,
   checkSortedChunkOverlap,
 } from "./blind_do";
-import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay, SendDO as ExportedSend } from "./index";
-import { SendDO } from "./send_do";
+import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay, SendDO as ExportedSend, resetSendRateLimiters } from "./index";
+import { MAX_SEND_BODY_BYTES, SendDO, readBoundedBody } from "./send_do";
 import { RELAY_FWD_HDR_LEN, RELAY_REG_LEN, RelayRoomDO } from "./relay_do";
 import {
   TAG_RELAY_FWD,
@@ -961,5 +961,65 @@ describe("SendDO zero-knowledge burn-after-read", () => {
     expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
     expect(new Uint8Array(await ok.arrayBuffer())).toEqual(wasmBytes);
     expect(requested).toEqual(["/deadbolt.wasm"]);
+  });
+
+  test("worker enforces per-IP /send create rate limit across distinct send IDs without draining other IPs", async () => {
+    resetSendRateLimiters();
+    const ns = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 201 }) }),
+    };
+    const env = { RELAY_DO: ns, BLIND_DO: ns, SEND_DO: ns };
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 30; i += 1) {
+      const id = i.toString(16).padStart(32, "a");
+      const res = await worker.fetch(new Request("https://relay.example/send", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "203.0.113.10" },
+        body: JSON.stringify({ id, max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+      }), env, {});
+      expect(res.status).toBe(201);
+    }
+    const blocked = await worker.fetch(new Request("https://relay.example/send", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      body: JSON.stringify({ id: "b".repeat(32), max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+    }), env, {});
+    expect(blocked.status).toBe(429);
+    const otherIp = await worker.fetch(new Request("https://relay.example/send", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "203.0.113.11" },
+      body: JSON.stringify({ id: "c".repeat(32), max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+    }), env, {});
+    expect(otherIp.status).toBe(201);
+    resetSendRateLimiters();
+  });
+
+  test("readBoundedBody aborts oversized streaming body without Content-Length and SendDO alarm purges expired rows", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(65536);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(chunk);
+        if (pulled > 100) controller.close();
+      },
+    });
+    const out = await readBoundedBody(new Request("https://relay.example/send", { method: "POST", body: stream }));
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.res.status).toBe(413);
+    expect(pulled).toBeLessThan(Math.ceil(MAX_SEND_BODY_BYTES / 65536) + 3);
+
+    let nowMs = 1_750_000_000_000;
+    let scheduledAlarm: number | null = null;
+    const { state } = makeBlindState();
+    state.storage.setAlarm = async (t: number) => { scheduledAlarm = t; };
+    const send = new SendDO(state, {}, () => nowMs);
+    const res = await postCreate(send, { id: SEND_ID, max_views: 5, expires_at: Math.floor(nowMs / 1000) + 10, blob_b64: "AA==" });
+    expect(res.status).toBe(201);
+    expect(scheduledAlarm).toBe((Math.floor(nowMs / 1000) + 11) * 1000);
+    nowMs += 20_000;
+    await send.alarm();
+    expect((await postOpen(send, SEND_ID)).status).toBe(404);
   });
 });

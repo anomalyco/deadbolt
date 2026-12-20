@@ -128,7 +128,50 @@ fn dui_approval_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move footer)
 }
 
-pub fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+pub fn dui_conflict_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+    dui_dialog_title(p, mut v, "Resolve changes", "Choose which version to keep for each conflicting field.")
+    if s.conflicts.len() == 0 {
+        if s.modal_error.len() == 0 {
+            dui_lbl(p, mut v, "loading", "Loading changes…", .Fill, 20.0, 12.0, DUI_BODY, .Quiet)
+        }
+    } else {
+        let sc = dui_scroll(mut v, "conflicts", .Fixed(220.0), 10.0)
+        for fi in 0..s.conflicts.len() {
+            let c = s.conflicts[fi]
+            let box = v.col_ix(fi, .Fill, .Hug, 4.0)
+            v.style(ui.slab.Style { fill_color: .Some(p.card), radius: 8.0, pad: ui.slab.Insets.xy(10.0, 8.0),
+                border_w: 0.75, border_color: .Some(p.edge) })
+            let hdr = v.aligned("hdr", .Fill, .Fixed(22.0), 6.0, .Center)
+            dui_lbl(p, mut v, "field", c.field, .Fill, 18.0, 12.5, DUI_MEDIUM, .Title)
+            if c.is_secret {
+                dui_icon_button(p, s, mut v, "rev", if c.revealed { "Hide" } else { "Reveal" },
+                    if c.revealed { .Hide } else { .Reveal }, 22.0, .ToggleConflictReveal { field_idx: fi })
+            }
+            v.end(move hdr)
+            for ci in 0..c.choices.len() {
+                let ch = c.choices[ci]
+                let picked = ci == c.selected
+                let label = if c.is_secret && !c.revealed { ch.hidden } else { ch.shown }
+                let slot = v.col_ix(ci, .Fill, .Fixed(28.0), 0.0)
+                let row = v.stack("pick_row", .Fill, .Fill)
+                let _ = dui_hit(p, s, mut v, "pick", label, picked, .PickConflict { field_idx: fi, choice_idx: ci })
+                let line = v.aligned("cap", .Fill, .Fill, 6.0, .Center)
+                v.pad(ui.slab.Insets.xy(8.0, 0.0))
+                v.decorative()
+                if picked { dui_glyph(p, mut v, "chk", .Check, 12.0, .Accent) }
+                dui_lbl(p, mut v, "val", label, .Fill, 18.0, 12.0, if c.is_secret && c.revealed { DUI_MONO } else { DUI_BODY }, .Text)
+                v.end(move line)
+                v.end(move row)
+                v.end(move slot)
+            }
+            v.end(move box)
+        }
+        dui_end_scroll(mut v, move sc, 0.0, p.detail)
+    }
+    dui_form_footer(p, s, mut v, "Save resolution", s.conflicts.len() > 0, .ResolveConflict)
+}
+
+fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     // Zero-opacity controls have no input route. Fade only the scrim;
     // the dialog blocks clicks and accepts keyboard focus on frame one.
     let shade = v.col("shade", .Fill, .Fill, 0.0)
@@ -158,8 +201,9 @@ pub fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         .Approval => dui_approval_dialog(p, s, mut v)
         .Import => dui_import_dialog(p, s, mut v)
         .Export => dui_export_dialog(p, s, mut v)
-        .CreateVault | .JoinDevice => dui_setup_dialog(p, s, mut v)
+        .CreateVault | .JoinDevice | .RecoverVault => dui_setup_dialog(p, s, mut v)
         .Recovery => dui_recovery_dialog(p, s, mut v)
+        .ResolveConflict => dui_conflict_dialog(p, s, mut v)
         .TouchID => dui_touch_dialog(p, s, mut v)
         .Send => dui_send_dialog(p, s, mut v)
         .NewItem | .EditItem | .None => ()

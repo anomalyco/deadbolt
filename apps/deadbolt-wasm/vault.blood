@@ -251,12 +251,7 @@ pub fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str f
 }
 
 pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr } {
-    let pw_str = dbw_req_str(req, "password")?
-    let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
-    defer pw.zeroize()
-    if pw.len() == 0u64 { fail .InvalidInput }
-    let sk = dbw_hex_32(dbw_trim(dbw_req_str(req, "secret_key")?))?
-    defer db_crypto.wipe_bytes(mut sk)
+    let cached_key_opt = dbw_opt_str(req, "unlock_key_hex")?
     let blob_raw = dbw_req_str(req, "state_blob")?
     if blob_raw.len() > DBW_MAX_STATE_BLOB_HEX { fail .TooLarge }
     let raw_vec = dbw_hex_decode(dbw_trim(blob_raw))?
@@ -276,7 +271,18 @@ pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr 
     let did = db_vault.DeviceId { bytes: dbw_copy_32(raw, 89u64) }
     let ct_len: u64 = dbw_read_u32_le(raw, DBW_SNAP_HDR_LEN)?.to_u64()
     if DBW_SNAP_HDR_LEN + 4u64 + ct_len != raw.len() { fail .Corrupt }
-    let k_unlock = dbw_derive_unlock(pw.view_of(), salt, kdf, sk)?
+    let k_unlock: [u8; 32] = match cached_key_opt {
+        Option.Some { value: uk_hex } => dbw_hex_32(dbw_trim(uk_hex))?,
+        Option.None => {
+            let pw_str = dbw_req_str(req, "password")?
+            let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
+            defer pw.zeroize()
+            if pw.len() == 0u64 { fail .InvalidInput }
+            let sk = dbw_hex_32(dbw_trim(dbw_req_str(req, "secret_key")?))?
+            defer db_crypto.wipe_bytes(mut sk)
+            dbw_derive_unlock(pw.view_of(), salt, kdf, sk)?
+        }
+    }
     errdefer db_crypto.wipe_bytes(mut k_unlock)
     let padded_vec = try {
         db_crypto.cmt_open(k_unlock, nonce24, raw[0u64..DBW_SNAP_HDR_LEN], raw[DBW_SNAP_HDR_LEN + 4u64..raw.len()])?
@@ -433,6 +439,8 @@ pub fn dbw_op_vault_init(req: std.json.Value) -> str fails { DbwErr } {
     out.push(dbw_jstr(words))
     out.push(",\"state_blob\":")
     out.push(dbw_jstr(state_blob))
+    out.push(",\"unlock_key_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(k_unlock)))
     dbw_ok_json(out)
 }
 
@@ -467,7 +475,8 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
         }
         i += 1u64
     }
-    out.push("]")
+    out.push("],\"unlock_key_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(k_unlock)))
     dbw_ok_json(out)
 }
 

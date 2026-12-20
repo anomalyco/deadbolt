@@ -305,3 +305,66 @@ test "w11_enclave_available_and_blob" {
         assert st.kind == "none"
     }
 }
+
+test "w13_recover_headless_and_resolve_conflicts" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.r#test.MemStdioTapeMem,
+        std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem,
+        std.r#test.MemEnv,
+        std.r#test.StepClockTapeMem,
+        std.r#test.StepClock,
+        std.sys.Random = w11_DetRandom,
+    } {
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/w13_reg.dbv")
+
+        let init = vo_init_headless("/w13_v", hx_str_to_vec("old-pass"))?
+        let phrase = ""
+        for i in 0u64..init.recovery_words.len() {
+            if i > 0u64 { phrase.push(" ") }
+            phrase.push(init.recovery_words[i])
+        }
+        let s1 = la_unlock("/w13_v", "old-pass", init.secret_key_hex)?
+        let item_id = la_add_item(s1, "KeepMe", "alice", "pw-1", "https://keep.example", "", "login")?
+        let cid = bkt_add_conflicted_item("/w13_v", s1.unlocked)?
+
+        let conflicts = la_get_conflicts(s1, cid)?
+        assert conflicts.len() == 1u64
+        assert conflicts[0u64].field == "password"
+        assert conflicts[0u64].is_secret
+        assert conflicts[0u64].values.len() == 2u64
+        let picked_val = conflicts[0u64].values[1u64].clone()
+        la_resolve_item(s1, cid, [LaField { name: "password", value: picked_val.clone(), is_secret: true }])?
+        assert la_get_conflicts(s1, cid)?.len() == 0u64
+        let det = la_get_item(s1, cid)?
+        assert !det.has_conflict
+        let Option.Some { value: pf } = w11_find_field(det.fields.view_of(), "password") else { assert false; return }
+        assert pf.value == picked_val
+        la_wipe(mut s1)
+
+        // Wrong recovery phrase is rejected; valid phrase rotates credentials and keeps items.
+        let bad_words = init.recovery_words.clone()
+        let wrong = if bad_words[0u64] == bad_words[1u64] { bad_words[2u64] } else { bad_words[1u64] }
+        let bad_phrase = ""
+        for i in 0u64..24u64 {
+            if i > 0u64 { bad_phrase.push(" ") }
+            bad_phrase.push(if i < 6u64 { wrong } else { bad_words[i] })
+        }
+        assert (try { la_recover_vault("recovered", "/w13_v", bad_phrase, "new-pass")? }) is Result.Err { .. }
+
+        let rec = la_recover_vault("recovered", "/w13_v", phrase, "new-pass")?
+        assert rec.recovery_words.len() == 24u64
+        assert rec.secret_key_hex.len() == 64u64
+        assert rec.secret_key_hex != init.secret_key_hex
+        assert rec.vault_id_hex == init.vault_id_hex
+        assert (try { la_unlock("/w13_v", "old-pass", init.secret_key_hex)? }) is Result.Err { .. }
+        let s2 = la_unlock("/w13_v", "new-pass", rec.secret_key_hex)?
+        defer la_wipe(mut s2)
+        let kept = la_get_item(s2, item_id)?
+        assert kept.title == "KeepMe"
+    }
+}

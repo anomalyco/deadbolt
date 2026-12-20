@@ -4,6 +4,7 @@ import { DeadboltWasm, bytesToHex, hexToBytes, randomHex, type WasmResponse } fr
 import { MemoryStorage, VaultStorage, type KvBackend, type PairedDevice } from "./storage";
 import {
   ExtensionController,
+  isTrustedExtensionSender,
   HEARTBEAT_INTERVAL_MS,
   MAX_STATE_BLOB_HEX,
   PING_ALARM,
@@ -668,6 +669,7 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
             recovery_key_id: "44".repeat(16),
             recovery_words: "0 ".repeat(24).trim(),
             state_blob: "aa".repeat(1_750_001),
+            unlock_key_hex: "55".repeat(32),
           };
         }
         return { ok: false, error: "unexpected" };
@@ -1808,5 +1810,39 @@ describe("health_check, import_parse, send, and passkey ops via WASM", () => {
         origin: "http://example.com",
       }),
     ).toEqual({ ok: true, matches: false });
+  });
+
+  test("cached unlock_key_hex avoids post-unlock password/secret_key re-derivation and never leaks to popup", async () => {
+    const calls: Array<{ op: string; hasPw: boolean; hasKey: boolean }> = [];
+    const spyWasm: DeadboltWasm = {
+      call(req: Record<string, unknown>, opts?: unknown) {
+        calls.push({ op: String(req.op), hasPw: "password" in req || "secret_key" in req, hasKey: "unlock_key_hex" in req });
+        return wasm.call(req, opts as never);
+      },
+    } as DeadboltWasm;
+    const mem = new MemoryStorage();
+    const ctrl = new ExtensionController({ loadWasm: async () => spyWasm, storage: new VaultStorage(mem) });
+    const init = await ctrl.handle({ type: "init", password: "pw", fastKdf: true });
+    expect(init.ok).toBe(true);
+    expect("unlock_key_hex" in init).toBe(false);
+    const added = await ctrl.handle({ type: "add", title: "Site", username: "u", passwordVal: "p", url: "https://s.example", notes: "" });
+    expect(added.ok).toBe(true);
+    const listed = await ctrl.handle({ type: "list" });
+    expect(listed.ok).toBe(true);
+    expect("unlock_key_hex" in listed).toBe(false);
+    const got = await ctrl.handle({ type: "get", id: String(added.id) });
+    expect(got.ok && got.password === "p").toBe(true);
+    const postInit = calls.filter((c) => c.op !== "vault_init");
+    expect(postInit.length).toBeGreaterThanOrEqual(3);
+    for (const c of postInit) {
+      expect(c.hasPw).toBe(false);
+      expect(c.hasKey).toBe(true);
+    }
+    const base = "chrome-extension://abcdef/";
+    expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html" }, "abcdef", base)).toBe(true);
+    expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html", tab: { id: 1 } }, "abcdef", base)).toBe(false);
+    expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html", frameId: 2 }, "abcdef", base)).toBe(false);
+    expect(isTrustedExtensionSender({ id: "other", url: base + "popup.html" }, "abcdef", base)).toBe(false);
+    expect(isTrustedExtensionSender({ id: "abcdef", url: "https://evil.example/" }, "abcdef", base)).toBe(false);
   });
 });

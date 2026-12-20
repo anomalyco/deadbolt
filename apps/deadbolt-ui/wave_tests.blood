@@ -536,3 +536,166 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
         assert app.session is .Some(_) && app.form.invitation == "" && app.pending_clip is .None
     }
 }
+
+test "duit_wave13_recover_lock_switch_otp_and_conflict" {
+    provide {
+        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
+        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Random = duit_DetRandom, ui.WindowHost,
+    } {
+        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
+        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.r#test.MemEnvTape.set("HOME", "/home")
+        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/home/reg.dbv")
+
+        let dir = "/home/w13_main"
+        let other = "/home/w13_other"
+        let init = deadbolt.vo_init_headless(dir, deadbolt.hx_str_to_vec("orig-pass"))?
+        let _ = deadbolt.vo_init_headless(other, deadbolt.hx_str_to_vec("other-pass"))?
+        let phrase = ""
+        for i in 0u64..init.recovery_words.len() {
+            if i > 0u64 { phrase.push(" ") }
+            phrase.push(init.recovery_words[i])
+        }
+
+        // Real-vault editor favorite toggle + OTP save / preserve / replace (no duplicate OTP).
+        let app = dui_load_state_from_vault(dir)
+        defer dui_lock_state(mut app)
+        let w = ui.slab.Window.open<Msg>(2048, 760.0, 480.0)
+        let sh_win = ui.WindowShell.headless(.Dark)
+        app.vaults.push(VaultSummary { name: "other", path: other.clone(), in_registry: false })
+        // Lock-screen PickVault is ignored while load_failed is false.
+        duit_dispatch(mut w, mut app, .PickVault { idx: 1 })
+        assert app.active_vault == 0 && app.vaults[app.active_vault].path == dir
+
+        dui_exec_unlock(mut app, dir, "orig-pass", init.secret_key_hex)
+        assert !app.locked
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
+        duit_dispatch(mut w, mut app, .NewTitleChanged { change: duit_commit_change("Portal") })
+        duit_dispatch(mut w, mut app, .NewUserChanged { change: duit_commit_change("alice") })
+        duit_dispatch(mut w, mut app, .NewPassChanged { change: duit_commit_change("s3cr3t") })
+        duit_dispatch(mut w, mut app, .NewOtpChanged { change: duit_commit_change("JBSWY3DPEHPK3PXP") })
+        duit_dispatch(mut w, mut app, .ToggleFavorite)
+        assert app.draft.favorite
+        duit_dispatch(mut w, mut app, .SaveNewItem)
+        assert app.modal == .None && app.items.len() == 1 && app.items[0].favorite
+        let otp_count: u64 = 0u64
+        let otp_val = ""
+        if app.detail is .Some(d1) {
+            for f in d1.fields { if f.is_otp { otp_count += 1u64; otp_val = f.value.clone() } }
+        }
+        assert otp_count == 1u64 && otp_val == "JBSWY3DPEHPK3PXP"
+
+        // Edit title only with blank OTP: keeps the exact single OTP without duplicating it.
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        assert app.draft.has_otp && app.draft.otp.value == ""
+        app.new_title.set("Portal v2")
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        otp_count = 0u64
+        otp_val = ""
+        if app.detail is .Some(d2) {
+            for f in d2.fields { if f.is_otp { otp_count += 1u64; otp_val = f.value.clone() } }
+        }
+        assert otp_count == 1u64 && otp_val == "JBSWY3DPEHPK3PXP" && app.items[0].title == "Portal v2"
+
+        // Short/invalid Base32 secret is rejected without clobbering the saved OTP.
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        duit_dispatch(mut w, mut app, .NewOtpChanged { change: duit_commit_change("NB2W45DFOIZA") })
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        assert app.modal == .EditItem && app.modal_error.contains("Base32")
+        // Replace OTP with a valid 16-char (80-bit) Base32 secret: still exactly one OTP field.
+        app.draft.otp.set("")
+        app.draft.mask.set("")
+        duit_dispatch(mut w, mut app, .NewOtpChanged { change: duit_commit_change("MFRGGZDFMZTWQ2LK") })
+        duit_dispatch(mut w, mut app, .SaveEditItem)
+        assert app.modal == .None
+        otp_count = 0u64
+        otp_val = ""
+        if app.detail is .Some(d3) {
+            for f in d3.fields { if f.is_otp { otp_count += 1u64; otp_val = f.value.clone() } }
+        }
+        assert otp_count == 1u64 && otp_val == "MFRGGZDFMZTWQ2LK"
+
+        // Inject a concurrent MVR conflict on a new item and resolve it via Modal.ResolveConflict.
+        let sess = deadbolt.la_unlock(dir, "orig-pass", init.secret_key_hex)?
+        defer deadbolt.la_wipe(mut sess)
+        let u = sess.unlocked
+        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+        let rnd = deadbolt.hx_rand_bytes(88u64)?
+        let rv = rnd.view_of()
+        let cid_bytes = deadbolt.hx_copy_16(rv, 0u64)
+        let m_a = db_vault.mvr_new()?
+        let _ = db_vault.mvr_set(mut m_a, u.bootstrap.device_id, b"pw-alpha")?
+        let m_b = db_vault.mvr_new()?
+        let _ = db_vault.mvr_set(mut m_b, db_vault.DeviceId { bytes: [0x77u8; 32] }, b"pw-beta")?
+        let cdet = db_vault.ItemDetail {
+            fields: [db_vault.SecretField { name: "password", value: db_vault.mvr_merge(m_a, m_b)? }],
+            notes: db_vault.mvr_new()?, blobs: [],
+        }
+        let cov = db_vault.ItemOverview {
+            item_id: cid_bytes, kind: db_vault.ItemKind.Login, title: "Conflicted", subtitle: "",
+            origins: [], favorite: false, trashed: false, deleted: false,
+            tags: db_vault.orset_new()?, updated_at: deadbolt.hx_now_secs(),
+        }
+        let sov = db_vault.item_seal_overview(k_ov, deadbolt.hx_copy_24(rv, 16u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, cov)?
+        let sdt = db_vault.item_seal_detail(k_dt, deadbolt.hx_copy_24(rv, 40u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, cid_bytes, cdet)?
+        let pl = deadbolt.rp_encode_payload(cid_bytes, deadbolt.hx_copy_24(rv, 16u64), sov.view_of(), deadbolt.hx_copy_24(rv, 40u64), sdt.view_of())?
+        let sh = deadbolt.vo_store_handle(dir)?
+        let head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let rep = deadbolt.rp_replay_overviews(sh, u, head)?
+        deadbolt.rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, deadbolt.hx_copy_24(rv, 64u64),
+            mut rep.log_idx, rep.next_seq, rep.prev_hash, db_vault.DeltaKind.ItemPut, move pl)?
+        let cid_hex = deadbolt.hx_encode(cid_bytes)
+
+        assert dui_refresh_real_items(mut app, .Some(cid_hex.clone())) is .Ok(_)
+        assert app.detail is .Some(cd) && cd.has_conflict
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
+        assert app.modal == .ResolveConflict && app.conflicts.len() == 1
+        assert app.conflicts[0].is_secret && !app.conflicts[0].revealed && app.conflicts[0].choices.len() == 2
+        duit_dispatch(mut w, mut app, .ToggleConflictReveal { field_idx: 0 })
+        assert app.conflicts[0].revealed
+        duit_dispatch(mut w, mut app, .WindowBlur)
+        assert !app.conflicts[0].revealed
+        let chosen = app.conflicts[0].choices[1].value.clone()
+        duit_dispatch(mut w, mut app, .PickConflict { field_idx: 0, choice_idx: 1 })
+        dui_present_frames(mut w, mut app, mut sh_win)
+        let .Some(rc_node) = w.slab.shown.find(duit_dialog_id()) else { assert false; return }
+        let rc_rect = w.slab.shown.presented[rc_node]
+        assert rc_rect.x >= 24.0 && rc_rect.y >= 24.0 && rc_rect.right() <= 736.0 && rc_rect.bottom() <= 456.0
+        duit_dispatch(mut w, mut app, .ResolveConflict)
+        assert app.modal == .None && app.conflicts.is_empty()
+        assert app.detail is .Some(resolved) && !resolved.has_conflict
+        assert app.detail is .Some(res2) && res2.fields[0].value == chosen
+
+        // Lock-screen RecoverVault pre-fills active vault, fits at 760x480, recovers and unlocks.
+        duit_dispatch(mut w, mut app, .Lock)
+        assert app.locked
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .RecoverVault })
+        assert app.modal == .RecoverVault && app.form.path.value == dir
+        dui_present_frames(mut w, mut app, mut sh_win)
+        let .Some(rv_node) = w.slab.shown.find(duit_dialog_id()) else { assert false; return }
+        let rv_rect = w.slab.shown.presented[rv_node]
+        assert rv_rect.x >= 24.0 && rv_rect.y >= 24.0 && rv_rect.right() <= 736.0 && rv_rect.bottom() <= 456.0
+        duit_fill(mut app, .Code, phrase)
+        duit_fill(mut app, .Password, "fresh-pass")
+        duit_fill(mut app, .Confirm, "fresh-pass")
+        duit_dispatch(mut w, mut app, .RecoverVault)
+        assert app.modal == .Recovery && app.form.recovered && app.form.code.field.value == ""
+        duit_dispatch(mut w, mut app, .SavedRecovery)
+        duit_dispatch(mut w, mut app, .OpenVault)
+        assert !app.locked && app.items.len() == 2
+
+        // Lock-screen PickVault succeeds when load_failed && vaults.len() > 1.
+        let broken = dui_load_state_from_vault("/home/does_not_exist")
+        defer dui_lock_state(mut broken)
+        assert broken.locked && broken.load_failed
+        broken.vaults = [
+            VaultSummary { name: "missing", path: "/home/does_not_exist", in_registry: false },
+            VaultSummary { name: "other", path: other.clone(), in_registry: false },
+        ]
+        broken.active_vault = 0
+        duit_dispatch(mut w, mut broken, .PickVault { idx: 1 })
+        assert broken.vaults[broken.active_vault].path == other && !broken.load_failed
+    }
+}

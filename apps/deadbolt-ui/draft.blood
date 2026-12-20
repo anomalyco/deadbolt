@@ -71,7 +71,7 @@ fn dui_toggle_favorite(mut s: AppState) {
 }
 
 fn dui_toggle_otp(mut s: AppState) {
-    if !s.is_demo || !dui_editing(s) { return }
+    if !dui_editing(s) { return }
     s.draft.reveal = !s.draft.reveal
     let end = if s.draft.reveal { s.draft.otp.value.len() } else { s.draft.mask.value.len() }
     s.pending_caret = .Some(ui.slab.Caret { field: dui_otp_id(), at: end.to_u32() })
@@ -128,10 +128,6 @@ priv fn dui_check_draft(mut s: AppState) -> bool {
     let problem = dui_extra_error(s)
     if problem.len() != 0 { s.modal_error = move problem; return false }
     if s.draft.otp.value.len() != 0 {
-        if !s.is_demo {
-            s.modal_error = "This vault can’t save a new authenticator."
-            return false
-        }
         let test_code = dui_code(s.draft.otp.value, 0) ?? DuiCode {}
         if test_code.raw.len() == 0 {
             s.modal_error = "Enter an otpauth link or a Base32 secret."

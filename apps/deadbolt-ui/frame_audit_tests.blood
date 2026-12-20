@@ -487,12 +487,12 @@ test "duit_live_resize_tall_vault_menu_keeps_actions_in_view" {
             dui_present_frames(mut w, mut app, mut sh)
             duit_resize_ready(w)
             let .Some(menu) = w.slab.shown.find(key) else { assert false; return }
-            let .Some(open) = w.slab.shown.find(key.child("join").child("open")) else { assert false; return }
+            let .Some(open) = w.slab.shown.find(key.child("recover").child("open")) else { assert false; return }
             let .Some(list) = w.slab.shown.find(key.child("vaults").child("scroll")) else { assert false; return }
             let pane = w.slab.shown.presented[menu]
             assert pane == ui.Rect.new(12.0, 88.0, 200.0, height - 100.0)
             assert w.slab.shown.presented[open].bottom() == pane.bottom() - 6.0
-            assert w.slab.shown.presented[list].h == pane.h - 85.0
+            assert w.slab.shown.presented[list].h == pane.h - 117.0
         }
     }
 }

@@ -126,7 +126,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
             duit_dst_section(mut t, .Devices)
             duit_hit(mut t, main.child("devices_pane").child("header").child("add").child("button"))
         }
-        .None | .Import | .Send | .CreateVault | .JoinDevice | .Recovery | .Export | .TouchID => { assert false }
+        .None | .Import | .Send | .CreateVault | .JoinDevice | .RecoverVault | .Recovery | .ResolveConflict | .Export | .TouchID => { assert false }
     }
     assert t.app.modal == target && !t.app.vault_menu_open
 }

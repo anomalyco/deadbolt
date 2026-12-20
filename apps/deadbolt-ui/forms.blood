@@ -24,6 +24,7 @@ struct DuiForm {
     invitation: str = "",
     hidden: bool = false,
     saved: bool = false,
+    recovered: bool = false,
     words: Vec<str> = [],
     secret_key: str = "",
     secret_key_hi: str = "",
@@ -48,6 +49,16 @@ fn dui_begin_form(mut s: AppState, modal: Modal) {
         s.form.name.set("personal")
         s.form.relay.set(s.settings.relay_url)
         s.form.focus = .Some(.Name)
+    }
+    if modal == .RecoverVault {
+        if s.active_vault < s.vaults.len() && s.vaults[s.active_vault].path.len() > 0 {
+            s.form.name.set(s.vaults[s.active_vault].name)
+            s.form.path.set(s.vaults[s.active_vault].path)
+            s.form.focus = .Some(.Code)
+        } else {
+            s.form.name.set("personal")
+            s.form.focus = .Some(.Path)
+        }
     }
     if modal == .Export { s.form.focus = .Some(.Path) }
     if modal == .TouchID { s.form.focus = .Some(.Password) }
@@ -87,7 +98,7 @@ fn dui_form_secret(mut secret: DuiSecret, change: ui.FieldChange) {
 }
 
 fn dui_form_changed(mut s: AppState, field: DuiInput, change: ui.FieldChange) {
-    if !(s.modal is .CreateVault | .JoinDevice | .Export | .TouchID | .Send | .Import | .AddDevice) { return }
+    if !(s.modal is .CreateVault | .JoinDevice | .RecoverVault | .Export | .TouchID | .Send | .Import | .AddDevice) { return }
     if s.modal == .Send && (s.send.offline_only || s.send.link.len() > 0) { return }
     if s.modal == .Import && !s.incoming.backup { return }
     if s.modal == .Export && s.form.csv && field != .Path { return }

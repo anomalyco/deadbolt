@@ -28,18 +28,22 @@ fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
 
 fn dui_setup_ready(s: AppState) -> bool {
     if s.form.name.value.len() == 0 || s.form.password.field.value.len() == 0 { return false }
-    if s.modal == .JoinDevice { s.form.code.field.value.len() > 0 } else { dui_pass_ready(s) }
+    if s.modal == .JoinDevice { s.form.code.field.value.len() > 0 }
+    else if s.modal == .RecoverVault { s.form.code.field.value.len() > 0 && dui_pass_ready(s) }
+    else { dui_pass_ready(s) }
 }
 
 fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     let join = s.modal == .JoinDevice
-    let title = if join { "Join device" } else { "Create vault" }
+    let recover = s.modal == .RecoverVault
+    let title = if join { "Join device" } else if recover { "Recover vault" } else { "Create vault" }
     let hint = if s.is_demo { "Preview setup with sample data. Nothing is written to disk." }
         else if join { "Use a live code or pairing link from your other device." }
+        else if recover { "Enter your 24-word recovery phrase and choose a new passphrase." }
         else { "Choose a unique passphrase. You’ll save a recovery key next." }
     dui_dialog_title(p, mut v, title, hint)
     dui_form_input(p, s, mut v, .Name, "Vault name", "personal")
-    dui_form_input(p, s, mut v, .Path, "Folder", "Default vault folder")
+    dui_form_input(p, s, mut v, .Path, "Folder", if recover { "Existing vault folder" } else { "Default vault folder" })
     if join {
         dui_form_input(p, s, mut v, .Password, "Passphrase", "For this device")
         dui_form_input(p, s, mut v, .Code, "Pairing code", "5-word code or dbpair1: link")
@@ -47,10 +51,15 @@ fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         if s.modal_error.len() == 0 {
             dui_lbl(p, mut v, "peer", "Direct pairing uses the host’s IP address and port.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
         }
-    } else { dui_pass_fields(p, s, mut v) }
+    } else {
+        if recover { dui_form_input(p, s, mut v, .Code, "Recovery phrase", "24 words separated by spaces") }
+        dui_pass_fields(p, s, mut v)
+    }
     let ready = dui_setup_ready(s)
-    if ready && s.live == .None { v.key(.Enter, ui.slab.Mods {}, if join { .JoinDevice } else { .CreateVault }) }
-    dui_form_footer(p, s, mut v, title, ready, if join { .JoinDevice } else { .CreateVault })
+    if ready && s.live == .None {
+        v.key(.Enter, ui.slab.Mods {}, if join { .JoinDevice } else if recover { .RecoverVault } else { .CreateVault })
+    }
+    dui_form_footer(p, s, mut v, title, ready, if join { .JoinDevice } else if recover { .RecoverVault } else { .CreateVault })
 }
 
 fn dui_start_setup(mut s: AppState, join: bool) {
@@ -83,6 +92,31 @@ fn dui_start_setup(mut s: AppState, join: bool) {
     } else { s.pending_ops.push(.CreateVault) }
 }
 
+fn dui_start_recover(mut s: AppState) {
+    if s.modal != .RecoverVault || s.live != .None { return }
+    if !dui_setup_ready(s) { s.modal_error = "Fill in the required fields."; return }
+    if !dui_confirm_password(mut s) { return }
+    if s.form.name.value.len() > deadbolt.VR_MAX_NAME_LEN {
+        s.modal_error = "Choose a shorter vault name."
+        return
+    }
+    s.modal_error = ""
+    if s.is_demo {
+        s.form.recovered = true
+        s.form.code = DuiSecret {}
+        let sample_words: Vec<str> = match try {
+            let data = db_vault.rec_pack_root(1u8, [0x42u8; 24])?
+            let cw = db_vault.rec_rs_encode(data)?
+            db_vault.rec_format_words(cw)?
+        } {
+            Result.Ok { value } => value,
+            Result.Err { .. } => [],
+        }
+        dui_show_recovery(mut s, move sample_words,
+            "cb990511bc32479a976dcac31ca1ec9a76cf04e5e8bc166cf1707d7ddb2600ab")
+    } else { s.pending_ops.push(.RecoverVault) }
+}
+
 priv fn dui_show_recovery(mut s: AppState, move words: Vec<str>, move key: str) {
     s.form.password = DuiSecret {}
     s.form.confirm = DuiSecret {}
@@ -113,6 +147,27 @@ fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ran
             return
         } }
     // Even if reading the new vault fails, present the only recovery copy.
+    s.form.created = try { .Some(deadbolt.la_unlock(dir, s.form.password.field.value, result.secret_key_hex)?) }
+        catch { e => { s.form.open_error = deadbolt.la_err_text(e); .None } }
+    s.form.recovered = false
+    s.form.path.set(dir)
+    dui_show_recovery(mut s, move result.recovery_words, move result.secret_key_hex)
+}
+
+fn dui_exec_recover(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if s.modal != .RecoverVault || s.is_demo || !dui_confirm_password(mut s) { return }
+    let dir = dui_setup_path(s.form.name.value, s.form.path.value)
+    if dir.len() == 0 || dir == "/" { s.modal_error = "Choose the existing vault folder."; return }
+    let result = try {
+        deadbolt.la_recover_vault(s.form.name.value, dir, s.form.code.field.value, s.form.password.field.value)?
+    } catch { e => {
+        s.modal_error = if e == .Auth { "Recovery phrase didn’t match this vault." }
+            else if e == .NotFound { "No vault found in that folder." }
+            else { deadbolt.la_err_text(e) }
+        return
+    } }
+    s.form.code = DuiSecret {}
+    s.form.recovered = true
     s.form.created = try { .Some(deadbolt.la_unlock(dir, s.form.password.field.value, result.secret_key_hex)?) }
         catch { e => { s.form.open_error = deadbolt.la_err_text(e); .None } }
     s.form.path.set(dir)
@@ -172,10 +227,11 @@ fn dui_open_created(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ra
     let name = s.form.name.value.clone()
     let dir = s.form.path.value.clone()
     let error = s.form.open_error.clone()
+    let recovered = s.form.recovered
     dui_switch_new(mut s, name, dir)
     if created is .Some(sess) {
         dui_finish_unlock(mut s, dir, .Ok(move sess))
-        if !s.locked { dui_explain(mut s, "Vault created") }
+        if !s.locked { dui_explain(mut s, if recovered { "Vault recovered" } else { "Vault created" }) }
     } else { s.unlock_error = move error }
 }
 

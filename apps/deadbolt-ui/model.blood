@@ -12,7 +12,7 @@ priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 pub enum Section { Items, Devices, Activity, Health, Trash, Settings }
 
 @derive(Copy, Eq, Show)
-pub enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, Recovery, Export, TouchID }
+pub enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, RecoverVault, Recovery, ResolveConflict, Export, TouchID }
 
 @derive(Copy, Eq, Show)
 pub enum DuiVaultMode { Demo, Ready, Failed }
@@ -64,7 +64,10 @@ pub enum PendingOp {
     SaveItem,
     Trash { action: DuiTrashAction, id: str },
     CreateVault,
+    RecoverVault,
     OpenVault,
+    LoadConflicts { id_hex: str },
+    ResolveConflict,
     Export,
     GeneratePassword { phrase: bool },
     Health,
@@ -95,10 +98,28 @@ struct DuiDraft {
 
 struct DuiDeletion { id: str, question: str }
 
+struct DuiConflictChoice {
+    shown: str,
+    hidden: str,
+    value: str,
+}
+
+struct DuiConflict {
+    field: str,
+    is_secret: bool,
+    revealed: bool = false,
+    selected: u64 = 0,
+    choices: Vec<DuiConflictChoice> = [],
+}
+
 pub enum Msg {
     FormChanged { field: DuiInput, change: ui.FieldChange },
     CreateVault,
     JoinDevice,
+    RecoverVault,
+    PickConflict { field_idx: u64, choice_idx: u64 },
+    ToggleConflictReveal { field_idx: u64 },
+    ResolveConflict,
     CopyRecovery,
     CopyRecoveryKey,
     SavedRecovery,
@@ -296,6 +317,8 @@ pub struct AppState {
     next_act_seq: u64,
     lock_subtitle: str,
     empty_heading: str = "",
+    conflict_item_id: str = "",
+    conflicts: Vec<DuiConflict> = [],
 }
 
 // --- pure text & path helpers ---

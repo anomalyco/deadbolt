@@ -22,15 +22,21 @@ private enum AutofillStore {
     }
 
     static func host(_ raw: String) -> String {
-        if let h = URLComponents(string: raw)?.host, !h.isEmpty { return h.lowercased() }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        let rawHost = URLComponents(string: candidate)?.host ?? trimmed
+        var lower = rawHost.lowercased()
+        while lower.hasSuffix(".") { lower.removeLast() }
+        return lower
     }
 
     static func match(_ entries: [AutofillEntry], recordID: String?, service: String, user: String) -> AutofillEntry? {
-        if let recordID, !recordID.isEmpty {
-            return entries.first { $0.id == recordID }
-        }
         let target = host(service)
+        guard !target.isEmpty else { return nil }
+        if let recordID, !recordID.isEmpty {
+            return entries.first { $0.id == recordID && host($0.service) == target }
+        }
         return entries.first { host($0.service) == target && $0.username == user }
     }
 }

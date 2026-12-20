@@ -21,7 +21,9 @@ export interface VaultManagerDeps {
   onVaultReset?: () => void;
 }
 
-type UnlockListResp = WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] };
+type UnlockListResp = WasmResponse & {
+  vault_id: string; device_id: string; items: VaultItemOverview[]; unlock_key_hex?: string;
+};
 type MutateResp = WasmResponse & { id: string; state_blob: string };
 
 export class VaultManager {
@@ -74,6 +76,14 @@ export class VaultManager {
     });
   }
 
+  private callUnlockListWithKey(core: WasmCore, unlockKeyHex: string, stateBlob: string): UnlockListResp {
+    return core.call<UnlockListResp>({
+      op: "vault_unlock_list",
+      unlock_key_hex: unlockKeyHex,
+      state_blob: stateBlob,
+    });
+  }
+
   async ensureRouteId(stateBlob?: string): Promise<string | null> {
     if (!this.session) return null;
     if (this.session.routeIdHex) return this.session.routeIdHex;
@@ -81,8 +91,7 @@ export class VaultManager {
     const core = await this.deps.wasm();
     const res = core.call<WasmResponse & { route_id_hex: string }>({
       op: "vault_route",
-      password: this.session.password,
-      secret_key: this.session.secretKey,
+      unlock_key_hex: this.session.unlockKeyHex,
       state_blob: blob,
     });
     if (!res.ok) return null;
@@ -117,7 +126,7 @@ export class VaultManager {
       const core = await this.deps.wasm();
       const res = core.call<WasmResponse & {
         vault_id: string; device_id: string; secret_key: string;
-        recovery_key_id: string; recovery_words: string; state_blob: string;
+        recovery_key_id: string; recovery_words: string; state_blob: string; unlock_key_hex?: string;
       }>({ op: "vault_init", password: req.password, rand_hex: randomHex(288), fast_kdf: req.fastKdf ?? false });
       if (!res.ok) return { ok: false, error: res.error ?? "vault init failed" };
 
@@ -125,8 +134,9 @@ export class VaultManager {
       await this.deps.storage.setPendingImport(null);
       await this.deps.storage.setMeta(vaultName, relayUrl);
       await this.log("vault", "vault_initialized");
+      if (!res.unlock_key_hex) return { ok: false, error: "vault init missing session key" };
       this.session = {
-        password: req.password, secretKey: res.secret_key,
+        unlockKeyHex: res.unlock_key_hex,
         vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null,
       };
       this.deps.clearRelayError();
@@ -139,7 +149,7 @@ export class VaultManager {
   }
 
   private async commitVerifiedImport(
-    stateBlob: string, password: string, secretKey: string,
+    stateBlob: string, unlockKeyHex: string,
     res: { vault_id: string; device_id: string; items: VaultItemOverview[] }, vaultName?: string,
   ): Promise<Record<string, unknown>> {
     await this.writeStateBlob(stateBlob);
@@ -147,7 +157,7 @@ export class VaultManager {
     if (vaultName?.trim()) await this.deps.storage.setMeta(vaultName.trim(), st.relayUrl);
     await this.deps.storage.setPendingImport(null);
     this.deps.disconnectRelay(true);
-    this.session = { password, secretKey, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
+    this.session = { unlockKeyHex, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
     this.deps.clearRelayError();
     await this.log("vault", "vault_imported");
     await this.connectIfConfigured(st.relayUrl, stateBlob);
@@ -161,15 +171,14 @@ export class VaultManager {
       if (!isValidStateBlobHex(blob)) return { ok: false, error: "invalid encrypted snapshot hex" };
       const normalized = blob.toLowerCase();
       const hasExplicit = req.password !== undefined || req.secretKey !== undefined;
-      let password: string;
-      let secretKey: string;
+      let res: UnlockListResp;
       if (hasExplicit) {
-        password = req.password ?? "";
-        secretKey = (req.secretKey ?? "").trim();
+        const password = req.password ?? "";
+        const secretKey = (req.secretKey ?? "").trim();
         if (!password || !secretKey) return { ok: false, error: "password and secret key are required to import" };
+        res = this.callUnlockList(await this.deps.wasm(), password, secretKey, normalized);
       } else if (this.session) {
-        password = this.session.password;
-        secretKey = this.session.secretKey;
+        res = this.callUnlockListWithKey(await this.deps.wasm(), this.session.unlockKeyHex, normalized);
       } else {
         const name = req.vaultName?.trim();
         await this.deps.storage.setPendingImport(
@@ -178,9 +187,8 @@ export class VaultManager {
         await this.log("vault", "pending_import_staged");
         return { ok: true, pending: true };
       }
-      const res = this.callUnlockList(await this.deps.wasm(), password, secretKey, normalized);
-      if (!res.ok) return { ok: false, error: res.error ?? "import authentication failed" };
-      return this.commitVerifiedImport(normalized, password, secretKey, res, req.vaultName);
+      if (!res.ok || !res.unlock_key_hex) return { ok: false, error: res.error ?? "import authentication failed" };
+      return this.commitVerifiedImport(normalized, res.unlock_key_hex, res, req.vaultName);
     });
   }
 
@@ -196,17 +204,17 @@ export class VaultManager {
           if (!persisted.stateBlob) return { ok: false, error: "invalid staged encrypted snapshot" };
         } else {
           const pRes = this.callUnlockList(core, req.password, secretKey, pending.stateBlob);
-          if (pRes.ok) {
-            return this.commitVerifiedImport(pending.stateBlob, req.password, secretKey, pRes, pending.vaultName);
+          if (pRes.ok && pRes.unlock_key_hex) {
+            return this.commitVerifiedImport(pending.stateBlob, pRes.unlock_key_hex, pRes, pending.vaultName);
           }
           if (!persisted.stateBlob) return { ok: false, error: pRes.error ?? "unlock failed" };
         }
       }
       if (!persisted.stateBlob) return { ok: false, error: "vault not initialized" };
       const res = this.callUnlockList(core, req.password, secretKey, persisted.stateBlob);
-      if (!res.ok) return { ok: false, error: res.error ?? "unlock failed" };
+      if (!res.ok || !res.unlock_key_hex) return { ok: false, error: res.error ?? "unlock failed" };
       if (persisted.pendingImport) await this.deps.storage.setPendingImport(null);
-      this.session = { password: req.password, secretKey, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
+      this.session = { unlockKeyHex: res.unlock_key_hex, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
       this.deps.clearRelayError();
       await this.log("vault", "Vault unlocked");
       await this.connectIfConfigured(persisted.relayUrl, persisted.stateBlob);
@@ -217,10 +225,10 @@ export class VaultManager {
   async list(query: string): Promise<Record<string, unknown>> {
     const s = this.requireSession();
     const core = await this.deps.wasm();
-    const res = this.callUnlockList(core, s.password, s.secretKey, await this.requireBlob());
+    const res = this.callUnlockListWithKey(core, s.unlockKeyHex, await this.requireBlob());
     if (!res.ok) return { ok: false, error: res.error ?? "list failed" };
     const trimmed = query.trim();
-    if (!trimmed) return res as unknown as Record<string, unknown>;
+    if (!trimmed) return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: res.items };
     const filtered = res.items.filter((item) => {
       const m = core.call<WasmResponse & { matched: boolean }>({
         op: "approval_match", query: trimmed, title: item.title,
@@ -238,7 +246,7 @@ export class VaultManager {
       const persisted = await this.deps.storage.load();
       if (!persisted.stateBlob) return [];
       const res = (await this.deps.wasm()).call<WasmResponse & { hashes: string[] }>({
-        op: "vault_inventory", password: s.password, secret_key: s.secretKey, state_blob: persisted.stateBlob,
+        op: "vault_inventory", unlock_key_hex: s.unlockKeyHex, state_blob: persisted.stateBlob,
       });
       if (!res.ok) throw new Error(res.error ?? "inventory failed");
       return res.hashes;
@@ -252,7 +260,7 @@ export class VaultManager {
       const persisted = await this.deps.storage.load();
       if (!persisted.stateBlob) return [];
       const req: Record<string, unknown> = {
-        op: "vault_export_records", password: s.password, secret_key: s.secretKey, state_blob: persisted.stateBlob,
+        op: "vault_export_records", unlock_key_hex: s.unlockKeyHex, state_blob: persisted.stateBlob,
       };
       if (hashes !== undefined) req.hashes = hashes;
       const res = (await this.deps.wasm()).call<WasmResponse & { records: SyncRecord[] }>(req);
@@ -268,7 +276,7 @@ export class VaultManager {
       const res = (await this.deps.wasm()).call<
         WasmResponse & ImportRecordsResult & { state_blob: string }
       >({
-        op: "vault_import_records", password: s.password, secret_key: s.secretKey,
+        op: "vault_import_records", unlock_key_hex: s.unlockKeyHex,
         state_blob: await this.requireBlob(), records, nonce_hex: randomHex(24),
       });
       if (!res.ok) throw new Error(res.error ?? "import records failed");
@@ -286,7 +294,7 @@ export class VaultManager {
       const s = this.requireSession();
       const core = await this.deps.wasm();
       const res = core.call<MutateResp>({
-        ...payload, password: s.password, secret_key: s.secretKey,
+        ...payload, unlock_key_hex: s.unlockKeyHex,
         state_blob: await this.requireBlob(), nonce_hex: randomHex(24),
       });
       if (!res.ok) return { ok: false, error: res.error ?? failMsg };
@@ -307,7 +315,7 @@ export class VaultManager {
   async get(id: string): Promise<Record<string, unknown>> {
     const s = this.requireSession();
     return (await this.deps.wasm()).call({
-      op: "vault_get", password: s.password, secret_key: s.secretKey,
+      op: "vault_get", unlock_key_hex: s.unlockKeyHex,
       state_blob: await this.requireBlob(), id,
     }) as unknown as Record<string, unknown>;
   }

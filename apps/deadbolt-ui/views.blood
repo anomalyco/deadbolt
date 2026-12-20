@@ -34,6 +34,8 @@ fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_welcome_action(p, s, mut v, "create", "Create a vault", .Plus, .CreateVault)
     v.spacer("row_gap", .Fill, .Fixed(8.0))
     dui_welcome_action(p, s, mut v, "join", "Join from another device", .Devices, .JoinDevice)
+    v.spacer("recover_gap", .Fill, .Fixed(8.0))
+    dui_welcome_action(p, s, mut v, "recover", "Recover a vault", .Key, .RecoverVault)
     v.spacer("import_gap", .Fill, .Fixed(10.0))
     dui_btn(p, s, mut v, "import", "Import passwords…", .Fill, 36.0, .Secondary, .OpenModal { modal: .Import })
 }
@@ -83,6 +85,10 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
                 shown += 1
             }
         }
+        if !s.is_demo {
+            dui_btn(p, s, mut v, "recover", "Recover vault…", .Fill, 32.0, .Secondary, .OpenModal { modal: .RecoverVault })
+            v.spacer("quit_gap", .Fill, .Fixed(6.0))
+        }
         dui_btn(p, s, mut v, "quit", "Quit", .Fill, 36.0, .Secondary, .Quit)
     } else {
         let empty = s.pw_field.value.len() == 0 || (!s.is_demo && s.sk_field.value.len() == 0)
@@ -90,6 +96,10 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         if !s.is_demo && s.touch.enrolled {
             v.spacer("touch_gap", .Fill, .Fixed(8.0))
             dui_btn(p, s, mut v, "touch", "Unlock with Touch ID", .Fill, 36.0, .Secondary, .TouchUnlock)
+        }
+        if !s.is_demo {
+            v.spacer("recover_gap", .Fill, .Fixed(6.0))
+            dui_btn(p, s, mut v, "recover", "Recover vault…", .Fill, 30.0, .Quiet, .OpenModal { modal: .RecoverVault })
         }
     }
 }
@@ -102,7 +112,7 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         fill_color: .Some(p.rail), clip_children: true,
         pad: ui.slab.Insets { top: 48.0, ..ui.slab.Insets.all(8.0) },
     })
-    if !(welcome && s.modal != .None) {
+    if s.modal == .None {
         let cmd = ui.slab.Mods { cmd: true }
         v.key(.Char { ch: 'q' }, cmd, .Quit)
         v.key(.Char { ch: 'w' }, cmd, .Quit)
@@ -121,7 +131,7 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("bottom", .Fill, .Fill)
     v.end(move page)
     v.end(move lock)
-    if welcome && s.modal != .None { dui_draw_modal(p, s, mut v) }
+    if s.modal != .None { dui_draw_modal(p, s, mut v) }
     else if !welcome && s.status_toast.len() > 0 { dui_notice(p, s, mut v) }
     v.end(move root)
 }
@@ -180,7 +190,7 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.style(ui.slab.Style { fill_color: .Some(ui.Color.from_rgb(0, 0.14)) })
     v.decorative()
     // Stack clamps a Hug child to its padded bounds. The scroll view
-    // takes the remaining space above the two fixed actions.
+    // takes the remaining space above the three fixed actions.
     let anchor = v.stack("anchor", .Fill, .Fill)
     v.pad(ui.slab.Insets { left: 12.0, top: 88.0, right: 12.0, bottom: 12.0 })
     let menu = v.col("vault_menu", .Fixed(200.0), .Hug, 0.0)
@@ -209,6 +219,7 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("below_rule", .Fill, .Fixed(4.0))
     dui_menu_action(p, s, mut v, "create", "New vault…", .Plus, .CreateVault)
     dui_menu_action(p, s, mut v, "join", "Join device…", .Devices, .JoinDevice)
+    dui_menu_action(p, s, mut v, "recover", "Recover vault…", .Key, .RecoverVault)
     v.end(move menu)
     v.end(move anchor)
     v.end(move wrap)
