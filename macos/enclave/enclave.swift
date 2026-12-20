@@ -28,6 +28,7 @@ private func emit(_ res: Response) -> Never {
     var line = (try? enc.encode(res)) ?? Data("{\"error\":\"encode failed\",\"ok\":false}".utf8)
     line.append(0x0a)
     FileHandle.standardOutput.write(line)
+    wipe(&line)
     exit(res.ok ? 0 : 1)
 }
 private func fail(_ msg: String) -> Never { emit(Response(ok: false, error: msg)) }
@@ -173,7 +174,9 @@ private func opWrap(_ req: Request) -> Never {
     guard let pub = SecKeyCopyPublicKey(findOrCreateKey(label: label, tag: tag)) else { fail("public key failed") }
     guard SecKeyIsAlgorithmSupported(pub, .encrypt, eciesAlg) else { fail("ECIES unsupported") }
     var encErr: Unmanaged<CFError>?
-    guard let sealed = SecKeyCreateEncryptedData(pub, eciesAlg, keyData as CFData, &encErr) as Data? else { cfError(encErr, "wrap failed") }
+    let sealedOpt = SecKeyCreateEncryptedData(pub, eciesAlg, keyData as CFData, &encErr) as Data?
+    wipe(&keyData)
+    guard let sealed = sealedOpt else { cfError(encErr, "wrap failed") }
     emit(Response(ok: true, blob_b64: sealed.base64EncodedString()))
 }
 
@@ -192,8 +195,9 @@ private func opUnwrap(_ req: Request) -> Never {
     guard var plain = SecKeyCreateDecryptedData(priv, eciesAlg, blob as CFData, &decErr) as Data? else {
         cfError(decErr, "unwrap failed")
     }
-    defer { wipe(&plain) }
-    emit(Response(ok: true, key_b64: plain.base64EncodedString()))
+    let keyB64 = plain.base64EncodedString()
+    wipe(&plain)
+    emit(Response(ok: true, key_b64: keyB64))
 }
 
 private func opDelete(_ req: Request) -> Never {

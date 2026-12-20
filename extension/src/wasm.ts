@@ -47,6 +47,9 @@ export function hexToBytes(hex: string): Uint8Array {
   if ((hex.length & 1) !== 0) {
     throw new Error("hex string must have even length");
   }
+  if (!/^[0-9a-fA-F]*$/.test(hex)) {
+    throw new Error("invalid hex character");
+  }
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i += 1) {
     const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);

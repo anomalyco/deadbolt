@@ -274,6 +274,10 @@ pub fn cwr_on_chunk(mut r: ChunkReceiver, chunk_idx: u64, data: [u8]) -> bool fa
 /// Verifies that all chunks were received and that `BLAKE3(buf)` matches `r.hash` in
 /// constant time, returning the reassembled blob bytes (else `.Failed` or `.HashMismatch`).
 pub fn cwr_finish(move r: ChunkReceiver) -> Vec<u8> fails { MeshError } {
+    errdefer {
+        let n = r.buf.len()
+        if n > 0u64 { db_crypto.wipe_bytes(mut r.buf.slice_mut(0u64, n)) }
+    }
     if r.received_count != r.num_chunks {
         fail .Failed
     }

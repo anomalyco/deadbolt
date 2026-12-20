@@ -718,9 +718,9 @@ priv fn ic_import_1pux_zip(data: [u8]) -> ImportResult fails { ImportErr } {
     let opts = zip.Options {
         max_entries: 1024u64,
         max_archive_bytes: IC_MAX_BYTES,
-        max_entry_bytes: 32_000_000u64,
-        max_inflated_bytes: 64_000_000u64,
-        max_inflate_bytes: 32_000_000u64,
+        max_entry_bytes: IC_MAX_BYTES,
+        max_inflated_bytes: IC_MAX_BYTES,
+        max_inflate_bytes: IC_MAX_BYTES,
     }
     let arch = try { zip.Archive.from_bytes_with(data, opts)? } catch { _ => fail .MalformedJson }
     let entries = zip.Archive.entries(arch)

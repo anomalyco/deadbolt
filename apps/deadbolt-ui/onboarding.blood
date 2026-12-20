@@ -96,9 +96,19 @@ fn dui_start_recover(mut s: AppState) {
     if s.modal != .RecoverVault || s.live != .None { return }
     if !dui_setup_ready(s) { s.modal_error = "Fill in the required fields."; return }
     if !dui_confirm_password(mut s) { return }
-    if s.form.name.value.len() > deadbolt.VR_MAX_NAME_LEN {
-        s.modal_error = "Choose a shorter vault name."
+    let name = s.form.name.value
+    if name.len() > deadbolt.VR_MAX_NAME_LEN || (s.form.path.value.len() == 0 && dui_vault_slug(name).len() == 0) {
+        s.modal_error = "Choose a shorter name with letters or numbers, or specify a folder."
         return
+    }
+    if !s.is_demo && s.form.path.value.len() > 0 {
+        let target_dir = dui_trim_slash(s.form.path.value)
+        for vault in s.vaults {
+            if vault.name == name && vault.path.len() > 0 && dui_trim_slash(vault.path) != target_dir {
+                s.modal_error = "That vault name already points to a different folder."
+                return
+            }
+        }
     }
     s.modal_error = ""
     if s.is_demo {

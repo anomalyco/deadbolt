@@ -420,7 +420,7 @@ pub fn la_add_item_full(
 /// Replaces an existing item's metadata, tags, favorite flag, core fields, and custom fields
 /// while preserving per-field MVR and tag OR-Set causality.
 pub fn la_edit_item_full(
-    sess: LaSession, id_hex: str, title: str, template: str, username: str, password: str,
+    sess: LaSession, id_hex: str, expected_seq: u64, title: str, template: str, username: str, password: str,
     url: str, notes: str, tags: [str], favorite: bool, extra_fields: [LaField],
 ) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
@@ -433,6 +433,7 @@ pub fn la_edit_item_full(
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        if head.seq != expected_seq { fail .Exists }
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
         if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
@@ -508,6 +509,46 @@ pub fn la_edit_item_full(
             sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 48u64),
             mut replay.log_idx, replay.next_seq, replay.prev_hash,
             db_vault.DeltaKind.ItemPut, move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+}
+
+/// Permanently deletes an item only if it is still trashed and not deleted under the vault lock.
+pub fn la_erase_trashed_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    db_crypto.wipe_bytes(mut k_dt)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(48u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let nonce_ov: [u8; 24] = hx_copy_24(rv, 0u64)
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted || !replay.slots[idx].overview.trashed {
+            fail .NotFound
+        }
+        let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+        let tomb = db_vault.ItemOverview {
+            item_id: item_id, kind: replay.slots[idx].overview.kind, title: "",
+            subtitle: "", origins: [], favorite: false, trashed: true, deleted: true,
+            tags: tags, updated_at: hx_now_secs(),
+        }
+        let sealed_ov: Vec<u8> = try {
+            db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
+        } catch { _ => fail .Vault }
+        let payload: Vec<u8> = rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), [0u8; 24], b"")?
+        rp_append_delta(
+            sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 24u64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash,
+            db_vault.DeltaKind.ItemDelete, move payload,
         )?
     }
     vo_unlock_vault(move lock_fd)?

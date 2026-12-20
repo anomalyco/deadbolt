@@ -1844,5 +1844,42 @@ describe("health_check, import_parse, send, and passkey ops via WASM", () => {
     expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html", frameId: 2 }, "abcdef", base)).toBe(false);
     expect(isTrustedExtensionSender({ id: "other", url: base + "popup.html" }, "abcdef", base)).toBe(false);
     expect(isTrustedExtensionSender({ id: "abcdef", url: "https://evil.example/" }, "abcdef", base)).toBe(false);
+    // Strict hex decoding rejects non-hex trailing nibbles like "0g".
+    expect(() => hexToBytes("0g")).toThrow("invalid hex");
+    expect(() => hexToBytes("zz")).toThrow("invalid hex");
+    expect(Array.from(hexToBytes("0aFF"))).toEqual([0x0a, 0xff]);
+    // Content script skips 0x0/offscreen trap inputs and cross-origin form actions.
+    const mkInput = (over: Record<string, unknown>) => ({
+      type: "text", value: "", dispatchEvent: () => true,
+      getBoundingClientRect: () => ({ width: 120, height: 24, right: 140, bottom: 40 }),
+      ...over,
+    });
+    const trapDoc = {
+      querySelectorAll: () => [
+        mkInput({ type: "text" }),
+        mkInput({ type: "password", getBoundingClientRect: () => ({ width: 0, height: 0, right: 0, bottom: 0 }) }),
+        mkInput({ type: "password", form: { getAttribute: () => "https://evil.example/steal" } }),
+      ],
+    };
+    expect(findAndFillLogin(trapDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: false, filledPassword: false });
+    const form = { getAttribute: () => "/login" };
+    const sameFormDoc = {
+      querySelectorAll: () => [
+        mkInput({ type: "email", form }),
+        mkInput({ type: "password", form }),
+      ],
+    };
+    const crossFormDoc = {
+      querySelectorAll: () => [
+        mkInput({ type: "email" }),
+        mkInput({ type: "password", form }),
+      ],
+    };
+    expect(findAndFillLogin(sameFormDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: true, filledPassword: true });
+    expect(findAndFillLogin(crossFormDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: false, filledPassword: true });
+    // list() and get() fail cleanly once lock() runs.
+    await ctrl.handle({ type: "lock" });
+    expect((await ctrl.handle({ type: "get", id: String(added.id) })).ok).toBe(false);
+    expect((await ctrl.handle({ type: "list" })).ok).toBe(false);
   });
 });

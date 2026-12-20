@@ -244,7 +244,7 @@ priv fn eb_export_all(sess: LaSession) -> Vec<EbRecord> needs { std.sys.Fs } fai
     let out: Vec<EbRecord> = eb_export_vault(sess)?; let replay: rp_Replay = eb_replay_ov(sess)?
     for i in 0u64..replay.slots.len() {
         let sl = replay.slots[i]
-        if sl.overview.deleted {
+        if sl.overview.deleted || sl.overview.trashed {
             let ts: u64 = eb_secs_to_ms(sl.overview.updated_at)
             out.push(EbRecord {
                 id: sl.item_id, updated_at: ts, deleted: true, deleted_at: ts,

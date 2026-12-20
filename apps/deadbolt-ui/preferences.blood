@@ -58,6 +58,7 @@ fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
         s.last_activity_ns = now
         return false
     }
+    if s.modal == .Recovery && !s.form.saved { return false }
     if s.settings.auto_lock_mins == 0 || now - s.last_activity_ns < dui_idle_ns(s) { return false }
     let _ = ui.slab.App.on(mut s, Msg.Lock)
     true

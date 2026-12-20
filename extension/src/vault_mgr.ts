@@ -222,21 +222,25 @@ export class VaultManager {
     });
   }
 
-  async list(query: string): Promise<Record<string, unknown>> {
-    const s = this.requireSession();
-    const core = await this.deps.wasm();
-    const res = this.callUnlockListWithKey(core, s.unlockKeyHex, await this.requireBlob());
-    if (!res.ok) return { ok: false, error: res.error ?? "list failed" };
-    const trimmed = query.trim();
-    if (!trimmed) return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: res.items };
-    const filtered = res.items.filter((item) => {
-      const m = core.call<WasmResponse & { matched: boolean }>({
-        op: "approval_match", query: trimmed, title: item.title,
-        username: item.username, url: item.url, tags: item.tags,
+  list(query: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const s = this.requireSession();
+      const core = await this.deps.wasm();
+      const blob = await this.requireBlob();
+      if (this.session !== s) return { ok: false, error: "vault is locked" };
+      const res = this.callUnlockListWithKey(core, s.unlockKeyHex, blob);
+      if (!res.ok) return { ok: false, error: res.error ?? "list failed" };
+      const trimmed = query.trim();
+      if (!trimmed) return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: res.items };
+      const filtered = res.items.filter((item) => {
+        const m = core.call<WasmResponse & { matched: boolean }>({
+          op: "approval_match", query: trimmed, title: item.title,
+          username: item.username, url: item.url, tags: item.tags,
+        });
+        return m.ok && m.matched;
       });
-      return m.ok && m.matched;
+      return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
     });
-    return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
   }
 
   getInventoryHashes(): Promise<string[]> {
@@ -312,12 +316,17 @@ export class VaultManager {
     }, "added", "add failed");
   }
 
-  async get(id: string): Promise<Record<string, unknown>> {
-    const s = this.requireSession();
-    return (await this.deps.wasm()).call({
-      op: "vault_get", unlock_key_hex: s.unlockKeyHex,
-      state_blob: await this.requireBlob(), id,
-    }) as unknown as Record<string, unknown>;
+  get(id: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const s = this.requireSession();
+      const core = await this.deps.wasm();
+      const blob = await this.requireBlob();
+      if (this.session !== s) return { ok: false, error: "vault is locked" };
+      return core.call({
+        op: "vault_get", unlock_key_hex: s.unlockKeyHex,
+        state_blob: blob, id,
+      }) as unknown as Record<string, unknown>;
+    });
   }
 
   edit(req: Extract<PopupRequest, { type: "edit" }>): Promise<Record<string, unknown>> {

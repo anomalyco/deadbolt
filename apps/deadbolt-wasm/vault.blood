@@ -49,6 +49,14 @@ pub fn dbw_wipe_snap(mut s: DbwSnap) {
     db_crypto.wipe_bytes(mut s.k_epoch)
     db_crypto.wipe_bytes(mut s.genesis_nonce)
     dbw_wipe_vec(mut s.manifest_bytes)
+    let i: u64 = 0u64
+    while i < s.items.len() {
+        db_crypto.wipe_bytes(mut s.items[i].id)
+        s.items[i].password = ""
+        s.items[i].notes = ""
+        i += 1u64
+    }
+    s.items = []
 }
 
 priv fn dbw_derive_unlock(

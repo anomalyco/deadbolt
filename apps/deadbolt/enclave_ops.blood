@@ -107,12 +107,13 @@ priv fn enc_status_err(found: bool, msg: str) -> EncStatus {
     EncStatus { helper_found: found, biometry: false, secure_enclave: false, kind: "none", error: msg.clone() }
 }
 
-/// Locates `deadbolt-enclave` via `$DEADBOLT_ENCLAVE`, relative to `self_path()`
-/// (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`), or `.build/deadbolt-enclave`.
+/// Locates `deadbolt-enclave` via an absolute `$DEADBOLT_ENCLAVE` override or relative to the
+/// resolved `self_path()` (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`).
+/// Never resolves a relative path from the current working directory.
 pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if std.sys.Env.var("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
         let p: str = aks_trim_ws(env_p)
-        if enc_is_file(p) { return Option.Some { value: p } }
+        if p.starts_with("/") && enc_is_file(p) { return Option.Some { value: p } }
     }
     let self_res: Result<str, std.sys.IoError> = try {
         Result.Ok { value: std.sys.Process.self_path()? }
@@ -125,18 +126,15 @@ pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
             Result.Err { .. } => raw_self,
         }
         let dir: str = hx_parent_dir(resolved)
-        if dir.len() > 0u64 {
+        if dir.starts_with("/") && dir.len() > 0u64 {
             let parent: str = hx_parent_dir(dir)
-            let helpers: str = if parent.len() > 0u64 {
-                hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
-            } else { "Helpers/deadbolt-enclave" }
-            if enc_is_file(helpers) { return Option.Some { value: helpers } }
+            if parent.starts_with("/") && parent.len() > 0u64 {
+                let helpers: str = hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
+                if enc_is_file(helpers) { return Option.Some { value: helpers } }
+            }
             let sibling: str = hx_join_path(dir, "deadbolt-enclave")
             if enc_is_file(sibling) { return Option.Some { value: sibling } }
         }
-    }
-    if enc_is_file(".build/deadbolt-enclave") {
-        return Option.Some { value: ".build/deadbolt-enclave" }
     }
     Option.None
 }

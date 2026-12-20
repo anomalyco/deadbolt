@@ -13,9 +13,9 @@ pub const EXP_MAX_ITEMS: u64 = 100_000u64
 
 priv const EXP_BACKUP_DOMAIN: str = "deadbolt.v1.backup-key"
 priv const EXP_MIN_MEM_KIB: u32 = 8u32
-priv const EXP_MAX_MEM_KIB: u32 = 524_288u32
+priv const EXP_MAX_MEM_KIB: u32 = db_crypto.ARGON2_MAX_M_COST_KIB
 priv const EXP_MIN_TIME_COST: u32 = 1u32
-priv const EXP_MAX_TIME_COST: u32 = 32u32
+priv const EXP_MAX_TIME_COST: u32 = db_crypto.ARGON2_MAX_T_COST
 priv const EXP_MIN_LANES: u32 = 1u32
 priv const EXP_MAX_LANES: u32 = 8u32
 priv const EXP_U32_MAX: u64 = 0xffff_ffffu64
@@ -112,6 +112,7 @@ priv fn exp_validate_kdf(kdf: db_crypto.Argon2Params) fails { ExportErr } {
     if kdf.time_cost < EXP_MIN_TIME_COST || kdf.time_cost > EXP_MAX_TIME_COST { fail .InvalidFormat }
     if kdf.lanes < EXP_MIN_LANES || kdf.lanes > EXP_MAX_LANES { fail .InvalidFormat }
     if kdf.mem_kib.to_u64() < 8u64 * kdf.lanes.to_u64() { fail .InvalidFormat }
+    if kdf.mem_kib.to_u64() * kdf.time_cost.to_u64() > db_crypto.ARGON2_MAX_WORK_KIB { fail .InvalidFormat }
 }
 
 priv fn exp_derive_key(passphrase: str, salt: [u8; 16], kdf: db_crypto.Argon2Params) -> [u8; 32] fails { ExportErr } {

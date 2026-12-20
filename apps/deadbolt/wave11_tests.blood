@@ -201,10 +201,20 @@ test "w11_custom_fields_add_edit" {
             LaField { name: "custom_code", value: "rotated-abc", is_secret: true },
             LaField { name: "env_label", value: "primary", is_secret: false },
         ]
+        // Stale expected_seq is rejected atomically under the vault lock.
+        let stale_seq: u64 = if ov1f[0u64].seq > 0u64 { ov1f[0u64].seq - 1u64 } else { 999u64 }
+        assert (try {
+            la_edit_item_full(
+                sess, id, stale_seq, "AWS Stale", "login", "admin", "pw2", "https://console.aws.amazon.com", "stale",
+                tags2.view_of(), true, extra2.view_of(),
+            )?
+        }) is Result.Err { error: .Exists }
         la_edit_item_full(
-            sess, id, "AWS Prod", "login", "admin", "pw2", "https://console.aws.amazon.com", "updated",
+            sess, id, ov1f[0u64].seq, "AWS Prod", "login", "admin", "pw2", "https://console.aws.amazon.com", "updated",
             tags2.view_of(), true, extra2.view_of(),
         )?
+        // la_erase_trashed_item refuses to delete an active item.
+        assert (try { la_erase_trashed_item(sess, id)? }) is Result.Err { error: .NotFound }
         let d2 = la_get_item(sess, id)?
         assert d2.title == "AWS Prod" && d2.notes == "updated"
         let Option.Some { value: f_reg2 } = w11_find_field(d2.fields.view_of(), "region") else { assert false; return }
@@ -299,6 +309,8 @@ test "w11_enclave_available_and_blob" {
     } {
         assert !enc_has_vault_blob("/w11_fresh")
         let st = enc_available()
+        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", ".build/deadbolt-enclave")
+        assert enc_find_helper() is Option.None
         assert !st.helper_found
         assert !st.biometry
         assert !st.secure_enclave

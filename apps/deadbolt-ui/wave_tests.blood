@@ -650,6 +650,16 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
 
         assert dui_refresh_real_items(mut app, .Some(cid_hex.clone())) is .Ok(_)
         assert app.detail is .Some(cd) && cd.has_conflict
+        // Edit stays blocked while an item has unresolved concurrent changes.
+        duit_dispatch(mut w, mut app, .OpenEditItem)
+        assert app.modal == .None
+        // Locking with ResolveConflict open wipes decrypted conflict choices.
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
+        assert app.modal == .ResolveConflict && app.conflicts.len() == 1
+        duit_dispatch(mut w, mut app, .Lock)
+        assert app.locked && app.conflicts.is_empty() && app.conflict_item_id == ""
+        dui_exec_unlock(mut app, dir, "orig-pass", init.secret_key_hex)
+        assert dui_refresh_real_items(mut app, .Some(cid_hex.clone())) is .Ok(_)
         duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
         assert app.modal == .ResolveConflict && app.conflicts.len() == 1
         assert app.conflicts[0].is_secret && !app.conflicts[0].revealed && app.conflicts[0].choices.len() == 2
@@ -677,14 +687,29 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         let .Some(rv_node) = w.slab.shown.find(duit_dialog_id()) else { assert false; return }
         let rv_rect = w.slab.shown.presented[rv_node]
         assert rv_rect.x >= 24.0 && rv_rect.y >= 24.0 && rv_rect.right() <= 736.0 && rv_rect.bottom() <= 456.0
+        // Reject a vault name that already points to a different folder.
+        app.vaults.push(VaultSummary { name: "taken", path: other.clone(), in_registry: false })
+        app.form.name.set("taken")
         duit_fill(mut app, .Code, phrase)
         duit_fill(mut app, .Password, "fresh-pass")
         duit_fill(mut app, .Confirm, "fresh-pass")
+        duit_dispatch(mut w, mut app, .RecoverVault)
+        assert app.modal == .RecoverVault && app.modal_error.contains("different folder")
+        app.form.name.set("w13_main")
         duit_dispatch(mut w, mut app, .RecoverVault)
         assert app.modal == .Recovery && app.form.recovered && app.form.code.field.value == ""
         duit_dispatch(mut w, mut app, .SavedRecovery)
         duit_dispatch(mut w, mut app, .OpenVault)
         assert !app.locked && app.items.len() == 2
+        // RevealSend brings back a blurred Send link fragment.
+        app.modal = .Send
+        app.send.link = "https://relay.example/s/00#frag"
+        app.send.hidden = false
+        duit_dispatch(mut w, mut app, .WindowBlur)
+        assert app.send.hidden
+        duit_dispatch(mut w, mut app, .RevealSend)
+        assert !app.send.hidden
+        duit_dispatch(mut w, mut app, .CloseModal)
 
         // Lock-screen PickVault succeeds when load_failed && vaults.len() > 1.
         let broken = dui_load_state_from_vault("/home/does_not_exist")

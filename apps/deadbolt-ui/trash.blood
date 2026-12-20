@@ -90,13 +90,7 @@ fn dui_write_trash(sess: deadbolt.LaSession, action: DuiTrashAction, id: str)
         .Move => deadbolt.la_trash_item(sess, id)?
         .Restore => deadbolt.la_restore_item(sess, id)?
         .Empty => { let _ = deadbolt.la_empty_trash(sess)? }
-        .Erase => {
-            // A second device may have restored this row since the confirmation opened.
-            for row in deadbolt.la_list_trash(sess)? {
-                if row.id_hex == id { deadbolt.la_delete_item(sess, id)?; return }
-            }
-            fail .NotFound
-        }
+        .Erase => deadbolt.la_erase_trashed_item(sess, id)?
     }
 }
 

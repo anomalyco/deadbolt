@@ -316,8 +316,12 @@ fn dui_send_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         v.text_box("base", s.send.base, .Fill, .Hug, ui.slab.Font.sized(11.5, DUI_MONO))
         v.style(dui_label_style(p, .Text))
         v.end(move address)
-        if s.send.hidden { dui_lbl(p, mut v, "key", DUI_MASK, .Fill, 16.0, 11.5, DUI_MONO, .Quiet) }
-        else { dui_lbl(p, mut v, "key", s.send.fragment, .Fill, 16.0, 11.5, DUI_MONO, .Link) }
+        if s.send.hidden {
+            let krow = v.aligned("key_row", .Fill, .Fixed(22.0), 6.0, .Center)
+            dui_lbl(p, mut v, "key", DUI_MASK, .Fill, 16.0, 11.5, DUI_MONO, .Quiet)
+            dui_btn(p, s, mut v, "reveal", "Show key", .Fixed(76.0), 22.0, .Quiet, .RevealSend)
+            v.end(move krow)
+        } else { dui_lbl(p, mut v, "key", s.send.fragment, .Fill, 16.0, 11.5, DUI_MONO, .Link) }
         v.end(move link)
     } else {
         dui_send_options(p, s, mut v)

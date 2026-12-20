@@ -131,7 +131,9 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let e = filtered[row]
-        let cell = NSTextField(labelWithString: "\(e.title) \u{00b7} \(e.username)")
+        let host = AutofillStore.host(e.service)
+        let label = host.isEmpty ? "\(e.title) \u{00b7} \(e.username)" : "\(e.title) \u{00b7} \(e.username) \u{00b7} \(host)"
+        let cell = NSTextField(labelWithString: label)
         cell.lineBreakMode = .byTruncatingTail
         return cell
     }

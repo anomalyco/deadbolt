@@ -510,8 +510,10 @@ pub fn rc_recover_headless(
             db_store.store_put_object(sh, child_bytes.view_of())?
         } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
-        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
+        // Commit bootstrap.dbv before head so a crash between writes still unlocks
+        // via parent-epoch fallback instead of stranding the vault on the old bootstrap.
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
 
         out_vid = latest.vault_id.bytes
         out_did = new_dev_id.bytes

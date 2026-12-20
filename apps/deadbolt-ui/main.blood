@@ -119,12 +119,11 @@ impl ui.slab.App<Msg> for AppState {
         if s.modal == .Recovery && !priority && !(msg is .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey | .RevealRecovery) {
             return .None
         }
+        let recovery_hold = s.locked && s.modal == .Recovery && (msg is .RevealRecovery
+            | .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey)
         let lock_recover = s.locked && !welcome && !s.is_demo && match msg {
             .OpenModal { modal } => modal == .RecoverVault
-            .Escape | .CloseModal | .FormChanged { .. } | .RecoverVault | .CopyRecovery
-                | .CopyRecoveryKey | .SavedRecovery | .OpenVault | .RevealRecovery => {
-                s.modal is .RecoverVault | .Recovery
-            }
+            .Escape | .CloseModal | .FormChanged { .. } | .RecoverVault => s.modal == .RecoverVault
             _ => false
         }
         let lock_switch = s.locked && !welcome && s.load_failed && s.vaults.len() > 1
@@ -132,10 +131,9 @@ impl ui.slab.App<Msg> for AppState {
         let setup = (welcome && match msg {
             .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault
             .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged { .. }
-                | .CreateVault | .JoinDevice | .RecoverVault | .CopyRecovery | .CopyRecoveryKey | .SavedRecovery
-                | .OpenVault | .RevealRecovery => s.modal != .None
+                | .CreateVault | .JoinDevice | .RecoverVault => s.modal != .None
             _ => false
-        }) || lock_recover || lock_switch
+        }) || recovery_hold || lock_recover || lock_switch
         if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .Escape) {
             return .None
         }
@@ -185,6 +183,7 @@ impl ui.slab.App<Msg> for AppState {
                 if s.modal == .Recovery && !s.form.hidden { s.form.saved = !s.form.saved }
             }
             .RevealRecovery => { if s.modal == .Recovery { s.form.hidden = false } }
+            .RevealSend => { if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = false } }
             .OpenVault => dui_request_open(mut s)
             .ExportMode { csv } => dui_export_mode(mut s, csv)
             .Export => dui_request_export(mut s)
@@ -381,7 +380,7 @@ impl ui.slab.App<Msg> for AppState {
             .WindowBlur => {
                 if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = true }
                 if s.modal is .Recovery | .AddDevice { s.form.hidden = true }
-            for i in 0..s.conflicts.len() { s.conflicts[i].revealed = false }
+                for i in 0..s.conflicts.len() { s.conflicts[i].revealed = false }
                 dui_hide_all_secrets(mut s)
                 s.pending_caret = .None
                 dui_clear_overlays(mut s, false)
@@ -455,10 +454,14 @@ impl ui.slab.App<Msg> for AppState {
                 }
             }
             Msg.OpenEditItem => {
-                if !s.locked && s.detail is .Some(_) && s.modal == .None {
-                    dui_clear_overlays(mut s, false)
-                    dui_hide_all_secrets(mut s)
-                    dui_open_edit_item(mut s)
+                if !s.locked && s.detail is .Some(d) && s.modal == .None {
+                    if d.has_conflict {
+                        dui_explain(mut s, "Resolve changes before editing.")
+                    } else {
+                        dui_clear_overlays(mut s, false)
+                        dui_hide_all_secrets(mut s)
+                        dui_open_edit_item(mut s)
+                    }
                 }
             }
             Msg.CloseModal => dui_clear_modal(mut s)

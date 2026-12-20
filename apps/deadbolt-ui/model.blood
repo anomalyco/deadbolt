@@ -124,6 +124,7 @@ pub enum Msg {
     CopyRecoveryKey,
     SavedRecovery,
     RevealRecovery,
+    RevealSend,
     OpenVault,
     ExportMode { csv: bool },
     Export,

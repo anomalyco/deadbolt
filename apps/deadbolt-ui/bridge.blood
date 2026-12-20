@@ -124,10 +124,13 @@ pub fn dui_lock_state(mut s: AppState) {
     s.pair_code_display = ""
     s.pair_sas_display = ""
     s.unlock_error = ""
+    s.conflict_item_id = ""
+    s.conflicts = []
     s.modal = Modal.None
     s.pending_ops = []
     dui_discard_copy(mut s)
     s.items = []
+    s.trash_items = []
     s.details = []
     s.detail = .None
     s.devices = []
