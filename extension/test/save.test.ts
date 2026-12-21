@@ -739,18 +739,28 @@ describe("new passwords", () => {
     expect(entry()).toMatchObject({ ref: "a".repeat(64) + ":" + "2".repeat(32), entry: { username: "admin", generated: "g2" } })
   })
 
-  test("or the only login here, and nothing when there are several", async () => {
+  test("a username-less change whose current password matches no saved login never offers to overwrite the only one", async () => {
     await submit({ password: "forgotten", newPassword: "a new one" }, "change-password")
     expect(saver.pending(1)).toBeUndefined()
     expect(requests("save")).toEqual([])
     const list = host.host.send.bind(host.host)
     host.host.send = (async (req: RequestBody) =>
       req.type === "list" ? { type: "list", site: "example.com", accounts: [{ ...(await list(req) as { accounts: object[] }).accounts[0], urls: ["example.com/login"] }] } : list(req)) as typeof host.host.send
+    // The sole saved login is alex@example.com, but "forgotten" is not its
+    // password: this may be another, unsaved account changing theirs.
     await submit({ password: "forgotten", newPassword: "a new one" }, "change-password")
-    expect(saver.pending(1)).toMatchObject({ username: "alex@example.com", update: true })
+    expect(saver.pending(1)).toBeUndefined()
+    expect(requests("save")).toEqual([])
+    // A generated new password is kept as a new entry, never as an update
+    // of the login the current password did not match.
+    await submit({ password: "forgotten", generated: "g-new" }, "change-password")
+    expect(saver.pending(1)).toMatchObject({ username: "example.com", update: false })
+    await saver.choose(1, saver.pending(1)!.id, "save")
+    expect(entry()).not.toHaveProperty("ref")
+    expect(entry().entry).toMatchObject({ username: "", generated: "g-new" })
   })
 
-  test("but never the only login of a site that shares this one's credentials", async () => {
+  test("a username-less reset never updates the only login of a site that shares this one's credentials", async () => {
     const list = host.host.send.bind(host.host)
     const only = (urls: string[]) => {
       host.host.send = (async (req: RequestBody) =>
@@ -758,11 +768,11 @@ describe("new passwords", () => {
     }
     // Listed here because its site shares example.com's credentials.
     only(["https://example.net/login"])
-    await submit({ password: "forgotten", newPassword: "a new one" }, "change-password")
+    await submit({ newPassword: "a new one" }, "change-password")
     expect(saver.pending(1)).toBeUndefined()
-    // The same login saved for a host of this site is the one to update.
+    // The same login saved for a host of this site is the one being reset.
     only(["https://accounts.example.com/login"])
-    await submit({ password: "forgotten", newPassword: "a new one" }, "change-password")
+    await submit({ newPassword: "a new one" }, "change-password")
     expect(saver.pending(1)).toMatchObject({ username: "alex@example.com", update: true })
   })
 
