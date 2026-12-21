@@ -5,7 +5,7 @@ namespace deadbolt_ui;
 fn dui_on_search(move c: ui.FieldChange) -> Msg { .SearchChanged { change: move c } }
 
 fn dui_kind_label(p: DuiPalette, mut v: ui.View<Msg>, key: str, template: str,
-    h: f32, pt: f32, face: u8, ink: ui_tokens.Ink) {
+    h: f32, pt: f32, face: u8, ink: ui.tokens.Ink) {
     // Borrow long custom names directly, as we do for titles.
     let label = if template == "Credit Card" { "Card" } else if template == "Note" { "Secure note" } else { template }
     dui_lbl(p, mut v, key, label, .Fill, h, pt, face, ink)
@@ -57,7 +57,7 @@ fn dui_item_row(p: DuiPalette, mut v: ui.View<Msg>, item: ItemRow, idx: u64, sel
     let contents = v.open_row("contents", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center })
     v.pad(ui.Insets.xy(10.0, 0.0))
     v.decorative()
-    let icon: ui_tokens.Ink = if selected { .Accent } else { .Faint }
+    let icon: ui.tokens.Ink = if selected { .Accent } else { .Faint }
     dui_glyph(p, mut v, "icon", dui_service(item), 16.0, icon)
     let labels = v.open_col("labels", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     let top = v.open_row("top", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 5.0, align: .Center })

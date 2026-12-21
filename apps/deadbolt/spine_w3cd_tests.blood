@@ -4,16 +4,13 @@ namespace deadbolt;
 test "sp3_multi_epoch_keyring_rotation" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (_, _, sk_hex, _) = w2d_setup("/sp3r")?
         let id0 = w2d_add("/sp3r", "Epoch0", "u0", "pw0", "", "")?
         let sh = vo_store_handle("/sp3r")?
@@ -114,33 +111,30 @@ test "sp3_multi_epoch_keyring_rotation" {
         assert db_crypto.ct_eq(u1.epoch_keys[1u64].1, [0u8; 32])
 
         // Pre-rotation item readable from WAL, new item written under k1, both readable after compact.
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/sp3r", Option.None, id0.clone())?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw0"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw0"
         let id1 = w2d_add("/sp3r", "Epoch1", "u1", "pw1", "", "")?
         cm_compact("/sp3r", hx_str_to_vec("init-pass-1"), sk)?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/sp3r", Option.None, id0)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw0"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw0"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/sp3r", Option.None, id1)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw1"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw1"
     }
 }
 
 test "sp3cd_load_head_accepts_parent_epoch_after_bootstrap_crash" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (_, _, sk_hex, _) = w2d_setup("/sp3cr")?
         let sk = hx_decode_32(sk_hex)?
         let sh = vo_store_handle("/sp3cr")?

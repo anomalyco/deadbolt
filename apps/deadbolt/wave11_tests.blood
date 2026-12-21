@@ -26,15 +26,15 @@ priv layer w11_DetRandom: std.sys.Random {
 priv fn w11_setup_env(
     dir: str,
 ) -> (str, str) needs {
-    std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random,
-    std.r#test.StepClockTape,
+    std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random,
+    std.sys.Clock.TestControl,
 } fails { CliError } {
-    std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-    std.r#test.StepClockTape.set_step(1_000_000_000u64)
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "w11-master-pass")
+    std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+    std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "w11-master-pass")
     let res = vo_init_headless(dir, hx_str_to_vec("w11-master-pass"))?
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", res.secret_key_hex)
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", res.secret_key_hex)
     (res.vault_id_hex, res.secret_key_hex)
 }
 
@@ -50,14 +50,12 @@ priv fn w11_find_field(fields: [LaField], name: str) -> Option<LaField> {
 test "w11_init_headless_and_create_vault" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = w11_DetRandom,
     } {
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/w11_reg.dbv")
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/w11_reg.dbv")
 
         let r1 = vo_init_headless("/w11_v1", hx_str_to_vec("pass-one"))?
         assert r1.recovery_words.len() == 24u64
@@ -92,11 +90,9 @@ test "w11_init_headless_and_create_vault" {
 test "w11_trash_lifecycle" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
         std.sys.Random = w11_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let (_, sk) = w11_setup_env("/w11_tr")?
         let sess = la_unlock("/w11_tr", "w11-master-pass", sk)?
@@ -136,11 +132,9 @@ test "w11_trash_lifecycle" {
 test "w11_purge_expired_trash" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
         std.sys.Random = w11_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let (_, sk) = w11_setup_env("/w11_pg")?
         let sess = la_unlock("/w11_pg", "w11-master-pass", sk)?
@@ -149,7 +143,7 @@ test "w11_purge_expired_trash" {
         let new_id = la_add_item(sess, "Fresh", "b", "pb", "", "", "login")?
         la_trash_item(sess, old_id)?
         // Advance 40 days.
-        std.r#test.StepClockTape.advance(40u64 * 86_400u64 * 1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(40u64 * 86_400u64 * 1_000_000_000u64))
         la_trash_item(sess, new_id)?
 
         let purged: u64 = la_purge_expired_trash(sess, 30u64 * 86_400u64)?
@@ -163,11 +157,9 @@ test "w11_purge_expired_trash" {
 test "w11_custom_fields_add_edit" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
         std.sys.Random = w11_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let (_, sk) = w11_setup_env("/w11_cf")?
         let sess = la_unlock("/w11_cf", "w11-master-pass", sk)?
@@ -230,13 +222,10 @@ test "w11_custom_fields_add_edit" {
 test "w11_export_and_backup_roundtrip" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = w11_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let (_, sk1) = w11_setup_env("/w11_src")?
         let src = la_unlock("/w11_src", "w11-master-pass", sk1)?
@@ -289,11 +278,11 @@ test "w11_export_and_backup_roundtrip" {
         assert trashed[0u64].title == "OldSite"
 
         // CLI export + import + trash smoke.
-        std.r#test.MemEnvTape.set("BK_PW", "cli-backup-pw")
+        std.sys.Env.TestControl.set("BK_PW", "cli-backup-pw")
         assert mn_dispatch(["export", "--vault", "/w11_src", "--format", "csv", "--out", "/w11_out.csv"]) == 0u8
         assert mn_dispatch(["export", "--vault", "/w11_src", "--format", "encrypted", "--out", "/w11_out.dbbk", "--passphrase-env", "BK_PW"]) == 0u8
         let cli_dst = vo_init_headless("/w11_cdst", hx_str_to_vec("w11-master-pass"))?
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", cli_dst.secret_key_hex)
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", cli_dst.secret_key_hex)
         assert mn_dispatch(["import", "/w11_out.dbbk", "--vault", "/w11_cdst", "--passphrase-env", "BK_PW"]) == 0u8
         assert mn_dispatch(["trash", "list", "--vault", "/w11_cdst"]) == 0u8
         assert mn_dispatch(["trash", "empty", "--vault", "/w11_cdst"]) == 0u8
@@ -303,25 +292,24 @@ test "w11_export_and_backup_roundtrip" {
 test "w11_enclave_available_and_blob" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.sys.Process = std.r#test.FakeProcess,
+        std.sys.Env.Test,
+        std.sys.Process.Test,
     } {
         assert !enc_has_vault_blob("/w11_fresh")
         let st = enc_available()
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", ".build/deadbolt-enclave")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", ".build/deadbolt-enclave")
         assert enc_find_helper() is Option.None
         bt_write_file_atomic_replace("/w11_helper", b"fake-helper-bin")?
         let good_pin = hx_encode(db_crypto.sha256(b"fake-helper-bin"))
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", "/w11_helper")
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", "/w11_helper")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
         assert enc_find_helper() is Option.None
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", "not-hex")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "not-hex")
         assert enc_find_helper() is Option.None
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", good_pin)
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin)
         assert enc_find_helper() is Option.Some { .. }
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE", "")
-        std.r#test.MemEnvTape.set("DEADBOLT_ENCLAVE_SHA256", "")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", "")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "")
         assert !st.helper_found
         assert !st.biometry
         assert !st.secure_enclave
@@ -332,18 +320,15 @@ test "w11_enclave_available_and_blob" {
 test "w13_recover_headless_and_resolve_conflicts" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w11_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/w13_reg.dbv")
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/w13_reg.dbv")
 
         let init = vo_init_headless("/w13_v", hx_str_to_vec("old-pass"))?
         let phrase = ""

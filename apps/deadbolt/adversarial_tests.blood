@@ -69,18 +69,18 @@ priv fn at_field(output: str, key: str) -> str {
 
 priv fn at_setup(
     dir: str,
-) -> (str, str, str) needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape } fails { CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "test-master-pass")
-    std.r#test.MemStdioTape.clear_stdout()
-    std.r#test.MemStdioTape.clear_stderr()
+) -> (str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "test-master-pass")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     vo_init(dir, hx_str_to_vec("test-master-pass"))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let sk: str = at_field(out, "secret_key")
     let rkid: str = at_field(out, "recovery_key_id")
     let words: str = at_field(out, "recovery_words")
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     (sk, rkid, words)
 }
 
@@ -151,14 +151,12 @@ priv fn at_write_head(
 test "at_recovery_wrap_and_fast_kdf_warning" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = at_DetRandom,
     } {
         let (sk_hex, rkid_hex, words) = at_setup("/ar1")?
-        let err_out: str = std.r#test.MemStdioTape.stderr_text()?
+        let err_out: str = std.sys.Stdio.CaptureControl.stderr_text()?
         assert at_contains(err_out, "warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
 
         let u = at_unlock("/ar1", sk_hex)?
@@ -200,10 +198,8 @@ test "at_recovery_wrap_and_fast_kdf_warning" {
 test "at_bootstrap_tamper_kdf_dos_and_stale_tmp" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = at_DetRandom,
     } {
         std.sys.Fs.make_dir_all("/ab0")?
@@ -248,17 +244,14 @@ test "at_bootstrap_tamper_kdf_dos_and_stale_tmp" {
 test "at_mid_commit_crash_and_repair" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = at_DetRandom,
     } {
         let _ = at_setup("/am1")?
         io_add("/am1", Option.None, "Keep", "u", "p", "", "")?
-        let id_hex = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let id_hex = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         let sh = vo_store_handle("/am1")?
         let boot = vo_read_bootstrap("/am1")?
         let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
@@ -270,16 +263,16 @@ test "at_mid_commit_crash_and_repair" {
         assert try { io_list("/am1", Option.None)?; false } catch { e => e == CliError.Corrupt }
         assert try { io_get("/am1", Option.None, id_hex.clone())?; false } catch { e => e == CliError.Corrupt }
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_repair("/am1")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "repaired (truncated WAL to $committed_off)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "repaired (truncated WAL to $committed_off)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_repair("/am1")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (no repair needed)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (no repair needed)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_verify("/am1")?
         io_list("/am1", Option.None)?
-        assert at_contains(std.r#test.MemStdioTape.stdout_text()?, "Keep")
+        assert at_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "Keep")
 
         // Also torn trailing bytes after head.wal_offset.
         let wal_p = db_store.wal_path("/am1", 0u64)
@@ -287,9 +280,9 @@ test "at_mid_commit_crash_and_repair" {
         raw.push_bytes(b"DWAL\x10")
         at_write_raw(wal_p, raw.view_of())?
         assert try { vo_verify("/am1")?; false } catch { e => e == CliError.Corrupt }
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_repair("/am1")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "repaired (truncated WAL to $committed_off)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "repaired (truncated WAL to $committed_off)\n"
         vo_verify("/am1")?
     }
 }
@@ -297,12 +290,9 @@ test "at_mid_commit_crash_and_repair" {
 test "at_torn_committed_wal_refuses_repair" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = at_DetRandom,
     } {
         let _ = at_setup("/am2")?
@@ -320,17 +310,14 @@ test "at_torn_committed_wal_refuses_repair" {
 test "at_split_key_isolation_and_notes_location" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = at_DetRandom,
     } {
         let (sk_hex, _, _) = at_setup("/as1")?
         io_add("/as1", Option.None, "Bank", "alice", "pw1", "https://b.io", "only-in-notes")?
-        let id_hex = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let id_hex = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         let sh = vo_store_handle("/as1")?
         let u = at_unlock("/as1", sk_hex)?
         defer vo_wipe_unlocked(mut u)
@@ -350,9 +337,9 @@ test "at_split_key_isolation_and_notes_location" {
         assert det.fields.len() == 3u64
         for fi in 0..det.fields.len() { assert det.fields[fi].name != "notes" }
         assert det.notes.entries.len() == 1u64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/as1", Option.None, id_hex.clone())?
-        assert at_field(std.r#test.MemStdioTape.stdout_text()?, "notes") == "only-in-notes"
+        assert at_field(std.sys.Stdio.CaptureControl.stdout_text()?, "notes") == "only-in-notes"
 
         // Append valid update whose sealed_dt is corrupted: list still succeeds, get fails Corrupt.
         let recs = vo_read_wal_records(sh, head)?
@@ -364,9 +351,9 @@ test "at_split_key_isolation_and_notes_location" {
         let bad_pl = rp_encode_payload(pl.item_id, pl.nonce_ov, pl.sealed_ov.view_of(), pl.nonce_dt, pl.sealed_dt.view_of())?
         rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, [0x44u8; 24], mut rep.log_idx, rep.next_seq, rep.prev_hash, db_vault.DeltaKind.ItemPut, move bad_pl)?
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/as1", Option.None)?
-        assert at_contains(std.r#test.MemStdioTape.stdout_text()?, "Bank")
+        assert at_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "Bank")
         assert try { io_get("/as1", Option.None, id_hex)?; false } catch { e => e == CliError.Corrupt }
     }
 }
@@ -374,12 +361,9 @@ test "at_split_key_isolation_and_notes_location" {
 test "at_sanitize_display_and_mvr_conflict" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = at_DetRandom,
     } {
         let ctrl: str = "a"
@@ -398,14 +382,14 @@ test "at_sanitize_display_and_mvr_conflict" {
         user.push_byte(27u8)
         user.push("[31m")
         io_add("/ac1", Option.None, title, user, "p\rw", "", "")?
-        let id_hex = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
-        std.r#test.MemStdioTape.clear_stdout()
+        let id_hex = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/ac1", Option.None)?
-        let lout = std.r#test.MemStdioTape.stdout_text()?
+        let lout = std.sys.Stdio.CaptureControl.stdout_text()?
         assert at_contains(lout, "$id_hex\tHi\\tX\\nY\tbob\\x1b[31m\t\n")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/ac1", Option.None, id_hex.clone())?
-        let gout = std.r#test.MemStdioTape.stdout_text()?
+        let gout = std.sys.Stdio.CaptureControl.stdout_text()?
         assert at_field(gout, "title") == "Hi\\tX\\nY"
         assert at_field(gout, "username") == "bob\\x1b[31m"
         assert at_field(gout, "password") == "p\\rw"
@@ -436,9 +420,9 @@ test "at_sanitize_display_and_mvr_conflict" {
         let s_dt = db_vault.item_seal_detail(k_dt, [0x52u8; 24], u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id, item_id, det)?
         let pl = rp_encode_payload(item_id, [0x51u8; 24], s_ov.view_of(), [0x52u8; 24], s_dt.view_of())?
         rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, [0x53u8; 24], mut rep.log_idx, rep.next_seq, rep.prev_hash, db_vault.DeltaKind.ItemPut, move pl)?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/ac1", Option.None, id_hex)?
-        let cout = std.r#test.MemStdioTape.stdout_text()?
+        let cout = std.sys.Stdio.CaptureControl.stdout_text()?
         assert at_contains(cout, "CONFLICT: password has 2 values\n")
         assert at_contains(cout, "  [0] ") && at_contains(cout, "  [1] ")
         assert at_contains(cout, "alpha\\t1") && at_contains(cout, "beta")
@@ -448,12 +432,9 @@ test "at_sanitize_display_and_mvr_conflict" {
 test "at_cli_hygiene_notfound_and_recover_edges" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = at_DetRandom,
     } {
         let (_, rkid, words) = at_setup("/ah1")?
@@ -507,36 +488,33 @@ test "at_cli_hygiene_notfound_and_recover_edges" {
         assert mn_dispatch(["init", "--vault", "/ah_empty", "--password", ""]) == 2u8
 
         // Flag password takes precedence over env; DEADBOLT_ITEM_PASSWORD works when --password omitted.
-        std.r#test.MemEnvTape.set("PW_TEST", "from-env")
+        std.sys.Env.TestControl.set("PW_TEST", "from-env")
         let p_flag = hx_read_password(Option.Some { value: "from-flag" }, "PW_TEST")?
         assert hx_vec_to_str(p_flag)? == "from-flag"
         hx_wipe_vec(move p_flag)
 
-        std.r#test.MemEnvTape.set("DEADBOLT_ITEM_PASSWORD", "env-item-pw")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_ITEM_PASSWORD", "env-item-pw")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["add", "--vault", "/ah1", "--title", "EnvPw"]) == 0u8
-        let eid = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
-        std.r#test.MemStdioTape.clear_stdout()
+        let eid = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/ah1", Option.None, eid)?
-        assert at_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "env-item-pw"
+        assert at_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "env-item-pw"
     }
 }
 
 test "at_duplicate_wal_replay_and_kind_mismatch" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = at_DetRandom,
     } {
         // 1. Exact duplicate WAL record (replayed ItemPut after ItemDelete).
         let (sk1, _, _) = at_setup("/ad1")?
         io_add("/ad1", Option.None, "One", "u", "p", "", "")?
-        let id1 = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let id1 = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         io_delete("/ad1", Option.None, id1)?
         let sh1 = vo_store_handle("/ad1")?
         let u1 = at_unlock("/ad1", sk1)?
@@ -552,7 +530,7 @@ test "at_duplicate_wal_replay_and_kind_mismatch" {
         // 2. Same DeltaEntry re-sealed with a fresh envelope nonce (distinct obj_hash, duplicate d_hash).
         let (sk2, _, _) = at_setup("/ad2")?
         io_add("/ad2", Option.None, "Two", "u", "p", "", "")?
-        let id2 = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let id2 = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         io_delete("/ad2", Option.None, id2)?
         let sh2 = vo_store_handle("/ad2")?
         let u2 = at_unlock("/ad2", sk2)?

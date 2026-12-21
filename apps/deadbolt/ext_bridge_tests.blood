@@ -223,13 +223,10 @@ test "eb_t_peers_persistence_roundtrip" {
 test "eb_t_vault_export_and_apply_roundtrip" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let sk_a: str = fo_t_setup("/eb_va")?
         let sess_a = la_unlock("/eb_va", "master-pass-10b", sk_a)?
@@ -329,25 +326,25 @@ test "eb_t_relay_target_and_peers_msg" {
 test "eb_t_cli_pair_and_list_no_key_leak" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock,
-        std.sys.SystemNet, std.sys.SystemDns, std.r#test.EmptyTlsRoots,
+        std.sys.Clock.Test,
+        std.sys.SystemNet, std.sys.SystemDns, std.sys.TlsRoots.Empty,
     } {
         std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
         let route_hex: str = hx_encode([0x1au8; 32])
         let secret_key_hex: str = hx_encode([0xefu8; 32])
-        std.r#test.MemEnvTape.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let pair_args: Vec<str> = ["ext", "pair", "--route", route_hex.clone(), "--key-env", "EB_TEST_ROUTE_KEY", "--peer", "00000002", "--label", "Brave"]
         eb_cli("/eb_cli", pair_args.view_of(), 1u64)?
-        let out1: str = std.r#test.MemStdioTape.stdout_text()?
+        let out1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(out1, "Brave") && !std.text.contains(out1, secret_key_hex)
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let list_args: Vec<str> = ["ext", "list"]
         eb_cli("/eb_cli", list_args.view_of(), 1u64)?
-        let out2: str = std.r#test.MemStdioTape.stdout_text()?
+        let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(out2, "Brave") && std.text.contains(out2, "00000002") && !std.text.contains(out2, secret_key_hex)
     }
 }
@@ -437,15 +434,15 @@ priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32])
     needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
     } {
         let r: Result<bool, CliError> = try {
-            std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-            std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "pw-loopback")
-            std.r#test.MemStdioTape.clear_stdout()
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "pw-loopback")
+            std.sys.Stdio.CaptureControl.clear_stdout()
             vo_init("/eb_ls", hx_str_to_vec("pw-loopback"))?
-            let out: str = std.r#test.MemStdioTape.stdout_text() ?? ""
+            let out: str = std.sys.Stdio.CaptureControl.stdout_text() ?? ""
             let sk: str = fo_t_field(out, "secret_key")
             let sess = la_unlock("/eb_ls", "pw-loopback", sk)?
             defer la_wipe(mut sess)
@@ -470,7 +467,7 @@ priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32])
 test "eb_t_sync_with_peer_loopback" {
     provide {
         std.sys.SystemClock, std.sys.SystemDns, std.sys.SystemNet,
-        std.sys.SystemRandom, std.r#test.EmptyTlsRoots,
+        std.sys.SystemRandom, std.sys.TlsRoots.Empty,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         let route_id: [u8; 32] = [0x44u8; 32]

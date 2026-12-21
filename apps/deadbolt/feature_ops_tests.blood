@@ -25,20 +25,20 @@ priv layer fo_t_DetRandom: std.sys.Random {
 priv fn fo_t_setup(
     dir: str,
 ) -> str needs {
-    std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random,
-    std.sys.Stdio, std.r#test.MemStdioTape, std.r#test.StepClockTape,
+    std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random,
+    std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock.TestControl,
 } fails { CliError, std.Malformed } {
-    std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-    std.r#test.StepClockTape.set_step(1_000_000_000u64)
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "master-pass-10b")
-    std.r#test.MemStdioTape.clear_stdout()
-    std.r#test.MemStdioTape.clear_stderr()
+    std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+    std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "master-pass-10b")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     vo_init(dir, hx_str_to_vec("master-pass-10b"))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let sk: str = fo_t_field(out, "secret_key")
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     sk
 }
 
@@ -69,13 +69,10 @@ priv fn fo_t_json_u64(raw: [u8], key: str) -> u64 fails { CliError } {
 test "fo_t_health_and_no_plaintext_leak" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let sk: str = fo_t_setup("/fo_hl")?
         let sess = la_unlock("/fo_hl", "master-pass-10b", sk)?
@@ -92,9 +89,9 @@ test "fo_t_health_and_no_plaintext_leak" {
         assert rep.missing_2fa_count == 4u64
         assert rep.score < 100u8
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["health", "--vault", "/fo_hl"]) == 0u8
-        let out: str = std.r#test.MemStdioTape.stdout_text()?
+        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(out, "score: ")
         assert std.text.contains(out, "common: 1\n")
         assert std.text.contains(out, "reused: 2\n")
@@ -112,13 +109,10 @@ test "fo_t_health_and_no_plaintext_leak" {
 test "fo_t_import_dry_run_real_and_templates" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let sk: str = fo_t_setup("/fo_imp")?
         let csv: str = "Title,Website,Username,Password,NotesPlain,Type,OTPAuth,Tags\nGitHub,https://github.com,kit,s3cr3t-gh,dev,Login,otpauth://totp/GH?secret=JBSWY3DPEHPK3PXP,work;code\n,,,,,,,\nMemo,,,,\"line1\nline2\",Secure Note,,personal\n"
@@ -126,7 +120,7 @@ test "fo_t_import_dry_run_real_and_templates" {
         bt_write_file_atomic_replace("/import.csv", csv_b.view_of())?
 
         assert mn_dispatch(["import", "/import.csv", "--dry-run", "--vault", "/fo_imp"]) == 0u8
-        let dry_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let dry_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(dry_out, "format: 1password\n")
         assert std.text.contains(dry_out, "dry_run: true\n")
         assert std.text.contains(dry_out, "imported: 2\n")
@@ -136,9 +130,9 @@ test "fo_t_import_dry_run_real_and_templates" {
         defer la_wipe(mut sess)
         assert la_list_items(sess)?.len() == 0u64
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["import", "/import.csv", "--format", "1password", "--vault", "/fo_imp"]) == 0u8
-        let real_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let real_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(real_out, "dry_run: false\n")
         assert std.text.contains(real_out, "imported: 2\n")
 
@@ -168,7 +162,7 @@ test "fo_t_import_dry_run_real_and_templates" {
         assert mn_dispatch(["import", "/import.csv", "--format", "nope", "--vault", "/fo_imp"]) == 2u8
 
         assert la_list_templates(sess).len() == 14u64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         to_create("/fo_imp", "custom_k", "Custom K", ["k:text:true"])?
         assert la_list_templates(sess).len() == 15u64
     }
@@ -177,19 +171,16 @@ test "fo_t_import_dry_run_real_and_templates" {
 test "fo_t_send_offline_roundtrip_and_passphrase" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
 
         assert mn_dispatch(["send", "create", "hello secret send", "--name", "note.txt", "--max-views", "2", "--ttl-secs", "3600"]) == 0u8
-        let out: str = std.r#test.MemStdioTape.stdout_text()?
+        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         let link: str = fo_t_field(out, "link")
         let env_b64: str = fo_t_field(out, "envelope")
         assert std.text.contains(link, "/s/") && std.text.contains(link, "#")
@@ -197,25 +188,25 @@ test "fo_t_send_offline_roundtrip_and_passphrase" {
         let env_b = std.bytes.of_str("$env_b64\n")
         bt_write_file_atomic_replace("/send.b64", env_b.view_of())?
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["send", "open", link.clone(), "--blob-file", "/send.b64"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "hello secret send"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "hello secret send"
 
         // Passphrase-protected via --file + --passphrase-env.
         bt_write_file_atomic_replace("/payload.bin", b"top-secret-file")?
-        std.r#test.MemEnvTape.set("SEND_PW", "correct horse")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("SEND_PW", "correct horse")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["send", "create", "--file", "/payload.bin", "--passphrase-env", "SEND_PW"]) == 0u8
-        let out2: str = std.r#test.MemStdioTape.stdout_text()?
+        let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
         let link2: str = fo_t_field(out2, "link")
         let env2_b = std.bytes.of_str(fo_t_field(out2, "envelope"))
         bt_write_file_atomic_replace("/send2.b64", env2_b.view_of())?
 
-        std.r#test.MemEnvTape.set("SEND_PW_BAD", "wrong")
+        std.sys.Env.TestControl.set("SEND_PW_BAD", "wrong")
         assert mn_dispatch(["send", "open", link2.clone(), "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW_BAD"]) == 1u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["send", "open", link2, "--blob-file", "/send2.b64", "--passphrase-env", "SEND_PW"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "top-secret-file"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "top-secret-file"
 
         // Strict exit-2 arg checks.
         assert mn_dispatch(["send", "create"]) == 2u8
@@ -229,30 +220,27 @@ test "fo_t_send_offline_roundtrip_and_passphrase" {
 test "fo_t_passkey_create_list_sign_and_origin_check" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let sk: str = fo_t_setup("/fo_pk")?
         assert mn_dispatch(["passkey", "create", "--rp-id", "example.com", "--rp-name", "Example", "--user", "alice", "--display", "Alice A", "--vault", "/fo_pk"]) == 0u8
-        let c_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let c_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         let item_id: str = fo_t_field(c_out, "id")
         let cred_id: str = fo_t_field(c_out, "cred_id")
         assert item_id.len() == 32u64 && cred_id.len() == 43u64
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["passkey", "list", "--vault", "/fo_pk"]) == 0u8
-        let l_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let l_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(l_out, "$item_id\tExample\texample.com\talice\n")
 
         let chal: str = db_crypto.base64url_encode(b"challenge-bytes-1234")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://app.example.com", "--challenge", chal.clone(), "--vault", "/fo_pk"]) == 0u8
-        let s1: str = std.r#test.MemStdioTape.stdout_text()?
+        let s1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         let s1_bytes: Vec<u8> = std.bytes.of_str(s1)
         assert fo_json_req_str(s1_bytes.view_of(), "cred_id")? == cred_id
         assert fo_t_json_u64(s1_bytes.view_of(), "sign_count")? == 1u64
@@ -281,9 +269,9 @@ test "fo_t_passkey_create_list_sign_and_origin_check" {
         assert mn_dispatch(["passkey", "sign", "--id", item_id.clone(), "--origin", "https://example.com", "--challenge", "bad===", "--vault", "/fo_pk"]) == 2u8
 
         // Second valid sign increments counter to 2.
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["passkey", "sign", "--id", item_id, "--origin", "https://example.com", "--challenge", chal, "--vault", "/fo_pk"]) == 0u8
-        let s2: str = std.r#test.MemStdioTape.stdout_text()?
+        let s2: str = std.sys.Stdio.CaptureControl.stdout_text()?
         let s2_b = std.bytes.of_str(s2)
         assert fo_t_json_u64(s2_b.view_of(), "sign_count")? == 2u64
     }
@@ -292,17 +280,14 @@ test "fo_t_passkey_create_list_sign_and_origin_check" {
 test "fo_t_settings_show_set_and_validation" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         std.sys.Fs.create_dir_mode("/fo_set", 448u32)?
         assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
-        let def_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let def_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(def_out, "auto_lock_mins: 480\n")
         assert std.text.contains(def_out, "theme: dark\n")
 
@@ -315,9 +300,9 @@ test "fo_t_settings_show_set_and_validation" {
         assert mn_dispatch(["settings", "set", "lan_discovery", "false", "--vault", "/fo_set"]) == 0u8
         assert mn_dispatch(["settings", "set", "relay_url", "wss://r.example/ws", "--vault", "/fo_set"]) == 0u8
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["settings", "show", "--vault", "/fo_set"]) == 0u8
-        let out: str = std.r#test.MemStdioTape.stdout_text()?
+        let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(out, "auto_lock_mins: 15\n")
         assert std.text.contains(out, "lock_on_sleep: false\n")
         assert std.text.contains(out, "lock_on_screen_lock: false\n")
@@ -342,21 +327,18 @@ test "fo_t_settings_show_set_and_validation" {
 test "fo_t_import_typed_fields_template_ids_and_zip_diag" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let sk: str = fo_t_setup("/fo_imp2")?
         // ZIP magic produces explicit .1pux unzip diagnostic on stderr.
         let zip_b: Vec<u8> = [0x50u8, 0x4bu8, 0x03u8, 0x04u8, 0x14u8, 0x00u8]
         bt_write_file_atomic_replace("/bad.1pux", zip_b.view_of())?
-        std.r#test.MemStdioTape.clear_stderr()
+        std.sys.Stdio.CaptureControl.clear_stderr()
         assert mn_dispatch(["import", "/bad.1pux", "--vault", "/fo_imp2"]) == 1u8
-        let err_txt: str = std.r#test.MemStdioTape.stderr_text()?
+        let err_txt: str = std.sys.Stdio.CaptureControl.stderr_text()?
         assert std.text.contains(err_txt, "corrupt .1pux archive or missing export.data")
 
         // Typed CSV import preserves extra_fields, secret flags, and exact template IDs.
@@ -400,7 +382,7 @@ test "fo_t_import_typed_fields_template_ids_and_zip_diag" {
         assert saw_card && saw_db
 
         // Missing or empty --passphrase-env fails Usage (exit 2) before opening server/blob.
-        std.r#test.MemEnvTape.set("EMPTY_SEND_PW", "")
+        std.sys.Env.TestControl.set("EMPTY_SEND_PW", "")
         assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "MISSING_SEND_PW"]) == 2u8
         assert mn_dispatch(["send", "open", "https://send.deadbolt.local/s/00#00", "--blob-file", "/nope.b64", "--passphrase-env", "EMPTY_SEND_PW"]) == 2u8
     }

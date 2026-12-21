@@ -6,8 +6,8 @@ test "duit_generate_password_and_five_words_in_both_forms" {
     provide {
         std.sys.Random = duit_DetRandom,
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
     } {
         let (w, app, _) = duit_setup()
         duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
@@ -414,31 +414,31 @@ priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: 
 test "duit_real_revoke_rotates_epoch_and_reseals_session" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/dui-rotate"
         let password = "test-recovery"
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000)
-        std.r#test.StepClockTape.set_step(1_000_000_000)
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000))
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(password))?
-        let init = std.r#test.MemStdioTape.stdout_text()?
+        let init = std.sys.Stdio.CaptureControl.stdout_text()?
         let first = duit_field_value(init, "device_id")
         let words = duit_field_value(init, "recovery_words")
         let a = deadbolt.la_unlock(dir, password, duit_field_value(init, "secret_key"))?
         let old_id = deadbolt.la_add_item(a, "Original", "alex", "before", "https://a.example", "", "login")?
         deadbolt.la_wipe(mut a)
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
-        let recovered = std.r#test.MemStdioTape.stdout_text()?
+        let recovered = std.sys.Stdio.CaptureControl.stdout_text()?
         let second = duit_field_value(recovered, "device_id")
         let key = duit_field_value(recovered, "secret_key")
         assert second != first && key.len() == 64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         let stale = deadbolt.la_unlock(dir, password, key)?
         defer deadbolt.la_wipe(mut stale)
@@ -506,7 +506,7 @@ test "duit_real_revoke_rotates_epoch_and_reseals_session" {
         for row in deadbolt.la_list_items(fresh)? { assert row.url != uri }
         let detail = dui_map_detail(deadbolt.la_get_item(fresh, new_id)?)
         assert detail.fields[2].is_secret && detail.fields[2].is_otp
-        assert std.r#test.MemStdioTape.stdout_text()? == ""
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
         assert try {
             deadbolt.la_revoke_device(mut stale, first)?
             false

@@ -81,20 +81,20 @@ priv fn ct_split_lines(output: str) -> Vec<str> {
 
 priv fn ct_setup_vault(
     dir: str,
-) -> (str, str, str) needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape } fails { CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "correct horse battery staple")
-    std.r#test.MemStdioTape.clear_stdout()
+) -> (str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "correct horse battery staple")
+    std.sys.Stdio.CaptureControl.clear_stdout()
     vo_init(dir, hx_str_to_vec("correct horse battery staple"))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let sk: str = ct_field_value(out, "secret_key")
     let rkid: str = ct_field_value(out, "recovery_key_id")
     let words: str = ct_field_value(out, "recovery_words")
     assert sk.len() == 64u64
     assert rkid.len() == 32u64
     assert hx_split_ws(words).len() == 24u64
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     (sk, rkid, words)
 }
 
@@ -139,32 +139,29 @@ test "ct_init_status_verify_and_selftest" {
     assert mn_selftest()
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = ct_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let _ = ct_setup_vault("/v1")?
         assert std.sys.Fs.exists("/v1/bootstrap.dbv")?
 
         // status and verify must work with NO password or secret key in env.
-        std.r#test.MemEnvTape.unset("DEADBOLT_PASSWORD")
-        std.r#test.MemEnvTape.unset("DEADBOLT_SECRET_KEY")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
+        std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["status", "--vault", "/v1"]) == 0u8
-        let st_out: str = std.r#test.MemStdioTape.stdout_text()?
+        let st_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert ct_field_value(st_out, "head_seq") == "0"
         assert ct_field_value(st_out, "wal_offset") == "0"
         assert ct_field_value(st_out, "kdf") == "argon2id m=8192 t=1 p=1"
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["verify", "--vault", "/v1"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (head_seq=0 wal_records=0 objects=0)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (head_seq=0 wal_records=0 objects=0)\n"
         assert mn_dispatch(["status", "--vault", "/v1", "--password", "x"]) == 2u8
         assert mn_dispatch(["bogus"]) == 2u8
     }
@@ -173,10 +170,8 @@ test "ct_init_status_verify_and_selftest" {
 test "ct_init_twice_fails_exists" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = ct_DetRandom,
     } {
         let _ = ct_setup_vault("/v2")?
@@ -193,30 +188,27 @@ test "ct_init_twice_fails_exists" {
 test "ct_add_list_get_and_delete" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = ct_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let _ = ct_setup_vault("/v3")?
 
         assert mn_dispatch(["add", "--vault", "/v3", "--title", "GitHub", "--username", "alice", "--password", "s3cr3t!", "--url", "https://github.com", "--notes", "work account"]) == 0u8
-        let id1: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let id1: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert id1.len() == 32u64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["add", "--vault", "/v3", "--title", "Email", "--username", "bob@example.com", "--password", "hunter2", "--url", "https://mail.example.com", "--notes", "personal"]) == 0u8
-        let id2: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let id2: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert id2.len() == 32u64 && id1 != id2
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["list", "--vault", "/v3"]) == 0u8
-        let lines: Vec<str> = ct_split_lines(std.r#test.MemStdioTape.stdout_text()?)
+        let lines: Vec<str> = ct_split_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert lines.len() == 2u64
         let line1: str = "$id1\tGitHub\talice\thttps://github.com"
         let line2: str = "$id2\tEmail\tbob@example.com\thttps://mail.example.com"
@@ -225,24 +217,24 @@ test "ct_add_list_get_and_delete" {
         } else {
             assert lines[0] == line2 && lines[1] == line1
         }
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["get", "--vault", "/v3", id1.clone()]) == 0u8
-        let g1: str = std.r#test.MemStdioTape.stdout_text()?
+        let g1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert ct_field_value(g1, "id") == id1
         assert ct_field_value(g1, "title") == "GitHub"
         assert ct_field_value(g1, "username") == "alice"
         assert ct_field_value(g1, "password") == "s3cr3t!"
         assert ct_field_value(g1, "url") == "https://github.com"
         assert ct_field_value(g1, "notes") == "work account"
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["delete", "--vault", "/v3", id1.clone()]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "deleted $id1\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "deleted $id1\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["list", "--vault", "/v3"]) == 0u8
-        let after: Vec<str> = ct_split_lines(std.r#test.MemStdioTape.stdout_text()?)
+        let after: Vec<str> = ct_split_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert after.len() == 1u64 && after[0] == line2
 
         let gone: bool = try {
@@ -266,10 +258,8 @@ test "ct_add_list_get_and_delete" {
 test "ct_wrong_password_or_secret_key_fails_auth" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = ct_DetRandom,
     } {
         let (sk_hex, _, _) = ct_setup_vault("/v4")?
@@ -299,12 +289,9 @@ test "ct_wrong_password_or_secret_key_fails_auth" {
 test "ct_tampered_wal_and_cas_fail_corrupt" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = ct_DetRandom,
     } {
         let _ = ct_setup_vault("/v5w")?
@@ -341,10 +328,8 @@ test "ct_tampered_wal_and_cas_fail_corrupt" {
 test "ct_recover_verify_and_hex_helpers" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = ct_DetRandom,
     } {
         assert hx_encode([0x0au8, 0xffu8, 0x00u8]) == "0aff00"
@@ -353,15 +338,15 @@ test "ct_recover_verify_and_hex_helpers" {
         assert odd && bad
         assert hx_parse_u64("42")? == 42u64
 
-        std.r#test.MemStdioTape.feed_text("stdin-pw\r\n")
+        std.sys.Stdio.CaptureControl.feed_text("stdin-pw\r\n")
         let spw: Vec<u8> = hx_read_password(Option.None, "UNSET_PW")?
         assert hx_vec_to_str(spw)? == "stdin-pw"
         hx_wipe_vec(move spw)
 
         let (_, rkid, words) = ct_setup_vault("/v6")?
         io_recover_verify(words, rkid)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (corrected=0)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=0)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         let toks: Vec<str> = hx_split_ws(words)
         let erased: str = ""
@@ -372,8 +357,8 @@ test "ct_recover_verify_and_hex_helpers" {
             i += 1u64
         }
         io_recover_verify(erased, rkid)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (corrected=2)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=2)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         let flipped_word: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[7u64])? ^ 0x15u16)?
         let corrupted: str = ""
@@ -384,7 +369,7 @@ test "ct_recover_verify_and_hex_helpers" {
             j += 1u64
         }
         io_recover_verify(corrupted, rkid)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (corrected=1)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (corrected=1)\n"
 
         let bad_kid: str = "00000000000000000000000000000000"
         let rej: bool = try {
@@ -400,23 +385,20 @@ test "ct_recover_verify_and_hex_helpers" {
 test "ct_gen_and_totp" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = ct_DetRandom,
     } {
         assert mn_dispatch(["gen", "--len", "24", "--no-ambiguous"]) == 0u8
-        let pw: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let pw: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert pw.len() == 24u64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["gen", "--words", "5", "--sep", "-"]) == 0u8
-        let pp: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
+        let pp: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert std.text.split(pp, "-").len() == 5u64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["gen", "--len", "20", "--words", "5"]) == 2u8
         assert mn_dispatch(["gen", "--sep", "-"]) == 2u8
@@ -425,15 +407,15 @@ test "ct_gen_and_totp" {
         assert mn_dispatch(["gen", "--bogus"]) == 2u8
         assert mn_dispatch(["--vault", "/v1", "gen"]) == 2u8
 
-        std.r#test.StepClockTape.advance(59_000_000_000u64)
-        std.r#test.StepClockTape.set_step(0u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(59_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
         let uri: str = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example&digits=8"
         assert mn_dispatch(["totp", "--uri", uri.clone()]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--digits", "8", "--algo", "sha1", "--period", "30"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
 
         assert mn_dispatch(["totp"]) == 2u8
         assert mn_dispatch(["totp", "--uri", "otpauth://hotp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
@@ -444,29 +426,29 @@ test "ct_gen_and_totp" {
         assert mn_dispatch(["--vault", "/v1", "totp", "--secret", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"]) == 2u8
 
         // Env var support (DEADBOLT_TOTP_URI / DEADBOLT_TOTP_SECRET) and mutual exclusion.
-        std.r#test.MemEnvTape.set("DEADBOLT_TOTP_URI", uri.clone())
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_TOTP_URI", uri.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["totp"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.r#test.MemEnvTape.set("DEADBOLT_TOTP_SECRET", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.sys.Env.TestControl.set("DEADBOLT_TOTP_SECRET", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
         assert mn_dispatch(["totp"]) == 2u8
-        std.r#test.MemEnvTape.unset("DEADBOLT_TOTP_URI")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.unset("DEADBOLT_TOTP_URI")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["totp", "--digits", "8"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.r#test.MemEnvTape.unset("DEADBOLT_TOTP_SECRET")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.sys.Env.TestControl.unset("DEADBOLT_TOTP_SECRET")
 
         // Stdin support (--uri - / --secret -) reads one trimmed line; empty or both fail.
         assert mn_dispatch(["totp", "--uri", "-", "--secret", "-"]) == 2u8
         assert mn_dispatch(["totp", "--uri", "-"]) == 2u8
         assert mn_dispatch(["totp", "--secret", "-"]) == 2u8
-        std.r#test.MemStdioTape.clear_stdout()
-        std.r#test.MemStdioTape.feed_text("  $uri  \r\n")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.feed_text("  $uri  \r\n")
         assert mn_dispatch(["totp", "--uri", "-"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
-        std.r#test.MemStdioTape.clear_stdout()
-        std.r#test.MemStdioTape.feed_text("  GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ  \nignored-second-line\n")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.feed_text("  GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ  \nignored-second-line\n")
         assert mn_dispatch(["totp", "--secret", "-", "--digits", "8"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "94287082 (expires in 1s)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "94287082 (expires in 1s)\n"
     }
 }

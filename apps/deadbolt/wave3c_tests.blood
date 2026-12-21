@@ -84,7 +84,7 @@ priv fn w3ct_init_vault_for(
 
 priv fn w3ct_setup_four(
     prefix: str,
-) -> [u8; 32] needs { std.r#test.MemEnvTape, std.sys.Fs, std.r#test.MemStdioTape } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
+) -> [u8; 32] needs { std.sys.Env.TestControl, std.sys.Fs, std.sys.Stdio.CaptureControl } fails { CliError, db_vault.VaultError, db_crypto.CryptoError, db_store.StoreError } {
     let rec_entropy: [u8; 24] = [0x10u8; 24]
     let rec_seed = db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, rec_entropy)?
     let rec_kem_sk = db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, rec_entropy)?
@@ -136,11 +136,11 @@ priv fn w3ct_setup_four(
     w3ct_init_vault_for("$prefix-ab", dev_a, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
     w3ct_init_vault_for("$prefix-ba", dev_a, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
 
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", hx_encode(secret_key))
-    std.r#test.MemStdioTape.clear_stdout()
-    std.r#test.MemStdioTape.clear_stderr()
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", hx_encode(secret_key))
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     secret_key
 }
 
@@ -189,16 +189,13 @@ priv fn w3ct_mvr_has(mvr: db_vault.Mvr, want: [u8]) -> bool {
 test "w3ct_concurrent_disjoint_fields_converge" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let sk = w3ct_setup_four("/w3d")?
         let id_hex = w2d_add("/w3d-a", "GitHub", "alice", "pw1", "https://gh.io", "n1")?
         let item_id = hx_decode_16(id_hex.clone())?
@@ -248,12 +245,12 @@ test "w3ct_concurrent_disjoint_fields_converge" {
         assert w3ct_mvr_has(det_ab.fields[uf].value, b"alice2")
         assert w3ct_mvr_has(det_ab.fields[pf].value, b"pw2")
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/w3d-ab", Option.None, id_hex.clone())?
-        let out_ab = std.r#test.MemStdioTape.stdout_text()?
-        std.r#test.MemStdioTape.clear_stdout()
+        let out_ab = std.sys.Stdio.CaptureControl.stdout_text()?
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/w3d-ba", Option.None, id_hex)?
-        let out_ba = std.r#test.MemStdioTape.stdout_text()?
+        let out_ba = std.sys.Stdio.CaptureControl.stdout_text()?
         assert out_ab == out_ba
         assert w2d_field(out_ab, "username") == "alice2"
         assert w2d_field(out_ab, "password") == "pw2"
@@ -265,16 +262,13 @@ test "w3ct_concurrent_disjoint_fields_converge" {
 test "w3ct_concurrent_same_field_conflict_and_compact" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let sk = w3ct_setup_four("/w3c")?
         let id_hex = w2d_add("/w3c-a", "Bank", "alice", "pw1", "", "note")?
         let item_id = hx_decode_16(id_hex.clone())?
@@ -311,18 +305,18 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
         assert w3ct_mvr_has(det_ab.fields[pf].value, b"pwA")
         assert w3ct_mvr_has(det_ab.fields[pf].value, b"pwB")
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/w3c-ab", Option.None, id_hex.clone())?
-        let out_ab = std.r#test.MemStdioTape.stdout_text()?
-        std.r#test.MemStdioTape.clear_stdout()
+        let out_ab = std.sys.Stdio.CaptureControl.stdout_text()?
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/w3c-ba", Option.None, id_hex.clone())?
-        let out_ba = std.r#test.MemStdioTape.stdout_text()?
+        let out_ba = std.sys.Stdio.CaptureControl.stdout_text()?
         assert out_ab == out_ba
         assert w2d_contains(out_ab, "CONFLICT: password has 2 values")
         assert w2d_contains(out_ab, "pwA") && w2d_contains(out_ab, "pwB")
 
         // Compact on /w3c-ba preserves both concurrent siblings inside gen-1.pack.
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         cm_compact("/w3c-ba", hx_str_to_vec("init-pass-1"), sk)?
         assert std.sys.Fs.exists(db_store.pack_path("/w3c-ba", 1u64))?
         vo_verify("/w3c-ba")?
@@ -335,9 +329,9 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
         assert det_post.fields[pf_post].value.entries.len() == 2u64
         assert w3ct_mvr_has(det_post.fields[pf_post].value, b"pwA")
         assert w3ct_mvr_has(det_post.fields[pf_post].value, b"pwB")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/w3c-ba", Option.None, id_hex.clone())?
-        assert w2d_contains(std.r#test.MemStdioTape.stdout_text()?, "CONFLICT: password has 2 values")
+        assert w2d_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "CONFLICT: password has 2 values")
 
         // Reject edit without --resolve; succeed with --resolve on /w3c-ab.
         assert (try {
@@ -347,9 +341,9 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
         io_edit("/w3c-ab", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "pwFinal" }, Option.None, Option.None, true)?
         let rep_res = rp_replay_full(sh_ab, u_ab, vo_load_head_in_epoch(sh_ab, u_ab.bootstrap, u_ab.manifest)?)?
         assert rep_res.slots[rp_find_slot(rep_res.slots.view_of(), item_id)].delta_details.len() == 1u64
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/w3c-ab", Option.None, id_hex.clone())?
-        let out_res = std.r#test.MemStdioTape.stdout_text()?
+        let out_res = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(out_res, "password") == "pwFinal" && !w2d_contains(out_res, "CONFLICT")
     }
 }
@@ -357,16 +351,13 @@ test "w3ct_concurrent_same_field_conflict_and_compact" {
 test "w3ct_concurrent_delete_wins_deterministically" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let sk = w3ct_setup_four("/w3t")?
         let id_hex = w2d_add("/w3t-a", "Temp", "u", "p", "", "")?
         let d0 = w3ct_last_wal_obj("/w3t-a", sk)?
@@ -377,7 +368,7 @@ test "w3ct_concurrent_delete_wins_deterministically" {
         // A edits earlier; B deletes later (higher updated_at).
         io_edit("/w3t-a", Option.None, id_hex.clone(), Option.None, Option.None, Option.Some { value: "p2" }, Option.None, Option.None, false)?
         let da = w3ct_last_wal_obj("/w3t-a", sk)?
-        std.r#test.StepClockTape.advance(10_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(10_000_000_000u64))
         io_delete("/w3t-b", Option.None, id_hex.clone())?
         let db = w3ct_last_wal_obj("/w3t-b", sk)?
 
@@ -394,16 +385,13 @@ test "w3ct_concurrent_delete_wins_deterministically" {
 test "w3ct_merge_rejects_new_equivocation_without_advancing_head" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w3ct_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (_, _, sk_hex, _) = w2d_setup("/w3eq")?
         let sk = hx_decode_32(sk_hex)?
         let _ = w2d_add("/w3eq", "First", "u1", "p1", "", "")?

@@ -213,7 +213,7 @@ priv struct crt_FaultCfg {
     ops: u64,
 }
 
-priv service crt_FaultCtl {
+priv shareable service crt_FaultCtl {
     fn clear();
     fn arm_path(kind: u8, path: str);
     fn arm_partial(errno: i32);

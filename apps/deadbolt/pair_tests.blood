@@ -193,21 +193,18 @@ priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32]
 test "po_host_joiner_multi_epoch_keyring" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = po_test_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_init("/po-h", hx_str_to_vec("init-pass-1"))?
-        let out = std.r#test.MemStdioTape.stdout_text()?
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
         let sk = hx_decode_32(po_test_field(out, "secret_key"))?
         defer db_crypto.wipe_bytes(mut sk)
         let sh = vo_store_handle("/po-h")?
@@ -289,15 +286,14 @@ test "po_host_joiner_multi_epoch_keyring" {
 
 test "po_confirm_sas_auto_yes" {
     provide {
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
+        std.sys.Stdio.Capture,
     } {
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let sas: [u8; 6] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
         po_confirm_sas(true, sas)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "sas: 012345\n"
-        std.r#test.MemStdioTape.clear_stdout()
-        std.r#test.MemStdioTape.feed_text("y\ntrailing-ignored")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "sas: 012345\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.feed_text("y\ntrailing-ignored")
         po_confirm_sas(false, sas)?
     }
 }

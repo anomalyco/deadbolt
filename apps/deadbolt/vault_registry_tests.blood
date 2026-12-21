@@ -72,11 +72,10 @@ test "vr_missing_registry_loads_empty" {
 test "vr_add_use_remove_list_roundtrip" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
+        std.sys.Stdio.Capture,
     } {
-        std.r#test.MemStdioTape.clear_stdout()
-        std.r#test.MemStdioTape.clear_stderr()
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stderr()
         std.sys.Fs.create_dir_mode("/vr_rt", 448u32)?
         let path = "/vr_rt/vaults.dbv"
         vr_add(path, "work", "/vaults/work")?
@@ -95,9 +94,9 @@ test "vr_add_use_remove_list_roundtrip" {
         let reg1 = vr_load(path)?
         assert reg1.active is Option.Some { value: a1 } && a1 == "work"
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vr_list(path)?
-        let out1: str = std.r#test.MemStdioTape.stdout_text()?
+        let out1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert vr_contains(out1, "* work\t/vaults/work\n")
         assert vr_contains(out1, "  personal\t/vaults/personal\n")
 
@@ -329,24 +328,23 @@ test "vr_load_rejects_strict_framing" {
 
 test "vr_default_path_precedence" {
     provide {
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
     } {
-        std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
-        std.r#test.MemEnvTape.unset("HOME")
+        std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
+        std.sys.Env.TestControl.unset("HOME")
         assert try { let _ = vr_default_path()?; false } catch { e => e == CliError.NotFound }
 
-        std.r#test.MemEnvTape.set("HOME", "/home/tester")
+        std.sys.Env.TestControl.set("HOME", "/home/tester")
         assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
 
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
         assert vr_default_path()? == "/etc/deadbolt/vaults.dbv"
 
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "")
         assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
 
-        std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
-        std.r#test.MemEnvTape.unset("HOME")
+        std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
+        std.sys.Env.TestControl.unset("HOME")
         assert try { let _ = vr_default_path()?; false } catch { e => e == CliError.NotFound }
     }
 }
@@ -354,12 +352,11 @@ test "vr_default_path_precedence" {
 test "vr_resolve_vault_precedence_and_fallback" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
     } {
-        std.r#test.MemEnvTape.unset("DEADBOLT_REGISTRY")
-        std.r#test.MemEnvTape.unset("DEADBOLT_VAULT")
-        std.r#test.MemEnvTape.unset("HOME")
+        std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
+        std.sys.Env.TestControl.unset("DEADBOLT_VAULT")
+        std.sys.Env.TestControl.unset("HOME")
         // Unset HOME + DEADBOLT_REGISTRY falls back to "." without reading ./vaults.dbv.
         vr_add("vaults.dbv", "cwd", "/cwd/vault")?
         vr_use("vaults.dbv", "cwd")?
@@ -371,17 +368,17 @@ test "vr_resolve_vault_precedence_and_fallback" {
         vr_add(reg_path, "personal", "/vaults/personal")?
         vr_use(reg_path, "work")?
         assert std.sys.Fs.exists("/vr_rv/vaults.dbv.lock")?
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", reg_path.clone())
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", reg_path.clone())
 
         assert vr_resolve_vault(Option.Some { value: "/flag/vault" })? == "/flag/vault"
         assert vr_resolve_vault(Option.None)? == "/vaults/work"
 
-        std.r#test.MemEnvTape.set("DEADBOLT_VAULT", "/env/vault")
+        std.sys.Env.TestControl.set("DEADBOLT_VAULT", "/env/vault")
         assert vr_resolve_vault(Option.Some { value: "/flag/vault" })? == "/flag/vault"
         assert vr_resolve_vault(Option.Some { value: "" })? == "/env/vault"
         assert vr_resolve_vault(Option.None)? == "/env/vault"
 
-        std.r#test.MemEnvTape.unset("DEADBOLT_VAULT")
+        std.sys.Env.TestControl.unset("DEADBOLT_VAULT")
         vr_use(reg_path, "personal")?
         assert vr_resolve_vault(Option.None)? == "/vaults/personal"
 
@@ -395,11 +392,11 @@ test "vr_resolve_vault_precedence_and_fallback" {
 
         // Directory at registry path surfaces CliError.Io.
         std.sys.Fs.create_dir_mode("/vr_rv/isdir", 448u32)?
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/vr_rv/isdir")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/vr_rv/isdir")
         assert try { let _ = vr_resolve_vault(Option.None)?; false } catch { e => e == CliError.Io }
 
         // Missing registry falls back to ".".
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/vr_rv/missing.dbv")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/vr_rv/missing.dbv")
         assert vr_resolve_vault(Option.None)? == "."
     }
 }

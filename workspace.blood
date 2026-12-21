@@ -1,15 +1,6 @@
 Workspace {
+    toolchain: "0.0.16"
     members: [
-        "pkg/tls",
-        "pkg/abi",
-        "pkg/ui_authority",
-        "pkg/ui_doc",
-        "pkg/ui_handoff",
-        "pkg/ui_render_plan",
-        "pkg/ui_tokens",
-        "pkg/ui",
-        "pkg/ui_kit",
-        "pkg/zip",
         "pkg/db_crypto",
         "pkg/db_vault",
         "pkg/db_store",
@@ -18,6 +9,9 @@ Workspace {
         "pkg/db_broker",
         "apps/deadbolt",
         "apps/deadbolt-wasm",
-        "apps/deadbolt-ui"
+        "apps/deadbolt-ui",
+    ]
+    grants: [
+        Grant { via: ["ui", "abi"], allow_ffi: true }
     ]
 }

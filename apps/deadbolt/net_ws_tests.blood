@@ -159,7 +159,7 @@ test "nws_loopback_ws_roundtrip_binary_ping_throttle_close" {
         std.sys.SystemDns,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.r#test.EmptyTlsRoots,
+        std.sys.TlsRoots.Empty,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
@@ -225,7 +225,7 @@ test "nws_rejects_bad_sec_websocket_accept" {
         std.sys.SystemDns,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.r#test.EmptyTlsRoots,
+        std.sys.TlsRoots.Empty,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
@@ -461,17 +461,15 @@ priv fn nws_t_tls_client(port: u16) -> bool needs { std.sys.Clock, std.sys.Dns, 
 
 test "nws_tls13_loopback_ws_roundtrip" {
     provide {
-        std.sys.MemDnsStore,
-        std.sys.MemDns,
+        std.sys.Dns.Memory,
         std.sys.SystemClock,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.r#test.FixedTlsRootsTapeMem,
-        std.r#test.FixedTlsRoots,
+        std.sys.TlsRoots.Test,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         std.sys.DnsTable.set("example.test", ["127.0.0.1"])
-        std.r#test.FixedTlsRootsTape.set_der([nws_t_hexed(nws_t_ROOT)])
+        std.sys.TlsRoots.TestControl.set_der([nws_t_hexed(nws_t_ROOT)])
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         let ok: bool = scope {
             let task = fork { nws_t_tls_client(port) }

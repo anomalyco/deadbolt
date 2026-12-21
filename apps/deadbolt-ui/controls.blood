@@ -63,16 +63,16 @@ fn dui_end_scroll(mut v: ui.View<Msg>, move sc: DuiScroll, fade_h: f32, color: u
     v.end(move layer)
 }
 
-fn dui_label_style(p: DuiPalette, ink: ui_tokens.Ink) -> ui.Style {
+fn dui_label_style(p: DuiPalette, ink: ui.tokens.Ink) -> ui.Style {
     ui.Style { ink, ink_color: .Some(dui_ink(p, ink)) }
 }
 
-fn dui_lbl(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: f32, pt: f32, face: u8, ink: ui_tokens.Ink) {
+fn dui_lbl(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: f32, pt: f32, face: u8, ink: ui.tokens.Ink) {
     v.text_box(key, text, w, .Fixed(h), ui.Font.sized(pt, face))
     v.style(dui_label_style(p, ink))
 }
 
-fn dui_center(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, h: f32, pt: f32, face: u8, ink: ui_tokens.Ink) {
+fn dui_center(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, h: f32, pt: f32, face: u8, ink: ui.tokens.Ink) {
     v.text_box(key, text, .Fill, .Fixed(h), ui.Font.aligned(pt, face, .Center))
     v.style(dui_label_style(p, ink))
 }
@@ -81,14 +81,14 @@ fn dui_caption(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str) {
     dui_lbl(p, mut v, key, text, .Fill, 12.0, 11.0, DUI_CAPTION, .Faint)
 }
 
-fn dui_pill(p: DuiPalette, mut v: ui.View<Msg>, key: str, label: str, w: f32, ink: ui_tokens.Ink) {
+fn dui_pill(p: DuiPalette, mut v: ui.View<Msg>, key: str, label: str, w: f32, ink: ui.tokens.Ink) {
     let pill = v.open_col(key, ui.Box { w: .Fixed(w), h: .Fixed(18.0), gap: 0.0 })
     v.style(ui.Style { radius: 5.0, fill_color: .Some(p.selected) })
     dui_center(p, mut v, "text", label, 18.0, 11.0, DUI_BADGE, ink)
     v.end(move pill)
 }
 
-fn dui_banner(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, ink: ui_tokens.Ink) {
+fn dui_banner(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, ink: ui.tokens.Ink) {
     let banner = v.open_col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
     v.style(ui.Style {
         fill_color: .Some(if ink == .Danger { p.danger_bg } else { p.card }),
@@ -192,7 +192,7 @@ fn dui_field_in(mut v: ui.View<Msg>, key: str, label: str, h: ui.Sizing, font: u
 
 /// The slab draws the caret using the field's text color. Keep its label
 /// for accessibility and paint only the placeholder in the dimmer ink.
-fn dui_placeholder(p: DuiPalette, mut v: ui.View<Msg>, text: str, left: f32, ink: ui_tokens.Ink) {
+fn dui_placeholder(p: DuiPalette, mut v: ui.View<Msg>, text: str, left: f32, ink: ui.tokens.Ink) {
     v.decl.text_len[v.decl.len() - 1] = 0
     let hint = v.open_row("placeholder", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center })
     v.pad(ui.Insets { left, ..ui.Insets.zero() })

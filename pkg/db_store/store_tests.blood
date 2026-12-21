@@ -46,7 +46,7 @@ priv struct str_ProbeState {
     symlink_path: str,
 }
 
-service str_RecProbe {
+shareable service str_RecProbe {
     fn reset();
     fn record(ev: str);
     fn index_of(ev: str) -> i64;

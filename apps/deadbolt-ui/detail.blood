@@ -38,7 +38,7 @@ fn dui_tags(p: DuiPalette, mut v: ui.View<Msg>, item: ItemRow) {
 /// Titles and field captions come from the vault. Let long ones wrap
 /// within the same gutters as their values, including on a narrow window.
 priv fn dui_detail_label(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str,
-    pt: f32, face: u8, ink: ui_tokens.Ink) {
+    pt: f32, face: u8, ink: ui.tokens.Ink) {
     v.text_box(key, text, .Fill, .Hug, ui.Font.sized(pt, face))
     v.style(dui_label_style(p, ink))
 }

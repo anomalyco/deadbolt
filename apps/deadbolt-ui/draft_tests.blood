@@ -5,9 +5,9 @@ namespace deadbolt_ui;
 test "duit_inline_real_title_change_preserves_notes_password_and_authenticator" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/edit"

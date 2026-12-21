@@ -306,14 +306,14 @@ priv fn duit_dispatch(
 priv fn duit_init_fast_vault(
     dir: str,
     pw: str,
-) -> str needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape } fails { deadbolt.CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemStdioTape.clear_stdout()
+) -> str needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { deadbolt.CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Stdio.CaptureControl.clear_stdout()
     deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(pw))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let sk: str = duit_field_value(out, "secret_key")
     assert sk.len() == 64u64
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stdout()
     sk
 }
 
@@ -351,8 +351,7 @@ test "duit_load_missing_vault_fails_closed_locked" {
 test "duit_startup_no_vault_shows_hint" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
     } {
         let st = dui_startup_state(.None, false)
         assert !st.is_demo
@@ -369,12 +368,9 @@ test "duit_startup_no_vault_shows_hint" {
 test "duit_real_vault_unlock_verifies_bootstrap" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let sk_hex = duit_init_fast_vault("/real-vault", "vault-pass-99")?
@@ -446,10 +442,8 @@ test "duit_real_vault_on_disk_round_trip" {
         std.sys.SystemFs,
         std.sys.SystemRandom,
         std.sys.SystemClock,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
     } {
         let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
         let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
@@ -564,15 +558,12 @@ test "duit_parse_args_and_registry_pick_vault" {
 
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
         let sk1 = duit_init_fast_vault("/va", "pw-a")?
         let _ = duit_init_fast_vault("/vb", "pw-b")?
         deadbolt.vr_add("/reg/vaults.dbv", "alpha", "/va")?
@@ -608,10 +599,8 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
         std.sys.SystemFs,
         std.sys.SystemRandom,
         std.sys.SystemClock,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
     } {
         let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
         let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())

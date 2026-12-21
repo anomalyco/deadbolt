@@ -224,7 +224,7 @@ test "up_hc_loopback_chunked_and_injection" {
         std.sys.SystemDns,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.r#test.EmptyTlsRoots,
+        std.sys.TlsRoots.Empty,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         // Header injection rejected before opening any socket.
@@ -309,7 +309,7 @@ test "up_hc_skips_1xx_interim_and_caps_at_8" {
         std.sys.SystemDns,
         std.sys.SystemNet,
         std.sys.SystemRandom,
-        std.r#test.EmptyTlsRoots,
+        std.sys.TlsRoots.Empty,
         std.tasks.Tasks = std.tasks.BlockingTasks,
     } {
         // 100 Continue + 103 Early Hints skipped before 200 OK.

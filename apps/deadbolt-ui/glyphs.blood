@@ -193,7 +193,7 @@ fn dui_paint(d: DuiDrawing, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     c
 }
 
-fn dui_glyph(p: DuiPalette, mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui_tokens.Ink) {
+fn dui_glyph(p: DuiPalette, mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui.tokens.Ink) {
     dui_symbol(mut v, key, glyph, size, dui_ink(p, ink))
 }
 

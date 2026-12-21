@@ -5,7 +5,7 @@ Package {
     caps: []
     test_caps: []
     deps: [
-        Dep { name: "tls", caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [] }
     ]
     batches: [
         Batch { name: "db_crypto", include: ["pkg/db_crypto/*.blood"], exclude: ["pkg/db_crypto/*_tests.blood"] }

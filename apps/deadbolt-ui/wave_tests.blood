@@ -72,11 +72,11 @@ test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
 
 test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
+        std.sys.Fs = std.sys.MemFs, std.sys.Env.Test,
+        std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
     } {
-        std.r#test.MemEnvTape.set("HOME", "/home")
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
+        std.sys.Env.TestControl.set("HOME", "/home")
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
         let app = dui_startup_state(.None, false)
         defer dui_lock_state(mut app)
         let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
@@ -116,8 +116,8 @@ test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
 
 test "duit_trash_real_restore_erase_empty_and_reload" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
+        std.sys.Env.Test, std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/trash"
@@ -169,11 +169,11 @@ test "duit_trash_real_restore_erase_empty_and_reload" {
         let expiring = deadbolt.la_add_item(owner, "Expiring", "", "", "", "", "login")?
         deadbolt.la_trash_item(owner, expiring)?
         duit_dispatch(mut w, mut app, .Lock)
-        std.r#test.StepClockTape.advance(2_591_999_000_000_000)
+        std.sys.Clock.TestControl.advance(std.time.nanos(2_591_999_000_000_000))
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         assert !app.locked && app.trash_items.len() == 1 && app.trash_items[0].id == expiring
         duit_dispatch(mut w, mut app, .Lock)
-        std.r#test.StepClockTape.advance(1_000_000_000)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_000_000_000))
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         assert !app.locked && app.trash_items.is_empty() && deadbolt.la_list_trash(owner)?.is_empty()
     }
@@ -220,8 +220,8 @@ test "duit_custom_field_edit_routes_remain_stable_after_removal" {
 
 test "duit_real_custom_fields_round_trip_and_keep_existing_credentials" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
+        std.sys.Env.Test, std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/fields"
@@ -279,8 +279,8 @@ test "duit_export_controls_change_format_and_clear_passphrase" {
 
 test "duit_export_backup_preview_authenticate_and_restore" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
+        std.sys.Env.Test, std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/exports"
@@ -294,7 +294,7 @@ test "duit_export_backup_preview_authenticate_and_restore" {
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         duit_dispatch(mut w, mut app, .OpenModal { modal: .Export })
         let path = "/exports/sample.dbbk"
-        std.r#test.MemEnvTape.set("HOME", dir)
+        std.sys.Env.TestControl.set("HOME", dir)
         duit_fill(mut app, .Path, "~/sample.dbbk")
         duit_fill(mut app, .Password, "backup test")
         duit_fill(mut app, .Confirm, "backup")
@@ -336,8 +336,8 @@ test "duit_export_backup_preview_authenticate_and_restore" {
 
 test "duit_online_send_toggle_handoff_and_completion_without_network" {
     provide {
-        ui.WindowHost, std.sys.Fs = std.sys.MemFs, std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
+        ui.WindowHost, std.sys.Fs = std.sys.MemFs, std.sys.Env.Test,
+        std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
     } {
         let t = duit_dst_start()
         duit_dst_unlock(mut t)
@@ -400,12 +400,12 @@ test "duit_exposed_rows_link_to_the_matching_login_and_demo_stays_offline" {
 
 test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemEnvTapeMem, std.r#test.MemEnv, DuiPairMemory,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock, std.sys.Random = duit_DetRandom,
+        std.sys.Fs = std.sys.MemFs, std.sys.Env.Test, DuiPairMemory,
+        std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
     } {
         let app = dui_empty_state()
         let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
-        std.r#test.MemEnvTape.set("HOME", "/home")
+        std.sys.Env.TestControl.set("HOME", "/home")
         app.settings.relay_url = "192.0.2.1:8000"
         duit_dispatch(mut w, mut app, .OpenModal { modal: .JoinDevice })
         assert app.form.relay.value == app.settings.relay_url && app.form.name.value == "personal"
@@ -439,9 +439,9 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
 
 test "duit_touch_prompt_lock_event_settings_and_late_unlock" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
-        std.sys.Random = duit_DetRandom, std.r#test.FakeProcess,
+        std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
+        std.sys.Env.Test, std.sys.Clock.Test,
+        std.sys.Random = duit_DetRandom, std.sys.Process.Test,
     } {
         let dir = "/touch"
         let key = duit_init_fast_vault(dir, "test passphrase")?
@@ -477,11 +477,11 @@ test "duit_touch_prompt_lock_event_settings_and_late_unlock" {
 
 test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.sys.Random = duit_DetRandom,
+        std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
+        std.sys.Env.Test, std.sys.Random = duit_DetRandom,
         std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimTapeStore, std.sim.SimClock, std.sim.SimNet,
-        std.sys.MemDnsStore, std.sys.MemDns, std.r#test.EmptyTlsRoots,
-        std.r#test.FakeProcess, DuiPairMemory, std.tasks.BlockingTasks,
+        std.sys.Dns.Memory, std.sys.TlsRoots.Empty,
+        std.sys.Process.Test, DuiPairMemory, std.tasks.BlockingTasks,
     } {
         let dir = "/worker"
         let key = duit_init_fast_vault(dir, "test passphrase")?
@@ -539,15 +539,15 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
 
 test "duit_wave13_recover_lock_switch_otp_and_conflict" {
     provide {
-        std.sys.Fs = std.sys.MemFs, std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv, std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture,
+        std.sys.Env.Test, std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom, ui.WindowHost,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
-        std.r#test.MemEnvTape.set("HOME", "/home")
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/home/reg.dbv")
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        std.sys.Env.TestControl.set("HOME", "/home")
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/home/reg.dbv")
 
         let dir = "/home/w13_main"
         let other = "/home/w13_other"

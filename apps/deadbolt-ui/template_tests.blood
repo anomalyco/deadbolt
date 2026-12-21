@@ -106,15 +106,15 @@ priv fn duit_make_typed(mut w: ui.Scene<Msg>, mut app: AppState, idx: u64)
 test "duit_real_templates_round_trip_mask_passkeys_and_reject_stale_edits" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let dir = "/templates"
         let key = duit_init_fast_vault(dir, "test passphrase")?
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "test passphrase")
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", key)
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "test passphrase")
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", key)
         deadbolt.to_create(dir, "badge", "Distribution credentials",
             ["issuer:text:true:Issuer", "access_code:secret:true:Access code"])?
         let s = dui_load_state_from_vault(dir)

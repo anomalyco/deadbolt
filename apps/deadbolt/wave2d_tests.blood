@@ -88,19 +88,19 @@ priv fn w2d_lines(output: str) -> Vec<str> {
 
 priv fn w2d_setup(
     dir: str,
-) -> (str, str, str, str) needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape } fails { CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-    std.r#test.MemStdioTape.clear_stdout()
-    std.r#test.MemStdioTape.clear_stderr()
+) -> (str, str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     vo_init(dir, hx_str_to_vec("init-pass-1"))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let vid: str = w2d_field(out, "vault_id")
     let did: str = w2d_field(out, "device_id")
     let sk: str = w2d_field(out, "secret_key")
     let words: str = w2d_field(out, "recovery_words")
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     (vid, did, sk, words)
 }
 
@@ -111,11 +111,11 @@ priv fn w2d_add(
     pw: str,
     url: str,
     notes: str,
-) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape, std.sys.Clock } fails { CliError, std.Malformed } {
-    std.r#test.MemStdioTape.clear_stdout()
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock } fails { CliError, std.Malformed } {
+    std.sys.Stdio.CaptureControl.clear_stdout()
     io_add(dir, Option.None, title, user, pw, url, notes)?
-    let id: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
-    std.r#test.MemStdioTape.clear_stdout()
+    let id: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     id
 }
 
@@ -156,62 +156,59 @@ priv fn w2d_append_raw(path: str, extra: [u8]) needs { std.sys.Fs } fails { std.
 test "w2d_edit_partial_and_errors" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let _ = w2d_setup("/we1")?
         let id = w2d_add("/we1", "GitHub", "alice", "old-pw", "https://github.com", "keep-note")?
 
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password", "new-pw"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "updated $id\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "updated $id\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["get", "--vault", "/we1", id.clone()]) == 0u8
-        let g = std.r#test.MemStdioTape.stdout_text()?
+        let g = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(g, "title") == "GitHub"
         assert w2d_field(g, "username") == "alice"
         assert w2d_field(g, "password") == "new-pw"
         assert w2d_field(g, "url") == "https://github.com"
         assert w2d_field(g, "notes") == "keep-note"
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["list", "--vault", "/we1"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "$id\tGitHub\talice\thttps://github.com\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "$id\tGitHub\talice\thttps://github.com\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         // Update title and url; confirm list reflects change while username/password/notes stay.
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--title", "GH Work", "--url", "https://gh.io"]) == 0u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/we1", Option.None)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "$id\tGH Work\talice\thttps://gh.io\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "$id\tGH Work\talice\thttps://gh.io\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         // Ambient DEADBOLT_ITEM_PASSWORD must NOT overwrite password on `edit` without --password-env.
-        std.r#test.MemEnvTape.set("DEADBOLT_ITEM_PASSWORD", "leaked")
+        std.sys.Env.TestControl.set("DEADBOLT_ITEM_PASSWORD", "leaked")
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--title", "GH Title2"]) == 0u8
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone()]) == 2u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/we1", Option.None, id.clone())?
-        let g_amb = std.r#test.MemStdioTape.stdout_text()?
+        let g_amb = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(g_amb, "title") == "GH Title2"
         assert w2d_field(g_amb, "password") == "new-pw"
 
         // Explicit --password-env reads DEADBOLT_ITEM_PASSWORD; conflicts with --password and fails when unset.
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password", "x", "--password-env"]) == 2u8
-        std.r#test.MemEnvTape.set("DEADBOLT_ITEM_PASSWORD", "env-pw-2")
+        std.sys.Env.TestControl.set("DEADBOLT_ITEM_PASSWORD", "env-pw-2")
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password-env"]) == 0u8
-        std.r#test.MemEnvTape.unset("DEADBOLT_ITEM_PASSWORD")
+        std.sys.Env.TestControl.unset("DEADBOLT_ITEM_PASSWORD")
         assert mn_dispatch(["edit", "--vault", "/we1", id.clone(), "--password-env"]) == 2u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/we1", Option.None, id.clone())?
-        let g2 = std.r#test.MemStdioTape.stdout_text()?
+        let g2 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(g2, "password") == "env-pw-2"
         assert w2d_field(g2, "notes") == "keep-note"
         assert w2d_field(g2, "username") == "alice"
@@ -244,48 +241,45 @@ test "w2d_edit_partial_and_errors" {
 test "w2d_compact_replay_and_tamper" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (_, _, sk_hex, _) = w2d_setup("/wc1")?
         let id1 = w2d_add("/wc1", "Alpha", "u1", "p1", "https://a.io", "n1")?
         let id2 = w2d_add("/wc1", "Beta", "u2", "p2", "https://b.io", "n2")?
         io_delete("/wc1", Option.None, id1.clone())?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["compact", "--vault", "/wc1"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=1 items=1 wal_seg=1)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "compacted (pack_gen=1 items=1 wal_seg=1)\n"
         assert std.sys.Fs.exists(db_store.pack_path("/wc1", 1u64))?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         io_list("/wc1", Option.None)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "$id2\tBeta\tu2\thttps://b.io\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "$id2\tBeta\tu2\thttps://b.io\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         io_get("/wc1", Option.None, id2.clone())?
-        let g2 = std.r#test.MemStdioTape.stdout_text()?
+        let g2 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(g2, "password") == "p2" && w2d_field(g2, "notes") == "n2"
         assert try { io_get("/wc1", Option.None, id1)?; false } catch { e => e == CliError.NotFound }
 
         let id3 = w2d_add("/wc1", "Gamma", "u3", "p3", "https://g.io", "n3")?
         assert std.sys.Fs.exists(db_store.wal_path("/wc1", 1u64))?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/wc1", Option.None)?
-        let ls = w2d_lines(std.r#test.MemStdioTape.stdout_text()?)
+        let ls = w2d_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
         assert ls.len() == 2u64
-        let raw_ls = std.r#test.MemStdioTape.stdout_text()?
+        let raw_ls = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_contains(raw_ls, id2) && w2d_contains(raw_ls, id3)
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_verify("/wc1")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (head_seq=5 wal_records=1 objects=1)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (head_seq=5 wal_records=1 objects=1)\n"
 
         // Repair works on wal_seg = 1.
         let seg1 = db_store.wal_path("/wc1", 1u64)
@@ -308,16 +302,13 @@ test "w2d_compact_replay_and_tamper" {
 test "w2d_recover_erasure_chain_and_items" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (orig_vid, orig_did, orig_sk_hex, words) = w2d_setup("/wr1")?
         let id0 = w2d_add("/wr1", "EpochZero", "root", "pw-zero", "https://e0.io", "pre-rec")?
 
@@ -331,9 +322,9 @@ test "w2d_recover_erasure_chain_and_items" {
             if i > 0u64 { erased.push(" ") }
             if i == 2u64 || i == 17u64 { erased.push("?") } else { erased.push(toks[i]) }
         }
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["recover", "--vault", "/wr1", "--words", erased, "--master-password", "new-master-2"]) == 0u8
-        let rec_out = std.r#test.MemStdioTape.stdout_text()?
+        let rec_out = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_contains(rec_out, "recovered (epoch_seq=1 corrected=2)\n")
         let new_vid = w2d_field(rec_out, "vault_id")
         let new_did = w2d_field(rec_out, "device_id")
@@ -349,35 +340,35 @@ test "w2d_recover_erasure_chain_and_items" {
         assert try { let u = vo_unlock("/wr1", hx_str_to_vec("new-master-2"), orig_sk)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Auth }
 
         // New credentials unlock and verify checks the epoch 0 -> 1 chain.
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "new-master-2")
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", new_sk_hex)
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "new-master-2")
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", new_sk_hex)
         vo_verify("/wr1")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_status("/wr1")?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "epoch_seq") == "1"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "epoch_seq") == "1"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         // Pre-recovery item remains readable via list and get.
         io_list("/wr1", Option.None)?
-        assert w2d_contains(std.r#test.MemStdioTape.stdout_text()?, "$id0\tEpochZero\troot\thttps://e0.io\n")
-        std.r#test.MemStdioTape.clear_stdout()
+        assert w2d_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "$id0\tEpochZero\troot\thttps://e0.io\n")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wr1", Option.None, id0.clone())?
-        let g0 = std.r#test.MemStdioTape.stdout_text()?
+        let g0 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(g0, "password") == "pw-zero" && w2d_field(g0, "notes") == "pre-rec"
 
         // New add works in epoch 1, and compact keeps both epoch-0 and epoch-1 items.
         let id1 = w2d_add("/wr1", "EpochOne", "newuser", "pw-one", "https://e1.io", "post-rec")?
         assert mn_dispatch(["compact", "--vault", "/wr1"]) == 0u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/wr1", Option.None)?
-        let ls = std.r#test.MemStdioTape.stdout_text()?
+        let ls = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_contains(ls, id0) && w2d_contains(ls, id1)
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wr1", Option.None, id0.clone())?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-zero"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-zero"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wr1", Option.None, id1.clone())?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-one"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-one"
         vo_verify("/wr1")?
 
         // Second recovery (with 1 corrupted symbol) atomically replaces existing bootstrap.dbv.
@@ -387,15 +378,15 @@ test "w2d_recover_erasure_chain_and_items" {
             if i > 0u64 { bad1.push(" ") }
             if i == 5u64 { bad1.push(flipped) } else { bad1.push(toks[i]) }
         }
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         rc_recover("/wr1", bad1, hx_str_to_vec("new-master-3"))?
-        let rec2 = std.r#test.MemStdioTape.stdout_text()?
+        let rec2 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_contains(rec2, "recovered (epoch_seq=2 corrected=1)\n")
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "new-master-3")
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", w2d_field(rec2, "secret_key"))
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "new-master-3")
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", w2d_field(rec2, "secret_key"))
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wr1", Option.None, id0)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-zero"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-zero"
         vo_verify("/wr1")?
     }
 }
@@ -403,10 +394,8 @@ test "w2d_recover_erasure_chain_and_items" {
 test "w2d_recover_wrong_words_fails" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = w2d_DetRandom,
     } {
         let (_, _, _, words_a) = w2d_setup("/wra")?
@@ -445,50 +434,47 @@ test "w2d_recover_wrong_words_fails" {
 test "w2d_double_compact_after_edit_and_delete" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let _ = w2d_setup("/wdc")?
         let id1 = w2d_add("/wdc", "One", "u1", "p1", "https://1.io", "keep-1")?
         let id2 = w2d_add("/wdc", "Two", "u2", "p2", "https://2.io", "keep-2")?
         let id3 = w2d_add("/wdc", "Three", "u3", "p3", "https://3.io", "keep-3")?
 
         assert mn_dispatch(["compact", "--vault", "/wdc"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=1 items=3 wal_seg=1)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "compacted (pack_gen=1 items=3 wal_seg=1)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["edit", "--vault", "/wdc", id1.clone(), "--title", "OneV2", "--password", "p1-v2"]) == 0u8
         assert mn_dispatch(["delete", "--vault", "/wdc", id2.clone()]) == 0u8
         let id4 = w2d_add("/wdc", "Four", "u4", "p4", "https://4.io", "keep-4")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert mn_dispatch(["compact", "--vault", "/wdc"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=2 items=3 wal_seg=2)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "compacted (pack_gen=2 items=3 wal_seg=2)\n"
         assert std.sys.Fs.exists(db_store.pack_path("/wdc", 2u64))?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         vo_verify("/wdc")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (head_seq=8 wal_records=0 objects=0)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (head_seq=8 wal_records=0 objects=0)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         io_list("/wdc", Option.None)?
-        let out = std.r#test.MemStdioTape.stdout_text()?
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_lines(out).len() == 3u64
         assert w2d_contains(out, "$id1\tOneV2\tu1\thttps://1.io\n")
         assert !w2d_contains(out, id2)
         assert w2d_contains(out, id3)
         assert w2d_contains(out, id4)
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         io_get("/wdc", Option.None, id1)?
-        let g1 = std.r#test.MemStdioTape.stdout_text()?
+        let g1 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(g1, "title") == "OneV2"
         assert w2d_field(g1, "password") == "p1-v2"
         assert w2d_field(g1, "notes") == "keep-1"
@@ -527,32 +513,29 @@ priv fn w2d_sort_members(mut members: Vec<db_vault.DeviceRecord>) {
 test "w2d_compact_seq_continuation_and_empty" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
 
         // Empty vault compact -> verify -> list -> add.
         let _ = w2d_setup("/wce")?
         assert mn_dispatch(["compact", "--vault", "/wce"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=1 items=0 wal_seg=1)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "compacted (pack_gen=1 items=0 wal_seg=1)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_verify("/wce")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "ok (head_seq=1 wal_records=0 objects=0)\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (head_seq=1 wal_records=0 objects=0)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/wce", Option.None)?
-        assert std.r#test.MemStdioTape.stdout_text()? == ""
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
         let eid_empty = w2d_add("/wce", "AfterEmpty", "u", "p", "", "")?
         vo_verify("/wce")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/wce", Option.None)?
-        assert w2d_contains(std.r#test.MemStdioTape.stdout_text()?, eid_empty)
+        assert w2d_contains(std.sys.Stdio.CaptureControl.stdout_text()?, eid_empty)
 
         // Post-compact delta seq continues at 1 with prev == Some(h0) (no reset to 0).
         let (_, _, sk_hex, _) = w2d_setup("/wcs")?
@@ -571,7 +554,7 @@ test "w2d_compact_seq_continuation_and_empty" {
         let d0 = w2d_open_wal_delta(sh, h_pre, k_ov, 0u64)?
         assert d0.seq == 0u64 && d0.prev is Option.None
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["compact", "--vault", "/wcs"]) == 0u8
         let h_cmp = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         assert h_cmp.pack_gen == 1u64 && h_cmp.wal_seg == 1u64
@@ -592,32 +575,29 @@ test "w2d_compact_seq_continuation_and_empty" {
         assert d1.parents.len() == 1u64 && d1.parents[0u64] == h0
 
         vo_verify("/wcs")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/wcs", Option.None)?
-        let ls = std.r#test.MemStdioTape.stdout_text()?
+        let ls = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_contains(ls, id1) && w2d_contains(ls, id2)
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcs", Option.None, id1)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "p1"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "p1"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcs", Option.None, id2)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "p2"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "p2"
     }
 }
 
 test "w2d_compact_interrupted_retry" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let _ = w2d_setup("/wcr")?
         let id = w2d_add("/wcr", "Item", "u", "pw-1", "", "")?
 
@@ -627,45 +607,42 @@ test "w2d_compact_interrupted_retry" {
         std.sys.Fs.remove_os(std.path.OsPath.from_str(db_store.head_path("/wcr", 2u64)))?
 
         // Same-digest retry reuses gen-1.pack without creating gen-2.pack.
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["compact", "--vault", "/wcr"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=1 items=1 wal_seg=1)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "compacted (pack_gen=1 items=1 wal_seg=1)\n"
         assert !std.sys.Fs.exists(db_store.pack_path("/wcr", 2u64))?
         vo_verify("/wcr")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcr", Option.None, id.clone())?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-1"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-1"
 
         // Different-digest orphan at gen-2.pack stays untouched; compact advances to gen-3.pack.
         let orphan_path = db_store.pack_path("/wcr", 2u64)
         std.sys.Fs.write(orphan_path.clone(), b"stale-orphan-pack")?
         let id2 = w2d_add("/wcr", "Item2", "u2", "pw-2", "", "")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert mn_dispatch(["compact", "--vault", "/wcr"]) == 0u8
-        assert std.r#test.MemStdioTape.stdout_text()? == "compacted (pack_gen=3 items=2 wal_seg=2)\n"
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "compacted (pack_gen=3 items=2 wal_seg=2)\n"
         let orphan_got = std.sys.Fs.read(orphan_path)?
         assert std.bytes.eq(orphan_got.view_of(), b"stale-orphan-pack")
         assert std.sys.Fs.exists(db_store.pack_path("/wcr", 3u64))?
         vo_verify("/wcr")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcr", Option.None, id2)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-2"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-2"
     }
 }
 
 test "w2d_recover_fork_fails_and_ignores_bogus" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
 
         // 1. 500 bogus/unsigned objects are ignored cleanly without failing recovery.
         let (_, _, sk_b_hex, words_b) = w2d_setup("/wrbog")?
@@ -691,15 +668,15 @@ test "w2d_recover_fork_fails_and_ignores_bogus" {
             let _ = db_store.store_put_object(sh_b, bad_raw.view_of())?
         }
         std.sys.Fs.remove_os(std.path.OsPath.from_str("/wrbog/bootstrap.dbv"))?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         rc_recover("/wrbog", words_b, hx_str_to_vec("new-pw"))?
-        let out_b = std.r#test.MemStdioTape.stdout_text()?
+        let out_b = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_contains(out_b, "recovered (epoch_seq=1 corrected=0)\n")
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "new-pw")
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", w2d_field(out_b, "secret_key"))
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "new-pw")
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", w2d_field(out_b, "secret_key"))
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wrbog", Option.None, id_b)?
-        assert w2d_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "secret"
+        assert w2d_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "secret"
 
         // 2. Two distinct verified seq=1 child manifests (fork) -> recover fails closed with Corrupt.
         let (_, _, sk_f_hex, words_f) = w2d_setup("/wrfk")?
@@ -759,16 +736,13 @@ test "w2d_recover_fork_fails_and_ignores_bogus" {
 test "w2d_edit_conflict_guard_and_resolve" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (_, _, sk_hex, _) = w2d_setup("/wcf")?
         let id_hex = w2d_add("/wcf", "Shared", "alice", "init", "", "note")?
         let item_id = hx_decode_16(id_hex.clone())?
@@ -806,9 +780,9 @@ test "w2d_edit_conflict_guard_and_resolve" {
         let payload = rp_encode_payload(item_id, n_ov, s_ov.view_of(), n_dt, s_dt.view_of())?
         rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, n_env, mut replay.log_idx, replay.next_seq, replay.prev_hash, db_vault.DeltaKind.ItemPut, move payload)?
 
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcf", Option.None, id_hex.clone())?
-        assert w2d_contains(std.r#test.MemStdioTape.stdout_text()?, "CONFLICT: password has 2 values")
+        assert w2d_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "CONFLICT: password has 2 values")
 
         // Editing conflicted field without --resolve fails (Vault / exit 1).
         let blocked: bool = try {
@@ -820,16 +794,16 @@ test "w2d_edit_conflict_guard_and_resolve" {
 
         // Editing unrelated field without --resolve preserves the conflict.
         assert mn_dispatch(["edit", "--vault", "/wcf", id_hex.clone(), "--title", "Renamed"]) == 0u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcf", Option.None, id_hex.clone())?
-        let mid = std.r#test.MemStdioTape.stdout_text()?
+        let mid = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(mid, "title") == "Renamed" && w2d_contains(mid, "CONFLICT: password has 2 values")
 
         // Editing conflicted field with --resolve succeeds and clears the conflict.
         assert mn_dispatch(["edit", "--vault", "/wcf", id_hex.clone(), "--password", "resolved", "--resolve"]) == 0u8
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/wcf", Option.None, id_hex)?
-        let after = std.r#test.MemStdioTape.stdout_text()?
+        let after = std.sys.Stdio.CaptureControl.stdout_text()?
         assert w2d_field(after, "password") == "resolved" && !w2d_contains(after, "CONFLICT")
     }
 }
