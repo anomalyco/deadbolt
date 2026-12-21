@@ -29,7 +29,7 @@ use deadbolt_core::{
 };
 use zeroize::Zeroize;
 
-use deadbolt_core::listing::{detail, input_field, search_rank, searchable};
+use deadbolt_core::listing::{SearchQuery, detail, input_field, searchable};
 pub use deadbolt_core::listing::{host, label};
 use deadbolt_proto::daemon::{Code, FieldInfo, FieldInput, ItemInfo, Secret, TagCount};
 
@@ -499,15 +499,11 @@ pub fn list_filtered(
         .map(|i| listing.info(i, false, false))
         .collect();
     if !deleted {
-        let text = parsed.words.join(" ");
+        let ranked = SearchQuery::from_words(&parsed.words);
         // Cache each folded label once instead of allocating it per comparison.
         items.sort_by_cached_key(|a| {
-            (
-                search_rank(&a.label, &text),
-                !a.favorite,
-                a.label.to_lowercase(),
-                a.id.clone(),
-            )
+            let lower = a.label.to_lowercase();
+            (ranked.rank_folded(&lower), !a.favorite, lower, a.id.clone())
         });
     }
     Ok(items)
