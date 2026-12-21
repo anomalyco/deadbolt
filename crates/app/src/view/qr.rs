@@ -84,7 +84,7 @@ pub fn cell(qr: &QrMatrix, max_side: f32, max_cell: f32) -> f32 {
 pub fn view(qr: &QrMatrix, cell: f32, ink: Color) -> El {
     let w = qr.width;
     let side = w as f32 * cell;
-    let corner = |x: usize, y: usize| x < 7 && y < 7 || x + 7 >= w && y < 7 || x < 7 && y + 7 >= w;
+    let corner = |x: usize, y: usize| (x < 7 || x + 7 >= w) && y < 7 || x < 7 && y + 7 >= w;
     let mid = w / 2;
     let centre = |x: usize, y: usize| x.abs_diff(mid) <= 3 && y.abs_diff(mid) <= 3;
     let d = cell * 0.82;

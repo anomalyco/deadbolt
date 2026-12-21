@@ -530,7 +530,7 @@ impl App {
             ));
             return false;
         }
-        !(self.editing() && !self.leave_edit())
+        !self.editing() || self.leave_edit()
     }
 
     /// Keys in the search field (the vault's and the panel's), before its
