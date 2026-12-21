@@ -58,7 +58,11 @@ secrets"): no item, no reference, no list, no lock or unlock. A start time
 that doesn't match ends the walk, so a reused pid neither inherits a run
 nor escapes one. When the command exits, `deadbolt run` ends the run with
 its id, which the command never sees; a run whose process has died is
-dropped as the daemon finds it. A process that outlives the run, or
+dropped as the daemon finds it. The daemon keeps its runs on disk beside
+its lock (only the hash of each run's id, never the id), so a daemon
+restart — an update stops and restarts it — doesn't hand a running
+command the vault back; a stored table it can't read refuses everyone
+but `status` and `stop` until the file is removed and it restarts. A process that outlives the run, or
 detaches from it with a double fork, is no longer anyone's descendant and
 is served as any other caller. The daemon's code is
 `crates/cli/src/daemon/taint.rs`; capabilities a run may carry are

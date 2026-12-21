@@ -16,6 +16,16 @@
 //! after its child is not its parent (the real one exited and its pid was
 //! reused), which ends the walk.
 //!
+//! The table is kept on disk beside the daemon's lock ([`persist`]), so a
+//! daemon restart — `deadbolt update` stops and restarts it — doesn't hand
+//! a still-running command the vault back. Only the hash of each run id is
+//! stored, never the id itself, and a restored run carries no capability:
+//! capabilities die with the daemon that minted them, so a restored run is
+//! refused everything, which is the safe direction. A taint file that
+//! can't be read is not an empty table: the daemon then refuses everyone
+//! but `status` and `stop` until the file is removed and it restarts,
+//! rather than silently untainting every run it can't see.
+//!
 //! What escapes: a process that outlives its run (`nohup`, a double fork
 //! that reparents to launchd or init) is no longer anyone's descendant once
 //! the run ends, or once it's reparented. The socket's other checks still
@@ -31,6 +41,8 @@ use deadbolt_client::peer::ancestry::{
 };
 use deadbolt_engine::cap::{CapId, CapVerb, UseScope};
 use subtle::ConstantTimeEq;
+
+mod persist;
 
 use super::{Daemon, fail};
 use crate::lock;
@@ -48,7 +60,9 @@ const MAX_RUNS: usize = 4096;
 /// One `deadbolt run`, by the process that registered.
 #[derive(Debug)]
 pub struct TaintEntry {
-    pub run_id: [u8; 16],
+    /// The hash of the run id that ends this run. The id itself is never
+    /// kept, in memory or on disk ([`persist`]), so neither reveals it.
+    pub run_id_hash: [u8; 32],
     pub root_pid: u32,
     pub root_start: Start,
     /// What its processes may do: `None`, nothing.
@@ -80,6 +94,10 @@ pub enum Unregister {
 #[derive(Debug, Default)]
 pub struct TaintTable {
     entries: Vec<TaintEntry>,
+    /// The stored table couldn't be read at startup ([`persist`]): which
+    /// runs are going is unknown, so every caller is treated as inside
+    /// one until the file is removed and the daemon restarts.
+    unreadable: bool,
 }
 
 impl TaintTable {
@@ -96,7 +114,7 @@ impl TaintTable {
         let mut run_id = [0u8; 16];
         getrandom::fill(&mut run_id).map_err(|e| anyhow::anyhow!("drawing a run id: {e}"))?;
         self.entries.push(TaintEntry {
-            run_id,
+            run_id_hash: *blake3::hash(&run_id).as_bytes(),
             root_pid: pid,
             root_start: start,
             cap_id,
@@ -114,9 +132,10 @@ impl TaintTable {
         run_id: &[u8; 16],
         caller: Option<(u32, Start)>,
     ) -> Result<TaintEntry, Unregister> {
+        let hash = blake3::hash(run_id);
         let mut found = None;
         for (index, entry) in self.entries.iter().enumerate() {
-            if bool::from(entry.run_id.ct_eq(run_id)) {
+            if bool::from(entry.run_id_hash.ct_eq(hash.as_bytes())) {
                 found = Some(index);
             }
         }
@@ -276,6 +295,12 @@ impl Daemon {
             return Some(match ended {
                 Ok(entry) => {
                     tracing::debug!(lasted = ?entry.created_at.elapsed(), "a run ended");
+                    // The run is over in memory either way; a stored entry
+                    // left behind is pruned by `(pid, start)` once its
+                    // process is gone, so a failed write fails closed.
+                    if let Err(error) = taints.persist(&self.paths.taints()) {
+                        tracing::warn!("storing the run taints: {error:#}");
+                    }
                     Ok(Reply::Done)
                 }
                 Err(Unregister::NotItsProcess) => Err(fail(
@@ -285,13 +310,23 @@ impl Daemon {
                 Err(Unregister::NoSuchRun) => Err(fail(ErrorCode::NotFound, "no such run")),
             });
         }
+        // An unreadable table refuses everyone but `status` — and `stop`,
+        // which exposes nothing and is how a person restarts the daemon
+        // after removing the file; the next daemon reads it again either
+        // way, so stopping can't untaint a run.
+        if taints.unreadable && matches!(command, Command::Stop) {
+            return None;
+        }
         let taint_run = matches!(command, Command::RunTaint);
-        if taints.is_empty() && !taint_run {
+        if taints.is_empty() && !taints.unreadable && !taint_run {
             return None;
         }
         taints.prune(&OsProcesses);
         let caller = peer.and_then(|p| Some((p.pid, caller_start(p, &OsProcesses)?)));
         let cap = match caller {
+            // The stored runs couldn't be read: nobody can be shown to be
+            // outside one.
+            _ if taints.unreadable => Some(None),
             _ if taints.is_empty() => None,
             Some((pid, start)) => match taints.check_ancestry(&OsProcesses, pid, start) {
                 Taint::Clean => None,
@@ -308,13 +343,21 @@ impl Daemon {
                         "can't read the calling process",
                     )));
                 };
-                Some(
-                    taints
-                        .register(pid, start, None)
-                        .map(|run| Reply::RunTainted {
+                Some(match taints.register(pid, start, None) {
+                    Ok(run) => match taints.persist(&self.paths.taints()) {
+                        Ok(()) => Ok(Reply::RunTainted {
                             run: Secret::new(deadbolt_engine::hex(&run)),
                         }),
-                )
+                        Err(error) => {
+                            // A run the next daemon can't see would lose
+                            // its isolation at the first restart, so it
+                            // doesn't start at all.
+                            drop(taints.unregister(&run, Some((pid, start))));
+                            Err(error)
+                        }
+                    },
+                    Err(error) => Err(error),
+                })
             }
             (None, _) => None,
             // A run's process, and a caller that can't be shown to be
