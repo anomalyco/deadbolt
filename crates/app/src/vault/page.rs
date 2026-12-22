@@ -532,7 +532,7 @@ fn field_row(s: &App, item: &str, kind: &str, field: &FieldInfo, k: &Kit, on: bo
     // private key over their lines, and a long public key, URL or base64
     // run inside itself rather than being cut off. A masked value is one
     // fixed 12-dot secure label, never copying the secret while hidden.
-    let value = if secret && !(revealed && !raw.is_empty()) {
+    let value = if secret && (!revealed || raw.is_empty()) {
         masked_secret().min_w(0.0)
     } else if secret {
         text(raw.to_owned())
