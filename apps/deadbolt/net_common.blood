@@ -114,13 +114,17 @@ pub fn nc_parse_bind_addr(s: str) -> db_mesh.Endpoint fails { CliError } {
     db_mesh.Endpoint { ip: db_mesh.ms_ipv4(a.to_u8(), b.to_u8(), c.to_u8(), d.to_u8()), port: p.to_u16() }
 }
 
+pub fn nc_sockaddr4(ip: u32, port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), port)
+}
+
 pub fn nc_parse_peer_addr(s: str) -> db_mesh.Endpoint fails { CliError } {
     try { db_mesh.ms_parse_endpoint(s)? } catch { _ => fail .Usage }
 }
 
 pub fn nc_bind_udp_quiet(addr_str: str) -> (std.os.Fd, db_mesh.Endpoint) needs { std.sys.Net } fails { CliError } {
     let want = nc_parse_bind_addr(addr_str)?
-    let fd: std.os.Fd = try { std.sys.bind_udp(want.ip, want.port)? } catch { _ => fail .Net }
+    let fd: std.os.Fd = try { std.sys.bind_udp(nc_sockaddr4(want.ip, want.port))? } catch { _ => fail .Net }
     let port: u16 = 0u16
     {
         errdefer std.sys.Net.close_quiet(move fd)
@@ -148,7 +152,7 @@ pub fn nc_bind_udp_labeled(
 }
 
 pub fn nc_send_raw(fd: std.os.Fd, dst: db_mesh.Endpoint, bytes: [u8]) needs { std.sys.Net } fails { CliError } {
-    try { let _ = std.sys.Net.send_to(fd, dst.ip, dst.port, bytes)? } catch { _ => fail .Net }
+    try { let _ = std.sys.Net.send_to(fd, nc_sockaddr4(dst.ip, dst.port), bytes)? } catch { _ => fail .Net }
 }
 
 pub fn nc_send_tagged(
@@ -166,7 +170,10 @@ pub fn nc_send_tagged(
 pub fn nc_try_recv(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<db_mesh.Endpoint> needs { std.sys.Net } {
     rx.clear()
     match try { std.sys.Net.recv_from(fd, mut rx, NC_MAX_UDP_RX)? } {
-        Result.Ok { value: info } => Option.Some { value: db_mesh.Endpoint { ip: info.addr, port: info.port } },
+        Result.Ok { value: info } => match info.addr {
+            .V4 { ip, port } => Option.Some { value: db_mesh.Endpoint { ip: ip.bits(), port } },
+            .V6 { .. } => Option.None,
+        },
         Result.Err { .. } => Option.None,
     }
 }

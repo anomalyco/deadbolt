@@ -431,7 +431,7 @@ pub fn tpl_decode_list(buf: [u8]) -> Vec<Template> fails { VaultError } {
     if buf[0] != TPL_VERSION {
         fail .BadVersion
     }
-    let mut r: tpl_Reader = tpl_reader(buf)
+    let r: tpl_Reader = tpl_reader(buf)
     r.at = 1u64
     let n: u64 = tpl_read_u32_le(mut r, buf)?
     if n > TPL_MAX_CUSTOM {

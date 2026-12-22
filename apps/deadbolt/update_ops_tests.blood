@@ -220,12 +220,12 @@ priv fn up_t_serve_once(move listener: std.os.Fd, reply: str) -> bool
 
 test "up_hc_loopback_chunked_and_injection" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemDns,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Dns.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
         std.sys.TlsRoots.Empty,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         // Header injection rejected before opening any socket.
         assert try {
@@ -305,12 +305,12 @@ test "up_hc_loopback_chunked_and_injection" {
 
 test "up_hc_skips_1xx_interim_and_caps_at_8" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemDns,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Dns.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
         std.sys.TlsRoots.Empty,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         // 100 Continue + 103 Early Hints skipped before 200 OK.
         let (l1, p1) = nws_t_listen()?

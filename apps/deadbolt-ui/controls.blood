@@ -9,8 +9,8 @@ const DUI_TOOLBAR_H: f32 = 54.0
 
 fn dui_canvas_style(p: DuiPalette) -> ui.Style {
     ui.Style {
-        fill_color: .Some(p.detail), radius: DUI_SHEET_RADIUS, clip_children: true,
-        border_color: .Some(p.edge), border_w: DUI_SHEET_RIM, pad: ui.Insets.all(DUI_SHEET_RIM),
+        bg: .Some(p.detail), radius: DUI_SHEET_RADIUS, clip_children: true,
+        border: .Some(p.edge), border_w: DUI_SHEET_RIM, pad: ui.Insets.all(DUI_SHEET_RIM),
     }
 }
 
@@ -23,8 +23,7 @@ fn dui_preferred_width(mut v: ui.View<Msg>, width: f32) {
 }
 
 fn dui_line(p: DuiPalette, mut v: ui.View<Msg>, key: str) {
-    let line = v.open_col(key, ui.Box { w: .Fill, h: .Fixed(1.0), gap: 0.0 })
-    v.style(ui.Style { fill_color: .Some(p.hairline) })
+    let line = v.open_col(key, ui.Box { w: .Fill, h: .Fixed(1.0), gap: 0.0, style: v.style(ui.Style { bg: .Some(p.hairline) }) })
     v.end(move line)
 }
 
@@ -32,8 +31,9 @@ linear struct DuiScroll { layer: ui.Group, content: ui.Group }
 
 fn dui_scroll(mut v: ui.View<Msg>, key: str, h: ui.Sizing, gap: f32) -> DuiScroll {
     let layer = v.open_stack(key, ui.Box { w: .Fill, h })
-    let content = v.open_scroll("scroll", ui.Box { w: .Fill, h: .Fill, gap })
-    v.style(ui.Style { clip_children: true, snap_children: true })
+    let content = v.open_scroll("scroll", ui.Box {
+        w: .Fill, h: .Fill, gap, style: v.style(ui.Style { clip_children: true, snap_children: true }),
+    })
     DuiScroll { layer: move layer, content: move content }
 }
 
@@ -48,12 +48,14 @@ fn dui_end_scroll(mut v: ui.View<Msg>, move sc: DuiScroll, fade_h: f32, color: u
         // that space, allowing half a point for the viewport hairline.
         let alpha: [f32; 9] = [0.0, 0.062, 0.255, 0.497, 0.715, 0.869, 0.954, 0.990, 1.0]
         for i in 0..8u64 {
-            let strip = v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed(fade_h / 8.0), gap: 0.0 })
-            v.style(ui.Style {
-                overlay: true, blocks_input: false,
-                gradient: .Some(ui.Gradient {
-                    from: ui.Color { a: alpha[i], ..color },
-                    to: ui.Color { a: alpha[i + 1], ..color }, vertical: true,
+            let strip = v.open_col_ix(i, ui.Box {
+                w: .Fill, h: .Fixed(fade_h / 8.0), gap: 0.0,
+                style: v.style(ui.Style {
+                    overlay: true, blocks_input: false,
+                    gradient: .Some(ui.Gradient {
+                        from: ui.Color { a: alpha[i], ..color },
+                        to: ui.Color { a: alpha[i + 1], ..color }, vertical: true,
+                    }),
                 }),
             })
             v.end(move strip)
@@ -64,17 +66,19 @@ fn dui_end_scroll(mut v: ui.View<Msg>, move sc: DuiScroll, fade_h: f32, color: u
 }
 
 fn dui_label_style(p: DuiPalette, ink: ui.tokens.Ink) -> ui.Style {
-    ui.Style { ink, ink_color: .Some(dui_ink(p, ink)) }
+    ui.Style { color: .Some(dui_ink(p, ink)) }
+}
+
+fn dui_text_style(p: DuiPalette, font: ui.Font, ink: ui.tokens.Ink) -> ui.Style {
+    ui.Style { font, color: .Some(dui_ink(p, ink)) }
 }
 
 fn dui_lbl(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: f32, pt: f32, face: u8, ink: ui.tokens.Ink) {
-    v.text_box(key, text, w, .Fixed(h), ui.Font.sized(pt, face))
-    v.style(dui_label_style(p, ink))
+    v.text_box(key, text, w, .Fixed(h), v.style(dui_text_style(p, ui.Font.sized(pt, face), ink)))
 }
 
 fn dui_center(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, h: f32, pt: f32, face: u8, ink: ui.tokens.Ink) {
-    v.text_box(key, text, .Fill, .Fixed(h), ui.Font.aligned(pt, face, .Center))
-    v.style(dui_label_style(p, ink))
+    v.text_box(key, text, .Fill, .Fixed(h), v.style(dui_text_style(p, ui.Font.aligned(pt, face, .Center), ink)))
 }
 
 fn dui_caption(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str) {
@@ -82,20 +86,23 @@ fn dui_caption(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str) {
 }
 
 fn dui_pill(p: DuiPalette, mut v: ui.View<Msg>, key: str, label: str, w: f32, ink: ui.tokens.Ink) {
-    let pill = v.open_col(key, ui.Box { w: .Fixed(w), h: .Fixed(18.0), gap: 0.0 })
-    v.style(ui.Style { radius: 5.0, fill_color: .Some(p.selected) })
+    let pill = v.open_col(key, ui.Box {
+        w: .Fixed(w), h: .Fixed(18.0), gap: 0.0,
+        style: v.style(ui.Style { radius: 5.0, bg: .Some(p.selected) }),
+    })
     dui_center(p, mut v, "text", label, 18.0, 11.0, DUI_BADGE, ink)
     v.end(move pill)
 }
 
 fn dui_banner(p: DuiPalette, mut v: ui.View<Msg>, key: str, text: str, ink: ui.tokens.Ink) {
-    let banner = v.open_col(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
-    v.style(ui.Style {
-        fill_color: .Some(if ink == .Danger { p.danger_bg } else { p.card }),
-        radius: 7.0, pad: ui.Insets.xy(10.0, 7.0),
+    let banner = v.open_col(key, ui.Box {
+        w: .Fill, h: .Hug, gap: 0.0,
+        style: v.style(ui.Style {
+            bg: .Some(if ink == .Danger { p.danger_bg } else { p.card }),
+            radius: 7.0, pad: ui.Insets.xy(10.0, 7.0),
+        }),
     })
-    v.text_box("message", text, .Fill, .Hug, ui.Font.sized(12.0, DUI_BODY))
-    v.style(dui_label_style(p, ink))
+    v.text_box("message", text, .Fill, .Hug, v.style(dui_text_style(p, ui.Font.sized(12.0, DUI_BODY), ink)))
     v.end(move banner)
 }
 
@@ -105,8 +112,7 @@ enum DuiButton { Primary, Inactive, Secondary, Raised, Danger, Quiet, Selected }
 fn dui_btn(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing,
     h: f32, kind: DuiButton, move msg: Msg) {
     let face = if kind is .Quiet { DUI_BODY } else { DUI_MEDIUM }
-    v.button_box(key, label, w, .Fixed(h), ui.Font.aligned(13.0, face, .Center), move msg)
-    let id = v.last_id()
+    let id = v.scope_id().child(key)
     let hot = s.hover == id
     let outline = kind is .Secondary | .Raised
     let bg = match kind {
@@ -124,11 +130,13 @@ fn dui_btn(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str
         .Quiet => if hot { p.text } else { p.quiet }
         _ => p.text
     }
-    v.style(ui.Style {
-        fill_color: .Some(bg), ink_color: .Some(fg), radius: 7.0, focus_for: id,
-        border_w: if outline { 0.75 } else { 0.0 }, border_color: .Some(p.rim),
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, face, .Center),
+        bg: .Some(bg), color: .Some(fg), radius: 7.0, focus_for: id,
+        border_w: if outline { 0.75 } else { 0.0 }, border: .Some(p.rim),
         pad: ui.Insets.xy(5.0, (h - 16.0) * 0.5),
     })
+    v.button_box(key, label, w, .Fixed(h), st, move msg)
     if kind is .Inactive { v.describe(ui.DISABLED, label) }
 }
 
@@ -140,15 +148,15 @@ fn dui_hit(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str
     let state = if !selection { 0u8 } else if msg is .ChooseType(_) { ui.CHECKED }
         else { ui.SELECTED | ui.SELECTABLE }
     let rail = msg is .SelectSection(_) | .ToggleVaultMenu
-    v.button_box(key, "", .Fill, .Fill, ui.Font.body(), move msg)
-    let id = v.last_id()
+    let id = v.scope_id().child(key)
     let hot = id == s.hover
     let hover = if rail { p.rail_hover } else { p.hover }
-    v.style(ui.Style {
+    let st = v.style(ui.Style {
         radius: 6.0, focus_for: id,
-        fill_color: .Some(if selection { p.rail_selection } else if hot { hover } else { ui.Color.clear() }),
-        border_w: if rail && selection { 0.5 } else { 0.0 }, border_color: .Some(p.edge),
+        bg: .Some(if selection { p.rail_selection } else if hot { hover } else { ui.Color.clear() }),
+        border_w: if rail && selection { 0.5 } else { 0.0 }, border: .Some(p.edge),
     })
+    v.button_box(key, "", .Fill, .Fill, st, move msg)
     v.describe(state, label)
     hot
 }
@@ -157,45 +165,28 @@ fn dui_icon_button(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, la
     icon: DuiGlyph, size: f32, move msg: Msg) {
     let slot = v.open_stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) })
     let hot = dui_hit(p, s, mut v, "hit", label, false, move msg)
-    let center = v.open_col("center", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
-    v.pad(ui.Insets.all((size - 16.0) / 2.0))
+    let center = v.open_col("center", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets.all((size - 16.0) / 2.0),
+    })
     v.decorative()
     dui_glyph(p, mut v, "mark", icon, 16.0, if hot { .Text } else { .Faint })
     v.end(move center)
     v.end(move slot)
 }
 
-/// In v0.0.7 field_in copies the displayed string, including long password
-/// masks. Keep the real field for edits. On warm draws bind the same revision
-/// and append long values and their accessibility labels directly to the slab.
-fn dui_field_in(mut v: ui.View<Msg>, key: str, label: str, h: ui.Sizing, font: ui.Font, f: ui.TextField,
-    send: fn(move ui.FieldChange) -> Msg) {
-    if v.request is .Some(_) || (f.value.len() <= 23 && label.len() <= 23) {
-        v.field_in(key, label, .Fill, h, font, f, send)
-        return
-    }
-    let binding = ui.TextField { rev: f.rev, selection: f.selection, read_only: f.read_only }
-    v.field_in(key, "", .Fill, h, font, binding, send)
-    let field = v.fields.len() - 1
-    let node = v.fields[field].node.to_u64()
-    let mark = v.decl.marks.len() - 1
-    let n = f.value.len().to_u32()
-    std.buf.push_str(mut v.decl.bytes.items, f.value)
-    let label_at = v.decl.bytes.len().to_u32()
-    std.buf.push_str(mut v.decl.bytes.items, label)
-    v.decl.text_len[node] = if n == 0 && !f.read_only { label.len().to_u32() } else { n }
-    v.decl.marks[mark].field_label = .Some((label_at, label.len().to_u32()))
-    v.decl.marks[mark].value_len = n
-    v.fields[field].value_len = n
-    v.fields[field].stop_count = f.append_stops(mut v.field_stops)
+/// Bind a single-line field without copying heap-backed values (>23 bytes).
+fn dui_field_in(mut v: ui.View<Msg>, key: str, label: str, h: ui.Sizing, font: ui.Font,
+    style: ui.StyleId, f: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
+    v.text_field(key, label, f, ui.FieldSpec { h, font: .Some(font), style }) { move c => send(move c) }
 }
 
 /// The slab draws the caret using the field's text color. Keep its label
 /// for accessibility and paint only the placeholder in the dimmer ink.
 fn dui_placeholder(p: DuiPalette, mut v: ui.View<Msg>, text: str, left: f32, ink: ui.tokens.Ink) {
     v.decl.text_len[v.decl.len() - 1] = 0
-    let hint = v.open_row("placeholder", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center })
-    v.pad(ui.Insets { left, ..ui.Insets.zero() })
+    let hint = v.open_row("placeholder", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0, align: .Center, pad: ui.Insets { left, ..ui.Insets.zero() },
+    })
     v.decorative()
     dui_lbl(p, mut v, "label", text, .Fill, 20.0, 13.0, DUI_HINT, ink)
     v.end(move hint)
@@ -203,8 +194,8 @@ fn dui_placeholder(p: DuiPalette, mut v: ui.View<Msg>, text: str, left: f32, ink
 
 fn dui_field_style(p: DuiPalette, empty: bool, left: f32, right: f32) -> ui.Style {
     ui.Style {
-        fill_color: .Some(ui.Color.clear()),
-        ink_color: .Some(dui_ink(p, if empty { .Faint } else { .Text })),
+        bg: .Some(ui.Color.clear()),
+        color: .Some(dui_ink(p, if empty { .Faint } else { .Text })),
         pad: ui.Insets { left, right, top: 7.5, bottom: 7.5 },
     }
 }
@@ -215,11 +206,11 @@ fn dui_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str,
     placeholder: str, f: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
     let empty = f.value.len() == 0
     let font = ui.Font.sized(13.0, if empty { DUI_HINT } else { DUI_BODY })
-    dui_field_in(mut v, key, placeholder, .Fill, font, f, send)
-    let focused = s.focus == v.last_id()
-    v.style(ui.Style {
-        fill_color: .Some(p.input), border_w: if focused { 1.0 } else { 0.5 },
-        border_color: .Some(if focused { p.focus } else { p.rim }),
+    let focused = s.focus == v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(p.input), border_w: if focused { 1.0 } else { 0.5 },
+        border: .Some(if focused { p.focus } else { p.rim }),
         radius: 7.0, ..dui_field_style(p, empty, 10.0, 10.0)
     })
+    dui_field_in(mut v, key, placeholder, .Fill, font, st, f, send)
 }

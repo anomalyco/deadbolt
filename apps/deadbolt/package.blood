@@ -7,13 +7,13 @@ Package {
     // Empty Ffi {} (zero C sources/symbols) so main() may wire std.os.Libc for std.os.self_path().
     ffi: .Some { value: Ffi {} }
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_store", caps: [.Fs] }
-        Dep { name: "db_broker", caps: [] }
-        Dep { name: "db_sync", caps: [] }
-        Dep { name: "db_mesh", caps: [] }
-        Dep { name: "tls", source: .Blood, caps: [] }
+        Dep { name: "db_broker", caps: [.Fs] }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_mesh", caps: [.Fs] }
+        Dep { name: "tls", caps: [.Fs] }
     ]
     batches: [
         Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"], exclude: ["apps/deadbolt/*_tests.blood"] }

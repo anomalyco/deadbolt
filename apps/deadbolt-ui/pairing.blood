@@ -68,6 +68,13 @@ priv layer DuiPairMemory: DuiPairBridge {
 
 priv layer DuiJobEnv: std.sys.Env needs { DuiPairBridge } {
     fn var(name: str) -> Option<str> { DuiPairBridge.credential(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        match DuiPairBridge.credential(name) {
+            .Some(v) => .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(v)))
+            .None => .None
+        }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
     fn arg(i: u64) -> Option<str> { let _ = i; .None }
     fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { let _ = i; .None }
     fn hostname() -> str fails { std.sys.IoError } { "Deadbolt" }

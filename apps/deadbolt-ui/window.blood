@@ -138,6 +138,14 @@ priv fn dui_clear_selection_sync(mut w: ui.Scene<Msg>) {
     w.eph.deferred_selection = .None
 }
 
+priv fn dui_suppress_blurred_caret(mut w: ui.Scene<Msg>) -> bool {
+    let had = w.eph.cancel_preedit() || w.eph.caret is .Some(_) || w.eph.selection is .Some(_)
+    w.eph.caret = .None
+    w.eph.selection = .None
+    w.eph.deferred_selection = .None
+    had
+}
+
 /// Byte offsets belong to a single projection. Apply changes before the
 /// next event in a batch, or after deferred password generation.
 fn dui_sync_caret(mut w: ui.Scene<Msg>, mut s: AppState) {
@@ -203,7 +211,6 @@ fn dui_prepare_frame(mut w: ui.Scene<Msg>, mut s: AppState) {
     // The host can publish new scroll bounds inside poll_window.
     dui_clamp_scroll(mut w)
     dui_sync_caret(mut w, mut s)
-    if w.eph.caret is .None { dui_clear_selection_sync(mut w) }
     if s.hover != w.eph.hover || s.focus != w.eph.focus {
         s.focus = w.eph.focus
         s.hover = w.eph.hover
@@ -299,6 +306,10 @@ fn dui_after_layout(mut w: ui.Scene<Msg>, mut s: AppState) -> bool {
         s.focus_search = false
         w.input(mut s, .Focus { id: dui_search_key() })
     }
+    if s.window_blurred && dui_suppress_blurred_caret(mut w) {
+        w.slab.shown.ime_cursor = ui.ImeCursor.inactive()
+        w.pending = w.pending.join(.Paint)
+    }
     !(w.pending is .Idle) || w.needs_routes_step()
 }
 
@@ -376,17 +387,20 @@ fn dui_route_event(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>,
     }
     let id = w.eph.focus
     if ev.kind == ui.engine.EV_BLUR {
+        s.window_blurred = true
         // Stage the hidden projection now, even if more input is batched.
+        // Keep declared_selection synced so reconcile_field_selection does not
+        // re-place the caret while the window remains unfocused.
         dui_clear_selection_sync(mut w)
         ui.dispatch(mut w, mut s, .WindowBlur)
-        let _ = w.eph.cancel_preedit()
-        w.eph.caret = .None
-        w.eph.selection = .None
-        dui_clear_selection_sync(mut w)
-    } else if ev.kind == ui.engine.EV_FOCUS && w.eph.caret is .None && w.field_route(id) is .Some(_) {
-        dui_clear_selection_sync(mut w)
-        let _ = w.eph.caret_to(id, 0)
-        w.pending = w.pending.join(.Paint)
+        let _ = dui_suppress_blurred_caret(mut w)
+    } else if ev.kind == ui.engine.EV_FOCUS {
+        s.window_blurred = false
+        if w.eph.caret is .None && w.field_route(id) is .Some(_) {
+            dui_clear_selection_sync(mut w)
+            let _ = w.eph.caret_to(id, 0)
+            w.pending = w.pending.join(.Paint)
+        }
     }
     if ev.kind == ui.engine.EV_PREEDIT && ev.mods != 0 && dui_masked(s, id) { return true }
     if (ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT) && (id == dui_password_id() || id == dui_notes_id(s)
@@ -400,7 +414,11 @@ fn dui_route_event(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>,
             }
         }
     }
-    sh.route_event(ev, mut w, mut s)
+    let alive = sh.route_event(ev, mut w, mut s)
+    if s.window_blurred && dui_suppress_blurred_caret(mut w) {
+        w.pending = w.pending.join(.Paint)
+    }
+    alive
 }
 
 fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {

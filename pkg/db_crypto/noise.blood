@@ -495,7 +495,7 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
         fail .OutputTooLong
     }
     let payload: Vec<u8> = try {
-        let mut pos: u64 = 0
+        let pos: u64 = 0
         if hs.pattern == NoisePattern.IKpsk2 {
             if hs.msg_index == 0u8 {
                 pos = ns_read_e(mut hs, message, pos)?

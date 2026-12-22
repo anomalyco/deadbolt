@@ -269,7 +269,7 @@ pub fn pr_qr_uri_decode(uri: str) -> QrPayload fails { SyncError } {
 pub fn pr_sas_code(handshake_hash: [u8; 32]) -> [u8; 6] fails { SyncError } {
     let digest: [u8; 32] = try { db_crypto.blake3_derive_key(PAIR_SAS_DOMAIN, handshake_hash)? } catch { _ => fail .Crypto }
     defer db_crypto.wipe_bytes(mut digest)
-    let mut value: u64 = 0u64
+    let value: u64 = 0u64
     for i: u64 in 0..8 {
         value = value | (digest[i].to_u64() << (i * 8u64).to_u32())
     }

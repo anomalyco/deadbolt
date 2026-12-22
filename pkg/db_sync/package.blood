@@ -2,11 +2,12 @@
 /// Zero host capabilities, zero C FFI, zero unsafe.
 Package {
     name: "db_sync"
-    caps: []
+    // Temporary: transitive .Fs from pkg/tls via db_crypto. No std.sys.Fs used.
+    caps: [.Fs]
     test_caps: []
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
     ]
     batches: [
         Batch { name: "db_sync", include: ["pkg/db_sync/*.blood"], exclude: ["pkg/db_sync/*_tests.blood"] }

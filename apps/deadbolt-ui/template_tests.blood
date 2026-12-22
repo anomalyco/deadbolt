@@ -223,7 +223,7 @@ priv fn duit_scroll_end(mut t: DuitSim, id: ui.Id) -> ui.Rect needs { ui.WindowH
     let x = ((view.x + view.w * 0.5) * 16.0).to_i32()
     let y = ((view.y + view.h * 0.5) * 16.0).to_i32()
     duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
-    duit_route(mut t, ui.engine.EV_SCROLL, 0, 16_000, false)
+    duit_route(mut t, ui.engine.EV_SCROLL, 0, -16_000, false)
     duit_settle(mut t)
     view
 }

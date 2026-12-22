@@ -440,8 +440,8 @@ test "duit_real_vault_on_disk_round_trip" {
     let clean_base: str = dui_trim_slash(tmp_base)
     provide {
         std.sys.SystemFs,
-        std.sys.SystemRandom,
-        std.sys.SystemClock,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
         std.sys.Stdio.Capture,
         std.sys.Env.Test,
     } {
@@ -597,8 +597,8 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
     let clean_base: str = dui_trim_slash(tmp_base)
     provide {
         std.sys.SystemFs,
-        std.sys.SystemRandom,
-        std.sys.SystemClock,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
         std.sys.Stdio.Capture,
         std.sys.Env.Test,
     } {

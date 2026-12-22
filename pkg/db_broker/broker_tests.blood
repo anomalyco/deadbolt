@@ -65,7 +65,7 @@ test "brk_issue_validation_duplicates_and_approval" {
     let peer = brk_test_peer(1u8)
     let hid = brk_test_handle(0x21u8)
     let zero: [u8; 16] = [0u8; 16]
-    let mut st = brk_new(16u64)?
+    let st = brk_new(16u64)?
 
     assert brk_test_err(
         try {
@@ -150,7 +150,7 @@ test "brk_use_allows_decrements_exhausts_and_audits" {
     let peer = brk_test_peer(1u8)
     let other = brk_test_peer(2u8)
     let hid = brk_test_handle(0x31u8)
-    let mut st = brk_new(8u64)?
+    let st = brk_new(8u64)?
     let h = brk_issue(
         mut st,
         hid,
@@ -193,7 +193,7 @@ test "brk_use_denies_unauthorized_wrong_target_scope_peer_and_unknown" {
     let peer = brk_test_peer(3u8)
     let other = brk_test_peer(4u8)
     let hid = brk_test_handle(0x41u8)
-    let mut st = brk_new(16u64)?
+    let st = brk_new(16u64)?
     let h = brk_issue(
         mut st,
         hid,
@@ -239,7 +239,7 @@ test "brk_use_denies_unauthorized_wrong_target_scope_peer_and_unknown" {
 test "brk_use_expiry_and_audit_full_fail_closed" {
     let peer = brk_test_peer(5u8)
     let hid = brk_test_handle(0x51u8)
-    let mut st = brk_new(8u64)?
+    let st = brk_new(8u64)?
     let h = brk_issue(
         mut st,
         hid,
@@ -261,7 +261,7 @@ test "brk_use_expiry_and_audit_full_fail_closed" {
 
     // Fill log from 0/1 to 1/1 with an unknown-handle denial; once at 1/1, both known
     // and unknown handles hit AuditFull before any handle lookup or decision.
-    let mut full = brk_new(1u64)?
+    let full = brk_new(1u64)?
     let hid2 = brk_test_handle(0x52u8)
     let h2 = brk_issue(
         mut full,
@@ -289,7 +289,7 @@ test "brk_use_expiry_and_audit_full_fail_closed" {
     assert full.grants[0].uses_left == 2u32
 
     // Allowed use filling the log still decrements once, then blocks further uses.
-    let mut full2 = brk_new(1u64)?
+    let full2 = brk_new(1u64)?
     let hid3 = brk_test_handle(0x53u8)
     let h3 = brk_issue(
         mut full2,
@@ -312,7 +312,7 @@ test "brk_use_expiry_and_audit_full_fail_closed" {
 test "brk_revoke_and_revoke_peer_counts_prevent_reuse" {
     let p1 = brk_test_peer(6u8)
     let p2 = brk_test_peer(7u8)
-    let mut st = brk_new(32u64)?
+    let st = brk_new(32u64)?
     let h1a = brk_issue(
         mut st,
         brk_test_handle(0x61u8),
@@ -367,7 +367,7 @@ test "brk_revoke_and_revoke_peer_counts_prevent_reuse" {
 
 test "brk_prune_expired_removes_dead_grants_and_keeps_live" {
     let peer = brk_test_peer(8u8)
-    let mut st = brk_new(32u64)?
+    let st = brk_new(32u64)?
     let h_exp = brk_issue(
         mut st,
         brk_test_handle(0x71u8),
@@ -433,7 +433,7 @@ test "brk_prune_expired_removes_dead_grants_and_keeps_live" {
 
 test "brk_audit_events_ordered_and_isolated_copy" {
     let peer = brk_test_peer(9u8)
-    let mut st = brk_new(8u64)?
+    let st = brk_new(8u64)?
     let h = brk_issue(
         mut st,
         brk_test_handle(0x81u8),
@@ -449,7 +449,7 @@ test "brk_audit_events_ordered_and_isolated_copy" {
     )
     brk_use(mut st, h, peer, CapScope.SignSsh, "ssh:git", 12u64)?
 
-    let mut evs = brk_audit_events(st)?
+    let evs = brk_audit_events(st)?
     assert evs.len() == 3u64
     assert evs[0].seq == 1u64 && evs[0].timestamp == 10u64
     assert evs[1].seq == 2u64 && evs[1].timestamp == 11u64
@@ -472,7 +472,7 @@ test "brk_audit_events_ordered_and_isolated_copy" {
 
 test "brk_drain_audit_recovers_from_audit_full_and_preserves_seq" {
     let peer = brk_test_peer(10u8)
-    let mut st = brk_new(2u64)?
+    let st = brk_new(2u64)?
     let empty = brk_drain_audit(mut st)
     assert empty.len() == 0u64
 
@@ -514,7 +514,7 @@ test "brk_drain_audit_recovers_from_audit_full_and_preserves_seq" {
 
 test "brk_target_validation_and_approval_before_duplicate" {
     let peer = brk_test_peer(11u8)
-    let mut st = brk_new(8u64)?
+    let st = brk_new(8u64)?
     let hid = brk_test_handle(0xb1u8)
 
     assert brk_test_err(

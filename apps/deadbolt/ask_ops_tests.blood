@@ -63,7 +63,7 @@ test "ao_approval_frame_codec" {
     let cut: [u8] = pkt.view_of()[0u64..50u64]
     assert try { let _ = aks_unpack_sealed(cut, NC_TAG_CRED_REQ)?; false }
         catch { err => err == CliError.Corrupt }
-    let mut bad_len = pkt.clone()
+    let bad_len = pkt.clone()
     bad_len[1u64] = 31u8
     assert try { let _ = aks_unpack_sealed(bad_len.view_of(), NC_TAG_CRED_REQ)?; false }
         catch { err => err == CliError.Corrupt }
@@ -141,7 +141,7 @@ test "ao_ask_input_and_vault_error_paths" {
         std.sys.Stdio.Capture,
         std.sys.Clock.Test,
         std.sys.Random = ao_test_DetRandom,
-        std.sys.SystemNet,
+        std.sys.Net.Live,
     } {
         assert try {
             ao_ask("/ao_missing", "bad-addr", Option.None, "Google", Option.None, "login", 10u64)?
@@ -172,7 +172,7 @@ test "ao_approve_listen_and_usage_errors" {
         std.sys.Env.Test,
         std.sys.Clock.Test,
         std.sys.Random = ao_test_DetRandom,
-        std.sys.SystemNet,
+        std.sys.Net.Live,
     } {
         assert try { ao_approve("", "127.0.0.1:0", Option.None, Option.None, Option.None, 10u64)?; false }
             catch { e => e == CliError.Usage }

@@ -239,8 +239,8 @@ pub fn totp_code(
 
 priv fn totp_decode_text(raw: str) -> str fails { TotpErr } {
     let out = std.text.with_capacity(raw.len())
-    try { std.enc.percent_decode(raw, mut out)? } catch {
-        _ => fail .InvalidUri
+    try { std.enc.push_percent_decode(mut out, raw)? } catch {
+        std.Malformed { .. } => fail .InvalidUri
     }
     for i: u64 in 0..out.len() {
         if out.byte(i) == 0u8 {

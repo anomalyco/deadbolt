@@ -139,15 +139,20 @@ fn dui_form_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, field: DuiInp
 
 fn dui_checkbox(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, checked: bool, move msg: Msg) {
     let group = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(30.0) })
-    v.button_box("toggle", "", .Fill, .Fill, ui.Font.body(), move msg)
-    let id = v.last_id()
-    v.style(ui.Style { focus_for: id, radius: 5.0, fill_color: .Some(ui.Color.clear()) })
+    let id = v.scope_id().child("toggle")
+    let st = v.style(ui.Style { focus_for: id, radius: 5.0, bg: .Some(ui.Color.clear()) })
+    v.button_box("toggle", "", .Fill, .Fill, st, move msg)
     v.describe(if checked { ui.CHECKED } else { 0 }, label)
     let content = v.open_row("content", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center })
     v.decorative()
-    let box = v.open_col("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), gap: 0.0 })
-    v.style(ui.Style { fill_color: .Some(if checked { p.primary } else { p.input }), radius: 4.0,
-        border_w: if checked { 0.0 } else { 1.0 }, border_color: .Some(if s.hover == id || s.focus == id { p.text } else { p.faint }) })
+    let box = v.open_col("box", ui.Box {
+        w: .Fixed(16.0), h: .Fixed(16.0), gap: 0.0,
+        style: v.style(ui.Style {
+            bg: .Some(if checked { p.primary } else { p.input }), radius: 4.0,
+            border_w: if checked { 0.0 } else { 1.0 },
+            border: .Some(if s.hover == id || s.focus == id { p.text } else { p.faint }),
+        }),
+    })
     if checked { dui_symbol(mut v, "mark", .Check, 16.0, p.primary_ink) }
     v.end(move box)
     dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, .Text)

@@ -305,7 +305,7 @@ pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
     if version != VAULT_VERSION {
         fail .BadVersion
     }
-    let mut pos: u64 = 1
+    let pos: u64 = 1
     log_need(bytes, pos, 32)?
     let vault_id = VaultId { bytes: log_take32(bytes, pos) }
     pos += 32
@@ -559,7 +559,7 @@ pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails 
     let hi: u64 = 0
     while hi < idx.heads.len() {
         let h: BlobHash = idx.heads[hi]
-        let mut drop_h: bool = log_has_hash(entry.parents.view_of(), h)
+        let drop_h: bool = log_has_hash(entry.parents.view_of(), h)
         if entry.prev is Option.Some { value: p } {
             if log_cmp_hash(p, h) == 0 {
                 drop_h = true

@@ -1,12 +1,13 @@
 BLOOD_REPO=anomalyco/blood-private
-BLOOD_TAG=v0.0.13
-BLOOD_REV=eb4bdea63a388610e4b7fbca41c54248d7798e97
-BLOOD_PKGS=(pkg/tls pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui_tokens pkg/ui pkg/ui_kit pkg/zip)
+BLOOD_TAG=v0.0.19
+BLOOD_REV=2d107f137191b2c89b36998034017627a48fbf34
+BLOOD_PKGS=(pkg/tls pkg/abi pkg/ui pkg/zip pkg/verify)
 
 # CI mirror of the above in this repo's releases (scripts/install-toolchain.sh).
-# Refresh with scripts/mirror-toolchain.sh whenever BLOOD_TAG/BLOOD_REV change.
-TOOLCHAIN_TAG=toolchain-v0.0.13-eb4bdea6
-TOOLCHAIN_PKGS=blood-pkgs-0.0.13-eb4bdea6.tar.gz
-TOOLCHAIN_PKGS_SHA256=ac28f297c81bcc2eb5f440f0ad65af151c1a3a750f243bb4247defc87545ff5d
-TOOLCHAIN_LINUX_X86_64_SHA256=738619fed92d0fd361355dd03ebc62ea479598be1f8f6cfa0f5bc8f8218f2284
-TOOLCHAIN_MACOS_ARM64_SHA256=3d42f968fc8c2225523c9ede2117d3bae16733613fe7c4c76a54171159e5fe85
+# Refresh with scripts/mirror-toolchain.sh once v0.0.19 is publicly published
+# (or switch package.blood deps back to source: .Blood).
+TOOLCHAIN_TAG=
+TOOLCHAIN_PKGS=
+TOOLCHAIN_PKGS_SHA256=
+TOOLCHAIN_LINUX_X86_64_SHA256=
+TOOLCHAIN_MACOS_ARM64_SHA256=

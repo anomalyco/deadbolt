@@ -8,14 +8,14 @@ Package {
     // Empty Ffi {} (zero C sources/symbols) is required by blood v0.0.7 so main() may wire `ui.WindowHost`.
     ffi: .Some { value: Ffi {} }
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_store", caps: [.Fs] }
-        Dep { name: "db_sync", caps: [] }
-        Dep { name: "db_broker", caps: [] }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_broker", caps: [.Fs] }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
-        Dep { name: "ui.tokens", source: .Blood, caps: [] }
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", caps: [] }
+        Dep { name: "ui", allow_ffi: true }
     ]
     batches: [
         Batch { name: "deadbolt_ui", include: ["apps/deadbolt-ui/*.blood"], exclude: ["apps/deadbolt-ui/*_tests.blood"] }

@@ -180,8 +180,8 @@ pub fn pack_encode(pack: PackFile) -> Vec<u8> fails { StoreError } {
     if n > PACK_MAX_ENTRIES {
         fail .InvalidParam
     }
-    let mut ov_total: u64 = 0
-    let mut dt_total: u64 = 0
+    let ov_total: u64 = 0
+    let dt_total: u64 = 0
     let i: u64 = 0
     while i < n {
         let e = pack.entries[i]
@@ -211,8 +211,8 @@ pub fn pack_encode(pack: PackFile) -> Vec<u8> fails { StoreError } {
     pk_push_u64_le(mut out, ov_total)
     pk_push_u64_le(mut out, dt_total)
 
-    let mut ov_off: u64 = 0
-    let mut dt_off: u64 = 0
+    let ov_off: u64 = 0
+    let dt_off: u64 = 0
     let ii: u64 = 0
     while ii < n {
         let e = pack.entries[ii]
@@ -255,10 +255,10 @@ pub fn pack_decode(bytes: [u8]) -> PackFile fails { StoreError } {
         fail .Truncated
     }
 
-    let mut prev_ov_off: u64 = 0
-    let mut prev_dt_off: u64 = 0
-    let mut prev_id: [u8; 16] = [0; 16]
-    let mut i: u64 = 0
+    let prev_ov_off: u64 = 0
+    let prev_dt_off: u64 = 0
+    let prev_id: [u8; 16] = [0; 16]
+    let i: u64 = 0
     while i < hdr.n {
         let p: u64 = PACK_HEADER_LEN + i * PACK_INDEX_ENTRY_LEN
         let id = pk_take16(bytes, p)
@@ -340,10 +340,10 @@ pub fn pack_read_overviews(bytes: [u8]) -> PackOverviewSet fails { StoreError } 
         fail .Corrupt
     }
 
-    let mut prev_ov_off: u64 = 0
-    let mut prev_dt_off: u64 = 0
-    let mut prev_id: [u8; 16] = [0; 16]
-    let mut i: u64 = 0
+    let prev_ov_off: u64 = 0
+    let prev_dt_off: u64 = 0
+    let prev_id: [u8; 16] = [0; 16]
+    let i: u64 = 0
     while i < hdr.n {
         let p: u64 = PACK_HEADER_LEN + i * PACK_INDEX_ENTRY_LEN
         let id = pk_take16(bytes, p)

@@ -554,7 +554,7 @@ pub fn item_encode_overview(overview: ItemOverview) -> Vec<u8> fails { VaultErro
 pub fn item_decode_overview(bytes: [u8]) -> ItemOverview fails { VaultError } {
     if bytes.len() < 1 { fail .Truncated }
     if bytes[0] != VAULT_VERSION { fail .BadVersion }
-    let mut r: itm_Reader = itm_reader(bytes)
+    let r: itm_Reader = itm_reader(bytes)
     r.at = 1
     if itm_read_u8(mut r, bytes)? != ITEM_TIER_OVERVIEW { fail .InvalidFormat }
     let item_id: [u8; 16] = itm_read_array16(mut r, bytes)?
@@ -614,7 +614,7 @@ pub fn item_decode_detail(bytes: [u8]) -> ItemDetail fails { VaultError } {
     if bytes[0] != VAULT_VERSION {
         fail .BadVersion
     }
-    let mut r: itm_Reader = itm_reader(bytes)
+    let r: itm_Reader = itm_reader(bytes)
     r.at = 1
     let tier: u8 = itm_read_u8(mut r, bytes)?
     if tier != ITEM_TIER_DETAIL {

@@ -481,7 +481,7 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
         std.sys.Env.Test, std.sys.Random = duit_DetRandom,
         std.sim.SimClockStore, std.sim.SimNetStore, std.sim.SimTapeStore, std.sim.SimClock, std.sim.SimNet,
         std.sys.Dns.Memory, std.sys.TlsRoots.Empty,
-        std.sys.Process.Test, DuiPairMemory, std.tasks.BlockingTasks,
+        std.sys.Process.Test, DuiPairMemory, std.tasks.PoolTasks,
     } {
         let dir = "/worker"
         let key = duit_init_fast_vault(dir, "test passphrase")?

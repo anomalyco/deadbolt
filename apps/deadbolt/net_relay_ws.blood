@@ -150,7 +150,7 @@ priv fn nrw_send_udp_tagged(udp: Option<std.os.Fd>, dst: db_mesh.Endpoint, tag: 
         let buf = std.bytes.Bytes.with_capacity(1u64 + body.len())
         buf.push_byte(tag)
         buf.push_bytes(body)
-        return (try { std.sys.Net.send_to(fd, dst.ip, dst.port, buf.view_of())? }) is Result.Ok { .. }
+        return (try { std.sys.Net.send_to(fd, nc_sockaddr4(dst.ip, dst.port), buf.view_of())? }) is Result.Ok { .. }
     }
     false
 }
@@ -168,7 +168,7 @@ priv fn nrw_stun_probe(fd: std.os.Fd, stun_ep: db_mesh.Endpoint) -> Option<db_me
         let now = nc_now_ms()
         if now >= deadline { return Option.None }
         if !sent || nc_expired(now, last_send, NC_RTO_MS) {
-            let _ = try { std.sys.Net.send_to(fd, stun_ep.ip, stun_ep.port, req)? }
+            let _ = try { std.sys.Net.send_to(fd, nc_sockaddr4(stun_ep.ip, stun_ep.port), req)? }
             sent = true
             last_send = now
         }

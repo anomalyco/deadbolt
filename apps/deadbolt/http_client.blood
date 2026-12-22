@@ -101,8 +101,8 @@ priv fn hc_connect(host: str, port: u16, use_tls: bool, deadline: u64, timeout_m
             nsec: ((timeout_ms % 1000u64) * 1_000_000u64).to_i64(),
         } }
     }
-    let fd: std.os.Fd = try { std.sys.Net.connect(ip, port, to_opt)? } catch { err => fail nws_map_io(err) }
-    let (tls_opt, leftover): (Option<tls.TlsSession>, std.bytes.Bytes) = {
+    let fd: std.os.Fd = try { std.sys.Net.connect(nc_sockaddr4(ip, port), to_opt)? } catch { err => fail nws_map_io(err) }
+    let (tls_opt, leftover): (Option<tls.Session>, std.bytes.Bytes) = {
         errdefer std.sys.Net.close_quiet(move fd)
         try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => fail .Net }
         if use_tls { let (sess, rx) = nws_tls_handshake_client(fd, host, deadline)?; (Option.Some { value: sess }, rx) }

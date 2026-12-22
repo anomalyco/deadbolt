@@ -3,14 +3,9 @@
 /out/
 /pkg/tls/
 /pkg/abi/
-/pkg/ui_authority/
-/pkg/ui_doc/
-/pkg/ui_handoff/
-/pkg/ui_render_plan/
-/pkg/ui_tokens/
 /pkg/ui/
-/pkg/ui_kit/
 /pkg/zip/
+/pkg/verify/
 /extension/dist/
 /relay-cf/dist/
 node_modules/

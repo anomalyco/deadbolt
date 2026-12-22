@@ -275,8 +275,8 @@ test "dv_list_revoke_handoff_apply" {
         std.sys.Env.Test,
         std.sys.Clock.Test,
         std.sys.Random = dv_DetRandom,
-        std.sys.SystemNet,
-        std.sys.SystemDns,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
         std.sys.TlsRoots.Empty,
     } {
         std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))

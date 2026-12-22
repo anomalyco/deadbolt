@@ -1,13 +1,14 @@
 /// Pure-Blood WebAssembly core for the standalone Chromium MV3 extension.
 Package {
     name: "deadbolt_wasm"
-    caps: []
+    // Temporary: transitive .Fs from pkg/tls via db_crypto (P-256). No std.sys.Fs used.
+    caps: [.Fs]
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
-        Dep { name: "db_sync", caps: [] }
-        Dep { name: "db_mesh", caps: [] }
-        Dep { name: "db_broker", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_mesh", caps: [.Fs] }
+        Dep { name: "db_broker", caps: [.Fs] }
     ]
     ffi: .Some { value: Ffi { symbols: ["dbw_call", "dbw_selftest"] } }
     batches: [

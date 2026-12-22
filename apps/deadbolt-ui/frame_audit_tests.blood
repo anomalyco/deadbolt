@@ -46,8 +46,8 @@ priv fn duit_card(w: ui.Scene<Msg>, i: u64, tag: str, palette: DuiPalette) -> u6
     }
     if d.id[i] == duit_dialog_id() {
         assert style.frost == 0.0 && style.radius == 12.0 && style.radii is .None
-        assert style.fill_color == .Some(palette.detail)
-        assert style.border_w == 1.0 && style.border_color == .Some(palette.edge)
+        assert style.bg == .Some(palette.detail)
+        assert style.border_w == 1.0 && style.border == .Some(palette.edge)
         assert p.left == p.top && p.top == 24.0 && style.overlay
         assert r.x >= 24.0 && r.y >= 24.0
         assert std.f32.abs(r.x + r.right() - w.slab.v.vw) < 1.0
@@ -93,7 +93,7 @@ priv fn duit_geometry(w: ui.Scene<Msg>, viewport: ui.Rect, tag: str, palette: Du
             let left: f32 = if lock { 8.0 } else { 184.0 }
             let top: f32 = if lock { 48.0 } else { 8.0 }
             assert r == ui.Rect.new(left, top, viewport.w - left - 8.0, viewport.h - top - 8.0)
-            assert st.fill_color == .Some(palette.detail) && st.border_color == .Some(palette.edge)
+            assert st.bg == .Some(palette.detail) && st.border == .Some(palette.edge)
             assert st.radius == 10.0 && st.border_w == 1.0 && st.clip_children
             assert st.pad == ui.Insets.all(1.0)
             canvases += 1
@@ -437,9 +437,9 @@ priv fn duit_resize_geometry(w: ui.Scene<Msg>, name: str) {
         let .Some(heading) = shown.find(dui_fields_id().child("heading")) else { assert false; return }
         let p = dui_palette(false)
         assert shown.presented[seam] == ui.Rect.new(449.0, 9.0, 1.0, w.slab.v.vh - 18.0)
-        assert shown.style[seam].fill_color == .Some(p.divider)
+        assert shown.style[seam].bg == .Some(p.divider)
         assert shown.style[field].border_w == 1.0
-        assert shown.style[field].border_color == .Some(if name == "vault" { p.focus } else { p.search_edge })
+        assert shown.style[field].border == .Some(if name == "vault" { p.focus } else { p.search_edge })
         for i in [header, toolbar] { assert shown.presented[i].y == 9.0 && shown.presented[i].h == 54.0 }
         for i in [field, add] { assert shown.presented[i].y + shown.presented[i].h * 0.5 == 36.0 }
         assert shown.presented[heading].x == 498.0
@@ -682,7 +682,7 @@ priv fn duit_hit(mut t: DuitSim, id: ui.Id) needs { ui.WindowHost } {
         let y = ((view.y + view.h * 0.5) * 16.0).to_i32()
         duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
         let dy = r.y + r.h * 0.5 - view.y - view.h * 0.5
-        duit_route(mut t, ui.engine.EV_SCROLL, 0, (dy * 16.0).to_i32(), false)
+        duit_route(mut t, ui.engine.EV_SCROLL, 0, (-dy * 16.0).to_i32(), false)
         let .Some(at) = t.w.slab.shown.find(id) else { assert false; return }
         r = t.w.slab.shown.presented[at]
         assert duit_inside(r, view)
@@ -727,7 +727,7 @@ priv fn duit_assert_selected(t: DuitSim, idx: u64) {
     assert t.app.selected_item == idx
     let id = dui_list_id().index(idx).child("row").child("pick")
     let .Some(i) = t.w.slab.shown.find(id) else { assert false; return }
-    assert t.w.slab.shown.style[i].fill_color == .Some(dui_palette(t.app.is_light).selected)
+    assert t.w.slab.shown.style[i].bg == .Some(dui_palette(t.app.is_light).selected)
     let clip = t.w.slab.shown.clip[i]
     assert duit_inside(t.w.slab.shown.presented[i], ui.Rect { h: clip.h - DUI_SCROLL_FADE, ..clip })
 }

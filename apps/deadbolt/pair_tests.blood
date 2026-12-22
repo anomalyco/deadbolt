@@ -91,7 +91,7 @@ test "po_bundle_codec_roundtrip_and_strict" {
     assert db_crypto.ct_eq(dec_wipe.hist_keys[0u64].1, [0u8; 32])
 
     // Wrong version, truncation, trailing bytes.
-    let mut bad_ver = enc.clone()
+    let bad_ver = enc.clone()
     bad_ver[0u64] = 2u8
     assert try { let _ = po_decode_bundle(bad_ver.view_of())?; false } catch { e => e == CliError.Corrupt }
     let cut: [u8] = enc.view_of()[0u64..enc.len() - 1u64]
@@ -259,7 +259,7 @@ test "po_host_joiner_multi_epoch_keyring" {
             false
         } catch { e => e == CliError.Exists }
         // Tampered bundle is rejected before a bootstrap is written.
-        let mut tampered = bundle_a.clone()
+        let tampered = bundle_a.clone()
         tampered[tampered.len() - 1u64] = tampered[tampered.len() - 1u64] ^ 0x01u8
         assert try {
             let _ = po_join_apply_bundle("/po-bad", tampered.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?

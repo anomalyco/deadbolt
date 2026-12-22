@@ -330,7 +330,7 @@ test "eb_t_cli_pair_and_list_no_key_leak" {
         std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
         std.sys.Clock.Test,
-        std.sys.SystemNet, std.sys.SystemDns, std.sys.TlsRoots.Empty,
+        std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Empty,
     } {
         std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
         let route_hex: str = hx_encode([0x1au8; 32])
@@ -466,9 +466,9 @@ priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32])
 
 test "eb_t_sync_with_peer_loopback" {
     provide {
-        std.sys.SystemClock, std.sys.SystemDns, std.sys.SystemNet,
-        std.sys.SystemRandom, std.sys.TlsRoots.Empty,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Net.Live,
+        std.sys.Random.Live, std.sys.TlsRoots.Empty,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let route_id: [u8; 32] = [0x44u8; 32]
         let route_key: [u8; 32] = [0x55u8; 32]

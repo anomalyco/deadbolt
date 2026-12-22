@@ -204,7 +204,7 @@ test "to_custom_template_roundtrip_and_tamper" {
 
         to_create("/to_rt", "my_card", "My Card", ["number:text:true:Card Number"])?
         std.sys.Stdio.CaptureControl.clear_stdout()
-        let mut bad = bt_read_file_bounded(tpath.clone(), 1_048_576u64)?
+        let bad = bt_read_file_bounded(tpath.clone(), 1_048_576u64)?
         let last: u64 = bad.len() - 1u64
         bad[last] = bad[last] ^ 1u8
         bt_write_file_atomic_replace(tpath.clone(), bad.view_of())?

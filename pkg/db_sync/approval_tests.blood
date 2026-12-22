@@ -469,7 +469,7 @@ test "ap_match_query_case_insensitive_and_trimmed" {
 
 test "ap_wipe_grant_zeros_secrets" {
     let rid = ap_t_a16(0x12u8)
-    let mut g = ap_t_grant(rid, 100u64, 200u64)
+    let g = ap_t_grant(rid, 100u64, 200u64)
     assert g.fields[0u64].value[0u64] != 0u8
     assert g.fields[1u64].value[0u64] != 0u8
     ap_wipe_grant(mut g)

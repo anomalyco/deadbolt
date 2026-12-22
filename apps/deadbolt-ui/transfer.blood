@@ -299,9 +299,11 @@ fn dui_send_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_lbl(p, mut v, "title", "Deadbolt Send", .Fill, 28.0, 20.0, DUI_HEADING, .Title)
     v.end(move header)
     if s.detail is .Some(d) {
-        let card = v.open_row("item", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 10.0, align: .Center })
-        v.style(ui.Style { radius: 8.0, fill_color: .Some(p.card), pad: ui.Insets.xy(12.0, 0.0),
-            border_color: .Some(p.edge), border_w: 0.75 })
+        let card = v.open_row("item", ui.Box {
+            w: .Fill, h: .Fixed(44.0), gap: 10.0, align: .Center,
+            style: v.style(ui.Style { radius: 8.0, bg: .Some(p.card), pad: ui.Insets.xy(12.0, 0.0),
+                border: .Some(p.edge), border_w: 0.75 }),
+        })
         dui_lbl(p, mut v, "title", d.title, .Fill, 20.0, 14.0, DUI_MEDIUM, .Text)
         let i = dui_send_field(d)
         if i < d.fields.len() { dui_lbl(p, mut v, "value", d.fields[i].label, .Hug, 20.0, 13.0, DUI_TEXT, .Quiet) }
@@ -309,12 +311,16 @@ fn dui_send_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         v.end(move card)
     }
     if created {
-        let link = v.open_col("link", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
-        v.style(ui.Style { fill_color: .Some(p.input), radius: 7.0, pad: ui.Insets.all(12.0) })
-        let address = v.open_scroll("address", ui.Box { w: .Fill, h: if s.send.base.len() > 200 { .Fixed(72.0) } else { .Hug }, gap: 0.0 })
-        v.style(ui.Style { clip_children: true })
-        v.text_box("base", s.send.base, .Fill, .Hug, ui.Font.sized(11.5, DUI_MONO))
-        v.style(dui_label_style(p, .Text))
+        let link = v.open_col("link", ui.Box {
+            w: .Fill, h: .Hug, gap: 4.0,
+            style: v.style(ui.Style { bg: .Some(p.input), radius: 7.0, pad: ui.Insets.all(12.0) }),
+        })
+        let address = v.open_scroll("address", ui.Box {
+            w: .Fill, h: if s.send.base.len() > 200 { .Fixed(72.0) } else { .Hug }, gap: 0.0,
+            style: v.style(ui.Style { clip_children: true }),
+        })
+        v.text_box("base", s.send.base, .Fill, .Hug,
+            v.style(dui_text_style(p, ui.Font.sized(11.5, DUI_MONO), .Text)))
         v.end(move address)
         if s.send.hidden {
             let krow = v.open_row("key_row", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 6.0, align: .Center })

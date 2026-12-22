@@ -7,19 +7,22 @@ fn dui_on_sk(move c: ui.FieldChange) -> Msg { .SkChanged { change: move c } }
 fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str,
     glyph: DuiGlyph, modal: Modal) {
     let action = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(56.0) })
-    v.button_box("open", "", .Fill, .Fill, ui.Font.body(), .OpenModal { modal })
-    let id = v.last_id()
-    v.style(ui.Style {
-        fill_color: .Some(if s.hover == id { p.selected } else { p.card }),
-        border_w: 1.0, radius: 8.0, border_color: .Some(p.selected), focus_for: id,
+    let id = v.scope_id().child("open")
+    let st = v.style(ui.Style {
+        bg: .Some(if s.hover == id { p.selected } else { p.card }),
+        border_w: 1.0, radius: 8.0, border: .Some(p.selected), focus_for: id,
         shadow_alpha: 0.18, shadow_blur: 4.0, shadow_dy: 2.0,
     })
+    v.button_box("open", "", .Fill, .Fill, st, .OpenModal { modal })
     v.describe(0, label)
-    let contents = v.open_row("contents", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center })
-    v.pad(ui.Insets.xy(14.0, 0.0))
+    let contents = v.open_row("contents", ui.Box {
+        w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0),
+    })
     v.decorative()
-    let tile = v.open_col("tile", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), gap: 0.0 })
-    v.style(ui.Style { fill_color: .Some(p.selected), radius: 6.0, pad: ui.Insets.all(8.0) })
+    let tile = v.open_col("tile", ui.Box {
+        w: .Fixed(32.0), h: .Fixed(32.0), gap: 0.0,
+        style: v.style(ui.Style { bg: .Some(p.selected), radius: 6.0, pad: ui.Insets.all(8.0) }),
+    })
     dui_glyph(p, mut v, "icon", glyph, 16.0, .Accent)
     v.end(move tile)
     dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_MEDIUM, .Title)
@@ -43,14 +46,14 @@ fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
 fn dui_unlock_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, key: str, title: str,
     mask: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
     let line = v.open_stack(group, ui.Box { w: .Fill, h: .Fixed(36.0) })
-    dui_field_in(mut v, key, title, .Fill, ui.Font.sized(13.0, DUI_BODY), mask, send)
     let invalid = s.unlock_error.len() > 0
-    let focused = s.focus == v.last_id()
-    v.style(ui.Style {
-        fill_color: .Some(p.input), ink_color: .Some(p.text), radius: 7.0,
+    let focused = s.focus == v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(p.input), color: .Some(p.text), radius: 7.0,
         pad: ui.Insets.xy(11.0, 11.5), border_w: if invalid || focused { 1.0 } else { 0.5 },
-        border_color: .Some(if invalid { p.danger } else if focused { p.focus } else { p.rim }),
+        border: .Some(if invalid { p.danger } else if focused { p.focus } else { p.rim }),
     })
+    dui_field_in(mut v, key, title, .Fill, ui.Font.sized(13.0, DUI_BODY), st, mask, send)
     if mask.value.len() == 0 { dui_placeholder(p, mut v, title, 11.0, .Faint) }
     v.end(move line)
 }
@@ -111,10 +114,12 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
 pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let welcome = s.load_failed && s.vaults.len() == 0
     let root = v.open_stack("root", ui.Box { w: .Fill, h: .Fill })
-    let lock = v.open_col("lock", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
-    v.style(ui.Style {
-        fill_color: .Some(p.rail), clip_children: true,
-        pad: ui.Insets { top: 48.0, ..ui.Insets.all(8.0) },
+    let lock = v.open_col("lock", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0,
+        style: v.style(ui.Style {
+            bg: .Some(p.rail), clip_children: true,
+            pad: ui.Insets { top: 48.0, ..ui.Insets.all(8.0) },
+        }),
     })
     if s.modal == .None {
         let cmd = ui.Mods { cmd: true }
@@ -122,8 +127,9 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'w' }, cmd, .Quit)
         if !welcome { v.key(.Escape, ui.Mods {}, .Escape) }
     }
-    let page = v.open_col("canvas", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
-    v.style(dui_canvas_style(p))
+    let page = v.open_col("canvas", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0, style: v.style(dui_canvas_style(p)),
+    })
     v.spacer("top", .Fill, .Fill)
     let mid = v.open_row("mid", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
     v.spacer("left", .Fill, .Fixed(1.0))
@@ -145,8 +151,9 @@ fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label
     let active = s.section == target
     let slot = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(32.0) })
     let hot = dui_hit(p, s, mut v, "btn", label, active, .SelectSection { section: target })
-    let decor = v.open_row("decor", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center })
-    v.pad(ui.Insets.xy(12.0, 0.0))
+    let decor = v.open_row("decor", ui.Box {
+        w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0),
+    })
     v.decorative()
     dui_glyph(p, mut v, "icon", icon, 14.0, if active || hot { .Accent } else { .Faint })
     dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, if active { .Title } else { .Text })
@@ -158,12 +165,15 @@ fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label
 }
 
 fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    let sidebar = v.open_col("sidebar", ui.Box { w: .Fixed(184.0), h: .Fill, gap: 0.0 })
-    v.pad(ui.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 })
+    let sidebar = v.open_col("sidebar", ui.Box {
+        w: .Fixed(184.0), h: .Fill, gap: 0.0,
+        pad: ui.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 },
+    })
     let switcher = v.open_stack("switcher", ui.Box { w: .Fill, h: .Fixed(32.0) })
     let _ = dui_hit(p, s, mut v, "vault_btn", "Switch vault", false, .ToggleVaultMenu)
-    let brand = v.open_row("brand", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center })
-    v.pad(ui.Insets.xy(12.0, 0.0))
+    let brand = v.open_row("brand", ui.Box {
+        w: .Fill, h: .Fill, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0),
+    })
     if s.active_vault < s.vaults.len() {
         dui_lbl(p, mut v, "name", s.vaults[s.active_vault].name, .Hug, 20.0, 13.0, DUI_MEDIUM, .Title)
     }
@@ -189,33 +199,38 @@ fn dui_global_keys(mut v: ui.View<Msg>) {
 }
 
 fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    let wrap = v.open_stack("vault_menu_bg", ui.Box { w: .Fill, h: .Fill })
-    v.style(ui.Style { overlay: true, clip_children: true })
-    v.button_box("dismiss", "", .Fill, .Fill, ui.Font.body(), .ToggleVaultMenu)
-    v.style(ui.Style { fill_color: .Some(ui.Color.from_rgb(0, 0.14)) })
+    let wrap = v.open_stack("vault_menu_bg", ui.Box {
+        w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, clip_children: true }),
+    })
+    let dismiss = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0, 0.14)) })
+    v.button_box("dismiss", "", .Fill, .Fill, dismiss, .ToggleVaultMenu)
     v.decorative()
     // Stack clamps a Hug child to its padded bounds. The scroll view
     // takes the remaining space above the three fixed actions.
-    let anchor = v.open_stack("anchor", ui.Box { w: .Fill, h: .Fill })
-    v.pad(ui.Insets { left: 12.0, top: 88.0, right: 12.0, bottom: 12.0 })
-    let menu = v.open_col("vault_menu", ui.Box { w: .Fixed(200.0), h: .Hug, gap: 0.0 })
-    v.style(ui.Style {
-        radius: 10.0, fill_color: .Some(p.card), border_w: 1.0, border_color: .Some(p.rim),
-        pad: ui.Insets.all(6.0), shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.28,
+    let anchor = v.open_stack("anchor", ui.Box {
+        w: .Fill, h: .Fill,
+        pad: ui.Insets { left: 12.0, top: 88.0, right: 12.0, bottom: 12.0 },
+    })
+    let menu = v.open_col("vault_menu", ui.Box {
+        w: .Fixed(200.0), h: .Hug, gap: 0.0,
+        style: v.style(ui.Style {
+            radius: 10.0, bg: .Some(p.card), border_w: 1.0, border: .Some(p.rim),
+            pad: ui.Insets.all(6.0), shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.28,
+        }),
     })
     dui_global_keys(mut v)
     let list = dui_scroll(mut v, "vaults", .Fill, 0.0)
     for i in 0..s.vaults.len() {
         let row = v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed(32.0), gap: 0.0 })
         let cur = i == s.active_vault
-        v.button_box("vault", s.vaults[i].name, .Fill, .Fill,
-            ui.Font.sized(13.0, DUI_BODY), .PickVault { idx: i })
-        let id = v.last_id()
+        let id = v.scope_id().child("vault")
         let bg = if cur || s.hover == id { p.selected } else { ui.Color.clear() }
-        v.style(ui.Style {
-            fill_color: .Some(bg), ink_color: .Some(dui_ink(p, .Text)),
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, DUI_BODY),
+            bg: .Some(bg), color: .Some(dui_ink(p, .Text)),
             radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), focus_for: id,
         })
+        v.button_box("vault", s.vaults[i].name, .Fill, .Fill, st, .PickVault { idx: i })
         v.end(move row)
     }
     dui_end_scroll(mut v, move list, 0.0, p.detail)
@@ -237,8 +252,9 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
 fn dui_menu_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, icon: DuiGlyph, modal: Modal) {
     let slot = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(32.0) })
     let _ = dui_hit(p, s, mut v, "open", label, false, .OpenModal { modal })
-    let row = v.open_row("caption", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center })
-    v.pad(ui.Insets.xy(10.0, 0.0))
+    let row = v.open_row("caption", ui.Box {
+        w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0),
+    })
     v.decorative()
     dui_glyph(p, mut v, "icon", icon, 14.0, .Quiet)
     dui_lbl(p, mut v, "label", label, .Fill, 20.0, 13.0, DUI_BODY, .Text)
@@ -253,10 +269,12 @@ fn dui_copy_footer(s: AppState) -> bool {
 
 fn dui_toast(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let secret = dui_timed_copy(s)
-    let box = v.open_col("toast", ui.Box { w: .Fixed(296.0), h: .Hug, gap: 10.0 })
-    v.style(ui.Style {
-        fill_color: .Some(p.card), border_w: 0.5, border_color: .Some(p.rim),
-        radius: 8.0, pad: ui.Insets.all(12.0), shadow_alpha: 0.45, shadow_dy: 5.0, shadow_blur: 12.0,
+    let box = v.open_col("toast", ui.Box {
+        w: .Fixed(296.0), h: .Hug, gap: 10.0,
+        style: v.style(ui.Style {
+            bg: .Some(p.card), border_w: 0.5, border: .Some(p.rim),
+            radius: 8.0, pad: ui.Insets.all(12.0), shadow_alpha: 0.45, shadow_dy: 5.0, shadow_blur: 12.0,
+        }),
     })
     let text = v.open_row("message", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
     if s.status_toast.starts_with("Copied") || s.status_toast == "Clipboard cleared" {
@@ -264,8 +282,8 @@ fn dui_toast(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     }
     if secret { dui_lbl(p, mut v, "text", s.copy_notice, .Fill, 16.0, 11.0, DUI_SMALL, .Text) }
     else {
-        v.text_box("text", s.status_toast, .Fill, .Hug, ui.Font.sized(12.0, DUI_BODY))
-        v.style(dui_label_style(p, .Text))
+        v.text_box("text", s.status_toast, .Fill, .Hug,
+            v.style(dui_text_style(p, ui.Font.sized(12.0, DUI_BODY), .Text)))
     }
     v.end(move text)
     if secret { dui_progress(p, mut v, 272.0, 2.0, s.copy_fraction) }
@@ -273,9 +291,11 @@ fn dui_toast(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
 }
 
 fn dui_notice(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    let layer = v.open_col("notice", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
-    v.style(ui.Style { overlay: true, blocks_input: false,
-        pad: ui.Insets { right: 40.0, bottom: 28.0, ..ui.Insets.zero() } })
+    let layer = v.open_col("notice", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0,
+        style: v.style(ui.Style { overlay: true, blocks_input: false,
+            pad: ui.Insets { right: 40.0, bottom: 28.0, ..ui.Insets.zero() } }),
+    })
     v.spacer("top", .Fill, .Fill)
     let row = v.open_row("row", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
     v.spacer("left", .Fill, .Fixed(1.0))
@@ -302,14 +322,19 @@ fn dui_shell_keys(s: AppState, mut v: ui.View<Msg>) {
 }
 
 pub fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    let root = v.open_stack("root", ui.Box { w: .Fill, h: .Fill })
-    v.style(ui.Style { fill_color: .Some(p.rail), clip_children: true })
+    let root = v.open_stack("root", ui.Box {
+        w: .Fill, h: .Fill,
+        style: v.style(ui.Style { bg: .Some(p.rail), clip_children: true }),
+    })
     dui_shell_keys(s, mut v)
-    let shell = v.open_row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
-    v.pad(ui.Insets { left: 0.0, ..ui.Insets.all(8.0) })
+    let shell = v.open_row("shell", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0,
+        pad: ui.Insets { left: 0.0, ..ui.Insets.all(8.0) },
+    })
     dui_draw_sidebar(p, s, mut v)
-    let body = v.open_row("main", ui.Box { w: .Fill, h: .Fill, gap: 0.0 })
-    v.style(dui_canvas_style(p))
+    let body = v.open_row("main", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0, style: v.style(dui_canvas_style(p)),
+    })
     if s.section != .Items { v.spacer("left", .Fill, .Fill) }
     match s.section {
         .Items => dui_draw_items(p, s, mut v)

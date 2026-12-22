@@ -130,7 +130,7 @@ priv fn nws_t_server_roundtrip(move listener: std.os.Fd) -> bool
 
 priv fn nws_t_listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { CliError } {
     let fd: std.os.Fd = try {
-        std.sys.Net.listen(0x7f000001, 0, 4)?
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 4i32 })?
     } catch {
         err => fail CliError.Net
     }
@@ -155,12 +155,12 @@ priv fn nws_t_listen() -> (std.os.Fd, u16) needs { std.sys.Net } fails { CliErro
 
 test "nws_loopback_ws_roundtrip_binary_ping_throttle_close" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemDns,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Dns.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
         std.sys.TlsRoots.Empty,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         let ok: bool = scope {
@@ -221,12 +221,12 @@ priv fn nws_t_bad_accept_server(move listener: std.os.Fd) -> bool needs { std.sy
 
 test "nws_rejects_bad_sec_websocket_accept" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemDns,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Dns.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
         std.sys.TlsRoots.Empty,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         let ok: bool = scope {
@@ -244,13 +244,13 @@ test "nws_rejects_bad_sec_websocket_accept" {
 
 test "nws_rejects_unmasked_client_frame" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         defer std.sys.Net.close_quiet(move listener)
-        let client_fd: std.os.Fd = std.sys.Net.connect(0x7f000001, port, Option.None)?
+        let client_fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), Option.None)?
         defer std.sys.Net.close_quiet(move client_fd)
         let request: Result<(str, Vec<u8>), db_mesh.MeshError> = try {
             Result.Ok { value: db_mesh.ws_encode_client_handshake("127.0.0.1", "/ws", [0x11u8; 16])? }
@@ -302,7 +302,7 @@ priv const nws_t_KEY: str = "fe342124635834258ddf04d2975d9b352672b8546cfa440f384
 
 priv fn nws_t_hexed(s: str) -> Vec<u8> { std.text.from_hex(s) ?? [] }
 
-priv fn nws_t_tls_hs(mut fd: std.os.Fd, mut rx: std.bytes.Bytes) -> tls.TlsSession needs { std.sys.Net } fails { CliError } {
+priv fn nws_t_tls_hs(mut fd: std.os.Fd, mut rx: std.bytes.Bytes) -> tls.Session needs { std.sys.Net } fails { CliError } {
     let leaf: Vec<u8> = nws_t_hexed(nws_t_LEAF)
     let kb: Vec<u8> = nws_t_hexed(nws_t_KEY)
     let key = tls.ServerKey.ed25519(hx_copy_32(kb.view_of(), 0u64))
@@ -315,12 +315,12 @@ priv fn nws_t_tls_hs(mut fd: std.os.Fd, mut rx: std.bytes.Bytes) -> tls.TlsSessi
     srv.close()
     let tx = std.bytes.Bytes.new()
     loop (cur: tls.ServerHandshake = hs0) {
-        let p: Result<tls.ServerProgress, tls.TlsError> = try { Result.Ok { value: cur.step(mut rx, mut tx)? } } catch { err => Result.Err { error: err } }
+        let p: Result<tls.ServerProgress, tls.Error> = try { Result.Ok { value: cur.step(mut rx, mut tx)? } } catch { err => Result.Err { error: err } }
         match p {
             Result.Err { .. } => fail .Net,
             Result.Ok { value: tls.ServerProgress.Established { session, .. } } => {
                 if tx.len() > 0u64 {
-                    try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.TlsSession.abort(move session); fail .Net } }
+                    try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.Session.abort(move session); fail .Net } }
                     tx.clear()
                 }
                 return session
@@ -345,7 +345,7 @@ priv fn nws_t_tls_hs(mut fd: std.os.Fd, mut rx: std.bytes.Bytes) -> tls.TlsSessi
     }
 }
 
-priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.TlsSession, mut raw: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { CliError } {
+priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.Session, mut raw: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { CliError } {
     let plain = std.bytes.Bytes.new()
     let tx = std.bytes.Bytes.new()
     // Read client WS request over TLS.
@@ -353,27 +353,27 @@ priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.TlsSession, mut raw: s
         let fr: Result<tls.Frame, tls.RuleBroken> = try { Result.Ok { value: tls.record_frame(raw.view_of())? } } catch { err => Result.Err { error: err } }
         let whole: bool = fr is Result.Ok { value: tls.Frame.Whole { .. } }
         if whole {
-            let op: tls.Opened = try { s.open(mut raw, mut plain, mut tx)? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
+            let op: tls.Opened = try { s.open(mut raw, mut plain, mut tx)? } catch { _ => { tls.Session.abort(move s); fail .Net } }
             if tx.len() > 0u64 {
-                try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
+                try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.Session.abort(move s); fail .Net } }
                 tx.clear()
             }
-            if op is tls.Opened.PeerClosed { tls.TlsSession.abort(move s); fail .Net }
+            if op is tls.Opened.PeerClosed { tls.Session.abort(move s); fail .Net }
         } else {
-            let n: u64 = try { std.sys.Net.recv(fd, mut raw)? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
-            if n == 0u64 { tls.TlsSession.abort(move s); fail .Net }
+            let n: u64 = try { std.sys.Net.recv(fd, mut raw)? } catch { _ => { tls.Session.abort(move s); fail .Net } }
+            if n == 0u64 { tls.Session.abort(move s); fail .Net }
         }
         let parsed: Result<Option<(str, str, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_parse_client_handshake(plain.view_of())? } } catch { err => Result.Err { error: err } }
         match parsed {
-            Result.Err { .. } => { tls.TlsSession.abort(move s); fail .Net }
+            Result.Err { .. } => { tls.Session.abort(move s); fail .Net }
             Result.Ok { value: Option.Some { value: v } } => {
                 let (_, key, consumed) = v
                 let resp: Vec<u8> = db_mesh.ws_encode_server_handshake(key)
                 let rb = std.bytes.Bytes.from_vec(resp)
                 tx.reserve(tls.sealed_len(rb.len()))
-                let sealed: Result<(), tls.TlsError> = s.seal(rb.view_of(), mut tx)
-                match sealed { Result.Ok { .. } => (), Result.Err { .. } => { tls.TlsSession.abort(move s); fail .Net } }
-                try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
+                let sealed: Result<(), tls.Error> = s.seal(rb.view_of(), mut tx)
+                match sealed { Result.Ok { .. } => (), Result.Err { .. } => { tls.Session.abort(move s); fail .Net } }
+                try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.Session.abort(move s); fail .Net } }
                 tx.clear()
                 plain.consume(consumed)
                 break ()
@@ -385,36 +385,36 @@ priv fn nws_t_tls_serve_ws(mut fd: std.os.Fd, move s: tls.TlsSession, mut raw: s
     loop {
         let dec: Result<Option<(db_mesh.WsFrame, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_decode_frame(plain.view_of(), true)? } } catch { err => Result.Err { error: err } }
         match dec {
-            Result.Err { .. } => { tls.TlsSession.abort(move s); fail .Net }
+            Result.Err { .. } => { tls.Session.abort(move s); fail .Net }
             Result.Ok { value: Option.Some { value: pair } } => {
                 let (frame, consumed) = pair
                 plain.consume(consumed)
-                if frame.opcode != db_mesh.WsOpcode.Binary { tls.TlsSession.abort(move s); fail .Net }
+                if frame.opcode != db_mesh.WsOpcode.Binary { tls.Session.abort(move s); fail .Net }
                 let pv: [u8] = frame.payload.view_of()
                 let out: Result<Vec<u8>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_frame(db_mesh.WsOpcode.Binary, pv, Option.None)? } } catch { err => Result.Err { error: err } }
-                let ob: Vec<u8> = match out { Result.Ok { value: v } => v, Result.Err { .. } => { tls.TlsSession.abort(move s); fail .Net } }
+                let ob: Vec<u8> = match out { Result.Ok { value: v } => v, Result.Err { .. } => { tls.Session.abort(move s); fail .Net } }
                 let obb = std.bytes.Bytes.from_vec(ob)
                 tx.reserve(tls.sealed_len(obb.len()))
-                let sealed: Result<(), tls.TlsError> = s.seal(obb.view_of(), mut tx)
-                match sealed { Result.Ok { .. } => (), Result.Err { .. } => { tls.TlsSession.abort(move s); fail .Net } }
-                try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
+                let sealed: Result<(), tls.Error> = s.seal(obb.view_of(), mut tx)
+                match sealed { Result.Ok { .. } => (), Result.Err { .. } => { tls.Session.abort(move s); fail .Net } }
+                try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.Session.abort(move s); fail .Net } }
                 tx.clear()
-                tls.TlsSession.abort(move s)
+                tls.Session.abort(move s)
                 return true
             }
             Result.Ok { value: Option.None } => {
                 let fr: Result<tls.Frame, tls.RuleBroken> = try { Result.Ok { value: tls.record_frame(raw.view_of())? } } catch { err => Result.Err { error: err } }
                 let whole: bool = fr is Result.Ok { value: tls.Frame.Whole { .. } }
                 if whole {
-                    let op: tls.Opened = try { s.open(mut raw, mut plain, mut tx)? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
+                    let op: tls.Opened = try { s.open(mut raw, mut plain, mut tx)? } catch { _ => { tls.Session.abort(move s); fail .Net } }
                     if tx.len() > 0u64 {
-                        try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
+                        try { std.sys.Net.send(fd, tx.view_of())? } catch { _ => { tls.Session.abort(move s); fail .Net } }
                         tx.clear()
                     }
-                    if op is tls.Opened.PeerClosed { tls.TlsSession.abort(move s); fail .Net }
+                    if op is tls.Opened.PeerClosed { tls.Session.abort(move s); fail .Net }
                 } else {
-                    let n: u64 = try { std.sys.Net.recv(fd, mut raw)? } catch { _ => { tls.TlsSession.abort(move s); fail .Net } }
-                    if n == 0u64 { tls.TlsSession.abort(move s); fail .Net }
+                    let n: u64 = try { std.sys.Net.recv(fd, mut raw)? } catch { _ => { tls.Session.abort(move s); fail .Net } }
+                    if n == 0u64 { tls.Session.abort(move s); fail .Net }
                 }
             }
         }
@@ -428,7 +428,7 @@ priv fn nws_t_tls_server(move listener: std.os.Fd) -> bool needs { std.sys.Clock
         defer std.sys.Net.close_quiet(move srv_fd)
         try { std.sys.Net.set_nonblocking(srv_fd, false)? } catch { _ => fail CliError.Net }
         let raw = std.bytes.Bytes.new()
-        let s: tls.TlsSession = nws_t_tls_hs(mut srv_fd, mut raw)?
+        let s: tls.Session = nws_t_tls_hs(mut srv_fd, mut raw)?
         let ok: bool = nws_t_tls_serve_ws(mut srv_fd, move s, mut raw)?
         Result.Ok { value: ok }
     } catch {
@@ -462,11 +462,11 @@ priv fn nws_t_tls_client(port: u16) -> bool needs { std.sys.Clock, std.sys.Dns, 
 test "nws_tls13_loopback_ws_roundtrip" {
     provide {
         std.sys.Dns.Memory,
-        std.sys.SystemClock,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
         std.sys.TlsRoots.Test,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         std.sys.DnsTable.set("example.test", ["127.0.0.1"])
         std.sys.TlsRoots.TestControl.set_der([nws_t_hexed(nws_t_ROOT)])
@@ -486,9 +486,9 @@ test "nws_tls13_loopback_ws_roundtrip" {
 
 test "nws_eof_marks_closed_immediately" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
     } {
         let (listener, port): (std.os.Fd, u16) = nws_t_listen()?
         defer std.sys.Net.close_quiet(move listener)
@@ -496,7 +496,7 @@ test "nws_eof_marks_closed_immediately" {
             db_mesh.ws_encode_client_handshake("127.0.0.1", "/ws", [0x22u8; 16])?
         } catch { _ => fail CliError.Net }
         let rb = std.bytes.Bytes.from_vec(req)
-        let client_fd: std.os.Fd = std.sys.Net.connect(0x7f000001, port, Option.None)?
+        let client_fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), Option.None)?
         let srv: NwsConn = {
             errdefer std.sys.Net.close_quiet(move client_fd)
             std.sys.Net.send(client_fd, rb.view_of())?

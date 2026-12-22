@@ -21,7 +21,7 @@ test "duit_appearance_switch_recolors_mounted_and_locked_windows" {
         assert t.w.eph.focus == dui_master_id()
         duit_warm(mut t)
         let .Some(i) = t.w.slab.shown.find(dui_master_id()) else { assert false; return }
-        assert t.w.slab.shown.style[i].border_color == .Some(dui_palette(true).focus)
+        assert t.w.slab.shown.style[i].border == .Some(dui_palette(true).focus)
     }
 }
 

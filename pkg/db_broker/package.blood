@@ -2,11 +2,12 @@
 /// Zero host capabilities, zero C FFI, zero unsafe.
 Package {
     name: "db_broker"
-    caps: []
+    // Temporary: transitive .Fs from pkg/tls via db_crypto. No std.sys.Fs used.
+    caps: [.Fs]
     test_caps: []
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
     ]
     batches: [
         Batch { name: "db_broker", include: ["pkg/db_broker/*.blood"], exclude: ["pkg/db_broker/*_tests.blood"] }

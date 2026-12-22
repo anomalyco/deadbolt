@@ -215,7 +215,7 @@ priv fn hl_sift_down(tags: [[u8; 32]], mut order: Vec<u64>, start: u64, end: u64
 priv fn hl_wipe_tags(mut tags: Vec<[u8; 32]>) {
     let i: u64 = 0u64
     while i < tags.len() {
-        let mut t: [u8; 32] = tags[i]
+        let t: [u8; 32] = tags[i]
         db_crypto.wipe_bytes(mut t)
         tags[i] = t
         i += 1u64
@@ -411,7 +411,7 @@ pub fn hl_analyze(items: [HealthItemInput], now_secs: u64, reuse_salt: [u8; 32])
 /// Return the uppercase 5-hex SHA-1 prefix and 35-hex suffix of `pw` for HIBP k-anonymity lookup.
 pub fn hl_hibp_sha1_split(pw: str) -> (str, str) {
     if pw.len() >= (1u64 << 61u64) { return ("", "") }
-    let mut digest: [u8; 20] = std.crypto.sha1(pw)
+    let digest: [u8; 20] = std.crypto.sha1(pw)
     defer db_crypto.wipe_bytes(mut digest)
     let hex: str = ""
     std.enc.push_hex_in(mut hex, digest, 20u64, std.enc.Case.Upper)

@@ -122,13 +122,13 @@ priv fn dui_finding(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, i: u64,
     if i > 0 { dui_line(p, mut v, "line") }
     let row = v.open_stack("finding", ui.Box { w: .Fill, h: .Fill })
     let _ = dui_hit(p, s, mut v, "open", title, false, move action)
-    let content = v.open_row("content", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center })
-    v.pad(ui.Insets.xy(8.0, 0.0))
+    let content = v.open_row("content", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center,
+        pad: ui.Insets.xy(8.0, 0.0) })
     v.decorative()
     dui_lbl(p, mut v, "title", title, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
     if i < s.breaches.len() {
-        let badge = v.open_col("exposed", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 0.0 })
-        v.style(ui.Style { radius: 5.0, fill_color: .Some(p.danger_bg), pad: ui.Insets.xy(8.0, 2.0) })
+        let badge = v.open_col("exposed", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 0.0,
+            style: v.style(ui.Style { radius: 5.0, bg: .Some(p.danger_bg), pad: ui.Insets.xy(8.0, 2.0) }) })
         dui_lbl(p, mut v, "issue", issue, .Hug, 18.0, 12.0, DUI_MEDIUM, .Danger)
         v.end(move badge)
     } else { dui_lbl(p, mut v, "issue", issue, .Hug, 18.0, 12.0, DUI_TEXT, .Quiet) }
@@ -139,9 +139,9 @@ priv fn dui_finding(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, i: u64,
 }
 
 priv fn dui_health_chip(p: DuiPalette, mut v: ui.View<Msg>, name: str, n: u64) {
-    let chip = v.open_col(name, ui.Box { w: .Fill, h: .Fixed(52.0), gap: 0.0 })
-    v.style(ui.Style { fill_color: .Some(p.card), radius: 8.0, pad: ui.Insets.xy(0.0, 7.0),
-        border_w: 0.75, border_color: .Some(p.edge) })
+    let chip = v.open_col(name, ui.Box { w: .Fill, h: .Fixed(52.0), gap: 0.0,
+        style: v.style(ui.Style { bg: .Some(p.card), radius: 8.0, pad: ui.Insets.xy(0.0, 7.0),
+            border_w: 0.75, border: .Some(p.edge) }) })
     dui_center(p, mut v, "count", "$n", 22.0, 15.0, DUI_SECTION, .Title)
     dui_center(p, mut v, "label", name, 16.0, 11.0, DUI_SMALL, .Quiet)
     v.end(move chip)
@@ -172,8 +172,12 @@ fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         dui_health_chip(p, mut v, "Expiring", report.expiring_count)
         v.end(move chips)
         let count = report.findings.len() + s.breaches.len()
-        let sc = dui_scroll(mut v, "findings", .Fill, 0.0)
-        v.pad(ui.Insets { bottom: 32.0, ..ui.Insets.zero() })
+        let layer = v.open_stack("findings", ui.Box { w: .Fill, h: .Fill })
+        let content = v.open_scroll("scroll", ui.Box {
+            w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { bottom: 32.0, ..ui.Insets.zero() },
+            style: v.style(ui.Style { clip_children: true, snap_children: true }),
+        })
+        let sc = DuiScroll { layer: move layer, content: move content }
         if count == 0 {
             dui_lbl(p, mut v, "empty", if report.total_items == 0 { "No items to check." } else { "No issues found." },
                 .Fill, 28.0, 13.0, DUI_BODY, .Quiet)

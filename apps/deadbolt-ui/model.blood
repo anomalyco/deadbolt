@@ -293,6 +293,7 @@ pub struct AppState {
     new_mask: ui.TextField = ui.TextField {},
     draft_revealed: bool = false,
     pending_caret: Option<ui.engine.Caret> = .None,
+    window_blurred: bool = false,
     new_url: ui.TextField,
     edit_item_id: str,
     edit_expected_seq: u64,
