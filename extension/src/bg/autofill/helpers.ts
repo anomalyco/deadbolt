@@ -129,7 +129,8 @@ export function fieldRules(raw: unknown): FieldRules {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   const text = (v: unknown) => (typeof v === "string" && v.length > 0 && v.length <= 1024 ? v : undefined)
   const length = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 && (v as number) < 1000 ? (v as number) : undefined)
-  const rules: FieldRules = { rules: text(r.rules), minLength: length(r.minLength), maxLength: length(r.maxLength), allowed: text(r.allowed) }
+  const required = Array.isArray(r.required) ? r.required.filter((set): set is string => typeof set === "string" && set.length > 0 && set.length <= 128).slice(0, 12) : []
+  const rules: FieldRules = { rules: text(r.rules), confirmRules: text(r.confirmRules), minLength: length(r.minLength), maxLength: length(r.maxLength), allowed: text(r.allowed), ...(required.length ? { required } : {}) }
   return Object.fromEntries(Object.entries(rules).filter(([, v]) => v !== undefined)) as FieldRules
 }
 

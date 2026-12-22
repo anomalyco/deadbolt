@@ -200,7 +200,13 @@ pub(super) fn parse_ref(text: &str) -> std::result::Result<LoginRef, Refusal> {
 
 fn field_rules(field: FieldRules) -> std::result::Result<SiteField, Refusal> {
     if field.rules.as_ref().is_some_and(|r| r.len() > MAX_RULES)
+        || field
+            .confirm_rules
+            .as_ref()
+            .is_some_and(|r| r.len() > MAX_RULES)
         || field.allowed.as_ref().is_some_and(|a| a.len() > MAX_RULES)
+        || field.required.len() > 12
+        || field.required.iter().any(|set| set.len() > MAX_RULES)
     {
         return Err(Refusal::bad(format!(
             "rules and allowed are at most {MAX_RULES} bytes"

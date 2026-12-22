@@ -7,8 +7,10 @@
 // one that takes forever. It's parsed instead, and only a small subset is
 // understood: characters, character classes, `.`, `\d \w \s` and their
 // opposites, the quantifiers `* + ? {n} {n,} {n,m}`, and `^` and `$` at the
-// ends, in at most 200 characters. Anything else, such as groups,
-// alternation or lookaheads, gets no generated password.
+// ends, in at most 200 characters. Leading positive lookaheads of the common
+// `(?=.*[A-Z])` form are understood too, as character sets the password must
+// use one of each of, over a body in the subset. Anything else, such as
+// groups or alternation, gets no generated password.
 
 import type { FieldRules } from "../protocol"
 import { tag, tagKey } from "./tag"
@@ -174,16 +176,73 @@ export function matches(steps: Step[], value: string): boolean {
 }
 
 /**
+ * A pattern split into its body and the character sets its leading
+ * `(?=.*X)` lookaheads require one of each of, where `X` is one character,
+ * class or escape in the subset. Null for a lookahead of any other shape.
+ * The body is what's left, anchors and all, for `parsePattern`.
+ */
+export function splitLookaheads(pattern: string): { body: string; required: string[] } | null {
+  if (pattern.length > MAX_PATTERN) return null
+  let i = pattern[0] === "^" ? 1 : 0
+  const required: string[] = []
+  while (pattern.startsWith("(?=", i)) {
+    i += 3
+    if (pattern.startsWith(".*?", i)) i += 3
+    else if (pattern.startsWith(".*", i)) i += 2
+    else return null
+    let chars: string
+    if (pattern[i] === "[") {
+      const set = parseClass(pattern, i + 1)
+      if (!set) return null
+      chars = set.chars
+      i = set.next
+    } else if (pattern[i] === "\\") {
+      const next = pattern[i + 1] ?? ""
+      const set = classEscape(next) ?? (next && SYNTAX.includes(next) ? next : null)
+      if (set === null) return null
+      chars = set
+      i += 2
+    } else if (pattern[i] >= " " && pattern[i] <= "~" && (pattern[i] === "/" || !SYNTAX.includes(pattern[i]))) {
+      chars = pattern[i]
+      i++
+    } else return null
+    if (pattern[i] !== ")" || !chars || required.length >= 12) return null
+    i++
+    if (!required.includes(chars)) required.push(chars)
+  }
+  return { body: pattern.slice(i), required }
+}
+
+/**
  * What a pattern asks of a password, when any password of those characters
  * and lengths matches it: every step takes the same characters (`\d{6}`,
- * `[A-Za-z0-9]{8,16}`, `.{8,}`). Null for one outside the subset, or one
- * that needs a mix, such as `[A-Z][a-z]+`.
+ * `[A-Za-z0-9]{8,16}`, `.{8,}`), plus a character of each set its leading
+ * lookaheads require. Null for one outside the subset, or one that needs a
+ * mix, such as `[A-Z][a-z]+`.
  */
-export function patternShape(pattern: string): { chars: string; min: number; max?: number } | null {
-  const steps = parsePattern(pattern)
+export function patternShape(pattern: string): { chars: string; min: number; max?: number; required: string[] } | null {
+  const split = splitLookaheads(pattern)
+  if (!split) return null
+  const steps = parsePattern(split.body)
   if (!steps?.length || steps.some((s) => s.chars !== steps[0].chars)) return null
   const max = steps.reduce((n, s) => n + s.max, 0)
-  return { chars: steps[0].chars, min: steps.reduce((n, s) => n + s.min, 0), max: max === Infinity ? undefined : max }
+  return { chars: steps[0].chars, min: steps.reduce((n, s) => n + s.min, 0), max: max === Infinity ? undefined : max, required: split.required }
+}
+
+/** The fewest characters that between them use one of each set in `required`, drawn from `allowed`. */
+function fewestFor(required: string[], allowed: string): number {
+  // One bit per set; a character covers the sets it is in. Sets are few
+  // (at most 12), so the shortest cover is a small dynamic program.
+  const covers = [...allowed].map((c) => required.reduce((mask, set, i) => (set.includes(c) ? mask | (1 << i) : mask), 0))
+  let best = new Array<number>(1 << required.length).fill(Infinity)
+  best[0] = 0
+  for (const cover of covers) {
+    if (!cover) continue
+    const next = [...best]
+    for (let mask = 0; mask < best.length; mask++) next[mask | cover] = Math.min(next[mask | cover], best[mask] + 1)
+    best = next
+  }
+  return best[best.length - 1]
 }
 
 /**
@@ -194,16 +253,21 @@ export function patternShape(pattern: string): { chars: string; min: number; max
 export function fieldRules(fields: Field[], role: "new-password" | "password" = "new-password"): FieldRules | null {
   const boxes = fields.filter((f) => f.role === role).map((f) => f.el)
   const rules: FieldRules = {}
+  const required: string[] = []
   let lo = 0
   let hi = Infinity
   for (const el of boxes) {
     if (el.minLength >= MAX_REPEAT || el.maxLength === 0) return null
     lo = Math.max(lo, el.minLength)
     if (el.maxLength > 0 && el.maxLength <= MAX_REPEAT) hi = Math.min(hi, el.maxLength)
+    // Both boxes' `passwordrules` go to the daemon, which merges them: a
+    // confirm box may ask for more than the first. A third distinct text
+    // has nowhere to go.
     const text = el.getAttribute("passwordrules")
-    if (text) {
-      if (text.length > MAX_RULES || (rules.rules && text !== rules.rules)) return null
-      rules.rules = text
+    if (text && text !== rules.rules && text !== rules.confirmRules) {
+      if (text.length > MAX_RULES || (rules.rules && rules.confirmRules)) return null
+      if (rules.rules) rules.confirmRules = text
+      else rules.rules = text
     }
     const pattern = el.getAttribute("pattern")
     if (pattern === null) continue
@@ -213,6 +277,18 @@ export function fieldRules(fields: Field[], role: "new-password" | "password" = 
     hi = Math.min(hi, shape.max ?? Infinity)
     rules.allowed = rules.allowed === undefined ? shape.chars : both(rules.allowed, shape.chars)
     if (!rules.allowed) return null
+    for (const set of shape.required) if (!required.includes(set)) required.push(set)
+    if (required.length > 12) return null
+  }
+  if (required.length) {
+    // A lookahead set the patterns' own characters can't supply, or more
+    // sets than the longest password has room for, can never be met.
+    const narrowed = required.map((set) => (rules.allowed === undefined ? set : both(set, rules.allowed)))
+    if (narrowed.some((set) => !set)) return null
+    const fewest = fewestFor(narrowed, rules.allowed ?? PRINTABLE)
+    if (fewest > hi) return null
+    lo = Math.max(lo, fewest)
+    rules.required = narrowed
   }
   if (lo >= MAX_REPEAT || lo > hi || hi === 0) return null
   if (lo > 0) rules.minLength = lo
@@ -228,8 +304,9 @@ export function fitsPattern(fields: Field[], value: string, role: "new-password"
       const pattern = f.el.getAttribute("pattern")
       if (value.length < f.el.minLength || (f.el.maxLength >= 0 && value.length > f.el.maxLength)) return false
       if (pattern === null) return true
-      const steps = parsePattern(pattern)
-      return !!steps && matches(steps, value)
+      const split = splitLookaheads(pattern)
+      const steps = split && parsePattern(split.body)
+      return !!split && !!steps && matches(steps, value) && split.required.every((set) => [...value].some((c) => set.includes(c)))
     })
 }
 

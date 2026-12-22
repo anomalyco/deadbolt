@@ -154,6 +154,54 @@ impl Rules {
     pub fn has_classes(&self) -> bool {
         !self.required.is_empty() || !self.allowed.is_empty()
     }
+
+    /// The rules a password must follow to satisfy both `self` and `other`:
+    /// a character of each required set of either, only characters either
+    /// allows, and the stricter length and run limits. For a form whose
+    /// new-password and confirm-password fields carry different
+    /// `passwordrules`.
+    pub fn merge(&self, other: &Self) -> Self {
+        let mut required = self.required.clone();
+        for &set in &other.required {
+            if !required.contains(&set) {
+                required.push(set);
+            }
+        }
+        let allowed = match (self.has_classes(), other.has_classes()) {
+            (true, true) => {
+                let alpha = |rules: &Self| {
+                    rules
+                        .required
+                        .iter()
+                        .fold(rules.allowed, |acc, &r| acc.union(r))
+                };
+                let both = alpha(self).intersect(alpha(other));
+                for set in &mut required {
+                    *set = set.intersect(both);
+                }
+                if both.is_empty() && required.is_empty() {
+                    // Nothing either field allows: an empty required set
+                    // is how that stays impossible, rather than reading
+                    // as no rules at all.
+                    required.push(CharSet::default());
+                }
+                both
+            }
+            (true, false) => self.allowed,
+            (false, true) => other.allowed,
+            (false, false) => CharSet::default(),
+        };
+        Self {
+            required,
+            allowed,
+            min_length: match (self.min_length, other.min_length) {
+                (Some(x), Some(y)) => Some(x.max(y)),
+                (x, y) => x.or(y),
+            },
+            max_length: smaller(self.max_length, other.max_length),
+            max_consecutive: smaller(self.max_consecutive, other.max_consecutive),
+        }
+    }
 }
 
 fn smaller(a: Option<usize>, b: Option<usize>) -> Option<usize> {
@@ -193,13 +241,15 @@ fn custom(chars: &mut std::iter::Peekable<std::str::Chars>) -> CharSet {
     CharSet::of(&set)
 }
 
-/// What a form field itself allows: its `minlength` and `maxlength`, and the
-/// characters its `pattern` takes, as the page worked them out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What a form field itself allows: its `minlength` and `maxlength`, the
+/// characters its `pattern` takes, and the character sets that pattern's
+/// lookaheads require one of each of, as the page worked them out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Field {
     pub min_length: Option<usize>,
     pub max_length: Option<usize>,
     pub allowed: Option<CharSet>,
+    pub required: Vec<CharSet>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -250,17 +300,22 @@ impl Plan {
             .into_iter()
             .flatten()
             .fold(*SITE_LENGTHS.end(), usize::min);
-        if alphabet.is_empty() || min > max || rules.required.len() > MAX_REQUIRED {
+        if alphabet.is_empty()
+            || min > max
+            || rules.required.len() + field.required.len() > MAX_REQUIRED
+        {
             return Err(Refused::Impossible);
         }
         let length = SITE_LENGTH.clamp(min, max);
         let mut required = Vec::new();
-        for set in &rules.required {
+        for set in rules.required.iter().chain(&field.required) {
             let set = set.intersect(alphabet);
             if set.is_empty() {
                 return Err(Refused::Impossible);
             }
-            required.push(set);
+            if !required.contains(&set) {
+                required.push(set);
+            }
         }
         if required.len() > length {
             return Err(Refused::Impossible);
@@ -433,6 +488,47 @@ mod tests {
         assert_eq!(rules.required, vec![CharSet::LOWER]);
         assert_eq!(rules.min_length, None);
         assert_eq!(Rules::parse(""), Rules::default());
+    }
+
+    #[test]
+    fn merged_rules_satisfy_both_fields() {
+        // The confirm field asks for an upper-case letter and a shorter
+        // password than the first field's rules alone would make.
+        let merged = Rules::parse("required: digit; allowed: lower, digit; maxlength: 32")
+            .merge(&Rules::parse("required: upper; allowed: upper, lower, digit; maxlength: 16"));
+        for _ in 0..200 {
+            let password = generate(&merged, Field::default()).unwrap();
+            assert!(password.len() <= 16, "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_digit()), "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_uppercase()), "{password}");
+            assert!(password.bytes().all(|b| b.is_ascii_alphanumeric()), "{password}");
+        }
+        // Allowed sets that don't meet leave nothing to generate from.
+        let disjoint = Rules::parse("allowed: lower").merge(&Rules::parse("allowed: digit"));
+        assert_eq!(generate(&disjoint, Field::default()), Err(Refused::Impossible));
+    }
+
+    #[test]
+    fn field_required_sets_are_used() {
+        // A pattern's lookaheads, as the page worked them out.
+        let field = Field {
+            min_length: Some(12),
+            required: vec![CharSet::DIGIT, CharSet::UPPER],
+            ..Field::default()
+        };
+        for _ in 0..200 {
+            let password = generate(&Rules::default(), field.clone()).unwrap();
+            assert!(password.len() >= 12, "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_digit()), "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_uppercase()), "{password}");
+        }
+        // A set the field's own characters can't supply is impossible.
+        let letters = Field {
+            allowed: Some(CharSet::LOWER),
+            required: vec![CharSet::DIGIT],
+            ..Field::default()
+        };
+        assert_eq!(generate(&Rules::default(), letters), Err(Refused::Impossible));
     }
 
     #[test]
