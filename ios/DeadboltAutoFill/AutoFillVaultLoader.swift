@@ -19,6 +19,7 @@ struct OpenedAutoFillVaults: Sendable {
 
 enum AutoFillVaultLoadError: Error {
     case cancelled
+    case notInteractive
     case unavailable(String)
 }
 
@@ -40,6 +41,8 @@ enum AutoFillVaultLoader {
             context = try await Biometrics.verify(reason: reason)
         } catch Biometrics.Failure.cancelled, Biometrics.Failure.interrupted {
             throw .cancelled
+        } catch Biometrics.Failure.notInteractive {
+            throw .notInteractive
         } catch {
             throw .unavailable(AutoFillModel.describe(error))
         }

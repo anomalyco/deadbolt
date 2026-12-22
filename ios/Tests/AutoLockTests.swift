@@ -109,6 +109,7 @@ final class AutoLockTests: XCTestCase {
         XCTAssertEqual(Biometrics.failure(code: .userCancel, message: nil), .cancelled)
         XCTAssertEqual(Biometrics.failure(code: .systemCancel, message: nil), .interrupted)
         XCTAssertEqual(Biometrics.failure(code: .appCancel, message: nil), .interrupted)
+        XCTAssertEqual(Biometrics.failure(code: .notInteractive, message: nil), .notInteractive)
         XCTAssertEqual(Biometrics.failure(code: .authenticationFailed, message: "No match."), .failed("No match."))
         XCTAssertEqual(Biometrics.failure(code: nil, message: nil), .failed("\(Biometrics.label) failed."))
         XCTAssertTrue(["Face ID", "Touch ID"].contains(Biometrics.label))
