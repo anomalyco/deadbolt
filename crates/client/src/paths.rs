@@ -8,6 +8,7 @@
 //! $XDG_STATE_HOME/deadbolt<suffix>/deadbolt-ui.log  the app's log
 //! $XDG_RUNTIME_DIR/deadbolt<suffix>/daemon.sock   control socket (0600, dir 0700)
 //! $XDG_RUNTIME_DIR/deadbolt<suffix>/daemon.lock   single-instance lock
+//! $XDG_RUNTIME_DIR/deadbolt<suffix>/taints.json   `deadbolt run` taints, kept across daemon restarts
 //! ```
 //!
 //! Windows:
@@ -16,6 +17,7 @@
 //! %LOCALAPPDATA%\Deadbolt\config.toml             settings (or $XDG_CONFIG_HOME\deadbolt\config.toml)
 //! %LOCALAPPDATA%\Deadbolt\state<suffix>\daemon.log  daemon log (or $XDG_STATE_HOME\deadbolt<suffix>\daemon.log)
 //! %LOCALAPPDATA%\Deadbolt\run<suffix>\daemon.lock   single-instance lock (or $XDG_RUNTIME_DIR\deadbolt<suffix>\daemon.lock)
+//! %LOCALAPPDATA%\Deadbolt\run<suffix>\taints.json   `deadbolt run` taints, kept across daemon restarts
 //! \\.\pipe\deadbolt-<sid16><suffix>               Named Pipe address (34 or 43 ASCII chars; never passed to fs ops)
 //! ```
 //!
@@ -82,6 +84,15 @@ impl Paths {
     /// triggering Windows Hello unlock prompts while locked.
     pub fn enrolled_profiles(&self) -> PathBuf {
         self.log.with_file_name("enrolled-profiles")
+    }
+
+    /// The `deadbolt run` taints the daemon keeps across its own restarts
+    /// (`crates/cli/src/daemon/taint.rs`), beside the single-instance lock
+    /// in the runtime directory the daemon secures before it serves, so a
+    /// run outlives an update's daemon restart and every store's daemon
+    /// keeps its own runs.
+    pub fn taints(&self) -> PathBuf {
+        self.lock.with_file_name("taints.json")
     }
 
     /// The paths for an environment given by `vars` instead of the process's

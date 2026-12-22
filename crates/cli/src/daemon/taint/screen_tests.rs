@@ -200,3 +200,67 @@ async fn another_protocols_request_is_refused_before_the_screen() {
     serving.await.unwrap().unwrap();
     assert!(!runs(&daemon));
 }
+
+/// A run registered before a daemon restart is still a run after it: the
+/// new daemon reads the taint back from beside its lock, refuses the
+/// run's process, and still lets that process end the run with its id.
+/// (`deadbolt update` restarts the daemon under running commands.)
+#[tokio::test]
+async fn a_run_survives_a_daemon_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = me();
+    let run = {
+        let daemon = Daemon::new(
+            test_paths(dir.path()),
+            true,
+            crate::disk::KdfParams::DEFAULT,
+        );
+        run_id(
+            ask(&daemon, SocketKind::Control, peer, Command::RunTaint)
+                .await
+                .0,
+        )
+    };
+    // The daemon restarts: a fresh one on the same paths.
+    let daemon = Daemon::new(
+        test_paths(dir.path()),
+        true,
+        crate::disk::KdfParams::DEFAULT,
+    );
+    assert!(runs(&daemon), "the restarted daemon kept the run");
+    let (result, _) = ask(&daemon, SocketKind::Control, peer, Command::VaultList).await;
+    assert_eq!(code(&result), Some(ErrorCode::Forbidden));
+    let (result, _) = ask(
+        &daemon,
+        SocketKind::Control,
+        peer,
+        Command::RunUntaint { run },
+    )
+    .await;
+    assert!(matches!(result, Ok(Reply::Done)), "{result:?}");
+    assert!(!runs(&daemon));
+}
+
+/// A taint file the daemon can't read is not an empty table: everyone is
+/// refused but `status`, and no new run registers, until a person
+/// removes the file and the daemon restarts.
+#[tokio::test]
+async fn an_unreadable_taint_file_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(test_paths(dir.path()).taints(), "not a taint table").unwrap();
+    let daemon = Daemon::new(
+        test_paths(dir.path()),
+        true,
+        crate::disk::KdfParams::DEFAULT,
+    );
+    let peer = me();
+    for command in [Command::VaultList, Command::RunTaint] {
+        let (result, _) = ask(&daemon, SocketKind::Control, peer, command).await;
+        assert_eq!(code(&result), Some(ErrorCode::Forbidden));
+    }
+    let (result, _) = ask(&daemon, SocketKind::Control, peer, Command::Status).await;
+    assert!(matches!(result, Ok(Reply::Status(_))), "{result:?}");
+    // `stop` still gets through: it is the way out, and the next daemon
+    // reads the same file, so it can't untaint anyone.
+    assert!(daemon.screen(Some(&peer), &Command::Stop).is_none());
+}

@@ -387,6 +387,9 @@ impl Daemon {
             biometric::note_reset(&paths.touch_id_reset(), false);
         }
         biometric::spawn_background_refresh();
+        // The runs a previous daemon registered, so a restart (an update)
+        // doesn't hand their processes the vault back (#497).
+        let taints = taint::TaintTable::load(&paths.taints());
         Arc::new(Daemon {
             paths,
             local_net,
@@ -422,7 +425,7 @@ impl Daemon {
             ask: ask::AskHub::default(),
             logins: browser::Logins::default(),
             callers: caller::Callers::new(),
-            taints: Mutex::default(),
+            taints: Mutex::new(taints),
             activity: Mutex::default(),
             autofill_fill_rate: Mutex::default(),
             autofill_passkey_rate: Mutex::default(),
