@@ -69,7 +69,7 @@ priv fn bt_unlock_fd_quiet(fd: std.os.Fd) needs { std.sys.Fs } {
 
 priv fn bt_lock_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
     let lock_os = std.path.OsPath.from_str(path)
-    let prev_st = bt_stat_opt(lock_os.clone())?
+    let prev_st = bt_stat_opt(lock_os)?
     if prev_st is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) { fail .Io }
     }
@@ -109,7 +109,7 @@ pub fn vo_unlock_vault(move fd: std.os.Fd) needs { std.sys.Fs } fails { CliError
 
 pub fn bt_read_file_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
     let os_path = std.path.OsPath.from_str(path)
-    let st = try { std.sys.Fs.stat_os(os_path.clone())? } catch { err => fail bt_map_io(err) }
+    let st = try { std.sys.Fs.stat_os(os_path)? } catch { err => fail bt_map_io(err) }
     if !(st.kind is std.sys.FileKind.File) { fail .Io }
     if st.len > max_bytes { fail .Corrupt }
     let fd = try { std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)? } catch { err => fail bt_map_io(err) }
@@ -136,7 +136,7 @@ pub fn bt_read_file_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sy
 priv fn bt_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
     let first: Result<std.os.Fd, std.sys.IoError> = try {
         Result.Ok {
-            value: std.sys.Fs.open_mode_os(tmp_os.clone(), std.sys.OpenHow.CreateNew, BT_MODE_FILE)?,
+            value: std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, BT_MODE_FILE)?,
         }
     } catch {
         err => Result.Err { error: err }
@@ -149,9 +149,9 @@ priv fn bt_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs }
             }
         }
     }
-    if bt_stat_opt(tmp_os.clone())? is Option.Some { value: st } {
+    if bt_stat_opt(tmp_os)? is Option.Some { value: st } {
         if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
-            bt_remove_quiet(tmp_os.clone())
+            bt_remove_quiet(tmp_os)
         } else {
             fail .Io
         }
@@ -169,7 +169,7 @@ priv fn bt_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs }
 }
 
 priv fn bt_stage_file(tmp_os: std.path.OsPath, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
-    let fd = bt_open_stage(tmp_os.clone())?
+    let fd = bt_open_stage(tmp_os)?
     errdefer bt_remove_quiet(tmp_os)
     {
         errdefer std.sys.Fs.close_quiet(move fd)
@@ -191,15 +191,15 @@ priv fn bt_stage_paths(path: str) -> (str, std.path.OsPath) {
 
 pub fn bt_write_file_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
     let path_os = std.path.OsPath.from_str(path)
-    if bt_stat_opt(path_os.clone())? is Option.Some { value: st } {
+    if bt_stat_opt(path_os)? is Option.Some { value: st } {
         if st.kind is std.sys.FileKind.Symlink { fail .Io }
         fail .Exists
     }
     let (sync_dir, tmp_os) = bt_stage_paths(path)
-    bt_stage_file(tmp_os.clone(), bytes)?
+    bt_stage_file(tmp_os, bytes)?
     {
-        errdefer bt_remove_quiet(tmp_os.clone())
-        try { std.sys.Fs.link_os(tmp_os.clone(), path_os)? } catch { err => fail bt_map_io(err) }
+        errdefer bt_remove_quiet(tmp_os)
+        try { std.sys.Fs.link_os(tmp_os, path_os)? } catch { err => fail bt_map_io(err) }
     }
     bt_remove_quiet(tmp_os)
     try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
@@ -207,13 +207,13 @@ pub fn bt_write_file_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails {
 
 pub fn bt_write_file_atomic_replace(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
     let path_os = std.path.OsPath.from_str(path)
-    if bt_stat_opt(path_os.clone())? is Option.Some { value: st } {
+    if bt_stat_opt(path_os)? is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) { fail .Io }
     }
     let (sync_dir, tmp_os) = bt_stage_paths(path)
-    bt_stage_file(tmp_os.clone(), bytes)?
+    bt_stage_file(tmp_os, bytes)?
     {
-        errdefer bt_remove_quiet(tmp_os.clone())
+        errdefer bt_remove_quiet(tmp_os)
         try { std.sys.Fs.rename_os(tmp_os, path_os)? } catch { err => fail bt_map_io(err) }
     }
     try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }

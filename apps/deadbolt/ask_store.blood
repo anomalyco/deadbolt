@@ -465,7 +465,7 @@ priv fn aks_load_or_create_ask_key(
     if vault_dir.len() == 0u64 { fail .Usage }
     let sh = vo_store_handle(vault_dir)?
     let path = hx_join_path(sh.root, AO_ASK_KEY_FILE)
-    if bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. } {
+    if bt_stat_opt(std.path.OsPath.from_str(path))? is Option.Some { .. } {
         let raw = bt_read_file_bounded(path, 32u64)?
         return (aks_key_from_bytes(move raw)?, false)
     }
@@ -474,13 +474,13 @@ priv fn aks_load_or_create_ask_key(
     let created: bool = false
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
-        if bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. } {
+        if bt_stat_opt(std.path.OsPath.from_str(path))? is Option.Some { .. } {
             let raw = bt_read_file_bounded(path, 32u64)?
             seed = aks_key_from_bytes(move raw)?
         } else {
             seed = nc_rand_32()?
             errdefer db_crypto.wipe_bytes(mut seed)
-            bt_write_file_atomic(path.clone(), seed)?
+            bt_write_file_atomic(path, seed)?
             created = true
         }
     }
@@ -608,7 +608,7 @@ priv fn aks_map_sync(err: db_sync.SyncError) -> CliError {
 
 priv fn aks_decode_item_id_opt(item_hex_opt: Option<str>) -> Option<[u8; 16]> fails { CliError } {
     if item_hex_opt is Option.Some { value: hex } {
-        Option.Some { value: hx_decode_16(hx_trim_line(hex.clone()))? }
+        Option.Some { value: hx_decode_16(hx_trim_line(hex))? }
     } else {
         Option.None
     }

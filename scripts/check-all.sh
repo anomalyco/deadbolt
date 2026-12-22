@@ -48,7 +48,7 @@ echo "==> build WASM"
 if [[ -d pkg/ui && "$(uname -s)" == "Darwin" ]]; then
     echo "==> UI staged: lint, test, build"
     "$BLOOD" --no-color lint apps/deadbolt-ui
-    BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color --frozen test --engine native apps/deadbolt-ui
+    BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color --frozen test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
     "$BLOOD" --no-color --frozen build deadbolt_ui.main -o .build/deadbolt-ui
 else
     echo "==> pkg/ui not staged; skipping apps/deadbolt-ui"

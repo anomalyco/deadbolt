@@ -192,7 +192,7 @@ pub fn vr_load(reg_path: str) -> VrRegistry needs { std.sys.Fs } fails { CliErro
 priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
     if dir.len() == 0u64 || dir == "/" || dir == "." { return () }
     try {
-        std.sys.Fs.create_dir_mode(dir.clone(), 448u32)?
+        std.sys.Fs.create_dir_mode(dir, 448u32)?
     } catch {
         err => if err.kind is std.sys.IoKind.Exists {
             let st = try { std.sys.Fs.stat(dir)? } catch { e => fail bt_map_io(e) }
@@ -201,7 +201,7 @@ priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
             let parent = hx_parent_dir(dir)
             if parent.len() == 0u64 || parent == dir { fail bt_map_io(err) }
             vr_ensure_dir(parent)?
-            try { std.sys.Fs.create_dir_mode(dir.clone(), 448u32)? } catch {
+            try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
                 e2 => if e2.kind is std.sys.IoKind.Exists {
                     let st = try { std.sys.Fs.stat(dir)? } catch { e3 => fail bt_map_io(e3) }
                     if !(st.kind is std.sys.FileKind.Dir) { fail .Io }

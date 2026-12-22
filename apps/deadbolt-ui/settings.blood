@@ -72,7 +72,7 @@ fn dui_select(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, text: str, picker
     let st = v.style(ui.Style {
         font: ui.Font.sized(13.0, DUI_BODY),
         bg: .Some(p.detail), color: .Some(p.text), radius: 6.0,
-        border_w: 0.75, border: .Some(if s.hover == id || s.picker == picker { p.focus } else { p.rim }),
+        border_w: 0.75, border: .Some(if s.picker == picker { p.focus } else { p.rim }), hover_border: .Some(p.focus),
         focus_for: id, pad: ui.Insets { left: 10.0, top: 4.0, right: 28.0, bottom: 4.0 },
     })
     v.button_box("trigger", text, .Fill, .Fill, st, .SetPicker { picker })

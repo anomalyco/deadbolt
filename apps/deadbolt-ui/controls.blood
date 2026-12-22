@@ -23,8 +23,7 @@ fn dui_preferred_width(mut v: ui.View<Msg>, width: f32) {
 }
 
 fn dui_line(p: DuiPalette, mut v: ui.View<Msg>, key: str) {
-    let line = v.open_col(key, ui.Box { w: .Fill, h: .Fixed(1.0), gap: 0.0, style: v.style(ui.Style { bg: .Some(p.hairline) }) })
-    v.end(move line)
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed(1.0), gap: 0.0, style: v.style(ui.Style { bg: .Some(p.hairline) }) })
 }
 
 linear struct DuiScroll { layer: ui.Group, content: ui.Group }
@@ -112,27 +111,33 @@ enum DuiButton { Primary, Inactive, Secondary, Raised, Danger, Quiet, Selected }
 fn dui_btn(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing,
     h: f32, kind: DuiButton, move msg: Msg) {
     let face = if kind is .Quiet { DUI_BODY } else { DUI_MEDIUM }
+    let _ = s
     let id = v.scope_id().child(key)
-    let hot = s.hover == id
     let outline = kind is .Secondary | .Raised
     let bg = match kind {
         .Primary => p.primary
         .Inactive => p.disabled
         .Danger => p.danger_bg
         .Selected => p.selected
-        .Raised | .Secondary => if hot { p.selected } else { p.detail }
-        .Quiet => if hot { p.hover } else { ui.Color.clear() }
+        .Raised | .Secondary => p.detail
+        .Quiet => ui.Color.clear()
+    }
+    let hover_bg: Option<ui.Color> = match kind {
+        .Raised | .Secondary => .Some(p.selected)
+        .Quiet => .Some(p.hover)
+        _ => .None
     }
     let fg = match kind {
         .Primary => p.primary_ink
         .Inactive => p.disabled_ink
         .Danger => p.danger
-        .Quiet => if hot { p.text } else { p.quiet }
+        .Quiet => p.quiet
         _ => p.text
     }
+    let hover_color: Option<ui.Color> = if kind is .Quiet { .Some(p.text) } else { .None }
     let st = v.style(ui.Style {
         font: ui.Font.aligned(13.0, face, .Center),
-        bg: .Some(bg), color: .Some(fg), radius: 7.0, focus_for: id,
+        bg: .Some(bg), hover_bg, color: .Some(fg), hover_color, radius: 7.0, focus_for: id,
         border_w: if outline { 0.75 } else { 0.0 }, border: .Some(p.rim),
         pad: ui.Insets.xy(5.0, (h - 16.0) * 0.5),
     })

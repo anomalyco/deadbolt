@@ -9,7 +9,7 @@ fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str,
     let action = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(56.0) })
     let id = v.scope_id().child("open")
     let st = v.style(ui.Style {
-        bg: .Some(if s.hover == id { p.selected } else { p.card }),
+        bg: .Some(p.card), hover_bg: .Some(p.selected),
         border_w: 1.0, radius: 8.0, border: .Some(p.selected), focus_for: id,
         shadow_alpha: 0.18, shadow_blur: 4.0, shadow_dy: 2.0,
     })
@@ -224,10 +224,11 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         let row = v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed(32.0), gap: 0.0 })
         let cur = i == s.active_vault
         let id = v.scope_id().child("vault")
-        let bg = if cur || s.hover == id { p.selected } else { ui.Color.clear() }
+        let bg = if cur { p.selected } else { ui.Color.clear() }
+        let hover_bg: Option<ui.Color> = if cur { .None } else { .Some(p.selected) }
         let st = v.style(ui.Style {
             font: ui.Font.sized(13.0, DUI_BODY),
-            bg: .Some(bg), color: .Some(dui_ink(p, .Text)),
+            bg: .Some(bg), hover_bg, color: .Some(dui_ink(p, .Text)),
             radius: 6.0, pad: ui.Insets.xy(10.0, 6.0), focus_for: id,
         })
         v.button_box("vault", s.vaults[i].name, .Fill, .Fill, st, .PickVault { idx: i })

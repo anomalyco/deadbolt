@@ -227,9 +227,9 @@ pub fn la_pair_join_once(
     } else { Option.None }
     let trimmed: str = aks_trim_ws(code)
     if trimmed.starts_with("dbpair1:") {
-        po_pair_join_with_pw(clean_dir.clone(), trimmed, relay_url, hx_str_to_vec(password), true, 60_000u64)?
+        po_pair_join_with_pw(clean_dir, trimmed, relay_url, hx_str_to_vec(password), true, 60_000u64)?
     } else {
-        pc_join_code_with_pw(clean_dir.clone(), trimmed, relay_url, hx_str_to_vec(password), true, 60_000u64)?
+        pc_join_code_with_pw(clean_dir, trimmed, relay_url, hx_str_to_vec(password), true, 60_000u64)?
     }
     if reg_path_opt is Option.Some { value: rp } {
         vr_add(rp, name, clean_dir)?

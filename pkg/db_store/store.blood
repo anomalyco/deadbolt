@@ -189,13 +189,13 @@ priv fn str_ensure_dir(path: str) -> bool needs { std.sys.Fs } fails { StoreErro
 
 priv fn str_open_regular(path: str, how: std.sys.OpenHow, mode: u32, must_exist: bool, max_bytes: Option<u64>) -> std.os.Fd needs { std.sys.Fs } fails { StoreError } {
     let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
-    let pre: Option<std.sys.Stat> = str_stat_opt(os_path.clone())?
+    let pre: Option<std.sys.Stat> = str_stat_opt(os_path)?
     if pre is Option.None && must_exist { fail StoreError.NotFound }
     if pre is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
         if max_bytes is Option.Some { value: lim } && st.len > lim { fail StoreError.Corrupt }
     }
-    let fd: std.os.Fd = try { std.sys.Fs.open_mode_os(os_path.clone(), how, mode)? } catch { err => fail str_map_io(err) }
+    let fd: std.os.Fd = try { std.sys.Fs.open_mode_os(os_path, how, mode)? } catch { err => fail str_map_io(err) }
     {
         errdefer std.sys.Fs.close_quiet(move fd)
         let ref_st: std.sys.Stat = match pre {
@@ -241,7 +241,7 @@ priv fn str_read_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.F
 priv fn str_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { StoreError } {
     let first: Result<std.os.Fd, std.sys.IoError> = try {
         Result.Ok {
-            value: std.sys.Fs.open_mode_os(tmp_os.clone(), std.sys.OpenHow.CreateNew, STR_MODE_FILE)?,
+            value: std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, STR_MODE_FILE)?,
         }
     } catch {
         err => Result.Err { error: err }
@@ -254,9 +254,9 @@ priv fn str_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs 
             }
         }
     }
-    if str_stat_opt(tmp_os.clone())? is Option.Some { value: st } {
+    if str_stat_opt(tmp_os)? is Option.Some { value: st } {
         if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
-            str_remove_quiet(tmp_os.clone())
+            str_remove_quiet(tmp_os)
         } else {
             fail StoreError.Io
         }
@@ -278,7 +278,7 @@ priv fn str_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs 
 /// removing the staging link, and calling `sync_dir_os` on the parent directory.
 priv fn str_write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { StoreError } {
     let path_os: std.path.OsPath = std.path.OsPath.from_str(path)
-    if str_stat_opt(path_os.clone())? is Option.Some { value: st } {
+    if str_stat_opt(path_os)? is Option.Some { value: st } {
         if st.kind is std.sys.FileKind.Symlink { fail StoreError.Io }
         fail StoreError.AlreadyExists
     }
@@ -289,8 +289,8 @@ priv fn str_write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Store
     let tmp_str: str = if dir.len() == 0u64 { tmp_name } else { sp_join_rel(dir, tmp_name) }
     let tmp_os: std.path.OsPath = std.path.OsPath.from_str(tmp_str)
 
-    let fd: std.os.Fd = str_open_stage(tmp_os.clone())?
-    errdefer str_remove_quiet(tmp_os.clone())
+    let fd: std.os.Fd = str_open_stage(tmp_os)?
+    errdefer str_remove_quiet(tmp_os)
     {
         errdefer std.sys.Fs.close_quiet(move fd)
         try {
@@ -301,7 +301,7 @@ priv fn str_write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Store
         }
     }
     str_close(move fd)?
-    try { std.sys.Fs.link_os(tmp_os.clone(), path_os)? } catch { err => fail str_map_io(err) }
+    try { std.sys.Fs.link_os(tmp_os, path_os)? } catch { err => fail str_map_io(err) }
     str_remove_quiet(tmp_os)
     str_sync_dir(sync_dir)?
 }
@@ -464,7 +464,7 @@ pub fn store_delete_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool 
     let shard_dir: str = str_parent(path)
     if !str_dir_exists(shard_dir)? { return false }
     let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
-    let Option.Some { value: st } = str_stat_opt(os_path.clone())? else { return false }
+    let Option.Some { value: st } = str_stat_opt(os_path)? else { return false }
     if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
     try { std.sys.Fs.remove_os(os_path)? } catch {
         err => if err.kind is std.sys.IoKind.NotFound { return false } else { fail str_map_io(err) }

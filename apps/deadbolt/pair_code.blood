@@ -456,7 +456,7 @@ pub fn pc_host_code(
     let entropy: [u8; 5] = [rv[0], rv[1], rv[2], rv[3], rv[4]]
     defer db_crypto.wipe_bytes(mut entropy)
     let room_tag = pc_random_tag()?
-    let code = pc_format_code(room_tag.clone(), entropy)?
+    let code = pc_format_code(room_tag, entropy)?
     let room_id = pc_room_id(room_tag)?
     let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
     defer vo_wipe_unlocked(mut u)
@@ -552,10 +552,10 @@ pub fn pc_join_code_with_pw(
     let ed_pk = db_crypto.ed25519_public(ed_seed)
     let kem_pk = db_crypto.x25519_public(kem_sk)
     let noise_pk = db_crypto.x25519_public(noise_sk)
-    let room_id = pc_room_id(tag.clone())?
+    let room_id = pc_room_id(tag)?
     let canonical: str = tag.clone()
     canonical.push_byte(46u8)
-    canonical.push(phrase.clone())
+    canonical.push(phrase)
     let code_buf = std.bytes.Bytes.with_capacity(canonical.len())
     defer code_buf.zeroize()
     code_buf.push_str(canonical)

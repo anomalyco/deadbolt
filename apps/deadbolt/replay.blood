@@ -407,7 +407,7 @@ priv fn rp_replay_internal(
     }
     if head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64 {
         try {
-            db_vault.log_index_seed(mut log_idx, head.author_tips.clone(), head.baseline_tips.clone())?
+            db_vault.log_index_seed(mut log_idx, head.author_tips, head.baseline_tips)?
         } catch {
             _ => fail .Corrupt
         }

@@ -24,7 +24,7 @@ priv fn ao_select_approver(
     dev_hex_opt: Option<str>,
 ) -> ao_Approver fails { CliError } {
     if dev_hex_opt is Option.Some { value: hex } {
-        let want = hx_decode_32(hx_trim_line(hex.clone()))?
+        let want = hx_decode_32(hx_trim_line(hex))?
         let i: u64 = 0u64
         while i < members.len() {
             let m = members[i]

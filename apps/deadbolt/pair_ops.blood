@@ -250,7 +250,7 @@ priv fn po_join_apply_bundle(
 ) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let boot_path = vo_bootstrap_path(sh.root)
-    if bt_stat_opt(std.path.OsPath.from_str(boot_path.clone()))? is Option.Some { .. } { fail .Exists }
+    if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
     let bundle = po_decode_bundle(bundle_bytes)?; defer po_wipe_bundle(mut bundle)
     let n: u64 = bundle.chain.len()
     if n < 2u64 || n > VO_BOOTSTRAP_MAX_EPOCHS || bundle.hist_keys.len() + 1u64 != n { fail .Corrupt }
@@ -338,7 +338,7 @@ priv fn po_join_apply_bundle(
         err => if err == db_store.StoreError.AlreadyExists { true } else { fail hx_map_store_err(err) }
     }
     if head_exists {
-        if bt_stat_opt(std.path.OsPath.from_str(boot_path.clone()))? is Option.Some { .. } { fail .Exists }
+        if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
         let want_hb = try { db_store.head_encode(head)? } catch { err => fail hx_map_store_err(err) }
         let got_hb = bt_read_file_bounded(db_store.head_path(init_sh.root, 0u64), db_store.HEAD_MAX_BYTES)?
         if got_hb.len() != want_hb.len() || !db_crypto.ct_eq(got_hb.view_of(), want_hb.view_of()) { fail .Exists }

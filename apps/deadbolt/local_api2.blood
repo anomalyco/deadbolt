@@ -276,12 +276,12 @@ pub fn la_create_vault(
     let clean_dir: str = hx_trim_dir(vault_dir)
     if !vr_valid_name(name) || !vr_valid_path(clean_dir) { fail .Usage }
     let reg_path: str = vr_default_path()?
-    let existing = vr_load(reg_path.clone())?
+    let existing = vr_load(reg_path)?
     for i in 0u64..existing.entries.len() {
         if existing.entries[i].name == name { fail .Exists }
     }
     if existing.entries.len() >= VR_MAX_VAULTS { fail .Usage }
-    let res = vo_init_headless(clean_dir.clone(), hx_str_to_vec(password))?
+    let res = vo_init_headless(clean_dir, hx_str_to_vec(password))?
     vr_add(reg_path, name, clean_dir)?
     res
 }
@@ -562,7 +562,7 @@ pub fn la_recover_vault(
     if vault_dir.len() == 0u64 || words_str.len() == 0u64 || password.len() == 0u64 { fail .Usage }
     let clean_dir: str = hx_trim_dir(vault_dir)
     if !vr_valid_path(clean_dir) { fail .Usage }
-    let res = rc_recover_headless(clean_dir.clone(), words_str, hx_str_to_vec(password))?
+    let res = rc_recover_headless(clean_dir, words_str, hx_str_to_vec(password))?
     if name.len() > 0u64 && vr_valid_name(name) {
         if (try { vr_default_path()? }) is Result.Ok { value: reg_path } {
             let _ = try { vr_add(reg_path, name, clean_dir)? }

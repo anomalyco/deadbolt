@@ -123,7 +123,7 @@ priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
 pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if std.sys.Env.var("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
         let p: str = aks_trim_ws(env_p)
-        if p.starts_with("/") && enc_is_file(p) && enc_verify_pin(p.clone()) { return Option.Some { value: p } }
+        if p.starts_with("/") && enc_is_file(p) && enc_verify_pin(p) { return Option.Some { value: p } }
         return Option.None
     }
     let self_res: Result<str, std.sys.IoError> = try {
@@ -141,10 +141,10 @@ pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
             let parent: str = hx_parent_dir(dir)
             if parent.starts_with("/") && parent.len() > 0u64 {
                 let helpers: str = hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
-                if enc_is_file(helpers) && enc_verify_pin(helpers.clone()) { return Option.Some { value: helpers } }
+                if enc_is_file(helpers) && enc_verify_pin(helpers) { return Option.Some { value: helpers } }
             }
             let sibling: str = hx_join_path(dir, "deadbolt-enclave")
-            if enc_is_file(sibling) && enc_verify_pin(sibling.clone()) { return Option.Some { value: sibling } }
+            if enc_is_file(sibling) && enc_verify_pin(sibling) { return Option.Some { value: sibling } }
         }
     }
     Option.None

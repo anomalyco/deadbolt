@@ -1,7 +1,7 @@
 /// Pure-Blood Base32 (RFC 4648), HOTP (RFC 4226), TOTP (RFC 6238), and
 /// `otpauth://totp/` URI parsing (prefix `totp_`).
 /// Zero host capabilities, zero C FFI, zero unsafe.
-/// Reuses `std.crypto.sha1` and `tls.hmac_into` (SHA-256) and wipes all HMAC
+/// Reuses `std.crypto.sha1` and `std.crypto.hmac_sha256_into` and wipes all HMAC
 /// key pads, intermediate digests, and scratch buffers on exit.
 namespace db_crypto;
 
@@ -199,7 +199,7 @@ pub fn totp_hotp(secret: [u8], counter: u64, algo: TotpAlgo, digits: u8) -> u32 
         TotpAlgo.Sha256 => {
             let mac: [u8; 32] = [0u8; 32]
             defer wipe_bytes(mut mac)
-            tls.hmac_into(tls.HashAlg.Sha256, secret, msg[0..8], mut mac)
+            std.crypto.hmac_sha256_into(secret, msg[0..8], mut mac)
             totp_truncate(mac)
         }
     }

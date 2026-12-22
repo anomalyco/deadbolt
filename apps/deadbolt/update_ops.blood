@@ -258,7 +258,7 @@ pub fn up_verify_artifact(bytes: [u8], manifest: UpManifest, pinned_ed_pk: Optio
 priv fn up_open_stage_exec(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
     let first: Result<std.os.Fd, std.sys.IoError> = try {
         Result.Ok {
-            value: std.sys.Fs.open_mode_os(tmp_os.clone(), std.sys.OpenHow.CreateNew, UP_MODE_EXEC)?,
+            value: std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, UP_MODE_EXEC)?,
         }
     } catch {
         err => Result.Err { error: err }
@@ -267,9 +267,9 @@ priv fn up_open_stage_exec(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys
         Result.Ok { value: fd } => return move fd,
         Result.Err { error } => if !(error.kind is std.sys.IoKind.Exists) { fail bt_map_io(error) },
     }
-    if bt_stat_opt(tmp_os.clone())? is Option.Some { value: st } {
+    if bt_stat_opt(tmp_os)? is Option.Some { value: st } {
         if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
-            bt_remove_quiet(tmp_os.clone())
+            bt_remove_quiet(tmp_os)
         } else {
             fail .Io
         }
@@ -294,7 +294,7 @@ pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fai
     let base: str = hx_basename(target_path)
     if base.len() == 0u64 || base == "." || base == ".." { fail .Usage }
     let target_os = std.path.OsPath.from_str(target_path)
-    if bt_stat_opt(target_os.clone())? is Option.Some { value: st } {
+    if bt_stat_opt(target_os)? is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) { fail .Io }
     }
     let dir: str = hx_parent_dir(target_path)
@@ -303,8 +303,8 @@ pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fai
     let tmp_name: str = ".$base.$pid.$nonce.new"
     let tmp_str: str = if dir.len() == 0u64 { tmp_name } else { hx_join_path(dir, tmp_name) }
     let tmp_os = std.path.OsPath.from_str(tmp_str)
-    let fd = up_open_stage_exec(tmp_os.clone())?
-    errdefer bt_remove_quiet(tmp_os.clone())
+    let fd = up_open_stage_exec(tmp_os)?
+    errdefer bt_remove_quiet(tmp_os)
     {
         errdefer std.sys.Fs.close_quiet(move fd)
         try {

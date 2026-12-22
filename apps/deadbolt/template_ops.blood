@@ -212,7 +212,7 @@ pub fn to_list(vault_dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } 
     let sess = LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: std.bytes.Bytes.new() }
     defer la_wipe(mut sess)
     let path: str = to_templates_path(sh)
-    let has_file: bool = bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. }
+    let has_file: bool = bt_stat_opt(std.path.OsPath.from_str(path))? is Option.Some { .. }
     let all: Vec<db_vault.Template> = if has_file {
         let custom = to_load_custom(sess.unlocked, path)?
         let merged = db_vault.tpl_builtins()

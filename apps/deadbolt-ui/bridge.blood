@@ -493,7 +493,7 @@ fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs, std
     if set.conflicts.len() == 0u64 {
         // Concurrent edits touched disjoint fields: consolidate merged detail under the lock.
         let merged: Result<str, str> = try {
-            deadbolt.la_resolve_item(sess, id_hex.clone(), set.seq, [], .None)?
+            deadbolt.la_resolve_item(sess, id_hex, set.seq, [], .None)?
             .Ok(id_hex.clone())
         } catch { e => .Err(deadbolt.la_err_text(e)) }
         s.conflict_item_id = ""
@@ -545,7 +545,7 @@ fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.Random
         }
     }
     let res: Result<str, deadbolt.CliError> = try {
-        deadbolt.la_resolve_item(sess, id_hex.clone(), expected, picks.view_of(), notes_pick)?
+        deadbolt.la_resolve_item(sess, id_hex, expected, picks.view_of(), notes_pick)?
         .Ok(id_hex.clone())
     } catch { e => .Err(e) }
     match move res {
@@ -573,10 +573,7 @@ pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.F
     if s.pending_ops.len() == 0u64 { return dirty }
     let ops: Vec<PendingOp> = move s.pending_ops
     s.pending_ops = []
-    ops.reverse()
-    loop {
-        if ops.len() == 0u64 { break }
-        let op = try { ops.pop()? } catch { std.NotFound {} => { break } }
+    for op in move ops {
         let was_locked = s.locked
         dui_exec_op(mut s, move op)
         if !was_locked && s.locked { break }

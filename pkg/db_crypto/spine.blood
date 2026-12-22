@@ -91,16 +91,12 @@ pub fn sha512(data: [u8]) -> [u8; 64] {
 
 /// Computes RFC 2104 HMAC-SHA-256 of `data` under `key`.
 pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
-    let out: [u8; 32] = [0; 32]
-    tls.hmac_into(tls.HashAlg.Sha256, key, data, mut out)
-    out
+    std.crypto.hmac_sha256(key, data)
 }
 
 /// Computes RFC 5869 §2.2 HKDF-Extract with SHA-256.
 pub fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] {
-    let prk: [u8; 32] = [0; 32]
-    tls.hkdf_extract(tls.HashAlg.Sha256, salt, ikm, mut prk)
-    prk
+    std.crypto.hkdf_sha256_extract(salt, ikm)
 }
 
 /// Computes RFC 5869 §2.3 HKDF-Expand with SHA-256.
@@ -115,7 +111,9 @@ pub fn hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fa
     let out = std.bytes.Bytes.zeroed(out_len)
     {
         let dst: [u8] = out.slice_mut(0, out_len)
-        tls.hkdf_expand(tls.HashAlg.Sha256, prk[0..32], info, mut dst)
+        try { std.crypto.hkdf_sha256_expand_into(prk[0..32], info, mut dst)? } catch {
+            _ => fail .OutputTooLong
+        }
     }
     out.into_vec()
 }

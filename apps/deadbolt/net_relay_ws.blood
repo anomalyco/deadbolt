@@ -564,7 +564,7 @@ priv fn nrw_connect_relay(relay_addr: str, timeout_ms: u64) -> NwsConn
     fails { CliError } {
     let ra = nrw_parse_relay_addr(relay_addr)?
     let conn_ms = if timeout_ms == 0u64 { NC_DEFAULT_SYNC_TIMEOUT_MS } else { timeout_ms }
-    nws_connect_ws(ra.host.clone(), ra.port, ra.path.clone(), ra.use_tls, conn_ms)?
+    nws_connect_ws(ra.host, ra.port, ra.path, ra.use_tls, conn_ms)?
 }
 
 /// Syncs an already-unlocked vault with a peer through a WebSocket relay; returns `(sent, recv, merged)`.

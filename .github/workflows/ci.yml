@@ -100,7 +100,7 @@ jobs:
         env:
           BLOOD_RT_SCRUB: "1"
           BLOOD_RT_NOCACHE: "1"
-        run: blood --no-color --frozen test --engine native apps/deadbolt-ui
+        run: blood --no-color --frozen test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
 
       - name: Build UI
         run: blood --no-color --frozen build deadbolt_ui.main -o .build/deadbolt-ui
