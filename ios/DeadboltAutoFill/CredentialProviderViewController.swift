@@ -8,6 +8,19 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var hosted: UIViewController?
     private var requestToken: UInt64 = 0
     private var completedToken: UInt64 = 0
+    private var isVisible = false
+    private var pendingUnlock: (token: UInt64, run: @MainActor () -> Void)?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isVisible = true
+        runPendingUnlockIfVisible()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        isVisible = false
+    }
 
     // MARK: - Lists
 
@@ -45,6 +58,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             }
         )
         present(TextInsertView(model: model))
+        scheduleUnlock(token: token) { Task { await model.unlock() } }
     }
 
     // MARK: - QuickType picks
@@ -125,6 +139,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 }
             )
             self.present(SavePasswordView(model: model))
+            self.scheduleUnlock(token: token) { Task { await model.unlock() } }
         }
     }
 
@@ -179,6 +194,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// Starts a fresh request, allowing a reused view controller to complete
     /// subsequent requests while dropping stale callbacks from earlier ones.
     private func beginRequest() -> UInt64 {
+        pendingUnlock = nil
         requestToken &+= 1
         if requestToken == 0 { requestToken = 1 }
         return requestToken
@@ -187,6 +203,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func show(_ request: AutoFillRequest, token: UInt64) {
         let model = AutoFillModel(request: request) { [weak self] result in self?.finish(result, token: token) }
         present(AutoFillPickerView(model: model))
+        scheduleUnlock(token: token) { Task { await model.unlock() } }
+    }
+
+    /// Defers Face ID until the sheet is actually on screen (`viewDidAppear`):
+    /// iOS invokes the `prepare...` callbacks before presenting the extension,
+    /// and `LAContext.evaluatePolicy` fails with `.notInteractive` ("User
+    /// interaction is required.") if called before presentation finishes.
+    private func scheduleUnlock(token: UInt64, _ run: @escaping @MainActor () -> Void) {
+        pendingUnlock = (token, run)
+        runPendingUnlockIfVisible()
+    }
+
+    private func runPendingUnlockIfVisible() {
+        guard isVisible, let pending = pendingUnlock else { return }
+        pendingUnlock = nil
+        guard isCurrentRequest(pending.token) else { return }
+        pending.run()
     }
 
     private func present<Content: View>(_ rootView: Content) {
@@ -239,6 +272,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     private func completeOnce(token: UInt64, _ action: (ASCredentialProviderExtensionContext) -> Void) {
         guard isCurrentRequest(token) else { return }
+        pendingUnlock = nil
         completedToken = token
         action(extensionContext)
     }

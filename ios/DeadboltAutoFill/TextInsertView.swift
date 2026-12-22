@@ -70,6 +70,8 @@ final class TextInsertModel {
         } catch AutoFillVaultLoadError.cancelled {
             phase = .locked
             finishCancelled(.userCanceled)
+        } catch AutoFillVaultLoadError.notInteractive {
+            phase = .locked
         } catch AutoFillVaultLoadError.unavailable(let message) {
             clearSensitiveState()
             phase = .unavailable(message)
@@ -190,7 +192,6 @@ struct TextInsertView: View {
                 TextInsertFieldsView(model: model, entry: entry)
             }
         }
-        .task { await model.unlock() }
     }
 
     private var locked: some View {

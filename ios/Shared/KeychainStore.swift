@@ -442,6 +442,8 @@ enum Biometrics {
         case cancelled
         /// iOS or the app cancelled it (a call, the app leaving): not a choice.
         case interrupted
+        /// LocalAuthentication refused UI because the extension isn't on screen yet.
+        case notInteractive
         case failed(String)
 
         var description: String {
@@ -449,6 +451,7 @@ enum Biometrics {
             case .unavailable(let message), .failed(let message): message
             case .cancelled: "Cancelled."
             case .interrupted: "Interrupted."
+            case .notInteractive: "User interaction is required."
             }
         }
 
@@ -476,6 +479,7 @@ enum Biometrics {
         switch code {
         case .userCancel: .cancelled
         case .appCancel, .systemCancel: .interrupted
+        case .notInteractive: .notInteractive
         default: .failed(message ?? "\(label) failed.")
         }
     }
