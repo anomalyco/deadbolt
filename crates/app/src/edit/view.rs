@@ -152,7 +152,7 @@ fn type_row(s: &App, k: &Kit, f: &Form, layer: &mut Vec<El>) -> El {
         .expanded(open)
         .disabled(f.saving)
         .help("Change the type")
-        .shortcut("⌘T")
+        .shortcut(crate::view::keycap::shortcut("⌘T"))
         .on_press(|s: &mut App| s.toggle_types())
         .build(k)
         .key("type")
@@ -611,7 +611,7 @@ fn foot(k: &Kit, f: &Form) -> El {
                 .control_size(ControlSize::Regular)
                 .disabled(f.saving)
                 .help("Save")
-                .shortcut("⌘S")
+                .shortcut(crate::view::keycap::shortcut("⌘S"))
                 .on_press(|s: &mut App| s.save())
                 .build(k)
                 .key("save"),
@@ -625,7 +625,7 @@ fn favorite_button(favorite: bool) -> IconButton {
         .variant(IconButtonVariant::GhostMuted)
         .label(label)
         .help(label)
-        .shortcut("⌘D")
+        .shortcut(crate::view::keycap::shortcut("⌘D"))
 }
 
 /// Edit and Delete beside the item's title (a passkey has only Delete).
@@ -644,7 +644,7 @@ pub fn item_actions(s: &App, k: &Kit) -> El {
                 .variant(IconButtonVariant::GhostMuted)
                 .label("Delete")
                 .help("Delete")
-                .shortcut("⌘⌫")
+                .shortcut(crate::view::keycap::shortcut("⌘⌫"))
                 .on_press(|s: &mut App| s.ask_delete())
                 .build(k)
                 .key("delete")
@@ -661,7 +661,7 @@ pub fn item_actions(s: &App, k: &Kit) -> El {
             .control_size(ControlSize::Regular)
             .disabled(!ready)
             .help("Edit")
-            .shortcut("⌘E")
+            .shortcut(crate::view::keycap::shortcut("⌘E"))
             .on_press(|s: &mut App| s.edit_selected())
             .build(k)
             .key("edit"),
@@ -741,7 +741,7 @@ pub fn toolbar_new(s: &App, k: &Kit) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label("New item")
         .help("New item")
-        .shortcut("⌘N")
+        .shortcut(crate::view::keycap::shortcut("⌘N"))
         .disabled(!s.loaded || s.editing())
         .on_press(|s: &mut App| s.new_item())
         .build(k)

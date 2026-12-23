@@ -286,9 +286,14 @@ impl Rig {
     }
 }
 
+/// ⌘ as each platform reports it: with Super on macOS, and elsewhere with
+/// Ctrl, which is the command key there.
 pub(super) fn cmd() -> Mods {
+    let mac = cfg!(target_os = "macos");
     Mods {
         cmd: true,
+        logo: mac,
+        ctrl: !mac,
         ..Mods::default()
     }
 }

@@ -74,9 +74,75 @@ fn cap(k: &Kit, key: &str) -> El {
         .a11y_hidden()
 }
 
+/// A Mac modifier as Rune names it on Windows and Linux. Other keys (⌫, ⏎,
+/// arrows) are on PC keyboards too, and read the same.
+fn word(glyph: &str) -> Option<&'static str> {
+    Some(match glyph {
+        "⌘" | "⌃" => "Ctrl",
+        "⌥" => "Alt",
+        "⇧" => "Shift",
+        _ => return None,
+    })
+}
+
+/// A chord written with Mac glyphs (`["⇧", "⌘", "⌫"]`) as `mac` or another
+/// platform reads it: elsewhere in words, modifiers in Rune's Ctrl, Alt,
+/// Shift order, and ⌃ with ⌘ one Ctrl, since that's the key both are there.
+fn caps_on<S: AsRef<str>>(keys: &[S], mac: bool) -> Vec<String> {
+    let mut keys: Vec<&str> = keys.iter().map(AsRef::as_ref).collect();
+    if !mac {
+        let rank = |k: &&str| match *k {
+            "⌘" | "⌃" => 0,
+            "⌥" => 1,
+            "⇧" => 2,
+            _ => 3,
+        };
+        keys.sort_by_key(rank);
+        keys.dedup_by(|a, b| word(a) == Some("Ctrl") && word(b) == Some("Ctrl"));
+    }
+    keys.into_iter()
+        .map(|k| match word(k) {
+            Some(w) if !mac => w.to_owned(),
+            _ => k.to_owned(),
+        })
+        .collect()
+}
+
+/// A chord's caps as this platform writes them.
+fn caps<S: AsRef<str>>(keys: &[S]) -> Vec<String> {
+    caps_on(keys, cfg!(target_os = "macos"))
+}
+
+/// A shortcut written with Mac glyphs (`"⇧⌘⌫"`, `"⌘1"`), as a tooltip or a
+/// list row shows it: run together on macOS, and joined with + elsewhere
+/// (`"Ctrl+Shift+⌫"`), as Rune writes a shortcut there.
+pub(crate) fn shortcut(glyphs: &str) -> String {
+    shortcut_on(glyphs, cfg!(target_os = "macos"))
+}
+
+/// Built straight into one `String`: tooltips build theirs every frame.
+fn shortcut_on(glyphs: &str, mac: bool) -> String {
+    if mac {
+        return glyphs.to_owned();
+    }
+    let key = glyphs.trim_start_matches(['⌘', '⌃', '⌥', '⇧']);
+    let mods = &glyphs[..glyphs.len() - key.len()];
+    let mut label = String::with_capacity(16 + key.len());
+    for (glyphs, word) in [("⌘⌃", "Ctrl"), ("⌥", "Alt"), ("⇧", "Shift")] {
+        if mods.contains(|c| glyphs.contains(c)) {
+            label.push_str(word);
+            label.push('+');
+        }
+    }
+    label.push_str(key);
+    label
+}
+
 /// A chord's caps, left to right (`["⌘", "K"]`), read out as one group.
+/// Written with Mac glyphs; elsewhere they draw as that platform's words.
 pub(crate) fn keys<S: AsRef<str>>(k: &Kit, keys: &[S]) -> El {
-    let label = keys.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(" ");
+    let keys = caps(keys);
+    let label = keys.join(" ");
     row()
         .role("group")
         .label(label)
@@ -86,7 +152,7 @@ pub(crate) fn keys<S: AsRef<str>>(k: &Kit, keys: &[S]) -> El {
         .children(
             keys.iter()
                 .enumerate()
-                .map(|(i, key)| cap(k, key.as_ref()).key(format!("key{i}"))),
+                .map(|(i, key)| cap(k, key).key(format!("key{i}"))),
         )
 }
 
@@ -101,6 +167,21 @@ mod tests {
         assert_eq!(face("⌘"), "⌘");
         // Turkish dotless ı would draw as I, another key.
         assert_eq!(face("ı"), "ı");
+    }
+
+    #[test]
+    fn mac_glyphs_read_as_words_elsewhere() {
+        assert_eq!(caps_on(&["⇧", "⌘", "⌫"], true), ["⇧", "⌘", "⌫"]);
+        assert_eq!(caps_on(&["⇧", "⌘", "⌫"], false), ["Ctrl", "Shift", "⌫"]);
+        assert_eq!(caps_on(&["⌥", "↵"], false), ["Alt", "↵"]);
+        assert_eq!(caps_on(&["⌃", "⇥"], false), ["Ctrl", "⇥"]);
+        assert_eq!(caps_on(&["⌃", "⌘", "K"], false), ["Ctrl", "K"]);
+        assert_eq!(caps_on(&["esc"], false), ["esc"]);
+
+        assert_eq!(shortcut_on("⇧⌘⌫", true), "⇧⌘⌫");
+        assert_eq!(shortcut_on("⇧⌘⌫", false), "Ctrl+Shift+⌫");
+        assert_eq!(shortcut_on("⌘1", false), "Ctrl+1");
+        assert_eq!(shortcut_on("⌘,", false), "Ctrl+,");
     }
 
     #[test]
