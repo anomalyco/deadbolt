@@ -245,7 +245,42 @@ impl<'a> VaultWrite<'a> {
                 break;
             }
         }
+        // Admit any `prev`-linked `Data` suffix cryptographically reachable backward from
+        // a self-removed device's `pinned_data` tip across held frames plus this batch,
+        // without charging it to `MAX_REMOVED_UNAUTHORIZED`. A garbage or unlinked pin
+        // admits nothing extra; the cutoff still stays `None` until the chain reaches 0
+        // or an installed base checkpoint's frontier.
+        let mut pinned_self: BTreeSet<FrameId> = BTreeSet::new();
+        if !self.resolved.self_pinned_data.is_empty() {
+            let incoming_data: BTreeMap<FrameId, &Frame> = frames
+                .iter()
+                .filter(|f| {
+                    let h = f.header();
+                    h.vault == self.id && h.kind.log_kind() == LogKind::Data
+                })
+                .map(|f| (f.id(), f))
+                .collect();
+            let anchors = self.verified_base_frontier();
+            for (&author, &(pin_seq, pin_id)) in &self.resolved.self_pinned_data {
+                if self.resolved.removed.get(&author) == Some(&Some(pin_seq)) {
+                    continue;
+                }
+                let mut chain = Vec::new();
+                let _ = v2::walk_data_chain(
+                    &author,
+                    pin_seq,
+                    pin_id,
+                    anchors.get(&author).copied(),
+                    |id| self.data.get(id).or_else(|| incoming_data.get(id).copied()),
+                    Some(&mut chain),
+                );
+                pinned_self.extend(chain);
+            }
+        }
         let past_cutoff = |f: &Frame| {
+            if pinned_self.contains(&f.id()) {
+                return false;
+            }
             let h = f.header();
             self.resolved
                 .removed

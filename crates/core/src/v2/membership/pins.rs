@@ -6,7 +6,7 @@ use crate::id::{DeviceId, VaultId};
 
 use super::super::crypto::FrameId;
 use super::super::dag::DagNode;
-use super::super::frame::MemberOp;
+use super::super::frame::{Frame, LogKind, MemberOp};
 use super::{
     ForkMap, MemberPins, RecoveryLineage, adds_device, authorize, choose_removals, is_genesis,
     recovery_lineage, remove_target,
@@ -61,6 +61,45 @@ pub(super) fn apply_voids(
         node.void = is_member_void(&h.author, h.seq, node.frame.id(), pins, &effective);
     }
     effective
+}
+
+/// Walks a contiguous, author-matched `LogKind::Data` `prev`-chain backward from
+/// `(pin_seq, pin_id)` to `anchor` (if given) or `(0, FrameId::ZERO)`. Returns `true` iff
+/// the full chain exists; exits on the first missing or mismatched frame without looping
+/// past `pin_seq`. When `out` is `Some`, appends every visited frame ID.
+pub(crate) fn walk_data_chain<'a>(
+    author: &DeviceId,
+    pin_seq: u64,
+    pin_id: FrameId,
+    anchor: Option<(u64, FrameId)>,
+    lookup: impl Fn(&FrameId) -> Option<&'a Frame>,
+    mut out: Option<&mut Vec<FrameId>>,
+) -> bool {
+    if pin_id.is_zero() {
+        return false;
+    }
+    let mut cur_seq = pin_seq;
+    let mut cur_id = pin_id;
+    loop {
+        if anchor == Some((cur_seq, cur_id)) {
+            return true;
+        }
+        let Some(frame) = lookup(&cur_id) else {
+            return false;
+        };
+        let h = frame.header();
+        if h.kind.log_kind() != LogKind::Data || h.author != *author || h.seq != cur_seq {
+            return false;
+        }
+        if let Some(buf) = out.as_deref_mut() {
+            buf.push(cur_id);
+        }
+        if cur_seq == 0 {
+            return h.prev.is_zero();
+        }
+        cur_id = h.prev;
+        cur_seq -= 1;
+    }
 }
 
 /// Walks a placed node's own contiguous `prev` chain from `0..=seq`.

@@ -11,6 +11,7 @@ mod audit;
 mod files;
 mod root;
 mod rotate;
+mod self_remove;
 
 fn login(user: &str, pw: &str) -> Vec<(String, Field)> {
     vec![

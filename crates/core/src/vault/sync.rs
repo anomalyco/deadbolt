@@ -166,7 +166,18 @@ impl Vault {
                 }
             }
         }
-        out.sort_by_key(|f| (f.header().author, f.header().seq, f.id()));
+        // Send a self-removed author's pinned data frames from tip downward so chunked
+        // receivers can verify each batch backward from `pinned_data` on arrival.
+        out.sort_by_key(|f| {
+            let h = f.header();
+            let order = match self.resolved.self_pinned_data.get(&h.author) {
+                Some(&(pin_seq, _)) if log == LogKind::Data && h.seq <= pin_seq => {
+                    (0u8, pin_seq - h.seq)
+                }
+                _ => (1u8, h.seq),
+            };
+            (h.author, order, f.id())
+        });
         out
     }
 }

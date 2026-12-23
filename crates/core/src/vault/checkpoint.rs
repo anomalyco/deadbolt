@@ -72,13 +72,77 @@ impl Vault {
         true
     }
 
+    /// Frontier entries of `pack` that may anchor a compacted prefix for a self-removal:
+    /// a checkpoint never anchors its own author at or past the checkpoint's own `seq`.
+    fn checkpoint_anchors(cp: &v2::DataFrame, pack: &Pack) -> BTreeMap<DeviceId, (u64, FrameId)> {
+        pack.meta
+            .frontier
+            .iter()
+            .filter(|&(&author, &(seq, _))| author != cp.author || seq < cp.seq)
+            .map(|(&author, &tip)| (author, tip))
+            .collect()
+    }
+
+    fn confirmed_resolution_for_checkpoint(
+        &self,
+        checkpoint: FrameId,
+        pack: &Pack,
+    ) -> Option<v2::ResolvedMembership> {
+        let cp = self.opened.get(&checkpoint)?;
+        if !matches!(cp.body, DataBody::Checkpoint(_)) || self.is_disputed(&checkpoint) {
+            return None;
+        }
+        let mut resolved = self.resolved.clone();
+        let anchors = Self::checkpoint_anchors(cp, pack);
+        resolved.confirm_self_pins(&self.data, &anchors);
+        let ctx = v2::FoldContext {
+            membership: &resolved,
+            adders: &self.adders,
+        };
+        (ctx.counts(cp) && v2::check_still_valid(&ctx, &pack.meta).is_ok()).then_some(resolved)
+    }
+
+    pub(super) fn verified_base_frontier(&self) -> BTreeMap<DeviceId, (u64, FrameId)> {
+        let (Some(cp_id), Some(pack)) = (self.base_checkpoint, self.base.as_ref()) else {
+            return BTreeMap::new();
+        };
+        let Some(cp) = self.opened.get(&cp_id) else {
+            return BTreeMap::new();
+        };
+        if !matches!(cp.body, DataBody::Checkpoint(_))
+            || self.is_disputed(&cp_id)
+            || !self.resolved.is_authorized_epoch(&cp.epoch)
+        {
+            return BTreeMap::new();
+        }
+        Self::checkpoint_anchors(cp, pack)
+    }
+
+    pub(super) fn confirm_base_self_pins(&mut self) {
+        if self.resolved.self_pinned_data.is_empty() {
+            return;
+        }
+        if let (Some(cp_id), Some(pack)) = (self.base_checkpoint, self.base.as_ref())
+            && let Some(confirmed) = self.confirmed_resolution_for_checkpoint(cp_id, pack)
+        {
+            self.resolved = confirmed;
+        }
+    }
+
+    fn pack_valid_for_checkpoint(&self, checkpoint: FrameId, pack: &Pack) -> bool {
+        if self.resolved.self_pinned_data.is_empty() {
+            return self.checkpoints().any(|(f, _)| f.id == checkpoint)
+                && !self.is_disputed(&checkpoint)
+                && v2::check_still_valid(&self.fold_ctx(), &pack.meta).is_ok();
+        }
+        self.confirmed_resolution_for_checkpoint(checkpoint, pack)
+            .is_some()
+    }
+
     /// Whether [`Vault::adopt_base`] would take `pack` for `checkpoint`.
     pub fn verify_base(&self, checkpoint: &FrameId, pack: &Pack, sealed: &[u8]) -> bool {
-        let ctx = self.fold_ctx();
-        self.checkpoints().any(|(f, _)| f.id == *checkpoint)
-            && !self.is_disputed(checkpoint)
-            && self.pack_matches(checkpoint, pack, sealed)
-            && v2::check_still_valid(&ctx, &pack.meta).is_ok()
+        self.pack_matches(checkpoint, pack, sealed)
+            && self.pack_valid_for_checkpoint(*checkpoint, pack)
     }
 
     /// Installs a stored pack as the fold's base before that fold runs, as
@@ -100,17 +164,18 @@ impl Vault {
     /// The counted checkpoint whose payload commits to `pack`, while the
     /// membership still counts what it covers and no member disputed it.
     fn matching_checkpoint(&self, pack: &Pack) -> Option<FrameId> {
-        let ctx = self.fold_ctx();
-        if v2::check_still_valid(&ctx, &pack.meta).is_err() {
-            return None;
-        }
-        self.checkpoints()
+        self.opened
+            .values()
+            .filter_map(|f| match &f.body {
+                DataBody::Checkpoint(payload) => Some((f, payload)),
+                _ => None,
+            })
             .filter(|(f, _)| !self.is_disputed(&f.id))
             .find(|(f, payload)| {
                 self.keyring.get(&f.epoch).is_some_and(|key| {
                     let k_mac = key.mac_key(&self.id, &f.epoch);
                     v2::checkpoint::content_matches(&k_mac, payload, pack)
-                })
+                }) && self.pack_valid_for_checkpoint(f.id, pack)
             })
             .map(|(f, _)| f.id)
     }

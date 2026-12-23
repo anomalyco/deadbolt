@@ -282,3 +282,78 @@ fn builders_refuse_unplaced_deps_and_wrong_wrap_sets() {
         EpochError::IneligibleRecipient(outsider.device_id())
     );
 }
+#[test]
+fn self_remove_ranks_below_non_self_and_matches_reference_model() {
+    let p = pool();
+    let (a, b) = (&p.devices[0], &p.devices[1]);
+    let v = vault_with(&[a, b]);
+    let vault = v.vault;
+    let tip = v.frames.last().unwrap().id();
+    let mut kr = EpochKeyring::new();
+    kr.insert(v.e0, v.k0.clone());
+    let res = resolve(&vault, &v.frames, &[]);
+    let mut rec_for_b = kem_map(&res);
+    rec_for_b.remove(&a.device_id());
+
+    // Build a valid 2-frame data chain for A.
+    let d0 = Frame::seal_data(a.sign_key(), vault, 0, FrameId::ZERO, v.e0, &v.k0, b"0").unwrap();
+    let d1 = Frame::seal_data(a.sign_key(), vault, 1, d0.id(), v.e0, &v.k0, b"1").unwrap();
+
+    let self_rem = build_remove_frame(
+        a.sign_key(),
+        vault,
+        &res,
+        0,
+        FrameId::ZERO,
+        vec![tip],
+        a.device_id(),
+        Some(1),
+        Some(d1.id()),
+        None,
+        &EpochKey::from_bytes([0x11; 32]),
+        vec![v.e0],
+        &kr,
+        &rec_for_b,
+    )
+    .unwrap();
+
+    // Without d0, chain is incomplete -> cutoff stays None.
+    let mut incomplete = v.frames.clone();
+    incomplete.extend([self_rem.clone(), d1.clone()]);
+    let r_inc = assert_matches_ref(vault, &incomplete, &[]);
+    assert!(r_inc.self_removed.contains(&a.device_id()));
+    assert_eq!(r_inc.removed.get(&a.device_id()), Some(&None));
+
+    // With d0 + d1, cutoff is proven to Some(1).
+    let mut complete = v.frames.clone();
+    complete.extend([self_rem.clone(), d0.clone(), d1.clone()]);
+    let r_ok = assert_matches_ref(vault, &complete, &[]);
+    assert!(r_ok.self_removed.contains(&a.device_id()));
+    assert_eq!(r_ok.removed.get(&a.device_id()), Some(&Some(1)));
+
+    // Junior B's concurrent Remove(A) with cutoff Some(0) beats senior A's self-remove.
+    let b_rem = build_remove_frame(
+        b.sign_key(),
+        vault,
+        &res,
+        0,
+        FrameId::ZERO,
+        vec![tip],
+        a.device_id(),
+        Some(0),
+        Some(d0.id()),
+        None,
+        &EpochKey::from_bytes([0x22; 32]),
+        vec![v.e0],
+        &kr,
+        &rec_for_b,
+    )
+    .unwrap();
+    let mut raced = complete;
+    raced.push(b_rem.clone());
+    let r_race = assert_matches_ref(vault, &raced, &[]);
+    assert!(!r_race.self_removed.contains(&a.device_id()));
+    assert!(r_race.authorized_frames.contains(&b_rem.id()));
+    assert!(!r_race.authorized_frames.contains(&self_rem.id()));
+    assert_eq!(r_race.removed.get(&a.device_id()), Some(&Some(0)));
+}

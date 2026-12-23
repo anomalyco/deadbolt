@@ -50,6 +50,7 @@ struct RefState {
     recovery_frozen: bool,
     removed: BTreeMap<DeviceId, Option<u64>>,
     data_fork_ejected: BTreeSet<DeviceId>,
+    self_removed: BTreeSet<DeviceId>,
     authorized_frames: BTreeSet<FrameId>,
 }
 
@@ -122,6 +123,7 @@ fn ref_apply_pin(pins: &mut PinMap, author: DeviceId, chain: &[(u64, FrameId)]) 
 struct RefGraph<'a> {
     vault: VaultId,
     frames: Vec<&'a Frame>,
+    data_by_id: BTreeMap<FrameId, &'a Frame>,
     past: Vec<BTreeSet<usize>>,
     depth: Vec<u64>,
     void: Vec<bool>,
@@ -201,11 +203,20 @@ impl<'a> RefGraph<'a> {
             }
         }
 
-        // Deduplicate Member frames.
+        // Deduplicate Member and Data frames.
         let mut unique: BTreeMap<FrameId, &'a Frame> = BTreeMap::new();
+        let mut data_by_id: BTreeMap<FrameId, &'a Frame> = BTreeMap::new();
         for f in all_frames {
-            if f.header().vault == vault && f.header().kind == FrameKind::Member {
-                unique.insert(f.id(), f);
+            if f.header().vault != vault {
+                continue;
+            }
+            match f.header().kind.log_kind() {
+                LogKind::Member => {
+                    unique.insert(f.id(), f);
+                }
+                LogKind::Data => {
+                    data_by_id.insert(f.id(), f);
+                }
             }
         }
 
@@ -330,6 +341,7 @@ impl<'a> RefGraph<'a> {
             let mut g = Self {
                 vault,
                 frames: frames.clone(),
+                data_by_id: data_by_id.clone(),
                 past: past.clone(),
                 depth: depth.clone(),
                 void,
@@ -657,7 +669,11 @@ impl<'a> RefGraph<'a> {
             })
             .collect();
         order.sort_by_key(|&r| {
-            let rank = self.seniority(self.frames[r].header().author).unwrap();
+            let author = self.frames[r].header().author;
+            let mut rank = self.seniority(author).unwrap();
+            if rank.0 == 1 && self.target(r) == author {
+                rank.0 = 2;
+            }
             (rank, self.depth[r], self.frames[r].id())
         });
         assert!(order.len() <= 12, "reference model is exponential");
@@ -789,7 +805,29 @@ impl<'a> RefGraph<'a> {
                 _ => None,
             })
             .collect();
+        let has_data_chain = |author: DeviceId, tip_seq: u64, tip_id: FrameId| -> bool {
+            if tip_id.is_zero() {
+                return false;
+            }
+            let mut cur_seq = tip_seq;
+            let mut cur_id = tip_id;
+            loop {
+                let Some(&f) = self.data_by_id.get(&cur_id) else {
+                    return false;
+                };
+                let h = f.header();
+                if h.author != author || h.seq != cur_seq {
+                    return false;
+                }
+                if cur_seq == 0 {
+                    return h.prev.is_zero();
+                }
+                cur_id = h.prev;
+                cur_seq -= 1;
+            }
+        };
         let mut removed: BTreeMap<DeviceId, Option<u64>> = BTreeMap::new();
+        let mut self_removed: BTreeSet<DeviceId> = BTreeSet::new();
         let mut pinned_data: BTreeMap<DeviceId, (u64, FrameId)> = BTreeMap::new();
         for &r in &winners {
             let remover = self.frames[r].header().author;
@@ -801,10 +839,19 @@ impl<'a> RefGraph<'a> {
             }) = self.op(r)
             {
                 devices.remove(device);
+                if remover == *device {
+                    self_removed.insert(*device);
+                    let proven = match (*last_seen_seq, *pin) {
+                        (Some(seq), Some(id)) if has_data_chain(*device, seq, id) => Some(seq),
+                        _ => None,
+                    };
+                    removed.insert(*device, proven);
+                    continue;
+                }
+                self_removed.remove(device);
                 let cutoff = removed.entry(*device).or_default();
                 *cutoff = (*cutoff).max(*last_seen_seq);
-                if remover != *device
-                    && let (Some(seq), Some(id)) = (*last_seen_seq, *pin)
+                if let (Some(seq), Some(id)) = (*last_seen_seq, *pin)
                     && pinned_data.get(device).is_none_or(|&(cur, _)| seq > cur)
                 {
                     pinned_data.insert(*device, (seq, id));
@@ -885,6 +932,7 @@ impl<'a> RefGraph<'a> {
             recovery_frozen,
             removed,
             data_fork_ejected,
+            self_removed,
             authorized_frames,
         }
     }
@@ -910,6 +958,10 @@ pub(super) fn assert_matches_ref(
     assert_eq!(
         got.data_fork_ejected, expected.data_fork_ejected,
         "data_fork_ejected mismatch"
+    );
+    assert_eq!(
+        got.self_removed, expected.self_removed,
+        "self_removed mismatch"
     );
     assert_eq!(
         got.authorized_frames, expected.authorized_frames,

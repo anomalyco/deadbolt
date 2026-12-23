@@ -491,11 +491,12 @@ pub fn check_counts(
         if !membership.counts_data(author, *seq, &heads) {
             return Err(CheckpointError::Invalidated(*author));
         }
-        if membership
+        let pin_mismatch = membership
             .pinned_data
             .get(author)
-            .is_some_and(|(pin_seq, pin_id)| seq == pin_seq && id != pin_id)
-        {
+            .or_else(|| membership.self_pinned_data.get(author))
+            .is_some_and(|(pin_seq, pin_id)| seq == pin_seq && id != pin_id);
+        if pin_mismatch {
             return Err(CheckpointError::Invalidated(*author));
         }
     }
