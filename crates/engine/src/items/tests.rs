@@ -1018,3 +1018,65 @@ fn file_typed_ssh_private_fields_stay_hidden_without_ssh_private() {
     assert!(!value_of(&shown, "private-key").is_empty());
     assert!(!value_of(&shown, "passphrase").is_empty());
 }
+
+#[test]
+fn list_ranks_exact_and_prefix_matches_above_substrings_and_urls() {
+    let mut s = loaded();
+    let add = |s: &mut Engine, name: &str, url: Option<&str>, favorite: bool, tags: &[&str]| {
+        let mut fields = vec![input("password", "pw")];
+        if let Some(url) = url {
+            fields.push(input("url", url));
+        }
+        let tags = tags.iter().map(|t| (*t).into()).collect();
+        create_with(s, None, "login", Some(name.into()), fields, favorite, tags).unwrap();
+    };
+    let labels = |s: &Engine, query: &[&str]| -> Vec<String> {
+        let q: Vec<String> = query.iter().map(|w| (*w).into()).collect();
+        list(s, None, &q, None, false)
+            .unwrap()
+            .into_iter()
+            .map(|i| i.label)
+            .collect()
+    };
+
+    add(&mut s, "American Express", None, true, &["work"]);
+    add(&mut s, "Bird App", Some("https://x.com"), false, &[]);
+    add(&mut s, "Sign in with X", None, false, &[]);
+    add(&mut s, "x.com", None, false, &[]);
+    add(&mut s, "X Money", None, false, &[]);
+    add(&mut s, "X", None, false, &["work"]);
+
+    // Exact match `X` beats prefixes, word-boundary, favorited substring, and URL-only match.
+    assert_eq!(
+        labels(&s, &["x"]),
+        [
+            "X",
+            "X Money",
+            "x.com",
+            "Sign in with X",
+            "American Express",
+            "Bird App",
+        ]
+    );
+    // Empty and tag-only queries preserve favorite + alphabetical order verbatim.
+    assert_eq!(
+        labels(&s, &[]),
+        [
+            "American Express",
+            "Bird App",
+            "Sign in with X",
+            "X",
+            "X Money",
+            "x.com",
+        ]
+    );
+    assert_eq!(labels(&s, &["#work"]), ["American Express", "X"]);
+
+    add(&mut s, "Sign in with GitHub", None, false, &[]);
+    add(&mut s, "GitHub Token", None, true, &[]);
+    add(&mut s, "GitHub", None, false, &[]);
+    assert_eq!(
+        labels(&s, &["github"]),
+        ["GitHub", "GitHub Token", "Sign in with GitHub"]
+    );
+}

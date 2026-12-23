@@ -131,11 +131,21 @@ impl App {
             .collect()
     }
 
-    /// [`App::visible`] as positions in `items`.
+    /// [`App::visible`] as positions in `items`, ranked by label relevance
+    /// when the search has text words (preserving `items` order on ties).
     pub fn visible_at(&self) -> Vec<usize> {
-        use deadbolt_core::tag::{Query, fold_tag, item_has_tag};
+        let q = deadbolt_core::tag::Query::parse(&self.search.text);
+        let ranked = deadbolt_core::listing::SearchQuery::from_words(&q.words);
+        self.visible_at_with(&q, &ranked)
+    }
 
-        let q = Query::parse(&self.search.text);
+    fn visible_at_with(
+        &self,
+        q: &deadbolt_core::tag::Query,
+        ranked: &deadbolt_core::listing::SearchQuery<'_>,
+    ) -> Vec<usize> {
+        use deadbolt_core::tag::{fold_tag, item_has_tag};
+
         let any_tagged = self.items.iter().any(|i| !i.tags.is_empty());
         let trailing_tag = !self.search.text.ends_with(char::is_whitespace)
             && self
@@ -151,7 +161,8 @@ impl App {
             .filter(|_| trailing_tag)
             .map(String::as_str)
             .map(fold_tag);
-        self.items
+        let mut matched: Vec<usize> = self
+            .items
             .iter()
             .enumerate()
             .filter(|(_, item)| {
@@ -184,7 +195,11 @@ impl App {
                 })
             })
             .map(|(at, _)| at)
-            .collect()
+            .collect();
+        if !ranked.is_empty() && matched.len() > 1 {
+            matched.sort_by_cached_key(|&i| ranked.rank(&self.items[i].label));
+        }
+        matched
     }
 
     pub fn selected_item(&self) -> Option<&ItemInfo> {
@@ -192,20 +207,40 @@ impl App {
         self.items.iter().find(|i| i.id == id)
     }
 
-    /// After the list or the search changed: keep the selection if it still
-    /// matches, else select the first match.
+    /// After the list changed: keep the selection if it still matches, else
+    /// select the first match.
     pub fn keep_selection_visible(&mut self) {
         // An open form keeps its item selected, even when the search hides it.
         if self.editing() {
             return;
         }
-        let visible = self.visible();
+        let visible = self.visible_at();
         let keep = self
             .selected
             .as_deref()
-            .is_some_and(|id| visible.iter().any(|i| i.id == id));
+            .is_some_and(|id| visible.iter().any(|&at| self.items[at].id == id));
         if !keep {
-            let first = visible.first().map(|i| i.id.clone());
+            let first = visible.first().map(|&at| self.items[at].id.clone());
+            self.select(first);
+        }
+    }
+
+    fn sync_selection_after_search(&mut self) {
+        if self.editing() {
+            return;
+        }
+        let q = deadbolt_core::tag::Query::parse(&self.search.text);
+        let ranked = deadbolt_core::listing::SearchQuery::from_words(&q.words);
+        let visible = self.visible_at_with(&q, &ranked);
+        let keep = self.selected.as_deref().is_some_and(|id| {
+            let Some(cur) = visible.iter().copied().find(|&at| self.items[at].id == id) else {
+                return false;
+            };
+            ranked.is_empty()
+                || ranked.rank(&self.items[cur].label) <= ranked.rank(&self.items[visible[0]].label)
+        });
+        if !keep {
+            let first = visible.first().map(|&at| self.items[at].id.clone());
             self.select(first);
         }
     }
@@ -414,9 +449,11 @@ impl App {
     }
 
     /// The search changed: the list it filters shows (the import view
-    /// closes), and the selection follows it. An import
-    /// that's running, or a preview in an empty vault, stays, and so does
-    /// the item it hides until it's gone (`on_imported`, `cancel_import`).
+    /// closes), and the selection follows it—jumping to the top match when
+    /// text words are present and it strictly outranks the current selection,
+    /// while keeping equal-rank ties. An import that's running, or a preview
+    /// in an empty vault, stays, and so does the item it hides until it's gone
+    /// (`on_imported`, `cancel_import`).
     pub fn search_changed(&mut self) {
         if self.panel_inert() {
             return;
@@ -425,7 +462,7 @@ impl App {
             self.cancel_import();
         }
         if !self.import_showing() {
-            self.keep_selection_visible();
+            self.sync_selection_after_search();
         }
     }
 
@@ -480,5 +517,104 @@ fn contains_folded(haystack: &str, lower_needle: &str) -> bool {
             .any(|w| w.eq_ignore_ascii_case(n))
     } else {
         haystack.to_lowercase().contains(lower_needle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::daemon::Daemon;
+    use crate::model::favorite::sort_items;
+
+    fn info(id: &str, label: &str, detail: Option<&str>, favorite: bool) -> ItemInfo {
+        ItemInfo {
+            id: id.into(),
+            short: id.into(),
+            kind: "login".into(),
+            label: label.into(),
+            detail: detail.map(str::to_owned),
+            fields: Vec::new(),
+            favorite,
+            tags: Vec::new(),
+            deleted_at: None,
+        }
+    }
+
+    fn labels(app: &mut App, query: &str) -> Vec<String> {
+        app.search = rune::TextEdit::new(query);
+        app.visible().into_iter().map(|i| i.label.clone()).collect()
+    }
+
+    #[test]
+    fn visible_ranks_exact_and_prefix_matches_and_keeps_tie_order() {
+        let (daemon, _jobs, _replies) = Daemon::scripted();
+        let mut app = App::new(daemon);
+        app.items = vec![
+            info("0001", "American Express", None, true),
+            info("0002", "Bird App", Some("https://x.com"), false),
+            info("0003", "x.com", None, false),
+            info("0004", "X Money", None, false),
+            info("0005", "X", None, false),
+            info("0006", "Sign in with GitHub", None, false),
+            info("0007", "GitHub Token", None, true),
+            info("0008", "GitHub", None, false),
+        ];
+        sort_items(&mut app.items);
+
+        assert_eq!(
+            labels(&mut app, ""),
+            [
+                "American Express",
+                "GitHub Token",
+                "Bird App",
+                "GitHub",
+                "Sign in with GitHub",
+                "X",
+                "X Money",
+                "x.com",
+            ]
+        );
+        assert_eq!(
+            labels(&mut app, "x"),
+            ["X", "X Money", "x.com", "American Express", "Bird App"]
+        );
+        assert_eq!(
+            labels(&mut app, "github"),
+            ["GitHub", "GitHub Token", "Sign in with GitHub"]
+        );
+    }
+
+    #[test]
+    fn search_changed_promotes_strictly_better_rank_and_keeps_ties() {
+        let (daemon, _jobs, _replies) = Daemon::scripted();
+        let mut app = App::new(daemon);
+        app.items = vec![
+            info("0001", "Sign in with GitHub", None, false),
+            info("0002", "GitHub Token", None, true),
+            info("0003", "GitHub", None, false),
+        ];
+        sort_items(&mut app.items);
+
+        app.search = rune::TextEdit::new("g");
+        app.search_changed();
+        assert_eq!(app.selected_item().unwrap().label, "GitHub Token");
+
+        // Refining to "github" makes exact "GitHub" strictly outrank prefix "GitHub Token".
+        app.search = rune::TextEdit::new("github");
+        app.search_changed();
+        assert_eq!(app.selected_item().unwrap().label, "GitHub");
+
+        // On an equal-rank tie, manual selection is preserved while refining further.
+        app.search = rune::TextEdit::new("g");
+        app.search_changed();
+        app.select(Some("0003".into()));
+        app.search = rune::TextEdit::new("gi");
+        app.search_changed();
+        assert_eq!(app.selected_item().unwrap().label, "GitHub");
+
+        // Clearing the search keeps the selected item.
+        app.search = rune::TextEdit::new("");
+        app.search_changed();
+        assert_eq!(app.selected_item().unwrap().label, "GitHub");
     }
 }

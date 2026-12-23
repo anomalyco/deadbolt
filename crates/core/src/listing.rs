@@ -4,6 +4,8 @@
 //! browser-only device both use these, so an item is named, found and
 //! written the same way on every device.
 
+use std::borrow::Cow;
+
 use crate::forms::last_four;
 use crate::item::{ItemError, check_new_value};
 use crate::{Field, FieldType, Item, schema};
@@ -393,6 +395,146 @@ pub fn searchable(item: &Item) -> Vec<String> {
     texts.into_iter().map(|t| t.to_lowercase()).collect()
 }
 
+/// Normalized plain query words prepared once for ranking many item labels
+/// with [`SearchQuery::rank`] or [`SearchQuery::rank_folded`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchQuery<'a> {
+    // Always trimmed, single-ASCII-space-collapsed, and lowercased.
+    text: Cow<'a, str>,
+}
+
+impl<'a> SearchQuery<'a> {
+    /// Prepares plain query words (trimmed, whitespace collapsed to single
+    /// ASCII spaces, lowercased) once before scanning items. Borrows without
+    /// allocating when empty or a single already-lowercase ASCII word.
+    pub fn from_words<S: AsRef<str>>(words: &'a [S]) -> Self {
+        if let [only] = words {
+            let s = only.as_ref();
+            if s.bytes()
+                .all(|b| b.is_ascii() && !b.is_ascii_uppercase() && !b.is_ascii_whitespace())
+            {
+                return Self {
+                    text: Cow::Borrowed(s),
+                };
+            }
+        }
+        let mut cap = 0usize;
+        for word in words {
+            for part in word.as_ref().split_whitespace() {
+                if cap > 0 {
+                    cap += 1;
+                }
+                cap += part.len();
+            }
+        }
+        if cap == 0 {
+            return Self {
+                text: Cow::Borrowed(""),
+            };
+        }
+        let mut text = String::with_capacity(cap);
+        for word in words {
+            for part in word.as_ref().split_whitespace() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                if part.is_ascii() {
+                    let start = text.len();
+                    text.push_str(part);
+                    text[start..].make_ascii_lowercase();
+                } else {
+                    text.push_str(&part.to_lowercase());
+                }
+            }
+        }
+        Self {
+            text: Cow::Owned(text),
+        }
+    }
+
+    /// Whether the query has no searchable words.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Relevance rank of an item's `label` (lower is better).
+    ///
+    /// Returns `0` for an empty query so callers keep their default order;
+    /// otherwise:
+    /// - `0`: exact match (case-insensitive)
+    /// - `1`: prefix of `label`
+    /// - `2`: prefix of a word inside `label` (after whitespace or punctuation)
+    /// - `3`: substring of `label`, or every whitespace-separated word appears
+    ///   somewhere in `label`
+    /// - `4`: matched only outside `label` (username, URL, tag, kind, short id)
+    pub fn rank(&self, label: &str) -> u8 {
+        if self.text.is_empty() {
+            return 0;
+        }
+        if label.is_ascii() && self.text.is_ascii() {
+            return rank_ascii(label.as_bytes(), self.text.as_bytes());
+        }
+        self.rank_folded(&label.to_lowercase())
+    }
+
+    /// Like [`Self::rank`] when `lower_label` is already lowercased via
+    /// [`str::to_lowercase`].
+    pub fn rank_folded(&self, lower_label: &str) -> u8 {
+        let query = self.text.as_ref();
+        if query.is_empty() {
+            return 0;
+        }
+        if lower_label == query {
+            0
+        } else if lower_label.starts_with(query) {
+            1
+        } else if lower_label.match_indices(query).any(|(i, _)| {
+            lower_label[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+        }) {
+            2
+        } else if lower_label.contains(query)
+            || (query.contains(' ') && query.split(' ').all(|w| lower_label.contains(w)))
+        {
+            3
+        } else {
+            4
+        }
+    }
+}
+
+fn rank_ascii(label: &[u8], query: &[u8]) -> u8 {
+    if label.eq_ignore_ascii_case(query) {
+        0
+    } else if label
+        .get(..query.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(query))
+    {
+        1
+    } else if label.windows(query.len()).enumerate().any(|(i, w)| {
+        i > 0 && !label[i - 1].is_ascii_alphanumeric() && w.eq_ignore_ascii_case(query)
+    }) {
+        2
+    } else if contains_ascii(label, query)
+        || (query.contains(&b' ')
+            && query
+                .split(|&b| b == b' ')
+                .all(|w| contains_ascii(label, w)))
+    {
+        3
+    } else {
+        4
+    }
+}
+
+fn contains_ascii(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Normalizes common input forms: card numbers without spaces or dashes,
 /// `MM/YY` and `MM/YYYY` months, URLs without a scheme (https), an
 /// identity's or membership's international phone number in E.164 form and
@@ -534,5 +676,52 @@ mod provider_hosts_tests {
                 "raw={raw:?}"
             );
         }
+    }
+
+    #[test]
+    fn search_rank_orders_exact_prefix_word_substring_and_outside() {
+        use super::SearchQuery;
+
+        let rank = |label: &str, query: &str| {
+            let words = [query];
+            let prepared = SearchQuery::from_words(&words);
+            let r = prepared.rank(label);
+            assert_eq!(r, prepared.rank_folded(&label.to_lowercase()));
+            r
+        };
+
+        assert!(SearchQuery::from_words::<&str>(&[]).is_empty());
+        assert!(SearchQuery::from_words(&["   "]).is_empty());
+        assert_eq!(rank("American Express", ""), 0);
+        assert_eq!(rank("American Express", "   "), 0);
+
+        assert_eq!(rank("X", "x"), 0);
+        assert_eq!(rank("x", "X"), 0);
+        assert_eq!(rank("X Money", "x"), 1);
+        assert_eq!(rank("x.com", "x"), 1);
+        assert_eq!(rank("Sign in with X", "x"), 2);
+        assert_eq!(rank("api.x.com", "x"), 2);
+        assert_eq!(rank("American Express", "x"), 3);
+        assert_eq!(rank("Bird App", "x"), 4);
+
+        assert_eq!(rank("GitHub", "github"), 0);
+        assert_eq!(rank("GitHub Token", "github"), 1);
+        assert_eq!(rank("Sign in with GitHub", "github"), 2);
+        assert_eq!(rank("mygithub", "github"), 3);
+
+        // Multi-word queries, collapsed whitespace, per-word fallback, and non-ASCII.
+        assert_eq!(rank("GitHub Token", "github   token"), 0);
+        assert_eq!(
+            SearchQuery::from_words(&["GitHub", "Token"]).rank("GitHub Token"),
+            0
+        );
+        assert_eq!(rank("My GitHub Token", "github token"), 2);
+        assert_eq!(rank("Token for GitHub", "github token"), 3);
+        assert_eq!(rank("GitHub Token", "git tok"), 3);
+        assert_eq!(rank("GitHub", "github token"), 4);
+        assert_eq!(rank("CAFÉ", "café"), 0);
+        assert_eq!(rank("Café", "CAFÉ"), 0);
+        assert_eq!(rank("Le Café", "café"), 2);
+        assert_eq!(rank("Café GitHub", "GITHUB"), 2);
     }
 }
