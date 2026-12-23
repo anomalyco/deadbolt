@@ -6,10 +6,12 @@ use ssh_key::{LineEnding, PrivateKey, PublicKey};
 use super::*;
 
 #[test]
-fn generates_ed25519_and_p256_keys() {
+fn generates_every_key_kind() {
     for (kind, prefix) in [
         (KeyKind::Ed25519, "ssh-ed25519 "),
         (KeyKind::EcdsaP256, "ecdsa-sha2-nistp256 "),
+        (KeyKind::MlDsa44Ed25519, "ssh-mldsa44-ed25519 "),
+        (KeyKind::MlDsa87P384, "ssh-mldsa87-p384 "),
     ] {
         let made = generate(kind, Some("alice@laptop")).unwrap();
         assert!(made.public_key.starts_with(prefix), "{}", made.public_key);

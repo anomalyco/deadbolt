@@ -25,7 +25,7 @@ p521 = { version = "0.14", features = ["ecdsa", "pkcs8", "pem"] }
 pkcs8 = { version = "0.11", default-features = false, features = ["pem", "encryption", "std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-ssh-key = { version = "0.7.0-rc.11", features = ["std", "ed25519", "p256", "p384", "p521", "encryption", "getrandom"] }
+ssh-key = { version = "0.7.0", features = ["std", "ed25519", "p256", "p384", "p521", "mldsa44-ed25519", "mldsa87-p384", "encryption", "getrandom"] }
 subtle = { workspace = true }
 tracing = { workspace = true }
 zeroize = { workspace = true }

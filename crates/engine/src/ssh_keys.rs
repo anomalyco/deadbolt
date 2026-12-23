@@ -29,6 +29,11 @@ pub fn private(item: &deadbolt_core::Item, name: &str) -> bool {
 pub enum KeyKind {
     Ed25519,
     EcdsaP256,
+    /// ML-DSA-44 composed with Ed25519 (`ssh-mldsa44-ed25519`), an OpenSSH
+    /// 10.6 post-quantum hybrid.
+    MlDsa44Ed25519,
+    /// ML-DSA-87 composed with ECDSA P-384 (`ssh-mldsa87-p384`).
+    MlDsa87P384,
 }
 
 /// A newly generated or normalized SSH key item's fields.
@@ -222,6 +227,8 @@ pub fn generate(kind: KeyKind, comment: Option<&str>) -> Result<GeneratedKey> {
         KeyKind::EcdsaP256 => Algorithm::Ecdsa {
             curve: EcdsaCurve::NistP256,
         },
+        KeyKind::MlDsa44Ed25519 => Algorithm::MlDsa44Ed25519,
+        KeyKind::MlDsa87P384 => Algorithm::MlDsa87P384,
     };
     let mut key =
         PrivateKey::random(&mut rng, alg).map_err(|e| anyhow!("generating SSH key: {e}"))?;
@@ -334,7 +341,8 @@ fn openssh_rsa_from_pkcs1(der: &[u8]) -> Result<RsaKeypair> {
             }
             let mpint = |seq: &mut der::SliceReader<'_>| -> der::Result<Mpint> {
                 let uint: der::asn1::UintRef<'_> = seq.decode()?;
-                Ok(Mpint::from_positive_bytes(uint.as_bytes()))
+                Mpint::from_bytes(uint.as_bytes())
+                    .map_err(|_| der::Tag::Integer.value_error().into())
             };
             let n = mpint(seq)?;
             let e = mpint(seq)?;
