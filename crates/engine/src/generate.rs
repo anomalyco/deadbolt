@@ -14,9 +14,11 @@ use crate::fail;
 pub fn field_rules(field: &SiteField) -> FieldRules<'_> {
     FieldRules {
         rules: field.rules.as_deref(),
+        confirm_rules: field.confirm_rules.as_deref(),
         min_length: field.min_length,
         max_length: field.max_length,
         allowed: field.allowed.as_deref(),
+        required: &field.required,
     }
 }
 

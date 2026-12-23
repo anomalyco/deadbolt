@@ -257,14 +257,19 @@ pub enum Request {
     },
 }
 
-/// What a page says about a new-password field: its `passwordrules`, length
-/// limits and the characters its `pattern` takes.
+/// What a page says about its new-password fields: their `passwordrules`
+/// (the confirm field's too, when it differs), length limits, the characters
+/// their `pattern`s take, and the character sets those patterns' lookaheads
+/// require one of each of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldRules {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rules: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub confirm_rules: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub min_length: Option<usize>,
@@ -274,15 +279,20 @@ pub struct FieldRules {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub allowed: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional)]
+    pub required: Vec<String>,
 }
 
 impl From<FieldRules> for SiteField {
     fn from(f: FieldRules) -> Self {
         Self {
             rules: f.rules,
+            confirm_rules: f.confirm_rules,
             min_length: f.min_length,
             max_length: f.max_length,
             allowed: f.allowed,
+            required: f.required,
         }
     }
 }

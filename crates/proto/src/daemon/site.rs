@@ -81,15 +81,21 @@ pub struct SitePasskey {
     pub created: Option<String>,
 }
 
-/// What a page asks of a new password: its `passwordrules`, the field's
-/// `minlength` and `maxlength` (with its `pattern`'s length) and the
-/// characters its `pattern` takes.
+/// What a page asks of a new password: its fields' `passwordrules` (the
+/// confirm field's too, when it differs), the fields' `minlength` and
+/// `maxlength` (with their `pattern`s' lengths), the characters their
+/// `pattern`s take, and the character sets those patterns' lookaheads
+/// require one of each of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteField {
     pub rules: Option<String>,
+    #[serde(default)]
+    pub confirm_rules: Option<String>,
     pub min_length: Option<usize>,
     pub max_length: Option<usize>,
     pub allowed: Option<String>,
+    #[serde(default)]
+    pub required: Vec<String>,
 }
 
 /// A password submitted on a web page: as the page had it, or the pending

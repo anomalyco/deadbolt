@@ -204,14 +204,18 @@ export type SignIn = {
 }
 
 /**
- * What a page says about a new-password field: its `passwordrules`, length
- * limits and the characters its `pattern` takes.
+ * What a page says about its new-password fields: their `passwordrules`
+ * (the confirm field's too, when it differs), length limits, the characters
+ * their `pattern`s take, and the character sets those patterns' lookaheads
+ * require one of each of.
  */
 export type FieldRules = {
   rules?: string
+  confirmRules?: string
   minLength?: number
   maxLength?: number
   allowed?: string
+  required?: string[]
 }
 
 /**

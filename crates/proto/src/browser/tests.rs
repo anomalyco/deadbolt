@@ -28,9 +28,11 @@ fn requests() {
     let origin = || s("https://github.com");
     let rules = FieldRules {
         rules: Some(s("minlength: 12; required: digit;")),
+        confirm_rules: Some(s("required: upper;")),
         min_length: Some(12),
         max_length: Some(64),
         allowed: Some(s("a-z0-9")),
+        required: vec![s("0123456789")],
     };
     let cases = [
         (Request::Hello { profile: None }, json!({"type": "hello"})),
@@ -59,8 +61,10 @@ fn requests() {
                 field: rules.clone(),
             },
             json!({"type": "generate", "origin": "https://github.com",
-                   "rules": "minlength: 12; required: digit;", "minLength": 12,
-                   "maxLength": 64, "allowed": "a-z0-9"}),
+                   "rules": "minlength: 12; required: digit;",
+                   "confirmRules": "required: upper;", "minLength": 12,
+                   "maxLength": 64, "allowed": "a-z0-9",
+                   "required": ["0123456789"]}),
         ),
         (
             Request::GenerateCheck {

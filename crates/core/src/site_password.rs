@@ -65,13 +65,18 @@ fn quirk(host: &str) -> Option<&'static str> {
     }
 }
 
-/// What a page says about the field a password is for.
+/// What a page says about the fields a password is for: the first field's
+/// `passwordrules` and the confirm field's when it differs, their length
+/// limits, the characters their `pattern`s take, and the character sets
+/// those patterns' lookaheads require one of each of.
 #[derive(Debug, Default)]
 pub struct FieldRules<'a> {
     pub rules: Option<&'a str>,
+    pub confirm_rules: Option<&'a str>,
     pub min_length: Option<usize>,
     pub max_length: Option<usize>,
     pub allowed: Option<&'a str>,
+    pub required: &'a [String],
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,18 +101,30 @@ fn rules_for(origin: &str, field: &FieldRules) -> Result<(Rules, password_rules:
     Site::from_origin(origin).map_err(|reason| Error::Origin(format!("{origin}: {reason}")))?;
     let host = url_host(origin).ok_or_else(|| Error::Origin(format!("{origin}: no host")))?;
     if field.rules.is_some_and(|r| r.len() > MAX_RULES)
+        || field.confirm_rules.is_some_and(|r| r.len() > MAX_RULES)
         || field.allowed.is_some_and(|a| a.len() > MAX_RULES)
+        || field.required.len() > 12
+        || field.required.iter().any(|set| set.len() > MAX_RULES)
     {
         return Err(Error::RulesTooLong);
     }
-    let rules = quirk(&host)
-        .or(field.rules)
-        .map(Rules::parse)
-        .unwrap_or_default();
+    // A quirk stands in for both fields' `passwordrules`, as it did for
+    // one; the patterns' lookahead sets are the fields' own limits and
+    // apply either way.
+    let rules = match quirk(&host) {
+        Some(text) => Rules::parse(text),
+        None => match (field.rules, field.confirm_rules) {
+            (Some(a), Some(b)) => Rules::parse(a).merge(&Rules::parse(b)),
+            (Some(a), None) => Rules::parse(a),
+            (None, Some(b)) => Rules::parse(b),
+            (None, None) => Rules::default(),
+        },
+    };
     let limits = password_rules::Field {
         min_length: field.min_length,
         max_length: field.max_length,
         allowed: field.allowed.map(CharSet::of),
+        required: field.required.iter().map(|set| CharSet::of(set)).collect(),
     };
     Ok((rules, limits))
 }
@@ -335,6 +352,26 @@ mod tests {
         let digits = generate("https://example.com", &digits).unwrap();
         assert!(digits.len() == 20 && digits.bytes().all(|b| b.is_ascii_digit()));
         assert!(generate("http://example.com", &FieldRules::default()).is_err());
+    }
+
+    #[test]
+    fn confirm_rules_and_pattern_lookaheads_both_apply() {
+        let required = vec!["0123456789".to_string()];
+        let field = FieldRules {
+            rules: Some("required: lower; allowed: lower, upper, digit; maxlength: 32"),
+            confirm_rules: Some("required: upper; maxlength: 16"),
+            min_length: Some(12),
+            required: &required,
+            ..FieldRules::default()
+        };
+        for _ in 0..200 {
+            let password = generate("https://example.com", &field).unwrap();
+            assert!((12..=16).contains(&password.len()), "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_lowercase()), "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_uppercase()), "{password}");
+            assert!(password.bytes().any(|b| b.is_ascii_digit()), "{password}");
+        }
+        assert!(check("https://example.com", &field).is_ok());
     }
 
     #[test]

@@ -154,51 +154,12 @@ fn resolve_rules(req: &PasswordGenerationRequest) -> (Rules, bool) {
     let primary = bounded_rule(req.password_field_rules.as_deref()).map(Rules::parse);
     let confirm = bounded_rule(req.confirm_password_field_rules.as_deref()).map(Rules::parse);
     let merged = match (primary, confirm) {
-        (Some(a), Some(b)) => merge_rules(&a, &b),
+        (Some(a), Some(b)) => a.merge(&b),
         (Some(a), None) => a,
         (None, Some(b)) => b,
         (None, None) => Rules::default(),
     };
     (merged, false)
-}
-
-fn merge_rules(a: &Rules, b: &Rules) -> Rules {
-    let mut required = a.required.clone();
-    for &set in &b.required {
-        if !required.contains(&set) {
-            required.push(set);
-        }
-    }
-    let allowed = match (a.has_classes(), b.has_classes()) {
-        (true, true) => {
-            let alpha_a = a.required.iter().fold(a.allowed, |acc, &r| acc.union(r));
-            let alpha_b = b.required.iter().fold(b.allowed, |acc, &r| acc.union(r));
-            let both = alpha_a.intersect(alpha_b);
-            for set in &mut required {
-                *set = set.intersect(both);
-            }
-            both
-        }
-        (true, false) => a.allowed,
-        (false, true) => b.allowed,
-        (false, false) => CharSet::default(),
-    };
-    Rules {
-        required,
-        allowed,
-        min_length: match (a.min_length, b.min_length) {
-            (Some(x), Some(y)) => Some(x.max(y)),
-            (x, y) => x.or(y),
-        },
-        max_length: match (a.max_length, b.max_length) {
-            (Some(x), Some(y)) => Some(x.min(y)),
-            (x, y) => x.or(y),
-        },
-        max_consecutive: match (a.max_consecutive, b.max_consecutive) {
-            (Some(x), Some(y)) => Some(x.min(y)),
-            (x, y) => x.or(y),
-        },
-    }
 }
 
 fn generate_passphrase(rules: &Rules) -> Result<Option<Zeroizing<String>>> {
