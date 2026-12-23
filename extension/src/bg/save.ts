@@ -1091,10 +1091,12 @@ export class Saver {
       if (old.status === "same" && old.matches[0]) target = { ref: old.matches[0], username: c.username }
       else return this.offerFor(c, c.username, next, fresh)
     } else {
-      // No username on the form: the one login here whose password is the
-      // current one, else the only login saved for this site itself. One of
-      // a site sharing its credentials is listed here, but never updated
-      // (the host never names one as a match either).
+      // No username on the form: only the login here whose password is the
+      // current one may be updated; a current password matching no saved
+      // login may belong to another, unsaved account, so the sole saved
+      // login is never guessed. One of a site sharing its credentials is
+      // listed here, but never updated (the host never names one as a
+      // match either).
       const check = await this.host.send({ type: "check", origin: c.origin, password: current })
       const { accounts } = await this.host.send({ type: "list", origin: c.origin })
       return resetOffer(this.host, c, next, accounts, check.status === "same" ? check.matches : [])

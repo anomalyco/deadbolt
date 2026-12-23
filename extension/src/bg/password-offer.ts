@@ -12,9 +12,17 @@ export function resetOffer(host: VaultBackend, { origin, site, tabSite, title, u
     a.urls.some(u => siteOfUrl(u.includes("://") ? u : `https://${u}`) === site))
   // A unique current-password match comes from the vault's origin-scoped
   // check. URLs in the list are display metadata and may be absent.
-  const match = matches?.length === 1
-    ? accounts.find(a => a.hasPassword && a.ref === matches[0])
-    : own.length === 1 ? own[0] : undefined
+  // `matches` is passed when a current password was checked (or the lookup
+  // failed): then anything but a unique match must never fall back to the
+  // sole saved login, whose password was just shown not to be the current
+  // one -- this may be another, unsaved account. Without a current
+  // password (a reset link), the sole login saved for this site is the
+  // one being reset.
+  const match = matches === undefined
+    ? own.length === 1 ? own[0] : undefined
+    : matches.length === 1
+      ? accounts.find(a => a.hasPassword && a.ref === matches[0])
+      : undefined
   const entry = { title, url, username: "", ...secret }
   const asNew = {
     offer: { site: tabSite, username: tabSite, update: false },
