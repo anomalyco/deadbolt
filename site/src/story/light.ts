@@ -1,3 +1,4 @@
+import { acquireWebGL2, linkProgramAsync, releaseWebGL2 } from "../webgl"
 import { DARK, type Box, type Point } from "./motion"
 
 // The light layer: one full-canvas fragment pass that sums every live emitter in the story's scene units as linear
@@ -509,23 +510,12 @@ async function webgpu(canvas: HTMLCanvasElement): Promise<Renderer | null> {
   }
 }
 
-function webgl2(canvas: HTMLCanvasElement): Renderer | null {
-  const gl = canvas.getContext("webgl2", { antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: "low-power" })
-  if (!gl || gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) < VEC4S) return null
-  const compile = (type: number, source: string) => {
-    const shader = gl.createShader(type)!
-    gl.shaderSource(shader, source)
-    gl.compileShader(shader)
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(shader)); return null }
-    return shader
-  }
-  const vs = compile(gl.VERTEX_SHADER, GLSL_VS), fs = compile(gl.FRAGMENT_SHADER, GLSL_FS)
-  if (!vs || !fs) return null
-  const program = gl.createProgram()!
-  gl.attachShader(program, vs)
-  gl.attachShader(program, fs)
-  gl.linkProgram(program)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(program)); return null }
+async function webgl2(canvas: HTMLCanvasElement, isCancelled: () => boolean): Promise<Renderer | null> {
+  const gl = acquireWebGL2(canvas)
+  if (!gl) return null
+  if (gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS) < VEC4S) { releaseWebGL2(gl); return null }
+  const program = await linkProgramAsync(gl, GLSL_VS, GLSL_FS, isCancelled)
+  if (!program) return null
   const location = gl.getUniformLocation(program, "v")
   const vao = gl.createVertexArray()
   return {
@@ -545,8 +535,8 @@ function webgl2(canvas: HTMLCanvasElement): Renderer | null {
 }
 
 /** WebGPU, else WebGL2, else null (the story draws its SVG fallback). `?light=webgl2|svg` forces a path. */
-export async function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer | null> {
+export async function createRenderer(canvas: HTMLCanvasElement, isCancelled: () => boolean = () => false): Promise<Renderer | null> {
   const forced = new URLSearchParams(location.search).get("light")
   if (forced === "svg") return null
-  return (await webgpu(canvas)) ?? webgl2(canvas)
+  return (await webgpu(canvas)) ?? (isCancelled() ? null : await webgl2(canvas, isCancelled))
 }

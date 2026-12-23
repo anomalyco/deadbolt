@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react"
 import { onFrame } from "../story/ticker"
+import { acquireWebGL2, afterFirstPaint, linkProgramAsync } from "../webgl"
 
 // A full-screen fragment shader on a canvas, as opentunnel's prints do it: WebGL2, one triangle, rendered at the
 // display's density (capped at 2x), paused offscreen and in hidden tabs, one still frame under reduced motion. It
@@ -49,19 +50,16 @@ export function ShaderCanvas({ fragment, className, setup, frame, redraw, still 
   useEffect(() => {
     const element = canvas.current
     if (!element) return
-    const gl = element.getContext("webgl2", { antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: "low-power" })
-    if (!gl) { element.dataset.fallback = ""; return }
-    const compile = (type: number, source: string) => {
-      const object = gl.createShader(type)!
-      gl.shaderSource(object, source); gl.compileShader(object)
-      if (!gl.getShaderParameter(object, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(object) ?? "shader")
-      return object
-    }
-    const program = gl.createProgram()!
-    gl.attachShader(program, compile(gl.VERTEX_SHADER, vertex))
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragment))
-    gl.linkProgram(program)
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "program")
+    let cancelled = false, dispose: (() => void) | undefined
+    const cancelPaint = afterFirstPaint(() => { void (async () => {
+      if (cancelled || !element.isConnected) return
+      const gl = acquireWebGL2(element)
+      if (!gl) { element.dataset.fallback = ""; return }
+      const program = await linkProgramAsync(gl, vertex, fragment, () => cancelled)
+      if (!program) {
+        if (!cancelled) element.dataset.fallback = ""
+        return
+      }
     gl.useProgram(program)
     const quad = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, quad)
@@ -120,11 +118,13 @@ export function ShaderCanvas({ fragment, className, setup, frame, redraw, still 
     sizing.observe(element)
     const unsubscribe = callbacks.current.redraw?.(() => { if (media.matches) once() })
     once()
-    return () => {
+    dispose = () => {
       stop?.(); observer.disconnect(); sizing.disconnect(); unsubscribe?.()
       document.removeEventListener("visibilitychange", visibility); media.removeEventListener("change", run)
       gl.deleteProgram(program); gl.deleteBuffer(quad)
     }
+    })() })
+    return () => { cancelled = true; cancelPaint(); dispose?.() }
   }, [fragment, still])
 
   return <canvas ref={canvas} className={className} aria-hidden="true" />
