@@ -173,6 +173,8 @@ export function saveUrl(page: URL): string {
 
 /** A path segment holding a random token: 16 or more word characters in a row, a digit among them, or a UUID. */
 const LINK_TOKEN = /(?=\w*\d)\w{16}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i
+/** A base64url token its hyphens cut short: 20 or more characters, both cases, and a letter next to a digit, as words and years rarely have. */
+const HYPHENATED_TOKEN = /^(?=.*[a-z])(?=.*[A-Z])(?=.*(?:[A-Za-z]\d|\d[A-Za-z]))[\w-]{20,}$/
 
 /**
  * `url` (a saveUrl) up to the first token in its path. A page that sets a new
@@ -182,6 +184,6 @@ const LINK_TOKEN = /(?=\w*\d)\w{16}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i
 export function withoutLinkToken(url: string): string {
   const { origin, pathname } = new URL(url)
   const parts = pathname.split("/")
-  const at = parts.findIndex((p) => LINK_TOKEN.test(p))
+  const at = parts.findIndex((p) => LINK_TOKEN.test(p) || HYPHENATED_TOKEN.test(p))
   return at < 0 ? url : origin + parts.slice(0, at).join("/")
 }
