@@ -54,7 +54,7 @@ import { saltedKey } from "./salted-key"
 import { diag, failure } from "./diag"
 import type { DiagReason } from "../protocol"
 import { HostError, type VaultBackend } from "./backend"
-import { fillableOrigin, loginFrame, saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl } from "./site"
+import { fillableOrigin, loginFrame, saveTitle, saveUrl, senderOrigin, siteOf, siteOfUrl, withoutLinkToken } from "./site"
 
 /** How long a submitted password is kept while the sign-in finishes. */
 export const CAPTURE_TTL_MS = 3 * 60_000
@@ -200,7 +200,7 @@ const clip = (value: unknown, max: number) => (typeof value === "string" && valu
 const submissionOf = (raw: unknown) => (Number.isSafeInteger(raw) ? raw as number : undefined)
 
 /** The new password a capture names, typed or generated. */
-function newSecret(c: Capture): PasswordValue | undefined {
+function newSecret(c: Pick<Capture, "newPassword" | "generated">): PasswordValue | undefined {
   if (c.generated) return { generated: c.generated }
   return c.newPassword ? { password: c.newPassword } : undefined
 }
@@ -678,7 +678,7 @@ export class Saver {
     this.failedNames.delete(tabId)
     const timer = setTimeout(() => this.dropCapture(tabId, "timeout"), Math.max(0, c.until - this.now()))
     diag("save_captured", "save", c.provisional ? "provisional" : c.generated ? "generated" : c.password || c.newPassword ? "submitted" : "username_step", c.url, { kind: c.kind, roles: c.secrets })
-    this.captures.set(tabId, { ...c, timer })
+    this.captures.set(tabId, { ...c, url: newSecret(c) ? withoutLinkToken(c.url) : c.url, timer })
     this.keepAwake()
   }
 

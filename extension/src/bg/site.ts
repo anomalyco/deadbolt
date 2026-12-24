@@ -170,3 +170,18 @@ export function saveUrl(page: URL): string {
   const url = `${page.origin}${page.pathname}`
   return new TextEncoder().encode(url).length <= MAX_URL_BYTES ? url : page.origin
 }
+
+/** A path segment holding a random token: 16 or more word characters in a row, a digit among them, or a UUID. */
+const LINK_TOKEN = /(?=\w*\d)\w{16}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/i
+
+/**
+ * `url` (a saveUrl) up to the first token in its path. A page that sets a new
+ * password may be a one-time reset or invite link ("/reset/<token>"): the
+ * token lets whoever holds it in, and the link is dead once used.
+ */
+export function withoutLinkToken(url: string): string {
+  const { origin, pathname } = new URL(url)
+  const parts = pathname.split("/")
+  const at = parts.findIndex((p) => LINK_TOKEN.test(p))
+  return at < 0 ? url : origin + parts.slice(0, at).join("/")
+}
