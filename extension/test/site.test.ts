@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { paymentProvider, securePage } from "../src/payments"
-import { fillableOrigin, saveTitle, saveUrl, sameSite, sameSiteChain, senderOrigin, siteOf } from "../src/bg/site"
+import { fillableOrigin, saveTitle, saveUrl, sameSite, sameSiteChain, senderOrigin, siteOf, withoutLinkToken } from "../src/bg/site"
 import { isExpectedTopOrigin } from "../src/safari/protocol"
 
 const u = (s: string) => new URL(s)
@@ -140,6 +140,24 @@ describe("saveUrl", () => {
 
   test("just the origin when the path is too long", () => {
     expect(saveUrl(u(`https://acme.com/${"a".repeat(3000)}`))).toBe("https://acme.com")
+  })
+})
+
+describe("withoutLinkToken", () => {
+  test.each([
+    ["/reset/9f86d081884c7d659a2feaa0c55ad015", "/reset"],
+    ["/users/password/3f2b8c1e-5d47-4a9b-8e21-7c6f0b1d2a34/edit", "/users/password"],
+    ["/accounts/reset/MQ/c8x2k1-5f4dcc3b5aa765d61d8327deb882cf99/", "/accounts/reset/MQ"],
+    ["/invite/Zm9vYmFyMTIzNDU2Nzg5MA.aBcD-eF", "/invite"],
+    ["/reset/pL7vQ2mX8b-4ZkN6wR1tY9cD", "/reset"],
+    ["/reset/pL7vQ2m-X8b4ZkN-6wR1tY9/edit", "/reset"],
+    ["/9f86d081884c7d659a2feaa0c55ad015", ""],
+  ])("%s ends before its token", (path, kept) => {
+    expect(withoutLinkToken(`https://acme.com${path}`)).toBe(`https://acme.com${kept}`)
+  })
+
+  test.each(["", "/", "/signup", "/resetpassword.aspx", "/myaccount/change-password/", "/acme-corporation-2026/signup", "/Acme-Corporation-2026-Europe/signup", "/acme-corporation-q4-2026/signup", "/ResetYourPassword"])("%s has none", (path) => {
+    expect(withoutLinkToken(`https://acme.com${path}`)).toBe(`https://acme.com${path}`)
   })
 })
 

@@ -1584,6 +1584,26 @@ test("username-less generated password reset updates the sole saved login for th
   saver.forgetAll()
 })
 
+test.each([
+  ["a reset link", "change-password", { generated: "g-reset" }, "/reset/9f86d081884c7d659a2feaa0c55ad015", "/reset"],
+  ["an invite link", "signup", { username: "new@example.com", newPassword: "a new one" }, "/invite/3f2b8c1e-5d47-4a9b-8e21-7c6f0b1d2a34", "/invite"],
+])("%s saves its login without the link's token", async (_, kind, values, path, saved) => {
+  const link = { url: `${SITE}${path}`, documentId: "link-doc" }
+  fake.frames["1:0"] = link
+  await saver.capture(pageSender(link), { ...values, kind, roles: ["new-password"], title: "Set your password", submission: 1 })
+  fake.frames["1:0"] = HOME
+  fake.facts = { signOut: true }
+  host.host.send = (async (req: Record<string, unknown>) => {
+    host.requests.push(req as never)
+    if (req.type === "list") return { type: "list", site: "example.com", accounts: [] }
+    if (req.type === "check") return { type: "check", status: "new", matches: [] }
+    return { type: "save", login: "v:1", created: true }
+  }) as typeof host.host.send
+  await saver.settled(pageSender(HOME))
+  expect(await saver.choose(1, saver.pending(1)!.id, "save")).toMatchObject({ ok: true })
+  expect(requests("save")).toMatchObject([{ origin: SITE, entry: { url: `${SITE}${saved}` } }])
+})
+
 describe("generated reset postbacks", () => {
   const target = { origin: SITE, tabId: 1, frameId: 0, documentId: "reset-doc" }
   const source = { url: `${SITE}/resetpassword.aspx`, title: "Reset password", kind: "change-password" } as const
@@ -1628,6 +1648,23 @@ describe("generated reset postbacks", () => {
     await saver.choose(1, saver.pending(1)!.id, "save")
     expect(requests("save")[0]).not.toHaveProperty("ref")
     expect(requests("save")[0]).toMatchObject({ entry: { generated: "kept" } })
+  })
+
+  test("a kept id from a link saves without the link's token, and still sees its page posted back", async () => {
+    const link = { ...source, url: `${SITE}/reset/9f86d081884c7d659a2feaa0c55ad015` }
+    const keep = async () => {
+      fake.frames["1:0"] = { url: link.url, documentId: target.documentId }
+      await saver.noteGenerated(target, link, "kept")
+      await saver.capture(pageSender({ url: link.url, documentId: target.documentId }), { generated: "kept", kind: "change-password", roles: ["new-password"] })
+    }
+    await keep()
+    await saver.page(pageSender({ url: link.url, documentId: "again" }), "change-password", ["new-password"])
+    await redirect()
+    expect(saver.pending(1)).toBeUndefined()
+    await keep()
+    await redirect()
+    await saver.choose(1, saver.pending(1)!.id, "save")
+    expect(requests("save")).toMatchObject([{ origin: SITE, entry: { url: `${SITE}/reset`, generated: "kept" } }])
   })
 
   test("a postback without capture uses the kept id, without declaring a sign-in", async () => {
