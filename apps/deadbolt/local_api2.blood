@@ -27,16 +27,21 @@ priv fn la_overview_from_slot(slot: rp_ItemSlot, seq: u64) -> LaOverview {
     }
 }
 
-priv fn la_next_ts(prev: u64) -> u64 needs { std.sys.Clock } {
+/// Returns a timestamp strictly greater than `prev` (saturating at `u64.MAX`) and at least now.
+pub fn la_next_ts(prev: u64) -> u64 needs { std.sys.Clock } {
     let now: u64 = hx_now_secs()
     if now > prev { now } else if prev == std.u64.MAX { prev } else { prev + 1u64 }
 }
 
-priv fn la_check_current_epoch(sh: db_store.StoreHandle, u: UnlockedVault) needs { std.sys.Fs } fails { CliError } {
+/// Rejects with `.Exists` if on-disk `bootstrap.dbv` no longer matches `expected` (vault, device, epoch, or chain).
+pub fn la_check_current_bootstrap(sh: db_store.StoreHandle, expected: Bootstrap) needs { std.sys.Fs } fails { CliError } {
     let boot = vo_read_bootstrap(sh.root)?
-    if boot.current_epoch_id != u.bootstrap.current_epoch_id || boot.device_id != u.bootstrap.device_id {
-        fail .Exists
-    }
+    if !dv_boot_matches(boot, expected) { fail .Exists }
+}
+
+/// Rejects with `.Exists` if on-disk `bootstrap.dbv` diverged from `u.bootstrap`.
+pub fn la_check_current_epoch(sh: db_store.StoreHandle, u: UnlockedVault) needs { std.sys.Fs } fails { CliError } {
+    la_check_current_bootstrap(sh, u.bootstrap)?
 }
 
 priv fn la_set_flags(

@@ -107,8 +107,18 @@ priv fn enc_status_err(found: bool, msg: str) -> EncStatus {
     EncStatus { helper_found: found, biometry: false, secure_enclave: false, kind: "none", error: msg.clone() }
 }
 
+/// Reads `name` via `Env.var_bytes` so non-UTF-8 values map to `.Some("")` (fail-closed)
+/// instead of `.None` (unset).
+pub fn enc_env_var_strict(name: str) -> Option<str> needs { std.sys.Env } {
+    let Option.Some { value: raw } = std.sys.Env.var_bytes(name) else { return Option.None }
+    match try { std.text.from_utf8_slice(raw.view_of())? } {
+        Result.Ok { value: s } => Option.Some { value: s.clone() },
+        Result.Err { .. } => Option.Some { value: "" },
+    }
+}
+
 priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let Option.Some { value: raw_pin } = std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") else { return true }
+    let Option.Some { value: raw_pin } = enc_env_var_strict("DEADBOLT_ENCLAVE_SHA256") else { return true }
     let pin_hex: str = aks_trim_ws(raw_pin)
     if pin_hex.len() == 0u64 { return false }
     let Result.Ok { value: expected } = (try { hx_decode_32(pin_hex)? }) else { return false }
@@ -121,7 +131,7 @@ priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
 /// Never resolves a relative path from the current working directory.
 /// If `$DEADBOLT_ENCLAVE_SHA256` is set, rejects any helper whose SHA-256 differs.
 pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.sys.Env.var("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
+    if enc_env_var_strict("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
         let p: str = aks_trim_ws(env_p)
         if p.starts_with("/") && enc_is_file(p) && enc_verify_pin(p) { return Option.Some { value: p } }
         return Option.None
@@ -285,8 +295,15 @@ pub fn enc_unenroll_vault(vault_dir: str, label: str) -> str needs { std.sys.Env
     let (io_ok, line, io_err) = enc_call_helper(helper, req, ENC_AUTH_TIMEOUT_MS)
     let err: str = enc_parse_delete_reply(io_ok, line, io_err)
     if err.len() > 0u64 { return err }
-    bt_remove_quiet(std.path.OsPath.from_str(enc_blob_path(vault_dir)))
-    if enc_has_vault_blob(vault_dir) { return "failed to remove touchid.blob" }
+    let rm_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(enc_blob_path(vault_dir)))?
+        Result.Ok { value: () }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    if rm_res is Result.Err { error: e } && !(e.kind is std.sys.IoKind.NotFound) {
+        return "failed to remove touchid.blob"
+    }
     ""
 }
 

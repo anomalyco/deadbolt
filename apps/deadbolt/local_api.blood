@@ -493,7 +493,15 @@ pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
         let put = db_store.store_put_object(sh, raw.view_of()) catch { e => fail hx_map_store_err(e) }
         if put != hash { fail .Crypto }
         dv_save_handoff_store(sh, hs)?
-        bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), file.view_of())?
+        bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), file.view_of()) catch { e => {
+            // sync_dir_os can fail after rename_os already replaced bootstrap.dbv.
+            let cur = vo_read_bootstrap(sh.root) catch { _ => { la_wipe(mut sess); fail .Exists } }
+            if !db_crypto.ct_eq(cur.header_aad.view_of(), old.header_aad.view_of())
+                || !db_crypto.ct_eq(cur.sealed_secrets.view_of(), old.sealed_secrets.view_of()) {
+                la_wipe(mut sess); fail .Exists
+            }
+            fail e
+        } }
         // bootstrap.dbv is now at the rotated epoch: wipe the stale session and return
         // .Exists on head-write failure so callers lock and never encrypt under the old key.
         db_store.store_write_head(sh, head) catch { _ => { la_wipe(mut sess); fail .Exists } }

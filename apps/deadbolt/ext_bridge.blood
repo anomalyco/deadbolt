@@ -319,7 +319,15 @@ pub fn eb_apply_remote(sess: LaSession, remote: [EbRecord]) -> (u64, u64)
                 if db_crypto.ct_eq(eb_record_hash(m)?, eb_record_hash(base[bi])?) { continue }
                 // Move to Trash instead of hard-deleting because DBWR v1 maps both
                 // soft-deleted (trashed) and permanently deleted items to deleted: true.
-                if m.deleted { if !base[bi].deleted { la_trash_item_at(sess, hx_encode(m.id), m.updated_at / 1000u64)?; deleted += 1u64 } }
+                if m.deleted {
+                    let ts_s: u64 = m.updated_at / 1000u64 + (if m.updated_at % 1000u64 != 0u64 { 1u64 } else { 0u64 })
+                    if !base[bi].deleted {
+                        la_trash_item_at(sess, hx_encode(m.id), ts_s)?
+                        deleted += 1u64
+                    } else if m.updated_at > base[bi].updated_at {
+                        try { la_trash_item_at(sess, hx_encode(m.id), ts_s)? } catch { e => { if e != CliError.NotFound { fail e } } }
+                    }
+                }
                 else { eb_put_item(sess, m)?; upserted += 1u64 }
             }
         }
@@ -620,6 +628,8 @@ priv fn eb_build_inventory(sess: LaSession) -> (Vec<db_vault.BlobHash>, Vec<u64>
 pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_ms: u64) -> EbSyncResult
     needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    la_check_current_epoch(sh, sess.unlocked)?
     let route_hex: str = eb_lower_hex(peer.route_id_hex, 64u64, 64u64)?
     let route_id: [u8; 32] = hx_decode_32(route_hex)?; let want_peer: u32 = eb_parse_peer_u32(peer.peer_id_hex)?
     let use_ms: u64 = if timeout_ms == 0u64 { 30_000u64 } else { timeout_ms }
@@ -657,6 +667,7 @@ pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_
         let dec = eb_decode_sync_frame(inner, st.route_key, route_id)?; defer hx_wipe_vec_mut(mut dec.plain)
         if dec.dir != EB_DIR_RESP || dec.seq <= st.rx_seq { fail .Auth }
         st.rx_seq = dec.seq
+        la_check_current_epoch(sh, sess.unlocked)?
         eb_handle_msg(mut ws, mut st, dec.tag, dec.plain.view_of(), hashes.view_of(), order.view_of(), blobs.view_of())?
     }
     eb_check_received(st)?
@@ -668,6 +679,8 @@ pub fn eb_sync_with_peer(sess: LaSession, relay_url: str, peer: EbPeer, timeout_
 pub fn eb_sync_all(sess: LaSession, relay_url: str, timeout_ms: u64) -> EbSyncResult
     needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots }
     fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    la_check_current_epoch(sh, sess.unlocked)?
     let peers: Vec<EbPeer> = eb_load_peers(sess.vault_dir)?; defer eb_wipe_peers(mut peers)
     let acc = EbSyncResult { pulled: 0u64, pushed: 0u64, deleted: 0u64 }
     for i in 0u64..peers.len() {

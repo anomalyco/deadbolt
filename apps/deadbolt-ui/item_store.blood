@@ -37,6 +37,7 @@ priv fn dui_edit_metadata(sess: deadbolt.LaSession, id: str, expected: u64)
     -> (Vec<str>, bool) needs { std.sys.Fs } fails { deadbolt.CliError } {
     let sh = deadbolt.vo_store_handle(sess.vault_dir)?
     let u = sess.unlocked
+    deadbolt.la_check_current_epoch(sh, u)?
     let head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
     if head.seq != expected { fail .Exists }
     let replay = deadbolt.rp_replay_overviews(sh, u, head)?

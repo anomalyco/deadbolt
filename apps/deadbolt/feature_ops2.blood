@@ -406,7 +406,7 @@ priv fn fo_pk_sign(
         let ov = db_vault.ItemOverview {
             item_id: item_id, kind: prev.kind, title: prev.title.clone(), subtitle: prev.subtitle.clone(),
             origins: prev.origins.clone(), favorite: prev.favorite, trashed: prev.trashed, deleted: false,
-            tags: io_clone_orset(prev.tags), updated_at: hx_now_secs(),
+            tags: io_clone_orset(prev.tags), updated_at: la_next_ts(prev.updated_at),
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()

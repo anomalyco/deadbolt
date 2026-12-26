@@ -225,11 +225,13 @@ priv fn dui_detail(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, d: ItemDetai
     if d.notes.len() > 0 {
         if has_fields { v.spacer("above_notes", .Fill, .Fixed(18.0)) }
         let notes = v.open_row("notes", ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start })
-        let secure = d.template == "Note"
-        if secure && !d.notes_revealed { dui_detail_value(p, mut v, "Notes", DUI_MASK, true) }
+        let otp_note = dui_has_otpauth(d.notes)
+        let secure = d.template == "Note" || otp_note
+        let can_reveal = secure && !otp_note
+        if secure && !(can_reveal && d.notes_revealed) { dui_detail_value(p, mut v, "Notes", DUI_MASK, true) }
         else { dui_detail_value(p, mut v, "Notes", d.notes, secure) }
-        let actions = dui_actions(mut v, if secure { 2.0 } else { 1.0 })
-        if secure {
+        let actions = dui_actions(mut v, if can_reveal { 2.0 } else { 1.0 })
+        if can_reveal {
             dui_icon_button(p, s, mut v, "reveal", if d.notes_revealed { "Hide note" } else { "Reveal note" },
                 if d.notes_revealed { .Hide } else { .Reveal }, 26.0, .ToggleNote)
         }

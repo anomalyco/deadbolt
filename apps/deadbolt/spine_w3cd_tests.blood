@@ -132,6 +132,9 @@ test "sp3cd_load_head_accepts_parent_epoch_after_bootstrap_crash" {
         std.sys.Env.Test,
         std.sys.Clock.Test,
         std.sys.Random = w2d_DetRandom,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Empty,
     } {
         std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
         std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
@@ -147,9 +150,26 @@ test "sp3cd_load_head_accepts_parent_epoch_after_bootstrap_crash" {
         let (cbytes, chash) = dv_encode_manifest_hash(child)?
         let _ = db_store.store_put_object(sh, cbytes.view_of())?
         let boot_bytes = vo_reseal_bootstrap(u0.bootstrap, u0, e1, chash, k1, b"init-pass-1", sk)?
-        vo_wipe_unlocked(mut u0)
+        let stale_sess = la_unlock("/sp3cr", "init-pass-1", sk_hex)?
+        defer la_wipe(mut stale_sess)
+        let h0 = vo_load_head_in_epoch(sh, u0.bootstrap, u0.manifest)?
+        let rep0 = rp_replay_overviews(sh, u0, h0)?
         // Simulate crash immediately after replacing bootstrap.dbv and before store_write_head(h1).
         bt_write_file_atomic_replace(vo_bootstrap_path("/sp3cr"), boot_bytes.view_of())?
+        // Stale E0 session/vault must fail .Exists before appending, merging, or contacting a relay.
+        assert try {
+            rp_append_delta(sh, u0.bootstrap, h0, u0.ed_seed, [0u8; 32], [0u8; 24],
+                mut rep0.log_idx, rep0.next_seq, rep0.prev_hash, db_vault.DeltaKind.ItemPut, [])?
+            false
+        } catch { e => e == CliError.Exists }
+        assert try { let _ = nm_merge_deltas(sh, u0)?; false } catch { e => e == CliError.Exists }
+        assert try { let _ = la_sync_once(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
+        assert try { let _ = eb_sync_all(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
+        assert try {
+            let _ = nrw_sync_via_relay_unlocked(sh, u0, "not-a-url", Option.None, Option.None, true, 100u64)?
+            false
+        } catch { e => e == CliError.Exists }
+        vo_wipe_unlocked(mut u0)
         let u1 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
         defer vo_wipe_unlocked(mut u1)
         let recovered_head = vo_load_head_in_epoch(sh, u1.bootstrap, u1.manifest)?

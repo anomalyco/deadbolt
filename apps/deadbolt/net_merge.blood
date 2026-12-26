@@ -110,6 +110,7 @@ pub fn nm_merge_deltas(
     let merged: u64 = 0u64
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if head.seq == NC_U64_MAX { fail .Corrupt }
         let replay = rp_replay_overviews(sh, u, head)?

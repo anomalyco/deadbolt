@@ -139,6 +139,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     let fd = deadbolt.vo_lock_vault(sh)?
     {
         errdefer deadbolt.vo_unlock_vault_quiet(move fd)
+        deadbolt.la_check_current_epoch(sh, u)?
         let head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if edit && head.seq != s.edit_expected_seq { fail .Exists }
         let replay = deadbolt.rp_replay_full(sh, u, head)?
@@ -168,7 +169,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
             replay.slots[idx].overview.favorite = s.draft.favorite
             let want_tags = dui_draft_raw_tags(s)
             dui_sync_orset_tags(mut replay.slots[idx].overview.tags, device, want_tags.view_of())?
-            replay.slots[idx].overview.updated_at = now
+            replay.slots[idx].overview.updated_at = deadbolt.la_next_ts(replay.slots[idx].overview.updated_at)
             if replay.slots[idx].overview.kind == .SshKey {
                 let user = dui_typed_text(s.draft, "username")
                 replay.slots[idx].overview.subtitle = if deadbolt.la_totp_uri(user) { "" } else { move user }

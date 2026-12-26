@@ -230,7 +230,7 @@ impl ui.App<Msg> for AppState {
             .NewTagsChanged { change } => { let _ = s.draft.tags.apply_change(change) }
             .NewNotesChanged { change } => dui_draft_notes_changed(mut s, change)
             .ToggleNote => {
-                if !s.locked && s.detail is .Some(d) && d.template == "Note" {
+                if !s.locked && s.detail is .Some(d) && d.template == "Note" && !dui_has_otpauth(d.notes) {
                     let updated = d.clone()
                     updated.notes_revealed = !updated.notes_revealed
                     s.detail = .Some(move updated)
@@ -597,8 +597,8 @@ priv fn dui_run(
     // override/pin verbatim; the pairing prompt supplies credentials for one call.
     DuiPairBridge.configure(
         deadbolt.vr_default_path() ?? "",
-        std.sys.Env.var("DEADBOLT_ENCLAVE"),
-        std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256"),
+        deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE"),
+        deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE_SHA256"),
     )
     scope {
         let worker = fork { dui_worker(input, output) }
@@ -613,7 +613,12 @@ priv fn dui_run(
                 if app.live == .None { discard = true }
                 if !discard && dui_poll_invitation(mut app) { w.invalidate() }
                 if output.try_recv() is .Ok(reply) {
-                    if discard { dui_drop_session(move reply.session) }
+                    if discard {
+                        if reply.job is .EnableTouch | .DisableTouch && app.vault_dir_opt is .Some(dir) {
+                            app.touch.enrolled = deadbolt.la_touchid_has(dir)
+                        }
+                        dui_drop_session(move reply.session)
+                    }
                     else { dui_apply_reply(mut app, move reply) }
                     busy = false
                     discard = false

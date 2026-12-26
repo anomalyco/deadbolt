@@ -285,9 +285,21 @@ test "eb_t_vault_export_and_apply_roundtrip" {
         assert up5 == 0u64 && del5 == 0u64
         assert eb_export_vault(sess_a)?.len() == 1u64
         assert la_list_trash(sess_a)?.len() == 0u64
-        // Restoring an item trashed by a skewed-clock remote tombstone also beats the tombstone.
+        // Sub-second ceiling prevents an older same-second remote edit from resurrecting the trashed item.
+        let older_edit = eb_t_rec(0u8, tomb_ts - 300u64, "StaleEdit", "Old!", [])
+        older_edit.id = exp[0u64].id
+        let (up_old, del_old) = eb_apply_remote(sess_b, [older_edit])?
+        assert up_old == 0u64 && del_old == 0u64
+        assert eb_export_vault(sess_b)?.len() == 0u64
+        // A newer remote tombstone advances an already-trashed item's timestamp so a later restore beats it.
+        let newer_tomb_ts: u64 = tomb_ts + 50_000u64
+        let newer_tomb = eb_t_tomb(0u8, newer_tomb_ts)
+        newer_tomb.id = exp[0u64].id
+        let (up_nt, del_nt) = eb_apply_remote(sess_b, [newer_tomb])?
+        assert up_nt == 0u64 && del_nt == 0u64
+        // Restoring an item trashed by a skewed-clock remote tombstone also beats the newer tombstone.
         la_restore_item(sess_b, id_hex)?
-        let tomb_again = eb_t_tomb(0u8, tomb_ts)
+        let tomb_again = eb_t_tomb(0u8, newer_tomb_ts)
         tomb_again.id = exp[0u64].id
         let (up6, del6) = eb_apply_remote(sess_b, [tomb_again])?
         assert up6 == 0u64 && del6 == 0u64

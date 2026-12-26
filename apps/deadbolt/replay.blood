@@ -664,6 +664,7 @@ pub fn rp_append_delta(
     kind: db_vault.DeltaKind,
     move payload: Vec<u8>,
 ) needs { std.sys.Fs } fails { CliError } {
+    la_check_current_bootstrap(sh, boot)?
     if head.seq == std.u64.MAX { fail .Corrupt }
     let parents: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
     let entry = db_vault.DeltaEntry {

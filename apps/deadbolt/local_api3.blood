@@ -164,6 +164,8 @@ priv fn la_has_other_device(u: UnlockedVault) -> bool {
 pub fn la_sync_once(
     sess: LaSession, relay_url: str, timeout_ms: u64,
 ) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } fails { CliError } {
+    let sh = vo_store_handle(sess.vault_dir)?
+    la_check_current_epoch(sh, sess.unlocked)?
     let eff_to: u64 = if timeout_ms == 0u64 { 15_000u64 } else if timeout_ms > 120_000u64 { 120_000u64 } else { timeout_ms }
     let relay: str = aks_trim_ws(relay_url)
     if relay.len() == 0u64 { relay = aks_trim_ws(la_load_settings(sess.vault_dir).relay_url) }
@@ -183,7 +185,6 @@ pub fn la_sync_once(
         ran = true
     }
     if has_dev && relay.len() > 0u64 {
-        let sh = vo_store_handle(sess.vault_dir)?
         let dev_res: Result<(u64, u64, u64), CliError> = try {
             Result.Ok { value: nrw_sync_via_relay_unlocked(sh, sess.unlocked, relay, Option.None, Option.None, true, eff_to)? }
         } catch {

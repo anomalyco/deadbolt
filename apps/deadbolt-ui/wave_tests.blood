@@ -734,15 +734,12 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         assert app.detail is .Some(res2) && res2.fields[0].value == chosen
 
         // passkey_key and TOTP conflicts stay masked, omit raw plaintext from shown, and refuse reveal.
-        let .Some(sess_pk) = app.session else { assert false; return }
-        let upk = sess_pk.unlocked
-        let (pk_ov, pk_dt) = db_vault.derive_epoch_subkeys(upk.k_epoch)?
         let prnd = deadbolt.hx_rand_bytes(88u64)?
         let prv = prnd.view_of()
         let pid_bytes = deadbolt.hx_copy_16(prv, 0u64)
-        let pk_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut pk_a, upk.bootstrap.device_id, b"pk-secret-one")?
+        let pk_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut pk_a, u.bootstrap.device_id, b"pk-secret-one")?
         let pk_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut pk_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"pk-secret-two")?
-        let tp_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut tp_a, upk.bootstrap.device_id, b"otpauth://totp/Ex?secret=JBSWY3DPEHPK3PXP")?
+        let tp_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut tp_a, u.bootstrap.device_id, b"otpauth://totp/Ex?secret=JBSWY3DPEHPK3PXP")?
         let tp_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut tp_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"otpauth://totp/Ex?secret=GEZDGNBVGY3TQOJQ")?
         let pdet = db_vault.ItemDetail {
             fields: [
@@ -756,12 +753,12 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
             origins: [], favorite: false, trashed: false, deleted: false,
             tags: db_vault.orset_new()?, updated_at: deadbolt.hx_now_secs(),
         }
-        let psov = db_vault.item_seal_overview(pk_ov, deadbolt.hx_copy_24(prv, 16u64), upk.bootstrap.vault_id, upk.bootstrap.current_epoch_id, pov)?
-        let psdt = db_vault.item_seal_detail(pk_dt, deadbolt.hx_copy_24(prv, 40u64), upk.bootstrap.vault_id, upk.bootstrap.current_epoch_id, pid_bytes, pdet)?
+        let psov = db_vault.item_seal_overview(k_ov, deadbolt.hx_copy_24(prv, 16u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, pov)?
+        let psdt = db_vault.item_seal_detail(k_dt, deadbolt.hx_copy_24(prv, 40u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, pid_bytes, pdet)?
         let ppl = deadbolt.rp_encode_payload(pid_bytes, deadbolt.hx_copy_24(prv, 16u64), psov.view_of(), deadbolt.hx_copy_24(prv, 40u64), psdt.view_of())?
-        let phead = deadbolt.vo_load_head_in_epoch(sh, upk.bootstrap, upk.manifest)?
-        let prep = deadbolt.rp_replay_overviews(sh, upk, phead)?
-        deadbolt.rp_append_delta(sh, upk.bootstrap, phead, upk.ed_seed, pk_ov, deadbolt.hx_copy_24(prv, 64u64),
+        let phead = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let prep = deadbolt.rp_replay_overviews(sh, u, phead)?
+        deadbolt.rp_append_delta(sh, u.bootstrap, phead, u.ed_seed, k_ov, deadbolt.hx_copy_24(prv, 64u64),
             mut prep.log_idx, prep.next_seq, prep.prev_hash, db_vault.DeltaKind.ItemPut, move ppl)?
         let pid_hex = deadbolt.hx_encode(pid_bytes)
         assert dui_refresh_real_items(mut app, .Some(pid_hex)) is .Ok(_)
@@ -777,6 +774,101 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         dui_present_frames(mut w, mut app, mut sh_win)
         let slab_txt = std.text.from_utf8_slice(w.slab.v.decl.bytes.view_of())?
         assert !slab_txt.contains("pk-secret-") && !slab_txt.contains("JBSWY3DPEHPK3PXP") && !slab_txt.contains("GEZDGNBVGY3TQOJQ")
+        duit_dispatch(mut w, mut app, .CloseModal)
+
+        // Custom-template Totp/Secret, embedded OTPAUTH:// notes, and unknown-template conflicts fail closed.
+        app.templates.push(db_vault.Template {
+            id: "custom_mfa", name: "Custom MFA", is_builtin: false,
+            fields: [
+                db_vault.TemplateFieldSpec { name: "mfa_key", label: "MFA Key", kind: .Totp, required: false },
+                db_vault.TemplateFieldSpec { name: "mfa_pref", label: "MFA Pref", kind: .Totp, required: false },
+                db_vault.TemplateFieldSpec { name: "api_pin", label: "API PIN", kind: .Secret, required: false },
+                db_vault.TemplateFieldSpec { name: "note_tag", label: "Tag", kind: .Text, required: false },
+            ],
+        })
+        let crnd = deadbolt.hx_rand_bytes(88u64)?
+        let crv = crnd.view_of()
+        let cm_id = deadbolt.hx_copy_16(crv, 0u64)
+        let mk_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut mk_a, u.bootstrap.device_id, b"JBSWY3DPEHPK3PXQ")?
+        let mk_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut mk_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"GEZDGNBVGY3TQOJR")?
+        let mp_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut mp_a, u.bootstrap.device_id, b"MFRGGZDFMZTWQ2LM")?
+        let mp_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut mp_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"ORSXG5A=")?
+        let ap_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut ap_a, u.bootstrap.device_id, b"pin-secret-111")?
+        let ap_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut ap_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"pin-secret-222")?
+        let nt_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut nt_a, u.bootstrap.device_id, b"tag-alpha")?
+        let nt_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut nt_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"tag-beta")?
+        let nn_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut nn_a, u.bootstrap.device_id, b"line1\nOTPAUTH://hotp/Ex?secret=KRUGS4ZANFZSAYJA")?
+        let nn_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut nn_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"plain note")?
+        let cm_det = db_vault.ItemDetail {
+            fields: [
+                db_vault.SecretField { name: "mfa_key", value: db_vault.mvr_merge(mk_a, mk_b)? },
+                db_vault.SecretField { name: "secret:mfa_pref", value: db_vault.mvr_merge(mp_a, mp_b)? },
+                db_vault.SecretField { name: "api_pin", value: db_vault.mvr_merge(ap_a, ap_b)? },
+                db_vault.SecretField { name: "note_tag", value: db_vault.mvr_merge(nt_a, nt_b)? },
+            ],
+            notes: db_vault.mvr_merge(nn_a, nn_b)?, blobs: [],
+        }
+        let cm_ov = db_vault.ItemOverview {
+            item_id: cm_id, kind: db_vault.ItemKind.Note, title: "Custom MFA Conflict", subtitle: "template:custom_mfa",
+            origins: [], favorite: false, trashed: false, deleted: false,
+            tags: db_vault.orset_new()?, updated_at: deadbolt.hx_now_secs(),
+        }
+        let cm_sov = db_vault.item_seal_overview(k_ov, deadbolt.hx_copy_24(crv, 16u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, cm_ov)?
+        let cm_sdt = db_vault.item_seal_detail(k_dt, deadbolt.hx_copy_24(crv, 40u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, cm_id, cm_det)?
+        let cm_pl = deadbolt.rp_encode_payload(cm_id, deadbolt.hx_copy_24(crv, 16u64), cm_sov.view_of(), deadbolt.hx_copy_24(crv, 40u64), cm_sdt.view_of())?
+        let cm_head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let cm_rep = deadbolt.rp_replay_overviews(sh, u, cm_head)?
+        deadbolt.rp_append_delta(sh, u.bootstrap, cm_head, u.ed_seed, k_ov, deadbolt.hx_copy_24(crv, 64u64),
+            mut cm_rep.log_idx, cm_rep.next_seq, cm_rep.prev_hash, db_vault.DeltaKind.ItemPut, move cm_pl)?
+        let cm_hex = deadbolt.hx_encode(cm_id)
+        assert dui_refresh_real_items(mut app, .Some(cm_hex)) is .Ok(_)
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
+        assert app.conflicts.len() == 5
+        // mfa_key (0), secret:mfa_pref (1), and embedded OTPAUTH:// notes (4) are blocked from reveal.
+        for bi in [0u64, 1u64, 4u64] {
+            assert app.conflicts[bi].is_secret && !app.conflicts[bi].can_reveal && !app.conflicts[bi].revealed
+            assert app.conflicts[bi].choices[0].shown == "Version 1"
+            duit_dispatch(mut w, mut app, .ToggleConflictReveal { field_idx: bi })
+            assert !app.conflicts[bi].revealed
+        }
+        // api_pin (2) is masked secret (revealable); note_tag (3) is plain text.
+        assert app.conflicts[2].is_secret && app.conflicts[2].can_reveal && !app.conflicts[2].revealed
+        assert !app.conflicts[3].is_secret && !app.conflicts[3].can_reveal
+        dui_present_frames(mut w, mut app, mut sh_win)
+        let cm_txt = std.text.from_utf8_slice(w.slab.v.decl.bytes.view_of())?
+        assert !cm_txt.contains("JBSWY3DPEHPK3PXQ") && !cm_txt.contains("MFRGGZDFMZTWQ2LM")
+        assert !cm_txt.contains("pin-secret-")
+        assert !cm_txt.contains("KRUGS4ZANFZSAYJA")
+        duit_dispatch(mut w, mut app, .CloseModal)
+
+        // Unknown template masks arbitrary unprefixed fields (including a11y label).
+        let urnd = deadbolt.hx_rand_bytes(88u64)?
+        let urv = urnd.view_of()
+        let uk_id = deadbolt.hx_copy_16(urv, 0u64)
+        let my_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut my_a, u.bootstrap.device_id, b"mystery-val-1")?
+        let my_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut my_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"mystery-val-2")?
+        let uk_det = db_vault.ItemDetail {
+            fields: [db_vault.SecretField { name: "mystery", value: db_vault.mvr_merge(my_a, my_b)? }],
+            notes: db_vault.mvr_new()?, blobs: [],
+        }
+        let uk_ov = db_vault.ItemOverview {
+            item_id: uk_id, kind: db_vault.ItemKind.Note, title: "Unknown Tpl", subtitle: "template:missing_tpl",
+            origins: [], favorite: false, trashed: false, deleted: false,
+            tags: db_vault.orset_new()?, updated_at: deadbolt.hx_now_secs(),
+        }
+        let uk_sov = db_vault.item_seal_overview(k_ov, deadbolt.hx_copy_24(urv, 16u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, uk_ov)?
+        let uk_sdt = db_vault.item_seal_detail(k_dt, deadbolt.hx_copy_24(urv, 40u64), u.bootstrap.vault_id, u.bootstrap.current_epoch_id, uk_id, uk_det)?
+        let uk_pl = deadbolt.rp_encode_payload(uk_id, deadbolt.hx_copy_24(urv, 16u64), uk_sov.view_of(), deadbolt.hx_copy_24(urv, 40u64), uk_sdt.view_of())?
+        let uk_head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let uk_rep = deadbolt.rp_replay_overviews(sh, u, uk_head)?
+        deadbolt.rp_append_delta(sh, u.bootstrap, uk_head, u.ed_seed, k_ov, deadbolt.hx_copy_24(urv, 64u64),
+            mut uk_rep.log_idx, uk_rep.next_seq, uk_rep.prev_hash, db_vault.DeltaKind.ItemPut, move uk_pl)?
+        assert dui_refresh_real_items(mut app, .Some(deadbolt.hx_encode(uk_id))) is .Ok(_)
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
+        assert app.conflicts.len() == 1 && app.conflicts[0].is_secret && !app.conflicts[0].revealed
+        dui_present_frames(mut w, mut app, mut sh_win)
+        let uk_txt = std.text.from_utf8_slice(w.slab.v.decl.bytes.view_of())?
+        assert !uk_txt.contains("mystery-val-")
         duit_dispatch(mut w, mut app, .CloseModal)
 
         // Lock-screen RecoverVault pre-fills active vault, fits at 760x480, recovers and unlocks.
@@ -801,7 +893,7 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         assert app.modal == .Recovery && app.form.recovered && app.form.code.field.value == ""
         duit_dispatch(mut w, mut app, .SavedRecovery)
         duit_dispatch(mut w, mut app, .OpenVault)
-        assert !app.locked && app.items.len() == 3
+        assert !app.locked && app.items.len() == 5
         // RevealSend brings back a blurred Send link fragment.
         app.modal = .Send
         app.send.link = "https://relay.example/s/00#frag"

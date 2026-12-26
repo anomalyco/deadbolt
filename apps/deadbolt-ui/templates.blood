@@ -47,24 +47,36 @@ priv fn dui_resolve_templates(mut rows: Vec<ItemRow>, templates: Vec<db_vault.Te
     }
 }
 
+priv fn dui_item_template_index(s: AppState, templates: Vec<db_vault.Template>, item_id: str) -> u64 {
+    for item in s.items {
+        if item.id == item_id { return dui_template_index(templates, item.template, item.type_id) }
+    }
+    templates.len()
+}
+
+/// Returns `(found, is_secret, is_otp, label)` for `field_name`, failing closed to
+/// `is_secret = true` when `tpl_idx >= templates.len()` (unknown template or absent item).
+priv fn dui_template_field_meta(templates: Vec<db_vault.Template>, tpl_idx: u64, field_name: str) -> (bool, bool, bool, str) {
+    if tpl_idx >= templates.len() { return (false, true, false, "") }
+    for spec in templates[tpl_idx].fields {
+        if spec.name == field_name {
+            let otp = spec.kind == .Totp
+            return (true, otp || spec.kind == .Secret, otp, spec.label.clone())
+        }
+    }
+    (false, false, false, "")
+}
+
 priv fn dui_resolve_detail(s: AppState, mut d: ItemDetailView) {
     for item in s.items {
         if item.id != d.id { continue }
         d.template = item.template.clone()
         let i = dui_template_index(s.templates, item.template, item.type_id)
         for f in mut d.fields {
-            let found = false
-            if i < s.templates.len() {
-                for spec in s.templates[i].fields {
-                    if spec.name != f.name { continue }
-                    found = true
-                    f.is_otp = f.is_otp || spec.kind == .Totp
-                    f.is_secret = f.is_secret || f.is_otp || spec.kind == .Secret
-                    f.label = if f.is_otp { "One-time code" } else { spec.label.clone() }
-                    break
-                }
-            }
-            if !found && i >= s.templates.len() { f.is_secret = true }
+            let (found, tpl_sec, tpl_otp, label) = dui_template_field_meta(s.templates, i, f.name)
+            f.is_otp = f.is_otp || tpl_otp
+            f.is_secret = f.is_secret || f.is_otp || tpl_sec
+            if found { f.label = if f.is_otp { "One-time code" } else { move label } }
         }
         return
     }

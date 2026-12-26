@@ -127,7 +127,7 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         .DisableTouch => {
             let boot = deadbolt.vo_read_bootstrap(req.dir)?
             let err = deadbolt.la_touchid_unenroll(req.dir, deadbolt.hx_encode(boot.vault_id.bytes))
-            if err.len() > 0 { reply.error = move err }
+            if err.len() > 0 { reply.error = deadbolt.hx_sanitize_display(err) }
             else if deadbolt.la_touchid_has(req.dir) { reply.error = "Couldn’t disable Touch ID." }
             reply.message = "Touch ID disabled"
         }
@@ -166,6 +166,11 @@ priv fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<Du
 
 priv fn dui_reload_after_sync(mut s: AppState) -> bool needs { std.sys.Fs } {
     let .Some(sess) = s.session else { return false }
+    let epoch_res = try {
+        let sh = deadbolt.vo_store_handle(sess.vault_dir)?
+        deadbolt.la_check_current_epoch(sh, sess.unlocked)?
+    }
+    let .Ok(_) = epoch_res else { return false }
     let probed = try { deadbolt.la_probe_vault(sess.vault_dir)? }
     let .Ok((devices, epoch)) = probed else { return false }
     if epoch != sess.unlocked.manifest.seq { return false }

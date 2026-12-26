@@ -483,6 +483,20 @@ priv fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Ra
     }
 }
 
+priv fn dui_has_otpauth(v: str) -> bool {
+    let pat: [u8] = b"otpauth://"
+    if v.len() < pat.len() { return false }
+    for i in 0u64..(v.len() - pat.len() + 1u64) {
+        let hit = for j in 0u64..pat.len() {
+            let b = v.byte(i + j)
+            let lo = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if lo != pat[j] { break false }
+        } else { true }
+        if hit { return true }
+    }
+    false
+}
+
 priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .ResolveConflict || s.conflict_item_id != id_hex { return }
     let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
@@ -503,17 +517,32 @@ priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs
         dui_finish_item_op(mut s, move merged, true, "Merged", "Merged non-overlapping changes")
         return
     }
+    let mem_idx = dui_item_template_index(s, s.templates, id_hex)
+    let use_disk = mem_idx >= s.templates.len()
+    let disk_tpls: Vec<db_vault.Template> = if use_disk { deadbolt.la_list_templates(sess) } else { [] }
+    let eff_idx = if use_disk { dui_item_template_index(s, disk_tpls, id_hex) } else { mem_idx }
+    let tpl_unknown = if use_disk { eff_idx >= disk_tpls.len() } else { false }
     let out: Vec<DuiConflict> = []
     for fi in 0..set.conflicts.len() {
         let c = set.conflicts[fi]
-        let blocked = !c.is_notes && (c.field == "passkey_key" || c.raw_name == "passkey_key")
+        let (tpl_sec, tpl_otp) = if c.is_notes {
+            (tpl_unknown, false)
+        } else {
+            let (_, sec, otp, _) = if use_disk {
+                dui_template_field_meta(disk_tpls, eff_idx, c.field)
+            } else {
+                dui_template_field_meta(s.templates, eff_idx, c.field)
+            }
+            (sec, otp)
+        }
+        let blocked = !c.is_notes && (tpl_otp || c.field == "passkey_key" || c.raw_name == "passkey_key")
         for ci in 0..c.values.len() {
             let v = c.values[ci]
-            if (c.is_notes && deadbolt.la_totp_uri(v)) || (!c.is_notes && deadbolt.la_totp_field(c.field, v)) {
+            if dui_has_otpauth(v) || (!c.is_notes && deadbolt.la_totp_field(c.field, v)) {
                 blocked = true
             }
         }
-        let is_secret = c.is_secret || blocked
+        let is_secret = c.is_secret || tpl_sec || blocked
         let can_reveal = is_secret && !blocked
         let choices: Vec<DuiConflictChoice> = []
         for ci in 0..c.values.len() {

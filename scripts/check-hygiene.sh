@@ -19,7 +19,7 @@ forbid() {
         fi
     done
     local out rc=0
-    out="$(grep -RInE --include='*.blood' -- "$pattern" "$@")" || rc=$?
+    out="$(grep -RHInE --include='*.blood' -- "$pattern" "$@")" || rc=$?
     if [[ "$rc" -ge 2 ]]; then
         echo "error: grep failed (exit $rc) while checking $label" >&2
         exit 1
@@ -54,8 +54,8 @@ forbid "found forbidden host service, effect, or TrustStore reference in pure co
     'std[[:space:]]*\.[[:space:]]*(r#)?(sys|os|fs_ops|rt|ffi)([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(r#)?TrustStore([^[:alnum:]_]|$)|(^|[^[:alnum:]_])(needs|provide)[[:space:]]*\{' \
     1 pkg/db_crypto pkg/db_vault pkg/db_sync pkg/db_mesh pkg/db_broker apps/deadbolt-wasm
 
-forbid "found forbidden ffi block in pkg/db_*/package.blood" \
-    '^[[:space:]]*ffi[[:space:]]*:' \
+forbid "found forbidden ffi or allow_ffi in pkg/db_*/package.blood" \
+    '(^|[^[:alnum:]_])(ffi|allow_ffi)[[:space:]]*:' \
     1 pkg/db_*/package.blood
 
 echo "ok: hygiene"

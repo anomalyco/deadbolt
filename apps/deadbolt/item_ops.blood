@@ -398,7 +398,7 @@ pub fn io_edit(
             trashed: replay.slots[idx].overview.trashed,
             deleted: false,
             tags: io_clone_orset(replay.slots[idx].overview.tags),
-            updated_at: hx_now_secs(),
+            updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
         }
 
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
@@ -467,7 +467,7 @@ pub fn io_delete(
             trashed: true,
             deleted: true,
             tags: tags,
-            updated_at: hx_now_secs(),
+            updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
         }
         let sealed_ov: Vec<u8> = try {
             db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
