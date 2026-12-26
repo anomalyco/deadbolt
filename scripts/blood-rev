@@ -1,13 +1,8 @@
-BLOOD_REPO=anomalyco/blood-private
-BLOOD_TAG=v0.0.19
-BLOOD_REV=2d107f137191b2c89b36998034017627a48fbf34
-BLOOD_PKGS=(pkg/tls pkg/abi pkg/ui pkg/zip pkg/verify)
+BLOOD_REPO=anomalyco/blood
+BLOOD_TAG=v0.0.23
+BLOOD_REV=f3fc22cb0beab5bef698feaf274a7d472deb61af
 
-# CI mirror of the above in this repo's releases (scripts/install-toolchain.sh).
-# Refresh with scripts/mirror-toolchain.sh once v0.0.19 is publicly published
-# (or switch package.blood deps back to source: .Blood).
-TOOLCHAIN_TAG=
-TOOLCHAIN_PKGS=
-TOOLCHAIN_PKGS_SHA256=
-TOOLCHAIN_LINUX_X86_64_SHA256=
-TOOLCHAIN_MACOS_ARM64_SHA256=
+# SHA-256 digests from https://github.com/anomalyco/blood/releases/download/v0.0.23/SHA256SUMS.txt
+TOOLCHAIN_LINUX_X86_64_SHA256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+TOOLCHAIN_LINUX_ARM64_SHA256=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
+TOOLCHAIN_MACOS_ARM64_SHA256=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355

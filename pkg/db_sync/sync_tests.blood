@@ -953,6 +953,7 @@ test "st_handoff_store_and_psk_separation" {
 
     let store = ho_new()
     assert ho_len(store) == 0u64
+    assert ho_entry_at(store, 0u64) is .None
     assert (ho_get(store, db_vault.EpochId { bytes: st_a32(0u8) }) is Option.None)
 
     // Insert 8 epochs (full window).
@@ -963,7 +964,13 @@ test "st_handoff_store_and_psk_separation" {
         ho_put(mut store, e_from, e_next, m)?
     }
     assert ho_len(store) == SYNC_HANDOFF_WINDOW_EPOCHS
+    assert ho_entry_at(store, SYNC_HANDOFF_WINDOW_EPOCHS) is .None
     for i: u64 in 0..8 {
+        let .Some((at_from, at_next, at_bytes)) = ho_entry_at(store, i) else { assert false; return }
+        assert at_from == db_vault.EpochId { bytes: st_a32(i.to_u8()) }
+        assert at_next == db_vault.EpochId { bytes: st_a32((i + 1u64).to_u8()) }
+        let at_want: [u8; 2] = [0x10u8, i.to_u8()]
+        assert st_bytes_eq(at_bytes, at_want)
         let e_from = db_vault.EpochId { bytes: st_a32(i.to_u8()) }
         let e_next = db_vault.EpochId { bytes: st_a32((i + 1u64).to_u8()) }
         let want: [u8; 2] = [0x10u8, i.to_u8()]

@@ -27,6 +27,17 @@ pub fn ho_len(st: HandoffStore) -> u64 {
     st.entries.len()
 }
 
+/// Returns the `index`-th cached handoff entry in FIFO order (`0 <= index < ho_len(st)`),
+/// or `.None` when out of bounds, borrowing the sealed manifest slice from `st`.
+pub fn ho_entry_at(
+    st: HandoffStore,
+    index: u64,
+) -> Option<(db_vault.EpochId, db_vault.EpochId, [u8])> {
+    if index >= st.entries.len() { return .None }
+    let e = st.entries[index]
+    .Some((e.from_epoch, e.next_epoch, e.sealed_manifest.view_of()))
+}
+
 priv fn ho_drop_oldest(mut st: HandoffStore) {
     let tmp: Vec<HoEntry> = []
     loop {

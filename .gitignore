@@ -1,11 +1,6 @@
 /.blood/
 /.build/
 /out/
-/pkg/tls/
-/pkg/abi/
-/pkg/ui/
-/pkg/zip/
-/pkg/verify/
 /extension/dist/
 /relay-cf/dist/
 node_modules/

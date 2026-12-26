@@ -68,24 +68,25 @@ priv fn rc_read_manifest_obj(
     }
 }
 
-priv fn rc_try_unwrap_rec_key(
+priv fn rc_try_unwrap_rec_key_into(
     manifest: db_vault.EpochManifest,
     rec_dev_id: db_vault.DeviceId,
     rec_kem_sk: [u8; 32],
-) -> Option<[u8; 32]> fails { CliError } {
+    mut out: [u8; 32],
+) -> bool fails { CliError } {
     for i in 0..manifest.wrapped_keys.len() {
         if manifest.wrapped_keys[i].device_id == rec_dev_id {
-            let got: Option<[u8; 32]> = try {
-                Option.Some { value: db_vault.epoch_unwrap_key_verified(manifest, manifest.wrapped_keys[i], rec_kem_sk)? }
+            let k_e: [u8; 32] = try {
+                db_vault.epoch_unwrap_key_verified(manifest, manifest.wrapped_keys[i], rec_kem_sk)?
             } catch {
-                err => if rc_is_epoch_reject(err) { Option.None } else { fail .Vault }
+                err => if rc_is_epoch_reject(err) { continue } else { fail .Vault }
             }
-            if got is Option.Some { value: k_e } {
-                return Option.Some { value: k_e }
-            }
+            out = k_e
+            db_crypto.wipe_bytes(mut k_e)
+            return true
         }
     }
-    Option.None
+    false
 }
 
 priv fn rc_unwrap_rec_key(
@@ -93,7 +94,9 @@ priv fn rc_unwrap_rec_key(
     rec_dev_id: db_vault.DeviceId,
     rec_kem_sk: [u8; 32],
 ) -> [u8; 32] fails { CliError } {
-    let Option.Some { value: k_e } = rc_try_unwrap_rec_key(latest, rec_dev_id, rec_kem_sk)? else {
+    let k_e: [u8; 32] = [0u8; 32]
+    if !rc_try_unwrap_rec_key_into(latest, rec_dev_id, rec_kem_sk, mut k_e)? {
+        db_crypto.wipe_bytes(mut k_e)
         fail .Auth
     }
     k_e
@@ -204,15 +207,9 @@ priv fn rc_scan_child(
                                 }
                                 if ok {
                                     let eid = try { db_vault.epoch_id(m)? } catch { _ => fail .Vault }
-                                    let cand_opt = rc_try_unwrap_rec_key(m, rec_dev_id, rec_kem_sk)?
-                                    let cand_has_k: bool = false
                                     let cand_k: [u8; 32] = [0u8; 32]
                                     defer db_crypto.wipe_bytes(mut cand_k)
-                                    if cand_opt is Option.Some { value: ck } {
-                                        cand_has_k = true
-                                        cand_k = ck
-                                        db_crypto.wipe_bytes(mut ck)
-                                    }
+                                    let cand_has_k: bool = rc_try_unwrap_rec_key_into(m, rec_dev_id, rec_kem_sk, mut cand_k)?
                                     if best.len() == 0u64 {
                                         best_has_k = cand_has_k
                                         best_k = cand_k

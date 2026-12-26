@@ -6,16 +6,16 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the v1 architecture (D1�
 
 ## Build & Test
 
-Requires the Blood compiler (`blood`) and Clang 16+ for native builds/tests.
+Requires Blood `v0.0.23` (`workspace.blood`, or install via `scripts/install-toolchain.sh`) and Clang 16+ for native builds/tests.
 
 ```sh
-# 1. Stage pinned pkg/tls (uses $BLOOD_PRIVATE_DIR if set, else clones via gh/git)
-./scripts/sync-blood.sh
+# 1. Fetch locked source: .Blood dependencies (tls, zip, ui, ui.tokens) from package.lock
+blood --no-color pkg fetch
 
 # 2. Typecheck, lint, test (native with memory scrubbing), and build
 blood --no-color check --all-errors
-blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt
-BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching
+blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
 blood --no-color build deadbolt.main -o .build/deadbolt
 ```
 
@@ -138,19 +138,19 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 | Package | `caps` | Role & Status |
 |---|---|---|
-| `pkg/tls` | `[]` | Read-only staged pin from `anomalyco/blood-private` (`scripts/blood-rev`); pure-Blood TLS 1.3 handshake/record engine, X.509/trust, HMAC-SHA-256, HKDF, X25519, ChaCha20-Poly1305, AES-GCM, CT helpers. |
-| `pkg/db_crypto` | `[]` | Pure-Blood primitives: SHA-3, BLAKE2b, BLAKE3, XChaCha20-Poly1305, Argon2id (RFC 9106), linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, ML-KEM-768, X-Wing, HPKE Base, Ristretto255, Noise (sequential & `NoiseDatagram`), CPace. |
-| `pkg/db_vault` | `[]` | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)` + Shamir over `GF(2^8)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
+| `tls` (`source: .Blood`) | `[.Fs]`\* | Locked from `anomalyco/blood` `v0.0.23` in `package.lock`; pure-Blood TLS 1.3 handshake/record engine, X.509/trust, and NIST P-256 ECDSA (SHA-256, HMAC, HKDF, Ed25519, X25519, and ChaCha20-Poly1305 come from `std.crypto`). |
+| `pkg/db_crypto` | `[.Fs]`\* | Pure-Blood primitives: SHA-3, BLAKE2b, BLAKE3, XChaCha20-Poly1305, Argon2id (RFC 9106), linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, ML-KEM-768, X-Wing, HPKE Base, Ristretto255, Noise (sequential & `NoiseDatagram`), CPace, P-256 ECDSA. |
+| `pkg/db_vault` | `[.Fs]`\* | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)` + Shamir over `GF(2^8)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
 | `pkg/db_store` | `[.Fs]` | Write-once ciphertext-addressed local store (`objects/`, `blobs/`), framed WAL (`wal/seg-<n>.log`), immutable compacted packs (`packs/gen-<n>.pack`), monotonic signed `LocalHead` (`heads/head-<seq>.signed`). |
-| `pkg/db_broker` | `[]` | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
-| `pkg/db_sync` | `[]` | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, direct-only epoch handoff store, and `Noise_XXpsk0` + CPace device pairing. |
-| `pkg/db_mesh` | `[]` | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
-| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
+| `pkg/db_broker` | `[.Fs]`\* | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
+| `pkg/db_sync` | `[.Fs]`\* | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, direct-only epoch handoff store, and `Noise_XXpsk0` + CPace device pairing. |
+| `pkg/db_mesh` | `[.Fs]`\* | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
+| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
 | `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, `BlindRouteDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
 
 ## Architecture & Current Status
 
-- **Implemented (`0.0.0-v1`):** **100% pure Blood**, **0 C FFI**, and **0 `unsafe`** across all core packages and the CLI binary (`pkg/db_*` and `pkg/tls` are strictly `caps: []` except `pkg/db_store` `[.Fs]`). Covers RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) key ring, pack-aware replay with `compact`, offline `RS(24,20)` `recover`, `Noise_XXpsk0` device pairing (`pair host|join`), `devices`, `revoke` with rotated epochs and persisted `handoffs.dbv` (served direct-only over UDP `HandoffReq`/`HandoffResp`), direct UDP + blind-node sync, pure-Blood TLS 1.3 + RFC 6455 WebSocket relay (`relay --ws-listen`, `listen --relay`, `sync --relay [--relay-only]`), and the standalone `relay-cf/` Worker.
+- **Implemented (`0.0.0-v1`):** **100% pure Blood**, **0 C FFI**, and **0 `unsafe`** across all core packages and the CLI binary (\*in Blood `v0.0.23`, upstream `tls` declares `caps: [.Fs]` solely for `TrustStore.system()`, so `pkg/db_{crypto,vault,sync,mesh,broker}` and `apps/deadbolt-wasm` carry transitive `[.Fs]` for P-256 ECDSA; none of them call `std.sys.*`, `std.os.*`, or `TrustStore`, enforced in CI, and only `pkg/db_store` uses `std.sys.Fs`). Covers RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) key ring, pack-aware replay with `compact`, offline `RS(24,20)` `recover`, `Noise_XXpsk0` device pairing (`pair host|join`), `devices`, `revoke` with rotated epochs and persisted `handoffs.dbv` (served direct-only over UDP `HandoffReq`/`HandoffResp`), direct UDP + blind-node sync, pure-Blood TLS 1.3 + RFC 6455 WebSocket relay (`relay --ws-listen`, `listen --relay`, `sync --relay [--relay-only]`), and the standalone `relay-cf/` Worker.
 - **Not yet wired / upstream stdlib asks:**
   - Background daemon and hardware-gated unlock are deferred beyond the CLI v1 binary (stdio `mcp` capability broker is wired).
   - Automatic zero-relay LAN mDNS discovery and IPv6 endpoints await upstream Blood stdlib networking primitives: `local_addrs`, `join_multicast_v4`, and `AF_INET6`. Explicit `--peer`, `--relay`, and `--node` over IPv4 work today.
@@ -162,12 +162,12 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 ## Clients & WebAssembly
 
-- **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host or broad host permissions — the extension pairs as its own independent device over `ws(s)://` and uses `activeTab` + `scripting` for explicit, on-demand autofill. Build & test: `cd extension && bun run build && bun test`.
+- **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --emit cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host or broad host permissions — the extension pairs as its own independent device over `ws(s)://` and uses `activeTab` + `scripting` for explicit, on-demand autofill. Build & test: `cd extension && bun run build && bun test`.
 - **macOS integration:** `macos/enclave` is a Swift Touch ID helper, `macos/autofill` is the `.appex` AutoFill scaffold, and `scripts/package-app.sh` packages and signs `Deadbolt.app`.
-- **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.slab.App`, Metal/wgpu/D3D12, `~1.1 MB` binary, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Stage UI dependencies with `bash scripts/sync-blood.sh --all`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.
+- **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.Scene`, Metal/wgpu/D3D12, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Fetch locked dependencies with `blood pkg fetch`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.
 
 ## CI & Local Verification
 
-Run `scripts/check-all.sh` to mirror CI locally: it cleans `.blood`, runs `check`, `lint`, scrubbed native tests (`--all-reaching`), builds and runs the CLI `selftest`, builds the WASM extension and runs its JS build + tests, builds and tests `relay-cf`, and runs the `unsafe` / `reveal` hygiene greps (plus UI lint/test/build when `pkg/ui` is staged). Override the compiler with `BLOOD=/path/to/blood`.
+Run `scripts/check-all.sh` to mirror CI locally: it fetches locked `package.lock` deps, runs `check`, `lint`, scrubbed native tests (`--all-reaching`), builds and runs the CLI `selftest`, builds the WASM extension and runs its JS build + tests, builds and tests `relay-cf`, and runs the `unsafe` / `reveal` / pure-core host-service hygiene greps (plus UI lint/test/build on macOS). Override the compiler with `BLOOD=/path/to/blood`.
 
-GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs three jobs on pushes and PRs to `dev` / `main`: `relay-cf` (ubuntu), `blood-linux` (ubuntu, full check/lint/test/CLI/WASM/extension), and `blood-macos-ui` (macos-15, UI check/lint/test/build, Swift Touch ID helper build, AutoFill typecheck, and `Deadbolt.app` packaging/codesign verification). The `blood-linux` and `blood-macos-ui` jobs run `scripts/install-toolchain.sh`, which installs the pinned `blood` binary and `pkg/tls` / UI packages from this repo's `toolchain-*` mirror release (SHA-256s pinned in `scripts/blood-rev`) using `GITHUB_TOKEN`, so CI needs no secrets. After bumping `BLOOD_TAG` / `BLOOD_REV`, run `scripts/mirror-toolchain.sh` and paste the printed `TOOLCHAIN_*` lines into `scripts/blood-rev`.
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs three jobs on pushes and PRs to `dev` / `main`: `relay-cf` (ubuntu), `blood-linux` (ubuntu, full check/lint/test/CLI/WASM/extension), and `blood-macos-ui` (macos-15, UI check/lint/test/build, CLI build/selftest, Swift Touch ID helper build, AutoFill typecheck, and `Deadbolt.app` packaging/codesign verification). The `blood-linux` and `blood-macos-ui` jobs run `scripts/install-toolchain.sh`, which downloads the pinned `blood` release archive directly from `anomalyco/blood` (SHA-256s pinned in `scripts/blood-rev`) and runs `blood pkg fetch` against `package.lock`, so CI needs no secrets or mirror release. To bump Blood, update `toolchain` in `workspace.blood` and the version/SHA-256s in `scripts/blood-rev`, then run `blood pkg update`.

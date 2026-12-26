@@ -1,4 +1,4 @@
-/// Pure-Blood BLAKE3 backed by Blood v0.0.7's SIMD `std.hash.Blake3`.
+/// Pure-Blood BLAKE3 backed by SIMD `std.hash.Blake3`.
 /// Always uses the streaming API paired with `defer std.hash.Blake3.volatile_zero`
 /// so keyed/KDF internal states (`block`, `key`, `cv`, 54-slot `stack`, counters)
 /// are scrubbed on return instead of relying on one-shot helpers.

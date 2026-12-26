@@ -13,7 +13,7 @@ Package {
         Dep { name: "db_broker", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
         Dep { name: "db_mesh", caps: [.Fs] }
-        Dep { name: "tls", caps: [.Fs] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     batches: [
         Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"], exclude: ["apps/deadbolt/*_tests.blood"] }

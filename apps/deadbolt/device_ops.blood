@@ -389,27 +389,29 @@ pub fn dv_save_handoff_store(
     sh: db_store.StoreHandle,
     hs: db_sync.HandoffStore,
 ) needs { std.sys.Fs } fails { CliError } {
-    let n: u64 = hs.entries.len()
+    let n: u64 = db_sync.ho_len(hs)
     if n > db_sync.SYNC_HANDOFF_WINDOW_EPOCHS { fail .Corrupt }
     let out = std.bytes.Bytes.with_capacity(DV_HANDOFF_HEADER_LEN)
     out.push_bytes(DV_HANDOFF_MAGIC)
     out.push_byte(DV_HANDOFF_VERSION)
     out.push_byte((n & 0xffu64).to_u8())
     out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
+    let seen_from: Vec<[u8; 32]> = Vec.with_capacity(n)
     for i: u64 in 0..n {
-        let e = hs.entries[i]
-        if e.from_epoch == e.next_epoch { fail .Corrupt }
-        let slen: u64 = e.sealed_manifest.len()
+        let .Some((from_epoch, next_epoch, sealed)) = db_sync.ho_entry_at(hs, i) else { fail .Corrupt }
+        if from_epoch == next_epoch { fail .Corrupt }
+        let slen: u64 = sealed.len()
         if slen == 0u64 || slen > db_sync.SYNC_MAX_HANDOFF_MANIFEST { fail .Corrupt }
-        for j: u64 in 0..i {
-            if db_crypto.ct_eq(hs.entries[j].from_epoch.bytes, e.from_epoch.bytes) {
+        for j: u64 in 0..seen_from.len() {
+            if db_crypto.ct_eq(seen_from[j], from_epoch.bytes) {
                 fail .Corrupt
             }
         }
-        out.push_bytes(e.from_epoch.bytes)
-        out.push_bytes(e.next_epoch.bytes)
+        seen_from.push(from_epoch.bytes)
+        out.push_bytes(from_epoch.bytes)
+        out.push_bytes(next_epoch.bytes)
         hx_push_u32_le(mut out, slen.to_u32())
-        out.push_bytes(e.sealed_manifest.view_of())
+        out.push_bytes(sealed)
     }
     bt_write_file_atomic_replace(dv_handoff_path(sh.root), out.view_of())?
 }

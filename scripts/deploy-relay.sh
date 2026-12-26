@@ -6,7 +6,7 @@ RELAY="$ROOT/relay-cf"
 WASM="$ROOT/extension/dist/deadbolt.wasm"
 
 if [[ ! -f "$WASM" ]]; then
-  echo "error: missing $WASM; build it first with: blood --no-color --frozen build deadbolt_wasm.main --target wasm32-unknown-unknown --cdylib --release -o extension/dist/deadbolt.wasm" >&2
+  echo "error: missing $WASM; build it first with: blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/deadbolt.wasm" >&2
   exit 1
 fi
 

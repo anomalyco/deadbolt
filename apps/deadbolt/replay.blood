@@ -283,12 +283,16 @@ pub fn rp_open_delta_in_keys(
             err => if err is db_vault.VaultError.Crypto { .. } { Option.None } else { db_crypto.wipe_bytes(mut k_ov); fail .Corrupt }
         }
         if opened is Option.Some { value: entry } {
-            let want_opt: Option<[u8; 32]> = try { Option.Some { value: vo_epoch_key(u, entry.epoch_id)? } } catch { err => if err == CliError.NotFound { Option.None } else { db_crypto.wipe_bytes(mut k_ov); fail err } }
-            if want_opt is Option.Some { value: want_ke } {
-                let same: bool = db_crypto.ct_eq(ke, want_ke)
-                db_crypto.wipe_bytes(mut want_ke)
-                if same { return (entry, k_ov) }
+            let want_ke: [u8; 32] = try { vo_epoch_key(u, entry.epoch_id)? } catch {
+                err => {
+                    db_crypto.wipe_bytes(mut k_ov)
+                    if err == CliError.NotFound { fail .Corrupt }
+                    fail err
+                }
             }
+            let same: bool = db_crypto.ct_eq(ke, want_ke)
+            db_crypto.wipe_bytes(mut want_ke)
+            if same { return (entry, k_ov) }
             db_crypto.wipe_bytes(mut k_ov)
             fail .Corrupt
         }
@@ -310,8 +314,7 @@ priv fn rp_open_overview_in_chain(
     while idx > 0u64 {
         idx -= 1u64
         let eid = u.epoch_ids[idx]
-        let ke_opt: Option<[u8; 32]> = try { Option.Some { value: vo_epoch_key(u, eid)? } } catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
-        let Option.Some { value: ke } = ke_opt else { continue }
+        let ke: [u8; 32] = try { vo_epoch_key(u, eid)? } catch { err => if err == CliError.NotFound { continue } else { fail err } }
         defer db_crypto.wipe_bytes(mut ke)
         let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(ke)? } catch { _ => fail .Vault }
         defer db_crypto.wipe_bytes(mut k_ov)

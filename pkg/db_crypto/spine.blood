@@ -112,7 +112,7 @@ pub fn hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fa
     {
         let dst: [u8] = out.slice_mut(0, out_len)
         try { std.crypto.hkdf_sha256_expand_into(prk[0..32], info, mut dst)? } catch {
-            _ => fail .OutputTooLong
+            std.crypto.HkdfError.OutputTooLong => fail .OutputTooLong
         }
     }
     out.into_vec()
