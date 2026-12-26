@@ -27,8 +27,20 @@ priv fn la_overview_from_slot(slot: rp_ItemSlot, seq: u64) -> LaOverview {
     }
 }
 
+priv fn la_next_ts(prev: u64) -> u64 needs { std.sys.Clock } {
+    let now: u64 = hx_now_secs()
+    if now > prev { now } else if prev == std.u64.MAX { prev } else { prev + 1u64 }
+}
+
+priv fn la_check_current_epoch(sh: db_store.StoreHandle, u: UnlockedVault) needs { std.sys.Fs } fails { CliError } {
+    let boot = vo_read_bootstrap(sh.root)?
+    if boot.current_epoch_id != u.bootstrap.current_epoch_id || boot.device_id != u.bootstrap.device_id {
+        fail .Exists
+    }
+}
+
 priv fn la_set_flags(
-    sess: LaSession, id_hex: str, set_trash: bool, trashed: bool, set_fav: bool, favorite: bool,
+    sess: LaSession, id_hex: str, set_trash: bool, trashed: bool, set_fav: bool, favorite: bool, min_ts: u64,
 ) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
     let sh = vo_store_handle(sess.vault_dir)?
     let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
@@ -39,6 +51,7 @@ priv fn la_set_flags(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
@@ -46,6 +59,7 @@ priv fn la_set_flags(
         let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
         defer io_wipe_detail(mut detail)
         let prev = replay.slots[idx].overview
+        let base_ts: u64 = la_next_ts(prev.updated_at)
         let ov = db_vault.ItemOverview {
             item_id: item_id,
             kind: prev.kind,
@@ -56,7 +70,7 @@ priv fn la_set_flags(
             trashed: if set_trash { trashed } else { prev.trashed },
             deleted: false,
             tags: io_clone_orset(prev.tags),
-            updated_at: hx_now_secs(),
+            updated_at: if min_ts > base_ts { min_ts } else { base_ts },
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()
@@ -75,17 +89,21 @@ priv fn la_set_flags(
 
 /// Moves an active item to the trash while preserving all overview metadata and secret detail.
 pub fn la_trash_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
-    la_set_flags(sess, id_hex, true, true, false, false)?
+    la_set_flags(sess, id_hex, true, true, false, false, 0u64)?
+}
+
+priv fn la_trash_item_at(sess: LaSession, id_hex: str, min_ts: u64) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    la_set_flags(sess, id_hex, true, true, false, false, min_ts)?
 }
 
 /// Restores a trashed item back to the active item list.
 pub fn la_restore_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
-    la_set_flags(sess, id_hex, true, false, false, false)?
+    la_set_flags(sess, id_hex, true, false, false, false, 0u64)?
 }
 
 /// Updates an item's favorite flag while preserving all other overview metadata and secret detail.
 pub fn la_set_favorite(sess: LaSession, id_hex: str, favorite: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
-    la_set_flags(sess, id_hex, false, false, true, favorite)?
+    la_set_flags(sess, id_hex, false, false, true, favorite, 0u64)?
 }
 
 /// Lists all trashed (non-deleted) item overviews in deterministic sorted order.
@@ -405,6 +423,7 @@ pub fn la_add_item_full(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
         rp_append_delta(
@@ -432,6 +451,7 @@ pub fn la_edit_item_full(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if head.seq != expected_seq { fail .Exists }
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
@@ -497,7 +517,7 @@ pub fn la_edit_item_full(
             subtitle: la_overview_subtitle(kind, tpl_id, username),
             origins: origins, favorite: favorite,
             trashed: prev_ov.trashed, deleted: false, tags: tag_set,
-            updated_at: hx_now_secs(),
+            updated_at: la_next_ts(prev_ov.updated_at),
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()
@@ -529,6 +549,7 @@ pub fn la_erase_trashed_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, s
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
@@ -539,7 +560,7 @@ pub fn la_erase_trashed_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, s
         let tomb = db_vault.ItemOverview {
             item_id: item_id, kind: replay.slots[idx].overview.kind, title: "",
             subtitle: "", origins: [], favorite: false, trashed: true, deleted: true,
-            tags: tags, updated_at: hx_now_secs(),
+            tags: tags, updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
         }
         let sealed_ov: Vec<u8> = try {
             db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
@@ -642,6 +663,7 @@ pub fn la_resolve_item(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if head.seq != expected_seq { fail .Exists }
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
@@ -713,7 +735,7 @@ pub fn la_resolve_item(
         let ov = db_vault.ItemOverview {
             item_id: item_id, kind: prev.kind, title: prev.title.clone(), subtitle: move next_subtitle,
             origins: move next_origins, favorite: prev.favorite, trashed: prev.trashed, deleted: false,
-            tags: io_clone_orset(prev.tags), updated_at: hx_now_secs(),
+            tags: io_clone_orset(prev.tags), updated_at: la_next_ts(prev.updated_at),
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()

@@ -4,14 +4,16 @@
 namespace deadbolt_ui
 
 priv struct DuiPairState {
-    registry: str = "", enclave: str = "",
+    registry: str = "",
+    enclave: Option<str> = .None,
+    enclave_sha256: Option<str> = .None,
     password: str = "",
     key: str = "",
     invitation: str = "",
 }
 
 priv shareable service DuiPairBridge {
-    fn configure(registry: str, enclave: str);
+    fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>);
     fn begin(password: str, key: str);
     fn credential(name: str) -> Option<str>;
     fn publish(invitation: str);
@@ -22,10 +24,11 @@ priv layer DuiPairMemory: DuiPairBridge {
     let state: std.sync.Shared<std.sync.Mutex<DuiPairState>> =
         std.sync.Shared.new_mutex<DuiPairState>(DuiPairState {})
 
-    fn configure(registry: str, enclave: str) {
+    fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>) {
         std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
             st.registry = registry.clone()
             st.enclave = enclave.clone()
+            st.enclave_sha256 = enclave_sha256.clone()
         })
     }
     fn begin(password: str, key: str) {
@@ -38,7 +41,8 @@ priv layer DuiPairMemory: DuiPairBridge {
     fn credential(name: str) -> Option<str> {
         std.sync.Shared.with_mutex<DuiPairState, Option<str>>(state, |mut st: DuiPairState| {
             if name == "DEADBOLT_REGISTRY" && st.registry.len() > 0 { return .Some(st.registry.clone()) }
-            if name == "DEADBOLT_ENCLAVE" && st.enclave.len() > 0 { return .Some(st.enclave.clone()) }
+            if name == "DEADBOLT_ENCLAVE" { return st.enclave.clone() }
+            if name == "DEADBOLT_ENCLAVE_SHA256" { return st.enclave_sha256.clone() }
             if name == "DEADBOLT_PASSWORD" {
                 let value = move st.password
                 st.password = ""

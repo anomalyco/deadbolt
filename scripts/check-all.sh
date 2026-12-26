@@ -12,6 +12,7 @@ if [[ "${BLOOD_OFFLINE:-0}" == "1" ]]; then
 else
     "$BLOOD" --no-color pkg fetch
 fi
+"$BLOOD" --no-color --frozen pkg lock
 
 echo "==> check"
 "$BLOOD" --no-color check --all-errors
@@ -41,6 +42,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
     BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native \
         --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
     "$BLOOD" --no-color build deadbolt_ui.main -o .build/deadbolt-ui
+    bash macos/enclave/build.sh
+    swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit -framework LocalAuthentication macos/autofill/CredentialProviderViewController.swift
+    bash scripts/package-app.sh
+    codesign --verify --deep --strict .build/Deadbolt.app
 else
     echo "==> non-macOS host; skipping apps/deadbolt-ui test/build"
 fi
@@ -64,20 +69,6 @@ echo "==> relay-cf test + build"
 )
 
 echo "==> hygiene grep"
-if grep -RIn --include='*.blood' -w 'unsafe' pkg/db_* apps/deadbolt* | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
-    echo "error: found forbidden unsafe in pkg/db_* or apps/deadbolt*" >&2
-    exit 1
-fi
-if grep -RIn --include='*.blood' -w 'reveal' \
-    pkg/db_broker apps/deadbolt/broker_ops.blood apps/deadbolt/ask_ops.blood apps/deadbolt-wasm; then
-    echo "error: found forbidden reveal in broker surface" >&2
-    exit 1
-fi
-if grep -RInE --include='*.blood' 'std\.(sys|os)\.|TrustStore' \
-    pkg/db_crypto pkg/db_vault pkg/db_sync pkg/db_mesh pkg/db_broker apps/deadbolt-wasm \
-    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
-    echo "error: found forbidden host service or TrustStore reference in pure core/wasm package" >&2
-    exit 1
-fi
+bash scripts/check-hygiene.sh
 
 echo "==> all checks passed"

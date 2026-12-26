@@ -226,6 +226,7 @@ priv fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.En
     dui_merge_registry_vaults(mut fresh, path)
     fresh.clear_clip = s.clear_clip
     fresh.clip_hash = s.clip_hash
+    fresh.window_blurred = s.window_blurred
     if selected is .Err(e) { fresh.status_toast = "Couldn’t set default vault: ${deadbolt.la_err_text(e)}" }
     s = move fresh
 }

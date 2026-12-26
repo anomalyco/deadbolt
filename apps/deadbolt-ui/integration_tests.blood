@@ -277,6 +277,12 @@ test "duit_settings_choices_stay_visible_and_idle_deadline_wakes_the_window" {
                 assert dui_wait_ms(t.w, t.app, at - 1_500_000) == 2
                 assert dui_wait_ms(t.w, t.app, at) == 0
                 assert !dui_idle_lock(mut t.app, at - 1)
+                // Unsaved recovery sheet pauses idle auto-lock without busy-spinning poll_window(0).
+                t.app.modal = .Recovery
+                t.app.form.saved = false
+                assert !dui_idle_lock(mut t.app, at + 1_000_000_000)
+                assert dui_wait_ms(t.w, t.app, at + 1_000_000_000) == 60_000
+                t.app.modal = .None
             } else {
                 assert !dui_idle_lock(mut t.app, t.ns + 86_400_000_000_000)
             }

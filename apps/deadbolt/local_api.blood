@@ -301,6 +301,7 @@ pub fn la_add_item(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
         rp_append_delta(
@@ -328,6 +329,7 @@ pub fn la_edit_item(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
@@ -358,7 +360,7 @@ pub fn la_edit_item(
             item_id: item_id, kind: prev_ov.kind, title: title.clone(),
             subtitle: if la_totp_uri(username) { "" } else { username.clone() }, origins: origins, favorite: prev_ov.favorite,
             trashed: prev_ov.trashed, deleted: false, tags: io_clone_orset(prev_ov.tags),
-            updated_at: hx_now_secs(),
+            updated_at: la_next_ts(prev_ov.updated_at),
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()
@@ -391,6 +393,7 @@ pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
@@ -399,7 +402,7 @@ pub fn la_delete_item(sess: LaSession, id_hex: str) needs { std.sys.Fs, std.sys.
         let tomb = db_vault.ItemOverview {
             item_id: item_id, kind: replay.slots[idx].overview.kind, title: "",
             subtitle: "", origins: [], favorite: false, trashed: true, deleted: true,
-            tags: tags, updated_at: hx_now_secs(),
+            tags: tags, updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
         }
         let sealed_ov: Vec<u8> = try {
             db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
@@ -491,7 +494,9 @@ pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
         if put != hash { fail .Crypto }
         dv_save_handoff_store(sh, hs)?
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), file.view_of())?
-        db_store.store_write_head(sh, head) catch { e => fail hx_map_store_err(e) }
+        // bootstrap.dbv is now at the rotated epoch: wipe the stale session and return
+        // .Exists on head-write failure so callers lock and never encrypt under the old key.
+        db_store.store_write_head(sh, head) catch { _ => { la_wipe(mut sess); fail .Exists } }
 
         let keys = Vec.with_capacity<(db_vault.EpochId, [u8; 32])>(sess.unlocked.epoch_keys.len() + 1)
         keys.push((eid, next))
@@ -505,7 +510,7 @@ pub fn la_revoke_device(mut sess: LaSession, device_id_hex: str)
         sess.unlocked.bootstrap = move boot
         if !la_has_peer(sess.unlocked) { sess.bootstrap_key.zeroize() }
     }
-    vo_unlock_vault(move fd)?
+    vo_unlock_vault(move fd) catch { _ => { la_wipe(mut sess); fail .Exists } }
 }
 priv fn la_kind_id(kind: db_vault.ItemKind) -> str {
     match kind {
@@ -678,6 +683,7 @@ priv fn la_import_write(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         for i in 0u64..items.len() {
             la_add_imported_item(sh, u, k_ov, k_dt, did, items[i])?
         }

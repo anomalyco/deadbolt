@@ -110,7 +110,7 @@ priv fn enc_status_err(found: bool, msg: str) -> EncStatus {
 priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let Option.Some { value: raw_pin } = std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") else { return true }
     let pin_hex: str = aks_trim_ws(raw_pin)
-    if pin_hex.len() == 0u64 { return true }
+    if pin_hex.len() == 0u64 { return false }
     let Result.Ok { value: expected } = (try { hx_decode_32(pin_hex)? }) else { return false }
     let Result.Ok { value: bytes } = (try { bt_read_file_bounded(path, 16u64 * 1024u64 * 1024u64)? }) else { return false }
     db_crypto.ct_eq(db_crypto.sha256(bytes.view_of()), expected)
@@ -259,17 +259,35 @@ pub fn enc_unlock_vault(
     key_b64
 }
 
-/// Deletes the Secure Enclave key (best-effort) and removes `<vault>/touchid.blob`.
-pub fn enc_unenroll_vault(vault_dir: str, label: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if label.len() > 0u64 && label.len() <= 255u64 {
-        if enc_find_helper() is Option.Some { value: helper } {
-            let req: str = "{\"op\":\"delete\",\"label\":${std.json.encode<str>(label)}}\n"
-            let _ = enc_call_helper(helper, req, ENC_STATUS_TIMEOUT_MS)
-        }
+priv fn enc_parse_delete_reply(io_ok: bool, line: str, io_err: str) -> str {
+    if !io_ok { return io_err.clone() }
+    if line.len() == 0u64 { return "empty enclave response" }
+    let Result.Ok { value: v } = try { std.json.decode_value_bytes(line, 8u64)? } else {
+        return "invalid enclave response"
     }
-    if vault_dir.len() > 0u64 {
-        bt_remove_quiet(std.path.OsPath.from_str(enc_blob_path(vault_dir)))
+    if !enc_json_bool(v, "ok") {
+        let msg: str = enc_json_str(v, "error")
+        return if msg.len() > 0u64 { msg } else { "enclave delete failed" }
     }
+    ""
+}
+
+/// Deletes the Secure Enclave key (interactive auth prompt, `ENC_AUTH_TIMEOUT_MS`) and removes
+/// `<vault>/touchid.blob` only after the helper confirms deletion (or `errSecItemNotFound`).
+/// Returns `""` on success or a concise error message on failure, leaving the blob intact so
+/// callers never silently orphan a Secure Enclave key.
+pub fn enc_unenroll_vault(vault_dir: str, label: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if vault_dir.len() == 0u64 || label.len() == 0u64 || label.len() > 255u64 {
+        return "invalid unenrollment input"
+    }
+    let Option.Some { value: helper } = enc_find_helper() else { return "enclave helper not found" }
+    let req: str = "{\"op\":\"delete\",\"label\":${std.json.encode<str>(label)},\"reason\":\"Remove Deadbolt Touch ID key\"}\n"
+    let (io_ok, line, io_err) = enc_call_helper(helper, req, ENC_AUTH_TIMEOUT_MS)
+    let err: str = enc_parse_delete_reply(io_ok, line, io_err)
+    if err.len() > 0u64 { return err }
+    bt_remove_quiet(std.path.OsPath.from_str(enc_blob_path(vault_dir)))
+    if enc_has_vault_blob(vault_dir) { return "failed to remove touchid.blob" }
+    ""
 }
 
 priv fn enc_close_fd(mut fd: i32) needs { std.os.Libc } {

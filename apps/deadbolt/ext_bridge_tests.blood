@@ -266,12 +266,32 @@ test "eb_t_vault_export_and_apply_roundtrip" {
         assert exp_b2[0u64].title == "Mail2" && exp_b2[0u64].password == "NewPass!2"
         assert exp_b2[0u64].tags.len() == 2u64 && exp_b2[0u64].tags[0u64] == "alpha" && exp_b2[0u64].tags[1u64] == "work"
 
-        // Apply newer remote tombstone and verify deletion.
-        let tomb = eb_t_tomb(0u8, edit_ts + 10_000u64)
+        // Apply newer remote tombstone: moves to Trash (not permanent delete) and preserves restore.
+        let tomb_ts: u64 = edit_ts + 10_500u64
+        let tomb = eb_t_tomb(0u8, tomb_ts)
         tomb.id = exp[0u64].id
         let (up4, del4) = eb_apply_remote(sess_b, [tomb])?
         assert up4 == 0u64 && del4 == 1u64
         assert eb_export_vault(sess_b)?.len() == 0u64
+        assert la_list_trash(sess_b)?.len() == 1u64
+
+        // Same-second trash -> export -> restore -> re-apply tombstone keeps the restored item.
+        std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
+        la_trash_item(sess_a, id_hex)?
+        let trashed_exp: Vec<EbRecord> = eb_export_all(sess_a)?
+        assert trashed_exp.len() == 1u64 && trashed_exp[0u64].deleted
+        la_restore_item(sess_a, id_hex)?
+        let (up5, del5) = eb_apply_remote(sess_a, trashed_exp.view_of())?
+        assert up5 == 0u64 && del5 == 0u64
+        assert eb_export_vault(sess_a)?.len() == 1u64
+        assert la_list_trash(sess_a)?.len() == 0u64
+        // Restoring an item trashed by a skewed-clock remote tombstone also beats the tombstone.
+        la_restore_item(sess_b, id_hex)?
+        let tomb_again = eb_t_tomb(0u8, tomb_ts)
+        tomb_again.id = exp[0u64].id
+        let (up6, del6) = eb_apply_remote(sess_b, [tomb_again])?
+        assert up6 == 0u64 && del6 == 0u64
+        assert eb_export_vault(sess_b)?.len() == 1u64
     }
 }
 test "eb_t_peers_corrupt_and_mode" {

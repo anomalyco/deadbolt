@@ -417,6 +417,7 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
             if switch_err.len() > 0u64 { next.status_toast = move switch_err }
             next.clear_clip = s.clear_clip
             next.clip_hash = s.clip_hash
+            next.window_blurred = s.window_blurred
             s = move next
         }
         PendingOp.SelectItem { id_hex } => {
@@ -505,21 +506,35 @@ priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs
     let out: Vec<DuiConflict> = []
     for fi in 0..set.conflicts.len() {
         let c = set.conflicts[fi]
+        let blocked = !c.is_notes && (c.field == "passkey_key" || c.raw_name == "passkey_key")
+        for ci in 0..c.values.len() {
+            let v = c.values[ci]
+            if (c.is_notes && deadbolt.la_totp_uri(v)) || (!c.is_notes && deadbolt.la_totp_field(c.field, v)) {
+                blocked = true
+            }
+        }
+        let is_secret = c.is_secret || blocked
+        let can_reveal = is_secret && !blocked
         let choices: Vec<DuiConflictChoice> = []
         for ci in 0..c.values.len() {
             let v = c.values[ci]
-            let line = ui.field_single_line(v)
-            let shown = if line.len() == 0 { "(empty)" } else { line }
             let n = ci + 1
+            let hidden = "Version $n"
+            let shown = if blocked {
+                hidden.clone()
+            } else {
+                let line = ui.field_single_line(v)
+                if line.len() == 0 { "(empty)" } else { line }
+            }
             choices.push(DuiConflictChoice {
                 shown: move shown,
-                hidden: "Version $n",
+                hidden: move hidden,
                 value: v.clone(),
             })
         }
         out.push(DuiConflict {
             field: c.field.clone(), raw_name: c.raw_name.clone(), is_notes: c.is_notes,
-            is_secret: c.is_secret, choices: move choices,
+            is_secret, can_reveal, choices: move choices,
         })
     }
     s.conflicts = move out

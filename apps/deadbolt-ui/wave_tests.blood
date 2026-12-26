@@ -167,9 +167,10 @@ test "duit_trash_real_restore_erase_empty_and_reload" {
         assert deadbolt.la_list_items(owner)?.is_empty() && app.status_toast == "Emptied Trash"
 
         let expiring = deadbolt.la_add_item(owner, "Expiring", "", "", "", "", "login")?
+        // Same-second trash monotonically advances updated_at by 1s (T -> T + 1).
         deadbolt.la_trash_item(owner, expiring)?
         duit_dispatch(mut w, mut app, .Lock)
-        std.sys.Clock.TestControl.advance(std.time.nanos(2_591_999_000_000_000))
+        std.sys.Clock.TestControl.advance(std.time.nanos(2_592_000_000_000_000))
         dui_exec_unlock(mut app, dir, "test passphrase", key)
         assert !app.locked && app.trash_items.len() == 1 && app.trash_items[0].id == expiring
         duit_dispatch(mut w, mut app, .Lock)
@@ -401,7 +402,7 @@ test "duit_exposed_rows_link_to_the_matching_login_and_demo_stays_offline" {
 test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
     provide {
         std.sys.Fs = std.sys.MemFs, std.sys.Env.Test, DuiPairMemory,
-        std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
+        std.sys.Clock.Test, std.sys.Random = duit_DetRandom, std.sys.Process.Test,
     } {
         let app = dui_empty_state()
         let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
@@ -420,12 +421,30 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
         duit_dispatch(mut w, mut app, .Lock)
         dui_apply_reply(mut app, DuiReply { job: .Join, name: "personal", dir: work.dir.clone() })
         assert app.locked && app.vaults.is_empty() && app.modal == .None
-        DuiPairBridge.configure("/test-registry", "")
+        std.sys.Fs.write("/job-helper", std.bytes.of_str("helper-bytes"))?
+        let helper_pin = deadbolt.hx_encode(db_crypto.sha256(b"helper-bytes"))
+        DuiPairBridge.configure("/test-registry", .Some(""), .None)
+        provide { DuiJobEnv } {
+            assert std.sys.Env.var("DEADBOLT_ENCLAVE") == .Some("")
+            assert deadbolt.enc_find_helper() is .None
+        }
+        DuiPairBridge.configure("/test-registry", .Some("/job-helper"), .Some("bad-pin"))
+        provide { DuiJobEnv } {
+            assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") == .Some("bad-pin")
+            assert deadbolt.enc_find_helper() is .None
+        }
+        DuiPairBridge.configure("/test-registry", .Some("/job-helper"), .Some(helper_pin))
+        provide { DuiJobEnv } {
+            assert deadbolt.enc_find_helper() == .Some("/job-helper")
+        }
+        DuiPairBridge.configure("/test-registry", .None, .None)
         DuiPairBridge.begin("sample", "test-key")
         provide { DuiJobEnv, DuiPairOutput } {
             assert std.sys.Env.var("DEADBOLT_PASSWORD") == .Some("sample")
             assert std.sys.Env.var("DEADBOLT_SECRET_KEY") == .Some("test-key")
             assert std.sys.Env.var("DEADBOLT_REGISTRY") == .Some("/test-registry")
+            assert std.sys.Env.var("DEADBOLT_ENCLAVE") is .None
+            assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") is .None
             std.sys.Stdio.write_out(b"pair_code: ABCD.one-two-three-four-five\n")?
             assert DuiPairBridge.take() == "ABCD.one-two-three-four-five"
             std.sys.Stdio.write_out(b"pair_uri: dbpair1:sample\n")?
@@ -714,6 +733,52 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         assert app.detail is .Some(resolved) && !resolved.has_conflict
         assert app.detail is .Some(res2) && res2.fields[0].value == chosen
 
+        // passkey_key and TOTP conflicts stay masked, omit raw plaintext from shown, and refuse reveal.
+        let .Some(sess_pk) = app.session else { assert false; return }
+        let upk = sess_pk.unlocked
+        let (pk_ov, pk_dt) = db_vault.derive_epoch_subkeys(upk.k_epoch)?
+        let prnd = deadbolt.hx_rand_bytes(88u64)?
+        let prv = prnd.view_of()
+        let pid_bytes = deadbolt.hx_copy_16(prv, 0u64)
+        let pk_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut pk_a, upk.bootstrap.device_id, b"pk-secret-one")?
+        let pk_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut pk_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"pk-secret-two")?
+        let tp_a = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut tp_a, upk.bootstrap.device_id, b"otpauth://totp/Ex?secret=JBSWY3DPEHPK3PXP")?
+        let tp_b = db_vault.mvr_new()?; let _ = db_vault.mvr_set(mut tp_b, db_vault.DeviceId { bytes: [0x78u8; 32] }, b"otpauth://totp/Ex?secret=GEZDGNBVGY3TQOJQ")?
+        let pdet = db_vault.ItemDetail {
+            fields: [
+                db_vault.SecretField { name: "passkey_key", value: db_vault.mvr_merge(pk_a, pk_b)? },
+                db_vault.SecretField { name: "totp", value: db_vault.mvr_merge(tp_a, tp_b)? },
+            ],
+            notes: db_vault.mvr_new()?, blobs: [],
+        }
+        let pov = db_vault.ItemOverview {
+            item_id: pid_bytes, kind: db_vault.ItemKind.Passkey, title: "PK Conflict", subtitle: "",
+            origins: [], favorite: false, trashed: false, deleted: false,
+            tags: db_vault.orset_new()?, updated_at: deadbolt.hx_now_secs(),
+        }
+        let psov = db_vault.item_seal_overview(pk_ov, deadbolt.hx_copy_24(prv, 16u64), upk.bootstrap.vault_id, upk.bootstrap.current_epoch_id, pov)?
+        let psdt = db_vault.item_seal_detail(pk_dt, deadbolt.hx_copy_24(prv, 40u64), upk.bootstrap.vault_id, upk.bootstrap.current_epoch_id, pid_bytes, pdet)?
+        let ppl = deadbolt.rp_encode_payload(pid_bytes, deadbolt.hx_copy_24(prv, 16u64), psov.view_of(), deadbolt.hx_copy_24(prv, 40u64), psdt.view_of())?
+        let phead = deadbolt.vo_load_head_in_epoch(sh, upk.bootstrap, upk.manifest)?
+        let prep = deadbolt.rp_replay_overviews(sh, upk, phead)?
+        deadbolt.rp_append_delta(sh, upk.bootstrap, phead, upk.ed_seed, pk_ov, deadbolt.hx_copy_24(prv, 64u64),
+            mut prep.log_idx, prep.next_seq, prep.prev_hash, db_vault.DeltaKind.ItemPut, move ppl)?
+        let pid_hex = deadbolt.hx_encode(pid_bytes)
+        assert dui_refresh_real_items(mut app, .Some(pid_hex)) is .Ok(_)
+        duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
+        assert app.conflicts.len() == 2
+        for ci in 0..2u64 {
+            assert app.conflicts[ci].is_secret && !app.conflicts[ci].can_reveal && !app.conflicts[ci].revealed
+            assert app.conflicts[ci].choices[0].shown == "Version 1"
+            assert app.conflicts[ci].choices[1].shown == "Version 2"
+            duit_dispatch(mut w, mut app, .ToggleConflictReveal { field_idx: ci })
+            assert !app.conflicts[ci].revealed
+        }
+        dui_present_frames(mut w, mut app, mut sh_win)
+        let slab_txt = std.text.from_utf8_slice(w.slab.v.decl.bytes.view_of())?
+        assert !slab_txt.contains("pk-secret-") && !slab_txt.contains("JBSWY3DPEHPK3PXP") && !slab_txt.contains("GEZDGNBVGY3TQOJQ")
+        duit_dispatch(mut w, mut app, .CloseModal)
+
         // Lock-screen RecoverVault pre-fills active vault, fits at 760x480, recovers and unlocks.
         duit_dispatch(mut w, mut app, .Lock)
         assert app.locked
@@ -736,7 +801,7 @@ test "duit_wave13_recover_lock_switch_otp_and_conflict" {
         assert app.modal == .Recovery && app.form.recovered && app.form.code.field.value == ""
         duit_dispatch(mut w, mut app, .SavedRecovery)
         duit_dispatch(mut w, mut app, .OpenVault)
-        assert !app.locked && app.items.len() == 2
+        assert !app.locked && app.items.len() == 3
         // RevealSend brings back a blurred Send link fragment.
         app.modal = .Send
         app.send.link = "https://relay.example/s/00#frag"

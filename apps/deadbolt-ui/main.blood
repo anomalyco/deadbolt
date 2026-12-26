@@ -170,7 +170,7 @@ impl ui.App<Msg> for AppState {
             }
             .ToggleConflictReveal { field_idx } => {
                 if s.modal == .ResolveConflict && field_idx < s.conflicts.len()
-                    && s.conflicts[field_idx].is_secret {
+                    && s.conflicts[field_idx].is_secret && s.conflicts[field_idx].can_reveal {
                     s.conflicts[field_idx].revealed = !s.conflicts[field_idx].revealed
                 }
             }
@@ -593,9 +593,13 @@ priv fn dui_run(
     let watcher: Option<deadbolt.EncLockWatcher> = .None
     let input = std.sync.Channel.new<DuiWork>(1)
     let output = std.sync.Channel.new<DuiReply>(1)
-    // getenv is process-global. Forward only the two host paths the worker
-    // needs; the pairing prompt supplies its credentials for one call.
-    DuiPairBridge.configure(deadbolt.vr_default_path() ?? "", std.sys.Env.var("DEADBOLT_ENCLAVE") ?? "")
+    // getenv is process-global. Forward only the registry path and enclave
+    // override/pin verbatim; the pairing prompt supplies credentials for one call.
+    DuiPairBridge.configure(
+        deadbolt.vr_default_path() ?? "",
+        std.sys.Env.var("DEADBOLT_ENCLAVE"),
+        std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256"),
+    )
     scope {
         let worker = fork { dui_worker(input, output) }
         let open = true

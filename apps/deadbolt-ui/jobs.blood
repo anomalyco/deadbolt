@@ -126,8 +126,9 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         }
         .DisableTouch => {
             let boot = deadbolt.vo_read_bootstrap(req.dir)?
-            deadbolt.la_touchid_unenroll(req.dir, deadbolt.hx_encode(boot.vault_id.bytes))
-            if deadbolt.la_touchid_has(req.dir) { reply.error = "Couldn’t disable Touch ID." }
+            let err = deadbolt.la_touchid_unenroll(req.dir, deadbolt.hx_encode(boot.vault_id.bytes))
+            if err.len() > 0 { reply.error = move err }
+            else if deadbolt.la_touchid_has(req.dir) { reply.error = "Couldn’t disable Touch ID." }
             reply.message = "Touch ID disabled"
         }
     }

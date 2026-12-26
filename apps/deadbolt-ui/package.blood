@@ -5,7 +5,8 @@ Package {
     entry: "deadbolt_ui.main"
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
     test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
-    // Empty Ffi {} (zero C sources/symbols) so main() may wire `std.os.Libc` (and `ui.WindowHost` via `ui`).
+    // Empty Ffi {} (zero C sources/symbols) so main() may wire `std.os.Libc` and `std.sys.ProcSys`
+    // (`ui.WindowHost` is authorized by `allow_ffi: true` on the `ui` dependency).
     ffi: .Some { value: Ffi {} }
     deps: [
         Dep { name: "db_crypto", caps: [.Fs] }

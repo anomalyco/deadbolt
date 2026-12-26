@@ -456,7 +456,7 @@ priv fn dui_wait_ms(w: ui.Scene<Msg>, s: AppState, now_ns: u64) -> u64 {
         let until = (s.clip_clear_at_ns - now_ns - 1) % DUI_SECOND_NS + 1
         wait = std.num.min<u64>(wait, (until + 999_999) / 1_000_000)
     }
-    if !s.locked && s.last_activity_ns != 0 && s.settings.auto_lock_mins != 0 && now_ns >= s.last_activity_ns {
+    if !s.locked && !dui_idle_paused(s) && s.last_activity_ns != 0 && s.settings.auto_lock_mins != 0 && now_ns >= s.last_activity_ns {
         let elapsed = now_ns - s.last_activity_ns
         let limit = dui_idle_ns(s)
         if elapsed >= limit { return 0 }

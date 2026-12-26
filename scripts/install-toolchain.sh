@@ -21,6 +21,8 @@ case "$(uname -s)-$(uname -m)" in
     *) echo "error: no Blood toolchain for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 
+: "${SHA:?missing SHA-256 for $PLATFORM in scripts/blood-rev}"
+
 COMPILER="blood-${BLOOD_TAG#v}-$PLATFORM.tar.gz"
 URL="https://github.com/${BLOOD_REPO}/releases/download/${BLOOD_TAG}/${COMPILER}"
 DEST_PARENT="${RUNNER_TEMP:-$ROOT_DIR/.build}/blood-toolchain"
@@ -28,8 +30,8 @@ DEST="$DEST_PARENT/${BLOOD_TAG}-$PLATFORM"
 mkdir -p "$DEST_PARENT"
 TMP_DIR="$(mktemp -d "$DEST_PARENT/.tmp.XXXXXX")"
 cleanup() {
-    if [[ -d "$TMP_DIR/install/std-store" ]]; then
-        find -P "$TMP_DIR/install/std-store" -type d -exec chmod u+w {} + 2>/dev/null || true
+    if [[ -d "$TMP_DIR/install" && ! -L "$TMP_DIR/install" ]]; then
+        find -P "$TMP_DIR/install" -type d -exec chmod u+w {} + 2>/dev/null || true
     fi
     rm -rf "$TMP_DIR"
 }
@@ -53,14 +55,16 @@ if [[ ! -x "$TMP_DIR/install/blood" || ! -s "$TMP_DIR/install/std-store/sysroot.
     exit 1
 fi
 
-if [[ -d "$DEST" ]]; then
-    find -P "$DEST" -type d -exec chmod u+w {} + 2>/dev/null || true
+if [[ -e "$DEST" || -L "$DEST" ]]; then
+    if [[ -d "$DEST" && ! -L "$DEST" ]]; then
+        find -P "$DEST" -type d -exec chmod u+w {} + 2>/dev/null || true
+    fi
     rm -rf "$DEST"
 fi
 mv "$TMP_DIR/install" "$DEST"
 
 BLOOD_BIN="$DEST/blood"
-(cd "$ROOT_DIR" && "$BLOOD_BIN" --no-color pkg fetch >&2)
+(cd "$ROOT_DIR" && "$BLOOD_BIN" --no-color pkg fetch >&2 && "$BLOOD_BIN" --no-color --frozen pkg lock >&2)
 
 echo "installed Blood $BLOOD_TAG ($PLATFORM) from $BLOOD_REPO and fetched package.lock deps" >&2
 printf '%s\n' "$DEST"

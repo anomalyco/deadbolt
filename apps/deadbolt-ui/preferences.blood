@@ -52,13 +52,15 @@ priv fn dui_record_activity(mut s: AppState, kind: u32, now_ns: u64) {
 
 priv fn dui_idle_ns(s: AppState) -> u64 { s.settings.auto_lock_mins.to_u64() * 60_000_000_000 }
 
+priv fn dui_idle_paused(s: AppState) -> bool { s.modal == .Recovery && !s.form.saved }
+
 priv fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
     if s.locked { return false }
     if s.last_activity_ns == 0 || now < s.last_activity_ns {
         s.last_activity_ns = now
         return false
     }
-    if s.modal == .Recovery && !s.form.saved { return false }
+    if dui_idle_paused(s) { return false }
     if s.settings.auto_lock_mins == 0 || now - s.last_activity_ns < dui_idle_ns(s) { return false }
     dui_on(mut s, Msg.Lock)
     true

@@ -28,6 +28,12 @@ priv fn dui_search(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
             .Fill, .Fill, st, .FocusSearch)
     } else {
         dui_field_in(mut v, "search", "Search", .Fill, font, st, s.search_field, dui_on_search)
+        // Blood v0.0.23 lets a focused single-line field claim Up/Down on macOS
+        // ahead of scope View.key; attach focus-owned on_key to keep list navigation.
+        if !s.vault_menu_open && s.modal == .None {
+            v.on_key(.Up, ui.Mods {}, .MoveSelection { forward: false })
+            v.on_key(.Down, ui.Mods {}, .MoveSelection { forward: true })
+        }
     }
     if empty && !dui_editing(s) { dui_placeholder(p, mut v, "Search", 28.0, .Faint) }
     let glass = v.open_row("hint", ui.Box { w: .Fill, h: .Fill, gap: 0.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) })

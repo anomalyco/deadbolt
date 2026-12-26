@@ -360,6 +360,8 @@ pub fn epoch_verify_genesis(manifest: EpochManifest, recovery_pk: [u8; 32]) fail
                 && db_crypto.ct_eq(rec.ed_pk, recovery_pk) {
                 signer_ok = true
             }
+        } else if rec.role == MemberRole.RecoveryRoot {
+            fail .Unauthorized
         }
         i += 1u64
     }
@@ -367,39 +369,50 @@ pub fn epoch_verify_genesis(manifest: EpochManifest, recovery_pk: [u8; 32]) fail
     epoch_verify(manifest)?
 }
 
+priv fn ep_same_recovery_root(a: DeviceRecord, b: DeviceRecord) -> bool {
+    a.device_id == b.device_id
+        && a.active == b.active
+        && a.role == MemberRole.RecoveryRoot
+        && b.role == MemberRole.RecoveryRoot
+        && db_crypto.ct_eq(a.ed_pk, b.ed_pk)
+        && db_crypto.ct_eq(a.kem_lr_pk, b.kem_lr_pk)
+        && db_crypto.ct_eq(a.noise_pk, b.noise_pk)
+}
+
 priv fn ep_check_recovery_roots(manifest: EpochManifest, parent: EpochManifest) fails { VaultError } {
-    let pi: u64 = 0u64
-    while pi < parent.members.len() {
+    let want_ct_len: u64 = EPOCH_KEY_LEN + db_crypto.HPKE_TAG_LEN
+    for pi in 0u64..parent.members.len() {
         let pm = parent.members[pi]
         if pm.active && pm.role == MemberRole.RecoveryRoot {
             let kept: bool = false
-            let mi: u64 = 0u64
-            while mi < manifest.members.len() {
-                let cm = manifest.members[mi]
-                if cm.device_id == pm.device_id
-                    && cm.active
-                    && cm.role == MemberRole.RecoveryRoot
-                    && db_crypto.ct_eq(cm.ed_pk, pm.ed_pk)
-                    && db_crypto.ct_eq(cm.kem_lr_pk, pm.kem_lr_pk)
-                    && db_crypto.ct_eq(cm.noise_pk, pm.noise_pk) {
-                    kept = true
-                    break
-                }
-                mi += 1u64
+            for mi in 0u64..manifest.members.len() {
+                if ep_same_recovery_root(pm, manifest.members[mi]) { kept = true; break }
             }
             if !kept { fail .Unauthorized }
             let wrapped: bool = false
-            let wi: u64 = 0u64
-            while wi < manifest.wrapped_keys.len() {
-                if manifest.wrapped_keys[wi].device_id == pm.device_id {
+            for wi in 0u64..manifest.wrapped_keys.len() {
+                let wk = manifest.wrapped_keys[wi]
+                if wk.device_id == pm.device_id
+                    && wk.kem_id == KEM_ID_X25519
+                    && wk.enc.len() == 32u64
+                    && wk.ct.len() == want_ct_len {
                     wrapped = true
                     break
                 }
-                wi += 1u64
             }
             if !wrapped { fail .Unauthorized }
         }
-        pi += 1u64
+    }
+    // Reverse check: forbid adding, promoting, reactivating, or re-keying any RecoveryRoot.
+    for mi in 0u64..manifest.members.len() {
+        let cm = manifest.members[mi]
+        if cm.role == MemberRole.RecoveryRoot {
+            let existed: bool = false
+            for pi in 0u64..parent.members.len() {
+                if ep_same_recovery_root(parent.members[pi], cm) { existed = true; break }
+            }
+            if !existed { fail .Unauthorized }
+        }
     }
 }
 

@@ -144,8 +144,8 @@ pub fn la_touchid_unlock(
     la_unlock(vault_dir, pw, sk_hex)?
 }
 
-/// Removes Touch ID enrollment for `vault_dir` (best-effort enclave delete + blob removal).
-pub fn la_touchid_unenroll(vault_dir: str, vault_id_hex: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+/// Removes Touch ID enrollment for `vault_dir`, returning `""` on success or an error message.
+pub fn la_touchid_unenroll(vault_dir: str, vault_id_hex: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     enc_unenroll_vault(vault_dir, vault_id_hex)
 }
 
@@ -390,7 +390,11 @@ pub fn la_touchid_cli(
     } else if sub == "unenroll" {
         let vault: str = fo_resolve_vault(vault_opt)?
         let boot = vo_read_bootstrap(vault)?
-        la_touchid_unenroll(vault, hx_encode(boot.vault_id.bytes))
+        let err_msg: str = la_touchid_unenroll(vault, hx_encode(boot.vault_id.bytes))
+        if err_msg.len() > 0u64 {
+            std.sys.Stdio.eprintln("touchid: ${hx_sanitize_display(err_msg)}")
+            fail .Crypto
+        }
         hx_write_out("unenrolled touchid\n")?
     } else {
         fail .Usage

@@ -274,6 +274,7 @@ priv fn eb_put_item(sess: LaSession, rec: EbRecord) needs { std.sys.Fs, std.sys.
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         let replay: rp_Replay = rp_replay_full(sh, u, head)?
         let idx: u64 = rp_find_slot(replay.slots.view_of(), rec.id); let fav: bool = false
@@ -316,7 +317,9 @@ pub fn eb_apply_remote(sess: LaSession, remote: [EbRecord]) -> (u64, u64)
             .None => if !m.deleted { eb_put_item(sess, m)?; upserted += 1u64 },
             .Some(bi) => {
                 if db_crypto.ct_eq(eb_record_hash(m)?, eb_record_hash(base[bi])?) { continue }
-                if m.deleted { if !base[bi].deleted { la_delete_item(sess, hx_encode(m.id))?; deleted += 1u64 } }
+                // Move to Trash instead of hard-deleting because DBWR v1 maps both
+                // soft-deleted (trashed) and permanently deleted items to deleted: true.
+                if m.deleted { if !base[bi].deleted { la_trash_item_at(sess, hx_encode(m.id), m.updated_at / 1000u64)?; deleted += 1u64 } }
                 else { eb_put_item(sess, m)?; upserted += 1u64 }
             }
         }

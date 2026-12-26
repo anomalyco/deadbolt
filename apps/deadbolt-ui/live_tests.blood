@@ -507,6 +507,11 @@ test "duit_real_revoke_rotates_epoch_and_reseals_session" {
         let detail = dui_map_detail(deadbolt.la_get_item(fresh, new_id)?)
         assert detail.fields[2].is_secret && detail.fields[2].is_otp
         assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+        // A stale session at the revoked epoch cannot encrypt new items under the old key.
+        assert try {
+            let _ = deadbolt.la_add_item(stale, "Stale", "u", "p", "", "", "login")?
+            false
+        } catch { e => e == deadbolt.CliError.Exists }
         assert try {
             deadbolt.la_revoke_device(mut stale, first)?
             false
@@ -527,5 +532,26 @@ test "duit_real_revoke_rotates_epoch_and_reseals_session" {
             deadbolt.la_revoke_device(mut reopened, first)?
             false
         } catch { e => e == deadbolt.CliError.Auth }
+
+        // If store_write_head fails after bootstrap.dbv commits the rotated epoch,
+        // la_revoke_device wipes the session and returns .Exists (never stays on the old key).
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        deadbolt.rc_recover(dir, words, deadbolt.hx_str_to_vec(password))?
+        let rec3 = std.sys.Stdio.CaptureControl.stdout_text()?
+        let key3 = duit_field_value(rec3, "secret_key")
+        let third_sess = deadbolt.la_unlock(dir, password, key3)?
+        defer deadbolt.la_wipe(mut third_sess)
+        let prev_eid = third_sess.unlocked.bootstrap.current_epoch_id
+        let sh3 = deadbolt.vo_store_handle(dir)?
+        let h3 = deadbolt.vo_load_head_in_epoch(sh3, third_sess.unlocked.bootstrap, third_sess.unlocked.manifest)?
+        // A directory at head-(seq+1).signed is ignored by head listing but fails str_write_new.
+        std.sys.Fs.create_dir_mode(db_store.head_path(dir, h3.seq + 1u64), 448u32)?
+        assert try {
+            deadbolt.la_revoke_device(mut third_sess, second)?
+            false
+        } catch { e => e == deadbolt.CliError.Exists }
+        assert third_sess.bootstrap_key.is_empty()
+        assert db_crypto.ct_eq(third_sess.unlocked.k_epoch, [0u8; 32])
+        assert deadbolt.vo_read_bootstrap(dir)?.current_epoch_id != prev_eid
     }
 }

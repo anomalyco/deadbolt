@@ -109,6 +109,7 @@ priv struct DuiConflict {
     raw_name: str,
     is_notes: bool = false,
     is_secret: bool,
+    can_reveal: bool = true,
     revealed: bool = false,
     selected: u64 = 0,
     choices: Vec<DuiConflictChoice> = [],

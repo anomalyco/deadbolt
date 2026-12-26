@@ -734,6 +734,73 @@ test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
     epoch_sign(mut nowrap_child, ep_fill32(0x20))?
     assert ep_child_err(nowrap_child, child1, VaultError.Unauthorized)
 
+    // Extra RecoveryRoot in genesis (active or inactive) is rejected.
+    let extra_root = ep_derived_member(0x30, MemberRole.RecoveryRoot, true)?
+    let extra_root_off = ep_derived_member(0x30, MemberRole.RecoveryRoot, false)?
+    let gen_two = ep_manifest_full(vid, gnonce, 0u64, [], ep_sorted_pair(root, extra_root), cmt0, [], root.device_id)
+    epoch_sign(mut gen_two, root_seed)?
+    assert ep_genesis_err(gen_two, root.ed_pk, VaultError.Unauthorized)
+    let gen_two_off = ep_manifest_full(vid, gnonce, 0u64, [], ep_sorted_pair(root, extra_root_off), cmt0, [], root.device_id)
+    epoch_sign(mut gen_two_off, root_seed)?
+    assert ep_genesis_err(gen_two_off, root.ed_pk, VaultError.Unauthorized)
+
+    // Admin cannot add a new RecoveryRoot, promote itself, or reactivate an inactive RecoveryRoot.
+    let add_root_members: Vec<DeviceRecord> = [root.clone(), admin.clone(), extra_root.clone()]
+    add_root_members.sort_by { a, b => {
+        let c = ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes)
+        if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+    } }
+    let add_root_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], add_root_members, cmt0, [], admin.device_id)
+    let add_eid = epoch_id(add_root_child)?
+    add_root_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, add_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x36))?)
+    epoch_sign(mut add_root_child, ep_fill32(0x20))?
+    assert ep_child_err(add_root_child, child1, VaultError.Unauthorized)
+
+    let promo_admin = DeviceRecord {
+        device_id: admin.device_id, role: MemberRole.RecoveryRoot,
+        ed_pk: admin.ed_pk, kem_lr_pk: admin.kem_lr_pk, noise_pk: admin.noise_pk, active: true,
+    }
+    let promo_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, promo_admin), cmt0, [], admin.device_id)
+    let promo_eid = epoch_id(promo_child)?
+    promo_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, promo_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x37))?)
+    epoch_sign(mut promo_child, ep_fill32(0x20))?
+    assert ep_child_err(promo_child, child1, VaultError.Unauthorized)
+
+    let off_parent_members: Vec<DeviceRecord> = [root.clone(), admin.clone(), extra_root_off.clone()]
+    off_parent_members.sort_by { a, b => {
+        let c = ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes)
+        if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+    } }
+    let off_parent = ep_manifest_full(vid, gnonce, 1u64, [g_id], off_parent_members, cmt0, [], root.device_id)
+    let off_pid = epoch_id(off_parent)?
+    let react_members: Vec<DeviceRecord> = [root.clone(), admin.clone(), extra_root.clone()]
+    react_members.sort_by { a, b => {
+        let c = ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes)
+        if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+    } }
+    let react_child = ep_manifest_full(vid, gnonce, 2u64, [off_pid], react_members, cmt0, [], admin.device_id)
+    let react_eid = epoch_id(react_child)?
+    react_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, react_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x38))?)
+    epoch_sign(mut react_child, ep_fill32(0x20))?
+    assert ep_child_err(react_child, off_parent, VaultError.Unauthorized)
+
+    // Malformed RecoveryRoot wrapped_keys entries (empty, wrong kem_id, wrong ct len) are rejected.
+    let bad_wrap_empty = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [
+        WrappedEpochKey { device_id: root.device_id, prekey_id: 0u64, kem_id: KEM_ID_X25519, enc: [], ct: [] },
+    ], admin.device_id)
+    epoch_sign(mut bad_wrap_empty, ep_fill32(0x20))?
+    assert ep_child_err(bad_wrap_empty, child1, VaultError.Unauthorized)
+    let bad_wrap_kem = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [
+        WrappedEpochKey { device_id: root.device_id, prekey_id: 0u64, kem_id: KEM_ID_XWING, enc: Vec.filled<u8>(32u64, 1u8), ct: Vec.filled<u8>(48u64, 2u8) },
+    ], admin.device_id)
+    epoch_sign(mut bad_wrap_kem, ep_fill32(0x20))?
+    assert ep_child_err(bad_wrap_kem, child1, VaultError.Unauthorized)
+    let bad_wrap_len = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [
+        WrappedEpochKey { device_id: root.device_id, prekey_id: 0u64, kem_id: KEM_ID_X25519, enc: Vec.filled<u8>(32u64, 1u8), ct: Vec.filled<u8>(47u64, 2u8) },
+    ], admin.device_id)
+    epoch_sign(mut bad_wrap_len, ep_fill32(0x20))?
+    assert ep_child_err(bad_wrap_len, child1, VaultError.Unauthorized)
+
     let child2 = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, rev_admin), cmt0, [], admin.device_id)
     let c2_id = epoch_id(child2)?
     child2.wrapped_keys.push(epoch_wrap_key_x25519(vid, c2_id, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x32))?)

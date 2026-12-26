@@ -6,7 +6,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the v1 architecture (D1â€
 
 ## Build & Test
 
-Requires Blood `v0.0.23` (`workspace.blood`, or install via `scripts/install-toolchain.sh`) and Clang 16+ for native builds/tests.
+Requires Blood `v0.0.23` (`workspace.blood`, or install via `scripts/install-toolchain.sh`) and Clang 16+ for native builds/tests (building `apps/deadbolt-ui` requires Xcode CLT 16.3+ on macOS or Clang 19+ on Linux for `pkg/ui`'s `-std=c23`).
 
 ```sh
 # 1. Fetch locked source: .Blood dependencies (tls, zip, ui, ui.tokens) from package.lock

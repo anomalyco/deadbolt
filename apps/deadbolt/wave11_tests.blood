@@ -308,8 +308,24 @@ test "w11_enclave_available_and_blob" {
         assert enc_find_helper() is Option.None
         std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin)
         assert enc_find_helper() is Option.Some { .. }
-        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", "")
+        // Explicitly set empty DEADBOLT_ENCLAVE_SHA256 fails closed.
         std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "")
+        assert enc_find_helper() is Option.None
+        // Unenroll keeps touchid.blob intact when helper fails or is missing.
+        std.sys.Fs.create_dir_mode("/w11_enc_v", 448u32)?
+        bt_write_file_atomic_replace("/w11_enc_v/touchid.blob", b"AAAA")?
+        assert enc_unenroll_vault("/w11_enc_v", "vault-1") == "enclave helper not found"
+        assert enc_has_vault_blob("/w11_enc_v")
+        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin)
+        assert enc_unenroll_vault("/w11_enc_v", "vault-1").len() > 0u64
+        assert enc_has_vault_blob("/w11_enc_v")
+        assert enc_parse_delete_reply(true, "{\"ok\":true}", "") == ""
+        assert enc_parse_delete_reply(true, "{\"ok\":false,\"error\":\"authentication failed (-2)\"}", "") == "authentication failed (-2)"
+        assert enc_parse_delete_reply(true, "", "") == "empty enclave response"
+        assert enc_parse_delete_reply(true, "{bad", "") == "invalid enclave response"
+        assert enc_parse_delete_reply(false, "", "enclave helper timed out") == "enclave helper timed out"
+        std.sys.Env.TestControl.unset("DEADBOLT_ENCLAVE")
+        std.sys.Env.TestControl.unset("DEADBOLT_ENCLAVE_SHA256")
         assert !st.helper_found
         assert !st.biometry
         assert !st.secure_enclave
