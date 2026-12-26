@@ -37,6 +37,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - name: Install pinned Blood toolchain (Linux)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
 
       - name: Typecheck
@@ -79,6 +81,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install pinned Blood toolchain (macOS)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
 
       - name: Typecheck
@@ -109,3 +113,179 @@ jobs:
 
       - name: Package Deadbolt.app
         run: bash scripts/package-app.sh && codesign --verify --deep --strict .build/Deadbolt.app
+
+  blood-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Configure Git LF line endings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Add Windows Defender exclusions for workspace and temp
+        shell: pwsh
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            if ([string]::IsNullOrWhiteSpace($p)) { continue }
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "Defender exclusion skipped for ${p}: $($_.Exception.Message)"
+            }
+          }
+
+      - name: Install pinned Blood toolchain and stage pkg (PowerShell 5.1)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          foreach ($tool in @('clang.exe', 'lld-link.exe', 'llvm-readobj.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $llvmBin $tool) -PathType Leaf)) {
+              throw "Missing required LLVM tool: $tool"
+            }
+          }
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'blood-cache'
+          $storeDir = Join-Path $env:RUNNER_TEMP 'blood-store'
+          New-Item -ItemType Directory -Force -Path $cacheDir, $storeDir | Out-Null
+          $env:BLOOD_CACHE_DIR = $cacheDir
+
+          $ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $binDir = (& $ps51 -NoProfile -ExecutionPolicy Bypass -File scripts\setup-win.ps1 | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $binDir 'blood.exe') -PathType Leaf)) {
+            throw "scripts/setup-win.ps1 failed (exit $LASTEXITCODE, binDir='$binDir')"
+          }
+
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "BLOOD_CC=$(Join-Path $llvmBin 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_CACHE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_DB=$storeDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SOURCE_DATE_EPOCH=1700000000" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Typecheck
+        shell: pwsh
+        run: blood --no-color check --all-errors
+
+      - name: Lint (core, CLI, WASM, UI)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          blood --no-color lint apps/deadbolt-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test core, CLI, and WASM (native, scrubbed)
+        shell: pwsh
+        env:
+          BLOOD_RT_SCRUB: "1"
+          BLOOD_RT_NOCACHE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iso = Join-Path $env:RUNNER_TEMP 'deadbolt-iso'
+          New-Item -ItemType Directory -Force -Path "$iso\home", "$iso\appdata", "$iso\localappdata", "$iso\tmp" | Out-Null
+          $env:HOME = "$iso\home"
+          $env:USERPROFILE = "$iso\home"
+          $env:APPDATA = "$iso\appdata"
+          $env:LOCALAPPDATA = "$iso\localappdata"
+          $env:TMP = "$iso\tmp"
+          $env:TEMP = "$iso\tmp"
+          $env:TMPDIR = "$iso\tmp"
+          blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test UI (native, scrubbed, WARP)
+        shell: pwsh
+        env:
+          BLOOD_RT_SCRUB: "1"
+          BLOOD_RT_NOCACHE: "1"
+          BLOOD_UI_FORCE_WARP: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iso = Join-Path $env:RUNNER_TEMP 'deadbolt-iso-ui'
+          New-Item -ItemType Directory -Force -Path "$iso\home", "$iso\appdata", "$iso\localappdata", "$iso\tmp" | Out-Null
+          $env:HOME = "$iso\home"
+          $env:USERPROFILE = "$iso\home"
+          $env:APPDATA = "$iso\appdata"
+          $env:LOCALAPPDATA = "$iso\localappdata"
+          $env:TMP = "$iso\tmp"
+          $env:TEMP = "$iso\tmp"
+          $env:TMPDIR = "$iso\tmp"
+          blood --no-color test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=600' apps/deadbolt-ui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build CLI and UI and verify PE subsystems
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force -Path .build | Out-Null
+          blood --no-color build deadbolt.main -o .build\deadbolt.exe
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt.exe build failed" }
+          .\.build\deadbolt.exe selftest
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt.exe selftest failed" }
+          blood --no-color build deadbolt_ui.main -o .build\deadbolt-ui.exe
+          if ($LASTEXITCODE -ne 0) { throw "deadbolt-ui.exe build failed" }
+
+          $cliSub = (llvm-readobj --file-headers .build\deadbolt.exe | Select-String 'Subsystem:').Line
+          $uiSub = (llvm-readobj --file-headers .build\deadbolt-ui.exe | Select-String 'Subsystem:').Line
+          Write-Host "deadbolt.exe: $cliSub"
+          Write-Host "deadbolt-ui.exe: $uiSub"
+          if ($cliSub -notmatch 'WINDOWS_CUI') { throw "Expected WINDOWS_CUI for deadbolt.exe" }
+          if ($uiSub -notmatch 'WINDOWS_GUI') { throw "Expected WINDOWS_GUI for deadbolt-ui.exe" }
+
+      - name: CLI smoke and NTFS DACL check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $s = Join-Path $env:RUNNER_TEMP 'deadbolt-smoke'
+          New-Item -ItemType Directory -Force -Path "$s\home", "$s\appdata", "$s\localappdata" | Out-Null
+          Remove-Item Env:HOME -ErrorAction SilentlyContinue
+          Remove-Item Env:DEADBOLT_REGISTRY -ErrorAction SilentlyContinue
+          Remove-Item Env:DEADBOLT_VAULT -ErrorAction SilentlyContinue
+          $env:USERPROFILE = "$s\home"
+          $env:APPDATA = "$s\appdata"
+          $env:LOCALAPPDATA = "$s\localappdata"
+          $env:DEADBOLT_KDF = 'fast'
+          $exe = (Resolve-Path .build\deadbolt.exe).Path
+          $vdir = "$s\nested dir\vault"
+          $initText = (& $exe init --vault "$vdir\" --password 'ci-sample-pass' 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "init failed: $initText" }
+          $sk = ([regex]::Match($initText, '(?m)^secret_key:\s*([0-9a-f]{64})')).Groups[1].Value
+          & $exe vaults add main $vdir
+          if ($LASTEXITCODE -ne 0) { throw "vaults add failed" }
+          & $exe vaults use main
+          if ($LASTEXITCODE -ne 0) { throw "vaults use failed" }
+          $env:DEADBOLT_PASSWORD = 'ci-sample-pass'
+          $env:DEADBOLT_SECRET_KEY = $sk
+          $id = (& $exe add --title 'Example' --username 'alice@example.com' --password 'ci-secret' | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "add failed" }
+          $got = (& $exe get $id | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $got -notmatch 'ci-secret') { throw "get failed" }
+          $csv = "$s\out.csv"
+          & $exe export --format csv --out $csv
+          if ($LASTEXITCODE -ne 0) { throw "export failed" }
+          foreach ($target in @($vdir, "$s\appdata\deadbolt\vaults.dbv", $csv)) {
+            $acl = (& icacls.exe $target 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $acl -notmatch 'Successfully processed 1 files') {
+              throw "icacls check failed on ${target} (exit $LASTEXITCODE): $acl"
+            }
+            if ($acl -match '\(I\)|BUILTIN\\Users|Everyone|Authenticated Users') {
+              throw "Unexpected broad/inherited DACL on ${target}: $acl"
+            }
+          }
+          Remove-Item -LiteralPath $s -Recurse -Force
+
+      - name: Hygiene grep
+        shell: bash
+        run: bash scripts/check-hygiene.sh
