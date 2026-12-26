@@ -52,7 +52,7 @@ priv fn la_normalize_send_base(relay_url: str) -> str fails { CliError } {
     }
     if nrw_find_byte(base, 8u64, 35u8) is Option.Some { value: fp } { base = base[0u64..fp].clone() }
     if nrw_find_byte(base, 8u64, 63u8) is Option.Some { value: qp } { base = base[0u64..qp].clone() }
-    base = hx_trim_dir(base)
+    base = hx_trim_url_slash(base)
     if la_find_substr(base, "/relay/", 8u64) is Option.Some { value: rp } {
         base = base[0u64..rp].clone()
     } else if base.len() > 14u64 && base[base.len() - 6u64..base.len()] == "/relay" {
@@ -61,7 +61,7 @@ priv fn la_normalize_send_base(relay_url: str) -> str fails { CliError } {
     if base.len() > 11u64 && base[base.len() - 3u64..base.len()] == "/ws" {
         base = base[0u64..base.len() - 3u64].clone()
     }
-    base = hx_trim_dir(base)
+    base = hx_trim_url_slash(base)
     let _ = hc_parse_url(base)?
     base
 }
@@ -307,9 +307,9 @@ pub fn la_trash_cli(
 }
 
 /// Runs `deadbolt export --format csv|encrypted --out PATH [--passphrase-env VAR] [--vault DIR]`.
-pub fn la_export_cli(
+priv fn la_export_prepare(
     args: Vec<str>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) -> (str, str, Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let vault_opt: Option<str> = Option.None
     let fmt_opt: Option<str> = Option.None
     let out_opt: Option<str> = Option.None
@@ -335,18 +335,23 @@ pub fn la_export_cli(
     let vault: str = fo_resolve_vault(vault_opt)?
     let sess = fo_open_session(vault)?
     defer la_wipe(mut sess)
-    if fmt == "csv" {
-        let csv: str = la_export_csv(sess)?
-        let bytes = std.bytes.Bytes.from_vec(hx_str_to_vec(csv))
-        defer bytes.zeroize()
-        bt_write_file_atomic_replace(out_path, bytes.view_of())?
-        hx_write_out("exported csv to $out_path\n")?
+    let payload: Vec<u8> = if fmt == "csv" {
+        hx_str_to_vec(la_export_csv(sess)?)
     } else {
         let Option.Some { value: pw } = pw_opt else { fail .Usage }
-        let blob: Vec<u8> = la_export_encrypted(sess, pw)?
-        bt_write_file_atomic_replace(out_path, blob.view_of())?
-        hx_write_out("exported encrypted to $out_path\n")?
+        la_export_encrypted(sess, pw)?
     }
+    (fmt, out_path, move payload)
+}
+
+pub fn la_export_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let (fmt, out_path, payload) = la_export_prepare(args)?
+    let bytes = std.bytes.Bytes.from_vec(move payload)
+    defer bytes.zeroize()
+    bt_write_file_atomic_replace(out_path, bytes.view_of())?
+    hx_write_out("exported $fmt to $out_path\n")?
 }
 
 /// Runs `deadbolt touchid (status | enroll | unenroll) [--vault DIR]`.

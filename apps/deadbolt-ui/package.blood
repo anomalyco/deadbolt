@@ -5,9 +5,11 @@ Package {
     entry: "deadbolt_ui.main"
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
     test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
-    // Empty Ffi {} (zero C sources/symbols) so main() may wire `std.os.Libc` and `std.sys.ProcSys`
-    // (`ui.WindowHost` is authorized by `allow_ffi: true` on the `ui` dependency).
-    ffi: .Some { value: Ffi {} }
+    // Zero C sources/symbols: Ffi is present so main() may wire `std.os.Libc` and `std.sys.ProcSys`
+    // and select the Windows GUI subsystem (`ui.WindowHost` is authorized by `allow_ffi: true` on `ui`).
+    ffi: .Some { value: Ffi {
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    } }
     deps: [
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
@@ -15,8 +17,8 @@ Package {
         Dep { name: "db_sync", caps: [.Fs] }
         Dep { name: "db_broker", caps: [.Fs] }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
-        Dep { name: "ui.tokens", source: .Blood, caps: [] }
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", caps: [] }
+        Dep { name: "ui", allow_ffi: true }
     ]
     batches: [
         Batch { name: "deadbolt_ui", include: ["apps/deadbolt-ui/*.blood"], exclude: ["apps/deadbolt-ui/*_tests.blood"] }

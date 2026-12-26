@@ -434,9 +434,7 @@ priv fn duit_cleanup_dir(path: str) needs { std.sys.Fs } {
 }
 
 test "duit_real_vault_on_disk_round_trip" {
-    let tmp_base: str = provide { std.sys.SystemEnv } {
-        std.sys.Env.var("TMPDIR") ?? "/tmp"
-    }
+    let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
     let clean_base: str = dui_trim_slash(tmp_base)
     provide {
         std.sys.SystemFs,
@@ -447,7 +445,7 @@ test "duit_real_vault_on_disk_round_trip" {
     } {
         let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
         let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
-        let vdir: str = "$clean_base/deadbolt-ui-rt-$tag_hex"
+        let vdir: str = deadbolt.hx_join_path(clean_base, "deadbolt-ui-rt-$tag_hex")
         defer duit_cleanup_dir(vdir.clone())
 
         let sk_hex = duit_init_fast_vault(vdir, "disk-pass-42")?
@@ -593,7 +591,7 @@ test "duit_parse_args_and_registry_pick_vault" {
 }
 
 test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
-    let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") ?? "/tmp" }
+    let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
     let clean_base: str = dui_trim_slash(tmp_base)
     provide {
         std.sys.SystemFs,
@@ -604,7 +602,7 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
     } {
         let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
         let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
-        let vdir: str = "$clean_base/deadbolt-ui-stale-$tag_hex"
+        let vdir: str = deadbolt.hx_join_path(clean_base, "deadbolt-ui-stale-$tag_hex")
         defer duit_cleanup_dir(vdir.clone())
 
         let sk_hex = duit_init_fast_vault(vdir, "stale-pass-7")?

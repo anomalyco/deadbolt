@@ -1,6 +1,14 @@
 /// The sidebar sits on the window background. Only the content pane has a rim.
 namespace deadbolt_ui
 
+/// Windows 11 unified titlebar drag band is 36 pt tall and hosts the 138x32 pt
+/// Fluent caption buttons at the top right; keep the content sheet and controls
+/// below it so every header button stays clickable and clear of the caption row.
+priv fn dui_shell_top() -> f32 { if std.os.target() is .Windows { 36.0 } else { 8.0 } }
+priv fn dui_lock_top() -> f32 { if std.os.target() is .Windows { 36.0 } else { 48.0 } }
+priv fn dui_sidebar_top() -> f32 { if std.os.target() is .Windows { 10.0 } else { 48.0 } }
+priv fn dui_vault_menu_top() -> f32 { dui_shell_top() + dui_sidebar_top() + 32.0 }
+
 priv fn dui_on_pw(move c: ui.FieldChange) -> Msg { .PwChanged { change: move c } }
 priv fn dui_on_sk(move c: ui.FieldChange) -> Msg { .SkChanged { change: move c } }
 
@@ -117,8 +125,8 @@ priv fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let lock = v.open_col("lock", ui.Box {
         w: .Fill, h: .Fill, gap: 0.0,
         style: v.style(ui.Style {
-            bg: .Some(p.rail), clip_children: true,
-            pad: ui.Insets { top: 48.0, ..ui.Insets.all(8.0) },
+            bg: if s.mica { .None } else { .Some(p.rail) }, clip_children: true,
+            pad: ui.Insets { top: dui_lock_top(), ..ui.Insets.all(8.0) },
         }),
     })
     if s.modal == .None {
@@ -167,7 +175,7 @@ priv fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, 
 priv fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let sidebar = v.open_col("sidebar", ui.Box {
         w: .Fixed(184.0), h: .Fill, gap: 0.0,
-        pad: ui.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 },
+        pad: ui.Insets { left: 12.0, top: dui_sidebar_top(), right: 12.0, bottom: 12.0 },
     })
     let switcher = v.open_stack("switcher", ui.Box { w: .Fill, h: .Fixed(32.0) })
     let _ = dui_hit(p, s, mut v, "vault_btn", "Switch vault", false, .ToggleVaultMenu)
@@ -209,7 +217,7 @@ priv fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     // takes the remaining space above the three fixed actions.
     let anchor = v.open_stack("anchor", ui.Box {
         w: .Fill, h: .Fill,
-        pad: ui.Insets { left: 12.0, top: 88.0, right: 12.0, bottom: 12.0 },
+        pad: ui.Insets { left: 12.0, top: dui_vault_menu_top(), right: 12.0, bottom: 12.0 },
     })
     let menu = v.open_col("vault_menu", ui.Box {
         w: .Fixed(200.0), h: .Hug, gap: 0.0,
@@ -325,12 +333,21 @@ priv fn dui_shell_keys(s: AppState, mut v: ui.View<Msg>) {
 priv fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let root = v.open_stack("root", ui.Box {
         w: .Fill, h: .Fill,
-        style: v.style(ui.Style { bg: .Some(p.rail), clip_children: true }),
+        style: v.style(ui.Style { bg: if s.mica { .None } else { .Some(p.rail) }, clip_children: true }),
     })
     dui_shell_keys(s, mut v)
+    if std.os.target() is .Windows {
+        let bar = v.open_row("titlebar", ui.Box {
+            w: .Fill, h: .Fixed(36.0), gap: 0.0, align: .Center,
+            pad: ui.Insets { left: 24.0, right: 146.0, top: 0.0, bottom: 0.0 },
+        })
+        v.decorative()
+        dui_lbl(p, mut v, "title", "Deadbolt", .Hug, 18.0, 12.0, DUI_MEDIUM, .Quiet)
+        v.end(move bar)
+    }
     let shell = v.open_row("shell", ui.Box {
         w: .Fill, h: .Fill, gap: 0.0,
-        pad: ui.Insets { left: 0.0, ..ui.Insets.all(8.0) },
+        pad: ui.Insets { left: 0.0, top: dui_shell_top(), ..ui.Insets.all(8.0) },
     })
     dui_draw_sidebar(p, s, mut v)
     let body = v.open_row("main", ui.Box {

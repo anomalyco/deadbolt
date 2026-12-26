@@ -104,7 +104,7 @@ priv fn dui_resolve_approval(mut s: AppState, approve: bool) {
 
 impl ui.App<Msg> for AppState {
     fn draw(s: AppState, mut v: ui.View<Msg>) {
-        let p = dui_palette(s.is_light)
+        let p = dui_palette_for(s.is_light, s.mica)
         if s.locked {
             dui_draw_lock(p, s, mut v)
         } else {
@@ -579,6 +579,7 @@ priv fn dui_run(
         }
     }
     let app: AppState = dui_startup_state(vault_dir, demo)
+    if std.os.target() is .Windows { app.mica = true }
     defer dui_wipe_session(mut app)
     let sh = ui.Window.open(
         DUI_WIN_W.to_f32(), DUI_WIN_H.to_f32(), "Deadbolt", dui_theme(app.is_light),
@@ -600,6 +601,9 @@ priv fn dui_run(
         deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE"),
         deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE_SHA256"),
     )
+    if std.os.target() is .Windows {
+        DuiPairBridge.set_system_root(std.sys.Env.var_non_empty("SystemRoot"))
+    }
     scope {
         let worker = fork { dui_worker(input, output) }
         let open = true
@@ -607,7 +611,7 @@ priv fn dui_run(
         let discard = false
         while open {
             if dui_watch_lock(mut watcher, mut app) { w.invalidate() }
-            if dui_drain_pending(mut app) { w.invalidate() }
+            if dui_drain_pending_live(mut app) { w.invalidate() }
             if dui_touch_status(mut app) { w.invalidate() }
             if busy {
                 if app.live == .None { discard = true }
@@ -638,7 +642,9 @@ priv fn dui_run(
             if dui_update_totp(mut app, if wall > 0 { wall.to_u64() } else { 0u64 }) { w.invalidate() }
             if dui_sync_clip(mut app, sh, now) { w.invalidate() }
             if dui_expire_toast(mut app, now) { w.invalidate() }
-            sh.core.theme = dui_theme(app.is_light)
+            if (sh.core.theme is .Light) != app.is_light {
+                let _ = sh.set_theme(dui_theme(app.is_light))
+            }
             dui_present_frames(mut w, mut app, mut sh)
             let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
             if watcher is .Some(_) { wait_ms = std.num.min<u64>(wait_ms, 250) }

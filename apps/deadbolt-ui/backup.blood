@@ -50,6 +50,38 @@ priv fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sy
     dui_explain(mut s, message)
 }
 
+priv fn dui_exec_export_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if !(std.os.target() is .Windows) {
+        dui_exec_export(mut s)
+        return
+    }
+    if s.locked || s.modal != .Export || s.is_demo { return }
+    if !s.form.csv && !dui_confirm_password(mut s) { return }
+    let .Some(sess) = s.session else { return }
+    let dest = dui_transfer_path(s.form.path.value)
+    if dest.len() == 0 {
+        s.modal_error = "Enter a destination file path."
+        return
+    }
+    try {
+        let payload = if s.form.csv { deadbolt.hx_str_to_vec(deadbolt.la_export_csv(sess)?) }
+            else { deadbolt.la_export_encrypted(sess, s.form.password.field.value)? }
+        let data = std.bytes.Bytes.from_vec(move payload)
+        defer data.zeroize()
+        deadbolt.wa_write_private_file_atomic(dest, data.view_of(), false)?
+    } catch {
+        e => {
+            s.modal_error = if e == .Exists { "File already exists. Choose a new path." }
+                else { "Couldn’t export. Check the destination and try again." }
+            return
+        }
+    }
+    let message = if s.form.csv { "Exported CSV" } else { "Saved encrypted backup" }
+    dui_clear_modal(mut s)
+    dui_push_activity(mut s, "Export", message, true)
+    dui_explain(mut s, message)
+}
+
 priv fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Export vault", "Save a copy of your items, including Recently Deleted.")
     let csv = s.form.csv
@@ -57,7 +89,12 @@ priv fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_segment(p, s, mut v, "encrypted", "Encrypted (.dbbk)", !csv, .ExportMode { csv: false })
     dui_segment(p, s, mut v, "csv", "CSV (unencrypted)", csv, .ExportMode { csv: true })
     v.end(move mode)
-    dui_form_input(p, s, mut v, .Path, "Destination", if csv { "~/Documents/vault.csv" } else { "~/Documents/vault.dbbk" })
+    let hint = if std.os.target() is .Windows {
+        if csv { "~\\Documents\\vault.csv" } else { "~\\Documents\\vault.dbbk" }
+    } else {
+        if csv { "~/Documents/vault.csv" } else { "~/Documents/vault.dbbk" }
+    }
+    dui_form_input(p, s, mut v, .Path, "Destination", hint)
     if csv { dui_banner(p, mut v, "warning", "CSV stores passwords in plain text.", .Danger) }
     else { dui_pass_fields(p, s, mut v) }
     if s.is_demo {

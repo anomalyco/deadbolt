@@ -425,7 +425,7 @@ priv fn eb_relay_target(relay_url: str, route_hex: str) -> (str, u16, str, bool)
     let path: str = if !has_slash || ra.path == "/" { sfx }
         else if ra.path == "/ws" { "/ws" }
         else if ra.path.len() >= sfx.len() && ra.path[ra.path.len() - sfx.len()..ra.path.len()] == sfx { ra.path.clone() }
-        else { "${hx_trim_dir(ra.path)}$sfx" }
+        else { "${hx_trim_url_slash(ra.path)}$sfx" }
     (ra.host, ra.port, path, ra.use_tls)
 }
 priv fn eb_ws_send_hdr(mut ws: NwsConn, tag: u8, route_id: [u8; 32], id_a: u32, inner: [u8])

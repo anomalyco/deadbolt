@@ -195,7 +195,7 @@ priv fn fo_send_delete(
     let tok_bytes: Vec<u8> = hx_decode(tok)?
     defer hx_wipe_vec_mut(mut tok_bytes)
     if tok_bytes.len() == 0u64 || srv.len() == 0u64 { fail .Usage }
-    let base: str = hx_trim_dir(srv)
+    let base: str = hx_trim_url_slash(srv)
     let resp = hc_request("DELETE", "$base/send/$id_hex", Option.Some { value: tok }, Option.None, Option.None, b"", 4096u64, FO_HTTP_TIMEOUT_MS)?
     if resp.status == 404u16 { fail .NotFound }
     if resp.status == 401u16 || resp.status == 403u16 { fail .Auth }
@@ -215,7 +215,7 @@ pub fn fo_send_cli(
             return ()
         }
         if srv.len() == 0u64 { fail .Usage }
-        let base: str = hx_trim_dir(srv)
+        let base: str = hx_trim_url_slash(srv)
         let body: Vec<u8> = fo_send_load_body(ca)?
         defer hx_wipe_vec_mut(mut body)
         let pw = fo_read_pw_env(ca.pw_env)?
@@ -235,7 +235,7 @@ pub fn fo_send_cli(
         defer db_crypto.wipe_bytes(mut frag_key)
         let wire: Vec<u8> = if oa.server is Option.Some { value: srv } {
             if srv.len() == 0u64 { fail .Usage }
-            let base: str = hx_trim_dir(srv)
+            let base: str = hx_trim_url_slash(srv)
             let id_hex: str = hx_encode(id)
             let resp = hc_request("POST", "$base/send/$id_hex/open", Option.None, Option.None, Option.None, b"", FO_SEND_MAX_B64_BYTES + 8192u64, FO_HTTP_TIMEOUT_MS)?
             if resp.status == 404u16 || resp.status == 410u16 { fail .NotFound }

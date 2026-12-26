@@ -1,0 +1,111 @@
+/// Tests for Windows SID parsing, ACL target validation, host-flavor path helpers,
+/// and live NTFS DACL hardening (prefix `wa_t_`).
+namespace deadbolt
+
+test "wa_t_sid_validation_and_whoami_csv" {
+    assert wa_valid_sid("S-1-5-18")
+    assert wa_valid_sid("S-1-5-21-100-200-300-1001")
+    assert !wa_valid_sid("")
+    assert !wa_valid_sid("S-1-")
+    assert !wa_valid_sid("S-1-5")
+    assert !wa_valid_sid("S-1--5-18")
+    assert !wa_valid_sid("S-1-5-18-")
+    assert !wa_valid_sid("S-1-5-18:F")
+    assert !wa_valid_sid("S-2-5-18")
+    assert !wa_valid_sid("S-1-5-abc")
+
+    assert wa_parse_whoami_sid("\"HOST\\alice\",\"S-1-5-21-11-22-33-1001\"\r\n") == .Some("S-1-5-21-11-22-33-1001")
+    assert wa_parse_whoami_sid("\"CORP\\last, first\",\"S-1-5-21-1-2-3-4\"\n") == .Some("S-1-5-21-1-2-3-4")
+    assert wa_parse_whoami_sid("\"HOST\\alice\",\"S-1-5-18:F\"") is .None
+    assert wa_parse_whoami_sid("S-1-5-18") is .None
+    assert wa_parse_whoami_sid("") is .None
+}
+
+test "wa_t_acl_target_and_flag_value" {
+    assert wa_valid_acl_target("C:\\Users\\Alice\\vault")
+    assert wa_valid_acl_target("D:\\deadbolt\\my vault\\export.csv")
+    assert !wa_valid_acl_target("")
+    assert !wa_valid_acl_target(".")
+    assert !wa_valid_acl_target("C:\\")
+    assert !wa_valid_acl_target("C:/")
+    assert !wa_valid_acl_target("C:\\vault\\")
+    assert !wa_valid_acl_target("/vault")
+    assert !wa_valid_acl_target("relative\\vault")
+    assert !wa_valid_acl_target("C:relative")
+    assert !wa_valid_acl_target("C:\\vault\\*")
+    assert !wa_valid_acl_target("C:\\vault\\a?b")
+    assert !wa_valid_acl_target("C:\\vault\\\"bad")
+    assert !wa_valid_acl_target("C:\\vault\\bad\n")
+
+    assert wa_flag_value(["--data", "C:\\n1", "--udp-listen", "127.0.0.1:0"], "--data") == .Some("C:\\n1")
+    assert wa_flag_value(["--vault", "a", "--vault", "b"], "--vault") == .Some("b")
+    assert wa_flag_value(["--", "--vault", "ignored"], "--vault") is .None
+    assert wa_flag_value(["--vault"], "--vault") is .None
+}
+
+test "wa_t_path_helpers_and_url_trim" {
+    assert hx_trim_url_slash("https://example.com/api///") == "https://example.com/api"
+    assert hx_trim_url_slash("https://example.com/a\\") == "https://example.com/a\\"
+    assert hx_trim_url_slash("/") == "/"
+    assert hx_join_path("/vault", "bootstrap.dbv") == "/vault/bootstrap.dbv"
+    assert hx_join_path("/", "bootstrap.dbv") == "/bootstrap.dbv"
+    assert hx_parent_dir("/vault/bootstrap.dbv") == "/vault"
+    assert hx_parent_dir("bootstrap.dbv") == ""
+    assert hx_basename("/vault/bootstrap.dbv") == "bootstrap.dbv"
+    assert hx_basename("/vault/") == ""
+    if std.os.target() is .Windows {
+        assert hx_trim_dir("C:\\vaults\\work\\\\") == "C:\\vaults\\work"
+        assert hx_trim_dir("C:\\") == "C:\\"
+        assert hx_join_path("C:\\vaults\\work\\", "wal/seg-0.log") == "C:\\vaults\\work\\wal\\seg-0.log"
+        assert hx_join_path("C:\\", "bootstrap.dbv") == "C:\\bootstrap.dbv"
+        assert hx_join_path("\\\\?\\C:\\vault", "objects/ab/x.obj") == "\\\\?\\C:\\vault\\objects\\ab\\x.obj"
+        assert hx_parent_dir("C:\\vaults\\work\\out.csv") == "C:\\vaults\\work"
+        assert hx_parent_dir("C:\\vaults") == "C:\\"
+        assert hx_parent_dir("C:\\") == ""
+        assert hx_basename("C:\\vaults\\work\\out.csv") == "out.csv"
+        assert hx_basename("C:\\vaults\\work\\") == ""
+    }
+}
+
+test "wa_t_live_private_dir_and_file_on_windows" {
+    if !(std.os.target() is .Windows) { return }
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.Random.Live,
+    } {
+        let base: str = std.sys.temp_dir()
+        let tag: str = hx_encode(std.sys.Random.bytes(8u64)?.view_of())
+        let root: str = hx_join_path(base, "deadbolt-wa-$tag")
+        defer { let _ = try { std.sys.Fs.remove_tree(root.clone())? } }
+        let nested: str = hx_join_path(root, "sub/vault")
+        wa_ensure_private_dir("$nested\\")?
+        assert std.sys.Fs.exists(nested)?
+
+        // Drive root is rejected.
+        assert (try { wa_ensure_private_dir("C:\\")?; false } catch { e => e == CliError.Usage })
+
+        // No-clobber private write + replace private write.
+        let file: str = hx_join_path(root, "export.csv")
+        wa_write_private_file_atomic(file, b"title,password\n", false)?
+        assert (try { wa_write_private_file_atomic(file, b"overwrite", false)?; false } catch { e => e == CliError.Exists })
+        let got1 = bt_read_file_bounded(file, 1024u64)?
+        assert std.bytes.eq(got1.view_of(), b"title,password\n")
+        wa_write_private_file_atomic(file, b"updated\n", true)?
+        let got2 = bt_read_file_bounded(file, 1024u64)?
+        assert std.bytes.eq(got2.view_of(), b"updated\n")
+
+        // Verify icacls reports no inherited BUILTIN\Users or Everyone ACEs.
+        let cmd = std.sys.command(wa_system32_exe("icacls.exe"))
+        std.sys.arg(mut cmd, nested)
+        cmd.stdout = std.sys.Stream.Capture
+        cmd.stderr = std.sys.Stream.Capture
+        let out = std.sys.Process.run_status(cmd)?
+        assert wa_exit_ok(out)
+        assert !out.stdout.contains("(I)")
+        assert !out.stdout.contains("BUILTIN\\Users")
+        assert !out.stdout.contains("Everyone")
+        assert !out.stdout.contains("Authenticated Users")
+    }
+}

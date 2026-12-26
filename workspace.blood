@@ -1,6 +1,17 @@
 Workspace {
     toolchain: "0.0.23"
     members: [
+        // Temporary gitignored v0.0.23 + merged upstream pkg/ui/win snapshot
+        // (staged by scripts/install-toolchain.sh or scripts/setup-win.ps1).
+        // Remove and restore `source: .Blood` on ui / ui.tokens in v0.0.24.
+        "pkg/abi",
+        "pkg/ui/authority",
+        "pkg/ui/doc",
+        "pkg/ui/handoff",
+        "pkg/ui/render_plan",
+        "pkg/ui/tokens",
+        "pkg/ui",
+        "pkg/verify",
         "pkg/db_crypto",
         "pkg/db_vault",
         "pkg/db_store",

@@ -110,6 +110,11 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
             reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, req.key)?)
         }
         .Join => {
+            if std.os.target() is .Windows {
+                if deadbolt.bt_stat_opt(std.path.OsPath.from_str(deadbolt.vo_bootstrap_path(req.dir)))? is .None {
+                    deadbolt.wa_ensure_private_dir(req.dir)?
+                }
+            }
             reply.message = deadbolt.la_pair_join_once(req.dir, req.name, req.password, req.code, req.relay)?
             reply.dir = req.dir.clone()
             reply.name = req.name.clone()

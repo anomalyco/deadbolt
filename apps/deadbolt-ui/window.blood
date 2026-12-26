@@ -3,7 +3,9 @@ namespace deadbolt_ui
 
 priv const DUI_ROW: f32 = 48.0
 priv const DUI_MIN_ROWS: u64 = 36
-priv const DUI_LIST_CHROME: f32 = 16.0 + 2.0 * DUI_SHEET_RIM + DUI_TOOLBAR_H + 6.0 + DUI_SCROLL_FADE
+priv fn dui_list_chrome() -> f32 {
+    dui_shell_top() + 8.0 + 2.0 * DUI_SHEET_RIM + DUI_TOOLBAR_H + 6.0 + DUI_SCROLL_FADE
+}
 
 priv fn dui_list_id() -> ui.Id {
     ui.key("root").child("shell").child("main").child("items_pane").child("list_col").child("list").child("scroll")
@@ -114,7 +116,7 @@ priv fn dui_prepare_rows(mut w: ui.Scene<Msg>, mut s: AppState, row_h: f32, coun
 /// spacers in the list maintain the full scroll extent on large vaults.
 priv fn dui_prepare_list(mut w: ui.Scene<Msg>, mut s: AppState) {
     let id = dui_list_id()
-    let viewport = ui.nonneg_f32(w.slab.v.vh - DUI_LIST_CHROME)
+    let viewport = ui.nonneg_f32(w.slab.v.vh - dui_list_chrome())
     let count = dui_results(s)
     dui_prepare_rows(mut w, mut s, DUI_ROW, count)
     let most = ui.nonneg_f32(count.to_f32() * DUI_ROW - viewport)

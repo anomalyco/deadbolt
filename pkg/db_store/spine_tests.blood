@@ -29,4 +29,9 @@ test "stp_constants_and_path_helpers" {
     assert object_path("/vault/", h) == "/vault/objects/ab/$expected_hex.obj"
     assert blob_path("/vault", h) == "/vault/blobs/ab/$expected_hex.blob"
     assert blob_path("", h) == "blobs/ab/$expected_hex.blob"
+    if std.os.target() is .Windows {
+        assert wal_path("C:\\vault\\", 5) == "C:\\vault\\wal\\seg-5.log"
+        assert wal_path("C:\\", 1) == "C:\\wal\\seg-1.log"
+        assert object_path("C:\\vault", h) == "C:\\vault\\objects\\ab\\$expected_hex.obj"
+    }
 }

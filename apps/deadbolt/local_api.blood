@@ -707,7 +707,7 @@ priv fn la_seal_send_ex(
     let now: u64 = hx_now_secs()
     if now > std.u64.MAX - ttl_secs { fail .Usage }
     let expires_at: u64 = now + ttl_secs
-    let eff_base: str = if base_url.len() == 0u64 { "https://send.deadbolt.local" } else { hx_trim_dir(base_url) }
+    let eff_base: str = if base_url.len() == 0u64 { "https://send.deadbolt.local" } else { hx_trim_url_slash(base_url) }
     let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
     defer rnd.zeroize()
     let rv: [u8] = rnd.view_of()

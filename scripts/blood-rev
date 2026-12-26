@@ -6,3 +6,12 @@ BLOOD_REV=f3fc22cb0beab5bef698feaf274a7d472deb61af
 TOOLCHAIN_LINUX_X86_64_SHA256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
 TOOLCHAIN_LINUX_ARM64_SHA256=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
 TOOLCHAIN_MACOS_ARM64_SHA256=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
+TOOLCHAIN_WINDOWS_X86_64_SHA256=5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+
+# Temporary pkg/{abi,ui,verify} snapshot: v0.0.23 (f3fc22cb0) + 15 merged upstream
+# anomalyco/blood pkg/ui/win commits through 8a9d5c0f0 (macOS/Linux byte-identical).
+# Drop and restore `source: .Blood` on ui / ui.tokens once Blood v0.0.24 ships.
+PKG_WIN2_REPO=anomalyco/blood-deadbolt
+PKG_WIN2_TAG=toolchain-v0.0.23-f3fc22cb
+PKG_WIN2_ASSET=blood-pkg-v0.0.23-f3fc22cb-win2.tar.gz
+PKG_WIN2_SHA256=aa568245645aa12e79794487a1f17e94a73bd2a82a8cfa289f29bef8bdf8c0f1

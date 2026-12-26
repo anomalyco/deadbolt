@@ -126,6 +126,13 @@ priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     db_crypto.ct_eq(db_crypto.sha256(bytes.view_of()), expected)
 }
 
+priv fn enc_is_abs_path(path: str) -> bool {
+    if std.os.target() is .Windows {
+        return std.path.is_fully_qualified_win(path)
+    }
+    path.starts_with("/")
+}
+
 /// Locates `deadbolt-enclave` via an absolute `$DEADBOLT_ENCLAVE` override or relative to the
 /// resolved `self_path()` (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`).
 /// Never resolves a relative path from the current working directory.
@@ -133,7 +140,7 @@ priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
 pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if enc_env_var_strict("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
         let p: str = aks_trim_ws(env_p)
-        if p.starts_with("/") && enc_is_file(p) && enc_verify_pin(p) { return Option.Some { value: p } }
+        if enc_is_abs_path(p) && enc_is_file(p) && enc_verify_pin(p) { return Option.Some { value: p } }
         return Option.None
     }
     let self_res: Result<str, std.sys.IoError> = try {
@@ -141,19 +148,20 @@ pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
     } catch {
         e => Result.Err { error: e }
     }
+    let bin_name: str = if std.os.target() is .Windows { "deadbolt-enclave.exe" } else { "deadbolt-enclave" }
     if self_res is Result.Ok { value: raw_self } && raw_self.len() > 0u64 {
         let resolved: str = match try { std.sys.Fs.resolve(raw_self.clone())? } {
             Result.Ok { value: r } => if r.len() > 0u64 { r } else { raw_self },
             Result.Err { .. } => raw_self,
         }
         let dir: str = hx_parent_dir(resolved)
-        if dir.starts_with("/") && dir.len() > 0u64 {
+        if enc_is_abs_path(dir) && dir.len() > 0u64 {
             let parent: str = hx_parent_dir(dir)
-            if parent.starts_with("/") && parent.len() > 0u64 {
-                let helpers: str = hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
+            if enc_is_abs_path(parent) && parent.len() > 0u64 {
+                let helpers: str = hx_join_path(hx_join_path(parent, "Helpers"), bin_name)
                 if enc_is_file(helpers) && enc_verify_pin(helpers) { return Option.Some { value: helpers } }
             }
-            let sibling: str = hx_join_path(dir, "deadbolt-enclave")
+            let sibling: str = hx_join_path(dir, bin_name)
             if enc_is_file(sibling) && enc_verify_pin(sibling) { return Option.Some { value: sibling } }
         }
     }
@@ -332,7 +340,8 @@ priv fn enc_make_pipe() -> Option<(i32, i32)> needs { std.os.Libc, std.sys.ProcS
 /// Spawns `deadbolt-enclave` with stdin/stdout pipes and sends `{"op":"watch-lock"}\n`.
 /// Keeps stdin open so the helper stays alive and exposes non-blocking `enc_poll_lock_events`.
 pub fn enc_spawn_lock_watcher() -> Option<EncLockWatcher> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } {
-    if std.os.target_os() == 2u8 || std.os.target_os() == 3u8 { return Option.None }
+    if std.os.target() is .Windows { return Option.None }
+    if std.os.target() is .Wasm { return Option.None }
     let Option.Some { value: helper } = enc_find_helper() else { return Option.None }
     std.sys.Process.ignore_sigpipe()
     let Option.Some { value: (in_r0, in_w0) } = enc_make_pipe() else { return Option.None }
@@ -384,6 +393,8 @@ pub fn enc_spawn_lock_watcher() -> Option<EncLockWatcher> needs { std.os.Libc, s
 /// Drains available stdout lines from `w` without blocking and returns `"sleep"` / `"screen_lock"` events.
 pub fn enc_poll_lock_events(mut w: EncLockWatcher) -> Vec<str> needs { std.os.Libc } {
     let events: Vec<str> = []
+    if std.os.target() is .Windows { return events }
+    if std.os.target() is .Wasm { return events }
     if !w.alive || w.stdout_fd < 0i32 { return events }
     let tmp: [u8; 512] = [0u8; 512]
     loop {
@@ -434,6 +445,19 @@ pub fn enc_poll_lock_events(mut w: EncLockWatcher) -> Vec<str> needs { std.os.Li
 /// Closes `w`'s pipes, terminates the helper if still running, and reaps its PID.
 pub fn enc_stop_lock_watcher(mut w: EncLockWatcher) needs { std.os.Libc, std.sys.ProcSys } {
     w.alive = false
+    w.buf.clear()
+    if std.os.target() is .Windows {
+        w.stdin_fd = -1i32
+        w.stdout_fd = -1i32
+        w.pid = -1i32
+        return
+    }
+    if std.os.target() is .Wasm {
+        w.stdin_fd = -1i32
+        w.stdout_fd = -1i32
+        w.pid = -1i32
+        return
+    }
     enc_close_fd(mut w.stdin_fd)
     enc_close_fd(mut w.stdout_fd)
     if w.pid > 0i32 {
@@ -442,5 +466,4 @@ pub fn enc_stop_lock_watcher(mut w: EncLockWatcher) needs { std.os.Libc, std.sys
         let _ = try { std.sys.ProcSys.wait(w.pid, mut st, 0i32)? }
         w.pid = -1i32
     }
-    w.buf.clear()
 }

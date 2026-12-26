@@ -18,9 +18,19 @@ priv fn dui_rgb(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 priv fn dui_theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
 
 priv fn dui_palette(light: bool) -> DuiPalette {
+    dui_palette_for(light, false)
+}
+
+/// When `mica` is true (live Windows 11 DirectComposition window), the outer rail
+/// stays transparent so DWM Mica shows through, with translucent sidebar pills,
+/// while the content sheet (`list`, `detail`, `card`, `input`, `search`) remains
+/// fully opaque so DirectWrite ClearType 3x1 stays active.
+priv fn dui_palette_for(light: bool, mica: bool) -> DuiPalette {
     if light {
         return DuiPalette {
-            rail: dui_rgb(0xfafafa), rail_hover: dui_rgb(0xf0f0f2), rail_selection: dui_rgb(0xe5e5ea),
+            rail: if mica { ui.Color.clear() } else { dui_rgb(0xfafafa) },
+            rail_hover: if mica { ui.Color.from_rgb(0x000000, 0.04) } else { dui_rgb(0xf0f0f2) },
+            rail_selection: if mica { ui.Color.from_rgb(0x000000, 0.07) } else { dui_rgb(0xe5e5ea) },
             list: dui_rgb(0xffffff), detail: dui_rgb(0xffffff),
             card: dui_rgb(0xf9f9f9), tile: dui_rgb(0xf2f2f2),
             selected: dui_rgb(0xebebeb), hover: dui_rgb(0xf2f2f2),
@@ -37,7 +47,9 @@ priv fn dui_palette(light: bool) -> DuiPalette {
         }
     }
     DuiPalette {
-        rail: dui_rgb(0x0b0b0b), rail_hover: dui_rgb(0x19191b), rail_selection: dui_rgb(0x26262a),
+        rail: if mica { ui.Color.clear() } else { dui_rgb(0x0b0b0b) },
+        rail_hover: if mica { ui.Color.from_rgb(0x404040, 0.32) } else { dui_rgb(0x19191b) },
+        rail_selection: if mica { ui.Color.from_rgb(0x404040, 0.55) } else { dui_rgb(0x26262a) },
         list: dui_rgb(0x121212), detail: dui_rgb(0x191919),
         card: dui_rgb(0x1d1d1d), tile: dui_rgb(0x262626),
         selected: dui_rgb(0x292929), hover: dui_rgb(0x222222),

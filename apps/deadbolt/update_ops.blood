@@ -290,12 +290,14 @@ pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fai
         if target_path.byte(i) == 0u8 { fail .Usage }
         i += 1u64
     }
-    if target_path.byte(target_path.len() - 1u64) == 47u8 { fail .Usage }
+    if std.path.is_sep_in(std.path.host_flavor(), target_path.byte(target_path.len() - 1u64)) { fail .Usage }
     let base: str = hx_basename(target_path)
     if base.len() == 0u64 || base == "." || base == ".." { fail .Usage }
     let target_os = std.path.OsPath.from_str(target_path)
+    let had_target: bool = false
     if bt_stat_opt(target_os)? is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) { fail .Io }
+        had_target = true
     }
     let dir: str = hx_parent_dir(target_path)
     let sync_dir: str = if dir.len() == 0u64 { "." } else { dir.clone() }
@@ -315,7 +317,26 @@ pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fai
         }
     }
     try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
-    try { std.sys.Fs.rename_os(tmp_os, target_os)? } catch { err => fail bt_map_io(err) }
+    let ren_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.rename_os(tmp_os, target_os)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    if ren_res is .Err(err) {
+        if std.os.target() is .Windows && had_target && err.kind is std.sys.IoKind.Denied {
+            // Windows forbids overwriting a running executable in place, but allows renaming it aside.
+            let old_name: str = ".$base.$pid.$nonce.old"
+            let old_str: str = if dir.len() == 0u64 { old_name } else { hx_join_path(dir, old_name) }
+            let old_os = std.path.OsPath.from_str(old_str)
+            try { std.sys.Fs.rename_os(target_os, old_os)? } catch { e2 => fail bt_map_io(e2) }
+            try { std.sys.Fs.rename_os(tmp_os, target_os)? } catch { e3 => {
+                let _ = try { std.sys.Fs.rename_os(old_os, target_os)? }
+                fail bt_map_io(e3)
+            } }
+            bt_remove_quiet(old_os)
+        } else {
+            fail bt_map_io(err)
+        }
+    }
     try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
 }
 
@@ -358,7 +379,7 @@ pub fn up_run_to(
     let eff_ch: str = if channel.len() == 0u64 { "stable" } else { channel.clone() }
     if !up_valid_channel(eff_ch) { fail .Usage }
     let eff_base: str = if base_url.len() == 0u64 { UP_DEFAULT_BASE_URL } else { base_url.clone() }
-    let trimmed: str = hx_trim_dir(eff_base)
+    let trimmed: str = hx_trim_url_slash(eff_base)
     let manifest_url: str = "$trimmed/$eff_ch.json"
     let resp = hc_get(manifest_url, UP_MAX_MANIFEST_BYTES, UP_HTTP_TIMEOUT_MS)?
     if resp.status == 404u16 { fail .NotFound }

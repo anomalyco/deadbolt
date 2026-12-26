@@ -190,7 +190,7 @@ pub fn vr_load(reg_path: str) -> VrRegistry needs { std.sys.Fs } fails { CliErro
 }
 
 priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
-    if dir.len() == 0u64 || dir == "/" || dir == "." { return () }
+    if dir.len() == 0u64 || std.path.is_root_in(std.path.host_flavor(), dir) { return () }
     try {
         std.sys.Fs.create_dir_mode(dir, 448u32)?
     } catch {
@@ -315,6 +315,12 @@ pub fn vr_list(reg_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliErr
 pub fn vr_default_path() -> str needs { std.sys.Env } fails { CliError } {
     if std.sys.Env.var("DEADBOLT_REGISTRY") is Option.Some { value } && value.len() > 0u64 {
         return value.clone()
+    }
+    if std.os.target() is .Windows {
+        if std.sys.config_dir() is .Some(cfg) && cfg.len() > 0u64 {
+            return hx_join_path(cfg, "deadbolt/vaults.dbv")
+        }
+        fail .NotFound
     }
     if std.sys.Env.var("HOME") is Option.Some { value } && value.len() > 0u64 {
         return hx_join_path(value, ".config/deadbolt/vaults.dbv")

@@ -17,13 +17,23 @@ priv fn dui_vault_slug(name: str) -> str {
 }
 
 priv fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
-    if path.starts_with("/") { return dui_trim_slash(path) }
-    let .Some(home) = std.sys.Env.var("HOME") else { return "" }
-    if home.len() == 0 { return "" }
-    if path.starts_with("~/") { return deadbolt.hx_join_path(home, dui_slice_str(path, 2, path.len())) }
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return dui_trim_slash(path) }
+    let tilde: bool = path.starts_with("~/") || ((std.os.target() is .Windows) && path.starts_with("~\\"))
+    if tilde {
+        let .Some(home) = std.sys.home_dir() else { return "" }
+        if home.len() == 0 { return "" }
+        return deadbolt.hx_join_path(home, dui_slice_str(path, 2, path.len()))
+    }
     let slug = dui_vault_slug(name)
     if path.len() != 0 || slug.len() == 0 { return "" }
-    "$home/.local/share/deadbolt/vaults/$slug"
+    if std.os.target() is .Windows {
+        if std.sys.state_dir() is .Some(local) && local.len() > 0 {
+            return deadbolt.hx_join_path(local, "deadbolt/vaults/$slug")
+        }
+    }
+    let .Some(home) = std.sys.home_dir() else { return "" }
+    if home.len() == 0 { return "" }
+    deadbolt.hx_join_path(home, ".local/share/deadbolt/vaults/$slug")
 }
 
 priv fn dui_setup_ready(s: AppState) -> bool {
@@ -149,7 +159,7 @@ priv fn dui_show_recovery(mut s: AppState, move words: Vec<str>, move key: str) 
 priv fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.modal != .CreateVault || s.is_demo || !dui_confirm_password(mut s) { return }
     let dir = dui_setup_path(s.form.name.value, s.form.path.value)
-    if dir.len() == 0 || dir == "/" { s.modal_error = "Choose an absolute path for the new vault."; return }
+    if dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), dir) { s.modal_error = "Choose an absolute path for the new vault."; return }
     let result = try { deadbolt.la_create_vault(s.form.name.value, dir, s.form.password.field.value)? }
         catch { e => {
             s.modal_error = if e == .Exists { "That vault name or folder is already in use." }
@@ -167,7 +177,7 @@ priv fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sy
 priv fn dui_exec_recover(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.modal != .RecoverVault || s.is_demo || !dui_confirm_password(mut s) { return }
     let dir = dui_setup_path(s.form.name.value, s.form.path.value)
-    if dir.len() == 0 || dir == "/" { s.modal_error = "Choose the existing vault folder."; return }
+    if dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), dir) { s.modal_error = "Choose the existing vault folder."; return }
     let result = try {
         deadbolt.la_recover_vault(s.form.name.value, dir, s.form.code.field.value, s.form.password.field.value)?
     } catch { e => {
@@ -227,6 +237,7 @@ priv fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.En
     fresh.clear_clip = s.clear_clip
     fresh.clip_hash = s.clip_hash
     fresh.window_blurred = s.window_blurred
+    fresh.mica = s.mica
     if selected is .Err(e) { fresh.status_toast = "Couldn’t set default vault: ${deadbolt.la_err_text(e)}" }
     s = move fresh
 }

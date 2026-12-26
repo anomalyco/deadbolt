@@ -157,7 +157,9 @@ priv fn dui_empty_vault(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, inset: 
         let tips = v.open_col("tips", ui.Box { w: .Fill, h: .Hug, gap: 5.5 })
         dui_start_tip(p, mut v, "login", "Login", "Save a username and password.")
         dui_start_tip(p, mut v, "note", "Secure note", "Keep recovery codes or private text.")
-        dui_start_tip(p, mut v, "generate", "New password", "Press ⌘G while editing a login.")
+        let gen_hint = if std.os.target() is .Windows { "Press Ctrl+G while editing a login." }
+            else { "Press ⌘G while editing a login." }
+        dui_start_tip(p, mut v, "generate", "New password", gen_hint)
         v.end(move tips)
     }
     let actions = v.open_row("actions", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0 })

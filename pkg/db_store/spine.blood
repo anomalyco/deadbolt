@@ -75,19 +75,18 @@ priv fn sp_shard_prefix(b: u8) -> str {
 }
 
 priv fn sp_join_rel(root: str, rel: str) -> str {
-    let n = root.len()
-    if n == 0 {
+    if root.len() == 0 {
         return rel.clone()
     }
-    let end = n
-    while end > 0 && root.byte(end - 1) == '/' {
-        end -= 1
+    let flavor = std.path.host_flavor()
+    let trimmed = std.path.trim_dir_in(flavor, root)
+    if flavor is .Windows && (std.path.has_win_prefix(trimmed) || trimmed.contains("\\")) {
+        return std.path.join_in(.Windows, trimmed, rel.replace("/", "\\"))
     }
-    if end == 0 {
+    if trimmed == "/" {
         return "/$rel"
     }
-    let prefix: view str = root[0..end]
-    "$prefix/$rel"
+    "$trimmed/$rel"
 }
 
 /// Returns `<root>/wal/seg-<seg>.log` (plain base-10 `seg`, trailing `/` trimmed from `root`).

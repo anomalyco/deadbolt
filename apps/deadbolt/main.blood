@@ -607,10 +607,26 @@ priv fn mn_run_net(
     vault: str,
 ) needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } fails { CliError } {
     if cmd == "relay" { nr_cli(rest)? }
-    else if cmd == "node" { nn_cli(rest)? }
+    else if cmd == "node" {
+        if std.os.target() is .Windows && mn_has_flag(rest, "--udp-listen") {
+            if wa_flag_value(rest, "--data") is .Some(d) { wa_ensure_private_dir(d)? }
+        }
+        nn_cli(rest)?
+    }
     else if cmd == "listen" { ns_listen_cli(rest, vault)? }
     else if cmd == "sync" { ns_sync_cli(rest, vault)? }
-    else if cmd == "pair" { mn_parse_pair(rest, vault)? }
+    else if cmd == "pair" {
+        if std.os.target() is .Windows && rest.len() > 0u64 && rest[0u64] == "join" {
+            let has_code_env: bool = std.sys.Env.var_non_empty("DEADBOLT_PAIR_CODE") is .Some(_)
+            if mn_has_flag(rest, "--code") || mn_has_flag(rest, "--uri") || has_code_env {
+                let jv: str = wa_flag_value(rest, "--vault") ?? vault.clone()
+                if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(jv)))? is .None {
+                    wa_ensure_private_dir(jv)?
+                }
+            }
+        }
+        mn_parse_pair(rest, vault)?
+    }
     else if cmd == "ask" { ao_ask_cli(rest, vault)? }
     else if cmd == "approve" { ao_approve_cli(rest, vault)? }
     else if cmd == "health" { fo_health_cli(rest)? }
@@ -618,6 +634,35 @@ priv fn mn_run_net(
     else if cmd == "update" { fo_update_cli(rest)? }
     else if cmd == "ext" { eb_cli(vault, rest.view_of(), 0u64)? }
     else if cmd == "touchid" { la_touchid_cli(rest)? }
+    else if cmd == "init" {
+        let (v, pw_flag, _) = mn_parse_vault_pw_id(rest, vault, true, false)?
+        let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+        let prep: Result<(), CliError> = try {
+            if pw.len() == 0u64 { fail CliError.Usage }
+            if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(v)))? is .Some(_) {
+                fail CliError.Exists
+            }
+            wa_ensure_private_dir(v)?
+            .Ok(())
+        } catch { e => .Err(e) }
+        if prep is .Err(e) {
+            hx_wipe_vec(move pw)
+            fail e
+        }
+        vo_init(v, move pw)?
+    }
+    else if cmd == "export" { wa_export_cli_live(rest)? }
+    else if cmd == "vaults" {
+        let mutates: bool = rest.len() > 0u64 && (rest[0u64] == "add" || rest[0u64] == "use" || rest[0u64] == "remove")
+        if mutates { wa_ensure_default_registry_dir()? }
+        vr_cli(rest)?
+        if mutates {
+            let rp_res: Result<str, CliError> = try { .Ok(vr_default_path()?) } catch { e => .Err(e) }
+            if rp_res is .Ok(rp) && (std.sys.Fs.exists(rp) ?? false) {
+                wa_restrict_acl(rp, false)?
+            }
+        }
+    }
     else { mn_parse_revoke(rest, vault)? }
 }
 
@@ -636,17 +681,20 @@ priv fn mn_dispatch_live(
     }
     if scan_ok && idx < args.len() {
         let cmd: str = args[idx].clone()
-        let is_net: bool = cmd == "relay" || cmd == "node" || cmd == "listen" || cmd == "sync"
+        let is_win_acl: bool = (std.os.target() is .Windows)
+            && (cmd == "init" || cmd == "export" || cmd == "vaults")
+        let is_net: bool = is_win_acl || cmd == "relay" || cmd == "node" || cmd == "listen" || cmd == "sync"
             || cmd == "pair" || cmd == "revoke" || cmd == "ask" || cmd == "approve"
             || cmd == "health" || cmd == "send" || cmd == "update" || cmd == "ext" || cmd == "touchid"
         if is_net {
             let rest: Vec<str> = []
             for r in idx + 1u64..args.len() { rest.push(args[r].clone()) }
             let need_v: bool = cmd != "relay" && cmd != "node" && cmd != "health"
-                && cmd != "send" && cmd != "update" && cmd != "touchid" && !saw_vault && !mn_has_flag(rest, "--vault")
+                && cmd != "send" && cmd != "update" && cmd != "touchid" && cmd != "export" && cmd != "vaults"
+                && !saw_vault && !mn_has_flag(rest, "--vault")
             return try {
-                if (cmd == "send" || cmd == "update") && saw_vault { fail CliError.Usage }
-                let pass_rest: Vec<str> = if cmd == "health" || cmd == "touchid" { mn_with_vault(rest, vault, saw_vault) } else { move rest }
+                if (cmd == "send" || cmd == "update" || cmd == "vaults") && saw_vault { fail CliError.Usage }
+                let pass_rest: Vec<str> = if cmd == "health" || cmd == "touchid" || cmd == "export" { mn_with_vault(rest, vault, saw_vault) } else { move rest }
                 let use_v: str = if need_v { mn_default_vault()? } else { vault }
                 mn_run_net(cmd, pass_rest, use_v)?
                 0u8
