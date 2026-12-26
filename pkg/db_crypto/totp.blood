@@ -3,7 +3,7 @@
 /// Zero host capabilities, zero C FFI, zero unsafe.
 /// Reuses `std.crypto.sha1` and `std.crypto.hmac_sha256_into` and wipes all HMAC
 /// key pads, intermediate digests, and scratch buffers on exit.
-namespace db_crypto;
+namespace db_crypto
 
 priv const totp_MIN_SECRET_LEN: u64 = 10u64
 priv const totp_MAX_SECRET_LEN: u64 = 1024u64
@@ -36,12 +36,12 @@ pub enum TotpErr {
 /// Omits `Eq` and `Show` so secret bytes are never printed or compared non-constant-time.
 /// `std.Clone` is satisfied structurally by Blood for all non-linear fields.
 pub struct TotpSpec {
-    secret: Vec<u8>,
-    algo: TotpAlgo,
-    digits: u8,
-    period: u64,
-    label: str,
-    issuer: str,
+    pub secret: Vec<u8>,
+    pub algo: TotpAlgo,
+    pub digits: u8,
+    pub period: u64,
+    pub label: str,
+    pub issuer: str,
 }
 
 /// Decodes one RFC 4648 Base32 character into `0..32`, or `255` if invalid.

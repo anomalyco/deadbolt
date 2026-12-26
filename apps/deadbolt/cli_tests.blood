@@ -1,5 +1,5 @@
 /// Deterministic end-to-end tests for `apps/deadbolt` over `MemFs` (prefix `ct_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv layer ct_DetRandom: std.sys.Random {
     let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =

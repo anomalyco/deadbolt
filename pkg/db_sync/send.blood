@@ -1,7 +1,7 @@
 /// Zero-knowledge Deadbolt Send links and CMT-4 sealed envelopes (prefix `snd_`).
 /// The fragment key lives exclusively in the URL `#fragment` and is never sent to servers.
 /// Zero host capabilities, zero C FFI, zero unsafe.
-namespace db_sync;
+namespace db_sync
 
 /// Maximum unencrypted Send body length in bytes (1 MiB).
 pub const SND_MAX_BODY_BYTES: u64 = 1_048_576u64
@@ -34,22 +34,22 @@ pub enum SendErr {
 
 /// Metadata accompanying a Send payload prior to sealing.
 pub struct SendMeta {
-    id: [u8; 16],
-    max_views: u32,
-    expires_at: u64,
-    has_passphrase: bool,
-    name: str,
+    pub id: [u8; 16],
+    pub max_views: u32,
+    pub expires_at: u64,
+    pub has_passphrase: bool,
+    pub name: str,
 }
 
 /// Blinded Send envelope stored server-side and authenticated via CMT-4 AAD.
 pub struct SendEnvelope {
-    id: [u8; 16],
-    max_views: u32,
-    expires_at: u64,
-    has_passphrase: bool,
-    salt: [u8; 16],
-    nonce: [u8; 24],
-    ct: Vec<u8>,
+    pub id: [u8; 16],
+    pub max_views: u32,
+    pub expires_at: u64,
+    pub has_passphrase: bool,
+    pub salt: [u8; 16],
+    pub nonce: [u8; 24],
+    pub ct: Vec<u8>,
 }
 
 priv fn snd_hex_ch(nibble: u8) -> u8 {

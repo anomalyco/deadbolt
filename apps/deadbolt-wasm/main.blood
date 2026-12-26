@@ -1,5 +1,5 @@
 /// Exported WASM entrypoint for `deadbolt_wasm` (`caps: []`, zero `unsafe`).
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 pub fn main() -> i32 { 0i32 }
 

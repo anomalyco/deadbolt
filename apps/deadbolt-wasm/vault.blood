@@ -1,6 +1,6 @@
 /// Stateless CMT-4-encrypted 2SKD vault snapshot ops for `deadbolt_wasm` (prefix `dbw_`).
 /// All sensitive buffers are wiped via `defer db_crypto.wipe_bytes` / `zeroize()`.
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv const DBW_SNAP_VERSION: u8 = 2u8
 priv const DBW_SNAP_HDR_LEN: u64 = 121u64
@@ -11,35 +11,35 @@ pub const DBW_MAX_TAGS: u64 = 64u64
 priv const DBW_REC_WRAP_IKM_DOMAIN: str = "deadbolt.v1.wasm-rec-wrap-ikm"
 
 pub struct DbwItem {
-    id: [u8; 16],
-    template: str,
-    title: str,
-    username: str,
-    password: str,
-    url: str,
-    notes: str,
-    tags: Vec<str>,
+    pub id: [u8; 16],
+    pub template: str,
+    pub title: str,
+    pub username: str,
+    pub password: str,
+    pub url: str,
+    pub notes: str,
+    pub tags: Vec<str>,
     // Unix epoch milliseconds (supplied uniformly as `now_ms` by vault_add/edit/delete).
-    updated_at: u64,
-    deleted: bool,
-    deleted_at: u64,
+    pub updated_at: u64,
+    pub deleted: bool,
+    pub deleted_at: u64,
 }
 
 pub struct DbwSnap {
-    salt: [u8; 16],
-    kdf: db_crypto.Argon2Params,
-    nonce24: [u8; 24],
-    vault_id: db_vault.VaultId,
-    device_id: db_vault.DeviceId,
-    recovery_key_id: [u8; 16],
-    recovery_pk: [u8; 32],
-    dev_ed_seed: [u8; 32],
-    dev_kem_sk: [u8; 32],
-    dev_noise_sk: [u8; 32],
-    k_epoch: [u8; 32],
-    genesis_nonce: [u8; 32],
-    manifest_bytes: Vec<u8>,
-    items: Vec<DbwItem>,
+    pub salt: [u8; 16],
+    pub kdf: db_crypto.Argon2Params,
+    pub nonce24: [u8; 24],
+    pub vault_id: db_vault.VaultId,
+    pub device_id: db_vault.DeviceId,
+    pub recovery_key_id: [u8; 16],
+    pub recovery_pk: [u8; 32],
+    pub dev_ed_seed: [u8; 32],
+    pub dev_kem_sk: [u8; 32],
+    pub dev_noise_sk: [u8; 32],
+    pub k_epoch: [u8; 32],
+    pub genesis_nonce: [u8; 32],
+    pub manifest_bytes: Vec<u8>,
+    pub items: Vec<DbwItem>,
 }
 
 pub fn dbw_snap_max_ts(s: DbwSnap) -> u64 {
@@ -536,7 +536,7 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
     defer dbw_wipe_snap(mut snap)
     if db_crypto.ct_eq(snap.nonce24, nonce24) { fail .InvalidInput }
     if snap.items.len() >= DBW_MAX_ITEMS { fail .TooLarge }
-    if dbw_find_item(snap.items.view_of(), item_id) is .Some { .. } { fail .Duplicate }
+    if dbw_find_item(snap.items.view_of(), item_id) is .Some { fail .Duplicate }
     snap.items.push(DbwItem {
         id: item_id, template: template, title: title, username: username,
         password: password_val, url: url, notes: notes, tags: tags, updated_at: updated_at,
@@ -588,7 +588,7 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     let new_tpl = dbw_opt_str(req, "template")?
     let new_tags = dbw_opt_str_arr(req, "tags")?
     // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
-    let has_updated: bool = dbw_get_opt(req, "now_ms") is .Some { .. }
+    let has_updated: bool = dbw_get_opt(req, "now_ms") is .Some
     let new_updated: u64 = dbw_opt_u64(req, "now_ms", 0u64)?
     if new_title is .Some { value: t } && dbw_trim(t).len() == 0u64 { fail .InvalidInput }
     if new_tags is .Some { value: ts } && ts.len() > DBW_MAX_TAGS { fail .TooLarge }
@@ -619,7 +619,7 @@ pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
     // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
-    let has_now: bool = dbw_get_opt(req, "now_ms") is .Some { .. }
+    let has_now: bool = dbw_get_opt(req, "now_ms") is .Some
     let now_ms: u64 = if has_now { dbw_req_u64(req, "now_ms")? } else { 0u64 }
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)

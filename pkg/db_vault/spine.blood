@@ -1,6 +1,6 @@
 /// Locked Wave 2a spine for `db_vault`: errors, constants, 32-byte v1 identifiers, and causal dots.
 /// See `INTERFACE.md` §3 and `docs/ARCHITECTURE.md` (D1, D2, D3).
-namespace db_vault;
+namespace db_vault
 
 /// Clean-sheet Deadbolt wire protocol version (pinned to 1).
 pub const VAULT_VERSION: u8 = 1u8
@@ -31,7 +31,7 @@ pub enum VaultError {
 /// 32-byte vault identifier: `kdf("vault-id", recovery_pk || genesis_nonce[32])`.
 @derive(Copy)
 pub struct VaultId {
-    bytes: [u8; 32],
+    pub bytes: [u8; 32],
 }
 
 impl std.Eq for VaultId {
@@ -44,7 +44,7 @@ impl std.Eq for VaultId {
 /// Also serves as the CRDT actor identifier (no separate `ActorId` alias).
 @derive(Copy)
 pub struct DeviceId {
-    bytes: [u8; 32],
+    pub bytes: [u8; 32],
 }
 
 impl std.Eq for DeviceId {
@@ -56,7 +56,7 @@ impl std.Eq for DeviceId {
 /// 32-byte epoch identifier: `kdf("epoch", canonical(header))`.
 @derive(Copy)
 pub struct EpochId {
-    bytes: [u8; 32],
+    pub bytes: [u8; 32],
 }
 
 impl std.Eq for EpochId {
@@ -68,7 +68,7 @@ impl std.Eq for EpochId {
 /// 32-byte ciphertext-addressed blob digest: `BLAKE3(ct)`.
 @derive(Copy)
 pub struct BlobHash {
-    bytes: [u8; 32],
+    pub bytes: [u8; 32],
 }
 
 impl std.Eq for BlobHash {
@@ -80,6 +80,6 @@ impl std.Eq for BlobHash {
 /// Causal event dot: authoring device and strictly positive monotonic counter (`>= 1`).
 @derive(Copy, Eq)
 pub struct Dot {
-    device: DeviceId,
-    counter: u64,
+    pub device: DeviceId,
+    pub counter: u64,
 }

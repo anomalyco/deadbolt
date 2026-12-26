@@ -1,5 +1,5 @@
 /// Test both the host's field routes and the vault's serialized item kinds.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 test "duit_picker_hosts_all_types_and_routes_secret_edits_by_index" {
     provide { ui.WindowHost } {

@@ -1,5 +1,5 @@
 /// Tests for `db_sync` remote approval (`approval.blood`, prefix `ap_`).
-namespace db_sync;
+namespace db_sync
 
 priv fn ap_t_a16(v: u8) -> [u8; 16] {
     let out: [u8; 16] = [0u8; 16]

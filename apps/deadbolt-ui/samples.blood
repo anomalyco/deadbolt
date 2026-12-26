@@ -1,6 +1,6 @@
 /// Synthetic values only. The live clock and copy routes are the same as
 /// for a real vault; the two authenticators use the RFC 6238 SHA-1 example.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn dui_sample(title: str, user: str, url: str) -> ItemRow {
     let row = ItemRow {
@@ -40,7 +40,7 @@ priv fn dui_sample_detail(row: ItemRow) -> ItemDetailView {
     }
 }
 
-pub fn dui_demo_state() -> AppState {
+priv fn dui_demo_state() -> AppState {
     let items: Vec<ItemRow> = [
         dui_sample("Cloudflare", "sam@example.com", "https://cloudflare.com"),
         dui_sample("github.com", "sam", "https://github.com"),

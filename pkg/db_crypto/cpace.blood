@@ -1,7 +1,7 @@
 /// CPace balanced PAKE over Ristretto255 + SHA-512 (`draft-irtf-cfrg-cpace`, IR mode)
 /// (Wave 2a hole `cpace`, prefix `cp_`).
 /// Used by D6 spoken/typed-code pairing; see `INTERFACE.md` §2.17.
-namespace db_crypto;
+namespace db_crypto
 
 /// `draft-irtf-cfrg-cpace` domain separation identifier for `CPaceRistretto255`.
 pub const CPACE_DSI: str = "CPaceRistretto255"
@@ -25,8 +25,8 @@ pub const CPACE_CONFIRM_LEN: u64 = 32
 /// Mutual explicit key confirmation tags derived from a CPace `ISK` and public messages.
 /// Non-`Copy` so confirmation tags cannot be duplicated silently by value copy.
 pub struct CpaceConfirm {
-    kc_i: [u8; 32],
-    kc_r: [u8; 32],
+    pub kc_i: [u8; 32],
+    pub kc_r: [u8; 32],
 }
 
 /// Party role in Initiator-Responder (IR) CPace mode.

@@ -1,5 +1,5 @@
 /// Unit tests for password health analysis and HIBP helpers (`health.blood`, prefix `hl_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn hl_t_item(
     id: str,

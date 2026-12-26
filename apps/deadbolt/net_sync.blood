@@ -1,6 +1,6 @@
 /// Member-to-member UDP listener (`deadbolt listen`) and direct / blind-node sync
 /// client (`deadbolt sync`) (prefix `ns_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const NS_INFLIGHT_MAX: u64 = 2u64
 priv const NS_INFLIGHT_MAX_BYTES: u64 = 4 * 1024 * 1024u64

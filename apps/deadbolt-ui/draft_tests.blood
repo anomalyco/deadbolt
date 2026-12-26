@@ -1,6 +1,6 @@
 /// The inline editor, underlying selection and clipboard must stay separate
 /// even when the window delivers several actions before the next paint.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 test "duit_inline_real_title_change_preserves_notes_password_and_authenticator" {
     provide {

@@ -1,5 +1,5 @@
 /// Tests for `db_sync` pairing (`pairing.blood`, prefix `pr_`).
-namespace db_sync;
+namespace db_sync
 
 priv fn pr_t_a32(v: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]

@@ -1,6 +1,6 @@
 /// RFC 7693 BLAKE2b (Wave 1a hole `blake2b`, prefix `b2b_`).
 /// See `INTERFACE.md` §2.4.
-namespace db_crypto;
+namespace db_crypto
 
 /// Opaque streaming BLAKE2b state (matches `std.crypto.Sha256`; always pass by `mut`
 /// so updates, `blake2b_finish`, and `blake2b_wipe` operate directly on the caller's slot).

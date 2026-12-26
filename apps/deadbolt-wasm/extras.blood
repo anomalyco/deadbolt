@@ -1,6 +1,6 @@
 /// Vault health, CSV/1PUX import, Deadbolt Send, and WebAuthn ES256 passkey ops
 /// for `deadbolt_wasm` (`caps: []`, prefix `dbw_`). Secrets are wiped via `defer`.
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv const DBW_EX_U32_MAX: u64 = 0xffff_ffffu64
 

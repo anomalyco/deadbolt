@@ -1,7 +1,7 @@
 /// Opt-in, self-hostable Blind Node (`deadbolt node`, prefix `nn_`).
 /// Holds zero vault keys, is not a member, serves opaque ciphertext blobs via
 /// `Noise_IKpsk2` (`psk = [0; 32]`) and `db_sync.BlindNodeState`.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NN_MIB: u64 = 1024 * 1024u64
 priv const NN_DEFAULT_MAX_ROUTES: u64 = 256u64

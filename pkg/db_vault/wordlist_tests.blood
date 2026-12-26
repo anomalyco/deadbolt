@@ -1,5 +1,5 @@
 /// Tests for the canonical 1,024-word unique-4-char-prefix recovery wordlist (prefix `rec_`).
-namespace db_vault;
+namespace db_vault
 
 test "rec_wordlist_size_chars_and_unique_4_prefix" {
     let seen_p4: Vec<u32> = Vec.with_capacity<u32>(1024u64)

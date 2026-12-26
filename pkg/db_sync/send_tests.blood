@@ -1,6 +1,6 @@
 /// Tests for Deadbolt Send links and CMT-4 envelopes (`send.blood`, prefix `snd_`)
 /// and strict `db_crypto.base64url_{encode,decode}` (`p256.blood`).
-namespace db_sync;
+namespace db_sync
 
 priv fn snd_t_id(v: u8) -> [u8; 16] {
     let out: [u8; 16] = [0u8; 16]

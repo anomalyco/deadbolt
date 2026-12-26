@@ -1,6 +1,6 @@
 /// Native CoreText + Retina offscreen contract. All submitted text and all
 /// hit targets are audited, including the content behind a modal.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn duit_inside(r: ui.Rect, outer: ui.Rect) -> bool {
     r.x >= outer.x - 0.5 && r.y >= outer.y - 0.5

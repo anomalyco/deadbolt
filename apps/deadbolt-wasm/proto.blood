@@ -1,7 +1,7 @@
 /// Stateless live protocol ops for `deadbolt_wasm`: CPace PAKE, HPKE approval,
 /// 5-word pair-code parsing, and CMT-4 relay frame sealing (`caps: []`, prefix `dbw_`).
 /// All ephemeral secret buffers are zeroized before return.
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv const DBW_STATE_RAW: u8 = 0u8
 priv const DBW_STATE_SEALED: u8 = 1u8

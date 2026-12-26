@@ -1,5 +1,5 @@
 /// Tests for STREAM online AEAD (prefix `stm_`). See `INTERFACE.md` §2.10.
-namespace db_crypto;
+namespace db_crypto
 
 priv fn stm_test_key() -> [u8; 32] {
     let out: [u8; 32] = [0; 32]

@@ -1,6 +1,6 @@
 /// Release manifest parsing, SHA-256 + Ed25519 artifact verification, and
 /// atomic self-update installation (Wave 10D, prefix `up_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Current CLI release version reported during update checks.
 pub const UP_CURRENT_VERSION: str = "0.1.0-alpha"
@@ -20,12 +20,12 @@ priv const UP_SIG_DOMAIN: str = "deadbolt.v1.update:"
 /// Validated release manifest describing one update artifact.
 @derive(Eq)
 pub struct UpManifest {
-    version: str,
-    channel: str,
-    url: str,
-    sha256_hex: str,
-    size: u64,
-    sig_hex: str,
+    pub version: str,
+    pub channel: str,
+    pub url: str,
+    pub sha256_hex: str,
+    pub size: u64,
+    pub sig_hex: str,
 }
 
 priv fn up_is_token_byte(b: u8) -> bool {

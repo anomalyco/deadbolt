@@ -1,6 +1,6 @@
 /// Real UI events for the picker, appearance and transfers. Vault tests drive
 /// the same deferred I/O boundary as the desktop loop, with isolated storage.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 test "duit_appearance_switch_recolors_mounted_and_locked_windows" {
     provide { ui.WindowHost } {

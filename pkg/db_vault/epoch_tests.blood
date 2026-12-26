@@ -1,5 +1,5 @@
 /// Wave 2a tests for D3 signed EpochManifest and HPKE Base wrapping (prefix `ep_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn ep_fill32(seed: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]

@@ -1,6 +1,6 @@
 /// Shared UDP envelope framing, socket helpers, timers, and sorted hash utilities
 /// (prefix `nc_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const NC_TAG_STUN_REQ: u8 = 0x00u8
 pub const NC_TAG_NOISE_MSG0: u8 = 0x10u8
@@ -172,7 +172,7 @@ pub fn nc_try_recv(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<db_mesh.End
     match try { std.sys.Net.recv_from(fd, mut rx, NC_MAX_UDP_RX)? } {
         Result.Ok { value: info } => match info.addr {
             .V4 { ip, port } => Option.Some { value: db_mesh.Endpoint { ip: ip.bits(), port } },
-            .V6 { .. } => Option.None,
+            .V6 => Option.None,
         },
         Result.Err { .. } => Option.None,
     }

@@ -1,5 +1,5 @@
 /// macOS Touch ID / Secure Enclave helper IPC and sleep/screen-lock watcher (prefix `enc_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const ENC_BLOB_FILE: str = "touchid.blob"
 priv const ENC_MAX_BLOB_BYTES: u64 = 16_384u64
@@ -10,21 +10,21 @@ priv const ENC_SIGTERM: i32 = 15i32
 
 /// Availability snapshot returned by the `deadbolt-enclave` helper.
 pub struct EncStatus {
-    helper_found: bool,
-    biometry: bool,
-    secure_enclave: bool,
-    kind: str,
-    error: str,
+    pub helper_found: bool,
+    pub biometry: bool,
+    pub secure_enclave: bool,
+    pub kind: str,
+    pub error: str,
 }
 
 /// Live `deadbolt-enclave` process watching macOS sleep and screen-lock events.
 /// Keeping `stdin_fd` open keeps the helper alive; call `enc_stop_lock_watcher` on shutdown.
 pub struct EncLockWatcher {
-    pid: i32,
-    stdin_fd: i32,
-    stdout_fd: i32,
-    buf: Vec<u8>,
-    alive: bool,
+    pub pid: i32,
+    pub stdin_fd: i32,
+    pub stdout_fd: i32,
+    pub buf: Vec<u8>,
+    pub alive: bool,
 }
 
 priv fn enc_is_file(path: str) -> bool needs { std.sys.Fs } {

@@ -1,6 +1,6 @@
 /// Shared CLI error type, hex/integer codecs, path/text helpers, entropy, and
 /// credential input readers (prefix `hx_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const HX_PASSWORD_MAX_BYTES: u64 = 4096u64
 

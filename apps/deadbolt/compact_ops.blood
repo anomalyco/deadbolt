@@ -1,5 +1,5 @@
 /// WAL-to-checkpoint-pack compaction (`compact`, prefix `cm_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const CM_MAX_ORPHAN_PROBES: u64 = 64u64
 

@@ -1,5 +1,5 @@
 /// FIPS 202 SHA-3 / SHAKE tests (Wave 2a `sha3`, prefix `s3_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn s3_nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }

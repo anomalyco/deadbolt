@@ -1,7 +1,7 @@
 /// Unified sync key derivations, Ed25519 write/pin signing helpers, and strict binary
 /// wire codec (Wave 3a + 3a.5, prefix `sw_`).
 /// See `INTERFACE.md` §5.3 and `docs/ARCHITECTURE.md` (D5).
-namespace db_sync;
+namespace db_sync
 
 pub const SYNC_ROUTE_DOMAIN: str = "deadbolt.v1.sync-route"
 pub const SYNC_WRITE_DOMAIN: str = "deadbolt.v1.sync-write-ed25519"

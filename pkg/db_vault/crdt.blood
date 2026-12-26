@@ -1,13 +1,13 @@
 /// Causal CRDT primitives: Dotted Version Vector (DVV + dot cloud), per-field MVR,
 /// and add-wins OR-Set for tags (Wave 1b hole `crdt`, prefix `crdt_`).
 /// See `INTERFACE.md` §3.3 and `docs/ARCHITECTURE.md` (P5, D2).
-namespace db_vault;
+namespace db_vault
 
 /// Contiguous observed counter entry in a `Dvv` (`1..=counter` are all observed; `counter >= 1`).
 @derive(Copy, Eq)
 pub struct DvvEntry {
-    device: DeviceId,
-    counter: u64,
+    pub device: DeviceId,
+    pub counter: u64,
 }
 
 /// Compact causal context (DotContext): contiguous version-vector prefix plus any out-of-order
@@ -16,34 +16,34 @@ pub struct DvvEntry {
 /// `cloud` strictly sorted by `(device.bytes, counter)` with no dot `<= entries[device]`
 /// and no dot immediately contiguous with `entries[device]` (always compacted on mutation/merge).
 pub struct Dvv {
-    entries: Vec<DvvEntry>,
-    cloud: Vec<Dot>,
+    pub entries: Vec<DvvEntry>,
+    pub cloud: Vec<Dot>,
 }
 
 /// One concurrent sibling value in a Multi-Value Register.
 pub struct MvrEntry {
-    dot: Dot,
-    value: Vec<u8>,
+    pub dot: Dot,
+    pub value: Vec<u8>,
 }
 
 /// Per-field Multi-Value Register backed by a causal `Dvv` context.
 /// `entries` holds all undominated concurrent siblings, sorted canonically by `(dot.device.bytes, dot.counter)`.
 pub struct Mvr {
-    entries: Vec<MvrEntry>,
-    ctx: Dvv,
+    pub entries: Vec<MvrEntry>,
+    pub ctx: Dvv,
 }
 
 /// One active `(dot, tag)` witness in an add-wins Observed-Remove Set.
 pub struct OrSetEntry {
-    dot: Dot,
-    tag: str,
+    pub dot: Dot,
+    pub tag: str,
 }
 
 /// Add-wins Observed-Remove Set for item tags, backed by a causal `Dvv` context.
 /// `entries` is sorted canonically by `(tag, dot.device.bytes, dot.counter)`.
 pub struct OrSet {
-    entries: Vec<OrSetEntry>,
-    ctx: Dvv,
+    pub entries: Vec<OrSetEntry>,
+    pub ctx: Dvv,
 }
 
 priv fn crdt_cmp_device(a: DeviceId, b: DeviceId) -> i32 {

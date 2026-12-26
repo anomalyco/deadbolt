@@ -1,6 +1,6 @@
 /// Pipelined AIMD chunk sender and idempotent BLAKE3-verified chunk receiver for a single
 /// `BlobHash` (Wave 3b-1, prefix `cw_`).
-namespace db_mesh;
+namespace db_mesh
 
 /// Initial congestion window in chunks.
 pub const CW_INIT_CWND: u64 = 4u64
@@ -18,26 +18,26 @@ pub const CW_MAX_RTO_MS: u64 = 8000u64
 /// One chunk currently in flight awaiting acknowledgment.
 @derive(Copy, Eq)
 pub struct InflightChunk {
-    idx: u64,
-    sent_ms: u64,
+    pub idx: u64,
+    pub sent_ms: u64,
 }
 
 /// AIMD sliding-window sender for one blob partitioned into fixed-size `chunk_size` slices.
 pub struct ChunkSender {
-    hash: db_vault.BlobHash,
-    total_len: u64,
-    chunk_size: u64,
-    num_chunks: u64,
-    acked: Vec<bool>,
-    acked_count: u64,
-    next_fresh: u64,
-    retry: Vec<u64>,
-    inflight: Vec<InflightChunk>,
-    cwnd: u64,
-    ssthresh: u64,
-    rto_ms: u64,
-    last_loss_ms: Option<u64>,
-    acked_in_window: u64,
+    pub hash: db_vault.BlobHash,
+    pub total_len: u64,
+    pub chunk_size: u64,
+    pub num_chunks: u64,
+    pub acked: Vec<bool>,
+    pub acked_count: u64,
+    pub next_fresh: u64,
+    pub retry: Vec<u64>,
+    pub inflight: Vec<InflightChunk>,
+    pub cwnd: u64,
+    pub ssthresh: u64,
+    pub rto_ms: u64,
+    pub last_loss_ms: Option<u64>,
+    pub acked_in_window: u64,
 }
 
 priv fn cw_validate_and_count(total_len: u64, chunk_size: u64) -> u64 fails { MeshError } {
@@ -213,13 +213,13 @@ pub fn cws_is_done(s: ChunkSender) -> bool {
 /// MUST only construct `ChunkReceiver` for a `BlobHash` that this client explicitly chose
 /// to `FETCH`, never from an unsolicited push header.
 pub struct ChunkReceiver {
-    hash: db_vault.BlobHash,
-    total_len: u64,
-    chunk_size: u64,
-    num_chunks: u64,
-    received: Vec<bool>,
-    received_count: u64,
-    buf: Vec<u8>,
+    pub hash: db_vault.BlobHash,
+    pub total_len: u64,
+    pub chunk_size: u64,
+    pub num_chunks: u64,
+    pub received: Vec<bool>,
+    pub received_count: u64,
+    pub buf: Vec<u8>,
 }
 
 /// Creates a new `ChunkReceiver` for a requested blob of `total_len` bytes.

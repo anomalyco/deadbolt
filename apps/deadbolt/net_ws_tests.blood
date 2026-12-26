@@ -1,5 +1,5 @@
 /// Loopback TCP WebSocket adapter tests (prefix `nws_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn nws_t_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Clock, std.sys.Net } fails { CliError } {
     let deadline: u64 = nws_deadline_ns(5000u64)

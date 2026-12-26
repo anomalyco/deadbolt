@@ -1,7 +1,7 @@
 /// D3 signed `EpochManifest` hash-DAG and single-use prekey HPKE Base wrapping
 /// (Wave 2a hole `epoch`, prefix `ep_`).
 /// See `INTERFACE.md` §3.5 and `docs/ARCHITECTURE.md` D3.
-namespace db_vault;
+namespace db_vault
 
 /// BLAKE3 derive-key context for `VaultId` derivation from recovery key and genesis nonce.
 pub const VAULT_ID_DOMAIN: str = "deadbolt.v1.vault-id"
@@ -31,12 +31,12 @@ pub enum MemberRole {
 
 /// Member device entry inside an `EpochManifest`.
 pub struct DeviceRecord {
-    device_id: DeviceId,
-    role: MemberRole,
-    ed_pk: [u8; 32],
-    kem_lr_pk: [u8; 32],
-    noise_pk: [u8; 32],
-    active: bool,
+    pub device_id: DeviceId,
+    pub role: MemberRole,
+    pub ed_pk: [u8; 32],
+    pub kem_lr_pk: [u8; 32],
+    pub noise_pk: [u8; 32],
+    pub active: bool,
 }
 
 impl std.Eq for DeviceRecord {
@@ -52,25 +52,25 @@ impl std.Eq for DeviceRecord {
 
 /// One recipient's HPKE Base wrapped epoch key `K_e`.
 pub struct WrappedEpochKey {
-    device_id: DeviceId,
-    prekey_id: u64,
-    kem_id: u8,
-    enc: Vec<u8>,
-    ct: Vec<u8>,
+    pub device_id: DeviceId,
+    pub prekey_id: u64,
+    pub kem_id: u8,
+    pub enc: Vec<u8>,
+    pub ct: Vec<u8>,
 }
 
 /// Signed `EpochManifest` node in the D3 membership/key-rotation hash-DAG.
 pub struct EpochManifest {
-    version: u8,
-    vault_id: VaultId,
-    genesis_nonce: [u8; 32],
-    seq: u64,
-    parents: Vec<EpochId>,
-    members: Vec<DeviceRecord>,
-    key_cmt: [u8; 32],
-    wrapped_keys: Vec<WrappedEpochKey>,
-    signer: DeviceId,
-    sig: [u8; 64],
+    pub version: u8,
+    pub vault_id: VaultId,
+    pub genesis_nonce: [u8; 32],
+    pub seq: u64,
+    pub parents: Vec<EpochId>,
+    pub members: Vec<DeviceRecord>,
+    pub key_cmt: [u8; 32],
+    pub wrapped_keys: Vec<WrappedEpochKey>,
+    pub signer: DeviceId,
+    pub sig: [u8; 64],
 }
 
 priv fn ep_role_tag(role: MemberRole) -> u8 {

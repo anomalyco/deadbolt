@@ -2,7 +2,7 @@
 /// Always uses the streaming API paired with `defer std.hash.Blake3.volatile_zero`
 /// so keyed/KDF internal states (`block`, `key`, `cv`, 54-slot `stack`, counters)
 /// are scrubbed on return instead of relying on one-shot helpers.
-namespace db_crypto;
+namespace db_crypto
 
 /// Default 32-byte BLAKE3 digest.
 pub fn blake3_hash(data: [u8]) -> [u8; 32] fails { CryptoError } {

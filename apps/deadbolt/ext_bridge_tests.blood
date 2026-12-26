@@ -1,5 +1,5 @@
 /// Unit and vault integration tests for `ext_bridge.blood` (prefix `eb_t_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn eb_t_rec(id_b: u8, ts: u64, title: str, pw: str, tags: Vec<str>) -> EbRecord {
     EbRecord {

@@ -1,33 +1,33 @@
 /// Headless, data-returning local vault API wrapping existing `deadbolt` CLI
 /// helpers with zero stdout/stderr output (prefix `la_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Unlocked vault session holding verified epoch state and zeroizable keys.
 pub struct LaSession {
-    vault_dir: str, unlocked: UnlockedVault, bootstrap_key: std.bytes.Bytes,
+    pub vault_dir: str, pub unlocked: UnlockedVault, pub bootstrap_key: std.bytes.Bytes,
 }
 
 /// Non-secret item overview row (never contains decrypted passwords or secrets).
 pub struct LaOverview {
-    id_hex: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
-    favorite: bool = false, tags: Vec<str> = [],
+    pub id_hex: str, pub title: str, pub username: str, pub url: str, pub template: str, pub has_conflict: bool, pub seq: u64,
+    pub favorite: bool = false, pub tags: Vec<str> = [],
 }
 
 /// One decrypted item field with sensitivity flag.
-pub struct LaField { name: str, value: str, is_secret: bool }
+pub struct LaField { pub name: str, pub value: str, pub is_secret: bool }
 
 /// Decrypted item detail returned by `la_get_item`.
 pub struct LaDetail {
-    id_hex: str, title: str, template: str, fields: Vec<LaField>, notes: str, has_conflict: bool,
+    pub id_hex: str, pub title: str, pub template: str, pub fields: Vec<LaField>, pub notes: str, pub has_conflict: bool,
 }
 
 /// Member device entry from the verified `EpochManifest`.
 pub struct LaDevice {
-    id_short: str, id_hex: str, name: str, role: str, active: bool, is_current: bool,
+    pub id_short: str, pub id_hex: str, pub name: str, pub role: str, pub active: bool, pub is_current: bool,
 }
 
 /// Named vault entry from the local multi-vault registry.
-pub struct LaVaultEntry { name: str, path: str, is_active: bool }
+pub struct LaVaultEntry { pub name: str, pub path: str, pub is_active: bool }
 
 // --- internal helpers ---
 

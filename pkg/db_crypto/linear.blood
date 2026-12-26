@@ -1,6 +1,6 @@
 /// Linear secret key and single-use nonce handles (Wave 1b hole `linear`, prefix `lin_`).
 /// See `INTERFACE.md` §2.8 and `docs/ARCHITECTURE.md` (P3, P15).
-namespace db_crypto;
+namespace db_crypto
 
 /// 32-byte linear secret key wrapping `std.crypto.Secret<[u8; 32]>`.
 /// Must be explicitly consumed via `SecretKey.wipe`. Cannot be copied or printed in clear.

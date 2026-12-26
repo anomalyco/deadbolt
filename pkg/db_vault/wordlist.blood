@@ -2,7 +2,7 @@
 /// `RS(24, 20)` over `GF(2^10)` (even-indexed BIP-39 English entries, indices
 /// `0..=1023`, prefix `rec_`, pure `caps: []`, zero `ffi:`, zero `unsafe`).
 /// See `INTERFACE.md` §3.4.
-namespace db_vault;
+namespace db_vault
 
 /// Number of words in the canonical recovery wordlist (10 bits/word).
 pub const REC_WORD_COUNT: u64 = 1024u64

@@ -1,6 +1,6 @@
 /// Tests for WebAuthn/FIDO2 ES256 passkey core (`passkey.blood`, prefix `pk_`)
 /// and `db_crypto` P-256 / SHA-256 wrapper (`p256.blood`).
-namespace db_vault;
+namespace db_vault
 
 priv fn pk_t_rand64(seed_byte: u8) -> [u8; 64] {
     let out: [u8; 64] = [0u8; 64]

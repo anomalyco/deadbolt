@@ -3,7 +3,7 @@
 /// Zero disk storage, bounded concurrent clients/routes/peers/queues, exact 60 tok/s
 /// token-bucket rate limiting (including WS Ping frames), peer-ID hijack rejection,
 /// authenticated `src_id` rewriting on `RelayFwd`, and `THROTTLE` + Close 4029.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NRW_MAX_CLIENTS: u64 = 32u64
 priv const NRW_MAX_ROUTES: u64 = 32u64

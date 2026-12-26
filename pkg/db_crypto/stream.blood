@@ -1,7 +1,7 @@
 /// STREAM online AEAD over RFC 8439 ChaCha20-Poly1305 (Hoang et al., 2015)
 /// (Wave 1b hole `stream`, prefix `stm_`).
 /// Matches `docs/ARCHITECTURE.md` D1 exactly; see `INTERFACE.md` §2.10.
-namespace db_crypto;
+namespace db_crypto
 
 /// BLAKE3 derive-key context for STREAM key and header commitment derivation.
 pub const STREAM_DOMAIN: str = "deadbolt.v1.stream"
@@ -21,8 +21,8 @@ pub const STREAM_MAX_INDEX: u64 = 0xffff_ffff_ffff_fffe
 /// Derived STREAM session key and 56-byte wire header (`N[24] || P_hdr[32]`).
 /// Callers must wipe `stream_key` via `wipe_bytes` once finished.
 pub struct StreamInit {
-    stream_key: [u8; 32],
-    header: [u8; 56],
+    pub stream_key: [u8; 32],
+    pub header: [u8; 56],
 }
 
 /// Builds the 12-byte RFC 8439 chunk nonce `u64le(index) || 0[3] || is_final`.

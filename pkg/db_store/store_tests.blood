@@ -1,5 +1,5 @@
 /// Tests for the local store over `std.sys.Fs` (prefix `str_`).
-namespace db_store;
+namespace db_store
 
 priv fn str_test_pack(gen: u64) -> PackFile {
     PackFile {
@@ -46,7 +46,7 @@ priv struct str_ProbeState {
     symlink_path: str,
 }
 
-shareable service str_RecProbe {
+priv shareable service str_RecProbe {
     fn reset();
     fn record(ev: str);
     fn index_of(ev: str) -> i64;

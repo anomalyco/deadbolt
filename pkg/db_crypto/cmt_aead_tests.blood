@@ -1,5 +1,5 @@
 /// Behavioral and negative tests for CMT-4 AEAD (prefix `cmt_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn cmt_key(seed: u8) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]

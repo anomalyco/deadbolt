@@ -1,6 +1,6 @@
 /// Wave 11 local vault API extensions: trash, export/backup, vault creation,
 /// and full custom-field item add/edit (prefix `la_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const LA_SECRET_PREFIX: str = "secret:"
 
@@ -573,17 +573,17 @@ pub fn la_recover_vault(
 
 /// One conflicted MVR field (or item notes when `is_notes` is `true`) with its competing values.
 pub struct LaConflict {
-    field: str,
-    raw_name: str,
-    is_notes: bool,
-    values: Vec<str>,
-    is_secret: bool,
+    pub field: str,
+    pub raw_name: str,
+    pub is_notes: bool,
+    pub values: Vec<str>,
+    pub is_secret: bool,
 }
 
 /// Snapshot of an item's concurrent MVR conflicts paired with the head sequence it was read from.
 pub struct LaConflictSet {
-    seq: u64,
-    conflicts: Vec<LaConflict>,
+    pub seq: u64,
+    pub conflicts: Vec<LaConflict>,
 }
 
 /// Returns the head sequence and all fields (and item notes) holding more than one MVR value.

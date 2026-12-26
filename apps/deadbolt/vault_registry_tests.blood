@@ -1,5 +1,5 @@
 /// Unit tests for the local multi-vault registry (prefix `vr_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn vr_contains(hay: str, needle: str) -> bool {
     if needle.len() == 0u64 { return true }

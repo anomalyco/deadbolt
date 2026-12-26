@@ -1,6 +1,6 @@
 /// XChaCha20-Poly1305 per draft-irtf-cfrg-xchacha (Wave 1a hole `xchacha20`, prefix `xcc_`).
 /// See `INTERFACE.md` §2.6.
-namespace db_crypto;
+namespace db_crypto
 
 priv const xcc_SIGMA0: u32 = 0x61707865
 priv const xcc_SIGMA1: u32 = 0x3320646e

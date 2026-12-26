@@ -1,6 +1,6 @@
 /// Headless CPU UI verification tests for `deadbolt_ui` (prefix `duit_`).
 /// Uses `ui.Window.headless(.Dark)` + `ui.OutlineText {}` — never opens a window.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv const DUIT_W: f32 = 1080.0
 priv const DUIT_H: f32 = 720.0

@@ -1,9 +1,9 @@
 /// Minimal pure-Blood HTTP/1.1 client over TCP and `pkg/tls` TLS 1.3, reusing
 /// `NwsConn` transport helpers from `net_ws.blood` (Wave 10D, prefix `hc_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Decoded HTTP/1.1 response status, optional `ETag`, and bounded body.
-pub struct HcResponse { status: u16, etag: str, body: Vec<u8> }
+pub struct HcResponse { pub status: u16, pub etag: str, pub body: Vec<u8> }
 
 priv const HC_MAX_URL_LEN: u64 = 4096u64
 priv const HC_MAX_HOST_LEN: u64 = 253u64

@@ -1,6 +1,6 @@
 /// Blind Node disk persistence (`node.key`, `routes.bin`), blob commit, orphan GC,
 /// and FIFO eviction/rollback helpers over `db_store` (zero vault secrets; prefix `nns_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const NNS_KEY_FILE: str = "node.key"
 priv const NNS_ROUTES_FILE: str = "routes.bin"
@@ -10,18 +10,18 @@ priv const NNS_ROUTES_MAX_BYTES: u64 = 64 * 1024 * 1024u64
 
 @derive(Copy, Eq)
 pub struct nns_BlobRef {
-    hash: db_vault.BlobHash,
-    size: u64,
+    pub hash: db_vault.BlobHash,
+    pub size: u64,
 }
 
 pub struct nns_RouteMeta {
-    route_id: [u8; 32],
-    write_pk: [u8; 32],
-    admin_pin_pk: [u8; 32],
-    eviction_gen: u64,
-    blobs: Vec<db_vault.BlobHash>,
-    fifo: Vec<nns_BlobRef>,
-    pins: Vec<db_sync.PinEntry>,
+    pub route_id: [u8; 32],
+    pub write_pk: [u8; 32],
+    pub admin_pin_pk: [u8; 32],
+    pub eviction_gen: u64,
+    pub blobs: Vec<db_vault.BlobHash>,
+    pub fifo: Vec<nns_BlobRef>,
+    pub pins: Vec<db_sync.PinEntry>,
 }
 
 pub fn nns_clone_meta(m: nns_RouteMeta) -> nns_RouteMeta {

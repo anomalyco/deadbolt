@@ -1,6 +1,6 @@
 /// Verified delta filtering, causal WAL merge, and sealed blind-node metadata
 /// helpers for live sync (prefix `nm_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const NM_META_AAD_MANIFEST: str = "deadbolt.v1.meta.manifest"
 pub const NM_META_AAD_HEAD: str = "deadbolt.v1.meta.head"

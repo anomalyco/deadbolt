@@ -1,6 +1,6 @@
 /// Unit tests for release manifests, verification, atomic install, and HTTP
 /// URL/client handling (prefix `up_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn up_t_sha256_hex(data: [u8]) -> str {
     let digest: [u8; 32] = [0u8; 32]

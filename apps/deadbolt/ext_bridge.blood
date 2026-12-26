@@ -1,6 +1,6 @@
 /// Bidirectional `DBWR` v1 sync bridge between a native Deadbolt vault and the
 /// Chromium extension over the shared `RelayRoomDO` WebSocket relay (prefix `eb_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Paired extension peer registry filename inside a vault directory (mode `0o600`).
 pub const EB_PEERS_FILE: str = "ext_peers.dbv"
@@ -29,16 +29,16 @@ priv const EB_PUSH_STREAM_REPLY: u8 = 0x08u8
 /// Canonical `DBWR` v1 item record matching `apps/deadbolt-wasm/sync_ops.blood`.
 @derive(Eq)
 pub struct EbRecord {
-    id: [u8; 16], updated_at: u64, deleted: bool, deleted_at: u64,
-    template: str, title: str, username: str, password: str, url: str, notes: str, tags: Vec<str>,
+    pub id: [u8; 16], pub updated_at: u64, pub deleted: bool, pub deleted_at: u64,
+    pub template: str, pub title: str, pub username: str, pub password: str, pub url: str, pub notes: str, pub tags: Vec<str>,
 }
 /// Paired Chromium extension peer persisted in `<vault>/ext_peers.dbv`.
-pub struct EbPeer { peer_id_hex: str, route_id_hex: str, route_key: [u8; 32], label: str }
+pub struct EbPeer { pub peer_id_hex: str, pub route_id_hex: str, pub route_key: [u8; 32], pub label: str }
 /// Verified and decrypted relay sync frame.
-pub struct EbSyncFrame { tag: u8, sync_id: [u8; 8], dir: u8, seq: u64, nonce: [u8; 24], plain: Vec<u8> }
+pub struct EbSyncFrame { pub tag: u8, pub sync_id: [u8; 8], pub dir: u8, pub seq: u64, pub nonce: [u8; 24], pub plain: Vec<u8> }
 /// Counters returned by a completed extension sync session.
 @derive(Copy, Eq, Show)
-pub struct EbSyncResult { pulled: u64, pushed: u64, deleted: u64 }
+pub struct EbSyncResult { pub pulled: u64, pub pushed: u64, pub deleted: u64 }
 
 priv struct EbSyncState {
     route_id: [u8; 32], route_key: [u8; 32], sync_id: [u8; 8], target_peer: u32,
@@ -409,7 +409,7 @@ pub fn eb_decode_sync_frame(frame: [u8], route_key: [u8; 32], aad_extra: [u8]) -
 priv fn eb_relay_target(relay_url: str, route_hex: str) -> (str, u16, str, bool) fails { CliError } {
     let ra = nrw_parse_relay_addr(relay_url)?
     let off: u64 = if ra.use_tls { 6u64 } else { 5u64 }
-    let has_slash: bool = nrw_find_byte(relay_url[off..relay_url.len()].clone(), 0u64, 47u8) is .Some { .. }
+    let has_slash: bool = nrw_find_byte(relay_url[off..relay_url.len()].clone(), 0u64, 47u8) is .Some
     let sfx: str = "/relay/$route_hex"
     let path: str = if !has_slash || ra.path == "/" { sfx }
         else if ra.path == "/ws" { "/ws" }

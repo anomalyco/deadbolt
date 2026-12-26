@@ -1,6 +1,6 @@
 /// Live D7 zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (prefix `bo_`).
 /// Intentionally exposes NO raw-secret export tool or helper.
-namespace deadbolt;
+namespace deadbolt
 
 pub const BO_MAX_LINE_BYTES: u64 = 65536u64
 priv const BO_MAX_JSON_DEPTH: u64 = 32u64
@@ -13,18 +13,18 @@ priv const BO_MCP_PROTOCOL: str = "2024-11-05"
 
 @derive(Copy)
 pub struct bo_GrantItem {
-    handle: db_broker.CapHandle,
-    item_id: [u8; 16],
-    expires_at: u64,
-    uses_left: u32,
+    pub handle: db_broker.CapHandle,
+    pub item_id: [u8; 16],
+    pub expires_at: u64,
+    pub uses_left: u32,
 }
 
 pub struct bo_Server {
-    sh: db_store.StoreHandle,
-    peer: db_broker.PeerId,
-    broker: db_broker.BrokerState,
-    bindings: Vec<bo_GrantItem>,
-    allow_auto_approve: bool,
+    pub sh: db_store.StoreHandle,
+    pub peer: db_broker.PeerId,
+    pub broker: db_broker.BrokerState,
+    pub bindings: Vec<bo_GrantItem>,
+    pub allow_auto_approve: bool,
 }
 
 pub fn bo_server_new(vault_dir: str, peer_bytes: [u8; 32], allow_auto_approve: bool) -> bo_Server fails { CliError } {
@@ -61,7 +61,7 @@ priv fn bo_obj_ok(v: std.json.Value) -> bool {
             }
             true
         }
-        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => false,
+        .Null | .Bool | .Number | .Str | .List => false,
     }
 }
 
@@ -91,7 +91,7 @@ priv fn bo_id_raw(v: std.json.Value) -> Option<str> {
         .Null => Option.Some { value: "null" },
         .Str { value } => Option.Some { value: bo_jstr(value) },
         .Number { value } => Option.Some { value: value.text.clone() },
-        .Bool { .. } | .List { .. } | .Object { .. } => Option.None,
+        .Bool | .List | .Object => Option.None,
     }
 }
 
@@ -474,7 +474,7 @@ pub fn bo_handle_line(
         .Err(_) => return Option.Some { value: bo_rpc_err("null", "-32700", "parse error") },
     }
     match req {
-        .Object { .. } => (),
+        .Object => (),
         _ => return Option.Some { value: bo_rpc_err("null", "-32600", "invalid request") },
     }
     if !bo_obj_ok(req) {

@@ -1,6 +1,6 @@
 /// Client-side Noise_IKpsk2 handshake, stateless 16-ary RBSR diff, chunked fetch/push,
 /// pin helpers, and two-tier responder session table over UDP `NoiseDatagram` (prefix `nw_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn nw_check_deadline(deadline_ms: u64) needs { std.sys.Clock } fails { CliError } {
     if nc_now_ms() >= deadline_ms { fail .Timeout }
@@ -536,22 +536,22 @@ pub fn nw_pin_set(
 
 /// Active responder Noise datagram session (affine via `pair`; wiped on evict).
 pub struct nw_Session {
-    peer: db_mesh.Endpoint,
-    remote_static: [u8; 32],
-    pair: db_crypto.NoiseDatagramPair,
-    route_id: Option<[u8; 32]>,
-    conn_nonce: [u8; 16],
-    last_seq: u64,
-    last_seen_ms: u64,
+    pub peer: db_mesh.Endpoint,
+    pub remote_static: [u8; 32],
+    pub pair: db_crypto.NoiseDatagramPair,
+    pub route_id: Option<[u8; 32]>,
+    pub conn_nonce: [u8; 16],
+    pub last_seq: u64,
+    pub last_seen_ms: u64,
 }
 
 /// Two-tier responder session table: unconfirmed `pending` handshakes can never evict
 /// `established` sessions, and `seen_hashes` rejects replayed `msg0` datagrams.
 pub struct nw_SessionTable {
-    pending: Vec<nw_Session>,
-    established: Vec<nw_Session>,
-    seen_hashes: Vec<[u8; 16]>,
-    seen_next: u64,
+    pub pending: Vec<nw_Session>,
+    pub established: Vec<nw_Session>,
+    pub seen_hashes: Vec<[u8; 16]>,
+    pub seen_next: u64,
 }
 
 pub fn nw_table_new() -> nw_SessionTable {

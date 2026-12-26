@@ -1,7 +1,7 @@
 /// TOFU requester pin store (`ask-pins.dbv`), bounded replay cache (`ask-seen.dbv`),
 /// active-member checks, and ACKed chunked `CredGrant` framing/transport (prefix `aks_`).
 /// All files are written atomically with mode `0o600` under `vo_lock_vault`.
-namespace deadbolt;
+namespace deadbolt
 
 /// Filename of the `0o600` TOFU requester key pin store inside a vault directory.
 pub const AKS_PINS_FILE: str = "ask-pins.dbv"

@@ -1,6 +1,6 @@
 /// Real-vault adapter and deferred-op runner connecting `deadbolt_ui`
 /// to `deadbolt.la_*` headless helpers (prefix `dui_`).
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn dui_short_id(id_hex: str) -> str {
     let n: u64 = if id_hex.len() < 8u64 { id_hex.len() } else { 8u64 }
@@ -19,7 +19,7 @@ priv fn dui_field_label(name: str) -> str {
     name.clone()
 }
 
-pub fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
+priv fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
     let out: Vec<ItemRow> = Vec.with_capacity<ItemRow>(src.len())
     for i in 0..src.len() {
         let o = src[i]
@@ -42,7 +42,7 @@ pub fn dui_map_overviews(src: Vec<deadbolt.LaOverview>) -> Vec<ItemRow> {
     out
 }
 
-pub fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
+priv fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
     let fields: Vec<FieldRow> = Vec.with_capacity<FieldRow>(d.fields.len())
     for i in 0..d.fields.len() {
         let f = d.fields[i]
@@ -60,7 +60,7 @@ pub fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
     }
 }
 
-pub fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
+priv fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
     let out: Vec<DeviceRow> = Vec.with_capacity<DeviceRow>(src.len())
     for i in 0..src.len() {
         let d = src[i]
@@ -77,7 +77,7 @@ pub fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
 }
 
 /// Zeroizes and clears any unlocked session held in `s`.
-pub fn dui_wipe_session(mut s: AppState) {
+priv fn dui_wipe_session(mut s: AppState) {
     let taken: Option<deadbolt.LaSession> = move s.session
     s.session = .None
     match taken {
@@ -90,7 +90,7 @@ pub fn dui_wipe_session(mut s: AppState) {
 }
 
 /// Clears unlocked state and wipes key material and inputs.
-pub fn dui_lock_state(mut s: AppState) {
+priv fn dui_lock_state(mut s: AppState) {
     dui_wipe_session(mut s)
     s.locked = true
     s.focus_passphrase = true
@@ -143,7 +143,7 @@ pub fn dui_lock_state(mut s: AppState) {
 }
 
 /// Loads a real vault's locked state using zero-KDF bootstrap and manifest verification.
-pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
+priv fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs } {
     let clean: str = dui_trim_slash(vault_dir)
     let name: str = dui_basename(clean)
     let devices: Vec<DeviceRow> = []
@@ -176,7 +176,7 @@ pub fn dui_load_state_from_vault(vault_dir: str) -> AppState needs { std.sys.Fs 
 }
 
 /// Populates `s.vaults` with registry entries plus `active_path`, selecting `active_path`.
-pub fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std.sys.Env, std.sys.Fs } {
+priv fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std.sys.Env, std.sys.Fs } {
     let clean_active: str = dui_trim_slash(active_path)
     let regs: Vec<deadbolt.LaVaultEntry> = deadbolt.la_list_vaults()
     let out: Vec<VaultSummary> = Vec.with_capacity<VaultSummary>(regs.len() + 1u64)
@@ -202,7 +202,7 @@ pub fn dui_merge_registry_vaults(mut s: AppState, active_path: str) needs { std.
 }
 
 /// Selects the initial `AppState` for `--demo`, `--vault`, registry default, or empty state.
-pub fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState needs { std.sys.Env, std.sys.Fs } {
+priv fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState needs { std.sys.Env, std.sys.Fs } {
     if demo { return dui_demo_state() }
     if vault_dir_opt is .Some(dir) {
         let st = dui_load_state_from_vault(dir)
@@ -321,7 +321,7 @@ priv fn dui_exec_unlock(mut s: AppState, vault_dir: str, password: str, secret_k
     dui_finish_unlock(mut s, vault_dir, move res)
 }
 
-fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<deadbolt.LaSession, str>)
+priv fn dui_finish_unlock(mut s: AppState, vault_dir: str, move res: Result<deadbolt.LaSession, str>)
     needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     match move res {
         .Err(msg) => {
@@ -443,7 +443,7 @@ priv fn dui_exec_favorite(mut s: AppState, id_hex: str, favorite: bool) needs { 
     }
 }
 
-fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random } {
+priv fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random } {
     let session = move s.session
     s.session = .None
     match move session {
@@ -482,7 +482,7 @@ fn dui_revoke_real(mut s: AppState, id: str) needs { std.sys.Fs, std.sys.Random 
     }
 }
 
-fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .ResolveConflict || s.conflict_item_id != id_hex { return }
     let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
     let set = try { deadbolt.la_get_conflicts(sess, id_hex)? } catch { e => {
@@ -525,7 +525,7 @@ fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { std.sys.Fs, std
     s.conflicts = move out
 }
 
-fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .ResolveConflict || s.conflicts.len() == 0u64 || s.conflict_item_id.len() == 0u64 { return }
     let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
     let id_hex = s.conflict_item_id.clone()
@@ -567,7 +567,7 @@ fn dui_exec_resolve_conflict(mut s: AppState) needs { std.sys.Fs, std.sys.Random
 }
 
 /// Drains all queued `PendingOp`s in FIFO order; returns `true` if any op ran.
-pub fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let dirty = s.settings_dirty
     if dirty { dui_persist_settings(mut s) }
     if s.pending_ops.len() == 0u64 { return dirty }

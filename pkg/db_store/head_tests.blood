@@ -1,6 +1,6 @@
 /// Tests for `LocalHead` canonical bytes, signing, verification, encoding, decoding,
 /// epoch binding, and monotonic sequence checks (prefix `hd_`).
-namespace db_store;
+namespace db_store
 
 priv fn hd_t_fill32(seed: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]

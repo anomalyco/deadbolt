@@ -1,5 +1,5 @@
 /// `ui.App<Msg>` state transitions and native desktop entry point (prefix `dui_`).
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv const DUI_WIN_W: u64 = 820u64
 priv const DUI_WIN_H: u64 = 540u64
@@ -39,7 +39,7 @@ priv fn dui_queue_select_item(mut s: AppState, idx: u64) {
     }
 }
 
-fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
+priv fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
     s.revoke_idx = .None
     s.picker = .None
     s.deletion = .None
@@ -47,7 +47,7 @@ fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
     if close_menu { s.vault_menu_open = false }
 }
 
-fn dui_clear_modal(mut s: AppState) {
+priv fn dui_clear_modal(mut s: AppState) {
     dui_clear_form(mut s)
     dui_clear_transfer(mut s)
     dui_clear_item_form(mut s)
@@ -60,7 +60,7 @@ fn dui_clear_modal(mut s: AppState) {
     s.modal = .None
 }
 
-fn dui_escape(mut s: AppState) {
+priv fn dui_escape(mut s: AppState) {
     if s.locked && s.modal == .None {
         if s.vault_menu_open { s.vault_menu_open = false; return }
         if !s.load_failed && s.unlock_error.len() > 0 { s.unlock_error = "" }
@@ -125,14 +125,14 @@ impl ui.App<Msg> for AppState {
             | .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey)
         let lock_recover = s.locked && !welcome && !s.is_demo && match msg {
             .OpenModal { modal } => modal == .RecoverVault
-            .Escape | .CloseModal | .FormChanged { .. } | .RecoverVault => s.modal == .RecoverVault
+            .Escape | .CloseModal | .FormChanged | .RecoverVault => s.modal == .RecoverVault
             _ => false
         }
         let lock_switch = s.locked && !welcome && s.vaults.len() > 1 && s.modal == .None
-            && (msg is .ToggleVaultMenu || (msg is .PickVault { .. } && (s.load_failed || s.vault_menu_open)))
+            && (msg is .ToggleVaultMenu || (msg is .PickVault && (s.load_failed || s.vault_menu_open)))
         let setup = (welcome && match msg {
             .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault
-            .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged { .. }
+            .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged
                 | .CreateVault | .JoinDevice | .RecoverVault => s.modal != .None
             _ => false
         }) || recovery_hold || lock_recover || lock_switch
@@ -144,8 +144,8 @@ impl ui.App<Msg> for AppState {
         for op in s.pending_ops {
             let exclusive = match op {
                 .SaveItem | .CreateVault | .RecoverVault | .OpenVault | .ResolveConflict
-                    | .LoadConflicts { .. } | .PickVault { .. } | .RevokeDevice { .. }
-                    | .Export | .Import(_) | .Trash { .. } | .Unlock { .. } | .CreateSend => true
+                    | .LoadConflicts | .PickVault | .RevokeDevice
+                    | .Export | .Import(_) | .Trash | .Unlock | .CreateSend => true
                 _ => false
             }
             if !priority && exclusive { return }
@@ -532,7 +532,7 @@ impl ui.App<Msg> for AppState {
     }
 }
 
-fn dui_on(mut s: AppState, move msg: Msg) {
+priv fn dui_on(mut s: AppState, move msg: Msg) {
     let cmds = ui.Cmds.new<Msg>()
     ui.App.on(mut s, msg, mut cmds)
 }
@@ -541,7 +541,7 @@ priv fn dui_starts_with_dd(s: str) -> bool {
     s.len() >= 2u64 && s.byte(0u64) == 45u8 && s.byte(1u64) == 45u8
 }
 
-pub fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
+priv fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
     let vault_dir: Option<str> = .None
     let demo: bool = false
     let i: u64 = 0u64

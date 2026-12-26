@@ -1,5 +1,5 @@
 /// Wave 2b tests for the pure capability broker (`broker`, prefix `brk_`).
-namespace db_broker;
+namespace db_broker
 
 priv fn brk_test_peer(seed: u8) -> PeerId {
     PeerId { bytes: [seed; 32] }

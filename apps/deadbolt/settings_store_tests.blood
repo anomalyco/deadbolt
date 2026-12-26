@@ -1,5 +1,5 @@
 /// Unit tests for per-vault settings persistence (prefix `ss_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn ss_t_repeat(n: u64, ch: str) -> str {
     let out: str = ""

@@ -1,5 +1,5 @@
 /// Multi-epoch `DBBT` key ring rotation tests (prefix `sp3_`).
-namespace deadbolt;
+namespace deadbolt
 
 test "sp3_multi_epoch_keyring_rotation" {
     provide {

@@ -1,5 +1,5 @@
 /// Deterministic keyboard simulation tests via `dui_route_event` (no mouse clicks).
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn duit_kbd_sim(move app: AppState) -> DuitSim {
     let t = DuitSim {

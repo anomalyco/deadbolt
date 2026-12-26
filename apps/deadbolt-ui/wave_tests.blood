@@ -1,6 +1,6 @@
 /// Exercise the same actions as the native event loop. The isolated Fs and
 /// deterministic providers touch neither a user's vault nor a live relay.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn duit_fill(mut app: AppState, field: DuiInput, value: str) {
     dui_on(mut app, Msg.FormChanged { field, change: duit_commit_change(value) })

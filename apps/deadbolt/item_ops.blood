@@ -1,6 +1,6 @@
 /// Encrypted two-tier item operations (`add`, `list`, `get`, `edit`, `delete`)
 /// and RS(24, 20) recovery-code parsing/verification (prefix `io_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn io_make_mvr(device: db_vault.DeviceId, text: str) -> db_vault.Mvr fails { CliError } {
     let mvr: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }

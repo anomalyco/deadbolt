@@ -1,6 +1,6 @@
 /// Vault export helpers: RFC 4180 CSV and encrypted `DBBK` v1 backups (prefix `exp_`).
 /// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
-namespace db_vault;
+namespace db_vault
 
 /// Magic prefix identifying an encrypted `DBBK` v1 backup blob.
 pub const EXP_BACKUP_MAGIC: str = "DBBK"
@@ -22,17 +22,17 @@ priv const EXP_U32_MAX: u64 = 0xffff_ffffu64
 
 /// Normalized vault item passed to `exp_csv` and `exp_seal_backup`, and returned by `exp_open_backup`.
 pub struct ExportItem {
-    title: str,
-    template: str,
-    username: str,
-    password: str,
-    url: str,
-    totp: str,
-    notes: str,
-    tags: Vec<str>,
-    extra_fields: Vec<(str, str)>,
-    favorite: bool,
-    trashed: bool,
+    pub title: str,
+    pub template: str,
+    pub username: str,
+    pub password: str,
+    pub url: str,
+    pub totp: str,
+    pub notes: str,
+    pub tags: Vec<str>,
+    pub extra_fields: Vec<(str, str)>,
+    pub favorite: bool,
+    pub trashed: bool,
 }
 
 /// Errors returned by `exp_seal_backup` and `exp_open_backup`.

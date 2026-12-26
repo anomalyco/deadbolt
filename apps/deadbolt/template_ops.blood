@@ -1,6 +1,6 @@
 /// CLI workflows for listing, inspecting, creating, and deleting item templates
 /// (Wave 4b hole `template_ops`, prefix `to_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Filename storing the CMT-4-sealed custom template list inside a vault directory.
 pub const TO_TEMPLATES_FILE: str = "templates.dbv"

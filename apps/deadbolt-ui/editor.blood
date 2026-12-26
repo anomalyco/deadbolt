@@ -1,15 +1,15 @@
 /// Name and actions stay in place while the middle of the editor scrolls.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_on_new_title(move c: ui.FieldChange) -> Msg { .NewTitleChanged { change: move c } }
-fn dui_on_new_user(move c: ui.FieldChange) -> Msg { .NewUserChanged { change: move c } }
-fn dui_on_new_pass(move c: ui.FieldChange) -> Msg { .NewPassChanged { change: move c } }
-fn dui_on_new_url(move c: ui.FieldChange) -> Msg { .NewUrlChanged { change: move c } }
-fn dui_on_new_otp(move c: ui.FieldChange) -> Msg { .NewOtpChanged { change: move c } }
-fn dui_on_new_tags(move c: ui.FieldChange) -> Msg { .NewTagsChanged { change: move c } }
-fn dui_on_new_notes(move c: ui.FieldChange) -> Msg { .NewNotesChanged { change: move c } }
+priv fn dui_on_new_title(move c: ui.FieldChange) -> Msg { .NewTitleChanged { change: move c } }
+priv fn dui_on_new_user(move c: ui.FieldChange) -> Msg { .NewUserChanged { change: move c } }
+priv fn dui_on_new_pass(move c: ui.FieldChange) -> Msg { .NewPassChanged { change: move c } }
+priv fn dui_on_new_url(move c: ui.FieldChange) -> Msg { .NewUrlChanged { change: move c } }
+priv fn dui_on_new_otp(move c: ui.FieldChange) -> Msg { .NewOtpChanged { change: move c } }
+priv fn dui_on_new_tags(move c: ui.FieldChange) -> Msg { .NewTagsChanged { change: move c } }
+priv fn dui_on_new_notes(move c: ui.FieldChange) -> Msg { .NewNotesChanged { change: move c } }
 
-fn dui_editor_type(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_type(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let built_in = s.draft.type_index >= s.templates.len() || s.templates[s.draft.type_index].is_builtin
     let type_row = v.open_stack("type", ui.Box { w: if built_in { .Fixed(180.0) } else { .Fill }, h: .Fixed(30.0),
         style: v.style(ui.Style { bg: .Some(p.card), border_w: 0.75,
@@ -28,7 +28,7 @@ fn dui_editor_type(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.spacer("type_gap", .Fill, .Fixed(12.0))
 }
 
-fn dui_editor_choices(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_choices(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let layer = v.open_stack("templates", ui.Box { w: .Fill, h: .Fill })
     let content = v.open_scroll("scroll", ui.Box {
         w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { bottom: 18.0, ..ui.Insets.zero() },
@@ -54,7 +54,7 @@ fn dui_editor_choices(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_end_scroll(mut v, move sc, 10.0, p.detail)
 }
 
-fn dui_editor_title(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_title(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let row = v.open_row("title_group", ui.Box { w: .Fill, h: .Fixed(36.0), gap: 6.0, align: .Center })
     let empty = s.new_title.value.len() == 0
     let focused = s.focus == v.scope_id().child("nt")
@@ -67,7 +67,7 @@ fn dui_editor_title(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move row)
 }
 
-fn dui_editor_style(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
+priv fn dui_editor_style(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
     let focused = s.focus == v.scope_id().child(key)
     v.style(ui.Style {
         bg: .Some(if focused { p.input } else { ui.Color.clear() }),
@@ -77,14 +77,14 @@ fn dui_editor_style(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, e
     })
 }
 
-fn dui_editor_label(p: DuiPalette, mut v: ui.View<Msg>, title: str) {
+priv fn dui_editor_label(p: DuiPalette, mut v: ui.View<Msg>, title: str) {
     let label = v.open_col("label", ui.Box { w: .Fill, h: .Fixed(14.0), gap: 0.0,
         pad: ui.Insets.xy(6.0, 0.0) })
     dui_lbl(p, mut v, "name", title, .Fill, 14.0, 11.0, DUI_CAPTION, .Quiet)
     v.end(move label)
 }
 
-fn dui_editor_line(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, key: str, label: str,
+priv fn dui_editor_line(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, key: str, label: str,
     hint: str, field: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
     let line = v.open_col(group, ui.Box { w: .Fill, h: .Fixed(43.0), gap: 1.0 })
     dui_editor_label(p, mut v, label)
@@ -93,11 +93,11 @@ fn dui_editor_line(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, 
     v.end(move line)
 }
 
-fn dui_secret_row(mut v: ui.View<Msg>, key: str) -> ui.Group {
+priv fn dui_secret_row(mut v: ui.View<Msg>, key: str) -> ui.Group {
     v.open_row(key, ui.Box { w: .Fill, h: .Fixed(28.0), gap: 2.0, align: .Center })
 }
 
-fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = v.open_col("pass_group", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "Password")
     let row = dui_secret_row(mut v, "password_row")
@@ -121,7 +121,7 @@ fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_editor_otp(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_otp(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = v.open_col("otp_group", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "OTP")
     let row = dui_secret_row(mut v, "otp_row")
@@ -139,7 +139,7 @@ fn dui_editor_otp(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = v.open_col("signin", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
     let row = v.open_row("row", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center,
         pad: ui.Insets.xy(6.0, 0.0) })
@@ -164,7 +164,7 @@ fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_editor_tags(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_tags(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let group = v.open_col("tags", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "Tags")
     let i: u64 = 0
@@ -195,7 +195,7 @@ fn dui_editor_tags(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_editor_notes(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_notes(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     // TextField is single-line. Keep existing line breaks intact until a
     // user explicitly supplies replacement notes.
     let hint = if s.draft.keep_notes { "Leave blank to keep notes" } else { "Add notes" }
@@ -216,7 +216,7 @@ fn dui_editor_notes(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_typed_hint(f: DuiTyped) -> str {
+priv fn dui_typed_hint(f: DuiTyped) -> str {
     if f.keep { return "Leave blank to keep" }
     if f.spec.name == "expiry" || f.spec.name == "expires" { return "YYYY-MM" }
     if f.spec.name == "rp_id" || f.spec.name == "host" { return "example.com" }
@@ -227,9 +227,9 @@ fn dui_typed_hint(f: DuiTyped) -> str {
     if f.spec.required { "Required" } else { "Optional" }
 }
 
-fn dui_on_typed(move change: ui.FieldChange) -> Msg { .TypedChanged { idx: 0, change: move change } }
+priv fn dui_on_typed(move change: ui.FieldChange) -> Msg { .TypedChanged { idx: 0, change: move change } }
 
-fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, idx: u64) {
+priv fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, idx: u64) {
     let f = s.draft.typed[idx]
     let group = v.open_col_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     if idx > 0 {
@@ -263,7 +263,7 @@ fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, idx: u64) {
     v.end(move group)
 }
 
-fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let layer = v.open_stack("form", ui.Box { w: .Fill, h: .Fill })
     let content = v.open_scroll("scroll", ui.Box {
         w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { bottom: 24.0, ..ui.Insets.zero() },
@@ -312,7 +312,7 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_end_scroll(mut v, move sc, 10.0, p.detail)
 }
 
-fn dui_item_form(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, inset: f32) {
+priv fn dui_item_form(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, inset: f32) {
     let edit = s.modal == .EditItem
     let body = v.open_col("editor", ui.Box { w: .Fill, h: .Fill, gap: 0.0,
         pad: ui.Insets { left: inset, right: inset, top: 16.0, bottom: 0.0 } })

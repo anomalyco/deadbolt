@@ -4,7 +4,7 @@
 /// `sealed_manifest` is sealed under `sync_derive_meta_key(K_from_epoch)` so
 /// revoked devices can inspect the membership transition without learning
 /// `K_{e+1}` or `route_id(e+1)`. See `INTERFACE.md` §5.5 and `docs/ARCHITECTURE.md` (D5).
-namespace db_sync;
+namespace db_sync
 
 priv struct HoEntry {
     from_epoch: db_vault.EpochId,

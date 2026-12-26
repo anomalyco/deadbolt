@@ -1,7 +1,7 @@
 /// Interactive device pairing host/joiner CLI workflows (`deadbolt pair`, Wave 3cd hole
 /// `pair_ops`, prefix `po_`).
 /// See `INTERFACE.md` §8.4 and `docs/ARCHITECTURE.md` (D6).
-namespace deadbolt;
+namespace deadbolt
 priv const PO_BUNDLE_VERSION: u8 = 1u8
 priv const PO_MAX_MANIFEST_BYTES: u64 = 1_048_576u64
 priv const PO_MAX_BUNDLE_BYTES: u64 = 4 * 1024 * 1024u64

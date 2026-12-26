@@ -1,5 +1,5 @@
 /// Blood Deadbolt CLI entry point and argument dispatch (prefix `mn_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const VERSION: str = "0.0.0-v1"
 

@@ -1,12 +1,12 @@
 /// Wave 11 local vault API network/enclave wrappers and CLI subcommands
 /// for `trash`, `export`, and `touchid` (prefix `la_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// One breached password finding returned by `la_check_breaches`.
-pub struct LaBreachHit { item_id: str, title: str, count: u64 }
+pub struct LaBreachHit { pub item_id: str, pub title: str, pub count: u64 }
 
 /// Result of creating and uploading a zero-knowledge Deadbolt Send.
-pub struct LaSendResult { link: str, id_hex: str, delete_token_hex: str, uploaded: bool }
+pub struct LaSendResult { pub link: str, pub id_hex: str, pub delete_token_hex: str, pub uploaded: bool }
 
 /// Checks active (non-deleted, non-trashed) item passwords against HIBP k-anonymity
 /// using `Add-Padding: true` and deduplicated 5-char SHA-1 prefixes.

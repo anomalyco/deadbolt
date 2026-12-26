@@ -1,6 +1,6 @@
 /// Error type, binary/hex codecs, wiping helpers, recovery-word parser,
 /// and strict JSON helpers for the Deadbolt WASM core (prefix `dbw_`).
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 pub const DBW_MAX_REQ_BYTES: u64 = 4_194_304u64
 pub const DBW_MAX_JSON_DEPTH: u64 = 32u64
@@ -322,12 +322,12 @@ pub fn dbw_value_ok(v: std.json.Value) -> bool {
             }
             true
         }
-        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => true,
+        .Null | .Bool | .Number | .Str => true,
     }
 }
 
 pub fn dbw_root_obj_ok(v: std.json.Value) -> bool {
-    if !(v is .Object { .. }) { return false }
+    if !(v is .Object) { return false }
     dbw_value_ok(v)
 }
 

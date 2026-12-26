@@ -1,7 +1,7 @@
 /// Copyable short-code device pairing using `CPace` (`pr_cpace_public` /
 /// `pr_cpace_confirm` / `pr_cpace_verify`) + `Noise_XXpsk0` (Wave 4b hole
 /// `pair_code`, prefix `pc_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Required ASCII length of the base32 room tag prefix in `<TAG>.w0-w1-w2-w3-w4`.
 pub const PC_ROOM_TAG_LEN: u64 = db_sync.PAIR_CODE_TAG_LEN

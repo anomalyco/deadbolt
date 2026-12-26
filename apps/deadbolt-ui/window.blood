@@ -1,39 +1,39 @@
 /// Window scheduling and viewport-dependent list behavior.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-const DUI_ROW: f32 = 48.0
-const DUI_MIN_ROWS: u64 = 36
-const DUI_LIST_CHROME: f32 = 16.0 + 2.0 * DUI_SHEET_RIM + DUI_TOOLBAR_H + 6.0 + DUI_SCROLL_FADE
+priv const DUI_ROW: f32 = 48.0
+priv const DUI_MIN_ROWS: u64 = 36
+priv const DUI_LIST_CHROME: f32 = 16.0 + 2.0 * DUI_SHEET_RIM + DUI_TOOLBAR_H + 6.0 + DUI_SCROLL_FADE
 
-fn dui_list_id() -> ui.Id {
+priv fn dui_list_id() -> ui.Id {
     ui.key("root").child("shell").child("main").child("items_pane").child("list_col").child("list").child("scroll")
 }
 
-fn dui_detail_id() -> ui.Id {
+priv fn dui_detail_id() -> ui.Id {
     ui.key("root").child("shell").child("main").child("items_pane").child("detail_col")
 }
 
-fn dui_fields_id() -> ui.Id { dui_detail_id().child("fields").child("scroll") }
+priv fn dui_fields_id() -> ui.Id { dui_detail_id().child("fields").child("scroll") }
 
-fn dui_master_id() -> ui.Id {
+priv fn dui_master_id() -> ui.Id {
     ui.key("root").child("lock").child("canvas").child("mid").child("panel").child("inputs").child("master").child("pw")
 }
 
-fn dui_editor_id() -> ui.Id { dui_detail_id().child("editor") }
+priv fn dui_editor_id() -> ui.Id { dui_detail_id().child("editor") }
 
-fn dui_form_scroll() -> ui.Id { dui_editor_id().child("form").child("scroll") }
-fn dui_form_id() -> ui.Id { dui_form_scroll().child("group") }
-fn dui_password_id() -> ui.Id { dui_form_id().child("pass_group").child("password_row").child("np") }
-fn dui_user_id() -> ui.Id { dui_form_id().child("user_group").child("nu") }
-fn dui_url_id() -> ui.Id { dui_form_id().child("url_group").child("nl") }
-fn dui_otp_id() -> ui.Id { dui_form_id().child("otp_group").child("otp_row").child("otp") }
+priv fn dui_form_scroll() -> ui.Id { dui_editor_id().child("form").child("scroll") }
+priv fn dui_form_id() -> ui.Id { dui_form_scroll().child("group") }
+priv fn dui_password_id() -> ui.Id { dui_form_id().child("pass_group").child("password_row").child("np") }
+priv fn dui_user_id() -> ui.Id { dui_form_id().child("user_group").child("nu") }
+priv fn dui_url_id() -> ui.Id { dui_form_id().child("url_group").child("nl") }
+priv fn dui_otp_id() -> ui.Id { dui_form_id().child("otp_group").child("otp_row").child("otp") }
 
-fn dui_notes_id(s: AppState) -> ui.Id {
+priv fn dui_notes_id(s: AppState) -> ui.Id {
     let group = dui_form_id().child("notes_group")
     if s.draft.template == "Note" { group.child("note_row").child("notes") } else { group.child("notes") }
 }
 
-fn dui_masked(s: AppState, id: ui.Id) -> bool {
+priv fn dui_masked(s: AppState, id: ui.Id) -> bool {
     let typed = dui_typed_secret(s, id)
     if typed < s.draft.typed.len() { return !s.draft.typed[typed].revealed }
     if s.modal != .None && dui_modal_secret(id) { return true }
@@ -44,24 +44,24 @@ fn dui_masked(s: AppState, id: ui.Id) -> bool {
         || (id == dui_url_id() && deadbolt.la_totp_uri(s.new_url.value))
 }
 
-fn dui_reset_filter(mut s: AppState) {
+priv fn dui_reset_filter(mut s: AppState) {
     s.search_field.set("")
     s.filtered.clear()
     s.list_start = 0
     s.follow_selection = true
 }
 
-fn dui_results(s: AppState) -> u64 {
+priv fn dui_results(s: AppState) -> u64 {
     if s.search_field.value.len() == 0 { s.items.len() } else { s.filtered.len() }
 }
 
-fn dui_result_index(s: AppState, row: u64) -> u64 {
+priv fn dui_result_index(s: AppState, row: u64) -> u64 {
     if s.search_field.value.len() == 0 { row } else { s.filtered[row] }
 }
 
 /// The filter is in overview order. Find the selected row without
 /// re-searching every username and URL on each arrow-key repeat.
-fn dui_selected_row(s: AppState) -> u64 {
+priv fn dui_selected_row(s: AppState) -> u64 {
     if s.search_field.value.len() == 0 { return s.selected_item }
     let lo: u64 = 0
     let hi = s.filtered.len()
@@ -73,7 +73,7 @@ fn dui_selected_row(s: AppState) -> u64 {
     lo
 }
 
-fn dui_move_selection(mut s: AppState, forward: bool) {
+priv fn dui_move_selection(mut s: AppState, forward: bool) {
     if s.locked || s.section != .Items || s.modal != .None || s.vault_menu_open { return }
     let row = dui_selected_row(s)
     let count = dui_results(s)
@@ -82,7 +82,7 @@ fn dui_move_selection(mut s: AppState, forward: bool) {
     dui_queue_select_item(mut s, next)
 }
 
-fn dui_filter(mut s: AppState) {
+priv fn dui_filter(mut s: AppState) {
     s.filtered.clear()
     s.list_start = 0
     s.deletion = .None
@@ -103,7 +103,7 @@ fn dui_filter(mut s: AppState) {
 
 /// During a native drag the host reuses the last declaration. Cover a
 /// doubling in height plus partially visible and preceding rows.
-fn dui_prepare_rows(mut w: ui.Scene<Msg>, mut s: AppState, row_h: f32, count: u64) {
+priv fn dui_prepare_rows(mut w: ui.Scene<Msg>, mut s: AppState, row_h: f32, count: u64) {
     let rows = std.num.max<u64>(DUI_MIN_ROWS, (2.0 * w.slab.v.vh / row_h).to_u64() + 8)
     if rows == s.visible_rows { return }
     if count > std.num.min<u64>(s.visible_rows, rows) { w.invalidate() }
@@ -112,7 +112,7 @@ fn dui_prepare_rows(mut w: ui.Scene<Msg>, mut s: AppState, row_h: f32, count: u6
 
 /// Keep keyboard selection in view in the very same frame. The two
 /// spacers in the list maintain the full scroll extent on large vaults.
-fn dui_prepare_list(mut w: ui.Scene<Msg>, mut s: AppState) {
+priv fn dui_prepare_list(mut w: ui.Scene<Msg>, mut s: AppState) {
     let id = dui_list_id()
     let viewport = ui.nonneg_f32(w.slab.v.vh - DUI_LIST_CHROME)
     let count = dui_results(s)
@@ -148,7 +148,7 @@ priv fn dui_suppress_blurred_caret(mut w: ui.Scene<Msg>) -> bool {
 
 /// Byte offsets belong to a single projection. Apply changes before the
 /// next event in a batch, or after deferred password generation.
-fn dui_sync_caret(mut w: ui.Scene<Msg>, mut s: AppState) {
+priv fn dui_sync_caret(mut w: ui.Scene<Msg>, mut s: AppState) {
     let .Some(next) = s.pending_caret else { return }
     s.pending_caret = .None
     // Blur keeps the field focused but removes its caret until EV_FOCUS.
@@ -206,7 +206,7 @@ priv fn dui_clamp_scroll(mut w: ui.Scene<Msg>) {
     }
 }
 
-fn dui_prepare_frame(mut w: ui.Scene<Msg>, mut s: AppState) {
+priv fn dui_prepare_frame(mut w: ui.Scene<Msg>, mut s: AppState) {
     if w.pending is .Idle && w.needs_routes_step() { w.invalidate() }
     // The host can publish new scroll bounds inside poll_window.
     dui_clamp_scroll(mut w)
@@ -279,7 +279,7 @@ priv fn dui_show_target(mut w: ui.Scene<Msg>, scroll: ui.Id, target: ui.Id) {
 /// A focus effect issued while mounting a section sees the previous
 /// presentation. Resolve it as soon as the new field owns its route.
 /// Return true when the host must step again before accepting more input.
-fn dui_after_layout(mut w: ui.Scene<Msg>, mut s: AppState) -> bool {
+priv fn dui_after_layout(mut w: ui.Scene<Msg>, mut s: AppState) -> bool {
     if w.slab.ran.len() > 0 && w.slab.ran[0] != .Paint { dui_clamp_scroll(mut w) }
     if s.shown_picker != s.picker {
         s.shown_picker = s.picker
@@ -316,7 +316,7 @@ fn dui_after_layout(mut w: ui.Scene<Msg>, mut s: AppState) -> bool {
 /// Focus transfer and scrolling a newly opened picker can request another
 /// frame. Drain those changes before poll_window borrows the declaration.
 /// Animations with no pending work resume on the next host tick.
-fn dui_present_frames(mut w: ui.Scene<Msg>, mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
+priv fn dui_present_frames(mut w: ui.Scene<Msg>, mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
     loop {
         dui_prepare_frame(mut w, mut s)
         if !w.wants_frame() { return }
@@ -330,7 +330,7 @@ fn dui_present_frames(mut w: ui.Scene<Msg>, mut s: AppState, mut sh: ui.Window) 
 
 /// The host writes a selection before dispatching the edit. Intercept
 /// both wire key variants first, using the live (possibly reversed) range.
-fn dui_secret_shortcut(sh: ui.Window, mut w: ui.Scene<Msg>, mut s: AppState,
+priv fn dui_secret_shortcut(sh: ui.Window, mut w: ui.Scene<Msg>, mut s: AppState,
     cut: bool, now: u64) needs { ui.WindowHost } {
     let id = w.eph.focus
     let .Some(sel) = w.eph.selection else { return }
@@ -376,7 +376,7 @@ fn dui_secret_shortcut(sh: ui.Window, mut w: ui.Scene<Msg>, mut s: AppState,
     }
 }
 
-fn dui_route_event(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut s: AppState)
+priv fn dui_route_event(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>, mut s: AppState)
     -> bool needs { ui.WindowHost } {
     defer {
         // Paste uses this buffer only during routing. The next event can
@@ -421,7 +421,7 @@ fn dui_route_event(sh: ui.Window, ev: ui.engine.HostEvent, mut w: ui.Scene<Msg>,
     alive
 }
 
-fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
+priv fn dui_expire_toast(mut s: AppState, now_ns: u64) -> bool {
     if s.status_toast.len() == 0 || s.live != .None { s.toast_until_ns = 0; return false }
     if dui_timed_copy(s) && s.clip_clear_at_ns > now_ns && s.copy_timeout > 0 {
         let left = s.clip_clear_at_ns - now_ns
@@ -449,7 +449,7 @@ priv fn dui_bar_visible(w: ui.Scene<Msg>, s: AppState) -> bool {
     false
 }
 
-fn dui_wait_ms(w: ui.Scene<Msg>, s: AppState, now_ns: u64) -> u64 {
+priv fn dui_wait_ms(w: ui.Scene<Msg>, s: AppState, now_ns: u64) -> u64 {
     let wait = if w.wants_frame() || dui_bar_visible(w, s) { 8u64 } else { 60_000u64 }
     // Recovery shows a countdown label without a bar.
     if s.modal == .Recovery && dui_timed_copy(s) && s.clip_clear_at_ns > now_ns {

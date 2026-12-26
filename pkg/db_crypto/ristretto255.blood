@@ -1,6 +1,6 @@
 /// RFC 9496 Ristretto255 prime-order group (Wave 1b hole `ristretto255`, prefix `r255_`).
 /// Used by CPace pairing (D6) and Privacy Pass VOPRF (D5); see `INTERFACE.md` §2.12.
-namespace db_crypto;
+namespace db_crypto
 
 /// Canonical encoded Ristretto255 element byte length.
 pub const R255_POINT_LEN: u64 = 32

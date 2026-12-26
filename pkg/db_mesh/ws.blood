@@ -1,6 +1,6 @@
 /// Pure-Blood RFC 6455 WebSocket handshake and frame codec (Wave 3c-1, prefix `ws_`).
 /// Zero host capabilities, zero C FFI, zero `unsafe`.
-namespace db_mesh;
+namespace db_mesh
 
 /// Maximum accepted WebSocket frame payload length in bytes (64 KiB).
 pub const WS_MAX_FRAME_PAYLOAD: u64 = 65536u64
@@ -40,8 +40,8 @@ pub enum WsOpcode {
 
 /// Decoded single-frame RFC 6455 WebSocket message (unfragmented).
 pub struct WsFrame {
-    opcode: WsOpcode,
-    payload: Vec<u8>,
+    pub opcode: WsOpcode,
+    pub payload: Vec<u8>,
 }
 
 priv fn ws_b64_char(idx: u8) -> u8 {

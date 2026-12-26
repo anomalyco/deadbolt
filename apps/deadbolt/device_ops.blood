@@ -1,7 +1,7 @@
 /// Device listing, revocation with epoch rotation, and persisted epoch handoff store
 /// (Wave 3cd hole `device_ops`, prefix `dv_`).
 /// See `INTERFACE.md` §8.5 and `docs/ARCHITECTURE.md` (D3, D5).
-namespace deadbolt;
+namespace deadbolt
 
 pub const DV_HANDOFF_FILE: str = "handoffs.dbv"
 

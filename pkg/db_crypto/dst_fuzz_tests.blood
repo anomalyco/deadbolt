@@ -1,6 +1,6 @@
 /// Deterministic parser fuzzing and AEAD/HPKE tamper sweeps for `db_crypto`
 /// (Wave 6C, prefix `dcf_`). Zero randomness, zero host capabilities, zero panics.
-namespace db_crypto;
+namespace db_crypto
 
 @derive(Copy)
 priv struct DcfRng {

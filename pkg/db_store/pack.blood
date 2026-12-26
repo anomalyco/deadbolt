@@ -1,7 +1,7 @@
 /// Immutable compacted checkpoint pack encoding, decoding, and zero-KDF overview-only reads
 /// (Wave 2b hole `pack`, prefix `pk_`).
 /// See `INTERFACE.md` §4.3 and `docs/ARCHITECTURE.md` (D4, P12).
-namespace db_store;
+namespace db_store
 
 /// Fixed byte length of the pack header (100 bytes).
 pub const PACK_HEADER_LEN: u64 = 100
@@ -14,33 +14,33 @@ pub const PACK_MAX_ENTRIES: u64 = 1_000_000
 
 /// One compacted vault item storing pre-sealed overview and detail ciphertext envelopes.
 pub struct PackEntry {
-    item_id: [u8; 16],
-    sealed_overview: Vec<u8>,
-    sealed_detail: Vec<u8>,
+    pub item_id: [u8; 16],
+    pub sealed_overview: Vec<u8>,
+    pub sealed_detail: Vec<u8>,
 }
 
 /// Overview-only projection returned by `pack_read_overviews` without touching sealed details.
 pub struct PackOverview {
-    item_id: [u8; 16],
-    sealed_overview: Vec<u8>,
+    pub item_id: [u8; 16],
+    pub sealed_overview: Vec<u8>,
 }
 
 /// Complete decoded checkpoint pack (entries strictly ascending by `item_id`).
 pub struct PackFile {
-    version: u8,
-    vault_id: db_vault.VaultId,
-    epoch_id: db_vault.EpochId,
-    pack_gen: u64,
-    entries: Vec<PackEntry>,
+    pub version: u8,
+    pub vault_id: db_vault.VaultId,
+    pub epoch_id: db_vault.EpochId,
+    pub pack_gen: u64,
+    pub entries: Vec<PackEntry>,
 }
 
 /// Overview-only decoded checkpoint pack (overviews strictly ascending by `item_id`).
 pub struct PackOverviewSet {
-    version: u8,
-    vault_id: db_vault.VaultId,
-    epoch_id: db_vault.EpochId,
-    pack_gen: u64,
-    overviews: Vec<PackOverview>,
+    pub version: u8,
+    pub vault_id: db_vault.VaultId,
+    pub epoch_id: db_vault.EpochId,
+    pub pack_gen: u64,
+    pub overviews: Vec<PackOverview>,
 }
 
 priv struct PkHeader {

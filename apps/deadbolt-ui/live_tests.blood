@@ -1,6 +1,6 @@
 /// Native operations run with reproducible entropy, a simulated clock and
 /// a real encrypted vault on MemFs. Never use the system clipboard here.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 test "duit_generate_password_and_five_words_in_both_forms" {
     provide {

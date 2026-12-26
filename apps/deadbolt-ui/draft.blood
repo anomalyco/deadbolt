@@ -1,7 +1,7 @@
 /// Draft lifecycle and commit boundaries for the inline item editor.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-pub fn dui_clear_item_form(mut s: AppState) {
+priv fn dui_clear_item_form(mut s: AppState) {
     s.new_title.set("")
     s.new_user.set("")
     s.user_mask.set("")
@@ -20,7 +20,7 @@ pub fn dui_clear_item_form(mut s: AppState) {
     s.modal_error = ""
 }
 
-fn dui_tag_match(tags: Vec<str>, query: str) -> bool {
+priv fn dui_tag_match(tags: Vec<str>, query: str) -> bool {
     for tag in tags { if dui_contains_ci(tag, query) { return true } }
     false
 }
@@ -43,7 +43,7 @@ priv fn dui_append_tags(mut tags: Vec<str>, text: str) {
     }
 }
 
-fn dui_draft_raw_tags(s: AppState) -> Vec<str> {
+priv fn dui_draft_raw_tags(s: AppState) -> Vec<str> {
     let chips = s.draft.chips.clone()
     dui_append_tags(mut chips, s.draft.tags.value)
     let raw: Vec<str> = Vec.with_capacity<str>(chips.len())
@@ -56,7 +56,7 @@ fn dui_draft_raw_tags(s: AppState) -> Vec<str> {
     raw
 }
 
-fn dui_toggle_favorite(mut s: AppState) {
+priv fn dui_toggle_favorite(mut s: AppState) {
     if dui_editing(s) {
         s.draft.favorite = !s.draft.favorite
     } else if s.selected_item < s.items.len() {
@@ -70,16 +70,16 @@ fn dui_toggle_favorite(mut s: AppState) {
     }
 }
 
-fn dui_toggle_otp(mut s: AppState) {
+priv fn dui_toggle_otp(mut s: AppState) {
     if !dui_editing(s) { return }
     s.draft.reveal = !s.draft.reveal
     let end = if s.draft.reveal { s.draft.otp.value.len() } else { s.draft.mask.value.len() }
     s.pending_caret = .Some(ui.engine.Caret { field: dui_otp_id(), at: end.to_u32() })
 }
 
-fn dui_login_fields(s: AppState) -> bool { dui_template_is(s, "login") }
+priv fn dui_login_fields(s: AppState) -> bool { dui_template_is(s, "login") }
 
-fn dui_draft_notes_changed(mut s: AppState, change: ui.FieldChange) {
+priv fn dui_draft_notes_changed(mut s: AppState, change: ui.FieldChange) {
     if s.draft.template == "Note" {
         dui_secret_change(mut s.draft.notes, mut s.draft.note_mask, change, s.draft.show_note)
     } else {
@@ -87,7 +87,7 @@ fn dui_draft_notes_changed(mut s: AppState, change: ui.FieldChange) {
     }
 }
 
-fn dui_toggle_draft_note(mut s: AppState) {
+priv fn dui_toggle_draft_note(mut s: AppState) {
     if !dui_editing(s) || s.draft.template != "Note" { return }
     s.draft.show_note = !s.draft.show_note
     let end = if s.draft.show_note { s.draft.notes.value.len() } else { s.draft.note_mask.value.len() }
@@ -151,12 +151,12 @@ priv fn dui_save_demo_fields(mut s: AppState, idx: u64) {
     }
 }
 
-fn dui_explain(mut s: AppState, text: str) {
+priv fn dui_explain(mut s: AppState, text: str) {
     if dui_editing(s) { s.modal_error = text.clone() }
     else { s.status_toast = text.clone(); s.toast_until_ns = 0 }
 }
 
-fn dui_rename_demo(mut s: AppState) {
+priv fn dui_rename_demo(mut s: AppState) {
     if !s.is_demo || s.active_vault >= s.vaults.len() || s.name_field.value.len() == 0 { return }
     s.vaults[s.active_vault].name = s.name_field.value.clone()
     s.name_field.set("")
@@ -310,7 +310,7 @@ priv fn dui_save_edit_item(mut s: AppState) {
 }
 
 /// Confirmation belongs to the item whose name is in the question.
-fn dui_arm_delete(mut s: AppState) {
+priv fn dui_arm_delete(mut s: AppState) {
     if s.locked || s.section != .Items || s.modal != .None || s.vault_menu_open { return }
     let .Some(d) = s.detail else { return }
     if s.selected_item >= s.items.len() || s.items[s.selected_item].id != d.id { return }

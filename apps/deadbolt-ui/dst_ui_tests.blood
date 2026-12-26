@@ -1,5 +1,5 @@
 /// Seeded walks through the native event router, using the demo vault and simulated time.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 @overflow(wrap)
 priv fn duit_dst_rng(mut state: u64) -> u64 {

@@ -1,6 +1,6 @@
 /// Local multi-vault registry and active-vault resolution (Wave 4b hole
 /// `vault_registry`, prefix `vr_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Maximum vault entries stored in one local registry.
 pub const VR_MAX_VAULTS: u64 = 64u64
@@ -17,14 +17,14 @@ priv const VR_MAX_FILE_BYTES: u64 = 266_830u64
 
 /// One named vault directory registered on this device.
 pub struct VrEntry {
-    name: str,
-    path: str,
+    pub name: str,
+    pub path: str,
 }
 
 /// Local multi-vault registry.
 pub struct VrRegistry {
-    active: Option<str>,
-    entries: Vec<VrEntry>,
+    pub active: Option<str>,
+    pub entries: Vec<VrEntry>,
 }
 
 priv fn vr_valid_name(name: str) -> bool {

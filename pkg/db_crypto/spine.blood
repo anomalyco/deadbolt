@@ -1,6 +1,6 @@
 /// Locked Wave 2a spine for `db_crypto`: shared types, constants, and live wrappers
 /// over `std.crypto` and `tls`. See `INTERFACE.md` for exact behavioral contracts.
-namespace db_crypto;
+namespace db_crypto
 
 pub const SHA256_LEN: u64 = 32
 pub const SHA512_LEN: u64 = 64
@@ -54,14 +54,14 @@ pub enum CryptoError {
 
 @derive(Copy, Eq, Show)
 pub struct Argon2Params {
-    mem_kib: u32,
-    time_cost: u32,
-    lanes: u32,
+    pub mem_kib: u32,
+    pub time_cost: u32,
+    pub lanes: u32,
 }
 
 @derive(Copy)
 pub struct Digest32 {
-    bytes: [u8; 32],
+    pub bytes: [u8; 32],
 }
 
 impl std.Eq for Digest32 {

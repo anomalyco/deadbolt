@@ -1,5 +1,5 @@
 /// CLI entrypoints for Deadbolt Send and WebAuthn ES256 passkeys (prefix `fo_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const FO_SEND_DEFAULT_TTL: u64 = 86_400u64
 priv const FO_SEND_MAX_ENV_BYTES: u64 = db_sync.SND_MAX_BODY_BYTES + 16_384u64

@@ -1,20 +1,20 @@
 /// Vault initialization, multi-epoch chain verification, unlock, status,
 /// offline verification, and WAL repair (prefix `vo_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const VO_MIN_ENVELOPE_BYTES: u64 = 72u64 // 24-byte nonce + 48-byte CMT-4 overhead
 
 pub struct UnlockedVault {
-    bootstrap: Bootstrap,
-    manifest: db_vault.EpochManifest,
-    epoch_chain: Vec<db_vault.EpochManifest>,
-    epoch_ids: Vec<db_vault.EpochId>,
-    epoch_keys: Vec<(db_vault.EpochId, [u8; 32])>,
-    ed_seed: [u8; 32],
-    kem_sk: [u8; 32],
-    noise_sk: [u8; 32],
-    k_epoch: [u8; 32],
-    genesis_nonce: [u8; 32],
+    pub bootstrap: Bootstrap,
+    pub manifest: db_vault.EpochManifest,
+    pub epoch_chain: Vec<db_vault.EpochManifest>,
+    pub epoch_ids: Vec<db_vault.EpochId>,
+    pub epoch_keys: Vec<(db_vault.EpochId, [u8; 32])>,
+    pub ed_seed: [u8; 32],
+    pub kem_sk: [u8; 32],
+    pub noise_sk: [u8; 32],
+    pub k_epoch: [u8; 32],
+    pub genesis_nonce: [u8; 32],
 }
 
 pub fn vo_wipe_epoch_keys(mut keys: Vec<(db_vault.EpochId, [u8; 32])>) {
@@ -338,10 +338,10 @@ priv fn vo_reseal_bootstrap(
 }
 
 pub struct VoInitResult {
-    vault_id_hex: str,
-    secret_key_hex: str,
-    recovery_words: Vec<str>,
-    device_id_hex: str,
+    pub vault_id_hex: str,
+    pub secret_key_hex: str,
+    pub recovery_words: Vec<str>,
+    pub device_id_hex: str,
 }
 
 pub fn vo_init_headless(

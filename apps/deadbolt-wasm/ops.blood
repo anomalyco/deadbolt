@@ -1,5 +1,5 @@
 /// Crypto self-test and stateless protocol/utility ops for `deadbolt_wasm` (prefix `dbw_`).
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 pub const DBW_VERSION: str = "0.0.0-v1"
 pub const DBW_CORE: str = "blood-wasm"

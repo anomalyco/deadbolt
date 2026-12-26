@@ -1,6 +1,6 @@
 /// Padmé padding (Wave 1a hole `padme`, prefix `pdm_`).
 /// Canonical Padmé padding (floor 256); see `INTERFACE.md` §3.2 and `docs/ARCHITECTURE.md` (P7, D2).
-namespace db_vault;
+namespace db_vault
 
 priv const pdm_U32_MAX: u64 = 0xffff_ffff
 

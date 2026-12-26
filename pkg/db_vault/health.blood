@@ -1,6 +1,6 @@
 /// Pure password health analysis and HIBP k-anonymity helpers (prefix `hl_`).
 /// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
-namespace db_vault;
+namespace db_vault
 
 priv const HL_OLD_SECS: u64 = 365u64 * 86400u64
 priv const HL_EXPIRING_SECS: u64 = 60u64 * 86400u64
@@ -30,36 +30,36 @@ pub enum HealthKind {
 
 /// Input projection for one vault item analyzed by `hl_analyze`.
 pub struct HealthItemInput {
-    id_hex: str,
-    title: str,
-    template: str,
-    password: str,
-    has_totp: bool,
-    updated_at_secs: u64,
-    expiry: str,
+    pub id_hex: str,
+    pub title: str,
+    pub template: str,
+    pub password: str,
+    pub has_totp: bool,
+    pub updated_at_secs: u64,
+    pub expiry: str,
 }
 
 /// One issue detected by `hl_analyze`. Never contains plaintext passwords.
 pub struct HealthFinding {
-    id_hex: str,
-    title: str,
-    kind: HealthKind,
-    severity: HealthSeverity,
-    detail: str,
-    entropy_bits: u16,
+    pub id_hex: str,
+    pub title: str,
+    pub kind: HealthKind,
+    pub severity: HealthSeverity,
+    pub detail: str,
+    pub entropy_bits: u16,
 }
 
 /// Aggregate health score, counters, and findings returned by `hl_analyze`.
 pub struct HealthReport {
-    score: u8,
-    total_items: u64,
-    weak_count: u64,
-    reused_count: u64,
-    common_count: u64,
-    old_count: u64,
-    missing_2fa_count: u64,
-    expiring_count: u64,
-    findings: Vec<HealthFinding>,
+    pub score: u8,
+    pub total_items: u64,
+    pub weak_count: u64,
+    pub reused_count: u64,
+    pub common_count: u64,
+    pub old_count: u64,
+    pub missing_2fa_count: u64,
+    pub expiring_count: u64,
+    pub findings: Vec<HealthFinding>,
 }
 
 priv const HL_COMMON: [str; 100] = [

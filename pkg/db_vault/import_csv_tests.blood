@@ -1,5 +1,5 @@
 /// Unit tests for CSV and 1PUX import (`import_csv.blood`, prefix `ic_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn ic_t_err_parse(data: [u8], want: ImportErr) -> bool {
     try {

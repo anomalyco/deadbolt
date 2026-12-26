@@ -1,8 +1,8 @@
 /// Templates are loaded once at unlock. The draft holds only the current
 /// template's inputs, and the picker uses their stable positions in that list.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-struct DuiTyped {
+priv struct DuiTyped {
     spec: db_vault.TemplateFieldSpec,
     field: ui.TextField = ui.TextField {},
     mask: ui.TextField = ui.TextField {},
@@ -11,7 +11,7 @@ struct DuiTyped {
     revealed: bool = false,
 }
 
-fn dui_template_icon(name: str) -> DuiGlyph {
+priv fn dui_template_icon(name: str) -> DuiGlyph {
     if name == "Credit Card" || name == "Card" { return .Card }
     if name == "Wi-Fi" { return .Wifi }
     if name == "Database" || name == "Server" { return .Server }
@@ -22,7 +22,7 @@ fn dui_template_icon(name: str) -> DuiGlyph {
     .Note
 }
 
-fn dui_template_index(templates: Vec<db_vault.Template>, name: str, id: str) -> u64 {
+priv fn dui_template_index(templates: Vec<db_vault.Template>, name: str, id: str) -> u64 {
     for i in 0..templates.len() {
         let t = templates[i]
         if id.len() != 0 {
@@ -37,7 +37,7 @@ fn dui_template_index(templates: Vec<db_vault.Template>, name: str, id: str) -> 
 /// The overview schema has seven item kinds. For extra types the encrypted
 /// Note subtitle carries only the template ID. Never promote custom values
 /// into searchable metadata, even if a field happens to be named username.
-fn dui_resolve_templates(mut rows: Vec<ItemRow>, templates: Vec<db_vault.Template>) {
+priv fn dui_resolve_templates(mut rows: Vec<ItemRow>, templates: Vec<db_vault.Template>) {
     for row in mut rows {
         if row.template != "Note" || !row.username.starts_with("template:") { continue }
         row.type_id = dui_slice_str(row.username, 9, row.username.len())
@@ -47,7 +47,7 @@ fn dui_resolve_templates(mut rows: Vec<ItemRow>, templates: Vec<db_vault.Templat
     }
 }
 
-fn dui_resolve_detail(s: AppState, mut d: ItemDetailView) {
+priv fn dui_resolve_detail(s: AppState, mut d: ItemDetailView) {
     for item in s.items {
         if item.id != d.id { continue }
         d.template = item.template.clone()
@@ -70,7 +70,7 @@ fn dui_resolve_detail(s: AppState, mut d: ItemDetailView) {
     }
 }
 
-fn dui_load_typed(mut s: AppState, i: u64) {
+priv fn dui_load_typed(mut s: AppState, i: u64) {
     s.draft.typed = []
     s.draft.type_index = i
     if i >= s.templates.len() { return }
@@ -99,15 +99,15 @@ fn dui_load_typed(mut s: AppState, i: u64) {
     }
 }
 
-fn dui_template_is(s: AppState, id: str) -> bool {
+priv fn dui_template_is(s: AppState, id: str) -> bool {
     s.draft.type_index < s.templates.len() && s.templates[s.draft.type_index].id == id
 }
 
-fn dui_specialized(s: AppState) -> bool {
+priv fn dui_specialized(s: AppState) -> bool {
     !dui_template_is(s, "login") && !dui_template_is(s, "secure_note")
 }
 
-fn dui_type_choice(mut s: AppState, idx: u64) {
+priv fn dui_type_choice(mut s: AppState, idx: u64) {
     s.picker = .None
     if s.modal != .NewItem || idx >= s.templates.len() || idx == s.draft.type_index { return }
     let busy = s.new_pass.value.len() != 0 || s.new_user.value.len() != 0 || s.new_url.value.len() != 0
@@ -125,9 +125,9 @@ fn dui_type_choice(mut s: AppState, idx: u64) {
     if dui_template_is(s, "secure_note") { dui_update_mask(s.draft.notes, mut s.draft.note_mask) }
 }
 
-fn dui_typed_id(idx: u64) -> ui.Id { dui_form_id().index(idx).child("input").child("value") }
+priv fn dui_typed_id(idx: u64) -> ui.Id { dui_form_id().index(idx).child("input").child("value") }
 
-fn dui_typed_secret(s: AppState, id: ui.Id) -> u64 {
+priv fn dui_typed_secret(s: AppState, id: ui.Id) -> u64 {
     for i in 0..s.draft.typed.len() {
         let f = s.draft.typed[i]
         if (f.secret || deadbolt.la_totp_uri(f.field.value)) && id == dui_typed_id(i) { return i }
@@ -145,13 +145,13 @@ priv fn dui_apply_typed(mut f: DuiTyped, id: ui.Id, change: ui.FieldChange) -> O
     .None
 }
 
-fn dui_typed_change(mut s: AppState, idx: u64, change: ui.FieldChange) {
+priv fn dui_typed_change(mut s: AppState, idx: u64, change: ui.FieldChange) {
     if !dui_editing(s) || idx >= s.draft.typed.len() { return }
     s.pending_caret = dui_apply_typed(mut s.draft.typed[idx], dui_typed_id(idx), change)
     s.modal_error = ""
 }
 
-fn dui_toggle_typed(mut s: AppState, idx: u64) {
+priv fn dui_toggle_typed(mut s: AppState, idx: u64) {
     if !dui_editing(s) || idx >= s.draft.typed.len() { return }
     let f = s.draft.typed[idx]
     if !f.secret || f.spec.kind == .Totp || deadbolt.la_totp_uri(f.field.value) || f.spec.name == "passkey_key" { return }
@@ -161,7 +161,7 @@ fn dui_toggle_typed(mut s: AppState, idx: u64) {
     s.pending_caret = .Some(ui.engine.Caret { field: dui_typed_id(idx), at: at.to_u32() })
 }
 
-fn dui_missing_field(s: AppState) -> bool {
+priv fn dui_missing_field(s: AppState) -> bool {
     if s.draft.type_index >= s.templates.len() { return true }
     for f in s.draft.typed {
         if f.spec.required && !f.keep && f.field.value.len() == 0 { return true }
@@ -169,7 +169,7 @@ fn dui_missing_field(s: AppState) -> bool {
     false
 }
 
-fn dui_save_demo_typed(mut s: AppState, idx: u64) {
+priv fn dui_save_demo_typed(mut s: AppState, idx: u64) {
     if !dui_specialized(s) { return }
     let t = s.templates[s.draft.type_index]
     s.items[idx].type_id = t.id.clone()

@@ -1,6 +1,6 @@
 /// Canonical item record codec, inventory, export, and CRDT merge ops for `deadbolt_wasm` (prefix `dbw_`).
 /// All plaintext record buffers and derived keys are zeroized before return via `defer`.
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv const DBW_REC_VERSION: u8 = 1u8
 pub const DBW_MAX_EXPORT_RECORDS: u64 = 256u64

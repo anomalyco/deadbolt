@@ -1,12 +1,12 @@
 /// Dual-path encrypted `MeshSession` pairing independent `direct` and `relay` Noise
 /// datagram states with a `PathSelector` (Wave 3b-1, prefix `msess_`).
-namespace db_mesh;
+namespace db_mesh
 
 /// Non-`Copy` encrypted mesh session (affine-checked in `blood-lint.json`) so send nonces
 /// can never be forked across copies. Always call `msess_wipe` when finished.
 pub struct MeshSession {
     priv pair: db_crypto.NoiseDatagramPair,
-    selector: PathSelector,
+    pub selector: PathSelector,
 }
 
 priv fn msess_map_crypto_err(err: db_crypto.CryptoError) -> MeshError {

@@ -1,5 +1,5 @@
 /// CLI entrypoints for vault health, import, settings, and self-update (prefix `fo_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const FO_HTTP_TIMEOUT_MS: u64 = 15_000u64
 priv const FO_HIBP_MAX_BYTES: u64 = 524_288u64

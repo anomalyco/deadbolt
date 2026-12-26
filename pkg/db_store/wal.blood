@@ -2,7 +2,7 @@
 /// (Wave 2b hole `wal`, prefix `wal_`).
 /// Wire layout: `WAL_MAGIC[4] || u32_le(len) || payload || blake3_hash(header || payload)[0..8]`.
 /// See `INTERFACE.md` §4.2 and `docs/ARCHITECTURE.md` (D4, P10).
-namespace db_store;
+namespace db_store
 
 /// Byte length of the WAL frame header (`magic[4] || u32_le(len)`).
 pub const WAL_HEADER_LEN: u64 = 8
@@ -17,9 +17,9 @@ pub const WAL_MAX_RECORD_LEN: u64 = 32 * 1024 * 1024
 /// `valid_offset` points immediately past the last complete valid record; any torn or
 /// corrupt trailing bytes starting at `valid_offset` are ignored (`truncated == true`).
 pub struct WalScanResult {
-    records: Vec<Vec<u8>>,
-    valid_offset: u64,
-    truncated: bool,
+    pub records: Vec<Vec<u8>>,
+    pub valid_offset: u64,
+    pub truncated: bool,
 }
 
 priv fn wal_hash_frame(frame: [u8], frames_len: u64) -> [u8; 32] fails { StoreError } {

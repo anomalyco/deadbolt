@@ -1,7 +1,7 @@
 /// Dual-path relay-first WebSocket sync client and listener with authenticated
 /// Disco hole-punching inside `MeshSession` and optional RFC 5389 STUN probe
 /// (Wave 3cd hole `net_relay_ws`, prefix `nrw_`). See `INTERFACE.md` §8.3.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NRW_FWD_HDR_LEN: u64 = 41u64
 priv const NRW_REG_LEN: u64 = 41u64

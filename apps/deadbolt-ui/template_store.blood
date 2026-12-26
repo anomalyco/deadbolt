@@ -1,6 +1,6 @@
 /// In-place template updates preserve the signed passkey record and
 /// keep the revision check under the vault lock.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn dui_set_value(mut value: db_vault.Mvr, device: db_vault.DeviceId, data: str) fails { deadbolt.CliError } {
     if value.entries.len() > 1 { fail .Exists }
@@ -185,7 +185,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     deadbolt.hx_encode(item_id)
 }
 
-fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !dui_editing(s) || !dui_specialized(s) || dui_missing_field(s) { return }
     let .Some(sess) = s.session else { return }
     let result: Result<str, str> = try { .Ok(dui_store_template(s, sess)?) }

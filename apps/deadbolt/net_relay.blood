@@ -2,7 +2,7 @@
 /// Zero disk storage, zero vault keys, bounded in-memory peer table with 60 s TTL,
 /// stateless return-routability cookies, explicit single-destination forwarding, and
 /// bounded per-IP token-bucket rate limiting.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NR_MAX_ROUTES: u64 = 256u64
 priv const NR_MAX_PEERS_PER_ROUTE: u64 = 8u64

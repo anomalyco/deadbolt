@@ -1,7 +1,7 @@
 /// Wave 3a sync tests: 16-ary RBSR, `sync_wire` codec, lossy/reordered/forged 2-peer
 /// `NoiseDatagram` sync convergence, and `BlindNode` quota/pin/replay/zero-overlap tests
 /// (prefix `st_`).
-namespace db_sync;
+namespace db_sync
 
 priv fn st_a32(v: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]

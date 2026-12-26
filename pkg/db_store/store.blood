@@ -1,7 +1,7 @@
 /// Write-once, ciphertext-addressed local store over `std.sys.Fs` with atomic staged links,
 /// `SyncMode.Stable`, and `sync_dir_os` durability ordering (Wave 2b hole `store`, prefix `str_`).
 /// See `INTERFACE.md` §4.5 and `docs/ARCHITECTURE.md` (D4, P10).
-namespace db_store;
+namespace db_store
 
 /// Maximum byte size accepted when reading a signed `LocalHead` file (1 MiB).
 pub const HEAD_MAX_BYTES: u64 = 1024 * 1024
@@ -15,7 +15,7 @@ priv const STR_MODE_DIR: u32 = 448u32  // 0o700
 
 /// Handle identifying an initialized local store root directory.
 pub struct StoreHandle {
-    root: str,
+    pub root: str,
 }
 
 priv fn str_map_io(err: std.sys.IoError) -> StoreError {

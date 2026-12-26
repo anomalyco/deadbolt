@@ -3,7 +3,7 @@
 /// `ao_ask` runs strictly LOCKED (zero master password / zero KDF / no `std.sys.Env`),
 /// authenticating requests with a dedicated `<vault>/ask.key` (`0o600`, 32-byte Ed25519
 /// seed) that cannot decrypt vault items or sign deltas/epochs.
-namespace deadbolt;
+namespace deadbolt
 
 /// Filename of the request-only Ed25519 seed (`0o600`) inside a vault directory.
 pub const AO_ASK_KEY_FILE: str = "ask.key"

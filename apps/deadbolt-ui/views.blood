@@ -1,10 +1,10 @@
 /// The sidebar sits on the window background. Only the content pane has a rim.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_on_pw(move c: ui.FieldChange) -> Msg { .PwChanged { change: move c } }
-fn dui_on_sk(move c: ui.FieldChange) -> Msg { .SkChanged { change: move c } }
+priv fn dui_on_pw(move c: ui.FieldChange) -> Msg { .PwChanged { change: move c } }
+priv fn dui_on_sk(move c: ui.FieldChange) -> Msg { .SkChanged { change: move c } }
 
-fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str,
+priv fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str,
     glyph: DuiGlyph, modal: Modal) {
     let action = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(56.0) })
     let id = v.scope_id().child("open")
@@ -31,7 +31,7 @@ fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str,
     v.end(move action)
 }
 
-fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_lbl(p, mut v, "wordmark", "Deadbolt", .Fill, 46.0, 40.0, DUI_WELCOME, .Title)
     v.spacer("title_gap", .Fill, .Fixed(28.0))
     dui_welcome_action(p, s, mut v, "create", "Create a vault", .Plus, .CreateVault)
@@ -43,7 +43,7 @@ fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_btn(p, s, mut v, "import", "Import passwords…", .Fill, 36.0, .Secondary, .OpenModal { modal: .Import })
 }
 
-fn dui_unlock_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, key: str, title: str,
+priv fn dui_unlock_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, key: str, title: str,
     mask: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
     let line = v.open_stack(group, ui.Box { w: .Fill, h: .Fixed(36.0) })
     let invalid = s.unlock_error.len() > 0
@@ -58,7 +58,7 @@ fn dui_unlock_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str,
     v.end(move line)
 }
 
-fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_mark(p, mut v)
     v.spacer("mark_gap", .Fill, .Fixed(10.0))
     dui_center(p, mut v, "wordmark", "Deadbolt", 33.0, 28.0, DUI_WORDMARK, .Title)
@@ -111,7 +111,7 @@ fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let welcome = s.load_failed && s.vaults.len() == 0
     let root = v.open_stack("root", ui.Box { w: .Fill, h: .Fill })
     let lock = v.open_col("lock", ui.Box {
@@ -147,7 +147,7 @@ pub fn dui_draw_lock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move root)
 }
 
-fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, icon: DuiGlyph, target: Section) {
+priv fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, icon: DuiGlyph, target: Section) {
     let active = s.section == target
     let slot = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(32.0) })
     let hot = dui_hit(p, s, mut v, "btn", label, active, .SelectSection { section: target })
@@ -164,7 +164,7 @@ fn dui_nav_item(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label
     v.end(move slot)
 }
 
-fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let sidebar = v.open_col("sidebar", ui.Box {
         w: .Fixed(184.0), h: .Fill, gap: 0.0,
         pad: ui.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 },
@@ -190,7 +190,7 @@ fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move sidebar)
 }
 
-fn dui_global_keys(mut v: ui.View<Msg>) {
+priv fn dui_global_keys(mut v: ui.View<Msg>) {
     let cmd = ui.Mods { cmd: true }
     v.key(.Escape, ui.Mods {}, .Escape)
     v.key(.Char { ch: 'l' }, cmd, .Lock)
@@ -198,7 +198,7 @@ fn dui_global_keys(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'w' }, cmd, .Quit)
 }
 
-fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let wrap = v.open_stack("vault_menu_bg", ui.Box {
         w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, clip_children: true }),
     })
@@ -250,7 +250,7 @@ fn dui_draw_vault_menu(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move wrap)
 }
 
-fn dui_menu_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, icon: DuiGlyph, modal: Modal) {
+priv fn dui_menu_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, label: str, icon: DuiGlyph, modal: Modal) {
     let slot = v.open_stack(key, ui.Box { w: .Fill, h: .Fixed(32.0) })
     let _ = dui_hit(p, s, mut v, "open", label, false, .OpenModal { modal })
     let row = v.open_row("caption", ui.Box {
@@ -263,12 +263,12 @@ fn dui_menu_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, la
     v.end(move slot)
 }
 
-fn dui_copy_footer(s: AppState) -> bool {
+priv fn dui_copy_footer(s: AppState) -> bool {
     s.section == .Items && s.detail is .Some(_) && !dui_editing(s)
         && (dui_timed_copy(s) || s.status_toast == "Clipboard cleared")
 }
 
-fn dui_toast(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_toast(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let secret = dui_timed_copy(s)
     let box = v.open_col("toast", ui.Box {
         w: .Fixed(296.0), h: .Hug, gap: 10.0,
@@ -291,7 +291,7 @@ fn dui_toast(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move box)
 }
 
-fn dui_notice(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_notice(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let layer = v.open_col("notice", ui.Box {
         w: .Fill, h: .Fill, gap: 0.0,
         style: v.style(ui.Style { overlay: true, blocks_input: false,
@@ -305,7 +305,7 @@ fn dui_notice(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move layer)
 }
 
-fn dui_shell_keys(s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_shell_keys(s: AppState, mut v: ui.View<Msg>) {
     if s.vault_menu_open || (s.modal != .None && !dui_editing(s)) { return }
     dui_global_keys(mut v)
     let cmd = ui.Mods { cmd: true }
@@ -322,7 +322,7 @@ fn dui_shell_keys(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_draw_shell(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let root = v.open_stack("root", ui.Box {
         w: .Fill, h: .Fill,
         style: v.style(ui.Style { bg: .Some(p.rail), clip_children: true }),

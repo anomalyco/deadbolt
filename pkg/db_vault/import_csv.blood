@@ -1,6 +1,6 @@
 /// Strict RFC 4180 CSV and 1Password 1PUX (`export.data`) vault importer (prefix `ic_`).
 /// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
-namespace db_vault;
+namespace db_vault
 
 /// Maximum accepted import payload size in bytes (16 MiB).
 pub const IC_MAX_BYTES: u64 = 16u64 * 1024u64 * 1024u64
@@ -38,23 +38,23 @@ pub enum ImportErr {
 
 /// Normalized item parsed from an external password-manager export.
 pub struct ImportedItem {
-    title: str,
-    template: str,
-    username: str,
-    password: str,
-    url: str,
-    notes: str,
-    totp: str,
-    tags: Vec<str>,
-    extra_fields: Vec<(str, str)>,
+    pub title: str,
+    pub template: str,
+    pub username: str,
+    pub password: str,
+    pub url: str,
+    pub notes: str,
+    pub totp: str,
+    pub tags: Vec<str>,
+    pub extra_fields: Vec<(str, str)>,
 }
 
 /// Result of importing a CSV or 1PUX `export.data` payload.
 pub struct ImportResult {
-    format: ImportFormat,
-    items: Vec<ImportedItem>,
-    skipped: u64,
-    warnings: Vec<str>,
+    pub format: ImportFormat,
+    pub items: Vec<ImportedItem>,
+    pub skipped: u64,
+    pub warnings: Vec<str>,
 }
 
 priv struct ic_Cols {
@@ -205,7 +205,7 @@ priv fn ic_1pux_val_push(fv: std.json.Value, key: str, mut extra: Vec<(str, str)
             if ic_jget(fv, "email") is Option.Some { value: ev } {
                 match ev {
                     .Str { value: es } => ic_push_extra(mut extra, key, es),
-                    .Object { .. } => ic_push_extra(mut extra, key, ic_jstr(ev, "email_address")),
+                    .Object => ic_push_extra(mut extra, key, ic_jstr(ev, "email_address")),
                     _ => (),
                 }
                 return ()
@@ -583,7 +583,7 @@ priv fn ic_looks_totp_label(s: str) -> bool {
 }
 
 priv fn ic_parse_1pux_item(it: std.json.Value) -> Option<ImportedItem> {
-    if !(it is .Object { .. }) { return Option.None }
+    if !(it is .Object) { return Option.None }
     let cat: str = ic_jstr(it, "categoryUuid")
     if cat.len() == 0u64 { cat = ic_jstr(it, "category") }
     let template: str = ic_map_template(cat)
@@ -634,7 +634,7 @@ priv fn ic_parse_1pux_item(it: std.json.Value) -> Option<ImportedItem> {
                         let f = flds.get(fi)
                         if ic_jget(f, "value") is Option.Some { value: fv } {
                             let handled_totp: bool = false
-                            if fv is .Object { .. } {
+                            if fv is .Object {
                                 let tv: str = ic_jstr(fv, "totp")
                                 if tv.len() > 0u64 {
                                     if totp.len() == 0u64 { totp = tv }
@@ -680,7 +680,7 @@ priv fn ic_import_1pux(src: [u8]) -> ImportResult fails { ImportErr } {
     } catch {
         _ => fail .MalformedJson
     }
-    if !(root is .Object { .. }) { fail .MalformedJson }
+    if !(root is .Object) { fail .MalformedJson }
     let Option.Some { value: .List { items: accts } } = ic_jget(root, "accounts") else {
         fail .MalformedJson
     }

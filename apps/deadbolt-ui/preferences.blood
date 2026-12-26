@@ -1,21 +1,21 @@
 /// All appearance and timer changes take effect in the same dispatch.
 /// Apply I/O once per input batch, before a queued vault switch.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_load_settings(mut s: AppState, dir: str) needs { std.sys.Fs } {
+priv fn dui_load_settings(mut s: AppState, dir: str) needs { std.sys.Fs } {
     s.settings = deadbolt.la_load_settings(dir)
     s.settings_dirty = false
     s.relay_field.set(s.settings.relay_url)
     s.is_light = s.settings.theme == deadbolt.SS_THEME_LIGHT
 }
 
-fn dui_changed_settings(mut s: AppState) {
+priv fn dui_changed_settings(mut s: AppState) {
     s.picker = .None
     s.is_light = s.settings.theme == deadbolt.SS_THEME_LIGHT
     s.settings_dirty = !s.is_demo && s.session is .Some(_)
 }
 
-fn dui_apply_relay(mut s: AppState) {
+priv fn dui_apply_relay(mut s: AppState) {
     let url = s.relay_field.value
     if url.len() > 512 || (url.len() > 0 && !url.starts_with("wss://") && !url.starts_with("ws://")) {
         dui_explain(mut s, "Enter a WebSocket URL or clear the field for the default relay.")
@@ -26,7 +26,7 @@ fn dui_apply_relay(mut s: AppState) {
     if s.is_demo { dui_refresh_pairing(mut s, s.pair_nonce) }
 }
 
-fn dui_persist_settings(mut s: AppState) needs { std.sys.Fs } {
+priv fn dui_persist_settings(mut s: AppState) needs { std.sys.Fs } {
     s.settings_dirty = false
     if s.is_demo { return }
     let .Some(path) = s.vault_dir_opt else { return }
@@ -42,7 +42,7 @@ fn dui_persist_settings(mut s: AppState) needs { std.sys.Fs } {
     }
 }
 
-fn dui_record_activity(mut s: AppState, kind: u32, now_ns: u64) {
+priv fn dui_record_activity(mut s: AppState, kind: u32, now_ns: u64) {
     if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_SCROLL
         || kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_COMMIT || kind == ui.engine.EV_PREEDIT
         || kind == ui.engine.EV_A11Y_ACTION || kind == ui.engine.EV_HOTKEY {
@@ -50,9 +50,9 @@ fn dui_record_activity(mut s: AppState, kind: u32, now_ns: u64) {
     }
 }
 
-fn dui_idle_ns(s: AppState) -> u64 { s.settings.auto_lock_mins.to_u64() * 60_000_000_000 }
+priv fn dui_idle_ns(s: AppState) -> u64 { s.settings.auto_lock_mins.to_u64() * 60_000_000_000 }
 
-fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
+priv fn dui_idle_lock(mut s: AppState, now: u64) -> bool {
     if s.locked { return false }
     if s.last_activity_ns == 0 || now < s.last_activity_ns {
         s.last_activity_ns = now

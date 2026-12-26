@@ -1,26 +1,26 @@
 /// Rune's OpenCode theme uses Inter at 440 and 530 with larger optical
 /// sizes for headings. CoreText file registrations name a single face.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-const DUI_BODY: u8 = ui.FACE_USER
-const DUI_MEDIUM: u8 = ui.FACE_USER + 1
-const DUI_HEADING: u8 = ui.FACE_USER + 2
-const DUI_WORDMARK: u8 = ui.FACE_USER + 3
-const DUI_MONO: u8 = ui.FACE_USER + 4
-const DUI_TEXT: u8 = ui.FACE_USER + 5
-const DUI_FACT: u8 = ui.FACE_USER + 6
-const DUI_CAPTION: u8 = ui.FACE_USER + 7
-const DUI_SMALL: u8 = ui.FACE_USER + 8
-const DUI_WELCOME: u8 = ui.FACE_USER + 9
-const DUI_SECTION: u8 = ui.FACE_USER + 10
-const DUI_BADGE: u8 = ui.FACE_USER + 11
-const DUI_ABOUT: u8 = ui.FACE_USER + 12
-const DUI_LABEL: u8 = ui.FACE_USER + 13
-const DUI_HINT: u8 = ui.FACE_USER + 14
-const DUI_MONO_HINT: u8 = ui.FACE_USER + 15
-const DUI_SUBHEADING: u8 = ui.FACE_USER + 16
+priv const DUI_BODY: u8 = ui.FACE_USER
+priv const DUI_MEDIUM: u8 = ui.FACE_USER + 1
+priv const DUI_HEADING: u8 = ui.FACE_USER + 2
+priv const DUI_WORDMARK: u8 = ui.FACE_USER + 3
+priv const DUI_MONO: u8 = ui.FACE_USER + 4
+priv const DUI_TEXT: u8 = ui.FACE_USER + 5
+priv const DUI_FACT: u8 = ui.FACE_USER + 6
+priv const DUI_CAPTION: u8 = ui.FACE_USER + 7
+priv const DUI_SMALL: u8 = ui.FACE_USER + 8
+priv const DUI_WELCOME: u8 = ui.FACE_USER + 9
+priv const DUI_SECTION: u8 = ui.FACE_USER + 10
+priv const DUI_BADGE: u8 = ui.FACE_USER + 11
+priv const DUI_ABOUT: u8 = ui.FACE_USER + 12
+priv const DUI_LABEL: u8 = ui.FACE_USER + 13
+priv const DUI_HINT: u8 = ui.FACE_USER + 14
+priv const DUI_MONO_HINT: u8 = ui.FACE_USER + 15
+priv const DUI_SUBHEADING: u8 = ui.FACE_USER + 16
 
-fn dui_register_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost } {
+priv fn dui_register_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost } {
     if !sh.font(DUI_BODY, "$dir/Book.ttf", 0) { return false }
     sh.font(DUI_MEDIUM, "$dir/Medium.ttf", 1) &&
         sh.font(DUI_HEADING, "$dir/Title.ttf", 2) &&
@@ -40,7 +40,7 @@ fn dui_register_fonts(mut sh: ui.Window, dir: str) -> bool needs { ui.WindowHost
         sh.font(DUI_SUBHEADING, "$dir/Subheading.ttf", 1)
 }
 
-fn dui_load_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.os.Libc } {
+priv fn dui_load_fonts(mut sh: ui.Window) needs { ui.WindowHost, std.os.Libc } {
     // Resolve assets from the executable, never from a vault or the caller's cwd.
     let path = std.os.self_path() ?? ""
     let suffix = "/MacOS/Deadbolt"

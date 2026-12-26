@@ -1,5 +1,5 @@
 /// Offline RS(24, 20) child-epoch re-enrollment recovery (`recover`, prefix `rc_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const RC_MANIFEST_MAX_BYTES: u64 = 1_048_576u64
 
@@ -372,12 +372,12 @@ priv fn rc_load_latest_head(
 
 /// Result returned by headless vault recovery (`rc_recover_headless`).
 pub struct RcRecoverResult {
-    vault_id_hex: str,
-    device_id_hex: str,
-    secret_key_hex: str,
-    recovery_words: Vec<str>,
-    epoch_seq: u64,
-    corrected: u64,
+    pub vault_id_hex: str,
+    pub device_id_hex: str,
+    pub secret_key_hex: str,
+    pub recovery_words: Vec<str>,
+    pub epoch_seq: u64,
+    pub corrected: u64,
 }
 
 /// Recovers a vault from a 24-word recovery phrase without writing to stdout/stderr.

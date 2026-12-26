@@ -1,6 +1,6 @@
 /// Cubics from Deadbolt.icon/Assets/mark.svg in its 1024-unit viewBox.
 /// Split the silhouette at the neck. Only exterior edges need antialiasing.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 @derive(Copy)
 priv struct DuiFan { ink: ui.Color, mid: ui.canvas.Pt }
@@ -61,7 +61,7 @@ priv fn dui_paint_mark(p: DuiPalette, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     c
 }
 
-fn dui_mark(p: DuiPalette, mut v: ui.View<Msg>) {
+priv fn dui_mark(p: DuiPalette, mut v: ui.View<Msg>) {
     let row = v.open_row("logo", ui.Box { w: .Fill, h: .Fixed(48.0), gap: 0.0 })
     v.spacer("left", .Fill, .Fill)
     v.canvas("keyhole", ui.Size { w: 48.0, h: 48.0 }, |mut c, _| { c = dui_paint_mark(p, mut c) })

@@ -1,5 +1,5 @@
 /// Tests for `NoiseDatagram`, `noise_split_datagram`, and `noise_accept_ikpsk2` (prefix `ndgt_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn ndgt_a32(v: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]

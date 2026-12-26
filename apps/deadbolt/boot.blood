@@ -1,6 +1,6 @@
 /// Bootstrap file framing, safe bounded file I/O, atomic staging,
 /// exclusive vault locking, and strict `EpochManifest` codec (prefix `bt_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const VO_BOOTSTRAP_FILE: str = "bootstrap.dbv"
 pub const VO_LOCK_FILE: str = ".lock"
@@ -19,23 +19,23 @@ pub const VO_REC_NOISE_DOMAIN: str = db_vault.REC_NOISE_DOMAIN
 priv const BT_MODE_FILE: u32 = 384u32 // 0o600
 
 pub struct Bootstrap {
-    vault_id: db_vault.VaultId,
-    device_id: db_vault.DeviceId,
-    genesis_epoch_id: db_vault.EpochId,
-    genesis_manifest_hash: db_vault.BlobHash,
-    current_epoch_id: db_vault.EpochId,
-    current_manifest_hash: db_vault.BlobHash,
-    epoch_chain_hashes: Vec<db_vault.BlobHash>,
-    recovery_key_id: [u8; 16],
-    recovery_pk: [u8; 32],
-    device_ed_pk: [u8; 32],
-    device_kem_pk: [u8; 32],
-    device_noise_pk: [u8; 32],
-    salt: [u8; 16],
-    kdf: db_crypto.Argon2Params,
-    nonce24: [u8; 24],
-    header_aad: Vec<u8>,
-    sealed_secrets: Vec<u8>,
+    pub vault_id: db_vault.VaultId,
+    pub device_id: db_vault.DeviceId,
+    pub genesis_epoch_id: db_vault.EpochId,
+    pub genesis_manifest_hash: db_vault.BlobHash,
+    pub current_epoch_id: db_vault.EpochId,
+    pub current_manifest_hash: db_vault.BlobHash,
+    pub epoch_chain_hashes: Vec<db_vault.BlobHash>,
+    pub recovery_key_id: [u8; 16],
+    pub recovery_pk: [u8; 32],
+    pub device_ed_pk: [u8; 32],
+    pub device_kem_pk: [u8; 32],
+    pub device_noise_pk: [u8; 32],
+    pub salt: [u8; 16],
+    pub kdf: db_crypto.Argon2Params,
+    pub nonce24: [u8; 24],
+    pub header_aad: Vec<u8>,
+    pub sealed_secrets: Vec<u8>,
 }
 
 pub fn vo_bootstrap_path(vault_dir: str) -> str { hx_join_path(vault_dir, VO_BOOTSTRAP_FILE) }

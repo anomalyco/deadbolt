@@ -1,5 +1,5 @@
 /// Password/passphrase generation and TOTP CLI commands (prefix `uo_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn uo_map_passgen_err(err: db_crypto.PassgenErr) -> CliError {
     match err {

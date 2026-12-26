@@ -1,6 +1,6 @@
 /// Wave 1b tests for RS(24, 20) over GF(2^10) and Shamir sharing over GF(2^8)
 /// (hole `recovery`, prefix `rec_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn rec_t_gf10_mul(a: u16, b: u16) -> u16 {
     let x: u16 = a & 0x03ffu16

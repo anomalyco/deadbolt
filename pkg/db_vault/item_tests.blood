@@ -1,6 +1,6 @@
 /// Wave 2a tests for split item schema, canonical codecs, and sealed envelopes
 /// (`item`, prefix `itm_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn itm_dev(seed: u8) -> DeviceId {
     let b: [u8; 32] = [0; 32]

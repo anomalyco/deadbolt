@@ -1,8 +1,8 @@
 /// Setup is available before the first unlock as well as from the vault menu.
 /// Keep the new session separate until the user has saved the recovery sheet.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_vault_slug(name: str) -> str {
+priv fn dui_vault_slug(name: str) -> str {
     let result = ""
     let dash = false
     for i in 0..name.len() {
@@ -16,7 +16,7 @@ fn dui_vault_slug(name: str) -> str {
     result
 }
 
-fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
+priv fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
     if path.starts_with("/") { return dui_trim_slash(path) }
     let .Some(home) = std.sys.Env.var("HOME") else { return "" }
     if home.len() == 0 { return "" }
@@ -26,14 +26,14 @@ fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
     "$home/.local/share/deadbolt/vaults/$slug"
 }
 
-fn dui_setup_ready(s: AppState) -> bool {
+priv fn dui_setup_ready(s: AppState) -> bool {
     if s.form.name.value.len() == 0 || s.form.password.field.value.len() == 0 { return false }
     if s.modal == .JoinDevice { s.form.code.field.value.len() > 0 }
     else if s.modal == .RecoverVault { s.form.code.field.value.len() > 0 && dui_pass_ready(s) }
     else { dui_pass_ready(s) }
 }
 
-fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let join = s.modal == .JoinDevice
     let recover = s.modal == .RecoverVault
     let title = if join { "Join device" } else if recover { "Recover vault" } else { "Create vault" }
@@ -62,7 +62,7 @@ fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_form_footer(p, s, mut v, title, ready, if join { .JoinDevice } else if recover { .RecoverVault } else { .CreateVault })
 }
 
-fn dui_start_setup(mut s: AppState, join: bool) {
+priv fn dui_start_setup(mut s: AppState, join: bool) {
     if (join && s.modal != .JoinDevice) || (!join && s.modal != .CreateVault) || s.live != .None { return }
     if !dui_setup_ready(s) { s.modal_error = "Fill in the required fields."; return }
     if !join && !dui_confirm_password(mut s) { return }
@@ -92,7 +92,7 @@ fn dui_start_setup(mut s: AppState, join: bool) {
     } else { s.pending_ops.push(.CreateVault) }
 }
 
-fn dui_start_recover(mut s: AppState) {
+priv fn dui_start_recover(mut s: AppState) {
     if s.modal != .RecoverVault || s.live != .None { return }
     if !dui_setup_ready(s) { s.modal_error = "Fill in the required fields."; return }
     if !dui_confirm_password(mut s) { return }
@@ -146,7 +146,7 @@ priv fn dui_show_recovery(mut s: AppState, move words: Vec<str>, move key: str) 
     s.modal_error = ""
 }
 
-fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+priv fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.modal != .CreateVault || s.is_demo || !dui_confirm_password(mut s) { return }
     let dir = dui_setup_path(s.form.name.value, s.form.path.value)
     if dir.len() == 0 || dir == "/" { s.modal_error = "Choose an absolute path for the new vault."; return }
@@ -164,7 +164,7 @@ fn dui_exec_create(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ran
     dui_show_recovery(mut s, move result.recovery_words, move result.secret_key_hex)
 }
 
-fn dui_exec_recover(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+priv fn dui_exec_recover(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.modal != .RecoverVault || s.is_demo || !dui_confirm_password(mut s) { return }
     let dir = dui_setup_path(s.form.name.value, s.form.path.value)
     if dir.len() == 0 || dir == "/" { s.modal_error = "Choose the existing vault folder."; return }
@@ -184,7 +184,7 @@ fn dui_exec_recover(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ra
     dui_show_recovery(mut s, move result.recovery_words, move result.secret_key_hex)
 }
 
-fn dui_copy_recovery(mut s: AppState, key: bool) {
+priv fn dui_copy_recovery(mut s: AppState, key: bool) {
     if s.modal != .Recovery || s.form.hidden || s.form.words.len() != 24 { return }
     if key {
         let hex = s.form.secret_key.clone()
@@ -199,7 +199,7 @@ fn dui_copy_recovery(mut s: AppState, key: bool) {
     let _ = dui_queue_copy(mut s, move text, true)
 }
 
-fn dui_request_open(mut s: AppState) {
+priv fn dui_request_open(mut s: AppState) {
     if s.modal != .Recovery || !s.form.saved || s.form.hidden { return }
     if s.is_demo { dui_open_preview(mut s, "Opened demo vault") }
     else { s.pending_ops.push(.OpenVault) }
@@ -219,7 +219,7 @@ priv fn dui_open_preview(mut s: AppState, message: str) {
     dui_explain(mut s, message)
 }
 
-fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.Env, std.sys.Fs } {
+priv fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.Env, std.sys.Fs } {
     let selected = try { deadbolt.la_use_vault(name)? }
     dui_lock_state(mut s)
     let fresh = dui_load_state_from_vault(path)
@@ -230,7 +230,7 @@ fn dui_switch_new(mut s: AppState, name: str, path: str) needs { std.sys.Env, st
     s = move fresh
 }
 
-fn dui_open_created(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_open_created(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.modal != .Recovery || !s.form.saved || s.form.hidden || s.is_demo { return }
     let created = move s.form.created
     s.form.created = .None
@@ -245,7 +245,7 @@ fn dui_open_created(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ra
     } else { s.unlock_error = move error }
 }
 
-fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Save your recovery key",
         if s.is_demo { "Demo only. These sample words and key won’t unlock a real vault." }
         else { "Keep these words in order and the secret key somewhere safe." })

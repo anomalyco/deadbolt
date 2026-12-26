@@ -1,18 +1,18 @@
 /// TCP + optional TLS 1.3 (`pkg/tls`) + RFC 6455 WebSocket (`db_mesh`) connection adapter
 /// (Wave 3cd hole `net_ws`, prefix `nws_`).
 /// See `INTERFACE.md` §8.2.
-namespace deadbolt;
+namespace deadbolt
 
 /// Owned WebSocket connection over TCP with optional pure-Blood TLS 1.3 session.
 /// Linear because it owns `fd: std.os.Fd` and `tls: Option<tls.Session>`.
 pub linear struct NwsConn {
-    fd: std.os.Fd,
-    tls_sess: Option<tls.Session>,
-    is_client: bool,
-    rx_buf: std.bytes.Bytes,
-    plain_buf: std.bytes.Bytes,
-    tx_buf: std.bytes.Bytes,
-    closed: bool,
+    pub fd: std.os.Fd,
+    pub tls_sess: Option<tls.Session>,
+    pub is_client: bool,
+    pub rx_buf: std.bytes.Bytes,
+    pub plain_buf: std.bytes.Bytes,
+    pub tx_buf: std.bytes.Bytes,
+    pub closed: bool,
 }
 
 priv const nws_POLL_NS: u64 = 1_000_000u64

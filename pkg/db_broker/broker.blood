@@ -2,25 +2,25 @@
 /// and bounded audit log (Wave 2b hole `broker`, prefix `brk_`).
 /// Intentionally exposes NO raw-secret export function (D7, P14).
 /// See `INTERFACE.md` §6.2 and `docs/ARCHITECTURE.md` (D7, P14).
-namespace db_broker;
+namespace db_broker
 
 /// Maximum permitted byte length of `CapPolicy.target`.
 pub const BROKER_MAX_TARGET_LEN: u64 = 1024
 
 /// One active or revoked capability grant tracked by `BrokerState`.
 pub struct CapGrant {
-    handle: CapHandle,
-    peer: PeerId,
-    policy: CapPolicy,
-    uses_left: u32,
-    approved: bool,
-    revoked: bool,
+    pub handle: CapHandle,
+    pub peer: PeerId,
+    pub policy: CapPolicy,
+    pub uses_left: u32,
+    pub approved: bool,
+    pub revoked: bool,
 }
 
 /// In-memory pure capability broker state and bounded append-only audit log.
 pub struct BrokerState {
-    audit_cap: u64,
-    next_audit_seq: u64,
+    pub audit_cap: u64,
+    pub next_audit_seq: u64,
     priv grants: Vec<CapGrant>,
     priv audit: Vec<AuditEvent>,
 }

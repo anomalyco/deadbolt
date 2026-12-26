@@ -2,7 +2,7 @@
 /// state machine wrapping `Noise_XXpsk0` (1-scan QR), and `CPace` spoken-code helpers
 /// (Wave 3cd hole `pairing`, prefix `pr_`).
 /// See `INTERFACE.md` §5.6 and `docs/ARCHITECTURE.md` (D6).
-namespace db_sync;
+namespace db_sync
 
 /// QR payload wire format version (pinned to 1).
 pub const PAIR_VERSION: u8 = 1u8
@@ -22,11 +22,11 @@ priv const PR_MAX_B64URL_LEN: u64 = 282u64
 
 /// Decoded 1-scan QR pairing payload (D6).
 pub struct QrPayload {
-    version: u8,
-    psk: [u8; 32],
-    room_id: [u8; 16],
-    relay_hint: str,
-    host_pk_hash: [u8; 32],
+    pub version: u8,
+    pub psk: [u8; 32],
+    pub room_id: [u8; 16],
+    pub relay_hint: str,
+    pub host_pk_hash: [u8; 32],
 }
 
 /// Pairing state-machine lifecycle phase.
@@ -41,17 +41,17 @@ pub enum PairingPhase {
 /// Verified outcome emitted once a `Noise_XXpsk0` pairing handshake completes.
 /// Non-`Copy` and listed in `blood-lint.json` `affine`; call `pr_result_wipe` when finished.
 pub struct PairingResult {
-    pair: db_crypto.NoiseDatagramPair,
-    handshake_hash: [u8; 32],
-    remote_static: [u8; 32],
-    sas: [u8; 6],
+    pub pair: db_crypto.NoiseDatagramPair,
+    pub handshake_hash: [u8; 32],
+    pub remote_static: [u8; 32],
+    pub sas: [u8; 6],
 }
 
 /// Host-side (responder) pairing state machine wrapping `Noise_XXpsk0` (and optional `CPace`).
 /// Non-`Copy` and listed in `blood-lint.json` `affine`; call `pr_host_wipe` when finished or on abort.
 pub struct PairingHost {
-    phase: PairingPhase,
-    room_id: [u8; 16],
+    pub phase: PairingPhase,
+    pub room_id: [u8; 16],
     priv noise: Option<db_crypto.NoiseHandshake>,
     priv cpace: Option<db_crypto.CpaceState>,
     priv cpace_msg: [u8; 32],
@@ -61,8 +61,8 @@ pub struct PairingHost {
 /// Joiner-side (initiator) pairing state machine wrapping `Noise_XXpsk0` (and optional `CPace`).
 /// Non-`Copy` and listed in `blood-lint.json` `affine`; call `pr_joiner_wipe` when finished or on abort.
 pub struct PairingJoiner {
-    phase: PairingPhase,
-    room_id: [u8; 16],
+    pub phase: PairingPhase,
+    pub room_id: [u8; 16],
     priv noise: Option<db_crypto.NoiseHandshake>,
     priv cpace: Option<db_crypto.CpaceState>,
     priv cpace_msg: [u8; 32],

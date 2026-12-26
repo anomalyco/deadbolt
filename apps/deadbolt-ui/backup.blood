@@ -1,8 +1,8 @@
 /// Never overwrite an existing destination. Both formats are staged as
 /// owner-only files and published atomically by the vault's Fs writer.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_export_mode(mut s: AppState, csv: bool) {
+priv fn dui_export_mode(mut s: AppState, csv: bool) {
     if s.modal != .Export || s.form.csv == csv { return }
     s.modal_error = ""
     s.form.csv = csv
@@ -11,7 +11,7 @@ fn dui_export_mode(mut s: AppState, csv: bool) {
     s.form.focus = .Some(.Path)
 }
 
-fn dui_request_export(mut s: AppState) {
+priv fn dui_request_export(mut s: AppState) {
     if s.locked || s.modal != .Export || s.form.path.value.len() == 0 { return }
     if !s.form.csv && !dui_confirm_password(mut s) { return }
     if s.is_demo {
@@ -31,7 +31,7 @@ priv fn dui_write_export(sess: deadbolt.LaSession, path: str, csv: bool, passwor
     deadbolt.bt_write_file_atomic(path, data.view_of())?
 }
 
-fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+priv fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
     if s.locked || s.modal != .Export || s.is_demo { return }
     if !s.form.csv && !dui_confirm_password(mut s) { return }
     let .Some(sess) = s.session else { return }
@@ -50,7 +50,7 @@ fn dui_exec_export(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Ran
     dui_explain(mut s, message)
 }
 
-fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+priv fn dui_export_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Export vault", "Save a copy of your items, including Recently Deleted.")
     let csv = s.form.csv
     let mode = dui_segments(p, mut v, "format", .Fill)

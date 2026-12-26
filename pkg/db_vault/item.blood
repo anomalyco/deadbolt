@@ -1,7 +1,7 @@
 /// D2 clean-sheet split `Overview` / `Detail` item schema, canonical encoding,
 /// and Padmé-padded CMT-4 envelope sealing (Wave 2a hole `item`, prefix `itm_`).
 /// See `INTERFACE.md` §3.6 and `docs/ARCHITECTURE.md` (P2, P7, D2).
-namespace db_vault;
+namespace db_vault
 
 /// Item identifier length in bytes (128-bit UUID/random ID).
 pub const ITEM_ID_LEN: u64 = 16
@@ -30,38 +30,38 @@ pub enum ItemKind {
 
 /// Non-secret searchable item header encrypted under `K_overview(e)` (D2).
 pub struct ItemOverview {
-    item_id: [u8; 16],
-    kind: ItemKind,
-    title: str,
-    subtitle: str,
-    origins: Vec<str>,
-    favorite: bool,
-    trashed: bool,
-    deleted: bool,
-    tags: OrSet,
-    updated_at: u64,
+    pub item_id: [u8; 16],
+    pub kind: ItemKind,
+    pub title: str,
+    pub subtitle: str,
+    pub origins: Vec<str>,
+    pub favorite: bool,
+    pub trashed: bool,
+    pub deleted: bool,
+    pub tags: OrSet,
+    pub updated_at: u64,
 }
 
 /// Named secret field whose concurrent offline writes are preserved as an `Mvr`.
 pub struct SecretField {
-    name: str,
-    value: Mvr,
+    pub name: str,
+    pub value: Mvr,
 }
 
 /// Reference to an external Padmé-padded STREAM-encrypted attachment blob.
 /// Callers must wipe `key` via `db_crypto.wipe_bytes` once finished.
 pub struct BlobRef {
-    hash: BlobHash,
-    key: [u8; 32],
-    size: u64,
-    mime: str,
+    pub hash: BlobHash,
+    pub key: [u8; 32],
+    pub size: u64,
+    pub mime: str,
 }
 
 /// Secret item body encrypted under `K_detail(e)` (D2).
 pub struct ItemDetail {
-    fields: Vec<SecretField>,
-    notes: Mvr,
-    blobs: Vec<BlobRef>,
+    pub fields: Vec<SecretField>,
+    pub notes: Mvr,
+    pub blobs: Vec<BlobRef>,
 }
 
 // --- internal helpers ---
