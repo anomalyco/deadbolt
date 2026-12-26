@@ -558,7 +558,7 @@ priv fn mn_with_vault(rest: Vec<str>, vault: str, saw_vault: bool) -> Vec<str> {
 priv fn mn_parse_pair(
     args: Vec<str>,
     vault_in: str,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { CliError } {
     if args.len() == 0u64 { fail .Usage }
     let sub: str = args[0u64].clone()
     let sub_rest: Vec<str> = []
@@ -569,8 +569,14 @@ priv fn mn_parse_pair(
     } else if sub == "join" {
         let has_code_env: bool = std.sys.Env.var("DEADBOLT_PAIR_CODE") is Option.Some { value } && value.len() > 0u64
         if mn_has_flag(sub_rest, "--code") || (!mn_has_flag(sub_rest, "--uri") && has_code_env) {
-            pc_parse_pair_join(sub_rest, vault_in)?
-        } else { po_parse_pair_join(sub_rest, vault_in)? }
+            let c = pc_parse_join_config(sub_rest, vault_in)?
+            wa_prepare_join_dir(c.vault)?
+            pc_join_code(c.vault, c.code, c.peer, c.auto_yes, c.timeout_ms)?
+        } else {
+            let c = po_parse_join_config(sub_rest, vault_in)?
+            wa_prepare_join_dir(c.vault)?
+            po_pair_join(c.vault, c.uri, c.peer, c.auto_yes, c.timeout_ms)?
+        }
     } else { fail .Usage }
 }
 
@@ -615,18 +621,7 @@ priv fn mn_run_net(
     }
     else if cmd == "listen" { ns_listen_cli(rest, vault)? }
     else if cmd == "sync" { ns_sync_cli(rest, vault)? }
-    else if cmd == "pair" {
-        if std.os.target() is .Windows && rest.len() > 0u64 && rest[0u64] == "join" {
-            let has_code_env: bool = std.sys.Env.var_non_empty("DEADBOLT_PAIR_CODE") is .Some(_)
-            if mn_has_flag(rest, "--code") || mn_has_flag(rest, "--uri") || has_code_env {
-                let jv: str = wa_flag_value(rest, "--vault") ?? vault.clone()
-                if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(jv)))? is .None {
-                    wa_ensure_private_dir(jv)?
-                }
-            }
-        }
-        mn_parse_pair(rest, vault)?
-    }
+    else if cmd == "pair" { mn_parse_pair(rest, vault)? }
     else if cmd == "ask" { ao_ask_cli(rest, vault)? }
     else if cmd == "approve" { ao_approve_cli(rest, vault)? }
     else if cmd == "health" { fo_health_cli(rest)? }

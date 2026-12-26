@@ -281,6 +281,21 @@ priv fn up_open_stage_exec(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys
     }
 }
 
+priv fn up_pick_backup_path(dir: str, base: str, pid: i32, nonce: u64) -> std.path.OsPath needs { std.sys.Fs } fails { CliError } {
+    for attempt in 0u64..8u64 {
+        let old_name: str = if attempt == 0u64 {
+            ".$base.$pid.$nonce.old"
+        } else {
+            let (p2, n2) = std.sys.Fs.temp_seed(base)
+            ".$base.$p2.$n2.$attempt.old"
+        }
+        let old_str: str = if dir.len() == 0u64 { old_name } else { hx_join_path(dir, old_name) }
+        let old_os = std.path.OsPath.from_str(old_str)
+        if bt_stat_opt(old_os)? is .None { return old_os }
+    }
+    fail .Exists
+}
+
 /// Atomically installs `bytes` at `target_path` via a synced sibling temp file
 /// created with mode `0o755`, never leaving a partial target binary on failure.
 pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
@@ -324,9 +339,7 @@ pub fn up_install_atomic(target_path: str, bytes: [u8]) needs { std.sys.Fs } fai
     if ren_res is .Err(err) {
         if std.os.target() is .Windows && had_target && err.kind is std.sys.IoKind.Denied {
             // Windows forbids overwriting a running executable in place, but allows renaming it aside.
-            let old_name: str = ".$base.$pid.$nonce.old"
-            let old_str: str = if dir.len() == 0u64 { old_name } else { hx_join_path(dir, old_name) }
-            let old_os = std.path.OsPath.from_str(old_str)
+            let old_os = up_pick_backup_path(dir, base, pid, nonce)?
             try { std.sys.Fs.rename_os(target_os, old_os)? } catch { e2 => fail bt_map_io(e2) }
             try { std.sys.Fs.rename_os(tmp_os, target_os)? } catch { e3 => {
                 let _ = try { std.sys.Fs.rename_os(old_os, target_os)? }

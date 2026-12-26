@@ -602,7 +602,7 @@ priv fn dui_run(
         deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE_SHA256"),
     )
     if std.os.target() is .Windows {
-        DuiPairBridge.set_system_root(std.sys.Env.var_non_empty("SystemRoot"))
+        DuiPairBridge.set_system_root(deadbolt.wa_read_system_root_env())
     }
     scope {
         let worker = fork { dui_worker(input, output) }
@@ -630,9 +630,25 @@ priv fn dui_run(
                 }
             }
             if !busy && app.live != .None {
-                if dui_take_work(mut app) is .Some(req) {
-                    let _ = input.send(move req)
-                    busy = true
+                let join_ready: bool = true
+                if std.os.target() is .Windows && app.live == .Join && !app.is_demo {
+                    // Harden %APPDATA%\deadbolt on the UI thread before DuiJobEnv masks
+                    // whether DEADBOLT_REGISTRY was explicitly set by the caller.
+                    let dir = dui_setup_path(app.form.name.value, app.form.path.value)
+                    if dir.len() > 0 && !std.path.is_root_in(.Windows, dir) {
+                        if (try { deadbolt.wa_ensure_default_registry_dir()? }) is .Err(e) {
+                            app.live = .None
+                            app.status_toast = ""
+                            app.modal_error = deadbolt.la_err_text(e)
+                            join_ready = false
+                        }
+                    }
+                }
+                if join_ready {
+                    if dui_take_work(mut app) is .Some(req) {
+                        let _ = input.send(move req)
+                        busy = true
+                    }
                 }
                 w.invalidate()
             }

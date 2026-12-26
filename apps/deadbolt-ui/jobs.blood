@@ -46,7 +46,7 @@ priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } 
         req.dir = dui_setup_path(req.name, s.form.path.value)
         req.code = s.form.code.field.value.clone()
         req.relay = s.form.relay.value.clone()
-        if req.dir.len() == 0 || req.dir == "/" {
+        if req.dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), req.dir) {
             s.modal_error = "Choose an absolute path for the new vault."
             s.live = .None
             s.status_toast = ""

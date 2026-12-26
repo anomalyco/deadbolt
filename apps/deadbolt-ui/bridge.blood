@@ -646,7 +646,24 @@ priv fn dui_exec_create_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, s
     dui_exec_create(mut s)
 }
 
-/// Live-window drain that enforces owner-only Windows NTFS DACLs on new vaults and exports
+priv fn dui_exec_recover_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if std.os.target() is .Windows && s.modal == .RecoverVault && !s.is_demo && dui_confirm_password(mut s) {
+        let dir = dui_setup_path(s.form.name.value, s.form.path.value)
+        if dir.len() > 0 && !std.path.is_root_in(.Windows, dir) {
+            let prep: Result<(), deadbolt.CliError> = try {
+                deadbolt.wa_ensure_default_registry_dir()?
+                .Ok(())
+            } catch { e => .Err(e) }
+            if prep is .Err(e) {
+                s.modal_error = deadbolt.la_err_text(e)
+                return
+            }
+        }
+    }
+    dui_exec_recover(mut s)
+}
+
+/// Live-window drain that enforces owner-only Windows NTFS DACLs on new vaults, registry, and exports
 /// while keeping `dui_drain_pending` free of `std.sys.Process` for in-memory tests.
 priv fn dui_drain_pending_live(mut s: AppState) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
@@ -660,6 +677,7 @@ priv fn dui_drain_pending_live(mut s: AppState) -> bool
         let was_locked = s.locked
         match move op {
             .CreateVault => dui_exec_create_live(mut s)
+            .RecoverVault => dui_exec_recover_live(mut s)
             .Export => dui_exec_export_live(mut s)
             other => dui_exec_op(mut s, move other)
         }

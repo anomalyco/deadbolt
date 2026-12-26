@@ -365,3 +365,18 @@ test "up_hc_skips_1xx_interim_and_caps_at_8" {
         assert ok9
     }
 }
+
+test "up_pick_backup_path_never_clobbers_existing" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/bin", 448u32)?
+        let first = up_pick_backup_path("/bin", "deadbolt.exe", 42i32, 7u64)?
+        assert first.display_safe() == "/bin/.deadbolt.exe.42.7.old"
+        std.sys.Fs.write("/bin/.deadbolt.exe.42.7.old", std.bytes.of_str("keep-me"))?
+        let second = up_pick_backup_path("/bin", "deadbolt.exe", 42i32, 7u64)?
+        assert second.display_safe() != "/bin/.deadbolt.exe.42.7.old"
+        assert bt_stat_opt(second)? is .None
+        if std.os.target() is .Windows {
+            assert (try { up_install_atomic("C:\\bin\\", b"x")?; false } catch { e => e == CliError.Usage })
+        }
+    }
+}
