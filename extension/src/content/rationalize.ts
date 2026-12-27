@@ -193,6 +193,20 @@ export function clusterFeatures(cluster: FormCluster, fields: ScannedField[], gr
   if (has("username", "email", "phone") && has("password", "new-password")) out.add("shape:identifier+password")
   if (claimed.length === 1) out.add("shape:one-field")
   if (claimed.filter((f) => f.facts.type === "password").length >= 3) out.add("shape:masked-3+")
+  // An explicit current / new / confirm trio is a change-password form even
+  // when its settings wording ("Account Settings", "Save changes", a
+  // /settings path) drags the model under its threshold: no other form asks
+  // for all three, each named, in masked boxes. autocomplete=off is common
+  // here, so the labels carry it; the tokens count when present.
+  const masked = claimed.filter((f) => f.facts.type === "password")
+  const says = (f: ScannedField, phrases: string[], token: string) =>
+    f.facts.autocomplete.includes(token) || phrases.some((phrase) => hasPhrase(f.facts.display, phrase))
+  const current = masked.find((f) => says(f, ["current password", "old password", "existing password"], "current-password"))
+  const fresh = masked.find((f) => f !== current && says(f, ["new password"], "new-password"))
+  const confirm = masked.find(
+    (f) => f !== current && f !== fresh && says(f, ["confirm password", "confirm new password", "repeat password", "retype password", "password again"], "new-password"),
+  )
+  if (current && fresh && confirm) out.add("shape:change-password-trio")
   // A masked box whose own words name a password, in any language clues.ts knows: not just a mask.
   const namedPassword = claimed.some((f) => f.facts.type === "password" && namesRole(f.facts, ["password", "new-password"]))
   if (namedPassword) out.add("role:named-password")
@@ -291,7 +305,8 @@ export const saysOtherwise = (features: readonly string[]) =>
  * Whether the cluster isn't a login, whatever its fields look like: its
  * log-odds fall under the model's threshold, and it says what else it's for.
  */
-export const notLogin = (odds: number, features: readonly string[], weights: Weights = model) => odds < weights.threshold && saysOtherwise(features)
+export const notLogin = (odds: number, features: readonly string[], weights: Weights = model) =>
+  !features.includes("shape:change-password-trio") && odds < weights.threshold && saysOtherwise(features)
 
 /** Runs `run` with other weights in place of weights.gen.ts: for the trainer, which scores candidates before writing one. */
 export function withWeights<T>(weights: Weights, run: () => T): T {

@@ -106,6 +106,22 @@ describe("other forms", () => {
     expect(result.fields.map((f) => f.role)).toEqual(["password", "new-password", "new-password"])
   })
 
+  test("change password: explicit trio in account settings, autocomplete off", () => {
+    page(
+      `<h1>Account Settings</h1>
+      <form>
+        <label for="a">Current password</label><input id="a" type="password" autocomplete="off">
+        <label for="b">New password</label><input id="b" type="password" autocomplete="off">
+        <label for="c">Confirm password</label><input id="c" type="password" autocomplete="off">
+        <button>Save changes</button>
+      </form>`,
+      "/settings",
+    )
+    const result = scanPage()
+    expect(result.kind).toBe("change-password")
+    expect(result.fields.map((f) => f.role)).toEqual(["password", "new-password", "new-password"])
+  })
+
   test("one-time code split into boxes", () => {
     page(
       `<h1>Two-factor authentication</h1><p>Enter the 6-digit code from your authenticator app</p>
