@@ -154,7 +154,7 @@ prints `{title, note, values, files}`.
 ## Docs
 
 - [`docs/design.md`](docs/design.md) — **the current v2 design** (signed `DBF2` frames, epoch keys,
-  the 24-word recovery kit, never-rename pack files, blind HTTP remotes, and 5-word SPAKE2 pairing).
+  the 24-word recovery kit, never-rename pack files, blind HTTP remotes, and 4-word SPAKE2 pairing).
 - [`docs/app.md`](docs/app.md) — the desktop app (Rune, in `crates/app`): architecture, screens,
   keyboard, motion, and the quick panel.
 - [`docs/autofill.md`](docs/autofill.md) and
