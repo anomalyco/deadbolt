@@ -23,6 +23,42 @@ agent ── deadbolt browser-fill ──▶ daemon ── preflight ──▶ e
                                      ◀──────────── status (submitted / needs_2fa / signed_in) ──┘
 ```
 
+## Prerequisite: the native extension variant
+
+Agent sign-ins (`browser-fill`, `browser-set-password`) reach a browser only
+through the extension variant that talks to the daemon over native messaging.
+The standalone published extension is a Deadbolt device of its own: it can
+autofill in the tab, but its manifest has no `nativeMessaging` permission, so
+it never connects to `deadbolt browser-host`, never enrolls a profile, and no
+amount of focusing or reloading the tab changes that. With only the
+standalone extension loaded, `deadbolt browser profiles` lists no connected
+profile and agent actions refuse with `extension_asleep_reload_tab` — that
+reason then means "no native extension is connected", not "the tab is
+asleep".
+
+To set up a browser profile for agent actions:
+
+1. Build the native variant and load it unpacked (it replaces the standalone
+   build in that profile; both share the pinned extension ID):
+
+   ```sh
+   cd extension && bun install && bun run build:native
+   # load extension/dist-native unpacked in chrome://extensions
+   ```
+
+   To tell the variants apart, check the loaded extension's
+   `manifest.json`: the native variant lists `nativeMessaging` in
+   `permissions`, the standalone one does not.
+2. Install the native host manifest if you haven't:
+   `deadbolt browser install` (see `docs/autofill.md`, "Install").
+3. Connect the profile once: with the vault unlocked, the extension menu and
+   popup show "Connect this browser"; picking it asks for Touch ID or an
+   approval card (see `docs/autofill.md`, "Enrolled profiles").
+4. Verify with `deadbolt browser profiles`: the profile is listed as
+   connected. Only then does `extension_asleep_reload_tab` mean what it says
+   — an enrolled native extension whose MV3 service worker is asleep, which
+   focusing or reloading the tab wakes.
+
 ## CLI & MCP surface
 
 ```sh
@@ -76,7 +112,9 @@ deadbolt browser-fill-status <request-id> [--wait] [--json]
 2. **Awake browser check & preflight:** if no enrolled `deadbolt browser-host`
    is connected to `browser-watch`, the daemon waits up to 4 seconds and
    refuses with `extension_asleep_reload_tab` (focusing or reloading the tab
-   wakes MV3's service worker). Otherwise it broadcasts `BrowserLogin::Preflight`
+   wakes an enrolled native extension's MV3 service worker; if no profile
+   has ever connected, see "Prerequisite: the native extension variant"
+   above — reloading cannot fix a standalone-only install). Otherwise it broadcasts `BrowserLogin::Preflight`
    to every connected enrolled profile. Each extension probes non-incognito
    tabs whose top frame matches `origin` and reports up to 16 value-free
    `LoginCandidate` entries (`ready`, `hidden`, `signed_in`, `no_sign_in`).
@@ -158,7 +196,7 @@ Every reply (`FillStatus`) contains only `{ request, state, reason? }`:
 | `refused` | `expired` | yes | Preflight, fill, or follow window timed out. |
 | `refused` | `no_login` | yes | No password login matches the site (or `--vault` / `--item` / `--match`). |
 | `refused` | `ambiguous_login` | yes | More than 64 logins match the site; narrow with `--item` or `--match` (2–64 matches present an on-card picker). |
-| `refused` | `extension_asleep_reload_tab` | yes | No enrolled browser extension is awake; focus or reload the tab. |
+| `refused` | `extension_asleep_reload_tab` | yes | No enrolled browser extension is awake; focus or reload the tab. If `deadbolt browser profiles` lists no connected profile, the native extension variant or enrollment is missing instead (see "Prerequisite" above). |
 | `refused` | `no_tab` | yes | No open tab on `origin` shows a sign-in surface. |
 | `refused` | `tab_hidden` | yes | Matching sign-in tab is inactive, minimized, or hidden. |
 | `refused` | `ambiguous_tab` | yes | More than one visible tab on `origin` is ready to sign in. |
