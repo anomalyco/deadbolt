@@ -504,7 +504,7 @@ export class AgentLogins {
         return await report("refused", "no_tab")
       }
 
-      let { target: top } = await topTarget(login.tab)
+      let { target: top, url: initialUrl } = await topTarget(login.tab)
       if (!top || top.origin !== login.origin || top.documentId !== login.document) {
         return await report("refused", "origin_mismatch")
       }
@@ -636,6 +636,7 @@ export class AgentLogins {
       }
 
       let holdingPush = false
+      let submittedTopFrame = false
       let mfaExtended = false
       let postSubmitAt = Date.now()
       let lastStepAt = postSubmitAt
@@ -695,6 +696,7 @@ export class AgentLogins {
             return await report("filled")
           }
         } else if (pick.submitted === true) {
+          submittedTopFrame = flight.pinnedFrameId === 0
           await report("submitted")
         }
       }
@@ -721,7 +723,7 @@ export class AgentLogins {
           return await report("needs_2fa", "passkey")
         }
 
-        const currentTop = (await topTarget(login.tab)).target
+        const { target: currentTop, url: currentUrl } = await topTarget(login.tab)
         if (currentTop) {
           const currentSite = siteOf(new URL(currentTop.origin).hostname)
           const sameSiteNow = currentSite === site
@@ -734,6 +736,20 @@ export class AgentLogins {
             return await report("signed_in")
           }
           if (sameSiteNow) {
+            // A same-document SPA route change (history.pushState) keeps the
+            // documentId, so it never satisfied the new-document settled-page
+            // check below and a successful sign-in expired. After an
+            // acknowledged top-frame submit, a same-origin pathname change
+            // counts as moving off the login page; the destination sample
+            // still has to clear the login/challenge/error checks and stay
+            // stable across polls before it confirms.
+            const routeChanged =
+              submittedTopFrame &&
+              currentTop.documentId === login.document &&
+              currentTop.origin === login.origin &&
+              initialUrl !== undefined &&
+              currentUrl !== undefined &&
+              currentUrl.pathname !== initialUrl.pathname
             const facts = await probeTab(currentTop, {
               username: account.username,
               shell: currentTop.documentId === login.document,
@@ -805,7 +821,7 @@ export class AgentLogins {
                   !facts.loginish &&
                   !holdingPush &&
                   !awaitingCredential &&
-                  currentTop.documentId !== login.document
+                  (currentTop.documentId !== login.document || routeChanged)
                 ) {
                   const now = Date.now()
                   seenPostSubmit = true

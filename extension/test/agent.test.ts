@@ -327,6 +327,42 @@ describe("AgentLogins preflight and go", () => {
     expect(statusesOf(host, "req-likely")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
   })
 
+  test("go resolves signed_in after a same-document SPA route change, but not on a clean page at the login path", async () => {
+    // pushState keeps the documentId: /login -> /home in the same document,
+    // with no account/sign-out control, must settle via the likely polls
+    // instead of expiring.
+    fake.frames["1:0"] = { url: `${SITE}/login`, documentId: "spa-doc", parentFrameId: -1 }
+    await autofill.page(pageSender({ documentId: "spa-doc" }), "login", ["email", "password"], 1)
+    fake.answer = (message) => {
+      if (message.type === "db:approve") return { approval: `ok-${message.form}`, roles: ["email", "password"] }
+      if (message.type === "db:signin-submit") {
+        fake.frames["1:0"] = { url: `${SITE}/home`, documentId: "spa-doc", parentFrameId: -1 }
+        return true
+      }
+      if (message.type === "db:probe") return { ...NO_FACTS }
+      return true
+    }
+    const agent = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 400 })
+    await agent.handle({ step: "go", request: "req-spa", origin: SITE, login: ACCOUNT.ref, tab: 1, document: "spa-doc" })
+    expect(statusesOf(host, "req-spa")).toEqual([{ state: "submitted" }, { state: "signed_in" }])
+
+    // Same clean facts but the pathname never leaves /login: no route
+    // change, so the settled-page fallback must not confirm.
+    fake.frames["1:0"] = { url: `${SITE}/login`, documentId: "spa-stuck-doc", parentFrameId: -1 }
+    await autofill.page(pageSender({ documentId: "spa-stuck-doc" }), "login", ["email", "password"], 2)
+    fake.answer = (message) => {
+      if (message.type === "db:approve") return { approval: `ok-${message.form}`, roles: ["email", "password"] }
+      if (message.type === "db:probe") return { ...NO_FACTS }
+      return true
+    }
+    const stuck = new AgentLogins(host.host, autofill, { pollMs: 10, stepWatchMs: 60 })
+    await stuck.handle({ step: "go", request: "req-spa-stuck", origin: SITE, login: ACCOUNT.ref, tab: 1, document: "spa-stuck-doc" })
+    expect(statusesOf(host, "req-spa-stuck")).toEqual([
+      { state: "submitted" },
+      { state: "refused", reason: "expired" },
+    ])
+  })
+
   test("app_push 2FA resists false signed_in from account/signOut links, holds until approved, and expires if unapproved", async () => {
     await autofill.page(pageSender(), "login", ["email", "password"], 1)
     let phase: "login" | "push" | "done" = "login"
