@@ -205,20 +205,45 @@ impl Unlocked {
         })
     }
 
-    fn append_record(&self, inner: &mut Inner, record: &Record) -> Result<(u64, u64)> {
+    fn flush_activity(inner: &mut Inner, chunk: u64, pending: &mut Vec<Vec<u8>>) -> Result<()> {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let refs: Vec<&[u8]> = pending.iter().map(Vec::as_slice).collect();
+        if let Err(err) = inner.device.append_activity_batch(chunk, &refs) {
+            inner.activity = None;
+            return Err(err.into());
+        }
+        pending.clear();
+        Ok(())
+    }
+
+    fn stage_record(
+        &self,
+        inner: &mut Inner,
+        pending: &mut Vec<Vec<u8>>,
+        record: &Record,
+    ) -> Result<(u64, u64)> {
         let index = inner
             .activity
             .as_mut()
             .ok_or_else(|| Error::corrupt("no activity index"))?;
         if index.in_chunk >= CHUNK_RECORDS {
+            let prev_chunk = index.chunk;
+            Self::flush_activity(inner, prev_chunk, pending)?;
+            let index = inner
+                .activity
+                .as_mut()
+                .ok_or_else(|| Error::corrupt("no activity index"))?;
             index.chunk += 1;
             index.in_chunk = 0;
+            let k = index.chunk;
             let floor = Record::Floor {
                 floor: index.floor,
                 dropped: index.dropped,
             };
-            let (k, sealed) = (index.chunk, self.seal_record(index.chunk, &floor)?);
-            inner.device.append_activity(k, &sealed)?;
+            let sealed = self.seal_record(k, &floor)?;
+            pending.push(sealed);
             if let Some(index) = inner.activity.as_mut() {
                 index.in_chunk += 1;
             }
@@ -229,11 +254,12 @@ impl Unlocked {
             .ok_or_else(|| Error::corrupt("no activity index"))?;
         let k = index.chunk;
         let sealed = self.seal_record(k, record)?;
-        inner.device.append_activity(k, &sealed)?;
+        let size = sealed.len() as u64;
+        pending.push(sealed);
         if let Some(index) = inner.activity.as_mut() {
             index.in_chunk += 1;
         }
-        Ok((k, sealed.len() as u64))
+        Ok((k, size))
     }
 
     fn index<'a>(&self, inner: &'a mut Inner) -> Result<&'a mut Index> {
@@ -258,6 +284,7 @@ impl Unlocked {
         let mut inner = self.inner();
         self.index(&mut inner)?;
         let mut ids = Vec::new();
+        let mut pending = Vec::new();
         for (time, bytes) in rows {
             let id = self.index(&mut inner)?.next_id;
             let record = Record::Row {
@@ -265,7 +292,7 @@ impl Unlocked {
                 time,
                 bytes: Zeroizing::new(bytes.to_vec()),
             };
-            let (chunk, size) = self.append_record(&mut inner, &record)?;
+            let (chunk, size) = self.stage_record(&mut inner, &mut pending, &record)?;
             let index = self.index(&mut inner)?;
             index.next_id += 1;
             index.bytes += size;
@@ -305,7 +332,11 @@ impl Unlocked {
                 floor: index.floor,
                 dropped: index.dropped,
             };
-            self.append_record(&mut inner, &floor)?;
+            self.stage_record(&mut inner, &mut pending, &floor)?;
+        }
+        let current = self.index(&mut inner)?.chunk;
+        Self::flush_activity(&mut inner, current, &mut pending)?;
+        if moved {
             let index = self.index(&mut inner)?;
             let live: BTreeSet<u64> = index.rows.iter().map(|r| r.chunk).collect();
             let current = index.chunk;

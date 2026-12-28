@@ -54,8 +54,7 @@ fn chk(len_le: &[u8], payload: &[u8]) -> [u8; CHK] {
     out
 }
 
-/// One framed record.
-pub fn encode(payload: &[u8]) -> Result<Vec<u8>> {
+fn encode_into(payload: &[u8], out: &mut Vec<u8>) -> Result<()> {
     let len = u32::try_from(payload.len())
         .ok()
         .filter(|_| payload.len() <= MAX_RECORD)
@@ -64,11 +63,18 @@ pub fn encode(payload: &[u8]) -> Result<Vec<u8>> {
             max: MAX_RECORD,
         })?;
     let len_le = len.to_le_bytes();
-    let mut out = Vec::with_capacity(RECORD_OVERHEAD + payload.len());
+    out.reserve(RECORD_OVERHEAD + payload.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&len_le);
     out.extend_from_slice(payload);
     out.extend_from_slice(&chk(&len_le, payload));
+    Ok(())
+}
+
+/// One framed record.
+pub fn encode(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    encode_into(payload, &mut out)?;
     Ok(out)
 }
 
@@ -249,6 +255,32 @@ impl Search<'_> {
 /// Appends one record and syncs it (W2). Returns the record's offset.
 pub fn append<B: Blocks>(blocks: &B, name: &str, payload: &[u8]) -> Result<u64> {
     blocks.append_sync(name, &encode(payload)?)
+}
+
+/// Appends multiple records in one write and syncs them together (W2).
+/// Returns the first record's offset, or `0` without touching disk when
+/// `payloads` is empty.
+pub fn append_batch<B: Blocks>(blocks: &B, name: &str, payloads: &[&[u8]]) -> Result<u64> {
+    if payloads.is_empty() {
+        return Ok(0);
+    }
+    let mut total = 0usize;
+    for payload in payloads {
+        if payload.len() > MAX_RECORD {
+            return Err(Error::RecordTooLarge {
+                len: payload.len(),
+                max: MAX_RECORD,
+            });
+        }
+        total = total
+            .checked_add(RECORD_OVERHEAD + payload.len())
+            .ok_or(Error::InvalidInput("batch size overflow"))?;
+    }
+    let mut buf = Vec::with_capacity(total);
+    for payload in payloads {
+        encode_into(payload, &mut buf)?;
+    }
+    blocks.append_sync(name, &buf)
 }
 
 /// The writer's open: every record, after cutting off a torn tail so the next

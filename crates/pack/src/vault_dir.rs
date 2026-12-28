@@ -157,8 +157,16 @@ impl<B: Blocks> VaultDir<B> {
         log::append(&self.blocks, MEMBERS_LOG, frame)
     }
 
+    pub fn append_member_batch(&self, frames: &[&[u8]]) -> Result<u64> {
+        log::append_batch(&self.blocks, MEMBERS_LOG, frames)
+    }
+
     pub fn append_wal(&self, frame: &[u8]) -> Result<u64> {
         log::append(&self.blocks, &self.active_wal(), frame)
+    }
+
+    pub fn append_wal_batch(&self, frames: &[&[u8]]) -> Result<u64> {
+        log::append_batch(&self.blocks, &self.active_wal(), frames)
     }
 
     /// W5. `input` must cover every frame the directory holds except
@@ -326,13 +334,7 @@ impl<B: Blocks> VaultDir<B> {
         objects::list_outbox(&self.blocks)
     }
 
-    /// Appends to activity log `k`, cutting a torn tail off it first (W4)
-    /// the first time this writer appends to it.
-    ///
-    /// Activity is a convenience log, and never a reason a device can't
-    /// unlock or record what happened: a chunk that doesn't scan is appended
-    /// to as it is and skipped by its readers (see the CLI's activity).
-    pub fn append_activity(&self, k: u64, sealed: &[u8]) -> Result<u64> {
+    fn prepare_activity(&self, k: u64) -> String {
         let name = names::activity_log(k);
         let first = self
             .activity_cut
@@ -342,7 +344,29 @@ impl<B: Blocks> VaultDir<B> {
         if first {
             drop(log::cut_torn_tail(&self.blocks, &name));
         }
+        name
+    }
+
+    /// Appends to activity log `k`, cutting a torn tail off it first (W4)
+    /// the first time this writer appends to it.
+    ///
+    /// Activity is a convenience log, and never a reason a device can't
+    /// unlock or record what happened: a chunk that doesn't scan is appended
+    /// to as it is and skipped by its readers (see the CLI's activity).
+    pub fn append_activity(&self, k: u64, sealed: &[u8]) -> Result<u64> {
+        let name = self.prepare_activity(k);
         log::append(&self.blocks, &name, sealed)
+    }
+
+    /// Appends multiple records to activity log `k` in one write and sync,
+    /// cutting a torn tail off it first (W4) the first time this writer appends
+    /// to it.
+    pub fn append_activity_batch(&self, k: u64, sealed: &[&[u8]]) -> Result<u64> {
+        if sealed.is_empty() {
+            return Ok(0);
+        }
+        let name = self.prepare_activity(k);
+        log::append_batch(&self.blocks, &name, sealed)
     }
 
     pub fn read_activity(&self, k: u64) -> Result<Vec<Vec<u8>>> {

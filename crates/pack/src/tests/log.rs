@@ -162,6 +162,50 @@ fn a_missing_log_is_empty_and_append_creates_it() {
     assert_eq!(bytes[8..HEADER_LEN], 3u32.to_le_bytes());
 }
 
+#[test]
+fn append_batch_matches_append_and_handles_torn_tails() {
+    let single = MemBlocks::new();
+    let batched = MemBlocks::new();
+
+    // Empty batch is a no-op that never creates the file.
+    assert_eq!(log::append_batch(&batched, NAME, &[]).unwrap(), 0);
+    assert!(batched.file(NAME).is_none());
+
+    // Oversized payload is rejected before writing anything.
+    let too_big = vec![0; MAX_RECORD + 1];
+    assert!(matches!(
+        log::append_batch(&batched, NAME, &[b"ok", &too_big]),
+        Err(Error::RecordTooLarge { .. })
+    ));
+    assert!(batched.file(NAME).is_none());
+
+    let recs = records();
+    for rec in &recs {
+        log::append(&single, NAME, rec).unwrap();
+    }
+    let refs: Vec<&[u8]> = recs.iter().map(Vec::as_slice).collect();
+    assert_eq!(log::append_batch(&batched, NAME, &refs[..2]).unwrap(), 0);
+    let expected_mid = (RECORD_OVERHEAD + recs[0].len() + RECORD_OVERHEAD + recs[1].len()) as u64;
+    assert_eq!(
+        log::append_batch(&batched, NAME, &refs[2..]).unwrap(),
+        expected_mid
+    );
+
+    let full = batched.file(NAME).unwrap();
+    assert_eq!(full, single.file(NAME).unwrap());
+    assert_eq!(log::read(&batched, NAME).unwrap(), recs);
+    assert_eq!(log::recover(&batched, NAME).unwrap(), recs);
+
+    // Torn tail mid-batch recovers the exact committed prefix.
+    let (_, ends) = framed();
+    for cut in [0, 5, ends[0], ends[1] + 7, full.len() - 1] {
+        let torn = MemBlocks::new();
+        torn.put_raw(NAME, &full[..cut]);
+        let committed = ends.iter().filter(|&&end| end <= cut).count();
+        assert_eq!(log::recover(&torn, NAME).unwrap(), &recs[..committed]);
+    }
+}
+
 /// Deterministic noise.
 fn noise(seed: &[u8], len: usize) -> Vec<u8> {
     let mut out = vec![0; len];

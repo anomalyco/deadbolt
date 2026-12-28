@@ -635,8 +635,18 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Appends `frames` to `vault`'s logs, each durable before the next.
-    /// A crash part way keeps a prefix, every frame of which stands alone.
+    fn map_append_err(e: deadbolt_pack::Error) -> Error {
+        Error::AppendUncertain(match &e {
+            deadbolt_pack::Error::Io { source, .. } => {
+                format!("io kind={:?} os={:?}", source.kind(), source.raw_os_error())
+            }
+            _ => "append".into(),
+        })
+    }
+
+    /// Appends `frames` to `vault`'s logs, batching each log's records into a
+    /// single write and sync. A crash part way keeps a prefix, every frame of
+    /// which stands alone.
     pub fn append_frames(
         &self,
         vault: VaultId,
@@ -644,30 +654,54 @@ impl Unlocked {
     ) -> Result<()> {
         let mut inner = self.inner();
         let held = self.held(&mut inner, vault)?;
+        #[cfg(test)]
+        if self.lost_ack.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return self.append_frames_unbatched(held, frames);
+        }
+        let mut members = Vec::new();
+        let mut data = Vec::new();
+        for frame in frames {
+            let bytes = frame.encode();
+            match frame.header().kind.log_kind() {
+                LogKind::Member => members.push(bytes),
+                LogKind::Data => data.push(bytes),
+            }
+        }
+        if !members.is_empty() {
+            let refs: Vec<&[u8]> = members.iter().map(Vec::as_slice).collect();
+            held.dir
+                .append_member_batch(&refs)
+                .map_err(Self::map_append_err)?;
+        }
+        if !data.is_empty() {
+            let refs: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
+            held.dir
+                .append_wal_batch(&refs)
+                .map_err(Self::map_append_err)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn append_frames_unbatched(
+        &self,
+        held: &mut Held,
+        frames: &mut dyn Iterator<Item = &Frame>,
+    ) -> Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
         for frame in frames {
             let bytes = frame.encode();
             let result = match frame.header().kind.log_kind() {
                 LogKind::Member => held.dir.append_member(&bytes),
                 LogKind::Data => held.dir.append_wal(&bytes),
             };
-            result.map_err(|e| {
-                Error::AppendUncertain(match &e {
-                    deadbolt_pack::Error::Io { source, .. } => {
-                        format!("io kind={:?} os={:?}", source.kind(), source.raw_os_error())
-                    }
-                    _ => "append".into(),
-                })
-            })?;
-            #[cfg(test)]
+            result.map_err(Self::map_append_err)?;
+            if self
+                .lost_ack
+                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                == Ok(1)
             {
-                use std::sync::atomic::Ordering::SeqCst;
-                if self
-                    .lost_ack
-                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-                    == Ok(1)
-                {
-                    return Err(Error::AppendUncertain("lost sync acknowledgement".into()));
-                }
+                return Err(Error::AppendUncertain("lost sync acknowledgement".into()));
             }
         }
         Ok(())
