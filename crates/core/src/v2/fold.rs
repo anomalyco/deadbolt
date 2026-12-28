@@ -665,7 +665,10 @@ pub(crate) fn compact_at<'f>(
                 if thresholds.contains_key(author) {
                     continue;
                 }
-                if let Some((f, _)) = chain.iter().find(|(_, c)| book.closure_covers(c, *key)) {
+                // Closures are monotone along each author's chain, so binary search finds
+                // the first frame covering `key` in O(log L) instead of O(L).
+                let idx = chain.partition_point(|(_, c)| !book.closure_covers(c, *key));
+                if let Some((f, _)) = chain.get(idx) {
                     thresholds.insert(*author, f.seq);
                 }
             }
