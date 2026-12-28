@@ -301,6 +301,12 @@ mod tests {
 
     const SECRET: &str = "correct-horse-battery-staple";
 
+    const FAST: crate::disk::KdfParams = crate::disk::KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+
     async fn ask(daemon: &Arc<Daemon>, command: Command) -> Message {
         let (server, mut client) = UnixStream::pair().unwrap();
         let mut line = serde_json::to_vec(&Request {
@@ -330,7 +336,7 @@ mod tests {
     }
 
     async fn set_up(dir: &std::path::Path) -> Arc<Daemon> {
-        let daemon = Daemon::new(test_paths(dir), true, crate::disk::KdfParams::DEFAULT);
+        let daemon = Daemon::new(test_paths(dir), true, FAST);
         daemon
             .setup(Zeroizing::new("test".into()), "laptop".into())
             .await
