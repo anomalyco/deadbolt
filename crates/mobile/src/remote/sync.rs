@@ -20,7 +20,10 @@ use deadbolt_remote::{
 };
 use tokio::sync::watch;
 
-use super::{RemoteBackend, SavedRemote, describe_anomaly, remote_err, save_anchor, save_saved};
+use super::{
+    REMOTE_CONCURRENCY, RemoteBackend, SavedRemote, describe_anomaly, remote_err, save_anchor,
+    save_saved, try_map_concurrent,
+};
 use crate::session::MobileSession;
 use crate::session::drain::drain_vault_outbox;
 use crate::session::outbox::{empty_sync_report, repack_vault};
@@ -128,13 +131,17 @@ impl MobileSession {
         fire_post_pull_hook(vault);
 
         if !needed_packs.is_empty() {
+            let remote_ref = &remote;
+            let pack_names: Vec<String> = needed_packs
+                .iter()
+                .map(|(_, _, name, _)| name.clone())
+                .collect();
             let fetched_bytes =
                 self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
-                    let mut out = Vec::with_capacity(needed_packs.len());
-                    for (_, _, name, _) in &needed_packs {
-                        out.push(remote.get(name, None).await.map_err(remote_err)?);
-                    }
-                    Ok(out)
+                    try_map_concurrent(pack_names, REMOTE_CONCURRENCY, |name| async move {
+                        remote_ref.get(&name, None).await.map_err(remote_err)
+                    })
+                    .await
                 })?;
             let mut s = self.commit_vault_sync(g, vault, start_rev)?;
             let proofs_slice = if durable_proofs {
@@ -263,18 +270,20 @@ impl MobileSession {
                 if res.stopped.is_some() {
                     return Ok((res, Ok((Vec::new(), Vec::new()))));
                 }
-                let lists = async {
-                    let d = remote
-                        .list(&area_prefix(&vault, Area::Data), None)
-                        .await
-                        .map_err(remote_err)?;
-                    let p = remote
-                        .list(&area_prefix(&vault, Area::Pack), None)
-                        .await
-                        .map_err(remote_err)?;
-                    Ok((d, p))
-                }
-                .await;
+                let lists = tokio::try_join!(
+                    async {
+                        remote
+                            .list(&area_prefix(&vault, Area::Data), None)
+                            .await
+                            .map_err(remote_err)
+                    },
+                    async {
+                        remote
+                            .list(&area_prefix(&vault, Area::Pack), None)
+                            .await
+                            .map_err(remote_err)
+                    },
+                );
                 Ok((res, lists))
             })?;
 
@@ -351,10 +360,13 @@ impl MobileSession {
             });
         }
 
+        let remote_ref = &remote;
+        let gc_count = gc_names.len() as u32;
         let collected = self.run_vault_net_until(g, &mut rev_rx, start_rev, deadline, async {
-            for name in &gc_names {
-                remote.delete(name).await.map_err(remote_err)?;
-            }
+            try_map_concurrent(gc_names, REMOTE_CONCURRENCY, |name| async move {
+                remote_ref.delete(&name).await.map_err(remote_err)
+            })
+            .await?;
             let now_ms = now_unix.saturating_mul(1000);
             drop(
                 deadbolt_remote::approve::gc_expired(
@@ -366,7 +378,7 @@ impl MobileSession {
                 .await,
             );
             crate::pair::gc_expired_invites(&remote, vault, now_ms).await;
-            Ok(gc_names.len() as u32)
+            Ok(gc_count)
         })?;
 
         {
@@ -425,16 +437,19 @@ async fn fetch_pull_network(
         .await
         .map_err(remote_err)?;
     anomalies.extend(plan.anomalies.iter().cloned());
-    let mut fetched = BTreeMap::new();
-    for path in plan.fetch.iter().chain(&plan.verify) {
-        if let Some(bytes) = remote
-            .get(&path.to_name(), None)
-            .await
-            .map_err(remote_err)?
-        {
-            fetched.insert(*path, bytes);
-        }
-    }
+    let paths: Vec<RemotePath> = plan.fetch.iter().chain(&plan.verify).copied().collect();
+    let fetched: BTreeMap<RemotePath, Vec<u8>> =
+        try_map_concurrent(paths, REMOTE_CONCURRENCY, |path| async move {
+            let bytes = remote
+                .get(&path.to_name(), None)
+                .await
+                .map_err(remote_err)?;
+            Ok((path, bytes))
+        })
+        .await?
+        .into_iter()
+        .filter_map(|(path, bytes)| bytes.map(|b| (path, b)))
+        .collect();
     let mut missing = BTreeSet::new();
     for path in plan
         .fetch

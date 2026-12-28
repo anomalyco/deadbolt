@@ -33,7 +33,7 @@ use deadbolt_remote::{
 
 use super::super::session::unhex;
 use super::sync::describe;
-use super::{Daemon, Remote, Saved, save, save_anchor};
+use super::{Daemon, REMOTE_CONCURRENCY, Remote, Saved, save, save_anchor, try_map_concurrent};
 use crate::protocol::{Reply, Secret};
 
 /// A checkpoint chosen as the recovered vault's base.
@@ -226,36 +226,35 @@ async fn rebuild<S: ObjStore + Sync>(
     root: &deadbolt_core::v2::RecoverySecret,
 ) -> Result<(Vec<Frame>, Option<Base>, Vec<FraudProof>)> {
     let list = |area| async move { store.list(&area_prefix(&vault, area), None).await };
-    let (m, d, x) = (
-        list(Area::Member).await?,
-        list(Area::Data).await?,
-        list(Area::Fraud).await?,
-    );
+    let (m, d, x) = tokio::try_join!(list(Area::Member), list(Area::Data), list(Area::Fraud))?;
     let plan = plan_recovery_bootstrap(&vault, &m, &d, &x)?;
     let index = RemoteIndex::from_names(&vault, &d);
     if let Some(hole) = plan.anomalies.first() {
         bail!("the store is withholding membership: {}", describe(hole));
     }
     let empty = SyncAnchor::default();
-    let mut members = Vec::new();
-    for path in &plan.members {
-        members.push(fetch_frame(store, &empty, path).await?);
-    }
-    let mut proofs: Vec<FraudProof> = Vec::new();
-    for path in &plan.frauds {
-        if let Some(bytes) = store.get(&path.to_name(), None).await?
-            && let Ok(proof) = check_fetched_fraud(&vault, path, &bytes)
-        {
-            proofs.push(proof);
-        }
-    }
+    let members = try_map_concurrent(plan.members.clone(), REMOTE_CONCURRENCY, |path| {
+        fetch_frame(store, &empty, path)
+    })
+    .await?;
+    let proofs: Vec<FraudProof> =
+        try_map_concurrent(plan.frauds.clone(), REMOTE_CONCURRENCY, |path| async move {
+            let bytes = store.get(&path.to_name(), None).await?;
+            Ok::<_, deadbolt_remote::RemoteError>(
+                bytes.and_then(|b| check_fetched_fraud(&vault, &path, &b).ok()),
+            )
+        })
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     let open = |frames: Vec<Frame>| -> Result<Vault> {
         let mut v = Vault::open_as(root.recovery_id(), &root.kem_secret(), frames)?;
         v.add_proofs(proofs.iter().cloned());
         Ok(v)
     };
     for path in &plan.checkpoints {
-        let Ok(checkpoint) = fetch_frame(store, &empty, path).await else {
+        let Ok(checkpoint) = fetch_frame(store, &empty, *path).await else {
             continue;
         };
         let id = checkpoint.id();
@@ -299,21 +298,20 @@ async fn rebuild<S: ObjStore + Sync>(
             tracing::warn!(vault = %vault, "{}", describe(hole));
             continue;
         }
-        let mut frames = members.clone();
-        let mut torn = false;
-        for path in &tail.frames {
-            match fetch_frame(store, &empty, path).await {
-                Ok(frame) => frames.push(frame),
+        let tail_frames =
+            match try_map_concurrent(tail.frames.clone(), REMOTE_CONCURRENCY, |path| {
+                fetch_frame(store, &empty, path)
+            })
+            .await
+            {
+                Ok(tail_frames) => tail_frames,
                 Err(error) => {
                     tracing::warn!(vault = %vault, "{error:#}");
-                    torn = true;
-                    break;
+                    continue;
                 }
-            }
-        }
-        if torn {
-            continue;
-        }
+            };
+        let mut frames = members.clone();
+        frames.extend(tail_frames);
         let mut whole = open(frames.clone())?;
         if !whole.adopt_base(id, pack.clone(), &sealed) {
             continue;
@@ -337,10 +335,12 @@ async fn rebuild<S: ObjStore + Sync>(
     if let Some(hole) = tail.holes.first() {
         bail!("the store is withholding data: {}", describe(hole));
     }
+    let tail_frames = try_map_concurrent(tail.frames.clone(), REMOTE_CONCURRENCY, |path| {
+        fetch_frame(store, &empty, path)
+    })
+    .await?;
     let mut frames = members;
-    for path in &tail.frames {
-        frames.push(fetch_frame(store, &empty, path).await?);
-    }
+    frames.extend(tail_frames);
     let whole = open(frames.clone())?;
     if let Some(withheld) =
         withheld(whole.member_clocks().values(), &index, &BTreeMap::new()).first()
@@ -353,11 +353,11 @@ async fn rebuild<S: ObjStore + Sync>(
 async fn fetch_frame<S: ObjStore + Sync>(
     store: &S,
     anchor: &SyncAnchor,
-    path: &RemotePath,
+    path: RemotePath,
 ) -> Result<Frame> {
     let bytes = store
         .get(&path.to_name(), None)
         .await?
         .with_context(|| format!("{} is listed but gone", path.to_name()))?;
-    check_fetched(anchor, path, &bytes).map_err(|a| anyhow!(describe(&a)))
+    check_fetched(anchor, &path, &bytes).map_err(|a| anyhow!(describe(&a)))
 }

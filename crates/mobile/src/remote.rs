@@ -6,10 +6,13 @@ pub(crate) mod sync;
 
 #[cfg(test)]
 use std::collections::BTreeMap;
+use std::future::{Future, poll_fn};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::pin::Pin;
 use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::{Mutex, PoisonError};
+use std::task::Poll;
 #[cfg(test)]
 use std::time::Duration;
 
@@ -28,58 +31,6 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::types::{MobileError, MobileRemoteConfig, MobileRemoteInfo, Result};
-
-#[cfg(test)]
-mod test_registry {
-    use super::*;
-
-    const TEST_MEM_PREFIX: &str = "https://mem.deadbolt.test/";
-
-    #[derive(Clone)]
-    pub(super) struct TestStoreEntry {
-        pub(super) store: FaultyObjStore,
-        pub(super) delay: Duration,
-    }
-
-    static MEM_STORES: OnceLock<Mutex<BTreeMap<String, TestStoreEntry>>> = OnceLock::new();
-
-    fn mem_registry() -> &'static Mutex<BTreeMap<String, TestStoreEntry>> {
-        MEM_STORES.get_or_init(|| Mutex::new(BTreeMap::new()))
-    }
-
-    pub fn register_mem_store(name: &str, store: MemObjStore) -> String {
-        register_faulty_store(name, FaultyObjStore::wrap(store))
-    }
-
-    pub fn register_faulty_store(name: &str, store: FaultyObjStore) -> String {
-        register_slow_store(name, store, Duration::ZERO)
-    }
-
-    pub fn register_slow_store(name: &str, store: FaultyObjStore, delay: Duration) -> String {
-        let url = format!("{TEST_MEM_PREFIX}{}/", name.trim_matches('/'));
-        mem_registry()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(url.clone(), TestStoreEntry { store, delay });
-        url
-    }
-
-    pub(super) fn lookup(url: &str) -> Option<TestStoreEntry> {
-        if !url.starts_with(TEST_MEM_PREFIX) {
-            return None;
-        }
-        let normalized = if url.ends_with('/') {
-            url.to_owned()
-        } else {
-            format!("{url}/")
-        };
-        mem_registry()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&normalized)
-            .cloned()
-    }
-}
 
 #[cfg(test)]
 pub(crate) use test_registry::{register_faulty_store, register_mem_store, register_slow_store};
@@ -126,6 +77,75 @@ pub(crate) fn remote_err(err: RemoteError) -> MobileError {
             message: other.to_string(),
         },
     }
+}
+
+/// Maximum number of concurrent object GET/DELETE requests in flight during a
+/// remote sync or recovery pass.
+pub(crate) const REMOTE_CONCURRENCY: usize = 16;
+
+/// Drives `f` over `items` with up to `limit` futures in flight at once,
+/// returning results in input order or the first error encountered.
+///
+/// Dropping the returned future cancels all in-flight operations.
+pub(crate) async fn try_map_concurrent<I, T, O, E, F, Fut>(
+    items: I,
+    limit: usize,
+    mut f: F,
+) -> std::result::Result<Vec<O>, E>
+where
+    I: IntoIterator<Item = T>,
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = std::result::Result<O, E>>,
+{
+    let mut iter = items.into_iter().enumerate();
+    let cap = limit.max(1);
+    let mut in_flight: Vec<(usize, Pin<Box<Fut>>)> = Vec::with_capacity(cap);
+    let mut results: Vec<Option<O>> = Vec::new();
+
+    poll_fn(|cx| {
+        while in_flight.len() < cap {
+            let Some((idx, item)) = iter.next() else {
+                break;
+            };
+            if idx >= results.len() {
+                results.resize_with(idx + 1, || None);
+            }
+            in_flight.push((idx, Box::pin(f(item))));
+        }
+
+        let mut i = 0;
+        while i < in_flight.len() {
+            match in_flight[i].1.as_mut().poll(cx) {
+                Poll::Ready(Ok(val)) => {
+                    let (idx, _) = in_flight.swap_remove(i);
+                    results[idx] = Some(val);
+                    if let Some((next_idx, item)) = iter.next() {
+                        if next_idx >= results.len() {
+                            results.resize_with(next_idx + 1, || None);
+                        }
+                        in_flight.push((next_idx, Box::pin(f(item))));
+                    }
+                }
+                Poll::Ready(Err(err)) => {
+                    in_flight.clear();
+                    return Poll::Ready(Err(err));
+                }
+                Poll::Pending => {
+                    i += 1;
+                }
+            }
+        }
+
+        if in_flight.is_empty() {
+            Poll::Ready(Ok(std::mem::take(&mut results)
+                .into_iter()
+                .flatten()
+                .collect()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 /// Whether `ip` is permitted for local/LAN QR pairing: ONLY explicit loopback
@@ -543,5 +563,57 @@ pub(crate) fn describe_anomaly(anomaly: &RemoteAnomaly) -> String {
         RemoteAnomaly::SelfRollback(_) => {
             "this device's stream moved on the store without it; refusing to push".into()
         }
+    }
+}
+
+#[cfg(test)]
+mod test_registry {
+    use super::*;
+
+    const TEST_MEM_PREFIX: &str = "https://mem.deadbolt.test/";
+
+    #[derive(Clone)]
+    pub(super) struct TestStoreEntry {
+        pub(super) store: FaultyObjStore,
+        pub(super) delay: Duration,
+    }
+
+    static MEM_STORES: OnceLock<Mutex<BTreeMap<String, TestStoreEntry>>> = OnceLock::new();
+
+    fn mem_registry() -> &'static Mutex<BTreeMap<String, TestStoreEntry>> {
+        MEM_STORES.get_or_init(|| Mutex::new(BTreeMap::new()))
+    }
+
+    pub fn register_mem_store(name: &str, store: MemObjStore) -> String {
+        register_faulty_store(name, FaultyObjStore::wrap(store))
+    }
+
+    pub fn register_faulty_store(name: &str, store: FaultyObjStore) -> String {
+        register_slow_store(name, store, Duration::ZERO)
+    }
+
+    pub fn register_slow_store(name: &str, store: FaultyObjStore, delay: Duration) -> String {
+        let url = format!("{TEST_MEM_PREFIX}{}/", name.trim_matches('/'));
+        mem_registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.clone(), TestStoreEntry { store, delay });
+        url
+    }
+
+    pub(super) fn lookup(url: &str) -> Option<TestStoreEntry> {
+        if !url.starts_with(TEST_MEM_PREFIX) {
+            return None;
+        }
+        let normalized = if url.ends_with('/') {
+            url.to_owned()
+        } else {
+            format!("{url}/")
+        };
+        mem_registry()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&normalized)
+            .cloned()
     }
 }

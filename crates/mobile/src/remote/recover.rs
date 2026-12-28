@@ -11,7 +11,10 @@ use deadbolt_remote::{
     check_fetched_fraud, plan_push, plan_recovery_bootstrap, push, withheld,
 };
 
-use super::{RemoteBackend, SavedRemote, describe_anomaly, remote_err, save_anchor, save_saved};
+use super::{
+    REMOTE_CONCURRENCY, RemoteBackend, SavedRemote, describe_anomaly, remote_err, save_anchor,
+    save_saved, try_map_concurrent,
+};
 use crate::store::open_sealed_pack;
 use crate::types::{MobileError, MobileRemoteConfig, Result};
 
@@ -167,18 +170,26 @@ async fn rebuild_vault(
     vault: VaultId,
     root: &RecoverySecret,
 ) -> Result<(Vec<Frame>, Option<RecoveredBase>, Vec<FraudProof>)> {
-    let m = remote
-        .list(&area_prefix(&vault, Area::Member), None)
-        .await
-        .map_err(remote_err)?;
-    let d = remote
-        .list(&area_prefix(&vault, Area::Data), None)
-        .await
-        .map_err(remote_err)?;
-    let x = remote
-        .list(&area_prefix(&vault, Area::Fraud), None)
-        .await
-        .map_err(remote_err)?;
+    let (m, d, x) = tokio::try_join!(
+        async {
+            remote
+                .list(&area_prefix(&vault, Area::Member), None)
+                .await
+                .map_err(remote_err)
+        },
+        async {
+            remote
+                .list(&area_prefix(&vault, Area::Data), None)
+                .await
+                .map_err(remote_err)
+        },
+        async {
+            remote
+                .list(&area_prefix(&vault, Area::Fraud), None)
+                .await
+                .map_err(remote_err)
+        },
+    )?;
     let plan = plan_recovery_bootstrap(&vault, &m, &d, &x).map_err(remote_err)?;
     let index = RemoteIndex::from_names(&vault, &d);
     if let Some(hole) = plan.anomalies.first() {
@@ -202,21 +213,19 @@ async fn rebuild_vault(
             })
         }
     };
-    let mut members = Vec::new();
-    for path in &plan.members {
-        members.push(fetch(*path).await?);
-    }
-    let mut proofs = Vec::new();
-    for path in &plan.frauds {
-        if let Some(bytes) = remote
-            .get(&path.to_name(), None)
-            .await
-            .map_err(remote_err)?
-            && let Ok(p) = check_fetched_fraud(&vault, path, &bytes)
-        {
-            proofs.push(p);
-        }
-    }
+    let members = try_map_concurrent(plan.members.clone(), REMOTE_CONCURRENCY, &fetch).await?;
+    let proofs: Vec<FraudProof> =
+        try_map_concurrent(plan.frauds.clone(), REMOTE_CONCURRENCY, |path| async move {
+            let bytes = remote
+                .get(&path.to_name(), None)
+                .await
+                .map_err(remote_err)?;
+            Ok(bytes.and_then(|b| check_fetched_fraud(&vault, &path, &b).ok()))
+        })
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     let open = |frames: Vec<Frame>| -> Result<Vault> {
         let mut v =
             Vault::open_as(root.recovery_id(), &root.kem_secret(), frames).map_err(|e| {
@@ -269,20 +278,13 @@ async fn rebuild_vault(
         if !tail.holes.is_empty() {
             continue;
         }
-        let mut frames = members.clone();
-        let mut torn = false;
-        for tp in &tail.frames {
-            match fetch(*tp).await {
-                Ok(fr) => frames.push(fr),
-                Err(_) => {
-                    torn = true;
-                    break;
-                }
-            }
-        }
-        if torn {
+        let Ok(tail_frames) =
+            try_map_concurrent(tail.frames.clone(), REMOTE_CONCURRENCY, &fetch).await
+        else {
             continue;
-        }
+        };
+        let mut frames = members.clone();
+        frames.extend(tail_frames);
         let mut whole = open(frames.clone())?;
         if !whole.adopt_base(id, pack.clone(), &sealed) {
             continue;
@@ -308,10 +310,9 @@ async fn rebuild_vault(
             message: describe_anomaly(hole),
         });
     }
+    let tail_frames = try_map_concurrent(tail.frames.clone(), REMOTE_CONCURRENCY, fetch).await?;
     let mut frames = members;
-    for tp in &tail.frames {
-        frames.push(fetch(*tp).await?);
-    }
+    frames.extend(tail_frames);
     let whole = open(frames.clone())?;
     if let Some(w) = withheld(whole.member_clocks().values(), &index, &BTreeMap::new()).first() {
         return Err(MobileError::Corrupt {

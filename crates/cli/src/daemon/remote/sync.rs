@@ -32,8 +32,8 @@ use deadbolt_client::telemetry::Stage;
 use tracing::{info, warn};
 
 use super::{
-    Daemon, Remote, TargetKey, ensure_remote_unchanged, load, load_anchor, save, save_anchor,
-    target,
+    Daemon, REMOTE_CONCURRENCY, Remote, TargetKey, ensure_remote_unchanged, load, load_anchor,
+    save, save_anchor, target, try_map_concurrent,
 };
 use crate::config::now;
 use crate::daemon::short_id;
@@ -181,12 +181,16 @@ impl Daemon {
         }
         let mut plan = plan_pull(store, &vault, anchor, None).await?;
         anomalies.extend(plan.anomalies.iter().cloned());
-        let mut fetched = BTreeMap::new();
-        for path in plan.fetch.iter().chain(&plan.verify) {
-            if let Some(bytes) = store.get(&path.to_name(), None).await? {
-                fetched.insert(*path, bytes);
-            }
-        }
+        let paths: Vec<RemotePath> = plan.fetch.iter().chain(&plan.verify).copied().collect();
+        let fetched: BTreeMap<RemotePath, Vec<u8>> =
+            try_map_concurrent(paths, REMOTE_CONCURRENCY, |path| async move {
+                let bytes = store.get(&path.to_name(), None).await?;
+                Ok::<_, deadbolt_remote::RemoteError>((path, bytes))
+            })
+            .await?
+            .into_iter()
+            .filter_map(|(path, bytes)| bytes.map(|b| (path, b)))
+            .collect();
         let mut missing = BTreeSet::new();
         for path in plan
             .fetch
@@ -644,10 +648,12 @@ impl Daemon {
         // And persist it before the first delete: a crash mid-GC must never
         // leave an anchor that still calls the collected frames a rollback.
         self.with_remote_guard(&vault, guard, |s| save_anchor(s, &vault, anchor))?;
-        for name in &names {
-            store.delete(name).await?;
-        }
-        Ok(names.len())
+        let count = names.len();
+        try_map_concurrent(names, REMOTE_CONCURRENCY, |name| async move {
+            store.delete(&name).await
+        })
+        .await?;
+        Ok(count)
     }
 }
 
