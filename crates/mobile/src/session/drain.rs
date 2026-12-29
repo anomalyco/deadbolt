@@ -1,6 +1,6 @@
 //! Crash-idempotent and strictly validated `outbox/*.wrap` draining for `MobileSession`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use deadbolt_core::{
     DataOp, Error as CoreError, Field, FieldType, Item, ItemId, VaultId, autofill, item, passkeys,
@@ -104,6 +104,116 @@ fn valid_core_create(kind: &str, name: Option<&str>, fields: &[(String, Field)])
     item::check_create(kind, name, &field_map, None).is_ok()
 }
 
+/// Batches `outbox_applied` and `outbox_quarantined` ledger updates across a
+/// drain pass so sealed local state and its device rollback anchor are
+/// persisted once per pass instead of once per outbox entry.
+///
+/// Crash-safety invariants:
+/// - Applied entries are already durably committed to the vault WAL before
+///   `record_applied` is called.
+/// - Applied `.wrap` files are only unlinked AFTER `outbox_applied` is durably
+///   persisted; a crash before `flush` leaves those `.wrap` files on disk so
+///   the next drain pass replays them idempotently (deterministic
+///   `ItemId::from_outbox`, password equality check, monotonic `bump_filled`).
+/// - Evicted quarantined `.wrap` files are unlinked BEFORE `outbox_quarantined`
+///   is persisted.
+struct DrainLedgers<'a> {
+    applied_key: String,
+    quarantined_key: String,
+    applied_ids: VecDeque<String>,
+    applied_set: HashSet<String>,
+    quarantined: VecDeque<String>,
+    quarantined_set: HashSet<String>,
+    max_quarantined: usize,
+    applied_dirty: bool,
+    quarantined_dirty: bool,
+    pending_applied_files: Vec<&'a str>,
+}
+
+impl<'a> DrainLedgers<'a> {
+    fn load(store: &dyn deadbolt_engine::VaultStore, vault: &VaultId) -> Result<Self> {
+        let applied_key = outbox_applied_key(vault);
+        let quarantined_key = outbox_quarantined_key(vault);
+        let applied_ids: VecDeque<String> = get_json(store, &applied_key)
+            .map_err(MobileError::from_anyhow)?
+            .unwrap_or_default();
+        let applied_set: HashSet<String> = applied_ids.iter().cloned().collect();
+        let quarantined: VecDeque<String> = get_json(store, &quarantined_key)
+            .map_err(MobileError::from_anyhow)?
+            .unwrap_or_default();
+        let quarantined_set: HashSet<String> = quarantined.iter().cloned().collect();
+        Ok(Self {
+            applied_key,
+            quarantined_key,
+            applied_ids,
+            applied_set,
+            quarantined,
+            quarantined_set,
+            max_quarantined: quarantine_cap(),
+            applied_dirty: false,
+            quarantined_dirty: false,
+            pending_applied_files: Vec::new(),
+        })
+    }
+
+    fn is_applied(&self, hex_id: &str) -> bool {
+        self.applied_set.contains(hex_id)
+    }
+
+    fn is_quarantined(&self, hex_id: &str) -> bool {
+        self.quarantined_set.contains(hex_id)
+    }
+
+    fn record_applied(&mut self, hex_id: &str, name: &'a str) {
+        if self.applied_set.insert(hex_id.to_owned()) {
+            self.applied_ids.push_back(hex_id.to_owned());
+            while self.applied_ids.len() > MAX_APPLIED_LEDGER {
+                if let Some(old) = self.applied_ids.pop_front() {
+                    self.applied_set.remove(&old);
+                }
+            }
+            self.applied_dirty = true;
+        }
+        self.pending_applied_files.push(name);
+    }
+
+    fn record_quarantined(&mut self, blocks: &FsBlocks, hex_id: &str) -> Result<()> {
+        if self.quarantined_set.insert(hex_id.to_owned()) {
+            self.quarantined.push_back(hex_id.to_owned());
+            self.quarantined_dirty = true;
+        }
+        while self.quarantined.len() > self.max_quarantined {
+            let Some(old_id) = self.quarantined.front() else {
+                break;
+            };
+            let old_name = format!("{OUTBOX_DIR}{old_id}{OUTBOX_SUFFIX}");
+            delete_outbox_file(blocks, &old_name)?;
+            if let Some(evicted) = self.quarantined.pop_front() {
+                self.quarantined_set.remove(&evicted);
+                self.quarantined_dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, store: &dyn deadbolt_engine::VaultStore, blocks: &FsBlocks) -> Result<()> {
+        if self.applied_dirty {
+            set_json(store, &self.applied_key, &self.applied_ids)
+                .map_err(MobileError::from_anyhow)?;
+            self.applied_dirty = false;
+        }
+        for name in self.pending_applied_files.drain(..) {
+            delete_outbox_file(blocks, name)?;
+        }
+        if self.quarantined_dirty {
+            set_json(store, &self.quarantined_key, &self.quarantined)
+                .map_err(MobileError::from_anyhow)?;
+            self.quarantined_dirty = false;
+        }
+        Ok(())
+    }
+}
+
 /// Drains `outbox/*.wrap` inside `<data_dir>/v/<vault_id>/` into signed `DBF2`
 /// frames with crash-idempotency and strict validation:
 /// - Semantically or cryptographically invalid entries are recorded in
@@ -111,29 +221,6 @@ fn valid_core_create(kind: &str, name: Option<&str>, fields: &[(String, Field)])
 ///   subsequent valid entries.
 /// - Storage or I/O failures immediately stop the drain and retain the
 ///   unapplied `.wrap` entry on disk.
-fn record_quarantined(
-    store: &dyn deadbolt_engine::VaultStore,
-    blocks: &FsBlocks,
-    quarantined_key: &str,
-    quarantined: &mut Vec<String>,
-    hex_id: &str,
-    cap: usize,
-) -> Result<()> {
-    if !quarantined.iter().any(|id| id == hex_id) {
-        quarantined.push(hex_id.to_owned());
-    }
-    let excess = quarantined.len().saturating_sub(cap);
-    for old_id in &quarantined[..excess] {
-        let old_name = format!("{OUTBOX_DIR}{old_id}{OUTBOX_SUFFIX}");
-        delete_outbox_file(blocks, &old_name)?;
-    }
-    if excess > 0 {
-        quarantined.drain(..excess);
-    }
-    set_json(store, quarantined_key, quarantined).map_err(MobileError::from_anyhow)?;
-    Ok(())
-}
-
 pub(crate) fn drain_vault_outbox(
     s: &mut SessionInner,
     vault: VaultId,
@@ -155,16 +242,7 @@ pub(crate) fn drain_vault_outbox(
         return Ok((0, 0));
     }
 
-    let applied_key = outbox_applied_key(&vault);
-    let quarantined_key = outbox_quarantined_key(&vault);
-    let mut applied_ids: Vec<String> = get_json(s.engine.store(), &applied_key)
-        .map_err(MobileError::from_anyhow)?
-        .unwrap_or_default();
-    let mut quarantined: Vec<String> = get_json(s.engine.store(), &quarantined_key)
-        .map_err(MobileError::from_anyhow)?
-        .unwrap_or_default();
-    let max_quarantined = quarantine_cap();
-
+    let mut ledgers = DrainLedgers::load(s.engine.store(), &vault)?;
     let keys = s.engine.keys();
     let vhex = vault.to_string();
     let today = s.engine.today();
@@ -182,111 +260,99 @@ pub(crate) fn drain_vault_outbox(
         })
         .collect();
     let mut deferred: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
-    for (slot, first) in names.iter().enumerate() {
-        for name in
-            std::iter::once(first.as_str()).chain(deferred.remove(&slot).unwrap_or_default())
-        {
-            let Some((hex_id, entry_id)) = parse_outbox_entry_id(name) else {
-                // `deadbolt-viewer` writes `outbox/<32-hex>.wrap` directly via
-                // `create_new`; clean up unrecognized stray/temp files instead of
-                // permanently re-counting them on every drain.
-                drop(delete_outbox_file(&blocks, name));
-                continue;
-            };
 
-            if applied_ids.iter().any(|id| id == hex_id) {
-                delete_outbox_file(&blocks, name)?;
-                continue;
-            }
-
-            if quarantined.iter().any(|id| id == hex_id) {
-                continue;
-            }
-
-            let entry = match read_entry(&blocks, name) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => continue,
-                Err(ViewerError::Corrupt { .. }) => {
-                    record_quarantined(
-                        s.engine.store(),
-                        &blocks,
-                        &quarantined_key,
-                        &mut quarantined,
-                        hex_id,
-                        max_quarantined,
-                    )?;
-                    rejected_count += 1;
-                    continue;
-                }
-                Err(ViewerError::Io { message }) => return Err(MobileError::Io { message }),
-                Err(err) => {
-                    return Err(MobileError::Corrupt {
-                        message: err.to_string(),
-                    });
-                }
-            };
-
-            let mutation = match open_entry(vault.as_bytes(), keys.kem_key(), name, &entry) {
-                Ok(m) => m,
-                Err(_) => {
-                    record_quarantined(
-                        s.engine.store(),
-                        &blocks,
-                        &quarantined_key,
-                        &mut quarantined,
-                        hex_id,
-                        max_quarantined,
-                    )?;
-                    rejected_count += 1;
-                    continue;
-                }
-            };
-
-            if let OutboxMutation::SaveLogin {
-                target_item_id: Some(raw),
-                ..
-            } = &mutation
-                && let Some(id) = ItemId::from_hex(raw)
-                && let Some(&creator_slot) = creator_slots.get(&id)
-                && creator_slot > slot
-                && s.engine.vault(&vault).item_without_files(&id).is_none()
+    let loop_res: Result<()> = (|| {
+        for (slot, first) in names.iter().enumerate() {
+            for name in
+                std::iter::once(first.as_str()).chain(deferred.remove(&slot).unwrap_or_default())
             {
-                deferred.entry(creator_slot).or_default().push(name);
-                creator_slots.insert(
-                    ItemId::from_outbox("login", &vault, &entry_id),
-                    creator_slot,
-                );
-                continue;
-            }
-            match apply_validated_mutation(s, vault, &vhex, &today, now_unix, &entry_id, mutation)?
-            {
-                ApplyOutcome::Applied => {
-                    applied_ids.push(hex_id.to_owned());
-                    if applied_ids.len() > MAX_APPLIED_LEDGER {
-                        let excess = applied_ids.len() - MAX_APPLIED_LEDGER;
-                        applied_ids.drain(..excess);
-                    }
-                    set_json(s.engine.store(), &applied_key, &applied_ids)
-                        .map_err(MobileError::from_anyhow)?;
+                let Some((hex_id, entry_id)) = parse_outbox_entry_id(name) else {
+                    // `deadbolt-viewer` writes `outbox/<32-hex>.wrap` directly via
+                    // `create_new`; clean up unrecognized stray/temp files instead of
+                    // permanently re-counting them on every drain.
+                    drop(delete_outbox_file(&blocks, name));
+                    continue;
+                };
+
+                if ledgers.is_applied(hex_id) {
                     delete_outbox_file(&blocks, name)?;
-                    drained_count += 1;
+                    continue;
                 }
-                ApplyOutcome::SemanticInvalid => {
-                    record_quarantined(
-                        s.engine.store(),
-                        &blocks,
-                        &quarantined_key,
-                        &mut quarantined,
-                        hex_id,
-                        max_quarantined,
-                    )?;
-                    rejected_count += 1;
+
+                if ledgers.is_quarantined(hex_id) {
+                    continue;
+                }
+
+                let entry = match read_entry(&blocks, name) {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => continue,
+                    Err(ViewerError::Corrupt { .. }) => {
+                        ledgers.record_quarantined(&blocks, hex_id)?;
+                        rejected_count += 1;
+                        continue;
+                    }
+                    Err(ViewerError::Io { message }) => return Err(MobileError::Io { message }),
+                    Err(err) => {
+                        return Err(MobileError::Corrupt {
+                            message: err.to_string(),
+                        });
+                    }
+                };
+
+                let mutation = match open_entry(vault.as_bytes(), keys.kem_key(), name, &entry) {
+                    Ok(m) => m,
+                    Err(_) => {
+                        ledgers.record_quarantined(&blocks, hex_id)?;
+                        rejected_count += 1;
+                        continue;
+                    }
+                };
+
+                if let OutboxMutation::SaveLogin {
+                    target_item_id: Some(raw),
+                    ..
+                } = &mutation
+                    && let Some(id) = ItemId::from_hex(raw)
+                    && let Some(&creator_slot) = creator_slots.get(&id)
+                    && creator_slot > slot
+                    && s.engine.vault(&vault).item_without_files(&id).is_none()
+                {
+                    deferred.entry(creator_slot).or_default().push(name);
+                    creator_slots.insert(
+                        ItemId::from_outbox("login", &vault, &entry_id),
+                        creator_slot,
+                    );
+                    continue;
+                }
+                match apply_validated_mutation(
+                    s, vault, &vhex, &today, now_unix, &entry_id, mutation,
+                )? {
+                    ApplyOutcome::Applied => {
+                        ledgers.record_applied(hex_id, name);
+                        drained_count += 1;
+                    }
+                    ApplyOutcome::SemanticInvalid => {
+                        ledgers.record_quarantined(&blocks, hex_id)?;
+                        rejected_count += 1;
+                    }
                 }
             }
         }
-    }
+        Ok(())
+    })();
 
-    Ok((drained_count, rejected_count))
+    match loop_res {
+        Ok(()) => {
+            ledgers.flush(s.engine.store(), &blocks)?;
+            Ok((drained_count, rejected_count))
+        }
+        Err(err) => {
+            // Best-effort persist of entries already committed to the WAL
+            // before propagating the mid-pass error.
+            drop(ledgers.flush(s.engine.store(), &blocks));
+            Err(err)
+        }
+    }
 }
 
 fn apply_validated_mutation(

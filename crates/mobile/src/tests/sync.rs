@@ -4,7 +4,7 @@ use deadbolt_core::v2::{
     DeviceKeys, Frame, FraudProof, LogKind, PackCommitment, RecoverySecret, sign_join_consent,
 };
 use deadbolt_core::{Author, Error, Field, FieldType, Vault, VaultId};
-use deadbolt_engine::store::set_json;
+use deadbolt_engine::store::{get_json, set_json};
 use deadbolt_pack::{Blocks, FsBlocks};
 use deadbolt_remote::{Outbox, plan_push, push};
 use deadbolt_viewer::{OutboxMutation, PackViewer, ViewerKeyBundle, queue_save};
@@ -1398,4 +1398,112 @@ fn verifying_key_from_pkcs8(der: &[u8]) -> p256::ecdsa::VerifyingKey {
     *p256::ecdsa::SigningKey::from_pkcs8_der(der)
         .unwrap()
         .verifying_key()
+}
+
+#[test]
+fn outbox_batch_drain_persists_once_and_preserves_crash_safety() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = test_session(dir.path(), "iPhone");
+    let created = session.create_vault("personal".into()).unwrap();
+    let vid = deadbolt_core::VaultId::from_hex(&created.vault.id).unwrap();
+    let repack = session.repack_for_autofill(None, NOW).unwrap();
+    let bundle = ViewerKeyBundle::decode(&repack.bundle).unwrap();
+    let viewer = PackViewer::open_dir(Path::new(&created.vault.vault_dir), &bundle, NOW).unwrap();
+    let blocks = FsBlocks::open(Path::new(&created.vault.vault_dir)).unwrap();
+    let kem = deadbolt_core::v2::KemPublic::from_bytes(*viewer.device_kem());
+
+    // Queue 5 valid SaveLogin entries and 2 corrupt entries.
+    let mut valid_names = Vec::new();
+    for i in 0..5u64 {
+        let name = queue_save(
+            &blocks,
+            viewer.vault(),
+            &kem,
+            &OutboxMutation::SaveLogin {
+                target_item_id: None,
+                url: format!("https://batch-{i}.example.com"),
+                username: format!("user{i}@example.com"),
+                password: Zeroizing::new(format!("secret-password-{i}")),
+                title: Some(format!("Batch {i}")),
+            },
+            NOW * 1000 + i + 1,
+        )
+        .unwrap();
+        valid_names.push(name);
+    }
+    let corrupt_a = format!("outbox/{:032x}.wrap", 0xdead_beef_u64);
+    let corrupt_b = format!("outbox/{:032x}.wrap", 0xdead_c0de_u64);
+    blocks.create_new(&corrupt_a, b"corrupt-a").unwrap();
+    blocks.create_new(&corrupt_b, b"corrupt-b").unwrap();
+
+    // 1. Simulate failure persisting `outbox_applied` at the end of the pass:
+    //    WAL frames are committed, but `.wrap` files MUST NOT be unlinked yet!
+    session.set_fail_meta_substr_for_test(Some("outbox_applied"));
+    let err = session.repack_for_autofill(None, NOW + 10);
+    session.set_fail_meta_substr_for_test(None);
+    assert!(
+        err.is_err(),
+        "expected outbox_applied persistence failure to propagate"
+    );
+
+    let on_disk_after_fail = blocks.list_prefix("outbox/").unwrap();
+    for name in &valid_names {
+        assert!(
+            on_disk_after_fail.contains(name),
+            "applied outbox file {name} must stay on disk when outbox_applied flush fails"
+        );
+    }
+
+    // 2. Retry after transient failure clears: entries replay idempotently
+    //    (no duplicate items), all applied `.wrap` files are unlinked, and
+    //    both corrupt entries are quarantined.
+    let retry = session.repack_for_autofill(None, NOW + 20).unwrap();
+    assert_eq!(retry.drained_outbox, 5);
+    assert_eq!(retry.rejected_outbox, 2);
+
+    let items = session
+        .list_items(
+            None,
+            Vec::new(),
+            Some("login".into()),
+            Vec::new(),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        items.len(),
+        5,
+        "replaying after outbox_applied flush failure must not create duplicate logins"
+    );
+
+    let on_disk_after_retry = blocks.list_prefix("outbox/").unwrap();
+    assert_eq!(
+        on_disk_after_retry,
+        vec![corrupt_a.clone(), corrupt_b.clone()],
+        "only quarantined files should remain in outbox/"
+    );
+
+    // 3. Reappearing already-applied `.wrap` file is unlinked without re-applying.
+    let replay_name = &valid_names[0];
+    blocks.create_new(replay_name, b"stale-duplicate").unwrap();
+    let dedup = session.repack_for_autofill(None, NOW + 30).unwrap();
+    assert_eq!(dedup.drained_outbox, 0);
+    assert_eq!(dedup.rejected_outbox, 0);
+    assert!(
+        !blocks.list_prefix("outbox/").unwrap().contains(replay_name),
+        "already-applied outbox file must be unlinked on next drain"
+    );
+
+    let applied_ledger: Vec<String> = {
+        let guard = session.state.inner.lock().unwrap();
+        let inner = guard.as_ref().unwrap();
+        get_json(
+            inner.engine.store(),
+            &crate::session::drain::outbox_applied_key(&vid),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(applied_ledger.len(), 5);
 }
