@@ -4,6 +4,7 @@ import { DeadboltWasm, bytesToHex, hexToBytes, randomHex, type WasmResponse } fr
 import { MemoryStorage, VaultStorage, type KvBackend, type PairedDevice } from "./storage";
 import {
   ExtensionController,
+  isTrustedExtensionSender,
   HEARTBEAT_INTERVAL_MS,
   MAX_STATE_BLOB_HEX,
   PING_ALARM,
@@ -668,6 +669,7 @@ describe("stateless CMT-4 vault snapshot & recovery", () => {
             recovery_key_id: "44".repeat(16),
             recovery_words: "0 ".repeat(24).trim(),
             state_blob: "aa".repeat(1_750_001),
+            unlock_key_hex: "55".repeat(32),
           };
         }
         return { ok: false, error: "unexpected" };
@@ -1061,14 +1063,16 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     await badResp;
   });
 
-  test("fill_active_tab fills explicit item and logs opaque entry; ask_device works while locked", async () => {
-    const filled: Array<{ u: string; p: string }> = [];
+  test("fill_active_tab enforces active tab origin and logs opaque entry; ask_device works while locked", async () => {
+    const filled: Array<{ u: string; p: string; origin?: string }> = [];
+    let currentOrigin: string | null = "https://bank.example";
     const mem = new MemoryStorage();
     const ctrl = new ExtensionController({
       loadWasm: async () => wasm,
       storage: new VaultStorage(mem),
-      fillActiveTab: async (u, p) => {
-        filled.push({ u, p });
+      getActiveTabOrigin: async () => currentOrigin,
+      fillActiveTab: async (u, p, origin) => {
+        filled.push({ u, p, origin });
         return { filledUsername: true, filledPassword: true };
       },
     });
@@ -1082,9 +1086,30 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       notes: "",
     });
     expect(added.ok).toBe(true);
+    const noUrl = await ctrl.handle({
+      type: "add",
+      title: "NoUrl",
+      username: "u0",
+      passwordVal: "p0",
+      url: "",
+      notes: "",
+    });
+    expect(noUrl.ok).toBe(true);
+
     const fillRes = await ctrl.handle({ type: "fill_active_tab", id: String(added.id) });
     expect(fillRes).toEqual({ ok: true, filledUsername: true, filledPassword: true });
-    expect(filled).toEqual([{ u: "user1", p: "pw1" }]);
+    expect(filled).toEqual([{ u: "user1", p: "pw1", origin: "https://bank.example" }]);
+
+    // Reject mismatched origin, HTTP downgrade, missing tab origin, and URL-less item.
+    currentOrigin = "https://evil.example";
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(added.id) })).ok).toBe(false);
+    currentOrigin = "http://bank.example";
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(added.id) })).ok).toBe(false);
+    currentOrigin = null;
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(added.id) })).ok).toBe(false);
+    currentOrigin = "https://bank.example";
+    expect((await ctrl.handle({ type: "fill_active_tab", id: String(noUrl.id) })).ok).toBe(false);
+    expect(filled.length).toBe(1);
     const dumped = JSON.stringify(mem.snapshot());
     expect(dumped).not.toContain("BankSecret");
     expect(dumped).toContain(`item_filled (${String(added.id).slice(0, 8)})`);
@@ -1459,17 +1484,32 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
     });
     await Promise.resolve();
     failOnLog = true;
-    const grantFrame = new Uint8Array(20);
-    grantFrame[0] = TAG_CRED_GRANT;
-    grantFrame.set(hexToBytes(reqId), 1);
+    const mkGrantChunk = (idx: number, total: number, encLen: number, data: Uint8Array) => {
+      const f = new Uint8Array(23 + data.length);
+      f[0] = TAG_CRED_GRANT;
+      f.set(hexToBytes(reqId), 1);
+      const dv = new DataView(f.buffer);
+      dv.setUint16(17, idx, true);
+      dv.setUint16(19, total, true);
+      dv.setUint16(21, encLen, true);
+      f.set(data, 23);
+      return f;
+    };
+    const grantPayload = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
     await coord.handleForward({
       routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
-      inner: grantFrame, rawLen: 61,
+      inner: mkGrantChunk(1, 2, 2, grantPayload.subarray(2)), rawLen: 61,
+    });
+    expect(seenOpenCalls.length).toBe(0);
+    await coord.handleForward({
+      routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
+      inner: mkGrantChunk(0, 2, 2, grantPayload.subarray(0, 2)), rawLen: 61,
     });
     await expect(ap).rejects.toThrow("log boom");
     expect(seenOpenCalls[0]).toMatchObject({
       op: "ask_open_grant", approver_ed_pk_hex: "44".repeat(32),
       expected_req_id_hex: reqId, expected_vault_id_hex: "11".repeat(32),
+      enc_hex: "aabb", ct_hex: "ccddee",
     });
 
     // Deny reply forwards approver key, req_id, vault_id, and optional approver_device_id.
@@ -1480,9 +1520,7 @@ describe("Wave 5a live protocol ops, autofill, and SyncCoordinator", () => {
       approverDeviceIdHex: "55".repeat(32), query: "q", reason: "r", peerIdHex: "00000002",
     });
     await Promise.resolve();
-    const denyFrame = new Uint8Array(20);
-    denyFrame[0] = TAG_CRED_DENY;
-    denyFrame.set(hexToBytes(reqId), 1);
+    const denyFrame = new Uint8Array([TAG_CRED_DENY, 2, 0, 0x11, 0x22, 0x33]);
     await coord.handleForward({
       routeIdHex: "aa".repeat(32), dstId: 1, srcId: 2, srcPeerHex: "00000002",
       inner: denyFrame, rawLen: 61,
@@ -1785,5 +1823,88 @@ describe("health_check, import_parse, send, and passkey ops via WASM", () => {
         origin: "http://example.com",
       }),
     ).toEqual({ ok: true, matches: false });
+  });
+
+  test("cached unlock_key_hex avoids post-unlock password/secret_key re-derivation and never leaks to popup", async () => {
+    const calls: Array<{ op: string; hasPw: boolean; hasKey: boolean }> = [];
+    const spyWasm: DeadboltWasm = {
+      call(req: Record<string, unknown>, opts?: unknown) {
+        calls.push({ op: String(req.op), hasPw: "password" in req || "secret_key" in req, hasKey: "unlock_key_hex" in req });
+        return wasm.call(req, opts as never);
+      },
+    } as DeadboltWasm;
+    const mem = new MemoryStorage();
+    let fakeNow = 1_750_000_000_000;
+    const ctrl = new ExtensionController({
+      loadWasm: async () => spyWasm, storage: new VaultStorage(mem), now: () => (fakeNow += 1000),
+    });
+    const init = await ctrl.handle({ type: "init", password: "pw", fastKdf: true });
+    expect(init.ok).toBe(true);
+    expect("unlock_key_hex" in init).toBe(false);
+    const added = await ctrl.handle({ type: "add", title: "Site", username: "u", passwordVal: "p", url: "https://s.example", notes: "" });
+    expect(added.ok).toBe(true);
+    const listed = await ctrl.handle({ type: "list" });
+    expect(listed.ok).toBe(true);
+    expect("unlock_key_hex" in listed).toBe(false);
+    const got = await ctrl.handle({ type: "get", id: String(added.id) });
+    expect(got.ok && got.password === "p").toBe(true);
+    const postInit = calls.filter((c) => c.op !== "vault_init");
+    expect(postInit.length).toBeGreaterThanOrEqual(3);
+    for (const c of postInit) {
+      expect(c.hasPw).toBe(false);
+      expect(c.hasKey).toBe(true);
+    }
+    const base = "chrome-extension://abcdef/";
+    expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html" }, "abcdef", base)).toBe(true);
+    expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html", tab: { id: 1 } }, "abcdef", base)).toBe(false);
+    expect(isTrustedExtensionSender({ id: "abcdef", url: base + "popup.html", frameId: 2 }, "abcdef", base)).toBe(false);
+    expect(isTrustedExtensionSender({ id: "other", url: base + "popup.html" }, "abcdef", base)).toBe(false);
+    expect(isTrustedExtensionSender({ id: "abcdef", url: "https://evil.example/" }, "abcdef", base)).toBe(false);
+    // Strict hex decoding rejects non-hex trailing nibbles like "0g".
+    expect(() => hexToBytes("0g")).toThrow("invalid hex");
+    expect(() => hexToBytes("zz")).toThrow("invalid hex");
+    expect(Array.from(hexToBytes("0aFF"))).toEqual([0x0a, 0xff]);
+    // Content script skips 0x0/offscreen trap inputs and cross-origin form actions.
+    const mkInput = (over: Record<string, unknown>) => ({
+      type: "text", value: "", dispatchEvent: () => true,
+      getBoundingClientRect: () => ({ width: 120, height: 24, right: 140, bottom: 40 }),
+      ...over,
+    });
+    const trapDoc = {
+      querySelectorAll: () => [
+        mkInput({ type: "text" }),
+        mkInput({ type: "password", getBoundingClientRect: () => ({ width: 0, height: 0, right: 0, bottom: 0 }) }),
+        mkInput({ type: "password", form: { getAttribute: () => "https://evil.example/steal" } }),
+      ],
+    };
+    expect(findAndFillLogin(trapDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: false, filledPassword: false });
+    const form = { getAttribute: () => "/login" };
+    const sameFormDoc = {
+      querySelectorAll: () => [
+        mkInput({ type: "email", form }),
+        mkInput({ type: "password", form }),
+      ],
+    };
+    const crossFormDoc = {
+      querySelectorAll: () => [
+        mkInput({ type: "email" }),
+        mkInput({ type: "password", form }),
+      ],
+    };
+    expect(findAndFillLogin(sameFormDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: true, filledPassword: true });
+    expect(findAndFillLogin(crossFormDoc, "u", "p", "https://s.example")).toEqual({ filledUsername: false, filledPassword: true });
+    // Snapshot import rejects an older snapshot of the same vault unless allowRollback is true.
+    const olderBlob = mem.snapshot().state_blob as string;
+    const added2 = await ctrl.handle({ type: "add", title: "Newer", username: "u2", passwordVal: "p2", url: "https://n.example", notes: "" });
+    expect(added2.ok).toBe(true);
+    const rb = await ctrl.handle({ type: "import_blob", stateBlob: olderBlob });
+    expect(rb.ok).toBe(false);
+    expect(String(rb.error)).toContain("rollback");
+    const rbOk = await ctrl.handle({ type: "import_blob", stateBlob: olderBlob, allowRollback: true });
+    expect(rbOk.ok).toBe(true);
+    // list() and get() fail cleanly once lock() runs.
+    await ctrl.handle({ type: "lock" });
+    expect((await ctrl.handle({ type: "get", id: String(added.id) })).ok).toBe(false);
+    expect((await ctrl.handle({ type: "list" })).ok).toBe(false);
   });
 });

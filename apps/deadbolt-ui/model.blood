@@ -1,70 +1,73 @@
 /// State model, sample preview vault, and zero-KDF vault loader
 /// for the native Deadbolt desktop app (prefix `dui_`).
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
-pub const DUI_NO_VAULT_HINT: str = "Create a vault or join from another device."
-pub const DUI_MAX_ACTIVITY: u64 = 100u64
+priv const DUI_NO_VAULT_HINT: str = "Create a vault or join from another device."
+priv const DUI_MAX_ACTIVITY: u64 = 100u64
 
 priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 @derive(Copy, Eq, Show)
-pub enum Section { Items, Devices, Activity, Health, Trash, Settings }
+priv enum Section { Items, Devices, Activity, Health, Trash, Settings }
 
 @derive(Copy, Eq, Show)
-pub enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, Recovery, Export, TouchID }
+priv enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, RecoverVault, Recovery, ResolveConflict, Export, TouchID }
 
 @derive(Copy, Eq, Show)
-pub enum DuiVaultMode { Demo, Ready, Failed }
+priv enum DuiVaultMode { Demo, Ready, Failed }
 
-pub struct VaultSummary { name: str, path: str, in_registry: bool }
+priv struct VaultSummary { name: str, path: str, in_registry: bool }
 
-pub struct ItemRow {
+priv struct ItemRow {
     type_id: str = "",
     favorite: bool = false, tags: Vec<str> = [], sign_in: str = "None",
     id: str, title: str, username: str, url: str, template: str, has_conflict: bool, seq: u64,
 }
 
 /// Display and copy forms are separate, so a leading zero always survives.
-pub struct DuiCode {
+priv struct DuiCode {
     raw: str = "", display: str = "", period: u64 = 0, fraction: f32 = 0.0,
 }
 
-pub struct FieldRow {
+priv struct FieldRow {
     abbreviated: str = "",
     name: str, label: str, value: str, is_secret: bool, revealed: bool,
     is_otp: bool = false, code: DuiCode = DuiCode {},
 }
 
-pub struct ItemDetailView {
+priv struct ItemDetailView {
     id: str, title: str, template: str, fields: Vec<FieldRow>, notes: str, has_conflict: bool,
     notes_revealed: bool = false, code_second: Option<u64> = .None,
 }
 
-pub struct DeviceRow {
+priv struct DeviceRow {
     online: bool = false, seen: str = "",
     id_short: str, name: str, role: str, active: bool, is_current: bool, id_hex: str = "",
 }
 
-pub struct ActivityRow {
+priv struct ActivityRow {
     source: str = "Deadbolt",
     seq: u64, time_label: str, kind: str, summary: str, allowed: bool,
 }
 
-pub struct ApprovalPrompt {
+priv struct ApprovalPrompt {
     requester_fp: str, requester_name: str,
     query: str, reason: str, matches: Vec<ItemRow>, picked_idx: u64,
 }
 
-/// Deferred effect queued by pure `ui.slab.App.on` and executed by `dui_drain_pending`.
-pub enum PendingOp {
+/// Deferred effect queued by pure `ui.App.on` and executed by `dui_drain_pending`.
+priv enum PendingOp {
     Unlock { vault_dir: str, password: str, secret_key_hex: str },
     PickVault { name: str, path: str, in_registry: bool },
     SelectItem { id_hex: str },
     SaveItem,
     Trash { action: DuiTrashAction, id: str },
     CreateVault,
+    RecoverVault,
     OpenVault,
+    LoadConflicts { id_hex: str },
+    ResolveConflict,
     Export,
     GeneratePassword { phrase: bool },
     Health,
@@ -72,14 +75,15 @@ pub enum PendingOp {
     CreateSend,
     PairPreview,
     RevokeDevice { id_hex: str },
+    ToggleFavorite { id_hex: str, favorite: bool },
 }
 
 @derive(Eq, Copy)
-enum DuiPicker { None, Type, SignIn, AutoLock, Clear, Leave }
+priv enum DuiPicker { None, Type, SignIn, AutoLock, Clear, Leave }
 
 /// Extra controls in the inline editor. An untouched authenticator stays
 /// on the original item; opening a draft never copies its seed.
-struct DuiDraft {
+priv struct DuiDraft {
     type_index: u64 = 0,
     typed: Vec<DuiTyped> = [],
     extra_fields: Vec<DuiExtra> = [], next_extra: u64 = 0, focus_extra: bool = false,
@@ -92,16 +96,38 @@ struct DuiDraft {
     generated: bool = false, template: str = "Login", sign_in: str = "None",
 }
 
-struct DuiDeletion { id: str, question: str }
+priv struct DuiDeletion { id: str, question: str }
 
-pub enum Msg {
+priv struct DuiConflictChoice {
+    shown: str,
+    hidden: str,
+    value: str,
+}
+
+priv struct DuiConflict {
+    field: str,
+    raw_name: str,
+    is_notes: bool = false,
+    is_secret: bool,
+    can_reveal: bool = false,
+    revealed: bool = false,
+    selected: u64 = 0,
+    choices: Vec<DuiConflictChoice> = [],
+}
+
+priv enum Msg {
     FormChanged { field: DuiInput, change: ui.FieldChange },
     CreateVault,
     JoinDevice,
+    RecoverVault,
+    PickConflict { field_idx: u64, choice_idx: u64 },
+    ToggleConflictReveal { field_idx: u64 },
+    ResolveConflict,
     CopyRecovery,
     CopyRecoveryKey,
     SavedRecovery,
     RevealRecovery,
+    RevealSend,
     OpenVault,
     ExportMode { csv: bool },
     Export,
@@ -198,7 +224,7 @@ pub enum Msg {
     Quit,
 }
 
-pub struct AppState {
+priv struct AppState {
     form: DuiForm = DuiForm {},
     live: DuiJob = .None,
     touch: DuiTouch = DuiTouch {},
@@ -267,7 +293,8 @@ pub struct AppState {
     new_pass: ui.TextField,
     new_mask: ui.TextField = ui.TextField {},
     draft_revealed: bool = false,
-    pending_caret: Option<ui.slab.Caret> = .None,
+    pending_caret: Option<ui.engine.Caret> = .None,
+    window_blurred: bool = false,
     new_url: ui.TextField,
     edit_item_id: str,
     edit_expected_seq: u64,
@@ -295,6 +322,9 @@ pub struct AppState {
     next_act_seq: u64,
     lock_subtitle: str,
     empty_heading: str = "",
+    conflict_item_id: str = "",
+    conflict_expected_seq: u64 = 0,
+    conflicts: Vec<DuiConflict> = [],
 }
 
 // --- pure text & path helpers ---
@@ -303,7 +333,7 @@ priv fn dui_lower_ascii(b: u8) -> u8 {
     if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
 }
 
-pub fn dui_contains_ci(hay: str, needle: str) -> bool {
+priv fn dui_contains_ci(hay: str, needle: str) -> bool {
     let nlen: u64 = needle.len()
     if nlen == 0u64 { return true }
     let hlen: u64 = hay.len()
@@ -326,7 +356,7 @@ pub fn dui_contains_ci(hay: str, needle: str) -> bool {
     false
 }
 
-pub fn dui_item_matches(item: ItemRow, query: str) -> bool {
+priv fn dui_item_matches(item: ItemRow, query: str) -> bool {
     if query.len() == 0u64 { return true }
     dui_contains_ci(item.title, query)
         || (!deadbolt.la_totp_uri(item.username) && dui_contains_ci(item.username, query))
@@ -334,20 +364,20 @@ pub fn dui_item_matches(item: ItemRow, query: str) -> bool {
         || dui_contains_ci(item.template, query) || dui_tag_match(item.tags, query)
 }
 
-pub fn dui_slice_str(s: str, from: u64, to: u64) -> str {
+priv fn dui_slice_str(s: str, from: u64, to: u64) -> str {
     let seg: view str = s[from..to]
     let out: str = ""
     out.push(seg)
     out
 }
 
-pub fn dui_trim_slash(path: str) -> str {
+priv fn dui_trim_slash(path: str) -> str {
     let end: u64 = path.len()
     while end > 1u64 && path.byte(end - 1u64) == 47u8 { end -= 1u64 }
     dui_slice_str(path, 0u64, end)
 }
 
-pub fn dui_basename(path: str) -> str {
+priv fn dui_basename(path: str) -> str {
     let n: u64 = path.len()
     let i: u64 = n
     while i > 0u64 && path.byte(i - 1u64) != 47u8 { i -= 1u64 }
@@ -365,7 +395,7 @@ priv fn dui_format_sas(digits: [u8; 6]) -> str {
     out
 }
 
-pub fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
+priv fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
     if !s.is_demo {
         s.pair_uri_display = ""
         s.pair_code_display = ""
@@ -403,7 +433,7 @@ pub fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
 
 // --- selection & activity helpers ---
 
-pub fn dui_sync_selected_detail(mut s: AppState) {
+priv fn dui_sync_selected_detail(mut s: AppState) {
     if s.selected_item < s.details.len() {
         s.detail = .Some(s.details[s.selected_item].clone())
     } else if s.details.len() > 0u64 {
@@ -415,7 +445,7 @@ pub fn dui_sync_selected_detail(mut s: AppState) {
     }
 }
 
-pub fn dui_hide_all_secrets(mut s: AppState) {
+priv fn dui_hide_all_secrets(mut s: AppState) {
     for f in mut s.draft.typed { f.revealed = false }
     s.draft.reveal = false
     s.draft.show_note = false
@@ -436,7 +466,7 @@ pub fn dui_hide_all_secrets(mut s: AppState) {
     }
 }
 
-pub fn dui_push_activity(mut s: AppState, kind: str, summary: str, allowed: bool) {
+priv fn dui_push_activity(mut s: AppState, kind: str, summary: str, allowed: bool) {
     let seq: u64 = s.next_act_seq
     s.next_act_seq += 1u64
     let keep: u64 = std.num.min<u64>(s.activity.len(), DUI_MAX_ACTIVITY - 1u64)
@@ -449,11 +479,11 @@ pub fn dui_push_activity(mut s: AppState, kind: str, summary: str, allowed: bool
     s.activity = move next
 }
 
-pub fn dui_active_vault_name(s: AppState) -> str {
+priv fn dui_active_vault_name(s: AppState) -> str {
     if s.active_vault < s.vaults.len() { s.vaults[s.active_vault].name.clone() } else { "No Vault" }
 }
 
-fn dui_vault_labels(mut s: AppState) {
+priv fn dui_vault_labels(mut s: AppState) {
     let n = s.vaults.len()
     let name = dui_active_vault_name(s)
     s.empty_heading = "$name is empty"
@@ -462,7 +492,7 @@ fn dui_vault_labels(mut s: AppState) {
     } else { "Locked · $name · $n vaults" }
 }
 
-pub fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow {
+priv fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow {
     let otp = deadbolt.la_totp_field(name, value)
     let abbreviated = ""
     if name == "cred_id" && value.len() > 16 && !otp {
@@ -475,7 +505,7 @@ pub fn dui_field(name: str, label: str, value: str, is_secret: bool) -> FieldRow
         is_secret: is_secret || otp, revealed: false, is_otp: otp }
 }
 
-pub fn dui_base_state(
+priv fn dui_base_state(
     move vaults: Vec<VaultSummary>, move items: Vec<ItemRow>, move details: Vec<ItemDetailView>,
     move devices: Vec<DeviceRow>, move activity: Vec<ActivityRow>, move approval: Option<ApprovalPrompt>,
     unlock_error: str, move vault_dir_opt: Option<str>, next_item_num: u64, next_act_seq: u64,
@@ -507,6 +537,6 @@ pub fn dui_base_state(
 
 // --- sample preview & empty states ---
 
-pub fn dui_empty_state() -> AppState {
+priv fn dui_empty_state() -> AppState {
     dui_base_state([], [], [], [], [], .None, DUI_NO_VAULT_HINT, .None, 1u64, 1u64, DuiVaultMode.Failed)
 }

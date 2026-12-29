@@ -1,5 +1,5 @@
 /// Tests for `db_sync` spine and pairing constants.
-namespace db_sync;
+namespace db_sync
 
 test "syp_constants" {
     assert SYNC_VERSION == 1u8

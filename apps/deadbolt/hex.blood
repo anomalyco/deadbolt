@@ -1,6 +1,6 @@
 /// Shared CLI error type, hex/integer codecs, path/text helpers, entropy, and
 /// credential input readers (prefix `hx_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const HX_PASSWORD_MAX_BYTES: u64 = 4096u64
 
@@ -260,37 +260,6 @@ pub fn hx_sanitize_display(s: str) -> str {
     if run_start < n {
         let tail: view str = s[run_start..n]
         out.push(tail)
-    }
-    out
-}
-
-pub fn hx_split_ws(s: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let n: u64 = s.len()
-    let i: u64 = 0u64
-    while i < n {
-        while i < n {
-            let b: u8 = s.byte(i)
-            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
-                i += 1u64
-            } else {
-                break
-            }
-        }
-        let start: u64 = i
-        while i < n {
-            let b: u8 = s.byte(i)
-            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
-                break
-            }
-            i += 1u64
-        }
-        if i > start {
-            let part: view str = s[start..i]
-            let tok: str = ""
-            tok.push(part)
-            out.push(tok)
-        }
     }
     out
 }

@@ -1,7 +1,7 @@
 /// Recovery coding: RS(24, 20) over GF(2^10) and Shamir secret sharing over GF(2^8)
 /// (Wave 1b hole `recovery`, prefix `rec_`).
 /// Matches `docs/ARCHITECTURE.md` D3 for RS(24, 20); see `INTERFACE.md` §3.4.
-namespace db_vault;
+namespace db_vault
 
 /// GF(2^10) primitive polynomial: `x^10 + x^3 + 1` (0x409).
 pub const REC_GF10_POLY: u16 = 0x0409u16
@@ -45,24 +45,24 @@ priv const rec_rs_gen: [u16; 5] = [0x0001u16, 0x001eu16, 0x00d8u16, 0x03c0u16, 0
 /// Callers must wipe `entropy` via `db_crypto.wipe_bytes` once finished.
 @derive(Copy)
 pub struct RecoveryRoot {
-    header: u8,
-    entropy: [u8; 24],
+    pub header: u8,
+    pub entropy: [u8; 24],
 }
 
 /// Output of `rec_rs_decode`: corrected 20-symbol payload, full 24-symbol codeword, and counts.
 pub struct RsDecoded {
-    data: [u16; 20],
-    codeword: [u16; 24],
-    errors_corrected: u8,
-    erasures_corrected: u8,
+    pub data: [u16; 20],
+    pub codeword: [u16; 24],
+    pub errors_corrected: u8,
+    pub erasures_corrected: u8,
 }
 
 /// One Shamir secret share over GF(2^8) for a 32-byte secret (`index` in `1..=255`).
 /// Callers must wipe `value` via `db_crypto.wipe_bytes` once finished.
 @derive(Copy)
 pub struct ShamirShare {
-    index: u8,
-    value: [u8; 32],
+    pub index: u8,
+    pub value: [u8; 32],
 }
 
 /// Opaque zero of a u16 array so LLVM cannot dead-store-eliminate the wipe.

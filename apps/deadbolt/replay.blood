@@ -1,44 +1,44 @@
 /// Pack-aware causal WAL replay backed by `db_vault.LogIndex`, deterministic
 /// concurrent overview selection, field-level MVR detail merging, and delta
 /// payload framing (prefix `rp_`).
-namespace deadbolt;
+namespace deadbolt
 
 pub const RP_ENV_NONCE_LEN: u64 = 24u64
 priv const RP_PAYLOAD_MIN_LEN: u64 = 72u64 // item_id(16) + nonce_ov(24) + len_ov(4) + nonce_dt(24) + len_dt(4)
 
 pub struct rp_Payload {
-    item_id: [u8; 16],
-    nonce_ov: [u8; 24],
-    sealed_ov: Vec<u8>,
-    nonce_dt: [u8; 24],
-    sealed_dt: Vec<u8>,
+    pub item_id: [u8; 16],
+    pub nonce_ov: [u8; 24],
+    pub sealed_ov: Vec<u8>,
+    pub nonce_dt: [u8; 24],
+    pub sealed_dt: Vec<u8>,
 }
 
 /// Reference to one undominated sealed `ItemDetail` ciphertext for an item slot.
 pub struct rp_DetailRef {
-    delta_hash: db_vault.BlobHash,
-    epoch_id: db_vault.EpochId,
-    nonce_dt: [u8; 24],
-    sealed_dt: Vec<u8>,
+    pub delta_hash: db_vault.BlobHash,
+    pub epoch_id: db_vault.EpochId,
+    pub nonce_dt: [u8; 24],
+    pub sealed_dt: Vec<u8>,
 }
 
 pub struct rp_ItemSlot {
-    item_id: [u8; 16],
-    item_epoch_id: db_vault.EpochId,
-    overview: db_vault.ItemOverview,
-    nonce_ov: [u8; 24],
-    sealed_ov: Vec<u8>,
-    nonce_dt: [u8; 24],
-    sealed_dt: Vec<u8>,
-    delta_details: Vec<rp_DetailRef>,
+    pub item_id: [u8; 16],
+    pub item_epoch_id: db_vault.EpochId,
+    pub overview: db_vault.ItemOverview,
+    pub nonce_ov: [u8; 24],
+    pub sealed_ov: Vec<u8>,
+    pub nonce_dt: [u8; 24],
+    pub sealed_dt: Vec<u8>,
+    pub delta_details: Vec<rp_DetailRef>,
 }
 
 pub struct rp_Replay {
-    slots: Vec<rp_ItemSlot>,
-    log_idx: db_vault.LogIndex,
-    next_seq: u64,
-    prev_hash: Option<db_vault.BlobHash>,
-    min_wal_ei: u64,
+    pub slots: Vec<rp_ItemSlot>,
+    pub log_idx: db_vault.LogIndex,
+    pub next_seq: u64,
+    pub prev_hash: Option<db_vault.BlobHash>,
+    pub min_wal_ei: u64,
 }
 
 priv struct rp_SlotCand {
@@ -283,12 +283,16 @@ pub fn rp_open_delta_in_keys(
             err => if err is db_vault.VaultError.Crypto { .. } { Option.None } else { db_crypto.wipe_bytes(mut k_ov); fail .Corrupt }
         }
         if opened is Option.Some { value: entry } {
-            let want_opt: Option<[u8; 32]> = try { Option.Some { value: vo_epoch_key(u, entry.epoch_id)? } } catch { err => if err == CliError.NotFound { Option.None } else { db_crypto.wipe_bytes(mut k_ov); fail err } }
-            if want_opt is Option.Some { value: want_ke } {
-                let same: bool = db_crypto.ct_eq(ke, want_ke)
-                db_crypto.wipe_bytes(mut want_ke)
-                if same { return (entry, k_ov) }
+            let want_ke: [u8; 32] = try { vo_epoch_key(u, entry.epoch_id)? } catch {
+                err => {
+                    db_crypto.wipe_bytes(mut k_ov)
+                    if err == CliError.NotFound { fail .Corrupt }
+                    fail err
+                }
             }
+            let same: bool = db_crypto.ct_eq(ke, want_ke)
+            db_crypto.wipe_bytes(mut want_ke)
+            if same { return (entry, k_ov) }
             db_crypto.wipe_bytes(mut k_ov)
             fail .Corrupt
         }
@@ -310,8 +314,7 @@ priv fn rp_open_overview_in_chain(
     while idx > 0u64 {
         idx -= 1u64
         let eid = u.epoch_ids[idx]
-        let ke_opt: Option<[u8; 32]> = try { Option.Some { value: vo_epoch_key(u, eid)? } } catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
-        let Option.Some { value: ke } = ke_opt else { continue }
+        let ke: [u8; 32] = try { vo_epoch_key(u, eid)? } catch { err => if err == CliError.NotFound { continue } else { fail err } }
         defer db_crypto.wipe_bytes(mut ke)
         let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(ke)? } catch { _ => fail .Vault }
         defer db_crypto.wipe_bytes(mut k_ov)
@@ -407,7 +410,7 @@ priv fn rp_replay_internal(
     }
     if head.author_tips.len() > 0u64 || head.baseline_tips.len() > 0u64 {
         try {
-            db_vault.log_index_seed(mut log_idx, head.author_tips.clone(), head.baseline_tips.clone())?
+            db_vault.log_index_seed(mut log_idx, head.author_tips, head.baseline_tips)?
         } catch {
             _ => fail .Corrupt
         }
@@ -661,6 +664,7 @@ pub fn rp_append_delta(
     kind: db_vault.DeltaKind,
     move payload: Vec<u8>,
 ) needs { std.sys.Fs } fails { CliError } {
+    la_check_current_bootstrap(sh, boot)?
     if head.seq == std.u64.MAX { fail .Corrupt }
     let parents: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(log_idx)? } catch { _ => fail .Vault }
     let entry = db_vault.DeltaEntry {

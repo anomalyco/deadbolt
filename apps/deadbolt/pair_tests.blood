@@ -1,6 +1,6 @@
 /// Unit tests for pairing host/joiner CLI workflows, onboarding bundle codec, and
 /// multi-epoch epoch-key preservation (prefix `po_test_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv layer po_test_DetRandom: std.sys.Random {
     let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
@@ -91,7 +91,7 @@ test "po_bundle_codec_roundtrip_and_strict" {
     assert db_crypto.ct_eq(dec_wipe.hist_keys[0u64].1, [0u8; 32])
 
     // Wrong version, truncation, trailing bytes.
-    let mut bad_ver = enc.clone()
+    let bad_ver = enc.clone()
     bad_ver[0u64] = 2u8
     assert try { let _ = po_decode_bundle(bad_ver.view_of())?; false } catch { e => e == CliError.Corrupt }
     let cut: [u8] = enc.view_of()[0u64..enc.len() - 1u64]
@@ -193,21 +193,18 @@ priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32]
 test "po_host_joiner_multi_epoch_keyring" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = po_test_DetRandom,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
-        std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         vo_init("/po-h", hx_str_to_vec("init-pass-1"))?
-        let out = std.r#test.MemStdioTape.stdout_text()?
+        let out = std.sys.Stdio.CaptureControl.stdout_text()?
         let sk = hx_decode_32(po_test_field(out, "secret_key"))?
         defer db_crypto.wipe_bytes(mut sk)
         let sh = vo_store_handle("/po-h")?
@@ -262,7 +259,7 @@ test "po_host_joiner_multi_epoch_keyring" {
             false
         } catch { e => e == CliError.Exists }
         // Tampered bundle is rejected before a bootstrap is written.
-        let mut tampered = bundle_a.clone()
+        let tampered = bundle_a.clone()
         tampered[tampered.len() - 1u64] = tampered[tampered.len() - 1u64] ^ 0x01u8
         assert try {
             let _ = po_join_apply_bundle("/po-bad", tampered.view_of(), ed_b, kem_b, noise_b, b"init-pass-1")?
@@ -289,15 +286,14 @@ test "po_host_joiner_multi_epoch_keyring" {
 
 test "po_confirm_sas_auto_yes" {
     provide {
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
+        std.sys.Stdio.Capture,
     } {
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let sas: [u8; 6] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
         po_confirm_sas(true, sas)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "sas: 012345\n"
-        std.r#test.MemStdioTape.clear_stdout()
-        std.r#test.MemStdioTape.feed_text("y\ntrailing-ignored")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "sas: 012345\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.feed_text("y\ntrailing-ignored")
         po_confirm_sas(false, sas)?
     }
 }

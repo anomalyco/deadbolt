@@ -1,7 +1,7 @@
 /// X-Wing hybrid KEM: ML-KEM-768 + X25519 + SHA3-256 (Barbosa et al., ePrint 2024/039)
 /// (Wave 2a hole `xwing`, prefix `xw_`).
 /// Production v1 suite `kem_id = 0x01` in `docs/ARCHITECTURE.md` D1; see `INTERFACE.md` §2.15.
-namespace db_crypto;
+namespace db_crypto
 
 /// 6-byte X-Wing combiner domain label (`\.//^\` in ASCII).
 pub const XWING_LABEL: [u8; 6] = [0x5cu8, 0x2eu8, 0x2fu8, 0x2fu8, 0x5eu8, 0x5cu8]
@@ -19,15 +19,15 @@ pub const XWING_SS_LEN: u64 = 32
 /// X-Wing keypair: public key `pk` (`pk_M[1184] || pk_X[32]`, 1,216 B) and 32-byte seed `sk`.
 /// Callers must wipe `sk` via `wipe_bytes` once finished.
 pub struct XWingKeypair {
-    pk: Vec<u8>,
-    sk: [u8; 32],
+    pub pk: Vec<u8>,
+    pub sk: [u8; 32],
 }
 
 /// X-Wing encapsulation output: ciphertext `ct` (`ct_M[1088] || ct_X[32]`, 1,120 B) and `ss`.
 /// Callers must wipe `ss` via `wipe_bytes` once finished.
 pub struct XWingEncap {
-    ct: Vec<u8>,
-    ss: [u8; 32],
+    pub ct: Vec<u8>,
+    pub ss: [u8; 32],
 }
 
 /// Copies 32 bytes starting at `off` from `src` into a fixed array.
@@ -82,7 +82,7 @@ pub fn xwing_keygen_derand(seed: [u8; 32]) -> XWingKeypair fails { CryptoError }
     let pk: Vec<u8> = Vec.with_capacity(XWING_PK_LEN)
     for i: u64 in 0..kp_m.ek.len() { pk.push(kp_m.ek[i]) }
     for i: u64 in 0..32 { pk.push(pk_x[i]) }
-    let dk_bytes = kp_m.dk.into_bytes()
+    let dk_bytes = std.bytes.Bytes.from_vec(move kp_m.dk)
     defer dk_bytes.zeroize()
     XWingKeypair { pk: pk, sk: seed }
 }
@@ -131,7 +131,7 @@ pub fn xwing_decaps(seed: [u8; 32], ct: [u8]) -> [u8; 32] fails { CryptoError } 
     defer wipe_bytes(mut sk_x)
     let pk_x = x25519_public(sk_x)
     let kp_m = mlkem768_keygen_internal(d, z)?
-    let dk_bytes = kp_m.dk.into_bytes()
+    let dk_bytes = std.bytes.Bytes.from_vec(move kp_m.dk)
     defer dk_bytes.zeroize()
     let ss_m = mlkem768_decaps(dk_bytes.view_of(), ct[0..MLKEM768_CT_LEN])?
     defer wipe_bytes(mut ss_m)

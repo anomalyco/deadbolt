@@ -1,6 +1,6 @@
 /// FIPS 202 SHA-3 and SHAKE (Keccak-f[1600]) (Wave 2a hole `sha3`, prefix `s3_`).
 /// Used by ML-KEM-768 (FIPS 203) and X-Wing (ePrint 2024/039); see `INTERFACE.md` §2.13.
-namespace db_crypto;
+namespace db_crypto
 
 /// Output byte length of SHA3-256 (256 bits).
 pub const SHA3_256_LEN: u64 = 32

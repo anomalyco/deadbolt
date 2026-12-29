@@ -1,5 +1,5 @@
 /// Tests for `db_sync` pairing (`pairing.blood`, prefix `pr_`).
-namespace db_sync;
+namespace db_sync
 
 priv fn pr_t_a32(v: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]
@@ -264,7 +264,7 @@ test "pr_sas_code_deterministic_six_digits" {
     }
     let d = db_crypto.blake3_derive_key(PAIR_SAS_DOMAIN, hh)?
     defer db_crypto.wipe_bytes(mut d)
-    let mut value: u64 = 0u64
+    let value: u64 = 0u64
     for i: u64 in 0..8u64 {
         value = value | (d[i].to_u64() << (i * 8u64).to_u32())
     }
@@ -288,8 +288,8 @@ test "pr_noise_xxpsk0_pairing_handshake" {
     let join_pk = db_crypto.x25519_public(join_sk)
     let host_hash = db_crypto.blake3_hash(host_pk)?
     let qr = pr_t_qr(PAIR_VERSION, psk, room, "relay.example", host_hash)
-    let mut h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
-    let mut j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
+    let h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
+    let j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
     assert h.phase == PairingPhase.Init
     assert j.phase == PairingPhase.Init
     assert db_crypto.ct_eq(h.room_id, room)
@@ -344,8 +344,8 @@ test "pr_noise_rejects_wrong_psk_wrong_room_and_bad_phase" {
     let room = pr_t_a16(0x44u8)
     let host_hash = db_crypto.blake3_hash(db_crypto.x25519_public(host_sk))?
     let qr_bad_psk = pr_t_qr(PAIR_VERSION, psk_b, room, "relay", host_hash)
-    let mut h = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
-    let mut j = pr_joiner_new_qr(join_sk, qr_bad_psk, pr_t_a32(0x66u8))?
+    let h = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
+    let j = pr_joiner_new_qr(join_sk, qr_bad_psk, pr_t_a32(0x66u8))?
     let m0 = pr_joiner_write_m0(mut j)?
     let wrong_psk = try {
         let _ = pr_host_step_m0_write_m1(mut h, m0.view_of())?
@@ -380,8 +380,8 @@ test "pr_noise_rejects_wrong_psk_wrong_room_and_bad_phase" {
     // High-level prologue room mismatch fails the first Noise read.
     let room_b = pr_t_a16(0x45u8)
     let qr_bad_room = pr_t_qr(PAIR_VERSION, psk_a, room_b, "relay", host_hash)
-    let mut h2 = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
-    let mut j2 = pr_joiner_new_qr(join_sk, qr_bad_room, pr_t_a32(0x66u8))?
+    let h2 = pr_host_new_qr(host_sk, psk_a, room, pr_t_a32(0x55u8))?
+    let j2 = pr_joiner_new_qr(join_sk, qr_bad_room, pr_t_a32(0x66u8))?
     let m0b = pr_joiner_write_m0(mut j2)?
     let room_err = try {
         let _ = pr_host_step_m0_write_m1(mut h2, m0b.view_of())?
@@ -402,8 +402,8 @@ test "pr_noise_rejects_wrong_host_pk_hash_before_m2" {
     let room = pr_t_a16(0x44u8)
     let bad_hash = pr_t_a32(0x99u8)
     let qr = pr_t_qr(PAIR_VERSION, psk, room, "relay", bad_hash)
-    let mut h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
-    let mut j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
+    let h = pr_host_new_qr(host_sk, psk, room, pr_t_a32(0x55u8))?
+    let j = pr_joiner_new_qr(join_sk, qr, pr_t_a32(0x66u8))?
     let m0 = pr_joiner_write_m0(mut j)?
     let m1 = pr_host_step_m0_write_m1(mut h, m0.view_of())?
     let bad_hash_err = try {

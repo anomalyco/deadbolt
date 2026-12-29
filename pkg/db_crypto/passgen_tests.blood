@@ -1,5 +1,5 @@
 /// Tests for password and passphrase generation (prefix `pg_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn pg_seed(tag: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]

@@ -1,5 +1,5 @@
 /// draft-irtf-cfrg-cpace CPaceRistretto255 vectors and negative tests (prefix `cp_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn cp_nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }

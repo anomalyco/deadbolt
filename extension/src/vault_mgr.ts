@@ -21,8 +21,11 @@ export interface VaultManagerDeps {
   onVaultReset?: () => void;
 }
 
-type UnlockListResp = WasmResponse & { vault_id: string; device_id: string; items: VaultItemOverview[] };
-type MutateResp = WasmResponse & { id: string; state_blob: string };
+type UnlockListResp = WasmResponse & {
+  vault_id: string; device_id: string; items: VaultItemOverview[];
+  unlock_key_hex?: string; max_updated_at?: number;
+};
+type MutateResp = WasmResponse & { id: string; state_blob: string; max_updated_at?: number };
 
 export class VaultManager {
   private readonly deps: VaultManagerDeps;
@@ -74,6 +77,14 @@ export class VaultManager {
     });
   }
 
+  private callUnlockListWithKey(core: WasmCore, unlockKeyHex: string, stateBlob: string): UnlockListResp {
+    return core.call<UnlockListResp>({
+      op: "vault_unlock_list",
+      unlock_key_hex: unlockKeyHex,
+      state_blob: stateBlob,
+    });
+  }
+
   async ensureRouteId(stateBlob?: string): Promise<string | null> {
     if (!this.session) return null;
     if (this.session.routeIdHex) return this.session.routeIdHex;
@@ -81,8 +92,7 @@ export class VaultManager {
     const core = await this.deps.wasm();
     const res = core.call<WasmResponse & { route_id_hex: string }>({
       op: "vault_route",
-      password: this.session.password,
-      secret_key: this.session.secretKey,
+      unlock_key_hex: this.session.unlockKeyHex,
       state_blob: blob,
     });
     if (!res.ok) return null;
@@ -117,16 +127,18 @@ export class VaultManager {
       const core = await this.deps.wasm();
       const res = core.call<WasmResponse & {
         vault_id: string; device_id: string; secret_key: string;
-        recovery_key_id: string; recovery_words: string; state_blob: string;
+        recovery_key_id: string; recovery_words: string; state_blob: string; unlock_key_hex?: string;
       }>({ op: "vault_init", password: req.password, rand_hex: randomHex(288), fast_kdf: req.fastKdf ?? false });
       if (!res.ok) return { ok: false, error: res.error ?? "vault init failed" };
 
       await this.writeStateBlob(res.state_blob);
       await this.deps.storage.setPendingImport(null);
       await this.deps.storage.setMeta(vaultName, relayUrl);
+      await this.deps.storage.setWatermark(res.vault_id, 0);
       await this.log("vault", "vault_initialized");
+      if (!res.unlock_key_hex) return { ok: false, error: "vault init missing session key" };
       this.session = {
-        password: req.password, secretKey: res.secret_key,
+        unlockKeyHex: res.unlock_key_hex,
         vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null,
       };
       this.deps.clearRelayError();
@@ -138,16 +150,27 @@ export class VaultManager {
     });
   }
 
+  private static maxUpdatedAt(res: { max_updated_at?: number }): number {
+    return typeof res.max_updated_at === "number" && Number.isFinite(res.max_updated_at) ? res.max_updated_at : 0;
+  }
+
+  private async bumpWatermark(vaultId: string, maxTs: number): Promise<void> {
+    const st = await this.deps.storage.load();
+    const next = st.lastVaultId === vaultId ? Math.max(st.lastMaxUpdatedAt, maxTs) : maxTs;
+    await this.deps.storage.setWatermark(vaultId, next);
+  }
+
   private async commitVerifiedImport(
-    stateBlob: string, password: string, secretKey: string,
-    res: { vault_id: string; device_id: string; items: VaultItemOverview[] }, vaultName?: string,
+    stateBlob: string, unlockKeyHex: string,
+    res: { vault_id: string; device_id: string; items: VaultItemOverview[]; max_updated_at?: number }, vaultName?: string,
   ): Promise<Record<string, unknown>> {
     await this.writeStateBlob(stateBlob);
     const st = await this.deps.storage.load();
     if (vaultName?.trim()) await this.deps.storage.setMeta(vaultName.trim(), st.relayUrl);
+    await this.deps.storage.setWatermark(res.vault_id, VaultManager.maxUpdatedAt(res));
     await this.deps.storage.setPendingImport(null);
     this.deps.disconnectRelay(true);
-    this.session = { password, secretKey, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
+    this.session = { unlockKeyHex, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
     this.deps.clearRelayError();
     await this.log("vault", "vault_imported");
     await this.connectIfConfigured(st.relayUrl, stateBlob);
@@ -161,15 +184,14 @@ export class VaultManager {
       if (!isValidStateBlobHex(blob)) return { ok: false, error: "invalid encrypted snapshot hex" };
       const normalized = blob.toLowerCase();
       const hasExplicit = req.password !== undefined || req.secretKey !== undefined;
-      let password: string;
-      let secretKey: string;
+      let res: UnlockListResp;
       if (hasExplicit) {
-        password = req.password ?? "";
-        secretKey = (req.secretKey ?? "").trim();
+        const password = req.password ?? "";
+        const secretKey = (req.secretKey ?? "").trim();
         if (!password || !secretKey) return { ok: false, error: "password and secret key are required to import" };
+        res = this.callUnlockList(await this.deps.wasm(), password, secretKey, normalized);
       } else if (this.session) {
-        password = this.session.password;
-        secretKey = this.session.secretKey;
+        res = this.callUnlockListWithKey(await this.deps.wasm(), this.session.unlockKeyHex, normalized);
       } else {
         const name = req.vaultName?.trim();
         await this.deps.storage.setPendingImport(
@@ -178,9 +200,13 @@ export class VaultManager {
         await this.log("vault", "pending_import_staged");
         return { ok: true, pending: true };
       }
-      const res = this.callUnlockList(await this.deps.wasm(), password, secretKey, normalized);
-      if (!res.ok) return { ok: false, error: res.error ?? "import authentication failed" };
-      return this.commitVerifiedImport(normalized, password, secretKey, res, req.vaultName);
+      if (!res.ok || !res.unlock_key_hex) return { ok: false, error: res.error ?? "import authentication failed" };
+      const cur = await this.deps.storage.load();
+      const incomingMax = VaultManager.maxUpdatedAt(res);
+      if (cur.stateBlob && cur.lastVaultId === res.vault_id && incomingMax < cur.lastMaxUpdatedAt && !req.allowRollback) {
+        return { ok: false, error: "import snapshot is older than current vault state (rollback rejected)" };
+      }
+      return this.commitVerifiedImport(normalized, res.unlock_key_hex, res, req.vaultName);
     });
   }
 
@@ -196,17 +222,23 @@ export class VaultManager {
           if (!persisted.stateBlob) return { ok: false, error: "invalid staged encrypted snapshot" };
         } else {
           const pRes = this.callUnlockList(core, req.password, secretKey, pending.stateBlob);
-          if (pRes.ok) {
-            return this.commitVerifiedImport(pending.stateBlob, req.password, secretKey, pRes, pending.vaultName);
+          if (pRes.ok && pRes.unlock_key_hex) {
+            const incomingMax = VaultManager.maxUpdatedAt(pRes);
+            if (persisted.stateBlob && persisted.lastVaultId === pRes.vault_id && incomingMax < persisted.lastMaxUpdatedAt) {
+              await this.deps.storage.setPendingImport(null);
+              return { ok: false, error: "staged import snapshot is older than current vault state (rollback rejected)" };
+            }
+            return this.commitVerifiedImport(pending.stateBlob, pRes.unlock_key_hex, pRes, pending.vaultName);
           }
           if (!persisted.stateBlob) return { ok: false, error: pRes.error ?? "unlock failed" };
         }
       }
       if (!persisted.stateBlob) return { ok: false, error: "vault not initialized" };
       const res = this.callUnlockList(core, req.password, secretKey, persisted.stateBlob);
-      if (!res.ok) return { ok: false, error: res.error ?? "unlock failed" };
+      if (!res.ok || !res.unlock_key_hex) return { ok: false, error: res.error ?? "unlock failed" };
       if (persisted.pendingImport) await this.deps.storage.setPendingImport(null);
-      this.session = { password: req.password, secretKey, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
+      await this.bumpWatermark(res.vault_id, VaultManager.maxUpdatedAt(res));
+      this.session = { unlockKeyHex: res.unlock_key_hex, vaultId: res.vault_id, deviceId: res.device_id, routeIdHex: null };
       this.deps.clearRelayError();
       await this.log("vault", "Vault unlocked");
       await this.connectIfConfigured(persisted.relayUrl, persisted.stateBlob);
@@ -214,21 +246,25 @@ export class VaultManager {
     });
   }
 
-  async list(query: string): Promise<Record<string, unknown>> {
-    const s = this.requireSession();
-    const core = await this.deps.wasm();
-    const res = this.callUnlockList(core, s.password, s.secretKey, await this.requireBlob());
-    if (!res.ok) return { ok: false, error: res.error ?? "list failed" };
-    const trimmed = query.trim();
-    if (!trimmed) return res as unknown as Record<string, unknown>;
-    const filtered = res.items.filter((item) => {
-      const m = core.call<WasmResponse & { matched: boolean }>({
-        op: "approval_match", query: trimmed, title: item.title,
-        username: item.username, url: item.url, tags: item.tags,
+  list(query: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const s = this.requireSession();
+      const core = await this.deps.wasm();
+      const blob = await this.requireBlob();
+      if (this.session !== s) return { ok: false, error: "vault is locked" };
+      const res = this.callUnlockListWithKey(core, s.unlockKeyHex, blob);
+      if (!res.ok) return { ok: false, error: res.error ?? "list failed" };
+      const trimmed = query.trim();
+      if (!trimmed) return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: res.items };
+      const filtered = res.items.filter((item) => {
+        const m = core.call<WasmResponse & { matched: boolean }>({
+          op: "approval_match", query: trimmed, title: item.title,
+          username: item.username, url: item.url, tags: item.tags,
+        });
+        return m.ok && m.matched;
       });
-      return m.ok && m.matched;
+      return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
     });
-    return { ok: true, vault_id: res.vault_id, device_id: res.device_id, items: filtered };
   }
 
   getInventoryHashes(): Promise<string[]> {
@@ -238,7 +274,7 @@ export class VaultManager {
       const persisted = await this.deps.storage.load();
       if (!persisted.stateBlob) return [];
       const res = (await this.deps.wasm()).call<WasmResponse & { hashes: string[] }>({
-        op: "vault_inventory", password: s.password, secret_key: s.secretKey, state_blob: persisted.stateBlob,
+        op: "vault_inventory", unlock_key_hex: s.unlockKeyHex, state_blob: persisted.stateBlob,
       });
       if (!res.ok) throw new Error(res.error ?? "inventory failed");
       return res.hashes;
@@ -252,7 +288,7 @@ export class VaultManager {
       const persisted = await this.deps.storage.load();
       if (!persisted.stateBlob) return [];
       const req: Record<string, unknown> = {
-        op: "vault_export_records", password: s.password, secret_key: s.secretKey, state_blob: persisted.stateBlob,
+        op: "vault_export_records", unlock_key_hex: s.unlockKeyHex, state_blob: persisted.stateBlob,
       };
       if (hashes !== undefined) req.hashes = hashes;
       const res = (await this.deps.wasm()).call<WasmResponse & { records: SyncRecord[] }>(req);
@@ -266,13 +302,16 @@ export class VaultManager {
       if (records.length === 0) return { added: 0, updated: 0, skipped: 0 };
       const s = this.requireSession();
       const res = (await this.deps.wasm()).call<
-        WasmResponse & ImportRecordsResult & { state_blob: string }
+        WasmResponse & ImportRecordsResult & { state_blob: string; max_updated_at?: number }
       >({
-        op: "vault_import_records", password: s.password, secret_key: s.secretKey,
+        op: "vault_import_records", unlock_key_hex: s.unlockKeyHex,
         state_blob: await this.requireBlob(), records, nonce_hex: randomHex(24),
       });
       if (!res.ok) throw new Error(res.error ?? "import records failed");
-      if (res.added > 0 || res.updated > 0) await this.writeStateBlob(res.state_blob);
+      if (res.added > 0 || res.updated > 0) {
+        await this.writeStateBlob(res.state_blob);
+        if (typeof res.max_updated_at === "number") await this.bumpWatermark(s.vaultId, res.max_updated_at);
+      }
       return { added: res.added, updated: res.updated, skipped: res.skipped };
     });
   }
@@ -286,11 +325,13 @@ export class VaultManager {
       const s = this.requireSession();
       const core = await this.deps.wasm();
       const res = core.call<MutateResp>({
-        ...payload, password: s.password, secret_key: s.secretKey,
+        ...payload, unlock_key_hex: s.unlockKeyHex,
         state_blob: await this.requireBlob(), nonce_hex: randomHex(24),
       });
       if (!res.ok) return { ok: false, error: res.error ?? failMsg };
       await this.writeStateBlob(res.state_blob);
+      const fallbackTs = typeof payload.now_ms === "number" ? payload.now_ms : Math.floor(this.deps.now());
+      await this.bumpWatermark(s.vaultId, res.max_updated_at ?? fallbackTs);
       await this.log("item", `item_${verb} (${res.id.slice(0, 8)})`);
       return { ok: true, id: res.id };
     });
@@ -304,12 +345,17 @@ export class VaultManager {
     }, "added", "add failed");
   }
 
-  async get(id: string): Promise<Record<string, unknown>> {
-    const s = this.requireSession();
-    return (await this.deps.wasm()).call({
-      op: "vault_get", password: s.password, secret_key: s.secretKey,
-      state_blob: await this.requireBlob(), id,
-    }) as unknown as Record<string, unknown>;
+  get(id: string): Promise<Record<string, unknown>> {
+    return this.withVaultLock(async () => {
+      const s = this.requireSession();
+      const core = await this.deps.wasm();
+      const blob = await this.requireBlob();
+      if (this.session !== s) return { ok: false, error: "vault is locked" };
+      return core.call({
+        op: "vault_get", unlock_key_hex: s.unlockKeyHex,
+        state_blob: blob, id,
+      }) as unknown as Record<string, unknown>;
+    });
   }
 
   edit(req: Extract<PopupRequest, { type: "edit" }>): Promise<Record<string, unknown>> {

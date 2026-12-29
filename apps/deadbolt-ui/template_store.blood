@@ -1,6 +1,6 @@
 /// In-place template updates preserve the signed passkey record and
 /// keep the revision check under the vault lock.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 priv fn dui_set_value(mut value: db_vault.Mvr, device: db_vault.DeviceId, data: str) fails { deadbolt.CliError } {
     if value.entries.len() > 1 { fail .Exists }
@@ -53,8 +53,25 @@ priv fn dui_make_passkey(mut detail: db_vault.ItemDetail, device: db_vault.Devic
     dui_set_typed_value(mut detail, device, "sign_count", "0")?
 }
 
-priv fn dui_template_overview(s: AppState, item_id: [u8; 16], now: u64)
+priv fn dui_sync_orset_tags(mut set: db_vault.OrSet, did: db_vault.DeviceId, want: [str]) fails { deadbolt.CliError } {
+    let cur = try { db_vault.orset_elements(set)? } catch { _ => fail .Vault }
+    for ci in 0..cur.len() {
+        let keep = false
+        for wi in 0..want.len() { if want[wi] == cur[ci] { keep = true; break } }
+        if !keep { try { db_vault.orset_remove(mut set, cur[ci])? } catch { _ => fail .Vault } }
+    }
+    for wi in 0..want.len() {
+        let has = false
+        for ci in 0..cur.len() { if cur[ci] == want[wi] { has = true; break } }
+        if want[wi].len() > 0u64 && !has {
+            let _ = try { db_vault.orset_add(mut set, did, want[wi])? } catch { _ => fail .Vault }
+        }
+    }
+}
+
+priv fn dui_template_overview(s: AppState, did: db_vault.DeviceId, item_id: [u8; 16], now: u64)
     -> db_vault.ItemOverview fails { deadbolt.CliError } {
+    if s.draft.type_index >= s.templates.len() { fail .Usage }
     let type_id = s.templates[s.draft.type_index].id
     let kind = dui_template_kind(type_id)
     let subtitle = if kind == .Note { "template:$type_id" } else { dui_typed_text(s.draft, "username") }
@@ -64,9 +81,11 @@ priv fn dui_template_overview(s: AppState, item_id: [u8; 16], now: u64)
         origins.push("https://$rp")
     }
     let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    let want = dui_draft_raw_tags(s)
+    dui_sync_orset_tags(mut tags, did, want.view_of())?
     db_vault.ItemOverview { item_id, kind, title: s.new_title.value.clone(),
         subtitle: if deadbolt.la_totp_uri(subtitle) { "" } else { move subtitle },
-        origins: move origins, updated_at: now, tags: move tags, favorite: false, trashed: false, deleted: false }
+        origins: move origins, updated_at: now, tags: move tags, favorite: s.draft.favorite, trashed: false, deleted: false }
 }
 
 priv fn dui_seal_template(boot: deadbolt.Bootstrap, overview: db_vault.ItemOverview, detail: db_vault.ItemDetail,
@@ -120,6 +139,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     let fd = deadbolt.vo_lock_vault(sh)?
     {
         errdefer deadbolt.vo_unlock_vault_quiet(move fd)
+        deadbolt.la_check_current_epoch(sh, u)?
         let head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if edit && head.seq != s.edit_expected_seq { fail .Exists }
         let replay = deadbolt.rp_replay_full(sh, u, head)?
@@ -144,16 +164,19 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
         if !edit && dui_template_is(s, "passkey") { dui_make_passkey(mut detail, device, s.draft, now)? }
         if dui_template_is(s, "passkey") { dui_passkey_extras(s, mut detail, device)? }
         let payload = if edit {
-            // Keep tags, origins, other clients' fields and attachments.
+            // Keep origins, other clients' fields and attachments; sync draft tags and favorite.
             replay.slots[idx].overview.title = s.new_title.value.clone()
-            replay.slots[idx].overview.updated_at = now
+            replay.slots[idx].overview.favorite = s.draft.favorite
+            let want_tags = dui_draft_raw_tags(s)
+            dui_sync_orset_tags(mut replay.slots[idx].overview.tags, device, want_tags.view_of())?
+            replay.slots[idx].overview.updated_at = deadbolt.la_next_ts(replay.slots[idx].overview.updated_at)
             if replay.slots[idx].overview.kind == .SshKey {
                 let user = dui_typed_text(s.draft, "username")
                 replay.slots[idx].overview.subtitle = if deadbolt.la_totp_uri(user) { "" } else { move user }
             }
             dui_seal_template(u.bootstrap, replay.slots[idx].overview, detail, ov_key, dt_key, bytes)?
         } else {
-            let fresh = dui_template_overview(s, item_id, now)?
+            let fresh = dui_template_overview(s, device, item_id, now)?
             dui_seal_template(u.bootstrap, fresh, detail, ov_key, dt_key, bytes)?
         }
         deadbolt.rp_append_delta(sh, u.bootstrap, head, u.ed_seed, ov_key, deadbolt.hx_copy_24(bytes, 64),
@@ -163,7 +186,7 @@ priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
     deadbolt.hx_encode(item_id)
 }
 
-fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !dui_editing(s) || !dui_specialized(s) || dui_missing_field(s) { return }
     let .Some(sess) = s.session else { return }
     let result: Result<str, str> = try { .Ok(dui_store_template(s, sess)?) }

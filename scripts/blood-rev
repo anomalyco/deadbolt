@@ -1,12 +1,8 @@
-BLOOD_REPO=anomalyco/blood-private
-BLOOD_TAG=v0.0.11
-BLOOD_REV=8b2682752babe8363091f1053fe436b597b4f0f6
-BLOOD_PKGS=(pkg/tls pkg/abi pkg/ui_authority pkg/ui_doc pkg/ui_handoff pkg/ui_render_plan pkg/ui_tokens pkg/ui pkg/ui_kit pkg/zip)
+BLOOD_REPO=anomalyco/blood
+BLOOD_TAG=v0.0.23
+BLOOD_REV=f3fc22cb0beab5bef698feaf274a7d472deb61af
 
-# CI mirror of the above in this repo's releases (scripts/install-toolchain.sh).
-# Refresh with scripts/mirror-toolchain.sh whenever BLOOD_TAG/BLOOD_REV change.
-TOOLCHAIN_TAG=toolchain-v0.0.11-8b268275
-TOOLCHAIN_PKGS=blood-pkgs-0.0.11-8b268275.tar.gz
-TOOLCHAIN_PKGS_SHA256=9efd94dcbc3314d50a7624ed535377369cedce4660293c52a32f1c00657d4e00
-TOOLCHAIN_LINUX_X86_64_SHA256=bd50d16cb0afe95f7c854c63744fd6ca8386a6eb3f9f340d6a4183b9f145722c
-TOOLCHAIN_MACOS_ARM64_SHA256=4c76428372d9161b853d638c8a95d3d51268b2f41194e940b7aabaa1d004f3d3
+# SHA-256 digests from https://github.com/anomalyco/blood/releases/download/v0.0.23/SHA256SUMS.txt
+TOOLCHAIN_LINUX_X86_64_SHA256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+TOOLCHAIN_LINUX_ARM64_SHA256=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
+TOOLCHAIN_MACOS_ARM64_SHA256=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355

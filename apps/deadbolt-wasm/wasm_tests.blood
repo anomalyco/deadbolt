@@ -1,5 +1,5 @@
 /// Native unit tests for `deadbolt_wasm` JSON dispatch and vault ops (prefix `dbwt_`).
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv fn dbwt_call_str(req_s: str) -> str {
     let req_bytes = std.bytes.of_str(req_s)
@@ -163,7 +163,15 @@ test "dbwt_vault_lifecycle_and_recovery" {
     assert sk.len() == 64u64
     assert rkid.len() == 32u64
 
-    let toks = dbw_split_ws(words)
+    let toks: Vec<str> = []
+    let wn: u64 = words.len()
+    let wi0: u64 = 0u64
+    while wi0 < wn {
+        while wi0 < wn && dbw_is_ws(words.byte(wi0)) { wi0 += 1u64 }
+        let ws0: u64 = wi0
+        while wi0 < wn && !dbw_is_ws(words.byte(wi0)) { wi0 += 1u64 }
+        if wi0 > ws0 { toks.push(words[ws0..wi0].clone()) }
+    }
     assert toks.len() == 24u64
     let erased: str = ""
     let wi: u64 = 0u64
@@ -348,7 +356,7 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
         .Err(_) => { assert false; return },
     }
     let ask_pk_b = db_crypto.ed25519_public([0x12u8; 32])
-    assert (try { db_sync.ap_verify_request(opened_req, ask_pk_b, 1700000010u64)? }) is .Ok { .. }
+    assert (try { db_sync.ap_verify_request(opened_req, ask_pk_b, 1700000010u64)? }) is .Ok
     assert opened_req.query == "github"
 
     // Seal a CredDeny and open it via ask_open_deny.
@@ -361,7 +369,7 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
         issued_at: 1700000015u64,
         sig: [0u8; 64],
     }
-    assert (try { db_sync.ap_sign_deny(mut deny, app_ed_sk)? }) is .Ok { .. }
+    assert (try { db_sync.ap_sign_deny(mut deny, app_ed_sk)? }) is .Ok
     let deny_ikm: [u8; 32] = [0x77u8; 32]
     let (d_enc, d_ct) = match try { db_sync.ap_seal_deny(opened_req.reply_eph_pk, deny, deny_ikm)? } {
         .Ok(p) => p,
@@ -408,7 +416,7 @@ test "dbwt_ask_keygen_seal_open_deny_and_grant" {
         expires_at: 1700000135u64,
         sig: [0u8; 64],
     }
-    assert (try { db_sync.ap_sign_grant(mut grant, app_ed_sk)? }) is .Ok { .. }
+    assert (try { db_sync.ap_sign_grant(mut grant, app_ed_sk)? }) is .Ok
     let grant_ikm: [u8; 32] = [0x99u8; 32]
     let (g_enc, g_ct) = match try { db_sync.ap_seal_grant(opened_req.reply_eph_pk, grant, grant_ikm)? } {
         .Ok(p) => p,

@@ -1,7 +1,7 @@
 /// Locked Wave 2b spine for `db_store`: errors, format magic bytes, `LocalHead`,
 /// and canonical D4 on-disk path helpers.
 /// See `INTERFACE.md` §4 and `docs/ARCHITECTURE.md` (D4, P10, P12).
-namespace db_store;
+namespace db_store
 
 /// 4-byte magic prefix for framed WAL segment records (`"DWAL"`).
 pub const WAL_MAGIC: [u8; 4] = [0x44, 0x57, 0x41, 0x4c]
@@ -32,22 +32,22 @@ pub enum StoreError {
 /// Monotonic signed local storage head pinning the active epoch, compacted pack generation,
 /// WAL segment/offset cursor, and sorted causal DAG tips (D4).
 pub struct LocalHead {
-    version: u8,
-    vault_id: db_vault.VaultId,
-    seq: u64,
-    epoch_id: db_vault.EpochId,
-    pack_gen: u64,
+    pub version: u8,
+    pub vault_id: db_vault.VaultId,
+    pub seq: u64,
+    pub epoch_id: db_vault.EpochId,
+    pub pack_gen: u64,
     /// BLAKE3 digest pinning `gen-<pack_gen>.pack` (all-zero when `pack_gen == 0`).
-    pack_digest: [u8; 32],
-    wal_seg: u64,
-    wal_offset: u64,
-    tips: Vec<db_vault.BlobHash>,
+    pub pack_digest: [u8; 32],
+    pub wal_seg: u64,
+    pub wal_offset: u64,
+    pub tips: Vec<db_vault.BlobHash>,
     /// Per-author tips at the baseline of `wal_seg` (set on compaction; empty when `pack_gen == 0`).
-    author_tips: Vec<db_vault.LogAuthorTip>,
+    pub author_tips: Vec<db_vault.LogAuthorTip>,
     /// DAG heads at the baseline of `wal_seg` (set on compaction; empty when `pack_gen == 0`).
-    baseline_tips: Vec<db_vault.BlobHash>,
-    signer: db_vault.DeviceId,
-    sig: [u8; 64],
+    pub baseline_tips: Vec<db_vault.BlobHash>,
+    pub signer: db_vault.DeviceId,
+    pub sig: [u8; 64],
 }
 
 priv fn sp_hex_nibble(n: u8) -> u8 {

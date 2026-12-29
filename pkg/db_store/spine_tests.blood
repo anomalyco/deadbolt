@@ -1,5 +1,5 @@
 /// Tests for `db_store` spine constants and path helpers.
-namespace db_store;
+namespace db_store
 
 test "stp_constants_and_path_helpers" {
     assert STORE_VERSION == 1u8

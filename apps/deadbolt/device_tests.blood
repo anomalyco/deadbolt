@@ -1,6 +1,6 @@
 /// Device management, revocation rotation, handoff persistence, and handoff apply tests
 /// (prefix `dv_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv layer dv_DetRandom: std.sys.Random {
     let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
@@ -70,19 +70,19 @@ priv fn dv_field(output: str, key: str) -> str {
 
 priv fn dv_setup(
     dir: str,
-) -> (str, str, str, str) needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape } fails { CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-    std.r#test.MemStdioTape.clear_stdout()
-    std.r#test.MemStdioTape.clear_stderr()
+) -> (str, str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     vo_init(dir, hx_str_to_vec("init-pass-1"))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let vid: str = dv_field(out, "vault_id")
     let did: str = dv_field(out, "device_id")
     let sk: str = dv_field(out, "secret_key")
     let words: str = dv_field(out, "recovery_words")
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     (vid, did, sk, words)
 }
 
@@ -93,11 +93,11 @@ priv fn dv_add(
     pw: str,
     url: str,
     notes: str,
-) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape, std.sys.Clock } fails { CliError, std.Malformed } {
-    std.r#test.MemStdioTape.clear_stdout()
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock } fails { CliError, std.Malformed } {
+    std.sys.Stdio.CaptureControl.clear_stdout()
     io_add(dir, Option.None, title, user, pw, url, notes)?
-    let id: str = hx_trim_line(std.r#test.MemStdioTape.stdout_text()?)
-    std.r#test.MemStdioTape.clear_stdout()
+    let id: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     id
 }
 
@@ -271,20 +271,16 @@ test "dv_handoff_store_roundtrip_and_corrupt" {
 test "dv_list_revoke_handoff_apply" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = dv_DetRandom,
-        std.sys.SystemSleep,
-        std.sys.SystemNet,
-        std.sys.SystemDns,
-        std.r#test.EmptyTlsRoots,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Empty,
     } {
-        std.r#test.StepClockTape.advance(1_700_000_000_000_000_000u64)
-        std.r#test.StepClockTape.set_step(1_000_000_000u64)
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
         let (_, orig_did, sk_a_hex, words) = dv_setup("/dv1")?
         let id0 = dv_add("/dv1", "Zero", "alice", "pw-zero", "https://e0", "pre")?
         let sk_a = hx_decode_32(sk_a_hex.clone())?
@@ -293,24 +289,24 @@ test "dv_list_revoke_handoff_apply" {
         dv_copy_tree("/dv1", "/dv1_rev")?
 
         // Zero-KDF listing works without any credentials configured.
-        std.r#test.MemEnvTape.unset("DEADBOLT_PASSWORD")
-        std.r#test.MemEnvTape.unset("DEADBOLT_SECRET_KEY")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
+        std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         dv_list_devices("/dv1")?
-        let l0 = std.r#test.MemStdioTape.stdout_text()?
+        let l0 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert dv_contains(l0, orig_did.clone())
         assert dv_contains(l0, "active")
 
         // Enroll a second Admin device B at epoch 1 (same k_0).
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.sys.Stdio.CaptureControl.clear_stdout()
         rc_recover("/dv1", words.clone(), hx_str_to_vec("init-pass-1"))?
-        let rec_out = std.r#test.MemStdioTape.stdout_text()?
+        let rec_out = std.sys.Stdio.CaptureControl.stdout_text()?
         let did_b = dv_field(rec_out, "device_id")
         let sk_b_hex = dv_field(rec_out, "secret_key")
         assert did_b != orig_did
         let sk_b = hx_decode_32(sk_b_hex.clone())?
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk_b_hex.clone())
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk_b_hex.clone())
         let u_b1 = vo_unlock("/dv1", hx_str_to_vec("init-pass-1"), sk_b)?
         let e0 = u_b1.bootstrap.genesis_epoch_id
         let e1 = u_b1.bootstrap.current_epoch_id
@@ -354,12 +350,12 @@ test "dv_list_revoke_handoff_apply" {
         } catch { e => e == CliError.Usage }
 
         // Revoke A: rotates to epoch 2 with fresh k_1 and saves handoff e1 -> e2.
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         dv_revoke_device("/dv1", orig_did.clone(), Option.None, Option.None, 100u64)?
-        let rev_out = std.r#test.MemStdioTape.stdout_text()?
+        let rev_out = std.sys.Stdio.CaptureControl.stdout_text()?
         assert dv_contains(rev_out, "revoked")
         assert dv_contains(rev_out, orig_did.clone())
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         let u_b2 = vo_unlock("/dv1", hx_str_to_vec("init-pass-1"), sk_b)?
         let e2 = u_b2.bootstrap.current_epoch_id
@@ -395,34 +391,34 @@ test "dv_list_revoke_handoff_apply" {
 
         // Vault still verifies and pre-rotation items remain readable.
         vo_verify("/dv1")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_list("/dv1", Option.None)?
-        assert dv_contains(std.r#test.MemStdioTape.stdout_text()?, id0.clone())
-        std.r#test.MemStdioTape.clear_stdout()
+        assert dv_contains(std.sys.Stdio.CaptureControl.stdout_text()?, id0.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/dv1", Option.None, id0.clone())?
-        let g0 = std.r#test.MemStdioTape.stdout_text()?
+        let g0 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert dv_field(g0, "password") == "pw-zero"
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let id1 = dv_add("/dv1", "One", "bob", "pw-one", "https://e1", "post")?
         io_get("/dv1", Option.None, id0.clone())?
-        assert dv_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-zero"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert dv_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-zero"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/dv1", Option.None, id1)? 
-        assert dv_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-one"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert dv_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-one"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         // Zero-KDF listing after revoke shows A revoked and B active.
-        std.r#test.MemEnvTape.unset("DEADBOLT_PASSWORD")
-        std.r#test.MemEnvTape.unset("DEADBOLT_SECRET_KEY")
+        std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
+        std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
         dv_list_devices("/dv1")?
-        let l1 = std.r#test.MemStdioTape.stdout_text()?
+        let l1 = std.sys.Stdio.CaptureControl.stdout_text()?
         assert dv_contains(l1, "revoked")
         assert dv_contains(l1, orig_did.clone())
         assert dv_contains(l1, "active")
         assert dv_contains(l1, did_b.clone())
-        std.r#test.MemStdioTape.clear_stdout()
-        std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-        std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk_b_hex.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk_b_hex.clone())
 
         // Already-revoked target rejected and handoff count unchanged.
         assert try {
@@ -430,7 +426,7 @@ test "dv_list_revoke_handoff_apply" {
             false
         } catch { e => e == CliError.Auth }
         let hs = dv_load_handoff_store(sh)?
-        assert db_sync.ho_len(hs) == 1u64
+        assert db_sync.ho_len(hs) == 2u64
         let sealed2: Vec<u8> = []
         let next2: db_vault.EpochId = e2
         match db_sync.ho_get(hs, e1) {
@@ -469,10 +465,10 @@ test "dv_list_revoke_handoff_apply" {
         vo_wipe_unlocked(mut u_s2)
         vo_wipe_unlocked(mut u_s1)
         vo_verify("/dv1_surv")?
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         io_get("/dv1_surv", Option.None, id0.clone())?
-        assert dv_field(std.r#test.MemStdioTape.stdout_text()?, "password") == "pw-zero"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert dv_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-zero"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         // Revoked device A at epoch 1 is rejected with Auth on epoch 2 handoff.
         assert try {

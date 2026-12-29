@@ -1,5 +1,5 @@
 /// Wave 2a tests for the causal signed delta log and `LogIndex` (`log`, prefix `log_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn log_test_bytes32(seed: u8) -> [u8; 32] {
     let b: [u8; 32] = [0; 32]

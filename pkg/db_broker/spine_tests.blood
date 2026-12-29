@@ -1,5 +1,5 @@
 /// Tests for `db_broker` spine constants and identities.
-namespace db_broker;
+namespace db_broker
 
 test "brp_constants_and_ids" {
     assert BROKER_HANDLE_LEN == 16

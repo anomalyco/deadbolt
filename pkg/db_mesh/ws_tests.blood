@@ -1,6 +1,6 @@
 /// Unit tests for RFC 6455 WebSocket handshake and frame codec (prefix `wst_`).
 /// Runs strictly under `caps: []` / `test_caps: []`.
-namespace db_mesh;
+namespace db_mesh
 
 priv fn wst_bytes_eq(a: [u8], b: [u8]) -> bool {
     a.len() == b.len() && db_crypto.ct_eq(a, b)

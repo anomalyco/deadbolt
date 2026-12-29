@@ -2,7 +2,7 @@
 /// binary list codec (prefix `tpl_`).
 /// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
 /// See `INTERFACE.md` §3.8 and `docs/ARCHITECTURE.md` (D2).
-namespace db_vault;
+namespace db_vault
 
 /// Template wire format version (pinned to 1).
 pub const TPL_VERSION: u8 = 1u8
@@ -28,18 +28,18 @@ pub enum FieldKind {
 
 /// One typed field definition inside a `Template`.
 pub struct TemplateFieldSpec {
-    name: str,
-    label: str,
-    kind: FieldKind,
-    required: bool,
+    pub name: str,
+    pub label: str,
+    pub kind: FieldKind,
+    pub required: bool,
 }
 
 /// Built-in or user-created vault item template.
 pub struct Template {
-    id: str,
-    name: str,
-    fields: Vec<TemplateFieldSpec>,
-    is_builtin: bool,
+    pub id: str,
+    pub name: str,
+    pub fields: Vec<TemplateFieldSpec>,
+    pub is_builtin: bool,
 }
 
 // --- internal helpers ---
@@ -431,7 +431,7 @@ pub fn tpl_decode_list(buf: [u8]) -> Vec<Template> fails { VaultError } {
     if buf[0] != TPL_VERSION {
         fail .BadVersion
     }
-    let mut r: tpl_Reader = tpl_reader(buf)
+    let r: tpl_Reader = tpl_reader(buf)
     r.at = 1u64
     let n: u64 = tpl_read_u32_le(mut r, buf)?
     if n > TPL_MAX_CUSTOM {

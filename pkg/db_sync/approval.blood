@@ -3,7 +3,7 @@
 /// matching (Wave 4b hole `approval`, prefix `ap_`).
 /// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
 /// See `INTERFACE.md` §5.7 and `docs/ARCHITECTURE.md` (D7).
-namespace db_sync;
+namespace db_sync
 
 /// Approval protocol wire version (pinned to 1).
 pub const AP_VERSION: u8 = 1u8
@@ -39,49 +39,49 @@ pub const AP_DENY_SIG_DOMAIN: str = "deadbolt.v1.cred-deny-sig"
 
 /// Zero-knowledge credential approval request sent from a locked client (signed by `ask.key`).
 pub struct CredRequest {
-    version: u8,
-    req_id: [u8; 16],
-    vault_id: db_vault.VaultId,
-    requester_device_id: db_vault.DeviceId,
-    ask_pk: [u8; 32],
-    reply_eph_pk: [u8; 32],
-    item_id: Option<[u8; 16]>,
-    query: str,
-    reason: str,
-    created_at: u64,
-    expires_at: u64,
-    sig: [u8; 64],
+    pub version: u8,
+    pub req_id: [u8; 16],
+    pub vault_id: db_vault.VaultId,
+    pub requester_device_id: db_vault.DeviceId,
+    pub ask_pk: [u8; 32],
+    pub reply_eph_pk: [u8; 32],
+    pub item_id: Option<[u8; 16]>,
+    pub query: str,
+    pub reason: str,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub sig: [u8; 64],
 }
 
 /// One named credential field returned inside an approved `CredGrant`.
 pub struct CredGrantField {
-    name: str,
-    value: Vec<u8>,
+    pub name: str,
+    pub value: Vec<u8>,
 }
 
 /// Signed credential grant returned by an unlocked approver device (HPKE-sealed to `reply_eph_pk`).
 pub struct CredGrant {
-    version: u8,
-    req_id: [u8; 16],
-    vault_id: db_vault.VaultId,
-    approver_device_id: db_vault.DeviceId,
-    item_id: [u8; 16],
-    title: str,
-    fields: Vec<CredGrantField>,
-    issued_at: u64,
-    expires_at: u64,
-    sig: [u8; 64],
+    pub version: u8,
+    pub req_id: [u8; 16],
+    pub vault_id: db_vault.VaultId,
+    pub approver_device_id: db_vault.DeviceId,
+    pub item_id: [u8; 16],
+    pub title: str,
+    pub fields: Vec<CredGrantField>,
+    pub issued_at: u64,
+    pub expires_at: u64,
+    pub sig: [u8; 64],
 }
 
 /// Signed denial returned by an unlocked approver device.
 pub struct CredDeny {
-    version: u8,
-    req_id: [u8; 16],
-    vault_id: db_vault.VaultId,
-    approver_device_id: db_vault.DeviceId,
-    reason: str,
-    issued_at: u64,
-    sig: [u8; 64],
+    pub version: u8,
+    pub req_id: [u8; 16],
+    pub vault_id: db_vault.VaultId,
+    pub approver_device_id: db_vault.DeviceId,
+    pub reason: str,
+    pub issued_at: u64,
+    pub sig: [u8; 64],
 }
 
 priv fn ap_push_u32_le(mut out: std.bytes.Bytes, v: u64) fails { SyncError } {

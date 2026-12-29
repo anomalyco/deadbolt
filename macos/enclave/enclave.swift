@@ -28,6 +28,7 @@ private func emit(_ res: Response) -> Never {
     var line = (try? enc.encode(res)) ?? Data("{\"error\":\"encode failed\",\"ok\":false}".utf8)
     line.append(0x0a)
     FileHandle.standardOutput.write(line)
+    wipe(&line)
     exit(res.ok ? 0 : 1)
 }
 private func fail(_ msg: String) -> Never { emit(Response(ok: false, error: msg)) }
@@ -173,7 +174,9 @@ private func opWrap(_ req: Request) -> Never {
     guard let pub = SecKeyCopyPublicKey(findOrCreateKey(label: label, tag: tag)) else { fail("public key failed") }
     guard SecKeyIsAlgorithmSupported(pub, .encrypt, eciesAlg) else { fail("ECIES unsupported") }
     var encErr: Unmanaged<CFError>?
-    guard let sealed = SecKeyCreateEncryptedData(pub, eciesAlg, keyData as CFData, &encErr) as Data? else { cfError(encErr, "wrap failed") }
+    let sealedOpt = SecKeyCreateEncryptedData(pub, eciesAlg, keyData as CFData, &encErr) as Data?
+    wipe(&keyData)
+    guard let sealed = sealedOpt else { cfError(encErr, "wrap failed") }
     emit(Response(ok: true, blob_b64: sealed.base64EncodedString()))
 }
 
@@ -192,12 +195,24 @@ private func opUnwrap(_ req: Request) -> Never {
     guard var plain = SecKeyCreateDecryptedData(priv, eciesAlg, blob as CFData, &decErr) as Data? else {
         cfError(decErr, "unwrap failed")
     }
-    defer { wipe(&plain) }
-    emit(Response(ok: true, key_b64: plain.base64EncodedString()))
+    let keyB64 = plain.base64EncodedString()
+    wipe(&plain)
+    emit(Response(ok: true, key_b64: keyB64))
 }
 
-private func opDelete(_ req: Request) -> Never {
+private func opDelete(_ req: Request) async -> Never {
     let (_, tag) = requireLabel(req.label)
+    let reason = (req.reason?.isEmpty == false) ? req.reason! : "Remove Deadbolt Touch ID key"
+    let ctx = LAContext()
+    ctx.localizedFallbackTitle = ""
+    let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        ? .deviceOwnerAuthenticationWithBiometrics
+        : .deviceOwnerAuthentication
+    guard ctx.canEvaluatePolicy(policy, error: nil) else { fail("authentication unavailable") }
+    do {
+        let ok = try await ctx.evaluatePolicy(policy, localizedReason: reason)
+        if !ok { fail("authentication failed") }
+    } catch { fail("authentication failed (\((error as NSError).code))") }
     let status = SecItemDelete(baseQuery(tag: tag) as CFDictionary)
     if status == errSecSuccess || status == errSecItemNotFound { emit(Response(ok: true)) }
     statusError(status, "delete failed")
@@ -250,17 +265,17 @@ private func opWatchLock() -> Never {
 @main
 private enum DeadboltEnclave {
     static func main() async {
-        guard let line = readLineBytes() else { fail("input exceeds \(maxInputBytes) bytes or read failed") }
-        guard !line.isEmpty else { fail("empty request") }
-        guard let req = try? JSONDecoder().decode(Request.self, from: line) else {
-            fail("invalid JSON request")
-        }
+        guard var line = readLineBytes() else { fail("input exceeds \(maxInputBytes) bytes or read failed") }
+        guard !line.isEmpty else { wipe(&line); fail("empty request") }
+        let decoded = try? JSONDecoder().decode(Request.self, from: line)
+        wipe(&line)
+        guard let req = decoded else { fail("invalid JSON request") }
         switch req.op {
         case "available": opAvailable()
         case "auth": await opAuth(reason: req.reason)
         case "wrap": opWrap(req)
         case "unwrap": opUnwrap(req)
-        case "delete": opDelete(req)
+        case "delete": await opDelete(req)
         case "watch-lock": opWatchLock()
         default: fail("unknown op")
         }

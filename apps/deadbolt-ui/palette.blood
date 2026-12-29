@@ -1,8 +1,8 @@
 /// The window and slab resolve the same appearance. Convert sRGB once
 /// per declaration instead of once per row or glyph.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-struct DuiPalette {
+priv struct DuiPalette {
     rail: ui.Color, rail_hover: ui.Color, rail_selection: ui.Color, list: ui.Color, detail: ui.Color,
     card: ui.Color, tile: ui.Color, selected: ui.Color, hover: ui.Color,
     divider: ui.Color, hairline: ui.Color, edge: ui.Color, rim: ui.Color,
@@ -13,11 +13,11 @@ struct DuiPalette {
     toggle: ui.Color, track: ui.Color, thumb: ui.Color, shade: ui.Color,
 }
 
-fn dui_rgb(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+priv fn dui_rgb(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
-fn dui_theme(light: bool) -> ui_tokens.Theme { if light { .Light } else { .Dark } }
+priv fn dui_theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
 
-fn dui_palette(light: bool) -> DuiPalette {
+priv fn dui_palette(light: bool) -> DuiPalette {
     if light {
         return DuiPalette {
             rail: dui_rgb(0xfafafa), rail_hover: dui_rgb(0xf0f0f2), rail_selection: dui_rgb(0xe5e5ea),
@@ -54,7 +54,7 @@ fn dui_palette(light: bool) -> DuiPalette {
     }
 }
 
-fn dui_ink(p: DuiPalette, ink: ui_tokens.Ink) -> ui.Color {
+priv fn dui_ink(p: DuiPalette, ink: ui.tokens.Ink) -> ui.Color {
     match ink {
         .Quiet => p.quiet
         .Faint => p.faint

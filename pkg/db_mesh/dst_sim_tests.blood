@@ -1,6 +1,6 @@
 /// Deterministic parser fuzzing and multi-seed `SimFabric` loss/reorder/failover
 /// simulation tests for `db_mesh` (Wave 6C, prefix `dms_`).
-namespace db_mesh;
+namespace db_mesh
 
 @derive(Copy)
 priv struct DmsRng {

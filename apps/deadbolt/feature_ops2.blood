@@ -1,5 +1,5 @@
 /// CLI entrypoints for Deadbolt Send and WebAuthn ES256 passkeys (prefix `fo_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const FO_SEND_DEFAULT_TTL: u64 = 86_400u64
 priv const FO_SEND_MAX_ENV_BYTES: u64 = db_sync.SND_MAX_BODY_BYTES + 16_384u64
@@ -172,7 +172,7 @@ priv fn fo_send_offline(
 
 priv fn fo_send_delete(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let id_opt: Option<str> = Option.None
     let tok_opt: Option<str> = Option.None
     let srv_opt: Option<str> = Option.None
@@ -206,7 +206,7 @@ priv fn fo_send_delete(
 /// Runs `deadbolt send create|open|delete ...` (offline or against a `--server`).
 pub fn fo_send_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let (sub, rest) = fo_split_sub(args)?
     if sub == "create" {
         let ca = fo_parse_send_create(rest, true)?
@@ -406,7 +406,7 @@ priv fn fo_pk_sign(
         let ov = db_vault.ItemOverview {
             item_id: item_id, kind: prev.kind, title: prev.title.clone(), subtitle: prev.subtitle.clone(),
             origins: prev.origins.clone(), favorite: prev.favorite, trashed: prev.trashed, deleted: false,
-            tags: io_clone_orset(prev.tags), updated_at: hx_now_secs(),
+            tags: io_clone_orset(prev.tags), updated_at: la_next_ts(prev.updated_at),
         }
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
         defer rnd.zeroize()

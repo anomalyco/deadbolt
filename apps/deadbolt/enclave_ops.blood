@@ -1,5 +1,5 @@
 /// macOS Touch ID / Secure Enclave helper IPC and sleep/screen-lock watcher (prefix `enc_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const ENC_BLOB_FILE: str = "touchid.blob"
 priv const ENC_MAX_BLOB_BYTES: u64 = 16_384u64
@@ -10,21 +10,21 @@ priv const ENC_SIGTERM: i32 = 15i32
 
 /// Availability snapshot returned by the `deadbolt-enclave` helper.
 pub struct EncStatus {
-    helper_found: bool,
-    biometry: bool,
-    secure_enclave: bool,
-    kind: str,
-    error: str,
+    pub helper_found: bool,
+    pub biometry: bool,
+    pub secure_enclave: bool,
+    pub kind: str,
+    pub error: str,
 }
 
 /// Live `deadbolt-enclave` process watching macOS sleep and screen-lock events.
 /// Keeping `stdin_fd` open keeps the helper alive; call `enc_stop_lock_watcher` on shutdown.
 pub struct EncLockWatcher {
-    pid: i32,
-    stdin_fd: i32,
-    stdout_fd: i32,
-    buf: Vec<u8>,
-    alive: bool,
+    pub pid: i32,
+    pub stdin_fd: i32,
+    pub stdout_fd: i32,
+    pub buf: Vec<u8>,
+    pub alive: bool,
 }
 
 priv fn enc_is_file(path: str) -> bool needs { std.sys.Fs } {
@@ -107,12 +107,34 @@ priv fn enc_status_err(found: bool, msg: str) -> EncStatus {
     EncStatus { helper_found: found, biometry: false, secure_enclave: false, kind: "none", error: msg.clone() }
 }
 
-/// Locates `deadbolt-enclave` via `$DEADBOLT_ENCLAVE`, relative to `self_path()`
-/// (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`), or `.build/deadbolt-enclave`.
+/// Reads `name` via `Env.var_bytes` so non-UTF-8 values map to `.Some("")` (fail-closed)
+/// instead of `.None` (unset).
+pub fn enc_env_var_strict(name: str) -> Option<str> needs { std.sys.Env } {
+    let Option.Some { value: raw } = std.sys.Env.var_bytes(name) else { return Option.None }
+    match try { std.text.from_utf8_slice(raw.view_of())? } {
+        Result.Ok { value: s } => Option.Some { value: s.clone() },
+        Result.Err { .. } => Option.Some { value: "" },
+    }
+}
+
+priv fn enc_verify_pin(path: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let Option.Some { value: raw_pin } = enc_env_var_strict("DEADBOLT_ENCLAVE_SHA256") else { return true }
+    let pin_hex: str = aks_trim_ws(raw_pin)
+    if pin_hex.len() == 0u64 { return false }
+    let Result.Ok { value: expected } = (try { hx_decode_32(pin_hex)? }) else { return false }
+    let Result.Ok { value: bytes } = (try { bt_read_file_bounded(path, 16u64 * 1024u64 * 1024u64)? }) else { return false }
+    db_crypto.ct_eq(db_crypto.sha256(bytes.view_of()), expected)
+}
+
+/// Locates `deadbolt-enclave` via an absolute `$DEADBOLT_ENCLAVE` override or relative to the
+/// resolved `self_path()` (`../Helpers/deadbolt-enclave`, sibling `deadbolt-enclave`).
+/// Never resolves a relative path from the current working directory.
+/// If `$DEADBOLT_ENCLAVE_SHA256` is set, rejects any helper whose SHA-256 differs.
 pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.sys.Env.var("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
+    if enc_env_var_strict("DEADBOLT_ENCLAVE") is Option.Some { value: env_p } {
         let p: str = aks_trim_ws(env_p)
-        if enc_is_file(p) { return Option.Some { value: p } }
+        if p.starts_with("/") && enc_is_file(p) && enc_verify_pin(p) { return Option.Some { value: p } }
+        return Option.None
     }
     let self_res: Result<str, std.sys.IoError> = try {
         Result.Ok { value: std.sys.Process.self_path()? }
@@ -125,18 +147,15 @@ pub fn enc_find_helper() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys
             Result.Err { .. } => raw_self,
         }
         let dir: str = hx_parent_dir(resolved)
-        if dir.len() > 0u64 {
+        if dir.starts_with("/") && dir.len() > 0u64 {
             let parent: str = hx_parent_dir(dir)
-            let helpers: str = if parent.len() > 0u64 {
-                hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
-            } else { "Helpers/deadbolt-enclave" }
-            if enc_is_file(helpers) { return Option.Some { value: helpers } }
+            if parent.starts_with("/") && parent.len() > 0u64 {
+                let helpers: str = hx_join_path(hx_join_path(parent, "Helpers"), "deadbolt-enclave")
+                if enc_is_file(helpers) && enc_verify_pin(helpers) { return Option.Some { value: helpers } }
+            }
             let sibling: str = hx_join_path(dir, "deadbolt-enclave")
-            if enc_is_file(sibling) { return Option.Some { value: sibling } }
+            if enc_is_file(sibling) && enc_verify_pin(sibling) { return Option.Some { value: sibling } }
         }
-    }
-    if enc_is_file(".build/deadbolt-enclave") {
-        return Option.Some { value: ".build/deadbolt-enclave" }
     }
     Option.None
 }
@@ -250,17 +269,42 @@ pub fn enc_unlock_vault(
     key_b64
 }
 
-/// Deletes the Secure Enclave key (best-effort) and removes `<vault>/touchid.blob`.
-pub fn enc_unenroll_vault(vault_dir: str, label: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if label.len() > 0u64 && label.len() <= 255u64 {
-        if enc_find_helper() is Option.Some { value: helper } {
-            let req: str = "{\"op\":\"delete\",\"label\":${std.json.encode<str>(label)}}\n"
-            let _ = enc_call_helper(helper, req, ENC_STATUS_TIMEOUT_MS)
-        }
+priv fn enc_parse_delete_reply(io_ok: bool, line: str, io_err: str) -> str {
+    if !io_ok { return io_err.clone() }
+    if line.len() == 0u64 { return "empty enclave response" }
+    let Result.Ok { value: v } = try { std.json.decode_value_bytes(line, 8u64)? } else {
+        return "invalid enclave response"
     }
-    if vault_dir.len() > 0u64 {
-        bt_remove_quiet(std.path.OsPath.from_str(enc_blob_path(vault_dir)))
+    if !enc_json_bool(v, "ok") {
+        let msg: str = enc_json_str(v, "error")
+        return if msg.len() > 0u64 { msg } else { "enclave delete failed" }
     }
+    ""
+}
+
+/// Deletes the Secure Enclave key (interactive auth prompt, `ENC_AUTH_TIMEOUT_MS`) and removes
+/// `<vault>/touchid.blob` only after the helper confirms deletion (or `errSecItemNotFound`).
+/// Returns `""` on success or a concise error message on failure, leaving the blob intact so
+/// callers never silently orphan a Secure Enclave key.
+pub fn enc_unenroll_vault(vault_dir: str, label: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if vault_dir.len() == 0u64 || label.len() == 0u64 || label.len() > 255u64 {
+        return "invalid unenrollment input"
+    }
+    let Option.Some { value: helper } = enc_find_helper() else { return "enclave helper not found" }
+    let req: str = "{\"op\":\"delete\",\"label\":${std.json.encode<str>(label)},\"reason\":\"Remove Deadbolt Touch ID key\"}\n"
+    let (io_ok, line, io_err) = enc_call_helper(helper, req, ENC_AUTH_TIMEOUT_MS)
+    let err: str = enc_parse_delete_reply(io_ok, line, io_err)
+    if err.len() > 0u64 { return err }
+    let rm_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove_os(std.path.OsPath.from_str(enc_blob_path(vault_dir)))?
+        Result.Ok { value: () }
+    } catch {
+        e => Result.Err { error: e }
+    }
+    if rm_res is Result.Err { error: e } && !(e.kind is std.sys.IoKind.NotFound) {
+        return "failed to remove touchid.blob"
+    }
+    ""
 }
 
 priv fn enc_close_fd(mut fd: i32) needs { std.os.Libc } {

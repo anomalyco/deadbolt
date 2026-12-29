@@ -2,18 +2,18 @@
 Package {
     name: "deadbolt"
     entry: "deadbolt.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
-    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
     // Empty Ffi {} (zero C sources/symbols) so main() may wire std.os.Libc for std.os.self_path().
     ffi: .Some { value: Ffi {} }
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_store", caps: [.Fs] }
-        Dep { name: "db_broker", caps: [] }
-        Dep { name: "db_sync", caps: [] }
-        Dep { name: "db_mesh", caps: [] }
-        Dep { name: "tls", caps: [] }
+        Dep { name: "db_broker", caps: [.Fs] }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_mesh", caps: [.Fs] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     batches: [
         Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"], exclude: ["apps/deadbolt/*_tests.blood"] }

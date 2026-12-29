@@ -1,5 +1,5 @@
-/// Thin `tls` wrapper for SHA-256, NIST P-256 ECDSA, and strict unpadded base64url.
-namespace db_crypto;
+/// SHA-256 (via `std.crypto`), NIST P-256 ECDSA (via `tls`), and strict unpadded base64url.
+namespace db_crypto
 
 priv fn p256_b64_ch(v: u8) -> u8 {
     let x: u8 = v & 63u8
@@ -12,11 +12,9 @@ priv fn p256_b64_val(c: u8) -> u8 {
     else if c >= 48u8 && c <= 57u8 { c + 4u8 }
     else if c == 45u8 { 62u8 } else if c == 95u8 { 63u8 } else { 255u8 }
 }
-/// Computes FIPS 180-4 SHA-256 via `tls.hash_into`.
+/// Computes FIPS 180-4 SHA-256 via `std.crypto.sha256`.
 pub fn sha256_hash(data: [u8]) -> [u8; 32] {
-    let out: [u8; 32] = [0u8; 32]
-    tls.hash_into(tls.HashAlg.Sha256, data, mut out)
-    out
+    std.crypto.sha256(data)
 }
 
 /// Returns true iff `d` is a valid NIST P-256 scalar (`1 <= d < n`).

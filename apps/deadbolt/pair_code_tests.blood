@@ -1,6 +1,6 @@
 /// Unit tests for short-code pairing codec, built-in wordlist, and CPace binding
 /// (Wave 4b hole `pair_code`, prefix `pc_`).
-namespace deadbolt;
+namespace deadbolt
 
 test "pc_wordlist_256_unique_lowercase" {
     assert pc_word_at(0u64) == "able"

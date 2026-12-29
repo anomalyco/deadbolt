@@ -1,6 +1,6 @@
 /// Encrypted two-tier item operations (`add`, `list`, `get`, `edit`, `delete`)
 /// and RS(24, 20) recovery-code parsing/verification (prefix `io_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn io_make_mvr(device: db_vault.DeviceId, text: str) -> db_vault.Mvr fails { CliError } {
     let mvr: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
@@ -398,7 +398,7 @@ pub fn io_edit(
             trashed: replay.slots[idx].overview.trashed,
             deleted: false,
             tags: io_clone_orset(replay.slots[idx].overview.tags),
-            updated_at: hx_now_secs(),
+            updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
         }
 
         let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
@@ -467,7 +467,7 @@ pub fn io_delete(
             trashed: true,
             deleted: true,
             tags: tags,
-            updated_at: hx_now_secs(),
+            updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
         }
         let sealed_ov: Vec<u8> = try {
             db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
@@ -494,27 +494,7 @@ pub fn io_delete(
 }
 
 pub fn io_parse_recovery_words(words_str: str) -> ([u16; 24], [bool; 24]) fails { CliError } {
-    let tokens: Vec<str> = hx_split_ws(words_str)
-    if tokens.len() != 24u64 {
-        fail .Usage
-    }
-    let cw: [u16; 24] = [0u16; 24]
-    errdefer hx_wipe_u16(mut cw)
-    let erasures: [bool; 24] = [false; 24]
-    let i: u64 = 0u64
-    while i < 24u64 {
-        if tokens[i] == "?" {
-            erasures[i] = true
-        } else {
-            let v: u64 = hx_parse_u64(tokens[i])?
-            if v >= 1024u64 {
-                fail .Usage
-            }
-            cw[i] = v.to_u16()
-        }
-        i += 1u64
-    }
-    (cw, erasures)
+    try { db_vault.rec_parse_phrase(words_str)? } catch { _ => fail .Usage }
 }
 
 pub fn io_recover_verify(

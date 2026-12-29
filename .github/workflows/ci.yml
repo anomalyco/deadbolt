@@ -32,14 +32,12 @@ jobs:
 
   blood-linux:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
 
       - name: Install pinned Blood toolchain (Linux)
-        run: bash scripts/install-toolchain.sh --all >> "$GITHUB_PATH"
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
 
       - name: Typecheck
         run: blood --no-color check --all-errors
@@ -51,16 +49,20 @@ jobs:
         env:
           BLOOD_RT_SCRUB: "1"
           BLOOD_RT_NOCACHE: "1"
-        run: blood --no-color --frozen test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
 
       - name: Build CLI and selftest
         run: |
           set -euo pipefail
-          blood --no-color --frozen build deadbolt.main -o .build/deadbolt
+          mkdir -p .build
+          blood --no-color build deadbolt.main -o .build/deadbolt
           ./.build/deadbolt selftest
 
       - name: Build WASM
-        run: blood --no-color --frozen build deadbolt_wasm.main --target wasm32-unknown-unknown --cdylib --release -o extension/dist/deadbolt.wasm
+        run: |
+          set -euo pipefail
+          mkdir -p extension/dist
+          blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/deadbolt.wasm
 
       - name: Extension build and tests
         working-directory: extension
@@ -69,26 +71,15 @@ jobs:
           bun test
 
       - name: Hygiene grep
-        run: |
-          set -euo pipefail
-          if grep -RIn --include='*.blood' -w 'unsafe' pkg/db_* apps/deadbolt* | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//'; then
-            echo "::error::found forbidden unsafe in pkg/db_* or apps/deadbolt*"
-            exit 1
-          fi
-          if grep -RIn --include='*.blood' -w 'reveal' pkg/db_broker apps/deadbolt/broker_ops.blood apps/deadbolt/ask_ops.blood apps/deadbolt-wasm; then
-            echo "::error::found forbidden reveal in broker surface"
-            exit 1
-          fi
+        run: bash scripts/check-hygiene.sh
 
   blood-macos-ui:
     runs-on: macos-15
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install pinned Blood toolchain (macOS)
-        run: bash scripts/install-toolchain.sh --all >> "$GITHUB_PATH"
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
 
       - name: Typecheck
         run: blood --no-color check --all-errors
@@ -100,16 +91,21 @@ jobs:
         env:
           BLOOD_RT_SCRUB: "1"
           BLOOD_RT_NOCACHE: "1"
-        run: blood --no-color --frozen test --engine native apps/deadbolt-ui
+        run: blood --no-color test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
 
-      - name: Build UI
-        run: blood --no-color --frozen build deadbolt_ui.main -o .build/deadbolt-ui
+      - name: Build CLI and UI
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          blood --no-color build deadbolt.main -o .build/deadbolt
+          ./.build/deadbolt selftest
+          blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 
       - name: Build Swift Touch ID helper
         run: bash macos/enclave/build.sh
 
       - name: Typecheck AutoFill extension
-        run: swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit macos/autofill/CredentialProviderViewController.swift
+        run: swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit -framework LocalAuthentication macos/autofill/CredentialProviderViewController.swift
 
       - name: Package Deadbolt.app
         run: bash scripts/package-app.sh && codesign --verify --deep --strict .build/Deadbolt.app

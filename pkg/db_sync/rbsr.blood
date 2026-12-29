@@ -1,7 +1,7 @@
 /// 16-ary Range-Based Set Reconciliation (RBSR) over strictly sorted 32-byte `BlobHash` IDs
 /// (Wave 3a, prefix `rbsr_`).
 /// See `INTERFACE.md` §5.2 and `docs/ARCHITECTURE.md` (D5, P11).
-namespace db_sync;
+namespace db_sync
 
 /// BLAKE3 derive-key context for RBSR range fingerprints.
 pub const RBSR_FP_DOMAIN: str = "deadbolt.v1.rbsr-fp"
@@ -13,8 +13,8 @@ priv const RBSR_MIN_WIRE_BYTES: u64 = 109u64
 /// `upper = .None` denotes unbounded top (`+infinity`), including `[0xff; 32]`.
 @derive(Eq)
 pub struct RbsrRange {
-    lower: db_vault.BlobHash,
-    upper: Option<db_vault.BlobHash>,
+    pub lower: db_vault.BlobHash,
+    pub upper: Option<db_vault.BlobHash>,
 }
 
 /// Payload attached to one RBSR range entry.
@@ -25,22 +25,22 @@ pub enum RbsrPayload {
 
 /// One reconciled range and its fingerprint or explicit sorted ID list.
 pub struct RbsrEntry {
-    range: RbsrRange,
-    payload: RbsrPayload,
+    pub range: RbsrRange,
+    pub payload: RbsrPayload,
 }
 
 /// Single RBSR protocol message containing strictly ascending, disjoint `entries`.
 pub struct RbsrMsg {
-    entries: Vec<RbsrEntry>,
+    pub entries: Vec<RbsrEntry>,
 }
 
 /// Outcome of advancing one RBSR reconciliation step against an incoming `RbsrMsg`.
 pub struct RbsrStepResult {
-    next: RbsrMsg,
-    deferred: Vec<RbsrRange>,
-    peer_missing: Vec<db_vault.BlobHash>,
-    we_want: Vec<db_vault.BlobHash>,
-    done: bool,
+    pub next: RbsrMsg,
+    pub deferred: Vec<RbsrRange>,
+    pub peer_missing: Vec<db_vault.BlobHash>,
+    pub we_want: Vec<db_vault.BlobHash>,
+    pub done: bool,
 }
 
 /// Lexicographic (big-endian) comparison of two 32-byte `BlobHash` values (`-1`, `0`, `1`).

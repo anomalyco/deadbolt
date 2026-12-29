@@ -1,5 +1,5 @@
 /// RFC 9496 Appendix A test vectors and group-law checks (prefix `r255_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn r255_nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }

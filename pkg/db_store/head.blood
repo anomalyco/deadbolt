@@ -1,7 +1,7 @@
 /// Canonical encoding, Ed25519 signing/verification, and monotonic sequence checks
 /// for `LocalHead` (Wave 2b hole `head`, prefix `hd_`).
 /// See `INTERFACE.md` §4.4 and `docs/ARCHITECTURE.md` (D4, P6, P10).
-namespace db_store;
+namespace db_store
 
 /// BLAKE3 derive-key context for `LocalHead` signature digest.
 pub const HEAD_SIG_DOMAIN: str = "deadbolt.v1.local-head"

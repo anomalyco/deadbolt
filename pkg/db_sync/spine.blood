@@ -1,6 +1,6 @@
 /// Locked Wave 3a spine for `db_sync`: unified sync constants, roles, pins, and errors.
 /// See `INTERFACE.md` §5 and `docs/ARCHITECTURE.md` (D5, D6, P11).
-namespace db_sync;
+namespace db_sync
 
 /// Unified sync wire protocol version (pinned to 1).
 pub const SYNC_VERSION: u8 = 1u8
@@ -61,10 +61,10 @@ pub enum PinKind {
 /// One pinned ciphertext blob slot on a `BlindNode`.
 @derive(Copy, Eq)
 pub struct PinEntry {
-    kind: PinKind,
-    hash: db_vault.BlobHash,
-    seq: u64,
-    size: u64,
+    pub kind: PinKind,
+    pub hash: db_vault.BlobHash,
+    pub seq: u64,
+    pub size: u64,
 }
 
 @derive(Copy, Eq, Show)

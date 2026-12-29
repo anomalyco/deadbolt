@@ -1,5 +1,5 @@
 /// Tests for framed WAL record encoding, decoding, and torn-tail-safe scanning.
-namespace db_store;
+namespace db_store
 
 priv fn wal_test_bytes_eq(a: [u8], b: [u8]) -> bool {
     if a.len() != b.len() {

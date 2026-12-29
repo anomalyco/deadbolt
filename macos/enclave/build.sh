@@ -9,7 +9,7 @@ OUT="$ROOT/.build/deadbolt-enclave"
 mkdir -p "$ROOT/.build"
 plutil -lint "$DIR/Info.plist" >/dev/null
 
-swiftc -O -swift-version 6 -parse-as-library \
+swiftc -O -swift-version 6 -target arm64-apple-macosx15.0 -parse-as-library \
   -framework LocalAuthentication -framework Security -framework Foundation \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$DIR/Info.plist" \
   "$DIR/enclave.swift" -o "$OUT"

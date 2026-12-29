@@ -1,5 +1,5 @@
 /// Minimal RFC 5389 STUN Binding Request and Success Response codec (Wave 3b-1, prefix `stn_`).
-namespace db_mesh;
+namespace db_mesh
 
 priv const STN_TYPE_BIND_REQ: u16 = 0x0001u16
 priv const STN_TYPE_BIND_RESP: u16 = 0x0101u16

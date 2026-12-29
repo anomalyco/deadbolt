@@ -1,15 +1,15 @@
 /// Device authentication and host lock events never run in the headless
 /// state reducer. The watcher belongs to the window, not the vault model.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-struct DuiTouch {
+priv struct DuiTouch {
     enrolled: bool = false,
     checked: bool = false,
     available: bool = false,
     status: str = "Checking availability…",
 }
 
-fn dui_touch_status(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn dui_touch_status(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     if s.is_demo || s.locked || s.touch.checked || s.section != .Settings { return false }
     let status = deadbolt.la_touchid_status()
     s.touch.checked = true
@@ -20,20 +20,20 @@ fn dui_touch_status(mut s: AppState) -> bool needs { std.sys.Env, std.sys.Fs, st
     true
 }
 
-fn dui_touch_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_touch_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Enable Touch ID", "Verify your vault credentials to enable Touch ID on this Mac.")
     dui_form_input(p, s, mut v, .Password, "Passphrase", "Vault passphrase")
     dui_form_input(p, s, mut v, .Key, "Secret key", "64-character secret key")
     let ready = dui_credentials_ready(s)
-    if ready { v.key(.Enter, ui.slab.Mods {}, .EnableTouchID) }
+    if ready { v.key(.Enter, ui.Mods {}, .EnableTouchID) }
     dui_form_footer(p, s, mut v, "Enable Touch ID", ready, .EnableTouchID)
 }
 
-fn dui_credentials_ready(s: AppState) -> bool {
+priv fn dui_credentials_ready(s: AppState) -> bool {
     s.form.password.field.value.len() > 0 && s.form.key.field.value.len() == 64
 }
 
-fn dui_request_touch(mut s: AppState) {
+priv fn dui_request_touch(mut s: AppState) {
     if s.locked || s.is_demo || s.section != .Settings || !s.touch.available || s.session is .None { return }
     if s.touch.enrolled { dui_start_job(mut s, .DisableTouch, "Disabling Touch ID…"); return }
     s.modal = .TouchID
@@ -41,14 +41,14 @@ fn dui_request_touch(mut s: AppState) {
     dui_begin_form(mut s, .TouchID)
 }
 
-fn dui_request_touch_unlock(mut s: AppState) {
+priv fn dui_request_touch_unlock(mut s: AppState) {
     if !s.locked || s.load_failed || s.is_demo || !s.touch.enrolled || s.modal != .None { return }
     dui_wipe_unlock_inputs(mut s)
     s.unlock_error = ""
     dui_start_job(mut s, .TouchUnlock, "Waiting for Touch ID…")
 }
 
-fn dui_enroll_touch(dir: str, password: str, key: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn dui_enroll_touch(dir: str, password: str, key: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let check = try { deadbolt.la_unlock(dir, password, key)? }
         catch { e => return deadbolt.la_err_text(e) }
     defer deadbolt.la_wipe(mut check)
@@ -58,7 +58,7 @@ fn dui_enroll_touch(dir: str, password: str, key: str) -> str needs { std.sys.En
     ""
 }
 
-fn dui_stop_watcher(mut watcher: Option<deadbolt.EncLockWatcher>) needs { std.os.Libc, std.sys.ProcSys } {
+priv fn dui_stop_watcher(mut watcher: Option<deadbolt.EncLockWatcher>) needs { std.os.Libc, std.sys.ProcSys } {
     let old = move watcher
     watcher = .None
     if old is .Some(w) {
@@ -67,11 +67,11 @@ fn dui_stop_watcher(mut watcher: Option<deadbolt.EncLockWatcher>) needs { std.os
     }
 }
 
-fn dui_lock_event(s: AppState, event: str) -> bool {
+priv fn dui_lock_event(s: AppState, event: str) -> bool {
     (event == "sleep" && s.settings.lock_on_sleep) || (event == "screen_lock" && s.settings.lock_on_screen_lock)
 }
 
-fn dui_watch_lock(mut watcher: Option<deadbolt.EncLockWatcher>, mut s: AppState) -> bool
+priv fn dui_watch_lock(mut watcher: Option<deadbolt.EncLockWatcher>, mut s: AppState) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys, std.os.Libc } {
     let watch = !s.is_demo && (!s.locked || s.modal == .Recovery)
         && (s.settings.lock_on_sleep || s.settings.lock_on_screen_lock)
@@ -92,7 +92,7 @@ fn dui_watch_lock(mut watcher: Option<deadbolt.EncLockWatcher>, mut s: AppState)
     let events = deadbolt.enc_poll_lock_events(mut handle)
     for event in events {
         if dui_lock_event(s, event) {
-            let _ = ui.slab.App.on(mut s, Msg.Lock)
+            dui_on(mut s, Msg.Lock)
             deadbolt.enc_stop_lock_watcher(mut handle)
             return true
         }

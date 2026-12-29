@@ -1,6 +1,6 @@
 /// CLI workflows for listing, inspecting, creating, and deleting item templates
 /// (Wave 4b hole `template_ops`, prefix `to_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Filename storing the CMT-4-sealed custom template list inside a vault directory.
 pub const TO_TEMPLATES_FILE: str = "templates.dbv"
@@ -212,7 +212,7 @@ pub fn to_list(vault_dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } 
     let sess = LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: std.bytes.Bytes.new() }
     defer la_wipe(mut sess)
     let path: str = to_templates_path(sh)
-    let has_file: bool = bt_stat_opt(std.path.OsPath.from_str(path.clone()))? is Option.Some { .. }
+    let has_file: bool = bt_stat_opt(std.path.OsPath.from_str(path))? is Option.Some { .. }
     let all: Vec<db_vault.Template> = if has_file {
         let custom = to_load_custom(sess.unlocked, path)?
         let merged = db_vault.tpl_builtins()
@@ -278,6 +278,7 @@ pub fn to_create(
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let custom = to_load_custom(u, path)?
         let i: u64 = 0u64
         while i < custom.len() {
@@ -300,6 +301,7 @@ pub fn to_delete(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.s
     let lock_fd = vo_lock_vault(sh)?
     {
         errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
         let custom = to_load_custom(u, path)?
         let idx: u64 = custom.len()
         let i: u64 = 0u64

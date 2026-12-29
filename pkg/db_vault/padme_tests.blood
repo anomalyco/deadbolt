@@ -1,5 +1,5 @@
 /// Wave 1a tests for Padmé padding (`padme`, prefix `pdm_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn pdm_is_invalid_padding_len(len: u64) -> bool {
     let got: bool = try {

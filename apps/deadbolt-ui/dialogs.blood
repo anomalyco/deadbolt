@@ -1,34 +1,36 @@
 /// Dialogs share one motion, focus boundary and footer rhythm.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_dialog_title(p: DuiPalette, mut v: ui.slab.View<Msg>, title: str, subtitle: str) {
-    let heading = v.col("heading", .Fill, .Hug, 4.0)
+priv fn dui_dialog_title(p: DuiPalette, mut v: ui.View<Msg>, title: str, subtitle: str) {
+    let heading = v.open_col("heading", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
     dui_lbl(p, mut v, "title", title, .Fill, 28.0, 20.0, DUI_HEADING, .Title)
-    v.text_box("subtitle", subtitle, .Fill, .Hug, ui.slab.Font.sized(13.0, DUI_BODY))
-    v.style(dui_label_style(p, .Quiet))
+    v.text_box("subtitle", subtitle, .Fill, .Hug,
+        v.style(dui_text_style(p, ui.Font.sized(13.0, DUI_BODY), .Quiet)))
     v.end(move heading)
 }
 
-fn dui_dialog_error(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_dialog_error(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     if s.modal_error.len() > 0 { dui_banner(p, mut v, "error", s.modal_error, .Danger) }
 }
 
-fn dui_pair_box(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, caption: str, value: str) {
-    let box = v.col(key, .Fill, .Hug, 8.0)
-    v.style(ui.slab.Style {
-        fill_color: .Some(p.card), pad: ui.slab.Insets.all(16.0), radius: 8.0,
+priv fn dui_pair_box(p: DuiPalette, mut v: ui.View<Msg>, key: str, caption: str, value: str) {
+    let box = v.open_col(key, ui.Box {
+        w: .Fill, h: .Hug, gap: 8.0,
+        style: v.style(ui.Style {
+            bg: .Some(p.card), pad: ui.Insets.all(16.0), radius: 8.0,
+        }),
     })
     dui_caption(p, mut v, "caption", caption)
-    v.text_box("value", value, .Fill, .Hug, ui.slab.Font.sized(12.0, DUI_MONO))
-    v.style(dui_label_style(p, .Title))
+    v.text_box("value", value, .Fill, .Hug,
+        v.style(dui_text_style(p, ui.Font.sized(12.0, DUI_MONO), .Title)))
     v.end(move box)
 }
 
-fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     if s.form.hosting { dui_host_dialog(p, s, mut v); return }
     if s.is_demo { dui_dialog_title(p, mut v, "Add device", "Preview pairing with a demo device.") }
     else { dui_dialog_title(p, mut v, "Add device", "Listen on this Mac, or copy a command for the terminal.") }
-    let mode = v.row("mode", .Fill, .Fixed(32.0), 8.0)
+    let mode = v.open_row("mode", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0 })
     dui_btn(p, s, mut v, "qr", if s.is_demo { "QR Code" } else { "Pairing link" }, .Fill, 32.0,
         if s.pair_tab_code { .Quiet } else { .Selected }, .SetPairMode { code: false })
     dui_btn(p, s, mut v, "code", "Pairing code", .Fill, 32.0,
@@ -37,7 +39,7 @@ fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     if s.is_demo {
         if s.pair_tab_code { dui_pair_box(p, mut v, "phrase", "Pairing code", s.pair_code_display) }
         else { dui_pair_box(p, mut v, "payload", "QR payload", s.pair_uri_display) }
-        let sas = v.aligned("sas", .Fill, .Fixed(28.0), 12.0, .Center)
+        let sas = v.open_row("sas", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 12.0, align: .Center })
         dui_lbl(p, mut v, "label", "Verification digits", .Fill, 20.0, 13.0, DUI_MEDIUM, .Quiet)
         dui_pill(p, mut v, "digits", s.pair_sas_display, 80.0, .Accent)
         v.end(move sas)
@@ -49,7 +51,7 @@ fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
             dui_end_scroll(mut v, move sc, 0.0, p.detail)
         }
         if s.pair_tab_code && s.pair_preview.len() > 0 {
-            let example = v.aligned("preview", .Fill, .Fixed(18.0), 6.0, .Center)
+            let example = v.open_row("preview", ui.Box { w: .Fill, h: .Fixed(18.0), gap: 6.0, align: .Center })
             dui_lbl(p, mut v, "label", "Example:", .Hug, 18.0, 12.0, DUI_BODY, .Quiet)
             dui_lbl(p, mut v, "example", s.pair_preview, .Fill, 18.0, 11.5, DUI_MONO, .Quiet)
             v.end(move example)
@@ -58,7 +60,7 @@ fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         }
     }
     dui_dialog_error(p, s, mut v)
-    let footer = v.aligned("footer", .Fill, .Fixed(30.0), 8.0, .Center)
+    let footer = v.open_row("footer", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0, align: .Center })
     dui_btn(p, s, mut v, "listen", "Listen for device", .Fixed(138.0), 30.0, .Primary, .Listen)
     v.spacer("gap", .Fill, .Fill)
     if s.is_demo {
@@ -73,23 +75,25 @@ fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move footer)
 }
 
-fn dui_approval_option(p: DuiPalette, mut v: ui.slab.View<Msg>, a: ApprovalPrompt, i: u64) {
+priv fn dui_approval_option(p: DuiPalette, mut v: ui.View<Msg>, a: ApprovalPrompt, i: u64) {
     let m = a.matches[i]
     let picked = i == a.picked_idx
-    let slot = v.col_ix(i, .Fill, .Fixed(46.0), 0.0)
-    let row = v.stack("option", .Fill, .Fill)
-    v.button_box("pick", "", .Fill, .Fill, ui.slab.Font.body(), .PickApprovalMatch { idx: i })
-    let id = v.last_id()
-    v.style(ui.slab.Style {
-        fill_color: .Some(if picked { p.selected } else { ui.Color.clear() }),
+    let slot = v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed(46.0), gap: 0.0 })
+    let row = v.open_stack("option", ui.Box { w: .Fill, h: .Fill })
+    let id = v.scope_id().child("pick")
+    let st = v.style(ui.Style {
+        bg: .Some(if picked { p.selected } else { ui.Color.clear() }),
         radius: 8.0, focus_for: id,
     })
-    v.describe(if picked { ui.slab.SELECTED | ui.slab.SELECTABLE } else { ui.slab.SELECTABLE }, m.title)
-    let decor = v.aligned("decor", .Fill, .Fill, 10.0, .Center)
-    v.pad(ui.slab.Insets.xy(12.0, 0.0))
+    v.button_box("pick", "", .Fill, .Fill, st, .PickApprovalMatch { idx: i })
+    v.describe(if picked { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, m.title)
+    let decor = v.open_row("decor", ui.Box {
+        w: .Fill, h: .Fill, gap: 10.0, align: .Center,
+        pad: ui.Insets.xy(12.0, 0.0),
+    })
     v.decorative()
     dui_glyph(p, mut v, "service", dui_service(m), 16.0, .Accent)
-    let fields = v.col("labels", .Fill, .Hug, 0.0)
+    let fields = v.open_col("labels", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
     dui_lbl(p, mut v, "title", m.title, .Fill, 18.0, 13.0, DUI_MEDIUM, .Text)
     if !deadbolt.la_totp_uri(m.username) {
         dui_lbl(p, mut v, "account", m.username, .Fill, 16.0, 11.5, DUI_BODY, .Quiet)
@@ -101,12 +105,14 @@ fn dui_approval_option(p: DuiPalette, mut v: ui.slab.View<Msg>, a: ApprovalPromp
     v.end(move slot)
 }
 
-fn dui_approval_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_approval_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Credential approval", "Choose which login to share for this request.")
     if s.approval is .Some(a) {
-        let request = v.col("request", .Fill, .Hug, 8.0)
-        v.style(ui.slab.Style { fill_color: .Some(p.card), radius: 8.0, pad: ui.slab.Insets.all(16.0) })
-        let from = v.aligned("from", .Fill, .Fixed(20.0), 8.0, .Center)
+        let request = v.open_col("request", ui.Box {
+            w: .Fill, h: .Hug, gap: 8.0,
+            style: v.style(ui.Style { bg: .Some(p.card), radius: 8.0, pad: ui.Insets.all(16.0) }),
+        })
+        let from = v.open_row("from", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 8.0, align: .Center })
         dui_lbl(p, mut v, "name", a.requester_name, .Fill, 20.0, 14.0, DUI_HEADING, .Title)
         dui_pill(p, mut v, "query", a.query, 72.0, .Quiet)
         v.end(move from)
@@ -118,7 +124,7 @@ fn dui_approval_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_end_scroll(mut v, move list, 0.0, p.detail)
     }
     dui_dialog_error(p, s, mut v)
-    let footer = v.row("footer", .Fill, .Fixed(30.0), 8.0)
+    let footer = v.open_row("footer", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0 })
     dui_btn(p, s, mut v, "deny", "Deny", .Fixed(88.0), 30.0, .Secondary, .DenyRequest)
     v.spacer("gap", .Fill, .Fill)
     dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(88.0), 30.0, .Secondary, .CloseModal)
@@ -128,28 +134,85 @@ fn dui_approval_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move footer)
 }
 
-pub fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_conflict_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    dui_dialog_title(p, mut v, "Resolve changes", "Choose which version to keep for each conflicting field.")
+    if s.conflicts.len() == 0 {
+        if s.modal_error.len() == 0 {
+            dui_lbl(p, mut v, "loading", "Loading changes…", .Fill, 20.0, 12.0, DUI_BODY, .Quiet)
+        }
+    } else {
+        let sc = dui_scroll(mut v, "conflicts", .Fixed(220.0), 10.0)
+        for fi in 0..s.conflicts.len() {
+            let c = s.conflicts[fi]
+            let box = v.open_col_ix(fi, ui.Box {
+                w: .Fill, h: .Hug, gap: 4.0,
+                style: v.style(ui.Style {
+                    bg: .Some(p.card), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0),
+                    border_w: 0.75, border: .Some(p.edge),
+                }),
+            })
+            let hdr = v.open_row("hdr", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 6.0, align: .Center })
+            dui_lbl(p, mut v, "field", c.field, .Fill, 18.0, 12.5, DUI_MEDIUM, .Title)
+            if c.is_secret && c.can_reveal {
+                dui_icon_button(p, s, mut v, "rev", if c.revealed { "Hide" } else { "Reveal" },
+                    if c.revealed { .Hide } else { .Reveal }, 22.0, .ToggleConflictReveal { field_idx: fi })
+            }
+            v.end(move hdr)
+            for ci in 0..c.choices.len() {
+                let ch = c.choices[ci]
+                let picked = ci == c.selected
+                let show_plain = !c.is_secret || (c.can_reveal && c.revealed)
+                let label = if show_plain { ch.shown } else { ch.hidden }
+                let a11y = if c.is_secret { ch.hidden } else { ch.shown }
+                let slot = v.open_col_ix(ci, ui.Box { w: .Fill, h: .Fixed(28.0), gap: 0.0 })
+                let row = v.open_stack("pick_row", ui.Box { w: .Fill, h: .Fill })
+                let _ = dui_hit(p, s, mut v, "pick", a11y, picked, .PickConflict { field_idx: fi, choice_idx: ci })
+                let line = v.open_row("cap", ui.Box {
+                    w: .Fill, h: .Fill, gap: 6.0, align: .Center,
+                    pad: ui.Insets.xy(8.0, 0.0),
+                })
+                v.decorative()
+                if picked { dui_glyph(p, mut v, "chk", .Check, 12.0, .Accent) }
+                dui_lbl(p, mut v, "val", label, .Fill, 18.0, 12.0, if c.is_secret && show_plain { DUI_MONO } else { DUI_BODY }, .Text)
+                v.end(move line)
+                v.end(move row)
+                v.end(move slot)
+            }
+            v.end(move box)
+        }
+        dui_end_scroll(mut v, move sc, 0.0, p.detail)
+    }
+    dui_form_footer(p, s, mut v, "Save resolution", s.conflicts.len() > 0, .ResolveConflict)
+}
+
+priv fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     // Zero-opacity controls have no input route. Fade only the scrim;
     // the dialog blocks clicks and accepts keyboard focus on frame one.
-    let shade = v.col("shade", .Fill, .Fill, 0.0)
-    v.style(ui.slab.Style {
-        overlay: true, blocks_input: false, fill_color: .Some(p.shade),
-        transition: .Some(ui.motion.SNAP.enter), fade_enter: true,
+    let shade = v.open_col("shade", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0,
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: false, bg: .Some(p.shade),
+            transition: .Curve(ui.motion.SNAP.enter), fade_enter: true,
+        }),
     })
     v.decorative()
     v.end(move shade)
-    let bg = v.col("modal_bg", .Fill, .Fill, 0.0)
-    v.style(ui.slab.Style { overlay: true, clip_children: true })
+    let bg = v.open_col("modal_bg", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0,
+        style: v.style(ui.Style { overlay: true, clip_children: true }),
+    })
     v.spacer("top", .Fill, .Fill)
-    let mid = v.row("mm", .Fill, .Hug, 0.0)
+    let mid = v.open_row("mm", ui.Box { w: .Fill, h: .Hug, gap: 0.0 })
     v.spacer("left", .Fill, .Fixed(1.0))
-    let card = v.col("modal_card", .Fixed(if s.modal == .Recovery { 576.0 } else { 480.0 }), .Hug, 12.0)
-    v.style(ui.slab.Style {
-        overlay: true, radius: 12.0, clip_children: true,
-        border_w: 1.0, border_color: .Some(p.edge), pad: ui.slab.Insets.all(24.0),
-        fill_color: .Some(p.detail), shadow_blur: 32.0,
-        shadow_alpha: 0.32, shadow_dy: 12.0, enter_dy: 12.0,
-        transition: .Some(ui.motion.SETTLE.enter),
+    let card = v.open_col("modal_card", ui.Box {
+        w: .Fixed(if s.modal == .Recovery { 576.0 } else { 480.0 }), h: .Hug, gap: 12.0,
+        style: v.style(ui.Style {
+            overlay: true, radius: 12.0, clip_children: true,
+            border_w: 1.0, border: .Some(p.edge), pad: ui.Insets.all(24.0),
+            bg: .Some(p.detail), shadow_blur: 32.0,
+            shadow_alpha: 0.32, shadow_dy: 12.0, enter_dy: 12.0,
+            transition: .Curve(ui.motion.SETTLE.enter),
+        }),
     })
     v.describe_dialog()
     dui_global_keys(mut v)
@@ -158,8 +221,9 @@ pub fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         .Approval => dui_approval_dialog(p, s, mut v)
         .Import => dui_import_dialog(p, s, mut v)
         .Export => dui_export_dialog(p, s, mut v)
-        .CreateVault | .JoinDevice => dui_setup_dialog(p, s, mut v)
+        .CreateVault | .JoinDevice | .RecoverVault => dui_setup_dialog(p, s, mut v)
         .Recovery => dui_recovery_dialog(p, s, mut v)
+        .ResolveConflict => dui_conflict_dialog(p, s, mut v)
         .TouchID => dui_touch_dialog(p, s, mut v)
         .Send => dui_send_dialog(p, s, mut v)
         .NewItem | .EditItem | .None => ()

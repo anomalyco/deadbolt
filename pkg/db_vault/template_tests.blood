@@ -1,5 +1,5 @@
 /// Wave 4b tests for item templates (`template.blood`, prefix `tpl_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn tpl_t_repeat(ch: u8, n: u64) -> str {
     let out: str = ""
@@ -12,13 +12,7 @@ priv fn tpl_t_repeat(ch: u8, n: u64) -> str {
 }
 
 priv fn tpl_t_id_num(n: u64) -> str {
-    let out: str = ""
-    out.push_byte(116u8)
-    if n >= 10u64 {
-        out.push_byte((48u64 + (n / 10u64)).to_u8())
-    }
-    out.push_byte((48u64 + (n % 10u64)).to_u8())
-    out
+    "t$n"
 }
 
 priv fn tpl_t_spec(name: str, label: str, kind: FieldKind, required: bool) -> TemplateFieldSpec {

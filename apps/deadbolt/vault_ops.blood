@@ -1,20 +1,20 @@
 /// Vault initialization, multi-epoch chain verification, unlock, status,
 /// offline verification, and WAL repair (prefix `vo_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const VO_MIN_ENVELOPE_BYTES: u64 = 72u64 // 24-byte nonce + 48-byte CMT-4 overhead
 
 pub struct UnlockedVault {
-    bootstrap: Bootstrap,
-    manifest: db_vault.EpochManifest,
-    epoch_chain: Vec<db_vault.EpochManifest>,
-    epoch_ids: Vec<db_vault.EpochId>,
-    epoch_keys: Vec<(db_vault.EpochId, [u8; 32])>,
-    ed_seed: [u8; 32],
-    kem_sk: [u8; 32],
-    noise_sk: [u8; 32],
-    k_epoch: [u8; 32],
-    genesis_nonce: [u8; 32],
+    pub bootstrap: Bootstrap,
+    pub manifest: db_vault.EpochManifest,
+    pub epoch_chain: Vec<db_vault.EpochManifest>,
+    pub epoch_ids: Vec<db_vault.EpochId>,
+    pub epoch_keys: Vec<(db_vault.EpochId, [u8; 32])>,
+    pub ed_seed: [u8; 32],
+    pub kem_sk: [u8; 32],
+    pub noise_sk: [u8; 32],
+    pub k_epoch: [u8; 32],
+    pub genesis_nonce: [u8; 32],
 }
 
 pub fn vo_wipe_epoch_keys(mut keys: Vec<(db_vault.EpochId, [u8; 32])>) {
@@ -155,7 +155,21 @@ pub fn vo_load_head_in_epoch(
     let opt = try { db_store.store_load_latest_head_checked(sh, boot.vault_id, boot.device_ed_pk, 0u64)? }
     catch { err => fail hx_map_store_err(err) }
     let Option.Some { value: head } = opt else { fail .Corrupt }
-    if head.epoch_id != boot.current_epoch_id || head.signer != boot.device_id {
+    if head.signer != boot.device_id {
+        fail .Corrupt
+    }
+    let epoch_ok: bool = head.epoch_id == boot.current_epoch_id
+    if !epoch_ok {
+        // Recover cleanly when a crash occurred after atomically replacing bootstrap.dbv
+        // and before writing the bumped head for the new epoch.
+        for pi in 0..manifest.parents.len() {
+            if manifest.parents[pi] == head.epoch_id {
+                epoch_ok = true
+                break
+            }
+        }
+    }
+    if !epoch_ok {
         fail .Corrupt
     }
     if head.pack_gen == 0u64 && (!db_crypto.ct_eq(head.pack_digest, [0u8; 32])
@@ -324,10 +338,10 @@ priv fn vo_reseal_bootstrap(
 }
 
 pub struct VoInitResult {
-    vault_id_hex: str,
-    secret_key_hex: str,
-    recovery_words: Vec<str>,
-    device_id_hex: str,
+    pub vault_id_hex: str,
+    pub secret_key_hex: str,
+    pub recovery_words: Vec<str>,
+    pub device_id_hex: str,
 }
 
 pub fn vo_init_headless(
@@ -433,11 +447,7 @@ pub fn vo_init_headless(
     )?
     bt_write_file_atomic(boot_path, file_bytes.view_of())?
 
-    let words: Vec<str> = Vec.with_capacity<str>(24u64)
-    for ci in 0..24u64 {
-        let sym: u64 = codeword[ci].to_u64()
-        words.push("$sym")
-    }
+    let words: Vec<str> = try { db_vault.rec_format_words(codeword)? } catch { _ => fail .Vault }
     VoInitResult {
         vault_id_hex: hx_encode(vault_id.bytes),
         secret_key_hex: hx_encode(secret_key),
@@ -471,6 +481,16 @@ pub fn vo_unlock(
     move password: Vec<u8>,
     secret_key: [u8; 32],
 ) -> UnlockedVault needs { std.sys.Fs } fails { CliError } {
+    let (u, k_unlock) = vo_unlock_with_key(vault_dir, move password, secret_key)?
+    db_crypto.wipe_bytes(mut k_unlock)
+    move u
+}
+
+pub fn vo_unlock_with_key(
+    vault_dir: str,
+    move password: Vec<u8>,
+    secret_key: [u8; 32],
+) -> (UnlockedVault, [u8; 32]) needs { std.sys.Fs } fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
     let sk: [u8; 32] = secret_key
@@ -478,7 +498,7 @@ pub fn vo_unlock(
     let sh = vo_store_handle(vault_dir)?
     let boot = vo_read_bootstrap(sh.root)?
     let k_unlock = vo_derive_unlock_key(pw_buf.view_of(), boot.salt, boot.kdf, sk)?
-    defer db_crypto.wipe_bytes(mut k_unlock)
+    errdefer db_crypto.wipe_bytes(mut k_unlock)
     let plain_vec = try {
         db_crypto.cmt_open(k_unlock, boot.nonce24, boot.header_aad.view_of(), boot.sealed_secrets.view_of())?
     } catch { _ => fail .Auth }
@@ -535,7 +555,7 @@ pub fn vo_unlock(
         }
         epoch_keys.push((h_eid, h_ke))
     }
-    UnlockedVault {
+    (UnlockedVault {
         bootstrap: boot,
         manifest: manifest,
         epoch_chain: chain,
@@ -546,7 +566,7 @@ pub fn vo_unlock(
         noise_sk: noise_sk,
         k_epoch: k_epoch,
         genesis_nonce: genesis_nonce,
-    }
+    }, k_unlock)
 }
 
 pub fn vo_read_wal_records(

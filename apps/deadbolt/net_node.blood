@@ -1,16 +1,26 @@
 /// Opt-in, self-hostable Blind Node (`deadbolt node`, prefix `nn_`).
 /// Holds zero vault keys, is not a member, serves opaque ciphertext blobs via
 /// `Noise_IKpsk2` (`psk = [0; 32]`) and `db_sync.BlindNodeState`.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NN_MIB: u64 = 1024 * 1024u64
 priv const NN_DEFAULT_MAX_ROUTES: u64 = 256u64
 priv const NN_DEFAULT_MAX_TOTAL_MIB: u64 = 1024u64
 
-@derive(Copy, Eq)
 priv struct nn_Limits {
     max_routes: u64,
     max_total_bytes: u64,
+    closed: bool,
+    allow_routes: Vec<[u8; 32]>,
+}
+
+pub fn nn_route_allowed(closed: bool, allow_routes: [[u8; 32]], rid: [u8; 32]) -> bool {
+    if closed { return false }
+    if allow_routes.len() == 0u64 { return true }
+    for i: u64 in 0..allow_routes.len() {
+        if db_crypto.ct_eq(allow_routes[i], rid) { return true }
+    }
+    false
 }
 
 priv fn nn_sync_err_code(err: db_sync.SyncError) -> u8 {
@@ -91,6 +101,10 @@ priv fn nn_handle_register_route(
         } else {
             nc_send_err(fd, sess.peer, tag, mut sess.pair.direct, 0u64, NC_ERR_AUTH)
         }
+        return
+    }
+    if !nn_route_allowed(limits.closed, limits.allow_routes.view_of(), rid) {
+        nc_send_err(fd, sess.peer, tag, mut sess.pair.direct, 0u64, NC_ERR_AUTH)
         return
     }
     if metas.len() >= limits.max_routes {
@@ -325,7 +339,9 @@ pub fn nn_run(
     max_routes: u64,
     max_total_bytes: u64,
     timeout_ms: Option<u64>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+    closed: bool,
+    move allow_routes: Vec<[u8; 32]>,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = try { db_store.store_init(data_dir)? } catch { err => fail hx_map_store_err(err) }
     let lock_fd = vo_lock_vault(sh)?
     defer vo_unlock_vault_quiet(move lock_fd)
@@ -336,7 +352,7 @@ pub fn nn_run(
     nns_gc_orphans(sh, metas.view_of())?
     let bn = nns_rebuild_bn(quota_bytes, max_routes, metas.view_of())?
     defer db_sync.bn_wipe(mut bn)
-    let limits = nn_Limits { max_routes: max_routes, max_total_bytes: max_total_bytes }
+    let limits = nn_Limits { max_routes: max_routes, max_total_bytes: max_total_bytes, closed: closed, allow_routes: move allow_routes }
     let (fd, _) = nc_bind_udp_labeled(listen_addr, "node ")?
     defer std.sys.Net.close_quiet(move fd)
     let pk_hex = hx_encode(node_pk)
@@ -366,13 +382,15 @@ pub fn nn_run(
 
 pub fn nn_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let data_dir: Option<str> = Option.None
     let listen_addr: Option<str> = Option.None
     let quota_mib: u64 = 32u64
     let max_routes: u64 = NN_DEFAULT_MAX_ROUTES
     let max_total_mib: u64 = NN_DEFAULT_MAX_TOTAL_MIB
     let timeout_ms: Option<u64> = Option.None
+    let closed: bool = false
+    let allow_routes: Vec<[u8; 32]> = []
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -382,6 +400,11 @@ pub fn nn_cli(
         else if a == "--max-routes" { max_routes = hx_parse_u64(mn_next_arg(args, mut i)?)? }
         else if a == "--max-total-mib" { max_total_mib = hx_parse_u64(mn_next_arg(args, mut i)?)? }
         else if a == "--timeout-ms" { timeout_ms = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? } }
+        else if a == "--closed" { closed = true }
+        else if a == "--allow-route" {
+            if allow_routes.len() >= db_sync.SYNC_DEFAULT_MAX_ROUTES { fail .Usage }
+            allow_routes.push(hx_decode_32(mn_next_arg(args, mut i)?)?)
+        }
         else { fail .Usage }
         i += 1u64
     }
@@ -390,5 +413,5 @@ pub fn nn_cli(
     if quota_mib == 0u64 || quota_mib > 1_048_576u64 { fail .Usage }
     if max_routes == 0u64 || max_routes > db_sync.SYNC_DEFAULT_MAX_ROUTES { fail .Usage }
     if max_total_mib == 0u64 || max_total_mib > 1_048_576u64 { fail .Usage }
-    nn_run(dir, addr, quota_mib * NN_MIB, max_routes, max_total_mib * NN_MIB, timeout_ms)?
+    nn_run(dir, addr, quota_mib * NN_MIB, max_routes, max_total_mib * NN_MIB, timeout_ms, closed, move allow_routes)?
 }

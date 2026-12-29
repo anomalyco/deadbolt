@@ -1,7 +1,7 @@
 /// D2 causal signed delta log and in-memory equivocation-detecting `LogIndex`
 /// (Wave 2a hole `log`, prefix `log_`).
 /// See `INTERFACE.md` §3.7 and `docs/ARCHITECTURE.md` (P6, D2).
-namespace db_vault;
+namespace db_vault
 
 /// BLAKE3 derive-key context for `delta_hash` over canonical encoded `DeltaEntry`.
 pub const DELTA_HASH_DOMAIN: str = "deadbolt.v1.delta-hash"
@@ -19,53 +19,53 @@ pub enum DeltaKind {
 
 /// Signed causal delta log entry.
 pub struct DeltaEntry {
-    version: u8,
-    vault_id: VaultId,
-    epoch_id: EpochId,
-    seq: u64,
-    author: DeviceId,
-    prev: Option<BlobHash>,
-    parents: Vec<BlobHash>,
-    kind: DeltaKind,
-    payload: Vec<u8>,
-    sig: [u8; 64],
+    pub version: u8,
+    pub vault_id: VaultId,
+    pub epoch_id: EpochId,
+    pub seq: u64,
+    pub author: DeviceId,
+    pub prev: Option<BlobHash>,
+    pub parents: Vec<BlobHash>,
+    pub kind: DeltaKind,
+    pub payload: Vec<u8>,
+    pub sig: [u8; 64],
 }
 
 /// Fraud proof witnessing two distinct entries signed by the same `(author, seq)`.
 pub struct EquivocationProof {
-    author: DeviceId,
-    seq: u64,
-    first_hash: BlobHash,
-    first_sig: [u8; 64],
-    second_hash: BlobHash,
-    second_sig: [u8; 64],
+    pub author: DeviceId,
+    pub seq: u64,
+    pub first_hash: BlobHash,
+    pub first_sig: [u8; 64],
+    pub second_hash: BlobHash,
+    pub second_sig: [u8; 64],
 }
 
 /// Indexed `(author, seq) -> (hash, sig)` mapping used to detect and prove equivocation.
 pub struct LogAuthorEntry {
-    author: DeviceId,
-    seq: u64,
-    hash: BlobHash,
-    sig: [u8; 64],
+    pub author: DeviceId,
+    pub seq: u64,
+    pub hash: BlobHash,
+    pub sig: [u8; 64],
 }
 
 /// Latest indexed `(seq, hash)` tip for a single author device.
 @derive(Eq)
 pub struct LogAuthorTip {
-    author: DeviceId,
-    seq: u64,
-    hash: BlobHash,
+    pub author: DeviceId,
+    pub seq: u64,
+    pub hash: BlobHash,
 }
 
 /// In-memory causal delta log index tracking sorted DAG heads, per-author `(seq, prev)` chains,
 /// single-vault binding (locked on first accepted insert), and retained equivocation proofs.
 pub struct LogIndex {
-    vault_id: Option<VaultId>,
-    heads: Vec<BlobHash>,
-    seen: Vec<BlobHash>,
-    tips: Vec<LogAuthorTip>,
-    by_author_seq: Vec<LogAuthorEntry>,
-    equivocations: Vec<EquivocationProof>,
+    pub vault_id: Option<VaultId>,
+    pub heads: Vec<BlobHash>,
+    pub seen: Vec<BlobHash>,
+    pub tips: Vec<LogAuthorTip>,
+    pub by_author_seq: Vec<LogAuthorEntry>,
+    pub equivocations: Vec<EquivocationProof>,
 }
 
 priv fn log_push_u32_le(mut out: Vec<u8>, v: u32) {
@@ -305,7 +305,7 @@ pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
     if version != VAULT_VERSION {
         fail .BadVersion
     }
-    let mut pos: u64 = 1
+    let pos: u64 = 1
     log_need(bytes, pos, 32)?
     let vault_id = VaultId { bytes: log_take32(bytes, pos) }
     pos += 32
@@ -559,7 +559,7 @@ pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails 
     let hi: u64 = 0
     while hi < idx.heads.len() {
         let h: BlobHash = idx.heads[hi]
-        let mut drop_h: bool = log_has_hash(entry.parents.view_of(), h)
+        let drop_h: bool = log_has_hash(entry.parents.view_of(), h)
         if entry.prev is Option.Some { value: p } {
             if log_cmp_hash(p, h) == 0 {
                 drop_h = true

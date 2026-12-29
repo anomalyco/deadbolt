@@ -1,5 +1,5 @@
 /// Tests for Base32 (RFC 4648), HOTP (RFC 4226), TOTP (RFC 6238), and otpauth URIs.
-namespace db_crypto;
+namespace db_crypto
 
 priv fn totp_b32_eq(input: str, want: [u8]) -> bool fails { TotpErr } {
     let got = totp_base32_decode(input)?

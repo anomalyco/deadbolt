@@ -1,6 +1,6 @@
 /// Stateless CMT-4-encrypted 2SKD vault snapshot ops for `deadbolt_wasm` (prefix `dbw_`).
 /// All sensitive buffers are wiped via `defer db_crypto.wipe_bytes` / `zeroize()`.
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv const DBW_SNAP_VERSION: u8 = 2u8
 priv const DBW_SNAP_HDR_LEN: u64 = 121u64
@@ -11,35 +11,46 @@ pub const DBW_MAX_TAGS: u64 = 64u64
 priv const DBW_REC_WRAP_IKM_DOMAIN: str = "deadbolt.v1.wasm-rec-wrap-ikm"
 
 pub struct DbwItem {
-    id: [u8; 16],
-    template: str,
-    title: str,
-    username: str,
-    password: str,
-    url: str,
-    notes: str,
-    tags: Vec<str>,
+    pub id: [u8; 16],
+    pub template: str,
+    pub title: str,
+    pub username: str,
+    pub password: str,
+    pub url: str,
+    pub notes: str,
+    pub tags: Vec<str>,
     // Unix epoch milliseconds (supplied uniformly as `now_ms` by vault_add/edit/delete).
-    updated_at: u64,
-    deleted: bool,
-    deleted_at: u64,
+    pub updated_at: u64,
+    pub deleted: bool,
+    pub deleted_at: u64,
 }
 
 pub struct DbwSnap {
-    salt: [u8; 16],
-    kdf: db_crypto.Argon2Params,
-    nonce24: [u8; 24],
-    vault_id: db_vault.VaultId,
-    device_id: db_vault.DeviceId,
-    recovery_key_id: [u8; 16],
-    recovery_pk: [u8; 32],
-    dev_ed_seed: [u8; 32],
-    dev_kem_sk: [u8; 32],
-    dev_noise_sk: [u8; 32],
-    k_epoch: [u8; 32],
-    genesis_nonce: [u8; 32],
-    manifest_bytes: Vec<u8>,
-    items: Vec<DbwItem>,
+    pub salt: [u8; 16],
+    pub kdf: db_crypto.Argon2Params,
+    pub nonce24: [u8; 24],
+    pub vault_id: db_vault.VaultId,
+    pub device_id: db_vault.DeviceId,
+    pub recovery_key_id: [u8; 16],
+    pub recovery_pk: [u8; 32],
+    pub dev_ed_seed: [u8; 32],
+    pub dev_kem_sk: [u8; 32],
+    pub dev_noise_sk: [u8; 32],
+    pub k_epoch: [u8; 32],
+    pub genesis_nonce: [u8; 32],
+    pub manifest_bytes: Vec<u8>,
+    pub items: Vec<DbwItem>,
+}
+
+pub fn dbw_snap_max_ts(s: DbwSnap) -> u64 {
+    let max_ts: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.items.len() {
+        if s.items[i].updated_at > max_ts { max_ts = s.items[i].updated_at }
+        if s.items[i].deleted_at > max_ts { max_ts = s.items[i].deleted_at }
+        i += 1u64
+    }
+    max_ts
 }
 
 pub fn dbw_wipe_snap(mut s: DbwSnap) {
@@ -49,6 +60,14 @@ pub fn dbw_wipe_snap(mut s: DbwSnap) {
     db_crypto.wipe_bytes(mut s.k_epoch)
     db_crypto.wipe_bytes(mut s.genesis_nonce)
     dbw_wipe_vec(mut s.manifest_bytes)
+    let i: u64 = 0u64
+    while i < s.items.len() {
+        db_crypto.wipe_bytes(mut s.items[i].id)
+        s.items[i].password = ""
+        s.items[i].notes = ""
+        i += 1u64
+    }
+    s.items = []
 }
 
 priv fn dbw_derive_unlock(
@@ -251,12 +270,7 @@ pub fn dbw_seal_snap(s: DbwSnap, k_unlock: [u8; 32], nonce24: [u8; 24]) -> str f
 }
 
 pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr } {
-    let pw_str = dbw_req_str(req, "password")?
-    let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
-    defer pw.zeroize()
-    if pw.len() == 0u64 { fail .InvalidInput }
-    let sk = dbw_hex_32(dbw_trim(dbw_req_str(req, "secret_key")?))?
-    defer db_crypto.wipe_bytes(mut sk)
+    let cached_key_opt = dbw_opt_str(req, "unlock_key_hex")?
     let blob_raw = dbw_req_str(req, "state_blob")?
     if blob_raw.len() > DBW_MAX_STATE_BLOB_HEX { fail .TooLarge }
     let raw_vec = dbw_hex_decode(dbw_trim(blob_raw))?
@@ -276,7 +290,18 @@ pub fn dbw_open_snap(req: std.json.Value) -> (DbwSnap, [u8; 32]) fails { DbwErr 
     let did = db_vault.DeviceId { bytes: dbw_copy_32(raw, 89u64) }
     let ct_len: u64 = dbw_read_u32_le(raw, DBW_SNAP_HDR_LEN)?.to_u64()
     if DBW_SNAP_HDR_LEN + 4u64 + ct_len != raw.len() { fail .Corrupt }
-    let k_unlock = dbw_derive_unlock(pw.view_of(), salt, kdf, sk)?
+    let k_unlock: [u8; 32] = match cached_key_opt {
+        Option.Some { value: uk_hex } => dbw_hex_32(dbw_trim(uk_hex))?,
+        Option.None => {
+            let pw_str = dbw_req_str(req, "password")?
+            let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
+            defer pw.zeroize()
+            if pw.len() == 0u64 { fail .InvalidInput }
+            let sk = dbw_hex_32(dbw_trim(dbw_req_str(req, "secret_key")?))?
+            defer db_crypto.wipe_bytes(mut sk)
+            dbw_derive_unlock(pw.view_of(), salt, kdf, sk)?
+        }
+    }
     errdefer db_crypto.wipe_bytes(mut k_unlock)
     let padded_vec = try {
         db_crypto.cmt_open(k_unlock, nonce24, raw[0u64..DBW_SNAP_HDR_LEN], raw[DBW_SNAP_HDR_LEN + 4u64..raw.len()])?
@@ -417,8 +442,8 @@ pub fn dbw_op_vault_init(req: std.json.Value) -> str fails { DbwErr } {
     let ci: u64 = 0u64
     while ci < 24u64 {
         if ci > 0u64 { words.push(" ") }
-        let sym: u64 = codeword[ci].to_u64()
-        words.push("$sym")
+        let w = try { db_vault.rec_word(codeword[ci])? } catch { _ => fail .Vault }
+        words.push(w)
         ci += 1u64
     }
     let out: str = "\"vault_id\":"
@@ -433,6 +458,8 @@ pub fn dbw_op_vault_init(req: std.json.Value) -> str fails { DbwErr } {
     out.push(dbw_jstr(words))
     out.push(",\"state_blob\":")
     out.push(dbw_jstr(state_blob))
+    out.push(",\"unlock_key_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(k_unlock)))
     dbw_ok_json(out)
 }
 
@@ -445,6 +472,7 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
     out.push(",\"device_id\":")
     out.push(dbw_jstr(dbw_hex_encode(snap.device_id.bytes)))
     out.push(",\"items\":[")
+    let max_ts: u64 = dbw_snap_max_ts(snap)
     let emitted: u64 = 0u64
     let i: u64 = 0u64
     while i < snap.items.len() {
@@ -467,7 +495,8 @@ pub fn dbw_op_vault_unlock_list(req: std.json.Value) -> str fails { DbwErr } {
         }
         i += 1u64
     }
-    out.push("]")
+    out.push("],\"max_updated_at\":$max_ts,\"unlock_key_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(k_unlock)))
     dbw_ok_json(out)
 }
 
@@ -507,16 +536,17 @@ pub fn dbw_op_vault_add(req: std.json.Value) -> str fails { DbwErr } {
     defer dbw_wipe_snap(mut snap)
     if db_crypto.ct_eq(snap.nonce24, nonce24) { fail .InvalidInput }
     if snap.items.len() >= DBW_MAX_ITEMS { fail .TooLarge }
-    if dbw_find_item(snap.items.view_of(), item_id) is .Some { .. } { fail .Duplicate }
+    if dbw_find_item(snap.items.view_of(), item_id) is .Some { fail .Duplicate }
     snap.items.push(DbwItem {
         id: item_id, template: template, title: title, username: username,
         password: password_val, url: url, notes: notes, tags: tags, updated_at: updated_at,
         deleted: false, deleted_at: 0u64,
     })
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
-    out.push(",\"state_blob\":")
+    out.push(",\"max_updated_at\":$max_ts,\"state_blob\":")
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }
@@ -558,7 +588,7 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     let new_tpl = dbw_opt_str(req, "template")?
     let new_tags = dbw_opt_str_arr(req, "tags")?
     // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
-    let has_updated: bool = dbw_get_opt(req, "now_ms") is .Some { .. }
+    let has_updated: bool = dbw_get_opt(req, "now_ms") is .Some
     let new_updated: u64 = dbw_opt_u64(req, "now_ms", 0u64)?
     if new_title is .Some { value: t } && dbw_trim(t).len() == 0u64 { fail .InvalidInput }
     if new_tags is .Some { value: ts } && ts.len() > DBW_MAX_TAGS { fail .TooLarge }
@@ -576,10 +606,11 @@ pub fn dbw_op_vault_edit(req: std.json.Value) -> str fails { DbwErr } {
     if new_tpl is .Some { value: v } { snap.items[idx].template = v }
     if new_tags is .Some { value: v } { snap.items[idx].tags = v }
     if has_updated { snap.items[idx].updated_at = new_updated }
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
-    out.push(",\"state_blob\":")
+    out.push(",\"max_updated_at\":$max_ts,\"state_blob\":")
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }
@@ -588,7 +619,7 @@ pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     let item_id = dbw_hex_16(dbw_req_str(req, "id")?)?
     let nonce24 = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
     // Timestamps use Unix epoch milliseconds (`now_ms`) across add, edit, and delete.
-    let has_now: bool = dbw_get_opt(req, "now_ms") is .Some { .. }
+    let has_now: bool = dbw_get_opt(req, "now_ms") is .Some
     let now_ms: u64 = if has_now { dbw_req_u64(req, "now_ms")? } else { 0u64 }
     let (snap, k_unlock) = dbw_open_snap(req)?
     defer db_crypto.wipe_bytes(mut k_unlock)
@@ -609,10 +640,11 @@ pub fn dbw_op_vault_delete(req: std.json.Value) -> str fails { DbwErr } {
     snap.items[idx].url = ""
     snap.items[idx].notes = ""
     snap.items[idx].tags = []
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
     let out: str = "\"id\":"
     out.push(dbw_jstr(dbw_hex_encode(item_id)))
-    out.push(",\"state_blob\":")
+    out.push(",\"max_updated_at\":$max_ts,\"state_blob\":")
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }

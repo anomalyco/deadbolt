@@ -2,7 +2,7 @@
 /// (Wave 3a, prefix `ndg_`). Uses explicit 64-bit little-endian counters in AAD and a
 /// zero-allocation 128-bit sliding replay window updated strictly after AEAD verification.
 /// See `INTERFACE.md` §2.16 and `docs/ARCHITECTURE.md` (D5, P3).
-namespace db_crypto;
+namespace db_crypto
 
 /// Path identifier bound into AAD for direct (LAN/UDP hole-punched) datagrams.
 pub const NOISE_PATH_DIRECT: u8 = 1u8
@@ -31,7 +31,7 @@ pub struct NoiseDatagram {
     priv max_seen: u64,
     priv win_lo: u64,
     priv win_hi: u64,
-    path_id: u8,
+    pub path_id: u8,
     priv failed: bool,
 }
 
@@ -39,18 +39,18 @@ pub struct NoiseDatagram {
 /// Noise handshake so concurrent path migration never shares keys or replay windows.
 /// Non-`Copy`; always call `noise_wipe_datagram_pair` when finished.
 pub struct NoiseDatagramPair {
-    direct: NoiseDatagram,
-    relay: NoiseDatagram,
-    handshake_hash: [u8; 32],
-    remote_static: Option<[u8; 32]>,
+    pub direct: NoiseDatagram,
+    pub relay: NoiseDatagram,
+    pub handshake_hash: [u8; 32],
+    pub remote_static: Option<[u8; 32]>,
 }
 
 /// Verified responder state returned by `noise_accept_ikpsk2` after authenticating msg 0
 /// inside an isolated scratch handshake. Non-`Copy`.
 pub struct NoiseAcceptResult {
-    hs: NoiseHandshake,
-    payload: Vec<u8>,
-    remote_static: [u8; 32],
+    pub hs: NoiseHandshake,
+    pub payload: Vec<u8>,
+    pub remote_static: [u8; 32],
 }
 
 priv fn ndg_new(send_key: [u8; 32], recv_key: [u8; 32], path_id: u8) -> NoiseDatagram {

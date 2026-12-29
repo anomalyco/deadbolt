@@ -7,8 +7,8 @@ import {
   buildSigInput,
   checkSortedChunkOverlap,
 } from "./blind_do";
-import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay, SendDO as ExportedSend } from "./index";
-import { SendDO } from "./send_do";
+import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay, SendDO as ExportedSend, resetSendRateLimiters } from "./index";
+import { MAX_SEND_BODY_BYTES, SendDO, readBoundedBody } from "./send_do";
 import { RELAY_FWD_HDR_LEN, RELAY_REG_LEN, RelayRoomDO } from "./relay_do";
 import {
   TAG_RELAY_FWD,
@@ -196,20 +196,34 @@ function makeBlindState(db = new Database(":memory:")): {
   };
 }
 
-function makeR2(onPut?: () => void): { r2: R2BucketLike; objects: Map<string, Uint8Array>; deletes: string[] } {
+function makeR2(onPut?: () => void): {
+  r2: R2BucketLike;
+  objects: Map<string, Uint8Array>;
+  deletes: string[];
+  ranges: Array<{ key: string; offset: number; length: number } | { key: string; full: true }>;
+} {
   const objects = new Map<string, Uint8Array>();
   const deletes: string[] = [];
+  const ranges: Array<{ key: string; offset: number; length: number } | { key: string; full: true }> = [];
   return {
     objects,
     deletes,
+    ranges,
     r2: {
       async put(key, value) {
         objects.set(key, toBytes(value).slice());
         onPut?.();
       },
-      async get(key) {
+      async get(key, options) {
         const buf = objects.get(key);
         if (!buf) return null;
+        const r = options?.range;
+        if (r) {
+          ranges.push({ key, offset: r.offset, length: r.length });
+          const sub = buf.subarray(r.offset, r.offset + r.length).slice();
+          return { async arrayBuffer() { return sub.buffer; } };
+        }
+        ranges.push({ key, full: true });
         return { async arrayBuffer() { return buf.slice().buffer; } };
       },
       async delete(key) {
@@ -605,7 +619,7 @@ describe("BlindRouteDO", () => {
 
     // Multi-chunk > 64 KiB WITH BLIND_R2 survives hibernation and rolls back R2 on SQLite commit failure
     let failOnPut = true;
-    const { r2, objects, deletes } = makeR2(() => {
+    const { r2, objects, deletes, ranges } = makeR2(() => {
       if (failOnPut) { failOnPut = false; setFailNextTx(true); }
     });
     const envR2: BlindEnv = { BLIND_R2: r2, BLIND_QUOTA_BYTES: "200000" };
@@ -623,6 +637,17 @@ describe("BlindRouteDO", () => {
     expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 8n, bigH, 0, big.length, big.subarray(0, 35000))).type).toBe("CHUNK_ACK");
     expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 9n, bigH, 35000, big.length, big.subarray(35000))).type).toBe("ACK");
     expect(objects.size).toBe(1);
+
+    // FETCH on R2-offloaded blob uses byte-range get rather than reading the entire object.
+    ranges.length = 0;
+    await afterWake.webSocketMessage(ws, JSON.stringify({ type: "FETCH", hash: bigH, offset: 40000, len: 1234 }));
+    const fetched = ws.lastJson() as { type: string; offset: number; len: number; total_len: number; data: string };
+    expect(fetched.type).toBe("FETCH_RESP");
+    expect(fetched.offset).toBe(40000);
+    expect(fetched.len).toBe(1234);
+    expect(fetched.total_len).toBe(big.length);
+    expect(fetched.data).toBe(bytesToBase64(big.subarray(40000, 41234)));
+    expect(ranges).toEqual([{ key: `${ROUTE_HEX}/blobs/${bigH}`, offset: 40000, length: 1234 }]);
 
     // BlindRouteDO max connections (16) sends binary THROTTLE + Close 4029 without attachment
     for (let i = sockets.length; i < 16; i += 1) await openBlind(afterWake, sockets);
@@ -961,5 +986,65 @@ describe("SendDO zero-knowledge burn-after-read", () => {
     expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
     expect(new Uint8Array(await ok.arrayBuffer())).toEqual(wasmBytes);
     expect(requested).toEqual(["/deadbolt.wasm"]);
+  });
+
+  test("worker enforces per-IP /send create rate limit across distinct send IDs without draining other IPs", async () => {
+    resetSendRateLimiters();
+    const ns = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 201 }) }),
+    };
+    const env = { RELAY_DO: ns, BLIND_DO: ns, SEND_DO: ns };
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 30; i += 1) {
+      const id = i.toString(16).padStart(32, "a");
+      const res = await worker.fetch(new Request("https://relay.example/send", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "203.0.113.10" },
+        body: JSON.stringify({ id, max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+      }), env, {});
+      expect(res.status).toBe(201);
+    }
+    const blocked = await worker.fetch(new Request("https://relay.example/send", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+      body: JSON.stringify({ id: "b".repeat(32), max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+    }), env, {});
+    expect(blocked.status).toBe(429);
+    const otherIp = await worker.fetch(new Request("https://relay.example/send", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "203.0.113.11" },
+      body: JSON.stringify({ id: "c".repeat(32), max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" }),
+    }), env, {});
+    expect(otherIp.status).toBe(201);
+    resetSendRateLimiters();
+  });
+
+  test("readBoundedBody aborts oversized streaming body without Content-Length and SendDO alarm purges expired rows", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(65536);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(chunk);
+        if (pulled > 100) controller.close();
+      },
+    });
+    const out = await readBoundedBody(new Request("https://relay.example/send", { method: "POST", body: stream }));
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.res.status).toBe(413);
+    expect(pulled).toBeLessThan(Math.ceil(MAX_SEND_BODY_BYTES / 65536) + 3);
+
+    let nowMs = 1_750_000_000_000;
+    let scheduledAlarm: number | null = null;
+    const { state } = makeBlindState();
+    state.storage.setAlarm = async (t: number) => { scheduledAlarm = t; };
+    const send = new SendDO(state, {}, () => nowMs);
+    const res = await postCreate(send, { id: SEND_ID, max_views: 5, expires_at: Math.floor(nowMs / 1000) + 10, blob_b64: "AA==" });
+    expect(res.status).toBe(201);
+    expect(scheduledAlarm).toBe((Math.floor(nowMs / 1000) + 11) * 1000);
+    nowMs += 20_000;
+    await send.alarm();
+    expect((await postOpen(send, SEND_ID)).status).toBe(404);
   });
 });

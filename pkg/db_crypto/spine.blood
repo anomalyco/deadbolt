@@ -1,6 +1,6 @@
 /// Locked Wave 2a spine for `db_crypto`: shared types, constants, and live wrappers
 /// over `std.crypto` and `tls`. See `INTERFACE.md` for exact behavioral contracts.
-namespace db_crypto;
+namespace db_crypto
 
 pub const SHA256_LEN: u64 = 32
 pub const SHA512_LEN: u64 = 64
@@ -54,14 +54,14 @@ pub enum CryptoError {
 
 @derive(Copy, Eq, Show)
 pub struct Argon2Params {
-    mem_kib: u32,
-    time_cost: u32,
-    lanes: u32,
+    pub mem_kib: u32,
+    pub time_cost: u32,
+    pub lanes: u32,
 }
 
 @derive(Copy)
 pub struct Digest32 {
-    bytes: [u8; 32],
+    pub bytes: [u8; 32],
 }
 
 impl std.Eq for Digest32 {
@@ -91,16 +91,12 @@ pub fn sha512(data: [u8]) -> [u8; 64] {
 
 /// Computes RFC 2104 HMAC-SHA-256 of `data` under `key`.
 pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
-    let out: [u8; 32] = [0; 32]
-    tls.hmac_into(tls.HashAlg.Sha256, key, data, mut out)
-    out
+    std.crypto.hmac_sha256(key, data)
 }
 
 /// Computes RFC 5869 §2.2 HKDF-Extract with SHA-256.
 pub fn hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] {
-    let prk: [u8; 32] = [0; 32]
-    tls.hkdf_extract(tls.HashAlg.Sha256, salt, ikm, mut prk)
-    prk
+    std.crypto.hkdf_sha256_extract(salt, ikm)
 }
 
 /// Computes RFC 5869 §2.3 HKDF-Expand with SHA-256.
@@ -115,7 +111,9 @@ pub fn hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fa
     let out = std.bytes.Bytes.zeroed(out_len)
     {
         let dst: [u8] = out.slice_mut(0, out_len)
-        tls.hkdf_expand(tls.HashAlg.Sha256, prk[0..32], info, mut dst)
+        try { std.crypto.hkdf_sha256_expand_into(prk[0..32], info, mut dst)? } catch {
+            std.crypto.HkdfError.OutputTooLong => fail .OutputTooLong
+        }
     }
     out.into_vec()
 }
@@ -163,10 +161,7 @@ pub fn chacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: 
     try {
         std.crypto.chacha20_poly1305_seal(key, nonce, aad, plain, mut out)?
     } catch {
-        std.crypto.AeadError.BadTag
-        | std.crypto.AeadError.InvalidKeyLength
-        | std.crypto.AeadError.InvalidNonceLength
-        | std.crypto.AeadError.InputTooLong => {
+        std.crypto.AeadSealError.InputTooLong => {
             out.zeroize()
             sp_aead_ok(false)
         }
@@ -182,10 +177,8 @@ pub fn chacha20_poly1305_open(key: [u8; 32], nonce: [u8; 12], aad: [u8], sealed:
     try {
         std.crypto.chacha20_poly1305_open(key, nonce, aad, sealed, mut out)?
     } catch {
-        std.crypto.AeadError.BadTag
-        | std.crypto.AeadError.InvalidKeyLength
-        | std.crypto.AeadError.InvalidNonceLength
-        | std.crypto.AeadError.InputTooLong => {
+        std.crypto.AeadOpenError.BadTag
+        | std.crypto.AeadOpenError.InputTooLong => {
             out.zeroize()
             fail .BadTag
         }

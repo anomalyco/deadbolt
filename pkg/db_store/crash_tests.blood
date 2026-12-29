@@ -1,7 +1,7 @@
 /// Power-loss crash consistency and fault-injection tests for `db_store` (prefix `crt_`).
 /// Exercises `std.sim.SimDisk`, `std.sys.SimFs`, and `std.sim.sim_fs_cut_sweep` across every
 /// mutating filesystem boundary plus `EIO` / `ENOSPC` fault injection.
-namespace db_store;
+namespace db_store
 
 priv const CRT_SEED: [u8; 32] = [0x5au8; 32]
 priv const CRT_ROOT: str = "/crt"
@@ -213,7 +213,7 @@ priv struct crt_FaultCfg {
     ops: u64,
 }
 
-priv service crt_FaultCtl {
+priv shareable service crt_FaultCtl {
     fn clear();
     fn arm_path(kind: u8, path: str);
     fn arm_partial(errno: i32);

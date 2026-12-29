@@ -1,7 +1,7 @@
 /// RFC 9180 HPKE Base: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305
 /// (Wave 1b hole `hpke`, prefix `hpke_`).
 /// Internal dev/CI suite (`kem_id = 0x00` in `docs/ARCHITECTURE.md` D1); see `INTERFACE.md` §2.11.
-namespace db_crypto;
+namespace db_crypto
 
 pub const HPKE_KEM_X25519_SHA256: u16 = 0x0020
 pub const HPKE_KDF_HKDF_SHA256: u16 = 0x0001
@@ -18,14 +18,14 @@ pub const HPKE_TAG_LEN: u64 = 16
 /// DHKEM(X25519, HKDF-SHA256) keypair. Callers must wipe `sk` via `wipe_bytes` once finished.
 @derive(Copy)
 pub struct HpkeKeypair {
-    sk: [u8; 32],
-    pk: [u8; 32],
+    pub sk: [u8; 32],
+    pub pk: [u8; 32],
 }
 
 /// Output of single-shot HPKE Base encryption: encapsulated ephemeral key and AEAD ciphertext+tag.
 pub struct HpkeSealed {
-    enc: [u8; 32],
-    ct: Vec<u8>,
+    pub enc: [u8; 32],
+    pub ct: Vec<u8>,
 }
 
 priv struct hpke_BaseContext {
@@ -69,7 +69,7 @@ priv fn hpke_labeled_expand(
 
 /// Wipes an owned byte vector's backing bytes.
 priv fn hpke_wipe_vec(move v: Vec<u8>) {
-    let bytes = v.into_bytes()
+    let bytes = std.bytes.Bytes.from_vec(move v)
     bytes.zeroize()
 }
 

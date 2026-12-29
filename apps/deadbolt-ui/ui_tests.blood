@@ -1,12 +1,12 @@
 /// Headless CPU UI verification tests for `deadbolt_ui` (prefix `duit_`).
-/// Uses `ui.WindowShell.headless(.Dark)` + `ui.slab.OutlineText {}` — never opens a window.
-namespace deadbolt_ui;
+/// Uses `ui.Window.headless(.Dark)` + `ui.OutlineText {}` — never opens a window.
+namespace deadbolt_ui
 
 priv const DUIT_W: f32 = 1080.0
 priv const DUIT_H: f32 = 720.0
 
-priv fn duit_step_and_audit(mut w: ui.slab.Window<Msg>, app: AppState, mut sh: ui.WindowShell) -> u64 {
-    let _ = w.step(app, mut sh, ui.slab.OutlineText {})
+priv fn duit_step_and_audit(mut w: ui.Scene<Msg>, app: AppState, mut sh: ui.Window) -> u64 {
+    let _ = w.step(app, mut sh, ui.OutlineText {})
     let warns: Vec<ui.AuditWarning> = []
     let cfg = ui.AuditConfig { viewport: ui.Rect.new(0.0, 0.0, DUIT_W, DUIT_H) }
     ui.audit_frame_panes(sh.core.fb, [], [], [], [], [], [], [], [], [], [], cfg, mut warns)
@@ -23,11 +23,11 @@ priv fn duit_commit_change(text: str) -> ui.FieldChange {
     }
 }
 
-priv fn duit_setup() -> (ui.slab.Window<Msg>, AppState, ui.WindowShell) {
-    let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+priv fn duit_setup() -> (ui.Scene<Msg>, AppState, ui.Window) {
+    let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
     w.prefer(.Instant)
     let app = dui_demo_state()
-    let sh = ui.WindowShell.headless(.Dark)
+    let sh = ui.Window.headless(.Dark)
     (move w, move app, move sh)
 }
 
@@ -47,7 +47,7 @@ test "duit_lock_screen_renders_and_audits_clean" {
     assert sh.core.fb.quads.len() > 0u64
 
     // Empty password keeps vault locked and shows error banner.
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    ui.dispatch(mut w, mut app, Msg.Unlock)
     assert app.locked
     assert app.unlock_error.len() > 0u64
     let warns_err = duit_step_and_audit(mut w, app, mut sh)
@@ -58,74 +58,74 @@ test "duit_unlock_and_all_six_sections_audit_clean" {
     let (w, app, sh) = duit_setup()
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
-    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("correct-horse-battery") })
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    ui.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("correct-horse-battery") })
+    ui.dispatch(mut w, mut app, Msg.Unlock)
     assert !app.locked
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
-    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Devices })
+    ui.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Devices })
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
-    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Activity })
+    ui.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Activity })
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
-    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Health })
+    ui.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Health })
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Trash })
+    ui.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Trash })
     assert app.section == .Trash && duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Settings })
-    ui.slab.dispatch(mut w, mut app, Msg.ToggleBlindNode)
-    ui.slab.dispatch(mut w, mut app, Msg.ToggleLanDiscovery)
+    ui.dispatch(mut w, mut app, Msg.SelectSection { section: Section.Settings })
+    ui.dispatch(mut w, mut app, Msg.ToggleBlindNode)
+    ui.dispatch(mut w, mut app, Msg.ToggleLanDiscovery)
     assert app.settings.blind_node_enabled
     assert !app.settings.lan_discovery
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
     // Exercise switching in a registry with a second vault.
     app.vaults.push(VaultSummary { name: "work", path: "demo://work", in_registry: false })
-    ui.slab.dispatch(mut w, mut app, Msg.ToggleVaultMenu)
+    ui.dispatch(mut w, mut app, Msg.ToggleVaultMenu)
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.PickVault { idx: 1u64 })
+    ui.dispatch(mut w, mut app, Msg.PickVault { idx: 1u64 })
     assert app.active_vault == 1u64
     assert !app.vault_menu_open
 }
 
 test "duit_modals_add_device_new_item_and_approval" {
     let (w, app, sh) = duit_setup()
-    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("secret-pw") })
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    ui.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("secret-pw") })
+    ui.dispatch(mut w, mut app, Msg.Unlock)
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
     // AddDevice modal: QR -> 5-word code -> regenerate.
-    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.AddDevice })
+    ui.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.AddDevice })
     let old_code: str = app.pair_code_display.clone()
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.SetPairMode { code: true })
+    ui.dispatch(mut w, mut app, Msg.SetPairMode { code: true })
     assert app.pair_tab_code
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.GeneratePairCode)
+    ui.dispatch(mut w, mut app, Msg.GeneratePairCode)
     assert app.pair_code_display != old_code
-    ui.slab.dispatch(mut w, mut app, Msg.CloseModal)
+    ui.dispatch(mut w, mut app, Msg.CloseModal)
     assert app.modal == Modal.None
 
     // NewItem modal: save new login.
     let before_items: u64 = app.items.len()
-    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.NewItem })
+    ui.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.NewItem })
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.NewTitleChanged { change: duit_commit_change("Linear") })
-    ui.slab.dispatch(mut w, mut app, Msg.NewUserChanged { change: duit_commit_change("alex@acme.example") })
-    ui.slab.dispatch(mut w, mut app, Msg.NewPassChanged { change: duit_commit_change("lin-pass-99") })
-    ui.slab.dispatch(mut w, mut app, Msg.NewUrlChanged { change: duit_commit_change("https://linear.app") })
-    ui.slab.dispatch(mut w, mut app, Msg.SaveNewItem)
+    ui.dispatch(mut w, mut app, Msg.NewTitleChanged { change: duit_commit_change("Linear") })
+    ui.dispatch(mut w, mut app, Msg.NewUserChanged { change: duit_commit_change("alex@acme.example") })
+    ui.dispatch(mut w, mut app, Msg.NewPassChanged { change: duit_commit_change("lin-pass-99") })
+    ui.dispatch(mut w, mut app, Msg.NewUrlChanged { change: duit_commit_change("https://linear.app") })
+    ui.dispatch(mut w, mut app, Msg.SaveNewItem)
     assert app.modal == Modal.None
     assert app.items.len() == before_items + 1u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
     // Approval modal: pick match #1, approve -> activity appended & modal closed.
     let before_act: u64 = app.activity.len()
-    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.Approval })
+    ui.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.Approval })
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.PickApprovalMatch { idx: 1u64 })
-    ui.slab.dispatch(mut w, mut app, Msg.ApproveRequest)
+    ui.dispatch(mut w, mut app, Msg.PickApprovalMatch { idx: 1u64 })
+    ui.dispatch(mut w, mut app, Msg.ApproveRequest)
     assert app.modal == Modal.None
     assert app.approval is .None
     assert app.activity.len() == before_act + 1u64
@@ -135,23 +135,23 @@ test "duit_modals_add_device_new_item_and_approval" {
 
 test "duit_search_select_reveal_revoke_delete_and_lock" {
     let (w, app, sh) = duit_setup()
-    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    ui.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
+    ui.dispatch(mut w, mut app, Msg.Unlock)
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
     // Filter search to GitHub (item index 1).
-    ui.slab.dispatch(mut w, mut app, Msg.SearchChanged { change: duit_commit_change("github") })
+    ui.dispatch(mut w, mut app, Msg.SearchChanged { change: duit_commit_change("github") })
     assert app.selected_item == 1u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
     // Select item explicitly and clear search.
-    ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: 2u64 })
+    ui.dispatch(mut w, mut app, Msg.SelectItem { idx: 2u64 })
     assert app.selected_item == 2u64
-    ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: 1u64 })
+    ui.dispatch(mut w, mut app, Msg.SelectItem { idx: 1u64 })
     assert app.selected_item == 1u64
 
     // Toggle secret field reveal (password at index 1).
-    ui.slab.dispatch(mut w, mut app, Msg.ToggleFieldReveal { idx: 1u64 })
+    ui.dispatch(mut w, mut app, Msg.ToggleFieldReveal { idx: 1u64 })
     if app.detail is .Some(d) {
         assert d.fields[1u64].revealed
     } else {
@@ -160,20 +160,20 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
     // Revoke non-current active device (index 1); current device (index 0) stays active.
-    ui.slab.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 0u64 })
+    ui.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 0u64 })
     assert app.devices[0u64].active
-    ui.slab.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 1u64 })
+    ui.dispatch(mut w, mut app, Msg.RevokeDevice { idx: 1u64 })
     assert app.devices[1u64].active && app.revoke_idx == .Some(1)
-    ui.slab.dispatch(mut w, mut app, Msg.ConfirmRevoke { idx: 1u64 })
+    ui.dispatch(mut w, mut app, Msg.ConfirmRevoke { idx: 1u64 })
     assert !app.devices[1u64].active
 
     // Delete the last item and verify count decrements cleanly.
     let count_before_del: u64 = app.items.len()
-    ui.slab.dispatch(mut w, mut app, Msg.SelectItem { idx: count_before_del - 1u64 })
-    ui.slab.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
+    ui.dispatch(mut w, mut app, Msg.SelectItem { idx: count_before_del - 1u64 })
+    ui.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
     assert app.items.len() == count_before_del
-    ui.slab.dispatch(mut w, mut app, Msg.AskDelete)
-    ui.slab.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
+    ui.dispatch(mut w, mut app, Msg.AskDelete)
+    ui.dispatch(mut w, mut app, Msg.DeleteSelectedItem)
     assert app.items.len() == count_before_del - 1u64
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
@@ -181,7 +181,7 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     assert app.is_demo
     assert !app.load_failed
     assert app.pair_uri_display.len() > 0u64 && app.pair_code_display.len() > 0u64 && app.pair_sas_display.len() > 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.Lock)
+    ui.dispatch(mut w, mut app, Msg.Lock)
     assert app.locked
     assert app.pair_uri_display == "" && app.pair_code_display == "" && app.pair_sas_display == ""
     assert app.pw_field.value.len() == 0u64
@@ -193,8 +193,8 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
 
     // Re-unlocking demo reloads sample items cleanly with zero audit warnings.
-    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    ui.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("master-123") })
+    ui.dispatch(mut w, mut app, Msg.Unlock)
     assert !app.locked
     assert app.items.len() > 0u64
     assert app.detail is .Some(_)
@@ -204,46 +204,46 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
 
 test "duit_tape_warm_frame_stability" {
     let (w, app, sh) = duit_setup()
-    let tape = ui.slab.Tape {
+    let tape = ui.Tape {
         steps: [
-            ui.slab.Input.Tick { now_ns: 0u64 },
-            ui.slab.Input.Tick { now_ns: 16_000_000u64 },
-            ui.slab.Input.Tick { now_ns: 32_000_000u64 },
-            ui.slab.Input.Tick { now_ns: 48_000_000u64 },
+            ui.Input.Tick { now_ns: 0u64 },
+            ui.Input.Tick { now_ns: 16_000_000u64 },
+            ui.Input.Tick { now_ns: 32_000_000u64 },
+            ui.Input.Tick { now_ns: 48_000_000u64 },
         ],
     }
-    let run = tape.run(mut w, mut app, mut sh, ui.slab.OutlineText {})
+    let run = tape.run(mut w, mut app, mut sh, ui.OutlineText {})
     assert run.allocs_from(1u64) == 0u64
-    assert run.kinds[1u64] is ui.slab.FrameKind.Idle
-    assert run.kinds[3u64] is ui.slab.FrameKind.Idle
+    assert run.kinds[1u64] is ui.engine.FrameKind.Idle
+    assert run.kinds[3u64] is ui.engine.FrameKind.Idle
 
     // Unlocked steady state also stabilizes with zero warm allocations.
-    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("pw") })
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
-    let tape2 = ui.slab.Tape {
+    ui.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("pw") })
+    ui.dispatch(mut w, mut app, Msg.Unlock)
+    let tape2 = ui.Tape {
         steps: [
-            ui.slab.Input.Tick { now_ns: 64_000_000u64 },
-            ui.slab.Input.Tick { now_ns: 80_000_000u64 },
-            ui.slab.Input.Tick { now_ns: 96_000_000u64 },
+            ui.Input.Tick { now_ns: 64_000_000u64 },
+            ui.Input.Tick { now_ns: 80_000_000u64 },
+            ui.Input.Tick { now_ns: 96_000_000u64 },
         ],
     }
-    let run2 = tape2.run(mut w, mut app, mut sh, ui.slab.OutlineText {})
+    let run2 = tape2.run(mut w, mut app, mut sh, ui.OutlineText {})
     assert run2.allocs_from(1u64) == 0u64
 }
 
 test "duit_deny_approval_and_quit_flag" {
     let (w, app, sh) = duit_setup()
-    ui.slab.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("pw") })
-    ui.slab.dispatch(mut w, mut app, Msg.Unlock)
+    ui.dispatch(mut w, mut app, Msg.PwChanged { change: duit_commit_change("pw") })
+    ui.dispatch(mut w, mut app, Msg.Unlock)
     let before_act: u64 = app.activity.len()
-    ui.slab.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.Approval })
-    ui.slab.dispatch(mut w, mut app, Msg.DenyRequest)
+    ui.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.Approval })
+    ui.dispatch(mut w, mut app, Msg.DenyRequest)
     assert app.modal == Modal.None
     assert app.approval is .None
     assert app.activity.len() == before_act + 1u64
     assert !app.activity[0u64].allowed
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.slab.dispatch(mut w, mut app, Msg.Quit)
+    ui.dispatch(mut w, mut app, Msg.Quit)
     assert app.quit_requested
     assert w.quit
 }
@@ -295,25 +295,25 @@ priv fn duit_field_value(output: str, key: str) -> str {
 }
 
 priv fn duit_dispatch(
-    mut w: ui.slab.Window<Msg>,
+    mut w: ui.Scene<Msg>,
     mut app: AppState,
     msg: Msg,
 ) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    ui.slab.dispatch(mut w, mut app, msg)
+    ui.dispatch(mut w, mut app, msg)
     if dui_drain_pending(mut app) { w.invalidate() }
 }
 
 priv fn duit_init_fast_vault(
     dir: str,
     pw: str,
-) -> str needs { std.sys.Env, std.r#test.MemEnvTape, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.r#test.MemStdioTape } fails { deadbolt.CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemStdioTape.clear_stdout()
+) -> str needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { deadbolt.CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Stdio.CaptureControl.clear_stdout()
     deadbolt.vo_init(dir, deadbolt.hx_str_to_vec(pw))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let sk: str = duit_field_value(out, "secret_key")
     assert sk.len() == 64u64
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stdout()
     sk
 }
 
@@ -335,11 +335,11 @@ test "duit_load_missing_vault_fails_closed_locked" {
         assert st.locked
         assert st.devices.len() == 0u64
         assert st.unlock_error.len() > 0u64
-        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
-        let sh = ui.WindowShell.headless(.Dark)
-        ui.slab.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("non-empty-password") })
-        ui.slab.dispatch(mut w, mut st, Msg.Unlock)
+        let sh = ui.Window.headless(.Dark)
+        ui.dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("non-empty-password") })
+        ui.dispatch(mut w, mut st, Msg.Unlock)
         assert st.locked
         assert st.pw_field.value.len() == 0u64
         assert st.sk_field.value.len() == 0u64
@@ -351,17 +351,16 @@ test "duit_load_missing_vault_fails_closed_locked" {
 test "duit_startup_no_vault_shows_hint" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Env.Test,
     } {
         let st = dui_startup_state(.None, false)
         assert !st.is_demo
         assert st.locked
         assert st.load_failed
         assert st.unlock_error == DUI_NO_VAULT_HINT
-        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
-        let sh = ui.WindowShell.headless(.Dark)
+        let sh = ui.Window.headless(.Dark)
         assert duit_step_and_audit(mut w, st, mut sh) == 0u64
     }
 }
@@ -369,12 +368,9 @@ test "duit_startup_no_vault_shows_hint" {
 test "duit_real_vault_unlock_verifies_bootstrap" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
         let sk_hex = duit_init_fast_vault("/real-vault", "vault-pass-99")?
@@ -384,9 +380,9 @@ test "duit_real_vault_unlock_verifies_bootstrap" {
         assert !st.load_failed
         assert st.locked
         assert st.devices.len() >= 1u64
-        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
-        let sh = ui.WindowShell.headless(.Dark)
+        let sh = ui.Window.headless(.Dark)
 
         // Wrong password stays locked and wipes inputs.
         duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
@@ -444,12 +440,10 @@ test "duit_real_vault_on_disk_round_trip" {
     let clean_base: str = dui_trim_slash(tmp_base)
     provide {
         std.sys.SystemFs,
-        std.sys.SystemRandom,
-        std.sys.SystemClock,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
     } {
         let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
         let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
@@ -459,9 +453,9 @@ test "duit_real_vault_on_disk_round_trip" {
         let sk_hex = duit_init_fast_vault(vdir, "disk-pass-42")?
         let st = dui_load_state_from_vault(vdir)
         assert !st.is_demo && !st.load_failed && st.locked
-        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
-        let sh = ui.WindowShell.headless(.Dark)
+        let sh = ui.Window.headless(.Dark)
         assert duit_step_and_audit(mut w, st, mut sh) == 0u64
 
         // Wrong password stays locked.
@@ -498,9 +492,9 @@ test "duit_real_vault_on_disk_round_trip" {
 
         // Unlock a fresh AppState and verify persistence + masked secret.
         let st2 = dui_load_state_from_vault(vdir)
-        let w2 = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w2 = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w2.prefer(.Instant)
-        let sh2 = ui.WindowShell.headless(.Dark)
+        let sh2 = ui.Window.headless(.Dark)
         duit_dispatch(mut w2, mut st2, Msg.PwChanged { change: duit_commit_change("disk-pass-42") })
         duit_dispatch(mut w2, mut st2, Msg.SkChanged { change: duit_commit_change(sk_hex) })
         duit_dispatch(mut w2, mut st2, Msg.Unlock)
@@ -564,15 +558,12 @@ test "duit_parse_args_and_registry_pick_vault" {
 
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
         std.sys.Random = duit_DetRandom,
     } {
-        std.r#test.MemEnvTape.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
+        std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/reg/vaults.dbv")
         let sk1 = duit_init_fast_vault("/va", "pw-a")?
         let _ = duit_init_fast_vault("/vb", "pw-b")?
         deadbolt.vr_add("/reg/vaults.dbv", "alpha", "/va")?
@@ -583,7 +574,7 @@ test "duit_parse_args_and_registry_pick_vault" {
         assert !st.is_demo && st.vaults.len() == 2u64
         assert st.active_vault == 0u64 && st.vault_dir_opt is .Some("/va")
 
-        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
         duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("pw-a") })
         duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk1) })
@@ -606,12 +597,10 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
     let clean_base: str = dui_trim_slash(tmp_base)
     provide {
         std.sys.SystemFs,
-        std.sys.SystemRandom,
-        std.sys.SystemClock,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
     } {
         let tag_bytes: Vec<u8> = std.sys.Random.bytes(8u64)?
         let tag_hex: str = deadbolt.hx_encode(tag_bytes.view_of())
@@ -621,9 +610,9 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
         let sk_hex = duit_init_fast_vault(vdir, "stale-pass-7")?
         let st = dui_load_state_from_vault(vdir)
         assert st.pair_uri_display.len() == 0u64 && st.pair_code_display.len() == 0u64
-        let w = ui.slab.Window.open<Msg>(2048u64, DUIT_W, DUIT_H)
+        let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
-        let sh = ui.WindowShell.headless(.Dark)
+        let sh = ui.Window.headless(.Dark)
         duit_dispatch(mut w, mut st, Msg.PwChanged { change: duit_commit_change("stale-pass-7") })
         duit_dispatch(mut w, mut st, Msg.SkChanged { change: duit_commit_change(sk_hex) })
         duit_dispatch(mut w, mut st, Msg.Unlock)

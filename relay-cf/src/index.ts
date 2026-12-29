@@ -3,8 +3,48 @@
 
 import { SEND_ID_RE, SEND_ITEM_RE, SEND_OPEN_RE, readBoundedBody } from "./send_do";
 import { SEND_VIEW_HEADERS, SEND_VIEW_RE, renderSendViewerHtml } from "./send_viewer";
-import type { WorkerEnv } from "./shared";
+import type { TokenBucket, WorkerEnv } from "./shared";
 import { ROUTE_ID_RE } from "./shared";
+
+const SEND_RL_MAX_IPS = 4096;
+const sendCreateIp = new Map<string, TokenBucket>();
+const sendMutateIp = new Map<string, TokenBucket>();
+const sendCreateGlobal: TokenBucket = { tokens: 300, lastMs: 0 };
+const sendMutateGlobal: TokenBucket = { tokens: 1200, lastMs: 0 };
+
+function refillBucket(b: TokenBucket, nowMs: number, burst: number): void {
+  const dt = Math.max(0, nowMs - b.lastMs) / 1000;
+  b.tokens = Math.min(burst, b.tokens + dt * (burst / 60));
+  b.lastMs = nowMs;
+}
+
+function allowSendBucket(map: Map<string, TokenBucket>, global: TokenBucket, ip: string, ipBurst: number, gBurst: number, nowMs: number): boolean {
+  if (global.lastMs === 0) { global.tokens = gBurst; global.lastMs = nowMs; }
+  refillBucket(global, nowMs, gBurst);
+  let b = map.get(ip);
+  if (!b) {
+    if (map.size >= SEND_RL_MAX_IPS) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+    b = { tokens: ipBurst, lastMs: nowMs };
+    map.set(ip, b);
+  } else {
+    refillBucket(b, nowMs, ipBurst);
+  }
+  // Check both before consuming so one abusive IP cannot drain the global bucket.
+  if (b.tokens < 1 || global.tokens < 1) return false;
+  b.tokens -= 1;
+  global.tokens -= 1;
+  return true;
+}
+
+export function resetSendRateLimiters(): void {
+  sendCreateIp.clear();
+  sendMutateIp.clear();
+  sendCreateGlobal.tokens = 300; sendCreateGlobal.lastMs = 0;
+  sendMutateGlobal.tokens = 1200; sendMutateGlobal.lastMs = 0;
+}
 
 export { RelayRoomDO } from "./relay_do";
 export { BlindRouteDO } from "./blind_do";
@@ -16,8 +56,15 @@ const SHARED_WS_ROOM = "ws";
 
 async function routeSend(request: Request, url: URL, env: WorkerEnv): Promise<Response> {
   if (!env.SEND_DO) return new Response("durable object binding missing", { status: 500 });
+  const ip = (request.headers.get("cf-connecting-ip") ?? "unknown").slice(0, 64);
+  const nowMs = Date.now();
   if (url.pathname === "/send") {
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+    if (!allowSendBucket(sendCreateIp, sendCreateGlobal, ip, 30, 300, nowMs)) {
+      return new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
     const bodyRead = await readBoundedBody(request);
     if (!bodyRead.ok) return bodyRead.res;
     let id: unknown;
@@ -37,11 +84,21 @@ async function routeSend(request: Request, url: URL, env: WorkerEnv): Promise<Re
   const openMatch = SEND_OPEN_RE.exec(url.pathname);
   if (openMatch) {
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+    if (!allowSendBucket(sendMutateIp, sendMutateGlobal, ip, 120, 1200, nowMs)) {
+      return new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
     return env.SEND_DO.get(env.SEND_DO.idFromName(openMatch[1]!)).fetch(request);
   }
   const itemMatch = SEND_ITEM_RE.exec(url.pathname);
   if (itemMatch) {
     if (request.method !== "DELETE") return new Response("method not allowed", { status: 405 });
+    if (!allowSendBucket(sendMutateIp, sendMutateGlobal, ip, 120, 1200, nowMs)) {
+      return new Response(JSON.stringify({ error: "rate limit exceeded" }), {
+        status: 429, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
     return env.SEND_DO.get(env.SEND_DO.idFromName(itemMatch[1]!)).fetch(request);
   }
   return new Response("not found", { status: 404 });

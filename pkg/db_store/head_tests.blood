@@ -1,6 +1,6 @@
 /// Tests for `LocalHead` canonical bytes, signing, verification, encoding, decoding,
 /// epoch binding, and monotonic sequence checks (prefix `hd_`).
-namespace db_store;
+namespace db_store
 
 priv fn hd_t_fill32(seed: u8) -> [u8; 32] {
     let out: [u8; 32] = [0u8; 32]
@@ -66,7 +66,7 @@ priv fn hd_t_head(tips: Vec<db_vault.BlobHash>) -> LocalHead {
 }
 
 priv fn hd_t_sign_err(head: LocalHead, seed: [u8; 32], want: StoreError) -> bool {
-    let mut h = head.clone()
+    let h = head.clone()
     try {
         head_sign(mut h, seed)?
         false
@@ -140,7 +140,7 @@ test "hd_canonical_bytes_layout_and_sig_exclusion" {
     assert canonical[201u64] == 0u8 && canonical[205u64] == 0u8
     assert db_crypto.ct_eq(canonical.view_of()[209..241], h.signer.bytes)
 
-    let mut h2 = hd_t_head([hd_t_tip(0x10), hd_t_tip(0x20)])
+    let h2 = hd_t_head([hd_t_tip(0x10), hd_t_tip(0x20)])
     h2.sig[0] = 0xaa
     h2.sig[63] = 0xbb
     let canonical2 = head_canonical_bytes(h2)?
@@ -160,33 +160,33 @@ test "hd_sign_verify_roundtrip_and_rejections" {
 
     assert hd_t_verify_err(head, other_pk, StoreError.BadSignature)
 
-    let mut tampered = head.clone()
+    let tampered = head.clone()
     tampered.seq = 8u64
     assert hd_t_verify_err(tampered, pk, StoreError.BadSignature)
 
-    let mut tampered_pd = head.clone()
+    let tampered_pd = head.clone()
     tampered_pd.pack_digest[0] = tampered_pd.pack_digest[0] ^ 0x01u8
     assert hd_t_verify_err(tampered_pd, pk, StoreError.BadSignature)
 
-    let mut tampered_tip = head.clone()
+    let tampered_tip = head.clone()
     tampered_tip.tips[0] = hd_t_tip(0x11)
     assert hd_t_verify_err(tampered_tip, pk, StoreError.BadSignature)
 
-    let mut bad_ver2 = hd_t_head([])
+    let bad_ver2 = hd_t_head([])
     head_sign(mut bad_ver2, seed)?
     bad_ver2.version = 2u8
     assert hd_t_verify_err(bad_ver2, pk, StoreError.BadVersion)
 
-    let mut bad_ver0 = hd_t_head([])
+    let bad_ver0 = hd_t_head([])
     head_sign(mut bad_ver0, seed)?
     bad_ver0.version = 0u8
     assert hd_t_verify_err(bad_ver0, pk, StoreError.BadVersion)
 
     // head_sign rejects version 0, version 2, unsorted/duplicate tips, and > HEAD_MAX_TIPS.
-    let mut s_v0 = hd_t_head([])
+    let s_v0 = hd_t_head([])
     s_v0.version = 0u8
     assert hd_t_sign_err(s_v0, seed, StoreError.BadVersion)
-    let mut s_v2 = hd_t_head([])
+    let s_v2 = hd_t_head([])
     s_v2.version = 2u8
     assert hd_t_sign_err(s_v2, seed, StoreError.BadVersion)
     assert hd_t_sign_err(hd_t_head([hd_t_tip(0x20), hd_t_tip(0x10)]), seed, StoreError.InvalidParam)
@@ -195,15 +195,15 @@ test "hd_sign_verify_roundtrip_and_rejections" {
     assert hd_t_sign_err(hd_t_head(too_many.clone()), seed, StoreError.InvalidParam)
 
     // Mutate after signing to ensure head_verify rejects unsorted/duplicate/excess tips.
-    let mut unsorted = head.clone()
+    let unsorted = head.clone()
     unsorted.tips = [hd_t_tip(0x20), hd_t_tip(0x10)]
     assert hd_t_verify_err(unsorted, pk, StoreError.Corrupt)
 
-    let mut dup = head.clone()
+    let dup = head.clone()
     dup.tips = [hd_t_tip(0x10), hd_t_tip(0x10)]
     assert hd_t_verify_err(dup, pk, StoreError.Corrupt)
 
-    let mut excess = head.clone()
+    let excess = head.clone()
     excess.tips = too_many
     assert hd_t_verify_err(excess, pk, StoreError.Corrupt)
 }
@@ -233,26 +233,26 @@ test "hd_encode_decode_roundtrip_and_rejections" {
     head_verify(dec, pk)?
 
     // Tampering pack_digest on the wire breaks verification after decode.
-    let mut bad_pd = enc.clone()
+    let bad_pd = enc.clone()
     bad_pd[85] = bad_pd[85] ^ 0x80u8
     let dec_pd = head_decode(bad_pd.view_of())?
     assert hd_t_verify_err(dec_pd, pk, StoreError.BadSignature)
 
     // wrong magic
-    let mut bad_magic = enc.clone()
+    let bad_magic = enc.clone()
     bad_magic[0] = 0x00
     assert hd_t_decode_err(bad_magic.view_of(), StoreError.Corrupt)
 
     // bad version (0 and 2)
-    let mut bad_ver0 = enc.clone()
+    let bad_ver0 = enc.clone()
     bad_ver0[4] = 0u8
     assert hd_t_decode_err(bad_ver0.view_of(), StoreError.BadVersion)
-    let mut bad_ver = enc.clone()
+    let bad_ver = enc.clone()
     bad_ver[4] = 2u8
     assert hd_t_decode_err(bad_ver.view_of(), StoreError.BadVersion)
 
     // tips count > HEAD_MAX_TIPS
-    let mut bad_cnt = enc.clone()
+    let bad_cnt = enc.clone()
     let over: u64 = HEAD_MAX_TIPS + 1u64
     bad_cnt[133] = (over & 0xffu64).to_u8()
     bad_cnt[134] = ((over >> 8u64) & 0xffu64).to_u8()
@@ -261,7 +261,7 @@ test "hd_encode_decode_roundtrip_and_rejections" {
     assert hd_t_decode_err(bad_cnt.view_of(), StoreError.Corrupt)
 
     // trailing bytes
-    let mut trailing = enc.clone()
+    let trailing = enc.clone()
     trailing.push(0xffu8)
     assert hd_t_decode_err(trailing.view_of(), StoreError.Corrupt)
 
@@ -291,10 +291,10 @@ test "hd_encode_decode_roundtrip_and_rejections" {
     assert hd_t_decode_err(enc_dup.view_of(), StoreError.Corrupt)
 
     // encode rejects bad version and bad tips
-    let mut bad_enc_ver0 = hd_t_head([])
+    let bad_enc_ver0 = hd_t_head([])
     bad_enc_ver0.version = 0u8
     assert hd_t_encode_err(bad_enc_ver0, StoreError.BadVersion)
-    let mut bad_enc_ver = hd_t_head([])
+    let bad_enc_ver = hd_t_head([])
     bad_enc_ver.version = 2u8
     assert hd_t_encode_err(bad_enc_ver, StoreError.BadVersion)
     assert hd_t_encode_err(hd_t_head([hd_t_tip(0x20), hd_t_tip(0x10)]), StoreError.InvalidParam)
@@ -358,34 +358,34 @@ test "hd_verify_in_epoch_checks_vault_active_member_and_device_id" {
         sig: [0u8; 64],
     }
 
-    let mut head = hd_t_head([hd_t_tip(0x10)])
+    let head = hd_t_head([hd_t_tip(0x10)])
     head.signer = did_a
     head_sign(mut head, seed_a)?
     head_verify_in_epoch(head, manifest)?
 
     // Wrong vault_id
-    let mut wrong_vault = head.clone()
+    let wrong_vault = head.clone()
     wrong_vault.vault_id = hd_t_vault(0x99)
     head_sign(mut wrong_vault, seed_a)?
     assert hd_t_epoch_err(wrong_vault, manifest, StoreError.Corrupt)
 
     // Revoked (inactive) member
-    let mut rev_head = hd_t_head([])
+    let rev_head = hd_t_head([])
     rev_head.signer = did_rev
     head_sign(mut rev_head, seed_rev)?
     assert hd_t_epoch_err(rev_head, manifest, StoreError.BadSignature)
 
     // Unknown signer
     let seed_unk = hd_t_fill32(0x90)
-    let mut unk_head = hd_t_head([])
+    let unk_head = hd_t_head([])
     unk_head.signer = hd_t_device(0xaa)
     head_sign(mut unk_head, seed_unk)?
     assert hd_t_epoch_err(unk_head, manifest, StoreError.BadSignature)
 
     // Tampered manifest member DeviceId binding (ed_pk doesn't match device_id)
-    let mut bad_manifest = manifest.clone()
+    let bad_manifest = manifest.clone()
     bad_manifest.members[0].ed_pk = ed_pk_rev
-    let mut spoof = hd_t_head([])
+    let spoof = hd_t_head([])
     spoof.signer = did_a
     head_sign(mut spoof, seed_rev)?
     assert hd_t_epoch_err(spoof, bad_manifest, StoreError.Corrupt)

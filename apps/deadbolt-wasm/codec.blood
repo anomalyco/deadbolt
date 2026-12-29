@@ -1,6 +1,6 @@
 /// Error type, binary/hex codecs, wiping helpers, recovery-word parser,
 /// and strict JSON helpers for the Deadbolt WASM core (prefix `dbw_`).
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 pub const DBW_MAX_REQ_BYTES: u64 = 4_194_304u64
 pub const DBW_MAX_JSON_DEPTH: u64 = 32u64
@@ -262,42 +262,8 @@ pub fn dbw_trim(s: str) -> str {
     out
 }
 
-pub fn dbw_split_ws(s: str) -> Vec<str> {
-    let out: Vec<str> = []
-    let n: u64 = s.len()
-    let i: u64 = 0u64
-    while i < n {
-        while i < n && dbw_is_ws(s.byte(i)) { i += 1u64 }
-        let start: u64 = i
-        while i < n && !dbw_is_ws(s.byte(i)) { i += 1u64 }
-        if i > start {
-            let seg: view str = s[start..i]
-            let tok: str = ""
-            tok.push(seg)
-            out.push(tok)
-        }
-    }
-    out
-}
-
 pub fn dbw_parse_recovery_words(words_str: str) -> ([u16; 24], [bool; 24]) fails { DbwErr } {
-    let tokens: Vec<str> = dbw_split_ws(words_str)
-    if tokens.len() != 24u64 { fail .InvalidInput }
-    let cw: [u16; 24] = [0u16; 24]
-    errdefer dbw_wipe_u16(mut cw)
-    let erasures: [bool; 24] = [false; 24]
-    let i: u64 = 0u64
-    while i < 24u64 {
-        if tokens[i] == "?" {
-            erasures[i] = true
-        } else {
-            let v: u64 = dbw_parse_u64(tokens[i])?
-            if v >= 1024u64 { fail .InvalidInput }
-            cw[i] = v.to_u16()
-        }
-        i += 1u64
-    }
-    (cw, erasures)
+    try { db_vault.rec_parse_phrase(words_str)? } catch { _ => fail .InvalidInput }
 }
 
 pub fn dbw_jstr(s: str) -> str {
@@ -356,12 +322,12 @@ pub fn dbw_value_ok(v: std.json.Value) -> bool {
             }
             true
         }
-        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => true,
+        .Null | .Bool | .Number | .Str => true,
     }
 }
 
 pub fn dbw_root_obj_ok(v: std.json.Value) -> bool {
-    if !(v is .Object { .. }) { return false }
+    if !(v is .Object) { return false }
     dbw_value_ok(v)
 }
 

@@ -1,6 +1,6 @@
 /// Deterministic parser fuzzing, RS(24, 20) erasure-bound verification, and CRDT
 /// commutativity/idempotency sweeps for `db_vault` (Wave 6C, prefix `dvf_`).
-namespace db_vault;
+namespace db_vault
 
 @derive(Copy)
 priv struct DvfRng {

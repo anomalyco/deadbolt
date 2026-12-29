@@ -1,5 +1,5 @@
 /// Tests for `db_vault` spine constants, identifiers, Padmé smoke check, and Wave 2a negative controls.
-namespace db_vault;
+namespace db_vault
 
 test "vault_constants_and_ids" {
     assert VAULT_VERSION == 1u8

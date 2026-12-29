@@ -5,7 +5,7 @@
 /// authorization, stale inflight TTL cleanup, `SYNC_BLOB_OVERHEAD` + inflight byte
 /// accounting, and non-silent unpinned FIFO quota eviction (`eviction_gen`).
 /// See `INTERFACE.md` §5.4 and `docs/ARCHITECTURE.md` (D5).
-namespace db_sync;
+namespace db_sync
 
 priv const BN_MAX_CHUNKS_PER_UPLOAD: u64 = 16384u64
 
@@ -42,8 +42,8 @@ priv struct BnRoute {
 
 /// Pure in-memory blind storage node (`caps: []`). Call `bn_wipe` before discarding.
 pub struct BlindNodeState {
-    quota_bytes: u64,
-    max_routes: u64,
+    pub quota_bytes: u64,
+    pub max_routes: u64,
     priv routes: Vec<BnRoute>,
 }
 

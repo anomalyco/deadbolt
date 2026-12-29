@@ -1,23 +1,23 @@
 /// Deadbolt's 16-unit line icons and 24-unit device glyphs.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 @derive(Copy, Eq)
-enum DuiGlyph {
+priv enum DuiGlyph {
     Key, Devices, Clock, Sliders, Search, Card, Note, Plus, Trash, Star, FilledStar,
     Reveal, Hide, Copy, Rotate, Down, Next, Check, Close, Laptop, Phone, Browser,
     Health, Share, Blocked, Identity, Terminal, Server, Wifi, Bank,
     Cloudflare, GitHub, Fly, GitLab, Hetzner, Linear,
 }
 
-struct DuiDrawing {
+priv struct DuiDrawing {
     glyph: DuiGlyph, scale: f32, stroke: ui.canvas.StrokeStyle,
 }
 
-fn dui_pt(d: DuiDrawing, x: f32, y: f32) -> ui.canvas.Pt {
+priv fn dui_pt(d: DuiDrawing, x: f32, y: f32) -> ui.canvas.Pt {
     ui.canvas.Pt.new(x * d.scale, y * d.scale)
 }
 
-fn dui_path(mut c: ui.canvas.Ctx, d: DuiDrawing, coords: [f32]) {
+priv fn dui_path(mut c: ui.canvas.Ctx, d: DuiDrawing, coords: [f32]) {
     let last = dui_pt(d, coords[0], coords[1])
     for j in 1..(coords.len / 2) {
         let p = dui_pt(d, coords[2 * j], coords[2 * j + 1])
@@ -26,11 +26,11 @@ fn dui_path(mut c: ui.canvas.Ctx, d: DuiDrawing, coords: [f32]) {
     }
 }
 
-fn dui_circle(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, r: f32) {
+priv fn dui_circle(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, r: f32) {
     c.arc(dui_pt(d, x, y), r * d.scale, 0.0, 6.283185, d.stroke)
 }
 
-fn dui_rect(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, w: f32, h: f32, r: f32) {
+priv fn dui_rect(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, w: f32, h: f32, r: f32) {
     let s = d.stroke
     let b = y + h
     let z = x + w
@@ -44,7 +44,7 @@ fn dui_rect(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, w: f32, h: f32,
     c.quad_bezier(dui_pt(d, x, y + r), dui_pt(d, x, y), dui_pt(d, x + r, y), s)
 }
 
-fn dui_star(mut c: ui.canvas.Ctx, d: DuiDrawing) {
+priv fn dui_star(mut c: ui.canvas.Ctx, d: DuiDrawing) {
     let xy: [f32; 22] = [
         8.0, 2.35, 9.65, 5.69, 13.34, 6.23, 10.67, 8.83, 11.3, 12.51, 8.0, 10.77,
         4.7, 12.51, 5.33, 8.83, 2.66, 6.23, 6.35, 5.69, 8.0, 2.35,
@@ -59,7 +59,7 @@ fn dui_star(mut c: ui.canvas.Ctx, d: DuiDrawing) {
     dui_path(mut c, d, xy)
 }
 
-fn dui_paint(d: DuiDrawing, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
+priv fn dui_paint(d: DuiDrawing, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     let st = d.stroke
     match d.glyph {
         .Health => {
@@ -193,11 +193,11 @@ fn dui_paint(d: DuiDrawing, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
     c
 }
 
-fn dui_glyph(p: DuiPalette, mut v: ui.slab.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui_tokens.Ink) {
+priv fn dui_glyph(p: DuiPalette, mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui.tokens.Ink) {
     dui_symbol(mut v, key, glyph, size, dui_ink(p, ink))
 }
 
-fn dui_symbol(mut v: ui.slab.View<Msg>, key: str, glyph: DuiGlyph, size: f32, color: ui.Color) {
+priv fn dui_symbol(mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, color: ui.Color) {
     let device = glyph is .Laptop | .Phone | .Browser
     let scale = size / if device { 24.0 } else { 16.0 }
     let weight: f32 = match glyph {
@@ -210,6 +210,7 @@ fn dui_symbol(mut v: ui.slab.View<Msg>, key: str, glyph: DuiGlyph, size: f32, co
         _ => 1.2
     }
     let stroke = ui.canvas.StrokeStyle { ink: color, width: weight * scale, caps: ui.CAP_ROUND }
-    v.canvas(key, ui.slab.Size { w: size, h: size }, DuiDrawing { glyph, scale, stroke }, dui_paint)
+    let draw = DuiDrawing { glyph, scale, stroke }
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { c = dui_paint(draw, mut c) })
     v.decorative()
 }

@@ -23,6 +23,7 @@ export const TAG_THROTTLE = 0x54;
 export const TAG_CRED_REQ = 0x61;
 export const TAG_CRED_GRANT = 0x62;
 export const TAG_CRED_DENY = 0x63;
+export const TAG_CRED_ACK = 0x64;
 
 export const WS_CLOSE_THROTTLE = 4029;
 export const MIN_BACKOFF_MS = 5_000;
@@ -64,8 +65,7 @@ export interface VaultItemOverview {
 }
 
 export interface VolatileSession {
-  password: string;
-  secretKey: string;
+  unlockKeyHex: string;
   vaultId: string;
   deviceId: string;
   routeIdHex: string | null;
@@ -142,6 +142,7 @@ export interface FillMessage {
   type: "deadbolt_fill";
   username: string;
   password: string;
+  expectedOrigin?: string;
 }
 
 export interface FillResult {
@@ -194,7 +195,7 @@ export type PopupRequest =
   | { type: "relay_connect" }
   | { type: "relay_disconnect" }
   | { type: "export_blob" }
-  | { type: "import_blob"; stateBlob: string; vaultName?: string; password?: string; secretKey?: string }
+  | { type: "import_blob"; stateBlob: string; vaultName?: string; password?: string; secretKey?: string; allowRollback?: boolean }
   | { type: "reset_vault" };
 
 export interface ControllerDeps {
@@ -206,7 +207,7 @@ export interface ControllerDeps {
   setInterval?: (fn: () => void, ms: number) => IntervalHandle;
   clearInterval?: (id: IntervalHandle) => void;
   now?: () => number;
-  fillActiveTab?: (username: string, password: string) => Promise<FillResult>;
+  fillActiveTab?: (username: string, password: string, expectedOrigin?: string) => Promise<FillResult>;
   getActiveTabOrigin?: () => Promise<string | null>;
 }
 

@@ -1,17 +1,19 @@
 /// The pairing helpers use the CLI's Env and Stdio interfaces. Bind them to
 /// a short-lived in-process prompt and invitation, never the shell's environment
 /// or terminal. Only the host consumes credentials from this layer.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-struct DuiPairState {
-    registry: str = "", enclave: str = "",
+priv struct DuiPairState {
+    registry: str = "",
+    enclave: Option<str> = .None,
+    enclave_sha256: Option<str> = .None,
     password: str = "",
     key: str = "",
     invitation: str = "",
 }
 
 priv shareable service DuiPairBridge {
-    fn configure(registry: str, enclave: str);
+    fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>);
     fn begin(password: str, key: str);
     fn credential(name: str) -> Option<str>;
     fn publish(invitation: str);
@@ -22,10 +24,11 @@ priv layer DuiPairMemory: DuiPairBridge {
     let state: std.sync.Shared<std.sync.Mutex<DuiPairState>> =
         std.sync.Shared.new_mutex<DuiPairState>(DuiPairState {})
 
-    fn configure(registry: str, enclave: str) {
+    fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>) {
         std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
             st.registry = registry.clone()
             st.enclave = enclave.clone()
+            st.enclave_sha256 = enclave_sha256.clone()
         })
     }
     fn begin(password: str, key: str) {
@@ -38,7 +41,8 @@ priv layer DuiPairMemory: DuiPairBridge {
     fn credential(name: str) -> Option<str> {
         std.sync.Shared.with_mutex<DuiPairState, Option<str>>(state, |mut st: DuiPairState| {
             if name == "DEADBOLT_REGISTRY" && st.registry.len() > 0 { return .Some(st.registry.clone()) }
-            if name == "DEADBOLT_ENCLAVE" && st.enclave.len() > 0 { return .Some(st.enclave.clone()) }
+            if name == "DEADBOLT_ENCLAVE" { return st.enclave.clone() }
+            if name == "DEADBOLT_ENCLAVE_SHA256" { return st.enclave_sha256.clone() }
             if name == "DEADBOLT_PASSWORD" {
                 let value = move st.password
                 st.password = ""
@@ -68,6 +72,13 @@ priv layer DuiPairMemory: DuiPairBridge {
 
 priv layer DuiJobEnv: std.sys.Env needs { DuiPairBridge } {
     fn var(name: str) -> Option<str> { DuiPairBridge.credential(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        match DuiPairBridge.credential(name) {
+            .Some(v) => .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(v)))
+            .None => .None
+        }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
     fn arg(i: u64) -> Option<str> { let _ = i; .None }
     fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { let _ = i; .None }
     fn hostname() -> str fails { std.sys.IoError } { "Deadbolt" }
@@ -88,9 +99,9 @@ priv layer DuiPairOutput: std.sys.Stdio needs { DuiPairBridge } {
     fn is_tty(fd: i32) -> bool { let _ = fd; false }
 }
 
-fn dui_pair_host(sess: deadbolt.LaSession, relay: str, address: str, short: bool, password: str, key: str)
+priv fn dui_pair_host(sess: deadbolt.LaSession, relay: str, address: str, short: bool, password: str, key: str)
     -> str needs { DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
-        std.sys.Random, std.sys.Sleep, std.sys.Stdio }
+        std.sys.Random, std.sys.Stdio }
     fails { deadbolt.CliError } {
     DuiPairBridge.begin(password, key)
     defer DuiPairBridge.begin("", "")
@@ -102,7 +113,7 @@ fn dui_pair_host(sess: deadbolt.LaSession, relay: str, address: str, short: bool
     } else { deadbolt.la_pair_host_once(sess, relay, address, 30_000u64)? }
 }
 
-fn dui_listen(mut s: AppState) {
+priv fn dui_listen(mut s: AppState) {
     if s.modal != .AddDevice || s.locked || s.live != .None { return }
     if s.is_demo {
         s.pair_nonce += 1
@@ -123,7 +134,7 @@ fn dui_listen(mut s: AppState) {
     dui_start_job(mut s, .Listen, "Starting listener…")
 }
 
-fn dui_poll_invitation(mut s: AppState) -> bool needs { DuiPairBridge } {
+priv fn dui_poll_invitation(mut s: AppState) -> bool needs { DuiPairBridge } {
     if s.live != .Listen { return false }
     let invite = DuiPairBridge.take()
     if invite.len() == 0 { return false }
@@ -132,14 +143,14 @@ fn dui_poll_invitation(mut s: AppState) -> bool needs { DuiPairBridge } {
     true
 }
 
-fn dui_copy_pairing(mut s: AppState) {
+priv fn dui_copy_pairing(mut s: AppState) {
     if s.live != .Listen || s.modal != .AddDevice || s.form.invitation.len() == 0 { return }
     if s.form.hidden { s.form.hidden = false; return }
     let invite = s.form.invitation.clone()
     let _ = dui_queue_copy(mut s, move invite, true)
 }
 
-fn dui_host_dialog(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_host_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Listen for device", "Only share this invitation with a device you control.")
     if s.live == .Listen {
         dui_lbl(p, mut v, "progress", s.status_toast, .Fill, 18.0, 13.0, DUI_MEDIUM, .Quiet)

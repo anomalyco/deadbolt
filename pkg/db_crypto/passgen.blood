@@ -2,7 +2,7 @@
 /// Zero host capabilities, zero C FFI, zero unsafe.
 /// Uses BLAKE3 keyed-mode counter expansion with unbiased rejection sampling
 /// and wipes all keystream and scratch buffers on exit.
-namespace db_crypto;
+namespace db_crypto
 
 /// Minimum allowed generated password length in characters.
 pub const PG_MIN_LEN: u64 = 8u64
@@ -73,12 +73,12 @@ pub enum PassgenErr {
 /// Options controlling `pg_generate_password`.
 @derive(Copy, Eq, Show)
 pub struct PassgenOpts {
-    len: u64,
-    lower: bool,
-    upper: bool,
-    digits: bool,
-    symbols: bool,
-    avoid_ambiguous: bool,
+    pub len: u64,
+    pub lower: bool,
+    pub upper: bool,
+    pub digits: bool,
+    pub symbols: bool,
+    pub avoid_ambiguous: bool,
 }
 
 priv struct pg_Stream {

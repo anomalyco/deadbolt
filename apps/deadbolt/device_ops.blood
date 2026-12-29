@@ -1,7 +1,7 @@
 /// Device listing, revocation with epoch rotation, and persisted epoch handoff store
 /// (Wave 3cd hole `device_ops`, prefix `dv_`).
 /// See `INTERFACE.md` §8.5 and `docs/ARCHITECTURE.md` (D3, D5).
-namespace deadbolt;
+namespace deadbolt
 
 pub const DV_HANDOFF_FILE: str = "handoffs.dbv"
 
@@ -190,7 +190,7 @@ priv fn dv_pin_to_node(
     child_seq: u64,
     head: db_store.LocalHead,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let bind_str: str = if ((node.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
     let (fd, _) = nc_bind_udp_quiet(bind_str)?
     defer std.sys.Net.close_quiet(move fd)
@@ -269,7 +269,7 @@ pub fn dv_revoke_device(
     node_addr_opt: Option<str>,
     node_pk_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let target_bytes = hx_decode_32(target_id_hex)?
     let target_id = db_vault.DeviceId { bytes: target_bytes }
@@ -317,8 +317,8 @@ pub fn dv_revoke_device(
         } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
         dv_save_handoff_store(sh, hs)?
-        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         pin_vault_id = u.bootstrap.vault_id
         pin_genesis_eid = u.bootstrap.genesis_epoch_id
         head_for_pin = Option.Some { value: new_head }
@@ -389,27 +389,29 @@ pub fn dv_save_handoff_store(
     sh: db_store.StoreHandle,
     hs: db_sync.HandoffStore,
 ) needs { std.sys.Fs } fails { CliError } {
-    let n: u64 = hs.entries.len()
+    let n: u64 = db_sync.ho_len(hs)
     if n > db_sync.SYNC_HANDOFF_WINDOW_EPOCHS { fail .Corrupt }
     let out = std.bytes.Bytes.with_capacity(DV_HANDOFF_HEADER_LEN)
     out.push_bytes(DV_HANDOFF_MAGIC)
     out.push_byte(DV_HANDOFF_VERSION)
     out.push_byte((n & 0xffu64).to_u8())
     out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
+    let seen_from: Vec<[u8; 32]> = Vec.with_capacity(n)
     for i: u64 in 0..n {
-        let e = hs.entries[i]
-        if e.from_epoch == e.next_epoch { fail .Corrupt }
-        let slen: u64 = e.sealed_manifest.len()
+        let .Some((from_epoch, next_epoch, sealed)) = db_sync.ho_entry_at(hs, i) else { fail .Corrupt }
+        if from_epoch == next_epoch { fail .Corrupt }
+        let slen: u64 = sealed.len()
         if slen == 0u64 || slen > db_sync.SYNC_MAX_HANDOFF_MANIFEST { fail .Corrupt }
-        for j: u64 in 0..i {
-            if db_crypto.ct_eq(hs.entries[j].from_epoch.bytes, e.from_epoch.bytes) {
+        for j: u64 in 0..seen_from.len() {
+            if db_crypto.ct_eq(seen_from[j], from_epoch.bytes) {
                 fail .Corrupt
             }
         }
-        out.push_bytes(e.from_epoch.bytes)
-        out.push_bytes(e.next_epoch.bytes)
+        seen_from.push(from_epoch.bytes)
+        out.push_bytes(from_epoch.bytes)
+        out.push_bytes(next_epoch.bytes)
         hx_push_u32_le(mut out, slen.to_u32())
-        out.push_bytes(e.sealed_manifest.view_of())
+        out.push_bytes(sealed)
     }
     bt_write_file_atomic_replace(dv_handoff_path(sh.root), out.view_of())?
 }
@@ -482,8 +484,8 @@ pub fn dv_apply_handoff(
             db_store.store_put_object(sh, child_bytes.view_of())?
         } catch { err => fail hx_map_store_err(err) }
         if put_hash != child_hash { fail .Crypto }
-        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
         let boot2 = vo_read_bootstrap(sh.root)?
 
         let new_epoch_chain: Vec<db_vault.EpochManifest> = Vec.with_capacity(chain.len() + 1u64)

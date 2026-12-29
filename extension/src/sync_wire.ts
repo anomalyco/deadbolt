@@ -1,7 +1,7 @@
 /// Binary wire codecs, monotonic nonce builder, and CMT-4 frame helpers for relay sync.
 
 import { bytesToHex, hexToBytes, type WasmResponse } from "./wasm";
-import { SYNC_ID_BYTES, type SyncRecord, type WasmCore } from "./types";
+import { SYNC_ID_BYTES, TAG_CRED_ACK, type SyncRecord, type WasmCore } from "./types";
 
 export const MAX_SYNC_ROUNDS = 128;
 export const MAX_FETCH_HASHES = 256;
@@ -43,14 +43,47 @@ export function packSealed(tag: number, enc: Uint8Array, ct: Uint8Array): Uint8A
   return out;
 }
 
-export function unpackTaggedSealed(inner: Uint8Array): { reqIdHex: string; encHex: string; ctHex: string } | null {
-  if (inner.length < 19) return null;
-  const encLen = new DataView(inner.buffer, inner.byteOffset, inner.byteLength).getUint16(17, true);
-  if (inner.length < 19 + encLen) return null;
+export const GRANT_CHUNK_HDR_LEN = 23;
+export const GRANT_CHUNK_DATA_MAX = 1077;
+export const MAX_GRANT_CHUNKS = 256;
+export const MAX_GRANT_BYTES = MAX_GRANT_CHUNKS * GRANT_CHUNK_DATA_MAX;
+
+/// Encodes a CLI `NC_TAG_CRED_ACK` frame: `0x64 || req_id(16) || u16_le(idx)` (19 bytes).
+export function packGrantAck(reqIdHex: string, idx: number): Uint8Array {
+  const out = new Uint8Array(19);
+  out[0] = TAG_CRED_ACK;
+  out.set(hexToBytes(reqIdHex), 1);
+  new DataView(out.buffer).setUint16(17, idx, true);
+  return out;
+}
+
+/// Decodes a single CLI `NC_TAG_CRED_GRANT` chunk:
+/// `tag(1) || req_id(16) || idx(u16_le) || total(u16_le) || enc_len(u16_le) || data`.
+export function unpackGrantChunk(inner: Uint8Array):
+  | { ok: true; reqIdHex: string; idx: number; total: number; encLen: number; data: Uint8Array }
+  | { ok: false; reqIdHex?: string; reason: string } {
+  if (inner.length <= GRANT_CHUNK_HDR_LEN) return { ok: false, reason: "grant chunk truncated" };
+  const reqIdHex = bytesToHex(inner.subarray(1, 17));
+  const dv = new DataView(inner.buffer, inner.byteOffset, inner.byteLength);
+  const idx = dv.getUint16(17, true);
+  const total = dv.getUint16(19, true);
+  const encLen = dv.getUint16(21, true);
+  const data = inner.subarray(GRANT_CHUNK_HDR_LEN);
+  if (total === 0 || total > MAX_GRANT_CHUNKS || idx >= total || encLen === 0 || data.byteLength > GRANT_CHUNK_DATA_MAX) {
+    return { ok: false, reqIdHex, reason: "grant chunk header out of range" };
+  }
+  return { ok: true, reqIdHex, idx, total, encLen, data };
+}
+
+/// Decodes a CLI `aks_pack_sealed` frame (`NC_TAG_CRED_DENY`):
+/// `tag(1) || enc_len(u16_le) || enc || ct`.
+export function unpackSealed(inner: Uint8Array): { encHex: string; ctHex: string } | null {
+  if (inner.length < 3) return null;
+  const encLen = new DataView(inner.buffer, inner.byteOffset, inner.byteLength).getUint16(1, true);
+  if (inner.length < 3 + encLen) return null;
   return {
-    reqIdHex: bytesToHex(inner.subarray(1, 17)),
-    encHex: bytesToHex(inner.subarray(19, 19 + encLen)),
-    ctHex: bytesToHex(inner.subarray(19 + encLen)),
+    encHex: bytesToHex(inner.subarray(3, 3 + encLen)),
+    ctHex: bytesToHex(inner.subarray(3 + encLen)),
   };
 }
 

@@ -1,5 +1,5 @@
 /// Unit and vault integration tests for `ext_bridge.blood` (prefix `eb_t_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn eb_t_rec(id_b: u8, ts: u64, title: str, pw: str, tags: Vec<str>) -> EbRecord {
     EbRecord {
@@ -223,13 +223,10 @@ test "eb_t_peers_persistence_roundtrip" {
 test "eb_t_vault_export_and_apply_roundtrip" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem,
-        std.r#test.StepClock,
+        std.sys.Clock.Test,
     } {
         let sk_a: str = fo_t_setup("/eb_va")?
         let sess_a = la_unlock("/eb_va", "master-pass-10b", sk_a)?
@@ -269,12 +266,44 @@ test "eb_t_vault_export_and_apply_roundtrip" {
         assert exp_b2[0u64].title == "Mail2" && exp_b2[0u64].password == "NewPass!2"
         assert exp_b2[0u64].tags.len() == 2u64 && exp_b2[0u64].tags[0u64] == "alpha" && exp_b2[0u64].tags[1u64] == "work"
 
-        // Apply newer remote tombstone and verify deletion.
-        let tomb = eb_t_tomb(0u8, edit_ts + 10_000u64)
+        // Apply newer remote tombstone: moves to Trash (not permanent delete) and preserves restore.
+        let tomb_ts: u64 = edit_ts + 10_500u64
+        let tomb = eb_t_tomb(0u8, tomb_ts)
         tomb.id = exp[0u64].id
         let (up4, del4) = eb_apply_remote(sess_b, [tomb])?
         assert up4 == 0u64 && del4 == 1u64
         assert eb_export_vault(sess_b)?.len() == 0u64
+        assert la_list_trash(sess_b)?.len() == 1u64
+
+        // Same-second trash -> export -> restore -> re-apply tombstone keeps the restored item.
+        std.sys.Clock.TestControl.set_step(std.time.nanos(0u64))
+        la_trash_item(sess_a, id_hex)?
+        let trashed_exp: Vec<EbRecord> = eb_export_all(sess_a)?
+        assert trashed_exp.len() == 1u64 && trashed_exp[0u64].deleted
+        la_restore_item(sess_a, id_hex)?
+        let (up5, del5) = eb_apply_remote(sess_a, trashed_exp.view_of())?
+        assert up5 == 0u64 && del5 == 0u64
+        assert eb_export_vault(sess_a)?.len() == 1u64
+        assert la_list_trash(sess_a)?.len() == 0u64
+        // Sub-second ceiling prevents an older same-second remote edit from resurrecting the trashed item.
+        let older_edit = eb_t_rec(0u8, tomb_ts - 300u64, "StaleEdit", "Old!", [])
+        older_edit.id = exp[0u64].id
+        let (up_old, del_old) = eb_apply_remote(sess_b, [older_edit])?
+        assert up_old == 0u64 && del_old == 0u64
+        assert eb_export_vault(sess_b)?.len() == 0u64
+        // A newer remote tombstone advances an already-trashed item's timestamp so a later restore beats it.
+        let newer_tomb_ts: u64 = tomb_ts + 50_000u64
+        let newer_tomb = eb_t_tomb(0u8, newer_tomb_ts)
+        newer_tomb.id = exp[0u64].id
+        let (up_nt, del_nt) = eb_apply_remote(sess_b, [newer_tomb])?
+        assert up_nt == 0u64 && del_nt == 0u64
+        // Restoring an item trashed by a skewed-clock remote tombstone also beats the newer tombstone.
+        la_restore_item(sess_b, id_hex)?
+        let tomb_again = eb_t_tomb(0u8, newer_tomb_ts)
+        tomb_again.id = exp[0u64].id
+        let (up6, del6) = eb_apply_remote(sess_b, [tomb_again])?
+        assert up6 == 0u64 && del6 == 0u64
+        assert eb_export_vault(sess_b)?.len() == 1u64
     }
 }
 test "eb_t_peers_corrupt_and_mode" {
@@ -329,31 +358,31 @@ test "eb_t_relay_target_and_peers_msg" {
 test "eb_t_cli_pair_and_list_no_key_leak" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = fo_t_DetRandom,
-        std.r#test.StepClockTapeMem, std.r#test.StepClock,
-        std.sys.SystemNet, std.sys.SystemSleep, std.sys.SystemDns, std.r#test.EmptyTlsRoots,
+        std.sys.Clock.Test,
+        std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Empty,
     } {
         std.sys.Fs.create_dir_mode("/eb_cli", 448u32)?
         let route_hex: str = hx_encode([0x1au8; 32])
         let secret_key_hex: str = hx_encode([0xefu8; 32])
-        std.r#test.MemEnvTape.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Env.TestControl.set("EB_TEST_ROUTE_KEY", secret_key_hex.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let pair_args: Vec<str> = ["ext", "pair", "--route", route_hex.clone(), "--key-env", "EB_TEST_ROUTE_KEY", "--peer", "00000002", "--label", "Brave"]
         eb_cli("/eb_cli", pair_args.view_of(), 1u64)?
-        let out1: str = std.r#test.MemStdioTape.stdout_text()?
+        let out1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(out1, "Brave") && !std.text.contains(out1, secret_key_hex)
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
         let list_args: Vec<str> = ["ext", "list"]
         eb_cli("/eb_cli", list_args.view_of(), 1u64)?
-        let out2: str = std.r#test.MemStdioTape.stdout_text()?
+        let out2: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert std.text.contains(out2, "Brave") && std.text.contains(out2, "00000002") && !std.text.contains(out2, secret_key_hex)
     }
 }
 
 priv fn eb_t_wait_bin(mut ws: NwsConn, deadline: u64) -> Vec<u8>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     loop {
         if nc_now_ms() >= deadline { fail .Timeout }
         if eb_ws_poll_bin(mut ws)? is .Some(pkt) { return pkt }
@@ -362,7 +391,7 @@ priv fn eb_t_wait_bin(mut ws: NwsConn, deadline: u64) -> Vec<u8>
 }
 
 priv fn eb_t_srv_fwd(mut ws: NwsConn, route_id: [u8; 32], dst: u32, src: u32, inner: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let out = std.bytes.Bytes.with_capacity(41u64 + inner.len())
     out.push_byte(NC_TAG_RELAY_FWD); out.push_bytes(route_id)
     hx_push_u32_le(mut out, dst); hx_push_u32_le(mut out, src); out.push_bytes(inner)
@@ -371,7 +400,7 @@ priv fn eb_t_srv_fwd(mut ws: NwsConn, route_id: [u8; 32], dst: u32, src: u32, in
 
 priv fn eb_t_mock_relay(
     move listener: std.os.Fd, route_id: [u8; 32], route_key: [u8; 32], rem_ts: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let dl: u64 = nc_sat_add(nc_now_ms(), 5000u64)
     let cfd: std.os.Fd = {
         errdefer std.sys.Net.close_quiet(move listener)
@@ -430,22 +459,22 @@ priv fn eb_t_mock_relay(
             eb_t_srv_fwd(mut ws, route_id, 1u32, 2u32, f4.view_of())?
         }
     }
-    std.sys.Sleep.sleep(15_000_000u64)
+    std.sys.Clock.sleep(std.time.Duration { ns: 15_000_000u64.to_i64() })
 }
 
 priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32]) -> bool
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots } {
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem, std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem, std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
     } {
         let r: Result<bool, CliError> = try {
-            std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-            std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "pw-loopback")
-            std.r#test.MemStdioTape.clear_stdout()
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "pw-loopback")
+            std.sys.Stdio.CaptureControl.clear_stdout()
             vo_init("/eb_ls", hx_str_to_vec("pw-loopback"))?
-            let out: str = std.r#test.MemStdioTape.stdout_text() ?? ""
+            let out: str = std.sys.Stdio.CaptureControl.stdout_text() ?? ""
             let sk: str = fo_t_field(out, "secret_key")
             let sess = la_unlock("/eb_ls", "pw-loopback", sk)?
             defer la_wipe(mut sess)
@@ -469,9 +498,9 @@ priv fn eb_t_loopback_client(port: u16, route_id: [u8; 32], route_key: [u8; 32])
 
 test "eb_t_sync_with_peer_loopback" {
     provide {
-        std.sys.SystemClock, std.sys.SystemDns, std.sys.SystemNet,
-        std.sys.SystemRandom, std.sys.SystemSleep, std.r#test.EmptyTlsRoots,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.sys.Clock.Live, std.sys.Dns.Live, std.sys.Net.Live,
+        std.sys.Random.Live, std.sys.TlsRoots.Empty,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         let route_id: [u8; 32] = [0x44u8; 32]
         let route_key: [u8; 32] = [0x55u8; 32]

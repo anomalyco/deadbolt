@@ -1,5 +1,5 @@
 /// FIPS 203 ML-KEM-768 tests (Wave 2a `ml_kem_768`, prefix `mlk_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv const mlk_vec_kg_d: str = "662F991D44C84D2580DD89393968EC2DDD33B905195C3596EC5293CD714F78CB"
 priv const mlk_vec_kg_z: str = "C843F5583D31B7593C28859DA3A127764D124352B6A7CC5B87D74FFC22894E05"

@@ -1,7 +1,7 @@
 /// Disco signaling wire codec and hysteresis-guarded `PathSelector` (Wave 3b-1, prefix `dsc_`).
 /// Wire layout uses big-endian network order for IPv4 endpoints/ports and little-endian
 /// `u64` for millisecond timestamps, with strict length and zero-port checks.
-namespace db_mesh;
+namespace db_mesh
 
 priv const DSC_TAG_CALL_ME_MAYBE: u8 = 1u8
 priv const DSC_TAG_PING: u8 = 2u8
@@ -161,24 +161,24 @@ pub fn disco_decode(buf: [u8]) -> DiscoMsg fails { MeshError } {
 /// Bounded record of an outbound Disco `Ping` awaiting a matching `Pong`.
 @derive(Copy)
 pub struct PendingPing {
-    tx_id: [u8; 12],
-    dst: Endpoint,
-    sent_ms: u64,
+    pub tx_id: [u8; 12],
+    pub dst: Endpoint,
+    pub sent_ms: u64,
 }
 
 /// Tracks relay vs. direct path state, LAN preference, RTT hysteresis, hole-punch
 /// exhaustion, pending ping correlation, and missed-ping failover for one peer.
 pub struct PathSelector {
-    active: PathKind,
-    active_direct: Option<Endpoint>,
-    active_rtt_ms: u64,
-    active_is_lan: bool,
-    last_pong_ms: u64,
-    missed_pings: u32,
-    punch_started_ms: Option<u64>,
-    punch_exhausted: bool,
-    candidates: Vec<Endpoint>,
-    pending_pings: Vec<PendingPing>,
+    pub active: PathKind,
+    pub active_direct: Option<Endpoint>,
+    pub active_rtt_ms: u64,
+    pub active_is_lan: bool,
+    pub last_pong_ms: u64,
+    pub missed_pings: u32,
+    pub punch_started_ms: Option<u64>,
+    pub punch_exhausted: bool,
+    pub candidates: Vec<Endpoint>,
+    pub pending_pings: Vec<PendingPing>,
 }
 
 /// Creates a new `PathSelector` starting on `PathKind.Relay`.

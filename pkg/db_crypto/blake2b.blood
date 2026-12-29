@@ -1,6 +1,6 @@
 /// RFC 7693 BLAKE2b (Wave 1a hole `blake2b`, prefix `b2b_`).
 /// See `INTERFACE.md` §2.4.
-namespace db_crypto;
+namespace db_crypto
 
 /// Opaque streaming BLAKE2b state (matches `std.crypto.Sha256`; always pass by `mut`
 /// so updates, `blake2b_finish`, and `blake2b_wipe` operate directly on the caller's slot).
@@ -279,7 +279,7 @@ pub fn blake2b_512(data: [u8]) -> [u8; 64] fails { CryptoError } {
     for i: u64 in 0..64 {
         out[i] = digest[i]
     }
-    let bytes = digest.into_bytes()
+    let bytes = std.bytes.Bytes.from_vec(move digest)
     bytes.zeroize()
     out
 }

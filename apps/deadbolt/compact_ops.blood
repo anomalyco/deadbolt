@@ -1,5 +1,5 @@
 /// WAL-to-checkpoint-pack compaction (`compact`, prefix `cm_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const CM_MAX_ORPHAN_PROBES: u64 = 64u64
 
@@ -9,7 +9,7 @@ priv fn cm_try_reuse_pack(
     want_digest: [u8; 32],
 ) -> bool needs { std.sys.Fs } fails { CliError } {
     let raw_opt: Option<Vec<u8>> = try {
-        Option.Some { value: bt_read_file_bounded(path.clone(), db_store.PACK_MAX_BYTES)? }
+        Option.Some { value: bt_read_file_bounded(path, db_store.PACK_MAX_BYTES)? }
     } catch {
         err => if err == CliError.Corrupt { Option.None } else { fail err }
     }
@@ -135,7 +135,7 @@ pub fn cm_compact(
             let digest = try { db_crypto.blake3_hash(pack_bytes.view_of())? } catch { _ => fail .Crypto }
             let ppath = db_store.pack_path(sh.root, new_gen)
             let wrote: bool = try {
-                bt_write_file_atomic(ppath.clone(), pack_bytes.view_of())?
+                bt_write_file_atomic(ppath, pack_bytes.view_of())?
                 true
             } catch {
                 err => if err == CliError.Exists { false } else { fail err }

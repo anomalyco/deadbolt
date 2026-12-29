@@ -1,0 +1,126 @@
+/// Canonical 1,024-word unique-4-char-prefix English recovery wordlist for
+/// `RS(24, 20)` over `GF(2^10)` (even-indexed BIP-39 English entries, indices
+/// `0..=1023`, prefix `rec_`, pure `caps: []`, zero `ffi:`, zero `unsafe`).
+/// See `INTERFACE.md` §3.4.
+namespace db_vault
+
+/// Number of words in the canonical recovery wordlist (10 bits/word).
+pub const REC_WORD_COUNT: u64 = 1024u64
+/// Canonical space-separated 1,024-word lowercase ASCII wordlist (indices `0..=1023`).
+/// Every 4-character prefix uniquely identifies its word.
+pub const REC_WORDS: str = "abandon able above absorb absurd access account achieve acoustic across action actress adapt addict adjust adult advice affair afraid age agree aim airport alarm alcohol alien alley almost alpha also always amazing amount analyst ancient angle animal announce another antenna anxiety apart appear approve arch area argue armed army arrange arrive art artist ask assault assist asthma atom attend attract audit aunt auto average avoid aware awesome awkward baby bacon bag balcony bamboo banner barely barrel basic battle bean because beef begin behind below bench best better beyond bid bind bird bitter blade blanket bleak blind blossom blue blush boat boil bone book border borrow bottom box bracket brand brave breeze bridge bright brisk broken broom brown bubble budget build bulk bundle burden burst business butter buzz cabin cactus cake calm camp canal candy canoe canyon capital car card carpet cart cash castle cat catch cattle cause cave celery census cereal chair champion chaos charge chat check chef chest chief chimney choose chuckle churn cinnamon citizen civil clap claw clean clever client climb clip clog cloth clown clump clutch coast code coil collect column come comic company conduct congress consider convince cool copy core correct cotton country course cover crack craft crane crater crazy credit crew crime critic cross crowd cruel crumble crush crystal culture cupboard current curve custom cycle damage dance daring daughter day debate decade decide decorate deer define degree deliver demise dentist depart deposit deputy describe design despair detail develop devote dial diary diesel differ dignity dinner direct disagree disease dismiss display divert divorce doctor dog dolphin donate donor dose dove dragon drastic dream drift drink drive drum duck dune dust duty dynamic eagle earn easily easy ecology edge educate egg either elder elegant elephant elite embark embrace emotion empower enable end endorse energy engage enhance enlist enrich ensure entire envelope equal era erode error escape essence eternal evidence evoke exact excess excite excuse exercise exhibit exist exotic expect explain express extra eyebrow face fade faith false family fan fantasy fashion fatal fatigue favorite february fee feel fence fetch few fiction figure film final fine finish firm fiscal fit fix flame flat flee flip flock flower flush foam fog fold food force forget fortune forward foster fox frame fresh fringe front frown fruit fun furnace future gain gallery gap garbage garlic gas gate gauge general genre genuine ghost gift ginger girl glad glare glide globe glory glow goat gold goose gospel govern grab grain grape gravity green grief grocery grow guard guide guitar gym hair hammer hand harbor harsh hat hawk head heart hedgehog hello help hero high hint hire hobby hold holiday home hood horn horse host hour hub human humor hungry hurdle hurt hybrid icon identify ignore illegal image immense impact improve inch income index indoor infant inform inherit inject inmate innocent inquiry insect inspire intact into invite iron isolate item jacket jar jealous jelly job joke joy juice jungle junk kangaroo keep key kid kind kiss kitchen kitten knee knock lab labor lady lamp laptop later laugh lava lawn layer leader learn lecture leg legend lemon length leopard letter liar library life light limb link liquid little lizard loan local logic long lottery lounge loyal luggage lunar luxury machine magic maid main make man mandate mansion maple march marine marriage mass match math matter maze mean meat medal melody member mention mercy merit mesh metal middle milk mimic minimum minute mirror miss mix mixture model mom monitor monster moon more mosquito motion mountain move much mule muscle mushroom must myself myth name narrow nation near need neglect nephew nest network never next night noise noodle north notable nothing novel nuclear nurse oak object obscure obtain occur october off office oil old olympic once onion only opera oppose orange orchard ordinary orient orphan other outer outside oven own oxygen ozone paddle pair palm panel panther parade park party patch patient pattern pave peace pear pelican penalty people perfect person phone phrase piano picture pig pill pink pipe pitch place plastic play pledge plug poem point pole pond pool portion possible potato poverty power praise prefer present prevent pride print prison prize process profit project proof prosper proud public pull pulse punch puppy purity purse put pyramid quantum question quit quote raccoon rack radio rain rally ranch range rare rather raw ready reason rebuild receive record reduce reform region regular relax relief remain remind render rent repair replace require resemble resource result retreat reunion review rhythm ribbon rich ridge right ring ripple ritual river roast robust romance rookie rose rough route rubber rug run rural saddle safe salad salon salute sample satisfy sauce save scale scare scene school scissors scout screen scrub search seat secret security seek select seminar sense series session setup shadow shallow shed sheriff shift ship shock shoot short shove shrug shy sick siege sign silk silver simple sing sister six skate ski skin skull slam slender slide slim slot slush smart smoke snack snap snow soccer sock soft soldier solution someone soon sort sound source space spatial speak speed spend spice spike spirit spoil spoon spot spread spy squeeze stable staff stairs stand state steak stem stereo still stock stone story strategy strike struggle stuff style submit success sudden sugar suit sun sunset supply sure surge surround suspect swallow swap swear swift swing sword symptom system tackle tail talk tape task tattoo teach tell tenant tent test thank theme theory they this three throw thunder tide tilt time tip tissue toast today toe toilet tomato tone tonight tooth topic torch tortoise total toward town track traffic train trap travel treat trend tribe trigger trip trouble true trumpet truth tube tumble tunnel turn twelve twice twist type ugly unable uncle under unfair unhappy unique universe unlock unusual update uphold upper urban usage used useless utility vacuum valid valve vanish various vault velvet venture verb version vessel viable vicious video village violin virus visit vital vocal void volume voyage wagon walk walnut warfare warrior wasp water way weapon weasel web weekend welcome wet what wheel where whisper width wild win wine wink winter wisdom wish wolf wonder wool work worry wrap wrestle write yard yellow young zebra zone"
+
+priv fn rec_wl_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn rec_wl_lower_ascii(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Returns the canonical lowercase English word for 10-bit symbol `sym` (`0..=1023`).
+/// Rejects `sym >= 1024` with `.InvalidParam`. Scans the full wordlist without early exit.
+pub fn rec_word(sym: u16) -> str fails { VaultError } {
+    if sym.to_u64() >= REC_WORD_COUNT { fail .InvalidParam }
+    let target: u64 = sym.to_u64()
+    let buf: [u8; 8] = [0u8; 8]
+    let out_len: u64 = 0u64
+    let n: u64 = REC_WORDS.len()
+    let i: u64 = 0u64
+    let w: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && REC_WORDS.byte(i) != 32u8 { i += 1u64 }
+        let wlen: u64 = i - start
+        let hit: bool = w == target
+        if hit { out_len = wlen }
+        for k: u64 in 0..8u64 {
+            let b: u8 = if k < wlen { REC_WORDS.byte(start + k) } else { 0u8 }
+            if hit { buf[k] = b }
+        }
+        w += 1u64
+        if i < n { i += 1u64 }
+    }
+    if out_len == 0u64 { fail .InvalidFormat }
+    let out: str = ""
+    for k: u64 in 0..out_len { out.push_byte(buf[k] & 127u8) }
+    out
+}
+
+/// Formats a 24-symbol `RS(24, 20)` codeword into its 24 canonical lowercase English words.
+pub fn rec_format_words(codeword: [u16; 24]) -> Vec<str> fails { VaultError } {
+    let out: Vec<str> = Vec.with_capacity<str>(24u64)
+    for i: u64 in 0..24u64 {
+        out.push(rec_word(codeword[i])?)
+    }
+    out
+}
+
+/// Looks up one recovery word token (case-insensitive ASCII). Accepts an exact word
+/// (including 3-letter words) or any exact prefix of length `>= 4` matching a unique word.
+/// Rejects digits, punctuation, non-prefix typos, and unknown words with `.InvalidParam`.
+pub fn rec_lookup_word(tok: str) -> u16 fails { VaultError } {
+    let tlen: u64 = tok.len()
+    if tlen == 0u64 || tlen > 8u64 { fail .InvalidParam }
+    let tb: [u8; 8] = [0u8; 8]
+    for k: u64 in 0..tlen {
+        let lb: u8 = rec_wl_lower_ascii(tok.byte(k))
+        if lb < 97u8 || lb > 122u8 { fail .InvalidParam }
+        tb[k] = lb
+    }
+    let found: bool = false
+    let found_idx: u64 = 0u64
+    let n: u64 = REC_WORDS.len()
+    let i: u64 = 0u64
+    let w: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && REC_WORDS.byte(i) != 32u8 { i += 1u64 }
+        let wlen: u64 = i - start
+        let len_ok: bool = wlen == tlen || (tlen >= 4u64 && tlen < wlen)
+        let bytes_ok: bool = len_ok
+        if len_ok {
+            for k: u64 in 0..tlen {
+                if REC_WORDS.byte(start + k) != tb[k] { bytes_ok = false }
+            }
+        }
+        if bytes_ok {
+            found = true
+            found_idx = w
+        }
+        w += 1u64
+        if i < n { i += 1u64 }
+    }
+    if !found || found_idx >= REC_WORD_COUNT { fail .InvalidParam }
+    found_idx.to_u16()
+}
+
+/// Parses a whitespace-separated 24-word recovery phrase into `(codeword, erasures)`.
+/// Each token must be `"?"` (erasure) or a valid canonical word / unique `>= 4`-char prefix.
+pub fn rec_parse_phrase(words_str: str) -> ([u16; 24], [bool; 24]) fails { VaultError } {
+    let cw: [u16; 24] = [0u16; 24]
+    errdefer { for wi: u64 in 0..24u64 { cw[wi] = 0u16 } }
+    let erasures: [bool; 24] = [false; 24]
+    let n: u64 = words_str.len()
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    while i < n {
+        while i < n && rec_wl_is_ws(words_str.byte(i)) { i += 1u64 }
+        let start: u64 = i
+        while i < n && !rec_wl_is_ws(words_str.byte(i)) { i += 1u64 }
+        if i > start {
+            if count >= 24u64 { fail .InvalidParam }
+            let seg: view str = words_str[start..i]
+            let tok: str = ""
+            tok.push(seg)
+            if tok == "?" {
+                erasures[count] = true
+            } else {
+                cw[count] = rec_lookup_word(tok)?
+            }
+            count += 1u64
+        }
+    }
+    if count != 24u64 { fail .InvalidParam }
+    (cw, erasures)
+}

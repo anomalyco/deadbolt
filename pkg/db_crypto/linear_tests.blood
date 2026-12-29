@@ -1,5 +1,5 @@
 /// Tests for linear secret keys and single-use nonces (prefix `lin_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn lin_fill32(seed: u8) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]

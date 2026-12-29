@@ -1,6 +1,6 @@
 /// Local multi-vault registry and active-vault resolution (Wave 4b hole
 /// `vault_registry`, prefix `vr_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Maximum vault entries stored in one local registry.
 pub const VR_MAX_VAULTS: u64 = 64u64
@@ -17,14 +17,14 @@ priv const VR_MAX_FILE_BYTES: u64 = 266_830u64
 
 /// One named vault directory registered on this device.
 pub struct VrEntry {
-    name: str,
-    path: str,
+    pub name: str,
+    pub path: str,
 }
 
 /// Local multi-vault registry.
 pub struct VrRegistry {
-    active: Option<str>,
-    entries: Vec<VrEntry>,
+    pub active: Option<str>,
+    pub entries: Vec<VrEntry>,
 }
 
 priv fn vr_valid_name(name: str) -> bool {
@@ -132,7 +132,7 @@ priv fn vr_decode(raw: Vec<u8>) -> VrRegistry fails { CliError } {
     if b[4] != VR_VERSION { fail .Corrupt }
     let has_active: u8 = b[5]
     if has_active > 1u8 { fail .Corrupt }
-    let mut at: u64 = 6u64
+    let at: u64 = 6u64
     let active: Option<str> = Option.None
     if has_active == 1u8 {
         let (act, next_at) = vr_read_str(b, mut at, VR_MAX_NAME_LEN)?
@@ -192,7 +192,7 @@ pub fn vr_load(reg_path: str) -> VrRegistry needs { std.sys.Fs } fails { CliErro
 priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
     if dir.len() == 0u64 || dir == "/" || dir == "." { return () }
     try {
-        std.sys.Fs.create_dir_mode(dir.clone(), 448u32)?
+        std.sys.Fs.create_dir_mode(dir, 448u32)?
     } catch {
         err => if err.kind is std.sys.IoKind.Exists {
             let st = try { std.sys.Fs.stat(dir)? } catch { e => fail bt_map_io(e) }
@@ -201,7 +201,7 @@ priv fn vr_ensure_dir(dir: str) needs { std.sys.Fs } fails { CliError } {
             let parent = hx_parent_dir(dir)
             if parent.len() == 0u64 || parent == dir { fail bt_map_io(err) }
             vr_ensure_dir(parent)?
-            try { std.sys.Fs.create_dir_mode(dir.clone(), 448u32)? } catch {
+            try { std.sys.Fs.create_dir_mode(dir, 448u32)? } catch {
                 e2 => if e2.kind is std.sys.IoKind.Exists {
                     let st = try { std.sys.Fs.stat(dir)? } catch { e3 => fail bt_map_io(e3) }
                     if !(st.kind is std.sys.FileKind.Dir) { fail .Io }

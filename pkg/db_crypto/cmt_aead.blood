@@ -1,7 +1,7 @@
 /// CMT-4 key-committing AEAD: HtE+UtC(BLAKE3, XChaCha20-Poly1305)
 /// (Wave 1b hole `cmt_aead`, prefix `cmt_`).
 /// Matches `docs/ARCHITECTURE.md` D1 exactly; see `INTERFACE.md` §2.9.
-namespace db_crypto;
+namespace db_crypto
 
 /// BLAKE3 derive-key context for CMT-4 subkey and commitment derivation.
 pub const CMT_DOMAIN: str = "deadbolt.v1.aead"

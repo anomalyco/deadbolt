@@ -1,5 +1,5 @@
 /// Seeded walks through the native event router, using the demo vault and simulated time.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 @overflow(wrap)
 priv fn duit_dst_rng(mut state: u64) -> u64 {
@@ -15,7 +15,7 @@ priv fn duit_dst_resize(mut t: DuitSim, pick: u64) needs { ui.WindowHost } {
     let sizes: [(i32, i32); 3] = [(820, 540), (1080, 720), (1440, 900)]
     let current: u64 = if t.w.slab.v.vw == 820.0 { 0 } else if t.w.slab.v.vw == 1080.0 { 1 } else { 2 }
     let (width, height) = sizes[(current + 1 + pick % 2) % 3]
-    duit_route(mut t, ui.EV_RESIZE, width * 16, height * 16, false)
+    duit_route(mut t, ui.engine.EV_RESIZE, width * 16, height * 16, false)
     t.steps += 1
     assert t.w.slab.v.vw == width.to_f32() && t.w.slab.v.vh == height.to_f32()
 }
@@ -27,13 +27,13 @@ priv fn duit_dst_master() -> ui.Id {
 priv fn duit_dst_unlock(mut t: DuitSim) needs { ui.WindowHost } {
     duit_hit(mut t, duit_dst_master())
     duit_type(mut t, 'x')
-    duit_key(mut t, ui.HOST_KEY_ENTER, false)
+    duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
     assert !t.app.locked && t.app.pw_field.value.len() == 0 && t.app.items.len() > 0
 }
 
 priv fn duit_dst_dismiss(mut t: DuitSim) needs { ui.WindowHost } {
     if t.app.modal != .None || t.app.vault_menu_open {
-        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
         assert t.app.modal == .None && !t.app.vault_menu_open && t.app.new_pass.value.len() == 0
     }
 }
@@ -56,8 +56,8 @@ priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { ui.WindowHost
 priv fn duit_dst_search(mut t: DuitSim, op: u64, pick: u64) needs { ui.WindowHost } {
     duit_dst_section(mut t, .Items)
     if op == 5 && t.w.eph.focus == dui_search_key() {
-        duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
-        duit_key(mut t, ui.HOST_KEY_TAB, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
         assert t.app.search_field.value.len() == 0 && t.w.eph.focus != dui_search_key()
         return
     }
@@ -71,14 +71,14 @@ priv fn duit_dst_search(mut t: DuitSim, op: u64, pick: u64) needs { ui.WindowHos
     } else if op == 7 {
         if t.app.search_field.value.len() == 0 { duit_type(mut t, 'g') }
         let len = t.app.search_field.value.len()
-        duit_key(mut t, ui.HOST_KEY_BACKSPACE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_BACKSPACE, false)
         assert t.app.search_field.value.len() + 1 == len
     }
 }
 
 priv fn duit_dst_item(mut t: DuitSim) needs { ui.WindowHost } {
     duit_dst_section(mut t, .Items)
-    if t.app.detail is .None { duit_key(mut t, ui.HOST_KEY_ESCAPE, false) }
+    if t.app.detail is .None { duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false) }
     assert t.app.detail is .Some(_)
 }
 
@@ -126,7 +126,7 @@ priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
             duit_dst_section(mut t, .Devices)
             duit_hit(mut t, main.child("devices_pane").child("header").child("add").child("button"))
         }
-        .None | .Import | .Send | .CreateVault | .JoinDevice | .Recovery | .Export | .TouchID => { assert false }
+        .None | .Import | .Send | .CreateVault | .JoinDevice | .RecoverVault | .Recovery | .ResolveConflict | .Export | .TouchID => { assert false }
     }
     assert t.app.modal == target && !t.app.vault_menu_open
 }
@@ -152,10 +152,10 @@ priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
     if t.app.locked && op != 0 { duit_dst_unlock(mut t); return }
     match op {
         0 => duit_dst_resize(mut t, pick)
-        1 => duit_key(mut t, ui.HOST_KEY_DOWN, false)
-        2 => duit_key(mut t, ui.HOST_KEY_UP, false)
-        3 => duit_key(mut t, ui.HOST_KEY_TAB, false)
-        4 => duit_key(mut t, ui.HOST_KEY_ESCAPE, false)
+        1 => duit_key(mut t, ui.engine.HOST_KEY_DOWN, false)
+        2 => duit_key(mut t, ui.engine.HOST_KEY_UP, false)
+        3 => duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
+        4 => duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
         5 | 6 | 7 => duit_dst_search(mut t, op, pick)
         8 | 9 | 10 | 11 => {
             let sections: [Section; 4] = [.Items, .Devices, .Activity, .Settings]
@@ -193,8 +193,8 @@ priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
 
 priv fn duit_dst_start() -> DuitSim {
     let t = DuitSim {
-        w: ui.slab.Window.open<Msg>(2048, 1080.0, 720.0),
-        app: dui_demo_state(), sh: ui.WindowShell.headless(.Dark),
+        w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+        app: dui_demo_state(), sh: ui.Window.headless(.Dark),
     }
     t.w.prefer(.Instant)
     duit_frame(mut t)
@@ -239,7 +239,7 @@ test "duit_dst_long_fields_preserve_mask_label_and_edit_route" {
         let bytes = d.bytes.view_of()
         let at = d.text_at[i].to_u64()
         let end = at + d.text_len[i].to_u64()
-        assert std.bytes.eq(bytes[at..end], t.app.pw_mask.value.to_bytes())
+        assert std.bytes.eq(bytes[at..end], std.bytes.of_str(t.app.pw_mask.value).view_of())
         let labeled = false
         for mark in d.marks {
             if mark.node.to_u64() != i { continue }
@@ -251,14 +251,14 @@ test "duit_dst_long_fields_preserve_mask_label_and_edit_route" {
             }
         }
         assert labeled
-        duit_key(mut t, ui.HOST_KEY_BACKSPACE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_BACKSPACE, false)
         assert t.app.pw_field.value.len() == 16 && t.app.pw_mask.value.len() == 24
-        duit_key(mut t, ui.HOST_KEY_ENTER, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
         duit_key(mut t, 'k', true)
         for _ in 0..25u64 { duit_type(mut t, 'x') }
         assert t.app.search_field.value.len() == 25
         duit_warm(mut t)
-        duit_key(mut t, ui.HOST_KEY_BACKSPACE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_BACKSPACE, false)
         assert t.app.search_field.value.len() == 24
     }
 }

@@ -1,11 +1,11 @@
 /// One blocking worker. No window handles or UI state cross the boundary.
 /// A response that outlives a lock is discarded, including its session.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 @derive(Copy, Eq)
-enum DuiJob { None, Breaches, Send, Sync, Listen, Join, TouchUnlock, EnableTouch, DisableTouch }
+priv enum DuiJob { None, Breaches, Send, Sync, Listen, Join, TouchUnlock, EnableTouch, DisableTouch }
 
-struct DuiWork {
+priv struct DuiWork {
     job: DuiJob,
     session: Option<deadbolt.LaSession> = .None,
     dir: str = "", name: str = "", relay: str = "",
@@ -13,7 +13,7 @@ struct DuiWork {
     title: str = "", body: str = "", views: u32 = 0, ttl: u64 = 0,
 }
 
-struct DuiReply {
+priv struct DuiReply {
     job: DuiJob,
     session: Option<deadbolt.LaSession> = .None,
     hits: Vec<deadbolt.LaBreachHit> = [],
@@ -21,7 +21,7 @@ struct DuiReply {
     dir: str = "", name: str = "",
 }
 
-fn dui_start_job(mut s: AppState, job: DuiJob, message: str) {
+priv fn dui_start_job(mut s: AppState, job: DuiJob, message: str) {
     if s.live != .None || s.is_demo { return }
     s.live = job
     s.status_toast = message.clone()
@@ -29,14 +29,14 @@ fn dui_start_job(mut s: AppState, job: DuiJob, message: str) {
     s.modal_error = ""
 }
 
-fn dui_sync_now(mut s: AppState) {
+priv fn dui_sync_now(mut s: AppState) {
     if s.locked || s.section != .Devices || s.modal != .None { return }
     s.revoke_idx = .None
     if s.is_demo { dui_explain(mut s, "Already up to date"); return }
     if s.session is .Some(_) { dui_start_job(mut s, .Sync, "Syncing…") }
 }
 
-fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } {
+priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } {
     if s.live == .None || s.is_demo { return .None }
     let job = s.live
     let req = DuiWork { job, relay: s.settings.relay_url.clone() }
@@ -86,7 +86,7 @@ fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } {
 
 priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
-        std.sys.Sleep, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge }
+        std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge }
     fails { deadbolt.CliError } {
     match req.job {
         .None => fail .Usage
@@ -126,23 +126,24 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         }
         .DisableTouch => {
             let boot = deadbolt.vo_read_bootstrap(req.dir)?
-            deadbolt.la_touchid_unenroll(req.dir, deadbolt.hx_encode(boot.vault_id.bytes))
-            if deadbolt.la_touchid_has(req.dir) { reply.error = "Couldn’t disable Touch ID." }
+            let err = deadbolt.la_touchid_unenroll(req.dir, deadbolt.hx_encode(boot.vault_id.bytes))
+            if err.len() > 0 { reply.error = deadbolt.hx_sanitize_display(err) }
+            else if deadbolt.la_touchid_has(req.dir) { reply.error = "Couldn’t disable Touch ID." }
             reply.message = "Touch ID disabled"
         }
     }
 }
 
-fn dui_drop_session(move session: Option<deadbolt.LaSession>) {
+priv fn dui_drop_session(move session: Option<deadbolt.LaSession>) {
     if session is .Some(sess) {
         let owned = move sess
         deadbolt.la_wipe(mut owned)
     }
 }
 
-fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<DuiReply>)
+priv fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<DuiReply>)
     needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock,
-        std.sys.Sleep, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge } {
+        std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge } {
     loop {
         let request = try { input.recv()? } catch { std.sync.ChannelClosed {} => break }
         let reply = DuiReply { job: request.job }
@@ -165,6 +166,11 @@ fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<DuiRepl
 
 priv fn dui_reload_after_sync(mut s: AppState) -> bool needs { std.sys.Fs } {
     let .Some(sess) = s.session else { return false }
+    let epoch_res = try {
+        let sh = deadbolt.vo_store_handle(sess.vault_dir)?
+        deadbolt.la_check_current_epoch(sh, sess.unlocked)?
+    }
+    let .Ok(_) = epoch_res else { return false }
     let probed = try { deadbolt.la_probe_vault(sess.vault_dir)? }
     let .Ok((devices, epoch)) = probed else { return false }
     if epoch != sess.unlocked.manifest.seq { return false }
@@ -174,7 +180,7 @@ priv fn dui_reload_after_sync(mut s: AppState) -> bool needs { std.sys.Fs } {
     dui_refresh_real_items(mut s, selected) is .Ok(_)
 }
 
-fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
+priv fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if s.live != reply.job || s.is_demo || s.live == .None {
         dui_drop_session(move reply.session)
@@ -198,11 +204,13 @@ fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
         }
         if job != .Breaches && !dui_reload_after_sync(mut s) {
             dui_lock_state(mut s)
-            s.unlock_error = "Vault changed. Unlock to refresh devices."
+            s.unlock_error = if reply.error.len() > 0 { move reply.error }
+                else { "Vault changed. Unlock to refresh devices." }
             return
         }
     }
     if reply.error.len() > 0 {
+        if job == .Breaches { s.health_error = reply.error.clone() }
         if s.modal != .None { s.modal_error = move reply.error }
         else { dui_explain(mut s, reply.error) }
         return

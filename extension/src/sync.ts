@@ -14,7 +14,7 @@ import {
   type RelayTransport, type SyncRecord, type SyncResult, type WasmCore,
 } from "./types";
 import {
-  DIR_INIT, ctHexEq, generateSyncId, packSealed, parseSyncHeader, toError, unpackTaggedSealed,
+  DIR_INIT, MAX_GRANT_BYTES, ctHexEq, generateSyncId, packGrantAck, packSealed, parseSyncHeader, toError, unpackGrantChunk, unpackSealed,
 } from "./sync_wire";
 import { SyncTransferEngine, buildSyncInitFrame, makeSyncSession, type SyncSession } from "./sync_session";
 
@@ -46,6 +46,7 @@ interface PendingPair extends PendingBase {
 interface PendingApproval extends PendingBase {
   reqIdHex: string; ephSkSealedHex: string; approverEdPkHex: string;
   vaultIdHex: string; approverDeviceIdHex?: string;
+  chunks?: Map<number, Uint8Array>; total?: number; encLen?: number; totalBytes?: number;
   resolve: (res: ApprovalOutcome) => void;
 }
 
@@ -65,6 +66,7 @@ export class SyncCoordinator {
   private readonly pendingSyncs = new Map<string, PendingSync>();
   private readonly activeSyncByPeer = new Map<number, string>();
   private readonly routeKeys = new Map<number, string>();
+  private readonly routeKeyByRoom = new Map<string, string>();
   private readonly peerByRoom = new Map<string, number>();
   private readonly engine: SyncTransferEngine;
 
@@ -95,9 +97,14 @@ export class SyncCoordinator {
     try { return this.routeKeys.get(parsePeerId(peerIdHex)); } catch { return undefined; }
   }
 
+  getRouteKeyForRoom(roomIdHex: string): string | undefined {
+    return this.routeKeyByRoom.get(roomIdHex.trim().toLowerCase());
+  }
+
   removeRouteKey(peerOrRoomId: string): void {
     const key = peerOrRoomId.trim().toLowerCase();
     if (!key) return;
+    this.routeKeyByRoom.delete(key);
     let peerId = this.peerByRoom.get(key);
     if (peerId !== undefined) this.peerByRoom.delete(key);
     else try { peerId = parsePeerId(key); } catch { return; }
@@ -106,6 +113,7 @@ export class SyncCoordinator {
 
   clearRouteKeys(): void {
     this.routeKeys.clear();
+    this.routeKeyByRoom.clear();
     this.peerByRoom.clear();
     this.engine.clearResponders();
     for (const peerId of Array.from(this.activeSyncByPeer.keys())) this.evictPeer(peerId, "vault reset");
@@ -362,6 +370,7 @@ export class SyncCoordinator {
       const peerIdHex = formatPeerId(ev.srcId);
       if (ev.srcId !== 0) {
         this.routeKeys.set(ev.srcId, routeKeyHex);
+        this.routeKeyByRoom.set(roomIdHex.toLowerCase(), routeKeyHex);
         this.peerByRoom.set(roomIdHex.toLowerCase(), ev.srcId);
       }
       const device: PairedDevice = {
@@ -378,37 +387,91 @@ export class SyncCoordinator {
   }
 
   private async onCredReply(ev: RelayForwardEvent, kind: "grant" | "deny"): Promise<void> {
-    const parsed = unpackTaggedSealed(ev.inner);
-    if (!parsed) return;
-    const pending = this.pendingApprovals.get(parsed.reqIdHex);
+    if (kind === "deny") {
+      const sealed = unpackSealed(ev.inner);
+      if (!sealed) return;
+      const core = await this.deps.wasm();
+      for (const pending of Array.from(this.pendingApprovals.values())) {
+        if (pending.busy || this.pendingApprovals.get(pending.reqIdHex) !== pending) continue;
+        pending.busy = true;
+        try {
+          const res = core.call<WasmResponse & { req_id_hex: string; reason: string }>({
+            op: "ask_open_deny",
+            eph_sk_sealed_hex: pending.ephSkSealedHex, session_key_hex: this.sessionKeyHex,
+            enc_hex: sealed.encHex, ct_hex: sealed.ctHex, expected_req_id_hex: pending.reqIdHex,
+            approver_ed_pk_hex: pending.approverEdPkHex, expected_vault_id_hex: pending.vaultIdHex,
+            ...(pending.approverDeviceIdHex !== undefined ? { expected_approver_device_id_hex: pending.approverDeviceIdHex } : {}),
+          });
+          if (!res.ok) { pending.busy = false; continue; }
+          await this.deps.onLog?.("ask", `ask_denied (${pending.reqIdHex.slice(0, 8)})`);
+          this.settlePending(this.pendingApprovals, pending.reqIdHex, pending, () =>
+            pending.resolve({ kind: "deny", reqIdHex: res.req_id_hex, reason: res.reason }));
+          return;
+        } catch (err) {
+          this.settlePending(this.pendingApprovals, pending.reqIdHex, pending, () => pending.reject(toError(err)));
+          return;
+        }
+      }
+      return;
+    }
+    const decoded = unpackGrantChunk(ev.inner);
+    if (!decoded.ok) {
+      await this.deps.onLog?.("error", decoded.reason);
+      return;
+    }
+    const chunk = decoded;
+    const pending = this.pendingApprovals.get(chunk.reqIdHex);
     if (!pending || pending.busy) return;
+    if (pending.total === undefined) {
+      pending.total = chunk.total;
+      pending.encLen = chunk.encLen;
+      pending.totalBytes = 0;
+      pending.chunks = new Map();
+    } else if (pending.total !== chunk.total || pending.encLen !== chunk.encLen) {
+      await this.deps.onLog?.("error", "grant chunk metadata mismatch");
+      return;
+    }
+    if (!pending.chunks!.has(chunk.idx)) {
+      const nextBytes = (pending.totalBytes ?? 0) + chunk.data.byteLength;
+      if (nextBytes > MAX_GRANT_BYTES) {
+        await this.deps.onLog?.("error", "grant payload exceeds max size");
+        return;
+      }
+      pending.chunks!.set(chunk.idx, chunk.data.slice());
+      pending.totalBytes = nextBytes;
+    }
+    // Acknowledge accepted chunks and retransmissions so CLI stop-and-wait advances.
+    this.deps.relay.forward(ev.srcId, packGrantAck(chunk.reqIdHex, chunk.idx));
+    if (pending.chunks!.size !== pending.total) return;
+    const full = new Uint8Array(pending.totalBytes ?? 0);
+    let off = 0;
+    for (let i = 0; i < pending.total; i += 1) {
+      const part = pending.chunks!.get(i)!;
+      full.set(part, off);
+      off += part.byteLength;
+    }
+    const encLen = pending.encLen ?? 0;
+    if (full.byteLength < encLen) return;
     pending.busy = true;
     try {
       const core = await this.deps.wasm();
-      if (this.pendingApprovals.get(parsed.reqIdHex) !== pending) return;
-      const base = {
+      if (this.pendingApprovals.get(chunk.reqIdHex) !== pending) return;
+      const res = core.call<WasmResponse & GrantResult>({
+        op: "ask_open_grant",
         eph_sk_sealed_hex: pending.ephSkSealedHex, session_key_hex: this.sessionKeyHex,
-        enc_hex: parsed.encHex, ct_hex: parsed.ctHex, expected_req_id_hex: pending.reqIdHex,
+        enc_hex: bytesToHex(full.subarray(0, encLen)),
+        ct_hex: bytesToHex(full.subarray(encLen)),
+        expected_req_id_hex: pending.reqIdHex,
         approver_ed_pk_hex: pending.approverEdPkHex, expected_vault_id_hex: pending.vaultIdHex,
         ...(pending.approverDeviceIdHex !== undefined ? { expected_approver_device_id_hex: pending.approverDeviceIdHex } : {}),
-      };
-      if (kind === "grant") {
-        const res = core.call<WasmResponse & GrantResult>({
-          op: "ask_open_grant", ...base, now_secs: Math.floor(this.now() / 1000),
-        });
-        if (!res.ok) throw new Error(res.error ?? "grant verification failed");
-        await this.deps.onLog?.("ask", `ask_granted (${pending.reqIdHex.slice(0, 8)})`);
-        this.settlePending(this.pendingApprovals, parsed.reqIdHex, pending, () =>
-          pending.resolve({ kind: "grant", grant: res }));
-        return;
-      }
-      const res = core.call<WasmResponse & { req_id_hex: string; reason: string }>({ op: "ask_open_deny", ...base });
-      if (!res.ok) throw new Error(res.error ?? "deny open failed");
-      await this.deps.onLog?.("ask", `ask_denied (${pending.reqIdHex.slice(0, 8)})`);
-      this.settlePending(this.pendingApprovals, parsed.reqIdHex, pending, () =>
-        pending.resolve({ kind: "deny", reqIdHex: res.req_id_hex, reason: res.reason }));
+        now_secs: Math.floor(this.now() / 1000),
+      });
+      if (!res.ok) throw new Error(res.error ?? "grant verification failed");
+      await this.deps.onLog?.("ask", `ask_granted (${pending.reqIdHex.slice(0, 8)})`);
+      this.settlePending(this.pendingApprovals, chunk.reqIdHex, pending, () =>
+        pending.resolve({ kind: "grant", grant: res }));
     } catch (err) {
-      this.settlePending(this.pendingApprovals, parsed.reqIdHex, pending, () => pending.reject(toError(err)));
+      this.settlePending(this.pendingApprovals, chunk.reqIdHex, pending, () => pending.reject(toError(err)));
     }
   }
 }

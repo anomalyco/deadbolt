@@ -1,5 +1,5 @@
 /// Tests for `db_crypto` spine wrappers, Wave 1a wired smoke checks, and Wave 2a negative controls.
-namespace db_crypto;
+namespace db_crypto
 
 priv fn sp_nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }

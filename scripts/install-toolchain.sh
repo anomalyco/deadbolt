@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Installs the pinned Blood compiler and the synced pkg/* sources from this
-# repo's toolchain mirror release (see scripts/blood-rev), checking each
-# tarball against its pinned SHA-256. Needs only read access to this repo, so
-# CI runs it with GITHUB_TOKEN.
+# Installs the pinned Blood compiler from the official anomalyco/blood GitHub
+# release (verified against the SHA-256 in scripts/blood-rev) and fetches the
+# locked `source: .Blood` dependencies from package.lock.
 #
-# Usage: bash scripts/install-toolchain.sh [--ui|--all]
+# Usage: bash scripts/install-toolchain.sh
 #   Prints the directory holding the `blood` binary on stdout.
 set -euo pipefail
 
@@ -12,24 +11,31 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
 source "$ROOT_DIR/scripts/blood-rev"
 
-: "${TOOLCHAIN_TAG:?missing TOOLCHAIN_TAG in scripts/blood-rev}"
+: "${BLOOD_REPO:?missing BLOOD_REPO in scripts/blood-rev}"
+: "${BLOOD_TAG:?missing BLOOD_TAG in scripts/blood-rev}"
 
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) PLATFORM=linux-x86_64; SHA="$TOOLCHAIN_LINUX_X86_64_SHA256" ;;
+    Linux-aarch64) PLATFORM=linux-arm64; SHA="$TOOLCHAIN_LINUX_ARM64_SHA256" ;;
     Darwin-arm64) PLATFORM=macos-arm64; SHA="$TOOLCHAIN_MACOS_ARM64_SHA256" ;;
     *) echo "error: no Blood toolchain for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 
-PKGS=("${BLOOD_PKGS[0]}")
-if [[ "${1:-}" == "--ui" || "${1:-}" == "--all" ]]; then
-    PKGS=("${BLOOD_PKGS[@]}")
-fi
+: "${SHA:?missing SHA-256 for $PLATFORM in scripts/blood-rev}"
 
-REPO="${GITHUB_REPOSITORY:-anomalyco/blood-deadbolt}"
 COMPILER="blood-${BLOOD_TAG#v}-$PLATFORM.tar.gz"
-DEST="${RUNNER_TEMP:-$ROOT_DIR/.build}/blood-toolchain/${BLOOD_TAG}-$PLATFORM"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+URL="https://github.com/${BLOOD_REPO}/releases/download/${BLOOD_TAG}/${COMPILER}"
+DEST_PARENT="${RUNNER_TEMP:-$ROOT_DIR/.build}/blood-toolchain"
+DEST="$DEST_PARENT/${BLOOD_TAG}-$PLATFORM"
+mkdir -p "$DEST_PARENT"
+TMP_DIR="$(mktemp -d "$DEST_PARENT/.tmp.XXXXXX")"
+cleanup() {
+    if [[ -d "$TMP_DIR/install" && ! -L "$TMP_DIR/install" ]]; then
+        find -P "$TMP_DIR/install" -type d -exec chmod u+w {} + 2>/dev/null || true
+    fi
+    rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
 
 verify() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -39,27 +45,26 @@ verify() {
     fi
 }
 
-gh release download "$TOOLCHAIN_TAG" -R "$REPO" -p "$COMPILER" -p "$TOOLCHAIN_PKGS" -D "$TMP_DIR" >&2
+curl -fsSL --retry 3 --retry-delay 2 "$URL" -o "$TMP_DIR/$COMPILER"
 verify "$SHA" "$TMP_DIR/$COMPILER"
-verify "$TOOLCHAIN_PKGS_SHA256" "$TMP_DIR/$TOOLCHAIN_PKGS"
 
-chmod -R u+w "$DEST" 2>/dev/null || true
-rm -rf "$DEST"
-mkdir -p "$DEST" "$TMP_DIR/pkgs"
-tar -xzf "$TMP_DIR/$COMPILER" -C "$DEST"
-tar -xzf "$TMP_DIR/$TOOLCHAIN_PKGS" -C "$TMP_DIR/pkgs"
-
-BLOOD_BIN="$(find "$DEST" -type f -name blood -perm -u+x | head -n 1)"
-if [[ -z "$BLOOD_BIN" ]]; then
-    echo "error: blood binary not found in $COMPILER" >&2
+mkdir -p "$TMP_DIR/install"
+tar -xzf "$TMP_DIR/$COMPILER" -C "$TMP_DIR/install"
+if [[ ! -x "$TMP_DIR/install/blood" || ! -s "$TMP_DIR/install/std-store/sysroot.k2" ]]; then
+    echo "error: expected blood and std-store/sysroot.k2 at archive root of $COMPILER" >&2
     exit 1
 fi
 
-mkdir -p "$ROOT_DIR/pkg"
-for p in "${PKGS[@]}"; do
-    rm -rf "${ROOT_DIR:?}/$p"
-    mv "$TMP_DIR/pkgs/$p" "$ROOT_DIR/$p"
-done
+if [[ -e "$DEST" || -L "$DEST" ]]; then
+    if [[ -d "$DEST" && ! -L "$DEST" ]]; then
+        find -P "$DEST" -type d -exec chmod u+w {} + 2>/dev/null || true
+    fi
+    rm -rf "$DEST"
+fi
+mv "$TMP_DIR/install" "$DEST"
 
-echo "installed Blood $BLOOD_TAG ($PLATFORM) and ${PKGS[*]} from $REPO@$TOOLCHAIN_TAG" >&2
-dirname "$BLOOD_BIN"
+BLOOD_BIN="$DEST/blood"
+(cd "$ROOT_DIR" && "$BLOOD_BIN" --no-color pkg fetch >&2 && "$BLOOD_BIN" --no-color --frozen pkg lock >&2)
+
+echo "installed Blood $BLOOD_TAG ($PLATFORM) from $BLOOD_REPO and fetched package.lock deps" >&2
+printf '%s\n' "$DEST"

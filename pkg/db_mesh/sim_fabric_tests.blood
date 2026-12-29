@@ -1,6 +1,6 @@
 /// Deterministic `SimFabric` NAT simulator and end-to-end tests for `db_mesh`
 /// (Wave 3b-1, prefix `sft_`). Runs strictly under `caps: []` / `test_caps: []`.
-namespace db_mesh;
+namespace db_mesh
 
 @derive(Copy, Eq, Show)
 priv enum SftNatKind {

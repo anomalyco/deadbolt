@@ -1,6 +1,6 @@
 /// Per-vault user settings persistence with strict JSON framing and bounds
 /// validation (Wave 10D, prefix `ss_`).
-namespace deadbolt;
+namespace deadbolt
 
 /// Settings filename stored inside each vault directory.
 pub const SS_FILE: str = "settings.dbv"
@@ -23,14 +23,14 @@ priv const SS_MAX_RELAY_URL_LEN: u64 = 512u64
 /// Local per-vault preferences saved as `settings.dbv`.
 @derive(Eq)
 pub struct VaultSettings {
-    auto_lock_mins: u32,
-    lock_on_sleep: bool,
-    lock_on_screen_lock: bool,
-    clear_clipboard_secs: u32,
-    theme: u8,
-    blind_node_enabled: bool,
-    lan_discovery: bool,
-    relay_url: str,
+    pub auto_lock_mins: u32,
+    pub lock_on_sleep: bool,
+    pub lock_on_screen_lock: bool,
+    pub clear_clipboard_secs: u32,
+    pub theme: u8,
+    pub blind_node_enabled: bool,
+    pub lan_discovery: bool,
+    pub relay_url: str,
 }
 
 /// Returns the default settings for a vault without a settings file.
@@ -105,7 +105,7 @@ priv fn ss_check_obj(v: std.json.Value) fails { CliError } {
                 i += 1u64
             }
         }
-        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => fail .Corrupt,
+        .Null | .Bool | .Number | .Str | .List => fail .Corrupt,
     }
 }
 
@@ -207,7 +207,7 @@ pub fn ss_save(vault_dir: str, s: VaultSettings) needs { std.sys.Fs } fails { Cl
 /// while holding the exclusive vault lock `<vault>/.lock` across the full RMW.
 pub fn ss_update(
     vault_dir: str,
-    mutate: |mut VaultSettings|,
+    mutate: (mut VaultSettings) -> (),
 ) -> VaultSettings needs { std.sys.Fs } fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let lock_fd = bt_lock_file(hx_join_path(sh.root, VO_LOCK_FILE))?

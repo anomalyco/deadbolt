@@ -1,5 +1,5 @@
 /// Tests for RFC 9106 Argon2id v0x13 (prefix `a2id_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn a2id_test_nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }

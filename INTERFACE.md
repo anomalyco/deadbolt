@@ -732,7 +732,7 @@ pub enum SyncError {
 ### 5.5 Direct-Only Epoch Handoff Store (`handoff.blood`, prefix `ho_`, D5 — Wave 3a.5)
 
 - `HandoffStore { priv entries }` (`caps: []`) — bounded FIFO cache retaining at most `SYNC_HANDOFF_WINDOW_EPOCHS` (`8`) prior epochs mapping `from_epoch -> (next_epoch, sealed_manifest)`, where `sealed_manifest` is sealed under `sync_derive_meta_key(K_from_epoch)` (revoked peers see only membership transition metadata, never `K_{e+1}` or `route_id(e+1)`).
-- `ho_new() -> HandoffStore`, `ho_len(st: HandoffStore) -> u64`.
+- `ho_new() -> HandoffStore`, `ho_len(st: HandoffStore) -> u64`, `ho_entry_at(st: HandoffStore, index: u64) -> Option<(EpochId, EpochId, [u8])>` (FIFO order, borrowed manifest slice).
 - `ho_put(mut st, from_epoch: EpochId, next_epoch: EpochId, sealed_manifest: [u8]) fails { SyncError }` — rejects `from_epoch == next_epoch` or empty `sealed_manifest` (`.InvalidParam`) and `sealed_manifest.len() > SYNC_MAX_HANDOFF_MANIFEST` (`.TooLarge`); replaces an existing `from_epoch` entry in place, otherwise evicts the oldest entry FIFO when at capacity (`SYNC_HANDOFF_WINDOW_EPOCHS`).
 - `ho_get(st: HandoffStore, from_epoch: EpochId) -> Option<(EpochId, Vec<u8>)>` — returns a cloned copy of `(next_epoch, sealed_manifest)` if present.
 - `ho_fetch_chunk(st: HandoffStore, from_epoch: EpochId, offset: u64, len: u32) -> (EpochId, u64, Vec<u8>) fails { SyncError }` — fetches up to `len` bytes at `offset` (clamped to remaining bytes), returning `(next_epoch, total_len, chunk)`. Rejects `len == 0` or `offset >= total_len` (`.InvalidParam`), `len > SYNC_WS_CHUNK_MAX` (`.TooLarge`), and unknown epoch (`.NotFound`).

@@ -1,13 +1,21 @@
 declare namespace chrome {
   namespace runtime {
+    const id: string | undefined;
     const lastError: { message?: string } | undefined;
+    interface MessageSender {
+      id?: string;
+      tab?: tabs.Tab;
+      frameId?: number;
+      url?: string;
+      origin?: string;
+    }
     function getURL(path: string): string;
     function sendMessage<T = unknown>(message: unknown): Promise<T>;
     namespace onMessage {
       function addListener(
         cb: (
           message: unknown,
-          sender: unknown,
+          sender: MessageSender,
           sendResponse: (response?: unknown) => void,
         ) => boolean | void,
       ): void;
@@ -47,11 +55,11 @@ declare namespace chrome {
       currentWindow?: boolean;
     }
     function query(info: QueryInfo): Promise<Tab[]>;
-    function sendMessage<T = unknown>(tabId: number, message: unknown): Promise<T>;
+    function sendMessage<T = unknown>(tabId: number, message: unknown, options?: { frameId?: number }): Promise<T>;
   }
   namespace scripting {
     interface ScriptInjection {
-      target: { tabId: number };
+      target: { tabId: number; frameIds?: number[] };
       files: string[];
     }
     function executeScript(injection: ScriptInjection): Promise<unknown[]>;

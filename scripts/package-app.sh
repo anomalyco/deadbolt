@@ -55,7 +55,7 @@ cat > "$OUT/Contents/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleIconFile</key><string>Deadbolt</string>
 <key>CFBundleIconName</key><string>Deadbolt</string>
-<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 </dict></plist>

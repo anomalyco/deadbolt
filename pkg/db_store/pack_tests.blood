@@ -1,6 +1,6 @@
 /// Tests for `db_store` compacted checkpoint pack encode/decode and overview reads
 /// (Wave 2b hole `pack`, prefix `pk_`).
-namespace db_store;
+namespace db_store
 
 priv fn pk_test_fill32(seed: u8) -> [u8; 32] {
     let out: [u8; 32] = [0; 32]

@@ -1,6 +1,6 @@
 /// Canonical item record codec, inventory, export, and CRDT merge ops for `deadbolt_wasm` (prefix `dbw_`).
 /// All plaintext record buffers and derived keys are zeroized before return via `defer`.
-namespace deadbolt_wasm;
+namespace deadbolt_wasm
 
 priv const DBW_REC_VERSION: u8 = 1u8
 pub const DBW_MAX_EXPORT_RECORDS: u64 = 256u64
@@ -292,8 +292,9 @@ pub fn dbw_op_vault_import_records(req: std.json.Value) -> str fails { DbwErr } 
         }
         i += 1u64
     }
+    let max_ts = dbw_snap_max_ts(snap)
     let state_blob = dbw_seal_snap(snap, k_unlock, nonce24)?
-    let out: str = "\"added\":$added,\"updated\":$updated,\"skipped\":$skipped,\"state_blob\":"
+    let out: str = "\"added\":$added,\"updated\":$updated,\"skipped\":$skipped,\"max_updated_at\":$max_ts,\"state_blob\":"
     out.push(dbw_jstr(state_blob))
     dbw_ok_json(out)
 }

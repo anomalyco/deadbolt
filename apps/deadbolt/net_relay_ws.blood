@@ -1,7 +1,7 @@
 /// Dual-path relay-first WebSocket sync client and listener with authenticated
 /// Disco hole-punching inside `MeshSession` and optional RFC 5389 STUN probe
 /// (Wave 3cd hole `net_relay_ws`, prefix `nrw_`). See `INTERFACE.md` §8.3.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NRW_FWD_HDR_LEN: u64 = 41u64
 priv const NRW_REG_LEN: u64 = 41u64
@@ -14,11 +14,7 @@ priv const NRW_RBSR_MAX_RETRIES: u64 = 64u64
 
 priv struct nrw_RelayAddr { host: str, port: u16, path: str, use_tls: bool }
 
-priv fn nrw_read_u64(src: [u8], at: u64) -> u64 {
-    let v: u64 = 0u64
-    for i: u64 in 0..8u64 { v = v | (src[at + i].to_u64() << (i * 8u64).to_u32()) }
-    v
-}
+priv const NRW_MAX_PEER_ID: u64 = 0xffff_ffffu64
 
 priv fn nrw_copy12(src: [u8], at: u64) -> [u8; 12] {
     let out: [u8; 12] = [0u8; 12]
@@ -29,7 +25,7 @@ priv fn nrw_copy12(src: [u8], at: u64) -> [u8; 12] {
 priv fn nrw_rand_client_id() -> u64 needs { std.sys.Random } fails { CliError } {
     loop {
         let r = nc_rand_16()?
-        let id = nrw_read_u64(r, 0u64)
+        let id = hx_read_u32_le(r, 0u64)?.to_u64()
         if id != 0u64 && id != NRW_PEER_LISTENER { return id }
     }
 }
@@ -87,27 +83,31 @@ priv fn nrw_parse_relay_addr(s: str) -> nrw_RelayAddr fails { CliError } {
 }
 
 priv fn nrw_relay_send_fwd(mut ws: NwsConn, route_id: [u8; 32], dst_id: u64, tag: u8, body: [u8])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    if dst_id == 0u64 || dst_id > NRW_MAX_PEER_ID { fail .Usage }
     let out = std.bytes.Bytes.with_capacity(NRW_FWD_HDR_LEN + 1u64 + body.len())
     out.push_byte(NC_TAG_RELAY_FWD)
     out.push_bytes(route_id)
-    hx_push_u64_le(mut out, dst_id)
+    hx_push_u32_le(mut out, dst_id.to_u32())
+    hx_push_u32_le(mut out, 0u32)
     out.push_byte(tag)
     out.push_bytes(body)
     nws_send_binary(mut ws, out.view_of())?
 }
 
 priv fn nrw_relay_register(mut ws: NwsConn, route_id: [u8; 32], peer_id: u64)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    if peer_id == 0u64 || peer_id > NRW_MAX_PEER_ID { fail .Usage }
     let out = std.bytes.Bytes.with_capacity(NRW_REG_LEN)
     out.push_byte(NC_TAG_RELAY_REG)
     out.push_bytes(route_id)
-    hx_push_u64_le(mut out, peer_id)
+    hx_push_u32_le(mut out, peer_id.to_u32())
+    hx_push_u32_le(mut out, 0u32)
     nws_send_binary(mut ws, out.view_of())?
 }
 
 priv fn nrw_recv_relay(mut ws: NwsConn, route_id: [u8; 32]) -> Option<(u64, Vec<u8>)>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     loop {
         match nws_recv_poll(mut ws)? {
             Option.None => return Option.None,
@@ -119,11 +119,13 @@ priv fn nrw_recv_relay(mut ws: NwsConn, route_id: [u8; 32]) -> Option<(u64, Vec<
                 }
                 if frame.opcode != db_mesh.WsOpcode.Binary { return Option.None }
                 let pv: [u8] = frame.payload.view_of()
+                if pv.len() > 0u64 && pv[0] == NC_TAG_RELAY_PEERS { continue }
                 if pv.len() <= NRW_FWD_HDR_LEN || pv[0] != NC_TAG_RELAY_FWD
                     || !db_crypto.ct_eq(hx_copy_32(pv, 1u64), route_id) {
                     return Option.None
                 }
-                let src_id = nrw_read_u64(pv, 33u64)
+                let src_id = hx_read_u32_le(pv, 37u64)?.to_u64()
+                if src_id == 0u64 { return Option.None }
                 return Option.Some { value: (src_id, std.slice.to_vec(pv[NRW_FWD_HDR_LEN..pv.len()])) }
             }
         }
@@ -148,13 +150,13 @@ priv fn nrw_send_udp_tagged(udp: Option<std.os.Fd>, dst: db_mesh.Endpoint, tag: 
         let buf = std.bytes.Bytes.with_capacity(1u64 + body.len())
         buf.push_byte(tag)
         buf.push_bytes(body)
-        return (try { std.sys.Net.send_to(fd, dst.ip, dst.port, buf.view_of())? }) is Result.Ok { .. }
+        return (try { std.sys.Net.send_to(fd, nc_sockaddr4(dst.ip, dst.port), buf.view_of())? }) is Result.Ok { .. }
     }
     false
 }
 
 priv fn nrw_stun_probe(fd: std.os.Fd, stun_ep: db_mesh.Endpoint) -> Option<db_mesh.Endpoint>
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     let r = match try { nc_rand_16()? } { Result.Ok { value: v } => v, Result.Err { .. } => return Option.None }
     let tx_id = nrw_copy12(r, 0u64)
     let req = db_mesh.stun_encode_request(tx_id)
@@ -166,7 +168,7 @@ priv fn nrw_stun_probe(fd: std.os.Fd, stun_ep: db_mesh.Endpoint) -> Option<db_me
         let now = nc_now_ms()
         if now >= deadline { return Option.None }
         if !sent || nc_expired(now, last_send, NC_RTO_MS) {
-            let _ = try { std.sys.Net.send_to(fd, stun_ep.ip, stun_ep.port, req)? }
+            let _ = try { std.sys.Net.send_to(fd, nc_sockaddr4(stun_ep.ip, stun_ep.port), req)? }
             sent = true
             last_send = now
         }
@@ -183,7 +185,7 @@ priv fn nrw_stun_probe(fd: std.os.Fd, stun_ep: db_mesh.Endpoint) -> Option<db_me
 
 priv fn nrw_gather_candidates(
     udp: Option<std.os.Fd>, local_ep: db_mesh.Endpoint, stun_ep_opt: Option<db_mesh.Endpoint>,
-) -> Vec<db_mesh.Endpoint> needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+) -> Vec<db_mesh.Endpoint> needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     let cands: Vec<db_mesh.Endpoint> = []
     if udp is Option.Some { value: fd } && nc_valid_src(local_ep) {
         cands.push(local_ep)
@@ -210,7 +212,7 @@ priv fn nrw_hs_init(
     mut ws: NwsConn, route_id: [u8; 32], remote_pk: [u8; 32],
     local_sk: [u8; 32], psk: [u8; 32], prologue: [u8], deadline: u64,
 ) -> (db_crypto.NoiseDatagramPair, [u8; 16])
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let eph_sk = nc_rand_32()?
     defer db_crypto.wipe_bytes(mut eph_sk)
     let hs0 = nrw_init_hs(prologue, local_sk, eph_sk, remote_pk, psk)?
@@ -279,7 +281,7 @@ priv fn nrw_seal_on(
 priv fn nrw_link_send_raw(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     mut sess: db_mesh.MeshSession, plain: [u8],
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     if sess.selector.active == db_mesh.PathKind.Direct && udp is Option.Some { .. } {
         if sess.selector.active_direct is Option.Some { value: ep } {
             let pkt = nrw_seal_on(mut sess, db_mesh.PathKind.Direct, Option.Some { value: ep }, NRW_INNER_SYNC, plain)?
@@ -294,7 +296,7 @@ priv fn nrw_link_send_raw(
 priv fn nrw_link_send_msg(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     mut sess: db_mesh.MeshSession, msg: db_sync.SyncMsg,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let raw = try { db_sync.sync_msg_encode(msg)? } catch { _ => fail .Crypto }
     nrw_link_send_raw(mut ws, udp, route_id, dst_id, mut sess, raw.view_of())?
 }
@@ -302,7 +304,7 @@ priv fn nrw_link_send_msg(
 priv fn nrw_link_send_err(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     mut sess: db_mesh.MeshSession, msg_seq: u64, code: u8,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let buf = std.bytes.Bytes.with_capacity(NC_NODE_ERR_LEN)
     buf.push_byte(NC_TAG_NODE_ERR)
     hx_push_u64_le(mut buf, msg_seq)
@@ -313,7 +315,7 @@ priv fn nrw_link_send_err(
 priv fn nrw_send_disco_quiet(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     dst_ep: Option<db_mesh.Endpoint>, mut sess: db_mesh.MeshSession, msg: db_mesh.DiscoMsg,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     let raw = match try { db_mesh.disco_encode(msg)? } {
         Result.Ok { value: v } => v,
         Result.Err { .. } => return (),
@@ -337,7 +339,7 @@ priv fn nrw_send_disco_quiet(
 priv fn nrw_send_cmm_quiet(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     mut sess: db_mesh.MeshSession, cands: [db_mesh.Endpoint],
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     if udp is Option.Some { .. } && cands.len() > 0u64 {
         nrw_send_disco_quiet(
             mut ws, udp, route_id, dst_id, Option.None, mut sess,
@@ -349,7 +351,7 @@ priv fn nrw_send_cmm_quiet(
 priv fn nrw_handle_disco(
     buf: [u8], src_ep: Option<db_mesh.Endpoint>, mut ws: NwsConn, udp: Option<std.os.Fd>,
     route_id: [u8; 32], dst_id: u64, mut sess: db_mesh.MeshSession, now_ms: u64,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     if udp is Option.None { return () }
     let msg = match try { db_mesh.disco_decode(buf)? } {
         Result.Ok { value: m } => m,
@@ -401,7 +403,7 @@ priv fn nrw_disco_tick(udp: Option<std.os.Fd>, mut sess: db_mesh.MeshSession, la
 priv fn nrw_unpack_inner(
     pt: Vec<u8>, src_ep: Option<db_mesh.Endpoint>, mut ws: NwsConn, udp: Option<std.os.Fd>,
     route_id: [u8; 32], dst_id: u64, mut sess: db_mesh.MeshSession, now_ms: u64,
-) -> Option<Vec<u8>> needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } {
+) -> Option<Vec<u8>> needs { std.sys.Clock, std.sys.Net, std.sys.Random } {
     if pt.len() <= 1u64 { return Option.None }
     let pv: [u8] = pt.view_of()
     if pv[0] == NRW_INNER_SYNC { return Option.Some { value: std.slice.to_vec(pv[1..pv.len()]) } }
@@ -414,7 +416,7 @@ priv fn nrw_unpack_inner(
 priv fn nrw_link_poll_plain(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     mut sess: db_mesh.MeshSession, now_ms: u64,
-) -> Option<Vec<u8>> needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> Option<Vec<u8>> needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let _ = db_mesh.ps_on_tick(mut sess.selector, now_ms)
     if nrw_recv_relay(mut ws, route_id)? is Option.Some { value: pkt } {
         let (src_id, inner) = move pkt
@@ -442,7 +444,7 @@ priv fn nrw_link_poll_plain(
 priv fn nrw_rpc_raw(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], dst_id: u64,
     mut sess: db_mesh.MeshSession, deadline: u64, req: [u8],
-) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let sent: bool = false
     let last_send: u64 = 0u64
     let last_ping: u64 = 0u64
@@ -480,7 +482,7 @@ priv fn nrw_sync_rbsr(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32],
     mut sess: db_mesh.MeshSession, deadline: u64, local_sorted: [db_vault.BlobHash],
 ) -> (Vec<db_vault.BlobHash>, Vec<db_vault.BlobHash>)
-    needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let pending: Vec<db_sync.RbsrRange> = [
         db_sync.RbsrRange { lower: db_vault.BlobHash { bytes: [0u8; 32] }, upper: Option.None },
     ]
@@ -513,7 +515,7 @@ priv fn nrw_sync_rbsr(
 priv fn nrw_fetch_obj(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32],
     mut sess: db_mesh.MeshSession, deadline: u64, hash: db_vault.BlobHash,
-) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let recv_opt: Option<db_mesh.ChunkReceiver> = Option.None
     let idx: u64 = 0u64
     let done: bool = false
@@ -534,7 +536,7 @@ priv fn nrw_fetch_obj(
 priv fn nrw_push_obj(
     mut ws: NwsConn, udp: Option<std.os.Fd>, route_id: [u8; 32], mut sess: db_mesh.MeshSession,
     deadline: u64, conn_nonce: [u8; 16], write_sk: [u8; 32], mut msg_seq: u64, hash: db_vault.BlobHash, data: [u8],
-) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep } fails { CliError } {
+) -> u64 needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
     let total = data.len()
     let offset: u64 = 0u64
     let max_evgen: u64 = 0u64
@@ -558,19 +560,20 @@ priv fn nrw_push_obj(
 }
 
 priv fn nrw_connect_relay(relay_addr: str, timeout_ms: u64) -> NwsConn
-    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.TlsRoots }
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
     fails { CliError } {
     let ra = nrw_parse_relay_addr(relay_addr)?
     let conn_ms = if timeout_ms == 0u64 { NC_DEFAULT_SYNC_TIMEOUT_MS } else { timeout_ms }
-    nws_connect_ws(ra.host.clone(), ra.port, ra.path.clone(), ra.use_tls, conn_ms)?
+    nws_connect_ws(ra.host, ra.port, ra.path, ra.use_tls, conn_ms)?
 }
 
 /// Syncs an already-unlocked vault with a peer through a WebSocket relay; returns `(sent, recv, merged)`.
 pub fn nrw_sync_via_relay_unlocked(
     sh: db_store.StoreHandle, u: UnlockedVault, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
     udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
-) -> (u64, u64, u64) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
+) -> (u64, u64, u64) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
+    la_check_current_epoch(sh, u)?
     let stun_ep_opt: Option<db_mesh.Endpoint> = if udp_relay_opt is Option.Some { value: s } {
         Option.Some { value: nc_parse_peer_addr(s)? }
     } else { Option.None }
@@ -620,6 +623,7 @@ pub fn nrw_sync_via_relay_unlocked(
         if nm_in_chain(u.bootstrap, h) { continue }
         let bytes = nrw_fetch_obj(mut ws, udp_fd_opt, route_id, mut sess, deadline, h)?
         if nm_try_open_delta(u, bytes.view_of()) is Option.Some { .. } {
+            la_check_current_epoch(sh, u)?
             let _ = try { db_store.store_put_object(sh, bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
             recv_cnt += 1u64
         }
@@ -631,6 +635,7 @@ pub fn nrw_sync_via_relay_unlocked(
         if nm_in_chain(u.bootstrap, h) { continue }
         let bytes = try { db_store.store_get_object(sh, h)? } catch { err => fail hx_map_store_err(err) }
         if nm_try_open_delta(u, bytes.view_of()) is Option.None { continue }
+        la_check_current_epoch(sh, u)?
         let _ev = nrw_push_obj(
             mut ws, udp_fd_opt, route_id, mut sess, deadline, conn_nonce, write_sk, mut msg_seq, h, bytes.view_of(),
         )?
@@ -644,7 +649,7 @@ pub fn nrw_sync_via_relay_unlocked(
 pub fn nrw_sync_via_relay(
     vault_dir: str, relay_addr: str, peer_pk_opt: Option<[u8; 32]>,
     udp_relay_opt: Option<str>, relay_only: bool, timeout_ms: u64,
-) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio, std.sys.TlsRoots }
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { CliError } {
     let sh = vo_store_handle(vault_dir)?
     let u = io_unlock_env(sh, Option.None)?

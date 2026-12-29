@@ -2,7 +2,7 @@
 /// Zero disk storage, zero vault keys, bounded in-memory peer table with 60 s TTL,
 /// stateless return-routability cookies, explicit single-destination forwarding, and
 /// bounded per-IP token-bucket rate limiting.
-namespace deadbolt;
+namespace deadbolt
 
 priv const NR_MAX_ROUTES: u64 = 256u64
 priv const NR_MAX_PEERS_PER_ROUTE: u64 = 8u64
@@ -267,7 +267,7 @@ pub fn nr_run(
     listen_addr: str,
     once: Option<u64>,
     timeout_ms: Option<u64>,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let cookie_secret = nc_rand_32()?
     defer db_crypto.wipe_bytes(mut cookie_secret)
     let (fd, _) = nc_bind_udp_labeled(listen_addr, "relay ")?
@@ -307,7 +307,7 @@ pub fn nr_run(
 
 pub fn nr_cli(
     args: Vec<str>,
-) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Sleep, std.sys.Stdio } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
     let listen_addr: Option<str> = Option.None
     let ws_addr: Option<str> = Option.None
     let once: Option<u64> = Option.None

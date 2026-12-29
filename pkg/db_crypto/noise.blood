@@ -1,7 +1,7 @@
 /// Noise Protocol Framework revision 34: `Noise_IKpsk2_25519_ChaChaPoly_SHA256` and
 /// `Noise_XXpsk0_25519_ChaChaPoly_SHA256` (Wave 2a hole `noise`, prefix `ns_`).
 /// Used by D5 pinned sync and D6 QR pairing; see `INTERFACE.md` §2.16.
-namespace db_crypto;
+namespace db_crypto
 
 /// Standard Noise rev 34 protocol name for pinned 1-RTT sync (D5).
 pub const NOISE_PROTO_IKPSK2: str = "Noise_IKpsk2_25519_ChaChaPoly_SHA256"
@@ -69,10 +69,10 @@ pub struct NoiseHandshake {
 /// `send_cipher` and `recv_cipher` are oriented for the local role.
 /// Always call `noise_wipe_transport` when finished.
 pub struct NoiseTransport {
-    send_cipher: NoiseCipherState,
-    recv_cipher: NoiseCipherState,
-    handshake_hash: [u8; 32],
-    remote_static: Option<[u8; 32]>,
+    pub send_cipher: NoiseCipherState,
+    pub recv_cipher: NoiseCipherState,
+    pub handshake_hash: [u8; 32],
+    pub remote_static: Option<[u8; 32]>,
     priv wiped: bool,
 }
 
@@ -495,7 +495,7 @@ pub fn noise_read_message(mut hs: NoiseHandshake, message: [u8]) -> Vec<u8> fail
         fail .OutputTooLong
     }
     let payload: Vec<u8> = try {
-        let mut pos: u64 = 0
+        let pos: u64 = 0
         if hs.pattern == NoisePattern.IKpsk2 {
             if hs.msg_index == 0u8 {
                 pos = ns_read_e(mut hs, message, pos)?

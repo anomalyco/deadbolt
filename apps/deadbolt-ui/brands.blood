@@ -2,7 +2,7 @@
 /// The paths are inset about 1/255 em for linear-light edge coverage.
 /// A constrained Delaunay mesh limits spikes at tight corners and keeps
 /// SVG parsing, file I/O and heap allocation out of the frame.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
 /// Match complete host names only. In particular a service name in the
 /// path, userinfo or a longer host name must not confer that service's mark.
@@ -17,7 +17,7 @@ priv fn dui_site(url: str, domain: str) -> bool {
     end == url.len() || url.byte(end) == 47 || url.byte(end) == 63 || url.byte(end) == 35
 }
 
-fn dui_service(item: ItemRow) -> DuiGlyph {
+priv fn dui_service(item: ItemRow) -> DuiGlyph {
     if item.template != "Login" { return dui_template_icon(item.template) }
     let url = item.url
     if dui_site(url, "github.com") { return .GitHub }
@@ -54,7 +54,7 @@ priv fn dui_mesh(mut c: ui.canvas.Ctx, xy: [u8], ix: [u8], ink: ui.Color) {
     }
 }
 
-fn dui_brand_mesh(mut c: ui.canvas.Ctx, which: DuiGlyph, ink: ui.Color) {
+priv fn dui_brand_mesh(mut c: ui.canvas.Ctx, which: DuiGlyph, ink: ui.Color) {
     match which {
         .Cloudflare => {
             let xy: [u8; 192] = [

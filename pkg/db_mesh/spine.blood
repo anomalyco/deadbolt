@@ -1,6 +1,6 @@
 /// Core constants, errors, IPv4 endpoint helpers, and rotating LAN beacon tags
 /// for `db_mesh` (Wave 3b-1, prefix `ms_`).
-namespace db_mesh;
+namespace db_mesh
 
 /// RFC 5389 STUN fixed magic cookie (`0x2112a442`).
 pub const MESH_STUN_MAGIC: u32 = 0x2112_a442u32
@@ -57,8 +57,8 @@ pub enum PathKind {
 /// IPv4 socket endpoint with host-order address (e.g. `127.0.0.1` = `0x7f00_0001`).
 @derive(Copy, Eq)
 pub struct Endpoint {
-    ip: u32,
-    port: u16,
+    pub ip: u32,
+    pub port: u16,
 }
 
 /// Packs four IPv4 octets into a host-order `u32`.

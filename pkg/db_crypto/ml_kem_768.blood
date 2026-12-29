@@ -1,6 +1,6 @@
 /// FIPS 203 ML-KEM-768 key encapsulation mechanism (Wave 2a hole `ml_kem_768`, prefix `mlk_`).
 /// Pure Blood over `sha3.blood` (FIPS 202); see `INTERFACE.md` §2.14.
-namespace db_crypto;
+namespace db_crypto
 
 /// Module rank `k = 3` for ML-KEM-768 (`n = 256`, `q = 3329`, `eta_1 = eta_2 = 2`, `d_u = 10`, `d_v = 4`).
 pub const MLKEM768_K: u64 = 3
@@ -18,15 +18,15 @@ pub const MLKEM768_SEED_LEN: u64 = 32
 /// ML-KEM-768 keypair: encapsulation key `ek` (1,184 B) and decapsulation key `dk` (2,400 B).
 /// Callers must wipe `dk` via `wipe_bytes` once finished.
 pub struct MlKem768Keypair {
-    ek: Vec<u8>,
-    dk: Vec<u8>,
+    pub ek: Vec<u8>,
+    pub dk: Vec<u8>,
 }
 
 /// ML-KEM-768 encapsulation output: ciphertext `ct` (1,088 B) and 32-byte shared secret `ss`.
 /// Callers must wipe `ss` via `wipe_bytes` once finished.
 pub struct MlKem768Encap {
-    ct: Vec<u8>,
-    ss: [u8; 32],
+    pub ct: Vec<u8>,
+    pub ss: [u8; 32],
 }
 
 priv const mlk_q: i64 = 3329i64

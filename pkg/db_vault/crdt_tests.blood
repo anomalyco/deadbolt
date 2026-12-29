@@ -1,5 +1,5 @@
 /// Wave 1b tests for causal CRDT primitives (`crdt`, prefix `crdt_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn crdt_dev(seed: u8) -> DeviceId {
     let bytes: [u8; 32] = [0u8; 32]

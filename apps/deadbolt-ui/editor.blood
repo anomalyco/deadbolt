@@ -1,22 +1,22 @@
 /// Name and actions stay in place while the middle of the editor scrolls.
-namespace deadbolt_ui;
+namespace deadbolt_ui
 
-fn dui_on_new_title(move c: ui.FieldChange) -> Msg { .NewTitleChanged { change: move c } }
-fn dui_on_new_user(move c: ui.FieldChange) -> Msg { .NewUserChanged { change: move c } }
-fn dui_on_new_pass(move c: ui.FieldChange) -> Msg { .NewPassChanged { change: move c } }
-fn dui_on_new_url(move c: ui.FieldChange) -> Msg { .NewUrlChanged { change: move c } }
-fn dui_on_new_otp(move c: ui.FieldChange) -> Msg { .NewOtpChanged { change: move c } }
-fn dui_on_new_tags(move c: ui.FieldChange) -> Msg { .NewTagsChanged { change: move c } }
-fn dui_on_new_notes(move c: ui.FieldChange) -> Msg { .NewNotesChanged { change: move c } }
+priv fn dui_on_new_title(move c: ui.FieldChange) -> Msg { .NewTitleChanged { change: move c } }
+priv fn dui_on_new_user(move c: ui.FieldChange) -> Msg { .NewUserChanged { change: move c } }
+priv fn dui_on_new_pass(move c: ui.FieldChange) -> Msg { .NewPassChanged { change: move c } }
+priv fn dui_on_new_url(move c: ui.FieldChange) -> Msg { .NewUrlChanged { change: move c } }
+priv fn dui_on_new_otp(move c: ui.FieldChange) -> Msg { .NewOtpChanged { change: move c } }
+priv fn dui_on_new_tags(move c: ui.FieldChange) -> Msg { .NewTagsChanged { change: move c } }
+priv fn dui_on_new_notes(move c: ui.FieldChange) -> Msg { .NewNotesChanged { change: move c } }
 
-fn dui_editor_type(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_editor_type(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let built_in = s.draft.type_index >= s.templates.len() || s.templates[s.draft.type_index].is_builtin
-    let type_row = v.stack("type", if built_in { .Fixed(180.0) } else { .Fill }, .Fixed(30.0))
-    v.style(ui.slab.Style { fill_color: .Some(p.card), border_w: 0.75,
-        border_color: .Some(p.rim), radius: 7.0 })
+    let type_row = v.open_stack("type", ui.Box { w: if built_in { .Fixed(180.0) } else { .Fill }, h: .Fixed(30.0),
+        style: v.style(ui.Style { bg: .Some(p.card), border_w: 0.75,
+            border: .Some(p.rim), radius: 7.0 }) })
     let _ = dui_hit(p, s, mut v, "choose", "Item type", false, .SetPicker { picker: .Type })
-    let label = v.aligned("label", .Fill, .Fill, 8.0, .Center)
-    v.pad(ui.slab.Insets.xy(10.0, 0.0))
+    let label = v.open_row("label", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center,
+        pad: ui.Insets.xy(10.0, 0.0) })
     v.decorative()
     dui_glyph(p, mut v, "key", dui_template_icon(s.draft.template), 16.0, .Text)
     if s.draft.type_index < s.templates.len() {
@@ -28,17 +28,21 @@ fn dui_editor_type(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.spacer("type_gap", .Fill, .Fixed(12.0))
 }
 
-fn dui_editor_choices(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let sc = dui_scroll(mut v, "templates", .Fill, 2.0)
-    v.pad(ui.slab.Insets { bottom: 18.0, ..ui.slab.Insets.zero() })
+priv fn dui_editor_choices(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let layer = v.open_stack("templates", ui.Box { w: .Fill, h: .Fill })
+    let content = v.open_scroll("scroll", ui.Box {
+        w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { bottom: 18.0, ..ui.Insets.zero() },
+        style: v.style(ui.Style { clip_children: true, snap_children: true }),
+    })
+    let sc = DuiScroll { layer: move layer, content: move content }
     for i in 0..s.templates.len() {
         let t = s.templates[i]
         let active = i == s.draft.type_index
-        let slot = v.col_ix(i, .Fill, .Fixed(34.0), 0.0)
-        let row = v.stack("option", .Fill, .Fill)
+        let slot = v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed(34.0), gap: 0.0 })
+        let row = v.open_stack("option", ui.Box { w: .Fill, h: .Fill })
         let _ = dui_hit(p, s, mut v, "pick", t.name, active, .ChooseType { idx: i })
-        let label = v.aligned("label", .Fill, .Fill, 10.0, .Center)
-        v.pad(ui.slab.Insets.xy(10.0, 0.0))
+        let label = v.open_row("label", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center,
+            pad: ui.Insets.xy(10.0, 0.0) })
         v.decorative()
         dui_glyph(p, mut v, "type", dui_template_icon(t.name), 16.0, if active { .Text } else { .Quiet })
         dui_lbl(p, mut v, "name", t.name, .Fill, 19.0, 13.0, DUI_MEDIUM, .Text)
@@ -50,59 +54,58 @@ fn dui_editor_choices(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_end_scroll(mut v, move sc, 10.0, p.detail)
 }
 
-fn dui_editor_title(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let row = v.aligned("title_group", .Fill, .Fixed(36.0), 6.0, .Center)
+priv fn dui_editor_title(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let row = v.open_row("title_group", ui.Box { w: .Fill, h: .Fixed(36.0), gap: 6.0, align: .Center })
     let empty = s.new_title.value.len() == 0
-    dui_field_in(mut v, "nt", "Name", .Fill, ui.slab.Font.sized(16.0, DUI_HEADING), s.new_title, dui_on_new_title)
-    let focused = s.focus == v.last_id()
-    v.style(ui.slab.Style { fill_color: .Some(p.input), border_w: if focused { 1.0 } else { 0.0 },
-        border_color: .Some(p.focus), radius: 7.0, ink_color: .Some(if empty { p.faint } else { p.text }),
-        pad: ui.slab.Insets.xy(10.0, 10.0) })
-    if s.is_demo {
-        dui_icon_button(p, s, mut v, "favorite", if s.draft.favorite { "Remove favorite" } else { "Add favorite" },
-            if s.draft.favorite { .FilledStar } else { .Star }, 28.0, .ToggleFavorite)
-    }
+    let focused = s.focus == v.scope_id().child("nt")
+    let st = v.style(ui.Style { bg: .Some(p.input), border_w: if focused { 1.0 } else { 0.0 },
+        border: .Some(p.focus), radius: 7.0, color: .Some(if empty { p.faint } else { p.text }),
+        pad: ui.Insets.xy(10.0, 10.0) })
+    dui_field_in(mut v, "nt", "Name", .Fill, ui.Font.sized(16.0, DUI_HEADING), st, s.new_title, dui_on_new_title)
+    dui_icon_button(p, s, mut v, "favorite", if s.draft.favorite { "Remove favorite" } else { "Add favorite" },
+        if s.draft.favorite { .FilledStar } else { .Star }, 28.0, .ToggleFavorite)
     v.end(move row)
 }
 
-fn dui_editor_style(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, empty: bool) {
-    let focused = s.focus == v.last_id()
-    v.style(ui.slab.Style {
-        fill_color: .Some(if focused { p.input } else { ui.Color.clear() }),
-        pad: ui.slab.Insets.xy(6.0, 7.0), radius: 5.0,
-        border_w: if focused { 1.0 } else { 0.0 }, border_color: .Some(p.focus),
+priv fn dui_editor_style(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
+    let focused = s.focus == v.scope_id().child(key)
+    v.style(ui.Style {
+        bg: .Some(if focused { p.input } else { ui.Color.clear() }),
+        pad: ui.Insets.xy(6.0, 7.0), radius: 5.0,
+        border_w: if focused { 1.0 } else { 0.0 }, border: .Some(p.focus),
         ..dui_field_style(p, empty, 6.0, 6.0)
     })
 }
 
-fn dui_editor_label(p: DuiPalette, mut v: ui.slab.View<Msg>, title: str) {
-    let label = v.col("label", .Fill, .Fixed(14.0), 0.0)
-    v.pad(ui.slab.Insets.xy(6.0, 0.0))
+priv fn dui_editor_label(p: DuiPalette, mut v: ui.View<Msg>, title: str) {
+    let label = v.open_col("label", ui.Box { w: .Fill, h: .Fixed(14.0), gap: 0.0,
+        pad: ui.Insets.xy(6.0, 0.0) })
     dui_lbl(p, mut v, "name", title, .Fill, 14.0, 11.0, DUI_CAPTION, .Quiet)
     v.end(move label)
 }
 
-fn dui_editor_line(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, group: str, key: str, label: str,
+priv fn dui_editor_line(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, group: str, key: str, label: str,
     hint: str, field: ui.TextField, send: fn(move ui.FieldChange) -> Msg) {
-    let line = v.col(group, .Fill, .Fixed(43.0), 1.0)
+    let line = v.open_col(group, ui.Box { w: .Fill, h: .Fixed(43.0), gap: 1.0 })
     dui_editor_label(p, mut v, label)
-    dui_field_in(mut v, key, hint, .Fill, ui.slab.Font.sized(13.0, DUI_BODY), field, send)
-    dui_editor_style(p, s, mut v, field.value.len() == 0)
+    let st = dui_editor_style(p, s, mut v, key, field.value.len() == 0)
+    dui_field_in(mut v, key, hint, .Fill, ui.Font.sized(13.0, DUI_BODY), st, field, send)
     v.end(move line)
 }
 
-fn dui_secret_row(mut v: ui.slab.View<Msg>, key: str) -> ui.slab.Group {
-    v.aligned(key, .Fill, .Fixed(28.0), 2.0, .Center)
+priv fn dui_secret_row(mut v: ui.View<Msg>, key: str) -> ui.Group {
+    v.open_row(key, ui.Box { w: .Fill, h: .Fixed(28.0), gap: 2.0, align: .Center })
 }
 
-fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let group = v.col("pass_group", .Fill, .Hug, 1.0)
+priv fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let group = v.open_col("pass_group", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "Password")
     let row = dui_secret_row(mut v, "password_row")
-    let font = ui.slab.Font.sized(12.0, if s.new_pass.value.len() == 0 { DUI_HINT } else { DUI_MONO })
-    if s.draft_revealed { dui_field_in(mut v, "np", "Enter or generate", .Fill, font, s.new_pass, dui_on_new_pass) }
-    else { dui_field_in(mut v, "np", "Enter or generate", .Fill, font, s.new_mask, dui_on_new_pass) }
-    dui_editor_style(p, s, mut v, s.new_pass.value.len() == 0)
+    let empty = s.new_pass.value.len() == 0
+    let st = dui_editor_style(p, s, mut v, "np", empty)
+    let font = ui.Font.sized(12.0, if empty { DUI_HINT } else { DUI_MONO })
+    if s.draft_revealed { dui_field_in(mut v, "np", "Enter or generate", .Fill, font, st, s.new_pass, dui_on_new_pass) }
+    else { dui_field_in(mut v, "np", "Enter or generate", .Fill, font, st, s.new_mask, dui_on_new_pass) }
     dui_icon_button(p, s, mut v, "generate", "Generate password", .Rotate, 26.0, .GeneratePassword { phrase: false })
     if !deadbolt.la_totp_uri(s.new_pass.value) {
         dui_icon_button(p, s, mut v, "reveal", if s.draft_revealed { "Hide password" } else { "Reveal password" },
@@ -110,7 +113,7 @@ fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     }
     v.end(move row)
     if s.draft.generated {
-        let actions = v.row("generator", .Fill, .Fixed(28.0), 6.0)
+        let actions = v.open_row("generator", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 6.0 })
         dui_btn(p, s, mut v, "password", "Password", .Fill, 28.0, .Secondary, .GeneratePassword { phrase: false })
         dui_btn(p, s, mut v, "phrase", "5 words", .Fill, 28.0, .Secondary, .GeneratePassword { phrase: true })
         v.end(move actions)
@@ -118,15 +121,16 @@ fn dui_editor_password(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_editor_otp(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let group = v.col("otp_group", .Fill, .Hug, 1.0)
+priv fn dui_editor_otp(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let group = v.open_col("otp_group", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "OTP")
     let row = dui_secret_row(mut v, "otp_row")
     let hint = if s.draft.has_otp { "Kept · type to replace" } else { "otpauth:// link or secret" }
-    let font = ui.slab.Font.sized(12.0, if s.draft.otp.value.len() == 0 { DUI_MONO_HINT } else { DUI_MONO })
-    if s.draft.reveal { dui_field_in(mut v, "otp", hint, .Fill, font, s.draft.otp, dui_on_new_otp) }
-    else { dui_field_in(mut v, "otp", hint, .Fill, font, s.draft.mask, dui_on_new_otp) }
-    dui_editor_style(p, s, mut v, s.draft.otp.value.len() == 0)
+    let empty = s.draft.otp.value.len() == 0
+    let st = dui_editor_style(p, s, mut v, "otp", empty)
+    let font = ui.Font.sized(12.0, if empty { DUI_MONO_HINT } else { DUI_MONO })
+    if s.draft.reveal { dui_field_in(mut v, "otp", hint, .Fill, font, st, s.draft.otp, dui_on_new_otp) }
+    else { dui_field_in(mut v, "otp", hint, .Fill, font, st, s.draft.mask, dui_on_new_otp) }
     if !s.draft.has_otp || s.draft.otp.value.len() > 0 {
         dui_icon_button(p, s, mut v, "reveal", if s.draft.reveal { "Hide key" } else { "Reveal key" },
             if s.draft.reveal { .Hide } else { .Reveal }, 26.0, .ToggleDraftOtp)
@@ -135,15 +139,15 @@ fn dui_editor_otp(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let group = v.col("signin", .Fill, .Hug, 4.0)
-    let row = v.aligned("row", .Fill, .Fixed(32.0), 8.0, .Center)
-    v.pad(ui.slab.Insets.xy(6.0, 0.0))
+priv fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let group = v.open_col("signin", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+    let row = v.open_row("row", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center,
+        pad: ui.Insets.xy(6.0, 0.0) })
     dui_lbl(p, mut v, "label", "Sign in with", .Fill, 18.0, 12.0, DUI_LABEL, .Quiet)
-    let picker = v.stack("picker", .Fixed(90.0), .Fixed(28.0))
+    let picker = v.open_stack("picker", ui.Box { w: .Fixed(90.0), h: .Fixed(28.0) })
     let _ = dui_hit(p, s, mut v, "trigger", "Sign in with", false, .SetPicker { picker: .SignIn })
-    let label = v.aligned("label", .Fill, .Fill, 4.0, .Center)
-    v.pad(ui.slab.Insets.xy(6.0, 0.0))
+    let label = v.open_row("label", ui.Box { w: .Fill, h: .Fill, gap: 4.0, align: .Center,
+        pad: ui.Insets.xy(6.0, 0.0) })
     v.decorative()
     dui_lbl(p, mut v, "value", s.draft.sign_in, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
     dui_glyph(p, mut v, "down", .Down, 12.0, .Quiet)
@@ -151,7 +155,7 @@ fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move picker)
     v.end(move row)
     if s.picker == .SignIn {
-        let choices = v.row("options", .Fill, .Fixed(28.0), 6.0)
+        let choices = v.open_row("options", ui.Box { w: .Fill, h: .Fixed(28.0), gap: 6.0 })
         for service in ["None", "Apple", "Google"] {
             dui_segment(p, s, mut v, service, service, service == s.draft.sign_in, .SetSignIn { service: service.clone() })
         }
@@ -160,21 +164,21 @@ fn dui_sign_in(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     v.end(move group)
 }
 
-fn dui_editor_tags(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let group = v.col("tags", .Fill, .Hug, 1.0)
+priv fn dui_editor_tags(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let group = v.open_col("tags", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "Tags")
     let i: u64 = 0
     while i < s.draft.chips.len() {
-        let row = v.row_ix(i, .Fill, .Fixed(24.0), 6.0)
+        let row = v.open_row_ix(i, ui.Box { w: .Fill, h: .Fixed(24.0), gap: 6.0 })
         let limit = std.num.min<u64>(s.draft.chips.len(), i + 2)
         while i < limit {
-            let chip = v.row_ix(i, .Hug, .Fill, 0.0)
-            let remove = v.stack("chip", .Hug, .Fill)
-            v.button_box("remove", "", .Fill, .Fill, ui.slab.Font.body(), .RemoveTag { idx: i })
-            v.style(ui.slab.Style { fill_color: .Some(p.selected), radius: 6.0 })
+            let chip = v.open_row_ix(i, ui.Box { w: .Hug, h: .Fill, gap: 0.0 })
+            let remove = v.open_stack("chip", ui.Box { w: .Hug, h: .Fill })
+            let remove_st = v.style(ui.Style { bg: .Some(p.selected), radius: 6.0 })
+            v.button_box("remove", "", .Fill, .Fill, remove_st, .RemoveTag { idx: i })
             v.describe(0, "Remove tag")
-            let text = v.aligned("contents", .Hug, .Fill, 6.0, .Center)
-            v.pad(ui.slab.Insets.xy(8.0, 0.0))
+            let text = v.open_row("contents", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center,
+                pad: ui.Insets.xy(8.0, 0.0) })
             dui_lbl(p, mut v, "label", s.draft.chips[i], .Hug, 14.0, 11.0, DUI_CAPTION, .Text)
             dui_glyph(p, mut v, "clear", .Close, 12.0, .Faint)
             v.end(move text)
@@ -184,14 +188,14 @@ fn dui_editor_tags(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         }
         v.end(move row)
     }
-    let add = v.col("add", .Fill, .Fixed(29.0), 0.0)
-    dui_field_in(mut v, "tags", "Add a tag", .Fill, ui.slab.Font.sized(13.0, DUI_BODY), s.draft.tags, dui_on_new_tags)
-    dui_editor_style(p, s, mut v, s.draft.tags.value.len() == 0)
+    let add = v.open_col("add", ui.Box { w: .Fill, h: .Fixed(29.0), gap: 0.0 })
+    let st = dui_editor_style(p, s, mut v, "tags", s.draft.tags.value.len() == 0)
+    dui_field_in(mut v, "tags", "Add a tag", .Fill, ui.Font.sized(13.0, DUI_BODY), st, s.draft.tags, dui_on_new_tags)
     v.end(move add)
     v.end(move group)
 }
 
-fn dui_editor_notes(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
+priv fn dui_editor_notes(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     // TextField is single-line. Keep existing line breaks intact until a
     // user explicitly supplies replacement notes.
     let hint = if s.draft.keep_notes { "Leave blank to keep notes" } else { "Add notes" }
@@ -199,20 +203,20 @@ fn dui_editor_notes(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         dui_editor_line(p, s, mut v, "notes_group", "notes", "Notes", hint, s.draft.notes, dui_on_new_notes)
         return
     }
-    let group = v.col("notes_group", .Fill, .Hug, 1.0)
+    let group = v.open_col("notes_group", ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     dui_editor_label(p, mut v, "Notes")
     let row = dui_secret_row(mut v, "note_row")
-    let font = ui.slab.Font.sized(12.0, DUI_MONO)
-    if s.draft.show_note { dui_field_in(mut v, "notes", hint, .Fill, font, s.draft.notes, dui_on_new_notes) }
-    else { dui_field_in(mut v, "notes", hint, .Fill, font, s.draft.note_mask, dui_on_new_notes) }
-    dui_editor_style(p, s, mut v, s.draft.notes.value.len() == 0)
+    let font = ui.Font.sized(12.0, DUI_MONO)
+    let st = dui_editor_style(p, s, mut v, "notes", s.draft.notes.value.len() == 0)
+    if s.draft.show_note { dui_field_in(mut v, "notes", hint, .Fill, font, st, s.draft.notes, dui_on_new_notes) }
+    else { dui_field_in(mut v, "notes", hint, .Fill, font, st, s.draft.note_mask, dui_on_new_notes) }
     dui_icon_button(p, s, mut v, "reveal", if s.draft.show_note { "Hide note" } else { "Reveal note" },
         if s.draft.show_note { .Hide } else { .Reveal }, 26.0, .ToggleDraftNote)
     v.end(move row)
     v.end(move group)
 }
 
-fn dui_typed_hint(f: DuiTyped) -> str {
+priv fn dui_typed_hint(f: DuiTyped) -> str {
     if f.keep { return "Leave blank to keep" }
     if f.spec.name == "expiry" || f.spec.name == "expires" { return "YYYY-MM" }
     if f.spec.name == "rp_id" || f.spec.name == "host" { return "example.com" }
@@ -223,11 +227,11 @@ fn dui_typed_hint(f: DuiTyped) -> str {
     if f.spec.required { "Required" } else { "Optional" }
 }
 
-fn dui_on_typed(move change: ui.FieldChange) -> Msg { .TypedChanged { idx: 0, change: move change } }
+priv fn dui_on_typed(move change: ui.FieldChange) -> Msg { .TypedChanged { idx: 0, change: move change } }
 
-fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u64) {
+priv fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, idx: u64) {
     let f = s.draft.typed[idx]
-    let group = v.col_ix(idx, .Fill, .Hug, 1.0)
+    let group = v.open_col_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
     if idx > 0 {
         dui_line(p, mut v, "rule")
         v.spacer("under", .Fill, .Fixed(2.0))
@@ -236,13 +240,14 @@ fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u
     let row = dui_secret_row(mut v, "input")
     let empty = f.field.value.len() == 0
     let masked = (f.secret && !f.revealed) || deadbolt.la_totp_uri(f.field.value)
-    let font = ui.slab.Font.sized(13.0, if empty { DUI_HINT } else { DUI_BODY })
+    let font = ui.Font.sized(13.0, if empty { DUI_HINT } else { DUI_BODY })
     // field_in takes a plain function pointer. Bind this row's index only
     // when the slab accepts its revision and consumes the pending request.
     let pending = v.request is .Some(_)
     let hint = dui_typed_hint(f)
-    if masked { dui_field_in(mut v, "value", hint, .Fill, font, f.mask, dui_on_typed) }
-    else { dui_field_in(mut v, "value", hint, .Fill, font, f.field, dui_on_typed) }
+    let st = dui_editor_style(p, s, mut v, "value", empty)
+    if masked { dui_field_in(mut v, "value", hint, .Fill, font, st, f.mask, dui_on_typed) }
+    else { dui_field_in(mut v, "value", hint, .Fill, font, st, f.field, dui_on_typed) }
     if pending && v.request is .None {
         let accepted = move v.reply
         v.reply = .None
@@ -250,7 +255,6 @@ fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u
             v.reply = .Some(.TypedChanged { idx, change: move change })
         }
     }
-    dui_editor_style(p, s, mut v, empty)
     if f.secret && f.spec.kind != .Totp && !deadbolt.la_totp_uri(f.field.value) && f.spec.name != "passkey_key" {
         dui_icon_button(p, s, mut v, "reveal", if f.revealed { "Hide" } else { "Reveal" },
             if f.revealed { .Hide } else { .Reveal }, 26.0, .ToggleTyped { idx })
@@ -259,12 +263,16 @@ fn dui_editor_typed(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, idx: u
     v.end(move group)
 }
 
-fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
-    let sc = dui_scroll(mut v, "form", .Fill, 0.0)
-    v.pad(ui.slab.Insets { bottom: 24.0, ..ui.slab.Insets.zero() })
-    let group = v.col("group", .Fill, .Hug, 4.0)
-    v.style(ui.slab.Style { fill_color: .Some(p.card), radius: 9.0, pad: ui.slab.Insets.xy(8.0, 8.0),
-        border_w: 0.75, border_color: .Some(p.edge) })
+priv fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let layer = v.open_stack("form", ui.Box { w: .Fill, h: .Fill })
+    let content = v.open_scroll("scroll", ui.Box {
+        w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { bottom: 24.0, ..ui.Insets.zero() },
+        style: v.style(ui.Style { clip_children: true, snap_children: true }),
+    })
+    let sc = DuiScroll { layer: move layer, content: move content }
+    let group = v.open_col("group", ui.Box { w: .Fill, h: .Hug, gap: 4.0,
+        style: v.style(ui.Style { bg: .Some(p.card), radius: 9.0, pad: ui.Insets.xy(8.0, 8.0),
+            border_w: 0.75, border: .Some(p.edge) }) })
     if dui_login_fields(s) {
         if deadbolt.la_totp_uri(s.new_user.value) {
             dui_editor_line(p, s, mut v, "user_group", "nu", "Username", "Email or username", s.user_mask, dui_on_new_user)
@@ -279,14 +287,11 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         } else {
             dui_editor_line(p, s, mut v, "url_group", "nl", "URL", "example.com", s.new_url, dui_on_new_url)
         }
-        // The local login API preserves existing authenticator fields.
+        dui_line(p, mut v, "url_rule")
+        dui_editor_otp(p, s, mut v)
         if s.is_demo {
-            dui_line(p, mut v, "url_rule")
-            dui_editor_otp(p, s, mut v)
             dui_line(p, mut v, "otp_rule")
             dui_sign_in(p, s, mut v)
-        } else if s.draft.has_otp {
-            dui_lbl(p, mut v, "kept", "One-time code will be kept.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
         }
     } else if dui_specialized(s) {
         for i in 0..s.draft.typed.len() { dui_editor_typed(p, s, mut v, i) }
@@ -296,10 +301,8 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
         }
     }
     if dui_template_is(s, "secure_note") { dui_editor_notes(p, s, mut v) }
-    if s.is_demo {
-        dui_line(p, mut v, "tags_rule")
-        dui_editor_tags(p, s, mut v)
-    }
+    dui_line(p, mut v, "tags_rule")
+    dui_editor_tags(p, s, mut v)
     if !dui_template_is(s, "secure_note") {
         dui_line(p, mut v, "notes_rule")
         dui_editor_notes(p, s, mut v)
@@ -309,20 +312,20 @@ fn dui_editor_fields(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>) {
     dui_end_scroll(mut v, move sc, 10.0, p.detail)
 }
 
-fn dui_item_form(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: f32) {
+priv fn dui_item_form(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, inset: f32) {
     let edit = s.modal == .EditItem
-    let body = v.col("editor", .Fill, .Fill, 0.0)
-    v.pad(ui.slab.Insets { left: inset, right: inset, top: 16.0, bottom: 0.0 })
+    let body = v.open_col("editor", ui.Box { w: .Fill, h: .Fill, gap: 0.0,
+        pad: ui.Insets { left: inset, right: inset, top: 16.0, bottom: 0.0 } })
     if !edit { dui_editor_type(p, s, mut v) }
     if s.picker == .Type {
         dui_editor_choices(p, s, mut v)
     } else {
         if dui_login_fields(s) {
-            v.key(.Char { ch: 'g' }, ui.slab.Mods { cmd: true }, .GeneratePassword { phrase: false })
-            v.key(.Char { ch: 'g' }, ui.slab.Mods { cmd: true, shift: true }, .GeneratePassword { phrase: true })
+            v.key(.Char { ch: 'g' }, ui.Mods { cmd: true }, .GeneratePassword { phrase: false })
+            v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, .GeneratePassword { phrase: true })
         }
-        v.key(.Char { ch: 's' }, ui.slab.Mods { cmd: true }, if edit { .SaveEditItem } else { .SaveNewItem })
-        v.key(.Enter, ui.slab.Mods {}, if edit { .SaveEditItem } else { .SaveNewItem })
+        v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, if edit { .SaveEditItem } else { .SaveNewItem })
+        v.key(.Enter, ui.Mods {}, if edit { .SaveEditItem } else { .SaveNewItem })
         dui_editor_title(p, s, mut v)
         if s.modal_error.len() > 0 {
             v.spacer("above_error", .Fill, .Fixed(6.0))
@@ -332,7 +335,7 @@ fn dui_item_form(p: DuiPalette, s: AppState, mut v: ui.slab.View<Msg>, inset: f3
         dui_editor_fields(p, s, mut v)
     }
     dui_line(p, mut v, "footer_rule")
-    let footer = v.aligned("footer", .Fill, .Fixed(56.0), 8.0, .Center)
+    let footer = v.open_row("footer", ui.Box { w: .Fill, h: .Fixed(56.0), gap: 8.0, align: .Center })
     v.spacer("gap", .Fill, .Fill)
     dui_btn(p, s, mut v, "cancel", "Cancel", .Fixed(68.0), 32.0, .Quiet, .CloseModal)
     let ready = s.picker != .Type && s.new_title.value.len() != 0 && !dui_missing_field(s)

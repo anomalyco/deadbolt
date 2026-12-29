@@ -1,7 +1,7 @@
 /// Shared short-code pairing wordlist, formatting, strict parsing, and room-id
 /// derivation (prefix `pr_`, pure `caps: []`, zero `ffi:`, zero `unsafe`).
 /// Canonical source shared by CLI and WASM callers (Wave 8B/8C).
-namespace db_sync;
+namespace db_sync
 
 /// Required ASCII length of the base32 room tag prefix in `<TAG>.w0-w1-w2-w3-w4`.
 pub const PAIR_CODE_TAG_LEN: u64 = 4u64

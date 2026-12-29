@@ -1,6 +1,6 @@
 /// Blind Node disk persistence (`node.key`, `routes.bin`), blob commit, orphan GC,
 /// and FIFO eviction/rollback helpers over `db_store` (zero vault secrets; prefix `nns_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv const NNS_KEY_FILE: str = "node.key"
 priv const NNS_ROUTES_FILE: str = "routes.bin"
@@ -10,18 +10,18 @@ priv const NNS_ROUTES_MAX_BYTES: u64 = 64 * 1024 * 1024u64
 
 @derive(Copy, Eq)
 pub struct nns_BlobRef {
-    hash: db_vault.BlobHash,
-    size: u64,
+    pub hash: db_vault.BlobHash,
+    pub size: u64,
 }
 
 pub struct nns_RouteMeta {
-    route_id: [u8; 32],
-    write_pk: [u8; 32],
-    admin_pin_pk: [u8; 32],
-    eviction_gen: u64,
-    blobs: Vec<db_vault.BlobHash>,
-    fifo: Vec<nns_BlobRef>,
-    pins: Vec<db_sync.PinEntry>,
+    pub route_id: [u8; 32],
+    pub write_pk: [u8; 32],
+    pub admin_pin_pk: [u8; 32],
+    pub eviction_gen: u64,
+    pub blobs: Vec<db_vault.BlobHash>,
+    pub fifo: Vec<nns_BlobRef>,
+    pub pins: Vec<db_sync.PinEntry>,
 }
 
 pub fn nns_clone_meta(m: nns_RouteMeta) -> nns_RouteMeta {
@@ -202,6 +202,8 @@ pub fn nns_load_routes(sh: db_store.StoreHandle) -> Vec<nns_RouteMeta> needs { s
             let st_opt = bt_stat_opt(std.path.OsPath.from_str(db_store.object_path(sh.root, h)))?
             if st_opt is Option.Some { value: st } {
                 if !(st.kind is std.sys.FileKind.File) || st.len != sz { fail .Corrupt }
+                let verified = try { db_store.store_get_object(sh, h)? } catch { _ => fail .Corrupt }
+                if verified.len() != sz { fail .Corrupt }
                 nc_insert_hash_sorted(mut blobs, h)
                 fifo.push(nns_BlobRef { hash: h, size: sz })
             }
@@ -286,6 +288,8 @@ pub fn nns_persist_bn_blob(
     let st_opt = bt_stat_opt(std.path.OsPath.from_str(db_store.object_path(sh.root, hash)))?
     if st_opt is Option.Some { value: st } {
         if !(st.kind is std.sys.FileKind.File) || st.len != total_len { fail .Corrupt }
+        let verified = try { db_store.store_get_object(sh, hash)? } catch { _ => fail .Corrupt }
+        if verified.len() != total_len { fail .Corrupt }
         return
     }
     let out = std.bytes.Bytes.with_capacity(total_len)

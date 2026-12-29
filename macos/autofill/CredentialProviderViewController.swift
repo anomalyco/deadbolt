@@ -1,6 +1,7 @@
 import AppKit
 import AuthenticationServices
 import Foundation
+import LocalAuthentication
 
 private let appGroupID = "group.anomaly.blood-deadbolt"
 private let snapshotFile = "autofill-snapshot.json"
@@ -22,15 +23,21 @@ private enum AutofillStore {
     }
 
     static func host(_ raw: String) -> String {
-        if let h = URLComponents(string: raw)?.host, !h.isEmpty { return h.lowercased() }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        let rawHost = URLComponents(string: candidate)?.host ?? trimmed
+        var lower = rawHost.lowercased()
+        while lower.hasSuffix(".") { lower.removeLast() }
+        return lower
     }
 
     static func match(_ entries: [AutofillEntry], recordID: String?, service: String, user: String) -> AutofillEntry? {
-        if let recordID, !recordID.isEmpty {
-            return entries.first { $0.id == recordID }
-        }
         let target = host(service)
+        guard !target.isEmpty else { return nil }
+        if let recordID, !recordID.isEmpty {
+            return entries.first { $0.id == recordID && host($0.service) == target }
+        }
         return entries.first { host($0.service) == target && $0.username == user }
     }
 }
@@ -99,13 +106,20 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
     }
 
     public override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
+        // Never release credentials silently without authenticating the user first.
+        cancel(code: .userInteractionRequired)
+    }
+
+    public override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
         let entries = AutofillStore.load()
         if let req = credentialRequest as? ASPasswordCredentialRequest,
            let id = req.credentialIdentity as? ASPasswordCredentialIdentity,
            let m = AutofillStore.match(entries, recordID: id.recordIdentifier, service: id.serviceIdentifier.identifier, user: id.user),
            let pw = m.password, !pw.isEmpty
         {
-            extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: m.username, password: pw))
+            authenticateAndComplete(reason: "Fill password for \(m.title)") { [weak self] in
+                self?.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: m.username, password: pw))
+            }
             return
         }
         if #available(macOS 15.0, *), let req = credentialRequest as? ASOneTimeCodeCredentialRequest,
@@ -113,10 +127,28 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
            let m = AutofillStore.match(entries, recordID: id.recordIdentifier, service: id.serviceIdentifier.identifier, user: id.label),
            let code = m.totp, !code.isEmpty
         {
-            extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+            authenticateAndComplete(reason: "Fill one-time code for \(m.title)") { [weak self] in
+                self?.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+            }
             return
         }
-        cancel(code: .userInteractionRequired)
+        cancel(code: .credentialIdentityNotFound)
+    }
+
+    private func authenticateAndComplete(reason: String, _ onSuccess: @escaping @MainActor @Sendable () -> Void) {
+        let ctx = LAContext()
+        let policy: LAPolicy = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+            ? .deviceOwnerAuthenticationWithBiometrics
+            : .deviceOwnerAuthentication
+        guard ctx.canEvaluatePolicy(policy, error: nil) else {
+            cancel(code: .failed)
+            return
+        }
+        ctx.evaluatePolicy(policy, localizedReason: reason) { [weak self] ok, _ in
+            DispatchQueue.main.async {
+                if ok { onSuccess() } else { self?.cancel(code: .userCanceled) }
+            }
+        }
     }
 
     public func controlTextDidChange(_ obj: Notification) { applyFilter() }
@@ -125,7 +157,9 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let e = filtered[row]
-        let cell = NSTextField(labelWithString: "\(e.title) \u{00b7} \(e.username)")
+        let host = AutofillStore.host(e.service)
+        let label = host.isEmpty ? "\(e.title) \u{00b7} \(e.username)" : "\(e.title) \u{00b7} \(e.username) \u{00b7} \(host)"
+        let cell = NSTextField(labelWithString: label)
         cell.lineBreakMode = .byTruncatingTail
         return cell
     }
@@ -148,7 +182,10 @@ public final class CredentialProviderViewController: ASCredentialProviderViewCon
         guard row >= 0 && row < filtered.count, let pw = filtered[row].password, !pw.isEmpty else {
             return cancel(code: .failed)
         }
-        extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: filtered[row].username, password: pw))
+        let entry = filtered[row]
+        authenticateAndComplete(reason: "Fill password for \(entry.title)") { [weak self] in
+            self?.extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: entry.username, password: pw))
+        }
     }
 
     @objc private func cancelTapped() { cancel(code: .userCanceled) }

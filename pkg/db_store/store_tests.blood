@@ -1,5 +1,5 @@
 /// Tests for the local store over `std.sys.Fs` (prefix `str_`).
-namespace db_store;
+namespace db_store
 
 priv fn str_test_pack(gen: u64) -> PackFile {
     PackFile {
@@ -46,7 +46,7 @@ priv struct str_ProbeState {
     symlink_path: str,
 }
 
-service str_RecProbe {
+priv shareable service str_RecProbe {
     fn reset();
     fn record(ev: str);
     fn index_of(ev: str) -> i64;
@@ -425,12 +425,12 @@ test "str_packs_heads_write_once_and_gen_mismatch" {
         assert dup_head
 
         // Invalid head rejected before writing.
-        let mut bad_ver = str_signed_head(4u64, seed)?
+        let bad_ver = str_signed_head(4u64, seed)?
         bad_ver.version = 0u8
         assert (try { store_write_head(sh, bad_ver)?; false } catch { e => e == StoreError.BadVersion })
         assert !std.sys.Fs.exists(head_path(sh.root, 4u64))?
 
-        let mut bad_tips = str_signed_head(4u64, seed)?
+        let bad_tips = str_signed_head(4u64, seed)?
         bad_tips.tips = [db_vault.BlobHash { bytes: [2u8; 32] }, db_vault.BlobHash { bytes: [1u8; 32] }]
         assert (try { store_write_head(sh, bad_tips)?; false } catch { e => e == StoreError.InvalidParam })
         assert !std.sys.Fs.exists(head_path(sh.root, 4u64))?

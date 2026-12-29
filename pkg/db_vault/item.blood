@@ -1,7 +1,7 @@
 /// D2 clean-sheet split `Overview` / `Detail` item schema, canonical encoding,
 /// and Padmé-padded CMT-4 envelope sealing (Wave 2a hole `item`, prefix `itm_`).
 /// See `INTERFACE.md` §3.6 and `docs/ARCHITECTURE.md` (P2, P7, D2).
-namespace db_vault;
+namespace db_vault
 
 /// Item identifier length in bytes (128-bit UUID/random ID).
 pub const ITEM_ID_LEN: u64 = 16
@@ -30,38 +30,38 @@ pub enum ItemKind {
 
 /// Non-secret searchable item header encrypted under `K_overview(e)` (D2).
 pub struct ItemOverview {
-    item_id: [u8; 16],
-    kind: ItemKind,
-    title: str,
-    subtitle: str,
-    origins: Vec<str>,
-    favorite: bool,
-    trashed: bool,
-    deleted: bool,
-    tags: OrSet,
-    updated_at: u64,
+    pub item_id: [u8; 16],
+    pub kind: ItemKind,
+    pub title: str,
+    pub subtitle: str,
+    pub origins: Vec<str>,
+    pub favorite: bool,
+    pub trashed: bool,
+    pub deleted: bool,
+    pub tags: OrSet,
+    pub updated_at: u64,
 }
 
 /// Named secret field whose concurrent offline writes are preserved as an `Mvr`.
 pub struct SecretField {
-    name: str,
-    value: Mvr,
+    pub name: str,
+    pub value: Mvr,
 }
 
 /// Reference to an external Padmé-padded STREAM-encrypted attachment blob.
 /// Callers must wipe `key` via `db_crypto.wipe_bytes` once finished.
 pub struct BlobRef {
-    hash: BlobHash,
-    key: [u8; 32],
-    size: u64,
-    mime: str,
+    pub hash: BlobHash,
+    pub key: [u8; 32],
+    pub size: u64,
+    pub mime: str,
 }
 
 /// Secret item body encrypted under `K_detail(e)` (D2).
 pub struct ItemDetail {
-    fields: Vec<SecretField>,
-    notes: Mvr,
-    blobs: Vec<BlobRef>,
+    pub fields: Vec<SecretField>,
+    pub notes: Mvr,
+    pub blobs: Vec<BlobRef>,
 }
 
 // --- internal helpers ---
@@ -554,7 +554,7 @@ pub fn item_encode_overview(overview: ItemOverview) -> Vec<u8> fails { VaultErro
 pub fn item_decode_overview(bytes: [u8]) -> ItemOverview fails { VaultError } {
     if bytes.len() < 1 { fail .Truncated }
     if bytes[0] != VAULT_VERSION { fail .BadVersion }
-    let mut r: itm_Reader = itm_reader(bytes)
+    let r: itm_Reader = itm_reader(bytes)
     r.at = 1
     if itm_read_u8(mut r, bytes)? != ITEM_TIER_OVERVIEW { fail .InvalidFormat }
     let item_id: [u8; 16] = itm_read_array16(mut r, bytes)?
@@ -614,7 +614,7 @@ pub fn item_decode_detail(bytes: [u8]) -> ItemDetail fails { VaultError } {
     if bytes[0] != VAULT_VERSION {
         fail .BadVersion
     }
-    let mut r: itm_Reader = itm_reader(bytes)
+    let r: itm_Reader = itm_reader(bytes)
     r.at = 1
     let tier: u8 = itm_read_u8(mut r, bytes)?
     if tier != ITEM_TIER_DETAIL {

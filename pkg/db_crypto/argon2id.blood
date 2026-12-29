@@ -1,6 +1,6 @@
 /// Argon2id v0x13 per RFC 9106 (Wave 1a hole `argon2id`, prefix `a2id_`).
 /// See `INTERFACE.md` §2.7.
-namespace db_crypto;
+namespace db_crypto
 
 priv const a2id_VERSION: u32 = 19
 priv const a2id_TYPE_ID: u32 = 2
@@ -48,7 +48,7 @@ priv fn a2id_wipe_matrix(mut mem: Vec<u64>) {
 
 /// Wipes a byte vector's contents (the buffer is consumed by the caller).
 priv fn a2id_wipe_owned(move v: Vec<u8>) {
-    let bytes = v.into_bytes()
+    let bytes = std.bytes.Bytes.from_vec(move v)
     bytes.zeroize()
 }
 

@@ -4,7 +4,7 @@
 
 import { INLINE_LIMIT } from "./blind_store";
 import {
-  base64ToBytes, bytesEqual, bytesToBase64, randomHex, runInTx, textEncoder,
+  base64ToBytes, bytesEqual, bytesToBase64, randomHex, runInTx, textDecoder, textEncoder,
   toArrayBuffer, toBytes, utf8Exceeds, type BlindEnv, type StorageLike, type TokenBucket,
 } from "./shared";
 
@@ -46,6 +46,30 @@ export async function readBoundedBody(request: Request): Promise<{ ok: true; raw
   const cl = request.headers.get("content-length");
   if (cl !== null && /^\d+$/.test(cl.trim()) && Number(cl.trim()) > MAX_SEND_BODY_BYTES) {
     return { ok: false, res: jsonResp(413, { error: "payload too large" }) };
+  }
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > MAX_SEND_BODY_BYTES) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, res: jsonResp(413, { error: "payload too large" }) };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+    return { ok: true, raw: textDecoder.decode(merged) };
   }
   const raw = await request.text();
   if (utf8Exceeds(raw, MAX_SEND_BODY_BYTES)) return { ok: false, res: jsonResp(413, { error: "payload too large" }) };
@@ -127,9 +151,19 @@ export class SendDO {
     if (bytes.length > INLINE_LIMIT && !this.env.BLIND_R2) {
       return jsonResp(413, { error: "blob >64 KiB requires BLIND_R2 binding" });
     }
-    if (this.storage.sql.exec("SELECT 1 FROM sends WHERE id = ?", id).toArray().length > 0) {
-      return jsonResp(409, { error: "send already exists" });
-    }
+    const staleR2 = runInTx(this.storage, () => {
+      const existing = this.storage.sql
+        .exec<Pick<SendRow, "expires_at" | "r2_key">>("SELECT expires_at, r2_key FROM sends WHERE id = ?", id)
+        .toArray();
+      if (existing.length === 0) return { dup: false, r2Key: null as string | null };
+      if (nowSec >= Number(existing[0]!.expires_at)) {
+        this.storage.sql.exec("DELETE FROM sends WHERE id = ?", id);
+        return { dup: false, r2Key: existing[0]!.r2_key ? String(existing[0]!.r2_key) : null };
+      }
+      return { dup: true, r2Key: null as string | null };
+    });
+    if (staleR2.r2Key) await this.deleteR2(staleR2.r2Key);
+    if (staleR2.dup) return jsonResp(409, { error: "send already exists" });
     const deleteToken = randomHex(32);
     const tokenHash = await sha256(deleteToken);
     const r2Key = bytes.length > INLINE_LIMIT ? `send/${id}/${randomHex(16)}` : null;
@@ -151,6 +185,9 @@ export class SendDO {
     if (dup) {
       await this.deleteR2(r2Key);
       return jsonResp(409, { error: "send already exists" });
+    }
+    if (this.storage.setAlarm) {
+      try { await this.storage.setAlarm((expires_at + 1) * 1000); } catch { /* best-effort expiry cleanup */ }
     }
     return jsonResp(201, { id, delete_token: deleteToken });
   }
@@ -239,7 +276,22 @@ export class SendDO {
     return jsonResp(200, { blob_b64: bytesToBase64(bytes), views_remaining: commit.remaining });
   }
 
+  async alarm(): Promise<void> {
+    const nowSec = Math.floor(this.now() / 1000);
+    const expired = runInTx(this.storage, () => {
+      const rows = this.storage.sql
+        .exec<{ id: string; r2_key: string | null }>("SELECT id, r2_key FROM sends WHERE expires_at <= ?", nowSec)
+        .toArray();
+      if (rows.length > 0) this.storage.sql.exec("DELETE FROM sends WHERE expires_at <= ?", nowSec);
+      return rows;
+    });
+    for (const row of expired) {
+      if (row.r2_key) await this.deleteR2(String(row.r2_key));
+    }
+  }
+
   private async handleDelete(id: string, request: Request): Promise<Response> {
+    if (!this.take("open", OPEN_BURST)) return jsonResp(429, { error: "rate limit exceeded" });
     const auth = request.headers.get("authorization") ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
     const rows = this.storage.sql

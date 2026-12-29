@@ -1,5 +1,5 @@
 /// Unit tests for CSV and `DBBK` v1 encrypted backup export (`export.blood`, prefix `exp_`).
-namespace db_vault;
+namespace db_vault
 
 priv fn exp_t_fast_kdf() -> db_crypto.Argon2Params {
     db_crypto.Argon2Params { mem_kib: 64u32, time_cost: 1u32, lanes: 1u32 }

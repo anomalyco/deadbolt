@@ -232,11 +232,51 @@ export class BlindStore {
     return this.sql.exec<{ hash: string }>("SELECT hash FROM blobs WHERE hash = ?", hashHex).toArray().length > 0;
   }
 
+  getBlobMeta(hashHex: string): { hash: string; size: number; r2_key: string | null } | null {
+    const rows = this.sql
+      .exec<{ hash: string; size: number; r2_key: string | null }>(
+        "SELECT hash, size, r2_key FROM blobs WHERE hash = ?",
+        hashHex,
+      )
+      .toArray();
+    return rows.length === 0 ? null : rows[0]!;
+  }
+
   getBlobRow(hashHex: string): BlobRow | null {
     const rows = this.sql
       .exec<BlobRow>("SELECT hash, size, created_at, pinned, r2_key, data FROM blobs WHERE hash = ?", hashHex)
       .toArray();
     return rows.length === 0 ? null : rows[0]!;
+  }
+
+  async readBlobSlice(
+    meta: { hash: string; size: number; r2_key: string | null },
+    offset: number,
+    length: number,
+  ): Promise<Uint8Array> {
+    if (length === 0) return new Uint8Array(0);
+    if (meta.r2_key) {
+      const r2 = this.env.BLIND_R2;
+      if (!r2) throw new BlindError("NotFound", "R2 binding missing");
+      const obj = await r2.get(String(meta.r2_key), { range: { offset, length } });
+      if (!obj) throw new BlindError("NotFound", "offloaded blob missing");
+      const buf = new Uint8Array(await obj.arrayBuffer());
+      if (buf.length === length) return buf;
+      // Defensive fallback if an R2 shim ignores the range option and returns the full object.
+      if (buf.length === Number(meta.size) && offset + length <= buf.length) {
+        return buf.subarray(offset, offset + length);
+      }
+      throw new BlindError("NotFound", "blob length mismatch");
+    }
+    const rows = this.sql
+      .exec<{ chunk: unknown }>("SELECT substr(data, ?, ?) AS chunk FROM blobs WHERE hash = ?", offset + 1, length, meta.hash)
+      .toArray();
+    if (rows.length === 0 || rows[0]!.chunk === null || rows[0]!.chunk === undefined) {
+      throw new BlindError("NotFound", "blob data missing");
+    }
+    const chunk = toBytes(rows[0]!.chunk);
+    if (chunk.length !== length) throw new BlindError("NotFound", "blob length mismatch");
+    return chunk;
   }
 
   listHashes(): string[] {

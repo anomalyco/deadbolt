@@ -1,22 +1,22 @@
-/// Native 120 Hz Blood desktop app for Deadbolt (`ui.slab` + `pkg/ui`).
+/// Native 120 Hz Blood desktop app for Deadbolt (`ui.Scene` + `pkg/ui`).
 /// Separate binary from the headless `deadbolt` CLI.
 Package {
     name: "deadbolt_ui"
     entry: "deadbolt_ui.main"
-    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
-    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process]
-    // Empty Ffi {} (zero C sources/symbols) is required by blood v0.0.7 so main() may wire `ui.WindowHost`.
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
+    // Empty Ffi {} (zero C sources/symbols) so main() may wire `std.os.Libc` and `std.sys.ProcSys`
+    // (`ui.WindowHost` is authorized by `allow_ffi: true` on the `ui` dependency).
     ffi: .Some { value: Ffi {} }
     deps: [
-        Dep { name: "db_crypto", caps: [] }
-        Dep { name: "db_vault", caps: [] }
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_store", caps: [.Fs] }
-        Dep { name: "db_sync", caps: [] }
-        Dep { name: "db_broker", caps: [] }
-        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Time, .Net, .Sleep, .Process] }
-        Dep { name: "ui_tokens", caps: [] }
-        Dep { name: "ui", allow_ffi: true }
-        Dep { name: "ui_kit", allow_ffi: true }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_broker", caps: [.Fs] }
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+        Dep { name: "ui.tokens", source: .Blood, caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
     batches: [
         Batch { name: "deadbolt_ui", include: ["apps/deadbolt-ui/*.blood"], exclude: ["apps/deadbolt-ui/*_tests.blood"] }

@@ -1,6 +1,6 @@
 /// Official X-Wing test vectors (draft-connolly-cfrg-xwing-kem Appendix C,
 /// ePrint 2024/039) and round-trip, tamper, and negative tests (prefix `xw_`).
-namespace db_crypto;
+namespace db_crypto
 
 priv fn xw_nibble(c: u8) -> u8 {
     if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }

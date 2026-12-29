@@ -1,6 +1,6 @@
 /// Unit tests for release manifests, verification, atomic install, and HTTP
 /// URL/client handling (prefix `up_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv fn up_t_sha256_hex(data: [u8]) -> str {
     let digest: [u8; 32] = [0u8; 32]
@@ -120,18 +120,18 @@ test "up_verify_artifact_hash_size_and_ed25519" {
         sig_hex: sig_hex.clone(),
     }
 
-    // Valid unsigned and signed.
-    up_verify_artifact(payload.view_of(), manifest, Option.None)?
+    // Missing pinned public key fails closed; valid signed artifact passes.
+    assert try { up_verify_artifact(payload.view_of(), manifest, Option.None)?; false } catch { e => e == CliError.Crypto }
     up_verify_artifact(payload.view_of(), manifest, Option.Some { value: pk })?
 
     // Wrong size rejected.
     let short = std.slice.to_vec(payload.view_of()[0u64..payload.len() - 1u64])
-    assert try { up_verify_artifact(short.view_of(), manifest, Option.None)?; false } catch { e => e == CliError.Corrupt }
+    assert try { up_verify_artifact(short.view_of(), manifest, Option.Some { value: pk })?; false } catch { e => e == CliError.Corrupt }
 
     // 1-bit tamper rejected.
     let tampered = payload.clone()
     tampered[5u64] = tampered[5u64] ^ 0x01u8
-    assert try { up_verify_artifact(tampered.view_of(), manifest, Option.None)?; false } catch { e => e == CliError.Corrupt }
+    assert try { up_verify_artifact(tampered.view_of(), manifest, Option.Some { value: pk })?; false } catch { e => e == CliError.Corrupt }
 
     // Wrong public key rejected.
     let wrong_pk: [u8; 32] = db_crypto.ed25519_public([0x99u8; 32])
@@ -151,6 +151,21 @@ test "up_verify_artifact_hash_size_and_ed25519" {
     let swap_ver = manifest.clone()
     swap_ver.version = "0.2.1"
     assert try { up_verify_artifact(payload.view_of(), swap_ver, Option.Some { value: pk })?; false } catch { e => e == CliError.Crypto }
+}
+
+test "up_cmp_version_semver_ordering" {
+    assert up_cmp_version("0.1.0-alpha", "0.1.0-alpha") == Option.Some { value: 0i32 }
+    assert up_cmp_version("0.1.0+build.5", "0.1.0+build.9") == Option.Some { value: 0i32 }
+    assert up_cmp_version("0.1.0", "0.1.0-alpha") == Option.Some { value: 1i32 }
+    assert up_cmp_version("0.1.0-alpha", "0.1.0") == Option.Some { value: -1i32 }
+    assert up_cmp_version("0.1.0-alpha.2", "0.1.0-alpha.10") == Option.Some { value: -1i32 }
+    assert up_cmp_version("0.1.0-alpha.1", "0.1.0-alpha.beta") == Option.Some { value: -1i32 }
+    assert up_cmp_version("0.2.0", "0.1.9") == Option.Some { value: 1i32 }
+    assert up_cmp_version("0.0.9", "0.1.0-alpha") == Option.Some { value: -1i32 }
+    assert up_cmp_version("1.0.0", "0.99.99") == Option.Some { value: 1i32 }
+    assert up_cmp_version("01.0.0", "1.0.0") is Option.None
+    assert up_cmp_version("1.0", "1.0.0") is Option.None
+    assert up_cmp_version("1.0.0-", "1.0.0") is Option.None
 }
 
 test "up_install_atomic_replaces_cleanly" {
@@ -176,7 +191,7 @@ test "up_install_atomic_replaces_cleanly" {
 }
 
 priv fn up_t_serve_once(move listener: std.os.Fd, reply: str) -> bool
-    needs { std.sys.Clock, std.sys.Net, std.sys.Sleep } {
+    needs { std.sys.Clock, std.sys.Net } {
     defer std.sys.Net.close_quiet(move listener)
     let ok: Result<bool, CliError> = try {
         let fd = nws_t_accept(listener)?
@@ -190,7 +205,7 @@ priv fn up_t_serve_once(move listener: std.os.Fd, reply: str) -> bool
                 Option.Some { .. } => (),
                 Option.None => {
                     if nws_expired(deadline) { fail CliError.Timeout }
-                    std.sys.Sleep.sleep(nws_POLL_NS)
+                    std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
                 }
             }
         }
@@ -205,13 +220,12 @@ priv fn up_t_serve_once(move listener: std.os.Fd, reply: str) -> bool
 
 test "up_hc_loopback_chunked_and_injection" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemDns,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
-        std.sys.SystemSleep,
-        std.r#test.EmptyTlsRoots,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.sys.Clock.Live,
+        std.sys.Dns.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         // Header injection rejected before opening any socket.
         assert try {
@@ -291,13 +305,12 @@ test "up_hc_loopback_chunked_and_injection" {
 
 test "up_hc_skips_1xx_interim_and_caps_at_8" {
     provide {
-        std.sys.SystemClock,
-        std.sys.SystemDns,
-        std.sys.SystemNet,
-        std.sys.SystemRandom,
-        std.sys.SystemSleep,
-        std.r#test.EmptyTlsRoots,
-        std.tasks.Tasks = std.tasks.BlockingTasks,
+        std.sys.Clock.Live,
+        std.sys.Dns.Live,
+        std.sys.Net.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Empty,
+        std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         // 100 Continue + 103 Early Hints skipped before 200 OK.
         let (l1, p1) = nws_t_listen()?

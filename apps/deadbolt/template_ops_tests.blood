@@ -1,5 +1,5 @@
 /// Unit tests for template CLI operations (prefix `to_`).
-namespace deadbolt;
+namespace deadbolt
 
 priv layer to_DetRandom: std.sys.Random {
     let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
@@ -89,31 +89,29 @@ priv fn to_setup(
     dir: str,
 ) -> str needs {
     std.sys.Env,
-    std.r#test.MemEnvTape,
+    std.sys.Env.TestControl,
     std.sys.Fs,
     std.sys.Random,
     std.sys.Stdio,
-    std.r#test.MemStdioTape,
+    std.sys.Stdio.CaptureControl,
 } fails { CliError, std.Malformed } {
-    std.r#test.MemEnvTape.set("DEADBOLT_KDF", "fast")
-    std.r#test.MemEnvTape.set("DEADBOLT_PASSWORD", "init-pass-1")
-    std.r#test.MemStdioTape.clear_stdout()
-    std.r#test.MemStdioTape.clear_stderr()
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     vo_init(dir, hx_str_to_vec("init-pass-1"))?
-    let out: str = std.r#test.MemStdioTape.stdout_text()?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
     let sk: str = to_field(out, "secret_key")
-    std.r#test.MemEnvTape.set("DEADBOLT_SECRET_KEY", sk)
-    std.r#test.MemStdioTape.clear_stdout()
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
     sk
 }
 
 test "to_create_rejects_bad_field_specs" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = to_DetRandom,
     } {
         let _ = to_setup("/to_bad")?
@@ -136,27 +134,25 @@ test "to_create_rejects_bad_field_specs" {
 test "to_custom_template_roundtrip_and_tamper" {
     provide {
         std.sys.Fs = std.sys.MemFs,
-        std.r#test.MemStdioTapeMem,
-        std.r#test.MemStdio,
-        std.r#test.MemEnvTapeMem,
-        std.r#test.MemEnv,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
         std.sys.Random = to_DetRandom,
     } {
         let _ = to_setup("/to_rt")?
         to_list("/to_rt")?
-        let list0: str = std.r#test.MemStdioTape.stdout_text()?
+        let list0: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert to_contains(list0, "login")
         assert to_contains(list0, "credit_card")
         assert to_contains(list0, "api_credential")
         assert to_contains(list0, "ssh_key")
         assert !to_contains(list0, "\tcustom\t")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         to_show("/to_rt", "login")?
-        let show0: str = std.r#test.MemStdioTape.stdout_text()?
+        let show0: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert to_contains(show0, "id: login\n")
         assert to_contains(show0, "builtin: true\n")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         let specs: [str] = [
             "number:text:true:Card Number",
@@ -168,8 +164,8 @@ test "to_custom_template_roundtrip_and_tamper" {
             "notes:text:false:Notes",
         ]
         to_create("/to_rt", "my_card", "My Card", specs)?
-        assert std.r#test.MemStdioTape.stdout_text()? == "created my_card\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "created my_card\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         let tpath = hx_join_path("/to_rt", TO_TEMPLATES_FILE)
         assert std.sys.Fs.exists(tpath.clone())?
@@ -178,18 +174,18 @@ test "to_custom_template_roundtrip_and_tamper" {
         assert !to_bytes_contains(raw.view_of(), "Card Number")
 
         to_list("/to_rt")?
-        let list1: str = std.r#test.MemStdioTape.stdout_text()?
+        let list1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert to_contains(list1, "my_card\tMy Card\tcustom\t7\n")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         to_show("/to_rt", "my_card")?
-        let show1: str = std.r#test.MemStdioTape.stdout_text()?
+        let show1: str = std.sys.Stdio.CaptureControl.stdout_text()?
         assert to_contains(show1, "id: my_card\nname: My Card\nbuiltin: false\nfields: 7\n")
         assert to_contains(show1, "field: number\ttext\ttrue\tCard Number\n")
         assert to_contains(show1, "field: cvc\tsecret\ttrue\tcvc\n")
         assert to_contains(show1, "field: expiry\tmultiline\tfalse\tExpiry\n")
         assert to_contains(show1, "field: code\ttotp\ttrue\tcode\n")
-        std.r#test.MemStdioTape.clear_stdout()
+        std.sys.Stdio.CaptureControl.clear_stdout()
 
         assert try { to_delete("/to_rt", "login")?; false }
             catch { e => e == CliError.Usage }
@@ -201,14 +197,14 @@ test "to_custom_template_roundtrip_and_tamper" {
             catch { e => e == CliError.Usage }
 
         to_delete("/to_rt", "my_card")?
-        assert std.r#test.MemStdioTape.stdout_text()? == "deleted my_card\n"
-        std.r#test.MemStdioTape.clear_stdout()
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "deleted my_card\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
         assert try { to_show("/to_rt", "my_card")?; false }
             catch { e => e == CliError.NotFound }
 
         to_create("/to_rt", "my_card", "My Card", ["number:text:true:Card Number"])?
-        std.r#test.MemStdioTape.clear_stdout()
-        let mut bad = bt_read_file_bounded(tpath.clone(), 1_048_576u64)?
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        let bad = bt_read_file_bounded(tpath.clone(), 1_048_576u64)?
         let last: u64 = bad.len() - 1u64
         bad[last] = bad[last] ^ 1u8
         bt_write_file_atomic_replace(tpath.clone(), bad.view_of())?

@@ -1,4 +1,5 @@
 {
+  "lexicon": true,
   "allow": [],
   "affine": [
     "db_crypto.NoiseCipherState",
