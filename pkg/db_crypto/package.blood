@@ -2,15 +2,11 @@
 /// Zero host capabilities, zero C FFI, zero unsafe.
 Package {
     name: "db_crypto"
-    // Temporary: pkg/tls v0.0.23 declares caps: [.Fs] solely for TrustStore.system() (std.sys.TlsRoots).
+    // Temporary: pkg/tls v0.0.26 declares caps: [.Fs] solely for TrustStore.system() (std.sys.TlsRoots).
     // No non-test fn in db_crypto or pkg/tls requests std.sys.Fs.
     caps: [.Fs]
     test_caps: []
     deps: [
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
-    ]
-    batches: [
-        Batch { name: "db_crypto", include: ["pkg/db_crypto/*.blood"], exclude: ["pkg/db_crypto/*_tests.blood"] }
-        Batch { name: "db_crypto-tests", marks: [.Leaf], include: ["pkg/db_crypto/*_tests.blood"] }
     ]
 }

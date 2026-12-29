@@ -11,8 +11,4 @@ Package {
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
     ]
-    batches: [
-        Batch { name: "db_mesh", include: ["pkg/db_mesh/*.blood"], exclude: ["pkg/db_mesh/*_tests.blood"] }
-        Batch { name: "db_mesh-tests", marks: [.Leaf], include: ["pkg/db_mesh/*_tests.blood"] }
-    ]
 }

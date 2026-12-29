@@ -1,11 +1,11 @@
 /// Secrets never enter the slab as unmasked text unless explicitly revealed.
-/// Blood v0.0.23 has no desktop secure field: project one bullet per grapheme and map
+/// Blood v0.0.26 has no desktop secure field: project one bullet per grapheme and map
 /// the editor's byte offsets back to the original document on changes.
 namespace deadbolt_ui
 
 priv fn dui_update_mask(field: ui.TextField, mut mask: ui.TextField) {
     let dots = ""
-    let sel = ui.FieldSelection {}
+    let sel = ui.doc.Selection {}
     let i: u64 = 0
     while i < field.value.len() {
         dots.push("•")
@@ -31,7 +31,7 @@ priv fn dui_secret_change(mut field: ui.TextField, mut mask: ui.TextField, chang
     if visible || change.basis is .None {
         let _ = field.apply_change(change)
     } else {
-        let sel = ui.FieldSelection {
+        let sel = ui.doc.Selection {
             anchor: dui_unmask_offset(field.value, change.selection.anchor),
             caret: dui_unmask_offset(field.value, change.selection.caret),
         }

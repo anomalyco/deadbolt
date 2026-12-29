@@ -16,7 +16,7 @@ priv fn duit_step_and_audit(mut w: ui.Scene<Msg>, app: AppState, mut sh: ui.Wind
 priv fn duit_commit_change(text: str) -> ui.FieldChange {
     ui.FieldChange {
         operation: ui.FieldOperation.Commit,
-        selection: ui.FieldSelection { anchor: 0u64, caret: 0u64 },
+        selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 },
         text: text.clone(),
         time_ns: 1u64,
         basis: .None,
@@ -320,7 +320,7 @@ priv fn duit_init_fast_vault(
 priv fn duit_replace_change(cur_len: u64, text: str) -> ui.FieldChange {
     ui.FieldChange {
         operation: ui.FieldOperation.Commit,
-        selection: ui.FieldSelection { anchor: 0u64, caret: cur_len },
+        selection: ui.doc.Selection { anchor: 0u64, caret: cur_len },
         text: text.clone(),
         time_ns: 2u64,
         basis: .None,

@@ -6,17 +6,17 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the v1 architecture (D1�
 
 ## Build & Test
 
-Requires Blood `v0.0.23` (`workspace.blood`, or install via `scripts/install-toolchain.sh`) and Clang 16+ for native builds/tests (building `apps/deadbolt-ui` requires Xcode CLT 16.3+ on macOS or Clang 19+ on Linux for `pkg/ui`'s `-std=c23`).
+Requires Blood `v0.0.26` (`workspace.blood`, or install via `scripts/install-toolchain.sh`) and Clang 16+ for native builds/tests (building `apps/deadbolt-ui` requires Xcode CLT 16.3+ on macOS or Clang 19+ on Linux for `pkg/ui`'s `-std=c23`).
 
 ```sh
-# 1. Fetch locked source: .Blood dependencies (tls, zip, ui, ui.tokens) from package.lock
+# 1. Fetch locked source: .Blood dependencies (tls, zip, motion, ui, ui.doc, ui.tokens) from package.lock
 blood --no-color pkg fetch
 
 # 2. Typecheck, lint, test (native with memory scrubbing), and build
 blood --no-color check --all-errors
-blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
 BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
-blood --no-color build deadbolt.main -o .build/deadbolt
+blood --no-color build deadbolt_cli.main -o .build/deadbolt
 ```
 
 ## CLI Quickstart
@@ -138,19 +138,20 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 | Package | `caps` | Role & Status |
 |---|---|---|
-| `tls` (`source: .Blood`) | `[.Fs]`\* | Locked from `anomalyco/blood` `v0.0.23` in `package.lock`; pure-Blood TLS 1.3 handshake/record engine, X.509/trust, and NIST P-256 ECDSA (SHA-256, HMAC, HKDF, Ed25519, X25519, and ChaCha20-Poly1305 come from `std.crypto`). |
+| `tls` (`source: .Blood`) | `[.Fs]`\* | Locked from `anomalyco/blood` `v0.0.26` in `package.lock`; pure-Blood TLS 1.3 handshake/record engine, X.509/trust, and NIST P-256 ECDSA (SHA-256, HMAC, HKDF, Ed25519, X25519, and ChaCha20-Poly1305 come from `std.crypto`). |
 | `pkg/db_crypto` | `[.Fs]`\* | Pure-Blood primitives: SHA-3, BLAKE2b, BLAKE3, XChaCha20-Poly1305, Argon2id (RFC 9106), linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, ML-KEM-768, X-Wing, HPKE Base, Ristretto255, Noise (sequential & `NoiseDatagram`), CPace, P-256 ECDSA. |
 | `pkg/db_vault` | `[.Fs]`\* | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)` + Shamir over `GF(2^8)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
 | `pkg/db_store` | `[.Fs]` | Write-once ciphertext-addressed local store (`objects/`, `blobs/`), framed WAL (`wal/seg-<n>.log`), immutable compacted packs (`packs/gen-<n>.pack`), monotonic signed `LocalHead` (`heads/head-<seq>.signed`). |
 | `pkg/db_broker` | `[.Fs]`\* | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
 | `pkg/db_sync` | `[.Fs]`\* | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, direct-only epoch handoff store, and `Noise_XXpsk0` + CPace device pairing. |
 | `pkg/db_mesh` | `[.Fs]`\* | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
-| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Local-first CLI binary (`deadbolt.main`, zero C FFI) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
+| `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Shared CLI/host-adapter library (zero C FFI, no `ffi:` block) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
+| `apps/deadbolt-cli` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Leaf CLI binary root (`deadbolt_cli.main`, zero C FFI) wiring live host services into `apps/deadbolt`. |
 | `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, `BlindRouteDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
 
 ## Architecture & Current Status
 
-- **Implemented (`0.0.0-v1`):** **100% pure Blood**, **0 C FFI**, and **0 `unsafe`** across all core packages and the CLI binary (\*in Blood `v0.0.23`, upstream `tls` declares `caps: [.Fs]` solely for `TrustStore.system()`, so `pkg/db_{crypto,vault,sync,mesh,broker}` and `apps/deadbolt-wasm` carry transitive `[.Fs]` for P-256 ECDSA; none of them call `std.sys.*`, `std.os.*`, or `TrustStore`, enforced in CI, and only `pkg/db_store` uses `std.sys.Fs`). Covers RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) key ring, pack-aware replay with `compact`, offline `RS(24,20)` `recover`, `Noise_XXpsk0` device pairing (`pair host|join`), `devices`, `revoke` with rotated epochs and persisted `handoffs.dbv` (served direct-only over UDP `HandoffReq`/`HandoffResp`), direct UDP + blind-node sync, pure-Blood TLS 1.3 + RFC 6455 WebSocket relay (`relay --ws-listen`, `listen --relay`, `sync --relay [--relay-only]`), and the standalone `relay-cf/` Worker.
+- **Implemented (`0.0.0-v1`):** **100% pure Blood**, **0 C FFI**, and **0 `unsafe`** across all core packages and the CLI binary (\*in Blood `v0.0.26`, upstream `tls` declares `caps: [.Fs]` solely for `TrustStore.system()`, so `pkg/db_{crypto,vault,sync,mesh,broker}` and `apps/deadbolt-wasm` carry transitive `[.Fs]` for P-256 ECDSA; none of them call `std.sys.*`, `std.os.*`, or `TrustStore`, enforced in CI, and only `pkg/db_store` uses `std.sys.Fs`). Covers RFC 9106 2SKD Argon2id, Padmé-padded split `Overview`/`Detail` CMT-4 envelopes, DVV-MVR field edits via `mvr_apply_bounded`, causal WAL replay and `repair`, multi-epoch `bootstrap.dbv` (`DBBT` v1) key ring, pack-aware replay with `compact`, offline `RS(24,20)` `recover`, `Noise_XXpsk0` device pairing (`pair host|join`), `devices`, `revoke` with rotated epochs and persisted `handoffs.dbv` (served direct-only over UDP `HandoffReq`/`HandoffResp`), direct UDP + blind-node sync, pure-Blood TLS 1.3 + RFC 6455 WebSocket relay (`relay --ws-listen`, `listen --relay`, `sync --relay [--relay-only]`), and the standalone `relay-cf/` Worker.
 - **Not yet wired / upstream stdlib asks:**
   - Background daemon and hardware-gated unlock are deferred beyond the CLI v1 binary (stdio `mcp` capability broker is wired).
   - Automatic zero-relay LAN mDNS discovery and IPv6 endpoints await upstream Blood stdlib networking primitives: `local_addrs`, `join_multicast_v4`, and `AF_INET6`. Explicit `--peer`, `--relay`, and `--node` over IPv4 work today.

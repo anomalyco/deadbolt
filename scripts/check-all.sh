@@ -20,7 +20,7 @@ echo "==> check"
 echo "==> lint"
 "$BLOOD" --no-color lint \
     pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh \
-    apps/deadbolt apps/deadbolt-wasm
+    apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
 
 echo "==> test (native, scrubbed, all-reaching)"
 BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native --all-reaching \
@@ -29,7 +29,7 @@ BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native --a
 
 echo "==> build CLI + selftest"
 mkdir -p .build extension/dist
-"$BLOOD" --no-color build deadbolt.main -o .build/deadbolt
+"$BLOOD" --no-color build deadbolt_cli.main -o .build/deadbolt
 ./.build/deadbolt selftest
 
 echo "==> build WASM"

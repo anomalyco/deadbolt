@@ -255,7 +255,7 @@ pub fn vr_remove(reg_path: str, name: str) needs { std.sys.Fs } fails { CliError
             if e.name == name {
                 found = true
             } else {
-                next.push(VrEntry { name: e.name, path: e.path })
+                next.push(VrEntry { name: e.name.clone(), path: e.path.clone() })
             }
             i += 1u64
         }

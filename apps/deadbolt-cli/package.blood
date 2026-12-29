@@ -1,0 +1,12 @@
+/// Blood Deadbolt CLI binary entry point (zero C FFI).
+/// Kept as a separate leaf member from `apps/deadbolt` because `apps/deadbolt-ui`
+/// depends on `deadbolt`, and Blood v0.0.26+ treats depended-on members as non-roots.
+Package {
+    name: "deadbolt_cli"
+    entry: "deadbolt_cli.main"
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    test_caps: []
+    deps: [
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+    ]
+}

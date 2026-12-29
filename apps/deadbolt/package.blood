@@ -1,11 +1,8 @@
-/// Blood Deadbolt CLI entry point (zero C FFI).
+/// Blood Deadbolt shared CLI/host-adapter library (zero C FFI; binary root is `apps/deadbolt-cli`).
 Package {
     name: "deadbolt"
-    entry: "deadbolt.main"
     caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
-    // Empty Ffi {} (zero C sources/symbols) so main() may wire std.os.Libc for std.os.self_path().
-    ffi: .Some { value: Ffi {} }
     deps: [
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
@@ -14,9 +11,5 @@ Package {
         Dep { name: "db_sync", caps: [.Fs] }
         Dep { name: "db_mesh", caps: [.Fs] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
-    ]
-    batches: [
-        Batch { name: "deadbolt", include: ["apps/deadbolt/*.blood"], exclude: ["apps/deadbolt/*_tests.blood"] }
-        Batch { name: "deadbolt-tests", marks: [.Leaf], include: ["apps/deadbolt/*_tests.blood"] }
     ]
 }

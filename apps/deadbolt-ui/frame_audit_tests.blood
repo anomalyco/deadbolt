@@ -166,7 +166,7 @@ priv fn duit_advances(w: ui.Scene<Msg>, sh: ui.Window, viewport: ui.Rect)
         // clips) and checks every visible pixel against this viewport.
         assert duit_inside(rect, viewport) || !ui.engine.is_no_clip(duit_rect(run.clip))
             || (run.align & ui.engine.RUN_CLIP_INDEX) != 0
-        let size = run.size_milli.to_f32() / 16.0
+        let size = run.size_milli.to_f32() / 64.0
         let width = if end == start { 0.0f32 }
             else if sh.is_open() { sh.measure_bytes(bytes[start..end], size, run.face, bytes[0..0]) }
             else {

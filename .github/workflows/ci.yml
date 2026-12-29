@@ -43,7 +43,7 @@ jobs:
         run: blood --no-color check --all-errors
 
       - name: Lint
-        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
 
       - name: Test (native, scrubbed)
         env:
@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .build
-          blood --no-color build deadbolt.main -o .build/deadbolt
+          blood --no-color build deadbolt_cli.main -o .build/deadbolt
           ./.build/deadbolt selftest
 
       - name: Build WASM
@@ -97,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .build
-          blood --no-color build deadbolt.main -o .build/deadbolt
+          blood --no-color build deadbolt_cli.main -o .build/deadbolt
           ./.build/deadbolt selftest
           blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 

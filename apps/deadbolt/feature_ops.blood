@@ -375,7 +375,7 @@ pub fn fo_settings_cli(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.
 /// Runs `deadbolt update [--check] [--channel dev|stable] [--url BASE] [--pubkey HEX] [--target PATH]`.
 pub fn fo_update_cli(
     args: Vec<str>,
-) needs { std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
     let check_only: bool = false
     let ch_opt: Option<str> = Option.None
     let url_opt: Option<str> = Option.None

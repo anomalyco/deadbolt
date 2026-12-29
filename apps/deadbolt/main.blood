@@ -605,7 +605,7 @@ priv fn mn_run_net(
     cmd: str,
     rest: Vec<str>,
     vault: str,
-) needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } fails { CliError } {
+) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } fails { CliError } {
     if cmd == "relay" { nr_cli(rest)? }
     else if cmd == "node" { nn_cli(rest)? }
     else if cmd == "listen" { ns_listen_cli(rest, vault)? }
@@ -621,9 +621,10 @@ priv fn mn_run_net(
     else { mn_parse_revoke(rest, vault)? }
 }
 
-priv fn mn_dispatch_live(
+/// Dispatches a live CLI invocation against caller-provided host services.
+pub fn mn_dispatch_live(
     args: Vec<str>,
-) -> u8 needs { std.os.Libc, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } {
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Process } {
     let vault: str = "."
     let saw_vault: bool = false
     let idx: u64 = 0u64
@@ -660,21 +661,4 @@ priv fn mn_dispatch_live(
         }
     }
     mn_dispatch(args)
-}
-
-pub fn main() -> u8 {
-    provide {
-        std.sys.SystemStdio,
-        std.sys.SystemEnv,
-        std.sys.SystemFs,
-        std.sys.Random.Live,
-        std.sys.Clock.Live,
-        std.sys.Net.Live,
-        std.sys.Dns.Live,
-        std.sys.TlsRoots.Live,
-        std.sys.SystemProcess,
-        std.os.Libc,
-    } {
-        mn_dispatch_live(std.os.args())
-    }
 }

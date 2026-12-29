@@ -15,11 +15,9 @@ Package {
         Dep { name: "db_sync", caps: [.Fs] }
         Dep { name: "db_broker", caps: [.Fs] }
         Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+        Dep { name: "motion", source: .Blood, caps: [] }
+        Dep { name: "ui.doc", source: .Blood, caps: [] }
         Dep { name: "ui.tokens", source: .Blood, caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-    ]
-    batches: [
-        Batch { name: "deadbolt_ui", include: ["apps/deadbolt-ui/*.blood"], exclude: ["apps/deadbolt-ui/*_tests.blood"] }
-        Batch { name: "deadbolt_ui-tests", marks: [.Leaf], include: ["apps/deadbolt-ui/*_tests.blood"] }
     ]
 }

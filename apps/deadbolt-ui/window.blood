@@ -347,7 +347,7 @@ priv fn dui_secret_shortcut(sh: ui.Window, mut w: ui.Scene<Msg>, mut s: AppState
     let rev = field.rev
     let read_only = field.read_only
     let n = field.value.len()
-    let range = ui.FieldSelection {
+    let range = ui.doc.Selection {
         anchor: ui.edit_snap(field.value, 0, n, sel.anchor.to_u64()),
         caret: ui.edit_snap(field.value, 0, n, sel.head.to_u64()),
     }

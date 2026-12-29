@@ -9,8 +9,4 @@ Package {
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
     ]
-    batches: [
-        Batch { name: "db_broker", include: ["pkg/db_broker/*.blood"], exclude: ["pkg/db_broker/*_tests.blood"] }
-        Batch { name: "db_broker-tests", marks: [.Leaf], include: ["pkg/db_broker/*_tests.blood"] }
-    ]
 }

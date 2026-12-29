@@ -192,7 +192,7 @@ priv fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         w: .Fill, h: .Fill, gap: 0.0,
         style: v.style(ui.Style {
             overlay: true, blocks_input: false, bg: .Some(p.shade),
-            transition: .Curve(ui.motion.SNAP.enter), fade_enter: true,
+            transition: .Curve(motion.SNAP.enter), fade_enter: true,
         }),
     })
     v.decorative()
@@ -211,7 +211,7 @@ priv fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
             border_w: 1.0, border: .Some(p.edge), pad: ui.Insets.all(24.0),
             bg: .Some(p.detail), shadow_blur: 32.0,
             shadow_alpha: 0.32, shadow_dy: 12.0, enter_dy: 12.0,
-            transition: .Curve(ui.motion.SETTLE.enter),
+            transition: .Curve(motion.SETTLE.enter),
         }),
     })
     v.describe_dialog()
