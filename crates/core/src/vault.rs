@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::Error;
 use crate::id::{DeviceId, ItemId, VaultId};
+use crate::v2::fold::FoldCache;
 use crate::v2::{
     self, DataFrame, DeviceKeys, EpochGraph, EpochId, EpochKeyring, FoldContext, FoldedState,
     Frame, FrameId, FrameKind, FraudProof, KemSecret, LogKind, MemberOp, NetPublic, Pack,
@@ -73,6 +74,8 @@ pub struct Vault {
     graph: Option<EpochGraph>,
     adders: BTreeMap<DeviceId, DeviceId>,
     state: FoldedState,
+    /// Cached causal closures and resolved tips for incremental data-only folds.
+    fold_cache: Option<FoldCache>,
     /// Reserved item IDs for all admitted devices, including removed ones.
     push_records: BTreeSet<ItemId>,
     /// Devices this device has seen removed: the parking rule's memory.
@@ -106,6 +109,7 @@ impl Vault {
             graph: None,
             adders: BTreeMap::new(),
             state: FoldedState::default(),
+            fold_cache: None,
             push_records: BTreeSet::new(),
             previously_removed: BTreeSet::new(),
             parked: Vec::new(),
@@ -328,20 +332,78 @@ impl Vault {
         }
     }
 
+    /// Fast refresh when only `LogKind::Data` frames were inserted and no new
+    /// fraud proofs appeared: data frames cannot alter membership or epochs, so
+    /// skip `v2::resolve` and `EpochGraph::build`, open only the new frames,
+    /// and apply them incrementally when possible.
+    fn refresh_data_only(&mut self, new: &[FrameId]) {
+        if new.is_empty() {
+            return;
+        }
+        let mut added_opened = Vec::new();
+        let mut added_unreadable = Vec::new();
+        for &id in new {
+            let Some(f) = self.data.get(&id) else {
+                continue;
+            };
+            let epoch = f.header().epoch;
+            let opened = self
+                .keyring
+                .get(&epoch)
+                .and_then(|key| DataFrame::open(f, key).ok());
+            if let Some(df) = opened {
+                self.opened.insert(id, df);
+                added_opened.push(id);
+            } else if self.void_epoch(&epoch)
+                && let Ok(df) = DataFrame::unreadable(f)
+            {
+                self.unreadable.insert(id, df);
+                added_unreadable.push(id);
+            }
+        }
+        if added_opened.is_empty() && added_unreadable.is_empty() {
+            return;
+        }
+        let applied = if let Some(mut cache) = self.fold_cache.take() {
+            let ctx = FoldContext {
+                membership: &self.resolved,
+                adders: &self.adders,
+            };
+            let new_frames: Vec<&DataFrame> = added_opened
+                .iter()
+                .filter_map(|id| self.opened.get(id))
+                .chain(
+                    added_unreadable
+                        .iter()
+                        .filter_map(|id| self.unreadable.get(id)),
+                )
+                .collect();
+            let ok = cache.try_apply(&ctx, self.base.as_ref(), &mut self.state, &new_frames);
+            if ok {
+                self.fold_cache = Some(cache);
+            }
+            ok
+        } else {
+            false
+        };
+        if !applied || self.drop_untrusted_base() {
+            self.fold();
+        }
+    }
+
     /// Folds the data log, from the installed base when there is one, then
     /// drops a base the fold itself found disputed (which may be the very
     /// fold it fed) and folds from genesis instead.
     fn fold(&mut self) {
         let ctx = self.fold_ctx();
-        self.state = match &self.base {
-            // A base the membership no longer counts falls back to genesis.
-            Some(base) => v2::fold_from_checkpoint(&ctx, base, self.fold_inputs())
-                .unwrap_or_else(|_| v2::fold_from_scratch(&ctx, self.fold_inputs())),
-            None => v2::fold_from_scratch(&ctx, self.fold_inputs()),
-        };
+        let (state, cache) = FoldCache::fold(&ctx, self.base.as_ref(), self.fold_inputs());
+        self.state = state;
+        self.fold_cache = Some(cache);
         if self.drop_untrusted_base() {
             let ctx = self.fold_ctx();
-            self.state = v2::fold_from_scratch(&ctx, self.fold_inputs());
+            let (state, cache) = FoldCache::fold(&ctx, None, self.fold_inputs());
+            self.state = state;
+            self.fold_cache = Some(cache);
         }
     }
 
@@ -794,6 +856,398 @@ pub(crate) mod testing {
             ops: Vec<crate::DataOp>,
         ) -> Result<FrameId, Error> {
             self.transact(|v| v.write(a, ops), |_, _| Ok(()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use proptest::prelude::*;
+
+    use super::testing::{author, vault};
+    use super::*;
+    use crate::{Change, DataOp, Field, FieldType};
+
+    fn assert_matches_fresh(v: &Vault, a: &Author) {
+        let fresh = Vault::open(a.keys(), v.frames().cloned()).unwrap();
+        assert_eq!(
+            v.state, fresh.state,
+            "folded state diverged from fresh open"
+        );
+        assert_eq!(v.resolved, fresh.resolved, "membership diverged");
+        assert_eq!(v.name(), fresh.name());
+        assert_eq!(v.items(), fresh.items());
+        assert_eq!(v.deleted(), fresh.deleted());
+        assert_eq!(v.disputes(), fresh.disputes());
+        // `resolved_data()` is relative to `base`; check against `v2::resolved_frames_from`.
+        let ctx = v.fold_ctx();
+        let expected_resolved = v2::resolved_frames_from(&ctx, v.base.as_ref(), v.fold_inputs());
+        assert_eq!(v.resolved_data(), expected_resolved);
+    }
+
+    fn make_checkpoint(v: &mut Vault, a: &Author) -> Checkpointed {
+        v.transact(
+            |w| {
+                w.checkpoint(a, |pack, _| {
+                    let records = pack.split().map_err(|e| e.to_string())?;
+                    let mut bytes = records.meta.to_vec();
+                    for item in records.items {
+                        bytes.extend_from_slice(&item.head);
+                        bytes.extend_from_slice(&item.secret);
+                    }
+                    Ok(bytes)
+                })
+            },
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn incremental_writes_match_fresh_open_across_edits_deletes_and_checkpoints() {
+        let a = author(1);
+        let (mut v, _) = vault(&a, "personal");
+        assert_matches_fresh(&v, &a);
+
+        let mut ids = Vec::new();
+        for i in 0..20 {
+            let (id, _) = v
+                .create_item(
+                    &a,
+                    "login",
+                    Some(format!("Site {i}")),
+                    [
+                        (
+                            "username".into(),
+                            Field::new(FieldType::Text, format!("u{i}")),
+                        ),
+                        (
+                            "password".into(),
+                            Field::new(FieldType::Secret, format!("p{i}")),
+                        ),
+                    ],
+                )
+                .unwrap();
+            ids.push(id);
+        }
+        assert_matches_fresh(&v, &a);
+
+        // Edit, tag, favorite, delete, restore, rename vault.
+        v.write(
+            &a,
+            vec![
+                DataOp::Edit {
+                    item: ids[0],
+                    change: Change::Name(Some("Updated 0".into())),
+                },
+                DataOp::Edit {
+                    item: ids[0],
+                    change: Change::Set {
+                        field: "password".into(),
+                        value: Field::new(FieldType::Secret, "new-secret"),
+                    },
+                },
+                DataOp::Edit {
+                    item: ids[1],
+                    change: Change::Favorite(true),
+                },
+                DataOp::Edit {
+                    item: ids[1],
+                    change: Change::TagAdd("work".into()),
+                },
+                DataOp::Edit {
+                    item: ids[2],
+                    change: Change::Delete { at: None },
+                },
+            ],
+        )
+        .unwrap();
+        assert_matches_fresh(&v, &a);
+
+        v.write(
+            &a,
+            vec![DataOp::Edit {
+                item: ids[2],
+                change: Change::Restore,
+            }],
+        )
+        .unwrap();
+        v.transact(|w| w.rename(&a, "renamed"), |_, _| Ok::<_, Error>(()))
+            .unwrap();
+        assert_matches_fresh(&v, &a);
+
+        // Install a checkpoint base and continue incremental writes on top of it.
+        let cp = make_checkpoint(&mut v, &a);
+        v.set_base(cp.frame, cp.pack.clone());
+        assert_matches_fresh(&v, &a);
+
+        for i in 20..40 {
+            let (id, _) = v
+                .create_item(
+                    &a,
+                    "login",
+                    Some(format!("Site {i}")),
+                    [(
+                        "password".into(),
+                        Field::new(FieldType::Secret, format!("p{i}")),
+                    )],
+                )
+                .unwrap();
+            ids.push(id);
+        }
+        v.write(
+            &a,
+            vec![
+                DataOp::Edit {
+                    item: ids[0],
+                    change: Change::Name(Some("Post-checkpoint 0".into())),
+                },
+                DataOp::Edit {
+                    item: ids[3],
+                    change: Change::Delete { at: None },
+                },
+                DataOp::Edit {
+                    item: ids[0],
+                    change: Change::Remove {
+                        field: "username".into(),
+                    },
+                },
+            ],
+        )
+        .unwrap();
+        assert_matches_fresh(&v, &a);
+
+        // Fresh open with the same base installed must also agree identically.
+        let prepared = Vault::open_prepared(a.keys(), v.frames().cloned(), |vault| {
+            assert!(vault.install_base(cp.pack.clone()));
+        })
+        .unwrap();
+        assert_eq!(v.state, prepared.state);
+        assert_eq!(v.resolved_data(), prepared.resolved_data());
+    }
+
+    #[test]
+    fn incremental_writes_with_membership_changes_and_multi_device_sync() {
+        let a = author(1);
+        let b = author(2);
+        let (mut va, _) = vault(&a, "team");
+
+        let (item_id, _) = va
+            .create_item(
+                &a,
+                "login",
+                Some("Shared".into()),
+                [("password".into(), Field::new(FieldType::Secret, "v1"))],
+            )
+            .unwrap();
+
+        // Add device B (membership frame -> full refresh).
+        let consent = b.join_consent(&va.id(), &a.id());
+        va.transact(
+            |w| w.add(&a, b.id(), b.keys().kem_public(), consent),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+        assert_matches_fresh(&va, &a);
+
+        // Open vault on B, then do concurrent edits on A and B.
+        let mut vb = Vault::open(b.keys(), va.frames().cloned()).unwrap();
+        va.write(
+            &a,
+            vec![DataOp::Edit {
+                item: item_id,
+                change: Change::Set {
+                    field: "password".into(),
+                    value: Field::new(FieldType::Secret, "from-a"),
+                },
+            }],
+        )
+        .unwrap();
+        vb.write(
+            &b,
+            vec![DataOp::Edit {
+                item: item_id,
+                change: Change::Set {
+                    field: "password".into(),
+                    value: Field::new(FieldType::Secret, "from-b"),
+                },
+            }],
+        )
+        .unwrap();
+
+        // Send B's frames out of order (create a second frame on B and send seq+1 first).
+        let (_, _) = vb
+            .create_item(&b, "note", Some("B note".into()), [])
+            .unwrap();
+        let b_missing: Vec<Frame> = vb
+            .missing(&va.heads(), LogKind::Data)
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(b_missing.len(), 2);
+        // Apply second frame first (creates waiting state -> fallback), then first frame (unblocks).
+        va.transact(
+            |w| w.apply(a.keys().kem_key(), vec![b_missing[1].clone()]),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+        assert_matches_fresh(&va, &a);
+        va.transact(
+            |w| w.apply(a.keys().kem_key(), vec![b_missing[0].clone()]),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+        assert_matches_fresh(&va, &a);
+
+        // Sync A's frames into B in order (hits incremental path).
+        let a_missing: Vec<Frame> = va
+            .missing(&vb.heads(), LogKind::Data)
+            .into_iter()
+            .cloned()
+            .collect();
+        vb.transact(
+            |w| w.apply(b.keys().kem_key(), a_missing),
+            |_, _| Ok::<_, Error>(()),
+        )
+        .unwrap();
+        assert_eq!(va.state, vb.state);
+        assert_matches_fresh(&vb, &b);
+
+        // Remove B from A (membership change), then keep writing incrementally on A.
+        va.transact(|w| w.remove(&a, b.id()), |_, _| Ok::<_, Error>(()))
+            .unwrap();
+        va.create_item(&a, "login", Some("After removal".into()), [])
+            .unwrap();
+        assert_matches_fresh(&va, &a);
+    }
+
+    #[test]
+    fn incremental_rollback_restores_exact_state() {
+        let a = author(1);
+        let (mut v, _) = vault(&a, "rollback");
+        let (id, _) = v.create_item(&a, "login", Some("Keep".into()), []).unwrap();
+
+        let err: Result<(), Error> = v.transact(
+            |w| {
+                w.create_item(&a, "login", Some("Drop".into()), [])?;
+                w.write(
+                    &a,
+                    vec![DataOp::Edit {
+                        item: id,
+                        change: Change::Delete { at: None },
+                    }],
+                )?;
+                Ok(())
+            },
+            |_, _| Err(Error::Frame("simulated disk failure".into())),
+        );
+        assert!(err.is_err());
+        assert_matches_fresh(&v, &a);
+        assert_eq!(v.items().len(), 1);
+
+        // Subsequent incremental write still matches fresh open.
+        v.create_item(&a, "login", Some("After rollback".into()), [])
+            .unwrap();
+        assert_matches_fresh(&v, &a);
+        assert_eq!(v.items().len(), 2);
+    }
+
+    #[derive(Debug, Clone)]
+    enum Action {
+        Create(u8),
+        Edit(usize, u8),
+        Delete(usize),
+        Restore(usize),
+        Rename(u8),
+        Checkpoint,
+    }
+
+    fn action_strategy() -> impl Strategy<Value = Vec<Action>> {
+        prop::collection::vec(
+            prop_oneof![
+                any::<u8>().prop_map(Action::Create),
+                (0usize..16, any::<u8>()).prop_map(|(i, v)| Action::Edit(i, v)),
+                (0usize..16).prop_map(Action::Delete),
+                (0usize..16).prop_map(Action::Restore),
+                any::<u8>().prop_map(Action::Rename),
+                Just(Action::Checkpoint),
+            ],
+            1..30,
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn prop_incremental_matches_fresh_open(actions in action_strategy()) {
+            let a = author(7);
+            let (mut v, _) = vault(&a, "prop");
+            let mut ids: Vec<ItemId> = Vec::new();
+            for action in actions {
+                match action {
+                    Action::Create(val) => {
+                        let (id, _) = v
+                            .create_item(
+                                &a,
+                                "login",
+                                Some(format!("n{val}")),
+                                [("password".into(), Field::new(FieldType::Secret, format!("s{val}")))],
+                            )
+                            .unwrap();
+                        ids.push(id);
+                    }
+                    Action::Edit(idx, val) if !ids.is_empty() => {
+                        let id = ids[idx % ids.len()];
+                        v.write(
+                            &a,
+                            vec![DataOp::Edit {
+                                item: id,
+                                change: Change::Set {
+                                    field: "password".into(),
+                                    value: Field::new(FieldType::Secret, format!("e{val}")),
+                                },
+                            }],
+                        )
+                        .ok();
+                    }
+                    Action::Delete(idx) if !ids.is_empty() => {
+                        let id = ids[idx % ids.len()];
+                        v.write(
+                            &a,
+                            vec![DataOp::Edit {
+                                item: id,
+                                change: Change::Delete { at: None },
+                            }],
+                        )
+                        .ok();
+                    }
+                    Action::Restore(idx) if !ids.is_empty() => {
+                        let id = ids[idx % ids.len()];
+                        v.write(
+                            &a,
+                            vec![DataOp::Edit {
+                                item: id,
+                                change: Change::Restore,
+                            }],
+                        )
+                        .ok();
+                    }
+                    Action::Rename(val) => {
+                        v.transact(
+                            |w| w.rename(&a, format!("vault-{val}")),
+                            |_, _| Ok::<_, Error>(()),
+                        )
+                        .ok();
+                    }
+                    Action::Checkpoint => {
+                        let cp = make_checkpoint(&mut v, &a);
+                        v.set_base(cp.frame, cp.pack);
+                    }
+                    _ => {}
+                }
+            }
+            assert_matches_fresh(&v, &a);
         }
     }
 }

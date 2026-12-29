@@ -158,9 +158,17 @@ impl<'a> VaultWrite<'a> {
         frames: Vec<Frame>,
         kem: Option<&KemSecret>,
     ) -> Result<Vec<FrameId>, Error> {
+        let all_data = frames
+            .iter()
+            .all(|f| f.header().kind.log_kind() == LogKind::Data);
+        let proofs_before = self.vault.proofs.len();
         let new = self.vault.insert(frames)?;
         self.vault.staged.extend(&new);
-        self.vault.refresh(kem);
+        if all_data && self.vault.proofs.len() == proofs_before && self.vault.graph.is_some() {
+            self.vault.refresh_data_only(&new);
+        } else {
+            self.vault.refresh(kem);
+        }
         Ok(new)
     }
 
@@ -426,7 +434,6 @@ impl<'a> VaultWrite<'a> {
         // a frame this device lacks would leave this write waiting too. A
         // base stands in for the frames below its frontier (a recovered
         // device never had them).
-        let resolved = self.resolved_data();
         let floors: BTreeMap<DeviceId, u64> = self
             .live_base()
             .map(|b| {
@@ -437,6 +444,14 @@ impl<'a> VaultWrite<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        let fallback_resolved;
+        let resolved = match &self.fold_cache {
+            Some(cache) => cache.resolved(),
+            None => {
+                fallback_resolved = self.resolved_data();
+                &fallback_resolved
+            }
+        };
         let honest = honest_clock_from(
             &floors,
             self.data.values().map(|f| {

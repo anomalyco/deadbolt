@@ -91,6 +91,7 @@ impl Vault {
             Some(checkpoint) => {
                 self.base = Some(pack);
                 self.base_checkpoint = Some(checkpoint);
+                self.fold_cache = None;
                 true
             }
             None => false,
@@ -368,6 +369,9 @@ impl Vault {
 
     /// The data frames the fold resolved causally, from the live base on.
     pub(super) fn resolved_data(&self) -> BTreeSet<FrameId> {
+        if let Some(cache) = &self.fold_cache {
+            return cache.resolved().clone();
+        }
         let ctx = self.fold_ctx();
         v2::resolved_frames_from(&ctx, self.base.as_ref(), self.fold_inputs())
     }

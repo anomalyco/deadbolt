@@ -51,24 +51,16 @@ pub type SeenBy = BTreeMap<(DeviceId, u64), BTreeMap<DeviceId, u64>>;
 
 /// Closures of the frames a fold holds, plus the pack's thresholds for compacted ones.
 pub(crate) struct Book<'a> {
-    closures: BTreeMap<(DeviceId, u64), Closure>,
+    closures: &'a BTreeMap<(DeviceId, u64), Closure>,
     seen_by: &'a SeenBy,
 }
 
 impl<'a> Book<'a> {
-    pub(crate) const fn new(seen_by: &'a SeenBy) -> Self {
-        Self {
-            closures: BTreeMap::new(),
-            seen_by,
-        }
-    }
-
-    pub(crate) fn insert(&mut self, key: (DeviceId, u64), closure: Closure) {
-        self.closures.insert(key, closure);
-    }
-
-    pub(crate) fn get(&self, key: &(DeviceId, u64)) -> Option<&Closure> {
-        self.closures.get(key)
+    pub(crate) const fn new(
+        closures: &'a BTreeMap<(DeviceId, u64), Closure>,
+        seen_by: &'a SeenBy,
+    ) -> Self {
+        Self { closures, seen_by }
     }
 
     /// True iff `closure` saw frame `target`.

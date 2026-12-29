@@ -206,6 +206,14 @@ fn chains<'f>(
     frames: impl IntoIterator<Item = &'f DataFrame>,
     starts: &BTreeMap<DeviceId, Start>,
 ) -> Chains<'f> {
+    chains_with_meta(membership, frames, starts).0
+}
+
+fn chains_with_meta<'f>(
+    membership: &ResolvedMembership,
+    frames: impl IntoIterator<Item = &'f DataFrame>,
+    starts: &BTreeMap<DeviceId, Start>,
+) -> (Chains<'f>, BTreeMap<DeviceId, u64>, bool) {
     let mut by_author: BTreeMap<DeviceId, BTreeMap<u64, Option<&'f DataFrame>>> = BTreeMap::new();
     let mut pinned_pool: BTreeMap<DeviceId, BTreeMap<FrameId, &'f DataFrame>> = BTreeMap::new();
     let mut cuts = membership.data_fork_seq.clone();
@@ -238,6 +246,7 @@ fn chains<'f>(
         .chain(pinned_pool.keys())
         .copied()
         .collect();
+    let mut has_waiting = false;
     let raw: BTreeMap<DeviceId, Vec<&'f DataFrame>> = authors
         .into_iter()
         .map(|author| {
@@ -248,6 +257,7 @@ fn chains<'f>(
                 && seq <= pin_seq
             {
                 let Some(pool) = pinned_pool.get(&author) else {
+                    has_waiting = true;
                     return (author, chain);
                 };
                 let mut cur_id = pin_id;
@@ -268,6 +278,7 @@ fn chains<'f>(
                     cur_seq -= 1;
                 };
                 if !complete {
+                    has_waiting = true;
                     return (author, chain);
                 }
                 back.reverse();
@@ -277,6 +288,7 @@ fn chains<'f>(
             }
             let cut = cuts.get(&author).copied().unwrap_or(u64::MAX);
             if let Some(seqs) = by_author.get(&author) {
+                let mut taken = 0usize;
                 while seq < cut
                     && let Some(Some(f)) = seqs.get(&seq)
                 {
@@ -286,6 +298,11 @@ fn chains<'f>(
                     chain.push(*f);
                     prev = f.id;
                     seq += 1;
+                    taken += 1;
+                }
+                let below_cut = seqs.range(..cut).count();
+                if taken < below_cut {
+                    has_waiting = true;
                 }
             }
             (author, chain)
@@ -311,7 +328,10 @@ fn chains<'f>(
             }
         }
         if !progress {
-            return done;
+            if raw.iter().any(|(a, chain)| done[a].len() < chain.len()) {
+                has_waiting = true;
+            }
+            return (done, cuts, has_waiting);
         }
     }
 }
@@ -319,11 +339,12 @@ fn chains<'f>(
 fn apply_chains(
     ctx: &FoldContext<'_>,
     state: &mut FoldedState,
-    book: &mut Book<'_>,
+    closures: &mut BTreeMap<(DeviceId, u64), Closure>,
+    seen_by: &SeenBy,
     chains: &Chains<'_>,
 ) {
     for (f, closure) in chains.values().flatten() {
-        book.insert((f.author, f.seq), closure.clone());
+        closures.insert((f.author, f.seq), closure.clone());
     }
     let counted: Vec<_> = chains
         .values()
@@ -333,7 +354,7 @@ fn apply_chains(
             _ => None,
         })
         .collect();
-    let book = &*book;
+    let book = Book::new(closures, seen_by);
     let ops: usize = counted.iter().map(|(_, p)| p.ops.len()).sum();
     // Unlock folds everything from empty: past a few thousand ops, fold
     // disjoint item shards on every core and take their union.
@@ -343,7 +364,7 @@ fn apply_chains(
         let parts = crate::par::map(&shards, |shard| {
             let mut part = FoldedState::default();
             for (dot, p) in &counted {
-                part.apply(*dot, p, book, |a, d| ctx.card_ok(a, d), *shard);
+                part.apply(*dot, p, &book, |a, d| ctx.card_ok(a, d), *shard);
             }
             part
         });
@@ -361,7 +382,7 @@ fn apply_chains(
         return;
     }
     for (dot, p) in &counted {
-        state.apply(*dot, p, book, |a, d| ctx.card_ok(a, d), Shard::ALL);
+        state.apply(*dot, p, &book, |a, d| ctx.card_ok(a, d), Shard::ALL);
     }
 }
 
@@ -422,7 +443,8 @@ pub fn fold_from_scratch<'f>(
     let chains = chains(ctx.membership, frames, &BTreeMap::new());
     let mut state = FoldedState::default();
     let seen_by = SeenBy::new();
-    apply_chains(ctx, &mut state, &mut Book::new(&seen_by), &chains);
+    let mut closures = BTreeMap::new();
+    apply_chains(ctx, &mut state, &mut closures, &seen_by, &chains);
     state
 }
 
@@ -443,15 +465,15 @@ pub(crate) fn fold_subset<'f>(
         return None;
     }
     let seen_by = SeenBy::new();
-    let mut book = Book::new(&seen_by);
+    let mut closures = BTreeMap::new();
     for (f, closure) in chains.values().flatten() {
-        book.insert((f.author, f.seq), closure.clone());
+        closures.insert((f.author, f.seq), closure.clone());
     }
     for chain in chains.values_mut() {
         chain.retain(|(f, _)| apply.contains(&f.id));
     }
     let mut state = FoldedState::default();
-    apply_chains(ctx, &mut state, &mut book, &chains);
+    apply_chains(ctx, &mut state, &mut closures, &seen_by, &chains);
     Some(state)
 }
 
@@ -532,8 +554,208 @@ pub fn fold_from_checkpoint<'f>(
     check_still_valid(ctx, &pack.meta)?;
     let chains = chains(ctx.membership, tail, &starts_of(&pack.meta));
     let mut state = pack.state.clone();
-    apply_chains(ctx, &mut state, &mut Book::new(&pack.meta.seen_by), &chains);
+    let mut closures = BTreeMap::new();
+    apply_chains(ctx, &mut state, &mut closures, &pack.meta.seen_by, &chains);
     Ok(state)
+}
+
+/// Cached fold metadata enabling incremental application of new in-order data
+/// frames without re-validating `pack.meta`, cloning `pack.state`, or
+/// re-closing the entire data log.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FoldCache {
+    starts: BTreeMap<DeviceId, Start>,
+    tips: BTreeMap<DeviceId, (u64, FrameId, Closure)>,
+    closures: BTreeMap<(DeviceId, u64), Closure>,
+    resolved: BTreeSet<FrameId>,
+    cuts: BTreeMap<DeviceId, u64>,
+    has_waiting: bool,
+    used_base: bool,
+}
+
+impl FoldCache {
+    /// Folds from `base` (when valid and still counted) or from genesis,
+    /// returning both the folded state and a cache for incremental updates.
+    pub(crate) fn fold<'f>(
+        ctx: &FoldContext<'_>,
+        base: Option<&Pack>,
+        frames: impl IntoIterator<Item = &'f DataFrame>,
+    ) -> (FoldedState, Self) {
+        let usable = base.filter(|pack| {
+            pack.meta.validate(&pack.state).is_ok() && check_still_valid(ctx, &pack.meta).is_ok()
+        });
+        let empty_seen = SeenBy::new();
+        let (starts, mut state, seen_by, used_base) = match usable {
+            Some(pack) => (
+                starts_of(&pack.meta),
+                pack.state.clone(),
+                &pack.meta.seen_by,
+                true,
+            ),
+            None => (BTreeMap::new(), FoldedState::default(), &empty_seen, false),
+        };
+        let (chains, cuts, has_waiting) = chains_with_meta(ctx.membership, frames, &starts);
+        let mut closures = BTreeMap::new();
+        apply_chains(ctx, &mut state, &mut closures, seen_by, &chains);
+        let mut tips = BTreeMap::new();
+        let mut resolved = BTreeSet::new();
+        for (&author, chain) in &chains {
+            for (f, _) in chain {
+                resolved.insert(f.id);
+            }
+            if let Some((last, closure)) = chain.last() {
+                tips.insert(
+                    author,
+                    (last.seq.saturating_add(1), last.id, closure.clone()),
+                );
+            }
+        }
+        (
+            state,
+            Self {
+                starts,
+                tips,
+                closures,
+                resolved,
+                cuts,
+                has_waiting,
+                used_base,
+            },
+        )
+    }
+
+    pub(crate) fn resolved(&self) -> &BTreeSet<FrameId> {
+        &self.resolved
+    }
+
+    /// Attempts to apply `new_frames` incrementally to `state`. Returns `true`
+    /// if every frame was handled, or `false` when the caller must fall back
+    /// to a full fold.
+    pub(crate) fn try_apply<'f>(
+        &mut self,
+        ctx: &FoldContext<'_>,
+        base: Option<&Pack>,
+        state: &mut FoldedState,
+        new_frames: &[&'f DataFrame],
+    ) -> bool {
+        if self.has_waiting {
+            return false;
+        }
+        let empty_seen = SeenBy::new();
+        let seen_by = if self.used_base {
+            let Some(pack) = base else {
+                return false;
+            };
+            &pack.meta.seen_by
+        } else {
+            &empty_seen
+        };
+        if new_frames.len() == 1 {
+            return self.try_apply_one(ctx, seen_by, state, new_frames[0]);
+        }
+        let mut pending: Vec<&'f DataFrame> = new_frames.to_vec();
+        pending.sort_by_key(|f| (f.author, f.seq));
+        while !pending.is_empty() {
+            let mut progress = false;
+            let mut rest = Vec::new();
+            for f in pending {
+                if self.try_apply_one(ctx, seen_by, state, f) {
+                    progress = true;
+                } else {
+                    rest.push(f);
+                }
+            }
+            if !progress {
+                return false;
+            }
+            pending = rest;
+        }
+        true
+    }
+
+    fn try_apply_one(
+        &mut self,
+        ctx: &FoldContext<'_>,
+        seen_by: &SeenBy,
+        state: &mut FoldedState,
+        f: &DataFrame,
+    ) -> bool {
+        let start = self.starts.get(&f.author);
+        if f.seq < start.map_or(0, |s| s.next) {
+            return true;
+        }
+        if ctx
+            .membership
+            .pinned_data
+            .get(&f.author)
+            .is_some_and(|&(pin_seq, _)| f.seq <= pin_seq)
+        {
+            return false;
+        }
+        if f.seq >= self.cuts.get(&f.author).copied().unwrap_or(u64::MAX) {
+            return true;
+        }
+        let (expected_seq, expected_prev) = match self.tips.get(&f.author) {
+            Some((next, prev, _)) => (*next, *prev),
+            None => match start {
+                Some(s) => (s.next, s.prev),
+                None => (0, FrameId::ZERO),
+            },
+        };
+        if f.seq != expected_seq || f.prev != expected_prev {
+            return false;
+        }
+        let Some(closure) = self.close_one(f, ctx.membership) else {
+            return false;
+        };
+        self.closures.insert((f.author, f.seq), closure.clone());
+        self.tips
+            .insert(f.author, (f.seq.saturating_add(1), f.id, closure));
+        self.resolved.insert(f.id);
+        if let DataBody::Data(p) = &f.body
+            && ctx.counts(f)
+        {
+            let book = Book::new(&self.closures, seen_by);
+            state.apply(f.dot(), p, &book, |a, d| ctx.card_ok(a, d), Shard::ALL);
+        }
+        true
+    }
+
+    fn close_one(&self, f: &DataFrame, membership: &ResolvedMembership) -> Option<Closure> {
+        let mut closure = match self.tips.get(&f.author) {
+            Some((_, _, c)) => c.clone(),
+            None => self
+                .starts
+                .get(&f.author)
+                .map(|s| s.closure.clone())
+                .unwrap_or_default(),
+        };
+        for (author, count) in refs(f, membership) {
+            let cut = self.cuts.get(&author).copied();
+            if cut == Some(0) {
+                continue;
+            }
+            let count = cut.map_or(count, |cut| count.min(cut));
+            let seq = count.checked_sub(1)?;
+            closure.clock.raise(author, count);
+            let start = self.starts.get(&author);
+            if let Some(frontier) = start.and_then(|s| s.frontier)
+                && seq <= frontier
+            {
+                closure.note_pre(author, seq);
+                if seq == frontier
+                    && let Some(s) = start
+                {
+                    closure.join(&s.closure);
+                }
+                continue;
+            }
+            let named = self.closures.get(&(author, seq))?;
+            closure.join(named);
+        }
+        closure.clock.observe(f.author, f.seq);
+        Some(closure)
+    }
 }
 
 /// Compacts `base` (or genesis) plus the frames in `view` into a new pack. Each author's
@@ -603,13 +825,14 @@ pub(crate) fn compact_at<'f>(
         chain.truncate(keep);
     }
     let base_meta = meta.clone();
-    let mut book = Book::new(&base_meta.seen_by);
-    apply_chains(ctx, &mut state, &mut book, &chains);
+    let mut closures = BTreeMap::new();
+    apply_chains(ctx, &mut state, &mut closures, &base_meta.seen_by, &chains);
     // Book closures for resolved frames left in the tail, so compacted frames' coverage of
     // them is recorded below.
     for (f, closure) in resolved.values().flatten() {
-        book.insert((f.author, f.seq), closure.clone());
+        closures.insert((f.author, f.seq), closure.clone());
     }
+    let book = Book::new(&closures, &base_meta.seen_by);
     for (author, chain) in &chains {
         let Some((last, closure)) = chain.last() else {
             continue;
@@ -639,7 +862,7 @@ pub(crate) fn compact_at<'f>(
     meta.dots = standing
         .iter()
         .filter_map(|key| {
-            let clock = match book.get(key) {
+            let clock = match closures.get(key) {
                 Some(closure) => closure.clock.clone(),
                 None => base_meta.dots.get(key)?.clone(),
             };
