@@ -27,7 +27,7 @@ new_sqlite_classes = ["SendDO"]
 binding = "BLIND_R2"
 bucket_name = "deadbolt-blind-objects"
 
-# Serves deadbolt.wasm for the browser /s/:id Send viewer (populated by scripts/deploy-relay.sh).
+# Serves deadbolt.wasm for the browser /s/:id Send viewer (populated by `blood run tools.main -- deploy-relay`).
 [assets]
 directory = "./public"
 binding = "ASSETS"

@@ -1,0 +1,202 @@
+/// Unit tests for `tools` (Python ratchet, static hygiene rules, and CLI arg/bundle checks).
+namespace tools
+
+priv fn tt_git(root: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-C", root.clone()]
+    for a in args { cmd.args.push(a.clone()) }
+    let ran = std.sys.Process.run_status(cmd)?
+    assert ran.status == (.Code { code: 0 })
+}
+
+test "tt_python_shebang_detection" {
+    for line in [
+        "#!/usr/bin/python",
+        "#!/usr/bin/env python3",
+        "#! /opt/bin/python3.13 -B",
+        "#!/usr/bin/env -S uv run --script",
+        "#!/usr/bin/env -S PYTHONPATH=/a/long/path python3 -B",
+        "#!/usr/bin/env -Spython3",
+        "#!/usr/bin/env pypy3",
+    ] {
+        assert pf_starts_python(line)
+    }
+    for line in [
+        "",
+        "# python",
+        "#!/bin/sh python",
+        "#!/opt/python/bin/bash",
+        "#!/usr/bin/env bash",
+        "#!/usr/bin/env",
+    ] {
+        assert !pf_starts_python(line)
+    }
+}
+
+test "tt_inline_python_detection" {
+    for line in [
+        "python3 -c 'print(1)'",
+        "python -B - <<'PY'",
+        "python3 -B - \"$$ROOT\" <<'PY'",
+        "python3 <<EOF",
+        "python3 -B -X utf8 -c \"import sys\"",
+        "python3.13 -Bc 'pass'",
+        "python3 -m json.tool",
+        "pypy3 -m http.server",
+        "  run: $(python3 -c 'print(1)')",
+        "let s = \"python3 -c 'pass'\"",
+    ] {
+        assert pf_has_inline_python(line)
+    }
+    for line in [
+        "apt-get install -y python3 unzip",
+        "# python3 -c 'comment'",
+        "// python -B - <<'PY'",
+        "source: \"Terminal › python3\",",
+        "uv run --no-project --with fonttools python prepare.py fonts",
+        "echo python3 - ; cat <<'EOF'",
+        "python3.x -c 'nope'",
+    ] {
+        assert !pf_has_inline_python(line)
+    }
+}
+
+test "tt_python_ratchet_git_checkout_and_stale_allowlist" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("bd-py-gate")?
+        let root = td.path()
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        // Non-git directory fails closed.
+        let (_, no_git_ok) = pf_check_with(root, [])?
+        assert !no_git_ok
+
+        for dir in ["scripts/deep", "apps/ui/fonts", "pkg/core", "tools", "macos", ".github/workflows", "node_modules", "cache"] {
+            std.sys.Fs.make_dir_all(tl_join(root, dir))?
+        }
+        tt_git(root, ["init", "-q"])?
+        std.sys.write_text(tl_join(root, ".gitignore"), "cache/\nnode_modules/\n")?
+        std.sys.write_text(tl_join(root, "cache/ignored.py"), "")?
+        std.sys.write_text(tl_join(root, "scripts/ok.sh"), "#!/bin/sh\n# python3 -c 'ignored'\n")?
+        std.sys.write_text(tl_join(root, "apps/ui/fonts/README.md"), "python3 -c 'doc example'\n")?
+        std.sys.write_text(tl_join(root, "apps/ui/fonts/prepare.py"), "# legacy\n")?
+
+        let (rep_ok, ok) = pf_check_with(root, ["apps/ui/fonts/prepare.py"])?
+        assert ok && rep_ok == "python: 0 new, 1 allowlisted, 0 stale, 0 inline\n"
+
+        // Stale allowlist entry fails so the ratchet tightens once a legacy script is removed.
+        let (rep_stale, stale_ok) = pf_check_with(root, ["apps/ui/fonts/prepare.py", "apps/gone.py"])?
+        assert !stale_ok && rep_stale.ends_with("python: 0 new, 1 allowlisted, 1 stale, 0 inline\n")
+
+        let bad_files = [
+            "node_modules/kept.py", "scripts/deep/new.py", "scripts/LOUD.PY",
+            "scripts/types.pyi", "scripts/gui.pyw", "pkg/core/embed.py.inc",
+        ]
+        for path in bad_files { std.sys.write_text(tl_join(root, path), "")? }
+        std.sys.write_text(tl_join(root, "scripts/tool.v2"), "#!/usr/bin/env python3\n")?
+        std.sys.write_text(tl_join(root, ".github/workflows/bad.yml"), "run: |\n  python -B - <<'PY'\n  pass\n  PY\n")?
+        std.sys.write_text(tl_join(root, "scripts/bad.sh"), "#!/bin/sh\npython3 -c 'print(1)'\n")?
+        std.sys.write_text(tl_join(root, "macos/bad.sh"), "#!/bin/sh\npython3 -m json.tool\n")?
+        std.sys.write_text(tl_join(root, "tools/bad.blood"), "priv const S: str = \"python3 -c 'pass'\"\n")?
+        tt_git(root, ["add", "-f", "node_modules/kept.py"])?
+
+        let (rep_bad, bad_ok) = pf_check_with(root, ["apps/ui/fonts/prepare.py"])?
+        assert !bad_ok && rep_bad.ends_with("python: 7 new, 1 allowlisted, 0 stale, 4 inline\n")
+
+        for path in bad_files { std.sys.Fs.remove(tl_join(root, path))? }
+        for path in ["scripts/tool.v2", ".github/workflows/bad.yml", "scripts/bad.sh", "macos/bad.sh", "tools/bad.blood"] {
+            std.sys.Fs.remove(tl_join(root, path))?
+        }
+        let (rep_clean, clean_ok) = pf_check_with(root, ["apps/ui/fonts/prepare.py"])?
+        assert clean_ok && rep_clean == "python: 0 new, 1 allowlisted, 0 stale, 0 inline\n"
+    }
+}
+
+test "tt_hygiene_line_rules" {
+    // NoUnsafe
+    for line in ["unsafe {}", "let x = unsafe", "std.Unsafe", "std . r#Unsafe", "provide { std.Unsafe }", "let x = 1 // unsafe"] {
+        assert hy_line_matches(.NoUnsafe, line)
+    }
+    for line in ["not_unsafe", "unsafe_fn", "mystd.Unsafe", "std.Unsafeish", "safe"] {
+        assert !hy_line_matches(.NoUnsafe, line)
+    }
+    assert hy_is_comment_line("   // unsafe is ignored on full-line comments")
+    assert !hy_is_comment_line("let x = 1 // trailing")
+
+    // NoReveal (comments are NOT skipped for NoReveal)
+    assert !hy_skip_comments(.NoReveal)
+    for line in ["pub fn reveal()", "// reveal secret", "x.reveal()"] {
+        assert hy_line_matches(.NoReveal, line)
+    }
+    for line in ["revealed", "unreveal", "can_reveal"] {
+        assert !hy_line_matches(.NoReveal, line)
+    }
+
+    // NoHostService
+    for line in [
+        "std.sys.Fs", "std . os.args()", "std.r#fs_ops.x", "std.rt.x", "std.ffi.Ptr",
+        "tls.TrustStore.system()", "r#TrustStore", "fn f() needs { S }", "provide{ L }",
+    ] {
+        assert hy_line_matches(.NoHostService, line)
+    }
+    for line in ["std.system", "std.crypto.sha256", "std.bytes.Bytes", "MyTrustStore", "needs_work {", "let needs = 1"] {
+        assert !hy_line_matches(.NoHostService, line)
+    }
+
+    // NoFfiManifest
+    for line in ["    ffi: Ffi {}", "ffi : .Some { value: Ffi {} }", "Dep { name: \"x\", allow_ffi: true }"] {
+        assert hy_line_matches(.NoFfiManifest, line)
+    }
+    for line in ["my_ffi: true", "disallow_ffi: false", "ffi_name: \"x\""] {
+        assert !hy_line_matches(.NoFfiManifest, line)
+    }
+}
+
+test "tt_hygiene_fails_closed_on_missing_target_and_comment_reveal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let td = std.r#test.TempDir.with_prefix("bd-hygiene")?
+        let root = td.path()
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        assert (try hy_check_rule(root, .NoUnsafe, "missing", ["nope"], [])) is .Err
+        std.sys.Fs.make_dir_all(tl_join(root, "pkg/b"))?
+        std.sys.write_text(tl_join(root, "pkg/b/a.blood"), "  // unsafe comment only\npub fn ok() {}\n")?
+        assert (try hy_check_rule(root, .NoUnsafe, "unsafe", ["pkg/b"], [])) is .Ok
+
+        std.sys.write_text(tl_join(root, "pkg/b/c.blood"), "// reveal in comment\n")?
+        assert (try hy_check_rule(root, .NoReveal, "reveal", ["pkg/b"], [])) is .Err
+
+        // Invalid UTF-8 fails closed.
+        std.sys.Fs.write(tl_join(root, "pkg/b/bad.blood"), [0xffu8, 0xfeu8])?
+        assert (try hy_check_rule(root, .NoUnsafe, "utf8", ["pkg/b/bad.blood"], [])) is .Err
+    }
+}
+
+test "tt_package_app_args_and_relay_bundle" {
+    let d = try mc_parse_package_args("/repo", "", [])
+    let def_bin = tl_join("/repo", ".build/deadbolt-ui")
+    let def_out = tl_join("/repo", ".build/Deadbolt.app")
+    assert d == .Ok(McPackageArgs { icon: "", bin: def_bin.clone(), out: def_out.clone() })
+
+    let c = try mc_parse_package_args("/repo", "blood", ["--icon=crimson", "mybin", "out/App.app"])
+    assert c == .Ok(McPackageArgs { icon: "crimson", bin: "mybin", out: "out/App.app" })
+
+    let s = try mc_parse_package_args("/repo", "", ["--icon", "obsidian"])
+    assert s == .Ok(McPackageArgs { icon: "obsidian", bin: def_bin, out: def_out })
+
+    assert (try mc_parse_package_args("/repo", "", ["--icon"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["--icon", "../etc"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["--bogus"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["a", "b", "c"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["a", "/repo"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["a", "/"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["a", "."])) is .Err
+
+    assert (try tk_verify_relay_bundle("export { RelayRoomDO, BlindRouteDO, SendDO }")) is .Ok
+    assert (try tk_verify_relay_bundle("export { RelayRoomDO, BlindRouteDO }")) is .Err
+
+    let plist = mc_info_plist()
+    assert plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist ")
+    assert plist.ends_with("</dict></plist>\n")
+    assert !plist.ends_with("\n\n")
+}

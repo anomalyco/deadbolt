@@ -14,9 +14,9 @@ blood --no-color pkg fetch
 
 # 2. Typecheck, lint, test (native scrubbed and no-cache passes), and build
 blood --no-color check --all-errors
-blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
-BLOOD_RT_SCRUB=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
-BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm tools
+BLOOD_RT_SCRUB=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm tools
+BLOOD_RT_NOCACHE=1 blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm tools
 blood --no-color build deadbolt_cli.main -o .build/deadbolt
 ```
 
@@ -148,6 +148,7 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 | `pkg/db_mesh` | `[.Fs]`\* | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
 | `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Shared CLI/host-adapter library (zero C FFI, no `ffi:` block) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
 | `apps/deadbolt-cli` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Leaf CLI binary root (`deadbolt_cli.main`, zero C FFI) wiring live host services into `apps/deadbolt`. |
+| `tools` | `[.Stdio, .Env, .Fs, .Process]` | `std`-only repo tooling (`tools.main`, zero C FFI): `hygiene`, `python-files`, `check-all`, `build-enclave`, `package-app`, and `deploy-relay`. |
 | `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, `BlindRouteDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
 
 ## Architecture & Current Status
@@ -165,11 +166,11 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 ## Clients & WebAssembly
 
 - **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --emit cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host or broad host permissions — the extension pairs as its own independent device over `ws(s)://` and uses `activeTab` + `scripting` for explicit, on-demand autofill. Build & test: `cd extension && bun run build && bun test`.
-- **macOS integration:** `macos/enclave` is a Swift Touch ID helper, `macos/autofill` is the `.appex` AutoFill scaffold, and `scripts/package-app.sh` packages and signs `Deadbolt.app`.
+- **macOS integration:** `macos/enclave` is a Swift Touch ID helper (built via `blood run tools.main -- build-enclave`), `macos/autofill` is the `.appex` AutoFill scaffold, and `blood run tools.main -- package-app` packages and signs `Deadbolt.app`.
 - **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.Scene`, Metal/wgpu/D3D12, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Fetch locked dependencies with `blood pkg fetch`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.
 
 ## CI & Local Verification
 
-Run `scripts/check-all.sh` to mirror CI locally: it fetches locked `package.lock` deps, runs `check`, `lint`, separate scrubbed and no-cache native tests (`--all-reaching`), builds and runs the CLI `selftest`, builds the WASM extension and runs its JS build + tests, builds and tests `relay-cf`, and runs the `unsafe` / `reveal` / pure-core host-service hygiene greps (plus UI lint/test/build on macOS). Override the compiler with `BLOOD=/path/to/blood`.
+Run `blood --no-color run tools.main -- check-all` to mirror CI locally: it fetches locked `package.lock` deps, runs `check`, `lint`, separate scrubbed and no-cache native tests (`--all-reaching`), builds and runs the CLI `selftest`, builds the WASM extension and runs its JS build + tests, builds and tests `relay-cf`, and runs the pure-Blood `unsafe` / `reveal` / pure-core host-service hygiene checks plus the zero-new-Python ratchet (plus UI lint/test/build on macOS). Override the compiler with `BLOOD=/path/to/blood`, or set `BLOOD_OFFLINE=1` for offline dependency checks. Run `blood --no-color run tools.main -- hygiene` for just the hygiene and Python checks, or `blood --no-color run tools.main -- deploy-relay` to stage `deadbolt.wasm` and deploy `relay-cf`.
 
 GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs three jobs on pushes and PRs to `dev` / `main`: `relay-cf` (ubuntu), `blood-linux` (ubuntu, full check/lint/test/CLI/WASM/extension), and `blood-macos-ui` (macos-15, UI check/lint/test/build, CLI build/selftest, Swift Touch ID helper build, AutoFill typecheck, and `Deadbolt.app` packaging/codesign verification). The `blood-linux` and `blood-macos-ui` jobs run `scripts/install-toolchain.sh`, which downloads the pinned `blood` release archive directly from `anomalyco/blood` (SHA-256s pinned in `scripts/blood-rev`) and runs `blood pkg fetch` against `package.lock`, so CI needs no secrets or mirror release. To bump Blood, update `toolchain` in `workspace.blood` and the version/SHA-256s in `scripts/blood-rev`, then run `blood pkg update`.

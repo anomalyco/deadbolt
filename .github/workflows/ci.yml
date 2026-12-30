@@ -43,17 +43,17 @@ jobs:
         run: blood --no-color check --all-errors
 
       - name: Lint
-        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
+        run: blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm tools
 
       - name: Test (native, scrubbed)
         env:
           BLOOD_RT_SCRUB: "1"
-        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm tools
 
       - name: Test (native, no-cache)
         env:
           BLOOD_RT_NOCACHE: "1"
-        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm tools
 
       - name: Build CLI and selftest
         run: |
@@ -74,8 +74,8 @@ jobs:
           bun run build:js
           bun test
 
-      - name: Hygiene grep
-        run: bash scripts/check-hygiene.sh
+      - name: Hygiene and Python ratchet
+        run: blood --no-color run tools.main -- hygiene
 
   blood-macos-ui:
     runs-on: macos-15
@@ -110,10 +110,10 @@ jobs:
           blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 
       - name: Build Swift Touch ID helper
-        run: bash macos/enclave/build.sh
+        run: blood --no-color run tools.main -- build-enclave
 
       - name: Typecheck AutoFill extension
         run: swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit -framework LocalAuthentication macos/autofill/CredentialProviderViewController.swift
 
       - name: Package Deadbolt.app
-        run: bash scripts/package-app.sh && codesign --verify --deep --strict .build/Deadbolt.app
+        run: blood --no-color run tools.main -- package-app && codesign --verify --deep --strict .build/Deadbolt.app
