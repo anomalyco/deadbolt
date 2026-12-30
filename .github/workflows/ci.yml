@@ -48,6 +48,10 @@ jobs:
       - name: Test (native, scrubbed)
         env:
           BLOOD_RT_SCRUB: "1"
+        run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
+
+      - name: Test (native, no-cache)
+        env:
           BLOOD_RT_NOCACHE: "1"
         run: blood --no-color test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt apps/deadbolt-wasm
 
@@ -90,6 +94,10 @@ jobs:
       - name: Test UI (native, scrubbed)
         env:
           BLOOD_RT_SCRUB: "1"
+        run: blood --no-color test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
+
+      - name: Test UI (native, no-cache)
+        env:
           BLOOD_RT_NOCACHE: "1"
         run: blood --no-color test --engine native --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
 
