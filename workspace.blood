@@ -11,5 +11,6 @@ Workspace {
         "apps/deadbolt-cli",
         "apps/deadbolt-wasm",
         "apps/deadbolt-ui",
+        "tools",
     ]
 }

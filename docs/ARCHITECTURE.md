@@ -222,7 +222,7 @@ CapHandle (UDS): token:[u8;32], principal:PeerIdentity, expires_at:u64, uses_lef
 ## 5. Package Map & Wave 1b–Wave 4 Build Plan
 
 **Exact diff from Wave 1a** (`3,025` `.blood` lines: `1,630` prod, `1,349` test, `46` manifest incl. `workspace.blood`; `3,475` tracked lines; `40/40` scrubbed native tests passing):
-- **`pkg/tls`** (gitignored, staged read-only from [anomalyco/blood-private](https://github.com/anomalyco/blood-private) via `scripts/sync-blood.sh`): untouched.
+- **`pkg/tls`** (consumed via `source: .Blood` from [anomalyco/blood](https://github.com/anomalyco/blood) and pinned in `package.lock`): untouched.
 - **`pkg/db_crypto`** (`1,351` prod, `1,060` test: `spine`, `argon2id`, `blake2b`, `blake3`, `xchacha20`): keep all 5; bump `ARGON2_DEFAULT_LANES` in `spine.blood` `1→4` (Wave 1a hit `74.2 ms` median at `64 MiB,t=3,p=1` with full wipe); add linear `SecretKey`/`Nonce`, `cmt_aead` (~60), `stream` (~140), `hpke` (~180), `ristretto255` (~400), `sha3`/`ml_kem_768`/`xwing` (~900).
 - **`pkg/db_core`** (`153` prod, `289` test): delete the 4 `DBF2_*` constants (`DBF2_MAGIC`, `DBF2_HEADER_LEN`, `DBF2_SIGNATURE_LEN`, `DBF2_MAX_BODY_LEN`) in `spine.blood` (plus `spine_tests.blood` and `apps/deadbolt/main.blood`); rename to **`pkg/db_vault`**, keeping `padme.blood` (floor `256`) and the four `ct_eq` IDs (`VaultId`, `DeviceId`, `EpochId`, `FrameHash`→`BlobHash`).
 - **`AGENTS.md`/`INTERFACE.md`/`HOLES.json`/`README.md`:** drop Rust `DBF2` oracle; lock v1 schemas + RFC vectors. **`apps/deadbolt`** (`126` prod): update `selftest`.
@@ -249,7 +249,7 @@ Each wave locks `INTERFACE.md` + `HOLES.json`, runs disjoint allowlisted packets
 
 ## 7. Selected Primary Sources
 
-*Live web search was offline during the 100-card run; no external paper/RFC URLs are linked. Only [anomalyco/blood-deadbolt](https://github.com/anomalyco/blood-deadbolt), [anomalyco/blood-private](https://github.com/anomalyco/blood-private), and [anomalyco/deadbolt/pull/491](https://github.com/anomalyco/deadbolt/pull/491) are linked.*
+*Live web search was offline during the 100-card run; no external paper/RFC URLs are linked. Only [anomalyco/blood-deadbolt](https://github.com/anomalyco/blood-deadbolt), [anomalyco/blood](https://github.com/anomalyco/blood), and [anomalyco/deadbolt/pull/491](https://github.com/anomalyco/deadbolt/pull/491) are linked.*
 
 - **Crypto/KDF:** Albertini et al., *USENIX Sec* 2022 (ePrint 2020/1456); Bellare & Hoang, *EUROCRYPT* 2022 (ePrint 2022/268); Len et al., *USENIX Sec* 2021; Dodis et al., *CRYPTO* 2018; Hoang et al., *CRYPTO* 2015; Nir & Langley, RFC 8439 (2018); `draft-irtf-cfrg-xchacha-03`; RFC 8452 (2019); RFC 9106 (2021); O'Connor et al., BLAKE3 (2020); Barbosa et al., "X-Wing: The Hybrid KEM You've Been Looking For", *IACR CiC* 2024 (ePrint 2024/039); RFC 9180 (2022); RFC 8032; RFC 9496 (2023); NIST FIPS 203/204 (2024); `draft-ietf-lamps-pq-composite-sigs`.
 - **PAKE/Privacy Pass:** Abdalla, Haase & Hesse, "Security Analysis of CPace" (ePrint 2021/114); `draft-irtf-cfrg-cpace`; Bourdrez et al., RFC 9807 (OPAQUE, 2025); Jarecki et al., *EUROCRYPT* 2018; RFC 9382 (SPAKE2, Sept. 2023); Taylor, Wu, Mavrogiannopoulos & Perrin, RFC 5054 (2007); Vaudenay, *CRYPTO* 2005; RFC 9497 (2023); RFC 9576–9578 (2024).

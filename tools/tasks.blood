@@ -1,0 +1,228 @@
+/// Process helpers, `check-all` (replaces `scripts/check-all.sh`), and `deploy-relay`
+/// (replaces `scripts/deploy-relay.sh`).
+namespace tools
+
+priv fn tk_exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code
+        .Signal { number } => if number <= 127u8 { 128u8 + number } else { 1u8 }
+        .Unknown => 1u8
+    }
+}
+
+priv fn tk_run_cmd(program: str, args: [str], cwd: str, env: Option<Vec<str>>, quiet: bool)
+    needs { std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.cwd = cwd.clone()
+    cmd.env = env.clone()
+    if quiet {
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+    } else {
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { err => fail tl_io(err) }
+    if out.status != (.Code { code: 0 }) {
+        if quiet {
+            if !out.stdout.is_empty() { std.sys.Stdio.eprintln(out.stdout.trim()) }
+            if !out.stderr.is_empty() { std.sys.Stdio.eprintln(out.stderr.trim()) }
+        }
+        std.sys.Stdio.eprintln("error: $program exited with ${out.status}")
+        fail .Exit { code: tk_exit_code(out.status) }
+    }
+}
+
+priv fn tk_run(program: str, args: [str], cwd: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    tk_run_cmd(program, args, cwd, .None, false)?
+}
+
+/// Runs `program` capturing output, echoing it to stderr only on failure.
+priv fn tk_run_quiet(program: str, args: [str], cwd: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    tk_run_cmd(program, args, cwd, .None, true)?
+}
+
+/// Runs `program` with stdin, stdout, and stderr inherited (for interactive CLIs like wrangler).
+priv fn tk_run_interactive(program: str, args: [str], cwd: str)
+    needs { std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.cwd = cwd.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { err => fail tl_io(err) }
+    let status = try { std.sys.IoChild.wait(move child)? } catch { err => fail tl_io(err) }
+    if status != (.Code { code: 0 }) {
+        std.sys.Stdio.eprintln("error: $program exited with $status")
+        fail .Exit { code: tk_exit_code(status) }
+    }
+}
+
+priv fn tk_env_key_eq(a: str, b: str) -> bool {
+    if std.os.windows() { std.text.eq_ignore_ascii_case(a, b) } else { a == b }
+}
+
+/// Clones the current UTF-8 environment with `BLOOD_RT_SCRUB=1` and `BLOOD_RT_NOCACHE=1` set
+/// (and Blood's internal profiling channel variables omitted, matching inherited `Command`s).
+priv fn tk_scrub_env() -> Vec<str> needs { std.sys.Env } {
+    let raw = std.sys.Env.vars_bytes()
+    let out: Vec<str> = Vec.with_capacity(raw.len() + 2)
+    for entry in raw {
+        let key = std.text.from_utf8_slice(entry.key.view_of()) catch { std.Malformed { .. } => continue }
+        let val = std.text.from_utf8_slice(entry.value.view_of()) catch { std.Malformed { .. } => continue }
+        if tk_env_key_eq(key, "BLOOD_RT_SCRUB")
+            || tk_env_key_eq(key, "BLOOD_RT_NOCACHE")
+            || tk_env_key_eq(key, "BLOOD_PROFILE_STATS_FD")
+            || tk_env_key_eq(key, "BLOOD_PROFILE_ALLOC_SITES")
+            || tk_env_key_eq(key, "BLOOD_PROFILE_STATS_PPID") {
+            continue
+        }
+        out.push("$key=$val")
+    }
+    out.push("BLOOD_RT_SCRUB=1")
+    out.push("BLOOD_RT_NOCACHE=1")
+    out
+}
+
+priv fn tk_verify_relay_bundle(bundle: str) fails { ToolError } {
+    for symbol in ["RelayRoomDO", "BlindRouteDO", "SendDO"] {
+        if !bundle.contains(symbol) {
+            fail tl_fail("relay-cf/dist/index.js is missing expected export $symbol")
+        }
+    }
+}
+
+priv fn tk_check_relay_cf(root: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let relay = tl_join(root, "relay-cf")
+    let dist = tl_join(relay, "dist")
+    tk_run("bun", ["test"], relay)?
+    defer { std.sys.Fs.remove_tree(dist) ?? () }
+    tk_run("bun", ["run", "build"], relay)?
+    let index_path = tl_join(dist, "index.js")
+    let bundle = std.sys.Fs.read_text(index_path) catch {
+        std.Malformed { .. } => fail tl_fail("relay-cf/dist/index.js is not valid UTF-8")
+        std.sys.IoError { kind, path } => fail tl_io(std.sys.IoError { kind, path })
+    }
+    tk_verify_relay_bundle(bundle)?
+}
+
+priv fn tk_check_all(root: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let blood = std.sys.Env.var_non_empty("BLOOD") ?? "blood"
+    let offline = (std.sys.Env.var("BLOOD_OFFLINE") ?? "0") == "1"
+    let scrub = tk_scrub_env()
+
+    tl_println("==> fetch locked dependencies")?
+    if offline {
+        tk_run(blood, ["--no-color", "pkg", "fetch", "--offline"], root)?
+    } else {
+        tk_run(blood, ["--no-color", "pkg", "fetch"], root)?
+    }
+    tk_run(blood, ["--no-color", "--frozen", "pkg", "lock"], root)?
+
+    tl_println("==> check")?
+    tk_run(blood, ["--no-color", "check", "--all-errors"], root)?
+
+    tl_println("==> lint")?
+    tk_run(blood, [
+        "--no-color", "lint",
+        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "pkg/db_mesh",
+        "apps/deadbolt", "apps/deadbolt-cli", "apps/deadbolt-wasm", "tools",
+    ], root)?
+
+    tl_println("==> test (native, scrubbed, all-reaching)")?
+    tk_run_cmd(blood, [
+        "--no-color", "test", "--engine", "native", "--all-reaching",
+        "pkg/db_crypto", "pkg/db_vault", "pkg/db_store", "pkg/db_sync", "pkg/db_broker", "pkg/db_mesh",
+        "apps/deadbolt", "apps/deadbolt-wasm", "tools",
+    ], root, .Some(scrub.clone()), false)?
+
+    tl_println("==> build CLI + selftest")?
+    try {
+        std.sys.Fs.make_dir_all(tl_join(root, ".build"))?
+        std.sys.Fs.make_dir_all(tl_join(root, "extension/dist"))?
+    } catch { err => fail tl_io(err) }
+    tk_run(blood, ["--no-color", "build", "deadbolt_cli.main", "-o", ".build/deadbolt"], root)?
+    tk_run(tl_join(root, ".build/deadbolt"), ["selftest"], root)?
+
+    tl_println("==> build WASM")?
+    tk_run(blood, [
+        "--no-color", "build", "deadbolt_wasm.main",
+        "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--release",
+        "-o", "extension/dist/deadbolt.wasm",
+    ], root)?
+
+    if std.os.macos() {
+        tl_println("==> macOS UI: lint, test, build")?
+        tk_run(blood, ["--no-color", "lint", "apps/deadbolt-ui"], root)?
+        tk_run_cmd(blood, [
+            "--no-color", "test", "--engine", "native",
+            "--timeout=deadbolt_ui.duit_retina_coretext_screens_and_viewports=240",
+            "apps/deadbolt-ui",
+        ], root, .Some(scrub), false)?
+        tk_run(blood, ["--no-color", "build", "deadbolt_ui.main", "-o", ".build/deadbolt-ui"], root)?
+        mc_build_enclave(root)?
+        tk_run("swiftc", [
+            "-typecheck", "-swift-version", "6", "-warnings-as-errors",
+            "-target", "arm64-apple-macosx14.0", "-application-extension", "-parse-as-library",
+            "-framework", "AuthenticationServices", "-framework", "AppKit", "-framework", "LocalAuthentication",
+            "macos/autofill/CredentialProviderViewController.swift",
+        ], root)?
+        mc_package_app(root, [])?
+        tk_run("codesign", ["--verify", "--deep", "--strict", ".build/Deadbolt.app"], root)?
+    } else {
+        tl_println("==> non-macOS host; skipping apps/deadbolt-ui test/build")?
+    }
+
+    tl_println("==> extension build + test")?
+    let ext = tl_join(root, "extension")
+    tk_run("bun", ["run", "build:js"], ext)?
+    tk_run("bun", ["test"], ext)?
+
+    tl_println("==> relay-cf test + build")?
+    tk_check_relay_cf(root)?
+
+    tl_println("==> hygiene + python ratchet")?
+    hy_run(root)?
+
+    tl_println("==> all checks passed")?
+}
+
+priv fn tk_deploy_relay(root: str, extra_args: Vec<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let relay = tl_join(root, "relay-cf")
+    let wasm = tl_join(root, "extension/dist/deadbolt.wasm")
+    if !mc_is_regular_file(wasm) {
+        fail tl_fail("missing $wasm; build it first with: blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/deadbolt.wasm")
+    }
+    let pub_dir = tl_join(relay, "public")
+    try { std.sys.Fs.make_dir_all(pub_dir)? } catch { err => fail tl_io(err) }
+    mc_copy(wasm, tl_join(pub_dir, "deadbolt.wasm"))?
+
+    tk_check_relay_cf(root)?
+
+    if std.sys.Env.var_non_empty("CLOUDFLARE_ACCOUNT_ID") is .None {
+        tl_println("note: CLOUDFLARE_ACCOUNT_ID is unset; set it or pass wrangler flags (e.g. --profile / --env) if deploying to a specific account.")?
+    }
+
+    let args: Vec<str> = []
+    let prog = match std.sys.which("wrangler", .BinaryOnly) {
+        .Some(path) => path
+        .None => {
+            args.push("wrangler")
+            "bunx"
+        }
+    }
+    args.push("deploy")
+    for a in extra_args { args.push(a.clone()) }
+    tk_run_interactive(prog, args.view_of(), relay)?
+}
