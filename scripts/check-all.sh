@@ -23,7 +23,12 @@ echo "==> lint"
     apps/deadbolt apps/deadbolt-cli apps/deadbolt-wasm
 
 echo "==> test (native, scrubbed, all-reaching)"
-BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native --all-reaching \
+env -u BLOOD_RT_NOCACHE BLOOD_RT_SCRUB=1 "$BLOOD" --no-color test --engine native --all-reaching \
+    pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh \
+    apps/deadbolt apps/deadbolt-wasm
+
+echo "==> test (native, no-cache, all-reaching)"
+env -u BLOOD_RT_SCRUB BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native --all-reaching \
     pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh \
     apps/deadbolt apps/deadbolt-wasm
 
@@ -39,7 +44,9 @@ echo "==> build WASM"
 if [[ "$(uname -s)" == "Darwin" ]]; then
     echo "==> macOS UI: lint, test, build"
     "$BLOOD" --no-color lint apps/deadbolt-ui
-    BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native \
+    env -u BLOOD_RT_NOCACHE BLOOD_RT_SCRUB=1 "$BLOOD" --no-color test --engine native \
+        --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
+    env -u BLOOD_RT_SCRUB BLOOD_RT_NOCACHE=1 "$BLOOD" --no-color test --engine native \
         --timeout='deadbolt_ui.duit_retina_coretext_screens_and_viewports=240' apps/deadbolt-ui
     "$BLOOD" --no-color build deadbolt_ui.main -o .build/deadbolt-ui
     bash macos/enclave/build.sh

@@ -956,6 +956,105 @@ describe("SendDO zero-knowledge burn-after-read", () => {
     expect((await worker.fetch(new Request(`https://relay.example/s/${SEND_ID}`, { method: "POST" }), env, {})).status).toBe(405);
   });
 
+  test("Send viewer script parses and skips blood_free while wiping and discarding on Wasm trap", async () => {
+    const dummyNs = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: async () => new Response("unused", { status: 500 }) }),
+    };
+    const res = await worker.fetch(
+      new Request(`https://relay.example/s/${SEND_ID}`),
+      { RELAY_DO: dummyNs, BLIND_DO: dummyNs, SEND_DO: dummyNs },
+      {},
+    );
+    const html = await res.text();
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    const script = scriptMatch![1]!;
+    // Ensure the full inline viewer script is syntactically valid JS.
+    expect(() => new Function(script)).not.toThrow();
+
+    const start = script.indexOf("  function dbwCall(");
+    const end = script.indexOf("  function nextPaint(");
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const makeHarness = new Function(
+      "enc",
+      "dec",
+      "MAX_RESP_BYTES",
+      "initial",
+      `let wasmPromise = Promise.resolve(initial); let activeWasm = initial;\n${script.slice(start, end)}\nreturn { dbwCall, state: () => ({ wasmPromise, activeWasm }) };`,
+    ) as (
+      enc: TextEncoder,
+      dec: TextDecoder,
+      maxResp: number,
+      initial: unknown,
+    ) => {
+      dbwCall: (e: unknown, req: Record<string, unknown>) => unknown;
+      state: () => { wasmPromise: unknown; activeWasm: unknown };
+    };
+
+    const makeMock = (mode: "ok" | "trap" | "status_and_free_trap") => {
+      const memory = new WebAssembly.Memory({ initial: 4 });
+      let bump = 64;
+      const allocs: Array<{ ptr: number; size: number }> = [];
+      let frees = 0;
+      const e = {
+        memory,
+        blood_alloc: (sz: number, al: number) => {
+          const mask = Math.max(1, al) - 1;
+          bump = (bump + mask) & ~mask;
+          const ptr = bump;
+          bump += sz;
+          allocs.push({ ptr, size: sz });
+          return ptr;
+        },
+        blood_free: () => {
+          frees += 1;
+          if (mode !== "ok") throw new WebAssembly.RuntimeError("free trap");
+        },
+        dbw_call: (_rp: number, _rl: number, op: number, _ol: number, wp: number) => {
+          new Uint8Array(memory.buffer, op, 16).fill(0x77);
+          new DataView(memory.buffer, wp, 8).setBigUint64(0, 11n, true);
+          if (mode === "trap") throw new WebAssembly.RuntimeError("call trap");
+          if (mode === "status_and_free_trap") return 99;
+          const body = new TextEncoder().encode('{"ok":true}');
+          new Uint8Array(memory.buffer, op, body.length).set(body);
+          new DataView(memory.buffer, wp, 8).setBigUint64(0, BigInt(body.length), true);
+          return 0;
+        },
+      };
+      const allZero = () =>
+        allocs.every(({ ptr, size }) => new Uint8Array(memory.buffer, ptr, size).every((b) => b === 0));
+      return { e, allZero, getFrees: () => frees };
+    };
+
+    const enc = new TextEncoder();
+    const dec = new TextDecoder("utf-8", { fatal: true });
+
+    const okMock = makeMock("ok");
+    const okH = makeHarness(enc, dec, 16 * 1024 * 1024, okMock.e);
+    expect(okH.dbwCall(okMock.e, { op: "send_open", passphrase: "pw" })).toEqual({ ok: true });
+    expect(okMock.getFrees()).toBe(3);
+    expect(okMock.allZero()).toBe(true);
+    expect(okH.state().activeWasm).toBe(okMock.e);
+
+    const trapMock = makeMock("trap");
+    const trapH = makeHarness(enc, dec, 16 * 1024 * 1024, trapMock.e);
+    expect(() => trapH.dbwCall(trapMock.e, { op: "send_open", passphrase: "pw" })).toThrow("call trap");
+    expect(trapMock.getFrees()).toBe(0);
+    expect(trapMock.allZero()).toBe(true);
+    expect(trapH.state()).toEqual({ wasmPromise: null, activeWasm: null });
+
+    const errMock = makeMock("status_and_free_trap");
+    const errH = makeHarness(enc, dec, 16 * 1024 * 1024, errMock.e);
+    expect(() => errH.dbwCall(errMock.e, { op: "send_open", passphrase: "pw" })).toThrow(
+      "Decryption module returned status 99.",
+    );
+    expect(errMock.getFrees()).toBe(1);
+    expect(errMock.allZero()).toBe(true);
+    expect(errH.state()).toEqual({ wasmPromise: null, activeWasm: null });
+  });
+
   test("GET /s/deadbolt.wasm serves from ASSETS when bound and 404 otherwise", async () => {
     const dummyNs = {
       idFromName: (name: string) => name,

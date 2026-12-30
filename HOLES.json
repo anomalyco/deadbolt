@@ -138,7 +138,7 @@
   "gate": {
     "check": "rm -rf .blood && blood --no-color check --all-errors",
     "lint": "blood --no-color lint pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt",
-    "test": "BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --no-color --frozen test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt",
+    "test": "BLOOD_RT_SCRUB=1 blood --no-color --frozen test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt && BLOOD_RT_NOCACHE=1 blood --no-color --frozen test --engine native --all-reaching pkg/db_crypto pkg/db_vault pkg/db_store pkg/db_sync pkg/db_broker pkg/db_mesh apps/deadbolt",
     "build": "blood --no-color build deadbolt.main -o .build/deadbolt && ./.build/deadbolt selftest"
   },
   "holes": [

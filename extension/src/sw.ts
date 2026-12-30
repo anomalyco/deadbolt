@@ -132,11 +132,18 @@ export class ExtensionController {
   }
 
   async wasm(): Promise<DeadboltWasm> {
+    const existing = this.wasmPromise;
+    if (existing) {
+      const current = await existing;
+      if (!current.isRetired) return current;
+      if (this.wasmPromise === existing) this.wasmPromise = null;
+    }
     if (!this.wasmPromise) {
-      this.wasmPromise = this.loadWasmFn().catch((err) => {
-        this.wasmPromise = null;
+      const next = this.loadWasmFn().catch((err) => {
+        if (this.wasmPromise === next) this.wasmPromise = null;
         throw err;
       });
+      this.wasmPromise = next;
     }
     return this.wasmPromise;
   }
