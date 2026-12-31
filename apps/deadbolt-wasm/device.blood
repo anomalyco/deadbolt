@@ -131,7 +131,7 @@ pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) 
         let res: str = match dbw_device_prep(mut dev, req) {
             .Ok((parsed, seed)) => {
                 let now_ms: u64 = dev.now_ms
-                provide { std.sys.MemFs(), DbwRandom(seed), DbwClock(now_ms), std.sys.Env.Empty, std.sys.Stdio.Null } {
+                provide { std.sys.MemFs(), DbwRandom(seed), DbwClock(now_ms), std.sys.Env.Empty, std.sys.Stdio.Null, crypto.Unaudited } {
                     std.sys.VolumeSwap.swap(mut dev.vol)
                     let r: str = dbw_device_dispatch_safe(mut dev, parsed)
                     std.sys.VolumeSwap.swap(mut dev.vol)
@@ -148,7 +148,7 @@ pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) 
 
 /// Native variant of `dbw_device_call_impl` (`db_ffi`): runs on the caller's system layers.
 pub fn dbw_device_call_sys(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32
-    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto }
 {
     let .Some(dev) = std.hot.try_box_take<DbwDevice>(h) else { return DBW_BAD_HANDLE }
     let rc: i32 = if req.len() == 0u64 {
@@ -212,7 +212,7 @@ priv fn dbw_device_prep(mut dev: DbwDevice, req: [u8]) -> Result<(std.json.Value
 }
 
 priv fn dbw_device_dispatch_safe(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto }
 {
     match try { dbw_device_dispatch(mut dev, req)? } {
         .Ok(res) => res,

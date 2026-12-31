@@ -1,0 +1,16 @@
+/// Stores the onboarding bundle a host sent this device (prefix `dbw_`).
+namespace deadbolt_wasm
+
+pub struct DbwJoined { pub sess: deadbolt.LaSession, pub secret_key_hex: str }
+
+pub fn dbw_vault_join(
+    vault_dir: str, bundle: [u8], ed_seed: [u8; 32], kem_sk: [u8; 32], noise_sk: [u8; 32], password: str,
+) -> DbwJoined needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env } fails { DbwErr } {
+    let _ = vault_dir
+    let _ = bundle
+    let _ = ed_seed
+    let _ = kem_sk
+    let _ = noise_sk
+    let _ = password
+    fail .Net
+}

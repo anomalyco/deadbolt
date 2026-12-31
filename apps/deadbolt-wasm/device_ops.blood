@@ -31,7 +31,7 @@ priv fn dbw_vault_exists(dev: DbwDevice) -> bool needs { std.sys.Fs } {
 }
 
 pub fn dbw_device_dispatch(mut dev: DbwDevice, req: std.json.Value) -> str
-    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env } fails { DbwErr }
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio, crypto.Crypto } fails { DbwErr }
 {
     let op = dbw_req_str(req, "op")?
     if op == "status" { return dbw_dop_status(dev) }
