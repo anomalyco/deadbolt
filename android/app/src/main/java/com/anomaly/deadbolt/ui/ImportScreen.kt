@@ -154,7 +154,7 @@ private fun Preview(preview: ImportPreviewUi, state: VaultUiState, controller: V
         preview.kindCounts.forEach { KeyValueRow(it.label, it.count.toString()) }
         KeyValueRow("Total", preview.totalItems.toString())
     }
-    val targets = state.vaults.filter { it.isMember }
+    val targets = state.vaults
     if (targets.size > 1) {
         Column {
             Label("Import into")

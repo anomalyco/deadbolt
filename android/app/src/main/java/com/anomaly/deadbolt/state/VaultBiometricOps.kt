@@ -5,7 +5,11 @@ import com.anomaly.deadbolt.crypto.BiometricKeyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Enrolling and removing this device's biometric unlock key. */
+/**
+ * Biometric unlock: the device passphrase, sealed under a biometric-bound
+ * Android Keystore key. Unwrapping it needs a fresh BiometricPrompt; both the
+ * app and AutoFill then open the vaults with it as with a typed passphrase.
+ */
 internal class VaultBiometricOps(private val c: VaultController) {
 
     fun enroll(activity: FragmentActivity) = c.launchAction {
@@ -15,47 +19,36 @@ internal class VaultBiometricOps(private val c: VaultController) {
                 "No enrolled fingerprint or face on this device. Add biometrics in Android settings, or keep using your passphrase."
             )
         }
-        val enrollment = withContext(Dispatchers.IO) { s.enrollBiometric(BiometricKeyStore.TOKEN) }
+        val secret = s.passphraseBytes()
         try {
             val cipher = withContext(Dispatchers.IO) { c.biometrics.newEncryptCipher() }
             val authed = withContext(Dispatchers.Main) {
                 c.biometrics.authenticateCrypto(
                     activity, cipher, "Enable biometric unlock",
-                    "Encrypt this device's vault key with Android Keystore",
+                    "Seal this device's passphrase with Android Keystore",
                 )
             }
-            val ciphertext = authed.doFinal(enrollment.wrappingKey)
+            val ciphertext = authed.doFinal(secret)
             val availability = withContext(Dispatchers.IO) {
                 c.biometrics.saveWrappedKey(authed, ciphertext)
-                s.commitBiometric(enrollment.slotId)
                 c.biometrics.availability()
             }
             c.update {
                 it.copy(biometricEnrolled = true, biometricAvailability = availability, message = "Biometric unlock enabled")
             }
-        } catch (e: Throwable) {
-            runCatching { withContext(Dispatchers.IO) { s.rollbackBiometric(enrollment.slotId) } }
-            throw e
         } finally {
-            enrollment.wrappingKey.fill(0)
+            secret.fill(0)
         }
     }
 
     fun disable() = c.launchAction {
-        val s = c.session ?: return@launchAction
-        withContext(Dispatchers.IO) {
-            s.clearBiometric()
-            c.biometrics.clear()
-            // AutoFill is gated by biometrics: without them nothing may stay sealed.
-            c.autofillKeyStore.clearAll()
-        }
-        c.update {
-            it.copy(
-                biometricEnrolled = false,
-                autofillAvailable = false,
-                autofillVaultCount = 0,
-                message = "Biometric unlock disabled",
-            )
-        }
+        withContext(Dispatchers.IO) { c.biometrics.clear() }
+        c.update { it.copy(biometricEnrolled = false, message = "Biometric unlock disabled") }
     }
+
+    /** One BiometricPrompt, then the passphrase; a key the OS invalidated is cleared. */
+    suspend fun unwrapPassphrase(activity: FragmentActivity, title: String, subtitle: String): String =
+        c.biometrics.unwrapPassphrase(activity, title, subtitle) {
+            c.update { it.copy(biometricEnrolled = false) }
+        }
 }

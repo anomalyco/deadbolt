@@ -73,11 +73,11 @@ import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
 import com.anomaly.deadbolt.ui.theme.Warn
 import kotlinx.coroutines.delay
-import uniffi.deadbolt_mobile.MobileField
-import uniffi.deadbolt_mobile.MobileItemDetail
-import uniffi.deadbolt_mobile.MobileTotp
+import com.anomaly.deadbolt.core.MobileField
+import com.anomaly.deadbolt.core.MobileItemDetail
+import com.anomaly.deadbolt.core.MobileTotp
 
-/** One item, read-only once deleted or when it's a passkey. Every row copies on tap. */
+/** One item, read-only when it's a passkey. Every row copies on tap. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ItemDetailSheet(
@@ -98,11 +98,6 @@ fun ItemDetailSheet(
     LaunchedEffect(state.secretsHideTick) { revealed.clear() }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val deletedAt = item.deletedAt
-    val summary = state.items.firstOrNull { it.id == item.id }
-    fun flag(name: String) = item.fields.any { it.name == name && it.value.isNotBlank() && it.value != "false" }
-    val rpUnknown = summary?.rpUnknown == true || flag("rp-unknown")
-    val unconfirmed = summary?.unconfirmed == true || flag("unconfirmed")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -129,22 +124,15 @@ fun ItemDetailSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val kind = kindSingular(schemas, item.kind)
-                    when {
-                        deletedAt != null -> Subtitle("$kind · Deleted " + deletedAgo(deletedAt).lowercase(), TextMuted)
-                        item.kind == "passkey" && rpUnknown -> Subtitle("$kind · Removed by site", Danger)
-                        item.kind == "passkey" && unconfirmed -> Subtitle("$kind · Unconfirmed", TextMuted)
-                        else -> Subtitle(kind, TextMuted)
-                    }
+                    Subtitle(kind, TextMuted)
                 }
-                if (deletedAt == null) {
-                    IconButton(onClick = { controller.toggleFavorite(item) }) {
-                        Icon(
-                            if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            contentDescription = if (item.favorite) "Remove favorite" else "Add favorite",
-                            tint = if (item.favorite) Accent else TextMuted,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                IconButton(onClick = { controller.toggleFavorite(item) }) {
+                    Icon(
+                        if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (item.favorite) "Remove favorite" else "Add favorite",
+                        tint = if (item.favorite) Accent else TextMuted,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
             Spacer(Modifier.height(2.dp))
@@ -189,18 +177,11 @@ fun ItemDetailSheet(
             }
 
             Spacer(Modifier.height(10.dp))
-            if (deletedAt != null) {
-                PrimaryButton("Restore") {
-                    controller.restoreItem(item.id)
-                    onDismiss()
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (item.kind != "passkey") {
+                    SecondaryButton("Edit", Modifier.weight(1f), icon = Icons.Rounded.Edit, onClick = onEdit)
                 }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (item.kind != "passkey") {
-                        SecondaryButton("Edit", Modifier.weight(1f), icon = Icons.Rounded.Edit, onClick = onEdit)
-                    }
-                    DangerButton("Delete item", Modifier.weight(1f), icon = Icons.Rounded.Delete) { confirmDelete = true }
-                }
+                DangerButton("Delete item", Modifier.weight(1f), icon = Icons.Rounded.Delete) { confirmDelete = true }
             }
         }
     }
@@ -210,7 +191,7 @@ fun ItemDetailSheet(
             onDismissRequest = { confirmDelete = false },
             containerColor = SurfaceDark,
             title = { Text("Delete item?", color = TextPrimary) },
-            text = { Text("“${item.label}” moves to Recently Deleted.", color = TextMuted, fontSize = 14.sp) },
+            text = { Text("“${item.label}” is removed from this vault. There's no undo.", color = TextMuted, fontSize = 14.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false

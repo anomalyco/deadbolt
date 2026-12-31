@@ -6,14 +6,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.deadbolt_mobile.MobileException
-import uniffi.deadbolt_mobile.MobileFieldInput
-import uniffi.deadbolt_mobile.MobileItemDetail
-import uniffi.deadbolt_mobile.MobileItemSummary
-import uniffi.deadbolt_mobile.MobileSession
-import uniffi.deadbolt_mobile.MobileTagCount
-import uniffi.deadbolt_mobile.mobileGeneratePassphrase
-import uniffi.deadbolt_mobile.mobileGeneratePassword
+import com.anomaly.deadbolt.core.MobileException
+import com.anomaly.deadbolt.core.MobileFieldInput
+import com.anomaly.deadbolt.core.MobileItemDetail
+import com.anomaly.deadbolt.core.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileSession
+import com.anomaly.deadbolt.core.MobileTagCount
+
+
 
 /**
  * Everything the item list and the detail screen ask of the session. Owned by
@@ -34,18 +34,9 @@ internal class VaultItemsOps(private val c: VaultController) {
         val filtered = words.isNotEmpty() || snapshot.selectedKind != null || snapshot.selectedTag != null
         val loaded = withContextIO {
             runCatching {
-                val live = s.listItems(
-                    vaultId, words, snapshot.selectedKind,
-                    listOfNotNull(snapshot.selectedTag), false, false,
-                )
-                val all = if (filtered) s.listItems(vaultId, emptyList(), null, emptyList(), false, false) else live
-                LoadedItems(
-                    live = live,
-                    all = all,
-                    tags = s.listTags(vaultId),
-                    deletedCount = s.listItems(vaultId, emptyList(), null, emptyList(), false, true).size,
-                    availableKinds = kindsOf(all),
-                )
+                val live = s.listItems(vaultId, words, snapshot.selectedKind, listOfNotNull(snapshot.selectedTag))
+                val all = if (filtered) s.listItems(vaultId) else live
+                LoadedItems(live = live, all = all, tags = s.listTags(vaultId), availableKinds = kindsOf(all))
             }
         }.getOrElse { error ->
             if (error is MobileException.Locked && c.session === s) c.lockInternal()
@@ -58,7 +49,6 @@ internal class VaultItemsOps(private val c: VaultController) {
                 allLogins = loaded.all.filter { it.kind == "login" },
                 tags = loaded.tags,
                 availableKinds = loaded.availableKinds,
-                deletedCount = loaded.deletedCount,
             )
         }
     }
@@ -67,7 +57,6 @@ internal class VaultItemsOps(private val c: VaultController) {
         val live: List<MobileItemSummary>,
         val all: List<MobileItemSummary>,
         val tags: List<MobileTagCount>,
-        val deletedCount: Int,
         val availableKinds: List<String>,
     )
 
@@ -98,45 +87,24 @@ internal class VaultItemsOps(private val c: VaultController) {
     fun toggleFavorite(item: MobileItemSummary) = c.launchAction {
         val s = c.session ?: return@launchAction
         val vault = item.vaultId.ifBlank { c.current.selectedVaultId }
-        withContextIO {
-            s.updateItem(vault, item.id, null, emptyList(), emptyList(), !item.favorite, emptyList(), emptyList())
-        }
+        withContextIO { s.updateItem(vault, item.id, null, emptyList(), emptyList(), !item.favorite) }
         c.update { it.copy(message = if (item.favorite) "Removed from favorites" else "Added to favorites") }
         refreshNow()
-        c.backgroundPush()
     }
 
-    fun loadDeletedItems() = c.launchAction { refreshDeleted() }
-    internal suspend fun refreshDeleted() {
-        val s = c.session ?: return
-        val vaultId = c.current.selectedVaultId
-        val deleted = withContextIO {
-            runCatching { s.listItems(vaultId, emptyList(), null, emptyList(), false, true) }
-        }.getOrElse { error ->
-            if (error is MobileException.Locked && c.session === s) c.lockInternal()
-            return
-        }
-        if (c.session !== s) return
-        val sorted = deleted.sortedByDescending { it.deletedAt ?: 0uL }
-        c.update {
-            if (it.selectedVaultId != vaultId) it else it.copy(deletedItems = sorted, deletedCount = sorted.size)
-        }
-    }
-    fun openItem(itemId: String, deleted: Boolean = false) {
+    fun openItem(itemId: String) {
         c.scope.launch {
             val s = c.session ?: return@launch
             val vault = c.current.selectedVaultId
-            val detail = withContextIO { runCatching { s.getItem(vault, itemId, deleted) }.getOrNull() }
+            val detail = withContextIO { runCatching { s.getItem(vault, itemId) }.getOrNull() }
             if (c.session !== s) return@launch
             c.detailFlow.value = detail
             detail?.let { startTotpTicker(it) }
         }
     }
 
-    fun openDeletedItem(itemId: String) = openItem(itemId, deleted = true)
-
     /**
-     * Reloads the open sheet from Rust, so an edit made elsewhere (another
+     * Reloads the open sheet from the core, so an edit made elsewhere (another
      * device's push, a favorite toggle) shows, and closes it once the item is
      * gone instead of leaving a stale copy on screen.
      */
@@ -144,7 +112,7 @@ internal class VaultItemsOps(private val c: VaultController) {
         val open = c.detailFlow.value ?: return
         val s = c.session ?: return
         val loaded = withContextIO {
-            runCatching { s.getItem(open.vaultId, open.id, false) }
+            runCatching { s.getItem(open.vaultId, open.id) }
         }
         if (c.session !== s) return
         if (c.detailFlow.value?.id != open.id) return
@@ -173,7 +141,7 @@ internal class VaultItemsOps(private val c: VaultController) {
             while (isActive) {
                 val s = c.session ?: break
                 val code = runCatching {
-                    withContextIO { s.itemTotp(detail.vaultId, detail.id, 0uL) }
+                    withContextIO { s.itemTotp(detail.vaultId, detail.id) }
                 }.getOrNull()
                 if (code == null) {
                     c.totpFlow.value = null
@@ -186,14 +154,6 @@ internal class VaultItemsOps(private val c: VaultController) {
         }
     }
 
-    fun restoreItem(itemId: String) = c.launchAction {
-        val s = c.session ?: return@launchAction
-        withContextIO { s.restoreItem(c.current.selectedVaultId, itemId) }
-        c.update { it.copy(message = "Restored") }
-        refreshNow()
-        refreshDeleted()
-        c.backgroundPush()
-    }
     fun createItem(
         kind: String,
         name: String?,
@@ -205,11 +165,10 @@ internal class VaultItemsOps(private val c: VaultController) {
         val s = c.session ?: return@launchAction
         val vault = c.current.selectedVaultId
         withContextIO { s.createItem(vault, kind, name?.trim()?.ifBlank { null }, fields, favorite, tags) }
-        // Only a write Rust accepted closes the editor.
+        // Only a write the core accepted closes the editor.
         onSaved()
         c.update { it.copy(message = "Saved") }
         refreshNow()
-        c.backgroundPush()
     }
 
     fun updateItem(
@@ -234,17 +193,14 @@ internal class VaultItemsOps(private val c: VaultController) {
         c.update { it.copy(message = "Saved") }
         refreshNow()
         if (c.detailFlow.value?.id == itemId) refreshOpenDetail()
-        c.backgroundPush()
     }
 
     fun deleteItem(itemId: String) = c.launchAction {
         val s = c.session ?: return@launchAction
         withContextIO { s.deleteItem(c.current.selectedVaultId, itemId) }
         if (c.detailFlow.value?.id == itemId) closeDetail()
-        c.update { it.copy(message = "Moved to Recently Deleted") }
+        c.update { it.copy(message = "Deleted") }
         refreshNow()
-        refreshDeleted()
-        c.backgroundPush()
     }
 
     fun saveItem(
@@ -261,14 +217,11 @@ internal class VaultItemsOps(private val c: VaultController) {
         } else {
             val kept = inputs.map { it.name }.toSet()
             val unset = existing.fields.map { it.name }.filterNot { it in kept }
-            withContextIO {
-                s.updateItem(vault, existing.id, name.trim().ifBlank { null }, inputs, unset, null, emptyList(), emptyList())
-            }
+            withContextIO { s.updateItem(vault, existing.id, name.trim().ifBlank { null }, inputs, unset) }
         }
         c.update { it.copy(message = "Saved") }
         refreshNow()
         refreshOpenDetail()
-        c.backgroundPush()
     }
 
     fun copyPrimaryField(item: MobileItemSummary) {
@@ -307,7 +260,7 @@ internal class VaultItemsOps(private val c: VaultController) {
         c.scope.launch {
             val s = c.session ?: return@launch
             val vault = item.vaultId.ifBlank { c.current.selectedVaultId }
-            val totp = withContextIO { runCatching { s.itemTotp(vault, item.id, 0uL) }.getOrNull() }
+            val totp = withContextIO { runCatching { s.itemTotp(vault, item.id) }.getOrNull() }
             if (totp == null || totp.code.isBlank()) {
                 c.update { it.copy(error = "No verification code") }
                 return@launch
@@ -318,22 +271,15 @@ internal class VaultItemsOps(private val c: VaultController) {
 
     private suspend fun fetchDetail(s: MobileSession, item: MobileItemSummary): MobileItemDetail? =
         withContextIO {
-            runCatching { s.getItem(item.vaultId.ifBlank { c.current.selectedVaultId }, item.id, false) }.getOrNull()
+            runCatching { s.getItem(item.vaultId.ifBlank { c.current.selectedVaultId }, item.id) }.getOrNull()
         }
 
-    suspend fun generatePassword(length: UInt): String? = withContextIO {
-        runCatching { mobileGeneratePassword(length, true, null) }.getOrNull()
+    suspend fun generatePassword(length: Int = 24, symbols: Boolean = true): String? = withContextIO {
+        runCatching { MobileSession.generatePassword(length, symbols) }.getOrNull()
     }
 
-    suspend fun generatePassword(length: Int = 24, symbols: Boolean = true, url: String? = null): String? =
-        withContextIO {
-            runCatching { mobileGeneratePassword(length.coerceIn(4, 128).toUInt(), symbols, url) }.getOrNull()
-        }
-
-    // Rust's otp.rs accepts 2 to 12 words; clamp here so a caller can't ask
-    // for a phrase the generator will refuse.
     suspend fun generatePassphrase(words: Int = 4): String? = withContextIO {
-        runCatching { mobileGeneratePassphrase(words.coerceIn(2, 12).toUInt()) }.getOrNull()
+        runCatching { MobileSession.generatePassphrase(words) }.getOrNull()
     }
 
     fun parseOtpUri(raw: String): Result<ParsedOtpUi> = otp.parseOtpUri(raw)

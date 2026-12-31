@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.deadbolt_mobile.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileItemSummary
 
 class OtpLinkHelperTest {
     private fun otp(issuer: String? = null, account: String? = null) = ParsedOtpUi(
@@ -17,17 +17,16 @@ class OtpLinkHelperTest {
 
     private fun login(id: String, label: String, detail: String? = null, kind: String = "login") = MobileItemSummary(
         id = id,
-        shortId = id,
         vaultId = "v",
         kind = kind,
         label = label,
         detail = detail,
+        urls = emptyList(),
         favorite = false,
         tags = emptyList(),
-        deletedAt = null,
         hasTotp = false,
-        unconfirmed = false,
-        rpUnknown = false,
+        hasPassword = true,
+        updatedAt = 0,
     )
 
     @Test

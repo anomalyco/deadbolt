@@ -41,45 +41,46 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
-import com.anomaly.deadbolt.autofill.AutofillKeyStore
+import com.anomaly.deadbolt.autofill.AutofillSites
 import com.anomaly.deadbolt.autofill.EXTRA_OTP_ID
 import com.anomaly.deadbolt.autofill.EXTRA_PACKAGE_NAME
 import com.anomaly.deadbolt.autofill.EXTRA_PASSWORD_ID
 import com.anomaly.deadbolt.autofill.EXTRA_USERNAME_ID
 import com.anomaly.deadbolt.autofill.EXTRA_WEB_DOMAIN
+import com.anomaly.deadbolt.core.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileSession
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
+import com.anomaly.deadbolt.crypto.DeviceSecretBox
 import com.anomaly.deadbolt.ui.theme.DeadboltTheme
 import com.anomaly.deadbolt.ui.theme.Hairline
 import com.anomaly.deadbolt.ui.theme.Obsidian
 import com.anomaly.deadbolt.ui.theme.SurfaceDark
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
-import javax.crypto.Cipher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.deadbolt_viewer.ViewerHandle
-import uniffi.deadbolt_viewer.ViewerHit
 
 /**
- * AutoFill's unlock and picker. One BiometricPrompt unwraps the pack-scoped
- * ViewerKeyBundles (no passphrase, no Argon2id), each opens a read-only
- * `ViewerHandle`, and the chosen login comes back as a one-dataset
- * FillResponse. Secrets are read only for that login, after the tap.
+ * AutoFill's unlock and picker. One BiometricPrompt unwraps the device
+ * passphrase, the Blood core opens this device's vaults with it, and the
+ * chosen login comes back as a one-dataset FillResponse. Secrets are read
+ * only for that login, after the tap, and the session locks right after.
  */
 class AutofillAuthActivity : FragmentActivity() {
 
-    private class Login(val vaultName: String, val handle: ViewerHandle, val hit: ViewerHit)
+    private class Login(val vaultName: String, val hit: MobileItemSummary)
 
+    private var session: MobileSession? = null
     private var webDomain: String? = null
+    private var packageTarget: String? = null
     private var usernameId: AutofillId? = null
     private var passwordId: AutofillId? = null
     private var otpId: AutofillId? = null
-    private val handles = mutableListOf<ViewerHandle>()
     private val matches = mutableListOf<Login>()
     private val all = mutableListOf<Login>()
 
-    /** Set by the first tap on a login; the handles close after it, so no second fill may start. */
+    /** Set by the first tap on a login; the session locks after it, so no second fill may start. */
     private var filling = false
 
     private var busy by mutableStateOf(true)
@@ -98,31 +99,30 @@ class AutofillAuthActivity : FragmentActivity() {
         passwordId = intent.autofillId(EXTRA_PASSWORD_ID)
         otpId = intent.autofillId(EXTRA_OTP_ID)
         // A browser form names its site; a native app only its package.
-        val target = webDomain ?: intent.getStringExtra(EXTRA_PACKAGE_NAME)?.trim()?.takeIf { it.isNotEmpty() }
+        packageTarget = intent.getStringExtra(EXTRA_PACKAGE_NAME)?.trim()?.takeIf { it.isNotEmpty() }
+        val target = webDomain ?: packageTarget
         setContent { DeadboltTheme { Picker(target) } }
         unlock()
     }
 
-    override fun onDestroy() = super.onDestroy().also { closeHandles() }
+    override fun onDestroy() = super.onDestroy().also { closeSession() }
 
-    /** One prompt unwraps the shared master key, which opens every vault at once. */
+    /** One prompt unwraps the passphrase, which opens every vault at once. */
     private fun unlock() {
         lifecycleScope.launch {
             busy = true
-            val store = AutofillKeyStore(this@AutofillAuthActivity)
-            val cipher = withContext(Dispatchers.IO) { store.prepareDecryptCipher() }
-            if (cipher == null) return@launch fail(NOT_SET_UP)
-            val authed = try {
-                BiometricKeyStore(this@AutofillAuthActivity)
-                    .authenticateCrypto(this@AutofillAuthActivity, cipher, "Unlock Deadbolt", "AutoFill")
+            val biometrics = BiometricKeyStore(this@AutofillAuthActivity)
+            if (!withContext(Dispatchers.IO) { biometrics.isEnrolled() }) return@launch fail(NOT_SET_UP)
+            val passphrase = try {
+                biometrics.unwrapPassphrase(this@AutofillAuthActivity, "Unlock Deadbolt", "AutoFill")
             } catch (cancelled: BiometricKeyStore.Cancelled) {
                 finish()
                 return@launch
             } catch (e: Exception) {
                 return@launch fail(e.message ?: "Couldn't unlock AutoFill.")
             }
-            withContext(Dispatchers.IO) { openVaults(store, authed) }
-            if (handles.isEmpty()) return@launch fail(NOT_SET_UP)
+            val opened = withContext(Dispatchers.IO) { runCatching { openVaults(passphrase) } }
+            if (opened.isFailure) return@launch fail(opened.exceptionOrNull()?.message ?: NOT_SET_UP)
             rows = matches.toList()
             allRows = all.toList()
             showAll = webDomain == null || matches.isEmpty()
@@ -130,40 +130,17 @@ class AutofillAuthActivity : FragmentActivity() {
         }
     }
 
-    /**
-     * Opens every unexpired vault from one authenticated cipher. A vault whose
-     * bundle or pack won't open is skipped without blocking the rest, and every
-     * plaintext bundle is zeroed, opened or not.
-     */
-    private fun openVaults(store: AutofillKeyStore, cipher: Cipher) {
-        val now = System.currentTimeMillis() / 1000L
-        val bundles = try {
-            store.unwrapAllBundles(cipher)
-        } finally {
-            store.forgetMasterKey()
-        }
-        try {
-            for (entry in store.listManifests()) {
-                if (entry.expiresUnix <= now) continue
-                val bundle = bundles[entry.vaultId] ?: continue
-                try {
-                    val handle = ViewerHandle.open(entry.vaultDir, bundle, now.toULong())
-                    handles += handle
-                    all += handle.list().filter(::fillable).map { Login(entry.vaultName, handle, it) }
-                    webDomain?.let { domain ->
-                        matches += handle.lookupSite(domain).filter(::fillable).map { Login(entry.vaultName, handle, it) }
-                    }
-                } catch (damaged: Exception) {
-                    // A stale or damaged pack: the app repacks it on its next unlock.
-                }
-            }
-        } finally {
-            bundles.values.forEach { it.fill(0) }
-        }
-        all.sortBy { it.hit.title.lowercase() }
+    private fun openVaults(passphrase: String) {
+        val dataDir = java.io.File(filesDir, "deadbolt").absolutePath
+        val s = MobileSession.unlockPassphrase(dataDir, passphrase, DeviceSecretBox())
+        session = s
+        val names = s.listVaults().associate { it.id to it.name }
+        val logins = s.listItems(null).filter(::fillable).map { Login(names[it.vaultId].orEmpty(), it) }
+        all += logins.sortedBy { it.hit.label.lowercase() }
+        matches += logins.filter { AutofillSites.matches(it.hit.urls, webDomain, packageTarget) }
     }
 
-    private fun fillable(hit: ViewerHit): Boolean = hit.hasPassword || hit.hasTotp || !hit.username.isNullOrEmpty()
+    private fun fillable(hit: MobileItemSummary): Boolean = hit.hasPassword || hit.hasTotp || !hit.detail.isNullOrEmpty()
 
     private fun fill(login: Login) {
         if (filling) return
@@ -173,28 +150,27 @@ class AutofillAuthActivity : FragmentActivity() {
             val response = withContext(Dispatchers.IO) { runCatching { response(login) }.getOrNull() }
             if (response == null) return@launch fail("Couldn't fill this login.")
             setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response))
-            closeHandles()
+            closeSession()
             finish()
         }
     }
 
     /** Reads the chosen login's secrets and hands them to Android, never to a log. */
     private fun response(login: Login): FillResponse {
+        val s = checkNotNull(session)
         val hit = login.hit
-        val nowMs = System.currentTimeMillis()
+        val item = s.getItem(hit.vaultId, hit.id)
+        fun field(name: String) = item.fields.firstOrNull { it.name == name && it.value.isNotEmpty() }?.value
         val values = mutableListOf<Pair<AutofillId, AutofillValue>>()
-        usernameId?.let { id -> hit.username?.takeIf { it.isNotEmpty() }?.let { values += id to AutofillValue.forText(it) } }
-        login.handle.fillSecret(hit.itemId).use { secret ->
-            passwordId?.let { id -> secret.password()?.let { values += id to AutofillValue.forText(it) } }
-        }
+        usernameId?.let { id -> field("username")?.let { values += id to AutofillValue.forText(it) } }
+        passwordId?.let { id -> field("password")?.let { values += id to AutofillValue.forText(it) } }
         val otp = otpId
         if (otp != null && hit.hasTotp) {
-            login.handle.totpCode(hit.itemId, (nowMs / 1000L).toULong())?.let { values += otp to AutofillValue.forText(it.code) }
+            s.itemTotp(hit.vaultId, hit.id)?.let { values += otp to AutofillValue.forText(it.code) }
         }
         check(values.isNotEmpty())
-        runCatching { login.handle.touchUsed(hit.itemId, (nowMs / 1000L).toULong(), nowMs.toULong()) }
         val label = RemoteViews(packageName, android.R.layout.simple_list_item_1).apply {
-            setTextViewText(android.R.id.text1, listOfNotNull(hit.title, hit.username).joinToString(" · "))
+            setTextViewText(android.R.id.text1, listOfNotNull(hit.label, hit.detail).joinToString(" · "))
         }
         return FillResponse.Builder().addDataset(dataset(label, values)).build()
     }
@@ -217,9 +193,10 @@ class AutofillAuthActivity : FragmentActivity() {
 
     private fun fail(message: String) = run { problem = message; busy = false }
 
-    private fun closeHandles() {
-        handles.forEach { runCatching { it.close() } }
-        listOf(handles, matches, all).forEach { it.clear() }
+    private fun closeSession() {
+        session?.lock()
+        session = null
+        listOf(matches, all).forEach { it.clear() }
     }
 
     @Composable
@@ -261,7 +238,7 @@ class AutofillAuthActivity : FragmentActivity() {
         val words = query.lowercase().split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return logins
         return logins.filter { login ->
-            val hay = (listOfNotNull(login.hit.title, login.hit.username, login.vaultName) + login.hit.urls)
+            val hay = (listOfNotNull(login.hit.label, login.hit.detail, login.vaultName) + login.hit.urls)
                 .joinToString("\n").lowercase()
             words.all { it in hay }
         }
@@ -280,8 +257,8 @@ class AutofillAuthActivity : FragmentActivity() {
                 val shape = RoundedCornerShape(14.dp)
                 Surface({ fill(login) }, Modifier.fillMaxWidth(), shape = shape, color = SurfaceDark, border = BorderStroke(1.dp, Hairline)) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        val detail = listOfNotNull(login.hit.username, login.vaultName).joinToString(" · ")
-                        Text(login.hit.title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        val detail = listOfNotNull(login.hit.detail, login.vaultName).joinToString(" · ")
+                        Text(login.hit.label, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Text(detail, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -302,6 +279,6 @@ class AutofillAuthActivity : FragmentActivity() {
         }
 
     private companion object {
-        const val NOT_SET_UP = "AutoFill isn't set up. Open Deadbolt and unlock it once."
+        const val NOT_SET_UP = "AutoFill isn't set up. Open Deadbolt and turn on biometric unlock."
     }
 }

@@ -21,12 +21,12 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Android Keystore AES-256-GCM wrapping of MobileBiometricEnrollment.wrappingKey.
+ * Android Keystore AES-256-GCM wrapping of the device passphrase.
  *
  * The key lives in AndroidKeyStore with setUserAuthenticationRequired(true)
  * (per-use authentication: AUTH_BIOMETRIC_STRONG on API 30+, validity -1 on
  * API 26-29), so every encrypt/decrypt needs a fresh BiometricPrompt
- * CryptoObject. The IV + ciphertext of the wrapping key is kept in private
+ * CryptoObject. The IV + ciphertext of the passphrase is kept in private
  * SharedPreferences. If the biometric set changes the keystore invalidates the
  * key, and the app falls back to the passphrase.
  */
@@ -128,28 +128,36 @@ class BiometricKeyStore(private val context: Context) {
         prompt.authenticate(promptInfo(title, subtitle), BiometricPrompt.CryptoObject(cipher))
     }
 
-    suspend fun authenticateForApproval(
+    /**
+     * Prompts once and returns the sealed passphrase. A key the OS invalidated
+     * (biometrics changed) is cleared and [onReset] runs.
+     */
+    suspend fun unwrapPassphrase(
         activity: FragmentActivity,
         title: String,
         subtitle: String,
-    ) = suspendCancellableCoroutine { cont ->
-        val prompt = BiometricPrompt(
-            activity,
-            ContextCompat.getMainExecutor(activity),
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    if (cont.isActive) cont.resume(Unit)
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    if (!cont.isActive) return
-                    cont.resumeWithException(mapError(errorCode, errString.toString()))
-                }
-
-                override fun onAuthenticationFailed() {}
-            },
-        )
-        prompt.authenticate(promptInfo(title, subtitle))
+        onReset: () -> Unit = {},
+    ): String {
+        val wrapped = readWrappedKey() ?: throw Unavailable("Biometric unlock is not set up. Use your passphrase.")
+        val cipher = try {
+            newDecryptCipher(wrapped.iv)
+        } catch (e: Exception) {
+            if (isKeyInvalid(e)) {
+                clear()
+                onReset()
+                throw Unavailable("Biometric unlock was reset. Unlock with your passphrase.")
+            }
+            throw e
+        }
+        val authed = authenticateCrypto(activity, cipher, title, subtitle)
+        val plain = try {
+            authed.doFinal(wrapped.ciphertext)
+        } catch (e: Exception) {
+            clear()
+            onReset()
+            throw Unavailable("Biometric unlock was reset. Unlock with your passphrase.")
+        }
+        return try { String(plain, Charsets.UTF_8) } finally { plain.fill(0) }
     }
 
     private fun mapError(errorCode: Int, message: String): Exception = when (errorCode) {
@@ -214,8 +222,5 @@ class BiometricKeyStore(private val context: Context) {
         private const val PREFS = "deadbolt.biometric"
         private const val KEY_IV = "wrap_iv"
         private const val KEY_CT = "wrap_ct"
-
-        /** Fixed marker stored inside the Rust biometric slot. */
-        val TOKEN: ByteArray = "deadbolt-android-keystore-aes-gcm-v1".toByteArray()
     }
 }

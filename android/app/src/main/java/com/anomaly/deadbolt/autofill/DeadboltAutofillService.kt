@@ -12,6 +12,8 @@ import android.service.autofill.Presentations
 import android.service.autofill.SaveCallback
 import android.service.autofill.SaveRequest
 import android.widget.RemoteViews
+import com.anomaly.deadbolt.core.MobileSession
+import com.anomaly.deadbolt.crypto.BiometricKeyStore
 
 /**
  * Offers "Unlock Deadbolt" on login forms and never fills a secret itself.
@@ -31,7 +33,7 @@ class DeadboltAutofillService : AutofillService() {
         val structure = request.fillContexts.lastOrNull()?.structure
         val parsed = structure?.let { parseAssistStructure(it) }
         val ids = listOfNotNull(parsed?.usernameId, parsed?.passwordId, parsed?.otpId)
-        if (parsed == null || ids.isEmpty() || !AutofillKeyStore(this).hasUsableVaults(nowUnix())) {
+        if (parsed == null || ids.isEmpty() || !ready()) {
             callback.onSuccess(null)
             return
         }
@@ -79,7 +81,10 @@ class DeadboltAutofillService : AutofillService() {
         callback.onSuccess()
     }
 
-    private fun nowUnix(): Long = System.currentTimeMillis() / 1000L
+    /** Biometric unlock is what opens the vaults for AutoFill, so both must be there. */
+    private fun ready(): Boolean =
+        BiometricKeyStore(this).isEnrolled() &&
+            MobileSession.isInitialized(java.io.File(filesDir, "deadbolt").absolutePath)
 
     private companion object {
         const val REQUEST_CODE = 0

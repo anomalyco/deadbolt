@@ -44,7 +44,7 @@ android {
 
     buildTypes {
         release {
-            // JNA + UniFFI native bridges and JNI callbacks must never be stripped.
+            // JNA's reflection over the core binding must never be stripped.
             isMinifyEnabled = false
             isShrinkResources = false
             if (hasReleaseKeystore) signingConfig = signingConfigs.getByName("release")
@@ -103,11 +103,18 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Join codes: Google's code scanner (no camera permission) and QR codes for Add device.
+
+    // OTP QR codes: Google's code scanner (no camera permission).
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
-    implementation("com.google.zxing:core:3.5.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    // JVM tests load the host build of the Blood core (build/host-core) through plain JNA.
+    testImplementation("net.java.dev.jna:jna:5.15.0")
+    testImplementation("org.json:json:20240303")
+}
+
+tasks.withType<Test>().configureEach {
+    systemProperty("jna.library.path", layout.buildDirectory.dir("host-core").get().asFile.absolutePath)
 }

@@ -91,13 +91,13 @@ import com.anomaly.deadbolt.ui.theme.TextPrimary
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import uniffi.deadbolt_mobile.MobileFieldInput
-import uniffi.deadbolt_mobile.MobileItemDetail
-import uniffi.deadbolt_mobile.MobileItemSchema
+import com.anomaly.deadbolt.core.MobileFieldInput
+import com.anomaly.deadbolt.core.MobileItemDetail
+import com.anomaly.deadbolt.core.MobileItemSchema
 
 /** Links, recipes and passkey state the editor leaves alone. */
 private val EDITOR_HIDDEN = setOf("sign-in-with", "sign-in-account", "autofill-recipe", "billing", "unconfirmed", "rp-unknown")
-private val COMMON_KINDS = listOf("login", "note", "card", "api", "ssh", "identity")
+private val COMMON_KINDS = listOf("login", "secure_note", "credit_card", "api_credential", "ssh_key", "identity")
 private const val BAD_OTP = "That isn't a verification code link."
 
 private data class EditorField(

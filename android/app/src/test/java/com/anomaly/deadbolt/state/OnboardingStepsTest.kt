@@ -12,32 +12,6 @@ class OnboardingStepsTest {
     }
 
     @Test
-    fun joinCodeReadyTakesFourWordsOrAnInvite() {
-        assertTrue(OnboardingSteps.joinCodeReady("violin garden tiger lamp"))
-        assertTrue(OnboardingSteps.joinCodeReady("Violin-Garden-Tiger-Lamp"))
-        assertTrue(OnboardingSteps.joinCodeReady("dbjoin1:AbC_-09"))
-        assertFalse(OnboardingSteps.joinCodeReady(""))
-        assertFalse(OnboardingSteps.joinCodeReady("violin garden tiger"))
-        assertFalse(OnboardingSteps.joinCodeReady("violin garden tiger lamp extra"))
-        assertFalse(OnboardingSteps.joinCodeReady("violin garden t1ger lamp"))
-        assertFalse(OnboardingSteps.joinCodeReady("dbjoin1:not base64!"))
-    }
-
-    @Test
-    fun onlyAWholeCodeIntoAnEmptyFieldIsAPaste() {
-        assertTrue(OnboardingSteps.pastedCode("", "violin garden tiger lamp"))
-        assertTrue(OnboardingSteps.pastedCode("  ", "violin-garden-tiger-lamp"))
-        assertFalse(OnboardingSteps.pastedCode("violin garden tiger la", "violin garden tiger lam"))
-        assertFalse(OnboardingSteps.pastedCode("", "violin"))
-    }
-
-    @Test
-    fun aDeviceSetUpAlreadySkipsThePassphrase() {
-        assertEquals(OnboardingStep.JoinPassphrase, OnboardingSteps.nextStepAfterCode(deviceInitialized = false))
-        assertEquals(OnboardingStep.JoinCode, OnboardingSteps.nextStepAfterCode(deviceInitialized = true))
-    }
-
-    @Test
     fun strengthLabelsMatchTheDesktop() {
         assertEquals("Too short", OnboardingSteps.strengthLabel(valid = false, score = 0))
         assertEquals("Weak", OnboardingSteps.strengthLabel(valid = false, score = 1))

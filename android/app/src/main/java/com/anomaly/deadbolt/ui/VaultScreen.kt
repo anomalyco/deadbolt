@@ -28,12 +28,8 @@ import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Api
 import androidx.compose.material.icons.rounded.Badge
-import androidx.compose.material.icons.rounded.CardMembership
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreditCard
-import androidx.compose.material.icons.rounded.CurrencyBitcoin
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Fingerprint
@@ -61,13 +57,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,28 +89,25 @@ import com.anomaly.deadbolt.ui.theme.SurfaceDark
 import com.anomaly.deadbolt.ui.theme.SurfaceRaised
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
-import uniffi.deadbolt_mobile.MobileItemDetail
-import uniffi.deadbolt_mobile.MobileItemSchema
-import uniffi.deadbolt_mobile.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileItemDetail
+import com.anomaly.deadbolt.core.MobileItemSchema
+import com.anomaly.deadbolt.core.MobileItemSummary
 
 fun kindIcon(kind: String): ImageVector = when (kind) {
     "login" -> Icons.Rounded.Key
     "passkey" -> Icons.Rounded.Fingerprint
-    "api" -> Icons.Rounded.Api
-    "note" -> Icons.AutoMirrored.Rounded.StickyNote2
-    "card" -> Icons.Rounded.CreditCard
-    "ssh" -> Icons.Rounded.Terminal
-    "identity", "id-document" -> Icons.Rounded.Badge
+    "api_credential" -> Icons.Rounded.Api
+    "secure_note" -> Icons.AutoMirrored.Rounded.StickyNote2
+    "credit_card" -> Icons.Rounded.CreditCard
+    "ssh_key" -> Icons.Rounded.Terminal
+    "identity" -> Icons.Rounded.Badge
     "database" -> Icons.Rounded.Storage
     "server" -> Icons.Rounded.Dns
     "wifi" -> Icons.Rounded.Wifi
-    "license" -> Icons.Rounded.WorkspacePremium
-    "bank" -> Icons.Rounded.AccountBalance
+    "software_license" -> Icons.Rounded.WorkspacePremium
+    "bank_account" -> Icons.Rounded.AccountBalance
     "document" -> Icons.AutoMirrored.Rounded.Article
     "passport" -> Icons.Rounded.Public
-    "driver-license" -> Icons.Rounded.DirectionsCar
-    "membership" -> Icons.Rounded.CardMembership
-    "crypto" -> Icons.Rounded.CurrencyBitcoin
     else -> Icons.Rounded.VpnKey
 }
 
@@ -145,7 +136,7 @@ internal fun KindTile(kind: String, label: String, size: Dp = 36.dp) {
     }
 }
 
-/** Items: search, filters, favorites first, quick actions, and the way to Recently Deleted. */
+/** Items: search, filters, favorites first, and quick actions. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(
@@ -159,7 +150,6 @@ fun VaultScreen(
     val schemas = remember(controller) { controller.itemSchemas() }
     var editorOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<MobileItemDetail?>(null) }
-    var showTrash by rememberSaveable { mutableStateOf(false) }
     val filtering = state.selectedKind != null || state.selectedTag != null
     val searching = filtering || state.query.isNotBlank()
     val openEditor: (MobileItemDetail?) -> Unit = {
@@ -171,7 +161,7 @@ fun VaultScreen(
         Column(Modifier.fillMaxSize()) {
             SearchRow(state, controller, schemas, filtering)
             FilterStrip(state, controller, schemas, searching)
-            PullToRefreshBox(isRefreshing = state.syncing, onRefresh = { controller.syncPeers(quiet = false) }) {
+            Box(Modifier.weight(1f)) {
                 val padding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp)
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (state.items.isEmpty()) {
@@ -187,9 +177,6 @@ fun VaultScreen(
                         }
                         items(state.items, key = { it.id }) { ItemRow(it, schemas, controller, inFavorites = false) }
                     }
-                    if (state.deletedCount > 0 && !searching) {
-                        item(key = "trash") { RecentlyDeletedRow(state.deletedCount) { showTrash = true } }
-                    }
                 }
             }
         }
@@ -204,8 +191,6 @@ fun VaultScreen(
         )
     }
 
-    LaunchedEffect(showTrash) { if (showTrash) controller.loadDeletedItems() }
-    if (showTrash) RecentlyDeletedScreen(state = state, controller = controller, onDismiss = { showTrash = false })
     detail?.let { item ->
         ItemDetailSheet(item, totp, state, controller, onEdit = { openEditor(item) }, onDismiss = { controller.closeItem() })
     }
@@ -357,7 +342,7 @@ private fun EmptyItems(searching: Boolean, controller: VaultController, onNew: (
                 controller.setQuery("")
             }
         } else {
-            EmptyState(Icons.Rounded.Key, "No items", "Items from your other devices appear here once they sync.")
+            EmptyState(Icons.Rounded.Key, "No items", "Add a login, card or note to get started.")
             SecondaryButton(text = "New item", icon = Icons.Rounded.Add, onClick = onNew)
         }
     }
@@ -388,10 +373,6 @@ private fun ItemRow(
                 overflow = TextOverflow.Ellipsis)
             item.detail?.takeIf { it.isNotBlank() }?.let {
                 Text(it, color = TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            when {
-                item.rpUnknown -> Text("Removed by site", color = Danger, fontSize = 11.sp)
-                item.unconfirmed -> Text("Unconfirmed", color = TextMuted, fontSize = 11.sp)
             }
         }
         val badge = Modifier.padding(start = 6.dp).size(15.dp)
@@ -433,16 +414,3 @@ private fun QuickActions(item: MobileItemSummary, primary: String?, controller: 
     action("Delete", Danger) { controller.deleteItem(item.id) }
 }
 
-@Composable
-private fun RecentlyDeletedRow(count: Int, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
-    Surface(onClick, Modifier.fillMaxWidth().padding(top = 8.dp), shape = shape, color = SurfaceDark.copy(alpha = 0.6f)) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.DeleteOutline, null, tint = TextMuted, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(12.dp))
-            Text("Recently Deleted", color = TextMuted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            val pill = Modifier.background(SurfaceRaised, CircleShape).padding(horizontal = 9.dp, vertical = 2.dp)
-            Text(count.toString(), color = TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = pill)
-        }
-    }
-}

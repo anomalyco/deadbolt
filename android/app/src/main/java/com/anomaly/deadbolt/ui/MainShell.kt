@@ -1,6 +1,5 @@
 package com.anomaly.deadbolt.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Settings
@@ -32,7 +30,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
-import com.anomaly.deadbolt.crypto.BiometricKeyStore
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.Accent
@@ -55,16 +51,10 @@ import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
 
 private enum class Tab(val label: String) {
-    Items("Items"), Devices("Devices"), Settings("Settings")
+    Items("Items"), Settings("Settings")
 }
 
-private enum class VaultSheet { Create, Join }
-
-/**
- * Items, Devices and Settings, under the vault switcher. Pending approvals sit
- * in a banner above the bottom bar and open as a sheet; an `otpauth:` link
- * opens Add code and a `dbjoin1:` link opens Join a vault.
- */
+/** Items and Settings, under the vault switcher; an `otpauth:` link opens Add code. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainShell(
@@ -73,19 +63,13 @@ fun MainShell(
     activity: FragmentActivity,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var sheet by remember { mutableStateOf<VaultSheet?>(null) }
-    var selectedApprovalId by rememberSaveable { mutableStateOf<String?>(null) }
-
-    // Answered here or elsewhere, withdrawn or expired: nothing left to decide.
-    LaunchedEffect(state.approvals) {
-        if (state.approvals.none { it.reqId == selectedApprovalId }) selectedApprovalId = null
-    }
+    var creating by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = Obsidian,
         topBar = {
             TopAppBar(
-                title = { VaultSwitcher(state, controller, onSheet = { sheet = it }) },
+                title = { VaultSwitcher(state, controller, onCreate = { creating = true }) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Obsidian,
                     titleContentColor = TextPrimary,
@@ -94,9 +78,6 @@ fun MainShell(
         },
         bottomBar = {
             Column {
-                AnimatedVisibility(visible = state.approvals.isNotEmpty()) {
-                    ApprovalBanner(approvals = state.approvals, onOpen = { selectedApprovalId = it.reqId })
-                }
                 NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
                     Tab.entries.forEach { entry ->
                         NavigationBarItem(
@@ -105,7 +86,6 @@ fun MainShell(
                             icon = {
                                 val icon = when (entry) {
                                     Tab.Items -> Icons.Rounded.Key
-                                    Tab.Devices -> Icons.Rounded.Devices
                                     Tab.Settings -> Icons.Rounded.Settings
                                 }
                                 Icon(icon, contentDescription = entry.label)
@@ -132,25 +112,10 @@ fun MainShell(
             val current = Tab.entries.getOrElse(tab) { Tab.Items }
             when {
                 current == Tab.Settings -> SettingsScreen(controller, state, activity)
-                state.vaults.isEmpty() -> NoVaults(onSheet = { sheet = it })
-                current == Tab.Items -> VaultScreen(state = state, controller = controller, activity = activity)
-                else -> DevicesScreen(controller, state)
+                state.vaults.isEmpty() -> NoVaults(onCreate = { creating = true })
+                else -> VaultScreen(state = state, controller = controller, activity = activity)
             }
         }
-    }
-
-    selectedApprovalId?.let { id ->
-        ApprovalSheet(
-            approvals = state.approvals,
-            selectedId = id,
-            biometricReady = state.biometricAvailability == BiometricKeyStore.Availability.Ready,
-            busy = state.busy,
-            error = state.error ?: state.approvalsError,
-            controller = controller,
-            activity = activity,
-            onSelect = { selectedApprovalId = it },
-            onDismiss = { selectedApprovalId = null },
-        )
     }
 
     state.pendingOtpLink?.let { otp ->
@@ -163,41 +128,20 @@ fun MainShell(
         )
     }
 
-    val joinUri = state.pendingJoinUri
-    when {
-        joinUri != null -> JoinVault(controller, state, initialCode = joinUri) { controller.consumePendingJoinUri() }
-        sheet == VaultSheet.Join -> JoinVault(controller, state, initialCode = "") { sheet = null }
-        sheet == VaultSheet.Create -> NewVaultDialog(
+    if (creating) {
+        NewVaultDialog(
             onCreate = {
                 controller.createAdditionalVault(it)
-                sheet = null
+                creating = false
             },
-            onDismiss = { sheet = null },
+            onDismiss = { creating = false },
         )
     }
 }
 
-/** Join a vault: closes once joined; why a join failed shows in it, the code kept. */
+/** The current vault, and a menu of the vaults and New vault…. */
 @Composable
-private fun JoinVault(controller: VaultController, state: VaultUiState, initialCode: String, onClose: () -> Unit) {
-    var problem by remember(initialCode) { mutableStateOf<String?>(null) }
-    JoinVaultDialog(
-        busy = state.busy,
-        error = problem,
-        initialCode = initialCode,
-        onJoin = {
-            problem = null
-            controller.joinVault(it) { failed ->
-                if (failed == null) onClose() else problem = failed
-            }
-        },
-        onDismiss = onClose,
-    )
-}
-
-/** The current vault, and a menu of the vaults, New vault… and Join a vault…. */
-@Composable
-private fun VaultSwitcher(state: VaultUiState, controller: VaultController, onSheet: (VaultSheet) -> Unit) {
+private fun VaultSwitcher(state: VaultUiState, controller: VaultController, onCreate: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         TextButton(onClick = { open = true }) {
@@ -231,23 +175,16 @@ private fun VaultSwitcher(state: VaultUiState, controller: VaultController, onSh
                 text = { Text("New vault…", color = TextPrimary) },
                 onClick = {
                     open = false
-                    onSheet(VaultSheet.Create)
-                },
-            )
-            DropdownMenuItem(
-                text = { Text("Join a vault…", color = TextPrimary) },
-                onClick = {
-                    open = false
-                    onSheet(VaultSheet.Join)
+                    onCreate()
                 },
             )
         }
     }
 }
 
-/** No vault on this device (the last one left or deleted): create one or join one. */
+/** No vault on this device (the last one was deleted): create one. */
 @Composable
-private fun NoVaults(onSheet: (VaultSheet) -> Unit) {
+private fun NoVaults(onCreate: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
@@ -256,12 +193,7 @@ private fun NoVaults(onSheet: (VaultSheet) -> Unit) {
         SecondaryButton(
             text = "Create vault",
             modifier = Modifier.fillMaxWidth(),
-            onClick = { onSheet(VaultSheet.Create) },
-        )
-        SecondaryButton(
-            text = "Join vault",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onSheet(VaultSheet.Join) },
+            onClick = onCreate,
         )
     }
 }

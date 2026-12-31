@@ -7,11 +7,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.deadbolt_mobile.MobileAutofillIdentity
-import uniffi.deadbolt_mobile.MobileFieldInput
-import uniffi.deadbolt_mobile.MobileImportItem
-import uniffi.deadbolt_mobile.MobileImportPasskey
-import uniffi.deadbolt_mobile.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileFieldInput
+import com.anomaly.deadbolt.core.MobileImportItem
+import com.anomaly.deadbolt.core.MobileItemSummary
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -120,19 +118,8 @@ class ImportModelsTest {
     // What the vault already holds.
 
     @Test
-    fun aPasskeyWithTheSameCredentialIsADuplicate() {
-        val index = ImportDuplicateIndex.fromVault(
-            identities = listOf(identity(rpId = "github.com", credentialId = byteArrayOf(1, 2, 3))),
-            items = emptyList(),
-        )
-        assertTrue(index.contains(passkeyItem("GitHub.com", byteArrayOf(1, 2, 3))))
-        assertFalse(index.contains(passkeyItem("github.com", byteArrayOf(4, 5, 6))))
-        assertFalse(index.contains(passkeyItem("gitlab.com", byteArrayOf(1, 2, 3))))
-    }
-
-    @Test
     fun aLoginOnTheSameSiteForTheSameUsernameIsADuplicate() {
-        val index = indexOf(identity(username = "Alice", domains = listOf("github.com")))
+        val index = indexOf(login("GitHub", username = "Alice", url = "https://github.com"))
         val item = item(
             "login",
             "GitHub",
@@ -143,7 +130,7 @@ class ImportModelsTest {
 
     @Test
     fun aParentDomainCountsAsTheSameSite() {
-        val index = indexOf(identity(username = "alice", domains = listOf("github.com")))
+        val index = indexOf(login("GitHub", username = "alice", url = "https://github.com"))
         val item = item(
             "login",
             "GitHub",
@@ -154,7 +141,7 @@ class ImportModelsTest {
 
     @Test
     fun aLoginWithAnotherUsernameIsNotADuplicate() {
-        val index = indexOf(identity(username = "alice", domains = listOf("github.com")))
+        val index = indexOf(login("GitHub", username = "alice", url = "https://github.com"))
         val item = item(
             "login",
             "GitHub",
@@ -165,18 +152,14 @@ class ImportModelsTest {
 
     @Test
     fun anItemOfAKindWithNoSiteMatchesByItsTitle() {
-        val index = ImportDuplicateIndex.fromVault(
-            identities = emptyList(),
-            items = listOf(summary("note", "WiFi")),
-        )
+        val index = ImportDuplicateIndex.fromVault(listOf(summary("note", "WiFi")))
         assertTrue(index.contains(item("note", "wifi", emptyList())))
     }
 
     @Test
     fun somethingTheVaultDoesNotHoldIsNotADuplicate() {
         val index = ImportDuplicateIndex.fromVault(
-            identities = listOf(identity(username = "alice", domains = listOf("github.com"))),
-            items = listOf(summary("note", "WiFi")),
+            listOf(login("GitHub", username = "alice", url = "https://github.com"), summary("note", "WiFi")),
         )
         val item = item(
             "login",
@@ -187,7 +170,7 @@ class ImportModelsTest {
         assertFalse(index.contains(item("note", "Shopping", emptyList())))
     }
 
-    // The retry after Rust refuses a value's format.
+    // The retry after the core refuses a value's format.
 
     @Test
     fun aOneTimePasswordBecomesASecret() {
@@ -239,42 +222,25 @@ class ImportModelsTest {
         assertEquals(0, preview.copy(totalItems = 2, duplicateCount = 9).importableCount)
     }
 
-    private fun indexOf(vararg identities: MobileAutofillIdentity) =
-        ImportDuplicateIndex.fromVault(identities.toList(), emptyList())
+    private fun indexOf(vararg items: MobileItemSummary) = ImportDuplicateIndex.fromVault(items.toList())
 
-    private fun identity(
-        username: String? = "alice",
-        rpId: String? = null,
-        credentialId: ByteArray? = null,
-        domains: List<String> = emptyList(),
-    ) = MobileAutofillIdentity(
-        vaultId = "vault",
-        itemId = "item",
-        kind = "login",
-        title = "GitHub",
-        username = username,
-        urls = emptyList(),
-        hasTotp = false,
-        rpId = rpId,
-        credentialId = credentialId,
-        userHandle = null,
-        domains = domains,
-    )
+    private fun login(label: String, username: String, url: String) =
+        summary("login", label, detail = username, urls = listOf(url))
 
-    private fun summary(kind: String, label: String, detail: String? = null) = MobileItemSummary(
-        id = "id",
-        shortId = "short",
-        vaultId = "vault",
-        kind = kind,
-        label = label,
-        detail = detail,
-        favorite = false,
-        tags = emptyList(),
-        deletedAt = null,
-        hasTotp = false,
-        unconfirmed = false,
-        rpUnknown = false,
-    )
+    private fun summary(kind: String, label: String, detail: String? = null, urls: List<String> = emptyList()) =
+        MobileItemSummary(
+            id = "id",
+            vaultId = "vault",
+            kind = kind,
+            label = label,
+            detail = detail,
+            urls = urls,
+            favorite = false,
+            tags = emptyList(),
+            hasTotp = false,
+            hasPassword = true,
+            updatedAt = 0,
+        )
 
     private fun item(kind: String, name: String?, fields: List<MobileFieldInput>) = MobileImportItem(
         kind = kind,
@@ -282,24 +248,6 @@ class ImportModelsTest {
         fields = fields,
         favorite = false,
         tags = emptyList(),
-        passkey = null,
-    )
-
-    private fun passkeyItem(rpId: String, credentialId: ByteArray) = MobileImportItem(
-        kind = "passkey",
-        name = "GitHub",
-        fields = emptyList(),
-        favorite = false,
-        tags = emptyList(),
-        passkey = MobileImportPasskey(
-            rpId = rpId,
-            userName = "alice",
-            userHandle = byteArrayOf(9),
-            credentialId = credentialId,
-            privateKeyPkcs8 = byteArrayOf(7),
-            displayName = null,
-            title = null,
-        ),
     )
 
     private fun field(name: String, value: String, kind: String? = null) = MobileFieldInput(name, value, kind)

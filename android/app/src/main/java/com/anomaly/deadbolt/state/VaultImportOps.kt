@@ -3,11 +3,11 @@ package com.anomaly.deadbolt.state
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.deadbolt_mobile.MobileException
-import uniffi.deadbolt_mobile.MobileImportItem
-import uniffi.deadbolt_mobile.MobileImportPlan
-import uniffi.deadbolt_mobile.MobileSession
-import uniffi.deadbolt_mobile.mobileParseImport
+import com.anomaly.deadbolt.core.MobileException
+import com.anomaly.deadbolt.core.MobileImportItem
+import com.anomaly.deadbolt.core.MobileImportPlan
+import com.anomaly.deadbolt.core.MobileSession
+
 
 /**
  * The import sheet: turn a file into a secret-free preview, then write it in
@@ -30,7 +30,7 @@ internal class VaultImportOps(private val c: VaultController) {
         try {
             val s = c.session ?: return@launchAction
             extracted = withContext(Dispatchers.IO) { ImportArchive.extractBytes(bytes) }
-            val loaded = withContext(Dispatchers.IO) { mobileParseImport(extracted) }
+            val loaded = withContext(Dispatchers.IO) { MobileSession.parseImport(extracted) }
             val vaultId = c.current.selectedVaultId ?: ""
             val preview = withContext(Dispatchers.IO) {
                 buildPreview(s, loaded, vaultId, skipDuplicates = true, targetVaultId = vaultId)
@@ -85,7 +85,7 @@ internal class VaultImportOps(private val c: VaultController) {
         }
         val result = try {
             withContext(Dispatchers.IO) {
-                val index = ImportDuplicateIndex.fromVault(s.listAutofillIdentities(), liveItems(s, vaultId))
+                val index = ImportDuplicateIndex.fromVault(liveItems(s, vaultId))
                 var imported = 0
                 var skipped = 0
                 var failed = 0
@@ -105,17 +105,12 @@ internal class VaultImportOps(private val c: VaultController) {
                         } catch (e: MobileException.Locked) {
                             throw e
                         } catch (e: MobileException.InvalidInput) {
-                            if (item.passkey == null) {
-                                try {
-                                    importItem(s, vaultId, item, relax = true)
-                                    imported += 1
-                                } catch (second: Throwable) {
-                                    failed += 1
-                                    firstError = firstError ?: c.describeError(second)
-                                }
-                            } else {
+                            try {
+                                importItem(s, vaultId, item, relax = true)
+                                imported += 1
+                            } catch (second: Throwable) {
                                 failed += 1
-                                firstError = firstError ?: c.describeError(e)
+                                firstError = firstError ?: c.describeError(second)
                             }
                         } catch (e: Throwable) {
                             failed += 1
@@ -157,7 +152,6 @@ internal class VaultImportOps(private val c: VaultController) {
         }
         c.refreshVaultsNow(s)
         c.itemsOps.refreshNow()
-        c.repackAutofillVaults()
     }
 
     fun clearImport() {
@@ -166,16 +160,8 @@ internal class VaultImportOps(private val c: VaultController) {
     }
 
     private suspend fun importItem(s: MobileSession, vaultId: String, item: MobileImportItem, relax: Boolean) {
-        val passkey = item.passkey
-        if (passkey != null) {
-            s.importPasskey(
-                vaultId, passkey.rpId, passkey.userName, passkey.userHandle,
-                passkey.credentialId, passkey.privateKeyPkcs8, passkey.displayName, passkey.title,
-            )
-        } else {
-            val fields = if (relax) relaxImportFields(item.fields) else item.fields
-            s.createItem(vaultId, item.kind, item.name, fields, item.favorite, item.tags)
-        }
+        val fields = if (relax) relaxImportFields(item.fields) else item.fields
+        s.createItem(vaultId, item.kind, item.name, fields, item.favorite, item.tags)
     }
 
     private fun buildPreview(
@@ -200,12 +186,11 @@ internal class VaultImportOps(private val c: VaultController) {
     }
 
     private fun countDuplicates(s: MobileSession, vaultId: String, items: List<MobileImportItem>): Int {
-        val index = ImportDuplicateIndex.fromVault(s.listAutofillIdentities(), liveItems(s, vaultId))
+        val index = ImportDuplicateIndex.fromVault(liveItems(s, vaultId))
         return items.count { index.contains(it) }
     }
 
-    private fun liveItems(s: MobileSession, vaultId: String) =
-        s.listItems(vaultId, emptyList(), null, emptyList(), false, false)
+    private fun liveItems(s: MobileSession, vaultId: String) = s.listItems(vaultId)
 
     private companion object {
         const val BATCH_SIZE = 20

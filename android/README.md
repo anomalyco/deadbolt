@@ -1,64 +1,64 @@
 # Deadbolt for Android
 
-Minimal dark Android client for the Deadbolt v2 mobile core. Kotlin + Jetpack
-Compose, one screen per phase: onboarding (Create vault or Join existing
-vault), unlock, then a four-tab shell (Items, Devices, Approvals, Settings)
-under the vault switcher (the vaults, New vault…, Join a vault…).
+Kotlin + Jetpack Compose client on the Blood core. One screen per phase:
+onboarding (create the first vault), unlock (passphrase or biometrics), then
+Items and Settings under the vault switcher. Deadbolt is also an Android
+AutoFill service.
 
-Pairing is one way (`deadbolt/pair/4`): Devices › Add device shows the
-vault's four words and their QR code; the new device types them or scans the
-QR code (Google's code scanner, or a desktop's `dbjoin1:` QR invite). Settings
-starts with the selected vault (name, Leave vault… / Delete vault…).
+## How it talks to the core
 
-## Layout
+The vault engine is `pkg/db_ffi` (Blood), built as `libdeadbolt_core.so` and
+called through JNA with one JSON-in / JSON-out function, `dbf_call`. The engine
+is stateless: the app owns storage, randomness and the clock.
 
-- `app/src/main/java/uniffi/deadbolt_mobile/` — generated UniFFI Kotlin bindings (do not edit; regenerate).
-- `app/src/main/jniLibs/arm64-v8a/libdeadbolt_mobile.so` — release mobile core.
-- `app/src/main/java/com/anomaly/deadbolt/crypto/BiometricKeyStore.kt` — Android Keystore AES-256-GCM wrapping of the biometric slot key.
-- `.../service/IrohReachabilityService.kt` — dataSync foreground service keeping iroh reachable.
-- `.../state/VaultController.kt` — single StateFlow state holder; all FFI calls on Dispatchers.IO.
-- `.../ui/` — Compose screens: onboarding, unlock, shell, items, devices, approvals, settings.
-- `build-apk.sh` — reproducible signed release build + `dist/` download page.
+- `core/Core.kt` — the JNA binding and `Core.call(op, fields)`.
+- `core/MobileSession.kt` — this device's vaults: one file per vault under
+  `files/deadbolt/vaults/<id>.json` (name, sealed secret key, the engine's
+  encrypted state blob). Unlock runs Argon2id once per vault in the core and
+  keeps only the unlock keys; every write re-seals under a fresh nonce and
+  replaces the file atomically.
+- `core/ItemMapping.kt` — app kinds and fields to engine items. Kinds and field
+  names are the core's template ids (`login`, `credit_card`, `totp_seed`, ...).
+- `crypto/DeviceSecretBox.kt` — each vault's secret key, sealed under a
+  non-exportable Android Keystore key.
+- `crypto/BiometricKeyStore.kt` — biometric unlock: the passphrase sealed
+  under a biometric-bound Keystore key (fresh BiometricPrompt per use).
+- `autofill/` + `ui/AutofillAuthActivity.kt` — the AutoFill service offers
+  "Unlock Deadbolt"; the activity unseals the passphrase with biometrics,
+  opens the vaults in the core, matches logins by site or app package and
+  fills the chosen one.
+- `state/VaultController.kt` — single StateFlow state holder; every core call
+  runs on Dispatchers.IO.
 
 ## Build
 
 ```sh
 source ~/android-toolchain/env.sh
-cd android
-./build-apk.sh                # builds the Rust core too
-SKIP_RUST=1 ./build-apk.sh    # reuse target/aarch64-linux-android/release/libdeadbolt_mobile.so
-DEBUG=1 ./build-apk.sh        # debug APK + unit tests (app/src/test), no signing
+./android/build-apk.sh              # Blood core .so, unit tests, signed release APK
+SKIP_CORE=1 ./android/build-apk.sh  # reuse the built libdeadbolt_core.so
+DEBUG=1 ./android/build-apk.sh      # debug APK + unit tests, no signing
 ```
+
+`build-apk.sh` installs the pinned Blood toolchain, builds `db_ffi` for
+`android-arm64` into `app/src/main/jniLibs/arm64-v8a/` and for the host into
+`app/build/host-core/`. The JVM unit tests load that host build through JNA,
+so `CoreRoundTripTest` runs the real engine: create a vault, add an item,
+unlock from disk, read it back.
 
 Outputs:
 
 - `app/build/outputs/apk/release/app-release.apk` — signed release.
 - `dist/deadbolt-android.apk` + `.sha256` + `index.html`.
 
-The release cdylib is built with `strip = true`, so the bindings are generated
-from the unstripped `.rlib`. UniFFI 0.32.2 emits a Rust error variant field
-named `message` that collides with `Throwable.message` in Kotlin 2.0;
-`build-apk.sh` deterministically renames it to `detail` and rewires the
-generated converter. Remove that step once the toolchain is upgraded.
-
-## Serve on the LAN
-
-```sh
-nohup python3 -m http.server 8787 --bind 0.0.0.0 \
-  --directory "$HOME/work/deadbolt/android/dist" >/tmp/deadbolt-apk-http.log 2>&1 </dev/null &
-```
-
-Open `http://<lan-ip>:8787/` on the phone and tap Download APK.
-
 ## Notes
 
-- Release is `isMinifyEnabled = false`: JNA + UniFFI reflection and native
-  callbacks must never be stripped.
-- `arm64-v8a` only. `build-apk.sh` links the Rust `.so` with
-  `-Wl,-z,max-page-size=16384` so every `LOAD` segment is 16 KB aligned for
-  Android 15+ 16 KB-page devices; JNA's `libjnidispatch.so` already ships
-  64 KB aligned. Check both with `llvm-readelf -lW` and the APK with
+- `arm64-v8a` only: Blood v0.0.28 has no `x86_64` Android target, so x86_64
+  emulators can't load the core. Use an arm64 device or emulator.
+- Blood links the Android cdylib with 16 KB-aligned `LOAD` segments for
+  Android 15+ devices; check with `llvm-readelf -lW` and the APK with
   `zipalign -c -P 16 -v 4`.
-- `dataSync` foreground services are time-limited on Android 15 (targetSdk 35).
+- Release is `isMinifyEnabled = false`: JNA's reflection must not be stripped.
+- No sync or pairing yet: vaults live on this device only until the Blood
+  P2P transport lands in the core.
 - The local signing keystore (`deadbolt-release.jks`) and `keystore.properties`
   are machine-local and gitignored.

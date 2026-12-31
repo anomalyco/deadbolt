@@ -1,8 +1,8 @@
 package com.anomaly.deadbolt.state
 
-import uniffi.deadbolt_mobile.MobileField
-import uniffi.deadbolt_mobile.MobileItemSchema
-import uniffi.deadbolt_mobile.MobileTagCount
+import com.anomaly.deadbolt.core.MobileField
+import com.anomaly.deadbolt.core.MobileItemSchema
+import com.anomaly.deadbolt.core.MobileTagCount
 
 /**
  * A detail screen's field rules, free of Android so they're unit tested:
@@ -26,6 +26,7 @@ object ItemFieldRules {
         "rp-id" to "Relying party",
         "url" to "Website",
         "otp" to "One-time code",
+        "totp_seed" to "One-time code",
         "cvv" to "CVV",
         "pin" to "PIN",
         "ssh" to "SSH",
@@ -45,11 +46,11 @@ object ItemFieldRules {
             field.value.isNotEmpty() &&
                 field.kind != "otp" && field.kind != "file" &&
                 field.name !in HIDDEN_DETAIL_FIELDS &&
-                !(field.name == "notes" && field.kind == "note" && kind != "note")
+                !(field.name == "notes" && field.kind == "note" && kind != "secure_note")
         }
         val first = when (kind) {
             "login" -> listOf("username")
-            "card" -> listOf("cardholder")
+            "credit_card" -> listOf("cardholder")
             else -> emptyList()
         }
         val schemaNames = schema?.fields?.map { it.name } ?: emptyList()
@@ -67,14 +68,14 @@ object ItemFieldRules {
 
     /** A plain note's body, shown in its own section instead of a row. */
     fun plainNotes(itemKind: String, fields: List<MobileField>): String? {
-        if (itemKind == "note") return null
+        if (itemKind == "secure_note") return null
         return fields.firstOrNull { it.name == "notes" && it.kind == "note" && it.value.isNotBlank() }?.value
     }
 
     /** "rp-id" -> "Relying party"; "address-line1" -> "Address line 1". */
     fun fieldTitle(name: String): String {
         TITLES[name]?.let { return it }
-        val words = name.split('-').filter { it.isNotEmpty() }
+        val words = name.split('-', '_').filter { it.isNotEmpty() }
         if (words.isEmpty()) return name
         val titled = words.mapIndexed { index, word ->
             when {

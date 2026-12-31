@@ -44,7 +44,7 @@ import com.anomaly.deadbolt.ui.theme.SurfaceDark
 import com.anomaly.deadbolt.ui.theme.SurfaceRaised
 import com.anomaly.deadbolt.ui.theme.TextMuted
 import com.anomaly.deadbolt.ui.theme.TextPrimary
-import uniffi.deadbolt_mobile.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileItemSummary
 
 /**
  * An opened otpauth: link: save its code to a suggested login, another

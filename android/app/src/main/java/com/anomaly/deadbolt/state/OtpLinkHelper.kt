@@ -1,6 +1,6 @@
 package com.anomaly.deadbolt.state
 
-import uniffi.deadbolt_mobile.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileItemSummary
 
 /** A verification-code setup link, as the add-code sheet holds it. */
 data class ParsedOtpUi(

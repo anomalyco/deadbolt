@@ -3,8 +3,9 @@ package com.anomaly.deadbolt.state
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.deadbolt_mobile.MobileFieldInput
-import uniffi.deadbolt_mobile.mobileParseOtpUri
+import com.anomaly.deadbolt.core.MobileFieldInput
+import com.anomaly.deadbolt.core.MobileSession
+
 
 /**
  * Scanned `otpauth://` links: parse them, remember the pending one, suggest
@@ -13,7 +14,7 @@ import uniffi.deadbolt_mobile.mobileParseOtpUri
 internal class VaultOtpOps(private val c: VaultController) {
 
     fun parseOtpUri(raw: String): Result<ParsedOtpUi> = runCatching {
-        val parsed = mobileParseOtpUri(raw.trim())
+        val parsed = MobileSession.parseOtpUri(raw.trim())
         ParsedOtpUi(
             uri = parsed.uri,
             issuer = parsed.issuer,
@@ -32,7 +33,7 @@ internal class VaultOtpOps(private val c: VaultController) {
             val s = c.session
             val suggestions = if (s == null) emptyList() else withContext(Dispatchers.IO) {
                 runCatching {
-                    val logins = s.listItems(c.current.selectedVaultId, emptyList(), "login", emptyList(), false, false)
+                    val logins = s.listItems(c.current.selectedVaultId, kind = "login")
                     OtpLinkHelper.suggestLogins(parsed, logins)
                 }.getOrDefault(emptyList())
             }
@@ -48,14 +49,10 @@ internal class VaultOtpOps(private val c: VaultController) {
         val s = c.session ?: return@launchAction
         val vault = c.current.selectedVaultId
         withContext(Dispatchers.IO) {
-            s.updateItem(
-                vault, itemId, null, listOf(MobileFieldInput("otp", uri, "otp")),
-                emptyList(), null, emptyList(), emptyList(),
-            )
+            s.updateItem(vault, itemId, null, listOf(MobileFieldInput(OTP_FIELD, uri)), emptyList())
         }
         c.itemsOps.refreshNow()
         c.update { it.copy(pendingOtpLink = null, otpSuggestions = emptyList(), message = "Code added") }
-        c.backgroundPush()
     }
 
     fun createLoginWithOtp(name: String, username: String, uri: String) = c.launchAction {
@@ -63,13 +60,15 @@ internal class VaultOtpOps(private val c: VaultController) {
         val vault = c.current.selectedVaultId
         val fields = buildList {
             if (username.isNotBlank()) add(MobileFieldInput("username", username.trim()))
-            add(MobileFieldInput("otp", uri, "otp"))
+            add(MobileFieldInput(OTP_FIELD, uri))
         }
         withContext(Dispatchers.IO) {
             s.createItem(vault, "login", name.trim().ifBlank { null }, fields, false, emptyList())
         }
         c.itemsOps.refreshNow()
         c.update { it.copy(pendingOtpLink = null, otpSuggestions = emptyList(), message = "Code added") }
-        c.backgroundPush()
     }
 }
+
+/** The login template's authenticator field. */
+internal const val OTP_FIELD = "totp_seed"

@@ -1,13 +1,11 @@
 package com.anomaly.deadbolt.state
 
-import uniffi.deadbolt_mobile.MobileAutofillIdentity
-import uniffi.deadbolt_mobile.MobileFieldInput
-import uniffi.deadbolt_mobile.MobileImportItem
-import uniffi.deadbolt_mobile.MobileItemSummary
+import com.anomaly.deadbolt.core.MobileFieldInput
+import com.anomaly.deadbolt.core.MobileImportItem
+import com.anomaly.deadbolt.core.MobileItemSummary
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.Base64
 import java.util.zip.ZipInputStream
 
 /** Where an import is: nothing offered yet, a file's preview, its run, its end. */
@@ -144,44 +142,31 @@ object ImportArchive {
 }
 
 /**
- * What the vault already holds, keyed three ways, so a file's items can be
+ * What the vault already holds, keyed two ways, so a file's items can be
  * counted as duplicates before anything is written. Keys only, never values.
  */
 class ImportDuplicateIndex(
-    private val passkeyKeys: Set<String>,
     private val loginKeys: Set<String>,
     private val titleKeys: Set<String>,
 ) {
     companion object {
-        fun fromVault(
-            identities: List<MobileAutofillIdentity>,
-            items: List<MobileItemSummary>,
-        ): ImportDuplicateIndex {
-            val passkeys = HashSet<String>()
+        fun fromVault(items: List<MobileItemSummary>): ImportDuplicateIndex {
             val logins = HashSet<String>()
             val titles = HashSet<String>()
-            for (identity in identities) {
-                val rpId = identity.rpId
-                val credentialId = identity.credentialId
-                if (rpId != null && credentialId != null && credentialId.isNotEmpty()) {
-                    passkeys.add(passkeyKey(rpId, credentialId))
-                }
-                for (domain in identity.domains) {
-                    val host = hostOf(domain) ?: continue
-                    logins.add(loginKey(host, identity.username.orEmpty()))
+            for (item in items) {
+                titles.add(titleKey(item.kind, item.label, item.detail))
+                if (!item.kind.equals("login", ignoreCase = true)) continue
+                for (url in item.urls) {
+                    val host = hostOf(url) ?: continue
+                    logins.add(loginKey(host, item.detail.orEmpty()))
                 }
             }
-            for (item in items) titles.add(titleKey(item.kind, item.label, item.detail))
-            return ImportDuplicateIndex(passkeys, logins, titles)
+            return ImportDuplicateIndex(logins, titles)
         }
     }
 
     /** Whether [item] is already in the vault. */
     fun contains(item: MobileImportItem): Boolean {
-        val passkey = item.passkey
-        if (passkey != null) {
-            return passkeyKeys.contains(passkeyKey(passkey.rpId, passkey.credentialId))
-        }
         if (item.kind.equals("login", ignoreCase = true)) {
             val username = fieldValue(item, "username")
             for (field in item.fields) {
@@ -199,7 +184,7 @@ class ImportDuplicateIndex(
 private val RELAXED_KINDS = setOf("email", "url", "date", "month", "phone")
 
 /**
- * A second try for an item Rust refused: a field whose value has a format
+ * A second try for an item the core refused: a field whose value has a format
  * is kept as plain text instead, and a one-time password as a secret, so the
  * item still comes in. Values are untouched.
  */
@@ -212,11 +197,6 @@ fun relaxImportFields(fields: List<MobileFieldInput>): List<MobileFieldInput> =
             else -> field
         }
     }
-
-private fun passkeyKey(rpId: String, credentialId: ByteArray): String {
-    val encoder = Base64.getUrlEncoder().withoutPadding()
-    return rpId.trim().lowercase() + "|" + encoder.encodeToString(credentialId)
-}
 
 private fun loginKey(host: String, username: String): String =
     host.trim().lowercase() + "|" + username.trim().lowercase()
@@ -261,12 +241,5 @@ private fun hostOf(raw: String): String? {
 private fun fieldValue(item: MobileImportItem, name: String): String =
     item.fields.firstOrNull { it.name.equals(name, ignoreCase = true) }?.value?.trim().orEmpty()
 
-/** A summary's `detail`, as the listing builds it, for the title fallback. */
-private fun detailOf(item: MobileImportItem): String = when (item.kind.lowercase()) {
-    "login", "passkey", "server" -> fieldValue(item, "username")
-    "identity" -> fieldValue(item, "email").ifEmpty { fieldValue(item, "phone") }
-    "api", "database" -> fieldValue(item, "username").ifEmpty { fieldValue(item, "type") }
-    "ssh" -> fieldValue(item, "comment").ifEmpty { fieldValue(item, "fingerprint") }
-    "membership" -> fieldValue(item, "member-name")
-    else -> ""
-}
+/** A summary's `detail`, as the listing builds it (username, else URL), for the title fallback. */
+private fun detailOf(item: MobileImportItem): String = fieldValue(item, "username").ifEmpty { fieldValue(item, "url") }

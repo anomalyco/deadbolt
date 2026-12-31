@@ -5,10 +5,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.deadbolt_mobile.MobileField
-import uniffi.deadbolt_mobile.MobileFieldSchema
-import uniffi.deadbolt_mobile.MobileItemSchema
-import uniffi.deadbolt_mobile.MobileTagCount
+import com.anomaly.deadbolt.core.MobileField
+import com.anomaly.deadbolt.core.MobileFieldSchema
+import com.anomaly.deadbolt.core.MobileItemSchema
+import com.anomaly.deadbolt.core.MobileTagCount
 
 class ItemFieldRulesTest {
     private fun field(name: String, value: String, kind: String = "text") =
@@ -19,7 +19,7 @@ class ItemFieldRulesTest {
         singular = "login",
         plural = "logins",
         primaryField = names.firstOrNull(),
-        fields = names.map { MobileFieldSchema(it, "text", false, false) },
+        fields = names.map { MobileFieldSchema(it, it, "text", false, false) },
     )
 
     private fun tags(vararg names: String) = names.mapIndexed { index, tag -> MobileTagCount(tag, (index + 1).toUInt()) }
@@ -52,8 +52,8 @@ class ItemFieldRulesTest {
     @Test
     fun aNotesBodyStaysVisibleOnANote() {
         val fields = listOf(field("notes", "secret body", "note"), field("title", "T"))
-        assertEquals(listOf("notes", "title"), ItemFieldRules.visibleDetailFields("note", fields, null).map { it.name })
-        assertNull(ItemFieldRules.plainNotes("note", fields))
+        assertEquals(listOf("notes", "title"), ItemFieldRules.visibleDetailFields("secure_note", fields, null).map { it.name })
+        assertNull(ItemFieldRules.plainNotes("secure_note", fields))
         assertEquals("secret body", ItemFieldRules.plainNotes("login", fields))
         val secretBody = listOf(field("notes", "secret body", "secret"))
         assertNull(ItemFieldRules.plainNotes("login", secretBody))
@@ -75,7 +75,7 @@ class ItemFieldRulesTest {
         val card = listOf(field("number", "4242"), field("expiry", "2029-08"), field("city", "Oslo"), field("cardholder", "R D"))
         assertEquals(
             listOf("cardholder", "number", "expiry", "city"),
-            ItemFieldRules.visibleDetailFields("card", card, schema("number", "expiry")).map { it.name },
+            ItemFieldRules.visibleDetailFields("credit_card", card, schema("number", "expiry")).map { it.name },
         )
     }
 
