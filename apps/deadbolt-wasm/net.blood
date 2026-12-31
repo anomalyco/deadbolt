@@ -501,6 +501,11 @@ priv fn dbw_sync_apply(mut dev: DbwDevice, move step: db_p2p.ScStep) needs { std
                     let _ = try { db_store.store_put_object(sh, bytes.view_of())? } catch { _ => fail .Io }
                     dev.net.recv += 1u64
                 }
+                // The last fetch with nothing to push finishes the session inside this step.
+                if db_p2p.dp_sc_finished(dev.net.client[0]) {
+                    dev.net.peer_ok += 1u64
+                    dbw_sync_next_peer(mut dev)?
+                }
             },
             .Done { sent, recv, rejected } => {
                 let _ = recv
