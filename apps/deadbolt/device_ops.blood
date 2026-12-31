@@ -255,7 +255,7 @@ pub fn dv_revoke_device(
         defer vo_wipe_unlocked(mut u)
         if target_id == u.bootstrap.device_id {
             std.sys.Stdio.eprintln("error: that is this device; revoke it from another device")
-            fail .Auth
+            fail .Usage
         }
         let prev_head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
         if prev_head.seq == std.u64.MAX || u.manifest.seq == std.u64.MAX { fail .Corrupt }
