@@ -59,7 +59,8 @@ deadbolt listen                           # serve this vault's other devices
 deadbolt sync                             # sync with them (relay first, direct UDP when possible)
 deadbolt node --data ./node --print-id    # blind node; then: deadbolt sync --node <NODE_ID>
 deadbolt revoke <DEVICE_ID>               # rotates the epoch key
-deadbolt recover --words "<24 words>" --master-password "new"
+deadbolt recover --words "<24 words>" --master-password "new"   # in a vault folder that lost bootstrap.dbv
+deadbolt recover --vault ./fresh --words "<24 words>" --master-password "new" --node <NODE_ID>   # fresh device, words + blind node only
 ```
 
 `deadbolt help` lists everything (`status`, `verify`, `devices`, `vaults`, `templates`, `trash`, `export`, `import`, `health`, `gen`, `totp`, `send`, `passkey`, `ask`/`approve`, `mcp`, `touchid`, `settings`, `update`). `DEADBOLT_RELAY` picks the relay: `prod` (default), `dev` or a `ws(s)://` URL.

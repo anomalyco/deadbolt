@@ -19,6 +19,10 @@ pub fn ns_sync_node(
     defer vo_wipe_unlocked(mut u)
     let dial = nl_Dial { relay: relay_url.clone(), node_pk: node_pk, timeout_ms: timeout_ms, local: false, srv: Option.None }
     let st = ns_sync_rounds(vault_dir, sh, mut u, pw_buf.view_of(), sk, mut dial, timeout_ms)?
+    if (try { rn_push_recovery(sh, u, relay_url, node_pk, timeout_ms)? }) is Result.Err { error } {
+        let l = hx_error_label(error)
+        std.sys.Stdio.eprintln("warning: could not refresh the recovery bundle on the node: $l")
+    }
     if st.evgen > 0u64 {
         let ev = st.evgen
         std.sys.Stdio.eprintln("warning: blind node evicted older blobs (eviction_gen=$ev)")

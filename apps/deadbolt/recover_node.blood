@@ -1,0 +1,215 @@
+/// Sheet-only restore through a blind node (prefix `rn_`). Every `sync --node` also keeps a
+/// recovery bundle on the node: the vault's epoch manifest chain and latest signed head,
+/// HPKE-sealed to the recovery root's KEM key (so only the 24 recovery words open it), on a route
+/// located by that public key. `recover --node` on a fresh device fetches it with the words alone,
+/// rebuilds the vault folder, re-enrolls through `rc_recover_headless` and then pulls every delta
+/// from the node.
+namespace deadbolt
+
+priv const RN_ROUTE_DOMAIN: str = "deadbolt.v1.recovery-route"
+priv const RN_HPKE_INFO: str = "deadbolt.v1.recovery-bundle"
+priv const RN_META_AAD: str = "deadbolt.v1.meta.recovery"
+priv const RN_MAGIC: str = "DBRB"
+priv const RN_MAX_PARTS: u64 = 4096u64
+
+/// Route on the node for the vault whose recovery root has KEM public key `rec_kem_pk`.
+priv fn rn_route(rec_kem_pk: [u8; 32]) -> nl_Route needs { crypto.Crypto } fails { CliError } {
+    let k = try { db_crypto.blake3_derive_key(RN_ROUTE_DOMAIN, rec_kem_pk)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut k)
+    nl_derive_route(k, db_vault.VaultId { bytes: [0u8; 32] }, db_vault.EpochId { bytes: [0u8; 32] })?
+}
+
+priv fn rn_push_part(mut out: std.bytes.Bytes, part: [u8]) {
+    out.push_u32_le(part.len().to_u32())
+    out.push_bytes(part)
+}
+
+/// `DBRB | u8 1 | u32 n | n x (u32 len | manifest) | u32 len | head`, little-endian.
+priv fn rn_bundle(sh: db_store.StoreHandle, u: UnlockedVault) -> Vec<u8> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let manifests: Vec<Vec<u8>> = []
+    for i in 0u64..u.epoch_chain.len() { manifests.push(bt_encode_manifest(u.epoch_chain[i])?) }
+    let cur = bt_encode_manifest(u.manifest)?
+    if manifests.is_empty() || manifests[manifests.len() - 1u64] != cur { manifests.push(cur) }
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let hb = try { db_store.head_encode(head)? } catch { err => fail hx_map_store_err(err) }
+    let out = std.bytes.Bytes.new()
+    out.push_str(RN_MAGIC)
+    out.push_byte(1u8)
+    out.push_u32_le(manifests.len().to_u32())
+    for m in manifests { rn_push_part(mut out, m.view_of()) }
+    rn_push_part(mut out, hb.view_of())
+    out.into_vec()
+}
+
+priv fn rn_u32(b: [u8], at: u64) -> u64 fails { CliError } {
+    if at + 4u64 > b.len() { fail .Corrupt }
+    b[at].to_u64() | (b[at + 1u64].to_u64() << 8u64) | (b[at + 2u64].to_u64() << 16u64) | (b[at + 3u64].to_u64() << 24u64)
+}
+
+/// Splits a bundle into its manifests and head bytes.
+priv fn rn_unbundle(b: [u8]) -> (Vec<Vec<u8>>, Vec<u8>) fails { CliError } {
+    if b.len() < 9u64 || b[0u64..4u64] != std.bytes.of_str(RN_MAGIC).view_of() || b[4u64] != 1u8 { fail .Corrupt }
+    let n = rn_u32(b, 5u64)?
+    if n == 0u64 || n > RN_MAX_PARTS { fail .Corrupt }
+    let at: u64 = 9u64
+    let manifests: Vec<Vec<u8>> = []
+    for _ in 0u64..n {
+        let len = rn_u32(b, at)?
+        at += 4u64
+        if at + len > b.len() { fail .Corrupt }
+        manifests.push(std.slice.to_vec(b[at..at + len]))
+        at += len
+    }
+    let hl = rn_u32(b, at)?
+    at += 4u64
+    if at + hl != b.len() { fail .Corrupt }
+    (manifests, std.slice.to_vec(b[at..at + hl]))
+}
+
+/// Refreshes the recovery bundle on the node at `relay_url` (called after `sync --node`).
+pub fn rn_push_recovery(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    relay_url: str,
+    node_pk: [u8; 32],
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let rec_kem_pk: Option<[u8; 32]> = .None
+    for m in u.manifest.members {
+        if m.role == db_vault.MemberRole.RecoveryRoot && m.active { rec_kem_pk = .Some(m.kem_lr_pk) }
+    }
+    let .Some(kem_pk) = rec_kem_pk else { return }
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let seq: u64 = (u.manifest.seq << 32u64) | (head.seq & 0xffff_ffffu64)
+    let route = rn_route(kem_pk)?
+    defer nl_route_wipe(mut route)
+    let plain = rn_bundle(sh, u)?
+    let ikm = hx_rand_bytes(32u64)?
+    let sealed = try { db_crypto.hpke_seal_base_with_ephemeral(kem_pk, std.bytes.of_str(RN_HPKE_INFO).view_of(), route.route_id, plain.view_of(), ikm.view_of())? } catch { _ => fail .Crypto }
+    let body = std.bytes.Bytes.with_capacity(32u64 + sealed.ct.len())
+    body.push_bytes(sealed.enc)
+    body.push_bytes(sealed.ct.view_of())
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let link = nl_p2p_link(relay_url, node_pk, timeout_ms)?
+    let r = try {
+        let at = nl_attach(mut link, route, deadline)?
+        let pins = nl_pin_list(mut link, deadline)?
+        if !nl_pin_seq_at_least(pins.view_of(), db_sync.PinKind.Recovery, seq) {
+            nl_push_sealed_pin(mut link, route, mut at, route.admin_sk, std.bytes.of_str(RN_META_AAD).view_of(), body.view_of(), db_sync.PinKind.Recovery, seq, deadline)?
+        }
+    }
+    let _ = nl_close(move link)
+    if r is .Err(e) { fail e }
+}
+
+/// Fetches the recovery bundle for `rec_kem_sk` from the node and writes its manifests and head
+/// into a fresh vault folder at `vault_dir`.
+priv fn rn_fetch_into(
+    vault_dir: str,
+    rec_kem_sk: [u8; 32],
+    relay_url: str,
+    node_pk: [u8; 32],
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let kem_pk = db_crypto.x25519_public(rec_kem_sk)
+    let route = rn_route(kem_pk)?
+    defer nl_route_wipe(mut route)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let link = nl_p2p_link(relay_url, node_pk, timeout_ms)?
+    let r: Result<Vec<u8>, CliError> = try {
+        let _ = nl_attach(mut link, route, deadline)?
+        let pins = nl_pin_list(mut link, deadline)?
+        let best: Option<db_sync.PinEntry> = .None
+        for p in pins {
+            if p.kind == db_sync.PinKind.Recovery { best = .Some(p) }
+        }
+        let .Some(pin) = best else { fail CliError.NotFound }
+        nl_fetch_obj(mut link, pin.hash, deadline)?
+    }
+    let _ = nl_close(move link)
+    let sealed_meta = match r { .Ok(v) => v, .Err(e) => fail e }
+    if sealed_meta.len() < 24u64 + db_crypto.CMT_OVERHEAD_LEN { fail .Corrupt }
+    let nonce = hx_copy_24(sealed_meta.view_of(), 0u64)
+    let body = try {
+        db_crypto.cmt_open(route.meta_key, nonce, std.bytes.of_str(RN_META_AAD).view_of(), sealed_meta.view_of()[24u64..sealed_meta.len()])?
+    } catch { _ => fail .Auth }
+    if body.len() < 32u64 + 16u64 { fail .Corrupt }
+    let enc = hx_copy_32(body.view_of(), 0u64)
+    let plain = try {
+        db_crypto.hpke_open_base(enc, rec_kem_sk, std.bytes.of_str(RN_HPKE_INFO).view_of(), route.route_id, body.view_of()[32u64..body.len()])?
+    } catch { _ => fail .Auth }
+    let (manifests, head_bytes) = rn_unbundle(plain.view_of())?
+    let sh = try { db_store.store_init(vault_dir)? } catch { err => fail hx_map_store_err(err) }
+    for m in manifests {
+        let _ = try { db_store.store_put_object(sh, m.view_of())? } catch { err => fail hx_map_store_err(err) }
+    }
+    let head = try { db_store.head_decode(head_bytes.view_of())? } catch { _ => fail .Corrupt }
+    try { db_store.store_write_head(sh, head)? } catch { err => fail hx_map_store_err(err) }
+}
+
+/// The head recovery carried over still points at the old device's WAL, pack and tips, none of
+/// which exist here: start this device's log empty (like a fresh join) so the node sync rebuilds it.
+priv fn rn_reset_local_head(sh: db_store.StoreHandle, u: UnlockedVault) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let prev = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let head = db_store.LocalHead {
+        version: db_store.STORE_VERSION, vault_id: prev.vault_id, seq: prev.seq + 1u64, epoch_id: prev.epoch_id,
+        pack_gen: 0u64, pack_digest: [0u8; 32], wal_seg: 0u64, wal_offset: 0u64,
+        tips: [], author_tips: [], baseline_tips: [], signer: u.bootstrap.device_id, sig: [0u8; 64],
+    }
+    try { db_store.head_sign(mut head, u.ed_seed)? } catch { err => fail hx_map_store_err(err) }
+    try { db_store.store_write_head(sh, head)? } catch { err => fail hx_map_store_err(err) }
+}
+
+/// The recovery root's KEM secret key from the 24 recovery words.
+priv fn rn_rec_kem_sk(words_str: str) -> [u8; 32] fails { CliError } {
+    let (cw, erasures) = io_parse_recovery_words(words_str)?
+    defer hx_wipe_u16(mut cw)
+    let decoded: db_vault.RsDecoded = try { db_vault.rec_rs_decode(cw, erasures)? } catch {
+        err => if err == db_vault.VaultError.InvalidParam { fail .Usage } else { fail .Auth }
+    }
+    defer hx_wipe_u16(mut decoded.data)
+    defer hx_wipe_u16(mut decoded.codeword)
+    let root: db_vault.RecoveryRoot = try { db_vault.rec_unpack_root(decoded.data)? } catch { _ => fail .Auth }
+    defer db_crypto.wipe_bytes(mut root.entropy)
+    if root.header != db_vault.VAULT_VERSION { fail .Auth }
+    try { db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, root.entropy)? } catch { _ => fail .Crypto }
+}
+
+/// `recover --node`: restore on a fresh device from the recovery words and a blind node.
+pub fn rn_recover_from_node(
+    vault_dir: str,
+    words_str: str,
+    move password: Vec<u8>,
+    relay_url: str,
+    node_pk: [u8; 32],
+    timeout_ms: u64,
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(move password)
+    defer pw_buf.zeroize()
+    if pw_buf.len() == 0u64 { fail .Usage }
+    if std.sys.Fs.exists(vo_bootstrap_path(vault_dir)) ?? false { fail .Exists }
+    let kem_sk = rn_rec_kem_sk(words_str)?
+    defer db_crypto.wipe_bytes(mut kem_sk)
+    rn_fetch_into(vault_dir, kem_sk, relay_url, node_pk, timeout_ms)?
+    let _ = vo_select_kdf()
+    let res = rc_recover_headless(vault_dir, words_str, std.slice.to_vec(pw_buf.view_of()))?
+    let vid_hex = res.vault_id_hex
+    let did_hex = res.device_id_hex
+    let sk_hex = res.secret_key_hex
+    let seq = res.epoch_seq
+    hx_write_out("recovered from the blind node (epoch_seq=$seq)\nvault_id: $vid_hex\ndevice_id: $did_hex\nsecret_key: $sk_hex\n")?
+    let sh = vo_store_handle(vault_dir)?
+    let sk = hx_decode_32(sk_hex)?
+    defer db_crypto.wipe_bytes(mut sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    rn_reset_local_head(sh, u)?
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let link = nl_p2p_link(relay_url, node_pk, timeout_ms)?
+    let r = try { nl_sync_vault(mut link, sh, u, deadline)? }
+    let _ = nl_close(move link)
+    let st = match r { .Ok(v) => v, .Err(e) => fail e }
+    let recv = st.recv
+    let merged = st.merged
+    hx_write_out("synced (recv=$recv merged=$merged)\n")?
+}
