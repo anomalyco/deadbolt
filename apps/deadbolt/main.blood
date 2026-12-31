@@ -646,15 +646,9 @@ priv fn mn_run_net(
     else { mn_parse_revoke(rest, vault)? }
 }
 
-priv fn mn_flag_opt(args: Vec<str>, flag: str) -> Option<str> {
-    for i in 0u64..args.len() {
-        if args[i] == flag && i + 1u64 < args.len() { return .Some(args[i + 1u64].clone()) }
-    }
-    .None
-}
 
-priv fn mn_run_p2p_inner(cmd: str, args: Vec<str>, vault_in: str)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Process, http.HostLookup, tls.Tls, crypto.Crypto }
+priv fn mn_run_p2p_live(cmd: str, args: Vec<str>, vault_in: str)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Process, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let vault: str = vault_in.clone()
     let relay: Option<str> = .None
@@ -693,12 +687,11 @@ priv fn mn_run_p2p_inner(cmd: str, args: Vec<str>, vault_in: str)
 }
 
 priv fn mn_run_p2p(cmd: str, args: Vec<str>, vault: str)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Process }
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Process, crypto.Crypto }
     fails { CliError } {
-    provide { std.sys.Poll.Live, crypto.Unaudited, tls.Unaudited, http.DnsLookup } {
-        mn_run_p2p_inner(cmd, args, vault)?
-    }
+    provide { std.sys.Poll.Live } { mn_run_p2p_live(cmd, args, vault)? }
 }
+
 /// Dispatches a live CLI invocation against caller-provided host services.
 pub fn mn_dispatch_live(
     args: Vec<str>,
