@@ -6,13 +6,9 @@
 /// `<<` heredoc) in code, tooling, scripts, or CI workflows.
 namespace tools
 
-/// Pre-existing offline Python exceptions blocked on upstream Blood gaps.
-/// Removing an entry's file causes the ratchet to fail until the entry is deleted here too.
+/// Python files allowed in the repository (none).
 priv fn pf_allowed_files() -> Vec<str> {
-    // Offline fontTools generator for the 17 committed static UI TTFs (OpenType
-    // GSUB/GPOS subsetting, variable-font wght/opsz instancing, outline dilation,
-    // and SFNT/TTF writing). Never invoked by builds, tests, CI, or runtime.
-    ["apps/deadbolt-ui/fonts/prepare.py"]
+    []
 }
 
 /// Whether a first line such as `#!/usr/bin/env -S uv run` starts Python.

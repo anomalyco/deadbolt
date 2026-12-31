@@ -55,9 +55,6 @@ jobs:
       - name: Unit tests (Simulator)
         run: |
           set -euo pipefail
-          udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          devices = [d for runtime in json.load(sys.stdin)["devices"].values() for d in runtime if "iPhone" in d["name"]]
-          print(devices[0]["udid"])')
+          udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | contains("iPhone"))][0].udid')
           xcrun simctl boot "$udid" || true
           SIM_UDID="$udid" ios/scripts/build.sh --skip-core --test
