@@ -122,7 +122,7 @@ priv fn dp_sc_handoff_req(c: SyncClient) -> Vec<u8> fails { db_sync.SyncError } 
 }
 
 /// Starts the next fetch, or the next push, or finishes with `Bye`.
-priv fn dp_sc_advance(mut c: SyncClient) -> ScStep fails { db_sync.SyncError } {
+priv fn dp_sc_advance(mut c: SyncClient) -> ScStep needs { crypto.Crypto } fails { db_sync.SyncError } {
     if c.fetch_q.pop_front() is .Some(h) {
         c.stage = .Fetch
         c.fhash = h
@@ -158,7 +158,7 @@ priv fn dp_sc_advance(mut c: SyncClient) -> ScStep fails { db_sync.SyncError } {
 }
 
 /// After `ScNeed.Diff`: fetch `fetch` from the peer and push the `push` blobs to it.
-pub fn dp_sc_transfer(mut c: SyncClient, fetch: [db_vault.BlobHash], move push: Vec<(db_vault.BlobHash, Vec<u8>)>) -> ScStep {
+pub fn dp_sc_transfer(mut c: SyncClient, fetch: [db_vault.BlobHash], move push: Vec<(db_vault.BlobHash, Vec<u8>)>) -> ScStep needs { crypto.Crypto } {
     if c.stage != .AwaitDiff { return dp_sc_fail(mut c, DP_ERR_PROTOCOL) }
     for i in 0u64..fetch.len() { c.fetch_q.push_back(fetch[i]) }
     for item in move push { c.push_q.push_back(move item) }
@@ -168,7 +168,7 @@ pub fn dp_sc_transfer(mut c: SyncClient, fetch: [db_vault.BlobHash], move push: 
     }
 }
 
-priv fn dp_sc_on_msg(mut c: SyncClient, msg: db_sync.SyncMsg) -> ScStep fails { db_sync.SyncError } {
+priv fn dp_sc_on_msg(mut c: SyncClient, msg: db_sync.SyncMsg) -> ScStep needs { crypto.Crypto } fails { db_sync.SyncError } {
     if c.stage == .AwaitHello {
         let db_sync.SyncMsg.Hello { version, route_id, conn_nonce, .. } = msg else { fail .InvalidFormat }
         if version != db_sync.SYNC_VERSION { fail .InvalidFormat }
@@ -225,7 +225,7 @@ priv fn dp_sc_on_msg(mut c: SyncClient, msg: db_sync.SyncMsg) -> ScStep fails { 
 }
 
 /// Feeds one frame received on the link.
-pub fn dp_sc_on_frame(mut c: SyncClient, frame: [u8]) -> ScStep {
+pub fn dp_sc_on_frame(mut c: SyncClient, frame: [u8]) -> ScStep needs { crypto.Crypto } {
     if c.stage == .Finished { return dp_sc_step([], .None) }
     let f = match try { dp_frame_decode(frame)? } {
         .Ok(v) => v,

@@ -74,7 +74,7 @@ priv fn dp_ss_bound_current(s: SyncServer) -> bool {
     s.bound is .Some(r) && r.current && s.full_member
 }
 
-priv fn dp_ss_on_msg(mut s: SyncServer, msg: db_sync.SyncMsg) -> SsStep fails { db_sync.SyncError } {
+priv fn dp_ss_on_msg(mut s: SyncServer, msg: db_sync.SyncMsg) -> SsStep needs { crypto.Crypto } fails { db_sync.SyncError } {
     match msg {
         db_sync.SyncMsg.Hello { version, route_id, .. } => {
             if version != db_sync.SYNC_VERSION { return dp_ss_err(0u64, DP_ERR_FORMAT) }
@@ -154,7 +154,7 @@ priv fn dp_ss_on_msg(mut s: SyncServer, msg: db_sync.SyncMsg) -> SsStep fails { 
 }
 
 /// Feeds one frame received on the link.
-pub fn dp_ss_on_frame(mut s: SyncServer, frame: [u8]) -> SsStep {
+pub fn dp_ss_on_frame(mut s: SyncServer, frame: [u8]) -> SsStep needs { crypto.Crypto } {
     let f = match try { dp_frame_decode(frame)? } {
         .Ok(v) => v,
         .Err(_) => return dp_ss_err(0u64, DP_ERR_FORMAT),
