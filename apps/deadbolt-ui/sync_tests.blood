@@ -29,34 +29,36 @@ test "duit_sync_status_label_and_quiet_auto_rounds" {
     assert s.sync.at_ns == 0 && s.sync.error == ""
 }
 test "duit_generator_length_words_and_symbols" {
-    provide {
-        std.sys.Random = duit_DetRandom,
-        std.sys.Fs = std.sys.MemFs,
-        std.sys.Env.Test,
-        std.sys.Clock.Test,
-    } {
-        let (w, app, _) = duit_setup()
-        duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
-        duit_dispatch(mut w, mut app, .Unlock)
-        duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
-        // Tuning does nothing until a value has been generated.
-        duit_dispatch(mut w, mut app, .GeneratorLength { more: true })
-        assert app.gen.len == 20 && app.pending_ops.is_empty()
-        duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
-        assert app.new_pass.value.len() == 20
-        duit_dispatch(mut w, mut app, .GeneratorLength { more: true })
-        assert app.gen.len == 24 && app.gen.label == "24 chars" && app.new_pass.value.len() == 24
-        duit_dispatch(mut w, mut app, .ToggleGeneratorSymbols)
-        assert !app.gen.symbols
-        for i in 0..app.new_pass.value.len() {
-            let c = app.new_pass.value.byte(i)
-            assert (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    provide { crypto.Unaudited } {
+        provide {
+            std.sys.Random = duit_DetRandom,
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+        } {
+            let (w, app, _) = duit_setup()
+            duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change("pw") })
+            duit_dispatch(mut w, mut app, .Unlock)
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
+            // Tuning does nothing until a value has been generated.
+            duit_dispatch(mut w, mut app, .GeneratorLength { more: true })
+            assert app.gen.len == 20 && app.pending_ops.is_empty()
+            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+            assert app.new_pass.value.len() == 20
+            duit_dispatch(mut w, mut app, .GeneratorLength { more: true })
+            assert app.gen.len == 24 && app.gen.label == "24 chars" && app.new_pass.value.len() == 24
+            duit_dispatch(mut w, mut app, .ToggleGeneratorSymbols)
+            assert !app.gen.symbols
+            for i in 0..app.new_pass.value.len() {
+                let c = app.new_pass.value.byte(i)
+                assert (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+            }
+            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: true })
+            assert app.gen.phrase && app.gen.label == "5 words" && app.new_pass.value.split("-").len() == 5
+            duit_dispatch(mut w, mut app, .GeneratorLength { more: false })
+            assert app.gen.words == 4 && app.new_pass.value.split("-").len() == 4
+            duit_dispatch(mut w, mut app, .GeneratorLength { more: false })
+            assert app.gen.words == 4
         }
-        duit_dispatch(mut w, mut app, .GeneratePassword { phrase: true })
-        assert app.gen.phrase && app.gen.label == "5 words" && app.new_pass.value.split("-").len() == 5
-        duit_dispatch(mut w, mut app, .GeneratorLength { more: false })
-        assert app.gen.words == 4 && app.new_pass.value.split("-").len() == 4
-        duit_dispatch(mut w, mut app, .GeneratorLength { more: false })
-        assert app.gen.words == 4
     }
 }
