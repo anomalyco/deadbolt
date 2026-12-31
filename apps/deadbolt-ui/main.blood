@@ -131,9 +131,9 @@ impl ui.App<Msg> for AppState {
         let lock_switch = s.locked && !welcome && s.vaults.len() > 1 && s.modal == .None
             && (msg is .ToggleVaultMenu || (msg is .PickVault && (s.load_failed || s.vault_menu_open)))
         let setup = (welcome && match msg {
-            .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault
+            .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault | .Legacy
             .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged
-                | .CreateVault | .JoinDevice | .RecoverVault => s.modal != .None
+                | .CreateVault | .JoinDevice | .RecoverVault | .ImportLegacy => s.modal != .None
             _ => false
         }) || recovery_hold || lock_recover || lock_switch
         if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .EnterSecretKey | .Escape) {
@@ -143,7 +143,7 @@ impl ui.App<Msg> for AppState {
         // A single dispatch owns the form, selection and destination until I/O.
         for op in s.pending_ops {
             let exclusive = match op {
-                .SaveItem | .CreateVault | .RecoverVault | .OpenVault | .ResolveConflict
+                .SaveItem | .CreateVault | .RecoverVault | .ImportLegacy | .OpenVault | .ResolveConflict
                     | .LoadConflicts | .PickVault | .RevokeDevice
                     | .Export | .Import(_) | .Trash | .Unlock | .CreateSend => true
                 _ => false
@@ -162,6 +162,7 @@ impl ui.App<Msg> for AppState {
             .CreateVault => dui_start_setup(mut s, false)
             .JoinDevice => dui_start_setup(mut s, true)
             .RecoverVault => dui_start_recover(mut s)
+            .ImportLegacy => dui_start_legacy(mut s)
             .PickConflict { field_idx, choice_idx } => {
                 if s.modal == .ResolveConflict && field_idx < s.conflicts.len()
                     && choice_idx < s.conflicts[field_idx].choices.len() {

@@ -1,0 +1,97 @@
+/// Bringing over a vault from the old Rust Deadbolt app (prefix `dui_`). The old folder is only
+/// read: each old vault becomes a new vault in this app's own folder, with its own recovery
+/// sheet, and the old passphrase stays the passphrase.
+namespace deadbolt_ui
+
+/// An imported vault still waiting for its recovery sheet.
+priv struct DuiLegacyVault { name: str, dir: str, key: str, words: Vec<str>, items: u64 }
+
+priv fn dui_legacy_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    dui_dialog_title(p, mut v, "Bring over your vault", deadbolt.LGO_PROMPT)
+    dui_form_input(p, s, mut v, .Password, "Old passphrase", "Passphrase from the old app")
+    dui_lbl(p, mut v, "note", "Your old vault stays as it is. The new one keeps the same passphrase.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
+    dui_lbl(p, mut v, "from", s.legacy_dir, .Fill, 18.0, 11.5, DUI_MONO, .Faint)
+    let ready = s.form.password.field.value.len() > 0
+    if ready { v.key(.Enter, ui.Mods {}, .ImportLegacy) }
+    dui_form_footer(p, s, mut v, "Bring it over", ready, .ImportLegacy)
+}
+
+priv fn dui_start_legacy(mut s: AppState) {
+    if s.modal != .Legacy || s.live != .None || s.is_demo { return }
+    if s.form.password.field.value.len() == 0 { s.modal_error = "Enter your old passphrase."; return }
+    s.modal_error = ""
+    s.pending_ops.push(.ImportLegacy)
+}
+
+/// A registry name for old vault `name` that no vault here uses yet.
+priv fn dui_legacy_name(s: AppState, name: str, taken: [DuiLegacyVault]) -> str needs { std.sys.Env, std.sys.Fs } {
+    let base = if name.len() == 0 || name.len() > 48 || dui_vault_slug(name).len() == 0 { "personal" } else { name.clone() }
+    for n in 1..64u64 {
+        let cand = if n == 1 { base.clone() } else { "${base} ${n}" }
+        let used = false
+        for vault in s.vaults { if vault.name == cand { used = true } }
+        for t in taken { if t.name == cand { used = true } }
+        let exists = match try deadbolt.bt_stat_opt(std.path.OsPath.from_str(dui_setup_path(cand, ""))) {
+            .Ok(found) => found is .Some(_),
+            .Err(_) => true,
+        }
+        if !used && !exists { return cand }
+    }
+    ""
+}
+
+priv fn dui_exec_legacy(mut s: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.modal != .Legacy || s.is_demo || s.legacy_dir.len() == 0 { return }
+    let pw = s.form.password.field.value.clone()
+    if pw.len() == 0 { s.modal_error = "Enter your old passphrase."; return }
+    let olds = try { deadbolt.lgo_open(s.legacy_dir, std.bytes.of_str(pw).view_of())? } catch { e => {
+        s.modal_error = if e == .Auth { "That passphrase didn’t unlock your old vault." }
+            else if e == .NotFound { "No vault for this device in the old folder." }
+            else { deadbolt.la_err_text(e) }
+        return
+    } }
+    let made: Vec<DuiLegacyVault> = []
+    let failed = ""
+    for k in 0..olds.len() {
+        let name = dui_legacy_name(s, olds[k].name, made.view_of())
+        let dir = if name.len() > 0 { dui_setup_path(name, "") } else { "" }
+        if dir.len() == 0 { failed = "Couldn’t pick a folder for ${olds[k].name}."; continue }
+        let res = try {
+            let r = deadbolt.lgo_import_vault(olds[k], dir, std.bytes.of_str(pw).view_of())?
+            deadbolt.vr_add(deadbolt.vr_default_path()?, name, dir)?
+            r
+        }
+        match move res {
+            .Ok(r) => made.push(DuiLegacyVault { name, dir, key: r.init.secret_key_hex.clone(), words: r.init.recovery_words.clone(), items: r.items }),
+            .Err(e) => { failed = "Couldn’t bring over ${olds[k].name}: ${deadbolt.la_err_text(e)}" }
+        }
+    }
+    deadbolt.lgo_wipe_all(mut olds)
+    if made.is_empty() {
+        s.modal_error = if failed.len() > 0 { failed } else { "The old folder has no vaults to bring over." }
+        return
+    }
+    let first = match try made.remove(0) { .Ok(v) => v, .Err(_) => return }
+    s.form.created = try { .Some(deadbolt.la_unlock(first.dir, pw, first.key)?) }
+        catch { e => { s.form.open_error = deadbolt.la_err_text(e); .None } }
+    s.form.recovered = false
+    s.form.legacy = true
+    s.form.name.set(first.name)
+    s.form.path.set(first.dir)
+    s.legacy_queue = move made
+    dui_show_recovery(mut s, move first.words, move first.key)
+    if failed.len() > 0 { s.modal_error = failed }
+}
+
+/// After one recovery sheet is saved, the next imported vault's sheet follows. Its vault opens
+/// locked; the remembered secret key means the passphrase alone unlocks it.
+priv fn dui_next_legacy(mut s: AppState, move queue: Vec<DuiLegacyVault>) {
+    if queue.is_empty() { return }
+    let next = match try queue.remove(0) { .Ok(v) => v, .Err(_) => return }
+    s.legacy_queue = move queue
+    s.form = DuiForm {}
+    s.form.legacy = true
+    s.form.name.set(next.name)
+    s.form.path.set(next.dir)
+    dui_show_recovery(mut s, move next.words, move next.key)
+}

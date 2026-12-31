@@ -60,6 +60,17 @@ priv fn dui_map_detail(d: deadbolt.LaDetail) -> ItemDetailView {
     }
 }
 
+/// The vault keeps no device names, so name rows by what they are.
+priv fn dui_device_label(d: deadbolt.LaDevice) -> str {
+    if d.role == "Recovery Root" { return "Recovery key" }
+    if !d.is_current { return d.name.clone() }
+    match std.os.target() {
+        .MacOs => "This Mac",
+        .Windows => "This PC",
+        _ => "This computer",
+    }
+}
+
 priv fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
     let out: Vec<DeviceRow> = Vec.with_capacity<DeviceRow>(src.len())
     for i in 0..src.len() {
@@ -67,7 +78,7 @@ priv fn dui_map_devices(src: Vec<deadbolt.LaDevice>) -> Vec<DeviceRow> {
         out.push(DeviceRow {
             id_short: d.id_short.clone(),
             id_hex: d.id_hex.clone(),
-            name: d.name.clone(),
+            name: dui_device_label(d),
             role: d.role.clone(),
             active: d.active,
             is_current: d.is_current,
@@ -208,7 +219,12 @@ priv fn dui_startup_state(vault_dir_opt: Option<str>, demo: bool) -> AppState ne
         return st
     }
     let regs: Vec<deadbolt.LaVaultEntry> = deadbolt.la_list_vaults()
-    if regs.len() == 0u64 { return dui_empty_state() }
+    if regs.len() == 0u64 {
+        let empty = dui_empty_state()
+        // Only a read-only look for the old app's folder; nothing there is opened until the user asks.
+        if deadbolt.lgo_detect() is .Some(old) { empty.legacy_dir = old.clone() }
+        return empty
+    }
     let pick: u64 = 0u64
     for i in 0..regs.len() {
         if regs[i].is_active { pick = i; break }
@@ -403,6 +419,7 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { crypto.Crypto, 
         .Trash { action, id } => dui_exec_trash(mut s, action, id)
         .CreateVault => dui_exec_create(mut s)
         .RecoverVault => dui_exec_recover(mut s)
+        .ImportLegacy => dui_exec_legacy(mut s)
         .OpenVault => dui_open_created(mut s)
         .LoadConflicts { id_hex } => dui_exec_load_conflicts(mut s, id_hex)
         .ResolveConflict => dui_exec_resolve_conflict(mut s)
@@ -532,15 +549,15 @@ priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { crypto.Cry
     let out: Vec<DuiConflict> = []
     for fi in 0..set.conflicts.len() {
         let c = set.conflicts[fi]
-        let (tpl_sec, tpl_otp) = if c.is_notes {
-            (tpl_unknown, false)
+        let (tpl_sec, tpl_otp, tpl_label) = if c.is_notes {
+            (tpl_unknown, false, "Notes")
         } else {
-            let (_, sec, otp, _) = if use_disk {
+            let (_, sec, otp, label) = if use_disk {
                 dui_template_field_meta(disk_tpls, eff_idx, c.field)
             } else {
                 dui_template_field_meta(s.templates, eff_idx, c.field)
             }
-            (sec, otp)
+            (sec, otp, label)
         }
         let blocked = !c.is_notes && (tpl_otp || c.field == "passkey_key" || c.raw_name == "passkey_key")
         for ci in 0..c.values.len() {
@@ -570,10 +587,23 @@ priv fn dui_exec_load_conflicts(mut s: AppState, id_hex: str) needs { crypto.Cry
         }
         out.push(DuiConflict {
             field: c.field.clone(), raw_name: c.raw_name.clone(), is_notes: c.is_notes,
+            label: if tpl_label.len() > 0 { tpl_label } else { dui_field_title(c.field) },
             is_secret, can_reveal, choices: move choices,
         })
     }
     s.conflicts = move out
+}
+
+/// "password_changed" reads as "Password changed".
+priv fn dui_field_title(name: str) -> str {
+    let spaced = name.replace("_", " ")
+    if spaced.len() == 0 { return spaced }
+    let first = spaced.byte(0)
+    if first < 'a' || first > 'z' { return spaced }
+    let out = ""
+    out.push_byte(first - 32u8)
+    out.push(dui_slice_str(spaced, 1, spaced.len()))
+    out
 }
 
 priv fn dui_exec_resolve_conflict(mut s: AppState) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {

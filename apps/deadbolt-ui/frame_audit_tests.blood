@@ -203,6 +203,13 @@ priv fn duit_audit_frame(w: ui.Scene<Msg>, sh: ui.Window, tag: str)
 
 priv fn duit_screen(name: str) -> AppState {
     if name == "welcome" { return dui_empty_state() }
+    if name == "welcome_legacy" || name == "legacy" || name == "legacy_error" {
+        let found = dui_empty_state()
+        found.legacy_dir = "/Users/sam/.local/share/deadbolt"
+        if name != "welcome_legacy" { dui_on(mut found, Msg.OpenModal { modal: .Legacy }) }
+        if name == "legacy_error" { found.modal_error = "That passphrase didn’t unlock your old vault." }
+        return found
+    }
     let app = dui_demo_state()
     if name == "locked" { return app }
     if name == "locked_enabled" {
@@ -541,6 +548,13 @@ priv fn duit_shot_name(name: str, light: bool) -> str {
     if name == "modal_add_device" { return "add-device-demo-dark" }
     if name == "welcome_join" { return "join-dark" }
     if name == "welcome" { return "welcome-dark" }
+    if name == "welcome_legacy" { return "welcome-legacy-dark" }
+    if name == "legacy" { return "legacy-dark" }
+    if name == "revoke" { return "revoke-dark" }
+    if name == "import_preview" { return "import-dark" }
+    if name == "card" { return "card-dark" }
+    if name == "secure_note" { return "note-dark" }
+    if name == "touch" { return "touch-id-dark" }
     if name == "revealed" { return "item-dark" }
     if name == "conflict" { return "conflict-dark" }
     if name == "generator" { return "generator-dark" }
@@ -638,7 +652,8 @@ test "duit_retina_coretext_screens_and_viewports" {
                     "recovery", "recovery_copied", "export", "export_csv", "backup_preview", "extra_fields",
                     "health_exposed", "touch", "touch_settings", "touch_locked", "listen", "listening",
                     "touch_ready", "settings_ready", "join_error", "joining", "conflict", "generator",
-                    "online_send", "upload_done", "send_error", "trash_empty", "trash_erase", "trash_all"] {
+                    "online_send", "upload_done", "send_error", "trash_empty", "trash_erase", "trash_all",
+                    "welcome_legacy", "legacy", "legacy_error"] {
                     findings += duit_retina(mut sh, width, height, name, dir)
                 }
             }

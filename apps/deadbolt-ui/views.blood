@@ -42,6 +42,10 @@ priv fn dui_welcome_action(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, key:
 priv fn dui_welcome(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_lbl(p, mut v, "wordmark", "Deadbolt", .Fill, 46.0, 40.0, DUI_WELCOME, .Title)
     v.spacer("title_gap", .Fill, .Fixed(28.0))
+    if s.legacy_dir.len() > 0 {
+        dui_welcome_action(p, s, mut v, "legacy", "Bring over your Deadbolt vault", .Rotate, .Legacy)
+        v.spacer("legacy_gap", .Fill, .Fixed(8.0))
+    }
     dui_welcome_action(p, s, mut v, "create", "Create a vault", .Plus, .CreateVault)
     v.spacer("row_gap", .Fill, .Fixed(8.0))
     dui_welcome_action(p, s, mut v, "join", "Join from another device", .Devices, .JoinDevice)

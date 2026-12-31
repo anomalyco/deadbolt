@@ -151,7 +151,7 @@ priv fn dui_code_words(code: str) -> str { code.replace("-", " ") }
 priv fn dui_set_pair_code(mut s: AppState, code: str) {
     s.pair_code_display = code.clone()
     s.pair_words = dui_code_words(code)
-    s.pair_cli = if code.len() == 0 { "" } else { "Terminal: deadbolt pair join --code $code" }
+    s.pair_cli = if code.len() == 0 { "" } else { "deadbolt pair join --code $code" }
 }
 
 /// Enrolling a device hands it the vault's secret key and rotates the epoch,
@@ -188,7 +188,7 @@ priv fn dui_listen(mut s: AppState) {
     }
     if s.session is .None { return }
     if !dui_credentials_ready(s) {
-        s.modal_error = "Enter your passphrase and 64-character secret key."
+        s.modal_error = if s.sk_saved { "Enter your passphrase." } else { "Enter your passphrase and 64-character secret key." }
         return
     }
     s.form.invitation = ""
@@ -229,9 +229,11 @@ priv fn dui_copy_pairing(mut s: AppState) {
 }
 
 priv fn dui_pair_unlock_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    dui_dialog_title(p, mut v, "Add device", "Confirm your passphrase and secret key to create a one-time code.")
+    let hint = if s.sk_saved { "Confirm your passphrase to create a one-time code." }
+        else { "Confirm your passphrase and secret key to create a one-time code." }
+    dui_dialog_title(p, mut v, "Add device", hint)
     dui_form_input(p, s, mut v, .Password, "Passphrase", "Vault passphrase")
-    dui_form_input(p, s, mut v, .Key, "Secret key", "64-character secret key")
+    if !s.sk_saved { dui_form_input(p, s, mut v, .Key, "Secret key", "64-character secret key") }
     let ready = dui_credentials_ready(s)
     if ready { v.key(.Enter, ui.Mods {}, .Listen) }
     dui_form_footer(p, s, mut v, "Create code", ready, .Listen)
@@ -245,7 +247,7 @@ priv fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Add device", "On your other device, choose Join and enter this code.")
     let ready = s.pair_code_display.len() > 0
     let box = v.open_col("code", ui.Box {
-        w: .Fill, h: .Fixed(96.0), gap: 6.0, align: .Center,
+        w: .Fill, h: .Hug, gap: 6.0, align: .Center,
         style: v.style(ui.Style { bg: .Some(p.card), pad: ui.Insets.all(16.0), radius: 10.0 }),
     })
     dui_caption(p, mut v, "caption", "Pairing code")
@@ -258,7 +260,7 @@ priv fn dui_pair_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         dui_lbl(p, mut v, "status", "Waiting for your other device · single use, expires in 5 minutes", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
     } else { dui_lbl(p, mut v, "status", s.status_toast, .Fill, 18.0, 12.0, DUI_BODY, .Quiet) }
     if ready && !s.form.hidden {
-        dui_lbl(p, mut v, "cli", s.pair_cli, .Fill, 18.0, 11.5, DUI_MONO, .Faint)
+        dui_lbl(p, mut v, "cli", s.pair_cli, .Fill, 18.0, 11.0, DUI_MONO, .Faint)
     }
     dui_dialog_error(p, s, mut v)
     let footer = v.open_row("footer", ui.Box { w: .Fill, h: .Fixed(30.0), gap: 8.0, align: .Center })

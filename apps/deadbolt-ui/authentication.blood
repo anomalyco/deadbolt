@@ -24,14 +24,15 @@ priv fn dui_touch_status(mut s: AppState) -> bool needs { std.sys.Env, std.sys.F
 priv fn dui_touch_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, "Enable Touch ID", "Verify your vault credentials to enable Touch ID on this Mac.")
     dui_form_input(p, s, mut v, .Password, "Passphrase", "Vault passphrase")
-    dui_form_input(p, s, mut v, .Key, "Secret key", "64-character secret key")
+    if !s.sk_saved { dui_form_input(p, s, mut v, .Key, "Secret key", "64-character secret key") }
     let ready = dui_credentials_ready(s)
     if ready { v.key(.Enter, ui.Mods {}, .EnableTouchID) }
     dui_form_footer(p, s, mut v, "Enable Touch ID", ready, .EnableTouchID)
 }
 
+/// A remembered secret key stands in for the typed one; the worker reads it from the vault folder.
 priv fn dui_credentials_ready(s: AppState) -> bool {
-    s.form.password.field.value.len() > 0 && s.form.key.field.value.len() == 64
+    s.form.password.field.value.len() > 0 && (s.form.key.field.value.len() == 64 || (s.sk_saved && s.form.key.field.value.len() == 0))
 }
 
 priv fn dui_request_touch(mut s: AppState) {

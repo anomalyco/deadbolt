@@ -82,6 +82,11 @@ pub fn lgo_import_vault_kdf(v: db_legacy.LgVault, new_dir: str, password: [u8], 
     LgoImported { name: v.name.clone(), dir: new_dir.clone(), items: n, init }
 }
 
+/// Wipes every old vault `lgo_open` returned.
+pub fn lgo_wipe_all(mut vaults: Vec<db_legacy.LgVault>) {
+    for k in 0u64..vaults.len() { db_legacy.lg_wipe_vault(mut vaults[k]) }
+}
+
 priv fn lgo_read_line_prompt(env: str, prompt: str) -> Vec<u8> needs { std.sys.Env, std.sys.Stdio } fails { CliError } {
     if std.sys.Env.var(env) is .Some(v) { return hx_str_to_vec(v) }
     std.sys.Stdio.eprintln(prompt)

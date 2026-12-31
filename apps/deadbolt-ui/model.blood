@@ -11,7 +11,7 @@ priv const DUI_MAX_ACTIVITY: u64 = 100u64
 priv enum Section { Items, Devices, Activity, Health, Trash, Settings }
 
 @derive(Copy, Eq, Show)
-priv enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, RecoverVault, Recovery, ResolveConflict, Export, TouchID }
+priv enum Modal { None, AddDevice, NewItem, EditItem, Approval, Import, Send, CreateVault, JoinDevice, RecoverVault, Recovery, ResolveConflict, Export, TouchID, Legacy }
 
 @derive(Copy, Eq, Show)
 priv enum DuiVaultMode { Demo, Ready, Failed }
@@ -64,6 +64,7 @@ priv enum PendingOp {
     Trash { action: DuiTrashAction, id: str },
     CreateVault,
     RecoverVault,
+    ImportLegacy,
     OpenVault,
     LoadConflicts { id_hex: str },
     ResolveConflict,
@@ -110,6 +111,7 @@ priv struct DuiConflictChoice {
 
 priv struct DuiConflict {
     field: str,
+    label: str = "",
     raw_name: str,
     is_notes: bool = false,
     is_secret: bool,
@@ -124,6 +126,7 @@ priv enum Msg {
     CreateVault,
     JoinDevice,
     RecoverVault,
+    ImportLegacy,
     PickConflict { field_idx: u64, choice_idx: u64 },
     ToggleConflictReveal { field_idx: u64 },
     ResolveConflict,
@@ -268,6 +271,8 @@ priv struct AppState {
     pw_mask: ui.TextField = ui.TextField {},
     sk_mask: ui.TextField = ui.TextField {},
     sk_saved: bool = false,
+    legacy_dir: str = "",
+    legacy_queue: Vec<DuiLegacyVault> = [],
     unlock_error: str,
     section: Section,
     search_field: ui.TextField,

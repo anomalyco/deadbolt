@@ -1,0 +1,362 @@
+/// Real end-to-end tour of the desktop app that saves a screenshot of each screen. Opt-in: runs
+/// only when DEADBOLT_UI_TOUR_DIR (an empty scratch folder), DEADBOLT_UI_TOUR_CLI (a built
+/// `deadbolt` CLI that plays the second device over the dev relay) and DEADBOLT_UI_TOUR_LEGACY
+/// (a copy of an old Rust Deadbolt data folder) are set, with DEADBOLT_UI_TOUR_LEGACY_PASS its
+/// passphrase. HOME points into the scratch folder, so no real vault is touched. CI never sets it.
+namespace deadbolt_ui
+
+priv fn duit_tour_shot(mut sh: ui.Window, mut app: AppState, dir: str, name: str) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock } {
+    let w = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    w.prefer(.Instant)
+    sh.core.theme = dui_theme(app.is_light)
+    let wall = std.time.wall_ns()
+    let _ = dui_update_totp(mut app, if wall > 0 { wall.to_u64() } else { 0u64 })
+    for _ in 0..3u64 {
+        w.invalidate()
+        dui_prepare_frame(mut w, mut app)
+        let k = w.step_host(app, mut sh)
+        let _ = dui_after_layout(mut w, mut app)
+        let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), k, false)
+    }
+    assert sh.screenshot("$dir/$name.png")
+    std.sys.Stdio.eprintln("tour: $name")
+}
+
+priv fn duit_tour_sh(script: str) -> (bool, str) needs { std.sys.Process } {
+    let c = std.sys.command("/bin/sh")
+    c.args.push("-c")
+    c.args.push(script.clone())
+    c.stdout = .Capture
+    c.stderr = .Capture
+    c.timeout_ns = 240_000_000_000u64
+    match try std.sys.Process.run_status(c) {
+        .Ok(out) => (out.status == (.Code { code: 0 }), "${out.stdout}${out.stderr}"),
+        .Err(_) => (false, "could not start /bin/sh"),
+    }
+}
+
+/// Runs the second device's CLI with its own HOME, vault and registry under `peer`.
+priv fn duit_tour_peer(cli: str, peer: str, key: str, args: str) -> str needs { std.sys.Process, std.sys.Stdio } {
+    let env = "cd '$peer' && HOME='$peer' DEADBOLT_KDF=fast DEADBOLT_RELAY=dev DEADBOLT_VAULT=vault DEADBOLT_REGISTRY='$peer/vaults.dbv' DEADBOLT_PASSWORD='peer passphrase'"
+    if key.len() > 0 { env.push(" DEADBOLT_SECRET_KEY=$key") }
+    let (ok, out) = duit_tour_sh("$env '$cli' $args")
+    if !ok { std.sys.Stdio.eprintln("tour: peer $args failed:\n$out") }
+    assert ok
+    out
+}
+
+/// Starts `deadbolt listen` on the peer and waits until it is up; returns its pid.
+priv fn duit_tour_listen(cli: str, peer: str, key: str) -> str needs { std.sys.Process, std.sys.Clock } {
+    let env = "HOME='$peer' DEADBOLT_KDF=fast DEADBOLT_RELAY=dev DEADBOLT_VAULT=vault DEADBOLT_REGISTRY='$peer/vaults.dbv' DEADBOLT_PASSWORD='peer passphrase' DEADBOLT_SECRET_KEY=$key"
+    let (ok, out) = duit_tour_sh("cd '$peer' && { $env nohup '$cli' listen > listen.log 2>&1 < /dev/null & echo $$!; }")
+    assert ok
+    for _ in 0..200u64 {
+        let (_, log) = duit_tour_sh("cat '$peer/listen.log'")
+        if log.contains("listening as") { return out.trim().clone() }
+        std.sys.Clock.sleep(std.time.millis(300))
+    }
+    assert false
+    ""
+}
+
+priv fn duit_tour_stop(pid: str) needs { std.sys.Process } {
+    let _ = duit_tour_sh("kill $pid 2>/dev/null; sleep 0.3; kill -9 $pid 2>/dev/null; true")
+}
+
+priv fn duit_tour_line(text: str, key: str) -> str {
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("$key: ") { return dui_slice_str(l, key.len() + 2, l.len()) }
+    }
+    ""
+}
+
+priv fn duit_tour_find_id(app: AppState, id: str) -> u64 {
+    for i in 0..app.items.len() { if app.items[i].id == id { return i } }
+    app.items.len()
+}
+
+priv fn duit_tour_find(app: AppState, title: str) -> u64 {
+    for i in 0..app.items.len() { if app.items[i].title == title { return i } }
+    app.items.len()
+}
+
+/// Add device: the desktop hosts a four-word code; the peer CLI joins with it while the
+/// host job runs. Returns the peer's secret key.
+priv fn duit_tour_pair(mut app: AppState, mut sh: ui.Window, shots: str, cli: str, peer: str) -> str
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
+        std.sys.TlsRoots, std.sys.Dns, std.sys.Process, std.tasks.Tasks, DuiPairBridge, ui.WindowHost } {
+    let .Some(req) = dui_take_work(mut app) else { assert false; return "" }
+    let input = std.sync.Channel.new<DuiWork>(1)
+    let output = std.sync.Channel.new<DuiReply>(1)
+    let key = ""
+    scope {
+        let worker = fork { dui_worker(input, output) }
+        assert input.send(move req) is .Ok(_)
+        input.close()
+        for _ in 0..600u64 {
+            if dui_poll_invitation(mut app) { break }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        assert app.form.invitation.len() > 0
+        duit_tour_shot(mut sh, mut app, shots, "21-add-device-code")
+        let out = duit_tour_peer(cli, peer, "", "pair join --code '${app.form.invitation}'")
+        key = duit_tour_line(out, "secret_key")
+        let _ = std.tasks.Task.join(move worker)
+    }
+    input.release()
+    let reply = output.try_recv()
+    output.release()
+    let .Ok(done) = move reply else { assert false; return "" }
+    std.sys.Stdio.eprintln("tour: pair reply '${done.message}' error '${done.error}'")
+    dui_apply_reply(mut app, move done)
+    key
+}
+
+priv fn duit_tour_new_typed(mut w: ui.Scene<Msg>, mut app: AppState, idx: u64)
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let label = app.templates[idx].name.clone()
+    duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
+    duit_dispatch(mut w, mut app, .ChooseType { idx })
+    duit_dispatch(mut w, mut app, .NewTitleChanged { change: duit_commit_change("Sample ${std.text.ascii_lower_str(label)}") })
+    for j in 0..app.draft.typed.len() {
+        let value = duit_template_value(app.draft.typed[j].spec.name)
+        duit_dispatch(mut w, mut app, .TypedChanged { idx: j, change: duit_commit_change(value) })
+    }
+    duit_dispatch(mut w, mut app, .SaveNewItem)
+    assert app.modal == .None && app.modal_error == ""
+}
+
+priv fn duit_tour_sync(mut app: AppState) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net,
+    std.sys.Random, std.sys.Stdio, std.sys.Clock, std.sys.TlsRoots, std.sys.Dns, std.sys.Process,
+    std.tasks.Tasks, DuiPairBridge } {
+    dui_on(mut app, Msg.SyncNow)
+    assert app.live == .Sync
+    duit_live_round(mut app)
+    assert !app.locked
+    std.sys.Stdio.eprintln("tour: sync '${app.sync.label}' error '${app.sync.error}'")
+}
+
+test "duit_tour_real_vault_screens" {
+    provide {
+        crypto.awslc.Sys, crypto.awslc.Live,
+        std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live,
+        std.sys.Net.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.SystemProcess,
+        std.tasks.PoolTasks, DuiPairMemory, ui.WindowHost,
+    } {
+        assert duit_tour_line("secret_key: ab\n", "secret_key") == "ab"
+        let .Some(dir) = std.sys.Env.var("DEADBOLT_UI_TOUR_DIR") else { return }
+        let cli = std.sys.Env.var("DEADBOLT_UI_TOUR_CLI") ?? ""
+        let old = std.sys.Env.var("DEADBOLT_UI_TOUR_LEGACY") ?? ""
+        let old_pass = std.sys.Env.var("DEADBOLT_UI_TOUR_LEGACY_PASS") ?? ""
+        assert cli.len() > 0 && old.len() > 0 && old_pass.len() > 0
+        let shots = "$dir/shots"
+        let peer = "$dir/peer"
+        let home = "$dir/home"
+        let (made, _) = duit_tour_sh("mkdir -p '$shots' '$peer' '$home'")
+        assert made
+        let sh = ui.Window.open(1080.0, 720.0, "Deadbolt", dui_theme(false), .Headless { scale: .Retina2x })
+        if !sh.is_open() { std.sys.Stdio.eprintln("tour: GPU unavailable"); return }
+        defer sh.close()
+        assert dui_register_fonts(mut sh, "./apps/deadbolt-ui/fonts")
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            std.sys.Env.TestControl.set("DEADBOLT_LEGACY_HOME", old)
+            DuiPairBridge.configure(deadbolt.vr_default_path()?, .Some(""), .None)
+            let w = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+            w.prefer(.Instant)
+
+            // First run: an old Deadbolt folder is found.
+            let app = dui_startup_state(.None, false)
+            defer dui_lock_state(mut app)
+            assert app.locked && app.vaults.is_empty() && app.legacy_dir == old
+            duit_tour_shot(mut sh, mut app, shots, "01-welcome")
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .CreateVault })
+            duit_fill(mut app, .Password, "correct horse battery")
+            duit_fill(mut app, .Confirm, "correct horse battery")
+            duit_tour_shot(mut sh, mut app, shots, "02-create-vault")
+            duit_dispatch(mut w, mut app, .CloseModal)
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .JoinDevice })
+            duit_tour_shot(mut sh, mut app, shots, "03-join")
+            duit_dispatch(mut w, mut app, .CloseModal)
+
+            // Bring over the old vaults: wrong passphrase first, then the right one.
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .Legacy })
+            assert app.modal == .Legacy
+            duit_fill(mut app, .Password, "not the passphrase")
+            duit_dispatch(mut w, mut app, .ImportLegacy)
+            assert app.modal == .Legacy && app.modal_error.len() > 0
+            duit_tour_shot(mut sh, mut app, shots, "04-legacy-error")
+            duit_dispatch(mut w, mut app, .CloseModal)
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .Legacy })
+            duit_fill(mut app, .Password, old_pass)
+            duit_tour_shot(mut sh, mut app, shots, "05-legacy")
+            duit_dispatch(mut w, mut app, .ImportLegacy)
+            std.sys.Stdio.eprintln("tour: legacy error '${app.modal_error}' queue ${app.legacy_queue.len()}")
+            assert app.modal == .Recovery && app.form.words.len() == 24
+            duit_tour_shot(mut sh, mut app, shots, "06-recovery")
+            let queued = app.legacy_queue.len()
+            duit_dispatch(mut w, mut app, .SavedRecovery)
+            duit_dispatch(mut w, mut app, .OpenVault)
+            if queued > 0 {
+                assert app.modal == .Recovery
+                duit_tour_shot(mut sh, mut app, shots, "07-recovery-next")
+                duit_dispatch(mut w, mut app, .SavedRecovery)
+                duit_dispatch(mut w, mut app, .OpenVault)
+                for _ in 1..queued {
+                    duit_dispatch(mut w, mut app, .SavedRecovery)
+                    duit_dispatch(mut w, mut app, .OpenVault)
+                }
+            }
+            assert app.modal == .None && app.vaults.len() == queued + 1
+            std.sys.Stdio.eprintln("tour: ${app.vaults.len()} vaults, locked ${app.locked}, sk_saved ${app.sk_saved}")
+            if app.locked {
+                duit_tour_shot(mut sh, mut app, shots, "08-locked-passphrase-only")
+                duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change(old_pass) })
+                duit_dispatch(mut w, mut app, .Unlock)
+            }
+            assert !app.locked && app.session is .Some(_)
+            let imported = app.items.len()
+            std.sys.Stdio.eprintln("tour: unlocked with $imported imported items")
+            duit_tour_shot(mut sh, mut app, shots, "09-items-imported")
+            duit_dispatch(mut w, mut app, .ToggleVaultMenu)
+            duit_tour_shot(mut sh, mut app, shots, "10-vault-menu")
+            duit_dispatch(mut w, mut app, .ToggleVaultMenu)
+
+            // Every item type, then a login with a generated password and a TOTP secret.
+            for i in 1..app.templates.len() {
+                if app.templates[i].is_builtin { duit_tour_new_typed(mut w, mut app, i) }
+            }
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .NewItem })
+            duit_dispatch(mut w, mut app, .NewTitleChanged { change: duit_commit_change("GitHub") })
+            duit_dispatch(mut w, mut app, .NewUserChanged { change: duit_commit_change("sam@example.com") })
+            duit_dispatch(mut w, mut app, .GeneratePassword { phrase: false })
+            duit_dispatch(mut w, mut app, .NewUrlChanged { change: duit_commit_change("https://github.com") })
+            duit_dispatch(mut w, mut app, .NewOtpChanged { change: duit_commit_change("otpauth://totp/GitHub:sam?secret=JBSWY3DPEHPK3PXP&issuer=GitHub") })
+            duit_tour_shot(mut sh, mut app, shots, "11-new-login-generator")
+            duit_dispatch(mut w, mut app, .SaveNewItem)
+            assert app.modal == .None
+            let .Some(gh) = app.detail else { assert false; return }
+            let gh_id = gh.id.clone()
+            std.sys.Stdio.eprintln("tour: ${app.items.len()} items after adding")
+            duit_tour_shot(mut sh, mut app, shots, "12-item-totp")
+            duit_dispatch(mut w, mut app, .SearchChanged { change: duit_commit_change("git") })
+            duit_tour_shot(mut sh, mut app, shots, "13-search")
+            app.search_field = ui.TextField {}
+            dui_filter(mut app)
+            let card = duit_tour_find(app, "Sample credit card")
+            if card < app.items.len() {
+                duit_dispatch(mut w, mut app, .SelectItem { idx: card })
+                duit_tour_shot(mut sh, mut app, shots, "14-card")
+            }
+            duit_dispatch(mut w, mut app, .SelectItem { idx: duit_tour_find_id(app, gh_id) })
+            duit_dispatch(mut w, mut app, .OpenEditItem)
+            duit_dispatch(mut w, mut app, .NewUserChanged { change: duit_replace_change(15, "sam") })
+            duit_tour_shot(mut sh, mut app, shots, "15-edit")
+            duit_dispatch(mut w, mut app, .SaveEditItem)
+            assert app.modal == .None && app.modal_error == ""
+
+            // Import a 1Password CSV.
+            let csv = "$dir/1password.csv"
+            std.sys.Fs.write(csv, b"Title,Website,Username,Password,NotesPlain\nFastmail,https://fastmail.com,sam@fastmail.com,pw-fastmail-1,imported\nLinear,https://linear.app,sam,pw-linear-2,\n")?
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Settings })
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .Import })
+            duit_dispatch(mut w, mut app, .ImportPathChanged { change: duit_commit_change(csv) })
+            duit_dispatch(mut w, mut app, .PreviewImport)
+            std.sys.Stdio.eprintln("tour: import preview '${app.incoming.preview}'")
+            duit_tour_shot(mut sh, mut app, shots, "16-import-1password")
+            duit_dispatch(mut w, mut app, .ConfirmImport)
+            assert app.modal == .None && duit_tour_find(app, "Fastmail") < app.items.len()
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Settings })
+            duit_tour_shot(mut sh, mut app, shots, "17-settings")
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Health })
+            duit_tour_shot(mut sh, mut app, shots, "18-health")
+
+            // Devices: add the peer CLI with a four-word code.
+            app.settings.relay_url = "dev"
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
+            duit_tour_shot(mut sh, mut app, shots, "19-devices-one")
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
+            duit_fill(mut app, .Password, old_pass)
+            duit_tour_shot(mut sh, mut app, shots, "20-add-device-confirm")
+            duit_dispatch(mut w, mut app, .Listen)
+            assert app.live == .Listen
+            let peer_key = duit_tour_pair(mut app, mut sh, shots, cli, peer)
+            assert peer_key.len() == 64 && !app.locked
+            std.sys.Stdio.eprintln("tour: paired, ${app.devices.len()} devices")
+            duit_tour_shot(mut sh, mut app, shots, "22-devices-two")
+
+            // Sync both ways.
+            let _ = duit_tour_peer(cli, peer, peer_key, "add --title 'From the CLI' --username cli --password pw-cli")
+            let pid = duit_tour_listen(cli, peer, peer_key)
+            duit_tour_sync(mut app)
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Items })
+            app.search_field = ui.TextField {}
+            dui_filter(mut app)
+            std.sys.Stdio.eprintln("tour: search now '${app.search_field.value}' with ${app.items.len()} rows")
+            assert duit_tour_find(app, "From the CLI") < app.items.len()
+            duit_dispatch(mut w, mut app, .SelectItem { idx: duit_tour_find(app, "From the CLI") })
+            duit_tour_shot(mut sh, mut app, shots, "23-synced")
+            duit_tour_stop(pid)
+            let peer_list = duit_tour_peer(cli, peer, peer_key, "list")
+            assert peer_list.contains("GitHub")
+
+            // Conflict: both devices change GitHub's password while apart.
+            duit_dispatch(mut w, mut app, .SelectItem { idx: duit_tour_find_id(app, gh_id) })
+            duit_dispatch(mut w, mut app, .OpenEditItem)
+            duit_dispatch(mut w, mut app, .NewPassChanged { change: duit_replace_change(app.new_pass.value.len(), "desktop-offline-pw") })
+            duit_dispatch(mut w, mut app, .SaveEditItem)
+            let _ = duit_tour_peer(cli, peer, peer_key, "edit $gh_id --password cli-online-pw")
+            let pid2 = duit_tour_listen(cli, peer, peer_key)
+            duit_tour_sync(mut app)
+            duit_dispatch(mut w, mut app, .SelectItem { idx: duit_tour_find_id(app, gh_id) })
+            assert app.detail is .Some(d) && d.has_conflict
+            duit_tour_shot(mut sh, mut app, shots, "24-item-conflict")
+            duit_dispatch(mut w, mut app, .OpenModal { modal: .ResolveConflict })
+            assert app.modal == .ResolveConflict && app.conflicts.len() > 0
+            duit_tour_shot(mut sh, mut app, shots, "25-resolve-conflict")
+            duit_dispatch(mut w, mut app, .ResolveConflict)
+            assert app.modal == .None && app.detail is .Some(fixed) && !fixed.has_conflict
+            duit_tour_sync(mut app)
+            duit_tour_stop(pid2)
+            let peer_gh = duit_tour_peer(cli, peer, peer_key, "get $gh_id")
+            assert !peer_gh.contains("CONFLICT")
+
+            // Revoke the peer.
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Devices })
+            let target = app.devices.len()
+            for i in 0..app.devices.len() {
+                if !app.devices[i].is_current && app.devices[i].active && app.devices[i].role != "Recovery Root" { target = i }
+            }
+            assert target < app.devices.len()
+            let peer_id = app.devices[target].id_hex.clone()
+            duit_dispatch(mut w, mut app, .RevokeDevice { idx: target })
+            duit_tour_shot(mut sh, mut app, shots, "26-revoke-confirm")
+            duit_dispatch(mut w, mut app, .ConfirmRevoke { idx: target })
+            std.sys.Stdio.eprintln("tour: revoke toast '${app.status_toast}' error '${app.modal_error}'")
+            for d in app.devices { if d.id_hex == peer_id { assert !d.active } }
+            duit_tour_shot(mut sh, mut app, shots, "27-devices-revoked")
+
+            // Trash, light mode, lock.
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Items })
+            duit_dispatch(mut w, mut app, .SelectItem { idx: duit_tour_find(app, "Linear") })
+            duit_dispatch(mut w, mut app, .AskDelete)
+            duit_dispatch(mut w, mut app, .DeleteSelectedItem)
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Trash })
+            duit_tour_shot(mut sh, mut app, shots, "28-trash")
+            duit_dispatch(mut w, mut app, .SelectSection { section: .Items })
+            duit_dispatch(mut w, mut app, .SetAppearance { light: true })
+            duit_dispatch(mut w, mut app, .SelectItem { idx: duit_tour_find_id(app, gh_id) })
+            duit_tour_shot(mut sh, mut app, shots, "29-items-light")
+            duit_dispatch(mut w, mut app, .SetAppearance { light: false })
+            duit_dispatch(mut w, mut app, .Lock)
+            assert app.locked
+            duit_tour_shot(mut sh, mut app, shots, "30-locked")
+            duit_dispatch(mut w, mut app, .PwChanged { change: duit_commit_change(old_pass) })
+            duit_dispatch(mut w, mut app, .Unlock)
+            assert !app.locked
+            std.sys.Stdio.eprintln("tour: done")
+        }
+    }
+}

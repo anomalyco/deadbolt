@@ -86,6 +86,7 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
     needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Clock,
         std.sys.TlsRoots, std.sys.Dns, std.sys.Process, DuiPairBridge }
     fails { deadbolt.CliError } {
+    let key = if req.key.len() == 0 && req.job is .Listen | .EnableTouch { dui_saved_sk(req.dir) } else { req.key.clone() }
     match req.job {
         .None => fail .Usage
         .Breaches => {
@@ -103,9 +104,9 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         }
         .Listen => {
             let .Some(sess) = req.session else { fail .Auth }
-            reply.message = dui_pair_host(sess, req.relay, req.password, req.key)?
+            reply.message = dui_pair_host(sess, req.relay, req.password, key)?
             // The host commits a new epoch. Resume with that epoch's keys.
-            reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, req.key)?)
+            reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, key)?)
         }
         .Join => {
             if std.os.target() is .Windows {
@@ -130,7 +131,7 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
             reply.session = .Some(deadbolt.la_touchid_unlock(req.dir, id, "Unlock Deadbolt")?)
         }
         .EnableTouch => {
-            reply.error = dui_enroll_touch(req.dir, req.password, req.key)
+            reply.error = dui_enroll_touch(req.dir, req.password, key)
             reply.message = "Touch ID enabled"
         }
         .DisableTouch => {

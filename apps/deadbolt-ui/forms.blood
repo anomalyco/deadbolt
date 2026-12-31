@@ -23,6 +23,7 @@ priv struct DuiForm {
     hidden: bool = false,
     saved: bool = false,
     recovered: bool = false,
+    legacy: bool = false,
     words: Vec<str> = [],
     secret_key: str = "",
     secret_key_hi: str = "",
@@ -58,7 +59,7 @@ priv fn dui_begin_form(mut s: AppState, modal: Modal) {
         }
     }
     if modal == .Export { s.form.focus = .Some(.Path) }
-    if modal == .TouchID { s.form.focus = .Some(.Password) }
+    if modal is .TouchID | .Legacy { s.form.focus = .Some(.Password) }
     if modal == .Send {
         s.send.offline_only = s.settings.relay_url.len() == 0
         if s.detail is .Some(d) { s.send.id = d.id.clone() }
@@ -94,7 +95,7 @@ priv fn dui_form_secret(mut secret: DuiSecret, change: ui.FieldChange) {
 }
 
 priv fn dui_form_changed(mut s: AppState, field: DuiInput, change: ui.FieldChange) {
-    if !(s.modal is .CreateVault | .JoinDevice | .RecoverVault | .Export | .TouchID | .Send | .Import | .AddDevice) { return }
+    if !(s.modal is .CreateVault | .JoinDevice | .RecoverVault | .Export | .TouchID | .Send | .Import | .AddDevice | .Legacy) { return }
     if s.modal == .Send && (s.send.offline_only || s.send.link.len() > 0) { return }
     if s.modal == .Import && !s.incoming.backup { return }
     if s.modal == .Export && s.form.csv && field != .Path { return }

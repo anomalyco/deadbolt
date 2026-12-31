@@ -242,12 +242,15 @@ priv fn dui_open_created(mut s: AppState) needs { crypto.Crypto, std.sys.Env, st
     let error = s.form.open_error.clone()
     let recovered = s.form.recovered
     let key = s.form.secret_key.clone()
+    let queue = move s.legacy_queue
+    s.legacy_queue = []
     dui_switch_new(mut s, name, dir)
     if dui_remember_sk(dir, key) { s.sk_saved = true }
     if created is .Some(sess) {
         dui_finish_unlock(mut s, dir, .Ok(move sess))
-        if !s.locked { dui_explain(mut s, if recovered { "Vault recovered" } else { "Vault created" }) }
+        if !s.locked { dui_explain(mut s, if recovered { "Vault recovered" } else if queue.len() > 0 || s.form.legacy { "Vault brought over" } else { "Vault created" }) }
     } else { s.unlock_error = move error }
+    dui_next_legacy(mut s, move queue)
 }
 
 priv fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
@@ -255,6 +258,7 @@ priv fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_dialog_title(p, mut v, if joined { "Save your secret key" } else { "Save your recovery key" },
         if s.is_demo { "Demo only. These sample words and key won’t unlock a real vault." }
         else if joined { "This device is paired and remembers this key. Keep a copy to add another device or recover." }
+        else if s.form.legacy { "For “${s.form.name.value}”, brought over from the old app. Keep these words in order and the secret key somewhere safe." }
         else { "Keep these words in order and the secret key somewhere safe." })
     if s.form.hidden {
         dui_btn(p, s, mut v, "reveal", "Show recovery key", .Fill, 34.0, .Secondary, .RevealRecovery)

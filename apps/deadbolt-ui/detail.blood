@@ -146,7 +146,9 @@ priv fn dui_code_row(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, f: FieldRo
     })
     dui_caption(p, mut v, "name", "One-time code")
     if f.code.raw.len() == 0 {
-        dui_lbl(p, mut v, "problem", "Check the authenticator key", .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
+        // Codes fill in on the first clock tick; only a computed failure is a problem.
+        let pending = s.detail is .Some(d) && d.code_second is .None
+        dui_lbl(p, mut v, "problem", if pending { "" } else { "Check the authenticator key" }, .Fill, 20.0, 13.0, DUI_BODY, .Quiet)
     } else {
         let value = v.open_row("value", ui.Box { w: .Fill, h: .Fixed(20.0), gap: 12.0, align: .Center })
         dui_lbl(p, mut v, "digits", f.code.display, .Hug, 20.0, 15.0, DUI_MONO, .Title)

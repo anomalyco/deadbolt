@@ -90,7 +90,7 @@ priv fn dui_conflict_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
                 }),
             })
             let hdr = v.open_row("hdr", ui.Box { w: .Fill, h: .Fixed(22.0), gap: 6.0, align: .Center })
-            dui_lbl(p, mut v, "field", c.field, .Fill, 18.0, 12.5, DUI_MEDIUM, .Title)
+            dui_lbl(p, mut v, "field", if c.label.len() > 0 { c.label } else { c.field }, .Fill, 18.0, 12.5, DUI_MEDIUM, .Title)
             if c.is_secret && c.can_reveal {
                 dui_icon_button(p, s, mut v, "rev", if c.revealed { "Hide" } else { "Reveal" },
                     if c.revealed { .Hide } else { .Reveal }, 22.0, .ToggleConflictReveal { field_idx: fi })
@@ -163,6 +163,7 @@ priv fn dui_draw_modal(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         .Recovery => dui_recovery_dialog(p, s, mut v)
         .ResolveConflict => dui_conflict_dialog(p, s, mut v)
         .TouchID => dui_touch_dialog(p, s, mut v)
+        .Legacy => dui_legacy_dialog(p, s, mut v)
         .Send => dui_send_dialog(p, s, mut v)
         .NewItem | .EditItem | .None => ()
     }
