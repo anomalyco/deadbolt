@@ -142,6 +142,12 @@ priv fn lgn_loop(
             if !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, s) { continue }
             if lgn_find(links.view_of(), peer_key) is .Some(_) || nps_find_srv(srvs.view_of(), peer_key) is .Some(_) { continue }
             if lgn_recent(same.view_of(), peer_key, now, LGN_SAME_SYNC_NS) || !lgn_less(h.pub_key, peer_key) { continue }
+            if nps_peer_status(u, ho, peer_key) != 0u8 {
+                // Already a member of this vault: no rendezvous needed, just sync now and then.
+                lgn_mark(mut same, peer_key, now)
+                if sync_with is .None { sync_with = .Some(peer_key) }
+                continue
+            }
             let who = nps_short(peer_key)
             std.sys.Stdio.eprintln("found $who (same old vault?), linking")
             nh_dial(mut h, peer_key, db_p2p.DP_PROTO_LEGACY)?
