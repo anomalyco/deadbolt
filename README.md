@@ -69,12 +69,9 @@ DEADBOLT_ITEM_PASSWORD="rotated-secret-2" ./.build/deadbolt edit "$ID" --passwor
 ./.build/deadbolt templates show bank
 ./.build/deadbolt templates delete bank
 
-# Pair a second device via QR URI or copyable short code (Noise_XXpsk0 + CPace + 6-digit SAS)
-./.build/deadbolt pair host --vault ./my-vault --udp-listen 127.0.0.1:0
-./.build/deadbolt pair join --vault ./device-b --uri "dbpair1:<...>" [--peer 127.0.0.1:<port>]
-./.build/deadbolt pair host --vault ./my-vault --code --udp-listen 127.0.0.1:0 [--yes]
-./.build/deadbolt pair join --vault ./device-b --code "TAG.w0-w1-w2-w3" --peer 127.0.0.1:<port> [--yes]
-
+# Pair a second device with a four-word code (SPAKE2 over a blood-p2p link through p2p.anoma.ly)
+./.build/deadbolt pair host --vault ./my-vault [--relay prod|dev|wss://HOST/ws] [--timeout-ms MS]
+./.build/deadbolt pair join --vault ./device-b --code "word word word word" [--relay ...]
 # Request a credential from a locked device (no password/secret key/KDF) and approve from an unlocked peer
 ./.build/deadbolt approve --vault ./my-vault --udp-listen 127.0.0.1:0 [--pick N | --deny REASON] [--timeout-ms MS]
 ./.build/deadbolt ask --vault ./device-b --approver 127.0.0.1:<port> [--approver-device HEX] [--query TEXT] [--item HEX] [--reason TEXT] [--timeout-ms MS]
@@ -93,16 +90,12 @@ export DEADBOLT_SECRET_KEY="<new-64-hex-char-secret-key>"
 # Truncate an uncommitted/torn WAL tail back to the committed signed LocalHead offset
 ./.build/deadbolt repair
 
-# Live sync (direct UDP, stateless WS/UDP relay, or opt-in self-hosted blind node)
-./.build/deadbolt relay --udp-listen 127.0.0.1:0 [--once N] [--timeout-ms MS]
-./.build/deadbolt relay --ws-listen 127.0.0.1:0 [--timeout-ms MS]
+# Live sync between your devices over blood-p2p: peers find each other on the relay by their device
+# Ed25519 key and upgrade to a direct UDP path when they can (DEADBOLT_RELAY=prod|dev|wss://HOST/ws)
+./.build/deadbolt listen --vault ./my-vault [--relay URL] [--relay-only] [--timeout-ms MS]
+./.build/deadbolt sync --vault ./device-b [--peer ED25519_HEX] [--relay URL] [--relay-only] [--timeout-ms MS]
 # Blind node: always-on ciphertext-only peer over blood-p2p (dials out to the relay, no open ports)
-./.build/deadbolt node --data ./blind-node [--relay wss://p2p.anoma.ly/ws] [--quota-mib 32] [--max-routes 256] [--max-total-mib 1024] [--closed] [--allow-route HEX] [--print-id]
-./.build/deadbolt listen --vault ./my-vault --udp-listen 127.0.0.1:0 [--peer-pk HEX] [--timeout-ms MS]
-./.build/deadbolt listen --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-listen 127.0.0.1:0] [--udp-relay IP:PORT] [--timeout-ms MS]
-./.build/deadbolt sync --vault ./my-vault --peer 127.0.0.1:<port> [--peer-pk HEX] [--timeout-ms MS]
-./.build/deadbolt sync --vault ./my-vault --relay ws://127.0.0.1:<port> [--udp-relay IP:PORT] [--relay-only] [--peer-pk HEX] [--timeout-ms MS]
-# NODE_ID_HEX is the node's p2p identity, printed by `deadbolt node` (or `--print-id`); it pins the node
+./.build/deadbolt node --data ./blind-node [--relay wss://p2p.anoma.ly/ws] [--quota-mib 32] [--max-routes 256] [--max-total-mib 1024] [--closed] [--allow-route HEX] [--print-id]# NODE_ID_HEX is the node's p2p identity, printed by `deadbolt node` (or `--print-id`); it pins the node
 ./.build/deadbolt sync --vault ./my-vault --node <NODE_ID_HEX> [--node-relay wss://p2p.anoma.ly/ws] [--timeout-ms MS]
 
 # Generate passwords/passphrases and RFC 6238 TOTP codes (no vault unlock required)

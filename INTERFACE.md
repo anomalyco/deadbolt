@@ -812,17 +812,16 @@ CLI binary (`entry: "deadbolt.main"`, `caps: [.Stdio, .Env, .Fs, .Random, .Clock
 - `nws_accept_ws(move fd: std.os.Fd, timeout_ms) -> NwsConn` (`needs { Clock, Net, Sleep }`; closes `fd` on error).
 - `nws_send_binary(mut c, payload: [u8])`, `nws_send_ping(mut c)`, `nws_send_throttle_close(mut c, retry_after_ms, reason)`, `nws_recv_poll(mut c) -> Option<db_mesh.WsFrame>`, `nws_close(move c)`.
 
-### 8.3 Stateless WS Relay & Dual-Path Sync (`net_relay_ws.blood`, prefix `nrw_`)
+### 8.3 blood-p2p Transport (`pkg/db_p2p` prefix `dp_`; `net_p2p.blood` `nh_`, `net_p2p_sync.blood` `nps_`, `pair_p2p.blood` `pp_`)
 
-- `nrw_run_ws_relay(addr_str, timeout_ms)` — zero disk storage, stateless WS signaling & single-destination `RelayFwd`, sends `THROTTLE` + Close `4029` under load.
-- `nrw_sync_via_relay(vault_dir, relay_addr, peer_pk_opt, udp_relay_opt, relay_only, timeout_ms)` — relay-first start, concurrent UDP `Disco` upgrade when `!relay_only`, mid-transfer failover to relay.
-- `nrw_listen_via_relay(vault_dir, relay_addr, udp_listen_opt, udp_relay_opt, timeout_ms)`.
+- Device transport identity is the bootstrap `device_ed_seed`; a peer is a member when its Ed25519 key is an active `DeviceRecord.ed_pk` in the current manifest. A key that was active in an epoch this device holds a handoff for may connect for `HANDOFF` only.
+- `db_p2p` is sans-IO and usable from any host (CLI, desktop, wasm): relay signaling codec (`dp_sig_*`), `Link` over `p2p_conn` (`dp_link_*`, host moves WebSocket text/binary and UDP bytes), `deadbolt-sync/1` engines (`dp_sc_*` client, `dp_ss_*` server) and `deadbolt-pair/1` engines (`dp_ph_*` host, `dp_pj_*` joiner).
+- `deadbolt-sync/1`: one stream frame per `db_sync.SyncMsg` (`dp_frame_*`, tag byte + message, error, or bye). The dialer sends `HELLO` (route_id proves `K_epoch`), drives 16-ary RBSR, then `FETCH` and signed `PUSH` (`sync_sign_write`). A route mismatch makes the client fetch the handoff manifest (`HANDOFF`), apply it with `dv_apply_handoff`, and redial. No Noise layer: `p2p_conn` already authenticates and encrypts the link to the pinned key.
+- `deadbolt-pair/1`: host publishes `pair_publish` under the code's lookup key; joiner `pair_lookup`s, dials the host key, runs `opencode-pair/1` SPAKE2 + enrollment (role `deadbolt`), sends `JOIN` (kem_pk, noise_pk), receives the onboarding bundle (`po_host_accept_joiner`), checks the host is an active Admin (`ja_join_bundle`), and answers `COMMIT`.
+- Relays: `wss://p2p.anoma.ly/ws` (default) and `wss://p2p.dev.anoma.ly/ws`; STUN on port 3478 of the relay host.
+### 8.4 Pairing Bundle (`pair_ops.blood`, prefix `po_`)
 
-### 8.4 Pairing CLI Workflows (`pair_ops.blood`, prefix `po_`)
-
-- `po_pair_host(vault_dir, listen_str, relay_hint, auto_yes, timeout_ms)`
-- `po_pair_join(vault_dir, uri, peer_str, auto_yes, timeout_ms)`
-- `po_parse_pair_host(args: Vec<str>, vault_in: str)`, `po_parse_pair_join(args: Vec<str>, vault_in: str)`.
+- `po_host_accept_joiner(sh, u, pw, sk, jr)` rotates to epoch e+1 adding `jr` and returns the encoded onboarding bundle; `po_join_apply_bundle(...)` verifies the chain from genesis and writes the joiner's bootstrap. Transport is §8.3.
 
 ### 8.5 Device Management & Handoff Persistence (`device_ops.blood`, prefix `dv_`)
 
@@ -861,10 +860,3 @@ All four Wave 4b CLI stub files keep `DBBT` v1 untouched and add zero new `Unwir
 - `ao_ask(vault_dir, approver_addr, approver_dev_hex_opt, query, item_id_hex_opt, reason, timeout_ms)` — **strictly locked** (`Clock, Fs, Net, Random, Sleep, Stdio, Time`; **no** `std.sys.Env` / zero master password / zero KDF). Prints `ask_pk: <64-hex>` when creating `ask.key` (also via `--print-ask-pk`). Spoof-tolerant receive loop drops malformed/forged `0x62`/`0x63` packets and continues until deadline.
 - `ao_approve(vault_dir, listen_str, pick_opt, deny_reason_opt, allow_ask_pk_opt, timeout_ms)` — unlocked (`Clock, Env, Fs, Net, Random, Sleep, Stdio, Time`). Requires `req.requester_device_id` is an active non-root member in `u.manifest`, enforces `ask-seen.dbv` replay cache and `ask-pins.dbv` TOFU pinning (32-hex 128-bit fingerprint; non-interactive `--pick N` requires an existing pin or matching `--allow-ask-pk <64-hex>`; mismatched pin fails `.Auth`), re-checks expiry after stdin, and replies with ACKed chunked `CredGrant` or HPKE-sealed `CredDeny`.
 
-### 9.4 Copyable Short-Code Pairing (`pair_code.blood`, prefix `pc_`)
-
-- Constants: `PC_ROOM_TAG_LEN = 4u64`, `PC_ROOM_ID_DOMAIN = "deadbolt.v1.pair-code-room"`, `PC_PROLOGUE = "deadbolt.v1.pair-code"` (distinct from QR `PAIR_PROLOGUE`).
-- Uses a built-in 256-word list (1 byte per word from `entropy: [u8; 5]`, 40 bits) formatted as `<TAG>.<w0>-<w1>-<w2>-<w3>-<w4>` where `<TAG>` is 4 uppercase RFC 4648 base32 chars (`A-Z2-7`).
-- Handshake security note: `pc_host_code` / `pc_join_code` run `Noise_XXpsk0` on scratch `NoiseHandshake` states (dropping invalid `m0`/`m1`/`m2` without aborting; host per-`m0` `m2` wait capped at `2000 ms`) with public `psk = [0u8; 32]`, prologue `PC_PROLOGUE || room_id`, `errdefer noise_wipe_handshake` on split error, and authenticate `pair.handshake_hash` with strictly single-attempt CPace using 128-bit `sid = blake3_hash(room_id || handshake_hash)[0..16]`. Joiner retransmits `m2` until CPace reply arrives, retransmits `pc_msg_join` until the first bundle chunk arrives, verifies `pair.remote_static` matches an active Admin in the latest manifest before writing to disk, and supports `DEADBOLT_PAIR_CODE` when `--code` is omitted.
-- `pc_format_code(room_tag: str, entropy: [u8; 5]) -> str fails { CliError }`, `pc_parse_code(code: str) -> (str, str) fails { CliError }`.
-- `pc_host_code(vault_dir, listen_str, auto_yes, timeout_ms)` and `pc_join_code(vault_dir, code, peer_str, auto_yes, timeout_ms)` (`Clock, Env, Fs, Net, Random, Sleep, Stdio`).
