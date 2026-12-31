@@ -7,6 +7,9 @@ priv struct McPackageArgs {
     icon: str
     bin: str
     out: str
+    version: str
+    channel: str
+    cli: str
 }
 
 priv fn mc_valid_icon_name(icon: str) -> bool {
@@ -17,6 +20,9 @@ priv fn mc_valid_icon_name(icon: str) -> bool {
 
 priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackageArgs fails { ToolError } {
     let icon = env_icon.clone()
+    let version = "0.1.0"
+    let channel = ""
+    let cli = ""
     let pos: Vec<str> = []
     let i: u64 = 0
     let end_flags = false
@@ -30,6 +36,21 @@ priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackag
         if !end_flags && a == "--icon" {
             if i + 1 >= args.len() { fail tl_fail("--icon requires a value (blood, crimson, or obsidian)") }
             icon = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if !end_flags && (a == "--version" || a == "--channel" || a == "--cli") {
+            if i + 1 >= args.len() { fail tl_fail("$a requires a value") }
+            let val = args[i + 1].clone()
+            if a == "--version" {
+                if !rl_valid_version(val) { fail tl_fail("invalid --version: $val") }
+                version = val
+            } else if a == "--channel" {
+                if !rl_valid_channel(val) { fail tl_fail("invalid --channel: $val") }
+                channel = val
+            } else {
+                cli = val
+            }
             i += 2
             continue
         }
@@ -47,7 +68,7 @@ priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackag
         i += 1
     }
     if pos.len() > 2 {
-        fail tl_fail("usage: package-app [--icon blood|crimson|obsidian] [bin] [out.app]")
+        fail tl_fail("usage: package-app [--icon blood|crimson|obsidian] [--version V] [--channel C] [--cli PATH] [bin] [out.app]")
     }
     if !mc_valid_icon_name(icon) {
         fail tl_fail("invalid icon name: $icon (valid icons: blood, crimson, obsidian)")
@@ -57,7 +78,7 @@ priv fn mc_parse_package_args(root: str, env_icon: str, args: [str]) -> McPackag
     if out.is_empty() || out == "." || out == ".." || out == "/" || out == root {
         fail tl_fail("refusing invalid output bundle path: $out")
     }
-    McPackageArgs { icon, bin, out }
+    McPackageArgs { icon, bin, out, version, channel, cli }
 }
 
 priv fn mc_set_executable(path: str) needs { std.sys.Fs } fails { ToolError } {
@@ -84,7 +105,10 @@ priv fn mc_is_regular_file(path: str) -> bool needs { std.sys.Fs } {
     st.kind is .File
 }
 
-priv fn mc_info_plist() -> str {
+/// `AnomalyReleaseChannel` tells the updater which release channel the bundle follows; unchanneled
+/// (source and check) builds omit it.
+priv fn mc_info_plist(version: str, channel: str) -> str {
+    let chan = if channel.is_empty() { "" } else { "<key>AnomalyReleaseChannel</key><string>$channel</string>\n" }
     let body = """
     <?xml version="1.0" encoding="UTF-8"?>
     <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -94,14 +118,14 @@ priv fn mc_info_plist() -> str {
     <key>CFBundleIdentifier</key><string>anomaly.blood-deadbolt</string>
     <key>CFBundleExecutable</key><string>Deadbolt</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleIconFile</key><string>Deadbolt</string>
     <key>CFBundleIconName</key><string>Deadbolt</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
-    </dict></plist>
+    $chan</dict></plist>
     """
     if body.ends_with("\n") { body } else { "$body\n" }
 }
@@ -202,16 +226,23 @@ priv fn mc_package_app(root: str, args: Vec<str>)
         }
     }
 
+    let helpers_dir = tl_join(cfg.out, "Contents/Helpers")
+    if !cfg.cli.is_empty() {
+        if !mc_is_executable_file(cfg.cli) { fail tl_fail("missing CLI executable: ${cfg.cli}") }
+        try { std.sys.Fs.make_dir_all(helpers_dir)? } catch { err => fail tl_io(err) }
+        let dst_cli = tl_join(helpers_dir, "deadbolt")
+        mc_copy(cfg.cli, dst_cli)?
+        mc_set_executable(dst_cli)?
+    }
     let enclave = tl_join(root, ".build/deadbolt-enclave")
     if mc_is_regular_file(enclave) {
-        let helpers_dir = tl_join(cfg.out, "Contents/Helpers")
         try { std.sys.Fs.make_dir_all(helpers_dir)? } catch { err => fail tl_io(err) }
         let dst_enc = tl_join(helpers_dir, "deadbolt-enclave")
         mc_copy(enclave, dst_enc)?
         mc_set_executable(dst_enc)?
     }
 
-    try { std.sys.write_text(tl_join(cfg.out, "Contents/Info.plist"), mc_info_plist())? } catch {
+    try { std.sys.write_text(tl_join(cfg.out, "Contents/Info.plist"), mc_info_plist(cfg.version, cfg.channel))? } catch {
         err => fail tl_io(err)
     }
     // Keep the caller's cwd so a relative `out` path resolves the same way as above.

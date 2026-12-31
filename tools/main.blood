@@ -51,7 +51,9 @@ priv fn tl_usage() -> str {
       python-files                                Run the zero-new-Python ratchet only
       check-all                                   Mirror CI locally (respects BLOOD and BLOOD_OFFLINE=1)
       build-enclave                               Build, sign, and hash .build/deadbolt-enclave (macOS)
-      package-app [--icon NAME] [bin] [out.app]   Package and sign Deadbolt.app (macOS)
+      package-app [--icon NAME] [--version V] [--channel C] [--cli PATH] [bin] [out.app]
+                                                  Package and sign Deadbolt.app (macOS)
+      stamp-version VERSION [CHANNEL]             Stamp a release version and channel into the CLI and extension
       deploy-relay [wrangler args...]             Stage deadbolt.wasm, verify relay-cf, and run wrangler deploy
       help                                        Show this message
     """
@@ -100,6 +102,11 @@ priv fn tl_dispatch(args: Vec<str>) -> u8
         "package-app" => {
             let root = tl_repo_root()?
             mc_package_app(root, rest)?
+            0u8
+        }
+        "stamp-version" => {
+            let root = tl_repo_root()?
+            rl_stamp_version(root, rest)?
             0u8
         }
         "deploy-relay" => {

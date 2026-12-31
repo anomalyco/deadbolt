@@ -176,13 +176,18 @@ test "tt_package_app_args_and_relay_bundle" {
     let d = try mc_parse_package_args("/repo", "", [])
     let def_bin = tl_join("/repo", ".build/deadbolt-ui")
     let def_out = tl_join("/repo", ".build/Deadbolt.app")
-    assert d == .Ok(McPackageArgs { icon: "", bin: def_bin.clone(), out: def_out.clone() })
+    assert d == .Ok(McPackageArgs { icon: "", bin: def_bin.clone(), out: def_out.clone(), version: "0.1.0", channel: "", cli: "" })
 
     let c = try mc_parse_package_args("/repo", "blood", ["--icon=crimson", "mybin", "out/App.app"])
-    assert c == .Ok(McPackageArgs { icon: "crimson", bin: "mybin", out: "out/App.app" })
+    assert c == .Ok(McPackageArgs { icon: "crimson", bin: "mybin", out: "out/App.app", version: "0.1.0", channel: "", cli: "" })
 
     let s = try mc_parse_package_args("/repo", "", ["--icon", "obsidian"])
-    assert s == .Ok(McPackageArgs { icon: "obsidian", bin: def_bin, out: def_out })
+    assert s == .Ok(McPackageArgs { icon: "obsidian", bin: def_bin.clone(), out: def_out.clone(), version: "0.1.0", channel: "", cli: "" })
+
+    let r = try mc_parse_package_args("/repo", "", ["--version", "0.0.0-dev-9", "--channel", "dev", "--cli", "cli/deadbolt"])
+    assert r == .Ok(McPackageArgs { icon: "", bin: def_bin, out: def_out, version: "0.0.0-dev-9", channel: "dev", cli: "cli/deadbolt" })
+    assert (try mc_parse_package_args("/repo", "", ["--version", "1.2"])) is .Err
+    assert (try mc_parse_package_args("/repo", "", ["--channel", "nightly"])) is .Err
 
     assert (try mc_parse_package_args("/repo", "", ["--icon"])) is .Err
     assert (try mc_parse_package_args("/repo", "", ["--icon", "../etc"])) is .Err
@@ -195,8 +200,26 @@ test "tt_package_app_args_and_relay_bundle" {
     assert (try tk_verify_relay_bundle("export { RelayRoomDO, BlindRouteDO, SendDO }")) is .Ok
     assert (try tk_verify_relay_bundle("export { RelayRoomDO, BlindRouteDO }")) is .Err
 
-    let plist = mc_info_plist()
+    let plist = mc_info_plist("0.1.0", "")
     assert plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist ")
     assert plist.ends_with("</dict></plist>\n")
     assert !plist.ends_with("\n\n")
+    assert !plist.contains("AnomalyReleaseChannel")
+    let chan = mc_info_plist("0.0.0-dev-3", "dev")
+    assert chan.contains("<key>CFBundleShortVersionString</key><string>0.0.0-dev-3</string>")
+    assert chan.contains("<key>AnomalyReleaseChannel</key><string>dev</string>\n</dict></plist>\n")
+}
+
+test "tt_release_stamp_versions" {
+    assert rl_valid_version("1.2.3") && rl_valid_version("0.0.0-dev-42") && rl_valid_version("0.0.0-dev-42.2")
+    assert !rl_valid_version("1.2") && !rl_valid_version("01.2.3") && !rl_valid_version("1.2.3-") && !rl_valid_version("1.2.3+b")
+    assert rl_valid_channel("") && rl_valid_channel("dev") && !rl_valid_channel("nightly")
+    assert (try rl_extension_version("1.2.3")) == .Ok("1.2.3")
+    assert (try rl_extension_version("0.0.0-dev-42")) == .Ok("0.0.42")
+    assert (try rl_extension_version("0.0.0-dev-42.2")) == .Ok("0.0.42.2")
+    assert (try rl_extension_version("0.0.0-check-7")) == .Ok("0.0.7")
+    assert (try rl_extension_version("1.0.0-beta")) is .Err
+    let text = "a\n  pub const VERSION: str = \"x\"\nb"
+    assert (try rl_replace_line(text, "pub const VERSION: str = ", "pub const VERSION: str = \"1.2.3\"", "t")) == .Ok("a\n  pub const VERSION: str = \"1.2.3\"\nb")
+    assert (try rl_replace_line("a\nb", "pub const VERSION", "x", "t")) is .Err
 }

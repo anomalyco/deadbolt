@@ -1,0 +1,119 @@
+/// Release stamping (`stamp-version`): writes the release version and channel into the
+/// CLI's `VERSION`/`BUILD_CHANNEL` constants and the extension manifest before a release build.
+namespace tools
+
+/// `0.0.0-dev-42`, `1.2.3`, `0.0.0-check-7.2`: SemVer 2.0.0 core plus an optional prerelease.
+priv fn rl_valid_version(v: str) -> bool {
+    if v.is_empty() || v.len() > 64 { return false }
+    let dash = v.find("-") catch { NotFound => v.len() }
+    let core = v[0..dash].clone()
+    let parts = core.split(".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        if p.is_empty() || (p.len() > 1 && p.byte(0) == 48u8) { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b < 48u8 || b > 57u8 { return false }
+        }
+    }
+    if dash == v.len() { return true }
+    if dash + 1 >= v.len() { return false }
+    for i in dash + 1..v.len() {
+        let b = v.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn rl_valid_channel(c: str) -> bool {
+    c.is_empty() || c == "dev" || c == "beta" || c == "stable"
+}
+
+priv fn rl_all_digits(s: str) -> bool {
+    if s.is_empty() || s.len() > 5 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { return false }
+    }
+    true
+}
+
+/// Chrome wants one to four dot-separated integers: `1.2.3` stays, and a numbered prerelease
+/// (`0.0.0-dev-42`, `0.0.0-dev-42.2`, `0.0.0-check-7`) becomes `0.0.42`, `0.0.42.2`, `0.0.7`.
+priv fn rl_extension_version(v: str) -> str fails { ToolError } {
+    let dash = v.find("-") catch { NotFound => return v.clone() }
+    let core = v[0..dash].clone()
+    let pre = v[dash + 1..v.len()].clone()
+    let last_dash = loop (at: u64 = pre.len()) {
+        if at == 0 { break 0 }
+        if pre.byte(at - 1) == 45u8 { break at }
+        continue(at - 1)
+    }
+    let run = pre[last_dash..pre.len()].clone()
+    let nums = run.split(".")
+    if nums.is_empty() || nums.len() > 2 { fail tl_fail("no extension version for $v") }
+    for n in nums.view_of() {
+        if !rl_all_digits(n) { fail tl_fail("no extension version for $v") }
+    }
+    let parts = core.split(".")
+    let out = "${parts[0]}.${parts[1]}.${nums[0]}"
+    if nums.len() == 2 { "$out.${nums[1]}" } else { out }
+}
+
+/// Replaces the one line starting with `prefix` (after leading spaces) with `prefix + value + suffix`.
+priv fn rl_replace_line(text: str, prefix: str, line: str, what: str) -> str fails { ToolError } {
+    let lines = text.split("\n")
+    let out: Vec<str> = Vec.with_capacity(lines.len())
+    let hits: u64 = 0
+    for l in lines {
+        if l.trim().starts_with(prefix) {
+            let indent = l.find(prefix) catch { NotFound => 0 }
+            out.push("${l[0..indent].clone()}$line")
+            hits += 1
+        } else {
+            out.push(l.clone())
+        }
+    }
+    if hits != 1 { fail tl_fail("expected exactly one `$prefix` line in $what, found $hits") }
+    std.text.join(out, "\n")
+}
+
+priv fn rl_read(path: str) -> str needs { std.sys.Fs } fails { ToolError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { err => fail tl_io(err) }
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail tl_fail("$path is not UTF-8") }
+}
+
+priv fn rl_write(path: str, text: str) needs { std.sys.Fs } fails { ToolError } {
+    try { std.sys.write_text(path, text)? } catch { err => fail tl_io(err) }
+}
+
+/// Stamps `version` and `channel` (empty for an unchanneled build) into the CLI and extension.
+priv fn rl_stamp_version(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { ToolError } {
+    if args.len() < 1 || args.len() > 2 { fail tl_fail("usage: stamp-version VERSION [CHANNEL]") }
+    let version = args[0].clone()
+    let channel = if args.len() == 2 { args[1].clone() } else { "" }
+    if !rl_valid_version(version) { fail tl_fail("invalid release version: $version") }
+    if !rl_valid_channel(channel) { fail tl_fail("invalid release channel: $channel (dev, beta, stable, or empty)") }
+
+    let main_path = tl_join(root, "apps/deadbolt/main.blood")
+    let src = rl_read(main_path)?
+    let src = rl_replace_line(src, "pub const VERSION: str = ", "pub const VERSION: str = \"$version\"", main_path)?
+    let src = rl_replace_line(src, "pub const BUILD_CHANNEL: str = ", "pub const BUILD_CHANNEL: str = \"$channel\"", main_path)?
+    rl_write(main_path, src)?
+
+    let manifest_path = tl_join(root, "extension/manifest.json")
+    if (try { std.sys.Fs.exists(manifest_path)? } catch { err => fail tl_io(err) }) {
+        let ext_version = rl_extension_version(version)?
+        let m = rl_read(manifest_path)?
+        let m = rl_replace_line(m, "\"version\": ", "\"version\": \"$ext_version\",", manifest_path)?
+        let m = if m.contains("\"version_name\": ") {
+            rl_replace_line(m, "\"version_name\": ", "\"version_name\": \"$version\",", manifest_path)?
+        } else {
+            m.replace("\"version\": \"$ext_version\",", "\"version\": \"$ext_version\",\n  \"version_name\": \"$version\",")
+        }
+        rl_write(manifest_path, m)?
+    }
+    let shown = if channel.is_empty() { version.clone() } else { "$version ($channel)" }
+    tl_println("stamped deadbolt $shown")?
+}
