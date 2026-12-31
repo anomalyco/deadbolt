@@ -152,7 +152,7 @@ priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVaul
                     .None => (),
                     .Bye => { srvs[i].done = true }
                     .Fetch { hash, offset } => {
-                        let blob: Vec<u8> = try { db_store.store_get_object(sh, hash)? } catch { _ => [] }
+                        let blob: Vec<u8> = db_store.store_get_object(sh, hash) ?? []
                         let reply = db_p2p.dp_ss_fetch_reply(hash, offset, blob.view_of())
                         let _ = nh_peer_send(mut h, key, reply.view_of())
                     }

@@ -252,11 +252,11 @@ priv fn np_on_offer(mut h: np_Host, from: [u8; 32], sdp: str, protocol: Option<s
 
 /// Feeds one signaling JSON text frame from the relay.
 pub fn np_on_text(mut h: np_Host, json: str, now_ns: u64) needs { std.sys.Clock, std.sys.Random, crypto.Crypto } {
-    let m: p2p_relay.SigMsg = try { std.json.decode<p2p_relay.SigMsg>(json)? } catch { _ => return }
+    let m: p2p_relay.SigMsg = try { std.json.decode<p2p_relay.SigMsg>(json)? } catch { std.json.Bad { .. } => return }
     let from: Option<[u8; 32]> = match m.from_peer { Option.Some { value: f } => np_parse_key(f), Option.None => Option.None }
     if m.kind == "challenge" {
         let Option.Some { value: nhex } = m.nonce_hex else { return }
-        let nv = try { p2p_core.mc_hex_decode(nhex)? } catch { _ => return }
+        let nv: Vec<u8> = p2p_core.mc_hex_decode(nhex) ?? []
         if nv.len() != 32u64 { return }
         let sig = p2p_relay.mr_sig_sign_challenge(h.seed, hx_copy_32(nv.view_of(), 0u64))
         let a = p2p_relay.mr_sig_msg("auth")
