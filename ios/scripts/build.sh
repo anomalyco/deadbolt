@@ -64,7 +64,7 @@ print(devices[0]["udid"] if devices else "")')
 if $do_build; then
   if $device; then platform='generic/platform=iOS'; else platform='generic/platform=iOS Simulator'; fi
   xcodebuild build -project "$ios/Deadbolt.xcodeproj" -scheme Deadbolt \
-    -destination "$platform" -derivedDataPath "$derived" -quiet
+    -destination "$platform" -derivedDataPath "$derived"
 fi
 if $do_test; then
   xcodebuild test -project "$ios/Deadbolt.xcodeproj" -scheme Deadbolt \
