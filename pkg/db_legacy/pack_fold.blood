@@ -1,0 +1,253 @@
+/// Folding onto a checkpoint pack (prefix `lgk_`): `PackMeta.validate`, whether the
+/// membership still counts what the pack covered, and the fold of the tail onto it.
+namespace db_legacy
+
+priv fn lgk_front(meta: LgMeta, dev: [u8; 32]) -> Option<u64> {
+    for f in meta.frontier {
+        if lgw_eq(f.dev, dev) {
+            return .Some(f.seq)
+        }
+    }
+    .None
+}
+
+priv fn lgk_has_dot(meta: LgMeta, dev: [u8; 32], seq: u64) -> bool {
+    for d in meta.dots {
+        if d.seq == seq && lgw_eq(d.dev, dev) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lgk_clock_ok(meta: LgMeta, c: [LgRef]) -> bool {
+    for r in c {
+        if r.n == std.u64.MAX {
+            return false
+        }
+        let .Some(f) = lgk_front(meta, r.dev) else { return false }
+        if r.n > f + 1 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgk_dots_ok(meta: LgMeta, reg: [LgW]) -> bool {
+    for w in reg {
+        let .Some(f) = lgk_front(meta, w.author) else { return false }
+        if w.seq > f || !lgk_has_dot(meta, w.author, w.seq) {
+            return false
+        }
+    }
+    true
+}
+
+/// The winning delete of a deleted item: the highest `(at_ms, dot)`.
+priv fn lgk_tomb(it: LgItemSt) -> Option<LgW> {
+    if !lgd_deleted(it) {
+        return .None
+    }
+    let best: Option<LgW> = .None
+    for w in it.life {
+        let take = match best {
+            .None => true,
+            .Some(b) => w.at_ms > b.at_ms || (w.at_ms == b.at_ms && lgk_dot_cmp(w, b) is .Greater),
+        }
+        if take {
+            best = .Some(w.clone())
+        }
+    }
+    best
+}
+
+priv fn lgk_dot_cmp(a: LgW, b: LgW) -> Ordering {
+    let x = LgW { index: 0, ..a.clone() }
+    let y = LgW { index: 0, ..b.clone() }
+    lgd_key_cmp(x, y)
+}
+
+priv fn lgp_validate(pk: LgPack) fails { LgError } {
+    let meta = pk.meta
+    for f in meta.frontier {
+        if f.seq >= std.u64.MAX - 1 || lgd_get(f.clock, f.dev) != f.seq + 1 || !lgk_clock_ok(meta, f.clock) {
+            fail .Corrupt
+        }
+    }
+    for d in meta.dots {
+        let .Some(f) = lgk_front(meta, d.dev) else { fail .Corrupt }
+        if d.seq > f || d.seq == std.u64.MAX || lgd_get(d.clock, d.dev) != d.seq + 1 || !lgk_clock_ok(meta, d.clock) {
+            fail .Corrupt
+        }
+    }
+    if !lgk_dots_ok(meta, pk.state.meta) {
+        fail .Corrupt
+    }
+    let tombs: u64 = 0
+    for it in pk.state.items {
+        if !lgk_dots_ok(meta, it.kind) || !lgk_dots_ok(meta, it.life) {
+            fail .Corrupt
+        }
+        for f in it.fields {
+            if !lgk_dots_ok(meta, f.reg) {
+                fail .Corrupt
+            }
+        }
+        if lgk_tomb(it) is .Some(t) {
+            if tombs >= meta.tombs.len() || !lgw_eq(meta.tomb_items[tombs], it.id) {
+                fail .Corrupt
+            }
+            let m = meta.tombs[tombs]
+            if m.at_ms != t.at_ms || !(lgk_dot_cmp(m, t) is .Equal) {
+                fail .Corrupt
+            }
+            tombs += 1
+        }
+    }
+    if tombs != meta.tombs.len() {
+        fail .Corrupt
+    }
+    for k in meta.seen_keys {
+        if k.n >= std.u64.MAX - 1 {
+            fail .Corrupt
+        }
+        let above = match lgk_front(meta, k.dev) {
+            .Some(f) => k.n > f,
+            .None => true,
+        }
+        let .Some(thr) = meta.seen_by.get_view(lgw_slot(k.dev, k.n)) else { fail .Corrupt }
+        if !(lgk_has_dot(meta, k.dev, k.n) || above) || thr.len() == 0 {
+            fail .Corrupt
+        }
+        for t in thr {
+            let .Some(f) = lgk_front(meta, t.dev) else { fail .Corrupt }
+            if t.n > f {
+                fail .Corrupt
+            }
+        }
+    }
+}
+
+/// Device to the author of its authorized `Add` with the lowest frame id.
+priv fn lgk_adders(all: [LgMember], res: LgRes) -> Vec<LgAdder> {
+    let adds: Vec<u64> = []
+    for k in 0u64..all.len() {
+        if all[k].op == 1 && lgv_authorized(res, all[k].f.id) {
+            adds.push(k)
+        }
+    }
+    adds.sort_by { a, b => std.bytes.cmp(all[a].f.id, all[b].f.id) }
+    let out: Vec<LgAdder> = []
+    for k in adds {
+        let seen = false
+        for a in out {
+            if lgw_eq(a.dev, all[k].dev) {
+                seen = true
+            }
+        }
+        if !seen {
+            out.push(LgAdder { dev: all[k].dev, adder: all[k].f.author })
+        }
+    }
+    out
+}
+
+/// `check_still_valid`: the membership still counts every frontier frame and epoch the
+/// pack covered, and judges covered device cards against the same adders.
+priv fn lgk_still_valid(res: LgRes, meta: LgMeta, adders: [LgAdder]) -> bool {
+    for f in meta.frontier {
+        if !lgv_counts_data(res, f.dev, f.seq) {
+            return false
+        }
+        for p in res.pinned {
+            if lgw_eq(p.dev, f.dev) && p.seq == f.seq && !lgw_eq(p.id, f.id) {
+                return false
+            }
+        }
+    }
+    for e in meta.epochs {
+        if !lgv_authorized(res, e) {
+            return false
+        }
+    }
+    for c in meta.adders {
+        let ok = false
+        for a in adders {
+            if lgw_eq(a.dev, c.dev) && lgw_eq(a.adder, c.adder) {
+                ok = true
+            }
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgk_starts(meta: LgMeta) -> Vec<LgStart> {
+    let out: Vec<LgStart> = []
+    for f in meta.frontier {
+        out.push(LgStart {
+            dev: f.dev
+            next: f.seq + 1
+            prev: f.id
+            closure: LgClosure { clock: f.clock.clone(), pre: [LgRef { dev: f.dev, n: f.seq }] }
+            frontier: .Some(f.seq)
+        })
+    }
+    out
+}
+
+/// Folds every counted frame from genesis.
+priv fn lgk_scratch(ds: [LgData], res: LgRes) -> LgState {
+    let none: Vec<LgStart> = []
+    let chains = lgd_chains(ds, res, none)
+    let st = lgd_state()
+    let book = LgBook { at: Map.new(), closures: [], seen_by: Map.new() }
+    lgd_apply_chains(mut st, mut book, ds, res, chains)
+    st
+}
+
+/// Folds the frames past the pack's frontier onto it.
+priv fn lgk_from_pack(ds: [LgData], res: LgRes, move pk: LgPack) -> LgState {
+    let starts = lgk_starts(pk.meta)
+    let chains = lgd_chains(ds, res, starts)
+    let st = pk.state
+    let book = LgBook { at: Map.new(), closures: [], seen_by: pk.meta.seen_by }
+    lgd_apply_chains(mut st, mut book, ds, res, chains)
+    st
+}
+
+/// The counted checkpoint frame that commits to `pk`: same frontier, and its pack hash and
+/// length are the pack file's BLAKE3 and size.
+priv fn lgk_checkpoint(ds: [LgData], res: LgRes, pk: LgPack) -> Option<[u8; 32]> {
+    for f in ds {
+        if !f.is_cp || !lgd_counts(res, f) || !lgw_eq(f.pack_hash, pk.hash) || f.pack_len != pk.size {
+            continue
+        }
+        if f.frontier.len() != pk.meta.frontier.len() {
+            continue
+        }
+        let same = true
+        for i in 0u64..f.frontier.len() {
+            let a = f.frontier[i]
+            let b = pk.meta.frontier[i]
+            if !lgw_eq(a.dev, b.dev) || a.seq != b.seq || !lgw_eq(a.id, b.id) {
+                same = false
+            }
+        }
+        if same {
+            return .Some(f.id)
+        }
+    }
+    .None
+}
+
+priv fn lgk_disputed(st: LgState, res: LgRes, cp: [u8; 32]) -> bool {
+    for d in st.disputes {
+        if lgw_eq(d.checkpoint, cp) && lgm_has(res.devices, d.author) {
+            return true
+        }
+    }
+    false
+}

@@ -1,0 +1,528 @@
+/// The old membership resolver (prefix `lgm_`), ported from `rust-final`'s
+/// `v2/membership.rs` and `v2/dag.rs` for logs without Member forks: DAG placement,
+/// rotation coverage, the recovery lineage, authorization and removal choice.
+namespace db_legacy
+
+priv struct LgNode {
+    m: u64
+    depth: u64
+    past: Vec<u64>
+}
+
+priv struct LgAdm {
+    dev: [u8; 32]
+    idxs: Vec<u64>
+}
+
+priv struct LgAuthority {
+    adm: Vec<LgAdm>
+    removals: Vec<u64>
+    nonrem: Vec<u64>
+}
+
+priv struct LgLineage {
+    order: Vec<[u8; 32]>
+    admitted: Vec<LgRef>
+    retired: Vec<LgRef>
+}
+
+priv struct LgRm {
+    dev: [u8; 32]
+    last: Option<u64>
+}
+
+/// What the rest of the reader asks of the membership.
+priv struct LgRes {
+    devices: Vec<[u8; 32]>
+    recovery: Option<[u8; 32]>
+    removed: Vec<LgRm>
+    auth: Set<Vec<u8>>
+    dag: Set<Vec<u8>>
+    data_fork: Vec<LgRef>
+    pinned: Vec<LgPin>
+    nets: Vec<[u8; 32]>
+}
+
+priv fn lgm_find(list: [LgRef], dev: [u8; 32]) -> Option<u64> {
+    for r in list {
+        if lgw_eq(r.dev, dev) {
+            return .Some(r.n)
+        }
+    }
+    .None
+}
+
+priv fn lgm_has(list: [[u8; 32]], dev: [u8; 32]) -> bool {
+    for d in list {
+        if lgw_eq(d, dev) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lgm_saw(nodes: [LgNode], i: u64, j: u64) -> bool {
+    ((nodes[i].past[j / 64] >> (j % 64)) & 1) == 1
+}
+
+priv fn lgm_is_genesis(vault: [u8; 32], m: LgMember) -> bool {
+    let .Some(rot) = m.rotate else { return false }
+    if m.op != 0 || m.f.seq != 0 || !lgw_is_zero(m.f.prev) || m.deps.len() != 0 {
+        return false
+    }
+    let to_self = false
+    for w in rot.wraps {
+        if lgw_eq(w.to, m.f.author) {
+            to_self = true
+        }
+    }
+    let mat = m.f.author.to_vec()
+    std.Vec.push_bytes(mut mat, m.nonce)
+    let r = try lgw_kdf("deadbolt/v2 vault id", mat)
+    let .Ok(id) = r else { return false }
+    to_self && lgw_eq(id, vault)
+}
+
+priv fn lgm_parents(m: LgMember) -> Vec<[u8; 32]> {
+    let out = m.deps.clone()
+    if m.f.seq > 0 {
+        out.push(m.f.prev)
+    }
+    out
+}
+
+/// Places every Member frame of `sel` whose parents are placed and whose `prev` continues
+/// its author's log, in canonical `(depth, id)` order with each node's strict causal past.
+priv fn lgm_dag(all: [LgMember], sel: [u64]) -> Vec<LgNode> {
+    let by_id: Map<Vec<u8>, u64> = Map.new()
+    for k in sel {
+        by_id.insert(all[k].f.id.to_vec(), k)
+    }
+    let depth: Map<Vec<u8>, u64> = Map.new()
+    let placed: Vec<(u64, u64)> = []
+    while true {
+        let progress = false
+        for k in sel {
+            let m = all[k]
+            if depth.contains(m.f.id.to_vec()) {
+                continue
+            }
+            if m.f.seq > 0 {
+                let .Some(p) = by_id.lookup(m.f.prev.to_vec()) else { continue }
+                if !lgw_eq(all[p].f.author, m.f.author) || all[p].f.seq + 1 != m.f.seq {
+                    continue
+                }
+            }
+            let d: u64 = 0
+            let ready = true
+            for p in lgm_parents(m) {
+                if depth.lookup(p.to_vec()) is .Some(pd) {
+                    d = std.num.max(d, pd + 1)
+                } else {
+                    ready = false
+                    break
+                }
+            }
+            if ready {
+                depth.insert(m.f.id.to_vec(), d)
+                placed.push((d, k))
+                progress = true
+            }
+        }
+        if !progress {
+            break
+        }
+    }
+    placed.sort_by { a, b =>
+        match a.0.cmp(b.0) {
+            .Equal => std.bytes.cmp(all[a.1].f.id, all[b.1].f.id),
+            o => o,
+        }
+    }
+    let n = placed.len()
+    let words = (n + 63) / 64
+    let index_of: Map<Vec<u8>, u64> = Map.new()
+    let nodes: Vec<LgNode> = []
+    for i in 0u64..n {
+        let k = placed[i].1
+        index_of.insert(all[k].f.id.to_vec(), i)
+        let past: Vec<u64> = Vec.filled(words, 0u64)
+        for p in lgm_parents(all[k]) {
+            if index_of.lookup(p.to_vec()) is .Some(j) {
+                past[j / 64] = past[j / 64] | (1u64 << (j % 64))
+                for w in 0u64..words {
+                    past[w] = past[w] | nodes[j].past[w]
+                }
+            }
+        }
+        nodes.push(LgNode { m: k, depth: placed[i].0, past })
+    }
+    nodes
+}
+
+priv fn lgm_wrapped(rot: LgRotate, dev: [u8; 32]) -> bool {
+    for w in rot.wraps {
+        if lgw_eq(w.to, dev) {
+            return true
+        }
+    }
+    false
+}
+
+/// `rot` covers `dev`: it wraps to it, or `dev` is the device leaving with it.
+priv fn lgm_covered(m: LgMember, rot: LgRotate, dev: [u8; 32]) -> bool {
+    if m.op == 2 && lgw_eq(m.dev, dev) {
+        return true
+    }
+    if m.op == 3 && lgw_eq(m.f.author, dev) {
+        return true
+    }
+    lgm_wrapped(rot, dev)
+}
+
+priv fn lgm_coverage(
+    vault: [u8; 32],
+    all: [LgMember],
+    nodes: [LgNode],
+    data_forks: [LgRef],
+) -> Vec<bool> fails { LgError } {
+    let checked: Map<Vec<u8>, bool> = Map.new()
+    let ok: Vec<bool> = []
+    for idx in 0u64..nodes.len() {
+        let m = all[nodes[idx].m]
+        let valid = match m.rotate {
+            .None => true,
+            .Some(rot) => lgm_rotation_ok(vault, all, nodes, ok, idx, m, rot, checked, data_forks)?,
+        }
+        ok.push(valid)
+        checked.insert(m.f.id.to_vec(), valid)
+    }
+    ok
+}
+
+priv fn lgm_rotation_ok(
+    vault: [u8; 32],
+    all: [LgMember],
+    nodes: [LgNode],
+    ok: [bool],
+    idx: u64,
+    m: LgMember,
+    rot: LgRotate,
+    checked: Map<Vec<u8>, bool>,
+    data_forks: [LgRef],
+) -> bool fails { LgError } {
+    let new_covered = match m.op {
+        0 => lgm_is_genesis(vault, m),
+        3 => lgm_wrapped(rot, m.dev),
+        _ => true,
+    }
+    if !new_covered {
+        return false
+    }
+    let roots_ok = true
+    let uncovered_add = false
+    let saw_remove = false
+    for j in 0u64..idx {
+        if ok[j] && lgm_saw(nodes, idx, j) {
+            let o = all[nodes[j].m]
+            match o.op {
+                0 => roots_ok = roots_ok && lgm_covered(m, rot, o.f.author),
+                3 => roots_ok = roots_ok && lgm_covered(m, rot, o.dev),
+                1 => uncovered_add = uncovered_add || !lgm_covered(m, rot, o.dev),
+                2 => saw_remove = true,
+                _ => {},
+            }
+        }
+    }
+    if !roots_ok {
+        return false
+    }
+    if !uncovered_add {
+        return true
+    }
+    if saw_remove && lgm_cheap_cover(vault, all, nodes, ok, idx, m, rot) {
+        return true
+    }
+    let past: Vec<u64> = []
+    for j in 0u64..idx {
+        if lgm_saw(nodes, idx, j) {
+            past.push(nodes[j].m)
+        }
+    }
+    let none: Vec<LgRef> = []
+    let unforked = lgv_resolve(vault, all, past, none, checked, true)?
+    let with_forks: Option<LgRes> = .None
+    if data_forks.len() > 0 {
+        with_forks = .Some(lgv_resolve(vault, all, past, data_forks, checked, true)?)
+    }
+    for d in lgv_eligible(unforked) {
+        let in_forked = match with_forks {
+            .Some(f) => lgm_has(lgv_eligible(f), d),
+            .None => true,
+        }
+        if in_forked && !lgm_covered(m, rot, d) {
+            return false
+        }
+    }
+    true
+}
+
+/// The removal shape every resolution of the past agrees on (`rotation_coverage`'s fast path).
+priv fn lgm_cheap_cover(
+    vault: [u8; 32],
+    all: [LgMember],
+    nodes: [LgNode],
+    ok: [bool],
+    idx: u64,
+    m: LgMember,
+    rot: LgRotate,
+) -> bool {
+    let past: Vec<u64> = []
+    for j in 0u64..idx {
+        if ok[j] && lgm_saw(nodes, idx, j) {
+            past.push(j)
+        }
+    }
+    let lineage: Vec<[u8; 32]> = []
+    let targeted: Vec<[u8; 32]> = []
+    let retired: Vec<[u8; 32]> = []
+    for j in past {
+        let o = all[nodes[j].m]
+        if o.op == 0 && lgm_is_genesis(vault, o) {
+            lineage.push(o.f.author)
+        }
+        if o.op == 3 {
+            lineage.push(o.dev)
+            retired.push(o.f.author)
+        }
+        if o.op == 2 {
+            targeted.push(o.dev)
+        }
+    }
+    let clean: Vec<LgRef> = []
+    for g in past {
+        if lgm_is_genesis(vault, all[nodes[g].m]) {
+            clean.push(LgRef { dev: all[nodes[g].m].f.author, n: g })
+            break
+        }
+    }
+    for j in past {
+        let o = all[nodes[j].m]
+        if o.op != 1 {
+            continue
+        }
+        let .Some(a_idx) = lgm_find(clean, o.f.author) else { continue }
+        if lgm_has(targeted, o.f.author) || lgm_has(retired, o.f.author) || lgm_has(lineage, o.dev) {
+            continue
+        }
+        if j != a_idx && !lgm_saw(nodes, j, a_idx) {
+            continue
+        }
+        if lgm_find(clean, o.dev).is_none() {
+            clean.push(LgRef { dev: o.dev, n: j })
+        }
+    }
+    for j in past {
+        let o = all[nodes[j].m]
+        let fine = match o.op {
+            0 => lgm_covered(m, rot, o.f.author),
+            3 => lgm_covered(m, rot, o.dev),
+            1 => lgm_covered(m, rot, o.dev) || lgm_cleanly_removed(all, nodes, past, clean, lineage, targeted, retired, o.dev),
+            _ => true,
+        }
+        if !fine {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgm_cleanly_removed(
+    all: [LgMember],
+    nodes: [LgNode],
+    past: [u64],
+    clean: [LgRef],
+    lineage: [[u8; 32]],
+    targeted: [[u8; 32]],
+    retired: [[u8; 32]],
+    dev: [u8; 32],
+) -> bool {
+    if lgm_has(lineage, dev) {
+        return false
+    }
+    let adds: Vec<u64> = []
+    let rems: Vec<u64> = []
+    for j in past {
+        let o = all[nodes[j].m]
+        if (o.op == 1 || o.op == 2) && lgw_eq(o.dev, dev) {
+            if o.op == 1 { adds.push(j) } else { rems.push(j) }
+        }
+    }
+    if adds.len() != 1 || rems.len() != 1 {
+        return false
+    }
+    let dev_admit = adds[0]
+    let r = rems[0]
+    let remover = all[nodes[r].m].f.author
+    let .Some(rem_admit) = lgm_find(clean, remover) else { return false }
+    if lgm_find(clean, dev) != .Some(dev_admit) || !lgm_saw(nodes, r, dev_admit) {
+        return false
+    }
+    if lgm_has(targeted, remover) || lgm_has(retired, remover) {
+        return false
+    }
+    if r != rem_admit && !lgm_saw(nodes, r, rem_admit) {
+        return false
+    }
+    for i in past {
+        if lgw_eq(all[nodes[i].m].f.author, dev) && i != r && !lgm_saw(nodes, r, i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgm_genesis_node(vault: [u8; 32], all: [LgMember], nodes: [LgNode]) -> Option<u64> {
+    for i in 0u64..nodes.len() {
+        if lgm_is_genesis(vault, all[nodes[i].m]) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn lgm_lineage(vault: [u8; 32], all: [LgMember], nodes: [LgNode], ok: [bool]) -> LgLineage {
+    let lin = LgLineage { order: [], admitted: [], retired: [] }
+    let .Some(g) = lgm_genesis_node(vault, all, nodes) else { return lin }
+    let ga = all[nodes[g].m].f.author
+    lin.order.push(ga)
+    lin.admitted.push(LgRef { dev: ga, n: g })
+    for idx in 0u64..nodes.len() {
+        if idx == g || !ok[idx] {
+            continue
+        }
+        let m = all[nodes[idx].m]
+        let .Some(admit) = lgm_find(lin.admitted, m.f.author) else { continue }
+        if !lgm_saw(nodes, idx, admit) || lgm_find(lin.retired, m.f.author).is_some() {
+            continue
+        }
+        if m.op == 3 && lgm_find(lin.admitted, m.dev).is_none() && !lgm_added_as_device(all, nodes, m.dev, idx) {
+            lin.order.push(m.dev)
+            lin.admitted.push(LgRef { dev: m.dev, n: idx })
+            lin.retired.push(LgRef { dev: m.f.author, n: idx })
+        }
+    }
+    lin
+}
+
+priv fn lgm_added_as_device(all: [LgMember], nodes: [LgNode], dev: [u8; 32], idx: u64) -> bool {
+    for j in 0u64..nodes.len() {
+        let o = all[nodes[j].m]
+        if lgm_saw(nodes, idx, j) && o.op == 1 && lgw_eq(o.dev, dev) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lgm_adm_of(a: LgAuthority, dev: [u8; 32]) -> Option<u64> {
+    for i in 0u64..a.adm.len() {
+        if lgw_eq(a.adm[i].dev, dev) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn lgm_admitted_before(a: LgAuthority, nodes: [LgNode], dev: [u8; 32], idx: u64) -> bool {
+    let .Some(i) = lgm_adm_of(a, dev) else { return false }
+    for add in a.adm[i].idxs {
+        if lgm_saw(nodes, idx, add) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lgm_admit(mut a: LgAuthority, dev: [u8; 32], idx: u64) {
+    if lgm_adm_of(a, dev) is .Some(i) {
+        a.adm[i].idxs.push(idx)
+    } else {
+        a.adm.push(LgAdm { dev, idxs: [idx] })
+    }
+}
+
+priv fn lgm_target(all: [LgMember], nodes: [LgNode], idx: u64) -> Option<[u8; 32]> {
+    let m = all[nodes[idx].m]
+    if m.op == 2 { .Some(m.dev) } else { .None }
+}
+
+priv fn lgm_authorize(
+    vault: [u8; 32],
+    all: [LgMember],
+    nodes: [LgNode],
+    chosen: [u64],
+    lin: LgLineage,
+    ok: [bool],
+) -> LgAuthority {
+    let st = LgAuthority { adm: [], removals: [], nonrem: [] }
+    let .Some(g) = lgm_genesis_node(vault, all, nodes) else { return st }
+    lgm_admit(mut st, all[nodes[g].m].f.author, g)
+    st.nonrem.push(g)
+    for idx in 0u64..nodes.len() {
+        if idx == g || !ok[idx] {
+            continue
+        }
+        let m = all[nodes[idx].m]
+        let author = m.f.author
+        let cut = false
+        for r in chosen {
+            if lgm_target(all, nodes, r) is .Some(v) {
+                if lgw_eq(v, author) && r != idx && !lgm_saw(nodes, r, idx) {
+                    cut = true
+                }
+            }
+        }
+        if cut {
+            continue
+        }
+        if lgm_find(lin.retired, author) is .Some(ret) {
+            if ret < idx {
+                continue
+            }
+        }
+        if !lgm_admitted_before(st, nodes, author, idx) {
+            continue
+        }
+        match m.op {
+            0 => {},
+            1 => {
+                let readd = false
+                for r in chosen {
+                    if lgm_target(all, nodes, r) is .Some(v) {
+                        if lgw_eq(v, m.dev) && lgm_saw(nodes, idx, r) {
+                            readd = true
+                        }
+                    }
+                }
+                if lgm_find(lin.admitted, m.dev).is_none() && !readd {
+                    lgm_admit(mut st, m.dev, idx)
+                    st.nonrem.push(idx)
+                }
+            }
+            2 => {
+                if lgm_find(lin.admitted, m.dev).is_none() && lgm_admitted_before(st, nodes, m.dev, idx) {
+                    st.removals.push(idx)
+                }
+            }
+            3 => {
+                if lgm_find(lin.retired, author) == .Some(idx) {
+                    lgm_admit(mut st, m.dev, idx)
+                    st.nonrem.push(idx)
+                }
+            }
+            _ => st.nonrem.push(idx),
+        }
+    }
+    st
+}

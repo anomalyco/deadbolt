@@ -1,0 +1,225 @@
+/// Merging two new vaults made from the same old Rust vault (prefix `lgm_`): this device joins the
+/// other vault with its own device keys (so its device id stays the same), re-seals every item of
+/// its old copy into the joined vault as deltas concurrent with everything there (so imported
+/// bases dedupe through their deterministic ids and import dots, and edits made on either side
+/// since the import conflict normally), then swaps the folders and drops its own copy.
+namespace deadbolt
+
+priv const LGM_JOIN_SUFFIX: str = ".joining"
+priv const LGM_OLD_SUFFIX: str = ".merged-away"
+
+/// Appends `payload` as a delta whose causal parents are only this author's previous delta and
+/// `parents` (the other side's deltas for this item that it supersedes), so it is concurrent with
+/// every other write it did not observe (a merge must not silently win over the other side).
+priv fn lgm_append_concurrent(
+    sh: db_store.StoreHandle, u: UnlockedVault, k_ov: [u8; 32], env_nonce: [u8; 24],
+    kind: db_vault.DeltaKind, move payload: Vec<u8>, parents: Vec<db_vault.BlobHash>,
+) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    la_check_current_epoch(sh, u)?
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+    if head.seq == std.u64.MAX { fail .Corrupt }
+    let entry = db_vault.DeltaEntry {
+        version: db_vault.VAULT_VERSION, vault_id: u.bootstrap.vault_id, epoch_id: u.bootstrap.current_epoch_id,
+        seq: replay.next_seq, author: u.bootstrap.device_id, prev: replay.prev_hash, parents: parents.clone(),
+        kind: kind, payload: payload, sig: [0u8; 64],
+    }
+    try { db_vault.delta_sign(mut entry, u.ed_seed)? } catch { _ => fail .Vault }
+    let _ = try { db_vault.log_index_insert(mut replay.log_idx, entry)? } catch { _ => fail .Corrupt }
+    if db_vault.log_index_is_quarantined(replay.log_idx) { fail .Corrupt }
+    let next_tips = try { db_vault.log_index_heads(replay.log_idx)? } catch { _ => fail .Vault }
+    let env = try { db_vault.delta_seal_envelope(k_ov, env_nonce, entry)? } catch { _ => fail .Vault }
+    let obj = std.bytes.Bytes.with_capacity(RP_ENV_NONCE_LEN + env.len())
+    obj.push_bytes(env_nonce)
+    obj.push_bytes(env.view_of())
+    let obj_hash = try { db_store.store_put_object(sh, obj.view_of())? } catch { err => fail hx_map_store_err(err) }
+    let new_off = try { db_store.store_append_wal(sh, head.wal_seg, obj_hash.bytes)? } catch { err => fail hx_map_store_err(err) }
+    let next_head = db_store.LocalHead {
+        version: db_store.STORE_VERSION, vault_id: u.bootstrap.vault_id, seq: head.seq + 1u64,
+        epoch_id: u.bootstrap.current_epoch_id, pack_gen: head.pack_gen, pack_digest: head.pack_digest,
+        wal_seg: head.wal_seg, wal_offset: new_off, tips: next_tips,
+        author_tips: head.author_tips.clone(), baseline_tips: head.baseline_tips.clone(),
+        signer: u.bootstrap.device_id, sig: [0u8; 64],
+    }
+    try { db_store.head_sign(mut next_head, u.ed_seed)? } catch { err => fail hx_map_store_err(err) }
+    try { db_store.store_write_head(sh, next_head)? } catch { err => fail hx_map_store_err(err) }
+}
+
+priv fn lgm_same_item(
+    src_u: UnlockedVault, src: rp_ItemSlot, dst_u: UnlockedVault, dst: rp_ItemSlot,
+) -> bool fails { CliError } {
+    if src.overview.deleted != dst.overview.deleted { return false }
+    let a = try { db_vault.item_encode_overview(src.overview)? } catch { _ => fail .Vault }
+    let b = try { db_vault.item_encode_overview(dst.overview)? } catch { _ => fail .Vault }
+    if a != b { return false }
+    if src.overview.deleted { return true }
+    let da = rp_open_merged_detail(src_u, src)?
+    defer io_wipe_detail(mut da)
+    let db = rp_open_merged_detail(dst_u, dst)?
+    defer io_wipe_detail(mut db)
+    let ea = try { db_vault.item_encode_detail(da)? } catch { _ => fail .Vault }
+    defer hx_wipe_vec_mut(mut ea)
+    let eb = try { db_vault.item_encode_detail(db)? } catch { _ => fail .Vault }
+    defer hx_wipe_vec_mut(mut eb)
+    ea.len() == eb.len() && db_crypto.ct_eq(ea.view_of(), eb.view_of())
+}
+
+priv fn lgm_find_field(fields: [db_vault.SecretField], name: str) -> u64 {
+    for i in 0u64..fields.len() { if fields[i].name == name { return i } }
+    fields.len()
+}
+
+/// True when `src` observed every write in `dst` (each register's causal context covers dst's),
+/// so a delta carrying `src` may name dst's deltas as parents instead of conflicting with them.
+priv fn lgm_detail_covers(src: db_vault.ItemDetail, dst: db_vault.ItemDetail) -> bool fails { CliError } {
+    for i in 0u64..dst.fields.len() {
+        let f = dst.fields[i]
+        if f.value.entries.len() == 0u64 && f.value.ctx.entries.len() == 0u64 { continue }
+        let j = lgm_find_field(src.fields.view_of(), f.name)
+        if j == src.fields.len() { return false }
+        if !(try { db_vault.dvv_dominates(src.fields[j].value.ctx, f.value.ctx)? } catch { _ => fail .Vault }) { return false }
+    }
+    try { db_vault.dvv_dominates(src.notes.ctx, dst.notes.ctx)? } catch { _ => fail .Vault }
+}
+
+/// Parents for re-sealing `src` over `dst`: dst's undominated deltas when src supersedes them,
+/// otherwise none (a real concurrent edit).
+priv fn lgm_parents_for(src_u: UnlockedVault, src: rp_ItemSlot, dst_u: UnlockedVault, dst: rp_ItemSlot) -> Vec<db_vault.BlobHash> fails { CliError } {
+    let none: Vec<db_vault.BlobHash> = []
+    if dst.overview.deleted || dst.delta_details.len() == 0u64 { return none }
+    if dst.overview.updated_at > src.overview.updated_at { return none }
+    if !(try { db_vault.dvv_dominates(src.overview.tags.ctx, dst.overview.tags.ctx)? } catch { _ => fail .Vault }) { return none }
+    if !src.overview.deleted {
+        let sd = rp_open_merged_detail(src_u, src)?
+        defer io_wipe_detail(mut sd)
+        let dd = rp_open_merged_detail(dst_u, dst)?
+        defer io_wipe_detail(mut dd)
+        if !lgm_detail_covers(sd, dd)? { return none }
+    } else if dst.overview.updated_at > LGI_IMPORT_UPDATED_AT {
+        return none
+    }
+    let out: Vec<db_vault.BlobHash> = []
+    for i in 0u64..dst.delta_details.len() { out.push(dst.delta_details[i].delta_hash) }
+    out
+}
+
+/// Re-seals every item of `src` (live and deleted) into `dst` unless `dst` already holds the same
+/// state. Returns how many items were written.
+pub fn lgm_merge_items(src_dir: str, src_u: UnlockedVault, dst_dir: str, dst_u: UnlockedVault) -> u64
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
+    let ssh = vo_store_handle(src_dir)?
+    let dsh = vo_store_handle(dst_dir)?
+    let shead = vo_load_head_in_epoch(ssh, src_u.bootstrap, src_u.manifest)?
+    let sreplay: rp_Replay = rp_replay_full(ssh, src_u, shead)?
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(dst_u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let written: u64 = 0u64
+    let lock_fd = vo_lock_vault(dsh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let dhead = vo_load_head_in_epoch(dsh, dst_u.bootstrap, dst_u.manifest)?
+        let dreplay: rp_Replay = rp_replay_full(dsh, dst_u, dhead)?
+        for i in 0u64..sreplay.slots.len() {
+            let s = sreplay.slots[i]
+            let di = rp_find_slot(dreplay.slots.view_of(), s.item_id)
+            if di < dreplay.slots.len() && lgm_same_item(src_u, s, dst_u, dreplay.slots[di])? { continue }
+            let parents: Vec<db_vault.BlobHash> = if di < dreplay.slots.len() { lgm_parents_for(src_u, s, dst_u, dreplay.slots[di])? } else { [] }
+            let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+            defer rnd.zeroize()
+            let rv: [u8] = rnd.view_of()
+            if s.overview.deleted {
+                let sealed_ov = try {
+                    db_vault.item_seal_overview(k_ov, hx_copy_24(rv, 0u64), dst_u.bootstrap.vault_id, dst_u.bootstrap.current_epoch_id, s.overview)?
+                } catch { _ => fail .Vault }
+                let payload = rp_encode_payload(s.item_id, hx_copy_24(rv, 0u64), sealed_ov.view_of(), [0u8; 24], b"")?
+                lgm_append_concurrent(dsh, dst_u, k_ov, hx_copy_24(rv, 48u64), db_vault.DeltaKind.ItemDelete, move payload, parents)?
+            } else {
+                let detail = rp_open_merged_detail(src_u, s)?
+                defer io_wipe_detail(mut detail)
+                let payload = io_seal_put_payload(dst_u, k_ov, k_dt, s.item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), s.overview, detail)?
+                lgm_append_concurrent(dsh, dst_u, k_ov, hx_copy_24(rv, 48u64), db_vault.DeltaKind.ItemPut, move payload, parents)?
+            }
+            written += 1u64
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+    written
+}
+
+priv fn lgm_copy_if_present(from_dir: str, to_dir: str, name: str) needs { std.sys.Fs } fails { CliError } {
+    let p = hx_join_path(from_dir, name)
+    if bt_stat_opt(std.path.OsPath.from_str(p))? is .None { return () }
+    let raw = bt_read_file_bounded(p, 1048576u64)?
+    bt_write_file_atomic_replace(hx_join_path(to_dir, name), raw.view_of())?
+}
+
+priv fn lgm_remove_tree_quiet(path: str) needs { std.sys.Fs } fails { CliError } {
+    if bt_stat_opt(std.path.OsPath.from_str(path))? is .None { return () }
+    try { std.sys.Fs.remove_tree(path)? } catch { err => fail bt_map_io(err) }
+}
+
+pub fn lgm_join_dir(vault_dir: str) -> str { "${hx_trim_dir(vault_dir)}$LGM_JOIN_SUFFIX" }
+
+/// True when `vault_dir` holds a vault made from an old Rust vault (a join into it merges).
+pub fn lgm_is_legacy_vault(vault_dir: str) -> bool needs { std.sys.Fs } {
+    (std.sys.Fs.exists(vo_bootstrap_path(vault_dir)) ?? false) && (std.sys.Fs.exists(lgs_path(vault_dir)) ?? false)
+}
+
+/// Clears a stale join folder next to `vault_dir` before joining into it.
+pub fn lgm_prepare_join(vault_dir: str) needs { std.sys.Fs } fails { CliError } {
+    lgm_remove_tree_quiet(lgm_join_dir(vault_dir))?
+    lgm_remove_tree_quiet("${hx_trim_dir(vault_dir)}$LGM_OLD_SUFFIX")?
+}
+
+/// `lgm_join_dir(vault_dir)` now holds the vault this device joined with its own keys (secret
+/// key `sk_hex`, same `password`): merge every item of `vault_dir` (unlocked as `u`) into it,
+/// carry the origin record and device-local files over, and replace `vault_dir` with it.
+pub fn lgm_finish(
+    vault_dir: str, u: UnlockedVault, password: [u8], sk_hex: str, origin: LgsOrigin, created_at: u64,
+) -> u64 needs { crypto.Crypto, std.sys.Fs, std.sys.Random } fails { CliError } {
+    let dir = hx_trim_dir(vault_dir)
+    let tmp = lgm_join_dir(dir)
+    let old = "$dir$LGM_OLD_SUFFIX"
+    let merged: u64 = {
+        errdefer { if (try { lgm_remove_tree_quiet(tmp)? }) is .Err(_) { () } }
+        let sk = hx_decode_32(sk_hex)?
+        defer db_crypto.wipe_bytes(mut sk)
+        let joined = vo_unlock(tmp, std.slice.to_vec(password), sk)?
+        defer vo_wipe_unlocked(mut joined)
+        let n = lgm_merge_items(dir, u, tmp, joined)?
+        let rec = LgsOrigin { old_vault_id: origin.old_vault_id, created_at, secrets: origin.secrets.clone() }
+        defer lgs_wipe(mut rec)
+        lgs_save(tmp, joined.ed_seed, rec)?
+        lgm_copy_if_present(dir, tmp, "settings.dbv")?
+        if bt_stat_opt(std.path.OsPath.from_str(hx_join_path(dir, "device.sk")))? is .Some(_) {
+            bt_write_file_atomic_replace(hx_join_path(tmp, "device.sk"), std.bytes.of_str("$sk_hex\n"))?
+        }
+        n
+    }
+    try { std.sys.Fs.rename_os(std.path.OsPath.from_str(dir), std.path.OsPath.from_str(old))? } catch { err => fail bt_map_io(err) }
+    let back = try { std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(dir))? }
+    if back is .Err(err) {
+        if (try { std.sys.Fs.rename_os(std.path.OsPath.from_str(old), std.path.OsPath.from_str(dir))? }) is .Err(_) { () }
+        fail bt_map_io(err)
+    }
+    lgm_remove_tree_quiet(old)?
+    merged
+}
+
+pub struct LgmResult {
+    pub secret_key_hex: str
+    pub merged_items: u64
+}
+
+/// Rendezvous loser: join the vault in `bundle` (sent by `host_pub`) with this device's keys,
+/// then `lgm_finish`.
+pub fn lgm_join_and_merge(
+    vault_dir: str, u: UnlockedVault, password: [u8], bundle: [u8], host_pub: [u8; 32],
+    origin: LgsOrigin, created_at: u64,
+) -> LgmResult needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    lgm_prepare_join(vault_dir)?
+    let sk_hex = ja_join_bundle(lgm_join_dir(vault_dir), bundle, host_pub, u.ed_seed, u.kem_sk, u.noise_sk, password)?
+    let n = lgm_finish(vault_dir, u, password, sk_hex, origin, created_at)?
+    LgmResult { secret_key_hex: sk_hex, merged_items: n }
+}

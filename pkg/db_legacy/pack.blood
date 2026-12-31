@@ -1,0 +1,414 @@
+/// Old DBPK checkpoint packs (prefix `lgp_`): the sealed record layout and the Meta, Head
+/// and Secret plaintexts, joined back into the folded state plus its `PackMeta`.
+namespace db_legacy
+
+priv struct LgFront {
+    dev: [u8; 32]
+    seq: u64
+    id: [u8; 32]
+    clock: Vec<LgRef>
+}
+
+priv struct LgDot {
+    dev: [u8; 32]
+    seq: u64
+    clock: Vec<LgRef>
+}
+
+priv struct LgAdder {
+    dev: [u8; 32]
+    adder: [u8; 32]
+}
+
+priv struct LgMeta {
+    frontier: Vec<LgFront>
+    dots: Vec<LgDot>
+    tombs: Vec<LgW>
+    tomb_items: Vec<[u8; 16]>
+    mheads: Vec<LgMheads>
+    adders: Vec<LgAdder>
+    seen_keys: Vec<LgRef>
+    seen_by: Map<Vec<u8>, Vec<LgRef>>
+    epochs: Vec<[u8; 32]>
+}
+
+priv struct LgMheads {
+    dev: [u8; 32]
+    heads: Vec<[u8; 32]>
+}
+
+priv struct LgPack {
+    epoch: [u8; 32]
+    hash: [u8; 32]
+    size: u64
+    state: LgState
+    meta: LgMeta
+}
+
+priv const LGP_HDR: u64 = 136
+
+/// The epoch a pack is sealed under, if `b` has a pack header for `vault`.
+priv fn lgp_epoch(b: [u8], vault: [u8; 32]) -> Option<[u8; 32]> {
+    if b.len() < LGP_HDR || b[0] != 'D' || b[1] != 'B' || b[2] != 'P' || b[3] != 'K' || b[4] != 2 {
+        return .None
+    }
+    let at: u64 = 8
+    let vr = try lgw_id32(b, mut at)
+    let .Ok(v) = vr else { return .None }
+    if !lgw_eq(v, vault) {
+        return .None
+    }
+    at = 80
+    let er = try lgw_id32(b, mut at)
+    er.ok()
+}
+
+priv fn lgp_record(b: [u8], k: [u8; 32], pid: [u8; 32], ix: u64, tag: u8, off: u64, len: u64) -> Vec<u8> fails { LgError } {
+    if len < 44 || off < LGP_HDR || off + len > b.len() - 32 {
+        fail .Corrupt
+    }
+    if std.bytes.load_u32_be(b, off).to_u64() != len - 4 {
+        fail .Corrupt
+    }
+    let aad = pid.to_vec()
+    aad.push(((ix >> 24) & 0xff).to_u8())
+    aad.push(((ix >> 16) & 0xff).to_u8())
+    aad.push(((ix >> 8) & 0xff).to_u8())
+    aad.push((ix & 0xff).to_u8())
+    aad.push(tag)
+    let .Some(pt) = lgw_open_sealed(k, aad, b[off + 4..off + len]) else { fail .Corrupt }
+    pt
+}
+
+/// Opens a whole pack with its epoch key and joins it.
+priv fn lgp_open(b: [u8], vault: [u8; 32], k_e: [u8; 32]) -> LgPack fails { LgError } {
+    let size = b.len()
+    if size < LGP_HDR + 2 * 44 + 32 {
+        fail .Corrupt
+    }
+    let at: u64 = 80
+    let epoch = lgw_id32(b, mut at)?
+    let gen = lgw_u64(b, mut at)?
+    let count = lgw_u32(b, mut at)?
+    let index_off = lgw_u64(b, mut at)?
+    let index_len = lgw_u32(b, mut at)?
+    if gen == 0 || index_off < LGP_HDR + 44 || index_len < 44 || index_off + index_len > size - 32 || count < 2 || count % 2 != 0 {
+        fail .Corrupt
+    }
+    let trailer = lgw_hash(b[0..size - 32])?
+    if !lgw_eq(trailer, b[size - 32..size]) {
+        fail .Corrupt
+    }
+    let pid = lgw_hash(b[0..LGP_HDR])?
+    let m = k_e.to_vec()
+    std.Vec.push_bytes(mut m, vault)
+    std.Vec.push_bytes(mut m, epoch)
+    std.Vec.push_bytes(mut m, pid)
+    let k = lgw_kdf("deadbolt/v2 epoch pack", m)?
+    let meta_pt = lgp_record(b, k, pid, 0, 0, LGP_HDR, index_off - LGP_HDR)?
+    lgp_record(b, k, pid, 1, 1, index_off, index_len)?
+    let pk = LgPack { epoch, hash: lgw_hash(b)?, size, state: lgd_state(), meta: lgp_empty_meta() }
+    let item_count = lgp_meta(meta_pt, mut pk)?
+    let off = index_off + index_len
+    let ix: u64 = 2
+    while off < size - 32 {
+        lgw_need(b, off, 4)?
+        let hl = std.bytes.load_u32_be(b, off).to_u64() + 4
+        let head = lgp_record(b, k, pid, ix, 2, off, hl)?
+        off += hl
+        lgw_need(b, off, 4)?
+        let sl = std.bytes.load_u32_be(b, off).to_u64() + 4
+        let secret = lgp_record(b, k, pid, ix + 1, 3, off, sl)?
+        off += sl
+        ix += 2
+        lgp_item(head, secret, mut pk.state)?
+    }
+    if off != size - 32 || ix != count || pk.state.items.len() != item_count {
+        fail .Corrupt
+    }
+    lgp_validate(pk)?
+    pk
+}
+
+priv fn lgp_empty_meta() -> LgMeta {
+    LgMeta { frontier: [], dots: [], tombs: [], tomb_items: [], mheads: [], adders: [], seen_keys: [], seen_by: Map.new(), epochs: [] }
+}
+
+priv fn lgp_domain(b: [u8], mut at: u64, d: str) fails { LgError } {
+    let n = d.len()
+    lgw_need(b, at, n + 1)?
+    if !lgw_eq(b[at..at + n], std.bytes.of_str(d)) || b[at + n] != 0 {
+        fail .Corrupt
+    }
+    at += n + 1
+}
+
+/// A register: `vk` 0 string, 1 optional field value, 2 life, 3 device card.
+priv fn lgp_register(b: [u8], mut at: u64, vk: u8) -> Vec<LgW> fails { LgError } {
+    let n = lgw_count(b, mut at, LGW_MAX_ENTRIES, 77)?
+    let out: Vec<LgW> = []
+    for i in 0u64..n {
+        let w = LgW { author: lgw_id32(b, mut at)?, seq: lgw_u64(b, mut at)?, fid: lgw_id32(b, mut at)?, index: lgw_u32(b, mut at)?, some: false, kind: "", value: [], at_ms: 0 }
+        if i > 0 && !(lgd_key_cmp(out[i - 1], w) is .Less) {
+            fail .Corrupt
+        }
+        match vk {
+            0 => w.kind = lgw_str(b, mut at, LGW_MAX_LABEL)?,
+            1 => {
+                if lgf_opt_tag(b, mut at)? {
+                    w.some = true
+                    w.kind = lgw_str(b, mut at, LGW_MAX_LABEL)?
+                    w.value = lgw_str_bytes(b, mut at, LGW_MAX_VALUE)?
+                }
+            }
+            2 => {
+                if lgf_opt_tag(b, mut at)? {
+                    w.some = true
+                    w.at_ms = lgw_u64(b, mut at)?
+                }
+            }
+            _ => {
+                lgw_need(b, at, 32)?
+                at += 32
+                w.kind = lgw_str(b, mut at, LGW_MAX_LABEL)?
+            }
+        }
+        out.push(w)
+    }
+    out
+}
+
+priv fn lgp_meta(b: [u8], mut pk: LgPack) -> u64 fails { LgError } {
+    let at: u64 = 0
+    lgp_domain(b, mut at, "deadbolt/v2 pack meta")?
+    pk.state.meta = lgp_register(b, mut at, 0)?
+    let nc = lgw_count(b, mut at, LGW_MAX_ENTRIES, 36)?
+    let last: [u8; 32] = [0; 32]
+    for i in 0u64..nc {
+        let d = lgw_id32(b, mut at)?
+        lgw_asc(i == 0, last, d)?
+        last = d
+        if lgp_register(b, mut at, 3)?.len() == 0 {
+            fail .Corrupt
+        }
+    }
+    let nd = lgw_count(b, mut at, LGW_MAX_ENTRIES, 96)?
+    let prev_d: Vec<u8> = []
+    for i in 0u64..nd {
+        let raw = lgw_take(b, mut at, 96)?
+        lgw_asc(i == 0, prev_d, raw)?
+        let cp = lgw_key32(raw[0..32]) ?? last
+        let au = lgw_key32(raw[32..64]) ?? last
+        pk.state.disputes.push(LgDispute { checkpoint: cp, author: au })
+        prev_d = raw
+    }
+    let mt = std.mem.replace(mut pk.meta, lgp_empty_meta())
+    let n = lgw_count(b, mut at, LGW_MAX_ENTRIES, 76)?
+    for i in 0u64..n {
+        let dev = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, mt.frontier[i - 1].dev, dev)?
+        }
+        mt.frontier.push(LgFront { dev, seq: lgw_u64(b, mut at)?, id: lgw_id32(b, mut at)?, clock: lgf_clock(b, mut at)? })
+    }
+    let n2 = lgw_count(b, mut at, LGW_MAX_ENTRIES, 44)?
+    for i in 0u64..n2 {
+        let d = LgDot { dev: lgw_id32(b, mut at)?, seq: lgw_u64(b, mut at)?, clock: [] }
+        if i > 0 {
+            lgw_asc(false, lgw_slot(mt.dots[i - 1].dev, mt.dots[i - 1].seq), lgw_slot(d.dev, d.seq))?
+        }
+        d.clock = lgf_clock(b, mut at)?
+        mt.dots.push(d)
+    }
+    let n3 = lgw_count(b, mut at, LGW_MAX_ENTRIES, 96)?
+    for i in 0u64..n3 {
+        let item = lgw_id16(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, mt.tomb_items[i - 1], item)?
+        }
+        mt.tomb_items.push(item)
+        mt.tombs.push(LgW { author: lgw_id32(b, mut at)?, seq: lgw_u64(b, mut at)?, fid: lgw_id32(b, mut at)?, index: 0, some: true, kind: "", value: [], at_ms: lgw_u64(b, mut at)? })
+    }
+    let n4 = lgw_count(b, mut at, LGW_MAX_ENTRIES, 36)?
+    for i in 0u64..n4 {
+        let dev = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, mt.mheads[i - 1].dev, dev)?
+        }
+        let nh = lgw_count(b, mut at, LGW_MAX_ENTRIES, 32)?
+        let heads: Vec<[u8; 32]> = []
+        for j in 0u64..nh {
+            let h = lgw_id32(b, mut at)?
+            if j > 0 {
+                lgw_asc(false, heads[j - 1], h)?
+            }
+            heads.push(h)
+        }
+        mt.mheads.push(LgMheads { dev, heads })
+    }
+    let n5 = lgw_count(b, mut at, LGW_MAX_ENTRIES, 64)?
+    for i in 0u64..n5 {
+        let dev = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, mt.adders[i - 1].dev, dev)?
+        }
+        mt.adders.push(LgAdder { dev, adder: lgw_id32(b, mut at)? })
+    }
+    let n6 = lgw_count(b, mut at, LGW_MAX_ENTRIES, 44)?
+    for i in 0u64..n6 {
+        let key = LgRef { dev: lgw_id32(b, mut at)?, n: lgw_u64(b, mut at)? }
+        if i > 0 {
+            lgw_asc(false, lgw_slot(mt.seen_keys[i - 1].dev, mt.seen_keys[i - 1].n), lgw_slot(key.dev, key.n))?
+        }
+        let nt = lgw_count(b, mut at, LGW_MAX_ENTRIES, 40)?
+        let thr: Vec<LgRef> = []
+        for j in 0u64..nt {
+            let by = lgw_id32(b, mut at)?
+            if j > 0 {
+                lgw_asc(false, thr[j - 1].dev, by)?
+            }
+            thr.push(LgRef { dev: by, n: lgw_u64(b, mut at)? })
+        }
+        mt.seen_by.insert(lgw_slot(key.dev, key.n), thr)
+        mt.seen_keys.push(key)
+    }
+    let n7 = lgw_count(b, mut at, LGW_MAX_ENTRIES, 32)?
+    for i in 0u64..n7 {
+        let e = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, mt.epochs[i - 1], e)?
+        }
+        mt.epochs.push(e)
+    }
+    pk.meta = mt
+    let items = lgw_u32(b, mut at)?
+    lgw_end(b, at)?
+    items
+}
+
+priv fn lgp_is_secret(name: str, reg: [LgW]) -> bool {
+    if name.starts_with("@") {
+        return false
+    }
+    for w in reg {
+        if w.some && (w.kind == "secret" || w.kind == "otp" || w.kind == "note" || w.kind == "file") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lgp_winner_kind(reg: [LgW]) -> str {
+    let n = reg.len()
+    if n > 0 && reg[n - 1].some { reg[n - 1].kind.clone() } else { "" }
+}
+
+priv fn lgp_fields(b: [u8], mut at: u64, mut out: Vec<LgFieldReg>) fails { LgError } {
+    let n = lgw_count(b, mut at, LGW_MAX_ENTRIES, 8)?
+    for i in 0u64..n {
+        let name = lgf_field_name(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, std.bytes.of_str(out[out.len() - 1].name), std.bytes.of_str(name))?
+        }
+        let reg = lgp_register(b, mut at, 1)?
+        if reg.len() == 0 {
+            fail .Corrupt
+        }
+        out.push(LgFieldReg { name, reg })
+    }
+}
+
+priv fn lgp_item(head: [u8], secret: [u8], mut st: LgState) fails { LgError } {
+    let at: u64 = 0
+    lgp_domain(head, mut at, "deadbolt/v2 pack head")?
+    let id = lgw_id16(head, mut at)?
+    let it = LgItemSt { id, kind: lgp_register(head, mut at, 0)?, fields: [], life: lgp_register(head, mut at, 2)? }
+    if it.life.len() == 0 {
+        fail .Corrupt
+    }
+    lgp_fields(head, mut at, mut it.fields)?
+    let ns = lgw_count(head, mut at, LGW_MAX_ENTRIES, 8)?
+    let snames: Vec<str> = []
+    let skinds: Vec<str> = []
+    for i in 0u64..ns {
+        let name = lgf_field_name(head, mut at)?
+        if i > 0 {
+            lgw_asc(false, std.bytes.of_str(snames[i - 1]), std.bytes.of_str(name))?
+        }
+        for f in it.fields {
+            if f.name == name {
+                fail .Corrupt
+            }
+        }
+        snames.push(name)
+        skinds.push(lgw_str(head, mut at, LGW_MAX_LABEL)?)
+    }
+    lgw_end(head, at)?
+    for f in it.fields {
+        if lgp_is_secret(f.name, f.reg) {
+            fail .Corrupt
+        }
+    }
+    let sat: u64 = 0
+    lgp_domain(secret, mut sat, "deadbolt/v2 pack secret")?
+    if !lgw_eq(lgw_id16(secret, mut sat)?, id) {
+        fail .Corrupt
+    }
+    let sf: Vec<LgFieldReg> = []
+    lgp_fields(secret, mut sat, mut sf)?
+    if sf.len() != snames.len() {
+        fail .Corrupt
+    }
+    for i in 0u64..sf.len() {
+        if sf[i].name != snames[i] || !lgp_is_secret(sf[i].name, sf[i].reg) || lgp_winner_kind(sf[i].reg) != skinds[i] {
+            fail .Corrupt
+        }
+    }
+    let nf = lgw_count(secret, mut sat, LGW_MAX_ENTRIES, 4)?
+    let fills: Vec<str> = []
+    for i in 0u64..nf {
+        let name = lgf_field_name(secret, mut sat)?
+        if i > 0 {
+            lgw_asc(false, std.bytes.of_str(fills[i - 1]), std.bytes.of_str(name))?
+        }
+        let value = lgw_str_bytes(secret, mut sat, LGW_MAX_VALUE)?
+        if name != "credential-id" && name != "user-handle" {
+            fail .Corrupt
+        }
+        let matched = false
+        for f in it.fields {
+            let n = f.reg.len()
+            if f.name == name && f.reg[n - 1].some && lgw_eq(f.reg[n - 1].value, value) {
+                matched = true
+            }
+        }
+        if !matched {
+            fail .Corrupt
+        }
+        fills.push(name)
+    }
+    lgw_end(secret, sat)?
+    for f in it.fields {
+        let n = f.reg.len()
+        if (f.name == "credential-id" || f.name == "user-handle") && f.reg[n - 1].some {
+            let listed = false
+            for x in fills {
+                if x == f.name {
+                    listed = true
+                }
+            }
+            if !listed {
+                fail .Corrupt
+            }
+        }
+    }
+    for f in move sf {
+        it.fields.push(f)
+    }
+    it.fields.sort_by { a, b => std.bytes.cmp(std.bytes.of_str(a.name), std.bytes.of_str(b.name)) }
+    if st.items.len() > 0 {
+        lgw_asc(false, st.items[st.items.len() - 1].id, id)?
+    }
+    st.index.insert(id.to_vec(), st.items.len())
+    st.items.push(it)
+}

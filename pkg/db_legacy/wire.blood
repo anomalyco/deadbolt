@@ -1,0 +1,176 @@
+/// Strict big-endian readers for the old v2 wire (prefix `lgw_`): counts, strings, ids and
+/// the BLAKE3 / XChaCha20-Poly1305 calls every other file uses, with crypto failures mapped to
+/// `LgError`.
+namespace db_legacy
+
+priv const LGW_MAX_ENTRIES: u64 = 1048576
+priv const LGW_MAX_LABEL: u64 = 1024
+priv const LGW_MAX_VALUE: u64 = 14680064
+
+priv fn lgw_need(b: [u8], at: u64, n: u64) fails { LgError } {
+    if at > b.len() || b.len() - at < n {
+        fail .Corrupt
+    }
+}
+
+priv fn lgw_u8(b: [u8], mut at: u64) -> u8 fails { LgError } {
+    lgw_need(b, at, 1)?
+    let v = b[at]
+    at += 1
+    v
+}
+
+priv fn lgw_u16(b: [u8], mut at: u64) -> u64 fails { LgError } {
+    lgw_need(b, at, 2)?
+    let v = std.bytes.load_u16_be(b, at).to_u64()
+    at += 2
+    v
+}
+
+priv fn lgw_u32(b: [u8], mut at: u64) -> u64 fails { LgError } {
+    lgw_need(b, at, 4)?
+    let v = std.bytes.load_u32_be(b, at).to_u64()
+    at += 4
+    v
+}
+
+priv fn lgw_u64(b: [u8], mut at: u64) -> u64 fails { LgError } {
+    lgw_need(b, at, 8)?
+    let v = std.bytes.load_u64_be(b, at)
+    at += 8
+    v
+}
+
+priv fn lgw_id32(b: [u8], mut at: u64) -> [u8; 32] fails { LgError } {
+    lgw_need(b, at, 32)?
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = b[at + i] }
+    at += 32
+    out
+}
+
+priv fn lgw_id16(b: [u8], mut at: u64) -> [u8; 16] fails { LgError } {
+    lgw_need(b, at, 16)?
+    let out: [u8; 16] = [0; 16]
+    for i in 0u64..16 { out[i] = b[at + i] }
+    at += 16
+    out
+}
+
+priv fn lgw_take(b: [u8], mut at: u64, n: u64) -> Vec<u8> fails { LgError } {
+    lgw_need(b, at, n)?
+    let v = b[at..at + n].to_vec()
+    at += n
+    v
+}
+
+/// A `u32be` length-prefixed UTF-8 string of at most `max` bytes, as raw bytes.
+priv fn lgw_str_bytes(b: [u8], mut at: u64, max: u64) -> Vec<u8> fails { LgError } {
+    let n = lgw_u32(b, mut at)?
+    if n > max {
+        fail .Corrupt
+    }
+    let v = lgw_take(b, mut at, n)?
+    std.bytes.validate_utf8(v) catch { std.Malformed { .. } => fail .Corrupt }
+    v
+}
+
+priv fn lgw_str(b: [u8], mut at: u64, max: u64) -> str fails { LgError } {
+    let v = lgw_str_bytes(b, mut at, max)?
+    lgw_text(v)?
+}
+
+priv fn lgw_text(v: [u8]) -> str fails { LgError } {
+    std.text.from_utf8_slice(v) catch { std.Malformed { .. } => fail .Corrupt }
+}
+
+/// A `u32be` count no higher than `max` whose items each take at least `min_item` bytes.
+priv fn lgw_count(b: [u8], mut at: u64, max: u64, min_item: u64) -> u64 fails { LgError } {
+    let n = lgw_u32(b, mut at)?
+    if n > max || n > LGW_MAX_ENTRIES {
+        fail .Corrupt
+    }
+    if b.len() - at < n * min_item {
+        fail .Corrupt
+    }
+    n
+}
+
+priv fn lgw_end(b: [u8], at: u64) fails { LgError } {
+    if at != b.len() {
+        fail .Corrupt
+    }
+}
+
+/// Fails unless `next` sorts strictly after `prev` (byte order); `first` skips the check.
+priv fn lgw_asc(first: bool, prev: [u8], next: [u8]) fails { LgError } {
+    if !first && !(std.bytes.cmp(prev, next) is .Less) {
+        fail .Corrupt
+    }
+}
+
+priv fn lgw_eq(a: [u8], b: [u8]) -> bool {
+    std.bytes.cmp(a, b) is .Equal
+}
+
+priv fn lgw_lt(a: [u8], b: [u8]) -> bool {
+    std.bytes.cmp(a, b) is .Less
+}
+
+priv fn lgw_is_zero(a: [u8]) -> bool {
+    for x in a {
+        if x != 0 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgw_push_u64(mut out: Vec<u8>, v: u64) {
+    for i in 0u64..8 {
+        out.push(((v >> (56 - 8 * i)) & 0xff).to_u8())
+    }
+}
+
+/// `author ‖ u64be seq`: the map key of one stream slot.
+priv fn lgw_slot(author: [u8; 32], seq: u64) -> Vec<u8> {
+    let k = author.to_vec()
+    lgw_push_u64(mut k, seq)
+    k
+}
+
+priv fn lgw_kdf(ctx: str, m: [u8]) -> [u8; 32] fails { LgError } {
+    db_crypto.blake3_derive_key(ctx, m) catch { _ => fail .Corrupt }
+}
+
+priv fn lgw_hash(m: [u8]) -> [u8; 32] fails { LgError } {
+    db_crypto.blake3_hash(m) catch { _ => fail .Corrupt }
+}
+
+priv fn lgw_keyed(k: [u8; 32], m: [u8]) -> [u8; 32] fails { LgError } {
+    db_crypto.blake3_keyed(k, m) catch { _ => fail .Corrupt }
+}
+
+/// XChaCha20-Poly1305 open of `nonce[24] ‖ ct ‖ tag[16]`; `.None` when it does not authenticate.
+priv fn lgw_open_sealed(key: [u8; 32], aad: [u8], sealed: [u8]) -> Option<Vec<u8>> {
+    if sealed.len() < 40 {
+        return .None
+    }
+    let nonce: [u8; 24] = [0; 24]
+    for i in 0u64..24 { nonce[i] = sealed[i] }
+    lgw_open(key, nonce, aad, sealed[24..sealed.len()])
+}
+
+priv fn lgw_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], ct: [u8]) -> Option<Vec<u8>> {
+    let r = try db_crypto.xchacha20_poly1305_open(key, nonce, aad, ct)
+    r.ok()
+}
+
+priv fn lgw_key32(v: [u8]) -> Option<[u8; 32]> {
+    if v.len() != 32 {
+        return .None
+    }
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 { out[i] = v[i] }
+    .Some(out)
+}

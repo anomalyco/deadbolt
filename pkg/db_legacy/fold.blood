@@ -1,0 +1,463 @@
+/// The old data fold (prefix `lgd_`), from `rust-final`'s `v2/fold.rs`, `causal.rs` and
+/// `state.rs`: per-author `prev` chains, transitive causal closures, and multi-value
+/// registers whose winner is the highest `(author, seq, frame, op index)`.
+namespace db_legacy
+
+priv struct LgClosure {
+    clock: Vec<LgRef>
+    pre: Vec<LgRef>
+}
+
+priv struct LgStart {
+    dev: [u8; 32]
+    next: u64
+    prev: [u8; 32]
+    closure: LgClosure
+    frontier: Option<u64>
+}
+
+priv struct LgChain {
+    dev: [u8; 32]
+    raw: Vec<u64>
+    closures: Vec<LgClosure>
+}
+
+/// One register write. Fields: `some` false is a clear. Life: `some` true is a delete at
+/// `at_ms`. Kind and vault-name registers keep their string in `kind`.
+priv struct LgW {
+    author: [u8; 32]
+    seq: u64
+    fid: [u8; 32]
+    index: u64
+    some: bool
+    kind: str
+    value: Vec<u8>
+    at_ms: u64
+}
+
+priv struct LgFieldReg {
+    name: str
+    reg: Vec<LgW>
+}
+
+priv struct LgItemSt {
+    id: [u8; 16]
+    kind: Vec<LgW>
+    fields: Vec<LgFieldReg>
+    life: Vec<LgW>
+}
+
+priv struct LgDispute {
+    checkpoint: [u8; 32]
+    author: [u8; 32]
+}
+
+priv struct LgState {
+    items: Vec<LgItemSt>
+    index: Map<Vec<u8>, u64>
+    meta: Vec<LgW>
+    disputes: Vec<LgDispute>
+}
+
+priv struct LgBook {
+    at: Map<Vec<u8>, u64>
+    closures: Vec<LgClosure>
+    seen_by: Map<Vec<u8>, Vec<LgRef>>
+}
+
+priv fn lgd_state() -> LgState {
+    LgState { items: [], index: Map.new(), meta: [], disputes: [] }
+}
+
+priv fn lgd_get(c: [LgRef], dev: [u8; 32]) -> u64 {
+    lgm_find(c, dev) ?? 0
+}
+
+/// Sets `dev` to `max(current, n)`, keeping the list sorted; `keep_zero` stores a 0 entry.
+priv fn lgd_raise(mut c: Vec<LgRef>, dev: [u8; 32], n: u64, keep_zero: bool) {
+    if n == 0 && !keep_zero {
+        return
+    }
+    for i in 0u64..c.len() {
+        match std.bytes.cmp(c[i].dev, dev) {
+            .Equal => {
+                if n > c[i].n {
+                    c[i].n = n
+                }
+                return
+            }
+            .Greater => {
+                c.push(LgRef { dev, n })
+                c.sort_by { a, b => std.bytes.cmp(a.dev, b.dev) }
+                return
+            }
+            .Less => {},
+        }
+    }
+    c.push(LgRef { dev, n })
+}
+
+priv fn lgd_join(mut a: LgClosure, b: LgClosure) {
+    for r in b.clock {
+        lgd_raise(mut a.clock, r.dev, r.n, false)
+    }
+    for r in b.pre {
+        lgd_raise(mut a.pre, r.dev, r.n, true)
+    }
+}
+
+priv fn lgd_start(starts: [LgStart], dev: [u8; 32]) -> Option<u64> {
+    for i in 0u64..starts.len() {
+        if lgw_eq(starts[i].dev, dev) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn lgd_chain_of(chains: [LgChain], dev: [u8; 32]) -> Option<u64> {
+    for i in 0u64..chains.len() {
+        if lgw_eq(chains[i].dev, dev) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// `f`'s closure, or `.None` while a frame it names is neither compacted nor resolved.
+priv fn lgd_close(
+    ds: [LgData],
+    f: LgData,
+    res: LgRes,
+    starts: [LgStart],
+    cuts: [LgRef],
+    chains: [LgChain],
+) -> Option<LgClosure> {
+    let own = lgd_chain_of(chains, f.author) ?? 0
+    let own_start = lgd_start(starts, f.author)
+    let c = LgClosure { clock: [], pre: [] }
+    let nown = chains[own].closures.len()
+    if nown > 0 {
+        c = chains[own].closures[nown - 1].clone()
+    } else if own_start is .Some(si) {
+        c = starts[si].closure.clone()
+    }
+    if lgv_authorized(res, f.epoch) {
+        for r in f.refs {
+            let cut = lgm_find(cuts, r.dev)
+            let count = r.n
+            if cut is .Some(cv) {
+                if cv == 0 {
+                    continue
+                }
+                count = std.num.min(count, cv)
+            }
+            if count == 0 {
+                return .None
+            }
+            let seq = count - 1
+            lgd_raise(mut c.clock, r.dev, count, false)
+            let st = lgd_start(starts, r.dev)
+            let next: u64 = 0
+            if st is .Some(si) {
+                next = starts[si].next
+                if starts[si].frontier is .Some(fr) {
+                    if seq <= fr {
+                        lgd_raise(mut c.pre, r.dev, seq, true)
+                        if seq == fr {
+                            lgd_join(mut c, starts[si].closure)
+                        }
+                        continue
+                    }
+                }
+            }
+            if seq < next {
+                return .None
+            }
+            let .Some(ci) = lgd_chain_of(chains, r.dev) else { return .None }
+            let idx = seq - next
+            if idx >= chains[ci].closures.len() {
+                return .None
+            }
+            lgd_join(mut c, chains[ci].closures[idx])
+        }
+    }
+    lgd_raise(mut c.clock, f.author, f.seq + 1, false)
+    .Some(c)
+}
+
+/// Per author, the gap-free, fork-free `prev` chain from its start, each frame with its
+/// causal closure, cut at the first frame that cannot be resolved yet.
+priv fn lgd_chains(ds: [LgData], res: LgRes, starts: [LgStart]) -> Vec<LgChain> {
+    let cuts = res.data_fork.clone()
+    let slots: Map<Vec<u8>, u64> = Map.new()
+    let pool: Map<Vec<u8>, u64> = Map.new()
+    let authors: Vec<[u8; 32]> = []
+    for i in 0u64..ds.len() {
+        let f = ds[i]
+        let next: u64 = 0
+        if lgd_start(starts, f.author) is .Some(si) {
+            next = starts[si].next
+        }
+        if f.seq < next {
+            continue
+        }
+        if !lgm_has(authors, f.author) {
+            authors.push(f.author)
+        }
+        if lgv_pin_seq(res, f.author) is .Some(ps) {
+            if f.seq <= ps {
+                pool.insert(f.id.to_vec(), i)
+                continue
+            }
+        }
+        let key = lgw_slot(f.author, f.seq)
+        if slots.lookup(key.clone()) is .Some(j) {
+            if j != std.u64.MAX && !lgw_eq(ds[j].id, f.id) {
+                slots.insert(key, std.u64.MAX)
+                let cur = lgm_find(cuts, f.author)
+                if cur is .Some(cv) {
+                    if f.seq < cv {
+                        cuts.retain { r => !lgw_eq(r.dev, f.author) }
+                        cuts.push(LgRef { dev: f.author, n: f.seq })
+                    }
+                } else {
+                    cuts.push(LgRef { dev: f.author, n: f.seq })
+                }
+            }
+        } else {
+            slots.insert(key, i)
+        }
+    }
+    lgv_sort_ids(mut authors)
+    let chains: Vec<LgChain> = []
+    for a in authors {
+        let seq: u64 = 0
+        let prev: [u8; 32] = [0; 32]
+        if lgd_start(starts, a) is .Some(si) {
+            seq = starts[si].next
+            prev = starts[si].prev
+        }
+        let raw: Vec<u64> = []
+        let complete = true
+        for p in res.pinned {
+            if lgw_eq(p.dev, a) && seq <= p.seq {
+                let back: Vec<u64> = []
+                let cur_id = p.id
+                let cur_seq = p.seq
+                complete = false
+                while true {
+                    let .Some(fi) = pool.lookup(cur_id.to_vec()) else { break }
+                    if !lgw_eq(ds[fi].author, a) || ds[fi].seq != cur_seq {
+                        break
+                    }
+                    back.push(fi)
+                    if cur_seq == seq {
+                        complete = lgw_eq(ds[fi].prev, prev)
+                        break
+                    }
+                    cur_id = ds[fi].prev
+                    cur_seq -= 1
+                }
+                if complete {
+                    back.reverse()
+                    for x in back {
+                        raw.push(x)
+                    }
+                    seq = p.seq + 1
+                    prev = p.id
+                }
+            }
+        }
+        if complete {
+            let cut = lgm_find(cuts, a) ?? std.u64.MAX
+            while seq < cut {
+                let .Some(fi) = slots.lookup(lgw_slot(a, seq)) else { break }
+                if fi == std.u64.MAX || !lgw_eq(ds[fi].prev, prev) {
+                    break
+                }
+                raw.push(fi)
+                prev = ds[fi].id
+                seq += 1
+            }
+        }
+        chains.push(LgChain { dev: a, raw, closures: [] })
+    }
+    while true {
+        let progress = false
+        for ci in 0u64..chains.len() {
+            while chains[ci].closures.len() < chains[ci].raw.len() {
+                let fi = chains[ci].raw[chains[ci].closures.len()]
+                let .Some(c) = lgd_close(ds, ds[fi], res, starts, cuts, chains) else { break }
+                chains[ci].closures.push(c)
+                progress = true
+            }
+        }
+        if !progress {
+            break
+        }
+    }
+    chains
+}
+
+priv fn lgd_counts(res: LgRes, f: LgData) -> bool {
+    lgv_authorized(res, f.epoch) && lgv_counts_data(res, f.author, f.seq)
+}
+
+priv fn lgd_closure_covers(book: LgBook, c: LgClosure, ta: [u8; 32], ts: u64) -> bool {
+    if lgd_get(c.clock, ta) > ts {
+        return true
+    }
+    let .Some(thr) = book.seen_by.get_view(lgw_slot(ta, ts)) else { return false }
+    for p in c.pre {
+        if lgm_find(thr.view_of(), p.dev) is .Some(t) {
+            if p.n >= t {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// True iff frame `(ha, hs)` saw frame `(ta, ts)`.
+priv fn lgd_covers(book: LgBook, ha: [u8; 32], hs: u64, ta: [u8; 32], ts: u64) -> bool {
+    if book.at.lookup(lgw_slot(ha, hs)) is .Some(i) {
+        return lgd_closure_covers(book, book.closures[i], ta, ts)
+    }
+    let .Some(thr) = book.seen_by.get_view(lgw_slot(ta, ts)) else { return false }
+    if lgm_find(thr.view_of(), ha) is .Some(t) {
+        return hs >= t
+    }
+    false
+}
+
+priv fn lgd_follows(book: LgBook, x: LgW, y: LgW) -> bool {
+    if lgw_eq(x.author, y.author) && x.seq == y.seq {
+        return y.index < x.index
+    }
+    lgd_covers(book, x.author, x.seq, y.author, y.seq)
+}
+
+priv fn lgd_key_cmp(a: LgW, b: LgW) -> Ordering {
+    let c = std.bytes.cmp(a.author, b.author)
+    if !(c is .Equal) {
+        return c
+    }
+    if a.seq != b.seq {
+        return a.seq.cmp(b.seq)
+    }
+    let d = std.bytes.cmp(a.fid, b.fid)
+    if !(d is .Equal) {
+        return d
+    }
+    a.index.cmp(b.index)
+}
+
+priv fn lgd_insert(mut reg: Vec<LgW>, move w: LgW, book: LgBook) {
+    for e in reg {
+        if lgd_key_cmp(e, w) is .Equal {
+            return
+        }
+        if lgd_follows(book, e, w) {
+            return
+        }
+    }
+    reg.retain { e => !lgd_follows(book, w, e) }
+    reg.push(w)
+    reg.sort_by { a, b => lgd_key_cmp(a, b) }
+}
+
+priv fn lgd_item(mut st: LgState, id: [u8; 16]) -> u64 {
+    if st.index.lookup(id.to_vec()) is .Some(i) {
+        return i
+    }
+    st.items.push(LgItemSt { id, kind: [], fields: [], life: [] })
+    st.index.insert(id.to_vec(), st.items.len() - 1)
+    st.items.len() - 1
+}
+
+priv fn lgd_field(mut it: LgItemSt, name: str) -> u64 {
+    for i in 0u64..it.fields.len() {
+        if it.fields[i].name == name {
+            return i
+        }
+    }
+    it.fields.push(LgFieldReg { name: name.clone(), reg: [] })
+    it.fields.len() - 1
+}
+
+/// Applies the ops of one counted Data frame whose closure is already in `book`.
+priv fn lgd_apply(mut st: LgState, f: LgData, book: LgBook) {
+    for oi in 0u64..f.ops.len() {
+        let op = f.ops[oi]
+        let w = LgW { author: f.author, seq: f.seq, fid: f.id, index: oi, some: false, kind: "", value: [], at_ms: 0 }
+        let alive = w.clone()
+        if op.tag <= 4 {
+            let i = lgd_item(mut st, op.item)
+            match op.tag {
+                0 => {
+                    w.kind = op.name.clone()
+                    lgd_insert(mut st.items[i].kind, move w, book)
+                    lgd_insert(mut st.items[i].life, move alive, book)
+                }
+                1 | 2 => {
+                    if op.tag == 1 {
+                        w.some = true
+                        w.kind = op.kind.clone()
+                        w.value = op.value.clone()
+                    }
+                    let fi = lgd_field(mut st.items[i], op.name)
+                    lgd_insert(mut st.items[i].fields[fi].reg, move w, book)
+                    lgd_insert(mut st.items[i].life, move alive, book)
+                }
+                3 => {
+                    w.some = true
+                    w.at_ms = f.ts
+                    lgd_insert(mut st.items[i].life, move w, book)
+                }
+                _ => lgd_insert(mut st.items[i].life, move alive, book),
+            }
+        } else if op.tag == 5 {
+            w.kind = op.name.clone()
+            lgd_insert(mut st.meta, move w, book)
+        } else if op.tag == 7 {
+            let dup = false
+            for d in st.disputes {
+                if lgw_eq(d.checkpoint, op.dev) && lgw_eq(d.author, f.author) {
+                    dup = true
+                }
+            }
+            if !dup {
+                st.disputes.push(LgDispute { checkpoint: op.dev, author: f.author })
+            }
+        }
+    }
+}
+
+/// Books every resolved closure, then applies every counted Data frame.
+priv fn lgd_apply_chains(mut st: LgState, mut book: LgBook, ds: [LgData], res: LgRes, chains: [LgChain]) {
+    for c in chains {
+        for k in 0u64..c.closures.len() {
+            let f = ds[c.raw[k]]
+            book.closures.push(c.closures[k].clone())
+            book.at.insert(lgw_slot(f.author, f.seq), book.closures.len() - 1)
+        }
+    }
+    for c in chains {
+        for k in 0u64..c.closures.len() {
+            let f = ds[c.raw[k]]
+            if !f.is_cp && lgd_counts(res, f) {
+                lgd_apply(mut st, f, book)
+            }
+        }
+    }
+}
+
+priv fn lgd_deleted(it: LgItemSt) -> bool {
+    for w in it.life {
+        if !w.some {
+            return false
+        }
+    }
+    true
+}

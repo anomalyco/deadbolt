@@ -2,6 +2,24 @@
 /// decrypted; callers wipe it with `lg_wipe_vault` when done.
 namespace db_legacy
 
+/// One file of an old data dir: `path` relative to the dir with `/` separators
+/// (`device/local-76.sealed`, `v/<vault hex>/wal-1.log`).
+pub struct LgFile {
+    pub path: str
+    pub bytes: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum LgError {
+    /// The passphrase does not open the device's slot.
+    BadPassphrase,
+    /// No readable `device/local-<m>.sealed`.
+    NoDevice,
+    Corrupt,
+    /// A shape this reader does not follow (a forked membership log, an unknown key slot).
+    Unsupported,
+}
+
 /// One standing write of a field register (old field type name and raw value bytes; a `file`
 /// field holds `name\n<base64>` as the old app stored it).
 pub struct LgValue {

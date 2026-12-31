@@ -1,0 +1,386 @@
+/// Reading an old data dir (prefix `lgo_`): `lg_open` unlocks the device, then per vault
+/// resolves membership, unlocks epochs, opens the WAL (and the newest pack) and projects the
+/// folded registers into `LgVault`s.
+namespace db_legacy
+
+priv const LGO_KINDS: [str; 18] = [
+    "login", "card", "note", "ssh", "identity", "passkey", "api", "database", "server",
+    "wifi", "license", "bank", "document", "passport", "driver-license", "membership",
+    "crypto", "id-document",
+]
+
+/// Unlocks `files` (an old data dir) with `passphrase` and reads every vault in it.
+pub fn lg_open(files: [LgFile], passphrase: [u8]) -> Vec<LgVault> needs { crypto.Crypto } fails { LgError } {
+    let dev = lgu_device(files, passphrase)?
+    let ids: Vec<[u8; 32]> = []
+    for f in files {
+        if f.path.len() > 67 && f.path.starts_with("v/") && f.path.byte(66) == '/' {
+            if lgo_unhex32(f.path[2..66]) is .Some(id) {
+                if !lgm_has(ids, id) {
+                    ids.push(id)
+                }
+            }
+        }
+    }
+    lgv_sort_ids(mut ids)
+    let out: Vec<LgVault> = []
+    for id in ids {
+        out.push(lgo_vault(files, id, dev)?)
+    }
+    out
+}
+
+priv fn lgo_nibble(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' {
+        return .Some(c - '0')
+    }
+    if c >= 'a' && c <= 'f' {
+        return .Some(c - 'a' + 10)
+    }
+    .None
+}
+
+priv fn lgo_unhex32(s: str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return .None
+    }
+    let out: [u8; 32] = [0; 32]
+    for i in 0u64..32 {
+        let .Some(h) = lgo_nibble(s.byte(2 * i)) else { return .None }
+        let .Some(l) = lgo_nibble(s.byte(2 * i + 1)) else { return .None }
+        out[i] = h * 16 + l
+    }
+    .Some(out)
+}
+
+/// Every frame of the logs `v/<id>/<name>` (`wal-<n>.log` ascending, or `members.log`),
+/// deduplicated by id and filtered to `vault`.
+priv fn lgo_frames(files: [LgFile], dir: str, vault: [u8; 32], wal: bool) -> Vec<LgFrame> fails { LgError } {
+    let logs: Vec<(u64, u64)> = []
+    for i in 0u64..files.len() {
+        let p = files[i].path
+        if !p.starts_with(dir) {
+            continue
+        }
+        let name = p[dir.len()..p.len()]
+        if wal {
+            if lgu_numbered(name, "wal-", ".log") is .Some(n) {
+                logs.push((n, i))
+            }
+        } else if name == "members.log" {
+            logs.push((0, i))
+        }
+    }
+    logs.sort_by { a, b => a.0.cmp(b.0) }
+    let seen: Set<Vec<u8>> = Set.new()
+    let out: Vec<LgFrame> = []
+    for l in logs {
+        for rec in lgf_log_records(files[l.1].bytes)? {
+            let r = try lgf_frame(rec)
+            let .Ok(f) = r else { continue }
+            if !lgw_eq(f.vault, vault) || (f.kind == 0) == wal {
+                continue
+            }
+            if seen.insert(f.id.to_vec()) {
+                out.push(f)
+            }
+        }
+    }
+    out
+}
+
+/// Lowest seq per author with two distinct frames at one slot.
+priv fn lgo_forks(slots: [LgPin]) -> Vec<LgRef> {
+    let seen: Map<Vec<u8>, [u8; 32]> = Map.new()
+    let out: Vec<LgRef> = []
+    for s in slots {
+        let k = lgw_slot(s.dev, s.seq)
+        if seen.lookup(k.clone()) is .Some(other) {
+            if !lgw_eq(other, s.id) {
+                let cur = lgm_find(out, s.dev)
+                if cur is .Some(c) {
+                    if s.seq < c {
+                        out.retain { r => !lgw_eq(r.dev, s.dev) }
+                        out.push(LgRef { dev: s.dev, n: s.seq })
+                    }
+                } else {
+                    out.push(LgRef { dev: s.dev, n: s.seq })
+                }
+            }
+        } else {
+            seen.insert(k, s.id)
+        }
+    }
+    out.sort_by { a, b => std.bytes.cmp(a.dev, b.dev) }
+    out
+}
+
+/// The newest `gen-<n>.pack` whose header and trailer check out, opened with its epoch key.
+priv fn lgo_pack(files: [LgFile], dir: str, vault: [u8; 32], keys: [LgKey]) -> Option<LgPack> {
+    let best: Option<(u64, u64)> = .None
+    for i in 0u64..files.len() {
+        let p = files[i].path
+        if !p.starts_with(dir) {
+            continue
+        }
+        let .Some(n) = lgu_numbered(p[dir.len()..p.len()], "gen-", ".pack") else { continue }
+        let b = files[i].bytes
+        if b.len() < 136 + 120 || std.bytes.load_u64_be(b, 112) != n {
+            continue
+        }
+        let hr = try db_crypto.blake3_hash(b[0..b.len() - 32])
+        let .Ok(tr) = hr else { continue }
+        if !lgw_eq(tr, b[b.len() - 32..b.len()]) {
+            continue
+        }
+        let newer = match best {
+            .Some(x) => n > x.0,
+            .None => true,
+        }
+        if newer {
+            best = .Some((n, i))
+        }
+    }
+    let .Some(pick) = best else { return .None }
+    let b = files[pick.1].bytes
+    let .Some(epoch) = lgp_epoch(b, vault) else { return .None }
+    let .Some(k) = lge_held(keys, epoch) else { return .None }
+    let r = try lgp_open(b, vault, k)
+    r.ok()
+}
+
+priv fn lgo_vault(files: [LgFile], vault: [u8; 32], dev: LgDevice) -> LgVault fails { LgError } {
+    let dir = "v/"
+    dir.push(std.enc.hex_str(vault))
+    dir.push("/")
+    let members: Vec<LgMember> = []
+    let mslots: Vec<LgPin> = []
+    for f in move lgo_frames(files, dir, vault, false)? {
+        mslots.push(LgPin { dev: f.author, seq: f.seq, id: f.id })
+        if lgf_member(move f) is .Some(m) {
+            members.push(m)
+        }
+    }
+    if lgo_forks(mslots).len() > 0 {
+        fail .Unsupported
+    }
+    let wal = lgo_frames(files, dir, vault, true)?
+    let dslots: Vec<LgPin> = []
+    for f in wal {
+        dslots.push(LgPin { dev: f.author, seq: f.seq, id: f.id })
+    }
+    let data_forks = lgo_forks(dslots)
+    let sel: Vec<u64> = []
+    for k in 0u64..members.len() {
+        sel.push(k)
+    }
+    let res = lgv_resolve(vault, members, sel, data_forks, Map.new(), false)?
+    let epochs = lge_graph(members, res)
+    let keys = lge_unlock(vault, dev, epochs)
+    let ds: Vec<LgData> = []
+    for f in wal {
+        if lge_held(keys, f.epoch) is .Some(k) {
+            let r = try lgf_open_data(f, k)
+            if r is .Ok(d) {
+                ds.push(d)
+                continue
+            }
+        }
+        if res.dag.contains(f.epoch.to_vec()) && !lgv_authorized(res, f.epoch) {
+            ds.push(lgf_unreadable(f))
+        }
+    }
+    let adders = lgk_adders(members, res)
+    let state = lgk_scratch(ds, res)
+    if lgo_pack(files, dir, vault, keys) is .Some(pk) {
+        if lgk_still_valid(res, pk.meta, adders) {
+            if lgk_checkpoint(ds, res, pk) is .Some(cp) {
+                let st = lgk_from_pack(ds, res, move pk)
+                if !lgk_disputed(st, res, cp) {
+                    state = st
+                }
+            }
+        }
+    }
+    lgo_project(vault, dev, res, epochs, keys, state)?
+}
+
+priv fn lgo_valid_name(n: str) -> bool {
+    if n.len() < 1 || n.len() > 64 || n.byte(0) < 'a' || n.byte(0) > 'z' {
+        return false
+    }
+    for i in 0u64..n.len() {
+        let c = n.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgo_project(
+    vault: [u8; 32],
+    dev: LgDevice,
+    res: LgRes,
+    epochs: [LgEpoch],
+    keys: [LgKey],
+    move st: LgState,
+) -> LgVault fails { LgError } {
+    let name = "vault"
+    let nm = st.meta.len()
+    if nm > 0 && lgo_valid_name(st.meta[nm - 1].kind) {
+        name = st.meta[nm - 1].kind.clone()
+    }
+    let push: Vec<[u8; 16]> = []
+    for d in res.nets {
+        let m = vault.to_vec()
+        std.Vec.push_bytes(mut m, d)
+        let x = db_crypto.blake3_derive_key_xof("deadbolt/v2 device push registration v1", m, 16) catch { _ => fail .Corrupt }
+        let id: [u8; 16] = [0; 16]
+        for i in 0u64..16 { id[i] = x[i] }
+        push.push(id)
+    }
+    let order: Vec<u64> = []
+    for i in 0u64..st.items.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b => std.bytes.cmp(st.items[a].id, st.items[b].id) }
+    let items: Vec<LgItem> = []
+    for i in order {
+        let it = st.items[i]
+        let is_push = false
+        for p in push {
+            if lgw_eq(p, it.id) {
+                is_push = true
+            }
+        }
+        let nk = it.kind.len()
+        if is_push || nk == 0 {
+            continue
+        }
+        let kind = it.kind[nk - 1].kind.clone()
+        let known = false
+        for k in LGO_KINDS {
+            if k == kind {
+                known = true
+            }
+        }
+        if known {
+            items.push(lgo_item(it, kind)?)
+        }
+    }
+    let tips: Vec<[u8; 32]> = []
+    let rdv: Vec<[u8; 32]> = []
+    for t in lge_clean_tips(epochs, res) {
+        if lge_held(keys, t) is .Some(k) {
+            let m = k.to_vec()
+            std.Vec.push_bytes(mut m, vault)
+            tips.push(t)
+            rdv.push(lgw_kdf("deadbolt.v1.legacy-rdv", m)?)
+        }
+    }
+    LgVault { id: vault, name, items, removed: lgv_removed_at(res, dev.me).is_some(), tips, rdv_secrets: rdv }
+}
+
+/// The winning value of register `reg`, if it is set.
+priv fn lgo_winner(reg: [LgW]) -> Option<Vec<u8>> {
+    let n = reg.len()
+    if n > 0 && reg[n - 1].some {
+        return .Some(reg[n - 1].value.clone())
+    }
+    .None
+}
+
+priv fn lgo_item(it: LgItemSt, kind: str) -> LgItem fails { LgError } {
+    let out = LgItem {
+        id: it.id
+        item_type: kind.clone()
+        name: ""
+        label: ""
+        fields: []
+        tags: []
+        favorite: false
+        deleted: lgd_deleted(it)
+        password_changed: ""
+    }
+    let tags: Vec<str> = []
+    for f in it.fields {
+        if f.name.starts_with("@tag/") {
+            let k = f.reg.len()
+            while k > 0 {
+                k -= 1
+                if f.reg[k].some {
+                    tags.push(lgw_text(f.reg[k].value)?)
+                    break
+                }
+            }
+            continue
+        }
+        let .Some(v) = lgo_winner(f.reg) else { continue }
+        if f.name == "@name" {
+            out.name = lgw_text(v)?
+        } else if f.name == "@favorite" {
+            out.favorite = true
+        } else if f.name == "@password-changed" {
+            out.password_changed = lgw_text(v)?
+        } else if !f.name.starts_with("@") {
+            let field = LgField { name: f.name.clone(), values: [] }
+            for w in f.reg {
+                if w.some {
+                    field.values.push(LgValue { kind: w.kind.clone(), value: w.value.clone() })
+                }
+            }
+            out.fields.push(field)
+        }
+    }
+    tags.sort_by { a, b => std.bytes.cmp(std.bytes.of_str(a), std.bytes.of_str(b)) }
+    for t in move tags {
+        let n = out.tags.len()
+        if n == 0 || out.tags[n - 1] != t {
+            out.tags.push(t)
+        }
+    }
+    out.label = lgo_label(out)
+    out
+}
+
+priv fn lgo_value(it: LgItem, name: str) -> Option<str> {
+    for f in it.fields {
+        let n = f.values.len()
+        if f.name == name && n > 0 {
+            let r = try lgw_text(f.values[n - 1].value)
+            return r.ok()
+        }
+    }
+    .None
+}
+
+/// The item's name, else a simple label from its fields (the old app's `listing::label`
+/// without its login and form titles).
+priv fn lgo_label(it: LgItem) -> str {
+    if !it.name.is_empty() {
+        return it.name.clone()
+    }
+    let (field, fallback) = match it.item_type {
+        "login" => ("username", "login"),
+        "ssh" => ("comment", "SSH key"),
+        "passkey" => ("rp-id", "passkey"),
+        "api" => ("host", "API credential"),
+        "server" => ("url", "server"),
+        "wifi" => ("ssid", "Wi-Fi network"),
+        "license" => ("product", "software license"),
+        "bank" => ("bank", "bank account"),
+        "passport" | "driver-license" | "id-document" => ("full-name", it.item_type.clone()),
+        "membership" => ("organization", "membership"),
+        "crypto" => ("network", "crypto wallet"),
+        "database" => ("database", "database"),
+        "document" => ("file", "document"),
+        _ => ("", it.item_type.clone()),
+    }
+    let .Some(v) = lgo_value(it, field) else { return fallback }
+    if it.item_type == "document" {
+        let nl = v.find("\n") ?? v.len()
+        return v[0..nl].clone()
+    }
+    v
+}

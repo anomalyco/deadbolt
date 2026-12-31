@@ -1,0 +1,206 @@
+/// The old epoch graph (prefix `lge_`): X25519Wrap offers and Rewraps to this device,
+/// commit checks, back-links to parent epochs, and the resolver's clean tips.
+namespace db_legacy
+
+priv struct LgOffer {
+    to: [u8; 32]
+    author: [u8; 32]
+    seq: u64
+    hdr: Vec<u8>
+    suite: u8
+    rewrap: bool
+    wrap: Vec<u8>
+}
+
+priv struct LgEpoch {
+    id: [u8; 32]
+    author: [u8; 32]
+    seq: u64
+    hdr: Vec<u8>
+    commit: [u8; 32]
+    parents: Vec<[u8; 32]>
+    back: Vec<LgBack>
+    authorized: bool
+    offers: Vec<LgOffer>
+}
+
+priv struct LgKey {
+    epoch: [u8; 32]
+    key: [u8; 32]
+}
+
+/// Every epoch minted by a Member frame, ascending by id, with its wrap offers (Rotate
+/// wraps first, then Rewraps from authorized frames).
+priv fn lge_graph(all: [LgMember], res: LgRes) -> Vec<LgEpoch> {
+    let order: Vec<u64> = []
+    for k in 0u64..all.len() {
+        order.push(k)
+    }
+    order.sort_by { a, b => std.bytes.cmp(all[a].f.id, all[b].f.id) }
+    let epochs: Vec<LgEpoch> = []
+    for k in order {
+        let m = all[k]
+        let .Some(rot) = m.rotate else { continue }
+        let e = LgEpoch {
+            id: m.f.id
+            author: m.f.author
+            seq: m.f.seq
+            hdr: m.f.hdr.clone()
+            commit: rot.commit
+            parents: rot.parents.clone()
+            back: rot.back.clone()
+            authorized: lgv_authorized(res, m.f.id)
+            offers: []
+        }
+        for w in rot.wraps {
+            e.offers.push(LgOffer { to: w.to, author: m.f.author, seq: m.f.seq, hdr: m.f.hdr.clone(), suite: rot.suite, rewrap: false, wrap: w.wrap.clone() })
+        }
+        epochs.push(e)
+    }
+    for k in order {
+        let m = all[k]
+        if !lgv_authorized(res, m.f.id) || !(m.op == 1 || m.op == 4) {
+            continue
+        }
+        let .Some(rw) = m.rewrap else { continue }
+        for i in 0u64..epochs.len() {
+            if lgw_eq(epochs[i].id, rw.epoch) {
+                for w in rw.wraps {
+                    epochs[i].offers.push(LgOffer { to: w.to, author: m.f.author, seq: m.f.seq, hdr: m.f.hdr.clone(), suite: rw.suite, rewrap: true, wrap: w.wrap.clone() })
+                }
+            }
+        }
+    }
+    epochs
+}
+
+priv fn lge_commit_ok(vault: [u8; 32], e: LgEpoch, k: [u8; 32]) -> bool {
+    let m = k.to_vec()
+    std.Vec.push_bytes(mut m, vault)
+    std.Vec.push_bytes(mut m, e.author)
+    lgw_push_u64(mut m, e.seq)
+    let r = try lgw_kdf("deadbolt/v2 epoch commit", m)
+    let .Ok(c) = r else { return false }
+    db_crypto.ct_eq(c, e.commit)
+}
+
+priv fn lge_unwrap(vault: [u8; 32], dev: LgDevice, epoch: [u8; 32], o: LgOffer) -> Option<[u8; 32]> {
+    if o.suite != 1 || o.wrap.len() != 80 {
+        return .None
+    }
+    let pk_e: [u8; 32] = [0; 32]
+    for i in 0u64..32 { pk_e[i] = o.wrap[i] }
+    let dr = try db_crypto.x25519_shared(dev.kem_sk, pk_e)
+    let .Ok(dh) = dr else { return .None }
+    let info = std.bytes.of_str("deadbolt/v2 wrap")
+    std.Vec.push_bytes(mut info, vault)
+    std.Vec.push_bytes(mut info, o.author)
+    lgw_push_u64(mut info, o.seq)
+    std.Vec.push_bytes(mut info, dev.me)
+    let m = dh.to_vec()
+    std.Vec.push_bytes(mut m, pk_e)
+    std.Vec.push_bytes(mut m, dev.kem_pk)
+    m.push(0)
+    m.push(120)
+    std.Vec.push_bytes(mut m, info)
+    let kr = try lgw_kdf("deadbolt/v2 x25519 wrap", m)
+    let .Ok(k) = kr else { return .None }
+    let aad = o.hdr.clone()
+    if o.rewrap {
+        std.Vec.push_bytes(mut aad, epoch)
+    }
+    let nonce: [u8; 24] = [0; 24]
+    let .Some(pt) = lgw_open(k, nonce, aad, o.wrap[32..80]) else { return .None }
+    lgw_key32(pt)
+}
+
+priv fn lge_held(keys: [LgKey], epoch: [u8; 32]) -> Option<[u8; 32]> {
+    for k in keys {
+        if lgw_eq(k.epoch, epoch) {
+            return .Some(k.key)
+        }
+    }
+    .None
+}
+
+priv fn lge_find(epochs: [LgEpoch], id: [u8; 32]) -> Option<u64> {
+    for i in 0u64..epochs.len() {
+        if lgw_eq(epochs[i].id, id) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Rules E2 + E5: the offers wrapped to this device that pass their commit, then every
+/// parent reachable through verified back-links.
+priv fn lge_unlock(vault: [u8; 32], dev: LgDevice, epochs: [LgEpoch]) -> Vec<LgKey> {
+    let keys: Vec<LgKey> = []
+    for e in epochs {
+        for o in e.offers {
+            if !lgw_eq(o.to, dev.me) {
+                continue
+            }
+            if lge_unwrap(vault, dev, e.id, o) is .Some(k) {
+                if lge_commit_ok(vault, e, k) {
+                    keys.push(LgKey { epoch: e.id, key: k })
+                    break
+                }
+            }
+        }
+    }
+    let at: u64 = 0
+    while at < keys.len() {
+        let child = keys[at]
+        at += 1
+        let .Some(ci) = lge_find(epochs, child.epoch) else { continue }
+        let e = epochs[ci]
+        let m = child.key.to_vec()
+        std.Vec.push_bytes(mut m, vault)
+        std.Vec.push_bytes(mut m, e.author)
+        lgw_push_u64(mut m, e.seq)
+        let kr = try lgw_kdf("deadbolt/v2 epoch back", m)
+        let .Ok(k_back) = kr else { continue }
+        for b in e.back {
+            let aad = e.hdr.clone()
+            std.Vec.push_bytes(mut aad, b.parent)
+            let .Some(pt) = lgw_open_sealed(k_back, aad, b.link) else { continue }
+            let .Some(pk) = lgw_key32(pt) else { continue }
+            let .Some(pi) = lge_find(epochs, b.parent) else { continue }
+            if lge_commit_ok(vault, epochs[pi], pk) && lge_held(keys, b.parent).is_none() {
+                keys.push(LgKey { epoch: b.parent, key: pk })
+            }
+        }
+    }
+    keys
+}
+
+/// Rule E4's clean tips: authorized epochs no authorized epoch names as a parent, minted
+/// by a device not removed and wrapped only to current members and the recovery root.
+priv fn lge_clean_tips(epochs: [LgEpoch], res: LgRes) -> Vec<[u8; 32]> {
+    let superseded: Vec<[u8; 32]> = []
+    for e in epochs {
+        if e.authorized {
+            for p in e.parents {
+                superseded.push(p)
+            }
+        }
+    }
+    let allowed = lgv_eligible(res)
+    let out: Vec<[u8; 32]> = []
+    for e in epochs {
+        if !e.authorized || lgm_has(superseded, e.id) || lgv_removed_at(res, e.author).is_some() {
+            continue
+        }
+        let clean = true
+        for o in e.offers {
+            if !lgm_has(allowed, o.to) {
+                clean = false
+            }
+        }
+        if clean {
+            out.push(e.id)
+        }
+    }
+    out
+}

@@ -1,0 +1,229 @@
+/// Simulated devices importing the same old vault and converging on one vault (prefix `lst_`):
+/// rendezvous merge (online together, or offline edits first), three devices, a manual pairing
+/// merge, and real concurrent edits surviving as conflicts.
+namespace deadbolt
+
+priv layer lst_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0x1e6a_c400_0000_0001u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64; i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn lst_val(kind: str, v: str) -> db_legacy.LgValue { db_legacy.LgValue { kind: kind.clone(), value: hx_str_to_vec(v) } }
+
+priv fn lst_login(id: u8, title: str, user: str, pw: str) -> db_legacy.LgItem {
+    db_legacy.LgItem {
+        id: [id; 16], item_type: "login", name: title.clone(), label: title.clone(),
+        fields: [
+            db_legacy.LgField { name: "username", values: [lst_val("text", user)] },
+            db_legacy.LgField { name: "password", values: [lst_val("secret", pw)] },
+            db_legacy.LgField { name: "url", values: [lst_val("url", "https://example.com/")] },
+        ],
+        tags: ["Work/AWS"], favorite: false, deleted: false, password_changed: "",
+    }
+}
+
+priv fn lst_old_vault() -> db_legacy.LgVault {
+    let note = db_legacy.LgItem {
+        id: [3u8; 16], item_type: "note", name: "Runbook", label: "Runbook",
+        fields: [db_legacy.LgField { name: "notes", values: [lst_val("secret", "1. page")] }],
+        tags: [], favorite: true, deleted: false, password_changed: "",
+    }
+    let gone = lst_login(4u8, "Gone", "x", "y")
+    gone.deleted = true
+    db_legacy.LgVault {
+        id: [0x5au8; 32], name: "personal",
+        items: [lst_login(1u8, "GitHub", "ada", "gh-old"), lst_login(2u8, "AWS", "root", "aws-old"), note, gone],
+        removed: false, tips: [[0x11u8; 32]], rdv_secrets: [[0x22u8; 32]],
+    }
+}
+
+priv fn lst_id(n: u8) -> str fails { CliError } { hx_encode(lgi_item_id([0x5au8; 32], [n; 16])?) }
+
+priv fn lst_seq(sess: LaSession, id: str) -> u64 needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let rows = la_list_items(sess)?
+    for r in rows { if r.id_hex == id { return r.seq } }
+    fail CliError.NotFound
+}
+
+priv fn lst_set_pw(dir: str, pw: str, sk: str, id: str, value: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let s = la_unlock(dir, pw, sk)?
+    defer la_wipe(mut s)
+    let d = la_get_item(s, id)?
+    let user = ""
+    let url = ""
+    for f in d.fields { if f.name == "username" { user = f.value.clone() } else if f.name == "url" { url = f.value.clone() } }
+    la_edit_item(s, id, lst_seq(s, id)?, d.title, user, value, url, d.notes)?
+}
+
+/// Every value of field `name` on item `id` (more than one = a conflict), "" entries skipped.
+priv fn lst_values(dir: str, pw: str, sk: str, id: str, name: str) -> Vec<str> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let s = la_unlock(dir, pw, sk)?
+    defer la_wipe(mut s)
+    let sh = vo_store_handle(dir)?
+    let head = vo_load_head_in_epoch(sh, s.unlocked.bootstrap, s.unlocked.manifest)?
+    let replay = rp_replay_full(sh, s.unlocked, head)?
+    let idx = rp_find_slot(replay.slots.view_of(), hx_decode_16(id)?)
+    if idx == replay.slots.len() { fail CliError.NotFound }
+    let d = rp_open_merged_detail(s.unlocked, replay.slots[idx])?
+    let out: Vec<str> = []
+    for f in d.fields {
+        if f.name != name { continue }
+        for k in 0u64..f.value.entries.len() { out.push(io_read_mvr_at(f.value, k)?) }
+    }
+    out
+}
+
+priv fn lst_live(dir: str, pw: str, sk: str) -> Vec<str> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let s = la_unlock(dir, pw, sk)?
+    defer la_wipe(mut s)
+    let out: Vec<str> = []
+    for r in la_list_items(s)? {
+        out.push(r.id_hex.clone())
+        assert !r.has_conflict || r.title == "AWS"
+    }
+    out.sort()
+    out
+}
+
+/// Copies every delta each side has to the other and merges (what a sync round does).
+priv fn lst_sync(a: str, pa: str, b: str, pb: str, sk: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Stdio } fails { CliError, db_store.StoreError } {
+    let skb = hx_decode_32(sk)?
+    let ua = vo_unlock(a, hx_str_to_vec(pa), skb)?
+    defer vo_wipe_unlocked(mut ua)
+    let ub = vo_unlock(b, hx_str_to_vec(pb), skb)?
+    defer vo_wipe_unlocked(mut ub)
+    let sha = vo_store_handle(a)?
+    let shb = vo_store_handle(b)?
+    for h in nm_local_delta_hashes(sha, ua)? { let _ = db_store.store_put_object(shb, db_store.store_get_object(sha, h)?.view_of())? }
+    for h in nm_local_delta_hashes(shb, ub)? { let _ = db_store.store_put_object(sha, db_store.store_get_object(shb, h)?.view_of())? }
+    let _ = nm_merge_deltas(sha, ua)?
+    let _ = nm_merge_deltas(shb, ub)?
+}
+
+/// `joiner` (its own imported vault, password `pj`) loses the rendezvous to `host` and merges in.
+priv fn lst_join(host: str, ph: str, sk_host: str, joiner: str, pj: str, sk_joiner: str) -> str
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError, db_vault.VaultError } {
+    let skh = hx_decode_32(sk_host)?
+    let uh = vo_unlock(host, hx_str_to_vec(ph), skh)?
+    defer vo_wipe_unlocked(mut uh)
+    let uj = vo_unlock(joiner, hx_str_to_vec(pj), hx_decode_32(sk_joiner)?)?
+    defer vo_wipe_unlocked(mut uj)
+    let origin = lgs_load(joiner, uj.ed_seed)? ?? LgsOrigin { old_vault_id: [0u8; 32], created_at: 0u64, secrets: [] }
+    let hor = lgs_load(host, uh.ed_seed)? ?? LgsOrigin { old_vault_id: [1u8; 32], created_at: 0u64, secrets: [] }
+    assert origin.old_vault_id == hor.old_vault_id
+    let ed_pk = db_crypto.ed25519_public(uj.ed_seed)
+    let kem_pk = db_crypto.x25519_public(uj.kem_sk)
+    let noise_pk = db_crypto.x25519_public(uj.noise_sk)
+    let dev = db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_pk, kem_pk, noise_pk)?
+    assert dev == uj.bootstrap.device_id
+    let jr = db_vault.DeviceRecord { device_id: dev, role: db_vault.MemberRole.Admin, ed_pk, kem_lr_pk: kem_pk, noise_pk, active: true }
+    let bundle = po_host_accept_joiner(vo_store_handle(host)?, uh, std.bytes.of_str(ph), skh, jr)?
+    let res = lgm_join_and_merge(joiner, uj, std.bytes.of_str(pj), bundle.view_of(), uh.bootstrap.device_ed_pk, origin, hor.created_at)?
+    assert res.secret_key_hex == sk_host
+    res.secret_key_hex
+}
+
+test "two devices that imported the same old vault merge into one, edits from both survive" {
+    provide { crypto.Unaudited } {
+        provide { std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Random = lst_DetRandom } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            let a = lgo_import_vault(lst_old_vault(), "/a", b"pw-a")?
+            let b = lgo_import_vault(lst_old_vault(), "/b", b"pw-b")?
+            assert a.items == 3u64
+            assert b.items == 3u64
+            let ska = a.init.secret_key_hex.clone()
+            // Same deterministic item ids on both devices, the deleted old item is not imported.
+            assert lst_live("/a", "pw-a", ska)? == lst_live("/b", "pw-b", b.init.secret_key_hex)?
+            // Offline edits on each side before they ever meet.
+            lst_set_pw("/a", "pw-a", ska, lst_id(1u8)?, "gh-from-a")?
+            lst_set_pw("/b", "pw-b", b.init.secret_key_hex, lst_id(2u8)?, "aws-from-b")?
+            let sk = lst_join("/a", "pw-a", ska, "/b", "pw-b", b.init.secret_key_hex)?
+            lst_sync("/a", "pw-a", "/b", "pw-b", sk)?
+            for dir in ["/a", "/b"] {
+                let pw = if dir == "/a" { "pw-a" } else { "pw-b" }
+                assert lst_live(dir, pw, sk)?.len() == 3u64
+                assert lst_values(dir, pw, sk, lst_id(1u8)?, "password")? == ["gh-from-a"]
+                assert lst_values(dir, pw, sk, lst_id(2u8)?, "password")? == ["aws-from-b"]
+                assert lst_values(dir, pw, sk, lst_id(1u8)?, "username")? == ["ada"]
+            }
+            // One vault: same vault id, B is a member of A's vault, B's own copy is gone.
+            let ba = vo_read_bootstrap("/a")?
+            let bb = vo_read_bootstrap("/b")?
+            assert ba.vault_id == bb.vault_id
+            assert !(std.sys.Fs.exists("/b.joining") ?? false)
+            assert !(std.sys.Fs.exists("/b.merged-away") ?? false)
+            // A later concurrent edit on both sides is a real conflict.
+            lst_set_pw("/a", "pw-a", sk, lst_id(2u8)?, "aws-a2")?
+            lst_set_pw("/b", "pw-b", sk, lst_id(2u8)?, "aws-b2")?
+            lst_sync("/a", "pw-a", "/b", "pw-b", sk)?
+            let vals = lst_values("/a", "pw-a", sk, lst_id(2u8)?, "password")?
+            assert vals.len() == 2u64
+            assert lst_values("/b", "pw-b", sk, lst_id(2u8)?, "password")?.len() == 2u64
+        }
+    }
+}
+
+test "three devices converge: the third imports later and joins the merged vault" {
+    provide { crypto.Unaudited } {
+        provide { std.sys.Fs = std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Random = lst_DetRandom } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+            std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            let a = lgo_import_vault(lst_old_vault(), "/a", b"pw-a")?
+            let b = lgo_import_vault(lst_old_vault(), "/b", b"pw-b")?
+            let c = lgo_import_vault(lst_old_vault(), "/c", b"pw-c")?
+            let ska = a.init.secret_key_hex.clone()
+            let sk = lst_join("/a", "pw-a", ska, "/b", "pw-b", b.init.secret_key_hex)?
+            lst_sync("/a", "pw-a", "/b", "pw-b", sk)?
+            lst_set_pw("/c", "pw-c", c.init.secret_key_hex, lst_id(1u8)?, "gh-from-c")?
+            // c meets b (not the original host): b's vault has 2 members, c's has 1, so c joins.
+            let ub = vo_unlock("/b", hx_str_to_vec("pw-b"), hx_decode_32(sk)?)?
+            let uc = vo_unlock("/c", hx_str_to_vec("pw-c"), hx_decode_32(c.init.secret_key_hex)?)?
+            let db = db_p2p.LrDesc { vault_id: ub.bootstrap.vault_id.bytes, members: 2u32, created_at: 5u64 }
+            let dc = db_p2p.LrDesc { vault_id: uc.bootstrap.vault_id.bytes, members: 1u32, created_at: 1u64 }
+            assert db_p2p.dp_lr_beats(db, dc)
+            vo_wipe_unlocked(mut ub)
+            vo_wipe_unlocked(mut uc)
+            let sk2 = lst_join("/b", "pw-b", sk, "/c", "pw-c", c.init.secret_key_hex)?
+            assert sk2 == sk
+            lst_sync("/b", "pw-b", "/c", "pw-c", sk)?
+            // a catches up to the epoch b minted for c (what a sync round's handoff does).
+            let ua0 = vo_unlock("/a", hx_str_to_vec("pw-a"), hx_decode_32(sk)?)?
+            let ho = dv_load_handoff_store(vo_store_handle("/b")?)?
+            let .Some((next_e, sealed)) = db_sync.ho_get(ho, ua0.bootstrap.current_epoch_id) else { assert false; return () }
+            let ua1 = dv_apply_handoff("/a", ua0, next_e, sealed.view_of(), b"pw-a", hx_decode_32(sk)?)?
+            vo_wipe_unlocked(mut ua0)
+            vo_wipe_unlocked(mut ua1)
+            lst_sync("/a", "pw-a", "/b", "pw-b", sk)?
+            for dir in ["/a", "/b", "/c"] {
+                let pw = if dir == "/a" { "pw-a" } else if dir == "/b" { "pw-b" } else { "pw-c" }
+                assert lst_live(dir, pw, sk)?.len() == 3u64
+                let got = lst_values(dir, pw, sk, lst_id(1u8)?, "password")?
+                assert got == ["gh-from-c"]
+                assert lst_values(dir, pw, sk, lst_id(3u8)?, "note")? == ["1. page"]
+            }
+            let ua = vo_unlock("/a", hx_str_to_vec("pw-a"), hx_decode_32(sk)?)?
+            let n: u64 = 0u64
+            for m in ua.manifest.members { if m.active && m.role != db_vault.MemberRole.RecoveryRoot { n += 1u64 } }
+            assert n == 3u64
+            vo_wipe_unlocked(mut ua)
+        }
+    }
+}

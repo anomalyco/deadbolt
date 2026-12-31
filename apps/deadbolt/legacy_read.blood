@@ -1,0 +1,48 @@
+/// Reading an old Rust Deadbolt data dir into memory for `db_legacy` (prefix `lgr_`). Read-only:
+/// lists and reads, never creates, writes or locks anything in the dir.
+namespace deadbolt
+
+pub const LGR_MAX_FILE: u64 = 268435456
+pub const LGR_MAX_TOTAL: u64 = 1073741824
+pub const LGR_MAX_FILES: u64 = 100000
+pub const LGR_MAX_DEPTH: u64 = 6
+
+/// Every regular file under `dir` (paths relative to it, `/`-separated), skipping `LOCK`
+/// files, symlinks and anything past the size, count and depth bounds.
+pub fn lgr_read_dir(dir: str) -> Vec<db_legacy.LgFile> needs { std.sys.Fs } fails { CliError } {
+    let out: Vec<db_legacy.LgFile> = []
+    let pending: Vec<(str, u64)> = [("", 0u64)]
+    let total: u64 = 0
+    while pending.len() > 0 {
+        let next: (str, u64) = pending.pop() catch { NotFound {} => ("", 0u64) }
+        let rel = next.0
+        let depth = next.1
+        let entries = std.sys.Fs.list(hx_join_path(dir, rel)) catch { std.sys.IoError { .. } => fail CliError.Io }
+        for e in entries {
+            if e.name == "." || e.name == ".." || e.name == "LOCK" {
+                continue
+            }
+            let child = if rel.is_empty() { e.name.clone() } else { "$rel/${e.name}" }
+            match e.kind {
+                .Dir => {
+                    if depth + 1 < LGR_MAX_DEPTH {
+                        pending.push((child, depth + 1))
+                    }
+                }
+                .File => {
+                    let path = hx_join_path(dir, child)
+                    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => fail CliError.Io }
+                    if !(st.kind is .File) || st.len > LGR_MAX_FILE || total + st.len > LGR_MAX_TOTAL || out.len() >= LGR_MAX_FILES {
+                        fail CliError.Corrupt
+                    }
+                    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail CliError.Io }
+                    total += bytes.len()
+                    out.push(db_legacy.LgFile { path: child, bytes })
+                }
+                _ => {},
+            }
+        }
+    }
+    out.sort_by { a, b => std.bytes.cmp(std.bytes.of_str(a.path), std.bytes.of_str(b.path)) }
+    out
+}

@@ -1,0 +1,329 @@
+/// `deadbolt legacy listen`: while unlocked, a vault made from an old Rust vault looks for other
+/// devices that imported the same old vault (prefix `lgn_`). It publishes under lookup keys
+/// derived from its rendezvous secrets, looks up the other slots, links over `deadbolt-legacy/1`
+/// and merges: the losing vault's device joins the winner and brings its items along, then both
+/// sync. It also answers `deadbolt-sync/1` like `deadbolt listen`, so the merged device can push.
+namespace deadbolt
+
+priv const LGN_REPUBLISH_NS: u64 = 240_000_000_000u64
+priv const LGN_LOOKUP_NS: u64 = 10_000_000_000u64
+priv const LGN_SAME_SYNC_NS: u64 = 60_000_000_000u64
+priv const LGN_LINK_NS: u64 = 60_000_000_000u64
+priv const LGN_SYNC_TIMEOUT_MS: u64 = 30_000u64
+
+priv struct LgnLink {
+    key: [u8; 32]
+    secret: [u8; 32]
+    rdv: Option<db_p2p.LegacyRdv>
+    dialed: bool
+    started_ns: u64
+}
+
+priv struct LgnSeen {
+    key: [u8; 32]
+    at_ns: u64
+}
+
+priv enum LgnNext {
+    Stop
+    /// Membership changed (we absorbed a device): unlock again and keep going.
+    Restart
+    /// We joined the other vault: unlock the new vault, sync with `peer`, keep going.
+    Joined { peer: [u8; 32], sk_hex: str }
+}
+
+priv fn lgn_members(u: UnlockedVault) -> u32 {
+    let n: u32 = 0u32
+    for i in 0u64..u.manifest.members.len() {
+        let m = u.manifest.members[i]
+        if m.active && m.role != db_vault.MemberRole.RecoveryRoot { n += 1u32 }
+    }
+    n
+}
+
+priv fn lgn_desc(u: UnlockedVault, origin: LgsOrigin) -> db_p2p.LrDesc {
+    db_p2p.LrDesc { vault_id: u.bootstrap.vault_id.bytes, members: lgn_members(u), created_at: origin.created_at }
+}
+
+priv fn lgn_find(links: [LgnLink], key: [u8; 32]) -> Option<u64> {
+    for i in 0u64..links.len() { if links[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn lgn_recent(seen: [LgnSeen], key: [u8; 32], now: u64, window: u64) -> bool {
+    for i in 0u64..seen.len() { if seen[i].key == key && now.saturating_sub(seen[i].at_ns) < window { return true } }
+    false
+}
+
+priv fn lgn_mark(mut seen: Vec<LgnSeen>, key: [u8; 32], now: u64) {
+    for i in 0u64..seen.len() { if seen[i].key == key { seen[i].at_ns = now; return () } }
+    seen.push(LgnSeen { key, at_ns: now })
+}
+
+priv fn lgn_less(a: [u8; 32], b: [u8; 32]) -> bool { hx_cmp_bytes32(a, b) < 0 }
+
+priv fn lgn_drop_link(mut h: NhHost, mut links: Vec<LgnLink>, i: u64) needs { std.sys.Net } {
+    let key = links[i].key
+    nh_drop(mut h, key)
+    let res = try { links.swap_remove(i)? }
+    if res is .Ok(l) {
+        let w = l
+        db_crypto.wipe_bytes(mut w.secret)
+        if w.rdv is .Some(r) { let rr = r; db_p2p.dp_lr_wipe(mut rr) }
+    }
+}
+
+priv fn lgn_publish(mut h: NhHost, secrets: [[u8; 32]]) needs { crypto.Crypto, std.sys.Net, std.sys.Clock, std.sys.Random } fails { CliError } {
+    let bucket = db_p2p.dp_lr_bucket(hx_now_secs())
+    let slot = db_p2p.dp_lr_slot_for(h.pub_key)
+    let seq = nh_now_ns() / 1_000_000u64
+    for s in 0u64..secrets.len() {
+        let lk = try { db_p2p.dp_lr_lookup_key(secrets[s], bucket, slot)? } catch { _ => fail CliError.Crypto }
+        defer lk.wipe()
+        nh_send_text(mut h, db_p2p.dp_sig_pair_publish(lk, seq, db_p2p.DP_PAIR_OPEN, h.pub_key, db_p2p.DP_PAIR_TTL_SECS))?
+    }
+}
+
+/// Sends a lookup for every slot of every secret; returns `(lookup_pub, secret index)` pairs.
+priv fn lgn_lookup(mut h: NhHost, secrets: [[u8; 32]]) -> Vec<([u8; 32], u64)> needs { crypto.Crypto, std.sys.Net, std.sys.Clock, std.sys.Random } fails { CliError } {
+    let bucket = db_p2p.dp_lr_bucket(hx_now_secs())
+    let out: Vec<([u8; 32], u64)> = []
+    for s in 0u64..secrets.len() {
+        for slot in 0u64..db_p2p.DP_LR_SLOTS {
+            let lk = try { db_p2p.dp_lr_lookup_key(secrets[s], bucket, slot)? } catch { _ => fail CliError.Crypto }
+            out.push((lk.pub_key, s))
+            let w = lk
+            w.wipe()
+            nh_send_text(mut h, db_p2p.dp_sig_pair_lookup(out[out.len() - 1u64].0))?
+        }
+    }
+    out
+}
+
+priv fn lgn_start_rdv(
+    mut h: NhHost, mut link: LgnLink, u: UnlockedVault, origin: LgsOrigin,
+) needs { crypto.Crypto, std.sys.Clock, std.sys.Random } fails { CliError } {
+    let keys = db_p2p.JoinKeys { kem_pk: db_crypto.x25519_public(u.kem_sk), noise_pk: db_crypto.x25519_public(u.noise_sk) }
+    let r = nh_rand64()?
+    let nonce: [u8; 32] = hx_copy_32(r, 0u64)
+    let (rdv, hello) = db_p2p.dp_lr_new(link.secret, h.pub_key, link.key, lgn_desc(u, origin), keys, nonce)
+    link.rdv = .Some(rdv)
+    let _ = nh_peer_send(mut h, link.key, hello.view_of())
+}
+
+priv fn lgn_loop(
+    mut h: NhHost, vault_dir: str, sh: db_store.StoreHandle, u: UnlockedVault, origin: LgsOrigin,
+    pw: [u8], sk: [u8; 32], deadline: u64,
+) -> LgnNext needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+    fails { CliError } {
+    let ho = dv_load_handoff_store(sh)?
+    let routes = nps_routes(u, ho)?
+    let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(u.k_epoch, u.bootstrap.vault_id)? } catch { _ => fail CliError.Crypto }
+    db_crypto.wipe_bytes(mut write_sk)
+    let srvs: Vec<NpsSrv> = []
+    let links: Vec<LgnLink> = []
+    let same: Vec<LgnSeen> = []
+    let lookups: Vec<([u8; 32], u64)> = []
+    lgn_publish(mut h, origin.secrets.view_of())?
+    let last_pub = nh_now_ns()
+    let last_lookup: u64 = 0u64
+    let sync_with: Option<[u8; 32]> = .None
+    while nh_now_ns() < deadline {
+        if std.sys.Env.var(PP_CANCEL_ENV) is .Some(_) { return .Stop }
+        nh_pump(mut h, 25u64)?
+        let now = nh_now_ns()
+        if now.saturating_sub(last_pub) >= LGN_REPUBLISH_NS { lgn_publish(mut h, origin.secrets.view_of())?; last_pub = now }
+        if now.saturating_sub(last_lookup) >= LGN_LOOKUP_NS { lookups = lgn_lookup(mut h, origin.secrets.view_of())?; last_lookup = now }
+        while nh_take_sig(mut h) is .Some(sig) {
+            let .PairFound { lookup_pub, peer_key, status, seq, sig: s } = sig else { continue }
+            let si: Option<u64> = for i in 0u64..lookups.len() { if lookups[i].0 == lookup_pub { break .Some(lookups[i].1) } } else { .None }
+            let .Some(sx) = si else { continue }
+            if status != db_p2p.DP_PAIR_OPEN || peer_key == h.pub_key { continue }
+            if !db_p2p.dp_sig_pair_found_ok(lookup_pub, seq, status, peer_key, s) { continue }
+            if lgn_find(links.view_of(), peer_key) is .Some(_) || nps_find_srv(srvs.view_of(), peer_key) is .Some(_) { continue }
+            if lgn_recent(same.view_of(), peer_key, now, LGN_SAME_SYNC_NS) || !lgn_less(h.pub_key, peer_key) { continue }
+            let who = nps_short(peer_key)
+            std.sys.Stdio.eprintln("found $who (same old vault?), linking")
+            nh_dial(mut h, peer_key, db_p2p.DP_PROTO_LEGACY)?
+            links.push(LgnLink { key: peer_key, secret: origin.secrets[sx], rdv: .None, dialed: true, started_ns: now })
+        }
+        while nh_take_offer(mut h) is .Some(o) {
+            if o.protocol == db_p2p.DP_PROTO_LEGACY {
+                if lgn_find(links.view_of(), o.peer) is .Some(_) { nh_reject(mut h, o, .Busy)?; continue }
+                if (try { nh_accept(mut h, o)? }) is .Err(_) { continue }
+                links.push(LgnLink { key: o.peer, secret: origin.secrets[0u64], rdv: .None, dialed: false, started_ns: now })
+                continue
+            }
+            if o.protocol != db_p2p.DP_PROTO_SYNC { nh_reject(mut h, o, .WrongRole)?; continue }
+            let status = nps_peer_status(u, ho, o.peer)
+            if status == 0u8 { nh_reject(mut h, o, .PolicyDenied)?; continue }
+            if (try { nh_accept(mut h, o)? }) is .Err(_) { continue }
+            if nps_find_srv(srvs.view_of(), o.peer) is .Some(i) { nps_remove_srv(mut srvs, i) }
+            let ids = nm_local_delta_hashes(sh, u)?
+            let srv = db_p2p.dp_ss_new(routes.view_of(), write_pk, nps_rand16()?, ids.view_of(), ho, status == 2u8)
+            srvs.push(NpsSrv { key: o.peer, srv, last_ns: now, done: false })
+            std.sys.Stdio.eprintln("sync from ${nps_short(o.peer)}")
+        }
+        // legacy links
+        let li: u64 = links.len()
+        while li > 0u64 {
+            li -= 1u64
+            let key = links[li].key
+            if links[li].rdv is .None && nh_peer_connected(h, key) { lgn_start_rdv(mut h, mut links[li], u, origin)? }
+            let next: Option<LgnNext> = .None
+            let drop = false
+            while next is .None && !drop && nh_peer_recv(mut h, key) is .Some(frame) {
+                let taken = std.mem.replace(mut links[li].rdv, .None)
+                let .Some(r) = move taken else { continue }
+                let st = db_p2p.dp_lr_on_frame(mut r, frame.view_of())
+                links[li].rdv = .Some(move r)
+                let _ = nps_send_all(mut h, key, move st.send)
+                match move st.need {
+                    .None => (),
+                    .Same => {
+                        std.sys.Stdio.eprintln("${nps_short(key)} already shares this vault")
+                        lgn_mark(mut same, key, now)
+                        drop = true
+                        if lgn_less(h.pub_key, key) { sync_with = .Some(key) }
+                    }
+                    .Bundle { ed_pk, keys } => {
+                        let dev = try {
+                            db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_pk, keys.kem_pk, keys.noise_pk)?
+                        } catch { _ => fail CliError.Corrupt }
+                        let jr = db_vault.DeviceRecord { device_id: dev, role: db_vault.MemberRole.Admin, ed_pk, kem_lr_pk: keys.kem_pk, noise_pk: keys.noise_pk, active: true }
+                        let bundle = po_host_accept_joiner(sh, u, pw, sk, jr)?
+                        defer hx_wipe_vec_mut(mut bundle)
+                        for f in move db_p2p.dp_lr_bundle_frames(bundle.view_of()) { let _ = nh_peer_send(mut h, key, f.view_of()) }
+                        std.sys.Stdio.eprintln("${nps_short(key)} imported the same old vault: it is joining this vault")
+                    }
+                    .Committed => {
+                        std.sys.Stdio.eprintln("${nps_short(key)} joined; its items merge on the next sync")
+                        next = .Some(.Restart)
+                    }
+                    .Joined { bytes, peer_desc } => {
+                        let b = bytes
+                        defer hx_wipe_vec_mut(mut b)
+                        std.sys.Stdio.eprintln("${nps_short(key)} holds the vault for this old vault: joining it and merging")
+                        let res = lgm_join_and_merge(vault_dir, u, pw, b.view_of(), key, origin, peer_desc.created_at)?
+                        let _ = nh_peer_send(mut h, key, db_p2p.dp_lr_commit_frame().view_of())
+                        nh_peer_finish(mut h, key, 3000u64)
+                        let n = res.merged_items
+                        std.sys.Stdio.eprintln("merged $n items into the joined vault")
+                        next = .Some(.Joined { peer: key, sk_hex: res.secret_key_hex.clone() })
+                    }
+                    .Failed { reason } => {
+                        std.sys.Stdio.eprintln("${nps_short(key)}: $reason")
+                        drop = true
+                    }
+                }
+            }
+            if next is .Some(n) { return n }
+            let closed = nh_peer_closed(h, key) is .Some(_)
+            let stale = now.saturating_sub(links[li].started_ns) > LGN_LINK_NS
+            if drop || closed || stale { lgn_drop_link(mut h, mut links, li) }
+        }
+        // sync servers (same as `deadbolt listen`)
+        let i: u64 = srvs.len()
+        while i > 0u64 {
+            i -= 1u64
+            let key = srvs[i].key
+            while nh_peer_recv(mut h, key) is .Some(frame) {
+                srvs[i].last_ns = nh_now_ns()
+                let st = db_p2p.dp_ss_on_frame(mut srvs[i].srv, frame.view_of())
+                let _ = nps_send_all(mut h, key, move st.send)
+                match st.need {
+                    .None => (),
+                    .Bye => { srvs[i].done = true }
+                    .Fetch { hash, offset } => {
+                        let blob: Vec<u8> = db_store.store_get_object(sh, hash) ?? []
+                        let reply = db_p2p.dp_ss_fetch_reply(hash, offset, blob.view_of())
+                        let _ = nh_peer_send(mut h, key, reply.view_of())
+                    }
+                    .Store { msg_seq, hash, bytes } => {
+                        let ok = nps_store_delta(sh, u, bytes.view_of())
+                        if ok {
+                            for j in 0u64..srvs.len() { db_p2p.dp_ss_add_id(mut srvs[j].srv, hash) }
+                            if (try { nm_merge_deltas(sh, u)? }) is .Err(e) { std.sys.Stdio.eprintln("warning: merge failed: ${hx_error_label(e)}") }
+                        }
+                        let reply = db_p2p.dp_ss_store_done(mut srvs[i].srv, msg_seq, hash, ok)
+                        let _ = nh_peer_send(mut h, key, reply.view_of())
+                    }
+                }
+            }
+            let closed = nh_peer_closed(h, key) is .Some(_)
+            let idle = nh_now_ns().saturating_sub(srvs[i].last_ns) > NPS_IDLE_MS * 1_000_000u64
+            if closed || idle {
+                if srvs[i].done { std.sys.Stdio.eprintln("synced with ${nps_short(key)}") }
+                nh_drop(mut h, key)
+                nps_remove_srv(mut srvs, i)
+            }
+        }
+        if sync_with is .Some(peer) {
+            sync_with = .None
+            let mut_u = u.clone()
+            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut mut_u, pw, sk, .Some(peer), LGN_SYNC_TIMEOUT_MS)? }
+            vo_wipe_unlocked(mut mut_u)
+            match st {
+                .Ok(s) => { let (sn, rc) = (s.sent, s.recv); std.sys.Stdio.eprintln("synced with ${nps_short(peer)} (sent=$sn recv=$rc)") }
+                .Err(e) => std.sys.Stdio.eprintln("sync with ${nps_short(peer)} failed: ${hx_error_label(e)}"),
+            }
+        }
+    }
+    .Stop
+}
+
+/// Runs the rendezvous until `timeout_ms` (0 = forever) for the vault in `vault_dir`, unlocked with
+/// DEADBOLT_PASSWORD and DEADBOLT_SECRET_KEY. Prints `secret_key: <hex>` if this device joined
+/// another vault (its secret key changes to that vault's).
+pub fn lgn_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(.None, "DEADBOLT_PASSWORD")?)
+    defer pw_buf.zeroize()
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let sk: [u8; 32] = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let relay = nh_relay_url(relay_flag)
+    let start = nh_now_ns()
+    let deadline: u64 = if timeout_ms == 0u64 { std.u64.MAX } else { start.saturating_add(timeout_ms.saturating_mul(1_000_000u64)) }
+    let sync_peer: Option<[u8; 32]> = .None
+    while nh_now_ns() < deadline {
+        let sh = vo_store_handle(vault_dir)?
+        let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+        defer vo_wipe_unlocked(mut u)
+        let .Some(origin) = lgs_load(sh.root, u.ed_seed)? else {
+            std.sys.Stdio.eprintln("error: this vault was not imported from an old Deadbolt vault")
+            fail CliError.Usage
+        }
+        defer lgs_wipe(mut origin)
+        if origin.secrets.is_empty() { fail CliError.Usage }
+        let h = nh_open(relay, u.ed_seed, use_udp, false)?
+        if sync_peer is .Some(p) {
+            sync_peer = .None
+            let su = u.clone()
+            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut su, pw_buf.view_of(), sk, .Some(p), LGN_SYNC_TIMEOUT_MS)? }
+            vo_wipe_unlocked(mut su)
+            match st {
+                .Ok(s) => { let (sn, rc) = (s.sent, s.recv); std.sys.Stdio.eprintln("synced the merge with ${nps_short(p)} (sent=$sn recv=$rc)") }
+                .Err(e) => std.sys.Stdio.eprintln("sync after merge failed: ${hx_error_label(e)}"),
+            }
+        }
+        let me = hx_encode(u.bootstrap.device_ed_pk)
+        std.sys.Stdio.eprintln("looking for devices that imported the same old vault as $me on $relay")
+        let res = try { lgn_loop(mut h, sh.root, sh, u, origin, pw_buf.view_of(), sk, deadline)? }
+        nh_close(move h)
+        match move res {
+            .Err(e) => fail e,
+            .Ok(next) => match move next {
+                .Stop => return (),
+                .Restart => (),
+                .Joined { peer, sk_hex } => {
+                    hx_write_out("joined vault\nsecret_key: $sk_hex\n")?
+                    db_crypto.wipe_bytes(mut sk)
+                    sk = hx_decode_32(sk_hex)?
+                    sync_peer = .Some(peer)
+                }
+            },
+        }
+    }
+}

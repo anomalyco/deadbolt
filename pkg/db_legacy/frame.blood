@@ -1,0 +1,502 @@
+/// Old DBLG logs and DBF2 frames (prefix `lgf_`): records, headers, frame ids, plaintext
+/// Member bodies, and opened Data / Checkpoint payloads.
+namespace db_legacy
+
+priv const LGF_HDR: u64 = 145
+priv const LGF_SIG: u64 = 64
+priv const LGF_MAX_BODY: u64 = 16777216
+priv const LGF_MAX_RECORD: u64 = 16777425
+priv const LGF_MAX_DEPS: u64 = 4096
+priv const LGF_MAX_256: u64 = 256
+
+/// One parsed DBF2 frame: its header fields, exact header bytes and body.
+priv struct LgFrame {
+    id: [u8; 32]
+    kind: u8
+    vault: [u8; 32]
+    author: [u8; 32]
+    seq: u64
+    prev: [u8; 32]
+    epoch: [u8; 32]
+    hdr: Vec<u8>
+    body: Vec<u8>
+}
+
+priv struct LgWrap {
+    to: [u8; 32]
+    wrap: Vec<u8>
+}
+
+priv struct LgRewrap {
+    epoch: [u8; 32]
+    suite: u8
+    wraps: Vec<LgWrap>
+}
+
+priv struct LgBack {
+    parent: [u8; 32]
+    link: Vec<u8>
+}
+
+priv struct LgRotate {
+    suite: u8
+    parents: Vec<[u8; 32]>
+    commit: [u8; 32]
+    back: Vec<LgBack>
+    wraps: Vec<LgWrap>
+}
+
+/// A Member frame and its plaintext body. `op`: 255 none, 0 Create, 1 Add, 2 Remove,
+/// 3 RotateRecovery, 4 Rewrap. `dev` is the Add/Remove device or the RotateRecovery `new`;
+/// `kem` the Create recovery KEM, the Add KEM or the new recovery KEM.
+priv struct LgMember {
+    f: LgFrame
+    deps: Vec<[u8; 32]>
+    op: u8
+    dev: [u8; 32]
+    kem: [u8; 32]
+    nonce: [u8; 32]
+    last_seen: Option<u64>
+    pinned_data: Option<[u8; 32]>
+    rewrap: Option<LgRewrap>
+    rotate: Option<LgRotate>
+}
+
+/// One `(device, n)` pair: a clock count, a fork seq, a seen-by threshold.
+@derive(Copy)
+priv struct LgRef {
+    dev: [u8; 32]
+    n: u64
+}
+
+/// One data op. `tag` as on the wire; `name` is the field name, the PutItem kind or the
+/// vault name; `kind`/`value` the SetField value; `dev` the Dispute checkpoint.
+priv struct LgOp {
+    tag: u8
+    item: [u8; 16]
+    name: str
+    kind: str
+    value: Vec<u8>
+    dev: [u8; 32]
+}
+
+/// An opened (or unreadable stand-in) Data / Checkpoint frame.
+priv struct LgData {
+    id: [u8; 32]
+    author: [u8; 32]
+    seq: u64
+    prev: [u8; 32]
+    epoch: [u8; 32]
+    is_cp: bool
+    mheads: Vec<[u8; 32]>
+    refs: Vec<LgRef>
+    ts: u64
+    ops: Vec<LgOp>
+    frontier: Vec<LgPin>
+    pack_hash: [u8; 32]
+    pack_len: u64
+}
+
+@derive(Copy)
+priv struct LgPin {
+    dev: [u8; 32]
+    seq: u64
+    id: [u8; 32]
+}
+
+priv const LGF_MAGIC: [u8; 8] = [0x44u8, 0x42u8, 0x4cu8, 0x47u8, 0x02u8, 0u8, 0u8, 0u8]
+
+priv fn lgf_record_at(b: [u8], at: u64) -> Option<u64> {
+    if b.len() - at < 20 {
+        return .None
+    }
+    for i in 0u64..8 {
+        if b[at + i] != LGF_MAGIC[i] {
+            return .None
+        }
+    }
+    let n = std.bytes.load_u32_le(b, at + 8).to_u64()
+    if n > LGF_MAX_RECORD || b.len() - at - 12 < n + 8 {
+        return .None
+    }
+    let hr = try db_crypto.blake3_hash(b[at..at + 12 + n])
+    let .Ok(h) = hr else { return .None }
+    for i in 0u64..8 {
+        if h[i] != b[at + 12 + n + i] {
+            return .None
+        }
+    }
+    .Some(n)
+}
+
+/// Every record payload of a DBLG log. A bad record is a torn tail unless a valid record
+/// follows it, which the old app treats as a corrupt log.
+priv fn lgf_log_records(b: [u8]) -> Vec<Vec<u8>> fails { LgError } {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < b.len() {
+        if lgf_record_at(b, at) is .Some(n) {
+            out.push(b[at + 12..at + 12 + n].to_vec())
+            at += 20 + n
+        } else {
+            for j in (at + 1)..b.len() {
+                if lgf_record_at(b, j).is_some() {
+                    fail .Corrupt
+                }
+            }
+            break
+        }
+    }
+    out
+}
+
+priv fn lgf_frame(w: [u8]) -> LgFrame fails { LgError } {
+    if w.len() < LGF_HDR + LGF_SIG || w[0] != 'D' || w[1] != 'B' || w[2] != 'F' || w[3] != '2' {
+        fail .Corrupt
+    }
+    let at: u64 = 4
+    let kind = lgw_u8(w, mut at)?
+    let vault = lgw_id32(w, mut at)?
+    let author = lgw_id32(w, mut at)?
+    let seq = lgw_u64(w, mut at)?
+    let prev = lgw_id32(w, mut at)?
+    let epoch = lgw_id32(w, mut at)?
+    let body_len = lgw_u32(w, mut at)?
+    if kind > 2 || body_len > LGF_MAX_BODY || w.len() != LGF_HDR + body_len + LGF_SIG {
+        fail .Corrupt
+    }
+    if (seq == 0) != lgw_is_zero(prev) || (kind == 0) != lgw_is_zero(epoch) {
+        fail .Corrupt
+    }
+    let hdr = w[0..LGF_HDR].to_vec()
+    let body = w[LGF_HDR..LGF_HDR + body_len].to_vec()
+    let m = hdr.clone()
+    std.Vec.push_bytes(mut m, lgw_hash(body)?)
+    let id = lgw_kdf("deadbolt/v2 frame id", m)?
+    LgFrame { id, kind, vault, author, seq, prev, epoch, hdr, body }
+}
+
+priv fn lgf_wraps(b: [u8], mut at: u64) -> Vec<LgWrap> fails { LgError } {
+    let n = lgw_count(b, mut at, LGF_MAX_256, 112)?
+    let out: Vec<LgWrap> = []
+    let last: [u8; 32] = [0; 32]
+    for i in 0u64..n {
+        let to = lgw_id32(b, mut at)?
+        lgw_asc(i == 0, last, to)?
+        last = to
+        out.push(LgWrap { to, wrap: lgw_take(b, mut at, 80)? })
+    }
+    out
+}
+
+priv fn lgf_rewrap(b: [u8], mut at: u64) -> LgRewrap fails { LgError } {
+    let epoch = lgw_id32(b, mut at)?
+    let suite = lgw_u8(b, mut at)?
+    LgRewrap { epoch, suite, wraps: lgf_wraps(b, mut at)? }
+}
+
+priv fn lgf_rotate(b: [u8], mut at: u64) -> LgRotate fails { LgError } {
+    let suite = lgw_u8(b, mut at)?
+    let np = lgw_count(b, mut at, LGF_MAX_256, 32)?
+    let parents: Vec<[u8; 32]> = []
+    for i in 0u64..np {
+        let p = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, parents[i - 1], p)?
+        }
+        parents.push(p)
+    }
+    let commit = lgw_id32(b, mut at)?
+    let nb = lgw_count(b, mut at, LGF_MAX_256, 104)?
+    let back: Vec<LgBack> = []
+    for i in 0u64..nb {
+        let p = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, back[i - 1].parent, p)?
+        }
+        back.push(LgBack { parent: p, link: lgw_take(b, mut at, 72)? })
+    }
+    LgRotate { suite, parents, commit, back, wraps: lgf_wraps(b, mut at)? }
+}
+
+priv fn lgf_opt_tag(b: [u8], mut at: u64) -> bool fails { LgError } {
+    match lgw_u8(b, mut at)? {
+        0 => false,
+        1 => true,
+        _ => fail .Corrupt,
+    }
+}
+
+/// Decodes a Member frame's plaintext body (`.None` for anything the old decoder rejects).
+priv fn lgf_member(move f: LgFrame) -> Option<LgMember> {
+    let r = try lgf_member_strict(f.body)
+    let .Ok(m) = r else { return .None }
+    let out = LgMember { f, ..m }
+    if out.f.seq > 0 && !lgf_has_id(out.deps, out.f.prev) {
+        return .None
+    }
+    .Some(out)
+}
+
+priv fn lgf_has_id(ids: [[u8; 32]], id: [u8; 32]) -> bool {
+    for x in ids {
+        if lgw_eq(x, id) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn lgf_member_strict(b: [u8]) -> LgMember fails { LgError } {
+    let at: u64 = 0
+    let nd = lgw_count(b, mut at, LGF_MAX_DEPS, 32)?
+    let deps: Vec<[u8; 32]> = []
+    for i in 0u64..nd {
+        let d = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, deps[i - 1], d)?
+        }
+        deps.push(d)
+    }
+    let z: [u8; 32] = [0; 32]
+    let m = LgMember {
+        f: LgFrame { id: z, kind: 0, vault: z, author: z, seq: 0, prev: z, epoch: z, hdr: [], body: [] }
+        deps
+        op: 255
+        dev: z
+        kem: z
+        nonce: z
+        last_seen: .None
+        pinned_data: .None
+        rewrap: .None
+        rotate: .None
+    }
+    if lgf_opt_tag(b, mut at)? {
+        m.op = lgw_u8(b, mut at)?
+        match m.op {
+            0 => {
+                m.nonce = lgw_id32(b, mut at)?
+                m.kem = lgw_id32(b, mut at)?
+            }
+            1 => {
+                m.dev = lgw_id32(b, mut at)?
+                m.kem = lgw_id32(b, mut at)?
+                lgw_need(b, at, 160)?
+                at += 160
+                if lgf_opt_tag(b, mut at)? {
+                    m.rewrap = .Some(lgf_rewrap(b, mut at)?)
+                }
+            }
+            2 => {
+                m.dev = lgw_id32(b, mut at)?
+                if lgf_opt_tag(b, mut at)? {
+                    m.last_seen = .Some(lgw_u64(b, mut at)?)
+                }
+                if lgf_opt_tag(b, mut at)? {
+                    m.pinned_data = .Some(lgw_id32(b, mut at)?)
+                }
+                if lgf_opt_tag(b, mut at)? {
+                    lgw_need(b, at, 40)?
+                    at += 40
+                }
+            }
+            3 => {
+                m.dev = lgw_id32(b, mut at)?
+                m.kem = lgw_id32(b, mut at)?
+                lgw_need(b, at, 64)?
+                at += 64
+                if lgf_opt_tag(b, mut at)? {
+                    lgw_need(b, at, 40)?
+                    at += 40
+                }
+            }
+            4 => {
+                m.rewrap = .Some(lgf_rewrap(b, mut at)?)
+            }
+            _ => fail .Corrupt,
+        }
+    }
+    if lgf_opt_tag(b, mut at)? {
+        m.rotate = .Some(lgf_rotate(b, mut at)?)
+    }
+    lgw_end(b, at)?
+    if m.op == 0 && (m.rotate.is_none() || m.deps.len() != 0) {
+        fail .Corrupt
+    }
+    m
+}
+
+priv fn lgf_padme_len(n: u64) -> u64 {
+    let raw = n + 4
+    if raw <= 256 {
+        return 256
+    }
+    let e: u64 = 63 - std.u64.leading_zeros(raw)
+    let s: u64 = 64 - std.u64.leading_zeros(e)
+    let mask: u64 = (1u64 << (e - s)) - 1
+    (raw + mask) & (std.u64.MAX ^ mask)
+}
+
+priv fn lgf_unpad(p: [u8]) -> Vec<u8> fails { LgError } {
+    if p.len() < 256 {
+        fail .Corrupt
+    }
+    let n = std.bytes.load_u32_be(p, 0).to_u64()
+    if 4 + n > p.len() || lgf_padme_len(n) != p.len() {
+        fail .Corrupt
+    }
+    for i in (4 + n)..p.len() {
+        if p[i] != 0 {
+            fail .Corrupt
+        }
+    }
+    p[4..4 + n].to_vec()
+}
+
+priv fn lgf_mheads(b: [u8], mut at: u64) -> Vec<[u8; 32]> fails { LgError } {
+    let n = lgw_count(b, mut at, LGF_MAX_DEPS, 32)?
+    let out: Vec<[u8; 32]> = []
+    for i in 0u64..n {
+        let h = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, out[i - 1], h)?
+        }
+        out.push(h)
+    }
+    out
+}
+
+/// A sorted `(device, non-zero count)` list: a dclock or a vector clock.
+priv fn lgf_clock(b: [u8], mut at: u64) -> Vec<LgRef> fails { LgError } {
+    let n = lgw_count(b, mut at, LGW_MAX_ENTRIES, 40)?
+    let out: Vec<LgRef> = []
+    for i in 0u64..n {
+        let dev = lgw_id32(b, mut at)?
+        if i > 0 {
+            lgw_asc(false, out[i - 1].dev, dev)?
+        }
+        let c = lgw_u64(b, mut at)?
+        if c == 0 {
+            fail .Corrupt
+        }
+        out.push(LgRef { dev, n: c })
+    }
+    out
+}
+
+priv fn lgf_field_name(b: [u8], mut at: u64) -> str fails { LgError } {
+    let s = lgw_str(b, mut at, LGW_MAX_LABEL)?
+    if s.is_empty() {
+        fail .Corrupt
+    }
+    s
+}
+
+priv fn lgf_op(b: [u8], mut at: u64) -> LgOp fails { LgError } {
+    let z16: [u8; 16] = [0; 16]
+    let z: [u8; 32] = [0; 32]
+    let op = LgOp { tag: lgw_u8(b, mut at)?, item: z16, name: "", kind: "", value: [], dev: z }
+    match op.tag {
+        0 => {
+            op.item = lgw_id16(b, mut at)?
+            op.name = lgw_str(b, mut at, LGW_MAX_LABEL)?
+        }
+        1 => {
+            op.item = lgw_id16(b, mut at)?
+            op.name = lgf_field_name(b, mut at)?
+            op.kind = lgw_str(b, mut at, LGW_MAX_LABEL)?
+            op.value = lgw_str_bytes(b, mut at, LGW_MAX_VALUE)?
+        }
+        2 => {
+            op.item = lgw_id16(b, mut at)?
+            op.name = lgf_field_name(b, mut at)?
+        }
+        3 | 4 => {
+            op.item = lgw_id16(b, mut at)?
+        }
+        5 => {
+            op.name = lgw_str(b, mut at, LGW_MAX_LABEL)?
+        }
+        6 => {
+            op.dev = lgw_id32(b, mut at)?
+            lgw_need(b, at, 32)?
+            at += 32
+            op.name = lgw_str(b, mut at, LGW_MAX_LABEL)?
+        }
+        7 => {
+            op.dev = lgw_id32(b, mut at)?
+            lgw_need(b, at, 32)?
+            at += 32
+        }
+        _ => fail .Corrupt,
+    }
+    op
+}
+
+/// Opens a Data or Checkpoint frame with its epoch key and decodes its payload.
+priv fn lgf_open_data(f: LgFrame, k_e: [u8; 32]) -> LgData fails { LgError } {
+    let m = k_e.to_vec()
+    std.Vec.push_bytes(mut m, f.vault)
+    std.Vec.push_bytes(mut m, f.epoch)
+    let k = lgw_kdf("deadbolt/v2 epoch data", m)?
+    if f.body.len() < 24 + 256 + 16 {
+        fail .Corrupt
+    }
+    let .Some(padded) = lgw_open_sealed(k, f.hdr, f.body) else { fail .Corrupt }
+    let pt = lgf_unpad(padded)?
+    let d = lgf_unreadable(f)
+    let at: u64 = 0
+    if f.kind == 1 {
+        d.mheads = lgf_mheads(pt, mut at)?
+        d.refs = lgf_clock(pt, mut at)?
+        d.ts = lgw_u64(pt, mut at)?
+        let n = lgw_count(pt, mut at, 4096, 5)?
+        for _ in 0u64..n {
+            d.ops.push(lgf_op(pt, mut at)?)
+        }
+    } else {
+        d.is_cp = true
+        let n = lgw_count(pt, mut at, LGW_MAX_ENTRIES, 72)?
+        for i in 0u64..n {
+            let dev = lgw_id32(pt, mut at)?
+            if i > 0 {
+                lgw_asc(false, d.frontier[i - 1].dev, dev)?
+            }
+            let seq = lgw_u64(pt, mut at)?
+            let id = lgw_id32(pt, mut at)?
+            d.frontier.push(LgPin { dev, seq, id })
+            if seq >= std.u64.MAX - 1 {
+                fail .Corrupt
+            }
+            d.refs.push(LgRef { dev, n: seq + 1 })
+        }
+        d.mheads = lgf_mheads(pt, mut at)?
+        d.ts = lgw_u64(pt, mut at)?
+        lgw_need(pt, at, 64)?
+        at += 64
+        d.pack_hash = lgw_id32(pt, mut at)?
+        d.pack_len = lgw_u64(pt, mut at)?
+    }
+    lgw_end(pt, at)?
+    d
+}
+
+/// A data-log frame by its header alone: no ops, and it names nothing.
+priv fn lgf_unreadable(f: LgFrame) -> LgData {
+    let z: [u8; 32] = [0; 32]
+    LgData {
+        id: f.id
+        author: f.author
+        seq: f.seq
+        prev: f.prev
+        epoch: f.epoch
+        is_cp: false
+        mheads: []
+        refs: []
+        ts: 0
+        ops: []
+        frontier: []
+        pack_hash: z
+        pack_len: 0
+    }
+}

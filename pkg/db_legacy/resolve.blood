@@ -1,0 +1,288 @@
+/// Choosing removals and the resolved membership outputs (prefix `lgv_`), from
+/// `rust-final`'s `resolve_checked` and `choose_removals`, plus the questions the fold asks.
+namespace db_legacy
+
+priv fn lgv_eligible(r: LgRes) -> Vec<[u8; 32]> {
+    let out = r.devices.clone()
+    if r.recovery is .Some(root) {
+        out.push(root)
+    }
+    out
+}
+
+priv fn lgv_rank_cmp(all: [LgMember], nodes: [LgNode], st: LgAuthority, lin: LgLineage, a: u64, b: u64) -> Ordering {
+    let ka = lgv_rank(all, nodes, st, lin, a)
+    let kb = lgv_rank(all, nodes, st, lin, b)
+    if ka.0 != kb.0 {
+        return ka.0.cmp(kb.0)
+    }
+    if ka.1 != kb.1 {
+        return ka.1.cmp(kb.1)
+    }
+    let c = std.bytes.cmp(all[nodes[ka.2].m].f.id, all[nodes[kb.2].m].f.id)
+    if !(c is .Equal) {
+        return c
+    }
+    if nodes[a].depth != nodes[b].depth {
+        return nodes[a].depth.cmp(nodes[b].depth)
+    }
+    std.bytes.cmp(all[nodes[a].m].f.id, all[nodes[b].m].f.id)
+}
+
+/// `(class, depth of the author's first admission, that admission)` of removal `idx`.
+priv fn lgv_rank(all: [LgMember], nodes: [LgNode], st: LgAuthority, lin: LgLineage, idx: u64) -> (u64, u64, u64) {
+    let author = all[nodes[idx].m].f.author
+    let class: u64 = if lgm_find(lin.admitted, author).is_some() { 0 } else { 1 }
+    let first = match lgm_adm_of(st, author) {
+        .Some(i) => st.adm[i].idxs[0],
+        .None => idx,
+    }
+    (class, nodes[first].depth, first)
+}
+
+priv fn lgv_choose(
+    vault: [u8; 32],
+    all: [LgMember],
+    nodes: [LgNode],
+    move structural: LgAuthority,
+    lin: LgLineage,
+    ok: [bool],
+) -> (Vec<u64>, LgAuthority) {
+    let cands = structural.removals.clone()
+    cands.sort_by { a, b => lgv_rank_cmp(all, nodes, structural, lin, a, b) }
+    let chosen: Vec<u64> = []
+    let current = structural
+    for c in cands {
+        let .Some(victim) = lgm_target(all, nodes, c) else { continue }
+        let superseded = false
+        for w in chosen {
+            if lgm_target(all, nodes, w) is .Some(v) {
+                if lgw_eq(v, victim) && lgm_saw(nodes, c, w) {
+                    superseded = true
+                }
+            }
+        }
+        if superseded {
+            continue
+        }
+        let cuts_nothing = true
+        for i in 0u64..nodes.len() {
+            let n = all[nodes[i].m]
+            let own_ok = !lgw_eq(n.f.author, victim) || i == c || lgm_saw(nodes, c, i)
+            let readds = lgm_saw(nodes, i, c) && n.op == 1 && lgw_eq(n.dev, victim)
+            if !own_ok || readds {
+                cuts_nothing = false
+            }
+        }
+        if cuts_nothing {
+            let later = false
+            for w in chosen {
+                if lgm_target(all, nodes, w) is .Some(v) {
+                    if lgw_eq(v, victim) && lgm_saw(nodes, w, c) {
+                        later = true
+                    }
+                }
+            }
+            if current.removals.contains(c) && !later {
+                chosen.push(c)
+            }
+            continue
+        }
+        chosen.push(c)
+        let trial = lgm_authorize(vault, all, nodes, chosen, lin, ok)
+        let valid = true
+        for w in chosen {
+            let .Some(wv) = lgm_target(all, nodes, w) else {
+                valid = false
+                continue
+            }
+            if !trial.removals.contains(w) {
+                valid = false
+            }
+            for o in chosen {
+                if o != w {
+                    if lgm_target(all, nodes, o) is .Some(ov) {
+                        if lgw_eq(ov, wv) && lgm_saw(nodes, w, o) {
+                            valid = false
+                        }
+                    }
+                }
+            }
+        }
+        if valid {
+            current = trial
+        } else {
+            chosen.pop() catch { NotFound {} => 0 }
+        }
+    }
+    (chosen, current)
+}
+
+priv fn lgv_sort_ids(mut v: Vec<[u8; 32]>) {
+    v.sort_by { a, b => std.bytes.cmp(a, b) }
+}
+
+/// Resolves membership over the Member frames `sel` (indices into `all`). `data_forks` are
+/// the lowest Data fork seq per author; `checked` reuses rotation verdicts of an outer view.
+priv fn lgv_resolve(
+    vault: [u8; 32],
+    all: [LgMember],
+    sel: [u64],
+    data_forks: [LgRef],
+    checked: Map<Vec<u8>, bool>,
+    use_checked: bool,
+) -> LgRes fails { LgError } {
+    let nodes = lgm_dag(all, sel)
+    let ok: Vec<bool> = []
+    if use_checked {
+        for n in nodes {
+            ok.push(checked.lookup(all[n.m].f.id.to_vec()) ?? false)
+        }
+    } else {
+        ok = lgm_coverage(vault, all, nodes, data_forks)?
+    }
+    let lin = lgm_lineage(vault, all, nodes, ok)
+    let structural = lgm_authorize(vault, all, nodes, [], lin, ok)
+    let pick = lgv_choose(vault, all, nodes, move structural, lin, ok)
+    let chosen = pick.0
+    let authority = pick.1
+    let res = LgRes {
+        devices: []
+        recovery: .None
+        removed: []
+        auth: Set.new()
+        dag: Set.new()
+        data_fork: []
+        pinned: []
+        nets: []
+    }
+    for n in nodes {
+        res.dag.insert(all[n.m].f.id.to_vec())
+    }
+    for a in authority.adm {
+        if lgm_find(lin.admitted, a.dev).is_none() {
+            res.devices.push(a.dev)
+            res.nets.push(a.dev)
+        }
+    }
+    for idx in chosen {
+        let m = all[nodes[idx].m]
+        res.auth.insert(m.f.id.to_vec())
+        res.devices.retain { d => !lgw_eq(d, m.dev) }
+        let ri = lgv_removed_slot(mut res, m.dev)
+        let cur = res.removed[ri].last
+        res.removed[ri].last = match (cur, m.last_seen) {
+            (.Some(a), .Some(b)) => .Some(std.num.max(a, b)),
+            (.None, x) => x,
+            (x, .None) => x,
+        }
+        if !lgw_eq(m.f.author, m.dev) {
+            if m.last_seen is .Some(s) {
+                if m.pinned_data is .Some(pid) {
+                    lgv_pin(mut res, m.dev, s, pid)
+                }
+            }
+        }
+    }
+    for f in data_forks {
+        let pin = lgv_pin_seq(res, f.dev)
+        let eff = match pin {
+            .Some(p) if f.n <= p => p + 1,
+            _ => f.n,
+        }
+        res.data_fork.push(LgRef { dev: f.dev, n: eff })
+    }
+    let active_forked = false
+    if lin.order.len() > 0 {
+        active_forked = lgm_find(res.data_fork, lin.order[lin.order.len() - 1]).is_some()
+    }
+    if !active_forked && lin.order.len() > 0 {
+        res.recovery = .Some(lin.order[lin.order.len() - 1])
+    }
+    for f in res.data_fork.clone() {
+        if lgm_find(lin.admitted, f.dev).is_some() {
+            continue
+        }
+        let was_active = lgm_has(res.devices, f.dev)
+        res.devices.retain { d => !lgw_eq(d, f.dev) }
+        let cap: Option<u64> = if f.n == 0 { .None } else { .Some(f.n - 1) }
+        let known = lgv_removed_at(res, f.dev)
+        if known is .Some(ri) {
+            res.removed[ri].last = match (res.removed[ri].last, cap) {
+                (.Some(a), .Some(b)) => .Some(std.num.min(a, b)),
+                _ => .None,
+            }
+        } else if was_active {
+            res.removed.push(LgRm { dev: f.dev, last: cap })
+        }
+    }
+    for i in authority.nonrem {
+        res.auth.insert(all[nodes[i].m].f.id.to_vec())
+    }
+    lgv_sort_ids(mut res.devices)
+    lgv_sort_ids(mut res.nets)
+    res
+}
+
+priv fn lgv_removed_at(r: LgRes, dev: [u8; 32]) -> Option<u64> {
+    for i in 0u64..r.removed.len() {
+        if lgw_eq(r.removed[i].dev, dev) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn lgv_removed_slot(mut r: LgRes, dev: [u8; 32]) -> u64 {
+    if lgv_removed_at(r, dev) is .Some(i) {
+        return i
+    }
+    r.removed.push(LgRm { dev, last: .None })
+    r.removed.len() - 1
+}
+
+priv fn lgv_pin_seq(r: LgRes, dev: [u8; 32]) -> Option<u64> {
+    for p in r.pinned {
+        if lgw_eq(p.dev, dev) {
+            return .Some(p.seq)
+        }
+    }
+    .None
+}
+
+priv fn lgv_pin(mut r: LgRes, dev: [u8; 32], seq: u64, id: [u8; 32]) {
+    for i in 0u64..r.pinned.len() {
+        if lgw_eq(r.pinned[i].dev, dev) {
+            if seq > r.pinned[i].seq {
+                r.pinned[i] = LgPin { dev, seq, id }
+            }
+            return
+        }
+    }
+    r.pinned.push(LgPin { dev, seq, id })
+}
+
+/// Highest data seq of `author` that counts in a stream `0..=last`.
+priv fn lgv_counted_through(r: LgRes, author: [u8; 32], last: u64) -> Option<u64> {
+    let cap: u64 = match lgm_find(r.data_fork, author) {
+        .Some(0) => return .None,
+        .Some(s) => s - 1,
+        .None => std.u64.MAX,
+    }
+    let base: u64 = if lgm_has(r.devices, author) {
+        last
+    } else {
+        let .Some(ri) = lgv_removed_at(r, author) else { return .None }
+        let .Some(b) = r.removed[ri].last else { return .None }
+        b
+    }
+    .Some(std.num.min(std.num.min(base, cap), last))
+}
+
+priv fn lgv_counts_data(r: LgRes, author: [u8; 32], seq: u64) -> bool {
+    lgv_counted_through(r, author, seq) == .Some(seq)
+}
+
+priv fn lgv_authorized(r: LgRes, id: [u8; 32]) -> bool {
+    r.auth.contains(id.to_vec())
+}

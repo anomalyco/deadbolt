@@ -1,0 +1,156 @@
+/// Unlocking an old device (prefix `lgu_`): the DBLS local state file, its Argon2id
+/// passphrase slot, the DeviceRoot and the device keys derived from the sealed seed.
+namespace db_legacy
+
+priv struct LgDevice {
+    me: [u8; 32]
+    kem_sk: [u8; 32]
+    kem_pk: [u8; 32]
+}
+
+priv struct LgLocal {
+    m: u64
+    prev_mac: Vec<u8>
+    slots: Vec<u8>
+    sealed: Vec<u8>
+}
+
+priv const LGU_MAX_M_KIB: u64 = 262144
+priv const LGU_MAX_T: u64 = 24
+priv const LGU_MAX_P: u64 = 64
+priv const LGU_MAX_WORK_KIB: u64 = 1572864
+
+/// `n` as canonical decimal (no sign, no leading zero), or `.None`.
+priv fn lgu_decimal(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 19 || (s.len() > 1 && s.byte(0) == '0') {
+        return .None
+    }
+    let n: u64 = 0
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' {
+            return .None
+        }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// The number in `<prefix><n><suffix>`, or `.None` for any other name.
+priv fn lgu_numbered(name: str, prefix: str, suffix: str) -> Option<u64> {
+    if name.len() <= prefix.len() + suffix.len() || !name.starts_with(prefix) || !name.ends_with(suffix) {
+        return .None
+    }
+    lgu_decimal(name[prefix.len()..name.len() - suffix.len()])
+}
+
+priv fn lgu_local(b: [u8]) -> LgLocal fails { LgError } {
+    let magic: [u8; 8] = [0x44u8, 0x42u8, 0x4cu8, 0x53u8, 0x02u8, 0u8, 0u8, 0u8]
+    lgw_need(b, 0, 8)?
+    if !lgw_eq(b[0..8], magic) {
+        fail .Corrupt
+    }
+    let at: u64 = 8
+    let m = lgw_u64(b, mut at)?
+    let prev_mac = lgw_take(b, mut at, 24)?
+    let ns = lgw_u32(b, mut at)?
+    let slots = lgw_take(b, mut at, ns)?
+    let nb = lgw_u32(b, mut at)?
+    let sealed = lgw_take(b, mut at, nb)?
+    lgw_end(b, at)?
+    if m == 0 {
+        fail .Corrupt
+    }
+    LgLocal { m, prev_mac, slots, sealed }
+}
+
+priv fn lgu_local_aad(vault: [u8; 32], l: LgLocal) -> Vec<u8> {
+    let aad: Vec<u8> = []
+    std.Vec.push_bytes(mut aad, std.bytes.of_str("deadbolt/v2 local"))
+    aad.push(0)
+    std.Vec.push_bytes(mut aad, vault)
+    lgw_push_u64(mut aad, l.m)
+    std.Vec.push_bytes(mut aad, l.prev_mac)
+    std.Vec.push_bytes(mut aad, l.slots)
+    aad
+}
+
+/// Opens a local state body with the DeviceRoot.
+priv fn lgu_open_local(root: [u8; 32], vault: [u8; 32], l: LgLocal) -> Option<Vec<u8>> {
+    let kr = try lgw_kdf("deadbolt/v2 local seal", root)
+    let .Ok(k) = kr else { return .None }
+    lgw_open_sealed(k, lgu_local_aad(vault, l), l.sealed)
+}
+
+/// The DeviceRoot out of a passphrase slot (`1 ‖ KdfHeader[29] ‖ sealed root`).
+priv fn lgu_open_slot(slots: [u8], pass: [u8]) -> [u8; 32] needs { crypto.Crypto } fails { LgError } {
+    if slots.len() < 30 || slots[0] != 1 || slots[1] != 1 {
+        fail .Unsupported
+    }
+    let hdr = slots[1..30]
+    let m_kib = std.bytes.load_u32_le(hdr, 1).to_u64()
+    let t = std.bytes.load_u32_le(hdr, 5).to_u64()
+    let p = std.bytes.load_u32_le(hdr, 9).to_u64()
+    if m_kib > LGU_MAX_M_KIB || t > LGU_MAX_T || p > LGU_MAX_P || m_kib * t > LGU_MAX_WORK_KIB {
+        fail .Unsupported
+    }
+    if p == 0 || t == 0 || m_kib < 8 * p {
+        fail .Corrupt
+    }
+    let params = db_crypto.Argon2Params { mem_kib: m_kib.to_u32(), time_cost: t.to_u32(), lanes: p.to_u32() }
+    let empty: [u8] = b""
+    let key = db_crypto.argon2id_derive(params, pass, hdr[13..29], empty, empty, 32) catch { _ => fail .Corrupt }
+    let .Some(k) = lgw_key32(key) else { fail .Corrupt }
+    let aad = std.bytes.of_str("deadbolt/v2 passphrase slot")
+    std.Vec.push_bytes(mut aad, hdr)
+    let .Some(root) = lgw_open_sealed(k, aad, slots[30..slots.len()]) else { fail .BadPassphrase }
+    let .Some(r) = lgw_key32(root) else { fail .BadPassphrase }
+    r
+}
+
+/// Unlocks the device: the highest `device/local-<m>.sealed` whose slot and body open.
+priv fn lgu_device(files: [LgFile], pass: [u8]) -> LgDevice needs { crypto.Crypto } fails { LgError } {
+    let locals: Vec<LgLocal> = []
+    for f in files {
+        if f.path.starts_with("device/") && lgu_numbered(f.path, "device/local-", ".sealed").is_some() {
+            let r = try lgu_local(f.bytes)
+            if r is .Ok(l) {
+                locals.push(l)
+            }
+        }
+    }
+    if locals.is_empty() {
+        fail .NoDevice
+    }
+    locals.sort_by { a, b => b.m.cmp(a.m) }
+    let z: [u8; 32] = [0; 32]
+    let bad_pass = false
+    for l in locals {
+        let r = try lgu_open_slot(l.slots, pass)
+        match r {
+            .Ok(root) => {
+                if lgu_open_local(root, z, l) is .Some(body) {
+                    if body.len() >= 36 {
+                        return lgu_keys(body[0..32])?
+                    }
+                }
+            }
+            .Err(e) => {
+                if e == LgError.BadPassphrase {
+                    bad_pass = true
+                }
+            }
+        }
+    }
+    if bad_pass {
+        fail .BadPassphrase
+    }
+    fail .NoDevice
+}
+
+priv fn lgu_keys(seed: [u8]) -> LgDevice needs { crypto.Crypto } fails { LgError } {
+    let sign = lgw_kdf("deadbolt/v2 device sign", seed)?
+    let kem_sk = lgw_kdf("deadbolt/v2 device kem", seed)?
+    let me = db_crypto.ed25519_public(sign)
+    LgDevice { me, kem_sk, kem_pk: db_crypto.x25519_public(kem_sk) }
+}

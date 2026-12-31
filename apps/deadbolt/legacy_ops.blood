@@ -1,0 +1,176 @@
+/// Finding and bringing over an old Rust Deadbolt vault (prefix `lgo_`): where the old app kept its
+/// data on each platform, `deadbolt import --legacy`, `deadbolt legacy detect|listen`, and a
+/// four-word `pair join` into an imported vault, which merges instead of failing.
+namespace deadbolt
+
+pub const LGO_PROMPT: str = "Found your Deadbolt vault. Enter your old passphrase to bring it over."
+pub const LGO_HOME_ENV: str = "DEADBOLT_LEGACY_HOME"
+pub const LGO_PASS_ENV: str = "DEADBOLT_LEGACY_PASSPHRASE"
+
+/// Where the old app kept its data, most specific first: `DEADBOLT_LEGACY_HOME`, then the old
+/// app's own rules (`$XDG_DATA_HOME/deadbolt`, `~/.local/share/deadbolt` on Linux and macOS,
+/// `%LOCALAPPDATA%\Deadbolt\data` on Windows).
+pub fn lgo_candidates() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.sys.Env.var(LGO_HOME_ENV) is .Some(v) && !v.is_empty() { out.push(v.clone()); return out }
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(v) && !v.is_empty() { out.push(hx_join_path(hx_join_path(v, "Deadbolt"), "data")) }
+        if std.sys.Env.var("USERPROFILE") is .Some(v) && !v.is_empty() { out.push(hx_join_path(v, "AppData/Local/Deadbolt/data")) }
+        return out
+    }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(v) && !v.is_empty() { out.push(hx_join_path(v, "deadbolt")) }
+    if std.sys.Env.var("HOME") is .Some(v) && !v.is_empty() { out.push(hx_join_path(v, ".local/share/deadbolt")) }
+    out
+}
+
+/// True when `dir` looks like an old store: a `device/local-<m>.sealed` and a `v/` folder. Only
+/// lists names; never opens a file.
+pub fn lgo_is_store(dir: str) -> bool needs { std.sys.Fs } {
+    let dev = hx_join_path(dir, "device")
+    if !(std.sys.Fs.exists(hx_join_path(dir, "v")) ?? false) { return false }
+    let names: Vec<std.sys.DirEntry> = std.sys.Fs.list(dev) ?? []
+    for n in names { if n.name.starts_with("local-") && n.name.ends_with(".sealed") { return true } }
+    false
+}
+
+/// The first old store found, if any.
+pub fn lgo_detect() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for c in lgo_candidates() { if lgo_is_store(c) { return .Some(c.clone()) } }
+    .None
+}
+
+/// Reads (never writes) the old store in `dir` and unlocks it with the old passphrase.
+pub fn lgo_open(dir: str, passphrase: [u8]) -> Vec<db_legacy.LgVault> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let files = lgr_read_dir(dir)?
+    let res = try { db_legacy.lg_open(files.view_of(), passphrase)? }
+    for i in 0u64..files.len() { hx_wipe_vec_mut(mut files[i].bytes) }
+    match move res {
+        .Ok(v) => v,
+        .Err(e) => fail if e == db_legacy.LgError.BadPassphrase { CliError.Auth } else if e == db_legacy.LgError.NoDevice { CliError.NotFound } else { CliError.Corrupt },
+    }
+}
+
+pub struct LgoImported {
+    pub name: str
+    pub dir: str
+    pub items: u64
+    pub init: VoInitResult
+}
+
+/// Creates a new vault in `new_dir` (unlocked by `password`) from old vault `v`: deterministic
+/// items, plus the origin record with the rendezvous secrets.
+pub fn lgo_import_vault(v: db_legacy.LgVault, new_dir: str, password: [u8]) -> LgoImported
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let init = vo_init_headless(new_dir, std.slice.to_vec(password))?
+    let sess = la_unlock(new_dir, std.text.from_utf8_slice(password) ?? "", init.secret_key_hex)?
+    defer la_wipe(mut sess)
+    let n = la_legacy_import(sess, v)?
+    let origin = LgsOrigin { old_vault_id: v.id, created_at: hx_now_secs(), secrets: v.rdv_secrets.clone() }
+    defer lgs_wipe(mut origin)
+    lgs_save(new_dir, sess.unlocked.ed_seed, origin)?
+    LgoImported { name: v.name.clone(), dir: new_dir.clone(), items: n, init }
+}
+
+priv fn lgo_read_line_prompt(env: str, prompt: str) -> Vec<u8> needs { std.sys.Env, std.sys.Stdio } fails { CliError } {
+    if std.sys.Env.var(env) is .Some(v) { return hx_str_to_vec(v) }
+    std.sys.Stdio.eprintln(prompt)
+    hx_read_password(.None, env)?
+}
+
+/// `deadbolt import --legacy [DIR] [--vault NEW] [--old-vault NAME]`.
+pub fn lgo_import_cli(args: Vec<str>) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let dir_opt: Option<str> = .None
+    let vault_opt: Option<str> = .None
+    let which: str = ""
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--legacy" {
+            if i + 1u64 < args.len() && !args[i + 1u64].starts_with("--") { i += 1u64; dir_opt = .Some(args[i].clone()) }
+        } else if a == "--vault" { vault_opt = .Some(fo_take_once(args, mut i, vault_opt is .Some(_))?) }
+        else if a == "--old-vault" { which = fo_take_once(args, mut i, which.len() > 0u64)? }
+        else if dir_opt is .None && !a.starts_with("-") { dir_opt = .Some(a) }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let dir: str = if dir_opt is .Some(d) { d.clone() } else if lgo_detect() is .Some(d) { d.clone() } else {
+        std.sys.Stdio.eprintln("error: no old Deadbolt vault found (pass its folder: deadbolt import --legacy DIR)")
+        fail CliError.NotFound
+    }
+    if !lgo_is_store(dir) { std.sys.Stdio.eprintln("error: $dir is not an old Deadbolt data folder"); fail CliError.NotFound }
+    let target: str = fo_resolve_vault(vault_opt)?
+    let old_pw = std.bytes.Bytes.from_vec(lgo_read_line_prompt(LGO_PASS_ENV, LGO_PROMPT)?)
+    defer old_pw.zeroize()
+    if old_pw.len() == 0u64 { fail .Usage }
+    let new_pw = std.bytes.Bytes.from_vec(if std.sys.Env.var("DEADBOLT_PASSWORD") is .Some(v) { hx_str_to_vec(v) } else { std.slice.to_vec(old_pw.view_of()) })
+    defer new_pw.zeroize()
+    let vaults = lgo_open(dir, old_pw.view_of())?
+    defer { for k in 0u64..vaults.len() { db_legacy.lg_wipe_vault(mut vaults[k]) } }
+    let picked: Vec<u64> = []
+    for k in 0u64..vaults.len() { if which.len() == 0u64 || vaults[k].name == which { picked.push(k) } }
+    if picked.is_empty() { std.sys.Stdio.eprintln("error: no old vault named \"$which\""); fail CliError.NotFound }
+    for pi in 0u64..picked.len() {
+        let v = vaults[picked[pi]]
+        let nd: str = if picked.len() == 1u64 { "${target}" } else { "${hx_trim_dir(target)}-${v.name}" }
+        if v.removed { std.sys.Stdio.eprintln("warning: this device was removed from \"${v.name}\"; importing what it last had") }
+        let res = lgo_import_vault(v, nd, new_pw.view_of())?
+        let (nm, items) = (res.name.clone(), res.items)
+        let out = "imported $items items from \"$nm\" into ${res.dir}\nvault_id: ${res.init.vault_id_hex}\nsecret_key: ${res.init.secret_key_hex}\nrecovery_words:"
+        for w in res.init.recovery_words { out.push(" $w") }
+        out.push("\n")
+        hx_write_out(out)?
+    }
+    std.sys.Stdio.eprintln("run `deadbolt legacy listen` on each device that imported it to merge them into one vault")
+}
+
+/// `pair join --code ...` into a vault made from an old vault: join with this device's keys and
+/// merge its items into the joined vault instead of refusing.
+pub fn lgo_pair_join_merge(vault_dir: str, code_in: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(.None, "DEADBOLT_PASSWORD")?)
+    defer pw_buf.zeroize()
+    let sk: [u8; 32] = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let .Some(code) = db_p2p.dp_pair_parse_code(code_in) else { fail CliError.Usage }
+    let u = vo_unlock(vault_dir, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let .Some(origin) = lgs_load(vault_dir, u.ed_seed)? else { fail CliError.Exists }
+    defer lgs_wipe(mut origin)
+    lgm_prepare_join(vault_dir)?
+    std.sys.Stdio.eprintln("this vault came from an old Deadbolt vault: joining and merging its items")
+    let h = nh_open(nh_relay_url(relay_flag), u.ed_seed, use_udp, true)?
+    let res = try { pp_join_loop(mut h, lgm_join_dir(vault_dir), code, u.ed_seed, u.kem_sk, u.noise_sk, pw_buf.view_of(), timeout_ms)? }
+    nh_close(move h)
+    let sk_hex = match res { .Ok(v) => v, .Err(e) => fail e }
+    let n = lgm_finish(vault_dir, u, pw_buf.view_of(), sk_hex, origin, origin.created_at)?
+    hx_write_out("paired\nmerged $n items\nsecret_key: $sk_hex\n")?
+    std.sys.Stdio.eprintln("run `deadbolt sync` so the other device gets the merged items")
+}
+
+/// `deadbolt legacy detect | listen [--relay R] [--relay-only] [--timeout-ms MS]`.
+pub fn lgo_cli(args: Vec<str>, vault: str, relay: Option<str>, timeout_ms: u64, use_udp: bool)
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    fails { CliError } {
+    if args.len() == 0u64 { fail .Usage }
+    if args[0u64] == "detect" {
+        match lgo_detect() {
+            .Some(d) => hx_write_out("$d\n")?,
+            .None => { hx_write_out("none\n")?; fail CliError.NotFound }
+        }
+    } else if args[0u64] == "listen" {
+        lgn_listen(vault, relay, timeout_ms, use_udp)?
+    } else { fail .Usage }
+}
+/// First run: `deadbolt init` with an old store present. With DEADBOLT_LEGACY_PASSPHRASE set it
+/// imports the old vault into `vault_dir` instead of creating an empty one (returns true);
+/// otherwise it says how to bring it over and the empty init goes ahead.
+pub fn lgo_init_from_legacy(vault_dir: str) -> bool needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let .Some(dir) = lgo_detect() else { return false }
+    if std.sys.Env.var(LGO_PASS_ENV) is .None {
+        std.sys.Stdio.eprintln("$LGO_PROMPT\nTo bring it over instead of starting empty: deadbolt import --legacy --vault $vault_dir")
+        return false
+    }
+    lgo_import_cli(["--legacy", dir, "--vault", vault_dir.clone()])?
+    true
+}

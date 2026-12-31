@@ -1,0 +1,209 @@
+namespace deadbolt
+
+priv fn lgg_root() -> str needs { std.sys.Fs } {
+    for c in ["pkg/db_legacy/fixtures", "../../pkg/db_legacy/fixtures"] {
+        if std.sys.Fs.exists("$c/expected.json") ?? false {
+            return c.clone()
+        }
+    }
+    "pkg/db_legacy/fixtures"
+}
+
+priv fn lgg_hex_list(v: [[u8; 32]]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in v {
+        out.push(std.enc.hex_str(x))
+    }
+    out
+}
+
+priv fn lgg_str_list(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    loop (i: u64 = 0) {
+        let r = try c.index(i)
+        let .Ok(e) = r else { break }
+        out.push(e.as_str()?)
+        continue(i + 1)
+    }
+    out
+}
+
+priv fn lgg_len(c: std.json.Cursor) -> u64 {
+    loop (i: u64 = 0) {
+        let r = try c.index(i)
+        if r.is_err() {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+/// Compares one stored value with an expected `{type, value}` (a file as name/size/blake3).
+priv fn lgg_value_ok(v: db_legacy.LgValue, e: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if v.kind != e.field("type")?.as_str()? {
+        dbg("type differs: ${v.kind}")
+        return false
+    }
+    let ev = e.field("value")?
+    let text = std.text.from_utf8_slice(v.value) catch { std.Malformed { .. } => return false }
+    if v.kind != "file" {
+        let want = ev.as_str()?
+        if text != want {
+            dbg("value differs: $text vs $want")
+        }
+        return text == want
+    }
+    let nl = text.find("\n") ?? text.len()
+    if nl >= text.len() {
+        return false
+    }
+    let name = text[0..nl].clone()
+    let body = std.enc.base64_decode_vec(std.bytes.of_str(text[nl + 1..text.len()].clone()), std.enc.Base64.Standard) catch { std.Malformed { .. } => return false }
+    let hr = try db_crypto.blake3_hash(body)
+    let .Ok(h) = hr else { return false }
+    name == ev.field("name")?.as_str()? && body.len() == ev.field("size")?.as_u64()? && std.enc.hex_str(h) == ev.field("blake3")?.as_str()?
+}
+
+priv fn lgg_item_ok(it: db_legacy.LgItem, e: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let id = std.enc.hex_str(it.id)
+    let pc = match e.field("password_changed")?.kind()? {
+        .Null => "",
+        _ => e.field("password_changed")?.as_str()?,
+    }
+    let ok = id == e.field("id")?.as_str()?
+        && it.item_type == e.field("type")?.as_str()?
+        && it.name == e.field("name")?.as_str()?
+        && it.label == e.field("label")?.as_str()?
+        && it.deleted == e.field("deleted")?.as_bool()?
+        && it.favorite == e.field("favorite")?.as_bool()?
+        && it.password_changed == pc
+        && it.tags == lgg_str_list(e.field("tags")?)?
+    if !ok {
+        dbg("item $id: header differs")
+        return false
+    }
+    let fields = e.field("fields")?
+    let want: u64 = 0
+    let fc = fields
+    while fc.next_field()? is .Some(_) {
+        want += 1
+    }
+    if want != it.fields.len() {
+        dbg("item $id: ${it.fields.len()} fields, want $want")
+        return false
+    }
+    for f in it.fields {
+        let .Some(ef) = fields.get_field(f.name)? else {
+            dbg("item $id: extra field ${f.name}")
+            return false
+        }
+        let n = f.values.len()
+        if n == 0 || !lgg_value_ok(f.values[n - 1], ef)? {
+            dbg("item $id: field ${f.name} differs")
+            return false
+        }
+        let conc = ef.get_field("concurrent")?
+        if conc is .Some(cc) {
+            if lgg_len(cc) != n {
+                return false
+            }
+            for i in 0u64..n {
+                if !lgg_value_ok(f.values[i], cc.index(i)?)? {
+                    return false
+                }
+            }
+        } else if n != 1 {
+            dbg("item $id: field ${f.name} has $n values")
+            return false
+        }
+    }
+    true
+}
+
+priv fn lgg_device(root: str, name: str, ex: std.json.Cursor) -> Vec<db_legacy.LgVault> needs { crypto.Crypto, std.sys.Fs } fails { CliError, db_legacy.LgError, std.json.Bad } {
+    let d = ex.field("devices")?.field(name)?
+    let pass = d.field("passphrase")?.as_str()?
+    let files = lgr_read_dir("$root/$name")?
+    let vaults = db_legacy.lg_open(files.view_of(), std.bytes.of_str(pass))?
+    let evs = d.field("vaults")?
+    assert vaults.len() == lgg_len(evs)
+    for v in vaults {
+        let hex = std.enc.hex_str(v.id)
+        let found = false
+        for i in 0u64..lgg_len(evs) {
+            let ev = evs.index(i)?
+            if ev.field("id")?.as_str()? != hex {
+                continue
+            }
+            found = true
+            assert v.name == ev.field("name")?.as_str()?
+            assert v.removed == ev.field("self_removed_in_own_view")?.as_bool()?
+            let held = lgg_str_list(ev.field("epochs_held")?)?
+            let tips: Vec<str> = []
+            for t in lgg_str_list(ev.field("clean_tips")?)? {
+                if held.contains(t) {
+                    tips.push(t.clone())
+                }
+            }
+            assert lgg_hex_list(v.tips) == tips
+            assert v.rdv_secrets.len() == v.tips.len()
+            let eitems = ev.field("items")?
+            assert v.items.len() == lgg_len(eitems)
+            for k in 0u64..v.items.len() {
+                assert lgg_item_ok(v.items[k], eitems.index(k)?)?
+            }
+        }
+        assert found
+    }
+    vaults
+}
+
+priv fn lgg_personal(vs: [db_legacy.LgVault]) -> Vec<[u8; 32]> {
+    for v in vs {
+        if v.name == "personal" {
+            return v.rdv_secrets.clone()
+        }
+    }
+    []
+}
+
+test "legacy golden fixtures read back as the old app read them" {
+    provide { crypto.Unaudited, std.sys.Host } {
+        let root = lgg_root()
+        let src = std.sys.Fs.read("$root/expected.json")?
+        let ex = std.json.Cursor.new(src)
+        let a = lgg_device(root, "alpha", ex)?
+        let b = lgg_device(root, "beta", ex)?
+        let g = lgg_device(root, "gamma", ex)?
+        let ra = lgg_personal(a)
+        let rb = lgg_personal(b)
+        let rg = lgg_personal(g)
+        assert ra.len() > 0 && rg.len() > 0
+        assert lgg_hex_list(ra) == lgg_hex_list(rb)
+        for x in rg {
+            assert !lgg_hex_list(ra).contains(std.enc.hex_str(x))
+        }
+    }
+}
+
+test "legacy wrong passphrase is BadPassphrase" {
+    provide { crypto.Unaudited, std.sys.Host } {
+        let files = lgr_read_dir("${lgg_root()}/alpha")?
+        let r = try db_legacy.lg_open(files.view_of(), std.bytes.of_str("not-the-pass"))
+        assert match r {
+            .Err(e) => e == db_legacy.LgError.BadPassphrase,
+            .Ok(_) => false,
+        }
+    }
+}
+
+test "legacy dir without a device is NoDevice" {
+    provide { crypto.Unaudited } {
+        let files: Vec<db_legacy.LgFile> = []
+        let r = try db_legacy.lg_open(files.view_of(), std.bytes.of_str("x"))
+        assert match r {
+            .Err(e) => e == db_legacy.LgError.NoDevice,
+            .Ok(_) => false,
+        }
+    }
+}

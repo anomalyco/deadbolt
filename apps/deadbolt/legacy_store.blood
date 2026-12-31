@@ -1,0 +1,74 @@
+/// Where a new vault came from (prefix `lgs_`): `legacy.dbv` in the vault folder records the old
+/// Rust vault's id, when the new vault was made from it, and the rendezvous secrets this device
+/// derived from the old vault's current epoch keys, sealed under a key only this device's vault
+/// keys give (so the folder alone reveals nothing).
+namespace deadbolt
+
+pub const LGS_FILE: str = "legacy.dbv"
+priv const LGS_MAGIC: str = "DBLO"
+priv const LGS_VERSION: u8 = 1u8
+priv const LGS_KEY_DOMAIN: str = "deadbolt.v1.legacy-origin-key"
+priv const LGS_AAD: str = "deadbolt.v1.legacy-origin"
+priv const LGS_MAX_SECRETS: u64 = 16u64
+
+pub struct LgsOrigin {
+    pub old_vault_id: [u8; 32]
+    pub created_at: u64
+    pub secrets: Vec<[u8; 32]>
+}
+
+pub fn lgs_wipe(mut o: LgsOrigin) {
+    for i in 0u64..o.secrets.len() { db_crypto.wipe_bytes(mut o.secrets[i]) }
+    o.secrets.clear()
+}
+
+pub fn lgs_path(vault_dir: str) -> str { hx_join_path(vault_dir, LGS_FILE) }
+
+priv fn lgs_key(ed_seed: [u8; 32]) -> [u8; 32] fails { CliError } {
+    try { db_crypto.blake3_derive_key(LGS_KEY_DOMAIN, ed_seed)? } catch { _ => fail .Crypto }
+}
+
+priv fn lgs_encode(o: LgsOrigin) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(48u64 + 32u64 * o.secrets.len())
+    b.push_bytes(o.old_vault_id)
+    b.push_u64_le(o.created_at)
+    b.push_u32_le(o.secrets.len().to_u32())
+    for i in 0u64..o.secrets.len() { b.push_bytes(o.secrets[i]) }
+    b.into_vec()
+}
+
+/// Seals and writes `o` into `vault_dir` (replacing any earlier record).
+pub fn lgs_save(vault_dir: str, ed_seed: [u8; 32], o: LgsOrigin) needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    if o.secrets.len() > LGS_MAX_SECRETS { fail .Usage }
+    let k = lgs_key(ed_seed)?
+    defer db_crypto.wipe_bytes(mut k)
+    let plain = lgs_encode(o)
+    defer hx_wipe_vec_mut(mut plain)
+    let nonce = hx_copy_24(hx_rand_bytes(24u64)?.view_of(), 0u64)
+    let sealed = try { db_crypto.cmt_seal(k, nonce, std.bytes.of_str(LGS_AAD), plain.view_of())? } catch { _ => fail .Crypto }
+    let out = std.bytes.Bytes.with_capacity(5u64 + 24u64 + sealed.len())
+    out.push_str(LGS_MAGIC)
+    out.push_byte(LGS_VERSION)
+    out.push_bytes(nonce)
+    out.push_bytes(sealed.view_of())
+    bt_write_file_atomic_replace(lgs_path(vault_dir), out.view_of())?
+}
+
+/// Reads the origin record of `vault_dir`, or `.None` when the vault was not made from an old one.
+pub fn lgs_load(vault_dir: str, ed_seed: [u8; 32]) -> Option<LgsOrigin> needs { std.sys.Fs } fails { CliError } {
+    let p = lgs_path(vault_dir)
+    if bt_stat_opt(std.path.OsPath.from_str(p))? is .None { return .None }
+    let raw = bt_read_file_bounded(p, 4096u64)?
+    if raw.len() < 5u64 + 24u64 || raw[0u64..4u64] != std.bytes.of_str(LGS_MAGIC) || raw[4u64] != LGS_VERSION { fail .Corrupt }
+    let k = lgs_key(ed_seed)?
+    defer db_crypto.wipe_bytes(mut k)
+    let nonce = hx_copy_24(raw.view_of(), 5u64)
+    let plain = try { db_crypto.cmt_open(k, nonce, std.bytes.of_str(LGS_AAD), raw[29u64..raw.len()])? } catch { _ => fail .Corrupt }
+    defer hx_wipe_vec_mut(mut plain)
+    if plain.len() < 44u64 { fail .Corrupt }
+    let n = std.bytes.load_u32_le(plain.view_of(), 40u64).to_u64()
+    if n > LGS_MAX_SECRETS || plain.len() != 44u64 + 32u64 * n { fail .Corrupt }
+    let secrets: Vec<[u8; 32]> = []
+    for i in 0u64..n { secrets.push(hx_copy_32(plain.view_of(), 44u64 + 32u64 * i)) }
+    .Some(LgsOrigin { old_vault_id: hx_copy_32(plain.view_of(), 0u64), created_at: std.bytes.load_u64_le(plain.view_of(), 32u64), secrets })
+}

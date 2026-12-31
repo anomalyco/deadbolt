@@ -1,0 +1,50 @@
+namespace db_legacy
+
+test "padme lengths match the old floor and buckets" {
+    assert lgf_padme_len(0) == 256
+    assert lgf_padme_len(252) == 256
+    assert lgf_padme_len(253) == 272
+    assert lgf_padme_len(1000) == 1024
+}
+
+test "file numbers are canonical decimal" {
+    assert lgu_numbered("wal-12.log", "wal-", ".log") == .Some(12)
+    assert lgu_numbered("wal-012.log", "wal-", ".log").is_none()
+    assert lgu_numbered("wal-.log", "wal-", ".log").is_none()
+    assert lgu_numbered("gen-1.pack", "wal-", ".log").is_none()
+}
+
+test "a torn log tail is dropped and a bad middle record is corrupt" {
+    let rec: Vec<u8> = []
+    for b in LGF_MAGIC { rec.push(b) }
+    rec.push(3)
+    rec.push(0)
+    rec.push(0)
+    rec.push(0)
+    rec.push(7)
+    rec.push(8)
+    rec.push(9)
+    let h = db_crypto.blake3_hash(rec)?
+    for i in 0u64..8 { rec.push(h[i]) }
+    let two = rec.clone()
+    std.Vec.push_bytes(mut two, rec)
+    assert lgf_log_records(two)?.len() == 2
+    let torn = rec.clone()
+    torn.push(0x44)
+    assert lgf_log_records(torn)?.len() == 1
+    let bad: Vec<u8> = [1, 2, 3]
+    std.Vec.push_bytes(mut bad, rec)
+    let r = try lgf_log_records(bad)
+    assert r.is_err()
+}
+
+test "no device file is NoDevice" {
+    provide { crypto.Unaudited } {
+        let files: Vec<LgFile> = [LgFile { path: "v/x/members.log", bytes: [] }]
+        let r = try lg_open(files, b"pass")
+        assert match r {
+            .Err(e) => e == LgError.NoDevice,
+            .Ok(_) => false,
+        }
+    }
+}
