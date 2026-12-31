@@ -491,8 +491,8 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
                 assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") is .None
                 std.sys.Stdio.write_out(b"pair_code: violin-garden-tiger-lamp\n")?
                 assert DuiPairBridge.take() == "violin-garden-tiger-lamp"
-                std.sys.Stdio.write_out(b"pair_uri: dbpair1:sample\n")?
-                assert DuiPairBridge.take() == "dbpair1:sample"
+                std.sys.Stdio.write_out(b"pair code: orbit-maple-harbor-ribbon\n")?
+                assert DuiPairBridge.take() == "orbit-maple-harbor-ribbon"
                 std.sys.Stdio.write_out(b"sas: 123456\n")?
                 assert DuiPairBridge.take() == ""
             }
@@ -585,9 +585,14 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
             assert app.items.len() == 1 && app.items[0].id == active
             assert app.trash_items.len() == 1 && app.trash_items[0].id == old
             duit_dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
+            assert app.live == .None
+            duit_fill(mut app, .Password, "test passphrase")
+            duit_fill(mut app, .Key, key)
+            duit_dispatch(mut w, mut app, .Listen)
             assert app.live == .Listen
             let .Some(host) = dui_take_work(mut app) else { assert false; return }
-            assert host.job == .Listen && host.password == "" && host.key == ""
+            assert host.job == .Listen && host.password == "test passphrase" && host.key == key
+            assert app.form.key.field.value == "" && app.form.password.field.value == ""
             DuiPairBridge.publish("violin-garden-tiger-lamp")
             assert dui_poll_invitation(mut app) && app.form.invitation == "violin-garden-tiger-lamp"
             duit_dispatch(mut w, mut app, .CopyPairing)

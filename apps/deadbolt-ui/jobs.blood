@@ -72,7 +72,7 @@ priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } 
         req.session = move s.session
         s.session = .None
     }
-    if job is .Join | .Send | .EnableTouch {
+    if job is .Join | .Listen | .Send | .EnableTouch {
         req.password = s.form.password.field.value.clone()
         req.key = s.form.key.field.value.clone()
         s.form.password = DuiSecret {}
@@ -103,7 +103,9 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         }
         .Listen => {
             let .Some(sess) = req.session else { fail .Auth }
-            reply.message = dui_pair_host(sess, req.relay)?
+            reply.message = dui_pair_host(sess, req.relay, req.password, req.key)?
+            // The host commits a new epoch. Resume with that epoch's keys.
+            reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, req.key)?)
         }
         .Join => {
             if std.os.target() is .Windows {

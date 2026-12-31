@@ -397,7 +397,12 @@ priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: 
     needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
     let _ = vdir
     duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
-    assert st.modal == .AddDevice && st.live == .Listen && st.form.invitation == ""
+    assert st.modal == .AddDevice && st.live == .None && st.form.invitation == ""
+    assert duit_step_and_audit(mut w, st, mut sh) == 0
+    // The code needs both secrets first.
+    duit_dispatch(mut w, mut st, .Listen)
+    assert st.live == .None && st.modal_error.len() > 0
+    st.live = .Listen
     assert duit_step_and_audit(mut w, st, mut sh) == 0
     // Cancel closes the dialog at once and flags the listener to stop.
     duit_dispatch(mut w, mut st, .CloseModal)
