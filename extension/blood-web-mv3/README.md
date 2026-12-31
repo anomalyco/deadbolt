@@ -12,9 +12,26 @@ matching, when to fill) is made in Blood. These files are meant to move into
   Every reply carries 32 bytes of `crypto.getRandomValues` entropy (`rand`) and `now` (ms).
 - `blood-mv3-content.js`: top-frame content runtime. `scan` lists the page's inputs, `fill`
   sets values by index after re-checking the expected origin, and submits of forms holding a
-  filled password field are forwarded to the service worker as a capture.
+  filled password field are forwarded to the service worker as a capture. It also relays WebAuthn
+  calls from `blood-mv3-page.js` over a private `MessagePort` to the service worker and hands the
+  popup's `webauthn.reply` back after re-checking the origin.
+- `blood-mv3-page.js`: page-world (`world: MAIN`, `document_start`, top frame) stand-in for
+  `navigator.credentials.create/get`. It serializes `publicKey` options and rebuilds the answer as a
+  `PublicKeyCredential`; conditional calls, non-ES256 creates and `fallback` answers go to the
+  browser's own WebAuthn.
 - `blood-mv3-sw.js`: service worker. Keeps the latest capture per tab in
   `chrome.storage.session` (origin taken from the sender, never from the page) and badges the tab.
+  Keeps the pending WebAuthn call per tab (`bw.webauthn.<tab>`, same origin rule) and opens the
+  popup for it.
+
+## Why these stay JavaScript
+
+Everything Deadbolt decides runs in Blood (the popup wasm). What is left is what MV3 only lets JS
+do: a service worker script (MV3 cannot start a wasm worker as the background), content scripts
+that read the DOM and register listeners in the page (blood-web islands mount into extension pages,
+not into other sites' documents), a page-world script that replaces `navigator.credentials` before
+the page runs, and the popup's `chrome.*` calls (blood-web has no extension API). The relay socket
+needs no JS of ours: the popup uses blood-web's `Subs.socket`.
   Auto-lock: session keys named in `bw.lock_keys` are removed at `bw.lock_at` (epoch ms, via
   `chrome.alarms`) or when the OS screen locks (`chrome.idle`).
 

@@ -4,8 +4,8 @@
 /// response `{"ok": true, ...}` or `{"ok": false, "error": "..."}` into `out`.
 /// It returns `0` on success, or `2` with `written` set to the needed size when
 /// `out` is too small (retry with a larger buffer; the call is retry-safe).
-/// Ops are the `deadbolt_wasm` ops (`vault_init`, `vault_unlock_list`, `vault_add`,
-/// `vault_get`, `vault_edit`, `vault_delete`, `totp_code`, `gen_password`, ...).
+/// Ops are the stateless `deadbolt_wasm` ops (`totp_code`, `gen_password`, `import_parse`,
+/// `send_seal`, ...); vault access goes through the `dbf_device_*` calls below.
 namespace db_ffi
 
 /// ABI version, bumped on any breaking change to `dbf_call`.

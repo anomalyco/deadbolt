@@ -22,7 +22,6 @@ pub enum DbwErr {
     Corrupt,
     TooLarge,
     UnknownOp,
-    UnsupportedVersion,
     Locked,
     NoVault,
     Conflict,
@@ -44,7 +43,6 @@ pub fn dbw_err_msg(err: DbwErr) -> str {
         DbwErr.Corrupt => "corrupt data",
         DbwErr.TooLarge => "input too large",
         DbwErr.UnknownOp => "unknown op",
-        DbwErr.UnsupportedVersion => "unsupported snapshot version; re-initialize vault",
         DbwErr.Locked => "locked",
         DbwErr.NoVault => "no vault",
         DbwErr.Conflict => "item changed concurrently; reload and retry",
@@ -147,16 +145,6 @@ pub fn dbw_hex_32(s: str) -> [u8; 32] fails { DbwErr } {
     dbw_copy_32(buf.view_of(), 0u64)
 }
 
-pub fn dbw_cmp_32(a: [u8; 32], b: [u8; 32]) -> i32 {
-    let i: u64 = 0u64
-    while i < 32u64 {
-        if a[i] < b[i] { return -1i32 }
-        if a[i] > b[i] { return 1i32 }
-        i += 1u64
-    }
-    0i32
-}
-
 pub fn dbw_wipe_u16(mut w: [u16]) {
     let i: u64 = 0u64
     while i < w.len() {
@@ -190,25 +178,6 @@ pub fn dbw_read_u32_le(src: [u8], at: u64) -> u32 fails { DbwErr } {
         | (src[at + 1u64].to_u32() << 8u32)
         | (src[at + 2u64].to_u32() << 16u32)
         | (src[at + 3u64].to_u32() << 24u32)
-}
-
-pub fn dbw_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
-    let i: u64 = 0u64
-    while i < 8u64 {
-        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
-        i += 1u64
-    }
-}
-
-pub fn dbw_read_u64_le(src: [u8], at: u64) -> u64 fails { DbwErr } {
-    if at > src.len() || src.len() - at < 8u64 { fail .Corrupt }
-    let v: u64 = 0u64
-    let i: u64 = 0u64
-    while i < 8u64 {
-        v = v | (src[at + i].to_u64() << (i * 8u64).to_u32())
-        i += 1u64
-    }
-    v
 }
 
 pub fn dbw_push_lp_bytes(mut out: std.bytes.Bytes, data: [u8]) fails { DbwErr } {
@@ -306,62 +275,6 @@ pub fn dbw_jpush_hash_arr(mut out: str, xs: [db_vault.BlobHash]) {
         i += 1u64
     }
     out.push("]")
-}
-
-pub fn dbw_jpush_fields(mut out: str, fields: [DbwField]) {
-    out.push("[")
-    let i: u64 = 0u64
-    while i < fields.len() {
-        if i > 0u64 { out.push(",") }
-        out.push("{\"name\":")
-        out.push(dbw_jstr(fields[i].name))
-        out.push(",\"value\":")
-        out.push(dbw_jstr(fields[i].value))
-        out.push("}")
-        i += 1u64
-    }
-    out.push("]")
-}
-
-pub fn dbw_jpush_field_names(mut out: str, fields: [DbwField]) {
-    out.push("[")
-    let emitted: u64 = 0u64
-    let i: u64 = 0u64
-    while i < fields.len() {
-        if fields[i].value.len() > 0u64 {
-            if emitted > 0u64 { out.push(",") }
-            out.push(dbw_jstr(fields[i].name))
-            emitted += 1u64
-        }
-        i += 1u64
-    }
-    out.push("]")
-}
-
-/// Optional `"fields": [{"name": str, "value": str}, ...]` (names non-empty and unique).
-pub fn dbw_opt_fields(v: std.json.Value) -> Option<Vec<DbwField>> fails { DbwErr } {
-    let items = match dbw_get_opt(v, "fields") {
-        .None => return Option.None,
-        .Some(.List { items }) => items,
-        _ => fail .InvalidInput,
-    }
-    if items.len() > DBW_MAX_FIELDS { fail .TooLarge }
-    let out: Vec<DbwField> = Vec.with_capacity<DbwField>(items.len())
-    let i: u64 = 0u64
-    while i < items.len() {
-        let entry = items.get(i)
-        let name = dbw_req_str(entry, "name")?
-        let value = dbw_req_str(entry, "value")?
-        if dbw_trim(name).len() == 0u64 { fail .InvalidInput }
-        let j: u64 = 0u64
-        while j < out.len() {
-            if out[j].name == name { fail .Duplicate }
-            j += 1u64
-        }
-        out.push(DbwField { name: name, value: value })
-        i += 1u64
-    }
-    Option.Some { value: out }
 }
 
 pub fn dbw_value_ok(v: std.json.Value) -> bool {

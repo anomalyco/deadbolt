@@ -43,13 +43,13 @@ priv fn dbwf_corpus(idx: u64) -> str {
     if k == 8u64 { return "{\"op\":\"rbsr_step\",\"hashes\":[],\"incoming_hex\":\"00\",\"max_ranges\":1,\"max_bytes\":64}" }
     if k == 9u64 { return "{\"op\":\"approval_match\",\"query\":\"git\",\"title\":\"GitHub\",\"username\":\"u\",\"url\":\"\",\"tags\":[]}" }
     if k == 10u64 { return "{\"op\":\"ws_throttle_decode\",\"frame_hex\":\"\"}" }
-    if k == 11u64 { return "{\"op\":\"vault_init\",\"password\":\"p\",\"rand_hex\":\"aa\",\"fast_kdf\":true}" }
-    if k == 12u64 { return "{\"op\":\"vault_unlock_list\",\"password\":\"p\",\"secret_key\":\"00\",\"state_blob\":\"00\"}" }
-    if k == 13u64 { return "{\"op\":\"vault_add\",\"password\":\"p\",\"secret_key\":\"00\",\"state_blob\":\"00\",\"item_id_hex\":\"00\",\"nonce_hex\":\"00\",\"title\":\"T\",\"now_ms\":1000}" }
-    if k == 14u64 { return "{\"op\":\"vault_edit\",\"password\":\"p\",\"secret_key\":\"00\",\"state_blob\":\"00\",\"nonce_hex\":\"00\",\"id\":\"00\",\"now_ms\":2000}" }
-    if k == 15u64 { return "{\"op\":\"vault_delete\",\"password\":\"p\",\"secret_key\":\"00\",\"state_blob\":\"00\",\"nonce_hex\":\"00\",\"id\":\"00\",\"now_ms\":3000}" }
-    if k == 16u64 { return "{\"op\":\"vault_inventory\",\"password\":\"p\",\"secret_key\":\"00\",\"state_blob\":\"00\"}" }
-    if k == 17u64 { return "{\"op\":\"vault_import_records\",\"password\":\"p\",\"secret_key\":\"00\",\"state_blob\":\"00\",\"nonce_hex\":\"00\",\"records\":[]}" }
+    if k == 11u64 { return "{\"op\":\"vault_recover_verify\",\"words\":\"abandon ? ability\",\"key_id_hex\":\"00\"}" }
+    if k == 12u64 { return "{\"op\":\"ask_keygen\",\"rand_hex\":\"00\"}" }
+    if k == 13u64 { return "{\"op\":\"import_parse\",\"data_utf8\":\"name,url,username,password\\nA,https://a.example,u,p\"}" }
+    if k == 14u64 { return "{\"op\":\"send_parse_link\",\"link\":\"https://send.example/#00\"}" }
+    if k == 15u64 { return "{\"op\":\"send_open\",\"link\":\"https://send.example/#00\",\"envelope_b64url\":\"AA\",\"now_secs\":3000}" }
+    if k == 16u64 { return "{\"op\":\"passkey_rp_matches\",\"rp_id\":\"example.com\",\"origin\":\"https://login.example.com\"}" }
+    if k == 17u64 { return "{\"op\":\"totp_parse_uri\",\"uri\":\"otpauth://totp/Ex:a?secret=JBSWY3DPEHPK3PXP\"}" }
     if k == 18u64 { return "{\"op\":\"pair_code_parse\",\"code\":\"AB23.able-acid-actor-adapt-admit\"}" }
     if k == 19u64 { return "{\"op\":\"sync_seal_frame\",\"key_hex\":\"00\",\"nonce_hex\":\"00\",\"aad_hex\":\"\",\"plaintext_hex\":\"\"}" }
     if k == 20u64 { return "{\"op\":\"gen_password\",\"rand_hex\":\"00\",\"len\":16,\"lower\":true,\"upper\":true,\"digits\":true,\"symbols\":false}" }
@@ -255,7 +255,7 @@ test "dbwf_dispatch_500_seeded_fuzz_inputs" {
                 let s: str = if op_idx == 0u64 {
                     "{\"op\":$tok}"
                 } else if op_idx == 1u64 {
-                    "{\"op\":\"vault_delete\",\"id\":\"00000000000000000000000000000000\",\"nonce_hex\":\"000000000000000000000000000000000000000000000000\",\"now_ms\":$tok}"
+                    "{\"op\":\"send_open\",\"link\":\"https://send.example/#00\",\"envelope_b64url\":\"AA\",\"now_secs\":$tok}"
                 } else if op_idx == 2u64 {
                     "{\"op\":\"rbsr_init\",\"hashes\":$tok}"
                 } else if op_idx == 3u64 {

@@ -119,32 +119,8 @@ priv fn dbw_ex_pk_err(e: db_vault.PasskeyErr) -> DbwErr {
     }
 }
 
-/// Unlocks a vault snapshot and runs password health analysis without emitting plaintext passwords.
-pub fn dbw_op_health_check(req: std.json.Value) -> str needs { crypto.Crypto } fails { DbwErr } {
-    let now_secs: u64 = dbw_req_u64(req, "now_secs")?
-    let salt: [u8; 32] = dbw_hex_32(dbw_req_str(req, "salt_hex")?)?
-    defer db_crypto.wipe_bytes(mut salt)
-    let (snap, k_unlock) = dbw_open_snap(req)?
-    defer db_crypto.wipe_bytes(mut k_unlock)
-    defer dbw_wipe_snap(mut snap)
-
-    let items: Vec<db_vault.HealthItemInput> = Vec.with_capacity<db_vault.HealthItemInput>(snap.items.len())
-    let i: u64 = 0u64
-    while i < snap.items.len() {
-        if !snap.items[i].deleted {
-            items.push(db_vault.HealthItemInput {
-                id_hex: dbw_hex_encode(snap.items[i].id),
-                title: snap.items[i].title.clone(),
-                template: snap.items[i].template.clone(),
-                password: snap.items[i].password.clone(),
-                has_totp: false,
-                updated_at_secs: snap.items[i].updated_at / 1000u64,
-                expiry: "",
-            })
-        }
-        i += 1u64
-    }
-    let rep = db_vault.hl_analyze(items.view_of(), now_secs, salt)
+/// Renders a password health report as the `health` device op's JSON answer (no plaintext passwords).
+pub fn dbw_health_json(rep: db_vault.HealthReport) -> str {
     let score: u64 = rep.score.to_u64()
     let total: u64 = rep.total_items
     let weak: u64 = rep.weak_count

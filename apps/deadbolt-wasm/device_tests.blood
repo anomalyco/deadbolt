@@ -89,6 +89,47 @@ test "device: create, items CRUD, search, totp, autofill, generate" {
     }
 }
 
+test "device: health report and recovery words" {
+    provide { crypto.Unaudited } {
+        let h = dbw_device_new_impl(0u32)
+        assert h != 0u64
+        assert !dbwt_ok(dbwt_call(h, "{\"op\":\"health\",\"entropy\":\"$DBWT_ENT\",\"now_ms\":1700000000000}"))
+        let cr = dbwt_call(h, "{\"op\":\"create\",\"password\":\"master-pw\"}")
+        assert dbwt_ok(cr)
+        let rkid: str = dbwt_str(cr, "recovery_key_id")
+        assert rkid.len() == 32u64
+        assert dbwt_str(cr, "unlock_key").len() == 64u64
+        let words: Vec<str> = match try { dbw_opt_str_arr(cr, "recovery_words")? } { .Ok(.Some { value }) => value, _ => [] }
+        assert words.len() == 24u64
+        let erased: str = ""
+        for wi in 0u64..24u64 {
+            if wi > 0u64 { erased.push(" ") }
+            if wi == 2u64 || wi == 19u64 { erased.push("?") } else { erased.push(words[wi]) }
+        }
+        let rv: str = dbw_handle_bytes(std.bytes.of_str("{\"op\":\"vault_recover_verify\",\"words\":\"$erased\",\"key_id_hex\":\"$rkid\"}").view_of())
+        assert std.text.contains(rv, "\"ok\":true")
+
+        assert dbwt_ok(dbwt_call(h, "{\"op\":\"item_add\",\"title\":\"SiteA\",\"password\":\"password\"}"))
+        assert dbwt_ok(dbwt_call(h, "{\"op\":\"item_add\",\"title\":\"SiteB\",\"password\":\"password\"}"))
+        let gone = dbwt_call(h, "{\"op\":\"item_add\",\"title\":\"Gone\",\"password\":\"UniqueSecret99!\"}")
+        let gone_id: str = dbwt_str(gone, "id")
+        assert dbwt_ok(dbwt_call(h, "{\"op\":\"item_delete\",\"id\":\"$gone_id\"}"))
+        let hc: str = dbwt_raw(h, "{\"op\":\"health\",\"now_ms\":1700000100000}")
+        assert std.text.contains(hc, "\"ok\":true")
+        assert std.text.contains(hc, "\"total_items\":2")
+        assert std.text.contains(hc, "\"common_count\":2")
+        assert std.text.contains(hc, "\"reused_count\":2")
+        assert std.text.contains(hc, "\"missing_2fa_count\":2")
+        assert std.text.contains(hc, "\"old_count\":0")
+        assert std.text.contains(hc, "\"kind\":\"common_password\"")
+        assert !std.text.contains(hc, "\"password\"")
+        assert !std.text.contains(hc, "UniqueSecret99!")
+        assert dbwt_ok(dbwt_call(h, "{\"op\":\"lock\"}"))
+        assert !dbwt_ok(dbwt_call(h, "{\"op\":\"health\"}"))
+        assert dbw_device_free_impl(h) == DBW_OK
+    }
+}
+
 test "device: small buffer keeps the response pending" {
     provide { crypto.Unaudited } {
         let h = dbw_device_new_impl(0u32)

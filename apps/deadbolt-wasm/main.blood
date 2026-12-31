@@ -13,16 +13,6 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str needs { crypto.Crypto } fa
     if op == "rbsr_init" { return dbw_op_rbsr_init(req)? }
     if op == "rbsr_step" { return dbw_op_rbsr_step(req)? }
     if op == "approval_match" { return dbw_op_approval_match(req)? }
-    if op == "vault_init" { return dbw_op_vault_init(req)? }
-    if op == "vault_unlock_list" { return dbw_op_vault_unlock_list(req)? }
-    if op == "vault_route" { return dbw_op_vault_route(req)? }
-    if op == "vault_add" { return dbw_op_vault_add(req)? }
-    if op == "vault_get" { return dbw_op_vault_get(req)? }
-    if op == "vault_edit" { return dbw_op_vault_edit(req)? }
-    if op == "vault_delete" { return dbw_op_vault_delete(req)? }
-    if op == "vault_inventory" { return dbw_op_vault_inventory(req)? }
-    if op == "vault_export_records" { return dbw_op_vault_export_records(req)? }
-    if op == "vault_import_records" { return dbw_op_vault_import_records(req)? }
     if op == "vault_recover_verify" { return dbw_op_vault_recover_verify(req)? }
     if op == "ask_keygen" { return dbw_op_ask_keygen(req)? }
     if op == "ask_seal_request" { return dbw_op_ask_seal_request(req)? }
@@ -35,7 +25,6 @@ priv fn dbw_dispatch_json(req: std.json.Value) -> str needs { crypto.Crypto } fa
     if op == "totp_code" { return dbw_op_totp_code(req)? }
     if op == "totp_parse_uri" { return dbw_op_totp_parse_uri(req)? }
     if op == "totp_from_uri" { return dbw_op_totp_from_uri(req)? }
-    if op == "health_check" { return dbw_op_health_check(req)? }
     if op == "import_parse" { return dbw_op_import_parse(req)? }
     if op == "send_seal" { return dbw_op_send_seal(req)? }
     if op == "send_open" { return dbw_op_send_open(req)? }

@@ -5,7 +5,9 @@ popup is a zero-import `wasm32` blood-web app (`deadbolt_ext`) that compiles the
 (`apps/deadbolt-wasm`, `pkg/db_*`) in directly. There is no handwritten app JS or TS and no native
 messaging host: the vault is the extension's own, encrypted in `chrome.storage.local`.
 
-- `*.blood`: the popup app. `core.blood` is the only file that knows the `deadbolt_wasm` op API.
+- `*.blood`: the popup app. `core.blood` is the only file that knows the `deadbolt_wasm` device API;
+  `net.blood` hosts its relay socket (blood-web `Subs.socket`) for pairing and sync; `passkey.blood`
+  answers WebAuthn calls.
   `fields.blood` and `match.blood` hold the autofill and save-offer heuristics and origin checks.
 - `blood-web-mv3/`: app-agnostic MV3 glue (popup `chrome.*` bridge, top-frame content runtime,
   service worker) meant to move upstream into blood-web. See its README.
@@ -15,11 +17,20 @@ messaging host: the vault is the extension's own, encrypted in `chrome.storage.l
 
 ## What it does
 
-Create or import a vault, unlock (the secret key is remembered on this device; the unlock key is
-kept in `chrome.storage.session` and expires after 15 minutes without opening the popup), search,
-item detail with copy and TOTP, generator, add/edit/delete, fill the active tab's top-frame login
-form (origin matched against the item and re-checked in the page), save/update offers when a login
-form with a password is submitted, recovery-symbol check, encrypted export, and reset.
+The extension is a full Deadbolt device: the popup runs `apps/deadbolt-wasm`'s device (the same
+`deadbolt` library as the CLI) on an in-memory volume, persisted as one sealed archive in
+`chrome.storage.local`. Create a vault, or join one you have with the four-word code another device
+shows (blood-p2p, relay `p2p.anoma.ly`); unlock (the secret key is remembered on this device; the
+unlock key is kept in `chrome.storage.session` and wiped after 15 minutes or when the OS locks);
+search, item detail with copy and TOTP, generator, add/edit/delete; fill the active tab's top-frame
+login form (origin matched against the item and re-checked in the page); save/update offers when a
+login form with a password is submitted; passkeys (create and sign in, stored in the vault, the
+browser-reported origin checked against the RP ID; "Use another device" hands the call to the
+browser); devices list and sync with every device in the vault (on unlock, after each write, and
+Sync now); recovery-symbol check, encrypted export, and reset.
+
+Not ported from the TypeScript extension: the in-page inline menu, conditional (autofill)
+passkey UI, "sign in with" provider sessions, address and card fill, and filling in frames.
 
 ## Build
 
@@ -36,8 +47,11 @@ Then load `extension/dist` unpacked from `chrome://extensions` (Developer mode).
 
 ```sh
 blood --no-color test --engine native extension
+blood --no-color build deadbolt_cli.main -o .build/deadbolt   # for the pairing and sync steps
 CHROME_BIN=/path/to/chromium bun extension/e2e/e2e.mjs extension/dist
 ```
+
+The pairing and sync steps use the CLI and the dev relay (`DEADBOLT_RELAY`); `E2E_NO_NET=1` skips them.
 
 The e2e run needs a Chromium that honors `--load-extension` (Chrome for Testing, Playwright's
 Chromium, or branded Chrome with `--disable-features=DisableLoadExtensionCommandLineSwitch`).
