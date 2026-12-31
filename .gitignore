@@ -2,7 +2,6 @@
 /.build/
 /out/
 /extension/dist/
-/relay-cf/dist/
 node_modules/
 .DS_Store
 .blood-db-*

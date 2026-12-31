@@ -175,7 +175,7 @@ test "tt_hygiene_fails_closed_on_missing_target_and_comment_reveal" {
     }
 }
 
-test "tt_package_app_args_and_relay_bundle" {
+test "tt_package_app_args" {
     let d = try mc_parse_package_args("/repo", "", [])
     let def_bin = tl_join("/repo", ".build/deadbolt-ui")
     let def_out = tl_join("/repo", ".build/Deadbolt.app")
@@ -199,9 +199,6 @@ test "tt_package_app_args_and_relay_bundle" {
     assert (try mc_parse_package_args("/repo", "", ["a", "/repo"])) is .Err
     assert (try mc_parse_package_args("/repo", "", ["a", "/"])) is .Err
     assert (try mc_parse_package_args("/repo", "", ["a", "."])) is .Err
-
-    assert (try tk_verify_relay_bundle("export { RelayRoomDO, SendDO }")) is .Ok
-    assert (try tk_verify_relay_bundle("export { RelayRoomDO }")) is .Err
 
     let plist = mc_info_plist("0.1.0", "")
     assert plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist ")

@@ -9,26 +9,12 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  relay-cf:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - name: Test and build relay-cf
-        working-directory: relay-cf
-        run: |
-          bun test
-          bun run build
-          grep -q "RelayRoomDO" dist/index.js
-          grep -q "SendDO" dist/index.js
-          rm -rf dist
-
   blood-linux:
     runs-on: ubuntu-latest
     steps:

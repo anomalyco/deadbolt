@@ -1,5 +1,5 @@
 /// Pure-Blood, `std`-only repository tooling (hygiene, Python ratchet, local CI
-/// runner, macOS Touch ID helper build and app packaging, and relay deploy).
+/// runner, macOS Touch ID helper build and app packaging).
 /// Zero dependencies, zero C FFI, zero `unsafe`.
 Package {
     name: "tools"
