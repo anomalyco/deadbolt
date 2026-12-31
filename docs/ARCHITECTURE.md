@@ -1,6 +1,6 @@
 # Blood Deadbolt — Clean-Sheet Architecture
 
-**Status:** Definitive v1 target for [anomalyco/blood-deadbolt](https://github.com/anomalyco/blood-deadbolt) (100 research cards, 10 domains). Zero legacy wire compatibility, cipher agility, C FFI, or `unsafe` in core libraries.
+**Status:** Definitive v1 target for [anomalyco/deadbolt](https://github.com/anomalyco/deadbolt) (100 research cards, 10 domains). Zero legacy wire compatibility, cipher agility, C FFI, or `unsafe` in core libraries.
 
 **Adversary model:** Relays, object stores, CDNs, and networks are active, Byzantine, and harvest-now-decrypt-later (HNDL) capable. Disks crash, reorder writes, or snapshot at rest. Local AI agents are untrusted, prompt-injectable, and assumed to leak any plaintext byte they read. Compromised kernels and active physical or microarchitectural attackers on unlocked endpoints lie outside userland cryptography; mitigate with hardware-gated unlock, lock-on-suspend, and OS isolation.
 
@@ -249,7 +249,7 @@ Each wave locks `INTERFACE.md` + `HOLES.json`, runs disjoint allowlisted packets
 
 ## 7. Selected Primary Sources
 
-*Live web search was offline during the 100-card run; no external paper/RFC URLs are linked. Only [anomalyco/blood-deadbolt](https://github.com/anomalyco/blood-deadbolt), [anomalyco/blood-private](https://github.com/anomalyco/blood-private), and [anomalyco/deadbolt/pull/491](https://github.com/anomalyco/deadbolt/pull/491) are linked.*
+*Live web search was offline during the 100-card run; no external paper/RFC URLs are linked. Only [anomalyco/deadbolt](https://github.com/anomalyco/deadbolt), [anomalyco/blood-private](https://github.com/anomalyco/blood-private), and [anomalyco/deadbolt/pull/491](https://github.com/anomalyco/deadbolt/pull/491) are linked.*
 
 - **Crypto/KDF:** Albertini et al., *USENIX Sec* 2022 (ePrint 2020/1456); Bellare & Hoang, *EUROCRYPT* 2022 (ePrint 2022/268); Len et al., *USENIX Sec* 2021; Dodis et al., *CRYPTO* 2018; Hoang et al., *CRYPTO* 2015; Nir & Langley, RFC 8439 (2018); `draft-irtf-cfrg-xchacha-03`; RFC 8452 (2019); RFC 9106 (2021); O'Connor et al., BLAKE3 (2020); Barbosa et al., "X-Wing: The Hybrid KEM You've Been Looking For", *IACR CiC* 2024 (ePrint 2024/039); RFC 9180 (2022); RFC 8032; RFC 9496 (2023); NIST FIPS 203/204 (2024); `draft-ietf-lamps-pq-composite-sigs`.
 - **PAKE/Privacy Pass:** Abdalla, Haase & Hesse, "Security Analysis of CPace" (ePrint 2021/114); `draft-irtf-cfrg-cpace`; Bourdrez et al., RFC 9807 (OPAQUE, 2025); Jarecki et al., *EUROCRYPT* 2018; RFC 9382 (SPAKE2, Sept. 2023); Taylor, Wu, Mavrogiannopoulos & Perrin, RFC 5054 (2007); Vaudenay, *CRYPTO* 2005; RFC 9497 (2023); RFC 9576–9578 (2024).
