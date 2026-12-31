@@ -76,7 +76,20 @@ test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
         std.sys.Clock.Test, std.sys.Random = duit_DetRandom,
     } {
         std.sys.Env.TestControl.set("HOME", "/home")
+        std.sys.Env.TestControl.set("APPDATA", "/home/.config")
+        std.sys.Env.TestControl.unset("LOCALAPPDATA")
+        std.sys.Env.TestControl.unset("USERPROFILE")
         std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+        if std.os.target() is .Windows {
+            std.sys.Env.TestControl.set("LOCALAPPDATA", "C:\\Users\\tester\\AppData\\Local")
+            assert dui_setup_path("Team vault!", "") == "C:\\Users\\tester\\AppData\\Local\\deadbolt\\vaults\\team-vault"
+            assert dui_setup_path("Work", "C:\\vaults\\work\\") == "C:\\vaults\\work"
+            assert dui_setup_path("Work", "C:rel") == ""
+            std.sys.Env.TestControl.set("USERPROFILE", "C:\\Users\\tester")
+            assert dui_setup_path("Company", "~\\custom") == "C:\\Users\\tester\\custom"
+            std.sys.Env.TestControl.unset("LOCALAPPDATA")
+            std.sys.Env.TestControl.unset("USERPROFILE")
+        }
         let app = dui_startup_state(.None, false)
         defer dui_lock_state(mut app)
         let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
@@ -421,21 +434,40 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
         duit_dispatch(mut w, mut app, .Lock)
         dui_apply_reply(mut app, DuiReply { job: .Join, name: "personal", dir: work.dir.clone() })
         assert app.locked && app.vaults.is_empty() && app.modal == .None
-        std.sys.Fs.write("/job-helper", std.bytes.of_str("helper-bytes"))?
         let helper_pin = deadbolt.hx_encode(db_crypto.sha256(b"helper-bytes"))
         DuiPairBridge.configure("/test-registry", .Some(""), .None)
         provide { DuiJobEnv } {
             assert std.sys.Env.var("DEADBOLT_ENCLAVE") == .Some("")
             assert deadbolt.enc_find_helper() is .None
         }
-        DuiPairBridge.configure("/test-registry", .Some("/job-helper"), .Some("bad-pin"))
-        provide { DuiJobEnv } {
-            assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") == .Some("bad-pin")
-            assert deadbolt.enc_find_helper() is .None
-        }
-        DuiPairBridge.configure("/test-registry", .Some("/job-helper"), .Some(helper_pin))
-        provide { DuiJobEnv } {
-            assert deadbolt.enc_find_helper() == .Some("/job-helper")
+        if std.os.target() is .Windows {
+            let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
+            provide { std.sys.SystemFs, std.sys.Random.Live } {
+                let tag: str = deadbolt.hx_encode(std.sys.Random.bytes(8u64)?.view_of())
+                let job_helper: str = deadbolt.hx_join_path(tmp_base, "deadbolt-job-helper-$tag.exe")
+                defer { let _ = try { std.sys.Fs.remove_os(std.path.OsPath.from_str(job_helper.clone()))? } }
+                std.sys.Fs.write(job_helper, std.bytes.of_str("helper-bytes"))?
+                DuiPairBridge.configure("/test-registry", .Some(job_helper.clone()), .Some("bad-pin"))
+                provide { DuiJobEnv } {
+                    assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") == .Some("bad-pin")
+                    assert deadbolt.enc_find_helper() is .None
+                }
+                DuiPairBridge.configure("/test-registry", .Some(job_helper.clone()), .Some(helper_pin))
+                provide { DuiJobEnv } {
+                    assert deadbolt.enc_find_helper() == .Some(job_helper.clone())
+                }
+            }
+        } else {
+            std.sys.Fs.write("/job-helper", std.bytes.of_str("helper-bytes"))?
+            DuiPairBridge.configure("/test-registry", .Some("/job-helper"), .Some("bad-pin"))
+            provide { DuiJobEnv } {
+                assert std.sys.Env.var("DEADBOLT_ENCLAVE_SHA256") == .Some("bad-pin")
+                assert deadbolt.enc_find_helper() is .None
+            }
+            DuiPairBridge.configure("/test-registry", .Some("/job-helper"), .Some(helper_pin))
+            provide { DuiJobEnv } {
+                assert deadbolt.enc_find_helper() == .Some("/job-helper")
+            }
         }
         DuiPairBridge.configure("/test-registry", .None, .None)
         DuiPairBridge.begin("sample", "test-key")

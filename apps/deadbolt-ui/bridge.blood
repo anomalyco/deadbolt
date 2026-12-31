@@ -418,6 +418,7 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
             next.clear_clip = s.clear_clip
             next.clip_hash = s.clip_hash
             next.window_blurred = s.window_blurred
+            next.mica = s.mica
             s = move next
         }
         PendingOp.SelectItem { id_hex } => {
@@ -620,6 +621,66 @@ priv fn dui_drain_pending(mut s: AppState) -> bool needs { std.sys.Env, std.sys.
     for op in move ops {
         let was_locked = s.locked
         dui_exec_op(mut s, move op)
+        if !was_locked && s.locked { break }
+    }
+    true
+}
+
+priv fn dui_exec_create_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if std.os.target() is .Windows && s.modal == .CreateVault && !s.is_demo && dui_confirm_password(mut s) {
+        let dir = dui_setup_path(s.form.name.value, s.form.path.value)
+        if dir.len() > 0 && !std.path.is_root_in(.Windows, dir) {
+            let prep: Result<(), deadbolt.CliError> = try {
+                if deadbolt.bt_stat_opt(std.path.OsPath.from_str(deadbolt.vo_bootstrap_path(dir)))? is .None {
+                    deadbolt.wa_ensure_default_registry_dir()?
+                    deadbolt.wa_ensure_private_dir(dir)?
+                }
+                .Ok(())
+            } catch { e => .Err(e) }
+            if prep is .Err(e) {
+                s.modal_error = deadbolt.la_err_text(e)
+                return
+            }
+        }
+    }
+    dui_exec_create(mut s)
+}
+
+priv fn dui_exec_recover_live(mut s: AppState) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if std.os.target() is .Windows && s.modal == .RecoverVault && !s.is_demo && dui_confirm_password(mut s) {
+        let dir = dui_setup_path(s.form.name.value, s.form.path.value)
+        if dir.len() > 0 && !std.path.is_root_in(.Windows, dir) {
+            let prep: Result<(), deadbolt.CliError> = try {
+                deadbolt.wa_ensure_default_registry_dir()?
+                .Ok(())
+            } catch { e => .Err(e) }
+            if prep is .Err(e) {
+                s.modal_error = deadbolt.la_err_text(e)
+                return
+            }
+        }
+    }
+    dui_exec_recover(mut s)
+}
+
+/// Live-window drain that enforces owner-only Windows NTFS DACLs on new vaults, registry, and exports
+/// while keeping `dui_drain_pending` free of `std.sys.Process` for in-memory tests.
+priv fn dui_drain_pending_live(mut s: AppState) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !(std.os.target() is .Windows) { return dui_drain_pending(mut s) }
+    let dirty = s.settings_dirty
+    if dirty { dui_persist_settings(mut s) }
+    if s.pending_ops.len() == 0u64 { return dirty }
+    let ops: Vec<PendingOp> = move s.pending_ops
+    s.pending_ops = []
+    for op in move ops {
+        let was_locked = s.locked
+        match move op {
+            .CreateVault => dui_exec_create_live(mut s)
+            .RecoverVault => dui_exec_recover_live(mut s)
+            .Export => dui_exec_export_live(mut s)
+            other => dui_exec_op(mut s, move other)
+        }
         if !was_locked && s.locked { break }
     }
     true

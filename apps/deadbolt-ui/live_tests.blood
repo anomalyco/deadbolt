@@ -376,7 +376,11 @@ test "duit_masked_shortcuts_and_totp_projection_changes" {
 }
 
 test "duit_pair_command_quotes_opaque_paths_and_demo_regenerates" {
-    assert dui_pair_command("/A B/O'Brien", true) == "deadbolt pair host --vault '/A B/O'\\''Brien' --code"
+    if std.os.target() is .Windows {
+        assert dui_pair_command("C:\\A B\\O'Brien", true) == "deadbolt pair host --vault 'C:\\A B\\O''Brien' --code"
+    } else {
+        assert dui_pair_command("/A B/O'Brien", true) == "deadbolt pair host --vault '/A B/O'\\''Brien' --code"
+    }
     assert dui_pair_command("/bad\nline", true) == ""
     let (w, app, _) = duit_setup()
     app.locked = false

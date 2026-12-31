@@ -46,7 +46,7 @@ priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } 
         req.dir = dui_setup_path(req.name, s.form.path.value)
         req.code = s.form.code.field.value.clone()
         req.relay = s.form.relay.value.clone()
-        if req.dir.len() == 0 || req.dir == "/" {
+        if req.dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), req.dir) {
             s.modal_error = "Choose an absolute path for the new vault."
             s.live = .None
             s.status_toast = ""
@@ -110,6 +110,11 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
             reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, req.key)?)
         }
         .Join => {
+            if std.os.target() is .Windows {
+                if deadbolt.bt_stat_opt(std.path.OsPath.from_str(deadbolt.vo_bootstrap_path(req.dir)))? is .None {
+                    deadbolt.wa_ensure_private_dir(req.dir)?
+                }
+            }
             reply.message = deadbolt.la_pair_join_once(req.dir, req.name, req.password, req.code, req.relay)?
             reply.dir = req.dir.clone()
             reply.name = req.name.clone()

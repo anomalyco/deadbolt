@@ -299,18 +299,41 @@ test "w11_enclave_available_and_blob" {
         let st = enc_available()
         std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", ".build/deadbolt-enclave")
         assert enc_find_helper() is Option.None
-        bt_write_file_atomic_replace("/w11_helper", b"fake-helper-bin")?
         let good_pin = hx_encode(db_crypto.sha256(b"fake-helper-bin"))
-        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", "/w11_helper")
-        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
-        assert enc_find_helper() is Option.None
-        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "not-hex")
-        assert enc_find_helper() is Option.None
-        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin)
-        assert enc_find_helper() is Option.Some { .. }
-        // Explicitly set empty DEADBOLT_ENCLAVE_SHA256 fails closed.
-        std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "")
-        assert enc_find_helper() is Option.None
+        bt_write_file_atomic_replace("/w11_helper", b"fake-helper-bin")?
+        if std.os.target() is .Windows {
+            // Drive-relative "/w11_helper" must fail closed on Windows.
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", "/w11_helper")
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin.clone())
+            assert enc_find_helper() is Option.None
+            let tmp_base: str = provide { std.sys.SystemEnv } { std.sys.temp_dir() }
+            provide { std.sys.SystemFs, std.sys.Random.Live } {
+                let tag: str = hx_encode(std.sys.Random.bytes(8u64)?.view_of())
+                let hp: str = hx_join_path(tmp_base, "deadbolt-w11-helper-$tag.exe")
+                defer { let _ = try { std.sys.Fs.remove_os(std.path.OsPath.from_str(hp.clone()))? } }
+                bt_write_file_atomic_replace(hp, b"fake-helper-bin")?
+                std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", hp)
+                std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
+                assert enc_find_helper() is Option.None
+                std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "not-hex")
+                assert enc_find_helper() is Option.None
+                std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin.clone())
+                assert enc_find_helper() is Option.Some { .. }
+                std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "")
+                assert enc_find_helper() is Option.None
+            }
+        } else {
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE", "/w11_helper")
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "0000000000000000000000000000000000000000000000000000000000000000")
+            assert enc_find_helper() is Option.None
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "not-hex")
+            assert enc_find_helper() is Option.None
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", good_pin.clone())
+            assert enc_find_helper() is Option.Some { .. }
+            // Explicitly set empty DEADBOLT_ENCLAVE_SHA256 fails closed.
+            std.sys.Env.TestControl.set("DEADBOLT_ENCLAVE_SHA256", "")
+            assert enc_find_helper() is Option.None
+        }
         // Unenroll keeps touchid.blob intact when helper fails or is missing.
         std.sys.Fs.create_dir_mode("/w11_enc_v", 448u32)?
         bt_write_file_atomic_replace("/w11_enc_v/touchid.blob", b"AAAA")?

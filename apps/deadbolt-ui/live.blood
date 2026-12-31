@@ -265,8 +265,8 @@ priv fn dui_sync_clip(mut s: AppState, sh: ui.Window, now_ns: u64) -> bool needs
 
 priv fn dui_pair_command(dir: str, code: bool) -> str {
     if dir.len() == 0 || dir.starts_with("--") || dir.contains("\n") || dir.contains("\r") { return "" }
-    // POSIX single quotes protect spaces, substitutions and metacharacters.
-    let quoted = dir.replace("'", "'\\''")
+    // Single quotes protect spaces and metacharacters (PowerShell doubles '; POSIX uses '\'').
+    let quoted = if std.os.target() is .Windows { dir.replace("'", "''") } else { dir.replace("'", "'\\''") }
     let mode = if code { " --code" } else { "" }
     "deadbolt pair host --vault '$quoted'$mode"
 }

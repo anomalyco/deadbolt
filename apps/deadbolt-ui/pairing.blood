@@ -7,6 +7,7 @@ priv struct DuiPairState {
     registry: str = "",
     enclave: Option<str> = .None,
     enclave_sha256: Option<str> = .None,
+    system_root: Option<str> = .None,
     password: str = "",
     key: str = "",
     invitation: str = "",
@@ -14,6 +15,7 @@ priv struct DuiPairState {
 
 priv shareable service DuiPairBridge {
     fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>);
+    fn set_system_root(root: Option<str>);
     fn begin(password: str, key: str);
     fn credential(name: str) -> Option<str>;
     fn publish(invitation: str);
@@ -31,6 +33,11 @@ priv layer DuiPairMemory: DuiPairBridge {
             st.enclave_sha256 = enclave_sha256.clone()
         })
     }
+    fn set_system_root(root: Option<str>) {
+        std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
+            st.system_root = root.clone()
+        })
+    }
     fn begin(password: str, key: str) {
         std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
             st.password = password.clone()
@@ -43,6 +50,7 @@ priv layer DuiPairMemory: DuiPairBridge {
             if name == "DEADBOLT_REGISTRY" && st.registry.len() > 0 { return .Some(st.registry.clone()) }
             if name == "DEADBOLT_ENCLAVE" { return st.enclave.clone() }
             if name == "DEADBOLT_ENCLAVE_SHA256" { return st.enclave_sha256.clone() }
+            if name == "SystemRoot" { return st.system_root.clone() }
             if name == "DEADBOLT_PASSWORD" {
                 let value = move st.password
                 st.password = ""

@@ -6,7 +6,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the v1 architecture (D1â€
 
 ## Build & Test
 
-Requires Blood `v0.0.28` (`workspace.blood`, or install via `scripts/install-toolchain.sh`) and Clang 16+ for native builds/tests (building `apps/deadbolt-ui` requires Xcode CLT 16.3+ on macOS or Clang 19+ on Linux for `pkg/ui`'s `-std=c23`).
+Requires Blood `v0.0.28` (`workspace.blood`, or install via `scripts/install-toolchain.sh`; on Windows run it from Git Bash) and Clang 16+ for native builds/tests (building `apps/deadbolt-ui` requires Xcode CLT 16.3+ on macOS, Clang 19+ on Linux, or LLVM/Clang 19+ with MSVC Build Tools and the Windows SDK on Windows for `pkg/ui`'s `-std=c23`).
 
 ```sh
 # 1. Fetch locked source: .Blood dependencies (tls, zip, motion, ui, ui.doc, ui.tokens) from package.lock
@@ -167,6 +167,7 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 - **`apps/deadbolt-wasm` + `extension/` (standalone Chromium MV3):** compiles the exact same pure-Blood `db_crypto`, `db_vault`, `db_sync`, `db_mesh`, and `db_broker` packages straight to `extension/dist/deadbolt.wasm` (`~743 KB`, `--target wasm32-unknown-unknown --emit cdylib --release`, **zero WASM imports**, full `64 MiB / t=3 / p=4` Argon2id inside WASM). No `nativeMessaging` host or broad host permissions â€” the extension pairs as its own independent device over `ws(s)://` and uses `activeTab` + `scripting` for explicit, on-demand autofill. Build & test: `cd extension && bun run build && bun test`.
 - **macOS integration:** `macos/enclave` is a Swift Touch ID helper (built via `blood run tools.main -- build-enclave`), `macos/autofill` is the `.appex` AutoFill scaffold, and `blood run tools.main -- package-app` packages and signs `Deadbolt.app`.
+- **Windows 11 x64:** the default registry lives under `%APPDATA%\deadbolt\vaults.dbv` and default UI vaults under `%LOCALAPPDATA%\deadbolt\vaults\<name>`. New vault/node directories, the default registry, and exports (locked down at 0 bytes before writing) receive owner-only + `SYSTEM` NTFS DACLs via `%SystemRoot%\System32\{whoami,icacls}.exe` with zero C FFI. `deadbolt-ui.exe` links with `/SUBSYSTEM:WINDOWS` and reads bundled fonts from a sibling `fonts\` folder (falling back to Segoe UI Variable and Cascadia Mono). Windows Hello / DPAPI unlock is not shipped yet.
 - **`apps/deadbolt-ui` (native 120 Hz desktop app):** built on Blood's `pkg/ui` (`ui.Scene`, Metal/wgpu/D3D12, zero warm-frame heap allocations). Top vault switcher, **Items**, **Devices** (QR + 5-word code pairing), **Activity**, **Settings**, and the incoming **Approval Prompt** picker modal. Fetch locked dependencies with `blood pkg fetch`, then build with `blood build deadbolt_ui.main -o .build/deadbolt-ui`.
 
 ## CI & Local Verification

@@ -14,7 +14,8 @@ priv fn dui_touch_status(mut s: AppState) -> bool needs { std.sys.Env, std.sys.F
     let status = deadbolt.la_touchid_status()
     s.touch.checked = true
     s.touch.available = status.biometry && status.secure_enclave
-    s.touch.status = if !status.helper_found || status.error.len() > 0 { "Requires signed build" }
+    s.touch.status = if std.os.target() is .Windows { "Unavailable on Windows" }
+        else if !status.helper_found || status.error.len() > 0 { "Requires signed build" }
         else { "Not available on this Mac" }
     if s.vault_dir_opt is .Some(dir) { s.touch.enrolled = deadbolt.la_touchid_has(dir) }
     true

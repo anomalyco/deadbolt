@@ -91,7 +91,7 @@ priv fn duit_geometry(w: ui.Scene<Msg>, viewport: ui.Rect, tag: str, palette: Du
         let lock = d.id[i] == root.child("lock").child("canvas")
         if lock || d.id[i] == root.child("shell").child("main") {
             let left: f32 = if lock { 8.0 } else { 184.0 }
-            let top: f32 = if lock { 48.0 } else { 8.0 }
+            let top: f32 = if lock { dui_lock_top() } else { dui_shell_top() }
             assert r == ui.Rect.new(left, top, viewport.w - left - 8.0, viewport.h - top - 8.0)
             assert st.bg == .Some(palette.detail) && st.border == .Some(palette.edge)
             assert st.radius == 10.0 && st.border_w == 1.0 && st.clip_children
@@ -436,12 +436,13 @@ priv fn duit_resize_geometry(w: ui.Scene<Msg>, name: str) {
         let .Some(toolbar) = shown.find(dui_detail_id().child("toolbar")) else { assert false; return }
         let .Some(heading) = shown.find(dui_fields_id().child("heading")) else { assert false; return }
         let p = dui_palette(false)
-        assert shown.presented[seam] == ui.Rect.new(449.0, 9.0, 1.0, w.slab.v.vh - 18.0)
+        let inner_top: f32 = dui_shell_top() + DUI_SHEET_RIM
+        assert shown.presented[seam] == ui.Rect.new(449.0, inner_top, 1.0, w.slab.v.vh - inner_top - 9.0)
         assert shown.style[seam].bg == .Some(p.divider)
         assert shown.style[field].border_w == 1.0
         assert shown.style[field].border == .Some(if name == "vault" { p.focus } else { p.search_edge })
-        for i in [header, toolbar] { assert shown.presented[i].y == 9.0 && shown.presented[i].h == 54.0 }
-        for i in [field, add] { assert shown.presented[i].y + shown.presented[i].h * 0.5 == 36.0 }
+        for i in [header, toolbar] { assert shown.presented[i].y == inner_top && shown.presented[i].h == 54.0 }
+        for i in [field, add] { assert shown.presented[i].y + shown.presented[i].h * 0.5 == inner_top + 27.0 }
         assert shown.presented[heading].x == 498.0
         assert shown.presented[heading].w == std.num.min<f32>(620.0, w.slab.v.vw - 555.0)
     }
@@ -490,7 +491,8 @@ test "duit_live_resize_tall_vault_menu_keeps_actions_in_view" {
             let .Some(open) = w.slab.shown.find(key.child("recover").child("open")) else { assert false; return }
             let .Some(list) = w.slab.shown.find(key.child("vaults").child("scroll")) else { assert false; return }
             let pane = w.slab.shown.presented[menu]
-            assert pane == ui.Rect.new(12.0, 88.0, 200.0, height - 100.0)
+            let menu_top: f32 = dui_vault_menu_top()
+            assert pane == ui.Rect.new(12.0, menu_top, 200.0, height - menu_top - 12.0)
             assert w.slab.shown.presented[open].bottom() == pane.bottom() - 6.0
             assert w.slab.shown.presented[list].h == pane.h - 117.0
         }

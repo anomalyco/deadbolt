@@ -1,0 +1,365 @@
+/// Windows NTFS DACL hardening for vault directories, registry files, and exports
+/// (prefix `wa_`). Zero C FFI and zero `unsafe`: invokes `%SystemRoot%\System32\whoami.exe`
+/// and `icacls.exe` directly (never searched on `PATH`) because Blood v0.0.23 ignores POSIX
+/// `mode` bits (`0o600`/`0o700`) in `CreateFileW` and `CreateDirectoryW`.
+/// Every public function is a no-op (or delegates to `bt_write_file_atomic*`) on non-Windows.
+namespace deadbolt
+
+priv const WA_WHOAMI_TIMEOUT_NS: u64 = 10_000_000_000u64
+priv const WA_ICACLS_TIMEOUT_NS: u64 = 15_000_000_000u64
+priv const WA_SYSTEM_SID: str = "S-1-5-18"
+priv const WA_MAX_SID_LEN: u64 = 192u64
+priv const WA_STAGE_DIR_TRIES: u64 = 16u64
+priv const WA_MODE_DIR: u32 = 448u32 // 0o700
+
+/// Reads `SystemRoot` (falling back to `SYSTEMROOT` only when `SystemRoot` is unset)
+/// via `enc_env_var_strict` so empty or non-UTF-8 values remain `.Some("")` and fail closed.
+pub fn wa_read_system_root_env() -> Option<str> needs { std.sys.Env } {
+    match enc_env_var_strict("SystemRoot") {
+        .Some(v) => .Some(v),
+        .None => enc_env_var_strict("SYSTEMROOT"),
+    }
+}
+
+/// Validates an explicit `SystemRoot` value as a local drive-absolute directory (`DriveAbs`),
+/// rejecting empty, relative, UNC, verbatim, device, drive-root, parent-segment, wildcard,
+/// quote, and control-byte values without silently falling back to `C:\Windows`.
+priv fn wa_validate_system_root(raw: str) -> Option<str> {
+    let n: u64 = raw.len()
+    if n == 0u64 { return .None }
+    let wp = std.path.parse_win_prefix(raw)
+    if !(wp.kind is .DriveAbs) || !wp.has_root { return .None }
+    if std.path.is_root_in(.Windows, raw) || std.path.win_has_parent_segment(raw, wp) {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw.byte(i)
+        if b < 32u8 || b == 127u8 || b == '"' || b == '*' || b == '?' { return .None }
+        i += 1u64
+    }
+    .Some(std.path.trim_dir_in(.Windows, raw))
+}
+
+priv fn wa_system32_exe(name: str) -> str needs { std.sys.Env } fails { CliError } {
+    let root: str = match wa_read_system_root_env() {
+        .Some(raw) => {
+            let .Some(valid) = wa_validate_system_root(raw) else { fail .Io }
+            valid
+        }
+        .None => "C:\\Windows",
+    }
+    std.path.join_in(.Windows, std.path.join_in(.Windows, root, "System32"), name)
+}
+
+/// Validates a canonical Windows SID string (`S-1-<digits>(-<digits>)+`).
+pub fn wa_valid_sid(sid: str) -> bool {
+    let n: u64 = sid.len()
+    if n < 6u64 || n > WA_MAX_SID_LEN || !sid.starts_with("S-1-") { return false }
+    let prev_dash: bool = true
+    let dashes: u64 = 0u64
+    let i: u64 = 4u64
+    while i < n {
+        let b: u8 = sid.byte(i)
+        if b == '-' {
+            if prev_dash { return false }
+            prev_dash = true
+            dashes += 1u64
+        } else if b >= '0' && b <= '9' {
+            prev_dash = false
+        } else {
+            return false
+        }
+        i += 1u64
+    }
+    !prev_dash && dashes >= 1u64
+}
+
+/// Extracts and validates the SID from `whoami.exe /user /fo csv /nh` output
+/// (`"DOMAIN\user","S-1-5-21-..."`).
+pub fn wa_parse_whoami_sid(output: str) -> Option<str> {
+    let line: str = aks_trim_ws(enc_first_line(output))
+    let n: u64 = line.len()
+    if n < 10u64 || line.byte(n - 1u64) != '"' { return .None }
+    let i: u64 = n - 1u64
+    while i > 0u64 {
+        i -= 1u64
+        if line.byte(i) == '"' {
+            if i == 0u64 || line.byte(i - 1u64) != ',' { return .None }
+            let sid: str = line[i + 1u64..n - 1u64].clone()
+            return if wa_valid_sid(sid) { .Some(sid) } else { .None }
+        }
+    }
+    .None
+}
+
+/// Rejects empty, leading-`/` (parsed as an `icacls` switch, including `//srv/share`),
+/// root, device (`\\.\`), non-qualified, trailing-separator, wildcard, quote, or control-byte
+/// paths before passing them to `icacls.exe`. Permits an exact leading `\\?\` verbatim prefix
+/// (still forbidding `*`, `?`, and `/` from index 4 onward).
+pub fn wa_valid_acl_target(path: str) -> bool {
+    let n: u64 = path.len()
+    if n == 0u64 || path.byte(0u64) == '/' { return false }
+    if std.path.is_root_in(.Windows, path) { return false }
+    if !std.path.is_fully_qualified_win(path) { return false }
+    let wp = std.path.parse_win_prefix(path)
+    if !wp.has_root || wp.kind is .Device { return false }
+    let last: u8 = path.byte(n - 1u64)
+    if last == '\\' || last == '/' { return false }
+    let verbatim: bool = path.starts_with("\\\\?\\")
+    if verbatim && !(wp.kind is .VerbatimDrive | .VerbatimUnc | .Verbatim) { return false }
+    let i: u64 = if verbatim { 4u64 } else { 0u64 }
+    while i < n {
+        let b: u8 = path.byte(i)
+        if b < 32u8 || b == 127u8 || b == '"' || b == '*' || b == '?' { return false }
+        if verbatim && b == '/' { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn wa_exit_ok(out: std.sys.Output) -> bool {
+    !out.timed_out && (out.status is .Code { code: 0u8 })
+}
+
+priv fn wa_current_user_sid() -> str needs { std.sys.Env, std.sys.Process } fails { CliError } {
+    let cmd = std.sys.command(wa_system32_exe("whoami.exe")?)
+    std.sys.arg(mut cmd, "/user")
+    std.sys.arg(mut cmd, "/fo")
+    std.sys.arg(mut cmd, "csv")
+    std.sys.arg(mut cmd, "/nh")
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    std.sys.timeout(mut cmd, WA_WHOAMI_TIMEOUT_NS)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => fail .Io }
+    if !wa_exit_ok(out) { fail .Io }
+    let .Some(sid) = wa_parse_whoami_sid(out.stdout) else { fail .Io }
+    sid
+}
+
+/// Non-following `lstat` check requiring an exact regular file or directory (rejects symlinks
+/// and NTFS junctions).
+priv fn wa_check_leaf_kind(path: str, is_dir: bool) needs { std.sys.Fs } fails { CliError } {
+    let st = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(path))? } catch { err => fail bt_map_io(err) }
+    let ok: bool = if is_dir { st.kind is std.sys.FileKind.Dir } else { st.kind is std.sys.FileKind.File }
+    if !ok { fail .Io }
+}
+
+/// Resolves only the parent directory of `path` and rejoins the raw leaf so a symlink or
+/// junction leaf is never dereferenced before `icacls.exe /L` runs.
+priv fn wa_resolve_acl_target(path: str, is_dir: bool) -> str needs { std.sys.Fs } fails { CliError } {
+    let clean: str = std.path.trim_dir_in(.Windows, path)
+    if clean.len() == 0u64 { fail .Io }
+    if clean == "." {
+        if !is_dir { fail .Io }
+        let cwd: str = try { std.sys.Fs.resolve(".")? } catch { err => fail bt_map_io(err) }
+        let target: str = std.path.trim_dir_in(.Windows, cwd)
+        if !wa_valid_acl_target(target) { fail .Io }
+        wa_check_leaf_kind(target, true)?
+        return target
+    }
+    if std.path.is_root_in(.Windows, clean) { fail .Io }
+    let leaf: str = hx_basename(clean)
+    if leaf.len() == 0u64 { fail .Io }
+    wa_check_leaf_kind(clean, is_dir)?
+    let raw_parent: str = hx_parent_dir(clean)
+    let parent_in: str = if raw_parent.len() == 0u64 { "." } else { raw_parent }
+    let resolved_parent: str = try { std.sys.Fs.resolve(parent_in)? } catch { err => fail bt_map_io(err) }
+    let target: str = std.path.trim_dir_in(.Windows, std.path.join_in(.Windows, resolved_parent, leaf))
+    if !wa_valid_acl_target(target) { fail .Io }
+    wa_check_leaf_kind(target, is_dir)?
+    target
+}
+
+priv fn wa_restrict_acl_for_sid(
+    path: str, is_dir: bool, sid: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    let target: str = wa_resolve_acl_target(path, is_dir)?
+    let perms: str = if is_dir { ":(OI)(CI)F" } else { ":F" }
+    let cmd = std.sys.command(wa_system32_exe("icacls.exe")?)
+    std.sys.arg(mut cmd, target)
+    std.sys.arg(mut cmd, "/inheritance:r")
+    std.sys.arg(mut cmd, "/grant:r")
+    std.sys.arg(mut cmd, "*$sid$perms")
+    if sid != WA_SYSTEM_SID {
+        std.sys.arg(mut cmd, "*$WA_SYSTEM_SID$perms")
+    }
+    std.sys.arg(mut cmd, "/L")
+    std.sys.arg(mut cmd, "/Q")
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Capture
+    std.sys.timeout(mut cmd, WA_ICACLS_TIMEOUT_NS)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => fail .Io }
+    if !wa_exit_ok(out) { fail .Io }
+}
+
+/// Strips inherited ACEs on `path` and grants full control strictly to the current user SID
+/// and `NT AUTHORITY\SYSTEM` (`S-1-5-18`). Rejects symlink/junction leaves via `stat_os`,
+/// resolves only the parent directory, and passes `/L` so a reparse point is never followed.
+pub fn wa_restrict_acl(
+    path: str, is_dir: bool,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if !(std.os.target() is .Windows) { return () }
+    let sid: str = wa_current_user_sid()?
+    wa_restrict_acl_for_sid(path, is_dir, sid)?
+}
+
+/// Ensures `dir` exists and, on Windows, restricts its DACL to the current user and SYSTEM
+/// before any vault or secret files are created inside it.
+pub fn wa_ensure_private_dir(
+    dir: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if !(std.os.target() is .Windows) { return () }
+    if dir.len() == 0u64 { fail .Usage }
+    for i in 0u64..dir.len() {
+        if dir.byte(i) == 0u8 { fail .Usage }
+    }
+    let clean: str = hx_trim_dir(dir)
+    if clean != "." && std.path.is_root_in(.Windows, clean) { fail .Usage }
+    vr_ensure_dir(clean)?
+    wa_restrict_acl(clean, true)?
+}
+
+/// Hardens a validated `pair join` target vault directory on Windows when `bootstrap.dbv`
+/// does not exist yet.
+priv fn wa_prepare_join_dir(
+    vault_dir: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if !(std.os.target() is .Windows) { return () }
+    if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(vault_dir)))? is .None {
+        wa_ensure_private_dir(vault_dir)?
+    }
+}
+
+/// Ensures the default registry directory (`%APPDATA%\deadbolt`) is owner-only on Windows.
+/// Skips hardening the parent directory when `DEADBOLT_REGISTRY` points at a custom location.
+pub fn wa_ensure_default_registry_dir() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if !(std.os.target() is .Windows) { return () }
+    if std.sys.Env.var_non_empty("DEADBOLT_REGISTRY") is .Some(_) { return () }
+    let reg_path: str = vr_default_path()?
+    let parent: str = hx_parent_dir(reg_path)
+    if parent.len() > 0u64 && !std.path.is_root_in(.Windows, parent) {
+        wa_ensure_private_dir(parent)?
+    }
+}
+
+/// Creates a fresh uniquely named sibling staging directory without ever reusing an existing one.
+priv fn wa_create_stage_dir(dir: str, base: str) -> str needs { std.sys.Fs } fails { CliError } {
+    for attempt in 0u64..WA_STAGE_DIR_TRIES {
+        let (pid, nonce) = std.sys.Fs.temp_seed(base)
+        let name: str = ".$base.$pid.$nonce.$attempt.stage"
+        let cand: str = if dir.len() == 0u64 { name } else { hx_join_path(dir, name) }
+        let res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(cand), WA_MODE_DIR)?
+            .Ok(())
+        } catch { err => .Err(err) }
+        match res {
+            .Ok(_) => return cand,
+            .Err(err) => if !(err.kind is std.sys.IoKind.Exists) { fail bt_map_io(err) },
+        }
+    }
+    fail .Io
+}
+
+/// Confirms an open descriptor and its non-following path entry refer to the exact same
+/// non-zero `FileId` regular file of length 0 before writing secret bytes.
+priv fn wa_verify_same_empty_file(fd: std.os.Fd, path_os: std.path.OsPath) needs { std.sys.Fs } fails { CliError } {
+    let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
+    let st_path = try { std.sys.Fs.stat_os(path_os)? } catch { err => fail bt_map_io(err) }
+    if !(st_fd.kind is std.sys.FileKind.File) || !(st_path.kind is std.sys.FileKind.File) { fail .Io }
+    if st_fd.len != 0u64 || st_path.len != 0u64 { fail .Io }
+    let .Some(fd_id) = st_fd.file_id() else { fail .Io }
+    let .Some(path_id) = st_path.file_id() else { fail .Io }
+    if fd_id.dev == 0u64 || (fd_id.low == 0u64 && fd_id.high == 0u64) { fail .Io }
+    if fd_id != path_id { fail .Io }
+}
+
+/// Atomically writes `bytes` to `path` with an owner-only, non-inherited DACL on Windows.
+/// Creates a fresh sibling staging directory and restricts its DACL first so the 0-byte staging
+/// file inside it is born owner-only (closing the pre-`icacls` read-handle window in read-shared
+/// directories), drops `(I)` on the file itself (`SE_DACL_PROTECTED`), verifies `stat_fd` and
+/// `stat_os` `file_id()` match, writes/syncs/closes, and publishes via same-volume `rename_os`
+/// or no-clobber `link_os` (preserving the protected DACL). Directories granting untrusted users
+/// `Modify` still require upstream `std.sys.Fs` `SECURITY_ATTRIBUTES` to close parent-level
+/// rename races.
+pub fn wa_write_private_file_atomic(
+    path: str, bytes: [u8], replace: bool,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { CliError } {
+    if !(std.os.target() is .Windows) {
+        if replace { bt_write_file_atomic_replace(path, bytes)? }
+        else { bt_write_file_atomic(path, bytes)? }
+        return ()
+    }
+    let path_os = std.path.OsPath.from_str(path)
+    if bt_stat_opt(path_os)? is .Some(st) {
+        if replace {
+            if !(st.kind is std.sys.FileKind.File) { fail .Io }
+        } else {
+            if st.kind is std.sys.FileKind.Symlink { fail .Io }
+            fail .Exists
+        }
+    }
+    let dir: str = hx_parent_dir(path)
+    let sync_dir: str = if dir.len() == 0u64 { "." } else { dir.clone() }
+    let base: str = hx_basename(path)
+    if base.len() == 0u64 { fail .Usage }
+    let sid: str = wa_current_user_sid()?
+    let stage_dir: str = wa_create_stage_dir(dir, base)?
+    let stage_os = std.path.OsPath.from_str(stage_dir)
+    defer bt_remove_quiet(stage_os)
+    wa_restrict_acl_for_sid(stage_dir, true, sid)?
+
+    let tmp_str: str = hx_join_path(stage_dir, "payload.tmp")
+    let tmp_os = std.path.OsPath.from_str(tmp_str)
+    let fd = try {
+        std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, BT_MODE_FILE)?
+    } catch { err => fail bt_map_io(err) }
+    errdefer bt_remove_quiet(tmp_os)
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        // Drop inherited `(I)` ACEs so the file carries SE_DACL_PROTECTED after publish.
+        wa_restrict_acl_for_sid(tmp_str, false, sid)?
+        wa_verify_same_empty_file(fd, tmp_os)?
+        try {
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        } catch { err => fail bt_map_io(err) }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    if replace {
+        try { std.sys.Fs.rename_os(tmp_os, path_os)? } catch { err => fail bt_map_io(err) }
+    } else {
+        try { std.sys.Fs.link_os(tmp_os, path_os)? } catch { err => fail bt_map_io(err) }
+        bt_remove_quiet(tmp_os)
+    }
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
+}
+
+/// Returns the last value supplied to `flag` before `--`, if present and non-empty.
+pub fn wa_flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    let found: Option<str> = .None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i]
+        if a == "--" { break }
+        if a == flag && i + 1u64 < args.len() {
+            let v: str = args[i + 1u64].clone()
+            if v.len() > 0u64 { found = .Some(v) }
+            i += 2u64
+            continue
+        }
+        i += 1u64
+    }
+    found
+}
+
+/// Live CLI `export` entry point that applies an owner-only DACL before writing on Windows.
+pub fn wa_export_cli_live(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let (fmt, out_path, payload) = la_export_prepare(args)?
+    let bytes = std.bytes.Bytes.from_vec(move payload)
+    defer bytes.zeroize()
+    wa_write_private_file_atomic(out_path, bytes.view_of(), true)?
+    hx_write_out("exported $fmt to $out_path\n")?
+}

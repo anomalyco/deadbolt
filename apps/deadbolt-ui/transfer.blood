@@ -104,7 +104,8 @@ priv fn dui_preview_import(mut s: AppState, data: [u8]) needs { std.sys.Fs, std.
 }
 
 priv fn dui_transfer_path(path: str) -> str needs { std.sys.Env } {
-    if path.starts_with("~/") { dui_setup_path("", path) } else { path.clone() }
+    let tilde: bool = path.starts_with("~/") || ((std.os.target() is .Windows) && path.starts_with("~\\"))
+    if tilde { dui_setup_path("", path) } else { path.clone() }
 }
 
 priv fn dui_exec_import(mut s: AppState, commit: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } {
