@@ -26,7 +26,7 @@ struct NotificationsSection: View {
         Section {
             Toggle(
                 "Approval requests",
-                isOn: Binding(get: { pending ?? showsDetails }, set: toggle)
+                isOn: Binding(get: { pending ?? showsDetails }, set: { toggle($0) })
             )
             .disabled(pending != nil)
             if let relay = registrar.relay {
