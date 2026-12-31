@@ -1,7 +1,5 @@
 /// Shared constants, ambient Cloudflare Workers types, wire codecs, and crypto helpers.
 
-export { blake3Hash } from "./blake3";
-
 export const WS_MAX_FRAME_PAYLOAD = 65536;
 export const WS_CLOSE_NORMAL = 1000;
 export const WS_CLOSE_UNSUPPORTED = 1003;
@@ -59,10 +57,6 @@ export interface RelayStateLike {
   getWebSockets(): WebSocket[];
 }
 
-export interface BlindStateLike extends RelayStateLike {
-  storage: StorageLike;
-}
-
 export interface R2ObjectLike {
   arrayBuffer(): Promise<ArrayBuffer>;
 }
@@ -73,14 +67,9 @@ export interface R2BucketLike {
   delete(key: string): Promise<void>;
 }
 
-export interface BlindEnv {
-  BLIND_R2?: R2BucketLike;
-  BLIND_QUOTA_BYTES?: string;
-}
-
-export interface WorkerEnv extends BlindEnv {
+export interface WorkerEnv {
   RELAY_DO: DurableObjectNamespaceLike;
-  BLIND_DO: DurableObjectNamespaceLike;
+  SEND_R2?: R2BucketLike;
   SEND_DO?: DurableObjectNamespaceLike;
   ASSETS?: { fetch(req: Request): Promise<Response> };
 }

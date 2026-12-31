@@ -92,7 +92,7 @@ priv fn tk_test_env(flag: str) -> Vec<str> needs { std.sys.Env } {
 }
 
 priv fn tk_verify_relay_bundle(bundle: str) fails { ToolError } {
-    for symbol in ["RelayRoomDO", "BlindRouteDO", "SendDO"] {
+    for symbol in ["RelayRoomDO", "SendDO"] {
         if !bundle.contains(symbol) {
             fail tl_fail("relay-cf/dist/index.js is missing expected export $symbol")
         }

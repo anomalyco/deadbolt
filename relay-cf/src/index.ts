@@ -1,4 +1,4 @@
-/// Cloudflare Worker entrypoint for the optional Deadbolt relay, blind node, and `/send`.
+/// Cloudflare Worker entrypoint for the optional Deadbolt relay and `/send`.
 /// Routes `/ws`, strict 64-char hex route IDs, and 32-char hex `/send` IDs to Durable Objects.
 
 import { SEND_ID_RE, SEND_ITEM_RE, SEND_OPEN_RE, readBoundedBody } from "./send_do";
@@ -47,11 +47,10 @@ export function resetSendRateLimiters(): void {
 }
 
 export { RelayRoomDO } from "./relay_do";
-export { BlindRouteDO } from "./blind_do";
 export { SendDO } from "./send_do";
 export type { WorkerEnv as Env } from "./shared";
 
-const ROUTE_PATH_RE = /^\/(relay|blind)\/([0-9a-f]{64})$/;
+const ROUTE_PATH_RE = /^\/relay\/([0-9a-f]{64})$/;
 const SHARED_WS_ROOM = "ws";
 
 async function routeSend(request: Request, url: URL, env: WorkerEnv): Promise<Response> {
@@ -170,12 +169,11 @@ export default {
       return env.RELAY_DO.get(env.RELAY_DO.idFromName(SHARED_WS_ROOM)).fetch(request);
     }
 
-    const kind = match![1]!;
-    const routeId = match![2]!;
+    const routeId = match![1]!;
     if (!ROUTE_ID_RE.test(routeId)) {
       return new Response("invalid route id", { status: 400 });
     }
-    const namespace = kind === "relay" ? env.RELAY_DO : env.BLIND_DO;
+    const namespace = env.RELAY_DO;
     if (!namespace) {
       return new Response("durable object binding missing", { status: 500 });
     }

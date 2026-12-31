@@ -149,7 +149,7 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 | `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Shared CLI/host-adapter library (zero C FFI, no `ffi:` block) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
 | `apps/deadbolt-cli` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Leaf CLI binary root (`deadbolt_cli.main`; links AWS-LC as the `crypto.awslc.Live` backend) wiring live host services into `apps/deadbolt`. |
 | `tools` | `[.Stdio, .Env, .Fs, .Process]` | `std`-only repo tooling (`tools.main`, zero C FFI): `hygiene`, `python-files`, `check-all`, `build-enclave`, `package-app`, and `deploy-relay`. |
-| `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, `BlindRouteDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
+| `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
 
 ## Architecture & Current Status
 

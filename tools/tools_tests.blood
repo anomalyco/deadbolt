@@ -200,8 +200,8 @@ test "tt_package_app_args_and_relay_bundle" {
     assert (try mc_parse_package_args("/repo", "", ["a", "/"])) is .Err
     assert (try mc_parse_package_args("/repo", "", ["a", "."])) is .Err
 
-    assert (try tk_verify_relay_bundle("export { RelayRoomDO, BlindRouteDO, SendDO }")) is .Ok
-    assert (try tk_verify_relay_bundle("export { RelayRoomDO, BlindRouteDO }")) is .Err
+    assert (try tk_verify_relay_bundle("export { RelayRoomDO, SendDO }")) is .Ok
+    assert (try tk_verify_relay_bundle("export { RelayRoomDO }")) is .Err
 
     let plist = mc_info_plist("0.1.0", "")
     assert plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist ")

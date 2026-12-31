@@ -1,14 +1,7 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
-import { blake3Hash } from "./blake3";
-import {
-  BlindRouteDO,
-  buildRegisterPopInput,
-  buildSigInput,
-  checkSortedChunkOverlap,
-} from "./blind_do";
-import worker, { BlindRouteDO as ExportedBlind, RelayRoomDO as ExportedRelay, SendDO as ExportedSend, resetSendRateLimiters } from "./index";
-import { MAX_SEND_BODY_BYTES, SendDO, readBoundedBody } from "./send_do";
+import worker, { RelayRoomDO as ExportedRelay, SendDO as ExportedSend, resetSendRateLimiters } from "./index";
+import { MAX_SEND_BODY_BYTES, SendDO, readBoundedBody, type SendEnv, type SendStateLike } from "./send_do";
 import { RELAY_FWD_HDR_LEN, RELAY_REG_LEN, RelayRoomDO } from "./relay_do";
 import {
   TAG_RELAY_FWD,
@@ -31,8 +24,6 @@ import {
   textEncoder,
   toBytes,
   writeU32LE,
-  type BlindEnv,
-  type BlindStateLike,
   type R2BucketLike,
   type RelayStateLike,
   type SqlStorageLike,
@@ -143,13 +134,11 @@ function makeRelayState(): { state: RelayStateLike; sockets: MockSocket[] } {
   };
 }
 
-function makeBlindState(db = new Database(":memory:")): {
+function makeSendState(db = new Database(":memory:")): {
   db: Database;
-  state: BlindStateLike;
-  sockets: MockSocket[];
+  state: SendStateLike;
   setFailNextTx: (fail: boolean) => void;
 } {
-  const sockets: MockSocket[] = [];
   let failNextTx = false;
   const sql: SqlStorageLike = {
     exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]) {
@@ -168,17 +157,10 @@ function makeBlindState(db = new Database(":memory:")): {
   };
   return {
     db,
-    sockets,
     setFailNextTx(v: boolean) {
       failNextTx = v;
     },
     state: {
-      acceptWebSocket(ws: WebSocket) {
-        sockets.push(ws as unknown as MockSocket);
-      },
-      getWebSockets() {
-        return sockets as unknown as WebSocket[];
-      },
       storage: {
         sql,
         transactionSync<T>(fn: () => T): T {
@@ -234,70 +216,13 @@ function makeR2(onPut?: () => void): {
   };
 }
 
-async function genKeyPair(): Promise<{ priv: CryptoKey; pub: Uint8Array; pubHex: string }> {
-  const kp = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
-  return { priv: kp.privateKey, pub, pubHex: bytesToHex(pub) };
-}
-
-async function sign(priv: CryptoKey, msg: Uint8Array): Promise<string> {
-  const buf = new Uint8Array(msg.length);
-  buf.set(msg);
-  return bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", priv, buf.buffer)));
-}
-
 const ROUTE_HEX = "ab".repeat(32);
 const ROUTE_BYTES = hexToBytes(ROUTE_HEX, 32)!;
 const wsReq = (path: string) => new Request(`https://relay.example${path}`, { headers: { Upgrade: "websocket" } });
 
-async function openBlind(
-  doInst: BlindRouteDO,
-  sockets: MockSocket[],
-): Promise<{ ws: MockSocket; nonceHex: string; nonceBytes: Uint8Array }> {
-  const res = await doInst.fetch(wsReq(`/blind/${ROUTE_HEX}`));
-  expect(res.status).toBe(101);
-  const ws = sockets[sockets.length - 1]!;
-  const welcome = ws.lastJson();
-  expect(welcome.type).toBe("WELCOME");
-  const nonceHex = String(welcome.conn_nonce);
-  return { ws, nonceHex, nonceBytes: hexToBytes(nonceHex, 16)! };
-}
-
-async function sendPush(
-  doInst: BlindRouteDO,
-  ws: MockSocket,
-  nonceBytes: Uint8Array,
-  priv: CryptoKey,
-  msgSeq: bigint,
-  hashHex: string,
-  offset: number,
-  totalLen: number,
-  chunk: Uint8Array,
-  extra: Record<string, unknown> = {},
-): Promise<Record<string, unknown>> {
-  const hashBytes = hexToBytes(hashHex, 32)!;
-  const sig = await sign(
-    priv,
-    buildSigInput(1, ROUTE_BYTES, nonceBytes, msgSeq, hashBytes, BigInt(offset), BigInt(totalLen), blake3Hash(chunk)),
-  );
-  const payload = JSON.stringify({
-    type: "PUSH",
-    msg_seq: msgSeq.toString(),
-    hash: hashHex,
-    offset,
-    total_len: totalLen,
-    data: bytesToBase64(chunk),
-    sig,
-    ...extra,
-  });
-  await doInst.webSocketMessage(ws as unknown as WebSocket, payload);
-  return ws.lastJson();
-}
-
 describe("shared primitives & exports", () => {
-  test("exports both DO classes and routes /health, /ws, /relay, /blind", async () => {
+  test("exports DO classes and routes /health, /ws, /relay", async () => {
     expect(ExportedRelay).toBe(RelayRoomDO);
-    expect(ExportedBlind).toBe(BlindRouteDO);
     const seen: Array<{ ns: string; name: string }> = [];
     const makeNs = (ns: string) => ({
       idFromName: (name: string) => ({ ns, name }),
@@ -308,16 +233,15 @@ describe("shared primitives & exports", () => {
         },
       }),
     });
-    const env = { RELAY_DO: makeNs("relay"), BLIND_DO: makeNs("blind") };
+    const env = { RELAY_DO: makeNs("relay") };
     expect((await worker.fetch(new Request("https://x/health"), env, {})).status).toBe(200);
     expect((await worker.fetch(wsReq("/ws"), env, {})).status).toBe(200);
     expect((await worker.fetch(wsReq(`/relay/${ROUTE_HEX}`), env, {})).status).toBe(200);
-    expect((await worker.fetch(wsReq(`/blind/${ROUTE_HEX}`), env, {})).status).toBe(200);
+    expect((await worker.fetch(wsReq(`/blind/${ROUTE_HEX}`), env, {})).status).toBe(404);
     expect((await worker.fetch(wsReq("/relay/not-hex"), env, {})).status).toBe(404);
     expect(seen).toEqual([
       { ns: "relay", name: "ws" },
       { ns: "relay", name: ROUTE_HEX },
-      { ns: "blind", name: ROUTE_HEX },
     ]);
   });
 
@@ -333,41 +257,6 @@ describe("shared primitives & exports", () => {
     expect(textDecoder.decode(maxMs.subarray(9))).toBe("€".repeat(Math.floor(116 / 3)));
   });
 
-  test("BLAKE3 official vectors (empty, abc, multi-chunk)", () => {
-    expect(bytesToHex(blake3Hash(new Uint8Array(0)))).toBe(
-      "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-    );
-    expect(bytesToHex(blake3Hash(textEncoder.encode("abc")))).toBe(
-      "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85",
-    );
-    const seq = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251);
-    expect(bytesToHex(blake3Hash(seq(1025)))).toBe(
-      "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
-    );
-    expect(bytesToHex(blake3Hash(seq(2049)))).toBe(
-      "5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030",
-    );
-  });
-
-  test("BLAKE3 official vector parity (0, 1, abc, 63, 64, 65, 1024, 1025, 2048, 4096)", () => {
-    const seq = (n: number) => Uint8Array.from({ length: n }, (_, i) => i % 251);
-    const vectors: ReadonlyArray<[string, Uint8Array, string]> = [
-      ["len=0", seq(0), "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"],
-      ["len=1", seq(1), "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"],
-      ["abc", textEncoder.encode("abc"), "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"],
-      ["len=63", seq(63), "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b"],
-      ["len=64", seq(64), "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98"],
-      ["len=65", seq(65), "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee"],
-      ["len=1024", seq(1024), "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"],
-      ["len=1025", seq(1025), "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"],
-      ["len=2048", seq(2048), "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"],
-      ["len=4096", seq(4096), "015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969"],
-    ];
-    for (const [label, input, expected] of vectors) {
-      expect([label, bytesToHex(blake3Hash(input))]).toEqual([label, expected]);
-    }
-  });
-
   test("BigInt u64 parsing up to 2^64 - 1", () => {
     expect(parseU64(0)).toBe(0n);
     expect(parseU64("18446744073709551615")).toBe(U64_MAX);
@@ -379,14 +268,6 @@ describe("shared primitives & exports", () => {
     expect(parseU64(parsed.v)).toBe(U64_MAX);
   });
 
-  test("checkSortedChunkOverlap binary search detects ok, duplicate, overlap", () => {
-    const spans = [{ offset: 10, len: 5 }, { offset: 20, len: 10 }];
-    expect(checkSortedChunkOverlap(spans, 0, 10)).toEqual({ kind: "ok", insertAt: 0 });
-    expect(checkSortedChunkOverlap(spans, 15, 5)).toEqual({ kind: "ok", insertAt: 1 });
-    expect(checkSortedChunkOverlap(spans, 10, 5)).toEqual({ kind: "duplicate", index: 0 });
-    expect(checkSortedChunkOverlap(spans, 14, 2)).toEqual({ kind: "overlap" });
-    expect(checkSortedChunkOverlap(spans, 18, 3)).toEqual({ kind: "overlap" });
-  });
 });
 
 describe("RelayRoomDO", () => {
@@ -462,221 +343,6 @@ describe("RelayRoomDO", () => {
   });
 });
 
-describe("BlindRouteDO", () => {
-  test("REGISTER requires valid Ed25519 PoP before writing meta; mismatch rejected; identical idempotent", async () => {
-    const { db, state, sockets } = makeBlindState();
-    const blind = new BlindRouteDO(state, {});
-    const { ws, nonceBytes } = await openBlind(blind, sockets);
-    expect(db.query("SELECT * FROM meta").all()).toEqual([]);
-
-    const w1 = await genKeyPair();
-    const w2 = await genKeyPair();
-    const a1 = await genKeyPair();
-
-    // Missing sig
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex }),
-    );
-    expect(ws.lastJson().code).toBe("Unauthorized");
-    expect(db.query("SELECT * FROM meta").all()).toEqual([]);
-
-    // Wrong key signing PoP
-    const pop1 = buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w1.pub, a1.pub);
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex, sig: await sign(w2.priv, pop1) }),
-    );
-    expect(ws.lastJson().code).toBe("Unauthorized");
-    expect(db.query("SELECT * FROM meta").all()).toEqual([]);
-
-    // Valid PoP
-    const goodSig = await sign(w1.priv, pop1);
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex, sig: goodSig }),
-    );
-    expect(ws.lastJson().type).toBe("REGISTERED");
-
-    // Idempotent with identical keys + valid sig
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "REGISTER", write_pk: w1.pubHex, admin_pin_pk: a1.pubHex, sig: goodSig }),
-    );
-    expect(ws.lastJson().type).toBe("REGISTERED");
-
-    // Mismatched re-registration rejected even with w2's own valid PoP
-    const pop2 = buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w2.pub, a1.pub);
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "REGISTER", write_pk: w2.pubHex, admin_pin_pk: a1.pubHex, sig: await sign(w2.priv, pop2) }),
-    );
-    expect(ws.lastJson().code).toBe("Unauthorized");
-  });
-
-  test("HELLO never resets connNonce or lastSeq; sha256 rejected; oversized text closes 1009; u64 msg_seq works", async () => {
-    const { state, sockets } = makeBlindState();
-    const blind = new BlindRouteDO(state, {});
-    const { ws, nonceHex, nonceBytes } = await openBlind(blind, sockets);
-    const w = await genKeyPair();
-    const a = await genKeyPair();
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({
-        type: "REGISTER",
-        write_pk: w.pubHex,
-        admin_pin_pk: a.pubHex,
-        sig: await sign(w.priv, buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w.pub, a.pub)),
-      }),
-    );
-
-    const data = textEncoder.encode("hello");
-    const hashHex = bytesToHex(blake3Hash(data));
-
-    // Reject msg_seq = 0
-    expect((await sendPush(blind, ws, nonceBytes, w.priv, 0n, hashHex, 0, data.length, data)).code).toBe("InvalidFormat");
-    // Reject sha256 agility
-    expect(
-      (await sendPush(blind, ws, nonceBytes, w.priv, 1n, hashHex, 0, data.length, data, { hash_algo: "sha256" })).code,
-    ).toBe("InvalidParam");
-    // Accept msg_seq = 1
-    expect((await sendPush(blind, ws, nonceBytes, w.priv, 1n, hashHex, 0, data.length, data)).type).toBe("ACK");
-
-    // Attempt to overwrite conn_nonce & reset lastSeq via HELLO
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "HELLO", conn_nonce: "00".repeat(16) }),
-    );
-    expect(ws.lastJson().conn_nonce).toBe(nonceHex);
-
-    // Replay msg_seq = 1 must still fail with Replay
-    expect((await sendPush(blind, ws, nonceBytes, w.priv, 1n, hashHex, 0, data.length, data)).code).toBe("Replay");
-    // Signing against spoofed nonce also fails
-    const data2 = textEncoder.encode("world");
-    expect(
-      (await sendPush(blind, ws, new Uint8Array(16), w.priv, 2n, bytesToHex(blake3Hash(data2)), 0, data2.length, data2)).code,
-    ).toBe("Unauthorized");
-
-    // High u64 msg_seq (2^64 - 1) works
-    const hiAck = await sendPush(blind, ws, nonceBytes, w.priv, U64_MAX, bytesToHex(blake3Hash(data2)), 0, data2.length, data2);
-    expect(hiAck.type).toBe("ACK");
-    expect(hiAck.msg_seq).toBe(U64_MAX.toString());
-
-    // Oversized invalid JSON closes 1009 before JSON.parse
-    await blind.webSocketMessage(ws as unknown as WebSocket, "{".repeat(WS_MAX_FRAME_PAYLOAD + 1));
-    expect(ws.closed[0]?.code).toBe(WS_CLOSE_TOO_BIG);
-  });
-
-  test("commitBlob dry-run eviction, missing R2 check, atomic rollback, and hibernation inflight persistence", async () => {
-    const { db, state, sockets, setFailNextTx } = makeBlindState();
-    // Quota = 300 B; each blob adds 64 B overhead
-    const blind = new BlindRouteDO(state, { BLIND_QUOTA_BYTES: "300" });
-    const { ws, nonceBytes } = await openBlind(blind, sockets);
-    const w = await genKeyPair();
-    const a = await genKeyPair();
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({
-        type: "REGISTER",
-        write_pk: w.pubHex,
-        admin_pin_pk: a.pubHex,
-        sig: await sign(w.priv, buildRegisterPopInput(nonceBytes, ROUTE_BYTES, w.pub, a.pub)),
-      }),
-    );
-
-    const b1 = new Uint8Array(50).fill(1); // 114 B with overhead
-    const b2 = new Uint8Array(50).fill(2); // 114 B with overhead (pinned)
-    const h1 = bytesToHex(blake3Hash(b1));
-    const h2 = bytesToHex(blake3Hash(b2));
-    expect((await sendPush(blind, ws, nonceBytes, w.priv, 1n, h1, 0, b1.length, b1)).type).toBe("ACK");
-    expect((await sendPush(blind, ws, nonceBytes, w.priv, 2n, h2, 0, b2.length, b2)).type).toBe("ACK");
-
-    // Pin b2 with u64 seq = U64_MAX
-    const pinSig = await sign(
-      w.priv,
-      buildSigInput(2, ROUTE_BYTES, nonceBytes, 3n, hexToBytes(h2, 32)!, U64_MAX, 0n, new Uint8Array(32)),
-    );
-    await blind.webSocketMessage(
-      ws as unknown as WebSocket,
-      JSON.stringify({ type: "PIN_SET", msg_seq: "3", entry: { kind: 0, hash: h2, seq: U64_MAX.toString(), size: 50 }, sig: pinSig }),
-    );
-    expect(ws.lastJson().type).toBe("ACK");
-
-    // Push b3 = 150 B (214 B with overhead). Even evicting b1 leaves 114 + 214 = 328 > 300!
-    // Must fail QuotaExceeded WITHOUT deleting unpinned b1!
-    const b3 = new Uint8Array(150).fill(3);
-    const err = await sendPush(blind, ws, nonceBytes, w.priv, 4n, bytesToHex(blake3Hash(b3)), 0, b3.length, b3);
-    expect(err.code).toBe("QuotaExceeded");
-    expect(db.query("SELECT hash FROM blobs ORDER BY hash").all().length).toBe(2);
-
-    // Multi-chunk > 64 KiB without BLIND_R2 fails without touching existing blobs
-    const blindBigNoR2 = new BlindRouteDO(state, { BLIND_QUOTA_BYTES: "200000" });
-    const big = new Uint8Array(70000).fill(9);
-    const bigH = bytesToHex(blake3Hash(big));
-    const noR2 = await sendPush(blindBigNoR2, ws, nonceBytes, w.priv, 5n, bigH, 0, big.length, big.subarray(0, 35000));
-    expect(noR2.code).toBe("QuotaExceeded");
-    expect(db.query("SELECT hash FROM blobs").all().length).toBe(2);
-
-    // Multi-chunk > 64 KiB WITH BLIND_R2 survives hibernation and rolls back R2 on SQLite commit failure
-    let failOnPut = true;
-    const { r2, objects, deletes, ranges } = makeR2(() => {
-      if (failOnPut) { failOnPut = false; setFailNextTx(true); }
-    });
-    const envR2: BlindEnv = { BLIND_R2: r2, BLIND_QUOTA_BYTES: "200000" };
-    const beforeWake = new BlindRouteDO(state, envR2);
-    expect((await sendPush(beforeWake, ws, nonceBytes, w.priv, 6n, bigH, 0, big.length, big.subarray(0, 35000))).type).toBe("CHUNK_ACK");
-
-    const afterWake = new BlindRouteDO(state, envR2);
-    const txFail = await sendPush(afterWake, ws, nonceBytes, w.priv, 7n, bigH, 35000, big.length, big.subarray(35000));
-    expect(txFail.type).toBe("ERROR");
-    expect(objects.size).toBe(0);
-    expect(deletes).toEqual([`${ROUTE_HEX}/blobs/${bigH}`]);
-    expect(db.query("SELECT hash FROM blobs").all().length).toBe(2);
-
-    // Retry succeeds and stores blob in R2
-    expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 8n, bigH, 0, big.length, big.subarray(0, 35000))).type).toBe("CHUNK_ACK");
-    expect((await sendPush(afterWake, ws, nonceBytes, w.priv, 9n, bigH, 35000, big.length, big.subarray(35000))).type).toBe("ACK");
-    expect(objects.size).toBe(1);
-
-    // FETCH on R2-offloaded blob uses byte-range get rather than reading the entire object.
-    ranges.length = 0;
-    await afterWake.webSocketMessage(ws, JSON.stringify({ type: "FETCH", hash: bigH, offset: 40000, len: 1234 }));
-    const fetched = ws.lastJson() as { type: string; offset: number; len: number; total_len: number; data: string };
-    expect(fetched.type).toBe("FETCH_RESP");
-    expect(fetched.offset).toBe(40000);
-    expect(fetched.len).toBe(1234);
-    expect(fetched.total_len).toBe(big.length);
-    expect(fetched.data).toBe(bytesToBase64(big.subarray(40000, 41234)));
-    expect(ranges).toEqual([{ key: `${ROUTE_HEX}/blobs/${bigH}`, offset: 40000, length: 1234 }]);
-
-    // BlindRouteDO max connections (16) sends binary THROTTLE + Close 4029 without attachment
-    for (let i = sockets.length; i < 16; i += 1) await openBlind(afterWake, sockets);
-    await afterWake.fetch(wsReq(`/blind/${ROUTE_HEX}`));
-    const extra = sockets[sockets.length - 1]!;
-    expect(extra.attachmentCalls).toBe(0);
-    expect(extra.binaryFrames()[0]![0]).toBe(WS_THROTTLE_PREFIX);
-    expect(extra.closed[0]?.code).toBe(WS_CLOSE_THROTTLE);
-  });
-
-  test("small binary frames are rate-limited; oversized binary still closes 1009", async () => {
-    const { state, sockets } = makeBlindState();
-    const blind = new BlindRouteDO(state, {});
-    const { ws } = await openBlind(blind, sockets);
-    const tiny = new Uint8Array([1, 2, 3]).buffer;
-    for (let i = 0; i < 120; i += 1) await blind.webSocketMessage(ws as unknown as WebSocket, tiny);
-    expect(ws.lastJson().type).toBe("ERROR");
-    expect(ws.closed.length).toBe(0);
-    await blind.webSocketMessage(ws as unknown as WebSocket, tiny);
-    expect(ws.binaryFrames()[0]![0]).toBe(WS_THROTTLE_PREFIX);
-    expect(ws.closed[0]?.code).toBe(WS_CLOSE_THROTTLE);
-
-    const { ws: ws2 } = await openBlind(blind, sockets);
-    for (let i = 0; i < 120; i += 1) await blind.webSocketMessage(ws2 as unknown as WebSocket, tiny);
-    await blind.webSocketMessage(ws2 as unknown as WebSocket, new Uint8Array(WS_MAX_FRAME_PAYLOAD + 1).buffer);
-    expect(ws2.closed[0]?.code).toBe(WS_CLOSE_TOO_BIG);
-  });
-});
-
 describe("SendDO zero-knowledge burn-after-read", () => {
   const SEND_ID = "0123456789abcdef0123456789abcdef";
   const postCreate = (doInst: SendDO, body: Record<string, unknown>) =>
@@ -705,7 +371,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
         },
       }),
     });
-    const env = { RELAY_DO: makeNs(), BLIND_DO: makeNs(), SEND_DO: makeNs() };
+    const env = { RELAY_DO: makeNs(), SEND_DO: makeNs() };
     const nowSec = Math.floor(Date.now() / 1000);
     expect((await worker.fetch(new Request("https://x/send", {
       method: "POST",
@@ -722,7 +388,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
   test("create, duplicate 409, burn-after-read max_views=1, and max_views=2", async () => {
     let nowMs = 1_750_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
-    const { state, db } = makeBlindState();
+    const { state, db } = makeSendState();
     const send = new SendDO(state, {}, () => nowMs);
     const payload = bytesToBase64(textEncoder.encode("opaque-ciphertext"));
 
@@ -759,9 +425,9 @@ describe("SendDO zero-knowledge burn-after-read", () => {
   test("expiry returns 410 and deletes; delete validates bearer token; oversized returns 413; R2 offload works", async () => {
     let nowMs = 1_750_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
-    const { state } = makeBlindState();
+    const { state } = makeSendState();
     const { r2, objects } = makeR2();
-    const send = new SendDO(state, { BLIND_R2: r2 }, () => nowMs);
+    const send = new SendDO(state, { SEND_R2: r2 }, () => nowMs);
     const payload = bytesToBase64(new Uint8Array([1, 2, 3, 4]));
 
     // Invalid TTL / max_views rejected.
@@ -774,12 +440,12 @@ describe("SendDO zero-knowledge burn-after-read", () => {
     const tooBig = bytesToBase64(new Uint8Array(1_048_576 + 16_384 + 1));
     expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: tooBig })).status).toBe(413);
 
-    // > 64 KiB without BLIND_R2 rejected with 413.
-    const sendNoR2 = new SendDO(makeBlindState().state, {}, () => nowMs);
+    // > 64 KiB without SEND_R2 rejected with 413.
+    const sendNoR2 = new SendDO(makeSendState().state, {}, () => nowMs);
     const bigB64 = bytesToBase64(new Uint8Array(70_000).fill(7));
     expect((await postCreate(sendNoR2, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(413);
 
-    // > 64 KiB WITH BLIND_R2 offloads and cleans up R2 on burn.
+    // > 64 KiB WITH SEND_R2 offloads and cleans up R2 on burn.
     expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(201);
     const storedKeys = [...objects.keys()];
     expect(storedKeys.length).toBe(1);
@@ -808,7 +474,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
   test("enforces per-DO create (60/min) and open (120/min) rate limits", async () => {
     const nowMs = 1_750_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
-    const send = new SendDO(makeBlindState().state, {}, () => nowMs);
+    const send = new SendDO(makeSendState().state, {}, () => nowMs);
     for (let i = 0; i < 60; i += 1) {
       const id = i.toString(16).padStart(32, "0");
       expect((await postCreate(send, { id, max_views: 1, expires_at: nowSec + 60, blob_b64: "AA==" })).status).toBe(201);
@@ -824,7 +490,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
   test("failed R2 get does not consume a 1-view Send and retry succeeds", async () => {
     const nowMs = 1_750_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
-    const { state } = makeBlindState();
+    const { state } = makeSendState();
     const { r2: baseR2, objects } = makeR2();
     let mode: "throw" | "null" | "ok" = "throw";
     const r2: R2BucketLike = {
@@ -836,7 +502,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
         return baseR2.get(k);
       },
     };
-    const send = new SendDO(state, { BLIND_R2: r2 }, () => nowMs);
+    const send = new SendDO(state, { SEND_R2: r2 }, () => nowMs);
     const bigB64 = bytesToBase64(new Uint8Array(70_000).fill(5));
     expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 60, blob_b64: bigB64 })).status).toBe(201);
     expect(objects.size).toBe(1);
@@ -859,7 +525,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
   test("concurrent duplicate create uses unique R2 keys and never deletes the winner's key", async () => {
     const nowMs = 1_750_000_000_000;
     const nowSec = Math.floor(nowMs / 1000);
-    const { state } = makeBlindState();
+    const { state } = makeSendState();
     const { r2: baseR2, objects, deletes } = makeR2();
     const putKeys: string[] = [];
     let releasePuts!: () => void;
@@ -874,7 +540,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
         else await bothPutting;
       },
     };
-    const send = new SendDO(state, { BLIND_R2: r2 }, () => nowMs);
+    const send = new SendDO(state, { SEND_R2: r2 }, () => nowMs);
     const big1 = bytesToBase64(new Uint8Array(70_000).fill(1));
     const big2 = bytesToBase64(new Uint8Array(70_000).fill(2));
     const [r1, r2Res] = await Promise.all([
@@ -901,7 +567,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
 
   test("GET /s/:id serves viewer with strict security headers and never consumes a 1-view Send", async () => {
     const nowSec = Math.floor(Date.now() / 1000);
-    const { state } = makeBlindState();
+    const { state } = makeSendState();
     const send = new SendDO(state, {}, () => nowSec * 1000);
     const payload = bytesToBase64(textEncoder.encode("secret-envelope"));
     expect((await postCreate(send, { id: SEND_ID, max_views: 1, expires_at: nowSec + 120, blob_b64: payload })).status).toBe(201);
@@ -920,7 +586,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
         },
       }),
     };
-    const env = { RELAY_DO: dummyNs, BLIND_DO: dummyNs, SEND_DO: sendNs };
+    const env = { RELAY_DO: dummyNs, SEND_DO: sendNs };
 
     const res = await worker.fetch(new Request(`https://relay.example/s/${SEND_ID}`), env, {});
     expect(res.status).toBe(200);
@@ -963,7 +629,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
     };
     const res = await worker.fetch(
       new Request(`https://relay.example/s/${SEND_ID}`),
-      { RELAY_DO: dummyNs, BLIND_DO: dummyNs, SEND_DO: dummyNs },
+      { RELAY_DO: dummyNs, SEND_DO: dummyNs },
       {},
     );
     const html = await res.text();
@@ -1060,7 +726,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
       idFromName: (name: string) => name,
       get: () => ({ fetch: async () => new Response("unused", { status: 500 }) }),
     };
-    const noAssets = { RELAY_DO: dummyNs, BLIND_DO: dummyNs };
+    const noAssets = { RELAY_DO: dummyNs };
     expect((await worker.fetch(new Request("https://relay.example/s/deadbolt.wasm"), noAssets, {})).status).toBe(404);
     expect((await worker.fetch(new Request("https://relay.example/s/deadbolt.wasm", { method: "POST" }), noAssets, {})).status).toBe(405);
 
@@ -1093,7 +759,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
       idFromName: (name: string) => name,
       get: () => ({ fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 201 }) }),
     };
-    const env = { RELAY_DO: ns, BLIND_DO: ns, SEND_DO: ns };
+    const env = { RELAY_DO: ns, SEND_DO: ns };
     const nowSec = Math.floor(Date.now() / 1000);
     for (let i = 0; i < 30; i += 1) {
       const id = i.toString(16).padStart(32, "a");
@@ -1136,7 +802,7 @@ describe("SendDO zero-knowledge burn-after-read", () => {
 
     let nowMs = 1_750_000_000_000;
     let scheduledAlarm: number | null = null;
-    const { state } = makeBlindState();
+    const { state } = makeSendState();
     state.storage.setAlarm = async (t: number) => { scheduledAlarm = t; };
     const send = new SendDO(state, {}, () => nowMs);
     const res = await postCreate(send, { id: SEND_ID, max_views: 5, expires_at: Math.floor(nowMs / 1000) + 10, blob_b64: "AA==" });

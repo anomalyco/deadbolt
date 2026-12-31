@@ -1,11 +1,10 @@
 /// Zero-knowledge burn-after-read Send Durable Object.
 /// Stores opaque sealed blobs (server never sees the URL fragment key),
-/// offloading payloads > 64 KiB to optional `BLIND_R2` matching `BlindStore`.
+/// offloading payloads > 64 KiB to the optional `SEND_R2` bucket.
 
-import { INLINE_LIMIT } from "./blind_store";
 import {
   base64ToBytes, bytesEqual, bytesToBase64, randomHex, runInTx, textDecoder, textEncoder,
-  toArrayBuffer, toBytes, utf8Exceeds, type BlindEnv, type StorageLike, type TokenBucket,
+  toArrayBuffer, toBytes, utf8Exceeds, type R2BucketLike, type StorageLike, type TokenBucket,
 } from "./shared";
 
 export const SEND_ID_RE = /^[0-9a-f]{32}$/;
@@ -21,6 +20,9 @@ const CREATE_BURST = 60;
 const OPEN_BURST = 120;
 
 export interface SendStateLike { storage: StorageLike; }
+export interface SendEnv { SEND_R2?: R2BucketLike; }
+
+const INLINE_LIMIT = 64 * 1024;
 
 interface SendRow {
   max_views: number;
@@ -78,12 +80,12 @@ export async function readBoundedBody(request: Request): Promise<{ ok: true; raw
 
 export class SendDO {
   private readonly storage: StorageLike;
-  private readonly env: BlindEnv;
+  private readonly env: SendEnv;
   private readonly now: () => number;
   private createBucket: TokenBucket | null = null;
   private openBucket: TokenBucket | null = null;
 
-  constructor(state: SendStateLike, env: BlindEnv = {}, now: () => number = () => Date.now()) {
+  constructor(state: SendStateLike, env: SendEnv = {}, now: () => number = () => Date.now()) {
     this.storage = state.storage;
     this.env = env;
     this.now = now;
@@ -107,8 +109,8 @@ export class SendDO {
   }
 
   private async deleteR2(key: string | null): Promise<void> {
-    if (!key || !this.env.BLIND_R2) return;
-    try { await this.env.BLIND_R2.delete(key); } catch { /* Best-effort cleanup after SQLite commit. */ }
+    if (!key || !this.env.SEND_R2) return;
+    try { await this.env.SEND_R2.delete(key); } catch { /* Best-effort cleanup after SQLite commit. */ }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -148,8 +150,8 @@ export class SendDO {
     const bytes = base64ToBytes(blob_b64);
     if (!bytes) return jsonResp(400, { error: "invalid blob_b64" });
     if (bytes.length > MAX_SEND_BYTES) return jsonResp(413, { error: "blob too large" });
-    if (bytes.length > INLINE_LIMIT && !this.env.BLIND_R2) {
-      return jsonResp(413, { error: "blob >64 KiB requires BLIND_R2 binding" });
+    if (bytes.length > INLINE_LIMIT && !this.env.SEND_R2) {
+      return jsonResp(413, { error: "blob >64 KiB requires SEND_R2 binding" });
     }
     const staleR2 = runInTx(this.storage, () => {
       const existing = this.storage.sql
@@ -167,7 +169,7 @@ export class SendDO {
     const deleteToken = randomHex(32);
     const tokenHash = await sha256(deleteToken);
     const r2Key = bytes.length > INLINE_LIMIT ? `send/${id}/${randomHex(16)}` : null;
-    if (r2Key) await this.env.BLIND_R2!.put(r2Key, toArrayBuffer(bytes));
+    if (r2Key) await this.env.SEND_R2!.put(r2Key, toArrayBuffer(bytes));
     let dup = false;
     try {
       dup = runInTx(this.storage, () => {
@@ -235,7 +237,7 @@ export class SendDO {
     }
     let bytes: Uint8Array;
     try {
-      const obj = await this.env.BLIND_R2?.get(outcome.r2Key);
+      const obj = await this.env.SEND_R2?.get(outcome.r2Key);
       if (!obj) return jsonResp(404, { error: "not found" });
       bytes = new Uint8Array(await obj.arrayBuffer());
     } catch {

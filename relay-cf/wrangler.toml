@@ -7,10 +7,6 @@ name = "RELAY_DO"
 class_name = "RelayRoomDO"
 
 [[durable_objects.bindings]]
-name = "BLIND_DO"
-class_name = "BlindRouteDO"
-
-[[durable_objects.bindings]]
 name = "SEND_DO"
 class_name = "SendDO"
 
@@ -22,9 +18,13 @@ new_sqlite_classes = ["RelayRoomDO", "BlindRouteDO"]
 tag = "v2"
 new_sqlite_classes = ["SendDO"]
 
-# Optional: without this bucket, BlindRouteDO rejects objects larger than 64 KiB.
+[[migrations]]
+tag = "v3"
+deleted_classes = ["BlindRouteDO"]
+
+# Optional: without this bucket, SendDO rejects Sends larger than 64 KiB.
 [[r2_buckets]]
-binding = "BLIND_R2"
+binding = "SEND_R2"
 bucket_name = "deadbolt-blind-objects"
 
 # Serves deadbolt.wasm for the browser /s/:id Send viewer (populated by `blood run tools.main -- deploy-relay`).
