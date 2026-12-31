@@ -5,6 +5,14 @@ namespace deadbolt_enclave
 @derive(Copy)
 @repr(transparent) pub struct EnRef { priv raw: u64 }
 
+/// An Objective-C `Class` and `SEL`. Local handles rather than `objc.ObjcClass` / `objc.ObjcSel`:
+/// depending on `objc` at v0.0.28 fails a workspace `blood check` (its ClassBuilder helpers need
+/// `std.Unsafe`, which an external dependency cannot hold).
+@derive(Copy)
+@repr(transparent) pub struct EnClassRef { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct EnSel { priv raw: u64 }
+
 @derive(Copy)
 @repr(C) pub struct EnRange { loc: i64, len: i64 }
 
@@ -21,6 +29,7 @@ pub extern service EnCf {
     fn error_code(e: EnRef) -> i64 = "CFErrorGetCode";
     fn run_loop() = "CFRunLoopRun";
     fn getppid() -> i32 = "getppid";
+    fn sel_register(name: std.ffi.CStr) -> EnSel = "sel_registerName";
     @c_symbol("kCFTypeDictionaryKeyCallBacks") fn key_callbacks() -> std.ffi.Ptr<u8>;
     @c_symbol("kCFTypeDictionaryValueCallBacks") fn value_callbacks() -> std.ffi.Ptr<u8>;
     @c_symbol("kCFBooleanTrue") fn true_slot() -> std.ffi.Ptr<u64>;
@@ -38,8 +47,8 @@ pub extern service EnSec {
 }
 
 pub extern service EnLa {
-    @objc_class("LAContext") fn cls() -> objc.ObjcClass;
-    @objc("new") fn new(cls: objc.ObjcClass) -> Option<EnRef>;
+    @objc_class("LAContext") fn cls() -> EnClassRef;
+    @objc("new") fn new(cls: EnClassRef) -> Option<EnRef>;
     @objc("canEvaluatePolicy:error:") fn can_evaluate(ctx: EnRef, policy: i64, @ptr err: Option<[u64]>) -> bool;
     @objc("biometryType") fn biometry_type(ctx: EnRef) -> i64;
     @objc("setLocalizedFallbackTitle:") fn set_fallback_title(ctx: EnRef, title: EnRef);

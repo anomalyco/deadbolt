@@ -1,5 +1,5 @@
 /// macOS Touch ID / Secure Enclave helper (`deadbolt-enclave`, bundled in `Deadbolt.app/Contents/Helpers`).
-/// Speaks one JSON line on stdin / stdout; Security, LocalAuthentication and AppKit through `objc`.
+/// Speaks one JSON line on stdin / stdout; Security, LocalAuthentication and AppKit through `@objc` externs.
 Package {
     name: "deadbolt_enclave"
     entry: "deadbolt_enclave.main"
@@ -30,6 +30,8 @@ Package {
             "SecKeyCreateEncryptedData",
             "SecKeyCreateDecryptedData",
             "getppid",
+            "sel_registerName",
+            "objc_msgSend",
             "objc_allocateClassPair",
             "class_addMethod",
             "objc_registerClassPair",
@@ -65,7 +67,4 @@ Package {
         ]
         macos: Link { frameworks: ["CoreFoundation", "Security", "LocalAuthentication", "AppKit"] }
     } }
-    deps: [
-        Dep { name: "objc", source: .Blood, allow_ffi: true }
-    ]
 }

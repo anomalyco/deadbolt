@@ -304,7 +304,7 @@ priv fn en_op_selftest() -> EnReply needs { EnCf, EnSec, EnLa, std.Unsafe } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemStdio, std.os.Libc, std.Unsafe, EnCf, EnSec, EnLa, objc.Runtime, objc.TryRuntime } {
+    provide { std.sys.SystemStdio, std.os.Libc, std.Unsafe, EnCf, EnSec, EnLa } {
         let Option.Some(line) = en_read_line() else { return en_emit(en_fail("input exceeds 8192 bytes or read failed")) }
         if line.len() == 0u64 { return en_emit(en_fail("empty request")) }
         let parsed = try { std.json.decode_value_bytes(line.view_of(), 4u64)? }
