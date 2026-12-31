@@ -25,7 +25,10 @@ const profile = mkdtempSync(join(tmpdir(), "deadbolt-e2e-"));
 const proc = Bun.spawn([CHROME, "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + profile,
   "--no-first-run", "--no-default-browser-check", "--disable-gpu",
   "--disable-features=DisableLoadExtensionCommandLineSwitch",
-  "--disable-extensions-except=" + dist, "--load-extension=" + dist, "about:blank"], { stdout: "ignore", stderr: "ignore" });
+  ...(process.env.CI ? ["--no-sandbox"] : []),
+  "--disable-extensions-except=" + dist, "--load-extension=" + dist, "about:blank"], { stdout: "ignore", stderr: "pipe" });
+let chromeErr = "";
+(async () => { for await (const c of proc.stderr) chromeErr = (chromeErr + new TextDecoder().decode(c)).slice(-4000); })();
 
 let ws, nextId = 1;
 const pending = new Map();
@@ -39,7 +42,8 @@ function onEvent(pred) { return new Promise((res) => waiters.push({ pred, res })
 
 async function connect() {
   const portFile = join(profile, "DevToolsActivePort");
-  for (let i = 0; i < 100 && !existsSync(portFile); i++) await sleep(100);
+  for (let i = 0; i < 600 && !existsSync(portFile) && proc.exitCode === null; i++) await sleep(100);
+  if (!existsSync(portFile)) throw new Error("chromium did not start (exit " + proc.exitCode + "):\n" + chromeErr);
   const [port, path] = readFileSync(portFile, "utf8").trim().split("\n");
   ws = new WebSocket("ws://127.0.0.1:" + port + path);
   ws.onmessage = (ev) => {
