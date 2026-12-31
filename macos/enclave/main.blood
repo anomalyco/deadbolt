@@ -1,0 +1,323 @@
+/// `deadbolt-enclave`: one JSON request line on stdin, one JSON response line on stdout.
+///
+/// Ops: `available`, `wrap` / `unwrap` (ECIES to a Secure Enclave P-256 key gated by
+/// `biometryCurrentSet`), `delete`, `selftest` (SE round trip without biometry) and
+/// `watch-lock` (streams `sleep` / `screen_lock` events until stdin closes or the parent exits).
+///
+/// The SE key is never stored in the keychain (which needs an Apple-provisioned
+/// `keychain-access-groups` entitlement): the blob carries the key's SE token object
+/// (`toid`), usable only by this Mac's Secure Enclave, followed by the ECIES ciphertext.
+namespace deadbolt_enclave
+
+priv const EN_MAX_INPUT: u64 = 8192u64
+priv const EN_MAX_LABEL: u64 = 255u64
+
+/// A response line; `fields` is pre-encoded `,"k":v` text.
+priv struct EnReply { ok: bool, fields: std.bytes.Bytes }
+
+priv fn en_reply_ok() -> EnReply { EnReply { ok: true, fields: std.bytes.Bytes.with_capacity(64u64) } }
+
+pub fn en_fail(msg: str) -> EnReply {
+    let r = EnReply { ok: false, fields: std.bytes.Bytes.with_capacity(64u64) }
+    en_put_str(mut r, "error", msg)
+    r
+}
+
+priv fn en_put_str(mut r: EnReply, key: str, value: str) {
+    r.fields.push_str(",")
+    r.fields.push_str(std.json.encode<str>(key))
+    r.fields.push_str(":")
+    r.fields.push_str(std.json.encode<str>(value))
+}
+
+priv fn en_put_bool(mut r: EnReply, key: str, value: bool) {
+    r.fields.push_str(",")
+    r.fields.push_str(std.json.encode<str>(key))
+    r.fields.push_str(if value { ":true" } else { ":false" })
+}
+
+pub fn en_emit(move r: EnReply) -> u8 needs { std.sys.Stdio } {
+    let line = std.bytes.Bytes.with_capacity(r.fields.len() + 16u64)
+    line.push_str(if r.ok { "{\"ok\":true" } else { "{\"ok\":false" })
+    line.push_bytes(r.fields.view_of())
+    line.push_str("}\n")
+    r.fields.zeroize()
+    let _ = try { std.sys.Stdio.write_out_no_sigpipe(line.view_of())? }
+    line.zeroize()
+    if r.ok { 0u8 } else { 1u8 }
+}
+
+/// Reads one request line (without the trailing `\n` / `\r\n`); `None` when it exceeds the limit.
+priv fn en_read_line() -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let buf = std.bytes.Bytes.with_capacity(256u64)
+    let one: [u8; 1] = [0u8; 1]
+    loop {
+        let n: u64 = match try { std.sys.read_raw(0i32, mut one)? } {
+            .Ok(n) => n
+            .Err(e) => {
+                if e.code == std.os.EINTR { continue }
+                buf.zeroize()
+                return .None
+            }
+        }
+        if n == 0u64 || one[0] == 10u8 { break }
+        if buf.len() >= EN_MAX_INPUT {
+            buf.zeroize()
+            return .None
+        }
+        buf.push_byte(one[0])
+    }
+    if buf.len() > 0u64 && buf.byte(buf.len() - 1u64) == 13u8 { buf.truncate_zeroize(buf.len() - 1u64) }
+    .Some(buf)
+}
+
+priv fn en_field(v: std.json.Value, key: str) -> str {
+    match try { v.get(key)? } {
+        .Ok(.Str { value }) => value
+        _ => ""
+    }
+}
+
+priv fn en_valid_label(label: str) -> bool { label.len() > 0u64 && label.len() <= EN_MAX_LABEL }
+
+/// Creates an ephemeral (non-keychain) Secure Enclave P-256 key.
+priv fn en_create_key(biometry: bool) -> Result<EnRef, i64> needs { EnCf, EnSec, std.Unsafe } {
+    let err: [u64; 1] = [0u64; 1]
+    let protection = en_str(if biometry { "aku" } else { "cku" })
+    let flags: u64 = if biometry { EN_ACCESS_BIOMETRY_CURRENT_SET | EN_ACCESS_PRIVATE_KEY_USAGE } else { EN_ACCESS_PRIVATE_KEY_USAGE }
+    let access_opt = EnSec.access_create(.None, protection, flags, mut err)
+    EnCf.release(protection)
+    let .Some(access) = access_opt else { return .Err(en_take_error(err)) }
+    let priv_attrs = en_new_dict()
+    en_set(priv_attrs, "perm", en_bool(false))
+    en_set(priv_attrs, "accc", access)
+    let attrs = en_new_dict()
+    en_set_str(attrs, "type", "73")
+    en_set_int(attrs, "bsiz", 256)
+    en_set_str(attrs, "tkid", "com.apple.setoken")
+    en_set(attrs, "private", priv_attrs)
+    let key = EnSec.key_random(attrs, mut err)
+    EnCf.release(attrs)
+    match key {
+        .Some(k) => .Ok(k)
+        .None => .Err(en_take_error(err))
+    }
+}
+
+/// The key's SE token object bytes (`toid`).
+priv fn en_token_object(key: EnRef) -> Option<std.bytes.Bytes> needs { EnCf, EnSec } {
+    let .Some(attrs) = EnSec.key_attributes(key) else { return .None }
+    let out: Option<std.bytes.Bytes> = match en_get(attrs, "toid") {
+        .Some(d) => .Some(en_data_bytes(d))
+        .None => .None
+    }
+    EnCf.release(attrs)
+    out
+}
+
+/// Re-binds an SE key from its token object; `reason` is shown in the Touch ID prompt.
+priv fn en_load_key(toid: [u8], reason: str) -> Result<EnRef, i64> needs { EnCf, EnSec, EnLa } {
+    let err: [u64; 1] = [0u64; 1]
+    let attrs = en_new_dict()
+    en_set_str(attrs, "tkid", "com.apple.setoken")
+    let .Some(tok) = en_data(toid) else {
+        EnCf.release(attrs)
+        return .Err(-1)
+    }
+    en_set(attrs, "toid", tok)
+    if EnLa.new(EnLa.cls()) is .Some(ctx) {
+        let empty = en_str("")
+        EnLa.set_fallback_title(ctx, empty)
+        EnCf.release(empty)
+        let why = en_str(reason)
+        EnLa.set_reason(ctx, why)
+        EnCf.release(why)
+        en_set(attrs, "u_AuthCtx", ctx)
+    }
+    let empty_data = en_data([]) ?? EnRef { raw: 0u64 }
+    let key = EnSec.key_with_data(empty_data, attrs, mut err)
+    EnCf.release(empty_data)
+    EnCf.release(attrs)
+    match key {
+        .Some(k) => .Ok(k)
+        .None => .Err(en_take_error(err))
+    }
+}
+
+priv fn en_status_msg(context: str, code: i64) -> str {
+    if code == EN_ERR_MISSING_ENTITLEMENT { return "Secure Enclave access denied by code signing ($code)" }
+    if code == -128 || code == -2 { return "authentication canceled ($code)" }
+    if code == -1 && context.len() == 0u64 { return "Secure Enclave unavailable" }
+    "$context ($code)"
+}
+
+/// Seals `plain` to a new SE key and returns `u16be(len(toid)) || toid || ecies`.
+priv fn en_seal(plain: [u8], biometry: bool) -> Result<std.bytes.Bytes, str> needs { EnCf, EnSec, std.Unsafe } {
+    let key = match en_create_key(biometry) {
+        .Ok(k) => k
+        .Err(code) => return .Err(en_status_msg("Secure Enclave key creation failed", code))
+    }
+    let toid_opt = en_token_object(key)
+    let pub_opt = EnSec.key_public(key)
+    EnCf.release(key)
+    let .Some(toid) = toid_opt else {
+        if pub_opt is .Some(p) { EnCf.release(p) }
+        return .Err("Secure Enclave token unavailable")
+    }
+    let .Some(pubkey) = pub_opt else { return .Err("public key failed") }
+    if toid.len() == 0u64 || toid.len() > 65535u64 {
+        EnCf.release(pubkey)
+        return .Err("Secure Enclave token unavailable")
+    }
+    let err: [u64; 1] = [0u64; 1]
+    let alg = en_str(EN_ECIES)
+    let plain_data = en_data(plain) ?? EnRef { raw: 0u64 }
+    let sealed_opt = EnSec.key_encrypt(pubkey, alg, plain_data, mut err)
+    EnCf.release(plain_data)
+    EnCf.release(alg)
+    EnCf.release(pubkey)
+    let .Some(sealed) = sealed_opt else { return .Err(en_status_msg("wrap failed", en_take_error(err))) }
+    let ct = en_data_bytes(sealed)
+    EnCf.release(sealed)
+    let out = std.bytes.Bytes.with_capacity(2u64 + toid.len() + ct.len())
+    out.push_byte((toid.len() >> 8u64).to_u8())
+    out.push_byte((toid.len() & 255u64).to_u8())
+    out.push_bytes(toid.view_of())
+    out.push_bytes(ct.view_of())
+    .Ok(out)
+}
+
+/// Opens a blob from `en_seal` (prompting for Touch ID when the key requires it).
+priv fn en_open(blob: [u8], reason: str) -> Result<std.bytes.Bytes, str> needs { EnCf, EnSec, EnLa } {
+    if blob.len() < 3u64 { return .Err("invalid blob") }
+    let toid_len: u64 = (blob[0].to_u64() << 8u64) | blob[1].to_u64()
+    if toid_len == 0u64 || 2u64 + toid_len >= blob.len() { return .Err("invalid blob") }
+    let key = match en_load_key(blob[2u64..2u64 + toid_len], reason) {
+        .Ok(k) => k
+        .Err(code) => return .Err(en_status_msg("key lookup failed", code))
+    }
+    let err: [u64; 1] = [0u64; 1]
+    let alg = en_str(EN_ECIES)
+    let sealed = en_data(blob[2u64 + toid_len..blob.len()]) ?? EnRef { raw: 0u64 }
+    let plain_opt = EnSec.key_decrypt(key, alg, sealed, mut err)
+    EnCf.release(sealed)
+    EnCf.release(alg)
+    EnCf.release(key)
+    let .Some(plain) = plain_opt else { return .Err(en_status_msg("unwrap failed", en_take_error(err))) }
+    let out = en_data_bytes(plain)
+    EnCf.release(plain)
+    .Ok(out)
+}
+
+priv fn en_b64(bytes: [u8]) -> str {
+    let out: str = ""
+    std.enc.push_base64(mut out, bytes, bytes.len(), std.enc.Base64.Standard)
+    out
+}
+
+priv fn en_unb64(s: str) -> Option<Vec<u8>> {
+    match try { std.enc.base64_decode_vec(s, std.enc.Base64.Standard)? } {
+        .Ok(v) => if v.len() == 0u64 { .None } else { .Some(v) }
+        .Err(_) => .None
+    }
+}
+
+/// Whether this Mac can make Secure Enclave keys (probe key, discarded).
+priv fn en_has_secure_enclave() -> bool needs { EnCf, EnSec, std.Unsafe } {
+    match en_create_key(false) {
+        .Ok(k) => {
+            EnCf.release(k)
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn en_op_available() -> EnReply needs { EnCf, EnSec, EnLa, std.Unsafe } {
+    let biometry = false
+    let kind = "none"
+    if EnLa.new(EnLa.cls()) is .Some(ctx) {
+        biometry = EnLa.can_evaluate(ctx, EN_POLICY_BIOMETRICS, .None)
+        let t = EnLa.biometry_type(ctx)
+        kind = if t == 1 { "touch_id" } else if t == 2 { "face_id" } else if t == 4 { "optic_id" } else { "none" }
+        EnCf.release(ctx)
+    }
+    let r = en_reply_ok()
+    en_put_bool(mut r, "biometry", biometry)
+    en_put_bool(mut r, "secure_enclave", en_has_secure_enclave())
+    en_put_str(mut r, "kind", kind)
+    r
+}
+
+priv fn en_op_wrap(req: std.json.Value) -> EnReply needs { EnCf, EnSec, std.Unsafe } {
+    if !en_valid_label(en_field(req, "label")) { return en_fail("invalid label") }
+    let Option.Some(key) = en_unb64(en_field(req, "key_b64")) else { return en_fail("invalid key_b64") }
+    let sealed = en_seal(key.view_of(), true)
+    key.zeroize()
+    match sealed {
+        .Ok(blob) => {
+            let r = en_reply_ok()
+            en_put_str(mut r, "blob_b64", en_b64(blob.view_of()))
+            r
+        }
+        .Err(msg) => en_fail(msg)
+    }
+}
+
+priv fn en_op_unwrap(req: std.json.Value) -> EnReply needs { EnCf, EnSec, EnLa } {
+    if !en_valid_label(en_field(req, "label")) { return en_fail("invalid label") }
+    let Option.Some(blob) = en_unb64(en_field(req, "blob_b64")) else { return en_fail("blob_b64 must be non-empty base64") }
+    let reason_in = en_field(req, "reason")
+    let reason = if reason_in.len() > 0u64 { reason_in } else { "Unlock Deadbolt" }
+    match en_open(blob.view_of(), reason) {
+        .Ok(plain) => {
+            let r = en_reply_ok()
+            let b64 = std.bytes.Bytes.with_capacity(plain.len() * 2u64)
+            b64.push_str(en_b64(plain.view_of()))
+            plain.zeroize()
+            r.fields.push_str(",\"key_b64\":\"")
+            r.fields.push_bytes(b64.view_of())
+            r.fields.push_str("\"")
+            b64.zeroize()
+            r
+        }
+        .Err(msg) => en_fail(msg)
+    }
+}
+
+/// Round-trips a fixed secret through a non-biometric SE key (works over SSH and on a locked screen).
+priv fn en_op_selftest() -> EnReply needs { EnCf, EnSec, EnLa, std.Unsafe } {
+    let secret = b"deadbolt-enclave-selftest"
+    let blob = match en_seal(secret, false) {
+        .Ok(b) => b
+        .Err(msg) => return en_fail(msg)
+    }
+    match en_open(blob.view_of(), "Deadbolt self-test") {
+        .Ok(plain) => {
+            if plain.view_of() != secret { return en_fail("round trip mismatch") }
+            let r = en_reply_ok()
+            en_put_str(mut r, "blob_b64", en_b64(blob.view_of()))
+            r
+        }
+        .Err(msg) => en_fail(msg)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.os.Libc, std.Unsafe, EnCf, EnSec, EnLa, objc.Runtime, objc.TryRuntime } {
+        let Option.Some(line) = en_read_line() else { return en_emit(en_fail("input exceeds 8192 bytes or read failed")) }
+        if line.len() == 0u64 { return en_emit(en_fail("empty request")) }
+        let parsed = try { std.json.decode_value_bytes(line.view_of(), 4u64)? }
+        line.zeroize()
+        let Result.Ok(req) = parsed else { return en_emit(en_fail("invalid JSON request")) }
+        let op = en_field(req, "op")
+        if op == "watch-lock" { return en_watch_lock() }
+        let reply = if op == "available" { en_op_available() }
+            else if op == "wrap" { en_op_wrap(req) }
+            else if op == "unwrap" { en_op_unwrap(req) }
+            else if op == "delete" { if en_valid_label(en_field(req, "label")) { en_reply_ok() } else { en_fail("invalid label") } }
+            else if op == "selftest" { en_op_selftest() }
+            else { en_fail("unknown op") }
+        en_emit(reply)
+    }
+}

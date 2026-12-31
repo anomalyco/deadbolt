@@ -1,0 +1,132 @@
+/// `watch-lock`: an NSObject subclass built at runtime observes AppKit sleep and the
+/// distributed screen-lock notification, and exits when stdin closes or the parent dies.
+namespace deadbolt_enclave
+
+pub extern service EnObs {
+    @objc_class("NSObject") fn nsobject() -> objc.ObjcClass;
+    @objc_class("NSWorkspace") fn workspace_cls() -> objc.ObjcClass;
+    @objc_class("NSDistributedNotificationCenter") fn distributed_cls() -> objc.ObjcClass;
+    @objc_class("NSNotificationCenter") fn center_cls() -> objc.ObjcClass;
+    @objc_class("NSFileHandle") fn file_handle_cls() -> objc.ObjcClass;
+    @objc_class("NSTimer") fn timer_cls() -> objc.ObjcClass;
+    @objc("new") fn new(cls: objc.ObjcClass) -> Option<EnRef>;
+    @objc("sharedWorkspace") fn shared_workspace(cls: objc.ObjcClass) -> EnRef;
+    @objc("notificationCenter") fn notification_center(ws: EnRef) -> EnRef;
+    @objc("defaultCenter") fn default_center(cls: objc.ObjcClass) -> EnRef;
+    @objc("addObserver:selector:name:object:") fn add_observer(center: EnRef, observer: EnRef, sel: objc.ObjcSel, name: EnRef, object: Option<EnRef>);
+    @objc("fileHandleWithStandardInput") fn stdin_handle(cls: objc.ObjcClass) -> EnRef;
+    @objc("readInBackgroundAndNotify") fn read_in_background(handle: EnRef);
+    @objc("object") fn note_object(note: EnRef) -> Option<EnRef>;
+    @objc("userInfo") fn note_info(note: EnRef) -> Option<EnRef>;
+    @objc("objectForKey:") fn object_for_key(dict: EnRef, key: EnRef) -> Option<EnRef>;
+    @objc("length") fn length(data: EnRef) -> u64;
+    @objc("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:")
+    fn schedule_timer(cls: objc.ObjcClass, seconds: f64, target: EnRef, sel: objc.ObjcSel, info: Option<EnRef>, repeats: bool) -> EnRef;
+    @c_symbol("deadbolt_enclave_on_sleep") fn on_sleep_cb() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, std.ffi.Ptr<u8>) -> ()>;
+    @c_symbol("deadbolt_enclave_on_lock") fn on_lock_cb() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, std.ffi.Ptr<u8>) -> ()>;
+    @c_symbol("deadbolt_enclave_on_stdin") fn on_stdin_cb() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, std.ffi.Ptr<u8>) -> ()>;
+    @c_symbol("deadbolt_enclave_on_tick") fn on_tick_cb() -> std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, std.ffi.Ptr<u8>) -> ()>;
+}
+
+/// Raw class registration: `objc.add_method` needs `std.Unsafe`, which an external dependency
+/// cannot hold in v0.0.28, so the class pair is built through the runtime directly.
+pub extern service EnClass {
+    fn allocate(superclass: objc.ObjcClass, name: std.ffi.CStr, extra: u64) -> Option<objc.ObjcClass> = "objc_allocateClassPair";
+    fn add_method(cls: objc.ObjcClass, sel: objc.ObjcSel, imp: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn register(cls: objc.ObjcClass) = "objc_registerClassPair";
+}
+
+/// Writes `line` to stdout, exiting quietly once the reader is gone.
+priv fn en_write_line(line: str) needs { std.sys.Stdio, std.os.Libc } {
+    let ok = match try { std.sys.Stdio.write_out_no_sigpipe(line)? } {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+    if !ok { std.os.exit(0u8) }
+}
+
+@c_fn("deadbolt_enclave_on_sleep")
+pub fn en_on_sleep(this: std.ffi.Ptr<u8>, cmd: objc.ObjcSel, note: std.ffi.Ptr<u8>) {
+    provide { std.sys.SystemStdio, std.os.Libc } { en_write_line("{\"event\":\"sleep\"}\n") }
+}
+
+@c_fn("deadbolt_enclave_on_lock")
+pub fn en_on_lock(this: std.ffi.Ptr<u8>, cmd: objc.ObjcSel, note: std.ffi.Ptr<u8>) {
+    provide { std.sys.SystemStdio, std.os.Libc } { en_write_line("{\"event\":\"screen_lock\"}\n") }
+}
+
+/// Stdin read completion: an empty read is EOF (the parent closed our stdin), anything else re-arms.
+@c_fn("deadbolt_enclave_on_stdin")
+pub fn en_on_stdin(this: std.ffi.Ptr<u8>, cmd: objc.ObjcSel, note: std.ffi.Ptr<u8>) {
+    provide { std.os.Libc, EnCf, EnObs } {
+        let n = EnRef { raw: note.raw() }
+        let more: bool = match EnObs.note_info(n) {
+            .Some(info) => {
+                let key = en_str("NSFileHandleNotificationDataItem")
+                let got = EnObs.object_for_key(info, key)
+                EnCf.release(key)
+                match got {
+                    .Some(data) => EnObs.length(data) > 0u64
+                    .None => false
+                }
+            }
+            .None => false
+        }
+        if !more { std.os.exit(0u8) }
+        if EnObs.note_object(n) is .Some(handle) { EnObs.read_in_background(handle) }
+    }
+}
+
+@c_fn("deadbolt_enclave_on_tick")
+pub fn en_on_tick(this: std.ffi.Ptr<u8>, cmd: objc.ObjcSel, timer: std.ffi.Ptr<u8>) {
+    provide { std.os.Libc, EnCf } {
+        if EnCf.getppid() == 1i32 { std.os.exit(0u8) }
+    }
+}
+
+priv fn en_sel(name: str) -> objc.ObjcSel needs { objc.Runtime } {
+    provide { std.mem.Arena } {
+        objc.Runtime.sel_register(std.ffi.CStr.from_str(name) ?? std.ffi.cstr_static("init"))
+    }
+}
+
+priv fn en_add(cls: objc.ObjcClass, name: str, cb: std.ffi.CFn<fn(std.ffi.Ptr<u8>, objc.ObjcSel, std.ffi.Ptr<u8>) -> ()>) -> bool
+    needs { objc.Runtime, EnClass } {
+    if cb.is_null() { return false }
+    EnClass.add_method(cls, en_sel(name), cb.raw(), c"v@:@") != 0u8
+}
+
+priv fn en_observer_class() -> Option<objc.ObjcClass> needs { objc.Runtime, EnClass, EnObs } {
+    let Option.Some(cls) = EnClass.allocate(EnObs.nsobject(), c"DeadboltEnclaveObserver", 0u64) else { return .None }
+    let ok = en_add(cls, "enclaveSleep:", EnObs.on_sleep_cb())
+        && en_add(cls, "enclaveLock:", EnObs.on_lock_cb())
+        && en_add(cls, "enclaveStdin:", EnObs.on_stdin_cb())
+        && en_add(cls, "enclaveTick:", EnObs.on_tick_cb())
+    if !ok { return .None }
+    EnClass.register(cls)
+    .Some(cls)
+}
+
+priv fn en_observe(center: EnRef, observer: EnRef, sel: str, name: str, object: Option<EnRef>) needs { EnCf, EnObs, objc.Runtime } {
+    let n = en_str(name)
+    EnObs.add_observer(center, observer, en_sel(sel), n, object)
+    EnCf.release(n)
+}
+
+pub fn en_watch_lock() -> u8 needs { std.sys.Stdio, std.os.Libc, std.Unsafe, EnCf, objc.Runtime } {
+    provide { EnClass, EnObs } {
+        let Option.Some(cls) = en_observer_class() else { return en_emit(en_fail("observer class failed")) }
+        let Option.Some(observer) = EnObs.new(cls) else { return en_emit(en_fail("observer failed")) }
+        let ws_center = EnObs.notification_center(EnObs.shared_workspace(EnObs.workspace_cls()))
+        en_observe(ws_center, observer, "enclaveSleep:", "NSWorkspaceWillSleepNotification", .None)
+        en_observe(EnObs.default_center(EnObs.distributed_cls()), observer, "enclaveLock:", "com.apple.screenIsLocked", .None)
+        let input = EnObs.stdin_handle(EnObs.file_handle_cls())
+        en_observe(EnObs.default_center(EnObs.center_cls()), observer, "enclaveStdin:", "NSFileHandleReadCompletionNotification", .Some(input))
+        EnObs.read_in_background(input)
+        let _ = EnObs.schedule_timer(EnObs.timer_cls(), 2.0, observer, en_sel("enclaveTick:"), .None, true)
+        en_write_line("{\"ok\":true,\"watching\":true}\n")
+        if EnCf.getppid() == 1i32 { return 0u8 }
+        EnCf.run_loop()
+        0u8
+    }
+}

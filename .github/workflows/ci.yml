@@ -109,7 +109,7 @@ jobs:
           ./.build/deadbolt selftest
           blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 
-      - name: Build Swift Touch ID helper
+      - name: Build Touch ID helper
         run: blood --no-color run tools.main -- build-enclave
 
       - name: Typecheck AutoFill extension

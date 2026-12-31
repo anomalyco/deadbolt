@@ -13,5 +13,6 @@ Workspace {
         "pkg/db_ffi",
         "apps/deadbolt-ui",
         "tools",
+        "macos/enclave",
     ]
 }

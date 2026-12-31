@@ -1,0 +1,120 @@
+/// CoreFoundation, Security and LocalAuthentication bindings (prefix `en_` / `En`).
+namespace deadbolt_enclave
+
+/// A CoreFoundation or Objective-C object pointer; ownership is tracked by the caller.
+@derive(Copy)
+@repr(transparent) pub struct EnRef { priv raw: u64 }
+
+@derive(Copy)
+@repr(C) pub struct EnRange { loc: i64, len: i64 }
+
+pub extern service EnCf {
+    fn data_create(alloc: Option<EnRef>, bytes: [u8]) -> Option<EnRef> = "CFDataCreate";
+    fn data_len(d: EnRef) -> i64 = "CFDataGetLength";
+    fn data_copy(d: EnRef, move r: EnRange, @ptr mut out: [u8]) = "CFDataGetBytes";
+    fn str_create(alloc: Option<EnRef>, bytes: [u8], encoding: u32, external: u8) -> Option<EnRef> = "CFStringCreateWithBytes";
+    fn num_create(alloc: Option<EnRef>, kind: i64, @ptr value: [i64]) -> Option<EnRef> = "CFNumberCreate";
+    fn dict_create(alloc: Option<EnRef>, cap: i64, keys: std.ffi.Ptr<u8>, values: std.ffi.Ptr<u8>) -> Option<EnRef> = "CFDictionaryCreateMutable";
+    fn dict_set(d: EnRef, key: EnRef, value: EnRef) = "CFDictionarySetValue";
+    fn dict_get(d: EnRef, key: EnRef) -> Option<EnRef> = "CFDictionaryGetValue";
+    fn release(r: EnRef) = "CFRelease";
+    fn error_code(e: EnRef) -> i64 = "CFErrorGetCode";
+    fn run_loop() = "CFRunLoopRun";
+    fn getppid() -> i32 = "getppid";
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn key_callbacks() -> std.ffi.Ptr<u8>;
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn value_callbacks() -> std.ffi.Ptr<u8>;
+    @c_symbol("kCFBooleanTrue") fn true_slot() -> std.ffi.Ptr<u64>;
+    @c_symbol("kCFBooleanFalse") fn false_slot() -> std.ffi.Ptr<u64>;
+}
+
+pub extern service EnSec {
+    fn access_create(alloc: Option<EnRef>, protection: EnRef, flags: u64, @ptr mut err: [u64]) -> Option<EnRef> = "SecAccessControlCreateWithFlags";
+    fn key_random(attrs: EnRef, @ptr mut err: [u64]) -> Option<EnRef> = "SecKeyCreateRandomKey";
+    fn key_with_data(data: EnRef, attrs: EnRef, @ptr mut err: [u64]) -> Option<EnRef> = "SecKeyCreateWithData";
+    fn key_attributes(key: EnRef) -> Option<EnRef> = "SecKeyCopyAttributes";
+    fn key_public(key: EnRef) -> Option<EnRef> = "SecKeyCopyPublicKey";
+    fn key_encrypt(key: EnRef, alg: EnRef, plain: EnRef, @ptr mut err: [u64]) -> Option<EnRef> = "SecKeyCreateEncryptedData";
+    fn key_decrypt(key: EnRef, alg: EnRef, sealed: EnRef, @ptr mut err: [u64]) -> Option<EnRef> = "SecKeyCreateDecryptedData";
+}
+
+pub extern service EnLa {
+    @objc_class("LAContext") fn cls() -> objc.ObjcClass;
+    @objc("new") fn new(cls: objc.ObjcClass) -> Option<EnRef>;
+    @objc("canEvaluatePolicy:error:") fn can_evaluate(ctx: EnRef, policy: i64, @ptr err: Option<[u64]>) -> bool;
+    @objc("biometryType") fn biometry_type(ctx: EnRef) -> i64;
+    @objc("setLocalizedFallbackTitle:") fn set_fallback_title(ctx: EnRef, title: EnRef);
+    @objc("setLocalizedReason:") fn set_reason(ctx: EnRef, reason: EnRef);
+    @objc("setInteractionNotAllowed:") fn set_interaction_not_allowed(ctx: EnRef, on: bool);
+}
+
+pub const EN_POLICY_BIOMETRICS: i64 = 1
+pub const EN_ACCESS_BIOMETRY_CURRENT_SET: u64 = 8u64
+pub const EN_ACCESS_PRIVATE_KEY_USAGE: u64 = 1073741824u64
+pub const EN_UTF8: u32 = 134217984u32
+pub const EN_ERR_MISSING_ENTITLEMENT: i64 = -34018
+pub const EN_ECIES: str = "algid:encrypt:ECIES:ECDHC:KDFX963:SHA256:AESGCM-KDFIV"
+
+pub fn EnRef.raw(r: EnRef) -> u64 { r.raw }
+
+pub fn en_ref(raw: u64) -> Option<EnRef> { if raw == 0u64 { .None } else { .Some(EnRef { raw }) } }
+
+/// A +1 CFString holding `s` (traps if CoreFoundation refuses the bytes).
+pub fn en_str(s: str) -> EnRef needs { EnCf } {
+    EnCf.str_create(.None, s, EN_UTF8, 0u8) ?? EnRef { raw: 0u64 }
+}
+
+/// A +1 CFData copy of `bytes`.
+pub fn en_data(bytes: [u8]) -> Option<EnRef> needs { EnCf } { EnCf.data_create(.None, bytes) }
+
+/// Copies a CFData into a fresh buffer.
+pub fn en_data_bytes(d: EnRef) -> std.bytes.Bytes needs { EnCf } {
+    let n: i64 = EnCf.data_len(d)
+    let out = std.bytes.Bytes.with_capacity(n.to_u64())
+    out.resize(n.to_u64(), 0u8)
+    if n > 0 { EnCf.data_copy(d, EnRange { loc: 0, len: n }, mut out.slice_mut(0u64, n.to_u64())) }
+    out
+}
+
+pub fn en_new_dict() -> EnRef needs { EnCf } {
+    EnCf.dict_create(.None, 0, EnCf.key_callbacks(), EnCf.value_callbacks()) ?? EnRef { raw: 0u64 }
+}
+
+/// Sets `key` (a literal) to the +1 `value`, which the dictionary now retains.
+pub fn en_set(d: EnRef, key: str, move value: EnRef) needs { EnCf } {
+    let k = en_str(key)
+    EnCf.dict_set(d, k, value)
+    EnCf.release(k)
+    EnCf.release(value)
+}
+
+pub fn en_set_str(d: EnRef, key: str, value: str) needs { EnCf } { en_set(d, key, en_str(value)) }
+
+pub fn en_set_int(d: EnRef, key: str, value: i64) needs { EnCf } {
+    let n = EnCf.num_create(.None, 4, [value]) ?? EnRef { raw: 0u64 }
+    en_set(d, key, n)
+}
+
+/// `kCFBooleanTrue` / `kCFBooleanFalse` (immortal singletons, so `en_set`'s release is a no-op).
+pub fn en_bool(on: bool) -> EnRef needs { EnCf, std.Unsafe } {
+    let slot = if on { EnCf.true_slot() } else { EnCf.false_slot() }
+    EnRef { raw: slot.read() }
+}
+
+pub fn en_get(d: EnRef, key: str) -> Option<EnRef> needs { EnCf } {
+    let k = en_str(key)
+    let v = EnCf.dict_get(d, k)
+    EnCf.release(k)
+    v
+}
+
+/// The CFError code in `slot` (and releases it), or `-1` when none was returned.
+pub fn en_take_error(slot: [u64]) -> i64 needs { EnCf } {
+    match en_ref(slot[0]) {
+        .Some(e) => {
+            let code = EnCf.error_code(e)
+            EnCf.release(e)
+            code
+        }
+        .None => -1
+    }
+}

@@ -1,0 +1,71 @@
+/// macOS Touch ID / Secure Enclave helper (`deadbolt-enclave`, bundled in `Deadbolt.app/Contents/Helpers`).
+/// Speaks one JSON line on stdin / stdout; Security, LocalAuthentication and AppKit through `objc`.
+Package {
+    name: "deadbolt_enclave"
+    entry: "deadbolt_enclave.main"
+    caps: [.Stdio]
+    test_caps: [.Stdio]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "CFDataCreate",
+            "CFDataGetLength",
+            "CFDataGetBytes",
+            "CFStringCreateWithBytes",
+            "CFNumberCreate",
+            "CFDictionaryCreateMutable",
+            "CFDictionarySetValue",
+            "CFDictionaryGetValue",
+            "CFRelease",
+            "CFErrorGetCode",
+            "CFRunLoopRun",
+            "kCFTypeDictionaryKeyCallBacks",
+            "kCFTypeDictionaryValueCallBacks",
+            "kCFBooleanTrue",
+            "kCFBooleanFalse",
+            "SecAccessControlCreateWithFlags",
+            "SecKeyCreateRandomKey",
+            "SecKeyCreateWithData",
+            "SecKeyCopyAttributes",
+            "SecKeyCopyPublicKey",
+            "SecKeyCreateEncryptedData",
+            "SecKeyCreateDecryptedData",
+            "getppid",
+            "objc_allocateClassPair",
+            "class_addMethod",
+            "objc_registerClassPair",
+            "deadbolt_enclave_*",
+            "LAContext",
+            "NSObject",
+            "NSWorkspace",
+            "NSDistributedNotificationCenter",
+            "NSFileHandle",
+            "NSNotificationCenter",
+            "NSTimer",
+            "new",
+            "canEvaluatePolicy:error:",
+            "biometryType",
+            "setLocalizedFallbackTitle:",
+            "setLocalizedReason:",
+            "setInteractionNotAllowed:",
+            "sharedWorkspace",
+            "notificationCenter",
+            "defaultCenter",
+            "addObserver:selector:name:object:",
+            "fileHandleWithStandardInput",
+            "readInBackgroundAndNotify",
+            "userInfo",
+            "objectForKey:",
+            "length",
+            "object",
+            "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
+            "enclaveSleep:",
+            "enclaveLock:",
+            "enclaveStdin:",
+            "enclaveTick:",
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "Security", "LocalAuthentication", "AppKit"] }
+    } }
+    deps: [
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+}

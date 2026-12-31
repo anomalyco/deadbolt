@@ -106,24 +106,17 @@ priv fn mc_info_plist() -> str {
     if body.ends_with("\n") { body } else { "$body\n" }
 }
 
-/// Builds, strips, ad-hoc signs, and prints the SHA-256 of `.build/deadbolt-enclave`.
+/// Builds the Blood Touch ID helper (`macos/enclave`), strips and ad-hoc signs it, and prints the
+/// SHA-256 of `.build/deadbolt-enclave`.
 priv fn mc_build_enclave(root: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
     if !std.os.macos() { fail tl_fail("build-enclave requires macOS") }
-    let dir = tl_join(root, "macos/enclave")
-    let plist = tl_join(dir, "Info.plist")
-    let src = tl_join(dir, "enclave.swift")
     let build_dir = tl_join(root, ".build")
     let out = tl_join(build_dir, "deadbolt-enclave")
 
     try { std.sys.Fs.make_dir_all(build_dir)? } catch { err => fail tl_io(err) }
-    tk_run_quiet("plutil", ["-lint", plist.clone()], root)?
-    tk_run("swiftc", [
-        "-O", "-swift-version", "6", "-target", "arm64-apple-macosx15.0", "-parse-as-library",
-        "-framework", "LocalAuthentication", "-framework", "Security", "-framework", "Foundation",
-        "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", plist,
-        src, "-o", out.clone(),
-    ], root)?
+    let blood = std.sys.Env.var_non_empty("BLOOD") ?? "blood"
+    tk_run(blood, ["--no-color", "build", "deadbolt_enclave.main", "--release", "-o", out.clone()], root)?
     tk_run("strip", [out.clone()], root)?
     mc_set_executable(out)?
     tk_run_quiet("codesign", ["--force", "--sign", "-", out.clone()], root)?
