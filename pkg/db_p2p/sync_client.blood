@@ -1,0 +1,253 @@
+/// Dialing side of a `deadbolt-sync/1` session (prefix `dp_sc_`): `HELLO`, client-driven 16-ary
+/// RBSR, sequential `FETCH`, signed `PUSH`, and `HANDOFF` catch-up when the peer is on a later
+/// epoch. Pure sans-IO: feed each received frame to `dp_sc_on_frame`, send `ScStep.send`, and act
+/// on `ScStep.need`.
+namespace db_p2p
+
+priv const DP_SC_MAX_ROUNDS: u64 = 4096u64
+
+pub enum ScNeed {
+    None
+    /// RBSR finished: pick what to fetch and push, then call `dp_sc_transfer`.
+    Diff { we_want: Vec<db_vault.BlobHash>, peer_missing: Vec<db_vault.BlobHash> }
+    /// A fetched blob whose BLAKE3 matches `hash`; validate, store and merge it.
+    Received { hash: db_vault.BlobHash, bytes: Vec<u8> }
+    /// The peer is on a later epoch: apply this sealed manifest, then start a new session.
+    Handoff { next_epoch: db_vault.EpochId, sealed: Vec<u8> }
+    /// Session complete.
+    Done { sent: u64, recv: u64, rejected: u64 }
+    Failed { code: u8 }
+}
+
+pub struct ScStep {
+    send: Vec<Vec<u8>>
+    need: ScNeed
+}
+
+@derive(Copy, Eq)
+priv enum ScStage { AwaitHello, Rbsr, AwaitDiff, Fetch, Push, Handoff, Finished }
+
+pub struct SyncClient {
+    priv route_id: [u8; 32]
+    priv epoch_id: db_vault.EpochId
+    priv write_sk: [u8; 32]
+    priv conn_nonce: [u8; 16]
+    priv stage: ScStage
+    priv local: Vec<db_vault.BlobHash>
+    priv pending: Vec<db_sync.RbsrRange>
+    priv cur_range: db_sync.RbsrRange
+    priv rounds: u64
+    priv we_want: Vec<db_vault.BlobHash>
+    priv peer_missing: Vec<db_vault.BlobHash>
+    priv fetch_q: std.VecDeque<db_vault.BlobHash>
+    priv fhash: db_vault.BlobHash
+    priv fbuf: std.bytes.Bytes
+    priv ftotal: u64
+    priv push_q: std.VecDeque<(db_vault.BlobHash, Vec<u8>)>
+    priv push_wait: u64
+    priv msg_seq: u64
+    priv ho_buf: std.bytes.Bytes
+    priv ho_total: u64
+    priv ho_next: db_vault.EpochId
+    priv sent: u64
+    priv recv: u64
+    priv rejected: u64
+}
+
+priv fn dp_sc_step(move send: Vec<Vec<u8>>, move need: ScNeed) -> ScStep { ScStep { send, need } }
+
+priv fn dp_sc_fail(mut c: SyncClient, code: u8) -> ScStep {
+    c.stage = .Finished
+    dp_sc_step([], .Failed { code })
+}
+
+priv fn dp_zero_hash() -> db_vault.BlobHash { db_vault.BlobHash { bytes: [0u8; 32] } }
+
+/// Starts a client for the current epoch's `route_id` and write key over `local_ids` (any order).
+pub fn dp_sc_new(route_id: [u8; 32], epoch_id: db_vault.EpochId, write_sk: [u8; 32], local_ids: [db_vault.BlobHash]) -> SyncClient {
+    SyncClient {
+        route_id, epoch_id, write_sk, conn_nonce: [0u8; 16], stage: .AwaitHello,
+        local: dp_sorted_ids(local_ids),
+        pending: [db_sync.RbsrRange { lower: dp_zero_hash(), upper: .None }],
+        cur_range: db_sync.RbsrRange { lower: dp_zero_hash(), upper: .None },
+        rounds: 0u64, we_want: [], peer_missing: [], fetch_q: std.VecDeque.new(),
+        fhash: dp_zero_hash(), fbuf: std.bytes.Bytes.new(), ftotal: 0u64,
+        push_q: std.VecDeque.new(), push_wait: 0u64, msg_seq: 0u64,
+        ho_buf: std.bytes.Bytes.new(), ho_total: 0u64, ho_next: db_vault.EpochId { bytes: [0u8; 32] },
+        sent: 0u64, recv: 0u64, rejected: 0u64,
+    }
+}
+
+pub fn dp_sc_wipe(mut c: SyncClient) {
+    db_crypto.wipe_bytes(mut c.write_sk)
+    c.fbuf.zeroize()
+    c.ho_buf.zeroize()
+    while c.push_q.pop_front() is .Some(item) {
+        let (_, bytes) = move item
+        let b = move bytes
+        db_crypto.wipe_bytes(mut b)
+    }
+}
+
+/// The opening `HELLO` frame.
+pub fn dp_sc_hello(c: SyncClient) -> Vec<u8> fails { db_sync.SyncError } {
+    dp_frame_msg(db_sync.SyncMsg.Hello {
+        version: db_sync.SYNC_VERSION, role: .Member, route_id: c.route_id, conn_nonce: [0u8; 16], eviction_gen: 0u64,
+    })?
+}
+
+priv fn dp_sc_next_rbsr(mut c: SyncClient) -> ScStep fails { db_sync.SyncError } {
+    if c.pending.is_empty() {
+        c.stage = .AwaitDiff
+        return dp_sc_step([], .Diff { we_want: std.mem.take(mut c.we_want), peer_missing: std.mem.take(mut c.peer_missing) })
+    }
+    let range = c.pending.pop() ?? db_sync.RbsrRange { lower: dp_zero_hash(), upper: .None }
+    c.rounds += 1u64
+    if c.rounds > DP_SC_MAX_ROUNDS { fail .InvalidFormat }
+    let (lo, hi) = dp_range_bounds(c.local.view_of(), range)
+    let fp = db_sync.rbsr_fingerprint(c.local.view_of()[lo..hi])?
+    c.cur_range = range.clone()
+    let req = db_sync.SyncMsg.RbsrReq {
+        msg: db_sync.RbsrMsg { entries: [db_sync.RbsrEntry { range, payload: db_sync.RbsrPayload.Fingerprint { count: hi - lo, hash: fp } }] },
+    }
+    dp_sc_step([dp_frame_msg(req)?], .None)
+}
+
+priv fn dp_sc_fetch_req(hash: db_vault.BlobHash, offset: u64) -> Vec<u8> fails { db_sync.SyncError } {
+    dp_frame_msg(db_sync.SyncMsg.FetchReq { hash, offset, len: DP_SYNC_CHUNK.to_u32() })?
+}
+
+priv fn dp_sc_handoff_req(c: SyncClient) -> Vec<u8> fails { db_sync.SyncError } {
+    dp_frame_msg(db_sync.SyncMsg.HandoffReq { from_epoch: c.epoch_id, offset: c.ho_buf.len(), len: DP_SYNC_CHUNK.to_u32() })?
+}
+
+/// Starts the next fetch, or the next push, or finishes with `Bye`.
+priv fn dp_sc_advance(mut c: SyncClient) -> ScStep fails { db_sync.SyncError } {
+    if c.fetch_q.pop_front() is .Some(h) {
+        c.stage = .Fetch
+        c.fhash = h
+        c.fbuf.zeroize()
+        c.ftotal = 0u64
+        return dp_sc_step([dp_sc_fetch_req(h, 0u64)?], .None)
+    }
+    while c.push_q.pop_front() is .Some(item) {
+        let (hash, bytes) = move item
+        let obj = move bytes
+        defer db_crypto.wipe_bytes(mut obj)
+        if obj.len() == 0u64 || obj.len() > db_sync.SYNC_MAX_OBJECT { continue }
+        c.stage = .Push
+        let frames: Vec<Vec<u8>> = []
+        let total = obj.len()
+        let off: u64 = 0u64
+        while off < total {
+            let take = if total - off > DP_SYNC_CHUNK { DP_SYNC_CHUNK } else { total - off }
+            let chunk = obj.view_of()[off..off + take]
+            let c_hash = db_crypto.blake3_hash(chunk) catch { _ => fail db_sync.SyncError.Crypto }
+            c.msg_seq += 1u64
+            let sig = db_sync.sync_sign_write(c.write_sk, db_sync.SYNC_OP_PUSH, c.route_id, c.conn_nonce, c.msg_seq, hash, off, total, c_hash)
+            frames.push(dp_frame_msg(db_sync.SyncMsg.PushChunk {
+                msg_seq: c.msg_seq, hash, offset: off, total_len: total, data: std.slice.to_vec(chunk), sig,
+            })?)
+            off += take
+        }
+        c.push_wait = c.msg_seq
+        return dp_sc_step(frames, .None)
+    }
+    c.stage = .Finished
+    dp_sc_step([dp_frame_bye()], .Done { sent: c.sent, recv: c.recv, rejected: c.rejected })
+}
+
+/// After `ScNeed.Diff`: fetch `fetch` from the peer and push the `push` blobs to it.
+pub fn dp_sc_transfer(mut c: SyncClient, fetch: [db_vault.BlobHash], move push: Vec<(db_vault.BlobHash, Vec<u8>)>) -> ScStep {
+    if c.stage != .AwaitDiff { return dp_sc_fail(mut c, DP_ERR_PROTOCOL) }
+    for i in 0u64..fetch.len() { c.fetch_q.push_back(fetch[i]) }
+    for item in move push { c.push_q.push_back(move item) }
+    match try { dp_sc_advance(mut c)? } {
+        .Ok(s) => s,
+        .Err(_) => dp_sc_fail(mut c, DP_ERR_FORMAT),
+    }
+}
+
+priv fn dp_sc_on_msg(mut c: SyncClient, msg: db_sync.SyncMsg) -> ScStep fails { db_sync.SyncError } {
+    if c.stage == .AwaitHello {
+        let db_sync.SyncMsg.Hello { version, route_id, conn_nonce, .. } = msg else { fail .InvalidFormat }
+        if version != db_sync.SYNC_VERSION { fail .InvalidFormat }
+        c.conn_nonce = conn_nonce
+        if db_crypto.ct_eq(route_id, c.route_id) {
+            c.stage = .Rbsr
+            return dp_sc_next_rbsr(mut c)?
+        }
+        c.stage = .Handoff
+        return dp_sc_step([dp_sc_handoff_req(c)?], .None)
+    }
+    if c.stage == .Rbsr {
+        let db_sync.SyncMsg.RbsrResp { msg: resp } = msg else { fail .InvalidFormat }
+        if !dp_resp_fits(c.cur_range, resp) { fail .InvalidFormat }
+        dp_rbsr_apply(c.local.view_of(), c.cur_range, resp, mut c.pending, mut c.peer_missing, mut c.we_want)?
+        return dp_sc_next_rbsr(mut c)?
+    }
+    if c.stage == .Fetch {
+        let db_sync.SyncMsg.FetchResp { hash, offset, total_len, data } = msg else { fail .InvalidFormat }
+        if !(hash == c.fhash) || offset != c.fbuf.len() || total_len == 0u64 || total_len > db_sync.SYNC_MAX_OBJECT { fail .InvalidFormat }
+        if offset == 0u64 { c.ftotal = total_len } else if total_len != c.ftotal { fail .InvalidFormat }
+        if data.len() == 0u64 || offset + data.len() > total_len { fail .InvalidFormat }
+        c.fbuf.push_bytes(data.view_of())
+        if c.fbuf.len() < c.ftotal {
+            return dp_sc_step([dp_sc_fetch_req(c.fhash, c.fbuf.len())?], .None)
+        }
+        let got = std.mem.replace(mut c.fbuf, std.bytes.Bytes.new()).into_vec()
+        let h = db_crypto.blake3_hash(got.view_of()) catch { _ => fail db_sync.SyncError.Crypto }
+        if !db_crypto.ct_eq(h, c.fhash.bytes) { fail .HashMismatch }
+        c.recv += 1u64
+        let next = dp_sc_advance(mut c)?
+        return ScStep { send: next.send, need: .Received { hash: c.fhash, bytes: got } }
+    }
+    if c.stage == .Push {
+        let db_sync.SyncMsg.Ack { msg_seq, .. } = msg else { fail .InvalidFormat }
+        if msg_seq < c.push_wait { return dp_sc_step([], .None) }
+        if msg_seq != c.push_wait { fail .InvalidFormat }
+        c.sent += 1u64
+        return dp_sc_advance(mut c)?
+    }
+    if c.stage == .Handoff {
+        let db_sync.SyncMsg.HandoffResp { next_epoch, offset, total_len, data } = msg else { fail .InvalidFormat }
+        if offset != c.ho_buf.len() || total_len == 0u64 || total_len > db_sync.SYNC_MAX_HANDOFF_MANIFEST { fail .InvalidFormat }
+        if offset == 0u64 { c.ho_total = total_len; c.ho_next = next_epoch }
+        else if total_len != c.ho_total || !(next_epoch == c.ho_next) { fail .InvalidFormat }
+        if data.len() == 0u64 || offset + data.len() > total_len { fail .InvalidFormat }
+        c.ho_buf.push_bytes(data.view_of())
+        if c.ho_buf.len() < c.ho_total { return dp_sc_step([dp_sc_handoff_req(c)?], .None) }
+        c.stage = .Finished
+        let sealed = std.mem.replace(mut c.ho_buf, std.bytes.Bytes.new()).into_vec()
+        return dp_sc_step([dp_frame_bye()], .Handoff { next_epoch: c.ho_next, sealed })
+    }
+    fail .InvalidFormat
+}
+
+/// Feeds one frame received on the link.
+pub fn dp_sc_on_frame(mut c: SyncClient, frame: [u8]) -> ScStep {
+    if c.stage == .Finished { return dp_sc_step([], .None) }
+    let f = match try { dp_frame_decode(frame)? } {
+        .Ok(v) => v,
+        .Err(_) => return dp_sc_fail(mut c, DP_ERR_FORMAT),
+    }
+    match move f {
+        .Bye => dp_sc_fail(mut c, DP_ERR_PROTOCOL),
+        .Err { code, .. } => {
+            if c.stage == .Fetch && code == DP_ERR_NOT_FOUND {
+                return match try { dp_sc_advance(mut c)? } { .Ok(s) => s, .Err(_) => dp_sc_fail(mut c, DP_ERR_FORMAT) }
+            }
+            if c.stage == .Push && code != DP_ERR_AUTH {
+                c.rejected += 1u64
+                return match try { dp_sc_advance(mut c)? } { .Ok(s) => s, .Err(_) => dp_sc_fail(mut c, DP_ERR_FORMAT) }
+            }
+            dp_sc_fail(mut c, code)
+        }
+        .Msg { msg } => match try { dp_sc_on_msg(mut c, msg)? } {
+            .Ok(s) => s,
+            .Err(e) => dp_sc_fail(mut c, if e == db_sync.SyncError.HashMismatch { DP_ERR_FORMAT } else { DP_ERR_PROTOCOL }),
+        },
+    }
+}
+
+pub fn dp_sc_finished(c: SyncClient) -> bool { c.stage == .Finished }

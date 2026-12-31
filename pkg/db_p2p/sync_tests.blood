@@ -1,0 +1,121 @@
+namespace db_p2p
+
+priv fn dpt_blob(tag: u8, n: u64) -> (db_vault.BlobHash, Vec<u8>) {
+    let b = std.bytes.Bytes.with_capacity(n)
+    for i in 0u64..n { b.push_byte(tag ^ (i & 0xffu64).to_u8()) }
+    let v = b.into_vec()
+    let h = db_crypto.blake3_hash(v.view_of()) catch { _ => [0u8; 32] }
+    (db_vault.BlobHash { bytes: h }, v)
+}
+
+priv fn dpt_find(blobs: [(db_vault.BlobHash, Vec<u8>)], h: db_vault.BlobHash) -> Vec<u8> {
+    for i in 0u64..blobs.len() {
+        if blobs[i].0 == h { return blobs[i].1.clone() }
+    }
+    []
+}
+
+priv fn dpt_ids(blobs: [(db_vault.BlobHash, Vec<u8>)]) -> Vec<db_vault.BlobHash> {
+    let out: Vec<db_vault.BlobHash> = []
+    for i in 0u64..blobs.len() { out.push(blobs[i].0) }
+    out
+}
+
+priv fn dpt_serve(mut s: SyncServer, store: [(db_vault.BlobHash, Vec<u8>)], mut got: Vec<(db_vault.BlobHash, Vec<u8>)>, frames: [Vec<u8>]) -> (Vec<Vec<u8>>, bool) {
+    let out: Vec<Vec<u8>> = []
+    let bye = false
+    for i in 0u64..frames.len() {
+        let st = dp_ss_on_frame(mut s, frames[i].view_of())
+        for f in move st.send { out.push(move f) }
+        match st.need {
+            .None => (),
+            .Bye => { bye = true }
+            .Fetch { hash, offset } => out.push(dp_ss_fetch_reply(hash, offset, dpt_find(store, hash).view_of())),
+            .Store { msg_seq, hash, bytes } => {
+                got.push((hash, bytes.clone()))
+                out.push(dp_ss_store_done(mut s, msg_seq, hash, true))
+            }
+        }
+    }
+    (out, bye)
+}
+
+test "sync client and server reconcile both directions with multi-chunk blobs" {
+    let route: [u8; 32] = [7u8; 32]
+    let wseed: [u8; 32] = [9u8; 32]
+    let wpk = db_crypto.ed25519_public(wseed)
+    let epoch = db_vault.EpochId { bytes: [1u8; 32] }
+    let a: Vec<(db_vault.BlobHash, Vec<u8>)> = [dpt_blob(1u8, 100u64), dpt_blob(2u8, 200000u64), dpt_blob(3u8, 10u64)]
+    let b: Vec<(db_vault.BlobHash, Vec<u8>)> = [dpt_blob(3u8, 10u64), dpt_blob(4u8, 120000u64)]
+    for k in 5u64..80u64 { a.push(dpt_blob(k.to_u8(), 40u64 + k)); b.push(dpt_blob(k.to_u8(), 40u64 + k)) }
+    let srv = dp_ss_new([SsRoute { route_id: route, epoch_id: epoch, current: true }], wpk, [3u8; 16], dpt_ids(b.view_of()).view_of(), db_sync.ho_new(), true)
+    let cli = dp_sc_new(route, epoch, wseed, dpt_ids(a.view_of()).view_of())
+    let pushed: Vec<(db_vault.BlobHash, Vec<u8>)> = []
+    let fetched: u64 = 0u64
+    let inbox: Vec<Vec<u8>> = [dp_sc_hello(cli)?]
+    let done = false
+    let rounds: u64 = 0u64
+    while !done && rounds < 10000u64 {
+        rounds += 1u64
+        let (replies, bye) = dpt_serve(mut srv, b.view_of(), mut pushed, inbox.view_of())
+        if bye { done = true; break }
+        inbox = []
+        for r in replies {
+            let st = dp_sc_on_frame(mut cli, r.view_of())
+            for f in move st.send { inbox.push(move f) }
+            match st.need {
+                .Diff { we_want, peer_missing } => {
+                    assert we_want.len() == 1u64
+                    assert peer_missing.len() == 2u64
+                    let push: Vec<(db_vault.BlobHash, Vec<u8>)> = []
+                    for h in peer_missing { push.push((h, dpt_find(a.view_of(), h))) }
+                    let t = dp_sc_transfer(mut cli, we_want.view_of(), move push)
+                    for f in move t.send { inbox.push(move f) }
+                }
+                .Received { hash, bytes } => {
+                    assert bytes.len() == 120000u64
+                    assert hash == b[1].0
+                    fetched += 1u64
+                }
+                .Done { sent, recv, .. } => { assert sent == 2u64; assert recv == 1u64 }
+                .Failed { code } => { assert code == 255u8 }
+                _ => (),
+            }
+        }
+    }
+    assert done
+    assert fetched == 1u64
+    assert pushed.len() == 2u64
+}
+
+test "stale-epoch client gets the handoff manifest" {
+    let old_route: [u8; 32] = [1u8; 32]
+    let new_route: [u8; 32] = [2u8; 32]
+    let e0 = db_vault.EpochId { bytes: [10u8; 32] }
+    let e1 = db_vault.EpochId { bytes: [11u8; 32] }
+    let ho = db_sync.ho_new()
+    let sealed: Vec<u8> = []
+    for i in 0u64..70000u64 { sealed.push((i & 0xffu64).to_u8()) }
+    db_sync.ho_put(mut ho, e0, e1, sealed.view_of())?
+    let routes: Vec<SsRoute> = [SsRoute { route_id: new_route, epoch_id: e1, current: true }, SsRoute { route_id: old_route, epoch_id: e0, current: false }]
+    let srv = dp_ss_new(routes.view_of(), [0u8; 32], [0u8; 16], [], ho, false)
+    let cli = dp_sc_new(old_route, e0, [5u8; 32], [])
+    let inbox: Vec<Vec<u8>> = [dp_sc_hello(cli)?]
+    let got_handoff = false
+    let pushed: Vec<(db_vault.BlobHash, Vec<u8>)> = []
+    for _ in 0u64..20u64 {
+        let (replies, bye) = dpt_serve(mut srv, [], mut pushed, inbox.view_of())
+        if bye { break }
+        inbox = []
+        for r in replies {
+            let st = dp_sc_on_frame(mut cli, r.view_of())
+            for f in move st.send { inbox.push(move f) }
+            if st.need is .Handoff { next_epoch, sealed: got } {
+                assert next_epoch == e1
+                assert got.len() == 70000u64
+                got_handoff = true
+            }
+        }
+    }
+    assert got_handoff
+}

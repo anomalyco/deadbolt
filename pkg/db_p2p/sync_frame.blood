@@ -1,0 +1,191 @@
+/// Framing for the `deadbolt-sync/1` link stream (prefix `dp_frame_`): every message is one
+/// `p2p_conn` stream frame carrying a tag byte and either a `db_sync.SyncMsg`, an error, or `Bye`.
+namespace db_p2p
+
+pub const DP_SYNC_CHUNK: u64 = 49152u64
+pub const DP_RBSR_MAX_BYTES: u64 = 60000u64
+
+priv const DP_F_MSG: u8 = 1u8
+priv const DP_F_ERR: u8 = 2u8
+priv const DP_F_BYE: u8 = 3u8
+
+pub const DP_ERR_AUTH: u8 = 1u8
+pub const DP_ERR_NOT_FOUND: u8 = 2u8
+pub const DP_ERR_QUOTA: u8 = 3u8
+pub const DP_ERR_STORE: u8 = 4u8
+pub const DP_ERR_FORMAT: u8 = 5u8
+pub const DP_ERR_ROUTE: u8 = 6u8
+pub const DP_ERR_PROTOCOL: u8 = 7u8
+
+pub enum SyncFrame {
+    Msg { msg: db_sync.SyncMsg }
+    Err { seq: u64, code: u8 }
+    Bye
+}
+
+pub fn dp_err_label(code: u8) -> str {
+    if code == DP_ERR_AUTH { "unauthorized" }
+    else if code == DP_ERR_NOT_FOUND { "not found" }
+    else if code == DP_ERR_QUOTA { "quota exceeded" }
+    else if code == DP_ERR_STORE { "peer store failed" }
+    else if code == DP_ERR_FORMAT { "malformed" }
+    else if code == DP_ERR_ROUTE { "different vault epoch and no handoff available" }
+    else { "protocol error" }
+}
+
+pub fn dp_frame_msg(msg: db_sync.SyncMsg) -> Vec<u8> fails { db_sync.SyncError } {
+    let body = db_sync.sync_msg_encode(msg)?
+    let out = std.bytes.Bytes.with_capacity(body.len() + 1u64)
+    out.push_byte(DP_F_MSG)
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+pub fn dp_frame_err(seq: u64, code: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(10u64)
+    out.push_byte(DP_F_ERR)
+    out.push_u64_le(seq)
+    out.push_byte(code)
+    out.into_vec()
+}
+
+pub fn dp_frame_bye() -> Vec<u8> { [DP_F_BYE] }
+
+pub fn dp_frame_decode(frame: [u8]) -> SyncFrame fails { db_sync.SyncError } {
+    if frame.len() == 0u64 { fail .InvalidFormat }
+    let t = frame[0]
+    if t == DP_F_MSG { return .Msg { msg: db_sync.sync_msg_decode(frame[1..frame.len()])? } }
+    if t == DP_F_BYE {
+        if frame.len() != 1u64 { fail .InvalidFormat }
+        return .Bye
+    }
+    if t == DP_F_ERR {
+        if frame.len() != 10u64 { fail .InvalidFormat }
+        let seq: u64 = 0u64
+        for i in 0u64..8u64 { seq = seq | (frame[1u64 + i].to_u64() << (8u64 * i)) }
+        return .Err { seq, code: frame[9] }
+    }
+    fail .InvalidFormat
+}
+
+pub fn dp_lower_bound(xs: [db_vault.BlobHash], target: db_vault.BlobHash) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if db_sync.rbsr_cmp_hash(xs[mid], target) < 0i32 { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn dp_has_hash(xs: [db_vault.BlobHash], target: db_vault.BlobHash) -> bool {
+    let pos = dp_lower_bound(xs, target)
+    pos < xs.len() && xs[pos] == target
+}
+
+pub fn dp_insert_sorted(mut xs: Vec<db_vault.BlobHash>, h: db_vault.BlobHash) {
+    let pos = dp_lower_bound(xs.view_of(), h)
+    if pos < xs.len() && xs[pos] == h { return }
+    xs.push(h)
+    let i: u64 = xs.len() - 1u64
+    while i > pos { xs[i] = xs[i - 1u64]; i -= 1u64 }
+    xs[pos] = h
+}
+
+/// Sorts and de-duplicates blob hashes into the strictly ascending order RBSR requires.
+pub fn dp_sorted_ids(ids: [db_vault.BlobHash]) -> Vec<db_vault.BlobHash> {
+    let out: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(ids.len())
+    for i in 0u64..ids.len() { dp_insert_sorted(mut out, ids[i]) }
+    out
+}
+
+pub fn dp_range_bounds(ids: [db_vault.BlobHash], r: db_sync.RbsrRange) -> (u64, u64) {
+    let lo = dp_lower_bound(ids, r.lower)
+    let hi: u64 = match r.upper {
+        .Some(u) => dp_lower_bound(ids, u),
+        .None => ids.len(),
+    }
+    (lo, hi)
+}
+
+priv fn dp_upper_cmp(a: Option<db_vault.BlobHash>, b: Option<db_vault.BlobHash>) -> i32 {
+    match a {
+        .None => if b is .None { 0i32 } else { 1i32 },
+        .Some(av) => match b {
+            .None => -1i32,
+            .Some(bv) => db_sync.rbsr_cmp_hash(av, bv),
+        },
+    }
+}
+
+/// True if every entry of `resp` lies inside `outer` in ascending, non-overlapping order.
+pub fn dp_resp_fits(outer: db_sync.RbsrRange, resp: db_sync.RbsrMsg) -> bool {
+    let prev_hi: Option<db_vault.BlobHash> = .Some(outer.lower)
+    for i in 0u64..resp.entries.len() {
+        let r = resp.entries[i].range
+        let .Some(ph) = prev_hi else { return false }
+        if db_sync.rbsr_cmp_hash(r.lower, ph) < 0i32 { return false }
+        if dp_upper_cmp(.Some(r.lower), r.upper) >= 0i32 { return false }
+        if dp_upper_cmp(r.upper, outer.upper) > 0i32 { return false }
+        if resp.entries[i].payload is db_sync.RbsrPayload.IdList { ids } {
+            for j in 0u64..ids.len() {
+                if db_sync.rbsr_cmp_hash(ids[j], r.lower) < 0i32 { return false }
+                if dp_upper_cmp(.Some(ids[j]), r.upper) >= 0i32 { return false }
+                if j > 0u64 && db_sync.rbsr_cmp_hash(ids[j - 1u64], ids[j]) >= 0i32 { return false }
+            }
+        }
+        prev_hi = r.upper
+    }
+    true
+}
+
+priv fn dp_diff_leaf(
+    local: [db_vault.BlobHash],
+    lo: u64,
+    hi: u64,
+    peer_ids: [db_vault.BlobHash],
+    mut peer_missing: Vec<db_vault.BlobHash>,
+    mut we_want: Vec<db_vault.BlobHash>,
+) {
+    let li = lo
+    let pi: u64 = 0u64
+    while li < hi && pi < peer_ids.len() {
+        let c = db_sync.rbsr_cmp_hash(local[li], peer_ids[pi])
+        if c < 0i32 { peer_missing.push(local[li]); li += 1u64 }
+        else if c > 0i32 { we_want.push(peer_ids[pi]); pi += 1u64 }
+        else { li += 1u64; pi += 1u64 }
+    }
+    while li < hi { peer_missing.push(local[li]); li += 1u64 }
+    while pi < peer_ids.len() { we_want.push(peer_ids[pi]); pi += 1u64 }
+}
+
+/// Folds one `RbsrResp` for `range` into the pending ranges and the two difference sets.
+pub fn dp_rbsr_apply(
+    local: [db_vault.BlobHash],
+    range: db_sync.RbsrRange,
+    resp: db_sync.RbsrMsg,
+    mut pending: Vec<db_sync.RbsrRange>,
+    mut peer_missing: Vec<db_vault.BlobHash>,
+    mut we_want: Vec<db_vault.BlobHash>,
+) fails { db_sync.SyncError } {
+    if resp.entries.len() == 0u64 { return () }
+    let cur: Option<db_vault.BlobHash> = .Some(range.lower)
+    for i in 0u64..resp.entries.len() {
+        let er = resp.entries[i].range
+        if cur is .Some(cv) && db_sync.rbsr_cmp_hash(cv, er.lower) < 0i32 {
+            pending.push(db_sync.RbsrRange { lower: cv, upper: .Some(er.lower) })
+        }
+        let (elo, ehi) = dp_range_bounds(local, er)
+        match resp.entries[i].payload {
+            db_sync.RbsrPayload.IdList { ids } => dp_diff_leaf(local, elo, ehi, ids.view_of(), mut peer_missing, mut we_want),
+            db_sync.RbsrPayload.Fingerprint { count: pc, hash: pf } => {
+                let lfp = db_sync.rbsr_fingerprint(local[elo..ehi])?
+                if ehi - elo != pc || !db_crypto.ct_eq(lfp, pf) { pending.push(er.clone()) }
+            }
+        }
+        cur = er.upper
+    }
+    if cur is .Some(cv) && dp_upper_cmp(cur, range.upper) < 0i32 {
+        pending.push(db_sync.RbsrRange { lower: cv, upper: range.upper })
+    }
+}

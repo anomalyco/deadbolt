@@ -1,0 +1,195 @@
+/// Accepting side of a `deadbolt-sync/1` session (prefix `dp_ss_`): answers `HELLO`, RBSR, fetch,
+/// signed pushes and epoch handoff requests. Pure sans-IO: the host owns the blob store and
+/// answers `SsNeed.Fetch` / `SsNeed.Store` with `dp_ss_fetch_reply` / `dp_ss_store_done`.
+namespace db_p2p
+
+/// A route this server answers: the current epoch, or a prior epoch it holds a handoff for.
+@derive(Copy)
+pub struct SsRoute {
+    route_id: [u8; 32]
+    epoch_id: db_vault.EpochId
+    current: bool
+}
+
+pub enum SsNeed {
+    None
+    /// Reply with `dp_ss_fetch_reply(s, hash, offset, blob)`.
+    Fetch { hash: db_vault.BlobHash, offset: u64 }
+    /// A complete pushed blob (BLAKE3 verified); validate, store, then `dp_ss_store_done`.
+    Store { msg_seq: u64, hash: db_vault.BlobHash, bytes: Vec<u8> }
+    /// The client finished.
+    Bye
+}
+
+pub struct SsStep {
+    send: Vec<Vec<u8>>
+    need: SsNeed
+}
+
+pub struct SyncServer {
+    priv routes: Vec<SsRoute>
+    priv write_pk: [u8; 32]
+    priv conn_nonce: [u8; 16]
+    priv ids: Vec<db_vault.BlobHash>
+    priv ho: db_sync.HandoffStore
+    priv full_member: bool
+    priv bound: Option<SsRoute>
+    priv last_seq: u64
+    priv in_hash: db_vault.BlobHash
+    priv in_total: u64
+    priv in_buf: std.bytes.Bytes
+}
+
+priv fn dp_ss_step(move send: Vec<Vec<u8>>, move need: SsNeed) -> SsStep { SsStep { send, need } }
+
+/// `full_member` is false for a peer that is no longer active in the current epoch: it may only
+/// fetch the handoff for the epoch it still holds, which tells it what changed without new keys.
+pub fn dp_ss_new(
+    routes: [SsRoute],
+    write_pk: [u8; 32],
+    conn_nonce: [u8; 16],
+    ids: [db_vault.BlobHash],
+    ho: db_sync.HandoffStore,
+    full_member: bool,
+) -> SyncServer {
+    SyncServer {
+        routes: std.slice.to_vec(routes), write_pk, conn_nonce, ids: dp_sorted_ids(ids), ho: ho.clone(), full_member,
+        bound: .None, last_seq: 0u64, in_hash: db_vault.BlobHash { bytes: [0u8; 32] }, in_total: 0u64,
+        in_buf: std.bytes.Bytes.new(),
+    }
+}
+
+pub fn dp_ss_wipe(mut s: SyncServer) { s.in_buf.zeroize() }
+
+priv fn dp_ss_current(s: SyncServer) -> Option<SsRoute> {
+    for i in 0u64..s.routes.len() {
+        if s.routes[i].current { return .Some(s.routes[i]) }
+    }
+    .None
+}
+
+priv fn dp_ss_err(seq: u64, code: u8) -> SsStep { dp_ss_step([dp_frame_err(seq, code)], .None) }
+
+priv fn dp_ss_bound_current(s: SyncServer) -> bool {
+    s.bound is .Some(r) && r.current && s.full_member
+}
+
+priv fn dp_ss_on_msg(mut s: SyncServer, msg: db_sync.SyncMsg) -> SsStep fails { db_sync.SyncError } {
+    match msg {
+        db_sync.SyncMsg.Hello { version, route_id, .. } => {
+            if version != db_sync.SYNC_VERSION { return dp_ss_err(0u64, DP_ERR_FORMAT) }
+            let .Some(cur) = dp_ss_current(s) else { return dp_ss_err(0u64, DP_ERR_ROUTE) }
+            let found: Option<SsRoute> = .None
+            for i in 0u64..s.routes.len() {
+                if db_crypto.ct_eq(s.routes[i].route_id, route_id) { found = .Some(s.routes[i]) }
+            }
+            let .Some(r) = found else { return dp_ss_err(0u64, DP_ERR_ROUTE) }
+            if r.current && !s.full_member { return dp_ss_err(0u64, DP_ERR_AUTH) }
+            s.bound = .Some(r)
+            s.last_seq = 0u64
+            s.in_buf.zeroize()
+            s.in_total = 0u64
+            let hello = db_sync.SyncMsg.Hello {
+                version: db_sync.SYNC_VERSION, role: .Member, route_id: cur.route_id, conn_nonce: s.conn_nonce, eviction_gen: 0u64,
+            }
+            dp_ss_step([dp_frame_msg(hello)?], .None)
+        }
+        db_sync.SyncMsg.RbsrReq { msg: rmsg } => {
+            if !dp_ss_bound_current(s) { return dp_ss_err(0u64, DP_ERR_AUTH) }
+            let st = db_sync.rbsr_step(s.ids.view_of(), rmsg, db_sync.SYNC_MAX_RBSR_RANGES, DP_RBSR_MAX_BYTES)?
+            dp_ss_step([dp_frame_msg(db_sync.SyncMsg.RbsrResp { msg: st.next })?], .None)
+        }
+        db_sync.SyncMsg.PinListReq => {
+            if !dp_ss_bound_current(s) { return dp_ss_err(0u64, DP_ERR_AUTH) }
+            dp_ss_step([dp_frame_msg(db_sync.SyncMsg.PinListResp { pins: [] })?], .None)
+        }
+        db_sync.SyncMsg.FetchReq { hash, offset, .. } => {
+            if !dp_ss_bound_current(s) { return dp_ss_err(0u64, DP_ERR_AUTH) }
+            if !dp_has_hash(s.ids.view_of(), hash) { return dp_ss_err(0u64, DP_ERR_NOT_FOUND) }
+            dp_ss_step([], .Fetch { hash, offset })
+        }
+        db_sync.SyncMsg.PushChunk { msg_seq, hash, offset, total_len, data, sig } => {
+            if !dp_ss_bound_current(s) { return dp_ss_err(msg_seq, DP_ERR_AUTH) }
+            let .Some(r) = s.bound else { return dp_ss_err(msg_seq, DP_ERR_AUTH) }
+            if msg_seq == 0u64 || msg_seq <= s.last_seq || total_len == 0u64 || total_len > db_sync.SYNC_MAX_OBJECT
+                || data.len() == 0u64 || offset + data.len() > total_len {
+                return dp_ss_err(msg_seq, DP_ERR_FORMAT)
+            }
+            let c_hash = db_crypto.blake3_hash(data.view_of()) catch { _ => fail db_sync.SyncError.Crypto }
+            if !db_sync.sync_verify_write(s.write_pk, db_sync.SYNC_OP_PUSH, r.route_id, s.conn_nonce, msg_seq, hash, offset, total_len, c_hash, sig) {
+                return dp_ss_err(msg_seq, DP_ERR_AUTH)
+            }
+            s.last_seq = msg_seq
+            if offset == 0u64 {
+                s.in_buf.zeroize()
+                s.in_hash = hash
+                s.in_total = total_len
+            } else if !(hash == s.in_hash) || total_len != s.in_total || offset != s.in_buf.len() {
+                return dp_ss_err(msg_seq, DP_ERR_FORMAT)
+            }
+            s.in_buf.push_bytes(data.view_of())
+            if s.in_buf.len() < s.in_total {
+                return dp_ss_step([dp_frame_msg(db_sync.SyncMsg.Ack { msg_seq, eviction_gen: 0u64 })?], .None)
+            }
+            let bytes = std.mem.replace(mut s.in_buf, std.bytes.Bytes.new()).into_vec()
+            let full = db_crypto.blake3_hash(bytes.view_of()) catch { _ => fail db_sync.SyncError.Crypto }
+            if !db_crypto.ct_eq(full, hash.bytes) { return dp_ss_err(msg_seq, DP_ERR_FORMAT) }
+            dp_ss_step([], .Store { msg_seq, hash, bytes })
+        }
+        db_sync.SyncMsg.HandoffReq { from_epoch, offset, len } => {
+            let .Some(r) = s.bound else { return dp_ss_err(0u64, DP_ERR_AUTH) }
+            if r.current || !(r.epoch_id == from_epoch) { return dp_ss_err(0u64, DP_ERR_AUTH) }
+            let lim: u32 = if len.to_u64() > DP_SYNC_CHUNK { DP_SYNC_CHUNK.to_u32() } else { len }
+            let res = try { db_sync.ho_fetch_chunk(s.ho, from_epoch, offset, lim)? }
+            match move res {
+                .Ok(v) => {
+                    let (next_epoch, total_len, data) = move v
+                    dp_ss_step([dp_frame_msg(db_sync.SyncMsg.HandoffResp { next_epoch, offset, total_len, data })?], .None)
+                }
+                .Err(e) => dp_ss_err(0u64, if e == db_sync.SyncError.NotFound { DP_ERR_NOT_FOUND } else { DP_ERR_FORMAT }),
+            }
+        }
+        _ => dp_ss_err(0u64, DP_ERR_PROTOCOL),
+    }
+}
+
+/// Feeds one frame received on the link.
+pub fn dp_ss_on_frame(mut s: SyncServer, frame: [u8]) -> SsStep {
+    let f = match try { dp_frame_decode(frame)? } {
+        .Ok(v) => v,
+        .Err(_) => return dp_ss_err(0u64, DP_ERR_FORMAT),
+    }
+    match move f {
+        .Bye => dp_ss_step([], .Bye),
+        .Err { .. } => dp_ss_step([], .Bye),
+        .Msg { msg } => match try { dp_ss_on_msg(mut s, msg)? } {
+            .Ok(st) => st,
+            .Err(_) => dp_ss_err(0u64, DP_ERR_FORMAT),
+        },
+    }
+}
+
+/// Answers `SsNeed.Fetch` with one chunk of `blob` (empty `blob` means it is gone).
+pub fn dp_ss_fetch_reply(hash: db_vault.BlobHash, offset: u64, blob: [u8]) -> Vec<u8> {
+    if blob.len() == 0u64 || offset >= blob.len() { return dp_frame_err(0u64, DP_ERR_NOT_FOUND) }
+    let avail = blob.len() - offset
+    let take = if avail > DP_SYNC_CHUNK { DP_SYNC_CHUNK } else { avail }
+    let msg = db_sync.SyncMsg.FetchResp { hash, offset, total_len: blob.len(), data: std.slice.to_vec(blob[offset..offset + take]) }
+    match try { dp_frame_msg(msg)? } {
+        .Ok(f) => f,
+        .Err(_) => dp_frame_err(0u64, DP_ERR_FORMAT),
+    }
+}
+
+/// Answers `SsNeed.Store`: acknowledges the push and records `hash` when `stored`.
+pub fn dp_ss_store_done(mut s: SyncServer, msg_seq: u64, hash: db_vault.BlobHash, stored: bool) -> Vec<u8> {
+    if !stored { return dp_frame_err(msg_seq, DP_ERR_STORE) }
+    dp_insert_sorted(mut s.ids, hash)
+    match try { dp_frame_msg(db_sync.SyncMsg.Ack { msg_seq, eviction_gen: 0u64 })? } {
+        .Ok(f) => f,
+        .Err(_) => dp_frame_err(msg_seq, DP_ERR_FORMAT),
+    }
+}
+
+/// Adds a blob that arrived from another peer meanwhile so RBSR sees it.
+pub fn dp_ss_add_id(mut s: SyncServer, hash: db_vault.BlobHash) { dp_insert_sorted(mut s.ids, hash) }
