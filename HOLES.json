@@ -30,6 +30,16 @@
       "id": "ask-transport",
       "area": "apps/deadbolt ask_ops",
       "gap": "ask/approve talk over a direct IPv4 UDP address (--approver IP:PORT) instead of blood-p2p."
+    },
+    {
+      "id": "legacy-extension",
+      "area": "extension, pkg/db_legacy",
+      "gap": "The old extension (id jhocodkhpifjndffenppfmdkmiolngal, unpacked only, never on the Web Store) kept its vault in its own IndexedDB; the new extension has a different id and can't read it. Users pair the new extension with a device that imported the old vault."
+    },
+    {
+      "id": "legacy-rendezvous-tip",
+      "area": "apps/deadbolt legacy_net, pkg/db_legacy",
+      "gap": "Automatic merging keys off the old vault's current (clean-tip) epoch, so a device that missed the old vault's last rotation (or was removed) never meets the others; it needs a four-word pair join. Old vaults with a forked membership log are refused (LgError.Unsupported)."
     }
   ]
 }

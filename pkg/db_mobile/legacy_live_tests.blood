@@ -1,0 +1,35 @@
+/// Live relay check for the mobile legacy ops: brings over an old store with `legacy_setup`, then
+/// `legacy_listen`s on the relay so a CLI that imported the same old vault (`deadbolt legacy
+/// listen`) merges with it. Runs only when DEADBOLT_MOBILE_LIVE_LEGACY is set to a scratch dir
+/// holding the old store in `old/` (passphrase DEADBOLT_MOBILE_LIVE_PASS). CI never sets it.
+namespace db_mobile
+
+test "legacy_listen merges with a CLI over a live relay" {
+    provide { crypto.Unaudited, std.sys.Host } {
+        let .Some(root) = std.sys.Env.var("DEADBOLT_MOBILE_LIVE_LEGACY") else { return () }
+        let pass = std.sys.Env.var("DEADBOLT_MOBILE_LIVE_PASS") ?? ""
+        let relay = std.sys.Env.var("DEADBOLT_RELAY") ?? "dev"
+        let req = "{\"private_dir\":\"$root/new/device\",\"shared_dir\":\"$root/new/shared\",\"legacy_dir\":\"$root/old\",\"passphrase\":\"$pass\",\"fast_kdf\":true}"
+        let res = try { dbf_dispatch_legacy("legacy_setup", std.bytes.of_str(req))? }
+        let .Ok(txt) = res else { assert false; return () }
+        let imp = std.json.decode<DbfLgImported>(txt) catch { _ => DbfLgImported { session: "", vaults: [], removed: [], skipped: [] } }
+        assert imp.vaults.len() == 1u64
+        let vid = imp.vaults[0u64].id.clone()
+        std.sys.Stdio.eprintln("live: imported ${imp.vaults[0u64].name} as $vid")
+        let lreq = "{\"session\":\"${imp.session}\",\"vault\":\"$vid\",\"relay\":\"$relay\",\"timeout_ms\":90000}"
+        let lres = try { dbf_dispatch_legacy("legacy_listen", std.bytes.of_str(lreq))? }
+        let .Ok(ltxt) = lres else { assert false; return () }
+        std.sys.Stdio.eprintln("live: listen -> $ltxt")
+        let l = std.json.decode<DbfLgListen>(ltxt) catch { _ => { assert false; return () } }
+        let h = try { dbf_parse_handle(imp.session)? } catch { _ => 0u64 }
+        let cl = try { dbf_claim(h)? }
+        assert cl is .Ok(_)
+        let .Ok(s) = move cl else { return () }
+        let oi = try { dbf_vault(mut s, l.vault.id)? } catch { _ => 999u64 }
+        assert oi != 999u64
+        let items = try { deadbolt.la_list_items(s.open[oi].sess)? } catch { _ => [] }
+        for it in items { std.sys.Stdio.eprintln("live: item ${it.title}") }
+        std.sys.Stdio.eprintln("live: joined=${l.joined} vault=${l.vault.id} members=${l.vault.members} items=${items.len()}")
+        dbf_put_session(h, move s)
+    }
+}

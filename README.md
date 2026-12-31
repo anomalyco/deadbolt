@@ -15,6 +15,7 @@ Targets: macOS, Linux and Windows (CLI + desktop app), Chrome extension, iOS, An
 | `pkg/db_store` | On-disk store: WAL, compacted packs, signed local heads, ciphertext-addressed objects. The only core package that touches `std.sys.Fs`. |
 | `pkg/db_sync` | Sync messages and wire codec, 16-ary RBSR, blind-node state, epoch handoff store, ask/approve messages, Send links. |
 | `pkg/db_p2p` | Sans-IO blood-p2p glue: relay signaling, links, `deadbolt-sync/1` and `deadbolt-pair/1` engines. |
+| `pkg/db_legacy` | Read-only reader for the old Rust app's data folders (tag `rust-final`); format in [`pkg/db_legacy/FORMAT.md`](pkg/db_legacy/FORMAT.md), fixtures in `pkg/db_legacy/fixtures`. |
 | `pkg/db_broker` | Agent capability broker behind `deadbolt mcp` (no raw-secret export). |
 | `pkg/db_mobile`, `pkg/db_ffi`, `pkg/db_ffi_ios` | Mobile core (keyring, items, viewer, pairing, sync) behind one JSON call; `db_ffi` is the cdylib (Android via JNA), `db_ffi_ios` the iOS staticlib (`DeadboltCore.xcframework`). |
 | `apps/deadbolt` | Shared CLI/host library: vault ops, replay, devices, pairing, sync, blind node, ask/approve, MCP, update. |
@@ -62,6 +63,18 @@ deadbolt recover --words "<24 words>" --master-password "new"
 ```
 
 `deadbolt help` lists everything (`status`, `verify`, `devices`, `vaults`, `templates`, `trash`, `export`, `import`, `health`, `gen`, `totp`, `send`, `passkey`, `ask`/`approve`, `mcp`, `touchid`, `settings`, `update`). `DEADBOLT_RELAY` picks the relay: `prod` (default), `dev` or a `ws(s)://` URL.
+
+### Coming from the old (Rust) Deadbolt
+
+Nothing in the old app's folder is changed. Where the old app kept it: `~/.local/share/deadbolt` on Linux and macOS (`$XDG_DATA_HOME/deadbolt` if set), `%LOCALAPPDATA%\Deadbolt\data` on Windows, `filesDir/deadbolt` on Android, `Application Support/deadbolt` plus the `group.anomaly.deadbolt.ios` App Group on iOS. `DEADBOLT_LEGACY_HOME` points somewhere else.
+
+```sh
+deadbolt init                             # finds the old vault and asks for its passphrase (Enter starts empty)
+deadbolt import --legacy [DIR] --vault ./v [--old-vault NAME]   # same, explicitly
+deadbolt legacy listen                    # finds your other devices that imported the same old vault; they merge into one
+```
+
+The desktop and phone apps ask on first run. Each device that imports the old vault makes its own new vault; `legacy listen` (and the apps, while unlocked) meet over the relay under keys only current members of the old vault can derive, and one device joins the other and brings its items along. Items keep their ids, so unchanged items dedupe and edits made since the import show up as normal conflicts. `pair join` into an imported vault merges the same way. A device that was removed from the old vault, or missed its last key rotation, can't find the others this way and needs `pair join`. The old browser extension's vault (IndexedDB under extension id `jhocodkhpifjndffenppfmdkmiolngal`, never on the Web Store) can't be reached from the new extension: pair the new extension with a device that imported it.
 
 ### Blind node
 
