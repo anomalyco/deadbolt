@@ -1,13 +1,15 @@
 /// Deadbolt Chrome MV3 extension popup, written in Blood with blood-web (zero-import wasm32).
 Package {
     name: "deadbolt_ext"
-    // Temporary: transitive .Fs from pkg/tls via db_crypto (P-256). No std.sys.Fs used.
-    caps: [.Fs]
-    test_caps: [.Fs]
+    // Transitive from deadbolt_wasm (which links the deadbolt library); the wasm build answers them
+    // with in-memory layers and never touches host services.
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     ffi: Ffi { symbols: ["bw_call"] }
     deps: [
         Dep { name: "db_crypto", caps: [.Fs] }
-        Dep { name: "deadbolt_wasm", caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "deadbolt_wasm", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
         Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }
     ]
 }

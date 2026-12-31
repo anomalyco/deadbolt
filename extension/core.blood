@@ -93,7 +93,7 @@ pub struct ItemInput {
 
 priv fn core_call<T: std.Json>(move req: Jo) -> Result<T, str> {
     let text = req.done()
-    let reply = deadbolt_wasm.dbw_handle_bytes(std.bytes.of_str(text))
+    let reply = provide { crypto.Unaudited } { deadbolt_wasm.dbw_handle_bytes(std.bytes.of_str(text)) }
     let st: CoreStatus = match try { std.json.decode<CoreStatus>(reply)? } {
         .Ok(v) => v,
         .Err(_) => return .Err("core sent an unreadable reply"),

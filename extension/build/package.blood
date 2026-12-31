@@ -4,9 +4,9 @@
 Package {
     name: "deadbolt_ext_build"
     entry: "deadbolt_ext_build.main"
-    caps: [.Stdio, .Env, .Fs]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     deps: [
-        Dep { name: "deadbolt_ext", caps: [.Fs] }
+        Dep { name: "deadbolt_ext", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
         Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }
         Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web/runtime" } }
     ]
