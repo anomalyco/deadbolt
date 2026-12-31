@@ -212,7 +212,7 @@ priv fn duit_screen(name: str) -> AppState {
     if name == "welcome_create" || name == "welcome_join" || name == "join_error" || name == "joining" {
         let empty = dui_empty_state()
         dui_on(mut empty, Msg.OpenModal { modal: if name == "welcome_create" { .CreateVault } else { .JoinDevice } })
-        if name == "join_error" { empty.modal_error = "Check the pairing details and use an IP address and port." }
+        if name == "join_error" { empty.modal_error = "Check the pairing code and try again." }
         if name == "joining" { dui_start_job(mut empty, .Join, "Joining device…") }
         return empty
     }
@@ -264,17 +264,33 @@ priv fn duit_screen(name: str) -> AppState {
         duit_extra(mut app, "Account number", "0001", false)
         duit_extra(mut app, "Recovery PIN", "723368", true)
     }
+    if name == "conflict" {
+        dui_on(mut app, Msg.PwChanged { change: duit_commit_change("sample") })
+        dui_on(mut app, Msg.Unlock)
+        app.is_demo = false
+        app.modal = .ResolveConflict
+        app.conflict_item_id = "demo"
+        app.conflicts = [
+            DuiConflict { field: "Password", raw_name: "password", is_secret: true, can_reveal: true, choices: [
+                DuiConflictChoice { shown: "••••••••••", hidden: "••••••••••", value: "a" },
+                DuiConflictChoice { shown: "••••••••••••", hidden: "••••••••••••", value: "b" },
+            ] },
+            DuiConflict { field: "Username", raw_name: "username", is_secret: false, choices: [
+                DuiConflictChoice { shown: "dax@anoma.ly", hidden: "dax@anoma.ly", value: "dax@anoma.ly" },
+                DuiConflictChoice { shown: "dax", hidden: "dax", value: "dax" },
+            ] },
+        ]
+        return app
+    }
     if name == "listen" || name == "listening" {
         app.is_demo = false
         app.section = .Devices
         app.modal = .AddDevice
-        app.pair_tab_code = true
-        app.form.hosting = true
-        app.form.path.set("192.0.2.1:8081")
+        app.live = .Listen
+        app.status_toast = "Creating a pairing code…"
         if name == "listening" {
-            app.live = .Listen
-            app.status_toast = "Listening for 30 seconds"
-            app.form.invitation = "ABCDEF.oak-river-sky-garden-birch"
+            app.form.invitation = "violin-garden-tiger-lamp"
+            dui_set_pair_code(mut app, "violin-garden-tiger-lamp")
         }
     }
     if name == "touch" || name == "touch_settings" || name == "settings_ready" {
@@ -516,6 +532,12 @@ priv fn duit_shot_name(name: str, light: bool) -> str {
     if name == "new_login" { return "new-login-dark" }
     if name == "modal_approval" { return "modal-approval-dark" }
     if name == "devices" { return "devices-dark" }
+    if name == "listening" { return "add-device-dark" }
+    if name == "modal_add_device" { return "add-device-demo-dark" }
+    if name == "welcome_join" { return "join-dark" }
+    if name == "welcome" { return "welcome-dark" }
+    if name == "revealed" { return "item-dark" }
+    if name == "conflict" { return "conflict-dark" }
     ""
 }
 
@@ -609,7 +631,7 @@ test "duit_retina_coretext_screens_and_viewports" {
                     "custom_saved", "custom_picker", "locked_enabled", "send_hidden", "settings_bottom",
                     "recovery", "recovery_copied", "export", "export_csv", "backup_preview", "extra_fields",
                     "health_exposed", "touch", "touch_settings", "touch_locked", "listen", "listening",
-                    "touch_ready", "settings_ready", "join_error", "joining",
+                    "touch_ready", "settings_ready", "join_error", "joining", "conflict",
                     "online_send", "upload_done", "send_error", "trash_empty", "trash_erase", "trash_all"] {
                     findings += duit_retina(mut sh, width, height, name, dir)
                 }

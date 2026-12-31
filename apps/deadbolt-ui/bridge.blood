@@ -118,11 +118,7 @@ priv fn dui_lock_state(mut s: AppState) {
     s.focus_search = false
     s.follow_selection = false
     dui_clear_overlays(mut s, true)
-    s.pair_command = ""
-    s.pair_preview = ""
-    s.pair_uri_display = ""
-    s.pair_code_display = ""
-    s.pair_sas_display = ""
+    dui_set_pair_code(mut s, "")
     s.unlock_error = ""
     s.conflict_item_id = ""
     s.conflict_expected_seq = 0
@@ -401,7 +397,6 @@ priv fn dui_exec_op(mut s: AppState, move op: PendingOp) needs { std.sys.Env, st
         .LoadConflicts { id_hex } => dui_exec_load_conflicts(mut s, id_hex)
         .ResolveConflict => dui_exec_resolve_conflict(mut s)
         .Export => dui_exec_export(mut s)
-        .PairPreview => dui_preview_code(mut s)
         .RevokeDevice { id_hex } => dui_revoke_real(mut s, id_hex)
         .ToggleFavorite { id_hex, favorite } => dui_exec_favorite(mut s, id_hex, favorite)
         PendingOp.Unlock { vault_dir, password, secret_key_hex } => {

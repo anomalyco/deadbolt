@@ -9,7 +9,7 @@ priv struct DuiWork {
     job: DuiJob,
     session: Option<deadbolt.LaSession> = .None,
     dir: str = "", name: str = "", relay: str = "",
-    password: str = "", key: str = "", code: str = "", short: bool = false,
+    password: str = "", key: str = "", code: str = "",
     title: str = "", body: str = "", views: u32 = 0, ttl: u64 = 0,
 }
 
@@ -48,7 +48,6 @@ priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } 
         req.name = s.form.name.value.clone()
         req.dir = dui_setup_path(req.name, s.form.path.value)
         req.code = s.form.code.field.value.clone()
-        req.relay = s.form.relay.value.clone()
         if req.dir.len() == 0 || std.path.is_root_in(std.path.host_flavor(), req.dir) {
             s.modal_error = "Choose an absolute path for the new vault."
             s.live = .None
@@ -69,15 +68,11 @@ priv fn dui_take_work(mut s: AppState) -> Option<DuiWork> needs { std.sys.Env } 
         req.views = s.send.views
         req.ttl = s.send.ttl
     }
-    if job == .Listen {
-        req.short = s.pair_tab_code
-        req.code = s.form.path.value.clone()
-    }
     if job is .Listen | .Breaches | .Sync {
         req.session = move s.session
         s.session = .None
     }
-    if job is .Join | .Listen | .Send | .EnableTouch {
+    if job is .Join | .Send | .EnableTouch {
         req.password = s.form.password.field.value.clone()
         req.key = s.form.key.field.value.clone()
         s.form.password = DuiSecret {}
@@ -108,9 +103,7 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
         }
         .Listen => {
             let .Some(sess) = req.session else { fail .Auth }
-            reply.message = dui_pair_host(sess, req.relay, req.code, req.short, req.password, req.key)?
-            // The host commits a new epoch. Resume with that epoch's keys.
-            reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, req.key)?)
+            reply.message = dui_pair_host(sess, req.relay)?
         }
         .Join => {
             if std.os.target() is .Windows {
@@ -160,7 +153,7 @@ priv fn dui_worker(input: std.sync.Channel<DuiWork>, output: std.sync.Channel<Du
         } catch {
             e => {
                 reply.error = if e == .Usage && request.job is .Join | .Listen {
-                    "Check the pairing details and use an IP address and port."
+                    "Check the pairing code and try again."
                 } else { deadbolt.la_err_text(e) }
             }
         }
@@ -209,6 +202,11 @@ priv fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
         if job == .Listen {
             s.form.invitation = ""
             dui_discard_copy(mut s)
+            if s.pair_cancel {
+                s.pair_cancel = false
+                reply.error = ""
+                reply.message = ""
+            }
         }
         if job != .Breaches && !dui_reload_after_sync(mut s) {
             dui_lock_state(mut s)
@@ -246,6 +244,7 @@ priv fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
             dui_explain(mut s, reply.message)
         }
         .Sync | .Listen => {
+            if reply.message.len() == 0 { return }
             if s.modal == .AddDevice { dui_clear_modal(mut s) }
             dui_push_activity(mut s, "Devices", reply.message, true)
             dui_explain(mut s, reply.message)

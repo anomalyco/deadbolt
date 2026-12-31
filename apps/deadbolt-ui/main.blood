@@ -51,8 +51,6 @@ priv fn dui_clear_modal(mut s: AppState) {
     dui_clear_form(mut s)
     dui_clear_transfer(mut s)
     dui_clear_item_form(mut s)
-    s.pair_preview = ""
-    s.pair_command = ""
     s.focus_title = false
     s.conflict_item_id = ""
     s.conflict_expected_seq = 0
@@ -67,6 +65,7 @@ priv fn dui_escape(mut s: AppState) {
         return
     }
     if s.picker != .None { s.picker = .None }
+    else if s.modal == .AddDevice { dui_cancel_pairing(mut s) }
     else if s.modal != .None { dui_clear_modal(mut s) }
     else if s.vault_menu_open { s.vault_menu_open = false }
     else if s.erase != .None { s.erase = .None }
@@ -117,7 +116,8 @@ impl ui.App<Msg> for AppState {
         // Ignore any controls from the previous presentation.
         let welcome = s.locked && s.load_failed && s.vaults.len() == 0
         let priority = msg is .Lock | .Quit | .WindowBlur
-        if s.live != .None && !priority && !(msg is .CopyPairing) { return }
+        let pairing = s.live == .Listen && msg is .CopyPairing | .CloseModal | .Escape
+        if s.live != .None && !priority && !pairing { return }
         if s.modal == .Recovery && !priority && !(msg is .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey | .RevealRecovery) {
             return
         }
@@ -353,9 +353,7 @@ impl ui.App<Msg> for AppState {
                     s.devices = move fresh.devices
                     s.activity = move fresh.activity
                     s.next_act_seq = fresh.next_act_seq
-                    s.pair_uri_display = move fresh.pair_uri_display
-                    s.pair_code_display = move fresh.pair_code_display
-                    s.pair_sas_display = move fresh.pair_sas_display
+                    dui_set_pair_code(mut s, fresh.pair_code_display)
                     if s.approval is .None { s.approval = move fresh.approval }
                     s.selected_item = fresh.selected_item
                     s.focus_search = true
@@ -412,12 +410,6 @@ impl ui.App<Msg> for AppState {
             }
             .CopyField { idx } => dui_copy_field(mut s, idx, false)
             .CopyCode { idx } => dui_copy_field(mut s, idx, true)
-            .CopyCommand => {
-                if s.modal == .AddDevice && !s.is_demo {
-                    let command = s.pair_command.clone()
-                    let _ = dui_queue_copy(mut s, move command, false)
-                }
-            }
             Msg.OpenModal { modal } => {
                 if s.locked && !setup { return }
                 if modal is .Recovery | .TouchID || s.modal != .None { return }
@@ -452,10 +444,7 @@ impl ui.App<Msg> for AppState {
                 s.modal = modal
                 dui_begin_form(mut s, modal)
                 if modal == .Import { s.incoming.focus = true }
-                if modal == .AddDevice {
-                    s.pair_tab_code = !s.is_demo
-                    dui_prepare_pairing(mut s)
-                }
+                if modal == .AddDevice { dui_open_pairing(mut s) }
             }
             Msg.OpenEditItem => {
                 if !s.locked && s.detail is .Some(d) && s.modal == .None {
@@ -468,17 +457,8 @@ impl ui.App<Msg> for AppState {
                     }
                 }
             }
-            Msg.CloseModal => dui_clear_modal(mut s)
-            Msg.SetPairMode { code } => {
-                s.pair_tab_code = code
-                dui_prepare_pairing(mut s)
-            }
-            Msg.GeneratePairCode => {
-                if s.is_demo {
-                    s.pair_nonce += 1
-                    let n = s.pair_nonce
-                    dui_refresh_pairing(mut s, n)
-                } else { dui_prepare_pairing(mut s) }
+            Msg.CloseModal => {
+                if s.modal == .AddDevice { dui_cancel_pairing(mut s) } else { dui_clear_modal(mut s) }
             }
             .GeneratePassword { phrase } => {
                 if dui_editing(s) && dui_login_fields(s) { s.pending_ops.push(.GeneratePassword { phrase }) }

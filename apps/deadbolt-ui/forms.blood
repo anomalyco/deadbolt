@@ -3,7 +3,7 @@
 namespace deadbolt_ui
 
 @derive(Copy, Eq)
-priv enum DuiInput { Name, Path, Password, Confirm, Key, Code, Relay }
+priv enum DuiInput { Name, Path, Password, Confirm, Key, Code }
 
 priv struct DuiSecret {
     field: ui.TextField = ui.TextField {},
@@ -13,14 +13,12 @@ priv struct DuiSecret {
 priv struct DuiForm {
     name: ui.TextField = ui.TextField {},
     path: ui.TextField = ui.TextField {},
-    relay: ui.TextField = ui.TextField {},
     password: DuiSecret = DuiSecret {},
     confirm: DuiSecret = DuiSecret {},
     key: DuiSecret = DuiSecret {},
     code: DuiSecret = DuiSecret {},
     focus: Option<DuiInput> = .None,
     csv: bool = false,
-    hosting: bool = false,
     invitation: str = "",
     hidden: bool = false,
     saved: bool = false,
@@ -47,7 +45,6 @@ priv fn dui_begin_form(mut s: AppState, modal: Modal) {
     dui_clear_form(mut s)
     if modal is .CreateVault | .JoinDevice {
         s.form.name.set("personal")
-        s.form.relay.set(s.settings.relay_url)
         s.form.focus = .Some(.Name)
     }
     if modal == .RecoverVault {
@@ -76,7 +73,6 @@ priv fn dui_input_key(field: DuiInput) -> str {
         .Confirm => "confirm"
         .Key => "key"
         .Code => "code"
-        .Relay => "relay"
     }
 }
 
@@ -105,7 +101,6 @@ priv fn dui_form_changed(mut s: AppState, field: DuiInput, change: ui.FieldChang
     match field {
         .Name => { let _ = s.form.name.apply_change(change) }
         .Path => { let _ = s.form.path.apply_change(change) }
-        .Relay => { let _ = s.form.relay.apply_change(change) }
         .Password => dui_form_secret(mut s.form.password, change)
         .Confirm => dui_form_secret(mut s.form.confirm, change)
         .Key => dui_form_secret(mut s.form.key, change)
@@ -116,7 +111,6 @@ priv fn dui_form_changed(mut s: AppState, field: DuiInput, change: ui.FieldChang
 
 priv fn dui_on_form_name(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Name, change: move change } }
 priv fn dui_on_form_path(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Path, change: move change } }
-priv fn dui_on_form_relay(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Relay, change: move change } }
 priv fn dui_on_form_pass(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Password, change: move change } }
 priv fn dui_on_form_confirm(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Confirm, change: move change } }
 priv fn dui_on_form_key(move change: ui.FieldChange) -> Msg { .FormChanged { field: .Key, change: move change } }
@@ -128,7 +122,6 @@ priv fn dui_form_input(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, field: D
     match field {
         .Name => dui_input(p, s, mut v, "input", hint, s.form.name, dui_on_form_name)
         .Path => dui_input(p, s, mut v, "input", hint, s.form.path, dui_on_form_path)
-        .Relay => dui_input(p, s, mut v, "input", hint, s.form.relay, dui_on_form_relay)
         .Password => dui_input(p, s, mut v, "input", hint, s.form.password.mask, dui_on_form_pass)
         .Confirm => dui_input(p, s, mut v, "input", hint, s.form.confirm.mask, dui_on_form_confirm)
         .Key => dui_input(p, s, mut v, "input", hint, s.form.key.mask, dui_on_form_key)

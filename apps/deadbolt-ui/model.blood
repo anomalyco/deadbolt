@@ -2,11 +2,10 @@
 /// for the native Deadbolt desktop app (prefix `dui_`).
 namespace deadbolt_ui
 
-priv const DUI_DEFAULT_RELAY: str = "wss://relay.deadbolt.local"
+priv const DUI_PAIR_TIMEOUT_MS: u64 = 300_000u64
 priv const DUI_NO_VAULT_HINT: str = "Create a vault or join from another device."
 priv const DUI_MAX_ACTIVITY: u64 = 100u64
 
-priv const DUI_PAIR_B32: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
 @derive(Copy, Eq, Show)
 priv enum Section { Items, Devices, Activity, Health, Trash, Settings }
@@ -73,7 +72,6 @@ priv enum PendingOp {
     Health,
     Import { commit: bool },
     CreateSend,
-    PairPreview,
     RevokeDevice { id_hex: str },
     ToggleFavorite { id_hex: str, favorite: bool },
 }
@@ -197,12 +195,9 @@ priv enum Msg {
     ToggleFieldReveal { idx: u64 },
     CopyField { idx: u64 },
     CopyCode { idx: u64 },
-    CopyCommand,
     OpenModal { modal: Modal },
     OpenEditItem,
     CloseModal,
-    SetPairMode { code: bool },
-    GeneratePairCode,
     GeneratePassword { phrase: bool },
     ToggleDraftReveal,
     NewTitleChanged { change: ui.FieldChange },
@@ -280,12 +275,10 @@ priv struct AppState {
     devices: Vec<DeviceRow>,
     activity: Vec<ActivityRow>,
     modal: Modal,
-    pair_tab_code: bool,
-    pair_uri_display: str,
-    pair_code_display: str,
-    pair_sas_display: str,
-    pair_command: str = "",
-    pair_preview: str = "",
+    pair_code_display: str = "",
+    pair_words: str = "",
+    pair_cli: str = "",
+    pair_cancel: bool = false,
     new_title: ui.TextField,
     new_user: ui.TextField,
     user_mask: ui.TextField = ui.TextField {},
@@ -382,51 +375,25 @@ priv fn dui_basename(path: str) -> str {
     if base.len() == 0u64 { "Vault" } else { base }
 }
 
-// --- pairing display generation (db_crypto + db_sync) ---
+// --- demo pairing code ---
 
-priv fn dui_format_sas(digits: [u8; 6]) -> str {
-    let out: str = ""
-    for i in 0..6u64 {
-        if i == 3u64 { out.push_byte(32u8) }
-        out.push_byte((48u8 + (digits[i] % 10u8)) & 127u8)
-    }
-    out
-}
+priv const DUI_DEMO_WORDS: [str; 16] = ["violin", "garden", "tiger", "lamp", "orbit", "maple", "harbor", "ribbon",
+    "candle", "meadow", "pilot", "summit", "velvet", "anchor", "echo", "falcon"]
 
 priv fn dui_refresh_pairing(mut s: AppState, seed_tag: u64) {
     if !s.is_demo {
-        s.pair_uri_display = ""
-        s.pair_code_display = ""
-        s.pair_sas_display = ""
+        dui_set_pair_code(mut s, "")
         return ()
     }
     let msg: [u8; 8] = [0u8; 8]
     for i in 0..8u64 { msg[i] = ((seed_tag >> (i * 8u64).to_u32()) & 0xffu64).to_u8() }
-    let psk: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-psk", msg) ?? [0x42u8; 32]
-    let room_full: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-room", msg) ?? [0x19u8; 32]
-    let host_hash: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-host", msg) ?? [0x7bu8; 32]
-    let hs_hash: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-pair-sas", msg) ?? [0x33u8; 32]
-    let room: [u8; 16] = [0u8; 16]
-    for i in 0..16u64 { room[i] = room_full[i] }
-
-    let qr = db_sync.QrPayload {
-        version: db_vault.VAULT_VERSION, psk: psk, room_id: room,
-        relay_hint: if s.settings.relay_url.len() == 0 { DUI_DEFAULT_RELAY } else { s.settings.relay_url.clone() }, host_pk_hash: host_hash,
+    let mix: [u8; 32] = db_crypto.blake3_derive_key("deadbolt.v1.ui-demo-pair", msg) ?? [0x42u8; 32]
+    let code = ""
+    for i in 0..4u64 {
+        if i > 0 { code.push("-") }
+        code.push(DUI_DEMO_WORDS[(mix[i] & 15u8).to_u64()])
     }
-    let uri: str = db_sync.pr_qr_uri_encode(qr) ?? "dbpair1:unavailable"
-    let sas_digits: [u8; 6] = db_sync.pr_sas_code(hs_hash) ?? [0u8; 6]
-
-    let code: str = ""
-    for i in 0..4u64 { code.push_byte(DUI_PAIR_B32.byte(room_full[i].to_u64() & 31u64) & 127u8) }
-    let entropy: [u8; 5] = [psk[0], psk[1], psk[2], psk[3], psk[4]]
-    defer db_crypto.wipe_bytes(mut entropy)
-    let phrase = deadbolt.pc_format_code(code, entropy) ?? "Code unavailable"
-    db_crypto.wipe_bytes(mut psk)
-    db_crypto.wipe_bytes(mut room_full)
-    db_crypto.wipe_bytes(mut hs_hash)
-    s.pair_uri_display = uri
-    s.pair_code_display = phrase
-    s.pair_sas_display = dui_format_sas(sas_digits)
+    dui_set_pair_code(mut s, code)
 }
 
 // --- selection & activity helpers ---
@@ -517,8 +484,7 @@ priv fn dui_base_state(
         pw_field: ui.TextField {}, sk_field: ui.TextField {}, unlock_error: unlock_error.clone(),
         section: Section.Items, search_field: ui.TextField {}, items: move items,
         selected_item: 0u64, detail: move first, devices: move devices, activity: move activity,
-        modal: Modal.None, pair_tab_code: false, pair_uri_display: "", pair_code_display: "",
-        pair_sas_display: "", new_title: ui.TextField {}, new_user: ui.TextField {},
+        modal: Modal.None, new_title: ui.TextField {}, new_user: ui.TextField {},
         new_pass: ui.TextField {}, new_url: ui.TextField {}, edit_item_id: "",
         edit_expected_seq: 0u64, edit_orig_url: "", modal_error: "",
         approval: move approval, settings: deadbolt.ss_default(), templates: db_vault.tpl_builtins(),

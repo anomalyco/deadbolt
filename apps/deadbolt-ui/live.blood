@@ -263,45 +263,6 @@ priv fn dui_sync_clip(mut s: AppState, sh: ui.Window, now_ns: u64) -> bool needs
     changed
 }
 
-priv fn dui_pair_command(dir: str, code: bool) -> str {
-    if dir.len() == 0 || dir.starts_with("--") || dir.contains("\n") || dir.contains("\r") { return "" }
-    // Single quotes protect spaces and metacharacters (PowerShell doubles '; POSIX uses '\'').
-    let quoted = if std.os.target() is .Windows { dir.replace("'", "''") } else { dir.replace("'", "'\\''") }
-    let mode = if code { " --code" } else { "" }
-    "deadbolt pair host --vault '$quoted'$mode"
-}
-
-priv fn dui_prepare_pairing(mut s: AppState) {
-    if s.is_demo || s.modal != .AddDevice || s.locked { return }
-    s.pair_preview = ""
-    s.pair_command = match s.session {
-        .Some(session) => dui_pair_command(session.vault_dir, s.pair_tab_code),
-        .None => "",
-    }
-    s.modal_error = ""
-    if s.pair_command.len() == 0 {
-        s.modal_error = "Could not prepare a command for this vault."
-    } else if s.pair_tab_code {
-        s.pending_ops.push(.PairPreview)
-    }
-}
-
-/// Format preview only. Live invitations arrive from the listener.
-priv fn dui_preview_code(mut s: AppState) needs { std.sys.Random } {
-    if s.is_demo || s.modal != .AddDevice || !s.pair_tab_code || s.locked { return }
-    let rnd = std.sys.Random.bytes(9) ?? []
-    defer db_crypto.wipe_bytes(mut rnd.view_of_mut())
-    if rnd.len() != 9 {
-        s.modal_error = "Could not generate a preview."
-        return
-    }
-    let tag = ""
-    for i in 0..4u64 { tag.push_byte(DUI_PAIR_B32.byte(rnd[i].to_u64() & 31) & 127u8) }
-    let entropy: [u8; 5] = [rnd[4], rnd[5], rnd[6], rnd[7], rnd[8]]
-    defer db_crypto.wipe_bytes(mut entropy)
-    s.pair_preview = deadbolt.pc_format_code(tag, entropy) ?? ""
-}
-
 priv fn dui_device_can_revoke(s: AppState, idx: u64) -> bool {
     if s.locked || idx >= s.devices.len() { return false }
     let device = s.devices[idx]

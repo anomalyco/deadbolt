@@ -34,14 +34,7 @@ priv fn duit_setup() -> (ui.Scene<Msg>, AppState, ui.Window) {
 test "duit_lock_screen_renders_and_audits_clean" {
     let (w, app, sh) = duit_setup()
     assert app.locked
-    assert app.pair_sas_display.len() == 7u64
-    assert app.pair_uri_display.len() > 8u64
-    let decoded: Result<u8, db_sync.SyncError> = try {
-        Result.Ok { value: db_sync.pr_qr_uri_decode(app.pair_uri_display)?.version }
-    } catch {
-        err => Result.Err { error: err }
-    }
-    assert decoded is Result.Ok { value: 1u8 }
+    assert app.pair_code_display.split("-").len() == 4
     let warns = duit_step_and_audit(mut w, app, mut sh)
     assert warns == 0u64
     assert sh.core.fb.quads.len() > 0u64
@@ -95,14 +88,11 @@ test "duit_modals_add_device_new_item_and_approval" {
     ui.dispatch(mut w, mut app, Msg.Unlock)
     assert duit_step_and_audit(mut w, app, mut sh) == 0
 
-    // AddDevice modal: QR -> 5-word code -> regenerate.
+    // AddDevice modal: four-word code -> new code.
     ui.dispatch(mut w, mut app, Msg.OpenModal { modal: Modal.AddDevice })
     let old_code: str = app.pair_code_display.clone()
     assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.dispatch(mut w, mut app, Msg.SetPairMode { code: true })
-    assert app.pair_tab_code
-    assert duit_step_and_audit(mut w, app, mut sh) == 0u64
-    ui.dispatch(mut w, mut app, Msg.GeneratePairCode)
+    ui.dispatch(mut w, mut app, Msg.Listen)
     assert app.pair_code_display != old_code
     ui.dispatch(mut w, mut app, Msg.CloseModal)
     assert app.modal == Modal.None
@@ -180,10 +170,10 @@ test "duit_search_select_reveal_revoke_delete_and_lock" {
     // Lock clears pw_field, sk_field, items, details, detail, and devices.
     assert app.is_demo
     assert !app.load_failed
-    assert app.pair_uri_display.len() > 0u64 && app.pair_code_display.len() > 0u64 && app.pair_sas_display.len() > 0u64
+    assert app.pair_code_display.len() > 0u64
     ui.dispatch(mut w, mut app, Msg.Lock)
     assert app.locked
-    assert app.pair_uri_display == "" && app.pair_code_display == "" && app.pair_sas_display == ""
+    assert app.pair_code_display == ""
     assert app.pw_field.value.len() == 0u64
     assert app.sk_field.value.len() == 0u64
     assert app.items.len() == 0u64
@@ -607,7 +597,7 @@ test "duit_stale_edit_preserves_draft_and_real_devices_honest" {
 
         let sk_hex = duit_init_fast_vault(vdir, "stale-pass-7")?
         let st = dui_load_state_from_vault(vdir)
-        assert st.pair_uri_display.len() == 0u64 && st.pair_code_display.len() == 0u64
+        assert st.pair_code_display.len() == 0u64
         let w = ui.Scene.open<Msg>(2048u64, DUIT_W, DUIT_H)
         w.prefer(.Instant)
         let sh = ui.Window.headless(.Dark)

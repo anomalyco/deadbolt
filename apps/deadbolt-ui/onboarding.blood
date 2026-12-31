@@ -38,7 +38,7 @@ priv fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
 
 priv fn dui_setup_ready(s: AppState) -> bool {
     if s.form.name.value.len() == 0 || s.form.password.field.value.len() == 0 { return false }
-    if s.modal == .JoinDevice { s.form.code.field.value.len() > 0 }
+    if s.modal == .JoinDevice { s.form.code.field.value.len() > 0 && dui_pass_ready(s) }
     else if s.modal == .RecoverVault { s.form.code.field.value.len() > 0 && dui_pass_ready(s) }
     else { dui_pass_ready(s) }
 }
@@ -48,19 +48,15 @@ priv fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     let recover = s.modal == .RecoverVault
     let title = if join { "Join device" } else if recover { "Recover vault" } else { "Create vault" }
     let hint = if s.is_demo { "Preview setup with sample data. Nothing is written to disk." }
-        else if join { "Use a live code or pairing link from your other device." }
+        else if join { "On a device that has your vault, open Devices › Add device." }
         else if recover { "Enter your 24-word recovery phrase and choose a new passphrase." }
         else { "Choose a unique passphrase. You’ll save a recovery key next." }
     dui_dialog_title(p, mut v, title, hint)
     dui_form_input(p, s, mut v, .Name, "Vault name", "personal")
     dui_form_input(p, s, mut v, .Path, "Folder", if recover { "Existing vault folder" } else { "Default vault folder" })
     if join {
-        dui_form_input(p, s, mut v, .Password, "Passphrase", "For this device")
-        dui_form_input(p, s, mut v, .Code, "Pairing code", "5-word code or dbpair1: link")
-        dui_form_input(p, s, mut v, .Relay, "Relay URL", "Peer address, e.g. 192.168.1.4:7777")
-        if s.modal_error.len() == 0 {
-            dui_lbl(p, mut v, "peer", "Direct pairing uses the host’s IP address and port.", .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
-        }
+        dui_form_input(p, s, mut v, .Code, "Pairing code", "violin garden tiger lamp")
+        dui_pass_fields(p, s, mut v)
     } else {
         if recover { dui_form_input(p, s, mut v, .Code, "Recovery phrase", "24 words separated by spaces") }
         dui_pass_fields(p, s, mut v)
@@ -75,7 +71,7 @@ priv fn dui_setup_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
 priv fn dui_start_setup(mut s: AppState, join: bool) {
     if (join && s.modal != .JoinDevice) || (!join && s.modal != .CreateVault) || s.live != .None { return }
     if !dui_setup_ready(s) { s.modal_error = "Fill in the required fields."; return }
-    if !join && !dui_confirm_password(mut s) { return }
+    if !dui_confirm_password(mut s) { return }
     let name = s.form.name.value
     if name.len() > deadbolt.VR_MAX_NAME_LEN || (s.form.path.value.len() == 0 && dui_vault_slug(name).len() == 0) {
         s.modal_error = "Choose a shorter name with letters or numbers, or specify a folder."

@@ -375,44 +375,33 @@ test "duit_masked_shortcuts_and_totp_projection_changes" {
     }
 }
 
-test "duit_pair_command_quotes_opaque_paths_and_demo_regenerates" {
-    if std.os.target() is .Windows {
-        assert dui_pair_command("C:\\A B\\O'Brien", true) == "deadbolt pair host --vault 'C:\\A B\\O''Brien' --code"
-    } else {
-        assert dui_pair_command("/A B/O'Brien", true) == "deadbolt pair host --vault '/A B/O'\\''Brien' --code"
-    }
-    assert dui_pair_command("/bad\nline", true) == ""
+test "duit_demo_pairing_shows_four_words_and_regenerates" {
     let (w, app, _) = duit_setup()
     app.locked = false
     ui.dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })
-    assert !app.pair_tab_code && app.pair_command == ""
-    let uri = app.pair_uri_display.clone()
-    let _ = deadbolt.pc_parse_code(app.pair_code_display)?
-    ui.dispatch(mut w, mut app, .GeneratePairCode)
-    assert app.pair_uri_display != uri
-    let _ = deadbolt.pc_parse_code(app.pair_code_display)?
+    assert app.modal == .AddDevice && app.live == .None
+    let code = app.pair_code_display.clone()
+    assert code.split("-").len() == 4
+    ui.dispatch(mut w, mut app, .Listen)
+    assert app.pair_code_display != code && app.pair_code_display.split("-").len() == 4
+    ui.dispatch(mut w, mut app, .CopyPairing)
+    assert app.pending_clip == .Some(app.pair_code_display.clone()) && app.pending_secret
+    assert dui_pair_line_code("pair_code: violin-garden-tiger-lamp\n") == "violin-garden-tiger-lamp"
+    assert dui_pair_line_code("sas: 123456") == ""
+    assert dui_code_words("violin-garden-tiger-lamp") == "violin garden tiger lamp"
 }
-
 
 priv fn duit_check_real_pairing(mut w: ui.Scene<Msg>, mut st: AppState, mut sh: ui.Window, vdir: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    let _ = vdir
     duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
-    assert st.modal == .AddDevice && st.pair_tab_code
-    assert st.pair_command == "deadbolt pair host --vault '$vdir' --code"
-    assert st.pair_preview.len() > 0 && st.pair_uri_display == "" && st.pair_sas_display == ""
-    let _ = deadbolt.pc_parse_code(st.pair_preview)?
-    let previous = st.pair_preview.clone()
-    duit_dispatch(mut w, mut st, .CopyCommand)
-    assert st.pending_clip == .Some(st.pair_command.clone()) && !st.pending_secret
-    duit_dispatch(mut w, mut st, .SetPairMode { code: false })
-    assert st.pair_command == "deadbolt pair host --vault '$vdir'" && st.pair_preview == ""
+    assert st.modal == .AddDevice && st.live == .Listen && st.form.invitation == ""
     assert duit_step_and_audit(mut w, st, mut sh) == 0
+    // Cancel closes the dialog at once and flags the listener to stop.
     duit_dispatch(mut w, mut st, .CloseModal)
-    duit_dispatch(mut w, mut st, .OpenModal { modal: .AddDevice })
-    assert st.pair_preview != previous && st.pair_uri_display == "" && st.pair_sas_display == ""
-    assert duit_step_and_audit(mut w, st, mut sh) == 0
-    duit_dispatch(mut w, mut st, .CloseModal)
-    assert st.pair_preview == "" && st.pair_command == ""
+    assert st.modal == .None && st.pair_cancel && st.live == .Listen
+    st.live = .None
+    st.pair_cancel = false
 }
 
 test "duit_real_revoke_rotates_epoch_and_reseals_session" {

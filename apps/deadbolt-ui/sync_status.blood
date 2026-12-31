@@ -90,24 +90,24 @@ priv fn dui_reset_sync(mut s: AppState) {
 }
 
 priv fn dui_draw_sync_footer(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    let label = if s.sync.label.len() > 0 { s.sync.label.clone() } else { dui_sync_text(s, 0) }
     let failed = s.sync.error.len() > 0 && s.live != .Sync
     let busy = s.live is .Sync | .Listen
     let slot = v.open_stack("sync_status", ui.Box { w: .Fill, h: .Fixed(28.0) })
-    let hint = if failed { "Sync failed: ${s.sync.error}. Sync now" } else { "Sync now" }
-    let _ = dui_hit(p, s, mut v, "btn", hint, false, .SyncNow)
+    let _ = dui_hit(p, s, mut v, "btn", "Sync now", false, .SyncNow)
     let decor = v.open_row("decor", ui.Box {
         w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0),
     })
     v.decorative()
     let dot = v.open_col("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), gap: 0.0,
         style: v.style(ui.Style {
-            bg: .Some(if failed { p.danger } else if busy { p.otp } else if dui_sync_peers(s) == 0 && !s.is_demo { p.faint } else { p.online }),
+            bg: .Some(if failed { p.danger } else if busy { p.otp } else if s.is_demo || s.sync.at_ns > 0 { p.online } else { p.faint }),
             corners: .Circle,
         }),
     })
     v.end(move dot)
-    dui_lbl(p, mut v, "label", label, .Fill, 16.0, 11.5, DUI_BODY, if failed { .Danger } else { .Faint })
+    let ink: ui.tokens.Ink = if failed { .Danger } else { .Faint }
+    if s.sync.label.len() > 0 { dui_lbl(p, mut v, "label", s.sync.label, .Fill, 16.0, 11.5, DUI_BODY, ink) }
+    else { dui_lbl(p, mut v, "label", dui_sync_text(s, 0), .Fill, 16.0, 11.5, DUI_BODY, ink) }
     v.end(move decor)
     v.end(move slot)
 }
