@@ -63,6 +63,49 @@ jobs:
       - name: Hygiene and Python ratchet
         run: blood --no-color run tools.main -- hygiene
 
+  deadbolt-ui-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libharfbuzz-dev libfontconfig-dev libfreetype-dev
+
+      - name: Install pinned Blood toolchain (Linux)
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+
+      # Same static wgpu-native as release.yml: without it the Linux app opens no window.
+      - name: Install wgpu-native (static)
+        run: |
+          set -euo pipefail
+          w="$RUNNER_TEMP/wgpu"
+          mkdir -p "$w/bin" "$w/lib-static"
+          curl -fsSL -o "$w/wgpu.zip" https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $w/wgpu.zip" | sha256sum -c -
+          unzip -q "$w/wgpu.zip" -d "$w"
+          cp "$w/lib/libwgpu_native.a" "$w/lib-static/"
+          cc=$(command -v clang-20 || command -v clang-19 || command -v clang)
+          printf '#!/bin/sh\nexec %s -DUI_LINUX_HAS_WGPU=1 -I"%s/include" -L"%s/lib-static" "$@"\n' "$cc" "$w" "$w" > "$w/bin/wgpu-cc"
+          chmod +x "$w/bin/wgpu-cc"
+          echo "WGPU_CC=$w/bin/wgpu-cc" >> "$GITHUB_ENV"
+
+      - name: Lint and test deadbolt-ui
+        run: |
+          set -euo pipefail
+          blood --no-color lint apps/deadbolt-ui
+          blood --no-color test --engine native apps/deadbolt-ui
+
+      - name: Build deadbolt-ui with the wgpu renderer
+        run: |
+          set -euo pipefail
+          BLOOD_CC="$WGPU_CC" blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
+          if ldd .build/deadbolt-ui | grep -q wgpu; then echo "::error::deadbolt-ui links wgpu-native dynamically"; exit 1; fi
+          nm -D --undefined-only .build/deadbolt-ui | grep -q wgpu && { echo "::error::unresolved wgpu symbols"; exit 1; } || true
+          ls -l .build/deadbolt-ui
+
   extension-e2e:
     runs-on: ubuntu-latest
     steps:
