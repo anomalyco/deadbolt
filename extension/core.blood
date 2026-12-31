@@ -116,6 +116,11 @@ pub struct NetStatus {
     pub error: str = ""
     pub last_sync_ms: u64 = 0u64
     pub merged: u64 = 0u64
+    pub sent: u64 = 0u64
+    pub recv: u64 = 0u64
+    pub peers_ok: u64 = 0u64
+    pub peers_failed: u64 = 0u64
+    pub path: str = ""
     pub paired: Option<Paired> = .None
 }
 

@@ -16,12 +16,22 @@ So vault create, unlock, item writes, replay and merge are the CLI's code, byte 
 
 ## Sync and pairing over blood-p2p
 
-Browsers cannot open sockets, so the wasm never does I/O. The host owns one signaling
-WebSocket to the relay (`wss://p2p.anoma.ly/ws`) and one `RTCPeerConnection` + DataChannel
-per peer, and pumps bytes:
+Browsers cannot open sockets to peers, so the wasm never does I/O. The host owns one WebSocket to
+the relay (`wss://p2p.anoma.ly/ws`) and pumps bytes; peer links run over relay data frames:
 
-- host -> wasm: `net_event` (relay frame, DataChannel open/message/close, timer)
-- wasm -> host: `net_poll` actions (send relay frame, send on DataChannel, open/close a peer)
+- host -> wasm: `net_event` (`ws_open`, `ws_text`, `ws_bin`, `ws_close`, `tick`)
+- wasm -> host: `net_poll` actions (`ws_open {url}`, `ws_text`, `ws_bin`, `ws_close`) and `next_ms`
 
-The sync and pairing engines in `pkg/db_p2p` are sans-IO state machines (feed bytes, get outgoing frames, tick, done), so the wasm runs the same code as the CLI. Native peers talk to a browser peer in blood-p2p's
-`raw_datachannel_mode` (plain DataChannel messages, raw `relay_data` fallback).
+The sync and pairing engines in `pkg/db_p2p` are sans-IO state machines (feed bytes, get outgoing
+frames, tick, done), so the wasm runs the same code as the CLI.
+
+## The extension as host
+
+The extension's popup (`extension/`) is a blood-web app that compiles `deadbolt_wasm` in and calls
+`dbw_device_call_impl` directly (no C ABI, no JS shim). It keeps the archive in
+`chrome.storage.local`, the unlock key for the session in `chrome.storage.session` (wiped by the
+service worker at the 15-minute timeout or OS lock), and runs the relay socket with blood-web's
+`Subs.socket` (`extension/net.blood`). Pairing and sync run while the popup is open: it syncs on
+unlock and after every write. Passkeys are vault items (template `passkey`) the device creates and
+signs with (`passkey_register` / `passkey_assert`); the browser-reported origin is checked against
+the RP ID in the wasm.

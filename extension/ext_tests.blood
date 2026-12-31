@@ -215,3 +215,11 @@ test "totp_of reads fields before notes" {
     assert totp_of(it) == "otpauth://totp/item?secret=JBSWY3DPEHPK3PXP"
     assert totp_of(ItemFull { notes: "otpauth://totp/N?secret=AAAA" }) == "otpauth://totp/N?secret=AAAA"
 }
+
+test "net poll replies decode, with and without a paired record" {
+    let a = decode_or<NetPoll>("{\"ok\":true,\"actions\":[{\"t\":\"ws_text\",\"text\":\"x\"}],\"next_ms\":5,\"status\":{\"phase\":\"pairing\",\"error\":\"\",\"last_sync_ms\":0,\"peers_ok\":0,\"merged\":0,\"path\":\"\"}}")
+    assert a.actions.len() == 1u64 && a.next_ms == 5i64 && a.status.phase == "pairing" && a.status.paired is .None
+    let b = decode_or<NetPoll>("{\"ok\":true,\"actions\":[],\"next_ms\":-1,\"status\":{\"phase\":\"finishing\",\"merged\":0,\"paired\":{\"secret_key\":\"ab\",\"unlock_key\":\"cd\"}}}")
+    assert b.status.phase == "finishing" && b.next_ms == -1i64
+    assert b.status.paired == .Some(Paired { secret_key: "ab", unlock_key: "cd" })
+}

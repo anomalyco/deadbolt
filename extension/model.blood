@@ -165,6 +165,10 @@ pub struct State {
     pub net_next: i64 = -1i64
     pub net_tick: u64 = 0u64
     pub sync_again: bool = false
+    /// Work waiting for a fresh clock reading (blood-web has no synchronous clock, and the
+    /// device's link deadlines run on the time each call carries).
+    pub want_sync: bool = false
+    pub want_pair: bool = false
 
     pub busy: str = ""
     pub step: Option<Step> = .None

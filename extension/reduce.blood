@@ -84,7 +84,7 @@ pub fn enter_main(mut s: State, u: Unlocked, mut c: web.Cmds<Msg>) {
     save_session(s, mut c)
     compute_offer(mut s)
     load_passkeys(mut s)
-    sync_start(mut s, mut c)
+    sync_request(mut s, mut c)
 }
 
 priv fn finish_boot(mut s: State, mut c: web.Cmds<Msg>) {
@@ -128,7 +128,7 @@ priv fn committed(mut s: State, mut c: web.Cmds<Msg>, done: str) {
     persist(mut s, mut c)
     refresh_items(mut s)
     toast(mut s, done)
-    sync_start(mut s, mut c)
+    sync_request(mut s, mut c)
 }
 
 priv fn find_row(s: State, id: str) -> Option<ItemRow> {
@@ -418,7 +418,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if !s.totp_uri.is_empty() { c.clock("now") }
         },
         .Now(e) => {
-            s.now_ms = e.epoch_ms
+            if e.epoch_ms > s.now_ms { s.now_ms = e.epoch_ms }
+            on_clock(mut s, mut c)
             if !s.totp_uri.is_empty() {
                 match core_totp(mut s.core, mut s.rand, now_u64(s), s.totp_uri) {
                     .Ok(t) => {
@@ -436,6 +437,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Sock(ev) => on_socket(mut s, move ev, mut c),
         .NetTick => {
+            s.now_ms += net_wait(s)
             let none: Vec<u8> = []
             net_event(mut s, "tick", "", none.view_of(), mut c)
         },
@@ -702,7 +704,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .SelfTest => {
             if core_selftest() { toast(mut s, "Crypto self-test passed") } else { toast_err(mut s, "Crypto self-test failed") }
         },
-        .SyncNow => sync_start(mut s, mut c),
+        .SyncNow => sync_request(mut s, mut c),
 
         .PairCode(v) => s.pair.code = std.text.ascii_lower_str(v),
         .PairName(v) => s.pair.name = v,
@@ -756,6 +758,9 @@ priv fn run_step(mut s: State, st: Step, mut c: web.Cmds<Msg>) {
                 },
             }
         },
-        .Pair => pair_start(mut s, mut c),
+        .Pair => {
+            s.want_pair = true
+            c.clock("now")
+        },
     }
 }

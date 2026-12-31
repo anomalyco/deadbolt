@@ -462,7 +462,8 @@ priv fn draw_devices(s: State, mut v: web.View<Msg>) {
             v.h2(class: "card-title") { v => v.text("Devices") }
             v.button("sync-now", if net_busy(s) { "Syncing…" } else { "Sync now" }, .SyncNow, class: "btn btn-xs btn-secondary")
         }
-        v.p(class: "muted", id: "sync-status") { v =>
+        let net_detail = "${s.net.path}; sent ${s.net.sent}, received ${s.net.recv}, merged ${s.net.merged}; peers ok ${s.net.peers_ok}, failed ${s.net.peers_failed}; socket ${s.net_url} #${s.net_gen}"
+        v.p(class: "muted", id: "sync-status", title: net_detail) { v =>
             v.text(if !s.net.error.is_empty() && s.net.phase == "failed" { "Sync failed: ${s.net.error}" } else { phase_label(s.net.phase) })
         }
         v.div(class: "list", key: "devices") { v =>

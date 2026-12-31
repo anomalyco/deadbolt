@@ -5,13 +5,15 @@ namespace deadbolt_ext
 
 pub fn net_sock_key(s: State) -> str { "relay-${s.net_gen}" }
 
+/// The wait the pending tick was scheduled with.
+pub fn net_wait(s: State) -> i64 { if s.net_next < 1i64 { 1i64 } else { s.net_next } }
+
 pub fn net_listen(s: State, mut sub: web.Subs<Msg>) {
     if !s.net_url.is_empty() {
         sub.socket(net_sock_key(s), s.net_url) { move e => .Sock(move e) }
     }
     if s.net_next >= 0i64 {
-        let wait: i64 = if s.net_next < 1i64 { 1i64 } else { s.net_next }
-        sub.after("net-${s.net_tick}", std.time.millis(wait), .NetTick)
+        sub.after("net-${s.net_tick}", std.time.millis(net_wait(s)), .NetTick)
     }
 }
 
@@ -44,6 +46,8 @@ pub fn net_pump(mut s: State, mut c: web.Cmds<Msg>) {
     }
     s.net_next = poll.next_ms
     s.net_tick += 1u64
+    // blood-web has no synchronous clock: ask for the time so the next call carries it.
+    if s.net_next >= 0i64 { c.clock("now") }
     on_net_status(mut s, poll.status, mut c)
 }
 
@@ -69,6 +73,25 @@ pub fn on_socket(mut s: State, move ev: web.SocketEvent, mut c: web.Cmds<Msg>) {
     }
 }
 
+/// Asks for the time, then syncs (`on_clock`).
+pub fn sync_request(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.key.is_empty() { return }
+    s.want_sync = true
+    c.clock("now")
+}
+
+/// Runs work that waited for the clock.
+pub fn on_clock(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.want_pair {
+        s.want_pair = false
+        pair_start(mut s, mut c)
+    }
+    if s.want_sync {
+        s.want_sync = false
+        sync_start(mut s, mut c)
+    }
+}
+
 /// Starts a sync with the vault's other devices, or queues one behind the running one.
 pub fn sync_start(mut s: State, mut c: web.Cmds<Msg>) {
     if s.key.is_empty() { return }
@@ -89,11 +112,12 @@ priv fn on_net_status(mut s: State, move st: NetStatus, mut c: web.Cmds<Msg>) {
     let paired: Option<Paired> = st.paired.clone()
     s.net = move st
     if paired is .Some(p) {
-        pair_done(mut s, p, mut c)
+        // The device repeats `paired` until its pairing task winds down: take it once.
+        if s.pair.active { pair_done(mut s, p, mut c) }
         return
     }
     if s.pair.active {
-        s.pair.status = phase_label(s.net.phase)
+        s.pair.status = if s.net.error.is_empty() { phase_label(s.net.phase) } else { "${phase_label(s.net.phase)} (${s.net.error})" }
         if s.net.phase == "failed" {
             s.pair.active = false
             s.pair.status = if s.net.error.is_empty() { "Pairing failed" } else { "Pairing failed: ${s.net.error}" }
@@ -105,7 +129,10 @@ priv fn on_net_status(mut s: State, move st: NetStatus, mut c: web.Cmds<Msg>) {
         refresh_items(mut s)
         compute_offer(mut s)
     }
-    if !net_busy(s) && s.sync_again { sync_start(mut s, mut c) }
+    if !net_busy(s) && s.sync_again {
+        s.sync_again = false
+        sync_request(mut s, mut c)
+    }
 }
 
 pub fn phase_label(phase: str) -> str {

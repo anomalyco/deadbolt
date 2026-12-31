@@ -40,13 +40,13 @@ One suite, no negotiation:
 - **`deadbolt-sync/1`:** `HELLO` (route id proves `K_e`), client-driven 16-ary RBSR over blob hashes, `FETCH`, signed `PUSH`. A device that missed an epoch rotation fetches the sealed handoff manifest (`HANDOFF`) and redials. Blobs are already sealed, so sync moves them verbatim and is idempotent.
 - **`deadbolt-pair/1`:** the host publishes under a lookup key derived from a four-word code; the joiner looks it up, dials the host, and both run `opencode-pair/1` (SPAKE2 + MAC'd enrollment). The joiner sends its keys, the host rotates to a new epoch that includes it and sends the onboarding bundle; the joiner checks the chain and commits.
 - **Blind node:** `deadbolt node` is a blood-p2p peer that stores sealed blobs and pinned head/pack/manifest slots per `route_id = kdf("sync-route", K_e || vault_id)`. Every push and pin is signed by a per-epoch route key the node only knows the public half of. Quotas evict unpinned blobs oldest first and bump an eviction counter so clients resync. Members dial it with throwaway identities.
-- **Browser:** the extension can't open sockets; the wasm core runs the same engines and the page pumps bytes over a relay WebSocket and WebRTC DataChannels ([`docs/WASM_DEVICE.md`](WASM_DEVICE.md)).
+- **Browser:** the extension can't open sockets to peers; the wasm core runs the same engines and the popup pumps bytes over one relay WebSocket ([`docs/WASM_DEVICE.md`](WASM_DEVICE.md)).
 
 ## Clients
 
 - **CLI** (`deadbolt`) and **desktop app** (`deadbolt-ui`, Blood `pkg/ui`) on macOS, Linux and Windows. On Windows, vault folders, the registry and exports get owner-only NTFS ACLs.
 - **macOS:** Touch ID unlock via the Blood `deadbolt-enclave` helper (Secure Enclave), AutoFill via the Blood `DeadboltAutoFill.appex`, packaged into `Deadbolt.app` by `tools package-app`.
-- **Chrome extension:** a full device with its own vault in `chrome.storage.local`, Blood UI via blood-web, no native messaging.
+- **Chrome extension:** a full device with its own vault in `chrome.storage.local`, Blood UI via blood-web, no native messaging: fill and save logins in the top frame, passkeys, four-word join and sync over blood-p2p.
 - **iOS / Android:** Swift and Kotlin UIs over `pkg/db_mobile`: a device keyring opened by passphrase or biometrics, multi-vault item ops, pairing and sync, and a zero-KDF AutoFill viewer pack.
 - **Agents:** `deadbolt mcp` serves item metadata and opaque, host-approved capability handles from `db_broker` over stdio; raw secrets never leave. `ask`/`approve` let a locked device request one credential from an unlocked one (HPKE-sealed request/grant over UDP, signed by a request-only key).
 

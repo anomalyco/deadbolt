@@ -1,7 +1,12 @@
 // End-to-end check of the unpacked extension in headless Chromium over raw CDP (no npm).
 // Usage: bun extension/e2e/e2e.mjs [dist]   (CHROME_BIN: a Chromium that still honors --load-extension)
-// Creates a vault, adds/edits an item, fills a login page, and saves/updates logins from submits.
+// Creates a vault, adds/edits an item, fills a login page, saves/updates logins from submits,
+// creates and signs in with a passkey, and falls back to the browser's WebAuthn. With a CLI
+// (DEADBOLT_CLI, default .build/deadbolt) it also erases the vault, joins a CLI vault with a
+// four-word code over blood-p2p (DEADBOLT_RELAY, default the dev relay) and syncs both ways.
+// E2E_NO_NET=1 skips that part.
 import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -119,6 +124,178 @@ async function openPopup() {
 }
 async function closePopup(p) { await send("Target.closeTarget", { targetId: p.id }).catch(() => {}); await sleep(200); }
 
+// Waits for the popup the service worker opens on its own (WebAuthn).
+async function awaitPopup() {
+  const t = await waitTarget((t) => t.url.endsWith("/popup.html"), 15000).catch(async (e) => {
+    const st = await evaluate(sw, "chrome.storage.session.get(null).then((x) => JSON.stringify(Object.keys(x)))").catch((e) => e.message);
+    const res = await evaluate(tabSession, "JSON.stringify(window.__res)").catch((e) => e.message);
+    throw new Error("no popup (session keys " + st + ", page result " + res + ")");
+  });
+  const s = await attach(t.targetId);
+  await waitFor(s, "document.querySelector('[data-bw-hydrated]') && !document.body.innerText.includes('Loading')");
+  await evaluate(s, H);
+  lastPopup = s;
+  return { s, id: t.targetId };
+}
+
+const PAGE_PK = `
+  window.__b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+  window.__run = (p) => { window.__res = null; p.then((c) => { window.__res = { ok: true, c }; }, (e) => { window.__res = { ok: false, err: e.name + ': ' + e.message }; }); return true; };
+  window.__derToRaw = (der) => { const d = new Uint8Array(der); let i = 2; const out = new Uint8Array(64);
+    for (let k = 0; k < 2; k++) { i++; let len = d[i++]; let v = d.slice(i, i + len); i += len; while (v.length > 32 && v[0] === 0) v = v.slice(1); out.set(v, k * 32 + 32 - v.length); } return out; };
+  true`;
+
+async function passkeys() {
+  await send("Target.closeTarget", { targetId: tabTarget });
+  await openTab(site + "/login");
+  await evaluate(tabSession, PAGE_PK);
+  if (await evaluate(tabSession, "navigator.credentials.create.toString().includes('[native code]')")) throw new Error("the page hook is not installed");
+  // Create: the service worker opens the popup, the user confirms there.
+  await evaluate(tabSession, "__run(navigator.credentials.create({ publicKey: { rp: { id: 'localhost', name: 'Local' }, user: { id: new Uint8Array([1, 2, 3]), name: 'alice', displayName: 'Alice' }, challenge: new Uint8Array(32).fill(7), pubKeyCredParams: [{ type: 'public-key', alg: -7 }] } }))");
+  let p = await awaitPopup();
+  await waitFor(p.s, "__text().includes('Create a passkey for alice on localhost?')");
+  await evaluate(p.s, "__click('Create passkey')");
+  const made = await waitFor(tabSession, "window.__res && (window.__res.ok ? { id: __res.c.id, type: __res.c.type, alg: __res.c.response.getPublicKeyAlgorithm(), att: __res.c.authenticatorAttachment, cd: new TextDecoder().decode(__res.c.response.clientDataJSON), pub: __b64(__res.c.response.getPublicKey()), isPkc: __res.c instanceof PublicKeyCredential } : __res)");
+  if (!made.id || made.type !== "public-key" || made.alg !== -7 || !made.isPkc) throw new Error("bad created credential " + JSON.stringify(made));
+  const cd = JSON.parse(made.cd);
+  if (cd.type !== "webauthn.create" || cd.origin !== site) throw new Error("bad create client data " + made.cd);
+  ok("create a passkey (page hook -> popup -> vault)");
+  await sleep(800);
+  await closePopup(p);
+
+  // Get: signs with the stored key; the page verifies the ES256 signature with WebCrypto.
+  await evaluate(tabSession, `window.__pkid = ${JSON.stringify(made.id)}, window.__pub = ${JSON.stringify(made.pub)}, true`);
+  await evaluate(tabSession, "__run(navigator.credentials.get({ publicKey: { rpId: 'localhost', challenge: new Uint8Array([9, 9, 9]), allowCredentials: [{ type: 'public-key', id: Uint8Array.from(atob(__pkid.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - __pkid.length % 4) % 4)), (ch) => ch.charCodeAt(0)) }] } }))");
+  p = await awaitPopup();
+  await waitFor(p.s, "__text().includes('Sign in to localhost with a passkey') && __text().includes('alice')");
+  await evaluate(p.s, "__click('Sign in')");
+  await waitFor(tabSession, "!!window.__res");
+  const verified = await evaluate(tabSession, `(async () => {
+    if (!__res.ok) return __res.err;
+    const r = __res.c.response;
+    const cd = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
+    if (cd.type !== 'webauthn.get' || cd.origin !== location.origin || cd.challenge !== 'CQkJ') return 'bad client data ' + JSON.stringify(cd);
+    if (__res.c.id !== __pkid || __b64(r.userHandle) !== 'AQID') return 'bad id or user handle';
+    const raw = Uint8Array.from(atob(__pub.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - __pub.length % 4) % 4)), (ch) => ch.charCodeAt(0));
+    const key = await crypto.subtle.importKey('spki', raw, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON));
+    const auth = new Uint8Array(r.authenticatorData);
+    const msg = new Uint8Array(auth.length + 32); msg.set(auth); msg.set(hash, auth.length);
+    const good = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, __derToRaw(r.signature), msg);
+    return good ? 'verified' : 'bad signature';
+  })()`);
+  if (verified !== "verified") throw new Error("passkey sign-in: " + verified);
+  ok("sign in with the passkey (signature verifies)");
+  await sleep(800);
+  await closePopup(p);
+
+  // Fallback: "Use another device" hands the call to the browser's own WebAuthn (a virtual authenticator here).
+  await send("WebAuthn.enable", {}, tabSession);
+  await send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } }, tabSession);
+  await evaluate(tabSession, "__run(navigator.credentials.create({ publicKey: { rp: { id: 'localhost', name: 'Local' }, user: { id: new Uint8Array([4, 5, 6]), name: 'bob', displayName: 'Bob' }, challenge: new Uint8Array(32).fill(1), pubKeyCredParams: [{ type: 'public-key', alg: -7 }] } }))");
+  p = await awaitPopup();
+  await waitFor(p.s, "__text().includes('Create a passkey for bob on localhost?')");
+  await evaluate(p.s, "__click('Use another device')");
+  const native = await waitFor(tabSession, "window.__res && (window.__res.ok ? { id: __res.c.id } : __res)", 20000);
+  if (!native.id || native.id === made.id) throw new Error("fallback did not reach the browser's WebAuthn: " + JSON.stringify(native));
+  ok("passkey fallback to the browser's WebAuthn");
+  await sleep(800);
+  await closePopup(p);
+}
+
+const ROOT = resolve(new URL("../../", import.meta.url).pathname);
+const CLI = process.env.DEADBOLT_CLI || join(ROOT, ".build/deadbolt");
+const RELAY = process.env.DEADBOLT_RELAY || "wss://p2p.dev.anoma.ly/ws";
+const procs = [];
+
+async function pairAndSync() {
+  const dir = mkdtempSync(join(tmpdir(), "deadbolt-e2e-cli-"));
+  const env = { ...process.env, DEADBOLT_VAULT: join(dir, "vault"), DEADBOLT_KDF: "fast", DEADBOLT_PASSWORD: "cli pw", DEADBOLT_RELAY: RELAY, HOME: dir };
+  const run = (args) => new Promise((res, rej) => {
+    const c = spawn(CLI, args, { env });
+    let out = "";
+    c.stdout.on("data", (b) => (out += b));
+    c.stderr.on("data", (b) => (out += b));
+    c.on("close", (code) => (code === 0 ? res(out) : rej(new Error("deadbolt " + args.join(" ") + " -> " + code + "\n" + out))));
+  });
+  const bg = (args) => {
+    const c = spawn(CLI, args, { env });
+    c.out = "";
+    c.stdout.on("data", (b) => (c.out += b));
+    c.stderr.on("data", (b) => (c.out += b));
+    procs.push(c);
+    return c;
+  };
+  try {
+    const init = await run(["init", "--password", "cli pw"]);
+    env.DEADBOLT_SECRET_KEY = init.match(/secret_key[^0-9a-f]*([0-9a-f]{64})/)[1];
+    await run(["add", "--title", "From CLI", "--username", "cli-user", "--password", "cli-secret", "--url", "https://cli.example"]);
+
+    // Erase this browser's vault, then join the CLI's.
+    await evaluate(sw, `chrome.storage.local.set({ relay: ${JSON.stringify(RELAY)} }).then(() => true)`);
+    let p = await openPopup();
+    await evaluate(p.s, "__click('Settings')");
+    await evaluate(p.s, "__click('Reset')");
+    await evaluate(p.s, "__click(\"Erase this browser's vault\")");
+    await waitFor(p.s, "__text().includes('Join a vault you already have')");
+    await closePopup(p);
+    ok("reset the local vault");
+
+    const host = bg(["pair", "host", "--relay", RELAY, "--yes"]);
+    const end = Date.now() + 60000;
+    let code;
+    while (!(code = host.out.match(/\b([a-z]+[- ][a-z]+[- ][a-z]+[- ][a-z]+)\b/)?.[1])) {
+      if (Date.now() > end || host.exitCode !== null) throw new Error("no pairing code from the CLI:\n" + host.out);
+      await sleep(200);
+    }
+    p = await openPopup();
+    await evaluate(p.s, `__t('pair-code', ${JSON.stringify(code)}), __t('pair-password', 'browser pw'), __click('Pair')`);
+    await waitFor(p.s, "__text().includes('Save your recovery kit') || __text().includes('Pairing failed')", 120000)
+      .catch((e) => { throw new Error(e.message + "\nCLI pair host:\n" + host.out); });
+    if (await evaluate(p.s, "__text().includes('Pairing failed')")) throw new Error("pairing failed: " + await evaluate(p.s, "document.getElementById('pair-status')?.textContent"));
+    await evaluate(p.s, "__click('I saved it')");
+    await waitFor(p.s, "__text().includes('+ New')");
+    ok("join a CLI vault with its four-word code (blood-p2p)");
+    for (let i = 0; i < 100 && host.exitCode === null; i++) await sleep(200);
+
+    // The CLI listens; the browser pulls its item, then pushes one of its own.
+    const listen = bg(["listen", "--relay", RELAY]);
+    await sleep(2500);
+    const syncNow = async () => {
+      await evaluate(p.s, "__click('Devices')");
+      await waitFor(p.s, "!!document.getElementById('sync-status')");
+      await waitFor(p.s, "!__text().includes('Syncing…')", 120000);
+      await evaluate(p.s, "__click('Sync now')");
+      await waitFor(p.s, "['Up to date'].includes(document.getElementById('sync-status')?.textContent) || /failed/.test(document.getElementById('sync-status')?.textContent)", 120000);
+      const status = await evaluate(p.s, "document.getElementById('sync-status').textContent");
+      if (status !== "Up to date") throw new Error("sync: " + status + " (" + await evaluate(p.s, "document.getElementById('sync-status').title") + ")\nCLI listen:\n" + listen.out);
+      await evaluate(p.s, "__click('Items')");
+    };
+    await syncNow();
+    await waitFor(p.s, "__text().includes('From CLI')", 10000);
+    ok("sync pulls the CLI's items");
+    await evaluate(p.s, "__click('+ New')");
+    await waitFor(p.s, "!!document.querySelector('[name=item-title]')");
+    await evaluate(p.s, "__t('item-title', 'From Browser'), __t('item-username', 'web-user'), __t('item-password', 'web-secret'), __click('Save item')");
+    await waitFor(p.s, "__text().includes('From Browser')");
+    await syncNow();
+    listen.kill("SIGINT");
+    await sleep(500);
+    const list = await run(["list"]);
+    if (!list.includes("From Browser")) throw new Error("the CLI did not get the browser's item:\n" + list);
+    ok("sync pushes the browser's items to the CLI");
+    await closePopup(p);
+
+    // The joined vault persists: reopening resumes it.
+    p = await openPopup();
+    await waitFor(p.s, "__text().includes('From CLI') && __text().includes('From Browser')");
+    ok("joined vault persists across popups");
+  } finally {
+    for (const c of procs) if (c.exitCode === null) c.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const steps = [];
 function ok(name) { steps.push(name); console.log("ok -", name); }
 
@@ -204,6 +381,11 @@ try {
   p = await openPopup();
   await waitFor(p.s, "__text().includes('Local test')");
   ok("session survives popup close");
+  await closePopup(p);
+
+  await passkeys();
+  if (!process.env.E2E_NO_NET && existsSync(CLI)) await pairAndSync();
+  else console.log("skip - pairing and sync (no CLI at " + CLI + " or E2E_NO_NET)");
   console.log("\nall " + steps.length + " checks passed");
 } catch (err) {
   console.error("FAILED after:", steps.join(", ") || "(nothing)");
