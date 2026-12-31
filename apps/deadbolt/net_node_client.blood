@@ -376,10 +376,50 @@ pub fn nl_sync_vault(
     u: UnlockedVault,
     deadline_ms: u64,
 ) -> nl_SyncStats needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
+    let (st, _) = nl_sync_vault_ho(mut link, sh, u, deadline_ms)?
+    st
+}
+
+/// A newer sealed manifest pinned on this epoch's route (`nl_publish_handoff`): the vault
+/// rotated without this device. Returns `(next_epoch, sealed)` for `dv_apply_handoff`.
+priv fn nl_find_handoff(
+    mut link: nl_Link,
+    route: nl_Route,
+    u: UnlockedVault,
+    pins: [db_sync.PinEntry],
+    deadline_ms: u64,
+) -> Option<(db_vault.EpochId, Vec<u8>)> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    for i: u64 in 0..pins.len() {
+        if pins[i].kind != db_sync.PinKind.Manifest || pins[i].seq <= u.manifest.seq { continue }
+        let sealed = nl_fetch_obj(mut link, pins[i].hash, deadline_ms)?
+        if sealed.len() < 24u64 + db_crypto.CMT_OVERHEAD_LEN { fail .Auth }
+        let plain = try {
+            db_crypto.cmt_open(route.meta_key, hx_copy_24(sealed.view_of(), 0u64), NM_META_AAD_MANIFEST, sealed[24u64..sealed.len()])?
+        } catch { _ => fail .Auth }
+        let pb = std.bytes.Bytes.from_vec(move plain)
+        defer pb.zeroize()
+        let child = bt_decode_manifest(pb.view_of())?
+        let eid = try { db_vault.epoch_id(child)? } catch { _ => fail .Vault }
+        return Option.Some { value: (eid, move sealed) }
+    }
+    Option.None
+}
+
+/// `nl_sync_vault` that stops early with the handoff when this device's epoch was rotated.
+pub fn nl_sync_vault_ho(
+    mut link: nl_Link,
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    deadline_ms: u64,
+) -> (nl_SyncStats, Option<(db_vault.EpochId, Vec<u8>)>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
     let route = nl_derive_route(u.k_epoch, u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id)?
     defer nl_route_wipe(mut route)
     let at = nl_attach(mut link, route, deadline_ms)?
     let pins = nl_pin_list(mut link, deadline_ms)?
+    let ho = nl_find_handoff(mut link, route, u, pins.view_of(), deadline_ms)?
+    if ho is Option.Some { .. } {
+        return (nl_SyncStats { sent: 0u64, recv: 0u64, merged: 0u64, evgen: at.evgen }, move ho)
+    }
     let local_ids = nm_local_delta_hashes(sh, u)?
     let (we_want, node_missing) = nl_rbsr_diff(mut link, local_ids.view_of(), deadline_ms)?
     let recv_cnt: u64 = 0u64
@@ -414,7 +454,58 @@ pub fn nl_sync_vault(
         nl_push_sealed_pin(mut link, route, mut at, route.write_sk, NM_META_AAD_HEAD, hb.view_of(), db_sync.PinKind.Head, head.seq, deadline_ms)?
         sent_cnt += 1u64
     }
-    nl_SyncStats { sent: sent_cnt, recv: recv_cnt, merged: merged, evgen: at.evgen }
+    (nl_SyncStats { sent: sent_cnt, recv: recv_cnt, merged: merged, evgen: at.evgen }, Option.None)
+}
+
+/// Pins this epoch's manifest, sealed for the previous epoch (the handoff this device stored when
+/// it rotated or applied it), on the previous epoch's route, so devices that only sync through the
+/// node can follow the rotation. True when it pinned something.
+pub fn nl_publish_handoff(
+    mut link: nl_Link,
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    deadline_ms: u64,
+) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, crypto.Crypto } fails { CliError } {
+    let ci = vo_find_epoch_id(u.epoch_ids.view_of(), u.bootstrap.current_epoch_id)
+    if ci == 0u64 || ci >= u.epoch_ids.len() { return false }
+    let prev = u.epoch_ids[ci - 1u64]
+    let ho = dv_load_handoff_store(sh)?
+    let Option.Some { value: got } = db_sync.ho_get(ho, prev) else { return false }
+    let (next, sealed) = move got
+    if next != u.bootstrap.current_epoch_id { return false }
+    let k_prev = vo_epoch_key(u, prev)?
+    defer db_crypto.wipe_bytes(mut k_prev)
+    if db_crypto.ct_eq(k_prev, u.k_epoch) { return false }
+    let route = nl_derive_route(k_prev, u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id)?
+    defer nl_route_wipe(mut route)
+    let at = nl_attach(mut link, route, deadline_ms)?
+    let pins = nl_pin_list(mut link, deadline_ms)?
+    if nl_pin_seq_at_least(pins.view_of(), db_sync.PinKind.Manifest, u.manifest.seq) { return false }
+    let h = db_vault.BlobHash { bytes: try { db_crypto.blake3_hash(sealed.view_of())? } catch { _ => fail .Crypto } }
+    let _ = nl_push_obj(mut link, route.route_id, at.conn_nonce, route.write_sk, mut at.msg_seq, h, sealed.view_of(), deadline_ms)?
+    let entry = db_sync.PinEntry { kind: db_sync.PinKind.Manifest, hash: h, seq: u.manifest.seq, size: sealed.len() }
+    let _ = nl_pin_set(mut link, route.route_id, at.conn_nonce, route.admin_sk, mut at.msg_seq, entry, deadline_ms)?
+    true
+}
+
+/// How `ns_sync_rounds` reaches the node: through the relay, or an in-process server (tests).
+pub struct nl_Dial {
+    pub relay: str,
+    pub node_pk: [u8; 32],
+    pub timeout_ms: u64,
+    pub local: bool,
+    pub srv: Option<nn_Server>,
+}
+
+pub fn nl_dial_open(mut d: nl_Dial) -> nl_Link needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    if !d.local { return nl_p2p_link(d.relay, d.node_pk, d.timeout_ms)? }
+    let Option.Some { value: s } = std.mem.replace(mut d.srv, Option.None) else { fail .Corrupt }
+    nl_loop_link(move s)?
+}
+
+pub fn nl_dial_close(mut d: nl_Dial, move link: nl_Link) needs { std.sys.Clock, std.sys.Net, std.sys.Random, crypto.Crypto } {
+    let back = nl_close(move link)
+    if d.local { d.srv = move back }
 }
 
 /// Pins a freshly rotated epoch's sealed manifest and head on its new route (revoke path).

@@ -21,6 +21,7 @@ priv fn ndt_setup(
     )?
     let dev_a = w3ct_make_dev(0x50u8)?
     let dev_b = w3ct_make_dev(0x60u8)?
+    let dev_c = w3ct_make_dev(0x70u8)?
     let genesis_nonce: [u8; 32] = [0x71u8; 32]
     let k_epoch: [u8; 32] = [0x82u8; 32]
     let secret_key: [u8; 32] = [0x93u8; 32]
@@ -29,6 +30,7 @@ priv fn ndt_setup(
         db_vault.DeviceRecord { device_id: rec_id, role: db_vault.MemberRole.RecoveryRoot, ed_pk: rec_pk, kem_lr_pk: rec_kem_pk, noise_pk: rec_noise_pk, active: true },
         db_vault.DeviceRecord { device_id: dev_a.id, role: db_vault.MemberRole.Admin, ed_pk: dev_a.ed_pk, kem_lr_pk: dev_a.kem_pk, noise_pk: dev_a.noise_pk, active: true },
         db_vault.DeviceRecord { device_id: dev_b.id, role: db_vault.MemberRole.Admin, ed_pk: dev_b.ed_pk, kem_lr_pk: dev_b.kem_pk, noise_pk: dev_b.noise_pk, active: true },
+        db_vault.DeviceRecord { device_id: dev_c.id, role: db_vault.MemberRole.Member, ed_pk: dev_c.ed_pk, kem_lr_pk: dev_c.kem_pk, noise_pk: dev_c.noise_pk, active: true },
     ]
     members.sort_by(|x: db_vault.DeviceRecord, y: db_vault.DeviceRecord| -> Ordering {
         rp_cmp_bytes32_ord(x.device_id.bytes, y.device_id.bytes)
@@ -52,6 +54,7 @@ priv fn ndt_setup(
     let mbytes = bt_encode_manifest(manifest)?
     let mhash = db_vault.BlobHash { bytes: db_crypto.blake3_hash(mbytes.view_of())? }
     w3ct_init_vault_for("$prefix-a", dev_a, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
+    w3ct_init_vault_for("$prefix-c", dev_c, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
     w3ct_init_vault_for("$prefix-b", dev_b, vault_id, eid, mbytes.view_of(), mhash, rec_key_id, rec_pk, secret_key, k_epoch, genesis_nonce)?
     std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
     std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
@@ -200,5 +203,52 @@ test "ndt_routes_file_never_exceeds_the_load_bound" {
         assert r is Result.Err { error: CliError.Store }
         let back = nns_load_routes(sh)?
         assert back.len() == 1u64 && back[0u64].fifo.len() == 0u64
+    }
+}
+
+/// One `deadbolt sync --node` as the CLI runs it (`ns_sync_rounds`) over in-process links.
+priv fn ndt_sync_cli(move srv: nn_Server, dir: str, sk: [u8; 32]) -> (nl_SyncStats, nn_Server)
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let sh = vo_store_handle(dir)?
+    let u = vo_unlock(dir, hx_str_to_vec("init-pass-1"), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let dial = nl_Dial { relay: "", node_pk: [0u8; 32], timeout_ms: 0u64, local: true, srv: .Some(move srv) }
+    let r = try { ns_sync_rounds(dir, sh, mut u, b"init-pass-1", sk, mut dial, 60_000u64)? }
+    let .Some(s) = std.mem.replace(mut dial.srv, .None) else { fail CliError.Corrupt }
+    let st = match r { .Ok(v) => v, .Err(e) => { nn_server_wipe(mut s); fail e } }
+    (st, move s)
+}
+
+test "ndt_lagging_device_follows_an_epoch_rotation_through_the_node" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Empty,
+        crypto.Unaudited,
+    } {
+        let sk = ndt_setup("/ndr")?
+        let srv = nn_open("/ndr-node", 32u64 * 1024u64 * 1024u64, ndt_limits())?
+        // Everyone starts on the genesis route.
+        let (_, srv1) = ndt_sync_cli(move srv, "/ndr-a", sk)?
+        let (_, srv2) = ndt_sync_cli(move srv1, "/ndr-b", sk)?
+        // A revokes C (new epoch key) and writes under it; B only ever talks to the node.
+        let c = w3ct_make_dev(0x70u8)?
+        dv_revoke_device("/ndr-a", hx_encode(c.id.bytes), .None, .None, 100u64)?
+        let _ = w2d_add("/ndr-a", "After Rotation", "alice", "rotated-secret", "https://r.example", "")?
+        let (_, srv3) = ndt_sync_cli(move srv2, "/ndr-a", sk)?
+        let (st_b, srv4) = ndt_sync_cli(move srv3, "/ndr-b", sk)?
+        assert st_b.recv >= 1u64
+        let a_eid = vo_read_bootstrap("/ndr-a")?.current_epoch_id
+        assert vo_read_bootstrap("/ndr-b")?.current_epoch_id == a_eid
+        assert std.text.contains(ndt_titles("/ndr-b")?, "After Rotation")
+        // The revoked device finds the handoff too, but cannot follow it.
+        let r = try { ndt_sync_cli(move srv4, "/ndr-c", sk)? }
+        assert r is .Err(_)
+        assert vo_read_bootstrap("/ndr-c")?.current_epoch_id != a_eid
     }
 }
