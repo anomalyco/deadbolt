@@ -1,13 +1,23 @@
-# Blood Deadbolt
+# Deadbolt
 
-A clean-sheet, local-first password manager written in **100% pure Blood** — zero legacy wire compatibility, zero cipher agility, zero C FFI, and zero `unsafe` in core packages. See `docs/ARCHITECTURE.md` for the definitive v1 architecture.
+Local-first password manager in Blood. Start with `README.md` (layout), `docs/ARCHITECTURE.md` (how it works) and `INTERFACE.md` (formats, domains, prefixes). Open gaps live in `HOLES.json`.
 
-## Core Rules
+## Rules
 
-- **Pure Blood core:** every library package under `pkg/` has no `ffi:` block, zero `unsafe`, and zero host-service calls except `pkg/db_store` (`caps: [.Fs]`). While upstream `pkg/tls` (`v0.0.28`) declares `caps: [.Fs]` solely for `TrustStore.system()` and holds NIST P-256 ECDSA, `pkg/db_{crypto,vault,sync,mesh,broker}` and `apps/deadbolt-wasm` carry transitive `caps: [.Fs]` and are guarded by CI against any `std.sys.`, `std.os.`, or `TrustStore` reference; restore `caps: []` once P-256 or `TrustStore.system()` is split upstream. CLI and host adapters live under `apps/` with minimal explicit `caps`. Repo tooling lives in the `std`-only `tools/` package (zero `ffi:`, zero `unsafe`, invoked via `blood run tools.main -- <cmd>`); `scripts/install-toolchain.sh` (pre-Blood bootstrap) and the release boundary `.github/release/*.sh` (runs without the repo toolchain; see `docs/RELEASING.md`) are the only shell scripts, and `tools/python_files.blood` enforces a zero-new-Python ratchet (sole allowlisted exception: offline `apps/deadbolt-ui/fonts/prepare.py`).
-- **Crypto backend:** everything `crypto.Crypto` (`anomalyco/blood` `pkg/crypto`) covers — Ed25519, Argon2id, HMAC/HKDF-SHA-256, PBKDF2, AES-GCM — goes through the service with `needs { crypto.Crypto }`; never hand-write those primitives. Native roots (`deadbolt_cli.main`, `deadbolt_ui.main`, `db_ffi` exports) provide `crypto.awslc.Sys, crypto.awslc.Live` (the only C code, via `allow_ffi` on the root package); wasm exports and package tests provide `crypto.Unaudited`. Pure Blood stays only for what the service lacks (BLAKE3, XChaCha20-Poly1305/ChaCha20-Poly1305, X25519, SHA-1 TOTP). New vectors go in `pkg/db_crypto/kat.blood` so they run on both backends.
-- **Never fork upstream Blood packages:** `tls`, `zip`, `motion`, `ui`, `ui.doc`, and `ui.tokens` are consumed via `source: .Blood` from `anomalyco/blood` at the `toolchain` version in `workspace.blood` and pinned by BLAKE3 hash in `package.lock` (fetched via `blood pkg fetch`). Never vendor or modify them in-repo; fix upstream if needed.
-- **Authoritative spec & vectors:** `docs/ARCHITECTURE.md` (clean-sheet v1, D1–D7) and `INTERFACE.md` — plus the cited RFCs and primary specifications (RFC 8032, 7748, 8439, 5869, 4231, 7693, 9106, 9180, 9496, BLAKE3, `draft-irtf-cfrg-xchacha`, Bellare–Hoang CMT-4, Hoang et al. STREAM, Padmé) — are the normative oracle. Never weaken vectors or expectations to pass.
-- **Contract-first waves:** follow `INTERFACE.md` for exact behavioral contracts, wire layouts, domain strings, error codes, and wiping rules, and `HOLES.json` for locked paths, per-packet file allowlists, and unique package-wide symbol prefixes (Blood namespaces span the entire package).
-- **File size ceiling:** keep every production `.blood` file at or below 800 lines.
-- **Privacy & cleanliness:** never commit private home paths, machine names, internal URLs, credentials, or session IDs.
+- **Pure core:** packages under `pkg/` have no `ffi:` block and no `unsafe`, and only `pkg/db_store` calls `std.sys.Fs` (`blood run tools.main -- hygiene` checks it). Their transitive `caps: [.Fs]` comes from upstream `tls` (`TrustStore.system()`); drop it once upstream splits that out. Host I/O lives in `apps/` and the platform folders.
+- **Crypto:** Ed25519, Argon2id, HMAC/HKDF-SHA-256, PBKDF2 and AES-GCM go through `crypto.Crypto` (`needs { crypto.Crypto }`); never hand-write them. Native roots (`deadbolt_cli.main`, `deadbolt_ui.main`, `db_ffi`) provide `crypto.awslc.Sys, crypto.awslc.Live`; wasm roots and tests provide `crypto.Unaudited`. Blood code stays only for what the service lacks (BLAKE3, XChaCha20/ChaCha20-Poly1305, X25519, SHA-1 TOTP). New vectors go in `pkg/db_crypto/kat.blood`. Never weaken a vector or test to make it pass.
+- **Networking:** sync and pairing run on blood-p2p (`pkg/db_p2p`). Don't add another transport or relay.
+- **Upstream:** `tls`, `crypto`, `ui`, `zip`, `motion`, `http`, blood-p2p and blood-web are consumed from their repos, pinned in `package.lock`. Never vendor or patch them here; fix upstream, or record the gap in `HOLES.json`.
+- **No compat:** no migrations, no legacy formats, no dead code. Delete what a change replaces, including its docs.
+- **Names:** Blood namespaces span a package; every file uses its own prefix (`INTERFACE.md` lists them).
+- **Size:** production `.blood` files stay at or below 800 lines.
+- **No Python** anywhere (`tools python-files`), including inline in workflows.
+- **Privacy:** never commit home paths, machine names, internal URLs, credentials or session ids.
+
+## Workflow
+
+- Work on `dev`: rebase on `origin/dev`, commit small, push. Linear history.
+- Before pushing, run `blood --no-color check --all-errors` and `blood --no-color lint <packages you touched>`; lint **warnings** fail CI (advice doesn't). Run the tests for what you touched.
+- CI: `.github/workflows/ci.yml` (Linux, macOS, Windows, extension e2e, Android) and `ios.yml`. If dev is red, fix it.
+- Keep `README.md`, `docs/ARCHITECTURE.md`, `INTERFACE.md` and `HOLES.json` true when you change what they describe.
+- Build output goes in `.build/`.
