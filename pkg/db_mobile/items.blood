@@ -54,7 +54,12 @@ pub struct DbfItemDetail {
     pub has_totp: bool,
     pub password_changed: Option<str>,
     pub deleted_at: Option<u64>,
+    /// Fields edited on two devices at once: every concurrent value, until an edit resolves it.
+    pub conflicts: Vec<DbfConflict> = [],
 }
+
+@derive(std.Json)
+pub struct DbfConflict { pub field: str, pub secret: bool, pub values: Vec<str> }
 
 @derive(std.Json)
 pub struct DbfDeviceInfo { pub id: str, pub name: Option<str>, pub is_this_device: bool, pub last_seen: Option<u64> }
@@ -139,6 +144,15 @@ pub fn dbf_detail(vault: str, it: deadbolt.LaItemFull) -> DbfItemDetail {
 pub fn dbf_list_full(mut s: DbfSession, vault: str) -> Vec<deadbolt.LaItemFull> needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
     let oi = dbf_vault(mut s, vault)?
     try { deadbolt.la_list_full(s.open[oi].sess)? } catch { e => fail dbf_cli_fail(e) }
+}
+
+/// Every field of `id` holding more than one concurrent value (empty when none).
+pub fn dbf_conflicts(mut s: DbfSession, vault: str, id: str) -> Vec<DbfConflict> needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let oi = dbf_vault(mut s, vault)?
+    let set = try { deadbolt.la_get_conflicts(s.open[oi].sess, id)? } catch { e => fail dbf_cli_fail(e) }
+    let out: Vec<DbfConflict> = []
+    for c in set.conflicts { out.push(DbfConflict { field: if c.is_notes { "notes" } else { c.field.clone() }, secret: c.is_secret, values: c.values.clone() }) }
+    out
 }
 
 pub fn dbf_find_full(mut s: DbfSession, vault: str, id: str) -> deadbolt.LaItemFull needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {

@@ -206,7 +206,9 @@ priv fn dbf_dispatch_session(op: str, req: [u8]) -> str needs { crypto.Crypto, s
     if op == "item_get" {
         let r = dbf_decode<RqItem>(req)?
         let it = dbf_find_full(mut s, r.vault, r.id)?
-        return std.json.encode(dbf_detail(r.vault, it))
+        let d = dbf_detail(r.vault, it)
+        if it.detail.has_conflict { d.conflicts = dbf_conflicts(mut s, r.vault, r.id)? }
+        return std.json.encode(d)
     }
     if op == "item_totp" {
         let r = dbf_decode<RqItem>(req)?
