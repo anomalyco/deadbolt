@@ -8,7 +8,7 @@ namespace db_mobile
 @derive(std.Json) priv struct RqUnlock { private_dir: str, shared_dir: str, passphrase: str = "", wrapping_key: str = "" }
 @derive(std.Json) priv struct RqSess { session: str }
 @derive(std.Json) priv struct RqPass { session: str, passphrase: str, fast_kdf: bool = false }
-@derive(std.Json) priv struct RqName { session: str, name: str = "", vault: str = "", words: str = "" }
+@derive(std.Json) priv struct RqName { session: str, name: str = "", vault: str = "", words: str = "", code: str = "", relay: str = "" }
 @derive(std.Json) priv struct RqVault { session: str, vault: str, trash: bool = false, now: u64 = 0u64, relay: str = "", timeout_ms: u64 = 0u64 }
 @derive(std.Json) priv struct RqItem { session: str, vault: str, id: str, trash: bool = false, now_ms: u64 = 0u64, favorite: bool = false }
 @derive(std.Json) priv struct RqCreate {
@@ -144,6 +144,10 @@ priv fn dbf_dispatch_session(op: str, req: [u8]) -> str needs { crypto.Crypto, s
     if op == "vault_recover" {
         let r = dbf_decode<RqName>(req)?
         return std.json.encode(dbf_recover_vault(mut s, r.name, r.words)?)
+    }
+    if op == "vault_join" {
+        let r = dbf_decode<RqName>(req)?
+        return std.json.encode(dbf_join_vault(mut s, r.name, r.code, r.relay)?)
     }
     if op == "vault_rename" || op == "vault_set_default" || op == "vault_recovery_shown" || op == "vault_forget" {
         let r = dbf_decode<RqName>(req)?

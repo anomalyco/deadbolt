@@ -227,9 +227,10 @@ pub fn la_pair_join_once(
         if !vr_valid_name(name) || !vr_valid_path(clean_dir) { fail .Usage }
         Option.Some { value: vr_default_path()? }
     } else { Option.None }
-    provide { std.sys.Poll.Live } {
+    let sk_hex = provide { std.sys.Poll.Live } {
         pp_pair_join_with_pw(clean_dir, code, la_relay(relay_url), hx_str_to_vec(password), 120_000u64, true)?
     }
+    hx_write_out("paired\nsecret_key: $sk_hex\n")?
     if reg_path_opt is Option.Some { value: rp } {
         vr_add(rp, name, clean_dir)?
     }

@@ -391,8 +391,9 @@ final class MobileSession: @unchecked Sendable {
         throw MobileError.unsupported("Adding a device from iPhone")
     }
 
+    /// Joins the vault another device is offering under `code` (its four words), over the relay.
     func joinIroh(code: String) throws -> MobileVaultInfo {
-        throw MobileError.unsupported("Joining with a code")
+        try call("vault_join", ["code": code, "name": ""], as: MobileVaultInfo.self)
     }
 
     func inspectQrInvite(qrPayload: String, nowUnix: UInt64) throws -> MobilePairPreview {
@@ -438,14 +439,23 @@ final class MobilePairingHandle: @unchecked Sendable {
     func cancel() {}
 }
 
-/// Joining an existing vault before this device is set up. Needs the core's
-/// headless pairing join, which it does not have yet.
+/// Joining an existing vault on first run. The core joins into an unlocked device
+/// keyring, so the code is kept until `finishSplit` sets the device up, then pairs.
 final class MobilePendingJoin: @unchecked Sendable {
+    private let deviceName: String
+    private let state = NSLock()
+    private var code: String?
+
     init(deviceName: String) throws {
-        throw MobileError.unsupported("Joining with a code")
+        self.deviceName = deviceName
     }
 
-    func joinIroh(code: String) throws -> MobilePendingJoinInfo { throw MobileError.unsupported("Joining with a code") }
+    func joinIroh(code: String) throws -> MobilePendingJoinInfo {
+        let words = code.split(whereSeparator: \.isWhitespace)
+        guard words.count == 4 else { throw MobileError.InvalidInput(message: "a code has 4 words") }
+        state.withLock { self.code = words.joined(separator: " ") }
+        return MobilePendingJoinInfo(vaults: ["vault"], inviterName: "")
+    }
 
     func inspectQrInvite(qrPayload: String, nowUnix: UInt64) throws -> MobilePairPreview {
         throw MobileError.unsupported("Pairing by QR code")
@@ -456,14 +466,21 @@ final class MobilePendingJoin: @unchecked Sendable {
     }
 
     func finish(dataDir: String, passphrase: String) throws -> MobileSession {
-        throw MobileError.unsupported("Joining with a code")
+        try finishSplit(privateDir: dataDir, sharedDir: dataDir, passphrase: passphrase)
     }
 
+    /// Sets the device up, then pairs. A failed pairing leaves the device set up with no
+    /// vault; Join a vault in the app tries again.
     func finishSplit(privateDir: String, sharedDir: String, passphrase: String) throws -> MobileSession {
-        throw MobileError.unsupported("Joining with a code")
+        guard let code = state.withLock({ code }) else { throw MobileError.InvalidInput(message: "enter the code first") }
+        let session = try MobileSession.setupSplit(
+            privateDir: privateDir, sharedDir: sharedDir, passphrase: passphrase, deviceName: deviceName
+        )
+        _ = try session.joinIroh(code: code)
+        return session
     }
 
-    func cancel() {}
+    func cancel() { state.withLock { code = nil } }
 }
 
 func mobileIsInitialized(dataDir: String) -> Bool {

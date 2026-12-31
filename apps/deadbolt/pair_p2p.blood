@@ -170,7 +170,7 @@ priv fn pp_join_loop(
     noise_sk: [u8; 32],
     pw: [u8],
     timeout_ms: u64,
-) needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+) -> str needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let deadline = nh_now_ns().saturating_add(pp_secs_to_ns(timeout_ms))
     std.sys.Stdio.eprintln("looking up code...")
@@ -217,8 +217,7 @@ priv fn pp_join_loop(
                     }
                     let _ = nh_peer_send(mut h, host_pub, db_p2p.dp_pair_commit_frame().view_of())
                     nh_peer_finish(mut h, host_pub, 3000u64)
-                    hx_write_out("paired\nsecret_key: $sk_hex\n")?
-                    return ()
+                    return sk_hex
                 }
             }
         }
@@ -230,8 +229,9 @@ priv fn pp_join_loop(
     fail CliError.Timeout
 }
 
+/// Joins with a four-word code and returns the new device's vault secret key (hex).
 pub fn pp_pair_join_with_pw(vault_dir: str, code_in: str, relay_flag: Option<str>, move password: Vec<u8>, timeout_ms: u64, use_udp: bool)
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    -> str needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let pw_buf = std.bytes.Bytes.from_vec(move password)
     defer pw_buf.zeroize()
@@ -252,12 +252,16 @@ pub fn pp_pair_join_with_pw(vault_dir: str, code_in: str, relay_flag: Option<str
     let h = nh_open(relay, ed_seed, use_udp, true)?
     let res = try { pp_join_loop(mut h, vault_dir, code, ed_seed, kem_sk, noise_sk, pw_buf.view_of(), timeout_ms)? }
     nh_close(move h)
-    if res is .Err(e) { fail e }
+    match res {
+        .Ok(sk_hex) => sk_hex,
+        .Err(e) => fail e,
+    }
 }
 
 pub fn pp_pair_join(vault_dir: str, code_in: str, relay_flag: Option<str>, timeout_ms: u64, use_udp: bool)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let pw = hx_read_password(.None, "DEADBOLT_PASSWORD")?
-    pp_pair_join_with_pw(vault_dir, code_in, relay_flag, move pw, timeout_ms, use_udp)?
+    let sk_hex = pp_pair_join_with_pw(vault_dir, code_in, relay_flag, move pw, timeout_ms, use_udp)?
+    hx_write_out("paired\nsecret_key: $sk_hex\n")?
 }

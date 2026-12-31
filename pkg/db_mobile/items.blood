@@ -221,6 +221,44 @@ pub fn dbf_recover_vault(mut s: DbfSession, name: str, words: str) -> DbfVaultIn
     dbf_vault_info(s, s.ring.vaults.len() - 1u64)
 }
 
+/// Joins a vault another device is offering with a four-word code (its `deadbolt pair host`
+/// or Add device), under a random per-vault password kept in the keyring.
+pub fn dbf_join_vault(mut s: DbfSession, name: str, code: str, relay: str) -> DbfVaultInfo needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+    let pw_raw = dbf_rand(32u64)?
+    defer db_crypto.wipe_bytes(mut pw_raw)
+    let password = dbf_hex(pw_raw)
+    let tmp_dir = dbf_path(s.private_dir, "vaults/join-${dbf_hex(dbf_rand(8u64)?)}")
+    dbf_mkdirs(tmp_dir)?
+    let relay_flag: Option<str> = if relay.len() > 0u64 { .Some(relay.clone()) } else { .None }
+    let joined = provide { std.sys.Poll.Live } {
+        try deadbolt.pp_pair_join_with_pw(tmp_dir, code, relay_flag, std.bytes.of_str(password), 120_000u64, true)
+    }
+    let secret_key = match joined {
+        .Ok(sk) => sk,
+        .Err(e) => {
+            dbf_remove_tree(tmp_dir)
+            fail dbf_cli_fail(e)
+        }
+    }
+    let sess = try { deadbolt.la_unlock(tmp_dir, password, secret_key)? } catch { e => fail dbf_cli_fail(e) }
+    let id = deadbolt.hx_encode(sess.unlocked.bootstrap.vault_id.bytes)
+    for rv in s.ring.vaults { if rv.id == id { dbf_remove_tree(tmp_dir); fail dbf_fail(.Conflict, "this device already has that vault") } }
+    let rel = "vaults/${id}"
+    try { std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp_dir), std.path.OsPath.from_str(dbf_path(s.private_dir, rel)))? }
+        catch { _ => fail dbf_fail(.Io, "cannot move joined vault into place") }
+    let clean = name.trim()
+    s.ring.vaults.push(DbfRingVault {
+        id: id.clone(), name: if clean.len() > 0u64 { clean } else { "Vault" }, dir: rel, password: password,
+        secret_key: secret_key, is_default: s.ring.vaults.len() == 0u64, recovery_pending: false,
+    })
+    dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+    dbf_vault_info(s, s.ring.vaults.len() - 1u64)
+}
+
+priv fn dbf_remove_tree(dir: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_tree(dir)? }
+}
+
 priv fn dbf_split_fields(fields: [DbfFieldInput]) -> (str, str, str, str, Vec<deadbolt.LaField>) {
     let username = ""
     let password = ""
