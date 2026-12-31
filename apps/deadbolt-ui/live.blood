@@ -1,5 +1,5 @@
 /// Secrets never enter the slab as unmasked text unless explicitly revealed.
-/// Blood v0.0.27 has no desktop secure field: project one bullet per grapheme and map
+/// Blood v0.0.28 has no desktop secure field: project one bullet per grapheme and map
 /// the editor's byte offsets back to the original document on changes.
 namespace deadbolt_ui
 
