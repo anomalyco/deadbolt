@@ -483,6 +483,66 @@ final class MobilePendingJoin: @unchecked Sendable {
     func cancel() { state.withLock { code = nil } }
 }
 
+// MARK: - The old Deadbolt app
+
+/// What the old app's store brought over (`legacy_setup` / `legacy_import`).
+struct MobileLegacyImport: Decodable, Sendable {
+    var vaults: [MobileVaultInfo]
+    /// Old vaults this device had been removed from, brought over from what it last had.
+    var removed: [String]
+    /// Old vaults brought over before (skipped).
+    var skipped: [String]
+}
+
+struct MobileLegacyListen: Decodable, Sendable {
+    /// This device joined another device's copy of the same old vault; `vault` is now that one.
+    var joined: Bool
+    var vault: MobileVaultInfo
+}
+
+extension MobileSession {
+    private struct LegacyOpened: Decodable {
+        let session: String
+        let vaults: [MobileVaultInfo]
+        let removed: [String]
+        let skipped: [String]
+    }
+
+    /// First run with the old app's store here: checks the old passphrase (`WrongPassphrase`
+    /// leaves the device not set up), sets the device up under it and brings every old vault over.
+    static func legacySetup(
+        privateDir: String, sharedDir: String, legacyDir: String, legacySharedDir: String,
+        passphrase: String, deviceName: String
+    ) throws -> (MobileSession, MobileLegacyImport) {
+        try mobileCore {
+            let opened = try Core.call("legacy_setup", [
+                "private_dir": privateDir, "shared_dir": sharedDir, "legacy_dir": legacyDir,
+                "legacy_shared_dir": legacySharedDir, "passphrase": passphrase, "device_name": deviceName,
+            ], as: LegacyOpened.self)
+            let imported = MobileLegacyImport(vaults: opened.vaults, removed: opened.removed, skipped: opened.skipped)
+            return (MobileSession(handle: opened.session, privateDir: privateDir), imported)
+        }
+    }
+
+    /// Brings the old app's vaults into this set-up device, skipping ones brought over before.
+    func legacyImport(legacyDir: String, legacySharedDir: String, passphrase: String) throws -> MobileLegacyImport {
+        try call("legacy_import", [
+            "legacy_dir": legacyDir, "legacy_shared_dir": legacySharedDir, "passphrase": passphrase,
+        ], as: MobileLegacyImport.self)
+    }
+
+    /// Looks for other devices that brought over the same old vault and merges with them,
+    /// blocking up to `timeoutMs`. Once joined, the vault's id is the other device's.
+    func legacyListen(vault: String, timeoutMs: UInt64) throws -> MobileLegacyListen {
+        try call("legacy_listen", ["vault": vault, "timeout_ms": timeoutMs], as: MobileLegacyListen.self)
+    }
+}
+
+/// The old app's store is in `legacyDir`.
+func mobileLegacyDetect(legacyDir: String) -> Bool {
+    (try? Core.call("legacy_detect", ["legacy_dir": legacyDir], as: Bool.self)) ?? false
+}
+
 func mobileIsInitialized(dataDir: String) -> Bool {
     (try? Core.call("device_initialized", ["private_dir": dataDir], as: Bool.self)) ?? false
 }

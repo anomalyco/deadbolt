@@ -41,6 +41,19 @@ enum AppGroup {
         return dir
     }
 
+    /// The old (Rust) Deadbolt app's private store, `Application Support/deadbolt`
+    /// (`device/`, `v/<id>/` logs). Read only, never created or changed.
+    static func legacyPrivateDirectory(fileManager: FileManager = .default) -> URL? {
+        (try? fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false))?
+            .appending(path: "deadbolt", directoryHint: .isDirectory)
+    }
+
+    /// The old app's App Group store, `<container>/deadbolt` (`v/<id>/gen-<n>.pack`, outbox).
+    static func legacySharedDirectory(fileManager: FileManager = .default) -> URL? {
+        fileManager.containerURL(forSecurityApplicationGroupIdentifier: identifier)?
+            .appending(path: "deadbolt", directoryHint: .isDirectory)
+    }
+
     static func manifestURL(fileManager: FileManager = .default) throws -> URL {
         manifestURL(in: try dataDirectory(fileManager: fileManager))
     }

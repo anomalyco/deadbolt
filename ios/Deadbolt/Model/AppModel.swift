@@ -175,10 +175,20 @@ final class AppModel {
     /// the code a cancelled join went back to.
     var firstJoinNotice: String?
     private var pendingJoin: MobilePendingJoin?
+    /// The old Deadbolt app's store is in this app's container (the app kept its bundle id).
+    private(set) var legacyStoreFound = false
+    /// First run with the old store here: Welcome asks for its passphrase, until Start fresh.
+    private(set) var legacyFirstRun = false
 
     private(set) var session: MobileSession?
     private let dataDir: URL?
     private let sharedDir: URL?
+    /// The old app's private and App Group stores; nil for a test's or demo's own directory.
+    private let legacyDir: URL?
+    private let legacySharedDir: URL?
+    /// `legacy_listen` windows for vaults brought over from the old app (`startLegacyMerge`).
+    private var legacyMerge: Task<Void, Never>?
+    private var legacyMergeRun: UInt64 = 0
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     /// The quiet direct sync `checkPeersIfDue` runs; a sync waits for it.
@@ -230,9 +240,13 @@ final class AppModel {
         if let dataDir {
             self.dataDir = dataDir
             self.sharedDir = sharedDir ?? dataDir
+            legacyDir = nil
+            legacySharedDir = nil
         } else {
             self.dataDir = try? AppGroup.privateDataDirectory()
             self.sharedDir = sharedDir ?? (try? AppGroup.dataDirectory())
+            legacyDir = AppGroup.legacyPrivateDirectory()
+            legacySharedDir = AppGroup.legacySharedDirectory()
         }
         self.preferences = preferences
         self.publishesAutoFill = publishesAutoFill
@@ -263,6 +277,8 @@ final class AppModel {
         }
         protectStore()
         phase = mobileIsInitialized(dataDir: dataPath) ? .locked : .welcome
+        legacyStoreFound = legacyDir.map { mobileLegacyDetect(legacyDir: $0.path(percentEncoded: false)) } ?? false
+        legacyFirstRun = phase == .welcome && legacyStoreFound
     }
 
     private func protectStore() {
@@ -438,6 +454,130 @@ final class AppModel {
         Task.detached(priority: .userInitiated) { pending.cancel() }
     }
 
+    // MARK: - The old Deadbolt app
+
+    /// The old app's store, as the core takes it.
+    private var legacyPaths: (String, String)? {
+        guard let legacyDir else { return nil }
+        return (legacyDir.path(percentEncoded: false), legacySharedDir?.path(percentEncoded: false) ?? "")
+    }
+
+    /// Vaults brought over from the old app that haven't met another device's copy yet.
+    private var legacyMergePending: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "legacyMergePending") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: "legacyMergePending") }
+    }
+
+    /// First run's Start fresh: Welcome's own choices instead of the old vault.
+    func startFresh() { legacyFirstRun = false }
+
+    /// First run with the old app's store here: checks its passphrase, sets this iPhone
+    /// up under it and brings every old vault over. A wrong passphrase is thrown for the
+    /// screen to say (nothing is set up); anything else is reported.
+    func setupFromLegacy(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async throws -> Bool {
+        guard let paths = legacyPaths else { return false }
+        let (old, oldShared) = paths
+        let dir = dataPath
+        let shared = sharedPath
+        let epoch = lockEpoch
+        do {
+            let (session, imported) = try await Self.background {
+                try MobileSession.legacySetup(
+                    privateDir: dir, sharedDir: shared, legacyDir: old, legacySharedDir: oldShared,
+                    passphrase: passphrase, deviceName: deviceName
+                )
+            }
+            legacyMergePending.formUnion(imported.vaults.map(\.id))
+            if let enableFaceID { preferences.faceIDOptedOut = !enableFaceID }
+            if await didUnlock(session, epoch: epoch, enrollFaceID: enableFaceID == true) {
+                show(verbatim: Self.legacySummary(imported))
+            }
+            if phase == .welcome { phase = .locked }
+            legacyFirstRun = false
+            return true
+        } catch MobileError.WrongPassphrase {
+            throw MobileError.WrongPassphrase
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// Settings' Bring over old vault: the old app's vaults into this set-up iPhone,
+    /// skipping ones brought over before. A wrong passphrase is thrown, as above.
+    func importLegacy(passphrase: String) async throws -> Bool {
+        guard let paths = legacyPaths else { return false }
+        let (old, oldShared) = paths
+        do {
+            let imported = try await run {
+                try $0.legacyImport(legacyDir: old, legacySharedDir: oldShared, passphrase: passphrase)
+            }
+            legacyMergePending.formUnion(imported.vaults.map(\.id))
+            if !imported.vaults.isEmpty { await vaultsAdded(imported.vaults) }
+            show(verbatim: Self.legacySummary(imported))
+            startLegacyMerge()
+            return true
+        } catch MobileError.WrongPassphrase {
+            throw MobileError.WrongPassphrase
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    nonisolated static func legacySummary(_ imported: MobileLegacyImport) -> String {
+        switch imported.vaults.count {
+        case 0: imported.skipped.isEmpty ? "No vaults to bring over" : "Already brought over"
+        case 1: "Brought over \(imported.vaults[0].name)"
+        default: "Brought over \(imported.vaults.count) vaults"
+        }
+    }
+
+    /// How long each `legacy_listen` waits, and the pause between rounds. Short: the core
+    /// takes one call at a time, so a long wait would hold up everything else.
+    nonisolated static let legacyListenWindowMs: UInt64 = 8_000
+    nonisolated static let legacyListenPause: Duration = .seconds(20)
+
+    /// While unlocked and active, looks for other devices that brought over the same old
+    /// vault and merges with them. A merged vault takes the other device's id, and stops
+    /// being looked for; so does one this device no longer holds.
+    private func startLegacyMerge() {
+        guard legacyMerge == nil, let session, isActive, !legacyMergePending.isEmpty else { return }
+        legacyMergeRun &+= 1
+        let run = legacyMergeRun
+        let window = Self.legacyListenWindowMs
+        legacyMerge = Task { [weak self] in
+            defer { if let self, self.legacyMergeRun == run { self.legacyMerge = nil } }
+            while !Task.isCancelled {
+                guard let self, self.session === session, self.isActive else { return }
+                if !self.vaultsLoaded { await self.reloadVaults() }
+                let held = Set(self.vaults.map(\.id))
+                let pending = self.legacyMergePending
+                if self.vaultsLoaded, !pending.isSubset(of: held) { self.legacyMergePending = pending.intersection(held) }
+                let ids = pending.intersection(held).sorted()
+                if ids.isEmpty { return }
+                for id in ids {
+                    let result = try? await LongCall.run { try session.legacyListen(vault: id, timeoutMs: window) }
+                    guard !Task.isCancelled, self.session === session else { return }
+                    guard let result, result.joined else { continue }
+                    self.legacyMergePending.remove(id)
+                    if self.selectedVaultId == id { self.selectedVaultId = result.vault.id }
+                    await self.reloadVaults()
+                    self.revision += 1
+                    self.scheduleAutofillRefresh()
+                    self.show(verbatim: "Merged \(result.vault.name) with your other device")
+                }
+                try? await Task.sleep(for: Self.legacyListenPause)
+            }
+        }
+    }
+
+    private func stopLegacyMerge() {
+        legacyMergeRun &+= 1
+        legacyMerge?.cancel()
+        legacyMerge = nil
+    }
+
     /// `offerFaceID` is the unlock screen's "Turn on Face ID" box, or nil
     /// when it wasn't shown. Unchecking it opts out of the offer.
     func unlock(passphrase: String, offerFaceID: Bool? = nil) async -> Bool {
@@ -595,6 +735,7 @@ final class AppModel {
         phase = .unlocked
         startPolling()
         startNetwork()
+        startLegacyMerge()
         scheduleAutofillRefresh(syncRemote: true)
         return true
     }
@@ -671,6 +812,7 @@ final class AppModel {
             peerSync = []
         }
         stopPolling()
+        stopLegacyMerge()
         refreshTask?.cancel()
         pendingVaults = []
         pendingRemote = false
@@ -690,9 +832,11 @@ final class AppModel {
             guard session != nil else { return }
             startPolling()
             startNetwork()
+            startLegacyMerge()
             if wasInBackground { scheduleAutofillRefresh(syncRemote: true) }
         } else {
             stopPolling()
+            stopLegacyMerge()
             // UIKit's notification normally got here first; this is the backstop.
             if background, UIApplication.shared.applicationState == .background { didEnterBackground() }
         }
@@ -727,6 +871,7 @@ final class AppModel {
     func didEnterBackground() {
         stopPolling()
         stopNetwork()
+        stopLegacyMerge()
         pendingAction = nil
         // A Shortcut's sheet is dropped with its action; the AutoFill offer waits.
         mainSheetRequests.removeAll { $0 != .autofillOffer }

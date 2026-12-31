@@ -386,6 +386,9 @@ struct SettingsView: View {
                 LabeledContent("Notifications") { Text(PushRegistrar.shared.isEnabled ? "On" : "Off") }
             }
             NavigationLink("Import") { ImportView() }
+            if model.legacyStoreFound {
+                NavigationLink("Bring over old Deadbolt vault") { LegacyImportView(firstRun: false) }
+            }
         }
     }
 

@@ -14,6 +14,14 @@ struct WelcomeView: View {
     @State private var path: [FirstRunStep] = []
 
     var body: some View {
+        if model.legacyFirstRun {
+            NavigationStack { LegacyImportView(firstRun: true) }
+        } else {
+            choices
+        }
+    }
+
+    private var choices: some View {
         NavigationStack(path: $path) {
             // Centered a little above the middle when it fits; at large
             // text sizes it scrolls instead, under the pinned actions.
