@@ -142,6 +142,7 @@ priv enum Msg {
     Listen,
     CopyPairing,
     TouchUnlock,
+    EnterSecretKey,
     ToggleTouchID,
     EnableTouchID,
     AddField,

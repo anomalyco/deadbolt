@@ -428,9 +428,23 @@ test "duit_real_vault_unlock_verifies_bootstrap" {
             duit_dispatch(mut w, mut again, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
             duit_dispatch(mut w, mut again, Msg.Unlock)
             assert again.locked && again.unlock_error == "Invalid password or secret key"
+            assert duit_step_and_audit(mut w, again, mut sh) == 0u64
             duit_dispatch(mut w, mut again, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
             duit_dispatch(mut w, mut again, Msg.Unlock)
             assert !again.locked && again.session is .Some(_)
+            duit_dispatch(mut w, mut again, Msg.Lock)
+            // "Enter secret key…" asks for the key again; a good one is saved again.
+            duit_dispatch(mut w, mut again, Msg.PwChanged { change: duit_commit_change("wrong-pass") })
+            duit_dispatch(mut w, mut again, Msg.Unlock)
+            duit_dispatch(mut w, mut again, Msg.EnterSecretKey)
+            assert !again.sk_saved && again.locked
+            duit_dispatch(mut w, mut again, Msg.PwChanged { change: duit_commit_change("vault-pass-99") })
+            duit_dispatch(mut w, mut again, Msg.Unlock)
+            assert again.locked && again.unlock_error == "Enter your secret key to unlock."
+            assert again.pw_field.value == "vault-pass-99"
+            duit_dispatch(mut w, mut again, Msg.SkChanged { change: duit_commit_change(sk_hex) })
+            duit_dispatch(mut w, mut again, Msg.Unlock)
+            assert !again.locked && again.sk_saved
             assert duit_step_and_audit(mut w, again, mut sh) == 0u64
             duit_dispatch(mut w, mut again, Msg.Lock)
             dui_forget_sk("/real-vault")

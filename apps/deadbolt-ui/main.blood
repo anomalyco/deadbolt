@@ -136,10 +136,10 @@ impl ui.App<Msg> for AppState {
                 | .CreateVault | .JoinDevice | .RecoverVault => s.modal != .None
             _ => false
         }) || recovery_hold || lock_recover || lock_switch
-        if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .Escape) {
+        if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .EnterSecretKey | .Escape) {
             return
         }
-        if !s.locked && msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock { return }
+        if !s.locked && msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .EnterSecretKey { return }
         // A single dispatch owns the form, selection and destination until I/O.
         for op in s.pending_ops {
             let exclusive = match op {
@@ -198,6 +198,9 @@ impl ui.App<Msg> for AppState {
             .CopyPairing => dui_copy_pairing(mut s)
             .ToggleTouchID => dui_request_touch(mut s)
             .TouchUnlock => dui_request_touch_unlock(mut s)
+            // A remembered key that no longer opens the vault can be typed again; a
+            // successful unlock replaces the saved copy.
+            .EnterSecretKey => { if s.sk_saved { s.sk_saved = false; s.unlock_error = "" } }
             .EnableTouchID => {
                 if s.modal == .TouchID && !s.is_demo && s.touch.available && dui_credentials_ready(s) {
                     dui_start_job(mut s, .EnableTouch, "Enabling Touch ID…")

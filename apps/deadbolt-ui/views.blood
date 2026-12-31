@@ -112,6 +112,10 @@ priv fn dui_unlock(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
             v.spacer("touch_gap", .Fill, .Fixed(8.0))
             dui_btn(p, s, mut v, "touch", "Unlock with Touch ID", .Fill, 36.0, .Secondary, .TouchUnlock)
         }
+        if !s.is_demo && s.sk_saved && s.unlock_error.len() > 0 {
+            v.spacer("key_gap", .Fill, .Fixed(6.0))
+            dui_btn(p, s, mut v, "enter_key", "Enter secret key…", .Fill, 30.0, .Quiet, .EnterSecretKey)
+        }
         if !s.is_demo {
             v.spacer("recover_gap", .Fill, .Fixed(6.0))
             dui_btn(p, s, mut v, "recover", "Recover vault…", .Fill, 30.0, .Quiet, .OpenModal { modal: .RecoverVault })

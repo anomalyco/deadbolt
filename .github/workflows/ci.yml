@@ -72,7 +72,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
-            libharfbuzz-dev libfontconfig-dev libfreetype-dev
+            libharfbuzz-dev libfontconfig-dev libfreetype-dev clang-19
 
       - name: Install pinned Blood toolchain (Linux)
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
