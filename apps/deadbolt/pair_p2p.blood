@@ -4,6 +4,7 @@
 namespace deadbolt
 
 pub const PP_DEFAULT_TIMEOUT_MS: u64 = 300_000u64
+pub const PP_CANCEL_ENV: str = "DEADBOLT_PAIR_CANCEL"
 priv const PP_PUBLISH_TTL: u64 = 300u64
 priv const PP_REPUBLISH_NS: u64 = 240_000_000_000u64
 priv const PP_PAIR_OPEN: u8 = 1u8
@@ -48,6 +49,8 @@ priv fn pp_host_loop(
     let deadline = nh_now_ns().saturating_add(pp_secs_to_ns(timeout_ms))
     let peer: Option<[u8; 32]> = .None
     while nh_now_ns() < deadline {
+        // App hosts cancel through their Env layer; a shell never sets this.
+        if std.sys.Env.var(PP_CANCEL_ENV) is .Some(_) { fail CliError.Timeout }
         nh_pump(mut h, 25u64)?
         if nh_now_ns().saturating_sub(last_pub) >= PP_REPUBLISH_NS && !db_p2p.dp_ph_claimed(ph) {
             seq += 1u64

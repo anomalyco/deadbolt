@@ -254,13 +254,16 @@ priv fn dui_open_created(mut s: AppState) needs { crypto.Crypto, std.sys.Env, st
 }
 
 priv fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
-    dui_dialog_title(p, mut v, "Save your recovery key",
+    let joined = s.form.words.is_empty()
+    dui_dialog_title(p, mut v, if joined { "Save your secret key" } else { "Save your recovery key" },
         if s.is_demo { "Demo only. These sample words and key won’t unlock a real vault." }
+        else if joined { "This device is paired. You’ll need this key and your passphrase to unlock it." }
         else { "Keep these words in order and the secret key somewhere safe." })
     if s.form.hidden {
         dui_btn(p, s, mut v, "reveal", "Show recovery key", .Fill, 34.0, .Secondary, .RevealRecovery)
         return
     }
+    if !joined {
     let grid = v.open_col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0,
         style: v.style(ui.Style { radius: 8.0, bg: .Some(p.card), pad: ui.Insets.xy(14.0, 10.0) }) })
     for i in 0..6u64 {
@@ -277,6 +280,7 @@ priv fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
         v.end(move row)
     }
     v.end(move grid)
+    }
     let key = v.open_row("key", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
     let secret = v.open_col("text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
     dui_caption(p, mut v, "label", "Secret key")
@@ -289,7 +293,7 @@ priv fn dui_recovery_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     v.end(move key)
     dui_checkbox(p, s, mut v, "saved", "I saved my recovery key", s.form.saved, .SavedRecovery)
     let footer = v.open_row("footer", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, align: .Center })
-    dui_btn(p, s, mut v, "phrase", "Copy recovery phrase", .Fixed(172.0), 32.0, .Secondary, .CopyRecovery)
+    if !joined { dui_btn(p, s, mut v, "phrase", "Copy recovery phrase", .Fixed(172.0), 32.0, .Secondary, .CopyRecovery) }
     if s.status_toast.starts_with("Copied") {
         dui_lbl(p, mut v, "status", s.copy_notice, .Fill, 18.0, 11.0, DUI_SMALL, .Quiet)
     } else if s.status_toast == "Clipboard unavailable" {

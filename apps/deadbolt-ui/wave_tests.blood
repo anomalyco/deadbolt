@@ -581,7 +581,7 @@ test "duit_sync_worker_refreshes_active_and_trashed_items_without_peers" {
             let .Ok(done) = move reply else { assert false; return }
             dui_apply_reply(mut app, move done)
             assert app.live == .None && !app.locked && app.session is .Some(_)
-            assert app.status_toast == "No paired devices or extensions" && !app.devices.is_empty()
+            assert app.status_toast == "No other devices in this vault" && !app.devices.is_empty()
             assert app.items.len() == 1 && app.items[0].id == active
             assert app.trash_items.len() == 1 && app.trash_items[0].id == old
             duit_dispatch(mut w, mut app, .OpenModal { modal: .AddDevice })

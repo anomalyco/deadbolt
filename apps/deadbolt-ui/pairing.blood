@@ -12,6 +12,7 @@ priv struct DuiPairState {
     key: str = "",
     invitation: str = "",
     cancel: bool = false,
+    secret: str = "",
 }
 
 priv shareable service DuiPairBridge {
@@ -23,6 +24,8 @@ priv shareable service DuiPairBridge {
     fn take() -> str;
     fn cancel();
     fn cancelled() -> bool;
+    fn publish_secret(key: str);
+    fn take_secret() -> str;
 }
 
 priv layer DuiPairMemory: DuiPairBridge {
@@ -55,6 +58,7 @@ priv layer DuiPairMemory: DuiPairBridge {
             if name == "DEADBOLT_ENCLAVE" { return st.enclave.clone() }
             if name == "DEADBOLT_ENCLAVE_SHA256" { return st.enclave_sha256.clone() }
             if name == "SystemRoot" { return st.system_root.clone() }
+            if name == deadbolt.PP_CANCEL_ENV { return if st.cancel { .Some("1") } else { .None } }
             if name == "DEADBOLT_PASSWORD" {
                 let value = move st.password
                 st.password = ""
@@ -86,6 +90,16 @@ priv layer DuiPairMemory: DuiPairBridge {
     fn cancelled() -> bool {
         std.sync.Shared.with_mutex<DuiPairState, bool>(state, |mut st: DuiPairState| { st.cancel })
     }
+    fn publish_secret(key: str) {
+        std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| { st.secret = key.clone() })
+    }
+    fn take_secret() -> str {
+        std.sync.Shared.with_mutex<DuiPairState, str>(state, |mut st: DuiPairState| {
+            let key = move st.secret
+            st.secret = ""
+            key
+        })
+    }
 }
 
 priv layer DuiJobEnv: std.sys.Env needs { DuiPairBridge } {
@@ -106,6 +120,10 @@ priv layer DuiPairOutput: std.sys.Stdio needs { DuiPairBridge } {
     fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { let _ = into.len(); 0 }
     fn write_out(bytes: [u8]) fails { std.sys.IoError } {
         let line = std.text.from_utf8_slice(bytes) ?? ""
+        if line.starts_with("secret_key: ") {
+            DuiPairBridge.publish_secret(deadbolt.hx_trim_line(dui_slice_str(line, 12, line.len())))
+            return
+        }
         let code = dui_pair_line_code(line)
         if code.len() > 0 { DuiPairBridge.publish(code) }
     }
@@ -138,7 +156,7 @@ priv fn dui_set_pair_code(mut s: AppState, code: str) {
 /// so the host proves both secrets for this one call.
 priv fn dui_pair_host(sess: deadbolt.LaSession, relay: str, password: str, key: str)
     -> str needs { crypto.Crypto, DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
-        std.sys.Random, std.sys.Stdio }
+        std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots }
     fails { deadbolt.CliError } {
     DuiPairBridge.begin(password, key)
     defer DuiPairBridge.begin("", "")

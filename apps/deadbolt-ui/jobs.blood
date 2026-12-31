@@ -18,7 +18,7 @@ priv struct DuiReply {
     session: Option<deadbolt.LaSession> = .None,
     hits: Vec<deadbolt.LaBreachHit> = [],
     message: str = "", error: str = "",
-    dir: str = "", name: str = "",
+    dir: str = "", name: str = "", key: str = "",
 }
 
 priv fn dui_start_job(mut s: AppState, job: DuiJob, message: str) {
@@ -113,9 +113,15 @@ priv fn dui_work_result(req: DuiWork, mut reply: DuiReply)
                     deadbolt.wa_ensure_private_dir(req.dir)?
                 }
             }
+            DuiPairBridge.take_secret()
             reply.message = deadbolt.la_pair_join_once(req.dir, req.name, req.password, req.code, req.relay)?
             reply.dir = req.dir.clone()
             reply.name = req.name.clone()
+            reply.key = DuiPairBridge.take_secret()
+            // The joined device opens with its own new secret key, shown next.
+            if reply.key.len() == 64 {
+                reply.session = .Some(deadbolt.la_unlock(req.dir, req.password, reply.key)?)
+            }
         }
         .TouchUnlock => {
             let boot = deadbolt.vo_read_bootstrap(req.dir)?
@@ -193,6 +199,13 @@ priv fn dui_apply_reply(mut s: AppState, move reply: DuiReply)
     s.live = .None
     s.status_toast = ""
     s.toast_until_ns = 0
+    if job == .Join && reply.error.len() == 0 && reply.key.len() == 64 {
+        s.form.name.set(reply.name)
+        s.form.path.set(reply.dir)
+        s.form.created = move reply.session
+        dui_show_recovery(mut s, [], move reply.key)
+        return
+    }
     if job == .TouchUnlock {
         if reply.session is .Some(sess) {
             dui_finish_unlock(mut s, reply.dir, .Ok(move sess))
