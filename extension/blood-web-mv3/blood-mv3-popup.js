@@ -6,6 +6,7 @@
   const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   const entropy = () => { const b = new Uint8Array(32); crypto.getRandomValues(b); const h = hex(b); b.fill(0); return h; };
   const area = (name) => (name === "session" ? chrome.storage.session : chrome.storage.local);
+  chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
 
   async function tabSend(tabId, msg) {
     const opts = { frameId: 0 };

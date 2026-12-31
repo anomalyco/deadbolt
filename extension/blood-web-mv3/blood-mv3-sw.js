@@ -5,11 +5,21 @@
 const KEY = (tabId) => "bw.capture." + tabId;
 const WEBAUTHN = (tabId) => "bw.webauthn." + tabId;
 
+// Content scripts never read storage: keep chrome.storage.local (sealed vault, device secret
+// key) out of reach of web renderer processes (Chrome 139+; older Chrome keeps the default).
+const trustedOnly = () => chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
+trustedOnly();
+chrome.runtime.onInstalled.addListener(trustedOnly);
+chrome.runtime.onStartup.addListener(trustedOnly);
+
+// The document's real origin is sender.origin; a sandboxed page (CSP sandbox) on victim.com has
+// URL https://victim.com/... but origin "null", and must not be credited with victim.com.
 function topFrame(sender) {
   const tab = sender.tab;
   if (sender.id !== chrome.runtime.id || !tab || typeof tab.id !== "number" || sender.frameId !== 0 || !sender.url) return null;
   let origin;
   try { origin = new URL(sender.url).origin; } catch { return null; }
+  if (typeof sender.origin !== "string" || sender.origin !== origin) return null;
   return /^https?:/.test(origin) ? { tab: tab.id, origin } : null;
 }
 
