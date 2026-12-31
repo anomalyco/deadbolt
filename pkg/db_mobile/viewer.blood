@@ -81,34 +81,73 @@ pub struct DbfViewer { pub vault_id: str, pub vault_dir: str, pub k_outbox: [u8;
 
 // --- domains and TOTP ---
 
-/// Lowercased host of a URL or bare host (`https://a.b.com:8/x` -> `a.b.com`).
+/// Lowercased host of a URL or bare host (`https://a.b.com:8/x` -> `a.b.com`). Empty when the
+/// authority has userinfo (`a@b`), a bad character or no host; IPv6 literals keep their brackets.
 pub fn dbf_host(url: str) -> str {
     let s = std.text.ascii_lower_str(url.trim())
     let start: u64 = match try s.find("://") { .Ok(i) => i + 3u64, .Err(_) => 0u64 }
     let end: u64 = s.len()
     for i in start..s.len() {
         let b = s.byte(i)
-        if b == 47u8 || b == 58u8 || b == 63u8 || b == 35u8 { end = i; break }
+        if b == 47u8 || b == 63u8 || b == 35u8 || b == 92u8 { end = i; break }
     }
-    let host = s[start..end].clone()
-    let at: u64 = match try host.find("@") { .Ok(i) => i + 1u64, .Err(_) => 0u64 }
-    let h = host[at..host.len()].clone()
+    let auth = s[start..end].clone()
+    if auth.contains("@") { return "" }
+    let h = auth.clone()
+    if auth.starts_with("[") {
+        let close = match try auth.find("]") { .Ok(i) => i, .Err(_) => return "" }
+        h = auth[0u64..close + 1u64].clone()
+        let tail = auth[close + 1u64..auth.len()].clone()
+        if !tail.is_empty() && !tail.starts_with(":") { return "" }
+        return h
+    }
+    if auth.contains(":") {
+        let c = match try auth.find(":") { .Ok(i) => i, .Err(_) => return "" }
+        h = auth[0u64..c].clone()
+    }
+    if h.ends_with(".") { h = h[0u64..h.len() - 1u64].clone() }
+    for i in 0u64..h.len() {
+        let b = h.byte(i)
+        if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8 || b == 95u8) { return "" }
+    }
     if h.starts_with("www.") { h[4u64..h.len()].clone() } else { h }
 }
 
-/// Registrable-ish site: the last two labels (three under common two-level suffixes).
+/// Public suffixes made of two labels that the lookup knows about (no full Public Suffix List).
+priv const DBF_MULTI_SUFFIXES: [str; 42] = [
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "net.uk", "me.uk", "ltd.uk", "plc.uk",
+    "co.jp", "ne.jp", "or.jp", "go.jp", "ac.jp",
+    "com.au", "net.au", "org.au", "gov.au", "edu.au",
+    "co.nz", "co.kr", "com.br", "com.cn", "com.mx", "com.tw",
+    "com.sg", "com.hk", "co.in", "co.za", "co.il", "com.tr", "com.ar", "com.pl",
+    "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com",
+    "web.app", "firebaseapp.com", "azurewebsites.net",
+]
+
+priv fn dbf_is_multi_suffix(h: str) -> bool {
+    for i in 0u64..DBF_MULTI_SUFFIXES.len() { if DBF_MULTI_SUFFIXES[i] == h { return true } }
+    let labels = h.split(".")
+    if labels.len() != 2u64 { return false }
+    let sld = labels[0u64]
+    (sld == "co" || sld == "com" || sld == "org" || sld == "net" || sld == "ac" || sld == "gov") && labels[1u64].len() == 2u64
+}
+
+/// Registrable-ish site: the last two labels (three under the known two-label suffixes).
 pub fn dbf_site(host: str) -> str {
+    if host.starts_with("[") { return host.clone() }
     let labels = host.split(".")
     let n = labels.len()
     if n <= 2u64 { return host.clone() }
-    let sld = labels[n - 2u64]
-    let take: u64 = if (sld == "co" || sld == "com" || sld == "org" || sld == "net" || sld == "ac" || sld == "gov") && labels[n - 1u64].len() == 2u64 { 3u64 } else { 2u64 }
+    let last_two = std.text.join(labels.slice(n - 2u64, n), ".")
+    let take: u64 = if dbf_is_multi_suffix(last_two) { 3u64 } else { 2u64 }
     std.text.join(labels.slice(n - take, n), ".")
 }
 
 pub fn dbf_site_matches(query_host: str, domain: str) -> bool {
     if query_host.len() == 0u64 || domain.len() == 0u64 { return false }
-    query_host == domain || query_host.ends_with(".${domain}") || dbf_site(query_host) == domain
+    if query_host == domain { return true }
+    // Subdomains of a stored host match; siblings never do (a.github.io vs b.github.io).
+    query_host.ends_with(".${domain}") && !dbf_is_public_suffix(domain) && !domain.starts_with("[")
 }
 
 pub fn dbf_totp_now(value: str, now_ms: u64) -> DbfTotp fails { DbfFail } {
@@ -299,7 +338,7 @@ pub fn dbf_identities(mut s: DbfSession) -> Vec<DbfIdentity> needs { crypto.Cryp
             for d in e.domains {
                 let site = dbf_site(d)
                 if !dbf_has(doms.view_of(), d) { doms.push(d.clone()) }
-                if !dbf_has(doms.view_of(), site) { doms.push(site) }
+                if !dbf_is_public_suffix(site) && !dbf_has(doms.view_of(), site) { doms.push(site) }
             }
             out.push(DbfIdentity {
                 vault_id: vid.clone(), item_id: e.item_id.clone(), kind: e.kind.clone(), title: e.title.clone(),
@@ -384,16 +423,14 @@ pub fn dbf_hit(vault: str, e: DbfViewEntry) -> DbfViewerHit {
 }
 
 /// Hits for `query` (a URL or host); empty query lists everything.
-priv fn dbf_is_local_host(h: str) -> bool { h == "localhost" || h == "127.0.0.1" || h.starts_with("[") }
+priv fn dbf_is_local_host(h: str) -> bool { h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1" || h == "[::1]" }
 
 /// True for a bare suffix a lookup must never match on (`com`, `co.uk`, `com.br`).
 priv fn dbf_is_public_suffix(h: str) -> bool {
     let labels = h.split(".")
     let n = labels.len()
     if n <= 1u64 { return !dbf_is_local_host(h) }
-    if n > 2u64 { return false }
-    let sld = labels[0u64]
-    (sld == "co" || sld == "com" || sld == "org" || sld == "net" || sld == "ac" || sld == "gov") && labels[1u64].len() == 2u64
+    dbf_is_multi_suffix(h)
 }
 
 /// Items for `query` (a URL or host). Refuses (`InvalidInput`) plain `http://` off localhost,
@@ -401,6 +438,7 @@ priv fn dbf_is_public_suffix(h: str) -> bool {
 pub fn dbf_viewer_hits(v: DbfViewer, query: str) -> Vec<DbfViewerHit> fails { DbfFail } {
     let q = std.text.ascii_lower_str(query.trim())
     let host = dbf_host(query)
+    if q.len() > 0u64 && host.len() == 0u64 { fail dbf_bad_input("not a site") }
     if q.contains("://") && !q.starts_with("https://") && !(q.starts_with("http://") && dbf_is_local_host(host)) {
         fail dbf_bad_input("only https sites can be filled")
     }

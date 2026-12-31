@@ -15,3 +15,43 @@ test "viewer_lookup refuses http off localhost and bare suffixes" {
     assert (try { dbf_viewer_hits(v, "co.uk")? }) is .Err(_)
     assert (try { dbf_viewer_hits(v, "http://localhost:3000")? }) is .Ok(_)
 }
+
+priv fn dvt_viewer_at(domain: str) -> DbfViewer {
+    let e = DbfViewEntry { item_id: "a", kind: "login", title: "Site", username: "alice", domains: [domain.clone()], password: "pw" }
+    DbfViewer { vault_id: "v", vault_dir: "/v", k_outbox: [0u8; 32], entries: [e] }
+}
+
+test "dbf_host takes the real host past userinfo, backslashes and IPv6 literals" {
+    assert dbf_host("https://bank.com:x@evil.com/") != "bank.com"
+    assert dbf_host("https://evil.com\\@bank.com") != "bank.com"
+    assert dbf_host("https://[2001:db8::1]:443/x") == "[2001:db8::1]"
+    assert dbf_host("https://[2001:db8::2]/") != dbf_host("https://[2001:db8::1]/")
+    assert dbf_host("https://Login.Bank.com.:8443/x?y") == "login.bank.com"
+}
+
+test "viewer_lookup refuses userinfo tricks, empty hosts and http to IPv6" {
+    let v = dvt_viewer()
+    assert (try { dbf_viewer_hits(v, "https://bank.com:x@evil.com/")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "http://localhost:1@evil.com/")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "https://evil.com\\@bank.com")? }) is .Ok(none) && none.len() == 0u64
+    assert (try { dbf_viewer_hits(v, "https://")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "https:///x")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "https://:443/")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "http://[2001:db8::1]/")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "http://[::1]:3000/")? }) is .Ok(_)
+    assert (try { dbf_viewer_hits(v, "")? }) is .Ok(all) && all.len() == 1u64
+}
+
+test "viewer_lookup never matches sibling sites under a shared hosting suffix" {
+    let v = dvt_viewer_at("alice.github.io")
+    assert (try { dbf_viewer_hits(v, "https://alice.github.io/")? }) is .Ok(h) && h.len() == 1u64
+    assert (try { dbf_viewer_hits(v, "https://mallory.github.io/")? }) is .Ok(h2) && h2.len() == 0u64
+    assert (try { dbf_viewer_hits(v, "github.io")? }) is .Err(_)
+    assert (try { dbf_viewer_hits(v, "me.uk")? }) is .Err(_)
+    assert dbf_site("alice.github.io") == "alice.github.io"
+    assert dbf_site("shop.example.co.jp") == "example.co.jp"
+    assert dbf_site("www.bank.com") == "bank.com"
+    let w = dvt_viewer_at("login.bank.com")
+    assert (try { dbf_viewer_hits(w, "https://bank.com/")? }) is .Ok(h3) && h3.len() == 1u64
+    assert (try { dbf_viewer_hits(w, "https://evil-bank.com/")? }) is .Ok(h4) && h4.len() == 0u64
+}
