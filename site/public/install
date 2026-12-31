@@ -55,7 +55,7 @@ if [ "$os" = linux ]; then
     musl) libc="-musl" ;;
     "")
       if ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl || ! glibc_at_least_2_34; then
-        libc="-musl"
+        fail "deadbolt needs glibc 2.34 or newer (there is no musl build)"
       fi
       ;;
     *) fail "DEADBOLT_LIBC must be gnu or musl, not $DEADBOLT_LIBC" ;;

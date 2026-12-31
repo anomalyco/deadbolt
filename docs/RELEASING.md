@@ -11,23 +11,24 @@ registry entry is `registry/deadbolt.json` in `anomalyco/release`).
 | `dev` | `gh workflow run release.yml --ref dev -f channel=dev` | `0.0.0-dev-<run>[.<attempt>]` | release service `dev`, npm `@deadbolt/cli@dev` |
 | `stable` | `git tag vX.Y.Z && git push origin vX.Y.Z` | `X.Y.Z` | release service `stable`, npm `latest`, GitHub release, Homebrew |
 
-`blood run tools.main -- stamp-version <version> [channel [musl]]` writes the
+`blood run tools.main -- stamp-version <version> [channel]` writes the
 version and channel into `apps/deadbolt/main.blood` (`VERSION`,
-`BUILD_CHANNEL`, `BUILD_VARIANT`) and `extension/manifest.json` before each
-build; it is never committed. `deadbolt version` prints `deadbolt <v> (<channel>)`.
+`BUILD_CHANNEL`, `BUILD_VARIANT`) before each build, and `stamp-manifest`
+writes the version into the built `extension/dist/manifest.json`; neither is
+committed. `deadbolt version` prints `deadbolt <v> (<channel>)`.
 
 ## Jobs
 
 ```text
 plan             channel, version, notes                                      [no secrets]
-build-linux-*    deadbolt + deadbolt-ui (glibc 2.34+), static musl deadbolt  [no secrets]
+build-linux-*    deadbolt + deadbolt-ui (glibc 2.34+)                         [no secrets]
 build-windows    deadbolt.exe + deadbolt-ui.exe (zip and bare)               [no secrets]
 build-macos      thin arm64/x64 CLI + enclave helper; universal Deadbolt.app
                  (Contents/Helpers/deadbolt, deadbolt-enclave), ad hoc        [no secrets]
-build-extension  Chrome Web Store zip (manifest version stamped, dist/deadbolt.wasm) [no secrets]
+build-extension  Chrome Web Store zip of extension/dist (blood-web popup, version stamped) [no secrets]
 sign-macos       Developer ID sign, notarize, staple; zip + DMG               [release env]
 verify-macos     Gatekeeper, staples, code identities, launch                [no secrets]
-build-npm        @deadbolt/cli + 6 platform packages, install-checked        [no secrets]
+build-npm        @deadbolt/cli + 4 platform packages, install-checked        [no secrets]
 publish          cli, desktop, extension to anoma.ly/release (OIDC)          [release env]
 publish-npm      npm trusted publishing (OIDC, provenance)                   [release env]
 github           stable: GitHub release with every file + SHA256SUMS         [contents: write]
@@ -53,7 +54,7 @@ homebrew         stable: formula + cask to anomalyco/homebrew-tap            [re
 
 | Artifact | Target | File |
 | --- | --- | --- |
-| `cli` | `linux-{x64,arm64}[-musl]`, `macos-{arm64,x64}`, `windows-x64` | `deadbolt-<v>-<os>-<arch>[-musl].tar.gz` / `.zip` |
+| `cli` | `linux-{x64,arm64}`, `macos-{arm64,x64}`, `windows-x64` | `deadbolt-<v>-<os>-<arch>.tar.gz` / `.zip` |
 | | `<target>-bin` | bare `deadbolt[.exe]` (the updater's file) |
 | `desktop` | `macos-{arm64,x64}` / `-dmg` | `Deadbolt-<v>-macos-universal.zip` / `.dmg` |
 | | `linux-{x64,arm64}`, `windows-x64` | the CLI tarball / zip (it carries `deadbolt-ui`) |
@@ -82,3 +83,5 @@ rollout bucket (kept beside the vault registry) must be under
   Developer ID (`anomaly.blood-deadbolt.cli`, team `5NZ4Q7NXJ4`).
 - Homebrew, npm, Nix and `/usr` installs get their package manager's command
   instead. Source builds have no channel and need `--channel`.
+There is no static musl build: the native crypto backend (`crypto.awslc`)
+ships no musl archive, so Alpine and glibc older than 2.34 are unsupported.

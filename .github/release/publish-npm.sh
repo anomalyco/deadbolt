@@ -15,7 +15,7 @@ case "$DEADBOLT_RELEASE_CHANNEL" in
   dev | beta) tag=$DEADBOLT_RELEASE_CHANNEL ;;
   *) die "No npm dist-tag for channel $DEADBOLT_RELEASE_CHANNEL." ;;
 esac
-platforms=(linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl darwin-arm64 darwin-x64)
+platforms=(linux-x64 linux-arm64 darwin-arm64 darwin-x64)
 order=()
 for p in "${platforms[@]}"; do order+=("deadbolt-cli-$p-$v.tgz"); done
 order+=("deadbolt-cli-$v.tgz")

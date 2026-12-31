@@ -104,8 +104,8 @@ jobs:
 
   # ---- Build: repository code; no environment, secrets, or id-token --------
 
-  # deadbolt and deadbolt-ui (glibc 2.34+), and a static musl deadbolt for
-  # Alpine, containers and older glibc.
+  # deadbolt and deadbolt-ui (glibc 2.34+). No static musl build: crypto.awslc
+  # ships no musl archive.
   build-linux-x64:
     name: Build Linux x64
     needs: plan
@@ -115,7 +115,6 @@ jobs:
       V: ${{ needs.plan.outputs.version }}
       CH: ${{ needs.plan.outputs.release-channel }}
       ARCH: x64
-      TRIPLE: x86_64
     outputs:
       digest: ${{ steps.pack.outputs.digest }}
     steps: &linux-steps
@@ -127,39 +126,34 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
-            libharfbuzz-dev libfontconfig-dev libfreetype-dev musl-tools musl-dev
+            libharfbuzz-dev libfontconfig-dev libfreetype-dev
       - name: Install pinned Blood toolchain
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
       - name: Build
         run: |
           set -euo pipefail
-          mkdir -p .build/gnu .build/musl
+          mkdir -p .build/gnu
           blood --no-color run tools.main -- stamp-version "$V" "$CH"
           blood --no-color build deadbolt_cli.main --release -o .build/gnu/deadbolt
           blood --no-color build deadbolt_ui.main --release -o .build/gnu/deadbolt-ui
-          blood --no-color run tools.main -- stamp-version "$V" "$CH" musl
-          blood --no-color build deadbolt_cli.main --release --target "$TRIPLE-unknown-linux-musl" -o .build/musl/deadbolt
       - name: Check
         run: |
           set -euo pipefail
           want="deadbolt $V"
           [ -z "$CH" ] || want="$want ($CH)"
-          for bin in .build/gnu/deadbolt .build/musl/deadbolt; do
+          for bin in .build/gnu/deadbolt; do
             [ "$("$bin" version)" = "$want" ] || { echo "::error::$bin version is '$("$bin" version)', expected '$want'."; exit 1; }
           done
           .build/gnu/deadbolt selftest
-          # glibc builds run on glibc 2.34 or newer; the musl build is static.
+          # The builds run on glibc 2.34 or newer.
           for bin in .build/gnu/deadbolt .build/gnu/deadbolt-ui; do
             newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
             [ "$(printf '%s\nGLIBC_2.34\n' "$newest" | sort -V | tail -1)" = GLIBC_2.34 ] ||
               { echo "::error::$bin needs $newest, newer than glibc 2.34."; exit 1; }
           done
           for lib in $(readelf -dW .build/gnu/deadbolt | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
-            case "$lib" in libc.so.6 | libm.so.6 | ld-linux-*) ;; *) echo "::error::deadbolt needs $lib."; exit 1 ;; esac
+            case "$lib" in libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | ld-linux-*) ;; *) echo "::error::deadbolt needs $lib."; exit 1 ;; esac
           done
-          if readelf -lW .build/musl/deadbolt | grep -q 'Requesting program interpreter' || readelf -dW .build/musl/deadbolt | grep -q '(NEEDED)'; then
-            echo "::error::The musl deadbolt is not static."; exit 1
-          fi
       - id: pack
         name: Package
         run: |
@@ -168,10 +162,8 @@ jobs:
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
           tar -czf "$dist/deadbolt-$V-linux-$ARCH.tar.gz" -C .build/gnu deadbolt deadbolt-ui
-          tar -czf "$dist/deadbolt-$V-linux-$ARCH-musl.tar.gz" -C .build/musl deadbolt
           cp .build/gnu/deadbolt "$dist/deadbolt-$V-linux-$ARCH"
           cp .build/gnu/deadbolt-ui "$dist/deadbolt-ui-$V-linux-$ARCH"
-          cp .build/musl/deadbolt "$dist/deadbolt-$V-linux-$ARCH-musl"
           echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
           ls -l "$dist"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -190,7 +182,6 @@ jobs:
       V: ${{ needs.plan.outputs.version }}
       CH: ${{ needs.plan.outputs.release-channel }}
       ARCH: arm64
-      TRIPLE: aarch64
     outputs:
       digest: ${{ steps.pack.outputs.digest }}
     steps: *linux-steps
@@ -223,6 +214,10 @@ jobs:
       - name: Install pinned Blood toolchain
         run: |
           set -euo pipefail
+          # blood pkg fetch lists .zip native archives (crypto.awslc) with unzip, which Git Bash lacks.
+          command -v unzip >/dev/null || choco install unzip -y --no-progress >&2
+          export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+          echo 'C:\ProgramData\chocolatey\bin' >> "$GITHUB_PATH"
           export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")"
           bin="$(bash scripts/install-toolchain.sh)"
           cygpath -w "$bin" >> "$GITHUB_PATH"
@@ -341,8 +336,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Chrome Web Store zip: extension/dist as written by deadbolt_ext_build
-  # (version-stamped manifest, blood-web popup + runtime, MV3 glue, static files).
+  # The Chrome Web Store zip: extension/dist as deadbolt_ext_build writes it
+  # (manifest, blood-web popup and runtime, MV3 glue, static assets), with the
+  # release version stamped into its manifest.
   build-extension:
     name: Build extension
     needs: plan
@@ -350,7 +346,6 @@ jobs:
     timeout-minutes: 30
     env:
       V: ${{ needs.plan.outputs.version }}
-      CH: ${{ needs.plan.outputs.release-channel }}
     outputs:
       digest: ${{ steps.pack.outputs.digest }}
     steps:
@@ -363,10 +358,9 @@ jobs:
       - name: Build
         run: |
           set -euo pipefail
-          blood --no-color run tools.main -- stamp-version "$V" "$CH"
-          mkdir -p extension/dist
           blood --no-color build deadbolt_ext.bw_call --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/popup.wasm
           blood --no-color run deadbolt_ext_build.main -- extension/dist
+          blood --no-color run tools.main -- stamp-manifest extension/dist/manifest.json "$V"
       - id: pack
         name: Package
         run: |
@@ -375,12 +369,12 @@ jobs:
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
           zip="$dist/deadbolt-extension-$V.zip"
-          (cd extension/dist && zip -X -r -q "$zip" . -x '.*')
+          (cd extension/dist && zip -X -r -q "$zip" .)
           check=$(mktemp -d)
           unzip -q "$zip" -d "$check"
-          jq -e --arg n "$V" '.manifest_version == 3 and (.version_name // .version) == $n' "$check/manifest.json" > /dev/null ||
+          jq -e --arg n "$V" '.manifest_version == 3 and .version_name == $n' "$check/manifest.json" > /dev/null ||
             { echo "::error::The extension manifest is not stamped $V."; exit 1; }
-          [ -s "$check/popup.wasm" ] || { echo "::error::The extension has no popup.wasm."; exit 1; }
+          [ -s "$check/popup.wasm" ] && [ -s "$check/popup.html" ] || { echo "::error::The extension has no popup."; exit 1; }
           echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
           unzip -l "$zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -416,8 +410,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-macos
-          path: ${{ runner.temp }}/in
+          name: build-macos
+          path: ${{ runner.temp }}/in/build-macos
       - run: bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" "build-macos=${{ needs.build-macos.outputs.digest }}"
       - name: Require the Apple notary identifiers
         env:
@@ -479,8 +473,8 @@ jobs:
       - *checkout-release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: sign-macos
-          path: ${{ runner.temp }}/in
+          name: sign-macos
+          path: ${{ runner.temp }}/in/sign-macos
       - run: bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" "sign-macos=${{ needs.sign-macos.outputs.digest }}"
       - name: Gatekeeper, staples, identities, and a launch
         run: |
@@ -628,8 +622,8 @@ jobs:
       - *setup-node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: build-npm
-          path: ${{ runner.temp }}/in
+          name: build-npm
+          path: ${{ runner.temp }}/in/build-npm
       - run: bash .github/release/verify-artifacts.sh "$RUNNER_TEMP/in" "build-npm=${{ needs.build-npm.outputs.digest }}"
       - run: bash .github/release/publish-npm.sh "$RUNNER_TEMP/in/build-npm"
       - name: Record the npm distribution

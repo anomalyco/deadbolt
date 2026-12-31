@@ -30,13 +30,12 @@ package_json() {
 pack() { (cd "$1" && npm pack --ignore-scripts --silent --pack-destination "$out" > /dev/null); }
 
 dependencies='{}'
-for target in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl darwin-arm64 darwin-x64; do
+for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
   name="@deadbolt/cli-$target"
   dir="$work/cli-$target"
   arch=${target#*-}
   arch=${arch%-musl}
   case "$target" in
-    linux-*-musl) libc=musl files="deadbolt" what="Linux $arch (musl, static, CLI only)" ;;
     linux-*) libc=glibc files="deadbolt deadbolt-ui" what="Linux $arch (glibc, with the desktop app)" ;;
     darwin-*) libc= files="deadbolt deadbolt-enclave" what="macOS $arch (the app is Deadbolt.app)" ;;
   esac

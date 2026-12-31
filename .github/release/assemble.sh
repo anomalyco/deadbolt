@@ -11,7 +11,7 @@ in=$1
 dist=$2
 v=$DEADBOLT_VERSION
 files=()
-for t in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
+for t in linux-x64 linux-arm64; do
   files+=("deadbolt-$v-$t.tar.gz" "deadbolt-$v-$t")
 done
 files+=("deadbolt-ui-$v-linux-x64" "deadbolt-ui-$v-linux-arm64")

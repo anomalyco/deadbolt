@@ -53,7 +53,8 @@ priv fn tl_usage() -> str {
       build-enclave                               Build and hash the Touch ID helper and AutoFill appex binary (macOS)
       package-app [--icon NAME] [--version V] [--channel C] [--cli PATH] [bin] [out.app]
                                                   Package and sign Deadbolt.app (macOS)
-      stamp-version VERSION [CHANNEL [VARIANT]]   Stamp a release version and channel into the CLI and extension
+      stamp-version VERSION [CHANNEL [VARIANT]]   Stamp a release version and channel into the CLI
+      stamp-manifest MANIFEST VERSION             Stamp a release version into a built extension manifest
       deploy-relay [wrangler args...]             Stage deadbolt.wasm, verify relay-cf, and run wrangler deploy
       ffi-test                                    Build pkg/db_ffi_ios for the host and run its C ABI test
       ios-core                                    Build ios/Generated/DeadboltCore.xcframework (macOS)
@@ -117,6 +118,10 @@ priv fn tl_dispatch(args: Vec<str>) -> u8
         }
         "ios-core" => {
             mb_ios_core(tl_repo_root()?)?
+            0u8
+        }
+        "stamp-manifest" => {
+            rl_stamp_manifest(rest)?
             0u8
         }
         "deploy-relay" => {

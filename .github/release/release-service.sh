@@ -12,7 +12,7 @@
 #
 # Artifacts, each at $RELEASE/deadbolt/<artifact>/<channel>.json:
 #
-#   cli        <os>-<arch>[-musl]: the tarball or zip; <target>-bin: the bare
+#   cli        <os>-<arch>: the tarball or zip; <target>-bin: the bare
 #              `deadbolt` the updater installs
 #   desktop    macos-{arm64,x64}: the universal Deadbolt.app zip (the updater's
 #              file), macos-*-dmg the DMG; linux-*/windows-x64: the tarball or
@@ -39,7 +39,7 @@ client() { RELEASE=$RELEASE bash "$temporary/client.sh" "$@"; }
 targets() {
   case "$1" in
     cli)
-      for t in linux-x64 linux-arm64 linux-x64-musl linux-arm64-musl; do
+      for t in linux-x64 linux-arm64; do
         echo "$t=deadbolt-$v-$t.tar.gz"
         echo "$t-bin=deadbolt-$v-$t"
       done
