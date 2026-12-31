@@ -1,0 +1,84 @@
+namespace db_p2p
+
+priv fn dpt_rnd96(seed: u8) -> [u8; 96] {
+    let r: [u8; 96] = [0u8; 96]
+    for i in 0u64..96u64 { r[i] = seed ^ (i * 7u64 & 0xffu64).to_u8() }
+    r
+}
+
+test "four-word pairing delivers the bundle to the joiner" {
+    provide { crypto.Unaudited } {
+        let code = dp_pair_new_code([1u8, 2u8, 3u8, 4u8, 5u8, 6u8])
+        let canon = dp_pair_parse_code(code.upper()) ?? ""
+        assert canon == code
+        let host_seed: [u8; 32] = [11u8; 32]
+        let join_seed: [u8; 32] = [22u8; 32]
+        let host_pub = p2p_core.mc_ed25519_public(host_seed)
+        let join_pub = p2p_core.mc_ed25519_public(join_seed)
+        let lk = dp_pair_lookup_key(code, 1000000u64)?
+        let host = dp_ph_new(code, lk.pub_key, host_pub, 0u64)?
+        let cands = dp_pair_lookup_candidates(canon, 1000000u64)
+        assert cands.len() == 3u64
+        assert cands[0] == lk.pub_key
+        let keys = JoinKeys { kem_pk: [3u8; 32], noise_pk: [4u8; 32] }
+        let (joiner, hello) = dp_pj_start(canon, cands[0], join_pub, host_pub, keys, "laptop", "linux", dpt_rnd96(5u8))?
+        let to_host: Vec<Vec<u8>> = [hello]
+        let bundle: Vec<u8> = []
+        for i in 0u64..70000u64 { bundle.push((i % 251u64).to_u8()) }
+        let committed = false
+        let got_bundle = false
+        for _ in 0u64..20u64 {
+            let to_join: Vec<Vec<u8>> = []
+            for f in to_host {
+                let st = dp_ph_on_frame(mut host, join_pub, f.view_of(), dpt_rnd96(9u8), "wss://relay", 1u64)
+                for s in move st.send { to_join.push(move s) }
+                match st.need {
+                    .Bundle { ed_pk, keys: k, name, .. } => {
+                        assert ed_pk == join_pub
+                        assert k.kem_pk == [3u8; 32]
+                        assert name == "laptop"
+                        for bf in move dp_pair_bundle_frames(bundle.view_of()) { to_join.push(move bf) }
+                    }
+                    .Committed => { committed = true }
+                    .Failed { reason } => { assert reason == "" }
+                    .None => (),
+                }
+            }
+            to_host = []
+            for f in to_join {
+                let st = dp_pj_on_frame(mut joiner, f.view_of())
+                for s in move st.send { to_host.push(move s) }
+                match st.need {
+                    .Bundle { bytes } => {
+                        assert bytes == bundle
+                        got_bundle = true
+                        to_host.push(dp_pair_commit_frame())
+                    }
+                    .Failed { reason } => { assert reason == "" }
+                    .None => (),
+                }
+            }
+        }
+        assert got_bundle
+        assert committed
+    }
+}
+
+test "wrong code burns the host session" {
+    provide { crypto.Unaudited } {
+        let code = dp_pair_new_code([9u8, 8u8, 7u8, 6u8, 5u8, 4u8])
+        let wrong = dp_pair_new_code([9u8, 8u8, 7u8, 6u8, 5u8, 5u8 ^ 0x80u8])
+        assert code != wrong
+        let host_pub = p2p_core.mc_ed25519_public([1u8; 32])
+        let join_pub = p2p_core.mc_ed25519_public([2u8; 32])
+        let lk = dp_pair_lookup_key(code, 50u64)?
+        let host = dp_ph_new(code, lk.pub_key, host_pub, 0u64)?
+        let (joiner, hello) = dp_pj_start(wrong, lk.pub_key, join_pub, host_pub, JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }, "", "", dpt_rnd96(1u8))?
+        let st = dp_ph_on_frame(mut host, join_pub, hello.view_of(), dpt_rnd96(2u8), "", 1u64)
+        assert st.send.len() == 1u64
+        let js = dp_pj_on_frame(mut joiner, st.send[0].view_of())
+        assert js.send.len() == 1u64
+        let st2 = dp_ph_on_frame(mut host, join_pub, js.send[0].view_of(), dpt_rnd96(3u8), "", 2u64)
+        assert st2.need is .Failed { .. }
+    }
+}

@@ -1,0 +1,293 @@
+/// Four-word device onboarding over `deadbolt-pair/1` (prefix `dp_ph_` host, `dp_pj_` joiner):
+/// `opencode-pair/1` SPAKE2 + MAC'd enrollment binds the joiner's Ed25519 identity to the code,
+/// then the joiner sends its vault keys and the host returns the onboarding bundle. Every frame
+/// rides one `p2p_conn` stream pinned to both identities. Pure sans-IO.
+namespace db_p2p
+
+pub const DP_PAIR_ROLE: str = "deadbolt"
+priv const DP_PJ_JOIN: u8 = 0x10u8
+priv const DP_PJ_BUNDLE: u8 = 0x11u8
+priv const DP_PJ_COMMIT: u8 = 0x12u8
+priv const DP_PJ_MAX_BUNDLE: u64 = 4 * 1024 * 1024u64
+priv const DP_PJ_BUNDLE_CHUNK: u64 = 60000u64
+
+/// Fresh four-word code from 6 random bytes (44 bits used).
+pub fn dp_pair_new_code(entropy: [u8; 6]) -> str { p2p_pair.mp_encode_code(entropy) }
+
+/// Normalizes user input (any case, spaces or dashes, or a URL ending in the code).
+pub fn dp_pair_parse_code(input: str) -> Option<str> {
+    match try { p2p_pair.mp_parse_code(input)? } { .Ok(c) => .Some(c), .Err(_) => .None }
+}
+
+/// Lookup keypair for `code` in the bucket containing `unix_secs` (Argon2id, 16 MiB).
+pub fn dp_pair_lookup_key(code: str, unix_secs: u64) -> p2p_pair.LookupKey needs { crypto.Crypto } fails { p2p_pair.PairErr } {
+    p2p_pair.mp_derive_lookup_key(code, p2p_pair.mp_lookup_bucket(unix_secs), p2p_pair.mp_lookup_config_default())?
+}
+
+/// The three bucket lookup keys a joiner should query (current, previous, next).
+pub fn dp_pair_lookup_candidates(code: str, unix_secs: u64) -> Vec<[u8; 32]> needs { crypto.Crypto } {
+    let out: Vec<[u8; 32]> = []
+    let b = p2p_pair.mp_lookup_buckets(unix_secs)
+    for i in 0u64..3u64 {
+        let k = try { p2p_pair.mp_derive_lookup_key(code, b[i], p2p_pair.mp_lookup_config_default())? }
+        if k is .Ok(lk) {
+            out.push(lk.pub_key)
+            let w = lk
+            w.wipe()
+        }
+    }
+    out
+}
+
+/// Joiner's vault device keys (its Ed25519 key is the link identity, so only these travel).
+@derive(Copy)
+pub struct JoinKeys {
+    kem_pk: [u8; 32]
+    noise_pk: [u8; 32]
+}
+
+priv fn dp_pj_join_frame(k: JoinKeys) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(65u64)
+    out.push_byte(DP_PJ_JOIN)
+    out.push_bytes(k.kem_pk)
+    out.push_bytes(k.noise_pk)
+    out.into_vec()
+}
+
+/// Splits `bundle` into `deadbolt-pair/1` bundle frames.
+pub fn dp_pair_bundle_frames(bundle: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let total = bundle.len()
+    let off: u64 = 0u64
+    while off < total {
+        let take = if total - off > DP_PJ_BUNDLE_CHUNK { DP_PJ_BUNDLE_CHUNK } else { total - off }
+        let f = std.bytes.Bytes.with_capacity(9u64 + take)
+        f.push_byte(DP_PJ_BUNDLE)
+        f.push_u32_le(total.to_u32())
+        f.push_u32_le(off.to_u32())
+        f.push_bytes(bundle[off..off + take])
+        out.push(f.into_vec())
+        off += take
+    }
+    out
+}
+
+pub fn dp_pair_commit_frame() -> Vec<u8> { [DP_PJ_COMMIT] }
+
+priv fn dp_u32_le(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1u64].to_u64() << 8u64) | (b[at + 2u64].to_u64() << 16u64) | (b[at + 3u64].to_u64() << 24u64)
+}
+
+priv fn dp_copy32(b: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { out[i] = b[at + i] }
+    out
+}
+
+// ---------------------------------------------------------------- host
+
+pub enum PhNeed {
+    None
+    /// The joiner proved the code and sent its keys: build the bundle, then `dp_pair_bundle_frames`.
+    Bundle { ed_pk: [u8; 32], keys: JoinKeys, name: str, platform: str }
+    /// Joiner stored the bundle.
+    Committed
+    Failed { reason: str }
+}
+
+pub struct PhStep {
+    send: Vec<Vec<u8>>
+    need: PhNeed
+}
+
+@derive(Copy, Eq)
+priv enum PhStage { Hello, Confirm, Enroll, Join, Commit, Finished }
+
+pub struct PairHost {
+    priv sess: p2p_pair.HostSession
+    priv stage: PhStage
+    priv peer: [u8; 32]
+    priv host_pub: [u8; 32]
+    priv name: str
+    priv platform: str
+}
+
+pub fn dp_ph_new(code: str, lookup_pub: [u8; 32], host_pub: [u8; 32], now_ns: u64) -> PairHost fails { p2p_pair.PairErr } {
+    let sess = p2p_pair.mp_host_new(code, lookup_pub, host_pub, now_ns, p2p_pair.mp_pair_config_default())?
+    PairHost { sess, stage: .Hello, peer: [0u8; 32], host_pub, name: "", platform: "" }
+}
+
+pub fn dp_ph_wipe(mut h: PairHost) { h.sess.wipe() }
+
+/// True once the code has been claimed by a joiner (further offers should be rejected).
+pub fn dp_ph_claimed(h: PairHost) -> bool { h.stage != .Hello }
+
+pub fn dp_ph_peer(h: PairHost) -> [u8; 32] { h.peer }
+
+priv fn dp_ph_step(move send: Vec<Vec<u8>>, move need: PhNeed) -> PhStep { PhStep { send, need } }
+
+priv fn dp_ph_fail(mut h: PairHost, reason: str) -> PhStep {
+    h.stage = .Finished
+    h.sess.wipe()
+    dp_ph_step([], .Failed { reason: reason.clone() })
+}
+
+/// Feeds one frame from `remote_id`. `rnd` is 96 fresh random bytes (used for `HostHello`).
+pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u8; 96], relay_url: str, now_ns: u64) -> PhStep needs { crypto.Crypto } {
+    if h.stage == .Hello {
+        let y: [u8; 64] = [0u8; 64]
+        let nb: [u8; 32] = [0u8; 32]
+        for i in 0u64..64u64 { y[i] = rnd[i] }
+        for i in 0u64..32u64 { nb[i] = rnd[64u64 + i] }
+        defer db_crypto.wipe_bytes(mut y)
+        let res = try { p2p_pair.mp_host_accept_hello(mut h.sess, remote_id, frame, y, nb, now_ns)? }
+        return match move res {
+            .Ok(reply) => { h.peer = remote_id; h.stage = .Confirm; dp_ph_step([reply], .None) }
+            .Err(e) => if e == p2p_pair.PairErr.UnknownLookup { dp_ph_step([], .None) } else { dp_ph_fail(mut h, "pairing failed: $e") },
+        }
+    }
+    if !db_crypto.ct_eq(remote_id, h.peer) { return dp_ph_step([], .None) }
+    if h.stage == .Confirm {
+        let res = try { p2p_pair.mp_host_recv_confirm(mut h.sess, remote_id, frame, now_ns)? }
+        return match move res {
+            .Ok(reply) => { h.stage = .Enroll; dp_ph_step([reply], .None) }
+            .Err(_) => dp_ph_fail(mut h, "wrong code"),
+        }
+    }
+    if h.stage == .Enroll {
+        let res = try { p2p_pair.mp_host_recv_enroll(mut h.sess, remote_id, frame, now_ns)? }
+        let .Ok(req) = move res else { return dp_ph_fail(mut h, "enrollment rejected") }
+        if req.role != DP_PAIR_ROLE { return dp_ph_fail(mut h, "not a deadbolt device") }
+        h.name = req.name.clone()
+        h.platform = req.platform.clone()
+        let resp = p2p_pair.EnrollResp {
+            server_pub: h.host_pub, device_id: p2p_core.mc_hex_encode(remote_id[0..8]), assigned_name: req.name.clone(),
+            relay_urls: if relay_url.is_empty() { [] } else { [relay_url.clone()] }, server_name: "", ext: [],
+        }
+        let out = try { p2p_pair.mp_host_send_enroll_resp(mut h.sess, resp, now_ns)? }
+        let .Ok(reply) = move out else { return dp_ph_fail(mut h, "enrollment failed") }
+        h.stage = .Join
+        return dp_ph_step([reply], .None)
+    }
+    if h.stage == .Join {
+        if frame.len() != 65u64 || frame[0] != DP_PJ_JOIN { return dp_ph_fail(mut h, "bad join message") }
+        h.stage = .Commit
+        let keys = JoinKeys { kem_pk: dp_copy32(frame, 1u64), noise_pk: dp_copy32(frame, 33u64) }
+        return dp_ph_step([], .Bundle { ed_pk: remote_id, keys, name: h.name.clone(), platform: h.platform.clone() })
+    }
+    if h.stage == .Commit {
+        if frame.len() == 1u64 && frame[0] == DP_PJ_COMMIT {
+            h.stage = .Finished
+            return dp_ph_step([], .Committed)
+        }
+        return dp_ph_step([], .None)
+    }
+    dp_ph_step([], .None)
+}
+
+// ---------------------------------------------------------------- joiner
+
+pub enum PjNeed {
+    None
+    /// Full onboarding bundle received: verify and store it, then send `dp_pair_commit_frame`.
+    Bundle { bytes: Vec<u8> }
+    Failed { reason: str }
+}
+
+pub struct PjStep {
+    send: Vec<Vec<u8>>
+    need: PjNeed
+}
+
+@derive(Copy, Eq)
+priv enum PjStage { Hello, Confirm, Enroll, Bundle, Finished }
+
+pub struct PairJoiner {
+    priv sess: p2p_pair.JoinerSession
+    priv stage: PjStage
+    priv host_pub: [u8; 32]
+    priv my_pub: [u8; 32]
+    priv keys: JoinKeys
+    priv name: str
+    priv platform: str
+    priv buf: std.bytes.Bytes
+    priv total: u64
+}
+
+/// Starts pairing to `host_pub` (from `pair_found`); returns the joiner and its first frame.
+pub fn dp_pj_start(
+    code: str,
+    lookup_pub: [u8; 32],
+    my_pub: [u8; 32],
+    host_pub: [u8; 32],
+    keys: JoinKeys,
+    name: str,
+    platform: str,
+    rnd: [u8; 96],
+) -> (PairJoiner, Vec<u8>) fails { p2p_pair.PairErr } {
+    let x: [u8; 64] = [0u8; 64]
+    let na: [u8; 32] = [0u8; 32]
+    for i in 0u64..64u64 { x[i] = rnd[i] }
+    for i in 0u64..32u64 { na[i] = rnd[64u64 + i] }
+    defer db_crypto.wipe_bytes(mut x)
+    let (sess, hello) = p2p_pair.mp_joiner_start(code, lookup_pub, my_pub, host_pub, x, na, p2p_pair.mp_pair_config_default())?
+    let j = PairJoiner {
+        sess, stage: .Hello, host_pub, my_pub, keys, name: name.clone(), platform: platform.clone(),
+        buf: std.bytes.Bytes.new(), total: 0u64,
+    }
+    (j, hello)
+}
+
+pub fn dp_pj_wipe(mut j: PairJoiner) {
+    j.sess.wipe()
+    j.buf.zeroize()
+}
+
+priv fn dp_pj_step(move send: Vec<Vec<u8>>, move need: PjNeed) -> PjStep { PjStep { send, need } }
+
+priv fn dp_pj_fail(mut j: PairJoiner, reason: str) -> PjStep {
+    j.stage = .Finished
+    j.sess.wipe()
+    dp_pj_step([], .Failed { reason: reason.clone() })
+}
+
+pub fn dp_pj_on_frame(mut j: PairJoiner, frame: [u8]) -> PjStep needs { crypto.Crypto } {
+    if j.stage == .Hello {
+        let res = try { p2p_pair.mp_joiner_recv_hello(mut j.sess, j.host_pub, frame)? }
+        return match move res {
+            .Ok(reply) => { j.stage = .Confirm; dp_pj_step([reply], .None) }
+            .Err(_) => dp_pj_fail(mut j, "code verification failed, check the four words"),
+        }
+    }
+    if j.stage == .Confirm {
+        if (try { p2p_pair.mp_joiner_recv_confirm(mut j.sess, j.host_pub, frame)? }) is .Err(_) {
+            return dp_pj_fail(mut j, "host confirmation failed, check the four words")
+        }
+        let req = p2p_pair.EnrollReq { ed25519_pub: j.my_pub, role: DP_PAIR_ROLE, name: j.name.clone(), platform: j.platform.clone() }
+        let out = try { p2p_pair.mp_joiner_send_enroll(mut j.sess, req)? }
+        let .Ok(reply) = move out else { return dp_pj_fail(mut j, "enroll encode failed") }
+        j.stage = .Enroll
+        return dp_pj_step([reply], .None)
+    }
+    if j.stage == .Enroll {
+        if (try { p2p_pair.mp_joiner_recv_enroll_resp(mut j.sess, j.host_pub, frame)? }) is .Err(_) {
+            return dp_pj_fail(mut j, "enrollment rejected by host")
+        }
+        j.stage = .Bundle
+        return dp_pj_step([dp_pj_join_frame(j.keys)], .None)
+    }
+    if j.stage == .Bundle {
+        if frame.len() < 10u64 || frame[0] != DP_PJ_BUNDLE { return dp_pj_fail(mut j, "bad bundle frame") }
+        let total = dp_u32_le(frame, 1u64)
+        let off = dp_u32_le(frame, 5u64)
+        if total == 0u64 || total > DP_PJ_MAX_BUNDLE { return dp_pj_fail(mut j, "bundle too large") }
+        if off == 0u64 { j.total = total; j.buf.zeroize() }
+        if total != j.total || off != j.buf.len() || off + (frame.len() - 9u64) > total { return dp_pj_fail(mut j, "bad bundle frame") }
+        j.buf.push_bytes(frame[9..frame.len()])
+        if j.buf.len() < j.total { return dp_pj_step([], .None) }
+        j.stage = .Finished
+        let bytes = std.mem.replace(mut j.buf, std.bytes.Bytes.new()).into_vec()
+        return dp_pj_step([], .Bundle { bytes })
+    }
+    dp_pj_step([], .None)
+}
