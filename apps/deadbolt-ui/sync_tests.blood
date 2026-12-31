@@ -1,0 +1,30 @@
+/// Sidebar sync status and quiet automatic rounds.
+namespace deadbolt_ui
+
+test "duit_sync_status_label_and_quiet_auto_rounds" {
+    assert dui_sync_age(10_000_000_000, 0) == "just now"
+    assert dui_sync_age(185_000_000_000, 0) == "3m ago"
+    assert dui_sync_age(7_300_000_000_000, 0) == "2h ago"
+    let s = dui_empty_state()
+    s.locked = false
+    s.load_failed = false
+    assert dui_sync_text(s, 0) == "Only this device"
+    s.devices = [
+        DeviceRow { id_short: "a", name: "this", role: "Admin", active: true, is_current: true },
+        DeviceRow { id_short: "b", name: "cli", role: "Member", active: true, is_current: false },
+    ]
+    assert dui_sync_text(s, 0) == "Not synced yet"
+    // No session: nothing to sync, but the label still refreshes.
+    assert dui_tick_sync(mut s, 1_000) && s.live == .None && s.sync.label == "Not synced yet"
+    s.live = .Sync
+    s.sync.auto = true
+    assert dui_sync_text(s, 0) == "Syncing…"
+    s.live = .None
+    assert !dui_sync_finished(mut s, "", 120_000_000_000)
+    assert s.sync.label == "Synced just now" && s.sync.error == ""
+    assert dui_sync_text(s, 300_000_000_000) == "Synced 3m ago"
+    assert dui_sync_finished(mut s, "Relay unreachable", 400_000_000_000)
+    assert s.sync.label == "Sync failed" && s.sync.at_ns == 120_000_000_000
+    dui_reset_sync(mut s)
+    assert s.sync.at_ns == 0 && s.sync.error == ""
+}

@@ -326,6 +326,7 @@ priv struct AppState {
     conflict_item_id: str = "",
     conflict_expected_seq: u64 = 0,
     conflicts: Vec<DuiConflict> = [],
+    sync: DuiSyncStatus = DuiSyncStatus {},
 }
 
 // --- pure text & path helpers ---

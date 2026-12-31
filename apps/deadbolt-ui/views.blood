@@ -195,6 +195,8 @@ priv fn dui_draw_sidebar(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
     dui_nav_item(p, s, mut v, "nav_health", "Health", .Health, .Health)
     dui_nav_item(p, s, mut v, "nav_trash", "Trash", .Trash, .Trash)
     dui_nav_item(p, s, mut v, "nav_settings", "Settings", .Sliders, .Settings)
+    v.spacer("fill", .Fill, .Fill)
+    dui_draw_sync_footer(p, s, mut v)
     v.end(move sidebar)
 }
 

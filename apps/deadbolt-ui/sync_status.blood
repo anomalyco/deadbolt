@@ -1,0 +1,113 @@
+/// Background sync and the sidebar status line. Automatic rounds run only
+/// while the vault is idle and never take the screen with a toast.
+namespace deadbolt_ui
+
+priv const DUI_SYNC_EVERY_NS: u64 = 60_000_000_000
+priv const DUI_SYNC_RETRY_NS: u64 = 15_000_000_000
+priv const DUI_SYNC_IDLE_NS: u64 = 20_000_000_000
+
+priv struct DuiSyncStatus {
+    at_ns: u64 = 0,
+    error: str = "",
+    auto: bool = false,
+    next_ns: u64 = 0,
+    label: str = "",
+}
+
+priv fn dui_sync_peers(s: AppState) -> u64 {
+    let n: u64 = 0
+    for d in s.devices {
+        if d.active && !d.is_current { n += 1 }
+    }
+    n
+}
+
+priv fn dui_sync_age(now_ns: u64, at_ns: u64) -> str {
+    let secs = if now_ns > at_ns { (now_ns - at_ns) / 1_000_000_000 } else { 0 }
+    if secs < 60 { return "just now" }
+    let mins = secs / 60
+    if mins < 60 { return "${mins}m ago" }
+    let hours = mins / 60
+    if hours < 24 { return "${hours}h ago" }
+    "${hours / 24}d ago"
+}
+
+priv fn dui_sync_text(s: AppState, now_ns: u64) -> str {
+    if s.is_demo { return "Synced just now" }
+    if s.live == .Sync { return "Syncing…" }
+    if s.live == .Listen { return "Pairing…" }
+    if s.sync.error.len() > 0 { return "Sync failed" }
+    if dui_sync_peers(s) == 0 { return "Only this device" }
+    if s.sync.at_ns == 0 { return "Not synced yet" }
+    "Synced ${dui_sync_age(now_ns, s.sync.at_ns)}"
+}
+
+/// A round holds the session, so it waits until nobody is typing or clicking.
+priv fn dui_sync_idle(s: AppState, now_ns: u64) -> bool {
+    s.window_blurred || (s.last_activity_ns != 0 && now_ns >= s.last_activity_ns + DUI_SYNC_IDLE_NS)
+}
+
+/// Refreshes the status label and starts an automatic round when one is due.
+priv fn dui_tick_sync(mut s: AppState, now_ns: u64) -> bool {
+    let changed = false
+    if !s.locked && !s.is_demo && s.session is .Some(_) && s.live == .None && s.modal == .None
+        && s.pending_ops.is_empty() && !s.vault_menu_open && dui_sync_peers(s) > 0
+        && s.settings.relay_url.len() > 0 && dui_sync_idle(s, now_ns) {
+        if s.sync.next_ns == 0 { s.sync.next_ns = now_ns + DUI_SYNC_RETRY_NS }
+        else if now_ns >= s.sync.next_ns {
+            s.sync.auto = true
+            s.sync.next_ns = now_ns + DUI_SYNC_EVERY_NS
+            s.live = .Sync
+            changed = true
+        }
+    }
+    let label = dui_sync_text(s, now_ns)
+    if label != s.sync.label {
+        s.sync.label = move label
+        changed = true
+    }
+    changed
+}
+
+/// Records the outcome of a sync round. Returns true when the user asked for it.
+priv fn dui_sync_finished(mut s: AppState, error: str, now_ns: u64) -> bool {
+    let manual = !s.sync.auto
+    s.sync.auto = false
+    if error.len() > 0 {
+        s.sync.error = error.clone()
+        s.sync.next_ns = now_ns + DUI_SYNC_EVERY_NS
+    } else {
+        s.sync.error = ""
+        s.sync.at_ns = if now_ns == 0 { 1 } else { now_ns }
+        s.sync.next_ns = now_ns + DUI_SYNC_EVERY_NS
+    }
+    s.sync.label = dui_sync_text(s, now_ns)
+    manual
+}
+
+priv fn dui_reset_sync(mut s: AppState) {
+    s.sync = DuiSyncStatus {}
+}
+
+priv fn dui_draw_sync_footer(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let label = if s.sync.label.len() > 0 { s.sync.label.clone() } else { dui_sync_text(s, 0) }
+    let failed = s.sync.error.len() > 0 && s.live != .Sync
+    let busy = s.live is .Sync | .Listen
+    let slot = v.open_stack("sync_status", ui.Box { w: .Fill, h: .Fixed(28.0) })
+    let hint = if failed { "Sync failed: ${s.sync.error}. Sync now" } else { "Sync now" }
+    let _ = dui_hit(p, s, mut v, "btn", hint, false, .SyncNow)
+    let decor = v.open_row("decor", ui.Box {
+        w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0),
+    })
+    v.decorative()
+    let dot = v.open_col("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), gap: 0.0,
+        style: v.style(ui.Style {
+            bg: .Some(if failed { p.danger } else if busy { p.otp } else if dui_sync_peers(s) == 0 && !s.is_demo { p.faint } else { p.online }),
+            corners: .Circle,
+        }),
+    })
+    v.end(move dot)
+    dui_lbl(p, mut v, "label", label, .Fill, 16.0, 11.5, DUI_BODY, if failed { .Danger } else { .Faint })
+    v.end(move decor)
+    v.end(move slot)
+}

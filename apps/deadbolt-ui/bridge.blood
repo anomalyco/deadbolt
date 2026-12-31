@@ -92,6 +92,7 @@ priv fn dui_wipe_session(mut s: AppState) {
 /// Clears unlocked state and wipes key material and inputs.
 priv fn dui_lock_state(mut s: AppState) {
     dui_wipe_session(mut s)
+    dui_reset_sync(mut s)
     s.locked = true
     s.focus_passphrase = true
     s.last_activity_ns = 0

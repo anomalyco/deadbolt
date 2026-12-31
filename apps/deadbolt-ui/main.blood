@@ -654,6 +654,7 @@ priv fn dui_run(
             }
             let now = std.sys.Clock.now()
             if dui_idle_lock(mut app, now) { w.invalidate() }
+            if dui_tick_sync(mut app, now) { w.invalidate() }
             let wall = std.time.wall_ns()
             if dui_update_totp(mut app, if wall > 0 { wall.to_u64() } else { 0u64 }) { w.invalidate() }
             if dui_sync_clip(mut app, sh, now) { w.invalidate() }
@@ -665,6 +666,7 @@ priv fn dui_run(
             let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
             if watcher is .Some(_) { wait_ms = std.num.min<u64>(wait_ms, 250) }
             if busy { wait_ms = std.num.min<u64>(wait_ms, 50) }
+            if !app.locked { wait_ms = std.num.min<u64>(wait_ms, 5_000) }
             let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
             let count = sh.poll_window(wait_ms, mut into, mut w, text)
             // Enforce the deadline before accepting a late input after a long wait.
