@@ -460,6 +460,57 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # iOS: an unsigned device archive of the app and its extensions on the Blood
+  # core. Not published: TestFlight and the App Store ship through Xcode Cloud,
+  # whose signing lives in App Store Connect (docs/RELEASING.md).
+  build-ios:
+    name: Build iOS
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      V: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Select the newest Xcode
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+      - name: Install pinned Blood toolchain
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Archive (unsigned, generic iOS device)
+        run: |
+          set -euo pipefail
+          ios/scripts/build.sh
+          xcodebuild archive -project ios/Deadbolt.xcodeproj -scheme Deadbolt \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Deadbolt.xcarchive" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > "$RUNNER_TEMP/archive.log" 2>&1 || { tail -200 "$RUNNER_TEMP/archive.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/archive.log"
+      - name: Package
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          app="$RUNNER_TEMP/Deadbolt.xcarchive/Products/Applications/Deadbolt.app"
+          [ -d "$app" ] || { echo "::error::The archive has no Deadbolt.app."; exit 1; }
+          ls "$app/PlugIns" || true
+          ditto -c -k --keepParent "$RUNNER_TEMP/Deadbolt.xcarchive" "$dist/deadbolt-$V-ios-unsigned.xcarchive.zip"
+          (cd "$dist" && shasum -a 256 -- * > SHA256SUMS && ls -l && cat SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-ios
+          path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
   # ---- Sign: release environment; only .github/release/ is checked out -----
 
   sign-macos:

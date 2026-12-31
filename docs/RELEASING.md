@@ -27,6 +27,7 @@ build-macos      thin arm64/x64 CLI + enclave helper; universal Deadbolt.app
                  (Contents/Helpers/deadbolt, deadbolt-enclave), ad hoc        [no secrets]
 build-extension  Chrome Web Store zip of extension/dist (blood-web popup, version stamped) [no secrets]
 build-android    db_ffi (android-arm64 + host), unit tests, unsigned APK + AAB [no secrets]
+build-ios        DeadboltCore.xcframework, unsigned device .xcarchive          [no secrets]
 sign-macos       Developer ID sign, notarize, staple; zip + DMG               [release env]
 verify-macos     Gatekeeper, staples, code identities, launch                [no secrets]
 build-npm        @deadbolt/cli + 4 platform packages, install-checked;
@@ -57,7 +58,9 @@ homebrew         stable: formula + cask to anomalyco/homebrew-tap            [re
 - iOS ships through Xcode Cloud (`ios/ci_scripts/ci_post_clone.sh`): the
   internal workflow on dev goes to TestFlight; an `ios-release-<X.Y.Z>` tag
   stamps a public version. Its signing lives in App Store Connect, not here.
-  `.github/workflows/ios.yml` builds and tests the Simulator targets.
+  `.github/workflows/ios.yml` builds and tests the Simulator targets;
+  `build-ios` here archives the app and its extensions for devices, unsigned
+  (artifact `build-ios`), so every check run proves the device build.
 - Android: `build-android` makes an unsigned `deadbolt-<v>-android-arm64-unsigned.apk`
   and `.aab` (artifact `build-android`). Publishing needs a Play upload key
   and a Play Console service account in AWS Secrets Manager (role
