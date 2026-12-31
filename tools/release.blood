@@ -89,7 +89,8 @@ priv fn rl_write(path: str, text: str) needs { std.sys.Fs } fails { ToolError } 
 }
 
 /// Stamps `version`, `channel` (empty for an unchanneled build) and the target `variant` (`musl`
-/// for static Linux builds) into the CLI, and the version into the extension manifest.
+/// for static Linux builds) into the CLI, and the version into the extension manifest (written by
+/// `extension/build/main.blood`).
 priv fn rl_stamp_version(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { ToolError } {
     if args.len() < 1 || args.len() > 3 { fail tl_fail("usage: stamp-version VERSION [CHANNEL [VARIANT]]") }
     let version = args[0].clone()
@@ -106,7 +107,7 @@ priv fn rl_stamp_version(root: str, args: Vec<str>) needs { std.sys.Fs, std.sys.
     let src = rl_replace_line(src, "pub const BUILD_VARIANT: str = ", "pub const BUILD_VARIANT: str = \"$variant\"", main_path)?
     rl_write(main_path, src)?
 
-    let manifest_path = tl_join(root, "extension/manifest.json")
+    let manifest_path = tl_join(root, "extension/build/main.blood")
     if (try { std.sys.Fs.exists(manifest_path)? } catch { err => fail tl_io(err) }) {
         let ext_version = rl_extension_version(version)?
         let m = rl_read(manifest_path)?

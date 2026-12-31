@@ -341,8 +341,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The Chrome Web Store zip: the extension's manifest (version stamped), its
-  # pages, icons and built dist/ (the deadbolt_wasm core and the bundled glue).
+  # The Chrome Web Store zip: extension/dist as written by deadbolt_ext_build
+  # (version-stamped manifest, blood-web popup + runtime, MV3 glue, static files).
   build-extension:
     name: Build extension
     needs: plan
@@ -358,7 +358,6 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Install pinned Blood toolchain
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
       - name: Build
@@ -366,9 +365,8 @@ jobs:
           set -euo pipefail
           blood --no-color run tools.main -- stamp-version "$V" "$CH"
           mkdir -p extension/dist
-          blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/deadbolt.wasm
-          cd extension
-          if jq -e '.scripts["build:js"]' package.json > /dev/null 2>&1; then bun run build:js; fi
+          blood --no-color build deadbolt_ext.bw_call --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/popup.wasm
+          blood --no-color run deadbolt_ext_build.main -- extension/dist
       - id: pack
         name: Package
         run: |
@@ -377,13 +375,12 @@ jobs:
           dist="$RUNNER_TEMP/dist"
           mkdir -p "$dist"
           zip="$dist/deadbolt-extension-$V.zip"
-          (cd extension && zip -X -r -q "$zip" . \
-            -x 'src/*' 'node_modules/*' '*.ts' 'tsconfig*.json' 'package.json' 'bun.lock' 'bun.lockb' 'README.md' '*.test.*' '.*')
+          (cd extension/dist && zip -X -r -q "$zip" . -x '.*')
           check=$(mktemp -d)
           unzip -q "$zip" -d "$check"
           jq -e --arg n "$V" '.manifest_version == 3 and (.version_name // .version) == $n' "$check/manifest.json" > /dev/null ||
             { echo "::error::The extension manifest is not stamped $V."; exit 1; }
-          [ -s "$check/dist/deadbolt.wasm" ] || { echo "::error::The extension has no dist/deadbolt.wasm."; exit 1; }
+          [ -s "$check/popup.wasm" ] || { echo "::error::The extension has no popup.wasm."; exit 1; }
           echo "digest=$(write_sums "$dist")" >> "$GITHUB_OUTPUT"
           unzip -l "$zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
