@@ -1,0 +1,9 @@
+/// Shared constants for Deadbolt's `blood-p2p` transport (prefix `dp_`).
+namespace db_p2p
+
+pub const DP_PROTO_SYNC: str = "deadbolt-sync/1"
+pub const DP_PROTO_PAIR: str = "deadbolt-pair/1"
+pub const DP_RELAY_PROD: str = "wss://p2p.anoma.ly/ws"
+pub const DP_RELAY_DEV: str = "wss://p2p.dev.anoma.ly/ws"
+pub const DP_STUN_PROD: str = "p2p.anoma.ly:3478"
+pub const DP_STUN_DEV: str = "p2p.dev.anoma.ly:3478"

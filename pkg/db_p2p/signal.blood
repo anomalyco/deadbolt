@@ -1,0 +1,174 @@
+/// Sans-IO client codec for the `p2p-relay` WebSocket signaling protocol (prefix `dp_sig_`):
+/// Ed25519 challenge auth, offer/answer/candidate/reject routing, binary `relay_data`, and the
+/// `pair_publish` / `pair_lookup` rendezvous. Hosts move the text and binary frames verbatim.
+namespace db_p2p
+
+pub const DP_PAIR_OPEN: u8 = 1u8
+pub const DP_PAIR_USED: u8 = 2u8
+pub const DP_PAIR_CLOSED: u8 = 3u8
+pub const DP_PAIR_TTL_SECS: u64 = 300u64
+
+priv const DP_PAIR_PUB_DOMAIN: str = "blood-p2p.v1.pair-pub"
+
+/// Decoded inbound signaling message.
+pub enum SigIn {
+    Challenge { nonce: [u8; 32] }
+    Authed
+    Offer { from: [u8; 32], sdp: str, protocol: str }
+    Answer { from: [u8; 32], sdp: str }
+    Candidate { from: [u8; 32], candidate: str }
+    Reject { from: [u8; 32], reason: u8 }
+    PairPublished { seq: u64 }
+    PairFound { lookup_pub: [u8; 32], peer_key: [u8; 32], status: u8, seq: u64, sig: [u8; 64] }
+    Error { code: str, message: str }
+    Ping
+    Ignored
+}
+
+priv fn dp_hex_fixed32(s: Option<str>) -> Option<[u8; 32]> {
+    let .Some(v) = s else { return .None }
+    let raw = p2p_core.mc_hex_decode(v) catch { e => { let _ = e; return .None } }
+    if raw.len() != 32u64 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { out[i] = raw[i] }
+    .Some(out)
+}
+
+priv fn dp_hex_fixed64(s: Option<str>) -> Option<[u8; 64]> {
+    let .Some(v) = s else { return .None }
+    let raw = p2p_core.mc_hex_decode(v) catch { e => { let _ = e; return .None } }
+    if raw.len() != 64u64 { return .None }
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0u64..64u64 { out[i] = raw[i] }
+    .Some(out)
+}
+
+priv fn dp_opt_str(s: Option<str>) -> str {
+    match s { .Some(v) => v.clone(), .None => "" }
+}
+
+pub fn dp_pair_status_label(status: u8) -> str {
+    if status == DP_PAIR_OPEN { "open" } else if status == DP_PAIR_USED { "used" } else { "closed" }
+}
+
+priv fn dp_pair_status_byte(s: str) -> u8 {
+    if s == "open" { DP_PAIR_OPEN } else if s == "used" { DP_PAIR_USED } else if s == "closed" { DP_PAIR_CLOSED } else { 0u8 }
+}
+
+/// Parses one inbound text frame. Unknown or malformed messages decode to `.Ignored`.
+pub fn dp_sig_parse(json: str) -> SigIn {
+    let msg: p2p_relay.SigMsg = std.json.decode<p2p_relay.SigMsg>(json) catch { std.json.Bad { .. } => return .Ignored }
+    let k = msg.kind.clone()
+    if k == "challenge" {
+        let .Some(n) = dp_hex_fixed32(msg.nonce_hex) else { return .Ignored }
+        return .Challenge { nonce: n }
+    }
+    if k == "authed" { return .Authed }
+    if k == "ping" { return .Ping }
+    if k == "error" { return .Error { code: dp_opt_str(msg.code), message: dp_opt_str(msg.message) } }
+    if k == "pair_published" { return .PairPublished { seq: msg.seq ?? 0u64 } }
+    if k == "pair_found" {
+        let .Some(lp) = dp_hex_fixed32(msg.lookup_pub_hex) else { return .Ignored }
+        let .Some(pk) = dp_hex_fixed32(msg.peer_key_hex) else { return .Ignored }
+        let .Some(sig) = dp_hex_fixed64(msg.sig_hex) else { return .Ignored }
+        let status = dp_pair_status_byte(dp_opt_str(msg.status))
+        if status == 0u8 { return .Ignored }
+        return .PairFound { lookup_pub: lp, peer_key: pk, status, seq: msg.seq ?? 0u64, sig }
+    }
+    let .Some(from) = dp_hex_fixed32(msg.from_peer) else { return .Ignored }
+    if k == "offer" {
+        let .Some(sdp) = msg.sdp else { return .Ignored }
+        return .Offer { from, sdp, protocol: dp_opt_str(msg.protocol) }
+    }
+    if k == "answer" {
+        let .Some(sdp) = msg.sdp else { return .Ignored }
+        return .Answer { from, sdp }
+    }
+    if k == "candidate" {
+        let .Some(c) = msg.candidate else { return .Ignored }
+        return .Candidate { from, candidate: c }
+    }
+    if k == "reject" {
+        let r = msg.reason ?? 8u64
+        return .Reject { from, reason: if r > 255u64 { 8u8 } else { r.to_u8() } }
+    }
+    .Ignored
+}
+
+/// Builds the `auth` reply to a relay `challenge`.
+pub fn dp_sig_auth(identity_seed: [u8; 32], nonce: [u8; 32]) -> str needs { crypto.Crypto } {
+    let sig = p2p_relay.mr_sig_sign_challenge(identity_seed, nonce)
+    let m = p2p_relay.mr_sig_msg("auth")
+    m.peer_key_hex = .Some(p2p_core.mc_hex_encode(p2p_core.mc_ed25519_public(identity_seed)))
+    m.sig_hex = .Some(p2p_core.mc_hex_encode(sig))
+    std.json.encode(m)
+}
+
+pub fn dp_sig_ping() -> str { std.json.encode(p2p_relay.mr_sig_msg("ping")) }
+
+pub fn dp_sig_pong() -> str { std.json.encode(p2p_relay.mr_sig_msg("pong")) }
+
+/// Builds a routed `offer`, `answer`, or `candidate` message for `p2p_conn.P2pAction.SendSignal`.
+pub fn dp_sig_route(kind: str, to: [u8; 32], body: str, protocol: str) -> str {
+    let m = p2p_relay.mr_sig_msg(kind)
+    m.to = .Some(p2p_core.mc_hex_encode(to))
+    if kind == "candidate" { m.candidate = .Some(body.clone()) } else { m.sdp = .Some(body.clone()) }
+    if kind == "offer" && !protocol.is_empty() { m.protocol = .Some(protocol.clone()) }
+    std.json.encode(m)
+}
+
+/// Refuses an inbound offer before any handshake (`reason` is a `p2p_conn.CloseReason` code).
+pub fn dp_sig_reject(to: [u8; 32], reason: p2p_conn.CloseReason, protocol: str) -> str {
+    let m = p2p_relay.mr_sig_msg("reject")
+    m.to = .Some(p2p_core.mc_hex_encode(to))
+    m.reason = .Some(p2p_conn.mn_close_reason_code(reason).to_u64())
+    if !protocol.is_empty() { m.protocol = .Some(protocol.clone()) }
+    std.json.encode(m)
+}
+
+priv fn dp_pair_pub_msg(seq: u64, status: u8, host_pub: [u8; 32]) -> Vec<u8> {
+    let pre = std.bytes.Bytes.with_capacity(63u64)
+    pre.push_str(DP_PAIR_PUB_DOMAIN)
+    pre.push_byte(0u8)
+    pre.push_u64_be(seq)
+    pre.push_byte(status)
+    pre.push_bytes(host_pub)
+    pre.into_vec()
+}
+
+/// Publishes (or retires) a rendezvous record signed by the code-derived lookup seed.
+pub fn dp_sig_pair_publish(lookup: p2p_pair.LookupKey, seq: u64, status: u8, host_pub: [u8; 32], ttl_secs: u64) -> str needs { crypto.Crypto } {
+    let sig = p2p_core.mc_ed25519_sign(lookup.seed, dp_pair_pub_msg(seq, status, host_pub).view_of())
+    let m = p2p_relay.mr_sig_msg("pair_publish")
+    m.lookup_pub_hex = .Some(p2p_core.mc_hex_encode(lookup.pub_key))
+    m.seq = .Some(seq)
+    m.status = .Some(dp_pair_status_label(status))
+    m.peer_key_hex = .Some(p2p_core.mc_hex_encode(host_pub))
+    m.ttl_secs = .Some(ttl_secs)
+    m.sig_hex = .Some(p2p_core.mc_hex_encode(sig))
+    std.json.encode(m)
+}
+
+pub fn dp_sig_pair_lookup(lookup_pub: [u8; 32]) -> str {
+    let m = p2p_relay.mr_sig_msg("pair_lookup")
+    m.lookup_pub_hex = .Some(p2p_core.mc_hex_encode(lookup_pub))
+    std.json.encode(m)
+}
+
+/// Verifies a `pair_found` record against the lookup key the joiner derived from the code.
+pub fn dp_sig_pair_found_ok(lookup_pub: [u8; 32], seq: u64, status: u8, host_pub: [u8; 32], sig: [u8; 64]) -> bool needs { crypto.Crypto } {
+    p2p_core.mc_ed25519_verify(lookup_pub, dp_pair_pub_msg(seq, status, host_pub).view_of(), sig)
+}
+
+/// Encodes an outbound binary `relay_data` frame.
+pub fn dp_sig_relay_frame(to: [u8; 32], payload: [u8]) -> Vec<u8> {
+    p2p_relay.mr_sig_encode_relay_bin(to, payload)
+}
+
+/// Decodes an inbound binary `relay_data` frame into `(from, payload)`.
+pub fn dp_sig_relay_parse(frame: [u8]) -> Option<([u8; 32], Vec<u8>)> {
+    match p2p_relay.mr_sig_decode_relay_bin(frame) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
