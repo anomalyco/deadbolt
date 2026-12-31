@@ -3,11 +3,11 @@
 /// The host owns storage, randomness and the clock; the engine is stateless.
 Package {
     name: "db_ffi"
-    // Temporary: transitive .Fs from pkg/tls via db_crypto (P-256). No std.sys.Fs used.
-    caps: [.Fs]
+    // Device ops (`dbf_device_*`) run the `deadbolt` library on the system Fs/Random/Clock.
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     test_caps: []
     ffi: .Some { value: Ffi { symbols: ["dbf_*"] } }
     deps: [
-        Dep { name: "deadbolt_wasm", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "deadbolt_wasm", allow_ffi: true, caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]
 }

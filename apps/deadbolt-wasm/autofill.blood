@@ -1,0 +1,101 @@
+/// Origin matching for autofill suggestions (prefix `dbw_af_`).
+namespace deadbolt_wasm
+
+priv const DBW_AF_MULTI: [str; 36] = [
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "net.uk",
+    "co.jp", "ne.jp", "or.jp", "go.jp",
+    "com.au", "net.au", "org.au", "gov.au",
+    "co.nz", "co.kr", "com.br", "com.cn", "com.mx", "com.tw",
+    "com.sg", "com.hk", "co.in", "co.za", "co.il", "com.tr", "com.ar", "com.pl",
+    "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com",
+    "web.app", "firebaseapp.com",
+]
+
+/// Parsed `http(s)` origin: `https` flag and lowercased host without port or trailing dot.
+pub struct DbwAfOrigin { pub https: bool, pub host: str }
+
+priv fn dbw_af_host_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8
+}
+
+/// Parses `url`; a bare `host[:port][/...]` is taken as `https`. Answers `None` for other schemes.
+pub fn dbw_af_parse(url: str) -> Option<DbwAfOrigin> {
+    let s: str = dbw_lower(dbw_trim(url))
+    if s.len() == 0u64 { return Option.None }
+    let https: bool = true
+    let rest: str = s.clone()
+    if s.starts_with("https://") { rest = s[8u64..s.len()].clone() }
+    else if s.starts_with("http://") { https = false; rest = s[7u64..s.len()].clone() }
+    else if dbw_contains(s, "://") { return Option.None }
+    let end: u64 = 0u64
+    while end < rest.len() {
+        let b: u8 = rest.byte(end)
+        if b == 47u8 || b == 63u8 || b == 35u8 { break }
+        end += 1u64
+    }
+    let auth: str = rest[0u64..end].clone()
+    let at: u64 = auth.len()
+    for i in 0u64..auth.len() { if auth.byte(i) == 64u8 { at = i } }
+    if at < auth.len() { auth = auth[at + 1u64..auth.len()].clone() }
+    let host: str = auth.clone()
+    if auth.starts_with("[") {
+        let close: u64 = 0u64
+        for i in 0u64..auth.len() { if auth.byte(i) == 93u8 { close = i } }
+        if close == 0u64 { return Option.None }
+        host = auth[0u64..close + 1u64].clone()
+    } else {
+        for i in 0u64..auth.len() { if auth.byte(i) == 58u8 { host = auth[0u64..i].clone(); break } }
+        if host.ends_with(".") { host = host[0u64..host.len() - 1u64].clone() }
+        if host.len() == 0u64 { return Option.None }
+        for i in 0u64..host.len() { if !dbw_af_host_char(host.byte(i)) { return Option.None } }
+        if !dbw_contains(host, ".") && host != "localhost" && !s.starts_with("http") { return Option.None }
+    }
+    Option.Some { value: DbwAfOrigin { https: https, host: host } }
+}
+
+priv fn dbw_af_is_ip(host: str) -> bool {
+    if host.starts_with("[") || dbw_contains(host, ":") { return true }
+    let dots: u64 = 0u64
+    for i in 0u64..host.len() {
+        let b: u8 = host.byte(i)
+        if b == 46u8 { dots += 1u64 } else if b < 48u8 || b > 57u8 { return false }
+    }
+    dots == 3u64
+}
+
+priv fn dbw_af_is_local(host: str) -> bool {
+    host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
+priv fn dbw_af_is_multi(s: str) -> bool {
+    for i in 0u64..DBW_AF_MULTI.len() { if DBW_AF_MULTI[i] == s { return true } }
+    false
+}
+
+/// Registrable domain (eTLD+1 over a small multi-part suffix list), or `""`.
+pub fn dbw_af_registrable(host: str) -> str {
+    if host.len() == 0u64 || dbw_af_is_ip(host) || host == "localhost" { return "" }
+    let labels = host.split(".")
+    let n: u64 = labels.len()
+    if n < 2u64 { return "" }
+    let last_two: str = "${labels[n - 2u64]}.${labels[n - 1u64]}"
+    if dbw_af_is_multi(last_two) {
+        if n < 3u64 { return "" }
+        return "${labels[n - 3u64]}.$last_two"
+    }
+    last_two
+}
+
+/// `100` same host, `80` same registrable domain, else `0` (an https item never fills http).
+pub fn dbw_af_score(item_url: str, tab_url: str) -> u64 {
+    let t: str = dbw_lower(dbw_trim(tab_url))
+    if !t.starts_with("http://") && !t.starts_with("https://") { return 0u64 }
+    let .Some(item) = dbw_af_parse(item_url) else { return 0u64 }
+    let .Some(tab) = dbw_af_parse(t) else { return 0u64 }
+    if item.https && !tab.https && !dbw_af_is_local(tab.host) { return 0u64 }
+    if item.host == tab.host { return 100u64 }
+    if dbw_af_is_ip(item.host) || dbw_af_is_ip(tab.host) { return 0u64 }
+    let a: str = dbw_af_registrable(item.host)
+    let b: str = dbw_af_registrable(tab.host)
+    if a.len() > 0u64 && a == b { 80u64 } else { 0u64 }
+}

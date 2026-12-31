@@ -1,0 +1,113 @@
+namespace deadbolt_wasm
+
+priv fn dbwt_call(h: u64, req: str) -> std.json.Value {
+    let text: str = dbwt_raw(h, req)
+    match try { std.json.decode_value_bytes(std.bytes.of_str(text).view_of(), 32u64)? } { .Ok(v) => v, .Err(_) => std.json.Value.Null }
+}
+
+priv fn dbwt_raw(h: u64, req: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(1u64 << 20u64)
+    for _i in 0u64..(1u64 << 20u64) { out.push(0u8) }
+    let written: u64 = 0u64
+    let rc: i32 = dbw_device_call_impl(h, std.bytes.of_str(req).view_of(), mut out, mut written)
+    assert rc == DBW_OK
+    match try { std.text.from_utf8_slice(out[0u64..written])? } { .Ok(s) => s, .Err(_) => "" }
+}
+
+priv fn dbwt_ok(v: std.json.Value) -> bool {
+    match try { dbw_req_bool(v, "ok")? } { .Ok(b) => b, .Err(_) => false }
+}
+
+priv fn dbwt_str(v: std.json.Value, k: str) -> str {
+    match try { dbw_req_str(v, k)? } { .Ok(s) => s, .Err(_) => "" }
+}
+
+priv fn dbwt_len(v: std.json.Value, k: str) -> u64 {
+    match dbw_get_opt(v, k) { .Some(.List { items }) => items.len(), _ => 999u64 }
+}
+
+priv const DBWT_ENT: str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+test "device: create, items CRUD, search, totp, autofill, generate" {
+    let h = dbw_device_new_impl(0u32)
+    assert h != 0u64
+    let st = dbwt_call(h, "{\"op\":\"status\",\"entropy\":\"$DBWT_ENT\",\"now_ms\":1700000000000}")
+    assert dbwt_ok(st)
+    let locked = dbwt_call(h, "{\"op\":\"items\"}")
+    assert !dbwt_ok(locked)
+    let cr = dbwt_call(h, "{\"op\":\"create\",\"password\":\"pw\"}")
+    assert dbwt_ok(cr)
+    let sk: str = dbwt_str(cr, "secret_key")
+    assert sk.len() == 64u64
+    let a = dbwt_call(h, "{\"op\":\"item_add\",\"title\":\"GitHub\",\"username\":\"alice\",\"password\":\"s3cret\",\"url\":\"https://github.com/login\",\"fields\":[{\"name\":\"totp\",\"value\":\"otpauth://totp/GH:alice?secret=JBSWY3DPEHPK3PXP&issuer=GH\",\"secret\":true}]}")
+    assert dbwt_ok(a)
+    let id: str = dbwt_str(a, "id")
+    let b = dbwt_call(h, "{\"op\":\"item_add\",\"title\":\"Mail\",\"username\":\"bob\",\"password\":\"x\",\"url\":\"https://mail.example.co.uk\"}")
+    assert dbwt_ok(b)
+    assert dbwt_len(dbwt_call(h, "{\"op\":\"items\"}"), "items") == 2u64
+    assert dbwt_len(dbwt_call(h, "{\"op\":\"search\",\"query\":\"git ALI\"}"), "items") == 1u64
+    assert dbwt_len(dbwt_call(h, "{\"op\":\"search\",\"query\":\"nomatch\"}"), "items") == 0u64
+    let g = dbwt_call(h, "{\"op\":\"item_get\",\"id\":\"$id\"}")
+    assert dbwt_ok(g)
+    assert dbwt_str(g, "title") == "GitHub"
+    let e = dbwt_call(h, "{\"op\":\"item_edit\",\"id\":\"$id\",\"password\":\"rotated\"}")
+    assert dbwt_ok(e)
+    let g2 = dbwt_call(h, "{\"op\":\"item_get\",\"id\":\"$id\"}")
+    assert dbwt_str(g2, "title") == "GitHub"
+    let t = dbwt_call(h, "{\"op\":\"totp\",\"id\":\"$id\"}")
+    assert dbwt_ok(t)
+    assert dbwt_str(t, "code").len() == 6u64
+    let af = dbwt_call(h, "{\"op\":\"autofill\",\"url\":\"https://gist.github.com/x\"}")
+    assert dbwt_len(af, "items") == 1u64
+    let af2 = dbwt_call(h, "{\"op\":\"autofill\",\"url\":\"http://github.com\"}")
+    assert dbwt_len(af2, "items") == 0u64
+    let gp = dbwt_call(h, "{\"op\":\"generate\",\"len\":24}")
+    assert dbwt_str(gp, "value").len() == 24u64
+    let gw = dbwt_call(h, "{\"op\":\"generate\",\"kind\":\"passphrase\",\"words\":4}")
+    assert dbwt_ok(gw)
+    let d = dbwt_call(h, "{\"op\":\"item_delete\",\"id\":\"$id\"}")
+    assert dbwt_ok(d)
+    let after = dbwt_call(h, "{\"op\":\"items\"}")
+    assert dbwt_len(after, "items") == 1u64
+    assert dbwt_len(dbwt_call(h, "{\"op\":\"devices\"}"), "devices") >= 1u64
+
+    let sv = dbwt_call(h, "{\"op\":\"save\"}")
+    assert dbwt_ok(sv)
+    let arc: str = dbwt_str(sv, "archive")
+    assert dbw_device_free_impl(h) == DBW_OK
+    assert dbw_device_free_impl(h) == DBW_BAD_HANDLE
+
+    let h2 = dbw_device_new_impl(0u32)
+    assert dbwt_ok(dbwt_call(h2, "{\"op\":\"load\",\"archive\":\"$arc\",\"entropy\":\"$DBWT_ENT\"}"))
+    assert !dbwt_ok(dbwt_call(h2, "{\"op\":\"unlock\",\"password\":\"wrong\",\"secret_key\":\"$sk\"}"))
+    assert dbwt_ok(dbwt_call(h2, "{\"op\":\"unlock\",\"password\":\"pw\",\"secret_key\":\"$sk\"}"))
+    assert dbwt_len(dbwt_call(h2, "{\"op\":\"items\"}"), "items") == 1u64
+    assert dbwt_ok(dbwt_call(h2, "{\"op\":\"lock\"}"))
+    assert !dbwt_ok(dbwt_call(h2, "{\"op\":\"items\"}"))
+    assert dbw_device_free_impl(h2) == DBW_OK
+}
+
+test "device: small buffer keeps the response pending" {
+    let h = dbw_device_new_impl(0u32)
+    let out: Vec<u8> = [0u8, 0u8, 0u8, 0u8]
+    let written: u64 = 0u64
+    assert dbw_device_call_impl(h, std.bytes.of_str("{\"op\":\"status\"}").view_of(), mut out, mut written) == DBW_BUFFER_TOO_SMALL
+    let big: Vec<u8> = Vec.new()
+    for _i in 0u64..written { big.push(0u8) }
+    let w2: u64 = 0u64
+    assert dbw_device_call_impl(h, [], mut big, mut w2) == DBW_OK
+    assert w2 == written
+    assert dbw_device_free_impl(h) == DBW_OK
+}
+
+test "autofill scoring" {
+    assert dbw_af_score("https://github.com", "https://github.com/x") == 100u64
+    assert dbw_af_score("github.com", "https://www.github.com") == 80u64
+    assert dbw_af_score("https://a.example.co.uk", "https://b.example.co.uk") == 80u64
+    assert dbw_af_score("https://example.co.uk", "https://other.co.uk") == 0u64
+    assert dbw_af_score("https://github.com", "http://github.com") == 0u64
+    assert dbw_af_score("http://localhost:3000", "http://localhost:8080") == 100u64
+    assert dbw_af_score("https://10.0.0.1", "https://10.0.0.2") == 0u64
+    assert dbw_af_score("https://github.com", "chrome://extensions") == 0u64
+    assert dbw_af_score("ftp://github.com", "https://github.com") == 0u64
+}

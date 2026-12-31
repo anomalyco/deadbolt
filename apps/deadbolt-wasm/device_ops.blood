@@ -1,0 +1,375 @@
+/// JSON ops of the stateful device API (prefix `dbw_`). See `apps/deadbolt-wasm/API.md`.
+namespace deadbolt_wasm
+
+priv const DBW_GEN_ENTROPY: u64 = 512u64
+
+pub fn dbw_cli_err(e: deadbolt.CliError) -> DbwErr {
+    match e {
+        deadbolt.CliError.Usage => DbwErr.InvalidInput,
+        deadbolt.CliError.Auth => DbwErr.Auth,
+        deadbolt.CliError.NotFound => DbwErr.NotFound,
+        deadbolt.CliError.Exists => DbwErr.Conflict,
+        deadbolt.CliError.Corrupt => DbwErr.Corrupt,
+        deadbolt.CliError.Io => DbwErr.Io,
+        deadbolt.CliError.Crypto => DbwErr.Crypto,
+        deadbolt.CliError.Vault => DbwErr.Vault,
+        deadbolt.CliError.Store => DbwErr.Io,
+        deadbolt.CliError.Broker => DbwErr.Vault,
+        deadbolt.CliError.Net => DbwErr.Net,
+        deadbolt.CliError.Timeout => DbwErr.Timeout,
+    }
+}
+
+priv fn dbw_rand(n: u64) -> Vec<u8> needs { std.sys.Random } fails { DbwErr } {
+    let v = try { std.sys.Random.bytes(n)? } catch { _ => fail .Crypto }
+    if v.len() != n { fail .Crypto }
+    v
+}
+
+priv fn dbw_vault_exists(dev: DbwDevice) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.exists("${dev.vault_dir}/bootstrap.dbv")? } { .Ok(b) => b, .Err(_) => false }
+}
+
+pub fn dbw_device_dispatch(mut dev: DbwDevice, req: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env } fails { DbwErr }
+{
+    let op = dbw_req_str(req, "op")?
+    if op == "status" { return dbw_dop_status(dev) }
+    if op == "save" { return dbw_dop_save(dev)? }
+    if op == "load" { return dbw_dop_load(mut dev, req)? }
+    if op == "create" { return dbw_dop_create(mut dev, req)? }
+    if op == "unlock" { return dbw_dop_unlock(mut dev, req)? }
+    if op == "lock" { dbw_device_lock(mut dev); return dbw_ok_json("") }
+    if op == "generate" { return dbw_dop_generate(req)? }
+    if op == "totp_uri" { return dbw_dop_totp_uri(dev, req)? }
+    if op == "net_poll" { return dbw_net_poll(mut dev)? }
+    if op == "net_event" { return dbw_net_event(mut dev, req)? }
+    if op == "sync_status" { return dbw_net_status(dev) }
+    if op == "pair" { return dbw_pair_start(mut dev, req)? }
+    if dev.sess.len() == 0u64 { fail .Locked }
+    if op == "items" { return dbw_dop_items(dev, req)? }
+    if op == "search" { return dbw_dop_items(dev, req)? }
+    if op == "item_get" { return dbw_dop_item_get(dev, req)? }
+    if op == "item_add" { return dbw_dop_item_add(dev, req)? }
+    if op == "item_edit" { return dbw_dop_item_edit(dev, req)? }
+    if op == "item_delete" { return dbw_dop_item_delete(dev, req)? }
+    if op == "totp" { return dbw_dop_totp(dev, req)? }
+    if op == "autofill" { return dbw_dop_autofill(dev, req)? }
+    if op == "devices" { return dbw_dop_devices(dev) }
+    if op == "sync_now" { return dbw_sync_now(mut dev, req)? }
+    fail .UnknownOp
+}
+
+// --- lifecycle ---
+
+priv fn dbw_dop_status(dev: DbwDevice) -> str needs { std.sys.Fs } {
+    let out: str = "\"vault\":${dbw_jbool(dbw_vault_exists(dev))},\"unlocked\":${dbw_jbool(dev.sess.len() > 0u64)}"
+    if dev.sess.len() > 0u64 {
+        let u = dev.sess[0].unlocked
+        out.push(",\"vault_id\":${dbw_jstr(dbw_hex_encode(u.bootstrap.vault_id.bytes[0..16]))}")
+        out.push(",\"device_id\":${dbw_jstr(dbw_hex_encode(u.bootstrap.device_id.bytes[0..32]))}")
+    }
+    dbw_ok_json(out)
+}
+
+priv fn dbw_dop_save(dev: DbwDevice) -> str needs { std.sys.Fs } fails { DbwErr } {
+    if dev.native { fail .InvalidInput }
+    let raw = dbw_archive_save(dev.vault_dir)?
+    defer dbw_wipe_vec(mut raw)
+    dbw_ok_json("\"archive\":${dbw_jstr(std.enc.base64_str(raw.view_of(), std.enc.Base64.Standard))}")
+}
+
+priv fn dbw_dop_load(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+    if dev.native {
+        dev.vault_dir = dbw_req_str(req, "vault_dir")?
+        dbw_device_lock(mut dev)
+        return dbw_ok_json("\"vault\":${dbw_jbool(dbw_vault_exists(dev))}")
+    }
+    let b64 = dbw_req_str(req, "archive")?
+    let raw = try { std.enc.base64_decode_vec(std.bytes.of_str(b64).view_of(), std.enc.Base64.Standard)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut raw)
+    dbw_device_lock(mut dev)
+    dbw_archive_load(dev.vault_dir, raw.view_of())?
+    dbw_ok_json("\"vault\":${dbw_jbool(dbw_vault_exists(dev))}")
+}
+
+priv fn dbw_dop_create(mut dev: DbwDevice, req: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Random, std.sys.Env } fails { DbwErr }
+{
+    let pw = dbw_req_str(req, "password")?
+    if dbw_vault_exists(dev) { fail .Duplicate }
+    let res = try { deadbolt.vo_init_headless(dev.vault_dir, std.bytes.of_str(pw))? } catch { e => fail dbw_cli_err(e) }
+    dbw_device_lock(mut dev)
+    let sess = try { deadbolt.la_unlock(dev.vault_dir, pw, res.secret_key_hex)? } catch { e => fail dbw_cli_err(e) }
+    dev.sess.push(sess)
+    let out: str = "\"vault_id\":${dbw_jstr(res.vault_id_hex)},\"device_id\":${dbw_jstr(res.device_id_hex)}"
+    out.push(",\"secret_key\":${dbw_jstr(res.secret_key_hex)},\"recovery_words\":")
+    dbw_jpush_str_arr(mut out, res.recovery_words.view_of())
+    dbw_ok_json(out)
+}
+
+priv fn dbw_dop_unlock(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+    let pw = dbw_req_str(req, "password")?
+    let sk = dbw_req_str(req, "secret_key")?
+    if !dbw_vault_exists(dev) { fail .NoVault }
+    let sess = try { deadbolt.la_unlock(dev.vault_dir, pw, sk)? } catch { e => fail dbw_cli_err(e) }
+    dbw_device_lock(mut dev)
+    dev.sess.push(sess)
+    dbw_dop_status(dev)
+}
+
+// --- items ---
+
+priv fn dbw_push_overview(mut out: str, o: deadbolt.LaOverview) { dbw_push_overview_x(mut out, o, "") }
+
+priv fn dbw_push_overview_x(mut out: str, o: deadbolt.LaOverview, extra: str) {
+    out.push("{\"id\":${dbw_jstr(o.id_hex)},\"title\":${dbw_jstr(o.title)},\"username\":${dbw_jstr(o.username)}")
+    out.push(",\"url\":${dbw_jstr(o.url)},\"template\":${dbw_jstr(o.template)}")
+    out.push(",\"favorite\":${dbw_jbool(o.favorite)},\"conflict\":${dbw_jbool(o.has_conflict)},\"tags\":")
+    dbw_jpush_str_arr(mut out, o.tags.view_of())
+    out.push(extra)
+    out.push("}")
+}
+
+priv fn dbw_lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+priv fn dbw_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if needle.len() > hay.len() { return false }
+    for i in 0u64..(hay.len() - needle.len() + 1u64) {
+        let ok: bool = true
+        for j in 0u64..needle.len() { if hay.byte(i + j) != needle.byte(j) { ok = false; break } }
+        if ok { return true }
+    }
+    false
+}
+
+/// Case-insensitive match of every whitespace-separated query term against title, username, url, tags.
+pub fn dbw_item_matches(o: deadbolt.LaOverview, query: str) -> bool {
+    let hay: str = dbw_lower("${o.title} ${o.username} ${o.url} ${o.template}")
+    for i in 0u64..o.tags.len() { hay.push(" ${dbw_lower(o.tags[i])}") }
+    let terms = dbw_lower(query).split(" ")
+    for i in 0u64..terms.len() {
+        let t: str = dbw_trim(terms[i])
+        if t.len() > 0u64 && !dbw_contains(hay, t) { return false }
+    }
+    true
+}
+
+priv fn dbw_dop_items(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+    let q: str = dbw_opt_str_or(req, "query", "")?
+    let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
+    let out: str = "\"items\":["
+    let first: bool = true
+    for i in 0u64..items.len() {
+        if !dbw_item_matches(items[i], q) { continue }
+        if !first { out.push(",") }
+        first = false
+        dbw_push_overview(mut out, items[i])
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}
+
+priv fn dbw_push_detail(mut out: str, d: deadbolt.LaDetail) {
+    out.push("\"id\":${dbw_jstr(d.id_hex)},\"title\":${dbw_jstr(d.title)},\"template\":${dbw_jstr(d.template)}")
+    out.push(",\"notes\":${dbw_jstr(d.notes)},\"conflict\":${dbw_jbool(d.has_conflict)},\"fields\":[")
+    for i in 0u64..d.fields.len() {
+        if i > 0u64 { out.push(",") }
+        let f = d.fields[i]
+        out.push("{\"name\":${dbw_jstr(f.name)},\"value\":${dbw_jstr(f.value)},\"secret\":${dbw_jbool(f.is_secret)}}")
+    }
+    out.push("]")
+}
+
+priv fn dbw_dop_item_get(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+    let id = dbw_req_str(req, "id")?
+    let d = try { deadbolt.la_get_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
+    let out: str = ""
+    dbw_push_detail(mut out, d)
+    dbw_ok_json(out)
+}
+
+priv fn dbw_field_of(d: deadbolt.LaDetail, name: str) -> str {
+    for i in 0u64..d.fields.len() { if d.fields[i].name == name { return d.fields[i].value.clone() } }
+    ""
+}
+
+priv fn dbw_is_core_field(name: str) -> bool { name == "username" || name == "password" || name == "url" }
+
+priv fn dbw_parse_fields(req: std.json.Value) -> Option<Vec<deadbolt.LaField>> fails { DbwErr } {
+    match dbw_get_opt(req, "fields") {
+        .None => Option.None,
+        .Some(.List { items }) => {
+            if items.len() > 256u64 { fail .TooLarge }
+            let out: Vec<deadbolt.LaField> = Vec.new()
+            for i in 0u64..items.len() {
+                let f = items.get(i)
+                let name = dbw_req_str(f, "name")?
+                if name.len() == 0u64 || dbw_is_core_field(name) { fail .InvalidInput }
+                out.push(deadbolt.LaField { name: name, value: dbw_req_str(f, "value")?, is_secret: dbw_opt_bool(f, "secret", false)? })
+            }
+            Option.Some { value: out }
+        },
+        _ => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_dop_item_add(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
+    let title = dbw_req_str(req, "title")?
+    let tags: Vec<str> = match dbw_opt_str_arr(req, "tags")? { .Some(v) => v, .None => Vec.new() }
+    let extra: Vec<deadbolt.LaField> = match dbw_parse_fields(req)? { .Some(v) => v, .None => Vec.new() }
+    let template = dbw_opt_str_or(req, "template", "login")?
+    let username = dbw_opt_str_or(req, "username", "")?
+    let password = dbw_opt_str_or(req, "password", "")?
+    let url = dbw_opt_str_or(req, "url", "")?
+    let notes = dbw_opt_str_or(req, "notes", "")?
+    let favorite = dbw_opt_bool(req, "favorite", false)?
+    let id = try {
+        deadbolt.la_add_item_full(dev.sess[0], title, template, username, password, url, notes, tags.view_of(), favorite, extra.view_of())?
+    } catch { e => fail dbw_cli_err(e) }
+    dbw_ok_json("\"id\":${dbw_jstr(id)}")
+}
+
+priv fn dbw_find_overview(items: [deadbolt.LaOverview], id: str) -> Option<u64> {
+    let want: str = dbw_lower(id)
+    for i in 0u64..items.len() { if items[i].id_hex == want { return Option.Some { value: i } } }
+    Option.None
+}
+
+priv fn dbw_dop_item_edit(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
+    let id = dbw_req_str(req, "id")?
+    let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
+    let .Some(idx) = dbw_find_overview(items.view_of(), id) else { fail .NotFound }
+    let ov = items[idx]
+    let cur = try { deadbolt.la_get_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
+    let tags: Vec<str> = match dbw_opt_str_arr(req, "tags")? { .Some(v) => v, .None => ov.tags.clone() }
+    let extra: Vec<deadbolt.LaField> = match dbw_parse_fields(req)? {
+        .Some(v) => v,
+        .None => {
+            let keep: Vec<deadbolt.LaField> = Vec.new()
+            for i in 0u64..cur.fields.len() {
+                let f = cur.fields[i]
+                if !dbw_is_core_field(f.name) { keep.push(deadbolt.LaField { name: f.name.clone(), value: f.value.clone(), is_secret: f.is_secret }) }
+            }
+            keep
+        },
+    }
+    let seq: u64 = dbw_opt_u64(req, "seq", ov.seq)?
+    let title = dbw_opt_str_or(req, "title", cur.title)?
+    let template = dbw_opt_str_or(req, "template", ov.template)?
+    let username = dbw_opt_str_or(req, "username", dbw_field_of(cur, "username"))?
+    let password = dbw_opt_str_or(req, "password", dbw_field_of(cur, "password"))?
+    let url = dbw_opt_str_or(req, "url", ov.url)?
+    let notes = dbw_opt_str_or(req, "notes", cur.notes)?
+    let favorite = dbw_opt_bool(req, "favorite", ov.favorite)?
+    try {
+        deadbolt.la_edit_item_full(dev.sess[0], id, seq, title, template, username, password, url, notes, tags.view_of(), favorite, extra.view_of())?
+    } catch { e => fail dbw_cli_err(e) }
+    dbw_ok_json("\"id\":${dbw_jstr(cur.id_hex)}")
+}
+
+priv fn dbw_dop_item_delete(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr } {
+    let id = dbw_req_str(req, "id")?
+    try { deadbolt.la_delete_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
+    dbw_ok_json("")
+}
+
+priv fn dbw_dop_devices(dev: DbwDevice) -> str {
+    let ds = deadbolt.la_list_devices(dev.sess[0])
+    let out: str = "\"devices\":["
+    for i in 0u64..ds.len() {
+        if i > 0u64 { out.push(",") }
+        let d = ds[i]
+        out.push("{\"id\":${dbw_jstr(d.id_hex)},\"name\":${dbw_jstr(d.name)},\"role\":${dbw_jstr(d.role)}")
+        out.push(",\"active\":${dbw_jbool(d.active)},\"current\":${dbw_jbool(d.is_current)}}")
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}
+
+// --- TOTP, generator, autofill ---
+
+priv fn dbw_totp_json(uri: str, now_ms: u64) -> str fails { DbwErr } {
+    let spec = try { db_crypto.totp_parse_uri(uri)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut spec.secret)
+    let (code, rem) = try { db_crypto.totp_code(spec.secret.view_of(), now_ms / 1000u64, spec.algo, spec.digits, spec.period)? } catch {
+        _ => fail .InvalidInput
+    }
+    let period: u64 = spec.period
+    dbw_ok_json("\"code\":${dbw_jstr(code)},\"remaining\":$rem,\"period\":$period,\"issuer\":${dbw_jstr(spec.issuer)},\"label\":${dbw_jstr(spec.label)}")
+}
+
+priv fn dbw_totp_uri_of(d: deadbolt.LaDetail) -> Option<str> {
+    for i in 0u64..d.fields.len() {
+        let f = d.fields[i]
+        if deadbolt.la_totp_uri(f.value) { return Option.Some { value: f.value.clone() } }
+    }
+    for i in 0u64..d.fields.len() {
+        let f = d.fields[i]
+        if deadbolt.la_totp_field(f.name, f.value) && f.value.len() > 0u64 {
+            return Option.Some { value: "otpauth://totp/item?secret=${f.value}" }
+        }
+    }
+    Option.None
+}
+
+priv fn dbw_dop_totp(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+    let id = dbw_req_str(req, "id")?
+    let d = try { deadbolt.la_get_item(dev.sess[0], id)? } catch { e => fail dbw_cli_err(e) }
+    let .Some(uri) = dbw_totp_uri_of(d) else { fail .NotFound }
+    dbw_totp_json(uri, dev.now_ms)?
+}
+
+priv fn dbw_dop_totp_uri(dev: DbwDevice, req: std.json.Value) -> str fails { DbwErr } {
+    dbw_totp_json(dbw_req_str(req, "uri")?, dev.now_ms)?
+}
+
+priv fn dbw_dop_generate(req: std.json.Value) -> str needs { std.sys.Random } fails { DbwErr } {
+    let kind: str = dbw_opt_str_or(req, "kind", "password")?
+    let ent = dbw_rand(DBW_GEN_ENTROPY)?
+    defer dbw_wipe_vec(mut ent)
+    if kind == "passphrase" {
+        let phrase = try { db_crypto.pg_passphrase(dbw_opt_u64(req, "words", 5u64)?, dbw_opt_str_or(req, "sep", "-")?, ent.view_of())? } catch { _ => fail .InvalidInput }
+        return dbw_ok_json("\"value\":${dbw_jstr(phrase)}")
+    }
+    if kind != "password" { fail .InvalidInput }
+    let def = db_crypto.pg_default_opts()
+    let opts = db_crypto.PassgenOpts {
+        len: dbw_opt_u64(req, "len", def.len)?,
+        lower: dbw_opt_bool(req, "lower", def.lower)?,
+        upper: dbw_opt_bool(req, "upper", def.upper)?,
+        digits: dbw_opt_bool(req, "digits", def.digits)?,
+        symbols: dbw_opt_bool(req, "symbols", def.symbols)?,
+        avoid_ambiguous: dbw_opt_bool(req, "avoid_ambiguous", def.avoid_ambiguous)?,
+    }
+    let pw = try { db_crypto.pg_generate_password(opts, ent.view_of())? } catch { _ => fail .InvalidInput }
+    dbw_ok_json("\"value\":${dbw_jstr(pw)}")
+}
+
+priv fn dbw_dop_autofill(dev: DbwDevice, req: std.json.Value) -> str needs { std.sys.Fs } fails { DbwErr } {
+    let url = dbw_req_str(req, "url")?
+    let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
+    let idx: Vec<u64> = Vec.new()
+    let scores: Vec<u64> = Vec.new()
+    for i in 0u64..items.len() {
+        let s: u64 = dbw_af_score(items[i].url, url)
+        if s == 0u64 { continue }
+        let k: u64 = idx.len()
+        idx.push(i)
+        scores.push(s)
+        while k > 0u64 && (scores[k - 1u64] < scores[k] || (scores[k - 1u64] == scores[k] && dbw_lower(items[idx[k - 1u64]].title) > dbw_lower(items[idx[k]].title))) {
+            let ti: u64 = idx[k - 1u64]; idx[k - 1u64] = idx[k]; idx[k] = ti
+            let ts: u64 = scores[k - 1u64]; scores[k - 1u64] = scores[k]; scores[k] = ts
+            k -= 1u64
+        }
+    }
+    let out: str = "\"items\":["
+    for k in 0u64..idx.len() {
+        if k > 0u64 { out.push(",") }
+        let sc: u64 = scores[k]
+        dbw_push_overview_x(mut out, items[idx[k]], ",\"score\":$sc")
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}

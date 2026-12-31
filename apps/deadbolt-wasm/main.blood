@@ -109,3 +109,17 @@ pub fn dbw_selftest() -> i32 {
 pub fn dbw_call(req: [u8], mut out: [u8], mut written: u64) -> i32 {
     dbw_call_impl(req, mut out, mut written)
 }
+
+/// Creates a device handle (`native != 0`: system Fs/Random/Clock). Returns `0` on failure.
+@export("dbw_device_new")
+pub fn dbw_device_new(native: u32) -> u64 { dbw_device_new_impl(native) }
+
+/// Wipes and frees a device handle.
+@export("dbw_device_free")
+pub fn dbw_device_free(h: u64) -> i32 { dbw_device_free_impl(h) }
+
+/// JSON request against a device handle; see `apps/deadbolt-wasm/API.md`.
+@export("dbw_device_call")
+pub fn dbw_device_call(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32 {
+    dbw_device_call_impl(h, req, mut out, mut written)
+}

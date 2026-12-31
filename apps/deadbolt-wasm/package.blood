@@ -2,13 +2,14 @@
 Package {
     name: "deadbolt_wasm"
     // Temporary: transitive .Fs from pkg/tls via db_crypto (P-256). No std.sys.Fs used.
-    caps: [.Fs]
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
     deps: [
         Dep { name: "db_crypto", caps: [.Fs] }
         Dep { name: "db_vault", caps: [.Fs] }
         Dep { name: "db_sync", caps: [.Fs] }
         Dep { name: "db_mesh", caps: [.Fs] }
         Dep { name: "db_broker", caps: [.Fs] }
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
     ]
-    ffi: .Some { value: Ffi { symbols: ["dbw_call", "dbw_selftest"] } }
+    ffi: .Some { value: Ffi { symbols: ["dbw_*"] } }
 }

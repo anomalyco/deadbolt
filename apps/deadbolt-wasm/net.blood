@@ -1,0 +1,42 @@
+/// blood-p2p sync and pairing pump (prefix `dbw_net_`).
+namespace deadbolt_wasm
+
+/// Network state for one device.
+pub struct DbwNet { pub phase: str, pub last_error: str, pub out: Vec<str> }
+
+pub fn dbw_net_new() -> DbwNet { DbwNet { phase: "idle", last_error: "", out: Vec.new() } }
+
+pub fn dbw_net_wipe(mut n: DbwNet) { n.out = Vec.new() }
+
+pub fn dbw_net_status(dev: DbwDevice) -> str {
+    dbw_ok_json("\"phase\":${dbw_jstr(dev.net.phase)},\"error\":${dbw_jstr(dev.net.last_error)}")
+}
+
+pub fn dbw_net_poll(mut dev: DbwDevice) -> str fails { DbwErr } {
+    let out: str = "\"actions\":["
+    for i in 0u64..dev.net.out.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(dev.net.out[i])
+    }
+    out.push("]")
+    dev.net.out = Vec.new()
+    dbw_ok_json(out)
+}
+
+pub fn dbw_net_event(mut dev: DbwDevice, req: std.json.Value) -> str fails { DbwErr } {
+    let _ = dbw_req_str(req, "kind")?
+    let _ = dev.net.phase
+    fail .Net
+}
+
+pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str fails { DbwErr } {
+    let _ = dbw_req_str(req, "code")?
+    let _ = dev.net.phase
+    fail .Net
+}
+
+pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str fails { DbwErr } {
+    let _ = req
+    let _ = dev.net.phase
+    fail .Net
+}

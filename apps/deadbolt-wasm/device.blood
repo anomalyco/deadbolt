@@ -1,0 +1,307 @@
+/// Stateful browser/mobile device: the `deadbolt` vault library behind a handle (prefix `dbw_`).
+///
+/// In the browser (`native == false`) every call provides `std.sys.MemFs()` over the device's
+/// own `std.sys.MemoryVolume`, a BLAKE3 DRBG reseeded from host entropy, and the host clock.
+/// Natively (`native == true`, `db_ffi`) the system layers answer and `vault_dir` is real.
+namespace deadbolt_wasm
+
+/// Vault directory inside the in-memory volume.
+pub const DBW_VAULT_DIR: str = "/vault"
+/// Returned when a handle is zero, stale, or busy.
+pub const DBW_BAD_HANDLE: i32 = 3i32
+priv const DBW_ARCHIVE_MAGIC: str = "DBWV1"
+priv const DBW_MAX_ARCHIVE_FILES: u64 = 65_536u64
+
+/// One device instance owned by the host through a `std.hot` handle.
+pub linear struct DbwDevice {
+    pub native: bool,
+    pub vault_dir: str,
+    pub vol: std.sys.MemoryVolume,
+    pub drbg: [u8; 32],
+    pub now_ms: u64,
+    pub sess: Vec<deadbolt.LaSession>,
+    pub pending: Vec<u8>,
+    pub net: DbwNet,
+}
+
+priv struct DbwDrbg { key: [u8; 32], ctr: u64 }
+
+priv fn dbw_drbg_new(seed: [u8; 32]) -> std.sync.Shared<std.sync.Mutex<DbwDrbg>> {
+    std.sync.Shared.new_mutex<DbwDrbg>(DbwDrbg { key: seed, ctr: 0u64 })
+}
+
+priv fn dbw_drbg_draw(mut d: DbwDrbg, n: u64) -> Vec<u8> {
+    d.ctr += 1u64
+    let mat = std.bytes.Bytes.new()
+    defer mat.zeroize()
+    mat.push_bytes(d.key[0..32])
+    for i in 0u64..8u64 { mat.push_byte(((d.ctr >> (8u64 * i)) & 0xffu64).to_u8()) }
+    let stream = match try { db_crypto.blake3_derive_key_xof("deadbolt.v1.wasm-drbg", mat.view_of(), n + 32u64)? } {
+        .Ok(v) => v,
+        .Err(_) => return Vec.new(),
+    }
+    for i in 0u64..32u64 { d.key[i] = stream[n + i] }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in 0u64..n { out.push(stream[i]) }
+    dbw_wipe_vec(mut stream)
+    out
+}
+
+/// `std.sys.Random` answered from a BLAKE3 DRBG seeded by the device (host entropy mixed in).
+priv layer DbwRandom(seed: [u8; 32]): std.sys.Random {
+    let st: std.sync.Shared<std.sync.Mutex<DbwDrbg>> = dbw_drbg_new(seed);
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.sync.Shared.with_mutex<DbwDrbg, Vec<u8>>(st, |mut d: DbwDrbg| -> Vec<u8> { dbw_drbg_draw(mut d, n) })
+    }
+}
+
+/// `std.sys.Clock` answered with the host's wall clock for this call.
+priv layer DbwClock(now_ms: u64): std.sys.Clock {
+    fn now() -> u64 { now_ms * 1_000_000u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (now_ms * 1_000_000u64).to_i64() } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+priv fn dbw_kdf(ctx: str, a: [u8], b: [u8]) -> [u8; 32] fails { DbwErr } {
+    let mat = std.bytes.Bytes.new()
+    defer mat.zeroize()
+    mat.push_bytes(a)
+    mat.push_bytes(b)
+    try { db_crypto.blake3_derive_key(ctx, mat.view_of())? } catch { _ => fail .Crypto }
+}
+
+/// Creates a device. `native != 0` uses the system Fs/Random/Clock (mobile); otherwise memory.
+pub fn dbw_device_new_impl(native: u32) -> u64 {
+    let dev = DbwDevice {
+        native: native != 0u32,
+        vault_dir: DBW_VAULT_DIR,
+        vol: std.sys.MemoryVolume.new(),
+        drbg: [0u8; 32],
+        now_ms: 0u64,
+        sess: Vec.new(),
+        pending: Vec.new(),
+        net: dbw_net_new(),
+    }
+    match std.hot.try_box_new<DbwDevice>(move dev) {
+        .Ok(h) => h,
+        .Err(back) => {
+            dbw_device_destroy(move back)
+            0u64
+        },
+    }
+}
+
+priv fn dbw_device_lock(mut dev: DbwDevice) {
+    for i in 0u64..dev.sess.len() { deadbolt.la_wipe(mut dev.sess[i]) }
+    dev.sess = Vec.new()
+}
+
+priv fn dbw_device_destroy(move dev: DbwDevice) {
+    dbw_device_lock(mut dev)
+    db_crypto.wipe_bytes(mut dev.drbg)
+    dbw_wipe_vec(mut dev.pending)
+    dbw_net_wipe(mut dev.net)
+    let DbwDevice { native: _, vault_dir: _, vol, drbg: _, now_ms: _, sess: _, pending: _, net: _ } = move dev
+    std.sys.MemoryVolume.close(move vol)
+}
+
+/// Wipes and frees a device. Returns `0`, or `DBW_BAD_HANDLE`.
+pub fn dbw_device_free_impl(h: u64) -> i32 {
+    let .Some(dev) = std.hot.try_box_into_inner<DbwDevice>(h) else { return DBW_BAD_HANDLE }
+    dbw_device_destroy(move dev)
+    DBW_OK
+}
+
+priv fn dbw_write_out(res: [u8], mut out: [u8], mut written: u64) -> bool {
+    written = res.len()
+    if out.len() < res.len() { return false }
+    for i in 0u64..res.len() { out[i] = res[i] }
+    true
+}
+
+/// Runs one JSON request against device `h`. Returns `0`, `DBW_BUFFER_TOO_SMALL` (the
+/// response stays pending: call again with an empty `req` and a buffer of `written` bytes),
+/// or `DBW_BAD_HANDLE`.
+pub fn dbw_device_call_impl(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32 {
+    let .Some(dev) = std.hot.try_box_take<DbwDevice>(h) else { return DBW_BAD_HANDLE }
+    let rc: i32 = if req.len() == 0u64 {
+        dbw_take_pending(mut dev, mut out, mut written)
+    } else {
+        let res: str = match dbw_device_prep(mut dev, req) {
+            .Ok((parsed, seed)) => {
+                let now_ms: u64 = dev.now_ms
+                provide { std.sys.MemFs(), DbwRandom(seed), DbwClock(now_ms), std.sys.Env.Empty, std.sys.Stdio.Null } {
+                    std.sys.VolumeSwap.swap(mut dev.vol)
+                    let r: str = dbw_device_dispatch_safe(mut dev, parsed)
+                    std.sys.VolumeSwap.swap(mut dev.vol)
+                    r
+                }
+            },
+            .Err(msg) => msg,
+        }
+        dbw_finish(mut dev, res, mut out, mut written)
+    }
+    std.hot.box_put<DbwDevice>(h, move dev)
+    rc
+}
+
+/// Native variant of `dbw_device_call_impl` (`db_ffi`): runs on the caller's system layers.
+pub fn dbw_device_call_sys(h: u64, req: [u8], mut out: [u8], mut written: u64) -> i32
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+{
+    let .Some(dev) = std.hot.try_box_take<DbwDevice>(h) else { return DBW_BAD_HANDLE }
+    let rc: i32 = if req.len() == 0u64 {
+        dbw_take_pending(mut dev, mut out, mut written)
+    } else {
+        let res: str = match dbw_device_prep(mut dev, req) {
+            .Ok((parsed, _seed)) => dbw_device_dispatch_safe(mut dev, parsed),
+            .Err(msg) => msg,
+        }
+        dbw_finish(mut dev, res, mut out, mut written)
+    }
+    std.hot.box_put<DbwDevice>(h, move dev)
+    rc
+}
+
+priv fn dbw_take_pending(mut dev: DbwDevice, mut out: [u8], mut written: u64) -> i32 {
+    if dev.pending.len() == 0u64 { written = 0u64; return DBW_OK }
+    if !dbw_write_out(dev.pending.view_of(), mut out, mut written) { return DBW_BUFFER_TOO_SMALL }
+    dbw_wipe_vec(mut dev.pending)
+    dev.pending = Vec.new()
+    DBW_OK
+}
+
+priv fn dbw_finish(mut dev: DbwDevice, res: str, mut out: [u8], mut written: u64) -> i32 {
+    let raw: Vec<u8> = std.bytes.of_str(res)
+    if dbw_write_out(raw.view_of(), mut out, mut written) {
+        dbw_wipe_vec(mut raw)
+        return DBW_OK
+    }
+    dbw_wipe_vec(mut dev.pending)
+    dev.pending = move raw
+    DBW_BUFFER_TOO_SMALL
+}
+
+/// Parses the request, mixes in `entropy`, takes `now_ms`, and derives this call's DRBG seed.
+priv fn dbw_device_prep(mut dev: DbwDevice, req: [u8]) -> Result<(std.json.Value, [u8; 32]), str> {
+    if req.len() > DBW_MAX_REQ_BYTES { return Result.Err { error: dbw_err_json(dbw_err_msg(DbwErr.TooLarge)) } }
+    let parsed: std.json.Value = match try { std.json.decode_value_bytes(req, DBW_MAX_JSON_DEPTH)? } {
+        .Ok(v) => v,
+        .Err(_) => return Result.Err { error: dbw_err_json("invalid json") },
+    }
+    if !dbw_root_obj_ok(parsed) { return Result.Err { error: dbw_err_json("invalid json object or duplicate key") } }
+    let seed: [u8; 32] = match try {
+        let ent: str = dbw_opt_str_or(parsed, "entropy", "")?
+        if ent.len() > 0u64 {
+            let eb = dbw_hex_decode(ent)?
+            defer dbw_wipe_vec(mut eb)
+            if eb.len() < 32u64 { fail DbwErr.InvalidInput }
+            dev.drbg = dbw_kdf("deadbolt.v1.wasm-reseed", dev.drbg[0..32], eb.view_of())?
+        }
+        let now: u64 = dbw_opt_u64(parsed, "now_ms", 0u64)?
+        if now > 0u64 { dev.now_ms = now }
+        let s: [u8; 32] = dbw_kdf("deadbolt.v1.wasm-call", dev.drbg[0..32], [])?
+        dev.drbg = dbw_kdf("deadbolt.v1.wasm-next", dev.drbg[0..32], [])?
+        s
+    } {
+        .Ok(s) => s,
+        .Err(e) => return Result.Err { error: dbw_err_json(dbw_err_msg(e)) },
+    }
+    Result.Ok { value: (parsed, seed) }
+}
+
+priv fn dbw_device_dispatch_safe(mut dev: DbwDevice, req: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+{
+    match try { dbw_device_dispatch(mut dev, req)? } {
+        .Ok(res) => res,
+        .Err(err) => dbw_err_json(dbw_err_msg(err)),
+    }
+}
+
+// --- volume archive (browser persistence) ---
+
+priv fn dbw_archive_walk(dir: str, rel: str, mut out: std.bytes.Bytes, mut count: u64) needs { std.sys.Fs } fails { DbwErr } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => fail .Io }
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        let path: str = "$dir/${e.name}"
+        let rpath: str = if rel.len() == 0u64 { e.name.clone() } else { "$rel/${e.name}" }
+        if e.kind is std.sys.FileKind.Dir {
+            dbw_archive_walk(path, rpath, mut out, mut count)?
+        } else if e.kind is std.sys.FileKind.File {
+            let data = try { std.sys.Fs.read(path)? } catch { _ => fail .Io }
+            defer dbw_wipe_vec(mut data)
+            count += 1u64
+            if count > DBW_MAX_ARCHIVE_FILES { fail .TooLarge }
+            try { dbw_push_lp_str(mut out, rpath)? } catch { _ => fail .TooLarge }
+            try { dbw_push_lp_bytes(mut out, data.view_of())? } catch { _ => fail .TooLarge }
+        }
+    }
+}
+
+/// Serializes the device's vault directory: `"DBWV1" || u32 count || (lp path || lp bytes)*`.
+pub fn dbw_archive_save(vault_dir: str) -> Vec<u8> needs { std.sys.Fs } fails { DbwErr } {
+    let body = std.bytes.Bytes.new()
+    let count: u64 = 0u64
+    let exists: bool = try { std.sys.Fs.exists(vault_dir)? } catch { _ => fail .Io }
+    if exists { dbw_archive_walk(vault_dir, "", mut body, mut count)? }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str(DBW_ARCHIVE_MAGIC).view_of())
+    dbw_push_u32_le(mut out, count.to_u32())
+    out.push_bytes(body.view_of())
+    body.zeroize()
+    out.into_vec()
+}
+
+priv fn dbw_valid_rel(p: str) -> bool {
+    if p.len() == 0u64 || p.starts_with("/") || p.ends_with("/") { return false }
+    let parts = p.split("/")
+    for i in 0u64..parts.len() {
+        if parts[i].len() == 0u64 || parts[i] == "." || parts[i] == ".." { return false }
+        for j in 0u64..parts[i].len() { if parts[i].byte(j) == 0u8 || parts[i].byte(j) == 92u8 { return false } }
+    }
+    true
+}
+
+priv fn dbw_parent(p: str) -> str {
+    let i: u64 = p.len()
+    while i > 0u64 {
+        i -= 1u64
+        if p.byte(i) == 47u8 { return p[0u64..i].clone() }
+    }
+    ""
+}
+
+/// Replaces the device's vault directory with an archive from `dbw_archive_save`.
+pub fn dbw_archive_load(vault_dir: str, src: [u8]) needs { std.sys.Fs } fails { DbwErr } {
+    let magic: Vec<u8> = std.bytes.of_str(DBW_ARCHIVE_MAGIC)
+    if src.len() < magic.len() + 4u64 { fail .Corrupt }
+    for i in 0u64..magic.len() { if src[i] != magic[i] { fail .Corrupt } }
+    let count: u64 = try { dbw_read_u32_le(src, magic.len())?.to_u64() } catch { _ => fail .Corrupt }
+    if count > DBW_MAX_ARCHIVE_FILES { fail .Corrupt }
+    let pos: u64 = magic.len() + 4u64
+    let paths: Vec<str> = Vec.new()
+    let datas: Vec<Vec<u8>> = Vec.new()
+    for _k in 0u64..count {
+        let p: str = try { dbw_read_lp_str(src, mut pos)? } catch { _ => fail .Corrupt }
+        let d: Vec<u8> = try { dbw_read_lp_bytes(src, mut pos)? } catch { _ => fail .Corrupt }
+        if !dbw_valid_rel(p) { fail .Corrupt }
+        paths.push(p)
+        datas.push(d)
+    }
+    if pos != src.len() { fail .Corrupt }
+    let exists: bool = try { std.sys.Fs.exists(vault_dir)? } catch { _ => fail .Io }
+    if exists { try { std.sys.Fs.remove_tree(vault_dir)? } catch { _ => fail .Io } }
+    try { std.sys.Fs.make_dir_all(vault_dir)? } catch { _ => fail .Io }
+    for i in 0u64..paths.len() {
+        let full: str = "${vault_dir}/${paths[i]}"
+        let parent: str = dbw_parent(full)
+        if parent.len() > 0u64 { try { std.sys.Fs.make_dir_all(parent)? } catch { _ => fail .Io } }
+        let d: Vec<u8> = Vec.with_capacity<u8>(datas[i].len())
+        d.push_bytes(datas[i].view_of())
+        try { std.sys.Fs.write(full, d)? } catch { _ => fail .Io }
+    }
+    for i in 0u64..datas.len() { dbw_wipe_vec(mut datas[i]) }
+}

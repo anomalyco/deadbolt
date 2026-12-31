@@ -23,6 +23,12 @@ pub enum DbwErr {
     TooLarge,
     UnknownOp,
     UnsupportedVersion,
+    Locked,
+    NoVault,
+    Conflict,
+    Io,
+    Net,
+    Timeout,
 }
 
 pub fn dbw_err_msg(err: DbwErr) -> str {
@@ -39,6 +45,12 @@ pub fn dbw_err_msg(err: DbwErr) -> str {
         DbwErr.TooLarge => "input too large",
         DbwErr.UnknownOp => "unknown op",
         DbwErr.UnsupportedVersion => "unsupported snapshot version; re-initialize vault",
+        DbwErr.Locked => "locked",
+        DbwErr.NoVault => "no vault",
+        DbwErr.Conflict => "item changed concurrently; reload and retry",
+        DbwErr.Io => "storage error",
+        DbwErr.Net => "network error",
+        DbwErr.Timeout => "timed out",
     }
 }
 
