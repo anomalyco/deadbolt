@@ -7,7 +7,7 @@ Local-first password manager in Blood. Start with `README.md` (layout), `docs/AR
 - **Pure core:** packages under `pkg/` have no `ffi:` block and no `unsafe`, and only `pkg/db_store` calls `std.sys.Fs` (`blood run tools.main -- hygiene` checks it). Their transitive `caps: [.Fs]` comes from upstream `tls` (`TrustStore.system()`); drop it once upstream splits that out. Host I/O lives in `apps/` and the platform folders.
 - **Crypto:** Ed25519, Argon2id, HMAC/HKDF-SHA-256, PBKDF2 and AES-GCM go through `crypto.Crypto` (`needs { crypto.Crypto }`); never hand-write them. Native roots (`deadbolt_cli.main`, `deadbolt_ui.main`, `db_ffi`) provide `crypto.awslc.Sys, crypto.awslc.Live`; wasm roots and tests provide `crypto.Unaudited`. Blood code stays only for what the service lacks (BLAKE3, XChaCha20/ChaCha20-Poly1305, X25519, SHA-1 TOTP). New vectors go in `pkg/db_crypto/kat.blood`. Never weaken a vector or test to make it pass.
 - **Networking:** sync and pairing run on blood-p2p (`pkg/db_p2p`). Don't add another transport or relay.
-- **Upstream:** `tls`, `crypto`, `ui`, `zip`, `motion`, `http`, blood-p2p and blood-web are consumed from their repos, pinned in `package.lock`. Never vendor or patch them here; fix upstream, or record the gap in `HOLES.json`.
+- **Upstream:** `tls`, `crypto`, `ui`, `zip`, `motion`, blood-p2p and blood-web are consumed from their repos, pinned in `package.lock`. Never vendor or patch them here; fix upstream, or record the gap in `HOLES.json`.
 - **No compat:** no migrations, no legacy formats, no dead code. Delete what a change replaces, including its docs.
 - **Names:** Blood namespaces span a package; every file uses its own prefix (`INTERFACE.md` lists them).
 - **Size:** production `.blood` files stay at or below 800 lines.

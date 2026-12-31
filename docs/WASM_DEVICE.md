@@ -23,8 +23,5 @@ per peer, and pumps bytes:
 - host -> wasm: `net_event` (relay frame, DataChannel open/message/close, timer)
 - wasm -> host: `net_poll` actions (send relay frame, send on DataChannel, open/close a peer)
 
-For this to work, the sync session and the pairing flow in the shared sync/pair code must be
-sans-IO state machines (`feed(bytes) -> outgoing frames`, `tick(now)`, `is_done`), with the
-socket loop kept in the CLI adapter. Native peers talk to a browser peer in blood-p2p's
-`raw_datachannel_mode` (plain DataChannel messages, raw `relay_data` fallback), so app-level
-encryption (Noise) stays inside the deadbolt session.
+The sync and pairing engines in `pkg/db_p2p` are sans-IO state machines (feed bytes, get outgoing frames, tick, done), so the wasm runs the same code as the CLI. Native peers talk to a browser peer in blood-p2p's
+`raw_datachannel_mode` (plain DataChannel messages, raw `relay_data` fallback).
