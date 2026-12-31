@@ -347,48 +347,6 @@ final class DeadboltIOSTests: XCTestCase {
     }
 
     @MainActor
-    func testAppModelGatesUnlockUntilSplitMigrationSucceeds() async throws {
-        let passphrase = "correct horse battery staple migrate"
-        let shared = FileManager.default.temporaryDirectory.appending(path: "shared-" + UUID().uuidString, directoryHint: .isDirectory)
-        let priv = FileManager.default.temporaryDirectory.appending(path: "priv-" + UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
-        defer {
-            try? FileManager.default.removeItem(at: shared)
-            try? FileManager.default.removeItem(at: priv)
-        }
-
-        // Seed a legacy single-directory store inside `shared`.
-        let legacy = try MobileSession.setup(dataDir: shared.path(percentEncoded: false), passphrase: passphrase, deviceName: "Test iPhone")
-        let created = try legacy.createVault(name: "personal")
-        legacy.lock()
-
-        // Plant a conflicting `members.log` inside `priv` so startup migration fails.
-        let conflictDir = priv.appending(path: "v/\(created.vault.id)", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: conflictDir, withIntermediateDirectories: true)
-        let conflictFile = conflictDir.appending(path: "members.log")
-        try Data("conflict".utf8).write(to: conflictFile)
-
-        let model = AppModel(dataDir: priv, sharedDir: shared)
-        XCTAssertEqual(model.phase, .locked, "must not show welcome over an unmigrated store")
-        XCTAssertNotNil(model.alert)
-
-        // Unlock is refused while the migration conflict remains.
-        let blocked = await model.unlock(passphrase: passphrase)
-        XCTAssertFalse(blocked)
-        XCTAssertEqual(model.phase, .locked)
-        XCTAssertNil(model.session)
-
-        // Removing the conflict lets unlock retry migration and succeed cleanly.
-        try FileManager.default.removeItem(at: conflictFile)
-        model.alert = nil
-        let ok = await model.unlock(passphrase: passphrase)
-        XCTAssertTrue(ok)
-        XCTAssertEqual(model.phase, .unlocked)
-        XCTAssertEqual(model.vaults.map(\.id), [created.vault.id])
-        model.lock()
-    }
-
-    @MainActor
     func testReportSuppressesLockedError() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

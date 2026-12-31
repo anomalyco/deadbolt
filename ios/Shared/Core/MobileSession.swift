@@ -487,8 +487,6 @@ func mobileIsInitialized(dataDir: String) -> Bool {
     (try? Core.call("device_initialized", ["private_dir": dataDir], as: Bool.self)) ?? false
 }
 
-func mobileMigrateToSplit(privateDir: String, sharedDir: String) throws -> Bool { false }
-
 /// Non-nil while a biometric slot is enrolled.
 func mobileBiometricToken(dataDir: String) throws -> Data? {
     try mobileCore { try Core.call("biometric_enrolled", ["private_dir": dataDir], as: Bool.self) } ? Data([1]) : nil

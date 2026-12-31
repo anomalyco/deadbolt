@@ -179,9 +179,6 @@ final class AppModel {
     private(set) var session: MobileSession?
     private let dataDir: URL?
     private let sharedDir: URL?
-    /// True when legacy single-directory -> split migration failed on launch;
-    /// retried before any unlock/setup, refusing to open a half-migrated store.
-    private var migrationPending = false
     private var pollTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     /// The quiet direct sync `checkPeersIfDue` runs; a sync waits for it.
@@ -264,34 +261,18 @@ final class AppModel {
             alert = AppGroup.Failure.containerUnavailable(AppGroup.identifier).description
             return
         }
-        let migratedOk = ensureSplitMigrated()
-        let initialized = mobileIsInitialized(dataDir: dataPath)
-            || (!migratedOk && mobileIsInitialized(dataDir: sharedPath))
-        phase = initialized ? .locked : .welcome
+        protectStore()
+        phase = mobileIsInitialized(dataDir: dataPath) ? .locked : .welcome
     }
 
-    @discardableResult
-    private func ensureSplitMigrated() -> Bool {
-        guard let dataDir, let sharedDir else { return false }
-        if dataPath != sharedPath {
-            do {
-                _ = try mobileMigrateToSplit(privateDir: dataPath, sharedDir: sharedPath)
-                migrationPending = false
-            } catch {
-                migrationPending = true
-                report(error)
-                return false
-            }
-        } else {
-            migrationPending = false
-        }
+    private func protectStore() {
+        guard let dataDir, let sharedDir else { return }
         AppGroup.protectDirectoryRecursively(at: dataDir)
         if sharedDir.standardizedFileURL != dataDir.standardizedFileURL {
             AppGroup.protectDirectoryRecursively(at: sharedDir)
         }
         biometricKeys.migrateOnLaunch()
         refreshBiometricState()
-        return true
     }
 
     private func refreshBiometricState() {
@@ -335,7 +316,6 @@ final class AppModel {
     /// (nil: biometrics weren't offered, so nothing is opted out). Cancelling
     /// that prompt still finishes setup, on the passphrase alone.
     func createDevice(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async -> Bool {
-        guard !migrationPending || ensureSplitMigrated() else { return false }
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
@@ -361,7 +341,6 @@ final class AppModel {
     /// user has stored it. A vault that can't be made leaves the device set
     /// up with none: Add your first vault follows.
     func createFirstVault(passphrase: String, deviceName: String, enableFaceID: Bool? = nil) async -> Bool {
-        guard !migrationPending || ensureSplitMigrated() else { return false }
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
@@ -423,7 +402,6 @@ final class AppModel {
     /// refused and the vault keeps waiting.
     func finishFirstJoin(passphrase: String, enableFaceID: Bool? = nil) async -> Bool {
         guard let pending = pendingJoin, let arrived = firstJoin else { return false }
-        guard !migrationPending || ensureSplitMigrated() else { return false }
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
@@ -463,7 +441,6 @@ final class AppModel {
     /// `offerFaceID` is the unlock screen's "Turn on Face ID" box, or nil
     /// when it wasn't shown. Unchecking it opts out of the offer.
     func unlock(passphrase: String, offerFaceID: Bool? = nil) async -> Bool {
-        guard !migrationPending || ensureSplitMigrated() else { return false }
         let dir = dataPath
         let shared = sharedPath
         let epoch = lockEpoch
@@ -482,7 +459,6 @@ final class AppModel {
     }
 
     func unlockWithFaceID() async {
-        guard !migrationPending || ensureSplitMigrated() else { return }
         guard biometricEnrolled else { return }
         let dir = dataPath
         let shared = sharedPath
