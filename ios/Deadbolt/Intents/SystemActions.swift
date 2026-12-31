@@ -45,8 +45,10 @@ struct LockDeadboltIntent: LiveActivityIntent {
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
+    #if compiler(>=6.4)
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -61,8 +63,10 @@ struct SearchDeadboltIntent: AppIntent {
     static let description: IntentDescription? = IntentDescription("Opens Deadbolt to search your items.")
     static let supportedModes: IntentModes = .foreground(.immediate)
 
+    #if compiler(>=6.4)
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -79,8 +83,10 @@ struct OpenGeneratorIntent: AppIntent {
     static let supportedModes: IntentModes = .foreground(.immediate)
     static let isDiscoverable = false
 
+    #if compiler(>=6.4)
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -95,8 +101,10 @@ struct ScanVerificationCodeIntent: AppIntent {
     static let description: IntentDescription? = IntentDescription("Opens Deadbolt's scanner to add a verification code to a login.")
     static let supportedModes: IntentModes = .foreground(.immediate)
 
+    #if compiler(>=6.4)
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @MainActor
     func perform() async throws -> some IntentResult {
