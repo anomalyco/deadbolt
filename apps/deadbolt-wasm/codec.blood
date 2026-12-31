@@ -296,6 +296,62 @@ pub fn dbw_jpush_hash_arr(mut out: str, xs: [db_vault.BlobHash]) {
     out.push("]")
 }
 
+pub fn dbw_jpush_fields(mut out: str, fields: [DbwField]) {
+    out.push("[")
+    let i: u64 = 0u64
+    while i < fields.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("{\"name\":")
+        out.push(dbw_jstr(fields[i].name))
+        out.push(",\"value\":")
+        out.push(dbw_jstr(fields[i].value))
+        out.push("}")
+        i += 1u64
+    }
+    out.push("]")
+}
+
+pub fn dbw_jpush_field_names(mut out: str, fields: [DbwField]) {
+    out.push("[")
+    let emitted: u64 = 0u64
+    let i: u64 = 0u64
+    while i < fields.len() {
+        if fields[i].value.len() > 0u64 {
+            if emitted > 0u64 { out.push(",") }
+            out.push(dbw_jstr(fields[i].name))
+            emitted += 1u64
+        }
+        i += 1u64
+    }
+    out.push("]")
+}
+
+/// Optional `"fields": [{"name": str, "value": str}, ...]` (names non-empty and unique).
+pub fn dbw_opt_fields(v: std.json.Value) -> Option<Vec<DbwField>> fails { DbwErr } {
+    let items = match dbw_get_opt(v, "fields") {
+        .None => return Option.None,
+        .Some(.List { items }) => items,
+        _ => fail .InvalidInput,
+    }
+    if items.len() > DBW_MAX_FIELDS { fail .TooLarge }
+    let out: Vec<DbwField> = Vec.with_capacity<DbwField>(items.len())
+    let i: u64 = 0u64
+    while i < items.len() {
+        let entry = items.get(i)
+        let name = dbw_req_str(entry, "name")?
+        let value = dbw_req_str(entry, "value")?
+        if dbw_trim(name).len() == 0u64 { fail .InvalidInput }
+        let j: u64 = 0u64
+        while j < out.len() {
+            if out[j].name == name { fail .Duplicate }
+            j += 1u64
+        }
+        out.push(DbwField { name: name, value: value })
+        i += 1u64
+    }
+    Option.Some { value: out }
+}
+
 pub fn dbw_value_ok(v: std.json.Value) -> bool {
     match v {
         .Object { keys, values } => {

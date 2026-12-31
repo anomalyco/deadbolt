@@ -715,7 +715,7 @@ test "dbwt_tombstone_no_resurrection_and_equal_ts" {
     // Forged tombstone carrying plaintext password is rejected as corrupt.
     let bad_it = DbwItem {
         id: [0x77u8; 16], template: "", title: "", username: "", password: "leak",
-        url: "", notes: "", tags: [], updated_at: 99u64, deleted: true, deleted_at: 99u64,
+        url: "", notes: "", tags: [], updated_at: 99u64, deleted: true, deleted_at: 99u64, favorite: false, fields: [],
     }
     let bad_bytes = match try { dbwt_forge_tombstone(bad_it)? } {
         .Ok(b) => b,
@@ -879,7 +879,7 @@ priv fn dbwt_forge_tombstone(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } 
         id: item.id, template: item.template.clone(), title: item.title.clone(),
         username: item.username.clone(), password: item.password.clone(), url: item.url.clone(),
         notes: item.notes.clone(), tags: item.tags.clone(), updated_at: item.updated_at,
-        deleted: false, deleted_at: item.deleted_at,
+        deleted: false, deleted_at: item.deleted_at, favorite: false, fields: [],
     }
     let raw = dbw_encode_record(live)?.into_vec()
     raw[29u64] = 1u8
@@ -920,11 +920,11 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     // Dirty tombstones are rejected as corrupt (no silent normalization); clean ones encode.
     let dirty = DbwItem {
         id: [0x91u8; 16], template: "login", title: "T", username: "U", password: "P",
-        url: "https://x", notes: "N", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+        url: "https://x", notes: "N", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64, favorite: false, fields: [],
     }
     let clean = DbwItem {
         id: [0x91u8; 16], template: "", title: "", username: "", password: "",
-        url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+        url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64, favorite: false, fields: [],
     }
     assert (try { let _ = dbw_encode_record(dirty)?; true }) is .Err(DbwErr.Corrupt)
     assert (try { let _ = dbw_encode_record(clean)?; true }) is .Ok
@@ -953,7 +953,7 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     // Tampered tombstone with non-empty template is rejected by decode and import.
     let bad_tpl = DbwItem {
         id: [0x91u8; 16], template: "login", title: "", username: "", password: "",
-        url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+        url: "", notes: "", tags: [], updated_at: 2000u64, deleted: true, deleted_at: 2000u64, favorite: false, fields: [],
     }
     let bad_tpl_bytes = match try { dbwt_forge_tombstone(bad_tpl)? } {
         .Ok(b) => b,
@@ -972,7 +972,7 @@ test "dbwt_tombstone_clears_and_rejects_template_and_tags" {
     // Tampered tombstone with non-empty tags is rejected by decode and import.
     let bad_tags = DbwItem {
         id: [0x92u8; 16], template: "", title: "", username: "", password: "",
-        url: "", notes: "", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64,
+        url: "", notes: "", tags: ["ops"], updated_at: 2000u64, deleted: true, deleted_at: 2000u64, favorite: false, fields: [],
     }
     let bad_tags_bytes = match try { dbwt_forge_tombstone(bad_tags)? } {
         .Ok(b) => b,

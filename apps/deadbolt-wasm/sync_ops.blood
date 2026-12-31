@@ -2,7 +2,7 @@
 /// All plaintext record buffers and derived keys are zeroized before return via `defer`.
 namespace deadbolt_wasm
 
-priv const DBW_REC_VERSION: u8 = 1u8
+priv const DBW_REC_VERSION: u8 = 2u8
 pub const DBW_MAX_EXPORT_RECORDS: u64 = 256u64
 pub const DBW_MAX_IMPORT_RECORDS: u64 = 1024u64
 
@@ -41,7 +41,7 @@ priv fn dbw_sorted_tags(tags: [str]) -> Vec<str> fails { DbwErr } {
 }
 
 /// Encodes one `DbwItem` into its canonical binary record format:
-/// `"DBWR" || 1u8 || id(16) || updated_at(u64_le) || deleted(u8) || deleted_at(u64_le) || lp(template..notes) || u32_le(ntags) || lp(sorted_tags)`.
+/// `"DBWR" || 2u8 || id(16) || updated_at(u64_le) || deleted(u8) || deleted_at(u64_le) || lp(template..notes) || u32_le(ntags) || lp(sorted_tags) || favorite(u8) || u32_le(nfields) || (lp(name) || lp(value))*`.
 pub fn dbw_encode_record(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } {
     let out = std.bytes.Bytes.with_capacity(128u64)
     errdefer out.zeroize()
@@ -55,6 +55,7 @@ pub fn dbw_encode_record(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } {
         dbw_check_tombstone_clean(
             item.template, item.title, item.username, item.password, item.url, item.notes, item.tags.len(),
         )?
+        dbw_check_extras_clean(item.favorite, item.fields.len())?
     }
     let stags = dbw_sorted_tags(item.tags.view_of())?
     dbw_push_lp_str(mut out, item.template)?
@@ -69,6 +70,7 @@ pub fn dbw_encode_record(item: DbwItem) -> std.bytes.Bytes fails { DbwErr } {
         dbw_push_lp_str(mut out, stags[i])?
         i += 1u64
     }
+    dbw_push_extras(mut out, item.favorite, item.fields.view_of())?
     out
 }
 
@@ -105,6 +107,8 @@ pub fn dbw_decode_record(src: [u8]) -> DbwItem fails { DbwErr } {
         tags.push(t)
         i += 1u64
     }
+    let (favorite, fields) = dbw_read_extras(src, mut pos)?
+    if deleted { dbw_check_extras_clean(favorite, fields.len())? }
     if pos != src.len() { fail .Corrupt }
     DbwItem {
         id: id,
@@ -118,6 +122,8 @@ pub fn dbw_decode_record(src: [u8]) -> DbwItem fails { DbwErr } {
         updated_at: updated_at,
         deleted: deleted,
         deleted_at: deleted_at,
+        favorite: favorite,
+        fields: fields,
     }
 }
 
@@ -150,6 +156,8 @@ priv fn dbw_clone_item(it: DbwItem) -> DbwItem {
         updated_at: it.updated_at,
         deleted: it.deleted,
         deleted_at: it.deleted_at,
+        favorite: it.favorite,
+        fields: it.fields.clone(),
     }
 }
 
