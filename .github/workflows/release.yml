@@ -129,13 +129,33 @@ jobs:
             libharfbuzz-dev libfontconfig-dev libfreetype-dev
       - name: Install pinned Blood toolchain
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      # pkg/ui renders through wgpu-native on Linux; without it the app opens no window.
+      # Link it statically so deadbolt-ui stays a single file. Blood trusts headers under
+      # the compiler's <prefix>/include, so the wrapper lives in <prefix>/bin.
+      - name: Install wgpu-native (static)
+        run: |
+          set -euo pipefail
+          case "$ARCH" in
+            x64) a=x86_64 sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+            arm64) a=aarch64 sum=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+          esac
+          w="$RUNNER_TEMP/wgpu"
+          mkdir -p "$w/bin" "$w/lib-static"
+          curl -fsSL -o "$w/wgpu.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-$a-release.zip"
+          echo "$sum  $w/wgpu.zip" | sha256sum -c -
+          unzip -q "$w/wgpu.zip" -d "$w"
+          cp "$w/lib/libwgpu_native.a" "$w/lib-static/"
+          cc=$(command -v clang-20 || command -v clang-19 || command -v clang)
+          printf '#!/bin/sh\nexec %s -DUI_LINUX_HAS_WGPU=1 -I"%s/include" -L"%s/lib-static" "$@"\n' "$cc" "$w" "$w" > "$w/bin/wgpu-cc"
+          chmod +x "$w/bin/wgpu-cc"
+          echo "WGPU_CC=$w/bin/wgpu-cc" >> "$GITHUB_ENV"
       - name: Build
         run: |
           set -euo pipefail
           mkdir -p .build/gnu
           blood --no-color run tools.main -- stamp-version "$V" "$CH"
           blood --no-color build deadbolt_cli.main --release -o .build/gnu/deadbolt
-          blood --no-color build deadbolt_ui.main --release -o .build/gnu/deadbolt-ui
+          BLOOD_CC="$WGPU_CC" blood --no-color build deadbolt_ui.main --release -o .build/gnu/deadbolt-ui
       - name: Check
         run: |
           set -euo pipefail
