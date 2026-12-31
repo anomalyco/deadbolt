@@ -130,7 +130,7 @@ class AutofillAuthActivity : FragmentActivity() {
     }
 
     private fun openVaults(passphrase: String) {
-        val dataDir = java.io.File(filesDir, "deadbolt").absolutePath
+        val dataDir = java.io.File(filesDir, "deadbolt2").absolutePath
         val s = MobileSession.unlockPassphrase(dataDir, passphrase)
         session = s
         val names = s.listVaults().associate { it.id to it.name }

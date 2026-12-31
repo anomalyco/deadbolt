@@ -2,10 +2,10 @@ import Foundation
 
 /// Deadbolt's on-disk containers:
 /// - `privateDataDirectory()`: `Deadbolt.app`'s private
-///   `Application Support/deadbolt` holding `device/` (`local-*.sealed`,
+///   `Application Support/deadbolt2` holding `device/` (`local-*.sealed`,
 ///   `biometric-*.slot`) and full vault logs (`members.log`, `wal-*.log`,
 ///   `local-*.sealed`). Never accessible to `DeadboltAutoFill.appex`.
-/// - `dataDirectory()`: the shared App Group `<container>/deadbolt` holding
+/// - `dataDirectory()`: the shared App Group `<container>/deadbolt2` holding
 ///   ONLY `vaults.json`, `v/<id>/gen-<n>.pack`, and `v/<id>/outbox/`.
 ///
 /// Both directories are created with `FileProtectionType.complete` and
@@ -23,17 +23,17 @@ enum AppGroup {
         }
     }
 
-    /// `Deadbolt.app`-private `Application Support/deadbolt`.
+    /// `Deadbolt.app`-private `Application Support/deadbolt2`.
     static func privateDataDirectory(fileManager: FileManager = .default) throws -> URL {
         let support = try fileManager.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         )
-        let dir = support.appending(path: "deadbolt", directoryHint: .isDirectory)
+        let dir = support.appending(path: "deadbolt2", directoryHint: .isDirectory)
         try createProtectedDirectory(at: dir, fileManager: fileManager)
         return dir
     }
 
-    /// `<container>/deadbolt`: shared App Group directory holding `vaults.json`,
+    /// `<container>/deadbolt2`: shared App Group directory holding `vaults.json`,
     /// `v/<id>/gen-<n>.pack`, and `v/<id>/outbox/`.
     static func dataDirectory(fileManager: FileManager = .default) throws -> URL {
         let dir = try sharedRootDirectory(fileManager: fileManager)
@@ -85,7 +85,7 @@ enum AppGroup {
 
     private static func sharedRootDirectory(fileManager: FileManager) throws -> URL {
         if let url = fileManager.containerURL(forSecurityApplicationGroupIdentifier: identifier) {
-            return url.appending(path: "deadbolt", directoryHint: .isDirectory)
+            return url.appending(path: "deadbolt2", directoryHint: .isDirectory)
         }
         #if targetEnvironment(simulator)
         // An unsigned Simulator build has no App Group: keep the app usable
@@ -93,7 +93,7 @@ enum AppGroup {
         let support = try fileManager.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         )
-        return support.appending(path: "deadbolt-shared", directoryHint: .isDirectory)
+        return support.appending(path: "deadbolt2-shared", directoryHint: .isDirectory)
         #else
         throw Failure.containerUnavailable(identifier)
         #endif

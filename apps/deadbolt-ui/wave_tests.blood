@@ -70,6 +70,11 @@ test "duit_demo_switcher_setup_masks_credentials_and_gates_recovery" {
     }
 }
 
+/// New vaults land in this app's own folder under HOME=/home, never the old app's `deadbolt`.
+priv fn duit_vaults_home() -> str {
+    if std.os.target() is .MacOs { "/home/Library/Application Support/Deadbolt2/vaults" } else { "/home/.local/share/deadbolt2/vaults" }
+}
+
 test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
     provide { crypto.Unaudited } {
         provide {
@@ -83,7 +88,7 @@ test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
             std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
             if std.os.target() is .Windows {
                 std.sys.Env.TestControl.set("LOCALAPPDATA", "C:\\Users\\tester\\AppData\\Local")
-                assert dui_setup_path("Team vault!", "") == "C:\\Users\\tester\\AppData\\Local\\deadbolt\\vaults\\team-vault"
+                assert dui_setup_path("Team vault!", "") == "C:\\Users\\tester\\AppData\\Local\\Deadbolt2\\vaults\\team-vault"
                 assert dui_setup_path("Work", "C:\\vaults\\work\\") == "C:\\vaults\\work"
                 assert dui_setup_path("Work", "C:rel") == ""
                 std.sys.Env.TestControl.set("USERPROFILE", "C:\\Users\\tester")
@@ -95,7 +100,7 @@ test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
             defer dui_lock_state(mut app)
             let w = ui.Scene.open<Msg>(2048, DUIT_W, DUIT_H)
             assert app.locked && app.load_failed && app.vaults.is_empty()
-            assert dui_setup_path("Team vault!", "") == "/home/.local/share/deadbolt/vaults/team-vault"
+            assert dui_setup_path("Team vault!", "") == "${duit_vaults_home()}/team-vault"
             assert dui_setup_path("Company", "~/custom") == "/home/custom"
             assert dui_setup_path("Company", "../other") == ""
             duit_dispatch(mut w, mut app, .OpenModal { modal: .CreateVault })
@@ -103,7 +108,7 @@ test "duit_welcome_creation_registers_and_unlocks_only_after_saving" {
             duit_fill(mut app, .Password, "a sample password")
             duit_fill(mut app, .Confirm, "a sample password")
             duit_dispatch(mut w, mut app, .CreateVault)
-            let dir = "/home/.local/share/deadbolt/vaults/personal"
+            let dir = "${duit_vaults_home()}/personal"
             assert app.modal == .Recovery && app.form.path.value == dir
             assert app.locked && app.session is .None && app.form.created is .Some(_)
             assert app.form.secret_key.len() == 64 && app.form.words.len() == 24
@@ -441,7 +446,7 @@ test "duit_join_job_keeps_pairing_credentials_local_and_ignores_late_replies" {
             assert app.live == .Join && app.status_toast.contains("Joining")
             let .Some(work) = dui_take_work(mut app) else { assert false; return }
             assert work.code == "example-code" && work.password == "example" && work.relay == app.settings.relay_url
-            assert work.dir == "/home/.local/share/deadbolt/vaults/personal"
+            assert work.dir == "${duit_vaults_home()}/personal"
             assert app.form.password.field.value == "" && app.form.code.field.value == ""
             duit_dispatch(mut w, mut app, .Lock)
             dui_apply_reply(mut app, DuiReply { job: .Join, name: "personal", dir: work.dir.clone() })

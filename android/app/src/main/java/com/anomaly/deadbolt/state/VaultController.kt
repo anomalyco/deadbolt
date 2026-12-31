@@ -33,7 +33,7 @@ import kotlinx.coroutines.withContext
 class VaultController(internal val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val biometrics = BiometricKeyStore(app)
-    val dataDir: String = java.io.File(app.filesDir, "deadbolt").absolutePath
+    val dataDir: String = java.io.File(app.filesDir, "deadbolt2").absolutePath
 
     private val _state = MutableStateFlow(VaultUiState())
     val state: StateFlow<VaultUiState> = _state.asStateFlow()

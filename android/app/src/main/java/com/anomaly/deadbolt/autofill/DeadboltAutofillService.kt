@@ -84,7 +84,7 @@ class DeadboltAutofillService : AutofillService() {
     /** Biometric unlock is what opens the vaults for AutoFill, so both must be there. */
     private fun ready(): Boolean =
         BiometricKeyStore(this).isEnrolled() &&
-            MobileSession.isInitialized(java.io.File(filesDir, "deadbolt").absolutePath)
+            MobileSession.isInitialized(java.io.File(filesDir, "deadbolt2").absolutePath)
 
     private companion object {
         const val REQUEST_CODE = 0

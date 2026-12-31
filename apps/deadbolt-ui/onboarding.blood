@@ -26,14 +26,9 @@ priv fn dui_setup_path(name: str, path: str) -> str needs { std.sys.Env } {
     }
     let slug = dui_vault_slug(name)
     if path.len() != 0 || slug.len() == 0 { return "" }
-    if std.os.target() is .Windows {
-        if std.sys.state_dir() is .Some(local) && local.len() > 0 {
-            return deadbolt.hx_join_path(local, "deadbolt/vaults/$slug")
-        }
-    }
-    let .Some(home) = std.sys.home_dir() else { return "" }
-    if home.len() == 0 { return "" }
-    deadbolt.hx_join_path(home, ".local/share/deadbolt/vaults/$slug")
+    let root = deadbolt.vr_default_root() ?? ""
+    if root.len() == 0 { return "" }
+    deadbolt.hx_join_path(deadbolt.hx_join_path(root, "vaults"), slug)
 }
 
 priv fn dui_setup_ready(s: AppState) -> bool {

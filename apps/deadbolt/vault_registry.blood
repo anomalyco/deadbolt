@@ -312,20 +312,40 @@ pub fn vr_list(reg_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliErr
     hx_write_out(out)?
 }
 
+/// This app's own data folder: `$XDG_DATA_HOME/deadbolt2` or `~/.local/share/deadbolt2` on Linux,
+/// `~/Library/Application Support/Deadbolt2` on macOS, `%LOCALAPPDATA%\Deadbolt2` on Windows. It
+/// holds the registry (`vaults.dbv`) and new vaults (`vaults/<name>`). Never the old Rust app's
+/// `deadbolt` folders, so the two apps never share one; `import --legacy` only reads the old one.
+pub fn vr_default_root() -> str needs { std.sys.Env } fails { CliError } {
+    match std.os.target() {
+        .Windows => {
+            if std.sys.state_dir() is .Some(local) && local.len() > 0u64 { return hx_join_path(local, "Deadbolt2") }
+            if std.sys.home_dir() is .Some(home) && home.len() > 0u64 { return hx_join_path(home, "AppData\\Local\\Deadbolt2") }
+            fail .NotFound
+        }
+        .MacOs => {
+            if std.sys.Env.var("HOME") is Option.Some { value } && value.len() > 0u64 {
+                return hx_join_path(value, "Library/Application Support/Deadbolt2")
+            }
+            fail .NotFound
+        }
+        _ => {
+            if std.sys.Env.var("XDG_DATA_HOME") is Option.Some { value } && value.starts_with("/") {
+                return hx_join_path(value, "deadbolt2")
+            }
+            if std.sys.Env.var("HOME") is Option.Some { value } && value.len() > 0u64 {
+                return hx_join_path(value, ".local/share/deadbolt2")
+            }
+            fail .NotFound
+        }
+    }
+}
+
 pub fn vr_default_path() -> str needs { std.sys.Env } fails { CliError } {
     if std.sys.Env.var("DEADBOLT_REGISTRY") is Option.Some { value } && value.len() > 0u64 {
         return value.clone()
     }
-    if std.os.target() is .Windows {
-        if std.sys.config_dir() is .Some(cfg) && cfg.len() > 0u64 {
-            return hx_join_path(cfg, "deadbolt/vaults.dbv")
-        }
-        fail .NotFound
-    }
-    if std.sys.Env.var("HOME") is Option.Some { value } && value.len() > 0u64 {
-        return hx_join_path(value, ".config/deadbolt/vaults.dbv")
-    }
-    fail .NotFound
+    hx_join_path(vr_default_root()?, "vaults.dbv")
 }
 
 pub fn vr_resolve_vault(flag_opt: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { CliError } {

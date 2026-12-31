@@ -332,6 +332,7 @@ test "vr_default_path_precedence" {
     } {
         std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
         std.sys.Env.TestControl.unset("HOME")
+        std.sys.Env.TestControl.unset("XDG_DATA_HOME")
         std.sys.Env.TestControl.unset("APPDATA")
         std.sys.Env.TestControl.unset("LOCALAPPDATA")
         std.sys.Env.TestControl.unset("USERPROFILE")
@@ -339,37 +340,66 @@ test "vr_default_path_precedence" {
 
         if std.os.target() is .Windows {
             std.sys.Env.TestControl.set("USERPROFILE", "C:\\Users\\tester")
-            assert vr_default_path()? == "C:\\Users\\tester\\.config\\deadbolt\\vaults.dbv"
+            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Local\\Deadbolt2\\vaults.dbv"
 
-            std.sys.Env.TestControl.set("LOCALAPPDATA", "C:\\Users\\tester\\AppData\\Local")
-            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Local\\deadbolt\\vaults.dbv"
+            std.sys.Env.TestControl.set("LOCALAPPDATA", "D:\\Local")
+            assert vr_default_path()? == "D:\\Local\\Deadbolt2\\vaults.dbv"
 
             std.sys.Env.TestControl.set("APPDATA", "C:\\Users\\tester\\AppData\\Roaming")
-            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Roaming\\deadbolt\\vaults.dbv"
+            assert vr_default_path()? == "D:\\Local\\Deadbolt2\\vaults.dbv"
 
             std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "D:\\custom\\vaults.dbv")
             assert vr_default_path()? == "D:\\custom\\vaults.dbv"
 
             std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "")
-            assert vr_default_path()? == "C:\\Users\\tester\\AppData\\Roaming\\deadbolt\\vaults.dbv"
+            assert vr_default_path()? == "D:\\Local\\Deadbolt2\\vaults.dbv"
 
             std.sys.Env.TestControl.unset("APPDATA")
             std.sys.Env.TestControl.unset("LOCALAPPDATA")
             std.sys.Env.TestControl.unset("USERPROFILE")
+        } else if std.os.target() is .MacOs {
+            std.sys.Env.TestControl.set("HOME", "/Users/tester")
+            std.sys.Env.TestControl.set("XDG_DATA_HOME", "/xdg")
+            assert vr_default_path()? == "/Users/tester/Library/Application Support/Deadbolt2/vaults.dbv"
+            std.sys.Env.TestControl.unset("XDG_DATA_HOME")
         } else {
             std.sys.Env.TestControl.set("HOME", "/home/tester")
-            assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
+            assert vr_default_path()? == "/home/tester/.local/share/deadbolt2/vaults.dbv"
+
+            std.sys.Env.TestControl.set("XDG_DATA_HOME", "/xdg")
+            assert vr_default_path()? == "/xdg/deadbolt2/vaults.dbv"
+            std.sys.Env.TestControl.set("XDG_DATA_HOME", "relative")
+            assert vr_default_path()? == "/home/tester/.local/share/deadbolt2/vaults.dbv"
+            std.sys.Env.TestControl.unset("XDG_DATA_HOME")
 
             std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "/etc/deadbolt/vaults.dbv")
             assert vr_default_path()? == "/etc/deadbolt/vaults.dbv"
 
             std.sys.Env.TestControl.set("DEADBOLT_REGISTRY", "")
-            assert vr_default_path()? == "/home/tester/.config/deadbolt/vaults.dbv"
+            assert vr_default_path()? == "/home/tester/.local/share/deadbolt2/vaults.dbv"
         }
 
         std.sys.Env.TestControl.unset("DEADBOLT_REGISTRY")
         std.sys.Env.TestControl.unset("HOME")
         assert try { let _ = vr_default_path()?; false } catch { e => e == CliError.NotFound }
+    }
+}
+
+/// The new app's folder is never one the legacy importer treats as the old app's.
+test "vr_default_root_never_legacy" {
+    provide {
+        std.sys.Env.Test,
+    } {
+        std.sys.Env.TestControl.unset("DEADBOLT_LEGACY_HOME")
+        std.sys.Env.TestControl.set("HOME", "/home/tester")
+        std.sys.Env.TestControl.set("USERPROFILE", "C:\\Users\\tester")
+        std.sys.Env.TestControl.set("LOCALAPPDATA", "C:\\Users\\tester\\AppData\\Local")
+        std.sys.Env.TestControl.unset("XDG_DATA_HOME")
+        let root: str = "${std.text.ascii_lower_str(vr_default_root()?.replace("\\", "/"))}/"
+        for c in lgo_candidates() {
+            let old: str = "${std.text.ascii_lower_str(c.replace("\\", "/"))}/"
+            assert !root.starts_with(old) && !old.starts_with(root)
+        }
     }
 }
 
