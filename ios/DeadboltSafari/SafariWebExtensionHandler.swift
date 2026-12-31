@@ -24,11 +24,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
         let item = context.inputItems.first as? NSExtensionItem
         let rawMessage = item?.userInfo?[SFExtensionMessageKey]
         let parsed = Self.parseRequest(rawMessage)
-        let box = RequestContextBox(context)
+        Self.respond(to: parsed, in: RequestContextBox(context))
+    }
 
-        Task {
-            let reply = await Self.handle(parsed)
-            Self.finish(box.context, with: reply)
+    private static func respond(to request: Request, in box: RequestContextBox) {
+        Task.detached {
+            let reply = await handle(request)
+            finish(box.context, with: reply)
         }
     }
 
