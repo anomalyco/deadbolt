@@ -272,7 +272,7 @@ jobs:
           $csv = "$s\out.csv"
           & $exe export --format csv --out $csv
           if ($LASTEXITCODE -ne 0) { throw "export failed" }
-          foreach ($target in @($vdir, "$s\appdata\deadbolt\vaults.dbv", $csv)) {
+          foreach ($target in @($vdir, "$s\localappdata\Deadbolt2\vaults.dbv", $csv)) {
             $acl = (& icacls.exe $target 2>&1 | Out-String)
             if ($LASTEXITCODE -ne 0) { throw "icacls failed on ${target}: $acl" }
             if ($acl -match '\(I\)|BUILTIN\\Users|Everyone|Authenticated Users') {
