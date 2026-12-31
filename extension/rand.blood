@@ -1,0 +1,47 @@
+/// Entropy pool for the popup. The host supplies 32 bytes of `crypto.getRandomValues` on every
+/// bridge reply plus a 128-bit seed at mount; both are folded into a BLAKE3 key, and output is
+/// drawn with a counter and a forward-secure ratchet.
+namespace deadbolt_ext
+
+priv const POOL_MIX: str = "deadbolt-ext 2026 rand mix"
+priv const POOL_OUT: str = "deadbolt-ext 2026 rand out"
+priv const POOL_NEXT: str = "deadbolt-ext 2026 rand next"
+
+pub struct Pool {
+    priv key: Vec<u8> = []
+    priv ctr: u64 = 0u64
+    /// Count of host entropy deposits; output is refused until one arrives.
+    priv fed: u64 = 0u64
+}
+
+pub fn Pool.ready(p: Pool) -> bool { p.fed > 0u64 }
+
+pub fn Pool.mix(mut p: Pool, material: [u8]) {
+    let buf: Vec<u8> = []
+    for i in 0..p.key.len() { buf.push(p.key[i]) }
+    for i in 0..material.len() { buf.push(material[i]) }
+    let next = try { db_crypto.blake3_derive_key(POOL_MIX, buf)? } catch { _ => return }
+    p.key = []
+    for i in 0..32u64 { p.key.push(next[i]) }
+}
+
+pub fn Pool.feed_hex(mut p: Pool, h: str) {
+    let .Some(bytes) = unhex(h) else { return }
+    if bytes.len() < 16u64 { return }
+    p.mix(bytes)
+    p.fed += 1u64
+}
+
+pub fn Pool.take(mut p: Pool, n: u64) -> Vec<u8> {
+    p.ctr += 1u64
+    let input: Vec<u8> = []
+    for i in 0..p.key.len() { input.push(p.key[i]) }
+    for i in 0..8u64 { input.push(((p.ctr >> (i * 8u64)) & 255u64).to_u8()) }
+    let out: Vec<u8> = try { db_crypto.blake3_derive_key_xof(POOL_OUT, input, n)? } catch { _ => [] }
+    let next = try { db_crypto.blake3_derive_key(POOL_NEXT, input)? } catch { _ => return out }
+    p.key = []
+    for i in 0..32u64 { p.key.push(next[i]) }
+    out
+}
+
+pub fn Pool.hex(mut p: Pool, n: u64) -> str { hex_of(p.take(n)) }

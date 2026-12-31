@@ -586,3 +586,10 @@ textarea {
   background: var(--accent-2);
   transition: width 0.2s linear;
 }
+
+.offer {
+  border-color: var(--accent, #c0392b);
+}
+.offer p {
+  margin: 0;
+}

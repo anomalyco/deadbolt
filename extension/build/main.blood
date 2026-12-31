@@ -1,0 +1,107 @@
+/// `blood run deadbolt_ext_build.main -- [out_dir]` (default `extension/dist`), run from the repo root.
+namespace deadbolt_ext_build
+
+priv const SRC: str = "extension"
+priv const STATIC_FILES: [str; 5] = [
+    "static/popup.css",
+    "static/icons/icon-16.png",
+    "static/icons/icon-32.png",
+    "static/icons/icon-48.png",
+    "static/icons/icon-128.png",
+]
+priv const ADAPTER_FILES: [str; 3] = ["blood-mv3-popup.js", "blood-mv3-content.js", "blood-mv3-sw.js"]
+
+pub fn manifest() -> str {
+    r#"{
+  "manifest_version": 3,
+  "name": "Deadbolt",
+  "version": "0.2.0",
+  "description": "Local-first password manager. Written in Blood.",
+  "minimum_chrome_version": "120",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "permissions": ["storage", "activeTab", "scripting", "tabs"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "blood-mv3-sw.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["blood-mv3-content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Deadbolt",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "static/icons/icon-16.png",
+      "32": "static/icons/icon-32.png",
+      "48": "static/icons/icon-48.png",
+      "128": "static/icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "static/icons/icon-16.png",
+    "32": "static/icons/icon-32.png",
+    "48": "static/icons/icon-48.png",
+    "128": "static/icons/icon-128.png"
+  }
+}
+"#
+}
+
+pub fn popup_html() -> str {
+    let boot = "assets/${web.runtime.BOOT_PROD_HASHED_NAME}"
+    let head = web.Head {
+        title: "Deadbolt",
+        more: [
+            web.Head.Tag.link("stylesheet", "static/popup.css"),
+            web.Head.Tag.script("blood-mv3-popup.js", false),
+            web.Head.Tag.script(boot),
+        ],
+    }
+    web.page(head) { v =>
+        v.mount(deadbolt_ext.app(), src: "popup.wasm", client_only: true)
+    }
+}
+
+priv fn parent_of(p: str) -> str {
+    match try { p.rfind("/")? } {
+        .Ok(i) => p[0u64..i].clone(),
+        .Err(_) => ".",
+    }
+}
+
+priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_of(to))?
+    std.sys.Fs.write(to, std.sys.Fs.read(from)?)?
+}
+
+priv fn build(out: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${out}/assets")?
+    std.sys.write_text("${out}/manifest.json", manifest())?
+    std.sys.write_text("${out}/popup.html", popup_html())?
+    for f in STATIC_FILES { copy("${SRC}/${f}", "${out}/${f}")? }
+    for f in ADAPTER_FILES { copy("${SRC}/blood-web-mv3/${f}", "${out}/${f}")? }
+    for a in web.runtime.all() {
+        if a.name.starts_with("blood-tap") || a.name.starts_with("blood-boot-slots") || a.name == web.runtime.BOOT_NAME { continue }
+        std.sys.write_text("${out}/assets/${a.hashed_name}", a.hashed_body)?
+    }
+    std.sys.Stdio.eprintln("wrote ${out} (build the popup wasm into ${out}/popup.wasm)")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio, std.sys.SystemEnv, std.sys.SystemFs } {
+        let args = std.os.args()
+        let out = if args.len() > 0u64 { args[0u64].clone() } else { "extension/dist" }
+        match try { build(out)? } {
+            .Ok(_) => 0u8,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("error: ${e}")
+                1u8
+            },
+        }
+    }
+}

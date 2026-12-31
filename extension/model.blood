@@ -1,0 +1,211 @@
+/// Popup state and messages.
+namespace deadbolt_ext
+
+/// Lock the session after this long without opening the popup.
+pub const LOCK_AFTER_MS: i64 = 900000i64
+pub const NO_TAB: i64 = -1i64
+/// Ignore save offers older than this.
+pub const OFFER_TTL_MS: i64 = 600000i64
+
+@derive(Copy, Eq, Show, Default)
+pub enum Screen {
+    @std.Default(default)
+    Loading
+    Create
+    Kit
+    Unlock
+    Main
+}
+
+@derive(Copy, Eq, Show, Default)
+pub enum Tab {
+    @std.Default(default)
+    Items
+    Generator
+    Devices
+    Settings
+}
+
+@derive(Copy, Eq, Show, Default)
+pub enum Pane {
+    @std.Default(default)
+    List
+    Detail
+    Form
+}
+
+@derive(Copy, Eq, Show)
+pub enum Field { Template, Title, Username, Password, Url, Tags, Notes }
+
+@derive(Copy, Eq, Show)
+pub enum GenFlag { Lower, Upper, Digits, Symbols, Ambiguous, Words }
+
+@derive(Copy, Eq, Show)
+pub enum Copy { Username, Password, Totp, Generated, SecretKey, RecoveryId, RecoveryWords, Blob }
+
+@derive(Eq, Show, Default)
+pub struct GenOpts {
+    pub len: u64 = 20u64
+    pub lower: bool = true
+    pub upper: bool = true
+    pub digits: bool = true
+    pub symbols: bool = true
+    pub avoid_ambiguous: bool = false
+    /// Passphrase mode: `words` dash-separated words instead of characters.
+    pub words_mode: bool = false
+    pub words: u64 = 5u64
+}
+
+/// The edit form. `id` is empty for a new item.
+@derive(Eq, Show, Default)
+pub struct Draft {
+    pub id: str = ""
+    pub input: ItemInput = ItemInput {}
+    pub tags: str = ""
+}
+
+/// A login captured on the active tab, waiting for Save / Update / Dismiss.
+@derive(Eq, Show, Default)
+pub struct Offer {
+    pub origin: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    /// Item whose password would be replaced; empty means "save as new".
+    pub update_id: str = ""
+    pub update_title: str = ""
+}
+
+/// Fill in flight between the scan and the fill round trips.
+@derive(Eq, Show, Default)
+pub struct PendingFill {
+    pub item_id: str = ""
+    pub origin: str = ""
+    pub username: str = ""
+    pub password: str = ""
+}
+
+@derive(Eq, Show, Default)
+pub struct Kit {
+    pub secret_key: str = ""
+    pub recovery_id: str = ""
+    pub recovery_words: str = ""
+}
+
+pub struct State {
+    pub screen: Screen = .Loading
+    pub tab: Tab = .Items
+    pub pane: Pane = .List
+    pub boot_wait: u32 = 3u32
+    pub now_ms: i64 = 0i64
+
+    // Persisted (chrome.storage.local).
+    pub blob: str = ""
+    pub vault_name: str = "Personal"
+    pub saved_secret: str = ""
+
+    // Session (chrome.storage.session) and decrypted view.
+    pub key: str = ""
+    pub vault_id: str = ""
+    pub device_id: str = ""
+    pub items: Vec<ItemRow> = []
+    pub session_key: str = ""
+    pub session_seen: i64 = 0i64
+
+    // Active tab.
+    pub tab_id: i64 = NO_TAB
+    pub tab_url: str = ""
+
+    // Forms.
+    pub create_name: str = "Personal"
+    pub create_password: str = ""
+    pub kit: Kit = Kit {}
+    pub unlock_password: str = ""
+    pub unlock_secret: str = ""
+    pub query: str = ""
+    pub detail: ItemFull = ItemFull {}
+    pub show_password: bool = false
+    pub totp_uri: str = ""
+    pub totp_code: str = ""
+    pub totp_left: u64 = 0u64
+    pub draft: Draft = Draft {}
+    pub confirm_delete: bool = false
+    pub gen: GenOpts = GenOpts {}
+    pub generated: str = ""
+    pub import_text: str = ""
+    pub confirm_reset: bool = false
+    pub rec_id: str = ""
+    pub rec_words: str = ""
+
+    pub offer: Offer = Offer {}
+    pub capture: DomCapture = DomCapture {}
+    pub fill: PendingFill = PendingFill {}
+    pub pair: Pairing = Pairing {}
+
+    pub busy: str = ""
+    pub step: Option<Step> = .None
+    pub toast: str = ""
+    pub toast_err: bool = false
+    pub toast_left: u32 = 0u32
+
+    pub rand: Pool = Pool {}
+}
+
+pub enum Msg {
+    Bridge(str)
+    Tick
+    Now(web.ClockEvent)
+    Run(Step)
+
+    CreateName(str)
+    CreatePassword(str)
+    CreateSubmit
+    KitDone
+    UnlockPassword(str)
+    UnlockSecret(str)
+    UnlockSubmit
+    Lock
+
+    Go(Tab)
+    Search(str)
+    Open(str)
+    Back
+    Fill(str)
+    New
+    Edit
+    Set(Field, str)
+    GenIntoDraft
+    Save
+    Cancel
+    Delete
+    DeleteConfirm
+    TogglePassword
+    CopyIt(Copy)
+
+    GenLen(str)
+    GenWords(str)
+    GenToggle(GenFlag)
+    Generate
+
+    OfferSave
+    OfferDismiss
+
+    VaultName(str)
+    SaveSettings
+    ImportText(str)
+    ImportSubmit
+    Reset
+    ResetConfirm
+    RecId(str)
+    RecWords(str)
+    RecVerify
+    SelfTest
+
+    PairCode(str)
+    PairName(str)
+    PairStart
+    PairCancel
+}
+
+/// Work deferred one turn so the busy label paints before a slow call (Argon2id).
+@derive(Copy, Eq, Show)
+pub enum Step { Create, Unlock }

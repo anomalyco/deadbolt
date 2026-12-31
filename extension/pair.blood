@@ -1,0 +1,19 @@
+/// Device pairing with a four-word code.
+namespace deadbolt_ext
+
+@derive(Eq, Show, Default)
+pub struct Pairing {
+    pub code: str = ""
+    pub name: str = "Chrome"
+    pub status: str = ""
+    pub active: bool = false
+}
+
+pub fn pair_start(mut s: State, mut _c: web.Cmds<Msg>) {
+    s.pair.status = "Pairing is not available yet"
+}
+
+pub fn pair_cancel(mut s: State) {
+    s.pair.active = false
+    s.pair.status = ""
+}

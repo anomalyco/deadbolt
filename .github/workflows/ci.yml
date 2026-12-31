@@ -69,13 +69,37 @@ jobs:
           blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/deadbolt.wasm
 
       - name: Extension build and tests
-        working-directory: extension
         run: |
-          bun run build:js
-          bun test
+          set -euo pipefail
+          blood --no-color build deadbolt_ext.bw_call --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/popup.wasm
+          blood --no-color run deadbolt_ext_build.main -- extension/dist
+          BLOOD_RT_SCRUB=1 blood --no-color test --engine native extension
 
       - name: Hygiene and Python ratchet
         run: blood --no-color run tools.main -- hygiene
+
+  extension-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install pinned Blood toolchain (Linux)
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+
+      - name: Build extension
+        run: |
+          set -euo pipefail
+          blood --no-color build deadbolt_ext.bw_call --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/popup.wasm
+          blood --no-color run deadbolt_ext_build.main -- extension/dist
+
+      - name: Headless Chromium e2e (unlock, fill, save offer, add/edit)
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw
+        run: |
+          set -euo pipefail
+          bunx playwright@1 install --with-deps chromium
+          CHROME_BIN="$(ls -d "$PLAYWRIGHT_BROWSERS_PATH"/chromium-*/chrome-linux*/chrome | head -1)" bun extension/e2e/e2e.mjs extension/dist
 
   blood-macos-ui:
     runs-on: macos-15

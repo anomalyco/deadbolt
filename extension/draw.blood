@@ -1,0 +1,441 @@
+/// Popup view. Pure: reads `State`, emits `Msg`.
+namespace deadbolt_ext
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div(class: "app") { v =>
+        draw_top(s, mut v)
+        if !s.toast.is_empty() {
+            v.div(class: if s.toast_err { "toast toast-err" } else { "toast toast-ok" }, role: "status") { v => v.text(s.toast) }
+        }
+        match s.screen {
+            .Loading => v.main(class: "screen") { v => v.p(class: "muted") { v => v.text("Loading…") } },
+            .Create => draw_create(s, mut v),
+            .Kit => draw_kit(s, mut v),
+            .Unlock => draw_unlock(s, mut v),
+            .Main => draw_main(s, mut v),
+        }
+    }
+}
+
+priv fn draw_top(s: State, mut v: web.View<Msg>) {
+    v.header(class: "topbar") { v =>
+        v.div(class: "brand") { v =>
+            v.el("img") { v =>
+                v.class("brand-dot")
+                v.attr("src", "static/icons/icon-32.png")
+                v.attr("alt", "")
+                v.attr("width", "22")
+                v.attr("height", "22")
+            }
+            v.div(class: "brand-text") { v =>
+                v.h1(id: "vault-title") { v => v.text(if s.vault_name.is_empty() { "Deadbolt" } else { s.vault_name }) }
+            }
+        }
+        if s.screen == Screen.Main {
+            v.button("lock", "Lock", .Lock, class: "btn btn-ghost")
+        }
+    }
+}
+
+priv fn busy_or(s: State, label: str) -> str {
+    if s.busy.is_empty() { label.clone() } else { s.busy.clone() }
+}
+
+priv fn draw_create(s: State, mut v: web.View<Msg>) {
+    v.main(class: "screen") { v =>
+        v.section(class: "card flare-card") { v =>
+            v.h2(class: "card-title") { v => v.text("Create a vault") }
+            v.p(class: "muted") { v => v.text("Your vault lives in this browser, encrypted. Nothing leaves it unless you pair a device.") }
+            v.form("create", "#", { move _f => .CreateSubmit }) { v =>
+                v.class("stack")
+                v.label(class: "field") { v =>
+                    v.span(class: "label") { v => v.text("Vault name") }
+                    v.field("create-name", "Vault name", s.create_name) { move x => .CreateName(move x) }
+                }
+                v.label(class: "field") { v =>
+                    v.span(class: "label") { v => v.text("Password") }
+                    v.field("create-password", "Password", s.create_password, kind: .Password, autocomplete: "new-password") { move x => .CreatePassword(move x) }
+                }
+                v.submit(busy_or(s, "Create vault"), class: "btn btn-primary", key: "create-submit", disabled: !s.busy.is_empty())
+            }
+        }
+        draw_import(s, mut v)
+    }
+}
+
+priv fn kit_row(label: str, value: str, what: Copy, key: str, mut v: web.View<Msg>) {
+    v.div(class: "kit-block") { v =>
+        v.div(class: "kit-head") { v =>
+            v.span(class: "label") { v => v.text(label) }
+            v.button(key, "Copy", .CopyIt(what), class: "btn btn-xs btn-ghost")
+        }
+        v.code(class: "mono-box", id: key) { v => v.text(value) }
+    }
+}
+
+priv fn draw_kit(s: State, mut v: web.View<Msg>) {
+    v.main(class: "screen") { v =>
+        v.section(class: "card stack") { v =>
+            v.h2(class: "card-title") { v => v.text("Save your recovery kit") }
+            v.p(class: "muted") { v => v.text("You need the secret key on a new device, and the recovery symbols if you lose every device. They are shown once.") }
+            kit_row("Secret key", s.kit.secret_key, .SecretKey, "kit-secret", mut v)
+            kit_row("Recovery key ID", s.kit.recovery_id, .RecoveryId, "kit-rkid", mut v)
+            kit_row("Recovery symbols", s.kit.recovery_words, .RecoveryWords, "kit-words", mut v)
+            v.button("kit-done", "I saved it", .KitDone, class: "btn btn-primary")
+        }
+    }
+}
+
+priv fn draw_unlock(s: State, mut v: web.View<Msg>) {
+    v.main(class: "screen") { v =>
+        if !s.offer.origin.is_empty() {
+            v.div(class: "card offer") { v => v.text("Unlock to save the login you just used on ${host_label(s.offer.origin)}.") }
+        }
+        v.section(class: "card") { v =>
+            v.h2(class: "card-title") { v => v.text("Unlock") }
+            v.form("unlock", "#", { move _f => .UnlockSubmit }) { v =>
+                v.class("stack")
+                v.label(class: "field") { v =>
+                    v.span(class: "label") { v => v.text("Password") }
+                    v.field("unlock-password", "Password", s.unlock_password, kind: .Password, autocomplete: "current-password") { move x => .UnlockPassword(move x) }
+                }
+                if s.saved_secret.is_empty() {
+                    v.label(class: "field") { v =>
+                        v.span(class: "label") { v => v.text("Secret key") }
+                        v.field("unlock-secret", "Secret key", s.unlock_secret, kind: .Password, autocomplete: "off") { move x => .UnlockSecret(move x) }
+                    }
+                }
+                v.submit(busy_or(s, "Unlock"), class: "btn btn-primary", key: "unlock-submit", disabled: !s.busy.is_empty())
+            }
+        }
+        v.details(class: "card") { v =>
+            v.summary(class: "summary-link") { v => v.text("Other options") }
+            v.div(class: "stack mt-sm") { v =>
+                draw_import(s, mut v)
+                draw_reset(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_import(s: State, mut v: web.View<Msg>) {
+    v.form("import", "#", { move _f => .ImportSubmit }) { v =>
+        v.class("stack mt-sm")
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Import an encrypted vault export") }
+            v.field("import-blob", "Encrypted vault export", s.import_text, kind: .Area, placeholder: "44425753…") { move x => .ImportText(move x) }
+        }
+        v.submit("Import", class: "btn btn-secondary")
+    }
+}
+
+priv fn draw_reset(s: State, mut v: web.View<Msg>) {
+    if s.confirm_reset {
+        v.button("reset-confirm", "Erase this browser's vault", .ResetConfirm, class: "btn btn-danger")
+    } else {
+        v.button("reset", "Reset", .Reset, class: "btn btn-danger")
+    }
+}
+
+priv fn tab_btn(s: State, t: Tab, label: str, key: str, mut v: web.View<Msg>) {
+    v.button(key, label, .Go(t), class: if s.tab == t { "tab active" } else { "tab" })
+}
+
+priv fn draw_main(s: State, mut v: web.View<Msg>) {
+    v.main(class: "screen") { v =>
+        draw_offer(s, mut v)
+        v.nav(class: "tabs", role: "tablist") { v =>
+            tab_btn(s, .Items, "Items", "tab-items", mut v)
+            tab_btn(s, .Generator, "Generate", "tab-gen", mut v)
+            tab_btn(s, .Devices, "Devices", "tab-devices", mut v)
+            tab_btn(s, .Settings, "Settings", "tab-settings", mut v)
+        }
+        match s.tab {
+            .Items => match s.pane {
+                .List => draw_list(s, mut v),
+                .Detail => draw_detail(s, mut v),
+                .Form => draw_form(s, mut v),
+            },
+            .Generator => draw_generator(s, mut v),
+            .Devices => draw_devices(s, mut v),
+            .Settings => draw_settings(s, mut v),
+        }
+    }
+}
+
+pub fn host_label(origin: str) -> str {
+    match parse_origin(origin) {
+        .Some(o) => o.host,
+        .None => origin,
+    }
+}
+
+priv fn draw_offer(s: State, mut v: web.View<Msg>) {
+    if s.offer.origin.is_empty() { return }
+    v.section(class: "card offer stack", key: "offer") { v =>
+        let who = if s.offer.username.is_empty() { "" } else { " for ${s.offer.username}" }
+        if s.offer.update_id.is_empty() {
+            v.p { v => v.text("Save this login${who} on ${host_label(s.offer.origin)}?") }
+        } else {
+            v.p { v => v.text("Update the password of ${s.offer.update_title}${who}?") }
+        }
+        v.div(class: "row") { v =>
+            v.button("offer-save", if s.offer.update_id.is_empty() { "Save" } else { "Update" }, .OfferSave, class: "btn btn-xs btn-primary")
+            v.button("offer-dismiss", "Not now", .OfferDismiss, class: "btn btn-xs btn-ghost")
+        }
+    }
+}
+
+priv fn matches_query(it: ItemRow, q: str) -> bool {
+    if q.is_empty() { return true }
+    let hay = std.text.ascii_lower_str("${it.title} ${it.username} ${it.url} ${std.text.join(it.tags, " ")}")
+    hay.contains(q)
+}
+
+priv fn item_row(s: State, it: ItemRow, suggested: bool, mut v: web.View<Msg>) {
+    let row_key = "row-${it.id}"
+    v.div(class: if suggested { "item-row item-row-suggested" } else { "item-row" }, key: row_key) { v =>
+        v.el("button", class: "item-main", key: "open") { v =>
+            v.attr("type", "button")
+            v.on_click(.Open(it.id.clone()))
+            v.span(class: "item-title") { v => v.text(it.title) }
+            v.span(class: "item-sub") { v => v.text(if it.username.is_empty() { host_label(it.url) } else { it.username.clone() }) }
+        }
+        if suggested && s.tab_id >= 0i64 {
+            v.button("fill", "Fill", .Fill(it.id.clone()), class: "btn btn-xs btn-primary item-fill")
+        }
+    }
+}
+
+priv fn draw_list(s: State, mut v: web.View<Msg>) {
+    v.div(class: "stack") { v =>
+        v.div(class: "row") { v =>
+            v.field("search", "Search", s.query, kind: .Search, placeholder: "Search title, user, URL, tags…", class: "flex-1") { move x => .Search(move x) }
+            v.button("new", "+ New", .New, class: "btn btn-primary")
+        }
+        let q = std.text.ascii_lower_str(s.query.trim())
+        let suggested: Vec<u64> = []
+        let others: Vec<u64> = []
+        for i in 0..s.items.len() {
+            if !matches_query(s.items[i], q) { continue }
+            if match_score(s.items[i].url, s.tab_url) > 0u32 { suggested.push(i) } else { others.push(i) }
+        }
+        v.div(class: "list", key: "items") { v =>
+            if !suggested.is_empty() {
+                v.p(class: "list-section-label") { v => v.text("Suggested for this site") }
+                for i in suggested { item_row(s, s.items[i], true, mut v) }
+                if !others.is_empty() { v.p(class: "list-section-label") { v => v.text("All items") } }
+            }
+            for i in others { item_row(s, s.items[i], false, mut v) }
+            if suggested.is_empty() && others.is_empty() {
+                v.p(class: "empty") { v => v.text(if s.items.is_empty() { "No items yet." } else { "Nothing matches." }) }
+            }
+        }
+    }
+}
+
+priv fn kv(label: str, mut v: web.View<Msg>, body: (mut web.View<Msg>) -> ()) {
+    v.div(class: "kv") { v =>
+        v.span(class: "label") { v => v.text(label) }
+        body(mut v)
+    }
+}
+
+priv fn spaced_code(code: str) -> str {
+    if code.len() == 6u64 { return "${code[0u64..3u64]} ${code[3u64..6u64]}" }
+    if code.len() == 8u64 { return "${code[0u64..4u64]} ${code[4u64..8u64]}" }
+    code.clone()
+}
+
+priv fn draw_detail(s: State, mut v: web.View<Msg>) {
+    let d = s.detail
+    v.div(class: "stack") { v =>
+        v.div(class: "row between") { v =>
+            v.button("back", "Back", .Back, class: "btn btn-xs btn-ghost")
+            v.div(class: "row") { v =>
+                if s.tab_id >= 0i64 && match_score(d.url, s.tab_url) > 0u32 {
+                    v.button("detail-fill", "Fill", .Fill(d.id.clone()), class: "btn btn-xs btn-primary")
+                }
+                v.button("detail-edit", "Edit", .Edit, class: "btn btn-xs btn-secondary")
+                if s.confirm_delete {
+                    v.button("detail-delete-confirm", "Really delete", .DeleteConfirm, class: "btn btn-xs btn-danger")
+                } else {
+                    v.button("detail-delete", "Delete", .Delete, class: "btn btn-xs btn-danger")
+                }
+            }
+        }
+        v.div(class: "card stack") { v =>
+            v.div(class: "row between") { v =>
+                v.h2(class: "card-title", id: "detail-title") { v => v.text(d.title) }
+                v.span(class: "badge") { v => v.text(d.template) }
+            }
+            kv("Username", mut v) { v =>
+                v.div(class: "row between") { v =>
+                    v.span(class: "mono truncate", id: "detail-username") { v => v.text(d.username) }
+                    v.button("copy-user", "Copy", .CopyIt(.Username), class: "btn btn-xs btn-ghost")
+                }
+            }
+            kv("Password", mut v) { v =>
+                v.div(class: "row between") { v =>
+                    v.span(class: "mono truncate", id: "detail-password") { v =>
+                        v.text(if s.show_password { d.password } else if d.password.is_empty() { "" } else { "••••••••••" })
+                    }
+                    v.div(class: "row") { v =>
+                        v.button("toggle-pw", if s.show_password { "Hide" } else { "Show" }, .TogglePassword, class: "btn btn-xs btn-ghost")
+                        v.button("copy-pw", "Copy", .CopyIt(.Password), class: "btn btn-xs btn-ghost")
+                    }
+                }
+            }
+            if !s.totp_uri.is_empty() {
+                kv("One-time code", mut v) { v =>
+                    v.div(class: "row between") { v =>
+                        v.div(class: "row totp-group") { v =>
+                            v.span(class: "totp-code mono", id: "detail-totp") { v => v.text(spaced_code(s.totp_code)) }
+                            v.span(class: if s.totp_left <= 5u64 { "totp-rem mono muted totp-low" } else { "totp-rem mono muted" }) { v => v.text("${s.totp_left}s") }
+                        }
+                        v.button("copy-totp", "Copy", .CopyIt(.Totp), class: "btn btn-xs btn-ghost")
+                    }
+                }
+            }
+            kv("URL", mut v) { v => v.span(class: "mono truncate muted", id: "detail-url") { v => v.text(d.url) } }
+            if !d.tags.is_empty() {
+                kv("Tags", mut v) { v =>
+                    v.div(class: "tags") { v =>
+                        for t in d.tags { v.span(class: "tag") { v => v.text(t) } }
+                    }
+                }
+            }
+            if !d.notes.is_empty() {
+                kv("Notes", mut v) { v => v.pre(class: "notes-box") { v => v.text(d.notes) } }
+            }
+        }
+    }
+}
+
+priv fn form_field(label: str, key: str, value: str, f: Field, kind: web.FieldKind, mut v: web.View<Msg>) {
+    v.label(class: "field") { v =>
+        v.span(class: "label") { v => v.text(label) }
+        v.field(key, label, value, kind: kind, autocomplete: "off") { move x => .Set(f, move x) }
+    }
+}
+
+priv fn draw_form(s: State, mut v: web.View<Msg>) {
+    let d = s.draft
+    v.form("item-form", "#", { move _f => .Save }) { v =>
+        v.class("card stack")
+        v.div(class: "row between") { v =>
+            v.h2(class: "card-title") { v => v.text(if d.id.is_empty() { "New item" } else { "Edit item" }) }
+            v.button("form-cancel", "Cancel", .Cancel, class: "btn btn-xs btn-ghost")
+        }
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Type") }
+            v.select(key: "item-template") { v =>
+                v.value(if d.input.template.is_empty() { "login" } else { d.input.template })
+                v.on_change { move x => .Set(.Template, move x) }
+                v.option("login", "Login")
+                v.option("note", "Secure note")
+                v.option("card", "Card")
+                v.option("identity", "Identity")
+            }
+        }
+        form_field("Title", "item-title", d.input.title, .Title, .Text, mut v)
+        form_field("Username", "item-username", d.input.username, .Username, .Text, mut v)
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Password") }
+            v.div(class: "row") { v =>
+                v.field("item-password", "Password", d.input.password, kind: .Text, autocomplete: "new-password", class: "flex-1 mono") { move x => .Set(.Password, move x) }
+                v.button("gen-pw", "Generate", .GenIntoDraft, class: "btn btn-xs btn-secondary")
+            }
+        }
+        form_field("URL", "item-url", d.input.url, .Url, .Text, mut v)
+        form_field("Tags", "item-tags", d.tags, .Tags, .Text, mut v)
+        form_field("Notes", "item-notes", d.input.notes, .Notes, .Area, mut v)
+        v.submit("Save item", class: "btn btn-primary", key: "item-save")
+    }
+}
+
+priv fn toggle(s: State, label: str, on: bool, f: GenFlag, key: str, mut v: web.View<Msg>) {
+    v.label(class: "toggle") { v =>
+        v.checkbox(key, label, on) { _ => .GenToggle(f) }
+        v.text(label)
+    }
+}
+
+priv fn draw_generator(s: State, mut v: web.View<Msg>) {
+    v.section(class: "card stack") { v =>
+        v.h2(class: "card-title") { v => v.text("Generator") }
+        v.code(class: "mono-box", id: "generated") { v => v.text(if s.generated.is_empty() { "—" } else { s.generated }) }
+        v.div(class: "row") { v =>
+            v.button("generate", "Generate", .Generate, class: "btn btn-primary flex-1")
+            v.button("copy-gen", "Copy", .CopyIt(.Generated), class: "btn btn-secondary")
+        }
+        toggle(s, "Passphrase", s.gen.words_mode, .Words, "gen-words-mode", mut v)
+        if s.gen.words_mode {
+            v.label(class: "field") { v =>
+                v.span(class: "label") { v => v.text("Words") }
+                v.field("gen-words", "Words", "${s.gen.words}", kind: .Number) { move x => .GenWords(move x) }
+            }
+        } else {
+            v.label(class: "field") { v =>
+                v.span(class: "label") { v => v.text("Length") }
+                v.field("gen-len", "Length", "${s.gen.len}", kind: .Number) { move x => .GenLen(move x) }
+            }
+            toggle(s, "a-z", s.gen.lower, .Lower, "gen-lower", mut v)
+            toggle(s, "A-Z", s.gen.upper, .Upper, "gen-upper", mut v)
+            toggle(s, "0-9", s.gen.digits, .Digits, "gen-digits", mut v)
+            toggle(s, "Symbols", s.gen.symbols, .Symbols, "gen-symbols", mut v)
+            toggle(s, "Avoid look-alikes", s.gen.avoid_ambiguous, .Ambiguous, "gen-ambiguous", mut v)
+        }
+    }
+}
+
+priv fn draw_devices(s: State, mut v: web.View<Msg>) {
+    v.section(class: "card stack") { v =>
+        v.h2(class: "card-title") { v => v.text("This device") }
+        v.code(class: "mono-box", id: "device-id") { v => v.text(s.device_id) }
+    }
+    v.form("pair", "#", { move _f => .PairStart }) { v =>
+        v.class("card stack")
+        v.h2(class: "card-title") { v => v.text("Pair a device") }
+        v.p(class: "muted") { v => v.text("On your other device, choose Pair and enter its four-word code here.") }
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Four-word code") }
+            v.field("pair-code", "Four-word code", s.pair.code, placeholder: "violin-garden-tiger-lamp", autocomplete: "off") { move x => .PairCode(move x) }
+        }
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Name this browser") }
+            v.field("pair-name", "Name this browser", s.pair.name, autocomplete: "off") { move x => .PairName(move x) }
+        }
+        if s.pair.active {
+            v.button("pair-cancel", "Cancel", .PairCancel, class: "btn btn-secondary")
+        } else {
+            v.submit("Pair", class: "btn btn-primary", key: "pair-submit")
+        }
+        if !s.pair.status.is_empty() { v.p(class: "muted", id: "pair-status") { v => v.text(s.pair.status) } }
+    }
+}
+
+priv fn draw_settings(s: State, mut v: web.View<Msg>) {
+    v.form("settings", "#", { move _f => .SaveSettings }) { v =>
+        v.class("card stack")
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Vault name") }
+            v.field("set-vault-name", "Vault name", s.vault_name) { move x => .VaultName(move x) }
+        }
+        v.submit("Save", class: "btn btn-primary")
+    }
+    v.form("verify-rec", "#", { move _f => .RecVerify }) { v =>
+        v.class("card stack")
+        v.h2(class: "card-title") { v => v.text("Check recovery symbols") }
+        v.field("rec-key-id", "Recovery key ID", s.rec_id, placeholder: "Recovery key ID") { move x => .RecId(move x) }
+        v.field("rec-words", "Recovery symbols", s.rec_words, kind: .Area, placeholder: "24 symbols") { move x => .RecWords(move x) }
+        v.submit("Verify", class: "btn btn-secondary")
+    }
+    v.section(class: "card stack") { v =>
+        v.div(class: "row") { v =>
+            v.button("selftest", "Crypto self-test", .SelfTest, class: "btn btn-secondary flex-1")
+            v.button("export", "Copy encrypted export", .CopyIt(.Blob), class: "btn btn-secondary flex-1")
+        }
+        draw_reset(s, mut v)
+    }
+}

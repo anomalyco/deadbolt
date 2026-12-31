@@ -1,0 +1,89 @@
+/// Small JSON helpers shared by the bridge and the core adapter: an object writer and hex codecs.
+namespace deadbolt_ext
+
+/// Writes one flat JSON object. Values are escaped with `std.json.encode`.
+pub struct Jo {
+    priv buf: str
+    priv first: bool
+}
+
+pub fn Jo.new() -> Jo { Jo { buf: "{", first: true } }
+
+priv fn Jo.key(mut j: Jo, k: str) {
+    if j.first { j.first = false } else { j.buf.push(",") }
+    j.buf.push(std.json.encode(k))
+    j.buf.push(":")
+}
+
+pub fn Jo.s(mut j: Jo, k: str, v: str) {
+    j.key(k)
+    j.buf.push(std.json.encode(v))
+}
+
+pub fn Jo.b(mut j: Jo, k: str, v: bool) {
+    j.key(k)
+    j.buf.push(if v { "true" } else { "false" })
+}
+
+pub fn Jo.u(mut j: Jo, k: str, v: u64) {
+    j.key(k)
+    j.buf.push("${v}")
+}
+
+pub fn Jo.i(mut j: Jo, k: str, v: i64) {
+    j.key(k)
+    j.buf.push("${v}")
+}
+
+pub fn Jo.raw(mut j: Jo, k: str, raw: str) {
+    j.key(k)
+    j.buf.push(raw)
+}
+
+pub fn Jo.strs(mut j: Jo, k: str, vs: [str]) {
+    j.key(k)
+    j.buf.push("[")
+    for i in 0..vs.len() {
+        if i > 0u64 { j.buf.push(",") }
+        j.buf.push(std.json.encode(vs[i]))
+    }
+    j.buf.push("]")
+}
+
+pub fn Jo.done(move j: Jo) -> str {
+    j.buf.push("}")
+    j.buf
+}
+
+priv const HEX_DIGITS: str = "0123456789abcdef"
+
+pub fn hex_of(b: [u8]) -> str {
+    let out = std.text.with_capacity(b.len() * 2u64)
+    let d = std.bytes.of_str(HEX_DIGITS)
+    for i in 0..b.len() {
+        out.push_byte(d[(b[i] >> 4u8).to_u64()])
+        out.push_byte(d[(b[i] & 15u8).to_u64()])
+    }
+    out
+}
+
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= 48u8 && c <= 57u8 { return .Some(c - 48u8) }
+    if c >= 97u8 && c <= 102u8 { return .Some(c - 87u8) }
+    if c >= 65u8 && c <= 70u8 { return .Some(c - 55u8) }
+    .None
+}
+
+pub fn unhex(s: str) -> Option<Vec<u8>> {
+    let b = std.bytes.of_str(s)
+    if b.len() % 2u64 != 0u64 { return .None }
+    let out: Vec<u8> = []
+    let i = 0u64
+    while i < b.len() {
+        let .Some(hi) = nibble(b[i]) else { return .None }
+        let .Some(lo) = nibble(b[i + 1u64]) else { return .None }
+        out.push((hi << 4u8) | lo)
+        i += 2u64
+    }
+    .Some(out)
+}

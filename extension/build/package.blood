@@ -1,0 +1,13 @@
+/// Assembles the unpacked MV3 extension (`extension/dist`): manifest, popup page rendered by
+/// blood-web, the embedded blood-web runtime, the MV3 adapter, and static assets.
+/// The popup wasm itself comes from `blood build deadbolt_ext.bw_call`.
+Package {
+    name: "deadbolt_ext_build"
+    entry: "deadbolt_ext_build.main"
+    caps: [.Stdio, .Env, .Fs]
+    deps: [
+        Dep { name: "deadbolt_ext", caps: [.Fs] }
+        Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }
+        Dep { name: "web.runtime", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web/runtime" } }
+    ]
+}

@@ -1,0 +1,116 @@
+/// Login-form heuristics over the input descriptors sent by the content runtime: which inputs to
+/// fill, and which captured values are a username and a password.
+namespace deadbolt_ext
+
+@derive(std.Json, Eq, Show, Default)
+pub struct DomField {
+    pub i: u64 = 0u64
+    @std.Json(rename: "type") pub kind: str = ""
+    pub name: str = ""
+    pub id: str = ""
+    pub autocomplete: str = ""
+    pub placeholder: str = ""
+    pub label: str = ""
+    pub visible: bool = false
+    pub form: i64 = 0i64
+    pub action: str = ""
+    pub value: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct DomScan {
+    pub origin: str = ""
+    pub token: u64 = 0u64
+    pub fields: Vec<DomField> = []
+}
+
+@derive(std.Json, Default)
+pub struct DomCapture {
+    pub origin: str = ""
+    pub ts: i64 = 0i64
+    pub fields: Vec<DomField> = []
+}
+
+@derive(Copy, Eq, Show)
+pub struct FillPlan {
+    pub username: Option<u64>
+    pub password: u64
+}
+
+priv fn is_text_kind(k: str) -> bool {
+    k.is_empty() || k == "text" || k == "email" || k == "tel" || k == "username"
+}
+
+priv fn hints_username(f: DomField) -> bool {
+    if f.autocomplete.contains("username") || f.autocomplete.contains("email") { return true }
+    let hay = std.text.ascii_lower_str("${f.name} ${f.id} ${f.placeholder} ${f.label}")
+    hay.contains("user") || hay.contains("email") || hay.contains("login") || hay.contains("account")
+}
+
+priv fn hints_search(f: DomField) -> bool {
+    let hay = std.text.ascii_lower_str("${f.name} ${f.id} ${f.placeholder}")
+    hay.contains("search") || hay.contains("query")
+}
+
+/// Picks the first visible password input whose form posts to `origin`, and the best username
+/// input before it in the same form.
+pub fn plan_fill(fields: [DomField], origin: str) -> Option<FillPlan> {
+    let pw_at: Option<u64> = .None
+    for k in 0..fields.len() {
+        let f = fields[k]
+        if f.kind == "password" && f.visible && action_same_origin(f.action, origin) {
+            pw_at = .Some(k)
+            break
+        }
+    }
+    let .Some(p) = pw_at else { return .None }
+    let pw = fields[p]
+    let hinted: Option<u64> = .None
+    let nearest: Option<u64> = .None
+    let k = p
+    while k > 0u64 {
+        k -= 1u64
+        let f = fields[k]
+        if !(is_text_kind(f.kind) && f.visible && f.form == pw.form && action_same_origin(f.action, origin)) { continue }
+        if hints_search(f) { continue }
+        if nearest is .None { nearest = .Some(f.i) }
+        if hinted is .None && hints_username(f) { hinted = .Some(f.i) }
+    }
+    .Some(FillPlan { username: if hinted is .Some(_) { hinted } else { nearest }, password: pw.i })
+}
+
+@derive(Eq, Show)
+pub struct Captured {
+    pub username: str
+    pub password: str
+}
+
+/// Reads a submitted login: the new password on change-password forms, else the first filled
+/// password; the hinted (else nearest preceding) filled text input as the username.
+pub fn read_capture(fields: [DomField]) -> Option<Captured> {
+    let pws: Vec<u64> = []
+    for k in 0..fields.len() {
+        if fields[k].kind == "password" && !fields[k].value.is_empty() { pws.push(k) }
+    }
+    if pws.is_empty() { return .None }
+    let pick = pws[0u64]
+    for n in 0..pws.len() {
+        if fields[pws[n]].autocomplete.contains("new-password") { pick = pws[n]; break }
+    }
+    if pws.len() >= 3u64 && pick == pws[0u64] {
+        let a = pws[pws.len() - 2u64]
+        let b = pws[pws.len() - 1u64]
+        if fields[a].value == fields[b].value { pick = a }
+    }
+    let user = ""
+    let nearest = ""
+    for k in 0..fields.len() {
+        let f = fields[k]
+        if k >= pws[0u64] && !user.is_empty() { break }
+        if !is_text_kind(f.kind) || f.value.trim().is_empty() || hints_search(f) { continue }
+        if user.is_empty() && hints_username(f) { user = f.value.trim() }
+        if k < pws[0u64] { nearest = f.value.trim() }
+    }
+    if user.is_empty() { user = nearest }
+    .Some(Captured { username: user, password: fields[pick].value.clone() })
+}

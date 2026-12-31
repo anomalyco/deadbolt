@@ -1,0 +1,250 @@
+/// Adapter over `apps/deadbolt-wasm`'s JSON op API (`deadbolt_wasm.dbw_handle_bytes`), compiled
+/// into the popup. Only this file knows op names and wire fields, so reshaping the wasm API
+/// touches nothing else.
+namespace deadbolt_ext
+
+@derive(std.Json)
+priv struct CoreStatus {
+    ok: bool = false
+    error: str = ""
+}
+
+@derive(std.Json, Eq, Show, Default)
+pub struct ItemRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub username: str = ""
+    pub url: str = ""
+    pub tags: Vec<str> = []
+    pub template: str = ""
+}
+
+@derive(std.Json, Eq, Show, Default)
+pub struct ItemFull {
+    pub id: str = ""
+    pub title: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    pub url: str = ""
+    pub notes: str = ""
+    pub template: str = ""
+    pub tags: Vec<str> = []
+}
+
+@derive(std.Json, Default)
+pub struct Created {
+    pub vault_id: str = ""
+    pub device_id: str = ""
+    pub secret_key: str = ""
+    pub recovery_key_id: str = ""
+    pub recovery_words: str = ""
+    pub state_blob: str = ""
+    pub unlock_key_hex: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct Listing {
+    pub vault_id: str = ""
+    pub device_id: str = ""
+    pub items: Vec<ItemRow> = []
+    pub unlock_key_hex: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct Mutated {
+    pub id: str = ""
+    pub state_blob: str = ""
+}
+
+@derive(std.Json, Default)
+priv struct Generated {
+    password: str = ""
+    passphrase: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct Totp {
+    pub code: str = ""
+    pub remaining_secs: u64 = 0u64
+    pub period: u64 = 0u64
+}
+
+@derive(std.Json, Default)
+priv struct Recovered {
+    corrected: u64 = 0u64
+}
+
+@derive(std.Json, Default)
+priv struct SelfTest {
+    passed: bool = false
+}
+
+/// The input fields of a login item, as typed.
+@derive(Eq, Show, Default)
+pub struct ItemInput {
+    pub template: str = "login"
+    pub title: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    pub url: str = ""
+    pub notes: str = ""
+    pub tags: Vec<str> = []
+}
+
+priv fn core_call<T: std.Json>(move req: Jo) -> Result<T, str> {
+    let text = req.done()
+    let reply = deadbolt_wasm.dbw_handle_bytes(std.bytes.of_str(text))
+    let st: CoreStatus = match try { std.json.decode<CoreStatus>(reply)? } {
+        .Ok(v) => v,
+        .Err(_) => return .Err("core sent an unreadable reply"),
+    }
+    if !st.ok { return .Err(if st.error.is_empty() { "core request failed" } else { st.error }) }
+    match try { std.json.decode<T>(reply)? } {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err("core sent an unreadable reply"),
+    }
+}
+
+priv fn op(name: str) -> Jo {
+    let j = Jo.new()
+    j.s("op", name)
+    j
+}
+
+priv fn put_item(mut j: Jo, it: ItemInput) {
+    j.s("template", if it.template.is_empty() { "login" } else { it.template })
+    j.s("title", it.title)
+    j.s("username", it.username)
+    j.s("password_val", it.password)
+    j.s("url", it.url)
+    j.s("notes", it.notes)
+    j.strs("tags", it.tags)
+}
+
+/// 288 random bytes: the layout `vault_init` expects.
+pub const CORE_INIT_RAND: u64 = 288u64
+
+pub fn core_create(password: str, rand_hex: str, fast_kdf: bool) -> Result<Created, str> {
+    let j = op("vault_init")
+    j.s("password", password)
+    j.s("rand_hex", rand_hex)
+    j.b("fast_kdf", fast_kdf)
+    core_call<Created>(move j)
+}
+
+pub fn core_unlock(password: str, secret_key: str, blob: str) -> Result<Listing, str> {
+    let j = op("vault_unlock_list")
+    j.s("password", password)
+    j.s("secret_key", secret_key.trim())
+    j.s("state_blob", blob)
+    core_call<Listing>(move j)
+}
+
+pub fn core_list(key: str, blob: str) -> Result<Listing, str> {
+    let j = op("vault_unlock_list")
+    j.s("unlock_key_hex", key)
+    j.s("state_blob", blob)
+    core_call<Listing>(move j)
+}
+
+pub fn core_get(key: str, blob: str, id: str) -> Result<ItemFull, str> {
+    let j = op("vault_get")
+    j.s("unlock_key_hex", key)
+    j.s("state_blob", blob)
+    j.s("id", id)
+    core_call<ItemFull>(move j)
+}
+
+pub fn core_add(key: str, blob: str, item_id_hex: str, nonce_hex: str, now_ms: u64, it: ItemInput) -> Result<Mutated, str> {
+    let j = op("vault_add")
+    j.s("unlock_key_hex", key)
+    j.s("state_blob", blob)
+    j.s("item_id_hex", item_id_hex)
+    j.s("nonce_hex", nonce_hex)
+    j.u("now_ms", now_ms)
+    put_item(mut j, it)
+    core_call<Mutated>(move j)
+}
+
+pub fn core_edit(key: str, blob: str, id: str, nonce_hex: str, now_ms: u64, it: ItemInput) -> Result<Mutated, str> {
+    let j = op("vault_edit")
+    j.s("unlock_key_hex", key)
+    j.s("state_blob", blob)
+    j.s("id", id)
+    j.s("nonce_hex", nonce_hex)
+    j.u("now_ms", now_ms)
+    put_item(mut j, it)
+    core_call<Mutated>(move j)
+}
+
+/// Changes only the password of an existing item (save-offer "update").
+pub fn core_set_password(key: str, blob: str, id: str, nonce_hex: str, now_ms: u64, password: str) -> Result<Mutated, str> {
+    let j = op("vault_edit")
+    j.s("unlock_key_hex", key)
+    j.s("state_blob", blob)
+    j.s("id", id)
+    j.s("nonce_hex", nonce_hex)
+    j.u("now_ms", now_ms)
+    j.s("password_val", password)
+    core_call<Mutated>(move j)
+}
+
+pub fn core_delete(key: str, blob: str, id: str, nonce_hex: str, now_ms: u64) -> Result<Mutated, str> {
+    let j = op("vault_delete")
+    j.s("unlock_key_hex", key)
+    j.s("state_blob", blob)
+    j.s("id", id)
+    j.s("nonce_hex", nonce_hex)
+    j.u("now_ms", now_ms)
+    core_call<Mutated>(move j)
+}
+
+pub fn core_gen_password(rand_hex: str, g: GenOpts) -> Result<str, str> {
+    let j = op("gen_password")
+    j.s("rand_hex", rand_hex)
+    j.u("len", g.len)
+    j.b("lower", g.lower)
+    j.b("upper", g.upper)
+    j.b("digits", g.digits)
+    j.b("symbols", g.symbols)
+    j.b("avoid_ambiguous", g.avoid_ambiguous)
+    match core_call<Generated>(move j) {
+        .Ok(v) => .Ok(v.password),
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn core_gen_passphrase(rand_hex: str, words: u64) -> Result<str, str> {
+    let j = op("gen_passphrase")
+    j.s("rand_hex", rand_hex)
+    j.u("words", words)
+    j.s("sep", "-")
+    match core_call<Generated>(move j) {
+        .Ok(v) => .Ok(v.passphrase),
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn core_totp(uri: str, unix_secs: u64) -> Result<Totp, str> {
+    let j = op("totp_from_uri")
+    j.s("uri", uri)
+    j.u("unix_secs", unix_secs)
+    core_call<Totp>(move j)
+}
+
+pub fn core_recover_verify(words: str, key_id_hex: str) -> Result<u64, str> {
+    let j = op("vault_recover_verify")
+    j.s("words", words)
+    j.s("key_id_hex", key_id_hex.trim())
+    match core_call<Recovered>(move j) {
+        .Ok(v) => .Ok(v.corrected),
+        .Err(e) => .Err(e),
+    }
+}
+
+pub fn core_selftest() -> bool {
+    match core_call<SelfTest>(op("selftest")) {
+        .Ok(v) => v.passed,
+        .Err(_) => false,
+    }
+}

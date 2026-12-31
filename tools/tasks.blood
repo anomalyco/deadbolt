@@ -196,9 +196,13 @@ priv fn tk_check_all(root: str)
     }
 
     tl_println("==> extension build + test")?
-    let ext = tl_join(root, "extension")
-    tk_run("bun", ["run", "build:js"], ext)?
-    tk_run("bun", ["test"], ext)?
+    tk_run(blood, [
+        "--no-color", "build", "deadbolt_ext.bw_call",
+        "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--release",
+        "-o", "extension/dist/popup.wasm",
+    ], root)?
+    tk_run(blood, ["--no-color", "run", "deadbolt_ext_build.main", "--", "extension/dist"], root)?
+    tk_run_cmd(blood, ["--no-color", "test", "--engine", "native", "extension"], root, .Some(tk_test_env("BLOOD_RT_SCRUB")), false)?
 
     tl_println("==> relay-cf test + build")?
     tk_check_relay_cf(root)?

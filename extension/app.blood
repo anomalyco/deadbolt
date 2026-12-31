@@ -1,0 +1,11 @@
+/// Popup entry: the blood-web `App` and its zero-import `bw_call` export.
+namespace deadbolt_ext
+
+pub fn app() -> web.App<State, Msg, ()> {
+    web.App.from("deadbolt", init, draw, on).on_mount(on_mount).listen(listen)
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_prod(app(), op, h, arg, input, mut out)
+}

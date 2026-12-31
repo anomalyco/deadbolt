@@ -1,0 +1,135 @@
+/// Typed requests to the MV3 host bridge (`blood-web-mv3/blood-mv3-popup.js`) and reply decoding.
+/// Requests leave through the capability slot (`Cmds.audio`) and replies come back through
+/// `Subs.audio_msg`; each reply echoes the request's `tag` and carries fresh host entropy.
+namespace deadbolt_ext
+
+pub const KEY_BLOB: str = "state_blob"
+pub const KEY_VAULT_NAME: str = "vault_name"
+pub const KEY_SECRET: str = "secret_key"
+pub const KEY_UNLOCK: str = "unlock_key"
+pub const KEY_SEEN: str = "seen"
+
+pub fn capture_key(tab_id: i64) -> str { "bw.capture.${tab_id}" }
+
+priv fn bridge_send(mut c: web.Cmds<Msg>, move j: Jo) {
+    c.audio(std.bytes.of_str(j.done()))
+}
+
+priv fn req(op: str, tag: str) -> Jo {
+    let j = Jo.new()
+    j.s("op", op)
+    j.s("tag", tag)
+    j
+}
+
+pub fn ask_tab(mut c: web.Cmds<Msg>, tag: str) {
+    bridge_send(mut c, req("tab", tag))
+}
+
+pub fn ask_get(mut c: web.Cmds<Msg>, area: str, keys: [str], tag: str) {
+    let j = req("${area}.get", tag)
+    j.strs("keys", keys)
+    bridge_send(mut c, move j)
+}
+
+/// `items` is a ready JSON object.
+pub fn ask_set(mut c: web.Cmds<Msg>, area: str, items: str, tag: str) {
+    let j = req("${area}.set", tag)
+    j.raw("items", items)
+    bridge_send(mut c, move j)
+}
+
+pub fn ask_remove(mut c: web.Cmds<Msg>, area: str, keys: [str], tag: str) {
+    let j = req("${area}.remove", tag)
+    j.strs("keys", keys)
+    bridge_send(mut c, move j)
+}
+
+/// `msg` is a ready JSON object for the content runtime.
+pub fn ask_tab_send(mut c: web.Cmds<Msg>, tab_id: i64, msg: str, tag: str) {
+    let j = req("tab.send", tag)
+    j.i("tab", tab_id)
+    j.raw("msg", msg)
+    bridge_send(mut c, move j)
+}
+
+pub fn ask_badge(mut c: web.Cmds<Msg>, tab_id: i64, text: str) {
+    let j = req("badge", "badge")
+    j.i("tab", tab_id)
+    j.s("text", text)
+    bridge_send(mut c, move j)
+}
+
+pub fn ask_close(mut c: web.Cmds<Msg>, delay_ms: u64) {
+    let j = req("close", "close")
+    j.u("delay", delay_ms)
+    bridge_send(mut c, move j)
+}
+
+pub struct Reply {
+    pub tag: str
+    pub ok: bool
+    pub error: str
+    pub rand: str
+    pub now: i64
+    /// Raw JSON of `value` (`null` when absent).
+    pub value: str
+}
+
+@derive(std.Json)
+priv struct ReplyHead {
+    tag: str = ""
+    ok: bool = false
+    error: str = ""
+    rand: str = ""
+    now: i64 = 0i64
+}
+
+pub fn parse_reply(text: str) -> Option<Reply> {
+    let head: ReplyHead = match try { std.json.decode<ReplyHead>(text)? } {
+        .Ok(h) => h,
+        .Err(_) => return .None,
+    }
+    let bytes = std.bytes.of_str(text)
+    let value: str = try {
+        let cur = std.json.Cursor.new(bytes)
+        match cur.opt_field("value")? {
+            .Some(v) => std.text.from_utf8_slice(v.raw()?)?,
+            .None => "null",
+        }
+    } catch { _ => "null" }
+    .Some(Reply { tag: head.tag, ok: head.ok, error: head.error, rand: head.rand, now: head.now, value })
+}
+
+@derive(std.Json, Default)
+pub struct TabInfo {
+    pub id: i64 = 0i64
+    pub url: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct LocalVals {
+    pub state_blob: str = ""
+    pub vault_name: str = ""
+    pub secret_key: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct SessionVals {
+    pub unlock_key: str = ""
+    pub seen: i64 = 0i64
+}
+
+@derive(std.Json, Default)
+pub struct FillDone {
+    pub ok: bool = false
+    pub error: str = ""
+    pub filled: u64 = 0u64
+}
+
+pub fn decode_or<T: std.Json + Default>(raw: str) -> T {
+    match try { std.json.decode<T>(raw)? } {
+        .Ok(v) => v,
+        .Err(_) => Default.default<T>(),
+    }
+}

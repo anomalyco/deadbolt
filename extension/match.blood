@@ -1,0 +1,157 @@
+/// Origin parsing and item-to-tab matching for fill suggestions, fill checks, and save offers.
+namespace deadbolt_ext
+
+priv const MULTI_PART_SUFFIXES: [str; 37] = [
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "net.uk",
+    "co.jp", "ne.jp", "or.jp", "go.jp",
+    "com.au", "net.au", "org.au", "gov.au",
+    "co.nz", "co.kr", "com.br", "com.cn", "com.mx", "com.tw",
+    "com.sg", "com.hk", "co.in", "co.za", "co.il", "com.tr", "com.ar", "com.pl",
+    "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com",
+    "web.app", "firebaseapp.com", "azurewebsites.net",
+]
+
+@derive(Eq, Show)
+pub struct Origin {
+    pub https: bool
+    /// Lowercase host without port or trailing dot; IPv6 keeps its brackets.
+    pub host: str
+    /// `scheme://host[:port]` as a browser would print it.
+    pub text: str
+}
+
+priv fn host_char_ok(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 45u8 || c == 46u8 || c == 95u8
+}
+
+priv fn bare_host_like(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.is_empty() { return false }
+    let dots = 0u64
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == 47u8 || c == 63u8 || c == 35u8 || c == 58u8 { break }
+        if c == 46u8 { dots += 1u64 } else if !host_char_ok(c) && !(c >= 65u8 && c <= 90u8) { return false }
+    }
+    dots > 0u64 || s.starts_with("localhost")
+}
+
+/// Parses `http(s)://host[:port]/...`, or a bare `example.com/path` as https.
+pub fn parse_origin(raw: str) -> Option<Origin> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let lowered = std.text.ascii_lower_str(t)
+    let rest: str = ""
+    let https = true
+    if lowered.starts_with("https://") {
+        rest = lowered[8u64..lowered.len()].clone()
+    } else if lowered.starts_with("http://") {
+        https = false
+        rest = lowered[7u64..lowered.len()].clone()
+    } else if !lowered.contains("://") && bare_host_like(lowered) {
+        rest = lowered.clone()
+    } else {
+        return .None
+    }
+    let b = std.bytes.of_str(rest)
+    let end = b.len()
+    for i in 0..b.len() {
+        if b[i] == 47u8 || b[i] == 63u8 || b[i] == 35u8 || b[i] == 92u8 { end = i; break }
+    }
+    let auth = rest[0u64..end].clone()
+    if auth.contains("@") { return .None }
+    let host = auth.clone()
+    let port = ""
+    if auth.starts_with("[") {
+        let close = try { auth.find("]")? } catch { _ => return .None }
+        host = auth[0u64..close + 1u64].clone()
+        let tail = auth[close + 1u64..auth.len()].clone()
+        if tail.starts_with(":") { port = tail[1u64..tail.len()].clone() } else if !tail.is_empty() { return .None }
+    } else if auth.contains(":") {
+        let c = try { auth.find(":")? } catch { _ => return .None }
+        host = auth[0u64..c].clone()
+        port = auth[c + 1u64..auth.len()].clone()
+    }
+    if host.ends_with(".") { host = host[0u64..host.len() - 1u64].clone() }
+    if host.is_empty() { return .None }
+    if !host.starts_with("[") {
+        let hb = std.bytes.of_str(host)
+        for i in 0..hb.len() { if !host_char_ok(hb[i]) { return .None } }
+    }
+    let pb = std.bytes.of_str(port)
+    for i in 0..pb.len() { if pb[i] < 48u8 || pb[i] > 57u8 { return .None } }
+    let default_port = if https { "443" } else { "80" }
+    let text = if https { "https://" } else { "http://" }
+    text.push(host)
+    if !port.is_empty() && port != default_port {
+        text.push(":")
+        text.push(port)
+    }
+    .Some(Origin { https, host: host.clone(), text })
+}
+
+pub fn is_localhost(host: str) -> bool {
+    host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
+pub fn is_ip_host(host: str) -> bool {
+    if host.starts_with("[") { return true }
+    let b = std.bytes.of_str(host)
+    if b.is_empty() { return false }
+    let dots = 0u64
+    for i in 0..b.len() {
+        if b[i] == 46u8 { dots += 1u64 } else if b[i] < 48u8 || b[i] > 57u8 { return false }
+    }
+    dots == 3u64
+}
+
+priv fn is_multi_suffix(s: str) -> bool {
+    for i in 0..MULTI_PART_SUFFIXES.len() {
+        if MULTI_PART_SUFFIXES[i] == s { return true }
+    }
+    false
+}
+
+/// The registrable domain (eTLD+1) for the common suffixes above, or `None` for IPs and
+/// single-label hosts.
+pub fn registrable_domain(host: str) -> Option<str> {
+    if host.is_empty() || is_ip_host(host) || host == "localhost" { return .None }
+    let labels = host.split(".")
+    let n = labels.len()
+    if n < 2u64 { return .None }
+    let last_two = labels[n - 2u64].clone()
+    last_two.push(".")
+    last_two.push(labels[n - 1u64])
+    if is_multi_suffix(last_two) {
+        if n < 3u64 { return .None }
+        let out = labels[n - 3u64].clone()
+        out.push(".")
+        out.push(last_two)
+        return .Some(out)
+    }
+    .Some(last_two)
+}
+
+/// 100 for the same host, 80 for the same registrable domain, 0 otherwise. An https item never
+/// matches an http page (except localhost).
+pub fn match_score(item_url: str, tab_url: str) -> u32 {
+    let .Some(tab) = parse_origin(tab_url) else { return 0u32 }
+    let tl = std.text.ascii_lower_str(tab_url.trim())
+    if !tl.starts_with("http://") && !tl.starts_with("https://") { return 0u32 }
+    let .Some(item) = parse_origin(item_url) else { return 0u32 }
+    if item.https && !tab.https && !is_localhost(tab.host) { return 0u32 }
+    if item.host == tab.host { return 100u32 }
+    if is_ip_host(item.host) || is_ip_host(tab.host) { return 0u32 }
+    match (registrable_domain(item.host), registrable_domain(tab.host)) {
+        (.Some(a), .Some(b)) => if a == b { 80u32 } else { 0u32 },
+        _ => 0u32,
+    }
+}
+
+/// True when `action` (absolute, or empty for "same page") posts to `origin`.
+pub fn action_same_origin(action: str, origin: str) -> bool {
+    if action.is_empty() { return true }
+    let .Some(a) = parse_origin(action) else { return false }
+    let .Some(o) = parse_origin(origin) else { return false }
+    a.text == o.text
+}

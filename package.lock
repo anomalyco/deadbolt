@@ -119,6 +119,23 @@ Lock {
       path: "pkg/ui/tokens"
     }
     LockedDep {
+      name: "web"
+      url: "https://github.com/anomalyco/blood-web.git"
+      version: "0.1.0"
+      commit: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa"
+      hash: "blake3:32afd9a7388a1bdba52ff44e1be34ba3310185f3df7141938a686a1ad79b3972"
+      path: "pkg/web"
+      deps: ["motion"]
+    }
+    LockedDep {
+      name: "web.runtime"
+      url: "https://github.com/anomalyco/blood-web.git"
+      version: "0.1.0"
+      commit: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa"
+      hash: "blake3:6c73459b6da4e553bd56d42121245a601794ded1d28195527ec74e3d6750cadb"
+      path: "pkg/web/runtime"
+    }
+    LockedDep {
       name: "zip"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

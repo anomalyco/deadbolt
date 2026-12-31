@@ -1,0 +1,584 @@
+/// Mount, subscriptions, and the message reducer for the popup.
+namespace deadbolt_ext
+
+pub fn init(move _p: ()) -> State { State {} }
+
+pub fn on_mount(mut s: State, env: web.Env, mut c: web.Cmds<Msg>) {
+    s.now_ms = env.now_ms
+    let (hi, lo) = env.seed
+    let seed: Vec<u8> = []
+    for i in 0..8u64 { seed.push(((hi >> (i * 8u64)) & 255u64).to_u8()) }
+    for i in 0..8u64 { seed.push(((lo >> (i * 8u64)) & 255u64).to_u8()) }
+    s.rand.mix(seed)
+    ask_tab(mut c, "boot.tab")
+    ask_get(mut c, "local", [KEY_BLOB, KEY_VAULT_NAME, KEY_SECRET], "boot.local")
+    ask_get(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "boot.session")
+}
+
+pub fn listen(s: State, mut sub: web.Subs<Msg>) {
+    sub.audio_msg { move t => .Bridge(move t) }
+    if s.step is .Some(st) { sub.after("step", std.time.millis(30), .Run(st)) }
+    if !s.totp_uri.is_empty() || s.toast_left > 0u32 { sub.every("tick", std.time.millis(1000), .Tick) }
+    sub.clock("now") { e => .Now(e) }
+}
+
+priv fn toast(mut s: State, msg: str) {
+    s.toast = msg.clone()
+    s.toast_err = false
+    s.toast_left = 4u32
+}
+
+priv fn toast_err(mut s: State, msg: str) {
+    s.toast = msg.clone()
+    s.toast_err = true
+    s.toast_left = 5u32
+}
+
+priv fn now_u64(s: State) -> u64 { std.num.max(s.now_ms, 0i64).to_u64() }
+
+priv fn save_local_blob(s: State, mut c: web.Cmds<Msg>) {
+    let j = Jo.new()
+    j.s(KEY_BLOB, s.blob)
+    ask_set(mut c, "local", j.done(), "save.local")
+}
+
+priv fn save_session(s: State, mut c: web.Cmds<Msg>) {
+    let j = Jo.new()
+    j.s(KEY_UNLOCK, s.key)
+    j.i(KEY_SEEN, s.now_ms)
+    ask_set(mut c, "session", j.done(), "save.session")
+}
+
+priv fn clear_detail(mut s: State) {
+    s.detail = ItemFull {}
+    s.show_password = false
+    s.totp_uri = ""
+    s.totp_code = ""
+    s.totp_left = 0u64
+    s.confirm_delete = false
+}
+
+priv fn enter_main(mut s: State, move l: Listing, key: str, mut c: web.Cmds<Msg>) {
+    s.key = key.clone()
+    s.vault_id = l.vault_id.clone()
+    s.device_id = l.device_id.clone()
+    s.items = move l.items
+    s.screen = .Main
+    s.tab = .Items
+    s.pane = .List
+    s.unlock_password = ""
+    clear_detail(mut s)
+    save_session(s, mut c)
+    compute_offer(mut s)
+}
+
+priv fn finish_boot(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.blob.is_empty() {
+        s.screen = .Create
+        return
+    }
+    let fresh = s.now_ms - s.session_seen < LOCK_AFTER_MS
+    if !s.session_key.is_empty() && fresh {
+        let key = s.session_key.clone()
+        match core_list(key, s.blob) {
+            .Ok(l) => {
+                enter_main(mut s, move l, key, mut c)
+                return
+            },
+            .Err(_) => {},
+        }
+    }
+    if !s.session_key.is_empty() { ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear") }
+    s.session_key = ""
+    s.unlock_secret = s.saved_secret.clone()
+    s.screen = .Unlock
+}
+
+priv fn refresh_items(mut s: State) {
+    match core_list(s.key, s.blob) {
+        .Ok(l) => s.items = move l.items,
+        .Err(e) => toast_err(mut s, e),
+    }
+}
+
+/// Applies a mutation result: keeps and persists the new blob, reloads the list.
+priv fn commit(mut s: State, move res: Result<Mutated, str>, mut c: web.Cmds<Msg>, done: str) -> Option<str> {
+    match move res {
+        .Ok(m) => {
+            s.blob = m.state_blob.clone()
+            save_local_blob(s, mut c)
+            refresh_items(mut s)
+            toast(mut s, done)
+            .Some(m.id)
+        },
+        .Err(e) => {
+            toast_err(mut s, e)
+            .None
+        },
+    }
+}
+
+/// First `otpauth://totp/` URI in the notes.
+pub fn totp_uri_of(notes: str) -> str {
+    for line in notes.lines() {
+        let t = line.trim()
+        if t.starts_with("otpauth://totp/") { return t }
+    }
+    ""
+}
+
+priv fn open_item(mut s: State, id: str, mut c: web.Cmds<Msg>) {
+    match core_get(s.key, s.blob, id) {
+        .Ok(it) => {
+            clear_detail(mut s)
+            s.totp_uri = totp_uri_of(it.notes)
+            s.detail = move it
+            s.pane = .Detail
+            if !s.totp_uri.is_empty() { c.clock("now") }
+        },
+        .Err(e) => toast_err(mut s, e),
+    }
+}
+
+priv fn host_title(origin: str) -> str {
+    let .Some(o) = parse_origin(origin) else { return origin.clone() }
+    if o.host.starts_with("www.") { return o.host[4u64..o.host.len()].clone() }
+    o.host
+}
+
+/// Turns the active tab's capture into a Save or Update offer, or none when the vault already
+/// holds that exact login.
+pub fn compute_offer(mut s: State) {
+    s.offer = Offer {}
+    if s.capture.fields.is_empty() { return }
+    if s.now_ms > 0i64 && s.now_ms - s.capture.ts > OFFER_TTL_MS { return }
+    let .Some(cap) = read_capture(s.capture.fields) else { return }
+    let origin = s.capture.origin.clone()
+    let o = Offer { origin: origin.clone(), username: cap.username.clone(), password: cap.password.clone() }
+    if !s.key.is_empty() {
+        for it in s.items {
+            if it.username != cap.username || match_score(it.url, origin) == 0u32 { continue }
+            let .Ok(full) = core_get(s.key, s.blob, it.id) else { continue }
+            if full.password == cap.password { return }
+            o.update_id = it.id.clone()
+            o.update_title = it.title.clone()
+            break
+        }
+    }
+    s.offer = move o
+}
+
+priv fn clear_capture(mut s: State, mut c: web.Cmds<Msg>) {
+    s.capture = DomCapture {}
+    s.offer = Offer {}
+    if s.tab_id >= 0i64 {
+        ask_remove(mut c, "session", [capture_key(s.tab_id)], "capture.clear")
+        ask_badge(mut c, s.tab_id, "")
+    }
+}
+
+priv fn split_tags(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in raw.split(",") {
+        let v = t.trim()
+        if !v.is_empty() { out.push(v) }
+    }
+    out
+}
+
+priv fn gen_now(mut s: State, words: bool) -> Result<str, str> {
+    let r = s.rand.hex(32u64)
+    if words { core_gen_passphrase(r, s.gen.words) } else { core_gen_password(r, s.gen) }
+}
+
+priv fn start_fill(mut s: State, id: str, mut c: web.Cmds<Msg>) {
+    let it: ItemFull = match core_get(s.key, s.blob, id) {
+        .Ok(v) => v,
+        .Err(e) => { toast_err(mut s, e); return },
+    }
+    let .Some(tab) = parse_origin(s.tab_url) else {
+        toast_err(mut s, "This page can't be filled")
+        return
+    }
+    if match_score(it.url, s.tab_url) == 0u32 {
+        toast_err(mut s, "This login is for a different site")
+        return
+    }
+    s.fill = PendingFill { item_id: it.id.clone(), origin: tab.text.clone(), username: it.username.clone(), password: it.password.clone() }
+    ask_tab_send(mut c, s.tab_id, "{\"bw\":\"scan\"}", "fill.scan")
+}
+
+priv fn on_scan(mut s: State, r: Reply, mut c: web.Cmds<Msg>) {
+    if s.fill.origin.is_empty() { return }
+    if !r.ok {
+        s.fill = PendingFill {}
+        toast_err(mut s, "Can't reach this page")
+        return
+    }
+    let scan = decode_or<DomScan>(r.value)
+    if scan.origin != s.fill.origin {
+        s.fill = PendingFill {}
+        toast_err(mut s, "The page changed before filling")
+        return
+    }
+    let .Some(plan) = plan_fill(scan.fields, s.fill.origin) else {
+        s.fill = PendingFill {}
+        toast_err(mut s, "No login form on this page")
+        return
+    }
+    let sets: str = "["
+    if plan.username is .Some(u) && !s.fill.username.is_empty() {
+        let j = Jo.new()
+        j.u("i", u)
+        j.s("value", s.fill.username)
+        sets.push(j.done())
+        sets.push(",")
+    }
+    let jp = Jo.new()
+    jp.u("i", plan.password)
+    jp.s("value", s.fill.password)
+    sets.push(jp.done())
+    sets.push("]")
+    let msg = Jo.new()
+    msg.s("bw", "fill")
+    msg.s("origin", s.fill.origin)
+    msg.u("token", scan.token)
+    msg.raw("sets", sets)
+    ask_tab_send(mut c, s.tab_id, msg.done(), "fill.done")
+    s.fill = PendingFill {}
+}
+
+priv fn on_bridge(mut s: State, text: str, mut c: web.Cmds<Msg>) {
+    let .Some(r) = parse_reply(text) else { return }
+    s.rand.feed_hex(r.rand)
+    if r.now > 0i64 { s.now_ms = r.now }
+    let tag = r.tag.clone()
+    if tag == "boot.tab" {
+        let t = decode_or<TabInfo>(r.value)
+        s.tab_id = t.id
+        s.tab_url = t.url.clone()
+        if s.tab_id >= 0i64 { ask_get(mut c, "session", [capture_key(s.tab_id)], "boot.capture") }
+    } else if tag == "boot.local" {
+        let l = decode_or<LocalVals>(r.value)
+        s.blob = l.state_blob.clone()
+        if !l.vault_name.is_empty() { s.vault_name = l.vault_name.clone() }
+        s.saved_secret = l.secret_key.clone()
+    } else if tag == "boot.session" {
+        let v = decode_or<SessionVals>(r.value)
+        s.session_key = v.unlock_key.clone()
+        s.session_seen = v.seen
+    } else if tag == "boot.capture" {
+        let raw: str = try {
+            let cur = std.json.Cursor.new(std.bytes.of_str(r.value))
+            match cur.opt_field(capture_key(s.tab_id))? {
+                .Some(v) => std.text.from_utf8_slice(v.raw()?)?,
+                .None => "{}",
+            }
+        } catch { _ => "{}" }
+        s.capture = decode_or<DomCapture>(raw)
+        compute_offer(mut s)
+        return
+    } else if tag == "fill.scan" {
+        on_scan(mut s, r, mut c)
+        return
+    } else if tag == "fill.done" {
+        let d = decode_or<FillDone>(r.value)
+        if r.ok && d.ok && d.filled > 0u64 {
+            toast(mut s, "Filled")
+            ask_close(mut c, 600u64)
+        } else {
+            let why = if !r.error.is_empty() { r.error } else if !d.error.is_empty() { d.error } else { "Nothing was filled" }
+            toast_err(mut s, why)
+        }
+        return
+    } else {
+        if !r.ok && !r.error.is_empty() { toast_err(mut s, r.error) }
+        return
+    }
+    if s.screen == Screen.Loading && s.boot_wait > 0u32 {
+        s.boot_wait -= 1u32
+        if s.boot_wait == 0u32 { finish_boot(mut s, mut c) }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match move msg {
+        .Bridge(t) => on_bridge(mut s, t, mut c),
+        .Tick => {
+            if s.toast_left > 0u32 { s.toast_left -= 1u32 }
+            if s.toast_left == 0u32 { s.toast = "" }
+            if !s.totp_uri.is_empty() { c.clock("now") }
+        },
+        .Now(e) => {
+            s.now_ms = e.epoch_ms
+            if !s.totp_uri.is_empty() {
+                match core_totp(s.totp_uri, now_u64(s) / 1000u64) {
+                    .Ok(t) => {
+                        s.totp_code = t.code.clone()
+                        s.totp_left = t.remaining_secs
+                    },
+                    .Err(_) => s.totp_code = "invalid",
+                }
+            }
+        },
+        .Run(st) => {
+            s.step = .None
+            run_step(mut s, st, mut c)
+            s.busy = ""
+        },
+
+        .CreateName(v) => s.create_name = v,
+        .CreatePassword(v) => s.create_password = v,
+        .CreateSubmit => {
+            if s.create_password.len() < 8u64 { toast_err(mut s, "Use at least 8 characters"); return }
+            s.busy = "Deriving keys…"
+            s.step = .Some(.Create)
+        },
+        .KitDone => {
+            s.kit = Kit {}
+            s.screen = .Main
+            s.tab = .Items
+            s.pane = .List
+        },
+        .UnlockPassword(v) => s.unlock_password = v,
+        .UnlockSecret(v) => s.unlock_secret = v,
+        .UnlockSubmit => {
+            if s.unlock_password.is_empty() { toast_err(mut s, "Enter your password"); return }
+            s.busy = "Unlocking…"
+            s.step = .Some(.Unlock)
+        },
+        .Lock => {
+            s.key = ""
+            s.items = []
+            clear_detail(mut s)
+            s.draft = Draft {}
+            s.generated = ""
+            s.screen = .Unlock
+            s.unlock_secret = s.saved_secret.clone()
+            ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear")
+            compute_offer(mut s)
+        },
+
+        .Go(t) => {
+            s.tab = t
+            if t != Tab.Items { clear_detail(mut s); s.pane = .List }
+        },
+        .Search(q) => s.query = q,
+        .Open(id) => open_item(mut s, id, mut c),
+        .Back => {
+            clear_detail(mut s)
+            s.pane = .List
+        },
+        .Fill(id) => start_fill(mut s, id, mut c),
+        .New => {
+            clear_detail(mut s)
+            let d = Draft {}
+            if parse_origin(s.tab_url) is .Some(o) {
+                d.input.url = o.text.clone()
+                d.input.title = host_title(o.text)
+            }
+            s.draft = move d
+            s.pane = .Form
+        },
+        .Edit => {
+            let it = s.detail.clone()
+            s.draft = Draft {
+                id: it.id.clone(),
+                tags: std.text.join(it.tags, ", "),
+                input: ItemInput {
+                    template: it.template.clone(), title: it.title.clone(), username: it.username.clone(),
+                    password: it.password.clone(), url: it.url.clone(), notes: it.notes.clone(), tags: [],
+                },
+            }
+            s.pane = .Form
+        },
+        .Set(f, v) => match f {
+            .Template => s.draft.input.template = v,
+            .Title => s.draft.input.title = v,
+            .Username => s.draft.input.username = v,
+            .Password => s.draft.input.password = v,
+            .Url => s.draft.input.url = v,
+            .Tags => s.draft.tags = v,
+            .Notes => s.draft.input.notes = v,
+        },
+        .GenIntoDraft => match gen_now(mut s, false) {
+            .Ok(p) => s.draft.input.password = p,
+            .Err(e) => toast_err(mut s, e),
+        },
+        .Save => {
+            if s.draft.input.title.trim().is_empty() { toast_err(mut s, "Give it a title"); return }
+            let input = s.draft.input.clone()
+            input.title = input.title.trim()
+            input.tags = split_tags(s.draft.tags)
+            let nonce = s.rand.hex(24u64)
+            let editing = !s.draft.id.is_empty()
+            let res = if editing {
+                core_edit(s.key, s.blob, s.draft.id, nonce, now_u64(s), input)
+            } else {
+                core_add(s.key, s.blob, s.rand.hex(16u64), nonce, now_u64(s), input)
+            }
+            let .Some(id) = commit(mut s, move res, mut c, if editing { "Item updated" } else { "Item added" }) else { return }
+            s.draft = Draft {}
+            if editing { open_item(mut s, id, mut c) } else { s.pane = .List }
+            compute_offer(mut s)
+        },
+        .Cancel => {
+            s.draft = Draft {}
+            s.pane = if s.detail.id.is_empty() { Pane.List } else { Pane.Detail }
+        },
+        .Delete => s.confirm_delete = true,
+        .DeleteConfirm => {
+            let res = core_delete(s.key, s.blob, s.detail.id, s.rand.hex(24u64), now_u64(s))
+            if commit(mut s, move res, mut c, "Item deleted") is .Some(_) {
+                clear_detail(mut s)
+                s.pane = .List
+            }
+        },
+        .TogglePassword => s.show_password = !s.show_password,
+        .CopyIt(what) => {
+            let text = match what {
+                .Username => s.detail.username.clone(),
+                .Password => s.detail.password.clone(),
+                .Totp => s.totp_code.clone(),
+                .Generated => s.generated.clone(),
+                .SecretKey => s.kit.secret_key.clone(),
+                .RecoveryId => s.kit.recovery_id.clone(),
+                .RecoveryWords => s.kit.recovery_words.clone(),
+                .Blob => s.blob.clone(),
+            }
+            if text.is_empty() { return }
+            c.clipboard_write(text)
+            toast(mut s, "Copied")
+        },
+
+        .GenLen(v) => {
+            let n = try { std.num.parse_u64(v)? } catch { _ => return }
+            s.gen.len = std.num.clamp(n, 8u64, 128u64)
+        },
+        .GenWords(v) => {
+            let n = try { std.num.parse_u64(v)? } catch { _ => return }
+            s.gen.words = std.num.clamp(n, 3u64, 12u64)
+        },
+        .GenToggle(f) => match f {
+            .Lower => s.gen.lower = !s.gen.lower,
+            .Upper => s.gen.upper = !s.gen.upper,
+            .Digits => s.gen.digits = !s.gen.digits,
+            .Symbols => s.gen.symbols = !s.gen.symbols,
+            .Ambiguous => s.gen.avoid_ambiguous = !s.gen.avoid_ambiguous,
+            .Words => s.gen.words_mode = !s.gen.words_mode,
+        },
+        .Generate => match gen_now(mut s, s.gen.words_mode) {
+            .Ok(p) => s.generated = p,
+            .Err(e) => toast_err(mut s, e),
+        },
+
+        .OfferSave => {
+            if s.key.is_empty() || s.offer.password.is_empty() { return }
+            let o = s.offer.clone()
+            let nonce = s.rand.hex(24u64)
+            let res = if !o.update_id.is_empty() {
+                core_set_password(s.key, s.blob, o.update_id, nonce, now_u64(s), o.password)
+            } else {
+                core_add(s.key, s.blob, s.rand.hex(16u64), nonce, now_u64(s), ItemInput {
+                    template: "login", title: host_title(o.origin), username: o.username.clone(),
+                    password: o.password.clone(), url: o.origin.clone(), notes: "", tags: [],
+                })
+            }
+            let done = if o.update_id.is_empty() { "Login saved" } else { "Password updated" }
+            if commit(mut s, move res, mut c, done) is .Some(_) { clear_capture(mut s, mut c) }
+        },
+        .OfferDismiss => clear_capture(mut s, mut c),
+
+        .VaultName(v) => s.vault_name = v,
+        .SaveSettings => {
+            let name = if s.vault_name.trim().is_empty() { "Personal" } else { s.vault_name.trim() }
+            s.vault_name = name.clone()
+            let j = Jo.new()
+            j.s(KEY_VAULT_NAME, name)
+            ask_set(mut c, "local", j.done(), "save.local")
+            toast(mut s, "Settings saved")
+        },
+        .ImportText(v) => s.import_text = v,
+        .ImportSubmit => {
+            let blob = std.text.ascii_lower_str(s.import_text.trim())
+            if blob.is_empty() || unhex(blob) is .None { toast_err(mut s, "That isn't an encrypted vault export"); return }
+            s.blob = blob
+            s.import_text = ""
+            save_local_blob(s, mut c)
+            s.key = ""
+            s.items = []
+            clear_detail(mut s)
+            ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear")
+            s.screen = .Unlock
+            toast(mut s, "Vault imported. Unlock it to continue")
+        },
+        .Reset => s.confirm_reset = true,
+        .ResetConfirm => {
+            ask_remove(mut c, "local", [KEY_BLOB, KEY_VAULT_NAME, KEY_SECRET], "reset.local")
+            ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear")
+            let tab_id = s.tab_id
+            let tab_url = s.tab_url.clone()
+            let rand = s.rand.clone()
+            s = State { tab_id, tab_url, rand, screen: .Create, boot_wait: 0u32 }
+            toast(mut s, "Local vault erased")
+        },
+        .RecId(v) => s.rec_id = v,
+        .RecWords(v) => s.rec_words = v,
+        .RecVerify => match core_recover_verify(s.rec_words, s.rec_id) {
+            .Ok(n) => toast(mut s, "Recovery symbols are valid (${n} corrected)"),
+            .Err(e) => toast_err(mut s, e),
+        },
+        .SelfTest => {
+            if core_selftest() { toast_err(mut s, "Crypto self-test passed") } else { toast(mut s, "Crypto self-test failed") }
+        },
+
+        .PairCode(v) => s.pair.code = v,
+        .PairName(v) => s.pair.name = v,
+        .PairStart => pair_start(mut s, mut c),
+        .PairCancel => pair_cancel(mut s),
+    }
+}
+
+priv fn run_step(mut s: State, st: Step, mut c: web.Cmds<Msg>) {
+    match st {
+        .Create => {
+            if !s.rand.ready() { toast_err(mut s, "Waiting for browser entropy, try again"); return }
+            match core_create(s.create_password, s.rand.hex(CORE_INIT_RAND), false) {
+                .Ok(cr) => {
+                    s.create_password = ""
+                    s.blob = cr.state_blob.clone()
+                    s.vault_name = if s.create_name.trim().is_empty() { "Personal" } else { s.create_name.trim() }
+                    s.saved_secret = cr.secret_key.clone()
+                    let j = Jo.new()
+                    j.s(KEY_BLOB, s.blob)
+                    j.s(KEY_VAULT_NAME, s.vault_name)
+                    j.s(KEY_SECRET, cr.secret_key)
+                    ask_set(mut c, "local", j.done(), "save.local")
+                    s.kit = Kit { secret_key: cr.secret_key.clone(), recovery_id: cr.recovery_key_id.clone(), recovery_words: cr.recovery_words.clone() }
+                    enter_main(mut s, Listing { vault_id: cr.vault_id.clone(), device_id: cr.device_id.clone(), items: [], unlock_key_hex: "" }, cr.unlock_key_hex, mut c)
+                    s.screen = .Kit
+                },
+                .Err(e) => toast_err(mut s, e),
+            }
+        },
+        .Unlock => {
+            let secret = s.unlock_secret.trim()
+            match core_unlock(s.unlock_password, secret, s.blob) {
+                .Ok(l) => {
+                    let key = l.unlock_key_hex.clone()
+                    if secret != s.saved_secret {
+                        s.saved_secret = secret.clone()
+                        let j = Jo.new()
+                        j.s(KEY_SECRET, secret)
+                        ask_set(mut c, "local", j.done(), "save.local")
+                    }
+                    enter_main(mut s, move l, key, mut c)
+                },
+                .Err(e) => {
+                    s.unlock_password = ""
+                    toast_err(mut s, if e == "authentication failed" { "Wrong password or secret key" } else { e })
+                },
+            }
+        },
+    }
+}

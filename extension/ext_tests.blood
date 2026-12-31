@@ -1,0 +1,162 @@
+/// Unit tests for the popup's pure logic: origin matching, form heuristics, JSON helpers, the
+/// entropy pool, and the core adapter round trip.
+namespace deadbolt_ext
+
+test "parse_origin normalizes scheme, case, ports, and bare hosts" {
+    let o = parse_origin("HTTPS://Example.COM:443/login?x=1") ?? Origin { https: false, host: "", text: "" }
+    assert o.https && o.host == "example.com" && o.text == "https://example.com"
+    let p = parse_origin("http://localhost:8080/a") ?? Origin { https: true, host: "", text: "" }
+    assert !p.https && p.host == "localhost" && p.text == "http://localhost:8080"
+    let b = parse_origin("github.com/settings") ?? Origin { https: false, host: "", text: "" }
+    assert b.https && b.host == "github.com"
+    assert parse_origin("javascript:alert(1)") is .None
+    assert parse_origin("https://user@evil.com") is .None
+    assert parse_origin("") is .None
+    let v6 = parse_origin("http://[::1]:3000/") ?? Origin { https: true, host: "", text: "" }
+    assert v6.host == "[::1]" && v6.text == "http://[::1]:3000"
+}
+
+test "match_score: same host, same site, downgrade, and suffixes" {
+    assert match_score("https://github.com", "https://github.com/login") == 100u32
+    assert match_score("https://github.com", "https://gist.github.com/") == 80u32
+    assert match_score("https://a.co.uk", "https://b.co.uk") == 0u32
+    assert match_score("https://x.shop.co.uk", "https://y.shop.co.uk") == 80u32
+    assert match_score("https://alice.github.io", "https://bob.github.io") == 0u32
+    assert match_score("https://bank.com", "http://bank.com") == 0u32
+    assert match_score("http://localhost:3000", "http://localhost:3000/x") == 100u32
+    assert match_score("https://10.0.0.1", "https://10.0.0.2") == 0u32
+    assert match_score("https://github.com", "chrome://extensions") == 0u32
+    assert match_score("", "https://github.com") == 0u32
+}
+
+test "action_same_origin accepts same-page and same-origin posts only" {
+    assert action_same_origin("", "https://a.com")
+    assert action_same_origin("https://a.com/session", "https://a.com")
+    assert !action_same_origin("https://evil.com/steal", "https://a.com")
+    assert !action_same_origin("invalid:", "https://a.com")
+}
+
+priv fn df(i: u64, kind: str, name: str, value: str) -> DomField {
+    DomField { i, kind: kind.clone(), name: name.clone(), visible: true, form: 0i64, value: value.clone() }
+}
+
+test "plan_fill picks the password and the username before it, skipping search boxes" {
+    let fields = [
+        df(0u64, "search", "q", ""),
+        df(1u64, "text", "q", ""),
+        df(2u64, "email", "email", ""),
+        df(3u64, "password", "password", ""),
+        df(4u64, "text", "search", ""),
+    ]
+    let plan = plan_fill(fields, "https://a.com") ?? FillPlan { username: .None, password: 99u64 }
+    assert plan.password == 3u64
+    assert plan.username == .Some(2u64)
+}
+
+test "plan_fill refuses hidden passwords and cross-origin forms" {
+    let hidden = df(1u64, "password", "pw", "")
+    hidden.visible = false
+    assert plan_fill([df(0u64, "text", "user", ""), hidden], "https://a.com") is .None
+    let off = df(1u64, "password", "pw", "")
+    off.action = "https://evil.com/collect"
+    assert plan_fill([off], "https://a.com") is .None
+}
+
+test "read_capture takes the username and the new password" {
+    let c = read_capture([df(0u64, "text", "login", " alice "), df(1u64, "password", "pw", "s3cret")])
+    assert c == .Some(Captured { username: "alice", password: "s3cret" })
+    let change = [
+        df(0u64, "email", "email", "a@b.c"),
+        df(1u64, "password", "current", "old"),
+        df(2u64, "password", "new", "fresh"),
+        df(3u64, "password", "confirm", "fresh"),
+    ]
+    assert read_capture(change) == .Some(Captured { username: "a@b.c", password: "fresh" })
+    assert read_capture([df(0u64, "text", "user", "bob")]) is .None
+}
+
+test "Jo writes escaped JSON and hex round-trips" {
+    let j = Jo.new()
+    j.s("a", "q\"uote")
+    j.u("n", 7u64)
+    j.b("t", true)
+    j.strs("l", ["x", "y"])
+    assert j.done() == "{\"a\":\"q\\\"uote\",\"n\":7,\"t\":true,\"l\":[\"x\",\"y\"]}"
+    assert hex_of([0u8, 171u8, 255u8]) == "00abff"
+    assert unhex("00ABff") == .Some([0u8, 171u8, 255u8])
+    assert unhex("0g") is .None
+}
+
+test "Pool needs host entropy and never repeats" {
+    let p = Pool {}
+    assert !p.ready()
+    p.feed_hex("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+    assert p.ready()
+    let a = p.hex(32u64)
+    let b = p.hex(32u64)
+    assert a.len() == 64u64 && a != b
+}
+
+test "parse_reply splits the envelope from the raw value" {
+    let r = parse_reply("{\"tag\":\"boot.tab\",\"ok\":true,\"rand\":\"ab\",\"now\":5,\"value\":{\"id\":3,\"url\":\"https://a.com/\"}}")
+    let .Some(rep) = r else { assert false; return }
+    assert rep.tag == "boot.tab" && rep.ok && rep.now == 5i64
+    let t = decode_or<TabInfo>(rep.value)
+    assert t.id == 3i64 && t.url == "https://a.com/"
+}
+
+test "totp_uri_of finds an otpauth line in notes" {
+    assert totp_uri_of("pin 1234\n  otpauth://totp/X?secret=JBSWY3DPEHPK3PXP  \nmore") == "otpauth://totp/X?secret=JBSWY3DPEHPK3PXP"
+    assert totp_uri_of("nothing") == ""
+}
+
+test "core adapter: create, add, edit, list, get, delete" {
+    let p = Pool {}
+    p.feed_hex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    let cr: Created = match core_create("pw-for-tests", p.hex(CORE_INIT_RAND), true) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    assert cr.secret_key.len() == 64u64 && !cr.unlock_key_hex.is_empty()
+    let key = cr.unlock_key_hex.clone()
+    let it = ItemInput { title: "GitHub", username: "alice", password: "pw1", url: "https://github.com", tags: ["dev"] }
+    let added: Mutated = match core_add(key, cr.state_blob, p.hex(16u64), p.hex(24u64), 1000u64, it) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let edited: Mutated = match core_set_password(key, added.state_blob, added.id, p.hex(24u64), 2000u64, "pw2") {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let full: ItemFull = match core_get(key, edited.state_blob, added.id) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    assert full.password == "pw2" && full.username == "alice" && full.tags == ["dev"]
+    let unlocked: Listing = match core_unlock("pw-for-tests", cr.secret_key, edited.state_blob) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    assert unlocked.items.len() == 1u64 && unlocked.items[0u64].title == "GitHub"
+    assert core_unlock("wrong", cr.secret_key, edited.state_blob) is .Err(_)
+    let gone: Mutated = match core_delete(key, edited.state_blob, added.id, p.hex(24u64), 3000u64) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let after: Listing = match core_list(key, gone.state_blob) {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    assert after.items.is_empty()
+}
+
+test "generator and TOTP go through the core" {
+    let p = Pool {}
+    p.feed_hex("ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100")
+    let pw = core_gen_password(p.hex(32u64), GenOpts { len: 24u64 }).ok() ?? ""
+    assert pw.len() == 24u64
+    let phrase = core_gen_passphrase(p.hex(32u64), 4u64).ok() ?? ""
+    assert phrase.split("-").len() == 4u64
+    let t = core_totp("otpauth://totp/X?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30&digits=8&algorithm=SHA1", 59u64).ok() ?? Totp {}
+    assert t.code == "94287082"
+}
