@@ -1,12 +1,12 @@
-/// The browser device: tools/e2e/browser.mjs (headless Chromium running deadbolt.wasm), one JSON
+/// The browser device: tools/e2e/browser.mjs (the Chrome extension in headless Chromium), one JSON
 /// request and one JSON reply per line over its stdin/stdout.
 namespace deadbolt_e2e
 
-pub fn e2_browser_open(root: str, wasm: str, log: str) -> std.sys.IoChild
+pub fn e2_browser_open(root: str, extension: str, log: str) -> std.sys.IoChild
     needs { std.sys.Process, std.sys.Env } fails { E2eError } {
     let c = std.sys.command(std.sys.Env.var_non_empty("BUN") ?? "bun")
     c.args.push(std.path.join(root, "tools/e2e/browser.mjs"))
-    c.args.push(wasm.clone())
+    c.args.push(extension.clone())
     c.cwd = root.clone()
     let options = std.sys.SpawnOptions {
         stdin: .Pipe,

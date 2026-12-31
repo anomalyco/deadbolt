@@ -10,7 +10,7 @@ pub struct Config {
     pub remote: str
     pub remote_bin: str
     pub remote_dir: str
-    pub wasm: str
+    pub extension: str
     pub browser: bool
     pub remote_build: bool
 }
@@ -26,7 +26,7 @@ priv fn e2_usage() -> str {
       --remote-build                   copy this checkout (tracked + untracked files) to HOST and build the
                                        CLI there (toolchain via scripts/install-toolchain.sh)
       --remote-dir DIR                 scratch dir on HOST (default /tmp/deadbolt-e2e)
-      --wasm PATH                      deadbolt.wasm for the browser device (default .build/deadbolt.wasm)
+      --extension DIR                  built Chrome extension for the browser device (default extension/dist)
       --no-browser                     skip the browser device
     """
 }
@@ -59,7 +59,7 @@ priv fn e2_parse(args: Vec<str>) -> Config needs { std.sys.Fs } fails { E2eError
         remote: "",
         remote_bin: "",
         remote_dir: "/tmp/deadbolt-e2e",
-        wasm: std.path.join(root, ".build/deadbolt.wasm"),
+        extension: std.path.join(root, "extension/dist"),
         browser: true,
         remote_build: false,
     }
@@ -78,7 +78,7 @@ priv fn e2_parse(args: Vec<str>) -> Config needs { std.sys.Fs } fails { E2eError
         else if a == "--remote" { config.remote = v }
         else if a == "--remote-bin" { config.remote_bin = v }
         else if a == "--remote-dir" { config.remote_dir = v }
-        else if a == "--wasm" { config.wasm = std.sys.Fs.resolve(v) ?? v }
+        else if a == "--extension" { config.extension = std.sys.Fs.resolve(v) ?? v }
         else { fail e2_fail("unknown option '$a'\n${e2_usage()}") }
         i += 2u64
     }
@@ -127,14 +127,14 @@ priv fn e2_main(args: Vec<str>)
     if !(std.sys.Fs.exists(config.bin) ?? false) {
         fail e2_fail("no CLI at ${config.bin}; build it: blood --no-color build deadbolt_cli.main -o .build/deadbolt")
     }
-    if config.browser && !(std.sys.Fs.exists(config.wasm) ?? false) {
-        fail e2_fail("no ${config.wasm}; build it: blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o .build/deadbolt.wasm (or pass --no-browser)")
+    if config.browser && !(std.sys.Fs.exists(std.path.join(config.extension, "popup.wasm")) ?? false) {
+        fail e2_fail("no extension build in ${config.extension}; build it (see tools/e2e/README.md) or pass --no-browser")
     }
     let _ = e2_sh_ok("", "rm -rf ${e2_q(config.work)} && mkdir -p ${e2_q(config.work)}")?
     if config.remote_build && !config.remote.is_empty() { e2_remote_build(config)? }
     let where_b = if config.remote.is_empty() { "this machine" } else { config.remote.clone() }
     e2_say("relay ${config.relay}; device A here, device B on $where_b, work dir ${config.work}")
-    let br = if config.browser { e2_browser_open(config.root, config.wasm, std.path.join(config.work, "browser.log"))? } else { e2_browser_none()? }
+    let br = if config.browser { e2_browser_open(config.root, config.extension, std.path.join(config.work, "browser.log"))? } else { e2_browser_none()? }
     let res = try { e2_scenario(config, mut br)? }
     e2_browser_close(move br)
     e2_cleanup(Dev { name: "local", host: "", bin: "", dir: config.work.clone(), relay: "", password: "", secret: "" })

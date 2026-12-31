@@ -2,14 +2,14 @@
 
 `tools/e2e` (`deadbolt_e2e`) drives real devices through one vault over a live blood-p2p relay
 and checks what every device sees after each step. It is Blood (`std`-only); the only non-Blood
-piece is `browser.mjs`, which runs `deadbolt.wasm` in headless Chromium over raw CDP.
+piece is `browser.mjs`, which drives the Chrome extension's popup in headless Chromium over raw CDP.
 
 Devices:
 
 - **A**: the CLI on this machine. Creates the vault and is the online peer (`listen`).
 - **B**: a second CLI, on another machine with `--remote HOST` (over ssh), else on this machine.
-- **browser**: `apps/deadbolt-wasm` (the core the Chrome extension compiles in) in headless
-  Chromium, through `apps/deadbolt-wasm/host.js`.
+- **browser**: the Chrome extension (`extension/dist`) in headless Chromium, used through its
+  popup the way a person would (pair, Sync now, add, edit, detail with conflicts).
 - **N**: a blind node (`deadbolt node`) on this machine.
 - **R**: a fresh device (on the remote host with `--remote`) restored from the 24 recovery words.
 
@@ -31,7 +31,8 @@ Steps, each printed as `ok - ...`:
 ```sh
 export PATH="$(bash scripts/install-toolchain.sh):$PATH"
 blood --no-color build deadbolt_cli.main -o .build/deadbolt
-blood --no-color build deadbolt_wasm.main --target wasm32-unknown-unknown --emit cdylib --release -o .build/deadbolt.wasm
+blood --no-color build deadbolt_ext.bw_call --target wasm32-unknown-unknown --emit cdylib --release -o extension/dist/popup.wasm
+blood --no-color run deadbolt_ext_build.main -- extension/dist
 blood --no-color run deadbolt_e2e.main -- [--remote HOST --remote-build] [--relay dev|prod|wss://HOST/ws]
 ```
 
