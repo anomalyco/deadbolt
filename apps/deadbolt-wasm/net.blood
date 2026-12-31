@@ -43,6 +43,7 @@ pub struct DbwNet {
     pub paired: str,
     pub path: str,
     pub lookup_ms: u64,
+    pub pair_done: bool,
 }
 
 pub fn dbw_net_new() -> DbwNet {
@@ -51,11 +52,12 @@ pub fn dbw_net_new() -> DbwNet {
         task: DbwTask.Idle, phase: "idle", last_error: "", last_sync_ms: 0u64, deadline_ms: 0u64,
         links: Vec.new(), joiner: Vec.new(), client: Vec.new(), peers: Vec.new(), peer_ok: 0u64, peer_fail: 0u64,
         sent: 0u64, recv: 0u64, merged: 0u64, pair_code: "", pair_pw: Vec.new(), lookups: Vec.new(),
-        join_kem: [0u8; 32], join_noise: [0u8; 32], paired: "", path: "", lookup_ms: 0u64,
+        join_kem: [0u8; 32], join_noise: [0u8; 32], paired: "", path: "", lookup_ms: 0u64, pair_done: false,
     }
 }
 
 priv fn dbw_net_drop_session(mut n: DbwNet) {
+    n.pair_done = false
     for i in 0u64..n.links.len() { db_p2p.dp_link_wipe(mut n.links[i]) }
     n.links = Vec.new()
     for i in 0u64..n.joiner.len() { db_p2p.dp_pj_wipe(mut n.joiner[i]) }
@@ -254,6 +256,12 @@ priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, st
     if dev.net.task == DbwTask.Idle { return }
     if dev.net.ws == DbwWs.Down && dev.now_ms >= dev.net.ws_retry_ms { dbw_net_open_ws(mut dev.net) }
     if dev.net.task == DbwTask.PairLookup && dev.net.ws == DbwWs.Authed && dev.now_ms >= dev.net.lookup_ms { dbw_pair_lookup(mut dev) }
+    if dev.net.pair_done && (dev.now_ms >= dev.net.deadline_ms || dev.net.links.len() == 0u64 || db_p2p.dp_link_drained(dev.net.links[0])) {
+        dev.net.pair_done = false
+        dbw_net_finish(mut dev.net, "paired", "")
+        dev.net.last_error = ""
+        return
+    }
     if dev.net.deadline_ms > 0u64 && dev.now_ms >= dev.net.deadline_ms {
         if dev.net.task == DbwTask.Sync {
             dev.net.peer_fail += 1u64
@@ -281,6 +289,10 @@ priv fn dbw_net_drive(mut dev: DbwDevice) needs { std.sys.Fs, std.sys.Random, st
             if dev.net.task == DbwTask.Sync {
                 dev.net.peer_fail += 1u64
                 dbw_sync_next_peer(mut dev)?
+            } else if dev.net.pair_done {
+                dev.net.pair_done = false
+                dbw_net_finish(mut dev.net, "paired", "")
+                dev.net.last_error = ""
             } else {
                 dbw_net_finish(mut dev.net, "failed", "the other device closed the connection")
             }
@@ -369,14 +381,15 @@ priv fn dbw_pair_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, s
             defer dbw_wipe_vec(mut bytes)
             let pw: str = match try { std.text.from_utf8_slice(dev.net.pair_pw.view_of())? } { .Ok(s) => s, .Err(_) => "" }
             let res = try {
-                dbw_vault_join(dev.vault_dir, bytes.view_of(), dev.net.identity, dev.net.join_kem, dev.net.join_noise, pw)?
+                dbw_vault_join(dev.vault_dir, bytes.view_of(), dev.net.links[0].peer, dev.net.identity, dev.net.join_kem, dev.net.join_noise, pw)?
             } catch { e => { dbw_net_finish(mut dev.net, "failed", "could not store the vault: ${dbw_err_msg(e)}"); return } }
             let _ = db_p2p.dp_link_send(mut dev.net.links[0], db_p2p.dp_pair_commit_frame().view_of(), dbw_now_ns(dev))
             dbw_device_lock(mut dev)
             dev.sess.push(res.sess)
             dev.net.paired = "{\"secret_key\":${dbw_jstr(res.secret_key_hex)}}"
-            dbw_net_finish(mut dev.net, "paired", "")
-            dev.net.last_error = ""
+            dev.net.pair_done = true
+            dev.net.deadline_ms = dev.now_ms + 3_000u64
+            dev.net.phase = "finishing"
         },
     }
 }
@@ -394,7 +407,7 @@ pub fn dbw_sync_now(mut dev: DbwDevice, req: std.json.Value) -> str needs { std.
     let me = u.bootstrap.device_id
     for i in 0u64..u.manifest.members.len() {
         let m = u.manifest.members[i]
-        if m.active && !(m.device_id == me) { dev.net.peers.push(m.ed_pk) }
+        if m.active && !(m.device_id == me) && m.role != db_vault.MemberRole.RecoveryRoot { dev.net.peers.push(m.ed_pk) }
     }
     dev.net.peer_ok = 0u64
     dev.net.peer_fail = 0u64

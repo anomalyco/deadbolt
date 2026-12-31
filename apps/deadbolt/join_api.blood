@@ -1,0 +1,17 @@
+/// Headless joiner side of four-word pairing for hosts that drive `db_p2p` themselves (the
+/// browser device in `apps/deadbolt-wasm`): verify and store the onboarding bundle (prefix `ja_`).
+namespace deadbolt
+
+/// Checks that `host_pub` administers the bundle's vault, stores it as this device's vault in
+/// `vault_dir` under `password`, and returns the vault's `secret_key` (hex) for the user to keep.
+pub fn ja_join_bundle(
+    vault_dir: str, bundle: [u8], host_pub: [u8; 32], ed_seed: [u8; 32], kem_sk: [u8; 32], noise_sk: [u8; 32], password: [u8],
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, crypto.Crypto } fails { CliError } {
+    if password.len() == 0u64 { fail .Usage }
+    if !pp_bundle_host_ok(bundle, host_pub) { fail .Auth }
+    let b = po_decode_bundle(bundle)?
+    defer po_wipe_bundle(mut b)
+    let sk_hex: str = hx_encode(b.secret_key)
+    let _ = po_join_apply_bundle(vault_dir, bundle, ed_seed, kem_sk, noise_sk, password)?
+    sk_hex
+}

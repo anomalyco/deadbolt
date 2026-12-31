@@ -66,7 +66,7 @@ priv fn dbw_dop_status(dev: DbwDevice) -> str needs { std.sys.Fs } {
     let out: str = "\"vault\":${dbw_jbool(dbw_vault_exists(dev))},\"unlocked\":${dbw_jbool(dev.sess.len() > 0u64)}"
     if dev.sess.len() > 0u64 {
         let u = dev.sess[0].unlocked
-        out.push(",\"vault_id\":${dbw_jstr(dbw_hex_encode(u.bootstrap.vault_id.bytes[0..16]))}")
+        out.push(",\"vault_id\":${dbw_jstr(dbw_hex_encode(u.bootstrap.vault_id.bytes[0..32]))}")
         out.push(",\"device_id\":${dbw_jstr(dbw_hex_encode(u.bootstrap.device_id.bytes[0..32]))}")
     }
     dbw_ok_json(out)
