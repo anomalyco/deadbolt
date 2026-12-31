@@ -143,7 +143,8 @@ pub fn dp_ph_on_frame(mut h: PairHost, remote_id: [u8; 32], frame: [u8], rnd: [u
         let res = try { p2p_pair.mp_host_accept_hello(mut h.sess, remote_id, frame, y, nb, now_ns)? }
         return match move res {
             .Ok(reply) => { h.peer = remote_id; h.stage = .Confirm; dp_ph_step([reply], .None) }
-            .Err(e) => if e == p2p_pair.PairErr.UnknownLookup { dp_ph_step([], .None) } else { dp_ph_fail(mut h, "pairing failed: $e") },
+            // A frame that never named this code (wrong lookup, unparsable) leaves it pending.
+            .Err(e) => if e == p2p_pair.PairErr.UnknownLookup || e == p2p_pair.PairErr.InvalidFrame || e == p2p_pair.PairErr.TooLarge { dp_ph_step([], .None) } else { dp_ph_fail(mut h, "pairing failed: $e") },
         }
     }
     if !db_crypto.ct_eq(remote_id, h.peer) { return dp_ph_step([], .None) }

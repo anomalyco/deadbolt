@@ -82,3 +82,21 @@ test "wrong code burns the host session" {
         assert st2.need is .Failed { .. }
     }
 }
+test "a garbage first frame from a stranger does not burn the code" {
+    provide { crypto.Unaudited } {
+        let code = dp_pair_new_code([3u8, 1u8, 4u8, 1u8, 5u8, 9u8])
+        let host_pub = p2p_core.mc_ed25519_public([1u8; 32])
+        let join_pub = p2p_core.mc_ed25519_public([2u8; 32])
+        let stranger = p2p_core.mc_ed25519_public([3u8; 32])
+        let lk = dp_pair_lookup_key(code, 50u64)?
+        let host = dp_ph_new(code, lk.pub_key, host_pub, 0u64)?
+        let junk = dp_ph_on_frame(mut host, stranger, [1u8, 2u8, 3u8], dpt_rnd96(4u8), "", 1u64)
+        assert junk.need is .None
+        assert junk.send.len() == 0u64
+        assert !dp_ph_claimed(host)
+        let (_, hello) = dp_pj_start(code, lk.pub_key, join_pub, host_pub, JoinKeys { kem_pk: [0u8; 32], noise_pk: [0u8; 32] }, "", "", dpt_rnd96(1u8))?
+        let st = dp_ph_on_frame(mut host, join_pub, hello.view_of(), dpt_rnd96(2u8), "", 2u64)
+        assert st.send.len() == 1u64
+        assert dp_ph_claimed(host)
+    }
+}
