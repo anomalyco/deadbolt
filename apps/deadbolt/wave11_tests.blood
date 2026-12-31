@@ -440,7 +440,13 @@ test "w13_recover_headless_and_resolve_conflicts" {
             let r_b: [u8; 32] = [0x22u8; 32]
             assert nn_route_allowed(false, [], r_a)
             assert !nn_route_allowed(true, [], r_a)
-            assert !nn_route_allowed(true, [r_a], r_a)
+            // --closed --allow-route A: only A may register (README: limits it to your vaults).
+            assert nn_route_allowed(true, [r_a], r_a)
+            assert !nn_route_allowed(true, [r_a], r_b)
+            // An allowlist also gates routes registered before it was set.
+            assert nn_route_servable([r_a], r_a)
+            assert !nn_route_servable([r_a], r_b)
+            assert nn_route_servable([], r_b)
             assert nn_route_allowed(false, [r_a], r_a)
             assert !nn_route_allowed(false, [r_a], r_b)
             // Blind-node store rejects a tampered same-size object file on load.

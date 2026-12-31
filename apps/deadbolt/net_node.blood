@@ -41,8 +41,15 @@ pub struct nn_Server {
     pub limits: nn_Limits,
 }
 
+/// Whether a new route may register: with `--allow-route` only the listed routes, otherwise any
+/// route unless the node is `--closed`.
 pub fn nn_route_allowed(closed: bool, allow_routes: [[u8; 32]], rid: [u8; 32]) -> bool {
-    if closed { return false }
+    if allow_routes.len() == 0u64 { return !closed }
+    nn_route_servable(allow_routes, rid)
+}
+
+/// Whether an already registered route is served: an allowlist applies to routes stored before it.
+pub fn nn_route_servable(allow_routes: [[u8; 32]], rid: [u8; 32]) -> bool {
     if allow_routes.len() == 0u64 { return true }
     for i: u64 in 0..allow_routes.len() {
         if db_crypto.ct_eq(allow_routes[i], rid) { return true }
@@ -299,6 +306,7 @@ pub fn nn_handle_frame(
             let Option.Some { value: ridx } = nns_find_route(srv.metas.view_of(), route_id) else {
                 return nn_err_frame(0u64, NC_ERR_NOT_FOUND)
             }
+            if !nn_route_servable(srv.limits.allow_routes.view_of(), route_id) { return nn_err_frame(0u64, NC_ERR_AUTH) }
             let same = if sess.route_id is Option.Some { value: cur } { db_crypto.ct_eq(cur, route_id) } else { false }
             if !same {
                 // Switching routes on one link restarts the write sequence under the same nonce
