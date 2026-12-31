@@ -139,7 +139,10 @@ test "tt_hygiene_line_rules" {
     ] {
         assert hy_line_matches(.NoHostService, line)
     }
-    for line in ["std.system", "std.crypto.sha256", "std.bytes.Bytes", "MyTrustStore", "needs_work {", "let needs = 1"] {
+    for line in ["fn f() needs { crypto.Crypto, S }", "provide { crypto.Unaudited, L } {"] {
+        assert hy_line_matches(.NoHostService, line)
+    }
+    for line in ["fn f() needs { crypto.Crypto } {", "    provide { crypto.Unaudited } {", "std.system", "std.crypto.sha256", "std.bytes.Bytes", "MyTrustStore", "needs_work {", "let needs = 1"] {
         assert !hy_line_matches(.NoHostService, line)
     }
 
@@ -147,7 +150,7 @@ test "tt_hygiene_line_rules" {
     for line in ["    ffi: Ffi {}", "ffi : .Some { value: Ffi {} }", "Dep { name: \"x\", allow_ffi: true }"] {
         assert hy_line_matches(.NoFfiManifest, line)
     }
-    for line in ["my_ffi: true", "disallow_ffi: false", "ffi_name: \"x\""] {
+    for line in ["Dep { name: \"crypto.awslc\", source: .Blood, allow_ffi: true }", "my_ffi: true", "disallow_ffi: false", "ffi_name: \"x\""] {
         assert !hy_line_matches(.NoFfiManifest, line)
     }
 }

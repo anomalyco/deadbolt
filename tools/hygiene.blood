@@ -100,10 +100,12 @@ priv fn hy_line_matches(rule: HyRule, line: str) -> bool {
         .NoHostService => {
             hy_has_std_member(line, ["sys", "os", "fs_ops", "rt", "ffi"], false)
                 || hy_has_word(line, "TrustStore")
-                || hy_has_word_then(line, "needs", '{')
-                || hy_has_word_then(line, "provide", '{')
+                || (hy_has_word_then(line, "needs", '{') && !std.text.contains(line, "needs { crypto.Crypto }"))
+                || (hy_has_word_then(line, "provide", '{') && !std.text.contains(line, "provide { crypto.Unaudited }"))
         }
-        .NoFfiManifest => hy_has_word_then(line, "ffi", ':') || hy_has_word_then(line, "allow_ffi", ':')
+        // The one allowed native dependency: AWS-LC as the `crypto.Crypto` backend.
+        .NoFfiManifest => (hy_has_word_then(line, "ffi", ':') || hy_has_word_then(line, "allow_ffi", ':'))
+            && !std.text.contains(line, "name: \"crypto.awslc\"")
     }
 }
 
