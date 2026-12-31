@@ -12,14 +12,6 @@ pub fn nm_in_chain(boot: Bootstrap, h: db_vault.BlobHash) -> bool {
     false
 }
 
-priv fn nm_is_active_member(manifest: db_vault.EpochManifest, author: db_vault.DeviceId) -> bool {
-    for i: u64 in 0..manifest.members.len() {
-        let m = manifest.members[i]
-        if m.device_id == author { return m.active }
-    }
-    false
-}
-
 priv fn nm_find_baseline_tip(tips: [db_vault.LogAuthorTip], author: db_vault.DeviceId) -> Option<db_vault.LogAuthorTip> {
     for i: u64 in 0..tips.len() {
         if tips[i].author == author { return Option.Some { value: tips[i].clone() } }
@@ -40,7 +32,9 @@ priv fn nm_verify_delta_entry(
 ) needs { crypto.Crypto } fails { CliError } {
     let ei = vo_find_epoch_id(u.epoch_ids.view_of(), entry.epoch_id)
     if ei == u.epoch_ids.len() { fail .Corrupt }
-    if !nm_is_active_member(u.manifest, entry.author) { fail .Corrupt }
+    // Membership is checked in the delta's own epoch: a device revoked later still authored
+    // valid history (a fresh device recovering from a node must merge it, and later deltas build
+    // on it). A revoked device can't write to the new epoch's route or authenticate to peers.
     try { db_vault.delta_verify_in_epoch(entry, u.epoch_chain[ei], entry.epoch_id)? } catch { _ => fail .Corrupt }
     if entry.kind == db_vault.DeltaKind.ItemPut {
         let pl = rp_decode_payload(entry.payload.view_of())?

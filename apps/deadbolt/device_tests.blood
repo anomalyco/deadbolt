@@ -382,6 +382,18 @@ test "dv_list_revoke_handoff_apply" {
                 }
             }
             assert a_inactive
+            // A's deltas from before its revocation still open and verify (in their own epoch), so a
+            // device that first sees them later (sync, blind node, recovery) merges A's history.
+            let head_b2 = vo_load_head_in_epoch(sh, u_b2.bootstrap, u_b2.manifest)?
+            let from_a: u64 = 0u64
+            for rec in vo_read_wal_records(sh, head_b2)? {
+                if rec.len() != 32u64 { continue }
+                let obj = try { db_store.store_get_object(sh, db_vault.BlobHash { bytes: hx_copy_32(rec.view_of(), 0u64) })? } catch { _ => fail CliError.Corrupt }
+                if nm_try_open_delta(u_b2, obj.view_of()) is .Some(e) {
+                    if db_crypto.ct_eq(e.author.bytes, target_a) { from_a += 1u64 }
+                }
+            }
+            assert from_a > 0u64
             for i: u64 in 0..u_b2.manifest.wrapped_keys.len() {
                 let w = u_b2.manifest.wrapped_keys[i]
                 if db_crypto.ct_eq(w.device_id.bytes, target_a) { assert false }
