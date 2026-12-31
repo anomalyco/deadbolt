@@ -1,0 +1,149 @@
+/// Unit tests for per-vault settings persistence (prefix `ss_`).
+namespace deadbolt
+
+priv fn ss_t_repeat(n: u64, ch: str) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < n {
+        out.push(ch)
+        i += 1u64
+    }
+    out
+}
+
+test "ss_missing_file_returns_default" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/ss_empty", 448u32)?
+        let got = ss_load("/ss_empty")?
+        let def = ss_default()
+        assert got == def
+        assert got.auto_lock_mins == 480u32
+        assert got.lock_on_sleep
+        assert got.lock_on_screen_lock
+        assert got.clear_clipboard_secs == 30u32
+        assert got.theme == SS_THEME_DARK
+        assert !got.blind_node_enabled
+        assert got.lan_discovery
+        assert got.relay_url == ""
+    }
+}
+
+test "ss_save_load_roundtrip" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/ss_rt", 448u32)?
+        let custom = VaultSettings {
+            auto_lock_mins: 10_080u32,
+            lock_on_sleep: false,
+            lock_on_screen_lock: false,
+            clear_clipboard_secs: 3_600u32,
+            theme: SS_THEME_LIGHT,
+            blind_node_enabled: true,
+            lan_discovery: false,
+            relay_url: "wss://relay.example.com/ws?a=1&b=\"x\"",
+        }
+        ss_save("/ss_rt", custom)?
+        assert std.sys.Fs.exists("/ss_rt/.lock")?
+        assert std.sys.Fs.exists("/ss_rt/settings.dbv")?
+        let loaded = ss_load("/ss_rt")?
+        assert loaded.auto_lock_mins == 10_080u32
+        assert !loaded.lock_on_sleep
+        assert !loaded.lock_on_screen_lock
+        assert loaded.clear_clipboard_secs == 3_600u32
+        assert loaded.theme == SS_THEME_LIGHT
+        assert loaded.blind_node_enabled
+        assert !loaded.lan_discovery
+        assert loaded.relay_url == "wss://relay.example.com/ws?a=1&b=\"x\""
+
+        let zero = VaultSettings {
+            auto_lock_mins: 0u32,
+            lock_on_sleep: true,
+            lock_on_screen_lock: true,
+            clear_clipboard_secs: 0u32,
+            theme: SS_THEME_SYSTEM,
+            blind_node_enabled: false,
+            lan_discovery: true,
+            relay_url: ss_t_repeat(512u64, "r"),
+        }
+        ss_save("/ss_rt", zero)?
+        let loaded_zero = ss_load("/ss_rt")?
+        assert loaded_zero == zero
+    }
+}
+
+test "ss_invalid_bounds_rejected" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/ss_bounds", 448u32)?
+        let bad_lock = ss_default()
+        bad_lock.auto_lock_mins = 10_081u32
+        assert !ss_validate(bad_lock)
+        assert try { ss_save("/ss_bounds", bad_lock)?; false } catch { e => e == CliError.Usage }
+
+        let bad_clip = ss_default()
+        bad_clip.clear_clipboard_secs = 3_601u32
+        assert !ss_validate(bad_clip)
+        assert try { ss_save("/ss_bounds", bad_clip)?; false } catch { e => e == CliError.Usage }
+
+        let bad_theme = ss_default()
+        bad_theme.theme = 3u8
+        assert !ss_validate(bad_theme)
+        assert try { ss_save("/ss_bounds", bad_theme)?; false } catch { e => e == CliError.Usage }
+
+        let bad_url = ss_default()
+        bad_url.relay_url = ss_t_repeat(513u64, "x")
+        assert !ss_validate(bad_url)
+        assert try { ss_save("/ss_bounds", bad_url)?; false } catch { e => e == CliError.Usage }
+
+        let crlf_url = ss_default()
+        crlf_url.relay_url = "wss://a\r\nb"
+        assert !ss_validate(crlf_url)
+        assert try { ss_save("/ss_bounds", crlf_url)?; false } catch { e => e == CliError.Usage }
+
+        assert !std.sys.Fs.exists("/ss_bounds/settings.dbv")?
+    }
+}
+
+test "ss_corrupt_files_rejected" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/ss_bad", 448u32)?
+        let path = "/ss_bad/settings.dbv"
+        let cases: Vec<str> = [
+            "not json",
+            "[]",
+            "{}",
+            "{\"magic\":\"wrong\",\"version\":1,\"auto_lock_mins\":1,\"lock_on_sleep\":true,\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":1,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\"}",
+            "{\"magic\":\"deadbolt.settings.v1\",\"version\":2,\"auto_lock_mins\":1,\"lock_on_sleep\":true,\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":1,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\"}",
+            "{\"magic\":\"deadbolt.settings.v1\",\"version\":1,\"auto_lock_mins\":10081,\"lock_on_sleep\":true,\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":1,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\"}",
+            "{\"magic\":\"deadbolt.settings.v1\",\"version\":1,\"auto_lock_mins\":1,\"lock_on_sleep\":true,\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":9,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\"}",
+            "{\"magic\":\"deadbolt.settings.v1\",\"version\":1,\"auto_lock_mins\":1,\"lock_on_sleep\":\"yes\",\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":1,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\"}",
+            "{\"magic\":\"deadbolt.settings.v1\",\"version\":1,\"auto_lock_mins\":1,\"lock_on_sleep\":true,\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":1,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\",\"extra\":1}",
+            "{\"magic\":\"deadbolt.settings.v1\",\"magic\":\"deadbolt.settings.v1\",\"version\":1,\"auto_lock_mins\":1,\"lock_on_sleep\":true,\"lock_on_screen_lock\":true,\"clear_clipboard_secs\":1,\"theme\":1,\"blind_node_enabled\":false,\"lan_discovery\":true,\"relay_url\":\"\"}",
+        ]
+        let i: u64 = 0u64
+        while i < cases.len() {
+            let raw = std.bytes.of_str(cases[i])
+            bt_write_file_atomic_replace(path, raw.view_of())?
+            assert try { let _ = ss_load("/ss_bad")?; false } catch { e => e == CliError.Corrupt }
+            i += 1u64
+        }
+        // Oversize (> 16 KiB) rejected with Corrupt.
+        let huge = std.bytes.of_str(ss_t_repeat(16_385u64, " "))
+        bt_write_file_atomic_replace(path, huge.view_of())?
+        assert try { let _ = ss_load("/ss_bad")?; false } catch { e => e == CliError.Corrupt }
+    }
+}
+
+test "ss_update_locked_rmw_and_rejects_invalid" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/ss_upd", 448u32)?
+        let s1 = ss_update("/ss_upd", |mut s: VaultSettings| { s.theme = SS_THEME_LIGHT })?
+        assert s1.theme == SS_THEME_LIGHT && s1.auto_lock_mins == 480u32
+        let s2 = ss_update("/ss_upd", |mut s: VaultSettings| { s.auto_lock_mins = 120u32 })?
+        assert s2.theme == SS_THEME_LIGHT && s2.auto_lock_mins == 120u32
+        assert try {
+            let _ = ss_update("/ss_upd", |mut s: VaultSettings| { s.auto_lock_mins = 99_999u32 })?
+            false
+        } catch { e => e == CliError.Usage }
+        let kept = ss_load("/ss_upd")?
+        assert kept.theme == SS_THEME_LIGHT && kept.auto_lock_mins == 120u32
+    }
+}

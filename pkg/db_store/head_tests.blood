@@ -1,0 +1,463 @@
+/// Tests for `LocalHead` canonical bytes, signing, verification, encoding, decoding,
+/// epoch binding, and monotonic sequence checks (prefix `hd_`).
+namespace db_store
+
+priv fn hd_t_fill32(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0
+    while i < 32u64 {
+        out[i] = seed + i.to_u8()
+        i += 1u64
+    }
+    out
+}
+
+priv fn hd_t_vault(id: u8) -> db_vault.VaultId {
+    db_vault.VaultId { bytes: hd_t_fill32(id) }
+}
+
+priv fn hd_t_epoch(id: u8) -> db_vault.EpochId {
+    db_vault.EpochId { bytes: hd_t_fill32(id) }
+}
+
+priv fn hd_t_device(id: u8) -> db_vault.DeviceId {
+    db_vault.DeviceId { bytes: hd_t_fill32(id) }
+}
+
+priv fn hd_t_tip(id: u8) -> db_vault.BlobHash {
+    db_vault.BlobHash { bytes: hd_t_fill32(id) }
+}
+
+priv fn hd_t_seq_tips(n: u64) -> Vec<db_vault.BlobHash> {
+    let out: Vec<db_vault.BlobHash> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: [u8; 32] = [0u8; 32]
+        b[24] = ((i >> 56u64) & 0xffu64).to_u8()
+        b[25] = ((i >> 48u64) & 0xffu64).to_u8()
+        b[26] = ((i >> 40u64) & 0xffu64).to_u8()
+        b[27] = ((i >> 32u64) & 0xffu64).to_u8()
+        b[28] = ((i >> 24u64) & 0xffu64).to_u8()
+        b[29] = ((i >> 16u64) & 0xffu64).to_u8()
+        b[30] = ((i >> 8u64) & 0xffu64).to_u8()
+        b[31] = (i & 0xffu64).to_u8()
+        out.push(db_vault.BlobHash { bytes: b })
+        i += 1u64
+    }
+    out
+}
+
+priv fn hd_t_head(tips: Vec<db_vault.BlobHash>) -> LocalHead {
+    LocalHead {
+        version: STORE_VERSION,
+        vault_id: hd_t_vault(0x01),
+        seq: 7u64,
+        epoch_id: hd_t_epoch(0x02),
+        pack_gen: 3u64,
+        pack_digest: hd_t_fill32(0x04),
+        wal_seg: 4u64,
+        wal_offset: 4096u64,
+        tips: tips.clone(),
+        author_tips: [],
+        baseline_tips: [],
+        signer: hd_t_device(0x03),
+        sig: [0u8; 64],
+    }
+}
+
+priv fn hd_t_sign_err(head: LocalHead, seed: [u8; 32], want: StoreError) -> bool {
+    let h = head.clone()
+    try {
+        head_sign(mut h, seed)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn hd_t_verify_err(head: LocalHead, pk: [u8; 32], want: StoreError) -> bool {
+    try {
+        head_verify(head, pk)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn hd_t_epoch_err(head: LocalHead, manifest: db_vault.EpochManifest, want: StoreError) -> bool {
+    try {
+        head_verify_in_epoch(head, manifest)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn hd_t_decode_err(bytes: [u8], want: StoreError) -> bool {
+    try {
+        let _ = head_decode(bytes)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn hd_t_encode_err(head: LocalHead, want: StoreError) -> bool {
+    try {
+        let _ = head_encode(head)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+priv fn hd_t_mono_err(prev_seq: u64, next_seq: u64) -> bool {
+    try {
+        head_check_monotonic(prev_seq, next_seq)?
+        false
+    } catch {
+        err => err == StoreError.Rollback
+    }
+}
+
+test "hd_canonical_bytes_layout_and_sig_exclusion" {
+    let h = hd_t_head([hd_t_tip(0x10), hd_t_tip(0x20)])
+    let canonical = head_canonical_bytes(h)?
+    assert canonical.len() == 137u64 + 64u64 + 4u64 + 4u64 + 32u64
+    assert db_crypto.ct_eq(canonical.view_of()[0..4], HEAD_MAGIC)
+    assert canonical[4u64] == STORE_VERSION
+    assert db_crypto.ct_eq(canonical.view_of()[5..37], h.vault_id.bytes)
+    assert canonical[37u64] == 7u8
+    assert canonical[38u64] == 0u8 && canonical[44u64] == 0u8
+    assert db_crypto.ct_eq(canonical.view_of()[45..77], h.epoch_id.bytes)
+    assert canonical[77u64] == 3u8
+    assert db_crypto.ct_eq(canonical.view_of()[85..117], h.pack_digest)
+    assert canonical[117u64] == 4u8
+    assert canonical[125u64] == 0u8 && canonical[126u64] == 16u8
+    assert canonical[133u64] == 2u8
+    assert db_crypto.ct_eq(canonical.view_of()[137..169], h.tips[0].bytes)
+    assert db_crypto.ct_eq(canonical.view_of()[169..201], h.tips[1].bytes)
+    assert canonical[201u64] == 0u8 && canonical[205u64] == 0u8
+    assert db_crypto.ct_eq(canonical.view_of()[209..241], h.signer.bytes)
+
+    let h2 = hd_t_head([hd_t_tip(0x10), hd_t_tip(0x20)])
+    h2.sig[0] = 0xaa
+    h2.sig[63] = 0xbb
+    let canonical2 = head_canonical_bytes(h2)?
+    assert canonical.len() == canonical2.len()
+    assert db_crypto.ct_eq(canonical.view_of(), canonical2.view_of())
+}
+
+test "hd_sign_verify_roundtrip_and_rejections" {
+    let seed = hd_t_fill32(0x40)
+    let pk = db_crypto.ed25519_public(seed)
+    let other_seed = hd_t_fill32(0x50)
+    let other_pk = db_crypto.ed25519_public(other_seed)
+
+    let head = hd_t_head([hd_t_tip(0x10), hd_t_tip(0x20)])
+    head_sign(mut head, seed)?
+    head_verify(head, pk)?
+
+    assert hd_t_verify_err(head, other_pk, StoreError.BadSignature)
+
+    let tampered = head.clone()
+    tampered.seq = 8u64
+    assert hd_t_verify_err(tampered, pk, StoreError.BadSignature)
+
+    let tampered_pd = head.clone()
+    tampered_pd.pack_digest[0] = tampered_pd.pack_digest[0] ^ 0x01u8
+    assert hd_t_verify_err(tampered_pd, pk, StoreError.BadSignature)
+
+    let tampered_tip = head.clone()
+    tampered_tip.tips[0] = hd_t_tip(0x11)
+    assert hd_t_verify_err(tampered_tip, pk, StoreError.BadSignature)
+
+    let bad_ver2 = hd_t_head([])
+    head_sign(mut bad_ver2, seed)?
+    bad_ver2.version = 2u8
+    assert hd_t_verify_err(bad_ver2, pk, StoreError.BadVersion)
+
+    let bad_ver0 = hd_t_head([])
+    head_sign(mut bad_ver0, seed)?
+    bad_ver0.version = 0u8
+    assert hd_t_verify_err(bad_ver0, pk, StoreError.BadVersion)
+
+    // head_sign rejects version 0, version 2, unsorted/duplicate tips, and > HEAD_MAX_TIPS.
+    let s_v0 = hd_t_head([])
+    s_v0.version = 0u8
+    assert hd_t_sign_err(s_v0, seed, StoreError.BadVersion)
+    let s_v2 = hd_t_head([])
+    s_v2.version = 2u8
+    assert hd_t_sign_err(s_v2, seed, StoreError.BadVersion)
+    assert hd_t_sign_err(hd_t_head([hd_t_tip(0x20), hd_t_tip(0x10)]), seed, StoreError.InvalidParam)
+    assert hd_t_sign_err(hd_t_head([hd_t_tip(0x10), hd_t_tip(0x10)]), seed, StoreError.InvalidParam)
+    let too_many = hd_t_seq_tips(HEAD_MAX_TIPS + 1u64)
+    assert hd_t_sign_err(hd_t_head(too_many.clone()), seed, StoreError.InvalidParam)
+
+    // Mutate after signing to ensure head_verify rejects unsorted/duplicate/excess tips.
+    let unsorted = head.clone()
+    unsorted.tips = [hd_t_tip(0x20), hd_t_tip(0x10)]
+    assert hd_t_verify_err(unsorted, pk, StoreError.Corrupt)
+
+    let dup = head.clone()
+    dup.tips = [hd_t_tip(0x10), hd_t_tip(0x10)]
+    assert hd_t_verify_err(dup, pk, StoreError.Corrupt)
+
+    let excess = head.clone()
+    excess.tips = too_many
+    assert hd_t_verify_err(excess, pk, StoreError.Corrupt)
+}
+
+test "hd_encode_decode_roundtrip_and_rejections" {
+    let seed = hd_t_fill32(0x60)
+    let pk = db_crypto.ed25519_public(seed)
+    let h = hd_t_head([hd_t_tip(0x10), hd_t_tip(0x20)])
+    head_sign(mut h, seed)?
+
+    let enc = head_encode(h)?
+    assert enc.len() == 241u64 + 64u64
+    let dec = head_decode(enc.view_of())?
+    assert dec.version == h.version
+    assert dec.vault_id == h.vault_id
+    assert dec.seq == h.seq
+    assert dec.epoch_id == h.epoch_id
+    assert dec.pack_gen == h.pack_gen
+    assert db_crypto.ct_eq(dec.pack_digest, h.pack_digest)
+    assert dec.wal_seg == h.wal_seg
+    assert dec.wal_offset == h.wal_offset
+    assert dec.tips.len() == h.tips.len()
+    assert dec.tips[0] == h.tips[0]
+    assert dec.tips[1] == h.tips[1]
+    assert dec.signer == h.signer
+    assert db_crypto.ct_eq(dec.sig, h.sig)
+    head_verify(dec, pk)?
+
+    // Tampering pack_digest on the wire breaks verification after decode.
+    let bad_pd = enc.clone()
+    bad_pd[85] = bad_pd[85] ^ 0x80u8
+    let dec_pd = head_decode(bad_pd.view_of())?
+    assert hd_t_verify_err(dec_pd, pk, StoreError.BadSignature)
+
+    // wrong magic
+    let bad_magic = enc.clone()
+    bad_magic[0] = 0x00
+    assert hd_t_decode_err(bad_magic.view_of(), StoreError.Corrupt)
+
+    // bad version (0 and 2)
+    let bad_ver0 = enc.clone()
+    bad_ver0[4] = 0u8
+    assert hd_t_decode_err(bad_ver0.view_of(), StoreError.BadVersion)
+    let bad_ver = enc.clone()
+    bad_ver[4] = 2u8
+    assert hd_t_decode_err(bad_ver.view_of(), StoreError.BadVersion)
+
+    // tips count > HEAD_MAX_TIPS
+    let bad_cnt = enc.clone()
+    let over: u64 = HEAD_MAX_TIPS + 1u64
+    bad_cnt[133] = (over & 0xffu64).to_u8()
+    bad_cnt[134] = ((over >> 8u64) & 0xffu64).to_u8()
+    bad_cnt[135] = ((over >> 16u64) & 0xffu64).to_u8()
+    bad_cnt[136] = ((over >> 24u64) & 0xffu64).to_u8()
+    assert hd_t_decode_err(bad_cnt.view_of(), StoreError.Corrupt)
+
+    // trailing bytes
+    let trailing = enc.clone()
+    trailing.push(0xffu8)
+    assert hd_t_decode_err(trailing.view_of(), StoreError.Corrupt)
+
+    // truncations
+    assert hd_t_decode_err(b"", StoreError.Truncated)
+    assert hd_t_decode_err(enc.view_of()[0..3], StoreError.Truncated)
+    assert hd_t_decode_err(enc.view_of()[0..10], StoreError.Truncated)
+    assert hd_t_decode_err(enc.view_of()[0..enc.len() - 1u64], StoreError.Truncated)
+
+    // encoded unsorted and duplicate tips (mutate sorted encoded tips in place)
+    let enc_unsorted = enc.clone()
+    let ti: u64 = 0
+    while ti < 32u64 {
+        let a = enc_unsorted[137u64 + ti]
+        enc_unsorted[137u64 + ti] = enc_unsorted[169u64 + ti]
+        enc_unsorted[169u64 + ti] = a
+        ti += 1u64
+    }
+    assert hd_t_decode_err(enc_unsorted.view_of(), StoreError.Corrupt)
+
+    let enc_dup = enc.clone()
+    let di: u64 = 0
+    while di < 32u64 {
+        enc_dup[169u64 + di] = enc_dup[137u64 + di]
+        di += 1u64
+    }
+    assert hd_t_decode_err(enc_dup.view_of(), StoreError.Corrupt)
+
+    // encode rejects bad version and bad tips
+    let bad_enc_ver0 = hd_t_head([])
+    bad_enc_ver0.version = 0u8
+    assert hd_t_encode_err(bad_enc_ver0, StoreError.BadVersion)
+    let bad_enc_ver = hd_t_head([])
+    bad_enc_ver.version = 2u8
+    assert hd_t_encode_err(bad_enc_ver, StoreError.BadVersion)
+    assert hd_t_encode_err(hd_t_head([hd_t_tip(0x20), hd_t_tip(0x10)]), StoreError.InvalidParam)
+    assert hd_t_encode_err(hd_t_head([hd_t_tip(0x20), hd_t_tip(0x20)]), StoreError.InvalidParam)
+    assert hd_t_encode_err(hd_t_head(hd_t_seq_tips(HEAD_MAX_TIPS + 1u64)), StoreError.InvalidParam)
+}
+
+test "hd_verify_in_epoch_checks_vault_active_member_and_device_id" {
+    let seed_a = hd_t_fill32(0x70)
+    let ed_pk_a = db_crypto.ed25519_public(seed_a)
+    let kem_pk_a = db_crypto.x25519_public(hd_t_fill32(0x71))
+    let noise_pk_a = db_crypto.x25519_public(hd_t_fill32(0x72))
+    let did_a = db_vault.device_id_from_keys(
+        db_vault.KEM_ID_X25519,
+        db_vault.SIG_ID_ED25519,
+        ed_pk_a,
+        kem_pk_a,
+        noise_pk_a,
+    )?
+
+    let seed_rev = hd_t_fill32(0x80)
+    let ed_pk_rev = db_crypto.ed25519_public(seed_rev)
+    let kem_pk_rev = db_crypto.x25519_public(hd_t_fill32(0x81))
+    let noise_pk_rev = db_crypto.x25519_public(hd_t_fill32(0x82))
+    let did_rev = db_vault.device_id_from_keys(
+        db_vault.KEM_ID_X25519,
+        db_vault.SIG_ID_ED25519,
+        ed_pk_rev,
+        kem_pk_rev,
+        noise_pk_rev,
+    )?
+
+    let vid = hd_t_vault(0x01)
+    let manifest = db_vault.EpochManifest {
+        version: db_vault.VAULT_VERSION,
+        vault_id: vid,
+        genesis_nonce: [0u8; 32],
+        seq: 1u64,
+        parents: [],
+        members: [
+            db_vault.DeviceRecord {
+                device_id: did_a,
+                role: db_vault.MemberRole.Member,
+                ed_pk: ed_pk_a,
+                kem_lr_pk: kem_pk_a,
+                noise_pk: noise_pk_a,
+                active: true,
+            },
+            db_vault.DeviceRecord {
+                device_id: did_rev,
+                role: db_vault.MemberRole.Member,
+                ed_pk: ed_pk_rev,
+                kem_lr_pk: kem_pk_rev,
+                noise_pk: noise_pk_rev,
+                active: false,
+            },
+        ],
+        key_cmt: [0u8; 32],
+        wrapped_keys: [],
+        signer: did_a,
+        sig: [0u8; 64],
+    }
+
+    let head = hd_t_head([hd_t_tip(0x10)])
+    head.signer = did_a
+    head_sign(mut head, seed_a)?
+    head_verify_in_epoch(head, manifest)?
+
+    // Wrong vault_id
+    let wrong_vault = head.clone()
+    wrong_vault.vault_id = hd_t_vault(0x99)
+    head_sign(mut wrong_vault, seed_a)?
+    assert hd_t_epoch_err(wrong_vault, manifest, StoreError.Corrupt)
+
+    // Revoked (inactive) member
+    let rev_head = hd_t_head([])
+    rev_head.signer = did_rev
+    head_sign(mut rev_head, seed_rev)?
+    assert hd_t_epoch_err(rev_head, manifest, StoreError.BadSignature)
+
+    // Unknown signer
+    let seed_unk = hd_t_fill32(0x90)
+    let unk_head = hd_t_head([])
+    unk_head.signer = hd_t_device(0xaa)
+    head_sign(mut unk_head, seed_unk)?
+    assert hd_t_epoch_err(unk_head, manifest, StoreError.BadSignature)
+
+    // Tampered manifest member DeviceId binding (ed_pk doesn't match device_id)
+    let bad_manifest = manifest.clone()
+    bad_manifest.members[0].ed_pk = ed_pk_rev
+    let spoof = hd_t_head([])
+    spoof.signer = did_a
+    head_sign(mut spoof, seed_rev)?
+    assert hd_t_epoch_err(spoof, bad_manifest, StoreError.Corrupt)
+}
+
+test "hd_check_monotonic" {
+    head_check_monotonic(0u64, 1u64)?
+    head_check_monotonic(1u64, 2u64)?
+    head_check_monotonic(41u64, 42u64)?
+    let max_u64: u64 = 0xffff_ffff_ffff_ffffu64
+    head_check_monotonic(0u64, max_u64)?
+
+    assert hd_t_mono_err(5u64, 5u64)
+    assert hd_t_mono_err(6u64, 5u64)
+    assert hd_t_mono_err(1u64, 0u64)
+    assert hd_t_mono_err(max_u64, max_u64)
+    assert hd_t_mono_err(max_u64, 0u64)
+}
+
+test "hd_author_and_baseline_tips_roundtrip_and_rejections" {
+    let seed = hd_t_fill32(0x61)
+    let pk = db_crypto.ed25519_public(seed)
+    let at1 = db_vault.LogAuthorTip { author: hd_t_device(0x10), seq: 5u64, hash: hd_t_tip(0x11) }
+    let at2 = db_vault.LogAuthorTip { author: hd_t_device(0x20), seq: 9u64, hash: hd_t_tip(0x22) }
+    let h = hd_t_head([hd_t_tip(0x30)])
+    h.author_tips = [at1.clone(), at2.clone()]
+    h.baseline_tips = [hd_t_tip(0x11), hd_t_tip(0x22)]
+    head_sign(mut h, seed)?
+    let enc = head_encode(h)?
+    let dec = head_decode(enc.view_of())?
+    assert dec.author_tips.len() == 2u64 && dec.author_tips[0] == at1 && dec.author_tips[1] == at2
+    assert dec.baseline_tips.len() == 2u64 && dec.baseline_tips[0] == hd_t_tip(0x11) && dec.baseline_tips[1] == hd_t_tip(0x22)
+    head_verify(dec, pk)?
+
+    let tampered = dec.clone()
+    tampered.author_tips[0].seq = 6u64
+    assert hd_t_verify_err(tampered, pk, StoreError.BadSignature)
+
+    // Unsorted / duplicate author_tips rejected in canonical, sign, encode, verify, decode.
+    let bad_unsorted = hd_t_head([])
+    bad_unsorted.author_tips = [at2, at1.clone()]
+    assert try { let _ = head_canonical_bytes(bad_unsorted)?; false } catch { e => e == StoreError.InvalidParam }
+    assert hd_t_sign_err(bad_unsorted, seed, StoreError.InvalidParam)
+    assert hd_t_encode_err(bad_unsorted, StoreError.InvalidParam)
+    assert hd_t_verify_err(bad_unsorted, pk, StoreError.Corrupt)
+
+    let bad_dup = hd_t_head([])
+    bad_dup.author_tips = [at1.clone(), at1]
+    assert hd_t_sign_err(bad_dup, seed, StoreError.InvalidParam)
+    assert hd_t_verify_err(bad_dup, pk, StoreError.Corrupt)
+
+    // Unsorted baseline_tips rejected.
+    let bad_base = hd_t_head([])
+    bad_base.baseline_tips = [hd_t_tip(0x22), hd_t_tip(0x11)]
+    assert hd_t_sign_err(bad_base, seed, StoreError.InvalidParam)
+    assert hd_t_verify_err(bad_base, pk, StoreError.Corrupt)
+
+    // Wire unsorted author_tips -> Corrupt on decode (offset of author_tips[0] = 137 + 32 + 4 = 173).
+    let enc_swap = enc.clone()
+    for i in 0..72u64 {
+        let tmp = enc_swap[173u64 + i]
+        enc_swap[173u64 + i] = enc_swap[245u64 + i]
+        enc_swap[245u64 + i] = tmp
+    }
+    assert hd_t_decode_err(enc_swap.view_of(), StoreError.Corrupt)
+
+    // Excess author_tips count on wire -> Corrupt (offset 169).
+    let enc_over = enc.clone()
+    let over: u64 = HEAD_MAX_TIPS + 1u64
+    enc_over[169] = (over & 0xffu64).to_u8()
+    enc_over[170] = ((over >> 8u64) & 0xffu64).to_u8()
+    enc_over[171] = 0u8
+    enc_over[172] = 0u8
+    assert hd_t_decode_err(enc_over.view_of(), StoreError.Corrupt)
+}

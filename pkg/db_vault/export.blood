@@ -1,0 +1,305 @@
+/// Vault export helpers: RFC 4180 CSV and encrypted `DBBK` v1 backups (prefix `exp_`).
+/// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+namespace db_vault
+
+/// Magic prefix identifying an encrypted `DBBK` v1 backup blob.
+pub const EXP_BACKUP_MAGIC: str = "DBBK"
+/// Supported `DBBK` binary backup format version.
+pub const EXP_BACKUP_VERSION: u8 = 1u8
+/// Fixed header length in bytes: `magic(4) || ver(1) || salt(16) || nonce(24) || m(4) || t(4) || p(4)`.
+pub const EXP_HEADER_LEN: u64 = 57u64
+/// Maximum number of items accepted when sealing or opening an encrypted backup.
+pub const EXP_MAX_ITEMS: u64 = 100_000u64
+
+priv const EXP_BACKUP_DOMAIN: str = "deadbolt.v1.backup-key"
+priv const EXP_MIN_MEM_KIB: u32 = 8u32
+priv const EXP_MAX_MEM_KIB: u32 = db_crypto.ARGON2_MAX_M_COST_KIB
+priv const EXP_MIN_TIME_COST: u32 = 1u32
+priv const EXP_MAX_TIME_COST: u32 = db_crypto.ARGON2_MAX_T_COST
+priv const EXP_MIN_LANES: u32 = 1u32
+priv const EXP_MAX_LANES: u32 = 8u32
+priv const EXP_U32_MAX: u64 = 0xffff_ffffu64
+
+/// Normalized vault item passed to `exp_csv` and `exp_seal_backup`, and returned by `exp_open_backup`.
+pub struct ExportItem {
+    pub title: str,
+    pub template: str,
+    pub username: str,
+    pub password: str,
+    pub url: str,
+    pub totp: str,
+    pub notes: str,
+    pub tags: Vec<str>,
+    pub extra_fields: Vec<(str, str)>,
+    pub favorite: bool,
+    pub trashed: bool,
+}
+
+/// Errors returned by `exp_seal_backup` and `exp_open_backup`.
+@derive(Copy, Eq, Show)
+pub enum ExportErr {
+    TooLarge,
+    InvalidFormat,
+    AuthFailed,
+    Crypto,
+}
+
+/// Returns `true` iff `blob` starts with the 4-byte `DBBK` backup magic header.
+pub fn exp_is_backup_magic(blob: [u8]) -> bool {
+    blob.len() >= 4u64 && std.bytes.eq(blob[0u64..4u64], b"DBBK")
+}
+
+priv fn exp_csv_cell(mut out: std.bytes.Bytes, s: str) {
+    let n: u64 = s.len()
+    let quote: bool = false
+    for i in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b == 44u8 || b == 34u8 || b == 13u8 || b == 10u8 {
+            quote = true
+            break
+        }
+    }
+    if !quote {
+        out.push_str(s)
+        return ()
+    }
+    out.push_byte(34u8)
+    for i in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b == 34u8 { out.push_byte(34u8) }
+        out.push_byte(b)
+    }
+    out.push_byte(34u8)
+}
+
+/// Serializes `items` as strict RFC 4180 CSV with CRLF line endings and `;`-separated tags.
+/// Header: `title,template,username,password,url,totp,notes,tags,favorite`.
+pub fn exp_csv(items: [ExportItem]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64u64 + items.len() * 96u64)
+    defer out.zeroize()
+    out.push_str("title,template,username,password,url,totp,notes,tags,favorite\r\n")
+    for i in 0u64..items.len() {
+        let it = items[i]
+        exp_csv_cell(mut out, it.title)
+        out.push_byte(44u8)
+        exp_csv_cell(mut out, it.template)
+        out.push_byte(44u8)
+        exp_csv_cell(mut out, it.username)
+        out.push_byte(44u8)
+        exp_csv_cell(mut out, it.password)
+        out.push_byte(44u8)
+        exp_csv_cell(mut out, it.url)
+        out.push_byte(44u8)
+        exp_csv_cell(mut out, it.totp)
+        out.push_byte(44u8)
+        exp_csv_cell(mut out, it.notes)
+        out.push_byte(44u8)
+        let tags: str = ""
+        for ti in 0u64..it.tags.len() {
+            if ti > 0u64 { tags.push(";") }
+            tags.push(it.tags[ti])
+        }
+        exp_csv_cell(mut out, tags)
+        out.push_byte(44u8)
+        out.push_str(if it.favorite { "true" } else { "false" })
+        out.push_str("\r\n")
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+priv fn exp_validate_kdf(kdf: db_crypto.Argon2Params) fails { ExportErr } {
+    if kdf.mem_kib < EXP_MIN_MEM_KIB || kdf.mem_kib > EXP_MAX_MEM_KIB { fail .InvalidFormat }
+    if kdf.time_cost < EXP_MIN_TIME_COST || kdf.time_cost > EXP_MAX_TIME_COST { fail .InvalidFormat }
+    if kdf.lanes < EXP_MIN_LANES || kdf.lanes > EXP_MAX_LANES { fail .InvalidFormat }
+    if kdf.mem_kib.to_u64() < 8u64 * kdf.lanes.to_u64() { fail .InvalidFormat }
+    if kdf.mem_kib.to_u64() * kdf.time_cost.to_u64() > db_crypto.ARGON2_MAX_WORK_KIB { fail .InvalidFormat }
+}
+
+priv fn exp_derive_key(passphrase: str, salt: [u8; 16], kdf: db_crypto.Argon2Params) -> [u8; 32] fails { ExportErr } {
+    let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(passphrase))
+    defer pw.zeroize()
+    let ikm_vec: Vec<u8> = try {
+        db_crypto.argon2id_derive(kdf, pw.view_of(), salt, b"", b"", 32u64)?
+    } catch {
+        _ => fail .Crypto
+    }
+    let ikm = std.bytes.Bytes.from_vec(move ikm_vec)
+    defer ikm.zeroize()
+    try {
+        db_crypto.blake3_derive_key(EXP_BACKUP_DOMAIN, ikm.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+priv fn exp_push_u32(mut out: std.bytes.Bytes, v: u64) fails { ExportErr } {
+    if v > EXP_U32_MAX { fail .TooLarge }
+    out.push_u32_le(v.to_u32())
+}
+
+priv fn exp_push_str(mut out: std.bytes.Bytes, s: str) fails { ExportErr } {
+    exp_push_u32(mut out, s.len())?
+    out.push_str(s)
+}
+
+priv fn exp_encode_items(items: [ExportItem], mut out: std.bytes.Bytes) fails { ExportErr } {
+    exp_push_u32(mut out, items.len())?
+    for i in 0u64..items.len() {
+        let it = items[i]
+        exp_push_str(mut out, it.title)?
+        exp_push_str(mut out, it.template)?
+        exp_push_str(mut out, it.username)?
+        exp_push_str(mut out, it.password)?
+        exp_push_str(mut out, it.url)?
+        exp_push_str(mut out, it.totp)?
+        exp_push_str(mut out, it.notes)?
+        exp_push_u32(mut out, it.tags.len())?
+        for ti in 0u64..it.tags.len() {
+            exp_push_str(mut out, it.tags[ti])?
+        }
+        exp_push_u32(mut out, it.extra_fields.len())?
+        for ei in 0u64..it.extra_fields.len() {
+            exp_push_str(mut out, it.extra_fields[ei].0)?
+            exp_push_str(mut out, it.extra_fields[ei].1)?
+        }
+        out.push_byte(if it.favorite { 1u8 } else { 0u8 })
+        out.push_byte(if it.trashed { 1u8 } else { 0u8 })
+    }
+}
+
+@derive(Copy)
+priv struct exp_Reader {
+    at: u64,
+    end: u64,
+}
+
+priv fn exp_take(mut r: exp_Reader, n: u64) -> u64 fails { ExportErr } {
+    if r.end - r.at < n { fail .InvalidFormat }
+    let start: u64 = r.at
+    r.at = start + n
+    start
+}
+
+priv fn exp_read_u32(mut r: exp_Reader, src: [u8]) -> u64 fails { ExportErr } {
+    std.bytes.load_u32_le(src, exp_take(mut r, 4u64)?).to_u64()
+}
+
+priv fn exp_read_str(mut r: exp_Reader, src: [u8]) -> str fails { ExportErr } {
+    let n: u64 = exp_read_u32(mut r, src)?
+    let at: u64 = exp_take(mut r, n)?
+    try { std.text.from_utf8_slice(src[at..at + n])? } catch { _ => fail .InvalidFormat }
+}
+
+priv fn exp_read_bool(mut r: exp_Reader, src: [u8]) -> bool fails { ExportErr } {
+    let b: u8 = src[exp_take(mut r, 1u64)?]
+    if b == 0u8 { return false }
+    if b == 1u8 { return true }
+    fail .InvalidFormat
+}
+
+priv fn exp_decode_items(src: [u8]) -> Vec<ExportItem> fails { ExportErr } {
+    let r = exp_Reader { at: 0u64, end: src.len() }
+    let count: u64 = exp_read_u32(mut r, src)?
+    if count > EXP_MAX_ITEMS || count > (r.end - r.at) / 38u64 { fail .InvalidFormat }
+    let items: Vec<ExportItem> = Vec.with_capacity<ExportItem>(count)
+    for _i in 0u64..count {
+        let title: str = exp_read_str(mut r, src)?
+        let template: str = exp_read_str(mut r, src)?
+        let username: str = exp_read_str(mut r, src)?
+        let password: str = exp_read_str(mut r, src)?
+        let url: str = exp_read_str(mut r, src)?
+        let totp: str = exp_read_str(mut r, src)?
+        let notes: str = exp_read_str(mut r, src)?
+        let tag_n: u64 = exp_read_u32(mut r, src)?
+        if tag_n > (r.end - r.at) / 4u64 { fail .InvalidFormat }
+        let tags: Vec<str> = Vec.with_capacity<str>(tag_n)
+        for _ti in 0u64..tag_n { tags.push(exp_read_str(mut r, src)?) }
+        let extra_n: u64 = exp_read_u32(mut r, src)?
+        if extra_n > (r.end - r.at) / 8u64 { fail .InvalidFormat }
+        let extra_fields: Vec<(str, str)> = Vec.with_capacity<(str, str)>(extra_n)
+        for _ei in 0u64..extra_n {
+            let k: str = exp_read_str(mut r, src)?
+            let v: str = exp_read_str(mut r, src)?
+            extra_fields.push((k, v))
+        }
+        let favorite: bool = exp_read_bool(mut r, src)?
+        let trashed: bool = exp_read_bool(mut r, src)?
+        items.push(ExportItem {
+            title: title,
+            template: template,
+            username: username,
+            password: password,
+            url: url,
+            totp: totp,
+            notes: notes,
+            tags: move tags,
+            extra_fields: move extra_fields,
+            favorite: favorite,
+            trashed: trashed,
+        })
+    }
+    if r.at != r.end { fail .InvalidFormat }
+    items
+}
+
+/// Seals `items` into an authenticated, encrypted `DBBK` v1 backup blob bound to its 57-byte header.
+pub fn exp_seal_backup(
+    items: [ExportItem],
+    passphrase: str,
+    salt: [u8; 16],
+    nonce: [u8; 24],
+    kdf: db_crypto.Argon2Params,
+) -> Vec<u8> fails { ExportErr } {
+    if passphrase.len() == 0u64 { fail .InvalidFormat }
+    if items.len() > EXP_MAX_ITEMS { fail .TooLarge }
+    exp_validate_kdf(kdf)?
+    let hdr = std.bytes.Bytes.with_capacity(EXP_HEADER_LEN)
+    hdr.push_bytes(b"DBBK")
+    hdr.push_byte(EXP_BACKUP_VERSION)
+    hdr.push_bytes(salt)
+    hdr.push_bytes(nonce)
+    hdr.push_u32_le(kdf.mem_kib)
+    hdr.push_u32_le(kdf.time_cost)
+    hdr.push_u32_le(kdf.lanes)
+    let key: [u8; 32] = exp_derive_key(passphrase, salt, kdf)?
+    defer db_crypto.wipe_bytes(mut key)
+    let plain = std.bytes.Bytes.with_capacity(16u64 + items.len() * 64u64)
+    defer plain.zeroize()
+    exp_encode_items(items, mut plain)?
+    let ct: Vec<u8> = try {
+        db_crypto.cmt_seal(key, nonce, hdr.view_of(), plain.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+    let out = std.bytes.Bytes.with_capacity(EXP_HEADER_LEN + ct.len())
+    out.push_bytes(hdr.view_of())
+    out.push_bytes(ct.view_of())
+    out.into_vec()
+}
+
+/// Validates, decrypts, and strictly decodes a `DBBK` v1 backup blob created by `exp_seal_backup`.
+pub fn exp_open_backup(blob: [u8], passphrase: str) -> Vec<ExportItem> fails { ExportErr } {
+    if blob.len() < EXP_HEADER_LEN + db_crypto.CMT_OVERHEAD_LEN { fail .InvalidFormat }
+    if !exp_is_backup_magic(blob) || blob[4u64] != EXP_BACKUP_VERSION { fail .InvalidFormat }
+    let salt: [u8; 16] = [0u8; 16]
+    for i in 0u64..16u64 { salt[i] = blob[5u64 + i] }
+    let nonce: [u8; 24] = [0u8; 24]
+    for i in 0u64..24u64 { nonce[i] = blob[21u64 + i] }
+    let kdf = db_crypto.Argon2Params {
+        mem_kib: std.bytes.load_u32_le(blob, 45u64),
+        time_cost: std.bytes.load_u32_le(blob, 49u64),
+        lanes: std.bytes.load_u32_le(blob, 53u64),
+    }
+    exp_validate_kdf(kdf)?
+    let key: [u8; 32] = exp_derive_key(passphrase, salt, kdf)?
+    defer db_crypto.wipe_bytes(mut key)
+    let opened: Vec<u8> = try {
+        db_crypto.cmt_open(key, nonce, blob[0u64..EXP_HEADER_LEN], blob[EXP_HEADER_LEN..blob.len()])?
+    } catch {
+        db_crypto.CryptoError.BadTag => fail .AuthFailed,
+        _ => fail .Crypto,
+    }
+    let plain = std.bytes.Bytes.from_vec(move opened)
+    defer plain.zeroize()
+    exp_decode_items(plain.view_of())?
+}

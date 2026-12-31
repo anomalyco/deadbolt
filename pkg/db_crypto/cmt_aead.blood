@@ -1,0 +1,90 @@
+/// CMT-4 key-committing AEAD: HtE+UtC(BLAKE3, XChaCha20-Poly1305)
+/// (Wave 1b hole `cmt_aead`, prefix `cmt_`).
+/// Matches `docs/ARCHITECTURE.md` D1 exactly; see `INTERFACE.md` §2.9.
+namespace db_crypto
+
+/// BLAKE3 derive-key context for CMT-4 subkey and commitment derivation.
+pub const CMT_DOMAIN: str = "deadbolt.v1.aead"
+/// Length in bytes of the commitment tag `P_cmt`.
+pub const CMT_COMMIT_LEN: u64 = 32
+/// Total ciphertext overhead in bytes: `T[16] || P_cmt[32]`.
+pub const CMT_OVERHEAD_LEN: u64 = POLY1305_TAG_LEN + CMT_COMMIT_LEN
+
+/// Internal CMT-4 derived key and commitment pair. Linear so every path consumes it via `cmt_wipe`.
+priv linear struct cmt_Material {
+    k_enc: [u8; 32],
+    p_cmt: [u8; 32],
+}
+
+priv fn cmt_wipe(move m: cmt_Material) {
+    let cmt_Material { k_enc, p_cmt } = move m
+    wipe_bytes(mut k_enc)
+    wipe_bytes(mut p_cmt)
+}
+
+/// Derives `(K_enc, P_cmt)` from `key || nonce || u64le(|aad|) || aad` via BLAKE3 derive-key XOF,
+/// wiping intermediate buffers before returning.
+priv fn cmt_derive(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> cmt_Material {
+    let okm: [u8; 64] = b3_derive_okm64(CMT_DOMAIN, key, nonce, aad)
+    defer wipe_bytes(mut okm)
+    let k_enc: [u8; 32] = [0; 32]
+    defer wipe_bytes(mut k_enc)
+    let p_cmt: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 {
+        k_enc[i] = okm[i]
+        p_cmt[i] = okm[32 + i]
+    }
+    cmt_Material { k_enc: k_enc, p_cmt: p_cmt }
+}
+
+/// Seals `plain` with CMT-4, returning `C || T[16] || P_cmt[32]` (selective-AAD HtE+UtC).
+pub fn cmt_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let mat = cmt_derive(key, nonce, aad)
+    defer cmt_wipe(move mat)
+    let ct_tag = xchacha20_poly1305_seal(mat.k_enc, nonce, b"", plain)?
+    let out = std.bytes.Bytes.with_capacity(ct_tag.len() + CMT_COMMIT_LEN)
+    out.push_bytes(ct_tag.view_of())
+    out.push_bytes(mat.p_cmt)
+    out.into_vec()
+}
+
+/// Seals `plain` with CMT-4 using a borrowed `SecretKey` and consuming a single-use
+/// linear `Nonce24` so the compiler forbids reusing the nonce.
+pub fn cmt_seal_linear(
+    key: SecretKey,
+    move nonce: Nonce24,
+    aad: [u8],
+    plain: [u8],
+) -> Vec<u8> fails { CryptoError } {
+    let raw_nonce: [u8; 24] = nonce.consume()
+    let raw_key: [u8; 32] = [0; 32]
+    defer wipe_bytes(mut raw_key)
+    {
+        let kb: [u8] = SecretKey.expose_bytes(key)
+        for i: u64 in 0..32 {
+            raw_key[i] = kb[i]
+        }
+    }
+    cmt_seal(raw_key, raw_nonce, aad, plain)?
+}
+
+/// Opens a CMT-4 sealed buffer, checking `P_cmt` before the inner XChaCha20-Poly1305 tag.
+/// Returns uniform `.BadTag` on any malformed or unauthentic input.
+pub fn cmt_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    if sealed.len() < CMT_OVERHEAD_LEN {
+        fail .BadTag
+    }
+    let mat = cmt_derive(key, nonce, aad)
+    defer cmt_wipe(move mat)
+    let body_len = sealed.len() - CMT_COMMIT_LEN
+    let expected_p_cmt = sealed[body_len..sealed.len()]
+    if !ct_eq(mat.p_cmt, expected_p_cmt) {
+        fail .BadTag
+    }
+    let body = sealed[0..body_len]
+    try {
+        xchacha20_poly1305_open(mat.k_enc, nonce, b"", body)?
+    } catch {
+        _err => fail .BadTag
+    }
+}

@@ -1,0 +1,436 @@
+/// Bootstrap file framing, safe bounded file I/O, atomic staging,
+/// exclusive vault locking, and strict `EpochManifest` codec (prefix `bt_`).
+namespace deadbolt
+
+pub const VO_BOOTSTRAP_FILE: str = "bootstrap.dbv"
+pub const VO_LOCK_FILE: str = ".lock"
+pub const VO_BOOTSTRAP_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x42u8, 0x54u8]
+pub const VO_BOOTSTRAP_VERSION: u8 = 1u8
+pub const VO_BOOTSTRAP_FIXED_LEN: u64 = 395u64
+pub const VO_BOOTSTRAP_MAX_EPOCHS: u64 = 64u64
+pub const VO_BOOTSTRAP_MAX_HIST: u64 = 64u64
+pub const VO_BOOTSTRAP_HIST_ENTRY_LEN: u64 = 64u64
+pub const VO_BOOTSTRAP_MIN_PLAIN_LEN: u64 = 162u64
+pub const VO_BOOTSTRAP_MAX_BYTES: u64 = 8192u64
+pub const VO_UNLOCK_DOMAIN: str = db_vault.REC_UNLOCK_DOMAIN
+pub const VO_REC_ED_DOMAIN: str = db_vault.REC_ED_DOMAIN
+pub const VO_REC_KEM_DOMAIN: str = db_vault.REC_KEM_DOMAIN
+pub const VO_REC_NOISE_DOMAIN: str = db_vault.REC_NOISE_DOMAIN
+priv const BT_MODE_FILE: u32 = 384u32 // 0o600
+
+pub struct Bootstrap {
+    pub vault_id: db_vault.VaultId,
+    pub device_id: db_vault.DeviceId,
+    pub genesis_epoch_id: db_vault.EpochId,
+    pub genesis_manifest_hash: db_vault.BlobHash,
+    pub current_epoch_id: db_vault.EpochId,
+    pub current_manifest_hash: db_vault.BlobHash,
+    pub epoch_chain_hashes: Vec<db_vault.BlobHash>,
+    pub recovery_key_id: [u8; 16],
+    pub recovery_pk: [u8; 32],
+    pub device_ed_pk: [u8; 32],
+    pub device_kem_pk: [u8; 32],
+    pub device_noise_pk: [u8; 32],
+    pub salt: [u8; 16],
+    pub kdf: db_crypto.Argon2Params,
+    pub nonce24: [u8; 24],
+    pub header_aad: Vec<u8>,
+    pub sealed_secrets: Vec<u8>,
+}
+
+pub fn vo_bootstrap_path(vault_dir: str) -> str { hx_join_path(vault_dir, VO_BOOTSTRAP_FILE) }
+
+pub fn vo_store_handle(vault_dir: str) -> db_store.StoreHandle fails { CliError } {
+    if vault_dir.len() == 0u64 { fail .Usage }
+    for i in 0..vault_dir.len() {
+        if vault_dir.byte(i) == 0u8 { fail .Usage }
+    }
+    db_store.StoreHandle { root: hx_trim_dir(vault_dir) }
+}
+
+pub fn bt_map_io(err: std.sys.IoError) -> CliError {
+    if err.kind is std.sys.IoKind.NotFound { CliError.NotFound }
+    else if err.kind is std.sys.IoKind.Exists { CliError.Exists }
+    else { CliError.Io }
+}
+
+pub fn bt_stat_opt(os_path: std.path.OsPath) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { CliError } {
+    try { Option.Some { value: std.sys.Fs.stat_os(os_path)? } }
+    catch { err => if err.kind is std.sys.IoKind.NotFound { Option.None } else { fail bt_map_io(err) } }
+}
+
+priv fn bt_remove_quiet(path: std.path.OsPath) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove_os(path)? }
+}
+
+priv fn bt_unlock_fd_quiet(fd: std.os.Fd) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.lock(fd, std.os.FlockMode.Unlock)? }
+}
+
+priv fn bt_lock_file(path: str) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    let lock_os = std.path.OsPath.from_str(path)
+    let prev_st = bt_stat_opt(lock_os)?
+    if prev_st is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) { fail .Io }
+    }
+    let fd = try {
+        std.sys.Fs.open_mode_os(lock_os, std.sys.OpenHow.ReadWriteCreateNoFollow, BT_MODE_FILE)?
+    } catch {
+        err => fail bt_map_io(err)
+    }
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
+        if !(st_fd.kind is std.sys.FileKind.File) { fail .Io }
+        if prev_st is Option.Some { value: st } {
+            if st.inode != 0u64 && st_fd.inode != 0u64
+                && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
+                fail .Io
+            }
+        }
+        try { std.sys.Fs.lock(fd, std.os.FlockMode.Exclusive)? } catch { err => fail bt_map_io(err) }
+    }
+    move fd
+}
+
+pub fn vo_lock_vault(sh: db_store.StoreHandle) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    bt_lock_file(hx_join_path(sh.root, VO_LOCK_FILE))?
+}
+
+pub fn vo_unlock_vault_quiet(move fd: std.os.Fd) needs { std.sys.Fs } {
+    bt_unlock_fd_quiet(fd)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+pub fn vo_unlock_vault(move fd: std.os.Fd) needs { std.sys.Fs } fails { CliError } {
+    bt_unlock_fd_quiet(fd)
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+}
+
+pub fn bt_read_file_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let st = try { std.sys.Fs.stat_os(os_path)? } catch { err => fail bt_map_io(err) }
+    if !(st.kind is std.sys.FileKind.File) { fail .Io }
+    if st.len > max_bytes { fail .Corrupt }
+    let fd = try { std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.Read, 0u32)? } catch { err => fail bt_map_io(err) }
+    let buf = std.bytes.Bytes.new()
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let st_fd = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail bt_map_io(err) }
+        if !(st_fd.kind is std.sys.FileKind.File) { fail .Io }
+        if st.inode != 0u64 && st_fd.inode != 0u64
+            && (st.inode != st_fd.inode || st.dev != st_fd.dev) {
+            fail .Io
+        }
+        if st_fd.len > max_bytes { fail .Corrupt }
+        loop {
+            let n = try { std.sys.Fs.read_some(fd, mut buf)? } catch { err => fail bt_map_io(err) }
+            if buf.len() > max_bytes { fail .Corrupt }
+            if n == 0u64 { break }
+        }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    buf.into_vec()
+}
+
+priv fn bt_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { CliError } {
+    let first: Result<std.os.Fd, std.sys.IoError> = try {
+        Result.Ok {
+            value: std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, BT_MODE_FILE)?,
+        }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    match first {
+        Result.Ok { value: fd } => return move fd,
+        Result.Err { error } => {
+            if !(error.kind is std.sys.IoKind.Exists) {
+                fail bt_map_io(error)
+            }
+        }
+    }
+    if bt_stat_opt(tmp_os)? is Option.Some { value: st } {
+        if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
+            bt_remove_quiet(tmp_os)
+        } else {
+            fail .Io
+        }
+    }
+    try {
+        std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, BT_MODE_FILE)?
+    } catch {
+        err => {
+            if err.kind is std.sys.IoKind.Exists {
+                fail .Io
+            }
+            fail bt_map_io(err)
+        }
+    }
+}
+
+priv fn bt_stage_file(tmp_os: std.path.OsPath, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
+    let fd = bt_open_stage(tmp_os)?
+    errdefer bt_remove_quiet(tmp_os)
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        try {
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        } catch { err => fail bt_map_io(err) }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+}
+
+priv fn bt_stage_paths(path: str) -> (str, std.path.OsPath) {
+    let dir = hx_parent_dir(path)
+    let sync_dir: str = if dir.len() == 0u64 { "." } else { dir.clone() }
+    let base = hx_basename(path)
+    let tmp_str: str = if dir.len() == 0u64 { ".$base.tmp" } else { hx_join_path(dir, ".$base.tmp") }
+    (sync_dir, std.path.OsPath.from_str(tmp_str))
+}
+
+pub fn bt_write_file_atomic(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
+    let path_os = std.path.OsPath.from_str(path)
+    if bt_stat_opt(path_os)? is Option.Some { value: st } {
+        if st.kind is std.sys.FileKind.Symlink { fail .Io }
+        fail .Exists
+    }
+    let (sync_dir, tmp_os) = bt_stage_paths(path)
+    bt_stage_file(tmp_os, bytes)?
+    {
+        errdefer bt_remove_quiet(tmp_os)
+        try { std.sys.Fs.link_os(tmp_os, path_os)? } catch { err => fail bt_map_io(err) }
+    }
+    bt_remove_quiet(tmp_os)
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
+}
+
+pub fn bt_write_file_atomic_replace(path: str, bytes: [u8]) needs { std.sys.Fs } fails { CliError } {
+    let path_os = std.path.OsPath.from_str(path)
+    if bt_stat_opt(path_os)? is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) { fail .Io }
+    }
+    let (sync_dir, tmp_os) = bt_stage_paths(path)
+    bt_stage_file(tmp_os, bytes)?
+    {
+        errdefer bt_remove_quiet(tmp_os)
+        try { std.sys.Fs.rename_os(tmp_os, path_os)? } catch { err => fail bt_map_io(err) }
+    }
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(sync_dir))? } catch { err => fail bt_map_io(err) }
+}
+
+priv fn bt_take(mut at: u64, end: u64, n: u64) -> u64 fails { CliError } {
+    if end - at < n { fail .Corrupt }
+    let start: u64 = at
+    at = start + n
+    start
+}
+
+priv fn bt_take_u32(mut at: u64, src: [u8]) -> u64 fails { CliError } {
+    hx_read_u32_le(src, bt_take(mut at, src.len(), 4u64)?)?.to_u64()
+}
+
+pub fn bt_encode_manifest(manifest: db_vault.EpochManifest) -> Vec<u8> fails { CliError } {
+    let body = try { db_vault.epoch_canonical_bytes(manifest)? } catch { _ => fail .Vault }
+    body.push_bytes(manifest.sig)
+    body
+}
+
+pub fn bt_clone_manifest(m: db_vault.EpochManifest) -> db_vault.EpochManifest {
+    let wrapped: Vec<db_vault.WrappedEpochKey> = Vec.with_capacity<db_vault.WrappedEpochKey>(m.wrapped_keys.len())
+    let i: u64 = 0u64
+    while i < m.wrapped_keys.len() {
+        let w = m.wrapped_keys[i]
+        wrapped.push(db_vault.WrappedEpochKey {
+            device_id: w.device_id,
+            prekey_id: w.prekey_id,
+            kem_id: w.kem_id,
+            enc: std.slice.to_vec(w.enc.view_of()),
+            ct: std.slice.to_vec(w.ct.view_of()),
+        })
+        i += 1u64
+    }
+    db_vault.EpochManifest {
+        version: m.version,
+        vault_id: m.vault_id,
+        genesis_nonce: m.genesis_nonce,
+        seq: m.seq,
+        parents: m.parents.clone(),
+        members: m.members.clone(),
+        key_cmt: m.key_cmt,
+        wrapped_keys: wrapped,
+        signer: m.signer,
+        sig: m.sig,
+    }
+}
+
+priv fn bt_decode_role(tag: u8) -> db_vault.MemberRole fails { CliError } {
+    match tag {
+        0u8 => db_vault.MemberRole.RecoveryRoot,
+        1u8 => db_vault.MemberRole.Admin,
+        2u8 => db_vault.MemberRole.Member,
+        3u8 => db_vault.MemberRole.ReadOnly,
+        _ => fail .Corrupt,
+    }
+}
+
+pub fn bt_decode_manifest(bytes: [u8]) -> db_vault.EpochManifest fails { CliError } {
+    let end: u64 = bytes.len()
+    let at: u64 = 0u64
+    let version: u8 = bytes[bt_take(mut at, end, 1u64)?]
+    let vault_id = db_vault.VaultId { bytes: hx_copy_32(bytes, bt_take(mut at, end, 32u64)?) }
+    let genesis_nonce = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
+    let seq: u64 = hx_read_u64_le(bytes, bt_take(mut at, end, 8u64)?)?
+
+    let np: u64 = bt_take_u32(mut at, bytes)?
+    if np > (end - at) / 32u64 { fail .Corrupt }
+    let parents: Vec<db_vault.EpochId> = Vec.with_capacity<db_vault.EpochId>(np)
+    for _ in 0..np {
+        parents.push(db_vault.EpochId { bytes: hx_copy_32(bytes, bt_take(mut at, end, 32u64)?) })
+    }
+
+    let nm: u64 = bt_take_u32(mut at, bytes)?
+    if nm > (end - at) / 130u64 { fail .Corrupt }
+    let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(nm)
+    for _ in 0..nm {
+        let did = db_vault.DeviceId { bytes: hx_copy_32(bytes, bt_take(mut at, end, 32u64)?) }
+        let role = bt_decode_role(bytes[bt_take(mut at, end, 1u64)?])?
+        let ed_pk = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
+        let kem_pk = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
+        let noise_pk = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
+        let active_b: u8 = bytes[bt_take(mut at, end, 1u64)?]
+        if active_b > 1u8 { fail .Corrupt }
+        members.push(db_vault.DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_pk, noise_pk: noise_pk, active: active_b == 1u8 })
+    }
+
+    let key_cmt = hx_copy_32(bytes, bt_take(mut at, end, 32u64)?)
+    let nw: u64 = bt_take_u32(mut at, bytes)?
+    if nw > (end - at) / 49u64 { fail .Corrupt }
+    let wrapped: Vec<db_vault.WrappedEpochKey> = Vec.with_capacity<db_vault.WrappedEpochKey>(nw)
+    for _ in 0..nw {
+        let wd = db_vault.DeviceId { bytes: hx_copy_32(bytes, bt_take(mut at, end, 32u64)?) }
+        let prekey_id: u64 = hx_read_u64_le(bytes, bt_take(mut at, end, 8u64)?)?
+        let kem_id: u8 = bytes[bt_take(mut at, end, 1u64)?]
+        let el: u64 = bt_take_u32(mut at, bytes)?
+        let ep: u64 = bt_take(mut at, end, el)?
+        let cl: u64 = bt_take_u32(mut at, bytes)?
+        let cp: u64 = bt_take(mut at, end, cl)?
+        wrapped.push(db_vault.WrappedEpochKey {
+            device_id: wd, prekey_id: prekey_id, kem_id: kem_id,
+            enc: std.slice.to_vec(bytes[ep..ep + el]), ct: std.slice.to_vec(bytes[cp..cp + cl]),
+        })
+    }
+
+    let signer = db_vault.DeviceId { bytes: hx_copy_32(bytes, bt_take(mut at, end, 32u64)?) }
+    let sig = hx_copy_64(bytes, bt_take(mut at, end, 64u64)?)
+    if at != end { fail .Corrupt }
+    db_vault.EpochManifest {
+        version: version, vault_id: vault_id, genesis_nonce: genesis_nonce, seq: seq,
+        parents: parents, members: members, key_cmt: key_cmt, wrapped_keys: wrapped,
+        signer: signer, sig: sig,
+    }
+}
+
+pub fn bt_build_header(
+    vault_id: db_vault.VaultId,
+    device_id: db_vault.DeviceId,
+    genesis_epoch_id: db_vault.EpochId,
+    genesis_manifest_hash: db_vault.BlobHash,
+    current_epoch_id: db_vault.EpochId,
+    current_manifest_hash: db_vault.BlobHash,
+    chain_hashes: [db_vault.BlobHash],
+    rec_key_id: [u8; 16],
+    recovery_pk: [u8; 32],
+    device_ed_pk: [u8; 32],
+    device_kem_pk: [u8; 32],
+    device_noise_pk: [u8; 32],
+    salt: [u8; 16],
+    kdf: db_crypto.Argon2Params,
+    nonce24: [u8; 24],
+) -> std.bytes.Bytes fails { CliError } {
+    let k: u64 = chain_hashes.len()
+    if k == 0u64 || k > VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+    if chain_hashes[0u64] != genesis_manifest_hash || chain_hashes[k - 1u64] != current_manifest_hash {
+        fail .Corrupt
+    }
+    if k == 1u64 && current_epoch_id != genesis_epoch_id { fail .Corrupt }
+    let hdr = std.bytes.Bytes.with_capacity(VO_BOOTSTRAP_FIXED_LEN + k * 32u64)
+    hdr.push_bytes(VO_BOOTSTRAP_MAGIC)
+    hdr.push_byte(VO_BOOTSTRAP_VERSION)
+    hdr.push_bytes(vault_id.bytes)
+    hdr.push_bytes(device_id.bytes)
+    hdr.push_bytes(genesis_epoch_id.bytes)
+    hdr.push_bytes(genesis_manifest_hash.bytes)
+    hdr.push_bytes(rec_key_id)
+    hdr.push_bytes(recovery_pk)
+    hdr.push_bytes(device_ed_pk)
+    hdr.push_bytes(device_kem_pk)
+    hdr.push_bytes(device_noise_pk)
+    hdr.push_bytes(salt)
+    hx_push_u32_le(mut hdr, kdf.mem_kib)
+    hx_push_u32_le(mut hdr, kdf.time_cost)
+    hx_push_u32_le(mut hdr, kdf.lanes)
+    hdr.push_bytes(nonce24)
+    hdr.push_bytes(current_epoch_id.bytes)
+    hdr.push_bytes(current_manifest_hash.bytes)
+    hdr.push_byte((k & 0xffu64).to_u8())
+    hdr.push_byte(((k >> 8u64) & 0xffu64).to_u8())
+    for i in 0..k {
+        hdr.push_bytes(chain_hashes[i].bytes)
+    }
+    hdr
+}
+
+priv fn bt_decode_bootstrap(b: [u8]) -> Bootstrap fails { CliError } {
+    if b.len() < VO_BOOTSTRAP_FIXED_LEN + 4u64 { fail .Corrupt }
+    if !db_crypto.ct_eq(b[0..4], VO_BOOTSTRAP_MAGIC) || b[4] != VO_BOOTSTRAP_VERSION { fail .Corrupt }
+    let chain_count: u64 = b[393u64].to_u64() | (b[394u64].to_u64() << 8u64)
+    if chain_count == 0u64 || chain_count > VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+    let aad_len: u64 = VO_BOOTSTRAP_FIXED_LEN + chain_count * 32u64
+    if b.len() < aad_len + 4u64 { fail .Corrupt }
+    let sealed_len: u64 = hx_read_u32_le(b, aad_len)?.to_u64()
+    let min_sealed: u64 = VO_BOOTSTRAP_MIN_PLAIN_LEN + db_crypto.CMT_OVERHEAD_LEN
+    let max_sealed: u64 = min_sealed + VO_BOOTSTRAP_MAX_HIST * VO_BOOTSTRAP_HIST_ENTRY_LEN
+    if sealed_len < min_sealed || sealed_len > max_sealed { fail .Corrupt }
+    if (sealed_len - min_sealed) % VO_BOOTSTRAP_HIST_ENTRY_LEN != 0u64 { fail .Corrupt }
+    if b.len() != aad_len + 4u64 + sealed_len { fail .Corrupt }
+    let gen_eid = db_vault.EpochId { bytes: hx_copy_32(b, 69u64) }
+    let gen_mh = db_vault.BlobHash { bytes: hx_copy_32(b, 101u64) }
+    let cur_eid = db_vault.EpochId { bytes: hx_copy_32(b, 329u64) }
+    let cur_mh = db_vault.BlobHash { bytes: hx_copy_32(b, 361u64) }
+    let chain: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(chain_count)
+    for i in 0..chain_count {
+        chain.push(db_vault.BlobHash { bytes: hx_copy_32(b, VO_BOOTSTRAP_FIXED_LEN + i * 32u64) })
+    }
+    if chain[0u64] != gen_mh || chain[chain_count - 1u64] != cur_mh { fail .Corrupt }
+    if chain_count == 1u64 && cur_eid != gen_eid { fail .Corrupt }
+    Bootstrap {
+        vault_id: db_vault.VaultId { bytes: hx_copy_32(b, 5u64) },
+        device_id: db_vault.DeviceId { bytes: hx_copy_32(b, 37u64) },
+        genesis_epoch_id: gen_eid,
+        genesis_manifest_hash: gen_mh,
+        current_epoch_id: cur_eid,
+        current_manifest_hash: cur_mh,
+        epoch_chain_hashes: chain,
+        recovery_key_id: hx_copy_16(b, 133u64),
+        recovery_pk: hx_copy_32(b, 149u64),
+        device_ed_pk: hx_copy_32(b, 181u64),
+        device_kem_pk: hx_copy_32(b, 213u64),
+        device_noise_pk: hx_copy_32(b, 245u64),
+        salt: hx_copy_16(b, 277u64),
+        kdf: db_crypto.Argon2Params {
+            mem_kib: hx_read_u32_le(b, 293u64)?,
+            time_cost: hx_read_u32_le(b, 297u64)?,
+            lanes: hx_read_u32_le(b, 301u64)?,
+        },
+        nonce24: hx_copy_24(b, 305u64),
+        header_aad: std.slice.to_vec(b[0..aad_len]),
+        sealed_secrets: std.slice.to_vec(b[aad_len + 4u64..b.len()]),
+    }
+}
+
+pub fn vo_read_bootstrap(vault_dir: str) -> Bootstrap needs { std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let raw = bt_read_file_bounded(vo_bootstrap_path(sh.root), VO_BOOTSTRAP_MAX_BYTES)?
+    bt_decode_bootstrap(raw.view_of())?
+}

@@ -1,0 +1,485 @@
+/// Device management, revocation rotation, handoff persistence, and handoff apply tests
+/// (prefix `dv_`).
+namespace deadbolt
+
+priv layer dv_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0000_03cdu64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64
+                    i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn dv_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn dv_field(output: str, key: str) -> str {
+    let prefix: str = "$key: "
+    let n: u64 = output.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && output.byte(i) != 10u8 { i += 1u64 }
+        if i - start >= prefix.len() {
+            let lv: view str = output[start..i]
+            let line: str = ""
+            line.push(lv)
+            let ok: bool = true
+            for k in 0..prefix.len() {
+                if line.byte(k) != prefix.byte(k) { ok = false; break }
+            }
+            if ok {
+                let vv: view str = line[prefix.len()..line.len()]
+                let val: str = ""
+                val.push(vv)
+                return hx_trim_line(val)
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn dv_setup(
+    dir: str,
+) -> (str, str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    vo_init(dir, hx_str_to_vec("init-pass-1"))?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+    let vid: str = dv_field(out, "vault_id")
+    let did: str = dv_field(out, "device_id")
+    let sk: str = dv_field(out, "secret_key")
+    let words: str = dv_field(out, "recovery_words")
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    (vid, did, sk, words)
+}
+
+priv fn dv_add(
+    dir: str,
+    title: str,
+    user: str,
+    pw: str,
+    url: str,
+    notes: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock } fails { CliError, std.Malformed } {
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    io_add(dir, Option.None, title, user, pw, url, notes)?
+    let id: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    id
+}
+
+priv fn dv_id(seed: u8) -> [u8; 32] {
+    let a: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 {
+        a[i] = (seed + i.to_u8()) & 0xffu8
+    }
+    a
+}
+
+priv fn dv_sealed(seed: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(48u64)
+    for i: u64 in 0..48u64 {
+        out.push_byte((seed + i.to_u8()) & 0xffu8)
+    }
+    out.into_vec()
+}
+
+priv fn dv_clone_bootstrap(b: Bootstrap) -> Bootstrap {
+    Bootstrap {
+        vault_id: b.vault_id,
+        device_id: b.device_id,
+        genesis_epoch_id: b.genesis_epoch_id,
+        genesis_manifest_hash: b.genesis_manifest_hash,
+        current_epoch_id: b.current_epoch_id,
+        current_manifest_hash: b.current_manifest_hash,
+        epoch_chain_hashes: b.epoch_chain_hashes.clone(),
+        recovery_key_id: b.recovery_key_id,
+        recovery_pk: b.recovery_pk,
+        device_ed_pk: b.device_ed_pk,
+        device_kem_pk: b.device_kem_pk,
+        device_noise_pk: b.device_noise_pk,
+        salt: b.salt,
+        kdf: db_crypto.Argon2Params {
+            mem_kib: b.kdf.mem_kib,
+            time_cost: b.kdf.time_cost,
+            lanes: b.kdf.lanes,
+        },
+        nonce24: b.nonce24,
+        header_aad: b.header_aad.clone(),
+        sealed_secrets: b.sealed_secrets.clone(),
+    }
+}
+
+priv fn dv_clone_chain(u: UnlockedVault) -> Vec<db_vault.EpochManifest> {
+    let out: Vec<db_vault.EpochManifest> = Vec.with_capacity(u.epoch_chain.len())
+    for i: u64 in 0..u.epoch_chain.len() {
+        out.push(bt_clone_manifest(u.epoch_chain[i]))
+    }
+    out
+}
+
+priv fn dv_clone_ids(u: UnlockedVault) -> Vec<db_vault.EpochId> {
+    let out: Vec<db_vault.EpochId> = Vec.with_capacity(u.epoch_ids.len())
+    for i: u64 in 0..u.epoch_ids.len() {
+        out.push(u.epoch_ids[i])
+    }
+    out
+}
+
+priv fn dv_clone_keys(u: UnlockedVault) -> Vec<(db_vault.EpochId, [u8; 32])> {
+    let out: Vec<(db_vault.EpochId, [u8; 32])> = Vec.with_capacity(u.epoch_keys.len())
+    for i: u64 in 0..u.epoch_keys.len() {
+        let pair = u.epoch_keys[i]
+        out.push((pair.0, pair.1))
+    }
+    out
+}
+
+priv fn dv_copy_tree(src: str, dst: str) needs { std.sys.Fs } fails { CliError } {
+    let st = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(src))? }
+    catch { err => fail bt_map_io(err) }
+    if st.kind is std.sys.FileKind.File {
+        let raw = bt_read_file_bounded(src, db_store.PACK_MAX_BYTES)?
+        let fd = try {
+            std.sys.Fs.open_mode_os(std.path.OsPath.from_str(dst), std.sys.OpenHow.CreateNew, 384u32)?
+        } catch { err => fail bt_map_io(err) }
+        {
+            errdefer std.sys.Fs.close_quiet(move fd)
+            try { std.sys.Fs.write_all(fd, raw.view_of())? } catch { err => fail bt_map_io(err) }
+        }
+        try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    } else if st.kind is std.sys.FileKind.Dir {
+        let exists: bool = try { std.sys.Fs.exists(dst)? } catch { err => fail bt_map_io(err) }
+        if !exists {
+            try { std.sys.Fs.create_dir_mode(dst, 448u32)? } catch { err => fail bt_map_io(err) }
+        }
+        let entries = try { std.sys.Fs.list(src)? } catch { err => fail bt_map_io(err) }
+        for e: std.sys.DirEntry in entries {
+            if e.kind is std.sys.FileKind.File || e.kind is std.sys.FileKind.Dir {
+                dv_copy_tree(hx_join_path(src, e.name), hx_join_path(dst, e.name))?
+            }
+        }
+    } else {
+        fail .Io
+    }
+}
+
+test "dv_handoff_store_roundtrip_and_corrupt" {
+    provide { std.sys.Fs = std.sys.MemFs } {
+        let sh = db_store.StoreHandle { root: "/dvh" }
+        let absent = dv_load_handoff_store(sh)?
+        assert db_sync.ho_len(absent) == 0u64
+        std.sys.Fs.create_dir_mode("/dvh", 448u32)?
+
+        let hs = db_sync.ho_new()
+        for i: u64 in 0..db_sync.SYNC_HANDOFF_WINDOW_EPOCHS {
+            let from = db_vault.EpochId { bytes: dv_id((i + 1u64).to_u8()) }
+            let next = db_vault.EpochId { bytes: dv_id((i + 21u64).to_u8()) }
+            let msg: Vec<u8> = dv_sealed(i.to_u8())
+            db_sync.ho_put(mut hs, from, next, msg.view_of())?
+        }
+        assert db_sync.ho_len(hs) == db_sync.SYNC_HANDOFF_WINDOW_EPOCHS
+        dv_save_handoff_store(sh, hs)?
+
+        let loaded = dv_load_handoff_store(sh)?
+        assert db_sync.ho_len(loaded) == db_sync.SYNC_HANDOFF_WINDOW_EPOCHS
+        for i: u64 in 0..db_sync.SYNC_HANDOFF_WINDOW_EPOCHS {
+            let from = db_vault.EpochId { bytes: dv_id((i + 1u64).to_u8()) }
+            let next = db_vault.EpochId { bytes: dv_id((i + 21u64).to_u8()) }
+            let msg: Vec<u8> = dv_sealed(i.to_u8())
+            match db_sync.ho_get(loaded, from) {
+                Option.Some { value: pair } => {
+                    let (nx, sm) = pair
+                    assert nx == next
+                    assert db_crypto.ct_eq(sm.view_of(), msg.view_of())
+                }
+                Option.None => assert false,
+            }
+        }
+
+        let path = dv_handoff_path(sh.root)
+        let raw = bt_read_file_bounded(path.clone(), 8_389_159u64)?
+        // Truncated file.
+        let cut = std.slice.to_vec(raw.view_of()[0..10u64])
+        bt_write_file_atomic_replace(path.clone(), cut.view_of())?
+        assert try { let _ = dv_load_handoff_store(sh)?; false } catch { e => e == CliError.Corrupt }
+        // Bad magic.
+        bt_write_file_atomic_replace(path.clone(), raw.view_of())?
+        let bad_magic = std.slice.to_vec(raw.view_of())
+        bad_magic[0u64] = bad_magic[0u64] ^ 1u8
+        bt_write_file_atomic_replace(path.clone(), bad_magic.view_of())?
+        assert try { let _ = dv_load_handoff_store(sh)?; false } catch { e => e == CliError.Corrupt }
+        // Bad count.
+        bt_write_file_atomic_replace(path.clone(), raw.view_of())?
+        let bad_count = std.slice.to_vec(raw.view_of())
+        bad_count[6u64] = 9u8
+        bt_write_file_atomic_replace(path.clone(), bad_count.view_of())?
+        assert try { let _ = dv_load_handoff_store(sh)?; false } catch { e => e == CliError.Corrupt }
+        // Trailing byte.
+        bt_write_file_atomic_replace(path.clone(), raw.view_of())?
+        let extra = std.bytes.Bytes.with_capacity(raw.len() + 1u64)
+        extra.push_bytes(raw.view_of())
+        extra.push_byte(0u8)
+        bt_write_file_atomic_replace(path.clone(), extra.view_of())?
+        assert try { let _ = dv_load_handoff_store(sh)?; false } catch { e => e == CliError.Corrupt }
+        // Truncated payload.
+        bt_write_file_atomic_replace(path.clone(), raw.view_of())?
+        let short = std.slice.to_vec(raw.view_of()[0..raw.len() - 1u64])
+        bt_write_file_atomic_replace(path.clone(), short.view_of())?
+        assert try { let _ = dv_load_handoff_store(sh)?; false } catch { e => e == CliError.Corrupt }
+
+        // Empty store round-trips and replaces prior content atomically.
+        dv_save_handoff_store(sh, db_sync.ho_new())?
+        let empty = dv_load_handoff_store(sh)?
+        assert db_sync.ho_len(empty) == 0u64
+    }
+}
+
+test "dv_list_revoke_handoff_apply" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = dv_DetRandom,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Empty,
+    } {
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        let (_, orig_did, sk_a_hex, words) = dv_setup("/dv1")?
+        let id0 = dv_add("/dv1", "Zero", "alice", "pw-zero", "https://e0", "pre")?
+        let sk_a = hx_decode_32(sk_a_hex.clone())?
+        let u_a0 = vo_unlock("/dv1", hx_str_to_vec("init-pass-1"), sk_a)?
+        let sh = vo_store_handle("/dv1")?
+        dv_copy_tree("/dv1", "/dv1_rev")?
+
+        // Zero-KDF listing works without any credentials configured.
+        std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
+        std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        dv_list_devices("/dv1")?
+        let l0 = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert dv_contains(l0, orig_did.clone())
+        assert dv_contains(l0, "active")
+
+        // Enroll a second Admin device B at epoch 1 (same k_0).
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        rc_recover("/dv1", words.clone(), hx_str_to_vec("init-pass-1"))?
+        let rec_out = std.sys.Stdio.CaptureControl.stdout_text()?
+        let did_b = dv_field(rec_out, "device_id")
+        let sk_b_hex = dv_field(rec_out, "secret_key")
+        assert did_b != orig_did
+        let sk_b = hx_decode_32(sk_b_hex.clone())?
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk_b_hex.clone())
+        let u_b1 = vo_unlock("/dv1", hx_str_to_vec("init-pass-1"), sk_b)?
+        let e0 = u_b1.bootstrap.genesis_epoch_id
+        let e1 = u_b1.bootstrap.current_epoch_id
+        let k0 = u_b1.k_epoch
+        assert u_b1.manifest.seq == 1u64
+
+        // Snapshot the epoch-1 store for surviving apply test; advance A's epoch-0 snapshot to epoch 1.
+        dv_copy_tree("/dv1", "/dv1_surv")?
+        let mk0 = db_sync.sync_derive_meta_key(k0)?
+        defer db_crypto.wipe_bytes(mut mk0)
+        let m1_bytes = bt_encode_manifest(u_b1.manifest)?
+        let (_, sealed1) = nm_seal_meta(mk0, NM_META_AAD_MANIFEST, m1_bytes.view_of())?
+        let u_revA = dv_apply_handoff("/dv1_rev", u_a0, e1, sealed1.view_of(), b"init-pass-1", sk_a)?
+
+        let root_hex: str = ""
+        for i: u64 in 0..u_b1.manifest.members.len() {
+            if u_b1.manifest.members[i].role == db_vault.MemberRole.RecoveryRoot {
+                root_hex = hx_encode(u_b1.manifest.members[i].device_id.bytes)
+            }
+        }
+        assert root_hex.len() == 64u64
+        let zeros: [u8; 32] = [0u8; 32]
+        let unknown_hex = hx_encode(zeros)
+
+        // Reject unknown, self, RecoveryRoot, and missing node pk.
+        assert try {
+            dv_revoke_device("/dv1", unknown_hex.clone(), Option.None, Option.None, 100u64)?
+            false
+        } catch { e => e == CliError.NotFound }
+        assert try {
+            dv_revoke_device("/dv1", did_b.clone(), Option.None, Option.None, 100u64)?
+            false
+        } catch { e => e == CliError.Usage }
+        assert try {
+            dv_revoke_device("/dv1", root_hex.clone(), Option.None, Option.None, 100u64)?
+            false
+        } catch { e => e == CliError.Auth }
+        assert try {
+            dv_revoke_device("/dv1", orig_did.clone(), Option.Some { value: "127.0.0.1:1" }, Option.None, 100u64)?
+            false
+        } catch { e => e == CliError.Usage }
+
+        // Revoke A: rotates to epoch 2 with fresh k_1 and saves handoff e1 -> e2.
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        dv_revoke_device("/dv1", orig_did.clone(), Option.None, Option.None, 100u64)?
+        let rev_out = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert dv_contains(rev_out, "revoked")
+        assert dv_contains(rev_out, orig_did.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        let u_b2 = vo_unlock("/dv1", hx_str_to_vec("init-pass-1"), sk_b)?
+        let e2 = u_b2.bootstrap.current_epoch_id
+        let k1 = u_b2.k_epoch
+        assert e2 != e1
+        assert !db_crypto.ct_eq(k1, k0)
+        assert u_b2.manifest.seq == 2u64
+        assert db_crypto.ct_eq(vo_epoch_key(u_b2, e0)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(u_b2, e1)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(u_b2, e2)?, k1)
+        assert u_b2.epoch_keys.len() == 3u64
+        let target_a = hx_decode_32(orig_did.clone())?
+        let target_b = hx_decode_32(did_b.clone())?
+        let target_root = hx_decode_32(root_hex.clone())?
+        let a_inactive: bool = false
+        let root_wrapped: bool = false
+        let b_wrapped: bool = false
+        for i: u64 in 0..u_b2.manifest.members.len() {
+            let m = u_b2.manifest.members[i]
+            if db_crypto.ct_eq(m.device_id.bytes, target_a) {
+                assert !m.active
+                a_inactive = true
+            }
+        }
+        assert a_inactive
+        for i: u64 in 0..u_b2.manifest.wrapped_keys.len() {
+            let w = u_b2.manifest.wrapped_keys[i]
+            if db_crypto.ct_eq(w.device_id.bytes, target_a) { assert false }
+            if db_crypto.ct_eq(w.device_id.bytes, target_b) { b_wrapped = true }
+            if db_crypto.ct_eq(w.device_id.bytes, target_root) { root_wrapped = true }
+        }
+        assert b_wrapped && root_wrapped
+
+        // Vault still verifies and pre-rotation items remain readable.
+        vo_verify("/dv1")?
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_list("/dv1", Option.None)?
+        assert dv_contains(std.sys.Stdio.CaptureControl.stdout_text()?, id0.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/dv1", Option.None, id0.clone())?
+        let g0 = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert dv_field(g0, "password") == "pw-zero"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        let id1 = dv_add("/dv1", "One", "bob", "pw-one", "https://e1", "post")?
+        io_get("/dv1", Option.None, id0.clone())?
+        assert dv_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-zero"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/dv1", Option.None, id1)? 
+        assert dv_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-one"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        // Zero-KDF listing after revoke shows A revoked and B active.
+        std.sys.Env.TestControl.unset("DEADBOLT_PASSWORD")
+        std.sys.Env.TestControl.unset("DEADBOLT_SECRET_KEY")
+        dv_list_devices("/dv1")?
+        let l1 = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert dv_contains(l1, "revoked")
+        assert dv_contains(l1, orig_did.clone())
+        assert dv_contains(l1, "active")
+        assert dv_contains(l1, did_b.clone())
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+        std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk_b_hex.clone())
+
+        // Already-revoked target rejected and handoff count unchanged.
+        assert try {
+            dv_revoke_device("/dv1", orig_did.clone(), Option.None, Option.None, 100u64)?
+            false
+        } catch { e => e == CliError.Auth }
+        let hs = dv_load_handoff_store(sh)?
+        assert db_sync.ho_len(hs) == 2u64
+        let sealed2: Vec<u8> = []
+        let next2: db_vault.EpochId = e2
+        match db_sync.ho_get(hs, e1) {
+            Option.Some { value: pair } => {
+                let (nx, sm) = pair
+                next2 = nx
+                sealed2 = sm
+            }
+            Option.None => assert false,
+        }
+        assert next2 == e2
+        assert sealed2.len() > 24u64
+
+        // Tampered sealed manifest rejected.
+        let tampered = std.slice.to_vec(sealed2.view_of())
+        tampered[sealed2.len() - 1u64] = tampered[sealed2.len() - 1u64] ^ 1u8
+        let u_t = vo_unlock("/dv1_surv", hx_str_to_vec("init-pass-1"), sk_b)?
+        assert try {
+            let bad = dv_apply_handoff("/dv1_surv", u_t, e2, tampered.view_of(), b"init-pass-1", sk_b)?
+            vo_wipe_unlocked(mut bad)
+            false
+        } catch { e => e == CliError.Auth }
+        vo_wipe_unlocked(mut u_t)
+
+        // Surviving device B applies handoff e1 -> e2, retaining old epoch keys.
+        let u_s1 = vo_unlock("/dv1_surv", hx_str_to_vec("init-pass-1"), sk_b)?
+        assert u_s1.bootstrap.current_epoch_id == e1
+        assert db_crypto.ct_eq(u_s1.k_epoch, k0)
+        let u_s2 = dv_apply_handoff("/dv1_surv", u_s1, e2, sealed2.view_of(), b"init-pass-1", sk_b)?
+        assert u_s2.bootstrap.current_epoch_id == e2
+        assert db_crypto.ct_eq(u_s2.k_epoch, k1)
+        assert u_s2.epoch_keys.len() == 3u64
+        assert db_crypto.ct_eq(vo_epoch_key(u_s2, e0)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(u_s2, e1)?, k0)
+        assert db_crypto.ct_eq(vo_epoch_key(u_s2, e2)?, k1)
+        vo_wipe_unlocked(mut u_s2)
+        vo_wipe_unlocked(mut u_s1)
+        vo_verify("/dv1_surv")?
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/dv1_surv", Option.None, id0.clone())?
+        assert dv_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "pw-zero"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        // Revoked device A at epoch 1 is rejected with Auth on epoch 2 handoff.
+        assert try {
+            let bad = dv_apply_handoff("/dv1_rev", u_revA, e2, sealed2.view_of(), b"init-pass-1", sk_a)?
+            vo_wipe_unlocked(mut bad)
+            false
+        } catch { e => e == CliError.Auth }
+        vo_wipe_unlocked(mut u_revA)
+
+        vo_wipe_unlocked(mut u_b2)
+        vo_wipe_unlocked(mut u_b1)
+        vo_wipe_unlocked(mut u_a0)
+    }
+}

@@ -1,0 +1,849 @@
+/// Wave 2a tests for D3 signed EpochManifest and HPKE Base wrapping (prefix `ep_`).
+namespace db_vault
+
+priv fn ep_fill32(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        out[i] = seed + i.to_u8()
+        i += 1u64
+    }
+    out
+}
+
+priv fn ep_vault(id: u8) -> VaultId {
+    VaultId { bytes: ep_fill32(id) }
+}
+
+priv fn ep_epoch(id: u8) -> EpochId {
+    EpochId { bytes: ep_fill32(id) }
+}
+
+priv fn ep_device(id: u8) -> DeviceId {
+    DeviceId { bytes: ep_fill32(id) }
+}
+
+priv fn ep_member(device_id: DeviceId, role: MemberRole, seed: u8, active: bool) -> DeviceRecord {
+    DeviceRecord {
+        device_id: device_id,
+        role: role,
+        ed_pk: db_crypto.ed25519_public(ep_fill32(seed)),
+        kem_lr_pk: ep_fill32(seed + 64u8),
+        noise_pk: ep_fill32(seed + 96u8),
+        active: active,
+    }
+}
+
+priv fn ep_manifest_full(
+    vault_id: VaultId,
+    genesis_nonce: [u8; 32],
+    seq: u64,
+    parents: Vec<EpochId>,
+    members: Vec<DeviceRecord>,
+    key_cmt: [u8; 32],
+    wrapped_keys: Vec<WrappedEpochKey>,
+    signer: DeviceId,
+) -> EpochManifest {
+    EpochManifest {
+        version: VAULT_VERSION,
+        vault_id: vault_id,
+        genesis_nonce: genesis_nonce,
+        seq: seq,
+        parents: parents.clone(),
+        members: members.clone(),
+        key_cmt: key_cmt,
+        wrapped_keys: wrapped_keys.clone(),
+        signer: signer,
+        sig: [0u8; 64],
+    }
+}
+
+priv fn ep_manifest(
+    vault_id: VaultId,
+    seq: u64,
+    parents: Vec<EpochId>,
+    members: Vec<DeviceRecord>,
+    wrapped_keys: Vec<WrappedEpochKey>,
+    signer: DeviceId,
+) -> EpochManifest {
+    ep_manifest_full(vault_id, [0u8; 32], seq, parents, members, [0u8; 32], wrapped_keys, signer)
+}
+
+priv fn ep_empty_wrapped(device_id: DeviceId, prekey_id: u64) -> WrappedEpochKey {
+    WrappedEpochKey {
+        device_id: device_id,
+        prekey_id: prekey_id,
+        kem_id: KEM_ID_X25519,
+        enc: [],
+        ct: [],
+    }
+}
+
+priv fn ep_copy_slice(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+priv fn ep_test_vec32(a: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(32)
+    let i: u64 = 0u64
+    while i < 32u64 {
+        out.push(a[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn ep_test_info(
+    vault_id: VaultId,
+    epoch: EpochId,
+    recipient: DeviceId,
+    prekey_id: u64,
+) -> std.bytes.Bytes {
+    let info = std.bytes.Bytes.with_capacity(128)
+    info.push_str(EPOCH_WRAP_DOMAIN)
+    info.push_bytes(vault_id.bytes)
+    info.push_bytes(epoch.bytes)
+    info.push_bytes(recipient.bytes)
+    info.push_u64_le(prekey_id)
+    info
+}
+
+priv fn ep_verify_eq(manifest: EpochManifest, want: VaultError) -> bool {
+    let got: bool = try {
+        epoch_verify(manifest)?
+        false
+    } catch {
+        err => err == want
+    }
+    got
+}
+
+priv fn ep_unwrap_eq(
+    vault_id: VaultId,
+    epoch: EpochId,
+    wrapped: WrappedEpochKey,
+    sk: [u8; 32],
+    want: VaultError,
+) -> bool {
+    let got: bool = try {
+        let _ = epoch_unwrap_key_x25519(vault_id, epoch, wrapped, sk)?
+        false
+    } catch {
+        err => err == want
+    }
+    got
+}
+
+test "ep_genesis_and_child_sign_and_verify" {
+    let seed_root = ep_fill32(0x10)
+    let root_id = ep_device(0x10)
+    let root_pk = db_crypto.ed25519_public(seed_root)
+    let root = DeviceRecord {
+        device_id: root_id,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: root_pk,
+        kem_lr_pk: ep_fill32(0x30),
+        noise_pk: ep_fill32(0x35),
+        active: true,
+    }
+    let vid = ep_vault(0x01)
+    let genesis = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    epoch_sign(mut genesis, seed_root)?
+    epoch_verify(genesis)?
+
+    let seed_admin = ep_fill32(0x20)
+    let admin_id = ep_device(0x20)
+    let admin_pk = db_crypto.ed25519_public(seed_admin)
+    let admin = DeviceRecord {
+        device_id: admin_id,
+        role: MemberRole.Admin,
+        ed_pk: admin_pk,
+        kem_lr_pk: ep_fill32(0x40),
+        noise_pk: ep_fill32(0x45),
+        active: true,
+    }
+    let parent = epoch_id(genesis)?
+    let child2 = ep_manifest(vid, 1u64, [parent], [admin], [], admin_id)
+    epoch_sign(mut child2, seed_admin)?
+    epoch_verify(child2)?
+}
+
+test "ep_canonical_layout_and_sig_exclusion" {
+    let vid = ep_vault(0x05)
+    let p0 = EpochId { bytes: ep_fill32(0x0a) }
+    let p1 = EpochId { bytes: ep_fill32(0x0b) }
+    let d0 = DeviceId { bytes: ep_fill32(0x01) }
+    let d1 = DeviceId { bytes: ep_fill32(0x02) }
+    let ed0 = ep_fill32(0x20)
+    let kl0 = ep_fill32(0x30)
+    let np0 = ep_fill32(0x38)
+    let ed1 = ep_fill32(0x21)
+    let kl1 = ep_fill32(0x31)
+    let np1 = ep_fill32(0x39)
+    let rec0 = DeviceRecord {
+        device_id: d0,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: ed0,
+        kem_lr_pk: kl0,
+        noise_pk: np0,
+        active: true,
+    }
+    let rec1 = DeviceRecord {
+        device_id: d1,
+        role: MemberRole.ReadOnly,
+        ed_pk: ed1,
+        kem_lr_pk: kl1,
+        noise_pk: np1,
+        active: false,
+    }
+    let enc_bytes: [u8] = [0xaa, 0xbb, 0xcc]
+    let ct_bytes: [u8] = [0xdd, 0xee]
+    let wrapped = WrappedEpochKey {
+        device_id: d0,
+        prekey_id: 0x1122334455667788u64,
+        kem_id: KEM_ID_X25519,
+        enc: ep_copy_slice(enc_bytes),
+        ct: ep_copy_slice(ct_bytes),
+    }
+    let gnonce = ep_fill32(0x70)
+    let kcmt = ep_fill32(0x90)
+    let m = EpochManifest {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        genesis_nonce: gnonce,
+        seq: 0x0102030405060708u64,
+        parents: [p0, p1],
+        members: [rec0, rec1],
+        key_cmt: kcmt,
+        wrapped_keys: [wrapped],
+        signer: d0,
+        sig: [0x55u8; 64],
+    }
+    let hdr = epoch_header_bytes(m)?
+    assert hdr.len() == 469u64
+    let c = epoch_canonical_bytes(m)?
+    assert c.len() == 527u64
+    assert c[0] == VAULT_VERSION
+    let i: u64 = 0u64
+    while i < 32u64 {
+        assert c[1 + i] == vid.bytes[i]
+        assert c[33 + i] == gnonce[i]
+        assert hdr[33 + i] == gnonce[i]
+        assert c[242 + i] == np0[i]
+        assert c[372 + i] == np1[i]
+        assert c[405 + i] == kcmt[i]
+        assert hdr[405 + i] == kcmt[i]
+        i += 1u64
+    }
+    assert c[65] == 0x08u8
+    assert c[66] == 0x07u8
+    assert c[67] == 0x06u8
+    assert c[68] == 0x05u8
+    assert c[69] == 0x04u8
+    assert c[70] == 0x03u8
+    assert c[71] == 0x02u8
+    assert c[72] == 0x01u8
+    assert c[73] == 2u8
+    assert c[74] == 0u8
+    assert c[75] == 0u8
+    assert c[76] == 0u8
+    assert c[177] == 0u8
+    assert c[274] == 1u8
+    assert c[307] == 3u8
+    assert c[404] == 0u8
+    assert c[437] == 1u8
+    assert c[438] == 0u8
+    assert c[439] == 0u8
+    assert c[440] == 0u8
+    assert c[473] == 0x88u8
+    assert c[474] == 0x77u8
+    assert c[475] == 0x66u8
+    assert c[476] == 0x55u8
+    assert c[477] == 0x44u8
+    assert c[478] == 0x33u8
+    assert c[479] == 0x22u8
+    assert c[480] == 0x11u8
+    assert c[481] == KEM_ID_X25519
+    assert c[482] == 3u8
+    assert c[483] == 0u8
+    assert c[484] == 0u8
+    assert c[485] == 0u8
+    assert c[486] == 0xaau8
+    assert c[487] == 0xbbu8
+    assert c[488] == 0xccu8
+    assert c[489] == 2u8
+    assert c[490] == 0u8
+    assert c[491] == 0u8
+    assert c[492] == 0u8
+    assert c[493] == 0xddu8
+    assert c[494] == 0xeeu8
+
+    // Sig never enters canonical bytes and epoch_id is stable across signatures.
+    let seed_root = ep_fill32(0x10)
+    let root_id = ep_device(0x10)
+    let root = DeviceRecord {
+        device_id: root_id,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: db_crypto.ed25519_public(seed_root),
+        kem_lr_pk: ep_fill32(0x30),
+        noise_pk: ep_fill32(0x35),
+        active: true,
+    }
+    let g = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let pre = epoch_canonical_bytes(g)?
+    let pre2 = epoch_canonical_bytes(g)?
+    assert db_crypto.ct_eq(pre.view_of(), pre2.view_of())
+    let pre_id = epoch_id(g)?
+    epoch_sign(mut g, seed_root)?
+    let post = epoch_canonical_bytes(g)?
+    assert db_crypto.ct_eq(pre.view_of(), post.view_of())
+    assert epoch_id(g)? == pre_id
+    g.sig = [0xffu8; 64]
+    let post_sig = epoch_canonical_bytes(g)?
+    assert db_crypto.ct_eq(pre.view_of(), post_sig.view_of())
+}
+
+test "ep_verify_rejects_version_and_parent_rules" {
+    let vid = ep_vault(0x01)
+    let root_id = ep_device(0x10)
+    let root = ep_member(root_id, MemberRole.RecoveryRoot, 0x10, true)
+    let base = ep_manifest(vid, 0u64, [], [root.clone()], [], root_id)
+    base.version = 2u8
+    assert ep_verify_eq(base, VaultError.BadVersion)
+
+    let with_parent = ep_manifest(vid, 0u64, [ep_epoch(0x01)], [root.clone()], [], root_id)
+    assert ep_verify_eq(with_parent, VaultError.InvalidFormat)
+
+    let no_parent = ep_manifest(vid, 1u64, [], [root], [], root_id)
+    assert ep_verify_eq(no_parent, VaultError.MissingParent)
+}
+
+test "ep_verify_rejects_unsorted_or_duplicate_lists" {
+    let vid = ep_vault(0x01)
+    let id1 = ep_device(0x10)
+    let id2 = ep_device(0x20)
+    let rec1 = ep_member(id1, MemberRole.RecoveryRoot, 0x10, true)
+    let rec2 = ep_member(id2, MemberRole.RecoveryRoot, 0x20, true)
+
+    let bad_parents = ep_manifest(vid, 1u64, [ep_epoch(0x02), ep_epoch(0x01)], [rec1.clone()], [], id1)
+    assert ep_verify_eq(bad_parents, VaultError.InvalidFormat)
+
+    let dup_parents = ep_manifest(vid, 1u64, [ep_epoch(0x01), ep_epoch(0x01)], [rec1.clone()], [], id1)
+    assert ep_verify_eq(dup_parents, VaultError.InvalidFormat)
+
+    let bad_members = ep_manifest(vid, 0u64, [], [rec2, rec1.clone()], [], id2)
+    assert ep_verify_eq(bad_members, VaultError.InvalidFormat)
+
+    let dup_members = ep_manifest(vid, 0u64, [], [rec1.clone(), rec1.clone()], [], id1)
+    assert ep_verify_eq(dup_members, VaultError.InvalidFormat)
+
+    let w_hi = ep_empty_wrapped(id2, 1u64)
+    let w_lo = ep_empty_wrapped(id1, 1u64)
+    let bad_wrapped = ep_manifest(vid, 0u64, [], [rec1.clone()], [w_hi, w_lo], id1)
+    assert ep_verify_eq(bad_wrapped, VaultError.InvalidFormat)
+
+    let dup_wrapped = ep_manifest(
+        vid,
+        0u64,
+        [],
+        [rec1.clone()],
+        [ep_empty_wrapped(id1, 0u64), ep_empty_wrapped(id1, 0u64)],
+        id1,
+    )
+    assert ep_verify_eq(dup_wrapped, VaultError.InvalidFormat)
+
+    let bad_prekeys = ep_manifest(
+        vid,
+        0u64,
+        [],
+        [rec1],
+        [ep_empty_wrapped(id1, 2u64), ep_empty_wrapped(id1, 1u64)],
+        id1,
+    )
+    assert ep_verify_eq(bad_prekeys, VaultError.InvalidFormat)
+}
+
+test "ep_verify_rejects_unauthorized_signers" {
+    let vid = ep_vault(0x01)
+    let root_id = ep_device(0x10)
+    let other_id = ep_device(0x20)
+    let other = ep_member(other_id, MemberRole.RecoveryRoot, 0x20, true)
+
+    let missing = ep_manifest(vid, 0u64, [], [other], [], root_id)
+    assert ep_verify_eq(missing, VaultError.Unauthorized)
+
+    let inactive = ep_member(root_id, MemberRole.RecoveryRoot, 0x10, false)
+    let inactive_m = ep_manifest(vid, 0u64, [], [inactive], [], root_id)
+    assert ep_verify_eq(inactive_m, VaultError.Unauthorized)
+
+    let member_role = ep_member(root_id, MemberRole.Member, 0x10, true)
+    let member_m = ep_manifest(vid, 0u64, [], [member_role], [], root_id)
+    assert ep_verify_eq(member_m, VaultError.Unauthorized)
+
+    let readonly_role = ep_member(root_id, MemberRole.ReadOnly, 0x10, true)
+    let readonly_m = ep_manifest(vid, 0u64, [], [readonly_role], [], root_id)
+    assert ep_verify_eq(readonly_m, VaultError.Unauthorized)
+
+    let admin_genesis = ep_member(root_id, MemberRole.Admin, 0x10, true)
+    let admin_m = ep_manifest(vid, 0u64, [], [admin_genesis], [], root_id)
+    assert ep_verify_eq(admin_m, VaultError.Unauthorized)
+
+    let admin_child = ep_member(other_id, MemberRole.Admin, 0x20, true)
+    let member_child = ep_member(root_id, MemberRole.Member, 0x10, true)
+    let child_ok = ep_manifest(vid, 1u64, [ep_epoch(0x01)], [member_child, admin_child], [], other_id)
+    assert ep_verify_eq(child_ok, VaultError.Crypto { err: db_crypto.CryptoError.BadSignature })
+}
+
+test "ep_verify_rejects_tampered_manifest_and_signature" {
+    let vid = ep_vault(0x01)
+    let root_id = ep_device(0x10)
+    let seed_root = ep_fill32(0x10)
+    let root = ep_member(root_id, MemberRole.RecoveryRoot, 0x10, true)
+    let bad_sig = VaultError.Crypto { err: db_crypto.CryptoError.BadSignature }
+
+    let m1 = ep_manifest(vid, 0u64, [], [root.clone()], [], root_id)
+    epoch_sign(mut m1, seed_root)?
+    m1.vault_id = ep_vault(0x02)
+    assert ep_verify_eq(m1, bad_sig)
+
+    let m2 = ep_manifest(vid, 0u64, [], [root.clone()], [], root_id)
+    epoch_sign(mut m2, seed_root)?
+    m2.sig[0] = m2.sig[0] ^ 0x01u8
+    assert ep_verify_eq(m2, bad_sig)
+
+    let m3 = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let other_seed = ep_fill32(0x20)
+    epoch_sign(mut m3, other_seed)?
+    assert ep_verify_eq(m3, bad_sig)
+}
+
+test "ep_wrap_unwrap_roundtrip_and_binding" {
+    let vid = ep_vault(0x11)
+    let eid = ep_epoch(0x22)
+    let rid = ep_device(0x33)
+    let pid = 0x1122334455667788u64
+    let sk_r = ep_fill32(0x44)
+    let pk_r = db_crypto.x25519_public(sk_r)
+    let key = ep_fill32(0x55)
+    let ikm_e = ep_fill32(0x66)
+
+    let w = epoch_wrap_key_x25519(vid, eid, rid, pid, pk_r, key, ikm_e)?
+    assert w.device_id == rid
+    assert w.prekey_id == pid
+    assert w.kem_id == KEM_ID_X25519
+    assert w.enc.len() == 32u64
+    assert w.ct.len() == 48u64
+    let opened = epoch_unwrap_key_x25519(vid, eid, w, sk_r)?
+    assert db_crypto.ct_eq(opened, key)
+
+    let w_lr = epoch_wrap_key_x25519(
+        vid,
+        eid,
+        rid,
+        EPOCH_PREKEY_LAST_RESORT,
+        pk_r,
+        key,
+        ep_fill32(0x67),
+    )?
+    assert w_lr.prekey_id == 0u64
+    let opened_lr = epoch_unwrap_key_x25519(vid, eid, w_lr, sk_r)?
+    assert db_crypto.ct_eq(opened_lr, key)
+
+    let w2 = epoch_wrap_key_x25519(vid, eid, rid, pid, pk_r, key, ikm_e)?
+    assert db_crypto.ct_eq(w.enc.view_of(), w2.enc.view_of())
+    assert db_crypto.ct_eq(w.ct.view_of(), w2.ct.view_of())
+
+    let bad_tag = VaultError.Crypto { err: db_crypto.CryptoError.BadTag }
+    assert ep_unwrap_eq(ep_vault(0x12), eid, w, sk_r, bad_tag)
+    assert ep_unwrap_eq(vid, ep_epoch(0x23), w, sk_r, bad_tag)
+
+    let w_bad_recipient = WrappedEpochKey {
+        device_id: ep_device(0x34),
+        prekey_id: w.prekey_id,
+        kem_id: w.kem_id,
+        enc: w.enc.clone(),
+        ct: w.ct.clone(),
+    }
+    assert ep_unwrap_eq(vid, eid, w_bad_recipient, sk_r, bad_tag)
+
+    let w_bad_prekey = WrappedEpochKey {
+        device_id: w.device_id,
+        prekey_id: pid + 1u64,
+        kem_id: w.kem_id,
+        enc: w.enc.clone(),
+        ct: w.ct.clone(),
+    }
+    assert ep_unwrap_eq(vid, eid, w_bad_prekey, sk_r, bad_tag)
+
+    let w_bad_ct = WrappedEpochKey {
+        device_id: w.device_id,
+        prekey_id: w.prekey_id,
+        kem_id: w.kem_id,
+        enc: w.enc.clone(),
+        ct: w.ct.clone(),
+    }
+    w_bad_ct.ct[0] = w_bad_ct.ct[0] ^ 0x01u8
+    assert ep_unwrap_eq(vid, eid, w_bad_ct, sk_r, bad_tag)
+}
+
+test "ep_unwrap_rejects_bad_kem_and_enc_length" {
+    let vid = ep_vault(0x11)
+    let eid = ep_epoch(0x22)
+    let rid = ep_device(0x33)
+    let pid = 7u64
+    let sk_r = ep_fill32(0x44)
+    let pk_r = db_crypto.x25519_public(sk_r)
+    let key = ep_fill32(0x55)
+    let w = epoch_wrap_key_x25519(vid, eid, rid, pid, pk_r, key, ep_fill32(0x66))?
+    let invalid = VaultError.InvalidFormat
+
+    let w_wrong_kem = WrappedEpochKey {
+        device_id: w.device_id,
+        prekey_id: w.prekey_id,
+        kem_id: KEM_ID_XWING,
+        enc: w.enc.clone(),
+        ct: w.ct.clone(),
+    }
+    assert ep_unwrap_eq(vid, eid, w_wrong_kem, sk_r, invalid)
+
+    let enc_short = ep_copy_slice(w.enc.view_of()[0..31])
+    let w_short = WrappedEpochKey {
+        device_id: w.device_id,
+        prekey_id: w.prekey_id,
+        kem_id: w.kem_id,
+        enc: enc_short,
+        ct: w.ct.clone(),
+    }
+    assert ep_unwrap_eq(vid, eid, w_short, sk_r, invalid)
+
+    let enc_long = ep_copy_slice(w.enc.view_of())
+    enc_long.push(0u8)
+    let w_long = WrappedEpochKey {
+        device_id: w.device_id,
+        prekey_id: w.prekey_id,
+        kem_id: w.kem_id,
+        enc: enc_long,
+        ct: w.ct.clone(),
+    }
+    assert ep_unwrap_eq(vid, eid, w_long, sk_r, invalid)
+
+    // A valid HPKE wrap whose plaintext is 31 bytes must fail the key-length check.
+    let info = ep_test_info(vid, eid, rid, pid)
+    let short_pt: [u8; 31] = [0x99u8; 31]
+    let empty: [u8] = b""
+    let sealed = db_crypto.hpke_seal_base_with_ephemeral(
+        pk_r,
+        info.view_of(),
+        empty,
+        short_pt,
+        ep_fill32(0x66),
+    )?
+    let w_short_pt = WrappedEpochKey {
+        device_id: rid,
+        prekey_id: pid,
+        kem_id: KEM_ID_X25519,
+        enc: ep_test_vec32(sealed.enc),
+        ct: sealed.ct,
+    }
+    assert ep_unwrap_eq(vid, eid, w_short_pt, sk_r, invalid)
+}
+
+test "ep_wrap_with_real_epoch_id_and_verify" {
+    let vid = ep_vault(0x31)
+    let seed_root = ep_fill32(0x10)
+    let root_id = ep_device(0x10)
+    let sk_root = ep_fill32(0x41)
+    let pk_root = db_crypto.x25519_public(sk_root)
+    let root = DeviceRecord {
+        device_id: root_id,
+        role: MemberRole.RecoveryRoot,
+        ed_pk: db_crypto.ed25519_public(seed_root),
+        kem_lr_pk: pk_root,
+        noise_pk: ep_fill32(0x35),
+        active: true,
+    }
+    let m = ep_manifest(vid, 0u64, [], [root], [], root_id)
+    let hdr_before = epoch_header_bytes(m)?
+    let canon_before = epoch_canonical_bytes(m)?
+    let eid = epoch_id(m)?
+    let want_eid = db_crypto.blake3_derive_key(EPOCH_ID_DOMAIN, hdr_before.view_of())?
+    assert db_crypto.ct_eq(eid.bytes, want_eid)
+    // Header omits the 4-byte wrapped_keys count present when wrapped_keys is empty.
+    assert hdr_before.len() + 4u64 == canon_before.len()
+
+    let epoch_key = ep_fill32(0x77)
+    let wrapped = epoch_wrap_key_x25519(vid, eid, root_id, 5u64, pk_root, epoch_key, ep_fill32(0x88))?
+    m.wrapped_keys.push(wrapped)
+
+    let hdr_after = epoch_header_bytes(m)?
+    let canon_after = epoch_canonical_bytes(m)?
+    assert db_crypto.ct_eq(hdr_before.view_of(), hdr_after.view_of())
+    assert epoch_id(m)? == eid
+    assert canon_after.len() > canon_before.len()
+
+    epoch_sign(mut m, seed_root)?
+    epoch_verify(m)?
+    assert epoch_id(m)? == eid
+
+    let unwrapped = epoch_unwrap_key_x25519(vid, epoch_id(m)?, m.wrapped_keys[0], sk_root)?
+    assert db_crypto.ct_eq(unwrapped, epoch_key)
+
+    // Tampering with wrapped_keys breaks signature verification even though epoch_id is unchanged.
+    m.wrapped_keys[0].ct[0] = m.wrapped_keys[0].ct[0] ^ 0x01u8
+    assert epoch_id(m)? == eid
+    assert ep_verify_eq(m, VaultError.Crypto { err: db_crypto.CryptoError.BadSignature })
+}
+
+priv fn ep_derived_member(seed: u8, role: MemberRole, active: bool) -> DeviceRecord fails { VaultError } {
+    let ed_pk = db_crypto.ed25519_public(ep_fill32(seed))
+    let kem_lr_pk = db_crypto.x25519_public(ep_fill32(seed + 0x40u8))
+    let noise_pk = db_crypto.x25519_public(ep_fill32(seed + 0x20u8))
+    let did = device_id_from_keys(KEM_ID_X25519, SIG_ID_ED25519, ed_pk, kem_lr_pk, noise_pk)?
+    DeviceRecord { device_id: did, role: role, ed_pk: ed_pk, kem_lr_pk: kem_lr_pk, noise_pk: noise_pk, active: active }
+}
+
+priv fn ep_sorted_pair(a: DeviceRecord, b: DeviceRecord) -> Vec<DeviceRecord> {
+    if ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes) <= 0 { [a.clone(), b.clone()] } else { [b.clone(), a.clone()] }
+}
+
+priv fn ep_genesis_err(m: EpochManifest, recovery_pk: [u8; 32], want: VaultError) -> bool {
+    try { epoch_verify_genesis(m, recovery_pk)?; false } catch { err => err == want }
+}
+
+priv fn ep_child_err(m: EpochManifest, parent: EpochManifest, want: VaultError) -> bool {
+    try { epoch_verify_child(m, parent)?; false } catch { err => err == want }
+}
+
+test "ep_genesis_and_child_reject_self_auth_and_wrong_device_id" {
+    let gnonce = ep_fill32(0xa1)
+    let root_seed = ep_fill32(0x10)
+    let root = ep_derived_member(0x10, MemberRole.RecoveryRoot, true)?
+    let vid = vault_id_from_recovery(root.ed_pk, gnonce)?
+    let k0 = ep_fill32(0xb0)
+    let cmt0 = epoch_key_commitment(k0)?
+
+    let genesis = ep_manifest_full(vid, gnonce, 0u64, [], [root.clone()], cmt0, [], root.device_id)
+    epoch_sign(mut genesis, root_seed)?
+    epoch_verify_genesis(genesis, root.ed_pk)?
+
+    // Self-authorizing attacker manifest rejected by epoch_verify_genesis.
+    let atk_seed = ep_fill32(0x99)
+    let atk_admin = ep_derived_member(0x99, MemberRole.Admin, true)?
+    let atk_vid = vault_id_from_recovery(atk_admin.ed_pk, gnonce)?
+    let fake_gen1 = ep_manifest_full(atk_vid, gnonce, 0u64, [], [atk_admin.clone()], cmt0, [], atk_admin.device_id)
+    epoch_sign(mut fake_gen1, atk_seed)?
+    assert ep_genesis_err(fake_gen1, root.ed_pk, VaultError.Unauthorized)
+    assert ep_genesis_err(fake_gen1, atk_admin.ed_pk, VaultError.Unauthorized)
+
+    let atk_root = ep_derived_member(0x99, MemberRole.RecoveryRoot, true)?
+    let atk_root_id = atk_root.device_id
+    let fake_gen2 = ep_manifest_full(vid, gnonce, 0u64, [], [atk_root], cmt0, [], atk_root_id)
+    epoch_sign(mut fake_gen2, atk_seed)?
+    assert ep_genesis_err(fake_gen2, root.ed_pk, VaultError.Unauthorized)
+
+    // Wrong device_id for a member's key rejected by genesis and child.
+    let bad_root = DeviceRecord {
+        device_id: ep_device(0x7e),
+        role: MemberRole.RecoveryRoot,
+        ed_pk: root.ed_pk,
+        kem_lr_pk: root.kem_lr_pk,
+        noise_pk: root.noise_pk,
+        active: true,
+    }
+    let bad_root_id = bad_root.device_id
+    let bad_gen = ep_manifest_full(vid, gnonce, 0u64, [], [bad_root], cmt0, [], bad_root_id)
+    epoch_sign(mut bad_gen, root_seed)?
+    assert ep_genesis_err(bad_gen, root.ed_pk, VaultError.InvalidFormat)
+
+    // Valid child adding an admin passes epoch_verify_child when RecoveryRoot is preserved and wrapped.
+    let g_id = epoch_id(genesis)?
+    let admin = ep_derived_member(0x20, MemberRole.Admin, true)?
+    let child1 = ep_manifest_full(vid, gnonce, 1u64, [g_id], ep_sorted_pair(root, admin), cmt0, [], root.device_id)
+    let c1_eid = epoch_id(child1)?
+    child1.wrapped_keys.push(epoch_wrap_key_x25519(vid, c1_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x31))?)
+    epoch_sign(mut child1, root_seed)?
+    epoch_verify_child(child1, genesis)?
+
+    // Self-authorizing attacker (not in parent.members, lists self as Admin) rejected!
+    let c1_id = epoch_id(child1)?
+    let evil_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], [atk_admin.clone()], cmt0, [], atk_admin.device_id)
+    epoch_sign(mut evil_child, atk_seed)?
+    assert ep_child_err(evil_child, child1, VaultError.Unauthorized)
+
+    // Attacker trying key-swap on existing admin device_id rejected.
+    let swapped_admin = DeviceRecord {
+        device_id: admin.device_id,
+        role: MemberRole.Admin,
+        ed_pk: atk_admin.ed_pk,
+        kem_lr_pk: admin.kem_lr_pk,
+        noise_pk: admin.noise_pk,
+        active: true,
+    }
+    let swap_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, swapped_admin), cmt0, [], admin.device_id)
+    epoch_sign(mut swap_child, atk_seed)?
+    assert ep_child_err(swap_child, child1, VaultError.InvalidFormat)
+
+    // Wrong seq / missing parent / wrong genesis_nonce rejected.
+    let bad_seq = ep_manifest_full(vid, gnonce, 3u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    epoch_sign(mut bad_seq, ep_fill32(0x20))?
+    assert ep_child_err(bad_seq, child1, VaultError.InvalidFormat)
+    let bad_par = ep_manifest_full(vid, gnonce, 2u64, [g_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    epoch_sign(mut bad_par, ep_fill32(0x20))?
+    assert ep_child_err(bad_par, child1, VaultError.MissingParent)
+    let bad_nonce = ep_manifest_full(vid, ep_fill32(0xa2), 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    epoch_sign(mut bad_nonce, ep_fill32(0x20))?
+    assert ep_child_err(bad_nonce, child1, VaultError.Unauthorized)
+
+    // Admin self-revocation works because signer is authorized against parent.members.
+    let rev_admin = DeviceRecord {
+        device_id: admin.device_id,
+        role: MemberRole.Admin,
+        ed_pk: admin.ed_pk,
+        kem_lr_pk: admin.kem_lr_pk,
+        noise_pk: admin.noise_pk,
+        active: false,
+    }
+    // Dropping, deactivating, demoting, or omitting the RecoveryRoot wrap is rejected.
+    let drop_root = ep_manifest_full(vid, gnonce, 2u64, [c1_id], [admin.clone()], cmt0, [], admin.device_id)
+    epoch_sign(mut drop_root, ep_fill32(0x20))?
+    assert ep_child_err(drop_root, child1, VaultError.Unauthorized)
+
+    let off_root = DeviceRecord {
+        device_id: root.device_id, role: MemberRole.RecoveryRoot,
+        ed_pk: root.ed_pk, kem_lr_pk: root.kem_lr_pk, noise_pk: root.noise_pk, active: false,
+    }
+    let off_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(off_root, admin), cmt0, [], admin.device_id)
+    let off_eid = epoch_id(off_child)?
+    off_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, off_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x34))?)
+    epoch_sign(mut off_child, ep_fill32(0x20))?
+    assert ep_child_err(off_child, child1, VaultError.Unauthorized)
+
+    let dem_root = DeviceRecord {
+        device_id: root.device_id, role: MemberRole.Admin,
+        ed_pk: root.ed_pk, kem_lr_pk: root.kem_lr_pk, noise_pk: root.noise_pk, active: true,
+    }
+    let dem_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(dem_root, admin), cmt0, [], admin.device_id)
+    let dem_eid = epoch_id(dem_child)?
+    dem_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, dem_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x35))?)
+    epoch_sign(mut dem_child, ep_fill32(0x20))?
+    assert ep_child_err(dem_child, child1, VaultError.Unauthorized)
+
+    let nowrap_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    epoch_sign(mut nowrap_child, ep_fill32(0x20))?
+    assert ep_child_err(nowrap_child, child1, VaultError.Unauthorized)
+
+    // Extra RecoveryRoot in genesis (active or inactive) is rejected.
+    let extra_root = ep_derived_member(0x30, MemberRole.RecoveryRoot, true)?
+    let extra_root_off = ep_derived_member(0x30, MemberRole.RecoveryRoot, false)?
+    let gen_two = ep_manifest_full(vid, gnonce, 0u64, [], ep_sorted_pair(root, extra_root), cmt0, [], root.device_id)
+    epoch_sign(mut gen_two, root_seed)?
+    assert ep_genesis_err(gen_two, root.ed_pk, VaultError.Unauthorized)
+    let gen_two_off = ep_manifest_full(vid, gnonce, 0u64, [], ep_sorted_pair(root, extra_root_off), cmt0, [], root.device_id)
+    epoch_sign(mut gen_two_off, root_seed)?
+    assert ep_genesis_err(gen_two_off, root.ed_pk, VaultError.Unauthorized)
+
+    // Admin cannot add a new RecoveryRoot, promote itself, or reactivate an inactive RecoveryRoot.
+    let add_root_members: Vec<DeviceRecord> = [root.clone(), admin.clone(), extra_root.clone()]
+    add_root_members.sort_by { a, b => {
+        let c = ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes)
+        if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+    } }
+    let add_root_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], add_root_members, cmt0, [], admin.device_id)
+    let add_eid = epoch_id(add_root_child)?
+    add_root_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, add_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x36))?)
+    epoch_sign(mut add_root_child, ep_fill32(0x20))?
+    assert ep_child_err(add_root_child, child1, VaultError.Unauthorized)
+
+    let promo_admin = DeviceRecord {
+        device_id: admin.device_id, role: MemberRole.RecoveryRoot,
+        ed_pk: admin.ed_pk, kem_lr_pk: admin.kem_lr_pk, noise_pk: admin.noise_pk, active: true,
+    }
+    let promo_child = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, promo_admin), cmt0, [], admin.device_id)
+    let promo_eid = epoch_id(promo_child)?
+    promo_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, promo_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x37))?)
+    epoch_sign(mut promo_child, ep_fill32(0x20))?
+    assert ep_child_err(promo_child, child1, VaultError.Unauthorized)
+
+    let off_parent_members: Vec<DeviceRecord> = [root.clone(), admin.clone(), extra_root_off.clone()]
+    off_parent_members.sort_by { a, b => {
+        let c = ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes)
+        if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+    } }
+    let off_parent = ep_manifest_full(vid, gnonce, 1u64, [g_id], off_parent_members, cmt0, [], root.device_id)
+    let off_pid = epoch_id(off_parent)?
+    let react_members: Vec<DeviceRecord> = [root.clone(), admin.clone(), extra_root.clone()]
+    react_members.sort_by { a, b => {
+        let c = ep_cmp_bytes32(a.device_id.bytes, b.device_id.bytes)
+        if c < 0 { Ordering.Less } else if c > 0 { Ordering.Greater } else { Ordering.Equal }
+    } }
+    let react_child = ep_manifest_full(vid, gnonce, 2u64, [off_pid], react_members, cmt0, [], admin.device_id)
+    let react_eid = epoch_id(react_child)?
+    react_child.wrapped_keys.push(epoch_wrap_key_x25519(vid, react_eid, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x38))?)
+    epoch_sign(mut react_child, ep_fill32(0x20))?
+    assert ep_child_err(react_child, off_parent, VaultError.Unauthorized)
+
+    // Malformed RecoveryRoot wrapped_keys entries (empty, wrong kem_id, wrong ct len) are rejected.
+    let bad_wrap_empty = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [
+        WrappedEpochKey { device_id: root.device_id, prekey_id: 0u64, kem_id: KEM_ID_X25519, enc: [], ct: [] },
+    ], admin.device_id)
+    epoch_sign(mut bad_wrap_empty, ep_fill32(0x20))?
+    assert ep_child_err(bad_wrap_empty, child1, VaultError.Unauthorized)
+    let bad_wrap_kem = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [
+        WrappedEpochKey { device_id: root.device_id, prekey_id: 0u64, kem_id: KEM_ID_XWING, enc: Vec.filled<u8>(32u64, 1u8), ct: Vec.filled<u8>(48u64, 2u8) },
+    ], admin.device_id)
+    epoch_sign(mut bad_wrap_kem, ep_fill32(0x20))?
+    assert ep_child_err(bad_wrap_kem, child1, VaultError.Unauthorized)
+    let bad_wrap_len = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, admin), cmt0, [
+        WrappedEpochKey { device_id: root.device_id, prekey_id: 0u64, kem_id: KEM_ID_X25519, enc: Vec.filled<u8>(32u64, 1u8), ct: Vec.filled<u8>(47u64, 2u8) },
+    ], admin.device_id)
+    epoch_sign(mut bad_wrap_len, ep_fill32(0x20))?
+    assert ep_child_err(bad_wrap_len, child1, VaultError.Unauthorized)
+
+    let child2 = ep_manifest_full(vid, gnonce, 2u64, [c1_id], ep_sorted_pair(root, rev_admin), cmt0, [], admin.device_id)
+    let c2_id = epoch_id(child2)?
+    child2.wrapped_keys.push(epoch_wrap_key_x25519(vid, c2_id, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x32))?)
+    epoch_sign(mut child2, ep_fill32(0x20))?
+    epoch_verify_child(child2, child1)?
+
+    // Revoked admin can no longer sign the next child.
+    let child3 = ep_manifest_full(vid, gnonce, 3u64, [c2_id], ep_sorted_pair(root, admin), cmt0, [], admin.device_id)
+    let c3_id = epoch_id(child3)?
+    child3.wrapped_keys.push(epoch_wrap_key_x25519(vid, c3_id, root.device_id, 0u64, root.kem_lr_pk, ep_fill32(0x11), ep_fill32(0x33))?)
+    epoch_sign(mut child3, ep_fill32(0x20))?
+    assert ep_child_err(child3, child2, VaultError.Unauthorized)
+}
+
+test "ep_unwrap_key_verified_rejects_split_key_wrap" {
+    let gnonce = ep_fill32(0xc1)
+    let root_seed = ep_fill32(0x10)
+    let root = ep_derived_member(0x10, MemberRole.RecoveryRoot, true)?
+    let sk_a = ep_fill32(0x50)
+    let sk_b = ep_fill32(0x60)
+    let pk_a = db_crypto.x25519_public(sk_a)
+    let pk_b = db_crypto.x25519_public(sk_b)
+    let vid = vault_id_from_recovery(root.ed_pk, gnonce)?
+    let k_good = ep_fill32(0x71)
+    let k_evil = ep_fill32(0x72)
+    let cmt = epoch_key_commitment(k_good)?
+
+    let root_id = root.device_id
+    let m = ep_manifest_full(vid, gnonce, 0u64, [], [root], cmt, [], root_id)
+    let eid = epoch_id(m)?
+    let w_a = epoch_wrap_key_x25519(vid, eid, ep_device(0x01), 1u64, pk_a, k_good, ep_fill32(0x81))?
+    let w_b = epoch_wrap_key_x25519(vid, eid, ep_device(0x02), 1u64, pk_b, k_evil, ep_fill32(0x82))?
+    m.wrapped_keys.push(w_a)
+    m.wrapped_keys.push(w_b)
+    epoch_sign(mut m, root_seed)?
+
+    let got_a = epoch_unwrap_key_verified(m, m.wrapped_keys[0], sk_a)?
+    assert db_crypto.ct_eq(got_a, k_good)
+    let rejected_b: bool = try {
+        let _ = epoch_unwrap_key_verified(m, m.wrapped_keys[1], sk_b)?
+        false
+    } catch {
+        err => err == VaultError.Unauthorized
+    }
+    assert rejected_b
+}

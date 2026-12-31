@@ -1,0 +1,766 @@
+/// Write-once, ciphertext-addressed local store over `std.sys.Fs` with atomic staged links,
+/// `SyncMode.Stable`, and `sync_dir_os` durability ordering (Wave 2b hole `store`, prefix `str_`).
+/// See `INTERFACE.md` §4.5 and `docs/ARCHITECTURE.md` (D4, P10).
+namespace db_store
+
+/// Maximum byte size accepted when reading a signed `LocalHead` file (1 MiB).
+pub const HEAD_MAX_BYTES: u64 = 1024 * 1024
+/// Maximum byte size accepted when reading a WAL segment file (256 MiB).
+pub const WAL_MAX_SEGMENT_BYTES: u64 = 256 * 1024 * 1024
+/// Maximum byte size accepted when reading a pack, object, or blob file (512 MiB).
+pub const PACK_MAX_BYTES: u64 = 512 * 1024 * 1024
+
+priv const STR_MODE_FILE: u32 = 384u32 // 0o600
+priv const STR_MODE_DIR: u32 = 448u32  // 0o700
+
+/// Handle identifying an initialized local store root directory.
+pub struct StoreHandle {
+    pub root: str,
+}
+
+priv fn str_map_io(err: std.sys.IoError) -> StoreError {
+    if err.kind is std.sys.IoKind.NotFound {
+        StoreError.NotFound
+    } else if err.kind is std.sys.IoKind.Exists {
+        StoreError.AlreadyExists
+    } else {
+        StoreError.Io
+    }
+}
+
+priv fn str_has_nul(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == 0u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn str_hash(data: [u8]) -> [u8; 32] fails { StoreError } {
+    try {
+        db_crypto.blake3_hash(data)?
+    } catch {
+        _ => fail StoreError.Crypto
+    }
+}
+
+priv fn str_verify_hash(data: [u8], expected: db_vault.BlobHash) fails { StoreError } {
+    let got: [u8; 32] = str_hash(data)?
+    if !db_crypto.ct_eq(got, expected.bytes) {
+        fail StoreError.Corrupt
+    }
+}
+
+priv fn str_parent(path: str) -> str {
+    let i: u64 = path.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if path.byte(i) == 47u8 {
+            if i == 0u64 {
+                return "/"
+            }
+            let prefix: view str = path[0..i]
+            let out: str = ""
+            out.push(prefix)
+            return out
+        }
+    }
+    ""
+}
+
+priv fn str_basename(path: str) -> str {
+    let i: u64 = path.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if path.byte(i) == 47u8 {
+            let tail: view str = path[i + 1u64..path.len()]
+            let out: str = ""
+            out.push(tail)
+            return out
+        }
+    }
+    path.clone()
+}
+
+priv fn str_dir_or_dot(dir: str) -> str {
+    if dir.len() == 0u64 { "." } else { dir.clone() }
+}
+
+priv fn str_trim_root(root: str) -> str {
+    let end: u64 = root.len()
+    while end > 1u64 && root.byte(end - 1u64) == 47u8 {
+        end = end - 1u64
+    }
+    let prefix: view str = root[0..end]
+    let out: str = ""
+    out.push(prefix)
+    out
+}
+
+priv fn str_sync_dir(dir: str) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    } catch {
+        err => fail str_map_io(err)
+    }
+}
+
+priv fn str_remove_quiet(path: std.path.OsPath) needs { std.sys.Fs } {
+    let res: Result<bool, std.sys.IoError> = try {
+        std.sys.Fs.remove_os(path)?
+        Result.Ok { value: true }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    let _ = res
+}
+
+priv fn str_unlock_quiet(fd: std.os.Fd) needs { std.sys.Fs } {
+    let res: Result<bool, std.sys.IoError> = try {
+        std.sys.Fs.lock(fd, std.os.FlockMode.Unlock)?
+        Result.Ok { value: true }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    let _ = res
+}
+
+priv fn str_close(move fd: std.os.Fd) needs { std.sys.Fs } fails { StoreError } {
+    try { std.sys.Fs.close(move fd)? } catch { err => fail str_map_io(err) }
+}
+
+priv fn str_stat_opt(os_path: std.path.OsPath) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { StoreError } {
+    try {
+        Option.Some { value: std.sys.Fs.stat_os(os_path)? }
+    } catch {
+        err => if err.kind is std.sys.IoKind.NotFound { Option.None } else { fail str_map_io(err) }
+    }
+}
+
+priv fn str_stat_is_dir(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch { err => fail str_map_io(err) }
+    st.kind is std.sys.FileKind.Dir
+}
+
+priv fn str_mkdir_or_exists(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    try {
+        std.sys.Fs.create_dir_mode(path, STR_MODE_DIR)?
+        true
+    } catch {
+        err => {
+            if err.kind is std.sys.IoKind.Exists && str_stat_is_dir(path)? {
+                false
+            } else {
+                fail str_map_io(err)
+            }
+        }
+    }
+}
+
+/// Ensure `path` exists as a non-symlink directory, creating missing ancestors with mode `0o700`.
+/// Returns `true` iff this call created the leaf directory `path`.
+priv fn str_ensure_dir(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if path == "/" || path == "." {
+        if !str_stat_is_dir(path)? { fail StoreError.Io }
+        return false
+    }
+    try {
+        std.sys.Fs.create_dir_mode(path, STR_MODE_DIR)?
+        true
+    } catch {
+        err => {
+            if err.kind is std.sys.IoKind.Exists {
+                if !str_stat_is_dir(path)? { fail StoreError.Io }
+                false
+            } else if err.kind is std.sys.IoKind.NotFound {
+                let parent: str = str_parent(path)
+                if parent.len() == 0u64 || parent == path { fail str_map_io(err) }
+                let _ = str_ensure_dir(parent)?
+                str_mkdir_or_exists(path)?
+            } else {
+                fail str_map_io(err)
+            }
+        }
+    }
+}
+
+priv fn str_open_regular(path: str, how: std.sys.OpenHow, mode: u32, must_exist: bool, max_bytes: Option<u64>) -> std.os.Fd needs { std.sys.Fs } fails { StoreError } {
+    let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
+    let pre: Option<std.sys.Stat> = str_stat_opt(os_path)?
+    if pre is Option.None && must_exist { fail StoreError.NotFound }
+    if pre is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
+        if max_bytes is Option.Some { value: lim } && st.len > lim { fail StoreError.Corrupt }
+    }
+    let fd: std.os.Fd = try { std.sys.Fs.open_mode_os(os_path, how, mode)? } catch { err => fail str_map_io(err) }
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let ref_st: std.sys.Stat = match pre {
+            Option.Some { value: st } => st,
+            Option.None => {
+                let post: std.sys.Stat = try { std.sys.Fs.stat_os(os_path)? } catch { err => fail str_map_io(err) }
+                if !(post.kind is std.sys.FileKind.File) { fail StoreError.Io }
+                post
+            },
+        }
+        let st_fd: std.sys.Stat = try { std.sys.Fs.stat_fd(fd)? } catch { err => fail str_map_io(err) }
+        if !(st_fd.kind is std.sys.FileKind.File) { fail StoreError.Io }
+        if ref_st.inode != 0u64 && st_fd.inode != 0u64
+            && (ref_st.inode != st_fd.inode || ref_st.dev != st_fd.dev) {
+            fail StoreError.Io
+        }
+        if max_bytes is Option.Some { value: lim } && st_fd.len > lim { fail StoreError.Corrupt }
+    }
+    move fd
+}
+
+priv fn str_read_fd_bounded(fd: std.os.Fd, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let n: u64 = try { std.sys.Fs.read_some(fd, mut buf)? } catch { err => fail str_map_io(err) }
+        if buf.len() > max_bytes { fail StoreError.Corrupt }
+        if n == 0u64 { break }
+    }
+    buf.into_vec()
+}
+
+priv fn str_read_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let fd: std.os.Fd = str_open_regular(path, std.sys.OpenHow.Read, 0u32, true, Option.Some { value: max_bytes })?
+    let bytes: Vec<u8> = []
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        bytes = str_read_fd_bounded(fd, max_bytes)?
+    }
+    str_close(move fd)?
+    bytes
+}
+
+priv fn str_open_stage(tmp_os: std.path.OsPath) -> std.os.Fd needs { std.sys.Fs } fails { StoreError } {
+    let first: Result<std.os.Fd, std.sys.IoError> = try {
+        Result.Ok {
+            value: std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, STR_MODE_FILE)?,
+        }
+    } catch {
+        err => Result.Err { error: err }
+    }
+    match first {
+        Result.Ok { value: fd } => return move fd,
+        Result.Err { error } => {
+            if !(error.kind is std.sys.IoKind.Exists) {
+                fail str_map_io(error)
+            }
+        }
+    }
+    if str_stat_opt(tmp_os)? is Option.Some { value: st } {
+        if st.kind is std.sys.FileKind.File || st.kind is std.sys.FileKind.Symlink {
+            str_remove_quiet(tmp_os)
+        } else {
+            fail StoreError.Io
+        }
+    }
+    try {
+        std.sys.Fs.open_mode_os(tmp_os, std.sys.OpenHow.CreateNew, STR_MODE_FILE)?
+    } catch {
+        err => {
+            if err.kind is std.sys.IoKind.Exists {
+                fail StoreError.Io
+            }
+            fail str_map_io(err)
+        }
+    }
+}
+
+/// Atomically create `path` write-once by staging to `.<basename>.tmp` (mode `0o600`),
+/// writing all bytes, flushing with `SyncMode.Stable`, closing, hard-linking to `path`,
+/// removing the staging link, and calling `sync_dir_os` on the parent directory.
+priv fn str_write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { StoreError } {
+    let path_os: std.path.OsPath = std.path.OsPath.from_str(path)
+    if str_stat_opt(path_os)? is Option.Some { value: st } {
+        if st.kind is std.sys.FileKind.Symlink { fail StoreError.Io }
+        fail StoreError.AlreadyExists
+    }
+    let dir: str = str_parent(path)
+    let sync_dir: str = str_dir_or_dot(dir)
+    let base: str = str_basename(path)
+    let tmp_name: str = ".$base.tmp"
+    let tmp_str: str = if dir.len() == 0u64 { tmp_name } else { sp_join_rel(dir, tmp_name) }
+    let tmp_os: std.path.OsPath = std.path.OsPath.from_str(tmp_str)
+
+    let fd: std.os.Fd = str_open_stage(tmp_os)?
+    errdefer str_remove_quiet(tmp_os)
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        try {
+            std.sys.Fs.write_all(fd, bytes)?
+            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        } catch {
+            err => fail str_map_io(err)
+        }
+    }
+    str_close(move fd)?
+    try { std.sys.Fs.link_os(tmp_os, path_os)? } catch { err => fail str_map_io(err) }
+    str_remove_quiet(tmp_os)
+    str_sync_dir(sync_dir)?
+}
+
+priv fn str_verify_and_sync_existing(
+    path: str,
+    hash: db_vault.BlobHash,
+    dir: str,
+) needs { std.sys.Fs } fails { StoreError } {
+    let fd: std.os.Fd = str_open_regular(path, std.sys.OpenHow.Read, 0u32, true, Option.Some { value: PACK_MAX_BYTES })?
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        let existing: Vec<u8> = str_read_fd_bounded(fd, PACK_MAX_BYTES)?
+        str_verify_hash(existing.view_of(), hash)?
+        try { std.sys.Fs.sync(fd, std.os.SyncMode.Stable)? } catch { err => fail str_map_io(err) }
+    }
+    str_close(move fd)?
+    str_sync_dir(str_dir_or_dot(dir))?
+}
+
+priv fn str_put_cas(
+    path: str,
+    data: [u8],
+    hash: db_vault.BlobHash,
+    dir: str,
+) needs { std.sys.Fs } fails { StoreError } {
+    let _ = str_ensure_dir(dir)?
+    let exists: bool = try {
+        str_write_new(path, data)?
+        false
+    } catch {
+        err => {
+            if err == StoreError.AlreadyExists {
+                true
+            } else {
+                fail err
+            }
+        }
+    }
+    if exists {
+        str_verify_and_sync_existing(path, hash, dir)?
+    }
+    str_sync_dir(str_dir_or_dot(str_parent(dir)))?
+}
+
+/// Initialize (or idempotently reopen) a local store rooted at `root`.
+/// Rejects empty or NUL-containing paths (`.InvalidParam`), trims trailing slashes
+/// preserving `"/"`, creates missing directories with mode `0o700`, and flushes each
+/// with `sync_dir_os`.
+pub fn store_init(root: str) -> StoreHandle needs { std.sys.Fs } fails { StoreError } {
+    if root.len() == 0u64 || str_has_nul(root) {
+        fail StoreError.InvalidParam
+    }
+    let trimmed: str = str_trim_root(root)
+    let _ = str_ensure_dir(trimmed)?
+    let names: Vec<str> = ["wal", "packs", "objects", "blobs", "heads"]
+    for name: str in names {
+        let _ = str_ensure_dir(sp_join_rel(trimmed, name))?
+    }
+    str_sync_dir(trimmed)?
+    for name: str in names {
+        str_sync_dir(sp_join_rel(trimmed, name))?
+    }
+    StoreHandle { root: trimmed }
+}
+
+pub fn store_put_object(store: StoreHandle, data: [u8]) -> db_vault.BlobHash needs { std.sys.Fs } fails { StoreError } {
+    let hash = db_vault.BlobHash { bytes: str_hash(data)? }
+    let path: str = object_path(store.root, hash)
+    str_put_cas(path, data, hash, str_parent(path))?
+    hash
+}
+
+pub fn store_get_object(store: StoreHandle, hash: db_vault.BlobHash) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let bytes: Vec<u8> = str_read_bounded(object_path(store.root, hash), PACK_MAX_BYTES)?
+    str_verify_hash(bytes.view_of(), hash)?
+    bytes
+}
+
+pub fn store_has_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let Option.Some { value: st } = str_stat_opt(std.path.OsPath.from_str(object_path(store.root, hash)))? else {
+        return false
+    }
+    if st.kind is std.sys.FileKind.Symlink { fail StoreError.Io }
+    st.kind is std.sys.FileKind.File
+}
+
+priv fn str_hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { (b - 48u8).to_i32() } else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_i32() } else { -1i32 }
+}
+
+priv fn str_parse_obj_name(shard: str, name: str) -> Option<db_vault.BlobHash> {
+    if name.len() != 68u64 || name.byte(64u64) != 46u8 || name.byte(65u64) != 111u8
+        || name.byte(66u64) != 98u8 || name.byte(67u64) != 106u8
+        || name.byte(0u64) != shard.byte(0u64) || name.byte(1u64) != shard.byte(1u64) { return Option.None }
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32u64 {
+        let hi: i32 = str_hex_val(name.byte(i * 2u64))
+        let lo: i32 = str_hex_val(name.byte(i * 2u64 + 1u64))
+        if hi < 0i32 || lo < 0i32 { return Option.None }
+        out[i] = ((hi << 4i32) | lo).to_u8()
+    }
+    Option.Some { value: db_vault.BlobHash { bytes: out } }
+}
+
+priv fn str_cmp_hash(a: db_vault.BlobHash, b: db_vault.BlobHash) -> i32 {
+    for i: u64 in 0..32u64 {
+        if a.bytes[i] != b.bytes[i] { return if a.bytes[i] < b.bytes[i] { -1i32 } else { 1i32 } }
+    }
+    0i32
+}
+
+priv fn str_sort_hashes_asc(mut hashes: Vec<db_vault.BlobHash>) {
+    let gap: u64 = hashes.len() / 2u64
+    while gap > 0u64 {
+        for i: u64 in gap..hashes.len() {
+            let key: db_vault.BlobHash = hashes[i]
+            let j: u64 = i
+            while j >= gap && str_cmp_hash(hashes[j - gap], key) > 0i32 { hashes[j] = hashes[j - gap]; j -= gap }
+            hashes[j] = key
+        }
+        gap = gap / 2u64
+    }
+}
+
+priv fn str_dir_exists(path: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let Option.Some { value: st } = str_stat_opt(std.path.OsPath.from_str(path))? else { return false }
+    if !(st.kind is std.sys.FileKind.Dir) { fail StoreError.Io }
+    true
+}
+
+/// Scans `objects/<xx>/<hex>.obj` for regular non-symlink files matching their 2-hex shard,
+/// returning sorted ascending `BlobHash`es (`[]` if `objects` absent; `.Io` if non-dir/symlink).
+pub fn store_list_objects(store: StoreHandle) -> Vec<db_vault.BlobHash> needs { std.sys.Fs } fails { StoreError } {
+    let obj_dir: str = sp_join_rel(store.root, "objects")
+    if !str_dir_exists(obj_dir)? { return [] }
+    let shards = try { std.sys.Fs.list(obj_dir)? } catch { err => if err.kind is std.sys.IoKind.NotFound { return [] } else { fail str_map_io(err) } }
+    let out: Vec<db_vault.BlobHash> = []
+    for s: std.sys.DirEntry in shards {
+        if s.name.len() != 2u64 || str_hex_val(s.name.byte(0u64)) < 0i32 || str_hex_val(s.name.byte(1u64)) < 0i32 { continue }
+        let sdir: str = sp_join_rel(obj_dir, s.name)
+        let Option.Some { value: sst } = str_stat_opt(std.path.OsPath.from_str(sdir))? else { continue }
+        if !(sst.kind is std.sys.FileKind.Dir) { continue }
+        let files = try { std.sys.Fs.list(sdir)? } catch { err => if err.kind is std.sys.IoKind.NotFound { continue } else { fail str_map_io(err) } }
+        for f: std.sys.DirEntry in files {
+            let Option.Some { value: h } = str_parse_obj_name(s.name, f.name) else { continue }
+            let Option.Some { value: fst } = str_stat_opt(std.path.OsPath.from_str(sp_join_rel(sdir, f.name)))? else { continue }
+            if fst.kind is std.sys.FileKind.File { out.push(h) }
+        }
+    }
+    str_sort_hashes_asc(mut out)
+    out
+}
+
+/// Removes `objects/<xx>/<hex>.obj` if present as a regular file (`false` if absent).
+/// Rejects symlink/non-dir `objects` or shard dirs and non-regular entries (`.Io`); syncs shard.
+pub fn store_delete_object(store: StoreHandle, hash: db_vault.BlobHash) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if !str_dir_exists(sp_join_rel(store.root, "objects"))? { return false }
+    let path: str = object_path(store.root, hash)
+    let shard_dir: str = str_parent(path)
+    if !str_dir_exists(shard_dir)? { return false }
+    let os_path: std.path.OsPath = std.path.OsPath.from_str(path)
+    let Option.Some { value: st } = str_stat_opt(os_path)? else { return false }
+    if !(st.kind is std.sys.FileKind.File) { fail StoreError.Io }
+    try { std.sys.Fs.remove_os(os_path)? } catch {
+        err => if err.kind is std.sys.IoKind.NotFound { return false } else { fail str_map_io(err) }
+    }
+    str_sync_dir(shard_dir)?
+    true
+}
+
+pub fn store_put_blob(store: StoreHandle, data: [u8]) -> db_vault.BlobHash needs { std.sys.Fs } fails { StoreError } {
+    let hash = db_vault.BlobHash { bytes: str_hash(data)? }
+    let path: str = blob_path(store.root, hash)
+    str_put_cas(path, data, hash, str_parent(path))?
+    hash
+}
+
+pub fn store_get_blob(store: StoreHandle, hash: db_vault.BlobHash) -> Vec<u8> needs { std.sys.Fs } fails { StoreError } {
+    let bytes: Vec<u8> = str_read_bounded(blob_path(store.root, hash), PACK_MAX_BYTES)?
+    str_verify_hash(bytes.view_of(), hash)?
+    bytes
+}
+
+/// Truncate WAL segment `seg` to `valid_offset` under an exclusive advisory lock and flush
+/// with `SyncMode.Stable`. Rejects `valid_offset` beyond current size (`.InvalidParam`)
+/// and symlinks / non-regular files (`.Io`).
+pub fn store_truncate_wal(store: StoreHandle, seg: u64, valid_offset: u64) needs { std.sys.Fs } fails { StoreError } {
+    let fd: std.os.Fd = str_open_regular(wal_path(store.root, seg), std.sys.OpenHow.ReadWrite, STR_MODE_FILE, true, Option.None)?
+    {
+        errdefer {
+            str_unlock_quiet(fd)
+            std.sys.Fs.close_quiet(move fd)
+        }
+        try {
+            std.sys.Fs.lock(fd, std.os.FlockMode.Exclusive)?
+        } catch {
+            err => fail str_map_io(err)
+        }
+        let cur_size: u64 = try {
+            std.sys.Fs.size(fd)?
+        } catch {
+            err => fail str_map_io(err)
+        }
+        if valid_offset > cur_size {
+            fail StoreError.InvalidParam
+        }
+        try {
+            std.sys.Fs.truncate(fd, valid_offset)?
+            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        } catch {
+            err => fail str_map_io(err)
+        }
+        str_unlock_quiet(fd)
+    }
+    str_close(move fd)?
+}
+
+/// Append one framed WAL record to segment `seg` (mode `0o600`), guarded by an exclusive
+/// advisory lock, rolling back to the pre-append size if `write_all` fails, then flushing
+/// with `SyncMode.Stable` and `sync_dir_os`.
+/// Callers reopening a segment after a crash must inspect `store_read_wal`'s `truncated`
+/// flag and call `store_truncate_wal(store, seg, scan.valid_offset)` before appending.
+pub fn store_append_wal(store: StoreHandle, seg: u64, payload: [u8]) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let frame: Vec<u8> = wal_encode_record(payload)?
+    let fd: std.os.Fd = str_open_regular(wal_path(store.root, seg), std.sys.OpenHow.Append, STR_MODE_FILE, false, Option.None)?
+    let new_size: u64 = 0u64
+    {
+        errdefer {
+            str_unlock_quiet(fd)
+            std.sys.Fs.close_quiet(move fd)
+        }
+        let prev_size: u64 = try {
+            std.sys.Fs.lock(fd, std.os.FlockMode.Exclusive)?
+            std.sys.Fs.size(fd)?
+        } catch {
+            _ => fail StoreError.Io
+        }
+        let write_res: Result<bool, std.sys.IoError> = try {
+            std.sys.Fs.write_all(fd, frame.view_of())?
+            Result.Ok { value: true }
+        } catch {
+            err => Result.Err { error: err }
+        }
+        if write_res is Result.Err { .. } {
+            try {
+                std.sys.Fs.truncate(fd, prev_size)?
+                std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+            } catch {
+                _ => fail StoreError.Corrupt
+            }
+            fail StoreError.Io
+        }
+        try {
+            std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+            new_size = std.sys.Fs.size(fd)?
+        } catch {
+            _ => fail StoreError.Io
+        }
+        str_unlock_quiet(fd)
+    }
+    str_close(move fd)?
+    str_sync_dir(sp_join_rel(store.root, "wal"))?
+    new_size
+}
+
+pub fn store_read_wal(store: StoreHandle, seg: u64) -> WalScanResult needs { std.sys.Fs } fails { StoreError } {
+    let bytes: Vec<u8> = str_read_bounded(wal_path(store.root, seg), WAL_MAX_SEGMENT_BYTES)?
+    wal_scan_records(bytes.view_of())?
+}
+
+pub fn store_write_pack(store: StoreHandle, pack: PackFile) needs { std.sys.Fs } fails { StoreError } {
+    let gen: u64 = pack.pack_gen
+    let bytes: Vec<u8> = pack_encode(pack)?
+    if bytes.len() > PACK_MAX_BYTES { fail StoreError.InvalidParam }
+    str_write_new(pack_path(store.root, gen), bytes.view_of())?
+}
+
+pub fn store_read_pack(store: StoreHandle, gen: u64) -> PackFile needs { std.sys.Fs } fails { StoreError } {
+    let bytes: Vec<u8> = str_read_bounded(pack_path(store.root, gen), PACK_MAX_BYTES)?
+    let pack: PackFile = pack_decode(bytes.view_of())?
+    if pack.pack_gen != gen {
+        fail StoreError.Corrupt
+    }
+    pack
+}
+
+pub fn store_write_head(store: StoreHandle, head: LocalHead) needs { std.sys.Fs } fails { StoreError } {
+    if head.version != STORE_VERSION {
+        fail StoreError.BadVersion
+    }
+    if !hd_check_tip_lists(head) {
+        fail StoreError.InvalidParam
+    }
+    let seq: u64 = head.seq
+    let bytes: Vec<u8> = head_encode(head)?
+    str_write_new(head_path(store.root, seq), bytes.view_of())?
+}
+
+priv fn str_parse_head_name(name: str) -> Option<u64> {
+    let n: u64 = name.len()
+    if n < 13u64 {
+        return Option.None
+    }
+    if name.byte(0) != 104u8 || name.byte(1) != 101u8 || name.byte(2) != 97u8
+        || name.byte(3) != 100u8 || name.byte(4) != 45u8 {
+        return Option.None
+    }
+    let suffix_start: u64 = n - 7u64
+    if name.byte(suffix_start) != 46u8 || name.byte(suffix_start + 1u64) != 115u8
+        || name.byte(suffix_start + 2u64) != 105u8 || name.byte(suffix_start + 3u64) != 103u8
+        || name.byte(suffix_start + 4u64) != 110u8 || name.byte(suffix_start + 5u64) != 101u8
+        || name.byte(suffix_start + 6u64) != 100u8 {
+        return Option.None
+    }
+    if suffix_start - 5u64 > 1u64 && name.byte(5u64) == 48u8 {
+        return Option.None
+    }
+    let max: u64 = 18_446_744_073_709_551_615u64
+    let val: u64 = 0u64
+    let i: u64 = 5u64
+    while i < suffix_start {
+        let b: u8 = name.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return Option.None
+        }
+        let d: u64 = (b - 48u8).to_u64()
+        if val > (max - d) / 10u64 {
+            return Option.None
+        }
+        val = val * 10u64 + d
+        i += 1u64
+    }
+    Option.Some { value: val }
+}
+
+priv fn str_sort_desc(mut seqs: Vec<u64>) {
+    let n: u64 = seqs.len()
+    let gap: u64 = n / 2u64
+    while gap > 0u64 {
+        let i: u64 = gap
+        while i < n {
+            let key: u64 = seqs[i]
+            let j: u64 = i
+            while j >= gap && seqs[j - gap] < key {
+                seqs[j] = seqs[j - gap]
+                j = j - gap
+            }
+            seqs[j] = key
+            i += 1u64
+        }
+        gap = gap / 2u64
+    }
+}
+
+priv fn str_try_load_head(
+    root: str,
+    fseq: u64,
+    pk: [u8; 32],
+) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+    let raw: Option<Vec<u8>> = try {
+        Option.Some { value: str_read_bounded(head_path(root, fseq), HEAD_MAX_BYTES)? }
+    } catch {
+        err => {
+            if err == StoreError.NotFound || err == StoreError.Corrupt || err == StoreError.Truncated {
+                Option.None
+            } else {
+                fail err
+            }
+        }
+    }
+    let Option.Some { value: bytes } = raw else {
+        return Option.None
+    }
+    let parsed: Option<LocalHead> = try {
+        Option.Some { value: head_decode(bytes.view_of())? }
+    } catch {
+        err => {
+            if err == StoreError.Corrupt || err == StoreError.Truncated || err == StoreError.BadVersion {
+                Option.None
+            } else {
+                fail err
+            }
+        }
+    }
+    let Option.Some { value: head } = parsed else {
+        return Option.None
+    }
+    if head.seq != fseq {
+        return Option.None
+    }
+    let ok: bool = try {
+        head_verify(head, pk)?
+        true
+    } catch {
+        err => {
+            if err == StoreError.BadSignature || err == StoreError.BadVersion || err == StoreError.Corrupt {
+                false
+            } else {
+                fail err
+            }
+        }
+    }
+    if !ok {
+        return Option.None
+    }
+    Option.Some { value: move head }
+}
+
+/// Return the highest-sequence valid signed head under `heads/` (or `.None`).
+/// Propagates real I/O errors (such as `EIO` or permission denied) instead of skipping them;
+/// skips only vanished (`.NotFound`) files and files failing decode, `seq` match, or signature.
+pub fn store_load_latest_head(
+    store: StoreHandle,
+    signer_ed_pk: [u8; 32],
+) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+    let heads_dir: str = sp_join_rel(store.root, "heads")
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(heads_dir)?
+    } catch {
+        err => fail str_map_io(err)
+    }
+    let seqs: Vec<u64> = []
+    for e: std.sys.DirEntry in entries {
+        if e.kind is std.sys.FileKind.File {
+            if str_parse_head_name(e.name) is Option.Some { value: fseq } {
+                seqs.push(fseq)
+            }
+        }
+    }
+    str_sort_desc(mut seqs)
+    let i: u64 = 0u64
+    while i < seqs.len() {
+        let cand: Option<LocalHead> = str_try_load_head(store.root, seqs[i], signer_ed_pk)?
+        if cand is Option.Some { value: h } {
+            return Option.Some { value: move h }
+        }
+        i += 1u64
+    }
+    Option.None
+}
+
+/// Load the latest valid signed head and enforce `head.vault_id == expected_vault_id`
+/// (`.Corrupt`) and, when `min_seq > 0` and a head exists, `head.seq >= min_seq` (`.Rollback`).
+pub fn store_load_latest_head_checked(
+    store: StoreHandle,
+    expected_vault_id: db_vault.VaultId,
+    signer_ed_pk: [u8; 32],
+    min_seq: u64,
+) -> Option<LocalHead> needs { std.sys.Fs } fails { StoreError } {
+    let found: Option<LocalHead> = store_load_latest_head(store, signer_ed_pk)?
+    let Option.Some { value: h } = found else {
+        return Option.None
+    }
+    if h.vault_id != expected_vault_id {
+        fail StoreError.Corrupt
+    }
+    if min_seq > 0u64 && h.seq < min_seq {
+        fail StoreError.Rollback
+    }
+    Option.Some { value: move h }
+}

@@ -1,0 +1,28 @@
+/// Tests for `db_sync` spine and pairing constants.
+namespace db_sync
+
+test "syp_constants" {
+    assert SYNC_VERSION == 1u8
+    assert SYNC_UDP_CHUNK_MAX == 1200u64
+    assert SYNC_WS_CHUNK_MAX == 64512u64
+    assert SYNC_MAX_OBJECT == 18 * 1024 * 1024u64
+    assert SYNC_DEFAULT_QUOTA == 32 * 1024 * 1024u64
+    assert SYNC_MAX_INFLIGHT_PER_ROUTE == 2u64
+    assert SYNC_MAX_PINS == 64u64
+    assert SYNC_MAX_HAVE == 256u64
+    assert SYNC_MAX_RBSR_RANGES == 256u64
+    assert SYNC_MAX_RBSR_IDS == 64u64
+    assert RBSR_FANOUT == 16u64
+    assert RBSR_LEAF_THRESHOLD == 32u64
+    assert SYNC_HANDOFF_WINDOW_EPOCHS == 8u64
+    assert SYNC_MAX_HANDOFF_MANIFEST == 1024 * 1024u64
+    assert SYNC_INFLIGHT_TTL_SECS == 300u64
+    assert SYNC_MAX_BLOBS_PER_ROUTE == 16384u64
+    assert SYNC_BLOB_OVERHEAD == 64u64
+    assert SYNC_DGRAM_MAX_PLAIN == 65510u64
+    assert PAIR_VERSION == 1u8
+    assert PAIR_URI_PREFIX == "dbpair1:"
+    assert PAIR_SAS_LEN == 6u64
+    assert PAIR_MAX_RELAY_HINT_LEN == 128u64
+}
+

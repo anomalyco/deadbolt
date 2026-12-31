@@ -1,0 +1,463 @@
+/// Crypto self-test and stateless protocol/utility ops for `deadbolt_wasm` (prefix `dbw_`).
+namespace deadbolt_wasm
+
+pub const DBW_VERSION: str = "0.0.0-v1"
+pub const DBW_CORE: str = "blood-wasm"
+priv const DBW_BLAKE3_ABC_HEX: str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+
+pub fn dbw_run_selftest() fails { DbwErr } {
+    // 1. BLAKE3("abc")
+    let b3 = try { db_crypto.blake3_hash(b"abc")? } catch { _ => fail .Crypto }
+    let want_b3 = dbw_hex_32(DBW_BLAKE3_ABC_HEX)?
+    if !db_crypto.ct_eq(b3, want_b3) { fail .Crypto }
+
+    // 2. Ed25519 sign + strict verify
+    let seed: [u8; 32] = [0x11u8; 32]
+    defer db_crypto.wipe_bytes(mut seed)
+    let pk = db_crypto.ed25519_public(seed)
+    let sig = db_crypto.ed25519_sign(seed, b"deadbolt-wasm")
+    if !db_crypto.ed25519_verify(pk, b"deadbolt-wasm", sig) { fail .Crypto }
+    let bad_sig = sig
+    bad_sig[0u64] = bad_sig[0u64] ^ 0x01u8
+    if db_crypto.ed25519_verify(pk, b"deadbolt-wasm", bad_sig) { fail .Crypto }
+
+    // 3. X25519 ECDH agreement
+    let sk_a: [u8; 32] = [0x22u8; 32]
+    let sk_b: [u8; 32] = [0x33u8; 32]
+    defer db_crypto.wipe_bytes(mut sk_a)
+    defer db_crypto.wipe_bytes(mut sk_b)
+    let pk_a = db_crypto.x25519_public(sk_a)
+    let pk_b = db_crypto.x25519_public(sk_b)
+    let ss_a = try { db_crypto.x25519_shared(sk_a, pk_b)? } catch { _ => fail .Crypto }
+    let ss_b = try { db_crypto.x25519_shared(sk_b, pk_a)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut ss_a)
+    defer db_crypto.wipe_bytes(mut ss_b)
+    if !db_crypto.ct_eq(ss_a, ss_b) { fail .Crypto }
+
+    // 4. CMT-4 AEAD seal/open + tamper rejection
+    let key: [u8; 32] = [0x44u8; 32]
+    defer db_crypto.wipe_bytes(mut key)
+    let nonce: [u8; 24] = [0x55u8; 24]
+    let ct = try { db_crypto.cmt_seal(key, nonce, b"aad", b"hello-cmt4")? } catch { _ => fail .Crypto }
+    let pt_vec = try { db_crypto.cmt_open(key, nonce, b"aad", ct.view_of())? } catch { _ => fail .Crypto }
+    let pt = std.bytes.Bytes.from_vec(move pt_vec)
+    defer pt.zeroize()
+    if !db_crypto.ct_eq(pt.view_of(), b"hello-cmt4") { fail .Crypto }
+    let bad_ct = ct.clone()
+    bad_ct[bad_ct.len() - 1u64] = bad_ct[bad_ct.len() - 1u64] ^ 0x80u8
+    let tampered_ok: bool = try {
+        let tmp = db_crypto.cmt_open(key, nonce, b"aad", bad_ct.view_of())?
+        dbw_wipe_vec(mut tmp)
+        true
+    } catch {
+        db_crypto.CryptoError.BadTag => false,
+        _ => fail .Crypto,
+    }
+    if tampered_ok { fail .Crypto }
+
+    // 5. Argon2id fast 32 KiB smoke
+    let a2p = db_crypto.Argon2Params { mem_kib: 32u32, time_cost: 1u32, lanes: 1u32 }
+    let salt: [u8; 16] = [0x66u8; 16]
+    let d1_vec = try { db_crypto.argon2id_derive(a2p, b"pw", salt, b"sk", b"ad", 32u64)? } catch { _ => fail .Crypto }
+    let d2_vec = try { db_crypto.argon2id_derive(a2p, b"pw", salt, b"sk", b"ad", 32u64)? } catch { _ => fail .Crypto }
+    let d1 = std.bytes.Bytes.from_vec(move d1_vec)
+    let d2 = std.bytes.Bytes.from_vec(move d2_vec)
+    defer d1.zeroize()
+    defer d2.zeroize()
+    if d1.len() != 32u64 || !db_crypto.ct_eq(d1.view_of(), d2.view_of()) { fail .Crypto }
+
+    // 6. Padme pad/unpad
+    let padded = try { db_vault.padme_pad(b"padme-smoke")? } catch { _ => fail .Vault }
+    if padded.len() < db_vault.PADME_FLOOR { fail .Vault }
+    let unpadded = try { db_vault.padme_unpad(padded.view_of())? } catch { _ => fail .Vault }
+    if !db_crypto.ct_eq(unpadded.view_of(), b"padme-smoke") { fail .Vault }
+
+    // 7. RS(24, 20) round-trip with 2 erasures + 1 error
+    let ent: [u8; 24] = [0x77u8; 24]
+    defer db_crypto.wipe_bytes(mut ent)
+    let packed = try { db_vault.rec_pack_root(db_vault.VAULT_VERSION, ent)? } catch { _ => fail .Vault }
+    defer dbw_wipe_u16(mut packed)
+    let cw = try { db_vault.rec_rs_encode(packed)? } catch { _ => fail .Vault }
+    defer dbw_wipe_u16(mut cw)
+    let rx = cw
+    defer dbw_wipe_u16(mut rx)
+    let erasures: [bool; 24] = [false; 24]
+    rx[1u64] = 0u16
+    erasures[1u64] = true
+    rx[12u64] = 0u16
+    erasures[12u64] = true
+    rx[20u64] = rx[20u64] ^ 0x15u16
+    let dec = try { db_vault.rec_rs_decode(rx, erasures)? } catch { _ => fail .Vault }
+    defer dbw_wipe_u16(mut dec.data)
+    defer dbw_wipe_u16(mut dec.codeword)
+    let root = try { db_vault.rec_unpack_root(dec.data)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut root.entropy)
+    if root.header != db_vault.VAULT_VERSION || !db_crypto.ct_eq(root.entropy, ent) { fail .Vault }
+}
+
+priv fn dbw_field_kind_str(k: db_vault.FieldKind) -> str {
+    match k {
+        db_vault.FieldKind.Text => "text",
+        db_vault.FieldKind.Secret => "secret",
+        db_vault.FieldKind.Url => "url",
+        db_vault.FieldKind.Email => "email",
+        db_vault.FieldKind.Multiline => "multiline",
+        db_vault.FieldKind.Totp => "totp",
+    }
+}
+
+pub fn dbw_op_version() -> str {
+    let out: str = "\"version\":"
+    out.push(dbw_jstr(DBW_VERSION))
+    out.push(",\"core\":")
+    out.push(dbw_jstr(DBW_CORE))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_selftest() -> str fails { DbwErr } {
+    dbw_run_selftest()?
+    dbw_ok_json("\"passed\":true")
+}
+
+pub fn dbw_op_templates_list() -> str {
+    let tpls = db_vault.tpl_builtins()
+    let out: str = "\"templates\":["
+    let i: u64 = 0u64
+    while i < tpls.len() {
+        if i > 0u64 { out.push(",") }
+        out.push("{\"id\":")
+        out.push(dbw_jstr(tpls[i].id))
+        out.push(",\"name\":")
+        out.push(dbw_jstr(tpls[i].name))
+        out.push(",\"fields\":[")
+        let j: u64 = 0u64
+        while j < tpls[i].fields.len() {
+            if j > 0u64 { out.push(",") }
+            let f_name: str = tpls[i].fields[j].name
+            let f_label: str = tpls[i].fields[j].label
+            let f_kind: db_vault.FieldKind = tpls[i].fields[j].kind
+            let f_req: bool = tpls[i].fields[j].required
+            out.push("{\"name\":")
+            out.push(dbw_jstr(f_name))
+            out.push(",\"label\":")
+            out.push(dbw_jstr(f_label))
+            out.push(",\"kind\":")
+            out.push(dbw_jstr(dbw_field_kind_str(f_kind)))
+            out.push(",\"required\":")
+            out.push(dbw_jbool(f_req))
+            out.push("}")
+            j += 1u64
+        }
+        out.push("]}")
+        i += 1u64
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_blake3(req: std.json.Value) -> str fails { DbwErr } {
+    let data_hex = dbw_req_str(req, "data_hex")?
+    let raw = dbw_hex_decode(data_hex)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    let h = try { db_crypto.blake3_hash(buf.view_of())? } catch { _ => fail .Crypto }
+    let out: str = "\"hash_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(h)))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_qr_parse(req: std.json.Value) -> str fails { DbwErr } {
+    let uri = dbw_req_str(req, "uri")?
+    let qr = try { db_sync.pr_qr_uri_decode(uri)? } catch { _ => fail .Sync }
+    defer db_crypto.wipe_bytes(mut qr.psk)
+    let ver: u64 = qr.version.to_u64()
+    let out: str = "\"version\":$ver,\"room_id_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(qr.room_id)))
+    out.push(",\"psk_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(qr.psk)))
+    out.push(",\"relay_hint\":")
+    out.push(dbw_jstr(qr.relay_hint))
+    out.push(",\"host_pk_hash_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(qr.host_pk_hash)))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_qr_encode(req: std.json.Value) -> str fails { DbwErr } {
+    let psk = dbw_hex_32(dbw_req_str(req, "psk_hex")?)?
+    defer db_crypto.wipe_bytes(mut psk)
+    let room_id = dbw_hex_16(dbw_req_str(req, "room_id_hex")?)?
+    let relay_hint = dbw_req_str(req, "relay_hint")?
+    let host_pk_hash = dbw_hex_32(dbw_req_str(req, "host_pk_hash_hex")?)?
+    let payload = db_sync.QrPayload {
+        version: db_sync.PAIR_VERSION,
+        psk: psk,
+        room_id: room_id,
+        relay_hint: relay_hint,
+        host_pk_hash: host_pk_hash,
+    }
+    defer db_crypto.wipe_bytes(mut payload.psk)
+    let uri = try { db_sync.pr_qr_uri_encode(payload)? } catch { _ => fail .Sync }
+    let out: str = "\"uri\":"
+    out.push(dbw_jstr(uri))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_sas_code(req: std.json.Value) -> str fails { DbwErr } {
+    let hh = dbw_hex_32(dbw_req_str(req, "handshake_hash_hex")?)?
+    defer db_crypto.wipe_bytes(mut hh)
+    let digits = try { db_sync.pr_sas_code(hh)? } catch { _ => fail .Sync }
+    let sas: str = ""
+    let i: u64 = 0u64
+    while i < 6u64 {
+        sas.push_byte((48u8 + (digits[i] % 10u8)) & 127u8)
+        i += 1u64
+    }
+    let out: str = "\"sas\":"
+    out.push(dbw_jstr(sas))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_sync_derive_route(req: std.json.Value) -> str fails { DbwErr } {
+    let k_epoch = dbw_hex_32(dbw_req_str(req, "k_epoch_hex")?)?
+    defer db_crypto.wipe_bytes(mut k_epoch)
+    let vid = db_vault.VaultId { bytes: dbw_hex_32(dbw_req_str(req, "vault_id_hex")?)? }
+    let route_id = try { db_sync.sync_derive_route_id(k_epoch, vid)? } catch { _ => fail .Sync }
+    let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(k_epoch, vid)? } catch { _ => fail .Sync }
+    defer db_crypto.wipe_bytes(mut write_sk)
+    let out: str = "\"route_id_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(route_id)))
+    out.push(",\"write_pk_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(write_pk)))
+    dbw_ok_json(out)
+}
+
+priv fn dbw_parse_sorted_hashes(req: std.json.Value, key: str) -> Vec<db_vault.BlobHash> fails { DbwErr } {
+    let strs = dbw_req_str_arr(req, key)?
+    let out: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(strs.len())
+    let i: u64 = 0u64
+    while i < strs.len() {
+        let h = db_vault.BlobHash { bytes: dbw_hex_32(strs[i])? }
+        out.push(h)
+        // Insertion sort ascending; duplicates are still rejected by `rbsr_validate_sorted`.
+        let k: u64 = out.len() - 1u64
+        while k > 0u64 && db_sync.rbsr_cmp_hash(out[k - 1u64], out[k]) > 0i32 {
+            let tmp = out[k - 1u64]
+            out[k - 1u64] = out[k]
+            out[k] = tmp
+            k -= 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn dbw_op_rbsr_init(req: std.json.Value) -> str fails { DbwErr } {
+    let ids = dbw_parse_sorted_hashes(req, "hashes")?
+    let msg = try { db_sync.rbsr_init(ids.view_of())? } catch { _ => fail .Sync }
+    let wire = try { db_sync.sync_msg_encode(db_sync.SyncMsg.RbsrReq { msg: move msg })? } catch { _ => fail .Sync }
+    let out: str = "\"msg_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(wire.view_of())))
+    dbw_ok_json(out)
+}
+
+priv const DBW_MAX_RBSR_DEFERRED_MSGS: u64 = 1024u64
+
+pub fn dbw_op_rbsr_step(req: std.json.Value) -> str fails { DbwErr } {
+    let ids = dbw_parse_sorted_hashes(req, "hashes")?
+    let inc_bytes = dbw_hex_decode(dbw_req_str(req, "incoming_hex")?)?
+    let max_ranges: u64 = dbw_opt_u64(req, "max_ranges", db_sync.SYNC_MAX_RBSR_RANGES)?
+    let max_bytes: u64 = dbw_opt_u64(req, "max_bytes", db_sync.SYNC_DGRAM_MAX_PLAIN)?
+    let decoded = try { db_sync.sync_msg_decode(inc_bytes.view_of())? } catch { _ => fail .Sync }
+    let incoming: db_sync.RbsrMsg = match decoded {
+        db_sync.SyncMsg.RbsrReq { msg } => msg,
+        db_sync.SyncMsg.RbsrResp { msg } => msg,
+        _ => fail .InvalidInput,
+    }
+    let step = try {
+        db_sync.rbsr_step(ids.view_of(), incoming, max_ranges, max_bytes)?
+    } catch { _ => fail .Sync }
+    let next_wire = try {
+        db_sync.sync_msg_encode(db_sync.SyncMsg.RbsrResp { msg: move step.next })?
+    } catch { _ => fail .Sync }
+    let def_n: u64 = step.deferred.len()
+    let def_hexes: Vec<str> = []
+    let rem = step.deferred
+    let batches: u64 = 0u64
+    while rem.len() > 0u64 {
+        if batches >= DBW_MAX_RBSR_DEFERRED_MSGS { fail .TooLarge }
+        let (batch, rest) = try {
+            db_sync.rbsr_pack_ranges(ids.view_of(), rem.view_of(), max_ranges, max_bytes)?
+        } catch { _ => fail .Sync }
+        if batch.entries.len() == 0u64 { fail .Sync }
+        let wire = try {
+            db_sync.sync_msg_encode(db_sync.SyncMsg.RbsrResp { msg: move batch })?
+        } catch { _ => fail .Sync }
+        def_hexes.push(dbw_hex_encode(wire.view_of()))
+        rem = rest
+        batches += 1u64
+    }
+    let out: str = "\"next_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(next_wire.view_of())))
+    out.push(",\"deferred_count\":$def_n,\"deferred_ranges\":")
+    dbw_jpush_str_arr(mut out, def_hexes.view_of())
+    out.push(",\"we_want\":")
+    dbw_jpush_hash_arr(mut out, step.we_want.view_of())
+    out.push(",\"peer_missing\":")
+    dbw_jpush_hash_arr(mut out, step.peer_missing.view_of())
+    out.push(",\"done\":")
+    out.push(dbw_jbool(step.done))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_approval_match(req: std.json.Value) -> str fails { DbwErr } {
+    let query = dbw_req_str(req, "query")?
+    let title = dbw_req_str(req, "title")?
+    let username = dbw_req_str(req, "username")?
+    let url = dbw_req_str(req, "url")?
+    let tags = dbw_req_str_arr(req, "tags")?
+    let matched = db_sync.ap_match_query(query, title, username, url, tags.view_of())
+    let out: str = "\"matched\":"
+    out.push(dbw_jbool(matched))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_ws_throttle_decode(req: std.json.Value) -> str fails { DbwErr } {
+    let raw = dbw_hex_decode(dbw_req_str(req, "payload_hex")?)?
+    let (retry_ms, reason) = try { db_mesh.ws_decode_throttle(raw.view_of())? } catch { _ => fail .Mesh }
+    let out: str = "\"retry_after_ms\":$retry_ms,\"reason\":"
+    out.push(dbw_jstr(reason))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_vault_recover_verify(req: std.json.Value) -> str fails { DbwErr } {
+    let words = dbw_req_str(req, "words")?
+    let key_id = dbw_hex_16(dbw_trim(dbw_req_str(req, "key_id_hex")?))?
+    let (cw, erasures) = dbw_parse_recovery_words(words)?
+    defer dbw_wipe_u16(mut cw)
+    let dec = try { db_vault.rec_rs_decode_verified(cw, erasures, key_id)? }
+    catch {
+        err => {
+            if err == db_vault.VaultError.BadChecksum { fail .Auth }
+            fail .Vault
+        }
+    }
+    defer dbw_wipe_u16(mut dec.data)
+    defer dbw_wipe_u16(mut dec.codeword)
+    let corrected: u64 = dec.errors_corrected.to_u64() + dec.erasures_corrected.to_u64()
+    dbw_ok_json("\"corrected\":$corrected")
+}
+
+pub fn dbw_opt_u64(v: std.json.Value, key: str, fallback: u64) -> u64 fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .None => fallback,
+        .Some(.Number { value }) => dbw_parse_u64(value.text)?,
+        _ => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_parse_totp_algo(v: std.json.Value, key: str) -> db_crypto.TotpAlgo fails { DbwErr } {
+    match dbw_opt_str(v, key)? {
+        .None => db_crypto.TotpAlgo.Sha1,
+        .Some { value } => {
+            if std.text.eq_ignore_ascii_case(value, "sha1") {
+                db_crypto.TotpAlgo.Sha1
+            } else if std.text.eq_ignore_ascii_case(value, "sha256") {
+                db_crypto.TotpAlgo.Sha256
+            } else {
+                fail .InvalidInput
+            }
+        }
+    }
+}
+
+priv fn dbw_totp_algo_str(algo: db_crypto.TotpAlgo) -> str {
+    match algo {
+        db_crypto.TotpAlgo.Sha1 => "sha1",
+        db_crypto.TotpAlgo.Sha256 => "sha256",
+    }
+}
+
+pub fn dbw_op_gen_password(req: std.json.Value) -> str fails { DbwErr } {
+    let rand = dbw_hex_decode(dbw_req_str(req, "rand_hex")?)?
+    defer dbw_wipe_vec(mut rand)
+    let def = db_crypto.pg_default_opts()
+    let opts = db_crypto.PassgenOpts {
+        len: dbw_opt_u64(req, "len", def.len)?,
+        lower: dbw_opt_bool(req, "lower", def.lower)?,
+        upper: dbw_opt_bool(req, "upper", def.upper)?,
+        digits: dbw_opt_bool(req, "digits", def.digits)?,
+        symbols: dbw_opt_bool(req, "symbols", def.symbols)?,
+        avoid_ambiguous: dbw_opt_bool(req, "avoid_ambiguous", def.avoid_ambiguous)?,
+    }
+    let pw = try { db_crypto.pg_generate_password(opts, rand.view_of())? } catch { _ => fail .InvalidInput }
+    let out: str = "\"password\":"
+    out.push(dbw_jstr(pw))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_gen_passphrase(req: std.json.Value) -> str fails { DbwErr } {
+    let rand = dbw_hex_decode(dbw_req_str(req, "rand_hex")?)?
+    defer dbw_wipe_vec(mut rand)
+    let words: u64 = dbw_opt_u64(req, "words", 5u64)?
+    let sep: str = dbw_opt_str_or(req, "sep", "-")?
+    let phrase = try { db_crypto.pg_passphrase(words, sep, rand.view_of())? } catch { _ => fail .InvalidInput }
+    let out: str = "\"passphrase\":"
+    out.push(dbw_jstr(phrase))
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_totp_code(req: std.json.Value) -> str fails { DbwErr } {
+    let b32 = dbw_req_str(req, "secret_base32")?
+    let unix_secs: u64 = dbw_req_u64(req, "unix_secs")?
+    let algo = dbw_parse_totp_algo(req, "algo")?
+    let digits_u64: u64 = dbw_opt_u64(req, "digits", 6u64)?
+    let digits: u8 = if digits_u64 == 6u64 { 6u8 } else if digits_u64 == 8u64 { 8u8 } else { fail .InvalidInput }
+    let period: u64 = dbw_opt_u64(req, "period", 30u64)?
+    let secret = try { db_crypto.totp_base32_decode(b32)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut secret)
+    let (code, rem) = try { db_crypto.totp_code(secret.view_of(), unix_secs, algo, digits, period)? } catch {
+        _ => fail .InvalidInput
+    }
+    let out: str = "\"code\":"
+    out.push(dbw_jstr(code))
+    out.push(",\"remaining_secs\":$rem")
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_totp_parse_uri(req: std.json.Value) -> str fails { DbwErr } {
+    let uri = dbw_req_str(req, "uri")?
+    let spec = try { db_crypto.totp_parse_uri(uri)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut spec.secret)
+    let digits: u64 = spec.digits.to_u64()
+    let period: u64 = spec.period
+    let secret_len: u64 = spec.secret.len()
+    let out: str = "\"label\":"
+    out.push(dbw_jstr(spec.label))
+    out.push(",\"issuer\":")
+    out.push(dbw_jstr(spec.issuer))
+    out.push(",\"algo\":")
+    out.push(dbw_jstr(dbw_totp_algo_str(spec.algo)))
+    out.push(",\"digits\":$digits,\"period\":$period,\"secret_len\":$secret_len")
+    dbw_ok_json(out)
+}
+
+pub fn dbw_op_totp_from_uri(req: std.json.Value) -> str fails { DbwErr } {
+    let uri = dbw_req_str(req, "uri")?
+    let unix_secs: u64 = dbw_req_u64(req, "unix_secs")?
+    let spec = try { db_crypto.totp_parse_uri(uri)? } catch { _ => fail .InvalidInput }
+    defer dbw_wipe_vec(mut spec.secret)
+    let (code, rem) = try {
+        db_crypto.totp_code(spec.secret.view_of(), unix_secs, spec.algo, spec.digits, spec.period)?
+    } catch {
+        _ => fail .InvalidInput
+    }
+    let period: u64 = spec.period
+    let out: str = "\"code\":"
+    out.push(dbw_jstr(code))
+    out.push(",\"remaining_secs\":$rem,\"label\":")
+    out.push(dbw_jstr(spec.label))
+    out.push(",\"issuer\":")
+    out.push(dbw_jstr(spec.issuer))
+    out.push(",\"period\":$period")
+    dbw_ok_json(out)
+}

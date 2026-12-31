@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Deadbolt",
+  "version": "0.1.0",
+  "description": "Standalone local-first password manager powered by a pure-Blood WebAssembly core.",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "activeTab",
+    "scripting"
+  ],
+  "background": {
+    "service_worker": "dist/sw.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Deadbolt",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "static/icons/icon-16.png",
+      "32": "static/icons/icon-32.png",
+      "48": "static/icons/icon-48.png",
+      "128": "static/icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "static/icons/icon-16.png",
+    "32": "static/icons/icon-32.png",
+    "48": "static/icons/icon-48.png",
+    "128": "static/icons/icon-128.png"
+  }
+}

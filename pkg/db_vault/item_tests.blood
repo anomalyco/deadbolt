@@ -1,0 +1,818 @@
+/// Wave 2a tests for split item schema, canonical codecs, and sealed envelopes
+/// (`item`, prefix `itm_`).
+namespace db_vault
+
+priv fn itm_dev(seed: u8) -> DeviceId {
+    let b: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        b[i] = ((seed.to_u64() + i) & 0xffu64).to_u8()
+        i += 1
+    }
+    b[0] = seed
+    b[31] = seed
+    DeviceId { bytes: b }
+}
+
+priv fn itm_dot(dev: DeviceId, counter: u64) -> Dot {
+    Dot { device: dev, counter: counter }
+}
+
+priv fn itm_id16(seed: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0; 16]
+    let i: u64 = 0
+    while i < 16 {
+        out[i] = ((seed.to_u64() + i * 3u64) & 0xffu64).to_u8()
+        i += 1
+    }
+    out
+}
+
+priv fn itm_key32(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = ((seed.to_u64() + i * 7u64) & 0xffu64).to_u8()
+        i += 1
+    }
+    out
+}
+
+priv fn itm_nonce24(seed: u8) -> [u8; 24] {
+    let out: [u8; 24] = [0; 24]
+    let i: u64 = 0
+    while i < 24 {
+        out[i] = ((seed.to_u64() + i * 5u64) & 0xffu64).to_u8()
+        i += 1
+    }
+    out
+}
+
+priv fn itm_vault_id(seed: u8) -> VaultId {
+    VaultId { bytes: itm_key32(seed) }
+}
+
+priv fn itm_epoch_id(seed: u8) -> EpochId {
+    EpochId { bytes: itm_key32(seed) }
+}
+
+priv fn itm_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn itm_hex32(s: str) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    let i: u64 = 0
+    while i < 32 {
+        out[i] = itm_nibble(s.byte(i * 2u64)) * 16u8 + itm_nibble(s.byte(i * 2u64 + 1u64))
+        i += 1
+    }
+    out
+}
+
+priv fn itm_byte_vec(b: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(1)
+    out.push(b)
+    out
+}
+
+priv fn itm_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn itm_strs_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn itm_is_badtag(err: VaultError) -> bool {
+    match err {
+        VaultError.Crypto { err: inner } => inner == db_crypto.CryptoError.BadTag,
+        _ => false,
+    }
+}
+
+priv fn itm_overview_code(bytes: [u8]) -> u8 {
+    try {
+        let _ = item_decode_overview(bytes)?
+        0u8
+    } catch {
+        err => match err {
+            VaultError.BadVersion => 1u8,
+            VaultError.Truncated => 2u8,
+            VaultError.InvalidFormat => 3u8,
+            _ => 9u8,
+        }
+    }
+}
+
+priv fn itm_detail_code(bytes: [u8]) -> u8 {
+    try {
+        let _ = item_decode_detail(bytes)?
+        0u8
+    } catch {
+        err => match err {
+            VaultError.BadVersion => 1u8,
+            VaultError.Truncated => 2u8,
+            VaultError.InvalidFormat => 3u8,
+            _ => 9u8,
+        }
+    }
+}
+
+priv fn itm_dvv_shape_eq(a: Dvv, b: Dvv) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() || a.cloud.len() != b.cloud.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.entries.len() {
+        if a.entries[i].device != b.entries[i].device || a.entries[i].counter != b.entries[i].counter {
+            return false
+        }
+        i += 1
+    }
+    let j: u64 = 0
+    while j < a.cloud.len() {
+        if a.cloud[j] != b.cloud[j] {
+            return false
+        }
+        j += 1
+    }
+    dvv_eq(a, b)?
+}
+
+priv fn itm_mvr_eq(a: Mvr, b: Mvr) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.entries.len() {
+        if a.entries[i].dot != b.entries[i].dot {
+            return false
+        }
+        if !itm_bytes_eq(a.entries[i].value.view_of(), b.entries[i].value.view_of()) {
+            return false
+        }
+        i += 1
+    }
+    itm_dvv_shape_eq(a.ctx, b.ctx)?
+}
+
+priv fn itm_orset_eq(a: OrSet, b: OrSet) -> bool fails { VaultError } {
+    if a.entries.len() != b.entries.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.entries.len() {
+        if a.entries[i].dot != b.entries[i].dot || a.entries[i].tag != b.entries[i].tag {
+            return false
+        }
+        i += 1
+    }
+    itm_dvv_shape_eq(a.ctx, b.ctx)?
+}
+
+priv fn itm_overview_eq(a: ItemOverview, b: ItemOverview) -> bool fails { VaultError } {
+    if !itm_bytes_eq(a.item_id, b.item_id) {
+        return false
+    }
+    if a.kind != b.kind || a.title != b.title || a.subtitle != b.subtitle {
+        return false
+    }
+    if !itm_strs_eq(a.origins, b.origins) {
+        return false
+    }
+    if a.favorite != b.favorite || a.trashed != b.trashed || a.deleted != b.deleted || a.updated_at != b.updated_at {
+        return false
+    }
+    itm_orset_eq(a.tags, b.tags)?
+}
+
+priv fn itm_detail_eq(a: ItemDetail, b: ItemDetail) -> bool fails { VaultError } {
+    if a.fields.len() != b.fields.len() || a.blobs.len() != b.blobs.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.fields.len() {
+        if a.fields[i].name != b.fields[i].name {
+            return false
+        }
+        if !itm_mvr_eq(a.fields[i].value, b.fields[i].value)? {
+            return false
+        }
+        i += 1
+    }
+    if !itm_mvr_eq(a.notes, b.notes)? {
+        return false
+    }
+    let j: u64 = 0
+    while j < a.blobs.len() {
+        if a.blobs[j].hash != b.blobs[j].hash {
+            return false
+        }
+        if !itm_bytes_eq(a.blobs[j].key, b.blobs[j].key) {
+            return false
+        }
+        if a.blobs[j].size != b.blobs[j].size || a.blobs[j].mime != b.blobs[j].mime {
+            return false
+        }
+        j += 1
+    }
+    true
+}
+
+priv fn itm_make_tags() -> OrSet fails { VaultError } {
+    let ctx: Dvv = dvv_new()?
+    let a = itm_dev(1u8)
+    let b = itm_dev(2u8)
+    let c = itm_dev(3u8)
+    dvv_insert(mut ctx, itm_dot(a, 1))?
+    dvv_insert(mut ctx, itm_dot(a, 4))?
+    dvv_insert(mut ctx, itm_dot(b, 3))?
+    dvv_insert(mut ctx, itm_dot(c, 2))?
+    let entries: Vec<OrSetEntry> = Vec.with_capacity(3)
+    entries.push(OrSetEntry { dot: itm_dot(a, 1), tag: "alpha" })
+    entries.push(OrSetEntry { dot: itm_dot(b, 3), tag: "alpha" })
+    entries.push(OrSetEntry { dot: itm_dot(c, 2), tag: "work" })
+    OrSet { entries: entries, ctx: ctx }
+}
+
+priv fn itm_conflicted_mvr(salt: u8) -> Mvr fails { VaultError } {
+    let m: Mvr = mvr_new()?
+    let a = itm_dev(salt)
+    let b = itm_dev(salt + 1u8)
+    mvr_apply(mut m, itm_dot(a, 1), dvv_new()?, b"left")?
+    mvr_apply(mut m, itm_dot(b, 3), dvv_new()?, b"right")?
+    m
+}
+
+priv fn itm_overview_for(kind: ItemKind, item_id: [u8; 16], favorite: bool, trashed: bool) -> ItemOverview fails { VaultError } {
+    let origins: Vec<str> = Vec.with_capacity(2)
+    origins.push("https://login.example.test")
+    origins.push("https://alt.example.test")
+    ItemOverview {
+        item_id: item_id,
+        kind: kind,
+        title: "Primary account",
+        subtitle: "user@example.test",
+        origins: origins,
+        favorite: favorite,
+        trashed: trashed,
+        deleted: false,
+        tags: itm_make_tags()?,
+        updated_at: 0x0102_0304_0506_0708u64,
+    }
+}
+
+priv fn itm_simple_overview() -> ItemOverview fails { VaultError } {
+    let origins: Vec<str> = Vec.with_capacity(0)
+    ItemOverview {
+        item_id: itm_id16(0x10u8),
+        kind: ItemKind.Login,
+        title: "a",
+        subtitle: "s",
+        origins: origins,
+        favorite: false,
+        trashed: true,
+        deleted: false,
+        tags: orset_new()?,
+        updated_at: 9u64,
+    }
+}
+
+priv fn itm_overview_with_tags(tags: OrSet) -> ItemOverview fails { VaultError } {
+    let origins: Vec<str> = Vec.with_capacity(0)
+    ItemOverview {
+        item_id: itm_id16(1u8),
+        kind: ItemKind.Note,
+        title: "",
+        subtitle: "",
+        origins: origins,
+        favorite: false,
+        trashed: false,
+        deleted: false,
+        tags: tags.clone(),
+        updated_at: 1u64,
+    }
+}
+
+priv fn itm_detail_for() -> ItemDetail fails { VaultError } {
+    let fields: Vec<SecretField> = Vec.with_capacity(2)
+    fields.push(SecretField { name: "password", value: itm_conflicted_mvr(1u8)? })
+    let single: Mvr = mvr_new()?
+    mvr_set(mut single, itm_dev(9u8), b"totp-seed")?
+    fields.push(SecretField { name: "otp", value: single })
+    let notes: Mvr = itm_conflicted_mvr(20u8)?
+    let blobs: Vec<BlobRef> = Vec.with_capacity(2)
+    blobs.push(BlobRef {
+        hash: BlobHash { bytes: itm_key32(31u8) },
+        key: itm_key32(32u8),
+        size: 0u64,
+        mime: "",
+    })
+    blobs.push(BlobRef {
+        hash: BlobHash { bytes: itm_key32(33u8) },
+        key: itm_key32(34u8),
+        size: 1234567890123u64,
+        mime: "application/octet-stream",
+    })
+    ItemDetail { fields: fields, notes: notes, blobs: blobs }
+}
+
+priv fn itm_simple_detail() -> ItemDetail fails { VaultError } {
+    let fields: Vec<SecretField> = Vec.with_capacity(1)
+    let empty: Mvr = mvr_new()?
+    fields.push(SecretField { name: "f", value: empty })
+    let notes: Mvr = mvr_new()?
+    let blobs: Vec<BlobRef> = Vec.with_capacity(1)
+    blobs.push(BlobRef {
+        hash: BlobHash { bytes: itm_key32(1u8) },
+        key: itm_key32(2u8),
+        size: 7u64,
+        mime: "m",
+    })
+    ItemDetail { fields: fields, notes: notes, blobs: blobs }
+}
+
+priv fn itm_detail_with_notes(notes: Mvr) -> ItemDetail fails { VaultError } {
+    let fields: Vec<SecretField> = Vec.with_capacity(0)
+    let blobs: Vec<BlobRef> = Vec.with_capacity(0)
+    ItemDetail { fields: fields, notes: notes.clone(), blobs: blobs }
+}
+
+priv fn itm_aad(vault_id: VaultId, epoch_id: EpochId, item_id: [u8; 16], tier: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(82)
+    out.push_byte(VAULT_VERSION)
+    out.push_bytes(vault_id.bytes)
+    out.push_bytes(epoch_id.bytes)
+    out.push_bytes(item_id)
+    out.push_byte(tier)
+    out.into_vec()
+}
+
+test "itm_constants_and_subkeys" {
+    assert ITEM_ID_LEN == 16u64
+    assert ITEM_OVERVIEW_KEY_DOMAIN == "deadbolt.v1.epoch-overview"
+    assert ITEM_DETAIL_KEY_DOMAIN == "deadbolt.v1.epoch-detail"
+    assert ITEM_TIER_OVERVIEW == 0x01u8
+    assert ITEM_TIER_DETAIL == 0x02u8
+
+    let k = itm_key32(0x11u8)
+    let (ko, kd) = derive_epoch_subkeys(k)?
+    let want_o = itm_hex32("7b20bf6ec76bb6f20bd9ea4c7811cf331699abc6d8371e39e7abd57fa1dcc0fd")
+    let want_d = itm_hex32("a6a4e480001bb1e66b3c84356143681daeb032703f3f43ef85d0a17f4d6799ef")
+    assert db_crypto.ct_eq(ko, want_o)
+    assert db_crypto.ct_eq(kd, want_d)
+    assert !db_crypto.ct_eq(ko, kd)
+    let (ko2, kd2) = derive_epoch_subkeys(k)?
+    assert db_crypto.ct_eq(ko, ko2)
+    assert db_crypto.ct_eq(kd, kd2)
+    let (ko3, _kd3) = derive_epoch_subkeys(itm_key32(0x12u8))?
+    assert !db_crypto.ct_eq(ko, ko3)
+}
+
+test "itm_overview_roundtrip_all_kinds" {
+    let kinds: [ItemKind; 7] = [
+        ItemKind.Login,
+        ItemKind.Note,
+        ItemKind.Card,
+        ItemKind.Identity,
+        ItemKind.SshKey,
+        ItemKind.ApiSecret,
+        ItemKind.Passkey,
+    ]
+    let i: u64 = 0
+    while i < 7 {
+        let ov = itm_overview_for(kinds[i], itm_id16((i + 1u64).to_u8()), i % 2u64 == 0u64, i == 3u64)?
+        let enc = item_encode_overview(ov)?
+        assert enc.len() > 0u64
+        let dec = item_decode_overview(enc.view_of())?
+        assert dec.kind == kinds[i]
+        assert itm_overview_eq(dec, ov)?
+        let enc2 = item_encode_overview(dec)?
+        assert itm_bytes_eq(enc.view_of(), enc2.view_of())
+        i += 1
+    }
+    let logins = itm_overview_for(ItemKind.Login, itm_id16(9u8), false, false)?
+    let enc_login = item_encode_overview(logins)?
+    assert enc_login[0] == VAULT_VERSION
+    assert enc_login[1] == ITEM_TIER_OVERVIEW
+    assert enc_login[18] == 0u8
+}
+
+test "itm_detail_roundtrip_mvr_and_blobs" {
+    let det = itm_detail_for()?
+    let enc = item_encode_detail(det)?
+    assert enc.len() > 0u64
+    let dec = item_decode_detail(enc.view_of())?
+    assert itm_detail_eq(dec, det)?
+    assert dec.fields.len() == 2
+    assert dec.fields[0].name == "password"
+    assert mvr_len(dec.fields[0].value)? == 2
+    assert mvr_is_conflicted(dec.fields[0].value)?
+    assert dec.fields[0].value.ctx.cloud.len() == 1
+    assert mvr_len(dec.notes)? == 2
+    assert dec.blobs.len() == 2
+    assert dec.blobs[0].mime == ""
+    assert dec.blobs[1].size == 1234567890123u64
+    let enc2 = item_encode_detail(dec)?
+    assert itm_bytes_eq(enc.view_of(), enc2.view_of())
+
+    let simple = itm_simple_detail()?
+    let senc = item_encode_detail(simple)?
+    let sdec = item_decode_detail(senc.view_of())?
+    assert itm_detail_eq(sdec, simple)?
+    let empty = itm_detail_with_notes(mvr_new()?)?
+    let eenc = item_encode_detail(empty)?
+    let edec = item_decode_detail(eenc.view_of())?
+    assert itm_detail_eq(edec, empty)?
+}
+
+test "itm_overview_decode_rejections" {
+    let enc = item_encode_overview(itm_simple_overview()?)?
+    let cut: u64 = 0
+    while cut < enc.len() {
+        assert itm_overview_code(enc.view_of()[0..cut]) == 2u8
+        cut += 1
+    }
+    let bad_ver: Vec<u8> = enc.clone()
+    bad_ver[0] = 2u8
+    assert itm_overview_code(bad_ver.view_of()) == 1u8
+
+    let bad_tier: Vec<u8> = enc.clone()
+    bad_tier[1] = ITEM_TIER_DETAIL
+    assert itm_overview_code(bad_tier.view_of()) == 3u8
+
+    let bad_kind: Vec<u8> = enc.clone()
+    bad_kind[18] = 7u8
+    assert itm_overview_code(bad_kind.view_of()) == 3u8
+
+    let bad_kind2: Vec<u8> = enc.clone()
+    bad_kind2[18] = 0xffu8
+    assert itm_overview_code(bad_kind2.view_of()) == 3u8
+
+    let bad_fav: Vec<u8> = enc.clone()
+    bad_fav[33] = 2u8
+    assert itm_overview_code(bad_fav.view_of()) == 3u8
+
+    let bad_trash: Vec<u8> = enc.clone()
+    bad_trash[34] = 2u8
+    assert itm_overview_code(bad_trash.view_of()) == 3u8
+
+    let bad_del: Vec<u8> = enc.clone()
+    bad_del[35] = 2u8
+    assert itm_overview_code(bad_del.view_of()) == 3u8
+
+    let bad_del2: Vec<u8> = enc.clone()
+    bad_del2[35] = 0xffu8
+    assert itm_overview_code(bad_del2.view_of()) == 3u8
+
+    let bad_utf: Vec<u8> = enc.clone()
+    bad_utf[23] = 0xffu8
+    assert itm_overview_code(bad_utf.view_of()) == 3u8
+
+    let trailing: Vec<u8> = enc.clone()
+    trailing.push(0u8)
+    assert itm_overview_code(trailing.view_of()) == 3u8
+
+    assert itm_overview_code(enc.view_of()) == 0u8
+}
+
+test "itm_detail_decode_rejections" {
+    let enc = item_encode_detail(itm_simple_detail()?)?
+    let cut: u64 = 0
+    while cut < enc.len() {
+        assert itm_detail_code(enc.view_of()[0..cut]) == 2u8
+        cut += 1
+    }
+    let bad_ver: Vec<u8> = enc.clone()
+    bad_ver[0] = 0u8
+    assert itm_detail_code(bad_ver.view_of()) == 1u8
+
+    let bad_tier: Vec<u8> = enc.clone()
+    bad_tier[1] = ITEM_TIER_OVERVIEW
+    assert itm_detail_code(bad_tier.view_of()) == 3u8
+
+    let bad_name: Vec<u8> = enc.clone()
+    bad_name[10] = 0xffu8
+    assert itm_detail_code(bad_name.view_of()) == 3u8
+
+    let bad_mime: Vec<u8> = enc.clone()
+    let last: u64 = bad_mime.len() - 1u64
+    bad_mime[last] = 0xffu8
+    assert itm_detail_code(bad_mime.view_of()) == 3u8
+
+    let trailing: Vec<u8> = enc.clone()
+    trailing.push(0u8)
+    assert itm_detail_code(trailing.view_of()) == 3u8
+
+    let bad_blob_count: Vec<u8> = enc.clone()
+    bad_blob_count[35] = 2u8
+    assert itm_detail_code(bad_blob_count.view_of()) == 2u8
+    assert itm_detail_code(enc.view_of()) == 0u8
+}
+
+test "itm_crdt_canonical_validation" {
+    let a = itm_dev(1u8)
+    let b = itm_dev(2u8)
+
+    let ent_bad: Vec<DvvEntry> = Vec.with_capacity(2)
+    ent_bad.push(DvvEntry { device: b, counter: 1u64 })
+    ent_bad.push(DvvEntry { device: a, counter: 1u64 })
+    let empty_cloud: Vec<Dot> = Vec.with_capacity(0)
+    let empty_ent: Vec<OrSetEntry> = Vec.with_capacity(0)
+    let tags = OrSet { entries: empty_ent, ctx: Dvv { entries: ent_bad, cloud: empty_cloud } }
+    let enc = item_encode_overview(itm_overview_with_tags(tags)?)?
+    assert itm_overview_code(enc.view_of()) == 3u8
+
+    let ent_zero: Vec<DvvEntry> = Vec.with_capacity(1)
+    ent_zero.push(DvvEntry { device: a, counter: 0u64 })
+    let empty_cloud2: Vec<Dot> = Vec.with_capacity(0)
+    let empty_ent2: Vec<OrSetEntry> = Vec.with_capacity(0)
+    let tags2 = OrSet { entries: empty_ent2, ctx: Dvv { entries: ent_zero, cloud: empty_cloud2 } }
+    let enc2 = item_encode_overview(itm_overview_with_tags(tags2)?)?
+    assert itm_overview_code(enc2.view_of()) == 3u8
+
+    let ent_a1: Vec<DvvEntry> = Vec.with_capacity(1)
+    ent_a1.push(DvvEntry { device: a, counter: 1u64 })
+    let cloud_gap: Vec<Dot> = Vec.with_capacity(1)
+    cloud_gap.push(itm_dot(a, 2u64))
+    let empty_ent3: Vec<OrSetEntry> = Vec.with_capacity(0)
+    let tags3 = OrSet { entries: empty_ent3, ctx: Dvv { entries: ent_a1, cloud: cloud_gap } }
+    let enc3 = item_encode_overview(itm_overview_with_tags(tags3)?)?
+    assert itm_overview_code(enc3.view_of()) == 3u8
+
+    let ent_a1b: Vec<DvvEntry> = Vec.with_capacity(1)
+    ent_a1b.push(DvvEntry { device: a, counter: 1u64 })
+    let cloud_unsorted: Vec<Dot> = Vec.with_capacity(2)
+    cloud_unsorted.push(itm_dot(b, 4u64))
+    cloud_unsorted.push(itm_dot(a, 3u64))
+    let empty_ent4: Vec<OrSetEntry> = Vec.with_capacity(0)
+    let tags4 = OrSet { entries: empty_ent4, ctx: Dvv { entries: ent_a1b, cloud: cloud_unsorted } }
+    let enc4 = item_encode_overview(itm_overview_with_tags(tags4)?)?
+    assert itm_overview_code(enc4.view_of()) == 3u8
+
+    let ctx_ok: Dvv = dvv_new()?
+    dvv_insert(mut ctx_ok, itm_dot(a, 1u64))?
+    dvv_insert(mut ctx_ok, itm_dot(b, 1u64))?
+    let bad_entries: Vec<OrSetEntry> = Vec.with_capacity(2)
+    bad_entries.push(OrSetEntry { dot: itm_dot(b, 1u64), tag: "x" })
+    bad_entries.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "x" })
+    let tags5 = OrSet { entries: bad_entries, ctx: ctx_ok }
+    let enc5 = item_encode_overview(itm_overview_with_tags(tags5)?)?
+    assert itm_overview_code(enc5.view_of()) == 3u8
+
+    let zero_entries: Vec<OrSetEntry> = Vec.with_capacity(1)
+    zero_entries.push(OrSetEntry { dot: itm_dot(a, 0u64), tag: "x" })
+    let tags6 = OrSet { entries: zero_entries, ctx: dvv_new()? }
+    let enc6 = item_encode_overview(itm_overview_with_tags(tags6)?)?
+    assert itm_overview_code(enc6.view_of()) == 3u8
+
+    let m_bad: Mvr = mvr_new()?
+    m_bad.entries.push(MvrEntry { dot: itm_dot(b, 1u64), value: itm_byte_vec(0x62u8) })
+    m_bad.entries.push(MvrEntry { dot: itm_dot(a, 1u64), value: itm_byte_vec(0x61u8) })
+    let denc = item_encode_detail(itm_detail_with_notes(m_bad)?)?
+    assert itm_detail_code(denc.view_of()) == 3u8
+
+    let m_zero: Mvr = mvr_new()?
+    m_zero.entries.push(MvrEntry { dot: itm_dot(a, 0u64), value: itm_byte_vec(0x61u8) })
+    let denc2 = item_encode_detail(itm_detail_with_notes(m_zero)?)?
+    assert itm_detail_code(denc2.view_of()) == 3u8
+
+    let m_dup: Mvr = mvr_new()?
+    m_dup.entries.push(MvrEntry { dot: itm_dot(a, 1u64), value: itm_byte_vec(0x61u8) })
+    m_dup.entries.push(MvrEntry { dot: itm_dot(a, 1u64), value: itm_byte_vec(0x62u8) })
+    let denc3 = item_encode_detail(itm_detail_with_notes(m_dup)?)?
+    assert itm_detail_code(denc3.view_of()) == 3u8
+
+    let ment: Vec<DvvEntry> = Vec.with_capacity(1)
+    ment.push(DvvEntry { device: a, counter: 1u64 })
+    let mcloud: Vec<Dot> = Vec.with_capacity(1)
+    mcloud.push(itm_dot(a, 2u64))
+    let m_empty_entries: Vec<MvrEntry> = Vec.with_capacity(0)
+    let m_ctx_bad = Mvr { entries: m_empty_entries, ctx: Dvv { entries: ment, cloud: mcloud } }
+    let denc4 = item_encode_detail(itm_detail_with_notes(m_ctx_bad)?)?
+    assert itm_detail_code(denc4.view_of()) == 3u8
+}
+
+test "itm_seal_open_overview_and_detail" {
+    let k = itm_key32(0x11u8)
+    let (ko, kd) = derive_epoch_subkeys(k)?
+    let vid = itm_vault_id(0x21u8)
+    let eid = itm_epoch_id(0x22u8)
+    let nonce = itm_nonce24(0x33u8)
+    let iid = itm_id16(0x44u8)
+
+    let ov = itm_overview_for(ItemKind.ApiSecret, iid, true, false)?
+    let enc_ov = item_encode_overview(ov)?
+    let sealed_ov = item_seal_overview(ko, nonce, vid, eid, ov)?
+    assert sealed_ov.len() >= 256u64 + 48u64
+    assert sealed_ov.len() == padme_padded_len(enc_ov.len())? + 48u64
+    let opened_ov = item_open_overview(ko, nonce, vid, eid, iid, sealed_ov.view_of())?
+    assert itm_overview_eq(opened_ov, ov)?
+
+    let det = itm_detail_for()?
+    let enc_det = item_encode_detail(det)?
+    let sealed_det = item_seal_detail(kd, nonce, vid, eid, iid, det)?
+    assert sealed_det.len() >= 256u64 + 48u64
+    assert sealed_det.len() == padme_padded_len(enc_det.len())? + 48u64
+    let opened_det = item_open_detail(kd, nonce, vid, eid, iid, sealed_det.view_of())?
+    assert itm_detail_eq(opened_det, det)?
+
+    let big_notes: Mvr = mvr_new()?
+    let big_val: Vec<u8> = Vec.with_capacity(600)
+    let z: u64 = 0
+    while z < 600 {
+        big_val.push((z & 0xffu64).to_u8())
+        z += 1
+    }
+    mvr_set(mut big_notes, itm_dev(7u8), big_val.view_of())?
+    let big_det = itm_detail_with_notes(big_notes)?
+    let enc_big = item_encode_detail(big_det)?
+    let nonce_big = itm_nonce24(0x34u8)
+    let sealed_big = item_seal_detail(kd, nonce_big, vid, eid, iid, big_det)?
+    assert enc_big.len() > 252u64
+    assert sealed_big.len() == padme_padded_len(enc_big.len())? + 48u64
+    assert sealed_big.len() > 256u64 + 48u64
+    let opened_big = item_open_detail(kd, nonce_big, vid, eid, iid, sealed_big.view_of())?
+    assert itm_detail_eq(opened_big, big_det)?
+}
+
+test "itm_seal_open_rejects_wrong_context_and_tamper" {
+    let k = itm_key32(0x51u8)
+    let (ko, kd) = derive_epoch_subkeys(k)?
+    let (ko2, kd2) = derive_epoch_subkeys(itm_key32(0x52u8))?
+    let vid = itm_vault_id(0x61u8)
+    let eid = itm_epoch_id(0x62u8)
+    let vid2 = itm_vault_id(0x63u8)
+    let eid2 = itm_epoch_id(0x64u8)
+    let nonce = itm_nonce24(0x71u8)
+    let iid = itm_id16(0x81u8)
+    let iid2 = itm_id16(0x82u8)
+
+    let ov = itm_overview_for(ItemKind.Card, iid, false, true)?
+    let sealed_ov = item_seal_overview(ko, nonce, vid, eid, ov)?
+    let det = itm_detail_for()?
+    let sealed_det = item_seal_detail(kd, nonce, vid, eid, iid, det)?
+
+    let wrong_key_ov: bool = try { let _ = item_open_overview(ko2, nonce, vid, eid, iid, sealed_ov.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert wrong_key_ov
+    let wrong_key_det: bool = try { let _ = item_open_detail(kd2, nonce, vid, eid, iid, sealed_det.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert wrong_key_det
+
+    let swap1: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid, sealed_det.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert swap1
+    let swap2: bool = try { let _ = item_open_detail(kd, nonce, vid, eid, iid, sealed_ov.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert swap2
+
+    let wv1: bool = try { let _ = item_open_overview(ko, nonce, vid2, eid, iid, sealed_ov.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert wv1
+    let wv2: bool = try { let _ = item_open_detail(kd, nonce, vid2, eid, iid, sealed_det.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert wv2
+
+    let we1: bool = try { let _ = item_open_overview(ko, nonce, vid, eid2, iid, sealed_ov.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert we1
+    let we2: bool = try { let _ = item_open_detail(kd, nonce, vid, eid2, iid, sealed_det.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert we2
+
+    let wi1: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid2, sealed_ov.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert wi1
+    let wi2: bool = try { let _ = item_open_detail(kd, nonce, vid, eid, iid2, sealed_det.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert wi2
+
+    let t1: Vec<u8> = sealed_ov.clone()
+    t1[0] = t1[0] ^ 1u8
+    let tam1: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid, t1.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert tam1
+    let t2: Vec<u8> = sealed_det.clone()
+    let last: u64 = t2.len() - 1u64
+    t2[last] = t2[last] ^ 1u8
+    let tam2: bool = try { let _ = item_open_detail(kd, nonce, vid, eid, iid, t2.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert tam2
+    let t3: Vec<u8> = sealed_ov.clone()
+    let mid: u64 = t3.len() / 2u64
+    t3[mid] = t3[mid] ^ 0x80u8
+    let tam3: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid, t3.view_of())?; false } catch { err => itm_is_badtag(err) }
+    assert tam3
+    let short: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid, sealed_ov.view_of()[0..40])?; false } catch { err => itm_is_badtag(err) }
+    assert short
+
+    let iid_a = itm_id16(0x91u8)
+    let iid_b = itm_id16(0x92u8)
+    let ov_a = itm_overview_for(ItemKind.Note, iid_a, false, false)?
+    let enc_a = item_encode_overview(ov_a)?
+    let pad_a = padme_pad(enc_a.view_of())?
+    let aad_b = itm_aad(vid, eid, iid_b, ITEM_TIER_OVERVIEW)
+    let sealed_embed = db_crypto.cmt_seal(ko, nonce, aad_b.view_of(), pad_a.view_of())?
+    let mismatch: bool = try { let _ = item_open_overview(ko, nonce, vid, eid, iid_b, sealed_embed.view_of())?; false } catch { err => err == VaultError.InvalidFormat }
+    assert mismatch
+}
+
+test "itm_crdt_ctx_and_dup_dot_rejections" {
+    let a = itm_dev(1u8)
+    let b = itm_dev(2u8)
+
+    // Mvr entry dot missing from empty ctx.
+    let m_miss: Mvr = mvr_new()?
+    m_miss.entries.push(MvrEntry { dot: itm_dot(a, 1u64), value: itm_byte_vec(0x41u8) })
+    let d_miss = item_encode_detail(itm_detail_with_notes(m_miss)?)?
+    assert itm_detail_code(d_miss.view_of()) == 3u8
+
+    // Mvr entry dot ahead of ctx counter.
+    let m_ahead: Mvr = mvr_new()?
+    dvv_insert(mut m_ahead.ctx, itm_dot(a, 1u64))?
+    m_ahead.entries.push(MvrEntry { dot: itm_dot(a, 2u64), value: itm_byte_vec(0x42u8) })
+    let d_ahead = item_encode_detail(itm_detail_with_notes(m_ahead)?)?
+    assert itm_detail_code(d_ahead.view_of()) == 3u8
+
+    // OrSet entry dot missing from ctx.
+    let os_miss_ent: Vec<OrSetEntry> = Vec.with_capacity(1)
+    os_miss_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "work" })
+    let os_miss = OrSet { entries: os_miss_ent, ctx: dvv_new()? }
+    let o_miss = item_encode_overview(itm_overview_with_tags(os_miss)?)?
+    assert itm_overview_code(o_miss.view_of()) == 3u8
+
+    // OrSet duplicate dot across distinct tags (strictly sorted by tag, dot present in ctx).
+    let ctx_dup: Dvv = dvv_new()?
+    dvv_insert(mut ctx_dup, itm_dot(a, 1u64))?
+    let os_dup_ent: Vec<OrSetEntry> = Vec.with_capacity(2)
+    os_dup_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "alpha" })
+    os_dup_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "beta" })
+    let os_dup = OrSet { entries: os_dup_ent, ctx: ctx_dup }
+    let o_dup = item_encode_overview(itm_overview_with_tags(os_dup)?)?
+    assert itm_overview_code(o_dup.view_of()) == 3u8
+
+    // Positive control: distinct dots in ctx across same and distinct tags decode cleanly.
+    let ctx_ok: Dvv = dvv_new()?
+    dvv_insert(mut ctx_ok, itm_dot(a, 1u64))?
+    dvv_insert(mut ctx_ok, itm_dot(a, 2u64))?
+    dvv_insert(mut ctx_ok, itm_dot(b, 1u64))?
+    let os_ok_ent: Vec<OrSetEntry> = Vec.with_capacity(3)
+    os_ok_ent.push(OrSetEntry { dot: itm_dot(a, 1u64), tag: "alpha" })
+    os_ok_ent.push(OrSetEntry { dot: itm_dot(b, 1u64), tag: "alpha" })
+    os_ok_ent.push(OrSetEntry { dot: itm_dot(a, 2u64), tag: "beta" })
+    let os_ok = OrSet { entries: os_ok_ent, ctx: ctx_ok }
+    let o_ok = item_encode_overview(itm_overview_with_tags(os_ok)?)?
+    assert itm_overview_code(o_ok.view_of()) == 0u8
+
+    // n_fields = 1 requires at least 16 remaining bytes (empty name + empty Mvr).
+    let short_fields: [u8; 21] = [
+        VAULT_VERSION, ITEM_TIER_DETAIL,
+        1u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    assert itm_detail_code(short_fields) == 2u8
+}
+
+test "itm_tombstone_and_derive_version_key" {
+    let ov = itm_simple_overview()?
+    ov.deleted = true
+    let enc = item_encode_overview(ov)?
+    assert enc[35] == 1u8
+    let dec = item_decode_overview(enc.view_of())?
+    assert dec.deleted
+    assert itm_overview_eq(dec, ov)?
+
+    let k = itm_key32(0x11u8)
+    let (ko, kd) = derive_epoch_subkeys(k)?
+    let vid = itm_vault_id(0x21u8)
+    let eid = itm_epoch_id(0x22u8)
+    let nonce = itm_nonce24(0x33u8)
+    let sealed = item_seal_overview(ko, nonce, vid, eid, ov)?
+    let opened = item_open_overview(ko, nonce, vid, eid, ov.item_id, sealed.view_of())?
+    assert opened.deleted
+
+    let kv0 = derive_version_key(kd, 0u64)?
+    let kv1 = derive_version_key(kd, 1u64)?
+    let kv1_again = derive_version_key(kd, 1u64)?
+    assert db_crypto.ct_eq(kv1, kv1_again)
+    assert !db_crypto.ct_eq(kv0, kv1)
+    let (_ko2, kd2) = derive_epoch_subkeys(itm_key32(0x12u8))?
+    assert !db_crypto.ct_eq(kv1, derive_version_key(kd2, 1u64)?)
+
+    let raw = std.bytes.Bytes.with_capacity(40)
+    raw.push_bytes(kd)
+    raw.push_u64_le(42u64)
+    let want42 = db_crypto.blake3_derive_key(ITEM_VERSION_KEY_DOMAIN, raw.view_of())?
+    assert db_crypto.ct_eq(derive_version_key(kd, 42u64)?, want42)
+}

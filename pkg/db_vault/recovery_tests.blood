@@ -1,0 +1,769 @@
+/// Wave 1b tests for RS(24, 20) over GF(2^10) and Shamir sharing over GF(2^8)
+/// (hole `recovery`, prefix `rec_`).
+namespace db_vault
+
+priv fn rec_t_gf10_mul(a: u16, b: u16) -> u16 {
+    let x: u16 = a & 0x03ffu16
+    let y: u16 = b & 0x03ffu16
+    let acc: u16 = 0u16
+    let i: u64 = 0u64
+    while i < 10u64 {
+        let bit: u16 = y & 1u16
+        let mask: u16 = bit * 0xffffu16
+        acc = acc ^ (x & mask)
+        let hi: u16 = (x >> 9u16) & 1u16
+        let hmask: u16 = hi * 0xffffu16
+        x = ((x << 1u16) ^ (0x0409u16 & hmask)) & 0x03ffu16
+        y = y >> 1u16
+        i += 1u64
+    }
+    acc & 0x03ffu16
+}
+
+priv fn rec_t_gf10_pow(exp: u64) -> u16 {
+    let result: u16 = 1u16
+    let b: u16 = 2u16
+    let e: u64 = exp
+    while e > 0u64 {
+        if (e & 1u64) == 1u64 {
+            result = rec_t_gf10_mul(result, b)
+        }
+        b = rec_t_gf10_mul(b, b)
+        e = e >> 1u64
+    }
+    result
+}
+
+priv fn rec_t_syndromes_zero(cw: [u16; 24]) -> bool {
+    let ok: bool = true
+    let j: u64 = 1u64
+    while j <= 4u64 {
+        let root: u16 = rec_t_gf10_pow(j)
+        let ev: u16 = 0u16
+        let i: u64 = 0u64
+        while i < 24u64 {
+            ev = rec_t_gf10_mul(ev, root) ^ cw[i]
+            i += 1u64
+        }
+        if ev != 0u16 {
+            ok = false
+        }
+        j += 1u64
+    }
+    ok
+}
+
+priv fn rec_t_eq_u16_24(a: [u16; 24], b: [u16; 24]) -> bool {
+    let i: u64 = 0u64
+    while i < 24u64 {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rec_t_eq_u16_20(a: [u16; 20], b: [u16; 20]) -> bool {
+    let i: u64 = 0u64
+    while i < 20u64 {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rec_t_eq_u8_32(a: [u8; 32], b: [u8; 32]) -> bool {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rec_t_unpack_invalid(data: [u16; 20]) -> bool {
+    let bad: bool = try { let _ = rec_unpack_root(data)?; false } catch {
+        err => err == VaultError.InvalidParam
+    }
+    bad
+}
+
+priv fn rec_t_encode_invalid(data: [u16; 20]) -> bool {
+    let bad: bool = try { let _ = rec_rs_encode(data)?; false } catch {
+        err => err == VaultError.InvalidParam
+    }
+    bad
+}
+
+priv fn rec_t_decode_invalid(cw: [u16; 24], er: [bool; 24]) -> bool {
+    let bad: bool = try { let _ = rec_rs_decode(cw, er)?; false } catch {
+        err => err == VaultError.InvalidParam
+    }
+    bad
+}
+
+priv fn rec_t_decode_uncorrectable(cw: [u16; 24], er: [bool; 24]) -> bool {
+    let bad: bool = try { let _ = rec_rs_decode(cw, er)?; false } catch {
+        err => err == VaultError.Uncorrectable
+    }
+    bad
+}
+
+priv fn rec_t_split_invalid(secret: [u8; 32], threshold: u8, shares: u8, coeffs: [u8]) -> bool {
+    let bad: bool = try { let _ = rec_shamir_split(secret, threshold, shares, coeffs)?; false } catch {
+        err => err == VaultError.InvalidParam
+    }
+    bad
+}
+
+priv fn rec_t_combine_invalid(shares: [ShamirShare], threshold: u8) -> bool {
+    let bad: bool = try { let _ = rec_shamir_combine(shares, threshold)?; false } catch {
+        err => err == VaultError.InvalidParam
+    }
+    bad
+}
+
+priv fn rec_t_combine_bad_checksum(shares: [ShamirShare], threshold: u8) -> bool {
+    let bad: bool = try { let _ = rec_shamir_combine(shares, threshold)?; false } catch {
+        err => err == VaultError.BadChecksum
+    }
+    bad
+}
+
+priv fn rec_t_make_secret() -> [u8; 32] {
+    let s: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        s[i] = ((i * 7u64 + 3u64) & 0xffu64).to_u8()
+        i += 1u64
+    }
+    s
+}
+
+priv fn rec_t_make_coeffs(len: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(len)
+    let i: u64 = 0u64
+    while i < len {
+        v.push(((i * 13u64 + 5u64) & 0xffu64).to_u8())
+        i += 1u64
+    }
+    v
+}
+
+priv fn rec_t_make_data() -> [u16; 20] {
+    let d: [u16; 20] = [0u16; 20]
+    let i: u64 = 0u64
+    while i < 20u64 {
+        d[i] = i.to_u16()
+        i += 1u64
+    }
+    d
+}
+
+test "rec_constants_and_generator_parity_vector" {
+    assert REC_GF10_POLY == 0x0409u16
+    assert REC_GF10_ORDER == 1024u16
+    assert REC_GF10_ALPHA == 2u16
+    assert REC_RS_FCR == 1u8
+    assert REC_RS_N == 24u64
+    assert REC_RS_K == 20u64
+    assert REC_RS_PARITY == 4u64
+    assert REC_ROOT_ENTROPY_LEN == 24u64
+    assert REC_ROOT_PACKED_LEN == 25u64
+    assert REC_GF256_POLY == 0x011bu16
+    assert REC_SHAMIR_SECRET_LEN == 32u64
+
+    let data: [u16; 20] = [
+        0u16, 1u16, 2u16, 3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16,
+        10u16, 11u16, 12u16, 13u16, 14u16, 15u16, 16u16, 17u16, 18u16, 19u16,
+    ]
+    let cw: [u16; 24] = rec_rs_encode(data)?
+    assert cw[20] == 192u16
+    assert cw[21] == 517u16
+    assert cw[22] == 620u16
+    assert cw[23] == 260u16
+    assert rec_t_syndromes_zero(cw)
+
+    // Another payload encodes systematically and has zero syndromes.
+    let d2: [u16; 20] = [
+        1023u16, 512u16, 0u16, 999u16, 7u16, 8u16, 9u16, 10u16, 11u16, 12u16,
+        13u16, 14u16, 15u16, 16u16, 17u16, 18u16, 19u16, 20u16, 21u16, 22u16,
+    ]
+    let cw2: [u16; 24] = rec_rs_encode(d2)?
+    let i: u64 = 0u64
+    while i < 20u64 {
+        assert cw2[i] == d2[i]
+        i += 1u64
+    }
+    assert rec_t_syndromes_zero(cw2)
+
+    // Encode rejects out-of-range symbols.
+    let bad: [u16; 20] = [0u16; 20]
+    let p: u64 = 0u64
+    while p < 20u64 {
+        let b2: [u16; 20] = [0u16; 20]
+        b2[p] = 1024u16
+        assert rec_t_encode_invalid(b2)
+        p += 1u64
+    }
+    let _ = bad
+}
+
+test "rec_root_pack_unpack_roundtrip_and_range" {
+    let entropy: [u8; 24] = [0u8; 24]
+    let i: u64 = 0u64
+    while i < 24u64 {
+        entropy[i] = ((i * 29u64 + 5u64) & 0xffu64).to_u8()
+        i += 1u64
+    }
+    let syms: [u16; 20] = rec_pack_root(0x5au8, entropy)?
+    let s: u64 = 0u64
+    while s < 20u64 {
+        assert syms[s] < 1024u16
+        s += 1u64
+    }
+    let root: RecoveryRoot = rec_unpack_root(syms)?
+    assert root.header == 0x5au8
+    let j: u64 = 0u64
+    while j < 24u64 {
+        assert root.entropy[j] == entropy[j]
+        j += 1u64
+    }
+
+    // Exhaustive header values with a rolling entropy pattern.
+    let h: u64 = 0u64
+    while h < 256u64 {
+        let ent: [u8; 24] = [0u8; 24]
+        let k: u64 = 0u64
+        while k < 24u64 {
+            ent[k] = ((h * 17u64 + k * 41u64 + 9u64) & 0xffu64).to_u8()
+            k += 1u64
+        }
+        let s2: [u16; 20] = rec_pack_root(h.to_u8(), ent)?
+        let r2: RecoveryRoot = rec_unpack_root(s2)?
+        assert r2.header == h.to_u8()
+        let m: u64 = 0u64
+        while m < 24u64 {
+            assert r2.entropy[m] == ent[m]
+            m += 1u64
+        }
+        h += 1u64
+    }
+
+    // Unpack rejects any symbol >= 1024 in every position.
+    let p: u64 = 0u64
+    while p < 20u64 {
+        let bad: [u16; 20] = rec_pack_root(0x11u8, entropy)?
+        bad[p] = 1024u16
+        assert rec_t_unpack_invalid(bad)
+        bad[p] = 0xffffu16
+        assert rec_t_unpack_invalid(bad)
+        p += 1u64
+    }
+}
+
+test "rec_rs_decode_zero_and_all_single_errors" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+    let none: [bool; 24] = [false; 24]
+
+    let clean: RsDecoded = rec_rs_decode(cw, none)?
+    assert rec_t_eq_u16_24(clean.codeword, cw)
+    assert rec_t_eq_u16_20(clean.data, data)
+    assert clean.errors_corrected == 0u8
+    assert clean.erasures_corrected == 0u8
+
+    let pos: u64 = 0u64
+    while pos < 24u64 {
+        let w: [u16; 24] = cw
+        w[pos] = w[pos] ^ 0x155u16
+        let got: RsDecoded = rec_rs_decode(w, none)?
+        assert rec_t_eq_u16_24(got.codeword, cw)
+        assert rec_t_eq_u16_20(got.data, data)
+        assert got.errors_corrected == 1u8
+        assert got.erasures_corrected == 0u8
+        pos += 1u64
+    }
+}
+
+test "rec_rs_decode_all_two_error_patterns" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+    let none: [bool; 24] = [false; 24]
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 24u64 {
+        let j: u64 = i + 1u64
+        while j < 24u64 {
+            let w: [u16; 24] = cw
+            w[i] = w[i] ^ 0x2aau16
+            w[j] = w[j] ^ 0x3a9u16
+            let got: RsDecoded = rec_rs_decode(w, none)?
+            assert rec_t_eq_u16_24(got.codeword, cw)
+            assert rec_t_eq_u16_20(got.data, data)
+            assert got.errors_corrected == 2u8
+            assert got.erasures_corrected == 0u8
+            count += 1u64
+            j += 1u64
+        }
+        i += 1u64
+    }
+    assert count == 276u64
+}
+
+test "rec_rs_decode_one_error_two_erasures" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+    let count: u64 = 0u64
+    let e: u64 = 0u64
+    while e < 24u64 {
+        let a: u64 = 0u64
+        while a < 24u64 {
+            let b: u64 = a + 1u64
+            while b < 24u64 {
+                if a != e && b != e {
+                    let w: [u16; 24] = cw
+                    w[e] = w[e] ^ 0x2aau16
+                    w[a] = 0xffffu16
+                    w[b] = 0x0badu16
+                    let er: [bool; 24] = [false; 24]
+                    er[a] = true
+                    er[b] = true
+                    let got: RsDecoded = rec_rs_decode(w, er)?
+                    assert rec_t_eq_u16_24(got.codeword, cw)
+                    assert rec_t_eq_u16_20(got.data, data)
+                    assert got.errors_corrected == 1u8
+                    assert got.erasures_corrected == 2u8
+                    count += 1u64
+                }
+                b += 1u64
+            }
+            a += 1u64
+        }
+        e += 1u64
+    }
+    // 24 error positions * C(23, 2) erasure pairs.
+    assert count == 6072u64
+}
+
+test "rec_rs_decode_one_to_three_erasures_with_garbage" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+
+    // 1 erasure
+    let a: u64 = 0u64
+    while a < 24u64 {
+        let w: [u16; 24] = cw
+        w[a] = 0xffffu16
+        let er: [bool; 24] = [false; 24]
+        er[a] = true
+        let got: RsDecoded = rec_rs_decode(w, er)?
+        assert rec_t_eq_u16_24(got.codeword, cw)
+        assert got.erasures_corrected == 1u8
+        a += 1u64
+    }
+
+    // 2 erasures
+    a = 0u64
+    while a < 24u64 {
+        let b: u64 = a + 1u64
+        while b < 24u64 {
+            let w: [u16; 24] = cw
+            w[a] = 2048u16
+            w[b] = 0xffffu16
+            let er: [bool; 24] = [false; 24]
+            er[a] = true
+            er[b] = true
+            let got: RsDecoded = rec_rs_decode(w, er)?
+            assert rec_t_eq_u16_24(got.codeword, cw)
+            assert got.erasures_corrected == 2u8
+            b += 1u64
+        }
+        a += 1u64
+    }
+
+    // 3 erasures
+    a = 0u64
+    while a < 24u64 {
+        let b: u64 = a + 1u64
+        while b < 24u64 {
+            let c: u64 = b + 1u64
+            while c < 24u64 {
+                let w: [u16; 24] = cw
+                w[a] = 0x0c00u16
+                w[b] = 0x0d00u16
+                w[c] = 0xffffu16
+                let er: [bool; 24] = [false; 24]
+                er[a] = true
+                er[b] = true
+                er[c] = true
+                let got: RsDecoded = rec_rs_decode(w, er)?
+                assert rec_t_eq_u16_24(got.codeword, cw)
+                assert got.erasures_corrected == 3u8
+                c += 1u64
+            }
+            b += 1u64
+        }
+        a += 1u64
+    }
+}
+
+test "rec_rs_decode_four_erasures_with_garbage" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+    let count: u64 = 0u64
+    let a: u64 = 0u64
+    while a < 24u64 {
+        let b: u64 = a + 1u64
+        while b < 24u64 {
+            let c: u64 = b + 1u64
+            while c < 24u64 {
+                let d: u64 = c + 1u64
+                while d < 24u64 {
+                    let w: [u16; 24] = cw
+                    w[a] = 0x1000u16
+                    w[b] = 0x2000u16
+                    w[c] = 0x3000u16
+                    w[d] = 0xffffu16
+                    let er: [bool; 24] = [false; 24]
+                    er[a] = true
+                    er[b] = true
+                    er[c] = true
+                    er[d] = true
+                    let got: RsDecoded = rec_rs_decode(w, er)?
+                    assert rec_t_eq_u16_24(got.codeword, cw)
+                    assert got.erasures_corrected == 4u8
+                    count += 1u64
+                    d += 1u64
+                }
+                c += 1u64
+            }
+            b += 1u64
+        }
+        a += 1u64
+    }
+    assert count == 10626u64
+}
+
+test "rec_rs_decode_rejects_invalid_and_uncorrectable" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+    let none: [bool; 24] = [false; 24]
+
+    // Non-erased out-of-range symbols fail InvalidParam in every position.
+    let p: u64 = 0u64
+    while p < 24u64 {
+        let bad: [u16; 24] = cw
+        bad[p] = 1024u16
+        assert rec_t_decode_invalid(bad, none)
+        p += 1u64
+    }
+
+    // Five or more erasures fail Uncorrectable.
+    let er5: [bool; 24] = [false; 24]
+    let i: u64 = 0u64
+    while i < 5u64 {
+        er5[i] = true
+        i += 1u64
+    }
+    assert rec_t_decode_uncorrectable(cw, er5)
+    let er24: [bool; 24] = [true; 24]
+    assert rec_t_decode_uncorrectable(cw, er24)
+
+    // Uncorrectable 3-error patterns.
+    let w1: [u16; 24] = cw
+    w1[0] = w1[0] ^ 1u16
+    w1[1] = w1[1] ^ 2u16
+    w1[2] = w1[2] ^ 4u16
+    assert rec_t_decode_uncorrectable(w1, none)
+    let w2: [u16; 24] = cw
+    w2[3] = w2[3] ^ 0x155u16
+    w2[10] = w2[10] ^ 0x2aau16
+    w2[20] = w2[20] ^ 0x3a9u16
+    assert rec_t_decode_uncorrectable(w2, none)
+
+    // 2 errors + 1 erasure exceeds capacity.
+    let w3: [u16; 24] = cw
+    w3[0] = w3[0] ^ 1u16
+    w3[1] = w3[1] ^ 2u16
+    w3[5] = 2000u16
+    let er1: [bool; 24] = [false; 24]
+    er1[5] = true
+    assert rec_t_decode_uncorrectable(w3, er1)
+}
+
+test "rec_shamir_split_vectors_and_roundtrip" {
+    let secret: [u8; 32] = rec_t_make_secret()
+
+    // t = 1 is rejected (Shamir requires threshold >= 2).
+    let empty: [u8] = b""
+    assert rec_t_split_invalid(secret, 1u8, 1u8, empty)
+    assert rec_t_split_invalid(secret, 1u8, 3u8, empty)
+    let dummy_one: [ShamirShare; 1] = [ShamirShare { index: 1u8, value: secret }]
+    assert rec_t_combine_invalid(dummy_one, 1u8)
+
+    // 2-of-3 with exact oracle share bytes.
+    let coeffs32: Vec<u8> = rec_t_make_coeffs(32u64)
+    let sh3: Vec<ShamirShare> = rec_shamir_split(secret, 2u8, 3u8, coeffs32.view_of())?
+    assert sh3.len() == 3u64
+    assert sh3[0].index == 1u8
+    assert sh3[1].index == 2u8
+    assert sh3[2].index == 3u8
+    let exp1: [u8; 8] = [6u8, 24u8, 14u8, 52u8, 38u8, 96u8, 126u8, 84u8]
+    let f: u64 = 0u64
+    while f < 8u64 {
+        assert sh3[0].value[f] == exp1[f]
+        f += 1u64
+    }
+    assert sh3[0].value[30] == 94u8
+    assert sh3[0].value[31] == 68u8
+    let exp2: [u8; 8] = [9u8, 46u8, 47u8, 64u8, 109u8, 170u8, 139u8, 244u8]
+    f = 0u64
+    while f < 8u64 {
+        assert sh3[1].value[f] == exp2[f]
+        f += 1u64
+    }
+    assert sh3[1].value[30] == 216u8
+    assert sh3[1].value[31] == 247u8
+    let exp3: [u8; 8] = [12u8, 60u8, 48u8, 108u8, 84u8, 236u8, 216u8, 148u8]
+    f = 0u64
+    while f < 8u64 {
+        assert sh3[2].value[f] == exp3[f]
+        f += 1u64
+    }
+    assert sh3[2].value[30] == 83u8
+    assert sh3[2].value[31] == 111u8
+
+    // All 2-of-3 subsets recover.
+    let mask: u64 = 0u64
+    while mask < 8u64 {
+        let cnt: u64 = 0u64
+        let i: u64 = 0u64
+        while i < 3u64 {
+            if ((mask >> i) & 1u64) == 1u64 {
+                cnt += 1u64
+            }
+            i += 1u64
+        }
+        if cnt == 2u64 {
+            let sub: Vec<ShamirShare> = Vec.with_capacity(2u64)
+            i = 0u64
+            while i < 3u64 {
+                if ((mask >> i) & 1u64) == 1u64 {
+                    sub.push(sh3[i])
+                }
+                i += 1u64
+            }
+            let got: [u8; 32] = rec_shamir_combine(sub.view_of(), 2u8)?
+            assert rec_t_eq_u8_32(got, secret)
+        }
+        mask += 1u64
+    }
+
+    // 3-of-5 with exact oracle share prefixes.
+    let coeffs64: Vec<u8> = rec_t_make_coeffs(64u64)
+    let sh5: Vec<ShamirShare> = rec_shamir_split(secret, 3u8, 5u8, coeffs64.view_of())?
+    assert sh5.len() == 5u64
+    let s1: [u8; 4] = [163u8, 170u8, 177u8, 248u8]
+    let s5: [u8; 4] = [9u8, 55u8, 200u8, 60u8]
+    f = 0u64
+    while f < 4u64 {
+        assert sh5[0].value[f] == s1[f]
+        assert sh5[4].value[f] == s5[f]
+        f += 1u64
+    }
+
+    // All C(5,3) = 10 subsets of 3-of-5 recover.
+    let mask5: u64 = 0u64
+    while mask5 < 32u64 {
+        let cnt: u64 = 0u64
+        let i: u64 = 0u64
+        while i < 5u64 {
+            if ((mask5 >> i) & 1u64) == 1u64 {
+                cnt += 1u64
+            }
+            i += 1u64
+        }
+        if cnt == 3u64 {
+            let sub: Vec<ShamirShare> = Vec.with_capacity(3u64)
+            i = 0u64
+            while i < 5u64 {
+                if ((mask5 >> i) & 1u64) == 1u64 {
+                    sub.push(sh5[i])
+                }
+                i += 1u64
+            }
+            let got: [u8; 32] = rec_shamir_combine(sub.view_of(), 3u8)?
+            assert rec_t_eq_u8_32(got, secret)
+        }
+        mask5 += 1u64
+    }
+
+    // Extra consistent shares verify cleanly.
+    let got_all3: [u8; 32] = rec_shamir_combine(sh3.view_of(), 2u8)?
+    assert rec_t_eq_u8_32(got_all3, secret)
+    let got_all5: [u8; 32] = rec_shamir_combine(sh5.view_of(), 3u8)?
+    assert rec_t_eq_u8_32(got_all5, secret)
+}
+
+test "rec_shamir_rejects_bad_params_and_inconsistent_extra_shares" {
+    let secret: [u8; 32] = rec_t_make_secret()
+    let coeffs32: Vec<u8> = rec_t_make_coeffs(32u64)
+    let coeffs33: Vec<u8> = rec_t_make_coeffs(33u64)
+    let coeffs31: Vec<u8> = rec_t_make_coeffs(31u64)
+    let empty: [u8] = b""
+
+    // Split parameter validation.
+    assert rec_t_split_invalid(secret, 0u8, 3u8, empty)
+    assert rec_t_split_invalid(secret, 4u8, 3u8, coeffs32.view_of())
+    assert rec_t_split_invalid(secret, 1u8, 0u8, empty)
+    assert rec_t_split_invalid(secret, 2u8, 3u8, coeffs31.view_of())
+    assert rec_t_split_invalid(secret, 2u8, 3u8, coeffs33.view_of())
+    assert rec_t_split_invalid(secret, 1u8, 2u8, coeffs32.view_of())
+    assert rec_t_split_invalid(secret, 0u8, 0u8, empty)
+
+    let sh3: Vec<ShamirShare> = rec_shamir_split(secret, 2u8, 3u8, coeffs32.view_of())?
+    assert sh3.len() == 3u64
+
+    // Combine parameter validation.
+    assert rec_t_combine_invalid(sh3.view_of(), 0u8)
+    let one: Vec<ShamirShare> = Vec.with_capacity(1u64)
+    one.push(sh3[0])
+    assert rec_t_combine_invalid(one.view_of(), 2u8)
+
+    assert rec_t_combine_invalid(sh3.view_of(), 1u8)
+    let zero_share = ShamirShare { index: 0u8, value: sh3[0].value }
+    let zvec: Vec<ShamirShare> = Vec.with_capacity(2u64)
+    zvec.push(zero_share)
+    zvec.push(sh3[1])
+    assert rec_t_combine_invalid(zvec.view_of(), 2u8)
+
+    let dup: Vec<ShamirShare> = Vec.with_capacity(2u64)
+    dup.push(sh3[0])
+    dup.push(sh3[0])
+    assert rec_t_combine_invalid(dup.view_of(), 2u8)
+
+    // Inconsistent extra share fails BadChecksum (corrupted value and wrong polynomial).
+    let bad: Vec<ShamirShare> = Vec.with_capacity(3u64)
+    bad.push(sh3[0])
+    bad.push(sh3[1])
+    let corrupt = ShamirShare { index: sh3[2].index, value: sh3[2].value }
+    corrupt.value[0] = corrupt.value[0] ^ 1u8
+    bad.push(corrupt)
+    assert rec_t_combine_bad_checksum(bad.view_of(), 2u8)
+
+    let other_secret: [u8; 32] = [0u8; 32]
+    let other: Vec<ShamirShare> = rec_shamir_split(other_secret, 2u8, 3u8, coeffs32.view_of())?
+    let wrong_extra: Vec<ShamirShare> = Vec.with_capacity(3u64)
+    wrong_extra.push(sh3[0])
+    wrong_extra.push(sh3[1])
+    wrong_extra.push(other[2])
+    assert rec_t_combine_bad_checksum(wrong_extra.view_of(), 2u8)
+
+    // 256 shares is rejected immediately with InvalidParam.
+    let too_many: Vec<ShamirShare> = Vec.with_capacity(256u64)
+    let si: u64 = 0u64
+    while si < 256u64 {
+        let idx: u8 = if si < 255u64 { (si + 1u64).to_u8() } else { 1u8 }
+        too_many.push(ShamirShare { index: idx, value: secret })
+        si += 1u64
+    }
+    assert rec_t_combine_invalid(too_many.view_of(), 2u8)
+}
+
+test "rec_rs_singleton_bound_and_syndrome_or_regressions" {
+    let data: [u16; 20] = rec_t_make_data()
+    let cw: [u16; 24] = rec_rs_encode(data)?
+
+    // (a) s=3, e=1: previously slipped past lc + s <= 4 (lc=1, 1+3=4) and miscorrected.
+    let er3: [bool; 24] = [false; 24]
+    er3[0] = true
+    er3[1] = true
+    er3[2] = true
+    let slip_s3_1: [u16; 24] = cw
+    slip_s3_1[3] = slip_s3_1[3] ^ 175u16
+    assert rec_t_decode_uncorrectable(slip_s3_1, er3)
+    let slip_s3_2: [u16; 24] = cw
+    slip_s3_2[4] = slip_s3_2[4] ^ 39u16
+    assert rec_t_decode_uncorrectable(slip_s3_2, er3)
+    let slip_s3_3: [u16; 24] = cw
+    slip_s3_3[5] = slip_s3_3[5] ^ 71u16
+    assert rec_t_decode_uncorrectable(slip_s3_3, er3)
+
+    // s=1, e=2: previously slipped past lc + s <= 4 (lc=2, 2+1=3).
+    let er1: [bool; 24] = [false; 24]
+    er1[0] = true
+    let slip_s1_1: [u16; 24] = cw
+    slip_s1_1[1] = slip_s1_1[1] ^ 3u16
+    slip_s1_1[2] = slip_s1_1[2] ^ 2u16
+    assert rec_t_decode_uncorrectable(slip_s1_1, er1)
+    let slip_s1_2: [u16; 24] = cw
+    slip_s1_2[1] = slip_s1_2[1] ^ 5u16
+    slip_s1_2[2] = slip_s1_2[2] ^ 6u16
+    assert rec_t_decode_uncorrectable(slip_s1_2, er1)
+
+    // s=2, e=2: exceeds 2*lc + s <= 4 (lc=2 -> 6 > 4).
+    let er2: [bool; 24] = [false; 24]
+    er2[0] = true
+    er2[1] = true
+    let bad_s2_1: [u16; 24] = cw
+    bad_s2_1[2] = bad_s2_1[2] ^ 7u16
+    bad_s2_1[3] = bad_s2_1[3] ^ 8u16
+    assert rec_t_decode_uncorrectable(bad_s2_1, er2)
+    let bad_s2_2: [u16; 24] = cw
+    bad_s2_2[2] = bad_s2_2[2] ^ 1u16
+    bad_s2_2[10] = bad_s2_2[10] ^ 1u16
+    assert rec_t_decode_uncorrectable(bad_s2_2, er2)
+
+    // (b) Canceling nonzero syndromes [v, v, 0, 0] must be detected as nonzero (OR, not XOR).
+    assert !rec_syndromes_nonzero([0u16, 0u16, 0u16, 0u16])
+    let v: u16 = 0x02a5u16
+    assert rec_syndromes_nonzero([v, v, 0u16, 0u16])
+    assert rec_syndromes_nonzero([0u16, v, v, 0u16])
+    assert rec_syndromes_nonzero([v, 0u16, 0u16, v])
+    assert rec_syndromes_nonzero([v, v, v, v])
+    assert rec_syndromes_nonzero([1u16, 0u16, 0u16, 0u16])
+    assert rec_syndromes_nonzero([0u16, 0u16, 0u16, 0x03ffu16])
+}
+
+test "rec_rs_decode_verified_checks_recovery_key_id" {
+    let entropy: [u8; 24] = [0u8; 24]
+    for i: u64 in 0..24 { entropy[i] = (0x30u64 + i * 5u64).to_u8() }
+    let packed: [u16; 20] = rec_pack_root(0x01u8, entropy)?
+    let cw: [u16; 24] = rec_rs_encode(packed)?
+    let none: [bool; 24] = [false; 24]
+
+    let kid = recovery_key_id(entropy)?
+    let full = db_crypto.blake3_derive_key(REC_KEY_ID_DOMAIN, entropy)?
+    assert db_crypto.ct_eq(kid, full[0..16])
+
+    let ok_clean = rec_rs_decode_verified(cw, none, kid)?
+    assert rec_t_eq_u16_20(ok_clean.data, packed)
+
+    let cw_err1: [u16; 24] = cw
+    cw_err1[7] = cw_err1[7] ^ 0x123u16
+    let ok_err1 = rec_rs_decode_verified(cw_err1, none, kid)?
+    assert rec_t_eq_u16_20(ok_err1.data, packed)
+
+    let wrong_kid = kid
+    wrong_kid[0] = wrong_kid[0] ^ 0x01u8
+    let bad_clean: bool = try {
+        let _ = rec_rs_decode_verified(cw, none, wrong_kid)?
+        false
+    } catch {
+        err => err == VaultError.BadChecksum
+    }
+    assert bad_clean
+    let bad_err1: bool = try {
+        let _ = rec_rs_decode_verified(cw_err1, none, wrong_kid)?
+        false
+    } catch {
+        err => err == VaultError.BadChecksum
+    }
+    assert bad_err1
+}

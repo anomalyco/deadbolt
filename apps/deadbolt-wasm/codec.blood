@@ -1,0 +1,439 @@
+/// Error type, binary/hex codecs, wiping helpers, recovery-word parser,
+/// and strict JSON helpers for the Deadbolt WASM core (prefix `dbw_`).
+namespace deadbolt_wasm
+
+pub const DBW_MAX_REQ_BYTES: u64 = 4_194_304u64
+pub const DBW_MAX_JSON_DEPTH: u64 = 32u64
+pub const DBW_MAX_JSON_FIELDS: u64 = 128u64
+pub const DBW_MAX_LIST_ITEMS: u64 = 16_384u64
+pub const DBW_OK: i32 = 0i32
+pub const DBW_BUFFER_TOO_SMALL: i32 = 2i32
+
+@derive(Copy, Eq, Show)
+pub enum DbwErr {
+    InvalidInput,
+    Auth,
+    NotFound,
+    Duplicate,
+    Crypto,
+    Vault,
+    Sync,
+    Mesh,
+    Corrupt,
+    TooLarge,
+    UnknownOp,
+    UnsupportedVersion,
+}
+
+pub fn dbw_err_msg(err: DbwErr) -> str {
+    match err {
+        DbwErr.InvalidInput => "invalid input",
+        DbwErr.Auth => "authentication failed",
+        DbwErr.NotFound => "not found",
+        DbwErr.Duplicate => "already exists",
+        DbwErr.Crypto => "crypto error",
+        DbwErr.Vault => "vault error",
+        DbwErr.Sync => "sync error",
+        DbwErr.Mesh => "mesh error",
+        DbwErr.Corrupt => "corrupt data",
+        DbwErr.TooLarge => "input too large",
+        DbwErr.UnknownOp => "unknown op",
+        DbwErr.UnsupportedVersion => "unsupported snapshot version; re-initialize vault",
+    }
+}
+
+priv fn dbw_nibble_char(n: u8) -> u8 {
+    let v: u8 = n & 0x0fu8
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+priv fn dbw_parse_nibble(b: u8) -> u8 fails { DbwErr } {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    fail .InvalidInput
+}
+
+pub fn dbw_hex_encode(bytes: [u8]) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        out.push_byte(dbw_nibble_char(b >> 4u8) & 127u8)
+        out.push_byte(dbw_nibble_char(b) & 127u8)
+        i += 1u64
+    }
+    out
+}
+
+pub fn dbw_hex_decode(s: str) -> Vec<u8> fails { DbwErr } {
+    let n: u64 = s.len()
+    if (n & 1u64) != 0u64 { fail .InvalidInput }
+    let out = std.bytes.Bytes.with_capacity(n / 2u64)
+    errdefer out.zeroize()
+    let i: u64 = 0u64
+    while i < n {
+        let hi: u8 = dbw_parse_nibble(s.byte(i))?
+        let lo: u8 = dbw_parse_nibble(s.byte(i + 1u64))?
+        out.push_byte((hi << 4u8) | lo)
+        i += 2u64
+    }
+    out.into_vec()
+}
+
+pub fn dbw_copy_16(src: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn dbw_copy_24(src: [u8], at: u64) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    let i: u64 = 0u64
+    while i < 24u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn dbw_copy_32(src: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn dbw_hex_16(s: str) -> [u8; 16] fails { DbwErr } {
+    if s.len() != 32u64 { fail .InvalidInput }
+    let raw = dbw_hex_decode(s)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    dbw_copy_16(buf.view_of(), 0u64)
+}
+
+pub fn dbw_hex_24(s: str) -> [u8; 24] fails { DbwErr } {
+    if s.len() != 48u64 { fail .InvalidInput }
+    let raw = dbw_hex_decode(s)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    dbw_copy_24(buf.view_of(), 0u64)
+}
+
+pub fn dbw_hex_32(s: str) -> [u8; 32] fails { DbwErr } {
+    if s.len() != 64u64 { fail .InvalidInput }
+    let raw = dbw_hex_decode(s)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    dbw_copy_32(buf.view_of(), 0u64)
+}
+
+pub fn dbw_cmp_32(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if a[i] < b[i] { return -1i32 }
+        if a[i] > b[i] { return 1i32 }
+        i += 1u64
+    }
+    0i32
+}
+
+pub fn dbw_wipe_u16(mut w: [u16]) {
+    let i: u64 = 0u64
+    while i < w.len() {
+        w[i] = 0u16.black_box()
+        i += 1u64
+    }
+    let seen: u16 = 0u16
+    let j: u64 = 0u64
+    while j < w.len() {
+        seen = seen | w[j.black_box()]
+        j += 1u64
+    }
+    let _kept: u16 = seen.black_box()
+}
+
+pub fn dbw_wipe_vec(mut v: Vec<u8>) {
+    let view: [u8] = v.view_of_mut()
+    db_crypto.wipe_bytes(mut view)
+}
+
+pub fn dbw_push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte((v & 0xffu32).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+pub fn dbw_read_u32_le(src: [u8], at: u64) -> u32 fails { DbwErr } {
+    if at > src.len() || src.len() - at < 4u64 { fail .Corrupt }
+    src[at].to_u32()
+        | (src[at + 1u64].to_u32() << 8u32)
+        | (src[at + 2u64].to_u32() << 16u32)
+        | (src[at + 3u64].to_u32() << 24u32)
+}
+
+pub fn dbw_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        out.push_byte(((v >> (i * 8u64).to_u32()) & 0xffu64).to_u8())
+        i += 1u64
+    }
+}
+
+pub fn dbw_read_u64_le(src: [u8], at: u64) -> u64 fails { DbwErr } {
+    if at > src.len() || src.len() - at < 8u64 { fail .Corrupt }
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        v = v | (src[at + i].to_u64() << (i * 8u64).to_u32())
+        i += 1u64
+    }
+    v
+}
+
+pub fn dbw_push_lp_bytes(mut out: std.bytes.Bytes, data: [u8]) fails { DbwErr } {
+    if data.len() > 0xffff_ffffu64 { fail .TooLarge }
+    dbw_push_u32_le(mut out, data.len().to_u32())
+    out.push_bytes(data)
+}
+
+pub fn dbw_push_lp_str(mut out: std.bytes.Bytes, s: str) fails { DbwErr } {
+    let raw = std.bytes.Bytes.from_vec(std.bytes.of_str(s))
+    defer raw.zeroize()
+    dbw_push_lp_bytes(mut out, raw.view_of())?
+}
+
+pub fn dbw_read_lp_bytes(src: [u8], mut pos: u64) -> Vec<u8> fails { DbwErr } {
+    let n: u64 = dbw_read_u32_le(src, pos)?.to_u64()
+    pos += 4u64
+    if pos > src.len() || src.len() - pos < n { fail .Corrupt }
+    let out = std.bytes.Bytes.with_capacity(n)
+    errdefer out.zeroize()
+    out.push_bytes(src[pos..pos + n])
+    pos += n
+    out.into_vec()
+}
+
+pub fn dbw_read_lp_str(src: [u8], mut pos: u64) -> str fails { DbwErr } {
+    let n: u64 = dbw_read_u32_le(src, pos)?.to_u64()
+    pos += 4u64
+    if pos > src.len() || src.len() - pos < n { fail .Corrupt }
+    let s: str = try { std.text.from_utf8_slice(src[pos..pos + n])? } catch { _ => fail .Corrupt }
+    pos += n
+    s
+}
+
+pub fn dbw_parse_u64(s: str) -> u64 fails { DbwErr } {
+    let n: u64 = s.len()
+    if n == 0u64 { fail .InvalidInput }
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 { fail .InvalidInput }
+        let d: u64 = (b - 48u8).to_u64()
+        if val > (std.u64.MAX - d) / 10u64 { fail .InvalidInput }
+        val = val * 10u64 + d
+        i += 1u64
+    }
+    val
+}
+
+pub fn dbw_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+pub fn dbw_trim(s: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = s.len()
+    while start < end && dbw_is_ws(s.byte(start)) { start += 1u64 }
+    while end > start && dbw_is_ws(s.byte(end - 1u64)) { end -= 1u64 }
+    let seg: view str = s[start..end]
+    let out: str = ""
+    out.push(seg)
+    out
+}
+
+pub fn dbw_parse_recovery_words(words_str: str) -> ([u16; 24], [bool; 24]) fails { DbwErr } {
+    try { db_vault.rec_parse_phrase(words_str)? } catch { _ => fail .InvalidInput }
+}
+
+pub fn dbw_jstr(s: str) -> str {
+    std.json.encode<str>(s)
+}
+
+pub fn dbw_jbool(b: bool) -> str {
+    if b { "true" } else { "false" }
+}
+
+pub fn dbw_jpush_str_arr(mut out: str, xs: [str]) {
+    out.push("[")
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(dbw_jstr(xs[i]))
+        i += 1u64
+    }
+    out.push("]")
+}
+
+pub fn dbw_jpush_hash_arr(mut out: str, xs: [db_vault.BlobHash]) {
+    out.push("[")
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(dbw_jstr(dbw_hex_encode(xs[i].bytes)))
+        i += 1u64
+    }
+    out.push("]")
+}
+
+pub fn dbw_value_ok(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = keys.len()
+            if n != values.len() || n > DBW_MAX_JSON_FIELDS { return false }
+            let i: u64 = 0u64
+            while i < n {
+                let j: u64 = i + 1u64
+                while j < n {
+                    if keys.get(i) == keys.get(j) { return false }
+                    j += 1u64
+                }
+                if !dbw_value_ok(values.get(i)) { return false }
+                i += 1u64
+            }
+            true
+        }
+        .List { items } => {
+            if items.len() > DBW_MAX_LIST_ITEMS { return false }
+            let i: u64 = 0u64
+            while i < items.len() {
+                if !dbw_value_ok(items.get(i)) { return false }
+                i += 1u64
+            }
+            true
+        }
+        .Null | .Bool | .Number | .Str => true,
+    }
+}
+
+pub fn dbw_root_obj_ok(v: std.json.Value) -> bool {
+    if !(v is .Object) { return false }
+    dbw_value_ok(v)
+}
+
+pub fn dbw_get_opt(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match try { v.get(key)? } {
+        .Ok(val) => Option.Some { value: val },
+        .Err(_) => Option.None,
+    }
+}
+
+pub fn dbw_req_str(v: std.json.Value, key: str) -> str fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .Some(.Str { value }) => value,
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_opt_str(v: std.json.Value, key: str) -> Option<str> fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .None => Option.None,
+        .Some(.Str { value }) => Option.Some { value: value },
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_opt_str_or(v: std.json.Value, key: str, fallback: str) -> str fails { DbwErr } {
+    match dbw_opt_str(v, key)? {
+        .Some { value } => value,
+        .None => fallback.clone(),
+    }
+}
+
+pub fn dbw_req_bool(v: std.json.Value, key: str) -> bool fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .Some(.Bool { value }) => value,
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_opt_bool(v: std.json.Value, key: str, fallback: bool) -> bool fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .None => fallback,
+        .Some(.Bool { value }) => value,
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_req_u64(v: std.json.Value, key: str) -> u64 fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .Some(.Number { value }) => dbw_parse_u64(value.text)?,
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_req_str_arr(v: std.json.Value, key: str) -> Vec<str> fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .Some(.List { items }) => {
+            if items.len() > DBW_MAX_LIST_ITEMS { fail .TooLarge }
+            let out: Vec<str> = Vec.with_capacity<str>(items.len())
+            let i: u64 = 0u64
+            while i < items.len() {
+                match items.get(i) {
+                    .Str { value } => out.push(value.clone()),
+                    _ => fail .InvalidInput,
+                }
+                i += 1u64
+            }
+            out
+        }
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_opt_str_arr(v: std.json.Value, key: str) -> Option<Vec<str>> fails { DbwErr } {
+    match dbw_get_opt(v, key) {
+        .None => Option.None,
+        .Some(.List { items }) => {
+            if items.len() > DBW_MAX_LIST_ITEMS { fail .TooLarge }
+            let out: Vec<str> = Vec.with_capacity<str>(items.len())
+            let i: u64 = 0u64
+            while i < items.len() {
+                match items.get(i) {
+                    .Str { value } => out.push(value.clone()),
+                    _ => fail .InvalidInput,
+                }
+                i += 1u64
+            }
+            Option.Some { value: out }
+        }
+        _ => fail .InvalidInput,
+    }
+}
+
+pub fn dbw_ok_json(fields: str) -> str {
+    let out: str = "{\"ok\":true"
+    if fields.len() > 0u64 {
+        out.push(",")
+        out.push(fields)
+    }
+    out.push("}")
+    out
+}
+
+pub fn dbw_err_json(msg: str) -> str {
+    let out: str = "{\"ok\":false,\"error\":"
+    out.push(dbw_jstr(msg))
+    out.push("}")
+    out
+}

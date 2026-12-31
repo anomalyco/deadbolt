@@ -1,0 +1,442 @@
+/// Stateless live protocol ops for `deadbolt_wasm`: CPace PAKE, HPKE approval,
+/// 5-word pair-code parsing, and CMT-4 relay frame sealing (`caps: []`, prefix `dbw_`).
+/// All ephemeral secret buffers are zeroized before return.
+namespace deadbolt_wasm
+
+priv const DBW_STATE_RAW: u8 = 0u8
+priv const DBW_STATE_SEALED: u8 = 1u8
+priv const DBW_CPACE_STATE_VER: u8 = 2u8
+priv const DBW_ASK_RAND_LEN: u64 = 96u64
+priv const DBW_CPACE_NONCE_DOMAIN: str = "deadbolt.v1.wasm-cpace-state-nonce"
+priv const DBW_CPACE_SYM_DOMAIN: str = "deadbolt.v1.cpace-confirm-sym"
+priv const DBW_ASK_NONCE_DOMAIN: str = "deadbolt.v1.wasm-ask-eph-nonce"
+
+priv fn dbw_derive_nonce24(domain: str, mat: [u8]) -> [u8; 24] fails { DbwErr } {
+    let digest = try { db_crypto.blake3_derive_key(domain, mat)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut digest)
+    dbw_copy_24(digest, 0u64)
+}
+
+priv fn dbw_seal_local(key: [u8; 32], nonce24: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { DbwErr } {
+    let ct = try { db_crypto.cmt_seal(key, nonce24, aad, plain)? } catch { _ => fail .Crypto }
+    let out = std.bytes.Bytes.with_capacity(1u64 + 24u64 + ct.len())
+    out.push_byte(DBW_STATE_SEALED)
+    out.push_bytes(nonce24)
+    out.push_bytes(ct.view_of())
+    out.into_vec()
+}
+
+priv fn dbw_open_local(sealed: [u8], key: [u8; 32], aad: [u8]) -> Vec<u8> fails { DbwErr } {
+    if sealed.len() < 25u64 + db_crypto.CMT_OVERHEAD_LEN || sealed[0u64] != DBW_STATE_SEALED { fail .Auth }
+    let nonce24 = dbw_copy_24(sealed, 1u64)
+    try { db_crypto.cmt_open(key, nonce24, aad, sealed[25u64..sealed.len()])? }
+    catch { _ => fail .Auth }
+}
+
+priv fn dbw_read_opt_key32(req: std.json.Value, key: str) -> (bool, [u8; 32]) fails { DbwErr } {
+    match dbw_get_opt(req, key) {
+        .None | .Some(.Null) => (false, [0u8; 32]),
+        .Some(.Str { value }) => {
+            if value.len() == 0u64 { fail .InvalidInput }
+            (true, dbw_hex_32(value)?)
+        }
+        _ => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_read_opt_bool(req: std.json.Value, key: str) -> Option<bool> fails { DbwErr } {
+    match dbw_get_opt(req, key) {
+        .None | .Some(.Null) => Option.None,
+        _ => Option.Some { value: dbw_req_bool(req, key)? },
+    }
+}
+
+priv fn dbw_read_opt_hex(req: std.json.Value, key: str) -> Vec<u8> fails { DbwErr } {
+    match dbw_get_opt(req, key) {
+        .None | .Some(.Null) => [],
+        .Some(.Str { value }) => dbw_hex_decode(value)?,
+        _ => fail .InvalidInput,
+    }
+}
+
+priv fn dbw_ascii_lower_opt(s: str) -> Option<str> {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b >= 128u8 { return Option.None }
+        if b >= 65u8 && b <= 90u8 { out.push_byte(b + 32u8) } else { out.push_byte(b) }
+        i += 1u64
+    }
+    Option.Some { value: out }
+}
+
+priv fn dbw_is_secret_field(name: str) -> bool {
+    let .Some { value: low } = dbw_ascii_lower_opt(name) else { return false }
+    low == "password" || low == "passphrase" || low == "secret" || low == "secret_key"
+        || low == "token" || low == "access_token" || low == "refresh_token" || low == "api_key"
+        || low == "api_secret" || low == "client_secret" || low == "private_key" || low == "cvv"
+        || low == "cvc" || low == "pin" || low == "totp" || low == "totp_seed" || low == "otp"
+        || low == "card_number" || low == "number" || low == "recovery_key"
+        || low == "recovery_codes" || low == "passkey_key" || low == "ssh_key"
+}
+
+/// Starts a CPace exchange and returns `{ msg_hex, state_hex }`.
+/// When `session_key_hex` is supplied, `state_hex` is sealed with CMT-4 so JS never sees raw scalar state.
+pub fn dbw_op_cpace_start(req: std.json.Value) -> str fails { DbwErr } {
+    let pw_str = dbw_req_str(req, "password")?
+    let pw = std.bytes.Bytes.from_vec(std.bytes.of_str(pw_str))
+    defer pw.zeroize()
+    if pw.len() == 0u64 { fail .InvalidInput }
+    let sid_vec = dbw_hex_decode(dbw_req_str(req, "sid_hex")?)?
+    let sid = std.bytes.Bytes.from_vec(move sid_vec)
+    defer sid.zeroize()
+    if sid.len() < db_crypto.CPACE_MIN_SID_LEN { fail .InvalidInput }
+    let scalar = dbw_hex_32(dbw_req_str(req, "rand_hex")?)?
+    defer db_crypto.wipe_bytes(mut scalar)
+    let (has_sk, sk) = dbw_read_opt_key32(req, "session_key_hex")?
+    defer db_crypto.wipe_bytes(mut sk)
+    let is_init: bool = match dbw_read_opt_bool(req, "is_initiator")? {
+        .Some { value } => value,
+        .None => true,
+    }
+    let role = if is_init { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
+
+    let ci = std.bytes.of_str(db_sync.PAIR_CPACE_CI)
+    let (st, msg) = try {
+        db_crypto.cpace_init_checked(role, pw.view_of(), ci.view_of(), sid.view_of(), b"", scalar)?
+    } catch { _ => fail .Crypto }
+    db_crypto.cpace_wipe(mut st)
+
+    let plain = std.bytes.Bytes.with_capacity(2u64 + 32u64 + 32u64 + 8u64 + sid.len() + pw.len())
+    defer plain.zeroize()
+    plain.push_byte(DBW_CPACE_STATE_VER)
+    plain.push_byte(if is_init { 1u8 } else { 0u8 })
+    plain.push_bytes(scalar)
+    plain.push_bytes(msg)
+    dbw_push_lp_bytes(mut plain, sid.view_of())?
+    dbw_push_lp_bytes(mut plain, pw.view_of())?
+
+    let state_hex: str = if has_sk {
+        let nmat = std.bytes.Bytes.with_capacity(32u64 + plain.len())
+        defer nmat.zeroize()
+        nmat.push_bytes(sk)
+        nmat.push_bytes(plain.view_of())
+        let nonce24 = dbw_derive_nonce24(DBW_CPACE_NONCE_DOMAIN, nmat.view_of())?
+        let sealed = dbw_seal_local(sk, nonce24, b"deadbolt.v1.wasm-cpace-state", plain.view_of())?
+        dbw_hex_encode(sealed.view_of())
+    } else {
+        let raw = std.bytes.Bytes.with_capacity(1u64 + plain.len())
+        defer raw.zeroize()
+        raw.push_byte(DBW_STATE_RAW)
+        raw.push_bytes(plain.view_of())
+        dbw_hex_encode(raw.view_of())
+    }
+
+    let out: str = "\"msg_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(msg)))
+    out.push(",\"state_hex\":")
+    out.push(dbw_jstr(state_hex))
+    dbw_ok_json(out)
+}
+
+/// Finishes a CPace exchange, returning `iskm_hex`, symmetric `confirm_hex`,
+/// and directional `my_confirm_hex` / `peer_confirm_hex`.
+pub fn dbw_op_cpace_finish(req: std.json.Value) -> str fails { DbwErr } {
+    let state_vec = dbw_hex_decode(dbw_req_str(req, "state_hex")?)?
+    let state_raw = std.bytes.Bytes.from_vec(move state_vec)
+    defer state_raw.zeroize()
+    let sv: [u8] = state_raw.view_of()
+    if sv.len() < 2u64 { fail .Corrupt }
+    let (has_sk, sk) = dbw_read_opt_key32(req, "session_key_hex")?
+    defer db_crypto.wipe_bytes(mut sk)
+    let peer_msg = dbw_hex_32(dbw_req_str(req, "peer_msg_hex")?)?
+    let req_init = dbw_read_opt_bool(req, "is_initiator")?
+    let ad = std.bytes.Bytes.from_vec(dbw_read_opt_hex(req, "ad_hex")?)
+    defer ad.zeroize()
+    let peer_ad = std.bytes.Bytes.from_vec(dbw_read_opt_hex(req, "peer_ad_hex")?)
+    defer peer_ad.zeroize()
+
+    let plain_vec: Vec<u8> = if sv[0u64] == DBW_STATE_SEALED {
+        if !has_sk { fail .Auth }
+        dbw_open_local(sv, sk, b"deadbolt.v1.wasm-cpace-state")?
+    } else if sv[0u64] == DBW_STATE_RAW {
+        if has_sk { fail .Auth }
+        let copy = std.bytes.Bytes.with_capacity(sv.len() - 1u64)
+        errdefer copy.zeroize()
+        copy.push_bytes(sv[1u64..sv.len()])
+        copy.into_vec()
+    } else {
+        fail .Corrupt
+    }
+    let plain = std.bytes.Bytes.from_vec(move plain_vec)
+    defer plain.zeroize()
+    let pv: [u8] = plain.view_of()
+    if pv.len() < 66u64 || pv[0u64] != DBW_CPACE_STATE_VER || pv[1u64] > 1u8 { fail .Corrupt }
+    let is_init: bool = pv[1u64] == 1u8
+    if req_init is .Some { value } && value != is_init { fail .InvalidInput }
+    let scalar = dbw_copy_32(pv, 2u64)
+    defer db_crypto.wipe_bytes(mut scalar)
+    let my_msg = dbw_copy_32(pv, 34u64)
+    let pos: u64 = 66u64
+    let sid_vec = dbw_read_lp_bytes(pv, mut pos)?
+    let sid = std.bytes.Bytes.from_vec(move sid_vec)
+    defer sid.zeroize()
+    let pw_vec = dbw_read_lp_bytes(pv, mut pos)?
+    let pw = std.bytes.Bytes.from_vec(move pw_vec)
+    defer pw.zeroize()
+    if pos != pv.len() || sid.len() < db_crypto.CPACE_MIN_SID_LEN { fail .Corrupt }
+    if pw.len() == 0u64 { fail .InvalidInput }
+
+    let role = if is_init { db_crypto.CpaceRole.Initiator } else { db_crypto.CpaceRole.Responder }
+    let ci = std.bytes.of_str(db_sync.PAIR_CPACE_CI)
+    let (st, re_msg) = try {
+        db_crypto.cpace_init_checked(role, pw.view_of(), ci.view_of(), sid.view_of(), ad.view_of(), scalar)?
+    } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(re_msg, my_msg) {
+        db_crypto.cpace_wipe(mut st)
+        fail .Corrupt
+    }
+    let isk = try { db_crypto.cpace_finish(mut st, peer_msg, peer_ad.view_of())? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut isk)
+
+    let ya: [u8; 32] = if is_init { my_msg } else { peer_msg }
+    let yb: [u8; 32] = if is_init { peer_msg } else { my_msg }
+    let tags = try { db_crypto.cpace_confirm_tags(isk, ya, yb)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut tags.kc_i)
+    defer db_crypto.wipe_bytes(mut tags.kc_r)
+    let kc_i: [u8; 32] = tags.kc_i
+    let kc_r: [u8; 32] = tags.kc_r
+    defer db_crypto.wipe_bytes(mut kc_i)
+    defer db_crypto.wipe_bytes(mut kc_r)
+    let sym_mat: [u8; 64] = [0u8; 64]
+    defer db_crypto.wipe_bytes(mut sym_mat)
+    let i: u64 = 0u64
+    while i < 32u64 {
+        sym_mat[i] = kc_i[i]
+        sym_mat[32u64 + i] = kc_r[i]
+        i += 1u64
+    }
+    let confirm = try { db_crypto.blake3_derive_key(DBW_CPACE_SYM_DOMAIN, sym_mat)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut confirm)
+    let my_tag: [u8; 32] = if is_init { kc_i } else { kc_r }
+    let peer_tag: [u8; 32] = if is_init { kc_r } else { kc_i }
+    defer db_crypto.wipe_bytes(mut my_tag)
+    defer db_crypto.wipe_bytes(mut peer_tag)
+
+    let out: str = "\"iskm_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(isk)))
+    out.push(",\"confirm_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(confirm)))
+    out.push(",\"my_confirm_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(my_tag)))
+    out.push(",\"peer_confirm_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(peer_tag)))
+    dbw_ok_json(out)
+}
+
+/// Generates an Ed25519 request-only ask keypair and 16-byte BLAKE3 fingerprint of `ask_pk`.
+pub fn dbw_op_ask_keygen(req: std.json.Value) -> str fails { DbwErr } {
+    let ask_sk = dbw_hex_32(dbw_req_str(req, "rand_hex")?)?
+    defer db_crypto.wipe_bytes(mut ask_sk)
+    let ask_pk = db_crypto.ed25519_public(ask_sk)
+    let fp_full = try { db_crypto.blake3_hash(ask_pk)? } catch { _ => fail .Crypto }
+    let fp = dbw_copy_16(fp_full, 0u64)
+    let out: str = "\"ask_sk_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(ask_sk)))
+    out.push(",\"ask_pk_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(ask_pk)))
+    out.push(",\"fingerprint_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(fp)))
+    dbw_ok_json(out)
+}
+
+/// Builds, signs, and HPKE-seals a `CredRequest`; seals the ephemeral reply secret key under `session_key_hex`.
+pub fn dbw_op_ask_seal_request(req: std.json.Value) -> str fails { DbwErr } {
+    let vault_id = db_vault.VaultId { bytes: dbw_hex_32(dbw_req_str(req, "vault_id_hex")?)? }
+    let dev_id = db_vault.DeviceId { bytes: dbw_hex_32(dbw_req_str(req, "requester_device_id_hex")?)? }
+    let ask_sk = dbw_hex_32(dbw_req_str(req, "ask_sk_hex")?)?
+    defer db_crypto.wipe_bytes(mut ask_sk)
+    let approver_kem_pk = dbw_hex_32(dbw_req_str(req, "approver_kem_pk_hex")?)?
+    let session_key = dbw_hex_32(dbw_req_str(req, "session_key_hex")?)?
+    defer db_crypto.wipe_bytes(mut session_key)
+    let query = dbw_req_str(req, "query")?
+    let reason = dbw_req_str(req, "reason")?
+    if query.len() > db_sync.AP_MAX_QUERY || reason.len() > db_sync.AP_MAX_REASON { fail .InvalidInput }
+    let item_id: Option<[u8; 16]> = match dbw_get_opt(req, "item_id_hex") {
+        .None | .Some(.Null) => Option.None,
+        .Some(.Str { value }) => {
+            if value.len() == 0u64 { Option.None } else { Option.Some { value: dbw_hex_16(value)? } }
+        }
+        _ => fail .InvalidInput,
+    }
+    let now_secs = dbw_req_u64(req, "now_secs")?
+    let ttl_secs = dbw_req_u64(req, "ttl_secs")?
+    if ttl_secs == 0u64 || ttl_secs > db_sync.AP_MAX_TTL_SECS || now_secs > std.u64.MAX - ttl_secs {
+        fail .InvalidInput
+    }
+    let rnd_vec = dbw_hex_decode(dbw_req_str(req, "rand_hex")?)?
+    let rnd = std.bytes.Bytes.from_vec(move rnd_vec)
+    defer rnd.zeroize()
+    if rnd.len() != DBW_ASK_RAND_LEN { fail .InvalidInput }
+    let rv: [u8] = rnd.view_of()
+    // 96 B: req_id(16) + eph_ikm(32) + seal_ikm(32) + nonce_seed(16).
+    let req_id = dbw_copy_16(rv, 0u64)
+    let eph_ikm = dbw_copy_32(rv, 16u64)
+    let seal_ikm = dbw_copy_32(rv, 48u64)
+    defer db_crypto.wipe_bytes(mut eph_ikm)
+    defer db_crypto.wipe_bytes(mut seal_ikm)
+
+    let eph_kp = try { db_crypto.hpke_derive_keypair(eph_ikm)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut eph_kp.sk)
+    let eph_sk: [u8; 32] = eph_kp.sk
+    let eph_pk: [u8; 32] = eph_kp.pk
+    defer db_crypto.wipe_bytes(mut eph_sk)
+    let ask_pk = db_crypto.ed25519_public(ask_sk)
+
+    let cred_req = db_sync.CredRequest {
+        version: db_sync.AP_VERSION, req_id: req_id, vault_id: vault_id, requester_device_id: dev_id,
+        ask_pk: ask_pk, reply_eph_pk: eph_pk, item_id: item_id, query: query, reason: reason,
+        created_at: now_secs, expires_at: now_secs + ttl_secs, sig: [0u8; 64],
+    }
+    try { db_sync.ap_sign_request(mut cred_req, ask_sk)? } catch { _ => fail .Sync }
+    let (enc, ct) = try { db_sync.ap_seal_request(approver_kem_pk, cred_req, seal_ikm)? } catch { _ => fail .Sync }
+
+    let nmat = std.bytes.Bytes.with_capacity(96u64)
+    defer nmat.zeroize()
+    nmat.push_bytes(session_key)
+    nmat.push_bytes(eph_sk)
+    nmat.push_bytes(req_id)
+    nmat.push_bytes(rv[80u64..96u64])
+    let nonce24 = dbw_derive_nonce24(DBW_ASK_NONCE_DOMAIN, nmat.view_of())?
+    let eph_sealed = dbw_seal_local(session_key, nonce24, b"deadbolt.v1.wasm-ask-eph", eph_sk)?
+
+    let out: str = "\"req_id_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(req_id)))
+    out.push(",\"eph_sk_sealed_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(eph_sealed.view_of())))
+    out.push(",\"enc_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(enc.view_of())))
+    out.push(",\"ct_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(ct.view_of())))
+    dbw_ok_json(out)
+}
+
+priv fn dbw_unseal_eph_sk(req: std.json.Value) -> [u8; 32] fails { DbwErr } {
+    let sealed_vec = dbw_hex_decode(dbw_req_str(req, "eph_sk_sealed_hex")?)?
+    let sk = dbw_hex_32(dbw_req_str(req, "session_key_hex")?)?
+    defer db_crypto.wipe_bytes(mut sk)
+    let plain_vec = dbw_open_local(sealed_vec.view_of(), sk, b"deadbolt.v1.wasm-ask-eph")?
+    let plain = std.bytes.Bytes.from_vec(move plain_vec)
+    defer plain.zeroize()
+    if plain.len() != 32u64 { fail .Corrupt }
+    dbw_copy_32(plain.view_of(), 0u64)
+}
+
+/// Unseals `eph_sk`, HPKE-opens and strictly verifies a `CredGrant`.
+pub fn dbw_op_ask_open_grant(req: std.json.Value) -> str fails { DbwErr } {
+    let eph_sk = dbw_unseal_eph_sk(req)?
+    defer db_crypto.wipe_bytes(mut eph_sk)
+    let enc = dbw_hex_decode(dbw_req_str(req, "enc_hex")?)?
+    let ct = dbw_hex_decode(dbw_req_str(req, "ct_hex")?)?
+    let expected_req_id = dbw_hex_16(dbw_req_str(req, "expected_req_id_hex")?)?
+    let approver_ed_pk = dbw_hex_32(dbw_req_str(req, "approver_ed_pk_hex")?)?
+    let (has_vid, exp_vid) = dbw_read_opt_key32(req, "expected_vault_id_hex")?
+    let (has_dev, exp_dev) = dbw_read_opt_key32(req, "expected_approver_device_id_hex")?
+    let now_secs = dbw_req_u64(req, "now_secs")?
+
+    let grant = try { db_sync.ap_open_grant(eph_sk, enc.view_of(), ct.view_of())? } catch { _ => fail .Auth }
+    defer db_sync.ap_wipe_grant(mut grant)
+    try { db_sync.ap_verify_grant(grant, approver_ed_pk, expected_req_id, now_secs)? } catch { _ => fail .Auth }
+    if has_vid && !db_crypto.ct_eq(grant.vault_id.bytes, exp_vid) { fail .Auth }
+    if has_dev && !db_crypto.ct_eq(grant.approver_device_id.bytes, exp_dev) { fail .Auth }
+
+    let issued: u64 = grant.issued_at
+    let out: str = "\"req_id_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(grant.req_id)))
+    out.push(",\"item_id_hex\":")
+    out.push(dbw_jstr(dbw_hex_encode(grant.item_id)))
+    out.push(",\"title\":")
+    out.push(dbw_jstr(grant.title))
+    out.push(",\"fields\":[")
+    let i: u64 = 0u64
+    while i < grant.fields.len() {
+        if i > 0u64 { out.push(",") }
+        let fname: str = grant.fields[i].name
+        let fval: str = try { std.text.from_utf8_slice(grant.fields[i].value.view_of())? } catch { _ => fail .Corrupt }
+        out.push("{\"name\":")
+        out.push(dbw_jstr(fname))
+        out.push(",\"value\":")
+        out.push(dbw_jstr(fval))
+        out.push(",\"is_secret\":")
+        out.push(dbw_jbool(dbw_is_secret_field(fname)))
+        out.push("}")
+        i += 1u64
+    }
+    out.push("],\"issued_at\":$issued")
+    dbw_ok_json(out)
+}
+
+/// Unseals `eph_sk`, HPKE-opens and strictly verifies a `CredDeny`.
+pub fn dbw_op_ask_open_deny(req: std.json.Value) -> str fails { DbwErr } {
+    let eph_sk = dbw_unseal_eph_sk(req)?
+    defer db_crypto.wipe_bytes(mut eph_sk)
+    let enc = dbw_hex_decode(dbw_req_str(req, "enc_hex")?)?
+    let ct = dbw_hex_decode(dbw_req_str(req, "ct_hex")?)?
+    let expected_req_id = dbw_hex_16(dbw_req_str(req, "expected_req_id_hex")?)?
+    let approver_ed_pk = dbw_hex_32(dbw_req_str(req, "approver_ed_pk_hex")?)?
+    let (has_vid, exp_vid) = dbw_read_opt_key32(req, "expected_vault_id_hex")?
+    let (has_dev, exp_dev) = dbw_read_opt_key32(req, "expected_approver_device_id_hex")?
+
+    let deny = try { db_sync.ap_open_deny(eph_sk, enc.view_of(), ct.view_of())? } catch { _ => fail .Auth }
+    try { db_sync.ap_verify_deny(deny, approver_ed_pk, expected_req_id)? } catch { _ => fail .Auth }
+    if has_vid && !db_crypto.ct_eq(deny.vault_id.bytes, exp_vid) { fail .Auth }
+    if has_dev && !db_crypto.ct_eq(deny.approver_device_id.bytes, exp_dev) { fail .Auth }
+    let out: str = "\"req_id_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(deny.req_id)))
+    out.push(",\"reason\":")
+    out.push(dbw_jstr(deny.reason))
+    dbw_ok_json(out)
+}
+
+/// Strictly parses `XXXX.w1-w2-w3-w4-w5` (40-bit CPace code) via `db_sync`.
+pub fn dbw_op_pair_code_parse(req: std.json.Value) -> str fails { DbwErr } {
+    let code = dbw_req_str(req, "code")?
+    let (tag, phrase) = try { db_sync.pr_code_parse(code)? } catch { _ => fail .InvalidInput }
+    let room_id = try { db_sync.pr_code_room_id(tag)? } catch { _ => fail .Crypto }
+    let out: str = "\"room_id_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(room_id)))
+    out.push(",\"words_str\":")
+    out.push(dbw_jstr(phrase))
+    dbw_ok_json(out)
+}
+
+/// Seals one relay sync frame with CMT-4 AEAD.
+pub fn dbw_op_sync_seal_frame(req: std.json.Value) -> str fails { DbwErr } {
+    let key = dbw_hex_32(dbw_req_str(req, "key_hex")?)?
+    defer db_crypto.wipe_bytes(mut key)
+    let nonce = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
+    let aad = dbw_hex_decode(dbw_req_str(req, "aad_hex")?)?
+    let pt_vec = dbw_hex_decode(dbw_req_str(req, "plaintext_hex")?)?
+    let pt = std.bytes.Bytes.from_vec(move pt_vec)
+    defer pt.zeroize()
+    let ct = try { db_crypto.cmt_seal(key, nonce, aad.view_of(), pt.view_of())? } catch { _ => fail .Crypto }
+    let out: str = "\"ct_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(ct.view_of())))
+    dbw_ok_json(out)
+}
+
+/// Opens and authenticates one CMT-4 AEAD relay sync frame.
+pub fn dbw_op_sync_open_frame(req: std.json.Value) -> str fails { DbwErr } {
+    let key = dbw_hex_32(dbw_req_str(req, "key_hex")?)?
+    defer db_crypto.wipe_bytes(mut key)
+    let nonce = dbw_hex_24(dbw_req_str(req, "nonce_hex")?)?
+    let aad = dbw_hex_decode(dbw_req_str(req, "aad_hex")?)?
+    let ct = dbw_hex_decode(dbw_req_str(req, "ct_hex")?)?
+    let pt_vec = try { db_crypto.cmt_open(key, nonce, aad.view_of(), ct.view_of())? } catch { _ => fail .Auth }
+    let pt = std.bytes.Bytes.from_vec(move pt_vec)
+    defer pt.zeroize()
+    let out: str = "\"plaintext_hex\":"
+    out.push(dbw_jstr(dbw_hex_encode(pt.view_of())))
+    dbw_ok_json(out)
+}

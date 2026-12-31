@@ -1,0 +1,34 @@
+name = "deadbolt-relay-cf"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[durable_objects.bindings]]
+name = "RELAY_DO"
+class_name = "RelayRoomDO"
+
+[[durable_objects.bindings]]
+name = "BLIND_DO"
+class_name = "BlindRouteDO"
+
+[[durable_objects.bindings]]
+name = "SEND_DO"
+class_name = "SendDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoomDO", "BlindRouteDO"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SendDO"]
+
+# Optional: without this bucket, BlindRouteDO rejects objects larger than 64 KiB.
+[[r2_buckets]]
+binding = "BLIND_R2"
+bucket_name = "deadbolt-blind-objects"
+
+# Serves deadbolt.wasm for the browser /s/:id Send viewer (populated by scripts/deploy-relay.sh).
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true

@@ -1,0 +1,202 @@
+/// Only the core's redacted report survives analysis. Findings keep stable
+/// item IDs, so a click can safely leave a filtered view or a stale list.
+namespace deadbolt_ui
+
+priv struct DuiExposure { id: str, title: str, badge: str }
+
+priv fn dui_check_breaches(mut s: AppState) {
+    if s.section != .Health || s.modal != .None || s.locked { return }
+    s.health_error = ""
+    if s.is_demo {
+        s.breaches = []
+        dui_explain(mut s, "0 breaches found")
+    } else if s.session is .Some(_) { dui_start_job(mut s, .Breaches, "Checking breaches…") }
+}
+
+priv fn dui_apply_breaches(mut s: AppState, hits: Vec<deadbolt.LaBreachHit>) {
+    s.breaches = []
+    for hit in hits {
+        s.breaches.push(DuiExposure { id: hit.item_id.clone(), title: hit.title.clone(), badge: "Exposed · ${hit.count}×" })
+    }
+    s.health_start = 0
+    let n = hits.len()
+    dui_explain(mut s, if n == 1 { "1 breach found" } else { "$n breaches found" })
+}
+
+priv fn dui_select_breach(mut s: AppState, idx: u64) {
+    if s.locked || s.section != .Health || s.modal != .None || idx >= s.breaches.len() { return }
+    let id = s.breaches[idx].id.clone()
+    dui_jump_health(mut s, id)
+}
+
+priv fn dui_demo_health(s: AppState) -> db_vault.HealthReport {
+    let inputs: Vec<db_vault.HealthItemInput> = []
+    let now: u64 = 1_800_000_000
+    for d in s.details {
+        let item = db_vault.HealthItemInput {
+            id_hex: d.id.clone(), title: d.title.clone(),
+            template: if d.template == "Login" { "login" } else { d.template.clone() },
+            updated_at_secs: now, password: "", has_totp: false, expiry: "",
+        }
+        for field in d.fields {
+            if field.is_otp { item.has_totp = field.value.len() != 0 }
+            else if field.name == "password" { item.password = field.value.clone() }
+            else if field.name == "expiry" { item.expiry = field.value.clone() }
+        }
+        inputs.push(move item)
+    }
+    let report = db_vault.hl_analyze(inputs.view_of(), now, [0u8; 32])
+    for it in mut inputs { it.password = "" }
+    report
+}
+
+priv fn dui_request_health(mut s: AppState) {
+    s.health_error = ""
+    s.health_start = 0
+    s.health = .None
+    if s.is_demo { s.health = .Some(dui_demo_health(s)) }
+    else { s.pending_ops.push(.Health) }
+}
+
+priv fn dui_exec_health(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.locked || s.section != .Health { return }
+    let .Some(sess) = s.session else { return }
+    let report = try { deadbolt.la_health(sess)? } catch {
+        e => { s.health_error = deadbolt.la_err_text(e); return }
+    }
+    s.health = .Some(move report)
+}
+
+priv fn dui_jump_finding(mut s: AppState, idx: u64) {
+    if s.locked || s.section != .Health || s.modal != .None { return }
+    let .Some(report) = s.health else { return }
+    if idx >= report.findings.len() { return }
+    let id = report.findings[idx].id_hex.clone()
+    dui_jump_health(mut s, id)
+}
+
+priv fn dui_jump_health(mut s: AppState, id: str) {
+    for i in 0..s.items.len() {
+        if s.items[i].id == id {
+            s.section = .Items
+            s.health = .None
+            dui_reset_filter(mut s)
+            dui_queue_select_item(mut s, i)
+            return
+        }
+    }
+    s.health_error = "This item is no longer available."
+}
+
+priv const DUI_FINDING_HEIGHT: f32 = 44.0
+
+priv fn dui_findings_id() -> ui.Id {
+    ui.key("root").child("shell").child("main").child("health_pane").child("findings").child("scroll")
+}
+
+priv fn dui_prepare_health(mut w: ui.Scene<Msg>, mut s: AppState) {
+    let .Some(report) = s.health else { return }
+    let y = w.eph.scroll_at(dui_findings_id(), w.now_ns).x
+    let first = (ui.nonneg_f32(y - 2.0 * DUI_FINDING_HEIGHT) / DUI_FINDING_HEIGHT).to_u64()
+    let count = report.findings.len() + s.breaches.len()
+    let next = std.num.min<u64>(first, count)
+    dui_prepare_rows(mut w, mut s, DUI_FINDING_HEIGHT, count)
+    if s.health_start != next { s.health_start = next; w.invalidate() }
+}
+
+priv fn dui_finding_kind(kind: db_vault.HealthKind) -> str {
+    match kind {
+        .WeakPassword => "Weak password"
+        .ReusedPassword => "Reused password"
+        .CommonPassword => "Common password"
+        .OldPassword => "Over a year old"
+        .MissingTotp => "No 2FA"
+        .ExpiringCard => "Expiring card"
+        .ExpiredCard => "Expired card"
+    }
+}
+
+priv fn dui_finding(p: DuiPalette, s: AppState, mut v: ui.View<Msg>, i: u64,
+    title: str, issue: str, move action: Msg) {
+    let slot = v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed(DUI_FINDING_HEIGHT), gap: 0.0 })
+    if i > 0 { dui_line(p, mut v, "line") }
+    let row = v.open_stack("finding", ui.Box { w: .Fill, h: .Fill })
+    let _ = dui_hit(p, s, mut v, "open", title, false, move action)
+    let content = v.open_row("content", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center,
+        pad: ui.Insets.xy(8.0, 0.0) })
+    v.decorative()
+    dui_lbl(p, mut v, "title", title, .Fill, 20.0, 13.0, DUI_MEDIUM, .Text)
+    if i < s.breaches.len() {
+        let badge = v.open_col("exposed", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 0.0,
+            style: v.style(ui.Style { radius: 5.0, bg: .Some(p.danger_bg), pad: ui.Insets.xy(8.0, 2.0) }) })
+        dui_lbl(p, mut v, "issue", issue, .Hug, 18.0, 12.0, DUI_MEDIUM, .Danger)
+        v.end(move badge)
+    } else { dui_lbl(p, mut v, "issue", issue, .Hug, 18.0, 12.0, DUI_TEXT, .Quiet) }
+    dui_glyph(p, mut v, "go", .Next, 12.0, .Faint)
+    v.end(move content)
+    v.end(move row)
+    v.end(move slot)
+}
+
+priv fn dui_health_chip(p: DuiPalette, mut v: ui.View<Msg>, name: str, n: u64) {
+    let chip = v.open_col(name, ui.Box { w: .Fill, h: .Fixed(52.0), gap: 0.0,
+        style: v.style(ui.Style { bg: .Some(p.card), radius: 8.0, pad: ui.Insets.xy(0.0, 7.0),
+            border_w: 0.75, border: .Some(p.edge) }) })
+    dui_center(p, mut v, "count", "$n", 22.0, 15.0, DUI_SECTION, .Title)
+    dui_center(p, mut v, "label", name, 16.0, 11.0, DUI_SMALL, .Quiet)
+    v.end(move chip)
+}
+
+priv fn dui_draw_health(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    let pane = dui_section(mut v, "health_pane", 14.0)
+    let header = v.open_row("header", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 5.0, align: .Center })
+    dui_lbl(p, mut v, "title", "Password health", .Fill, 22.0, 15.0, DUI_SECTION, .Title)
+    if s.health is .Some(report) {
+        dui_lbl(p, mut v, "score", "${report.score}", .Hug, 30.0, 24.0, DUI_HEADING, .Text)
+        dui_lbl(p, mut v, "scale", "/ 100", .Hug, 20.0, 13.0, DUI_BODY, .Quiet)
+    }
+    v.spacer("gap", .Fixed(10.0), .Fill)
+    dui_btn(p, s, mut v, "breaches", if s.live == .Breaches { "Checking…" } else { "Check breaches" },
+        .Fixed(128.0), 28.0, if s.live == .None { .Secondary } else { .Inactive }, .CheckBreaches)
+    v.end(move header)
+    dui_lbl(p, mut v, "privacy", "Only 5-character SHA-1 prefixes are sent to Have I Been Pwned.",
+        .Fill, 18.0, 12.0, DUI_BODY, .Quiet)
+    if s.health_error.len() != 0 { dui_banner(p, mut v, "error", s.health_error, .Danger) }
+    if s.health is .Some(report) {
+        let chips = v.open_row("summary", ui.Box { w: .Fill, h: .Fixed(52.0), gap: 6.0 })
+        dui_health_chip(p, mut v, "Weak", report.weak_count)
+        dui_health_chip(p, mut v, "Reused", report.reused_count)
+        dui_health_chip(p, mut v, "Common", report.common_count)
+        dui_health_chip(p, mut v, "Old", report.old_count)
+        dui_health_chip(p, mut v, "No 2FA", report.missing_2fa_count)
+        dui_health_chip(p, mut v, "Expiring", report.expiring_count)
+        v.end(move chips)
+        let count = report.findings.len() + s.breaches.len()
+        let layer = v.open_stack("findings", ui.Box { w: .Fill, h: .Fill })
+        let content = v.open_scroll("scroll", ui.Box {
+            w: .Fill, h: .Fill, gap: 0.0, pad: ui.Insets { bottom: 32.0, ..ui.Insets.zero() },
+            style: v.style(ui.Style { clip_children: true, snap_children: true }),
+        })
+        let sc = DuiScroll { layer: move layer, content: move content }
+        if count == 0 {
+            dui_lbl(p, mut v, "empty", if report.total_items == 0 { "No items to check." } else { "No issues found." },
+                .Fill, 28.0, 13.0, DUI_BODY, .Quiet)
+        }
+        let first = std.num.min<u64>(s.health_start, count)
+        let end = std.num.min<u64>(first + s.visible_rows, count)
+        if first > 0 { v.spacer("above", .Fill, .Fixed(first.to_f32() * DUI_FINDING_HEIGHT)) }
+        for i in first..end {
+            if i < s.breaches.len() {
+                let hit = s.breaches[i]
+                dui_finding(p, s, mut v, i, hit.title, hit.badge, .SelectBreach { idx: i })
+            } else {
+                let idx = i - s.breaches.len()
+                let f = report.findings[idx]
+                dui_finding(p, s, mut v, i, f.title, dui_finding_kind(f.kind), .SelectFinding { idx })
+            }
+        }
+        if end < count { v.spacer("below", .Fill, .Fixed((count - end).to_f32() * DUI_FINDING_HEIGHT)) }
+        dui_end_scroll(mut v, move sc, 0.0, p.detail)
+    }
+    v.end(move pane)
+}

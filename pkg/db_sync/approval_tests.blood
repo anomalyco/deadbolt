@@ -1,0 +1,487 @@
+/// Tests for `db_sync` remote approval (`approval.blood`, prefix `ap_`).
+namespace db_sync
+
+priv fn ap_t_a16(v: u8) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i: u64 in 0..16 { out[i] = v }
+    out
+}
+
+priv fn ap_t_a32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { out[i] = v }
+    out
+}
+
+priv fn ap_t_ikm(first: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    out[0] = first
+    out[1] = 0x5au8
+    out[2] = 0xa5u8
+    out
+}
+
+priv fn ap_t_repeat(ch: u8, n: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < n {
+        out.push_byte(ch & 127u8)
+        i += 1u64
+    }
+    out
+}
+
+priv fn ap_t_req(
+    ask_pk: [u8; 32],
+    item_id: Option<[u8; 16]>,
+    query: str,
+    reason: str,
+    created_at: u64,
+    expires_at: u64,
+) -> CredRequest {
+    CredRequest {
+        version: AP_VERSION,
+        req_id: ap_t_a16(0x11u8),
+        vault_id: db_vault.VaultId { bytes: ap_t_a32(0x22u8) },
+        requester_device_id: db_vault.DeviceId { bytes: ap_t_a32(0x33u8) },
+        ask_pk: ask_pk,
+        reply_eph_pk: ap_t_a32(0x44u8),
+        item_id: item_id,
+        query: query.clone(),
+        reason: reason.clone(),
+        created_at: created_at,
+        expires_at: expires_at,
+        sig: [0u8; 64],
+    }
+}
+
+priv fn ap_t_grant(req_id: [u8; 16], issued_at: u64, expires_at: u64) -> CredGrant {
+    let fields: Vec<CredGrantField> = []
+    fields.push(CredGrantField { name: "password", value: [0x41u8, 0x42u8] })
+    fields.push(CredGrantField { name: "username", value: [0x6bu8, 0x69u8, 0x74u8] })
+    CredGrant {
+        version: AP_VERSION,
+        req_id: req_id,
+        vault_id: db_vault.VaultId { bytes: ap_t_a32(0x55u8) },
+        approver_device_id: db_vault.DeviceId { bytes: ap_t_a32(0x66u8) },
+        item_id: ap_t_a16(0x77u8),
+        title: "Google",
+        fields: fields,
+        issued_at: issued_at,
+        expires_at: expires_at,
+        sig: [0u8; 64],
+    }
+}
+
+priv fn ap_t_deny(req_id: [u8; 16], issued_at: u64) -> CredDeny {
+    CredDeny {
+        version: AP_VERSION,
+        req_id: req_id,
+        vault_id: db_vault.VaultId { bytes: ap_t_a32(0x88u8) },
+        approver_device_id: db_vault.DeviceId { bytes: ap_t_a32(0x99u8) },
+        reason: "no",
+        issued_at: issued_at,
+        sig: [0u8; 64],
+    }
+}
+
+priv fn ap_t_req_eq(a: CredRequest, b: CredRequest) -> bool {
+    a.version == b.version
+        && db_crypto.ct_eq(a.req_id, b.req_id)
+        && db_crypto.ct_eq(a.vault_id.bytes, b.vault_id.bytes)
+        && db_crypto.ct_eq(a.requester_device_id.bytes, b.requester_device_id.bytes)
+        && db_crypto.ct_eq(a.ask_pk, b.ask_pk)
+        && db_crypto.ct_eq(a.reply_eph_pk, b.reply_eph_pk)
+        && a.query == b.query
+        && a.reason == b.reason
+        && a.created_at == b.created_at
+        && a.expires_at == b.expires_at
+        && db_crypto.ct_eq(a.sig, b.sig)
+}
+
+priv fn ap_t_grant_eq(a: CredGrant, b: CredGrant) -> bool {
+    if a.version != b.version || !db_crypto.ct_eq(a.req_id, b.req_id) { return false }
+    if !db_crypto.ct_eq(a.vault_id.bytes, b.vault_id.bytes) { return false }
+    if !db_crypto.ct_eq(a.approver_device_id.bytes, b.approver_device_id.bytes) { return false }
+    if !db_crypto.ct_eq(a.item_id, b.item_id) { return false }
+    if a.title != b.title || a.issued_at != b.issued_at || a.expires_at != b.expires_at {
+        return false
+    }
+    if !db_crypto.ct_eq(a.sig, b.sig) { return false }
+    if a.fields.len() != b.fields.len() { return false }
+    let i: u64 = 0u64
+    while i < a.fields.len() {
+        if a.fields[i].name != b.fields[i].name { return false }
+        if !db_crypto.ct_eq(a.fields[i].value.view_of(), b.fields[i].value.view_of()) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ap_t_deny_eq(a: CredDeny, b: CredDeny) -> bool {
+    a.version == b.version
+        && db_crypto.ct_eq(a.req_id, b.req_id)
+        && db_crypto.ct_eq(a.vault_id.bytes, b.vault_id.bytes)
+        && db_crypto.ct_eq(a.approver_device_id.bytes, b.approver_device_id.bytes)
+        && a.reason == b.reason
+        && a.issued_at == b.issued_at
+        && db_crypto.ct_eq(a.sig, b.sig)
+}
+
+priv fn ap_t_flip(buf: Vec<u8>, idx: u64) -> Vec<u8> {
+    let out = buf.clone()
+    out[idx] = out[idx] ^ 1u8
+    out
+}
+
+test "ap_request_bounds_and_malformed" {
+    let sk = ap_t_a32(0x31u8)
+    let pk = db_crypto.ed25519_public(sk)
+    let rid = ap_t_a16(0x12u8)
+    let item = ap_t_a16(0x34u8)
+    let req = ap_t_req(pk, Option.Some { value: item }, "Google", "sign in", 100u64, 200u64)
+    let raw = ap_request_encode(req)?
+    assert raw.len() == 263u64
+    assert raw[0] == AP_VERSION
+    assert raw[145] == 1u8
+    assert raw[146] == item[0]
+    assert raw[162] == 6u8
+    assert raw[166] == 71u8
+    assert raw[172] == 7u8
+    assert raw[183] == 100u8
+    assert raw[191] == 200u8
+    let dec = ap_request_decode(raw.view_of())?
+    assert ap_t_req_eq(dec, req)
+
+    let req_none = ap_t_req(pk, Option.None, "", "", 1u64, 2u64)
+    let raw_none = ap_request_encode(req_none)?
+    assert raw_none.len() == 234u64
+    assert raw_none[145] == 0u8
+    assert raw_none[146] == 0u8
+    assert ap_t_req_eq(ap_request_decode(raw_none.view_of())?, req_none)
+
+    let req_uni = ap_t_req(pk, Option.None, "é", "café", 10u64, 20u64)
+    let raw_uni = ap_request_encode(req_uni)?
+    assert raw_uni[146] == 2u8
+    assert raw_uni[152] == 5u8
+    assert ap_t_req_eq(ap_request_decode(raw_uni.view_of())?, req_uni)
+
+    let bad_ver = ap_t_req(pk, Option.None, "q", "r", 10u64, 20u64)
+    bad_ver.version = 2u8
+    assert (try { let _ = ap_request_encode(bad_ver)?; false } catch { e => e == SyncError.InvalidParam })
+    let too_long = ap_t_repeat(97u8, AP_MAX_QUERY + 1u64)
+    let bad_q = ap_t_req(pk, Option.None, too_long, "r", 10u64, 20u64)
+    assert (try { let _ = ap_request_encode(bad_q)?; false } catch { e => e == SyncError.TooLarge })
+    let bad_r = ap_t_req(pk, Option.None, "q", too_long, 10u64, 20u64)
+    assert (try { let _ = ap_request_encode(bad_r)?; false } catch { e => e == SyncError.TooLarge })
+
+    let v2 = raw.clone()
+    v2[0] = 2u8
+    assert (try { let _ = ap_request_decode(v2.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let bad_tag = raw.clone()
+    bad_tag[145] = 2u8
+    assert (try { let _ = ap_request_decode(bad_tag.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let bad_utf8 = raw.clone()
+    bad_utf8[166] = 0xffu8
+    assert (try { let _ = ap_request_decode(bad_utf8.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let big_q_len = raw.clone()
+    big_q_len[162] = 1u8
+    big_q_len[163] = 1u8
+    assert (try { let _ = ap_request_decode(big_q_len.view_of())?; false } catch { e => e == SyncError.TooLarge })
+    let truncated: [u8] = raw.view_of()[0u64..raw.len() - 1u64]
+    assert (try { let _ = ap_request_decode(truncated)?; false } catch { e => e == SyncError.InvalidFormat })
+    let trailing = ap_t_flip(raw, 0u64)
+    trailing.push(0u8)
+    assert (try { let _ = ap_request_decode(trailing.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    assert (try { let _ = ap_request_decode(b"")?; false } catch { e => e == SyncError.InvalidFormat })
+    let _ = rid
+}
+
+test "ap_request_sign_verify" {
+    let ask_sk = ap_t_a32(0x41u8)
+    let ask_pk = db_crypto.ed25519_public(ask_sk)
+    let req = ap_t_req(ask_pk, Option.None, "Google", "sign in", 100u64, 200u64)
+    let signed = req
+    ap_sign_request(mut signed, ask_sk)?
+    assert !db_crypto.ct_eq(signed.sig, [0u8; 64])
+    ap_verify_request(signed, ask_pk, 150u64)?
+    let raw = ap_request_encode(signed)?
+    let dec = ap_request_decode(raw.view_of())?
+    ap_verify_request(dec, ask_pk, 100u64)?
+    ap_verify_request(dec, ask_pk, 199u64)?
+
+    let wrong_sk = ap_t_a32(0x42u8)
+    let wrong_pk = db_crypto.ed25519_public(wrong_sk)
+    assert (try { ap_verify_request(dec, wrong_pk, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
+    assert (try { ap_verify_request(dec, ask_pk, 200u64)?; false } catch { e => e == SyncError.Expired })
+
+    let tampered = signed
+    tampered.sig[0] = tampered.sig[0] ^ 1u8
+    assert (try { ap_verify_request(tampered, ask_pk, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
+    let tampered_q = signed
+    tampered_q.query = "Gmail"
+    assert (try { ap_verify_request(tampered_q, ask_pk, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
+
+    let bad_ver = signed
+    bad_ver.version = 2u8
+    assert (try { ap_verify_request(bad_ver, ask_pk, 150u64)?; false } catch { e => e == SyncError.InvalidParam })
+
+    let over_ttl = ap_t_req(ask_pk, Option.None, "q", "r", 100u64, 100u64 + AP_MAX_TTL_SECS + 1u64)
+    ap_sign_request(mut over_ttl, ask_sk)?
+    assert (try { ap_verify_request(over_ttl, ask_pk, 100u64)?; false } catch { e => e == SyncError.InvalidParam })
+    let zero_ttl = ap_t_req(ask_pk, Option.None, "q", "r", 100u64, 100u64)
+    ap_sign_request(mut zero_ttl, ask_sk)?
+    assert (try { ap_verify_request(zero_ttl, ask_pk, 100u64)?; false } catch { e => e == SyncError.InvalidParam })
+
+    let bad_q = ap_t_req(ask_pk, Option.None, ap_t_repeat(97u8, AP_MAX_QUERY + 1u64), "r", 100u64, 200u64)
+    assert (try { ap_sign_request(mut bad_q, ask_sk)?; false } catch { e => e == SyncError.TooLarge })
+
+    // Forward clock skew & far-future post-dated requests.
+    assert AP_CLOCK_SKEW_SECS == 60u64
+    ap_verify_request(signed, ask_pk, 40u64)?
+    assert (try { ap_verify_request(signed, ask_pk, 39u64)?; false } catch { e => e == SyncError.InvalidParam })
+    let future = ap_t_req(ask_pk, Option.None, "q", "r", 10_000u64, 10_100u64)
+    ap_sign_request(mut future, ask_sk)?
+    assert (try { ap_verify_request(future, ask_pk, 100u64)?; false } catch { e => e == SyncError.InvalidParam })
+    // Saturating boundary near u64::MAX must not wrap.
+    let umax: u64 = 18_446_744_073_709_551_615u64
+    let near_max = ap_t_req(ask_pk, Option.None, "q", "r", umax - 10u64, umax)
+    ap_sign_request(mut near_max, ask_sk)?
+    ap_verify_request(near_max, ask_pk, umax - 5u64)?
+    assert (try { ap_verify_request(near_max, ask_pk, umax - 100u64)?; false } catch { e => e == SyncError.InvalidParam })
+}
+
+test "ap_request_hpke_seal_open" {
+    let ikm_r = ap_t_ikm(0x11u8)
+    let ikm_e = ap_t_ikm(0x22u8)
+    let kp = db_crypto.hpke_derive_keypair(ikm_r)?
+    defer db_crypto.wipe_bytes(mut kp.sk)
+    let ask_sk = ap_t_a32(0x71u8)
+    let ask_pk = db_crypto.ed25519_public(ask_sk)
+    let req = ap_t_req(ask_pk, Option.None, "Google", "sign in", 100u64, 200u64)
+    let signed = req
+    ap_sign_request(mut signed, ask_sk)?
+    let (enc, ct) = ap_seal_request(kp.pk, signed, ikm_e)?
+    assert enc.len() == 32u64
+    assert ct.len() == ap_request_encode(signed)?.len() + 16u64
+    let opened = ap_open_request(kp.sk, enc.view_of(), ct.view_of())?
+    assert ap_t_req_eq(opened, signed)
+    ap_verify_request(opened, ask_pk, 150u64)?
+    assert (try { let _ = ap_open_request(kp.sk, b"", ct.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+
+    let kp_bad = db_crypto.hpke_derive_keypair(ap_t_ikm(0x33u8))?
+    defer db_crypto.wipe_bytes(mut kp_bad.sk)
+    assert (try { let _ = ap_open_request(kp_bad.sk, enc.view_of(), ct.view_of())?; false } catch { e => e == SyncError.Crypto })
+    let ct_bad = ap_t_flip(ct, 0u64)
+    assert (try { let _ = ap_open_request(kp.sk, enc.view_of(), ct_bad.view_of())?; false } catch { e => e == SyncError.Crypto })
+
+    let short_ikm = ap_t_a32(0u8)
+    let short: [u8] = short_ikm[0u64..31u64]
+    assert (try { let _ = ap_seal_request(kp.pk, signed, short)?; false } catch { e => e == SyncError.Crypto })
+}
+
+test "ap_grant_codec_sign_verify_and_seal" {
+    let approver_sk = ap_t_a32(0x51u8)
+    let approver_pk = db_crypto.ed25519_public(approver_sk)
+    let rid = ap_t_a16(0x12u8)
+    let g = ap_t_grant(rid, 100u64, 200u64)
+    let raw = ap_grant_encode(g)?
+    assert raw.len() == 228u64
+    assert raw[0] == AP_VERSION
+    assert raw[97] == 6u8
+    assert raw[107] == 2u8
+    let dec = ap_grant_decode(raw.view_of())?
+    assert ap_t_grant_eq(dec, g)
+
+    let signed = g.clone()
+    ap_sign_grant(mut signed, approver_sk)?
+    ap_verify_grant(signed, approver_pk, rid, 150u64)?
+    ap_verify_grant(signed, approver_pk, rid, 40u64)?
+    assert (try { ap_verify_grant(signed, approver_pk, rid, 39u64)?; false } catch { e => e == SyncError.InvalidParam })
+    assert (try { ap_verify_grant(signed, approver_pk, rid, 200u64)?; false } catch { e => e == SyncError.Expired })
+    let wrong_rid = ap_t_a16(0x13u8)
+    assert (try { ap_verify_grant(signed, approver_pk, wrong_rid, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
+    let wrong_pk = db_crypto.ed25519_public(ap_t_a32(0x52u8))
+    assert (try { ap_verify_grant(signed, wrong_pk, rid, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
+    let tampered = signed.clone()
+    tampered.fields[0u64].value[0u64] = 0x99u8
+    assert (try { ap_verify_grant(tampered, approver_pk, rid, 150u64)?; false } catch { e => e == SyncError.Unauthorized })
+
+    let bad_ver = signed.clone()
+    bad_ver.version = 2u8
+    ap_wipe_grant(mut bad_ver)
+    assert (try { ap_grant_encode(bad_ver)?; false } catch { e => e == SyncError.InvalidParam })
+
+    let over_ttl = ap_t_grant(rid, 100u64, 100u64 + AP_MAX_TTL_SECS + 1u64)
+    ap_sign_grant(mut over_ttl, approver_sk)?
+    assert (try { ap_verify_grant(over_ttl, approver_pk, rid, 100u64)?; false } catch { e => e == SyncError.InvalidParam })
+    ap_wipe_grant(mut over_ttl)
+
+    let ikm_r = ap_t_ikm(0x44u8)
+    let ikm_e = ap_t_ikm(0x55u8)
+    let kp = db_crypto.hpke_derive_keypair(ikm_r)?
+    defer db_crypto.wipe_bytes(mut kp.sk)
+    let (enc, ct) = ap_seal_grant(kp.pk, signed, ikm_e)?
+    assert enc.len() == 32u64
+    let opened = ap_open_grant(kp.sk, enc.view_of(), ct.view_of())?
+    assert ap_t_grant_eq(opened, signed)
+    ap_verify_grant(opened, approver_pk, rid, 150u64)?
+    ap_wipe_grant(mut opened)
+    assert (try { let _ = ap_open_grant(kp.sk, b"", ct.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let kp_bad = db_crypto.hpke_derive_keypair(ap_t_ikm(0x66u8))?
+    defer db_crypto.wipe_bytes(mut kp_bad.sk)
+    assert (try { let _ = ap_open_grant(kp_bad.sk, enc.view_of(), ct.view_of())?; false } catch { e => e == SyncError.Crypto })
+    let ct_bad = ap_t_flip(ct, ct.len() - 1u64)
+    assert (try { let _ = ap_open_grant(kp.sk, enc.view_of(), ct_bad.view_of())?; false } catch { e => e == SyncError.Crypto })
+    ap_wipe_grant(mut signed)
+    ap_wipe_grant(mut tampered)
+    ap_wipe_grant(mut g)
+    ap_wipe_grant(mut dec)
+}
+
+test "ap_grant_bounds_and_malformed" {
+    let rid = ap_t_a16(0x12u8)
+    let base = ap_t_grant(rid, 100u64, 200u64)
+    let raw = ap_grant_encode(base)?
+
+    let v2 = raw.clone()
+    v2[0] = 2u8
+    assert (try { let _ = ap_grant_decode(v2.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let bad_title_utf8 = raw.clone()
+    bad_title_utf8[101] = 0xffu8
+    assert (try { let _ = ap_grant_decode(bad_title_utf8.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let too_many = raw.clone()
+    too_many[107] = 17u8
+    assert (try { let _ = ap_grant_decode(too_many.view_of())?; false } catch { e => e == SyncError.TooLarge })
+    let big_val = raw.clone()
+    big_val[123] = 1u8
+    big_val[124] = 0x40u8
+    assert (try { let _ = ap_grant_decode(big_val.view_of())?; false } catch { e => e == SyncError.TooLarge })
+    let truncated: [u8] = raw.view_of()[0u64..raw.len() - 1u64]
+    assert (try { let _ = ap_grant_decode(truncated)?; false } catch { e => e == SyncError.InvalidFormat })
+    let trailing = raw.clone()
+    trailing.push(0u8)
+    assert (try { let _ = ap_grant_decode(trailing.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+
+    let long_title = ap_t_grant(rid, 100u64, 200u64)
+    long_title.title = ap_t_repeat(97u8, AP_MAX_TITLE + 1u64)
+    assert (try { let _ = ap_grant_encode(long_title)?; false } catch { e => e == SyncError.TooLarge })
+    let long_name = ap_t_grant(rid, 100u64, 200u64)
+    long_name.fields[0u64].name = ap_t_repeat(97u8, AP_MAX_FIELD_NAME + 1u64)
+    assert (try { let _ = ap_grant_encode(long_name)?; false } catch { e => e == SyncError.TooLarge })
+    let long_val = ap_t_grant(rid, 100u64, 200u64)
+    let vlen: u64 = AP_MAX_FIELD_VALUE + 1u64
+    let big_buf: Vec<u8> = Vec.with_capacity(vlen)
+    let bi: u64 = 0u64
+    while bi < vlen {
+        big_buf.push(0x61u8)
+        bi += 1u64
+    }
+    long_val.fields[0u64].value = big_buf
+    assert (try { let _ = ap_grant_encode(long_val.clone())?; false } catch { e => e == SyncError.TooLarge })
+    ap_wipe_grant(mut long_val)
+}
+
+test "ap_deny_codec_sign_verify" {
+    let approver_sk = ap_t_a32(0x91u8)
+    let approver_pk = db_crypto.ed25519_public(approver_sk)
+    let rid = ap_t_a16(0x14u8)
+    let d = ap_t_deny(rid, 100u64)
+    let raw = ap_deny_encode(d)?
+    assert raw.len() == 159u64
+    assert raw[0] == AP_VERSION
+    assert raw[81] == 2u8
+    assert raw[87] == 100u8
+    assert ap_t_deny_eq(ap_deny_decode(raw.view_of())?, d)
+
+    let signed = d
+    ap_sign_deny(mut signed, approver_sk)?
+    ap_verify_deny(signed, approver_pk, rid)?
+    let enc = ap_deny_encode(signed.clone())?
+    let dec = ap_deny_decode(enc.view_of())?
+    ap_verify_deny(dec, approver_pk, rid)?
+
+    let wrong_rid = ap_t_a16(0x15u8)
+    assert (try { ap_verify_deny(signed, approver_pk, wrong_rid)?; false } catch { e => e == SyncError.Unauthorized })
+    let wrong_pk = db_crypto.ed25519_public(ap_t_a32(0x92u8))
+    assert (try { ap_verify_deny(signed, wrong_pk, rid)?; false } catch { e => e == SyncError.Unauthorized })
+    let tampered = signed
+    tampered.sig[63] = tampered.sig[63] ^ 1u8
+    assert (try { ap_verify_deny(tampered, approver_pk, rid)?; false } catch { e => e == SyncError.Unauthorized })
+    let bad_ver = signed
+    bad_ver.version = 2u8
+    assert (try { ap_verify_deny(bad_ver, approver_pk, rid)?; false } catch { e => e == SyncError.InvalidParam })
+
+    let v2 = raw.clone()
+    v2[0] = 2u8
+    assert (try { let _ = ap_deny_decode(v2.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let bad_utf8 = raw.clone()
+    bad_utf8[85] = 0xffu8
+    assert (try { let _ = ap_deny_decode(bad_utf8.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let big_reason = raw.clone()
+    big_reason[81] = 1u8
+    big_reason[82] = 1u8
+    assert (try { let _ = ap_deny_decode(big_reason.view_of())?; false } catch { e => e == SyncError.TooLarge })
+    let trailing = raw.clone()
+    trailing.push(0u8)
+    assert (try { let _ = ap_deny_decode(trailing.view_of())?; false } catch { e => e == SyncError.InvalidFormat })
+    let truncated: [u8] = raw.view_of()[0u64..10u64]
+    assert (try { let _ = ap_deny_decode(truncated)?; false } catch { e => e == SyncError.InvalidFormat })
+
+    let long_reason = ap_t_deny(rid, 100u64)
+    long_reason.reason = ap_t_repeat(97u8, AP_MAX_REASON + 1u64)
+    assert (try { let _ = ap_deny_encode(long_reason)?; false } catch { e => e == SyncError.TooLarge })
+
+    // HPKE seal/open round-trip and domain separation from grant/request.
+    assert AP_DENY_INFO == "deadbolt.v1.cred-deny"
+    let kp = db_crypto.hpke_derive_keypair(ap_t_ikm(0x77u8))?
+    defer db_crypto.wipe_bytes(mut kp.sk)
+    let (denc, dct) = ap_seal_deny(kp.pk, signed, ap_t_ikm(0x88u8))?
+    assert denc.len() == 32u64
+    let opened = ap_open_deny(kp.sk, denc.view_of(), dct.view_of())?
+    assert ap_t_deny_eq(opened, signed)
+    ap_verify_deny(opened, approver_pk, rid)?
+    let kp_bad = db_crypto.hpke_derive_keypair(ap_t_ikm(0x99u8))?
+    defer db_crypto.wipe_bytes(mut kp_bad.sk)
+    assert (try { let _ = ap_open_deny(kp_bad.sk, denc.view_of(), dct.view_of())?; false } catch { e => e == SyncError.Crypto })
+    let dct_bad = ap_t_flip(dct, 0u64)
+    assert (try { let _ = ap_open_deny(kp.sk, denc.view_of(), dct_bad.view_of())?; false } catch { e => e == SyncError.Crypto })
+    assert (try { let _ = ap_open_grant(kp.sk, denc.view_of(), dct.view_of())?; false } catch { e => e == SyncError.Crypto })
+}
+
+test "ap_match_query_case_insensitive_and_trimmed" {
+    let tags: Vec<str> = []
+    tags.push("Work")
+    tags.push("Finance")
+    assert ap_match_query("google", "Google Account", "kit", "https://example.com", tags.view_of())
+    assert ap_match_query("GOOGLE", "google account", "", "", [])
+    assert ap_match_query("  gmail ", "", "Kit@Gmail.com", "", [])
+    assert ap_match_query("EXAMPLE", "", "", "https://example.com/login", [])
+    assert ap_match_query("work", "Other", "", "", tags.view_of())
+    assert ap_match_query("FIN", "Other", "", "", tags.view_of())
+    assert !ap_match_query("", "Google", "kit", "https://google.com", tags.view_of())
+    assert !ap_match_query("   \t", "Google", "kit", "https://google.com", tags.view_of())
+    assert !ap_match_query("missing", "Google", "kit", "https://google.com", tags.view_of())
+    assert !ap_match_query("work", "Google", "kit", "https://google.com", [])
+}
+
+test "ap_wipe_grant_zeros_secrets" {
+    let rid = ap_t_a16(0x12u8)
+    let g = ap_t_grant(rid, 100u64, 200u64)
+    assert g.fields[0u64].value[0u64] != 0u8
+    assert g.fields[1u64].value[0u64] != 0u8
+    ap_wipe_grant(mut g)
+    assert db_crypto.ct_eq(g.req_id, [0u8; 16])
+    assert db_crypto.ct_eq(g.sig, [0u8; 64])
+    let i: u64 = 0u64
+    while i < g.fields.len() {
+        let j: u64 = 0u64
+        while j < g.fields[i].value.len() {
+            assert g.fields[i].value[j] == 0u8
+            j += 1u64
+        }
+        i += 1u64
+    }
+}

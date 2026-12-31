@@ -1,0 +1,636 @@
+/// Locked-client remote credential approval CLI workflows (`deadbolt ask` and
+/// `deadbolt approve`, Wave 4b hole `ask_ops`, prefix `ao_`).
+/// `ao_ask` runs strictly LOCKED (zero master password / zero KDF / no `std.sys.Env`),
+/// authenticating requests with a dedicated `<vault>/ask.key` (`0o600`, 32-byte Ed25519
+/// seed) that cannot decrypt vault items or sign deltas/epochs.
+namespace deadbolt
+
+/// Filename of the request-only Ed25519 seed (`0o600`) inside a vault directory.
+pub const AO_ASK_KEY_FILE: str = "ask.key"
+/// Default TTL (seconds) assigned to newly minted `CredRequest` and `CredGrant` payloads.
+pub const AO_DEFAULT_TTL_SECS: u64 = 120u64
+
+
+
+priv struct ao_Approver {
+    device_id: db_vault.DeviceId,
+    ed_pk: [u8; 32],
+    kem_pk: [u8; 32],
+}
+
+priv fn ao_select_approver(
+    self_device_id: db_vault.DeviceId,
+    members: [db_vault.DeviceRecord],
+    dev_hex_opt: Option<str>,
+) -> ao_Approver fails { CliError } {
+    if dev_hex_opt is Option.Some { value: hex } {
+        let want = hx_decode_32(hx_trim_line(hex))?
+        let i: u64 = 0u64
+        while i < members.len() {
+            let m = members[i]
+            if db_crypto.ct_eq(m.device_id.bytes, want) {
+                if !m.active || m.role == db_vault.MemberRole.RecoveryRoot { fail .NotFound }
+                return ao_Approver { device_id: m.device_id, ed_pk: m.ed_pk, kem_pk: m.kem_lr_pk }
+            }
+            i += 1u64
+        }
+        fail .NotFound
+    }
+    let i: u64 = 0u64
+    while i < members.len() {
+        let m = members[i]
+        if m.active
+            && m.role == db_vault.MemberRole.Admin
+            && !db_crypto.ct_eq(m.device_id.bytes, self_device_id.bytes) {
+            return ao_Approver { device_id: m.device_id, ed_pk: m.ed_pk, kem_pk: m.kem_lr_pk }
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < members.len() {
+        let m = members[j]
+        if m.active && m.role == db_vault.MemberRole.Admin {
+            return ao_Approver { device_id: m.device_id, ed_pk: m.ed_pk, kem_pk: m.kem_lr_pk }
+        }
+        j += 1u64
+    }
+    fail .NotFound
+}
+
+priv fn ao_open_verify_grant(
+    genc: [u8],
+    gct: [u8],
+    reply_eph_sk: [u8; 32],
+    approver_ed_pk: [u8; 32],
+    approver_id: db_vault.DeviceId,
+    vault_id: db_vault.VaultId,
+    req_id: [u8; 16],
+    now_secs: u64,
+) -> db_sync.CredGrant fails { CliError } {
+    let grant = try { db_sync.ap_open_grant(reply_eph_sk, genc, gct)? }
+    catch { err => fail aks_map_sync(err) }
+    errdefer db_sync.ap_wipe_grant(mut grant)
+    try { db_sync.ap_verify_grant(grant, approver_ed_pk, req_id, now_secs)? }
+    catch { err => fail aks_map_sync(err) }
+    if !db_crypto.ct_eq(grant.vault_id.bytes, vault_id.bytes) { fail .Auth }
+    if !db_crypto.ct_eq(grant.approver_device_id.bytes, approver_id.bytes) { fail .Auth }
+    grant
+}
+
+priv fn ao_print_grant(mut grant: db_sync.CredGrant) needs { std.sys.Stdio } fails { CliError } {
+    defer db_sync.ap_wipe_grant(mut grant)
+    let id_hex = hx_encode(grant.item_id)
+    let title = hx_sanitize_display(grant.title)
+    hx_write_out("item_id: $id_hex\ntitle: $title\n")?
+    let i: u64 = 0u64
+    while i < grant.fields.len() {
+        let name = hx_sanitize_display(grant.fields[i].name)
+        let vs: [u8] = grant.fields[i].value.view_of()
+        let val: str = try { std.text.from_utf8_slice(vs)? } catch { _ => fail .Corrupt }
+        let clean = hx_sanitize_display(val)
+        hx_write_out("$name: $clean\n")?
+        i += 1u64
+    }
+}
+
+priv fn ao_verify_deny_reason(
+    deny: db_sync.CredDeny,
+    approver_ed_pk: [u8; 32],
+    approver_id: db_vault.DeviceId,
+    vault_id: db_vault.VaultId,
+    req_id: [u8; 16],
+) -> str fails { CliError } {
+    try { db_sync.ap_verify_deny(deny, approver_ed_pk, req_id)? }
+    catch { err => fail aks_map_sync(err) }
+    if !db_crypto.ct_eq(deny.vault_id.bytes, vault_id.bytes) { fail .Auth }
+    if !db_crypto.ct_eq(deny.approver_device_id.bytes, approver_id.bytes) { fail .Auth }
+    hx_sanitize_display(deny.reason)
+}
+
+priv fn ao_open_verify_deny(
+    pkt: [u8],
+    reply_eph_sk: [u8; 32],
+    approver_ed_pk: [u8; 32],
+    approver_id: db_vault.DeviceId,
+    vault_id: db_vault.VaultId,
+    req_id: [u8; 16],
+) -> str fails { CliError } {
+    let (denc, dct) = aks_unpack_sealed(pkt, NC_TAG_CRED_DENY)?
+    let deny = try { db_sync.ap_open_deny(reply_eph_sk, denc.view_of(), dct.view_of())? }
+    catch { err => fail aks_map_sync(err) }
+    ao_verify_deny_reason(deny, approver_ed_pk, approver_id, vault_id, req_id)?
+}
+
+priv fn ao_print_ask_pk(
+    vault_dir: str,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let (sh, _, _) = vo_load_bootstrap_public(vault_dir)?
+    let (ask_sk, _) = aks_load_or_create_ask_key(sh.root)?
+    defer db_crypto.wipe_bytes(mut ask_sk)
+    let ask_pk = db_crypto.ed25519_public(ask_sk)
+    let pk_hex = hx_encode(ask_pk)
+    hx_write_out("ask_pk: $pk_hex\n")?
+}
+
+// LOCKED remote request: read `vo_load_bootstrap_public`, load/create
+// `ask.key`, HPKE-seal signed `CredRequest` to approver's `kem_lr_pk`, send `NC_TAG_CRED_REQ`,
+// await verified chunked `NC_TAG_CRED_GRANT` (or sealed `NC_TAG_CRED_DENY`), print fields, wipe.
+pub fn ao_ask(
+    vault_dir: str,
+    approver_addr: str,
+    approver_dev_hex_opt: Option<str>,
+    query: str,
+    item_id_hex_opt: Option<str>,
+    reason: str,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let target = nc_parse_peer_addr(approver_addr)?
+    if query.len() > db_sync.AP_MAX_QUERY || reason.len() > db_sync.AP_MAX_REASON { fail .Usage }
+    let item_id_opt = aks_decode_item_id_opt(item_id_hex_opt)?
+    let (sh, boot, chain) = vo_load_bootstrap_public(vault_dir)?
+    if chain.len() == 0u64 { fail .Corrupt }
+    let latest_members: [db_vault.DeviceRecord] = chain[chain.len() - 1u64].members.view_of()
+    let approver = ao_select_approver(boot.device_id, latest_members, approver_dev_hex_opt)?
+    let (ask_sk, created) = aks_load_or_create_ask_key(sh.root)?
+    defer db_crypto.wipe_bytes(mut ask_sk)
+    let ask_pk = db_crypto.ed25519_public(ask_sk)
+    if created {
+        let pk_hex = hx_encode(ask_pk)
+        hx_write_out("ask_pk: $pk_hex\n")?
+    }
+
+    let eph_ikm = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut eph_ikm)
+    let eph_kp = try { db_crypto.hpke_derive_keypair(eph_ikm)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut eph_kp.sk)
+    let reply_eph_sk: [u8; 32] = eph_kp.sk
+    let reply_eph_pk: [u8; 32] = eph_kp.pk
+    defer db_crypto.wipe_bytes(mut reply_eph_sk)
+
+    let now_secs = nc_now_secs()
+    if now_secs > NC_U64_MAX - AO_DEFAULT_TTL_SECS { fail .Corrupt }
+    let req_id = nc_rand_16()?
+    let req = db_sync.CredRequest {
+        version: db_sync.AP_VERSION,
+        req_id: req_id,
+        vault_id: boot.vault_id,
+        requester_device_id: boot.device_id,
+        ask_pk: ask_pk,
+        reply_eph_pk: reply_eph_pk,
+        item_id: item_id_opt,
+        query: query.clone(),
+        reason: reason.clone(),
+        created_at: now_secs,
+        expires_at: now_secs + AO_DEFAULT_TTL_SECS,
+        sig: [0u8; 64],
+    }
+    try { db_sync.ap_sign_request(mut req, ask_sk)? } catch { err => fail aks_map_sync(err) }
+
+    let seal_ikm = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut seal_ikm)
+    let (enc, ct) = try { db_sync.ap_seal_request(approver.kem_pk, req, seal_ikm)? }
+    catch { err => fail aks_map_sync(err) }
+    let pkt = aks_pack_sealed(NC_TAG_CRED_REQ, enc.view_of(), ct.view_of())?
+
+    let fd = po_bind_for_target(target)?
+    defer std.sys.Net.close_quiet(move fd)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let rx = std.bytes.Bytes.new()
+    let asm = aks_asm_new()
+    let sent: bool = false
+    let last_send: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if asm.have == 0u64 && (!sent || nc_expired(now, last_send, NC_RTO_MS)) {
+            nc_send_raw(fd, target, pkt.view_of())?
+            sent = true
+            last_send = now
+        }
+        if nc_try_recv(fd, mut rx) is Option.Some { value: src } {
+            if nc_valid_src(src) && src == target {
+                let v: [u8] = rx.view_of()
+                if v.len() > 0u64 && v[0u64] == NC_TAG_CRED_GRANT {
+                    match try { aks_unpack_grant_chunk(v)? } {
+                        Result.Ok { value: chunk } => {
+                            if db_crypto.ct_eq(chunk.req_id, req_id) {
+                                let ack = aks_pack_ack(req_id, chunk.idx)
+                                let _ = try { nc_send_raw(fd, target, ack)? }
+                                if aks_asm_push(mut asm, chunk, now) {
+                                    let g_now = nc_now_secs()
+                                    let g_res: Result<db_sync.CredGrant, CliError> = try {
+                                        let (genc, gct) = aks_asm_finish(asm)?
+                                        Result.Ok {
+                                            value: ao_open_verify_grant(
+                                                genc.view_of(), gct.view_of(), reply_eph_sk,
+                                                approver.ed_pk, approver.device_id, boot.vault_id,
+                                                req_id, g_now,
+                                            )?
+                                        }
+                                    } catch { err => Result.Err { error: err } }
+                                    if g_res is Result.Ok { value: grant } {
+                                        ao_print_grant(mut grant)?
+                                        return ()
+                                    }
+                                    aks_asm_reset(mut asm)
+                                }
+                            }
+                        }
+                        Result.Err { .. } => (),
+                    }
+                } else if v.len() > 0u64 && v[0u64] == NC_TAG_CRED_DENY {
+                    let d_res = try {
+                        ao_open_verify_deny(
+                            v, reply_eph_sk, approver.ed_pk, approver.device_id,
+                            boot.vault_id, req_id,
+                        )?
+                    }
+                    if d_res is Result.Ok { value: deny_reason } {
+                        hx_write_out("denied: $deny_reason\n")?
+                        fail .Auth
+                    }
+                }
+            }
+        }
+        nc_sleep_tick()
+    }
+}
+
+priv fn ao_try_open_request(
+    kem_sk: [u8; 32],
+    pkt: [u8],
+    now_secs: u64,
+    vault_id: db_vault.VaultId,
+    members: [db_vault.DeviceRecord],
+) -> Option<db_sync.CredRequest> {
+    if pkt.len() < 1u64 || pkt[0u64] != NC_TAG_CRED_REQ { return Option.None }
+    let Result.Ok { value: (enc, ct) } = try { aks_unpack_sealed(pkt, NC_TAG_CRED_REQ)? } else {
+        return Option.None
+    }
+    let Result.Ok { value: req } = try { db_sync.ap_open_request(kem_sk, enc.view_of(), ct.view_of())? } else {
+        return Option.None
+    }
+    if !db_crypto.ct_eq(req.vault_id.bytes, vault_id.bytes) { return Option.None }
+    if !aks_is_active_member(members, req.requester_device_id) { return Option.None }
+    let ask_pk = req.ask_pk
+    let verified = try { db_sync.ap_verify_request(req, ask_pk, now_secs)? }
+    if verified is Result.Ok { .. } { Option.Some { value: req } } else { Option.None }
+}
+
+priv fn ao_wait_request(
+    fd: std.os.Fd,
+    kem_sk: [u8; 32],
+    vault_id: db_vault.VaultId,
+    members: [db_vault.DeviceRecord],
+    deadline: u64,
+) -> (db_mesh.Endpoint, db_sync.CredRequest) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if nc_now_ms() >= deadline { fail .Timeout }
+        if nc_try_recv(fd, mut rx) is Option.Some { value: src } {
+            if nc_valid_src(src) {
+                let v: [u8] = rx.view_of()
+                let maybe = ao_try_open_request(kem_sk, v, nc_now_secs(), vault_id, members)
+                if maybe is Option.Some { value: req } {
+                    return (src, req)
+                }
+            }
+        }
+        nc_sleep_tick()
+    }
+}
+
+priv fn ao_item_matches(
+    query: str,
+    req_item_opt: Option<[u8; 16]>,
+    item_id: [u8; 16],
+    title: str,
+    username: str,
+    url: str,
+    tags: [str],
+) -> bool {
+    if req_item_opt is Option.Some { value: want } {
+        return db_crypto.ct_eq(item_id, want)
+    }
+    db_sync.ap_match_query(query, title, username, url, tags)
+}
+
+
+
+priv fn ao_build_signed_grant(
+    u: UnlockedVault,
+    req: db_sync.CredRequest,
+    slot: rp_ItemSlot,
+    now_secs: u64,
+) -> db_sync.CredGrant fails { CliError } {
+    if now_secs > NC_U64_MAX - AO_DEFAULT_TTL_SECS { fail .Corrupt }
+    let title = slot.overview.title.clone()
+    if title.len() > db_sync.AP_MAX_TITLE { fail .Corrupt }
+    let item_id: [u8; 16] = slot.item_id
+    let detail = rp_open_merged_detail(u, slot)?
+    defer io_wipe_detail(mut detail)
+    let fields = aks_collect_grant_fields(detail.fields.view_of())?
+    let grant = db_sync.CredGrant {
+        version: db_sync.AP_VERSION,
+        req_id: req.req_id,
+        vault_id: u.bootstrap.vault_id,
+        approver_device_id: u.bootstrap.device_id,
+        item_id: item_id,
+        title: title,
+        fields: fields,
+        issued_at: now_secs,
+        expires_at: now_secs + AO_DEFAULT_TTL_SECS,
+        sig: [0u8; 64],
+    }
+    errdefer db_sync.ap_wipe_grant(mut grant)
+    try { db_sync.ap_sign_grant(mut grant, u.ed_seed)? } catch { err => fail aks_map_sync(err) }
+    grant
+}
+
+priv fn ao_send_grant_reply(
+    fd: std.os.Fd,
+    peer: db_mesh.Endpoint,
+    u: UnlockedVault,
+    req: db_sync.CredRequest,
+    slot: rp_ItemSlot,
+    now_secs: u64,
+    deadline: u64,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    let grant = ao_build_signed_grant(u, req, slot, now_secs)?
+    defer db_sync.ap_wipe_grant(mut grant)
+    let ikm = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut ikm)
+    let (enc, ct) = try { db_sync.ap_seal_grant(req.reply_eph_pk, grant, ikm)? }
+    catch { err => fail aks_map_sync(err) }
+    aks_send_grant_chunks(fd, peer, req.req_id, enc.view_of(), ct.view_of(), deadline)?
+}
+
+priv fn ao_send_deny_reply(
+    fd: std.os.Fd,
+    peer: db_mesh.Endpoint,
+    u: UnlockedVault,
+    req: db_sync.CredRequest,
+    reason: str,
+    now_secs: u64,
+) needs { std.sys.Net, std.sys.Random } fails { CliError } {
+    if reason.len() > db_sync.AP_MAX_REASON { fail .Usage }
+    let deny = db_sync.CredDeny {
+        version: db_sync.AP_VERSION,
+        req_id: req.req_id,
+        vault_id: u.bootstrap.vault_id,
+        approver_device_id: u.bootstrap.device_id,
+        reason: reason.clone(),
+        issued_at: now_secs,
+        sig: [0u8; 64],
+    }
+    try { db_sync.ap_sign_deny(mut deny, u.ed_seed)? } catch { err => fail aks_map_sync(err) }
+    let ikm = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut ikm)
+    let (enc, ct) = try { db_sync.ap_seal_deny(req.reply_eph_pk, deny, ikm)? }
+    catch { err => fail aks_map_sync(err) }
+    let pkt = aks_pack_sealed(NC_TAG_CRED_DENY, enc.view_of(), ct.view_of())?
+    nc_send_raw(fd, peer, pkt.view_of())?
+}
+
+priv fn ao_check_pin_policy(
+    status: aks_PinStatus,
+    req_ask_pk: [u8; 32],
+    has_pick: bool,
+    allow_ask_pk_opt: Option<[u8; 32]>,
+) -> bool needs { std.sys.Stdio } fails { CliError } {
+    if status == aks_PinStatus.PinnedMismatch {
+        std.sys.Stdio.eprintln("rejected: ask_pk mismatch for pinned requester device")
+        fail .Auth
+    }
+    if allow_ask_pk_opt is Option.Some { value: allow_pk } {
+        if !db_crypto.ct_eq(allow_pk, req_ask_pk) {
+            std.sys.Stdio.eprintln("rejected: requester ask_pk does not match --allow-ask-pk")
+            fail .Auth
+        }
+    }
+    if status == aks_PinStatus.PinnedMatch { return true }
+    if has_pick && allow_ask_pk_opt is Option.None {
+        std.sys.Stdio.eprintln("unpinned requester; pass --allow-ask-pk <64-hex> or approve interactively")
+        fail .Auth
+    }
+    false
+}
+
+// Unlocked approver listener: receive `NC_TAG_CRED_REQ` from an active member,
+// enforce replay cache + TOFU `ask_pk` pinning, display 128-bit fingerprint + matches,
+// pick via `pick_opt`/stdin or deny via `deny_reason_opt`/stdin, re-check expiry,
+// and reply with chunked `NC_TAG_CRED_GRANT` or HPKE-sealed `NC_TAG_CRED_DENY`.
+pub fn ao_approve(
+    vault_dir: str,
+    listen_str: str,
+    pick_opt: Option<u64>,
+    deny_reason_opt: Option<str>,
+    allow_ask_pk_opt: Option<[u8; 32]>,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let (fd, _) = nc_bind_udp_labeled(listen_str, "")?
+    defer std.sys.Net.close_quiet(move fd)
+    let u = io_unlock_env(sh, Option.None)?
+    defer vo_wipe_unlocked(mut u)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let members: [db_vault.DeviceRecord] = u.manifest.members.view_of()
+    let (peer, req) = ao_wait_request(fd, u.kem_sk, u.bootstrap.vault_id, members, deadline)?
+    if !aks_is_active_member(members, req.requester_device_id) { fail .Auth }
+    let now_secs = nc_now_secs()
+
+    let pin_status = aks_preflight_request(
+        sh, req.vault_id, req.req_id, req.requester_device_id, req.ask_pk, now_secs,
+    )?
+    let did_hex = hx_encode(req.requester_device_id.bytes)
+    let fp_bytes: [u8; 16] = hx_copy_16(req.ask_pk, 0u64)
+    let fp_hex = hx_encode(fp_bytes)
+    let pin_label: str = if pin_status == aks_PinStatus.PinnedMatch { "true" } else { "false" }
+    let q_disp = hx_sanitize_display(req.query)
+    let r_disp = hx_sanitize_display(req.reason)
+    hx_write_out("requester_device_id: $did_hex\nask_pk_fingerprint: $fp_hex\nask_pk_pinned: $pin_label\nquery: $q_disp\nreason: $r_disp\n")?
+
+    let is_pinned = ao_check_pin_policy(pin_status, req.ask_pk, pick_opt is Option.Some { .. }, allow_ask_pk_opt)?
+
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let replay = rp_replay_full(sh, u, head)?
+    let matches: Vec<u64> = []
+    let items_out: str = ""
+    let i: u64 = 0u64
+    while i < replay.slots.len() {
+        let deleted = replay.slots[i].overview.deleted
+        let trashed = replay.slots[i].overview.trashed
+        if !deleted && !trashed {
+            let title_raw = replay.slots[i].overview.title.clone()
+            let user_raw = replay.slots[i].overview.subtitle.clone()
+            let url_raw: str = if replay.slots[i].overview.origins.len() > 0u64 {
+                replay.slots[i].overview.origins[0u64].clone()
+            } else {
+                ""
+            }
+            let tags = try { db_vault.orset_elements(replay.slots[i].overview.tags)? } catch { _ => fail .Vault }
+            let ok = ao_item_matches(
+                req.query, req.item_id, replay.slots[i].item_id,
+                title_raw, user_raw, url_raw, tags.view_of(),
+            )
+            if ok {
+                let mi: u64 = matches.len()
+                matches.push(i)
+                let id_hex = hx_encode(replay.slots[i].item_id)
+                let title_disp = hx_sanitize_display(title_raw)
+                let user_disp = hx_sanitize_display(user_raw)
+                let url_disp = hx_sanitize_display(url_raw)
+                items_out.push("  [$mi] $id_hex\t$title_disp\t$user_disp\t$url_disp\n")
+            }
+        }
+        i += 1u64
+    }
+    hx_write_out("matching_items: ${matches.len()}\n$items_out")?
+
+    let slot_idx: u64 = 0u64
+    let denied: bool = false
+    let deny_reason: str = ""
+    if deny_reason_opt is Option.Some { value: reason } {
+        denied = true
+        deny_reason = reason.clone()
+    } else if pick_opt is Option.Some { value: pick } {
+        if pick >= matches.len() { fail .Usage }
+        slot_idx = matches[pick]
+    } else {
+        if matches.len() > 0u64 {
+            hx_write_out("select item [0..${matches.len() - 1u64}] or enter a denial reason: ")?
+        } else {
+            hx_write_out("enter a denial reason: ")?
+        }
+        let line = aks_read_line(db_sync.AP_MAX_REASON)?
+        let trimmed = aks_trim_ws(line)
+        let parsed = aks_parse_index(trimmed)
+        if parsed is Option.Some { value: pick } {
+            if pick >= matches.len() { fail .Usage }
+            slot_idx = matches[pick]
+        } else {
+            denied = true
+            deny_reason = if trimmed.len() == 0u64 { "denied" } else { trimmed.clone() }
+        }
+    }
+    let now_after = nc_now_secs()
+    if now_after >= req.expires_at {
+        std.sys.Stdio.eprintln("rejected: request expired")
+        fail .Timeout
+    }
+    let pin_opt: Option<(db_vault.DeviceId, [u8; 32])> = if !denied && !is_pinned {
+        Option.Some { value: (req.requester_device_id, req.ask_pk) }
+    } else {
+        Option.None
+    }
+    aks_commit_decision(sh, req.vault_id, req.req_id, req.expires_at, now_after, pin_opt)?
+    if denied {
+        ao_send_deny_reply(fd, peer, u, req, deny_reason, now_after)?
+        hx_write_out("denied\n")?
+        return ()
+    }
+    ao_send_grant_reply(fd, peer, u, req, replay.slots[slot_idx], now_after, deadline)?
+    hx_write_out("granted\n")?
+}
+
+/// Parse and execute locked `deadbolt ask` (zero `std.sys.Env` / password / KDF).
+pub fn ao_ask_cli(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let print_pk: bool = false
+    let approver_opt: Option<str> = Option.None
+    let approver_dev: Option<str> = Option.None
+    let query_opt: Option<str> = Option.None
+    let item_opt: Option<str> = Option.None
+    let reason_opt: Option<str> = Option.None
+    let timeout_opt: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" { vault = mn_next_arg(args, mut i)?
+        } else if a == "--print-ask-pk" {
+            if print_pk { fail .Usage }
+            print_pk = true
+        } else if a == "--approver" {
+            if approver_opt is Option.Some { .. } { fail .Usage }
+            approver_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--approver-device" {
+            if approver_dev is Option.Some { .. } { fail .Usage }
+            approver_dev = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--query" {
+            if query_opt is Option.Some { .. } { fail .Usage }
+            query_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--item" {
+            if item_opt is Option.Some { .. } { fail .Usage }
+            item_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--reason" {
+            if reason_opt is Option.Some { .. } { fail .Usage }
+            reason_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--timeout-ms" {
+            if timeout_opt is Option.Some { .. } { fail .Usage }
+            timeout_opt = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    if print_pk {
+        if (approver_opt is Option.Some { .. }) || (approver_dev is Option.Some { .. })
+            || (query_opt is Option.Some { .. }) || (item_opt is Option.Some { .. })
+            || (reason_opt is Option.Some { .. }) || (timeout_opt is Option.Some { .. }) {
+            fail .Usage
+        }
+        ao_print_ask_pk(vault)?
+        return ()
+    }
+    let Option.Some { value: approver } = approver_opt else { fail .Usage }
+    let query: str = match query_opt { Option.Some { value } => value, Option.None => "" }
+    let reason: str = match reason_opt { Option.Some { value } => value, Option.None => "" }
+    let timeout_ms: u64 = match timeout_opt { Option.Some { value } => value, Option.None => AO_DEFAULT_TTL_SECS * 1000u64 }
+    ao_ask(vault, approver, approver_dev, query, item_opt, reason, timeout_ms)?
+}
+
+/// Parse and execute `deadbolt approve`.
+pub fn ao_approve_cli(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let listen_opt: Option<str> = Option.None
+    let pick_opt: Option<u64> = Option.None
+    let deny_opt: Option<str> = Option.None
+    let allow_pk_opt: Option<[u8; 32]> = Option.None
+    let timeout_opt: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" { vault = mn_next_arg(args, mut i)?
+        } else if a == "--udp-listen" {
+            if listen_opt is Option.Some { .. } { fail .Usage }
+            listen_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--pick" {
+            if pick_opt is Option.Some { .. } { fail .Usage }
+            pick_opt = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        } else if a == "--deny" {
+            if deny_opt is Option.Some { .. } { fail .Usage }
+            deny_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--allow-ask-pk" {
+            if allow_pk_opt is Option.Some { .. } { fail .Usage }
+            allow_pk_opt = Option.Some { value: hx_decode_32(hx_trim_line(mn_next_arg(args, mut i)?))? }
+        } else if a == "--timeout-ms" {
+            if timeout_opt is Option.Some { .. } { fail .Usage }
+            timeout_opt = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: listen } = listen_opt else { fail .Usage }
+    if (pick_opt is Option.Some { .. }) && (deny_opt is Option.Some { .. }) { fail .Usage }
+    let timeout_ms: u64 = match timeout_opt { Option.Some { value } => value, Option.None => AO_DEFAULT_TTL_SECS * 1000u64 }
+    ao_approve(vault, listen, pick_opt, deny_opt, allow_pk_opt, timeout_ms)?
+}

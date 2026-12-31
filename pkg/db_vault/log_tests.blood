@@ -1,0 +1,714 @@
+/// Wave 2a tests for the causal signed delta log and `LogIndex` (`log`, prefix `log_`).
+namespace db_vault
+
+priv fn log_test_bytes32(seed: u8) -> [u8; 32] {
+    let b: [u8; 32] = [0; 32]
+    b[0] = seed
+    b[31] = seed
+    b
+}
+
+priv fn log_test_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(src.len())
+    out.push_bytes(src)
+    out
+}
+
+priv fn log_test_vid() -> VaultId {
+    VaultId { bytes: log_test_bytes32(1u8) }
+}
+
+priv fn log_test_epoch() -> EpochId {
+    EpochId { bytes: log_test_bytes32(2u8) }
+}
+
+priv fn log_test_dev(seed: u8) -> DeviceId {
+    DeviceId { bytes: log_test_bytes32(seed) }
+}
+
+priv fn log_test_hash(seed: u8) -> BlobHash {
+    BlobHash { bytes: log_test_bytes32(seed) }
+}
+
+priv fn log_test_no_parents() -> Vec<BlobHash> {
+    Vec.with_capacity<BlobHash>(0)
+}
+
+priv fn log_test_sorted_parents(a: BlobHash, b: BlobHash) -> Vec<BlobHash> {
+    let v: Vec<BlobHash> = Vec.with_capacity<BlobHash>(2)
+    if log_cmp_hash(a, b) <= 0 {
+        v.push(a)
+        v.push(b)
+    } else {
+        v.push(b)
+        v.push(a)
+    }
+    v
+}
+
+priv fn log_test_entry(
+    kind: DeltaKind,
+    seq: u64,
+    author: DeviceId,
+    prev: Option<BlobHash>,
+    parents: Vec<BlobHash>,
+    payload: [u8],
+) -> DeltaEntry {
+    DeltaEntry {
+        version: VAULT_VERSION,
+        vault_id: log_test_vid(),
+        epoch_id: log_test_epoch(),
+        seq: seq,
+        author: author,
+        prev: prev,
+        parents: parents.clone(),
+        kind: kind,
+        payload: log_test_bytes(payload),
+        sig: [0; 64],
+    }
+}
+
+priv fn log_test_signed(
+    kind: DeltaKind,
+    seq: u64,
+    author: DeviceId,
+    prev: Option<BlobHash>,
+    parents: Vec<BlobHash>,
+    payload: [u8],
+    seed: [u8; 32],
+) -> DeltaEntry fails { VaultError } {
+    let e = log_test_entry(kind, seq, author, prev, parents, payload)
+    delta_sign(mut e, seed)?
+    e
+}
+
+priv fn log_test_vec_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn log_test_opt_hash_eq(a: Option<BlobHash>, b: Option<BlobHash>) -> bool {
+    if a is Option.Some { value: x } {
+        if b is Option.Some { value: y } {
+            return log_cmp_hash(x, y) == 0
+        }
+        return false
+    }
+    b is Option.None
+}
+
+priv fn log_test_entry_eq(a: DeltaEntry, b: DeltaEntry) -> bool {
+    if a.version != b.version {
+        return false
+    }
+    if a.vault_id != b.vault_id || a.epoch_id != b.epoch_id {
+        return false
+    }
+    if a.seq != b.seq || a.author != b.author {
+        return false
+    }
+    if !log_test_opt_hash_eq(a.prev, b.prev) {
+        return false
+    }
+    if a.parents.len() != b.parents.len() {
+        return false
+    }
+    let i: u64 = 0
+    while i < a.parents.len() {
+        if log_cmp_hash(a.parents[i], b.parents[i]) != 0 {
+            return false
+        }
+        i += 1
+    }
+    a.kind == b.kind
+        && log_test_vec_eq(a.payload.view_of(), b.payload.view_of())
+        && db_crypto.ct_eq(a.sig, b.sig)
+}
+
+priv fn log_test_decode_err(res: Result<DeltaEntry, VaultError>, want: VaultError) -> bool {
+    match res {
+        Result.Err { error } => error == want,
+        Result.Ok { .. } => false,
+    }
+}
+
+priv fn log_test_insert_err(res: Result<BlobHash, VaultError>, want: VaultError) -> bool {
+    match res {
+        Result.Err { error } => error == want,
+        Result.Ok { .. } => false,
+    }
+}
+
+priv fn log_test_digest(ctx: str, data: [u8]) -> [u8; 32] fails { VaultError } {
+    try {
+        db_crypto.blake3_derive_key(ctx, data)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+priv fn log_test_verify_err(entry: DeltaEntry, pk: [u8; 32], role: MemberRole, want: VaultError) -> bool {
+    try {
+        delta_verify(entry, pk, role)?
+        false
+    } catch {
+        err => err == want
+    }
+}
+
+test "log_delta_round_trip_all_kinds_prev_and_parents" {
+    let author = log_test_dev(10u8)
+    let h1 = log_test_hash(20u8)
+    let h2 = log_test_hash(21u8)
+    let kinds: [DeltaKind; 4] = [
+        DeltaKind.Epoch,
+        DeltaKind.ItemPut,
+        DeltaKind.ItemDelete,
+        DeltaKind.PrekeyRefill,
+    ]
+    let i: u64 = 0
+    while i < 4 {
+        let e0 = log_test_entry(kinds[i], 0u64, author, Option.None, log_test_no_parents(), b"genesis")
+        let enc0 = delta_encode(e0)?
+        assert enc0.len() == 179 + 7
+        assert enc0[0] == VAULT_VERSION
+        assert enc0[105] == 0u8
+        assert enc0[106] == 0u8
+        assert enc0[110] == log_kind_tag(kinds[i])
+        assert enc0[111] == 7u8
+        let dec0 = delta_decode(enc0.view_of())?
+        assert log_test_entry_eq(dec0, log_test_entry(kinds[i], 0u64, author, Option.None, log_test_no_parents(), b"genesis"))
+
+        let parents = log_test_sorted_parents(h1, h2)
+        let e1 = log_test_entry(kinds[i], 7u64, author, Option.Some { value: h1 }, parents, b"payload-data")
+        let enc1 = delta_encode(e1)?
+        assert enc1.len() == 1 + 32 + 32 + 8 + 32 + 1 + 32 + 4 + 64 + 1 + 4 + 12 + 64
+        assert enc1[105] == 1u8
+        let dec1 = delta_decode(enc1.view_of())?
+        assert log_test_entry_eq(dec1, log_test_entry(kinds[i], 7u64, author, Option.Some { value: h1 }, log_test_sorted_parents(h1, h2), b"payload-data"))
+        i += 1
+    }
+    assert i == 4u64
+}
+
+test "log_delta_wire_layout_little_endian" {
+    let author = log_test_dev(0x44u8)
+    let p1 = log_test_hash(0x11u8)
+    let p2 = log_test_hash(0x22u8)
+    let seq: u64 = 0x0102030405060708u64
+    let e = log_test_entry(
+        DeltaKind.ItemPut,
+        seq,
+        author,
+        Option.Some { value: p1 },
+        log_test_sorted_parents(p1, p2),
+        b"ab",
+    )
+    let enc = delta_encode(e)?
+    assert enc[0] == 1u8
+    let vb = log_test_bytes32(1u8)
+    let eb = log_test_bytes32(2u8)
+    let i: u64 = 0
+    while i < 32 {
+        assert enc[1 + i] == vb[i]
+        assert enc[33 + i] == eb[i]
+        assert enc[73 + i] == author.bytes[i]
+        i += 1
+    }
+    assert enc[65] == 0x08u8
+    assert enc[66] == 0x07u8
+    assert enc[67] == 0x06u8
+    assert enc[68] == 0x05u8
+    assert enc[69] == 0x04u8
+    assert enc[70] == 0x03u8
+    assert enc[71] == 0x02u8
+    assert enc[72] == 0x01u8
+    assert enc[105] == 1u8
+    i = 0
+    while i < 32 {
+        assert enc[106 + i] == p1.bytes[i]
+        i += 1
+    }
+    assert enc[138] == 2u8
+    assert enc[139] == 0u8
+    assert enc[140] == 0u8
+    assert enc[141] == 0u8
+    let first = log_test_sorted_parents(p1, p2)[0]
+    let second = log_test_sorted_parents(p1, p2)[1]
+    i = 0
+    while i < 32 {
+        assert enc[142 + i] == first.bytes[i]
+        assert enc[174 + i] == second.bytes[i]
+        i += 1
+    }
+    assert enc[206] == 1u8
+    assert enc[207] == 2u8
+    assert enc[208] == 0u8
+    assert enc[209] == 0u8
+    assert enc[210] == 0u8
+    assert enc[211] == 97u8
+    assert enc[212] == 98u8
+}
+
+test "log_delta_decode_rejects_bad_version_truncation_trailing" {
+    let author = log_test_dev(10u8)
+    let e = log_test_entry(DeltaKind.Epoch, 0u64, author, Option.None, log_test_no_parents(), b"abc")
+    let enc = delta_encode(e)?
+
+    let bad_ver: Vec<u8> = enc.clone()
+    bad_ver.set(0u64, 2u8)?
+    assert log_test_decode_err(try delta_decode(bad_ver.view_of()), VaultError.BadVersion)
+    assert log_test_decode_err(try delta_decode(b"\x02"), VaultError.BadVersion)
+
+    let empty: [u8] = b""
+    assert log_test_decode_err(try delta_decode(empty), VaultError.Truncated)
+    assert log_test_decode_err(try delta_decode(enc.view_of()[0..1]), VaultError.Truncated)
+    assert log_test_decode_err(try delta_decode(enc.view_of()[0..105]), VaultError.Truncated)
+    assert log_test_decode_err(try delta_decode(enc.view_of()[0..enc.len() - 1]), VaultError.Truncated)
+
+    let trailing: Vec<u8> = enc.clone()
+    trailing.push(0u8)
+    assert log_test_decode_err(try delta_decode(trailing.view_of()), VaultError.InvalidFormat)
+}
+
+test "log_delta_decode_rejects_bad_flags_kind_parents_seq_prev" {
+    let author = log_test_dev(10u8)
+    let h1 = log_test_hash(20u8)
+    let h2 = log_test_hash(21u8)
+    let base = log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"x")
+    let enc = delta_encode(base)?
+
+    let bad_prev_flag: Vec<u8> = enc.clone()
+    bad_prev_flag.set(105u64, 2u8)?
+    assert log_test_decode_err(try delta_decode(bad_prev_flag.view_of()), VaultError.InvalidFormat)
+
+    let bad_kind: Vec<u8> = enc.clone()
+    bad_kind.set(110u64, 4u8)?
+    assert log_test_decode_err(try delta_decode(bad_kind.view_of()), VaultError.InvalidFormat)
+
+    let unsorted = log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, [h2, h1], b"x")
+    let enc_unsorted = delta_encode(unsorted)?
+    assert log_test_decode_err(try delta_decode(enc_unsorted.view_of()), VaultError.InvalidFormat)
+
+    let dup_parents = log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, [h1, h1], b"x")
+    let enc_dup = delta_encode(dup_parents)?
+    assert log_test_decode_err(try delta_decode(enc_dup.view_of()), VaultError.InvalidFormat)
+
+    let zero_with_prev = log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.Some { value: h1 }, log_test_no_parents(), b"x")
+    let enc_zp = delta_encode(zero_with_prev)?
+    assert log_test_decode_err(try delta_decode(enc_zp.view_of()), VaultError.InvalidFormat)
+
+    let nonzero_without_prev = log_test_entry(DeltaKind.ItemPut, 1u64, author, Option.None, log_test_no_parents(), b"x")
+    let enc_on = delta_encode(nonzero_without_prev)?
+    assert log_test_decode_err(try delta_decode(enc_on.view_of()), VaultError.InvalidFormat)
+}
+
+test "log_delta_hash_domain_and_sensitivity" {
+    let author = log_test_dev(10u8)
+    let e1 = log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"one")
+    let e2 = log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"two")
+    let h1 = delta_hash(e1)?
+    let h1_again = delta_hash(log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"one"))?
+    let h2 = delta_hash(e2)?
+    assert log_cmp_hash(h1, h1_again) == 0
+    assert log_cmp_hash(h1, h2) != 0
+    let enc = delta_encode(log_test_entry(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"one"))?
+    let want = log_test_digest(DELTA_HASH_DOMAIN, enc.view_of())?
+    assert db_crypto.ct_eq(h1.bytes, want)
+}
+
+test "log_delta_sign_verify_roles_and_tamper" {
+    let author = log_test_dev(10u8)
+    let seed1: [u8; 32] = log_test_bytes32(0x51u8)
+    let seed2: [u8; 32] = log_test_bytes32(0x52u8)
+    let pk1 = db_crypto.ed25519_public(seed1)
+    let pk2 = db_crypto.ed25519_public(seed2)
+    let h1 = log_test_hash(0x31u8)
+    let h2 = log_test_hash(0x32u8)
+    let roles: [MemberRole; 3] = [MemberRole.RecoveryRoot, MemberRole.Admin, MemberRole.Member]
+    let i: u64 = 0
+    while i < 3 {
+        let e = log_test_signed(DeltaKind.Epoch, 0u64, author, Option.None, log_test_no_parents(), b"signed", seed1)?
+        delta_verify(e, pk1, roles[i])?
+        i += 1
+    }
+
+    let e_prev = log_test_signed(
+        DeltaKind.PrekeyRefill,
+        3u64,
+        author,
+        Option.Some { value: h1 },
+        log_test_sorted_parents(h1, h2),
+        b"prev-entry",
+        seed1,
+    )?
+    delta_verify(e_prev, pk1, MemberRole.Member)?
+
+    let ro = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"ro", seed1)?
+    assert log_test_verify_err(ro, pk1, MemberRole.ReadOnly, VaultError.Unauthorized)
+
+    let badver = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"bv", seed1)?
+    badver.version = 2u8
+    assert log_test_verify_err(badver, pk1, MemberRole.Member, VaultError.BadVersion)
+
+    let badpayload = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"good", seed1)?
+    badpayload.payload = log_test_bytes(b"evil")
+    assert log_test_verify_err(badpayload, pk1, MemberRole.Member, VaultError.Crypto { err: db_crypto.CryptoError.BadSignature })
+
+    let badsig = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"sig", seed1)?
+    badsig.sig[0] = badsig.sig[0] ^ 1u8
+    assert log_test_verify_err(badsig, pk1, MemberRole.Member, VaultError.Crypto { err: db_crypto.CryptoError.BadSignature })
+
+    let wrongpk = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.None, log_test_no_parents(), b"pk", seed1)?
+    assert log_test_verify_err(wrongpk, pk2, MemberRole.Member, VaultError.Crypto { err: db_crypto.CryptoError.BadSignature })
+
+    let unsorted = log_test_signed(DeltaKind.ItemPut, 1u64, author, Option.Some { value: h1 }, [h2, h1], b"u", seed1)?
+    assert log_test_verify_err(unsorted, pk1, MemberRole.Member, VaultError.InvalidFormat)
+
+    let dup = log_test_signed(DeltaKind.ItemPut, 1u64, author, Option.Some { value: h1 }, [h1, h1], b"d", seed1)?
+    assert log_test_verify_err(dup, pk1, MemberRole.Member, VaultError.InvalidFormat)
+
+    let zero_prev = log_test_signed(DeltaKind.ItemPut, 0u64, author, Option.Some { value: h1 }, log_test_no_parents(), b"zp", seed1)?
+    assert log_test_verify_err(zero_prev, pk1, MemberRole.Member, VaultError.InvalidFormat)
+
+    let one_none = log_test_signed(DeltaKind.ItemPut, 1u64, author, Option.None, log_test_no_parents(), b"on", seed1)?
+    assert log_test_verify_err(one_none, pk1, MemberRole.Member, VaultError.InvalidFormat)
+}
+
+test "log_index_multi_author_heads_merge_and_tips" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let seed_b: [u8; 32] = log_test_bytes32(0x62u8)
+    let author_a = log_test_dev(0x71u8)
+    let author_b = log_test_dev(0x72u8)
+    let author_c = log_test_dev(0x73u8)
+    let idx = log_index_new()?
+    assert log_index_len(idx)? == 0
+    assert log_index_heads(idx)?.len() == 0
+    assert !log_index_contains(idx, log_test_hash(1u8))?
+    assert (log_index_author_tip(idx, author_a)?) is Option.None
+
+    let a0 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"a0", seed_a)?
+    let ha0 = log_index_insert(mut idx, a0)?
+    let b0 = log_test_signed(DeltaKind.ItemPut, 0u64, author_b, Option.None, log_test_no_parents(), b"b0", seed_b)?
+    let hb0 = log_index_insert(mut idx, b0)?
+    assert log_cmp_hash(ha0, hb0) != 0
+    assert log_index_len(idx)? == 2
+    let heads = log_index_heads(idx)?
+    assert heads.len() == 2
+    assert log_cmp_hash(heads[0], heads[1]) < 0
+    assert log_index_contains(idx, ha0)?
+    assert log_index_contains(idx, hb0)?
+
+    let parents = log_test_sorted_parents(ha0, hb0)
+    let a1 = log_test_signed(
+        DeltaKind.ItemPut,
+        1u64,
+        author_a,
+        Option.Some { value: ha0 },
+        parents,
+        b"merge",
+        seed_a,
+    )?
+    let ha1 = log_index_insert(mut idx, a1)?
+    assert log_index_len(idx)? == 3
+    let heads2 = log_index_heads(idx)?
+    assert heads2.len() == 1
+    assert log_cmp_hash(heads2[0], ha1) == 0
+    assert log_index_contains(idx, ha0)?
+    assert log_index_contains(idx, hb0)?
+    assert log_index_contains(idx, ha1)?
+
+    let tip_a = log_index_author_tip(idx, author_a)?
+    match tip_a {
+        Option.Some { value: t } => {
+            assert t.author == author_a
+            assert t.seq == 1u64
+            assert log_cmp_hash(t.hash, ha1) == 0
+        },
+        Option.None => assert false,
+    }
+    let tip_b = log_index_author_tip(idx, author_b)?
+    match tip_b {
+        Option.Some { value: t } => {
+            assert t.seq == 0u64
+            assert log_cmp_hash(t.hash, hb0) == 0
+        },
+        Option.None => assert false,
+    }
+    let tip_c = log_index_author_tip(idx, author_c)?
+    assert tip_c is Option.None
+}
+
+test "log_index_idempotent_and_equivocation" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let author_a = log_test_dev(0x71u8)
+    let idx = log_index_new()?
+    let e1 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"one", seed_a)?
+    let h1 = log_index_insert(mut idx, e1)?
+    let heads_before = log_index_heads(idx)?
+    let e1_dup = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"one", seed_a)?
+    let h1_dup = log_index_insert(mut idx, e1_dup)?
+    assert log_cmp_hash(h1, h1_dup) == 0
+    assert log_index_len(idx)? == 1
+    let heads_after = log_index_heads(idx)?
+    assert heads_after.len() == heads_before.len()
+    assert log_cmp_hash(heads_after[0], heads_before[0]) == 0
+
+    let e2 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"two", seed_a)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e2), VaultError.Equivocation)
+    assert log_index_len(idx)? == 1
+}
+
+test "log_index_chain_parent_and_format_errors" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let author_a = log_test_dev(0x71u8)
+    let h1 = log_test_hash(0x41u8)
+    let h2 = log_test_hash(0x42u8)
+
+    let idx1 = log_index_new()?
+    let missing_prev = log_test_signed(
+        DeltaKind.ItemPut,
+        1u64,
+        author_a,
+        Option.Some { value: h1 },
+        log_test_no_parents(),
+        b"no-prev",
+        seed_a,
+    )?
+    assert log_test_insert_err(try log_index_insert(mut idx1, missing_prev), VaultError.MissingParent)
+
+    let idx2 = log_index_new()?
+    let missing_parent = log_test_signed(
+        DeltaKind.ItemPut,
+        0u64,
+        author_a,
+        Option.None,
+        [h1],
+        b"no-parent",
+        seed_a,
+    )?
+    assert log_test_insert_err(try log_index_insert(mut idx2, missing_parent), VaultError.MissingParent)
+
+    let idx3 = log_index_new()?
+    let a0 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"a0", seed_a)?
+    let ha0 = log_index_insert(mut idx3, a0)?
+    let mismatch = log_test_signed(
+        DeltaKind.ItemPut,
+        1u64,
+        author_a,
+        Option.Some { value: h2 },
+        log_test_no_parents(),
+        b"mismatch",
+        seed_a,
+    )?
+    assert log_test_insert_err(try log_index_insert(mut idx3, mismatch), VaultError.InvalidFormat)
+    assert log_index_len(idx3)? == 1
+    let tip = log_index_author_tip(idx3, author_a)?
+    match tip {
+        Option.Some { value: t } => assert log_cmp_hash(t.hash, ha0) == 0,
+        Option.None => assert false,
+    }
+
+    let idx4 = log_index_new()?
+    let badver = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"bv", seed_a)?
+    badver.version = 9u8
+    assert log_test_insert_err(try log_index_insert(mut idx4, badver), VaultError.BadVersion)
+
+    let unsorted = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, [h2, h1], b"u", seed_a)?
+    assert log_test_insert_err(try log_index_insert(mut idx4, unsorted), VaultError.InvalidFormat)
+
+    let dup = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, [h1, h1], b"d", seed_a)?
+    assert log_test_insert_err(try log_index_insert(mut idx4, dup), VaultError.InvalidFormat)
+
+    let badseq = log_test_signed(DeltaKind.ItemPut, 1u64, author_a, Option.None, log_test_no_parents(), b"s", seed_a)?
+    assert log_test_insert_err(try log_index_insert(mut idx4, badseq), VaultError.InvalidFormat)
+}
+
+test "log_equivocation_retains_proof_and_quarantines" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let author_a = log_test_dev(0x71u8)
+    let idx = log_index_new()?
+    assert !log_index_is_quarantined(idx)
+    assert log_index_equivocations(idx).len() == 0u64
+
+    let e1 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"first", seed_a)?
+    let h1 = log_index_insert(mut idx, e1)?
+    assert !log_index_is_quarantined(idx)
+
+    let e2 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"second", seed_a)?
+    let h2 = delta_hash(e2)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e2), VaultError.Equivocation)
+    assert log_index_is_quarantined(idx)
+    let proofs = log_index_equivocations(idx)
+    assert proofs.len() == 1u64
+    assert proofs[0].author == author_a
+    assert proofs[0].seq == 0u64
+    assert proofs[0].first_hash == h1
+    assert db_crypto.ct_eq(proofs[0].first_sig, e1.sig)
+    assert proofs[0].second_hash == h2
+    assert db_crypto.ct_eq(proofs[0].second_sig, e2.sig)
+    assert log_index_len(idx)? == 1u64
+}
+
+test "log_index_rejects_cross_vault_entry" {
+    let seed_a: [u8; 32] = log_test_bytes32(0x61u8)
+    let author_a = log_test_dev(0x71u8)
+    let idx = log_index_new()?
+    let e1 = log_test_signed(DeltaKind.ItemPut, 0u64, author_a, Option.None, log_test_no_parents(), b"v1", seed_a)?
+    let _ = log_index_insert(mut idx, e1)?
+
+    let e_other = DeltaEntry {
+        version: VAULT_VERSION,
+        vault_id: VaultId { bytes: log_test_bytes32(0x99u8) },
+        epoch_id: log_test_epoch(),
+        seq: 0u64,
+        author: log_test_dev(0x72u8),
+        prev: Option.None,
+        parents: log_test_no_parents(),
+        kind: DeltaKind.ItemPut,
+        payload: log_test_bytes(b"v2"),
+        sig: [0u8; 64],
+    }
+    delta_sign(mut e_other, seed_a)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e_other), VaultError.Unauthorized)
+    assert log_index_len(idx)? == 1u64
+}
+
+test "log_delta_verify_in_epoch_rejects_revoked_and_stale" {
+    let vid = log_test_vid()
+    let seed_ok = log_test_bytes32(0x11u8)
+    let seed_rev = log_test_bytes32(0x22u8)
+    let seed_ro = log_test_bytes32(0x33u8)
+    let dev_ok = log_test_dev(0x11u8)
+    let dev_rev = log_test_dev(0x22u8)
+    let dev_ro = log_test_dev(0x33u8)
+    let m = EpochManifest {
+        version: VAULT_VERSION,
+        vault_id: vid,
+        genesis_nonce: [0u8; 32],
+        seq: 1u64,
+        parents: [log_test_epoch()],
+        members: [
+            DeviceRecord { device_id: dev_ok, role: MemberRole.Member, ed_pk: db_crypto.ed25519_public(seed_ok), kem_lr_pk: [0u8; 32], noise_pk: [0u8; 32], active: true },
+            DeviceRecord { device_id: dev_rev, role: MemberRole.Admin, ed_pk: db_crypto.ed25519_public(seed_rev), kem_lr_pk: [0u8; 32], noise_pk: [0u8; 32], active: false },
+            DeviceRecord { device_id: dev_ro, role: MemberRole.ReadOnly, ed_pk: db_crypto.ed25519_public(seed_ro), kem_lr_pk: [0u8; 32], noise_pk: [0u8; 32], active: true },
+        ],
+        key_cmt: [0u8; 32],
+        wrapped_keys: [],
+        signer: dev_ok,
+        sig: [0u8; 64],
+    }
+    let cur_eid = epoch_id(m)?
+    let old_eid = EpochId { bytes: log_test_bytes32(0xf0u8) }
+
+    let good = log_test_entry(DeltaKind.ItemPut, 0u64, dev_ok, Option.None, log_test_no_parents(), b"ok")
+    good.epoch_id = cur_eid
+    delta_sign(mut good, seed_ok)?
+    delta_verify_in_epoch(good, m, cur_eid)?
+
+    let stale = log_test_entry(DeltaKind.ItemPut, 0u64, dev_ok, Option.None, log_test_no_parents(), b"stale")
+    stale.epoch_id = old_eid
+    delta_sign(mut stale, seed_ok)?
+    assert try { delta_verify_in_epoch(stale, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+
+    let revoked = log_test_entry(DeltaKind.ItemPut, 0u64, dev_rev, Option.None, log_test_no_parents(), b"rev")
+    revoked.epoch_id = cur_eid
+    delta_sign(mut revoked, seed_rev)?
+    assert try { delta_verify_in_epoch(revoked, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+
+    let ro = log_test_entry(DeltaKind.ItemPut, 0u64, dev_ro, Option.None, log_test_no_parents(), b"ro")
+    ro.epoch_id = cur_eid
+    delta_sign(mut ro, seed_ro)?
+    assert try { delta_verify_in_epoch(ro, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+
+    let outsider = log_test_entry(DeltaKind.ItemPut, 0u64, log_test_dev(0x44u8), Option.None, log_test_no_parents(), b"out")
+    outsider.epoch_id = cur_eid
+    delta_sign(mut outsider, seed_ok)?
+    assert try { delta_verify_in_epoch(outsider, m, cur_eid)?; false } catch { err => err == VaultError.Unauthorized }
+}
+
+test "log_envelope_roundtrip_and_tamper" {
+    let key = log_test_bytes32(0x88u8)
+    let nonce: [u8; 24] = [0x33u8; 24]
+    let seed = log_test_bytes32(0x55u8)
+    let entry = log_test_signed(DeltaKind.ItemDelete, 0u64, log_test_dev(0x12u8), Option.None, log_test_no_parents(), b"secret-delta", seed)?
+    let sealed = delta_seal_envelope(key, nonce, entry)?
+    let opened = delta_open_envelope(key, nonce, sealed.view_of())?
+    assert log_test_entry_eq(opened, entry)
+
+    let bad_tag = VaultError.Crypto { err: db_crypto.CryptoError.BadTag }
+    let tampered = sealed.clone()
+    tampered[0] = tampered[0] ^ 1u8
+    assert log_test_decode_err(try delta_open_envelope(key, nonce, tampered.view_of()), bad_tag)
+    let tampered_end = sealed.clone()
+    let last = tampered_end.len() - 1u64
+    tampered_end[last] = tampered_end[last] ^ 0x80u8
+    assert log_test_decode_err(try delta_open_envelope(key, nonce, tampered_end.view_of()), bad_tag)
+    assert log_test_decode_err(try delta_open_envelope(log_test_bytes32(0x89u8), nonce, sealed.view_of()), bad_tag)
+    let bad_nonce: [u8; 24] = [0x34u8; 24]
+    assert log_test_decode_err(try delta_open_envelope(key, bad_nonce, sealed.view_of()), bad_tag)
+}
+
+test "log_index_seed_roundtrip_and_rejections" {
+    let dev = log_test_dev(0x10u8)
+    let dev2 = log_test_dev(0x20u8)
+    let seed = log_test_bytes32(0x41u8)
+    let seed2 = log_test_bytes32(0x42u8)
+    let h5 = log_test_hash(0x55u8)
+    let tip5 = LogAuthorTip { author: dev, seq: 5u64, hash: h5 }
+
+    // Seed empty index, continue at seq=6 referencing h5, reject seq=0.
+    let idx = log_index_new()?
+    log_index_seed(mut idx, [tip5.clone()], [h5])?
+    let exported0 = log_index_export_authors(idx)
+    assert exported0.len() == 1u64 && exported0[0] == tip5
+    let heads0 = log_index_heads(idx)?
+    assert heads0.len() == 1u64 && heads0[0] == h5
+
+    let e6 = log_test_signed(DeltaKind.ItemPut, 6u64, dev, Option.Some { value: h5 }, [h5], b"after", seed)?
+    let h6 = log_index_insert(mut idx, e6)?
+    let heads1 = log_index_heads(idx)?
+    assert heads1.len() == 1u64 && heads1[0] == h6
+    let exported1 = log_index_export_authors(idx)
+    assert exported1.len() == 1u64 && exported1[0].seq == 6u64 && exported1[0].hash == h6
+
+    // Re-inserting seq=0 (or seq=5 with wrong hash) fails with Equivocation.
+    let e0 = log_test_signed(DeltaKind.ItemPut, 0u64, dev, Option.None, log_test_no_parents(), b"reset", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e0.clone()), VaultError.Equivocation)
+    let e5_bad = log_test_signed(DeltaKind.ItemPut, 5u64, dev, Option.Some { value: log_test_hash(0x44u8) }, log_test_no_parents(), b"fork", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx, e5_bad), VaultError.Equivocation)
+    assert !log_index_is_quarantined(idx)
+
+    // Wrong prev hash at seq=6 -> InvalidFormat; gap seq=7 -> MissingParent; new author seq=0 -> ok.
+    let idx2 = log_index_new()?
+    log_index_seed(mut idx2, [tip5.clone()], [h5])?
+    assert log_test_insert_err(try log_index_insert(mut idx2, e0), VaultError.Equivocation)
+    let e6_bad_prev = log_test_signed(DeltaKind.ItemPut, 6u64, dev, Option.Some { value: log_test_hash(0x99u8) }, [h5], b"badp", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx2, e6_bad_prev), VaultError.InvalidFormat)
+    let e7_gap = log_test_signed(DeltaKind.ItemPut, 7u64, dev, Option.Some { value: h6 }, [h5], b"gap", seed)?
+    assert log_test_insert_err(try log_index_insert(mut idx2, e7_gap), VaultError.MissingParent)
+    let e2_0 = log_test_signed(DeltaKind.ItemPut, 0u64, dev2, Option.None, [h5], b"dev2", seed2)?
+    let h2_0 = log_index_insert(mut idx2, e2_0)?
+    let exp2 = log_index_export_authors(idx2)
+    assert exp2.len() == 2u64 && exp2[0].author == dev && exp2[1].author == dev2 && exp2[1].hash == h2_0
+
+    // Reject non-empty index, unsorted/duplicate authors, unsorted/duplicate heads.
+    assert try { log_index_seed(mut idx, [], [])?; false } catch { e => e == VaultError.InvalidState }
+    let tip2 = LogAuthorTip { author: dev2, seq: 1u64, hash: log_test_hash(0x66u8) }
+    let empty = log_index_new()?
+    assert try { log_index_seed(mut empty, [tip2, tip5.clone()], [])?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { log_index_seed(mut empty, [tip5.clone(), tip5], [])?; false } catch { e => e == VaultError.InvalidParam }
+    let ha = log_test_hash(0x11u8)
+    let hb = log_test_hash(0x22u8)
+    assert try { log_index_seed(mut empty, [], [hb, ha])?; false } catch { e => e == VaultError.InvalidParam }
+    assert try { log_index_seed(mut empty, [], [ha, ha])?; false } catch { e => e == VaultError.InvalidParam }
+}

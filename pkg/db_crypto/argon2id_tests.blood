@@ -1,0 +1,221 @@
+/// Tests for RFC 9106 Argon2id v0x13 (prefix `a2id_`).
+namespace db_crypto
+
+priv fn a2id_test_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn a2id_test_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push(a2id_test_nibble(s.byte(i)) * 16u8 + a2id_test_nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn a2id_test_salt(base: u8) -> [u8; 16] {
+    let s: [u8; 16] = [0; 16]
+    for i: u64 in 0..16 { s[i] = base + i.to_u8() }
+    s
+}
+
+priv fn a2id_test_bad_param(res: Result<Vec<u8>, CryptoError>) -> bool {
+    match res {
+        Result.Err { error } => error == CryptoError.BadParam,
+        Result.Ok { .. } => false,
+    }
+}
+
+priv fn a2id_test_plain_vector(
+    params: Argon2Params,
+    password: [u8],
+    salt: [u8],
+    out_len: u64,
+    expected_hex: str,
+) fails { CryptoError } {
+    let empty: [u8] = b""
+    let out = argon2id_derive(params, password, salt, empty, empty, out_len)?
+    let want = a2id_test_hex(expected_hex)
+    assert out.len() == out_len
+    assert ct_eq(out.view_of(), want.view_of())
+}
+
+test "a2id_rfc9106_section_5_3_vector" {
+    let password: [u8; 32] = [1; 32]
+    let salt: [u8; 16] = [2; 16]
+    let secret: [u8; 8] = [3; 8]
+    let ad: [u8; 12] = [4; 12]
+    let params = Argon2Params { mem_kib: 32, time_cost: 3, lanes: 4 }
+    let out = argon2id_derive(params, password, salt, secret, ad, 32)?
+    let want = a2id_test_hex("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
+    assert out.len() == 32
+    assert ct_eq(out.view_of(), want.view_of())
+}
+
+test "a2id_oracle_out_len_below_64" {
+    let salt = a2id_test_salt(0)
+    let pw: [u8] = b"password"
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 },
+        pw,
+        salt,
+        16,
+        "6deb08eb7caafe366f2f9ec06d8dbebd",
+    )?
+
+    let empty_pw: [u8] = b""
+    let salt5a: [u8; 16] = [0x5a; 16]
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 },
+        empty_pw,
+        salt5a,
+        4,
+        "3d279936",
+    )?
+}
+
+test "a2id_oracle_multi_lane" {
+    let pw: [u8] = b"blood-deadbolt"
+    let salt_b = a2id_test_salt(0xa0)
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 16, time_cost: 2, lanes: 2 },
+        pw,
+        salt_b,
+        32,
+        "bae7a7b1db889adbd3dceee830fa11d88b02f89a39cca5b5eba8cffce6c4edb1",
+    )?
+
+    let pw2: [u8] = b"password"
+    let salt0 = a2id_test_salt(0)
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 64, time_cost: 2, lanes: 4 },
+        pw2,
+        salt0,
+        64,
+        "c77c5f2051f3b485072eeaa977985e6ee6c932c560f538f1a1e3b372328964e080ce0bc3ad258a5ea8a00261e9d1f7369afa915ebc908d1f7fd3c53a4a3e9bf3",
+    )?
+}
+
+test "a2id_oracle_out_len_above_64_h_prime_multi_block" {
+    let pw: [u8] = b"password"
+    let salt = a2id_test_salt(0)
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 16, time_cost: 1, lanes: 1 },
+        pw,
+        salt,
+        65,
+        "61b201daef898ecb9d38cfe53ccc7afabf79db8926e1a3a9d9cb0faaf4ab05b6d96cfd150ba6679b0399ef2e7a9fe1311ed4a392ec64fab8385618211cf10feb85",
+    )?
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 16, time_cost: 1, lanes: 1 },
+        pw,
+        salt,
+        100,
+        "82905251a802224edddb05e015dbc991d6349eb6ccb22413f2b4fbb029af16f6c182b6729ee7c96c673c7a7273357559141cceb51bad65a5aad6ac1146b960063e880dee05a573f63e38b446517dbfcc0e8c93817cf55fa7a6ee40fc4752560157863099",
+    )?
+}
+
+test "a2id_oracle_three_passes" {
+    let pw: [u8] = b"password"
+    let salt = a2id_test_salt(0)
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 32, time_cost: 3, lanes: 1 },
+        pw,
+        salt,
+        32,
+        "e4ad288aefa12e982992b62b307306364076caba789b696062bdd844b7c8cfe2",
+    )?
+}
+
+test "a2id_oracle_multi_addr_block_and_unaligned_m_prime" {
+    let pw: [u8] = b"password"
+    let salt: [u8] = b"somesalt"
+    // seg_len = 129 > 128 -> addr_counter reaches 2.
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 516, time_cost: 1, lanes: 1 },
+        pw,
+        salt,
+        32,
+        "02dfcd5e1d8896c074d638c95a1ea62875030781d39ad350a78bf8171687eb70",
+    )?
+    // Unaligned m' = 4 * 3 * 8 = 96 != 100.
+    a2id_test_plain_vector(
+        Argon2Params { mem_kib: 100, time_cost: 1, lanes: 3 },
+        pw,
+        salt,
+        32,
+        "45356b8dff4c32a36487355dd557416897c4f669edb4374e4cca4b0ecbb39264",
+    )?
+}
+
+test "a2id_rejects_invalid_parameters" {
+    let pw: [u8] = b"password"
+    let salt: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let short_salt: [u8; 7] = [0, 1, 2, 3, 4, 5, 6]
+    let empty: [u8] = b""
+
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 32, time_cost: 1, lanes: 0 }, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 32, time_cost: 0, lanes: 1 }, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 15, time_cost: 1, lanes: 2 }, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 32, time_cost: 1, lanes: 0x0100_0000 }, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 }, pw, short_salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 }, pw, empty, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 }, pw, salt, empty, empty, 3))
+    assert a2id_test_bad_param(try argon2id_derive(
+        Argon2Params { mem_kib: 8, time_cost: 1, lanes: 1 }, pw, salt, empty, empty, 0))
+}
+
+priv fn a2id_test_validate_bad(params: Argon2Params) -> bool {
+    try {
+        argon2id_validate_params(params)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+test "a2id_checked_enforces_floor_and_max_bounds" {
+    let pw: [u8] = b"password"
+    let salt = a2id_test_salt(0x10)
+    let empty: [u8] = b""
+
+    let low_mem = Argon2Params { mem_kib: 1024, time_cost: 3, lanes: 1 }
+    let edge_low_mem = Argon2Params { mem_kib: 8191, time_cost: 1, lanes: 1 }
+    let high_mem = Argon2Params { mem_kib: 2_000_000, time_cost: 1, lanes: 1 }
+    let edge_high_mem = Argon2Params { mem_kib: 1048577, time_cost: 1, lanes: 1 }
+    let zero_time = Argon2Params { mem_kib: 8192, time_cost: 0, lanes: 1 }
+    let high_time = Argon2Params { mem_kib: 8192, time_cost: 65, lanes: 1 }
+    let zero_lanes = Argon2Params { mem_kib: 8192, time_cost: 1, lanes: 0 }
+    let high_lanes = Argon2Params { mem_kib: 8192, time_cost: 1, lanes: 65 }
+
+    assert a2id_test_validate_bad(low_mem)
+    assert a2id_test_validate_bad(edge_low_mem)
+    assert a2id_test_validate_bad(high_mem)
+    assert a2id_test_validate_bad(edge_high_mem)
+    assert a2id_test_validate_bad(zero_time)
+    assert a2id_test_validate_bad(high_time)
+    assert a2id_test_validate_bad(zero_lanes)
+    assert a2id_test_validate_bad(high_lanes)
+
+    assert a2id_test_bad_param(try argon2id_derive_checked(low_mem, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(high_mem, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(zero_time, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(high_time, pw, salt, empty, empty, 32))
+    assert a2id_test_bad_param(try argon2id_derive_checked(high_lanes, pw, salt, empty, empty, 32))
+
+    argon2id_validate_params(argon2_default())?
+    let min_ok = Argon2Params { mem_kib: 8192, time_cost: 1, lanes: 1 }
+    argon2id_validate_params(min_ok)?
+    let got = argon2id_derive_checked(min_ok, pw, salt, empty, empty, 32)?
+    let want = argon2id_derive(min_ok, pw, salt, empty, empty, 32)?
+    assert ct_eq(got.view_of(), want.view_of())
+}

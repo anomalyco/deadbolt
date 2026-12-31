@@ -1,0 +1,5 @@
+Deadbolt uses Inter and IBM Plex Mono from Rune's OpenCode theme. Their SIL Open Font Licenses are included here. The static faces are Latin and symbol subsets with new names. Other scripts use CoreText fallback.
+
+`prepare.py` sets each role's weight, optical size and tracking. Rune's renderer applies CoreText font smoothing; the Blood glyph atlas turns it off. To preserve stroke weight at Retina scale, the script applies the same luminance-dependent outline expansion before saving each face. Rebuild with `uv run --no-project --with fonttools python prepare.py <rune>/themes/opencode/assets/fonts` from this directory.
+
+The development binary and local app bundle resolve these fonts relative to the executable. For standalone distribution include this directory in `Contents/Resources/Fonts`. Without the resources, the app uses system faces.

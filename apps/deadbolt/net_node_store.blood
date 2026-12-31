@@ -1,0 +1,309 @@
+/// Blind Node disk persistence (`node.key`, `routes.bin`), blob commit, orphan GC,
+/// and FIFO eviction/rollback helpers over `db_store` (zero vault secrets; prefix `nns_`).
+namespace deadbolt
+
+priv const NNS_KEY_FILE: str = "node.key"
+priv const NNS_ROUTES_FILE: str = "routes.bin"
+priv const NNS_ROUTES_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x4eu8, 0x52u8]
+priv const NNS_ROUTES_VER: u8 = 2u8
+priv const NNS_ROUTES_MAX_BYTES: u64 = 64 * 1024 * 1024u64
+
+@derive(Copy, Eq)
+pub struct nns_BlobRef {
+    pub hash: db_vault.BlobHash,
+    pub size: u64,
+}
+
+pub struct nns_RouteMeta {
+    pub route_id: [u8; 32],
+    pub write_pk: [u8; 32],
+    pub admin_pin_pk: [u8; 32],
+    pub eviction_gen: u64,
+    pub blobs: Vec<db_vault.BlobHash>,
+    pub fifo: Vec<nns_BlobRef>,
+    pub pins: Vec<db_sync.PinEntry>,
+}
+
+pub fn nns_clone_meta(m: nns_RouteMeta) -> nns_RouteMeta {
+    nns_RouteMeta {
+        route_id: m.route_id, write_pk: m.write_pk, admin_pin_pk: m.admin_pin_pk,
+        eviction_gen: m.eviction_gen, blobs: m.blobs.clone(),
+        fifo: m.fifo.clone(), pins: m.pins.clone(),
+    }
+}
+
+pub fn nns_find_route(metas: [nns_RouteMeta], rid: [u8; 32]) -> Option<u64> {
+    for i: u64 in 0..metas.len() {
+        if db_crypto.ct_eq(metas[i].route_id, rid) { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+pub fn nns_any_route_has(metas: [nns_RouteMeta], h: db_vault.BlobHash) -> bool {
+    for i: u64 in 0..metas.len() {
+        if nc_has_hash(metas[i].blobs.view_of(), h) { return true }
+    }
+    false
+}
+
+pub fn nns_is_pinned(pins: [db_sync.PinEntry], h: db_vault.BlobHash) -> bool {
+    for i: u64 in 0..pins.len() {
+        if pins[i].hash == h { return true }
+    }
+    false
+}
+
+priv fn nns_find_fifo_size(fifo: [nns_BlobRef], h: db_vault.BlobHash) -> Option<u64> {
+    for i: u64 in 0..fifo.len() {
+        if fifo[i].hash == h { return Option.Some { value: fifo[i].size } }
+    }
+    Option.None
+}
+
+pub fn nns_total_bytes(metas: [nns_RouteMeta]) -> u64 {
+    let total: u64 = 0u64
+    for i: u64 in 0..metas.len() {
+        for j: u64 in 0..metas[i].fifo.len() {
+            total = nc_sat_add(total, metas[i].fifo[j].size + db_sync.SYNC_BLOB_OVERHEAD)
+        }
+    }
+    total
+}
+
+pub fn nns_diff_evicted(meta: nns_RouteMeta, cur_hashes: [db_vault.BlobHash]) -> Vec<nns_BlobRef> {
+    let out: Vec<nns_BlobRef> = []
+    for i: u64 in 0..meta.fifo.len() {
+        let b = meta.fifo[i]
+        if !nc_has_hash(cur_hashes, b.hash) && !nns_is_pinned(meta.pins.view_of(), b.hash) {
+            out.push(b)
+        }
+    }
+    out
+}
+
+pub fn nns_evicted_bytes(evicted: [nns_BlobRef]) -> u64 {
+    let sum: u64 = 0u64
+    for i: u64 in 0..evicted.len() {
+        sum = nc_sat_add(sum, evicted[i].size + db_sync.SYNC_BLOB_OVERHEAD)
+    }
+    sum
+}
+
+pub fn nns_remove_blobs(mut meta: nns_RouteMeta, evicted: [nns_BlobRef]) {
+    let dropped: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..evicted.len() {
+        nc_insert_hash_sorted(mut dropped, evicted[i].hash)
+        nc_remove_hash_sorted(mut meta.blobs, evicted[i].hash)
+    }
+    let kept: Vec<nns_BlobRef> = []
+    for i: u64 in 0..meta.fifo.len() {
+        if !nc_has_hash(dropped.view_of(), meta.fifo[i].hash) { kept.push(meta.fifo[i]) }
+    }
+    meta.fifo = kept
+}
+
+priv fn nns_pin_kind_u8(k: db_sync.PinKind) -> u8 {
+    match k {
+        db_sync.PinKind.Head => 0u8,
+        db_sync.PinKind.Pack => 1u8,
+        db_sync.PinKind.Manifest => 2u8,
+        db_sync.PinKind.Recovery => 3u8,
+    }
+}
+
+priv fn nns_u8_pin_kind(b: u8) -> db_sync.PinKind fails { CliError } {
+    match b {
+        0u8 => db_sync.PinKind.Head,
+        1u8 => db_sync.PinKind.Pack,
+        2u8 => db_sync.PinKind.Manifest,
+        3u8 => db_sync.PinKind.Recovery,
+        _ => fail .Corrupt,
+    }
+}
+
+pub fn nns_load_or_gen_key(root: str) -> [u8; 32] needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    let path = hx_join_path(root, NNS_KEY_FILE)
+    let raw_opt: Option<Vec<u8>> = try { Option.Some { value: bt_read_file_bounded(path, 32u64)? } }
+    catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
+    if raw_opt is Option.Some { value: raw } {
+        let buf = std.bytes.Bytes.from_vec(move raw)
+        defer buf.zeroize()
+        if buf.len() != 32u64 { fail .Corrupt }
+        return hx_copy_32(buf.view_of(), 0u64)
+    }
+    let sk = nc_rand_32()?
+    errdefer db_crypto.wipe_bytes(mut sk)
+    bt_write_file_atomic(path, sk)?
+    sk
+}
+
+pub fn nns_save_routes(root: str, metas: [nns_RouteMeta]) needs { std.sys.Fs } fails { CliError } {
+    let buf = std.bytes.Bytes.with_capacity(256u64)
+    buf.push_bytes(NNS_ROUTES_MAGIC)
+    buf.push_byte(NNS_ROUTES_VER)
+    hx_push_u32_le(mut buf, metas.len().to_u32())
+    for i: u64 in 0..metas.len() {
+        buf.push_bytes(metas[i].route_id)
+        buf.push_bytes(metas[i].write_pk)
+        buf.push_bytes(metas[i].admin_pin_pk)
+        hx_push_u64_le(mut buf, metas[i].eviction_gen)
+        hx_push_u32_le(mut buf, metas[i].fifo.len().to_u32())
+        for j: u64 in 0..metas[i].fifo.len() {
+            buf.push_bytes(metas[i].fifo[j].hash.bytes)
+            hx_push_u64_le(mut buf, metas[i].fifo[j].size)
+        }
+        hx_push_u32_le(mut buf, metas[i].pins.len().to_u32())
+        for j: u64 in 0..metas[i].pins.len() {
+            let p = metas[i].pins[j]
+            buf.push_byte(nns_pin_kind_u8(p.kind))
+            buf.push_bytes(p.hash.bytes)
+            hx_push_u64_le(mut buf, p.seq)
+            hx_push_u64_le(mut buf, p.size)
+        }
+    }
+    bt_write_file_atomic_replace(hx_join_path(root, NNS_ROUTES_FILE), buf.view_of())?
+}
+
+priv fn nns_take(mut at: u64, end: u64, n: u64) -> u64 fails { CliError } {
+    if end - at < n { fail .Corrupt }
+    let s = at
+    at = s + n
+    s
+}
+
+pub fn nns_load_routes(sh: db_store.StoreHandle) -> Vec<nns_RouteMeta> needs { std.sys.Fs } fails { CliError } {
+    let path = hx_join_path(sh.root, NNS_ROUTES_FILE)
+    let raw_opt: Option<Vec<u8>> = try { Option.Some { value: bt_read_file_bounded(path, NNS_ROUTES_MAX_BYTES)? } }
+    catch { err => if err == CliError.NotFound { Option.None } else { fail err } }
+    let Option.Some { value: raw } = raw_opt else { return [] }
+    let b: [u8] = raw.view_of()
+    let end = b.len()
+    let at: u64 = 0u64
+    let m0 = nns_take(mut at, end, 4u64)?
+    if !db_crypto.ct_eq(b[m0..m0 + 4u64], NNS_ROUTES_MAGIC) { fail .Corrupt }
+    if b[nns_take(mut at, end, 1u64)?] != NNS_ROUTES_VER { fail .Corrupt }
+    let cnt = hx_read_u32_le(b, nns_take(mut at, end, 4u64)?)?.to_u64()
+    if cnt > db_sync.SYNC_DEFAULT_MAX_ROUTES { fail .Corrupt }
+    let metas: Vec<nns_RouteMeta> = Vec.with_capacity<nns_RouteMeta>(cnt)
+    for _: u64 in 0..cnt {
+        let rid = hx_copy_32(b, nns_take(mut at, end, 32u64)?)
+        if nns_find_route(metas.view_of(), rid) is Option.Some { .. } { fail .Corrupt }
+        let wpk = hx_copy_32(b, nns_take(mut at, end, 32u64)?)
+        let apk = hx_copy_32(b, nns_take(mut at, end, 32u64)?)
+        let evgen = hx_read_u64_le(b, nns_take(mut at, end, 8u64)?)?
+        let nb = hx_read_u32_le(b, nns_take(mut at, end, 4u64)?)?.to_u64()
+        if nb > db_sync.SYNC_MAX_BLOBS_PER_ROUTE { fail .Corrupt }
+        let blobs: Vec<db_vault.BlobHash> = []
+        let fifo: Vec<nns_BlobRef> = []
+        for _: u64 in 0..nb {
+            let h = db_vault.BlobHash { bytes: hx_copy_32(b, nns_take(mut at, end, 32u64)?) }
+            let sz = hx_read_u64_le(b, nns_take(mut at, end, 8u64)?)?
+            if sz > db_sync.SYNC_MAX_OBJECT || nc_has_hash(blobs.view_of(), h) { fail .Corrupt }
+            let st_opt = bt_stat_opt(std.path.OsPath.from_str(db_store.object_path(sh.root, h)))?
+            if st_opt is Option.Some { value: st } {
+                if !(st.kind is std.sys.FileKind.File) || st.len != sz { fail .Corrupt }
+                let verified = try { db_store.store_get_object(sh, h)? } catch { _ => fail .Corrupt }
+                if verified.len() != sz { fail .Corrupt }
+                nc_insert_hash_sorted(mut blobs, h)
+                fifo.push(nns_BlobRef { hash: h, size: sz })
+            }
+        }
+        let np = hx_read_u32_le(b, nns_take(mut at, end, 4u64)?)?.to_u64()
+        if np > db_sync.SYNC_MAX_PINS { fail .Corrupt }
+        let pins: Vec<db_sync.PinEntry> = []
+        for _: u64 in 0..np {
+            let kind = nns_u8_pin_kind(b[nns_take(mut at, end, 1u64)?])?
+            let h = db_vault.BlobHash { bytes: hx_copy_32(b, nns_take(mut at, end, 32u64)?) }
+            let seq = hx_read_u64_le(b, nns_take(mut at, end, 8u64)?)?
+            let size = hx_read_u64_le(b, nns_take(mut at, end, 8u64)?)?
+            if nns_find_fifo_size(fifo.view_of(), h) is Option.Some { value: bsz } {
+                if bsz != size { fail .Corrupt }
+                let dup: bool = false
+                for k: u64 in 0..pins.len() {
+                    if pins[k].kind == kind {
+                        if seq == pins[k].seq && !(h == pins[k].hash) { fail .Corrupt }
+                        if seq > pins[k].seq { pins[k] = db_sync.PinEntry { kind: kind, hash: h, seq: seq, size: size } }
+                        dup = true
+                        break
+                    }
+                }
+                if !dup { pins.push(db_sync.PinEntry { kind: kind, hash: h, seq: seq, size: size }) }
+            }
+        }
+        metas.push(nns_RouteMeta {
+            route_id: rid, write_pk: wpk, admin_pin_pk: apk, eviction_gen: evgen,
+            blobs: blobs, fifo: fifo, pins: pins,
+        })
+    }
+    if at != end { fail .Corrupt }
+    metas
+}
+
+pub fn nns_gc_orphans(sh: db_store.StoreHandle, metas: [nns_RouteMeta]) needs { std.sys.Fs } fails { CliError } {
+    let on_disk = try { db_store.store_list_objects(sh)? } catch { err => fail hx_map_store_err(err) }
+    for i: u64 in 0..on_disk.len() {
+        if !nns_any_route_has(metas, on_disk[i]) {
+            let _ = try { db_store.store_delete_object(sh, on_disk[i])? }
+        }
+    }
+}
+
+pub fn nns_rebuild_bn(
+    quota_bytes: u64,
+    max_routes: u64,
+    metas: [nns_RouteMeta],
+) -> db_sync.BlindNodeState fails { CliError } {
+    let bn = db_sync.bn_new(quota_bytes)
+    bn.max_routes = if metas.len() > max_routes { metas.len() } else { max_routes }
+    errdefer db_sync.bn_wipe(mut bn)
+    for i: u64 in 0..metas.len() {
+        try {
+            db_sync.bn_register_route(mut bn, metas[i].route_id, metas[i].write_pk, metas[i].admin_pin_pk)?
+            db_sync.bn_restore_eviction_gen(mut bn, metas[i].route_id, metas[i].eviction_gen)?
+            for j: u64 in 0..metas[i].fifo.len() {
+                db_sync.bn_restore_blob(mut bn, metas[i].route_id, metas[i].fifo[j].hash, metas[i].fifo[j].size)?
+            }
+            for j: u64 in 0..metas[i].pins.len() {
+                db_sync.bn_restore_pin(mut bn, metas[i].route_id, metas[i].pins[j])?
+            }
+        } catch { _ => fail .Corrupt }
+    }
+    bn
+}
+
+pub fn nns_rollback_bn(mut bn: db_sync.BlindNodeState, metas: [nns_RouteMeta]) {
+    if (try { nns_rebuild_bn(bn.quota_bytes, bn.max_routes, metas)? }) is Result.Ok { value: fresh } {
+        db_sync.bn_wipe(mut bn)
+        bn = move fresh
+    }
+}
+
+pub fn nns_persist_bn_blob(
+    sh: db_store.StoreHandle,
+    bn: db_sync.BlindNodeState,
+    rid: [u8; 32],
+    hash: db_vault.BlobHash,
+    total_len: u64,
+) needs { std.sys.Fs } fails { CliError } {
+    let st_opt = bt_stat_opt(std.path.OsPath.from_str(db_store.object_path(sh.root, hash)))?
+    if st_opt is Option.Some { value: st } {
+        if !(st.kind is std.sys.FileKind.File) || st.len != total_len { fail .Corrupt }
+        let verified = try { db_store.store_get_object(sh, hash)? } catch { _ => fail .Corrupt }
+        if verified.len() != total_len { fail .Corrupt }
+        return
+    }
+    let out = std.bytes.Bytes.with_capacity(total_len)
+    let off: u64 = 0u64
+    loop {
+        let (_, chunk) = try {
+            db_sync.bn_fetch_chunk(bn, rid, hash, off, db_sync.SYNC_WS_CHUNK_MAX.to_u32())?
+        } catch { _ => fail .Store }
+        if chunk.len() == 0u64 { break }
+        out.push_bytes(chunk.view_of())
+        off += chunk.len()
+        if off >= total_len { break }
+    }
+    if out.len() != total_len { fail .Corrupt }
+    let returned_hash = try { db_store.store_put_object(sh, out.view_of())? } catch { err => fail hx_map_store_err(err) }
+    if !(returned_hash == hash) { fail .Corrupt }
+}

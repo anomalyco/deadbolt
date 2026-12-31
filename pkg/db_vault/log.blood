@@ -1,0 +1,721 @@
+/// D2 causal signed delta log and in-memory equivocation-detecting `LogIndex`
+/// (Wave 2a hole `log`, prefix `log_`).
+/// See `INTERFACE.md` §3.7 and `docs/ARCHITECTURE.md` (P6, D2).
+namespace db_vault
+
+/// BLAKE3 derive-key context for `delta_hash` over canonical encoded `DeltaEntry`.
+pub const DELTA_HASH_DOMAIN: str = "deadbolt.v1.delta-hash"
+/// BLAKE3 derive-key context for `DeltaEntry` Ed25519 signature digest (per D2).
+pub const DELTA_SIG_DOMAIN: str = "deadbolt.v1.delta"
+
+/// Payload kind carried by a `DeltaEntry`.
+@derive(Copy, Eq, Show)
+pub enum DeltaKind {
+    Epoch,
+    ItemPut,
+    ItemDelete,
+    PrekeyRefill,
+}
+
+/// Signed causal delta log entry.
+pub struct DeltaEntry {
+    pub version: u8,
+    pub vault_id: VaultId,
+    pub epoch_id: EpochId,
+    pub seq: u64,
+    pub author: DeviceId,
+    pub prev: Option<BlobHash>,
+    pub parents: Vec<BlobHash>,
+    pub kind: DeltaKind,
+    pub payload: Vec<u8>,
+    pub sig: [u8; 64],
+}
+
+/// Fraud proof witnessing two distinct entries signed by the same `(author, seq)`.
+pub struct EquivocationProof {
+    pub author: DeviceId,
+    pub seq: u64,
+    pub first_hash: BlobHash,
+    pub first_sig: [u8; 64],
+    pub second_hash: BlobHash,
+    pub second_sig: [u8; 64],
+}
+
+/// Indexed `(author, seq) -> (hash, sig)` mapping used to detect and prove equivocation.
+pub struct LogAuthorEntry {
+    pub author: DeviceId,
+    pub seq: u64,
+    pub hash: BlobHash,
+    pub sig: [u8; 64],
+}
+
+/// Latest indexed `(seq, hash)` tip for a single author device.
+@derive(Eq)
+pub struct LogAuthorTip {
+    pub author: DeviceId,
+    pub seq: u64,
+    pub hash: BlobHash,
+}
+
+/// In-memory causal delta log index tracking sorted DAG heads, per-author `(seq, prev)` chains,
+/// single-vault binding (locked on first accepted insert), and retained equivocation proofs.
+pub struct LogIndex {
+    pub vault_id: Option<VaultId>,
+    pub heads: Vec<BlobHash>,
+    pub seen: Vec<BlobHash>,
+    pub tips: Vec<LogAuthorTip>,
+    pub by_author_seq: Vec<LogAuthorEntry>,
+    pub equivocations: Vec<EquivocationProof>,
+}
+
+priv fn log_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 24) & 0xff).to_u8())
+}
+
+priv fn log_push_u64_le(mut out: Vec<u8>, v: u64) {
+    out.push((v & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 24) & 0xff).to_u8())
+    out.push(((v >> 32) & 0xff).to_u8())
+    out.push(((v >> 40) & 0xff).to_u8())
+    out.push(((v >> 48) & 0xff).to_u8())
+    out.push(((v >> 56) & 0xff).to_u8())
+}
+
+priv fn log_need(bytes: [u8], pos: u64, n: u64) fails { VaultError } {
+    if pos > bytes.len() || bytes.len() - pos < n {
+        fail .Truncated
+    }
+}
+
+priv fn log_take32(bytes: [u8], pos: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = bytes[pos + i] }
+    out
+}
+
+priv fn log_take64(bytes: [u8], pos: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0; 64]
+    for i: u64 in 0..64 { out[i] = bytes[pos + i] }
+    out
+}
+
+priv fn log_take_hash(bytes: [u8], pos: u64) -> BlobHash {
+    BlobHash { bytes: log_take32(bytes, pos) }
+}
+
+priv fn log_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0
+    while i < 32 {
+        if a[i] < b[i] {
+            return -1
+        }
+        if a[i] > b[i] {
+            return 1
+        }
+        i += 1
+    }
+    0
+}
+
+priv fn log_cmp_hash(a: BlobHash, b: BlobHash) -> i32 {
+    log_cmp_bytes32(a.bytes, b.bytes)
+}
+
+priv fn log_cmp_hash_ord(a: BlobHash, b: BlobHash) -> Ordering {
+    let c: i32 = log_cmp_hash(a, b)
+    if c < 0 {
+        return Ordering.Less
+    }
+    if c > 0 {
+        return Ordering.Greater
+    }
+    Ordering.Equal
+}
+
+priv fn log_cmp_author_entry_ord(a: LogAuthorEntry, b: LogAuthorEntry) -> Ordering {
+    let c: i32 = log_cmp_bytes32(a.author.bytes, b.author.bytes)
+    if c < 0 {
+        return Ordering.Less
+    }
+    if c > 0 {
+        return Ordering.Greater
+    }
+    if a.seq < b.seq {
+        return Ordering.Less
+    }
+    if a.seq > b.seq {
+        return Ordering.Greater
+    }
+    Ordering.Equal
+}
+
+priv fn log_cmp_tip_ord(a: LogAuthorTip, b: LogAuthorTip) -> Ordering {
+    let c: i32 = log_cmp_bytes32(a.author.bytes, b.author.bytes)
+    if c < 0 {
+        return Ordering.Less
+    }
+    if c > 0 {
+        return Ordering.Greater
+    }
+    Ordering.Equal
+}
+
+priv fn log_kind_tag(kind: DeltaKind) -> u8 {
+    match kind {
+        DeltaKind.Epoch => 0u8,
+        DeltaKind.ItemPut => 1u8,
+        DeltaKind.ItemDelete => 2u8,
+        DeltaKind.PrekeyRefill => 3u8,
+    }
+}
+
+priv fn log_kind_from_tag(tag: u8) -> DeltaKind fails { VaultError } {
+    if tag == 0u8 {
+        return DeltaKind.Epoch
+    }
+    if tag == 1u8 {
+        return DeltaKind.ItemPut
+    }
+    if tag == 2u8 {
+        return DeltaKind.ItemDelete
+    }
+    if tag == 3u8 {
+        return DeltaKind.PrekeyRefill
+    }
+    fail .InvalidFormat
+}
+
+priv fn log_validate_parents(parents: [BlobHash]) fails { VaultError } {
+    let i: u64 = 1
+    while i < parents.len() {
+        if log_cmp_hash(parents[i - 1], parents[i]) >= 0 {
+            fail .InvalidFormat
+        }
+        i += 1
+    }
+}
+
+priv fn log_validate_seq_prev(seq: u64, prev: Option<BlobHash>) fails { VaultError } {
+    if seq == 0u64 {
+        if prev is Option.Some { .. } {
+            fail .InvalidFormat
+        }
+    } else {
+        if prev is Option.None {
+            fail .InvalidFormat
+        }
+    }
+}
+
+priv fn log_encode_unsigned(
+    version: u8,
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    seq: u64,
+    author: DeviceId,
+    prev: Option<BlobHash>,
+    parents: [BlobHash],
+    kind: DeltaKind,
+    payload: [u8],
+) -> Vec<u8> fails { VaultError } {
+    if parents.len() > 0xffff_ffff || payload.len() > 0xffff_ffff {
+        fail .InvalidFormat
+    }
+    let cap: u64 = 1 + 32 + 32 + 8 + 32 + 1 + 32 + 4 + parents.len() * 32 + 1 + 4 + payload.len()
+    let out: Vec<u8> = Vec.with_capacity(cap)
+    out.push(version)
+    out.push_bytes(vault_id.bytes)
+    out.push_bytes(epoch_id.bytes)
+    log_push_u64_le(mut out, seq)
+    out.push_bytes(author.bytes)
+    if prev is Option.Some { value: p } {
+        out.push(1u8)
+        out.push_bytes(p.bytes)
+    } else {
+        out.push(0u8)
+    }
+    log_push_u32_le(mut out, parents.len().to_u32())
+    let i: u64 = 0
+    while i < parents.len() {
+        out.push_bytes(parents[i].bytes)
+        i += 1
+    }
+    out.push(log_kind_tag(kind))
+    log_push_u32_le(mut out, payload.len().to_u32())
+    out.push_bytes(payload)
+    out
+}
+
+priv fn log_digest(ctx: str, data: [u8]) -> [u8; 32] fails { VaultError } {
+    try {
+        db_crypto.blake3_derive_key(ctx, data)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+priv fn log_hash_fields(
+    version: u8,
+    vault_id: VaultId,
+    epoch_id: EpochId,
+    seq: u64,
+    author: DeviceId,
+    prev: Option<BlobHash>,
+    parents: [BlobHash],
+    kind: DeltaKind,
+    payload: [u8],
+    sig: [u8; 64],
+) -> BlobHash fails { VaultError } {
+    let unsigned = log_encode_unsigned(version, vault_id, epoch_id, seq, author, prev, parents, kind, payload)?
+    let full: Vec<u8> = Vec.with_capacity(unsigned.len() + 64)
+    full.push_bytes(unsigned.view_of())
+    full.push_bytes(sig)
+    let digest = log_digest(DELTA_HASH_DOMAIN, full.view_of())?
+    BlobHash { bytes: digest }
+}
+
+/// Deterministic canonical encoding of `DeltaEntry` including `sig[64]`.
+pub fn delta_encode(entry: DeltaEntry) -> Vec<u8> fails { VaultError } {
+    let out = log_encode_unsigned(
+        entry.version,
+        entry.vault_id,
+        entry.epoch_id,
+        entry.seq,
+        entry.author,
+        entry.prev,
+        entry.parents.view_of(),
+        entry.kind,
+        entry.payload.view_of(),
+    )?
+    out.push_bytes(entry.sig)
+    out
+}
+
+/// Strict canonical decoding of `DeltaEntry`.
+pub fn delta_decode(bytes: [u8]) -> DeltaEntry fails { VaultError } {
+    if bytes.len() < 1 {
+        fail .Truncated
+    }
+    let version: u8 = bytes[0]
+    if version != VAULT_VERSION {
+        fail .BadVersion
+    }
+    let pos: u64 = 1
+    log_need(bytes, pos, 32)?
+    let vault_id = VaultId { bytes: log_take32(bytes, pos) }
+    pos += 32
+    log_need(bytes, pos, 32)?
+    let epoch_id = EpochId { bytes: log_take32(bytes, pos) }
+    pos += 32
+    log_need(bytes, pos, 8)?
+    let seq: u64 = std.bytes.load_u64_le(bytes, pos)
+    pos += 8
+    log_need(bytes, pos, 32)?
+    let author = DeviceId { bytes: log_take32(bytes, pos) }
+    pos += 32
+    log_need(bytes, pos, 1)?
+    let has_prev: u8 = bytes[pos]
+    if has_prev != 0u8 && has_prev != 1u8 {
+        fail .InvalidFormat
+    }
+    pos += 1
+    let prev: Option<BlobHash> = Option.None
+    if has_prev == 1u8 {
+        log_need(bytes, pos, 32)?
+        prev = Option.Some { value: log_take_hash(bytes, pos) }
+        pos += 32
+    }
+    log_need(bytes, pos, 4)?
+    let parent_count: u64 = std.bytes.load_u32_le(bytes, pos).to_u64()
+    pos += 4
+    log_need(bytes, pos, parent_count * 32)?
+    let parents: Vec<BlobHash> = Vec.with_capacity<BlobHash>(parent_count)
+    let pi: u64 = 0
+    while pi < parent_count {
+        let h = log_take_hash(bytes, pos)
+        if pi > 0 {
+            if log_cmp_hash(parents[pi - 1], h) >= 0 {
+                fail .InvalidFormat
+            }
+        }
+        parents.push(h)
+        pos += 32
+        pi += 1
+    }
+    log_need(bytes, pos, 1)?
+    let kind: DeltaKind = log_kind_from_tag(bytes[pos])?
+    pos += 1
+    log_need(bytes, pos, 4)?
+    let payload_len: u64 = std.bytes.load_u32_le(bytes, pos).to_u64()
+    pos += 4
+    log_need(bytes, pos, payload_len)?
+    let payload: Vec<u8> = Vec.with_capacity(payload_len)
+    payload.push_bytes(bytes[pos..pos + payload_len])
+    pos += payload_len
+    log_need(bytes, pos, 64)?
+    let sig: [u8; 64] = log_take64(bytes, pos)
+    pos += 64
+    if pos != bytes.len() {
+        fail .InvalidFormat
+    }
+    log_validate_seq_prev(seq, prev)?
+    DeltaEntry {
+        version: version,
+        vault_id: vault_id,
+        epoch_id: epoch_id,
+        seq: seq,
+        author: author,
+        prev: prev,
+        parents: parents,
+        kind: kind,
+        payload: payload,
+        sig: sig,
+    }
+}
+
+/// Compute `BlobHash = kdf("delta-hash", delta_encode(entry))`.
+pub fn delta_hash(entry: DeltaEntry) -> BlobHash fails { VaultError } {
+    let encoded = delta_encode(entry)?
+    let digest = log_digest(DELTA_HASH_DOMAIN, encoded.view_of())?
+    BlobHash { bytes: digest }
+}
+
+/// Sign `kdf("delta", unsigned_canonical_bytes(entry))` with `author_ed_seed`.
+pub fn delta_sign(mut entry: DeltaEntry, author_ed_seed: [u8; 32]) fails { VaultError } {
+    let unsigned = log_encode_unsigned(
+        entry.version,
+        entry.vault_id,
+        entry.epoch_id,
+        entry.seq,
+        entry.author,
+        entry.prev,
+        entry.parents.view_of(),
+        entry.kind,
+        entry.payload.view_of(),
+    )?
+    let digest = log_digest(DELTA_SIG_DOMAIN, unsigned.view_of())?
+    let sig: [u8; 64] = db_crypto.ed25519_sign(author_ed_seed, digest)
+    db_crypto.wipe_bytes(mut digest)
+    entry.sig = sig
+}
+
+/// Verify version, author role, canonical `parents`/`seq`/`prev`, and strict Ed25519 signature.
+pub fn delta_verify(
+    entry: DeltaEntry,
+    author_ed_pk: [u8; 32],
+    author_role: MemberRole,
+) fails { VaultError } {
+    if entry.version != VAULT_VERSION {
+        fail .BadVersion
+    }
+    if author_role == MemberRole.ReadOnly {
+        fail .Unauthorized
+    }
+    log_validate_parents(entry.parents.view_of())?
+    log_validate_seq_prev(entry.seq, entry.prev)?
+    let unsigned = log_encode_unsigned(
+        entry.version,
+        entry.vault_id,
+        entry.epoch_id,
+        entry.seq,
+        entry.author,
+        entry.prev,
+        entry.parents.view_of(),
+        entry.kind,
+        entry.payload.view_of(),
+    )?
+    let digest = log_digest(DELTA_SIG_DOMAIN, unsigned.view_of())?
+    let ok: bool = db_crypto.ed25519_verify(author_ed_pk, digest, entry.sig)
+    db_crypto.wipe_bytes(mut digest)
+    if !ok {
+        fail .Crypto { err: db_crypto.CryptoError.BadSignature }
+    }
+}
+
+priv fn log_has_hash(seen: [BlobHash], hash: BlobHash) -> bool {
+    let i: u64 = 0
+    while i < seen.len() {
+        if log_cmp_hash(seen[i], hash) == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn log_find_author_seq(entries: [LogAuthorEntry], author: DeviceId, seq: u64) -> u64 {
+    let i: u64 = 0
+    while i < entries.len() {
+        if log_cmp_bytes32(entries[i].author.bytes, author.bytes) == 0 && entries[i].seq == seq {
+            return i
+        }
+        i += 1
+    }
+    entries.len()
+}
+
+priv fn log_find_tip(tips: [LogAuthorTip], author: DeviceId) -> u64 {
+    let i: u64 = 0
+    while i < tips.len() {
+        if log_cmp_bytes32(tips[i].author.bytes, author.bytes) == 0 {
+            return i
+        }
+        i += 1
+    }
+    tips.len()
+}
+
+/// Return an empty `LogIndex` (bound to the `vault_id` of its first inserted entry).
+pub fn log_index_new() -> LogIndex fails { VaultError } {
+    LogIndex {
+        vault_id: Option.None,
+        heads: Vec.with_capacity<BlobHash>(0),
+        seen: Vec.with_capacity<BlobHash>(0),
+        tips: Vec.with_capacity<LogAuthorTip>(0),
+        by_author_seq: Vec.with_capacity<LogAuthorEntry>(0),
+        equivocations: Vec.with_capacity<EquivocationProof>(0),
+    }
+}
+
+/// Insert a signature-verified `entry` into `idx`, returning its `delta_hash`.
+/// Enforces single-vault binding (`.Unauthorized` on cross-vault insert) and retains an
+/// `EquivocationProof` before failing `.Equivocation` on conflicting `(author, seq)`.
+pub fn log_index_insert(mut idx: LogIndex, entry: DeltaEntry) -> BlobHash fails { VaultError } {
+    let hash: BlobHash = log_hash_fields(
+        entry.version,
+        entry.vault_id,
+        entry.epoch_id,
+        entry.seq,
+        entry.author,
+        entry.prev,
+        entry.parents.view_of(),
+        entry.kind,
+        entry.payload.view_of(),
+        entry.sig,
+    )?
+    if entry.version != VAULT_VERSION {
+        fail .BadVersion
+    }
+    if idx.vault_id is Option.Some { value: vid } {
+        if entry.vault_id != vid {
+            fail .Unauthorized
+        }
+    }
+    log_validate_parents(entry.parents.view_of())?
+    log_validate_seq_prev(entry.seq, entry.prev)?
+
+    let existing: u64 = log_find_author_seq(idx.by_author_seq.view_of(), entry.author, entry.seq)
+    if existing < idx.by_author_seq.len() {
+        let first = idx.by_author_seq[existing]
+        if log_cmp_hash(first.hash, hash) != 0 {
+            idx.equivocations.push(EquivocationProof {
+                author: entry.author,
+                seq: entry.seq,
+                first_hash: first.hash,
+                first_sig: first.sig,
+                second_hash: hash,
+                second_sig: entry.sig,
+            })
+            fail .Equivocation
+        }
+        return hash
+    }
+    if log_has_hash(idx.seen.view_of(), hash) {
+        return hash
+    }
+
+    let ti: u64 = log_find_tip(idx.tips.view_of(), entry.author)
+    if ti < idx.tips.len() && entry.seq <= idx.tips[ti].seq { fail .Equivocation }
+    if entry.seq > 0u64 {
+        let prev_idx: u64 = log_find_author_seq(idx.by_author_seq.view_of(), entry.author, entry.seq - 1)
+        let expected_prev: BlobHash = if prev_idx < idx.by_author_seq.len() {
+            idx.by_author_seq[prev_idx].hash
+        } else if ti < idx.tips.len() && idx.tips[ti].seq == entry.seq - 1u64 {
+            idx.tips[ti].hash
+        } else {
+            fail .MissingParent
+        }
+        if entry.prev is Option.Some { value: p } {
+            if log_cmp_hash(expected_prev, p) != 0 { fail .InvalidFormat }
+        } else {
+            fail .InvalidFormat
+        }
+    }
+
+    let pi: u64 = 0
+    while pi < entry.parents.len() {
+        if !log_has_hash(idx.seen.view_of(), entry.parents[pi]) {
+            fail .MissingParent
+        }
+        pi += 1
+    }
+
+    let next_heads: Vec<BlobHash> = Vec.with_capacity(idx.heads.len() + 1)
+    let hi: u64 = 0
+    while hi < idx.heads.len() {
+        let h: BlobHash = idx.heads[hi]
+        let drop_h: bool = log_has_hash(entry.parents.view_of(), h)
+        if entry.prev is Option.Some { value: p } {
+            if log_cmp_hash(p, h) == 0 {
+                drop_h = true
+            }
+        }
+        if !drop_h {
+            next_heads.push(h)
+        }
+        hi += 1
+    }
+    next_heads.push(hash)
+    next_heads.sort_by(|a: BlobHash, b: BlobHash| -> Ordering { log_cmp_hash_ord(a, b) })
+    idx.heads = next_heads
+
+    idx.seen.push(hash)
+    idx.seen.sort_by(|a: BlobHash, b: BlobHash| -> Ordering { log_cmp_hash_ord(a, b) })
+
+    if idx.vault_id is Option.None {
+        idx.vault_id = Option.Some { value: entry.vault_id }
+    }
+    idx.by_author_seq.push(LogAuthorEntry {
+        author: entry.author,
+        seq: entry.seq,
+        hash: hash,
+        sig: entry.sig,
+    })
+    idx.by_author_seq.sort_by(|a: LogAuthorEntry, b: LogAuthorEntry| -> Ordering {
+        log_cmp_author_entry_ord(a, b)
+    })
+
+    let tip = LogAuthorTip { author: entry.author, seq: entry.seq, hash: hash }
+    if ti < idx.tips.len() {
+        idx.tips[ti] = tip
+    } else {
+        idx.tips.push(tip)
+        idx.tips.sort_by(|a: LogAuthorTip, b: LogAuthorTip| -> Ordering { log_cmp_tip_ord(a, b) })
+    }
+    hash
+}
+
+/// Return cloned current DAG heads (strictly sorted by `bytes`).
+pub fn log_index_heads(idx: LogIndex) -> Vec<BlobHash> fails { VaultError } {
+    idx.heads.clone()
+}
+
+/// Return `true` iff `hash` is currently indexed in `idx`.
+pub fn log_index_contains(idx: LogIndex, hash: BlobHash) -> bool fails { VaultError } {
+    log_has_hash(idx.seen.view_of(), hash)
+}
+
+/// Return cloned per-author tips (strictly sorted ascending by `author.bytes`).
+pub fn log_index_export_authors(idx: LogIndex) -> Vec<LogAuthorTip> {
+    idx.tips.clone()
+}
+
+/// Seed an empty `LogIndex` with a compacted baseline of strictly sorted unique author tips and DAG heads.
+pub fn log_index_seed(mut idx: LogIndex, authors: Vec<LogAuthorTip>, heads: Vec<BlobHash>) fails { VaultError } {
+    if idx.vault_id is Option.Some { .. } || idx.heads.len() > 0u64 || idx.seen.len() > 0u64
+        || idx.tips.len() > 0u64 || idx.by_author_seq.len() > 0u64 || idx.equivocations.len() > 0u64 {
+        fail .InvalidState
+    }
+    for i in 1..authors.len() {
+        if log_cmp_bytes32(authors[i - 1u64].author.bytes, authors[i].author.bytes) >= 0 { fail .InvalidParam }
+    }
+    for i in 1..heads.len() {
+        if log_cmp_hash(heads[i - 1u64], heads[i]) >= 0 { fail .InvalidParam }
+    }
+    let seen: Vec<BlobHash> = heads.clone()
+    for i in 0..authors.len() {
+        if !log_has_hash(seen.view_of(), authors[i].hash) { seen.push(authors[i].hash) }
+    }
+    seen.sort_by(|a: BlobHash, b: BlobHash| -> Ordering { log_cmp_hash_ord(a, b) })
+    idx.tips = authors.clone()
+    idx.heads = heads.clone()
+    idx.seen = seen
+}
+
+/// Return the latest indexed `LogAuthorTip` for `author`, if any.
+pub fn log_index_author_tip(idx: LogIndex, author: DeviceId) -> Option<LogAuthorTip> fails { VaultError } {
+    let ti: u64 = log_find_tip(idx.tips.view_of(), author)
+    if ti < idx.tips.len() {
+        Option.Some { value: idx.tips[ti] }
+    } else {
+        Option.None
+    }
+}
+
+/// Return total number of unique entries indexed in `idx`.
+pub fn log_index_len(idx: LogIndex) -> u64 fails { VaultError } {
+    idx.seen.len()
+}
+
+/// Return cloned equivocation fraud proofs retained by `idx`.
+pub fn log_index_equivocations(idx: LogIndex) -> Vec<EquivocationProof> {
+    idx.equivocations.clone()
+}
+
+/// Return `true` iff `idx` has recorded at least one equivocation proof.
+pub fn log_index_is_quarantined(idx: LogIndex) -> bool {
+    idx.equivocations.len() > 0u64
+}
+
+/// Verify `entry` against `current_epoch_id` (rejecting stale epochs), `manifest.vault_id`,
+/// active non-`ReadOnly` membership in `manifest`, and its Ed25519 signature.
+pub fn delta_verify_in_epoch(
+    entry: DeltaEntry,
+    manifest: EpochManifest,
+    current_epoch_id: EpochId,
+) fails { VaultError } {
+    if entry.epoch_id != current_epoch_id || entry.vault_id != manifest.vault_id {
+        fail .Unauthorized
+    }
+    let i: u64 = 0u64
+    while i < manifest.members.len() {
+        let rec = manifest.members[i]
+        if rec.device_id == entry.author {
+            if !rec.active { fail .Unauthorized }
+            delta_verify(entry, rec.ed_pk, rec.role)?
+            return ()
+        }
+        i += 1u64
+    }
+    fail .Unauthorized
+}
+
+/// Canonical encode and CMT-4 seal `entry` under `k_overview` so header metadata
+/// (`author`, `kind`, `seq`) never traverses a relay in plaintext.
+pub fn delta_seal_envelope(
+    k_overview: [u8; 32],
+    nonce24: [u8; 24],
+    entry: DeltaEntry,
+) -> Vec<u8> fails { VaultError } {
+    let encoded = delta_encode(entry)?
+    let enc_b = std.bytes.Bytes.from_vec(move encoded)
+    defer enc_b.zeroize()
+    let aad: [u8] = b"deadbolt.v1.delta-envelope"
+    try {
+        db_crypto.cmt_seal(k_overview, nonce24, aad, enc_b.view_of())?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+}
+
+/// Open a CMT-4 sealed `DeltaEntry` outer envelope and strictly decode it.
+pub fn delta_open_envelope(
+    k_overview: [u8; 32],
+    nonce24: [u8; 24],
+    sealed: [u8],
+) -> DeltaEntry fails { VaultError } {
+    let aad: [u8] = b"deadbolt.v1.delta-envelope"
+    let opened = try {
+        db_crypto.cmt_open(k_overview, nonce24, aad, sealed)?
+    } catch {
+        err => fail .Crypto { err: err }
+    }
+    let open_b = std.bytes.Bytes.from_vec(move opened)
+    defer open_b.zeroize()
+    delta_decode(open_b.view_of())?
+}

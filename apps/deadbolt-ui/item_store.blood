@@ -1,0 +1,114 @@
+/// The full API replaces all user fields. Project unchanged typed values,
+/// authenticators and metadata too, even when only one label changed.
+namespace deadbolt_ui
+
+priv fn dui_extra_values(s: AppState, replace_otp: bool) -> Vec<deadbolt.LaField> {
+    let fields: Vec<deadbolt.LaField> = []
+    for typed in s.draft.typed {
+        let name = typed.spec.name
+        let value = if typed.keep && typed.field.value.len() == 0 && s.detail is .Some(d) {
+            dui_find_field_value(d.fields, name)
+        } else { typed.field.value.clone() }
+        fields.push(deadbolt.LaField { name: name.clone(), value, is_secret: typed.secret })
+    }
+    if s.detail is .Some(d) && d.id == s.edit_item_id {
+        let has_named_otp = false
+        for f in d.fields { if f.is_otp && f.name == "otp" { has_named_otp = true; break } }
+        let dropped_one = false
+        for f in d.fields {
+            if f.is_otp && !dui_primary_field(s, f.name) {
+                if replace_otp && !dropped_one && (!has_named_otp || f.name == "otp") {
+                    dropped_one = true
+                    continue
+                }
+                fields.push(deadbolt.LaField { name: f.name.clone(), value: f.value.clone(), is_secret: true })
+            }
+        }
+    }
+    for f in s.draft.extra_fields {
+        fields.push(deadbolt.LaField {
+            name: f.name.value.clone(), value: dui_extra_value(s, f), is_secret: dui_extra_secret(f),
+        })
+    }
+    fields
+}
+
+priv fn dui_edit_metadata(sess: deadbolt.LaSession, id: str, expected: u64)
+    -> (Vec<str>, bool) needs { std.sys.Fs } fails { deadbolt.CliError } {
+    let sh = deadbolt.vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    deadbolt.la_check_current_epoch(sh, u)?
+    let head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    if head.seq != expected { fail .Exists }
+    let replay = deadbolt.rp_replay_overviews(sh, u, head)?
+    let idx = deadbolt.rp_find_slot(replay.slots.view_of(), deadbolt.hx_decode_16(id)?)
+    if idx >= replay.slots.len() { fail .NotFound }
+    let ov = replay.slots[idx].overview
+    if ov.trashed || ov.deleted { fail .NotFound }
+    let tags = try { db_vault.orset_elements(ov.tags)? } catch { _ => fail .Vault }
+    (move tags, ov.favorite)
+}
+
+priv fn dui_tags_equal(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let found = false
+        for j in 0..b.len() { if a[i] == b[j] { found = true; break } }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn dui_store_full(s: AppState, sess: deadbolt.LaSession)
+    -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    if s.draft.type_index >= s.templates.len() { fail .Usage }
+    let title = s.new_title.value
+    let template = s.templates[s.draft.type_index].id
+    let user = if dui_login_fields(s) { dui_saved_field(s, "username", s.new_user) }
+        else if template == "ssh_key" { dui_typed_text(s.draft, "username") } else { "" }
+    let pass = if dui_login_fields(s) { dui_saved_field(s, "password", s.new_pass) } else { "" }
+    let url = if dui_login_fields(s) { dui_saved_field(s, "url", s.new_url) } else { "" }
+    let notes = dui_saved_notes(s)
+    let has_new_otp = dui_login_fields(s) && s.draft.otp.value.len() > 0u64
+    let fields = dui_extra_values(s, has_new_otp)
+    if has_new_otp {
+        fields.push(deadbolt.LaField { name: "otp", value: s.draft.otp.value.clone(), is_secret: true })
+    }
+    let draft_tags = dui_draft_raw_tags(s)
+    if s.modal == .NewItem {
+        if dui_login_fields(s) && fields.len() == 0 && draft_tags.len() == 0 && !s.draft.favorite {
+            return deadbolt.la_add_item(sess, title, user, pass, url, notes, template)?
+        }
+        return deadbolt.la_add_item_full(sess, title, template, user, pass, url, notes,
+            draft_tags.view_of(), s.draft.favorite, fields.view_of())?
+    }
+    let id = s.edit_item_id
+    let .Some(detail) = s.detail else { fail .NotFound }
+    if id != detail.id || detail.has_conflict { fail .Exists }
+    for f in detail.fields { if dui_private_key(f) { fail .Usage } }
+    // Both la_edit_item and la_edit_item_full enforce expected_seq under the vault lock.
+    let (prev_tags, prev_fav) = dui_edit_metadata(sess, id, s.edit_expected_seq)?
+    let meta_changed = prev_fav != s.draft.favorite || !dui_tags_equal(prev_tags.view_of(), draft_tags.view_of())
+    if s.draft.next_extra == 0 && dui_login_fields(s) && !meta_changed && !has_new_otp {
+        deadbolt.la_edit_item(sess, id, s.edit_expected_seq, title, user, pass, url, notes)?
+    } else {
+        deadbolt.la_edit_item_full(sess, id, s.edit_expected_seq, title, template, user, pass, url, notes,
+            draft_tags.view_of(), s.draft.favorite, fields.view_of())?
+    }
+    id.clone()
+}
+
+priv fn dui_exec_save(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !dui_editing(s) || dui_missing_field(s) { return }
+    let .Some(sess) = s.session else { s.modal_error = "Vault is locked"; return }
+    // Passkey signing records never pass through a redacted UI string.
+    if dui_template_is(s, "passkey") || (dui_specialized(s) && s.draft.next_extra == 0) {
+        dui_exec_template(mut s)
+        return
+    }
+    let result: Result<str, str> = try { .Ok(dui_store_full(s, sess)?) }
+        catch { e => .Err(deadbolt.la_err_text(e)) }
+    let edit = s.modal == .EditItem
+    dui_finish_item_op(mut s, move result, true, if edit { "Updated" } else { "Added" },
+        if edit { "Updated item" } else { "Saved item" })
+}

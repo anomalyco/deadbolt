@@ -1,0 +1,32 @@
+/// Tests for `db_store` spine constants and path helpers.
+namespace db_store
+
+test "stp_constants_and_path_helpers" {
+    assert STORE_VERSION == 1u8
+    assert db_crypto.ct_eq(WAL_MAGIC, b"DWAL")
+    assert db_crypto.ct_eq(PACK_MAGIC, b"DPAK")
+    assert db_crypto.ct_eq(HEAD_MAGIC, b"DHED")
+    assert WAL_HEADER_LEN == 8 && WAL_TAG_LEN == 8 && WAL_OVERHEAD_LEN == 16
+    assert PACK_HEADER_LEN == 100 && PACK_INDEX_ENTRY_LEN == 40 && PACK_DIGEST_LEN == 32
+
+    assert wal_path("/vault", 0) == "/vault/wal/seg-0.log"
+    assert wal_path("/vault/", 42) == "/vault/wal/seg-42.log"
+    assert wal_path("/vault///", 7) == "/vault/wal/seg-7.log"
+    assert wal_path("/", 1) == "/wal/seg-1.log"
+    assert wal_path("", 3) == "wal/seg-3.log"
+    assert wal_path("/v\u{00e4}ult/", 2) == "/v\u{00e4}ult/wal/seg-2.log"
+
+    assert pack_path("/vault", 9) == "/vault/packs/gen-9.pack"
+    assert head_path("/vault", 123) == "/vault/heads/head-123.signed"
+
+    let raw: [u8; 32] = [0; 32]
+    raw[0] = 0xab
+    raw[1] = 0x05
+    raw[31] = 0xff
+    let h = db_vault.BlobHash { bytes: raw }
+    let expected_hex = "ab050000000000000000000000000000000000000000000000000000000000ff"
+    assert object_path("/vault", h) == "/vault/objects/ab/$expected_hex.obj"
+    assert object_path("/vault/", h) == "/vault/objects/ab/$expected_hex.obj"
+    assert blob_path("/vault", h) == "/vault/blobs/ab/$expected_hex.blob"
+    assert blob_path("", h) == "blobs/ab/$expected_hex.blob"
+}

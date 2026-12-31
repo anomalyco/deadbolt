@@ -1,0 +1,485 @@
+/// 16-ary Range-Based Set Reconciliation (RBSR) over strictly sorted 32-byte `BlobHash` IDs
+/// (Wave 3a, prefix `rbsr_`).
+/// See `INTERFACE.md` §5.2 and `docs/ARCHITECTURE.md` (D5, P11).
+namespace db_sync
+
+/// BLAKE3 derive-key context for RBSR range fingerprints.
+pub const RBSR_FP_DOMAIN: str = "deadbolt.v1.rbsr-fp"
+
+priv const RBSR_WIRE_HEADER_LEN: u64 = 3u64
+priv const RBSR_MIN_WIRE_BYTES: u64 = 109u64
+
+/// Half-open lexicographic interval `[lower, upper)` over 256-bit `BlobHash` IDs.
+/// `upper = .None` denotes unbounded top (`+infinity`), including `[0xff; 32]`.
+@derive(Eq)
+pub struct RbsrRange {
+    pub lower: db_vault.BlobHash,
+    pub upper: Option<db_vault.BlobHash>,
+}
+
+/// Payload attached to one RBSR range entry.
+pub enum RbsrPayload {
+    Fingerprint { count: u64, hash: [u8; 32] },
+    IdList { ids: Vec<db_vault.BlobHash> },
+}
+
+/// One reconciled range and its fingerprint or explicit sorted ID list.
+pub struct RbsrEntry {
+    pub range: RbsrRange,
+    pub payload: RbsrPayload,
+}
+
+/// Single RBSR protocol message containing strictly ascending, disjoint `entries`.
+pub struct RbsrMsg {
+    pub entries: Vec<RbsrEntry>,
+}
+
+/// Outcome of advancing one RBSR reconciliation step against an incoming `RbsrMsg`.
+pub struct RbsrStepResult {
+    pub next: RbsrMsg,
+    pub deferred: Vec<RbsrRange>,
+    pub peer_missing: Vec<db_vault.BlobHash>,
+    pub we_want: Vec<db_vault.BlobHash>,
+    pub done: bool,
+}
+
+/// Lexicographic (big-endian) comparison of two 32-byte `BlobHash` values (`-1`, `0`, `1`).
+pub fn rbsr_cmp_hash(a: db_vault.BlobHash, b: db_vault.BlobHash) -> i32 {
+    for i: u64 in 0..32 {
+        if a.bytes[i] < b.bytes[i] {
+            return -1i32
+        }
+        if a.bytes[i] > b.bytes[i] {
+            return 1i32
+        }
+    }
+    0i32
+}
+
+priv fn rbsr_in_range(id: db_vault.BlobHash, r: RbsrRange) -> bool {
+    if rbsr_cmp_hash(id, r.lower) < 0i32 {
+        return false
+    }
+    match r.upper {
+        Option.Some { value: hi } => rbsr_cmp_hash(id, hi) < 0i32,
+        Option.None => true,
+    }
+}
+
+priv fn rbsr_lower_bound(ids: [db_vault.BlobHash], target: db_vault.BlobHash) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = ids.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if rbsr_cmp_hash(ids[mid], target) < 0i32 {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn rbsr_hash_slice(ids: [db_vault.BlobHash], start: u64, end: u64) -> [u8; 32] fails { SyncError } {
+    let count = end - start
+    let buf = std.bytes.Bytes.with_capacity(8u64 + count * 32u64)
+    for b: u64 in 0..8 {
+        buf.push_byte(((count >> (b * 8u64).to_u32()) & 0xffu64).to_u8())
+    }
+    let i = start
+    while i < end {
+        buf.push_bytes(ids[i].bytes)
+        i += 1u64
+    }
+    try {
+        db_crypto.blake3_derive_key(RBSR_FP_DOMAIN, buf.view_of())?
+    } catch {
+        _ => fail .Crypto
+    }
+}
+
+priv fn rbsr_make_fp_entry(
+    ids: [db_vault.BlobHash],
+    start: u64,
+    end: u64,
+    range: RbsrRange,
+) -> RbsrEntry fails { SyncError } {
+    let fp = rbsr_hash_slice(ids, start, end)?
+    RbsrEntry { range: range.clone(), payload: RbsrPayload.Fingerprint { count: end - start, hash: fp } }
+}
+
+priv fn rbsr_make_idlist_entry(
+    ids: [db_vault.BlobHash],
+    start: u64,
+    end: u64,
+    range: RbsrRange,
+) -> RbsrEntry {
+    let out: Vec<db_vault.BlobHash> = Vec.with_capacity(end - start)
+    let i = start
+    while i < end {
+        out.push(ids[i])
+        i += 1u64
+    }
+    RbsrEntry { range: range.clone(), payload: RbsrPayload.IdList { ids: out } }
+}
+
+priv fn rbsr_make_entry(
+    ids: [db_vault.BlobHash],
+    start: u64,
+    end: u64,
+    range: RbsrRange,
+) -> RbsrEntry fails { SyncError } {
+    if end - start <= RBSR_LEAF_THRESHOLD {
+        rbsr_make_idlist_entry(ids, start, end, range)
+    } else {
+        rbsr_make_fp_entry(ids, start, end, range)?
+    }
+}
+
+priv fn rbsr_entry_wire_len(e: RbsrEntry) -> u64 {
+    let upper_len: u64 = if e.range.upper is Option.Some { .. } { 32u64 } else { 0u64 }
+    let pay_len: u64 = match e.payload {
+        RbsrPayload.Fingerprint { .. } => 40u64,
+        RbsrPayload.IdList { ids } => 2u64 + ids.len() * 32u64,
+    }
+    34u64 + upper_len + pay_len
+}
+
+priv fn rbsr_eff_budget(max_ranges: u64, max_bytes: u64) -> (u64, u64) fails { SyncError } {
+    if max_bytes < RBSR_MIN_WIRE_BYTES {
+        fail .InvalidParam
+    }
+    let eff_r: u64 = if max_ranges == 0u64 {
+        1u64
+    } else if max_ranges > SYNC_MAX_RBSR_RANGES {
+        SYNC_MAX_RBSR_RANGES
+    } else {
+        max_ranges
+    }
+    let eff_b: u64 = if max_bytes > SYNC_DGRAM_MAX_PLAIN {
+        SYNC_DGRAM_MAX_PLAIN
+    } else {
+        max_bytes
+    }
+    (eff_r, eff_b)
+}
+
+priv fn rbsr_try_push(
+    mut next_entries: Vec<RbsrEntry>,
+    mut used_bytes: u64,
+    mut deferred: Vec<RbsrRange>,
+    max_ranges: u64,
+    max_bytes: u64,
+    move entry: RbsrEntry,
+) {
+    let sz = rbsr_entry_wire_len(entry)
+    let fits_count = next_entries.len() < max_ranges
+    let fits_bytes = used_bytes <= max_bytes && sz <= max_bytes - used_bytes
+    let allow_one = next_entries.len() == 0u64 && RBSR_WIRE_HEADER_LEN + sz <= max_bytes
+    if (fits_count && fits_bytes) || allow_one {
+        used_bytes += sz
+        next_entries.push(move entry)
+    } else {
+        deferred.push(entry.range)
+    }
+}
+
+priv fn rbsr_push_range(
+    ids: [db_vault.BlobHash],
+    lo_idx: u64,
+    hi_idx: u64,
+    range: RbsrRange,
+    mut next_entries: Vec<RbsrEntry>,
+    mut used_bytes: u64,
+    mut deferred: Vec<RbsrRange>,
+    max_ranges: u64,
+    max_bytes: u64,
+) fails { SyncError } {
+    let count = hi_idx - lo_idx
+    if count <= RBSR_LEAF_THRESHOLD {
+        let upper_len: u64 = if range.upper is Option.Some { .. } { 32u64 } else { 0u64 }
+        let need = RBSR_WIRE_HEADER_LEN + 36u64 + upper_len + count * 32u64
+        if need <= max_bytes {
+            let entry = rbsr_make_idlist_entry(ids, lo_idx, hi_idx, range)
+            rbsr_try_push(mut next_entries, mut used_bytes, mut deferred, max_ranges, max_bytes, move entry)
+            return
+        }
+        let cap = (max_bytes - (RBSR_WIRE_HEADER_LEN + 68u64)) / 32u64
+        let chunk: u64 = if cap == 0u64 { 1u64 } else { cap }
+        let cur = lo_idx
+        while cur < hi_idx {
+            let nxt = if hi_idx - cur > chunk { cur + chunk } else { hi_idx }
+            let sub_lo = if cur == lo_idx { range.lower } else { ids[cur] }
+            let sub_hi: Option<db_vault.BlobHash> = if nxt == hi_idx {
+                range.upper
+            } else {
+                Option.Some { value: ids[nxt] }
+            }
+            let entry = rbsr_make_idlist_entry(ids, cur, nxt, RbsrRange { lower: sub_lo, upper: sub_hi })
+            rbsr_try_push(mut next_entries, mut used_bytes, mut deferred, max_ranges, max_bytes, move entry)
+            cur = nxt
+        }
+    } else {
+        let entry = rbsr_make_fp_entry(ids, lo_idx, hi_idx, range)?
+        rbsr_try_push(mut next_entries, mut used_bytes, mut deferred, max_ranges, max_bytes, move entry)
+    }
+}
+
+priv fn rbsr_split_range(
+    ids: [db_vault.BlobHash],
+    lo_idx: u64,
+    hi_idx: u64,
+    range: RbsrRange,
+    force_fp: bool,
+    mut next_entries: Vec<RbsrEntry>,
+    mut used_bytes: u64,
+    mut deferred: Vec<RbsrRange>,
+    max_ranges: u64,
+    max_bytes: u64,
+) fails { SyncError } {
+    let count = hi_idx - lo_idx
+    let k: u64 = 0u64
+    while k < RBSR_FANOUT {
+        let s_lo_idx = lo_idx + (k * count) / RBSR_FANOUT
+        let s_hi_idx = if k + 1u64 == RBSR_FANOUT {
+            hi_idx
+        } else {
+            lo_idx + ((k + 1u64) * count) / RBSR_FANOUT
+        }
+        let sub_lo = if k == 0u64 { range.lower } else { ids[s_lo_idx] }
+        let sub_hi: Option<db_vault.BlobHash> = if k + 1u64 == RBSR_FANOUT {
+            range.upper
+        } else {
+            Option.Some { value: ids[s_hi_idx] }
+        }
+        let sub_r = RbsrRange { lower: sub_lo, upper: sub_hi }
+        if force_fp {
+            let entry = rbsr_make_fp_entry(ids, s_lo_idx, s_hi_idx, sub_r)?
+            rbsr_try_push(mut next_entries, mut used_bytes, mut deferred, max_ranges, max_bytes, move entry)
+        } else {
+            rbsr_push_range(
+                ids, s_lo_idx, s_hi_idx, sub_r,
+                mut next_entries, mut used_bytes, mut deferred, max_ranges, max_bytes,
+            )?
+        }
+        k += 1u64
+    }
+}
+
+/// Verifies that `ids` is strictly ascending with no duplicates; otherwise fails `.InvalidParam`.
+pub fn rbsr_validate_sorted(ids: [db_vault.BlobHash]) fails { SyncError } {
+    let i: u64 = 1u64
+    while i < ids.len() {
+        if rbsr_cmp_hash(ids[i - 1u64], ids[i]) >= 0i32 {
+            fail .InvalidParam
+        }
+        i += 1u64
+    }
+}
+
+/// Computes `blake3_derive_key(RBSR_FP_DOMAIN, u64_le(n) || id_0 || ... || id_{n-1})`.
+/// Fails `.InvalidParam` if `sorted_ids` is not strictly ascending.
+pub fn rbsr_fingerprint(sorted_ids: [db_vault.BlobHash]) -> [u8; 32] fails { SyncError } {
+    rbsr_validate_sorted(sorted_ids)?
+    rbsr_hash_slice(sorted_ids, 0u64, sorted_ids.len())?
+}
+
+/// Emits the initial single-entry `RbsrMsg` covering `[[0; 32], .None)`:
+/// `.IdList` when `len <= RBSR_LEAF_THRESHOLD`, otherwise `.Fingerprint`.
+pub fn rbsr_init(local_sorted_ids: [db_vault.BlobHash]) -> RbsrMsg fails { SyncError } {
+    rbsr_validate_sorted(local_sorted_ids)?
+    let full = RbsrRange {
+        lower: db_vault.BlobHash { bytes: [0u8; 32] },
+        upper: Option.None,
+    }
+    let entry = rbsr_make_entry(local_sorted_ids, 0u64, local_sorted_ids.len(), full)?
+    let entries: Vec<RbsrEntry> = [entry]
+    RbsrMsg { entries: entries }
+}
+
+priv fn rbsr_validate_id_list(peer_ids: [db_vault.BlobHash], range: RbsrRange) fails { SyncError } {
+    if peer_ids.len() > SYNC_MAX_RBSR_IDS {
+        fail .InvalidFormat
+    }
+    let p_chk: u64 = 0u64
+    while p_chk < peer_ids.len() {
+        if !rbsr_in_range(peer_ids[p_chk], range) {
+            fail .InvalidFormat
+        }
+        if p_chk > 0u64 && rbsr_cmp_hash(peer_ids[p_chk - 1u64], peer_ids[p_chk]) >= 0i32 {
+            fail .InvalidFormat
+        }
+        p_chk += 1u64
+    }
+}
+
+priv fn rbsr_diff_id_list_checked(
+    local_ids: [db_vault.BlobHash],
+    start: u64,
+    end: u64,
+    peer_ids: [db_vault.BlobHash],
+    mut peer_missing: Vec<db_vault.BlobHash>,
+    mut we_want: Vec<db_vault.BlobHash>,
+) {
+    let li = start
+    let pi: u64 = 0u64
+    while li < end && pi < peer_ids.len() {
+        let c = rbsr_cmp_hash(local_ids[li], peer_ids[pi])
+        if c < 0i32 {
+            peer_missing.push(local_ids[li])
+            li += 1u64
+        } else if c > 0i32 {
+            we_want.push(peer_ids[pi])
+            pi += 1u64
+        } else {
+            li += 1u64
+            pi += 1u64
+        }
+    }
+    while li < end {
+        peer_missing.push(local_ids[li])
+        li += 1u64
+    }
+    while pi < peer_ids.len() {
+        we_want.push(peer_ids[pi])
+        pi += 1u64
+    }
+}
+
+/// Packs deferred `ranges` into one budget-bounded `RbsrMsg` plus any remaining deferred ranges.
+pub fn rbsr_pack_ranges(
+    local_sorted_ids: [db_vault.BlobHash],
+    ranges: [RbsrRange],
+    max_ranges: u64,
+    max_bytes: u64,
+) -> (RbsrMsg, Vec<RbsrRange>) fails { SyncError } {
+    rbsr_validate_sorted(local_sorted_ids)?
+    let (eff_ranges, eff_bytes) = rbsr_eff_budget(max_ranges, max_bytes)?
+    let next_entries: Vec<RbsrEntry> = []
+    let deferred: Vec<RbsrRange> = []
+    let used_bytes: u64 = RBSR_WIRE_HEADER_LEN
+    let i: u64 = 0u64
+    while i < ranges.len() {
+        let r = ranges[i]
+        if r.upper is Option.Some { value: hi } && rbsr_cmp_hash(r.lower, hi) >= 0i32 {
+            fail .InvalidParam
+        }
+        let lo_idx = rbsr_lower_bound(local_sorted_ids, r.lower)
+        let hi_idx: u64 = match r.upper {
+            Option.Some { value: hi } => rbsr_lower_bound(local_sorted_ids, hi),
+            Option.None => local_sorted_ids.len(),
+        }
+        rbsr_push_range(
+            local_sorted_ids, lo_idx, hi_idx, r,
+            mut next_entries, mut used_bytes, mut deferred, eff_ranges, eff_bytes,
+        )?
+        i += 1u64
+    }
+    (RbsrMsg { entries: next_entries }, deferred)
+}
+
+/// Advances one 16-ary RBSR step against `incoming`, bounding `next` by `max_ranges` (capped
+/// at `SYNC_MAX_RBSR_RANGES`) and `max_bytes` (capped at `SYNC_DGRAM_MAX_PLAIN`, min 109 B).
+/// Overflow ranges are returned in `deferred` (never dropped). Rejects unsorted/duplicate
+/// `local_sorted_ids` with `.InvalidParam`, and invalid/unsorted/overlapping/oversized
+/// `incoming` entries with `.InvalidFormat`.
+pub fn rbsr_step(
+    local_sorted_ids: [db_vault.BlobHash],
+    incoming: RbsrMsg,
+    max_ranges: u64,
+    max_bytes: u64,
+) -> RbsrStepResult fails { SyncError } {
+    rbsr_validate_sorted(local_sorted_ids)?
+    let (eff_ranges, eff_bytes) = rbsr_eff_budget(max_ranges, max_bytes)?
+    if incoming.entries.len() > SYNC_MAX_RBSR_RANGES {
+        fail .InvalidFormat
+    }
+    let next_entries: Vec<RbsrEntry> = []
+    let deferred: Vec<RbsrRange> = []
+    let peer_missing: Vec<db_vault.BlobHash> = []
+    let we_want: Vec<db_vault.BlobHash> = []
+    let used_bytes: u64 = RBSR_WIRE_HEADER_LEN
+
+    let has_prev = false
+    let prev_upper: Option<db_vault.BlobHash> = Option.None
+
+    let ei: u64 = 0u64
+    while ei < incoming.entries.len() {
+        let r = incoming.entries[ei].range
+        if r.upper is Option.Some { value: hi } && rbsr_cmp_hash(r.lower, hi) >= 0i32 {
+            fail .InvalidFormat
+        }
+        if has_prev {
+            match prev_upper {
+                Option.None => fail .InvalidFormat,
+                Option.Some { value: pu } => {
+                    if rbsr_cmp_hash(pu, r.lower) > 0i32 {
+                        fail .InvalidFormat
+                    }
+                }
+            }
+        }
+        has_prev = true
+        prev_upper = r.upper
+
+        let lo_idx = rbsr_lower_bound(local_sorted_ids, r.lower)
+        let hi_idx: u64 = match r.upper {
+            Option.Some { value: hi } => rbsr_lower_bound(local_sorted_ids, hi),
+            Option.None => local_sorted_ids.len(),
+        }
+        let count = hi_idx - lo_idx
+
+        match incoming.entries[ei].payload {
+            RbsrPayload.Fingerprint { count: p_count, hash: p_hash } => {
+                let matched = if p_count == count {
+                    let local_fp = rbsr_hash_slice(local_sorted_ids, lo_idx, hi_idx)?
+                    db_crypto.ct_eq(local_fp, p_hash)
+                } else {
+                    false
+                }
+                if !matched {
+                    if count <= RBSR_LEAF_THRESHOLD {
+                        rbsr_push_range(
+                            local_sorted_ids, lo_idx, hi_idx, r,
+                            mut next_entries, mut used_bytes, mut deferred, eff_ranges, eff_bytes,
+                        )?
+                    } else {
+                        rbsr_split_range(
+                            local_sorted_ids, lo_idx, hi_idx, r, false,
+                            mut next_entries, mut used_bytes, mut deferred, eff_ranges, eff_bytes,
+                        )?
+                    }
+                }
+            }
+            RbsrPayload.IdList { ids } => {
+                let p_view = ids.view_of()
+                rbsr_validate_id_list(p_view, r)?
+                if count > SYNC_MAX_HAVE {
+                    rbsr_split_range(
+                        local_sorted_ids, lo_idx, hi_idx, r, true,
+                        mut next_entries, mut used_bytes, mut deferred, eff_ranges, eff_bytes,
+                    )?
+                } else if count > SYNC_MAX_HAVE - peer_missing.len() {
+                    rbsr_push_range(
+                        local_sorted_ids, lo_idx, hi_idx, r,
+                        mut next_entries, mut used_bytes, mut deferred, eff_ranges, eff_bytes,
+                    )?
+                } else {
+                    rbsr_diff_id_list_checked(
+                        local_sorted_ids, lo_idx, hi_idx, p_view, mut peer_missing, mut we_want,
+                    )
+                }
+            }
+        }
+        ei += 1u64
+    }
+
+    let is_done = next_entries.len() == 0u64 && deferred.len() == 0u64
+    RbsrStepResult {
+        next: RbsrMsg { entries: next_entries },
+        deferred: deferred,
+        peer_missing: peer_missing,
+        we_want: we_want,
+        done: is_done,
+    }
+}

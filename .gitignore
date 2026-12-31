@@ -1,8 +1,8 @@
-/target
-/.lab-output
-node_modules
-dist
-.wrangler
-/site/src/receive/wasm
-/crates/ffi/bindgen/target
-/tear-tests/target
+/.blood/
+/.build/
+/out/
+/extension/dist/
+/relay-cf/dist/
+node_modules/
+.DS_Store
+.blood-db-*

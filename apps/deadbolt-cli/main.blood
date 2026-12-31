@@ -1,0 +1,18 @@
+/// Headless `deadbolt` CLI program root; delegates command dispatch to `deadbolt`.
+namespace deadbolt_cli
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.SystemProcess,
+    } {
+        deadbolt.mn_dispatch_live(std.os.args())
+    }
+}

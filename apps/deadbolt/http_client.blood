@@ -1,0 +1,354 @@
+/// Minimal pure-Blood HTTP/1.1 client over TCP and `pkg/tls` TLS 1.3, reusing
+/// `NwsConn` transport helpers from `net_ws.blood` (Wave 10D, prefix `hc_`).
+namespace deadbolt
+
+/// Decoded HTTP/1.1 response status, optional `ETag`, and bounded body.
+pub struct HcResponse { pub status: u16, pub etag: str, pub body: Vec<u8> }
+
+priv const HC_MAX_URL_LEN: u64 = 4096u64
+priv const HC_MAX_HOST_LEN: u64 = 253u64
+priv const HC_MAX_HEADER_BYTES: u64 = 16_384u64
+priv const HC_MAX_CHUNK_LINE: u64 = 64u64
+priv const HC_MAX_ETAG_LEN: u64 = 512u64
+priv const HC_WRITE_CHUNK: u64 = 16_384u64
+priv const HC_INIT_BODY_CAP: u64 = 65_536u64
+priv const HC_MAX_INTERIM: u64 = 8u64
+
+priv fn hc_no_ctl(s: str, min_byte: u8, allow_tab: bool) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == 127u8 || (b < min_byte && !(allow_tab && b == 9u8)) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn hc_is_method_safe(m: str) -> bool {
+    if m.len() == 0u64 || m.len() > 16u64 { return false }
+    for i: u64 in 0u64..m.len() {
+        let b: u8 = m.byte(i)
+        if b < 65u8 || b > 90u8 { return false }
+    }
+    true
+}
+
+/// Parses `http://` or `https://` into `(use_tls, host, port, path)`.
+/// Rejects plain `http://` unless `host` is `"127.0.0.1"` or `"localhost"`.
+pub fn hc_parse_url(url: str) -> (bool, str, u16, str) fails { CliError } {
+    if url.len() == 0u64 || url.len() > HC_MAX_URL_LEN || !hc_no_ctl(url, 33u8, false) { fail .Usage }
+    let use_tls: bool = false
+    let rest: str = ""
+    if url.starts_with("https://") { use_tls = true; rest = url[8u64..url.len()].clone() }
+    else if url.starts_with("http://") { rest = url[7u64..url.len()].clone() }
+    else { fail .Usage }
+    if nrw_find_byte(rest, 0u64, 35u8) is Option.Some { value: fp } { rest = rest[0u64..fp].clone() }
+    let split: u64 = rest.len()
+    if nrw_find_byte(rest, 0u64, 47u8) is Option.Some { value: sp } { split = sp }
+    if nrw_find_byte(rest, 0u64, 63u8) is Option.Some { value: qp } && qp < split { split = qp }
+    let authority: str = rest[0u64..split].clone()
+    let path: str = if split == rest.len() { "/" }
+        else if rest.byte(split) == 47u8 { rest[split..rest.len()].clone() }
+        else { let q: str = rest[split..rest.len()].clone(); "/$q" }
+    if nrw_find_byte(authority, 0u64, 64u8) is Option.Some { .. } { fail .Usage }
+    if nrw_find_byte(authority, 0u64, 91u8) is Option.Some { .. } { fail .Usage }
+    let colon = nrw_find_byte(authority, 0u64, 58u8)
+    let host: str = if colon is Option.Some { value: cp } { authority[0u64..cp].clone() } else { authority.clone() }
+    if host.len() == 0u64 || host.len() > HC_MAX_HOST_LEN { fail .Usage }
+    if nrw_find_byte(host, 0u64, 92u8) is Option.Some { .. } { fail .Usage }
+    let port64: u64 = if colon is Option.Some { value: cp } {
+        hx_parse_u64(authority[cp + 1u64..authority.len()].clone())?
+    } else if use_tls { 443u64 } else { 80u64 }
+    if port64 == 0u64 || port64 > 65_535u64 { fail .Usage }
+    if !use_tls && host != "127.0.0.1" && host != "localhost" { fail .Usage }
+    (use_tls, host, port64.to_u16(), path)
+}
+
+priv fn hc_find_crlf(b: [u8], from: u64) -> Option<u64> {
+    if b.len() < from + 2u64 { return Option.None }
+    for i: u64 in from..b.len() - 1u64 {
+        if b[i] == 13u8 && b[i + 1u64] == 10u8 { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+priv fn hc_find_crlf2(b: [u8]) -> Option<u64> {
+    if b.len() < 4u64 { return Option.None }
+    for i: u64 in 0u64..b.len() - 3u64 {
+        if b[i] == 13u8 && b[i + 1u64] == 10u8 && b[i + 2u64] == 13u8 && b[i + 3u64] == 10u8 {
+            return Option.Some { value: i }
+        }
+    }
+    Option.None
+}
+
+priv fn hc_trim_ows(s: str) -> str {
+    let a: u64 = 0u64
+    let b: u64 = s.len()
+    while a < b && (s.byte(a) == 32u8 || s.byte(a) == 9u8) { a += 1u64 }
+    while b > a && (s.byte(b - 1u64) == 32u8 || s.byte(b - 1u64) == 9u8) { b -= 1u64 }
+    s[a..b].clone()
+}
+
+priv fn hc_connect(host: str, port: u16, use_tls: bool, deadline: u64, timeout_ms: u64)
+    -> NwsConn
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
+    fails { CliError } {
+    let ip: u32 = nws_resolve_host(host)?
+    let to_opt: std.Option<std.os.Timespec> = if timeout_ms == 0u64 { Option.None } else {
+        Option.Some { value: std.os.Timespec {
+            sec: (timeout_ms / 1000u64).to_i64(),
+            nsec: ((timeout_ms % 1000u64) * 1_000_000u64).to_i64(),
+        } }
+    }
+    let fd: std.os.Fd = try { std.sys.Net.connect(nc_sockaddr4(ip, port), to_opt)? } catch { err => fail nws_map_io(err) }
+    let (tls_opt, leftover): (Option<tls.Session>, std.bytes.Bytes) = {
+        errdefer std.sys.Net.close_quiet(move fd)
+        try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => fail .Net }
+        if use_tls { let (sess, rx) = nws_tls_handshake_client(fd, host, deadline)?; (Option.Some { value: sess }, rx) }
+        else { (Option.None, std.bytes.Bytes.new()) }
+    }
+    NwsConn {
+        fd: move fd, tls_sess: tls_opt, is_client: true, rx_buf: leftover,
+        plain_buf: std.bytes.Bytes.new(), tx_buf: std.bytes.Bytes.new(), closed: false,
+    }
+}
+
+priv fn hc_pump_wait(mut c: NwsConn, deadline: u64) -> bool
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    loop {
+        if nws_tls_pump(mut c)? > 0u64 { return true }
+        if c.closed { return false }
+        if nws_expired(deadline) { fail .Timeout }
+        std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
+    }
+}
+
+priv fn hc_parse_headers(raw: [u8]) -> (u16, Option<u64>, bool, str) fails { CliError } {
+    let head: str = try { std.text.from_utf8_slice(raw)? } catch { _ => fail .Corrupt }
+    let first_end: u64 = match hc_find_crlf(raw, 0u64) { Option.Some { value: p } => p, Option.None => raw.len() }
+    if first_end < 12u64 { fail .Corrupt }
+    let line0: str = head[0u64..first_end].clone()
+    if !line0.starts_with("HTTP/1.1 ") && !line0.starts_with("HTTP/1.0 ") { fail .Corrupt }
+    if first_end > 12u64 && line0.byte(12u64) != 32u8 { fail .Corrupt }
+    let code64: u64 = try { hx_parse_u64(line0[9u64..12u64].clone())? } catch { _ => fail .Corrupt }
+    if code64 < 100u64 || code64 > 599u64 { fail .Corrupt }
+    let cl_opt: Option<u64> = Option.None
+    let chunked: bool = false
+    let etag: str = ""
+    let pos: u64 = first_end
+    while pos + 2u64 <= raw.len() {
+        pos += 2u64
+        let next: u64 = match hc_find_crlf(raw, pos) { Option.Some { value: p } => p, Option.None => raw.len() }
+        let line: str = head[pos..next].clone()
+        pos = next
+        if line.len() == 0u64 { continue }
+        if line.byte(0u64) == 32u8 || line.byte(0u64) == 9u8 || !hc_no_ctl(line, 32u8, true) { fail .Corrupt }
+        let Option.Some { value: col } = nrw_find_byte(line, 0u64, 58u8) else { fail .Corrupt }
+        let name: str = line[0u64..col].clone()
+        if name.len() == 0u64 || !hc_no_ctl(name, 33u8, false) { fail .Corrupt }
+        let val: str = hc_trim_ows(line[col + 1u64..line.len()].clone())
+        if std.text.eq_ignore_ascii_case(name, "content-length") {
+            let n: u64 = try { hx_parse_u64(val)? } catch { _ => fail .Corrupt }
+            if cl_opt is Option.Some { value: prev } && prev != n { fail .Corrupt }
+            cl_opt = Option.Some { value: n }
+        } else if std.text.eq_ignore_ascii_case(name, "transfer-encoding") {
+            if std.text.eq_ignore_ascii_case(val, "chunked") { chunked = true } else { fail .Corrupt }
+        } else if std.text.eq_ignore_ascii_case(name, "etag") {
+            if val.len() > HC_MAX_ETAG_LEN || !hc_no_ctl(val, 32u8, false) { fail .Corrupt }
+            etag = val
+        }
+    }
+    if chunked && cl_opt is Option.Some { .. } { fail .Corrupt }
+    (code64.to_u16(), cl_opt, chunked, etag)
+}
+
+priv fn hc_parse_hex_size(line: [u8]) -> u64 fails { CliError } {
+    let val: u64 = 0u64
+    let digits: u64 = 0u64
+    for i: u64 in 0u64..line.len() {
+        let b: u8 = line[i]
+        if b == 59u8 { break }
+        let d: u64 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u64() }
+            else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u64() }
+            else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u64() }
+            else { fail .Corrupt }
+        if val > (std.u64.MAX - d) / 16u64 { fail .Corrupt }
+        val = val * 16u64 + d
+        digits += 1u64
+    }
+    if digits == 0u64 { fail .Corrupt }
+    val
+}
+
+priv fn hc_read_line(mut c: NwsConn, max_len: u64, deadline: u64) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    loop {
+        if hc_find_crlf(c.plain_buf.view_of(), 0u64) is Option.Some { value: p } {
+            if p > max_len { fail .Corrupt }
+            let out = std.slice.to_vec(c.plain_buf.view_of()[0u64..p])
+            c.plain_buf.consume(p + 2u64)
+            return out
+        }
+        if c.plain_buf.len() > max_len + 1u64 { fail .Corrupt }
+        if !hc_pump_wait(mut c, deadline)? { fail .Net }
+    }
+}
+
+priv fn hc_read_exact(mut c: NwsConn, need: u64, mut out: std.bytes.Bytes, deadline: u64)
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let rem: u64 = need
+    while rem > 0u64 {
+        if c.plain_buf.len() == 0u64 && !hc_pump_wait(mut c, deadline)? { fail .Net }
+        let avail: u64 = c.plain_buf.len()
+        let take: u64 = if avail < rem { avail } else { rem }
+        out.push_bytes(c.plain_buf.view_of()[0u64..take])
+        c.plain_buf.consume(take)
+        rem -= take
+    }
+}
+
+priv fn hc_read_body(mut c: NwsConn, cl_opt: Option<u64>, chunked: bool, max_bytes: u64, deadline: u64)
+    -> Vec<u8> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    if chunked {
+        let out = std.bytes.Bytes.new()
+        loop {
+            let line = hc_read_line(mut c, HC_MAX_CHUNK_LINE, deadline)?
+            let sz: u64 = hc_parse_hex_size(line.view_of())?
+            if sz == 0u64 {
+                let tbytes: u64 = 0u64
+                loop {
+                    let tl = hc_read_line(mut c, HC_MAX_HEADER_BYTES, deadline)?
+                    if tl.len() == 0u64 { return out.into_vec() }
+                    tbytes += tl.len() + 2u64
+                    if tbytes > HC_MAX_HEADER_BYTES { fail .Corrupt }
+                }
+            }
+            if sz > max_bytes - out.len() { fail .Corrupt }
+            hc_read_exact(mut c, sz, mut out, deadline)?
+            if hc_read_line(mut c, 0u64, deadline)?.len() != 0u64 { fail .Corrupt }
+        }
+    }
+    if cl_opt is Option.Some { value: cl } {
+        if cl > max_bytes { fail .Corrupt }
+        let out = std.bytes.Bytes.with_capacity(if cl < HC_INIT_BODY_CAP { cl } else { HC_INIT_BODY_CAP })
+        hc_read_exact(mut c, cl, mut out, deadline)?
+        return out.into_vec()
+    }
+    let out = std.bytes.Bytes.new()
+    loop {
+        let avail: u64 = c.plain_buf.len()
+        if avail > 0u64 {
+            if avail > max_bytes - out.len() { fail .Corrupt }
+            out.push_bytes(c.plain_buf.view_of())
+            c.plain_buf.consume(avail)
+        }
+        if !hc_pump_wait(mut c, deadline)? { return out.into_vec() }
+    }
+}
+
+priv fn hc_read_headers(mut conn: NwsConn, deadline: u64) -> Vec<u8>
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    loop {
+        if hc_find_crlf2(conn.plain_buf.view_of()) is Option.Some { value: p } {
+            if p > HC_MAX_HEADER_BYTES { fail .Corrupt }
+            let hb = std.slice.to_vec(conn.plain_buf.view_of()[0u64..p])
+            conn.plain_buf.consume(p + 4u64)
+            return hb
+        }
+        if conn.plain_buf.len() > HC_MAX_HEADER_BYTES + 3u64 { fail .Corrupt }
+        if !hc_pump_wait(mut conn, deadline)? { fail .Net }
+    }
+}
+
+priv fn hc_check_opt_hdr(v: Option<str>) fails { CliError } {
+    if v is Option.Some { value: s } && (s.len() == 0u64 || !hc_no_ctl(s, 32u8, false)) { fail .Usage }
+}
+
+/// Executes one HTTP/1.1 request with `Connection: close` and strict bounds.
+/// Rejects CR/LF header injection, non-loopback plain `http://`, and bodies
+/// exceeding `max_bytes`.
+pub fn hc_request(
+    method: str, url: str, auth_bearer: Option<str>, if_none_match: Option<str>,
+    content_type: Option<str>, body: [u8], max_bytes: u64, timeout_ms: u64,
+) -> HcResponse
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
+    fails { CliError } {
+    let empty: Vec<(str, str)> = []
+    hc_request_ex(method, url, auth_bearer, if_none_match, content_type, empty.view_of(), body, max_bytes, timeout_ms)?
+}
+
+priv fn hc_request_ex(
+    method: str, url: str, auth_bearer: Option<str>, if_none_match: Option<str>,
+    content_type: Option<str>, extra_headers: [(str, str)], body: [u8], max_bytes: u64, timeout_ms: u64,
+) -> HcResponse
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
+    fails { CliError } {
+    if !hc_is_method_safe(method) { fail .Usage }
+    let (use_tls, host, port, path) = hc_parse_url(url)?
+    hc_check_opt_hdr(auth_bearer)?
+    hc_check_opt_hdr(if_none_match)?
+    hc_check_opt_hdr(content_type)?
+    for hi in 0u64..extra_headers.len() {
+        let (hn, hv) = extra_headers[hi]
+        if hn.len() == 0u64 || !hc_no_ctl(hn, 33u8, false) || nrw_find_byte(hn, 0u64, 58u8) is Option.Some { .. } { fail .Usage }
+        if !hc_no_ctl(hv, 32u8, true) { fail .Usage }
+    }
+    let req = std.bytes.Bytes.with_capacity(256u64 + path.len() + body.len())
+    defer req.zeroize()
+    req.push_str("$method $path HTTP/1.1\r\nHost: ")
+    if (use_tls && port == 443u16) || (!use_tls && port == 80u16) { req.push_str(host) }
+    else { req.push_str("$host:$port") }
+    req.push_str("\r\nUser-Agent: blood-deadbolt/0.1\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
+    if auth_bearer is Option.Some { value: tok } { req.push_str("Authorization: Bearer $tok\r\n") }
+    if if_none_match is Option.Some { value: inm } { req.push_str("If-None-Match: $inm\r\n") }
+    if content_type is Option.Some { value: ct } { req.push_str("Content-Type: $ct\r\n") }
+    for hi in 0u64..extra_headers.len() {
+        let (hn, hv) = extra_headers[hi]
+        req.push_str("$hn: $hv\r\n")
+    }
+    if body.len() > 0u64 || method == "POST" || method == "PUT" || method == "PATCH" {
+        req.push_str("Content-Length: "); req.push_u64(body.len()); req.push_str("\r\n")
+    }
+    req.push_str("\r\n")
+    req.push_bytes(body)
+    let deadline: u64 = nws_deadline_ns(timeout_ms)
+    let conn = hc_connect(host, port, use_tls, deadline, timeout_ms)?
+    defer nws_close(move conn)
+    let off: u64 = 0u64
+    let rv: [u8] = req.view_of()
+    while off < rv.len() {
+        if nws_expired(deadline) { fail .Timeout }
+        let end: u64 = if rv.len() - off > HC_WRITE_CHUNK { off + HC_WRITE_CHUNK } else { rv.len() }
+        nws_write_plain(mut conn, rv[off..end])?
+        off = end
+    }
+    let interim: u64 = 0u64
+    let (status, cl_opt, chunked, etag) = loop {
+        let hdr_bytes: Vec<u8> = hc_read_headers(mut conn, deadline)?
+        let (st, cl, ch, et) = hc_parse_headers(hdr_bytes.view_of())?
+        if st >= 100u16 && st < 200u16 {
+            interim += 1u64
+            if interim > HC_MAX_INTERIM { fail .Net }
+            continue
+        }
+        break (st, cl, ch, et)
+    }
+    let no_body: bool = method == "HEAD" || status == 204u16 || status == 304u16
+    let resp_body: Vec<u8> = if no_body { [] } else { hc_read_body(mut conn, cl_opt, chunked, max_bytes, deadline)? }
+    HcResponse { status: status, etag: etag, body: resp_body }
+}
+
+/// Convenience HTTP/1.1 GET with no extra headers or request body.
+pub fn hc_get(url: str, max_bytes: u64, timeout_ms: u64) -> HcResponse
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
+    fails { CliError } {
+    hc_request("GET", url, Option.None, Option.None, Option.None, b"", max_bytes, timeout_ms)?
+}
+
+/// HTTP/1.1 GET with validated extra request headers (e.g. `Add-Padding: true`).
+pub fn hc_get_with_headers(url: str, extra_headers: [(str, str)], max_bytes: u64, timeout_ms: u64) -> HcResponse
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots }
+    fails { CliError } {
+    hc_request_ex("GET", url, Option.None, Option.None, Option.None, extra_headers, b"", max_bytes, timeout_ms)?
+}

@@ -1,0 +1,65 @@
+/// The window and slab resolve the same appearance. Convert sRGB once
+/// per declaration instead of once per row or glyph.
+namespace deadbolt_ui
+
+priv struct DuiPalette {
+    rail: ui.Color, rail_hover: ui.Color, rail_selection: ui.Color, list: ui.Color, detail: ui.Color,
+    card: ui.Color, tile: ui.Color, selected: ui.Color, hover: ui.Color,
+    divider: ui.Color, hairline: ui.Color, edge: ui.Color, rim: ui.Color,
+    search: ui.Color, search_edge: ui.Color,
+    input: ui.Color, focus: ui.Color, text: ui.Color, quiet: ui.Color, faint: ui.Color,
+    primary: ui.Color, primary_ink: ui.Color, disabled: ui.Color, disabled_ink: ui.Color,
+    danger: ui.Color, danger_bg: ui.Color, otp: ui.Color, online: ui.Color,
+    toggle: ui.Color, track: ui.Color, thumb: ui.Color, shade: ui.Color,
+}
+
+priv fn dui_rgb(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn dui_theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
+
+priv fn dui_palette(light: bool) -> DuiPalette {
+    if light {
+        return DuiPalette {
+            rail: dui_rgb(0xfafafa), rail_hover: dui_rgb(0xf0f0f2), rail_selection: dui_rgb(0xe5e5ea),
+            list: dui_rgb(0xffffff), detail: dui_rgb(0xffffff),
+            card: dui_rgb(0xf9f9f9), tile: dui_rgb(0xf2f2f2),
+            selected: dui_rgb(0xebebeb), hover: dui_rgb(0xf2f2f2),
+            divider: dui_rgb(0xeaeaef), hairline: dui_rgb(0xe7e7e7),
+            edge: dui_rgb(0xdcdce0), rim: dui_rgb(0xcacacf),
+            search: dui_rgb(0xf7f7f9), search_edge: dui_rgb(0xe4e4e8),
+            input: dui_rgb(0xf5f5f7), focus: dui_rgb(0x888891),
+            text: dui_rgb(0x111111), quiet: dui_rgb(0x5a5a60), faint: dui_rgb(0x727278),
+            primary: dui_rgb(0x141414), primary_ink: dui_rgb(0xffffff),
+            disabled: dui_rgb(0xe8e8ec), disabled_ink: dui_rgb(0x8e8e93),
+            danger: dui_rgb(0xb82431), danger_bg: dui_rgb(0xffeeee),
+            otp: dui_rgb(0x4f7cff), online: dui_rgb(0x28cd41), toggle: dui_rgb(0x4564f6),
+            track: dui_rgb(0xc7c7cc), thumb: dui_rgb(0xffffff), shade: ui.Color.from_rgb(0, 0.24),
+        }
+    }
+    DuiPalette {
+        rail: dui_rgb(0x0b0b0b), rail_hover: dui_rgb(0x19191b), rail_selection: dui_rgb(0x26262a),
+        list: dui_rgb(0x121212), detail: dui_rgb(0x191919),
+        card: dui_rgb(0x1d1d1d), tile: dui_rgb(0x262626),
+        selected: dui_rgb(0x292929), hover: dui_rgb(0x222222),
+        divider: dui_rgb(0x242427), hairline: dui_rgb(0x303030),
+        edge: dui_rgb(0x323236), rim: dui_rgb(0x434343),
+        search: dui_rgb(0x1b1b1d), search_edge: dui_rgb(0x29292d),
+        input: dui_rgb(0x111111), focus: dui_rgb(0xbcbcc2),
+        text: dui_rgb(0xf2f2f2), quiet: dui_rgb(0xb2b2b6), faint: dui_rgb(0x96969c),
+        primary: dui_rgb(0xf2f2f2), primary_ink: dui_rgb(0x0b0b0b),
+        disabled: dui_rgb(0x292929), disabled_ink: dui_rgb(0x858585),
+        danger: dui_rgb(0xff858a), danger_bg: dui_rgb(0x322022),
+        otp: dui_rgb(0xa2bcff), online: dui_rgb(0x30d158), toggle: dui_rgb(0x4564f6),
+        track: dui_rgb(0x484848), thumb: dui_rgb(0xffffff), shade: ui.Color.from_rgb(0, 0.56),
+    }
+}
+
+priv fn dui_ink(p: DuiPalette, ink: ui.tokens.Ink) -> ui.Color {
+    match ink {
+        .Quiet => p.quiet
+        .Faint => p.faint
+        .Danger => p.danger
+        .Link => p.otp
+        _ => p.text
+    }
+}

@@ -1,0 +1,908 @@
+/// Native CoreText + Retina offscreen contract. All submitted text and all
+/// hit targets are audited, including the content behind a modal.
+namespace deadbolt_ui
+
+priv fn duit_inside(r: ui.Rect, outer: ui.Rect) -> bool {
+    r.x >= outer.x - 0.5 && r.y >= outer.y - 0.5
+        && r.right() <= outer.right() + 0.5 && r.bottom() <= outer.bottom() + 0.5
+}
+
+priv fn duit_bounds(r: ui.Rect) -> str { "(${r.x}, ${r.y}, ${r.w}, ${r.h})" }
+
+priv fn duit_rect(v: simd<f32, 4>) -> ui.Rect {
+    let a = std.simd.f32x4.to_array(v)
+    ui.Rect.new(a[0], a[1], a[2], a[3])
+}
+
+priv fn duit_dialog_id() -> ui.Id {
+    ui.key("root").child("modal_bg").child("mm").child("modal_card")
+}
+
+priv fn duit_card(w: ui.Scene<Msg>, i: u64, tag: str, palette: DuiPalette) -> u64 needs { std.sys.Stdio } {
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let r = shown.presented[i]
+    let style = shown.style[i]
+    let p = style.pad
+    let left = r.w
+    let right = r.w
+    let top = r.h
+    let bottom = r.h
+    let n: u64 = 0
+    for child in (i + 1)..d.end[i].to_u64() {
+        if d.parent[child].to_u64() != i || d.kind[child] is .Spacer { continue }
+        let cr = shown.presented[child]
+        left = std.num.min<f32>(left, cr.x - r.x)
+        right = std.num.min<f32>(right, r.right() - cr.right())
+        top = std.num.min<f32>(top, cr.y - r.y)
+        bottom = std.num.min<f32>(bottom, r.bottom() - cr.bottom())
+        n += 1
+    }
+    if n == 0 || p.left <= 0.0 || p.top <= 0.0 || p.left != p.right || p.top != p.bottom
+        || std.f32.abs(left - p.left) > 0.5 || std.f32.abs(right - p.right) > 0.5
+        || std.f32.abs(top - p.top) > 0.5 || std.f32.abs(bottom - p.bottom) > 0.5 {
+        std.sys.Stdio.eprintln("$tag card $i: insets $left $top $right $bottom")
+        return 1
+    }
+    if d.id[i] == duit_dialog_id() {
+        assert style.frost == 0.0 && style.radius == 12.0 && style.radii is .None
+        assert style.bg == .Some(palette.detail)
+        assert style.border_w == 1.0 && style.border == .Some(palette.edge)
+        assert p.left == p.top && p.top == 24.0 && style.overlay
+        assert r.x >= 24.0 && r.y >= 24.0
+        assert std.f32.abs(r.x + r.right() - w.slab.v.vw) < 1.0
+        assert std.f32.abs(r.y + r.bottom() - w.slab.v.vh) < 1.0
+    }
+    0
+}
+
+/// Only a scroll container may lay out children past its vertical
+/// bounds. Outside that viewport a row has neither pixels nor a hit area.
+priv fn duit_scroll_parent(w: ui.Scene<Msg>, i: u64) -> Option<ui.Rect> {
+    let d = w.slab.v.decl
+    let p = d.parent[i]
+    while p != ui.NO_NODE {
+        let index = p.to_u64()
+        if d.kind[index] is .Scroll { return .Some(w.slab.shown.presented[index]) }
+        p = d.parent[index]
+    }
+    .None
+}
+
+priv fn duit_geometry(w: ui.Scene<Msg>, viewport: ui.Rect, tag: str, palette: DuiPalette,
+    mut targets: Vec<ui.AuditItem>, mut item_pane: Vec<i32>) -> u64 needs { std.sys.Stdio } {
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let list = shown.find(dui_list_id())
+    let root = ui.key("root")
+    let backdrop = root.child("vault_menu_bg").child("dismiss")
+    let issues: u64 = 0
+    let canvases: u64 = 0
+    assert d.len() > 0 && d.len() == shown.exiting_from.to_u64()
+    for i in 0..d.len() {
+        let r = shown.presented[i]
+        let outer = if d.parent[i] == ui.NO_NODE { viewport } else { shown.presented[d.parent[i].to_u64()] }
+        let scroll_child = d.parent[i] != ui.NO_NODE && d.kind[d.parent[i].to_u64()] is .Scroll
+        if !duit_inside(r, outer) && !(scroll_child && r.x >= outer.x - 0.5 && r.right() <= outer.right() + 0.5) {
+            std.sys.Stdio.eprintln("$tag node $i outside parent ${d.parent[i]}: ${duit_bounds(r)} in ${duit_bounds(outer)}")
+            issues += 1
+        }
+        let st = shown.style[i]
+        let lock = d.id[i] == root.child("lock").child("canvas")
+        if lock || d.id[i] == root.child("shell").child("main") {
+            let left: f32 = if lock { 8.0 } else { 184.0 }
+            let top: f32 = if lock { 48.0 } else { 8.0 }
+            assert r == ui.Rect.new(left, top, viewport.w - left - 8.0, viewport.h - top - 8.0)
+            assert st.bg == .Some(palette.detail) && st.border == .Some(palette.edge)
+            assert st.radius == 10.0 && st.border_w == 1.0 && st.clip_children
+            assert st.pad == ui.Insets.all(1.0)
+            canvases += 1
+        }
+        if d.id[i] == duit_dialog_id() || d.id[i] == root.child("notice").child("row").child("toast")
+            || d.id[i] == root.child("shell").child("main").child("items_pane").child("detail_col").child("notice").child("toast") {
+            issues += duit_card(w, i, tag, palette)
+        }
+        if !(d.kind[i] is .Text | .Button) { continue }
+        let clip = shown.clip[i]
+        let sc = duit_scroll_parent(w, i)
+        let visible = ui.engine.clip_to(clip, r)
+        let clipped = false
+        if sc is .Some(bounds) {
+            clipped = ui.engine.is_no_clip(clip) || (visible.w > 0.0 && visible.h > 0.0
+                && (!duit_inside(visible, bounds) || !duit_inside(visible, viewport)))
+                || r.x < bounds.x - 0.5 || r.right() > bounds.right() + 0.5
+        } else {
+            clipped = !duit_inside(r, viewport) || (!ui.engine.is_no_clip(clip) && !duit_inside(r, clip))
+        }
+        if clipped {
+            std.sys.Stdio.eprintln("$tag node $i clipped: ${duit_bounds(r)} in ${duit_bounds(clip)}")
+            issues += 1
+        }
+        if d.kind[i] is .Button {
+            let selected = false
+            for mark in d.marks {
+                if mark.node.to_u64() == i && (mark.flags & ui.SELECTED) != 0 { selected = true }
+            }
+            assert r.w > 0.0 && r.h > 0.0
+            let layer: u8 = if !st.overlay { 0 } else if d.id[i] == backdrop { 1 } else { 2 }
+            let in_scroll_vp = list is .Some(ix) && ix < i && i < d.end[ix].to_u64()
+            // Keep selected rows uncut so offscreen selections still fail.
+            let rect = if selected || sc is .None { r } else { visible }
+            targets.push(ui.AuditItem { ref_id: "${d.id[i].bits}", rect, layer, selected })
+            item_pane.push(if in_scroll_vp { 0i32 } else { ui.NO_AUDIT_PANE })
+        }
+    }
+    assert canvases == 1 && targets.len() > 0
+    issues
+}
+
+priv fn duit_audit_config(w: ui.Scene<Msg>) -> ui.AuditConfig {
+    let viewport = ui.Rect.new(0.0, 0.0, w.slab.v.vw, w.slab.v.vh)
+    ui.AuditConfig { viewport, check_all_text_runs: true }
+}
+
+priv fn duit_audit_panes(w: ui.Scene<Msg>) -> Vec<ui.AuditPane> {
+    let panes: Vec<ui.AuditPane> = []
+    if w.slab.shown.find(dui_list_id()) is .Some(i) {
+        let r = w.slab.shown.presented[i]
+        panes.push(ui.AuditPane { clip: r, crisp: ui.Rect { h: r.h - DUI_SCROLL_FADE, ..r } })
+    }
+    panes
+}
+
+priv fn duit_advances(w: ui.Scene<Msg>, sh: ui.Window, viewport: ui.Rect)
+    -> Vec<f32> needs { ui.WindowHost } {
+    let fb = sh.core.fb
+    let bytes = if fb.text.len() > 0 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    let advances: Vec<f32> = Vec.with_capacity(sh.core.fb.runs.len())
+    for run in sh.core.fb.runs {
+        let start = run.byte_off.to_u64()
+        let end = start + run.byte_len.to_u64()
+        assert end <= bytes.len
+        let base = duit_rect(run.rect)
+        let shift = std.simd.f32x2.to_array(run.shift)
+        let rect = ui.Rect.new(base.x + shift[0], base.y + shift[1], base.w, base.h)
+        // The auditor resolves per-run clips (including indexed rounded
+        // clips) and checks every visible pixel against this viewport.
+        assert duit_inside(rect, viewport) || !ui.engine.is_no_clip(duit_rect(run.clip))
+            || (run.align & ui.engine.RUN_CLIP_INDEX) != 0
+        let size = run.size_milli.to_f32() / 64.0
+        let width = if end == start { 0.0f32 }
+            else if sh.is_open() { sh.measure_bytes(bytes[start..end], size, run.face, bytes[0..0]) }
+            else {
+                let font = ui.Font.sized(size, run.face)
+                let text = ui.OutlineText {}
+                if fb.text.len() > 0 {
+                    ui.engine.TextSystem.line(text, font, fb.text, run.byte_off, run.byte_len).w
+                } else {
+                    ui.engine.TextSystem.line(text, font, w.slab.v.decl.bytes, run.byte_off, run.byte_len).w
+                }
+            }
+        assert width > 0.0 || end == start
+        advances.push(width)
+    }
+    assert advances.len() > 0
+    advances
+}
+
+priv fn duit_audit_frame(w: ui.Scene<Msg>, sh: ui.Window, tag: str)
+    -> u64 needs { ui.WindowHost, std.sys.Stdio } {
+    let cfg = duit_audit_config(w)
+    let panes = duit_audit_panes(w)
+    let targets: Vec<ui.AuditItem> = []
+    let item_pane: Vec<i32> = []
+    let geometry = duit_geometry(w, cfg.viewport, tag, dui_palette(sh.core.theme is .Light), mut targets, mut item_pane)
+    let advances = duit_advances(w, sh, cfg.viewport)
+    let warnings: Vec<ui.AuditWarning> = []
+    ui.audit_frame_panes(sh.core.fb, [], advances.view_of(), targets.view_of(), panes.view_of(), [], [], [], [], [], item_pane.view_of(), cfg, mut warnings)
+    for warn in warnings {
+        std.sys.Stdio.eprintln("$tag ${warn.kind.slug()} ${warn.ref_id}: ${warn.detail} ${duit_bounds(warn.rect)} in ${duit_bounds(warn.limit_rect)}")
+    }
+    geometry + warnings.len()
+}
+
+priv fn duit_screen(name: str) -> AppState {
+    if name == "welcome" { return dui_empty_state() }
+    let app = dui_demo_state()
+    if name == "locked" { return app }
+    if name == "locked_enabled" {
+        dui_on(mut app, Msg.PwChanged { change: duit_commit_change("sample") })
+        return app
+    }
+    if name == "welcome_create" || name == "welcome_join" || name == "join_error" || name == "joining" {
+        let empty = dui_empty_state()
+        dui_on(mut empty, Msg.OpenModal { modal: if name == "welcome_create" { .CreateVault } else { .JoinDevice } })
+        if name == "join_error" { empty.modal_error = "Check the pairing details and use an IP address and port." }
+        if name == "joining" { dui_start_job(mut empty, .Join, "Joining device…") }
+        return empty
+    }
+    if name == "locked-error" {
+        app.unlock_error = "That passphrase didn’t unlock this device."
+        return app
+    }
+    if name == "real_locked" || name == "touch_locked" || name == "touch_ready" {
+        app.is_demo = false
+        app.touch.enrolled = name != "real_locked"
+        if name == "touch_locked" { app.unlock_error = "Touch ID didn’t unlock this vault." }
+        return app
+    }
+    app.locked = false
+    // The Rune fixture uses this instant in the RFC 6238 example period.
+    let _ = dui_update_totp(mut app, 1_999_999_992_000_000_000)
+    if name == "vault" || name == "revealed" || name == "copied" || name == "delete-confirm" {
+        app.focus_search = true
+        assert app.detail is .Some(d) && d.fields[3].code.display == "279 037"
+    }
+    if name == "recovery" || name == "recovery_copied" {
+        dui_on(mut app, Msg.OpenModal { modal: .CreateVault })
+        duit_fill(mut app, .Password, "sample")
+        duit_fill(mut app, .Confirm, "sample")
+        dui_on(mut app, Msg.CreateVault)
+        assert app.modal == .Recovery && app.form.words.len() == 24
+        if name == "recovery_copied" {
+            dui_on(mut app, Msg.CopyRecovery)
+            dui_on(mut app, Msg.SavedRecovery)
+        }
+    }
+    if name == "export" || name == "export_csv" || name == "backup_preview" {
+        app.section = .Settings
+        if name == "backup_preview" {
+            app.is_demo = false
+            dui_on(mut app, Msg.OpenModal { modal: .Import })
+            app.incoming.path.set("/exports/personal.dbbk")
+            app.incoming.backup = true
+            app.incoming.preview = "Encrypted Deadbolt backup"
+            duit_fill(mut app, .Password, "sample")
+        } else {
+            dui_on(mut app, Msg.OpenModal { modal: .Export })
+            assert app.modal == .Export
+            if name == "export_csv" { dui_on(mut app, Msg.ExportMode { csv: true }) }
+        }
+    }
+    if name == "extra_fields" {
+        dui_open_edit_item(mut app)
+        duit_extra(mut app, "Account number", "0001", false)
+        duit_extra(mut app, "Recovery PIN", "723368", true)
+    }
+    if name == "listen" || name == "listening" {
+        app.is_demo = false
+        app.section = .Devices
+        app.modal = .AddDevice
+        app.pair_tab_code = true
+        app.form.hosting = true
+        app.form.path.set("192.0.2.1:8081")
+        if name == "listening" {
+            app.live = .Listen
+            app.status_toast = "Listening for 30 seconds"
+            app.form.invitation = "ABCDEF.oak-river-sky-garden-birch"
+        }
+    }
+    if name == "touch" || name == "touch_settings" || name == "settings_ready" {
+        app.section = .Settings
+        app.is_demo = false
+        app.touch.checked = true
+        app.touch.enrolled = name == "settings_ready"
+        app.touch.available = true
+        if name == "touch" {
+            app.modal = .TouchID
+            dui_begin_form(mut app, .TouchID)
+        } else { app.watcher_failed = name == "touch_settings" }
+    }
+    if name == "health_exposed" {
+        dui_on(mut app, Msg.SelectSection { section: .Health })
+        dui_apply_breaches(mut app, [deadbolt.LaBreachHit { item_id: "fly.io", title: "fly.io", count: 12 }])
+        app.status_toast = ""
+    }
+    if name == "online_send" || name == "upload_done" || name == "send_error" {
+        app.is_demo = false
+        app.settings.relay_url = "wss://relay.example.org/relay"
+        dui_on(mut app, Msg.OpenModal { modal: .Send })
+        assert !app.send.offline_only
+        if name == "upload_done" {
+            let link = db_sync.snd_encode_link("https://relay.example.org", [0u8; 16], [0u8; 32])
+            dui_send_result(mut app, move link, "", true)
+        }
+        if name == "send_error" { app.modal_error = "Set a relay URL in Settings or use an offline link." }
+    }
+    if name == "revealed" { dui_on(mut app, Msg.ToggleFieldReveal { idx: 1 }) }
+    if name == "copied" {
+        dui_copy_field(mut app, 1, false)
+        duit_publish(mut app, DUI_SECOND_NS)
+    }
+    if name == "delete-confirm" { dui_on(mut app, Msg.AskDelete) }
+    if name == "empty" { app.items = []; app.details = []; app.detail = .None }
+    if name == "devices" || name == "modal_add_device" { app.section = .Devices }
+    if name == "activity" || name == "activity_pending" || name == "modal_approval" { app.section = .Activity }
+    if name == "activity" { app.approval = .None }
+    if name == "settings" || name == "settings_bottom" { app.section = .Settings }
+    if name == "health" { dui_on(mut app, Msg.SelectSection { section: .Health }) }
+    if name == "send" || name == "send_ready" || name == "send_hidden" {
+        dui_on(mut app, Msg.OpenModal { modal: .Send })
+        if name == "send_ready" || name == "send_hidden" {
+            app.send.hidden = name == "send_hidden"
+            let link = db_sync.snd_encode_link("https://deadbolt.pw", [0u8; 16], [0u8; 32])
+            app.send.base = dui_slice_str(link, 0, link.len() - 44)
+            app.send.fragment = dui_slice_str(link, link.len() - 44, link.len())
+            app.send.link = move link
+        }
+    }
+    if name == "welcome_import" || name == "import" || name == "import_preview" {
+        if name == "welcome_import" { app = dui_empty_state() }
+        if name == "import_preview" { app.is_demo = false }
+        dui_on(mut app, Msg.OpenModal { modal: .Import })
+        if name == "import_preview" {
+            app.incoming.path.set("/exports/1Password export.csv")
+            app.incoming.preview = "Detected 1Password CSV: 29 items (1 skipped)"
+            app.incoming.count = 29
+        }
+    }
+    if name.starts_with("custom") || (name.starts_with("new_") && name != "new_login" && name != "new_note") {
+        duit_template_screen(mut app, name)
+    }
+    if name == "passkey" {
+        app.items[1].template = "Passkey"
+        app.details[1].template = "Passkey"
+        app.details[1].notes = ""
+        app.details[1].fields = [
+            dui_field("rp_id", "Relying Party ID", "github.com", false),
+            dui_field("rp_name", "Relying Party Name", "GitHub", false),
+            dui_field("username", "Username", "sam", false),
+            dui_field("cred_id", "Credential ID", "Sample-credential-identifier-for-rendering", false),
+            dui_field("passkey_key", "Private key", DUI_MASK, true),
+            dui_field("sign_count", "Sign count", "12", false),
+        ]
+        dui_sync_selected_detail(mut app)
+    }
+    if name == "clipboard" { app.section = .Settings; app.picker = .Clear }
+    if name == "new_login" { dui_on(mut app, Msg.OpenModal { modal: .NewItem }) }
+    if name == "card" {
+        dui_queue_select_item(mut app, 6)
+        app.focus_search = true
+    }
+    if name == "code-copied" {
+        app.focus_search = true
+        dui_copy_field(mut app, 3, true)
+    }
+    if name == "revoke" { app.section = .Devices; app.revoke_idx = .Some(1) }
+    if name == "real_settings" { app.section = .Settings; app.is_demo = false }
+    if name == "auto_lock" { app.section = .Settings; app.picker = .AutoLock }
+    if name == "no_match" { app.search_field.set("missing"); dui_filter(mut app) }
+    if name == "recently_deleted" || name.starts_with("trash_") {
+        if name != "trash_empty" {
+            for _ in 0..3u64 {
+                dui_arm_delete(mut app)
+                dui_delete_selected_item(mut app)
+            }
+            assert app.trash_items.len() == 3
+        }
+        dui_on(mut app, Msg.SelectSection { section: .Trash })
+        dui_select_trash(mut app, 0)
+        if name == "trash_erase" || name == "trash_all" { dui_arm_erase(mut app, name == "trash_all") }
+        app.status_toast = ""
+    }
+    if name == "new_note" || name == "secure_note" {
+        dui_on(mut app, Msg.OpenModal { modal: .NewItem })
+        dui_type_choice(mut app, 4)
+        app.new_title.set("Alarm codes")
+        dui_draft_notes_changed(mut app, duit_commit_change("Sample secure note text."))
+        if name == "secure_note" {
+            dui_save_new_item(mut app)
+            app.status_toast = ""
+        }
+    }
+    if name == "real_edit" { app.is_demo = false; dui_open_edit_item(mut app) }
+    if name == "otp_error" || name == "signin" || name == "type_picker" {
+        dui_on(mut app, Msg.OpenModal { modal: .NewItem })
+        if name == "type_picker" { app.picker = .Type }
+        if name == "signin" { app.picker = .SignIn }
+        if name == "otp_error" {
+            app.new_title.set("Example")
+            dui_on(mut app, Msg.NewOtpChanged { change: duit_commit_change("invalid!!!") })
+            dui_save_new_item(mut app)
+            assert app.modal_error.len() != 0
+        }
+    }
+    if name == "edit" || name == "modal_edit_item" {
+        dui_open_edit_item(mut app)
+        if name == "edit" { app.new_user.set("alex@example.com") }
+        else {
+            app.new_user.set("alex@engineering.example.org")
+            app.new_url.set("https://accounts.example.org/login")
+            assert app.modal == .EditItem && app.new_user.value.len() > 23 && app.new_url.value.len() > 23
+        }
+    }
+    if name == "modal_add_device" { app.modal = .AddDevice }
+    if name == "vault_menu" { app.vault_menu_open = true }
+    if name == "modal_approval" { app.modal = .Approval }
+    app
+}
+
+priv fn duit_resize_ready(w: ui.Scene<Msg>) {
+    assert !w.slab.v.reads_viewport && w.auto_confirm
+        && w.slab.v.decl.surfaces.len() == 0 && w.slab.shown.surfaces.len() == 0
+    assert w.slab.v.decl.len() > 0 && !(w.pending is .Rebuild(_)) && !w.needs_routes_step()
+}
+
+priv fn duit_resize_geometry(w: ui.Scene<Msg>, name: str) {
+    let shown = w.slab.shown
+    let main = ui.key("root").child("shell").child("main")
+    if name == "vault" || name == "vault_menu" {
+        let pane = main.child("items_pane")
+        let list = pane.child("list_col")
+        let .Some(seam) = shown.find(pane.child("divider")) else { assert false; return }
+        let .Some(header) = shown.find(list.child("search_row")) else { assert false; return }
+        let .Some(field) = shown.find(dui_search_key()) else { assert false; return }
+        let .Some(add) = shown.find(list.child("search_row").child("new_btn")) else { assert false; return }
+        let .Some(toolbar) = shown.find(dui_detail_id().child("toolbar")) else { assert false; return }
+        let .Some(heading) = shown.find(dui_fields_id().child("heading")) else { assert false; return }
+        let p = dui_palette(false)
+        assert shown.presented[seam] == ui.Rect.new(449.0, 9.0, 1.0, w.slab.v.vh - 18.0)
+        assert shown.style[seam].bg == .Some(p.divider)
+        assert shown.style[field].border_w == 1.0
+        assert shown.style[field].border == .Some(if name == "vault" { p.focus } else { p.search_edge })
+        for i in [header, toolbar] { assert shown.presented[i].y == 9.0 && shown.presented[i].h == 54.0 }
+        for i in [field, add] { assert shown.presented[i].y + shown.presented[i].h * 0.5 == 36.0 }
+        assert shown.presented[heading].x == 498.0
+        assert shown.presented[heading].w == std.num.min<f32>(620.0, w.slab.v.vw - 555.0)
+    }
+    for key in ["devices_pane", "activity_pane", "health_pane", "trash_pane", "settings_pane"] {
+        if shown.find(main.child(key)) is .Some(i) {
+            let r = shown.presented[i]
+            let pad = shown.style[i].pad
+            assert pad.left == 44.0 && pad.right == 44.0
+            assert r.w == std.num.min<f32>(768.0, w.slab.v.vw - 194.0)
+            assert r.x + r.right() == w.slab.v.vw + 176.0
+        }
+    }
+}
+
+test "duit_live_resize_all_screens_reuse_the_presented_declaration" {
+    provide { ui.WindowHost } {
+        for name in ["vault", "vault_menu", "devices", "activity", "health", "recently_deleted",
+            "settings", "locked", "new_login", "welcome_create", "export", "send", "clipboard", "type_picker"] {
+            let w = ui.Scene.open<Msg>(2048, 820.0, 540.0)
+            let app = duit_screen(name)
+            let sh = ui.Window.headless(.Dark)
+            dui_present_frames(mut w, mut app, mut sh)
+            duit_resize_ready(w)
+            duit_resize_geometry(w, name)
+            w.input(mut app, .Resize { width: 1440.0, height: 900.0 })
+            assert w.step_host(app, mut sh) is .Relayout
+            duit_resize_ready(w)
+            duit_resize_geometry(w, name)
+        }
+    }
+}
+
+test "duit_live_resize_tall_vault_menu_keeps_actions_in_view" {
+    provide { ui.WindowHost } {
+        let app = duit_screen("vault_menu")
+        for i in 1..48u64 { app.vaults.push(VaultSummary { name: "Vault $i", path: "", in_registry: true }) }
+        let w = ui.Scene.open<Msg>(2048, 1440.0, 900.0)
+        let sh = ui.Window.headless(.Dark)
+        let key = ui.key("root").child("vault_menu_bg").child("anchor").child("vault_menu")
+        for size in [(1440.0f32, 900.0f32), (760.0f32, 480.0f32)] {
+            let (width, height) = size
+            w.input(mut app, .Resize { width, height })
+            dui_present_frames(mut w, mut app, mut sh)
+            duit_resize_ready(w)
+            let .Some(menu) = w.slab.shown.find(key) else { assert false; return }
+            let .Some(open) = w.slab.shown.find(key.child("recover").child("open")) else { assert false; return }
+            let .Some(list) = w.slab.shown.find(key.child("vaults").child("scroll")) else { assert false; return }
+            let pane = w.slab.shown.presented[menu]
+            assert pane == ui.Rect.new(12.0, 88.0, 200.0, height - 100.0)
+            assert w.slab.shown.presented[open].bottom() == pane.bottom() - 6.0
+            assert w.slab.shown.presented[list].h == pane.h - 117.0
+        }
+    }
+}
+
+priv fn duit_shot_name(name: str, light: bool) -> str {
+    let mode = if light { "light" } else { "dark" }
+    if name == "vault" { return "vault-$mode" }
+    if name == "touch_ready" { return "locked-$mode" }
+    if name == "settings_ready" { return "settings-$mode" }
+    if name == "vault_menu" { return "menu-$mode" }
+    if light { return "" }
+    if name == "recently_deleted" { return "trash-dark" }
+    if name == "welcome_create" { return "create-vault-dark" }
+    if name == "online_send" { return "send-dark" }
+    if name == "upload_done" { return "send-uploaded-dark" }
+    if name == "health_exposed" { return "health-dark" }
+    if name == "export" || name == "recovery" { return "$name-dark" }
+    if name == "activity_pending" { return "activity-dark" }
+    if name == "new_login" { return "new-login-dark" }
+    if name == "modal_approval" { return "modal-approval-dark" }
+    if name == "devices" { return "devices-dark" }
+    ""
+}
+
+priv fn duit_retina(mut sh: ui.Window, width: u64, height: u64, name: str, dir: str)
+    -> u64 needs { ui.WindowHost, std.sys.Stdio } {
+    let w = ui.Scene.open<Msg>(2048, width.to_f32(), height.to_f32())
+    w.prefer(.Instant)
+    let app = duit_screen(name)
+    let light = sh.core.theme is .Light
+    app.settings.theme = if light { deadbolt.SS_THEME_LIGHT } else { deadbolt.SS_THEME_DARK }
+    app.is_light = app.settings.theme == deadbolt.SS_THEME_LIGHT
+    assert app.is_light == light
+    let mode = if light { "light" } else { "dark" }
+    let tag = "${width}x${height} $mode $name"
+    // Warm both buffers and the actual host shaping cache for this scene.
+    for _ in 0..2u64 {
+        w.invalidate()
+        dui_prepare_frame(mut w, mut app)
+        let k = w.step_host(app, mut sh)
+        let _ = dui_after_layout(mut w, mut app)
+        if name == "settings_bottom" {
+            for r in w.routing.displayed.scrolls {
+                let _ = w.eph.scroll_by(ui.Id { bits: r.key }, r.most, r.most, w.now_ns)
+            }
+        }
+        let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), k, false)
+    }
+    let ticking = name == "vault" || name == "copied"
+    let before = std.perf.heap_allocs()
+    if ticking { assert !dui_update_totp(mut app, 1_999_999_992_008_333_333) }
+    if name == "copied" { assert !dui_expire_toast(mut app, 1_008_333_333) }
+    w.invalidate()
+    dui_prepare_frame(mut w, mut app)
+    let kind = w.step_host(app, mut sh)
+    let rebuilds = std.perf.heap_allocs() - before
+    assert kind is .Rebuild(_)
+    let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), kind, false)
+    let start = std.perf.heap_allocs()
+    if ticking {
+        assert !dui_update_totp(mut app, 1_999_999_992_016_666_666)
+        if name == "copied" { assert !dui_expire_toast(mut app, 1_016_666_666) }
+        dui_prepare_frame(mut w, mut app)
+    } else { w.pending = .Paint }
+    let paint = w.step_host(app, mut sh)
+    let paints = std.perf.heap_allocs() - start
+    assert paint is .Paint
+    let _ = sh.flush_offscreen(w.slab.v.decl.bytes.view_of(), paint, false)
+    assert !w.wants_frame()
+    duit_resize_ready(w)
+    let n = duit_audit_frame(w, sh, tag)
+    let shot = duit_shot_name(name, light)
+    if dir.len() > 0 && (width == 820 || width == 1440) && shot.len() > 0 {
+        let file = if name == "vault" || width == 1440 { "$shot-$width" } else { shot }
+        assert sh.screenshot("$dir/$file.png")
+    }
+    std.sys.Stdio.eprintln("$tag: ${sh.core.fb.runs.len()} runs, $n findings, warm allocations $rebuilds/$paints")
+    n + rebuilds + paints
+}
+
+test "duit_retina_coretext_screens_and_viewports" {
+    provide { ui.WindowHost, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let dir = std.sys.Env.var("DEADBOLT_UI_SHOT_DIR") ?? ""
+        if ui.host_capabilities().is_empty() {
+            std.sys.Stdio.eprintln("GPU unavailable: no host capabilities")
+            return
+        }
+        let findings: u64 = 0
+        let opened: u64 = 0
+        for light in [false, true] {
+            for size in [(820u64, 540u64), (1080u64, 720u64), (1440u64, 900u64), (760u64, 480u64)] {
+                let (width, height) = size
+                let sh = ui.Window.open(width.to_f32(), height.to_f32(), "Deadbolt", dui_theme(light), .Headless { scale: .Retina2x })
+                if !sh.is_open() {
+                    std.sys.Stdio.eprintln("GPU unavailable: offscreen ${width}x$height")
+                    continue
+                }
+                defer sh.close()
+                assert dui_register_fonts(mut sh, "./apps/deadbolt-ui/fonts")
+                opened += 1
+                let pixels = sh.pixel_size()
+                assert pixels.w.to_u64() == width * 2 && pixels.h.to_u64() == height * 2
+                for name in ["locked", "vault", "devices", "activity", "settings", "new_login",
+                    "modal_approval", "edit", "modal_edit_item", "modal_add_device", "vault_menu",
+                    "welcome", "empty", "revealed", "copied", "delete-confirm", "activity_pending", "real_locked",
+                    "welcome_create", "welcome_join", "locked-error", "card", "code-copied", "revoke",
+                    "real_settings", "auto_lock", "no_match", "recently_deleted", "new_note", "secure_note",
+                    "otp_error", "signin", "type_picker", "real_edit", "health", "send", "send_ready",
+                    "import", "import_preview", "welcome_import", "passkey", "custom", "clipboard",
+                    "new_credit_card", "new_api_credential", "new_ssh_key", "new_identity", "new_passkey", "new_database",
+                    "new_wifi", "new_document", "new_passport", "new_bank_account", "new_software_license", "new_server",
+                    "custom_saved", "custom_picker", "locked_enabled", "send_hidden", "settings_bottom",
+                    "recovery", "recovery_copied", "export", "export_csv", "backup_preview", "extra_fields",
+                    "health_exposed", "touch", "touch_settings", "touch_locked", "listen", "listening",
+                    "touch_ready", "settings_ready", "join_error", "joining",
+                    "online_send", "upload_done", "send_error", "trash_empty", "trash_erase", "trash_all"] {
+                    findings += duit_retina(mut sh, width, height, name, dir)
+                }
+            }
+        }
+        assert opened == 8
+        assert findings == 0
+    }
+}
+
+
+/// Real HostEvents, deterministic time and the same draft/focus handoff as
+/// the desktop loop. Hit points come from the last presented geometry.
+priv struct DuitSim {
+    w: ui.Scene<Msg>, app: AppState, sh: ui.Window,
+    ns: u64 = 1_000_000_000, steps: u64 = 0,
+}
+
+priv fn duit_frame(mut t: DuitSim) {
+    if t.app.pending_ops.len() > 0 {
+        provide {
+            std.sys.Fs = std.sys.MemFs,
+            std.sys.Env.Test,
+            std.sys.Clock.Test,
+            std.sys.Random = duit_DetRandom,
+        } {
+            if dui_drain_pending(mut t.app) { t.w.invalidate() }
+        }
+    }
+    if dui_update_totp(mut t.app, 1_700_000_023_000_000_000 + t.ns) { t.w.invalidate() }
+    if dui_expire_toast(mut t.app, t.ns) { t.w.invalidate() }
+    t.sh.core.theme = dui_theme(t.app.is_light)
+    // As on desktop, a restored scroll offset or focus transfer may move
+    // the next input target. Present its final geometry before returning.
+    loop {
+        dui_prepare_frame(mut t.w, mut t.app)
+        if !t.w.wants_frame() { return }
+        let k = t.w.step(t.app, mut t.sh, ui.OutlineText {})
+        if k is .Idle || !dui_after_layout(mut t.w, mut t.app) { return }
+    }
+}
+
+priv fn duit_route(mut t: DuitSim, kind: u32, a: i32, b: i32, cmd: bool) needs { ui.WindowHost } {
+    t.ns += 8_333_333
+    let ev = ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(ui.Mods { cmd }), a, b, t_ns: t.ns }
+    assert dui_route_event(t.sh, ev, mut t.w, mut t.app)
+    duit_frame(mut t)
+}
+
+priv fn duit_settle(mut t: DuitSim) needs { ui.WindowHost } {
+    t.ns += 2_000_000_000
+    duit_route(mut t, ui.engine.EV_TICK, 0, 0, false)
+    assert !t.w.wants_frame()
+}
+
+priv fn duit_key(mut t: DuitSim, code: i32, cmd: bool) needs { ui.WindowHost } {
+    duit_route(mut t, ui.engine.EV_KEY, code, 0, cmd)
+    t.steps += 1
+}
+
+priv fn duit_type(mut t: DuitSim, ch: i32) needs { ui.WindowHost } {
+    duit_route(mut t, ui.engine.EV_TEXT, 0, ch, false)
+    t.steps += 1
+}
+
+priv fn duit_hit(mut t: DuitSim, id: ui.Id) needs { ui.WindowHost } {
+    let .Some(i) = t.w.slab.shown.find(id) else { assert false; return }
+    let r = t.w.slab.shown.presented[i]
+    assert r.w > 0.0 && r.h >= 22.0
+    if duit_scroll_parent(t.w, i) is .Some(view) && !duit_inside(r, view) {
+        let x = ((view.x + view.w * 0.5) * 16.0).to_i32()
+        let y = ((view.y + view.h * 0.5) * 16.0).to_i32()
+        duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
+        let dy = r.y + r.h * 0.5 - view.y - view.h * 0.5
+        duit_route(mut t, ui.engine.EV_SCROLL, 0, (-dy * 16.0).to_i32(), false)
+        let .Some(at) = t.w.slab.shown.find(id) else { assert false; return }
+        r = t.w.slab.shown.presented[at]
+        assert duit_inside(r, view)
+    }
+    let x = ((r.x + r.w * 0.5) * 16.0).to_i32()
+    let y = ((r.y + r.h * 0.5) * 16.0).to_i32()
+    duit_route(mut t, ui.engine.EV_MOVE, x, y, false)
+    duit_route(mut t, ui.engine.EV_DOWN, x, y, false)
+    duit_route(mut t, ui.engine.EV_UP, x, y, false)
+    t.steps += 1
+}
+
+priv fn duit_warm(mut t: DuitSim) {
+    for _ in 0..2u64 { t.w.invalidate(); duit_frame(mut t) }
+    let before = std.perf.heap_allocs()
+    t.w.invalidate()
+    duit_frame(mut t)
+    assert std.perf.heap_allocs() == before
+    assert !t.w.wants_frame()
+    t.w.pending = .Paint
+    assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Paint
+    assert std.perf.heap_allocs() == before && !t.w.wants_frame()
+}
+
+test "duit_long_username_and_url_warm_frames" {
+    let t = DuitSim {
+        w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+        app: duit_screen("modal_edit_item"), sh: ui.Window.headless(.Dark),
+    }
+    t.w.prefer(.Instant)
+    duit_warm(mut t)
+    let uri = "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP"
+    let user = duit_replace_change(t.app.new_user.value.len(), uri)
+    let url = duit_replace_change(t.app.new_url.value.len(), uri)
+    ui.dispatch(mut t.w, mut t.app, .NewUserChanged { change: move user })
+    ui.dispatch(mut t.w, mut t.app, .NewUrlChanged { change: move url })
+    assert t.app.user_mask.value.len() == uri.len() * 3 && t.app.url_mask.value.len() == uri.len() * 3
+    duit_warm(mut t)
+}
+
+priv fn duit_assert_selected(t: DuitSim, idx: u64) {
+    assert t.app.selected_item == idx
+    let id = dui_list_id().index(idx).child("row").child("pick")
+    let .Some(i) = t.w.slab.shown.find(id) else { assert false; return }
+    assert t.w.slab.shown.style[i].bg == .Some(dui_palette(t.app.is_light).selected)
+    let clip = t.w.slab.shown.clip[i]
+    assert duit_inside(t.w.slab.shown.presented[i], ui.Rect { h: clip.h - DUI_SCROLL_FADE, ..clip })
+}
+
+test "duit_host_events_unlock_to_approval_and_lock" {
+    provide { ui.WindowHost } {
+        let t = DuitSim {
+            w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+            app: dui_demo_state(), sh: ui.Window.headless(.Dark),
+        }
+        let root = ui.key("root")
+        let sidebar = root.child("shell").child("sidebar")
+        let main = root.child("shell").child("main")
+        let fields = dui_fields_id()
+        let password = fields.child("credentials").index(1).child("value_row").child("actions")
+        let modal = duit_dialog_id()
+        duit_frame(mut t)
+        duit_warm(mut t)
+        let pw = dui_master_id()
+        duit_hit(mut t, pw)
+        assert t.w.eph.focus == pw
+        duit_type(mut t, 0xe9)
+        duit_type(mut t, 'x')
+        assert t.app.pw_field.value == "éx" && t.app.pw_mask.value == "••"
+        duit_key(mut t, 63234, false)
+        duit_key(mut t, 127, false)
+        assert t.app.pw_field.value == "x" && t.app.pw_mask.value == "•"
+        duit_key(mut t, 13, false)
+        assert !t.app.locked && t.app.pw_field.value == "" && t.app.items.len() == 7
+        duit_settle(mut t)
+        // Leave full motion enabled; these assertions run before another tick.
+        duit_key(mut t, 63233, false)
+        duit_assert_selected(t, 2)
+        duit_key(mut t, 63232, false)
+        duit_assert_selected(t, 1)
+        duit_hit(mut t, password.child("reveal").child("hit"))
+        assert t.app.detail is .Some(open) && open.fields[1].revealed
+        duit_hit(mut t, password.child("reveal").child("hit"))
+        assert t.app.detail is .Some(closed) && !closed.fields[1].revealed
+        duit_hit(mut t, fields.index(3).child("otp").child("actions").child("copy").child("hit"))
+        assert t.app.pending_secret && t.app.pending_clip is .Some(text) && text.len() == 6
+        duit_publish(mut t.app, t.ns)
+        assert t.app.clip_clear_at_ns == t.ns + 30_000_000_000
+
+        duit_key(mut t, 'k', true)
+        assert t.w.eph.focus == dui_search_key()
+        duit_type(mut t, 'g')
+        duit_type(mut t, 'i')
+        duit_type(mut t, 't')
+        assert t.app.search_field.value == "git" && dui_results(t.app) == 2
+        duit_key(mut t, 63233, false)
+        duit_assert_selected(t, 3)
+        duit_key(mut t, 63232, false)
+        duit_assert_selected(t, 1)
+        duit_type(mut t, 'h')
+        assert t.app.search_field.value == "gith" && dui_results(t.app) == 1
+        duit_assert_selected(t, 1)
+        duit_key(mut t, 27, false)
+        assert t.app.search_field.value == "" && dui_results(t.app) == 7
+
+        duit_hit(mut t, sidebar.child("nav_devices").child("btn"))
+        assert t.app.section == .Devices
+        duit_settle(mut t)
+        let peer = main.child("devices_pane").child("device_list").child("scroll").child("devices").index(1).child("device")
+        duit_hit(mut t, peer.child("revoke"))
+        assert t.app.devices[1].active && t.app.revoke_idx == .Some(1)
+        duit_key(mut t, 27, false)
+        assert t.app.devices[1].active && t.app.revoke_idx is .None
+        duit_hit(mut t, peer.child("revoke"))
+        duit_hit(mut t, peer.child("body").child("cancel"))
+        assert t.app.devices[1].active && t.app.revoke_idx is .None
+        duit_hit(mut t, sidebar.child("nav_activity").child("btn"))
+        assert t.app.section == .Activity
+        duit_hit(mut t, sidebar.child("nav_settings").child("btn"))
+        assert t.app.section == .Settings
+        duit_hit(mut t, sidebar.child("nav_items").child("btn"))
+        assert t.app.section == .Items
+        duit_settle(mut t)
+        duit_warm(mut t)
+
+        duit_key(mut t, 'n', true)
+        assert t.app.modal == .NewItem
+        assert t.w.eph.focus == dui_editor_id().child("title_group").child("nt")
+        duit_key(mut t, 'g', true)
+        assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
+        duit_settle(mut t)
+        duit_hit(mut t, dui_form_id().child("pass_group").child("generator").child("phrase"))
+        assert t.app.new_pass.value.contains("-") && !t.app.draft_revealed
+        duit_key(mut t, 27, false)
+        assert t.app.modal == .None && t.app.new_pass.value == ""
+        duit_key(mut t, 'e', true)
+        assert t.app.modal == .EditItem && t.app.new_title.value == "github.com"
+        duit_key(mut t, 'g', true)
+        assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
+        duit_key(mut t, 27, false)
+        assert t.app.modal == .None
+
+        duit_hit(mut t, sidebar.child("nav_activity").child("btn"))
+        duit_hit(mut t, main.child("activity_pane").child("header").child("pending"))
+        assert t.app.modal == .Approval
+        duit_settle(mut t)
+        duit_hit(mut t, modal.child("matches").child("scroll").index(1).child("option").child("pick"))
+        assert t.app.approval is .Some(a) && a.picked_idx == 1
+        duit_warm(mut t)
+        duit_hit(mut t, modal.child("footer").child("approve"))
+        assert t.app.modal == .None && t.app.approval is .None
+        assert t.app.activity[0].allowed && t.app.activity[0].summary.contains("gitlab.com")
+        duit_key(mut t, 'k', true)
+        assert t.app.section == .Items && t.w.eph.focus == dui_search_key()
+        duit_key(mut t, 'l', true)
+        assert t.app.locked && t.app.items.len() == 0 && t.app.session is .None
+        assert t.app.pw_field.value == "" && t.app.detail is .None && t.app.devices.len() == 0
+        assert t.app.clip_clear_at_ns == 0 && t.app.clear_clip
+        assert t.steps == 40
+        duit_settle(mut t)
+        duit_warm(mut t)
+    }
+}
+
+test "duit_virtual_list_sparse_filter_and_same_frame_scroll" {
+    provide { ui.WindowHost } {
+        let t = DuitSim {
+            w: ui.Scene.open<Msg>(2048, 820.0, 540.0),
+            app: dui_demo_state(), sh: ui.Window.headless(.Dark),
+        }
+        t.app.locked = false
+        t.app.vaults[0].name = "A vault with a long display name"
+        for i in 7..4096u64 {
+            let title = if i == 7 || i == 4095 { "Zebra $i" } else { "Service $i" }
+            let id = "id-$i"
+            t.app.items.push(ItemRow {
+                id: id.clone(), title: title.clone(), username: "a-long-username@division.example.org",
+                url: "", template: "Login", has_conflict: false, seq: 0,
+            })
+            t.app.details.push(ItemDetailView { id, title, template: "Login", fields: [], notes: "", has_conflict: false })
+        }
+        duit_frame(mut t)
+        assert t.w.slab.v.decl.len() < 512
+        // The native resize callback can double the window height without
+        // rerunning draw. A real row still covers the new bottom edge.
+        t.w.input(mut t.app, .Resize { width: 820.0, height: 1080.0 })
+        assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Relayout
+        let .Some(view) = t.w.slab.shown.find(dui_list_id()) else { assert false; return }
+        let .Some(last) = t.w.slab.shown.find(dui_list_id().index(20)) else { assert false; return }
+        let bottom = t.w.slab.shown.presented[view].bottom()
+        let row_at_edge = t.w.slab.shown.presented[last]
+        assert row_at_edge.y < bottom && row_at_edge.bottom() >= bottom
+        t.w.input(mut t.app, .Resize { width: 820.0, height: 540.0 })
+        assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Relayout
+        for row in 2..12u64 {
+            duit_key(mut t, 63233, false)
+            duit_assert_selected(t, row)
+        }
+        assert t.app.list_start > 0
+        duit_key(mut t, 'k', true)
+        duit_type(mut t, 'z')
+        duit_type(mut t, 'e')
+        assert dui_results(t.app) == 2
+        duit_assert_selected(t, 7)
+        duit_key(mut t, 63233, false)
+        duit_assert_selected(t, 4095)
+        duit_key(mut t, 27, false)
+        assert dui_results(t.app) == 4096
+        duit_assert_selected(t, 4095)
+        assert t.app.list_start > 4000 && t.w.slab.v.decl.len() < 512
+        // On return from a live drag, a previous bottom offset can be
+        // beyond the new range. The last row should still meet the fade.
+        t.w.input(mut t.app, .Resize { width: 1440.0, height: 900.0 })
+        assert t.w.step(t.app, mut t.sh, ui.OutlineText {}) is .Relayout
+        duit_frame(mut t)
+        let .Some(tall) = t.w.slab.shown.find(dui_list_id()) else { assert false; return }
+        let .Some(tail) = t.w.slab.shown.find(dui_list_id().index(4095)) else { assert false; return }
+        let end = t.w.slab.shown.presented[tall].bottom() - DUI_SCROLL_FADE
+        assert t.w.slab.shown.presented[tail].bottom() == end
+        duit_settle(mut t)
+        duit_warm(mut t)
+    }
+}

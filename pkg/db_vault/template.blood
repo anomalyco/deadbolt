@@ -1,0 +1,460 @@
+/// Lean built-in item templates, custom template validation, and canonical
+/// binary list codec (prefix `tpl_`).
+/// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+/// See `INTERFACE.md` §3.8 and `docs/ARCHITECTURE.md` (D2).
+namespace db_vault
+
+/// Template wire format version (pinned to 1).
+pub const TPL_VERSION: u8 = 1u8
+/// Maximum fields allowed in a single template.
+pub const TPL_MAX_FIELDS: u64 = 32u64
+/// Maximum user-created custom templates allowed per vault.
+pub const TPL_MAX_CUSTOM: u64 = 64u64
+/// Maximum UTF-8 byte length of a template or field identifier.
+pub const TPL_MAX_ID_LEN: u64 = 64u64
+/// Maximum UTF-8 byte length of a human-readable template name or field label.
+pub const TPL_MAX_NAME_LEN: u64 = 128u64
+
+/// Input/rendering kind for a template field (wire tags `0..=5`).
+@derive(Copy, Eq, Show)
+pub enum FieldKind {
+    Text,
+    Secret,
+    Url,
+    Email,
+    Multiline,
+    Totp,
+}
+
+/// One typed field definition inside a `Template`.
+pub struct TemplateFieldSpec {
+    pub name: str,
+    pub label: str,
+    pub kind: FieldKind,
+    pub required: bool,
+}
+
+/// Built-in or user-created vault item template.
+pub struct Template {
+    pub id: str,
+    pub name: str,
+    pub fields: Vec<TemplateFieldSpec>,
+    pub is_builtin: bool,
+}
+
+// --- internal helpers ---
+
+@derive(Copy)
+priv struct tpl_Reader {
+    at: u64,
+    end: u64,
+}
+
+priv fn tpl_reader(bytes: [u8]) -> tpl_Reader {
+    tpl_Reader { at: 0u64, end: bytes.len() }
+}
+
+priv fn tpl_take(mut r: tpl_Reader, n: u64) -> u64 fails { VaultError } {
+    if r.end - r.at < n {
+        fail .Truncated
+    }
+    let start: u64 = r.at
+    r.at = start + n
+    start
+}
+
+priv fn tpl_read_u8(mut r: tpl_Reader, src: [u8]) -> u8 fails { VaultError } {
+    let at: u64 = tpl_take(mut r, 1u64)?
+    src[at]
+}
+
+priv fn tpl_read_u32_le(mut r: tpl_Reader, src: [u8]) -> u64 fails { VaultError } {
+    std.bytes.load_u32_le(src, tpl_take(mut r, 4u64)?).to_u64()
+}
+
+priv fn tpl_read_str(mut r: tpl_Reader, src: [u8], max_len: u64) -> str fails { VaultError } {
+    let n: u64 = tpl_read_u32_le(mut r, src)?
+    if n > max_len { fail .InvalidFormat }
+    let at: u64 = tpl_take(mut r, n)?
+    let text: str = try {
+        std.text.from_utf8_slice(src[at..at + n])?
+    } catch {
+        _ => fail .InvalidFormat
+    }
+    text
+}
+
+priv fn tpl_read_bool(mut r: tpl_Reader, src: [u8]) -> bool fails { VaultError } {
+    let b: u8 = tpl_read_u8(mut r, src)?
+    if b == 0u8 { return false }
+    if b == 1u8 { return true }
+    fail .InvalidFormat
+}
+
+priv fn tpl_push_u32_le(mut out: std.bytes.Bytes, v: u64) fails { VaultError } {
+    if v > 0xffff_ffffu64 { fail .InvalidParam }
+    out.push_u32_le(v.to_u32())
+}
+
+priv fn tpl_push_str(mut out: std.bytes.Bytes, s: str) fails { VaultError } {
+    tpl_push_u32_le(mut out, s.len())?
+    out.push_str(s)
+}
+
+priv fn tpl_push_bool(mut out: std.bytes.Bytes, value: bool) {
+    if value { out.push_byte(1u8) } else { out.push_byte(0u8) }
+}
+
+priv fn tpl_kind_tag(kind: FieldKind) -> u8 {
+    match kind {
+        FieldKind.Text => 0u8,
+        FieldKind.Secret => 1u8,
+        FieldKind.Url => 2u8,
+        FieldKind.Email => 3u8,
+        FieldKind.Multiline => 4u8,
+        FieldKind.Totp => 5u8,
+    }
+}
+
+priv fn tpl_parse_kind(tag: u8) -> FieldKind fails { VaultError } {
+    if tag == 0u8 { return FieldKind.Text }
+    if tag == 1u8 { return FieldKind.Secret }
+    if tag == 2u8 { return FieldKind.Url }
+    if tag == 3u8 { return FieldKind.Email }
+    if tag == 4u8 { return FieldKind.Multiline }
+    if tag == 5u8 { return FieldKind.Totp }
+    fail .InvalidFormat
+}
+
+priv fn tpl_is_id_byte(b: u8) -> bool {
+    if b >= 97u8 && b <= 122u8 { return true }
+    if b >= 48u8 && b <= 57u8 { return true }
+    b == 95u8 || b == 45u8
+}
+
+priv fn tpl_check_id(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > TPL_MAX_ID_LEN {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        if !tpl_is_id_byte(s.byte(i)) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn tpl_check_name(s: str) -> bool {
+    s.len() > 0u64 && s.len() <= TPL_MAX_NAME_LEN
+}
+
+priv fn tpl_check_fields(fields: [TemplateFieldSpec]) -> bool {
+    if fields.len() > TPL_MAX_FIELDS {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < fields.len() {
+        if !tpl_check_id(fields[i].name) || !tpl_check_name(fields[i].label) {
+            return false
+        }
+        let j: u64 = 0u64
+        while j < i {
+            if fields[j].name == fields[i].name {
+                return false
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn tpl_check_parts(id: str, name: str, fields: [TemplateFieldSpec]) -> bool {
+    tpl_check_id(id) && tpl_check_name(name) && tpl_check_fields(fields)
+}
+
+/// Return `true` when `id` matches one of the 14 built-in template IDs (zero allocation).
+pub fn tpl_is_builtin_id(id: str) -> bool {
+    id == "login"
+        || id == "credit_card"
+        || id == "api_credential"
+        || id == "ssh_key"
+        || id == "secure_note"
+        || id == "identity"
+        || id == "passkey"
+        || id == "database"
+        || id == "wifi"
+        || id == "document"
+        || id == "passport"
+        || id == "bank_account"
+        || id == "software_license"
+        || id == "server"
+}
+
+priv fn tpl_has_id(src: [Template], id: str) -> bool {
+    let i: u64 = 0u64
+    while i < src.len() {
+        if src[i].id == id {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn tpl_clone_at(src: [Template], i: u64) -> Template {
+    let fields: Vec<TemplateFieldSpec> = Vec.with_capacity(src[i].fields.len())
+    let j: u64 = 0u64
+    while j < src[i].fields.len() {
+        fields.push(TemplateFieldSpec {
+            name: src[i].fields[j].name.clone(),
+            label: src[i].fields[j].label.clone(),
+            kind: src[i].fields[j].kind,
+            required: src[i].fields[j].required,
+        })
+        j += 1u64
+    }
+    Template {
+        id: src[i].id.clone(),
+        name: src[i].name.clone(),
+        fields: fields,
+        is_builtin: src[i].is_builtin,
+    }
+}
+
+priv fn tpl_f(name: str, label: str, kind: FieldKind, required: bool) -> TemplateFieldSpec {
+    TemplateFieldSpec { name: name.clone(), label: label.clone(), kind: kind, required: required }
+}
+
+priv fn tpl_b(id: str, name: str, move fields: Vec<TemplateFieldSpec>) -> Template {
+    Template { id: id.clone(), name: name.clone(), fields: move fields, is_builtin: true }
+}
+
+/// Return the 14 built-in templates, each with `is_builtin = true`.
+pub fn tpl_builtins() -> Vec<Template> {
+    let out: Vec<Template> = Vec.with_capacity(14u64)
+
+    out.push(tpl_b("login", "Login", [
+        tpl_f("username", "Username", FieldKind.Text, true),
+        tpl_f("password", "Password", FieldKind.Secret, true),
+        tpl_f("url", "URL", FieldKind.Url, false),
+        tpl_f("totp_seed", "Authenticator Key", FieldKind.Totp, false),
+    ]))
+    out.push(tpl_b("credit_card", "Credit Card", [
+        tpl_f("cardholder", "Cardholder Name", FieldKind.Text, true),
+        tpl_f("card_number", "Card Number", FieldKind.Secret, true),
+        tpl_f("expiry", "Expiry", FieldKind.Text, true),
+        tpl_f("cvv", "Security Code", FieldKind.Secret, true),
+        tpl_f("pin", "PIN", FieldKind.Secret, false),
+    ]))
+    out.push(tpl_b("api_credential", "API Credential", [
+        tpl_f("service", "Service", FieldKind.Text, true),
+        tpl_f("key_id", "Key ID", FieldKind.Text, false),
+        tpl_f("api_secret", "API Secret", FieldKind.Secret, true),
+        tpl_f("endpoint", "Endpoint URL", FieldKind.Url, false),
+    ]))
+    out.push(tpl_b("ssh_key", "SSH Key", [
+        tpl_f("username", "Username", FieldKind.Text, true),
+        tpl_f("private_key", "Private Key", FieldKind.Secret, true),
+        tpl_f("passphrase", "Passphrase", FieldKind.Secret, false),
+        tpl_f("public_key", "Public Key", FieldKind.Multiline, false),
+        tpl_f("host", "Host", FieldKind.Text, false),
+    ]))
+    out.push(tpl_b("secure_note", "Secure Note", [
+        tpl_f("note", "Note", FieldKind.Secret, true),
+    ]))
+    out.push(tpl_b("identity", "Identity", [
+        tpl_f("first_name", "First Name", FieldKind.Text, true),
+        tpl_f("last_name", "Last Name", FieldKind.Text, false),
+        tpl_f("email", "Email", FieldKind.Email, false),
+        tpl_f("phone", "Phone", FieldKind.Text, false),
+        tpl_f("address", "Address", FieldKind.Multiline, false),
+        tpl_f("company", "Company", FieldKind.Text, false),
+    ]))
+    out.push(tpl_b("passkey", "Passkey", [
+        tpl_f("rp_id", "Relying Party ID", FieldKind.Text, true),
+        tpl_f("rp_name", "Relying Party Name", FieldKind.Text, false),
+        tpl_f("username", "Username", FieldKind.Text, false),
+        tpl_f("cred_id", "Credential ID", FieldKind.Text, true),
+        tpl_f("passkey_key", "Private Key", FieldKind.Secret, true),
+        tpl_f("sign_count", "Sign Count", FieldKind.Text, false),
+    ]))
+    out.push(tpl_b("database", "Database", [
+        tpl_f("engine", "Engine", FieldKind.Text, true),
+        tpl_f("host", "Host", FieldKind.Text, true),
+        tpl_f("port", "Port", FieldKind.Text, false),
+        tpl_f("database", "Database", FieldKind.Text, false),
+        tpl_f("username", "Username", FieldKind.Text, false),
+        tpl_f("password", "Password", FieldKind.Secret, false),
+    ]))
+    out.push(tpl_b("wifi", "Wi-Fi", [
+        tpl_f("ssid", "Network Name (SSID)", FieldKind.Text, true),
+        tpl_f("security", "Security", FieldKind.Text, false),
+        tpl_f("password", "Password", FieldKind.Secret, false),
+    ]))
+    out.push(tpl_b("document", "Document", [
+        tpl_f("doc_number", "Document Number", FieldKind.Text, false),
+        tpl_f("issuer", "Issuer", FieldKind.Text, false),
+        tpl_f("expires", "Expires", FieldKind.Text, false),
+        tpl_f("content", "Content", FieldKind.Secret, true),
+    ]))
+    out.push(tpl_b("passport", "Passport", [
+        tpl_f("full_name", "Full Name", FieldKind.Text, true),
+        tpl_f("number", "Passport Number", FieldKind.Secret, true),
+        tpl_f("country", "Country", FieldKind.Text, false),
+        tpl_f("issued", "Issued", FieldKind.Text, false),
+        tpl_f("expires", "Expires", FieldKind.Text, false),
+    ]))
+    out.push(tpl_b("bank_account", "Bank Account", [
+        tpl_f("bank_name", "Bank Name", FieldKind.Text, true),
+        tpl_f("account_type", "Account Type", FieldKind.Text, false),
+        tpl_f("routing_number", "Routing Number", FieldKind.Text, false),
+        tpl_f("account_number", "Account Number", FieldKind.Secret, true),
+        tpl_f("swift", "SWIFT / BIC", FieldKind.Text, false),
+    ]))
+    out.push(tpl_b("software_license", "Software License", [
+        tpl_f("product", "Product", FieldKind.Text, true),
+        tpl_f("version", "Version", FieldKind.Text, false),
+        tpl_f("license_key", "License Key", FieldKind.Secret, true),
+        tpl_f("email", "Licensed Email", FieldKind.Email, false),
+    ]))
+    out.push(tpl_b("server", "Server", [
+        tpl_f("host", "Host", FieldKind.Text, true),
+        tpl_f("port", "Port", FieldKind.Text, false),
+        tpl_f("username", "Username", FieldKind.Text, false),
+        tpl_f("password", "Password", FieldKind.Secret, false),
+        tpl_f("ssh_key", "SSH Key", FieldKind.Secret, false),
+    ]))
+
+    out
+}
+
+/// Look up `id` in `tpl_builtins()` first, then `custom`.
+pub fn tpl_find(id: str, custom: [Template]) -> Option<Template> {
+    let bs: Vec<Template> = tpl_builtins()
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i].id == id {
+            return Option.Some { value: tpl_clone_at(bs.view_of(), i) }
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < custom.len() {
+        if custom[j].id == id {
+            return Option.Some { value: tpl_clone_at(custom, j) }
+        }
+        j += 1u64
+    }
+    Option.None
+}
+
+/// Validate template id, name, and field specs (non-empty, charset, bounds,
+/// unique field names). Fail `VaultError.InvalidParam` on error.
+pub fn tpl_validate(t: Template) fails { VaultError } {
+    if !tpl_check_parts(t.id, t.name, t.fields.view_of()) {
+        fail .InvalidParam
+    }
+}
+
+/// Encode a custom template list (rejecting `> TPL_MAX_CUSTOM`, invalid entries,
+/// `is_builtin = true`, or duplicate/built-in-colliding ids).
+pub fn tpl_encode_list(custom: [Template]) -> Vec<u8> fails { VaultError } {
+    if custom.len() > TPL_MAX_CUSTOM {
+        fail .InvalidParam
+    }
+    let i: u64 = 0u64
+    while i < custom.len() {
+        if custom[i].is_builtin {
+            fail .InvalidParam
+        }
+        tpl_validate(custom[i])?
+        if tpl_is_builtin_id(custom[i].id) || tpl_has_id(custom[0u64..i], custom[i].id) {
+            fail .InvalidParam
+        }
+        i += 1u64
+    }
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    out.push_byte(TPL_VERSION)
+    tpl_push_u32_le(mut out, custom.len())?
+    i = 0u64
+    while i < custom.len() {
+        tpl_push_str(mut out, custom[i].id)?
+        tpl_push_str(mut out, custom[i].name)?
+        tpl_push_u32_le(mut out, custom[i].fields.len())?
+        let j: u64 = 0u64
+        while j < custom[i].fields.len() {
+            tpl_push_str(mut out, custom[i].fields[j].name)?
+            tpl_push_str(mut out, custom[i].fields[j].label)?
+            out.push_byte(tpl_kind_tag(custom[i].fields[j].kind))
+            tpl_push_bool(mut out, custom[i].fields[j].required)
+            j += 1u64
+        }
+        i += 1u64
+    }
+    out.into_vec()
+}
+
+priv fn tpl_read_template(mut r: tpl_Reader, src: [u8]) -> Template fails { VaultError } {
+    let id: str = tpl_read_str(mut r, src, TPL_MAX_ID_LEN)?
+    let name: str = tpl_read_str(mut r, src, TPL_MAX_NAME_LEN)?
+    let nf: u64 = tpl_read_u32_le(mut r, src)?
+    if nf > TPL_MAX_FIELDS {
+        fail .InvalidFormat
+    }
+    if nf > (r.end - r.at) / 10u64 {
+        fail .Truncated
+    }
+    let fields: Vec<TemplateFieldSpec> = Vec.with_capacity(nf)
+    let j: u64 = 0u64
+    while j < nf {
+        let fname: str = tpl_read_str(mut r, src, TPL_MAX_ID_LEN)?
+        let flabel: str = tpl_read_str(mut r, src, TPL_MAX_NAME_LEN)?
+        let kind: FieldKind = tpl_parse_kind(tpl_read_u8(mut r, src)?)?
+        let required: bool = tpl_read_bool(mut r, src)?
+        fields.push(TemplateFieldSpec { name: fname, label: flabel, kind: kind, required: required })
+        j += 1u64
+    }
+    Template { id: id, name: name, fields: fields, is_builtin: false }
+}
+
+/// Strictly decode a custom template list emitted by `tpl_encode_list`,
+/// rejecting bad version (`.BadVersion`), truncation (`.Truncated`), trailing
+/// bytes, invalid UTF-8, duplicates, `is_builtin = true`, or built-in id
+/// collisions (`.InvalidFormat`).
+pub fn tpl_decode_list(buf: [u8]) -> Vec<Template> fails { VaultError } {
+    if buf.len() < 1u64 {
+        fail .Truncated
+    }
+    if buf[0] != TPL_VERSION {
+        fail .BadVersion
+    }
+    let r: tpl_Reader = tpl_reader(buf)
+    r.at = 1u64
+    let n: u64 = tpl_read_u32_le(mut r, buf)?
+    if n > TPL_MAX_CUSTOM {
+        fail .InvalidFormat
+    }
+    if n > (r.end - r.at) / 12u64 {
+        fail .Truncated
+    }
+    let out: Vec<Template> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let t: Template = tpl_read_template(mut r, buf)?
+        if tpl_is_builtin_id(t.id) || tpl_has_id(out.view_of(), t.id) {
+            fail .InvalidFormat
+        }
+        if !tpl_check_parts(t.id, t.name, t.fields.view_of()) {
+            fail .InvalidFormat
+        }
+        out.push(t)
+        i += 1u64
+    }
+    if r.at != r.end {
+        fail .InvalidFormat
+    }
+    out
+}

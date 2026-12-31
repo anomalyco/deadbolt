@@ -1,0 +1,84 @@
+/// Dual-path encrypted `MeshSession` pairing independent `direct` and `relay` Noise
+/// datagram states with a `PathSelector` (Wave 3b-1, prefix `msess_`).
+namespace db_mesh
+
+/// Non-`Copy` encrypted mesh session (affine-checked in `blood-lint.json`) so send nonces
+/// can never be forked across copies. Always call `msess_wipe` when finished.
+pub struct MeshSession {
+    priv pair: db_crypto.NoiseDatagramPair,
+    pub selector: PathSelector,
+}
+
+priv fn msess_map_crypto_err(err: db_crypto.CryptoError) -> MeshError {
+    if err == db_crypto.CryptoError.MessageLimit {
+        MeshError.MessageLimit
+    } else {
+        MeshError.Crypto
+    }
+}
+
+/// Creates a new `MeshSession` starting on `PathKind.Relay` over a completed
+/// `NoiseDatagramPair`. Verifies `direct.path_id == NOISE_PATH_DIRECT` and
+/// `relay.path_id == NOISE_PATH_RELAY` (wiping `pair` and failing `.InvalidParam` otherwise).
+pub fn msess_new(move pair: db_crypto.NoiseDatagramPair) -> MeshSession fails { MeshError } {
+    if pair.direct.path_id != db_crypto.NOISE_PATH_DIRECT
+        || pair.relay.path_id != db_crypto.NOISE_PATH_RELAY
+    {
+        db_crypto.noise_wipe_datagram_pair(mut pair)
+        fail .InvalidParam
+    }
+    MeshSession {
+        pair: move pair,
+        selector: ps_new(),
+    }
+}
+
+/// Returns the authenticated remote static X25519 public key for `s`, if present.
+pub fn msess_remote_static(s: MeshSession) -> Option<[u8; 32]> {
+    s.pair.remote_static
+}
+
+/// Returns the 32-byte Noise handshake hash `h` for channel binding.
+pub fn msess_handshake_hash(s: MeshSession) -> [u8; 32] {
+    s.pair.handshake_hash
+}
+
+/// Encrypts `plain` with `aad` on whichever datagram sub-state (`direct` or `relay`) is
+/// currently active in `s.selector`, returning `(path, packet)`. Fails `.Failed` if
+/// `selector.active == Direct` without an `active_direct` endpoint.
+pub fn msess_send(mut s: MeshSession, aad: [u8], plain: [u8]) -> (PathKind, Vec<u8>) fails { MeshError } {
+    let path: PathKind = s.selector.active
+    if path == PathKind.Direct && s.selector.active_direct is Option.None {
+        fail .Failed
+    }
+    let pkt: Vec<u8> = try {
+        match path {
+            PathKind.Direct => db_crypto.noise_dgram_encrypt(mut s.pair.direct, aad, plain)?,
+            PathKind.Relay => db_crypto.noise_dgram_encrypt(mut s.pair.relay, aad, plain)?,
+        }
+    } catch {
+        err => fail msess_map_crypto_err(err)
+    }
+    (path, pkt)
+}
+
+/// Decrypts and replay-checks `packet` on the explicitly specified `path` (`Direct` or
+/// `Relay`), so late in-flight packets arriving on the previous path after a switch still
+/// decrypt cleanly without disturbing the new path's keys or replay window.
+pub fn msess_recv(mut s: MeshSession, path: PathKind, aad: [u8], packet: [u8]) -> Vec<u8> fails { MeshError } {
+    try {
+        match path {
+            PathKind.Direct => db_crypto.noise_dgram_decrypt(mut s.pair.direct, aad, packet)?,
+            PathKind.Relay => db_crypto.noise_dgram_decrypt(mut s.pair.relay, aad, packet)?,
+        }
+    } catch {
+        err => fail msess_map_crypto_err(err)
+    }
+}
+
+/// Volatile-zeroes the underlying `NoiseDatagramPair`, resets the path selector to `Relay`,
+/// and clears tracked `candidates` and `pending_pings`.
+pub fn msess_wipe(mut s: MeshSession) {
+    db_crypto.noise_wipe_datagram_pair(mut s.pair)
+    ps_reset_for_network_change(mut s.selector)
+}

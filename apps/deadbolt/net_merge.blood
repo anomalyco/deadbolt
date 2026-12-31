@@ -1,0 +1,204 @@
+/// Verified delta filtering, causal WAL merge, and sealed blind-node metadata
+/// helpers for live sync (prefix `nm_`).
+namespace deadbolt
+
+pub const NM_META_AAD_MANIFEST: str = "deadbolt.v1.meta.manifest"
+pub const NM_META_AAD_HEAD: str = "deadbolt.v1.meta.head"
+
+pub fn nm_in_chain(boot: Bootstrap, h: db_vault.BlobHash) -> bool {
+    for i: u64 in 0..boot.epoch_chain_hashes.len() {
+        if boot.epoch_chain_hashes[i] == h { return true }
+    }
+    false
+}
+
+priv fn nm_is_active_member(manifest: db_vault.EpochManifest, author: db_vault.DeviceId) -> bool {
+    for i: u64 in 0..manifest.members.len() {
+        let m = manifest.members[i]
+        if m.device_id == author { return m.active }
+    }
+    false
+}
+
+priv fn nm_find_baseline_tip(tips: [db_vault.LogAuthorTip], author: db_vault.DeviceId) -> Option<db_vault.LogAuthorTip> {
+    for i: u64 in 0..tips.len() {
+        if tips[i].author == author { return Option.Some { value: tips[i].clone() } }
+    }
+    Option.None
+}
+
+priv fn nm_warn_equiv(entry: db_vault.DeltaEntry) needs { std.sys.Stdio } {
+    let ahex = hx_encode(entry.author.bytes)
+    let seq = entry.seq
+    std.sys.Stdio.eprintln("warning: skipping equivocating delta from author=$ahex seq=$seq")
+}
+
+priv fn nm_verify_delta_entry(
+    u: UnlockedVault,
+    k_ov: [u8; 32],
+    entry: db_vault.DeltaEntry,
+) fails { CliError } {
+    let ei = vo_find_epoch_id(u.epoch_ids.view_of(), entry.epoch_id)
+    if ei == u.epoch_ids.len() { fail .Corrupt }
+    if !nm_is_active_member(u.manifest, entry.author) { fail .Corrupt }
+    try { db_vault.delta_verify_in_epoch(entry, u.epoch_chain[ei], entry.epoch_id)? } catch { _ => fail .Corrupt }
+    if entry.kind == db_vault.DeltaKind.ItemPut {
+        let pl = rp_decode_payload(entry.payload.view_of())?
+        let ov = try {
+            db_vault.item_open_overview(k_ov, pl.nonce_ov, u.bootstrap.vault_id, entry.epoch_id, pl.item_id, pl.sealed_ov.view_of())?
+        } catch { _ => fail .Corrupt }
+        if ov.deleted || pl.sealed_dt.len() == 0u64 || !db_crypto.ct_eq(ov.item_id, pl.item_id) { fail .Corrupt }
+    } else if entry.kind == db_vault.DeltaKind.ItemDelete {
+        let pl = rp_decode_payload(entry.payload.view_of())?
+        let ov = try {
+            db_vault.item_open_overview(k_ov, pl.nonce_ov, u.bootstrap.vault_id, entry.epoch_id, pl.item_id, pl.sealed_ov.view_of())?
+        } catch { _ => fail .Corrupt }
+        if !ov.deleted || pl.sealed_dt.len() != 0u64 || !db_crypto.ct_eq(ov.item_id, pl.item_id) { fail .Corrupt }
+    } else {
+        fail .Corrupt
+    }
+}
+
+pub fn nm_try_open_delta(u: UnlockedVault, obj: [u8]) -> Option<db_vault.DeltaEntry> {
+    if obj.len() <= RP_ENV_NONCE_LEN { return Option.None }
+    let nonce = hx_copy_24(obj, 0u64)
+    let (entry, k_ov) = match try { rp_open_delta_in_keys(u, nonce, obj[RP_ENV_NONCE_LEN..obj.len()])? } {
+        Result.Ok { value: pair } => pair,
+        Result.Err { .. } => return Option.None,
+    }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    if (try { nm_verify_delta_entry(u, k_ov, entry)? }) is Result.Err { .. } { return Option.None }
+    Option.Some { value: entry }
+}
+
+pub fn nm_local_delta_hashes(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+) -> Vec<db_vault.BlobHash> needs { std.sys.Fs } fails { CliError } {
+    let all = try { db_store.store_list_objects(sh)? } catch { err => fail hx_map_store_err(err) }
+    let out: Vec<db_vault.BlobHash> = []
+    for i: u64 in 0..all.len() {
+        if !nm_in_chain(u.bootstrap, all[i]) { out.push(all[i]) }
+    }
+    out
+}
+
+/// Seals `plain` under `meta_key` with a fresh 24-byte random nonce and CMT-4 AEAD,
+/// returning `(BLAKE3(nonce || ct), nonce || ct)` so zero plaintext reaches a Blind Node.
+pub fn nm_seal_meta(
+    meta_key: [u8; 32],
+    aad: [u8],
+    plain: [u8],
+) -> (db_vault.BlobHash, Vec<u8>) needs { std.sys.Random } fails { CliError } {
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(24u64)?)
+    let nonce = hx_copy_24(rnd.view_of(), 0u64)
+    let sealed = try { db_crypto.cmt_seal(meta_key, nonce, aad, plain)? } catch { _ => fail .Crypto }
+    let out = std.bytes.Bytes.with_capacity(24u64 + sealed.len())
+    out.push_bytes(nonce)
+    out.push_bytes(sealed.view_of())
+    let h = try { db_crypto.blake3_hash(out.view_of())? } catch { _ => fail .Crypto }
+    (db_vault.BlobHash { bytes: h }, out.into_vec())
+}
+
+/// Merges verified, un-indexed delta objects in `sh` into the local WAL in causal
+/// order and advances the signed `LocalHead`. Returns the number of merged deltas.
+pub fn nm_merge_deltas(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let lock_fd = vo_lock_vault(sh)?
+    let merged: u64 = 0u64
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        if head.seq == NC_U64_MAX { fail .Corrupt }
+        let replay = rp_replay_overviews(sh, u, head)?
+        let equivocated: bool = db_vault.log_index_is_quarantined(replay.log_idx)
+        let records = vo_read_wal_records(sh, head)?
+        let wal_seen: Vec<db_vault.BlobHash> = []
+        for i: u64 in 0..records.len() {
+            if records[i].len() == 32u64 {
+                nc_insert_hash_sorted(mut wal_seen, db_vault.BlobHash { bytes: hx_copy_32(records[i].view_of(), 0u64) })
+            }
+        }
+        let all = nm_local_delta_hashes(sh, u)?
+        let cands: Vec<db_vault.BlobHash> = []
+        let done: Vec<bool> = []
+        for i: u64 in 0..all.len() {
+            if !nc_has_hash(wal_seen.view_of(), all[i]) { cands.push(all[i]); done.push(false) }
+        }
+        let to_append: Vec<db_vault.BlobHash> = []
+        loop {
+            let progress: bool = false
+            for i: u64 in 0..cands.len() {
+                if done[i] { continue }
+                let obj = match try { db_store.store_get_object(sh, cands[i])? } {
+                    Result.Ok { value: v } => v,
+                    Result.Err { .. } => { done[i] = true; continue }
+                }
+                let Option.Some { value: entry } = nm_try_open_delta(u, obj.view_of()) else {
+                    done[i] = true; continue
+                }
+                let ei = vo_find_epoch_id(u.epoch_ids.view_of(), entry.epoch_id)
+                if !rp_wal_epoch_allowed(head, replay.min_wal_ei, ei, u.epoch_ids.len()) {
+                    done[i] = true; continue
+                }
+                let d_hash = match try { db_vault.delta_hash(entry)? } {
+                    Result.Ok { value: h } => h,
+                    Result.Err { .. } => { done[i] = true; continue }
+                }
+                if (try { db_vault.log_index_contains(replay.log_idx, d_hash)? } catch { _ => fail .Vault }) {
+                    done[i] = true; continue
+                }
+                if head.pack_gen > 0u64 {
+                    if nm_find_baseline_tip(head.author_tips.view_of(), entry.author) is Option.Some { value: tip } {
+                        if entry.seq == tip.seq {
+                            if !(d_hash == tip.hash) { nm_warn_equiv(entry); equivocated = true }
+                            done[i] = true; continue
+                        }
+                        if entry.seq < tip.seq { done[i] = true; continue }
+                    }
+                }
+                match try { db_vault.log_index_insert(mut replay.log_idx, entry)? } {
+                    Result.Ok { .. } => { to_append.push(cands[i]); done[i] = true; progress = true }
+                    Result.Err { error } => {
+                        if error == db_vault.VaultError.Equivocation {
+                            nm_warn_equiv(entry)
+                            equivocated = true
+                            done[i] = true
+                        } else if !(error == db_vault.VaultError.MissingParent) {
+                            done[i] = true
+                        }
+                    }
+                }
+            }
+            if !progress { break }
+        }
+        if equivocated || db_vault.log_index_is_quarantined(replay.log_idx) { fail .Corrupt }
+        if to_append.len() > 0u64 {
+            let next_tips = try { db_vault.log_index_heads(replay.log_idx)? } catch { _ => fail .Vault }
+            let new_off = head.wal_offset
+            {
+                errdefer { let _ = try { db_store.store_truncate_wal(sh, head.wal_seg, head.wal_offset)? } }
+                for i: u64 in 0..to_append.len() {
+                    new_off = try { db_store.store_append_wal(sh, head.wal_seg, to_append[i].bytes)? }
+                    catch { err => fail hx_map_store_err(err) }
+                }
+                let next_head = db_store.LocalHead {
+                    version: db_store.STORE_VERSION, vault_id: u.bootstrap.vault_id,
+                    seq: head.seq + 1u64, epoch_id: u.bootstrap.current_epoch_id,
+                    pack_gen: head.pack_gen, pack_digest: head.pack_digest,
+                    wal_seg: head.wal_seg, wal_offset: new_off, tips: next_tips,
+                    author_tips: head.author_tips.clone(), baseline_tips: head.baseline_tips.clone(),
+                    signer: u.bootstrap.device_id, sig: [0u8; 64],
+                }
+                try { db_store.head_sign(mut next_head, u.ed_seed)? } catch { err => fail hx_map_store_err(err) }
+                try { db_store.store_write_head(sh, next_head)? } catch { err => fail hx_map_store_err(err) }
+            }
+            merged = to_append.len()
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+    merged
+}

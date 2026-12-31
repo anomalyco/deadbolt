@@ -1,0 +1,196 @@
+/// In-place template updates preserve the signed passkey record and
+/// keep the revision check under the vault lock.
+namespace deadbolt_ui
+
+priv fn dui_set_value(mut value: db_vault.Mvr, device: db_vault.DeviceId, data: str) fails { deadbolt.CliError } {
+    if value.entries.len() > 1 { fail .Exists }
+    let _ = try { db_vault.mvr_set(mut value, device, std.bytes.of_str(data))? } catch { _ => fail .Vault }
+}
+
+priv fn dui_set_typed_value(mut detail: db_vault.ItemDetail, device: db_vault.DeviceId,
+    name: str, data: str) fails { deadbolt.CliError } {
+    for f in mut detail.fields {
+        if f.name == name { dui_set_value(mut f.value, device, data)?; return }
+    }
+    let value = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    dui_set_value(mut value, device, data)?
+    detail.fields.push(db_vault.SecretField { name: name.clone(), value: move value })
+}
+
+priv fn dui_template_kind(id: str) -> db_vault.ItemKind {
+    if id == "credit_card" { return .Card }
+    if id == "api_credential" { return .ApiSecret }
+    if id == "ssh_key" { return .SshKey }
+    if id == "identity" { return .Identity }
+    if id == "passkey" { return .Passkey }
+    .Note
+}
+
+priv fn dui_typed_text(draft: DuiDraft, name: str) -> str {
+    for f in draft.typed { if f.spec.name == name { return f.field.value.clone() } }
+    ""
+}
+
+/// Only the vault's passkey implementation constructs the signing record.
+/// Its key is never installed in an editor field, a clipboard or an overview.
+priv fn dui_make_passkey(mut detail: db_vault.ItemDetail, device: db_vault.DeviceId, draft: DuiDraft,
+    now: u64) needs { std.sys.Random } fails { deadbolt.CliError } {
+    let random = std.bytes.Bytes.from_vec(deadbolt.hx_rand_bytes(80)?)
+    defer random.zeroize()
+    let bytes = random.view_of()
+    let seed = deadbolt.hx_copy_64(bytes, 16)
+    defer db_crypto.wipe_bytes(mut seed)
+    let user = dui_typed_text(draft, "username")
+    let (key, _) = try {
+        db_vault.pk_create(dui_typed_text(draft, "rp_id"), dui_typed_text(draft, "rp_name"),
+            bytes[0..16], user, user, now, seed)?
+    } catch { _ => fail .Usage }
+    defer db_vault.pk_wipe_record(mut key)
+    let raw = std.bytes.Bytes.from_vec(db_vault.pk_encode_record(key))
+    defer raw.zeroize()
+    dui_set_typed_value(mut detail, device, "cred_id", db_crypto.base64url_encode(key.cred_id))?
+    dui_set_typed_value(mut detail, device, "passkey_key", db_crypto.base64url_encode(raw.view_of()))?
+    dui_set_typed_value(mut detail, device, "sign_count", "0")?
+}
+
+priv fn dui_sync_orset_tags(mut set: db_vault.OrSet, did: db_vault.DeviceId, want: [str]) fails { deadbolt.CliError } {
+    let cur = try { db_vault.orset_elements(set)? } catch { _ => fail .Vault }
+    for ci in 0..cur.len() {
+        let keep = false
+        for wi in 0..want.len() { if want[wi] == cur[ci] { keep = true; break } }
+        if !keep { try { db_vault.orset_remove(mut set, cur[ci])? } catch { _ => fail .Vault } }
+    }
+    for wi in 0..want.len() {
+        let has = false
+        for ci in 0..cur.len() { if cur[ci] == want[wi] { has = true; break } }
+        if want[wi].len() > 0u64 && !has {
+            let _ = try { db_vault.orset_add(mut set, did, want[wi])? } catch { _ => fail .Vault }
+        }
+    }
+}
+
+priv fn dui_template_overview(s: AppState, did: db_vault.DeviceId, item_id: [u8; 16], now: u64)
+    -> db_vault.ItemOverview fails { deadbolt.CliError } {
+    if s.draft.type_index >= s.templates.len() { fail .Usage }
+    let type_id = s.templates[s.draft.type_index].id
+    let kind = dui_template_kind(type_id)
+    let subtitle = if kind == .Note { "template:$type_id" } else { dui_typed_text(s.draft, "username") }
+    let origins: Vec<str> = []
+    if kind == .Passkey {
+        let rp = dui_typed_text(s.draft, "rp_id")
+        origins.push("https://$rp")
+    }
+    let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    let want = dui_draft_raw_tags(s)
+    dui_sync_orset_tags(mut tags, did, want.view_of())?
+    db_vault.ItemOverview { item_id, kind, title: s.new_title.value.clone(),
+        subtitle: if deadbolt.la_totp_uri(subtitle) { "" } else { move subtitle },
+        origins: move origins, updated_at: now, tags: move tags, favorite: s.draft.favorite, trashed: false, deleted: false }
+}
+
+priv fn dui_seal_template(boot: deadbolt.Bootstrap, overview: db_vault.ItemOverview, detail: db_vault.ItemDetail,
+    ov_key: [u8; 32], dt_key: [u8; 32], random: [u8]) -> Vec<u8> fails { deadbolt.CliError } {
+    let a = deadbolt.hx_copy_24(random, 16)
+    let b = deadbolt.hx_copy_24(random, 40)
+    let ov = try { db_vault.item_seal_overview(ov_key, a, boot.vault_id, boot.current_epoch_id, overview)? }
+        catch { _ => fail .Vault }
+    let dt = try { db_vault.item_seal_detail(dt_key, b, boot.vault_id, boot.current_epoch_id, overview.item_id, detail)? }
+        catch { _ => fail .Vault }
+    deadbolt.rp_encode_payload(overview.item_id, a, ov.view_of(), b, dt.view_of())?
+}
+
+priv fn dui_passkey_extras(s: AppState, mut detail: db_vault.ItemDetail, device: db_vault.DeviceId)
+    fails { deadbolt.CliError } {
+    if s.draft.next_extra == 0 { return }
+    let i = detail.fields.len()
+    while i > 0 {
+        i -= 1
+        let name = detail.fields[i].name
+        let base = if name.starts_with("secret:") { dui_slice_str(name, 7, name.len()) } else { name.clone() }
+        if dui_primary_field(s, base) || deadbolt.la_totp_field(base, "") { continue }
+        let keep = false
+        if s.detail is .Some(d) && s.edit_item_id == d.id {
+            for f in d.fields { if f.name == base && f.is_otp { keep = true } }
+        }
+        if keep { continue }
+        let old = try { detail.fields.remove(i)? } catch { _ => fail .Vault }
+        for entry in mut old.value.entries { db_crypto.wipe_bytes(mut entry.value.view_of_mut()) }
+    }
+    for f in s.draft.extra_fields {
+        let name = f.name.value
+        let stored = if dui_extra_secret(f) { "secret:$name" } else { name.clone() }
+        dui_set_typed_value(mut detail, device, stored, dui_extra_value(s, f))?
+    }
+}
+
+priv fn dui_store_template(s: AppState, sess: deadbolt.LaSession)
+    -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deadbolt.CliError } {
+    let sh = deadbolt.vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let device = u.bootstrap.device_id
+    let edit = s.modal == .EditItem
+    let random = std.bytes.Bytes.from_vec(deadbolt.hx_rand_bytes(88)?)
+    defer random.zeroize()
+    let bytes = random.view_of()
+    let item_id = if edit { deadbolt.hx_decode_16(s.edit_item_id)? } else { deadbolt.hx_copy_16(bytes, 0) }
+    let (ov_key, dt_key) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut ov_key)
+    defer db_crypto.wipe_bytes(mut dt_key)
+    let fd = deadbolt.vo_lock_vault(sh)?
+    {
+        errdefer deadbolt.vo_unlock_vault_quiet(move fd)
+        deadbolt.la_check_current_epoch(sh, u)?
+        let head = deadbolt.vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        if edit && head.seq != s.edit_expected_seq { fail .Exists }
+        let replay = deadbolt.rp_replay_full(sh, u, head)?
+        let idx = deadbolt.rp_find_slot(replay.slots.view_of(), item_id)
+        if edit && (idx >= replay.slots.len() || replay.slots[idx].overview.deleted) { fail .NotFound }
+        if edit && replay.slots[idx].delta_details.len() > 1 { fail .Exists }
+        if !edit && idx < replay.slots.len() { fail .Exists }
+        let detail = if edit { deadbolt.rp_open_merged_detail(u, replay.slots[idx])? } else {
+            let notes = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+            db_vault.ItemDetail { notes: move notes, fields: [], blobs: [] }
+        }
+        defer deadbolt.io_wipe_detail(mut detail)
+        for f in s.draft.typed {
+            if !f.keep || f.field.value.len() != 0 {
+                dui_set_typed_value(mut detail, device, f.spec.name, f.field.value)?
+            }
+        }
+        if !s.draft.keep_notes || s.draft.notes.value.len() != 0 {
+            dui_set_value(mut detail.notes, device, s.draft.notes.value)?
+        }
+        let now = deadbolt.hx_now_secs()
+        if !edit && dui_template_is(s, "passkey") { dui_make_passkey(mut detail, device, s.draft, now)? }
+        if dui_template_is(s, "passkey") { dui_passkey_extras(s, mut detail, device)? }
+        let payload = if edit {
+            // Keep origins, other clients' fields and attachments; sync draft tags and favorite.
+            replay.slots[idx].overview.title = s.new_title.value.clone()
+            replay.slots[idx].overview.favorite = s.draft.favorite
+            let want_tags = dui_draft_raw_tags(s)
+            dui_sync_orset_tags(mut replay.slots[idx].overview.tags, device, want_tags.view_of())?
+            replay.slots[idx].overview.updated_at = deadbolt.la_next_ts(replay.slots[idx].overview.updated_at)
+            if replay.slots[idx].overview.kind == .SshKey {
+                let user = dui_typed_text(s.draft, "username")
+                replay.slots[idx].overview.subtitle = if deadbolt.la_totp_uri(user) { "" } else { move user }
+            }
+            dui_seal_template(u.bootstrap, replay.slots[idx].overview, detail, ov_key, dt_key, bytes)?
+        } else {
+            let fresh = dui_template_overview(s, device, item_id, now)?
+            dui_seal_template(u.bootstrap, fresh, detail, ov_key, dt_key, bytes)?
+        }
+        deadbolt.rp_append_delta(sh, u.bootstrap, head, u.ed_seed, ov_key, deadbolt.hx_copy_24(bytes, 64),
+            mut replay.log_idx, replay.next_seq, replay.prev_hash, .ItemPut, move payload)?
+    }
+    deadbolt.vo_unlock_vault(move fd)?
+    deadbolt.hx_encode(item_id)
+}
+
+priv fn dui_exec_template(mut s: AppState) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !dui_editing(s) || !dui_specialized(s) || dui_missing_field(s) { return }
+    let .Some(sess) = s.session else { return }
+    let result: Result<str, str> = try { .Ok(dui_store_template(s, sess)?) }
+        catch { e => .Err(deadbolt.la_err_text(e)) }
+    let verb = if s.modal == .NewItem { "Added" } else { "Updated" }
+    dui_finish_item_op(mut s, move result, true, verb, "Saved item")
+}

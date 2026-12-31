@@ -1,0 +1,78 @@
+/// Padmé padding (Wave 1a hole `padme`, prefix `pdm_`).
+/// Canonical Padmé padding (floor 256); see `INTERFACE.md` §3.2 and `docs/ARCHITECTURE.md` (P7, D2).
+namespace db_vault
+
+priv const pdm_U32_MAX: u64 = 0xffff_ffff
+
+/// Floor(log2(x)) for x >= 1, computed without host intrinsics.
+priv fn pdm_ilog2(x: u64) -> u64 {
+    let v = x
+    let n: u64 = 0
+    while v > 1 {
+        v >>= 1
+        n += 1
+    }
+    n
+}
+
+/// Canonical Padmé padded length (floor 256, including the 4-byte length prefix).
+pub fn padme_padded_len(len: u64) -> u64 fails { VaultError } {
+    if len > pdm_U32_MAX {
+        fail .InvalidParam
+    }
+    let raw: u64 = len + 4
+    if raw <= PADME_FLOOR {
+        return PADME_FLOOR
+    }
+    let e: u64 = pdm_ilog2(raw)
+    let s: u64 = pdm_ilog2(e) + 1
+    let mask: u64 = (1u64 << (e - s)) - 1
+    (raw + mask) & ~mask
+}
+
+/// Padmé padding: `u32_be(plain.len) || plain || 0x00*`.
+pub fn padme_pad(plain: [u8]) -> Vec<u8> fails { VaultError } {
+    let total: u64 = padme_padded_len(plain.len())?
+    let len32: u32 = plain.len().to_u32()
+    let out: Vec<u8> = Vec.with_capacity(total)
+    out.push(((len32 >> 24) & 0xff).to_u8())
+    out.push(((len32 >> 16) & 0xff).to_u8())
+    out.push(((len32 >> 8) & 0xff).to_u8())
+    out.push((len32 & 0xff).to_u8())
+    out.push_bytes(plain)
+    while out.len() < total {
+        out.push(0u8)
+    }
+    out
+}
+
+/// Canonical Padmé unpadding, rejecting short/wrong-len/non-zero pad bytes.
+pub fn padme_unpad(padded: [u8]) -> Vec<u8> fails { VaultError } {
+    if padded.len() < PADME_FLOOR {
+        fail .InvalidPadding
+    }
+    let pt_len: u64 = (padded[0].to_u64() << 24)
+        | (padded[1].to_u64() << 16)
+        | (padded[2].to_u64() << 8)
+        | padded[3].to_u64()
+    let expected: u64 = try { padme_padded_len(pt_len)? } catch {
+        _ => fail .InvalidPadding
+    }
+    if padded.len() != expected {
+        fail .InvalidPadding
+    }
+    let end: u64 = 4 + pt_len
+    if end > padded.len() {
+        fail .InvalidPadding
+    }
+    let bad: u8 = 0u8
+    for i in end..padded.len() {
+        bad = bad | padded[i]
+    }
+    if bad != 0u8 {
+        fail .InvalidPadding
+    }
+    let out: Vec<u8> = Vec.with_capacity(pt_len)
+    out.push_bytes(padded[4..end])
+    out
+}

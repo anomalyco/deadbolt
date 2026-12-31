@@ -1,0 +1,189 @@
+/// WAL-to-checkpoint-pack compaction (`compact`, prefix `cm_`).
+namespace deadbolt
+
+priv const CM_MAX_ORPHAN_PROBES: u64 = 64u64
+
+priv fn cm_try_reuse_pack(
+    path: str,
+    packs_dir: str,
+    want_digest: [u8; 32],
+) -> bool needs { std.sys.Fs } fails { CliError } {
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(path, db_store.PACK_MAX_BYTES)? }
+    } catch {
+        err => if err == CliError.Corrupt { Option.None } else { fail err }
+    }
+    let Option.Some { value: raw } = raw_opt else { return false }
+    let got = try { db_crypto.blake3_hash(raw.view_of())? } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(got, want_digest) { return false }
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Read, 0u32)?
+    } catch { err => fail bt_map_io(err) }
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        try { std.sys.Fs.sync(fd, std.os.SyncMode.Stable)? } catch { err => fail bt_map_io(err) }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { err => fail bt_map_io(err) }
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(packs_dir))? } catch { err => fail bt_map_io(err) }
+    true
+}
+
+priv fn cm_prefix_nonce(nonce: [u8; 24], ct: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(RP_ENV_NONCE_LEN + ct.len())
+    out.push_bytes(nonce)
+    out.push_bytes(ct)
+    out.into_vec()
+}
+
+pub fn cm_compact(
+    vault_dir: str,
+    move password: Vec<u8>,
+    secret_key: [u8; 32],
+) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(move password)
+    defer pw_buf.zeroize()
+    let sk: [u8; 32] = secret_key
+    defer db_crypto.wipe_bytes(mut sk)
+    let sh = vo_store_handle(vault_dir)?
+    if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is Option.None {
+        fail .NotFound
+    }
+    let new_gen: u64 = 0u64
+    let new_seg: u64 = 0u64
+    let item_count: u64 = 0u64
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let pw_copy: Vec<u8> = std.slice.to_vec(pw_buf.view_of())
+        let u: UnlockedVault = vo_unlock(sh.root, move pw_copy, sk)?
+        defer vo_wipe_unlocked(mut u)
+        let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+        defer db_crypto.wipe_bytes(mut k_ov)
+        defer db_crypto.wipe_bytes(mut k_dt)
+
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        if head.seq == std.u64.MAX || head.pack_gen == std.u64.MAX || head.wal_seg == std.u64.MAX {
+            fail .Corrupt
+        }
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
+
+        let order: Vec<u64> = []
+        let i: u64 = 0u64
+        while i < replay.slots.len() {
+            if !replay.slots[i].overview.deleted {
+                if replay.slots[i].sealed_ov.len() == 0u64 || replay.slots[i].sealed_dt.len() == 0u64 {
+                    fail .Corrupt
+                }
+                order.push(i)
+            }
+            i += 1u64
+        }
+        rp_sort_indices(replay.slots.view_of(), mut order)
+        let entries: Vec<db_store.PackEntry> = Vec.with_capacity<db_store.PackEntry>(order.len())
+        let k: u64 = 0u64
+        while k < order.len() {
+            let idx: u64 = order[k]
+            if replay.slots[idx].delta_details.len() > 1u64 {
+                let merged = rp_open_merged_detail(u, replay.slots[idx])?
+                defer io_wipe_detail(mut merged)
+                let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(48u64)?)
+                defer rnd.zeroize()
+                let rv: [u8] = rnd.view_of()
+                let nonce_ov: [u8; 24] = hx_copy_24(rv, 0u64)
+                let nonce_dt: [u8; 24] = hx_copy_24(rv, 24u64)
+                let eid = u.bootstrap.current_epoch_id
+                let sealed_ov: Vec<u8> = try {
+                    db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, eid, replay.slots[idx].overview)?
+                } catch { _ => fail .Vault }
+                let sealed_dt: Vec<u8> = try {
+                    db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, eid, replay.slots[idx].item_id, merged)?
+                } catch { _ => fail .Vault }
+                entries.push(db_store.PackEntry {
+                    item_id: replay.slots[idx].item_id,
+                    sealed_overview: cm_prefix_nonce(nonce_ov, sealed_ov.view_of()),
+                    sealed_detail: cm_prefix_nonce(nonce_dt, sealed_dt.view_of()),
+                })
+            } else {
+                entries.push(db_store.PackEntry {
+                    item_id: replay.slots[idx].item_id,
+                    sealed_overview: cm_prefix_nonce(replay.slots[idx].nonce_ov, replay.slots[idx].sealed_ov.view_of()),
+                    sealed_detail: cm_prefix_nonce(replay.slots[idx].nonce_dt, replay.slots[idx].sealed_dt.view_of()),
+                })
+            }
+            k += 1u64
+        }
+
+        new_gen = head.pack_gen + 1u64
+        new_seg = head.wal_seg + 1u64
+        item_count = entries.len()
+        let next_authors: Vec<db_vault.LogAuthorTip> = db_vault.log_index_export_authors(replay.log_idx)
+        let next_baseline: Vec<db_vault.BlobHash> = try { db_vault.log_index_heads(replay.log_idx)? } catch { _ => fail .Vault }
+        let pack = db_store.PackFile {
+            version: db_store.STORE_VERSION,
+            vault_id: u.bootstrap.vault_id,
+            epoch_id: u.bootstrap.current_epoch_id,
+            pack_gen: new_gen,
+            entries: entries,
+        }
+        let packs_dir: str = hx_join_path(sh.root, "packs")
+        let pack_digest: [u8; 32] = [0u8; 32]
+        let probes: u64 = 0u64
+        loop {
+            pack.pack_gen = new_gen
+            let pack_bytes = try { db_store.pack_encode(pack)? } catch { err => fail hx_map_store_err(err) }
+            if pack_bytes.len() > db_store.PACK_MAX_BYTES { fail .Store }
+            let digest = try { db_crypto.blake3_hash(pack_bytes.view_of())? } catch { _ => fail .Crypto }
+            let ppath = db_store.pack_path(sh.root, new_gen)
+            let wrote: bool = try {
+                bt_write_file_atomic(ppath, pack_bytes.view_of())?
+                true
+            } catch {
+                err => if err == CliError.Exists { false } else { fail err }
+            }
+            if wrote || cm_try_reuse_pack(ppath, packs_dir, digest)? {
+                pack_digest = digest
+                break
+            }
+            if probes >= CM_MAX_ORPHAN_PROBES || new_gen == std.u64.MAX { fail .Corrupt }
+            probes += 1u64
+            new_gen += 1u64
+        }
+
+        let next_head = db_store.LocalHead {
+            version: db_store.STORE_VERSION,
+            vault_id: u.bootstrap.vault_id,
+            seq: head.seq + 1u64,
+            epoch_id: u.bootstrap.current_epoch_id,
+            pack_gen: new_gen,
+            pack_digest: pack_digest,
+            wal_seg: new_seg,
+            wal_offset: 0u64,
+            tips: next_baseline.clone(),
+            author_tips: next_authors,
+            baseline_tips: next_baseline,
+            signer: u.bootstrap.device_id,
+            sig: [0u8; 64],
+        }
+        try { db_store.head_sign(mut next_head, u.ed_seed)? } catch { err => fail hx_map_store_err(err) }
+        try { db_store.store_write_head(sh, next_head)? } catch { err => fail hx_map_store_err(err) }
+    }
+    vo_unlock_vault(move lock_fd)?
+    hx_write_out("compacted (pack_gen=$new_gen items=$item_count wal_seg=$new_seg)\n")?
+}
+
+pub fn cm_compact_cli(
+    vault_dir: str,
+    pw_flag: Option<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+    let sk: [u8; 32] = try {
+        hx_read_secret_key()?
+    } catch {
+        err => {
+            hx_wipe_vec(move pw)
+            fail err
+        }
+    }
+    defer db_crypto.wipe_bytes(mut sk)
+    cm_compact(vault_dir, move pw, sk)?
+}

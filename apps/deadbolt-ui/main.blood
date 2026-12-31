@@ -1,0 +1,695 @@
+/// `ui.App<Msg>` state transitions and native desktop entry point (prefix `dui_`).
+namespace deadbolt_ui
+
+priv const DUI_WIN_W: u64 = 820u64
+priv const DUI_WIN_H: u64 = 540u64
+priv const DUI_MIN_W: f32 = 760.0
+priv const DUI_MIN_H: f32 = 480.0
+priv const DUI_SLAB_CAP: u64 = 2048u64
+
+priv fn dui_wipe_unlock_inputs(mut s: AppState) {
+    s.pw_field.set("")
+    s.sk_field.set("")
+    s.pw_mask.set("")
+    s.sk_mask.set("")
+}
+
+priv fn dui_search_key() -> ui.Id {
+    ui.key("root")
+        .child("shell")
+        .child("main")
+        .child("items_pane")
+        .child("list_col")
+        .child("search_row")
+        .child("search_box")
+        .child("search")
+}
+
+priv fn dui_queue_select_item(mut s: AppState, idx: u64) {
+    if idx >= s.items.len() { return () }
+    s.copied = .None
+    s.selected_item = idx
+    s.follow_selection = true
+    s.deletion = .None
+    if s.is_demo {
+        dui_sync_selected_detail(mut s)
+    } else {
+        s.detail = .None
+        s.pending_ops.push(PendingOp.SelectItem { id_hex: s.items[idx].id.clone() })
+    }
+}
+
+priv fn dui_clear_overlays(mut s: AppState, close_menu: bool) {
+    s.revoke_idx = .None
+    s.picker = .None
+    s.deletion = .None
+    dui_clear_trash_selection(mut s)
+    if close_menu { s.vault_menu_open = false }
+}
+
+priv fn dui_clear_modal(mut s: AppState) {
+    dui_clear_form(mut s)
+    dui_clear_transfer(mut s)
+    dui_clear_item_form(mut s)
+    s.pair_preview = ""
+    s.pair_command = ""
+    s.focus_title = false
+    s.conflict_item_id = ""
+    s.conflict_expected_seq = 0
+    s.conflicts = []
+    s.modal = .None
+}
+
+priv fn dui_escape(mut s: AppState) {
+    if s.locked && s.modal == .None {
+        if s.vault_menu_open { s.vault_menu_open = false; return }
+        if !s.load_failed && s.unlock_error.len() > 0 { s.unlock_error = "" }
+        return
+    }
+    if s.picker != .None { s.picker = .None }
+    else if s.modal != .None { dui_clear_modal(mut s) }
+    else if s.vault_menu_open { s.vault_menu_open = false }
+    else if s.erase != .None { s.erase = .None }
+    else if s.trash_selection is .Some(_) { dui_clear_trash_selection(mut s) }
+    else if s.revoke_idx is .Some(_) { s.revoke_idx = .None }
+    else if s.deletion is .Some(_) { s.deletion = .None }
+    else if s.section == .Items && s.search_field.value.len() > 0 {
+        s.search_field.set("")
+        dui_filter(mut s)
+    }
+}
+
+priv fn dui_resolve_approval(mut s: AppState, approve: bool) {
+    let .Some(ap) = s.approval else {
+        s.modal = Modal.None
+        return ()
+    }
+    let req: str = ap.requester_name.clone()
+    if approve {
+        let picked_title: str = if ap.picked_idx < ap.matches.len() {
+            ap.matches[ap.picked_idx].title.clone()
+        } else {
+            ap.query.clone()
+        }
+        dui_push_activity(mut s, "Approval", "Approved $picked_title for $req", true)
+        s.status_toast = "Approved $picked_title"
+    } else {
+        let q: str = ap.query.clone()
+        dui_push_activity(mut s, "Approval", "Denied $q for $req", false)
+        s.status_toast = "Denied request"
+    }
+    s.approval = .None
+    s.modal = Modal.None
+}
+
+impl ui.App<Msg> for AppState {
+    fn draw(s: AppState, mut v: ui.View<Msg>) {
+        let p = dui_palette(s.is_light)
+        if s.locked {
+            dui_draw_lock(p, s, mut v)
+        } else {
+            dui_draw_shell(p, s, mut v)
+        }
+    }
+
+    fn on(mut s: AppState, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        // A timeout can lock the vault between the host poll and dispatch.
+        // Ignore any controls from the previous presentation.
+        let welcome = s.locked && s.load_failed && s.vaults.len() == 0
+        let priority = msg is .Lock | .Quit | .WindowBlur
+        if s.live != .None && !priority && !(msg is .CopyPairing) { return }
+        if s.modal == .Recovery && !priority && !(msg is .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey | .RevealRecovery) {
+            return
+        }
+        let recovery_hold = s.locked && s.modal == .Recovery && (msg is .RevealRecovery
+            | .SavedRecovery | .OpenVault | .CopyRecovery | .CopyRecoveryKey)
+        let lock_recover = s.locked && !welcome && !s.is_demo && match msg {
+            .OpenModal { modal } => modal == .RecoverVault
+            .Escape | .CloseModal | .FormChanged | .RecoverVault => s.modal == .RecoverVault
+            _ => false
+        }
+        let lock_switch = s.locked && !welcome && s.vaults.len() > 1 && s.modal == .None
+            && (msg is .ToggleVaultMenu || (msg is .PickVault && (s.load_failed || s.vault_menu_open)))
+        let setup = (welcome && match msg {
+            .OpenModal { modal } => modal is .Import | .CreateVault | .JoinDevice | .RecoverVault
+            .ImportPathChanged(_) | .PreviewImport | .Escape | .CloseModal | .FormChanged
+                | .CreateVault | .JoinDevice | .RecoverVault => s.modal != .None
+            _ => false
+        }) || recovery_hold || lock_recover || lock_switch
+        if s.locked && !priority && !setup && !(msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock | .Escape) {
+            return
+        }
+        if !s.locked && msg is .PwChanged(_) | .SkChanged(_) | .Unlock | .TouchUnlock { return }
+        // A single dispatch owns the form, selection and destination until I/O.
+        for op in s.pending_ops {
+            let exclusive = match op {
+                .SaveItem | .CreateVault | .RecoverVault | .OpenVault | .ResolveConflict
+                    | .LoadConflicts | .PickVault | .RevokeDevice
+                    | .Export | .Import(_) | .Trash | .Unlock | .CreateSend => true
+                _ => false
+            }
+            if !priority && exclusive { return }
+        }
+        // The surrounding vault remains visible during editing. A stray
+        // click cannot change the item that owns the optimistic revision.
+        if dui_editing(s) && msg is .SelectSection(_) | .SelectItem(_) | .ToggleVaultMenu
+            | .FocusSearch | .SearchChanged(_) | .PickVault(_) | .OpenModal(_) | .OpenEditItem | .FilterTag(_) {
+            s.modal_error = "Save or cancel this item first."
+            return
+        }
+        match msg {
+            .FormChanged { field, change } => dui_form_changed(mut s, field, change)
+            .CreateVault => dui_start_setup(mut s, false)
+            .JoinDevice => dui_start_setup(mut s, true)
+            .RecoverVault => dui_start_recover(mut s)
+            .PickConflict { field_idx, choice_idx } => {
+                if s.modal == .ResolveConflict && field_idx < s.conflicts.len()
+                    && choice_idx < s.conflicts[field_idx].choices.len() {
+                    s.conflicts[field_idx].selected = choice_idx
+                }
+            }
+            .ToggleConflictReveal { field_idx } => {
+                if s.modal == .ResolveConflict && field_idx < s.conflicts.len()
+                    && s.conflicts[field_idx].is_secret && s.conflicts[field_idx].can_reveal {
+                    s.conflicts[field_idx].revealed = !s.conflicts[field_idx].revealed
+                }
+            }
+            .ResolveConflict => {
+                if s.modal == .ResolveConflict && !s.is_demo && s.conflicts.len() > 0 && s.conflict_item_id.len() > 0 {
+                    s.modal_error = ""
+                    s.pending_ops.push(.ResolveConflict)
+                }
+            }
+            .CopyRecovery => dui_copy_recovery(mut s, false)
+            .CopyRecoveryKey => dui_copy_recovery(mut s, true)
+            .SavedRecovery => {
+                if s.modal == .Recovery && !s.form.hidden { s.form.saved = !s.form.saved }
+            }
+            .RevealRecovery => { if s.modal == .Recovery { s.form.hidden = false } }
+            .RevealSend => { if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = false } }
+            .OpenVault => dui_request_open(mut s)
+            .ExportMode { csv } => dui_export_mode(mut s, csv)
+            .Export => dui_request_export(mut s)
+            .ToggleOffline => dui_toggle_offline(mut s)
+            .CheckBreaches => dui_check_breaches(mut s)
+            .SelectBreach { idx } => dui_select_breach(mut s, idx)
+            .SyncNow => dui_sync_now(mut s)
+            .Listen => dui_listen(mut s)
+            .CopyPairing => dui_copy_pairing(mut s)
+            .ToggleTouchID => dui_request_touch(mut s)
+            .TouchUnlock => dui_request_touch_unlock(mut s)
+            .EnableTouchID => {
+                if s.modal == .TouchID && !s.is_demo && s.touch.available && dui_credentials_ready(s) {
+                    dui_start_job(mut s, .EnableTouch, "Enabling Touch ID…")
+                }
+            }
+            .AddField => dui_add_field(mut s)
+            .ExtraChanged { idx, label, change } => dui_extra_change(mut s, idx, label, change)
+            .ToggleSecret { idx } => dui_toggle_secret(mut s, idx)
+            .RemoveField { idx } => dui_remove_field(mut s, idx)
+            .FilterTag { idx } => {
+                if s.selected_item < s.items.len() && idx < s.items[s.selected_item].tags.len() {
+                    s.search_field.set(s.items[s.selected_item].tags[idx])
+                    dui_filter(mut s)
+                }
+            }
+            .RemoveTag { idx } => {
+                let _ = try { let _ = s.draft.chips.remove(idx)?; true } catch { std.NotFound { .. } => false }
+            }
+            .ToggleFavorite => dui_toggle_favorite(mut s)
+            .ToggleDraftOtp => dui_toggle_otp(mut s)
+            .SetPicker { picker } => { s.picker = if s.picker == picker { .None } else { picker } }
+            .ChooseType { idx } => dui_type_choice(mut s, idx)
+            .TypedChanged { idx, change } => dui_typed_change(mut s, idx, change)
+            .ToggleTyped { idx } => dui_toggle_typed(mut s, idx)
+            .SetSignIn { service } => { s.draft.sign_in = service.clone(); s.picker = .None }
+            .NewOtpChanged { change } => {
+                dui_secret_change(mut s.draft.otp, mut s.draft.mask, change, s.draft.reveal)
+                s.modal_error = ""
+            }
+            .NewTagsChanged { change } => { let _ = s.draft.tags.apply_change(change) }
+            .NewNotesChanged { change } => dui_draft_notes_changed(mut s, change)
+            .ToggleNote => {
+                if !s.locked && s.detail is .Some(d) && d.template == "Note" && !dui_has_otpauth(d.notes) {
+                    let updated = d.clone()
+                    updated.notes_revealed = !updated.notes_revealed
+                    s.detail = .Some(move updated)
+                }
+            }
+            .ToggleDraftNote => dui_toggle_draft_note(mut s)
+            .CopyNotes => {
+                if s.detail is .Some(d) {
+                    let text = d.notes.clone()
+                    let idx = d.fields.len()
+                    if dui_queue_copy(mut s, move text, true) { s.copied = .Some(idx) }
+                }
+            }
+            .SelectTrash { idx } => dui_select_trash(mut s, idx)
+            .AskErase { all } => dui_arm_erase(mut s, all)
+            .ConfirmErase => dui_confirm_erase(mut s)
+            .Restore { idx } => dui_restore(mut s, idx)
+            .VaultNameChanged { change } => { let _ = s.name_field.apply_change(change) }
+            .RenameVault => dui_rename_demo(mut s)
+            .ToggleSleep => {
+                s.settings.lock_on_sleep = !s.settings.lock_on_sleep
+                dui_changed_settings(mut s)
+            }
+            .ToggleScreenLock => {
+                s.settings.lock_on_screen_lock = !s.settings.lock_on_screen_lock
+                dui_changed_settings(mut s)
+            }
+            .SetAutoLock { mins } => {
+                if mins == 15 || mins == 60 || mins == 480 || mins == 0 {
+                    s.settings.auto_lock_mins = mins
+                    dui_changed_settings(mut s)
+                }
+            }
+            .SetClipboard { secs } => {
+                if secs == 15 || secs == 30 || secs == 60 || secs == 300 || secs == 0 {
+                    s.settings.clear_clipboard_secs = secs
+                    dui_changed_settings(mut s)
+                }
+            }
+            .SetAppearance { light } => {
+                s.settings.theme = if light { deadbolt.SS_THEME_LIGHT } else { deadbolt.SS_THEME_DARK }
+                dui_changed_settings(mut s)
+            }
+            .ToggleBlindNode => {
+                s.settings.blind_node_enabled = !s.settings.blind_node_enabled
+                dui_changed_settings(mut s)
+            }
+            .ToggleLanDiscovery => {
+                s.settings.lan_discovery = !s.settings.lan_discovery
+                dui_changed_settings(mut s)
+            }
+            .RelayChanged { change } => { let _ = s.relay_field.apply_change(change) }
+            .SaveRelay => dui_apply_relay(mut s)
+            .SelectFinding { idx } => dui_jump_finding(mut s, idx)
+            .ImportPathChanged { change } => dui_import_change(mut s, change)
+            .PreviewImport => dui_request_import(mut s, false)
+            .ConfirmImport => dui_request_import(mut s, true)
+            .SendViews { views } => {
+                if s.modal == .Send && s.send.link.len() == 0 && (views == 1 || views == 3 || views == 5) {
+                    s.send.views = views
+                }
+            }
+            .SendExpiry { secs } => {
+                if s.modal == .Send && s.send.link.len() == 0 && (secs == 3600 || secs == 86400 || secs == 604800) {
+                    s.send.ttl = secs
+                }
+            }
+            .CreateSend => dui_request_send(mut s)
+            .CopySend { envelope } => dui_copy_send(mut s, envelope)
+            .Explain { text } => dui_explain(mut s, text)
+            Msg.SelectSection { section } => {
+                if section != s.section { dui_hide_all_secrets(mut s) }
+                dui_clear_overlays(mut s, true)
+                s.section = section
+                if section == .Health { dui_request_health(mut s) }
+            }
+            Msg.ToggleVaultMenu => {
+                dui_clear_overlays(mut s, false)
+                s.vault_menu_open = !s.vault_menu_open
+            }
+            Msg.PickVault { idx } => {
+                if idx < s.vaults.len() {
+                    if s.is_demo {
+                        s.active_vault = idx
+                        dui_vault_labels(mut s)
+                        let vname: str = s.vaults[idx].name.clone()
+                        s.status_toast = "Switched to $vname"
+                    } else {
+                        let name: str = s.vaults[idx].name.clone()
+                        let path: str = s.vaults[idx].path.clone()
+                        let in_reg: bool = s.vaults[idx].in_registry
+                        dui_lock_state(mut s)
+                        s.pending_ops.push(PendingOp.PickVault { name: name, path: path, in_registry: in_reg })
+                    }
+                }
+                s.vault_menu_open = false
+            }
+            Msg.PwChanged { change } => {
+                dui_secret_change(mut s.pw_field, mut s.pw_mask, change, false)
+                if !s.load_failed && s.unlock_error.len() > 0u64 { s.unlock_error = "" }
+            }
+            Msg.SkChanged { change } => {
+                dui_secret_change(mut s.sk_field, mut s.sk_mask, change, false)
+                if !s.load_failed && s.unlock_error.len() > 0u64 { s.unlock_error = "" }
+            }
+            Msg.Unlock => {
+                if s.load_failed {
+                    s.locked = true
+                    dui_wipe_unlock_inputs(mut s)
+                    if s.unlock_error.len() == 0u64 { s.unlock_error = "Vault failed to load." }
+                } else if s.pw_field.value.len() == 0u64 {
+                    s.unlock_error = "Enter your passphrase to unlock."
+                } else if !s.is_demo && s.sk_field.value.len() == 0 {
+                    s.unlock_error = "Enter your secret key to unlock."
+                } else if s.is_demo {
+                    dui_wipe_unlock_inputs(mut s)
+                    let fresh = dui_demo_state()
+                    s.items = move fresh.items
+                    s.details = move fresh.details
+                    s.devices = move fresh.devices
+                    s.activity = move fresh.activity
+                    s.next_act_seq = fresh.next_act_seq
+                    s.pair_uri_display = move fresh.pair_uri_display
+                    s.pair_code_display = move fresh.pair_code_display
+                    s.pair_sas_display = move fresh.pair_sas_display
+                    if s.approval is .None { s.approval = move fresh.approval }
+                    s.selected_item = fresh.selected_item
+                    s.focus_search = true
+                    dui_sync_selected_detail(mut s)
+                    s.locked = false
+                    s.unlock_error = ""
+                    s.status_toast = ""
+                } else {
+                    let pw: str = s.pw_field.value.clone()
+                    let sk: str = s.sk_field.value.clone()
+                    dui_wipe_unlock_inputs(mut s)
+                    match s.vault_dir_opt {
+                        .Some(vdir) => {
+                            let dir: str = vdir.clone()
+                            s.pending_ops.push(PendingOp.Unlock { vault_dir: dir, password: pw, secret_key_hex: sk })
+                        }
+                        .None => {
+                            s.locked = true
+                            s.unlock_error = "Invalid password or secret key"
+                        }
+                    }
+                }
+            }
+            Msg.Lock => dui_lock_state(mut s),
+            .WindowBlur => {
+                if s.modal == .Send && s.send.link.len() > 0 { s.send.hidden = true }
+                if s.modal is .Recovery | .AddDevice { s.form.hidden = true }
+                for i in 0..s.conflicts.len() { s.conflicts[i].revealed = false }
+                dui_hide_all_secrets(mut s)
+                s.pending_caret = .None
+                dui_clear_overlays(mut s, false)
+            }
+            Msg.SearchChanged { change } => {
+                let _ = s.search_field.apply_change(change)
+                dui_filter(mut s)
+            }
+            Msg.FocusSearch => {
+                if s.locked { return }
+                s.focus_search = s.section != .Items || s.vault_menu_open
+                s.section = .Items
+                dui_clear_overlays(mut s, true)
+                cmds.focus(dui_search_key())
+                return
+            }
+            .Escape => dui_escape(mut s)
+            .MoveSelection { forward } => dui_move_selection(mut s, forward)
+            Msg.SelectItem { idx } => dui_queue_select_item(mut s, idx)
+            Msg.ToggleFieldReveal { idx } => {
+                if !s.locked && s.detail is .Some(d) && idx < d.fields.len() && !d.fields[idx].is_otp && !dui_private_key(d.fields[idx]) {
+                    let updated = d.clone()
+                    updated.fields[idx].revealed = !updated.fields[idx].revealed
+                    s.detail = .Some(move updated)
+                }
+            }
+            .CopyField { idx } => dui_copy_field(mut s, idx, false)
+            .CopyCode { idx } => dui_copy_field(mut s, idx, true)
+            .CopyCommand => {
+                if s.modal == .AddDevice && !s.is_demo {
+                    let command = s.pair_command.clone()
+                    let _ = dui_queue_copy(mut s, move command, false)
+                }
+            }
+            Msg.OpenModal { modal } => {
+                if s.locked && !setup { return }
+                if modal is .Recovery | .TouchID || s.modal != .None { return }
+                if modal == .Send && !dui_can_send(s) { return }
+                if modal == .ResolveConflict {
+                    let .Some(d) = s.detail else { return }
+                    if s.is_demo || !d.has_conflict { return }
+                    let cid = d.id.clone()
+                    dui_clear_transfer(mut s)
+                    dui_hide_all_secrets(mut s)
+                    s.status_toast = ""
+                    s.toast_until_ns = 0
+                    dui_clear_overlays(mut s, true)
+                    s.modal_error = ""
+                    s.modal = .ResolveConflict
+                    s.conflict_item_id = cid.clone()
+                    s.conflicts = []
+                    s.pending_ops.push(.LoadConflicts { id_hex: cid })
+                    return
+                }
+                dui_clear_transfer(mut s)
+                dui_hide_all_secrets(mut s)
+                s.status_toast = ""
+                s.toast_until_ns = 0
+                dui_clear_overlays(mut s, true)
+                s.modal_error = ""
+                if modal == .NewItem {
+                    s.section = .Items
+                    dui_clear_item_form(mut s)
+                    s.focus_title = true
+                }
+                s.modal = modal
+                dui_begin_form(mut s, modal)
+                if modal == .Import { s.incoming.focus = true }
+                if modal == .AddDevice {
+                    s.pair_tab_code = !s.is_demo
+                    dui_prepare_pairing(mut s)
+                }
+            }
+            Msg.OpenEditItem => {
+                if !s.locked && s.detail is .Some(d) && s.modal == .None {
+                    if d.has_conflict {
+                        dui_explain(mut s, "Resolve changes before editing.")
+                    } else {
+                        dui_clear_overlays(mut s, false)
+                        dui_hide_all_secrets(mut s)
+                        dui_open_edit_item(mut s)
+                    }
+                }
+            }
+            Msg.CloseModal => dui_clear_modal(mut s)
+            Msg.SetPairMode { code } => {
+                s.pair_tab_code = code
+                dui_prepare_pairing(mut s)
+            }
+            Msg.GeneratePairCode => {
+                if s.is_demo {
+                    s.pair_nonce += 1
+                    let n = s.pair_nonce
+                    dui_refresh_pairing(mut s, n)
+                } else { dui_prepare_pairing(mut s) }
+            }
+            .GeneratePassword { phrase } => {
+                if dui_editing(s) && dui_login_fields(s) { s.pending_ops.push(.GeneratePassword { phrase }) }
+            }
+            .ToggleDraftReveal => {
+                if dui_editing(s) && dui_login_fields(s) && !deadbolt.la_totp_uri(s.new_pass.value) {
+                    let show = !s.draft_revealed
+                    dui_reveal_draft(mut s, show)
+                }
+            }
+            Msg.NewTitleChanged { change } => {
+                let _ = s.new_title.apply_change(change)
+                if s.modal_error.len() > 0u64 { s.modal_error = "" }
+            }
+            Msg.NewUserChanged { change } => {
+                s.pending_caret = dui_account_change(mut s.new_user, mut s.user_mask, change, dui_user_id())
+            }
+            Msg.NewPassChanged { change } => {
+                dui_secret_change(mut s.new_pass, mut s.new_mask, change, s.draft_revealed)
+                if deadbolt.la_totp_uri(s.new_pass.value) { dui_reveal_draft(mut s, false) }
+            }
+            Msg.NewUrlChanged { change } => {
+                s.pending_caret = dui_account_change(mut s.new_url, mut s.url_mask, change, dui_url_id())
+            }
+            Msg.SaveNewItem => { if s.picker != .Type { dui_save_new_item(mut s) } },
+            Msg.SaveEditItem => dui_save_edit_item(mut s),
+            .AskDelete => dui_arm_delete(mut s)
+            .DeleteSelectedItem => dui_delete_selected_item(mut s)
+            .RevokeDevice { idx } => {
+                if dui_device_can_revoke(s, idx) { s.revoke_idx = .Some(idx) }
+            }
+            .CancelRevoke => { s.revoke_idx = .None }
+            .ConfirmRevoke { idx } => dui_confirm_revoke(mut s, idx)
+            Msg.PickApprovalMatch { idx } => {
+                let prev = move s.approval
+                s.approval = .None
+                if prev is .Some(ap) {
+                    let cur = move ap
+                    if idx < cur.matches.len() { cur.picked_idx = idx }
+                    s.approval = .Some(move cur)
+                }
+            }
+            Msg.ApproveRequest => dui_resolve_approval(mut s, true),
+            Msg.DenyRequest => dui_resolve_approval(mut s, false),
+            Msg.Quit => {
+                dui_lock_state(mut s)
+                s.quit_requested = true
+                cmds.quit()
+            }
+        }
+    }
+}
+
+priv fn dui_on(mut s: AppState, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    ui.App.on(mut s, msg, mut cmds)
+}
+
+priv fn dui_starts_with_dd(s: str) -> bool {
+    s.len() >= 2u64 && s.byte(0u64) == 45u8 && s.byte(1u64) == 45u8
+}
+
+priv fn dui_parse_args(args: Vec<str>) -> Result<(Option<str>, bool), str> {
+    let vault_dir: Option<str> = .None
+    let demo: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i]
+        if a == "--demo" {
+            demo = true
+        } else if a == "--vault" {
+            if i + 1u64 >= args.len() || args[i + 1u64].len() == 0u64 || dui_starts_with_dd(args[i + 1u64]) {
+                return .Err("error: --vault requires a directory path")
+            }
+            vault_dir = .Some(args[i + 1u64].clone())
+            i += 1u64
+        } else {
+            return .Err("error: unknown argument '$a'")
+        }
+        i += 1u64
+    }
+    if demo && (vault_dir is .Some(_)) {
+        return .Err("error: --demo and --vault cannot be used together")
+    }
+    .Ok((move vault_dir, demo))
+}
+
+priv fn dui_run(
+    args: Vec<str>,
+) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, ui.WindowHost, std.os.Libc,
+    std.sys.Process, std.sys.ProcSys, std.sys.Net, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks, DuiPairBridge } {
+    let (vault_dir, demo) = match dui_parse_args(args) {
+        .Ok(parsed) => parsed,
+        .Err(msg) => {
+            std.sys.Stdio.eprintln(msg)
+            std.sys.Stdio.eprintln("usage: deadbolt-ui [--demo | --vault <dir>]")
+            return 2u8
+        }
+    }
+    let app: AppState = dui_startup_state(vault_dir, demo)
+    defer dui_wipe_session(mut app)
+    let sh = ui.Window.open(
+        DUI_WIN_W.to_f32(), DUI_WIN_H.to_f32(), "Deadbolt", dui_theme(app.is_light),
+        ui.SurfaceMode.Standard { min_w_pt: DUI_MIN_W, min_h_pt: DUI_MIN_H, unified_toolbar: true },
+    )
+    if !sh.is_open() { return 1u8 }
+    dui_load_fonts(mut sh)
+    let w = ui.Scene.open<Msg>(DUI_SLAB_CAP, DUI_WIN_W.to_f32(), DUI_WIN_H.to_f32())
+    let empty_ev = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, empty_ev)
+    let text = ui.OutlineText {}
+    let watcher: Option<deadbolt.EncLockWatcher> = .None
+    let input = std.sync.Channel.new<DuiWork>(1)
+    let output = std.sync.Channel.new<DuiReply>(1)
+    // getenv is process-global. Forward only the registry path and enclave
+    // override/pin verbatim; the pairing prompt supplies credentials for one call.
+    DuiPairBridge.configure(
+        deadbolt.vr_default_path() ?? "",
+        deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE"),
+        deadbolt.enc_env_var_strict("DEADBOLT_ENCLAVE_SHA256"),
+    )
+    scope {
+        let worker = fork { dui_worker(input, output) }
+        let open = true
+        let busy = false
+        let discard = false
+        while open {
+            if dui_watch_lock(mut watcher, mut app) { w.invalidate() }
+            if dui_drain_pending(mut app) { w.invalidate() }
+            if dui_touch_status(mut app) { w.invalidate() }
+            if busy {
+                if app.live == .None { discard = true }
+                if !discard && dui_poll_invitation(mut app) { w.invalidate() }
+                if output.try_recv() is .Ok(reply) {
+                    if discard {
+                        if reply.job is .EnableTouch | .DisableTouch && app.vault_dir_opt is .Some(dir) {
+                            app.touch.enrolled = deadbolt.la_touchid_has(dir)
+                        }
+                        dui_drop_session(move reply.session)
+                    }
+                    else { dui_apply_reply(mut app, move reply) }
+                    busy = false
+                    discard = false
+                    w.invalidate()
+                }
+            }
+            if !busy && app.live != .None {
+                if dui_take_work(mut app) is .Some(req) {
+                    let _ = input.send(move req)
+                    busy = true
+                }
+                w.invalidate()
+            }
+            let now = std.sys.Clock.now()
+            if dui_idle_lock(mut app, now) { w.invalidate() }
+            let wall = std.time.wall_ns()
+            if dui_update_totp(mut app, if wall > 0 { wall.to_u64() } else { 0u64 }) { w.invalidate() }
+            if dui_sync_clip(mut app, sh, now) { w.invalidate() }
+            if dui_expire_toast(mut app, now) { w.invalidate() }
+            sh.core.theme = dui_theme(app.is_light)
+            dui_present_frames(mut w, mut app, mut sh)
+            let wait_ms = dui_wait_ms(w, app, std.sys.Clock.now())
+            if watcher is .Some(_) { wait_ms = std.num.min<u64>(wait_ms, 250) }
+            if busy { wait_ms = std.num.min<u64>(wait_ms, 50) }
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 32)
+            let count = sh.poll_window(wait_ms, mut into, mut w, text)
+            // Enforce the deadline before accepting a late input after a long wait.
+            let input_ns = std.sys.Clock.now()
+            if dui_watch_lock(mut watcher, mut app) { w.invalidate() }
+            if dui_idle_lock(mut app, input_ns) { w.invalidate() }
+            for i in 0..count {
+                // Lock and a new unlock request can share a single input batch.
+                if busy && app.live == .None { discard = true }
+                dui_record_activity(mut app, into[i].kind, input_ns)
+                if !dui_route_event(sh, into[i], mut w, mut app) {
+                    open = false
+                    break
+                }
+            }
+        }
+        if app.settings_dirty { dui_persist_settings(mut app) }
+        dui_stop_watcher(mut watcher)
+        dui_lock_state(mut app)
+        let _ = dui_sync_clip(mut app, sh, std.sys.Clock.now())
+        // A pending network call can take seconds. Retire the window first.
+        sh.close()
+        input.close()
+        let _ = std.tasks.Task.join(move worker)
+    }
+    input.release()
+    output.close_drain(|move reply: DuiReply| { dui_drop_session(move reply.session) })
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemStdio,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.Random.Live,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Dns.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.SystemProcess,
+        std.sys.ProcSys,
+        std.tasks.PoolTasks,
+        DuiPairMemory,
+        ui.WindowHost,
+        std.os.Libc,
+    } {
+        dui_run(std.os.args())
+    }
+}

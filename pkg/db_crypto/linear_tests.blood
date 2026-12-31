@@ -1,0 +1,205 @@
+/// Tests for linear secret keys and single-use nonces (prefix `lin_`).
+namespace db_crypto
+
+priv fn lin_fill32(seed: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = seed + i.to_u8() }
+    out
+}
+
+priv fn lin_fill24(seed: u8) -> [u8; 24] {
+    let out: [u8; 24] = [0; 24]
+    for i: u64 in 0..24 { out[i] = seed + i.to_u8() }
+    out
+}
+
+priv fn lin_fill12(seed: u8) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    for i: u64 in 0..12 { out[i] = seed + i.to_u8() }
+    out
+}
+
+priv fn lin_fill33(seed: u8) -> [u8; 33] {
+    let out: [u8; 33] = [0; 33]
+    for i: u64 in 0..33 { out[i] = seed + i.to_u8() }
+    out
+}
+
+priv fn lin_fill25(seed: u8) -> [u8; 25] {
+    let out: [u8; 25] = [0; 25]
+    for i: u64 in 0..25 { out[i] = seed + i.to_u8() }
+    out
+}
+
+priv fn lin_fill13(seed: u8) -> [u8; 13] {
+    let out: [u8; 13] = [0; 13]
+    for i: u64 in 0..13 { out[i] = seed + i.to_u8() }
+    out
+}
+
+priv fn lin_is_zero(bytes: [u8]) -> bool {
+    let acc: u8 = 0
+    for i: u64 in 0..bytes.len() { acc = acc | bytes[i] }
+    acc == 0
+}
+
+test "lin_secret_key_from_mut_wipes_source_and_exposes_bytes" {
+    let want = lin_fill32(0x10)
+    let src = lin_fill32(0x10)
+    let sk = SecretKey.from_mut(mut src)?
+    assert lin_is_zero(src)
+    {
+        let exposed = SecretKey.expose_bytes(sk)
+        assert exposed.len() == 32
+        assert ct_eq(exposed, want)
+    }
+    sk.wipe()
+}
+
+test "lin_secret_key_from_slice_accepts_exact_and_rejects_wrong_lengths" {
+    let want = lin_fill32(0x20)
+    let sk = SecretKey.from_slice(want)?
+    {
+        let exposed = SecretKey.expose_bytes(sk)
+        assert exposed.len() == 32
+        assert ct_eq(exposed, want)
+    }
+    sk.wipe()
+
+    let raw = lin_fill32(0x30)
+    let short_rejected: bool = try {
+        let bad = SecretKey.from_slice(raw[0..31])?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert short_rejected
+
+    let long32 = lin_fill33(0x31)
+    let long_rejected: bool = try {
+        let bad = SecretKey.from_slice(long32)?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert long_rejected
+
+    let empty_rejected: bool = try {
+        let empty: [u8] = b""
+        let bad = SecretKey.from_slice(empty)?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert empty_rejected
+}
+
+test "lin_secret_key_zeroize_wipes_in_place_before_wipe" {
+    let want = lin_fill32(0x40)
+    let sk = SecretKey.from_slice(want)?
+    sk.zeroize()
+    {
+        let exposed = SecretKey.expose_bytes(sk)
+        assert lin_is_zero(exposed)
+    }
+    sk.wipe()
+}
+
+test "lin_secret_key_show_is_redacted" {
+    let want = lin_fill32(0x50)
+    let sk = SecretKey.from_slice(want)?
+    let rendered = std.text.show(sk)
+    assert rendered == "<redacted>"
+    sk.wipe()
+}
+
+test "lin_nonce24_construct_expose_consume_and_wipe" {
+    let want = lin_fill24(0x60)
+    let n = Nonce24.from_bytes(want)?
+    {
+        let exposed = Nonce24.expose_bytes(n)
+        assert exposed.len() == 24
+        assert ct_eq(exposed, want)
+    }
+    let raw = Nonce24.consume(move n)
+    assert ct_eq(raw, want)
+
+    let n2 = Nonce24.from_slice(want)?
+    {
+        let exposed = Nonce24.expose_bytes(n2)
+        assert exposed.len() == 24
+        assert ct_eq(exposed, want)
+    }
+    let raw2 = Nonce24.consume(move n2)
+    assert ct_eq(raw2, want)
+
+    let n3 = Nonce24.from_slice(want)?
+    n3.wipe()
+
+    let raw24 = lin_fill24(0x70)
+    let short_rejected: bool = try {
+        let bad = Nonce24.from_slice(raw24[0..23])?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert short_rejected
+
+    let long24 = lin_fill25(0x71)
+    let long_rejected: bool = try {
+        let bad = Nonce24.from_slice(long24)?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert long_rejected
+}
+
+test "lin_nonce12_construct_expose_consume_and_wipe" {
+    let want = lin_fill12(0x80)
+    let n = Nonce12.from_bytes(want)?
+    {
+        let exposed = Nonce12.expose_bytes(n)
+        assert exposed.len() == 12
+        assert ct_eq(exposed, want)
+    }
+    let raw = Nonce12.consume(move n)
+    assert ct_eq(raw, want)
+
+    let n2 = Nonce12.from_slice(want)?
+    {
+        let exposed = Nonce12.expose_bytes(n2)
+        assert exposed.len() == 12
+        assert ct_eq(exposed, want)
+    }
+    let raw2 = Nonce12.consume(move n2)
+    assert ct_eq(raw2, want)
+
+    let n3 = Nonce12.from_slice(want)?
+    n3.wipe()
+
+    let raw12 = lin_fill12(0x90)
+    let short_rejected: bool = try {
+        let bad = Nonce12.from_slice(raw12[0..11])?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert short_rejected
+
+    let long12 = lin_fill13(0x91)
+    let long_rejected: bool = try {
+        let bad = Nonce12.from_slice(long12)?
+        bad.wipe()
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert long_rejected
+}

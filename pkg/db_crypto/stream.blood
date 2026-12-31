@@ -1,0 +1,233 @@
+/// STREAM online AEAD over RFC 8439 ChaCha20-Poly1305 (Hoang et al., 2015)
+/// (Wave 1b hole `stream`, prefix `stm_`).
+/// Matches `docs/ARCHITECTURE.md` D1 exactly; see `INTERFACE.md` §2.10.
+namespace db_crypto
+
+/// BLAKE3 derive-key context for STREAM key and header commitment derivation.
+pub const STREAM_DOMAIN: str = "deadbolt.v1.stream"
+/// Maximum plaintext bytes per STREAM chunk (64 KiB); all non-final chunks are exactly this size.
+pub const STREAM_CHUNK_LEN: u64 = 65536
+/// Wire length of a full sealed chunk (`STREAM_CHUNK_LEN + POLY1305_TAG_LEN`).
+pub const STREAM_SEALED_CHUNK_LEN: u64 = STREAM_CHUNK_LEN + POLY1305_TAG_LEN
+/// Length in bytes of the STREAM header nonce `N`.
+pub const STREAM_NONCE_LEN: u64 = 24
+/// Length in bytes of the STREAM header commitment `P_hdr`.
+pub const STREAM_COMMIT_LEN: u64 = 32
+/// Length in bytes of the authenticated STREAM wire header (`N[24] || P_hdr[32]`).
+pub const STREAM_HEADER_LEN: u64 = STREAM_NONCE_LEN + STREAM_COMMIT_LEN
+/// Maximum valid chunk index (`u64::MAX - 1`); `u64::MAX` is rejected with `.MessageLimit`.
+pub const STREAM_MAX_INDEX: u64 = 0xffff_ffff_ffff_fffe
+
+/// Derived STREAM session key and 56-byte wire header (`N[24] || P_hdr[32]`).
+/// Callers must wipe `stream_key` via `wipe_bytes` once finished.
+pub struct StreamInit {
+    pub stream_key: [u8; 32],
+    pub header: [u8; 56],
+}
+
+/// Builds the 12-byte RFC 8439 chunk nonce `u64le(index) || 0[3] || is_final`.
+priv fn stm_chunk_nonce(index: u64, is_final: bool) -> [u8; 12] {
+    let nonce: [u8; 12] = [0; 12]
+    std.bytes.store_u64_le_slice(mut nonce, 0, index)
+    if is_final {
+        nonce[11] = 1u8
+    }
+    nonce
+}
+
+/// Derives STREAM key and header commitment from `key`, `nonce`, and `aad`.
+pub fn stream_seal_header(key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> StreamInit fails { CryptoError } {
+    let okm = b3_derive_okm64(STREAM_DOMAIN, key, nonce, aad)
+    let stream_key: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { stream_key[i] = okm[i] }
+    let header: [u8; 56] = [0; 56]
+    for i: u64 in 0..24 { header[i] = nonce[i] }
+    for i: u64 in 0..32 { header[24 + i] = okm[32 + i] }
+    let init = StreamInit { stream_key: stream_key, header: header }
+    wipe_bytes(mut okm)
+    wipe_bytes(mut stream_key)
+    wipe_bytes(mut header)
+    init
+}
+
+/// Verifies the STREAM header commitment first and returns the derived stream key.
+/// On any exit the derived intermediates are wiped; callers own the returned key.
+pub fn stream_open_header(key: [u8; 32], aad: [u8], header: [u8; 56]) -> [u8; 32] fails { CryptoError } {
+    let nonce: [u8; 24] = [0; 24]
+    let p_hdr: [u8; 32] = [0; 32]
+    for i: u64 in 0..24 { nonce[i] = header[i] }
+    for i: u64 in 0..32 { p_hdr[i] = header[24 + i] }
+    let okm = b3_derive_okm64(STREAM_DOMAIN, key, nonce, aad)
+    let p_hdr_exp: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { p_hdr_exp[i] = okm[32 + i] }
+    if !ct_eq(p_hdr_exp, p_hdr) {
+        wipe_bytes(mut okm)
+        wipe_bytes(mut p_hdr_exp)
+        wipe_bytes(mut nonce)
+        wipe_bytes(mut p_hdr)
+        fail .BadTag
+    }
+    let stream_key: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { stream_key[i] = okm[i] }
+    wipe_bytes(mut okm)
+    wipe_bytes(mut p_hdr_exp)
+    wipe_bytes(mut nonce)
+    wipe_bytes(mut p_hdr)
+    stream_key
+}
+
+/// Seals one STREAM chunk with nonce `u64le(index) || 0[3] || is_final` and empty inner AAD.
+pub fn stream_seal_chunk(stream_key: [u8; 32], index: u64, is_final: bool, plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    if index > STREAM_MAX_INDEX {
+        fail .MessageLimit
+    }
+    if is_final {
+        if plain.len() > STREAM_CHUNK_LEN {
+            fail .InvalidChunk
+        }
+    } else {
+        if plain.len() != STREAM_CHUNK_LEN {
+            fail .InvalidChunk
+        }
+    }
+    let nonce = stm_chunk_nonce(index, is_final)
+    let empty: [u8] = b""
+    let sealed = chacha20_poly1305_seal(stream_key, nonce, empty, plain)
+    wipe_bytes(mut nonce)
+    sealed
+}
+
+/// Opens one STREAM chunk, enforcing index limits, chunk sizes, and tag verification.
+pub fn stream_open_chunk(stream_key: [u8; 32], index: u64, is_final: bool, sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    if index > STREAM_MAX_INDEX {
+        fail .MessageLimit
+    }
+    if is_final {
+        if sealed.len() < POLY1305_TAG_LEN || sealed.len() > STREAM_SEALED_CHUNK_LEN {
+            fail .InvalidChunk
+        }
+    } else {
+        if sealed.len() != STREAM_SEALED_CHUNK_LEN {
+            fail .InvalidChunk
+        }
+    }
+    let nonce = stm_chunk_nonce(index, is_final)
+    let empty: [u8] = b""
+    let opened = try {
+        chacha20_poly1305_open(stream_key, nonce, empty, sealed)?
+    } catch {
+        err => {
+            wipe_bytes(mut nonce)
+            fail err
+        }
+    }
+    wipe_bytes(mut nonce)
+    opened
+}
+
+/// Seals a full plaintext buffer as `header[56] || chunk_0 || ... || chunk_k`.
+pub fn stream_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let init = stream_seal_header(key, nonce, aad)?
+    defer wipe_bytes(mut init.stream_key)
+    let n: u64 = plain.len()
+    let non_final: u64 = if n == 0 { 0 } else { (n - 1) / STREAM_CHUNK_LEN }
+    let total_chunks: u64 = non_final + 1
+    let out = std.bytes.Bytes.with_capacity(STREAM_HEADER_LEN + n + total_chunks * POLY1305_TAG_LEN)
+    out.push_bytes(init.header)
+    let i: u64 = 0
+    while i < non_final {
+        let start = i * STREAM_CHUNK_LEN
+        let end = start + STREAM_CHUNK_LEN
+        let chunk = try {
+            stream_seal_chunk(init.stream_key, i, false, plain[start..end])?
+        } catch {
+            err => {
+                out.zeroize()
+                fail err
+            }
+        }
+        out.push_bytes(chunk.view_of())
+        let cb = std.bytes.Bytes.from_vec(move chunk)
+        cb.zeroize()
+        i += 1
+    }
+    let fstart = non_final * STREAM_CHUNK_LEN
+    let final_chunk = try {
+        stream_seal_chunk(init.stream_key, non_final, true, plain[fstart..n])?
+    } catch {
+        err => {
+            out.zeroize()
+            fail err
+        }
+    }
+    out.push_bytes(final_chunk.view_of())
+    let fcb = std.bytes.Bytes.from_vec(move final_chunk)
+    fcb.zeroize()
+    out.into_vec()
+}
+
+/// Verifies the header commitment first, then opens all chunks enforcing a single final
+/// chunk and no trailing bytes. Wipes the stream key and partial plaintext on failure.
+pub fn stream_open(key: [u8; 32], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    if sealed.len() < STREAM_HEADER_LEN {
+        fail .InvalidChunk
+    }
+    let header: [u8; 56] = [0; 56]
+    for i: u64 in 0..56 { header[i] = sealed[i] }
+    let stream_key = try {
+        stream_open_header(key, aad, header)?
+    } catch {
+        err => {
+            wipe_bytes(mut header)
+            fail err
+        }
+    }
+    wipe_bytes(mut header)
+    let body_len: u64 = sealed.len() - STREAM_HEADER_LEN
+    if body_len < POLY1305_TAG_LEN {
+        wipe_bytes(mut stream_key)
+        fail .InvalidChunk
+    }
+    let last_start: u64 = ((body_len - 1) / STREAM_SEALED_CHUNK_LEN) * STREAM_SEALED_CHUNK_LEN
+    if body_len - last_start < POLY1305_TAG_LEN {
+        wipe_bytes(mut stream_key)
+        fail .InvalidChunk
+    }
+    let full_chunks: u64 = last_start / STREAM_SEALED_CHUNK_LEN
+    let total_chunks: u64 = full_chunks + 1
+    let cap: u64 = body_len - total_chunks * POLY1305_TAG_LEN
+    let out = std.bytes.Bytes.with_capacity(cap)
+    let i: u64 = 0
+    while i < full_chunks {
+        let start = STREAM_HEADER_LEN + i * STREAM_SEALED_CHUNK_LEN
+        let end = start + STREAM_SEALED_CHUNK_LEN
+        let chunk = try {
+            stream_open_chunk(stream_key, i, false, sealed[start..end])?
+        } catch {
+            err => {
+                out.zeroize()
+                wipe_bytes(mut stream_key)
+                fail err
+            }
+        }
+        out.push_bytes(chunk.view_of())
+        let cb = std.bytes.Bytes.from_vec(move chunk)
+        cb.zeroize()
+        i += 1
+    }
+    let fstart = STREAM_HEADER_LEN + last_start
+    let final_chunk = try {
+        stream_open_chunk(stream_key, full_chunks, true, sealed[fstart..sealed.len()])?
+    } catch {
+        err => {
+            out.zeroize()
+            wipe_bytes(mut stream_key)
+            fail err
+        }
+    }
+    out.push_bytes(final_chunk.view_of())
+    let fcb = std.bytes.Bytes.from_vec(move final_chunk)
+    fcb.zeroize()
+    wipe_bytes(mut stream_key)
+    out.into_vec()
+}

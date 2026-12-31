@@ -1,0 +1,467 @@
+/// CLI entrypoints for Deadbolt Send and WebAuthn ES256 passkeys (prefix `fo_`).
+namespace deadbolt
+
+priv const FO_SEND_DEFAULT_TTL: u64 = 86_400u64
+priv const FO_SEND_MAX_ENV_BYTES: u64 = db_sync.SND_MAX_BODY_BYTES + 16_384u64
+priv const FO_SEND_MAX_B64_BYTES: u64 = ((FO_SEND_MAX_ENV_BYTES + 2u64) / 3u64) * 4u64 + 64u64
+priv const FO_SEND_OFFLINE_BASE: str = "https://send.deadbolt.local"
+
+priv struct fo_SendCreateArgs {
+    file_opt: Option<str>,
+    text_opt: Option<str>,
+    name: str,
+    max_views: u32,
+    ttl_secs: u64,
+    pw_env: Option<str>,
+    server: Option<str>,
+}
+
+priv struct fo_SendOpenArgs {
+    link: str,
+    blob_file: Option<str>,
+    server: Option<str>,
+    pw_env: Option<str>,
+}
+
+priv fn fo_read_pw_env(env_opt: Option<str>) -> Option<str> needs { std.sys.Env } fails { CliError } {
+    let Option.Some { value: var } = env_opt else { return Option.None }
+    if var.len() == 0u64 { fail .Usage }
+    let Option.Some { value } = std.sys.Env.var(var) else { fail .Usage }
+    if value.len() == 0u64 { fail .Usage }
+    Option.Some { value: value }
+}
+
+priv fn fo_json_req_str(raw: [u8], key: str) -> str fails { CliError } {
+    let v: std.json.Value = try { std.json.decode_value_bytes(raw, 8u64)? } catch { _ => fail .Corrupt }
+    match bo_get_opt(v, key) {
+        Option.Some { value: .Str { value } } => value,
+        _ => fail .Corrupt,
+    }
+}
+
+priv fn fo_parse_send_create(args: Vec<str>, allow_server: bool) -> fo_SendCreateArgs fails { CliError } {
+    let file_opt: Option<str> = Option.None
+    let text_opt: Option<str> = Option.None
+    let name_opt: Option<str> = Option.None
+    let mv_opt: Option<str> = Option.None
+    let ttl_opt: Option<str> = Option.None
+    let pw_env: Option<str> = Option.None
+    let server: Option<str> = Option.None
+    let after_dd: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" { after_dd = true }
+        else if !after_dd && a == "--file" { file_opt = Option.Some { value: fo_take_once(args, mut i, file_opt is Option.Some { .. })? } }
+        else if !after_dd && a == "--name" { name_opt = Option.Some { value: fo_take_once(args, mut i, name_opt is Option.Some { .. })? } }
+        else if !after_dd && a == "--max-views" { mv_opt = Option.Some { value: fo_take_once(args, mut i, mv_opt is Option.Some { .. })? } }
+        else if !after_dd && a == "--ttl-secs" { ttl_opt = Option.Some { value: fo_take_once(args, mut i, ttl_opt is Option.Some { .. })? } }
+        else if !after_dd && a == "--passphrase-env" { pw_env = Option.Some { value: fo_take_once(args, mut i, pw_env is Option.Some { .. })? } }
+        else if !after_dd && a == "--server" {
+            if !allow_server { fail .Usage }
+            server = Option.Some { value: fo_take_once(args, mut i, server is Option.Some { .. })? }
+        } else if text_opt is Option.None && (after_dd || a.len() == 0u64 || a.byte(0u64) != 45u8) {
+            text_opt = Option.Some { value: a }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    if (file_opt is Option.Some { .. }) == (text_opt is Option.Some { .. }) { fail .Usage }
+    let max_views: u32 = match mv_opt { Option.Some { value } => fo_parse_u32(value)?, Option.None => 1u32 }
+    let ttl_secs: u64 = match ttl_opt { Option.Some { value } => hx_parse_u64(value)?, Option.None => FO_SEND_DEFAULT_TTL }
+    if max_views == 0u32 || ttl_secs == 0u64 || ttl_secs > db_sync.SND_MAX_TTL_SECS { fail .Usage }
+    let name: str = match name_opt { Option.Some { value } => value, Option.None => "" }
+    fo_SendCreateArgs {
+        file_opt: file_opt, text_opt: text_opt, name: name, max_views: max_views,
+        ttl_secs: ttl_secs, pw_env: pw_env, server: server,
+    }
+}
+
+priv fn fo_send_load_body(ca: fo_SendCreateArgs) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    if ca.file_opt is Option.Some { value: path } {
+        return bt_read_file_bounded(path, db_sync.SND_MAX_BODY_BYTES)?
+    }
+    let Option.Some { value: text } = ca.text_opt else { fail .Usage }
+    if text.len() > db_sync.SND_MAX_BODY_BYTES { fail .Usage }
+    hx_str_to_vec(text)
+}
+
+priv fn fo_send_create_offline(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let ca = fo_parse_send_create(args, false)?
+    let body: Vec<u8> = fo_send_load_body(ca)?
+    defer hx_wipe_vec_mut(mut body)
+    let pw = fo_read_pw_env(ca.pw_env)?
+    let (link, env_b64): (str, str) = if pw is Option.None {
+        la_create_send_offline(ca.name, body.view_of(), ca.max_views, ca.ttl_secs, FO_SEND_OFFLINE_BASE)?
+    } else {
+        let (_, l, e, _) = la_seal_send_ex(ca.name, body.view_of(), ca.max_views, ca.ttl_secs, FO_SEND_OFFLINE_BASE, pw, fo_fast_kdf())?
+        (l, e)
+    }
+    hx_write_out("link: $link\nenvelope: $env_b64\n")?
+}
+
+priv fn fo_parse_send_open(args: Vec<str>, allow_server: bool) -> fo_SendOpenArgs fails { CliError } {
+    let link_opt: Option<str> = Option.None
+    let blob_file: Option<str> = Option.None
+    let server: Option<str> = Option.None
+    let pw_env: Option<str> = Option.None
+    let after_dd: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" { after_dd = true }
+        else if !after_dd && a == "--blob-file" { blob_file = Option.Some { value: fo_take_once(args, mut i, blob_file is Option.Some { .. })? } }
+        else if !after_dd && a == "--server" {
+            if !allow_server { fail .Usage }
+            server = Option.Some { value: fo_take_once(args, mut i, server is Option.Some { .. })? }
+        } else if !after_dd && a == "--passphrase-env" { pw_env = Option.Some { value: fo_take_once(args, mut i, pw_env is Option.Some { .. })? } }
+        else if link_opt is Option.None && (after_dd || a.len() == 0u64 || a.byte(0u64) != 45u8) {
+            link_opt = Option.Some { value: a }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: link } = link_opt else { fail .Usage }
+    if (blob_file is Option.Some { .. }) == (server is Option.Some { .. }) { fail .Usage }
+    fo_SendOpenArgs { link: link, blob_file: blob_file, server: server, pw_env: pw_env }
+}
+
+priv fn fo_send_decrypt_emit(
+    id: [u8; 16], frag_key: [u8; 32], wire: [u8], pw: Option<str>,
+) needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let env = try { db_sync.snd_decode_envelope(wire)? } catch { e => fail la_map_send_err(e) }
+    if !db_crypto.ct_eq(env.id, id) { fail .Corrupt }
+    let (_, plain) = try { db_sync.snd_open(env, frag_key, pw, hx_now_secs(), fo_fast_kdf())? }
+    catch { e => fail la_map_send_err(e) }
+    defer hx_wipe_vec_mut(mut plain)
+    try { std.sys.Stdio.write_out(plain.view_of())? } catch { _ => fail .Io }
+}
+
+priv fn fo_send_read_blob_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { CliError } {
+    let raw: Vec<u8> = bt_read_file_bounded(path, FO_SEND_MAX_B64_BYTES)?
+    let text: str = try { std.text.from_utf8_slice(raw.view_of())? } catch { _ => fail .Corrupt }
+    let trimmed: str = std.text.trim(text)
+    la_b64_decode(trimmed, FO_SEND_MAX_ENV_BYTES)?
+}
+
+priv fn fo_split_sub(args: Vec<str>) -> (str, Vec<str>) fails { CliError } {
+    if args.len() == 0u64 { fail .Usage }
+    let rest: Vec<str> = []
+    for i in 1u64..args.len() { rest.push(args[i].clone()) }
+    (args[0u64].clone(), rest)
+}
+
+priv fn fo_send_offline(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let (sub, rest) = fo_split_sub(args)?
+    if sub == "create" {
+        fo_send_create_offline(rest)?
+    } else if sub == "open" {
+        let oa = fo_parse_send_open(rest, false)?
+        let pw = fo_read_pw_env(oa.pw_env)?
+        let (id, frag_key) = try { db_sync.snd_parse_link(oa.link)? } catch { e => fail la_map_send_err(e) }
+        defer db_crypto.wipe_bytes(mut frag_key)
+        let Option.Some { value: path } = oa.blob_file else { fail .Usage }
+        let wire: Vec<u8> = fo_send_read_blob_file(path)?
+        fo_send_decrypt_emit(id, frag_key, wire.view_of(), pw)?
+    } else {
+        fail .Usage
+    }
+}
+
+priv fn fo_send_delete(
+    args: Vec<str>,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+    let id_opt: Option<str> = Option.None
+    let tok_opt: Option<str> = Option.None
+    let srv_opt: Option<str> = Option.None
+    let after_dd: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" { after_dd = true }
+        else if !after_dd && a == "--token" { tok_opt = Option.Some { value: fo_take_once(args, mut i, tok_opt is Option.Some { .. })? } }
+        else if !after_dd && a == "--server" { srv_opt = Option.Some { value: fo_take_once(args, mut i, srv_opt is Option.Some { .. })? } }
+        else if id_opt is Option.None && (after_dd || a.len() == 0u64 || a.byte(0u64) != 45u8) { id_opt = Option.Some { value: a } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: raw_id } = id_opt else { fail .Usage }
+    let Option.Some { value: tok } = tok_opt else { fail .Usage }
+    let Option.Some { value: srv } = srv_opt else { fail .Usage }
+    let id_bytes: [u8; 16] = hx_decode_16(raw_id)?
+    let id_hex: str = hx_encode(id_bytes)
+    let tok_bytes: Vec<u8> = hx_decode(tok)?
+    defer hx_wipe_vec_mut(mut tok_bytes)
+    if tok_bytes.len() == 0u64 || srv.len() == 0u64 { fail .Usage }
+    let base: str = hx_trim_dir(srv)
+    let resp = hc_request("DELETE", "$base/send/$id_hex", Option.Some { value: tok }, Option.None, Option.None, b"", 4096u64, FO_HTTP_TIMEOUT_MS)?
+    if resp.status == 404u16 { fail .NotFound }
+    if resp.status == 401u16 || resp.status == 403u16 { fail .Auth }
+    if resp.status != 200u16 && resp.status != 204u16 { fail .Net }
+    hx_write_out("deleted $id_hex\n")?
+}
+
+/// Runs `deadbolt send create|open|delete ...` (offline or against a `--server`).
+pub fn fo_send_cli(
+    args: Vec<str>,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { CliError } {
+    let (sub, rest) = fo_split_sub(args)?
+    if sub == "create" {
+        let ca = fo_parse_send_create(rest, true)?
+        let Option.Some { value: srv } = ca.server else {
+            fo_send_create_offline(rest)?
+            return ()
+        }
+        if srv.len() == 0u64 { fail .Usage }
+        let base: str = hx_trim_dir(srv)
+        let body: Vec<u8> = fo_send_load_body(ca)?
+        defer hx_wipe_vec_mut(mut body)
+        let pw = fo_read_pw_env(ca.pw_env)?
+        let (id_hex, link, env_b64, expires_at) = la_seal_send_ex(ca.name, body.view_of(), ca.max_views, ca.ttl_secs, base, pw, fo_fast_kdf())?
+        let mv: u32 = ca.max_views
+        let payload: str = "{\"id\":\"$id_hex\",\"max_views\":$mv,\"expires_at\":$expires_at,\"blob_b64\":\"$env_b64\"}"
+        let resp = hc_request("POST", "$base/send", Option.None, Option.None, Option.Some { value: "application/json" }, payload, 16_384u64, FO_HTTP_TIMEOUT_MS)?
+        if resp.status == 409u16 { fail .Exists }
+        if resp.status != 200u16 && resp.status != 201u16 { fail .Net }
+        let del_tok: str = fo_json_req_str(resp.body.view_of(), "delete_token")?
+        hx_write_out("link: $link\nid: $id_hex\ndelete_token: $del_tok\n")?
+    } else if sub == "open" {
+        let oa = fo_parse_send_open(rest, true)?
+        // Resolve and validate passphrase env before POST /send/:id/open so a missing/empty var never consumes a view.
+        let pw = fo_read_pw_env(oa.pw_env)?
+        let (id, frag_key) = try { db_sync.snd_parse_link(oa.link)? } catch { e => fail la_map_send_err(e) }
+        defer db_crypto.wipe_bytes(mut frag_key)
+        let wire: Vec<u8> = if oa.server is Option.Some { value: srv } {
+            if srv.len() == 0u64 { fail .Usage }
+            let base: str = hx_trim_dir(srv)
+            let id_hex: str = hx_encode(id)
+            let resp = hc_request("POST", "$base/send/$id_hex/open", Option.None, Option.None, Option.None, b"", FO_SEND_MAX_B64_BYTES + 8192u64, FO_HTTP_TIMEOUT_MS)?
+            if resp.status == 404u16 || resp.status == 410u16 { fail .NotFound }
+            if resp.status != 200u16 { fail .Net }
+            let b64: str = fo_json_req_str(resp.body.view_of(), "blob_b64")?
+            la_b64_decode(b64, FO_SEND_MAX_ENV_BYTES)?
+        } else {
+            let Option.Some { value: path } = oa.blob_file else { fail .Usage }
+            fo_send_read_blob_file(path)?
+        }
+        fo_send_decrypt_emit(id, frag_key, wire.view_of(), pw)?
+    } else if sub == "delete" {
+        fo_send_delete(rest)?
+    } else {
+        fail .Usage
+    }
+}
+
+priv fn fo_map_pk_err(err: db_vault.PasskeyErr) -> CliError {
+    match err {
+        db_vault.PasskeyErr.InvalidInput => CliError.Usage,
+        db_vault.PasskeyErr.InvalidKey | db_vault.PasskeyErr.InvalidOrigin => CliError.Auth,
+        db_vault.PasskeyErr.CounterOverflow => CliError.Vault,
+        db_vault.PasskeyErr.Corrupt => CliError.Corrupt,
+    }
+}
+
+priv fn fo_pk_create(
+    args: Vec<str>, vault_in: Option<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let vault_opt: Option<str> = vault_in.clone()
+    let rp_id_opt: Option<str> = Option.None
+    let rp_name_opt: Option<str> = Option.None
+    let user_opt: Option<str> = Option.None
+    let disp_opt: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" { if i + 1u64 < args.len() { fail .Usage }; break }
+        else if a == "--vault" { vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? } }
+        else if a == "--rp-id" { rp_id_opt = Option.Some { value: fo_take_once(args, mut i, rp_id_opt is Option.Some { .. })? } }
+        else if a == "--rp-name" { rp_name_opt = Option.Some { value: fo_take_once(args, mut i, rp_name_opt is Option.Some { .. })? } }
+        else if a == "--user" { user_opt = Option.Some { value: fo_take_once(args, mut i, user_opt is Option.Some { .. })? } }
+        else if a == "--display" { disp_opt = Option.Some { value: fo_take_once(args, mut i, disp_opt is Option.Some { .. })? } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: rp_id } = rp_id_opt else { fail .Usage }
+    let Option.Some { value: rp_name } = rp_name_opt else { fail .Usage }
+    let Option.Some { value: user } = user_opt else { fail .Usage }
+    let display: str = match disp_opt { Option.Some { value } => value, Option.None => user.clone() }
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(168u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let rand64: [u8; 64] = hx_copy_64(rv, 16u64)
+    defer db_crypto.wipe_bytes(mut rand64)
+    let now: u64 = hx_now_secs()
+    let (rec, _) = try { db_vault.pk_create(rp_id, rp_name, rv[0u64..16u64], user, display, now, rand64)? }
+    catch { e => fail fo_map_pk_err(e) }
+    defer db_vault.pk_wipe_record(mut rec)
+    let raw_pk: Vec<u8> = db_vault.pk_encode_record(rec)
+    defer hx_wipe_vec_mut(mut raw_pk)
+    let pk_b64u: str = db_crypto.base64url_encode(raw_pk.view_of())
+    let cred_b64u: str = db_crypto.base64url_encode(rec.cred_id)
+    let sh = vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let item_id: [u8; 16] = hx_copy_16(rv, 80u64)
+    let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
+    defer io_wipe_detail(mut detail)
+    let did = u.bootstrap.device_id
+    detail.fields.push(db_vault.SecretField { name: "rp_id", value: io_make_mvr(did, rp_id)? })
+    detail.fields.push(db_vault.SecretField { name: "rp_name", value: io_make_mvr(did, rp_name)? })
+    detail.fields.push(db_vault.SecretField { name: "username", value: io_make_mvr(did, user)? })
+    detail.fields.push(db_vault.SecretField { name: "cred_id", value: io_make_mvr(did, cred_b64u)? })
+    detail.fields.push(db_vault.SecretField { name: "passkey_key", value: io_make_mvr(did, pk_b64u)? })
+    detail.fields.push(db_vault.SecretField { name: "sign_count", value: io_make_mvr(did, "0")? })
+    let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    let title: str = if rp_name.len() > 0u64 { rp_name.clone() } else { rp_id.clone() }
+    let overview = db_vault.ItemOverview {
+        item_id: item_id, kind: db_vault.ItemKind.Passkey, title: title, subtitle: user.clone(),
+        origins: ["https://$rp_id"], favorite: false, trashed: false, deleted: false,
+        tags: tags, updated_at: now,
+    }
+    let payload = io_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 96u64), hx_copy_24(rv, 120u64), overview, detail)?
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 144u64), mut replay.log_idx, replay.next_seq, replay.prev_hash, db_vault.DeltaKind.ItemPut, move payload)?
+    }
+    vo_unlock_vault(move lock_fd)?
+    let id_hex: str = hx_encode(item_id)
+    let safe_rp: str = hx_sanitize_display(rp_id)
+    hx_write_out("id: $id_hex\ncred_id: $cred_b64u\nrp_id: $safe_rp\n")?
+}
+
+priv fn fo_pk_sign(
+    args: Vec<str>, vault_in: Option<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let vault_opt: Option<str> = vault_in.clone()
+    let id_opt: Option<str> = Option.None
+    let orig_opt: Option<str> = Option.None
+    let chal_opt: Option<str> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" { if i + 1u64 < args.len() { fail .Usage }; break }
+        else if a == "--vault" { vault_opt = Option.Some { value: fo_take_once(args, mut i, vault_opt is Option.Some { .. })? } }
+        else if a == "--id" { id_opt = Option.Some { value: fo_take_once(args, mut i, id_opt is Option.Some { .. })? } }
+        else if a == "--origin" { orig_opt = Option.Some { value: fo_take_once(args, mut i, orig_opt is Option.Some { .. })? } }
+        else if a == "--challenge" { chal_opt = Option.Some { value: fo_take_once(args, mut i, chal_opt is Option.Some { .. })? } }
+        else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: id_hex } = id_opt else { fail .Usage }
+    let Option.Some { value: origin } = orig_opt else { fail .Usage }
+    let Option.Some { value: challenge } = chal_opt else { fail .Usage }
+    let Option.Some { value: chal_raw } = db_crypto.base64url_decode(challenge) else { fail .Usage }
+    if chal_raw.len() == 0u64 { fail .Usage }
+    let item_id: [u8; 16] = hx_decode_16(aks_trim_ws(id_hex))?
+    let vault: str = fo_resolve_vault(vault_opt)?
+    let sess = fo_open_session(vault)?
+    defer la_wipe(mut sess)
+    let sh = vo_store_handle(sess.vault_dir)?
+    let u = sess.unlocked
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let cj: str = std.json.encode<str>(challenge)
+    let oj: str = std.json.encode<str>(origin)
+    let client_data: str = "{\"type\":\"webauthn.get\",\"challenge\":$cj,\"origin\":$oj,\"crossOrigin\":false}"
+    let lock_fd = vo_lock_vault(sh)?
+    let (cred_b64u, auth_b64u, sig_b64u, new_cnt): (str, str, str, u32) = {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted { fail .NotFound }
+        if replay.slots[idx].overview.kind != db_vault.ItemKind.Passkey { fail .Usage }
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
+        defer io_wipe_detail(mut detail)
+        let pk_b64u: str = ""
+        for fi in 0u64..detail.fields.len() {
+            if detail.fields[fi].name == "passkey_key" { pk_b64u = la_mvr_first(detail.fields[fi].value)?; break }
+        }
+        let Option.Some { value: raw_pk } = db_crypto.base64url_decode(pk_b64u) else { fail .Corrupt }
+        defer hx_wipe_vec_mut(mut raw_pk)
+        let rec = try { db_vault.pk_decode_record(raw_pk.view_of())? } catch { e => fail fo_map_pk_err(e) }
+        defer db_vault.pk_wipe_record(mut rec)
+        if !db_vault.pk_rp_id_matches_origin(rec.rp_id, origin) { fail .Auth }
+        let (auth_data, sig) = try { db_vault.pk_sign_assertion(mut rec, client_data, true)? }
+        catch { e => fail fo_map_pk_err(e) }
+        let updated_raw: Vec<u8> = db_vault.pk_encode_record(rec)
+        defer hx_wipe_vec_mut(mut updated_raw)
+        let did = u.bootstrap.device_id
+        let cnt: u32 = rec.sign_count
+        la_set_field(mut detail, did, "passkey_key", db_crypto.base64url_encode(updated_raw.view_of()))?
+        la_set_field(mut detail, did, "sign_count", "$cnt")?
+        let prev = replay.slots[idx].overview
+        let ov = db_vault.ItemOverview {
+            item_id: item_id, kind: prev.kind, title: prev.title.clone(), subtitle: prev.subtitle.clone(),
+            origins: prev.origins.clone(), favorite: prev.favorite, trashed: prev.trashed, deleted: false,
+            tags: io_clone_orset(prev.tags), updated_at: la_next_ts(prev.updated_at),
+        }
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+        defer rnd.zeroize()
+        let rv: [u8] = rnd.view_of()
+        let payload = io_seal_put_payload(u, k_ov, k_dt, item_id, hx_copy_24(rv, 0u64), hx_copy_24(rv, 24u64), ov, detail)?
+        rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, hx_copy_24(rv, 48u64), mut replay.log_idx, replay.next_seq, replay.prev_hash, db_vault.DeltaKind.ItemPut, move payload)?
+        (db_crypto.base64url_encode(rec.cred_id), db_crypto.base64url_encode(auth_data.view_of()), db_crypto.base64url_encode(sig.view_of()), cnt)
+    }
+    vo_unlock_vault(move lock_fd)?
+    hx_write_out("{\"cred_id\":\"$cred_b64u\",\"auth_data\":\"$auth_b64u\",\"signature\":\"$sig_b64u\",\"sign_count\":$new_cnt}\n")?
+}
+
+/// Runs `deadbolt passkey create|list|sign ...`.
+pub fn fo_passkey_cli(
+    args: Vec<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let vault_opt: Option<str> = Option.None
+    let idx: u64 = 0u64
+    while idx < args.len() && args[idx] == "--vault" {
+        vault_opt = Option.Some { value: fo_take_once(args, mut idx, vault_opt is Option.Some { .. })? }
+        idx += 1u64
+    }
+    if idx >= args.len() { fail .Usage }
+    let sub: str = args[idx].clone()
+    let rest: Vec<str> = []
+    for r in idx + 1u64..args.len() { rest.push(args[r].clone()) }
+    if sub == "create" {
+        fo_pk_create(rest, vault_opt)?
+    } else if sub == "sign" {
+        fo_pk_sign(rest, vault_opt)?
+    } else if sub == "list" {
+        let i: u64 = 0u64
+        while i < rest.len() {
+            let a: str = rest[i].clone()
+            if a == "--" { if i + 1u64 < rest.len() { fail .Usage }; break }
+            else if a == "--vault" { vault_opt = Option.Some { value: fo_take_once(rest, mut i, vault_opt is Option.Some { .. })? } }
+            else { fail .Usage }
+            i += 1u64
+        }
+        let vault: str = fo_resolve_vault(vault_opt)?
+        let sess = fo_open_session(vault)?
+        defer la_wipe(mut sess)
+        let items = la_list_items(sess)?
+        let out: str = ""
+        for k in 0u64..items.len() {
+            let it = items[k]
+            if it.template != "Passkey" { continue }
+            let rp: str = if it.url.starts_with("https://") { it.url[8u64..it.url.len()].clone() } else { it.title.clone() }
+            let id: str = it.id_hex.clone()
+            let t: str = it.title.clone()
+            let u: str = it.username.clone()
+            out.push("$id\t$t\t$rp\t$u\n")
+        }
+        hx_write_out(out)?
+    } else {
+        fail .Usage
+    }
+}

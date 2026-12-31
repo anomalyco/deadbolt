@@ -1,0 +1,518 @@
+/// Device listing, revocation with epoch rotation, and persisted epoch handoff store
+/// (Wave 3cd hole `device_ops`, prefix `dv_`).
+/// See `INTERFACE.md` §8.5 and `docs/ARCHITECTURE.md` (D3, D5).
+namespace deadbolt
+
+pub const DV_HANDOFF_FILE: str = "handoffs.dbv"
+
+priv const DV_HANDOFF_MAGIC: [u8; 4] = [0x44u8, 0x42u8, 0x48u8, 0x53u8]
+priv const DV_HANDOFF_VERSION: u8 = 1u8
+priv const DV_HANDOFF_HEADER_LEN: u64 = 7u64
+priv const DV_HANDOFF_ENTRY_FIXED: u64 = 68u64
+priv const DV_HANDOFF_MAX_BYTES: u64 = 8_389_159u64
+
+priv fn dv_sort_members(mut members: Vec<db_vault.DeviceRecord>) {
+    let i: u64 = 1u64
+    while i < members.len() {
+        let key = members[i]
+        let j: u64 = i
+        while j > 0u64 && hx_cmp_bytes32(members[j - 1u64].device_id.bytes, key.device_id.bytes) > 0 {
+            members[j] = members[j - 1u64]
+            j -= 1u64
+        }
+        members[j] = key
+        i += 1u64
+    }
+}
+
+priv fn dv_wrap_child_manifest(
+    parent: db_vault.EpochManifest, parent_eid: db_vault.EpochId, genesis_nonce: [u8; 32],
+    move members: Vec<db_vault.DeviceRecord>, k_next: [u8; 32], signer: db_vault.DeviceId,
+    signer_seed: [u8; 32], iv: [u8],
+) -> (db_vault.EpochManifest, db_vault.EpochId) fails { db_vault.VaultError } {
+    let key_cmt = db_vault.epoch_key_commitment(k_next)?
+    let child = db_vault.EpochManifest {
+        version: db_vault.VAULT_VERSION, vault_id: parent.vault_id, genesis_nonce: genesis_nonce,
+        seq: parent.seq + 1u64, parents: [parent_eid], members: move members,
+        key_cmt: key_cmt, wrapped_keys: [], signer: signer, sig: [0u8; 64],
+    }
+    let new_eid = db_vault.epoch_id(child)?
+    let active_i: u64 = 0u64
+    for m in child.members {
+        if m.active {
+            let wrapped = db_vault.epoch_wrap_key_x25519(
+                parent.vault_id, new_eid, m.device_id, db_vault.EPOCH_PREKEY_LAST_RESORT,
+                m.kem_lr_pk, k_next, iv[active_i * 32u64..(active_i + 1u64) * 32u64],
+            )?
+            child.wrapped_keys.push(wrapped)
+            active_i += 1u64
+        }
+    }
+    db_vault.epoch_sign(mut child, signer_seed)?
+    db_vault.epoch_verify_child(child, parent)?
+    (move child, new_eid)
+}
+
+priv fn dv_build_child_manifest(
+    parent: db_vault.EpochManifest, parent_eid: db_vault.EpochId, genesis_nonce: [u8; 32],
+    move members: Vec<db_vault.DeviceRecord>, k_next: [u8; 32], signer: db_vault.DeviceId,
+    signer_seed: [u8; 32],
+) -> (db_vault.EpochManifest, db_vault.EpochId) needs { std.sys.Random } fails { CliError } {
+    let n_active: u64 = 0u64
+    for m in members { if m.active { n_active += 1u64 } }
+    let ikm_buf = std.bytes.Bytes.from_vec(hx_rand_bytes(n_active * 32u64)?)
+    defer ikm_buf.zeroize()
+    try {
+        dv_wrap_child_manifest(parent, parent_eid, genesis_nonce, move members, k_next, signer, signer_seed, ikm_buf.view_of())?
+    } catch { _ => fail .Vault }
+}
+
+priv fn dv_revoked_child(
+    u: UnlockedVault, target_id: db_vault.DeviceId, k_next: [u8; 32],
+) -> (db_vault.EpochManifest, db_vault.EpochId) needs { std.sys.Random } fails { CliError } {
+    if target_id == u.bootstrap.device_id { fail .Usage }
+    let members = u.manifest.members.clone()
+    let found = false
+    let self_ok = false
+    let n_active: u64 = 0u64
+    for m in mut members {
+        if m.device_id == target_id {
+            if m.role == db_vault.MemberRole.RecoveryRoot || !m.active { fail .Auth }
+            m.active = false
+            found = true
+        } else {
+            if m.device_id == u.bootstrap.device_id && m.active
+                && (m.role == db_vault.MemberRole.Admin || m.role == db_vault.MemberRole.RecoveryRoot) {
+                self_ok = true
+            }
+            if m.active { n_active += 1u64 }
+        }
+    }
+    if !found { fail .NotFound }
+    if !self_ok || n_active == 0u64 { fail .Auth }
+    if u.manifest.seq == std.u64.MAX { fail .Corrupt }
+    dv_build_child_manifest(
+        u.manifest, u.bootstrap.current_epoch_id, u.genesis_nonce,
+        move members, k_next, u.bootstrap.device_id, u.ed_seed,
+    )?
+}
+
+priv fn dv_encode_manifest_hash(child: db_vault.EpochManifest) -> (Vec<u8>, db_vault.BlobHash) fails { CliError } {
+    let bytes = bt_encode_manifest(child)?
+    let digest = try { db_crypto.blake3_hash(bytes.view_of())? } catch { _ => fail .Crypto }
+    (move bytes, db_vault.BlobHash { bytes: digest })
+}
+
+priv fn dv_bump_head_epoch(
+    prev: db_store.LocalHead, new_eid: db_vault.EpochId, signer: db_vault.DeviceId, ed_seed: [u8; 32],
+) -> db_store.LocalHead fails { CliError } {
+    let head = db_store.LocalHead {
+        version: db_store.STORE_VERSION, vault_id: prev.vault_id, seq: prev.seq + 1u64,
+        epoch_id: new_eid, pack_gen: prev.pack_gen, pack_digest: prev.pack_digest,
+        wal_seg: prev.wal_seg, wal_offset: prev.wal_offset, tips: prev.tips.clone(),
+        author_tips: prev.author_tips.clone(), baseline_tips: prev.baseline_tips.clone(),
+        signer: signer, sig: [0u8; 64],
+    }
+    try { db_store.head_sign(mut head, ed_seed)? } catch { err => fail hx_map_store_err(err) }
+    head
+}
+
+priv fn dv_stage_handoff(
+    sh: db_store.StoreHandle, k_epoch: [u8; 32], old_eid: db_vault.EpochId,
+    new_eid: db_vault.EpochId, child_bytes: [u8],
+) -> db_sync.HandoffStore needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    let meta_key = try { db_sync.sync_derive_meta_key(k_epoch)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut meta_key)
+    let (_, sealed) = nm_seal_meta(meta_key, NM_META_AAD_MANIFEST, child_bytes)?
+    let hs = dv_load_handoff_store(sh)?
+    try { db_sync.ho_put(mut hs, old_eid, new_eid, sealed.view_of())? }
+    catch { err => fail dv_map_sync(err) }
+    hs
+}
+
+/// Returns the canonical path of the persisted `HandoffStore` inside `root`.
+pub fn dv_handoff_path(root: str) -> str {
+    hx_join_path(hx_trim_dir(root), DV_HANDOFF_FILE)
+}
+
+priv fn dv_map_sync(err: db_sync.SyncError) -> CliError {
+    match err {
+        db_sync.SyncError.NotFound => CliError.NotFound,
+        db_sync.SyncError.Unauthorized => CliError.Auth,
+        db_sync.SyncError.Crypto => CliError.Crypto,
+        db_sync.SyncError.Vault => CliError.Vault,
+        db_sync.SyncError.InvalidParam => CliError.Corrupt,
+        db_sync.SyncError.InvalidFormat => CliError.Corrupt,
+        db_sync.SyncError.TooLarge => CliError.Corrupt,
+        db_sync.SyncError.HashMismatch => CliError.Corrupt,
+        db_sync.SyncError.Replay => CliError.Corrupt,
+        db_sync.SyncError.QuotaExceeded => CliError.Store,
+        db_sync.SyncError.Expired => CliError.Timeout,
+    }
+}
+
+priv fn dv_role_label(role: db_vault.MemberRole) -> str {
+    match role {
+        db_vault.MemberRole.RecoveryRoot => "recovery_root",
+        db_vault.MemberRole.Admin => "admin",
+        db_vault.MemberRole.Member => "member",
+        db_vault.MemberRole.ReadOnly => "read_only",
+    }
+}
+
+// Prints active and revoked devices in the latest verified `EpochManifest` (zero-KDF).
+pub fn dv_list_devices(vault_dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let boot = vo_read_bootstrap(sh.root)?
+    let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+    let latest = chain[chain.len() - 1u64]
+    let out: str = ""
+    for i: u64 in 0..latest.members.len() {
+        let rec = latest.members[i]
+        let did_hex = hx_encode(rec.device_id.bytes)
+        let role = dv_role_label(rec.role)
+        if rec.active {
+            out.push("active $role $did_hex\n")
+        } else {
+            out.push("revoked $role $did_hex\n")
+        }
+    }
+    hx_write_out(out)?
+}
+
+priv fn dv_pin_to_node(
+    node: db_mesh.Endpoint,
+    node_pk: [u8; 32],
+    vault_id: db_vault.VaultId,
+    genesis_eid: db_vault.EpochId,
+    k_new: [u8; 32],
+    child_bytes: [u8],
+    child_seq: u64,
+    head: db_store.LocalHead,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    let bind_str: str = if ((node.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
+    let (fd, _) = nc_bind_udp_quiet(bind_str)?
+    defer std.sys.Net.close_quiet(move fd)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let route_id = try { db_sync.sync_derive_route_id(k_new, vault_id)? } catch { _ => fail .Crypto }
+    let (write_sk, write_pk) = try { db_sync.sync_derive_write_keypair(k_new, vault_id)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut write_sk)
+    let (admin_sk, admin_pk) = try {
+        db_sync.sync_derive_admin_pin_keypair(k_new, genesis_eid)?
+    } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut admin_sk)
+    let client_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut client_sk)
+    let psk: [u8; 32] = [0u8; 32]
+    let prologue = hx_str_to_vec(NC_NODE_PROLOGUE)
+    defer hx_wipe_vec_mut(mut prologue)
+    let (pair, init_nonce) = nw_handshake_init(
+        fd, node, NC_TAG_NODE_HELLO, prologue.view_of(), client_sk, node_pk, psk, deadline,
+    )?
+    defer db_crypto.noise_wipe_datagram_pair(mut pair)
+    let _ = nw_register_route(
+        fd, node, mut pair.direct, init_nonce, write_sk, route_id, write_pk, admin_pk, deadline,
+    )?
+    let (conn_nonce, _) = nw_hello(
+        fd, node, NC_TAG_NODE_FRAME, mut pair.direct, route_id, db_sync.NodeRole.Blind, deadline,
+    )?
+    let meta_key = try { db_sync.sync_derive_meta_key(k_new)? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut meta_key)
+    let msg_seq: u64 = 0u64
+    let (mh, msealed) = nm_seal_meta(meta_key, NM_META_AAD_MANIFEST, child_bytes)?
+    let _ = nw_push_obj(
+        fd, node, NC_TAG_NODE_FRAME, mut pair.direct, route_id, conn_nonce,
+        write_sk, mut msg_seq, mh, msealed.view_of(), deadline,
+    )?
+    let m_entry = db_sync.PinEntry {
+        kind: db_sync.PinKind.Manifest, hash: mh, seq: child_seq, size: msealed.len(),
+    }
+    let _ = nw_pin_set(
+        fd, node, NC_TAG_NODE_FRAME, mut pair.direct, route_id, conn_nonce,
+        admin_sk, mut msg_seq, m_entry, deadline,
+    )?
+    let head_bytes = try { db_store.head_encode(head)? } catch { err => fail hx_map_store_err(err) }
+    let (hh, hsealed) = nm_seal_meta(meta_key, NM_META_AAD_HEAD, head_bytes.view_of())?
+    let _ = nw_push_obj(
+        fd, node, NC_TAG_NODE_FRAME, mut pair.direct, route_id, conn_nonce,
+        write_sk, mut msg_seq, hh, hsealed.view_of(), deadline,
+    )?
+    let h_entry = db_sync.PinEntry {
+        kind: db_sync.PinKind.Head, hash: hh, seq: head.seq, size: hsealed.len(),
+    }
+    let _ = nw_pin_set(
+        fd, node, NC_TAG_NODE_FRAME, mut pair.direct, route_id, conn_nonce,
+        write_sk, mut msg_seq, h_entry, deadline,
+    )?
+}
+
+priv fn dv_boot_matches(a: Bootstrap, b: Bootstrap) -> bool {
+    if a.vault_id != b.vault_id || a.device_id != b.device_id
+        || a.current_epoch_id != b.current_epoch_id
+        || a.current_manifest_hash != b.current_manifest_hash
+        || a.epoch_chain_hashes.len() != b.epoch_chain_hashes.len() {
+        return false
+    }
+    for i: u64 in 0..a.epoch_chain_hashes.len() {
+        if a.epoch_chain_hashes[i] != b.epoch_chain_hashes[i] { return false }
+    }
+    true
+}
+
+// Marks `target_id_hex` inactive, mints a rotated child epoch with fresh `k_{e+1}`,
+// preserves prior `epoch_keys` in `bootstrap.dbv`, seals the child manifest under
+// `sync_derive_meta_key(k_e)` into the persisted `HandoffStore`, and optionally pin to a blind node.
+pub fn dv_revoke_device(
+    vault_dir: str,
+    target_id_hex: str,
+    node_addr_opt: Option<str>,
+    node_pk_opt: Option<[u8; 32]>,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let target_bytes = hx_decode_32(target_id_hex)?
+    let target_id = db_vault.DeviceId { bytes: target_bytes }
+
+    let node_target: Option<(db_mesh.Endpoint, [u8; 32])> = Option.None
+    if node_addr_opt is Option.Some { value: addr } {
+        let Option.Some { value: npk } = node_pk_opt else { fail .Usage }
+        let ep = nc_parse_peer_addr(addr)?
+        node_target = Option.Some { value: (ep, npk) }
+    }
+
+    let pw_vec = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
+    let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
+    defer pw_buf.zeroize()
+    let sk = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+
+    let k_next: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut k_next)
+    let new_seq: u64 = 0u64
+    let pin_vault_id = db_vault.VaultId { bytes: [0u8; 32] }
+    let pin_genesis_eid = db_vault.EpochId { bytes: [0u8; 32] }
+    let child_bytes: Vec<u8> = []
+    let head_for_pin: Option<db_store.LocalHead> = Option.None
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+        defer vo_wipe_unlocked(mut u)
+        let prev_head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        if prev_head.seq == std.u64.MAX || u.manifest.seq == std.u64.MAX { fail .Corrupt }
+        k_next = nc_rand_32()?
+        new_seq = u.manifest.seq + 1u64
+        let (child, new_eid) = dv_revoked_child(u, target_id, k_next)?
+        let (cb, child_hash) = dv_encode_manifest_hash(child)?
+        child_bytes = move cb
+        let hs = dv_stage_handoff(sh, u.k_epoch, u.bootstrap.current_epoch_id, new_eid, child_bytes.view_of())?
+        let boot_bytes = vo_reseal_bootstrap(u.bootstrap, u, new_eid, child_hash, k_next, pw_buf.view_of(), sk)?
+        defer hx_wipe_vec_mut(mut boot_bytes)
+        let new_head = dv_bump_head_epoch(prev_head, new_eid, u.bootstrap.device_id, u.ed_seed)?
+
+        let put_hash = try {
+            db_store.store_put_object(sh, child_bytes.view_of())?
+        } catch { err => fail hx_map_store_err(err) }
+        if put_hash != child_hash { fail .Crypto }
+        dv_save_handoff_store(sh, hs)?
+        bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
+        pin_vault_id = u.bootstrap.vault_id
+        pin_genesis_eid = u.bootstrap.genesis_epoch_id
+        head_for_pin = Option.Some { value: new_head }
+    }
+    vo_unlock_vault(move lock_fd)?
+
+    if node_target is Option.Some { value: pair } {
+        let (node_ep, node_pk) = pair
+        let Option.Some { value: head_pin } = head_for_pin else { fail .Corrupt }
+        dv_pin_to_node(
+            node_ep, node_pk, pin_vault_id, pin_genesis_eid,
+            k_next, child_bytes.view_of(), new_seq, head_pin, timeout_ms,
+        )?
+    }
+
+    let revoked_hex = hx_encode(target_id.bytes)
+    hx_write_out("revoked $revoked_hex (epoch_seq=$new_seq)\n")?
+}
+
+// Loads and validates `dv_handoff_path(sh.root)`, returning an empty `HandoffStore`
+// when absent.
+pub fn dv_load_handoff_store(
+    sh: db_store.StoreHandle,
+) -> db_sync.HandoffStore needs { std.sys.Fs } fails { CliError } {
+    let path = dv_handoff_path(sh.root)
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(path, DV_HANDOFF_MAX_BYTES)? }
+    } catch {
+        err => if err == CliError.NotFound { Option.None } else { fail err }
+    }
+    let Option.Some { value: raw } = raw_opt else { return db_sync.ho_new() }
+    let b: [u8] = raw.view_of()
+    if b.len() < DV_HANDOFF_HEADER_LEN { fail .Corrupt }
+    if !db_crypto.ct_eq(b[0..4], DV_HANDOFF_MAGIC) || b[4] != DV_HANDOFF_VERSION {
+        fail .Corrupt
+    }
+    let count: u64 = b[5].to_u64() | (b[6].to_u64() << 8u64)
+    if count > db_sync.SYNC_HANDOFF_WINDOW_EPOCHS { fail .Corrupt }
+    let at: u64 = DV_HANDOFF_HEADER_LEN
+    let st = db_sync.ho_new()
+    let seen_from: Vec<[u8; 32]> = Vec.with_capacity<[u8; 32]>(count)
+    for _ in 0..count {
+        if b.len() - at < DV_HANDOFF_ENTRY_FIXED { fail .Corrupt }
+        let from_epoch = db_vault.EpochId { bytes: hx_copy_32(b, at) }
+        at += 32u64
+        let next_epoch = db_vault.EpochId { bytes: hx_copy_32(b, at) }
+        at += 32u64
+        let slen: u64 = hx_read_u32_le(b, at)?.to_u64()
+        at += 4u64
+        if slen == 0u64 || slen > db_sync.SYNC_MAX_HANDOFF_MANIFEST { fail .Corrupt }
+        if b.len() - at < slen { fail .Corrupt }
+        let sealed: [u8] = b[at..at + slen]
+        at += slen
+        if from_epoch == next_epoch { fail .Corrupt }
+        for j: u64 in 0..seen_from.len() {
+            if db_crypto.ct_eq(seen_from[j], from_epoch.bytes) { fail .Corrupt }
+        }
+        seen_from.push(from_epoch.bytes)
+        try { db_sync.ho_put(mut st, from_epoch, next_epoch, sealed)? }
+        catch { err => fail dv_map_sync(err) }
+    }
+    if at != b.len() { fail .Corrupt }
+    st
+}
+
+// Atomically persists `hs` to `dv_handoff_path(sh.root)` via `bt_write_file_atomic_replace`.
+pub fn dv_save_handoff_store(
+    sh: db_store.StoreHandle,
+    hs: db_sync.HandoffStore,
+) needs { std.sys.Fs } fails { CliError } {
+    let n: u64 = db_sync.ho_len(hs)
+    if n > db_sync.SYNC_HANDOFF_WINDOW_EPOCHS { fail .Corrupt }
+    let out = std.bytes.Bytes.with_capacity(DV_HANDOFF_HEADER_LEN)
+    out.push_bytes(DV_HANDOFF_MAGIC)
+    out.push_byte(DV_HANDOFF_VERSION)
+    out.push_byte((n & 0xffu64).to_u8())
+    out.push_byte(((n >> 8u64) & 0xffu64).to_u8())
+    let seen_from: Vec<[u8; 32]> = Vec.with_capacity(n)
+    for i: u64 in 0..n {
+        let .Some((from_epoch, next_epoch, sealed)) = db_sync.ho_entry_at(hs, i) else { fail .Corrupt }
+        if from_epoch == next_epoch { fail .Corrupt }
+        let slen: u64 = sealed.len()
+        if slen == 0u64 || slen > db_sync.SYNC_MAX_HANDOFF_MANIFEST { fail .Corrupt }
+        for j: u64 in 0..seen_from.len() {
+            if db_crypto.ct_eq(seen_from[j], from_epoch.bytes) {
+                fail .Corrupt
+            }
+        }
+        seen_from.push(from_epoch.bytes)
+        out.push_bytes(from_epoch.bytes)
+        out.push_bytes(next_epoch.bytes)
+        hx_push_u32_le(mut out, slen.to_u32())
+        out.push_bytes(sealed)
+    }
+    bt_write_file_atomic_replace(dv_handoff_path(sh.root), out.view_of())?
+}
+
+/// Opens `sealed_manifest` under `sync_derive_meta_key(u.k_epoch)`, verifies it as a
+/// valid child of `u.manifest` matching `next_epoch`, unwraps `k_{e+1}` using `u.kem_sk`,
+/// retains all prior `u.epoch_keys`, atomically updates `bootstrap.dbv`, and returns the
+/// refreshed `UnlockedVault`.
+pub fn dv_apply_handoff(
+    vault_dir: str,
+    u: UnlockedVault,
+    next_epoch: db_vault.EpochId,
+    sealed_manifest: [u8],
+    pw: [u8],
+    sk: [u8; 32],
+) -> UnlockedVault needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let lock_fd = vo_lock_vault(sh)?
+    let refreshed: UnlockedVault = {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let boot = vo_read_bootstrap(sh.root)?
+        if !dv_boot_matches(boot, u.bootstrap) { fail .Store }
+        let (chain, ids) = vo_load_verified_epoch_chain(sh, boot)?
+        let latest = bt_clone_manifest(chain[chain.len() - 1u64])
+        let prev_head = vo_load_head_in_epoch(sh, boot, latest)?
+        if prev_head.seq == std.u64.MAX { fail .Corrupt }
+
+        let meta_key = try { db_sync.sync_derive_meta_key(u.k_epoch)? } catch { _ => fail .Crypto }
+        defer db_crypto.wipe_bytes(mut meta_key)
+        if sealed_manifest.len() < 24u64 + db_crypto.CMT_OVERHEAD_LEN { fail .Auth }
+        let nonce = hx_copy_24(sealed_manifest, 0u64)
+        let plain = try {
+            db_crypto.cmt_open(
+                meta_key, nonce, NM_META_AAD_MANIFEST, sealed_manifest[24u64..sealed_manifest.len()],
+            )?
+        } catch { _ => fail .Auth }
+        let plain_buf = std.bytes.Bytes.from_vec(move plain)
+        defer plain_buf.zeroize()
+        let child = bt_decode_manifest(plain_buf.view_of())?
+        try { db_vault.epoch_verify_child(child, latest)? } catch { _ => fail .Auth }
+        let child_eid = try { db_vault.epoch_id(child)? } catch { _ => fail .Vault }
+        if child_eid != next_epoch { fail .Corrupt }
+
+        let member_idx: u64 = child.members.len()
+        for i: u64 in 0..child.members.len() {
+            if child.members[i].device_id == boot.device_id { member_idx = i }
+        }
+        if member_idx >= child.members.len() || !child.members[member_idx].active { fail .Auth }
+        let wrap_idx: u64 = child.wrapped_keys.len()
+        for i: u64 in 0..child.wrapped_keys.len() {
+            if child.wrapped_keys[i].device_id == boot.device_id {
+                wrap_idx = i
+                break
+            }
+        }
+        if wrap_idx >= child.wrapped_keys.len() { fail .Auth }
+        let k_next = try {
+            db_vault.epoch_unwrap_key_verified(child, child.wrapped_keys[wrap_idx], u.kem_sk)?
+        } catch { _ => fail .Auth }
+        defer db_crypto.wipe_bytes(mut k_next)
+
+        let (child_bytes, child_hash) = dv_encode_manifest_hash(child)?
+        let sk_local: [u8; 32] = sk
+        defer db_crypto.wipe_bytes(mut sk_local)
+        let boot_bytes = vo_reseal_bootstrap(boot, u, next_epoch, child_hash, k_next, pw, sk_local)?
+        defer hx_wipe_vec_mut(mut boot_bytes)
+        let new_head = dv_bump_head_epoch(prev_head, next_epoch, boot.device_id, u.ed_seed)?
+
+        let put_hash = try {
+            db_store.store_put_object(sh, child_bytes.view_of())?
+        } catch { err => fail hx_map_store_err(err) }
+        if put_hash != child_hash { fail .Crypto }
+        bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
+        let boot2 = vo_read_bootstrap(sh.root)?
+
+        let new_epoch_chain: Vec<db_vault.EpochManifest> = Vec.with_capacity(chain.len() + 1u64)
+        for i: u64 in 0..chain.len() { new_epoch_chain.push(bt_clone_manifest(chain[i])) }
+        new_epoch_chain.push(bt_clone_manifest(child))
+        let new_epoch_ids: Vec<db_vault.EpochId> = Vec.with_capacity(ids.len() + 1u64)
+        for i: u64 in 0..ids.len() { new_epoch_ids.push(ids[i]) }
+        new_epoch_ids.push(next_epoch)
+        let new_epoch_keys: Vec<(db_vault.EpochId, [u8; 32])> = Vec.with_capacity(u.epoch_keys.len() + 1u64)
+        new_epoch_keys.push((next_epoch, k_next))
+        for i: u64 in 0..u.epoch_keys.len() {
+            let pair = u.epoch_keys[i]
+            new_epoch_keys.push((pair.0, pair.1))
+        }
+        UnlockedVault {
+            bootstrap: boot2,
+            manifest: child,
+            epoch_chain: new_epoch_chain,
+            epoch_ids: new_epoch_ids,
+            epoch_keys: new_epoch_keys,
+            ed_seed: u.ed_seed,
+            kem_sk: u.kem_sk,
+            noise_sk: u.noise_sk,
+            k_epoch: k_next,
+            genesis_nonce: u.genesis_nonce,
+        }
+    }
+    vo_unlock_vault(move lock_fd)?
+    refreshed
+}

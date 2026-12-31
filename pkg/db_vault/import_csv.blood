@@ -1,0 +1,761 @@
+/// Strict RFC 4180 CSV and 1Password 1PUX (`export.data`) vault importer (prefix `ic_`).
+/// Pure `caps: []`, zero `ffi:`, zero `unsafe`.
+namespace db_vault
+
+/// Maximum accepted import payload size in bytes (16 MiB).
+pub const IC_MAX_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+/// Maximum accepted rows/items in a single import.
+pub const IC_MAX_ROWS: u64 = 10_000u64
+/// Maximum accepted columns per CSV row.
+pub const IC_MAX_COLS: u64 = 64u64
+
+priv const IC_MAX_JSON_DEPTH: u64 = 32u64
+priv const IC_MAX_WARNINGS: u64 = 64u64
+priv const IC_MAX_EXTRA_FIELDS: u64 = 128u64
+priv const IC_NONE_COL: u64 = 0xffff_ffff_ffff_ffffu64
+
+/// Supported vault import formats.
+@derive(Copy, Eq, Show)
+pub enum ImportFormat {
+    Auto,
+    OnePasswordCsv,
+    OnePassword1Pux,
+    ChromeCsv,
+    BitwardenCsv,
+    GenericCsv,
+}
+
+/// Errors returned by `ic_parse_csv_rows` and `ic_import_bytes`.
+@derive(Copy, Eq, Show)
+pub enum ImportErr {
+    TooLarge,
+    TooManyRows,
+    TooManyCols,
+    MalformedCsv,
+    MalformedJson,
+    Empty,
+}
+
+/// Normalized item parsed from an external password-manager export.
+pub struct ImportedItem {
+    pub title: str,
+    pub template: str,
+    pub username: str,
+    pub password: str,
+    pub url: str,
+    pub notes: str,
+    pub totp: str,
+    pub tags: Vec<str>,
+    pub extra_fields: Vec<(str, str)>,
+}
+
+/// Result of importing a CSV or 1PUX `export.data` payload.
+pub struct ImportResult {
+    pub format: ImportFormat,
+    pub items: Vec<ImportedItem>,
+    pub skipped: u64,
+    pub warnings: Vec<str>,
+}
+
+priv struct ic_Cols {
+    title: u64,
+    template: u64,
+    username: u64,
+    password: u64,
+    url: u64,
+    notes: u64,
+    totp: u64,
+    tags: u64,
+    folder: u64,
+}
+
+priv fn ic_is_zip_magic_at(data: [u8]) -> bool {
+    if data.len() < 4u64 || data[0u64] != 0x50u8 || data[1u64] != 0x4bu8 { return false }
+    (data[2u64] == 0x03u8 && data[3u64] == 0x04u8)
+        || (data[2u64] == 0x05u8 && data[3u64] == 0x06u8)
+        || (data[2u64] == 0x07u8 && data[3u64] == 0x08u8)
+}
+
+/// Returns `true` when `data` begins with a ZIP archive signature (`.1pux` container).
+pub fn ic_is_zip_magic(data: [u8]) -> bool { ic_is_zip_magic_at(data) }
+
+priv fn ic_push_extra(mut out: Vec<(str, str)>, key: str, val: str) {
+    let k: str = std.text.trim(key)
+    let v: str = std.text.trim(val)
+    if k.len() == 0u64 || v.len() == 0u64 || out.len() >= IC_MAX_EXTRA_FIELDS { return () }
+    for i in 0u64..out.len() {
+        if out[i].0 == k { return () }
+    }
+    out.push((k, v))
+}
+
+priv fn ic_norm_field_key(raw: str, tpl: str) -> str {
+    let k: str = ic_norm_lower(raw, true)
+    if k.len() == 0u64 { return "" }
+    if k == "ccnum" || k == "card_no" || k == "cardnumber" || k == "card_num"
+        || (k == "number" && tpl == "credit_card") { return "card_number" }
+    if k == "cvc" || k == "cvv2" || k == "cvc2" || k == "cid"
+        || k == "security_code" || k == "verification_number"
+        || (k == "code" && tpl == "credit_card") { return "cvv" }
+    if k == "cardholder_name" || k == "card_holder" || k == "name_on_card" { return "cardholder" }
+    if k == "expiry_date" || k == "expiration" || k == "expiration_date"
+        || k == "exp" || k == "exp_date" || k == "valid_thru" {
+        return if tpl == "passport" || tpl == "document" { "expires" } else { "expiry" }
+    }
+    if k == "bank_routing" || k == "routing" || k == "routing_no" || k == "routingno" || k == "aba" { return "routing_number" }
+    if k == "account_no" || k == "accountno" || k == "accountnumber" || k == "acct_number" || k == "iban" { return "account_number" }
+    if k == "bank" || k == "bankname" || k == "institution" { return "bank_name" }
+    if k == "accounttype" { return "account_type" }
+    if k == "swift_bic" || k == "swift_/_bic" || k == "bic" || k == "swift_code" { return "swift" }
+    if k == "network_name" || k == "network_name_(ssid)" || k == "wifi_ssid" || k == "wifi_name"
+        || k == "wireless_network_name" || (k == "name" && tpl == "wifi") { return "ssid" }
+    if k == "wireless_security" || k == "security_type" || k == "encryption" { return "security" }
+    if k == "hostname" || k == "server" || k == "db_host" || k == "database_host" { return "host" }
+    if k == "db_port" || k == "database_port" { return "port" }
+    if k == "database_type" || k == "db_type" || k == "db_engine" || (k == "type" && tpl == "database") { return "engine" }
+    if k == "database_name" || k == "db_name" || k == "sid" { return "database" }
+    if k == "privatekey" || k == "ssh_private_key" { return "private_key" }
+    if k == "publickey" || k == "ssh_public_key" { return "public_key" }
+    if k == "passport_no" || (k == "passport_number" && tpl == "passport") { return "number" }
+    if k == "license" || k == "licensekey" || k == "product_key" || k == "serial"
+        || k == "serial_number" || k == "reg_code" { return "license_key" }
+    if k == "firstname" || k == "given_name" { return "first_name" }
+    if k == "lastname" || k == "family_name" || k == "surname" { return "last_name" }
+    if k == "fullname" { return "full_name" }
+    if k == "phone_number" || k == "telephone" || k == "mobile" { return "phone" }
+    if k == "email_address" { return "email" }
+    if k == "organization" || k == "org" { return "company" }
+    if k == "credential" || k == "api_key" || k == "apikey" || k == "secret_key" || k == "access_token" { return "api_secret" }
+    if k == "access_key" || k == "access_key_id" || k == "client_id" { return "key_id" }
+    if k == "endpoint_url" { return "endpoint" }
+    if k == "document_number" || k == "doc_no" { return "doc_number" }
+    if k == "issue_date" || k == "date_of_issue" || k == "issued_on" { return "issued" }
+    k
+}
+
+priv fn ic_is_known_field(k: str) -> bool {
+    let bs: Vec<Template> = tpl_builtins()
+    for ti in 0u64..bs.len() {
+        for fi in 0u64..bs[ti].fields.len() {
+            if bs[ti].fields[fi].name == k { return true }
+        }
+    }
+    false
+}
+
+priv fn ic_1pux_field_key(f: std.json.Value, tpl: str) -> str {
+    let ki: str = ic_norm_field_key(ic_jstr(f, "id"), tpl)
+    let kt: str = ic_norm_field_key(ic_jstr(f, "title"), tpl)
+    if ki.len() == 0u64 { return kt }
+    if kt.len() > 0u64 && !ic_is_known_field(ki) && (ic_is_known_field(kt) || ki.len() >= 20u64 || std.text.starts_with(ki, "field_")) {
+        return kt
+    }
+    ki
+}
+
+priv fn ic_format_month_year(raw: str) -> str {
+    if raw.len() == 6u64 {
+        let ok: bool = true
+        for i in 0u64..6u64 {
+            let b: u8 = raw.byte(i)
+            if b < 48u8 || b > 57u8 { ok = false; break }
+        }
+        if ok {
+            let mm: str = raw[4u64..6u64].clone()
+            let yyyy: str = raw[0u64..4u64].clone()
+            return "$mm/$yyyy"
+        }
+    }
+    raw.clone()
+}
+
+priv fn ic_1pux_addr(a: std.json.Value) -> str {
+    let parts: [str; 5] = ["street", "city", "state", "zip", "country"]
+    let out: str = ""
+    for i in 0u64..5u64 {
+        let p: str = std.text.trim(ic_jstr(a, parts[i]))
+        if p.len() > 0u64 {
+            if out.len() > 0u64 { out.push(", ") }
+            out.push(p)
+        }
+    }
+    out
+}
+
+priv fn ic_1pux_val_push(fv: std.json.Value, key: str, mut extra: Vec<(str, str)>) {
+    match fv {
+        .Object { keys, values } => {
+            if ic_jget(fv, "sshKey") is Option.Some { value: sk } {
+                ic_push_extra(mut extra, "private_key", ic_jstr(sk, "privateKey"))
+                let pub_k: str = ic_jstr(sk, "publicKey")
+                if pub_k.len() == 0u64 {
+                    if ic_jget(sk, "metadata") is Option.Some { value: md } { pub_k = ic_jstr(md, "publicKey") }
+                }
+                ic_push_extra(mut extra, "public_key", pub_k)
+                return ()
+            }
+            let str_keys: [str; 9] = [
+                "string", "concealed", "creditCardNumber", "creditCardType",
+                "url", "phone", "reference", "menu", "gender",
+            ]
+            for i in 0u64..9u64 {
+                let sv: str = ic_jstr(fv, str_keys[i])
+                if sv.len() > 0u64 { ic_push_extra(mut extra, key, sv); return () }
+            }
+            if ic_jget(fv, "email") is Option.Some { value: ev } {
+                match ev {
+                    .Str { value: es } => ic_push_extra(mut extra, key, es),
+                    .Object => ic_push_extra(mut extra, key, ic_jstr(ev, "email_address")),
+                    _ => (),
+                }
+                return ()
+            }
+            if ic_jget(fv, "monthYear") is Option.Some { value: .Number { value: nv } } {
+                ic_push_extra(mut extra, key, ic_format_month_year(nv.text))
+                return ()
+            }
+            if ic_jget(fv, "date") is Option.Some { value: .Number { value: nv } } {
+                ic_push_extra(mut extra, key, nv.text)
+                return ()
+            }
+            if ic_jget(fv, "address") is Option.Some { value: av } {
+                ic_push_extra(mut extra, key, ic_1pux_addr(av))
+                return ()
+            }
+            if keys.len() == 1u64 && values.len() == 1u64 {
+                match values[0u64] {
+                    .Str { value: s } => ic_push_extra(mut extra, key, s),
+                    .Number { value: n } => ic_push_extra(mut extra, key, n.text),
+                    .Bool { value: b } => ic_push_extra(mut extra, key, if b { "true" } else { "false" }),
+                    _ => (),
+                }
+            }
+        }
+        .Str { value: s } => ic_push_extra(mut extra, key, s),
+        .Number { value: n } => ic_push_extra(mut extra, key, n.text),
+        .Bool { value: b } => ic_push_extra(mut extra, key, if b { "true" } else { "false" }),
+        _ => (),
+    }
+}
+priv fn ic_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn ic_strip_bom(data: [u8]) -> [u8] {
+    if data.len() >= 3u64 && data[0u64] == 0xefu8 && data[1u64] == 0xbbu8 && data[2u64] == 0xbfu8 {
+        return data[3u64..data.len()]
+    }
+    data
+}
+
+priv fn ic_is_blank(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if !ic_is_ws(s.byte(i)) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ic_norm_lower(s: str, collapse_sep: bool) -> str {
+    let lo: u64 = 0u64
+    let hi: u64 = s.len()
+    while lo < hi && ic_is_ws(s.byte(lo)) { lo += 1u64 }
+    while hi > lo && ic_is_ws(s.byte(hi - 1u64)) { hi -= 1u64 }
+    let out = std.bytes.Bytes.with_capacity(hi - lo)
+    for i in lo..hi {
+        let b: u8 = std.text.ascii_lower(s.byte(i))
+        out.push_byte(if collapse_sep && (b == 32u8 || b == 45u8) { 95u8 } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ic_decode_utf8(bytes: [u8]) -> str fails { ImportErr } {
+    try { std.text.from_utf8_slice(bytes)? } catch { _ => fail .MalformedCsv }
+}
+
+/// Parse bytes strictly according to RFC 4180 CSV.
+/// Strips a leading UTF-8 BOM, supports `""` escaping and multiline quoted cells,
+/// and enforces `IC_MAX_BYTES`, `IC_MAX_ROWS`, and `IC_MAX_COLS`.
+pub fn ic_parse_csv_rows(data: [u8]) -> Vec<Vec<str>> fails { ImportErr } {
+    if data.len() > IC_MAX_BYTES { fail .TooLarge }
+    let src: [u8] = ic_strip_bom(data)
+    if !std.bytes.is_valid_utf8(src) { fail .MalformedCsv }
+    let n: u64 = src.len()
+    let rows: Vec<Vec<str>> = []
+    let pos: u64 = 0u64
+    while pos < n {
+        if rows.len() >= IC_MAX_ROWS { fail .TooManyRows }
+        let row: Vec<str> = []
+        loop {
+            if row.len() >= IC_MAX_COLS { fail .TooManyCols }
+            if pos < n && src[pos] == 34u8 {
+                pos += 1u64
+                let cell = std.bytes.Bytes.with_capacity(16u64)
+                let closed: bool = false
+                while pos < n {
+                    let b: u8 = src[pos]
+                    if b == 34u8 {
+                        if pos + 1u64 < n && src[pos + 1u64] == 34u8 {
+                            cell.push_byte(34u8)
+                            pos += 2u64
+                        } else {
+                            pos += 1u64
+                            closed = true
+                            break
+                        }
+                    } else {
+                        cell.push_byte(b)
+                        pos += 1u64
+                    }
+                }
+                if !closed { fail .MalformedCsv }
+                row.push(ic_decode_utf8(cell.view_of())?)
+                if pos < n && src[pos] != 44u8 && src[pos] != 10u8 && src[pos] != 13u8 {
+                    fail .MalformedCsv
+                }
+            } else {
+                let start: u64 = pos
+                while pos < n {
+                    let b: u8 = src[pos]
+                    if b == 44u8 || b == 10u8 || b == 13u8 { break }
+                    if b == 34u8 { fail .MalformedCsv }
+                    pos += 1u64
+                }
+                row.push(ic_decode_utf8(src[start..pos])?)
+            }
+            if pos < n && src[pos] == 44u8 {
+                pos += 1u64
+            } else if pos < n && src[pos] == 13u8 {
+                pos += 1u64
+                if pos < n && src[pos] == 10u8 { pos += 1u64 }
+                break
+            } else if pos < n && src[pos] == 10u8 {
+                pos += 1u64
+                break
+            } else {
+                break
+            }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+priv fn ic_map_template(raw: str) -> str {
+    let k: str = ic_norm_lower(raw, true)
+    if k == "credit_card" || k == "creditcard" || k == "card" || k == "3" || k == "002" { return "credit_card" }
+    if k == "api_credential" || k == "apicredential" || k == "api_secret" || k == "api_key" || k == "api" || k == "112" { return "api_credential" }
+    if k == "ssh_key" || k == "sshkey" || k == "ssh" || k == "5" || k == "114" { return "ssh_key" }
+    if k == "secure_note" || k == "securenote" || k == "note" || k == "2" || k == "003" { return "secure_note" }
+    if k == "identity" || k == "4" || k == "004" { return "identity" }
+    if k == "passkey" || k == "115" { return "passkey" }
+    if k == "database" || k == "db" || k == "102" { return "database" }
+    if k == "wifi" || k == "wi_fi" || k == "wi_fi_network" || k == "wifi_network" || k == "wireless_router" || k == "wireless" || k == "109" { return "wifi" }
+    if k == "document" || k == "006" { return "document" }
+    if k == "passport" || k == "106" { return "passport" }
+    if k == "bank_account" || k == "bankaccount" || k == "bank" || k == "101" { return "bank_account" }
+    if k == "software_license" || k == "softwarelicense" || k == "license" || k == "100" { return "software_license" }
+    if k == "server" || k == "110" { return "server" }
+    if k == "login" || k == "001" || k == "005" || k == "1" { return "login" }
+    "login"
+}
+
+priv fn ic_hdr_idx(hdr: [str], names: [str]) -> u64 {
+    for ni in 0..names.len() {
+        for hi in 0..hdr.len() {
+            if hdr[hi] == names[ni] { return hi }
+        }
+    }
+    IC_NONE_COL
+}
+
+priv fn ic_hdr_has(hdr: [str], name: str) -> bool {
+    for i in 0..hdr.len() { if hdr[i] == name { return true } }
+    false
+}
+
+priv fn ic_detect_csv_fmt(hdr: [str]) -> ImportFormat {
+    if ic_hdr_has(hdr, "folder") && ic_hdr_has(hdr, "favorite") && ic_hdr_has(hdr, "type")
+        && ic_hdr_has(hdr, "name") && ic_hdr_has(hdr, "notes") {
+        return ImportFormat.BitwardenCsv
+    }
+    if ic_hdr_has(hdr, "title") && ic_hdr_has(hdr, "website") && ic_hdr_has(hdr, "username")
+        && ic_hdr_has(hdr, "password")
+        && (ic_hdr_has(hdr, "otpauth") || ic_hdr_has(hdr, "notesplain") || ic_hdr_has(hdr, "type") || ic_hdr_has(hdr, "tags")) {
+        return ImportFormat.OnePasswordCsv
+    }
+    if ic_hdr_has(hdr, "name") && ic_hdr_has(hdr, "url") && ic_hdr_has(hdr, "username")
+        && ic_hdr_has(hdr, "password") {
+        return ImportFormat.ChromeCsv
+    }
+    ImportFormat.GenericCsv
+}
+
+priv fn ic_resolve_cols(hdr: [str], fmt: ImportFormat) -> ic_Cols {
+    match fmt {
+        ImportFormat.OnePasswordCsv => ic_Cols {
+            title: ic_hdr_idx(hdr, ["title", "name"]),
+            template: ic_hdr_idx(hdr, ["type", "category", "template"]),
+            username: ic_hdr_idx(hdr, ["username", "user", "email"]),
+            password: ic_hdr_idx(hdr, ["password", "pass"]),
+            url: ic_hdr_idx(hdr, ["website", "url", "urls"]),
+            notes: ic_hdr_idx(hdr, ["notesplain", "notes", "note"]),
+            totp: ic_hdr_idx(hdr, ["otpauth", "totp", "one-time password", "otp"]),
+            tags: ic_hdr_idx(hdr, ["tags", "tag"]),
+            folder: IC_NONE_COL,
+        },
+        ImportFormat.BitwardenCsv => ic_Cols {
+            title: ic_hdr_idx(hdr, ["name", "title"]),
+            template: ic_hdr_idx(hdr, ["type"]),
+            username: ic_hdr_idx(hdr, ["login_username", "username"]),
+            password: ic_hdr_idx(hdr, ["login_password", "password"]),
+            url: ic_hdr_idx(hdr, ["login_uri", "url", "uri"]),
+            notes: ic_hdr_idx(hdr, ["notes", "note"]),
+            totp: ic_hdr_idx(hdr, ["login_totp", "totp"]),
+            tags: ic_hdr_idx(hdr, ["tags", "tag"]),
+            folder: ic_hdr_idx(hdr, ["folder"]),
+        },
+        ImportFormat.ChromeCsv => ic_Cols {
+            title: ic_hdr_idx(hdr, ["name", "title"]),
+            template: IC_NONE_COL,
+            username: ic_hdr_idx(hdr, ["username", "user"]),
+            password: ic_hdr_idx(hdr, ["password", "pass"]),
+            url: ic_hdr_idx(hdr, ["url", "website"]),
+            notes: ic_hdr_idx(hdr, ["note", "notes"]),
+            totp: IC_NONE_COL,
+            tags: IC_NONE_COL,
+            folder: IC_NONE_COL,
+        },
+        _ => ic_Cols {
+            title: ic_hdr_idx(hdr, ["title", "name", "site", "label", "service", "account"]),
+            template: ic_hdr_idx(hdr, ["template", "type", "category", "kind"]),
+            username: ic_hdr_idx(hdr, ["username", "user", "login", "email"]),
+            password: ic_hdr_idx(hdr, ["password", "pass", "passwd", "pwd", "secret"]),
+            url: ic_hdr_idx(hdr, ["url", "website", "uri", "link", "host"]),
+            notes: ic_hdr_idx(hdr, ["notes", "note", "comment", "comments", "description"]),
+            totp: ic_hdr_idx(hdr, ["totp", "otpauth", "otp", "2fa"]),
+            tags: ic_hdr_idx(hdr, ["tags", "tag"]),
+            folder: ic_hdr_idx(hdr, ["folder", "group"]),
+        },
+    }
+}
+
+priv fn ic_cell(row: [str], idx: u64) -> str {
+    if idx == IC_NONE_COL || idx >= row.len() { return "" }
+    row[idx].clone()
+}
+
+priv fn ic_push_tag(mut tags: Vec<str>, raw: str) {
+    let t: str = std.text.trim(raw)
+    if t.len() == 0u64 { return () }
+    let i: u64 = 0u64
+    while i < tags.len() {
+        if tags[i] == t { return () }
+        i += 1u64
+    }
+    tags.push(t)
+}
+
+priv fn ic_split_tags(mut tags: Vec<str>, raw: str) {
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && raw.byte(i) != 59u8 && raw.byte(i) != 44u8 { i += 1u64 }
+        let part: str = ""
+        part.push(raw[start..i])
+        ic_push_tag(mut tags, part)
+        if i < n { i += 1u64 }
+    }
+}
+
+priv fn ic_row_blank(row: [str]) -> bool {
+    let i: u64 = 0u64
+    while i < row.len() {
+        if !ic_is_blank(row[i]) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ic_is_mapped_col(ci: u64, cols: ic_Cols) -> bool {
+    ci == cols.title || ci == cols.template || ci == cols.username || ci == cols.password
+        || ci == cols.url || ci == cols.notes || ci == cols.totp || ci == cols.tags || ci == cols.folder
+}
+
+priv fn ic_import_csv(src: [u8], fmt_in: ImportFormat) -> ImportResult fails { ImportErr } {
+    let rows: Vec<Vec<str>> = ic_parse_csv_rows(src)?
+    let hdr_row: u64 = 0u64
+    while hdr_row < rows.len() && ic_row_blank(rows[hdr_row].view_of()) { hdr_row += 1u64 }
+    if hdr_row == rows.len() { fail .Empty }
+    let raw_hdr: [str] = rows[hdr_row].view_of()
+    let hdr: Vec<str> = Vec.with_capacity(raw_hdr.len())
+    let hi: u64 = 0u64
+    while hi < raw_hdr.len() {
+        hdr.push(ic_norm_lower(raw_hdr[hi], false))
+        hi += 1u64
+    }
+    let fmt: ImportFormat = if fmt_in == ImportFormat.Auto {
+        ic_detect_csv_fmt(hdr.view_of())
+    } else {
+        fmt_in
+    }
+    let cols: ic_Cols = ic_resolve_cols(hdr.view_of(), fmt)
+    if cols.title == IC_NONE_COL && cols.username == IC_NONE_COL && cols.password == IC_NONE_COL
+        && cols.url == IC_NONE_COL && cols.notes == IC_NONE_COL && cols.totp == IC_NONE_COL {
+        fail .MalformedCsv
+    }
+    let items: Vec<ImportedItem> = []
+    let warnings: Vec<str> = []
+    let skipped: u64 = 0u64
+    let ri: u64 = hdr_row + 1u64
+    while ri < rows.len() {
+        let rv: [str] = rows[ri].view_of()
+        if ic_row_blank(rv) {
+            skipped += 1u64
+        } else {
+            if rv.len() > hdr.len() && warnings.len() < IC_MAX_WARNINGS {
+                let row_num: u64 = ri + 1u64
+                warnings.push("row $row_num has extra columns ignored")
+            }
+            let tags: Vec<str> = []
+            ic_split_tags(mut tags, ic_cell(rv, cols.tags))
+            ic_push_tag(mut tags, ic_cell(rv, cols.folder))
+            let tpl: str = ic_map_template(ic_cell(rv, cols.template))
+            let username: str = ic_cell(rv, cols.username)
+            let url: str = ic_cell(rv, cols.url)
+            let extra: Vec<(str, str)> = []
+            if cols.url != IC_NONE_COL && hdr[cols.url] == "host"
+                && (tpl == "database" || tpl == "server" || tpl == "ssh_key") {
+                ic_push_extra(mut extra, "host", url)
+            }
+            if cols.username != IC_NONE_COL && hdr[cols.username] == "email"
+                && (tpl == "identity" || tpl == "software_license") {
+                ic_push_extra(mut extra, "email", username)
+            }
+            let ci: u64 = 0u64
+            while ci < hdr.len() && ci < rv.len() {
+                if !ic_is_mapped_col(ci, cols) {
+                    let h: str = hdr[ci]
+                    let skip_bw: bool = fmt == ImportFormat.BitwardenCsv && (h == "favorite" || h == "reprompt")
+                    if !skip_bw {
+                        let k: str = ic_norm_field_key(h, tpl)
+                        if k != "username" && k != "password" && k != "url" && k != "totp" && k != "totp_seed" {
+                            ic_push_extra(mut extra, k, rv[ci])
+                        }
+                    }
+                }
+                ci += 1u64
+            }
+            items.push(ImportedItem {
+                title: ic_cell(rv, cols.title), template: tpl,
+                username: username, password: ic_cell(rv, cols.password),
+                url: url, notes: ic_cell(rv, cols.notes),
+                totp: ic_cell(rv, cols.totp), tags: move tags,
+                extra_fields: move extra,
+            })
+        }
+        ri += 1u64
+    }
+    ImportResult { format: fmt, items: move items, skipped: skipped, warnings: move warnings }
+}
+
+// --- 1Password 1PUX (export.data JSON) ---
+
+priv fn ic_jget(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match try { v.get(key)? } {
+        .Ok(val) => Option.Some { value: val },
+        .Err(_) => Option.None,
+    }
+}
+
+priv fn ic_jstr(v: std.json.Value, key: str) -> str {
+    match ic_jget(v, key) {
+        Option.Some { value: .Str { value } } => value.clone(),
+        _ => "",
+    }
+}
+
+priv fn ic_looks_totp_label(s: str) -> bool {
+    let low: str = ic_norm_lower(s, true)
+    std.text.contains(low, "totp") || std.text.contains(low, "one_time")
+}
+
+priv fn ic_parse_1pux_item(it: std.json.Value) -> Option<ImportedItem> {
+    if !(it is .Object) { return Option.None }
+    let cat: str = ic_jstr(it, "categoryUuid")
+    if cat.len() == 0u64 { cat = ic_jstr(it, "category") }
+    let template: str = ic_map_template(cat)
+    let title: str = ""
+    let url: str = ""
+    let tags: Vec<str> = []
+    if ic_jget(it, "overview") is Option.Some { value: ov } {
+        title = ic_jstr(ov, "title")
+        url = ic_jstr(ov, "url")
+        if url.len() == 0u64 {
+            if ic_jget(ov, "urls") is Option.Some { value: .List { items: ulist } } {
+                if ulist.len() > 0u64 { url = ic_jstr(ulist.get(0u64), "url") }
+            }
+        }
+        if ic_jget(ov, "tags") is Option.Some { value: .List { items: tlist } } {
+            let ti: u64 = 0u64
+            while ti < tlist.len() {
+                if tlist.get(ti) is .Str { value: ts } { ic_push_tag(mut tags, ts) }
+                ti += 1u64
+            }
+        }
+    }
+    let username: str = ""
+    let password: str = ""
+    let notes: str = ""
+    let totp: str = ""
+    let extra: Vec<(str, str)> = []
+    if ic_jget(it, "details") is Option.Some { value: det } {
+        notes = ic_jstr(det, "notesPlain")
+        if ic_jget(det, "loginFields") is Option.Some { value: .List { items: lfs } } {
+            let li: u64 = 0u64
+            while li < lfs.len() {
+                let lf = lfs.get(li)
+                let des: str = ic_norm_lower(ic_jstr(lf, "designation"), false)
+                let val: str = ic_jstr(lf, "value")
+                if des == "username" && username.len() == 0u64 { username = val }
+                else if des == "password" && password.len() == 0u64 { password = val }
+                li += 1u64
+            }
+        }
+        if password.len() == 0u64 { password = ic_jstr(det, "password") }
+        if ic_jget(det, "sections") is Option.Some { value: .List { items: secs } } {
+            let si: u64 = 0u64
+            while si < secs.len() {
+                if ic_jget(secs.get(si), "fields") is Option.Some { value: .List { items: flds } } {
+                    let fi: u64 = 0u64
+                    while fi < flds.len() {
+                        let f = flds.get(fi)
+                        if ic_jget(f, "value") is Option.Some { value: fv } {
+                            let handled_totp: bool = false
+                            if fv is .Object {
+                                let tv: str = ic_jstr(fv, "totp")
+                                if tv.len() > 0u64 {
+                                    if totp.len() == 0u64 { totp = tv }
+                                    handled_totp = true
+                                }
+                            } else if fv is .Str { value: sv } {
+                                if std.text.starts_with(sv, "otpauth://")
+                                    || ic_looks_totp_label(ic_jstr(f, "id"))
+                                    || ic_looks_totp_label(ic_jstr(f, "title")) {
+                                    if totp.len() == 0u64 { totp = sv.clone() }
+                                    handled_totp = true
+                                }
+                            }
+                            if !handled_totp {
+                                let fk: str = ic_1pux_field_key(f, template)
+                                if fk != "totp" && fk != "totp_seed" && fk != "username" && fk != "password" && fk != "url" {
+                                    ic_1pux_val_push(fv, fk, mut extra)
+                                }
+                            }
+                        }
+                        fi += 1u64
+                    }
+                }
+                si += 1u64
+            }
+        }
+    }
+    if ic_is_blank(title) && ic_is_blank(username) && ic_is_blank(password)
+        && ic_is_blank(url) && ic_is_blank(notes) && ic_is_blank(totp)
+        && extra.len() == 0u64 {
+        return Option.None
+    }
+    Option.Some { value: ImportedItem {
+        title: title, template: template, username: username, password: password,
+        url: url, notes: notes, totp: totp, tags: move tags, extra_fields: move extra,
+    } }
+}
+
+priv fn ic_import_1pux(src: [u8]) -> ImportResult fails { ImportErr } {
+    if ic_is_zip_magic_at(src) { fail .MalformedJson }
+    let root: std.json.Value = try {
+        std.json.decode_value_bytes(src, IC_MAX_JSON_DEPTH)?
+    } catch {
+        _ => fail .MalformedJson
+    }
+    if !(root is .Object) { fail .MalformedJson }
+    let Option.Some { value: .List { items: accts } } = ic_jget(root, "accounts") else {
+        fail .MalformedJson
+    }
+    let items: Vec<ImportedItem> = []
+    let warnings: Vec<str> = []
+    let skipped: u64 = 0u64
+    let seen: u64 = 0u64
+    let ai: u64 = 0u64
+    while ai < accts.len() {
+        let acct = accts.get(ai)
+        if ic_jget(acct, "vaults") is Option.Some { value: .List { items: vaults } } {
+            let vi: u64 = 0u64
+            while vi < vaults.len() {
+                if ic_jget(vaults.get(vi), "items") is Option.Some { value: .List { items: vitems } } {
+                    let ii: u64 = 0u64
+                    while ii < vitems.len() {
+                        if seen >= IC_MAX_ROWS { fail .TooManyRows }
+                        seen += 1u64
+                        match ic_parse_1pux_item(vitems.get(ii)) {
+                            Option.Some { value: item } => items.push(move item),
+                            Option.None => { skipped += 1u64 },
+                        }
+                        ii += 1u64
+                    }
+                }
+                vi += 1u64
+            }
+        }
+        ai += 1u64
+    }
+    ImportResult { format: ImportFormat.OnePassword1Pux, items: move items, skipped: skipped, warnings: move warnings }
+}
+
+priv fn ic_import_1pux_zip(data: [u8]) -> ImportResult fails { ImportErr } {
+    let opts = zip.Options {
+        max_entries: 1024u64,
+        max_archive_bytes: IC_MAX_BYTES,
+        max_entry_bytes: IC_MAX_BYTES,
+        max_inflated_bytes: IC_MAX_BYTES,
+        max_inflate_bytes: IC_MAX_BYTES,
+    }
+    let arch = try { zip.Archive.from_bytes_with(data, opts)? } catch { _ => fail .MalformedJson }
+    let entries = zip.Archive.entries(arch)
+    for i in 0u64..entries.len() {
+        let p: str = entries[i].path
+        if std.text.starts_with(p, "/") || std.text.contains(p, "\\") || p == ".."
+            || std.text.starts_with(p, "../") || std.text.ends_with(p, "/..")
+            || std.text.contains(p, "/../") { fail .MalformedJson }
+    }
+    let raw: Vec<u8> = try { zip.Archive.bytes(arch, "export.data", opts)? } catch { _ => fail .MalformedJson }
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    let src: [u8] = ic_strip_bom(buf.view_of())
+    if !std.bytes.is_valid_utf8(src) { fail .MalformedJson }
+    let first: u64 = 0u64
+    while first < src.len() && ic_is_ws(src[first]) { first += 1u64 }
+    if first == src.len() { fail .MalformedJson }
+    ic_import_1pux(src[first..src.len()])?
+}
+
+/// Import items from raw CSV or 1Password 1PUX (ZIP container or `export.data` JSON) bytes.
+pub fn ic_import_bytes(data: [u8], fmt: ImportFormat) -> ImportResult fails { ImportErr } {
+    if data.len() > IC_MAX_BYTES { fail .TooLarge }
+    if ic_is_zip_magic_at(data) {
+        if fmt == ImportFormat.Auto || fmt == ImportFormat.OnePassword1Pux {
+            return ic_import_1pux_zip(data)?
+        }
+        fail .MalformedJson
+    }
+    let src: [u8] = ic_strip_bom(data)
+    let first: u64 = 0u64
+    while first < src.len() && ic_is_ws(src[first]) { first += 1u64 }
+    if first == src.len() { fail .Empty }
+    if fmt == ImportFormat.OnePassword1Pux || (fmt == ImportFormat.Auto && src[first] == 123u8) {
+        return ic_import_1pux(src[first..src.len()])?
+    }
+    ic_import_csv(src, fmt)?
+}

@@ -1,0 +1,464 @@
+/// Shared CLI error type, hex/integer codecs, path/text helpers, entropy, and
+/// credential input readers (prefix `hx_`).
+namespace deadbolt
+
+pub const HX_PASSWORD_MAX_BYTES: u64 = 4096u64
+
+@derive(Copy, Eq, Show)
+pub enum CliError {
+    Usage,
+    Auth,
+    NotFound,
+    Exists,
+    Corrupt,
+    Io,
+    Crypto,
+    Vault,
+    Store,
+    Broker,
+    Net,
+    Timeout,
+}
+
+pub fn hx_error_label(err: CliError) -> str {
+    match err {
+        CliError.Usage => "usage",
+        CliError.Auth => "auth",
+        CliError.NotFound => "not_found",
+        CliError.Exists => "exists",
+        CliError.Corrupt => "corrupt",
+        CliError.Io => "io",
+        CliError.Crypto => "crypto",
+        CliError.Vault => "vault",
+        CliError.Store => "store",
+        CliError.Broker => "broker",
+        CliError.Net => "net",
+        CliError.Timeout => "timeout",
+    }
+}
+
+pub fn hx_map_store_err(err: db_store.StoreError) -> CliError {
+    match err {
+        db_store.StoreError.NotFound => CliError.NotFound,
+        db_store.StoreError.AlreadyExists => CliError.Exists,
+        db_store.StoreError.Corrupt
+            | db_store.StoreError.Truncated
+            | db_store.StoreError.BadVersion
+            | db_store.StoreError.BadSignature
+            | db_store.StoreError.Rollback => CliError.Corrupt,
+        db_store.StoreError.Io => CliError.Io,
+        db_store.StoreError.Crypto => CliError.Crypto,
+        db_store.StoreError.Vault => CliError.Vault,
+        _ => CliError.Store,
+    }
+}
+
+priv fn hx_nibble_char(n: u8) -> u8 {
+    let v: u8 = n & 0x0fu8
+    if v < 10u8 { 48u8 + v } else { 87u8 + v }
+}
+
+priv fn hx_parse_nibble(b: u8) -> u8 fails { CliError } {
+    if b >= 48u8 && b <= 57u8 {
+        return b - 48u8
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return b - 87u8
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return b - 55u8
+    }
+    fail .Usage
+}
+
+pub fn hx_encode(bytes: [u8]) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        out.push_byte(hx_nibble_char(b >> 4u8) & 127u8)
+        out.push_byte(hx_nibble_char(b) & 127u8)
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_decode(s: str) -> Vec<u8> fails { CliError } {
+    let n: u64 = s.len()
+    if (n & 1u64) != 0u64 {
+        fail .Usage
+    }
+    let out = std.bytes.Bytes.with_capacity(n / 2u64)
+    errdefer out.zeroize()
+    let i: u64 = 0u64
+    while i < n {
+        let hi: u8 = hx_parse_nibble(s.byte(i))?
+        let lo: u8 = hx_parse_nibble(s.byte(i + 1u64))?
+        out.push_byte((hi << 4u8) | lo)
+        i += 2u64
+    }
+    out.into_vec()
+}
+
+pub fn hx_decode_16(s: str) -> [u8; 16] fails { CliError } {
+    if s.len() != 32u64 {
+        fail .Usage
+    }
+    let raw: Vec<u8> = hx_decode(s)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    hx_copy_16(buf.view_of(), 0u64)
+}
+
+pub fn hx_decode_32(s: str) -> [u8; 32] fails { CliError } {
+    if s.len() != 64u64 {
+        fail .Usage
+    }
+    let raw: Vec<u8> = hx_decode(s)?
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    hx_copy_32(buf.view_of(), 0u64)
+}
+
+pub fn hx_push_u32_le(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte((v & 0xffu32).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+pub fn hx_push_u64_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_u64_le(v)
+}
+
+pub fn hx_read_u32_le(src: [u8], at: u64) -> u32 fails { CliError } {
+    if at > src.len() || src.len() - at < 4u64 {
+        fail .Corrupt
+    }
+    src[at].to_u32()
+        | (src[at + 1u64].to_u32() << 8u32)
+        | (src[at + 2u64].to_u32() << 16u32)
+        | (src[at + 3u64].to_u32() << 24u32)
+}
+
+pub fn hx_read_u64_le(src: [u8], at: u64) -> u64 fails { CliError } {
+    if at > src.len() || src.len() - at < 8u64 {
+        fail .Corrupt
+    }
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        v = v | (src[at + i].to_u64() << (i * 8u64))
+        i += 1u64
+    }
+    v
+}
+
+pub fn hx_copy_16(src: [u8], at: u64) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_copy_24(src: [u8], at: u64) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    let i: u64 = 0u64
+    while i < 24u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_copy_32(src: [u8], at: u64) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_copy_64(src: [u8], at: u64) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        out[i] = src[at + i]
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_parse_u64(s: str) -> u64 fails { CliError } {
+    let n: u64 = s.len()
+    if n == 0u64 {
+        fail .Usage
+    }
+    let max: u64 = std.u64.MAX
+    let val: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            fail .Usage
+        }
+        let d: u64 = (b - 48u8).to_u64()
+        if val > (max - d) / 10u64 {
+            fail .Usage
+        }
+        val = val * 10u64 + d
+        i += 1u64
+    }
+    val
+}
+
+pub fn hx_trim_line(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0u64 && (s.byte(end - 1u64) == 10u8 || s.byte(end - 1u64) == 13u8) {
+        end -= 1u64
+    }
+    let prefix: view str = s[0..end]
+    let out: str = ""
+    out.push(prefix)
+    out
+}
+
+pub fn hx_sanitize_display(s: str) -> str {
+    let n: u64 = s.len()
+    let out: str = ""
+    let run_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b < 32u8 || b == 127u8 {
+            if i > run_start {
+                let seg: view str = s[run_start..i]
+                out.push(seg)
+            }
+            if b == 9u8 {
+                out.push("\\t")
+            } else if b == 10u8 {
+                out.push("\\n")
+            } else if b == 13u8 {
+                out.push("\\r")
+            } else if b == 0u8 {
+                out.push("\\0")
+            } else {
+                out.push("\\x")
+                out.push_byte(hx_nibble_char(b >> 4u8) & 127u8)
+                out.push_byte(hx_nibble_char(b) & 127u8)
+            }
+            run_start = i + 1u64
+        }
+        i += 1u64
+    }
+    if run_start < n {
+        let tail: view str = s[run_start..n]
+        out.push(tail)
+    }
+    out
+}
+
+pub fn hx_trim_dir(dir: str) -> str {
+    let end: u64 = dir.len()
+    while end > 1u64 && dir.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    let prefix: view str = dir[0..end]
+    let out: str = ""
+    out.push(prefix)
+    out
+}
+
+pub fn hx_join_path(dir: str, rel: str) -> str {
+    let n: u64 = dir.len()
+    if n == 0u64 {
+        return rel.clone()
+    }
+    let end: u64 = n
+    while end > 0u64 && dir.byte(end - 1u64) == 47u8 {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        return "/$rel"
+    }
+    let prefix: view str = dir[0..end]
+    "$prefix/$rel"
+}
+
+pub fn hx_parent_dir(path: str) -> str {
+    let i: u64 = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == 47u8 {
+            if i == 0u64 {
+                return "/"
+            }
+            let prefix: view str = path[0..i]
+            let out: str = ""
+            out.push(prefix)
+            return out
+        }
+    }
+    ""
+}
+
+pub fn hx_basename(path: str) -> str {
+    let i: u64 = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == 47u8 {
+            let tail: view str = path[i + 1u64..path.len()]
+            let out: str = ""
+            out.push(tail)
+            return out
+        }
+    }
+    path.clone()
+}
+
+pub fn hx_str_to_vec(s: str) -> Vec<u8> {
+    let n: u64 = s.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(s.byte(i))
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_vec_to_str(v: Vec<u8>) -> str fails { CliError } {
+    try {
+        std.text.from_utf8(v)?
+    } catch {
+        _ => fail .Corrupt
+    }
+}
+
+pub fn hx_cmp_bytes16(a: [u8; 16], b: [u8; 16]) -> i32 {
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+        i += 1u64
+    }
+    0
+}
+
+pub fn hx_cmp_bytes32(a: [u8; 32], b: [u8; 32]) -> i32 {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+        i += 1u64
+    }
+    0
+}
+
+pub fn hx_wipe_vec(move v: Vec<u8>) {
+    let buf = std.bytes.Bytes.from_vec(move v)
+    buf.zeroize()
+}
+
+pub fn hx_wipe_vec_mut(mut v: Vec<u8>) {
+    let i: u64 = 0u64
+    while i < v.len() {
+        v[i] = 0u8.black_box()
+        i += 1u64
+    }
+    let seen: u8 = 0u8
+    let j: u64 = 0u64
+    while j < v.len() {
+        seen = seen | v[j.black_box()]
+        j += 1u64
+    }
+    let _kept: u8 = seen.black_box()
+}
+
+pub fn hx_wipe_u16(mut w: [u16]) {
+    let i: u64 = 0u64
+    while i < w.len() {
+        w[i] = 0u16.black_box()
+        i += 1u64
+    }
+    let seen: u16 = 0u16
+    let j: u64 = 0u64
+    while j < w.len() {
+        seen = seen | w[j.black_box()]
+        j += 1u64
+    }
+    let _kept: u16 = seen.black_box()
+}
+
+pub fn hx_write_out(s: str) needs { std.sys.Stdio } fails { CliError } {
+    try {
+        std.sys.Stdio.write_out(s)?
+    } catch {
+        _ => fail .Io
+    }
+}
+
+pub fn hx_rand_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { CliError } {
+    let out: Vec<u8> = try {
+        std.sys.Random.bytes(n)?
+    } catch {
+        _ => fail .Io
+    }
+    if out.len() != n {
+        hx_wipe_vec(move out)
+        fail .Io
+    }
+    out
+}
+
+pub fn hx_now_secs() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    if ns <= 0 {
+        return 0u64
+    }
+    (ns / 1_000_000_000).to_u64()
+}
+
+pub fn hx_read_password(
+    flag_pw: Option<str>,
+    env_key: str,
+) -> Vec<u8> needs { std.sys.Env, std.sys.Stdio } fails { CliError } {
+    if flag_pw is Option.Some { value } {
+        return hx_str_to_vec(value)
+    }
+    if std.sys.Env.var(env_key) is Option.Some { value } {
+        return hx_str_to_vec(value)
+    }
+    let raw: std.bytes.Bytes = try {
+        std.sys.Stdio.read_all_bytes(HX_PASSWORD_MAX_BYTES)?
+    } catch {
+        _ => fail .Io
+    }
+    defer raw.zeroize()
+    let end: u64 = raw.len()
+    let v: [u8] = raw.view_of()
+    while end > 0u64 && (v[end - 1u64] == 10u8 || v[end - 1u64] == 13u8) {
+        end -= 1u64
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(end)
+    let i: u64 = 0u64
+    while i < end {
+        out.push(v[i])
+        i += 1u64
+    }
+    out
+}
+
+pub fn hx_read_secret_key() -> [u8; 32] needs { std.sys.Env } fails { CliError } {
+    let Option.Some { value } = std.sys.Env.var("DEADBOLT_SECRET_KEY") else {
+        fail .Usage
+    }
+    let trimmed: str = hx_trim_line(value)
+    hx_decode_32(trimmed)?
+}

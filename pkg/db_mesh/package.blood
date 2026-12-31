@@ -1,0 +1,14 @@
+/// Pure-Blood Deadbolt v1 mesh transport primitives: STUN, Disco path selection,
+/// AIMD chunk windows, and dual-path `MeshSession` over `NoiseDatagramPair`.
+/// Zero host capabilities, zero C FFI, zero unsafe.
+Package {
+    name: "db_mesh"
+    // Temporary: transitive .Fs from pkg/tls via db_crypto. No std.sys.Fs used.
+    caps: [.Fs]
+    test_caps: []
+    deps: [
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
+        Dep { name: "db_sync", caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,460 @@
+/// Wave 4b tests for item templates (`template.blood`, prefix `tpl_`).
+namespace db_vault
+
+priv fn tpl_t_repeat(ch: u8, n: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < n {
+        out.push_byte(ch & 127u8)
+        i += 1u64
+    }
+    out
+}
+
+priv fn tpl_t_id_num(n: u64) -> str {
+    "t$n"
+}
+
+priv fn tpl_t_spec(name: str, label: str, kind: FieldKind, required: bool) -> TemplateFieldSpec {
+    TemplateFieldSpec { name: name.clone(), label: label.clone(), kind: kind, required: required }
+}
+
+priv fn tpl_t_empty_fields() -> Vec<TemplateFieldSpec> {
+    Vec.with_capacity(0u64)
+}
+
+priv fn tpl_t_make(id: str, name: str, builtin: bool) -> Template {
+    let fields: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    fields.push(tpl_t_spec("field", "Field", FieldKind.Text, true))
+    Template { id: id.clone(), name: name.clone(), fields: fields, is_builtin: builtin }
+}
+
+priv fn tpl_t_make_fields(id: str, name: str, fields: Vec<TemplateFieldSpec>, builtin: bool) -> Template {
+    Template { id: id.clone(), name: name.clone(), fields: fields.clone(), is_builtin: builtin }
+}
+
+priv fn tpl_t_vcode(t: Template) -> u8 {
+    try {
+        tpl_validate(t)?
+        0u8
+    } catch {
+        err => match err {
+            VaultError.InvalidParam => 1u8,
+            _ => 2u8,
+        }
+    }
+}
+
+priv fn tpl_t_valid(t: Template) -> bool {
+    tpl_t_vcode(t) == 0u8
+}
+
+priv fn tpl_t_invalid(t: Template) -> bool {
+    tpl_t_vcode(t) == 1u8
+}
+
+priv fn tpl_t_enc_invalid(custom: [Template]) -> bool {
+    try {
+        let _ = tpl_encode_list(custom)?
+        false
+    } catch {
+        err => err == VaultError.InvalidParam
+    }
+}
+
+priv fn tpl_t_dec_code(buf: [u8]) -> u8 {
+    try {
+        let _ = tpl_decode_list(buf)?
+        0u8
+    } catch {
+        err => match err {
+            VaultError.BadVersion => 1u8,
+            VaultError.Truncated => 2u8,
+            VaultError.InvalidFormat => 3u8,
+            _ => 9u8,
+        }
+    }
+}
+
+priv fn tpl_t_eq_slice(a: [Template], b: [Template]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i].id != b[i].id || a[i].name != b[i].name || a[i].is_builtin != b[i].is_builtin {
+            return false
+        }
+        if a[i].fields.len() != b[i].fields.len() {
+            return false
+        }
+        let j: u64 = 0u64
+        while j < a[i].fields.len() {
+            if a[i].fields[j].name != b[i].fields[j].name
+                || a[i].fields[j].label != b[i].fields[j].label
+                || a[i].fields[j].kind != b[i].fields[j].kind
+                || a[i].fields[j].required != b[i].fields[j].required {
+                return false
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn tpl_t_push_u32(mut b: std.bytes.Bytes, v: u64) {
+    b.push_byte((v & 0xffu64).to_u8())
+    b.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+    b.push_byte(((v >> 16u64) & 0xffu64).to_u8())
+    b.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+}
+
+priv fn tpl_t_push_str(mut b: std.bytes.Bytes, s: str) {
+    tpl_t_push_u32(mut b, s.len)
+    let i: u64 = 0u64
+    while i < s.len {
+        b.push_byte(s.byte(i))
+        i += 1u64
+    }
+}
+
+priv fn tpl_t_raw_template(mut b: std.bytes.Bytes, id: str, name: str) {
+    tpl_t_push_str(mut b, id)
+    tpl_t_push_str(mut b, name)
+    tpl_t_push_u32(mut b, 0u64)
+}
+
+priv fn tpl_t_has_field(t: Template, fname: str, kind: FieldKind) -> bool {
+    let i: u64 = 0u64
+    while i < t.fields.len() {
+        if t.fields[i].name == fname && t.fields[i].kind == kind { return true }
+        i += 1u64
+    }
+    false
+}
+
+test "tpl_builtins_and_find" {
+    let bs = tpl_builtins()
+    assert bs.len() == 14u64
+    let expected: [str; 14] = [
+        "login", "credit_card", "api_credential", "ssh_key",
+        "secure_note", "identity", "passkey", "database", "wifi",
+        "document", "passport", "bank_account", "software_license", "server",
+    ]
+    let i: u64 = 0u64
+    while i < bs.len() {
+        assert bs[i].id == expected[i]
+        assert tpl_is_builtin_id(bs[i].id)
+        assert bs[i].is_builtin
+        assert bs[i].name.len > 0u64
+        assert bs[i].fields.len() > 0u64
+        assert tpl_t_valid(tpl_clone_at(bs.view_of(), i))
+        let j: u64 = 0u64
+        while j < i {
+            assert bs[i].id != bs[j].id
+            j += 1u64
+        }
+        i += 1u64
+    }
+    assert !tpl_is_builtin_id("")
+    assert !tpl_is_builtin_id("custom_one")
+    assert !tpl_is_builtin_id("LOGIN")
+
+    // Verify original 4 field counts and key new secret fields.
+    assert bs[0u64].fields.len() == 4u64 && bs[1u64].fields.len() == 5u64
+    assert bs[2u64].fields.len() == 4u64 && bs[3u64].fields.len() == 5u64
+    assert bs[4u64].name == "Secure Note" && tpl_t_has_field(bs[4u64], "note", FieldKind.Secret)
+    assert bs[5u64].name == "Identity" && bs[5u64].fields.len() == 6u64
+    assert bs[6u64].name == "Passkey" && tpl_t_has_field(bs[6u64], "passkey_key", FieldKind.Secret)
+    assert bs[7u64].name == "Database" && tpl_t_has_field(bs[7u64], "password", FieldKind.Secret)
+    assert bs[8u64].name == "Wi-Fi" && tpl_t_has_field(bs[8u64], "password", FieldKind.Secret)
+    assert bs[9u64].name == "Document" && tpl_t_has_field(bs[9u64], "content", FieldKind.Secret)
+    assert bs[10u64].name == "Passport" && tpl_t_has_field(bs[10u64], "number", FieldKind.Secret)
+    assert bs[11u64].name == "Bank Account" && tpl_t_has_field(bs[11u64], "account_number", FieldKind.Secret)
+    assert bs[12u64].name == "Software License" && tpl_t_has_field(bs[12u64], "license_key", FieldKind.Secret)
+    assert bs[13u64].name == "Server" && tpl_t_has_field(bs[13u64], "ssh_key", FieldKind.Secret)
+
+    let empty_custom: Vec<Template> = Vec.with_capacity(0u64)
+    assert tpl_find("missing", empty_custom.view_of()) is Option.None
+
+    let customs: Vec<Template> = Vec.with_capacity(1u64)
+    customs.push(tpl_t_make("custom_one", "Custom One", false))
+    let found_custom = tpl_find("custom_one", customs.view_of())
+    assert match found_custom {
+        Option.Some { value: t } => t.id == "custom_one" && t.name == "Custom One" && !t.is_builtin,
+        Option.None => false,
+    }
+
+    // All 14 built-ins are protected from shadowing in find, encode, and decode.
+    let k: u64 = 0u64
+    while k < 14u64 {
+        let bid: str = expected[k]
+        let bname: str = bs[k].name.clone()
+        let shadow: Vec<Template> = Vec.with_capacity(1u64)
+        shadow.push(tpl_t_make(bid, "Shadow", false))
+        assert match tpl_find(bid, shadow.view_of()) {
+            Option.Some { value: t } => t.id == bid && t.name == bname && t.is_builtin,
+            Option.None => false,
+        }
+        assert tpl_t_enc_invalid(shadow.view_of())
+        let raw = std.bytes.Bytes.with_capacity(48u64)
+        raw.push_byte(TPL_VERSION)
+        tpl_t_push_u32(mut raw, 1u64)
+        tpl_t_raw_template(mut raw, bid, "Shadow")
+        assert tpl_t_dec_code(raw.view_of()) == 3u8
+        k += 1u64
+    }
+}
+
+test "tpl_validate_edges" {
+    assert tpl_t_valid(tpl_t_make("valid_id-1", "Valid Name", false))
+    assert tpl_t_valid(tpl_t_make("a", "A", false))
+    assert tpl_t_valid(tpl_t_make_fields("empty_fields", "Empty Fields", tpl_t_empty_fields(), false))
+
+    let max_t = Template {
+        id: tpl_t_repeat(97u8, TPL_MAX_ID_LEN),
+        name: tpl_t_repeat(65u8, TPL_MAX_NAME_LEN),
+        fields: tpl_t_empty_fields(),
+        is_builtin: false,
+    }
+    assert tpl_t_valid(max_t)
+
+    assert tpl_t_invalid(tpl_t_make("", "Name", false))
+    assert tpl_t_invalid(tpl_t_make(tpl_t_repeat(97u8, TPL_MAX_ID_LEN + 1u64), "Name", false))
+    assert tpl_t_invalid(tpl_t_make("Bad", "Name", false))
+    assert tpl_t_invalid(tpl_t_make("has space", "Name", false))
+    assert tpl_t_invalid(tpl_t_make("bad.dot", "Name", false))
+    assert tpl_t_invalid(tpl_t_make("bad/slash", "Name", false))
+    assert tpl_t_invalid(tpl_t_make("ok_id", "", false))
+    assert tpl_t_invalid(tpl_t_make("ok_id", tpl_t_repeat(65u8, TPL_MAX_NAME_LEN + 1u64), false))
+
+    let too_many: Vec<TemplateFieldSpec> = Vec.with_capacity(TPL_MAX_FIELDS + 1u64)
+    let fi: u64 = 0u64
+    while fi <= TPL_MAX_FIELDS {
+        too_many.push(tpl_t_spec(tpl_t_repeat(97u8, fi + 1u64), "Label", FieldKind.Text, false))
+        fi += 1u64
+    }
+    assert tpl_t_invalid(tpl_t_make_fields("too_many", "Too Many", too_many, false))
+
+    let bad_name: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    bad_name.push(tpl_t_spec("", "Label", FieldKind.Text, true))
+    assert tpl_t_invalid(tpl_t_make_fields("bad_f", "Bad Field", bad_name, false))
+
+    let bad_upper: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    bad_upper.push(tpl_t_spec("Bad", "Label", FieldKind.Text, true))
+    assert tpl_t_invalid(tpl_t_make_fields("bad_f2", "Bad Field", bad_upper, false))
+
+    let long_fname: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    long_fname.push(tpl_t_spec(tpl_t_repeat(97u8, TPL_MAX_ID_LEN + 1u64), "Label", FieldKind.Text, true))
+    assert tpl_t_invalid(tpl_t_make_fields("bad_f3", "Bad Field", long_fname, false))
+
+    let empty_label: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    empty_label.push(tpl_t_spec("good", "", FieldKind.Text, true))
+    assert tpl_t_invalid(tpl_t_make_fields("bad_f4", "Bad Field", empty_label, false))
+
+    let long_label: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    long_label.push(tpl_t_spec("good", tpl_t_repeat(65u8, TPL_MAX_NAME_LEN + 1u64), FieldKind.Text, true))
+    assert tpl_t_invalid(tpl_t_make_fields("bad_f5", "Bad Field", long_label, false))
+
+    let dup_fields: Vec<TemplateFieldSpec> = Vec.with_capacity(2u64)
+    dup_fields.push(tpl_t_spec("same", "One", FieldKind.Text, true))
+    dup_fields.push(tpl_t_spec("same", "Two", FieldKind.Secret, false))
+    assert tpl_t_invalid(tpl_t_make_fields("dup_fields", "Dup Fields", dup_fields, false))
+}
+
+test "tpl_roundtrip_and_layout" {
+    let fields_a: Vec<TemplateFieldSpec> = Vec.with_capacity(6u64)
+    fields_a.push(tpl_t_spec("f_text", "Text", FieldKind.Text, true))
+    fields_a.push(tpl_t_spec("f_secret", "Secret", FieldKind.Secret, false))
+    fields_a.push(tpl_t_spec("f_url", "URL", FieldKind.Url, true))
+    fields_a.push(tpl_t_spec("f_email", "Email", FieldKind.Email, false))
+    fields_a.push(tpl_t_spec("f_multi", "Multiline", FieldKind.Multiline, true))
+    fields_a.push(tpl_t_spec("f_totp", "TOTP", FieldKind.Totp, false))
+    let list: Vec<Template> = Vec.with_capacity(2u64)
+    list.push(tpl_t_make_fields("custom_a", "Custom A", fields_a, false))
+    let fields_b: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    fields_b.push(tpl_t_spec("note", "Note", FieldKind.Multiline, false))
+    list.push(tpl_t_make_fields("custom_b", "Custom B", fields_b, false))
+
+    let enc: Vec<u8> = tpl_encode_list(list.view_of())?
+    assert enc[0u64] == TPL_VERSION
+    assert enc[1u64] == 2u8 && enc[2u64] == 0u8 && enc[3u64] == 0u8 && enc[4u64] == 0u8
+    let dec: Vec<Template> = tpl_decode_list(enc.view_of())?
+    assert dec.len() == 2u64
+    assert tpl_t_eq_slice(list.view_of(), dec.view_of())
+    assert !dec[0u64].is_builtin && !dec[1u64].is_builtin
+
+    let empty: Vec<Template> = Vec.with_capacity(0u64)
+    let enc_empty: Vec<u8> = tpl_encode_list(empty.view_of())?
+    assert enc_empty.len() == 5u64
+    assert enc_empty[0u64] == TPL_VERSION
+    assert enc_empty[1u64] == 0u8 && enc_empty[2u64] == 0u8 && enc_empty[3u64] == 0u8 && enc_empty[4u64] == 0u8
+    let dec_empty: Vec<Template> = tpl_decode_list(enc_empty.view_of())?
+    assert dec_empty.len() == 0u64
+
+    let many: Vec<Template> = Vec.with_capacity(TPL_MAX_CUSTOM)
+    let i: u64 = 0u64
+    while i < TPL_MAX_CUSTOM {
+        many.push(tpl_t_make(tpl_t_id_num(i), "T", false))
+        i += 1u64
+    }
+    let enc_many: Vec<u8> = tpl_encode_list(many.view_of())?
+    let dec_many: Vec<Template> = tpl_decode_list(enc_many.view_of())?
+    assert dec_many.len() == TPL_MAX_CUSTOM
+    assert tpl_t_eq_slice(many.view_of(), dec_many.view_of())
+
+    many.push(tpl_t_make("overflow", "Overflow", false))
+    assert tpl_t_enc_invalid(many.view_of())
+}
+
+test "tpl_encode_rejections" {
+    let solos: Vec<Template> = Vec.with_capacity(1u64)
+
+    solos.push(tpl_t_make("custom_builtin_flag", "Custom", true))
+    assert tpl_t_enc_invalid(solos.view_of())
+    solos.pop()?
+
+    solos.push(tpl_t_make("login", "Collides", false))
+    assert tpl_t_enc_invalid(solos.view_of())
+    solos.pop()?
+
+    solos.push(tpl_t_make("BadId", "Invalid", false))
+    assert tpl_t_enc_invalid(solos.view_of())
+    solos.pop()?
+
+    solos.push(tpl_t_make("dup_id", "One", false))
+    solos.push(tpl_t_make("dup_id", "Two", false))
+    assert tpl_t_enc_invalid(solos.view_of())
+}
+
+test "tpl_decode_rejections" {
+    let fields: Vec<TemplateFieldSpec> = Vec.with_capacity(1u64)
+    fields.push(tpl_t_spec("field", "Field", FieldKind.Text, true))
+    let list: Vec<Template> = Vec.with_capacity(1u64)
+    list.push(tpl_t_make_fields("custom_ok", "Custom Ok", fields, false))
+    let enc: Vec<u8> = tpl_encode_list(list.view_of())?
+    assert tpl_t_dec_code(enc.view_of()) == 0u8
+
+    let bad_ver: Vec<u8> = enc.clone()
+    bad_ver[0u64] = 2u8
+    assert tpl_t_dec_code(bad_ver.view_of()) == 1u8
+
+    let cut: u64 = 0u64
+    while cut < enc.len() {
+        assert tpl_t_dec_code(enc.view_of()[0u64..cut]) == 2u8
+        cut += 1u64
+    }
+
+    let trailing: Vec<u8> = enc.clone()
+    trailing.push(0u8)
+    assert tpl_t_dec_code(trailing.view_of()) == 3u8
+
+    // Invalid UTF-8 in the id string.
+    let bad_utf8 = std.bytes.Bytes.with_capacity(32u64)
+    bad_utf8.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut bad_utf8, 1u64)
+    tpl_t_push_u32(mut bad_utf8, 1u64)
+    bad_utf8.push_byte(0xffu8)
+    tpl_t_push_str(mut bad_utf8, "Ok")
+    tpl_t_push_u32(mut bad_utf8, 0u64)
+    assert tpl_t_dec_code(bad_utf8.view_of()) == 3u8
+
+    // Unknown FieldKind tag.
+    let bad_kind = std.bytes.Bytes.with_capacity(64u64)
+    bad_kind.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut bad_kind, 1u64)
+    tpl_t_push_str(mut bad_kind, "ok_id")
+    tpl_t_push_str(mut bad_kind, "Ok")
+    tpl_t_push_u32(mut bad_kind, 1u64)
+    tpl_t_push_str(mut bad_kind, "field")
+    tpl_t_push_str(mut bad_kind, "Field")
+    bad_kind.push_byte(6u8)
+    bad_kind.push_byte(0u8)
+    assert tpl_t_dec_code(bad_kind.view_of()) == 3u8
+
+    // Non-0/1 bool.
+    let bad_bool = std.bytes.Bytes.with_capacity(64u64)
+    bad_bool.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut bad_bool, 1u64)
+    tpl_t_push_str(mut bad_bool, "ok_id")
+    tpl_t_push_str(mut bad_bool, "Ok")
+    tpl_t_push_u32(mut bad_bool, 1u64)
+    tpl_t_push_str(mut bad_bool, "field")
+    tpl_t_push_str(mut bad_bool, "Field")
+    bad_bool.push_byte(0u8)
+    bad_bool.push_byte(2u8)
+    assert tpl_t_dec_code(bad_bool.view_of()) == 3u8
+
+    // Too many custom templates declared.
+    let too_many = std.bytes.Bytes.with_capacity(8u64)
+    too_many.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut too_many, TPL_MAX_CUSTOM + 1u64)
+    assert tpl_t_dec_code(too_many.view_of()) == 3u8
+
+    // Too many fields declared.
+    let too_many_fields = std.bytes.Bytes.with_capacity(32u64)
+    too_many_fields.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut too_many_fields, 1u64)
+    tpl_t_push_str(mut too_many_fields, "ok_id")
+    tpl_t_push_str(mut too_many_fields, "Ok")
+    tpl_t_push_u32(mut too_many_fields, TPL_MAX_FIELDS + 1u64)
+    assert tpl_t_dec_code(too_many_fields.view_of()) == 3u8
+
+    // Duplicate template ids.
+    let dup = std.bytes.Bytes.with_capacity(64u64)
+    dup.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut dup, 2u64)
+    tpl_t_raw_template(mut dup, "dup", "One")
+    tpl_t_raw_template(mut dup, "dup", "Two")
+    assert tpl_t_dec_code(dup.view_of()) == 3u8
+
+    // Built-in id collision.
+    let collide = std.bytes.Bytes.with_capacity(32u64)
+    collide.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut collide, 1u64)
+    tpl_t_raw_template(mut collide, "login", "Login")
+    assert tpl_t_dec_code(collide.view_of()) == 3u8
+
+    // Invalid template id inside otherwise well-formed bytes.
+    let bad_tpl = std.bytes.Bytes.with_capacity(32u64)
+    bad_tpl.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut bad_tpl, 1u64)
+    tpl_t_raw_template(mut bad_tpl, "BadId", "Bad")
+    assert tpl_t_dec_code(bad_tpl.view_of()) == 3u8
+
+    // Duplicate field names inside a template.
+    let dup_field = std.bytes.Bytes.with_capacity(64u64)
+    dup_field.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut dup_field, 1u64)
+    tpl_t_push_str(mut dup_field, "ok_id")
+    tpl_t_push_str(mut dup_field, "Ok")
+    tpl_t_push_u32(mut dup_field, 2u64)
+    tpl_t_push_str(mut dup_field, "same")
+    tpl_t_push_str(mut dup_field, "One")
+    dup_field.push_byte(0u8)
+    dup_field.push_byte(1u8)
+    tpl_t_push_str(mut dup_field, "same")
+    tpl_t_push_str(mut dup_field, "Two")
+    dup_field.push_byte(1u8)
+    dup_field.push_byte(0u8)
+    assert tpl_t_dec_code(dup_field.view_of()) == 3u8
+
+    // Oversized string length prefix rejected before taking/allocating slice.
+    let over_id = std.bytes.Bytes.with_capacity(24u64)
+    over_id.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut over_id, 1u64)
+    tpl_t_push_u32(mut over_id, TPL_MAX_ID_LEN + 1u64)
+    let pad: u64 = 0u64
+    while pad < 8u64 { over_id.push_byte(97u8); pad += 1u64 }
+    assert tpl_t_dec_code(over_id.view_of()) == 3u8
+
+    let over_name = std.bytes.Bytes.with_capacity(32u64)
+    over_name.push_byte(TPL_VERSION)
+    tpl_t_push_u32(mut over_name, 1u64)
+    tpl_t_push_str(mut over_name, "ok")
+    tpl_t_push_u32(mut over_name, TPL_MAX_NAME_LEN + 1u64)
+    let pad2: u64 = 0u64
+    while pad2 < 8u64 { over_name.push_byte(98u8); pad2 += 1u64 }
+    assert tpl_t_dec_code(over_name.view_of()) == 3u8
+}

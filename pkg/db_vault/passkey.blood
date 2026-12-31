@@ -1,0 +1,456 @@
+/// Pure-Blood WebAuthn/FIDO2 ES256 passkey core (prefix `pk_`).
+/// Zero host capabilities, zero C FFI, zero unsafe.
+namespace db_vault
+
+priv const PK_MAGIC_0: u8 = 0x44u8 // 'D'
+priv const PK_MAGIC_1: u8 = 0x42u8 // 'B'
+priv const PK_MAGIC_2: u8 = 0x50u8 // 'P'
+priv const PK_MAGIC_3: u8 = 0x4bu8 // 'K'
+priv const PK_VERSION: u8 = 1u8
+priv const PK_MAX_RP_ID: u64 = 253u64
+priv const PK_MAX_LABEL: u64 = 63u64
+priv const PK_MAX_TEXT: u64 = 256u64
+priv const PK_MAX_USER_ID: u64 = 64u64
+priv const PK_MIN_RECORD_BYTES: u64 = 168u64
+priv const PK_MAX_RECORD_BYTES: u64 = 4096u64
+priv const PK_FLAG_UP: u8 = 0x01u8
+priv const PK_FLAG_UV: u8 = 0x04u8
+priv const PK_FLAG_BE: u8 = 0x08u8
+priv const PK_FLAG_BS: u8 = 0x10u8
+priv const PK_FLAG_AT: u8 = 0x40u8
+priv const PK_MIN_AUTH_DATA: u64 = 37u64
+priv const PK_SCALAR_TRIES: u32 = 1024u32
+priv const PK_U32_MAX: u32 = 0xffff_ffffu32
+
+/// Errors returned by WebAuthn ES256 passkey operations.
+@derive(Copy, Eq, Show)
+pub enum PasskeyErr {
+    InvalidInput,
+    InvalidKey,
+    InvalidOrigin,
+    CounterOverflow,
+    Corrupt,
+}
+
+/// Stored WebAuthn/FIDO2 ES256 passkey credential.
+/// Call `pk_wipe_record` before discarding a record holding a live `priv_key`.
+pub struct PasskeyRecord {
+    pub cred_id: [u8; 32],
+    pub rp_id: str,
+    pub rp_name: str,
+    pub user_id: Vec<u8>,
+    pub user_name: str,
+    pub user_display: str,
+    pub priv_key: [u8; 32],
+    pub pub_key: [u8; 65],
+    pub sign_count: u32,
+    pub created_at: u64,
+    pub backup_eligible: bool,
+    pub backup_state: bool,
+}
+
+@derive(Copy)
+priv struct pk_Reader {
+    at: u64,
+    end: u64,
+}
+
+priv fn pk_take(mut r: pk_Reader, n: u64) -> u64 fails { PasskeyErr } {
+    if r.end - r.at < n { fail .Corrupt }
+    let start: u64 = r.at
+    r.at = start + n
+    start
+}
+
+priv fn pk_read_u8(mut r: pk_Reader, src: [u8]) -> u8 fails { PasskeyErr } {
+    src[pk_take(mut r, 1u64)?]
+}
+
+priv fn pk_read_bool(mut r: pk_Reader, src: [u8]) -> bool fails { PasskeyErr } {
+    let b: u8 = pk_read_u8(mut r, src)?
+    if b == 0u8 { return false }
+    if b == 1u8 { return true }
+    fail .Corrupt
+}
+
+priv fn pk_read_u32_le(mut r: pk_Reader, src: [u8]) -> u32 fails { PasskeyErr } {
+    std.bytes.load_u32_le(src, pk_take(mut r, 4u64)?)
+}
+
+priv fn pk_read_u64_le(mut r: pk_Reader, src: [u8]) -> u64 fails { PasskeyErr } {
+    std.bytes.load_u64_le(src, pk_take(mut r, 8u64)?)
+}
+
+priv fn pk_read_32(mut r: pk_Reader, src: [u8]) -> [u8; 32] fails { PasskeyErr } {
+    let at: u64 = pk_take(mut r, 32u64)?
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 { out[i] = src[at + i] }
+    out
+}
+
+priv fn pk_read_65(mut r: pk_Reader, src: [u8]) -> [u8; 65] fails { PasskeyErr } {
+    let at: u64 = pk_take(mut r, 65u64)?
+    let out: [u8; 65] = [0u8; 65]
+    for i: u64 in 0..65 { out[i] = src[at + i] }
+    out
+}
+
+priv fn pk_read_str(mut r: pk_Reader, src: [u8], max_len: u64) -> str fails { PasskeyErr } {
+    let n: u64 = pk_read_u32_le(mut r, src)?.to_u64()
+    if n > max_len { fail .Corrupt }
+    let at: u64 = pk_take(mut r, n)?
+    try { std.text.from_utf8_slice(src[at..at + n])? } catch { _ => fail .Corrupt }
+}
+
+priv fn pk_push_u32_be(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
+    out.push_byte((v & 0xffu32).to_u8())
+}
+
+priv fn pk_push_str_le(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+priv fn pk_is_digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+
+priv fn pk_is_lower(c: u8) -> bool { c >= 97u8 && c <= 122u8 }
+
+priv fn pk_is_alnum(c: u8) -> bool { pk_is_lower(c) || pk_is_digit(c) }
+
+priv fn pk_slice_eq(s: str, start: u64, end: u64, lit: str) -> bool {
+    if end - start != lit.len() { return false }
+    let i: u64 = 0u64
+    while i < lit.len() {
+        if s.byte(start + i) != lit.byte(i) { return false }
+        i += 1u64
+    }
+    true
+}
+
+priv fn pk_valid_port(s: str, start: u64, end: u64) -> bool {
+    let n: u64 = end - start
+    if n == 0u64 || n > 5u64 || s.byte(start) == 48u8 { return false }
+    let val: u64 = 0u64
+    let i: u64 = start
+    while i < end {
+        let c: u8 = s.byte(i)
+        if !pk_is_digit(c) { return false }
+        val = val * 10u64 + (c - 48u8).to_u64()
+        i += 1u64
+    }
+    val >= 1u64 && val <= 65535u64
+}
+
+priv fn pk_valid_hostname_span(s: str, start: u64, end: u64) -> bool {
+    let n: u64 = end - start
+    if n == 0u64 || n > PK_MAX_RP_ID { return false }
+    let label_len: u64 = 0u64
+    let label_all_digits: bool = true
+    let prev: u8 = 0u8
+    let i: u64 = start
+    while i < end {
+        let c: u8 = s.byte(i)
+        if c == 46u8 {
+            if label_len == 0u64 || prev == 45u8 { return false }
+            label_len = 0u64
+            label_all_digits = true
+        } else if pk_is_alnum(c) || c == 45u8 {
+            if label_len == 0u64 && c == 45u8 { return false }
+            if label_len >= PK_MAX_LABEL { return false }
+            if !pk_is_digit(c) { label_all_digits = false }
+            label_len += 1u64
+        } else {
+            return false
+        }
+        prev = c
+        i += 1u64
+    }
+    if label_len == 0u64 || prev == 45u8 { return false }
+    !label_all_digits
+}
+
+priv fn pk_is_public_suffix(host: str) -> bool {
+    let has_dot: bool = false
+    let i: u64 = 0u64
+    while i < host.len() {
+        if host.byte(i) == 46u8 { has_dot = true; break }
+        i += 1u64
+    }
+    if !has_dot { return true }
+    host == "co.uk" || host == "org.uk" || host == "ac.uk" || host == "gov.uk" || host == "net.uk"
+        || host == "co.jp" || host == "ne.jp" || host == "or.jp" || host == "go.jp"
+        || host == "com.au" || host == "net.au" || host == "org.au" || host == "gov.au"
+        || host == "co.nz" || host == "co.kr" || host == "com.br" || host == "com.cn"
+        || host == "com.mx" || host == "com.tw" || host == "com.sg" || host == "com.hk"
+        || host == "co.in" || host == "co.za" || host == "co.il" || host == "com.tr"
+        || host == "com.ar" || host == "com.pl" || host == "github.io" || host == "gitlab.io"
+        || host == "pages.dev" || host == "workers.dev" || host == "vercel.app"
+        || host == "netlify.app" || host == "herokuapp.com"
+}
+
+priv fn pk_valid_rp_id(rp_id: str) -> bool {
+    if !pk_valid_hostname_span(rp_id, 0u64, rp_id.len()) { return false }
+    rp_id == "localhost" || !pk_is_public_suffix(rp_id)
+}
+
+priv fn pk_derive_scalar(seed: [u8; 32]) -> [u8; 32] fails { PasskeyErr } {
+    let d: [u8; 32] = seed
+    if db_crypto.p256_scalar_valid(d) { return d }
+    let buf: [u8; 36] = [0u8; 36]
+    defer db_crypto.wipe_bytes(mut buf)
+    for i: u64 in 0..32 { buf[i] = seed[i] }
+    let ctr: u32 = 0u32
+    while ctr < PK_SCALAR_TRIES {
+        buf[32] = ((ctr >> 24u32) & 0xffu32).to_u8()
+        buf[33] = ((ctr >> 16u32) & 0xffu32).to_u8()
+        buf[34] = ((ctr >> 8u32) & 0xffu32).to_u8()
+        buf[35] = (ctr & 0xffu32).to_u8()
+        d = db_crypto.sha256_hash(buf)
+        if db_crypto.p256_scalar_valid(d) { return d }
+        ctr += 1u32
+    }
+    db_crypto.wipe_bytes(mut d)
+    fail .InvalidKey
+}
+
+priv fn pk_assertion_digest(auth_data: [u8], client_data_json: [u8]) -> [u8; 32] {
+    let cd_hash: [u8; 32] = db_crypto.sha256_hash(client_data_json)
+    let msg = std.bytes.Bytes.with_capacity(auth_data.len() + 32u64)
+    msg.push_bytes(auth_data)
+    msg.push_bytes(cd_hash)
+    db_crypto.sha256_hash(msg.view_of())
+}
+
+/// Volatile-zeros `rec.priv_key` in place.
+pub fn pk_wipe_record(mut rec: PasskeyRecord) {
+    db_crypto.wipe_bytes(mut rec.priv_key)
+}
+
+/// Strict WebAuthn effective-domain check for `rp_id` against `origin`.
+pub fn pk_rp_id_matches_origin(rp_id: str, origin: str) -> bool {
+    if !pk_valid_rp_id(rp_id) { return false }
+    let n: u64 = origin.len()
+    let is_https: bool = false
+    let host_start: u64 = 0u64
+    if n >= 8u64 && pk_slice_eq(origin, 0u64, 8u64, "https://") {
+        is_https = true
+        host_start = 8u64
+    } else if n >= 7u64 && pk_slice_eq(origin, 0u64, 7u64, "http://") {
+        host_start = 7u64
+    } else {
+        return false
+    }
+    let colon: u64 = n
+    let i: u64 = host_start
+    while i < n {
+        if origin.byte(i) == 58u8 {
+            colon = i
+            break
+        }
+        i += 1u64
+    }
+    if colon < n && !pk_valid_port(origin, colon + 1u64, n) { return false }
+    let host_len: u64 = colon - host_start
+    if is_https {
+        if !pk_valid_hostname_span(origin, host_start, colon) { return false }
+    } else {
+        let is_lo: bool = pk_slice_eq(origin, host_start, colon, "localhost")
+        let is_v4: bool = pk_slice_eq(origin, host_start, colon, "127.0.0.1")
+        if !is_lo && !is_v4 { return false }
+    }
+    let rp_len: u64 = rp_id.len()
+    if host_len < rp_len { return false }
+    if host_len == rp_len { return pk_slice_eq(origin, host_start, colon, rp_id) }
+    let dot_pos: u64 = colon - rp_len - 1u64
+    origin.byte(dot_pos) == 46u8 && pk_slice_eq(origin, dot_pos + 1u64, colon, rp_id)
+}
+
+/// Encodes an uncompressed P-256 public key as canonical CBOR COSE_Key (ES256).
+pub fn pk_cose_key_es256(pub_key: [u8; 65]) -> Vec<u8> fails { PasskeyErr } {
+    if pub_key[0] != 0x04u8 { fail .InvalidKey }
+    let out = std.bytes.Bytes.with_capacity(77u64)
+    out.push_byte(0xa5u8)
+    out.push_byte(0x01u8)
+    out.push_byte(0x02u8)
+    out.push_byte(0x03u8)
+    out.push_byte(0x26u8)
+    out.push_byte(0x20u8)
+    out.push_byte(0x01u8)
+    out.push_byte(0x21u8)
+    out.push_byte(0x58u8)
+    out.push_byte(0x20u8)
+    out.push_bytes(pub_key[1..33])
+    out.push_byte(0x22u8)
+    out.push_byte(0x58u8)
+    out.push_byte(0x20u8)
+    out.push_bytes(pub_key[33..65])
+    out.into_vec()
+}
+
+/// Creates a new ES256 passkey record and its attestation `authData` with attested credential data.
+pub fn pk_create(
+    rp_id: str,
+    rp_name: str,
+    user_id: [u8],
+    user_name: str,
+    user_display: str,
+    now_secs: u64,
+    rand64: [u8; 64],
+) -> (PasskeyRecord, Vec<u8>) fails { PasskeyErr } {
+    if !pk_valid_rp_id(rp_id) { fail .InvalidInput }
+    if user_id.len() == 0u64 || user_id.len() > PK_MAX_USER_ID { fail .InvalidInput }
+    if rp_name.len() > PK_MAX_TEXT || user_name.len() > PK_MAX_TEXT || user_display.len() > PK_MAX_TEXT {
+        fail .InvalidInput
+    }
+    let seed: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut seed)
+    let cred_id: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 {
+        seed[i] = rand64[i]
+        cred_id[i] = rand64[32u64 + i]
+    }
+    let priv_key: [u8; 32] = pk_derive_scalar(seed)?
+    defer db_crypto.wipe_bytes(mut priv_key)
+    let pub_key: [u8; 65] = db_crypto.p256_public_key(priv_key)
+    let cose: Vec<u8> = pk_cose_key_es256(pub_key)?
+    let rp_bytes = std.bytes.of_str(rp_id)
+    let rp_hash: [u8; 32] = db_crypto.sha256_hash(rp_bytes.view_of())
+    let aaguid: [u8; 16] = [0u8; 16]
+    let auth = std.bytes.Bytes.with_capacity(PK_MIN_AUTH_DATA + 16u64 + 2u64 + 32u64 + cose.len())
+    auth.push_bytes(rp_hash)
+    auth.push_byte(PK_FLAG_UP | PK_FLAG_UV | PK_FLAG_AT)
+    pk_push_u32_be(mut auth, 0u32)
+    auth.push_bytes(aaguid)
+    auth.push_byte(0x00u8)
+    auth.push_byte(0x20u8)
+    auth.push_bytes(cred_id)
+    auth.push_bytes(cose.view_of())
+    let uid: Vec<u8> = Vec.with_capacity(user_id.len())
+    uid.push_bytes(user_id)
+    let rec = PasskeyRecord {
+        cred_id: cred_id,
+        rp_id: rp_id.clone(),
+        rp_name: rp_name.clone(),
+        user_id: uid,
+        user_name: user_name.clone(),
+        user_display: user_display.clone(),
+        priv_key: priv_key,
+        pub_key: pub_key,
+        sign_count: 0u32,
+        created_at: now_secs,
+        backup_eligible: false,
+        backup_state: false,
+    }
+    (rec, auth.into_vec())
+}
+
+/// Increments `rec.sign_count` (checked) and returns `(auth_data, der_sig)` for an assertion.
+pub fn pk_sign_assertion(
+    mut rec: PasskeyRecord,
+    client_data_json: [u8],
+    user_verified: bool,
+) -> (Vec<u8>, Vec<u8>) fails { PasskeyErr } {
+    if !pk_valid_rp_id(rec.rp_id) { fail .InvalidInput }
+    if !db_crypto.p256_scalar_valid(rec.priv_key) { fail .InvalidKey }
+    if rec.sign_count == PK_U32_MAX { fail .CounterOverflow }
+    rec.sign_count += 1u32
+    let rp_bytes = std.bytes.of_str(rec.rp_id)
+    let rp_hash: [u8; 32] = db_crypto.sha256_hash(rp_bytes.view_of())
+    let flags: u8 = PK_FLAG_UP
+    if user_verified { flags = flags | PK_FLAG_UV }
+    if rec.backup_eligible { flags = flags | PK_FLAG_BE }
+    if rec.backup_state { flags = flags | PK_FLAG_BS }
+    let auth = std.bytes.Bytes.with_capacity(PK_MIN_AUTH_DATA)
+    auth.push_bytes(rp_hash)
+    auth.push_byte(flags)
+    pk_push_u32_be(mut auth, rec.sign_count)
+    let auth_vec: Vec<u8> = auth.into_vec()
+    let digest: [u8; 32] = pk_assertion_digest(auth_vec.view_of(), client_data_json)
+    let sig: Vec<u8> = db_crypto.p256_sign_digest(rec.priv_key, digest)
+    (auth_vec, sig)
+}
+
+/// Verifies a DER-encoded ES256 assertion signature over `auth_data || sha256(client_data_json)`.
+pub fn pk_verify_assertion(
+    pub_key: [u8; 65],
+    auth_data: [u8],
+    client_data_json: [u8],
+    der_sig: [u8],
+) -> bool {
+    if pub_key[0] != 0x04u8 || auth_data.len() < PK_MIN_AUTH_DATA { return false }
+    let digest: [u8; 32] = pk_assertion_digest(auth_data, client_data_json)
+    db_crypto.p256_verify_digest(pub_key, digest, der_sig)
+}
+
+/// Encodes a `PasskeyRecord` using magic `"DBPK"` v1 binary framing.
+pub fn pk_encode_record(rec: PasskeyRecord) -> Vec<u8> {
+    let cap: u64 = PK_MIN_RECORD_BYTES + rec.rp_id.len() + rec.rp_name.len()
+        + rec.user_id.len() + rec.user_name.len() + rec.user_display.len()
+    let out = std.bytes.Bytes.with_capacity(cap)
+    out.push_byte(PK_MAGIC_0)
+    out.push_byte(PK_MAGIC_1)
+    out.push_byte(PK_MAGIC_2)
+    out.push_byte(PK_MAGIC_3)
+    out.push_byte(PK_VERSION)
+    out.push_bytes(rec.cred_id)
+    pk_push_str_le(mut out, rec.rp_id)
+    pk_push_str_le(mut out, rec.rp_name)
+    out.push_u32_le(rec.user_id.len().to_u32())
+    out.push_bytes(rec.user_id.view_of())
+    pk_push_str_le(mut out, rec.user_name)
+    pk_push_str_le(mut out, rec.user_display)
+    out.push_bytes(rec.priv_key)
+    out.push_bytes(rec.pub_key)
+    out.push_u32_le(rec.sign_count)
+    out.push_u64_le(rec.created_at)
+    out.push_byte(if rec.backup_eligible { 1u8 } else { 0u8 })
+    out.push_byte(if rec.backup_state { 1u8 } else { 0u8 })
+    out.into_vec()
+}
+
+/// Decodes and validates a `"DBPK"` v1 `PasskeyRecord` (bounded, checks key validity).
+pub fn pk_decode_record(bytes: [u8]) -> PasskeyRecord fails { PasskeyErr } {
+    if bytes.len() < PK_MIN_RECORD_BYTES || bytes.len() > PK_MAX_RECORD_BYTES { fail .Corrupt }
+    if bytes[0] != PK_MAGIC_0 || bytes[1] != PK_MAGIC_1 || bytes[2] != PK_MAGIC_2
+        || bytes[3] != PK_MAGIC_3 || bytes[4] != PK_VERSION {
+        fail .Corrupt
+    }
+    let r = pk_Reader { at: 5u64, end: bytes.len() }
+    let cred_id: [u8; 32] = pk_read_32(mut r, bytes)?
+    let rp_id: str = pk_read_str(mut r, bytes, PK_MAX_RP_ID)?
+    if !pk_valid_rp_id(rp_id) { fail .Corrupt }
+    let rp_name: str = pk_read_str(mut r, bytes, PK_MAX_TEXT)?
+    let uid_len: u64 = pk_read_u32_le(mut r, bytes)?.to_u64()
+    if uid_len == 0u64 || uid_len > PK_MAX_USER_ID { fail .Corrupt }
+    let uid_at: u64 = pk_take(mut r, uid_len)?
+    let user_id: Vec<u8> = Vec.with_capacity(uid_len)
+    user_id.push_bytes(bytes[uid_at..uid_at + uid_len])
+    let user_name: str = pk_read_str(mut r, bytes, PK_MAX_TEXT)?
+    let user_display: str = pk_read_str(mut r, bytes, PK_MAX_TEXT)?
+    let priv_key: [u8; 32] = pk_read_32(mut r, bytes)?
+    defer db_crypto.wipe_bytes(mut priv_key)
+    let pub_key: [u8; 65] = pk_read_65(mut r, bytes)?
+    let sign_count: u32 = pk_read_u32_le(mut r, bytes)?
+    let created_at: u64 = pk_read_u64_le(mut r, bytes)?
+    let backup_eligible: bool = pk_read_bool(mut r, bytes)?
+    let backup_state: bool = pk_read_bool(mut r, bytes)?
+    if r.at != r.end { fail .Corrupt }
+    if pub_key[0] != 0x04u8 || !db_crypto.p256_scalar_valid(priv_key) { fail .Corrupt }
+    PasskeyRecord {
+        cred_id: cred_id,
+        rp_id: rp_id,
+        rp_name: rp_name,
+        user_id: user_id,
+        user_name: user_name,
+        user_display: user_display,
+        priv_key: priv_key,
+        pub_key: pub_key,
+        sign_count: sign_count,
+        created_at: created_at,
+        backup_eligible: backup_eligible,
+        backup_state: backup_state,
+    }
+}

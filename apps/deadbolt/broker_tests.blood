@@ -1,0 +1,373 @@
+/// Deterministic in-process tests for the D7 MCP broker server (prefix `bkt_`).
+namespace deadbolt
+
+priv layer bkt_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0000_0042u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64
+                    i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn bkt_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let lim: u64 = hay.len() - needle.len()
+    for i in 0u64..=lim {
+        let ok: bool = true
+        for j in 0u64..needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn bkt_contains_ci(hay: str, needle_lower: str) -> bool {
+    if hay.len() < needle_lower.len() { return false }
+    let lim: u64 = hay.len() - needle_lower.len()
+    for i in 0u64..=lim {
+        let ok: bool = true
+        for j in 0u64..needle_lower.len() {
+            let b: u8 = hay.byte(i + j)
+            let lo: u8 = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            if lo != needle_lower.byte(j) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn bkt_field_line(output: str, key: str) -> str {
+    let prefix: str = "$key: "
+    let n: u64 = output.len()
+    let i: u64 = 0u64
+    while i < n {
+        let s: u64 = i
+        while i < n && output.byte(i) != 10u8 { i += 1u64 }
+        let line: str = ""
+        line.push(output[s..i])
+        if line.len() >= prefix.len() {
+            let eq: bool = true
+            for j in 0u64..prefix.len() {
+                if line.byte(j) != prefix.byte(j) { eq = false; break }
+            }
+            if eq {
+                let val: str = ""
+                val.push(line[prefix.len()..line.len()])
+                return hx_trim_line(val)
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn bkt_extract_hex_after(resp: str, marker: str, hex_len: u64) -> str {
+    if resp.len() < marker.len() + hex_len { return "" }
+    let lim: u64 = resp.len() - marker.len() - hex_len
+    for i in 0u64..=lim {
+        let ok: bool = true
+        for j in 0u64..marker.len() {
+            if resp.byte(i + j) != marker.byte(j) { ok = false; break }
+        }
+        if ok {
+            let out: str = ""
+            out.push(resp[i + marker.len()..i + marker.len() + hex_len])
+            return out
+        }
+    }
+    ""
+}
+
+priv fn bkt_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while i < s.len() {
+        let st: u64 = i
+        while i < s.len() && s.byte(i) != 10u8 { i += 1u64 }
+        if i > st {
+            let ln: str = ""
+            ln.push(s[st..i])
+            out.push(ln)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn bkt_setup(
+    dir: str,
+) -> (str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Clock } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "master-pass-bkt")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    vo_init(dir, hx_str_to_vec("master-pass-bkt"))?
+    let sk: str = bkt_field_line(std.sys.Stdio.CaptureControl.stdout_text()?, "secret_key")
+    assert sk.len() == 64u64
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    io_add(dir, Option.None, "GitHub", "alice", "s3cr3t-pw-never-leak", "https://github.com", "my-note")?
+    let id_hex: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+    assert id_hex.len() == 32u64
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    (sk, id_hex)
+}
+
+priv fn bkt_add_conflicted_item(
+    dir: str,
+    u: UnlockedVault,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError, db_vault.VaultError } {
+    let sh = vo_store_handle(dir)?
+    let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(88u64)?)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let item_id = hx_copy_16(rv, 0u64)
+    let nonce_ov = hx_copy_24(rv, 16u64)
+    let nonce_dt = hx_copy_24(rv, 40u64)
+    let env_nonce = hx_copy_24(rv, 64u64)
+    let m_a = db_vault.mvr_new()?
+    let _ = db_vault.mvr_set(mut m_a, u.bootstrap.device_id, b"sibling-pw-a")?
+    let m_b = db_vault.mvr_new()?
+    let dev_b = db_vault.DeviceId { bytes: [0x99u8; 32] }
+    let _ = db_vault.mvr_set(mut m_b, dev_b, b"sibling-pw-b")?
+    let merged = db_vault.mvr_merge(m_a, m_b)?
+    assert merged.entries.len() == 2u64
+    let detail = db_vault.ItemDetail {
+        fields: [db_vault.SecretField { name: "password", value: merged }],
+        notes: db_vault.mvr_new()?,
+        blobs: [],
+    }
+    defer io_wipe_detail(mut detail)
+    let ov = db_vault.ItemOverview {
+        item_id: item_id,
+        kind: db_vault.ItemKind.Login,
+        title: "Bank",
+        subtitle: "bob",
+        origins: [],
+        favorite: false,
+        trashed: false,
+        deleted: false,
+        tags: db_vault.orset_new()?,
+        updated_at: hx_now_secs(),
+    }
+    let sealed_ov = db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, ov)?
+    let sealed_dt = db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
+    let payload = rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let replay = rp_replay_overviews(sh, u, head)?
+    rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, env_nonce, mut replay.log_idx, replay.next_seq, replay.prev_hash, db_vault.DeltaKind.ItemPut, move payload)?
+    hx_encode(item_id)
+}
+
+priv fn bkt_unwrap(move opt: Option<str>) -> str {
+    match move opt { .Some(v) => v, .None => "" }
+}
+
+test "bkt_mcp_protocol_tools_handles_audit_and_errors" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = bkt_DetRandom,
+    } {
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        let (sk_hex, id_hex) = bkt_setup("/bkt1")?
+        let sk = hx_decode_32(sk_hex)?
+        defer db_crypto.wipe_bytes(mut sk)
+        let u = vo_unlock("/bkt1", hx_str_to_vec("master-pass-bkt"), sk)?
+        defer vo_wipe_unlocked(mut u)
+        let srv_strict = bo_server_new("/bkt1", [0x55u8; 32], false)?
+        let srv = bo_server_new("/bkt1", [0x55u8; 32], true)?
+
+        // 1. initialize, notification (suppressed only when id absent), ping
+        let r_init = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"))
+        assert bkt_contains(r_init, "\"protocolVersion\":\"2024-11-05\"")
+        assert bkt_contains(r_init, "\"name\":\"blood-deadbolt\"")
+        assert bkt_contains(r_init, "\"capabilities\":{\"tools\":{}}")
+        assert bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") is Option.None
+        let r_notif_id = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"notifications/initialized\"}"))
+        assert bkt_contains(r_notif_id, "-32601") && bkt_contains(r_notif_id, "\"id\":99")
+        let r_ping = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"))
+        assert r_ping == "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}"
+
+        // 2. tools/list has all 6 tools, zero "reveal", and no agent-supplied "approved" field
+        let r_tools = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"))
+        assert bkt_contains(r_tools, "deadbolt_list_items")
+        assert bkt_contains(r_tools, "deadbolt_get_item_meta")
+        assert bkt_contains(r_tools, "deadbolt_issue_handle")
+        assert bkt_contains(r_tools, "deadbolt_use_handle")
+        assert bkt_contains(r_tools, "deadbolt_revoke_handle")
+        assert bkt_contains(r_tools, "deadbolt_audit_drain")
+        assert !bkt_contains_ci(r_tools, "reveal")
+        assert !bkt_contains(r_tools, "\"approved\"")
+
+        // 3. deadbolt_list_items shows overview, never password
+        let r_list = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_list_items\",\"arguments\":{}}}"))
+        assert bkt_contains(r_list, "GitHub") && bkt_contains(r_list, "alice")
+        assert bkt_contains(r_list, id_hex)
+        assert !bkt_contains(r_list, "s3cr3t-pw-never-leak")
+        assert !bkt_contains(r_list, "my-note")
+
+        // 4. deadbolt_get_item_meta returns field_names and has_conflict:false, never password
+        let r_meta = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_get_item_meta\",\"arguments\":{\"item_id\":\"$id_hex\"}}}"))
+        assert bkt_contains(r_meta, "field_names")
+        assert bkt_contains(r_meta, "password")
+        assert bkt_contains(r_meta, "has_conflict\\\":false")
+        assert !bkt_contains(r_meta, "s3cr3t-pw-never-leak")
+
+        // 5. allow_auto_approve==false fails closed even when attacker injects "approved":true; ttl/max_uses caps -> -32602
+        let r_unapp = bkt_unwrap(bo_handle_line(mut srv_strict, u, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"))
+        assert bkt_contains(r_unapp, "\"isError\":true") && bkt_contains(r_unapp, "approval required from host")
+        assert srv_strict.bindings.len() == 0u64
+
+        let r_ttl = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":3601,\"max_uses\":1}}}"))
+        assert bkt_contains(r_ttl, "-32602")
+        let r_uses = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":62,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":101}}}"))
+        assert bkt_contains(r_uses, "-32602")
+
+        // 6. issue_handle (max_uses:1, sign_ssh) -> persistent item-secret Ed25519 sig + public_key_hex -> binding cleaned up on uses_left==0
+        let r_iss = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        assert !bkt_contains(r_iss, "\"isError\":true")
+        assert srv.bindings.len() == 1u64
+        let h1: str = bkt_extract_hex_after(r_iss, "handle\\\":\\\"", 32u64)
+        assert h1.len() == 32u64
+
+        let ctx_hex: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        // Inject bogus item_id in args; server must ignore it and use srv.bindings
+        let r_use1 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h1\",\"item_id\":\"00000000000000000000000000000000\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        assert !bkt_contains(r_use1, "\"isError\":true")
+        assert !bkt_contains(r_use1, "s3cr3t-pw-never-leak")
+        assert srv.bindings.len() == 0u64
+        let sig_hex: str = bkt_extract_hex_after(r_use1, "signature_hex\\\":\\\"", 128u64)
+        let pk_hex: str = bkt_extract_hex_after(r_use1, "public_key_hex\\\":\\\"", 64u64)
+        assert sig_hex.len() == 128u64 && pk_hex.len() == 64u64
+        let sig_vec = hx_decode(sig_hex)?
+        assert sig_vec.len() == 64u64
+        let sig_arr = hx_copy_64(sig_vec.view_of(), 0u64)
+        let pk_arr = hx_decode_32(pk_hex.clone())?
+        let ctx_arr = hx_decode_32(ctx_hex.clone())?
+        assert db_crypto.ed25519_verify(pk_arr, ctx_arr, sig_arr)
+        let mat = std.bytes.Bytes.with_capacity(64u64)
+        defer mat.zeroize()
+        mat.push_bytes(b"s3cr3t-pw-never-leak")
+        mat.push_bytes(hx_decode_16(id_hex.clone())?)
+        mat.push_byte(1u8)
+        let exp_seed = db_crypto.blake3_derive_key("deadbolt.v1.mcp-sign", mat.view_of())?
+        defer db_crypto.wipe_bytes(mut exp_seed)
+        let exp_pk = db_crypto.ed25519_public(exp_seed)
+        assert db_crypto.ct_eq(pk_arr, exp_pk)
+
+        let r_use2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h1\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        assert bkt_contains(r_use2, "\"isError\":true") && bkt_contains(r_use2, "exhausted")
+
+        // 7. revoke_handle blocks subsequent use and removes binding
+        let r_iss2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"inject_http_header\",\"target\":\"api.github.com\",\"ttl_secs\":3600,\"max_uses\":100}}}"))
+        let h2: str = bkt_extract_hex_after(r_iss2, "handle\\\":\\\"", 32u64)
+        assert h2.len() == 32u64 && srv.bindings.len() == 1u64
+        let r_rev = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_revoke_handle\",\"arguments\":{\"handle\":\"$h2\"}}}"))
+        assert bkt_contains(r_rev, "revoked\\\":true") && srv.bindings.len() == 0u64
+        let r_use_rev = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h2\",\"scope\":\"inject_http_header\",\"target\":\"api.github.com\"}}}"))
+        assert bkt_contains(r_use_rev, "\"isError\":true") && bkt_contains(r_use_rev, "invalid_handle")
+
+        // 8. audit_drain returns recorded events and clears queue
+        let r_aud1 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_audit_drain\",\"arguments\":{}}}"))
+        assert bkt_contains(r_aud1, "allowed\\\":true")
+        assert bkt_contains(r_aud1, "exhausted")
+        assert bkt_contains(r_aud1, "invalid_handle")
+        assert !bkt_contains(r_aud1, "s3cr3t-pw-never-leak")
+        let r_aud2 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_audit_drain\",\"arguments\":{}}}"))
+        assert bkt_contains(r_aud2, "\"text\":\"[]\"")
+
+        // 9. issue_handle on conflicted item (2 MVR siblings) fails closed
+        let cid: str = bkt_add_conflicted_item("/bkt1", u)?
+        let r_cmeta = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_get_item_meta\",\"arguments\":{\"item_id\":\"$cid\"}}}"))
+        assert bkt_contains(r_cmeta, "has_conflict\\\":true")
+        assert !bkt_contains(r_cmeta, "sibling-pw-a") && !bkt_contains(r_cmeta, "sibling-pw-b")
+        let r_ciss = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":16,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$cid\",\"scope\":\"token_exchange\",\"target\":\"bank.example\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        assert bkt_contains(r_ciss, "\"isError\":true") && bkt_contains(r_ciss, "conflicted")
+
+        // 10. sign_passkey uses distinct scope byte; empty password fails closed
+        let r_issp = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":161,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"sign_passkey\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        let hp: str = bkt_extract_hex_after(r_issp, "handle\\\":\\\"", 32u64)
+        let r_usep = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":162,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$hp\",\"scope\":\"sign_passkey\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        let pkp_hex: str = bkt_extract_hex_after(r_usep, "public_key_hex\\\":\\\"", 64u64)
+        let sigp_vec = hx_decode(bkt_extract_hex_after(r_usep, "signature_hex\\\":\\\"", 128u64))?
+        assert pkp_hex != pk_hex && db_crypto.ed25519_verify(hx_decode_32(pkp_hex)?, ctx_arr, hx_copy_64(sigp_vec.view_of(), 0u64))
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_add("/bkt1", Option.None, "Empty", "nobody", "", "", "")?
+        let eid: str = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        let r_isse = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":163,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$eid\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        let he: str = bkt_extract_hex_after(r_isse, "handle\\\":\\\"", 32u64)
+        let r_usee = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":164,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$he\",\"scope\":\"sign_ssh\",\"target\":\"github.com\",\"context_hex\":\"$ctx_hex\"}}}"))
+        assert bkt_contains(r_usee, "\"isError\":true") && bkt_contains(r_usee, "missing_secret")
+
+        // 11. broker-side non-sign scope, unknown method -> -32601, non-object JSON -> -32600, malformed JSON -> -32700
+        let r_iss3 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":17,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id_hex\",\"scope\":\"inject_env\",\"target\":\"API_TOKEN\",\"ttl_secs\":60,\"max_uses\":1}}}"))
+        let h3: str = bkt_extract_hex_after(r_iss3, "handle\\\":\\\"", 32u64)
+        let r_use3 = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_use_handle\",\"arguments\":{\"handle\":\"$h3\",\"scope\":\"inject_env\",\"target\":\"API_TOKEN\"}}}"))
+        assert bkt_contains(r_use3, "broker-side execution only") && !bkt_contains(r_use3, "s3cr3t-pw-never-leak")
+        let r_unk = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":19,\"method\":\"nope\"}"))
+        assert bkt_contains(r_unk, "-32601")
+        let r_num = bkt_unwrap(bo_handle_line(mut srv, u, "123"))
+        assert bkt_contains(r_num, "-32600") && !bkt_contains(r_num, "-32700")
+        let r_arr = bkt_unwrap(bo_handle_line(mut srv, u, "[]"))
+        assert bkt_contains(r_arr, "-32600")
+        let r_str = bkt_unwrap(bo_handle_line(mut srv, u, "\"hi\""))
+        assert bkt_contains(r_str, "-32600")
+        let r_bad = bkt_unwrap(bo_handle_line(mut srv, u, "{not valid json"))
+        assert bkt_contains(r_bad, "-32700")
+        let r_trail = bkt_unwrap(bo_handle_line(mut srv, u, "{\"jsonrpc\":\"2.0\",\"id\":20,\"method\":\"ping\"} junk"))
+        assert bkt_contains(r_trail, "-32700")
+    }
+}
+
+test "bkt_mcp_loop_stdio_and_cli_args" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = bkt_DetRandom,
+    } {
+        std.sys.Clock.TestControl.advance(std.time.nanos(1_700_000_000_000_000_000u64))
+        std.sys.Clock.TestControl.set_step(std.time.nanos(1_000_000_000u64))
+        let (_, id2) = bkt_setup("/bkt2")?
+        let req_iss: str = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"deadbolt_issue_handle\",\"arguments\":{\"item_id\":\"$id2\",\"scope\":\"inject_env\",\"target\":\"TOK\",\"ttl_secs\":60,\"max_uses\":1,\"approved\":true}}}"
+        std.sys.Stdio.CaptureControl.feed_text("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"two\",\"method\":\"tools/list\"}\n$req_iss\n123\n{bad\n")
+        assert mn_dispatch(["mcp", "--vault", "/bkt2"]) == 0u8
+        let lines = bkt_lines(std.sys.Stdio.CaptureControl.stdout_text()?)
+        assert lines.len() == 5u64
+        assert bkt_contains(lines[0u64], "\"id\":1")
+        assert bkt_contains(lines[1u64], "\"id\":\"two\"") && bkt_contains(lines[1u64], "deadbolt_list_items")
+        assert !bkt_contains_ci(lines[1u64], "reveal")
+        assert bkt_contains(lines[2u64], "approval required from host")
+        assert bkt_contains(lines[3u64], "-32600")
+        assert bkt_contains(lines[4u64], "-32700")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        std.sys.Stdio.CaptureControl.feed_text("$req_iss\n")
+        assert mn_dispatch(["mcp", "--vault", "/bkt2", "--auto-approve"]) == 0u8
+        let auto_out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert !bkt_contains(auto_out, "\"isError\":true") && bkt_contains(auto_out, "handle")
+        assert mn_dispatch(["mcp", "--vault", "/bkt2", "--bogus"]) == 2u8
+        assert mn_dispatch(["mcp", "--vault", "/bkt2", "--peer-id", "short"]) == 2u8
+    }
+}

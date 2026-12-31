@@ -1,0 +1,470 @@
+/// Deterministic keyboard simulation tests via `dui_route_event` (no mouse clicks).
+namespace deadbolt_ui
+
+priv fn duit_kbd_sim(move app: AppState) -> DuitSim {
+    let t = DuitSim {
+        w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+        app: move app, sh: ui.Window.headless(.Dark),
+    }
+    t.w.prefer(.Instant)
+    duit_frame(mut t)
+    t
+}
+
+priv fn duit_kbd_send(mut t: DuitSim, kind: u32, a: i32, b: i32, mods: ui.Mods) -> bool needs { ui.WindowHost } {
+    t.ns += 8_333_333
+    let ev = ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(mods), a, b, t_ns: t.ns }
+    let keep = dui_route_event(t.sh, ev, mut t.w, mut t.app)
+    if keep { duit_frame(mut t) }
+    t.steps += 1
+    keep
+}
+
+priv fn duit_kbd_press(mut t: DuitSim, code: i32, mods: ui.Mods) needs { ui.WindowHost } {
+    assert duit_kbd_send(mut t, ui.engine.EV_KEY, code, 0, mods)
+}
+
+priv fn duit_kbd_focus(mut t: DuitSim, id: ui.Id) {
+    t.w.input(mut t.app, .Focus { id })
+    duit_frame(mut t)
+}
+
+priv fn duit_kbd_check_quits(mut t: DuitSim, ch: i32) needs { ui.WindowHost } {
+    assert !t.w.slab.v.reads_viewport
+    assert !duit_kbd_send(mut t, ui.engine.EV_KEY, ch, 0, ui.Mods { cmd: true })
+    assert t.app.quit_requested && t.app.locked
+    assert t.app.new_pass.value.len() == 0 && t.app.pw_field.value.len() == 0 && t.app.sk_field.value.len() == 0
+    assert t.app.modal == .None && t.app.picker == .None && !t.app.vault_menu_open
+}
+
+priv fn duit_kbd_modal_app(modal: Modal) -> AppState {
+    let app = duit_screen("vault")
+    dui_on(mut app, Msg.OpenModal { modal })
+    assert app.modal == modal
+    app
+}
+
+priv fn duit_kbd_type_str(mut t: DuitSim, text: str) needs { ui.WindowHost } {
+    for i in 0..text.len() {
+        duit_type(mut t, text.byte(i).to_i32())
+    }
+}
+
+priv fn duit_kbd_count_byte(text: str, needle: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == needle { n += 1 }
+    }
+    n
+}
+
+priv fn duit_kbd_title_id() -> ui.Id {
+    dui_editor_id().child("title_group").child("nt")
+}
+
+test "duit_kbd_cmd_w_and_q_every_state" {
+    provide { ui.WindowHost } {
+        let screens = [
+            "locked", "locked-error", "welcome", "welcome_create", "welcome_join", "welcome_import",
+            "vault", "devices", "activity", "health", "recently_deleted", "settings",
+            "auto_lock", "clipboard", "vault_menu", "new_login", "type_picker", "signin", "edit",
+            "modal_add_device", "modal_approval", "import", "export", "recovery", "touch", "send",
+            "listening",
+        ]
+        let quit_keys: [i32; 2] = ['w', 'q']
+        for ch in quit_keys {
+            for name in screens {
+                let t = duit_kbd_sim(duit_screen(name))
+                if name == "locked" { assert t.w.eph.focus == dui_master_id() }
+                if name == "vault" { assert t.w.eph.focus == dui_search_key() }
+                if name == "new_login" { assert t.w.eph.focus == duit_kbd_title_id() }
+                duit_kbd_check_quits(mut t, ch)
+            }
+            // Locked without passphrase focus.
+            let locked_blur = duit_kbd_sim(duit_screen("locked"))
+            locked_blur.w.eph.focus = ui.Id.none()
+            locked_blur.w.eph.caret = .None
+            locked_blur.app.focus = ui.Id.none()
+            duit_frame(mut locked_blur)
+            assert locked_blur.w.eph.focus == ui.Id.none()
+            duit_kbd_check_quits(mut locked_blur, ch)
+            // Items with search blurred.
+            let search_blur = duit_kbd_sim(duit_screen("vault"))
+            duit_key(mut search_blur, ui.engine.HOST_KEY_TAB, false)
+            assert search_blur.w.eph.focus != dui_search_key()
+            duit_kbd_check_quits(mut search_blur, ch)
+            // Items with search text typed.
+            let search_text = duit_kbd_sim(duit_screen("vault"))
+            duit_kbd_type_str(mut search_text, "git")
+            assert search_text.app.search_field.value == "git"
+            duit_kbd_check_quits(mut search_text, ch)
+            // New item with password field focused and non-empty.
+            let pass_focus = duit_kbd_sim(duit_screen("new_login"))
+            duit_kbd_focus(mut pass_focus, dui_password_id())
+            assert pass_focus.w.eph.focus == dui_password_id()
+            duit_kbd_type_str(mut pass_focus, "s3cr3t")
+            assert pass_focus.app.new_pass.value == "s3cr3t"
+            duit_kbd_check_quits(mut pass_focus, ch)
+            // Locked with typed passphrase (and real_locked with secret key typed) wipes on quit.
+            let locked_typed = duit_kbd_sim(duit_screen("locked"))
+            duit_kbd_type_str(mut locked_typed, "my-pass")
+            assert locked_typed.app.pw_field.value == "my-pass"
+            duit_kbd_check_quits(mut locked_typed, ch)
+            let real_locked = duit_kbd_sim(duit_screen("real_locked"))
+            let sk_id = ui.key("root").child("lock").child("canvas").child("mid").child("panel").child("inputs").child("device").child("sk")
+            duit_kbd_focus(mut real_locked, sk_id)
+            assert real_locked.w.eph.focus == sk_id
+            duit_kbd_type_str(mut real_locked, "deadbeef")
+            assert real_locked.app.sk_field.value == "deadbeef"
+            duit_kbd_check_quits(mut real_locked, ch)
+            // Unlocked CreateVault and JoinDevice modals.
+            for modal in [Modal.CreateVault, Modal.JoinDevice] {
+                let mt = duit_kbd_sim(duit_kbd_modal_app(modal))
+                duit_kbd_check_quits(mut mt, ch)
+            }
+        }
+    }
+}
+
+priv fn duit_kbd_assert_locked_clean(mut t: DuitSim) needs { ui.WindowHost } {
+    duit_key(mut t, 'l', true)
+    assert t.app.locked && t.app.modal == .None && t.app.picker == .None && !t.app.vault_menu_open
+    assert t.app.new_pass.value.len() == 0 && t.app.new_mask.value.len() == 0
+    assert t.app.pw_field.value.len() == 0 && t.app.sk_field.value.len() == 0
+    assert t.app.items.len() == 0 && t.app.detail is .None
+}
+
+test "duit_kbd_cmd_l_locks_and_wipes" {
+    provide { ui.WindowHost } {
+        let screens = [
+            "vault", "devices", "activity", "health", "recently_deleted", "settings",
+            "auto_lock", "clipboard", "vault_menu", "new_login", "type_picker", "signin", "edit",
+            "modal_add_device", "modal_approval", "import", "export", "recovery", "touch", "send",
+            "listening",
+        ]
+        for name in screens {
+            let t = duit_kbd_sim(duit_screen(name))
+            duit_kbd_assert_locked_clean(mut t)
+        }
+        for modal in [Modal.CreateVault, Modal.JoinDevice] {
+            let t = duit_kbd_sim(duit_kbd_modal_app(modal))
+            duit_kbd_assert_locked_clean(mut t)
+        }
+        // New item with typed password wipes cleanly on Cmd+L.
+        let draft = duit_kbd_sim(duit_screen("new_login"))
+        duit_kbd_focus(mut draft, dui_password_id())
+        duit_kbd_type_str(mut draft, "hunter2!")
+        assert draft.app.new_pass.value == "hunter2!"
+        duit_kbd_assert_locked_clean(mut draft)
+        // Cmd+L when already locked does not crash or corrupt state.
+        for name in ["locked", "locked-error", "welcome"] {
+            let t = duit_kbd_sim(duit_screen(name))
+            let prev_items = t.app.items.len()
+            let prev_err = t.app.unlock_error.clone()
+            duit_key(mut t, 'l', true)
+            assert t.app.locked && t.app.modal == .None && t.app.items.len() == prev_items && t.app.unlock_error == prev_err
+        }
+        let wc = duit_kbd_sim(duit_screen("welcome_create"))
+        duit_key(mut wc, 'l', true)
+        assert wc.app.locked && wc.app.modal == .None && wc.app.items.len() == 0 && wc.app.load_failed
+        let twice = duit_kbd_sim(duit_screen("vault"))
+        duit_kbd_assert_locked_clean(mut twice)
+        duit_kbd_assert_locked_clean(mut twice)
+        let direct = duit_kbd_sim(duit_screen("locked"))
+        duit_kbd_type_str(mut direct, "abc")
+        ui.dispatch(mut direct.w, mut direct.app, .Lock)
+        duit_frame(mut direct)
+        assert direct.app.locked && direct.app.pw_field.value.len() == 0 && direct.app.sk_field.value.len() == 0
+    }
+}
+
+test "duit_kbd_escape_precedence" {
+    provide { ui.WindowHost } {
+        // Locked screen clears unlock_error on Escape, preserves load_failed errors.
+        let err = duit_kbd_sim(duit_screen("locked-error"))
+        assert err.app.unlock_error.len() > 0
+        duit_key(mut err, ui.engine.HOST_KEY_ESCAPE, false)
+        assert err.app.locked && err.app.unlock_error.len() == 0
+        let failed = duit_screen("locked-error")
+        failed.load_failed = true
+        let ft = duit_kbd_sim(move failed)
+        duit_key(mut ft, ui.engine.HOST_KEY_ESCAPE, false)
+        assert ft.app.locked && ft.app.unlock_error.len() > 0
+        // Welcome modal dismisses on Escape; Recovery modal does not.
+        let wc = duit_kbd_sim(duit_screen("welcome_create"))
+        duit_key(mut wc, ui.engine.HOST_KEY_ESCAPE, false)
+        assert wc.app.locked && wc.app.modal == .None
+        let rec = duit_kbd_sim(duit_screen("recovery"))
+        duit_key(mut rec, ui.engine.HOST_KEY_ESCAPE, false)
+        assert rec.app.modal == .Recovery
+        // Settings pickers close on Escape without leaving Settings.
+        for name in ["auto_lock", "clipboard"] {
+            let sp = duit_kbd_sim(duit_screen(name))
+            assert sp.app.picker != .None
+            duit_key(mut sp, ui.engine.HOST_KEY_ESCAPE, false)
+            assert sp.app.picker == .None && sp.app.section == .Settings
+        }
+        // Picker inside NewItem closes before modal; modal close wipes secret draft.
+        let ed = duit_kbd_sim(duit_screen("new_login"))
+        duit_kbd_focus(mut ed, dui_password_id())
+        duit_kbd_type_str(mut ed, "top-secret")
+        ed.app.picker = .Type
+        duit_frame(mut ed)
+        duit_key(mut ed, ui.engine.HOST_KEY_ESCAPE, false)
+        assert ed.app.picker == .None && ed.app.modal == .NewItem && ed.app.new_pass.value == "top-secret"
+        duit_key(mut ed, ui.engine.HOST_KEY_ESCAPE, false)
+        assert ed.app.modal == .None && ed.app.new_pass.value.len() == 0 && ed.app.new_mask.value.len() == 0
+        // Full precedence stack: picker -> modal -> vault menu -> delete confirm -> search text -> idle.
+        let app = duit_screen("vault")
+        let total = app.items.len()
+        app.search_field.set("g")
+        dui_filter(mut app)
+        dui_on(mut app, Msg.AskDelete)
+        assert app.deletion is .Some(_)
+        app.vault_menu_open = true
+        app.modal = .AddDevice
+        app.picker = .Clear
+        let st = duit_kbd_sim(move app)
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert st.app.picker == .None && st.app.modal == .AddDevice && st.app.vault_menu_open && st.app.deletion is .Some(_) && st.app.search_field.value == "g"
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert st.app.modal == .None && st.app.vault_menu_open && st.app.deletion is .Some(_) && st.app.search_field.value == "g"
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert !st.app.vault_menu_open && st.app.deletion is .Some(_) && st.app.search_field.value == "g"
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert st.app.deletion is .None && st.app.search_field.value == "g"
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert st.app.search_field.value == "" && dui_results(st.app) == total
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert !st.app.locked && st.app.search_field.value == "" && st.app.detail is .Some(_)
+        // Inline edit cancels cleanly and wipes secret draft while keeping search until next Escape.
+        duit_key(mut st, 'f', true)
+        duit_type(mut st, 'g')
+        duit_key(mut st, 'e', true)
+        assert st.app.modal == .EditItem
+        duit_kbd_focus(mut st, dui_password_id())
+        duit_kbd_type_str(mut st, "draft-pw")
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert st.app.modal == .None && st.app.new_pass.value.len() == 0 && st.app.new_mask.value.len() == 0
+        assert st.app.search_field.value == "g"
+        duit_key(mut st, ui.engine.HOST_KEY_ESCAPE, false)
+        assert st.app.search_field.value == ""
+    }
+}
+
+test "duit_kbd_shortcuts_end_to_end" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        assert t.app.locked && t.w.eph.focus == dui_master_id()
+        // Enter on locked screen unlocks.
+        duit_type(mut t, 'x')
+        duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
+        assert !t.app.locked && t.app.pw_field.value.len() == 0 && t.app.items.len() > 1
+        assert !t.w.slab.v.reads_viewport
+        // Cmd+, opens Settings from Items.
+        duit_key(mut t, ',', true)
+        assert t.app.section == .Settings
+        // Cmd+K and Cmd+F switch back to Items and focus Search (clearing open pickers).
+        t.app.picker = .AutoLock
+        duit_frame(mut t)
+        duit_key(mut t, 'f', true)
+        assert t.app.section == .Items && t.app.picker == .None && t.w.eph.focus == dui_search_key()
+        for sec in [Section.Settings, Section.Devices, Section.Health, Section.Trash, Section.Activity] {
+            let search_keys: [i32; 2] = ['k', 'f']
+            for key in search_keys {
+                ui.dispatch(mut t.w, mut t.app, .SelectSection { section: sec })
+                duit_frame(mut t)
+                assert t.app.section == sec
+                duit_key(mut t, key, true)
+                assert t.app.section == .Items && t.app.picker == .None && !t.app.vault_menu_open
+                assert t.w.eph.focus == dui_search_key()
+            }
+        }
+        // Cmd+N -> type title -> Cmd+G password -> Cmd+Shift+G passphrase -> Cmd+S saves.
+        let before = t.app.items.len()
+        duit_key(mut t, 'n', true)
+        assert t.app.modal == .NewItem && t.w.eph.focus == duit_kbd_title_id()
+        duit_kbd_type_str(mut t, "Acme")
+        duit_key(mut t, 'g', true)
+        assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
+        duit_kbd_press(mut t, 'g', ui.Mods { cmd: true, shift: true })
+        assert duit_kbd_count_byte(t.app.new_pass.value, '-') == 4
+        duit_key(mut t, 's', true)
+        assert t.app.modal == .None && t.app.items.len() == before + 1
+        assert t.app.items[t.app.selected_item].title == "Acme" && t.app.new_pass.value.len() == 0
+        // Cmd+E opens Edit Item; Cmd+S saves edits; Cmd+E then Escape cancels.
+        duit_key(mut t, 'e', true)
+        assert t.app.modal == .EditItem
+        duit_kbd_focus(mut t, duit_kbd_title_id())
+        duit_kbd_type_str(mut t, "X")
+        duit_key(mut t, 's', true)
+        assert t.app.modal == .None && t.app.items[t.app.selected_item].title != "Acme"
+        duit_key(mut t, 'e', true)
+        assert t.app.modal == .EditItem
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        assert t.app.modal == .None && t.app.new_pass.value.len() == 0
+        // Up / Down navigate items without out-of-bounds.
+        let last = t.app.items.len() - 1
+        assert t.app.selected_item == last
+        duit_key(mut t, ui.engine.HOST_KEY_DOWN, false)
+        assert t.app.selected_item == last
+        duit_key(mut t, ui.engine.HOST_KEY_UP, false)
+        assert t.app.selected_item == last - 1
+        for _ in 0..t.app.items.len() + 2 { duit_key(mut t, ui.engine.HOST_KEY_UP, false) }
+        assert t.app.selected_item == 0
+        // Up / Down safely no-op when search matches 0 items.
+        duit_key(mut t, 'f', true)
+        duit_kbd_type_str(mut t, "zzzznohit")
+        assert dui_results(t.app) == 0 && t.app.detail is .None
+        duit_key(mut t, ui.engine.HOST_KEY_DOWN, false)
+        duit_key(mut t, ui.engine.HOST_KEY_UP, false)
+        assert t.app.detail is .None && t.app.selected_item < t.app.items.len()
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        assert t.app.search_field.value == "" && t.app.detail is .Some(_)
+        // Tab cycles focus across multiple controls without getting trapped.
+        let start_focus = t.w.eph.focus
+        let seen: Vec<u64> = []
+        let tabs = std.num.max<u64>(12, t.w.routing.displayed.tabs.len() + 2)
+        for _ in 0..tabs {
+            duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
+            let bits = t.w.eph.focus.bits
+            let known = false
+            for x in seen { if x == bits { known = true; break } }
+            if !known { seen.push(bits) }
+        }
+        assert seen.len() >= 3 && start_focus != ui.Id.none()
+        duit_kbd_press(mut t, ui.engine.HOST_KEY_TAB, ui.Mods { shift: true })
+        // Cmd+C / Cmd+X on a focused revealed secret field use the timed clipboard path.
+        duit_key(mut t, 'n', true)
+        ui.dispatch(mut t.w, mut t.app, .ToggleDraftReveal)
+        duit_frame(mut t)
+        duit_kbd_focus(mut t, dui_password_id())
+        duit_kbd_type_str(mut t, "abc")
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_secret && t.app.pending_clip == .Some("abc") && dui_timed_copy(t.app)
+        assert t.w.clipboard == "" && !t.w.clipboard_dirty && t.app.new_pass.value == "abc"
+        duit_publish(mut t.app, t.ns)
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'x', true)
+        assert t.app.pending_secret && t.app.pending_clip == .Some("abc") && dui_timed_copy(t.app)
+        assert t.w.clipboard == "" && !t.w.clipboard_dirty && t.app.new_pass.value == ""
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        // Cmd+C / Cmd+X on a masked password field never copy or delete.
+        duit_key(mut t, 'n', true)
+        duit_kbd_focus(mut t, dui_password_id())
+        duit_kbd_type_str(mut t, "mask")
+        t.app.pending_clip = .None
+        t.app.pending_secret = false
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'c', true)
+        assert t.app.pending_clip is .None && !t.app.pending_secret && t.w.clipboard == ""
+        duit_key(mut t, 'a', true)
+        duit_key(mut t, 'x', true)
+        assert t.app.pending_clip is .None && t.app.new_pass.value == "mask"
+        // Cmd+S does not save while the item Type picker is open.
+        t.app.new_title.set("Blocked")
+        t.app.picker = .Type
+        duit_frame(mut t)
+        let count_now = t.app.items.len()
+        duit_key(mut t, 's', true)
+        assert t.app.modal == .NewItem && t.app.picker == .Type && t.app.items.len() == count_now
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        assert t.app.modal == .None && t.app.new_pass.value.len() == 0
+        // Cmd+F and Cmd+K re-focus search from blurred Items; Cmd+, opens Settings from Devices.
+        duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
+        assert t.w.eph.focus != dui_search_key()
+        duit_key(mut t, 'f', true)
+        assert t.w.eph.focus == dui_search_key()
+        duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
+        assert t.w.eph.focus != dui_search_key()
+        duit_key(mut t, 'k', true)
+        assert t.w.eph.focus == dui_search_key()
+        ui.dispatch(mut t.w, mut t.app, .SelectSection { section: .Devices })
+        duit_frame(mut t)
+        duit_key(mut t, ',', true)
+        assert t.app.section == .Settings
+        duit_warm(mut t)
+        assert !t.w.slab.v.reads_viewport
+    }
+}
+
+priv fn duit_kbd_walk_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
+    let op = roll % 24
+    let pick = roll >> 32u64
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    match op {
+        0 | 1 | 2 => {
+            let chars: [i32; 4] = ['a', 'g', 'x', '1']
+            assert duit_kbd_send(mut t, ui.engine.EV_TEXT, 0, chars[pick % 4], plain)
+        }
+        3 => duit_kbd_press(mut t, ui.engine.HOST_KEY_BACKSPACE, plain)
+        4 | 5 => duit_kbd_press(mut t, ui.engine.HOST_KEY_TAB, plain)
+        6 => duit_kbd_press(mut t, ui.engine.HOST_KEY_TAB, ui.Mods { shift: true })
+        7 | 8 => duit_kbd_press(mut t, ui.engine.HOST_KEY_ENTER, plain)
+        9 | 10 => duit_kbd_press(mut t, ui.engine.HOST_KEY_ESCAPE, plain)
+        11 => duit_kbd_press(mut t, ui.engine.HOST_KEY_UP, plain)
+        12 => duit_kbd_press(mut t, ui.engine.HOST_KEY_DOWN, plain)
+        13 => duit_kbd_press(mut t, 'k', cmd)
+        14 => duit_kbd_press(mut t, 'f', cmd)
+        15 => duit_kbd_press(mut t, 'n', cmd)
+        16 => duit_kbd_press(mut t, 'e', cmd)
+        17 => duit_kbd_press(mut t, ',', cmd)
+        18 => duit_kbd_press(mut t, 'g', cmd)
+        19 => duit_kbd_press(mut t, 'g', cmd_shift)
+        20 => duit_kbd_press(mut t, 's', cmd)
+        21 => duit_kbd_press(mut t, 'l', cmd)
+        22 => duit_kbd_press(mut t, 'c', cmd)
+        23 => {
+            if pick % 2 == 0 {
+                t.w.clipboard = "tok"
+                duit_kbd_press(mut t, 'v', cmd)
+                assert t.w.clipboard == ""
+            } else {
+                duit_kbd_press(mut t, 'a', cmd)
+            }
+        }
+        _ => ()
+    }
+}
+
+test "duit_kbd_dst_seeded_walk" {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        let seeds: [u64; 5] = [
+            0x1111_2222_3333_4444u64,
+            0x5555_6666_7777_8888u64,
+            0x9E37_79B9_7F4A_7C15u64,
+            0xC0FF_EE00_DEAD_B017u64,
+            0xFEED_FACE_CAFE_BABEu64,
+        ]
+        let total_steps: u64 = 0
+        let total_audits: u64 = 0
+        for seed in seeds {
+            let t = duit_dst_start()
+            let rng = seed
+            for step in 1..201u64 {
+                let was_locked = t.app.locked
+                duit_kbd_walk_step(mut t, duit_dst_rng(mut rng))
+                if t.app.items.len() > 0 { assert t.app.selected_item < t.app.items.len() }
+                if t.app.locked {
+                    assert t.app.new_pass.value.len() == 0 && t.app.sk_field.value.len() == 0
+                    if !was_locked { assert t.app.pw_field.value.len() == 0 }
+                } else if was_locked {
+                    assert t.app.pw_field.value.len() == 0 && t.app.sk_field.value.len() == 0
+                }
+                assert !t.w.slab.v.reads_viewport
+                if step % 25 == 0 {
+                    duit_settle(mut t)
+                    assert duit_audit_frame(t.w, t.sh, "kbd seed $seed step $step") == 0
+                    total_audits += 1
+                }
+                total_steps += 1
+            }
+            duit_kbd_check_quits(mut t, 'w')
+        }
+        assert total_steps == 1000 && total_audits == 40
+    }
+}

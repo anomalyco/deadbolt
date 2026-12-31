@@ -1,0 +1,214 @@
+/// Unit tests for template CLI operations (prefix `to_`).
+namespace deadbolt
+
+priv layer to_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0000_7e01u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64
+                    i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn to_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn to_bytes_contains(hay: [u8], needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if hay[i + j] != needle.byte(j) { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn to_field(output: str, key: str) -> str {
+    let prefix: str = "$key: "
+    let n: u64 = output.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && output.byte(i) != 10u8 { i += 1u64 }
+        if i - start >= prefix.len() {
+            let lv: view str = output[start..i]
+            let line: str = ""
+            line.push(lv)
+            let ok: bool = true
+            for k in 0..prefix.len() {
+                if line.byte(k) != prefix.byte(k) { ok = false; break }
+            }
+            if ok {
+                let vv: view str = line[prefix.len()..line.len()]
+                let val: str = ""
+                val.push(vv)
+                return hx_trim_line(val)
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn to_setup(
+    dir: str,
+) -> str needs {
+    std.sys.Env,
+    std.sys.Env.TestControl,
+    std.sys.Fs,
+    std.sys.Random,
+    std.sys.Stdio,
+    std.sys.Stdio.CaptureControl,
+} fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "init-pass-1")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    vo_init(dir, hx_str_to_vec("init-pass-1"))?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+    let sk: str = to_field(out, "secret_key")
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    sk
+}
+
+test "to_create_rejects_bad_field_specs" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Random = to_DetRandom,
+    } {
+        let _ = to_setup("/to_bad")?
+        assert try { to_create("/to_bad", "custom_x", "Custom", [""])?; false }
+            catch { e => e == CliError.Usage }
+        assert try { to_create("/to_bad", "custom_x", "Custom", ["good:notakind"])?; false }
+            catch { e => e == CliError.Usage }
+        assert try { to_create("/to_bad", "custom_x", "Custom", ["good:text:maybe"])?; false }
+            catch { e => e == CliError.Usage }
+        assert try { to_create("/to_bad", "custom_x", "Custom", ["a:b:c:d:e"])?; false }
+            catch { e => e == CliError.Usage }
+        assert try { to_create("/to_bad", "Bad Id", "Custom", ["good:text"])?; false }
+            catch { e => e == CliError.Usage }
+        assert try { to_show("/to_bad", "missing")?; false }
+            catch { e => e == CliError.NotFound }
+        assert !std.sys.Fs.exists(hx_join_path("/to_bad", TO_TEMPLATES_FILE))?
+    }
+}
+
+test "to_custom_template_roundtrip_and_tamper" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Random = to_DetRandom,
+    } {
+        let _ = to_setup("/to_rt")?
+        to_list("/to_rt")?
+        let list0: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert to_contains(list0, "login")
+        assert to_contains(list0, "credit_card")
+        assert to_contains(list0, "api_credential")
+        assert to_contains(list0, "ssh_key")
+        assert !to_contains(list0, "\tcustom\t")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        to_show("/to_rt", "login")?
+        let show0: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert to_contains(show0, "id: login\n")
+        assert to_contains(show0, "builtin: true\n")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        let specs: [str] = [
+            "number:text:true:Card Number",
+            "cvc:secret:true",
+            "expiry:multiline:false:Expiry",
+            "site:url:false",
+            "mail:email",
+            "code:totp:true",
+            "notes:text:false:Notes",
+        ]
+        to_create("/to_rt", "my_card", "My Card", specs)?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "created my_card\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        let tpath = hx_join_path("/to_rt", TO_TEMPLATES_FILE)
+        assert std.sys.Fs.exists(tpath.clone())?
+        let raw = bt_read_file_bounded(tpath.clone(), 1_048_576u64)?
+        assert !to_bytes_contains(raw.view_of(), "my_card")
+        assert !to_bytes_contains(raw.view_of(), "Card Number")
+
+        to_list("/to_rt")?
+        let list1: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert to_contains(list1, "my_card\tMy Card\tcustom\t7\n")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        to_show("/to_rt", "my_card")?
+        let show1: str = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert to_contains(show1, "id: my_card\nname: My Card\nbuiltin: false\nfields: 7\n")
+        assert to_contains(show1, "field: number\ttext\ttrue\tCard Number\n")
+        assert to_contains(show1, "field: cvc\tsecret\ttrue\tcvc\n")
+        assert to_contains(show1, "field: expiry\tmultiline\tfalse\tExpiry\n")
+        assert to_contains(show1, "field: code\ttotp\ttrue\tcode\n")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+
+        assert try { to_delete("/to_rt", "login")?; false }
+            catch { e => e == CliError.Usage }
+        assert try { to_delete("/to_rt", "absent")?; false }
+            catch { e => e == CliError.NotFound }
+        assert try { to_create("/to_rt", "my_card", "Dup", ["x:text"])?; false }
+            catch { e => e == CliError.Exists }
+        assert try { to_create("/to_rt", "login", "Collide", ["x:text"])?; false }
+            catch { e => e == CliError.Usage }
+
+        to_delete("/to_rt", "my_card")?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "deleted my_card\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert try { to_show("/to_rt", "my_card")?; false }
+            catch { e => e == CliError.NotFound }
+
+        to_create("/to_rt", "my_card", "My Card", ["number:text:true:Card Number"])?
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        let bad = bt_read_file_bounded(tpath.clone(), 1_048_576u64)?
+        let last: u64 = bad.len() - 1u64
+        bad[last] = bad[last] ^ 1u8
+        bt_write_file_atomic_replace(tpath.clone(), bad.view_of())?
+        assert try { to_list("/to_rt")?; false }
+            catch { e => e == CliError.Corrupt }
+    }
+}

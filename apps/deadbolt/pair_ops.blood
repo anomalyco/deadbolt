@@ -1,0 +1,743 @@
+/// Interactive device pairing host/joiner CLI workflows (`deadbolt pair`, Wave 3cd hole
+/// `pair_ops`, prefix `po_`).
+/// See `INTERFACE.md` §8.4 and `docs/ARCHITECTURE.md` (D6).
+namespace deadbolt
+priv const PO_BUNDLE_VERSION: u8 = 1u8
+priv const PO_MAX_MANIFEST_BYTES: u64 = 1_048_576u64
+priv const PO_MAX_BUNDLE_BYTES: u64 = 4 * 1024 * 1024u64
+priv const PO_CHUNK_LEN: u64 = 1024u64
+priv const PO_DEFAULT_TIMEOUT_MS: u64 = 300_000u64
+priv const PO_DEFAULT_LISTEN: str = "127.0.0.1:0"
+priv const PO_TAG_M0: u8 = 0x50u8
+priv const PO_TAG_M1: u8 = 0x51u8
+priv const PO_TAG_M2: u8 = 0x52u8
+priv const PO_TAG_DGRAM: u8 = 0x53u8
+priv const PO_MSG_JOIN: u8 = 1u8
+priv const PO_MSG_BUNDLE: u8 = 2u8
+priv const PO_MSG_ACK: u8 = 3u8
+priv const PO_TAG_COMMIT_OK: u8 = 4u8
+priv const PO_COMMIT_WAIT_MS: u64 = 2_000u64
+priv struct po_HostArgs { vault: str, listen: str, relay_hint: str, auto_yes: bool, timeout_ms: u64 }
+priv struct po_JoinArgs { vault: str, uri: str, peer: str, auto_yes: bool, timeout_ms: u64 }
+priv struct po_Bundle {
+    vault_id: db_vault.VaultId,
+    genesis_epoch_id: db_vault.EpochId,
+    genesis_manifest_hash: db_vault.BlobHash,
+    current_epoch_id: db_vault.EpochId,
+    current_manifest_hash: db_vault.BlobHash,
+    recovery_key_id: [u8; 16],
+    recovery_pk: [u8; 32],
+    secret_key: [u8; 32],
+    chain: Vec<Vec<u8>>,
+    hist_keys: Vec<(db_vault.EpochId, [u8; 32])>,
+}
+priv fn po_map_sync(err: db_sync.SyncError) -> CliError {
+    match err {
+        db_sync.SyncError.NotFound => CliError.NotFound,
+        db_sync.SyncError.Unauthorized => CliError.Auth,
+        db_sync.SyncError.Crypto => CliError.Crypto,
+        db_sync.SyncError.Vault => CliError.Vault,
+        db_sync.SyncError.InvalidParam => CliError.Usage,
+        db_sync.SyncError.InvalidFormat => CliError.Corrupt,
+        db_sync.SyncError.TooLarge => CliError.Corrupt,
+        db_sync.SyncError.HashMismatch => CliError.Corrupt,
+        db_sync.SyncError.Replay => CliError.Auth,
+        db_sync.SyncError.QuotaExceeded => CliError.Store,
+        db_sync.SyncError.Expired => CliError.Timeout,
+    }
+}
+priv fn po_map_vault(err: db_vault.VaultError) -> CliError {
+    match err {
+        db_vault.VaultError.InvalidParam => CliError.Usage,
+        db_vault.VaultError.BadVersion => CliError.Corrupt,
+        db_vault.VaultError.InvalidFormat => CliError.Corrupt,
+        db_vault.VaultError.Truncated => CliError.Corrupt,
+        db_vault.VaultError.Unauthorized => CliError.Auth,
+        db_vault.VaultError.MissingParent => CliError.Corrupt,
+        _ => CliError.Vault,
+    }
+}
+priv fn po_wipe_bundle(mut b: po_Bundle) {
+    db_crypto.wipe_bytes(mut b.secret_key)
+    vo_wipe_epoch_keys(mut b.hist_keys)
+}
+priv fn po_take(mut at: u64, end: u64, n: u64) -> u64 fails { CliError } {
+    if at > end || end - at < n { fail .Corrupt }
+    let s: u64 = at; at = s + n; s
+}
+priv fn po_push_u16_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8()); out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+}
+priv fn po_push_u32_le(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((v & 0xffu64).to_u8()); out.push_byte(((v >> 8u64) & 0xffu64).to_u8())
+    out.push_byte(((v >> 16u64) & 0xffu64).to_u8()); out.push_byte(((v >> 24u64) & 0xffu64).to_u8())
+}
+priv fn po_read_u16_le(src: [u8], at: u64) -> u64 fails { CliError } {
+    if at > src.len() || src.len() - at < 2u64 { fail .Corrupt }
+    src[at].to_u64() | (src[at + 1u64].to_u64() << 8u64)
+}
+priv fn po_encode_bundle(mut b: po_Bundle) -> Vec<u8> fails { CliError } {
+    defer po_wipe_bundle(mut b)
+    let nc: u64 = b.chain.len()
+    if nc == 0u64 || nc > VO_BOOTSTRAP_MAX_EPOCHS || b.hist_keys.len() > VO_BOOTSTRAP_MAX_HIST { fail .Corrupt }
+    for i: u64 in 0..b.hist_keys.len() {
+        if db_crypto.ct_eq(b.hist_keys[i].0.bytes, b.current_epoch_id.bytes) { fail .Corrupt }
+        for j: u64 in 0..i {
+            if db_crypto.ct_eq(b.hist_keys[j].0.bytes, b.hist_keys[i].0.bytes) { fail .Corrupt }
+        }
+    }
+    let first_h = try { db_crypto.blake3_hash(b.chain[0u64].view_of())? } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(first_h, b.genesis_manifest_hash.bytes) { fail .Corrupt }
+    let last_h = try { db_crypto.blake3_hash(b.chain[nc - 1u64].view_of())? } catch { _ => fail .Crypto }
+    if !db_crypto.ct_eq(last_h, b.current_manifest_hash.bytes) { fail .Corrupt }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    errdefer out.zeroize()
+    out.push_byte(PO_BUNDLE_VERSION)
+    out.push_bytes(b.vault_id.bytes); out.push_bytes(b.genesis_epoch_id.bytes)
+    out.push_bytes(b.genesis_manifest_hash.bytes); out.push_bytes(b.current_epoch_id.bytes)
+    out.push_bytes(b.current_manifest_hash.bytes); out.push_bytes(b.recovery_key_id)
+    out.push_bytes(b.recovery_pk); out.push_bytes(b.secret_key)
+    po_push_u16_le(mut out, nc)
+    for i: u64 in 0..nc {
+        let m: [u8] = b.chain[i].view_of()
+        if m.len() == 0u64 || m.len() > PO_MAX_MANIFEST_BYTES { fail .Corrupt }
+        po_push_u32_le(mut out, m.len()); out.push_bytes(m)
+    }
+    po_push_u16_le(mut out, b.hist_keys.len())
+    for i: u64 in 0..b.hist_keys.len() {
+        out.push_bytes(b.hist_keys[i].0.bytes); out.push_bytes(b.hist_keys[i].1)
+    }
+    out.into_vec()
+}
+priv fn po_decode_bundle(buf: [u8]) -> po_Bundle fails { CliError } {
+    let end: u64 = buf.len(); let at: u64 = 0u64
+    if buf[po_take(mut at, end, 1u64)?] != PO_BUNDLE_VERSION { fail .Corrupt }
+    let vault_id = db_vault.VaultId { bytes: hx_copy_32(buf, po_take(mut at, end, 32u64)?) }
+    let genesis_epoch_id = db_vault.EpochId { bytes: hx_copy_32(buf, po_take(mut at, end, 32u64)?) }
+    let genesis_hash = db_vault.BlobHash { bytes: hx_copy_32(buf, po_take(mut at, end, 32u64)?) }
+    let current_epoch_id = db_vault.EpochId { bytes: hx_copy_32(buf, po_take(mut at, end, 32u64)?) }
+    let current_hash = db_vault.BlobHash { bytes: hx_copy_32(buf, po_take(mut at, end, 32u64)?) }
+    let recovery_key_id = hx_copy_16(buf, po_take(mut at, end, 16u64)?)
+    let recovery_pk = hx_copy_32(buf, po_take(mut at, end, 32u64)?)
+    let sk_tmp = hx_copy_32(buf, po_take(mut at, end, 32u64)?)
+    errdefer db_crypto.wipe_bytes(mut sk_tmp)
+    let nc: u64 = po_read_u16_le(buf, po_take(mut at, end, 2u64)?)?
+    if nc == 0u64 || nc > VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+    let chain: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(nc)
+    for _ in 0..nc {
+        let mlen: u64 = hx_read_u32_le(buf, po_take(mut at, end, 4u64)?)?.to_u64()
+        if mlen == 0u64 || mlen > PO_MAX_MANIFEST_BYTES { fail .Corrupt }
+        let mp: u64 = po_take(mut at, end, mlen)?
+        chain.push(std.slice.to_vec(buf[mp..mp + mlen]))
+    }
+    let nh: u64 = po_read_u16_le(buf, po_take(mut at, end, 2u64)?)?
+    if nh > VO_BOOTSTRAP_MAX_HIST { fail .Corrupt }
+    let hist_keys: Vec<(db_vault.EpochId, [u8; 32])> = Vec.with_capacity<(db_vault.EpochId, [u8; 32])>(nh)
+    errdefer vo_wipe_epoch_keys(mut hist_keys)
+    for i: u64 in 0..nh {
+        let heid = db_vault.EpochId { bytes: hx_copy_32(buf, po_take(mut at, end, 32u64)?) }
+        let hk = hx_copy_32(buf, po_take(mut at, end, 32u64)?)
+        if db_crypto.ct_eq(heid.bytes, current_epoch_id.bytes) { db_crypto.wipe_bytes(mut hk); fail .Corrupt }
+        for j: u64 in 0..i {
+            if db_crypto.ct_eq(hist_keys[j].0.bytes, heid.bytes) { db_crypto.wipe_bytes(mut hk); fail .Corrupt }
+        }
+        hist_keys.push((heid, hk))
+    }
+    if at != end { fail .Corrupt }
+    let fh = try { db_crypto.blake3_hash(chain[0u64].view_of())? } catch { _ => fail .Corrupt }
+    if !db_crypto.ct_eq(fh, genesis_hash.bytes) { fail .Corrupt }
+    let lh = try { db_crypto.blake3_hash(chain[nc - 1u64].view_of())? } catch { _ => fail .Corrupt }
+    if !db_crypto.ct_eq(lh, current_hash.bytes) { fail .Corrupt }
+    po_Bundle {
+        vault_id: vault_id, genesis_epoch_id: genesis_epoch_id, genesis_manifest_hash: genesis_hash,
+        current_epoch_id: current_epoch_id, current_manifest_hash: current_hash,
+        recovery_key_id: recovery_key_id, recovery_pk: recovery_pk, secret_key: sk_tmp,
+        chain: chain, hist_keys: hist_keys,
+    }
+}
+priv fn po_host_accept_joiner(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    pw: [u8],
+    sk: [u8; 32],
+    jr: db_vault.DeviceRecord,
+) -> Vec<u8> needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    let jr_want = try {
+        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, jr.ed_pk, jr.kem_lr_pk, jr.noise_pk)?
+    } catch { err => fail po_map_vault(err) }
+    if jr_want != jr.device_id { fail .Corrupt }
+
+    let lock_fd = vo_lock_vault(sh)?
+    let out_bundle: Vec<u8> = {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let boot = vo_read_bootstrap(sh.root)?
+        if !dv_boot_matches(boot, u.bootstrap) { fail .Store }
+        let (chain_now, ids_now) = vo_load_verified_epoch_chain(sh, boot)?
+        let latest = bt_clone_manifest(chain_now[chain_now.len() - 1u64])
+        let prev_head = vo_load_head_in_epoch(sh, boot, latest)?
+        if prev_head.seq == std.u64.MAX || latest.seq == std.u64.MAX
+            || u.epoch_keys.len() > VO_BOOTSTRAP_MAX_HIST
+            || u.epoch_keys.len() != chain_now.len()
+            || chain_now.len() != ids_now.len()
+            || boot.epoch_chain_hashes.len() >= VO_BOOTSTRAP_MAX_EPOCHS { fail .Corrupt }
+        let self_ok: bool = false
+        let members: Vec<db_vault.DeviceRecord> = Vec.with_capacity<db_vault.DeviceRecord>(latest.members.len() + 1u64)
+        let n_active: u64 = 0u64
+        for i: u64 in 0..latest.members.len() {
+            let m = latest.members[i]
+            if m.device_id == jr.device_id { fail .Exists }
+            if m.device_id == boot.device_id && m.active
+                && (m.role == db_vault.MemberRole.Admin || m.role == db_vault.MemberRole.RecoveryRoot) { self_ok = true }
+            if m.active { n_active += 1u64 }
+            members.push(m)
+        }
+        if !self_ok || n_active == 0u64 { fail .Auth }
+        members.push(jr.clone()); n_active += 1u64; dv_sort_members(mut members)
+        let k_next = nc_rand_32()?; defer db_crypto.wipe_bytes(mut k_next)
+        let ikm_buf = std.bytes.Bytes.from_vec(hx_rand_bytes(n_active * 32u64)?); defer ikm_buf.zeroize()
+        let (child, new_eid) = try {
+            dv_wrap_child_manifest(
+                latest, boot.current_epoch_id, u.genesis_nonce, move members,
+                k_next, boot.device_id, u.ed_seed, ikm_buf.view_of(),
+            )?
+        } catch { err => fail po_map_vault(err) }
+        let (child_bytes, child_hash) = dv_encode_manifest_hash(child)?
+
+        let meta_key = try { db_sync.sync_derive_meta_key(u.k_epoch)? } catch { _ => fail .Crypto }
+        defer db_crypto.wipe_bytes(mut meta_key)
+        let (_, sealed) = nm_seal_meta(meta_key, NM_META_AAD_MANIFEST, child_bytes.view_of())?
+        let hs = dv_load_handoff_store(sh)?
+        try { db_sync.ho_put(mut hs, boot.current_epoch_id, new_eid, sealed.view_of())? } catch { err => fail po_map_sync(err) }
+
+        let boot_bytes = vo_reseal_bootstrap(boot, u, new_eid, child_hash, k_next, pw, sk)?
+        defer hx_wipe_vec_mut(mut boot_bytes)
+        let new_head = dv_bump_head_epoch(prev_head, new_eid, boot.device_id, u.ed_seed)?
+
+        let put_hash = try { db_store.store_put_object(sh, child_bytes.view_of())? } catch { err => fail hx_map_store_err(err) }
+        if put_hash != child_hash { fail .Crypto }
+        dv_save_handoff_store(sh, hs)?
+        bt_write_file_atomic_replace(vo_bootstrap_path(sh.root), boot_bytes.view_of())?
+        try { db_store.store_write_head(sh, new_head)? } catch { err => fail hx_map_store_err(err) }
+
+        let chain: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(chain_now.len() + 1u64)
+        for i: u64 in 0..chain_now.len() {
+            let cb = bt_encode_manifest(chain_now[i])?
+            let ch = try { db_crypto.blake3_hash(cb.view_of())? } catch { _ => fail .Crypto }
+            if !db_crypto.ct_eq(ch, boot.epoch_chain_hashes[i].bytes) { fail .Corrupt }
+            chain.push(cb)
+        }
+        chain.push(std.slice.to_vec(child_bytes.view_of()))
+        let hist_bundle: Vec<(db_vault.EpochId, [u8; 32])> = Vec.with_capacity<(db_vault.EpochId, [u8; 32])>(u.epoch_keys.len())
+        for i: u64 in 0..u.epoch_keys.len() { let pair = u.epoch_keys[i]; hist_bundle.push((pair.0, pair.1)) }
+        let bundle = po_Bundle {
+            vault_id: boot.vault_id, genesis_epoch_id: boot.genesis_epoch_id,
+            genesis_manifest_hash: boot.genesis_manifest_hash, current_epoch_id: new_eid,
+            current_manifest_hash: child_hash, recovery_key_id: boot.recovery_key_id,
+            recovery_pk: boot.recovery_pk, secret_key: sk, chain: chain, hist_keys: hist_bundle,
+        }
+        po_encode_bundle(mut bundle)?
+    }
+    vo_unlock_vault(move lock_fd)?
+    out_bundle
+}
+priv fn po_join_apply_bundle(
+    vault_dir: str,
+    bundle_bytes: [u8],
+    ed_seed: [u8; 32],
+    kem_sk: [u8; 32],
+    noise_sk: [u8; 32],
+    password: [u8],
+) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let boot_path = vo_bootstrap_path(sh.root)
+    if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
+    let bundle = po_decode_bundle(bundle_bytes)?; defer po_wipe_bundle(mut bundle)
+    let n: u64 = bundle.chain.len()
+    if n < 2u64 || n > VO_BOOTSTRAP_MAX_EPOCHS || bundle.hist_keys.len() + 1u64 != n { fail .Corrupt }
+    let chain: Vec<db_vault.EpochManifest> = Vec.with_capacity<db_vault.EpochManifest>(n)
+    let chain_ids: Vec<db_vault.EpochId> = Vec.with_capacity<db_vault.EpochId>(n)
+    let chain_hashes: Vec<db_vault.BlobHash> = Vec.with_capacity<db_vault.BlobHash>(n)
+    for i: u64 in 0..n {
+        let cb: [u8] = bundle.chain[i].view_of()
+        let mh = try { db_crypto.blake3_hash(cb)? } catch { _ => fail .Corrupt }
+        let bh = db_vault.BlobHash { bytes: mh }; chain_hashes.push(bh)
+        let m = try { bt_decode_manifest(cb)? } catch { _ => fail .Corrupt }
+        if m.version != db_vault.VAULT_VERSION || m.vault_id != bundle.vault_id { fail .Corrupt }
+        if i == 0u64 {
+            if !db_crypto.ct_eq(bh.bytes, bundle.genesis_manifest_hash.bytes) { fail .Corrupt }
+            try { db_vault.epoch_verify_genesis(m, bundle.recovery_pk)? } catch { err => fail po_map_vault(err) }
+        } else {
+            try { db_vault.epoch_verify_child(m, chain[i - 1u64])? } catch { err => fail po_map_vault(err) }
+        }
+        let eid = try { db_vault.epoch_id(m)? } catch { err => fail po_map_vault(err) }
+        if i == 0u64 && eid != bundle.genesis_epoch_id { fail .Corrupt }
+        if i == n - 1u64 {
+            if eid != bundle.current_epoch_id || !db_crypto.ct_eq(bh.bytes, bundle.current_manifest_hash.bytes) { fail .Corrupt }
+        }
+        chain_ids.push(eid); chain.push(m)
+    }
+    let latest = chain[n - 1u64]
+    let ed_pk = db_crypto.ed25519_public(ed_seed); let kem_pk = db_crypto.x25519_public(kem_sk)
+    let noise_pk = db_crypto.x25519_public(noise_sk)
+    let dev_id = try {
+        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, ed_pk, kem_pk, noise_pk)?
+    } catch { err => fail po_map_vault(err) }
+    let member_ok: bool = false
+    for i: u64 in 0..latest.members.len() {
+        let rec = latest.members[i]
+        if rec.device_id == dev_id && rec.active && rec.role == db_vault.MemberRole.Admin
+            && db_crypto.ct_eq(rec.ed_pk, ed_pk) && db_crypto.ct_eq(rec.kem_lr_pk, kem_pk)
+            && db_crypto.ct_eq(rec.noise_pk, noise_pk) { member_ok = true }
+    }
+    if !member_ok { fail .Auth }
+    let wrap_idx: u64 = latest.wrapped_keys.len()
+    for i: u64 in 0..latest.wrapped_keys.len() {
+        if latest.wrapped_keys[i].device_id == dev_id {
+            if wrap_idx < latest.wrapped_keys.len() { fail .Corrupt }
+            wrap_idx = i
+        }
+    }
+    if wrap_idx >= latest.wrapped_keys.len() { fail .Auth }
+    let k_cur = try {
+        db_vault.epoch_unwrap_key_verified(latest, latest.wrapped_keys[wrap_idx], kem_sk)?
+    } catch { err => fail po_map_vault(err) }
+    defer db_crypto.wipe_bytes(mut k_cur)
+    for hi: u64 in 0..bundle.hist_keys.len() {
+        let hid = bundle.hist_keys[hi].0; let hk = bundle.hist_keys[hi].1
+        let ci = vo_find_epoch_id(chain_ids.view_of(), hid)
+        if ci >= chain_ids.len() { fail .Corrupt }
+        let cmt = try { db_vault.epoch_key_commitment(hk)? } catch { err => fail po_map_vault(err) }
+        if !db_crypto.ct_eq(cmt, chain[ci].key_cmt) { fail .Corrupt }
+    }
+    let kdf = vo_select_kdf()
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(40u64)?); defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of(); let salt = hx_copy_16(rv, 0u64); let nonce24 = hx_copy_24(rv, 16u64)
+    let genesis_nonce = chain[0u64].genesis_nonce
+    let boot_vec = vo_build_bootstrap_bytes(
+        bundle.vault_id, dev_id, bundle.genesis_epoch_id, bundle.genesis_manifest_hash,
+        bundle.current_epoch_id, bundle.current_manifest_hash, chain_hashes.view_of(),
+        bundle.recovery_key_id, bundle.recovery_pk, ed_pk, kem_pk, noise_pk, salt, kdf, nonce24,
+        password, bundle.secret_key, ed_seed, kem_sk, noise_sk, k_cur, genesis_nonce, bundle.hist_keys.view_of(),
+    )?
+    let boot_buf = std.bytes.Bytes.from_vec(boot_vec); defer boot_buf.zeroize()
+    let init_sh = try { db_store.store_init(sh.root)? } catch { err => fail hx_map_store_err(err) }
+    for i: u64 in 0..n {
+        let put = try { db_store.store_put_object(init_sh, bundle.chain[i].view_of())? } catch { err => fail hx_map_store_err(err) }
+        if put != chain_hashes[i] { fail .Crypto }
+    }
+    let head = db_store.LocalHead {
+        version: db_store.STORE_VERSION, vault_id: bundle.vault_id, seq: 0u64,
+        epoch_id: bundle.current_epoch_id, pack_gen: 0u64, pack_digest: [0u8; 32],
+        wal_seg: 0u64, wal_offset: 0u64, tips: [], author_tips: [], baseline_tips: [],
+        signer: dev_id, sig: [0u8; 64],
+    }
+    try { db_store.head_sign(mut head, ed_seed)? } catch { err => fail hx_map_store_err(err) }
+    let head_exists: bool = try {
+        db_store.store_write_head(init_sh, head)?; false
+    } catch {
+        err => if err == db_store.StoreError.AlreadyExists { true } else { fail hx_map_store_err(err) }
+    }
+    if head_exists {
+        if bt_stat_opt(std.path.OsPath.from_str(boot_path))? is Option.Some { .. } { fail .Exists }
+        let want_hb = try { db_store.head_encode(head)? } catch { err => fail hx_map_store_err(err) }
+        let got_hb = bt_read_file_bounded(db_store.head_path(init_sh.root, 0u64), db_store.HEAD_MAX_BYTES)?
+        if got_hb.len() != want_hb.len() || !db_crypto.ct_eq(got_hb.view_of(), want_hb.view_of()) { fail .Exists }
+    }
+    bt_write_file_atomic(boot_path, boot_buf.view_of())?
+    latest.seq
+}
+priv fn po_until(now: u64, deadline: u64) -> u64 {
+    let next = nc_sat_add(now, NC_RTO_MS); if next < deadline { next } else { deadline }
+}
+priv fn po_bind_for_target(target: db_mesh.Endpoint) -> std.os.Fd needs { std.sys.Net } fails { CliError } {
+    let bind_str: str = if ((target.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
+    let (fd, _) = nc_bind_udp_quiet(bind_str)?; move fd
+}
+priv fn po_wait_pkt(
+    fd: std.os.Fd, tag: u8, filter: bool, peer: db_mesh.Endpoint, until_ms: u64,
+) -> Option<(db_mesh.Endpoint, Vec<u8>)> needs { std.sys.Clock, std.sys.Net } {
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if nc_now_ms() >= until_ms { return Option.None }
+        if nc_try_recv(fd, mut rx) is Option.Some { value: src } {
+            if nc_valid_src(src) && rx.len() >= 1u64 {
+                let v: [u8] = rx.view_of()
+                if v[0] == tag && (!filter || src == peer) {
+                    return Option.Some { value: (src, std.slice.to_vec(v[1u64..v.len()])) }
+                }
+            }
+        }
+        nc_sleep_tick()
+    }
+}
+priv fn po_send_enc(
+    fd: std.os.Fd, peer: db_mesh.Endpoint, mut dg: db_crypto.NoiseDatagram, plain: [u8],
+) needs { std.sys.Net } fails { CliError } {
+    let pkt = try { db_crypto.noise_dgram_encrypt(mut dg, b"deadbolt.v1.pair-msg", plain)? } catch { _ => fail .Crypto }
+    nc_send_tagged(fd, peer, PO_TAG_DGRAM, pkt.view_of())?
+}
+priv fn po_recv_enc(
+    fd: std.os.Fd, peer: db_mesh.Endpoint, mut dg: db_crypto.NoiseDatagram, until_ms: u64,
+) -> Option<Vec<u8>> needs { std.sys.Clock, std.sys.Net } {
+    loop {
+        let Option.Some { value: got } = po_wait_pkt(fd, PO_TAG_DGRAM, true, peer, until_ms) else {
+            return Option.None
+        }
+        let (_, body) = move got
+        match try { db_crypto.noise_dgram_decrypt(mut dg, b"deadbolt.v1.pair-msg", body.view_of())? } {
+            Result.Ok { value: pt } => return Option.Some { value: pt },
+            Result.Err { .. } => continue,
+        }
+    }
+}
+priv fn po_send_ack(
+    fd: std.os.Fd, peer: db_mesh.Endpoint, mut dg: db_crypto.NoiseDatagram, off: u64,
+) needs { std.sys.Net } fails { CliError } {
+    let ack = std.bytes.Bytes.with_capacity(5u64); ack.push_byte(PO_MSG_ACK); po_push_u32_le(mut ack, off)
+    po_send_enc(fd, peer, mut dg, ack.view_of())?
+}
+priv fn po_send_chunk(
+    fd: std.os.Fd, peer: db_mesh.Endpoint, mut dg: db_crypto.NoiseDatagram,
+    data: [u8], off: u64, want_end: u64, is_last: bool, deadline: u64,
+) -> bool needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let msg = std.bytes.Bytes.with_capacity(9u64 + want_end - off); defer msg.zeroize()
+    msg.push_byte(PO_MSG_BUNDLE); po_push_u32_le(mut msg, data.len()); po_push_u32_le(mut msg, off)
+    msg.push_bytes(data[off..want_end])
+    let sent: bool = false; let last_send: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
+            po_send_enc(fd, peer, mut dg, msg.view_of())?; sent = true; last_send = now
+        }
+        let until = po_until(now, deadline)
+        if po_recv_enc(fd, peer, mut dg, until) is Option.Some { value: pt } {
+            let pv: [u8] = pt.view_of()
+            if is_last && pv.len() == 1u64 && pv[0] == PO_TAG_COMMIT_OK { return true }
+            if pv.len() == 5u64 && pv[0] == PO_MSG_ACK {
+                if hx_read_u32_le(pv, 1u64)?.to_u64() == want_end { return false }
+            }
+        }
+    }
+}
+priv fn po_send_bundle(
+    fd: std.os.Fd, peer: db_mesh.Endpoint, mut dg: db_crypto.NoiseDatagram, data: [u8], deadline: u64,
+) -> bool needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let total = data.len()
+    if total == 0u64 || total > PO_MAX_BUNDLE_BYTES { fail .Corrupt }
+    let off: u64 = 0u64
+    while off < total {
+        let take = if total - off > PO_CHUNK_LEN { PO_CHUNK_LEN } else { total - off }
+        let want_end = off + take
+        if po_send_chunk(fd, peer, mut dg, data, off, want_end, want_end == total, deadline)? { return true }
+        off = want_end
+    }
+    false
+}
+priv fn po_recv_bundle(
+    fd: std.os.Fd, peer: db_mesh.Endpoint, mut dg: db_crypto.NoiseDatagram,
+    join_req: [u8], m2: [u8], deadline: u64,
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let acc = std.bytes.Bytes.new(); errdefer acc.zeroize()
+    let total: u64 = 0u64; let off: u64 = 0u64; let total_known: bool = false
+    let got_any: bool = false; let sent: bool = false; let last_send: u64 = 0u64
+    loop {
+        if total_known && total > 0u64 && off == total { return acc.into_vec() }
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !got_any && (!sent || nc_expired(now, last_send, NC_RTO_MS)) {
+            if m2.len() > 0u64 { nc_send_tagged(fd, peer, PO_TAG_M2, m2)? }
+            po_send_enc(fd, peer, mut dg, join_req)?
+            sent = true; last_send = now
+        }
+        let until = po_until(now, deadline)
+        if po_recv_enc(fd, peer, mut dg, until) is Option.Some { value: pt } {
+            let pv: [u8] = pt.view_of()
+            let bad: bool = false; let need_ack: bool = false; let ack_off: u64 = off
+            if pv.len() >= 9u64 && pv[0] == PO_MSG_BUNDLE {
+                let m_total: u64 = (hx_read_u32_le(pv, 1u64) ?? 0u32).to_u64()
+                let m_off: u64 = (hx_read_u32_le(pv, 5u64) ?? 0u32).to_u64()
+                let dlen: u64 = pv.len() - 9u64
+                if m_total == 0u64 || m_total > PO_MAX_BUNDLE_BYTES { bad = true }
+                else if total_known && total != m_total { bad = true }
+                else {
+                    if !total_known { total = m_total; total_known = true }
+                    if m_off == off && dlen > 0u64 && m_off + dlen <= total {
+                        acc.push_bytes(pv[9u64..pv.len()]); off = m_off + dlen; got_any = true
+                        need_ack = true; ack_off = off
+                    } else if m_off < off { got_any = true; need_ack = true; ack_off = off }
+                }
+            }
+            hx_wipe_vec_mut(mut pt)
+            if bad { fail .Corrupt }
+            if need_ack { po_send_ack(fd, peer, mut dg, ack_off)? }
+        }
+    }
+}
+priv fn po_confirm_sas(auto_yes: bool, sas: [u8; 6]) needs { std.sys.Stdio } fails { CliError } {
+    let s: str = ""
+    for i: u64 in 0..6u64 { s.push_byte(48u8 + (sas[i] & 15u8)) }
+    hx_write_out("sas: $s\n")?
+    if auto_yes { return () }
+    hx_write_out("confirm SAS matches on both devices (y/N): ")?
+    let raw = std.bytes.Bytes.with_capacity(64u64); defer raw.zeroize()
+    let chunk = std.bytes.Bytes.with_capacity(64u64); defer chunk.zeroize()
+    loop {
+        chunk.clear()
+        let n: u64 = try { std.sys.Stdio.read_in(mut chunk)? } catch { _ => fail .Io }
+        if n == 0u64 { break }
+        let cv: [u8] = chunk.view_of(); let saw_nl: bool = false
+        for i: u64 in 0..cv.len() {
+            if cv[i] == 10u8 { saw_nl = true; break }
+            if raw.len() < 64u64 { raw.push_byte(cv[i]) }
+        }
+        if saw_nl || raw.len() >= 64u64 { break }
+    }
+    let v: [u8] = raw.view_of(); let e: u64 = v.len()
+    while e > 0u64 && (v[e - 1u64] == 10u8 || v[e - 1u64] == 13u8 || v[e - 1u64] == 32u8 || v[e - 1u64] == 9u8) { e -= 1u64 }
+    let yes: bool = false
+    if e == 1u64 && (v[0u64] == 121u8 || v[0u64] == 89u8) { yes = true }
+    else if e == 3u64 {
+        if (v[0u64] | 32u8) == 121u8 && (v[1u64] | 32u8) == 101u8 && (v[2u64] | 32u8) == 115u8 { yes = true }
+    }
+    if !yes { fail .Auth }
+}
+priv fn po_parse_host_config(args: Vec<str>, vault_in: str) -> po_HostArgs fails { CliError } {
+    let vault: str = vault_in.clone(); let listen: str = PO_DEFAULT_LISTEN
+    let relay_hint: str = ""; let auto_yes: bool = false; let timeout_ms: u64 = PO_DEFAULT_TIMEOUT_MS
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" { vault = mn_next_arg(args, mut i)?
+        } else if a == "--listen" || a == "--udp-listen" { listen = mn_next_arg(args, mut i)?
+        } else if a == "--relay-hint" { relay_hint = mn_next_arg(args, mut i)?
+        } else if a == "--auto-yes" || a == "--yes" { auto_yes = true
+        } else if a == "--timeout-ms" { timeout_ms = hx_parse_u64(mn_next_arg(args, mut i)?)?
+        } else { fail .Usage }
+        i += 1u64
+    }
+    if listen.len() == 0u64 || relay_hint.len() > db_sync.PAIR_MAX_RELAY_HINT_LEN { fail .Usage }
+    po_HostArgs { vault: vault, listen: listen, relay_hint: relay_hint, auto_yes: auto_yes, timeout_ms: timeout_ms }
+}
+priv fn po_parse_join_config(args: Vec<str>, vault_in: str) -> po_JoinArgs fails { CliError } {
+    let vault: str = vault_in.clone(); let uri_opt: Option<str> = Option.None
+    let peer: str = ""; let auto_yes: bool = false
+    let timeout_ms: u64 = PO_DEFAULT_TIMEOUT_MS; let after_dd: bool = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" { after_dd = true
+        } else if !after_dd && a == "--vault" { vault = mn_next_arg(args, mut i)?
+        } else if !after_dd && a == "--uri" { uri_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if !after_dd && a == "--peer" { peer = mn_next_arg(args, mut i)?
+        } else if !after_dd && (a == "--auto-yes" || a == "--yes") { auto_yes = true
+        } else if !after_dd && a == "--timeout-ms" { timeout_ms = hx_parse_u64(mn_next_arg(args, mut i)?)?
+        } else if !after_dd && a.len() >= 2u64 && a.byte(0u64) == 45u8 && a.byte(1u64) == 45u8 { fail .Usage
+        } else if uri_opt is Option.None && a.len() > 0u64 && a.byte(0u64) != 45u8 {
+            uri_opt = Option.Some { value: a }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    let Option.Some { value: uri } = uri_opt else { fail .Usage }
+    let pn: u64 = db_sync.PAIR_URI_PREFIX.len()
+    if uri.len() <= pn { fail .Usage }
+    for k: u64 in 0..pn {
+        if uri.byte(k) != db_sync.PAIR_URI_PREFIX.byte(k) { fail .Usage }
+    }
+    po_JoinArgs { vault: vault, uri: uri, peer: peer, auto_yes: auto_yes, timeout_ms: timeout_ms }
+}
+priv fn po_host_hs(
+    fd: std.os.Fd, noise_sk: [u8; 32], psk: [u8; 32], room_id: [u8; 16], eph_sk: [u8; 32], deadline: u64,
+) -> (db_mesh.Endpoint, db_sync.PairingResult) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let peer = db_mesh.Endpoint { ip: 0u32, port: 0u16 }
+    let m0_body: Vec<u8> = []; let m1_body: Vec<u8> = []; let have_m0: bool = false
+    while !have_m0 {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if po_wait_pkt(fd, PO_TAG_M0, false, peer, po_until(now, deadline)) is Option.Some { value: pkt } {
+            let (src, body) = move pkt
+            let h = try { db_sync.pr_host_new_qr(noise_sk, psk, room_id, eph_sk)? } catch { err => fail po_map_sync(err) }
+            let step = try { db_sync.pr_host_step_m0_write_m1(mut h, body.view_of())? }
+            db_sync.pr_host_wipe(mut h)
+            if move step is Result.Ok { value: m1 } { peer = src; m0_body = body; m1_body = m1; have_m0 = true }
+        }
+    }
+    let sent_m1: bool = false; let last_m1: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent_m1 || nc_expired(now, last_m1, NC_RTO_MS) {
+            nc_send_tagged(fd, peer, PO_TAG_M1, m1_body.view_of())?; sent_m1 = true; last_m1 = now
+        }
+        if po_wait_pkt(fd, PO_TAG_M2, true, peer, po_until(now, deadline)) is Option.Some { value: pkt } {
+            let (_, body) = move pkt
+            let h = try { db_sync.pr_host_new_qr(noise_sk, psk, room_id, eph_sk)? } catch { err => fail po_map_sync(err) }
+            let ok1 = try { db_sync.pr_host_step_m0_write_m1(mut h, m0_body.view_of())? }
+            if ok1 is Result.Ok { .. } {
+                let ok2 = try { db_sync.pr_host_finish_m2(mut h, body.view_of())? }
+                db_sync.pr_host_wipe(mut h)
+                if move ok2 is Result.Ok { value: r } { return (peer, move r) }
+            } else { db_sync.pr_host_wipe(mut h) }
+        }
+    }
+}
+priv fn po_join_hs(
+    fd: std.os.Fd, target: db_mesh.Endpoint, noise_sk: [u8; 32], qr: db_sync.QrPayload, eph_sk: [u8; 32], deadline: u64,
+) -> (Vec<u8>, db_sync.PairingResult) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let j0 = try { db_sync.pr_joiner_new_qr(noise_sk, qr, eph_sk)? } catch { err => fail po_map_sync(err) }
+    defer db_sync.pr_joiner_wipe(mut j0)
+    let m0 = try { db_sync.pr_joiner_write_m0(mut j0)? } catch { err => fail po_map_sync(err) }
+    let sent_m0: bool = false; let last_m0: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent_m0 || nc_expired(now, last_m0, NC_RTO_MS) {
+            nc_send_tagged(fd, target, PO_TAG_M0, m0.view_of())?; sent_m0 = true; last_m0 = now
+        }
+        if po_wait_pkt(fd, PO_TAG_M1, true, target, po_until(now, deadline)) is Option.Some { value: pkt } {
+            let (_, body) = move pkt
+            let j = try { db_sync.pr_joiner_new_qr(noise_sk, qr, eph_sk)? } catch { err => fail po_map_sync(err) }
+            let ok0 = try { db_sync.pr_joiner_write_m0(mut j)? }
+            if ok0 is Result.Ok { .. } {
+                let ok1 = try { db_sync.pr_joiner_step_m1_write_m2(mut j, body.view_of())? }
+                db_sync.pr_joiner_wipe(mut j)
+                if move ok1 is Result.Ok { value: pair } { return move pair }
+            } else { db_sync.pr_joiner_wipe(mut j) }
+        }
+    }
+}
+pub fn po_pair_host(
+    vault_dir: str,
+    listen_str: str,
+    relay_hint: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    if relay_hint.len() > db_sync.PAIR_MAX_RELAY_HINT_LEN { fail .Usage }
+    let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(Option.None, "DEADBOLT_PASSWORD")?)
+    defer pw_buf.zeroize()
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let sk: [u8; 32] = hx_read_secret_key()?; defer db_crypto.wipe_bytes(mut sk)
+    let (fd, bound) = nc_bind_udp_quiet(listen_str)?; defer std.sys.Net.close_quiet(move fd)
+    let eff_hint: str = if relay_hint.len() > 0u64 { relay_hint.clone() } else { db_mesh.ms_format_endpoint(bound) }
+    let psk = nc_rand_32()?; defer db_crypto.wipe_bytes(mut psk)
+    let room_id = nc_rand_16()?; let eph_sk = nc_rand_32()?; defer db_crypto.wipe_bytes(mut eph_sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let host_pk_hash = try { db_crypto.blake3_hash(u.bootstrap.device_noise_pk)? } catch { _ => fail .Crypto }
+    let qr = db_sync.QrPayload {
+        version: db_sync.PAIR_VERSION, psk: psk, room_id: room_id,
+        relay_hint: eff_hint.clone(), host_pk_hash: host_pk_hash,
+    }
+    defer db_crypto.wipe_bytes(mut qr.psk)
+    let uri = try { db_sync.pr_qr_uri_encode(qr)? } catch { err => fail po_map_sync(err) }
+    hx_write_out("pair_uri: $uri\n")?
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let (peer, r) = po_host_hs(fd, u.noise_sk, psk, room_id, eph_sk, deadline)?
+    defer db_sync.pr_result_wipe(mut r)
+    po_confirm_sas(auto_yes, r.sas)?
+    let join_plain: Vec<u8> = []
+    while join_plain.len() == 0u64 {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if po_recv_enc(fd, peer, mut r.pair.direct, po_until(now, deadline)) is Option.Some { value: pt } {
+            if pt.len() >= 1u64 && pt[0u64] == PO_MSG_JOIN { join_plain = move pt }
+            else { hx_wipe_vec_mut(mut pt) }
+        }
+    }
+    defer hx_wipe_vec_mut(mut join_plain)
+    if join_plain.len() != 97u64 { fail .Corrupt }
+    let j_ed = hx_copy_32(join_plain, 1u64); let j_kem = hx_copy_32(join_plain, 33u64)
+    let j_noise = hx_copy_32(join_plain, 65u64)
+    if !db_crypto.ct_eq(j_noise, r.remote_static) { fail .Auth }
+    let j_dev = try {
+        db_vault.device_id_from_keys(db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, j_ed, j_kem, j_noise)?
+    } catch { err => fail po_map_vault(err) }
+    let jr = db_vault.DeviceRecord {
+        device_id: j_dev, role: db_vault.MemberRole.Admin, ed_pk: j_ed,
+        kem_lr_pk: j_kem, noise_pk: j_noise, active: true,
+    }
+    let bbytes = po_host_accept_joiner(sh, u, pw_buf.view_of(), sk, jr)?
+    defer hx_wipe_vec_mut(mut bbytes)
+    let committed: bool = po_send_bundle(fd, peer, mut r.pair.direct, bbytes.view_of(), deadline)?
+    let wait_end = nc_sat_add(nc_now_ms(), PO_COMMIT_WAIT_MS)
+    let commit_dl = if wait_end < deadline { wait_end } else { deadline }
+    while !committed {
+        let now = nc_now_ms()
+        if now >= commit_dl { break }
+        if po_recv_enc(fd, peer, mut r.pair.direct, po_until(now, commit_dl)) is Option.Some { value: pt } {
+            if pt.len() == 1u64 && pt[0u64] == PO_TAG_COMMIT_OK { committed = true }
+            hx_wipe_vec_mut(mut pt)
+        }
+    }
+    if committed { hx_write_out("paired\n")? }
+    else { std.sys.Stdio.eprintln("warning: joiner commit confirmation not received before timeout") }
+}
+pub fn po_pair_join(
+    vault_dir: str,
+    uri: str,
+    peer_str: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
+    po_pair_join_with_pw(vault_dir, uri, peer_str, move pw, auto_yes, timeout_ms)?
+}
+pub fn po_pair_join_with_pw(
+    vault_dir: str,
+    uri: str,
+    peer_str: str,
+    move password: Vec<u8>,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(move password)
+    defer pw_buf.zeroize()
+    let sh = vo_store_handle(vault_dir)?
+    if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is Option.Some { .. } { fail .Exists }
+    let qr = try { db_sync.pr_qr_uri_decode(uri)? } catch { err => fail po_map_sync(err) }
+    defer db_crypto.wipe_bytes(mut qr.psk)
+    let target_str: str = if peer_str.len() > 0u64 { peer_str.clone() } else { qr.relay_hint.clone() }
+    if target_str.len() == 0u64 { fail .Usage }
+    let target = nc_parse_peer_addr(target_str)?
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let ed_seed = nc_rand_32()?; defer db_crypto.wipe_bytes(mut ed_seed)
+    let kem_sk = nc_rand_32()?; defer db_crypto.wipe_bytes(mut kem_sk)
+    let noise_sk = nc_rand_32()?; defer db_crypto.wipe_bytes(mut noise_sk)
+    let eph_sk = nc_rand_32()?; defer db_crypto.wipe_bytes(mut eph_sk)
+    let ed_pk = db_crypto.ed25519_public(ed_seed); let kem_pk = db_crypto.x25519_public(kem_sk)
+    let noise_pk = db_crypto.x25519_public(noise_sk)
+    let fd = po_bind_for_target(target)?; defer std.sys.Net.close_quiet(move fd)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let (m2, rj) = po_join_hs(fd, target, noise_sk, qr, eph_sk, deadline)?
+    defer db_sync.pr_result_wipe(mut rj)
+    nc_send_tagged(fd, target, PO_TAG_M2, m2.view_of())?
+    po_confirm_sas(auto_yes, rj.sas)?
+    let jreq = std.bytes.Bytes.with_capacity(97u64)
+    jreq.push_byte(PO_MSG_JOIN); jreq.push_bytes(ed_pk); jreq.push_bytes(kem_pk); jreq.push_bytes(noise_pk)
+    let jreq_vec = jreq.into_vec()
+    let bbytes = po_recv_bundle(fd, target, mut rj.pair.direct, jreq_vec.view_of(), m2.view_of(), deadline)?
+    defer hx_wipe_vec_mut(mut bbytes)
+    let eseq = po_join_apply_bundle(vault_dir, bbytes.view_of(), ed_seed, kem_sk, noise_sk, pw_buf.view_of())?
+    let ok_msg: [u8; 1] = [PO_TAG_COMMIT_OK]
+    let _ = try { po_send_enc(fd, target, mut rj.pair.direct, ok_msg)? }
+    hx_write_out("paired (epoch_seq=$eseq)\n")?
+}
+pub fn po_parse_pair_host(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let c = po_parse_host_config(args, vault_in)?
+    po_pair_host(c.vault, c.listen, c.relay_hint, c.auto_yes, c.timeout_ms)?
+}
+pub fn po_parse_pair_join(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let c = po_parse_join_config(args, vault_in)?
+    po_pair_join(c.vault, c.uri, c.peer, c.auto_yes, c.timeout_ms)?
+}

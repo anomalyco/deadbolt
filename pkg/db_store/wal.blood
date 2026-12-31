@@ -1,0 +1,133 @@
+/// Framed write-ahead log (WAL) record encoding, decoding, and torn-tail-safe scanning
+/// (Wave 2b hole `wal`, prefix `wal_`).
+/// Wire layout: `WAL_MAGIC[4] || u32_le(len) || payload || blake3_hash(header || payload)[0..8]`.
+/// See `INTERFACE.md` §4.2 and `docs/ARCHITECTURE.md` (D4, P10).
+namespace db_store
+
+/// Byte length of the WAL frame header (`magic[4] || u32_le(len)`).
+pub const WAL_HEADER_LEN: u64 = 8
+/// Byte length of the truncated BLAKE3 frame checksum (`blake3[0..8]`).
+pub const WAL_TAG_LEN: u64 = 8
+/// Total per-record framing overhead in bytes (`WAL_HEADER_LEN + WAL_TAG_LEN`).
+pub const WAL_OVERHEAD_LEN: u64 = 16
+/// Maximum allowed WAL record payload length in bytes (32 MiB; fits in `u32`).
+pub const WAL_MAX_RECORD_LEN: u64 = 32 * 1024 * 1024
+
+/// Result of scanning a WAL segment buffer from byte offset 0.
+/// `valid_offset` points immediately past the last complete valid record; any torn or
+/// corrupt trailing bytes starting at `valid_offset` are ignored (`truncated == true`).
+pub struct WalScanResult {
+    pub records: Vec<Vec<u8>>,
+    pub valid_offset: u64,
+    pub truncated: bool,
+}
+
+priv fn wal_hash_frame(frame: [u8], frames_len: u64) -> [u8; 32] fails { StoreError } {
+    let digest: [u8; 32] = try {
+        db_crypto.blake3_hash(frame[0..frames_len])?
+    } catch {
+        _ => fail .Crypto
+    }
+    digest
+}
+
+/// Encode one WAL record frame.
+pub fn wal_encode_record(payload: [u8]) -> Vec<u8> fails { StoreError } {
+    if payload.len() > WAL_MAX_RECORD_LEN {
+        fail .InvalidParam
+    }
+    let body = std.bytes.Bytes.with_capacity(WAL_HEADER_LEN + payload.len())
+    body.push_bytes(WAL_MAGIC)
+    body.push_u32_le(payload.len().to_u32())
+    body.push_bytes(payload)
+    let body_view: [u8] = body.view_of()
+    let digest: [u8; 32] = wal_hash_frame(body_view, body_view.len())?
+    let out = std.bytes.Bytes.with_capacity(WAL_OVERHEAD_LEN + payload.len())
+    out.push_bytes(body_view)
+    out.push_bytes(digest[0..8])
+    out.into_vec()
+}
+
+/// Decode a single exact WAL frame.
+pub fn wal_decode_record(bytes: [u8]) -> Vec<u8> fails { StoreError } {
+    if bytes.len() < WAL_OVERHEAD_LEN {
+        fail .Truncated
+    }
+    if !db_crypto.ct_eq(bytes[0..4], WAL_MAGIC) {
+        fail .Corrupt
+    }
+    let len: u64 = std.bytes.load_u32_le(bytes, 4).to_u64()
+    if len > WAL_MAX_RECORD_LEN {
+        fail .Corrupt
+    }
+    let total: u64 = WAL_OVERHEAD_LEN + len
+    if bytes.len() < total {
+        fail .Truncated
+    }
+    if bytes.len() > total {
+        fail .Corrupt
+    }
+    let body_len: u64 = WAL_HEADER_LEN + len
+    let digest: [u8; 32] = wal_hash_frame(bytes, body_len)?
+    let tag_at: u64 = body_len
+    if !db_crypto.ct_eq(bytes[tag_at..tag_at + WAL_TAG_LEN], digest[0..8]) {
+        fail .Corrupt
+    }
+    let out: Vec<u8> = Vec.with_capacity(len)
+    out.push_bytes(bytes[WAL_HEADER_LEN..body_len])
+    out
+}
+
+/// Scan consecutive framed WAL records from byte 0 of `bytes`.
+pub fn wal_scan_records(bytes: [u8]) -> WalScanResult fails { StoreError } {
+    let records: Vec<Vec<u8>> = []
+    let offset: u64 = 0
+    let done: bool = false
+    let total_len: u64 = bytes.len()
+    while !done && offset < total_len {
+        let remaining: u64 = total_len - offset
+        if remaining < WAL_OVERHEAD_LEN {
+            done = true
+            continue
+        }
+        if !db_crypto.ct_eq(bytes[offset..offset + 4], WAL_MAGIC) {
+            done = true
+            continue
+        }
+        let len: u64 = std.bytes.load_u32_le(bytes, offset + 4).to_u64()
+        if len > WAL_MAX_RECORD_LEN {
+            done = true
+            continue
+        }
+        let frame_len: u64 = WAL_OVERHEAD_LEN + len
+        if remaining < frame_len {
+            done = true
+            continue
+        }
+        let decoded: Result<Vec<u8>, StoreError> = try {
+            Result.Ok { value: wal_decode_record(bytes[offset..offset + frame_len])? }
+        } catch {
+            err => Result.Err { error: err }
+        }
+        match decoded {
+            Result.Ok { value } => {
+                records.push(value)
+                offset += frame_len
+            }
+            Result.Err { error } => {
+                if error == StoreError.Truncated
+                    || error == StoreError.Corrupt
+                    || error == StoreError.BadVersion {
+                    done = true
+                } else {
+                    fail error
+                }
+            }
+        }
+    }
+    WalScanResult {
+        records: records,
+        valid_offset: offset,
+        truncated: offset < total_len,
+    }
+}

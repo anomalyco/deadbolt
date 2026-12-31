@@ -1,0 +1,593 @@
+/// Live D7 zero-secret-export MCP server over newline-delimited JSON-RPC 2.0 (prefix `bo_`).
+/// Intentionally exposes NO raw-secret export tool or helper.
+namespace deadbolt
+
+pub const BO_MAX_LINE_BYTES: u64 = 65536u64
+priv const BO_MAX_JSON_DEPTH: u64 = 32u64
+priv const BO_MAX_JSON_FIELDS: u64 = 128u64
+priv const BO_MAX_BINDINGS: u64 = 4096u64
+priv const BO_MAX_TTL_SECS: u64 = 3600u64
+priv const BO_MAX_USES: u64 = 100u64
+priv const BO_SIGN_KEY_DOMAIN: str = "deadbolt.v1.mcp-sign"
+priv const BO_MCP_PROTOCOL: str = "2024-11-05"
+
+@derive(Copy)
+pub struct bo_GrantItem {
+    pub handle: db_broker.CapHandle,
+    pub item_id: [u8; 16],
+    pub expires_at: u64,
+    pub uses_left: u32,
+}
+
+pub struct bo_Server {
+    pub sh: db_store.StoreHandle,
+    pub peer: db_broker.PeerId,
+    pub broker: db_broker.BrokerState,
+    pub bindings: Vec<bo_GrantItem>,
+    pub allow_auto_approve: bool,
+}
+
+pub fn bo_server_new(vault_dir: str, peer_bytes: [u8; 32], allow_auto_approve: bool) -> bo_Server fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let broker = try { db_broker.brk_new(db_broker.BROKER_DEFAULT_AUDIT_CAP)? } catch { _ => fail .Broker }
+    bo_Server {
+        sh: sh, peer: db_broker.PeerId { bytes: peer_bytes },
+        broker: broker, bindings: [], allow_auto_approve: allow_auto_approve,
+    }
+}
+
+priv fn bo_jstr(s: str) -> str {
+    std.json.encode<str>(s)
+}
+
+priv fn bo_jpush_arr(mut out: str, xs: [str]) {
+    out.push("[")
+    for i in 0u64..xs.len() {
+        if i > 0u64 { out.push(",") }
+        out.push(bo_jstr(xs[i]))
+    }
+    out.push("]")
+}
+
+priv fn bo_obj_ok(v: std.json.Value) -> bool {
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = keys.len()
+            if n != values.len() || n > BO_MAX_JSON_FIELDS { return false }
+            for i in 0u64..n {
+                for j in i + 1u64..n {
+                    if keys.get(i) == keys.get(j) { return false }
+                }
+            }
+            true
+        }
+        .Null | .Bool | .Number | .Str | .List => false,
+    }
+}
+
+priv fn bo_get_opt(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match try { v.get(key)? } {
+        .Ok(val) => Option.Some { value: val },
+        .Err(_) => Option.None,
+    }
+}
+
+priv fn bo_req_str(v: std.json.Value, key: str) -> str fails { CliError } {
+    match bo_get_opt(v, key) {
+        .Some(.Str { value }) => value,
+        _ => fail .Usage,
+    }
+}
+
+priv fn bo_req_u64(v: std.json.Value, key: str) -> u64 fails { CliError } {
+    match bo_get_opt(v, key) {
+        .Some(.Number { value }) => hx_parse_u64(value.text)?,
+        _ => fail .Usage,
+    }
+}
+
+priv fn bo_id_raw(v: std.json.Value) -> Option<str> {
+    match v {
+        .Null => Option.Some { value: "null" },
+        .Str { value } => Option.Some { value: bo_jstr(value) },
+        .Number { value } => Option.Some { value: value.text.clone() },
+        .Bool | .List | .Object => Option.None,
+    }
+}
+
+priv fn bo_parse_scope(s: str) -> db_broker.CapScope fails { CliError } {
+    if s == "sign_ssh" { return db_broker.CapScope.SignSsh }
+    if s == "sign_passkey" { return db_broker.CapScope.SignPasskey }
+    if s == "inject_http_header" { return db_broker.CapScope.InjectHttpHeader }
+    if s == "inject_env" { return db_broker.CapScope.InjectEnv }
+    if s == "token_exchange" { return db_broker.CapScope.TokenExchange }
+    fail .Usage
+}
+
+priv fn bo_scope_name(sc: db_broker.CapScope) -> str {
+    match sc {
+        db_broker.CapScope.SignSsh => "sign_ssh",
+        db_broker.CapScope.SignPasskey => "sign_passkey",
+        db_broker.CapScope.InjectHttpHeader => "inject_http_header",
+        db_broker.CapScope.InjectEnv => "inject_env",
+        db_broker.CapScope.TokenExchange => "token_exchange",
+    }
+}
+
+priv fn bo_scope_byte(sc: db_broker.CapScope) -> u8 {
+    match sc {
+        db_broker.CapScope.SignSsh => 1u8,
+        db_broker.CapScope.SignPasskey => 2u8,
+        db_broker.CapScope.InjectHttpHeader => 3u8,
+        db_broker.CapScope.InjectEnv => 4u8,
+        db_broker.CapScope.TokenExchange => 5u8,
+    }
+}
+
+priv fn bo_broker_err_label(err: db_broker.BrokerError) -> str {
+    match err {
+        db_broker.BrokerError.InvalidHandle => "invalid_handle",
+        db_broker.BrokerError.Expired => "expired",
+        db_broker.BrokerError.Exhausted => "exhausted",
+        db_broker.BrokerError.Unauthorized => "unauthorized",
+        db_broker.BrokerError.Conflicted => "conflicted",
+        db_broker.BrokerError.InvalidParam => "invalid_param",
+        db_broker.BrokerError.AuditFull => "audit_full",
+    }
+}
+
+priv fn bo_rpc_ok(id_raw: str, result_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"result\":$result_json}"
+}
+
+priv fn bo_rpc_err(id_raw: str, code: str, msg: str) -> str {
+    let m: str = bo_jstr(msg)
+    "{\"jsonrpc\":\"2.0\",\"id\":$id_raw,\"error\":{\"code\":$code,\"message\":$m}}"
+}
+
+priv fn bo_tool_ok(payload_json: str) -> str {
+    let t: str = bo_jstr(payload_json)
+    "{\"content\":[{\"type\":\"text\",\"text\":$t}]}"
+}
+
+priv fn bo_tool_err(reason: str) -> str {
+    let t: str = bo_jstr("{\"error\":${bo_jstr(reason)}}")
+    "{\"content\":[{\"type\":\"text\",\"text\":$t}],\"isError\":true}"
+}
+
+priv fn bo_tools_list_json() -> str {
+    let sc: str = "\"enum\":[\"sign_ssh\",\"sign_passkey\",\"inject_http_header\",\"inject_env\",\"token_exchange\"]"
+    let out: str = "{\"tools\":["
+    out.push("{\"name\":\"deadbolt_list_items\",\"description\":\"List item overviews (id, title, username, url, tags) without opening secret detail.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},")
+    out.push("{\"name\":\"deadbolt_get_item_meta\",\"description\":\"Return metadata for one item (field names and conflict flag only; no field values).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"item_id\":{\"type\":\"string\"}},\"required\":[\"item_id\"],\"additionalProperties\":false}},")
+    out.push("{\"name\":\"deadbolt_issue_handle\",\"description\":\"Issue a short-lived opaque capability handle (host-approved only); fails closed on MVR conflict.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"item_id\":{\"type\":\"string\"},\"scope\":{\"type\":\"string\",$sc},\"target\":{\"type\":\"string\"},\"ttl_secs\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600},\"max_uses\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100}},\"required\":[\"item_id\",\"scope\",\"target\",\"ttl_secs\",\"max_uses\"],\"additionalProperties\":false}},")
+    out.push("{\"name\":\"deadbolt_use_handle\",\"description\":\"Consume one use of an opaque capability handle; signs context hashes or runs broker-side without exporting secret bytes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"},\"scope\":{\"type\":\"string\",$sc},\"target\":{\"type\":\"string\"},\"context_hex\":{\"type\":\"string\"}},\"required\":[\"handle\",\"scope\",\"target\"],\"additionalProperties\":false}},")
+    out.push("{\"name\":\"deadbolt_revoke_handle\",\"description\":\"Revoke an active opaque capability handle immediately.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"}},\"required\":[\"handle\"],\"additionalProperties\":false}},")
+    out.push("{\"name\":\"deadbolt_audit_drain\",\"description\":\"Drain and return queued broker audit events (zero secret bytes).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}")
+    out.push("]}")
+    out
+}
+
+priv fn bo_detail_has_conflict(detail: db_vault.ItemDetail) -> bool {
+    if detail.notes.entries.len() > 1u64 { return true }
+    for i in 0u64..detail.fields.len() {
+        if detail.fields[i].value.entries.len() > 1u64 { return true }
+    }
+    false
+}
+
+priv fn bo_remove_binding_at(mut bs: Vec<bo_GrantItem>, idx: u64) {
+    match try { bs.pop()? } {
+        .Ok(last) => { if idx < bs.len() { bs[idx] = last } }
+        .Err(_) => (),
+    }
+}
+
+priv fn bo_prune_bindings(mut srv: bo_Server, now: u64) {
+    let _ = try { db_broker.brk_prune_expired(mut srv.broker, now)? }
+    let i: u64 = 0u64
+    while i < srv.bindings.len() {
+        if now >= srv.bindings[i].expires_at || srv.bindings[i].uses_left == 0u32 {
+            bo_remove_binding_at(mut srv.bindings, i)
+        } else { i += 1u64 }
+    }
+}
+
+priv fn bo_remove_binding(mut bs: Vec<bo_GrantItem>, handle: db_broker.CapHandle) {
+    let found: bool = false
+    let idx: u64 = 0u64
+    for i in 0u64..bs.len() {
+        if db_crypto.ct_eq(bs[i].handle.id, handle.id) { idx = i; found = true }
+    }
+    if found { bo_remove_binding_at(mut bs, idx) }
+}
+
+priv fn bo_consume_binding(mut bs: Vec<bo_GrantItem>, handle: db_broker.CapHandle) -> Option<[u8; 16]> {
+    let found: bool = false
+    let idx: u64 = 0u64
+    for i in 0u64..bs.len() {
+        if db_crypto.ct_eq(bs[i].handle.id, handle.id) { idx = i; found = true }
+    }
+    if !found { return Option.None }
+    let out: [u8; 16] = bs[idx].item_id
+    if bs[idx].uses_left <= 1u32 { bo_remove_binding_at(mut bs, idx) }
+    else { bs[idx].uses_left = bs[idx].uses_left - 1u32 }
+    Option.Some { value: out }
+}
+
+priv fn bo_push_overview_fields(mut out: str, slot: rp_ItemSlot) fails { db_vault.VaultError } {
+    let tags: Vec<str> = db_vault.orset_elements(slot.overview.tags)?
+    let url: str = if slot.overview.origins.len() > 0u64 { slot.overview.origins[0u64].clone() } else { "" }
+    out.push("\"id\":${bo_jstr(hx_encode(slot.item_id))}")
+    out.push(",\"title\":${bo_jstr(slot.overview.title)}")
+    out.push(",\"username\":${bo_jstr(slot.overview.subtitle)}")
+    out.push(",\"url\":${bo_jstr(url)},\"tags\":")
+    bo_jpush_arr(mut out, tags.view_of())
+}
+
+priv fn bo_tool_list_items(srv: bo_Server, u: UnlockedVault) -> str needs { std.sys.Fs } {
+    let head = vo_load_head_in_epoch(srv.sh, u.bootstrap, u.manifest) ?? return bo_tool_err("store_error")
+    let replay = rp_replay_overviews(srv.sh, u, head) ?? return bo_tool_err("store_error")
+    let order: Vec<u64> = []
+    for i in 0u64..replay.slots.len() {
+        if !replay.slots[i].overview.deleted { order.push(i) }
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: str = "["
+    for k in 0u64..order.len() {
+        if k > 0u64 { out.push(",") }
+        out.push("{")
+        bo_push_overview_fields(mut out, replay.slots[order[k]]) ?? return bo_tool_err("vault_error")
+        out.push("}")
+    }
+    out.push("]")
+    bo_tool_ok(out)
+}
+
+priv fn bo_tool_get_item_meta(srv: bo_Server, u: UnlockedVault, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let id_hex: str = bo_req_str(args, "item_id") ?? return bo_tool_err("invalid_param")
+    let item_id: [u8; 16] = hx_decode_16(id_hex) ?? return bo_tool_err("invalid_param")
+    let head = vo_load_head_in_epoch(srv.sh, u.bootstrap, u.manifest) ?? return bo_tool_err("store_error")
+    let replay = rp_replay_full(srv.sh, u, head) ?? return bo_tool_err("store_error")
+    let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+    if idx == replay.slots.len() || replay.slots[idx].overview.deleted { return bo_tool_err("not_found") }
+    let detail = rp_open_merged_detail(u, replay.slots[idx]) ?? return bo_tool_err("vault_error")
+    defer io_wipe_detail(mut detail)
+    let names: Vec<str> = []
+    for i in 0u64..detail.fields.len() { names.push(detail.fields[i].name.clone()) }
+    let conflict: bool = bo_detail_has_conflict(detail)
+    let out: str = "{"
+    bo_push_overview_fields(mut out, replay.slots[idx]) ?? return bo_tool_err("vault_error")
+    out.push(",\"field_names\":")
+    bo_jpush_arr(mut out, names.view_of())
+    out.push(if conflict { ",\"has_conflict\":true}" } else { ",\"has_conflict\":false}" })
+    bo_tool_ok(out)
+}
+
+priv fn bo_open_detail(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    item_id: [u8; 16],
+) -> Result<db_vault.ItemDetail, str> needs { std.sys.Fs } {
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest) ?? return Result.Err { error: "store_error" }
+    let replay = rp_replay_full(sh, u, head) ?? return Result.Err { error: "store_error" }
+    let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+    if idx == replay.slots.len() || replay.slots[idx].overview.deleted { return Result.Err { error: "not_found" } }
+    let detail = rp_open_merged_detail(u, replay.slots[idx]) ?? return Result.Err { error: "vault_error" }
+    Result.Ok { value: detail }
+}
+
+priv fn bo_tool_issue_handle(
+    mut srv: bo_Server,
+    u: UnlockedVault,
+    id_raw: str,
+    args: std.json.Value,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let id_hex: str = bo_req_str(args, "item_id") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    let item_id: [u8; 16] = hx_decode_16(id_hex) ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    let scope_s: str = bo_req_str(args, "scope") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    let scope = bo_parse_scope(scope_s) ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    let target: str = bo_req_str(args, "target") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    let ttl_secs: u64 = bo_req_u64(args, "ttl_secs") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    let max_u64: u64 = bo_req_u64(args, "max_uses") ?? return bo_rpc_err(id_raw, "-32602", "invalid params")
+    if ttl_secs == 0u64 || ttl_secs > BO_MAX_TTL_SECS || max_u64 == 0u64 || max_u64 > BO_MAX_USES {
+        return bo_rpc_err(id_raw, "-32602", "invalid params")
+    }
+    let approved: bool = srv.allow_auto_approve
+    if approved {
+        let detail = match bo_open_detail(srv.sh, u, item_id) {
+            .Ok(d) => d,
+            .Err(msg) => return bo_rpc_ok(id_raw, bo_tool_err(msg)),
+        }
+        defer io_wipe_detail(mut detail)
+        if bo_detail_has_conflict(detail) { return bo_rpc_ok(id_raw, bo_tool_err("conflicted")) }
+    }
+    let now: u64 = hx_now_secs()
+    if srv.bindings.len() >= BO_MAX_BINDINGS { bo_prune_bindings(mut srv, now) }
+    if srv.bindings.len() >= BO_MAX_BINDINGS { return bo_rpc_ok(id_raw, bo_tool_err("audit_full")) }
+    let expires_at: u64 = if ttl_secs > std.u64.MAX - now { std.u64.MAX } else { now + ttl_secs }
+    let rnd_v: Vec<u8> = hx_rand_bytes(16u64) ?? return bo_rpc_ok(id_raw, bo_tool_err("io_error"))
+    let rnd = std.bytes.Bytes.from_vec(move rnd_v)
+    defer rnd.zeroize()
+    let hid: [u8; 16] = hx_copy_16(rnd.view_of(), 0u64)
+    let policy = db_broker.CapPolicy {
+        scope: scope, target: target.clone(), expires_at: expires_at,
+        max_uses: max_u64.to_u32(), require_approval: true,
+    }
+    let handle = try {
+        db_broker.brk_issue(mut srv.broker, hid, srv.peer, policy, approved, now)?
+    } catch {
+        err => {
+            let msg: str = if err == db_broker.BrokerError.Unauthorized && !approved {
+                "approval required from host"
+            } else { bo_broker_err_label(err) }
+            return bo_rpc_ok(id_raw, bo_tool_err(msg))
+        }
+    }
+    srv.bindings.push(bo_GrantItem {
+        handle: handle, item_id: item_id, expires_at: expires_at, uses_left: max_u64.to_u32(),
+    })
+    let out: str = "{\"handle\":${bo_jstr(hx_encode(handle.id))},\"scope\":${bo_jstr(bo_scope_name(scope))},\"target\":${bo_jstr(target)},\"expires_at\":$expires_at,\"max_uses\":$max_u64}"
+    bo_rpc_ok(id_raw, bo_tool_ok(out))
+}
+
+priv fn bo_sign_item(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    item_id: [u8; 16],
+    scope: db_broker.CapScope,
+    ctx_bytes: [u8; 32],
+) -> str needs { std.sys.Fs } {
+    let detail = match bo_open_detail(sh, u, item_id) {
+        .Ok(d) => d,
+        .Err(msg) => return bo_tool_err(msg),
+    }
+    defer io_wipe_detail(mut detail)
+    if bo_detail_has_conflict(detail) { return bo_tool_err("conflicted") }
+    let pk_n: u64 = 0u64
+    let pk_i: u64 = 0u64
+    let pw_n: u64 = 0u64
+    let pw_i: u64 = 0u64
+    for i in 0u64..detail.fields.len() {
+        if detail.fields[i].name == "private_key" { pk_n += 1u64; pk_i = i }
+        else if detail.fields[i].name == "password" { pw_n += 1u64; pw_i = i }
+    }
+    if pk_n > 1u64 || (pk_n == 0u64 && pw_n > 1u64) { return bo_tool_err("conflicted") }
+    if pk_n == 0u64 && pw_n == 0u64 { return bo_tool_err("missing_secret") }
+    let fi: u64 = if pk_n == 1u64 { pk_i } else { pw_i }
+    let n_ent: u64 = detail.fields[fi].value.entries.len()
+    if n_ent > 1u64 { return bo_tool_err("conflicted") }
+    if n_ent == 0u64 || detail.fields[fi].value.entries[0u64].value.len() == 0u64 {
+        return bo_tool_err("missing_secret")
+    }
+    let raw_sec: Vec<u8> = std.slice.to_vec(detail.fields[fi].value.entries[0u64].value.view_of())
+    let secret_bytes = std.bytes.Bytes.from_vec(move raw_sec)
+    defer secret_bytes.zeroize()
+    let mat = std.bytes.Bytes.with_capacity(secret_bytes.len() + 17u64)
+    defer mat.zeroize()
+    mat.push_bytes(secret_bytes.view_of())
+    mat.push_bytes(item_id)
+    mat.push_byte(bo_scope_byte(scope))
+    let seed: [u8; 32] = db_crypto.blake3_derive_key(BO_SIGN_KEY_DOMAIN, mat.view_of()) ?? return bo_tool_err("crypto_error")
+    defer db_crypto.wipe_bytes(mut seed)
+    let pk_hex: str = hx_encode(db_crypto.ed25519_public(seed))
+    let sig_hex: str = hx_encode(db_crypto.ed25519_sign(seed, ctx_bytes))
+    bo_tool_ok("{\"allowed\":true,\"signature_hex\":${bo_jstr(sig_hex)},\"public_key_hex\":${bo_jstr(pk_hex)}}")
+}
+
+priv fn bo_tool_use_handle(
+    mut srv: bo_Server,
+    u: UnlockedVault,
+    args: std.json.Value,
+) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let h_hex: str = bo_req_str(args, "handle") ?? return bo_tool_err("invalid_param")
+    let hid: [u8; 16] = hx_decode_16(h_hex) ?? return bo_tool_err("invalid_param")
+    let scope_s: str = bo_req_str(args, "scope") ?? return bo_tool_err("invalid_param")
+    let scope = bo_parse_scope(scope_s) ?? return bo_tool_err("invalid_param")
+    let target: str = bo_req_str(args, "target") ?? return bo_tool_err("invalid_param")
+    let is_sign: bool = scope == db_broker.CapScope.SignSsh || scope == db_broker.CapScope.SignPasskey
+    let ctx_bytes: [u8; 32] = [0u8; 32]
+    if is_sign {
+        let ch: str = bo_req_str(args, "context_hex") ?? return bo_tool_err("invalid_param")
+        ctx_bytes = hx_decode_32(ch) ?? return bo_tool_err("invalid_param")
+    }
+    let handle = db_broker.CapHandle { id: hid }
+    try {
+        db_broker.brk_use(mut srv.broker, handle, srv.peer, scope, target, hx_now_secs())?
+    } catch {
+        err => {
+            if err == db_broker.BrokerError.InvalidHandle
+                || err == db_broker.BrokerError.Expired
+                || err == db_broker.BrokerError.Exhausted {
+                bo_remove_binding(mut srv.bindings, handle)
+            }
+            return bo_tool_err(bo_broker_err_label(err))
+        }
+    }
+    let Option.Some { value: item_id } = bo_consume_binding(mut srv.bindings, handle) else {
+        return bo_tool_err("invalid_handle")
+    }
+    if is_sign { return bo_sign_item(srv.sh, u, item_id, scope, ctx_bytes) }
+    bo_tool_ok("{\"allowed\":true,\"scope\":${bo_jstr(bo_scope_name(scope))},\"target\":${bo_jstr(target)},\"note\":\"capability consumed (broker-side execution only)\"}")
+}
+
+priv fn bo_tool_revoke_handle(mut srv: bo_Server, args: std.json.Value) -> str {
+    let h_hex: str = bo_req_str(args, "handle") ?? return bo_tool_err("invalid_param")
+    let hid: [u8; 16] = hx_decode_16(h_hex) ?? return bo_tool_err("invalid_param")
+    let handle = db_broker.CapHandle { id: hid }
+    try { db_broker.brk_revoke(mut srv.broker, handle)? }
+    catch { err => return bo_tool_err(bo_broker_err_label(err)) }
+    bo_remove_binding(mut srv.bindings, handle)
+    bo_tool_ok("{\"revoked\":true,\"handle\":${bo_jstr(hx_encode(hid))}}")
+}
+
+priv fn bo_tool_audit_drain(mut srv: bo_Server) -> str {
+    let events = db_broker.brk_drain_audit(mut srv.broker)
+    let out: str = "["
+    for i in 0u64..events.len() {
+        if i > 0u64 { out.push(",") }
+        let ok_s: str = if events[i].allowed { "true" } else { "false" }
+        out.push("{\"seq\":${events[i].seq},\"timestamp\":${events[i].timestamp},\"peer_tag\":${bo_jstr(hx_encode(events[i].peer_tag))},\"scope\":${bo_jstr(bo_scope_name(events[i].scope))},\"allowed\":$ok_s,\"reason\":${bo_jstr(events[i].reason)}}")
+    }
+    out.push("]")
+    bo_tool_ok(out)
+}
+
+priv fn bo_handle_tools_call(
+    mut srv: bo_Server,
+    u: UnlockedVault,
+    id_raw: str,
+    req: std.json.Value,
+) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let Option.Some { value: params } = bo_get_opt(req, "params") else {
+        return bo_rpc_err(id_raw, "-32602", "invalid params")
+    }
+    if !bo_obj_ok(params) { return bo_rpc_err(id_raw, "-32602", "invalid params") }
+    let name: str = bo_req_str(params, "name") ?? return bo_rpc_err(id_raw, "-32602", "missing tool name")
+    let args: std.json.Value = match bo_get_opt(params, "arguments") {
+        .Some(a) => {
+            if !bo_obj_ok(a) { return bo_rpc_err(id_raw, "-32602", "invalid arguments") }
+            a
+        }
+        .None => std.json.object().finish(),
+    }
+    if name == "deadbolt_issue_handle" { return bo_tool_issue_handle(mut srv, u, id_raw, args) }
+    let res: str = if name == "deadbolt_list_items" { bo_tool_list_items(srv, u) }
+        else if name == "deadbolt_get_item_meta" { bo_tool_get_item_meta(srv, u, args) }
+        else if name == "deadbolt_use_handle" { bo_tool_use_handle(mut srv, u, args) }
+        else if name == "deadbolt_revoke_handle" { bo_tool_revoke_handle(mut srv, args) }
+        else if name == "deadbolt_audit_drain" { bo_tool_audit_drain(mut srv) }
+        else { return bo_rpc_err(id_raw, "-32602", "unknown tool") }
+    bo_rpc_ok(id_raw, res)
+}
+
+pub fn bo_handle_line(
+    mut srv: bo_Server,
+    u: UnlockedVault,
+    line: str,
+) -> Option<str> needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if line.len() > BO_MAX_LINE_BYTES {
+        return Option.Some { value: bo_rpc_err("null", "-32700", "line too large") }
+    }
+    let req: std.json.Value = match try { std.json.decode_value_bytes(line, BO_MAX_JSON_DEPTH)? } {
+        .Ok(v) => v,
+        .Err(_) => return Option.Some { value: bo_rpc_err("null", "-32700", "parse error") },
+    }
+    match req {
+        .Object => (),
+        _ => return Option.Some { value: bo_rpc_err("null", "-32600", "invalid request") },
+    }
+    if !bo_obj_ok(req) {
+        return Option.Some { value: bo_rpc_err("null", "-32700", "parse error") }
+    }
+    let id_opt = bo_get_opt(req, "id")
+    let has_id: bool = id_opt is Option.Some { .. }
+    let id_raw: str = match id_opt {
+        .Some(iv) => match bo_id_raw(iv) {
+            .Some(r) => r,
+            .None => return Option.Some { value: bo_rpc_err("null", "-32600", "invalid request") },
+        }
+        .None => "null",
+    }
+    let ver: str = bo_req_str(req, "jsonrpc") ?? return Option.Some { value: bo_rpc_err(id_raw, "-32600", "invalid request") }
+    if ver != "2.0" {
+        return Option.Some { value: bo_rpc_err(id_raw, "-32600", "invalid request") }
+    }
+    let method: str = bo_req_str(req, "method") ?? return Option.Some { value: bo_rpc_err(id_raw, "-32600", "invalid request") }
+    if !has_id { return Option.None }
+    if method == "initialize" {
+        let init: str = "{\"protocolVersion\":\"$BO_MCP_PROTOCOL\",\"serverInfo\":{\"name\":\"blood-deadbolt\",\"version\":\"$VERSION\"},\"capabilities\":{\"tools\":{}}}"
+        return Option.Some { value: bo_rpc_ok(id_raw, init) }
+    }
+    if method == "ping" { return Option.Some { value: bo_rpc_ok(id_raw, "{}") } }
+    if method == "tools/list" { return Option.Some { value: bo_rpc_ok(id_raw, bo_tools_list_json()) } }
+    if method == "tools/call" { return Option.Some { value: bo_handle_tools_call(mut srv, u, id_raw, req) } }
+    Option.Some { value: bo_rpc_err(id_raw, "-32601", "method not found") }
+}
+
+priv fn bo_emit_line(
+    mut srv: bo_Server,
+    u: UnlockedVault,
+    raw: [u8],
+) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let end: u64 = raw.len()
+    if end > 0u64 && raw[end - 1u64] == 13u8 { end -= 1u64 }
+    if end > BO_MAX_LINE_BYTES {
+        hx_write_out("${bo_rpc_err("null", "-32700", "line too large")}\n")?
+        return ()
+    }
+    let all_ws: bool = true
+    for i in 0u64..end {
+        let b: u8 = raw[i]
+        if b != 32u8 && b != 9u8 && b != 13u8 { all_ws = false; break }
+    }
+    if all_ws { return () }
+    let copy: Vec<u8> = std.slice.to_vec(raw[0u64..end])
+    let line: str = match try { std.text.from_utf8(copy)? } {
+        .Ok(s) => s,
+        .Err(_) => {
+            hx_write_out("${bo_rpc_err("null", "-32700", "invalid utf-8")}\n")?
+            return ()
+        }
+    }
+    if bo_handle_line(mut srv, u, line) is Option.Some { value: resp } {
+        hx_write_out("$resp\n")?
+    }
+}
+
+pub fn bo_mcp_loop(
+    mut srv: bo_Server,
+    u: UnlockedVault,
+) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let buf = std.bytes.Bytes.with_capacity(4096u64)
+    defer buf.zeroize()
+    let dropping: bool = false
+    loop {
+        let nl: u64 = buf.len()
+        for i in 0u64..buf.len() {
+            if buf.byte(i) == 10u8 { nl = i; break }
+        }
+        if nl < buf.len() {
+            if dropping {
+                buf.consume(nl + 1u64)
+                dropping = false
+                hx_write_out("${bo_rpc_err("null", "-32700", "line too large")}\n")?
+            } else {
+                bo_emit_line(mut srv, u, buf.view_of()[0u64..nl])?
+                buf.consume(nl + 1u64)
+            }
+            continue
+        }
+        if buf.len() > BO_MAX_LINE_BYTES + 1u64 {
+            buf.clear()
+            dropping = true
+        }
+        let got: u64 = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => fail .Io }
+        if got == 0u64 {
+            if dropping {
+                hx_write_out("${bo_rpc_err("null", "-32700", "line too large")}\n")?
+            } else if buf.len() > 0u64 {
+                bo_emit_line(mut srv, u, buf.view_of())?
+            }
+            break
+        }
+    }
+}
+
+pub fn bo_mcp_cli(
+    vault_dir: str,
+    peer_id_opt: Option<[u8; 32]>,
+    allow_auto_approve: bool,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let Option.Some { value: pw_str } = std.sys.Env.var("DEADBOLT_PASSWORD") else { fail .Usage }
+    let pw: Vec<u8> = hx_str_to_vec(pw_str)
+    let sk: [u8; 32] = try { hx_read_secret_key()? } catch {
+        err => { hx_wipe_vec(move pw); fail err }
+    }
+    defer db_crypto.wipe_bytes(mut sk)
+    let u: UnlockedVault = vo_unlock(vault_dir, move pw, sk)?
+    defer vo_wipe_unlocked(mut u)
+    let peer_bytes: [u8; 32] = if peer_id_opt is Option.Some { value } { value } else { nc_rand_32()? }
+    let srv = bo_server_new(vault_dir, peer_bytes, allow_auto_approve)?
+    bo_mcp_loop(mut srv, u)?
+}

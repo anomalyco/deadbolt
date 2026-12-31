@@ -1,0 +1,264 @@
+/// Seeded walks through the native event router, using the demo vault and simulated time.
+namespace deadbolt_ui
+
+@overflow(wrap)
+priv fn duit_dst_rng(mut state: u64) -> u64 {
+    let x = state
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    state = x
+    x * 0x2545F4914F6CDD1Du64
+}
+
+priv fn duit_dst_resize(mut t: DuitSim, pick: u64) needs { ui.WindowHost } {
+    let sizes: [(i32, i32); 3] = [(820, 540), (1080, 720), (1440, 900)]
+    let current: u64 = if t.w.slab.v.vw == 820.0 { 0 } else if t.w.slab.v.vw == 1080.0 { 1 } else { 2 }
+    let (width, height) = sizes[(current + 1 + pick % 2) % 3]
+    duit_route(mut t, ui.engine.EV_RESIZE, width * 16, height * 16, false)
+    t.steps += 1
+    assert t.w.slab.v.vw == width.to_f32() && t.w.slab.v.vh == height.to_f32()
+}
+
+priv fn duit_dst_master() -> ui.Id {
+    dui_master_id()
+}
+
+priv fn duit_dst_unlock(mut t: DuitSim) needs { ui.WindowHost } {
+    duit_hit(mut t, duit_dst_master())
+    duit_type(mut t, 'x')
+    duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
+    assert !t.app.locked && t.app.pw_field.value.len() == 0 && t.app.items.len() > 0
+}
+
+priv fn duit_dst_dismiss(mut t: DuitSim) needs { ui.WindowHost } {
+    if t.app.modal != .None || t.app.vault_menu_open {
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        assert t.app.modal == .None && !t.app.vault_menu_open && t.app.new_pass.value.len() == 0
+    }
+}
+
+priv fn duit_dst_section(mut t: DuitSim, section: Section) needs { ui.WindowHost } {
+    duit_dst_dismiss(mut t)
+    if t.app.section == section { return }
+    let nav = match section {
+        .Items => "nav_items"
+        .Devices => "nav_devices"
+        .Activity => "nav_activity"
+        .Health => "nav_health"
+        .Trash => "nav_trash"
+        .Settings => "nav_settings"
+    }
+    duit_hit(mut t, ui.key("root").child("shell").child("sidebar").child(nav).child("btn"))
+    assert t.app.section == section
+}
+
+priv fn duit_dst_search(mut t: DuitSim, op: u64, pick: u64) needs { ui.WindowHost } {
+    duit_dst_section(mut t, .Items)
+    if op == 5 && t.w.eph.focus == dui_search_key() {
+        duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
+        assert t.app.search_field.value.len() == 0 && t.w.eph.focus != dui_search_key()
+        return
+    }
+    if t.w.eph.focus != dui_search_key() { duit_key(mut t, 'k', true) }
+    assert t.w.eph.focus == dui_search_key()
+    if op == 6 {
+        let chars: [i32; 5] = ['g', 'o', 'i', 'a', 'x']
+        let len = t.app.search_field.value.len()
+        duit_type(mut t, chars[pick % 5])
+        assert t.app.search_field.value.len() == len + 1
+    } else if op == 7 {
+        if t.app.search_field.value.len() == 0 { duit_type(mut t, 'g') }
+        let len = t.app.search_field.value.len()
+        duit_key(mut t, ui.engine.HOST_KEY_BACKSPACE, false)
+        assert t.app.search_field.value.len() + 1 == len
+    }
+}
+
+priv fn duit_dst_item(mut t: DuitSim) needs { ui.WindowHost } {
+    duit_dst_section(mut t, .Items)
+    if t.app.detail is .None { duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false) }
+    assert t.app.detail is .Some(_)
+}
+
+priv fn duit_dst_password_row() -> ui.Id {
+    dui_form_id().child("pass_group").child("password_row")
+}
+
+priv fn duit_dst_reveal(mut t: DuitSim) needs { ui.WindowHost } {
+    if dui_editing(t.app) {
+        let before = t.app.draft_revealed
+        duit_hit(mut t, duit_dst_password_row().child("reveal").child("hit"))
+        assert t.app.draft_revealed != before
+        return
+    }
+    duit_dst_item(mut t)
+    let .Some(d) = t.app.detail else { assert false; return }
+    for i in 0..d.fields.len() {
+        if !d.fields[i].is_secret || d.fields[i].is_otp { continue }
+        let before = d.fields[i].revealed
+        let row = dui_fields_id().child("credentials").index(i).child("value_row").child("actions")
+        duit_hit(mut t, row.child("reveal").child("hit"))
+        assert t.app.detail is .Some(next) && next.fields[i].revealed != before
+        return
+    }
+    assert false
+}
+
+priv fn duit_dst_dialog(mut t: DuitSim, target: Modal) needs { ui.WindowHost } {
+    if t.app.modal == target { duit_dst_dismiss(mut t); return }
+    let main = ui.key("root").child("shell").child("main")
+    match target {
+        .NewItem => {
+            duit_dst_section(mut t, .Items)
+            duit_hit(mut t, main.child("items_pane").child("list_col").child("search_row").child("new_btn").child("hit"))
+        }
+        .EditItem => {
+            duit_dst_item(mut t)
+            duit_key(mut t, 'e', true)
+        }
+        .Approval => {
+            duit_dst_section(mut t, .Activity)
+            duit_hit(mut t, main.child("activity_pane").child("header").child("pending"))
+        }
+        .AddDevice => {
+            duit_dst_section(mut t, .Devices)
+            duit_hit(mut t, main.child("devices_pane").child("header").child("add").child("button"))
+        }
+        .None | .Import | .Send | .CreateVault | .JoinDevice | .RecoverVault | .Recovery | .ResolveConflict | .Export | .TouchID => { assert false }
+    }
+    assert t.app.modal == target && !t.app.vault_menu_open
+}
+
+priv fn duit_dst_toggle(mut t: DuitSim, blind: bool) needs { ui.WindowHost } {
+    duit_dst_section(mut t, .Settings)
+    let pane = ui.key("root").child("shell").child("main").child("settings_pane")
+    let sync = pane.child("sections").child("scroll").child("sync").child("card")
+    if blind {
+        let before = t.app.settings.blind_node_enabled
+        duit_hit(mut t, sync.child("node").child("switch").child("action"))
+        assert t.app.settings.blind_node_enabled != before
+    } else {
+        let before = t.app.settings.lan_discovery
+        duit_hit(mut t, sync.child("lan").child("switch").child("action"))
+        assert t.app.settings.lan_discovery != before
+    }
+}
+
+priv fn duit_dst_step(mut t: DuitSim, roll: u64) needs { ui.WindowHost } {
+    let op = roll % 22
+    let pick = roll >> 32u64
+    if t.app.locked && op != 0 { duit_dst_unlock(mut t); return }
+    match op {
+        0 => duit_dst_resize(mut t, pick)
+        1 => duit_key(mut t, ui.engine.HOST_KEY_DOWN, false)
+        2 => duit_key(mut t, ui.engine.HOST_KEY_UP, false)
+        3 => duit_key(mut t, ui.engine.HOST_KEY_TAB, false)
+        4 => duit_key(mut t, ui.engine.HOST_KEY_ESCAPE, false)
+        5 | 6 | 7 => duit_dst_search(mut t, op, pick)
+        8 | 9 | 10 | 11 => {
+            let sections: [Section; 4] = [.Items, .Devices, .Activity, .Settings]
+            let i = op - 8
+            if sections[i] == t.app.section { i = (i + 1 + pick % 3) % 4 }
+            duit_dst_section(mut t, sections[i])
+        }
+        12 => duit_dst_reveal(mut t)
+        13 => duit_dst_dialog(mut t, .NewItem)
+        14 => duit_dst_dialog(mut t, .EditItem)
+        15 => duit_dst_dialog(mut t, .Approval)
+        16 => duit_dst_dialog(mut t, .AddDevice)
+        17 | 18 => duit_dst_toggle(mut t, op == 17)
+        19 => {
+            if !dui_editing(t.app) { duit_dst_dialog(mut t, .NewItem) }
+            duit_hit(mut t, duit_dst_password_row().child("generate").child("hit"))
+            assert t.app.new_pass.value.len() == db_crypto.pg_default_opts().len
+        }
+        20 => {
+            duit_key(mut t, 'l', true)
+            assert t.app.locked && t.app.detail is .None && t.app.items.len() == 0
+            assert t.app.modal == .None && t.app.new_pass.value.len() == 0 && !t.app.vault_menu_open
+        }
+        _ => {
+            let open = t.app.vault_menu_open
+            duit_dst_dismiss(mut t)
+            if !open {
+                let side = ui.key("root").child("shell").child("sidebar")
+                duit_hit(mut t, side.child("switcher").child("vault_btn"))
+            }
+            assert t.app.vault_menu_open != open
+        }
+    }
+}
+
+priv fn duit_dst_start() -> DuitSim {
+    let t = DuitSim {
+        w: ui.Scene.open<Msg>(2048, 1080.0, 720.0),
+        app: dui_demo_state(), sh: ui.Window.headless(.Dark),
+    }
+    t.w.prefer(.Instant)
+    duit_frame(mut t)
+    t
+}
+
+priv fn duit_dst_walk(seed: u64) -> u64 needs { ui.WindowHost, std.sys.Stdio } {
+    let t = duit_dst_start()
+    let state = seed
+    let audits: u64 = 0
+    for step in 1..121u64 {
+        let before = t.steps
+        duit_dst_step(mut t, duit_dst_rng(mut state))
+        assert t.steps > before
+        duit_settle(mut t)
+        assert !t.w.wants_frame()
+        assert duit_audit_frame(t.w, t.sh, "seed $seed step $step") == 0
+        duit_warm(mut t)
+        audits += 1
+    }
+    audits
+}
+
+test "duit_dst_three_seeded_120_step_walks" {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        for seed in [0x57A7EFA1C0000001u64, 0xD34DB0175EEDBEEFu64, 0x9E3779B97F4A7C15u64] {
+            assert duit_dst_walk(seed) == 120
+        }
+    }
+}
+
+test "duit_dst_long_fields_preserve_mask_label_and_edit_route" {
+    provide { ui.WindowHost } {
+        let t = duit_dst_start()
+        let master = duit_dst_master()
+        duit_hit(mut t, master)
+        for _ in 0..9u64 { duit_type(mut t, 0xe9) }
+        assert t.app.pw_mask.value.len() == 27
+        duit_warm(mut t)
+        let .Some(i) = t.w.slab.shown.find(master) else { assert false; return }
+        let d = t.w.slab.v.decl
+        let bytes = d.bytes.view_of()
+        let at = d.text_at[i].to_u64()
+        let end = at + d.text_len[i].to_u64()
+        assert std.bytes.eq(bytes[at..end], std.bytes.of_str(t.app.pw_mask.value).view_of())
+        let labeled = false
+        for mark in d.marks {
+            if mark.node.to_u64() != i { continue }
+            if mark.field_label is .Some((start, len)) {
+                let a = start.to_u64()
+                assert std.bytes.eq(bytes[a..a + len.to_u64()], b"Passphrase")
+                assert mark.value_len == 27 && mark.value_at.to_u64() == at
+                labeled = true
+            }
+        }
+        assert labeled
+        duit_key(mut t, ui.engine.HOST_KEY_BACKSPACE, false)
+        assert t.app.pw_field.value.len() == 16 && t.app.pw_mask.value.len() == 24
+        duit_key(mut t, ui.engine.HOST_KEY_ENTER, false)
+        duit_key(mut t, 'k', true)
+        for _ in 0..25u64 { duit_type(mut t, 'x') }
+        assert t.app.search_field.value.len() == 25
+        duit_warm(mut t)
+        duit_key(mut t, ui.engine.HOST_KEY_BACKSPACE, false)
+        assert t.app.search_field.value.len() == 24
+    }
+}

@@ -1,0 +1,170 @@
+/// The pairing helpers use the CLI's Env and Stdio interfaces. Bind them to
+/// a short-lived in-process prompt and invitation, never the shell's environment
+/// or terminal. Only the host consumes credentials from this layer.
+namespace deadbolt_ui
+
+priv struct DuiPairState {
+    registry: str = "",
+    enclave: Option<str> = .None,
+    enclave_sha256: Option<str> = .None,
+    password: str = "",
+    key: str = "",
+    invitation: str = "",
+}
+
+priv shareable service DuiPairBridge {
+    fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>);
+    fn begin(password: str, key: str);
+    fn credential(name: str) -> Option<str>;
+    fn publish(invitation: str);
+    fn take() -> str;
+}
+
+priv layer DuiPairMemory: DuiPairBridge {
+    let state: std.sync.Shared<std.sync.Mutex<DuiPairState>> =
+        std.sync.Shared.new_mutex<DuiPairState>(DuiPairState {})
+
+    fn configure(registry: str, enclave: Option<str>, enclave_sha256: Option<str>) {
+        std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
+            st.registry = registry.clone()
+            st.enclave = enclave.clone()
+            st.enclave_sha256 = enclave_sha256.clone()
+        })
+    }
+    fn begin(password: str, key: str) {
+        std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
+            st.password = password.clone()
+            st.key = key.clone()
+            st.invitation = ""
+        })
+    }
+    fn credential(name: str) -> Option<str> {
+        std.sync.Shared.with_mutex<DuiPairState, Option<str>>(state, |mut st: DuiPairState| {
+            if name == "DEADBOLT_REGISTRY" && st.registry.len() > 0 { return .Some(st.registry.clone()) }
+            if name == "DEADBOLT_ENCLAVE" { return st.enclave.clone() }
+            if name == "DEADBOLT_ENCLAVE_SHA256" { return st.enclave_sha256.clone() }
+            if name == "DEADBOLT_PASSWORD" {
+                let value = move st.password
+                st.password = ""
+                return .Some(move value)
+            }
+            if name == "DEADBOLT_SECRET_KEY" {
+                let value = move st.key
+                st.key = ""
+                return .Some(move value)
+            }
+            .None
+        })
+    }
+    fn publish(invitation: str) {
+        std.sync.Shared.with_mutex<DuiPairState, ()>(state, |mut st: DuiPairState| {
+            st.invitation = invitation.clone()
+        })
+    }
+    fn take() -> str {
+        std.sync.Shared.with_mutex<DuiPairState, str>(state, |mut st: DuiPairState| {
+            let invitation = move st.invitation
+            st.invitation = ""
+            invitation
+        })
+    }
+}
+
+priv layer DuiJobEnv: std.sys.Env needs { DuiPairBridge } {
+    fn var(name: str) -> Option<str> { DuiPairBridge.credential(name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        match DuiPairBridge.credential(name) {
+            .Some(v) => .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(v)))
+            .None => .None
+        }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(i: u64) -> Option<str> { let _ = i; .None }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { let _ = i; .None }
+    fn hostname() -> str fails { std.sys.IoError } { "Deadbolt" }
+}
+
+priv layer DuiPairOutput: std.sys.Stdio needs { DuiPairBridge } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { let _ = into.len(); 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let line = std.text.from_utf8_slice(bytes) ?? ""
+        if line.starts_with("pair_uri: ") || line.starts_with("pair_code: ") {
+            let prefix: u64 = if line.starts_with("pair_uri: ") { 10 } else { 11 }
+            let text = deadbolt.hx_trim_line(dui_slice_str(line, prefix, line.len()))
+            DuiPairBridge.publish(text)
+        }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = bytes.len() }
+    fn eprintln(s: str) { let _ = s.len() }
+    fn is_tty(fd: i32) -> bool { let _ = fd; false }
+}
+
+priv fn dui_pair_host(sess: deadbolt.LaSession, relay: str, address: str, short: bool, password: str, key: str)
+    -> str needs { DuiPairBridge, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
+        std.sys.Random, std.sys.Stdio }
+    fails { deadbolt.CliError } {
+    DuiPairBridge.begin(password, key)
+    defer DuiPairBridge.begin("", "")
+    // The short-code endpoint and the link endpoint use different
+    // handshakes. la_pair_host_once accepts a listen address in `code`.
+    if short {
+        deadbolt.pc_host_code(sess.vault_dir, address, true, 30_000u64)?
+        "Paired"
+    } else { deadbolt.la_pair_host_once(sess, relay, address, 30_000u64)? }
+}
+
+priv fn dui_listen(mut s: AppState) {
+    if s.modal != .AddDevice || s.locked || s.live != .None { return }
+    if s.is_demo {
+        s.pair_nonce += 1
+        dui_refresh_pairing(mut s, s.pair_nonce)
+        s.status_toast = "Demo pairing ready"
+        return
+    }
+    if s.session is .None { return }
+    if !s.form.hosting {
+        s.form.hosting = true
+        s.form.focus = .Some(.Path)
+        s.modal_error = ""
+        return
+    }
+    if !dui_credentials_ready(s) || s.form.path.value.len() == 0 { return }
+    s.form.hidden = false
+    s.form.invitation = ""
+    dui_start_job(mut s, .Listen, "Starting listener…")
+}
+
+priv fn dui_poll_invitation(mut s: AppState) -> bool needs { DuiPairBridge } {
+    if s.live != .Listen { return false }
+    let invite = DuiPairBridge.take()
+    if invite.len() == 0 { return false }
+    s.form.invitation = move invite
+    s.status_toast = "Listening for 30 seconds"
+    true
+}
+
+priv fn dui_copy_pairing(mut s: AppState) {
+    if s.live != .Listen || s.modal != .AddDevice || s.form.invitation.len() == 0 { return }
+    if s.form.hidden { s.form.hidden = false; return }
+    let invite = s.form.invitation.clone()
+    let _ = dui_queue_copy(mut s, move invite, true)
+}
+
+priv fn dui_host_dialog(p: DuiPalette, s: AppState, mut v: ui.View<Msg>) {
+    dui_dialog_title(p, mut v, "Listen for device", "Only share this invitation with a device you control.")
+    if s.live == .Listen {
+        dui_lbl(p, mut v, "progress", s.status_toast, .Fill, 18.0, 13.0, DUI_MEDIUM, .Quiet)
+        if s.form.invitation.len() > 0 {
+            dui_lbl(p, mut v, "address", s.form.path.value, .Fill, 18.0, 12.0, DUI_MONO, .Text)
+            if s.pair_tab_code && !s.form.hidden { dui_pair_box(p, mut v, "code", "Pairing code", s.form.invitation) }
+            let text = if s.form.hidden { "Show invitation" } else if s.pair_tab_code { "Copy pairing code" } else { "Copy pairing link" }
+            dui_btn(p, s, mut v, "copy", text, .Fill, 32.0, .Primary, .CopyPairing)
+        }
+        return
+    }
+    dui_form_input(p, s, mut v, .Path, "Listen address", "This Mac’s IP:port")
+    dui_form_input(p, s, mut v, .Password, "Passphrase", "Vault passphrase")
+    dui_form_input(p, s, mut v, .Key, "Secret key", "64-character secret key")
+    let ready = dui_credentials_ready(s) && s.form.path.value.len() > 0
+    dui_form_footer(p, s, mut v, "Listen for device", ready, .Listen)
+}

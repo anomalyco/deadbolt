@@ -1,0 +1,76 @@
+/// SHA-256 (via `std.crypto`), NIST P-256 ECDSA (via `tls`), and strict unpadded base64url.
+namespace db_crypto
+
+priv fn p256_b64_ch(v: u8) -> u8 {
+    let x: u8 = v & 63u8
+    if x < 26u8 { 65u8 + x } else if x < 52u8 { 71u8 + x } else if x < 62u8 { x - 4u8 } else if x == 62u8 { 45u8 } else { 95u8 }
+}
+
+priv fn p256_b64_val(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c - 65u8 }
+    else if c >= 97u8 && c <= 122u8 { c - 71u8 }
+    else if c >= 48u8 && c <= 57u8 { c + 4u8 }
+    else if c == 45u8 { 62u8 } else if c == 95u8 { 63u8 } else { 255u8 }
+}
+/// Computes FIPS 180-4 SHA-256 via `std.crypto.sha256`.
+pub fn sha256_hash(data: [u8]) -> [u8; 32] {
+    std.crypto.sha256(data)
+}
+
+/// Returns true iff `d` is a valid NIST P-256 scalar (`1 <= d < n`).
+pub fn p256_scalar_valid(d: [u8; 32]) -> bool { tls.p256_scalar_valid(d) }
+
+/// Derives the 65-byte uncompressed NIST P-256 public key `0x04 || X || Y` for valid `d`.
+pub fn p256_public_key(d: [u8; 32]) -> [u8; 65] {
+    let buf = std.bytes.Bytes.with_capacity(65u64)
+    tls.p256_public(d, mut buf)
+    let out: [u8; 65] = [0u8; 65]
+    let src: [u8] = buf.view_of()
+    for i: u64 in 0..65 { out[i] = src[i] }
+    out
+}
+/// Signs a 32-byte digest with NIST P-256 scalar `d` using deterministic RFC 6979 ECDSA (DER).
+pub fn p256_sign_digest(d: [u8; 32], digest: [u8; 32]) -> Vec<u8> { tls.ecdsa_p256_sign(d, digest) }
+/// Verifies a DER-encoded NIST P-256 ECDSA signature over `digest`.
+pub fn p256_verify_digest(pub_key: [u8], digest: [u8; 32], sig: [u8]) -> bool {
+    try { tls.ecdsa_verify(tls.Curve.P256, pub_key, digest, sig)?; true } catch { tls.BadSignature { .. } => false }
+}
+
+/// Encodes `data` as RFC 4648 §5 URL-safe base64 without padding.
+pub fn base64url_encode(data: [u8]) -> str {
+    let n: u64 = data.len()
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < n {
+        let b0: u8 = data[i]
+        let b1: u8 = if i + 1u64 < n { data[i + 1u64] } else { 0u8 }
+        let b2: u8 = if i + 2u64 < n { data[i + 2u64] } else { 0u8 }
+        out.push_byte(p256_b64_ch(b0 >> 2u8) & 127u8)
+        out.push_byte(p256_b64_ch(((b0 & 3u8) << 4u8) | (b1 >> 4u8)) & 127u8)
+        if i + 1u64 < n { out.push_byte(p256_b64_ch(((b1 & 15u8) << 2u8) | (b2 >> 6u8)) & 127u8) }
+        if i + 2u64 < n { out.push_byte(p256_b64_ch(b2 & 63u8) & 127u8) }
+        i += 3u64
+    }
+    out
+}
+
+/// Strictly decodes unpadded RFC 4648 §5 base64url; rejects padding, bad chars, and non-zero pad bits.
+pub fn base64url_decode(s: str) -> Option<Vec<u8>> {
+    let n: u64 = s.len()
+    if n % 4u64 == 1u64 { return Option.None }
+    let out = std.bytes.Bytes.with_capacity((n / 4u64) * 3u64 + 2u64)
+    let i: u64 = 0u64
+    while i < n {
+        let rem: u64 = n - i
+        let v0: u8 = p256_b64_val(s.byte(i))
+        let v1: u8 = p256_b64_val(s.byte(i + 1u64))
+        let v2: u8 = if rem >= 3u64 { p256_b64_val(s.byte(i + 2u64)) } else { 0u8 }
+        let v3: u8 = if rem >= 4u64 { p256_b64_val(s.byte(i + 3u64)) } else { 0u8 }
+        if ((v0 | v1 | v2 | v3) & 128u8) != 0u8 || (rem == 2u64 && (v1 & 15u8) != 0u8) || (rem == 3u64 && (v2 & 3u8) != 0u8) { out.zeroize(); return Option.None }
+        out.push_byte((v0 << 2u8) | (v1 >> 4u8))
+        if rem >= 3u64 { out.push_byte(((v1 & 15u8) << 4u8) | (v2 >> 2u8)) }
+        if rem >= 4u64 { out.push_byte(((v2 & 3u8) << 6u8) | v3) }
+        i += 4u64
+    }
+    Option.Some(out.into_vec())
+}

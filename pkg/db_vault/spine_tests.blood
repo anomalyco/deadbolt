@@ -1,0 +1,47 @@
+/// Tests for `db_vault` spine constants, identifiers, Padmé smoke check, and Wave 2a negative controls.
+namespace db_vault
+
+test "vault_constants_and_ids" {
+    assert VAULT_VERSION == 1u8
+    assert PADME_FLOOR == 256
+    assert KEM_ID_X25519 == 0x00u8
+    assert KEM_ID_XWING == 0x01u8
+    assert SIG_ID_ED25519 == 0x01u8
+
+    let v = VaultId { bytes: [0; 32] }
+    let d1 = DeviceId { bytes: [1; 32] }
+    let d2 = DeviceId { bytes: [2; 32] }
+    let e = EpochId { bytes: [0; 32] }
+    let h = BlobHash { bytes: [0; 32] }
+    assert v == VaultId { bytes: [0; 32] }
+    assert d1 == DeviceId { bytes: [1; 32] }
+    assert d1 != d2
+    assert e == EpochId { bytes: [0; 32] }
+    assert h == BlobHash { bytes: [0; 32] }
+
+    let dot_a = Dot { device: d1, counter: 1 }
+    let dot_b = Dot { device: d1, counter: 2 }
+    assert dot_a == Dot { device: d1, counter: 1 }
+    assert dot_a != dot_b
+    assert dot_a != Dot { device: d2, counter: 1 }
+}
+
+// Wave 1a wired smoke check for Padmé padding.
+test "vault_padme_wired" {
+    let padded = try padme_pad(b"hi")
+    let ok = match padded {
+        Result.Ok { value: p } => {
+            if p.len() != 256 {
+                false
+            } else {
+                match (try padme_unpad(p.view_of())) {
+                    Result.Ok { value: u } => db_crypto.ct_eq(u.view_of(), b"hi"),
+                    Result.Err { error: _ } => false,
+                }
+            }
+        },
+        Result.Err { error: _ } => false,
+    }
+    assert ok
+}
+

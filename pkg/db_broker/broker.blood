@@ -1,0 +1,316 @@
+/// Capability grant table, fail-closed authorization checks, revocation, pruning,
+/// and bounded audit log (Wave 2b hole `broker`, prefix `brk_`).
+/// Intentionally exposes NO raw-secret export function (D7, P14).
+/// See `INTERFACE.md` §6.2 and `docs/ARCHITECTURE.md` (D7, P14).
+namespace db_broker
+
+/// Maximum permitted byte length of `CapPolicy.target`.
+pub const BROKER_MAX_TARGET_LEN: u64 = 1024
+
+/// One active or revoked capability grant tracked by `BrokerState`.
+pub struct CapGrant {
+    pub handle: CapHandle,
+    pub peer: PeerId,
+    pub policy: CapPolicy,
+    pub uses_left: u32,
+    pub approved: bool,
+    pub revoked: bool,
+}
+
+/// In-memory pure capability broker state and bounded append-only audit log.
+pub struct BrokerState {
+    pub audit_cap: u64,
+    pub next_audit_seq: u64,
+    priv grants: Vec<CapGrant>,
+    priv audit: Vec<AuditEvent>,
+}
+
+/// Validate that `target` is non-empty, at most `BROKER_MAX_TARGET_LEN` bytes,
+/// and contains no NUL, CR, or LF control characters.
+priv fn brk_valid_target(target: str) -> bool {
+    let n: u64 = target.len()
+    if n == 0u64 || n > BROKER_MAX_TARGET_LEN {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = target.byte(i)
+        if b == 0u8 || b == 10u8 || b == 13u8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn brk_is_dead(grant: CapGrant, now: u64) -> bool {
+    now >= grant.policy.expires_at || grant.revoked || grant.uses_left == 0u32
+}
+
+/// Derive the 16-byte blinded peer tag stored in `AuditEvent`, wiping the 32-byte digest.
+priv fn brk_peer_tag(peer: PeerId) -> [u8; 16] fails { BrokerError } {
+    let digest = try {
+        db_crypto.blake3_derive_key(BROKER_PEER_TAG_DOMAIN, peer.bytes)?
+    } catch {
+        _ => fail .InvalidParam
+    }
+    defer db_crypto.wipe_bytes(mut digest)
+    let out: [u8; 16] = [0u8; 16]
+    let i: u64 = 0u64
+    while i < BROKER_PEER_TAG_LEN {
+        out[i] = digest[i]
+        i += 1u64
+    }
+    out
+}
+
+/// Append one immutable audit record with a monotonic sequence number.
+priv fn brk_record(
+    mut state: BrokerState,
+    timestamp: u64,
+    peer_tag: [u8; 16],
+    scope: CapScope,
+    allowed: bool,
+    reason: str,
+) {
+    state.audit.push(AuditEvent {
+        seq: state.next_audit_seq,
+        timestamp: timestamp,
+        peer_tag: peer_tag,
+        scope: scope,
+        allowed: allowed,
+        reason: reason.clone(),
+    })
+    state.next_audit_seq += 1u64
+}
+
+/// Construct an empty `BrokerState` with `next_audit_seq = 1`.
+pub fn brk_new(audit_cap: u64) -> BrokerState fails { BrokerError } {
+    if audit_cap == 0u64 {
+        fail .InvalidParam
+    }
+    BrokerState {
+        audit_cap: audit_cap,
+        next_audit_seq: 1u64,
+        grants: Vec.with_capacity<CapGrant>(0),
+        audit: Vec.with_capacity<AuditEvent>(0),
+    }
+}
+
+/// Issue a capability grant for caller-supplied `handle_id`.
+pub fn brk_issue(
+    mut state: BrokerState,
+    handle_id: [u8; 16],
+    peer: PeerId,
+    policy: CapPolicy,
+    approved: bool,
+    now: u64,
+) -> CapHandle fails { BrokerError } {
+    let zero: [u8; 16] = [0u8; 16]
+    if db_crypto.ct_eq(handle_id, zero) {
+        fail .InvalidParam
+    }
+    if !brk_valid_target(policy.target) {
+        fail .InvalidParam
+    }
+    if policy.max_uses == 0u32 {
+        fail .InvalidParam
+    }
+    if policy.expires_at <= now {
+        fail .InvalidParam
+    }
+    if policy.require_approval && !approved {
+        fail .Unauthorized
+    }
+    let self_handle = CapHandle { id: handle_id }
+    let dup: bool = false
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        if db_crypto.ct_eq(state.grants[i].handle.id, handle_id) {
+            dup = true
+        }
+        i += 1u64
+    }
+    if dup {
+        fail .Conflicted
+    }
+    let maxu: u32 = policy.max_uses
+    state.grants.push(CapGrant {
+        handle: self_handle,
+        peer: peer,
+        policy: CapPolicy {
+            scope: policy.scope,
+            target: policy.target.clone(),
+            expires_at: policy.expires_at,
+            max_uses: policy.max_uses,
+            require_approval: policy.require_approval,
+        },
+        uses_left: maxu,
+        approved: approved,
+        revoked: false,
+    })
+    self_handle
+}
+
+/// Authorize and consume one use of `handle`.
+pub fn brk_use(
+    mut state: BrokerState,
+    handle: CapHandle,
+    peer: PeerId,
+    scope: CapScope,
+    target: str,
+    now: u64,
+) fails { BrokerError } {
+    if state.audit.len() >= state.audit_cap
+        || state.next_audit_seq == 0xffff_ffff_ffff_ffffu64 {
+        fail .AuditFull
+    }
+    let peer_tag = brk_peer_tag(peer)?
+    let found: bool = false
+    let idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        if db_crypto.ct_eq(state.grants[i].handle.id, handle.id) {
+            idx = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found {
+        brk_record(mut state, now, peer_tag, scope, false, "invalid_handle")
+        fail .InvalidHandle
+    }
+    if state.grants[idx].revoked {
+        brk_record(mut state, now, peer_tag, scope, false, "invalid_handle")
+        fail .InvalidHandle
+    }
+    let authorized: bool = state.grants[idx].peer == peer
+        && state.grants[idx].policy.scope == scope
+        && state.grants[idx].policy.target == target
+        && (!state.grants[idx].policy.require_approval || state.grants[idx].approved)
+    if !authorized {
+        brk_record(mut state, now, peer_tag, scope, false, "unauthorized")
+        fail .Unauthorized
+    }
+    if now >= state.grants[idx].policy.expires_at {
+        brk_record(mut state, now, peer_tag, scope, false, "expired")
+        fail .Expired
+    }
+    if state.grants[idx].uses_left == 0u32 {
+        brk_record(mut state, now, peer_tag, scope, false, "exhausted")
+        fail .Exhausted
+    }
+    state.grants[idx].uses_left = state.grants[idx].uses_left - 1u32
+    brk_record(mut state, now, peer_tag, scope, true, "allowed")
+}
+
+/// Revoke the active grant matching `handle`.
+pub fn brk_revoke(mut state: BrokerState, handle: CapHandle) fails { BrokerError } {
+    let found: bool = false
+    let idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        if db_crypto.ct_eq(state.grants[i].handle.id, handle.id) {
+            idx = i
+            found = true
+        }
+        i += 1u64
+    }
+    if !found || state.grants[idx].revoked {
+        fail .InvalidHandle
+    }
+    state.grants[idx].revoked = true
+}
+
+/// Revoke all active grants belonging to `peer` and return the count revoked.
+pub fn brk_revoke_peer(mut state: BrokerState, peer: PeerId) -> u64 fails { BrokerError } {
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < state.grants.len() {
+        if !state.grants[i].revoked && state.grants[i].peer == peer {
+            state.grants[i].revoked = true
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
+/// Remove expired, revoked, or exhausted grants and return the count removed.
+/// Returns `0` immediately without allocating or copying when no grant is removable.
+pub fn brk_prune_expired(mut state: BrokerState, now: u64) -> u64 fails { BrokerError } {
+    let n: u64 = state.grants.len()
+    let removed: u64 = 0u64
+    let scan: u64 = 0u64
+    while scan < n {
+        if brk_is_dead(state.grants[scan], now) {
+            removed += 1u64
+        }
+        scan += 1u64
+    }
+    if removed == 0u64 {
+        return 0u64
+    }
+    let kept: Vec<CapGrant> = Vec.with_capacity(n - removed)
+    let i: u64 = 0u64
+    while i < n {
+        if !brk_is_dead(state.grants[i], now) {
+            kept.push(CapGrant {
+                handle: state.grants[i].handle,
+                peer: state.grants[i].peer,
+                policy: CapPolicy {
+                    scope: state.grants[i].policy.scope,
+                    target: state.grants[i].policy.target.clone(),
+                    expires_at: state.grants[i].policy.expires_at,
+                    max_uses: state.grants[i].policy.max_uses,
+                    require_approval: state.grants[i].policy.require_approval,
+                },
+                uses_left: state.grants[i].uses_left,
+                approved: state.grants[i].approved,
+                revoked: state.grants[i].revoked,
+            })
+        }
+        i += 1u64
+    }
+    state.grants = kept
+    removed
+}
+
+/// Return a cloned copy of all recorded `AuditEvent`s in ascending `seq` order.
+pub fn brk_audit_events(state: BrokerState) -> Vec<AuditEvent> fails { BrokerError } {
+    let out: Vec<AuditEvent> = Vec.with_capacity(state.audit.len())
+    let i: u64 = 0u64
+    while i < state.audit.len() {
+        out.push(AuditEvent {
+            seq: state.audit[i].seq,
+            timestamp: state.audit[i].timestamp,
+            peer_tag: state.audit[i].peer_tag,
+            scope: state.audit[i].scope,
+            allowed: state.audit[i].allowed,
+            reason: state.audit[i].reason.clone(),
+        })
+        i += 1u64
+    }
+    out
+}
+
+/// Return all queued `AuditEvent`s in ascending `seq` order and clear `state.audit`,
+/// preserving `state.next_audit_seq` and `state.audit_cap`.
+pub fn brk_drain_audit(mut state: BrokerState) -> Vec<AuditEvent> {
+    let n: u64 = state.audit.len()
+    let out: Vec<AuditEvent> = Vec.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(AuditEvent {
+            seq: state.audit[i].seq,
+            timestamp: state.audit[i].timestamp,
+            peer_tag: state.audit[i].peer_tag,
+            scope: state.audit[i].scope,
+            allowed: state.audit[i].allowed,
+            reason: state.audit[i].reason.clone(),
+        })
+        i += 1u64
+    }
+    state.audit = Vec.with_capacity<AuditEvent>(0)
+    out
+}

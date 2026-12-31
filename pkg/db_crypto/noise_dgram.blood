@@ -1,0 +1,303 @@
+/// Non-`Copy` datagram transport and scratch-safe UDP `IKpsk2` accept over Noise rev 34
+/// (Wave 3a, prefix `ndg_`). Uses explicit 64-bit little-endian counters in AAD and a
+/// zero-allocation 128-bit sliding replay window updated strictly after AEAD verification.
+/// See `INTERFACE.md` §2.16 and `docs/ARCHITECTURE.md` (D5, P3).
+namespace db_crypto
+
+/// Path identifier bound into AAD for direct (LAN/UDP hole-punched) datagrams.
+pub const NOISE_PATH_DIRECT: u8 = 1u8
+/// Path identifier bound into AAD for relayed datagrams.
+pub const NOISE_PATH_RELAY: u8 = 2u8
+/// Width in packets of the sliding replay-protection window.
+pub const NOISE_DGRAM_WINDOW: u64 = 128u64
+/// Byte length of the unencrypted datagram header (`path_id[1] || u64_le(counter)`).
+pub const NOISE_DGRAM_HEADER_LEN: u64 = 9u64
+/// Total per-packet datagram overhead (`path_id[1] + counter[8] + tag[16]`).
+pub const NOISE_DGRAM_OVERHEAD: u64 = 25u64
+
+priv const NDG_CTX_DIRECT_I2R: str = "deadbolt.v1.noise-dg-direct-i2r"
+priv const NDG_CTX_DIRECT_R2I: str = "deadbolt.v1.noise-dg-direct-r2i"
+priv const NDG_CTX_RELAY_I2R: str = "deadbolt.v1.noise-dg-relay-i2r"
+priv const NDG_CTX_RELAY_R2I: str = "deadbolt.v1.noise-dg-relay-r2i"
+
+/// Unordered, loss-tolerant Noise datagram transport for one path (`direct` or `relay`).
+/// Non-`Copy` (and affine-checked in `blood-lint.json`) so send nonces can never be forked.
+/// Always call `noise_wipe_datagram` when finished.
+pub struct NoiseDatagram {
+    priv send_key: [u8; 32],
+    priv recv_key: [u8; 32],
+    priv send_nonce: u64,
+    priv has_seen: bool,
+    priv max_seen: u64,
+    priv win_lo: u64,
+    priv win_hi: u64,
+    pub path_id: u8,
+    priv failed: bool,
+}
+
+/// Pair of independent datagram states (`direct` and `relay`) derived from one completed
+/// Noise handshake so concurrent path migration never shares keys or replay windows.
+/// Non-`Copy`; always call `noise_wipe_datagram_pair` when finished.
+pub struct NoiseDatagramPair {
+    pub direct: NoiseDatagram,
+    pub relay: NoiseDatagram,
+    pub handshake_hash: [u8; 32],
+    pub remote_static: Option<[u8; 32]>,
+}
+
+/// Verified responder state returned by `noise_accept_ikpsk2` after authenticating msg 0
+/// inside an isolated scratch handshake. Non-`Copy`.
+pub struct NoiseAcceptResult {
+    pub hs: NoiseHandshake,
+    pub payload: Vec<u8>,
+    pub remote_static: [u8; 32],
+}
+
+priv fn ndg_new(send_key: [u8; 32], recv_key: [u8; 32], path_id: u8) -> NoiseDatagram {
+    NoiseDatagram {
+        send_key: send_key,
+        recv_key: recv_key,
+        send_nonce: 0u64,
+        has_seen: false,
+        max_seen: 0u64,
+        win_lo: 0u64,
+        win_hi: 0u64,
+        path_id: path_id,
+        failed: false,
+    }
+}
+
+priv fn ndg_is_replayed(dg: NoiseDatagram, counter: u64) -> bool {
+    if !dg.has_seen || counter > dg.max_seen {
+        return false
+    }
+    let diff = dg.max_seen - counter
+    if diff >= NOISE_DGRAM_WINDOW {
+        return true
+    }
+    if diff < 64u64 {
+        ((dg.win_lo >> diff.to_u32()) & 1u64) != 0u64
+    } else {
+        ((dg.win_hi >> (diff - 64u64).to_u32()) & 1u64) != 0u64
+    }
+}
+
+priv fn ndg_record_seen(mut dg: NoiseDatagram, counter: u64) {
+    if !dg.has_seen {
+        dg.has_seen = true
+        dg.max_seen = counter
+        dg.win_lo = 1u64
+        dg.win_hi = 0u64
+        return
+    }
+    if counter > dg.max_seen {
+        let shift = counter - dg.max_seen
+        if shift >= NOISE_DGRAM_WINDOW {
+            dg.win_lo = 1u64
+            dg.win_hi = 0u64
+        } else if shift >= 64u64 {
+            let s = (shift - 64u64).to_u32()
+            dg.win_hi = dg.win_lo << s
+            dg.win_lo = 1u64
+        } else {
+            let s = shift.to_u32()
+            let carry = dg.win_lo >> (64u32 - s)
+            dg.win_hi = (dg.win_hi << s) | carry
+            dg.win_lo = (dg.win_lo << s) | 1u64
+        }
+        dg.max_seen = counter
+    } else {
+        let diff = dg.max_seen - counter
+        if diff >= NOISE_DGRAM_WINDOW {
+            return
+        }
+        if diff < 64u64 {
+            dg.win_lo = dg.win_lo | (1u64 << diff.to_u32())
+        } else {
+            dg.win_hi = dg.win_hi | (1u64 << (diff - 64u64).to_u32())
+        }
+    }
+}
+
+/// Finalizes a completed Noise handshake into independent `(direct, relay)` datagram states
+/// with four domain-separated BLAKE3-derived subkeys oriented for the local role.
+/// Wipes `hs` and all intermediate split keys before returning.
+pub fn noise_split_datagram(mut hs: NoiseHandshake) -> NoiseDatagramPair fails { CryptoError } {
+    let (is_init, k_i2r, k_r2i, hh, rs_opt) = ns_split_keys(mut hs)?
+    defer wipe_bytes(mut k_i2r)
+    defer wipe_bytes(mut k_r2i)
+
+    let d_i2r = blake3_derive_key(NDG_CTX_DIRECT_I2R, k_i2r)?
+    defer wipe_bytes(mut d_i2r)
+    let d_r2i = blake3_derive_key(NDG_CTX_DIRECT_R2I, k_r2i)?
+    defer wipe_bytes(mut d_r2i)
+    let r_i2r = blake3_derive_key(NDG_CTX_RELAY_I2R, k_i2r)?
+    defer wipe_bytes(mut r_i2r)
+    let r_r2i = blake3_derive_key(NDG_CTX_RELAY_R2I, k_r2i)?
+    defer wipe_bytes(mut r_r2i)
+
+    let direct = if is_init {
+        ndg_new(d_i2r, d_r2i, NOISE_PATH_DIRECT)
+    } else {
+        ndg_new(d_r2i, d_i2r, NOISE_PATH_DIRECT)
+    }
+    let relay = if is_init {
+        ndg_new(r_i2r, r_r2i, NOISE_PATH_RELAY)
+    } else {
+        ndg_new(r_r2i, r_i2r, NOISE_PATH_RELAY)
+    }
+    NoiseDatagramPair {
+        direct: direct,
+        relay: relay,
+        handshake_hash: hh,
+        remote_static: rs_opt,
+    }
+}
+
+/// Encrypts one datagram as `path_id[1] || u64_le(counter) || ciphertext || tag[16]`,
+/// authenticating `hdr || aad` under ChaCha20-Poly1305 with nonce `[0; 4] || u64_le(counter)`.
+pub fn noise_dgram_encrypt(
+    mut dg: NoiseDatagram,
+    aad: [u8],
+    plain: [u8],
+) -> Vec<u8> fails { CryptoError } {
+    if dg.failed {
+        fail .InvalidState
+    }
+    if dg.send_nonce > NOISE_MAX_NONCE {
+        fail .MessageLimit
+    }
+    if plain.len() > NOISE_MAX_MSG_LEN - NOISE_DGRAM_OVERHEAD {
+        fail .OutputTooLong
+    }
+    let hdr: [u8; 9] = [0u8; 9]
+    hdr[0] = dg.path_id
+    std.bytes.store_u64_le_slice(mut hdr, 1u64, dg.send_nonce)
+
+    let full_aad = std.bytes.Bytes.with_capacity(NOISE_DGRAM_HEADER_LEN + aad.len())
+    full_aad.push_bytes(hdr)
+    full_aad.push_bytes(aad)
+
+    let nonce = ns_nonce(dg.send_nonce)
+    defer wipe_bytes(mut nonce)
+    let key = dg.send_key
+    defer wipe_bytes(mut key)
+
+    let sealed = chacha20_poly1305_seal(key, nonce, full_aad.view_of(), plain)
+    dg.send_nonce += 1u64
+
+    let out = std.bytes.Bytes.with_capacity(NOISE_DGRAM_HEADER_LEN + sealed.len())
+    out.push_bytes(hdr)
+    out.push_bytes(sealed.view_of())
+    out.into_vec()
+}
+
+/// Decrypts and replay-checks one datagram. Checks `path_id`, reserved counter, and the
+/// 128-packet sliding window before decrypting; on authentication failure, leaves `dg`
+/// completely untouched (no window shift and `failed` remains `false`).
+pub fn noise_dgram_decrypt(
+    mut dg: NoiseDatagram,
+    aad: [u8],
+    packet: [u8],
+) -> Vec<u8> fails { CryptoError } {
+    if dg.failed {
+        fail .InvalidState
+    }
+    if packet.len() < NOISE_DGRAM_OVERHEAD {
+        fail .BadParam
+    }
+    if packet.len() > NOISE_MAX_MSG_LEN {
+        fail .OutputTooLong
+    }
+    let pid = packet[0]
+    let counter = std.bytes.load_u64_le(packet, 1u64)
+    if pid != dg.path_id {
+        fail .BadTag
+    }
+    if counter > NOISE_MAX_NONCE {
+        fail .MessageLimit
+    }
+    if ndg_is_replayed(dg, counter) {
+        fail .BadTag
+    }
+
+    let full_aad = std.bytes.Bytes.with_capacity(NOISE_DGRAM_HEADER_LEN + aad.len())
+    full_aad.push_bytes(packet[0..NOISE_DGRAM_HEADER_LEN])
+    full_aad.push_bytes(aad)
+
+    let nonce = ns_nonce(counter)
+    defer wipe_bytes(mut nonce)
+    let key = dg.recv_key
+    defer wipe_bytes(mut key)
+
+    let ct: [u8] = packet[NOISE_DGRAM_HEADER_LEN..packet.len()]
+    let plain = chacha20_poly1305_open(key, nonce, full_aad.view_of(), ct)?
+    ndg_record_seen(mut dg, counter)
+    plain
+}
+
+/// Volatile-zeroes datagram keys, clears replay state, and marks `dg` unusable.
+pub fn noise_wipe_datagram(mut dg: NoiseDatagram) {
+    wipe_bytes(mut dg.send_key)
+    wipe_bytes(mut dg.recv_key)
+    dg.send_nonce = 0u64
+    dg.has_seen = false
+    dg.max_seen = 0u64
+    dg.win_lo = 0u64
+    dg.win_hi = 0u64
+    dg.failed = true
+}
+
+/// Volatile-zeroes both `direct` and `relay` datagram states plus the handshake hash.
+pub fn noise_wipe_datagram_pair(mut p: NoiseDatagramPair) {
+    noise_wipe_datagram(mut p.direct)
+    noise_wipe_datagram(mut p.relay)
+    wipe_bytes(mut p.handshake_hash)
+    p.remote_static = Option.None
+}
+
+/// Parses an inbound `Noise_IKpsk2` msg 0 into a fresh scratch responder handshake so
+/// forged UDP packets wipe only scratch state and can never corrupt a live listener.
+/// `IKpsk2` mixes `psk` in msg 1 (not msg 0), so callers MUST verify `remote_static`
+/// against pinned peers, guard `payload` against replay, pass 32 fresh CSPRNG bytes in
+/// `local_ephemeral_sk` before replying with msg 1, and wipe `hs` on rejection.
+pub fn noise_accept_ikpsk2(
+    local_static_sk: [u8; 32],
+    local_ephemeral_sk: [u8; 32],
+    psk: [u8; 32],
+    prologue: [u8],
+    msg0: [u8],
+) -> NoiseAcceptResult fails { CryptoError } {
+    if msg0.len() < 96u64 || msg0.len() > NOISE_MAX_MSG_LEN {
+        fail .BadParam
+    }
+    let hs = noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Responder,
+        prologue,
+        local_static_sk,
+        local_ephemeral_sk,
+        Option.None,
+        psk,
+    )?
+    let payload: Vec<u8> = try {
+        noise_read_message(mut hs, msg0)?
+    } catch {
+        err => {
+            noise_wipe_handshake(mut hs)
+            fail err
+        }
+    }
+    let rs: [u8; 32] = match noise_remote_static(hs) {
+        Option.Some { value: pk } => pk,
+        Option.None => {
+            noise_wipe_handshake(mut hs)
+            fail .InvalidState
+        }
+    }
+    NoiseAcceptResult {
+        hs: hs,
+        payload: payload,
+        remote_static: rs,
+    }
+}

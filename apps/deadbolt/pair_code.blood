@@ -1,0 +1,668 @@
+/// Copyable short-code device pairing using `CPace` (`pr_cpace_public` /
+/// `pr_cpace_confirm` / `pr_cpace_verify`) + `Noise_XXpsk0` (Wave 4b hole
+/// `pair_code`, prefix `pc_`).
+namespace deadbolt
+
+/// Required ASCII length of the base32 room tag prefix in `<TAG>.w0-w1-w2-w3-w4`.
+pub const PC_ROOM_TAG_LEN: u64 = db_sync.PAIR_CODE_TAG_LEN
+/// BLAKE3 derive-key domain mapping an uppercase 4-char `room_tag` to a 16-byte `room_id`.
+pub const PC_ROOM_ID_DOMAIN: str = db_sync.PAIR_CODE_ROOM_ID_DOMAIN
+/// Noise prologue prefix for short-code pairing (distinct from QR `PAIR_PROLOGUE`).
+pub const PC_PROLOGUE: str = db_sync.PAIR_CODE_PROLOGUE
+
+priv const pc_tag_m0: u8 = 0x70u8
+priv const pc_tag_m1: u8 = 0x71u8
+priv const pc_tag_m2: u8 = 0x72u8
+priv const pc_msg_cpace_pub: u8 = 1u8
+priv const pc_msg_cpace_resp: u8 = 2u8
+priv const pc_msg_join: u8 = 3u8
+priv const pc_m2_wait_ms: u64 = 2_000u64
+priv const pc_commit_wait_ms: u64 = 2_000u64
+
+priv struct pc_JoinKeys {
+    ed_pk: [u8; 32],
+    kem_pk: [u8; 32],
+    noise_pk: [u8; 32],
+}
+
+priv fn pc_word_at(idx: u64) -> str { db_sync.pr_code_word(idx) }
+
+priv fn pc_word_index(word: str) -> Option<u64> {
+    for i: u64 in 0..db_sync.PAIR_CODE_WORD_COUNT {
+        if word == db_sync.pr_code_word(i) { return Option.Some { value: i } }
+    }
+    Option.None
+}
+
+/// Formats `<TAG>.<w0>-<w1>-<w2>-<w3>-<w4>` from a 4-char uppercase RFC 4648 base32
+/// `room_tag` and 5 entropy bytes (40 bits) indexed into `db_sync.PAIR_CODE_WORDS`.
+pub fn pc_format_code(room_tag: str, entropy: [u8; 5]) -> str fails { CliError } {
+    try { db_sync.pr_code_format(room_tag, entropy)? }
+    catch { e => if e == db_sync.SyncError.InvalidFormat { fail .Corrupt } else { fail .Usage } }
+}
+
+/// Parses and normalizes `<TAG>.<w0>-<w1>-<w2>-<w3>-<w4>` into `(room_tag, phrase)`,
+/// accepting mixed case, rejecting malformed tags, syntax, and unknown words.
+pub fn pc_parse_code(code: str) -> (str, str) fails { CliError } {
+    try { db_sync.pr_code_parse(code)? } catch { _ => fail .Usage }
+}
+
+priv fn pc_random_tag() -> str needs { std.sys.Random } fails { CliError } {
+    let rv = hx_rand_bytes(3u64)?
+    defer hx_wipe_vec_mut(mut rv)
+    let v: [u8] = rv.view_of()
+    let raw: u32 = (v[0].to_u32() << 16u32) | (v[1].to_u32() << 8u32) | v[2].to_u32()
+    let x: u32 = raw >> 4u32
+    let out: str = ""
+    for i: u64 in 0..PC_ROOM_TAG_LEN {
+        let shift: u32 = (15u64 - i * 5u64).to_u32()
+        let idx: u64 = ((x >> shift) & 31u32).to_u64()
+        out.push_byte(db_sync.PAIR_CODE_B32.byte(idx) & 127u8)
+    }
+    out
+}
+
+priv fn pc_room_id(room_tag: str) -> [u8; 16] fails { CliError } {
+    try { db_sync.pr_code_room_id(room_tag)? } catch { _ => fail .Crypto }
+}
+
+priv fn pc_prologue(room_id: [u8; 16]) -> std.bytes.Bytes {
+    let prologue = std.bytes.Bytes.with_capacity(PC_PROLOGUE.len() + 16u64)
+    prologue.push_str(PC_PROLOGUE)
+    prologue.push_bytes(room_id)
+    prologue
+}
+
+priv fn pc_cpace_sid(room_id: [u8; 16], hh: [u8; 32]) -> [u8; 16] fails { CliError } {
+    let buf = std.bytes.Bytes.with_capacity(48u64)
+    defer buf.zeroize()
+    buf.push_bytes(room_id)
+    buf.push_bytes(hh)
+    let digest: [u8; 32] = try { db_crypto.blake3_hash(buf.view_of())? } catch { _ => fail .Crypto }
+    defer db_crypto.wipe_bytes(mut digest)
+    hx_copy_16(digest, 0u64)
+}
+
+priv fn pc_init_hs(
+    role: db_crypto.NoiseRole,
+    prologue: [u8],
+    noise_sk: [u8; 32],
+    eph_sk: [u8; 32],
+    psk: [u8; 32],
+) -> db_crypto.NoiseHandshake fails { CliError } {
+    try {
+        db_crypto.noise_init_handshake(
+            db_crypto.NoisePattern.XXpsk0, role, prologue, noise_sk, eph_sk, Option.None, psk,
+        )?
+    } catch { _ => fail .Crypto }
+}
+
+priv fn pc_try_host_m0(
+    prologue: [u8],
+    noise_sk: [u8; 32],
+    eph_sk: [u8; 32],
+    psk: [u8; 32],
+    m0: [u8],
+) -> Option<Vec<u8>> {
+    let hs = match try { pc_init_hs(db_crypto.NoiseRole.Responder, prologue, noise_sk, eph_sk, psk)? } {
+        Result.Ok { value: h } => h,
+        Result.Err { .. } => return Option.None,
+    }
+    defer db_crypto.noise_wipe_handshake(mut hs)
+    match try { db_crypto.noise_read_message(mut hs, m0)? } {
+        Result.Ok { value: p0 } => {
+            let empty = p0.len() == 0u64
+            hx_wipe_vec_mut(mut p0)
+            if !empty { return Option.None }
+        }
+        Result.Err { .. } => return Option.None,
+    }
+    match try { db_crypto.noise_write_message(mut hs, b"")? } {
+        Result.Ok { value: m1 } => Option.Some { value: m1 },
+        Result.Err { .. } => Option.None,
+    }
+}
+
+priv fn pc_step_host_m2(
+    prologue: [u8],
+    noise_sk: [u8; 32],
+    eph_sk: [u8; 32],
+    psk: [u8; 32],
+    m0: [u8],
+    m2: [u8],
+) -> db_crypto.NoiseDatagramPair fails { CliError } {
+    let hs = pc_init_hs(db_crypto.NoiseRole.Responder, prologue, noise_sk, eph_sk, psk)?
+    errdefer db_crypto.noise_wipe_handshake(mut hs)
+    let p0 = try { db_crypto.noise_read_message(mut hs, m0)? } catch { _ => fail .Crypto }
+    let p0_ok = p0.len() == 0u64
+    hx_wipe_vec_mut(mut p0)
+    if !p0_ok { fail .Crypto }
+    let m1_tmp = try { db_crypto.noise_write_message(mut hs, b"")? } catch { _ => fail .Crypto }
+    hx_wipe_vec_mut(mut m1_tmp)
+    let p2 = try { db_crypto.noise_read_message(mut hs, m2)? } catch { _ => fail .Crypto }
+    let p2_ok = p2.len() == 0u64
+    hx_wipe_vec_mut(mut p2)
+    if !p2_ok { fail .Crypto }
+    try { db_crypto.noise_split_datagram(mut hs)? } catch { _ => fail .Crypto }
+}
+
+priv fn pc_try_host_m2(
+    prologue: [u8],
+    noise_sk: [u8; 32],
+    eph_sk: [u8; 32],
+    psk: [u8; 32],
+    m0: [u8],
+    m2: [u8],
+) -> Option<db_crypto.NoiseDatagramPair> {
+    match try { pc_step_host_m2(prologue, noise_sk, eph_sk, psk, m0, m2)? } {
+        Result.Ok { value: pair } => Option.Some { value: move pair },
+        Result.Err { .. } => Option.None,
+    }
+}
+
+priv fn pc_host_hs(
+    fd: std.os.Fd,
+    noise_sk: [u8; 32],
+    psk: [u8; 32],
+    room_id: [u8; 16],
+    deadline: u64,
+) -> (db_mesh.Endpoint, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    let peer = db_mesh.Endpoint { ip: 0u32, port: 0u16 }
+    let prologue = pc_prologue(room_id)
+    defer prologue.zeroize()
+    let pv: [u8] = prologue.view_of()
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        let Option.Some { value: pkt } = po_wait_pkt(fd, pc_tag_m0, false, peer, po_until(now, deadline)) else { continue }
+        let (src, m0_body) = move pkt
+        defer hx_wipe_vec_mut(mut m0_body)
+        let eph_sk = nc_rand_32()?
+        defer db_crypto.wipe_bytes(mut eph_sk)
+        let Option.Some { value: m1 } = pc_try_host_m0(pv, noise_sk, eph_sk, psk, m0_body.view_of()) else { continue }
+        defer hx_wipe_vec_mut(mut m1)
+        let m2_cap = nc_sat_add(nc_now_ms(), pc_m2_wait_ms)
+        let m2_dl = if m2_cap < deadline { m2_cap } else { deadline }
+        let sent: bool = false
+        let last_send: u64 = 0u64
+        while nc_now_ms() < m2_dl {
+            let now2 = nc_now_ms()
+            if !sent || nc_expired(now2, last_send, NC_RTO_MS) {
+                nc_send_tagged(fd, src, pc_tag_m1, m1.view_of())?
+                sent = true
+                last_send = now2
+            }
+            if po_wait_pkt(fd, pc_tag_m2, true, src, po_until(now2, m2_dl)) is Option.Some { value: pkt2 } {
+                let (_, b2) = move pkt2
+                let maybe = pc_try_host_m2(pv, noise_sk, eph_sk, psk, m0_body.view_of(), b2.view_of())
+                hx_wipe_vec_mut(mut b2)
+                if move maybe is Option.Some { value: pair } { return (src, move pair) }
+            }
+        }
+    }
+}
+
+priv fn pc_step_join_m1(
+    prologue: [u8],
+    noise_sk: [u8; 32],
+    eph_sk: [u8; 32],
+    psk: [u8; 32],
+    m1: [u8],
+) -> (Vec<u8>, db_crypto.NoiseDatagramPair) fails { CliError } {
+    let hs = pc_init_hs(db_crypto.NoiseRole.Initiator, prologue, noise_sk, eph_sk, psk)?
+    errdefer db_crypto.noise_wipe_handshake(mut hs)
+    let m0_tmp = try { db_crypto.noise_write_message(mut hs, b"")? } catch { _ => fail .Crypto }
+    hx_wipe_vec_mut(mut m0_tmp)
+    let p1 = try { db_crypto.noise_read_message(mut hs, m1)? } catch { _ => fail .Crypto }
+    let p1_ok = p1.len() == 0u64
+    hx_wipe_vec_mut(mut p1)
+    if !p1_ok { fail .Crypto }
+    let m2 = try { db_crypto.noise_write_message(mut hs, b"")? } catch { _ => fail .Crypto }
+    errdefer hx_wipe_vec_mut(mut m2)
+    let pair = try { db_crypto.noise_split_datagram(mut hs)? } catch { _ => fail .Crypto }
+    (m2, move pair)
+}
+
+priv fn pc_try_join_m1(
+    prologue: [u8],
+    noise_sk: [u8; 32],
+    eph_sk: [u8; 32],
+    psk: [u8; 32],
+    m1: [u8],
+) -> Option<(Vec<u8>, db_crypto.NoiseDatagramPair)> {
+    match try { pc_step_join_m1(prologue, noise_sk, eph_sk, psk, m1)? } {
+        Result.Ok { value: out } => Option.Some { value: move out },
+        Result.Err { .. } => Option.None,
+    }
+}
+
+priv fn pc_join_hs(
+    fd: std.os.Fd,
+    target: db_mesh.Endpoint,
+    noise_sk: [u8; 32],
+    psk: [u8; 32],
+    room_id: [u8; 16],
+    eph_sk: [u8; 32],
+    deadline: u64,
+) -> (Vec<u8>, db_crypto.NoiseDatagramPair) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let prologue = pc_prologue(room_id)
+    defer prologue.zeroize()
+    let pv: [u8] = prologue.view_of()
+    let m0: Vec<u8> = {
+        let hs0 = pc_init_hs(db_crypto.NoiseRole.Initiator, pv, noise_sk, eph_sk, psk)?
+        defer db_crypto.noise_wipe_handshake(mut hs0)
+        try { db_crypto.noise_write_message(mut hs0, b"")? } catch { _ => fail .Crypto }
+    }
+    defer hx_wipe_vec_mut(mut m0)
+    let sent: bool = false
+    let last_send: u64 = 0u64
+    loop {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
+            nc_send_tagged(fd, target, pc_tag_m0, m0.view_of())?
+            sent = true
+            last_send = now
+        }
+        if po_wait_pkt(fd, pc_tag_m1, true, target, po_until(now, deadline)) is Option.Some { value: pkt } {
+            let (_, b1) = move pkt
+            let maybe = pc_try_join_m1(pv, noise_sk, eph_sk, psk, b1.view_of())
+            hx_wipe_vec_mut(mut b1)
+            if move maybe is Option.Some { value: out } { return move out }
+        }
+    }
+}
+
+priv fn pc_host_cpace(
+    fd: std.os.Fd,
+    peer: db_mesh.Endpoint,
+    mut dg: db_crypto.NoiseDatagram,
+    prs: [u8],
+    sid: [u8; 16],
+    hh: [u8; 32],
+    scalar: [u8; 32],
+    deadline: u64,
+) -> pc_JoinKeys needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let j_pub: [u8; 32] = [0u8; 32]
+    let got_pub: bool = false
+    while !got_pub {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if po_recv_enc(fd, peer, mut dg, po_until(now, deadline)) is Option.Some { value: pt } {
+            let pv: [u8] = pt.view_of()
+            if pv.len() == 33u64 && pv[0] == pc_msg_cpace_pub {
+                j_pub = hx_copy_32(pv, 1u64)
+                got_pub = true
+            }
+            hx_wipe_vec_mut(mut pt)
+        }
+    }
+    let my_share = try {
+        db_sync.pr_cpace_public(prs, sid, false, scalar)?
+    } catch { err => fail po_map_sync(err) }
+    let (my_mac, exp_peer) = try {
+        db_sync.pr_cpace_confirm(prs, sid, hh, false, j_pub, scalar)?
+    } catch { err => fail po_map_sync(err) }
+    defer db_crypto.wipe_bytes(mut my_mac)
+    defer db_crypto.wipe_bytes(mut exp_peer)
+    let resp = std.bytes.Bytes.with_capacity(65u64)
+    defer resp.zeroize()
+    resp.push_byte(pc_msg_cpace_resp)
+    resp.push_bytes(my_share)
+    resp.push_bytes(my_mac)
+    let sent: bool = false
+    let last_send: u64 = 0u64
+    let join_plain: Vec<u8> = []
+    let have_join: bool = false
+    while !have_join {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
+            po_send_enc(fd, peer, mut dg, resp.view_of())?
+            sent = true
+            last_send = now
+        }
+        if po_recv_enc(fd, peer, mut dg, po_until(now, deadline)) is Option.Some { value: pt } {
+            let pv: [u8] = pt.view_of()
+            if pv.len() >= 1u64 && pv[0] == pc_msg_join {
+                if pv.len() != 129u64 {
+                    hx_wipe_vec_mut(mut pt)
+                    fail .Corrupt
+                }
+                join_plain = pt
+                have_join = true
+            } else {
+                hx_wipe_vec_mut(mut pt)
+            }
+        }
+    }
+    defer hx_wipe_vec_mut(mut join_plain)
+    let peer_mac = hx_copy_32(join_plain, 1u64)
+    defer db_crypto.wipe_bytes(mut peer_mac)
+    if !db_sync.pr_cpace_verify(exp_peer, peer_mac) { fail .Auth }
+    pc_JoinKeys {
+        ed_pk: hx_copy_32(join_plain, 33u64),
+        kem_pk: hx_copy_32(join_plain, 65u64),
+        noise_pk: hx_copy_32(join_plain, 97u64),
+    }
+}
+
+priv fn pc_join_cpace(
+    fd: std.os.Fd,
+    target: db_mesh.Endpoint,
+    mut dg: db_crypto.NoiseDatagram,
+    m2: [u8],
+    prs: [u8],
+    sid: [u8; 16],
+    hh: [u8; 32],
+    scalar: [u8; 32],
+    keys: pc_JoinKeys,
+    auto_yes: bool,
+    deadline: u64,
+) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { CliError } {
+    let my_share = try {
+        db_sync.pr_cpace_public(prs, sid, true, scalar)?
+    } catch { err => fail po_map_sync(err) }
+    let pub_msg = std.bytes.Bytes.with_capacity(33u64)
+    defer pub_msg.zeroize()
+    pub_msg.push_byte(pc_msg_cpace_pub)
+    pub_msg.push_bytes(my_share)
+    let sent: bool = false
+    let last_send: u64 = 0u64
+    let host_share: [u8; 32] = [0u8; 32]
+    let host_mac: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut host_mac)
+    let got_resp: bool = false
+    while !got_resp {
+        let now = nc_now_ms()
+        if now >= deadline { fail .Timeout }
+        if !sent || nc_expired(now, last_send, NC_RTO_MS) {
+            nc_send_tagged(fd, target, pc_tag_m2, m2)?
+            po_send_enc(fd, target, mut dg, pub_msg.view_of())?
+            sent = true
+            last_send = now
+        }
+        if po_recv_enc(fd, target, mut dg, po_until(now, deadline)) is Option.Some { value: pt } {
+            let pv: [u8] = pt.view_of()
+            if pv.len() == 65u64 && pv[0] == pc_msg_cpace_resp {
+                host_share = hx_copy_32(pv, 1u64)
+                host_mac = hx_copy_32(pv, 33u64)
+                got_resp = true
+            }
+            hx_wipe_vec_mut(mut pt)
+        }
+    }
+    let (my_mac, exp_peer) = try {
+        db_sync.pr_cpace_confirm(prs, sid, hh, true, host_share, scalar)?
+    } catch { err => fail po_map_sync(err) }
+    defer db_crypto.wipe_bytes(mut my_mac)
+    defer db_crypto.wipe_bytes(mut exp_peer)
+    if !db_sync.pr_cpace_verify(exp_peer, host_mac) { fail .Auth }
+    let sas = try { db_sync.pr_sas_code(hh)? } catch { _ => fail .Crypto }
+    po_confirm_sas(auto_yes, sas)?
+    let join = std.bytes.Bytes.with_capacity(129u64)
+    errdefer join.zeroize()
+    join.push_byte(pc_msg_join)
+    join.push_bytes(my_mac)
+    join.push_bytes(keys.ed_pk)
+    join.push_bytes(keys.kem_pk)
+    join.push_bytes(keys.noise_pk)
+    join.into_vec()
+}
+
+priv fn pc_check_remote_admin(
+    bundle_bytes: [u8],
+    rs_opt: Option<[u8; 32]>,
+    self_noise_pk: [u8; 32],
+) fails { CliError } {
+    let Option.Some { value: rs } = rs_opt else { fail .Auth }
+    let bundle = po_decode_bundle(bundle_bytes)?
+    defer po_wipe_bundle(mut bundle)
+    let n: u64 = bundle.chain.len()
+    if n == 0u64 { fail .Corrupt }
+    let latest = try { bt_decode_manifest(bundle.chain[n - 1u64].view_of())? } catch { _ => fail .Corrupt }
+    for i: u64 in 0..latest.members.len() {
+        let rec = latest.members[i]
+        if rec.active && rec.role == db_vault.MemberRole.Admin
+            && db_crypto.ct_eq(rec.noise_pk, rs)
+            && !db_crypto.ct_eq(rec.noise_pk, self_noise_pk) {
+            return ()
+        }
+    }
+    fail .Auth
+}
+
+/// Host a short-code pairing session: unlock vault, generate and print
+/// `<TAG>.<w0>-<w1>-<w2>-<w3>-<w4>`, run `Noise_XXpsk0` (public PSK `[0; 32]`, never the
+/// code), authenticate with single-attempt `CPace` bound to `handshake_hash`, confirm
+/// unless `auto_yes`, mint rotated `Epoch e+1`, and deliver onboarding bundle.
+pub fn pc_host_code(
+    vault_dir: str,
+    listen_str: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let pw_buf = std.bytes.Bytes.from_vec(hx_read_password(Option.None, "DEADBOLT_PASSWORD")?)
+    defer pw_buf.zeroize()
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let sk = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let (fd, bound) = nc_bind_udp_quiet(listen_str)?
+    defer std.sys.Net.close_quiet(move fd)
+    let rnd = hx_rand_bytes(5u64)?
+    defer hx_wipe_vec_mut(mut rnd)
+    let rv: [u8] = rnd.view_of()
+    let entropy: [u8; 5] = [rv[0], rv[1], rv[2], rv[3], rv[4]]
+    defer db_crypto.wipe_bytes(mut entropy)
+    let room_tag = pc_random_tag()?
+    let code = pc_format_code(room_tag, entropy)?
+    let room_id = pc_room_id(room_tag)?
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    hx_write_out("pair_code: $code\n")?
+    let ep_str = db_mesh.ms_format_endpoint(bound)
+    hx_write_out("listening: $ep_str\n")?
+    let code_buf = std.bytes.Bytes.with_capacity(code.len())
+    defer code_buf.zeroize()
+    code_buf.push_str(code)
+    let psk: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut psk)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let (peer, pair) = pc_host_hs(fd, u.noise_sk, psk, room_id, deadline)?
+    defer db_crypto.noise_wipe_datagram_pair(mut pair)
+    let sid = pc_cpace_sid(room_id, pair.handshake_hash)?
+    defer db_crypto.wipe_bytes(mut sid)
+    let scalar = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut scalar)
+    let keys = pc_host_cpace(
+        fd, peer, mut pair.direct, code_buf.view_of(), sid, pair.handshake_hash, scalar, deadline,
+    )?
+    let rs_ok: bool = match pair.remote_static {
+        Option.Some { value: rsv } => db_crypto.ct_eq(rsv, keys.noise_pk),
+        Option.None => false,
+    }
+    if !rs_ok { fail .Auth }
+    let sas = try { db_sync.pr_sas_code(pair.handshake_hash)? } catch { _ => fail .Crypto }
+    po_confirm_sas(auto_yes, sas)?
+    let j_dev = try {
+        db_vault.device_id_from_keys(
+            db_vault.KEM_ID_X25519, db_vault.SIG_ID_ED25519, keys.ed_pk, keys.kem_pk, keys.noise_pk,
+        )?
+    } catch { err => fail po_map_vault(err) }
+    let jr = db_vault.DeviceRecord {
+        device_id: j_dev, role: db_vault.MemberRole.Admin, ed_pk: keys.ed_pk,
+        kem_lr_pk: keys.kem_pk, noise_pk: keys.noise_pk, active: true,
+    }
+    let bbytes = po_host_accept_joiner(sh, u, pw_buf.view_of(), sk, jr)?
+    defer hx_wipe_vec_mut(mut bbytes)
+    let committed: bool = po_send_bundle(fd, peer, mut pair.direct, bbytes.view_of(), deadline)?
+    let wait_end = nc_sat_add(nc_now_ms(), pc_commit_wait_ms)
+    let commit_dl = if wait_end < deadline { wait_end } else { deadline }
+    while !committed {
+        let now = nc_now_ms()
+        if now >= commit_dl { break }
+        if po_recv_enc(fd, peer, mut pair.direct, po_until(now, commit_dl)) is Option.Some { value: pt } {
+            if pt.len() == 1u64 && pt[0] == PO_TAG_COMMIT_OK { committed = true }
+            hx_wipe_vec_mut(mut pt)
+        }
+    }
+    if committed { hx_write_out("paired\n")? }
+    else { std.sys.Stdio.eprintln("warning: joiner commit confirmation not received before timeout") }
+}
+
+/// Join a short-code pairing session: parse `code`, connect to `peer_str`,
+/// run `Noise_XXpsk0` + single-attempt `CPace` confirmation bound to `handshake_hash`,
+/// confirm unless `auto_yes`, verify received epoch chain, and initialize `bootstrap.dbv`.
+pub fn pc_join_code(
+    vault_dir: str,
+    code: str,
+    peer_str: str,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw = hx_read_password(Option.None, "DEADBOLT_PASSWORD")?
+    pc_join_code_with_pw(vault_dir, code, peer_str, move pw, auto_yes, timeout_ms)?
+}
+
+pub fn pc_join_code_with_pw(
+    vault_dir: str,
+    code: str,
+    peer_str: str,
+    move password: Vec<u8>,
+    auto_yes: bool,
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let pw_buf = std.bytes.Bytes.from_vec(move password)
+    defer pw_buf.zeroize()
+    let sh = vo_store_handle(vault_dir)?
+    if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is Option.Some { .. } { fail .Exists }
+    let (tag, phrase) = pc_parse_code(code)?
+    if peer_str.len() == 0u64 { fail .Usage }
+    let target = nc_parse_peer_addr(peer_str)?
+    if pw_buf.len() == 0u64 { fail .Usage }
+    let ed_seed = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut ed_seed)
+    let kem_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut kem_sk)
+    let noise_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut noise_sk)
+    let eph_sk = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut eph_sk)
+    let ed_pk = db_crypto.ed25519_public(ed_seed)
+    let kem_pk = db_crypto.x25519_public(kem_sk)
+    let noise_pk = db_crypto.x25519_public(noise_sk)
+    let room_id = pc_room_id(tag)?
+    let canonical: str = tag.clone()
+    canonical.push_byte(46u8)
+    canonical.push(phrase)
+    let code_buf = std.bytes.Bytes.with_capacity(canonical.len())
+    defer code_buf.zeroize()
+    code_buf.push_str(canonical)
+    let psk: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut psk)
+    let fd = po_bind_for_target(target)?
+    defer std.sys.Net.close_quiet(move fd)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let (m2, pair) = pc_join_hs(fd, target, noise_sk, psk, room_id, eph_sk, deadline)?
+    defer db_crypto.noise_wipe_datagram_pair(mut pair)
+    defer hx_wipe_vec_mut(mut m2)
+    let remote_static = pair.remote_static
+    let sid = pc_cpace_sid(room_id, pair.handshake_hash)?
+    defer db_crypto.wipe_bytes(mut sid)
+    let scalar = nc_rand_32()?
+    defer db_crypto.wipe_bytes(mut scalar)
+    let jkeys = pc_JoinKeys { ed_pk: ed_pk, kem_pk: kem_pk, noise_pk: noise_pk }
+    let join_msg = pc_join_cpace(
+        fd, target, mut pair.direct, m2.view_of(), code_buf.view_of(), sid, pair.handshake_hash,
+        scalar, jkeys, auto_yes, deadline,
+    )?
+    defer hx_wipe_vec_mut(mut join_msg)
+    let bbytes = po_recv_bundle(fd, target, mut pair.direct, join_msg.view_of(), b"", deadline)?
+    defer hx_wipe_vec_mut(mut bbytes)
+    pc_check_remote_admin(bbytes.view_of(), remote_static, noise_pk)?
+    let eseq = po_join_apply_bundle(vault_dir, bbytes.view_of(), ed_seed, kem_sk, noise_sk, pw_buf.view_of())?
+    let ok_msg: [u8; 1] = [PO_TAG_COMMIT_OK]
+    let _ = try { po_send_enc(fd, target, mut pair.direct, ok_msg)? }
+    hx_write_out("paired (epoch_seq=$eseq)\n")?
+}
+
+/// Parse and execute `deadbolt pair host --code`.
+pub fn pc_parse_pair_host(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let listen_opt: Option<str> = Option.None
+    let saw_code: bool = false
+    let auto_yes: bool = false
+    let timeout_opt: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" { vault = mn_next_arg(args, mut i)?
+        } else if a == "--code" {
+            if saw_code { fail .Usage }
+            saw_code = true
+        } else if a == "--udp-listen" {
+            if listen_opt is Option.Some { .. } { fail .Usage }
+            listen_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--yes" { auto_yes = true
+        } else if a == "--timeout-ms" {
+            if timeout_opt is Option.Some { .. } { fail .Usage }
+            timeout_opt = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    if !saw_code { fail .Usage }
+    let listen: str = match listen_opt { Option.Some { value } => value, Option.None => PO_DEFAULT_LISTEN }
+    if listen.len() == 0u64 { fail .Usage }
+    let timeout_ms: u64 = match timeout_opt { Option.Some { value } => value, Option.None => PO_DEFAULT_TIMEOUT_MS }
+    pc_host_code(vault, listen, auto_yes, timeout_ms)?
+}
+
+/// Parse and execute `deadbolt pair join --code CODE --peer ADDR`.
+pub fn pc_parse_pair_join(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let code_opt: Option<str> = Option.None
+    let peer_opt: Option<str> = Option.None
+    let auto_yes: bool = false
+    let timeout_opt: Option<u64> = Option.None
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--" {
+            if i + 1u64 < args.len() { fail .Usage }
+            break
+        } else if a == "--vault" { vault = mn_next_arg(args, mut i)?
+        } else if a == "--code" {
+            if code_opt is Option.Some { .. } { fail .Usage }
+            code_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--peer" {
+            if peer_opt is Option.Some { .. } { fail .Usage }
+            peer_opt = Option.Some { value: mn_next_arg(args, mut i)? }
+        } else if a == "--yes" { auto_yes = true
+        } else if a == "--timeout-ms" {
+            if timeout_opt is Option.Some { .. } { fail .Usage }
+            timeout_opt = Option.Some { value: hx_parse_u64(mn_next_arg(args, mut i)?)? }
+        } else { fail .Usage }
+        i += 1u64
+    }
+    let code: str = match code_opt {
+        Option.Some { value } => value,
+        Option.None => {
+            let Option.Some { value } = std.sys.Env.var("DEADBOLT_PAIR_CODE") else { fail .Usage }
+            hx_trim_line(value)
+        }
+    }
+    let Option.Some { value: peer } = peer_opt else { fail .Usage }
+    if code.len() == 0u64 || peer.len() == 0u64 { fail .Usage }
+    let timeout_ms: u64 = match timeout_opt { Option.Some { value } => value, Option.None => PO_DEFAULT_TIMEOUT_MS }
+    pc_join_code(vault, code, peer, auto_yes, timeout_ms)?
+}

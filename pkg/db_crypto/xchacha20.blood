@@ -1,0 +1,87 @@
+/// XChaCha20-Poly1305 per draft-irtf-cfrg-xchacha (Wave 1a hole `xchacha20`, prefix `xcc_`).
+/// See `INTERFACE.md` §2.6.
+namespace db_crypto
+
+priv const xcc_SIGMA0: u32 = 0x61707865
+priv const xcc_SIGMA1: u32 = 0x3320646e
+priv const xcc_SIGMA2: u32 = 0x79622d32
+priv const xcc_SIGMA3: u32 = 0x6b206574
+
+/// The ChaCha quarter round on the HChaCha20 working state.
+@inline
+priv fn xcc_round(mut x: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    x[a] = x[a].wrapping_add(x[b])
+    x[d] = (x[d] ^ x[a]).rotate_left(16)
+    x[c] = x[c].wrapping_add(x[d])
+    x[b] = (x[b] ^ x[c]).rotate_left(12)
+    x[a] = x[a].wrapping_add(x[b])
+    x[d] = (x[d] ^ x[a]).rotate_left(8)
+    x[c] = x[c].wrapping_add(x[d])
+    x[b] = (x[b] ^ x[c]).rotate_left(7)
+}
+
+/// Overwrites the HChaCha20 state words with opaque zero stores and read-back.
+priv fn xcc_wipe_words(mut w: [u32; 16]) {
+    for i: u64 in 0..16 { w[i] = 0u32.black_box() }
+    let seen: u32 = 0
+    for i: u64 in 0..16 { seen = seen | w[i.black_box()] }
+    let _kept: u32 = seen.black_box()
+}
+
+/// HChaCha20 (draft-irtf-cfrg-xchacha §2.2): 20 rounds over the constants, key and
+/// 16-byte nonce, without the final feed-forward addition. Outputs words 0..4 and
+/// 12..16 little-endian as the 32-byte subkey and wipes the state before returning.
+pub fn hchacha20(key: [u8; 32], nonce16: [u8; 16]) -> [u8; 32] fails { CryptoError } {
+    let x: [u32; 16] = [0; 16]
+    x[0] = xcc_SIGMA0
+    x[1] = xcc_SIGMA1
+    x[2] = xcc_SIGMA2
+    x[3] = xcc_SIGMA3
+    for i: u64 in 0..8 { x[4 + i] = std.bytes.load_u32_le(key, 4 * i) }
+    for i: u64 in 0..4 { x[12 + i] = std.bytes.load_u32_le(nonce16, 4 * i) }
+    for _ in 0..10 {
+        xcc_round(mut x, 0, 4, 8, 12)
+        xcc_round(mut x, 1, 5, 9, 13)
+        xcc_round(mut x, 2, 6, 10, 14)
+        xcc_round(mut x, 3, 7, 11, 15)
+        xcc_round(mut x, 0, 5, 10, 15)
+        xcc_round(mut x, 1, 6, 11, 12)
+        xcc_round(mut x, 2, 7, 8, 13)
+        xcc_round(mut x, 3, 4, 9, 14)
+    }
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..4 {
+        std.bytes.store_u32_le_slice(mut out, 4 * i, x[i])
+        std.bytes.store_u32_le_slice(mut out, 16 + 4 * i, x[12 + i])
+    }
+    xcc_wipe_words(mut x)
+    out
+}
+
+/// XChaCha20-Poly1305 seal (draft-irtf-cfrg-xchacha §2.3): derives the subkey with HChaCha20
+/// and seals under the 12-byte nonce `0x00000000 || nonce[16..24]`, wiping the subkey on exit.
+pub fn xchacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 24], aad: [u8], plain: [u8]) -> Vec<u8> fails { CryptoError } {
+    let nonce16: [u8; 16] = [0; 16]
+    for i: u64 in 0..16 { nonce16[i] = nonce[i] }
+    let subkey = hchacha20(key, nonce16)?
+    defer wipe_bytes(mut subkey)
+    let subnonce: [u8; 12] = [0; 12]
+    for i: u64 in 0..8 { subnonce[4 + i] = nonce[16 + i] }
+    chacha20_poly1305_seal(subkey, subnonce, aad, plain)
+}
+
+/// XChaCha20-Poly1305 open (draft-irtf-cfrg-xchacha §2.3): derives the subkey, opens with
+/// `chacha20_poly1305_open`, and wipes the subkey on both success and failure.
+pub fn xchacha20_poly1305_open(key: [u8; 32], nonce: [u8; 24], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    let nonce16: [u8; 16] = [0; 16]
+    for i: u64 in 0..16 { nonce16[i] = nonce[i] }
+    let subkey = hchacha20(key, nonce16)?
+    defer wipe_bytes(mut subkey)
+    let subnonce: [u8; 12] = [0; 12]
+    for i: u64 in 0..8 { subnonce[4 + i] = nonce[16 + i] }
+    try {
+        chacha20_poly1305_open(subkey, subnonce, aad, sealed)?
+    } catch {
+        err => fail err
+    }
+}

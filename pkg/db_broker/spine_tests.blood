@@ -1,0 +1,18 @@
+/// Tests for `db_broker` spine constants and identities.
+namespace db_broker
+
+test "brp_constants_and_ids" {
+    assert BROKER_HANDLE_LEN == 16
+    assert BROKER_PEER_TAG_LEN == 16
+    assert BROKER_DEFAULT_AUDIT_CAP == 4096
+
+    let p1 = PeerId { bytes: [0x01; 32] }
+    let p2 = PeerId { bytes: [0x02; 32] }
+    assert p1 == PeerId { bytes: [0x01; 32] }
+    assert p1 != p2
+
+    let h1 = CapHandle { id: [0xaa; 16] }
+    let h2 = CapHandle { id: [0xbb; 16] }
+    assert h1 == CapHandle { id: [0xaa; 16] }
+    assert h1 != h2
+}

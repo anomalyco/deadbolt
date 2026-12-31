@@ -1,0 +1,521 @@
+/// FIPS 203 ML-KEM-768 key encapsulation mechanism (Wave 2a hole `ml_kem_768`, prefix `mlk_`).
+/// Pure Blood over `sha3.blood` (FIPS 202); see `INTERFACE.md` §2.14.
+namespace db_crypto
+
+/// Module rank `k = 3` for ML-KEM-768 (`n = 256`, `q = 3329`, `eta_1 = eta_2 = 2`, `d_u = 10`, `d_v = 4`).
+pub const MLKEM768_K: u64 = 3
+/// Encapsulation (public) key length in bytes (`384 * 3 + 32`).
+pub const MLKEM768_EK_LEN: u64 = 1184
+/// Decapsulation (secret) key length in bytes (`768 * 3 + 96`).
+pub const MLKEM768_DK_LEN: u64 = 2400
+/// Ciphertext length in bytes (`32 * (10 * 3 + 4)`).
+pub const MLKEM768_CT_LEN: u64 = 1088
+/// Shared secret length in bytes (256 bits).
+pub const MLKEM768_SS_LEN: u64 = 32
+/// Deterministic seed length (`d`, `z`, and `m`) in bytes.
+pub const MLKEM768_SEED_LEN: u64 = 32
+
+/// ML-KEM-768 keypair: encapsulation key `ek` (1,184 B) and decapsulation key `dk` (2,400 B).
+/// Callers must wipe `dk` via `wipe_bytes` once finished.
+pub struct MlKem768Keypair {
+    pub ek: Vec<u8>,
+    pub dk: Vec<u8>,
+}
+
+/// ML-KEM-768 encapsulation output: ciphertext `ct` (1,088 B) and 32-byte shared secret `ss`.
+/// Callers must wipe `ss` via `wipe_bytes` once finished.
+pub struct MlKem768Encap {
+    pub ct: Vec<u8>,
+    pub ss: [u8; 32],
+}
+
+priv const mlk_q: i64 = 3329i64
+priv const mlk_q_half: i64 = 1664i64
+priv const mlk_c_round: i64 = 330282857i64
+
+/// Bit-reversed powers of 17: `zeta[i] = 17^{BitRev7(i)} mod 3329`.
+priv const mlk_zetas: [i64; 128] = [
+    1i64, 1729i64, 2580i64, 3289i64, 2642i64, 630i64, 1897i64, 848i64,
+    1062i64, 1919i64, 193i64, 797i64, 2786i64, 3260i64, 569i64, 1746i64,
+    296i64, 2447i64, 1339i64, 1476i64, 3046i64, 56i64, 2240i64, 1333i64,
+    1426i64, 2094i64, 535i64, 2882i64, 2393i64, 2879i64, 1974i64, 821i64,
+    289i64, 331i64, 3253i64, 1756i64, 1197i64, 2304i64, 2277i64, 2055i64,
+    650i64, 1977i64, 2513i64, 632i64, 2865i64, 33i64, 1320i64, 1915i64,
+    2319i64, 1435i64, 807i64, 452i64, 1438i64, 2868i64, 1534i64, 2402i64,
+    2647i64, 2617i64, 1481i64, 648i64, 2474i64, 3110i64, 1227i64, 910i64,
+    17i64, 2761i64, 583i64, 2649i64, 1637i64, 723i64, 2288i64, 1100i64,
+    1409i64, 2662i64, 3281i64, 233i64, 756i64, 2156i64, 3015i64, 3050i64,
+    1703i64, 1651i64, 2789i64, 1789i64, 1847i64, 952i64, 1461i64, 2687i64,
+    939i64, 2308i64, 2437i64, 2388i64, 733i64, 2337i64, 268i64, 641i64,
+    1584i64, 2298i64, 2037i64, 3220i64, 375i64, 2549i64, 2090i64, 1645i64,
+    1063i64, 319i64, 2773i64, 757i64, 2099i64, 561i64, 2466i64, 2594i64,
+    2804i64, 1092i64, 403i64, 1026i64, 1143i64, 2150i64, 2775i64, 886i64,
+    1722i64, 1212i64, 1874i64, 1029i64, 2110i64, 2935i64, 885i64, 2154i64,
+]
+
+/// Volatile wipe of a signed word slice, with read-back so LLVM cannot drop the stores.
+priv fn mlk_wipe_i64(mut w: [i64]) {
+    for i: u64 in 0..w.len() { w[i] = 0i64.black_box() }
+    let seen: i64 = 0i64
+    for i: u64 in 0..w.len() { seen = seen | w[i.black_box()] }
+    let _kept = seen.black_box()
+}
+
+/// Constant-time select: `a` when bit is 1 and `b` when bit is 0.
+priv fn mlk_ct_select_u8(bit: u8, a: u8, b: u8) -> u8 {
+    let m: u8 = 0u8.wrapping_sub(bit.black_box()).black_box()
+    (a & m) | (b & ~m)
+}
+
+/// Constant-time equality bit (1 when equal, 0 otherwise) over equal-length slices.
+priv fn mlk_ct_eq_bit_u8(a: [u8], b: [u8]) -> u8 {
+    let diff: u8 = 0u8
+    for i: u64 in 0..a.len() {
+        diff = (diff | (a[i] ^ b[i])).black_box()
+    }
+    let nz = ((diff | 0u8.wrapping_sub(diff)).black_box() >> 7) & 1u8
+    (nz ^ 1u8).black_box()
+}
+
+@inline
+priv fn mlk_add(a: i64, b: i64) -> i64 {
+    let s = a + b
+    let m = ((mlk_q - 1i64 - s) >> 63).black_box()
+    s + m * mlk_q
+}
+
+@inline
+priv fn mlk_sub(a: i64, b: i64) -> i64 {
+    let d = a - b
+    let m = (d >> 63).black_box()
+    d - m * mlk_q
+}
+
+@inline
+priv fn mlk_reduce_coeff(x: i64) -> i64 {
+    let m = ((mlk_q - 1i64 - x) >> 63).black_box()
+    x + m * mlk_q
+}
+
+@inline
+priv fn mlk_mul(a: i64, b: i64) -> i64 {
+    let x = a * b
+    let qhat = (x * 20158i64) >> 26
+    let r = x - qhat * mlk_q
+    mlk_reduce_coeff(r)
+}
+
+@inline
+priv fn mlk_compress(x: i64, d: u64) -> i64 {
+    let num = (x << d.to_i64()) + mlk_q_half
+    let t = (num * mlk_c_round) >> 40
+    t & ((1i64 << d.to_i64()) - 1i64)
+}
+
+@inline
+priv fn mlk_decompress(y: i64, d: u64) -> i64 {
+    (y * mlk_q + (1i64 << (d - 1u64).to_i64())) >> d.to_i64()
+}
+
+/// NTT over 256 coefficients at `off` in a flat polynomial vector (FIPS 203 Algorithm 9).
+priv fn mlk_ntt(mut f: [i64], off: u64) {
+    let k: u64 = 1
+    let len: u64 = 128
+    while len >= 2 {
+        let start: u64 = 0
+        while start < 256 {
+            let z = mlk_zetas[k]
+            k += 1
+            let j: u64 = 0
+            while j < len {
+                let a = f[off + start + j]
+                let t = mlk_mul(z, f[off + start + j + len])
+                f[off + start + j] = mlk_add(a, t)
+                f[off + start + j + len] = mlk_sub(a, t)
+                j += 1
+            }
+            start += 2 * len
+        }
+        len = len >> 1
+    }
+}
+
+/// Inverse NTT (FIPS 203 Algorithm 10) with final multiplication by `128^{-1} mod q`.
+priv fn mlk_intt(mut f: [i64], off: u64) {
+    let i: u64 = 127
+    let len: u64 = 2
+    while len <= 128 {
+        let start: u64 = 0
+        while start < 256 {
+            let z = mlk_zetas[i]
+            i -= 1
+            let j: u64 = 0
+            while j < len {
+                let t = f[off + start + j]
+                let u = f[off + start + j + len]
+                f[off + start + j] = mlk_add(t, u)
+                f[off + start + j + len] = mlk_mul(z, mlk_sub(u, t))
+                j += 1
+            }
+            start += 2 * len
+        }
+        len = len << 1
+    }
+    for j: u64 in 0..256 {
+        f[off + j] = mlk_mul(f[off + j], 3303i64)
+    }
+}
+
+/// ByteEncode_d (FIPS 203 Algorithm 5): packs 256 d-bit coefficients little-endian.
+priv fn mlk_encode_at(src: [i64], off: u64, d: u64, mut dst: [u8], doff: u64) {
+    let mask = (1i64 << d.to_i64()) - 1i64
+    for i: u64 in 0..256 {
+        let x = src[off + i] & mask
+        let base = i * d
+        for b: u64 in 0..d {
+            let pos = base + b
+            let idx = doff + (pos >> 3)
+            let sh = (pos & 7u64).to_i64()
+            let bit = (x >> b.to_i64()) & 1i64
+            let set = (bit << sh).to_u8()
+            dst[idx] = dst[idx] | set
+        }
+    }
+}
+
+/// ByteDecode_d (FIPS 203 Algorithm 6): unpacks 256 d-bit coefficients little-endian.
+priv fn mlk_decode_at(src: [u8], soff: u64, d: u64, mut dst: [i64], doff: u64) {
+    for i: u64 in 0..256 {
+        let val: i64 = 0i64
+        let base = i * d
+        for b: u64 in 0..d {
+            let pos = base + b
+            let byte = src[soff + (pos >> 3)]
+            let bit = ((byte >> (pos & 7u64).to_u8()) & 1u8).to_i64()
+            val = val | (bit << b.to_i64())
+        }
+        dst[doff + i] = val
+    }
+}
+
+/// SampleNTT (FIPS 203 Algorithm 7) from `rho || rx || ry` via streaming SHAKE128.
+priv fn mlk_sample_ntt(rho: [u8], rx: u8, ry: u8, mut dst: [i64; 256]) fails { CryptoError } {
+    let inp: [u8; 34] = [0u8; 34]
+    defer wipe_bytes(mut inp)
+    for i: u64 in 0..32 { inp[i] = rho[i] }
+    inp[32] = rx
+    inp[33] = ry
+    let st = shake128_init(inp)?
+    defer shake_wipe(mut st)
+    let buf: [u8; 168] = [0u8; 168]
+    defer wipe_bytes(mut buf)
+    let blen: u64 = 0
+    let bpos: u64 = 0
+    let cnt: u64 = 0
+    while cnt < 256 {
+        if bpos + 3 > blen {
+            shake_squeeze(mut st, mut buf)?
+            blen = 168
+            bpos = 0
+        }
+        let b0 = buf[bpos].to_i64()
+        let b1 = buf[bpos + 1]
+        let b2 = buf[bpos + 2].to_i64()
+        let d1 = b0 + (b1 & 0x0fu8).to_i64() * 256i64
+        let d2 = (b1 >> 4).to_i64() + b2 * 16i64
+        if d1 < mlk_q {
+            dst[cnt] = d1
+            cnt += 1
+        }
+        if d2 < mlk_q && cnt < 256 {
+            dst[cnt] = d2
+            cnt += 1
+        }
+        bpos += 3
+    }
+}
+
+/// PRF_eta(sigma, nonce) = SHAKE256(sigma || nonce, 128), followed by SamplePolyCBD_2.
+priv fn mlk_prf_cbd2(sigma: [u8], nonce: u8, mut dst: [i64], doff: u64) fails { CryptoError } {
+    let inp: [u8; 33] = [0u8; 33]
+    defer wipe_bytes(mut inp)
+    for i: u64 in 0..32 { inp[i] = sigma[i] }
+    inp[32] = nonce
+    let buf: [u8; 128] = [0u8; 128]
+    defer wipe_bytes(mut buf)
+    let st = shake256_init(inp)?
+    defer shake_wipe(mut st)
+    shake_squeeze(mut st, mut buf)?
+    for i: u64 in 0..256 {
+        let byte = buf[i >> 1]
+        let shift = ((i & 1u64) * 4u64).to_u8()
+        let nib = ((byte >> shift) & 0x0fu8).to_i64()
+        let x = (nib & 1i64) + ((nib >> 1) & 1i64)
+        let y = ((nib >> 2) & 1i64) + ((nib >> 3) & 1i64)
+        dst[doff + i] = mlk_sub(x, y)
+    }
+}
+
+/// Accumulates one NTT-domain base multiplication `acc += a * b` (FIPS 203 Algorithm 11).
+priv fn mlk_basemul_add(mut acc: [i64; 256], a: [i64], aoff: u64, b: [i64], boff: u64) {
+    for i: u64 in 0..64 {
+        let z = mlk_zetas[64 + i]
+        let nz = mlk_sub(0i64, z)
+        let p = 4 * i
+        let a0 = a[aoff + p]
+        let a1 = a[aoff + p + 1]
+        let b0 = b[boff + p]
+        let b1 = b[boff + p + 1]
+        let c0 = mlk_add(mlk_mul(a0, b0), mlk_mul(mlk_mul(a1, b1), z))
+        let c1 = mlk_add(mlk_mul(a0, b1), mlk_mul(a1, b0))
+        acc[p] = mlk_add(acc[p], c0)
+        acc[p + 1] = mlk_add(acc[p + 1], c1)
+        let q = p + 2
+        let e0 = a[aoff + q]
+        let e1 = a[aoff + q + 1]
+        let f0 = b[boff + q]
+        let f1 = b[boff + q + 1]
+        let g0 = mlk_add(mlk_mul(e0, f0), mlk_mul(mlk_mul(e1, f1), nz))
+        let g1 = mlk_add(mlk_mul(e0, f1), mlk_mul(e1, f0))
+        acc[q] = mlk_add(acc[q], g0)
+        acc[q + 1] = mlk_add(acc[q + 1], g1)
+    }
+}
+
+/// K-PKE.KeyGen (FIPS 203 Algorithm 13) for k = 3 using seed `d`.
+priv fn mlk_pke_keygen(d: [u8; 32], mut ek: [u8; 1184], mut dk_pke: [u8; 1152]) fails { CryptoError } {
+    let seed_in: [u8; 33] = [0u8; 33]
+    defer wipe_bytes(mut seed_in)
+    for i: u64 in 0..32 { seed_in[i] = d[i] }
+    seed_in[32] = 3u8
+    let g = sha3_512(seed_in)?
+    defer wipe_bytes(mut g)
+    let rho: [u8] = g[0..32]
+    let sigma: [u8] = g[32..64]
+    let s: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut s)
+    let e: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut e)
+    for i: u64 in 0..3 { mlk_prf_cbd2(sigma, i.to_u8(), mut s, i * 256)? }
+    for i: u64 in 0..3 { mlk_prf_cbd2(sigma, (3u64 + i).to_u8(), mut e, i * 256)? }
+    for i: u64 in 0..3 { mlk_ntt(mut s, i * 256) }
+    for i: u64 in 0..3 { mlk_ntt(mut e, i * 256) }
+    for i: u64 in 0..3 { mlk_encode_at(s, i * 256, 12u64, mut dk_pke, i * 384) }
+    let acc: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut acc)
+    let a: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut a)
+    for i: u64 in 0..3 {
+        for j: u64 in 0..256 { acc[j] = 0i64 }
+        for j: u64 in 0..3 {
+            mlk_sample_ntt(rho, j.to_u8(), i.to_u8(), mut a)?
+            mlk_basemul_add(mut acc, a, 0, s, j * 256)
+        }
+        for j: u64 in 0..256 { acc[j] = mlk_add(acc[j], e[i * 256 + j]) }
+        mlk_encode_at(acc, 0, 12u64, mut ek, i * 384)
+    }
+    for i: u64 in 0..32 { ek[1152 + i] = rho[i] }
+}
+
+/// K-PKE.Encrypt (FIPS 203 Algorithm 14) for k = 3; `ct` must be zeroed by the caller.
+priv fn mlk_pke_encrypt(ek: [u8], m: [u8; 32], r: [u8; 32], mut ct: [u8]) fails { CryptoError } {
+    let t: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut t)
+    for i: u64 in 0..3 {
+        mlk_decode_at(ek, i * 384, 12u64, mut t, i * 256)
+        for j: u64 in 0..256 { t[i * 256 + j] = mlk_reduce_coeff(t[i * 256 + j]) }
+    }
+    let rho: [u8] = ek[1152..1184]
+    let y: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut y)
+    let e1: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut e1)
+    let e2: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut e2)
+    for i: u64 in 0..3 { mlk_prf_cbd2(r, i.to_u8(), mut y, i * 256)? }
+    for i: u64 in 0..3 { mlk_prf_cbd2(r, (3u64 + i).to_u8(), mut e1, i * 256)? }
+    mlk_prf_cbd2(r, 6u8, mut e2, 0)?
+    for i: u64 in 0..3 { mlk_ntt(mut y, i * 256) }
+    let u: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut u)
+    let mp: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut mp)
+    mlk_decode_at(m, 0, 1u64, mut mp, 0)
+    for j: u64 in 0..256 { mp[j] = mlk_decompress(mp[j], 1u64) }
+    let acc: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut acc)
+    let a: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut a)
+    for i: u64 in 0..3 {
+        for j: u64 in 0..256 { acc[j] = 0i64 }
+        for j: u64 in 0..3 {
+            mlk_sample_ntt(rho, i.to_u8(), j.to_u8(), mut a)?
+            mlk_basemul_add(mut acc, a, 0, y, j * 256)
+        }
+        mlk_intt(mut acc, 0)
+        for j: u64 in 0..256 { acc[j] = mlk_add(acc[j], e1[i * 256 + j]) }
+        for j: u64 in 0..256 { u[i * 256 + j] = acc[j] }
+    }
+    for j: u64 in 0..256 { acc[j] = 0i64 }
+    for j: u64 in 0..3 { mlk_basemul_add(mut acc, t, j * 256, y, j * 256) }
+    mlk_intt(mut acc, 0)
+    for j: u64 in 0..256 {
+        acc[j] = mlk_add(mlk_add(acc[j], e2[j]), mp[j])
+    }
+    for i: u64 in 0..3 {
+        for j: u64 in 0..256 { u[i * 256 + j] = mlk_compress(u[i * 256 + j], 10u64) }
+        mlk_encode_at(u, i * 256, 10u64, mut ct, i * 320)
+    }
+    for j: u64 in 0..256 { acc[j] = mlk_compress(acc[j], 4u64) }
+    mlk_encode_at(acc, 0, 4u64, mut ct, 960)
+}
+
+/// K-PKE.Decrypt (FIPS 203 Algorithm 15) for k = 3; `m` must be zeroed by the caller.
+priv fn mlk_pke_decrypt(dk_pke: [u8], ct: [u8], mut m: [u8; 32]) {
+    let sh: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut sh)
+    for i: u64 in 0..3 {
+        mlk_decode_at(dk_pke, i * 384, 12u64, mut sh, i * 256)
+        for j: u64 in 0..256 { sh[i * 256 + j] = mlk_reduce_coeff(sh[i * 256 + j]) }
+    }
+    let u: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut u)
+    for i: u64 in 0..3 {
+        mlk_decode_at(ct, i * 320, 10u64, mut u, i * 256)
+        for j: u64 in 0..256 { u[i * 256 + j] = mlk_decompress(u[i * 256 + j], 10u64) }
+        mlk_ntt(mut u, i * 256)
+    }
+    let v: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut v)
+    mlk_decode_at(ct, 960, 4u64, mut v, 0)
+    for j: u64 in 0..256 { v[j] = mlk_decompress(v[j], 4u64) }
+    let acc: [i64; 256] = [0i64; 256]
+    defer mlk_wipe_i64(mut acc)
+    for j: u64 in 0..3 { mlk_basemul_add(mut acc, sh, j * 256, u, j * 256) }
+    mlk_intt(mut acc, 0)
+    for j: u64 in 0..256 {
+        acc[j] = mlk_compress(mlk_sub(v[j], acc[j]), 1u64)
+    }
+    mlk_encode_at(acc, 0, 1u64, mut m, 0)
+}
+
+/// FIPS 203 Algorithm 16 `ML-KEM.KeyGen_internal(d, z)` for k = 3.
+pub fn mlkem768_keygen_internal(d: [u8; 32], z: [u8; 32]) -> MlKem768Keypair fails { CryptoError } {
+    let ek_arr: [u8; 1184] = [0u8; 1184]
+    defer wipe_bytes(mut ek_arr)
+    let dk_arr: [u8; 2400] = [0u8; 2400]
+    defer wipe_bytes(mut dk_arr)
+    let dk_pke: [u8; 1152] = [0u8; 1152]
+    defer wipe_bytes(mut dk_pke)
+    mlk_pke_keygen(d, mut ek_arr, mut dk_pke)?
+    for i: u64 in 0..1152 { dk_arr[i] = dk_pke[i] }
+    for i: u64 in 0..1184 { dk_arr[1152 + i] = ek_arr[i] }
+    let h = sha3_256(ek_arr)?
+    defer wipe_bytes(mut h)
+    for i: u64 in 0..32 { dk_arr[2336 + i] = h[i] }
+    for i: u64 in 0..32 { dk_arr[2368 + i] = z[i] }
+    let ek_b = std.bytes.Bytes.with_capacity(1184)
+    ek_b.push_bytes(ek_arr)
+    let ek_v = ek_b.into_vec()
+    let dk_b = std.bytes.Bytes.with_capacity(2400)
+    dk_b.push_bytes(dk_arr)
+    let dk_v = dk_b.into_vec()
+    MlKem768Keypair { ek: ek_v, dk: dk_v }
+}
+
+/// FIPS 203 Algorithm 17 `ML-KEM.Encaps_internal(ek, m)` for k = 3.
+pub fn mlkem768_encaps_internal(ek: [u8], m: [u8; 32]) -> MlKem768Encap fails { CryptoError } {
+    if ek.len() != MLKEM768_EK_LEN {
+        fail .InvalidEncoding
+    }
+    let t: [i64; 768] = [0i64; 768]
+    defer mlk_wipe_i64(mut t)
+    for i: u64 in 0..3 {
+        mlk_decode_at(ek, i * 384, 12u64, mut t, i * 256)
+    }
+    let bad: u64 = 0
+    for i: u64 in 0..768 {
+        if t[i] >= mlk_q { bad = 1 }
+    }
+    if bad != 0 {
+        fail .NonCanonical
+    }
+    let h = sha3_256(ek)?
+    defer wipe_bytes(mut h)
+    let inp: [u8; 64] = [0u8; 64]
+    defer wipe_bytes(mut inp)
+    for i: u64 in 0..32 {
+        inp[i] = m[i]
+        inp[32 + i] = h[i]
+    }
+    let g = sha3_512(inp)?
+    defer wipe_bytes(mut g)
+    let ss: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut ss)
+    let r: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut r)
+    for i: u64 in 0..32 {
+        ss[i] = g[i]
+        r[i] = g[32 + i]
+    }
+    let ct_arr: [u8; 1088] = [0u8; 1088]
+    defer wipe_bytes(mut ct_arr)
+    mlk_pke_encrypt(ek, m, r, mut ct_arr)?
+    let ct_b = std.bytes.Bytes.with_capacity(1088)
+    ct_b.push_bytes(ct_arr)
+    let ct_v = ct_b.into_vec()
+    let out = MlKem768Encap { ct: ct_v, ss: ss }
+    out
+}
+
+/// FIPS 203 Algorithm 18 `ML-KEM.Decaps_internal(dk, c)` for k = 3.
+pub fn mlkem768_decaps(dk: [u8], ct: [u8]) -> [u8; 32] fails { CryptoError } {
+    if dk.len() != MLKEM768_DK_LEN {
+        fail .InvalidEncoding
+    }
+    if ct.len() != MLKEM768_CT_LEN {
+        fail .InvalidEncoding
+    }
+    let h_actual = sha3_256(dk[1152..2336])?
+    defer wipe_bytes(mut h_actual)
+    if !ct_eq(h_actual, dk[2336..2368]) {
+        fail .InvalidEncoding
+    }
+    let h: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut h)
+    for i: u64 in 0..32 { h[i] = dk[2336 + i] }
+    let mprime: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut mprime)
+    mlk_pke_decrypt(dk[0..1152], ct, mut mprime)
+    let inp: [u8; 64] = [0u8; 64]
+    defer wipe_bytes(mut inp)
+    for i: u64 in 0..32 {
+        inp[i] = mprime[i]
+        inp[32 + i] = h[i]
+    }
+    let g = sha3_512(inp)?
+    defer wipe_bytes(mut g)
+    let kprime: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut kprime)
+    let rprime: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut rprime)
+    for i: u64 in 0..32 {
+        kprime[i] = g[i]
+        rprime[i] = g[32 + i]
+    }
+    let kbar: [u8; 32] = [0u8; 32]
+    defer wipe_bytes(mut kbar)
+    let st = shake256_init(dk[2368..2400])?
+    defer shake_wipe(mut st)
+    shake_absorb(mut st, ct)?
+    shake_squeeze(mut st, mut kbar)?
+    let ctprime: [u8; 1088] = [0u8; 1088]
+    defer wipe_bytes(mut ctprime)
+    mlk_pke_encrypt(dk[1152..2336], mprime, rprime, mut ctprime)?
+    let bit = mlk_ct_eq_bit_u8(ct, ctprime)
+    let out: [u8; 32] = [0u8; 32]
+    for i: u64 in 0..32 {
+        out[i] = mlk_ct_select_u8(bit, kprime[i], kbar[i])
+    }
+    out
+}

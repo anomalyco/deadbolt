@@ -1,0 +1,242 @@
+/// Pure-Blood password and passphrase generator (prefix `pg_`).
+/// Zero host capabilities, zero C FFI, zero unsafe.
+/// Uses BLAKE3 keyed-mode counter expansion with unbiased rejection sampling
+/// and wipes all keystream and scratch buffers on exit.
+namespace db_crypto
+
+/// Minimum allowed generated password length in characters.
+pub const PG_MIN_LEN: u64 = 8u64
+/// Maximum allowed generated password length in characters.
+pub const PG_MAX_LEN: u64 = 128u64
+
+priv const pg_MIN_ENTROPY: u64 = 32u64
+priv const pg_MIN_WORDS: u64 = 4u64
+priv const pg_MAX_WORDS: u64 = 12u64
+priv const pg_WORD_COUNT: u64 = 256u64
+priv const pg_MAX_ALPHABET: u64 = 96u64
+
+priv const pg_LOWER_ALL: str = "abcdefghijklmnopqrstuvwxyz"
+priv const pg_LOWER_CLEAR: str = "abcdefghijkmnopqrstuvwxyz"
+priv const pg_UPPER_ALL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+priv const pg_UPPER_CLEAR: str = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+priv const pg_DIGITS_ALL: str = "0123456789"
+priv const pg_DIGITS_CLEAR: str = "23456789"
+priv const pg_SYMBOLS: str = "!@#$%^&*()-_=+[]{}.,?"
+
+priv const pg_DOMAIN_PASSWORD: str = "deadbolt.v1.passgen"
+priv const pg_DOMAIN_PASSPHRASE: str = "deadbolt.v1.passphrase"
+
+/// 256 distinct 3-6 letter lowercase ASCII words for passphrases.
+priv const pg_WORDS: [str; 256] = [
+    "acorn", "alder", "amber", "anchor", "anvil", "apple", "apron", "arbor",
+    "arena", "arrow", "aspen", "atlas", "attic", "avert", "awake", "award",
+    "badge", "bagel", "baker", "banjo", "barge", "basil", "basin", "batch",
+    "beacon", "beaker", "beech", "bench", "berry", "bevel", "birch", "bison",
+    "blade", "blank", "blaze", "blend", "blimp", "bliss", "block", "bloom",
+    "board", "bobcat", "bonus", "booth", "bound", "boxer", "brace", "braid",
+    "brass", "brave", "bread", "brick", "brief", "brine", "brisk", "broad",
+    "brook", "broom", "broth", "brown", "brush", "buddy", "bugle", "cabin",
+    "cable", "cacao", "cache", "cadet", "cairn", "camel", "cameo", "canal",
+    "candy", "canoe", "canon", "caper", "cargo", "carol", "carve", "cedar",
+    "cello", "chain", "chair", "chalk", "champ", "chant", "charm", "chart",
+    "chess", "chili", "chime", "chirp", "chive", "choir", "chord", "cider",
+    "civic", "clamp", "clasp", "clean", "clear", "cleat", "cliff", "climb",
+    "cloak", "clock", "cloth", "cloud", "clove", "clown", "coach", "coast",
+    "cocoa", "comet", "conch", "coral", "couch", "court", "craft", "crane",
+    "crate", "cream", "creek", "crest", "crisp", "crown", "crumb", "crust",
+    "daisy", "dance", "delta", "depot", "derby", "diner", "dingo", "diver",
+    "dodge", "donut", "dowel", "draft", "drape", "drift", "drill", "drink",
+    "drone", "dunes", "dusk", "eagle", "earth", "easel", "ebony", "editor",
+    "egret", "elder", "elbow", "elixir", "ember", "enamel", "entry", "envoy",
+    "epoch", "equal", "ermine", "essay", "evade", "event", "fable", "facet",
+    "fairy", "falcon", "fancy", "fawn", "feast", "fennel", "ferry", "fetch",
+    "fiber", "field", "ferret", "finch", "fjord", "flank", "flare", "flask",
+    "fleet", "flint", "float", "flock", "flora", "floss", "flour", "flute",
+    "focus", "foggy", "folio", "forge", "forte", "forum", "foyer", "frame",
+    "frank", "fresh", "friar", "frond", "frost", "fudge", "fungi", "gable",
+    "gadget", "gavel", "gecko", "genie", "genre", "ghost", "giant", "giddy",
+    "ginger", "glade", "glare", "glass", "gleam", "glide", "glint", "globe",
+    "gloom", "gloss", "glove", "gnome", "goose", "gorge", "gouda", "grace",
+    "grade", "graft", "grain", "grand", "grant", "grape", "graph", "grasp",
+    "grass", "grate", "gravy", "graze", "green", "greet", "grill", "groan",
+    "grove", "growl", "guitar", "grump", "guava", "guide", "guild", "guile",
+]
+
+/// Errors returned by password and passphrase generation.
+@derive(Copy, Eq, Show)
+pub enum PassgenErr {
+    InvalidLength,
+    EmptyCharset,
+    InsufficientEntropy,
+}
+
+/// Options controlling `pg_generate_password`.
+@derive(Copy, Eq, Show)
+pub struct PassgenOpts {
+    pub len: u64,
+    pub lower: bool,
+    pub upper: bool,
+    pub digits: bool,
+    pub symbols: bool,
+    pub avoid_ambiguous: bool,
+}
+
+priv struct pg_Stream {
+    key: [u8; 32],
+    ctr: u64,
+    buf: [u8; 32],
+    pos: u64,
+}
+
+/// Default password options: 20 chars, all four classes enabled, ambiguous chars allowed.
+pub fn pg_default_opts() -> PassgenOpts {
+    PassgenOpts {
+        len: 20,
+        lower: true,
+        upper: true,
+        digits: true,
+        symbols: true,
+        avoid_ambiguous: false,
+    }
+}
+
+priv fn pg_stream_wipe(mut s: pg_Stream) {
+    wipe_bytes(mut s.key)
+    wipe_bytes(mut s.buf)
+    s.ctr = 0
+    s.pos = 32
+}
+
+priv fn pg_stream_refill(mut s: pg_Stream, domain: str) {
+    let h = std.hash.Blake3.keyed(s.key)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    let ctr_le: [u8; 8] = [0u8; 8]
+    defer wipe_bytes(mut ctr_le)
+    std.bytes.store_u64_le_slice(mut ctr_le, 0, s.ctr)
+    h.update(domain)
+    h.update(s.key[0..32])
+    h.update(ctr_le[0..8])
+    h.finish_into(mut s.buf)
+    s.pos = 0
+    s.ctr += 1
+}
+
+priv fn pg_stream_next_byte(mut s: pg_Stream, domain: str) -> u8 {
+    if s.pos >= 32 {
+        pg_stream_refill(mut s, domain)
+    }
+    let b: u8 = s.buf[s.pos]
+    s.buf[s.pos] = 0u8
+    s.pos += 1
+    b
+}
+
+/// Unbiased uniform draw in `0..bound` via single-byte rejection sampling.
+priv fn pg_uniform(mut s: pg_Stream, domain: str, bound: u64) -> u64 requires bound >= 1 && bound <= 256 {
+    if bound == 1 {
+        return 0
+    }
+    let limit: u64 = 256 - (256 % bound)
+    loop {
+        let b: u64 = pg_stream_next_byte(mut s, domain).to_u64()
+        if b < limit {
+            break b % bound
+        }
+    }
+}
+
+priv fn pg_append_class(mut dst: [u8], mut n: u64, cls: str) -> u64 {
+    for i: u64 in 0..cls.len() {
+        dst[n] = cls.byte(i)
+        n += 1
+    }
+    n
+}
+
+/// Generates a password matching `opts` from at least 32 bytes of caller entropy.
+/// Guarantees at least one character from each enabled class, then shuffles via
+/// unbiased Fisher-Yates using the same BLAKE3 keyed-mode counter stream.
+pub fn pg_generate_password(opts: PassgenOpts, entropy: [u8]) -> str fails { PassgenErr } {
+    if opts.len < PG_MIN_LEN || opts.len > PG_MAX_LEN {
+        fail .InvalidLength
+    }
+    let lower_cls: str = if opts.avoid_ambiguous { pg_LOWER_CLEAR } else { pg_LOWER_ALL }
+    let upper_cls: str = if opts.avoid_ambiguous { pg_UPPER_CLEAR } else { pg_UPPER_ALL }
+    let digits_cls: str = if opts.avoid_ambiguous { pg_DIGITS_CLEAR } else { pg_DIGITS_ALL }
+    let all: [u8; 96] = [0u8; 96]
+    let all_len: u64 = 0
+    if opts.lower { all_len = pg_append_class(mut all, mut all_len, lower_cls) }
+    if opts.upper { all_len = pg_append_class(mut all, mut all_len, upper_cls) }
+    if opts.digits { all_len = pg_append_class(mut all, mut all_len, digits_cls) }
+    if opts.symbols { all_len = pg_append_class(mut all, mut all_len, pg_SYMBOLS) }
+    if all_len == 0 || all_len > pg_MAX_ALPHABET {
+        fail .EmptyCharset
+    }
+    if entropy.len() < pg_MIN_ENTROPY {
+        fail .InsufficientEntropy
+    }
+    let stream = pg_Stream { key: [0u8; 32], ctr: 0, buf: [0u8; 32], pos: 32 }
+    defer pg_stream_wipe(mut stream)
+    for i: u64 in 0..32 {
+        stream.key[i] = entropy[i]
+    }
+    let out: [u8; 128] = [0u8; 128]
+    defer wipe_bytes(mut out)
+    let n: u64 = 0
+    if opts.lower {
+        out[n] = lower_cls.byte(pg_uniform(mut stream, pg_DOMAIN_PASSWORD, lower_cls.len()))
+        n += 1
+    }
+    if opts.upper {
+        out[n] = upper_cls.byte(pg_uniform(mut stream, pg_DOMAIN_PASSWORD, upper_cls.len()))
+        n += 1
+    }
+    if opts.digits {
+        out[n] = digits_cls.byte(pg_uniform(mut stream, pg_DOMAIN_PASSWORD, digits_cls.len()))
+        n += 1
+    }
+    if opts.symbols {
+        out[n] = pg_SYMBOLS.byte(pg_uniform(mut stream, pg_DOMAIN_PASSWORD, pg_SYMBOLS.len()))
+        n += 1
+    }
+    while n < opts.len {
+        out[n] = all[pg_uniform(mut stream, pg_DOMAIN_PASSWORD, all_len)]
+        n += 1
+    }
+    let i: u64 = opts.len - 1
+    while i > 0 {
+        let j: u64 = pg_uniform(mut stream, pg_DOMAIN_PASSWORD, i + 1)
+        let tmp: u8 = out[i]
+        out[i] = out[j]
+        out[j] = tmp
+        i -= 1
+    }
+    try { std.text.from_utf8_slice(out[0..opts.len])? } catch {
+        _ => fail .EmptyCharset
+    }
+}
+
+/// Generates a passphrase of `words` (4..=12) lowercase words joined by `sep`
+/// from at least 32 bytes of caller entropy via BLAKE3-expanded unbiased sampling.
+pub fn pg_passphrase(words: u64, sep: str, entropy: [u8]) -> str fails { PassgenErr } {
+    if words < pg_MIN_WORDS || words > pg_MAX_WORDS {
+        fail .InvalidLength
+    }
+    if entropy.len() < pg_MIN_ENTROPY {
+        fail .InsufficientEntropy
+    }
+    let stream = pg_Stream { key: [0u8; 32], ctr: 0, buf: [0u8; 32], pos: 32 }
+    defer pg_stream_wipe(mut stream)
+    for i: u64 in 0..32 {
+        stream.key[i] = entropy[i]
+    }
+    let out = std.text.with_capacity(words * 6 + (words - 1) * sep.len())
+    for i: u64 in 0..words {
+        if i > 0 {
+            out.push(sep)
+        }
+        let idx: u64 = pg_uniform(mut stream, pg_DOMAIN_PASSPHRASE, pg_WORD_COUNT)
+        out.push(pg_WORDS[idx])
+    }
+    out
+}

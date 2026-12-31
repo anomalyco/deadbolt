@@ -1,0 +1,227 @@
+/// Core constants, errors, IPv4 endpoint helpers, and rotating LAN beacon tags
+/// for `db_mesh` (Wave 3b-1, prefix `ms_`).
+namespace db_mesh
+
+/// RFC 5389 STUN fixed magic cookie (`0x2112a442`).
+pub const MESH_STUN_MAGIC: u32 = 0x2112_a442u32
+/// Fixed RFC 5389 STUN header length in bytes.
+pub const MESH_STUN_HDR_LEN: u64 = 20u64
+/// Rotation period in seconds for rotating LAN discovery beacon tags (5 minutes).
+pub const MESH_LAN_BEACON_PERIOD_SECS: u64 = 300u64
+/// Maximum extra RTT (ms) tolerated when preferring a LAN endpoint over a WAN endpoint.
+pub const MESH_LAN_PREFER_MS: u64 = 50u64
+/// Minimum RTT improvement (ms) required before switching between two endpoints of the same class.
+pub const MESH_HYSTERESIS_MS: u64 = 25u64
+/// Expected interval (ms) between keepalive Disco pings on an active direct path.
+pub const MESH_PING_INTERVAL_MS: u64 = 1000u64
+/// Consecutive missed Disco pings before failing over from `Direct` back to `Relay`.
+pub const MESH_FAILOVER_MISSES: u32 = 3u32
+/// Maximum duration (ms) spent hole-punching before marking `punch_exhausted`.
+pub const MESH_PUNCH_TIMEOUT_MS: u64 = 1000u64
+/// Maximum number of candidate endpoints carried in `CallMeMaybe` or tracked by `PathSelector`.
+pub const MESH_MAX_CANDIDATES: u64 = 16u64
+/// Maximum number of outbound pending Disco pings tracked by `PathSelector`.
+pub const MESH_MAX_PENDING_PINGS: u64 = 32u64
+/// Maximum accepted Disco RTT sample in milliseconds.
+pub const MESH_MAX_RTT_MS: u64 = 60_000u64
+/// Minimum chunk size in bytes for `ChunkSender` and `ChunkReceiver`.
+pub const MESH_MIN_CHUNK_SIZE: u64 = 64u64
+/// Maximum UDP payload size in bytes for mesh datagrams and chunk transfers.
+pub const MESH_MAX_UDP_PAYLOAD: u64 = 1200u64
+
+priv const MS_LAN_BEACON_DOMAIN: str = "deadbolt.v1.lan-beacon"
+priv const MS_U64_MAX: u64 = 0xffff_ffff_ffff_ffffu64
+
+/// Error categories returned by `db_mesh` operations.
+@derive(Copy, Eq, Show)
+pub enum MeshError {
+    InvalidParam,
+    InvalidFormat,
+    TooLarge,
+    NotFound,
+    HashMismatch,
+    Timeout,
+    Failed,
+    Crypto,
+    MessageLimit,
+    Sync,
+}
+
+/// Active transport path for a peer-to-peer mesh session.
+@derive(Copy, Eq, Show)
+pub enum PathKind {
+    Direct,
+    Relay,
+}
+
+/// IPv4 socket endpoint with host-order address (e.g. `127.0.0.1` = `0x7f00_0001`).
+@derive(Copy, Eq)
+pub struct Endpoint {
+    pub ip: u32,
+    pub port: u16,
+}
+
+/// Packs four IPv4 octets into a host-order `u32`.
+pub fn ms_ipv4(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a.to_u32() << 24u32) | (b.to_u32() << 16u32) | (c.to_u32() << 8u32) | d.to_u32()
+}
+
+/// Returns `true` for RFC 1918 (`10/8`, `172.16/12`, `192.168/16`),
+/// link-local (`169.254/16`), and loopback (`127/8`) IPv4 addresses.
+pub fn ms_is_lan_ip(ip: u32) -> bool {
+    let a: u32 = (ip >> 24u32) & 0xffu32
+    let b: u32 = (ip >> 16u32) & 0xffu32
+    a == 10u32
+        || (a == 172u32 && b >= 16u32 && b <= 31u32)
+        || (a == 192u32 && b == 168u32)
+        || (a == 169u32 && b == 254u32)
+        || a == 127u32
+}
+
+priv fn ms_parse_dec(s: str, mut pos: u64, end: u64, max_val: u64) -> u64 fails { MeshError } {
+    if pos >= end {
+        fail .InvalidFormat
+    }
+    let start: u64 = pos
+    let val: u64 = 0u64
+    while pos < end {
+        let b: u8 = s.byte(pos)
+        if b < 48u8 || b > 57u8 {
+            break
+        }
+        let d: u64 = (b - 48u8).to_u64()
+        val = val * 10u64 + d
+        if val > max_val {
+            fail .InvalidFormat
+        }
+        pos += 1u64
+    }
+    if pos == start {
+        fail .InvalidFormat
+    }
+    if pos - start > 1u64 && s.byte(start) == 48u8 {
+        fail .InvalidFormat
+    }
+    val
+}
+
+priv fn ms_expect_byte(s: str, mut pos: u64, end: u64, want: u8) fails { MeshError } {
+    if pos >= end || s.byte(pos) != want {
+        fail .InvalidFormat
+    }
+    pos += 1u64
+}
+
+/// Strictly parses `a.b.c.d:port`. Rejects empty input, leading zeros, octets `> 255`,
+/// port `0`, ports `> 65535`, whitespace, and trailing characters.
+pub fn ms_parse_endpoint(s: str) -> Endpoint fails { MeshError } {
+    let end: u64 = s.len()
+    let pos: u64 = 0u64
+    let a: u64 = ms_parse_dec(s, mut pos, end, 255u64)?
+    ms_expect_byte(s, mut pos, end, 46u8)?
+    let b: u64 = ms_parse_dec(s, mut pos, end, 255u64)?
+    ms_expect_byte(s, mut pos, end, 46u8)?
+    let c: u64 = ms_parse_dec(s, mut pos, end, 255u64)?
+    ms_expect_byte(s, mut pos, end, 46u8)?
+    let d: u64 = ms_parse_dec(s, mut pos, end, 255u64)?
+    ms_expect_byte(s, mut pos, end, 58u8)?
+    let port: u64 = ms_parse_dec(s, mut pos, end, 65535u64)?
+    if port == 0u64 || pos != end {
+        fail .InvalidFormat
+    }
+    Endpoint {
+        ip: ms_ipv4(a.to_u8(), b.to_u8(), c.to_u8(), d.to_u8()),
+        port: port.to_u16(),
+    }
+}
+
+/// Formats an IPv4 `Endpoint` in canonical dotted-quad `a.b.c.d:port` notation.
+pub fn ms_format_endpoint(ep: Endpoint) -> str {
+    let a: u32 = (ep.ip >> 24u32) & 0xffu32
+    let b: u32 = (ep.ip >> 16u32) & 0xffu32
+    let c: u32 = (ep.ip >> 8u32) & 0xffu32
+    let d: u32 = ep.ip & 0xffu32
+    let p: u16 = ep.port
+    "$a.$b.$c.$d:$p"
+}
+
+priv fn ms_write_u16_be(mut dst: [u8], at: u64, v: u16) {
+    dst[at] = ((v >> 8u16) & 0xffu16).to_u8()
+    dst[at + 1u64] = (v & 0xffu16).to_u8()
+}
+
+priv fn ms_read_u16_be(src: [u8], at: u64) -> u16 {
+    (src[at].to_u16() << 8u16) | src[at + 1u64].to_u16()
+}
+
+priv fn ms_write_u32_be(mut dst: [u8], at: u64, v: u32) {
+    dst[at] = ((v >> 24u32) & 0xffu32).to_u8()
+    dst[at + 1u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    dst[at + 2u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    dst[at + 3u64] = (v & 0xffu32).to_u8()
+}
+
+priv fn ms_read_u32_be(src: [u8], at: u64) -> u32 {
+    (src[at].to_u32() << 24u32)
+        | (src[at + 1u64].to_u32() << 16u32)
+        | (src[at + 2u64].to_u32() << 8u32)
+        | src[at + 3u64].to_u32()
+}
+
+priv fn ms_push_u16_be(mut out: std.bytes.Bytes, v: u16) {
+    out.push_byte(((v >> 8u16) & 0xffu16).to_u8())
+    out.push_byte((v & 0xffu16).to_u8())
+}
+
+priv fn ms_push_u32_be(mut out: std.bytes.Bytes, v: u32) {
+    out.push_byte(((v >> 24u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 16u32) & 0xffu32).to_u8())
+    out.push_byte(((v >> 8u32) & 0xffu32).to_u8())
+    out.push_byte((v & 0xffu32).to_u8())
+}
+
+priv fn ms_lan_beacon_tag_window(k_epoch: [u8; 32], window: u64) -> [u8; 8] fails { db_crypto.CryptoError } {
+    let mat: [u8; 40] = [0u8; 40]
+    defer db_crypto.wipe_bytes(mut mat)
+    for i: u64 in 0..32u64 {
+        mat[i] = k_epoch[i]
+    }
+    std.bytes.store_u64_le_slice(mut mat, 32u64, window)
+    let digest: [u8; 32] = db_crypto.blake3_derive_key(MS_LAN_BEACON_DOMAIN, mat)?
+    defer db_crypto.wipe_bytes(mut digest)
+    let tag: [u8; 8] = [0u8; 8]
+    for i: u64 in 0..8u64 {
+        tag[i] = digest[i]
+    }
+    tag
+}
+
+/// Derives the 8-byte rotating LAN beacon tag for the 5-minute window containing `now_secs`:
+/// `blake3_derive_key("deadbolt.v1.lan-beacon", k_epoch || u64_le(now_secs / 300))[0..8]`.
+/// `LanBeacon` is strictly an unauthenticated discovery hint; callers must follow up with a
+/// Noise-authenticated handshake/ping before trusting a peer or promoting a path.
+pub fn ms_lan_beacon_tag(k_epoch: [u8; 32], now_secs: u64) -> [u8; 8] {
+    ms_lan_beacon_tag_window(k_epoch, now_secs / MESH_LAN_BEACON_PERIOD_SECS) ?? [0u8; 8]
+}
+
+/// Constant-time check of `tag` against the `[w - 1, w, w + 1]` 5-minute LAN beacon windows
+/// (guarding `w > 0` and `w < u64::MAX`) to tolerate clock skew across rollover boundaries.
+/// `LanBeacon` is an unauthenticated hint, never proof of identity or liveness.
+pub fn ms_lan_beacon_matches(k_epoch: [u8; 32], now_secs: u64, tag: [u8; 8]) -> bool {
+    let w: u64 = now_secs / MESH_LAN_BEACON_PERIOD_SECS
+    let ok_prev: bool = if w > 0u64 {
+        let prev = ms_lan_beacon_tag_window(k_epoch, w - 1u64) ?? return false
+        db_crypto.ct_eq(prev, tag)
+    } else {
+        false
+    }
+    let cur = ms_lan_beacon_tag_window(k_epoch, w) ?? return false
+    let ok_cur: bool = db_crypto.ct_eq(cur, tag)
+    let ok_next: bool = if w < MS_U64_MAX {
+        let next = ms_lan_beacon_tag_window(k_epoch, w + 1u64) ?? return false
+        db_crypto.ct_eq(next, tag)
+    } else {
+        false
+    }
+    ok_prev || ok_cur || ok_next
+}

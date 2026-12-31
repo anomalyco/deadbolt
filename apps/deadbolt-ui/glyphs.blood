@@ -1,0 +1,216 @@
+/// Deadbolt's 16-unit line icons and 24-unit device glyphs.
+namespace deadbolt_ui
+
+@derive(Copy, Eq)
+priv enum DuiGlyph {
+    Key, Devices, Clock, Sliders, Search, Card, Note, Plus, Trash, Star, FilledStar,
+    Reveal, Hide, Copy, Rotate, Down, Next, Check, Close, Laptop, Phone, Browser,
+    Health, Share, Blocked, Identity, Terminal, Server, Wifi, Bank,
+    Cloudflare, GitHub, Fly, GitLab, Hetzner, Linear,
+}
+
+priv struct DuiDrawing {
+    glyph: DuiGlyph, scale: f32, stroke: ui.canvas.StrokeStyle,
+}
+
+priv fn dui_pt(d: DuiDrawing, x: f32, y: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * d.scale, y * d.scale)
+}
+
+priv fn dui_path(mut c: ui.canvas.Ctx, d: DuiDrawing, coords: [f32]) {
+    let last = dui_pt(d, coords[0], coords[1])
+    for j in 1..(coords.len / 2) {
+        let p = dui_pt(d, coords[2 * j], coords[2 * j + 1])
+        c.line(last, p, d.stroke)
+        last = p
+    }
+}
+
+priv fn dui_circle(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, r: f32) {
+    c.arc(dui_pt(d, x, y), r * d.scale, 0.0, 6.283185, d.stroke)
+}
+
+priv fn dui_rect(mut c: ui.canvas.Ctx, d: DuiDrawing, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let s = d.stroke
+    let b = y + h
+    let z = x + w
+    c.line(dui_pt(d, x + r, y), dui_pt(d, z - r, y), s)
+    c.quad_bezier(dui_pt(d, z - r, y), dui_pt(d, z, y), dui_pt(d, z, y + r), s)
+    c.line(dui_pt(d, z, y + r), dui_pt(d, z, b - r), s)
+    c.quad_bezier(dui_pt(d, z, b - r), dui_pt(d, z, b), dui_pt(d, z - r, b), s)
+    c.line(dui_pt(d, z - r, b), dui_pt(d, x + r, b), s)
+    c.quad_bezier(dui_pt(d, x + r, b), dui_pt(d, x, b), dui_pt(d, x, b - r), s)
+    c.line(dui_pt(d, x, b - r), dui_pt(d, x, y + r), s)
+    c.quad_bezier(dui_pt(d, x, y + r), dui_pt(d, x, y), dui_pt(d, x + r, y), s)
+}
+
+priv fn dui_star(mut c: ui.canvas.Ctx, d: DuiDrawing) {
+    let xy: [f32; 22] = [
+        8.0, 2.35, 9.65, 5.69, 13.34, 6.23, 10.67, 8.83, 11.3, 12.51, 8.0, 10.77,
+        4.7, 12.51, 5.33, 8.83, 2.66, 6.23, 6.35, 5.69, 8.0, 2.35,
+    ]
+    if d.glyph == .FilledStar {
+        for i in 0..10u64 {
+            let a = dui_pt(d, xy[2 * i], xy[2 * i + 1])
+            let b = dui_pt(d, xy[2 * i + 2], xy[2 * i + 3])
+            c.tri_solid(a, b, dui_pt(d, 8.0, 8.0), d.stroke.ink, 48)
+        }
+    }
+    dui_path(mut c, d, xy)
+}
+
+priv fn dui_paint(d: DuiDrawing, mut c: ui.canvas.Ctx) -> ui.canvas.Ctx {
+    let st = d.stroke
+    match d.glyph {
+        .Health => {
+            dui_path(mut c, d, [2.5, 3.9, 8.0, 1.9, 13.5, 3.9, 13.5, 8.3, 12.3, 11.0, 10.3, 12.9, 8.0, 14.1, 5.7, 12.9, 3.7, 11.0, 2.5, 8.3, 2.5, 3.9])
+            dui_path(mut c, d, [4.7, 8.0, 6.1, 8.0, 7.2, 5.7, 8.9, 10.2, 9.9, 8.0, 11.3, 8.0])
+        }
+        .Share => {
+            dui_path(mut c, d, [5.0, 6.5, 2.75, 6.5, 2.75, 13.5, 13.25, 13.5, 13.25, 6.5, 11.0, 6.5])
+            dui_path(mut c, d, [8.0, 9.25, 8.0, 1.75])
+            dui_path(mut c, d, [5.1, 4.6, 8.0, 1.75, 10.9, 4.6])
+        }
+        .Blocked => {
+            dui_circle(mut c, d, 8.0, 8.0, 5.6)
+            dui_path(mut c, d, [4.0, 4.0, 12.0, 12.0])
+        }
+        .Identity => {
+            dui_circle(mut c, d, 8.0, 5.25, 2.7)
+            c.quad_bezier(dui_pt(d, 2.8, 13.4), dui_pt(d, 3.1, 9.6), dui_pt(d, 8.0, 9.6), st)
+            c.quad_bezier(dui_pt(d, 8.0, 9.6), dui_pt(d, 12.9, 9.6), dui_pt(d, 13.2, 13.4), st)
+        }
+        .Terminal => {
+            dui_rect(mut c, d, 1.7, 2.8, 12.6, 10.4, 1.7)
+            dui_path(mut c, d, [4.5, 6.0, 6.7, 8.0, 4.5, 10.0])
+            dui_path(mut c, d, [8.5, 10.0, 11.3, 10.0])
+        }
+        .Server => {
+            for y in [2.6f32, 9.0f32] {
+                dui_rect(mut c, d, 2.0, y, 12.0, 4.4, 1.2)
+                dui_path(mut c, d, [4.0, y + 2.2, 5.5, y + 2.2])
+            }
+        }
+        .Wifi => {
+            for r in [3.5f32, 6.5f32, 9.5f32] { c.arc(dui_pt(d, 8.0, 13.2), r * d.scale, 3.96, 5.46, st) }
+            dui_circle(mut c, d, 8.0, 13.0, 0.45)
+        }
+        .Bank => {
+            dui_path(mut c, d, [1.7, 5.9, 8.0, 2.3, 14.3, 5.9, 1.7, 5.9])
+            for x in [4.0f32, 8.0f32, 12.0f32] { dui_path(mut c, d, [x, 7.8, x, 11.3]) }
+            dui_path(mut c, d, [2.0, 13.4, 14.0, 13.4])
+        }
+        .Key => {
+            dui_circle(mut c, d, 5.25, 10.75, 2.75)
+            dui_path(mut c, d, [7.2, 8.8, 13.0, 3.0])
+            dui_path(mut c, d, [10.6, 5.4, 12.2, 7.0])
+            dui_path(mut c, d, [12.1, 3.9, 13.25, 5.05])
+        }
+        .Devices => {
+            dui_path(mut c, d, [10.25, 4.25, 10.25, 3.5, 9.5, 2.75, 3.0, 2.75, 2.25, 3.5, 2.25, 9.25])
+            dui_path(mut c, d, [1.25, 11.25, 9.25, 11.25])
+            dui_rect(mut c, d, 11.0, 5.75, 3.75, 7.5, 0.9)
+        }
+        .Clock => {
+            dui_circle(mut c, d, 8.0, 8.0, 5.75)
+            dui_path(mut c, d, [8.0, 4.75, 8.0, 8.0, 10.25, 9.5])
+        }
+        .Sliders => {
+            dui_path(mut c, d, [2.75, 5.0, 8.75, 5.0])
+            dui_path(mut c, d, [11.75, 5.0, 13.25, 5.0])
+            dui_path(mut c, d, [2.75, 11.0, 4.25, 11.0])
+            dui_path(mut c, d, [7.25, 11.0, 13.25, 11.0])
+            dui_circle(mut c, d, 10.25, 5.0, 1.5)
+            dui_circle(mut c, d, 5.75, 11.0, 1.5)
+        }
+        .Plus => {
+            dui_path(mut c, d, [8.0, 3.25, 8.0, 12.75])
+            dui_path(mut c, d, [3.25, 8.0, 12.75, 8.0])
+        }
+        .Trash => {
+            dui_path(mut c, d, [2.75, 4.25, 13.25, 4.25])
+            dui_path(mut c, d, [6.25, 4.25, 6.25, 2.5, 9.75, 2.5, 9.75, 4.25])
+            dui_path(mut c, d, [4.25, 4.25, 4.85, 12.35, 5.35, 13.25, 6.08, 13.5, 9.92, 13.5, 10.65, 13.25, 11.15, 12.35, 11.75, 4.25])
+        }
+        .Search => {
+            dui_circle(mut c, d, 6.67, 6.67, 5.0)
+            dui_path(mut c, d, [10.25, 10.25, 14.5, 14.5])
+        }
+        .Card => {
+            dui_rect(mut c, d, 2.25, 3.75, 11.5, 8.5, 1.75)
+            dui_path(mut c, d, [2.25, 6.75, 13.75, 6.75])
+            dui_path(mut c, d, [4.75, 9.75, 7.25, 9.75])
+        }
+        .Note => {
+            dui_path(mut c, d, [4.0, 2.75, 9.25, 2.75, 12.0, 5.5, 12.0, 13.25, 4.0, 13.25, 4.0, 2.75])
+            dui_path(mut c, d, [6.25, 8.25, 9.75, 8.25])
+            dui_path(mut c, d, [6.25, 10.5, 8.75, 10.5])
+        }
+        .Star | .FilledStar => dui_star(mut c, d)
+        .Copy => {
+            dui_path(mut c, d, [4.5, 10.5, 1.5, 10.5, 1.5, 1.5, 9.5, 1.5, 9.5, 3.5])
+            dui_path(mut c, d, [6.5, 5.5, 14.5, 5.5, 14.5, 14.5, 6.5, 14.5, 6.5, 5.5])
+        }
+        .Reveal | .Hide => {
+            let l = dui_pt(d, 1.0, 8.0)
+            let r = dui_pt(d, 15.0, 8.0)
+            for y in [3.5f32, 12.5f32] {
+                let mid = dui_pt(d, 8.0, y)
+                c.quad_bezier(l, dui_pt(d, 3.7, y), mid, st)
+                c.quad_bezier(mid, dui_pt(d, 12.3, y), r, st)
+            }
+            dui_circle(mut c, d, 8.0, 8.0, 2.0)
+            if d.glyph == .Hide { dui_path(mut c, d, [2.0, 2.0, 14.0, 14.0]) }
+        }
+        .Close => {
+            dui_path(mut c, d, [4.5, 4.5, 11.5, 11.5])
+            dui_path(mut c, d, [4.5, 11.5, 11.5, 4.5])
+        }
+        .Check => dui_path(mut c, d, [3.25, 8.25, 6.75, 11.5, 13.0, 4.0])
+        .Rotate => {
+            c.arc(dui_pt(d, 8.0, 8.0), 4.75 * d.scale, 0.0, 5.50, st)
+            dui_path(mut c, d, [11.75, 2.25, 11.75, 4.75, 9.25, 4.75])
+        }
+        .Down => dui_path(mut c, d, [4.5, 6.25, 8.0, 9.75, 11.5, 6.25])
+        .Next => dui_path(mut c, d, [5.0, 3.0, 10.0, 8.0, 5.0, 13.0])
+        .Laptop => {
+            dui_path(mut c, d, [4.5, 15.5, 4.5, 6.5, 6.0, 5.0, 18.0, 5.0, 19.5, 6.5, 19.5, 15.5])
+            dui_rect(mut c, d, 2.0, 15.5, 20.0, 3.0, 1.3)
+        }
+        .Phone => {
+            dui_rect(mut c, d, 7.0, 2.5, 10.0, 19.0, 2.6)
+            dui_path(mut c, d, [10.75, 5.6, 13.25, 5.6])
+        }
+        .Browser => {
+            dui_circle(mut c, d, 12.0, 12.0, 9.0)
+            dui_circle(mut c, d, 12.0, 12.0, 3.6)
+            dui_path(mut c, d, [20.2, 8.4, 12.0, 8.4])
+            dui_path(mut c, d, [4.75, 6.6, 8.9, 13.8])
+            dui_path(mut c, d, [11.0, 20.9, 15.1, 13.8])
+        }
+        _ => dui_brand_mesh(mut c, d.glyph, st.ink)
+    }
+    c
+}
+
+priv fn dui_glyph(p: DuiPalette, mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, ink: ui.tokens.Ink) {
+    dui_symbol(mut v, key, glyph, size, dui_ink(p, ink))
+}
+
+priv fn dui_symbol(mut v: ui.View<Msg>, key: str, glyph: DuiGlyph, size: f32, color: ui.Color) {
+    let device = glyph is .Laptop | .Phone | .Browser
+    let scale = size / if device { 24.0 } else { 16.0 }
+    let weight: f32 = match glyph {
+        .Copy | .Check | .FilledStar => 1.0
+        .Reveal | .Hide => 0.91
+        .Laptop | .Phone | .Browser => 1.45
+        .Search | .Plus => 1.16
+        .Rotate | .Star => 1.08
+        .Down => 1.25
+        _ => 1.2
+    }
+    let stroke = ui.canvas.StrokeStyle { ink: color, width: weight * scale, caps: ui.CAP_ROUND }
+    let draw = DuiDrawing { glyph, scale, stroke }
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { c = dui_paint(draw, mut c) })
+    v.decorative()
+}

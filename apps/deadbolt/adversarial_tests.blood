@@ -1,0 +1,575 @@
+/// Adversarial security and CLI hygiene tests for `apps/deadbolt` (prefix `at_`).
+namespace deadbolt
+
+priv layer at_DetRandom: std.sys.Random {
+    let state: std.sync.Shared<std.sync.Mutex<std.rand.Rng>> =
+        std.sync.Shared.new_mutex<std.rand.Rng>(std.rand.seeded(0xdead_b017_0000_0099u64))
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        std.sync.Shared.with_mutex<std.rand.Rng, ()>(state, |mut rng: std.rand.Rng| {
+            let i: u64 = 0u64
+            while i < n {
+                let w: u64 = rng.next()
+                let b: u64 = 0u64
+                while b < 8u64 && i < n {
+                    out.push(((w >> (56u64 - 8u64 * b)) & 0xffu64).to_u8())
+                    b += 1u64
+                    i += 1u64
+                }
+            }
+        })
+        out
+    }
+}
+
+priv fn at_contains(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if hay.len() < needle.len() { return false }
+    let limit: u64 = hay.len() - needle.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        let ok: bool = true
+        let j: u64 = 0u64
+        while j < needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn at_field(output: str, key: str) -> str {
+    let prefix: str = "$key: "
+    let n: u64 = output.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && output.byte(i) != 10u8 { i += 1u64 }
+        if i - start >= prefix.len() {
+            let lv: view str = output[start..i]
+            let line: str = ""
+            line.push(lv)
+            let ok: bool = true
+            for k in 0..prefix.len() {
+                if line.byte(k) != prefix.byte(k) { ok = false; break }
+            }
+            if ok {
+                let vv: view str = line[prefix.len()..line.len()]
+                let val: str = ""
+                val.push(vv)
+                return hx_trim_line(val)
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn at_setup(
+    dir: str,
+) -> (str, str, str) needs { std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { CliError, std.Malformed } {
+    std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+    std.sys.Env.TestControl.set("DEADBOLT_PASSWORD", "test-master-pass")
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    vo_init(dir, hx_str_to_vec("test-master-pass"))?
+    let out: str = std.sys.Stdio.CaptureControl.stdout_text()?
+    let sk: str = at_field(out, "secret_key")
+    let rkid: str = at_field(out, "recovery_key_id")
+    let words: str = at_field(out, "recovery_words")
+    std.sys.Env.TestControl.set("DEADBOLT_SECRET_KEY", sk)
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    (sk, rkid, words)
+}
+
+priv fn at_read_raw(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Read, 0u32)?
+    let buf = std.bytes.Bytes.new()
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        loop {
+            let n = std.sys.Fs.read_some(fd, mut buf)?
+            if n == 0u64 { break }
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    buf.into_vec()
+}
+
+priv fn at_write_raw(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let os_path = std.path.OsPath.from_str(path)
+    let _ = try { std.sys.Fs.remove_os(os_path.clone())? }
+    let fd = std.sys.Fs.open_mode_os(os_path, std.sys.OpenHow.CreateNew, 384u32)?
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, data)?
+    }
+    std.sys.Fs.close(move fd)?
+}
+
+priv fn at_put_u32_le(mut buf: Vec<u8>, at: u64, v: u32) {
+    buf[at] = (v & 0xffu32).to_u8()
+    buf[at + 1u64] = ((v >> 8u32) & 0xffu32).to_u8()
+    buf[at + 2u64] = ((v >> 16u32) & 0xffu32).to_u8()
+    buf[at + 3u64] = ((v >> 24u32) & 0xffu32).to_u8()
+}
+
+priv fn at_unlock(dir: str, sk_hex: str) -> UnlockedVault needs { std.sys.Fs } fails { CliError } {
+    let sk = hx_decode_32(sk_hex)?
+    defer db_crypto.wipe_bytes(mut sk)
+    vo_unlock(dir, hx_str_to_vec("test-master-pass"), sk)?
+}
+
+priv fn at_write_head(
+    sh: db_store.StoreHandle,
+    u: UnlockedVault,
+    seq: u64,
+    wal_off: u64,
+    move tips: Vec<db_vault.BlobHash>,
+) needs { std.sys.Fs } fails { db_store.StoreError } {
+    let h = db_store.LocalHead {
+        version: db_store.STORE_VERSION,
+        vault_id: u.bootstrap.vault_id,
+        seq: seq,
+        epoch_id: u.bootstrap.genesis_epoch_id,
+        pack_gen: 0u64,
+        pack_digest: [0u8; 32],
+        wal_seg: 0u64,
+        wal_offset: wal_off,
+        tips: tips,
+        author_tips: [],
+        baseline_tips: [],
+        signer: u.bootstrap.device_id,
+        sig: [0u8; 64],
+    }
+    db_store.head_sign(mut h, u.ed_seed)?
+    db_store.store_write_head(sh, h)?
+}
+
+test "at_recovery_wrap_and_fast_kdf_warning" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        let (sk_hex, rkid_hex, words) = at_setup("/ar1")?
+        let err_out: str = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert at_contains(err_out, "warning: DEADBOLT_KDF=fast uses reduced Argon2id parameters (for testing only)")
+
+        let u = at_unlock("/ar1", sk_hex)?
+        defer vo_wipe_unlocked(mut u)
+        assert u.manifest.wrapped_keys.len() == 2u64
+        assert hx_cmp_bytes32(u.manifest.wrapped_keys[0].device_id.bytes, u.manifest.wrapped_keys[1].device_id.bytes) < 0
+
+        let (cw, _) = io_parse_recovery_words(words)?
+        defer hx_wipe_u16(mut cw)
+        let dec = db_vault.rec_rs_decode_verified(cw, [false; 24], hx_decode_16(rkid_hex)?)?
+        let root = db_vault.rec_unpack_root(dec.data)?
+        defer db_crypto.wipe_bytes(mut root.entropy)
+        let rec_seed = db_crypto.blake3_derive_key(VO_REC_ED_DOMAIN, root.entropy)?
+        defer db_crypto.wipe_bytes(mut rec_seed)
+        let rec_kem_sk = db_crypto.blake3_derive_key(VO_REC_KEM_DOMAIN, root.entropy)?
+        defer db_crypto.wipe_bytes(mut rec_kem_sk)
+        let rec_noise_sk = db_crypto.blake3_derive_key(VO_REC_NOISE_DOMAIN, root.entropy)?
+        defer db_crypto.wipe_bytes(mut rec_noise_sk)
+        let rec_dev_id = db_vault.device_id_from_keys(
+            db_vault.KEM_ID_X25519,
+            db_vault.SIG_ID_ED25519,
+            db_crypto.ed25519_public(rec_seed),
+            db_crypto.x25519_public(rec_kem_sk),
+            db_crypto.x25519_public(rec_noise_sk),
+        )?
+        let found: bool = false
+        for wi in 0..u.manifest.wrapped_keys.len() {
+            if u.manifest.wrapped_keys[wi].device_id == rec_dev_id {
+                let unwrapped = db_vault.epoch_unwrap_key_verified(u.manifest, u.manifest.wrapped_keys[wi], rec_kem_sk)?
+                defer db_crypto.wipe_bytes(mut unwrapped)
+                assert db_crypto.ct_eq(unwrapped, u.k_epoch)
+                found = true
+            }
+        }
+        assert found
+    }
+}
+
+test "at_bootstrap_tamper_kdf_dos_and_stale_tmp" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        std.sys.Fs.make_dir_all("/ab0")?
+        at_write_raw("/ab0/.bootstrap.dbv.tmp", b"stale")?
+        let (sk_hex, _, _) = at_setup("/ab0")?
+        let orig = at_read_raw("/ab0/bootstrap.dbv")?
+
+        let aad_bad = orig.clone()
+        aad_bad[10] = aad_bad[10] ^ 0x01u8
+        at_write_raw("/ab0/bootstrap.dbv", aad_bad.view_of())?
+        let e_aad: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Auth }
+        assert e_aad
+
+        let mem_bad = orig.clone()
+        at_put_u32_le(mut mem_bad, 293u64, 524288u32)
+        at_write_raw("/ab0/bootstrap.dbv", mem_bad.view_of())?
+        let e_mem: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Corrupt }
+        assert e_mem
+
+        let t_bad = orig.clone()
+        at_put_u32_le(mut t_bad, 297u64, 25u32)
+        at_write_raw("/ab0/bootstrap.dbv", t_bad.view_of())?
+        let e_t: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Corrupt }
+        assert e_t
+
+        let work_bad = orig.clone()
+        at_put_u32_le(mut work_bad, 293u64, 262144u32)
+        at_put_u32_le(mut work_bad, 297u64, 7u32)
+        at_write_raw("/ab0/bootstrap.dbv", work_bad.view_of())?
+        let e_work: bool = try { let u = at_unlock("/ab0", sk_hex)?; vo_wipe_unlocked(mut u); false } catch { e => e == CliError.Corrupt }
+        assert e_work
+
+        at_write_raw("/ab0/bootstrap.dbv", orig.view_of())?
+        let sh = vo_store_handle("/ab0")?
+        let boot = vo_read_bootstrap("/ab0")?
+        boot.device_id.bytes[0] = boot.device_id.bytes[0] ^ 0x80u8
+        let e_did: bool = try { let _ = vo_load_verified_epoch_chain(sh, boot)?; false } catch { e => e == CliError.Corrupt }
+        assert e_did
+    }
+}
+
+test "at_mid_commit_crash_and_repair" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        let _ = at_setup("/am1")?
+        io_add("/am1", Option.None, "Keep", "u", "p", "", "")?
+        let id_hex = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        let sh = vo_store_handle("/am1")?
+        let boot = vo_read_bootstrap("/am1")?
+        let (chain, _) = vo_load_verified_epoch_chain(sh, boot)?
+        let head = vo_load_head_in_epoch(sh, boot, chain[chain.len() - 1u64])?
+        let committed_off = head.wal_offset
+        let _ = db_store.store_append_wal(sh, 0u64, [0xaau8; 32])?
+
+        assert try { vo_verify("/am1")?; false } catch { e => e == CliError.Corrupt }
+        assert try { io_list("/am1", Option.None)?; false } catch { e => e == CliError.Corrupt }
+        assert try { io_get("/am1", Option.None, id_hex.clone())?; false } catch { e => e == CliError.Corrupt }
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        vo_repair("/am1")?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "repaired (truncated WAL to $committed_off)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        vo_repair("/am1")?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "ok (no repair needed)\n"
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        vo_verify("/am1")?
+        io_list("/am1", Option.None)?
+        assert at_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "Keep")
+
+        // Also torn trailing bytes after head.wal_offset.
+        let wal_p = db_store.wal_path("/am1", 0u64)
+        let raw = at_read_raw(wal_p)?
+        raw.push_bytes(b"DWAL\x10")
+        at_write_raw(wal_p, raw.view_of())?
+        assert try { vo_verify("/am1")?; false } catch { e => e == CliError.Corrupt }
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        vo_repair("/am1")?
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "repaired (truncated WAL to $committed_off)\n"
+        vo_verify("/am1")?
+    }
+}
+
+test "at_torn_committed_wal_refuses_repair" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        let _ = at_setup("/am2")?
+        io_add("/am2", Option.None, "Keep", "u", "p", "", "")?
+        let wal_p = db_store.wal_path("/am2", 0u64)
+        let raw = at_read_raw(wal_p)?
+        let orig_len = raw.len()
+        raw[10] = raw[10] ^ 0xffu8
+        at_write_raw(wal_p, raw.view_of())?
+        assert try { vo_repair("/am2")?; false } catch { e => e == CliError.Corrupt }
+        assert at_read_raw(wal_p)?.len() == orig_len
+    }
+}
+
+test "at_split_key_isolation_and_notes_location" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        let (sk_hex, _, _) = at_setup("/as1")?
+        io_add("/as1", Option.None, "Bank", "alice", "pw1", "https://b.io", "only-in-notes")?
+        let id_hex = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        let sh = vo_store_handle("/as1")?
+        let u = at_unlock("/as1", sk_hex)?
+        defer vo_wipe_unlocked(mut u)
+        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov)
+        defer db_crypto.wipe_bytes(mut k_dt)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let rep = rp_replay_full(sh, u, head)?
+        assert rep.slots.len() == 1u64
+
+        // Notes must live strictly in detail.notes, not duplicated in detail.fields.
+        let det = db_vault.item_open_detail(
+            k_dt, rep.slots[0].nonce_dt, u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id,
+            rep.slots[0].item_id, rep.slots[0].sealed_dt.view_of(),
+        )?
+        defer io_wipe_detail(mut det)
+        assert det.fields.len() == 3u64
+        for fi in 0..det.fields.len() { assert det.fields[fi].name != "notes" }
+        assert det.notes.entries.len() == 1u64
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/as1", Option.None, id_hex.clone())?
+        assert at_field(std.sys.Stdio.CaptureControl.stdout_text()?, "notes") == "only-in-notes"
+
+        // Append valid update whose sealed_dt is corrupted: list still succeeds, get fails Corrupt.
+        let recs = vo_read_wal_records(sh, head)?
+        let obj = db_store.store_get_object(sh, db_vault.BlobHash { bytes: hx_copy_32(recs[0].view_of(), 0u64) })?
+        let obj_v: [u8] = obj.view_of()
+        let e0 = db_vault.delta_open_envelope(k_ov, hx_copy_24(obj_v, 0u64), obj_v[24u64..obj.len()])?
+        let pl = rp_decode_payload(e0.payload.view_of())?
+        pl.sealed_dt[0] = pl.sealed_dt[0] ^ 0x55u8
+        let bad_pl = rp_encode_payload(pl.item_id, pl.nonce_ov, pl.sealed_ov.view_of(), pl.nonce_dt, pl.sealed_dt.view_of())?
+        rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, [0x44u8; 24], mut rep.log_idx, rep.next_seq, rep.prev_hash, db_vault.DeltaKind.ItemPut, move bad_pl)?
+
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_list("/as1", Option.None)?
+        assert at_contains(std.sys.Stdio.CaptureControl.stdout_text()?, "Bank")
+        assert try { io_get("/as1", Option.None, id_hex)?; false } catch { e => e == CliError.Corrupt }
+    }
+}
+
+test "at_sanitize_display_and_mvr_conflict" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        let ctrl: str = "a"
+        ctrl.push_byte(0u8)
+        ctrl.push_byte(9u8)
+        ctrl.push_byte(10u8)
+        ctrl.push_byte(13u8)
+        ctrl.push_byte(27u8)
+        ctrl.push_byte(127u8)
+        ctrl.push("z")
+        assert hx_sanitize_display(ctrl) == "a\\0\\t\\n\\r\\x1b\\x7fz"
+
+        let (sk_hex, _, _) = at_setup("/ac1")?
+        let title: str = "Hi\tX\nY"
+        let user: str = "bob"
+        user.push_byte(27u8)
+        user.push("[31m")
+        io_add("/ac1", Option.None, title, user, "p\rw", "", "")?
+        let id_hex = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_list("/ac1", Option.None)?
+        let lout = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert at_contains(lout, "$id_hex\tHi\\tX\\nY\tbob\\x1b[31m\t\n")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/ac1", Option.None, id_hex.clone())?
+        let gout = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert at_field(gout, "title") == "Hi\\tX\\nY"
+        assert at_field(gout, "username") == "bob\\x1b[31m"
+        assert at_field(gout, "password") == "p\\rw"
+
+        // MVR conflict: two concurrent password siblings rendered cleanly.
+        let sh = vo_store_handle("/ac1")?
+        let u = at_unlock("/ac1", sk_hex)?
+        defer vo_wipe_unlocked(mut u)
+        let (k_ov, k_dt) = db_vault.derive_epoch_subkeys(u.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov)
+        defer db_crypto.wipe_bytes(mut k_dt)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let rep = rp_replay_overviews(sh, u, head)?
+        let other = db_vault.DeviceId { bytes: [0x22u8; 32] }
+        let m1 = db_vault.mvr_new()?
+        let _ = db_vault.mvr_set(mut m1, u.bootstrap.device_id, b"alpha\t1")?
+        let m2 = db_vault.mvr_new()?
+        let _ = db_vault.mvr_set(mut m2, other, b"beta")?
+        let merged = db_vault.mvr_merge(m1, m2)?
+        let det = db_vault.ItemDetail {
+            fields: [db_vault.SecretField { name: "password", value: merged }],
+            notes: db_vault.mvr_new()?,
+            blobs: [],
+        }
+        defer io_wipe_detail(mut det)
+        let item_id = hx_decode_16(id_hex)?
+        let s_ov = db_vault.item_seal_overview(k_ov, [0x51u8; 24], u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id, rep.slots[0].overview)?
+        let s_dt = db_vault.item_seal_detail(k_dt, [0x52u8; 24], u.bootstrap.vault_id, u.bootstrap.genesis_epoch_id, item_id, det)?
+        let pl = rp_encode_payload(item_id, [0x51u8; 24], s_ov.view_of(), [0x52u8; 24], s_dt.view_of())?
+        rp_append_delta(sh, u.bootstrap, head, u.ed_seed, k_ov, [0x53u8; 24], mut rep.log_idx, rep.next_seq, rep.prev_hash, db_vault.DeltaKind.ItemPut, move pl)?
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/ac1", Option.None, id_hex)?
+        let cout = std.sys.Stdio.CaptureControl.stdout_text()?
+        assert at_contains(cout, "CONFLICT: password has 2 values\n")
+        assert at_contains(cout, "  [0] ") && at_contains(cout, "  [1] ")
+        assert at_contains(cout, "alpha\\t1") && at_contains(cout, "beta")
+    }
+}
+
+test "at_cli_hygiene_notfound_and_recover_edges" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        let (_, rkid, words) = at_setup("/ah1")?
+        let missing = "00112233445566778899aabbccddeeff"
+        assert try { io_get("/ah1", Option.None, missing)?; false } catch { e => e == CliError.NotFound }
+        assert try { io_delete("/ah1", Option.None, missing)?; false } catch { e => e == CliError.NotFound }
+
+        assert try { let _ = hx_decode_16("00")?; false } catch { e => e == CliError.Usage }
+        assert try { let _ = hx_decode_32("00")?; false } catch { e => e == CliError.Usage }
+
+        let toks = hx_split_ws(words)
+        let w23: str = ""
+        for i in 0..23u64 { if i > 0u64 { w23.push(" ") }; w23.push(toks[i]) }
+        assert try { io_recover_verify(w23, rkid)?; false } catch { e => e == CliError.Usage }
+        let w25: str = "$words 0"
+        assert try { io_recover_verify(w25, rkid)?; false } catch { e => e == CliError.Usage }
+        let w1024: str = "1024"
+        for i in 1..24u64 { w1024.push(" "); w1024.push(toks[i]) }
+        assert try { io_recover_verify(w1024, rkid)?; false } catch { e => e == CliError.Usage }
+        let w5e: str = "? ? ? ? ?"
+        for i in 5..24u64 { w5e.push(" "); w5e.push(toks[i]) }
+        assert try { io_recover_verify(w5e, rkid)?; false } catch { e => e == CliError.Vault || e == CliError.Auth }
+        let w3err: str = ""
+        for i in 0..24u64 {
+            if i > 0u64 { w3err.push(" ") }
+            if i < 3u64 {
+                let fw: str = db_vault.rec_word(db_vault.rec_lookup_word(toks[i])? ^ 0x3fu16)?
+                w3err.push(fw)
+            } else { w3err.push(toks[i]) }
+        }
+        assert try { io_recover_verify(w3err, rkid)?; false } catch { e => e == CliError.Vault || e == CliError.Auth }
+
+        // Empty and NUL vault paths, missing command, trailing args, missing flag values.
+        assert mn_dispatch(["status", "--vault", ""]) == 2u8
+        let nul_v: str = "/a"
+        nul_v.push_byte(0u8)
+        assert try { let _ = vo_store_handle(nul_v)?; false } catch { e => e == CliError.Usage }
+        assert mn_dispatch(["--vault", "/ah1"]) == 2u8
+        assert mn_dispatch(["--vault"]) == 2u8
+        assert mn_dispatch(["--vault", "--version"]) == 2u8
+        assert mn_dispatch(["version", "extra"]) == 2u8
+        assert mn_dispatch(["help", "extra"]) == 2u8
+        assert mn_dispatch(["selftest", "extra"]) == 2u8
+        assert mn_dispatch(["bench-argon2", "extra"]) == 2u8
+        assert mn_dispatch(["status", "--vault", "/ah1", "extra"]) == 2u8
+        assert mn_dispatch(["verify", "--vault", "/ah1", "extra"]) == 2u8
+        assert mn_dispatch(["list", "--vault", "/ah1", "extra"]) == 2u8
+        assert mn_dispatch(["repair", "--vault", "/ah1", "extra"]) == 2u8
+        assert mn_dispatch(["add", "--vault", "/ah1", "--title", "--username", "u"]) == 2u8
+        assert mn_dispatch(["list", "--vault", "/ah1", "--password"]) == 2u8
+        assert mn_dispatch(["init", "--vault", "/ah_empty", "--password", ""]) == 2u8
+
+        // Flag password takes precedence over env; DEADBOLT_ITEM_PASSWORD works when --password omitted.
+        std.sys.Env.TestControl.set("PW_TEST", "from-env")
+        let p_flag = hx_read_password(Option.Some { value: "from-flag" }, "PW_TEST")?
+        assert hx_vec_to_str(p_flag)? == "from-flag"
+        hx_wipe_vec(move p_flag)
+
+        std.sys.Env.TestControl.set("DEADBOLT_ITEM_PASSWORD", "env-item-pw")
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        assert mn_dispatch(["add", "--vault", "/ah1", "--title", "EnvPw"]) == 0u8
+        let eid = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        std.sys.Stdio.CaptureControl.clear_stdout()
+        io_get("/ah1", Option.None, eid)?
+        assert at_field(std.sys.Stdio.CaptureControl.stdout_text()?, "password") == "env-item-pw"
+    }
+}
+
+test "at_duplicate_wal_replay_and_kind_mismatch" {
+    provide {
+        std.sys.Fs = std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Random = at_DetRandom,
+    } {
+        // 1. Exact duplicate WAL record (replayed ItemPut after ItemDelete).
+        let (sk1, _, _) = at_setup("/ad1")?
+        io_add("/ad1", Option.None, "One", "u", "p", "", "")?
+        let id1 = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        io_delete("/ad1", Option.None, id1)?
+        let sh1 = vo_store_handle("/ad1")?
+        let u1 = at_unlock("/ad1", sk1)?
+        defer vo_wipe_unlocked(mut u1)
+        let h1 = vo_load_head_in_epoch(sh1, u1.bootstrap, u1.manifest)?
+        let r1 = vo_read_wal_records(sh1, h1)?
+        let off1 = db_store.store_append_wal(sh1, 0u64, r1[0].view_of())?
+        let t1 = h1.tips.clone()
+        at_write_head(sh1, u1, h1.seq + 1u64, off1, move t1)?
+        assert try { vo_verify("/ad1")?; false } catch { e => e == CliError.Corrupt }
+        assert try { io_list("/ad1", Option.None)?; false } catch { e => e == CliError.Corrupt }
+
+        // 2. Same DeltaEntry re-sealed with a fresh envelope nonce (distinct obj_hash, duplicate d_hash).
+        let (sk2, _, _) = at_setup("/ad2")?
+        io_add("/ad2", Option.None, "Two", "u", "p", "", "")?
+        let id2 = hx_trim_line(std.sys.Stdio.CaptureControl.stdout_text()?)
+        io_delete("/ad2", Option.None, id2)?
+        let sh2 = vo_store_handle("/ad2")?
+        let u2 = at_unlock("/ad2", sk2)?
+        defer vo_wipe_unlocked(mut u2)
+        let (k_ov2, k_dt2) = db_vault.derive_epoch_subkeys(u2.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov2)
+        db_crypto.wipe_bytes(mut k_dt2)
+        let h2 = vo_load_head_in_epoch(sh2, u2.bootstrap, u2.manifest)?
+        let r2 = vo_read_wal_records(sh2, h2)?
+        let o2 = db_store.store_get_object(sh2, db_vault.BlobHash { bytes: hx_copy_32(r2[0].view_of(), 0u64) })?
+        let o2_v: [u8] = o2.view_of()
+        let e2 = db_vault.delta_open_envelope(k_ov2, hx_copy_24(o2_v, 0u64), o2_v[24u64..o2.len()])?
+        let alt_env = db_vault.delta_seal_envelope(k_ov2, [0x77u8; 24], e2)?
+        let alt_obj = std.bytes.Bytes.with_capacity(24u64 + alt_env.len())
+        alt_obj.push_bytes([0x77u8; 24])
+        alt_obj.push_bytes(alt_env.view_of())
+        let alt_h = db_store.store_put_object(sh2, alt_obj.view_of())?
+        let off2 = db_store.store_append_wal(sh2, 0u64, alt_h.bytes)?
+        let t2 = h2.tips.clone()
+        at_write_head(sh2, u2, h2.seq + 1u64, off2, move t2)?
+        assert try { io_list("/ad2", Option.None)?; false } catch { e => e == CliError.Corrupt }
+
+        // 3. DeltaKind mismatch: ItemPut carrying deleted=true and empty sealed_dt.
+        let (sk3, _, _) = at_setup("/ad3")?
+        let sh3 = vo_store_handle("/ad3")?
+        let u3 = at_unlock("/ad3", sk3)?
+        defer vo_wipe_unlocked(mut u3)
+        let (k_ov3, k_dt3) = db_vault.derive_epoch_subkeys(u3.k_epoch)?
+        defer db_crypto.wipe_bytes(mut k_ov3)
+        db_crypto.wipe_bytes(mut k_dt3)
+        let h3 = vo_load_head_in_epoch(sh3, u3.bootstrap, u3.manifest)?
+        let rep3 = rp_replay_overviews(sh3, u3, h3)?
+        let ov3 = db_vault.ItemOverview {
+            item_id: [0x12u8; 16], kind: db_vault.ItemKind.Login, title: "", subtitle: "",
+            origins: [], favorite: false, trashed: true, deleted: true, tags: db_vault.orset_new()?, updated_at: 1u64,
+        }
+        let sov3 = db_vault.item_seal_overview(k_ov3, [0x61u8; 24], u3.bootstrap.vault_id, u3.bootstrap.genesis_epoch_id, ov3)?
+        let pl3 = rp_encode_payload([0x12u8; 16], [0x61u8; 24], sov3.view_of(), [0u8; 24], b"")?
+        rp_append_delta(sh3, u3.bootstrap, h3, u3.ed_seed, k_ov3, [0x62u8; 24], mut rep3.log_idx, rep3.next_seq, rep3.prev_hash, db_vault.DeltaKind.ItemPut, move pl3)?
+        assert try { io_list("/ad3", Option.None)?; false } catch { e => e == CliError.Corrupt }
+    }
+}

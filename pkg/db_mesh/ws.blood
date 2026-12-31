@@ -1,0 +1,649 @@
+/// Pure-Blood RFC 6455 WebSocket handshake and frame codec (Wave 3c-1, prefix `ws_`).
+/// Zero host capabilities, zero C FFI, zero `unsafe`.
+namespace db_mesh
+
+/// Maximum accepted WebSocket frame payload length in bytes (64 KiB).
+pub const WS_MAX_FRAME_PAYLOAD: u64 = 65536u64
+/// RFC 6455 normal closure status code.
+pub const WS_CLOSE_NORMAL: u16 = 1000u16
+/// RFC 6455 policy violation status code.
+pub const WS_CLOSE_POLICY: u16 = 1008u16
+/// RFC 6455 message too big status code.
+pub const WS_CLOSE_TOO_BIG: u16 = 1009u16
+/// Application-defined MV3 429-bypass throttle close code (D5).
+pub const WS_CLOSE_THROTTLE: u16 = 4029u16
+/// RFC 6455 §1.3 fixed GUID appended to `Sec-WebSocket-Key` before SHA-1.
+pub const WS_MAGIC_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+/// Leading byte (`'T'`) of a `THROTTLE` control payload.
+pub const WS_THROTTLE_PREFIX: u8 = 0x54u8
+
+priv const WS_MAX_HANDSHAKE_BYTES: u64 = 4096u64
+priv const WS_MAX_CTRL_PAYLOAD: u64 = 125u64
+priv const WS_MAX_U16_PAYLOAD: u64 = 65535u64
+priv const WS_KEY_B64_LEN: u64 = 24u64
+priv const WS_THROTTLE_HDR_LEN: u64 = 9u64 // 'T'(1) + retry_after_ms(8)
+priv const WS_MAX_SHA1_INPUT: u64 = 1u64 << 61u32
+
+priv const WS_OP_BINARY: u8 = 0x02u8
+priv const WS_OP_CLOSE: u8 = 0x08u8
+priv const WS_OP_PING: u8 = 0x09u8
+priv const WS_OP_PONG: u8 = 0x0au8
+
+/// Supported RFC 6455 frame opcodes (text and continuation frames are rejected).
+@derive(Copy, Eq, Show)
+pub enum WsOpcode {
+    Binary,
+    Close,
+    Ping,
+    Pong,
+}
+
+/// Decoded single-frame RFC 6455 WebSocket message (unfragmented).
+pub struct WsFrame {
+    pub opcode: WsOpcode,
+    pub payload: Vec<u8>,
+}
+
+priv fn ws_b64_char(idx: u8) -> u8 {
+    let v: u8 = idx & 0x3fu8
+    if v < 26u8 {
+        65u8 + v
+    } else if v < 52u8 {
+        97u8 + (v - 26u8)
+    } else if v < 62u8 {
+        48u8 + (v - 52u8)
+    } else if v == 62u8 {
+        43u8 // '+'
+    } else {
+        47u8 // '/'
+    }
+}
+
+/// Encodes `bytes` using standard RFC 4648 base64 (`+`, `/`, and `=` padding).
+pub fn ws_b64_encode(bytes: [u8]) -> str {
+    let n: u64 = bytes.len()
+    let out: str = ""
+    let i: u64 = 0u64
+    while i + 3u64 <= n {
+        let b0: u8 = bytes[i]
+        let b1: u8 = bytes[i + 1u64]
+        let b2: u8 = bytes[i + 2u64]
+        out.push_byte(ws_b64_char(b0 >> 2u8) & 127u8)
+        out.push_byte(ws_b64_char(((b0 & 0x03u8) << 4u8) | (b1 >> 4u8)) & 127u8)
+        out.push_byte(ws_b64_char(((b1 & 0x0fu8) << 2u8) | (b2 >> 6u8)) & 127u8)
+        out.push_byte(ws_b64_char(b2 & 0x3fu8) & 127u8)
+        i += 3u64
+    }
+    let rem: u64 = n - i
+    if rem == 1u64 {
+        let b0: u8 = bytes[i]
+        out.push_byte(ws_b64_char(b0 >> 2u8) & 127u8)
+        out.push_byte(ws_b64_char((b0 & 0x03u8) << 4u8) & 127u8)
+        out.push_byte(61u8) // '='
+        out.push_byte(61u8)
+    } else if rem == 2u64 {
+        let b0: u8 = bytes[i]
+        let b1: u8 = bytes[i + 1u64]
+        out.push_byte(ws_b64_char(b0 >> 2u8) & 127u8)
+        out.push_byte(ws_b64_char(((b0 & 0x03u8) << 4u8) | (b1 >> 4u8)) & 127u8)
+        out.push_byte(ws_b64_char((b1 & 0x0fu8) << 2u8) & 127u8)
+        out.push_byte(61u8)
+    }
+    out
+}
+
+/// Computes the RFC 6455 §1.3 `Sec-WebSocket-Accept` value for `client_key_b64`:
+/// `base64(SHA-1(client_key_b64 || WS_MAGIC_GUID))`.
+pub fn ws_accept_key(client_key_b64: str) -> str {
+    let guid_len: u64 = WS_MAGIC_GUID.len()
+    if client_key_b64.len() >= WS_MAX_SHA1_INPUT - guid_len {
+        return ""
+    }
+    let buf = std.bytes.Bytes.with_capacity(client_key_b64.len() + guid_len)
+    buf.push_str(client_key_b64)
+    buf.push_str(WS_MAGIC_GUID)
+    let view: [u8] = buf.view_of()
+    if view.len() >= WS_MAX_SHA1_INPUT {
+        return ""
+    }
+    let digest: [u8; 20] = std.crypto.sha1(view)
+    ws_b64_encode(digest)
+}
+
+priv fn ws_ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn ws_eq_exact(buf: [u8], want: str) -> bool {
+    if buf.len() != want.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < buf.len() {
+        if buf[i] != want.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ws_eq_ci(buf: [u8], want_lower: str) -> bool {
+    if buf.len() != want_lower.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < buf.len() {
+        if ws_ascii_lower(buf[i]) != want_lower.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn ws_is_ows(b: u8) -> bool {
+    b == 32u8 || b == 9u8
+}
+
+priv fn ws_trim_bounds(buf: [u8], start: u64, end: u64) -> (u64, u64) {
+    let s: u64 = start
+    let e: u64 = end
+    while s < e && ws_is_ows(buf[s]) { s += 1u64 }
+    while e > s && ws_is_ows(buf[e - 1u64]) { e -= 1u64 }
+    (s, e)
+}
+
+priv fn ws_has_token_ci(val: [u8], want_lower: str) -> bool {
+    let n: u64 = val.len()
+    let i: u64 = 0u64
+    while i < n {
+        let start: u64 = i
+        while i < n && val[i] != 44u8 { i += 1u64 } // ','
+        let (ts, te) = ws_trim_bounds(val, start, i)
+        if te > ts && ws_eq_ci(val[ts..te], want_lower) {
+            return true
+        }
+        if i < n { i += 1u64 }
+    }
+    false
+}
+
+priv fn ws_validate_hdr_token(s: str) fails { MeshError } {
+    if s.len() == 0u64 {
+        fail .InvalidParam
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b <= 32u8 || b == 127u8 {
+            fail .InvalidParam
+        }
+        i += 1u64
+    }
+}
+
+priv fn ws_find_header_end(buf: [u8]) -> Option<u64> fails { MeshError } {
+    let limit: u64 = if buf.len() > WS_MAX_HANDSHAKE_BYTES {
+        WS_MAX_HANDSHAKE_BYTES
+    } else {
+        buf.len()
+    }
+    if limit >= 4u64 {
+        let i: u64 = 0u64
+        while i + 3u64 < limit {
+            if buf[i] == 13u8
+                && buf[i + 1u64] == 10u8
+                && buf[i + 2u64] == 13u8
+                && buf[i + 3u64] == 10u8 {
+                return Option.Some { value: i + 4u64 }
+            }
+            i += 1u64
+        }
+    }
+    if buf.len() >= WS_MAX_HANDSHAKE_BYTES {
+        fail .TooLarge
+    }
+    Option.None
+}
+
+priv fn ws_find_crlf(buf: [u8], start: u64, end: u64) -> u64 fails { MeshError } {
+    let i: u64 = start
+    while i < end {
+        let b: u8 = buf[i]
+        if b == 0u8 {
+            fail .InvalidFormat
+        }
+        if b == 13u8 {
+            if i + 1u64 < end && buf[i + 1u64] == 10u8 {
+                return i
+            }
+            fail .InvalidFormat
+        }
+        if b == 10u8 {
+            fail .InvalidFormat
+        }
+        i += 1u64
+    }
+    fail .InvalidFormat
+}
+
+priv fn ws_check_valid_header_name(name: [u8]) fails { MeshError } {
+    if name.len() == 0u64 {
+        fail .InvalidFormat
+    }
+    let i: u64 = 0u64
+    while i < name.len() {
+        let b: u8 = name[i]
+        if b <= 32u8 || b >= 127u8 || b == 58u8 {
+            fail .InvalidFormat
+        }
+        i += 1u64
+    }
+}
+
+priv fn ws_check_no_ctl(val: [u8]) fails { MeshError } {
+    let i: u64 = 0u64
+    while i < val.len() {
+        let b: u8 = val[i]
+        if b <= 32u8 || b >= 127u8 {
+            fail .InvalidFormat
+        }
+        i += 1u64
+    }
+}
+
+/// Encodes an HTTP/1.1 WebSocket Upgrade client request for `host` and `path` using
+/// the 16-byte client `nonce16`, returning `(expected_accept, request_bytes)`.
+/// Rejects empty values, `path` not starting with `'/'`, control/whitespace bytes
+/// (including `\r`, `\n`, `\0`), or requests exceeding 4096 bytes.
+pub fn ws_encode_client_handshake(
+    host: str,
+    path: str,
+    nonce16: [u8; 16],
+) -> (str, Vec<u8>) fails { MeshError } {
+    ws_validate_hdr_token(host)?
+    ws_validate_hdr_token(path)?
+    if path.byte(0u64) != 47u8 {
+        fail .InvalidParam
+    }
+    let key_b64: str = ws_b64_encode(nonce16)
+    let accept: str = ws_accept_key(key_b64)
+    let out = std.bytes.Bytes.with_capacity(140u64 + host.len() + path.len())
+    out.push_str("GET ")
+    out.push_str(path)
+    out.push_str(" HTTP/1.1\r\nHost: ")
+    out.push_str(host)
+    out.push_str("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ")
+    out.push_str(key_b64)
+    out.push_str("\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    if out.len() > WS_MAX_HANDSHAKE_BYTES {
+        fail .TooLarge
+    }
+    (accept, out.into_vec())
+}
+
+/// Parses a streaming HTTP/1.1 WebSocket client Upgrade request from `buf`.
+/// Returns `None` until `\r\n\r\n` arrives, or `Some((path, client_key, consumed))`.
+/// Rejects headers over 4096 bytes, bare CR/LF or NUL, non-`GET` / non-`HTTP/1.1`
+/// request lines, duplicate version/key headers, or missing `Upgrade: websocket`,
+/// `Connection: Upgrade`, `Sec-WebSocket-Version: 13`, or 24-byte `Sec-WebSocket-Key`.
+pub fn ws_parse_client_handshake(buf: [u8]) -> Option<(str, str, u64)> fails { MeshError } {
+    let Option.Some { value: consumed } = ws_find_header_end(buf)? else {
+        return Option.None
+    }
+    let body_end: u64 = consumed - 2u64
+    let line_end: u64 = ws_find_crlf(buf, 0u64, body_end)?
+    let req: [u8] = buf[0u64..line_end]
+    if req.len() < 14u64 || !ws_eq_exact(req[0u64..4u64], "GET ") {
+        fail .InvalidFormat
+    }
+    let sp: u64 = 4u64
+    while sp < req.len() && req[sp] != 32u8 { sp += 1u64 }
+    if sp == 4u64 || sp >= req.len() {
+        fail .InvalidFormat
+    }
+    let path_bytes: [u8] = req[4u64..sp]
+    ws_check_no_ctl(path_bytes)?
+    if path_bytes[0u64] != 47u8 {
+        fail .InvalidFormat
+    }
+    let ver_bytes: [u8] = req[sp + 1u64..req.len()]
+    if !ws_eq_exact(ver_bytes, "HTTP/1.1") {
+        fail .InvalidFormat
+    }
+    let path: str = try { std.text.from_utf8_slice(path_bytes)? } catch { _ => fail .InvalidFormat }
+
+    let has_upgrade: bool = false
+    let has_connection: bool = false
+    let has_version: bool = false
+    let key_opt: Option<str> = Option.None
+    let pos: u64 = line_end + 2u64
+    while pos < body_end {
+        let le: u64 = ws_find_crlf(buf, pos, body_end)?
+        let colon: u64 = pos
+        while colon < le && buf[colon] != 58u8 { colon += 1u64 }
+        if colon == le {
+            fail .InvalidFormat
+        }
+        let name: [u8] = buf[pos..colon]
+        ws_check_valid_header_name(name)?
+        let (vs, ve) = ws_trim_bounds(buf, colon + 1u64, le)
+        let val: [u8] = buf[vs..ve]
+        if ws_eq_ci(name, "upgrade") {
+            if ws_has_token_ci(val, "websocket") { has_upgrade = true }
+        } else if ws_eq_ci(name, "connection") {
+            if ws_has_token_ci(val, "upgrade") { has_connection = true }
+        } else if ws_eq_ci(name, "sec-websocket-version") {
+            if has_version || !ws_eq_exact(val, "13") { fail .InvalidFormat }
+            has_version = true
+        } else if ws_eq_ci(name, "sec-websocket-key") {
+            if key_opt is Option.Some { .. } || val.len() != WS_KEY_B64_LEN { fail .InvalidFormat }
+            ws_check_no_ctl(val)?
+            let key_s: str = try { std.text.from_utf8_slice(val)? } catch { _ => fail .InvalidFormat }
+            key_opt = Option.Some { value: key_s }
+        }
+        pos = le + 2u64
+    }
+    if !has_upgrade || !has_connection || !has_version {
+        fail .InvalidFormat
+    }
+    let Option.Some { value: client_key } = key_opt else {
+        fail .InvalidFormat
+    }
+    Option.Some { value: (path, client_key, consumed) }
+}
+
+/// Encodes an HTTP/1.1 `101 Switching Protocols` server handshake response for `client_key`.
+pub fn ws_encode_server_handshake(client_key: str) -> Vec<u8> {
+    let accept: str = ws_accept_key(client_key)
+    let out = std.bytes.Bytes.with_capacity(130u64)
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+    out.push_str(accept)
+    out.push_str("\r\n\r\n")
+    out.into_vec()
+}
+
+/// Parses a streaming HTTP/1.1 `101 Switching Protocols` server handshake from `buf`
+/// and verifies `Sec-WebSocket-Accept` against `expected_accept` in constant time.
+/// Returns `None` until `\r\n\r\n` arrives, or `Some(consumed_bytes)`.
+pub fn ws_parse_server_handshake(buf: [u8], expected_accept: str) -> Option<u64> fails { MeshError } {
+    let Option.Some { value: consumed } = ws_find_header_end(buf)? else {
+        return Option.None
+    }
+    let body_end: u64 = consumed - 2u64
+    let line_end: u64 = ws_find_crlf(buf, 0u64, body_end)?
+    let st: [u8] = buf[0u64..line_end]
+    if st.len() < 12u64 || !ws_eq_exact(st[0u64..12u64], "HTTP/1.1 101") {
+        fail .InvalidFormat
+    }
+    if st.len() > 12u64 && st[12u64] != 32u8 {
+        fail .InvalidFormat
+    }
+    let has_upgrade: bool = false
+    let has_connection: bool = false
+    let accept_ok: bool = false
+    let seen_accept: bool = false
+    let pos: u64 = line_end + 2u64
+    while pos < body_end {
+        let le: u64 = ws_find_crlf(buf, pos, body_end)?
+        let colon: u64 = pos
+        while colon < le && buf[colon] != 58u8 { colon += 1u64 }
+        if colon == le {
+            fail .InvalidFormat
+        }
+        let name: [u8] = buf[pos..colon]
+        ws_check_valid_header_name(name)?
+        let (vs, ve) = ws_trim_bounds(buf, colon + 1u64, le)
+        let val: [u8] = buf[vs..ve]
+        if ws_eq_ci(name, "upgrade") {
+            if ws_has_token_ci(val, "websocket") { has_upgrade = true }
+        } else if ws_eq_ci(name, "connection") {
+            if ws_has_token_ci(val, "upgrade") { has_connection = true }
+        } else if ws_eq_ci(name, "sec-websocket-accept") {
+            if seen_accept { fail .InvalidFormat }
+            seen_accept = true
+            accept_ok = expected_accept.len() > 0u64 && db_crypto.ct_eq(val, expected_accept)
+        }
+        pos = le + 2u64
+    }
+    if !has_upgrade || !has_connection || !seen_accept {
+        fail .InvalidFormat
+    }
+    if !accept_ok {
+        fail .HashMismatch
+    }
+    Option.Some { value: consumed }
+}
+
+priv fn ws_is_control(opcode: WsOpcode) -> bool {
+    match opcode {
+        WsOpcode.Binary => false,
+        WsOpcode.Close | WsOpcode.Ping | WsOpcode.Pong => true,
+    }
+}
+
+priv fn ws_opcode_to_u8(opcode: WsOpcode) -> u8 {
+    match opcode {
+        WsOpcode.Binary => WS_OP_BINARY,
+        WsOpcode.Close => WS_OP_CLOSE,
+        WsOpcode.Ping => WS_OP_PING,
+        WsOpcode.Pong => WS_OP_PONG,
+    }
+}
+
+priv fn ws_opcode_from_u8(raw: u8) -> WsOpcode fails { MeshError } {
+    if raw == WS_OP_BINARY {
+        WsOpcode.Binary
+    } else if raw == WS_OP_CLOSE {
+        WsOpcode.Close
+    } else if raw == WS_OP_PING {
+        WsOpcode.Ping
+    } else if raw == WS_OP_PONG {
+        WsOpcode.Pong
+    } else {
+        fail .InvalidFormat
+    }
+}
+
+priv fn ws_push_u64_be(mut out: std.bytes.Bytes, v: u64) {
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let shift: u32 = ((7u64 - i) * 8u64).to_u32()
+        out.push_byte(((v >> shift) & 0xffu64).to_u8())
+        i += 1u64
+    }
+}
+
+priv fn ws_read_u64_be(src: [u8], at: u64) -> u64 {
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let shift: u32 = ((7u64 - i) * 8u64).to_u32()
+        v = v | (src[at + i].to_u64() << shift)
+        i += 1u64
+    }
+    v
+}
+
+/// Encodes one unfragmented RFC 6455 frame (`FIN = 1`, `RSV = 0`) using the minimal
+/// payload length encoding. Enforces `payload.len() <= WS_MAX_FRAME_PAYLOAD` and
+/// `<= 125` bytes for control frames (`Close`, `Ping`, `Pong`).
+pub fn ws_encode_frame(
+    opcode: WsOpcode,
+    payload: [u8],
+    mask: Option<[u8; 4]>,
+) -> Vec<u8> fails { MeshError } {
+    let n: u64 = payload.len()
+    if n > WS_MAX_FRAME_PAYLOAD {
+        fail .TooLarge
+    }
+    if ws_is_control(opcode) && n > WS_MAX_CTRL_PAYLOAD {
+        fail .TooLarge
+    }
+    let ext_len: u64 = if n <= WS_MAX_CTRL_PAYLOAD {
+        0u64
+    } else if n <= WS_MAX_U16_PAYLOAD {
+        2u64
+    } else {
+        8u64
+    }
+    let mask_bit: u8 = if mask is Option.Some { .. } { 0x80u8 } else { 0u8 }
+    let mask_len: u64 = if mask is Option.Some { .. } { 4u64 } else { 0u64 }
+    let out = std.bytes.Bytes.with_capacity(2u64 + ext_len + mask_len + n)
+    out.push_byte(0x80u8 | ws_opcode_to_u8(opcode))
+    if n <= WS_MAX_CTRL_PAYLOAD {
+        out.push_byte(mask_bit | n.to_u8())
+    } else if n <= WS_MAX_U16_PAYLOAD {
+        out.push_byte(mask_bit | 126u8)
+        ms_push_u16_be(mut out, n.to_u16())
+    } else {
+        out.push_byte(mask_bit | 127u8)
+        ws_push_u64_be(mut out, n)
+    }
+    if mask is Option.Some { value: m } {
+        out.push_bytes(m)
+        let i: u64 = 0u64
+        while i < n {
+            out.push_byte(payload[i] ^ m[i & 3u64])
+            i += 1u64
+        }
+    } else {
+        out.push_bytes(payload)
+    }
+    out.into_vec()
+}
+
+/// Decodes one unfragmented RFC 6455 frame from a streaming buffer `buf`.
+/// Returns `None` when more bytes are required, or `Some((frame, consumed))`.
+/// Rejects `FIN == 0`, `RSV != 0`, `masked != expect_masked`, unknown opcodes,
+/// control payloads `> 125` bytes, payloads `> WS_MAX_FRAME_PAYLOAD`, MSB-set 64-bit
+/// lengths, and non-minimal length encodings.
+pub fn ws_decode_frame(buf: [u8], expect_masked: bool) -> Option<(WsFrame, u64)> fails { MeshError } {
+    let avail: u64 = buf.len()
+    if avail < 2u64 {
+        return Option.None
+    }
+    let b0: u8 = buf[0u64]
+    let b1: u8 = buf[1u64]
+    if (b0 & 0x80u8) == 0u8 || (b0 & 0x70u8) != 0u8 {
+        fail .InvalidFormat
+    }
+    let opcode: WsOpcode = ws_opcode_from_u8(b0 & 0x0fu8)?
+    let masked: bool = (b1 & 0x80u8) != 0u8
+    if masked != expect_masked {
+        fail .InvalidFormat
+    }
+    let len7: u8 = b1 & 0x7fu8
+    let pos: u64 = 2u64
+    let plen: u64 = 0u64
+    if len7 <= 125u8 {
+        plen = len7.to_u64()
+    } else if len7 == 126u8 {
+        if avail < 4u64 {
+            return Option.None
+        }
+        plen = ms_read_u16_be(buf, 2u64).to_u64()
+        if plen < 126u64 {
+            fail .InvalidFormat
+        }
+        pos = 4u64
+    } else {
+        if avail < 10u64 {
+            return Option.None
+        }
+        if (buf[2u64] & 0x80u8) != 0u8 {
+            fail .InvalidFormat
+        }
+        plen = ws_read_u64_be(buf, 2u64)
+        if plen <= WS_MAX_U16_PAYLOAD {
+            fail .InvalidFormat
+        }
+        pos = 10u64
+    }
+    if ws_is_control(opcode) && plen > WS_MAX_CTRL_PAYLOAD {
+        fail .TooLarge
+    }
+    if plen > WS_MAX_FRAME_PAYLOAD {
+        fail .TooLarge
+    }
+    let mask_len: u64 = if masked { 4u64 } else { 0u64 }
+    let total: u64 = pos + mask_len + plen
+    if avail < total {
+        return Option.None
+    }
+    let payload_start: u64 = pos + mask_len
+    let out: Vec<u8> = if masked {
+        let m: [u8; 4] = [buf[pos], buf[pos + 1u64], buf[pos + 2u64], buf[pos + 3u64]]
+        let unmasked: Vec<u8> = Vec.with_capacity<u8>(plen)
+        let i: u64 = 0u64
+        while i < plen {
+            unmasked.push(buf[payload_start + i] ^ m[i & 3u64])
+            i += 1u64
+        }
+        unmasked
+    } else {
+        std.slice.to_vec(buf[payload_start..total])
+    }
+    Option.Some { value: (WsFrame { opcode: opcode, payload: out }, total) }
+}
+
+/// Encodes an RFC 6455 `Close` frame carrying big-endian status `code` and UTF-8 `reason`.
+pub fn ws_encode_close(code: u16, reason: str, mask: Option<[u8; 4]>) -> Vec<u8> fails { MeshError } {
+    if reason.len() > WS_MAX_CTRL_PAYLOAD - 2u64 {
+        fail .TooLarge
+    }
+    let body = std.bytes.Bytes.with_capacity(2u64 + reason.len())
+    ms_push_u16_be(mut body, code)
+    body.push_str(reason)
+    ws_encode_frame(WsOpcode.Close, body.view_of(), mask)?
+}
+
+/// Decodes a `Close` frame payload into `(code, reason)`, validating UTF-8 and length.
+pub fn ws_decode_close(payload: [u8]) -> (u16, str) fails { MeshError } {
+    if payload.len() < 2u64 {
+        fail .InvalidFormat
+    }
+    if payload.len() > WS_MAX_CTRL_PAYLOAD {
+        fail .TooLarge
+    }
+    let code: u16 = ms_read_u16_be(payload, 0u64)
+    let reason: str = try {
+        std.text.from_utf8_slice(payload[2u64..payload.len()])?
+    } catch {
+        _ => fail .InvalidFormat
+    }
+    (code, reason)
+}
+
+/// Encodes a `THROTTLE` control payload (`'T' || u64_le(retry_after_ms) || reason`),
+/// truncating `reason` on a UTF-8 boundary so the result never exceeds 125 bytes.
+pub fn ws_encode_throttle(retry_after_ms: u64, reason: str) -> Vec<u8> {
+    let max_reason: u64 = WS_MAX_CTRL_PAYLOAD - WS_THROTTLE_HDR_LEN
+    let keep: u64 = if reason.len() > max_reason { max_reason } else { reason.len() }
+    while keep > 0u64 && keep < reason.len() && (reason.byte(keep) & 0xc0u8) == 0x80u8 {
+        keep -= 1u64
+    }
+    let out = std.bytes.Bytes.with_capacity(WS_THROTTLE_HDR_LEN + keep)
+    out.push_byte(WS_THROTTLE_PREFIX)
+    out.push_u64_le(retry_after_ms)
+    out.push_str_range(reason, 0u64, keep)
+    out.into_vec()
+}
+
+/// Decodes a `THROTTLE` control payload (`'T' || u64_le(retry_after_ms) || reason`).
+pub fn ws_decode_throttle(payload: [u8]) -> (u64, str) fails { MeshError } {
+    if payload.len() < WS_THROTTLE_HDR_LEN || payload[0u64] != WS_THROTTLE_PREFIX {
+        fail .InvalidFormat
+    }
+    if payload.len() > WS_MAX_CTRL_PAYLOAD {
+        fail .TooLarge
+    }
+    let retry_ms: u64 = std.bytes.load_u64_le(payload, 1u64)
+    let reason: str = try {
+        std.text.from_utf8_slice(payload[WS_THROTTLE_HDR_LEN..payload.len()])?
+    } catch {
+        _ => fail .InvalidFormat
+    }
+    (retry_ms, reason)
+}

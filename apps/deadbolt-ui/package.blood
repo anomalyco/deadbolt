@@ -1,0 +1,23 @@
+/// Native 120 Hz Blood desktop app for Deadbolt (`ui.Scene` + `pkg/ui`).
+/// Separate binary from the headless `deadbolt` CLI.
+Package {
+    name: "deadbolt_ui"
+    entry: "deadbolt_ui.main"
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
+    // Empty Ffi {} (zero C sources/symbols) so main() may wire `std.os.Libc` and `std.sys.ProcSys`
+    // (`ui.WindowHost` is authorized by `allow_ffi: true` on the `ui` dependency).
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
+        Dep { name: "db_store", caps: [.Fs] }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_broker", caps: [.Fs] }
+        Dep { name: "deadbolt", caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process] }
+        Dep { name: "motion", source: .Blood, caps: [] }
+        Dep { name: "ui.doc", source: .Blood, caps: [] }
+        Dep { name: "ui.tokens", source: .Blood, caps: [] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

@@ -1,0 +1,521 @@
+/// Encrypted two-tier item operations (`add`, `list`, `get`, `edit`, `delete`)
+/// and RS(24, 20) recovery-code parsing/verification (prefix `io_`).
+namespace deadbolt
+
+priv fn io_make_mvr(device: db_vault.DeviceId, text: str) -> db_vault.Mvr fails { CliError } {
+    let mvr: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    errdefer io_wipe_mvr(mut mvr)
+    let bytes: Vec<u8> = hx_str_to_vec(text)
+    let buf = std.bytes.Bytes.from_vec(move bytes)
+    defer buf.zeroize()
+    let _ = try { db_vault.mvr_set(mut mvr, device, buf.view_of())? } catch { _ => fail .Vault }
+    mvr
+}
+
+priv fn io_apply_mvr(mut mvr: db_vault.Mvr, device: db_vault.DeviceId, text: str) fails { CliError } {
+    let observed = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let trusted = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let next_ctx = db_vault.Dvv { entries: mvr.ctx.entries.clone(), cloud: mvr.ctx.cloud.clone() }
+    let dot = try { db_vault.dvv_next_dot(mut next_ctx, device)? } catch { _ => fail .Vault }
+    let val: Vec<u8> = hx_str_to_vec(text)
+    defer hx_wipe_vec_mut(mut val)
+    try { db_vault.mvr_apply_bounded(mut mvr, dot, val, observed, trusted)? } catch { _ => fail .Vault }
+}
+
+priv fn io_seal_put_payload(
+    u: UnlockedVault, k_ov: [u8; 32], k_dt: [u8; 32], item_id: [u8; 16],
+    nonce_ov: [u8; 24], nonce_dt: [u8; 24], overview: db_vault.ItemOverview, detail: db_vault.ItemDetail,
+) -> Vec<u8> fails { CliError } {
+    let sealed_ov: Vec<u8> = try {
+        db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, overview)?
+    } catch { _ => fail .Vault }
+    let sealed_dt: Vec<u8> = try {
+        db_vault.item_seal_detail(k_dt, nonce_dt, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, item_id, detail)?
+    } catch { _ => fail .Vault }
+    rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), nonce_dt, sealed_dt.view_of())?
+}
+
+priv fn io_update_mvr_bounded(
+    mut mvr: db_vault.Mvr,
+    device: db_vault.DeviceId,
+    text: str,
+    field_name: str,
+    resolve_conflict: bool,
+) needs { std.sys.Stdio } fails { CliError } {
+    if mvr.entries.len() > 1u64 && !resolve_conflict {
+        std.sys.Stdio.eprintln("conflict: field '$field_name' has concurrent values; inspect with 'get' and pass --resolve to overwrite")
+        fail .Vault
+    }
+    io_apply_mvr(mut mvr, device, text)?
+}
+
+priv fn io_set_field_bounded(
+    mut detail: db_vault.ItemDetail,
+    device: db_vault.DeviceId,
+    name: str,
+    text: str,
+    resolve_conflict: bool,
+) needs { std.sys.Stdio } fails { CliError } {
+    let i: u64 = 0u64
+    while i < detail.fields.len() {
+        if detail.fields[i].name == name {
+            io_update_mvr_bounded(mut detail.fields[i].value, device, text, name, resolve_conflict)?
+            return ()
+        }
+        i += 1u64
+    }
+    detail.fields.push(db_vault.SecretField { name: name.clone(), value: io_make_mvr(device, text)? })
+}
+
+priv fn io_clone_orset(set: db_vault.OrSet) -> db_vault.OrSet {
+    let entries: Vec<db_vault.OrSetEntry> = Vec.with_capacity<db_vault.OrSetEntry>(set.entries.len())
+    let i: u64 = 0u64
+    while i < set.entries.len() {
+        entries.push(db_vault.OrSetEntry { dot: set.entries[i].dot, tag: set.entries[i].tag.clone() })
+        i += 1u64
+    }
+    db_vault.OrSet {
+        entries: entries,
+        ctx: db_vault.Dvv { entries: set.ctx.entries.clone(), cloud: set.ctx.cloud.clone() },
+    }
+}
+
+priv fn io_read_mvr_at(mvr: db_vault.Mvr, idx: u64) -> str fails { CliError } {
+    let copy: Vec<u8> = std.slice.to_vec(mvr.entries[idx].value.view_of())
+    defer hx_wipe_vec_mut(mut copy)
+    hx_vec_to_str(copy)?
+}
+
+priv fn io_append_mvr(
+    mut out: str,
+    label: str,
+    mvr: db_vault.Mvr,
+) fails { CliError } {
+    let cnt: u64 = mvr.entries.len()
+    if cnt == 0u64 {
+        out.push("$label: \n")
+    } else if cnt == 1u64 {
+        let val: str = hx_sanitize_display(io_read_mvr_at(mvr, 0u64)?)
+        out.push("$label: $val\n")
+    } else {
+        out.push("CONFLICT: $label has $cnt values\n")
+        let k: u64 = 0u64
+        while k < cnt {
+            let val: str = hx_sanitize_display(io_read_mvr_at(mvr, k)?)
+            out.push("  [$k] $val\n")
+            k += 1u64
+        }
+    }
+}
+
+priv fn io_wipe_mvr(mut mvr: db_vault.Mvr) {
+    while mvr.entries.len() > 0u64 {
+        match try { mvr.entries.pop()? } {
+            .Ok(entry) => {
+                let db_vault.MvrEntry { value, .. } = move entry
+                hx_wipe_vec(move value)
+            }
+            .Err(_) => break,
+        }
+    }
+}
+
+pub fn io_wipe_detail(mut detail: db_vault.ItemDetail) {
+    while detail.fields.len() > 0u64 {
+        match try { detail.fields.pop()? } {
+            .Ok(f) => {
+                let db_vault.SecretField { value, .. } = move f
+                io_wipe_mvr(mut value)
+            }
+            .Err(_) => break,
+        }
+    }
+    io_wipe_mvr(mut detail.notes)
+    while detail.blobs.len() > 0u64 {
+        match try { detail.blobs.pop()? } {
+            .Ok(b) => {
+                let db_vault.BlobRef { key, .. } = move b
+                db_crypto.wipe_bytes(mut key)
+            }
+            .Err(_) => break,
+        }
+    }
+}
+
+pub fn io_unlock_env(
+    sh: db_store.StoreHandle,
+    pw_flag: Option<str>,
+) -> UnlockedVault needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+    let sk: [u8; 32] = try {
+        hx_read_secret_key()?
+    } catch {
+        err => {
+            hx_wipe_vec(move pw)
+            fail err
+        }
+    }
+    defer db_crypto.wipe_bytes(mut sk)
+    vo_unlock(sh.root, move pw, sk)?
+}
+
+pub fn io_add(
+    vault_dir: str,
+    pw_flag: Option<str>,
+    title: str,
+    username: str,
+    password_val: str,
+    url: str,
+    notes: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
+    defer vo_wipe_unlocked(mut u)
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    defer db_crypto.wipe_bytes(mut k_dt)
+
+    // 88 bytes: item_id(16) + nonce_ov(24) + nonce_dt(24) + env_nonce(24).
+    let rnd_vec: Vec<u8> = hx_rand_bytes(88u64)?
+    let rnd = std.bytes.Bytes.from_vec(move rnd_vec)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let item_id: [u8; 16] = hx_copy_16(rv, 0u64)
+    let nonce_ov: [u8; 24] = hx_copy_24(rv, 16u64)
+    let nonce_dt: [u8; 24] = hx_copy_24(rv, 40u64)
+    let env_nonce: [u8; 24] = hx_copy_24(rv, 64u64)
+
+    let empty_notes: db_vault.Mvr = try { db_vault.mvr_new()? } catch { _ => fail .Vault }
+    let detail = db_vault.ItemDetail { fields: [], notes: empty_notes, blobs: [] }
+    defer io_wipe_detail(mut detail)
+    detail.fields.push(db_vault.SecretField { name: "username", value: io_make_mvr(u.bootstrap.device_id, username)? })
+    detail.fields.push(db_vault.SecretField { name: "password", value: io_make_mvr(u.bootstrap.device_id, password_val)? })
+    detail.fields.push(db_vault.SecretField { name: "url", value: io_make_mvr(u.bootstrap.device_id, url)? })
+    detail.notes = io_make_mvr(u.bootstrap.device_id, notes)?
+
+    let origins: Vec<str> = []
+    if url.len() > 0u64 {
+        origins.push(url.clone())
+    }
+    let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+    let overview = db_vault.ItemOverview {
+        item_id: item_id,
+        kind: db_vault.ItemKind.Login,
+        title: title.clone(),
+        subtitle: username.clone(),
+        origins: origins,
+        favorite: false,
+        trashed: false,
+        deleted: false,
+        tags: tags,
+        updated_at: hx_now_secs(),
+    }
+    let payload: Vec<u8> = io_seal_put_payload(u, k_ov, k_dt, item_id, nonce_ov, nonce_dt, overview, detail)?
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        rp_append_delta(
+            sh,
+            u.bootstrap,
+            head,
+            u.ed_seed,
+            k_ov,
+            env_nonce,
+            mut replay.log_idx,
+            replay.next_seq,
+            replay.prev_hash,
+            db_vault.DeltaKind.ItemPut,
+            move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+    let id_hex: str = hx_encode(item_id)
+    hx_write_out("$id_hex\n")?
+}
+
+pub fn io_list(
+    vault_dir: str,
+    pw_flag: Option<str>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
+    defer vo_wipe_unlocked(mut u)
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+    let order: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < replay.slots.len() {
+        if !replay.slots[i].overview.deleted {
+            order.push(i)
+        }
+        i += 1u64
+    }
+    rp_sort_indices(replay.slots.view_of(), mut order)
+    let out: str = ""
+    let k: u64 = 0u64
+    while k < order.len() {
+        let idx: u64 = order[k]
+        let id_hex: str = hx_encode(replay.slots[idx].item_id)
+        let title: str = hx_sanitize_display(replay.slots[idx].overview.title)
+        let user: str = hx_sanitize_display(replay.slots[idx].overview.subtitle)
+        let url: str = if replay.slots[idx].overview.origins.len() > 0u64 {
+            hx_sanitize_display(replay.slots[idx].overview.origins[0u64])
+        } else {
+            ""
+        }
+        out.push("$id_hex\t$title\t$user\t$url\n")
+        k += 1u64
+    }
+    hx_write_out(out)?
+}
+
+pub fn io_get(
+    vault_dir: str,
+    pw_flag: Option<str>,
+    item_id_hex: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(hx_trim_line(item_id_hex))?
+    let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
+    defer vo_wipe_unlocked(mut u)
+    let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+    let replay: rp_Replay = rp_replay_full(sh, u, head)?
+    let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+    if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
+        fail .NotFound
+    }
+    let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
+    defer io_wipe_detail(mut detail)
+    let user_idx: u64 = detail.fields.len()
+    let pw_idx: u64 = detail.fields.len()
+    let url_idx: u64 = detail.fields.len()
+    let fi: u64 = 0u64
+    while fi < detail.fields.len() {
+        let name: str = detail.fields[fi].name.clone()
+        if name == "username" {
+            user_idx = fi
+        } else if name == "password" {
+            pw_idx = fi
+        } else if name == "url" {
+            url_idx = fi
+        }
+        fi += 1u64
+    }
+    let id_hex: str = hx_encode(item_id)
+    let title: str = hx_sanitize_display(replay.slots[idx].overview.title)
+    let out: str = "id: $id_hex\ntitle: $title\n"
+    if user_idx < detail.fields.len() { io_append_mvr(mut out, "username", detail.fields[user_idx].value)? } else { out.push("username: \n") }
+    if pw_idx < detail.fields.len() { io_append_mvr(mut out, "password", detail.fields[pw_idx].value)? } else { out.push("password: \n") }
+    if url_idx < detail.fields.len() { io_append_mvr(mut out, "url", detail.fields[url_idx].value)? } else { out.push("url: \n") }
+    io_append_mvr(mut out, "notes", detail.notes)?
+    hx_write_out(out)?
+}
+
+pub fn io_edit(
+    vault_dir: str,
+    pw_flag: Option<str>,
+    item_id_hex: str,
+    title_opt: Option<str>,
+    username_opt: Option<str>,
+    password_opt: Option<str>,
+    url_opt: Option<str>,
+    notes_opt: Option<str>,
+    resolve_conflict: bool,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    if title_opt is Option.None
+        && username_opt is Option.None
+        && password_opt is Option.None
+        && url_opt is Option.None
+        && notes_opt is Option.None {
+        fail .Usage
+    }
+    let sh = vo_store_handle(vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(hx_trim_line(item_id_hex))?
+    if bt_stat_opt(std.path.OsPath.from_str(vo_bootstrap_path(sh.root)))? is Option.None {
+        fail .NotFound
+    }
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
+        defer vo_wipe_unlocked(mut u)
+        let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+        defer db_crypto.wipe_bytes(mut k_ov)
+        defer db_crypto.wipe_bytes(mut k_dt)
+
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_full(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
+            fail .NotFound
+        }
+        let detail: db_vault.ItemDetail = rp_open_merged_detail(u, replay.slots[idx])?
+        defer io_wipe_detail(mut detail)
+
+        if username_opt is Option.Some { value: nv } {
+            io_set_field_bounded(mut detail, u.bootstrap.device_id, "username", nv, resolve_conflict)?
+        }
+        if password_opt is Option.Some { value: nv } {
+            io_set_field_bounded(mut detail, u.bootstrap.device_id, "password", nv, resolve_conflict)?
+        }
+        if url_opt is Option.Some { value: nv } {
+            io_set_field_bounded(mut detail, u.bootstrap.device_id, "url", nv, resolve_conflict)?
+        }
+        if notes_opt is Option.Some { value: nv } {
+            io_update_mvr_bounded(mut detail.notes, u.bootstrap.device_id, nv, "notes", resolve_conflict)?
+        }
+
+        let new_title: str = if title_opt is Option.Some { value: nv } {
+            nv.clone()
+        } else {
+            replay.slots[idx].overview.title.clone()
+        }
+        let new_sub: str = if username_opt is Option.Some { value: nv } {
+            nv.clone()
+        } else {
+            replay.slots[idx].overview.subtitle.clone()
+        }
+        let new_origins: Vec<str> = []
+        if url_opt is Option.Some { value: nv } {
+            if nv.len() > 0u64 { new_origins.push(nv.clone()) }
+        } else {
+            let oi: u64 = 0u64
+            while oi < replay.slots[idx].overview.origins.len() {
+                new_origins.push(replay.slots[idx].overview.origins[oi].clone())
+                oi += 1u64
+            }
+        }
+        let updated_ov = db_vault.ItemOverview {
+            item_id: item_id,
+            kind: replay.slots[idx].overview.kind,
+            title: new_title,
+            subtitle: new_sub,
+            origins: new_origins,
+            favorite: replay.slots[idx].overview.favorite,
+            trashed: replay.slots[idx].overview.trashed,
+            deleted: false,
+            tags: io_clone_orset(replay.slots[idx].overview.tags),
+            updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
+        }
+
+        let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(72u64)?)
+        defer rnd.zeroize()
+        let rv: [u8] = rnd.view_of()
+        let nonce_ov = hx_copy_24(rv, 0u64)
+        let nonce_dt = hx_copy_24(rv, 24u64)
+        let env_nonce = hx_copy_24(rv, 48u64)
+        let payload: Vec<u8> = io_seal_put_payload(u, k_ov, k_dt, item_id, nonce_ov, nonce_dt, updated_ov, detail)?
+        rp_append_delta(
+            sh,
+            u.bootstrap,
+            head,
+            u.ed_seed,
+            k_ov,
+            env_nonce,
+            mut replay.log_idx,
+            replay.next_seq,
+            replay.prev_hash,
+            db_vault.DeltaKind.ItemPut,
+            move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+    let id_hex: str = hx_encode(item_id)
+    hx_write_out("updated $id_hex\n")?
+}
+
+pub fn io_delete(
+    vault_dir: str,
+    pw_flag: Option<str>,
+    item_id_hex: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let item_id: [u8; 16] = hx_decode_16(hx_trim_line(item_id_hex))?
+    let u: UnlockedVault = io_unlock_env(sh, pw_flag)?
+    defer vo_wipe_unlocked(mut u)
+    let (k_ov, k_dt) = try { db_vault.derive_epoch_subkeys(u.k_epoch)? } catch { _ => fail .Vault }
+    defer db_crypto.wipe_bytes(mut k_ov)
+    db_crypto.wipe_bytes(mut k_dt)
+
+    let rnd_vec: Vec<u8> = hx_rand_bytes(48u64)?
+    let rnd = std.bytes.Bytes.from_vec(move rnd_vec)
+    defer rnd.zeroize()
+    let rv: [u8] = rnd.view_of()
+    let nonce_ov: [u8; 24] = hx_copy_24(rv, 0u64)
+    let env_nonce: [u8; 24] = hx_copy_24(rv, 24u64)
+
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        let head = vo_load_head_in_epoch(sh, u.bootstrap, u.manifest)?
+        let replay: rp_Replay = rp_replay_overviews(sh, u, head)?
+        let idx: u64 = rp_find_slot(replay.slots.view_of(), item_id)
+        if idx == replay.slots.len() || replay.slots[idx].overview.deleted {
+            fail .NotFound
+        }
+        let tags = try { db_vault.orset_new()? } catch { _ => fail .Vault }
+        let tomb = db_vault.ItemOverview {
+            item_id: item_id,
+            kind: replay.slots[idx].overview.kind,
+            title: "",
+            subtitle: "",
+            origins: [],
+            favorite: false,
+            trashed: true,
+            deleted: true,
+            tags: tags,
+            updated_at: la_next_ts(replay.slots[idx].overview.updated_at),
+        }
+        let sealed_ov: Vec<u8> = try {
+            db_vault.item_seal_overview(k_ov, nonce_ov, u.bootstrap.vault_id, u.bootstrap.current_epoch_id, tomb)?
+        } catch { _ => fail .Vault }
+        let zero_nonce: [u8; 24] = [0u8; 24]
+        let payload: Vec<u8> = rp_encode_payload(item_id, nonce_ov, sealed_ov.view_of(), zero_nonce, b"")?
+        rp_append_delta(
+            sh,
+            u.bootstrap,
+            head,
+            u.ed_seed,
+            k_ov,
+            env_nonce,
+            mut replay.log_idx,
+            replay.next_seq,
+            replay.prev_hash,
+            db_vault.DeltaKind.ItemDelete,
+            move payload,
+        )?
+    }
+    vo_unlock_vault(move lock_fd)?
+    let id_hex: str = hx_encode(item_id)
+    hx_write_out("deleted $id_hex\n")?
+}
+
+pub fn io_parse_recovery_words(words_str: str) -> ([u16; 24], [bool; 24]) fails { CliError } {
+    try { db_vault.rec_parse_phrase(words_str)? } catch { _ => fail .Usage }
+}
+
+pub fn io_recover_verify(
+    words_str: str,
+    key_id_hex: str,
+) needs { std.sys.Stdio } fails { CliError } {
+    let key_id: [u8; 16] = hx_decode_16(hx_trim_line(key_id_hex))?
+    let (cw, erasures) = io_parse_recovery_words(words_str)?
+    defer hx_wipe_u16(mut cw)
+    let decoded: db_vault.RsDecoded = try {
+        db_vault.rec_rs_decode_verified(cw, erasures, key_id)?
+    } catch {
+        err => {
+            if err == db_vault.VaultError.BadChecksum {
+                fail .Auth
+            }
+            fail .Vault
+        }
+    }
+    let corrected: u64 = decoded.errors_corrected.to_u64() + decoded.erasures_corrected.to_u64()
+    hx_wipe_u16(mut decoded.data)
+    hx_wipe_u16(mut decoded.codeword)
+    hx_write_out("ok (corrected=$corrected)\n")?
+}

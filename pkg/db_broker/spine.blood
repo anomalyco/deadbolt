@@ -1,0 +1,78 @@
+/// Locked Wave 2b spine for `db_broker`: errors, capability scopes, peer identity,
+/// policy, opaque handle, and audit event types.
+/// Intentionally exposes NO raw-secret export variant or function (D7, P14).
+/// See `INTERFACE.md` §6 and `docs/ARCHITECTURE.md` (D7, P14).
+namespace db_broker
+
+/// Byte length of an opaque capability handle token.
+pub const BROKER_HANDLE_LEN: u64 = 16
+/// Byte length of a blinded peer tag stored in `AuditEvent`.
+pub const BROKER_PEER_TAG_LEN: u64 = 16
+/// BLAKE3 derive-key context for deriving `AuditEvent.peer_tag` from `PeerId`.
+pub const BROKER_PEER_TAG_DOMAIN: str = "deadbolt.v1.broker-peer-tag"
+/// Default audit log capacity when constructing a `BrokerState`.
+pub const BROKER_DEFAULT_AUDIT_CAP: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub enum BrokerError {
+    InvalidHandle,
+    Expired,
+    Exhausted,
+    Unauthorized,
+    Conflicted,
+    InvalidParam,
+    AuditFull,
+}
+
+/// Permitted narrow capability operations (never raw secret byte export).
+@derive(Copy, Eq, Show)
+pub enum CapScope {
+    SignSsh,
+    SignPasskey,
+    InjectHttpHeader,
+    InjectEnv,
+    TokenExchange,
+}
+
+/// 32-byte OS-verified caller principal digest (constant-time equality).
+@derive(Copy)
+pub struct PeerId {
+    pub bytes: [u8; 32],
+}
+
+impl std.Eq for PeerId {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.bytes, b.bytes)
+    }
+}
+
+/// Policy attached to an issued capability grant.
+pub struct CapPolicy {
+    pub scope: CapScope,
+    pub target: str,
+    pub expires_at: u64,
+    pub max_uses: u32,
+    pub require_approval: bool,
+}
+
+/// Opaque 128-bit capability handle held by an untrusted local caller (constant-time equality).
+@derive(Copy)
+pub struct CapHandle {
+    pub id: [u8; 16],
+}
+
+impl std.Eq for CapHandle {
+    fn eq(a: Self, b: Self) -> bool {
+        db_crypto.ct_eq(a.id, b.id)
+    }
+}
+
+/// Immutable append-only audit record emitted on every capability authorization decision.
+pub struct AuditEvent {
+    pub seq: u64,
+    pub timestamp: u64,
+    pub peer_tag: [u8; 16],
+    pub scope: CapScope,
+    pub allowed: bool,
+    pub reason: str,
+}

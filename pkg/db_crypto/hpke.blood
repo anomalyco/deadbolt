@@ -1,0 +1,233 @@
+/// RFC 9180 HPKE Base: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20Poly1305
+/// (Wave 1b hole `hpke`, prefix `hpke_`).
+/// Internal dev/CI suite (`kem_id = 0x00` in `docs/ARCHITECTURE.md` D1); see `INTERFACE.md` §2.11.
+namespace db_crypto
+
+pub const HPKE_KEM_X25519_SHA256: u16 = 0x0020
+pub const HPKE_KDF_HKDF_SHA256: u16 = 0x0001
+pub const HPKE_AEAD_CHACHA20_POLY1305: u16 = 0x0003
+pub const HPKE_MODE_BASE: u8 = 0x00
+pub const HPKE_NENC: u64 = 32
+pub const HPKE_NPK: u64 = 32
+pub const HPKE_NSK: u64 = 32
+pub const HPKE_NSECRET: u64 = 32
+pub const HPKE_NK: u64 = 32
+pub const HPKE_NN: u64 = 12
+pub const HPKE_TAG_LEN: u64 = 16
+
+/// DHKEM(X25519, HKDF-SHA256) keypair. Callers must wipe `sk` via `wipe_bytes` once finished.
+@derive(Copy)
+pub struct HpkeKeypair {
+    pub sk: [u8; 32],
+    pub pk: [u8; 32],
+}
+
+/// Output of single-shot HPKE Base encryption: encapsulated ephemeral key and AEAD ciphertext+tag.
+pub struct HpkeSealed {
+    pub enc: [u8; 32],
+    pub ct: Vec<u8>,
+}
+
+priv struct hpke_BaseContext {
+    key: [u8; 32],
+    base_nonce: [u8; 12],
+    exporter_secret: [u8; 32],
+}
+
+/// RFC 9180 §4 LabeledExtract: Extract(salt, "HPKE-v1" || suite_id || label || ikm).
+priv fn hpke_labeled_extract(salt: [u8], label: str, ikm: [u8], suite_id: [u8]) -> [u8; 32] {
+    let buf = std.bytes.Bytes.with_capacity(7 + suite_id.len() + label.len() + ikm.len())
+    defer buf.zeroize()
+    buf.push_str("HPKE-v1")
+    buf.push_bytes(suite_id)
+    buf.push_str(label)
+    buf.push_bytes(ikm)
+    let labeled_ikm: [u8] = buf.view_of()
+    hkdf_sha256_extract(salt, labeled_ikm)
+}
+
+/// RFC 9180 §4 LabeledExpand: Expand(prk, I2OSP(L, 2) || "HPKE-v1" || suite_id || label || info, L).
+/// Caller owns the returned secret and must wipe it.
+priv fn hpke_labeled_expand(
+    prk: [u8; 32],
+    label: str,
+    info: [u8],
+    suite_id: [u8],
+    out_len: u64,
+) -> Vec<u8> fails { CryptoError } {
+    let buf = std.bytes.Bytes.with_capacity(9 + suite_id.len() + label.len() + info.len())
+    defer buf.zeroize()
+    let len_be: [u8; 2] = [(out_len >> 8).to_u8(), (out_len & 0xff).to_u8()]
+    buf.push_bytes(len_be)
+    buf.push_str("HPKE-v1")
+    buf.push_bytes(suite_id)
+    buf.push_str(label)
+    buf.push_bytes(info)
+    let labeled_info: [u8] = buf.view_of()
+    hkdf_sha256_expand(prk, labeled_info, out_len)?
+}
+
+/// Wipes an owned byte vector's backing bytes.
+priv fn hpke_wipe_vec(move v: Vec<u8>) {
+    let bytes = std.bytes.Bytes.from_vec(move v)
+    bytes.zeroize()
+}
+
+/// Copies a 32-byte vector into a fixed array and wipes the vector.
+priv fn hpke_take32(move v: Vec<u8>) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = v[i] }
+    hpke_wipe_vec(move v)
+    out
+}
+
+/// Copies a 12-byte vector into a fixed array and wipes the vector.
+priv fn hpke_take12(move v: Vec<u8>) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    for i: u64 in 0..12 { out[i] = v[i] }
+    hpke_wipe_vec(move v)
+    out
+}
+
+/// Derives the HPKE Base key, base nonce, and exporter secret from shared_secret and info.
+priv fn hpke_base_context(shared_secret: [u8; 32], info: [u8]) -> hpke_BaseContext fails { CryptoError } {
+    let hpke_suite: [u8; 10] = [
+        0x48, 0x50, 0x4b, 0x45, 0x00, 0x20, 0x00, 0x01, 0x00, 0x03,
+    ]
+    let empty: [u8] = b""
+    let psk_id_hash = hpke_labeled_extract(empty, "psk_id_hash", empty, hpke_suite)
+    defer wipe_bytes(mut psk_id_hash)
+    let info_hash = hpke_labeled_extract(empty, "info_hash", info, hpke_suite)
+    defer wipe_bytes(mut info_hash)
+
+    let schedule_ctx: [u8; 65] = [0; 65]
+    defer wipe_bytes(mut schedule_ctx)
+    schedule_ctx[0] = HPKE_MODE_BASE
+    for i: u64 in 0..32 { schedule_ctx[1 + i] = psk_id_hash[i] }
+    for i: u64 in 0..32 { schedule_ctx[33 + i] = info_hash[i] }
+
+    let secret = hpke_labeled_extract(shared_secret, "secret", empty, hpke_suite)
+    defer wipe_bytes(mut secret)
+
+    let key_vec = hpke_labeled_expand(secret, "key", schedule_ctx, hpke_suite, HPKE_NK)?
+    let key = hpke_take32(move key_vec)
+    defer wipe_bytes(mut key)
+
+    let nonce_vec = hpke_labeled_expand(secret, "base_nonce", schedule_ctx, hpke_suite, HPKE_NN)?
+    let base_nonce = hpke_take12(move nonce_vec)
+    defer wipe_bytes(mut base_nonce)
+
+    let exp_vec = hpke_labeled_expand(secret, "exp", schedule_ctx, hpke_suite, HPKE_NSECRET)?
+    let exporter_secret = hpke_take32(move exp_vec)
+    defer wipe_bytes(mut exporter_secret)
+
+    hpke_BaseContext {
+        key: key,
+        base_nonce: base_nonce,
+        exporter_secret: exporter_secret,
+    }
+}
+
+/// RFC 9180 §7.1.3 DeriveKeyPair(ikm) for DHKEM(X25519, HKDF-SHA256).
+/// Rejects `ikm.len() < HPKE_NSK` with `.BadParam`. Wipes `dkp_prk` and local `sk` before returning.
+pub fn hpke_derive_keypair(ikm: [u8]) -> HpkeKeypair fails { CryptoError } {
+    if ikm.len() < HPKE_NSK {
+        fail .BadParam
+    }
+    let kem_suite: [u8; 5] = [0x4b, 0x45, 0x4d, 0x00, 0x20]
+    let dkp_prk = hpke_labeled_extract(b"", "dkp_prk", ikm, kem_suite)
+    defer wipe_bytes(mut dkp_prk)
+    let empty: [u8] = b""
+    let sk_vec = hpke_labeled_expand(dkp_prk, "sk", empty, kem_suite, HPKE_NSK)?
+    let sk = hpke_take32(move sk_vec)
+    defer wipe_bytes(mut sk)
+    let pk = x25519_public(sk)
+    HpkeKeypair { sk: sk, pk: pk }
+}
+
+/// Deterministic single-shot RFC 9180 HPKE Base seal using DeriveKeyPair(ikm_e).
+/// Rejects `ikm_e.len() < HPKE_NSK` with `.BadParam`; all-zero X25519 shared secret -> `.BadKeyShare`.
+/// Wipes all derived secrets on every exit.
+pub fn hpke_seal_base_with_ephemeral(
+    pk_r: [u8; 32],
+    info: [u8],
+    aad: [u8],
+    pt: [u8],
+    ikm_e: [u8],
+) -> HpkeSealed fails { CryptoError } {
+    if ikm_e.len() < HPKE_NSK {
+        fail .BadParam
+    }
+    let kp_e = hpke_derive_keypair(ikm_e)?
+    let sk_e = kp_e.sk
+    let enc = kp_e.pk
+    wipe_bytes(mut kp_e.sk)
+    defer wipe_bytes(mut sk_e)
+
+    let dh = x25519_shared(sk_e, pk_r)?
+    defer wipe_bytes(mut dh)
+
+    let kem_context: [u8; 64] = [0; 64]
+    for i: u64 in 0..32 { kem_context[i] = enc[i] }
+    for i: u64 in 0..32 { kem_context[32 + i] = pk_r[i] }
+    let kem_suite: [u8; 5] = [0x4b, 0x45, 0x4d, 0x00, 0x20]
+    let empty: [u8] = b""
+    let eae_prk = hpke_labeled_extract(empty, "eae_prk", dh, kem_suite)
+    defer wipe_bytes(mut eae_prk)
+    let ss_vec = hpke_labeled_expand(eae_prk, "shared_secret", kem_context, kem_suite, HPKE_NSECRET)?
+    let shared_secret = hpke_take32(move ss_vec)
+    defer wipe_bytes(mut shared_secret)
+
+    let bc = hpke_base_context(shared_secret, info)?
+    defer wipe_bytes(mut bc.key)
+    defer wipe_bytes(mut bc.base_nonce)
+    defer wipe_bytes(mut bc.exporter_secret)
+
+    let ct = chacha20_poly1305_seal(bc.key, bc.base_nonce, aad, pt)
+    HpkeSealed { enc: enc, ct: ct }
+}
+
+/// Single-shot RFC 9180 HPKE Base open.
+/// Rejects all-zero X25519 shared secret with `.DecapFailed`; AEAD auth failure -> `.BadTag`.
+/// Wipes all derived secrets on every exit.
+pub fn hpke_open_base(
+    enc: [u8; 32],
+    sk_r: [u8; 32],
+    info: [u8],
+    aad: [u8],
+    ct: [u8],
+) -> Vec<u8> fails { CryptoError } {
+    if ct.len() < HPKE_TAG_LEN {
+        fail .BadTag
+    }
+    let dh = try {
+        x25519_shared(sk_r, enc)?
+    } catch {
+        err => fail .DecapFailed
+    }
+    defer wipe_bytes(mut dh)
+
+    let pk_r = x25519_public(sk_r)
+    let kem_context: [u8; 64] = [0; 64]
+    for i: u64 in 0..32 { kem_context[i] = enc[i] }
+    for i: u64 in 0..32 { kem_context[32 + i] = pk_r[i] }
+    let kem_suite: [u8; 5] = [0x4b, 0x45, 0x4d, 0x00, 0x20]
+    let empty: [u8] = b""
+    let eae_prk = hpke_labeled_extract(empty, "eae_prk", dh, kem_suite)
+    defer wipe_bytes(mut eae_prk)
+    let ss_vec = hpke_labeled_expand(eae_prk, "shared_secret", kem_context, kem_suite, HPKE_NSECRET)?
+    let shared_secret = hpke_take32(move ss_vec)
+    defer wipe_bytes(mut shared_secret)
+
+    let bc = hpke_base_context(shared_secret, info)?
+    defer wipe_bytes(mut bc.key)
+    defer wipe_bytes(mut bc.base_nonce)
+    defer wipe_bytes(mut bc.exporter_secret)
+
+    let pt = try {
+        chacha20_poly1305_open(bc.key, bc.base_nonce, aad, ct)?
+    } catch {
+        err => fail .BadTag
+    }
+    pt
+}

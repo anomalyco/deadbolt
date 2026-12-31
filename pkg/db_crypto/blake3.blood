@@ -1,0 +1,73 @@
+/// Pure-Blood BLAKE3 backed by SIMD `std.hash.Blake3`.
+/// Always uses the streaming API paired with `defer std.hash.Blake3.volatile_zero`
+/// so keyed/KDF internal states (`block`, `key`, `cv`, 54-slot `stack`, counters)
+/// are scrubbed on return instead of relying on one-shot helpers.
+namespace db_crypto
+
+/// Default 32-byte BLAKE3 digest.
+pub fn blake3_hash(data: [u8]) -> [u8; 32] fails { CryptoError } {
+    let h = std.hash.Blake3.new()
+    defer std.hash.Blake3.volatile_zero(mut h)
+    h.update(data)
+    h.finish()
+}
+
+/// BLAKE3 XOF: arbitrary-length output (out_len == 0 yields an empty Vec).
+pub fn blake3_hash_xof(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    if out_len == 0 { return [] }
+    let h = std.hash.Blake3.new()
+    defer std.hash.Blake3.volatile_zero(mut h)
+    h.update(data)
+    let buf = std.bytes.Bytes.zeroed(out_len)
+    {
+        let dst: [u8] = buf.slice_mut(0, out_len)
+        h.finish_into(mut dst)
+    }
+    buf.into_vec()
+}
+
+/// Keyed BLAKE3 (KEYED_HASH flag, little-endian key words).
+pub fn blake3_keyed(key: [u8; 32], data: [u8]) -> [u8; 32] fails { CryptoError } {
+    let h = std.hash.Blake3.keyed(key)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    h.update(data)
+    h.finish()
+}
+
+/// BLAKE3 derive_key with a UTF-8 context string (32-byte output).
+pub fn blake3_derive_key(context: str, material: [u8]) -> [u8; 32] fails { CryptoError } {
+    let h = std.hash.Blake3.derive_key(context)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    h.update(material)
+    h.finish()
+}
+
+/// BLAKE3 derive_key XOF: arbitrary-length output (out_len == 0 yields an empty Vec).
+pub fn blake3_derive_key_xof(context: str, material: [u8], out_len: u64) -> Vec<u8> fails { CryptoError } {
+    if out_len == 0 { return [] }
+    let h = std.hash.Blake3.derive_key(context)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    h.update(material)
+    let buf = std.bytes.Bytes.zeroed(out_len)
+    {
+        let dst: [u8] = buf.slice_mut(0, out_len)
+        h.finish_into(mut dst)
+    }
+    buf.into_vec()
+}
+
+/// Derives a 64-byte BLAKE3 derive-key XOF output from `key || nonce || u64le(|aad|) || aad`,
+/// streaming directly into `std.hash.Blake3` with volatile zeroization on return.
+priv fn b3_derive_okm64(domain: str, key: [u8; 32], nonce: [u8; 24], aad: [u8]) -> [u8; 64] {
+    let h = std.hash.Blake3.derive_key(domain)
+    defer std.hash.Blake3.volatile_zero(mut h)
+    let len_le: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut len_le, 0, aad.len())
+    h.update(key)
+    h.update(nonce)
+    h.update(len_le)
+    h.update(aad)
+    let out: [u8; 64] = [0; 64]
+    h.finish_into(mut out)
+    out
+}

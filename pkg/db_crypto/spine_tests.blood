@@ -1,0 +1,267 @@
+/// Tests for `db_crypto` spine wrappers, Wave 1a wired smoke checks, and Wave 2a negative controls.
+namespace db_crypto
+
+priv fn sp_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn sp_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push(sp_nibble(s.byte(i)) * 16u8 + sp_nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn sp_hex12(s: str) -> [u8; 12] {
+    let v = sp_hex(s)
+    let out: [u8; 12] = [0; 12]
+    for i: u64 in 0..12 { out[i] = v[i] }
+    out
+}
+
+priv fn sp_hex32(s: str) -> [u8; 32] {
+    let v = sp_hex(s)
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = v[i] }
+    out
+}
+
+priv fn sp_hex64(s: str) -> [u8; 64] {
+    let v = sp_hex(s)
+    let out: [u8; 64] = [0; 64]
+    for i: u64 in 0..64 { out[i] = v[i] }
+    out
+}
+
+
+
+test "sp_sha256 matches FIPS 180-4 empty and abc vectors" {
+    let empty: [u8] = b""
+    assert ct_eq(sha256(empty), sp_hex32("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+    let abc: [u8] = b"abc"
+    assert ct_eq(sha256(abc), sp_hex32("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"))
+}
+
+test "sp_hmac_sha256 matches RFC 4231 test cases 1 and 2" {
+    let k1 = sp_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let d1: [u8] = b"Hi There"
+    assert ct_eq(hmac_sha256(k1.view_of(), d1), sp_hex32("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"))
+
+    let k2: [u8] = b"Jefe"
+    let d2: [u8] = b"what do ya want for nothing?"
+    assert ct_eq(hmac_sha256(k2, d2), sp_hex32("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"))
+}
+
+test "sp_hkdf_sha256 matches RFC 5869 A.1, A.3 and rejects oversize expand" {
+    let ikm = sp_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let salt = sp_hex("000102030405060708090a0b0c")
+    let info = sp_hex("f0f1f2f3f4f5f6f7f8f9")
+    let prk = hkdf_sha256_extract(salt.view_of(), ikm.view_of())
+    assert ct_eq(prk, sp_hex32("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"))
+    let okm = hkdf_sha256_expand(prk, info.view_of(), 42)?
+    let want1 = sp_hex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+    assert ct_eq(okm.view_of(), want1.view_of())
+
+    let empty: [u8] = b""
+    let prk3 = hkdf_sha256_extract(empty, ikm.view_of())
+    assert ct_eq(prk3, sp_hex32("19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"))
+    let okm3 = hkdf_sha256_expand(prk3, empty, 42)?
+    let want3 = sp_hex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+    assert ct_eq(okm3.view_of(), want3.view_of())
+
+    let okm_zero = hkdf_sha256_expand(prk, empty, 0)?
+    assert okm_zero.len() == 0
+
+    let too_long: bool = try {
+        let _ = hkdf_sha256_expand(prk, empty, HKDF_SHA256_MAX_LEN + 1)?
+        false
+    } catch {
+        err => err == CryptoError.OutputTooLong
+    }
+    assert too_long
+}
+
+test "sp_ed25519 matches RFC 8032 and enforces strict verification" {
+    let seed1 = sp_hex32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    let pub1 = sp_hex32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let sig1 = sp_hex64("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")
+    let empty: [u8] = b""
+    assert ct_eq(ed25519_public(seed1), pub1)
+    assert ct_eq(ed25519_sign(seed1, empty), sig1)
+    assert ed25519_verify(pub1, empty, sig1)
+
+    let seed2 = sp_hex32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    let pub2 = sp_hex32("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+    let sig2 = sp_hex64("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
+    assert ct_eq(ed25519_public(seed2), pub2)
+    assert ct_eq(ed25519_sign(seed2, [0x72u8]), sig2)
+    assert ed25519_verify(pub2, [0x72u8], sig2)
+    assert !ed25519_verify(pub2, [0x73u8], sig2)
+
+    // Reject identity public key (with trivial R = identity, S = 0).
+    let id_key: [u8; 32] = [0; 32]
+    id_key[0] = 1
+    let id_sig: [u8; 64] = [0; 64]
+    id_sig[0] = 1
+    assert !ed25519_verify(id_key, empty, id_sig)
+
+    // Reject valid prime-order A paired with identity R = O (including S = k*a mod L so S*B = O + k*A).
+    let id_r_valid_s = sp_hex64("0100000000000000000000000000000000000000000000000000000000000000756cf9b1d6f0d7a979b9d2af3dc2bc1294ec7cb6daa20eaff534c024fc57920f")
+    assert !ed25519_verify(pub1, empty, id_r_valid_s)
+    assert !ed25519_verify(pub1, empty, id_sig)
+
+    // Reject non-identity torsion A (order-8) paired with non-identity R (order-2, S = 0, msg = [0x09]
+    // satisfies R + k*A = O even without cofactoring).
+    let torsion_a = sp_hex32("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a")
+    let order2_r_sig = sp_hex64("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000")
+    assert !ed25519_verify(torsion_a, [0x09u8], order2_r_sig)
+
+    // Reject non-canonical A (y = p = 2^255 - 19) paired with valid-looking R (and with order-4 R, S = 0).
+    let noncanon_y = sp_hex32("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f")
+    assert !ed25519_verify(noncanon_y, empty, sig1)
+    let order4_r_sig: [u8; 64] = [0; 64]
+    assert !ed25519_verify(noncanon_y, [0x03u8], order4_r_sig)
+
+    // Reject non-canonical R (y = p = 2^255 - 19).
+    let noncanon_r_sig: [u8; 64] = sig1
+    for i: u64 in 0..32 { noncanon_r_sig[i] = noncanon_y[i] }
+    assert !ed25519_verify(pub1, empty, noncanon_r_sig)
+    let order4_a: [u8; 32] = [0; 32]
+    let noncanon_r_zero_s: [u8; 64] = [0; 64]
+    for i: u64 in 0..32 { noncanon_r_zero_s[i] = noncanon_y[i] }
+    assert !ed25519_verify(order4_a, [0x02u8], noncanon_r_zero_s)
+
+    // Reject non-canonical S = S1 + L (RFC 8032 §5.1.7).
+    let order_l: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
+        0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+    ]
+    let malleable: [u8; 64] = sig1
+    let carry: u16 = 0
+    for i: u64 in 0..32 {
+        let sum: u16 = malleable[32 + i].to_u16() + order_l[i].to_u16() + carry
+        malleable[32 + i] = (sum & 0xff).to_u8()
+        carry = sum >> 8
+    }
+    assert !ed25519_verify(pub1, empty, malleable)
+}
+
+test "sp_x25519 matches RFC 7748 and rejects all-zero peer" {
+    let a_sk = sp_hex32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let a_pk = sp_hex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    let b_sk = sp_hex32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+    let b_pk = sp_hex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    let want = sp_hex32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+    assert ct_eq(x25519_public(a_sk), a_pk)
+    assert ct_eq(x25519_public(b_sk), b_pk)
+    assert ct_eq(x25519_shared(a_sk, b_pk)?, want)
+    assert ct_eq(x25519_shared(b_sk, a_pk)?, want)
+
+    let zero_peer: [u8; 32] = [0; 32]
+    let rejected: bool = try {
+        let _ = x25519_shared(a_sk, zero_peer)?
+        false
+    } catch {
+        err => err == CryptoError.BadKeyShare
+    }
+    assert rejected
+}
+
+test "sp_chacha20_poly1305 matches RFC 8439 and rejects tampering" {
+    let key = sp_hex32("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let nonce = sp_hex12("070000004041424344454647")
+    let aad = sp_hex("50515253c0c1c2c3c4c5c6c7")
+    let plain: [u8] = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    let want = sp_hex("d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691")
+
+    let sealed = chacha20_poly1305_seal(key, nonce, aad.view_of(), plain)
+    assert ct_eq(sealed.view_of(), want.view_of())
+
+    let opened = chacha20_poly1305_open(key, nonce, aad.view_of(), sealed.view_of())?
+    assert ct_eq(opened.view_of(), plain)
+
+    // Flip last bit of tag.
+    let bad = sealed.clone()
+    let last_idx = bad.len() - 1
+    bad.set(last_idx, bad[last_idx] ^ 1u8)?
+    let tag_rejected: bool = try {
+        let _ = chacha20_poly1305_open(key, nonce, aad.view_of(), bad.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert tag_rejected
+
+    // Reject truncated input (< 16 bytes).
+    let sealed_v = sealed.view_of()
+    let short_rejected: bool = try {
+        let _ = chacha20_poly1305_open(key, nonce, aad.view_of(), sealed_v[0..15])?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert short_rejected
+}
+
+test "sp_ct_eq wipe_bytes and argon2_default" {
+    let a: [u8; 4] = [1, 2, 3, 4]
+    let b: [u8; 4] = [1, 2, 3, 4]
+    let c: [u8; 4] = [1, 2, 3, 5]
+    assert ct_eq(a, b)
+    assert !ct_eq(a, c)
+    assert !ct_eq(a[0..3], b)
+
+    let secret: [u8; 16] = [0xaa; 16]
+    wipe_bytes(mut secret)
+    let zeros: [u8; 16] = [0; 16]
+    assert ct_eq(secret, zeros)
+
+    let p = argon2_default()
+    assert p.mem_kib == 65536
+    assert p.time_cost == 3
+    assert p.lanes == 4
+}
+
+// Wave 1a wired smoke check: every previously-stubbed primitive now succeeds on valid input.
+test "sp_wave1a_primitives_wired" {
+    let msg: [u8] = b"abc"
+    let key: [u8; 32] = [0x42; 32]
+    let nonce16: [u8; 16] = [0x11; 16]
+    let nonce24: [u8; 24] = [0x22; 24]
+    let salt: [u8; 16] = [0x01; 16]
+    let empty: [u8] = b""
+    let fast = Argon2Params { mem_kib: 32, time_cost: 1, lanes: 1 }
+
+    let b2 = try blake2b_hash(msg, 32)
+    assert match b2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+    let b3 = try blake3_hash(msg)
+    assert match b3 { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+    let b3k = try blake3_derive_key("deadbolt-smoke", msg)
+    assert match b3k { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+    let hc = try hchacha20(key, nonce16)
+    assert match hc { Result.Ok { value: _ } => true, Result.Err { error: _ } => false }
+    let sealed = try xchacha20_poly1305_seal(key, nonce24, empty, msg)
+    assert match sealed { Result.Ok { value: v } => v.len() == 19, Result.Err { error: _ } => false }
+    let a2 = try argon2id_derive(fast, msg, salt, empty, empty, 32)
+    assert match a2 { Result.Ok { value: v } => v.len() == 32, Result.Err { error: _ } => false }
+}
+
+test "sp_sha512 matches FIPS 180-4 empty and abc vectors" {
+    let empty: [u8] = b""
+    assert ct_eq(
+        sha512(empty),
+        sp_hex64("cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"),
+    )
+    let abc: [u8] = b"abc"
+    assert ct_eq(
+        sha512(abc),
+        sp_hex64("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"),
+    )
+}
+
+

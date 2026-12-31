@@ -1,0 +1,15 @@
+/// Blood Deadbolt shared CLI/host-adapter library (zero C FFI; binary root is `apps/deadbolt-cli`).
+Package {
+    name: "deadbolt"
+    caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]
+    test_caps: [.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process, .Scheduler]
+    deps: [
+        Dep { name: "db_crypto", caps: [.Fs] }
+        Dep { name: "db_vault", caps: [.Fs] }
+        Dep { name: "db_store", caps: [.Fs] }
+        Dep { name: "db_broker", caps: [.Fs] }
+        Dep { name: "db_sync", caps: [.Fs] }
+        Dep { name: "db_mesh", caps: [.Fs] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}

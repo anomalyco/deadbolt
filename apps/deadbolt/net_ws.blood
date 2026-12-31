@@ -1,0 +1,588 @@
+/// TCP + optional TLS 1.3 (`pkg/tls`) + RFC 6455 WebSocket (`db_mesh`) connection adapter
+/// (Wave 3cd hole `net_ws`, prefix `nws_`).
+/// See `INTERFACE.md` §8.2.
+namespace deadbolt
+
+/// Owned WebSocket connection over TCP with optional pure-Blood TLS 1.3 session.
+/// Linear because it owns `fd: std.os.Fd` and `tls: Option<tls.Session>`.
+pub linear struct NwsConn {
+    pub fd: std.os.Fd,
+    pub tls_sess: Option<tls.Session>,
+    pub is_client: bool,
+    pub rx_buf: std.bytes.Bytes,
+    pub plain_buf: std.bytes.Bytes,
+    pub tx_buf: std.bytes.Bytes,
+    pub closed: bool,
+}
+
+priv const nws_POLL_NS: u64 = 1_000_000u64
+priv const nws_WRITE_DEADLINE_MS: u64 = 50u64
+priv const nws_MAX_PLAIN_RX: u64 = 65536u64
+
+/// Returns `true` once the connection has observed EOF, TLS close, or a fatal error.
+pub fn nws_is_closed(c: NwsConn) -> bool {
+    c.closed
+}
+
+priv fn nws_deadline_ns(timeout_ms: u64) -> u64 needs { std.sys.Clock } {
+    if timeout_ms == 0u64 { return std.u64.MAX }
+    let now: u64 = std.sys.Clock.now()
+    if timeout_ms > (std.u64.MAX - now) / 1_000_000u64 { return std.u64.MAX }
+    now + timeout_ms * 1_000_000u64
+}
+
+priv fn nws_expired(deadline_ns: u64) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() >= deadline_ns
+}
+
+priv fn nws_is_errno(err: std.sys.IoError, code: i32) -> bool {
+    match err.kind {
+        std.sys.IoKind.WouldBlock => code == std.os.EAGAIN,
+        std.sys.IoKind.Other { code: c } => c == code,
+        _ => false,
+    }
+}
+
+priv fn nws_map_io(err: std.sys.IoError) -> CliError {
+    if err.kind is std.sys.IoKind.TimedOut { CliError.Timeout } else { CliError.Net }
+}
+
+priv fn nws_rand(n: u64) -> std.bytes.Bytes needs { std.sys.Random } fails { CliError } {
+    let raw: Vec<u8> = try {
+        std.sys.Random.bytes(n)?
+    } catch {
+        _ => fail .Io
+    }
+    let buf = std.bytes.Bytes.from_vec(raw)
+    if buf.len() != n {
+        buf.zeroize()
+        fail .Io
+    }
+    buf
+}
+
+priv fn nws_rand32() -> [u8; 32] needs { std.sys.Random } fails { CliError } {
+    let buf = nws_rand(32u64)?
+    defer buf.zeroize()
+    hx_copy_32(buf.view_of(), 0u64)
+}
+
+priv fn nws_rand16() -> [u8; 16] needs { std.sys.Random } fails { CliError } {
+    let buf = nws_rand(16u64)?
+    defer buf.zeroize()
+    hx_copy_16(buf.view_of(), 0u64)
+}
+
+priv fn nws_rand4() -> [u8; 4] needs { std.sys.Random } fails { CliError } {
+    let buf = nws_rand(4u64)?
+    defer buf.zeroize()
+    let v: [u8] = buf.view_of()
+    [v[0], v[1], v[2], v[3]]
+}
+
+priv fn nws_ipv4_literal(s: str) -> Option<u32> {
+    let parsed: Option<tls.ServerName> = try {
+        Option.Some { value: tls.ServerName.parse(s)? }
+    } catch {
+        tls.BadServerName { .. } => Option.None
+    }
+    match parsed {
+        Option.Some { value: tls.ServerName.Ip4 { addr } } => Option.Some { value: addr },
+        _ => Option.None,
+    }
+}
+
+priv fn nws_resolve_host(host: str) -> u32 needs { std.sys.Dns } fails { CliError } {
+    if nws_ipv4_literal(host) is Option.Some { value: addr } { return addr }
+    let addrs: Vec<str> = try {
+        std.sys.Dns.resolve(host)?
+    } catch {
+        _ => fail .NotFound
+    }
+    let i: u64 = 0u64
+    while i < addrs.len() {
+        if nws_ipv4_literal(addrs[i]) is Option.Some { value: addr } { return addr }
+        i += 1u64
+    }
+    fail .NotFound
+}
+
+/// Reads once from a non-blocking socket. `None` means EAGAIN, `Some(0)` is EOF.
+priv fn nws_read_nonblock(fd: std.os.Fd, mut into: std.bytes.Bytes, spare: u64) -> Option<u64> needs { std.sys.Net } fails { CliError } {
+    loop {
+        let got: Result<u64, std.sys.IoError> = try { Result.Ok { value: std.sys.Net.recv_upto(fd, mut into, spare)? } } catch { err => Result.Err { error: err } }
+        match got {
+            Result.Ok { value: n } => return Option.Some { value: n },
+            Result.Err { error: err } => {
+                if nws_is_errno(err, std.os.EAGAIN) { return Option.None }
+                if nws_is_errno(err, std.os.EINTR) { continue }
+                fail .Net
+            }
+        }
+    }
+}
+
+/// Sends all bytes on a non-blocking descriptor within `nws_WRITE_DEADLINE_MS`.
+priv fn nws_write_all(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let total: u64 = bytes.len()
+    if total == 0u64 { return () }
+    let tx = std.bytes.Bytes.with_capacity(total)
+    defer tx.zeroize()
+    tx.push_bytes(bytes)
+    let deadline: u64 = nws_deadline_ns(nws_WRITE_DEADLINE_MS)
+    let off: u64 = 0u64
+    while off < total {
+        let sent: Result<u64, std.sys.IoError> = try {
+            Result.Ok { value: std.sys.Net.send_from(fd, tx, off)? }
+        } catch {
+            err => Result.Err { error: err }
+        }
+        match sent {
+            Result.Ok { value: n } => {
+                if n == 0u64 { fail .Net }
+                off += n
+            }
+            Result.Err { error: err } => {
+                if nws_is_errno(err, std.os.EINTR) { continue }
+                if nws_is_errno(err, std.os.EAGAIN) {
+                    if nws_expired(deadline) { fail .Timeout }
+                    std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
+                    continue
+                }
+                fail .Net
+            }
+        }
+    }
+}
+
+priv fn nws_write_all_quiet(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Clock, std.sys.Net } {
+    let done: Result<(), CliError> = try { nws_write_all(fd, bytes)?; Result.Ok { value: () } } catch { err => Result.Err { error: err } }
+    let _ = done
+}
+
+priv fn nws_tls_rx_wants_read(rx: [u8]) -> bool {
+    if rx.len() == 0u64 { return true }
+    let frame: Result<tls.Frame, tls.RuleBroken> = try { Result.Ok { value: tls.record_frame(rx)? } } catch { err => Result.Err { error: err } }
+    match frame {
+        Result.Ok { value: tls.Frame.Partial } => true,
+        _ => false,
+    }
+}
+
+/// Writes plaintext onto the transport: raw TCP when plain, sealed TLS records when active.
+priv fn nws_write_plain(mut c: NwsConn, bytes: [u8]) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let NwsConn { fd, tls_sess, is_client, rx_buf, plain_buf, tx_buf, closed } = move c
+    match tls_sess {
+        Option.None => {
+            let sent: Result<(), CliError> = try { nws_write_all(fd, bytes)?; Result.Ok { value: () } } catch { err => Result.Err { error: err } }
+            match sent {
+                Result.Ok { .. } => {
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed }
+                }
+                Result.Err { error: err } => {
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed: true }
+                    fail err
+                }
+            }
+        }
+        Option.Some { value: s } => {
+            tx_buf.clear()
+            tx_buf.reserve(tls.sealed_len(bytes.len()) + 256u64)
+            let sealed: Result<(), tls.Error> = s.seal(bytes, mut tx_buf)
+            match sealed {
+                Result.Ok { .. } => {
+                    let sent: Result<(), CliError> = try { nws_write_all(fd, tx_buf.view_of())?; Result.Ok { value: () } } catch { err => Result.Err { error: err } }
+                    tx_buf.clear()
+                    match sent {
+                        Result.Ok { .. } => {
+                            c = NwsConn { fd, tls_sess: Option.Some { value: s }, is_client, rx_buf, plain_buf, tx_buf, closed }
+                        }
+                        Result.Err { error: err } => {
+                            tls.Session.abort(move s)
+                            c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed: true }
+                            fail err
+                        }
+                    }
+                }
+                Result.Err { .. } => {
+                    tls.Session.abort(move s)
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed: true }
+                    fail .Net
+                }
+            }
+        }
+    }
+}
+
+/// TLS pump: owns the session; aborts it on every failure path.
+priv fn nws_pump_tls(
+    fd: std.os.Fd,
+    move s: tls.Session,
+    mut rx_buf: std.bytes.Bytes,
+    mut plain_buf: std.bytes.Bytes,
+    mut tx_buf: std.bytes.Bytes,
+    closed: bool,
+) -> (tls.Session, bool, u64) needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let shut: bool = closed
+    loop {
+        if shut { break (s, shut, 0u64) }
+        if nws_tls_rx_wants_read(rx_buf.view_of()) {
+            let read_res: Option<u64> = try { nws_read_nonblock(fd, mut rx_buf, tls.RECORD_MAX_CIPHER)? } catch { _ => { tls.Session.abort(move s); fail .Net } }
+            match read_res {
+                Option.None => break (s, shut, 0u64),
+                Option.Some { value: n } => if n == 0u64 { tls.Session.abort(move s); fail .Net },
+            }
+            continue
+        }
+        let before: u64 = plain_buf.len()
+        tx_buf.reserve(tls.sealed_len(2u64) + 512u64)
+        let op: tls.Opened = try { s.open(mut rx_buf, mut plain_buf, mut tx_buf)? } catch {
+            _ => { nws_write_all_quiet(fd, tx_buf.view_of()); tx_buf.clear(); tls.Session.abort(move s); fail .Net }
+        }
+        if tx_buf.len() > 0u64 {
+            try { nws_write_all(fd, tx_buf.view_of())? } catch { _ => { tx_buf.clear(); tls.Session.abort(move s); fail .Net } }
+            tx_buf.clear()
+        }
+        match op {
+            tls.Opened.Data => {
+                let added: u64 = plain_buf.len() - before
+                if added > 0u64 { break (s, shut, added) }
+            }
+            tls.Opened.PeerClosed => break (s, true, 0u64),
+            tls.Opened.Handled | tls.Opened.NeedMore => (),
+        }
+    }
+}
+
+/// Reads non-blocking and opens buffered records; returns bytes appended to plain_buf.
+priv fn nws_tls_pump(mut c: NwsConn) -> u64 needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let NwsConn { fd, tls_sess, is_client, rx_buf, plain_buf, tx_buf, closed } = move c
+    match tls_sess {
+        Option.None => {
+            let read_res: Result<Option<u64>, CliError> = try { Result.Ok { value: nws_read_nonblock(fd, mut plain_buf, nws_MAX_PLAIN_RX)? } } catch { err => Result.Err { error: err } }
+            match read_res {
+                Result.Ok { value: Option.Some { value: n } } => {
+                    let shut: bool = n == 0u64
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed: shut || closed }
+                    if shut { 0u64 } else { n }
+                }
+                Result.Ok { value: Option.None } => {
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed }
+                    0u64
+                }
+                Result.Err { .. } => {
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed: true }
+                    fail .Net
+                }
+            }
+        }
+        Option.Some { value: s } => {
+            let tup: Result<(tls.Session, bool, u64), CliError> = try { Result.Ok { value: nws_pump_tls(fd, move s, mut rx_buf, mut plain_buf, mut tx_buf, closed)? } } catch { err => Result.Err { error: err } }
+            match tup {
+                Result.Ok { value: v } => {
+                    let (s2, shut, added) = v
+                    c = NwsConn { fd, tls_sess: Option.Some { value: s2 }, is_client, rx_buf, plain_buf, tx_buf, closed: shut }
+                    added
+                }
+                Result.Err { .. } => {
+                    c = NwsConn { fd, tls_sess: Option.None, is_client, rx_buf, plain_buf, tx_buf, closed: true }
+                    fail .Net
+                }
+            }
+        }
+    }
+}
+
+/// Advances a TLS 1.3 client handshake under the wall-clock deadline.
+priv fn nws_tls_handshake_client(fd: std.os.Fd, host: str, deadline: u64)
+    -> (tls.Session, std.bytes.Bytes)
+    needs { std.sys.Clock, std.sys.TlsRoots, std.sys.Random, std.sys.Net }
+    fails { CliError } {
+    let name: tls.ServerName = try { tls.ServerName.parse(host)? } catch { _ => fail .Usage }
+    let roots: tls.TrustStore = try { tls.TrustStore.system()? } catch { _ => fail .Net }
+    let cfg = tls.ClientConfig { server_name: name, roots: roots, alpn: [] }
+    let seed: [u8; 32] = nws_rand32()?
+    defer db_crypto.wipe_bytes(mut seed)
+    let first: tls.TlsHandshake = tls.TlsHandshake.client(cfg, seed, std.sys.Clock.wall())
+    let rx = std.bytes.Bytes.new()
+    let tx = std.bytes.Bytes.new()
+    defer tx.zeroize()
+    loop (cur: tls.TlsHandshake = first) {
+        let progress: Result<tls.Progress, tls.Error> = try { Result.Ok { value: cur.step(mut rx, mut tx)? } } catch { err => Result.Err { error: err } }
+        match progress {
+            Result.Err { .. } => {
+                nws_write_all_quiet(fd, tx.view_of())
+                tx.clear()
+                rx.zeroize()
+                fail .Net
+            }
+            Result.Ok { value: tls.Progress.Established { session, .. } } => {
+                let flushed: bool = try { nws_write_all(fd, tx.view_of())?; true } catch { err => { let _ = err; false } }
+                tx.clear()
+                if !flushed { tls.Session.abort(move session); rx.zeroize(); fail .Net }
+                break (session, rx)
+            }
+            Result.Ok { value: tls.Progress.NeedMore { hs: next } } => {
+                let flushed: bool = try { nws_write_all(fd, tx.view_of())?; true } catch { err => { let _ = err; false } }
+                tx.clear()
+                if !flushed { let _ = next.abort(); rx.zeroize(); fail .Net }
+                if nws_tls_rx_wants_read(rx.view_of()) {
+                    let got: Option<u64> = try {
+                        loop {
+                            match nws_read_nonblock(fd, mut rx, tls.RECORD_MAX_CIPHER)? {
+                                Option.Some { value: n } => break Option.Some { value: n },
+                                Option.None => {
+                                    if nws_expired(deadline) { fail .Timeout }
+                                    std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
+                                }
+                            }
+                        }
+                    } catch {
+                        err => {
+                            let _ = next.abort()
+                            tx.zeroize()
+                            rx.zeroize()
+                            fail err
+                        }
+                    }
+                    match got {
+                        Option.Some { value: n } => if n == 0u64 {
+                            let _ = next.abort()
+                            tx.zeroize()
+                            rx.zeroize()
+                            fail .Net
+                        },
+                        Option.None => (),
+                    }
+                }
+                continue(next)
+            }
+        }
+    }
+}
+
+/// Performs the RFC 6455 client upgrade over an already connected (plain or TLS) NwsConn.
+priv fn nws_client_upgrade(mut c: NwsConn, host: str, path: str, deadline: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Random }
+    fails { CliError } {
+    let nonce: [u8; 16] = nws_rand16()?
+    defer db_crypto.wipe_bytes(mut nonce)
+    let encoded: Result<(str, Vec<u8>), db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_client_handshake(host, path, nonce)? } } catch { err => Result.Err { error: err } }
+    let (accept, req): (str, Vec<u8>) = match encoded {
+        Result.Ok { value: v } => v,
+        Result.Err { .. } => fail .Usage,
+    }
+    let req_bytes = std.bytes.Bytes.from_vec(req)
+    defer req_bytes.zeroize()
+    nws_write_plain(mut c, req_bytes.view_of())?
+    loop {
+        if c.closed { fail .Net }
+        let parsed: Result<Option<u64>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_parse_server_handshake(c.plain_buf.view_of(), accept)? } } catch { err => Result.Err { error: err } }
+        match parsed {
+            Result.Err { .. } => fail .Net,
+            Result.Ok { value: Option.Some { value: consumed } } => {
+                c.plain_buf.consume(consumed)
+                return ()
+            }
+            Result.Ok { value: Option.None } => {
+                let added: u64 = nws_tls_pump(mut c)?
+                if added == 0u64 {
+                    if c.closed { fail .Net }
+                    if nws_expired(deadline) { fail .Timeout }
+                    std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
+                }
+            }
+        }
+    }
+}
+
+/// Connects TCP, optionally performs TLS 1.3, and completes the RFC 6455 client upgrade.
+pub fn nws_connect_ws(
+    host: str,
+    port: u16,
+    path: str,
+    use_tls: bool,
+    timeout_ms: u64,
+) -> NwsConn needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Random, std.sys.TlsRoots } fails { CliError } {
+    let ip: u32 = nws_resolve_host(host)?
+    let deadline: u64 = nws_deadline_ns(timeout_ms)
+    let timeout_opt: std.Option<std.os.Timespec> = if timeout_ms == 0u64 {
+        Option.None
+    } else {
+        Option.Some { value: std.os.Timespec { sec: (timeout_ms / 1000u64).to_i64(), nsec: ((timeout_ms % 1000u64) * 1_000_000u64).to_i64() } }
+    }
+    let fd: std.os.Fd = try { std.sys.Net.connect(nc_sockaddr4(ip, port), timeout_opt)? } catch { err => fail nws_map_io(err) }
+    let setup: (Option<tls.Session>, std.bytes.Bytes) = {
+        errdefer std.sys.Net.close_quiet(move fd)
+        try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => fail .Net }
+        if use_tls {
+            let (sess, rx): (tls.Session, std.bytes.Bytes) = nws_tls_handshake_client(fd, host, deadline)?
+            (Option.Some { value: sess }, rx)
+        } else {
+            (Option.None, std.bytes.Bytes.new())
+        }
+    }
+    let (tls_opt, leftover): (Option<tls.Session>, std.bytes.Bytes) = setup
+    let c = NwsConn {
+        fd: move fd, tls_sess: tls_opt, is_client: true, rx_buf: leftover,
+        plain_buf: std.bytes.Bytes.new(), tx_buf: std.bytes.Bytes.new(), closed: false,
+    }
+    let upgraded: bool = try { nws_client_upgrade(mut c, host, path, deadline)?; true } catch { err => { let _ = err; false } }
+    if upgraded { return c }
+    nws_close(move c)
+    fail .Net
+}
+
+priv fn nws_accept_wait(fd: std.os.Fd, deadline: u64) -> (str, str, u64, std.bytes.Bytes)
+    needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let rx = std.bytes.Bytes.new()
+    loop {
+        let p: Result<Option<(str, str, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_parse_client_handshake(rx.view_of())? } } catch { err => Result.Err { error: err } }
+        match p {
+            Result.Err { .. } => { rx.zeroize(); fail .Net }
+            Result.Ok { value: Option.Some { value: v } } => {
+                let (path, key, consumed) = v
+                return (path, key, consumed, rx)
+            }
+            Result.Ok { value: Option.None } => {
+                let got: Option<u64> = try { nws_read_nonblock(fd, mut rx, 4096u64)? } catch { _ => { rx.zeroize(); fail .Net } }
+                match got {
+                    Option.Some { value: 0u64 } => { rx.zeroize(); fail .Net }
+                    Option.Some { .. } => ()
+                    Option.None => {
+                        if nws_expired(deadline) { rx.zeroize(); fail .Timeout }
+                        std.sys.Clock.sleep(std.time.Duration { ns: nws_POLL_NS.to_i64() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Accepts given plain TCP descriptor, completes the server RFC 6455 upgrade; closes fd on error.
+pub fn nws_accept_ws(
+    move fd: std.os.Fd,
+    timeout_ms: u64,
+) -> NwsConn needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    let deadline: u64 = nws_deadline_ns(timeout_ms)
+    errdefer std.sys.Net.close_quiet(move fd)
+    try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => fail .Net }
+    let (path, client_key, consumed, rx): (str, str, u64, std.bytes.Bytes) = nws_accept_wait(fd, deadline)?
+    let _ = path
+    let response: Vec<u8> = db_mesh.ws_encode_server_handshake(client_key)
+    let resp_bytes = std.bytes.Bytes.from_vec(response)
+    defer resp_bytes.zeroize()
+    try { nws_write_all(fd, resp_bytes.view_of())? } catch { _ => { rx.zeroize(); fail .Net } }
+    rx.consume(consumed)
+    NwsConn {
+        fd: move fd, tls_sess: Option.None, is_client: false, rx_buf: std.bytes.Bytes.new(),
+        plain_buf: rx, tx_buf: std.bytes.Bytes.new(), closed: false,
+    }
+}
+
+priv fn nws_send_frame(mut c: NwsConn, opcode: db_mesh.WsOpcode, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    if c.closed { fail .Net }
+    let m4: [u8; 4] = if c.is_client { nws_rand4()? } else { [0u8; 4] }
+    defer db_crypto.wipe_bytes(mut m4)
+    let mask_opt: Option<[u8; 4]> = if c.is_client { Option.Some { value: m4 } } else { Option.None }
+    let frame: Result<Vec<u8>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_frame(opcode, payload, mask_opt)? } } catch { err => Result.Err { error: err } }
+    let raw: Vec<u8> = match frame { Result.Ok { value: v } => v, Result.Err { .. } => fail .Net }
+    let frame_bytes = std.bytes.Bytes.from_vec(raw)
+    defer frame_bytes.zeroize()
+    nws_write_plain(mut c, frame_bytes.view_of())?
+}
+
+/// Encodes `payload` as a binary WebSocket frame and flushes it.
+pub fn nws_send_binary(mut c: NwsConn, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    nws_send_frame(mut c, db_mesh.WsOpcode.Binary, payload)?
+}
+
+/// Sends a WebSocket Ping frame.
+pub fn nws_send_ping(mut c: NwsConn) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    nws_send_frame(mut c, db_mesh.WsOpcode.Ping, b"")?
+}
+
+/// Sends a WebSocket Pong frame echoing `payload`.
+pub fn nws_send_pong(mut c: NwsConn, payload: [u8]) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    nws_send_frame(mut c, db_mesh.WsOpcode.Pong, payload)?
+}
+
+priv fn nws_utf8_clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    let k: u64 = max
+    while k > 0u64 && (s.byte(k) & 0xc0u8) == 0x80u8 { k -= 1u64 }
+    s[0..k]
+}
+
+/// Sends a `THROTTLE` binary frame followed by a WebSocket Close 4029 frame.
+pub fn nws_send_throttle_close(
+    mut c: NwsConn,
+    retry_after_ms: u64,
+    reason: str,
+) needs { std.sys.Clock, std.sys.Net, std.sys.Random } fails { CliError } {
+    if c.closed { fail .Net }
+    let th = db_mesh.ws_encode_throttle(retry_after_ms, reason)
+    let th_bytes = std.bytes.Bytes.from_vec(th)
+    defer th_bytes.zeroize()
+    nws_send_frame(mut c, db_mesh.WsOpcode.Binary, th_bytes.view_of())?
+    let clipped: str = nws_utf8_clip(reason, 123u64)
+    let m4: [u8; 4] = if c.is_client { nws_rand4()? } else { [0u8; 4] }
+    defer db_crypto.wipe_bytes(mut m4)
+    let masked: Option<[u8; 4]> = if c.is_client { Option.Some { value: m4 } } else { Option.None }
+    let close_res: Result<Vec<u8>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_encode_close(db_mesh.WS_CLOSE_THROTTLE, clipped, masked)? } } catch { err => Result.Err { error: err } }
+    let close_raw: Vec<u8> = match close_res { Result.Ok { value: v } => v, Result.Err { .. } => fail .Net }
+    let close_bytes = std.bytes.Bytes.from_vec(close_raw)
+    defer close_bytes.zeroize()
+    nws_write_plain(mut c, close_bytes.view_of())?
+    c.closed = true
+}
+
+/// Non-blocking drain from TCP/TLS and decode at most one complete `WsFrame`.
+/// Returns `WsOpcode.Ping` to the caller so relays can apply rate limits before replying.
+/// Fails with `CliError.Net` immediately on TCP EOF or TLS `PeerClosed`.
+pub fn nws_recv_poll(mut c: NwsConn) -> Option<db_mesh.WsFrame> needs { std.sys.Clock, std.sys.Net } fails { CliError } {
+    if c.closed { fail .Net }
+    loop {
+        let dec: Result<Option<(db_mesh.WsFrame, u64)>, db_mesh.MeshError> = try { Result.Ok { value: db_mesh.ws_decode_frame(c.plain_buf.view_of(), !c.is_client)? } } catch { err => Result.Err { error: err } }
+        match dec {
+            Result.Err { .. } => {
+                c.closed = true
+                fail .Net
+            }
+            Result.Ok { value: Option.Some { value: pair } } => {
+                let (frame, consumed) = pair
+                c.plain_buf.consume(consumed)
+                if frame.opcode == db_mesh.WsOpcode.Close {
+                    c.closed = true
+                }
+                return Option.Some { value: frame }
+            }
+            Result.Ok { value: Option.None } => {
+                let added: u64 = nws_tls_pump(mut c)?
+                if added == 0u64 {
+                    if c.closed { fail .Net }
+                    return Option.None
+                }
+            }
+        }
+    }
+}
+
+/// Best-effort TLS `close_notify` and TCP close; wipes buffers.
+pub fn nws_close(move c: NwsConn) needs { std.sys.Clock, std.sys.Net } {
+    let NwsConn { fd, tls_sess, is_client: _, rx_buf, plain_buf, tx_buf, closed: _ } = move c
+    defer rx_buf.zeroize()
+    defer plain_buf.zeroize()
+    defer tx_buf.zeroize()
+    match move tls_sess {
+        Option.Some { value: s } => {
+            tx_buf.clear()
+            tx_buf.reserve(tls.sealed_len(2u64) + 256u64)
+            s.close_notify(mut tx_buf)
+            nws_write_all_quiet(fd, tx_buf.view_of())
+            tx_buf.clear()
+        }
+        Option.None => (),
+    }
+    std.sys.Net.close_quiet(move fd)
+}

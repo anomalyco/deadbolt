@@ -1,0 +1,374 @@
+/// CLI workflows for listing, inspecting, creating, and deleting item templates
+/// (Wave 4b hole `template_ops`, prefix `to_`).
+namespace deadbolt
+
+/// Filename storing the CMT-4-sealed custom template list inside a vault directory.
+pub const TO_TEMPLATES_FILE: str = "templates.dbv"
+/// BLAKE3 derive-key context for deriving the custom template envelope key from `K_e`.
+pub const TO_TEMPLATES_KEY_DOMAIN: str = "deadbolt.v1.templates"
+
+priv const TO_TEMPLATES_MAX_BYTES: u64 = 1_048_576u64
+priv const TO_TEMPLATES_MIN_BYTES: u64 = 32u64 + 24u64 + 48u64
+
+priv fn to_map_vault_err(err: db_vault.VaultError) -> CliError {
+    match err {
+        db_vault.VaultError.InvalidParam => CliError.Usage,
+        db_vault.VaultError.BadVersion => CliError.Corrupt,
+        db_vault.VaultError.InvalidFormat => CliError.Corrupt,
+        db_vault.VaultError.Truncated => CliError.Corrupt,
+        db_vault.VaultError.Unauthorized => CliError.Auth,
+        db_vault.VaultError.MissingParent => CliError.Corrupt,
+        db_vault.VaultError.Crypto { .. } => CliError.Crypto,
+        _ => CliError.Vault,
+    }
+}
+
+priv fn to_lower_ascii(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else if b < 128u8 {
+            out.push_byte(b)
+        } else {
+            return s.clone()
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn to_kind_name(k: db_vault.FieldKind) -> str {
+    match k {
+        db_vault.FieldKind.Text => "text",
+        db_vault.FieldKind.Secret => "secret",
+        db_vault.FieldKind.Url => "url",
+        db_vault.FieldKind.Email => "email",
+        db_vault.FieldKind.Multiline => "multiline",
+        db_vault.FieldKind.Totp => "totp",
+    }
+}
+
+priv fn to_parse_kind(s: str) -> db_vault.FieldKind fails { CliError } {
+    let low: str = to_lower_ascii(s)
+    if low == "text" { return db_vault.FieldKind.Text }
+    if low == "secret" { return db_vault.FieldKind.Secret }
+    if low == "url" { return db_vault.FieldKind.Url }
+    if low == "email" { return db_vault.FieldKind.Email }
+    if low == "multiline" { return db_vault.FieldKind.Multiline }
+    if low == "totp" { return db_vault.FieldKind.Totp }
+    fail .Usage
+}
+
+priv fn to_parse_required(s: str) -> bool fails { CliError } {
+    let low: str = to_lower_ascii(s)
+    if low == "" || low == "false" || low == "0" || low == "no" || low == "n" {
+        return false
+    }
+    if low == "true" || low == "1" || low == "yes" || low == "y" {
+        return true
+    }
+    fail .Usage
+}
+
+priv fn to_push_segment(mut dst: str, src: str, start: u64, end: u64) {
+    if end > start {
+        let v: view str = src[start..end]
+        dst.push(v)
+    }
+}
+
+priv fn to_parse_field_spec(spec: str) -> db_vault.TemplateFieldSpec fails { CliError } {
+    let parts: Vec<str> = Vec.with_capacity<str>(4u64)
+    let n: u64 = spec.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if spec.byte(i) == 58u8 {
+            if parts.len() >= 4u64 { fail .Usage }
+            let seg: str = ""
+            to_push_segment(mut seg, spec, start, i)
+            parts.push(seg)
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if parts.len() >= 4u64 { fail .Usage }
+    let tail: str = ""
+    to_push_segment(mut tail, spec, start, n)
+    parts.push(tail)
+
+    let name: str = parts[0u64].clone()
+    if name.len() == 0u64 { fail .Usage }
+    let kind: db_vault.FieldKind = if parts.len() > 1u64 {
+        to_parse_kind(parts[1u64])?
+    } else {
+        db_vault.FieldKind.Text
+    }
+    let required: bool = if parts.len() > 2u64 {
+        to_parse_required(parts[2u64])?
+    } else {
+        false
+    }
+    let label: str = if parts.len() > 3u64 && parts[3u64].len() > 0u64 {
+        parts[3u64].clone()
+    } else {
+        name.clone()
+    }
+    db_vault.TemplateFieldSpec { name: name, label: label, kind: kind, required: required }
+}
+
+priv fn to_parse_field_specs(specs: [str]) -> Vec<db_vault.TemplateFieldSpec> fails { CliError } {
+    let out: Vec<db_vault.TemplateFieldSpec> = Vec.with_capacity<db_vault.TemplateFieldSpec>(specs.len())
+    for i in 0..specs.len() {
+        out.push(to_parse_field_spec(specs[i])?)
+    }
+    out
+}
+
+priv fn to_templates_path(sh: db_store.StoreHandle) -> str {
+    hx_join_path(sh.root, TO_TEMPLATES_FILE)
+}
+
+priv fn to_derive_templates_key(u: UnlockedVault, eid: db_vault.EpochId) -> [u8; 32] fails { CliError } {
+    let base = try { vo_epoch_key(u, eid)? } catch { _ => fail .Corrupt }
+    defer db_crypto.wipe_bytes(mut base)
+    try { db_crypto.blake3_derive_key(TO_TEMPLATES_KEY_DOMAIN, base)? } catch { _ => fail .Crypto }
+}
+
+priv fn to_templates_aad(vault_id: db_vault.VaultId, eid: db_vault.EpochId) -> std.bytes.Bytes {
+    let aad = std.bytes.Bytes.with_capacity(32u64 + TO_TEMPLATES_KEY_DOMAIN.len() + 32u64)
+    aad.push_bytes(vault_id.bytes)
+    aad.push_str(TO_TEMPLATES_KEY_DOMAIN)
+    aad.push_bytes(eid.bytes)
+    aad
+}
+
+priv fn to_load_custom(u: UnlockedVault, path: str) -> Vec<db_vault.Template> needs { std.sys.Fs } fails { CliError } {
+    let raw_opt: Option<Vec<u8>> = try {
+        Option.Some { value: bt_read_file_bounded(path, TO_TEMPLATES_MAX_BYTES)? }
+    } catch {
+        err => if err == CliError.NotFound { Option.None } else { fail err }
+    }
+    let Option.Some { value: raw } = raw_opt else { return [] }
+    let rv: [u8] = raw.view_of()
+    if rv.len() < TO_TEMPLATES_MIN_BYTES { fail .Corrupt }
+    let eid = db_vault.EpochId { bytes: hx_copy_32(rv, 0u64) }
+    let nonce: [u8; 24] = hx_copy_24(rv, 32u64)
+    let ct: [u8] = rv[56u64..rv.len()]
+    let key = to_derive_templates_key(u, eid)?
+    defer db_crypto.wipe_bytes(mut key)
+    let aad = to_templates_aad(u.bootstrap.vault_id, eid)
+    let opened = try { db_crypto.cmt_open(key, nonce, aad.view_of(), ct)? } catch { _ => fail .Corrupt }
+    let plain = std.bytes.Bytes.from_vec(move opened)
+    defer plain.zeroize()
+    try { db_vault.tpl_decode_list(plain.view_of())? } catch {
+        err => fail to_map_vault_err(err)
+    }
+}
+
+priv fn to_save_custom(
+    u: UnlockedVault,
+    path: str,
+    custom: [db_vault.Template],
+) needs { std.sys.Fs, std.sys.Random } fails { CliError } {
+    let encoded = try { db_vault.tpl_encode_list(custom)? } catch {
+        err => fail to_map_vault_err(err)
+    }
+    let plain = std.bytes.Bytes.from_vec(move encoded)
+    defer plain.zeroize()
+    let eid: db_vault.EpochId = u.bootstrap.current_epoch_id
+    let key = to_derive_templates_key(u, eid)?
+    defer db_crypto.wipe_bytes(mut key)
+    let rnd = std.bytes.Bytes.from_vec(hx_rand_bytes(24u64)?)
+    defer rnd.zeroize()
+    let nonce: [u8; 24] = hx_copy_24(rnd.view_of(), 0u64)
+    let aad = to_templates_aad(u.bootstrap.vault_id, eid)
+    let ct = try { db_crypto.cmt_seal(key, nonce, aad.view_of(), plain.view_of())? }
+    catch { _ => fail .Crypto }
+    let out = std.bytes.Bytes.with_capacity(32u64 + 24u64 + ct.len())
+    out.push_bytes(eid.bytes)
+    out.push_bytes(nonce)
+    out.push_bytes(ct.view_of())
+    let out_vec: Vec<u8> = out.into_vec()
+    bt_write_file_atomic_replace(path, out_vec.view_of())?
+}
+
+priv fn to_is_builtin(id: str) -> bool {
+    let bs = db_vault.tpl_builtins()
+    let i: u64 = 0u64
+    while i < bs.len() {
+        if bs[i].id == id { return true }
+        i += 1u64
+    }
+    false
+}
+
+pub fn to_list(vault_dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, Option.None)?
+    let sess = LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: std.bytes.Bytes.new() }
+    defer la_wipe(mut sess)
+    let path: str = to_templates_path(sh)
+    let has_file: bool = bt_stat_opt(std.path.OsPath.from_str(path))? is Option.Some { .. }
+    let all: Vec<db_vault.Template> = if has_file {
+        let custom = to_load_custom(sess.unlocked, path)?
+        let merged = db_vault.tpl_builtins()
+        for j in 0u64..custom.len() { merged.push(custom[j].clone()) }
+        merged
+    } else {
+        la_list_templates(sess)
+    }
+    let out: str = ""
+    for i in 0u64..all.len() {
+        let t = all[i]
+        let tid: str = hx_sanitize_display(t.id)
+        let tname: str = hx_sanitize_display(t.name)
+        let kind: str = if t.is_builtin { "builtin" } else { "custom" }
+        let nf: u64 = t.fields.len()
+        out.push("$tid\t$tname\t$kind\t$nf\n")
+    }
+    hx_write_out(out)?
+}
+
+pub fn to_show(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, Option.None)?
+    defer vo_wipe_unlocked(mut u)
+    let custom = to_load_custom(u, to_templates_path(sh))?
+    let Option.Some { value: t } = db_vault.tpl_find(id, custom.view_of()) else {
+        fail .NotFound
+    }
+    let out: str = ""
+    let tid: str = hx_sanitize_display(t.id)
+    let tname: str = hx_sanitize_display(t.name)
+    let builtin_str: str = if t.is_builtin { "true" } else { "false" }
+    let nf: u64 = t.fields.len()
+    out.push("id: $tid\nname: $tname\nbuiltin: $builtin_str\nfields: $nf\n")
+    let i: u64 = 0u64
+    while i < t.fields.len() {
+        let f = t.fields[i]
+        let fnm: str = hx_sanitize_display(f.name)
+        let fkind: str = to_kind_name(f.kind)
+        let freq: str = if f.required { "true" } else { "false" }
+        let flabel: str = hx_sanitize_display(f.label)
+        out.push("field: $fnm\t$fkind\t$freq\t$flabel\n")
+        i += 1u64
+    }
+    hx_write_out(out)?
+}
+
+pub fn to_create(
+    vault_dir: str,
+    id: str,
+    name: str,
+    field_specs: [str],
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, Option.None)?
+    defer vo_wipe_unlocked(mut u)
+    let fields = to_parse_field_specs(field_specs)?
+    let t = db_vault.Template { id: id.clone(), name: name.clone(), fields: fields, is_builtin: false }
+    try { db_vault.tpl_validate(t)? } catch {
+        err => fail to_map_vault_err(err)
+    }
+    let path: str = to_templates_path(sh)
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
+        let custom = to_load_custom(u, path)?
+        let i: u64 = 0u64
+        while i < custom.len() {
+            if custom[i].id == id { fail .Exists }
+            i += 1u64
+        }
+        custom.push(t)
+        to_save_custom(u, path, custom.view_of())?
+    }
+    vo_unlock_vault(move lock_fd)?
+    hx_write_out("created $id\n")?
+}
+
+pub fn to_delete(vault_dir: str, id: str) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u: UnlockedVault = io_unlock_env(sh, Option.None)?
+    defer vo_wipe_unlocked(mut u)
+    if to_is_builtin(id) { fail .Usage }
+    let path: str = to_templates_path(sh)
+    let lock_fd = vo_lock_vault(sh)?
+    {
+        errdefer vo_unlock_vault_quiet(move lock_fd)
+        la_check_current_epoch(sh, u)?
+        let custom = to_load_custom(u, path)?
+        let idx: u64 = custom.len()
+        let i: u64 = 0u64
+        while i < custom.len() {
+            if custom[i].id == id {
+                idx = i
+                break
+            }
+            i += 1u64
+        }
+        if idx == custom.len() { fail .NotFound }
+        let next: Vec<db_vault.Template> = Vec.with_capacity<db_vault.Template>(custom.len() - 1u64)
+        let j: u64 = 0u64
+        while j < custom.len() {
+            if j != idx { next.push(custom[j].clone()) }
+            j += 1u64
+        }
+        to_save_custom(u, path, next.view_of())?
+    }
+    vo_unlock_vault(move lock_fd)?
+    hx_write_out("deleted $id\n")?
+}
+
+/// Parse and execute `deadbolt templates <list|show|create|delete>`.
+pub fn to_cli(
+    args: Vec<str>,
+    vault_in: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { CliError } {
+    let vault: str = vault_in.clone()
+    let idx: u64 = 0u64
+    while idx < args.len() && args[idx] == "--vault" {
+        vault = mn_next_arg(args, mut idx)?
+        idx += 1u64
+    }
+    if idx >= args.len() { fail .Usage }
+    let sub: str = args[idx].clone()
+    let pos: Vec<str> = []
+    let after_dd: bool = false
+    let i: u64 = idx + 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if !after_dd && a == "--" {
+            after_dd = true
+        } else if !after_dd && a == "--vault" {
+            vault = mn_next_arg(args, mut i)?
+        } else if !after_dd && a.len() >= 1u64 && a.byte(0u64) == 45u8 {
+            fail .Usage
+        } else {
+            pos.push(a)
+        }
+        i += 1u64
+    }
+    if sub == "list" {
+        if pos.len() != 0u64 { fail .Usage }
+        to_list(vault)?
+    } else if sub == "show" {
+        if pos.len() != 1u64 { fail .Usage }
+        to_show(vault, pos[0u64].clone())?
+    } else if sub == "create" {
+        if pos.len() < 3u64 { fail .Usage }
+        let specs: Vec<str> = []
+        for k in 2u64..pos.len() { specs.push(pos[k].clone()) }
+        to_create(vault, pos[0u64].clone(), pos[1u64].clone(), specs.view_of())?
+    } else if sub == "delete" {
+        if pos.len() != 1u64 { fail .Usage }
+        to_delete(vault, pos[0u64].clone())?
+    } else {
+        fail .Usage
+    }
+}

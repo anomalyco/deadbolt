@@ -1,0 +1,680 @@
+/// Noise rev 34 tests: Cacophony IKpsk2 vector, independent XXpsk0 reference vector, and
+/// state-machine/error tests (prefix `ns_`).
+namespace db_crypto
+
+priv fn ns_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn ns_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push(ns_nibble(s.byte(i)) * 16u8 + ns_nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn ns_hex32(s: str) -> [u8; 32] {
+    let v = ns_hex(s)
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = v[i] }
+    out
+}
+
+priv fn ns_a32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = v }
+    out
+}
+
+priv fn ns_zeros(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(0u8)
+        i += 1
+    }
+    out
+}
+
+priv fn ns_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    ct_eq(a, b)
+}
+
+priv fn ns_hex_eq(got: [u8], want_hex: str) -> bool {
+    let want = ns_hex(want_hex)
+    if got.len() != want.len() {
+        return false
+    }
+    ct_eq(got, want.view_of())
+}
+
+priv fn ns_all_zero(a: [u8]) -> bool {
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != 0u8 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn ns_init_ik_init(psk: [u8; 32]) -> NoiseHandshake fails { CryptoError } {
+    let remote = x25519_public(ns_a32(0x22u8))
+    noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Initiator,
+        b"prologue",
+        ns_a32(0x11u8),
+        ns_a32(0x12u8),
+        Option.Some { value: remote },
+        psk,
+    )?
+}
+
+priv fn ns_init_ik_resp(psk: [u8; 32]) -> NoiseHandshake fails { CryptoError } {
+    noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Responder,
+        b"prologue",
+        ns_a32(0x22u8),
+        ns_a32(0x21u8),
+        Option.None,
+        psk,
+    )?
+}
+
+priv fn ns_init_xx_init(psk: [u8; 32]) -> NoiseHandshake fails { CryptoError } {
+    noise_init_handshake(
+        NoisePattern.XXpsk0,
+        NoiseRole.Initiator,
+        b"prologue",
+        ns_a32(0x11u8),
+        ns_a32(0x12u8),
+        Option.None,
+        psk,
+    )?
+}
+
+priv fn ns_full_ik() -> (NoiseHandshake, NoiseHandshake) fails { CryptoError } {
+    let psk = ns_a32(0x77u8)
+    let i_hs = ns_init_ik_init(psk)?
+    let r_hs = ns_init_ik_resp(psk)?
+    let m0 = noise_write_message(mut i_hs, b"hello")?
+    let p0 = noise_read_message(mut r_hs, m0.view_of())?
+    assert ct_eq(p0.view_of(), b"hello")
+    let m1 = noise_write_message(mut r_hs, b"world")?
+    let p1 = noise_read_message(mut i_hs, m1.view_of())?
+    assert ct_eq(p1.view_of(), b"world")
+    (i_hs, r_hs)
+}
+
+test "ns_ikpsk2_cacophony_vector" {
+    let prologue = ns_hex("4a6f686e2047616c74")
+    let init_static = ns_hex32("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1")
+    let init_ephemeral = ns_hex32("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a")
+    let resp_static = ns_hex32("4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893")
+    let resp_ephemeral = ns_hex32("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b")
+    let psk = ns_hex32("54686973206973206d7920417573747269616e20706572737065637469766521")
+    let resp_static_pk = x25519_public(resp_static)
+    let init_static_pk = x25519_public(init_static)
+
+    let init_hs = noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Initiator,
+        prologue.view_of(),
+        init_static,
+        init_ephemeral,
+        Option.Some { value: resp_static_pk },
+        psk,
+    )?
+    let resp_hs = noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Responder,
+        prologue.view_of(),
+        resp_static,
+        resp_ephemeral,
+        Option.None,
+        psk,
+    )?
+
+    let payload0 = ns_hex("4c756477696720766f6e204d69736573")
+    let payload1 = ns_hex("4d757272617920526f746862617264")
+    let want0 = ns_hex("ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79442ec9b09893d0f510791784c10cbc959f25b1766e0def6e301d14fbca1c7790ac829b8b3674f5f649a5f0e98479662cbfbf2b2c47cd4b09fcd266cd29d7cb675f1808849707847840f6d178ec4d3733aa")
+    let want1 = ns_hex("95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f1448088439a1b3cebf680b2c74217fcb5eba4ff58a9468cd90c4aca6194f57479b379a7")
+    let m0 = noise_write_message(mut init_hs, payload0.view_of())?
+    assert ns_bytes_eq(m0.view_of(), want0.view_of())
+    let p0 = noise_read_message(mut resp_hs, m0.view_of())?
+    assert ns_bytes_eq(p0.view_of(), payload0.view_of())
+
+    let m1 = noise_write_message(mut resp_hs, payload1.view_of())?
+    assert ns_bytes_eq(m1.view_of(), want1.view_of())
+    let p1 = noise_read_message(mut init_hs, m1.view_of())?
+    assert ns_bytes_eq(p1.view_of(), payload1.view_of())
+
+    let tr_i = noise_split(mut init_hs)?
+    let tr_r = noise_split(mut resp_hs)?
+    let want_hash = ns_hex32("8310f86394dc0dabb40beb8210031556db4403ab1202db7034c526232147a700")
+    assert ct_eq(tr_i.handshake_hash, want_hash)
+    assert ct_eq(tr_r.handshake_hash, want_hash)
+    if tr_i.remote_static is Option.Some { value: pk } {
+        assert ct_eq(pk, resp_static_pk)
+    } else {
+        assert false
+    }
+    if tr_r.remote_static is Option.Some { value: pk } {
+        assert ct_eq(pk, init_static_pk)
+    } else {
+        assert false
+    }
+
+    let empty: [u8] = b""
+    let tp0 = ns_hex("462e20412e20486179656b")
+    let tp1 = ns_hex("4361726c204d656e676572")
+    let tp2 = ns_hex("4a65616e2d426170746973746520536179")
+    let tp3 = ns_hex("457567656e2042f6686d20766f6e2042617765726b")
+    let tc0 = noise_encrypt(mut tr_i, empty, tp0.view_of())?
+    let tc1 = noise_encrypt(mut tr_r, empty, tp1.view_of())?
+    let tc2 = noise_encrypt(mut tr_i, empty, tp2.view_of())?
+    let tc3 = noise_encrypt(mut tr_r, empty, tp3.view_of())?
+    assert ns_hex_eq(tc0.view_of(), "a8fde7a0accec190cd306c5950d4fd8e04a205ec288aa747d8b347")
+    assert ns_hex_eq(tc1.view_of(), "59caddd9984a3bbe24c4fb31a2bd455b7eba3fa0980674b1a3a5f9")
+    assert ns_hex_eq(tc2.view_of(), "3b9bfebd210c22ba0cff9de79b4007d7a552fffbf92616881faa8a883e25b80258")
+    assert ns_hex_eq(tc3.view_of(), "f37512df1043d564d7c46ac85c53d3b6a9a05724bc297e7142808f217561651217fe85b782")
+    let d0 = noise_decrypt(mut tr_r, empty, tc0.view_of())?
+    let d1 = noise_decrypt(mut tr_i, empty, tc1.view_of())?
+    let d2 = noise_decrypt(mut tr_r, empty, tc2.view_of())?
+    let d3 = noise_decrypt(mut tr_i, empty, tc3.view_of())?
+    assert ns_bytes_eq(d0.view_of(), tp0.view_of())
+    assert ns_bytes_eq(d1.view_of(), tp1.view_of())
+    assert ns_bytes_eq(d2.view_of(), tp2.view_of())
+    assert ns_bytes_eq(d3.view_of(), tp3.view_of())
+}
+
+// Cacophony omits `Noise_XXpsk0_25519_ChaChaPoly_SHA256`, so this fixture reuses
+// Cacophony's standard `John Galt` prologue, static/ephemeral X25519 keys, PSK,
+// and payloads evaluated per Noise rev 34 §5 and §9.2 (`psk, e` / `e, ee, s, es`
+// / `s, se`, with `MixKey(e)` after each ephemeral) and cross-checked against an
+// independent Node.js `node:crypto` (X25519 + ChaCha20-Poly1305 + SHA-256) run.
+test "ns_xxpsk0_reference_vector" {
+    let prologue = ns_hex("4a6f686e2047616c74")
+    let init_static = ns_hex32("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1")
+    let init_ephemeral = ns_hex32("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a")
+    let resp_static = ns_hex32("4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893")
+    let resp_ephemeral = ns_hex32("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b")
+    let psk = ns_hex32("54686973206973206d7920417573747269616e20706572737065637469766521")
+    let init_hs = noise_init_handshake(
+        NoisePattern.XXpsk0,
+        NoiseRole.Initiator,
+        prologue.view_of(),
+        init_static,
+        init_ephemeral,
+        Option.None,
+        psk,
+    )?
+    let resp_hs = noise_init_handshake(
+        NoisePattern.XXpsk0,
+        NoiseRole.Responder,
+        prologue.view_of(),
+        resp_static,
+        resp_ephemeral,
+        Option.None,
+        psk,
+    )?
+
+    let payload0 = ns_hex("4c756477696720766f6e204d69736573")
+    let payload1 = ns_hex("4d757272617920526f746862617264")
+    let payload2 = ns_hex("462e20412e20486179656b")
+    let m0 = noise_write_message(mut init_hs, payload0.view_of())?
+    assert ns_hex_eq(m0.view_of(), "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c794444e557af4bb1c735a4948bdd9aedbb4b3db9a8aed79bc6517b05eca117a755c3")
+    let p0 = noise_read_message(mut resp_hs, m0.view_of())?
+    assert ns_bytes_eq(p0.view_of(), payload0.view_of())
+
+    let m1 = noise_write_message(mut resp_hs, payload1.view_of())?
+    assert ns_hex_eq(m1.view_of(), "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f14480884309813c929a2ee793a6909502f23492a90b088e4acc71ae6ca49464e67d97fdf404b94bc46aad47491994c66e9a8832f1701cdc1f47fc2ba565695638f005ca2e7b9a569a4c241a57879a0779d8bdbd")
+    let p1 = noise_read_message(mut init_hs, m1.view_of())?
+    assert ns_bytes_eq(p1.view_of(), payload1.view_of())
+
+    let m2 = noise_write_message(mut init_hs, payload2.view_of())?
+    assert ns_hex_eq(m2.view_of(), "591674f2df5cc5e0a9b3ddea86bafb1219b36345c12aa4bd0526a9f727fe2e2a14efe7e0a7b7710d042006afd97e7cf58a3efe9041dba7cf07099b7c2345135e8d51254f6f742730eb7755")
+    let p2 = noise_read_message(mut resp_hs, m2.view_of())?
+    assert ns_bytes_eq(p2.view_of(), payload2.view_of())
+
+    let tr_i = noise_split(mut init_hs)?
+    let tr_r = noise_split(mut resp_hs)?
+    let want_hash = ns_hex32("0793e6b2d2fed61d803e0d9de8a4b961436e896194246a784d30d1bb1fd42e54")
+    assert ct_eq(tr_i.handshake_hash, want_hash)
+    assert ct_eq(tr_r.handshake_hash, want_hash)
+    if tr_i.remote_static is Option.Some { value: pk } {
+        assert ct_eq(pk, x25519_public(resp_static))
+    } else {
+        assert false
+    }
+    if tr_r.remote_static is Option.Some { value: pk } {
+        assert ct_eq(pk, x25519_public(init_static))
+    } else {
+        assert false
+    }
+
+    let empty: [u8] = b""
+    let tp0 = ns_hex("462e20412e20486179656b")
+    let tp1 = ns_hex("4361726c204d656e676572")
+    let tp2 = ns_hex("4a65616e2d426170746973746520536179")
+    let tp3 = ns_hex("457567656e2042f6686d20766f6e2042617765726b")
+    let tc0 = noise_encrypt(mut tr_i, empty, tp0.view_of())?
+    let tc1 = noise_encrypt(mut tr_r, empty, tp1.view_of())?
+    let tc2 = noise_encrypt(mut tr_i, empty, tp2.view_of())?
+    let tc3 = noise_encrypt(mut tr_r, empty, tp3.view_of())?
+    assert ns_hex_eq(tc0.view_of(), "408c9a1454d23791a5fa9c48501c1f118f95510744525bdef8e0b0")
+    assert ns_hex_eq(tc1.view_of(), "65bc9bce988c8c9becae660cd4fdd43f1c0dfaa40a2ac2322a09ae")
+    assert ns_hex_eq(tc2.view_of(), "a5ec957f7308e39f90ce7d523a8d1fbcaf8fa11cc46c294492bebf482e701473e6")
+    assert ns_hex_eq(tc3.view_of(), "2ebc31fbd26efafc391423fd69aa09159c5c15d9327ebae0e4afaffac55baa42fd9b742f91")
+    let d0 = noise_decrypt(mut tr_r, empty, tc0.view_of())?
+    let d1 = noise_decrypt(mut tr_i, empty, tc1.view_of())?
+    let d2 = noise_decrypt(mut tr_r, empty, tc2.view_of())?
+    let d3 = noise_decrypt(mut tr_i, empty, tc3.view_of())?
+    assert ns_bytes_eq(d0.view_of(), tp0.view_of())
+    assert ns_bytes_eq(d1.view_of(), tp1.view_of())
+    assert ns_bytes_eq(d2.view_of(), tp2.view_of())
+    assert ns_bytes_eq(d3.view_of(), tp3.view_of())
+}
+
+test "ns_init_rejects_wrong_role_remote_static_pk" {
+    let psk = ns_a32(0x77u8)
+    let pk = x25519_public(ns_a32(0x22u8))
+    let bad_ik_resp: bool = try {
+        let _ = noise_init_handshake(
+            NoisePattern.IKpsk2, NoiseRole.Responder, b"p", ns_a32(1u8), ns_a32(2u8),
+            Option.Some { value: pk }, psk,
+        )?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+    assert bad_ik_resp
+    let bad_ik_init: bool = try {
+        let _ = noise_init_handshake(
+            NoisePattern.IKpsk2, NoiseRole.Initiator, b"p", ns_a32(1u8), ns_a32(2u8),
+            Option.None, psk,
+        )?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+    assert bad_ik_init
+    let bad_xx_init: bool = try {
+        let _ = noise_init_handshake(
+            NoisePattern.XXpsk0, NoiseRole.Initiator, b"p", ns_a32(1u8), ns_a32(2u8),
+            Option.Some { value: pk }, psk,
+        )?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+    assert bad_xx_init
+    let bad_xx_resp: bool = try {
+        let _ = noise_init_handshake(
+            NoisePattern.XXpsk0, NoiseRole.Responder, b"p", ns_a32(1u8), ns_a32(2u8),
+            Option.Some { value: pk }, psk,
+        )?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+    assert bad_xx_resp
+}
+
+test "ns_turn_and_split_state_machine" {
+    let psk = ns_a32(0x77u8)
+    let i_hs = ns_init_ik_init(psk)?
+    let r_hs = ns_init_ik_resp(psk)?
+
+    let early_split: bool = try {
+        let _ = noise_split(mut i_hs)?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert early_split
+
+    let wrong_read: bool = try {
+        let _ = noise_read_message(mut i_hs, b"not our turn")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert wrong_read
+
+    let m0 = noise_write_message(mut i_hs, b"one")?
+    let double_write: bool = try {
+        let _ = noise_write_message(mut i_hs, b"two")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert double_write
+    let resp_write: bool = try {
+        let _ = noise_write_message(mut r_hs, b"early")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert resp_write
+    let p0 = noise_read_message(mut r_hs, m0.view_of())?
+    assert ct_eq(p0.view_of(), b"one")
+    let m1 = noise_write_message(mut r_hs, b"two")?
+    let p1 = noise_read_message(mut i_hs, m1.view_of())?
+    assert ct_eq(p1.view_of(), b"two")
+
+    let after_write: bool = try {
+        let _ = noise_write_message(mut i_hs, b"late")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert after_write
+    let after_read: bool = try {
+        let _ = noise_read_message(mut r_hs, m1.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert after_read
+
+    let tr_i = noise_split(mut i_hs)?
+    let _tr_r = noise_split(mut r_hs)?
+    let double_split: bool = try {
+        let _ = noise_split(mut i_hs)?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert double_split
+    let post_split_write: bool = try {
+        let _ = noise_write_message(mut i_hs, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert post_split_write
+    assert i_hs.ck.len() == 32
+    assert ns_all_zero(i_hs.ck)
+    assert ns_all_zero(i_hs.h)
+    assert ns_all_zero(i_hs.cs.k)
+    assert i_hs.split_done
+
+    let wiped_hs = ns_init_xx_init(psk)?
+    noise_wipe_handshake(mut wiped_hs)
+    assert wiped_hs.split_done
+    assert ns_all_zero(wiped_hs.ck)
+    assert ns_all_zero(wiped_hs.h)
+    assert ns_all_zero(wiped_hs.s_sk)
+    assert ns_all_zero(wiped_hs.e_sk)
+    assert ns_all_zero(wiped_hs.psk)
+    let wiped_write: bool = try {
+        let _ = noise_write_message(mut wiped_hs, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert wiped_write
+    let wiped_split: bool = try {
+        let _ = noise_split(mut wiped_hs)?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert wiped_split
+
+    noise_wipe_transport(mut tr_i)
+    assert tr_i.wiped
+    assert ns_all_zero(tr_i.send_cipher.k)
+    assert ns_all_zero(tr_i.recv_cipher.k)
+    assert ns_all_zero(tr_i.handshake_hash)
+    assert tr_i.remote_static is Option.None
+    let empty: [u8] = b""
+    let dead_enc: bool = try {
+        let _ = noise_encrypt(mut tr_i, empty, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert dead_enc
+    let dead_dec: bool = try {
+        let _ = noise_decrypt(mut tr_i, empty, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.InvalidState
+    }
+    assert dead_dec
+}
+
+test "ns_handshake_message_size_limits" {
+    let psk = ns_a32(0x77u8)
+    let i_hs = ns_init_ik_init(psk)?
+    let r_hs = ns_init_ik_resp(psk)?
+    let big_payload = ns_zeros(65535)
+    let too_long_write: bool = try {
+        let _ = noise_write_message(mut i_hs, big_payload.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.OutputTooLong
+    }
+    assert too_long_write
+    let m0 = noise_write_message(mut i_hs, b"ok")?
+    assert m0.len() > 0
+    let big_message = ns_zeros(65536)
+    let too_long_read: bool = try {
+        let _ = noise_read_message(mut r_hs, big_message.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.OutputTooLong
+    }
+    assert too_long_read
+    let p0 = noise_read_message(mut r_hs, m0.view_of())?
+    assert ct_eq(p0.view_of(), b"ok")
+
+    // Exact per-message overhead boundaries: IKpsk2 m1 (48), XXpsk0 m0 (48), m1 (96), m2 (64).
+    let over_48 = ns_zeros(NOISE_MAX_MSG_LEN - 48u64 + 1u64)
+    let over_64 = ns_zeros(NOISE_MAX_MSG_LEN - 64u64 + 1u64)
+    let over_96 = ns_zeros(NOISE_MAX_MSG_LEN - 96u64 + 1u64)
+    let ik_i0 = ns_init_ik_init(psk)?
+    let ik_m0_over: bool = try { let _ = noise_write_message(mut ik_i0, over_96.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert ik_m0_over
+    let ik_m1_over: bool = try { let _ = noise_write_message(mut r_hs, over_48.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert ik_m1_over
+
+    let xx_i = ns_init_xx_init(psk)?
+    let xx_r = noise_init_handshake(NoisePattern.XXpsk0, NoiseRole.Responder, b"prologue", ns_a32(0x22u8), ns_a32(0x21u8), Option.None, psk)?
+    let xx_m0_over: bool = try { let _ = noise_write_message(mut xx_i, over_48.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert xx_m0_over
+    let xm0 = noise_write_message(mut xx_i, b"")?
+    let _ = noise_read_message(mut xx_r, xm0.view_of())?
+    let xx_m1_over: bool = try { let _ = noise_write_message(mut xx_r, over_96.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert xx_m1_over
+    let xm1 = noise_write_message(mut xx_r, b"")?
+    let _ = noise_read_message(mut xx_i, xm1.view_of())?
+    let xx_m2_over: bool = try { let _ = noise_write_message(mut xx_i, over_64.view_of())?; false } catch { err => err == CryptoError.OutputTooLong }
+    assert xx_m2_over
+}
+
+test "ns_zero_dh_rejected_as_bad_key_share" {
+    let psk = ns_a32(0x77u8)
+    let zero_pk: [u8; 32] = [0; 32]
+    let bad_init = noise_init_handshake(
+        NoisePattern.IKpsk2,
+        NoiseRole.Initiator,
+        b"prologue",
+        ns_a32(0x11u8),
+        ns_a32(0x12u8),
+        Option.Some { value: zero_pk },
+        psk,
+    )?
+    let bad_write: bool = try {
+        let _ = noise_write_message(mut bad_init, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.BadKeyShare
+    }
+    assert bad_write
+    assert bad_init.failed
+    assert try { let _ = noise_write_message(mut bad_init, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_read_message(mut bad_init, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_split(mut bad_init)?; false } catch { err => err == CryptoError.InvalidState }
+
+    let r_hs = ns_init_ik_resp(psk)?
+    let zero_msg = ns_zeros(32)
+    let bad_read: bool = try {
+        let _ = noise_read_message(mut r_hs, zero_msg.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadKeyShare
+    }
+    assert bad_read
+    assert r_hs.failed
+    assert try { let _ = noise_read_message(mut r_hs, zero_msg.view_of())?; false } catch { err => err == CryptoError.InvalidState }
+    let r_fresh = ns_init_ik_resp(psk)?
+    let i_hs = ns_init_ik_init(psk)?
+    let m0 = noise_write_message(mut i_hs, b"valid")?
+    let p0 = noise_read_message(mut r_fresh, m0.view_of())?
+    assert ct_eq(p0.view_of(), b"valid")
+}
+
+test "ns_handshake_failure_invalidates_and_wipes_state" {
+    let psk = ns_a32(0x77u8)
+    let i_hs = ns_init_ik_init(psk)?
+    let r_hs = ns_init_ik_resp(psk)?
+    let m0 = noise_write_message(mut i_hs, b"payload")?
+    let tampered = m0.clone()
+    let last = tampered.len() - 1
+    tampered.set(last, tampered[last] ^ 1u8)?
+    let bad_tag: bool = try {
+        let _ = noise_read_message(mut r_hs, tampered.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert bad_tag
+    assert r_hs.failed
+    assert ns_all_zero(r_hs.ck) && ns_all_zero(r_hs.s_sk) && ns_all_zero(r_hs.psk)
+    assert try { let _ = noise_read_message(mut r_hs, m0.view_of())?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_write_message(mut r_hs, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_split(mut r_hs)?; false } catch { err => err == CryptoError.InvalidState }
+
+    let i2 = ns_init_ik_init(psk)?
+    let r2 = ns_init_ik_resp(psk)?
+    let m = noise_write_message(mut i2, b"p")?
+    let short: [u8] = m.view_of()[0..10]
+    let trunc: bool = try {
+        let _ = noise_read_message(mut r2, short)?
+        false
+    } catch {
+        err => err == CryptoError.InvalidEncoding
+    }
+    assert trunc
+    assert r2.failed
+    assert try { let _ = noise_read_message(mut r2, m.view_of())?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_write_message(mut r2, b"x")?; false } catch { err => err == CryptoError.InvalidState }
+    assert try { let _ = noise_split(mut r2)?; false } catch { err => err == CryptoError.InvalidState }
+}
+
+test "ns_transport_badtag_preserves_recv_nonce" {
+    let (i_hs, r_hs) = ns_full_ik()?
+    let tr_i = noise_split(mut i_hs)?
+    let tr_r = noise_split(mut r_hs)?
+    let empty: [u8] = b""
+    let aad: [u8] = b"header"
+    let ct = noise_encrypt(mut tr_i, aad, b"secret")?
+    let tampered = ct.clone()
+    tampered.set(0, tampered[0] ^ 1u8)?
+    let bad: bool = try {
+        let _ = noise_decrypt(mut tr_r, aad, tampered.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert bad
+    assert tr_r.recv_cipher.n == 0u64
+    let bad_aad: bool = try {
+        let _ = noise_decrypt(mut tr_r, empty, ct.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.BadTag
+    }
+    assert bad_aad
+    assert tr_r.recv_cipher.n == 0u64
+    let pt = noise_decrypt(mut tr_r, aad, ct.view_of())?
+    assert ct_eq(pt.view_of(), b"secret")
+    assert tr_r.recv_cipher.n == 1u64
+}
+
+test "ns_nonce_limit_and_transport_size_limits" {
+    let (i_hs, r_hs) = ns_full_ik()?
+    let tr_i = noise_split(mut i_hs)?
+    let tr_r = noise_split(mut r_hs)?
+    let empty: [u8] = b""
+
+    tr_i.send_cipher.n = 0xffff_ffff_ffff_ffff
+    let send_limit: bool = try {
+        let _ = noise_encrypt(mut tr_i, empty, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.MessageLimit
+    }
+    assert send_limit
+    tr_r.recv_cipher.n = 0xffff_ffff_ffff_ffff
+    let recv_limit: bool = try {
+        let _ = noise_decrypt(mut tr_r, empty, b"x")?
+        false
+    } catch {
+        err => err == CryptoError.MessageLimit
+    }
+    assert recv_limit
+
+    tr_i.send_cipher.n = NOISE_MAX_NONCE
+    let edge_ct = noise_encrypt(mut tr_i, empty, b"x")?
+    assert edge_ct.len() == 17
+    assert tr_i.send_cipher.n == 0xffff_ffff_ffff_ffff
+    let send_after_edge: bool = try {
+        let _ = noise_encrypt(mut tr_i, empty, b"y")?
+        false
+    } catch {
+        err => err == CryptoError.MessageLimit
+    }
+    assert send_after_edge
+    tr_r.recv_cipher.n = NOISE_MAX_NONCE
+    let edge_pt = noise_decrypt(mut tr_r, empty, edge_ct.view_of())?
+    assert ct_eq(edge_pt.view_of(), b"x")
+
+    let (i2, r2) = ns_full_ik()?
+    let tr_i2 = noise_split(mut i2)?
+    let tr_r2 = noise_split(mut r2)?
+    let too_big_plain = ns_zeros(NOISE_MAX_MSG_LEN - NOISE_TAG_LEN + 1)
+    let enc_too_long: bool = try {
+        let _ = noise_encrypt(mut tr_i2, empty, too_big_plain.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.OutputTooLong
+    }
+    assert enc_too_long
+    let too_big_ct = ns_zeros(NOISE_MAX_MSG_LEN + 1)
+    let dec_too_long: bool = try {
+        let _ = noise_decrypt(mut tr_r2, empty, too_big_ct.view_of())?
+        false
+    } catch {
+        err => err == CryptoError.OutputTooLong
+    }
+    assert dec_too_long
+
+    let max_plain = ns_zeros(NOISE_MAX_MSG_LEN - NOISE_TAG_LEN)
+    let max_ct = noise_encrypt(mut tr_i2, empty, max_plain.view_of())?
+    assert max_ct.len() == NOISE_MAX_MSG_LEN
+    let max_pt = noise_decrypt(mut tr_r2, empty, max_ct.view_of())?
+    assert ns_bytes_eq(max_pt.view_of(), max_plain.view_of())
+}

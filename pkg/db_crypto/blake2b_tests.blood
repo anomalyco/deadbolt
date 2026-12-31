@@ -1,0 +1,314 @@
+/// RFC 7693 BLAKE2b tests (Wave 1a `blake2b`, prefix `b2b_`).
+namespace db_crypto
+
+priv fn b2b_nibble(c: u8) -> u8 {
+    if c >= 97u8 { c - 87u8 } else if c >= 65u8 { c - 55u8 } else { c - 48u8 }
+}
+
+priv fn b2b_hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        out.push(b2b_nibble(s.byte(i)) * 16u8 + b2b_nibble(s.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+priv fn b2b_hex_eq(bytes: [u8], want_hex: str) -> bool {
+    let want = b2b_hex(want_hex)
+    if bytes.len() != want.len() {
+        return false
+    }
+    ct_eq(bytes, want.view_of())
+}
+
+priv fn b2b_hash_is(data: [u8], out_len: u64, want: str) -> bool fails { CryptoError } {
+    let got = blake2b_hash(data, out_len)?
+    b2b_hex_eq(got.view_of(), want)
+}
+
+priv fn b2b_keyed_is(key: [u8], data: [u8], out_len: u64, want: str) -> bool fails { CryptoError } {
+    let got = blake2b_keyed(key, data, out_len)?
+    b2b_hex_eq(got.view_of(), want)
+}
+
+priv fn b2b_init_rejects(out_len: u64) -> bool {
+    try {
+        let _ = blake2b_init(out_len)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+priv fn b2b_hash_rejects(out_len: u64) -> bool {
+    let abc: [u8] = b"abc"
+    try {
+        let _ = blake2b_hash(abc, out_len)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+priv fn b2b_keyed_init_rejects(key: [u8], out_len: u64) -> bool {
+    try {
+        let _ = blake2b_init_keyed(key, out_len)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+priv fn b2b_keyed_rejects(key: [u8], out_len: u64) -> bool {
+    let abc: [u8] = b"abc"
+    try {
+        let _ = blake2b_keyed(key, abc, out_len)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+priv fn b2b_finish_rejects(mut st: Blake2bState) -> bool {
+    try {
+        let _ = blake2b_finish(mut st)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+}
+
+test "b2b_rfc7693_appendix_a_abc_512" {
+    let abc: [u8] = b"abc"
+    let want = "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+    assert b2b_hex_eq(blake2b_512(abc)?, want)
+    assert b2b_hash_is(abc, 64, want)?
+    let fox: [u8] = b"The quick brown fox jumps over the lazy dog"
+    assert b2b_hex_eq(blake2b_512(fox)?, "a8add4bdddfd93e4877d2746e62817b116364a1fa7bc148d95090bc7333b3673f82401cf7aa2e4cb1ecd90296e3f14cb5413f8ed77be73045b13914cdcd6a918")
+}
+
+// RFC 7693 empty BLAKE2b-512 (Appendix B is BLAKE2s).
+test "b2b_rfc7693_empty_512" {
+    let empty: [u8] = b""
+    let want = "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce"
+    assert b2b_hex_eq(blake2b_512(empty)?, want)
+    assert b2b_hash_is(empty, 64, want)?
+}
+
+test "b2b_all_digest_lengths_1_to_64" {
+    let abc: [u8] = b"abc"
+    assert b2b_hash_is(abc, 1, "6b")?
+    assert b2b_hash_is(abc, 2, "ae1e")?
+    assert b2b_hash_is(abc, 3, "8c45ed")?
+    assert b2b_hash_is(abc, 4, "63906248")?
+    assert b2b_hash_is(abc, 5, "44229fc0ef")?
+    assert b2b_hash_is(abc, 6, "13c9497c2425")?
+    assert b2b_hash_is(abc, 7, "d5355e84cd8e92")?
+    assert b2b_hash_is(abc, 8, "d8bb14d833d59559")?
+    assert b2b_hash_is(abc, 9, "70687daa6157af27dc")?
+    assert b2b_hash_is(abc, 10, "3619b2e9832d748d745e")?
+    assert b2b_hash_is(abc, 11, "ac7b0972cbd915185ac929")?
+    assert b2b_hash_is(abc, 12, "48b4f1f9042a2d5033b382b5")?
+    assert b2b_hash_is(abc, 13, "16526c7186a8dfb54ecde4c858")?
+    assert b2b_hash_is(abc, 14, "86af5184f23faae79c82a78fe667")?
+    assert b2b_hash_is(abc, 15, "cb322ea749b92c9a46ca598e516025")?
+    assert b2b_hash_is(abc, 16, "cf4ab791c62b8d2b2109c90275287816")?
+    assert b2b_hash_is(abc, 17, "658fb5b767c736b82b1a7fa7050454344c")?
+    assert b2b_hash_is(abc, 18, "1748a777d8414171b3a34700dd037d955af5")?
+    assert b2b_hash_is(abc, 19, "d3507ded62949dab2635bbb5450f07cc0c9d57")?
+    assert b2b_hash_is(abc, 20, "384264f676f39536840523f284921cdc68b6846b")?
+    assert b2b_hash_is(abc, 21, "e920f37ed9cb44fb85672612872a8352243ced48a5")?
+    assert b2b_hash_is(abc, 22, "5b1d5e1c408925febb4c8e70cea20e364983800fc2b5")?
+    assert b2b_hash_is(abc, 23, "46f0561ce1651aee2ec1bb0c4783dd50ad0437ef52f804")?
+    assert b2b_hash_is(abc, 24, "56a17e38cc371a46b12c32f18e0c61de2a84e9c2555b114e")?
+    assert b2b_hash_is(abc, 25, "f27d52ad0e7900f44ff94185d3a023b3f95a202aca1c6c263a")?
+    assert b2b_hash_is(abc, 26, "6783d4dd47bcf6c646f927a1b85c9e44ff99a54bc99bd55316e4")?
+    assert b2b_hash_is(abc, 27, "16860687639dccdf803400fcc3b9893798d5e03e92545d3ae10665")?
+    assert b2b_hash_is(abc, 28, "9bd237b02a29e43bdd6738afa5b53ff0eee178d6210b618e4511aec8")?
+    assert b2b_hash_is(abc, 29, "1fd18c160fa8931c15e92124a76d6321702b154d58f8f7dc6fc06caa14")?
+    assert b2b_hash_is(abc, 30, "d444e9710d074b9a54a430e9034b4ed30ecf5a5e6f9ace9c314b0434004b")?
+    assert b2b_hash_is(abc, 31, "fad360cbce716b6d3ee8de0f04fc6f80ed0cb7cbe6a00e0fa8c42d29833262")?
+    assert b2b_hash_is(abc, 32, "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319")?
+    assert b2b_hash_is(abc, 33, "f7bb660ec10c1b537a53ff432791f8a34c09e9ecfca84288bba1ee39afec290d63")?
+    assert b2b_hash_is(abc, 34, "bd61a1a1fb798ad766d8d7a97d883e13478877821fe6b80c7c4708e19bd821dd4262")?
+    assert b2b_hash_is(abc, 35, "b7007488d04613abb0a49c2f022f43b4c7ea5e46e2fc5abc22c532bbbe4c91803fed9a")?
+    assert b2b_hash_is(abc, 36, "b2b77f50103450a6aaed6b3b080dbe5bacde149c9587a0096149418264d1fee0b98dac2b")?
+    assert b2b_hash_is(abc, 37, "1853369da82574da2fd968f5939fc8d54c5123de65348bafe1826f68a410e8570fa882c450")?
+    assert b2b_hash_is(abc, 38, "c7c1283a2959285ed25b373dc165767d076815bd2d6db309417e4cff910fc15b4712e933b2fb")?
+    assert b2b_hash_is(abc, 39, "4d26dc0efa7f633564eddbc745db82be1e7af1536ee692d70832d43174d1cfb3d5da13a6a92612")?
+    assert b2b_hash_is(abc, 40, "8ad6d6166cdc8c2ffd5f25c5e7f957513b4a0e6661e998c3744a101363ac6e352858b0d412d5c322")?
+    assert b2b_hash_is(abc, 41, "0567bce71a9a21ac4b7dbcb8363c0e7029d548505d6404f3e49b5ee32f0aaec3a2c2cf00f3999a0e3c")?
+    assert b2b_hash_is(abc, 42, "dc2cdbcad3c4615329cd6c48d95377e6a2b7fc78bdca901f0b84c6899daca722bc6094cc44097afb7a15")?
+    assert b2b_hash_is(abc, 43, "641c504cbdc28e2bfcde2d4000dd422d755e6e2376c4d70d35c21ae297db382e806ca1184c80ca2a83d395")?
+    assert b2b_hash_is(abc, 44, "db1ccc0bf65b615c7269cf24b45ba65c665cb228ef77057ce4f9bec0b2821af9f9ffdd5441bd260ea1158084")?
+    assert b2b_hash_is(abc, 45, "bd03351499741598bc07d28db5f09b28a58aadbd5f0a2724e794a022fc69b9d428990097d90abd10a989f096f7")?
+    assert b2b_hash_is(abc, 46, "4143454d57e459cefee6ff2e2c5f234a063dbfc5fd3394c3d8e43958795e2dc4ed1945d0306868755d2b8fb0ac8a")?
+    assert b2b_hash_is(abc, 47, "b7a42517e5e55ee679b0ff72804bda7e37f550f493c90dc5312d0ee0fbbd5eea5ce90276decbb9a461e1b0e44047a9")?
+    assert b2b_hash_is(abc, 48, "6f56a82c8e7ef526dfe182eb5212f7db9df1317e57815dbda46083fc30f54ee6c66ba83be64b302d7cba6ce15bb556f4")?
+    assert b2b_hash_is(abc, 49, "c15c7d8798c75577fecc6cfd8b1329deb37af02056236edee1a87f545365ae6100e3097638655e8ce72f88042574a9fd3f")?
+    assert b2b_hash_is(abc, 50, "618b43bfeb6d324d60690b8378e5974e55eb8edadf031cca3ef51a7d3b21708a19f0c87d034370e63daf3b775909ad498dc7")?
+    assert b2b_hash_is(abc, 51, "466e347f27197be0cc7262d0f80a70fcbd69a9c32e232f1384ccb9829e5fd784c5a994b68a398c92be8d44c1cce036ac124ac3")?
+    assert b2b_hash_is(abc, 52, "9a5803f1993120dfbf7af41936779ae2192dee216146b264e8080aae7dc602926e8d533565d775b43be548cb67c49aa7cde9e063")?
+    assert b2b_hash_is(abc, 53, "3aa2d0f4141f74ddc87fa96df5b7e50ec799c78f5ed88e4c1b9c0f6aaa9470fba21b243850b32ee58442ee21dc96e8f35837548e4d")?
+    assert b2b_hash_is(abc, 54, "13f01abb5162f15784187a881296bf0096c0c66c8c5d0de3f5f8f94d5e6989f721d9a4d36b8b3c42918709ebfbdc51f3fb2a9b53495b")?
+    assert b2b_hash_is(abc, 55, "de6d9ff001c1b6c0b6ca83696d0f1b9cc8c92ba8c566473852a6eb47a92cb94061e474472c889c9beb93cb3a67ec369ec7371c5017008d")?
+    assert b2b_hash_is(abc, 56, "13ee23af59cf24b95795d6417d2592f96d772eb6c4866e51698ecf6d4848539251ae2ee731a28758ecbcd5cb5f3f005c202f509cc32975b1")?
+    assert b2b_hash_is(abc, 57, "4f97613b8caf504981a9452f14613d14fe4f6362e53cb03ab208427e913ac2584ada3d8a7e5dcc9e693a32658e9dcd918ee4356b5194c2e708")?
+    assert b2b_hash_is(abc, 58, "5247592b8dee007bc283c64813c7670880966d7421d841c172e8fbc2c4b94c00fa98af10962a9e69f77824856886471d0129e7611b0981f76734")?
+    assert b2b_hash_is(abc, 59, "30a9c24beb13a26d800bb0a185db4cbb8091e0e2d5a0a05be323e662313e12ec79ef5aafe98068c0cc8d63217e089ad8296fbf8dcfef0c68b53a8d")?
+    assert b2b_hash_is(abc, 60, "bdc0b8b38bd714f166d1cf227148c8de5a5ed75da184589212d8a584cccd73a02422f43c4dd1a427b8fbad742d348eb81d8cb7492efe626fce490618")?
+    assert b2b_hash_is(abc, 61, "d61a49561ec5370cd2c6766b009b740e6f28f32553d10fe0741a39b38e4924a0b33c483367c721fbf76da25a2359b2196c290ad93dad1ee828c6860fbc")?
+    assert b2b_hash_is(abc, 62, "cb4b46dfd3b5ab2717bab4759783d6cf98e044fb1417e7c7ffc3763dc6641ac5bd64a4b1da56ea1e4d4038d675d18430ff08c739d738fd20a66553b3db9a")?
+    assert b2b_hash_is(abc, 63, "eb5324bb0b0f9ca27381f22f5e49604d7c341b77371fe5bf61fb643c8ab481c7555ef17c9b9e7c92f0daafff6c0d748cab97d2b267bf53f8225c173ea26f3e")?
+    assert b2b_hash_is(abc, 64, "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923")?
+}
+
+priv fn b2b_msg300() -> [u8; 300] {
+    let msg: [u8; 300] = [0; 300]
+    let i: u64 = 0
+    while i < 300 {
+        msg[i] = ((i * 37 + 11) & 255).to_u8()
+        i += 1
+    }
+    msg
+}
+
+test "b2b_block_boundaries_127_128_129_255_256_257_300" {
+    let msg = b2b_msg300()
+    let m127: [u8] = msg[0..127]
+    let m128: [u8] = msg[0..128]
+    let m129: [u8] = msg[0..129]
+    let m255: [u8] = msg[0..255]
+    let m256: [u8] = msg[0..256]
+    let m257: [u8] = msg[0..257]
+    let m300: [u8] = msg[0..300]
+    assert b2b_hash_is(m127, 64, "dea83733edb602d92e3fb563b369d7f0ca8beca792b42547726041b6d1e3f6d0687c7e9d48fe7f4a316c6ac42230a0d68d8755219c2950a366d726f9ebc434f3")?
+    assert b2b_hash_is(m128, 64, "d6c9b71996f650444b1c8e121c9440c263d609d8a5fcc70d4dff5fa8ea7c108f3e50c73dc04c3efeb6f03816a4edda920307eacd767dd96f5c46ea1204a253c1")?
+    assert b2b_hash_is(m129, 64, "8768b618745af3659b27d0f1fe30760e02d14a42d56abf416c5c907cc0c1d5ac16142e2d506ab9fef557348d599ac03d0166877922f63508aa61fd2f247cbea7")?
+    assert b2b_hash_is(m255, 64, "365de5f419b3f24ee59646088ae7f3fbe37447767af203b530ca7d29432e43f129941e485a17952c85af7053a7157f757d3158218b22c7db3bcdcdb7f32a0061")?
+    assert b2b_hash_is(m256, 64, "efef489f93f5d79d19d2cca0cb0ae41f936c26ba8b776b614be5b11ea2243f53a43856528daffb6bc3c96ed5e91c51e5d776a488a30cf764c8790942053c715f")?
+    assert b2b_hash_is(m257, 64, "efb3ac89eacdbdd43be5077bba17d1cc43b68d49693e8a541d990a54b226f31b2d53564344d8f0e23b1a1c55b48bdf309d4eb36c86a120363ef4797ee0342706")?
+    assert b2b_hash_is(m300, 64, "dfde55d87ebcf3f6f020d164af06887916538c0d79c73b51f71099d6182107aa0e95b93c19a9c30efad7350e7e740d1ca476b7110b8ee993cb24a1fbb402853a")?
+}
+
+test "b2b_keyed_vectors_key_lengths_1_32_64" {
+    let abc: [u8] = b"abc"
+    let empty: [u8] = b""
+    let key1: [u8; 1] = [0x01]
+    let key32 = b2b_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let key64 = b2b_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    assert b2b_keyed_is(key1, abc, 64, "bae9be5ca6a1637671d9ad70184a070bc4bbd671c77c87deb1aaa35fda01ddf03a7d98b9dc8e6e9d230735370dd9ab07ceb980fb6cc50ecaf9e237602d4fb0d7")?
+    assert b2b_keyed_is(key32.view_of(), abc, 64, "9af0244b7da7fe29d90a89727e06a0c93977ce1ad7edcb76ac0b24142194ea00c77be4a1d3fededd31d5a593625a508e742fc90d708f8b48a5c246e4e8e42d94")?
+    assert b2b_keyed_is(key64.view_of(), abc, 64, "06bbc3dedf13a31139498655251b7588ccd3bb5aaa071b2d44d8e0a04095579ed590fbfdcf941f4370ce5ce623624e7a76d33e7a8109dcda9b57d72f8f8efa51")?
+    assert b2b_keyed_is(key1, empty, 64, "7fe2b438e6ae4a434dcea5fd90fa6988fc5da7a1a9c51979171224be0d528e60c7fd37a8aff3824a57c4d22fb0e9b35936735ef27e807b0a031a849a0956cf0a")?
+    assert b2b_keyed_is(key32.view_of(), empty, 32, "4e51e7a913fc80137da52880fecca175bf81e117d5c68126dc2774033517ea0d")?
+    let msg = b2b_msg300()
+    let m300: [u8] = msg[0..300]
+    assert b2b_keyed_is(key64.view_of(), m300, 64, "42161dc2293e9c14fc333a9afb19a4650fc768cdfc59804c10c82997c9a142dc64003a282987278f9f22d7323724c933db195e52f4e48a3d20ec7479d7aa2a34")?
+}
+
+test "b2b_keyed_empty_key_matches_unkeyed_and_streaming" {
+    let abc: [u8] = b"abc"
+    let empty_key: [u8] = b""
+    let unkeyed = blake2b_hash(abc, 64)?
+    let keyed_empty = blake2b_keyed(empty_key, abc, 64)?
+    assert ct_eq(keyed_empty.view_of(), unkeyed.view_of())
+    let st = blake2b_init_keyed(empty_key, 64)?
+    blake2b_update(mut st, abc)?
+    let streamed = blake2b_finish(mut st)?
+    assert ct_eq(streamed.view_of(), unkeyed.view_of())
+
+    let key1: [u8; 1] = [0x01]
+    let msg = b2b_msg300()
+    let m300: [u8] = msg[0..300]
+    let want = blake2b_keyed(key1, m300, 64)?
+    let ks = blake2b_init_keyed(key1, 64)?
+    let off: u64 = 0
+    while off < 300 {
+        let end = if off + 17 < 300 { off + 17 } else { 300 }
+        let piece: [u8] = msg[off..end]
+        blake2b_update(mut ks, piece)?
+        off = end
+    }
+    let got = blake2b_finish(mut ks)?
+    assert ct_eq(got.view_of(), want.view_of())
+}
+
+test "b2b_streaming_chunked_parity_0_to_300" {
+    let msg = b2b_msg300()
+    let chunk_sizes: [u64; 10] = [1, 2, 7, 64, 127, 128, 129, 3, 31, 150]
+    assert chunk_sizes.len() == 10
+    for ci: u64 in 0..10 {
+        let chunk = chunk_sizes[ci]
+        let n: u64 = 0
+        while n <= 300 {
+            let whole: [u8] = msg[0..n]
+            let want = blake2b_hash(whole, 64)?
+            let st = blake2b_init(64)?
+            let off: u64 = 0
+            while off < n {
+                let end = if off + chunk < n { off + chunk } else { n }
+                let piece: [u8] = msg[off..end]
+                blake2b_update(mut st, piece)?
+                off = end
+            }
+            let got = blake2b_finish(mut st)?
+            assert ct_eq(got.view_of(), want.view_of())
+            n += 1
+        }
+    }
+}
+
+test "b2b_rejects_bad_out_len_and_bad_key_len" {
+    assert b2b_init_rejects(0)
+    assert b2b_init_rejects(65)
+    assert b2b_init_rejects(1000)
+    assert b2b_hash_rejects(0)
+    assert b2b_hash_rejects(65)
+
+    let empty: [u8] = b""
+    assert b2b_keyed_init_rejects(empty, 0)
+    assert b2b_keyed_init_rejects(empty, 65)
+    assert b2b_keyed_rejects(empty, 0)
+    assert b2b_keyed_rejects(empty, 65)
+
+    let abc: [u8] = b"abc"
+    let key65: [u8; 65] = [0; 65]
+    assert b2b_keyed_init_rejects(key65, 32)
+    assert b2b_keyed_rejects(key65, 32)
+    let key64: [u8; 64] = [0x5a; 64]
+    let valid = blake2b_keyed(key64, abc, 64)?
+    assert valid.len() == 64
+}
+
+test "b2b_rejects_update_and_finish_after_finish_and_wipe_is_safe" {
+    let abc: [u8] = b"abc"
+    let st = blake2b_init(32)?
+    blake2b_update(mut st, abc)?
+    let first = blake2b_finish(mut st)?
+    assert first.len() == 32
+    let update_rejected: bool = try {
+        blake2b_update(mut st, abc)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+    assert update_rejected
+    assert b2b_finish_rejects(mut st)
+
+    blake2b_wipe(mut st)
+    blake2b_wipe(mut st)
+    assert b2b_finish_rejects(mut st)
+
+    let st2 = blake2b_init(16)?
+    blake2b_wipe(mut st2)
+    let update_after_wipe: bool = try {
+        blake2b_update(mut st2, abc)?
+        false
+    } catch {
+        err => err == CryptoError.BadParam
+    }
+    assert update_after_wipe
+}
