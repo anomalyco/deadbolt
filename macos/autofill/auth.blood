@@ -1,0 +1,112 @@
+/// User-presence gate before a credential leaves the extension: a fresh Secure Enclave key whose
+/// private-key use requires Touch ID or the account password, then one ECIES round trip through it.
+/// (`LAContext.evaluatePolicy` only replies through a block; a SecKey operation prompts synchronously.)
+namespace deadbolt_autofill
+
+priv const AF_ACCESS_USER_PRESENCE: u64 = 1u64
+priv const AF_ACCESS_PRIVATE_KEY_USAGE: u64 = 1073741824u64
+priv const AF_ECIES: str = "algid:encrypt:ECIES:ECDHC:KDFX963:SHA256:AESGCM-KDFIV"
+
+priv fn af_new_dict() -> AfRef needs { AfCf } {
+    AfCf.dict_create(.None, 0, AfCf.key_callbacks(), AfCf.value_callbacks()) ?? AfRef { raw: 0u64 }
+}
+
+/// Sets `key` to the +1 `value`, which the dictionary now retains.
+priv fn af_set(d: AfRef, key: str, move value: AfRef) needs { AfCf } {
+    let k = af_ns(key)
+    AfCf.dict_set(d, k, value)
+    AfCf.release(k)
+    AfCf.release(value)
+}
+
+priv fn af_data_bytes(d: AfRef) -> std.bytes.Bytes needs { AfCf } {
+    let n: i64 = AfCf.data_len(d)
+    let out = std.bytes.Bytes.with_capacity(n.to_u64())
+    out.resize(n.to_u64(), 0u8)
+    if n > 0 { AfCf.data_copy(d, AfRange { loc: 0, len: n }, mut out.slice_mut(0u64, n.to_u64())) }
+    out
+}
+
+priv fn af_presence_key() -> Option<AfRef> needs { AfCf, std.Unsafe } {
+    let err: [u64; 1] = [0u64; 1]
+    let protection = af_ns("aku")
+    let access_opt = AfCf.access_create(.None, protection, AF_ACCESS_USER_PRESENCE | AF_ACCESS_PRIVATE_KEY_USAGE, mut err)
+    AfCf.release(protection)
+    let .Some(access) = access_opt else { return .None }
+    let priv_attrs = af_new_dict()
+    af_set(priv_attrs, "perm", AfRef { raw: AfCf.false_slot().read() })
+    af_set(priv_attrs, "accc", access)
+    let attrs = af_new_dict()
+    af_set(attrs, "type", af_ns("73"))
+    af_set(attrs, "tkid", af_ns("com.apple.setoken"))
+    af_set(attrs, "private", priv_attrs)
+    let key = AfCf.key_random(attrs, mut err)
+    AfCf.release(attrs)
+    key
+}
+
+/// Re-binds `key` through its SE token object under an `LAContext` carrying `reason`.
+priv fn af_bind_reason(key: AfRef, reason: str) -> Option<AfRef> needs { AfCf, AfUi } {
+    let .Some(kattrs) = AfCf.key_attributes(key) else { return .None }
+    let toid_key = af_ns("toid")
+    let toid = AfCf.dict_get(kattrs, toid_key)
+    AfCf.release(toid_key)
+    let out: Option<AfRef> = match toid {
+        .Some(tok) => {
+            let attrs = af_new_dict()
+            af_set(attrs, "tkid", af_ns("com.apple.setoken"))
+            let tk = af_ns("toid")
+            AfCf.dict_set(attrs, tk, tok)
+            AfCf.release(tk)
+            if AfUi.new(AfUi.la_cls()) is .Some(ctx) {
+                let why = af_ns(reason)
+                AfUi.set_localized_reason(ctx, why)
+                AfCf.release(why)
+                af_set(attrs, "u_AuthCtx", ctx)
+            }
+            let err: [u64; 1] = [0u64; 1]
+            let empty = AfCf.data_create(.None, []) ?? AfRef { raw: 0u64 }
+            let bound = AfCf.key_with_data(empty, attrs, mut err)
+            AfCf.release(empty)
+            AfCf.release(attrs)
+            bound
+        }
+        .None => .None
+    }
+    AfCf.release(kattrs)
+    out
+}
+
+/// `true` once the user has proven presence (Touch ID, or the account password as fallback).
+pub fn af_authenticate(reason: str) -> bool needs { AfCf, AfUi, std.Unsafe } {
+    let .Some(key) = af_presence_key() else { return false }
+    let pub_opt = AfCf.key_public(key)
+    let bound_opt = af_bind_reason(key, reason)
+    AfCf.release(key)
+    let (Option.Some(pubkey), Option.Some(bound)) = (pub_opt, bound_opt) else { return false }
+    let nonce = b"deadbolt-autofill-presence"
+    let err: [u64; 1] = [0u64; 1]
+    let alg = af_ns(AF_ECIES)
+    let plain = AfCf.data_create(.None, nonce) ?? AfRef { raw: 0u64 }
+    let sealed = AfCf.key_encrypt(pubkey, alg, plain, mut err)
+    AfCf.release(plain)
+    AfCf.release(pubkey)
+    let ok: bool = match sealed {
+        .Some(ct) => {
+            let opened = AfCf.key_decrypt(bound, alg, ct, mut err)
+            AfCf.release(ct)
+            match opened {
+                .Some(pt) => {
+                    let same = af_data_bytes(pt).view_of() == nonce
+                    AfCf.release(pt)
+                    same
+                }
+                .None => false
+            }
+        }
+        .None => false
+    }
+    AfCf.release(alg)
+    AfCf.release(bound)
+    ok
+}

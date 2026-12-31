@@ -1,0 +1,286 @@
+/// `DeadboltAutoFillViewController` method implementations: a searchable list of logins and the
+/// `ASCredentialProviderViewController` request entry points.
+namespace deadbolt_autofill
+
+/// Per-controller state, boxed in `std.hot` behind the `_dbState` ivar.
+pub struct AfState {
+    entries: Vec<AfEntry>,
+    shown: Vec<u64>,
+    requested: Vec<str>,
+    search: u64,
+    table: u64,
+    status: u64,
+    fill: u64,
+}
+
+pub const AF_ERR_FAILED: i64 = 0
+pub const AF_ERR_USER_CANCELED: i64 = 1
+pub const AF_ERR_USER_INTERACTION_REQUIRED: i64 = 100
+pub const AF_ERR_IDENTITY_NOT_FOUND: i64 = 101
+priv const AF_REQUEST_PASSWORD: i64 = 0
+priv const AF_REQUEST_ONE_TIME_CODE: i64 = 3
+
+priv fn af_empty_state() -> AfState {
+    AfState { entries: [], shown: [], requested: [], search: 0u64, table: 0u64, status: 0u64, fill: 0u64 }
+}
+
+priv fn af_state_ivar(this: AfRef) -> Option<AfRef> needs { AfCf } {
+    AfCf.instance_variable(AfCf.class_of(this), c"_dbState")
+}
+
+priv fn af_take(this: AfRef) -> AfState needs { AfCf } {
+    let .Some(iv) = af_state_ivar(this) else { return af_empty_state() }
+    let raw = AfCf.get_ivar(this, iv)
+    if raw == 0u64 { af_empty_state() } else { std.hot.box_take<AfState>(raw) }
+}
+
+priv fn af_put(this: AfRef, move st: AfState) needs { AfCf } {
+    let .Some(iv) = af_state_ivar(this) else { return }
+    let raw = AfCf.get_ivar(this, iv)
+    if raw == 0u64 {
+        AfCf.set_ivar(this, iv, std.hot.box_new<AfState>(move st))
+    } else {
+        std.hot.box_put<AfState>(raw, move st)
+    }
+}
+
+/// Reads the shared snapshot from the App Group container (no entries when absent or malformed).
+priv fn af_load() -> Vec<AfEntry> needs { AfCf, AfUi, std.sys.Fs } {
+    let group = af_ns(AF_APP_GROUP)
+    let url = AfUi.container_url(AfUi.default_manager(AfUi.file_manager_cls()), group)
+    AfCf.release(group)
+    let .Some(u) = url else { return [] }
+    let dir = af_text(AfUi.path(u))
+    if dir.len() == 0u64 { return [] }
+    match try { std.sys.Fs.read("$dir/$AF_SNAPSHOT_FILE")? } {
+        .Ok(bytes) => if bytes.len() > AF_MAX_SNAPSHOT_BYTES { [] } else { af_parse_snapshot(bytes.view_of()) }
+        .Err(_) => []
+    }
+}
+
+priv fn af_cancel(this: AfRef, code: i64) needs { AfCf, AfUi, std.Unsafe } {
+    let .Some(ctx) = AfUi.extension_context(this) else { return }
+    let domain = AfRef { raw: AfCf.error_domain_slot().read() }
+    AfUi.cancel_request(ctx, AfUi.error_with(AfUi.error_cls(), domain, code, .None))
+}
+
+priv fn af_complete_password(this: AfRef, user: str, password: str) needs { AfCf, AfUi } {
+    let .Some(ctx) = AfUi.extension_context(this) else { return }
+    let u = af_ns(user)
+    let p = af_ns(password)
+    let cred = AfUi.password_credential(AfUi.password_credential_cls(), u, p)
+    AfCf.release(u)
+    AfCf.release(p)
+    AfUi.complete_password(ctx, cred, .None)
+}
+
+priv fn af_complete_code(this: AfRef, code: str) needs { AfCf, AfUi } {
+    let .Some(ctx) = AfUi.extension_context(this) else { return }
+    let c = af_ns(code)
+    let cred = AfUi.code_credential(AfUi.code_credential_cls(), c)
+    AfCf.release(c)
+    AfUi.complete_code(ctx, cred, .None)
+}
+
+/// Recomputes the visible rows, then updates the footer and reloads the table. The state goes back
+/// in its box first: `reloadData` calls straight back into `numberOfRowsInTableView:`.
+priv fn af_refresh(this: AfRef) needs { AfCf, AfUi } {
+    let st = af_take(this)
+    let query: str = match af_ref(st.search) {
+        .Some(s) => af_text(AfUi.string_value(s))
+        .None => ""
+    }
+    st.shown = af_filter(st.entries, st.requested, query)
+    let status_text = af_status(st.entries.len(), st.shown.len())
+    let (status, table, fill) = (st.status, st.table, st.fill)
+    af_put(this, move st)
+    if af_ref(status) is .Some(label) {
+        let text = af_ns(status_text)
+        AfUi.set_string_value(label, text)
+        AfCf.release(text)
+    }
+    if af_ref(table) is .Some(t) {
+        AfUi.reload_data(t)
+        if af_ref(fill) is .Some(f) { AfUi.set_enabled(f, AfUi.selected_row(t) >= 0) }
+    }
+}
+
+priv fn af_label(text: str) -> AfRef needs { AfCf, AfUi } {
+    let s = af_ns(text)
+    let label = AfUi.label_with_string(AfUi.text_field_cls(), s)
+    AfCf.release(s)
+    AfUi.set_line_break_mode(label, 4u64)
+    label
+}
+
+priv fn af_button(this: AfRef, title: str, action: str, key: str) -> AfRef needs { AfCf, AfUi } {
+    let t = af_ns(title)
+    let b = AfUi.button(AfUi.button_cls(), t, this, af_sel(action))
+    AfCf.release(t)
+    let k = af_ns(key)
+    AfUi.set_key_equivalent(b, k)
+    AfCf.release(k)
+    b
+}
+
+priv fn af_stack(views: [u64]) -> AfRef needs { AfUi } {
+    AfUi.stack_with_views(AfUi.stack_cls(), AfUi.array_with(AfUi.array_cls(), views, views.len()))
+}
+
+pub fn af_load_view(this: AfRef) needs { AfCf, AfUi } {
+    let zero = AfRef { raw: 0u64 }
+    let root_alloc = AfUi.alloc(AfUi.view_cls()) ?? zero
+    let root = AfUi.init_with_frame(root_alloc, AfRect { x: 0.0, y: 0.0, w: 380.0, h: 320.0 }) ?? zero
+    AfUi.set_preferred_content_size(this, AfSize { w: 380.0, h: 320.0 })
+
+    let search = AfUi.new(AfUi.search_field_cls()) ?? zero
+    let placeholder = af_ns("Search logins")
+    AfUi.set_placeholder(search, placeholder)
+    AfCf.release(placeholder)
+    AfUi.set_delegate(search, this)
+
+    let table = AfUi.new(AfUi.table_cls()) ?? zero
+    let ident = af_ns("entry")
+    let column = AfUi.init_with_identifier(AfUi.alloc(AfUi.column_cls()) ?? zero, ident) ?? zero
+    AfCf.release(ident)
+    AfUi.add_table_column(table, column)
+    AfCf.release(column)
+    AfUi.set_header_view(table, .None)
+    AfUi.set_row_height(table, 36.0)
+    AfUi.set_data_source(table, this)
+    AfUi.set_delegate(table, this)
+    AfUi.set_target(table, this)
+    AfUi.set_double_action(table, af_sel("deadboltFill:"))
+
+    let scroll = AfUi.new(AfUi.scroll_cls()) ?? zero
+    AfUi.set_document_view(scroll, table)
+    AfUi.set_has_vertical_scroller(scroll, true)
+    AfUi.set_border_type(scroll, 2u64)
+
+    let status = af_label(af_status(0u64, 0u64))
+    AfUi.set_font(status, AfUi.system_font(AfUi.font_cls(), AfUi.small_system_font_size(AfUi.font_cls())))
+    AfUi.set_text_color(status, AfUi.secondary_label_color(AfUi.color_cls()))
+
+    let cancel = af_button(this, "Cancel", "deadboltCancel:", "\u{1b}")
+    let fill = af_button(this, "Fill", "deadboltFill:", "\r")
+    AfUi.set_enabled(fill, false)
+    let spacer = AfUi.new(AfUi.view_cls()) ?? zero
+
+    let footer = af_stack([status.raw, spacer.raw, cancel.raw, fill.raw])
+    AfUi.set_spacing(footer, 8.0)
+    let stack = af_stack([search.raw, scroll.raw, footer.raw])
+    AfUi.set_orientation(stack, 1)
+    AfUi.set_spacing(stack, 8.0)
+    AfUi.set_edge_insets(stack, AfInsets { top: 12.0, left: 12.0, bottom: 12.0, right: 12.0 })
+    AfUi.set_autoresizing_mask(stack, 18u64)
+    let _ = AfUi.init_with_frame(stack, AfRect { x: 0.0, y: 0.0, w: 380.0, h: 320.0 })
+    AfUi.add_subview(root, stack)
+    AfUi.set_view(this, root)
+    AfCf.release(root)
+    AfCf.release(spacer)
+    AfCf.release(scroll)
+
+    let st = af_take(this)
+    st.search = search.raw
+    st.table = table.raw
+    st.status = status.raw
+    st.fill = fill.raw
+    af_put(this, move st)
+    AfCf.release(search)
+    AfCf.release(table)
+}
+
+pub fn af_prepare_list(this: AfRef, services: AfRef) needs { AfCf, AfUi, std.sys.Fs } {
+    let _ = AfUi.view(this)
+    let st = af_take(this)
+    st.requested = []
+    let n = AfUi.count(services)
+    let i: u64 = 0u64
+    while i < n {
+        let host = af_host(af_text(AfUi.identifier(AfUi.object_at(services, i))))
+        if host.len() > 0u64 { st.requested.push(host) }
+        i += 1u64
+    }
+    st.entries = af_load()
+    af_put(this, move st)
+    af_refresh(this)
+}
+
+pub fn af_prepare_request(this: AfRef, request: AfRef) needs { AfCf, AfUi, std.sys.Fs, std.Unsafe } {
+    let entries = af_load()
+    let kind = AfUi.request_type(request)
+    let .Some(identity) = AfUi.credential_identity(request) else { return af_cancel(this, AF_ERR_IDENTITY_NOT_FOUND) }
+    let record = af_text(AfUi.record_identifier(identity))
+    let service: str = match AfUi.service_identifier(identity) {
+        .Some(sid) => af_text(AfUi.identifier(sid))
+        .None => ""
+    }
+    if kind == AF_REQUEST_PASSWORD {
+        if af_match(entries, record, service, af_text(AfUi.user(identity))) is .Some(i) {
+            let e = entries[i]
+            if e.password.len() > 0u64 {
+                if af_authenticate("Fill password for ${e.title}") {
+                    af_complete_password(this, e.username, e.password)
+                } else {
+                    af_cancel(this, AF_ERR_USER_CANCELED)
+                }
+                return
+            }
+        }
+    } else if kind == AF_REQUEST_ONE_TIME_CODE {
+        if af_match(entries, record, service, af_text(AfUi.label(identity))) is .Some(i) {
+            let e = entries[i]
+            if e.totp.len() > 0u64 {
+                if af_authenticate("Fill one-time code for ${e.title}") {
+                    af_complete_code(this, e.totp)
+                } else {
+                    af_cancel(this, AF_ERR_USER_CANCELED)
+                }
+                return
+            }
+        }
+    }
+    af_cancel(this, AF_ERR_IDENTITY_NOT_FOUND)
+}
+
+pub fn af_rows(this: AfRef) -> i64 needs { AfCf } {
+    let st = af_take(this)
+    let n = st.shown.len()
+    af_put(this, move st)
+    n.to_i64()
+}
+
+pub fn af_cell(this: AfRef, row: i64) -> u64 needs { AfCf, AfUi } {
+    let st = af_take(this)
+    let text: str = if row >= 0 && row.to_u64() < st.shown.len() { af_row_label(st.entries[st.shown[row.to_u64()]]) } else { "" }
+    af_put(this, move st)
+    af_label(text).raw
+}
+
+pub fn af_selection(this: AfRef) needs { AfCf, AfUi } {
+    let st = af_take(this)
+    let (table, fill) = (st.table, st.fill)
+    af_put(this, move st)
+    if af_ref(table) is .Some(t) && af_ref(fill) is .Some(f) { AfUi.set_enabled(f, AfUi.selected_row(t) >= 0) }
+}
+
+pub fn af_text_changed(this: AfRef) needs { AfCf, AfUi } { af_refresh(this) }
+
+pub fn af_fill(this: AfRef) needs { AfCf, AfUi, std.Unsafe } {
+    let st = af_take(this)
+    let row: i64 = match af_ref(st.table) {
+        .Some(table) => AfUi.selected_row(table)
+        .None => -1
+    }
+    let picked: Option<(str, str, str)> = if row >= 0 && row.to_u64() < st.shown.len() {
+        let e = st.entries[st.shown[row.to_u64()]]
+        if e.password.len() > 0u64 { .Some((e.title.clone(), e.username.clone(), e.password.clone())) } else { .None }
+    } else { .None }
+    af_put(this, move st)
+    let Option.Some((title, user, password)) = picked else { return af_cancel(this, AF_ERR_FAILED) }
+    if af_authenticate("Fill password for $title") {
+        af_complete_password(this, user, password)
+    } else {
+        af_cancel(this, AF_ERR_USER_CANCELED)
+    }
+}

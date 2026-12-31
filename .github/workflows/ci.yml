@@ -133,11 +133,11 @@ jobs:
           ./.build/deadbolt selftest
           blood --no-color build deadbolt_ui.main -o .build/deadbolt-ui
 
-      - name: Build Touch ID helper
-        run: blood --no-color run tools.main -- build-enclave
-
-      - name: Typecheck AutoFill extension
-        run: swiftc -typecheck -swift-version 6 -warnings-as-errors -target arm64-apple-macosx14.0 -application-extension -parse-as-library -framework AuthenticationServices -framework AppKit -framework LocalAuthentication macos/autofill/CredentialProviderViewController.swift
+      - name: Build Touch ID helper and AutoFill extension
+        run: |
+          blood --no-color run tools.main -- build-enclave
+          echo '{"op":"available"}' | ./.build/deadbolt-enclave
+          ./.build/DeadboltAutoFill --selftest https://example.com
 
       - name: Package Deadbolt.app
         run: blood --no-color run tools.main -- package-app && codesign --verify --deep --strict .build/Deadbolt.app

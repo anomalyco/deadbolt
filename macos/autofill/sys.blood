@@ -1,0 +1,167 @@
+/// CoreFoundation, Security, Objective-C runtime, AppKit and AuthenticationServices bindings.
+namespace deadbolt_autofill
+
+/// A CoreFoundation / Objective-C object pointer; ownership is tracked by the caller.
+@derive(Copy)
+@repr(transparent) pub struct AfRef { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct AfClass { priv raw: u64 }
+@derive(Copy)
+@repr(transparent) pub struct AfSel { priv raw: u64 }
+
+@derive(Copy)
+@repr(C) pub struct AfRange { loc: i64, len: i64 }
+@derive(Copy)
+@repr(C) pub struct AfRect { x: f64, y: f64, w: f64, h: f64 }
+@derive(Copy)
+@repr(C) pub struct AfSize { w: f64, h: f64 }
+@derive(Copy)
+@repr(C) pub struct AfInsets { top: f64, left: f64, bottom: f64, right: f64 }
+
+pub extern service AfCf {
+    fn data_create(alloc: Option<AfRef>, bytes: [u8]) -> Option<AfRef> = "CFDataCreate";
+    fn data_len(d: AfRef) -> i64 = "CFDataGetLength";
+    fn data_copy(d: AfRef, move r: AfRange, @ptr mut out: [u8]) = "CFDataGetBytes";
+    fn str_create(alloc: Option<AfRef>, bytes: [u8], encoding: u32, external: u8) -> Option<AfRef> = "CFStringCreateWithBytes";
+    fn dict_create(alloc: Option<AfRef>, cap: i64, keys: std.ffi.Ptr<u8>, values: std.ffi.Ptr<u8>) -> Option<AfRef> = "CFDictionaryCreateMutable";
+    fn dict_set(d: AfRef, key: AfRef, value: AfRef) = "CFDictionarySetValue";
+    fn dict_get(d: AfRef, key: AfRef) -> Option<AfRef> = "CFDictionaryGetValue";
+    fn release(r: AfRef) = "CFRelease";
+    @c_symbol("kCFTypeDictionaryKeyCallBacks") fn key_callbacks() -> std.ffi.Ptr<u8>;
+    @c_symbol("kCFTypeDictionaryValueCallBacks") fn value_callbacks() -> std.ffi.Ptr<u8>;
+    @c_symbol("kCFBooleanFalse") fn false_slot() -> std.ffi.Ptr<u64>;
+    @c_symbol("ASExtensionErrorDomain") fn error_domain_slot() -> std.ffi.Ptr<u64>;
+    fn access_create(alloc: Option<AfRef>, protection: AfRef, flags: u64, @ptr mut err: [u64]) -> Option<AfRef> = "SecAccessControlCreateWithFlags";
+    fn key_random(attrs: AfRef, @ptr mut err: [u64]) -> Option<AfRef> = "SecKeyCreateRandomKey";
+    fn key_with_data(data: AfRef, attrs: AfRef, @ptr mut err: [u64]) -> Option<AfRef> = "SecKeyCreateWithData";
+    fn key_attributes(key: AfRef) -> Option<AfRef> = "SecKeyCopyAttributes";
+    fn key_public(key: AfRef) -> Option<AfRef> = "SecKeyCopyPublicKey";
+    fn key_encrypt(key: AfRef, alg: AfRef, plain: AfRef, @ptr mut err: [u64]) -> Option<AfRef> = "SecKeyCreateEncryptedData";
+    fn key_decrypt(key: AfRef, alg: AfRef, sealed: AfRef, @ptr mut err: [u64]) -> Option<AfRef> = "SecKeyCreateDecryptedData";
+    fn sel_register(name: std.ffi.CStr) -> AfSel = "sel_registerName";
+    fn allocate_class(superclass: AfClass, name: std.ffi.CStr, extra: u64) -> Option<AfClass> = "objc_allocateClassPair";
+    fn add_ivar(cls: AfClass, name: std.ffi.CStr, size: u64, log2_align: u8, types: std.ffi.CStr) -> u8 = "class_addIvar";
+    fn add_method(cls: AfClass, sel: AfSel, imp: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn register_class(cls: AfClass) = "objc_registerClassPair";
+    fn class_of(obj: AfRef) -> AfClass = "object_getClass";
+    fn class_by_name(name: std.ffi.CStr) -> Option<AfClass> = "objc_getClass";
+    fn instance_variable(cls: AfClass, name: std.ffi.CStr) -> Option<AfRef> = "class_getInstanceVariable";
+    fn get_ivar(obj: AfRef, ivar: AfRef) -> u64 = "object_getIvar";
+    fn set_ivar(obj: AfRef, ivar: AfRef, value: u64) = "object_setIvar";
+    fn extension_main(argc: i32, argv: u64) -> i32 = "NSExtensionMain";
+    fn argc_ptr() -> std.ffi.Ptr<i32> = "_NSGetArgc";
+    fn argv_ptr() -> std.ffi.Ptr<u64> = "_NSGetArgv";
+    @c_symbol("deadbolt_autofill_load_view") fn load_view_imp() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_prepare_list") fn prepare_list_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_provide_silently") fn provide_silently_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_prepare_request") fn prepare_request_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_rows") fn rows_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> i64>;
+    @c_symbol("deadbolt_autofill_cell") fn cell_imp() -> std.ffi.CFn<fn(u64, u64, u64, u64, i64) -> u64>;
+    @c_symbol("deadbolt_autofill_selection") fn selection_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_text") fn text_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_fill") fn fill_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("deadbolt_autofill_cancel") fn cancel_imp() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+}
+
+pub extern service AfUi {
+    @objc_class("ASCredentialProviderViewController") fn provider_cls() -> AfClass;
+    @objc_class("ASPasswordCredential") fn password_credential_cls() -> AfClass;
+    @objc_class("ASOneTimeCodeCredential") fn code_credential_cls() -> AfClass;
+    @objc_class("LAContext") fn la_cls() -> AfClass;
+    @objc_class("NSView") fn view_cls() -> AfClass;
+    @objc_class("NSSearchField") fn search_field_cls() -> AfClass;
+    @objc_class("NSTableView") fn table_cls() -> AfClass;
+    @objc_class("NSTableColumn") fn column_cls() -> AfClass;
+    @objc_class("NSScrollView") fn scroll_cls() -> AfClass;
+    @objc_class("NSTextField") fn text_field_cls() -> AfClass;
+    @objc_class("NSButton") fn button_cls() -> AfClass;
+    @objc_class("NSStackView") fn stack_cls() -> AfClass;
+    @objc_class("NSArray") fn array_cls() -> AfClass;
+    @objc_class("NSFont") fn font_cls() -> AfClass;
+    @objc_class("NSColor") fn color_cls() -> AfClass;
+    @objc_class("NSError") fn error_cls() -> AfClass;
+    @objc_class("NSFileManager") fn file_manager_cls() -> AfClass;
+    @objc("alloc") fn alloc(cls: AfClass) -> Option<AfRef>;
+    @objc("new") fn new(cls: AfClass) -> Option<AfRef>;
+    @objc("initWithFrame:") fn init_with_frame(obj: AfRef, move frame: AfRect) -> Option<AfRef>;
+    @objc("initWithIdentifier:") fn init_with_identifier(obj: AfRef, ident: AfRef) -> Option<AfRef>;
+    @objc("setPreferredContentSize:") fn set_preferred_content_size(vc: AfRef, move size: AfSize);
+    @objc("setView:") fn set_view(vc: AfRef, view: AfRef);
+    @objc("view") fn view(vc: AfRef) -> Option<AfRef>;
+    @objc("setPlaceholderString:") fn set_placeholder(field: AfRef, text: AfRef);
+    @objc("setDelegate:") fn set_delegate(obj: AfRef, delegate: AfRef);
+    @objc("setDataSource:") fn set_data_source(table: AfRef, source: AfRef);
+    @objc("addTableColumn:") fn add_table_column(table: AfRef, column: AfRef);
+    @objc("setHeaderView:") fn set_header_view(table: AfRef, header: Option<AfRef>);
+    @objc("setRowHeight:") fn set_row_height(table: AfRef, height: f64);
+    @objc("setTarget:") fn set_target(control: AfRef, target: AfRef);
+    @objc("setDoubleAction:") fn set_double_action(table: AfRef, action: AfSel);
+    @objc("setDocumentView:") fn set_document_view(scroll: AfRef, view: AfRef);
+    @objc("setHasVerticalScroller:") fn set_has_vertical_scroller(scroll: AfRef, on: bool);
+    @objc("setBorderType:") fn set_border_type(scroll: AfRef, kind: u64);
+    @objc("labelWithString:") fn label_with_string(cls: AfClass, text: AfRef) -> AfRef;
+    @objc("setFont:") fn set_font(obj: AfRef, font: AfRef);
+    @objc("systemFontOfSize:") fn system_font(cls: AfClass, size: f64) -> AfRef;
+    @objc("smallSystemFontSize") fn small_system_font_size(cls: AfClass) -> f64;
+    @objc("setTextColor:") fn set_text_color(obj: AfRef, color: AfRef);
+    @objc("secondaryLabelColor") fn secondary_label_color(cls: AfClass) -> AfRef;
+    @objc("setLineBreakMode:") fn set_line_break_mode(obj: AfRef, mode: u64);
+    @objc("buttonWithTitle:target:action:") fn button(cls: AfClass, title: AfRef, target: AfRef, action: AfSel) -> AfRef;
+    @objc("setKeyEquivalent:") fn set_key_equivalent(button: AfRef, key: AfRef);
+    @objc("setEnabled:") fn set_enabled(control: AfRef, on: bool);
+    @objc("stackViewWithViews:") fn stack_with_views(cls: AfClass, views: AfRef) -> AfRef;
+    @objc("setSpacing:") fn set_spacing(stack: AfRef, spacing: f64);
+    @objc("setOrientation:") fn set_orientation(stack: AfRef, orientation: i64);
+    @objc("setEdgeInsets:") fn set_edge_insets(stack: AfRef, move insets: AfInsets);
+    @objc("addSubview:") fn add_subview(view: AfRef, sub: AfRef);
+    @objc("setAutoresizingMask:") fn set_autoresizing_mask(view: AfRef, mask: u64);
+    @objc("arrayWithObjects:count:") fn array_with(cls: AfClass, @ptr objects: [u64], count: u64) -> AfRef;
+    @objc("stringValue") fn string_value(control: AfRef) -> Option<AfRef>;
+    @objc("setStringValue:") fn set_string_value(control: AfRef, text: AfRef);
+    @objc("reloadData") fn reload_data(table: AfRef);
+    @objc("selectedRow") fn selected_row(table: AfRef) -> i64;
+    @objc("count") fn count(array: AfRef) -> u64;
+    @objc("objectAtIndex:") fn object_at(array: AfRef, index: u64) -> AfRef;
+    @objc("identifier") fn identifier(obj: AfRef) -> Option<AfRef>;
+    @objc("serviceIdentifier") fn service_identifier(identity: AfRef) -> Option<AfRef>;
+    @objc("credentialIdentity") fn credential_identity(request: AfRef) -> Option<AfRef>;
+    @objc("recordIdentifier") fn record_identifier(identity: AfRef) -> Option<AfRef>;
+    @objc("user") fn user(identity: AfRef) -> Option<AfRef>;
+    @objc("label") fn label(identity: AfRef) -> Option<AfRef>;
+    @objc("type") fn request_type(request: AfRef) -> i64;
+    @objc("extensionContext") fn extension_context(vc: AfRef) -> Option<AfRef>;
+    @objc("completeRequestWithSelectedCredential:completionHandler:") fn complete_password(ctx: AfRef, credential: AfRef, handler: Option<AfRef>);
+    @objc("completeOneTimeCodeRequestUsingCredential:completionHandler:") fn complete_code(ctx: AfRef, credential: AfRef, handler: Option<AfRef>);
+    @objc("cancelRequestWithError:") fn cancel_request(ctx: AfRef, error: AfRef);
+    @objc("errorWithDomain:code:userInfo:") fn error_with(cls: AfClass, domain: AfRef, code: i64, info: Option<AfRef>) -> AfRef;
+    @objc("credentialWithUser:password:") fn password_credential(cls: AfClass, user: AfRef, password: AfRef) -> AfRef;
+    @objc("credentialWithCode:") fn code_credential(cls: AfClass, code: AfRef) -> AfRef;
+    @objc("defaultManager") fn default_manager(cls: AfClass) -> AfRef;
+    @objc("containerURLForSecurityApplicationGroupIdentifier:") fn container_url(fm: AfRef, group: AfRef) -> Option<AfRef>;
+    @objc("path") fn path(url: AfRef) -> Option<AfRef>;
+    @objc("UTF8String") fn utf8(text: AfRef) -> Option<str>;
+    @objc("setLocalizedReason:") fn set_localized_reason(ctx: AfRef, reason: AfRef);
+}
+
+pub const AF_UTF8: u32 = 134217984u32
+
+pub fn AfRef.raw(r: AfRef) -> u64 { r.raw }
+
+pub fn af_ref(raw: u64) -> Option<AfRef> { if raw == 0u64 { .None } else { .Some(AfRef { raw }) } }
+
+/// A +1 `NSString` / `CFString` holding `s`.
+pub fn af_ns(s: str) -> AfRef needs { AfCf } { AfCf.str_create(.None, s, AF_UTF8, 0u8) ?? AfRef { raw: 0u64 } }
+
+/// The UTF-8 text of an `NSString` (`""` for `nil`).
+pub fn af_text(s: Option<AfRef>) -> str needs { AfUi } {
+    match s {
+        .Some(r) => AfUi.utf8(r) ?? ""
+        .None => ""
+    }
+}
+
+pub fn af_sel(name: str) -> AfSel needs { AfCf } {
+    provide { std.mem.Arena } {
+        AfCf.sel_register(std.ffi.CStr.from_str(name) ?? std.ffi.cstr_static("init"))
+    }
+}

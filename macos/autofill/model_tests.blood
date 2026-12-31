@@ -1,0 +1,46 @@
+namespace deadbolt_autofill
+
+priv fn af_e(id: str, title: str, service: str, username: str) -> AfEntry {
+    AfEntry { id: id.clone(), title: title.clone(), service: service.clone(), username: username.clone(), password: "pw-$id", totp: "" }
+}
+
+test "af_host normalises URLs and bare domains" {
+    assert af_host("") == ""
+    assert af_host("   ") == ""
+    assert af_host("example.com") == "example.com"
+    assert af_host(" https://Login.Example.COM./path?q=1#x ") == "login.example.com"
+    assert af_host("http://user:pw@example.org:8443/") == "example.org"
+    assert af_host("https://[::1]:443/") == "::1"
+    assert af_host("example.com...") == "example.com"
+    assert af_host("android://abc@com.example.app/") == "com.example.app"
+}
+
+test "af_parse_snapshot reads v1 and rejects anything else" {
+    let ok = af_parse_snapshot(b"{\"version\":1,\"entries\":[{\"id\":\"a\",\"title\":\"A\",\"service\":\"a.com\",\"username\":\"u\",\"password\":\"p\"},{\"id\":\"b\",\"title\":\"B\",\"service\":\"b.com\",\"username\":\"v\",\"totp\":\"123456\"}]}")
+    assert ok.len() == 2u64
+    assert ok[0].password == "p" && ok[0].totp == ""
+    assert ok[1].password == "" && ok[1].totp == "123456"
+    assert af_parse_snapshot(b"{\"version\":2,\"entries\":[]}").len() == 0u64
+    assert af_parse_snapshot(b"{\"version\":1,\"entries\":[{\"id\":\"a\"}]}").len() == 0u64
+    assert af_parse_snapshot(b"not json").len() == 0u64
+}
+
+test "af_match prefers record ids and requires the same host" {
+    let es: Vec<AfEntry> = [af_e("1", "Mail", "https://mail.example.com", "ann"), af_e("2", "Mail 2", "mail.example.com", "bob")]
+    assert af_match(es, "2", "https://mail.example.com/login", "") == Option.Some(1u64)
+    assert af_match(es, "2", "other.com", "bob") is Option.None
+    assert af_match(es, "", "mail.example.com", "ann") == Option.Some(0u64)
+    assert af_match(es, "", "mail.example.com", "zed") is Option.None
+    assert af_match(es, "", "", "ann") is Option.None
+}
+
+test "af_filter scopes to requested hosts until a query is typed" {
+    let es: Vec<AfEntry> = [af_e("1", "GitHub", "github.com", "ann"), af_e("2", "Bank", "bank.example", "Ann"), af_e("3", "Mail", "mail.example.com", "carl")]
+    assert af_filter(es, [], "") == [0u64, 1u64, 2u64]
+    assert af_filter(es, ["github.com"], "") == [0u64]
+    assert af_filter(es, ["github.com"], " ANN ") == [0u64, 1u64]
+    assert af_filter(es, [], "example") == [1u64, 2u64]
+    assert af_row_label(es[0]) == "GitHub \u{00b7} ann \u{00b7} github.com"
+    assert af_status(0u64, 0u64) == "Unlock Deadbolt to share credentials."
+    assert af_status(3u64, 1u64) == "1 matching"
+}

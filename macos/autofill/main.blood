@@ -1,0 +1,98 @@
+/// Extension entry: registers `DeadboltAutoFillViewController` (the Info.plist
+/// `NSExtensionPrincipalClass`) and runs `NSExtensionMain`.
+namespace deadbolt_autofill
+
+pub const AF_CLASS: str = "DeadboltAutoFillViewController"
+
+@c_fn("deadbolt_autofill_load_view")
+pub fn af_imp_load_view(this: u64, cmd: u64) {
+    provide { AfCf, AfUi } { if af_ref(this) is .Some(vc) { af_load_view(vc) } }
+}
+
+@c_fn("deadbolt_autofill_prepare_list")
+pub fn af_imp_prepare_list(this: u64, cmd: u64, services: u64) {
+    provide { AfCf, AfUi, std.sys.SystemFs } {
+        if af_ref(this) is .Some(vc) && af_ref(services) is .Some(list) { af_prepare_list(vc, list) }
+    }
+}
+
+@c_fn("deadbolt_autofill_provide_silently")
+pub fn af_imp_provide_silently(this: u64, cmd: u64, request: u64) {
+    // Never release a credential without the user present.
+    provide { AfCf, AfUi, std.Unsafe } { if af_ref(this) is .Some(vc) { af_cancel(vc, AF_ERR_USER_INTERACTION_REQUIRED) } }
+}
+
+@c_fn("deadbolt_autofill_prepare_request")
+pub fn af_imp_prepare_request(this: u64, cmd: u64, request: u64) {
+    provide { AfCf, AfUi, std.sys.SystemFs, std.Unsafe } {
+        if af_ref(this) is .Some(vc) && af_ref(request) is .Some(req) { af_prepare_request(vc, req) }
+    }
+}
+
+@c_fn("deadbolt_autofill_rows")
+pub fn af_imp_rows(this: u64, cmd: u64, table: u64) -> i64 {
+    provide { AfCf } { match af_ref(this) { .Some(vc) => af_rows(vc), .None => 0 } }
+}
+
+@c_fn("deadbolt_autofill_cell")
+pub fn af_imp_cell(this: u64, cmd: u64, table: u64, column: u64, row: i64) -> u64 {
+    provide { AfCf, AfUi } { match af_ref(this) { .Some(vc) => af_cell(vc, row), .None => 0u64 } }
+}
+
+@c_fn("deadbolt_autofill_selection")
+pub fn af_imp_selection(this: u64, cmd: u64, note: u64) {
+    provide { AfCf, AfUi } { if af_ref(this) is .Some(vc) { af_selection(vc) } }
+}
+
+@c_fn("deadbolt_autofill_text")
+pub fn af_imp_text(this: u64, cmd: u64, note: u64) {
+    provide { AfCf, AfUi } { if af_ref(this) is .Some(vc) { af_text_changed(vc) } }
+}
+
+@c_fn("deadbolt_autofill_fill")
+pub fn af_imp_fill(this: u64, cmd: u64, sender: u64) {
+    provide { AfCf, AfUi, std.Unsafe } { if af_ref(this) is .Some(vc) { af_fill(vc) } }
+}
+
+@c_fn("deadbolt_autofill_cancel")
+pub fn af_imp_cancel(this: u64, cmd: u64, sender: u64) {
+    provide { AfCf, AfUi, std.Unsafe } { if af_ref(this) is .Some(vc) { af_cancel(vc, AF_ERR_USER_CANCELED) } }
+}
+
+priv fn af_method(cls: AfClass, name: str, imp: u64, types: std.ffi.CStr) -> bool needs { AfCf } {
+    imp != 0u64 && AfCf.add_method(cls, af_sel(name), imp, types) != 0u8
+}
+
+/// Builds and registers the principal class; `false` when the runtime refuses any step.
+pub fn af_register_class() -> bool needs { AfCf, AfUi } {
+    let .Some(cls) = AfCf.allocate_class(AfUi.provider_cls(), c"DeadboltAutoFillViewController", 0u64) else { return false }
+    if AfCf.add_ivar(cls, c"_dbState", 8u64, 3u8, c"Q") == 0u8 { return false }
+    let ok = af_method(cls, "loadView", AfCf.load_view_imp().raw(), c"v@:")
+        && af_method(cls, "prepareCredentialListForServiceIdentifiers:", AfCf.prepare_list_imp().raw(), c"v@:@")
+        && af_method(cls, "provideCredentialWithoutUserInteractionForRequest:", AfCf.provide_silently_imp().raw(), c"v@:@")
+        && af_method(cls, "prepareInterfaceToProvideCredentialForRequest:", AfCf.prepare_request_imp().raw(), c"v@:@")
+        && af_method(cls, "numberOfRowsInTableView:", AfCf.rows_imp().raw(), c"q@:@")
+        && af_method(cls, "tableView:viewForTableColumn:row:", AfCf.cell_imp().raw(), c"@@:@@q")
+        && af_method(cls, "tableViewSelectionDidChange:", AfCf.selection_imp().raw(), c"v@:@")
+        && af_method(cls, "controlTextDidChange:", AfCf.text_imp().raw(), c"v@:@")
+        && af_method(cls, "deadboltFill:", AfCf.fill_imp().raw(), c"v@:@")
+        && af_method(cls, "deadboltCancel:", AfCf.cancel_imp().raw(), c"v@:@")
+    if !ok { return false }
+    AfCf.register_class(cls)
+    true
+}
+
+pub fn main() -> u8 {
+    provide { AfCf, AfUi, AfProbe, std.Unsafe, std.sys.SystemStdio, std.sys.SystemEnv } {
+        if !af_register_class() { return 1u8 }
+        let args = std.os.args()
+        let at: u64 = if args.len() > 0u64 && args[0] == "--selftest" { 0u64 } else { 1u64 }
+        if args.len() >= at + 2u64 && args[at] == "--selftest" {
+            return af_selftest(args[at + 1u64], if args.len() >= at + 3u64 { args[at + 2u64].clone() } else { "" })
+        }
+        let argc = AfCf.argc_ptr().read()
+        let argv = AfCf.argv_ptr().read()
+        let _ = AfCf.extension_main(argc, argv)
+        0u8
+    }
+}

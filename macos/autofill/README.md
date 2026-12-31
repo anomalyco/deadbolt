@@ -1,19 +1,29 @@
-# Deadbolt macOS AutoFill Extension
+# Deadbolt macOS AutoFill extension
 
-Scaffold for `DeadboltAutoFill.appex` (`anomaly.blood-deadbolt.autofill`). It reads `autofill-snapshot.json` (schema v1) from the shared App Group container `group.anomaly.blood-deadbolt`.
+`DeadboltAutoFill.appex` (`anomaly.blood-deadbolt.autofill`) is a Blood executable: `main`
+registers `DeadboltAutoFillViewController` (an `ASCredentialProviderViewController` subclass built
+with the Objective-C runtime) and calls `NSExtensionMain`. It reads `autofill-snapshot.json`
+(schema v1, `model.blood`) from the App Group container `group.anomaly.blood-deadbolt` and gates
+every fill on user presence (Touch ID or the account password) through a Secure Enclave key.
 
-## Typecheck
+## Build and package
 
 ```sh
-swiftc -typecheck -swift-version 6 -target arm64-apple-macosx14.0 \
-  -framework AuthenticationServices -framework AppKit \
-  macos/autofill/CredentialProviderViewController.swift
+blood run tools.main -- build-enclave   # .build/deadbolt-enclave and .build/DeadboltAutoFill
+blood run tools.main -- package-app     # Deadbolt.app/Contents/PlugIns/DeadboltAutoFill.appex
+pluginkit -a .build/Deadbolt.app/Contents/PlugIns/DeadboltAutoFill.appex
+pluginkit -m -v -i anomaly.blood-deadbolt.autofill
 ```
 
-## Build & Signing
+`.build/DeadboltAutoFill --selftest <service-url> [query]` drives the controller outside an
+extension host and prints the rows it would list.
 
-Apple Developer signing and an App Groups provisioning profile are required for macOS to register the `.appex` under **System Settings -> AutoFill & Passwords** (ad-hoc builds are ignored by `pluginkit`).
+## Signing
 
-1. Compile with `-application-extension -parse-as-library -module-name DeadboltAutoFill -Xlinker -e -Xlinker _NSExtensionMain` into `Deadbolt.app/Contents/PlugIns/DeadboltAutoFill.appex/Contents/MacOS/DeadboltAutoFill`.
-2. Copy `Info.plist` into `Contents/Info.plist` and embed your provisioning profile at `Contents/embedded.provisionprofile`.
-3. Sign with `codesign --force --options runtime --timestamp --entitlements macos/autofill/DeadboltAutoFill.entitlements --sign "<Developer ID>"`, then re-sign the enclosing `Deadbolt.app`.
+Ad hoc builds register with `pluginkit` but are signed with only the sandbox and App Group
+entitlements: AMFI kills a process that claims
+`com.apple.developer.authentication-services.autofill-credential-provider` without a provisioning
+profile, so macOS will not run an ad hoc provider. For a usable build set
+`DEADBOLT_SIGN_IDENTITY` to a Developer ID identity, embed the provisioning profile at
+`Contents/embedded.provisionprofile`, and `package-app` signs the `.appex` with
+`DeadboltAutoFill.entitlements`.

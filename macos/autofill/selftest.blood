@@ -1,0 +1,50 @@
+/// `DeadboltAutoFill --selftest <service> [query]`: drives the registered controller outside an
+/// extension host (load the view, list logins for one service, filter, read the table back).
+namespace deadbolt_autofill
+
+pub extern service AfProbe {
+    @objc_class("ASCredentialServiceIdentifier") fn service_identifier_cls() -> AfClass;
+    @objc("initWithIdentifier:type:") fn init_service_identifier(obj: AfRef, ident: AfRef, kind: i64) -> Option<AfRef>;
+    @objc("prepareCredentialListForServiceIdentifiers:") fn prepare_list(vc: AfRef, services: AfRef);
+    @objc("numberOfRowsInTableView:") fn rows(vc: AfRef, table: Option<AfRef>) -> i64;
+    @objc("tableView:viewForTableColumn:row:") fn cell(vc: AfRef, table: Option<AfRef>, column: Option<AfRef>, row: i64) -> Option<AfRef>;
+    @objc("setStringValue:") fn set_query(field: AfRef, text: AfRef);
+    @objc("controlTextDidChange:") fn text_changed(vc: AfRef, note: Option<AfRef>);
+}
+
+priv fn af_probe_rows(vc: AfRef) needs { AfCf, AfUi, AfProbe, std.sys.Stdio } {
+    let n = AfProbe.rows(vc, .None)
+    std.sys.Stdio.eprintln("rows=$n")
+    let i: i64 = 0
+    while i < n {
+        std.sys.Stdio.eprintln("  ${af_text(AfUi.string_value(AfProbe.cell(vc, .None, .None, i) ?? AfRef { raw: 0u64 }))}")
+        i += 1
+    }
+}
+
+pub fn af_selftest(service: str, query: str) -> u8 needs { AfCf, AfUi, AfProbe, std.sys.Stdio } {
+    let .Some(cls) = AfCf.class_by_name(c"DeadboltAutoFillViewController") else { return 1u8 }
+    let .Some(vc) = AfUi.new(cls) else { return 1u8 }
+    if AfUi.view(vc) is .None { return 1u8 }
+    let ident = af_ns(service)
+    let sid = AfProbe.init_service_identifier(AfUi.alloc(AfProbe.service_identifier_cls()) ?? AfRef { raw: 0u64 }, ident, 1) ?? AfRef { raw: 0u64 }
+    AfCf.release(ident)
+    AfProbe.prepare_list(vc, AfUi.array_with(AfUi.array_cls(), [sid.raw], 1u64))
+    AfCf.release(sid)
+    std.sys.Stdio.eprintln("service=$service")
+    af_probe_rows(vc)
+    let st = af_take(vc)
+    let search = st.search
+    let status = st.status
+    af_put(vc, move st)
+    if query.len() > 0u64 && af_ref(search) is .Some(field) {
+        let q = af_ns(query)
+        AfProbe.set_query(field, q)
+        AfCf.release(q)
+        AfProbe.text_changed(vc, .None)
+        std.sys.Stdio.eprintln("query=$query")
+        af_probe_rows(vc)
+    }
+    if af_ref(status) is .Some(label) { std.sys.Stdio.eprintln("status=${af_text(AfUi.string_value(label))}") }
+    0u8
+}

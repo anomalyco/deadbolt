@@ -183,12 +183,6 @@ priv fn tk_check_all(root: str)
         ], root, .Some(nocache), false)?
         tk_run(blood, ["--no-color", "build", "deadbolt_ui.main", "-o", ".build/deadbolt-ui"], root)?
         mc_build_enclave(root)?
-        tk_run("swiftc", [
-            "-typecheck", "-swift-version", "6", "-warnings-as-errors",
-            "-target", "arm64-apple-macosx14.0", "-application-extension", "-parse-as-library",
-            "-framework", "AuthenticationServices", "-framework", "AppKit", "-framework", "LocalAuthentication",
-            "macos/autofill/CredentialProviderViewController.swift",
-        ], root)?
         mc_package_app(root, [])?
         tk_run("codesign", ["--verify", "--deep", "--strict", ".build/Deadbolt.app"], root)?
     } else {

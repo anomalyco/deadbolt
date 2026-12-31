@@ -50,7 +50,7 @@ priv fn tl_usage() -> str {
       hygiene                                     Run static hygiene checks and the Python ratchet
       python-files                                Run the zero-new-Python ratchet only
       check-all                                   Mirror CI locally (respects BLOOD and BLOOD_OFFLINE=1)
-      build-enclave                               Build, sign, and hash .build/deadbolt-enclave (macOS)
+      build-enclave                               Build and hash the Touch ID helper and AutoFill appex binary (macOS)
       package-app [--icon NAME] [--version V] [--channel C] [--cli PATH] [bin] [out.app]
                                                   Package and sign Deadbolt.app (macOS)
       stamp-version VERSION [CHANNEL [VARIANT]]   Stamp a release version and channel into the CLI and extension

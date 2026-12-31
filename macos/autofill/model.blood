@@ -1,0 +1,144 @@
+/// AutoFill snapshot model: `autofill-snapshot.json` (schema v1) in the App Group container,
+/// host normalisation, credential matching and list filtering (pure; prefix `af_` / `Af`).
+namespace deadbolt_autofill
+
+pub const AF_APP_GROUP: str = "group.anomaly.blood-deadbolt"
+pub const AF_SNAPSHOT_FILE: str = "autofill-snapshot.json"
+pub const AF_MAX_SNAPSHOT_BYTES: u64 = 8388608u64
+
+pub struct AfEntry {
+    pub id: str,
+    pub title: str,
+    pub service: str,
+    pub username: str,
+    pub password: str,
+    pub totp: str,
+}
+
+priv fn af_str(v: std.json.Value, key: str) -> Option<str> {
+    match try { v.get(key)? } {
+        .Ok(.Str { value }) => .Some(value)
+        _ => .None
+    }
+}
+
+/// Parses a v1 snapshot; anything malformed (or another version) yields no entries.
+pub fn af_parse_snapshot(bytes: [u8]) -> Vec<AfEntry> {
+    let out: Vec<AfEntry> = []
+    let Result.Ok(root) = try { std.json.decode_value_bytes(bytes, 8u64)? } else { return out }
+    let version_ok = match try { root.get("version")? } {
+        .Ok(.Number { value }) => value.text == "1"
+        _ => false
+    }
+    if !version_ok { return out }
+    let Result.Ok(.List { items }) = try { root.get("entries")? } else { return out }
+    for item in items.view_of() {
+        let (Option.Some(id), Option.Some(title), Option.Some(service), Option.Some(username)) =
+            (af_str(item, "id"), af_str(item, "title"), af_str(item, "service"), af_str(item, "username")) else { return [] }
+        out.push(AfEntry {
+            id, title, service, username,
+            password: af_str(item, "password") ?? "",
+            totp: af_str(item, "totp") ?? "",
+        })
+    }
+    out
+}
+
+priv fn af_is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+/// The lowercase host of a URL or bare domain (`"https://Example.com./x"` -> `"example.com"`);
+/// the trimmed input when it has no parseable host, `""` when blank.
+pub fn af_host(raw: str) -> str {
+    let s = std.text.trim_bytes(raw, af_is_ws)
+    if s.len() == 0u64 { return "" }
+    let rest: str = match try { std.text.find(s, "://")? } {
+        .Ok(i) => s[i + 3u64..s.len()].clone()
+        .Err(_) => s.clone()
+    }
+    let end: u64 = 0u64
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == 47u8 || b == 63u8 || b == 35u8 { break }
+        end += 1u64
+    }
+    let auth: str = rest[0u64..end].clone()
+    let at: u64 = auth.len()
+    let start: u64 = 0u64
+    while at > 0u64 {
+        if auth.byte(at - 1u64) == 64u8 { start = at; break }
+        at -= 1u64
+    }
+    let hostport: str = auth[start..auth.len()].clone()
+    let host: str = if hostport.starts_with("[") {
+        match try { std.text.find(hostport, "]")? } {
+            .Ok(j) => hostport[1u64..j].clone()
+            .Err(_) => ""
+        }
+    } else {
+        match try { std.text.find(hostport, ":")? } {
+            .Ok(j) => hostport[0u64..j].clone()
+            .Err(_) => hostport
+        }
+    }
+    if host.len() == 0u64 || std.text.contains(host, " ") { host = s.clone() }
+    let lower = std.text.ascii_lower_str(host)
+    let n: u64 = lower.len()
+    while n > 0u64 && lower.byte(n - 1u64) == 46u8 { n -= 1u64 }
+    lower[0u64..n].clone()
+}
+
+/// The entry a system credential identity points at: by `record_id` when present (and still on the
+/// same host), else by host and username.
+pub fn af_match(entries: [AfEntry], record_id: str, service: str, user: str) -> Option<u64> {
+    let target = af_host(service)
+    if target.len() == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e = entries[i]
+        let same_host = af_host(e.service) == target
+        if record_id.len() > 0u64 {
+            if e.id == record_id && same_host { return .Some(i) }
+        } else if same_host && e.username == user {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn af_has(hosts: [str], h: str) -> bool {
+    for x in hosts { if x == h { return true } }
+    false
+}
+
+/// Indices to list: scoped to the requested hosts until the user types a query, then every
+/// entry whose title, username or service contains it (case-insensitive).
+pub fn af_filter(entries: [AfEntry], requested: [str], query: str) -> Vec<u64> {
+    let q = std.text.ascii_lower_str(std.text.trim_bytes(query, af_is_ws))
+    let out: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e = entries[i]
+        let keep = if q.len() > 0u64 {
+            std.text.contains(std.text.ascii_lower_str(e.title), q)
+                || std.text.contains(std.text.ascii_lower_str(e.username), q)
+                || std.text.contains(std.text.ascii_lower_str(e.service), q)
+        } else {
+            requested.len() == 0u64 || af_has(requested, af_host(e.service))
+        }
+        if keep { out.push(i) }
+        i += 1u64
+    }
+    out
+}
+
+/// The row label: `title · username · host` (host omitted when blank).
+pub fn af_row_label(e: AfEntry) -> str {
+    let host = af_host(e.service)
+    if host.len() == 0u64 { "${e.title} \u{00b7} ${e.username}" } else { "${e.title} \u{00b7} ${e.username} \u{00b7} $host" }
+}
+
+/// The footer status for `total` loaded and `shown` listed entries.
+pub fn af_status(total: u64, shown: u64) -> str {
+    if total == 0u64 { "Unlock Deadbolt to share credentials." } else { "$shown matching" }
+}
