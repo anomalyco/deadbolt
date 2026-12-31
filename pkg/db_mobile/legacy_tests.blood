@@ -1,0 +1,69 @@
+namespace db_mobile
+
+priv fn dlt_root() -> str needs { std.sys.Fs } {
+    for c in ["pkg/db_legacy/fixtures", "../../pkg/db_legacy/fixtures", "../db_legacy/fixtures"] {
+        if std.sys.Fs.exists("$c/expected.json") ?? false { return c.clone() }
+    }
+    "pkg/db_legacy/fixtures"
+}
+
+priv fn dlt_call(req: str) -> Result<str, DbfFail> needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } {
+    let op = (try { std.json.decode_bytes<RqOp>(std.bytes.of_str(req))? } catch { _ => RqOp { op: "" } }).op
+    try { dbf_dispatch_legacy(op, std.bytes.of_str(req))? }
+}
+
+priv fn dlt_imported(r: Result<str, DbfFail>) -> DbfLgImported {
+    let .Ok(s) = r else { return DbfLgImported { session: "", vaults: [], removed: [], skipped: [] } }
+    std.json.decode<DbfLgImported>(s) catch { _ => DbfLgImported { session: "", vaults: [], removed: [], skipped: [] } }
+}
+
+test "legacy_setup brings an old phone store (iOS split) into a new device ring once" {
+    provide { crypto.Unaudited, std.sys.Host } {
+        let files = try { deadbolt.lgr_read_dir("${dlt_root()}/alpha")? } catch { _ => [] }
+        assert files.len() > 0u64
+        provide { std.sys.Fs = std.sys.MemFs, std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("DEADBOLT_KDF", "fast")
+            for f in files {
+                // Packs lived in the App Group on iOS; everything else in the app's private dir.
+                let base = if f.path.ends_with(".pack") { "/group/deadbolt" } else { "/app/deadbolt" }
+                let p = "$base/${f.path}"
+                let parent = p[0u64..(p.rfind("/") ?? 0u64)].clone()
+                let _ = try { std.sys.Fs.make_dir_all(parent)? }
+                let _ = try { std.sys.Fs.write(p, f.bytes.clone())? }
+            }
+            assert dlt_call("{\"op\":\"legacy_detect\",\"legacy_dir\":\"/app/deadbolt\"}") is .Ok(yes) && yes == "true"
+            assert dlt_call("{\"op\":\"legacy_detect\",\"legacy_dir\":\"/nothing\"}") is .Ok(no) && no == "false"
+            let base = "\"private_dir\":\"/app/deadbolt/new\",\"shared_dir\":\"/group/deadbolt/new\",\"legacy_dir\":\"/app/deadbolt\",\"legacy_shared_dir\":\"/group/deadbolt\",\"fast_kdf\":true"
+            let bad = dlt_call("{\"op\":\"legacy_setup\",$base,\"passphrase\":\"not-the-pass\"}")
+            assert bad is .Err(f) && f.code == DbfError.WrongPassphrase
+            assert !dbf_device_initialized("/app/deadbolt/new")
+            let res = dlt_imported(dlt_call("{\"op\":\"legacy_setup\",$base,\"passphrase\":\"fixture-alpha-pass\"}"))
+            assert res.vaults.len() == 2u64
+            let session = res.session.clone()
+            assert session.len() > 0u64
+            assert dbf_device_initialized("/app/deadbolt/new")
+            // personal needs the pack from the App Group: without it the pre-pack items are gone.
+            let h = try { dbf_parse_handle(session)? } catch { _ => 0u64 }
+            let cl = try { dbf_claim(h)? }
+            assert cl is .Ok(_)
+            let .Ok(s) = move cl else { return () }
+            let counts: Vec<u64> = []
+            for i in 0u64..s.ring.vaults.len() {
+                let id = s.ring.vaults[i].id.clone()
+                let oi = try { dbf_vault(mut s, id)? } catch { _ => 999u64 }
+                assert oi != 999u64
+                let n = try { deadbolt.la_list_items(s.open[oi].sess)?.len() } catch { _ => 0u64 }
+                counts.push(n)
+            }
+            dbf_put_session(h, move s)
+            assert counts == [12u64, 2u64] || counts == [2u64, 12u64]
+            // Importing again finds both already here.
+            let again = dlt_call("{\"op\":\"legacy_import\",\"session\":\"$session\",\"legacy_dir\":\"/app/deadbolt\",\"legacy_shared_dir\":\"/group/deadbolt\",\"passphrase\":\"fixture-alpha-pass\"}")
+            let ar = dlt_imported(again)
+            assert ar.vaults.len() == 0u64
+            assert ar.skipped.len() == 2u64
+            // The old store is untouched.
+            assert std.sys.Fs.exists("/app/deadbolt/device") ?? false
+        }
+    }
+}

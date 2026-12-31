@@ -420,7 +420,7 @@ priv fn mn_run(
     }
     if cmd == "init" {
         let (v, pw_flag, _) = mn_parse_vault_pw_id(rest, vault, true, false)?
-        if lgo_init_from_legacy(v)? { return () }
+        if lgo_init_from_legacy(v, pw_flag is .Some(_))? { return () }
         let pw: Vec<u8> = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
         vo_init(v, move pw)?
         return ()

@@ -1,0 +1,155 @@
+/// Bringing over the old Rust Deadbolt app's vaults on a phone (prefix `dbf_lg_`). The new apps
+/// keep the old bundle ids, so the old store sits in the same app container: Android
+/// `filesDir/deadbolt` (`device/`, `v/`), iOS `Application Support/deadbolt` plus the App Group's
+/// `deadbolt` dir for packs and the outbox. Read-only: nothing in the old store is changed.
+namespace db_mobile
+
+@derive(std.Json) priv struct RqLgDetect { legacy_dir: str = "" }
+@derive(std.Json) priv struct RqLgSetup {
+    private_dir: str, shared_dir: str, legacy_dir: str, legacy_shared_dir: str = "", passphrase: str,
+    device_name: str = "", fast_kdf: bool = false,
+}
+@derive(std.Json) priv struct RqLgImport { session: str, legacy_dir: str, legacy_shared_dir: str = "", passphrase: str }
+@derive(std.Json) priv struct RqLgListen { session: str, vault: str, relay: str = "", timeout_ms: u64 = 0u64 }
+
+@derive(std.Json)
+pub struct DbfLgImported {
+    pub session: str = "",
+    pub vaults: Vec<DbfVaultInfo> = [],
+    /// Old vaults this device had been removed from (imported anyway, from what it last had).
+    pub removed: Vec<str> = [],
+    /// Old vaults already brought over earlier (skipped).
+    pub skipped: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct DbfLgListen {
+    /// This device joined another device's copy of the same old vault; `vault` is now that vault.
+    pub joined: bool,
+    pub vault: DbfVaultInfo,
+}
+
+pub const DBF_LG_PROMPT: str = "Found your Deadbolt vault. Enter your old passphrase to bring it over."
+
+priv fn dbf_lg_open(legacy_dir: str, legacy_shared_dir: str, passphrase: str) -> Vec<db_legacy.LgVault> needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    if !deadbolt.lgo_is_store(legacy_dir) { fail dbf_fail(.NotFound, "no old Deadbolt vault here") }
+    try { deadbolt.lgo_open_split(legacy_dir, legacy_shared_dir, std.bytes.of_str(passphrase))? } catch {
+        e => fail if e == deadbolt.CliError.Auth { dbf_fail(.WrongPassphrase, "that isn't the old passphrase") } else { dbf_cli_fail(e) }
+    }
+}
+
+priv fn dbf_lg_wipe(mut vs: Vec<db_legacy.LgVault>) { for i in 0u64..vs.len() { db_legacy.lg_wipe_vault(mut vs[i]) } }
+
+/// Old vault ids this device already imported (from each ring vault's origin record).
+priv fn dbf_lg_known(mut s: DbfSession) -> Vec<[u8; 32]> needs { crypto.Crypto, std.sys.Fs } {
+    let out: Vec<[u8; 32]> = []
+    for ri in 0u64..s.ring.vaults.len() {
+        let dir = dbf_vault_dir(s, ri)
+        if !deadbolt.lgm_is_legacy_vault(dir) { continue }
+        let id = s.ring.vaults[ri].id.clone()
+        let oi = try { dbf_vault(mut s, id)? }
+        let .Ok(i) = oi else { continue }
+        let org = try { deadbolt.lgs_load(dir, s.open[i].sess.unlocked.ed_seed)? }
+        if org is .Ok(.Some(o)) { let w = o; out.push(w.old_vault_id); deadbolt.lgs_wipe(mut w) }
+    }
+    out
+}
+
+/// Imports every old vault into new vaults in the session's ring (random per-vault passwords).
+priv fn dbf_lg_import_into(mut s: DbfSession, vs: [db_legacy.LgVault]) -> DbfLgImported needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let out = DbfLgImported { session: "", vaults: [], removed: [], skipped: [] }
+    let known = dbf_lg_known(mut s)
+    dbf_mkdirs(dbf_path(s.private_dir, "vaults"))?
+    for v in vs {
+        let seen = false
+        for k in known { if k == v.id { seen = true } }
+        if seen { out.skipped.push(v.name.clone()); continue }
+        let pw_raw = dbf_rand(32u64)?
+        defer db_crypto.wipe_bytes(mut pw_raw)
+        let password = dbf_hex(pw_raw)
+        let tmp_rel = "vaults/legacy-${dbf_hex(dbf_rand(8u64)?)}"
+        let tmp_dir = dbf_path(s.private_dir, tmp_rel)
+        let res = try { deadbolt.lgo_import_vault_kdf(v, tmp_dir, std.bytes.of_str(password), dbf_vault_kdf())? }
+        let imp = match move res {
+            .Ok(r) => r,
+            .Err(e) => { let _ = try { std.sys.Fs.remove_tree(tmp_dir)? }; fail dbf_cli_fail(e) }
+        }
+        let rel = "vaults/${imp.init.vault_id_hex}"
+        try { std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp_dir), std.path.OsPath.from_str(dbf_path(s.private_dir, rel)))? }
+            catch { _ => fail dbf_fail(.Io, "cannot move the imported vault into place") }
+        let name = if v.name.len() == 0u64 { "Vault" } else { v.name.clone() }
+        s.ring.vaults.push(DbfRingVault {
+            id: imp.init.vault_id_hex.clone(), name: name, dir: rel, password: password,
+            secret_key: imp.init.secret_key_hex.clone(), is_default: s.ring.vaults.len() == 0u64, recovery_pending: true,
+        })
+        dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+        if v.removed { out.removed.push(v.name.clone()) }
+        out.vaults.push(dbf_vault_info(s, s.ring.vaults.len() - 1u64))
+    }
+    out
+}
+
+/// First run with an old store: checks the old passphrase, sets this device up under it, and
+/// imports every old vault.
+priv fn dbf_lg_setup(r: RqLgSetup) -> DbfLgImported needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let vs = dbf_lg_open(r.legacy_dir, r.legacy_shared_dir, r.passphrase)?
+    defer dbf_lg_wipe(mut vs)
+    let h = dbf_device_setup(r.private_dir, r.shared_dir, r.passphrase, r.device_name, r.fast_kdf)?
+    let s = dbf_claim(h)?
+    defer { dbf_put_session(h, move s) }
+    let out = dbf_lg_import_into(mut s, vs.view_of())?
+    out.session = dbf_handle_str(h)
+    out
+}
+
+priv fn dbf_lg_import(r: RqLgImport) -> DbfLgImported needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let vs = dbf_lg_open(r.legacy_dir, r.legacy_shared_dir, r.passphrase)?
+    defer dbf_lg_wipe(mut vs)
+    let h = dbf_parse_handle(r.session)?
+    let s = dbf_claim(h)?
+    defer { dbf_put_session(h, move s) }
+    let out = dbf_lg_import_into(mut s, vs.view_of())?
+    out.session = r.session.clone()
+    out
+}
+
+/// Looks for other devices that imported the same old vault and merges with them (blocks up to
+/// `timeout_ms`, default 60 s). When this device joins the other copy, the ring entry follows it.
+priv fn dbf_lg_listen(r: RqLgListen) -> DbfLgListen needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+    let h = dbf_parse_handle(r.session)?
+    let (dir, password, key) = {
+        let s = dbf_claim(h)?
+        defer { dbf_put_session(h, move s) }
+        let i = dbf_ring_index(s, r.vault)?
+        (dbf_vault_dir(s, i), s.ring.vaults[i].password.clone(), s.ring.vaults[i].secret_key.clone())
+    }
+    let sk = try { deadbolt.hx_decode_32(key)? } catch { e => fail dbf_cli_fail(e) }
+    defer db_crypto.wipe_bytes(mut sk)
+    let rf: Option<str> = if r.relay.trim().len() == 0u64 { .None } else { .Some(r.relay.trim()) }
+    let to: u64 = if r.timeout_ms == 0u64 { 60_000u64 } else { r.timeout_ms }
+    let res = provide { std.sys.Poll.Live } {
+        try { deadbolt.lgn_run(dir, std.bytes.of_str(password), sk, rf, to, true, false)? }
+    }
+    let joined = match move res { .Ok(j) => j, .Err(e) => fail dbf_cli_fail(e) }
+    let s = dbf_claim(h)?
+    defer { dbf_put_session(h, move s) }
+    let i = dbf_ring_index(s, r.vault)?
+    let did = joined is .Some(_)
+    if joined is .Some(new_sk) {
+        let boot = try { deadbolt.vo_read_bootstrap(dir)? } catch { e => fail dbf_cli_fail(e) }
+        s.ring.vaults[i].id = dbf_hex(boot.vault_id.bytes)
+        s.ring.vaults[i].secret_key = new_sk.clone()
+        s.ring.vaults[i].recovery_pending = false
+        dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+    }
+    dbf_forget_open(mut s)
+    DbfLgListen { joined: did, vault: dbf_vault_info(s, i) }
+}
+
+pub fn dbf_dispatch_legacy(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Stdio } fails { DbfFail } {
+    if op == "legacy_detect" { return dbf_json_bool(deadbolt.lgo_is_store(dbf_decode<RqLgDetect>(req)?.legacy_dir)) }
+    if op == "legacy_setup" { return std.json.encode(dbf_lg_setup(dbf_decode<RqLgSetup>(req)?)?) }
+    if op == "legacy_import" { return std.json.encode(dbf_lg_import(dbf_decode<RqLgImport>(req)?)?) }
+    if op == "legacy_listen" { return std.json.encode(dbf_lg_listen(dbf_decode<RqLgListen>(req)?)?) }
+    fail dbf_bad_input("unknown op ${op}")
+}

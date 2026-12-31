@@ -41,7 +41,12 @@ pub fn lgo_detect() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 /// Reads (never writes) the old store in `dir` and unlocks it with the old passphrase.
 pub fn lgo_open(dir: str, passphrase: [u8]) -> Vec<db_legacy.LgVault> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
-    let files = lgr_read_dir(dir)?
+    lgo_open_split(dir, "", passphrase)?
+}
+
+/// `lgo_open` for a store split over two trees (iOS: private dir plus App Group dir).
+pub fn lgo_open_split(dir: str, shared_dir: str, passphrase: [u8]) -> Vec<db_legacy.LgVault> needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let files = lgr_read_split(dir, shared_dir)?
     let res = try { db_legacy.lg_open(files.view_of(), passphrase)? }
     for i in 0u64..files.len() { hx_wipe_vec_mut(mut files[i].bytes) }
     match move res {
@@ -61,7 +66,13 @@ pub struct LgoImported {
 /// items, plus the origin record with the rendezvous secrets.
 pub fn lgo_import_vault(v: db_legacy.LgVault, new_dir: str, password: [u8]) -> LgoImported
     needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
-    let init = vo_init_headless(new_dir, std.slice.to_vec(password))?
+    lgo_import_vault_kdf(v, new_dir, password, vo_select_kdf_quiet())?
+}
+
+/// `lgo_import_vault` with caller-chosen Argon2id parameters (mobile: random per-vault passwords).
+pub fn lgo_import_vault_kdf(v: db_legacy.LgVault, new_dir: str, password: [u8], kdf: db_crypto.Argon2Params) -> LgoImported
+    needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { CliError } {
+    let init = vo_init_headless_kdf(new_dir, std.slice.to_vec(password), kdf)?
     let sess = la_unlock(new_dir, std.text.from_utf8_slice(password) ?? "", init.secret_key_hex)?
     defer la_wipe(mut sess)
     let n = la_legacy_import(sess, v)?
@@ -79,6 +90,38 @@ priv fn lgo_read_line_prompt(env: str, prompt: str) -> Vec<u8> needs { std.sys.E
 
 /// `deadbolt import --legacy [DIR] [--vault NEW] [--old-vault NAME]`.
 pub fn lgo_import_cli(args: Vec<str>) needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let _ = lgo_import_run(args, .None)?
+}
+
+/// Reads one line from stdin (without the line break); `.None` at end of input.
+priv fn lgo_read_line() -> Option<Vec<u8>> needs { std.sys.Stdio } fails { CliError } {
+    let raw: Vec<u8> = []
+    let chunk = std.bytes.Bytes.with_capacity(256u64)
+    defer chunk.zeroize()
+    let got_any = false
+    loop {
+        chunk.clear()
+        let n: u64 = try { std.sys.Stdio.read_in(mut chunk)? } catch { _ => fail .Io }
+        if n == 0u64 { break }
+        got_any = true
+        let cv: [u8] = chunk.view_of()
+        let nl = false
+        for j in 0u64..cv.len() {
+            if cv[j] == 10u8 { nl = true; break }
+            if raw.len() >= HX_PASSWORD_MAX_BYTES { hx_wipe_vec_mut(mut raw); fail .Usage }
+            raw.push(cv[j])
+        }
+        if nl { break }
+    }
+    if !got_any { return .None }
+    while raw.len() > 0u64 && raw[raw.len() - 1u64] == 13u8 { let _ = raw.pop() catch { _ => 0u8 } }
+    .Some(raw)
+}
+
+/// Imports the old vaults (as `import --legacy` args say). With `old_pw` set, uses it instead of
+/// asking. Returns each new vault's `(old name, folder)`.
+priv fn lgo_import_run(args: Vec<str>, old_pw_in: Option<Vec<u8>>) -> Vec<(str, str)> needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+    let made: Vec<(str, str)> = []
     let dir_opt: Option<str> = .None
     let vault_opt: Option<str> = .None
     let which: str = ""
@@ -99,7 +142,7 @@ pub fn lgo_import_cli(args: Vec<str>) needs { crypto.Crypto, std.sys.Env, std.sy
     }
     if !lgo_is_store(dir) { std.sys.Stdio.eprintln("error: $dir is not an old Deadbolt data folder"); fail CliError.NotFound }
     let target: str = fo_resolve_vault(vault_opt)?
-    let old_pw = std.bytes.Bytes.from_vec(lgo_read_line_prompt(LGO_PASS_ENV, LGO_PROMPT)?)
+    let old_pw = std.bytes.Bytes.from_vec(if old_pw_in is .Some(p) { p.clone() } else { lgo_read_line_prompt(LGO_PASS_ENV, LGO_PROMPT)? })
     defer old_pw.zeroize()
     if old_pw.len() == 0u64 { fail .Usage }
     let new_pw = std.bytes.Bytes.from_vec(if std.sys.Env.var("DEADBOLT_PASSWORD") is .Some(v) { hx_str_to_vec(v) } else { std.slice.to_vec(old_pw.view_of()) })
@@ -108,10 +151,14 @@ pub fn lgo_import_cli(args: Vec<str>) needs { crypto.Crypto, std.sys.Env, std.sy
     defer { for k in 0u64..vaults.len() { db_legacy.lg_wipe_vault(mut vaults[k]) } }
     let picked: Vec<u64> = []
     for k in 0u64..vaults.len() { if which.len() == 0u64 || vaults[k].name == which { picked.push(k) } }
+    // The biggest vault goes into the target folder itself; any others go next to it.
+    let best: u64 = 0u64
+    for k in 1u64..picked.len() { if vaults[picked[k]].items.len() > vaults[picked[best]].items.len() { best = k } }
+    if best != 0u64 { let t = picked[0u64]; picked[0u64] = picked[best]; picked[best] = t }
     if picked.is_empty() { std.sys.Stdio.eprintln("error: no old vault named \"$which\""); fail CliError.NotFound }
     for pi in 0u64..picked.len() {
         let v = vaults[picked[pi]]
-        let nd: str = if picked.len() == 1u64 { "${target}" } else { "${hx_trim_dir(target)}-${v.name}" }
+        let nd: str = if pi == 0u64 { "${target}" } else { "${hx_trim_dir(target)}-${v.name}" }
         if v.removed { std.sys.Stdio.eprintln("warning: this device was removed from \"${v.name}\"; importing what it last had") }
         let res = lgo_import_vault(v, nd, new_pw.view_of())?
         let (nm, items) = (res.name.clone(), res.items)
@@ -119,8 +166,10 @@ pub fn lgo_import_cli(args: Vec<str>) needs { crypto.Crypto, std.sys.Env, std.sy
         for w in res.init.recovery_words { out.push(" $w") }
         out.push("\n")
         hx_write_out(out)?
+        made.push((res.name.clone(), res.dir.clone()))
     }
     std.sys.Stdio.eprintln("run `deadbolt legacy listen` on each device that imported it to merge them into one vault")
+    made
 }
 
 /// `pair join --code ...` into a vault made from an old vault: join with this device's keys and
@@ -162,15 +211,51 @@ pub fn lgo_cli(args: Vec<str>, vault: str, relay: Option<str>, timeout_ms: u64, 
         lgn_listen(vault, relay, timeout_ms, use_udp)?
     } else { fail .Usage }
 }
-/// First run: `deadbolt init` with an old store present. With DEADBOLT_LEGACY_PASSPHRASE set it
-/// imports the old vault into `vault_dir` instead of creating an empty one (returns true);
-/// otherwise it says how to bring it over and the empty init goes ahead.
-pub fn lgo_init_from_legacy(vault_dir: str) -> bool needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
+/// First run: `deadbolt init` with an old store present. Takes the old passphrase from
+/// DEADBOLT_LEGACY_PASSPHRASE, or asks for it on stdin when no new password was given
+/// (`--password` / DEADBOLT_PASSWORD); an empty line starts a new, empty vault instead. Imports
+/// every old vault (the first into `vault_dir`), adds each to the vault registry by its old name
+/// and returns true. Returns false when the empty init should go ahead.
+pub fn lgo_init_from_legacy(vault_dir: str, pw_flag_given: bool) -> bool needs { crypto.Crypto, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { CliError } {
     let .Some(dir) = lgo_detect() else { return false }
-    if std.sys.Env.var(LGO_PASS_ENV) is .None {
-        std.sys.Stdio.eprintln("$LGO_PROMPT\nTo bring it over instead of starting empty: deadbolt import --legacy --vault $vault_dir")
+    let env_pw = std.sys.Env.var(LGO_PASS_ENV) is .Some(_)
+    if !env_pw && (pw_flag_given || std.sys.Env.var("DEADBOLT_PASSWORD") is .Some(_)) {
+        std.sys.Stdio.eprintln("Found your old Deadbolt vault in $dir.\nTo bring it over instead of starting empty: deadbolt import --legacy --vault $vault_dir")
         return false
     }
-    lgo_import_cli(["--legacy", dir, "--vault", vault_dir.clone()])?
+    let made: Vec<(str, str)> = []
+    if env_pw {
+        made = lgo_import_run(["--legacy", dir.clone(), "--vault", vault_dir.clone()], .None)?
+    } else {
+        let tries: u64 = 0u64
+        loop {
+            std.sys.Stdio.eprintln(if tries == 0u64 { "$LGO_PROMPT\n(press Enter to start a new, empty vault instead)" } else { "That passphrase didn't open it. Try again, or press Enter to start empty:" })
+            let .Some(line) = lgo_read_line()? else { if tries > 0u64 { fail CliError.Auth } else { return false } }
+            let pw = std.bytes.Bytes.from_vec(line)
+            defer pw.zeroize()
+            if pw.len() == 0u64 { std.sys.Stdio.eprintln("starting a new, empty vault"); return false }
+            let res = try { lgo_import_run(["--legacy", dir.clone(), "--vault", vault_dir.clone()], .Some(std.slice.to_vec(pw.view_of())))? }
+            match move res {
+                .Ok(m) => { made = m; break }
+                .Err(e) => {
+                    tries += 1u64
+                    if e != CliError.Auth || tries >= 5u64 { fail e }
+                }
+            }
+        }
+    }
+    lgo_register(made.view_of())
     true
+}
+
+/// Adds the imported vaults to the vault registry under their old names and makes the first one
+/// active. Best effort: a name already taken or an unusable path is left out.
+priv fn lgo_register(made: [(str, str)]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let reg = try { vr_default_path()? }
+    let .Ok(rp) = reg else { return () }
+    for i in 0u64..made.len() {
+        let (name, d) = (made[i].0.clone(), made[i].1.clone())
+        if (try { vr_add(rp, name, d)? }) is .Err(_) { continue }
+        if i == 0u64 && (try { vr_use(rp, name)? }) is .Ok(_) { std.sys.Stdio.eprintln("vault \"$name\" is now the default (deadbolt vaults list)") }
+    }
 }

@@ -289,13 +289,26 @@ pub fn lgn_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
     if pw_buf.len() == 0u64 { fail .Usage }
     let sk: [u8; 32] = hx_read_secret_key()?
     defer db_crypto.wipe_bytes(mut sk)
+    let _ = lgn_run(vault_dir, pw_buf.view_of(), sk, relay_flag, timeout_ms, use_udp, true)?
+}
+
+/// The rendezvous loop behind `lgn_listen`, for hosts that hold the password and secret key
+/// themselves (desktop, mobile). Returns this device's new secret key (hex) when it joined another
+/// vault, `.None` when it kept its own. `print_join` writes `joined vault` / `secret_key:` to stdout.
+pub fn lgn_run(vault_dir: str, pw: [u8], sk_in: [u8; 32], relay_flag: Option<str>, timeout_ms: u64, use_udp: bool, print_join: bool) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
+    fails { CliError } {
+    if pw.len() == 0u64 { fail .Usage }
+    let sk: [u8; 32] = sk_in
+    defer db_crypto.wipe_bytes(mut sk)
     let relay = nh_relay_url(relay_flag)
     let start = nh_now_ns()
     let deadline: u64 = if timeout_ms == 0u64 { std.u64.MAX } else { start.saturating_add(timeout_ms.saturating_mul(1_000_000u64)) }
     let sync_peer: Option<[u8; 32]> = .None
+    let joined: Option<str> = .None
     while nh_now_ns() < deadline {
         let sh = vo_store_handle(vault_dir)?
-        let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+        let u = vo_unlock(sh.root, std.slice.to_vec(pw), sk)?
         defer vo_wipe_unlocked(mut u)
         let .Some(origin) = lgs_load(sh.root, u.ed_seed)? else {
             std.sys.Stdio.eprintln("error: this vault was not imported from an old Deadbolt vault")
@@ -307,7 +320,7 @@ pub fn lgn_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
         if sync_peer is .Some(p) {
             sync_peer = .None
             let su = u.clone()
-            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut su, pw_buf.view_of(), sk, .Some(p), LGN_SYNC_TIMEOUT_MS)? }
+            let st = try { nps_sync_loop(mut h, vault_dir, sh, mut su, pw, sk, .Some(p), LGN_SYNC_TIMEOUT_MS)? }
             vo_wipe_unlocked(mut su)
             match st {
                 .Ok(s) => { let (sn, rc) = (s.sent, s.recv); std.sys.Stdio.eprintln("synced the merge with ${nps_short(p)} (sent=$sn recv=$rc)") }
@@ -316,20 +329,22 @@ pub fn lgn_listen(vault_dir: str, relay_flag: Option<str>, timeout_ms: u64, use_
         }
         let me = hx_encode(u.bootstrap.device_ed_pk)
         std.sys.Stdio.eprintln("looking for devices that imported the same old vault as $me on $relay")
-        let res = try { lgn_loop(mut h, sh.root, sh, u, origin, pw_buf.view_of(), sk, deadline)? }
+        let res = try { lgn_loop(mut h, sh.root, sh, u, origin, pw, sk, deadline)? }
         nh_close(move h)
         match move res {
             .Err(e) => fail e,
             .Ok(next) => match move next {
-                .Stop => return (),
+                .Stop => return joined,
                 .Restart => (),
                 .Joined { peer, sk_hex } => {
-                    hx_write_out("joined vault\nsecret_key: $sk_hex\n")?
+                    if print_join { hx_write_out("joined vault\nsecret_key: $sk_hex\n")? }
                     db_crypto.wipe_bytes(mut sk)
                     sk = hx_decode_32(sk_hex)?
+                    joined = .Some(sk_hex.clone())
                     sync_peer = .Some(peer)
                 }
             },
         }
     }
+    joined
 }

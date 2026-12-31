@@ -46,3 +46,22 @@ pub fn lgr_read_dir(dir: str) -> Vec<db_legacy.LgFile> needs { std.sys.Fs } fail
     out.sort_by { a, b => std.bytes.cmp(std.bytes.of_str(a.path), std.bytes.of_str(b.path)) }
     out
 }
+
+/// iOS kept an old store in two trees: the app's private dir (`device/`, logs) and the App Group's
+/// `deadbolt` dir (`v/<id>/gen-<n>.pack`, `v/<id>/outbox/`). Reads both as one tree; a path in
+/// `private_dir` wins over the same path in `shared_dir`. An empty or missing `shared_dir` reads
+/// only `private_dir`.
+pub fn lgr_read_split(private_dir: str, shared_dir: str) -> Vec<db_legacy.LgFile> needs { std.sys.Fs } fails { CliError } {
+    let out = lgr_read_dir(private_dir)?
+    if shared_dir.is_empty() || shared_dir == private_dir || !(std.sys.Fs.exists(hx_join_path(shared_dir, "v")) ?? false) { return out }
+    let extra = lgr_read_dir(hx_join_path(shared_dir, "v"))?
+    for f in move extra {
+        let path = "v/${f.path}"
+        let dup = false
+        for i in 0u64..out.len() { if out[i].path == path { dup = true; break } }
+        if dup { let w = f; hx_wipe_vec_mut(mut w.bytes); continue }
+        out.push(db_legacy.LgFile { path, bytes: f.bytes })
+    }
+    out.sort_by { a, b => std.bytes.cmp(std.bytes.of_str(a.path), std.bytes.of_str(b.path)) }
+    out
+}

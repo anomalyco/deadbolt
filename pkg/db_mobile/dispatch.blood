@@ -101,6 +101,7 @@ priv fn dbf_dispatch(req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.s
     }
     if op.starts_with("viewer_") { return dbf_dispatch_viewer(op, req)? }
     if op.starts_with("pair_") { return dbf_dispatch_pair(op, req)? }
+    if op.starts_with("legacy_") { return dbf_dispatch_legacy(op, req)? }
     dbf_dispatch_session(op, req)?
 }
 
