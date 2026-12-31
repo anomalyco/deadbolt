@@ -75,7 +75,7 @@ pub fn dbf_vault_kdf() -> db_crypto.Argon2Params {
     db_crypto.Argon2Params { mem_kib: db_crypto.ARGON2_MIN_MEM_KIB, time_cost: 1u32, lanes: 1u32 }
 }
 
-priv fn dbf_pass_key(params: db_crypto.Argon2Params, passphrase: str, salt: [u8]) -> [u8; 32] fails { DbfFail } {
+priv fn dbf_pass_key(params: db_crypto.Argon2Params, passphrase: str, salt: [u8]) -> [u8; 32] needs { crypto.Crypto } fails { DbfFail } {
     let empty: [u8; 0] = []
     let pw = std.bytes.of_str(passphrase)
     defer db_crypto.wipe_bytes(mut pw)
