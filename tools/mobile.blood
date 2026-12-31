@@ -100,6 +100,32 @@ priv fn mb_ffi_test(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     mb_rmtree(scratch)
 }
 
+/// Live check over a real relay: builds the CLI and `pkg/db_ffi_ios/abi/live_test.c`, then
+/// pairs the mobile core with a CLI vault by four-word code and syncs both ways.
+priv fn mb_ffi_live(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ToolError } {
+    let out = tl_join(root, ".build/ffi")
+    mb_mkdir(out)?
+    tl_println("==> build pkg/db_ffi_ios (host staticlib) and the deadbolt CLI")?
+    tk_run(mb_blood(), [
+        "--no-color", "build", "db_ffi_ios.main", "--emit", "staticlib",
+        "--emit-header", ".build/ffi/deadbolt.h", "--rt-prefix", "dbf_rt", "-o", ".build/ffi/libdeadbolt.a",
+    ], root)?
+    tk_run(mb_blood(), ["--no-color", "build", "deadbolt_cli.main", "-o", ".build/ffi/deadbolt"], root)?
+    let cc = std.sys.Env.var_non_empty("CC") ?? "cc"
+    let libs: Vec<str> = ["-I.build/ffi", "pkg/db_ffi_ios/abi/live_test.c", ".build/ffi/libdeadbolt.a", "-o", ".build/ffi/live_test"]
+    if std.os.linux() {
+        libs.push("-lpthread")
+        libs.push("-lm")
+        libs.push("-ldl")
+    }
+    tk_run(cc, libs.view_of(), root)?
+    let scratch = tl_join(out, "live-scratch")
+    mb_rmtree(scratch)
+    mb_mkdir(scratch)?
+    tl_println("==> pair with a CLI vault and sync both ways")?
+    tk_run(tl_join(out, "live_test"), [scratch.clone(), tl_join(out, "deadbolt")], root)?
+    mb_rmtree(scratch)
+}
 /// Builds `ios/Generated/DeadboltCore.xcframework` (macOS). Without full Xcode,
 /// `BLOOD_IOS_SDK` / `BLOOD_IOS_SIMULATOR_SDK` fall back to the macOS SDK: the
 /// static archives hold only Blood objects, so no iOS SDK headers or libraries are read.

@@ -32,6 +32,10 @@ jobs:
         run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
       - name: Mobile C ABI test
         run: blood --no-color run tools.main -- ffi-test
+      - name: Mobile C ABI pairs with a CLI vault and syncs (dev relay)
+        env:
+          DEADBOLT_RELAY: dev
+        run: blood --no-color run tools.main -- ffi-live
 
   ios-simulator:
     runs-on: macos-26
