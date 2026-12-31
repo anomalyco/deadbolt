@@ -1,4 +1,4 @@
-/// Recovery coding: RS(24, 20) over GF(2^10) and Shamir secret sharing over GF(2^8)
+/// Recovery coding: RS(24, 20) over GF(2^10)
 /// (Wave 1b hole `recovery`, prefix `rec_`).
 /// Matches `docs/ARCHITECTURE.md` D3 for RS(24, 20); see `INTERFACE.md` §3.4.
 namespace db_vault
@@ -21,10 +21,6 @@ pub const REC_RS_PARITY: u64 = 4
 pub const REC_ROOT_ENTROPY_LEN: u64 = 24
 /// Packed root payload length in bytes (1-byte header + 24-byte entropy = 200 bits).
 pub const REC_ROOT_PACKED_LEN: u64 = 25
-/// GF(2^8) irreducible polynomial for Shamir sharing: `x^8 + x^4 + x^3 + x + 1` (0x11b).
-pub const REC_GF256_POLY: u16 = 0x011bu16
-/// Shamir secret length in bytes (256 bits).
-pub const REC_SHAMIR_SECRET_LEN: u64 = 32
 /// BLAKE3 derive-key context for the 16-byte recovery key identifier.
 pub const REC_KEY_ID_DOMAIN: str = "deadbolt.v1.recovery-key-id"
 /// Byte length of the truncated recovery key identifier.
@@ -55,14 +51,6 @@ pub struct RsDecoded {
     pub codeword: [u16; 24],
     pub errors_corrected: u8,
     pub erasures_corrected: u8,
-}
-
-/// One Shamir secret share over GF(2^8) for a 32-byte secret (`index` in `1..=255`).
-/// Callers must wipe `value` via `db_crypto.wipe_bytes` once finished.
-@derive(Copy)
-pub struct ShamirShare {
-    pub index: u8,
-    pub value: [u8; 32],
 }
 
 /// Opaque zero of a u16 array so LLVM cannot dead-store-eliminate the wipe.
@@ -166,46 +154,6 @@ priv fn rec_gf10_syndromes(w: [u16; 24]) -> [u16; 4] {
 /// Return true iff any of the four RS syndromes is nonzero.
 priv fn rec_syndromes_nonzero(syn: [u16; 4]) -> bool {
     (syn[0] | syn[1] | syn[2] | syn[3]) != 0u16
-}
-
-/// Branchless constant-time GF(2^8) multiply mod `x^8 + x^4 + x^3 + x + 1` (no tables).
-priv fn rec_gf8_mul(a: u8, b: u8) -> u8 {
-    let x: u16 = a.to_u16()
-    let y: u16 = b.to_u16()
-    let acc: u16 = 0u16
-    let i: u64 = 0u64
-    while i < 8u64 {
-        let bit: u16 = (y & 1u16).black_box()
-        let mask: u16 = (bit * 0xffffu16).black_box()
-        acc = acc ^ (x & mask)
-        let hi: u16 = ((x >> 7u16) & 1u16).black_box()
-        let hmask: u16 = (hi * 0xffffu16).black_box()
-        x = ((x << 1u16) ^ (REC_GF256_POLY & hmask)) & 0x00ffu16
-        y = y >> 1u16
-        i += 1u64
-    }
-    (acc & 0x00ffu16).to_u8()
-}
-
-/// Branchless Fermat inversion in GF(2^8): `a^254` (0 maps to 0).
-priv fn rec_gf8_inv(a: u8) -> u8 {
-    let r: u8 = 1u8
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r = rec_gf8_mul(r, a)
-    r = rec_gf8_mul(r, r)
-    r
 }
 
 /// MSB-first bit-pack `header[1] || entropy[24]` (200 bits) into 20 10-bit symbols.
@@ -559,140 +507,4 @@ pub fn rec_rs_decode_verified(
         fail .BadChecksum
     }
     decoded
-}
-
-/// Deterministic Shamir split over GF(2^8) for a 32-byte secret (requires `threshold >= 2`).
-pub fn rec_shamir_split(
-    secret: [u8; 32],
-    threshold: u8,
-    shares: u8,
-    coeffs: [u8],
-) -> Vec<ShamirShare> fails { VaultError } {
-    let t: u64 = threshold.to_u64()
-    let n: u64 = shares.to_u64()
-    if t < 2u64 {
-        fail .InvalidParam
-    }
-    if t > n {
-        fail .InvalidParam
-    }
-    if coeffs.len() != (t - 1u64) * REC_SHAMIR_SECRET_LEN {
-        fail .InvalidParam
-    }
-    let out: Vec<ShamirShare> = Vec.with_capacity(n)
-    let si: u64 = 1u64
-    while si <= n {
-        let xi: u8 = si.to_u8()
-        let val: [u8; 32] = [0u8; 32]
-        let b: u64 = 0u64
-        while b < REC_SHAMIR_SECRET_LEN {
-            let acc: u8 = secret[b]
-            let pw: u8 = 1u8
-            let d: u64 = 1u64
-            while d < t {
-                pw = rec_gf8_mul(pw, xi)
-                let idx: u64 = (d - 1u64) * REC_SHAMIR_SECRET_LEN + b
-                acc = acc ^ rec_gf8_mul(coeffs[idx], pw)
-                d += 1u64
-            }
-            val[b] = acc
-            b += 1u64
-        }
-        out.push(ShamirShare { index: xi, value: val })
-        db_crypto.wipe_bytes(mut val)
-        si += 1u64
-    }
-    out
-}
-
-/// Shamir Lagrange combine at `x = 0` over GF(2^8), checking any extra shares (`threshold >= 2`).
-pub fn rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError } {
-    let t: u64 = threshold.to_u64()
-    let n: u64 = shares.len()
-    if t < 2u64 || n < t || n > 255u64 {
-        fail .InvalidParam
-    }
-    let seen: [bool; 256] = [false; 256]
-    let i: u64 = 0u64
-    while i < n {
-        let idx: u8 = shares[i].index
-        if idx == 0u8 {
-            fail .InvalidParam
-        }
-        let slot: u64 = idx.to_u64()
-        if seen[slot] {
-            fail .InvalidParam
-        }
-        seen[slot] = true
-        i += 1u64
-    }
-
-    let lags: [u8; 256] = [0u8; 256]
-    defer db_crypto.wipe_bytes(mut lags)
-
-    i = 0u64
-    while i < t {
-        let num: u8 = 1u8
-        let den: u8 = 1u8
-        let j: u64 = 0u64
-        while j < t {
-            if j != i {
-                num = rec_gf8_mul(num, shares[j].index)
-                den = rec_gf8_mul(den, shares[i].index ^ shares[j].index)
-            }
-            j += 1u64
-        }
-        lags[i] = rec_gf8_mul(num, rec_gf8_inv(den))
-        i += 1u64
-    }
-
-    let out: [u8; 32] = [0u8; 32]
-    i = 0u64
-    while i < t {
-        let coef: u8 = lags[i]
-        let b: u64 = 0u64
-        while b < REC_SHAMIR_SECRET_LEN {
-            out[b] = out[b] ^ rec_gf8_mul(shares[i].value[b], coef)
-            b += 1u64
-        }
-        i += 1u64
-    }
-
-    let diff: u8 = 0u8
-    let k: u64 = t
-    while k < n {
-        let xk: u8 = shares[k].index
-        let ii: u64 = 0u64
-        while ii < t {
-            let num: u8 = 1u8
-            let den: u8 = 1u8
-            let j: u64 = 0u64
-            while j < t {
-                if j != ii {
-                    num = rec_gf8_mul(num, xk ^ shares[j].index)
-                    den = rec_gf8_mul(den, shares[ii].index ^ shares[j].index)
-                }
-                j += 1u64
-            }
-            lags[ii] = rec_gf8_mul(num, rec_gf8_inv(den))
-            ii += 1u64
-        }
-        let b: u64 = 0u64
-        while b < REC_SHAMIR_SECRET_LEN {
-            let acc: u8 = 0u8
-            let ii: u64 = 0u64
-            while ii < t {
-                acc = acc ^ rec_gf8_mul(shares[ii].value[b], lags[ii])
-                ii += 1u64
-            }
-            diff = (diff | (acc ^ shares[k].value[b])).black_box()
-            b += 1u64
-        }
-        k += 1u64
-    }
-    if diff.black_box() != 0u8 {
-        db_crypto.wipe_bytes(mut out)
-        fail .BadChecksum
-    }
-    out
 }

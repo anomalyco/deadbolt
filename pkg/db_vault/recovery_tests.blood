@@ -1,4 +1,4 @@
-/// Wave 1b tests for RS(24, 20) over GF(2^10) and Shamir sharing over GF(2^8)
+/// Wave 1b tests for RS(24, 20) over GF(2^10)
 /// (hole `recovery`, prefix `rec_`).
 namespace db_vault
 
@@ -114,47 +114,6 @@ priv fn rec_t_decode_uncorrectable(cw: [u16; 24], er: [bool; 24]) -> bool {
     bad
 }
 
-priv fn rec_t_split_invalid(secret: [u8; 32], threshold: u8, shares: u8, coeffs: [u8]) -> bool {
-    let bad: bool = try { let _ = rec_shamir_split(secret, threshold, shares, coeffs)?; false } catch {
-        err => err == VaultError.InvalidParam
-    }
-    bad
-}
-
-priv fn rec_t_combine_invalid(shares: [ShamirShare], threshold: u8) -> bool {
-    let bad: bool = try { let _ = rec_shamir_combine(shares, threshold)?; false } catch {
-        err => err == VaultError.InvalidParam
-    }
-    bad
-}
-
-priv fn rec_t_combine_bad_checksum(shares: [ShamirShare], threshold: u8) -> bool {
-    let bad: bool = try { let _ = rec_shamir_combine(shares, threshold)?; false } catch {
-        err => err == VaultError.BadChecksum
-    }
-    bad
-}
-
-priv fn rec_t_make_secret() -> [u8; 32] {
-    let s: [u8; 32] = [0u8; 32]
-    let i: u64 = 0u64
-    while i < 32u64 {
-        s[i] = ((i * 7u64 + 3u64) & 0xffu64).to_u8()
-        i += 1u64
-    }
-    s
-}
-
-priv fn rec_t_make_coeffs(len: u64) -> Vec<u8> {
-    let v: Vec<u8> = Vec.with_capacity(len)
-    let i: u64 = 0u64
-    while i < len {
-        v.push(((i * 13u64 + 5u64) & 0xffu64).to_u8())
-        i += 1u64
-    }
-    v
-}
-
 priv fn rec_t_make_data() -> [u16; 20] {
     let d: [u16; 20] = [0u16; 20]
     let i: u64 = 0u64
@@ -175,8 +134,6 @@ test "rec_constants_and_generator_parity_vector" {
     assert REC_RS_PARITY == 4u64
     assert REC_ROOT_ENTROPY_LEN == 24u64
     assert REC_ROOT_PACKED_LEN == 25u64
-    assert REC_GF256_POLY == 0x011bu16
-    assert REC_SHAMIR_SECRET_LEN == 32u64
 
     let data: [u16; 20] = [
         0u16, 1u16, 2u16, 3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16,
@@ -495,185 +452,6 @@ test "rec_rs_decode_rejects_invalid_and_uncorrectable" {
     let er1: [bool; 24] = [false; 24]
     er1[5] = true
     assert rec_t_decode_uncorrectable(w3, er1)
-}
-
-test "rec_shamir_split_vectors_and_roundtrip" {
-    let secret: [u8; 32] = rec_t_make_secret()
-
-    // t = 1 is rejected (Shamir requires threshold >= 2).
-    let empty: [u8] = b""
-    assert rec_t_split_invalid(secret, 1u8, 1u8, empty)
-    assert rec_t_split_invalid(secret, 1u8, 3u8, empty)
-    let dummy_one: [ShamirShare; 1] = [ShamirShare { index: 1u8, value: secret }]
-    assert rec_t_combine_invalid(dummy_one, 1u8)
-
-    // 2-of-3 with exact oracle share bytes.
-    let coeffs32: Vec<u8> = rec_t_make_coeffs(32u64)
-    let sh3: Vec<ShamirShare> = rec_shamir_split(secret, 2u8, 3u8, coeffs32.view_of())?
-    assert sh3.len() == 3u64
-    assert sh3[0].index == 1u8
-    assert sh3[1].index == 2u8
-    assert sh3[2].index == 3u8
-    let exp1: [u8; 8] = [6u8, 24u8, 14u8, 52u8, 38u8, 96u8, 126u8, 84u8]
-    let f: u64 = 0u64
-    while f < 8u64 {
-        assert sh3[0].value[f] == exp1[f]
-        f += 1u64
-    }
-    assert sh3[0].value[30] == 94u8
-    assert sh3[0].value[31] == 68u8
-    let exp2: [u8; 8] = [9u8, 46u8, 47u8, 64u8, 109u8, 170u8, 139u8, 244u8]
-    f = 0u64
-    while f < 8u64 {
-        assert sh3[1].value[f] == exp2[f]
-        f += 1u64
-    }
-    assert sh3[1].value[30] == 216u8
-    assert sh3[1].value[31] == 247u8
-    let exp3: [u8; 8] = [12u8, 60u8, 48u8, 108u8, 84u8, 236u8, 216u8, 148u8]
-    f = 0u64
-    while f < 8u64 {
-        assert sh3[2].value[f] == exp3[f]
-        f += 1u64
-    }
-    assert sh3[2].value[30] == 83u8
-    assert sh3[2].value[31] == 111u8
-
-    // All 2-of-3 subsets recover.
-    let mask: u64 = 0u64
-    while mask < 8u64 {
-        let cnt: u64 = 0u64
-        let i: u64 = 0u64
-        while i < 3u64 {
-            if ((mask >> i) & 1u64) == 1u64 {
-                cnt += 1u64
-            }
-            i += 1u64
-        }
-        if cnt == 2u64 {
-            let sub: Vec<ShamirShare> = Vec.with_capacity(2u64)
-            i = 0u64
-            while i < 3u64 {
-                if ((mask >> i) & 1u64) == 1u64 {
-                    sub.push(sh3[i])
-                }
-                i += 1u64
-            }
-            let got: [u8; 32] = rec_shamir_combine(sub.view_of(), 2u8)?
-            assert rec_t_eq_u8_32(got, secret)
-        }
-        mask += 1u64
-    }
-
-    // 3-of-5 with exact oracle share prefixes.
-    let coeffs64: Vec<u8> = rec_t_make_coeffs(64u64)
-    let sh5: Vec<ShamirShare> = rec_shamir_split(secret, 3u8, 5u8, coeffs64.view_of())?
-    assert sh5.len() == 5u64
-    let s1: [u8; 4] = [163u8, 170u8, 177u8, 248u8]
-    let s5: [u8; 4] = [9u8, 55u8, 200u8, 60u8]
-    f = 0u64
-    while f < 4u64 {
-        assert sh5[0].value[f] == s1[f]
-        assert sh5[4].value[f] == s5[f]
-        f += 1u64
-    }
-
-    // All C(5,3) = 10 subsets of 3-of-5 recover.
-    let mask5: u64 = 0u64
-    while mask5 < 32u64 {
-        let cnt: u64 = 0u64
-        let i: u64 = 0u64
-        while i < 5u64 {
-            if ((mask5 >> i) & 1u64) == 1u64 {
-                cnt += 1u64
-            }
-            i += 1u64
-        }
-        if cnt == 3u64 {
-            let sub: Vec<ShamirShare> = Vec.with_capacity(3u64)
-            i = 0u64
-            while i < 5u64 {
-                if ((mask5 >> i) & 1u64) == 1u64 {
-                    sub.push(sh5[i])
-                }
-                i += 1u64
-            }
-            let got: [u8; 32] = rec_shamir_combine(sub.view_of(), 3u8)?
-            assert rec_t_eq_u8_32(got, secret)
-        }
-        mask5 += 1u64
-    }
-
-    // Extra consistent shares verify cleanly.
-    let got_all3: [u8; 32] = rec_shamir_combine(sh3.view_of(), 2u8)?
-    assert rec_t_eq_u8_32(got_all3, secret)
-    let got_all5: [u8; 32] = rec_shamir_combine(sh5.view_of(), 3u8)?
-    assert rec_t_eq_u8_32(got_all5, secret)
-}
-
-test "rec_shamir_rejects_bad_params_and_inconsistent_extra_shares" {
-    let secret: [u8; 32] = rec_t_make_secret()
-    let coeffs32: Vec<u8> = rec_t_make_coeffs(32u64)
-    let coeffs33: Vec<u8> = rec_t_make_coeffs(33u64)
-    let coeffs31: Vec<u8> = rec_t_make_coeffs(31u64)
-    let empty: [u8] = b""
-
-    // Split parameter validation.
-    assert rec_t_split_invalid(secret, 0u8, 3u8, empty)
-    assert rec_t_split_invalid(secret, 4u8, 3u8, coeffs32.view_of())
-    assert rec_t_split_invalid(secret, 1u8, 0u8, empty)
-    assert rec_t_split_invalid(secret, 2u8, 3u8, coeffs31.view_of())
-    assert rec_t_split_invalid(secret, 2u8, 3u8, coeffs33.view_of())
-    assert rec_t_split_invalid(secret, 1u8, 2u8, coeffs32.view_of())
-    assert rec_t_split_invalid(secret, 0u8, 0u8, empty)
-
-    let sh3: Vec<ShamirShare> = rec_shamir_split(secret, 2u8, 3u8, coeffs32.view_of())?
-    assert sh3.len() == 3u64
-
-    // Combine parameter validation.
-    assert rec_t_combine_invalid(sh3.view_of(), 0u8)
-    let one: Vec<ShamirShare> = Vec.with_capacity(1u64)
-    one.push(sh3[0])
-    assert rec_t_combine_invalid(one.view_of(), 2u8)
-
-    assert rec_t_combine_invalid(sh3.view_of(), 1u8)
-    let zero_share = ShamirShare { index: 0u8, value: sh3[0].value }
-    let zvec: Vec<ShamirShare> = Vec.with_capacity(2u64)
-    zvec.push(zero_share)
-    zvec.push(sh3[1])
-    assert rec_t_combine_invalid(zvec.view_of(), 2u8)
-
-    let dup: Vec<ShamirShare> = Vec.with_capacity(2u64)
-    dup.push(sh3[0])
-    dup.push(sh3[0])
-    assert rec_t_combine_invalid(dup.view_of(), 2u8)
-
-    // Inconsistent extra share fails BadChecksum (corrupted value and wrong polynomial).
-    let bad: Vec<ShamirShare> = Vec.with_capacity(3u64)
-    bad.push(sh3[0])
-    bad.push(sh3[1])
-    let corrupt = ShamirShare { index: sh3[2].index, value: sh3[2].value }
-    corrupt.value[0] = corrupt.value[0] ^ 1u8
-    bad.push(corrupt)
-    assert rec_t_combine_bad_checksum(bad.view_of(), 2u8)
-
-    let other_secret: [u8; 32] = [0u8; 32]
-    let other: Vec<ShamirShare> = rec_shamir_split(other_secret, 2u8, 3u8, coeffs32.view_of())?
-    let wrong_extra: Vec<ShamirShare> = Vec.with_capacity(3u64)
-    wrong_extra.push(sh3[0])
-    wrong_extra.push(sh3[1])
-    wrong_extra.push(other[2])
-    assert rec_t_combine_bad_checksum(wrong_extra.view_of(), 2u8)
-
-    // 256 shares is rejected immediately with InvalidParam.
-    let too_many: Vec<ShamirShare> = Vec.with_capacity(256u64)
-    let si: u64 = 0u64
-    while si < 256u64 {
-        let idx: u8 = if si < 255u64 { (si + 1u64).to_u8() } else { 1u8 }
-        too_many.push(ShamirShare { index: idx, value: secret })
-        si += 1u64
-    }
-    assert rec_t_combine_invalid(too_many.view_of(), 2u8)
 }
 
 test "rec_rs_singleton_bound_and_syndrome_or_regressions" {
