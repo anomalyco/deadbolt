@@ -1,7 +1,7 @@
 package com.anomaly.deadbolt.state
 
-/** First run's steps: a welcome, then the passphrase that creates the first vault. */
-enum class OnboardingStep { Welcome, Create }
+/** First run's steps: a welcome, then the passphrase that creates or joins the first vault. */
+enum class OnboardingStep { Welcome, Create, Join }
 
 /** First run's rules, free of Android so they're unit tested. */
 object OnboardingSteps {

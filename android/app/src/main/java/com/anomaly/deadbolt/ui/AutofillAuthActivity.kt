@@ -50,7 +50,6 @@ import com.anomaly.deadbolt.autofill.EXTRA_WEB_DOMAIN
 import com.anomaly.deadbolt.core.MobileItemSummary
 import com.anomaly.deadbolt.core.MobileSession
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
-import com.anomaly.deadbolt.crypto.DeviceSecretBox
 import com.anomaly.deadbolt.ui.theme.DeadboltTheme
 import com.anomaly.deadbolt.ui.theme.Hairline
 import com.anomaly.deadbolt.ui.theme.Obsidian
@@ -132,7 +131,7 @@ class AutofillAuthActivity : FragmentActivity() {
 
     private fun openVaults(passphrase: String) {
         val dataDir = java.io.File(filesDir, "deadbolt").absolutePath
-        val s = MobileSession.unlockPassphrase(dataDir, passphrase, DeviceSecretBox())
+        val s = MobileSession.unlockPassphrase(dataDir, passphrase)
         session = s
         val names = s.listVaults().associate { it.id to it.name }
         val logins = s.listItems(null).filter(::fillable).map { Login(names[it.vaultId].orEmpty(), it) }

@@ -8,9 +8,24 @@ sealed class MobileException(message: String) : Exception(message) {
     class WrongPassphrase : MobileException("Wrong passphrase.")
     class NotFound(message: String) : MobileException(message)
     class InvalidInput(message: String) : MobileException(message)
+    class Network(message: String) : MobileException(message)
+    class Cancelled : MobileException("Cancelled.")
     class Internal(message: String) : MobileException(message)
 
     companion object {
+        /** Maps a device-API `error.code` to a typed failure. */
+        fun of(code: String, message: String): MobileException = when (code) {
+            "locked" -> Locked()
+            "not_initialized" -> NotInitialized()
+            "already_initialized" -> AlreadyInitialized()
+            "wrong_passphrase", "invalid_biometric" -> WrongPassphrase()
+            "not_found" -> NotFound(message)
+            "invalid_input", "conflict", "forbidden" -> InvalidInput(message)
+            "network" -> Network(message)
+            "expired" -> Cancelled()
+            else -> Internal(message)
+        }
+
         /** Maps a core `error` string to a typed failure. */
         fun from(error: String): MobileException = when (error) {
             "authentication failed" -> WrongPassphrase()
@@ -26,9 +41,14 @@ data class MobileVaultInfo(
     val name: String,
     val isDefault: Boolean,
     val itemCount: Int,
+    /** Active devices in the vault, this one included. */
+    val members: Int = 1,
 )
 
 data class MobileVaultCreated(val vault: MobileVaultInfo, val recoveryKit: String)
+
+/** A running pairing: its code shows up in [MobileSession.pairingCode] once the relay has it. */
+@JvmInline value class MobilePairing(val handle: String)
 
 data class MobileField(val name: String, val kind: String, val value: String) {
     override fun toString(): String = "MobileField(name=$name, kind=$kind)"

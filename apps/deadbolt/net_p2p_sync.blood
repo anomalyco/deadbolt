@@ -115,6 +115,8 @@ priv fn nps_listen_loop(mut h: NhHost, sh: db_store.StoreHandle, u: UnlockedVaul
     let deadline: u64 = if timeout_ms == 0u64 { std.u64.MAX } else { start.saturating_add(timeout_ms.saturating_mul(1_000_000u64)) }
     let srvs: Vec<NpsSrv> = []
     while nh_now_ns() < deadline {
+        // App hosts stop a listener through their Env layer; a shell never sets this.
+        if std.sys.Env.var(PP_CANCEL_ENV) is .Some(_) { break }
         nh_pump(mut h, 25u64)?
         while nh_take_offer(mut h) is .Some(o) {
             let who = nps_short(o.peer)

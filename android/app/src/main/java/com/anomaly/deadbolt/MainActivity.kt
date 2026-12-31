@@ -48,6 +48,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         controller.refreshItems()
+        controller.onAppForegrounded()
     }
 
     // Revealed secrets hide as soon as the app leaves the foreground or shows in the app switcher.

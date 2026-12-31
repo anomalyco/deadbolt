@@ -3,88 +3,63 @@ package com.anomaly.deadbolt.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.SecureRandom
-
-/** Seals the per-vault secret key at rest (Android Keystore on device, plain in JVM tests). */
-interface SecretBox {
-    fun seal(plain: ByteArray): String
-    fun open(sealed: String): ByteArray
-}
 
 /**
- * This device's vaults on top of the stateless Blood engine. Each vault is one
- * file, `<dataDir>/vaults/<id>.json`, holding its name, its sealed secret key
- * and the engine's encrypted state blob. Unlocking runs Argon2id once per vault
- * and keeps only the derived unlock keys; every write re-seals the blob under a
- * fresh nonce and replaces the file atomically.
+ * This device's vaults in the Blood core (`pkg/db_mobile`). One passphrase opens the
+ * device keyring (`<dataDir>/device`), which holds every vault's random password and
+ * secret key; the core keeps the unlocked session behind an opaque handle. Item lists
+ * are cached per vault here and refreshed after every write, sync and pairing.
+ *
+ * Sync and pairing run over blood-p2p (relay p2p.anoma.ly by default): [sync] dials every
+ * other member for one round, [listen] answers their rounds while the app is open, and
+ * [hostPairing] shows a four-word code another device joins with [joinVault].
  */
 class MobileSession private constructor(
-    private val dataDir: File,
-    private val box: SecretBox,
+    private val handle: String,
     private var passphrase: String?,
-    private val fastKdf: Boolean,
 ) {
-    private class Open(
-        val id: String,
-        var name: String,
-        var blob: String,
-        var unlockKey: String,
-        var items: List<MobileItemSummary>,
-    )
-
-    private val vaults = LinkedHashMap<String, Open>()
-    private val random = SecureRandom()
+    private val items = HashMap<String, List<MobileItemSummary>>()
 
     // ------------------------------------------------------------------ vaults
 
     @Synchronized
     fun createVault(name: String): MobileVaultCreated {
-        val pw = passphrase ?: throw MobileException.Locked()
-        val res = Core.call(
-            "vault_init",
-            mapOf("password" to pw, "rand_hex" to randomHex(INIT_RAND_LEN), "fast_kdf" to fastKdf),
-        )
-        val id = res.getString("vault_id")
-        val secret = hexToBytes(res.getString("secret_key"))
-        val sealed = try { box.seal(secret) } finally { secret.fill(0) }
-        val open = Open(id, name.trim().ifBlank { "Personal" }, res.getString("state_blob"), res.getString("unlock_key_hex"), emptyList())
-        writeVault(open, sealed)
-        vaults[id] = open
-        if (defaultVaultId() == null) setDefaultVault(id)
-        return MobileVaultCreated(info(open), res.getString("recovery_words"))
+        val res = call("vault_create", "name" to name.trim().ifBlank { "personal" }) as JSONObject
+        val words = res.getJSONArray("recovery_words")
+        val kit = (0 until words.length()).joinToString(" ") { words.getString(it) }
+        val created = MobileVaultCreated(ItemMapping.vault(res.getJSONObject("vault"), 0), kit)
+        items[created.vault.id] = emptyList()
+        return created
     }
 
     @Synchronized
-    fun listVaults(): List<MobileVaultInfo> = vaults.values.map(::info).sortedBy { it.name.lowercase() }
+    fun listVaults(): List<MobileVaultInfo> {
+        val arr = call("vaults") as JSONArray
+        return (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            ItemMapping.vault(o, cached(o.getString("id")).size)
+        }.sortedBy { it.name.lowercase() }
+    }
 
     @Synchronized
     fun renameVault(vaultId: String, name: String) {
-        val v = open(vaultId)
-        v.name = name.trim().ifBlank { return }
-        persist(v)
+        val n = name.trim().ifBlank { return }
+        call("vault_rename", "vault" to vaultId, "name" to n)
     }
 
     @Synchronized
     fun setDefaultVault(vaultId: String) {
-        val device = readDevice(dataDir)
-        device.put("default_vault", vaultId)
-        atomicWrite(File(dataDir, DEVICE_FILE), device.toString())
+        call("vault_set_default", "vault" to vaultId)
     }
 
-    /** Removes the vault and its items from this device for good. */
+    /** Removes the vault and its items from this device; other devices keep their copies. */
     @Synchronized
     fun deleteVault(vaultId: String) {
-        open(vaultId)
-        vaults.remove(vaultId)
-        vaultFile(dataDir, vaultId).delete()
-        if (defaultVaultId() == vaultId) vaults.keys.firstOrNull()?.let(::setDefaultVault)
+        call("vault_forget", "vault" to vaultId)
+        items.remove(vaultId)
     }
 
-    fun deviceName(): String = readDevice(dataDir).optString("name", "")
-
-    private fun defaultVaultId(): String? = readDevice(dataDir).optString("default_vault", "").ifBlank { null }
-
-    private fun info(v: Open) = MobileVaultInfo(v.id, v.name, v.id == defaultVaultId(), v.items.size)
+    fun deviceName(): String = call("device_name") as String
 
     // ------------------------------------------------------------------- items
 
@@ -96,7 +71,7 @@ class MobileSession private constructor(
         tags: List<String> = emptyList(),
         favoritesOnly: Boolean = false,
     ): List<MobileItemSummary> {
-        val source = if (vaultId == null) vaults.values.flatMap { it.items } else open(vaultId).items
+        val source = if (vaultId == null) vaultIds().flatMap(::cached) else cached(vaultId)
         val needles = words.map { it.lowercase() }.filter { it.isNotBlank() }
         return source.filter { item ->
             (kind == null || item.kind == kind) &&
@@ -120,8 +95,7 @@ class MobileSession private constructor(
     @Synchronized
     fun getItem(vaultId: String?, itemId: String): MobileItemDetail {
         val v = vaultFor(vaultId, itemId)
-        val res = Core.call("vault_get", mapOf("state_blob" to v.blob, "unlock_key_hex" to v.unlockKey, "id" to itemId))
-        return ItemMapping.detail(v.id, res)
+        return ItemMapping.detail(call("item_get", "vault" to v, "id" to itemId) as JSONObject)
     }
 
     @Synchronized
@@ -134,13 +108,18 @@ class MobileSession private constructor(
         tags: List<String>,
     ): String {
         val v = vaultFor(vaultId, null)
-        val id = randomHex(16)
-        val req = ItemMapping.engineFields(kind, name, fields.associate { it.name to it.value })
-        req["item_id_hex"] = id
-        req["favorite"] = favorite
-        req["tags"] = JSONArray(tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
-        write(v, "vault_add", req)
-        return id
+        val title = ItemMapping.title(kind, name, fields.associate { it.name to it.value })
+        val res = call(
+            "item_create",
+            "vault" to v,
+            "kind" to kind,
+            "title" to title,
+            "fields" to ItemMapping.fieldInputs(kind, fields.filter { it.value.isNotEmpty() }),
+            "tags" to JSONArray(tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()),
+            "favorite" to favorite,
+        ) as JSONObject
+        items.remove(v)
+        return res.getString("id")
     }
 
     @Synchronized
@@ -155,25 +134,28 @@ class MobileSession private constructor(
         removeTags: List<String> = emptyList(),
     ) {
         val current = getItem(vaultId, itemId)
-        val values = LinkedHashMap<String, String>()
-        current.fields.forEach { values[it.name] = it.value }
-        unsetFields.forEach { values.remove(it) }
-        setFields.forEach { values[it.name] = it.value }
-        val req = ItemMapping.engineFields(current.kind, name ?: current.name, values)
-        req.remove("template")
-        req["id"] = itemId
-        if (favorite != null) req["favorite"] = favorite
+        val fields = mutableMapOf<String, Any?>(
+            "vault" to current.vaultId,
+            "id" to itemId,
+            "set_fields" to ItemMapping.fieldInputs(current.kind, setFields),
+            "unset_fields" to JSONArray(unsetFields),
+        )
+        name?.trim()?.ifBlank { null }?.let { fields["title"] = it }
+        favorite?.let { fields["favorite"] = it }
         if (addTags.isNotEmpty() || removeTags.isNotEmpty()) {
-            val tags = (current.tags + addTags.map { it.trim() }.filter { it.isNotEmpty() }).distinct() - removeTags.toSet()
-            req["tags"] = JSONArray(tags)
+            val next = (current.tags + addTags.map { it.trim() }.filter { it.isNotEmpty() }).distinct() - removeTags.toSet()
+            fields["tags"] = JSONArray(next)
         }
-        write(open(current.vaultId), "vault_edit", req)
+        callMap("item_update", fields)
+        items.remove(current.vaultId)
     }
 
+    /** Moves the item to the vault's trash; the trash syncs like any other change. */
     @Synchronized
     fun deleteItem(vaultId: String?, itemId: String) {
         val v = vaultFor(vaultId, itemId)
-        write(v, "vault_delete", mutableMapOf("id" to itemId))
+        call("item_trash", "vault" to v, "id" to itemId)
+        items.remove(v)
     }
 
     /** The item's current one-time code, or null when it has none. */
@@ -184,6 +166,67 @@ class MobileSession private constructor(
         return totp(seed, nowSecs)
     }
 
+    // ------------------------------------------------------------ sync / pairing
+
+    /**
+     * One blood-p2p sync round for [vaultId] with every other device in it. Returns the
+     * core's one-line outcome ("Synced", "Your other devices are offline", ...). The core
+     * holds the session for the round, so other calls wait on this session's lock.
+     */
+    @Synchronized
+    fun sync(vaultId: String, relay: String = "", timeoutMs: Long = 15_000): String {
+        val msg = call("sync", "vault" to vaultId, "relay" to relay, "timeout_ms" to timeoutMs) as String
+        items.remove(vaultId)
+        return msg
+    }
+
+    /** Starts a pairing; pass it to [hostPairing] or [joinVault], then [endPairing]. */
+    fun beginPairing(): MobilePairing = MobilePairing((Core.mobile("pair_begin") as JSONObject).getString("pair"))
+
+    /**
+     * Hosts one pairing for [vaultId]: blocks until another device joins with the
+     * four-word code ([pairingCode] has it within a second or two), the pairing is
+     * cancelled ([cancelPairing] throws [MobileException.Cancelled] here), or it times out.
+     */
+    fun hostPairing(vaultId: String, pairing: MobilePairing, relay: String = "", timeoutMs: Long = 300_000): String {
+        val msg = call("pair_host", "vault" to vaultId, "pair" to pairing.handle, "relay" to relay, "timeout_ms" to timeoutMs) as String
+        synchronized(this) { items.remove(vaultId) }
+        return msg
+    }
+
+    /**
+     * Answers other devices' sync rounds for [vaultId] (they dial with [sync]) until
+     * [timeoutMs] passes or [cancelPairing] on [pairing]. Blocks; run it off the main thread.
+     */
+    fun listen(vaultId: String, pairing: MobilePairing, relay: String = "", timeoutMs: Long = 60_000): String {
+        val msg = call("pair_listen", "vault" to vaultId, "pair" to pairing.handle, "relay" to relay, "timeout_ms" to timeoutMs) as String
+        synchronized(this) { items.remove(vaultId) }
+        return msg
+    }
+
+    /** The host's four-word code, or null until the relay has it. Safe from any thread. */
+    fun pairingCode(pairing: MobilePairing): String? =
+        (Core.mobile("pair_poll", mapOf("pair" to pairing.handle)) as JSONObject).optString("code", "").ifBlank { null }
+
+    fun cancelPairing(pairing: MobilePairing) {
+        runCatching { Core.mobile("pair_cancel", mapOf("pair" to pairing.handle)) }
+    }
+
+    fun endPairing(pairing: MobilePairing) {
+        runCatching { Core.mobile("pair_end", mapOf("pair" to pairing.handle)) }
+    }
+
+    /** Joins the vault another device is hosting with [code] and adds it to this device. */
+    fun joinVault(code: String, name: String, relay: String = ""): MobileVaultInfo {
+        val pairing = beginPairing()
+        try {
+            val res = call("pair_join", "pair" to pairing.handle, "code" to code.trim(), "name" to name.trim(), "relay" to relay) as JSONObject
+            return ItemMapping.vault(res, 0)
+        } finally {
+            endPairing(pairing)
+        }
+    }
+
     // ------------------------------------------------------------------- state
 
     /** The passphrase this session was opened with, for sealing biometric unlock. Wipe after use. */
@@ -192,126 +235,77 @@ class MobileSession private constructor(
 
     @Synchronized
     fun lock() {
+        if (passphrase == null) return
         passphrase = null
-        vaults.clear()
+        items.clear()
+        runCatching { Core.mobile("lock", mapOf("session" to handle)) }
     }
 
-    private fun open(vaultId: String): Open = vaults[vaultId] ?: throw MobileException.NotFound("No such vault.")
+    private fun call(op: String, vararg fields: Pair<String, Any?>): Any? = callMap(op, mapOf(*fields))
 
-    private fun vaultFor(vaultId: String?, itemId: String?): Open {
+    private fun callMap(op: String, fields: Map<String, Any?>): Any? {
         if (passphrase == null) throw MobileException.Locked()
-        if (vaultId != null) return open(vaultId)
-        if (itemId != null) vaults.values.firstOrNull { v -> v.items.any { it.id == itemId } }?.let { return it }
-        return defaultVaultId()?.let { vaults[it] } ?: vaults.values.firstOrNull()
+        return Core.mobile(op, fields + ("session" to handle))
+    }
+
+    private fun vaultIds(): List<String> {
+        val arr = call("vaults") as JSONArray
+        return (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
+    }
+
+    private fun cached(vaultId: String): List<MobileItemSummary> = items.getOrPut(vaultId) {
+        val arr = call("items", "vault" to vaultId) as JSONArray
+        (0 until arr.length()).map { ItemMapping.summary(arr.getJSONObject(it)) }
+    }
+
+    private fun vaultFor(vaultId: String?, itemId: String?): String {
+        if (passphrase == null) throw MobileException.Locked()
+        if (vaultId != null) return vaultId
+        val arr = call("vaults") as JSONArray
+        val all = (0 until arr.length()).map { arr.getJSONObject(it) }
+        if (itemId != null) all.firstOrNull { v -> cached(v.getString("id")).any { it.id == itemId } }?.let { return it.getString("id") }
+        return (all.firstOrNull { it.optBoolean("is_default") } ?: all.firstOrNull())?.getString("id")
             ?: throw MobileException.NotFound("Create a vault first.")
     }
 
-    private fun write(v: Open, op: String, fields: MutableMap<String, Any?>) {
-        fields["state_blob"] = v.blob
-        fields["unlock_key_hex"] = v.unlockKey
-        fields["nonce_hex"] = randomHex(24)
-        fields["now_ms"] = System.currentTimeMillis()
-        val res = Core.call(op, fields)
-        v.blob = res.getString("state_blob")
-        persist(v)
-        refresh(v)
-    }
-
-    private fun refresh(v: Open) {
-        val res = Core.call("vault_unlock_list", mapOf("state_blob" to v.blob, "unlock_key_hex" to v.unlockKey))
-        v.items = ItemMapping.summaries(v.id, res.getJSONArray("items"))
-    }
-
-    private fun persist(v: Open) {
-        val existing = JSONObject(vaultFile(dataDir, v.id).readText())
-        writeVault(v, existing.getString("secret_key"))
-    }
-
-    private fun writeVault(v: Open, sealedSecret: String) {
-        val json = JSONObject()
-            .put("id", v.id)
-            .put("name", v.name)
-            .put("secret_key", sealedSecret)
-            .put("state_blob", v.blob)
-        atomicWrite(vaultFile(dataDir, v.id), json.toString())
-    }
-
-    private fun randomHex(n: Int): String {
-        val bytes = ByteArray(n)
-        random.nextBytes(bytes)
-        return try { bytesToHex(bytes) } finally { bytes.fill(0) }
-    }
-
     companion object {
-        private const val INIT_RAND_LEN = 288
-        private const val DEVICE_FILE = "device.json"
-        private const val VAULTS_DIR = "vaults"
+        private fun privateDir(dataDir: String) = File(dataDir, "device").absolutePath
+        private fun sharedDir(dataDir: String) = File(dataDir, "shared").absolutePath
 
-        /** True once this device holds at least one vault. */
-        fun isInitialized(dataDir: String): Boolean = vaultFiles(File(dataDir)).isNotEmpty()
+        /** True once this device has a keyring. */
+        fun isInitialized(dataDir: String): Boolean =
+            Core.mobile("device_initialized", mapOf("private_dir" to privateDir(dataDir))) as Boolean
 
-        /** First run: remembers the device name and holds [passphrase] for the first [createVault]. */
-        fun setup(dataDir: String, passphrase: String, deviceName: String, box: SecretBox, fastKdf: Boolean = false): MobileSession {
-            val dir = File(dataDir)
-            if (isInitialized(dataDir)) throw MobileException.AlreadyInitialized()
-            if (passphrase.isEmpty()) throw MobileException.InvalidInput("Choose a passphrase.")
-            dir.mkdirs()
-            val device = readDevice(dir).put("name", deviceName.trim().ifBlank { "Android device" })
-            atomicWrite(File(dir, DEVICE_FILE), device.toString())
-            return MobileSession(dir, box, passphrase, fastKdf)
+        /** First run: creates this device's keyring under [passphrase]. Add a vault next. */
+        fun setup(dataDir: String, passphrase: String, deviceName: String, fastKdf: Boolean = false): MobileSession {
+            val res = Core.mobile(
+                "device_setup",
+                mapOf(
+                    "private_dir" to privateDir(dataDir),
+                    "shared_dir" to sharedDir(dataDir),
+                    "passphrase" to passphrase,
+                    "device_name" to deviceName.trim().ifBlank { "Android device" },
+                    "fast_kdf" to fastKdf,
+                ),
+            ) as JSONObject
+            return MobileSession(res.getString("session"), passphrase)
         }
 
-        /**
-         * Opens every vault on this device with [passphrase]. The default vault
-         * must open; a vault sealed under another passphrase stays closed.
-         */
-        fun unlockPassphrase(dataDir: String, passphrase: String, box: SecretBox, fastKdf: Boolean = false): MobileSession {
-            val dir = File(dataDir)
-            val files = vaultFiles(dir)
-            if (files.isEmpty()) throw MobileException.NotInitialized()
-            val session = MobileSession(dir, box, passphrase, fastKdf)
-            var wrong = 0
-            for (file in files) {
-                val json = JSONObject(file.readText())
-                val secret = box.open(json.getString("secret_key"))
-                val res = try {
-                    Core.call(
-                        "vault_unlock_list",
-                        mapOf(
-                            "state_blob" to json.getString("state_blob"),
-                            "password" to passphrase,
-                            "secret_key" to bytesToHex(secret),
-                        ),
-                    )
-                } catch (e: MobileException.WrongPassphrase) {
-                    wrong += 1
-                    continue
-                } finally {
-                    secret.fill(0)
-                }
-                val id = json.getString("id")
-                session.vaults[id] = Open(
-                    id, json.getString("name"), json.getString("state_blob"), res.getString("unlock_key_hex"),
-                    ItemMapping.summaries(id, res.getJSONArray("items")),
-                )
-            }
-            if (session.vaults.isEmpty() || (wrong > 0 && session.defaultVaultId()?.let { it !in session.vaults } != false)) {
-                session.lock()
-                throw MobileException.WrongPassphrase()
-            }
-            return session
+        /** Opens this device's keyring, and with it every vault, with [passphrase]. */
+        fun unlockPassphrase(dataDir: String, passphrase: String): MobileSession {
+            val res = Core.mobile(
+                "unlock",
+                mapOf("private_dir" to privateDir(dataDir), "shared_dir" to sharedDir(dataDir), "passphrase" to passphrase),
+            ) as JSONObject
+            return MobileSession(res.getString("session"), passphrase)
         }
 
         /** A password from the core generator (`len` 4..128). */
         fun generatePassword(length: Int, symbols: Boolean): String =
-            Core.call(
-                "gen_password",
-                mapOf("rand_hex" to freshHex(64), "len" to length.coerceIn(4, 128), "symbols" to symbols),
-            ).getString("password")
+            Core.mobile("gen_password", mapOf("length" to length.coerceIn(4, 128), "symbols" to symbols)) as String
 
         fun generatePassphrase(words: Int): String =
-            Core.call("gen_passphrase", mapOf("rand_hex" to freshHex(64), "words" to words.coerceIn(2, 12)))
-                .getString("passphrase")
+            Core.mobile("gen_password", mapOf("words" to words.coerceIn(2, 12), "separator" to "-")) as String
 
         fun parseOtpUri(raw: String): MobileParsedOtp {
             val res = Core.call("totp_parse_uri", mapOf("uri" to raw))
@@ -369,50 +363,5 @@ class MobileSession private constructor(
             }
             return MobilePassphraseCheck(valid = score >= 2, score = score.toUByte(), summary = summary)
         }
-
-        private fun freshHex(n: Int): String {
-            val bytes = ByteArray(n)
-            SecureRandom().nextBytes(bytes)
-            return try { bytesToHex(bytes) } finally { bytes.fill(0) }
-        }
-
-        private fun vaultFile(dir: File, id: String) = File(File(dir, VAULTS_DIR), "$id.json")
-
-        private fun vaultFiles(dir: File): List<File> =
-            File(dir, VAULTS_DIR).listFiles { f -> f.isFile && f.name.endsWith(".json") }?.sortedBy { it.name } ?: emptyList()
-
-        private fun readDevice(dir: File): JSONObject {
-            val f = File(dir, DEVICE_FILE)
-            return if (f.isFile) JSONObject(f.readText()) else JSONObject()
-        }
-
-        internal fun atomicWrite(target: File, text: String) {
-            target.parentFile?.mkdirs()
-            val tmp = File(target.parentFile, target.name + ".tmp")
-            tmp.outputStream().use { out ->
-                out.write(text.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
-            }
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                throw MobileException.Internal("Couldn't save the vault.")
-            }
-        }
-
-        internal fun bytesToHex(bytes: ByteArray): String {
-            val sb = StringBuilder(bytes.size * 2)
-            for (b in bytes) {
-                val v = b.toInt() and 0xff
-                sb.append(HEX[v ushr 4]).append(HEX[v and 0x0f])
-            }
-            return sb.toString()
-        }
-
-        internal fun hexToBytes(hex: String): ByteArray {
-            require(hex.length % 2 == 0)
-            return ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-        }
-
-        private val HEX = "0123456789abcdef".toCharArray()
     }
 }

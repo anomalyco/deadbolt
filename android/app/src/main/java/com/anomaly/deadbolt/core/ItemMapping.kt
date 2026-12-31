@@ -4,13 +4,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Maps the app's kind + named fields onto the engine item: a title, the fixed
- * `username` / `password` / `url` / `notes` slots, and every other field
- * by name. Kinds and field names are the core's template ids.
+ * Maps the device API's JSON onto the app's models. Kinds and field names in the
+ * app are the core's template ids (`login`, `credit_card`, `totp_seed`, ...).
  */
 internal object ItemMapping {
     const val NOTES = "notes"
-    private val SLOTS = mapOf("username" to "username", "password" to "password_val", "url" to "url", NOTES to "notes")
+    const val OTP_FIELD = "totp_seed"
     private val TOTP_FIELDS = setOf("totp_seed", "otp")
 
     @Volatile private var schemaCache: Map<String, MobileItemSchema>? = null
@@ -20,87 +19,92 @@ internal object ItemMapping {
         return cached[kind]
     }
 
-    fun engineFields(kind: String, name: String?, values: Map<String, String>): MutableMap<String, Any?> {
-        val req = mutableMapOf<String, Any?>()
-        val title = name?.trim()?.ifBlank { null }
+    /** The core reports kinds as `card`, `note`, `ssh-key`; the app uses template ids. */
+    fun appKind(kind: String): String = when (kind) {
+        "", "login" -> "login"
+        "note" -> "secure_note"
+        "card" -> "credit_card"
+        else -> kind.replace('-', '_')
+    }
+
+    /** The core names every one-time-code field `otp`; the app stores it as `totp_seed`. */
+    private fun appField(name: String): String = if (name == "otp") OTP_FIELD else name
+
+    /** A title for an item the user left untitled: its primary field, then any value. */
+    fun title(kind: String, name: String?, values: Map<String, String>): String =
+        name?.trim()?.ifBlank { null }
             ?: values[schema(kind)?.primaryField ?: ""]?.trim()?.ifBlank { null }
             ?: values.values.firstOrNull { it.isNotBlank() }?.trim()?.lineSequence()?.first()?.take(64)
             ?: schema(kind)?.singular
             ?: "Untitled"
-        req["template"] = kind
-        req["title"] = title
-        for ((field, slot) in SLOTS) req[slot] = values[field] ?: ""
-        val extras = JSONArray()
-        for ((k, v) in values) {
-            if (k in SLOTS || v.isEmpty()) continue
-            extras.put(JSONObject().put("name", k).put("value", v))
+
+    /** Fields for `item_create` / `item_update`, each with the kind that marks it secret. */
+    fun fieldInputs(kind: String, fields: List<MobileFieldInput>): JSONArray {
+        val spec = schema(kind)
+        val out = JSONArray()
+        for (f in fields) {
+            val k = f.kind ?: spec?.fields?.firstOrNull { it.name == f.name }?.kind ?: defaultKind(f.name)
+            out.put(JSONObject().put("name", f.name).put("value", f.value).put("kind", k))
         }
-        req["fields"] = extras
-        return req
+        return out
     }
 
-    fun summaries(vaultId: String, items: JSONArray): List<MobileItemSummary> = (0 until items.length()).map { i ->
-        val o = items.getJSONObject(i)
-        val names = o.optJSONArray("field_names").strings()
-        val url = o.optString("url", "")
-        val username = o.optString("username", "")
-        MobileItemSummary(
+    private fun defaultKind(name: String): String = when (name) {
+        "password" -> "secret"
+        "url" -> "url"
+        NOTES -> "note"
+        in TOTP_FIELDS -> "otp"
+        else -> "text"
+    }
+
+    fun summary(o: JSONObject): MobileItemSummary {
+        val kind = appKind(o.optString("kind", "login"))
+        return MobileItemSummary(
             id = o.getString("id"),
-            vaultId = vaultId,
-            kind = o.optString("template", "login").ifBlank { "login" },
-            label = o.getString("title"),
-            detail = username.ifBlank { null } ?: url.ifBlank { null },
-            urls = listOf(url).filter { it.isNotBlank() },
+            vaultId = o.getString("vault_id"),
+            kind = kind,
+            label = o.getString("label"),
+            detail = o.optNullableString("detail"),
+            urls = o.optJSONArray("urls").strings(),
             favorite = o.optBoolean("favorite", false),
             tags = o.optJSONArray("tags").strings(),
-            hasTotp = names.any { it in TOTP_FIELDS },
-            hasPassword = o.optBoolean("has_password", true),
-            updatedAt = o.optLong("updated_at", 0),
+            hasTotp = o.optBoolean("has_totp", false),
+            hasPassword = kind == "login",
+            updatedAt = 0,
         )
     }
 
-    fun detail(vaultId: String, o: JSONObject): MobileItemDetail {
-        val kind = o.optString("template", "login").ifBlank { "login" }
-        val spec = schema(kind)
-        fun kindOf(name: String): String {
-            spec?.fields?.firstOrNull { it.name == name }?.let { return it.kind }
-            return when (name) {
-                "password" -> "secret"
-                "url" -> "url"
-                NOTES -> "note"
-                in TOTP_FIELDS -> "otp"
-                else -> "text"
-            }
+    fun detail(o: JSONObject): MobileItemDetail {
+        val raw = o.optJSONArray("fields") ?: JSONArray()
+        val fields = (0 until raw.length()).map { i ->
+            val f = raw.getJSONObject(i)
+            MobileField(appField(f.getString("name")), f.getString("kind"), f.getString("value"))
         }
-        val fields = mutableListOf<MobileField>()
-        for (slot in listOf("username", "password", "url")) {
-            val v = o.optString(slot, "")
-            if (v.isNotEmpty()) fields += MobileField(slot, kindOf(slot), v)
-        }
-        val extras = o.optJSONArray("fields") ?: JSONArray()
-        for (i in 0 until extras.length()) {
-            val f = extras.getJSONObject(i)
-            val name = f.getString("name")
-            fields += MobileField(name, kindOf(name), f.getString("value"))
-        }
-        val notes = o.optString("notes", "")
-        if (notes.isNotEmpty()) fields += MobileField(NOTES, "note", notes)
-        val title = o.getString("title")
-        val username = o.optString("username", "")
         return MobileItemDetail(
             id = o.getString("id"),
-            vaultId = vaultId,
-            kind = kind,
-            name = title,
-            label = title,
-            detail = username.ifBlank { null } ?: o.optString("url", "").ifBlank { null },
+            vaultId = o.getString("vault_id"),
+            kind = appKind(o.optString("kind", "login")),
+            name = o.optNullableString("name"),
+            label = o.getString("label"),
+            detail = o.optNullableString("detail"),
             fields = fields,
             favorite = o.optBoolean("favorite", false),
             tags = o.optJSONArray("tags").strings(),
-            hasTotp = fields.any { it.kind == "otp" && it.value.isNotBlank() },
-            updatedAt = o.optLong("updated_at", 0),
+            hasTotp = o.optBoolean("has_totp", false),
+            updatedAt = 0,
         )
     }
+
+    fun vault(o: JSONObject, itemCount: Int) = MobileVaultInfo(
+        id = o.getString("id"),
+        name = o.getString("name"),
+        isDefault = o.optBoolean("is_default", false),
+        itemCount = itemCount,
+        members = o.optInt("members", 1),
+    )
+
+    private fun JSONObject.optNullableString(key: String): String? =
+        if (isNull(key)) null else optString(key, "").ifBlank { null }
 
     fun schemas(templates: JSONArray): List<MobileItemSchema> = (0 until templates.length()).map { i ->
         val t = templates.getJSONObject(i)

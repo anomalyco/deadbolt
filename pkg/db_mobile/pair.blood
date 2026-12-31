@@ -1,0 +1,232 @@
+/// Four-word pairing and the sync listener over blood-p2p for an unlocked device session.
+///
+/// `pair_host` and `pair_join` block (up to 5 minutes / 2 minutes), so the host app runs
+/// them on a worker thread with a pairing handle from `pair_begin`. From any other thread
+/// it reads the host's code with `pair_poll`, stops a host with `pair_cancel`, and frees
+/// the handle with `pair_end`. The session is only claimed briefly at the start and end,
+/// so item ops keep working while a pairing runs.
+namespace db_mobile
+
+/// Shared state between the blocking pairing call and the app's other threads.
+pub struct DbfPair { pub code: str = "", pub secret: str = "", pub cancel: bool = false }
+
+@derive(std.Json)
+pub struct DbfPairStatus { pub code: str, pub cancelled: bool }
+
+pub fn dbf_pair_begin() -> u64 fails { DbfFail } {
+    match std.hot.try_box_new_shared<DbfPair>(DbfPair {}) {
+        .Ok(h) => h
+        .Err(_) => fail dbf_fail(.Busy, "too many pairings")
+    }
+}
+
+pub fn dbf_pair_end(h: u64) {
+    match std.hot.try_box_into_inner<DbfPair>(h) {
+        .Some(p) => {
+            let pp = p
+            pp.secret = ""
+        }
+        .None => ()
+    }
+}
+
+pub fn dbf_pair_status(h: u64) -> DbfPairStatus fails { DbfFail } {
+    for _ in 0u64..1000u64 {
+        match std.hot.try_box_claim<DbfPair>(h) {
+            .Claimed { value } => {
+                let st = DbfPairStatus { code: value.code.clone(), cancelled: value.cancel }
+                std.hot.box_put<DbfPair>(h, move value)
+                return st
+            }
+            .Busy => continue
+            .Invalid => fail dbf_fail(.NotFound, "no such pairing")
+        }
+    }
+    fail dbf_fail(.Busy, "pairing is busy")
+}
+
+pub fn dbf_pair_cancel(h: u64) fails { DbfFail } {
+    for _ in 0u64..1000u64 {
+        match std.hot.try_box_claim<DbfPair>(h) {
+            .Claimed { value } => {
+                let p = value
+                p.cancel = true
+                std.hot.box_put<DbfPair>(h, move p)
+                return ()
+            }
+            .Busy => continue
+            .Invalid => fail dbf_fail(.NotFound, "no such pairing")
+        }
+    }
+    fail dbf_fail(.Busy, "pairing is busy")
+}
+
+priv fn dbf_pair_cancelled(h: u64) -> bool {
+    match std.hot.try_box_claim<DbfPair>(h) {
+        .Claimed { value } => {
+            let c = value.cancel
+            std.hot.box_put<DbfPair>(h, move value)
+            c
+        }
+        .Busy => false
+        .Invalid => true
+    }
+}
+
+priv fn dbf_pair_publish(h: u64, code: str, secret: str) {
+    for _ in 0u64..1000u64 {
+        match std.hot.try_box_claim<DbfPair>(h) {
+            .Claimed { value } => {
+                let p = value
+                if code.len() > 0u64 { p.code = code.clone() }
+                if secret.len() > 0u64 { p.secret = secret.clone() }
+                std.hot.box_put<DbfPair>(h, move p)
+                return ()
+            }
+            .Busy => continue
+            .Invalid => return ()
+        }
+    }
+}
+
+priv fn dbf_pair_take_secret(h: u64) -> str {
+    match std.hot.try_box_claim<DbfPair>(h) {
+        .Claimed { value } => {
+            let p = value
+            let s = move p.secret
+            p.secret = ""
+            std.hot.box_put<DbfPair>(h, move p)
+            s
+        }
+        _ => ""
+    }
+}
+
+/// The pairing code reads the vault's credentials and the cancel flag from Env; it never
+/// sees the process environment.
+priv layer DbfPairEnv(pair: u64, password: str, key: str, device: str): std.sys.Env {
+    fn var(name: str) -> Option<str> { dbf_pair_var(pair, password, key, device, name) }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        match dbf_pair_var(pair, password, key, device, name) {
+            .Some(v) => .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(v)))
+            .None => .None
+        }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(i: u64) -> Option<str> { let _ = i; .None }
+    fn arg_bytes(i: u64) -> Option<std.bytes.Bytes> { let _ = i; .None }
+    fn hostname() -> str fails { std.sys.IoError } { "deadbolt" }
+}
+
+priv fn dbf_pair_var(pair: u64, password: str, key: str, device: str, name: str) -> Option<str> {
+    if name == "DEADBOLT_PASSWORD" && password.len() > 0u64 { return .Some(password.clone()) }
+    if name == "DEADBOLT_SECRET_KEY" && key.len() > 0u64 { return .Some(key.clone()) }
+    if name == "DEADBOLT_DEVICE_NAME" && device.len() > 0u64 { return .Some(device.clone()) }
+    if name == "DEADBOLT_KDF" { return .Some("fast") }
+    if name == deadbolt.PP_CANCEL_ENV && dbf_pair_cancelled(pair) { return .Some("1") }
+    .None
+}
+
+/// Captures "pair code: …" and "secret_key: …" from the pairing output.
+priv layer DbfPairOut(pair: u64): std.sys.Stdio {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { let _ = into.len(); 0u64 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let text = std.text.from_utf8_slice(bytes) ?? ""
+        for line in text.split("\n") {
+            if line.starts_with("pair code: ") {
+                dbf_pair_publish(pair, deadbolt.hx_trim_line(line[11u64..line.len()].clone()), "")
+            } else if line.starts_with("secret_key: ") {
+                dbf_pair_publish(pair, "", deadbolt.hx_trim_line(line[12u64..line.len()].clone()))
+            }
+        }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { let _ = bytes.len() }
+    fn eprintln(s: str) { let _ = s.len() }
+    fn is_tty(fd: i32) -> bool { let _ = fd; false }
+}
+
+/// Copies what a pairing needs out of the session so it is not held while the call blocks.
+priv fn dbf_pair_creds(session: u64, vault: str) -> (str, str, str, str) fails { DbfFail } {
+    let s = dbf_claim(session)?
+    defer { dbf_put_session(session, move s) }
+    let i = dbf_ring_index(s, vault)?
+    let rv = s.ring.vaults[i]
+    (dbf_vault_dir(s, i), rv.password.clone(), rv.secret_key.clone(), s.ring.device_name.clone())
+}
+
+/// The vault's epoch changed (host) or the ring grew (join): drop cached vault sessions.
+priv fn dbf_pair_forget(session: u64) fails { DbfFail } {
+    let s = dbf_claim(session)?
+    defer { dbf_put_session(session, move s) }
+    dbf_forget_open(mut s)
+}
+
+/// Hosts one pairing for `vault`. The code shows up in `pair_poll` once published.
+pub fn dbf_pair_host(session: u64, vault: str, pair: u64, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+    let (dir, password, key, device) = dbf_pair_creds(session, vault)?
+    let to: u64 = if timeout_ms == 0u64 || timeout_ms > deadbolt.PP_DEFAULT_TIMEOUT_MS { deadbolt.PP_DEFAULT_TIMEOUT_MS } else { timeout_ms }
+    let rf: Option<str> = if relay.trim().len() == 0u64 { .None } else { .Some(relay.trim()) }
+    let res = provide { DbfPairEnv(pair, password, key, device), DbfPairOut(pair), std.sys.Poll.Live } {
+        try { deadbolt.pp_pair_host(dir, rf, to, true)? }
+    }
+    dbf_pair_forget(session)?
+    if res is .Err(e) {
+        if e == deadbolt.CliError.Timeout && dbf_pair_cancelled(pair) { fail dbf_fail(.Expired, "pairing cancelled") }
+        fail dbf_cli_fail(e)
+    }
+    "Paired"
+}
+
+/// Joins the vault another device is hosting with `code` and adds it to this device's ring.
+pub fn dbf_pair_join(session: u64, pair: u64, code: str, name: str, relay: str) -> DbfVaultInfo needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+    let (private_dir, device) = {
+        let s = dbf_claim(session)?
+        defer { dbf_put_session(session, move s) }
+        (s.private_dir.clone(), s.ring.device_name.clone())
+    }
+    let pw_raw = dbf_rand(32u64)?
+    defer db_crypto.wipe_bytes(mut pw_raw)
+    let password = dbf_hex(pw_raw)
+    let tmp_rel = "vaults/join-${dbf_hex(dbf_rand(8u64)?)}"
+    let tmp_dir = dbf_path(private_dir, tmp_rel)
+    dbf_mkdirs(tmp_dir)?
+    let res = provide { DbfPairEnv(pair, "", "", device), DbfPairOut(pair) } {
+        try { deadbolt.la_pair_join_once(tmp_dir, "", password, code, relay)? }
+    }
+    if res is .Err(e) {
+        let _ = try { std.sys.Fs.remove_tree(tmp_dir)? }
+        fail dbf_cli_fail(e)
+    }
+    let secret = dbf_pair_take_secret(pair)
+    if secret.len() != 64u64 { fail dbf_fail(.Corrupt, "pairing did not return the vault's secret key") }
+    let boot = try { deadbolt.vo_read_bootstrap(tmp_dir)? } catch { e => fail dbf_cli_fail(e) }
+    let id = dbf_hex(boot.vault_id.bytes)
+    let rel = "vaults/${id}"
+    let s = dbf_claim(session)?
+    defer { dbf_put_session(session, move s) }
+    for v in s.ring.vaults { if v.id == id { fail dbf_fail(.Conflict, "this vault is already on this device") } }
+    try { std.sys.Fs.rename_os(std.path.OsPath.from_str(tmp_dir), std.path.OsPath.from_str(dbf_path(private_dir, rel)))? }
+        catch { _ => fail dbf_fail(.Io, "cannot move joined vault into place") }
+    let clean = name.trim()
+    s.ring.vaults.push(DbfRingVault {
+        id: id.clone(), name: if clean.len() == 0u64 { "Shared" } else { clean }, dir: rel, password: password,
+        secret_key: secret, is_default: s.ring.vaults.len() == 0u64, recovery_pending: false,
+    })
+    dbf_save_ring(s.private_dir, s.k_dev, s.ring)?
+    dbf_forget_open(mut s)
+    dbf_vault_info(s, s.ring.vaults.len() - 1u64)
+}
+
+/// Answers other devices' sync rounds for `vault` until `timeout_ms` passes or `pair_cancel`.
+/// Phones run it while the app is open, so a desktop or another phone can sync with them.
+pub fn dbf_sync_listen(session: u64, vault: str, pair: u64, relay: str, timeout_ms: u64) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+    let (dir, password, key, device) = dbf_pair_creds(session, vault)?
+    let to: u64 = if timeout_ms == 0u64 || timeout_ms > 600_000u64 { 600_000u64 } else { timeout_ms }
+    let rf: Option<str> = if relay.trim().len() == 0u64 { .None } else { .Some(relay.trim()) }
+    let res = provide { DbfPairEnv(pair, password, key, device), DbfPairOut(pair), std.sys.Poll.Live } {
+        try { deadbolt.nps_listen(dir, rf, to, true)? }
+    }
+    dbf_pair_forget(session)?
+    if res is .Err(e) { fail dbf_cli_fail(e) }
+    "Stopped"
+}

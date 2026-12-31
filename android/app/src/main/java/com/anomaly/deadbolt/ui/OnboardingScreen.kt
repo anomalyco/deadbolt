@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.anomaly.deadbolt.state.OnboardingStep
 import com.anomaly.deadbolt.state.OnboardingSteps
+import com.anomaly.deadbolt.state.PairingCode
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.Danger
@@ -57,7 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.anomaly.deadbolt.core.MobilePassphraseCheck
 
-/** First run: Welcome, then the passphrase that creates this device's first vault. */
+/** First run: Welcome, then the passphrase, and a new vault or one joined with a four-word code. */
 @Composable
 fun OnboardingScreen(
     controller: VaultController,
@@ -67,6 +69,7 @@ fun OnboardingScreen(
     var step by rememberSaveable { mutableStateOf(OnboardingStep.Welcome) }
     var passphrase by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf<String?>(null) }
     val deviceName = remember { Build.MODEL ?: "Android device" }
 
@@ -80,6 +83,7 @@ fun OnboardingScreen(
         if (!state.busy) {
             passphrase = ""
             confirm = ""
+            code = ""
             step = OnboardingStep.Welcome
             notice = null
         }
@@ -118,6 +122,10 @@ fun OnboardingScreen(
                     notice = null
                     step = OnboardingStep.Create
                 },
+                onJoin = {
+                    notice = null
+                    step = OnboardingStep.Join
+                },
             )
             OnboardingStep.Create -> PassphrasePane(
                 controller = controller,
@@ -137,17 +145,53 @@ fun OnboardingScreen(
                     )
                 },
             )
+            OnboardingStep.Join -> PassphrasePane(
+                controller = controller,
+                state = state,
+                passphrase = passphrase,
+                onPassphrase = { passphrase = it },
+                confirm = confirm,
+                onConfirm = { confirm = it },
+                notice = notice,
+                submit = "Join vault",
+                extraReady = PairingCode.isValid(code),
+                extra = {
+                    Text(
+                        "On your other device choose Add a device, then type its four words.",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    DeadboltTextField(
+                        value = code,
+                        onValueChange = { code = it },
+                        label = "Four words",
+                        enabled = !state.busy,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                },
+                onSubmit = {
+                    notice = null
+                    controller.joinFirstVault(
+                        code = PairingCode.normalize(code),
+                        deviceName = deviceName,
+                        passphrase = passphrase,
+                    )
+                },
+            )
         }
     }
 }
 
 @Composable
-private fun Welcome(onCreate: () -> Unit) {
+private fun Welcome(onCreate: () -> Unit, onJoin: () -> Unit) {
     DeadboltMark(size = 62.dp)
     Spacer(Modifier.height(16.dp))
     Text("Deadbolt", color = TextPrimary, fontSize = 30.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(28.dp))
     Choice(icon = Icons.Rounded.Add, label = "Create a vault", onClick = onCreate)
+    Spacer(Modifier.height(10.dp))
+    Choice(icon = Icons.Rounded.Link, label = "Join with a code", onClick = onJoin)
 }
 
 @Composable
@@ -217,6 +261,8 @@ private fun PassphrasePane(
     notice: String?,
     submit: String,
     onSubmit: () -> Unit,
+    extraReady: Boolean = true,
+    extra: @Composable () -> Unit = {},
 ) {
     var check by remember { mutableStateOf<MobilePassphraseCheck?>(null) }
     var checkedFor by remember { mutableStateOf("") }
@@ -234,10 +280,11 @@ private fun PassphrasePane(
     }
 
     val mismatch = confirm.isNotEmpty() && confirm != passphrase
-    val ready = passphrase.length >= 8 && checkedFor == passphrase && check?.valid == true && confirm == passphrase
+    val ready = extraReady && passphrase.length >= 8 && checkedFor == passphrase && check?.valid == true && confirm == passphrase
 
     Heading("Create a passphrase", "It unlocks Deadbolt on this device. There’s no reset.")
     Panel {
+        extra()
         DeadboltTextField(
             value = passphrase,
             onValueChange = onPassphrase,

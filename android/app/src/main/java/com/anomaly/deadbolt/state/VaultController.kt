@@ -11,7 +11,6 @@ import com.anomaly.deadbolt.core.MobilePassphraseCheck
 import com.anomaly.deadbolt.core.MobileSession
 import com.anomaly.deadbolt.core.MobileTotp
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
-import com.anomaly.deadbolt.crypto.DeviceSecretBox
 import com.anomaly.deadbolt.util.SecureClipboard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +33,6 @@ import kotlinx.coroutines.withContext
 class VaultController(internal val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val biometrics = BiometricKeyStore(app)
-    internal val secretBox = DeviceSecretBox()
     val dataDir: String = java.io.File(app.filesDir, "deadbolt").absolutePath
 
     private val _state = MutableStateFlow(VaultUiState())
@@ -59,6 +57,7 @@ class VaultController(internal val app: Application) {
     internal val itemsOps = VaultItemsOps(this)
     internal val importOps = VaultImportOps(this)
     internal val biometricOps = VaultBiometricOps(this)
+    internal val syncOps = VaultSyncOps(this)
 
     init {
         scope.launch { bootstrap() }
@@ -81,12 +80,32 @@ class VaultController(internal val app: Application) {
     // ---------------------------------------------------------------- setup
     fun createVault(vaultName: String, deviceName: String, passphrase: String) = launchAction {
         val s = withContext(Dispatchers.IO) {
-            MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" }, secretBox)
+            MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
         }
         val created = withContext(Dispatchers.IO) { s.createVault(vaultName.trim().ifBlank { OnboardingSteps.FIRST_VAULT }) }
         session = s
         _recoveryKit.value = created.recoveryKit
         finishUnlock(s)
+    }
+
+    /**
+     * First run on a second device: sets up this device's passphrase, then joins the vault
+     * another device is hosting with its four-word [code].
+     */
+    fun joinFirstVault(code: String, deviceName: String, passphrase: String) = launchAction {
+        val s = withContext(Dispatchers.IO) {
+            MobileSession.setup(dataDir, passphrase, deviceName.trim().ifBlank { "Android device" })
+        }
+        session = s
+        val joined = try {
+            withContext(Dispatchers.IO) { s.joinVault(code, OnboardingSteps.FIRST_VAULT) }
+        } finally {
+            finishUnlock(s)
+        }
+        refreshVaultsNow(s, select = joined.id)
+        itemsOps.refreshNow()
+        _state.update { it.copy(message = "Joined " + joined.name) }
+        syncOps.syncNow()
     }
 
     /** Creates another vault while unlocked. */
@@ -103,14 +122,14 @@ class VaultController(internal val app: Application) {
     }
 
     fun unlock(passphrase: String) = launchAction {
-        val s = withContext(Dispatchers.IO) { MobileSession.unlockPassphrase(dataDir, passphrase, secretBox) }
+        val s = withContext(Dispatchers.IO) { MobileSession.unlockPassphrase(dataDir, passphrase) }
         session = s
         finishUnlock(s)
     }
 
     fun unlockBiometric(activity: FragmentActivity) = launchAction {
         val passphrase = biometricOps.unwrapPassphrase(activity, "Unlock Deadbolt", "Use biometrics to open your vaults")
-        val s = withContext(Dispatchers.IO) { MobileSession.unlockPassphrase(dataDir, passphrase, secretBox) }
+        val s = withContext(Dispatchers.IO) { MobileSession.unlockPassphrase(dataDir, passphrase) }
         session = s
         finishUnlock(s)
     }
@@ -133,6 +152,7 @@ class VaultController(internal val app: Application) {
             )
         }
         itemsOps.refreshNow()
+        syncOps.syncInBackground()
         pendingOtpRawUri?.let { raw ->
             pendingOtpRawUri = null
             itemsOps.handleIncomingOtpUri(raw)
@@ -144,6 +164,7 @@ class VaultController(internal val app: Application) {
     }
 
     internal fun lockInternal() {
+        syncOps.stop()
         searchJob?.cancel()
         searchJob = null
         itemsOps.closeDetail()
@@ -175,6 +196,8 @@ class VaultController(internal val app: Application) {
         scope.launch {
             itemsOps.refreshNow()
             session?.let { s -> withContext(Dispatchers.IO) { runCatching { s.setDefaultVault(id) } } }
+            syncOps.stopListening()
+            syncOps.restartListening()
         }
     }
 
@@ -306,10 +329,20 @@ class VaultController(internal val app: Application) {
         }
     }
 
+    /** Back in the foreground: listen for the other devices again. */
+    fun onAppForegrounded() = syncOps.onForeground(true)
+
     /** Revealed secrets auto-hide when the app leaves the foreground. */
     fun onAppBackgrounded() {
+        syncOps.onForeground(false)
         _state.update { it.copy(secretsHideTick = it.secretsHideTick + 1L) }
     }
+
+    // ---------------------------------------------------------- sync / pairing
+    fun syncNow() = syncOps.syncNow()
+    fun startPairing() = syncOps.startPairing()
+    fun cancelPairing() = syncOps.cancelPairing()
+    fun joinVault(code: String, name: String) = syncOps.joinVault(code, name)
 
     // -------------------------------------------------------------- biometric
     fun enrollBiometric(activity: FragmentActivity) = biometricOps.enroll(activity)

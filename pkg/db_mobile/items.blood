@@ -34,6 +34,7 @@ pub struct DbfItemSummary {
     pub tags: Vec<str>,
     pub deleted_at: Option<u64>,
     pub has_totp: bool,
+    pub urls: Vec<str> = [],
     pub unconfirmed: bool,
     pub rp_unknown: bool,
 }
@@ -113,7 +114,8 @@ pub fn dbf_summary(vault: str, it: deadbolt.LaItemFull) -> DbfItemSummary {
         kind: dbf_kind(it.detail.template), label: ov.title.clone(), detail: dbf_opt(ov.username),
         favorite: ov.favorite, tags: ov.tags.clone(),
         deleted_at: if it.trashed { .Some(it.updated_at) } else { .None },
-        has_totp: dbf_has_totp(it.detail), unconfirmed: false, rp_unknown: false,
+        has_totp: dbf_has_totp(it.detail), urls: if ov.url.len() > 0u64 { [ov.url.clone()] } else { [] },
+        unconfirmed: false, rp_unknown: false,
     }
 }
 
@@ -152,7 +154,7 @@ pub fn dbf_vault_info(s: DbfSession, i: u64) -> DbfVaultInfo needs { crypto.Cryp
     let (members, err): (u32, Option<str>) = match try deadbolt.la_probe_vault(dir) {
         .Ok((devs, _)) => {
             let n: u32 = 0u32
-            for d in devs { if d.active { n += 1u32 } }
+            for d in devs { if d.active && d.role != "Recovery Root" { n += 1u32 } }
             (n, .None)
         }
         .Err(e) => (0u32, .Some(deadbolt.la_err_text(e)))

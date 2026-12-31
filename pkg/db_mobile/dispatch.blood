@@ -27,6 +27,8 @@ namespace db_mobile
 @derive(std.Json) priv struct RqText { passphrase: str = "" }
 @derive(std.Json) priv struct RqBundle { bundle: str, now: u64 = 0u64, vault_dir: str = "" }
 @derive(std.Json) priv struct RqViewer { viewer: str, query: str = "", id: str = "", now_ms: u64 = 0u64 }
+@derive(std.Json) priv struct RqPair { pair: str = "", session: str = "", vault: str = "", code: str = "", name: str = "", relay: str = "", timeout_ms: u64 = 0u64 }
+@derive(std.Json) priv struct RsPair { pair: str }
 @derive(std.Json) priv struct RqQueue { viewer: str, login: DbfOutboxLogin }
 @derive(std.Json) priv struct RsSession { session: str }
 @derive(std.Json) priv struct RsViewer { viewer: str }
@@ -98,6 +100,7 @@ priv fn dbf_dispatch(req: [u8]) -> str needs { crypto.Crypto, std.sys.Env, std.s
         return std.json.encode(RsViewer { viewer: dbf_handle_str(h) })
     }
     if op.starts_with("viewer_") { return dbf_dispatch_viewer(op, req)? }
+    if op.starts_with("pair_") { return dbf_dispatch_pair(op, req)? }
     dbf_dispatch_session(op, req)?
 }
 
@@ -125,6 +128,25 @@ priv fn dbf_dispatch_viewer(op: str, req: [u8]) -> str needs { crypto.Crypto, st
         let totp: Option<DbfTotp> = if e.totp.len() > 0u64 { .Some(dbf_totp_now(e.totp, dbf_now_ms(r.now_ms))?) } else { .None }
         return std.json.encode(RsFill { username: e.username.clone(), password: e.password.clone(), totp: totp, notes: e.notes.clone() })
     }
+    fail dbf_bad_input("unknown op ${op}")
+}
+
+priv fn dbf_dispatch_pair(op: str, req: [u8]) -> str needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.TlsRoots } fails { DbfFail } {
+    if op == "pair_begin" { return std.json.encode(RsPair { pair: dbf_handle_str(dbf_pair_begin()?) }) }
+    let r = dbf_decode<RqPair>(req)?
+    let h = dbf_parse_handle(r.pair)?
+    if op == "pair_poll" { return std.json.encode(dbf_pair_status(h)?) }
+    if op == "pair_cancel" {
+        dbf_pair_cancel(h)?
+        return "null"
+    }
+    if op == "pair_end" {
+        dbf_pair_end(h)
+        return "null"
+    }
+    if op == "pair_host" { return dbf_json_str(dbf_pair_host(dbf_parse_handle(r.session)?, r.vault, h, r.relay, r.timeout_ms)?) }
+    if op == "pair_listen" { return dbf_json_str(dbf_sync_listen(dbf_parse_handle(r.session)?, r.vault, h, r.relay, r.timeout_ms)?) }
+    if op == "pair_join" { return std.json.encode(dbf_pair_join(dbf_parse_handle(r.session)?, h, r.code, r.name, r.relay)?) }
     fail dbf_bad_input("unknown op ${op}")
 }
 

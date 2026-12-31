@@ -194,15 +194,17 @@ pub fn la_sync_once(
             let h = nh_open(relay, u.ed_seed, true, true)?
             let r = try { nps_sync_loop(mut h, sess.vault_dir, sh, mut u, [], [0u8; 32], .None, eff_to)? }
             nh_close(move h)
-            if r is .Err(e) { fail e }
+            match r { .Ok(st) => st.peers, .Err(e) => fail e }
         }
     }
     vo_wipe_unlocked(mut u)
-    if res is .Err(e) {
-        if e == CliError.Net { return "Your other devices are offline" }
-        fail e
+    match res {
+        .Ok(peers) => if peers == 0u64 { "Your other devices are offline" } else { "Synced" }
+        .Err(e) => {
+            if e == CliError.Net { return "Your other devices are offline" }
+            fail e
+        }
     }
-    "Synced"
 }
 
 /// Hosts one four-word pairing over blood-p2p. The passphrase and secret key come from

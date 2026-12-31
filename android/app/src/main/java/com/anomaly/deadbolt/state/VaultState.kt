@@ -30,6 +30,12 @@ data class VaultUiState(
     val importState: ImportUiState = ImportUiState(),
     val pendingOtpLink: ParsedOtpUi? = null,
     val otpSuggestions: List<MobileItemSummary> = emptyList(),
+    /** A blood-p2p sync round is running for the selected vault. */
+    val syncing: Boolean = false,
+    /** The last sync's outcome, as the core words it. */
+    val syncStatus: String? = null,
+    /** Hosting a pairing for the selected vault; [PairingUi.code] once the relay has it. */
+    val pairing: PairingUi? = null,
     /** Bumped when the app is backgrounded so revealed secrets hide again. */
     val secretsHideTick: Long = 0L,
 ) {
@@ -41,3 +47,6 @@ data class VaultUiState(
     /** AutoFill opens the vaults with biometrics, so it works once they're enrolled. */
     val autofillReady: Boolean get() = biometricEnrolled && vaults.isNotEmpty()
 }
+
+/** "Add a device": the four words the other device types, while this one waits for it. */
+data class PairingUi(val vaultName: String, val code: String? = null)

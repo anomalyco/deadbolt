@@ -17,8 +17,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -31,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -40,6 +45,8 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anomaly.deadbolt.core.MobileVaultInfo
 import com.anomaly.deadbolt.crypto.BiometricKeyStore
+import com.anomaly.deadbolt.state.PairingCode
+import com.anomaly.deadbolt.state.PairingUi
 import com.anomaly.deadbolt.state.VaultController
 import com.anomaly.deadbolt.state.VaultUiState
 import com.anomaly.deadbolt.ui.theme.AccentDeep
@@ -61,6 +68,7 @@ fun SettingsScreen(
     activity: FragmentActivity,
 ) {
     var importing by remember { mutableStateOf(false) }
+    var joining by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<MobileVaultInfo?>(null) }
 
     LazyColumn(
@@ -93,6 +101,48 @@ fun SettingsScreen(
                         onClick = { deleting = vault },
                     )
                 }
+            }
+        }
+
+        item(key = "devices") {
+            Panel {
+                Label("Devices")
+                Spacer(Modifier.height(10.dp))
+                state.selectedVault?.let { vault ->
+                    val others = (vault.members - 1).coerceAtLeast(0)
+                    KeyValueRow(
+                        "Sync",
+                        when {
+                            state.syncing -> "Syncing…"
+                            others == 0 -> "Only on this device"
+                            else -> state.syncStatus ?: ("$others other " + if (others == 1) "device" else "devices")
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton(
+                        text = "Sync now",
+                        icon = Icons.Rounded.Sync,
+                        enabled = !state.syncing && others > 0,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { controller.syncNow() },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryButton(
+                        text = "Add a device…",
+                        icon = Icons.Rounded.Devices,
+                        enabled = !state.busy && state.pairing == null,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { controller.startPairing() },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                SecondaryButton(
+                    text = "Join a vault…",
+                    icon = Icons.Rounded.Link,
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { joining = true },
+                )
             }
         }
 
@@ -145,6 +195,11 @@ fun SettingsScreen(
             deleting = null
         }, onDismiss = { deleting = null })
     }
+    state.pairing?.let { PairingDialog(it, onCancel = { controller.cancelPairing() }) }
+    if (joining) JoinVaultDialog(busy = state.busy, onJoin = { code, name ->
+        controller.joinVault(code, name)
+        joining = false
+    }, onDismiss = { joining = false })
     if (importing) ImportScreen(state = state, controller = controller, onDismiss = { importing = false })
 }
 
@@ -224,5 +279,75 @@ private fun DeleteVaultDialog(vault: MobileVaultInfo, busy: Boolean, onDelete: (
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel", color = TextMuted) }
         },
+    )
+}
+
+/** The four words the other device types; this one waits for it until Cancel. */
+@Composable
+private fun PairingDialog(pairing: PairingUi, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = {},
+        containerColor = SurfaceDark,
+        title = { Text("Add a device to " + pairing.vaultName, color = TextPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "On the other device choose Join a vault and type these words. They work once.",
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                )
+                val code = pairing.code
+                if (code == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.height(18.dp), color = TextMuted, strokeWidth = 2.dp)
+                        Text("Creating a code…", color = TextMuted, fontSize = 13.sp)
+                    }
+                } else {
+                    Text(
+                        PairingCode.display(code),
+                        color = TextPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Text("Waiting for your other device…", color = TextMuted, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel", color = TextMuted) } },
+    )
+}
+
+/** Another device's four-word code, and what to call the vault here. */
+@Composable
+private fun JoinVaultDialog(busy: Boolean, onJoin: (String, String) -> Unit, onDismiss: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = { Text("Join a vault", color = TextPrimary) },
+        text = {
+            Column {
+                Text("On the other device choose Add a device, then type its four words here.", color = TextMuted, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
+                DeadboltTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = "Four words",
+                    enabled = !busy,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, capitalization = KeyboardCapitalization.None),
+                )
+                Spacer(Modifier.height(10.dp))
+                DeadboltTextField(value = name, onValueChange = { name = it }, label = "Name on this device", placeholder = "Shared", enabled = !busy)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onJoin(PairingCode.normalize(code), name.trim()) }, enabled = PairingCode.isValid(code) && !busy) {
+                Text("Join", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel", color = TextMuted) } },
     )
 }
