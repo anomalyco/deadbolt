@@ -1,0 +1,210 @@
+/// WebAuthn passkeys stored as vault items (template `passkey`), prefix `dbw_pk_`.
+/// The host passes the page's options and the origin it trusts (never one the page wrote);
+/// this file builds the client data, checks the RP ID against that origin, and signs.
+namespace deadbolt_wasm
+
+priv const DBW_PK_SPKI_P256: str = "3059301306072a8648ce3d020106082a8648ce3d030107034200"
+priv const DBW_PK_MAX_CHALLENGE: u64 = 1366u64
+
+priv fn dbw_pk_err(_e: db_vault.PasskeyErr) -> DbwErr { DbwErr.InvalidInput }
+
+priv fn dbw_b64u(b: [u8]) -> str { db_crypto.base64url_encode(b) }
+
+priv fn dbw_unb64u(s: str) -> Vec<u8> fails { DbwErr } {
+    match db_crypto.base64url_decode(s) {
+        .Some { value } => value,
+        .None => fail .InvalidInput,
+    }
+}
+
+/// Host of an `http(s)://host[:port]` origin, or `""`.
+priv fn dbw_pk_origin_host(origin: str) -> str {
+    let rest: str = if origin.starts_with("https://") { origin[8u64..origin.len()].clone() }
+        else if origin.starts_with("http://") { origin[7u64..origin.len()].clone() }
+        else { return "" }
+    for i in 0u64..rest.len() {
+        let b = rest.byte(i)
+        if b == 58u8 || b == 47u8 { return rest[0u64..i].clone() }
+    }
+    rest
+}
+
+priv fn dbw_pk_rp(req: std.json.Value, origin: str) -> str fails { DbwErr } {
+    let rp: str = dbw_opt_str_or(req, "rp_id", "")?
+    let rp_id: str = if rp.len() == 0u64 { dbw_pk_origin_host(origin) } else { std.text.ascii_lower_str(rp) }
+    if !db_vault.pk_rp_id_matches_origin(rp_id, origin) { fail .Auth }
+    rp_id
+}
+
+priv fn dbw_pk_client_data(kind: str, challenge: str, origin: str) -> str fails { DbwErr } {
+    if challenge.len() == 0u64 || challenge.len() > DBW_PK_MAX_CHALLENGE { fail .InvalidInput }
+    let _ = dbw_unb64u(challenge)?
+    "{\"type\":${dbw_jstr(kind)},\"challenge\":${dbw_jstr(challenge)},\"origin\":${dbw_jstr(origin)},\"crossOrigin\":false}"
+}
+
+/// `{"fmt":"none","attStmt":{},"authData":auth}` in canonical CBOR.
+priv fn dbw_pk_attestation(auth: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0xa3u8)
+    out.push_byte(0x63u8)
+    out.push_bytes(std.bytes.of_str("fmt").view_of())
+    out.push_byte(0x64u8)
+    out.push_bytes(std.bytes.of_str("none").view_of())
+    out.push_byte(0x67u8)
+    out.push_bytes(std.bytes.of_str("attStmt").view_of())
+    out.push_byte(0xa0u8)
+    out.push_byte(0x68u8)
+    out.push_bytes(std.bytes.of_str("authData").view_of())
+    if auth.len() < 24u64 {
+        out.push_byte(0x40u8 | auth.len().to_u8())
+    } else if auth.len() < 256u64 {
+        out.push_byte(0x58u8)
+        out.push_byte(auth.len().to_u8())
+    } else {
+        out.push_byte(0x59u8)
+        out.push_byte((auth.len() >> 8u64).to_u8())
+        out.push_byte((auth.len() & 0xffu64).to_u8())
+    }
+    out.push_bytes(auth)
+    out.into_vec()
+}
+
+priv struct DbwPk { id: str, seq: u64, title: str, user: str, url: str, tags: Vec<str>, favorite: bool, cred: str, record: str, rp_name: str }
+
+priv fn dbw_pk_field(d: deadbolt.LaDetail, name: str) -> str {
+    for i in 0u64..d.fields.len() { if d.fields[i].name == name { return d.fields[i].value.clone() } }
+    ""
+}
+
+/// The vault's passkeys for `rp_id`.
+priv fn dbw_pk_all(dev: DbwDevice, rp_id: str) -> Vec<DbwPk> needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
+    let items = try { deadbolt.la_list_items(dev.sess[0])? } catch { e => fail dbw_cli_err(e) }
+    let out: Vec<DbwPk> = Vec.new()
+    for i in 0u64..items.len() {
+        let o = items[i]
+        if std.text.ascii_lower_str(o.template) != "passkey" { continue }
+        let d = try { deadbolt.la_get_item(dev.sess[0], o.id_hex)? } catch { e => fail dbw_cli_err(e) }
+        if dbw_pk_field(d, "rp_id") != rp_id { continue }
+        out.push(DbwPk {
+            id: o.id_hex.clone(), seq: o.seq, title: o.title.clone(), user: o.username.clone(), url: o.url.clone(),
+            tags: o.tags.clone(), favorite: o.favorite, cred: dbw_pk_field(d, "cred_id"),
+            record: dbw_pk_field(d, "passkey_key"), rp_name: dbw_pk_field(d, "rp_name"),
+        })
+    }
+    out
+}
+
+priv fn dbw_pk_fields(rp_id: str, rp_name: str, cred: str, record: str, count: u64) -> Vec<deadbolt.LaField> {
+    [
+        deadbolt.LaField { name: "rp_id", value: rp_id.clone(), is_secret: false },
+        deadbolt.LaField { name: "rp_name", value: rp_name.clone(), is_secret: false },
+        deadbolt.LaField { name: "cred_id", value: cred.clone(), is_secret: false },
+        deadbolt.LaField { name: "passkey_key", value: record.clone(), is_secret: true },
+        deadbolt.LaField { name: "sign_count", value: "$count", is_secret: false },
+    ]
+}
+
+/// `{origin, rp_id?}` -> `passkeys: [{id, title, username, credential_id}]`.
+pub fn dbw_pk_list(dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
+    let origin = dbw_req_str(req, "origin")?
+    let rp_id = dbw_pk_rp(req, origin)?
+    let all = dbw_pk_all(dev, rp_id)?
+    let out: str = "\"rp_id\":${dbw_jstr(rp_id)},\"passkeys\":["
+    for i in 0u64..all.len() {
+        if i > 0u64 { out.push(",") }
+        let p = all[i]
+        out.push("{\"id\":${dbw_jstr(p.id)},\"title\":${dbw_jstr(p.title)},\"username\":${dbw_jstr(p.user)},\"credential_id\":${dbw_jstr(p.cred)}}")
+    }
+    out.push("]")
+    dbw_ok_json(out)
+}
+
+/// navigator.credentials.create: `{origin, rp_id?, rp_name?, user_id (b64url), user_name,
+/// user_display?, challenge (b64url), exclude?: [b64url]}` -> a stored passkey and its response.
+pub fn dbw_pk_register(dev: DbwDevice, req: std.json.Value) -> str
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr }
+{
+    let origin = dbw_req_str(req, "origin")?
+    let rp_id = dbw_pk_rp(req, origin)?
+    let rp_name0: str = dbw_opt_str_or(req, "rp_name", "")?
+    let rp_name: str = if rp_name0.len() == 0u64 { rp_id.clone() } else { rp_name0 }
+    let uid = dbw_unb64u(dbw_req_str(req, "user_id")?)?
+    let user_name = dbw_req_str(req, "user_name")?
+    let user_display: str = dbw_opt_str_or(req, "user_display", user_name)?
+    let cd = dbw_pk_client_data("webauthn.create", dbw_req_str(req, "challenge")?, origin)?
+    let exclude: Vec<str> = match dbw_opt_str_arr(req, "exclude")? { .Some(v) => v, .None => Vec.new() }
+    let have = dbw_pk_all(dev, rp_id)?
+    for i in 0u64..have.len() {
+        for j in 0u64..exclude.len() { if have[i].cred == exclude[j] { fail .Duplicate } }
+    }
+    let r = try { std.sys.Random.bytes(64u64)? } catch { _ => fail .Crypto }
+    if r.len() != 64u64 { fail .Crypto }
+    let rand64: [u8; 64] = [0u8; 64]
+    defer db_crypto.wipe_bytes(mut rand64)
+    for i in 0u64..64u64 { rand64[i] = r[i] }
+    dbw_wipe_vec(mut r)
+    let (rec, auth) = try {
+        db_vault.pk_create(rp_id, rp_name, uid.view_of(), user_name, user_display, dev.now_ms / 1000u64, rand64)?
+    } catch { e => fail dbw_pk_err(e) }
+    defer db_vault.pk_wipe_record(mut rec)
+    let raw = db_vault.pk_encode_record(rec)
+    let buf = std.bytes.Bytes.from_vec(move raw)
+    defer buf.zeroize()
+    let cred: str = dbw_b64u(rec.cred_id[0..32])
+    let fields = dbw_pk_fields(rp_id, rp_name, cred, dbw_b64u(buf.view_of()), 0u64)
+    let tags: Vec<str> = Vec.new()
+    let id = try {
+        deadbolt.la_add_item_full(dev.sess[0], rp_name, "passkey", user_name, "", "https://${rp_id}", "", tags.view_of(), false, fields.view_of())?
+    } catch { e => fail dbw_cli_err(e) }
+    let spki = dbw_hex_decode(DBW_PK_SPKI_P256)?
+    spki.push_bytes(rec.pub_key[0..65])
+    let att = dbw_pk_attestation(auth.view_of())
+    let out: str = "\"id\":${dbw_jstr(id)},\"credential_id\":${dbw_jstr(cred)}"
+    out.push(",\"client_data_json\":${dbw_jstr(dbw_b64u(std.bytes.of_str(cd).view_of()))}")
+    out.push(",\"attestation_object\":${dbw_jstr(dbw_b64u(att.view_of()))}")
+    out.push(",\"authenticator_data\":${dbw_jstr(dbw_b64u(auth.view_of()))}")
+    out.push(",\"public_key\":${dbw_jstr(dbw_b64u(spki.view_of()))},\"public_key_algorithm\":-7")
+    dbw_ok_json(out)
+}
+
+/// navigator.credentials.get: `{origin, rp_id?, challenge, allow?: [b64url], id?}` -> an assertion
+/// from the chosen (`id`) or first allowed passkey; its sign count is stored.
+pub fn dbw_pk_assert(dev: DbwDevice, req: std.json.Value) -> str
+    needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbwErr }
+{
+    let origin = dbw_req_str(req, "origin")?
+    let rp_id = dbw_pk_rp(req, origin)?
+    let cd = dbw_pk_client_data("webauthn.get", dbw_req_str(req, "challenge")?, origin)?
+    let allow: Vec<str> = match dbw_opt_str_arr(req, "allow")? { .Some(v) => v, .None => Vec.new() }
+    let want: str = dbw_opt_str_or(req, "id", "")?
+    let all = dbw_pk_all(dev, rp_id)?
+    let pick: u64 = all.len()
+    for i in 0u64..all.len() {
+        if want.len() > 0u64 && all[i].id != want { continue }
+        let ok: bool = allow.len() == 0u64
+        for j in 0u64..allow.len() { if all[i].cred == allow[j] { ok = true } }
+        if ok { pick = i; break }
+    }
+    if pick == all.len() { fail .NotFound }
+    let p = all[pick]
+    let rec_raw = dbw_unb64u(p.record)?
+    let rec_in = std.bytes.Bytes.from_vec(move rec_raw)
+    defer rec_in.zeroize()
+    let rec = try { db_vault.pk_decode_record(rec_in.view_of())? } catch { e => fail dbw_pk_err(e) }
+    defer db_vault.pk_wipe_record(mut rec)
+    if rec.rp_id != rp_id || !db_vault.pk_rp_id_matches_origin(rec.rp_id, origin) { fail .Auth }
+    let (auth, sig) = try { db_vault.pk_sign_assertion(mut rec, std.bytes.of_str(cd).view_of(), true)? } catch { e => fail dbw_pk_err(e) }
+    let next = db_vault.pk_encode_record(rec)
+    let nbuf = std.bytes.Bytes.from_vec(move next)
+    defer nbuf.zeroize()
+    let fields = dbw_pk_fields(rp_id, p.rp_name, p.cred, dbw_b64u(nbuf.view_of()), rec.sign_count.to_u64())
+    try {
+        deadbolt.la_edit_item_full(dev.sess[0], p.id, p.seq, p.title, "passkey", p.user, "", p.url, "", p.tags.view_of(), p.favorite, fields.view_of())?
+    } catch { e => fail dbw_cli_err(e) }
+    let out: str = "\"id\":${dbw_jstr(p.id)},\"credential_id\":${dbw_jstr(p.cred)}"
+    out.push(",\"client_data_json\":${dbw_jstr(dbw_b64u(std.bytes.of_str(cd).view_of()))}")
+    out.push(",\"authenticator_data\":${dbw_jstr(dbw_b64u(auth.view_of()))}")
+    out.push(",\"signature\":${dbw_jstr(dbw_b64u(sig.view_of()))}")
+    out.push(",\"user_handle\":${dbw_jstr(dbw_b64u(rec.user_id.view_of()))}")
+    dbw_ok_json(out)
+}

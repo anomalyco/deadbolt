@@ -508,6 +508,17 @@ pub fn vo_unlock_with_key(
     let boot = vo_read_bootstrap(sh.root)?
     let k_unlock = vo_derive_unlock_key(pw_buf.view_of(), boot.salt, boot.kdf, sk)?
     errdefer db_crypto.wipe_bytes(mut k_unlock)
+    let u = vo_unlock_derived(sh.root, k_unlock)?
+    (move u, k_unlock)
+}
+
+/// Opens a vault with an unlock key `vo_unlock_with_key` derived earlier (no KDF).
+pub fn vo_unlock_derived(
+    vault_dir: str,
+    k_unlock: [u8; 32],
+) -> UnlockedVault needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let boot = vo_read_bootstrap(sh.root)?
     let plain_vec = try {
         db_crypto.cmt_open(k_unlock, boot.nonce24, boot.header_aad.view_of(), boot.sealed_secrets.view_of())?
     } catch { _ => fail .Auth }
@@ -564,7 +575,7 @@ pub fn vo_unlock_with_key(
         }
         epoch_keys.push((h_eid, h_ke))
     }
-    (UnlockedVault {
+    UnlockedVault {
         bootstrap: boot,
         manifest: manifest,
         epoch_chain: chain,
@@ -575,7 +586,7 @@ pub fn vo_unlock_with_key(
         noise_sk: noise_sk,
         k_epoch: k_epoch,
         genesis_nonce: genesis_nonce,
-    }, k_unlock)
+    }
 }
 
 pub fn vo_read_wal_records(

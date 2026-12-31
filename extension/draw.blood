@@ -59,7 +59,37 @@ priv fn draw_create(s: State, mut v: web.View<Msg>) {
                 v.submit(busy_or(s, "Create vault"), class: "btn btn-primary", key: "create-submit", disabled: !s.busy.is_empty())
             }
         }
-        draw_import(s, mut v)
+        draw_join(s, mut v)
+        v.details(class: "card") { v =>
+            v.summary(class: "summary-link") { v => v.text("Import an export") }
+            draw_import(s, mut v)
+        }
+    }
+}
+
+priv fn draw_join(s: State, mut v: web.View<Msg>) {
+    v.form("pair", "#", { move _f => .PairStart }) { v =>
+        v.class("card stack")
+        v.h2(class: "card-title") { v => v.text("Join a vault you already have") }
+        v.p(class: "muted") { v => v.text("On a device that has your vault, choose Pair. Enter the four words it shows.") }
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Four-word code") }
+            v.field("pair-code", "Four-word code", s.pair.code, placeholder: "violin-garden-tiger-lamp", autocomplete: "off") { move x => .PairCode(move x) }
+        }
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Name this browser") }
+            v.field("pair-name", "Name this browser", s.pair.name, autocomplete: "off") { move x => .PairName(move x) }
+        }
+        v.label(class: "field") { v =>
+            v.span(class: "label") { v => v.text("Password for this browser") }
+            v.field("pair-password", "Password for this browser", s.pair.password, kind: .Password, autocomplete: "new-password") { move x => .PairPassword(move x) }
+        }
+        if s.pair.active {
+            v.button("pair-cancel", "Cancel", .PairCancel, class: "btn btn-secondary")
+        } else {
+            v.submit(busy_or(s, "Pair"), class: "btn btn-primary", key: "pair-submit", disabled: !s.busy.is_empty())
+        }
+        if !s.pair.status.is_empty() { v.p(class: "muted", id: "pair-status") { v => v.text(s.pair.status) } }
     }
 }
 
@@ -79,8 +109,8 @@ priv fn draw_kit(s: State, mut v: web.View<Msg>) {
             v.h2(class: "card-title") { v => v.text("Save your recovery kit") }
             v.p(class: "muted") { v => v.text("You need the secret key on a new device, and the recovery symbols if you lose every device. They are shown once.") }
             kit_row("Secret key", s.kit.secret_key, .SecretKey, "kit-secret", mut v)
-            kit_row("Recovery key ID", s.kit.recovery_id, .RecoveryId, "kit-rkid", mut v)
-            kit_row("Recovery symbols", s.kit.recovery_words, .RecoveryWords, "kit-words", mut v)
+            if !s.kit.recovery_id.is_empty() { kit_row("Recovery key ID", s.kit.recovery_id, .RecoveryId, "kit-rkid", mut v) }
+            if !s.kit.recovery_words.is_empty() { kit_row("Recovery symbols", s.kit.recovery_words, .RecoveryWords, "kit-words", mut v) }
             v.button("kit-done", "I saved it", .KitDone, class: "btn btn-primary")
         }
     }
@@ -88,7 +118,9 @@ priv fn draw_kit(s: State, mut v: web.View<Msg>) {
 
 priv fn draw_unlock(s: State, mut v: web.View<Msg>) {
     v.main(class: "screen") { v =>
-        if !s.offer.origin.is_empty() {
+        if webauthn_live(s) {
+            v.div(class: "card offer") { v => v.text("Unlock to use a passkey on ${ask_rp(s.webauthn)}.") }
+        } else if !s.offer.origin.is_empty() {
             v.div(class: "card offer") { v => v.text("Unlock to save the login you just used on ${host_label(s.offer.origin)}.") }
         }
         v.section(class: "card") { v =>
@@ -143,6 +175,7 @@ priv fn tab_btn(s: State, t: Tab, label: str, key: str, mut v: web.View<Msg>) {
 
 priv fn draw_main(s: State, mut v: web.View<Msg>) {
     v.main(class: "screen") { v =>
+        draw_webauthn(s, mut v)
         draw_offer(s, mut v)
         v.nav(class: "tabs", role: "tablist") { v =>
             tab_btn(s, .Items, "Items", "tab-items", mut v)
@@ -167,6 +200,32 @@ pub fn host_label(origin: str) -> str {
     match parse_origin(origin) {
         .Some(o) => o.host,
         .None => origin,
+    }
+}
+
+priv fn draw_webauthn(s: State, mut v: web.View<Msg>) {
+    if !webauthn_live(s) { return }
+    let a = s.webauthn
+    let rp = ask_rp(a)
+    v.section(class: "card offer stack", key: "webauthn") { v =>
+        if a.kind == "create" {
+            let who = if a.options.user_name.is_empty() { "" } else { " for ${a.options.user_name}" }
+            v.p { v => v.text("Create a passkey${who} on ${rp}?") }
+            v.div(class: "row") { v =>
+                v.button("passkey-create", "Create passkey", .PasskeyCreate, class: "btn btn-xs btn-primary")
+                v.button("passkey-fallback", "Use another device", .PasskeyFallback, class: "btn btn-xs btn-ghost")
+            }
+        } else {
+            v.p { v => v.text(if s.passkeys.is_empty() { "No Deadbolt passkey for ${rp}." } else { "Sign in to ${rp} with a passkey" }) }
+            for p in s.passkeys {
+                let pk_key = "pk-${p.id}"
+                v.div(class: "item-row", key: pk_key) { v =>
+                    v.span(class: "item-title") { v => v.text(if p.username.is_empty() { p.title } else { p.username }) }
+                    v.button("passkey-use", "Sign in", .PasskeyUse(p.id.clone()), class: "btn btn-xs btn-primary item-fill")
+                }
+            }
+            v.button("passkey-fallback", "Use another device", .PasskeyFallback, class: "btn btn-xs btn-ghost")
+        }
     }
 }
 
@@ -298,6 +357,14 @@ priv fn draw_detail(s: State, mut v: web.View<Msg>) {
                 }
             }
             kv("URL", mut v) { v => v.span(class: "mono truncate muted", id: "detail-url") { v => v.text(d.url) } }
+            for f in d.extra {
+                kv(f.name, mut v) { v =>
+                    v.div(class: "row between") { v =>
+                        v.span(class: "mono truncate") { v => v.text(if f.secret { "••••••••••" } else { f.value }) }
+                        v.button("copy-${f.name}", "Copy", .CopyField(f.name.clone()), class: "btn btn-xs btn-ghost")
+                    }
+                }
+            }
             if !d.tags.is_empty() {
                 kv("Tags", mut v) { v =>
                     v.div(class: "tags") { v =>
@@ -391,27 +458,23 @@ priv fn draw_generator(s: State, mut v: web.View<Msg>) {
 
 priv fn draw_devices(s: State, mut v: web.View<Msg>) {
     v.section(class: "card stack") { v =>
-        v.h2(class: "card-title") { v => v.text("This device") }
-        v.code(class: "mono-box", id: "device-id") { v => v.text(s.device_id) }
-    }
-    v.form("pair", "#", { move _f => .PairStart }) { v =>
-        v.class("card stack")
-        v.h2(class: "card-title") { v => v.text("Pair a device") }
-        v.p(class: "muted") { v => v.text("On your other device, choose Pair and enter its four-word code here.") }
-        v.label(class: "field") { v =>
-            v.span(class: "label") { v => v.text("Four-word code") }
-            v.field("pair-code", "Four-word code", s.pair.code, placeholder: "violin-garden-tiger-lamp", autocomplete: "off") { move x => .PairCode(move x) }
+        v.div(class: "row between") { v =>
+            v.h2(class: "card-title") { v => v.text("Devices") }
+            v.button("sync-now", if net_busy(s) { "Syncing…" } else { "Sync now" }, .SyncNow, class: "btn btn-xs btn-secondary")
         }
-        v.label(class: "field") { v =>
-            v.span(class: "label") { v => v.text("Name this browser") }
-            v.field("pair-name", "Name this browser", s.pair.name, autocomplete: "off") { move x => .PairName(move x) }
+        v.p(class: "muted", id: "sync-status") { v =>
+            v.text(if !s.net.error.is_empty() && s.net.phase == "failed" { "Sync failed: ${s.net.error}" } else { phase_label(s.net.phase) })
         }
-        if s.pair.active {
-            v.button("pair-cancel", "Cancel", .PairCancel, class: "btn btn-secondary")
-        } else {
-            v.submit("Pair", class: "btn btn-primary", key: "pair-submit")
+        v.div(class: "list", key: "devices") { v =>
+            for d in s.devices {
+                let dev_key = "dev-${d.id}"
+                v.div(class: "item-row", key: dev_key) { v =>
+                    v.span(class: "item-title") { v => v.text(if d.current { "${d.name} (this browser)" } else { d.name }) }
+                    v.span(class: "item-sub") { v => v.text(if d.active { d.role } else { "${d.role}, removed" }) }
+                }
+            }
         }
-        if !s.pair.status.is_empty() { v.p(class: "muted", id: "pair-status") { v => v.text(s.pair.status) } }
+        v.p(class: "muted") { v => v.text("To add this vault to another browser, choose Pair in the Deadbolt app or CLI and enter the code there. Devices sync with each other through the Deadbolt relay.") }
     }
 }
 
@@ -434,7 +497,7 @@ priv fn draw_settings(s: State, mut v: web.View<Msg>) {
     v.section(class: "card stack") { v =>
         v.div(class: "row") { v =>
             v.button("selftest", "Crypto self-test", .SelfTest, class: "btn btn-secondary flex-1")
-            v.button("export", "Copy encrypted export", .CopyIt(.Blob), class: "btn btn-secondary flex-1")
+            v.button("export", "Copy encrypted export", .CopyIt(.Export), class: "btn btn-secondary flex-1")
         }
         draw_reset(s, mut v)
     }

@@ -1,0 +1,80 @@
+/// WebAuthn calls relayed from the page (`blood-mv3-page.js` -> `blood-mv3-content.js` -> service
+/// worker), answered in the popup with the vault's passkeys. The origin is the one the service
+/// worker read from the browser's sender record, never one the page wrote.
+namespace deadbolt_ext
+
+/// Ignore WebAuthn calls older than this (the page has given up).
+pub const WEBAUTHN_TTL_MS: i64 = 300000i64
+
+@derive(std.Json, Eq, Show, Default)
+pub struct WebAuthnOptions {
+    pub rp_id: str = ""
+    pub rp_name: str = ""
+    pub user_id: str = ""
+    pub user_name: str = ""
+    pub user_display: str = ""
+    pub challenge: str = ""
+    pub exclude: Vec<str> = []
+    pub allow: Vec<str> = []
+}
+
+@derive(std.Json, Eq, Show, Default)
+pub struct WebAuthnAsk {
+    pub id: u64 = 0u64
+    pub kind: str = ""
+    pub origin: str = ""
+    pub ts: i64 = 0i64
+    pub options: WebAuthnOptions = WebAuthnOptions {}
+}
+
+pub fn webauthn_key(tab_id: i64) -> str { "bw.webauthn.${tab_id}" }
+
+/// The RP ID a call names, or the origin's host.
+pub fn ask_rp(a: WebAuthnAsk) -> str {
+    if !a.options.rp_id.is_empty() { return a.options.rp_id.clone() }
+    host_label(a.origin)
+}
+
+/// The reply `blood-mv3-content.js` hands to the page's waiting call.
+pub fn webauthn_reply_ok(a: WebAuthnAsk, r: PasskeyResult) -> str {
+    let res = Jo.new()
+    res.s("credentialId", r.credential_id)
+    res.s("clientDataJSON", r.client_data_json)
+    res.s("authenticatorData", r.authenticator_data)
+    if a.kind == "create" {
+        res.s("attestationObject", r.attestation_object)
+        res.s("publicKey", r.public_key)
+    } else {
+        res.s("signature", r.signature)
+        res.s("userHandle", r.user_handle)
+    }
+    let j = webauthn_head(a)
+    j.b("ok", true)
+    j.raw("result", res.done())
+    j.done()
+}
+
+pub fn webauthn_reply_err(a: WebAuthnAsk, name: str, message: str) -> str {
+    let e = Jo.new()
+    e.s("name", name)
+    e.s("message", message)
+    let j = webauthn_head(a)
+    j.b("ok", false)
+    j.raw("error", e.done())
+    j.done()
+}
+
+pub fn webauthn_reply_fallback(a: WebAuthnAsk) -> str {
+    let j = webauthn_head(a)
+    j.b("ok", false)
+    j.b("fallback", true)
+    j.done()
+}
+
+priv fn webauthn_head(a: WebAuthnAsk) -> Jo {
+    let j = Jo.new()
+    j.s("bw", "webauthn.reply")
+    j.u("id", a.id)
+    j.s("origin", a.origin)
+    j
+}

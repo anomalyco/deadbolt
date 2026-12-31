@@ -1,7 +1,7 @@
 /// Stores the onboarding bundle a host sent this device (prefix `dbw_`).
 namespace deadbolt_wasm
 
-pub struct DbwJoined { pub sess: deadbolt.LaSession, pub secret_key_hex: str }
+pub struct DbwJoined { pub sess: deadbolt.LaSession, pub secret_key_hex: str, pub unlock_key_hex: str }
 
 pub fn dbw_vault_join(
     vault_dir: str, bundle: [u8], host_pub: [u8; 32], ed_seed: [u8; 32], kem_sk: [u8; 32], noise_sk: [u8; 32], password: str,
@@ -9,6 +9,7 @@ pub fn dbw_vault_join(
     let pw: Vec<u8> = std.bytes.of_str(password)
     defer dbw_wipe_vec(mut pw)
     let sk = try { deadbolt.ja_join_bundle(vault_dir, bundle, host_pub, ed_seed, kem_sk, noise_sk, pw.view_of())? } catch { e => fail dbw_cli_err(e) }
-    let sess = try { deadbolt.la_unlock(vault_dir, password, sk)? } catch { e => fail dbw_cli_err(e) }
-    DbwJoined { sess: sess, secret_key_hex: sk }
+    let (sess, key) = try { deadbolt.la_unlock_resumable(vault_dir, password, sk)? } catch { e => fail dbw_cli_err(e) }
+    defer db_crypto.wipe_bytes(mut key)
+    DbwJoined { sess: sess, secret_key_hex: sk, unlock_key_hex: dbw_hex_encode(key[0..32]) }
 }

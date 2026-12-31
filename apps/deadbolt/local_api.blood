@@ -194,20 +194,37 @@ pub fn la_probe_vault(vault_dir: str) -> (Vec<LaDevice>, u64) needs { crypto.Cry
 
 /// Unlocks a vault using its stored Argon2id parameters, password, and 64-hex secret key.
 pub fn la_unlock(vault_dir: str, password: str, secret_key_hex: str) -> LaSession needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let (sess, key) = la_unlock_resumable(vault_dir, password, secret_key_hex)?
+    db_crypto.wipe_bytes(mut key)
+    move sess
+}
+
+/// `la_unlock` that also returns the derived unlock key, for `la_resume` (wipe it when done).
+pub fn la_unlock_resumable(vault_dir: str, password: str, secret_key_hex: str) -> (LaSession, [u8; 32]) needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
     if password.len() == 0u64 { fail .Auth }
     let sh = vo_store_handle(vault_dir)?
     let sk: [u8; 32] = try { hx_decode_32(aks_trim_ws(secret_key_hex))? } catch { _ => fail .Auth }
     defer db_crypto.wipe_bytes(mut sk)
     let pw: Vec<u8> = hx_str_to_vec(password)
     let (u, key) = vo_unlock_with_key(sh.root, move pw, sk)?
-    defer db_crypto.wipe_bytes(mut key)
-    errdefer vo_wipe_unlocked(mut u)
+    errdefer db_crypto.wipe_bytes(mut key)
+    (la_session(sh.root, move u, key), key)
+}
+
+/// Reopens a vault with an unlock key from `la_unlock_resumable` (no KDF).
+pub fn la_resume(vault_dir: str, key: [u8; 32]) -> LaSession needs { crypto.Crypto, std.sys.Fs } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let u = vo_unlock_derived(sh.root, key)?
+    la_session(sh.root, move u, key)
+}
+
+priv fn la_session(root: str, move u: UnlockedVault, key: [u8; 32]) -> LaSession {
     let bootstrap_key = std.bytes.Bytes.new()
     if la_has_peer(u) {
         // Retain only the derived unlock key for peer-epoch resealing, never the credentials.
         bootstrap_key.push_bytes(key)
     }
-    LaSession { vault_dir: sh.root.clone(), unlocked: move u, bootstrap_key: move bootstrap_key }
+    LaSession { vault_dir: root.clone(), unlocked: move u, bootstrap_key: move bootstrap_key }
 }
 
 /// Zeroizes all secret key material held by an unlocked session.

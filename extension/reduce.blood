@@ -11,7 +11,7 @@ pub fn on_mount(mut s: State, env: web.Env, mut c: web.Cmds<Msg>) {
     for i in 0..8u64 { seed.push(((lo >> (i * 8u64)) & 255u64).to_u8()) }
     s.rand.mix(seed)
     ask_tab(mut c, "boot.tab")
-    ask_get(mut c, "local", [KEY_BLOB, KEY_VAULT_NAME, KEY_SECRET], "boot.local")
+    ask_get(mut c, "local", [KEY_ARCHIVE, KEY_VAULT_NAME, KEY_SECRET, KEY_RELAY], "boot.local")
     ask_get(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "boot.session")
 }
 
@@ -20,26 +20,34 @@ pub fn listen(s: State, mut sub: web.Subs<Msg>) {
     if s.step is .Some(st) { sub.after("step", std.time.millis(30), .Run(st)) }
     if !s.totp_uri.is_empty() || s.toast_left > 0u32 { sub.every("tick", std.time.millis(1000), .Tick) }
     sub.clock("now") { e => .Now(e) }
+    net_listen(s, mut sub)
 }
 
-priv fn toast(mut s: State, msg: str) {
+pub fn toast(mut s: State, msg: str) {
     s.toast = msg.clone()
     s.toast_err = false
     s.toast_left = 4u32
 }
 
-priv fn toast_err(mut s: State, msg: str) {
+pub fn toast_err(mut s: State, msg: str) {
     s.toast = msg.clone()
     s.toast_err = true
     s.toast_left = 5u32
 }
 
-priv fn now_u64(s: State) -> u64 { std.num.max(s.now_ms, 0i64).to_u64() }
+pub fn now_u64(s: State) -> u64 { std.num.max(s.now_ms, 0i64).to_u64() }
 
-priv fn save_local_blob(s: State, mut c: web.Cmds<Msg>) {
-    let j = Jo.new()
-    j.s(KEY_BLOB, s.blob)
-    ask_set(mut c, "local", j.done(), "save.local")
+/// Seals the device's vault files into one archive and keeps it in `chrome.storage.local`.
+pub fn persist(mut s: State, mut c: web.Cmds<Msg>) {
+    match core_save(mut s.core, mut s.rand, now_u64(s)) {
+        .Ok(a) => {
+            s.archive = a.clone()
+            let j = Jo.new()
+            j.s(KEY_ARCHIVE, a)
+            ask_set(mut c, "local", j.done(), "save.local")
+        },
+        .Err(e) => toast_err(mut s, "Could not save the vault: ${e}"),
+    }
 }
 
 priv fn save_session(s: State, mut c: web.Cmds<Msg>) {
@@ -62,31 +70,41 @@ priv fn clear_detail(mut s: State) {
     s.confirm_delete = false
 }
 
-priv fn enter_main(mut s: State, move l: Listing, key: str, mut c: web.Cmds<Msg>) {
-    s.key = key.clone()
-    s.vault_id = l.vault_id.clone()
-    s.device_id = l.device_id.clone()
-    s.items = move l.items
+pub fn enter_main(mut s: State, u: Unlocked, mut c: web.Cmds<Msg>) {
+    let st = if u.vault_id.is_empty() { core_status(mut s.core, mut s.rand, now_u64(s)) } else { u.clone() }
+    s.key = u.unlock_key.clone()
+    s.vault_id = st.vault_id.clone()
+    s.device_id = st.device_id.clone()
     s.screen = .Main
     s.tab = .Items
     s.pane = .List
     s.unlock_password = ""
     clear_detail(mut s)
+    refresh_items(mut s)
     save_session(s, mut c)
     compute_offer(mut s)
+    load_passkeys(mut s)
+    sync_start(mut s, mut c)
 }
 
 priv fn finish_boot(mut s: State, mut c: web.Cmds<Msg>) {
-    if s.blob.is_empty() {
+    if s.archive.is_empty() {
         s.screen = .Create
         return
     }
+    match core_load(mut s.core, mut s.rand, now_u64(s), s.archive) {
+        .Ok(_) => (),
+        .Err(e) => {
+            toast_err(mut s, "This browser's vault can't be read: ${e}")
+            s.screen = .Unlock
+            return
+        },
+    }
     let fresh = s.now_ms - s.session_seen < LOCK_AFTER_MS
     if !s.session_key.is_empty() && fresh {
-        let key = s.session_key.clone()
-        match core_list(key, s.blob) {
-            .Ok(l) => {
-                enter_main(mut s, move l, key, mut c)
+        match core_resume(mut s.core, mut s.rand, now_u64(s), s.session_key) {
+            .Ok(u) => {
+                enter_main(mut s, u, mut c)
                 return
             },
             .Err(_) => {},
@@ -98,28 +116,29 @@ priv fn finish_boot(mut s: State, mut c: web.Cmds<Msg>) {
     s.screen = .Unlock
 }
 
-priv fn refresh_items(mut s: State) {
-    match core_list(s.key, s.blob) {
-        .Ok(l) => s.items = move l.items,
+pub fn refresh_items(mut s: State) {
+    match core_list(mut s.core, mut s.rand, now_u64(s)) {
+        .Ok(l) => s.items = move l,
         .Err(e) => toast_err(mut s, e),
     }
 }
 
-/// Applies a mutation result: keeps and persists the new blob, reloads the list.
-priv fn commit(mut s: State, move res: Result<Mutated, str>, mut c: web.Cmds<Msg>, done: str) -> Option<str> {
-    match move res {
-        .Ok(m) => {
-            s.blob = m.state_blob.clone()
-            save_local_blob(s, mut c)
-            refresh_items(mut s)
-            toast(mut s, done)
-            .Some(m.id)
-        },
-        .Err(e) => {
-            toast_err(mut s, e)
-            .None
-        },
-    }
+/// After a write: keep the archive, reload the list, and tell the other devices.
+priv fn committed(mut s: State, mut c: web.Cmds<Msg>, done: str) {
+    persist(mut s, mut c)
+    refresh_items(mut s)
+    toast(mut s, done)
+    sync_start(mut s, mut c)
+}
+
+priv fn find_row(s: State, id: str) -> Option<ItemRow> {
+    for it in s.items { if it.id == id { return .Some(it.clone()) } }
+    .None
+}
+
+priv fn get_item(mut s: State, id: str) -> Result<ItemFull, str> {
+    let row = find_row(s, id) ?? ItemRow { id: id.clone() }
+    core_get(mut s.core, mut s.rand, now_u64(s), row)
 }
 
 /// First `otpauth://totp/` URI in the notes.
@@ -131,11 +150,25 @@ pub fn totp_uri_of(notes: str) -> str {
     ""
 }
 
+/// The item's TOTP: an `otpauth://` field, a bare secret in a `totp`/`otp` field, or a notes line.
+pub fn totp_of(it: ItemFull) -> str {
+    for f in it.extra {
+        if f.value.trim().starts_with("otpauth://totp/") { return f.value.trim() }
+    }
+    for f in it.extra {
+        let n = std.text.ascii_lower_str(f.name)
+        if (n == "totp" || n == "otp" || n == "one_time_password") && !f.value.trim().is_empty() {
+            return "otpauth://totp/item?secret=${f.value.trim()}"
+        }
+    }
+    totp_uri_of(it.notes)
+}
+
 priv fn open_item(mut s: State, id: str, mut c: web.Cmds<Msg>) {
-    match core_get(s.key, s.blob, id) {
+    match get_item(mut s, id) {
         .Ok(it) => {
             clear_detail(mut s)
-            s.totp_uri = totp_uri_of(it.notes)
+            s.totp_uri = totp_of(it)
             s.detail = move it
             s.pane = .Detail
             if !s.totp_uri.is_empty() { c.clock("now") }
@@ -144,7 +177,7 @@ priv fn open_item(mut s: State, id: str, mut c: web.Cmds<Msg>) {
     }
 }
 
-priv fn host_title(origin: str) -> str {
+pub fn host_title(origin: str) -> str {
     let .Some(o) = parse_origin(origin) else { return origin.clone() }
     if o.host.starts_with("www.") { return o.host[4u64..o.host.len()].clone() }
     o.host
@@ -160,11 +193,12 @@ pub fn compute_offer(mut s: State) {
     let origin = s.capture.origin.clone()
     let o = Offer { origin: origin.clone(), username: cap.username.clone(), password: cap.password.clone() }
     if !s.key.is_empty() {
-        for it in s.items {
+        let rows = s.items.clone()
+        for it in rows {
             // Only an exact-host item may be overwritten: a capture from a subdomain could come
             // from a page that does not own the login.
-            if it.username != cap.username || match_score(it.url, origin) != 100u32 { continue }
-            let .Ok(full) = core_get(s.key, s.blob, it.id) else { continue }
+            if std.text.ascii_lower_str(it.template) != "login" || it.username != cap.username || match_score(it.url, origin) != 100u32 { continue }
+            let .Ok(full) = core_get(mut s.core, mut s.rand, now_u64(s), it) else { continue }
             if full.password == cap.password { return }
             o.update_id = it.id.clone()
             o.update_title = it.title.clone()
@@ -183,6 +217,50 @@ priv fn clear_capture(mut s: State, mut c: web.Cmds<Msg>) {
     }
 }
 
+/// The pending WebAuthn call, if it is for the active tab's origin and still fresh.
+pub fn webauthn_live(s: State) -> bool {
+    if s.webauthn.kind.is_empty() { return false }
+    if s.now_ms > 0i64 && s.now_ms - s.webauthn.ts > WEBAUTHN_TTL_MS { return false }
+    let .Some(o) = parse_origin(s.tab_url) else { return false }
+    o.text == s.webauthn.origin
+}
+
+priv fn load_passkeys(mut s: State) {
+    s.passkeys = []
+    if s.key.is_empty() || !webauthn_live(s) || s.webauthn.kind != "get" { return }
+    match core_passkeys(mut s.core, mut s.rand, now_u64(s), s.webauthn.origin, s.webauthn.options.rp_id) {
+        .Ok(all) => {
+            let allow = s.webauthn.options.allow.clone()
+            for p in all {
+                let ok = allow.is_empty()
+                for a in allow { if a == p.credential_id { ok = true } }
+                if ok { s.passkeys.push(p.clone()) }
+            }
+        },
+        .Err(e) => toast_err(mut s, e),
+    }
+}
+
+/// Answers the page's WebAuthn call and closes the popup.
+priv fn webauthn_answer(mut s: State, reply: str, mut c: web.Cmds<Msg>) {
+    if s.tab_id >= 0i64 {
+        ask_tab_send(mut c, s.tab_id, reply, "webauthn.sent")
+        ask_remove(mut c, "session", [webauthn_key(s.tab_id)], "webauthn.clear")
+        ask_badge(mut c, s.tab_id, "")
+    }
+    s.webauthn = WebAuthnAsk {}
+    s.passkeys = []
+    ask_close(mut c, 600u64)
+}
+
+/// The form's template value for a template id or label ("Credit Card" -> "card").
+pub fn template_id(t: str) -> str {
+    let l = std.text.ascii_lower_str(t)
+    if l == "credit card" || l == "credit_card" { return "card" }
+    if l == "secure note" || l == "secure_note" { return "note" }
+    l
+}
+
 priv fn split_tags(raw: str) -> Vec<str> {
     let out: Vec<str> = []
     for t in raw.split(",") {
@@ -193,12 +271,13 @@ priv fn split_tags(raw: str) -> Vec<str> {
 }
 
 priv fn gen_now(mut s: State, words: bool) -> Result<str, str> {
-    let r = s.rand.hex(32u64)
-    if words { core_gen_passphrase(r, s.gen.words) } else { core_gen_password(r, s.gen) }
+    let n = s.gen.words
+    let g = s.gen.clone()
+    if words { core_gen_passphrase(mut s.core, mut s.rand, now_u64(s), n) } else { core_gen_password(mut s.core, mut s.rand, now_u64(s), g) }
 }
 
 priv fn start_fill(mut s: State, id: str, mut c: web.Cmds<Msg>) {
-    let it: ItemFull = match core_get(s.key, s.blob, id) {
+    let it: ItemFull = match get_item(mut s, id) {
         .Ok(v) => v,
         .Err(e) => { toast_err(mut s, e); return },
     }
@@ -254,6 +333,16 @@ priv fn on_scan(mut s: State, r: Reply, mut c: web.Cmds<Msg>) {
     s.fill = PendingFill {}
 }
 
+priv fn field_raw(value: str, key: str) -> str {
+    try {
+        let cur = std.json.Cursor.new(std.bytes.of_str(value))
+        match cur.opt_field(key)? {
+            .Some(v) => std.text.from_utf8_slice(v.raw()?)?,
+            .None => "{}",
+        }
+    } catch { _ => "{}" }
+}
+
 priv fn on_bridge(mut s: State, text: str, mut c: web.Cmds<Msg>) {
     let .Some(r) = parse_reply(text) else { return }
     s.rand.feed_hex(r.rand)
@@ -263,26 +352,22 @@ priv fn on_bridge(mut s: State, text: str, mut c: web.Cmds<Msg>) {
         let t = decode_or<TabInfo>(r.value)
         s.tab_id = t.id
         s.tab_url = t.url.clone()
-        if s.tab_id >= 0i64 { ask_get(mut c, "session", [capture_key(s.tab_id)], "boot.capture") }
+        if s.tab_id >= 0i64 { ask_get(mut c, "session", [capture_key(s.tab_id), webauthn_key(s.tab_id)], "boot.capture") }
     } else if tag == "boot.local" {
         let l = decode_or<LocalVals>(r.value)
-        s.blob = l.state_blob.clone()
+        s.archive = l.archive.clone()
         if !l.vault_name.is_empty() { s.vault_name = l.vault_name.clone() }
         s.saved_secret = l.secret_key.clone()
+        s.relay = l.relay.clone()
     } else if tag == "boot.session" {
         let v = decode_or<SessionVals>(r.value)
         s.session_key = v.unlock_key.clone()
         s.session_seen = v.seen
     } else if tag == "boot.capture" {
-        let raw: str = try {
-            let cur = std.json.Cursor.new(std.bytes.of_str(r.value))
-            match cur.opt_field(capture_key(s.tab_id))? {
-                .Some(v) => std.text.from_utf8_slice(v.raw()?)?,
-                .None => "{}",
-            }
-        } catch { _ => "{}" }
-        s.capture = decode_or<DomCapture>(raw)
+        s.capture = decode_or<DomCapture>(field_raw(r.value, capture_key(s.tab_id)))
+        s.webauthn = decode_or<WebAuthnAsk>(field_raw(r.value, webauthn_key(s.tab_id)))
         compute_offer(mut s)
+        load_passkeys(mut s)
         return
     } else if tag == "fill.scan" {
         on_scan(mut s, r, mut c)
@@ -307,6 +392,23 @@ priv fn on_bridge(mut s: State, text: str, mut c: web.Cmds<Msg>) {
     }
 }
 
+priv fn lock_now(mut s: State, mut c: web.Cmds<Msg>) {
+    core_lock(mut s.core, mut s.rand, now_u64(s))
+    s.key = ""
+    s.items = []
+    s.devices = []
+    s.passkeys = []
+    clear_detail(mut s)
+    s.draft = Draft {}
+    s.generated = ""
+    s.screen = .Unlock
+    s.unlock_secret = s.saved_secret.clone()
+    s.net_url = ""
+    s.net_next = -1i64
+    ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear")
+    compute_offer(mut s)
+}
+
 pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
     match move msg {
         .Bridge(t) => on_bridge(mut s, t, mut c),
@@ -318,10 +420,10 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .Now(e) => {
             s.now_ms = e.epoch_ms
             if !s.totp_uri.is_empty() {
-                match core_totp(s.totp_uri, now_u64(s) / 1000u64) {
+                match core_totp(mut s.core, mut s.rand, now_u64(s), s.totp_uri) {
                     .Ok(t) => {
                         s.totp_code = t.code.clone()
-                        s.totp_left = t.remaining_secs
+                        s.totp_left = t.remaining
                     },
                     .Err(_) => s.totp_code = "invalid",
                 }
@@ -331,6 +433,11 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             s.step = .None
             run_step(mut s, st, mut c)
             s.busy = ""
+        },
+        .Sock(ev) => on_socket(mut s, move ev, mut c),
+        .NetTick => {
+            let none: Vec<u8> = []
+            net_event(mut s, "tick", "", none.view_of(), mut c)
         },
 
         .CreateName(v) => s.create_name = v,
@@ -353,21 +460,17 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             s.busy = "Unlocking…"
             s.step = .Some(.Unlock)
         },
-        .Lock => {
-            s.key = ""
-            s.items = []
-            clear_detail(mut s)
-            s.draft = Draft {}
-            s.generated = ""
-            s.screen = .Unlock
-            s.unlock_secret = s.saved_secret.clone()
-            ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear")
-            compute_offer(mut s)
-        },
+        .Lock => lock_now(mut s, mut c),
 
         .Go(t) => {
             s.tab = t
             if t != Tab.Items { clear_detail(mut s); s.pane = .List }
+            if t == Tab.Devices {
+                match core_devices(mut s.core, mut s.rand, now_u64(s)) {
+                    .Ok(d) => s.devices = move d,
+                    .Err(e) => toast_err(mut s, e),
+                }
+            }
         },
         .Search(q) => s.query = q,
         .Open(id) => open_item(mut s, id, mut c),
@@ -392,7 +495,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 id: it.id.clone(),
                 tags: std.text.join(it.tags, ", "),
                 input: ItemInput {
-                    template: it.template.clone(), title: it.title.clone(), username: it.username.clone(),
+                    template: template_id(it.template), title: it.title.clone(), username: it.username.clone(),
                     password: it.password.clone(), url: it.url.clone(), notes: it.notes.clone(), tags: [],
                 },
             }
@@ -416,14 +519,18 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             let input = s.draft.input.clone()
             input.title = input.title.trim()
             input.tags = split_tags(s.draft.tags)
-            let nonce = s.rand.hex(24u64)
             let editing = !s.draft.id.is_empty()
+            let draft_id = s.draft.id.clone()
             let res = if editing {
-                core_edit(s.key, s.blob, s.draft.id, nonce, now_u64(s), input)
+                core_edit(mut s.core, mut s.rand, now_u64(s), draft_id, input)
             } else {
-                core_add(s.key, s.blob, s.rand.hex(16u64), nonce, now_u64(s), input)
+                core_add(mut s.core, mut s.rand, now_u64(s), input)
             }
-            let .Some(id) = commit(mut s, move res, mut c, if editing { "Item updated" } else { "Item added" }) else { return }
+            let id: str = match res {
+                .Ok(id) => id,
+                .Err(e) => { toast_err(mut s, e); return },
+            }
+            committed(mut s, mut c, if editing { "Item updated" } else { "Item added" })
             s.draft = Draft {}
             if editing { open_item(mut s, id, mut c) } else { s.pane = .List }
             compute_offer(mut s)
@@ -434,10 +541,14 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Delete => s.confirm_delete = true,
         .DeleteConfirm => {
-            let res = core_delete(s.key, s.blob, s.detail.id, s.rand.hex(24u64), now_u64(s))
-            if commit(mut s, move res, mut c, "Item deleted") is .Some(_) {
-                clear_detail(mut s)
-                s.pane = .List
+            let id = s.detail.id.clone()
+            match core_delete(mut s.core, mut s.rand, now_u64(s), id) {
+                .Ok(_) => {
+                    committed(mut s, mut c, "Item deleted")
+                    clear_detail(mut s)
+                    s.pane = .List
+                },
+                .Err(e) => toast_err(mut s, e),
             }
         },
         .TogglePassword => s.show_password = !s.show_password,
@@ -450,11 +561,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 .SecretKey => s.kit.secret_key.clone(),
                 .RecoveryId => s.kit.recovery_id.clone(),
                 .RecoveryWords => s.kit.recovery_words.clone(),
-                .Blob => s.blob.clone(),
+                .Export => s.archive.clone(),
             }
             if text.is_empty() { return }
             c.clipboard_write(text)
             toast(mut s, "Copied")
+        },
+        .CopyField(name) => {
+            for f in s.detail.extra {
+                if f.name == name {
+                    c.clipboard_write(f.value)
+                    toast(mut s, "Copied")
+                    return
+                }
+            }
         },
 
         .GenLen(v) => {
@@ -481,19 +601,54 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .OfferSave => {
             if s.key.is_empty() || s.offer.password.is_empty() { return }
             let o = s.offer.clone()
-            let nonce = s.rand.hex(24u64)
             let res = if !o.update_id.is_empty() {
-                core_set_password(s.key, s.blob, o.update_id, nonce, now_u64(s), o.password)
+                core_set_password(mut s.core, mut s.rand, now_u64(s), o.update_id, o.password)
             } else {
-                core_add(s.key, s.blob, s.rand.hex(16u64), nonce, now_u64(s), ItemInput {
+                core_add(mut s.core, mut s.rand, now_u64(s), ItemInput {
                     template: "login", title: host_title(o.origin), username: o.username.clone(),
                     password: o.password.clone(), url: o.origin.clone(), notes: "", tags: [],
                 })
             }
-            let done = if o.update_id.is_empty() { "Login saved" } else { "Password updated" }
-            if commit(mut s, move res, mut c, done) is .Some(_) { clear_capture(mut s, mut c) }
+            match res {
+                .Ok(_) => {
+                    committed(mut s, mut c, if o.update_id.is_empty() { "Login saved" } else { "Password updated" })
+                    clear_capture(mut s, mut c)
+                },
+                .Err(e) => toast_err(mut s, e),
+            }
         },
         .OfferDismiss => clear_capture(mut s, mut c),
+
+        .PasskeyCreate => {
+            if s.key.is_empty() || !webauthn_live(s) || s.webauthn.kind != "create" { return }
+            let a = s.webauthn.clone()
+            match core_passkey_create(mut s.core, mut s.rand, now_u64(s), a.origin, a.options) {
+                .Ok(r) => {
+                    committed(mut s, mut c, "Passkey saved")
+                    webauthn_answer(mut s, webauthn_reply_ok(a, r), mut c)
+                },
+                .Err(e) => {
+                    let name = if e == "already exists" { "InvalidStateError" } else { "NotAllowedError" }
+                    webauthn_answer(mut s, webauthn_reply_err(a, name, "Deadbolt could not create the passkey: ${e}"), mut c)
+                },
+            }
+        },
+        .PasskeyUse(id) => {
+            if s.key.is_empty() || !webauthn_live(s) || s.webauthn.kind != "get" { return }
+            let a = s.webauthn.clone()
+            match core_passkey_get(mut s.core, mut s.rand, now_u64(s), a.origin, a.options, id) {
+                .Ok(r) => {
+                    committed(mut s, mut c, "Signed in with a passkey")
+                    webauthn_answer(mut s, webauthn_reply_ok(a, r), mut c)
+                },
+                .Err(e) => toast_err(mut s, e),
+            }
+        },
+        .PasskeyFallback => {
+            if s.webauthn.kind.is_empty() { return }
+            let a = s.webauthn.clone()
+            webauthn_answer(mut s, webauthn_reply_fallback(a), mut c)
+        },
 
         .VaultName(v) => s.vault_name = v,
         .SaveSettings => {
@@ -506,11 +661,17 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .ImportText(v) => s.import_text = v,
         .ImportSubmit => {
-            let blob = std.text.ascii_lower_str(s.import_text.trim())
-            if blob.is_empty() || unhex(blob) is .None { toast_err(mut s, "That isn't an encrypted vault export"); return }
-            s.blob = blob
+            let archive = s.import_text.trim()
+            if archive.is_empty() { toast_err(mut s, "Paste an encrypted vault export"); return }
+            match core_load(mut s.core, mut s.rand, now_u64(s), archive) {
+                .Ok(_) => (),
+                .Err(_) => { toast_err(mut s, "That isn't an encrypted vault export"); return },
+            }
+            s.archive = archive.clone()
             s.import_text = ""
-            save_local_blob(s, mut c)
+            let j = Jo.new()
+            j.s(KEY_ARCHIVE, archive)
+            ask_set(mut c, "local", j.done(), "save.local")
             s.key = ""
             s.items = []
             clear_detail(mut s)
@@ -520,12 +681,16 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Reset => s.confirm_reset = true,
         .ResetConfirm => {
-            ask_remove(mut c, "local", [KEY_BLOB, KEY_VAULT_NAME, KEY_SECRET], "reset.local")
+            ask_remove(mut c, "local", [KEY_ARCHIVE, KEY_VAULT_NAME, KEY_SECRET], "reset.local")
             ask_remove(mut c, "session", [KEY_UNLOCK, KEY_SEEN], "session.clear")
             let tab_id = s.tab_id
             let tab_url = s.tab_url.clone()
             let rand = s.rand.clone()
-            s = State { tab_id, tab_url, rand, screen: .Create, boot_wait: 0u32 }
+            let relay = s.relay.clone()
+            core_lock(mut s.core, mut s.rand, now_u64(s))
+            let _ = core_load(mut s.core, mut s.rand, now_u64(s), EMPTY_ARCHIVE)
+            let core = s.core.clone()
+            s = State { tab_id, tab_url, rand, relay, core, screen: .Create, boot_wait: 0u32 }
             toast(mut s, "Local vault erased")
         },
         .RecId(v) => s.rec_id = v,
@@ -535,12 +700,17 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             .Err(e) => toast_err(mut s, e),
         },
         .SelfTest => {
-            if core_selftest() { toast_err(mut s, "Crypto self-test passed") } else { toast(mut s, "Crypto self-test failed") }
+            if core_selftest() { toast(mut s, "Crypto self-test passed") } else { toast_err(mut s, "Crypto self-test failed") }
         },
+        .SyncNow => sync_start(mut s, mut c),
 
-        .PairCode(v) => s.pair.code = v,
+        .PairCode(v) => s.pair.code = std.text.ascii_lower_str(v),
         .PairName(v) => s.pair.name = v,
-        .PairStart => pair_start(mut s, mut c),
+        .PairPassword(v) => s.pair.password = v,
+        .PairStart => {
+            s.busy = "Pairing…"
+            s.step = .Some(.Pair)
+        },
         .PairCancel => pair_cancel(mut s),
     }
 }
@@ -549,19 +719,19 @@ priv fn run_step(mut s: State, st: Step, mut c: web.Cmds<Msg>) {
     match st {
         .Create => {
             if !s.rand.ready() { toast_err(mut s, "Waiting for browser entropy, try again"); return }
-            match core_create(s.create_password, s.rand.hex(CORE_INIT_RAND), false) {
+            let pw = s.create_password.clone()
+            match core_create(mut s.core, mut s.rand, now_u64(s), pw) {
                 .Ok(cr) => {
                     s.create_password = ""
-                    s.blob = cr.state_blob.clone()
                     s.vault_name = if s.create_name.trim().is_empty() { "Personal" } else { s.create_name.trim() }
                     s.saved_secret = cr.secret_key.clone()
                     let j = Jo.new()
-                    j.s(KEY_BLOB, s.blob)
                     j.s(KEY_VAULT_NAME, s.vault_name)
                     j.s(KEY_SECRET, cr.secret_key)
                     ask_set(mut c, "local", j.done(), "save.local")
-                    s.kit = Kit { secret_key: cr.secret_key.clone(), recovery_id: cr.recovery_key_id.clone(), recovery_words: cr.recovery_words.clone() }
-                    enter_main(mut s, Listing { vault_id: cr.vault_id.clone(), device_id: cr.device_id.clone(), items: [], unlock_key_hex: "" }, cr.unlock_key_hex, mut c)
+                    persist(mut s, mut c)
+                    s.kit = Kit { secret_key: cr.secret_key.clone(), recovery_id: cr.recovery_key_id.clone(), recovery_words: std.text.join(cr.recovery_words, " ") }
+                    enter_main(mut s, Unlocked { vault_id: cr.vault_id.clone(), device_id: cr.device_id.clone(), unlock_key: cr.unlock_key.clone() }, mut c)
                     s.screen = .Kit
                 },
                 .Err(e) => toast_err(mut s, e),
@@ -569,16 +739,16 @@ priv fn run_step(mut s: State, st: Step, mut c: web.Cmds<Msg>) {
         },
         .Unlock => {
             let secret = s.unlock_secret.trim()
-            match core_unlock(s.unlock_password, secret, s.blob) {
-                .Ok(l) => {
-                    let key = l.unlock_key_hex.clone()
+            let pw = s.unlock_password.clone()
+            match core_unlock(mut s.core, mut s.rand, now_u64(s), pw, secret) {
+                .Ok(u) => {
                     if secret != s.saved_secret {
                         s.saved_secret = secret.clone()
                         let j = Jo.new()
                         j.s(KEY_SECRET, secret)
                         ask_set(mut c, "local", j.done(), "save.local")
                     }
-                    enter_main(mut s, move l, key, mut c)
+                    enter_main(mut s, u, mut c)
                 },
                 .Err(e) => {
                     s.unlock_password = ""
@@ -586,5 +756,6 @@ priv fn run_step(mut s: State, st: Step, mut c: web.Cmds<Msg>) {
                 },
             }
         },
+        .Pair => pair_start(mut s, mut c),
     }
 }

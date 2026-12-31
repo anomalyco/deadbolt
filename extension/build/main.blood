@@ -9,7 +9,7 @@ priv const STATIC_FILES: [str; 5] = [
     "static/icons/icon-48.png",
     "static/icons/icon-128.png",
 ]
-priv const ADAPTER_FILES: [str; 3] = ["blood-mv3-popup.js", "blood-mv3-content.js", "blood-mv3-sw.js"]
+priv const ADAPTER_FILES: [str; 4] = ["blood-mv3-popup.js", "blood-mv3-content.js", "blood-mv3-page.js", "blood-mv3-sw.js"]
 
 pub fn manifest() -> str {
     r#"{
@@ -17,7 +17,7 @@ pub fn manifest() -> str {
   "name": "Deadbolt",
   "version": "0.2.0",
   "description": "Local-first password manager. Written in Blood.",
-  "minimum_chrome_version": "120",
+  "minimum_chrome_version": "127",
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
@@ -27,8 +27,15 @@ pub fn manifest() -> str {
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
+      "js": ["blood-mv3-page.js"],
+      "world": "MAIN",
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
       "js": ["blood-mv3-content.js"],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "all_frames": false
     }
   ],

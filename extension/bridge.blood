@@ -3,7 +3,8 @@
 /// `Subs.audio_msg`; each reply echoes the request's `tag` and carries fresh host entropy.
 namespace deadbolt_ext
 
-pub const KEY_BLOB: str = "state_blob"
+pub const KEY_ARCHIVE: str = "archive"
+pub const KEY_RELAY: str = "relay"
 pub const KEY_VAULT_NAME: str = "vault_name"
 pub const KEY_SECRET: str = "secret_key"
 pub const KEY_UNLOCK: str = "unlock_key"
@@ -111,9 +112,10 @@ pub struct TabInfo {
 
 @derive(std.Json, Default)
 pub struct LocalVals {
-    pub state_blob: str = ""
+    pub archive: str = ""
     pub vault_name: str = ""
     pub secret_key: str = ""
+    pub relay: str = ""
 }
 
 @derive(std.Json, Default)

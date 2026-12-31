@@ -121,82 +121,97 @@ test "totp_uri_of finds an otpauth line in notes" {
     assert totp_uri_of("nothing") == ""
 }
 
-test "core adapter: create, add, edit, list, get, delete" {
+priv fn tpool() -> Pool {
     let p = Pool {}
     p.feed_hex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-    let cr: Created = match core_create("pw-for-tests", p.hex(CORE_INIT_RAND), true) {
+    p
+}
+
+test "core adapter: create, add, edit, get, persist, resume, delete" {
+    let p = tpool()
+    let core = Core {}
+    let cr: Created = match core_create(mut core, mut p, 1000u64, "pw-for-tests") {
         .Ok(v) => v,
         .Err(e) => { assert e == ""; return },
     }
-    assert cr.secret_key.len() == 64u64 && !cr.unlock_key_hex.is_empty()
-    let key = cr.unlock_key_hex.clone()
+    assert cr.secret_key.len() == 64u64 && cr.unlock_key.len() == 64u64 && cr.recovery_key_id.len() == 32u64
     let it = ItemInput { title: "GitHub", username: "alice", password: "pw1", url: "https://github.com", tags: ["dev"] }
-    let added: Mutated = match core_add(key, cr.state_blob, p.hex(16u64), p.hex(24u64), 1000u64, it) {
+    let id: str = core_add(mut core, mut p, 1000u64, it).ok() ?? ""
+    assert !id.is_empty()
+    assert core_set_password(mut core, mut p, 2000u64, id, "pw2") is .Ok(_)
+    let rows = core_list(mut core, mut p, 2000u64).ok() ?? []
+    assert rows.len() == 1u64 && rows[0u64].title == "GitHub" && rows[0u64].tags == ["dev"]
+    let full: ItemFull = core_get(mut core, mut p, 2000u64, rows[0u64]).ok() ?? ItemFull {}
+    assert full.password == "pw2" && full.username == "alice" && full.url == "https://github.com"
+    let archive: str = core_save(mut core, mut p, 2000u64).ok() ?? ""
+    assert !archive.is_empty()
+
+    let other = Core {}
+    assert core_load(mut other, mut p, 3000u64, archive) is .Ok(_)
+    assert core_list(mut other, mut p, 3000u64) is .Err(_)
+    assert core_unlock(mut other, mut p, 3000u64, "wrong", cr.secret_key) is .Err(_)
+    assert core_resume(mut other, mut p, 3000u64, cr.unlock_key) is .Ok(_)
+    assert (core_list(mut other, mut p, 3000u64).ok() ?? []).len() == 1u64
+    assert core_delete(mut other, mut p, 4000u64, id) is .Ok(_)
+    assert (core_list(mut other, mut p, 4000u64).ok() ?? [ItemRow {}]).is_empty()
+    assert core_load(mut other, mut p, 4000u64, EMPTY_ARCHIVE) is .Ok(_)
+    assert core_resume(mut other, mut p, 4000u64, cr.unlock_key) is .Err(_)
+}
+
+test "passkeys: register, list, assert on the vault" {
+    let p = tpool()
+    let core = Core {}
+    assert core_create(mut core, mut p, 1000u64, "pw-for-tests") is .Ok(_)
+    let o = WebAuthnOptions { rp_id: "localhost", rp_name: "Local", user_id: "AQID", user_name: "alice", challenge: "Y2hhbGxlbmdl" }
+    let made: PasskeyResult = match core_passkey_create(mut core, mut p, 1000u64, "http://localhost:8080", o) {
         .Ok(v) => v,
         .Err(e) => { assert e == ""; return },
     }
-    let edited: Mutated = match core_set_password(key, added.state_blob, added.id, p.hex(24u64), 2000u64, "pw2") {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    let full: ItemFull = match core_get(key, edited.state_blob, added.id) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    assert full.password == "pw2" && full.username == "alice" && full.tags == ["dev"]
-    let unlocked: Listing = match core_unlock("pw-for-tests", cr.secret_key, edited.state_blob) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    assert unlocked.items.len() == 1u64 && unlocked.items[0u64].title == "GitHub"
-    assert core_unlock("wrong", cr.secret_key, edited.state_blob) is .Err(_)
-    let gone: Mutated = match core_delete(key, edited.state_blob, added.id, p.hex(24u64), 3000u64) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    let after: Listing = match core_list(key, gone.state_blob) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    assert after.items.is_empty()
+    assert !made.credential_id.is_empty() && !made.attestation_object.is_empty() && !made.public_key.is_empty()
+    assert core_passkey_create(mut core, mut p, 1000u64, "https://evil.com", o) is .Err(_)
+    let dup = o.clone()
+    dup.exclude = [made.credential_id.clone()]
+    assert core_passkey_create(mut core, mut p, 1000u64, "http://localhost:8080", dup) is .Err(_)
+    let list = core_passkeys(mut core, mut p, 1000u64, "http://localhost:8080", "").ok() ?? []
+    assert list.len() == 1u64 && list[0u64].username == "alice"
+    let get = WebAuthnOptions { rp_id: "localhost", challenge: "b3RoZXI", allow: [made.credential_id.clone()] }
+    let a: PasskeyResult = core_passkey_get(mut core, mut p, 2000u64, "http://localhost:8080", get, "").ok() ?? PasskeyResult {}
+    assert !a.signature.is_empty() && a.user_handle == "AQID"
+    assert core_passkey_get(mut core, mut p, 2000u64, "http://127.0.0.1:8080", get, "") is .Err(_)
 }
 
 test "generator and TOTP go through the core" {
-    let p = Pool {}
-    p.feed_hex("ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100")
-    let pw = core_gen_password(p.hex(32u64), GenOpts { len: 24u64 }).ok() ?? ""
+    let p = tpool()
+    let core = Core {}
+    let pw = core_gen_password(mut core, mut p, 0u64, GenOpts { len: 24u64 }).ok() ?? ""
     assert pw.len() == 24u64
-    let phrase = core_gen_passphrase(p.hex(32u64), 4u64).ok() ?? ""
+    let phrase = core_gen_passphrase(mut core, mut p, 0u64, 4u64).ok() ?? ""
     assert phrase.split("-").len() == 4u64
-    let t = core_totp("otpauth://totp/X?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30&digits=8&algorithm=SHA1", 59u64).ok() ?? Totp {}
+    let t = core_totp(mut core, mut p, 59000u64, "otpauth://totp/X?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30&digits=8&algorithm=SHA1").ok() ?? Totp {}
     assert t.code == "94287082"
 }
 
 test "compute_offer updates only an exact-host item" {
-    let p = Pool {}
-    p.feed_hex("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-    let cr: Created = match core_create("pw-for-tests", p.hex(CORE_INIT_RAND), true) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    let key = cr.unlock_key_hex.clone()
-    let it = ItemInput { title: "Bank", username: "alice", password: "old", url: "https://example.com", tags: [] }
-    let added: Mutated = match core_add(key, cr.state_blob, p.hex(16u64), p.hex(24u64), 1000u64, it) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
-    let listed: Listing = match core_list(key, added.state_blob) {
-        .Ok(v) => v,
-        .Err(e) => { assert e == ""; return },
-    }
     let s = State {}
-    s.key = key.clone()
-    s.blob = added.state_blob.clone()
-    s.items = listed.items.clone()
+    s.rand = tpool()
+    let cr: Created = match core_create(mut s.core, mut s.rand, 1000u64, "pw-for-tests") {
+        .Ok(v) => v,
+        .Err(e) => { assert e == ""; return },
+    }
+    let it = ItemInput { title: "Bank", username: "alice", password: "old", url: "https://example.com", tags: [] }
+    let id: str = core_add(mut s.core, mut s.rand, 1000u64, it).ok() ?? ""
+    s.key = cr.unlock_key.clone()
+    s.items = core_list(mut s.core, mut s.rand, 1000u64).ok() ?? []
     s.capture = DomCapture { origin: "https://evil.example.com", ts: 0i64, fields: [df(0u64, "text", "login", "alice"), df(1u64, "password", "pw", "attacker")] }
     compute_offer(mut s)
     assert s.offer.password == "attacker" && s.offer.update_id.is_empty()
     s.capture.origin = "https://example.com"
     compute_offer(mut s)
-    assert s.offer.update_id == added.id
+    assert s.offer.update_id == id
+}
+
+test "totp_of reads fields before notes" {
+    let it = ItemFull { notes: "otpauth://totp/N?secret=AAAA", extra: [ItemField { name: "totp", value: "JBSWY3DPEHPK3PXP", secret: true }] }
+    assert totp_of(it) == "otpauth://totp/item?secret=JBSWY3DPEHPK3PXP"
+    assert totp_of(ItemFull { notes: "otpauth://totp/N?secret=AAAA" }) == "otpauth://totp/N?secret=AAAA"
 }

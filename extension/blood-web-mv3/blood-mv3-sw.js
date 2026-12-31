@@ -1,19 +1,38 @@
 // blood-mv3-sw.js: service worker for blood-web MV3 extensions. App-agnostic.
 // Keeps the latest top-frame capture per tab in chrome.storage.session, keyed "bw.capture.<tabId>",
-// with the origin taken from the sender. Badges the tab so the user knows an offer is waiting.
+// and the pending WebAuthn call per tab under "bw.webauthn.<tabId>", each with the origin taken
+// from the sender, never from the page. Badges the tab and opens the popup for WebAuthn calls.
 const KEY = (tabId) => "bw.capture." + tabId;
+const WEBAUTHN = (tabId) => "bw.webauthn." + tabId;
 
-chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (!msg || msg.bw !== "capture" || sender.id !== chrome.runtime.id) return false;
+function topFrame(sender) {
   const tab = sender.tab;
-  if (!tab || typeof tab.id !== "number" || sender.frameId !== 0 || !sender.url) return false;
+  if (sender.id !== chrome.runtime.id || !tab || typeof tab.id !== "number" || sender.frameId !== 0 || !sender.url) return null;
   let origin;
-  try { origin = new URL(sender.url).origin; } catch { return false; }
-  if (!/^https?:/.test(origin) || !Array.isArray(msg.fields)) return false;
-  const fields = msg.fields.slice(0, 64);
-  chrome.storage.session.set({ [KEY(tab.id)]: { origin, ts: Date.now(), fields } })
-    .then(() => chrome.action.setBadgeText({ tabId: tab.id, text: "1" }))
-    .catch(() => {});
+  try { origin = new URL(sender.url).origin; } catch { return null; }
+  return /^https?:/.test(origin) ? { tab: tab.id, origin } : null;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, send) => {
+  const at = msg && topFrame(sender);
+  if (!at) return false;
+  if (msg.bw === "capture" && Array.isArray(msg.fields)) {
+    const fields = msg.fields.slice(0, 64);
+    chrome.storage.session.set({ [KEY(at.tab)]: { origin: at.origin, ts: Date.now(), fields } })
+      .then(() => chrome.action.setBadgeText({ tabId: at.tab, text: "1" }))
+      .catch(() => {});
+  } else if (msg.bw === "webauthn" && typeof msg.id === "number" && (msg.kind === "create" || msg.kind === "get")) {
+    const ask = { id: msg.id, kind: msg.kind, origin: at.origin, ts: Date.now(), options: msg.options || {} };
+    chrome.storage.session.set({ [WEBAUTHN(at.tab)]: ask })
+      .then(() => chrome.action.setBadgeText({ tabId: at.tab, text: "key" }))
+      .then(() => chrome.action.openPopup({ windowId: sender.tab.windowId }).catch(() => {}))
+      .then(() => send({ queued: true }), () => send({ fallback: true }));
+    return true;
+  } else if (msg.bw === "webauthn.cancel") {
+    chrome.storage.session.get(WEBAUTHN(at.tab)).then((got) => {
+      if (got[WEBAUTHN(at.tab)]?.id === msg.id) return chrome.storage.session.remove(WEBAUTHN(at.tab)).then(() => chrome.action.setBadgeText({ tabId: at.tab, text: "" }));
+    }).catch(() => {});
+  }
   return false;
 });
 
@@ -25,7 +44,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     .catch(() => {});
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove(KEY(tabId)).catch(() => {}); });
+chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove([KEY(tabId), WEBAUTHN(tabId)]).catch(() => {}); });
 
 // Auto-lock: an extension page that writes session keys `bw.lock_at` (epoch ms) and `bw.lock_keys`
 // (comma-separated session keys) gets those keys removed at that time, or as soon as the OS

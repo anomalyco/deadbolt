@@ -1,6 +1,8 @@
 // blood-mv3-content.js: top-frame content runtime for blood-web MV3 extensions. App-agnostic.
 // scan -> input descriptors; fill -> set values by index after an origin re-check;
-// submits of forms holding a non-empty password input -> {bw:"capture"} to the service worker.
+// submits of forms holding a non-empty password input -> {bw:"capture"} to the service worker;
+// WebAuthn calls from blood-mv3-page.js (private MessagePort) -> {bw:"webauthn"} to the service
+// worker, answered by the popup with {bw:"webauthn.reply"} after an origin re-check.
 (() => {
   if (globalThis.__bwMv3Content) return;
   globalThis.__bwMv3Content = true;
@@ -8,6 +10,37 @@
 
   let scanned = [];
   let token = 0;
+
+  // WebAuthn relay. The page hook keeps the first port offered, before any page script runs.
+  const calls = new Map();
+  const channel = new MessageChannel();
+  window.postMessage({ bw: "webauthn-port" }, location.origin === "null" ? "*" : location.origin, [channel.port2]);
+  const pagePort = channel.port1;
+  pagePort.onmessage = (m) => {
+    const { id, op, payload, timeout } = m.data || {};
+    if (typeof id !== "number") return;
+    if (op === "cancel") {
+      clearTimeout(calls.get(id));
+      calls.delete(id);
+      try { chrome.runtime.sendMessage({ bw: "webauthn.cancel", id }).catch(() => {}); } catch {}
+      return;
+    }
+    if (op !== "create" && op !== "get") return;
+    const ms = Math.min(Math.max(timeout || 300000, 60000), 600000);
+    calls.set(id, setTimeout(() => answer({ id, ok: false, error: { name: "NotAllowedError" } }), ms));
+    try {
+      chrome.runtime.sendMessage({ bw: "webauthn", id, kind: op, options: payload }).then(
+        (r) => { if (r?.fallback) answer({ id, fallback: true }); },
+        () => answer({ id, fallback: true }),
+      );
+    } catch { answer({ id, fallback: true }); }
+  };
+  function answer(reply) {
+    if (!calls.has(reply.id)) return;
+    clearTimeout(calls.get(reply.id));
+    calls.delete(reply.id);
+    pagePort.postMessage(reply);
+  }
 
   function visible(el) {
     if (el.disabled || el.readOnly || el.hidden || el.type === "hidden") return false;
@@ -74,6 +107,10 @@
         filled += 1;
       }
       send({ ok: true, filled });
+    } else if (msg.bw === "webauthn.reply") {
+      if (msg.origin !== location.origin) { send({ ok: false, error: "origin mismatch" }); return false; }
+      answer({ id: msg.id, ok: !!msg.ok, fallback: !!msg.fallback, result: msg.result, error: msg.error });
+      send({ ok: true });
     }
     return false;
   });

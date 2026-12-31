@@ -41,7 +41,7 @@ pub enum Field { Template, Title, Username, Password, Url, Tags, Notes }
 pub enum GenFlag { Lower, Upper, Digits, Symbols, Ambiguous, Words }
 
 @derive(Copy, Eq, Show)
-pub enum Copy { Username, Password, Totp, Generated, SecretKey, RecoveryId, RecoveryWords, Blob }
+pub enum Copy { Username, Password, Totp, Generated, SecretKey, RecoveryId, RecoveryWords, Export }
 
 @derive(Eq, Show, Default)
 pub struct GenOpts {
@@ -91,6 +91,16 @@ pub struct Kit {
     pub recovery_words: str = ""
 }
 
+/// Joining another device's vault with its four-word code.
+@derive(Eq, Show, Default)
+pub struct Pairing {
+    pub code: str = ""
+    pub name: str = "Chrome"
+    pub password: str = ""
+    pub active: bool = false
+    pub status: str = ""
+}
+
 pub struct State {
     pub screen: Screen = .Loading
     pub tab: Tab = .Items
@@ -98,16 +108,21 @@ pub struct State {
     pub boot_wait: u32 = 3u32
     pub now_ms: i64 = 0i64
 
+    /// The vault device (`apps/deadbolt-wasm`) this popup runs.
+    pub core: Core = Core {}
     // Persisted (chrome.storage.local).
-    pub blob: str = ""
+    pub archive: str = ""
     pub vault_name: str = "Personal"
     pub saved_secret: str = ""
+    /// Relay override (`relay` in storage); empty means the production relay.
+    pub relay: str = ""
 
     // Session (chrome.storage.session) and decrypted view.
     pub key: str = ""
     pub vault_id: str = ""
     pub device_id: str = ""
     pub items: Vec<ItemRow> = []
+    pub devices: Vec<DeviceRow> = []
     pub session_key: str = ""
     pub session_seen: i64 = 0i64
 
@@ -140,6 +155,16 @@ pub struct State {
     pub capture: DomCapture = DomCapture {}
     pub fill: PendingFill = PendingFill {}
     pub pair: Pairing = Pairing {}
+    pub webauthn: WebAuthnAsk = WebAuthnAsk {}
+    pub passkeys: Vec<PasskeyRow> = []
+
+    // Relay socket and sync pump (`net.blood`).
+    pub net: NetStatus = NetStatus {}
+    pub net_url: str = ""
+    pub net_gen: u64 = 0u64
+    pub net_next: i64 = -1i64
+    pub net_tick: u64 = 0u64
+    pub sync_again: bool = false
 
     pub busy: str = ""
     pub step: Option<Step> = .None
@@ -155,6 +180,8 @@ pub enum Msg {
     Tick
     Now(web.ClockEvent)
     Run(Step)
+    Sock(web.SocketEvent)
+    NetTick
 
     CreateName(str)
     CreatePassword(str)
@@ -180,6 +207,7 @@ pub enum Msg {
     DeleteConfirm
     TogglePassword
     CopyIt(Copy)
+    CopyField(str)
 
     GenLen(str)
     GenWords(str)
@@ -188,6 +216,10 @@ pub enum Msg {
 
     OfferSave
     OfferDismiss
+
+    PasskeyCreate
+    PasskeyUse(str)
+    PasskeyFallback
 
     VaultName(str)
     SaveSettings
@@ -199,13 +231,15 @@ pub enum Msg {
     RecWords(str)
     RecVerify
     SelfTest
+    SyncNow
 
     PairCode(str)
     PairName(str)
+    PairPassword(str)
     PairStart
     PairCancel
 }
 
 /// Work deferred one turn so the busy label paints before a slow call (Argon2id).
 @derive(Copy, Eq, Show)
-pub enum Step { Create, Unlock }
+pub enum Step { Create, Unlock, Pair }

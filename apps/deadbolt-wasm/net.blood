@@ -36,6 +36,7 @@ pub struct DbwNet {
     pub recv: u64,
     pub merged: u64,
     pub pair_code: str,
+    pub pair_name: str,
     pub pair_pw: Vec<u8>,
     pub lookups: Vec<[u8; 32]>,
     pub join_kem: [u8; 32],
@@ -51,7 +52,7 @@ pub fn dbw_net_new() -> DbwNet {
         relay_url: db_p2p.DP_RELAY_PROD, ws: DbwWs.Down, ws_retry_ms: 0u64, out: Vec.new(), identity: [0u8; 32],
         task: DbwTask.Idle, phase: "idle", last_error: "", last_sync_ms: 0u64, deadline_ms: 0u64,
         links: Vec.new(), joiner: Vec.new(), client: Vec.new(), peers: Vec.new(), peer_ok: 0u64, peer_fail: 0u64,
-        sent: 0u64, recv: 0u64, merged: 0u64, pair_code: "", pair_pw: Vec.new(), lookups: Vec.new(),
+        sent: 0u64, recv: 0u64, merged: 0u64, pair_code: "", pair_name: "Browser", pair_pw: Vec.new(), lookups: Vec.new(),
         join_kem: [0u8; 32], join_noise: [0u8; 32], paired: "", path: "", lookup_ms: 0u64, pair_done: false,
     }
 }
@@ -339,6 +340,7 @@ pub fn dbw_pair_start(mut dev: DbwDevice, req: std.json.Value) -> str
     dev.net.lookups = db_p2p.dp_pair_lookup_candidates(code, dev.now_ms / 1000u64)
     if dev.net.lookups.len() == 0u64 { fail .InvalidInput }
     dev.net.pair_code = code
+    dev.net.pair_name = dbw_opt_str_or(req, "name", "Browser")?
     dev.net.pair_pw = std.bytes.of_str(pw)
     dev.net.task = DbwTask.PairLookup
     dev.net.phase = "connecting"
@@ -365,7 +367,7 @@ priv fn dbw_pair_connect(mut dev: DbwDevice, lookup_pub: [u8; 32], host_pub: [u8
     let rnd: [u8; 96] = dbw_rand_96()?
     defer db_crypto.wipe_bytes(mut rnd)
     let (j, hello) = try {
-        db_p2p.dp_pj_start(dev.net.pair_code, lookup_pub, my_pub, host_pub, keys, "Chrome", "browser", rnd)?
+        db_p2p.dp_pj_start(dev.net.pair_code, lookup_pub, my_pub, host_pub, keys, dev.net.pair_name, "browser", rnd)?
     } catch { _ => fail .InvalidInput }
     dev.net.joiner.push(j)
     let _ = db_p2p.dp_link_send(mut dev.net.links[0], hello.view_of(), dbw_now_ns(dev))
@@ -390,7 +392,7 @@ priv fn dbw_pair_on_frame(mut dev: DbwDevice, frame: [u8]) needs { std.sys.Fs, s
             let _ = db_p2p.dp_link_send(mut dev.net.links[0], db_p2p.dp_pair_commit_frame().view_of(), dbw_now_ns(dev))
             dbw_device_lock(mut dev)
             dev.sess.push(res.sess)
-            dev.net.paired = "{\"secret_key\":${dbw_jstr(res.secret_key_hex)}}"
+            dev.net.paired = "{\"secret_key\":${dbw_jstr(res.secret_key_hex)},\"unlock_key\":${dbw_jstr(res.unlock_key_hex)}}"
             dev.net.pair_done = true
             dev.net.deadline_ms = dev.now_ms + 3_000u64
             dev.net.phase = "finishing"

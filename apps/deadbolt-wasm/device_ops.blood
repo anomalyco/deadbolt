@@ -57,6 +57,9 @@ pub fn dbw_device_dispatch(mut dev: DbwDevice, req: std.json.Value) -> str
     if op == "autofill" { return dbw_dop_autofill(dev, req)? }
     if op == "devices" { return dbw_dop_devices(dev) }
     if op == "sync_now" { return dbw_sync_now(mut dev, req)? }
+    if op == "passkey_list" { return dbw_pk_list(dev, req)? }
+    if op == "passkey_register" { return dbw_pk_register(dev, req)? }
+    if op == "passkey_assert" { return dbw_pk_assert(dev, req)? }
     fail .UnknownOp
 }
 
@@ -100,22 +103,50 @@ priv fn dbw_dop_create(mut dev: DbwDevice, req: std.json.Value) -> str
     if dbw_vault_exists(dev) { fail .Duplicate }
     let res = try { deadbolt.vo_init_headless(dev.vault_dir, std.bytes.of_str(pw))? } catch { e => fail dbw_cli_err(e) }
     dbw_device_lock(mut dev)
-    let sess = try { deadbolt.la_unlock(dev.vault_dir, pw, res.secret_key_hex)? } catch { e => fail dbw_cli_err(e) }
+    let (sess, key) = try { deadbolt.la_unlock_resumable(dev.vault_dir, pw, res.secret_key_hex)? } catch { e => fail dbw_cli_err(e) }
+    defer db_crypto.wipe_bytes(mut key)
     dev.sess.push(sess)
     let out: str = "\"vault_id\":${dbw_jstr(res.vault_id_hex)},\"device_id\":${dbw_jstr(res.device_id_hex)}"
+    out.push(",\"unlock_key\":${dbw_jstr(dbw_hex_encode(key[0..32]))}")
+    let boot = try { deadbolt.vo_read_bootstrap(dev.vault_dir)? } catch { e => fail dbw_cli_err(e) }
+    out.push(",\"recovery_key_id\":${dbw_jstr(dbw_hex_encode(boot.recovery_key_id[0..16]))}")
     out.push(",\"secret_key\":${dbw_jstr(res.secret_key_hex)},\"recovery_words\":")
     dbw_jpush_str_arr(mut out, res.recovery_words.view_of())
     dbw_ok_json(out)
 }
 
+/// `{password, secret_key}` (runs the KDF) or `{unlock_key}` from an earlier unlock (no KDF).
+/// Answers as `status` plus `unlock_key`, which a host may keep for the session to resume with.
 priv fn dbw_dop_unlock(mut dev: DbwDevice, req: std.json.Value) -> str needs { crypto.Crypto, std.sys.Fs } fails { DbwErr } {
-    let pw = dbw_req_str(req, "password")?
-    let sk = dbw_req_str(req, "secret_key")?
     if !dbw_vault_exists(dev) { fail .NoVault }
-    let sess = try { deadbolt.la_unlock(dev.vault_dir, pw, sk)? } catch { e => fail dbw_cli_err(e) }
+    let key: [u8; 32] = [0u8; 32]
+    defer db_crypto.wipe_bytes(mut key)
+    let sess = match dbw_opt_str(req, "unlock_key")? {
+        .Some(hex) => {
+            let raw = dbw_hex_decode(hex)?
+            defer dbw_wipe_vec(mut raw)
+            if raw.len() != 32u64 { fail .InvalidInput }
+            for i in 0u64..32u64 { key[i] = raw[i] }
+            try { deadbolt.la_resume(dev.vault_dir, key)? } catch { e => fail dbw_cli_err(e) }
+        },
+        .None => {
+            let pw = dbw_req_str(req, "password")?
+            let sk = dbw_req_str(req, "secret_key")?
+            let (s, k) = try { deadbolt.la_unlock_resumable(dev.vault_dir, pw, sk)? } catch { e => fail dbw_cli_err(e) }
+            key = k
+            db_crypto.wipe_bytes(mut k)
+            s
+        },
+    }
     dbw_device_lock(mut dev)
     dev.sess.push(sess)
-    dbw_dop_status(dev)
+    let st = dbw_dop_status(dev)
+    dbw_with_field(st, "unlock_key", dbw_jstr(dbw_hex_encode(key[0..32])))
+}
+
+/// Appends `"name":value` to an `{"ok":true,...}` object.
+priv fn dbw_with_field(obj: str, name: str, value: str) -> str {
+    "${obj[0u64..obj.len() - 1u64]},${dbw_jstr(name)}:${value}}"
 }
 
 // --- items ---

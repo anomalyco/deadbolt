@@ -1,6 +1,7 @@
-/// Adapter over `apps/deadbolt-wasm`'s JSON op API (`deadbolt_wasm.dbw_handle_bytes`), compiled
-/// into the popup. Only this file knows op names and wire fields, so reshaping the wasm API
-/// touches nothing else.
+/// Adapter over `apps/deadbolt-wasm`'s device API (`deadbolt_wasm.dbw_device_call_impl`), compiled
+/// into the popup. The popup owns one device handle: the vault's sealed files live in its memory
+/// volume and are persisted as one archive in `chrome.storage.local`. Only this file knows op names
+/// and wire fields, so reshaping the device API touches nothing else.
 namespace deadbolt_ext
 
 @derive(std.Json)
@@ -20,6 +21,23 @@ pub struct ItemRow {
 }
 
 @derive(std.Json, Eq, Show, Default)
+pub struct ItemField {
+    pub name: str = ""
+    pub value: str = ""
+    pub secret: bool = false
+}
+
+@derive(std.Json, Eq, Show, Default)
+priv struct ItemDetail {
+    id: str = ""
+    title: str = ""
+    template: str = ""
+    notes: str = ""
+    fields: Vec<ItemField> = []
+}
+
+/// One item as the popup shows it: the login fields pulled out, the rest in `extra`.
+@derive(Eq, Show, Default)
 pub struct ItemFull {
     pub id: str = ""
     pub title: str = ""
@@ -29,6 +47,7 @@ pub struct ItemFull {
     pub notes: str = ""
     pub template: str = ""
     pub tags: Vec<str> = []
+    pub extra: Vec<ItemField> = []
 }
 
 @derive(std.Json, Default)
@@ -36,50 +55,110 @@ pub struct Created {
     pub vault_id: str = ""
     pub device_id: str = ""
     pub secret_key: str = ""
+    pub recovery_words: Vec<str> = []
     pub recovery_key_id: str = ""
-    pub recovery_words: str = ""
-    pub state_blob: str = ""
-    pub unlock_key_hex: str = ""
+    pub unlock_key: str = ""
 }
 
 @derive(std.Json, Default)
-pub struct Listing {
+pub struct Unlocked {
     pub vault_id: str = ""
     pub device_id: str = ""
-    pub items: Vec<ItemRow> = []
-    pub unlock_key_hex: str = ""
+    pub unlock_key: str = ""
 }
 
 @derive(std.Json, Default)
-pub struct Mutated {
-    pub id: str = ""
-    pub state_blob: str = ""
-}
+priv struct Rows { items: Vec<ItemRow> = [] }
 
 @derive(std.Json, Default)
-priv struct Generated {
-    password: str = ""
-    passphrase: str = ""
-}
+priv struct Id { id: str = "" }
+
+@derive(std.Json, Default)
+priv struct Archive { archive: str = "" }
+
+@derive(std.Json, Default)
+priv struct Value { value: str = "" }
 
 @derive(std.Json, Default)
 pub struct Totp {
     pub code: str = ""
-    pub remaining_secs: u64 = 0u64
+    pub remaining: u64 = 0u64
     pub period: u64 = 0u64
 }
 
 @derive(std.Json, Default)
-priv struct Recovered {
-    corrected: u64 = 0u64
+priv struct Recovered { corrected: u64 = 0u64 }
+
+@derive(std.Json, Default)
+priv struct SelfTest { passed: bool = false }
+
+@derive(std.Json, Eq, Show, Default)
+pub struct DeviceRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub role: str = ""
+    pub active: bool = false
+    pub current: bool = false
 }
 
 @derive(std.Json, Default)
-priv struct SelfTest {
-    passed: bool = false
+priv struct Devices { devices: Vec<DeviceRow> = [] }
+
+@derive(std.Json, Eq, Show, Default)
+pub struct Paired {
+    pub secret_key: str = ""
+    pub unlock_key: str = ""
 }
 
-/// The input fields of a login item, as typed.
+@derive(std.Json, Eq, Show, Default)
+pub struct NetStatus {
+    pub phase: str = "idle"
+    pub error: str = ""
+    pub last_sync_ms: u64 = 0u64
+    pub merged: u64 = 0u64
+    pub paired: Option<Paired> = .None
+}
+
+@derive(std.Json, Default)
+pub struct NetAction {
+    pub t: str = ""
+    pub url: str = ""
+    pub text: str = ""
+    pub b64: str = ""
+}
+
+@derive(std.Json, Default)
+pub struct NetPoll {
+    pub actions: Vec<NetAction> = []
+    pub next_ms: i64 = -1i64
+    pub status: NetStatus = NetStatus {}
+}
+
+@derive(std.Json, Eq, Show, Default)
+pub struct PasskeyRow {
+    pub id: str = ""
+    pub title: str = ""
+    pub username: str = ""
+    pub credential_id: str = ""
+}
+
+@derive(std.Json, Default)
+priv struct Passkeys { passkeys: Vec<PasskeyRow> = [] }
+
+/// A WebAuthn response, field names as `blood-mv3-page.js` hands them to the page.
+@derive(std.Json, Default)
+pub struct PasskeyResult {
+    pub id: str = ""
+    pub credential_id: str = ""
+    pub client_data_json: str = ""
+    pub attestation_object: str = ""
+    pub authenticator_data: str = ""
+    pub public_key: str = ""
+    pub signature: str = ""
+    pub user_handle: str = ""
+}
+
+/// The input fields of an item, as typed.
 @derive(Eq, Show, Default)
 pub struct ItemInput {
     pub template: str = "login"
@@ -91,9 +170,17 @@ pub struct ItemInput {
     pub tags: Vec<str> = []
 }
 
-priv fn core_call<T: std.Json>(move req: Jo) -> Result<T, str> {
-    let text = req.done()
-    let reply = provide { crypto.Unaudited } { deadbolt_wasm.dbw_handle_bytes(std.bytes.of_str(text)) }
+/// The popup's device: a handle plus the entropy and clock every call carries.
+pub struct Core {
+    pub h: u64 = 0u64
+}
+
+priv const OUT_START: u64 = 65536u64
+
+/// An archive with no vault files: `load` it to empty the device.
+pub const EMPTY_ARCHIVE: str = "REJXVjEAAAAA"
+
+priv fn decode_reply<T: std.Json>(reply: str) -> Result<T, str> {
     let st: CoreStatus = match try { std.json.decode<CoreStatus>(reply)? } {
         .Ok(v) => v,
         .Err(_) => return .Err("core sent an unreadable reply"),
@@ -105,146 +192,246 @@ priv fn core_call<T: std.Json>(move req: Jo) -> Result<T, str> {
     }
 }
 
+/// Raw device call. `rand` (hex, 32 bytes) and `now_ms` are added to the request.
+priv fn dev_raw(mut core: Core, move j: Jo, rand: str, now_ms: u64) -> str {
+    if core.h == 0u64 { core.h = deadbolt_wasm.dbw_device_new_impl(0u32) }
+    j.s("entropy", rand)
+    j.u("now_ms", now_ms)
+    let req: Vec<u8> = std.bytes.of_str(j.done())
+    let cap: u64 = OUT_START
+    let out: Vec<u8> = Vec.with_capacity<u8>(cap)
+    for _i in 0u64..cap { out.push(0u8) }
+    let written: u64 = 0u64
+    let rc: i32 = provide { crypto.Unaudited } { deadbolt_wasm.dbw_device_call_impl(core.h, req.view_of(), mut out, mut written) }
+    for i in 0u64..req.len() { req[i] = 0u8 }
+    if rc == 2i32 {
+        out = Vec.with_capacity<u8>(written)
+        for _i in 0u64..written { out.push(0u8) }
+        let empty: Vec<u8> = []
+        let rc2: i32 = provide { crypto.Unaudited } { deadbolt_wasm.dbw_device_call_impl(core.h, empty.view_of(), mut out, mut written) }
+        if rc2 != 0i32 { return "{\"ok\":false,\"error\":\"core reply lost\"}" }
+    } else if rc != 0i32 {
+        return "{\"ok\":false,\"error\":\"bad device handle\"}"
+    }
+    let text: str = match try { std.text.from_utf8_slice(out[0u64..written])? } {
+        .Ok(t) => t,
+        .Err(_) => "{\"ok\":false,\"error\":\"core sent an unreadable reply\"}",
+    }
+    for i in 0u64..out.len() { out[i] = 0u8 }
+    text
+}
+
+/// Stateless op (no device): selftest, recovery check.
+priv fn util_call<T: std.Json>(move j: Jo) -> Result<T, str> {
+    let reply = provide { crypto.Unaudited } { deadbolt_wasm.dbw_handle_bytes(std.bytes.of_str(j.done())) }
+    decode_reply<T>(reply)
+}
+
 priv fn op(name: str) -> Jo {
     let j = Jo.new()
     j.s("op", name)
     j
 }
 
+pub fn Core.call<T: std.Json>(mut core: Core, move j: Jo, mut p: Pool, now_ms: u64) -> Result<T, str> {
+    decode_reply<T>(dev_raw(mut core, move j, p.hex(32u64), now_ms))
+}
+
 priv fn put_item(mut j: Jo, it: ItemInput) {
     j.s("template", if it.template.is_empty() { "login" } else { it.template })
     j.s("title", it.title)
     j.s("username", it.username)
-    j.s("password_val", it.password)
+    j.s("password", it.password)
     j.s("url", it.url)
     j.s("notes", it.notes)
     j.strs("tags", it.tags)
 }
 
-/// 288 random bytes: the layout `vault_init` expects.
-pub const CORE_INIT_RAND: u64 = 288u64
-
-pub fn core_create(password: str, rand_hex: str, fast_kdf: bool) -> Result<Created, str> {
-    let j = op("vault_init")
-    j.s("password", password)
-    j.s("rand_hex", rand_hex)
-    j.b("fast_kdf", fast_kdf)
-    core_call<Created>(move j)
+pub fn core_load(mut core: Core, mut p: Pool, now: u64, archive: str) -> Result<(), str> {
+    let j = op("load")
+    j.s("archive", archive)
+    match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
 }
 
-pub fn core_unlock(password: str, secret_key: str, blob: str) -> Result<Listing, str> {
-    let j = op("vault_unlock_list")
+pub fn core_save(mut core: Core, mut p: Pool, now: u64) -> Result<str, str> {
+    match core.call<Archive>(op("save"), mut p, now) { .Ok(a) => .Ok(a.archive), .Err(e) => .Err(e) }
+}
+
+pub fn core_create(mut core: Core, mut p: Pool, now: u64, password: str) -> Result<Created, str> {
+    let j = op("create")
+    j.s("password", password)
+    core.call<Created>(move j, mut p, now)
+}
+
+pub fn core_unlock(mut core: Core, mut p: Pool, now: u64, password: str, secret_key: str) -> Result<Unlocked, str> {
+    let j = op("unlock")
     j.s("password", password)
     j.s("secret_key", secret_key.trim())
-    j.s("state_blob", blob)
-    core_call<Listing>(move j)
+    core.call<Unlocked>(move j, mut p, now)
 }
 
-pub fn core_list(key: str, blob: str) -> Result<Listing, str> {
-    let j = op("vault_unlock_list")
-    j.s("unlock_key_hex", key)
-    j.s("state_blob", blob)
-    core_call<Listing>(move j)
+pub fn core_resume(mut core: Core, mut p: Pool, now: u64, key: str) -> Result<Unlocked, str> {
+    let j = op("unlock")
+    j.s("unlock_key", key)
+    core.call<Unlocked>(move j, mut p, now)
 }
 
-pub fn core_get(key: str, blob: str, id: str) -> Result<ItemFull, str> {
-    let j = op("vault_get")
-    j.s("unlock_key_hex", key)
-    j.s("state_blob", blob)
-    j.s("id", id)
-    core_call<ItemFull>(move j)
+/// `vault_id` and `device_id` of the unlocked vault.
+pub fn core_status(mut core: Core, mut p: Pool, now: u64) -> Unlocked {
+    match core.call<Unlocked>(op("status"), mut p, now) { .Ok(u) => u, .Err(_) => Unlocked {} }
 }
 
-pub fn core_add(key: str, blob: str, item_id_hex: str, nonce_hex: str, now_ms: u64, it: ItemInput) -> Result<Mutated, str> {
-    let j = op("vault_add")
-    j.s("unlock_key_hex", key)
-    j.s("state_blob", blob)
-    j.s("item_id_hex", item_id_hex)
-    j.s("nonce_hex", nonce_hex)
-    j.u("now_ms", now_ms)
+pub fn core_lock(mut core: Core, mut p: Pool, now: u64) {
+    let _ = core.call<CoreStatus>(op("lock"), mut p, now)
+}
+
+pub fn core_list(mut core: Core, mut p: Pool, now: u64) -> Result<Vec<ItemRow>, str> {
+    match core.call<Rows>(op("items"), mut p, now) { .Ok(r) => .Ok(r.items), .Err(e) => .Err(e) }
+}
+
+priv fn field_of(fs: [ItemField], name: str) -> str {
+    for f in fs { if f.name == name { return f.value.clone() } }
+    ""
+}
+
+pub fn core_get(mut core: Core, mut p: Pool, now: u64, row: ItemRow) -> Result<ItemFull, str> {
+    let j = op("item_get")
+    j.s("id", row.id)
+    let d: ItemDetail = match core.call<ItemDetail>(move j, mut p, now) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let extra: Vec<ItemField> = []
+    for f in d.fields {
+        if f.name != "username" && f.name != "password" && f.name != "url" { extra.push(f.clone()) }
+    }
+    .Ok(ItemFull {
+        id: d.id.clone(), title: d.title.clone(), template: d.template.clone(), notes: d.notes.clone(),
+        username: field_of(d.fields, "username"), password: field_of(d.fields, "password"),
+        url: row.url.clone(), tags: row.tags.clone(), extra,
+    })
+}
+
+pub fn core_add(mut core: Core, mut p: Pool, now: u64, it: ItemInput) -> Result<str, str> {
+    let j = op("item_add")
     put_item(mut j, it)
-    core_call<Mutated>(move j)
+    match core.call<Id>(move j, mut p, now) { .Ok(v) => .Ok(v.id), .Err(e) => .Err(e) }
 }
 
-pub fn core_edit(key: str, blob: str, id: str, nonce_hex: str, now_ms: u64, it: ItemInput) -> Result<Mutated, str> {
-    let j = op("vault_edit")
-    j.s("unlock_key_hex", key)
-    j.s("state_blob", blob)
+pub fn core_edit(mut core: Core, mut p: Pool, now: u64, id: str, it: ItemInput) -> Result<str, str> {
+    let j = op("item_edit")
     j.s("id", id)
-    j.s("nonce_hex", nonce_hex)
-    j.u("now_ms", now_ms)
     put_item(mut j, it)
-    core_call<Mutated>(move j)
+    match core.call<Id>(move j, mut p, now) { .Ok(v) => .Ok(v.id), .Err(e) => .Err(e) }
 }
 
 /// Changes only the password of an existing item (save-offer "update").
-pub fn core_set_password(key: str, blob: str, id: str, nonce_hex: str, now_ms: u64, password: str) -> Result<Mutated, str> {
-    let j = op("vault_edit")
-    j.s("unlock_key_hex", key)
-    j.s("state_blob", blob)
+pub fn core_set_password(mut core: Core, mut p: Pool, now: u64, id: str, password: str) -> Result<str, str> {
+    let j = op("item_edit")
     j.s("id", id)
-    j.s("nonce_hex", nonce_hex)
-    j.u("now_ms", now_ms)
-    j.s("password_val", password)
-    core_call<Mutated>(move j)
+    j.s("password", password)
+    match core.call<Id>(move j, mut p, now) { .Ok(v) => .Ok(v.id), .Err(e) => .Err(e) }
 }
 
-pub fn core_delete(key: str, blob: str, id: str, nonce_hex: str, now_ms: u64) -> Result<Mutated, str> {
-    let j = op("vault_delete")
-    j.s("unlock_key_hex", key)
-    j.s("state_blob", blob)
+pub fn core_delete(mut core: Core, mut p: Pool, now: u64, id: str) -> Result<(), str> {
+    let j = op("item_delete")
     j.s("id", id)
-    j.s("nonce_hex", nonce_hex)
-    j.u("now_ms", now_ms)
-    core_call<Mutated>(move j)
+    match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
 }
 
-pub fn core_gen_password(rand_hex: str, g: GenOpts) -> Result<str, str> {
-    let j = op("gen_password")
-    j.s("rand_hex", rand_hex)
+pub fn core_gen_password(mut core: Core, mut p: Pool, now: u64, g: GenOpts) -> Result<str, str> {
+    let j = op("generate")
+    j.s("kind", "password")
     j.u("len", g.len)
     j.b("lower", g.lower)
     j.b("upper", g.upper)
     j.b("digits", g.digits)
     j.b("symbols", g.symbols)
     j.b("avoid_ambiguous", g.avoid_ambiguous)
-    match core_call<Generated>(move j) {
-        .Ok(v) => .Ok(v.password),
-        .Err(e) => .Err(e),
-    }
+    match core.call<Value>(move j, mut p, now) { .Ok(v) => .Ok(v.value), .Err(e) => .Err(e) }
 }
 
-pub fn core_gen_passphrase(rand_hex: str, words: u64) -> Result<str, str> {
-    let j = op("gen_passphrase")
-    j.s("rand_hex", rand_hex)
+pub fn core_gen_passphrase(mut core: Core, mut p: Pool, now: u64, words: u64) -> Result<str, str> {
+    let j = op("generate")
+    j.s("kind", "passphrase")
     j.u("words", words)
     j.s("sep", "-")
-    match core_call<Generated>(move j) {
-        .Ok(v) => .Ok(v.passphrase),
-        .Err(e) => .Err(e),
-    }
+    match core.call<Value>(move j, mut p, now) { .Ok(v) => .Ok(v.value), .Err(e) => .Err(e) }
 }
 
-pub fn core_totp(uri: str, unix_secs: u64) -> Result<Totp, str> {
-    let j = op("totp_from_uri")
+pub fn core_totp(mut core: Core, mut p: Pool, now: u64, uri: str) -> Result<Totp, str> {
+    let j = op("totp_uri")
     j.s("uri", uri)
-    j.u("unix_secs", unix_secs)
-    core_call<Totp>(move j)
+    core.call<Totp>(move j, mut p, now)
+}
+
+pub fn core_devices(mut core: Core, mut p: Pool, now: u64) -> Result<Vec<DeviceRow>, str> {
+    match core.call<Devices>(op("devices"), mut p, now) { .Ok(d) => .Ok(d.devices), .Err(e) => .Err(e) }
+}
+
+pub fn core_pair(mut core: Core, mut p: Pool, now: u64, code: str, password: str, name: str, relay: str) -> Result<(), str> {
+    let j = op("pair")
+    j.s("code", code.trim())
+    j.s("password", password)
+    j.s("name", name.trim())
+    if !relay.is_empty() { j.s("relay", relay) }
+    match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
+}
+
+pub fn core_sync(mut core: Core, mut p: Pool, now: u64, relay: str) -> Result<(), str> {
+    let j = op("sync_now")
+    if !relay.is_empty() { j.s("relay", relay) }
+    match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
+}
+
+pub fn core_net_poll(mut core: Core, mut p: Pool, now: u64) -> Result<NetPoll, str> {
+    core.call<NetPoll>(op("net_poll"), mut p, now)
+}
+
+/// Feeds one relay socket event (`ws_open`, `ws_close`, `ws_text`, `ws_bin`, `tick`).
+pub fn core_net_event(mut core: Core, mut p: Pool, now: u64, kind: str, text: str, bin: [u8]) -> Result<(), str> {
+    let j = op("net_event")
+    j.s("kind", kind)
+    if kind == "ws_text" { j.s("text", text) }
+    if kind == "ws_bin" { j.s("b64", std.enc.base64_str(bin, std.enc.Base64.Standard)) }
+    match core.call<CoreStatus>(move j, mut p, now) { .Ok(_) => .Ok(()), .Err(e) => .Err(e) }
+}
+
+pub fn core_passkeys(mut core: Core, mut p: Pool, now: u64, origin: str, rp_id: str) -> Result<Vec<PasskeyRow>, str> {
+    let j = op("passkey_list")
+    j.s("origin", origin)
+    j.s("rp_id", rp_id)
+    match core.call<Passkeys>(move j, mut p, now) { .Ok(v) => .Ok(v.passkeys), .Err(e) => .Err(e) }
+}
+
+/// `req` is the page's serialized options (`blood-mv3-page.js`); `origin` comes from the browser.
+pub fn core_passkey_create(mut core: Core, mut p: Pool, now: u64, origin: str, req: WebAuthnOptions) -> Result<PasskeyResult, str> {
+    let j = op("passkey_register")
+    j.s("origin", origin)
+    j.s("rp_id", req.rp_id)
+    j.s("rp_name", req.rp_name)
+    j.s("user_id", req.user_id)
+    j.s("user_name", req.user_name)
+    j.s("user_display", req.user_display)
+    j.s("challenge", req.challenge)
+    j.strs("exclude", req.exclude)
+    core.call<PasskeyResult>(move j, mut p, now)
+}
+
+pub fn core_passkey_get(mut core: Core, mut p: Pool, now: u64, origin: str, req: WebAuthnOptions, id: str) -> Result<PasskeyResult, str> {
+    let j = op("passkey_assert")
+    j.s("origin", origin)
+    j.s("rp_id", req.rp_id)
+    j.s("challenge", req.challenge)
+    j.strs("allow", req.allow)
+    j.s("id", id)
+    core.call<PasskeyResult>(move j, mut p, now)
 }
 
 pub fn core_recover_verify(words: str, key_id_hex: str) -> Result<u64, str> {
     let j = op("vault_recover_verify")
     j.s("words", words)
     j.s("key_id_hex", key_id_hex.trim())
-    match core_call<Recovered>(move j) {
-        .Ok(v) => .Ok(v.corrected),
-        .Err(e) => .Err(e),
-    }
+    match util_call<Recovered>(move j) { .Ok(v) => .Ok(v.corrected), .Err(e) => .Err(e) }
 }
 
 pub fn core_selftest() -> bool {
-    match core_call<SelfTest>(op("selftest")) {
-        .Ok(v) => v.passed,
-        .Err(_) => false,
-    }
+    match util_call<SelfTest>(op("selftest")) { .Ok(v) => v.passed, .Err(_) => false }
 }
