@@ -94,6 +94,12 @@ priv struct DuiDraft {
     generated: bool = false, template: str = "Login", sign_in: str = "None",
 }
 
+/// Generator choices last for the session so the next item starts the same way.
+priv struct DuiGenerator {
+    len: u64 = 20, words: u64 = 5, symbols: bool = true, phrase: bool = false,
+    label: str = "20 chars",
+}
+
 priv struct DuiDeletion { id: str, question: str }
 
 priv struct DuiConflictChoice {
@@ -199,6 +205,8 @@ priv enum Msg {
     OpenEditItem,
     CloseModal,
     GeneratePassword { phrase: bool },
+    GeneratorLength { more: bool },
+    ToggleGeneratorSymbols,
     ToggleDraftReveal,
     NewTitleChanged { change: ui.FieldChange },
     NewUserChanged { change: ui.FieldChange },
@@ -320,6 +328,7 @@ priv struct AppState {
     conflict_expected_seq: u64 = 0,
     conflicts: Vec<DuiConflict> = [],
     sync: DuiSyncStatus = DuiSyncStatus {},
+    gen: DuiGenerator = DuiGenerator {},
 }
 
 // --- pure text & path helpers ---

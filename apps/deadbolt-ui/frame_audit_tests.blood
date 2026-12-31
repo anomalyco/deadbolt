@@ -370,7 +370,12 @@ priv fn duit_screen(name: str) -> AppState {
         dui_sync_selected_detail(mut app)
     }
     if name == "clipboard" { app.section = .Settings; app.picker = .Clear }
-    if name == "new_login" { dui_on(mut app, Msg.OpenModal { modal: .NewItem }) }
+    if name == "new_login" || name == "generator" { dui_on(mut app, Msg.OpenModal { modal: .NewItem }) }
+    if name == "generator" {
+        app.draft.generated = true
+        app.new_pass.set("q7#Vt2!mZp9@Lw4xRk8&")
+        dui_update_mask(app.new_pass, mut app.new_mask)
+    }
     if name == "card" {
         dui_queue_select_item(mut app, 6)
         app.focus_search = true
@@ -538,6 +543,7 @@ priv fn duit_shot_name(name: str, light: bool) -> str {
     if name == "welcome" { return "welcome-dark" }
     if name == "revealed" { return "item-dark" }
     if name == "conflict" { return "conflict-dark" }
+    if name == "generator" { return "generator-dark" }
     ""
 }
 
@@ -631,7 +637,7 @@ test "duit_retina_coretext_screens_and_viewports" {
                     "custom_saved", "custom_picker", "locked_enabled", "send_hidden", "settings_bottom",
                     "recovery", "recovery_copied", "export", "export_csv", "backup_preview", "extra_fields",
                     "health_exposed", "touch", "touch_settings", "touch_locked", "listen", "listening",
-                    "touch_ready", "settings_ready", "join_error", "joining", "conflict",
+                    "touch_ready", "settings_ready", "join_error", "joining", "conflict", "generator",
                     "online_send", "upload_done", "send_error", "trash_empty", "trash_erase", "trash_all"] {
                     findings += duit_retina(mut sh, width, height, name, dir)
                 }

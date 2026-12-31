@@ -75,6 +75,36 @@ priv fn dui_reveal_draft(mut s: AppState, show: bool) {
     dui_reset_password_caret(mut s)
 }
 
+priv const DUI_GEN_MIN_LEN: u64 = 12
+priv const DUI_GEN_MAX_LEN: u64 = 64
+priv const DUI_GEN_MIN_WORDS: u64 = 4
+priv const DUI_GEN_MAX_WORDS: u64 = 10
+
+priv fn dui_generator_label(mut s: AppState) {
+    s.gen.label = if s.gen.phrase { "${s.gen.words} words" } else { "${s.gen.len} chars" }
+}
+
+priv fn dui_generator_length(mut s: AppState, more: bool) {
+    if !dui_editing(s) || !dui_login_fields(s) || !s.draft.generated { return }
+    if s.gen.phrase {
+        if more && s.gen.words < DUI_GEN_MAX_WORDS { s.gen.words += 1 }
+        else if !more && s.gen.words > DUI_GEN_MIN_WORDS { s.gen.words -= 1 }
+        else { return }
+    } else {
+        if more && s.gen.len < DUI_GEN_MAX_LEN { s.gen.len += 4 }
+        else if !more && s.gen.len > DUI_GEN_MIN_LEN { s.gen.len -= 4 }
+        else { return }
+    }
+    dui_generator_label(mut s)
+    s.pending_ops.push(.GeneratePassword { phrase: s.gen.phrase })
+}
+
+priv fn dui_generator_symbols(mut s: AppState) {
+    if !dui_editing(s) || !dui_login_fields(s) || !s.draft.generated || s.gen.phrase { return }
+    s.gen.symbols = !s.gen.symbols
+    s.pending_ops.push(.GeneratePassword { phrase: false })
+}
+
 priv fn dui_generate(mut s: AppState, phrase: bool) needs { std.sys.Random } {
     if !dui_editing(s) || !dui_login_fields(s) { return }
     let entropy = std.sys.Random.bytes(32) ?? []
@@ -84,14 +114,23 @@ priv fn dui_generate(mut s: AppState, phrase: bool) needs { std.sys.Random } {
         return
     }
     let result: Result<str, db_crypto.PassgenErr> = try {
-        if phrase { .Ok(db_crypto.pg_passphrase(5, "-", entropy.view_of())?) }
-        else { .Ok(db_crypto.pg_generate_password(db_crypto.pg_default_opts(), entropy.view_of())?) }
+        if phrase { .Ok(db_crypto.pg_passphrase(s.gen.words, "-", entropy.view_of())?) }
+        else {
+            let opts = db_crypto.pg_default_opts()
+            opts.len = s.gen.len
+            opts.symbols = s.gen.symbols
+            .Ok(db_crypto.pg_generate_password(opts, entropy.view_of())?)
+        }
     } catch { e => .Err(e) }
     let .Ok(value) = result else {
         s.modal_error = "Password generation failed. Try again."
         return
     }
     s.draft.generated = true
+    if s.gen.phrase != phrase {
+        s.gen.phrase = phrase
+        dui_generator_label(mut s)
+    }
     s.new_pass.set(value)
     dui_update_mask(s.new_pass, mut s.new_mask)
     dui_reset_password_caret(mut s)

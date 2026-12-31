@@ -463,6 +463,8 @@ impl ui.App<Msg> for AppState {
             .GeneratePassword { phrase } => {
                 if dui_editing(s) && dui_login_fields(s) { s.pending_ops.push(.GeneratePassword { phrase }) }
             }
+            .GeneratorLength { more } => dui_generator_length(mut s, more)
+            .ToggleGeneratorSymbols => dui_generator_symbols(mut s)
             .ToggleDraftReveal => {
                 if dui_editing(s) && dui_login_fields(s) && !deadbolt.la_totp_uri(s.new_pass.value) {
                     let show = !s.draft_revealed
