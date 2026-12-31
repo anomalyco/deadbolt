@@ -77,11 +77,11 @@ Notation: `kdf(s,x)=blake3_derive_key("deadbolt.v1."||s,x)`; `xof(s,x,n)=blake3_
 | Field | ID | Algorithm | Status |
 | :--- | :--- | :--- | :--- |
 | `kem_id` | `0x00` | `X25519` (HPKE Base, RFC 9180) | Internal dev/CI only; never external |
-| `kem_id` | `0x01` | `X-Wing` (`ML-KEM-768+X25519+SHA3-256`) | Production v1 default (gates external) |
+| `kem_id` | `0x01` | `X-Wing` (`ML-KEM-768+X25519+SHA3-256`) | Reserved; not implemented (hand-written code deleted, waits on a PQ KEM in `crypto.Crypto`) |
 | `sig_id` | `0x01` | Strict `Ed25519` (RFC 8032; rejects non-canonical `A`/`R`, `S≥L`, small-order) | Production v1 default |
 | `sig_id` | `0x02` | `Ed25519+ML-DSA-65` composite (`draft-ietf-lamps-pq-composite-sigs`) | Reserved (manifests only; HNDL-immune) |
 
-Bellare–Hoang `HtE+UtC` wraps `XChaCha20-Poly1305` (192-bit nonce) with `xof("aead",...,64)`. Blobs use `STREAM` (`65536 B` chunks) over `ChaCha20-Poly1305` (RFC 8439): reject `i==u64::MAX`, require `is_final==1` once on the last chunk, reject trailing bytes. Use `BLAKE3` everywhere, `BLAKE2b` only for `Argon2id` (RFC 9106), `SHA-256`/`HKDF-SHA256` only for Noise/HPKE. **2SKD:** `Argon2id` with device-local 256-bit `S_local` as RFC 9106 `secret`; floor `(64 MiB,t=3,p=1)`, default `(64 MiB,3,4)`, ceiling `m≤256 MiB, t≤24, p≤64, m·t≤1,572,864 KiB·passes`.
+Bellare–Hoang `HtE+UtC` wraps `XChaCha20-Poly1305` (192-bit nonce) with `xof("aead",...,64)`. Blobs use `STREAM` (`65536 B` chunks) over `ChaCha20-Poly1305` (RFC 8439): reject `i==u64::MAX`, require `is_final==1` once on the last chunk, reject trailing bytes. Use `BLAKE3` everywhere, `BLAKE2b` only for `Argon2id` (RFC 9106), `SHA-256`/`HKDF-SHA256` only for Noise/HPKE. **2SKD:** `Argon2id` (via `crypto.Crypto`) bound to the device-local 256-bit `S_local` by `xof("argon2id-bind", u64le(|S_local|)||S_local||u64le(|ad|)||ad||Argon2id(pw,salt))`; floor `(64 MiB,t=3,p=1)`, default `(64 MiB,3,4)`, ceiling `m≤256 MiB, t≤24, p≤64, m·t≤1,572,864 KiB·passes`.
 
 ```text
 CMT-4 seal(K[32],N[24],A,M):  // N carried alongside (implicit in D4 ViewerPage)

@@ -10,12 +10,12 @@ Domain notation (from `docs/ARCHITECTURE.md` §3):
 ## 1. Ownership & Memory Wiping
 
 - **Borrowed inputs:** read-only `[u8]` / `str` slices are borrowed; callers retain ownership.
-- **Owned outputs:** returned `[u8; N]`, `Vec<u8>`, and struct buffers holding secret material (PRK, OKM, shared secret, `stream_key`, `HpkeKeypair.sk`, `RecoveryRoot.entropy`, `ShamirShare.value`, decrypted plaintext) belong to the caller, who must wipe them via `db_crypto.wipe_bytes` once finished.
+- **Owned outputs:** returned `[u8; N]`, `Vec<u8>`, and struct buffers holding secret material (PRK, OKM, shared secret, `stream_key`, `HpkeKeypair.sk`, `RecoveryRoot.entropy`, decrypted plaintext) belong to the caller, who must wipe them via `db_crypto.wipe_bytes` once finished.
 - **Internal intermediates:** every primitive must overwrite secret intermediate stack arrays and scratch heap allocations using `std.mem.volatile_zero` (via `db_crypto.wipe_bytes` or `std.bytes.Bytes.zeroize`) on **both** success and failure paths before returning.
 - **Linear handles:** prefer `SecretKey` (wrapping `std.crypto.Secret<[u8; 32]>`), `Nonce24`, and `Nonce12` for must-consume keys and single-use nonces. When wrapping `tls.Secret32`, call `.zeroize()` in place before `.wipe()`.
 - **Error isolation:** on AEAD open failure (`.BadTag`), no decrypted plaintext bytes may be returned.
 - **Package-wide namespaces:** Blood namespaces span the entire package. Every helper, constant, private type, and test helper in a packet must carry its unique packet prefix from `HOLES.json`.
-- **Constant-time discipline:** secret-dependent arithmetic (Ristretto255 field/scalar ops, `GF(2^10)` RS coding, `GF(2^8)` Shamir, commitment/tag comparisons) must avoid secret-dependent branches and secret-indexed table lookups.
+- **Constant-time discipline:** secret-dependent arithmetic (Ristretto255 field/scalar ops, `GF(2^10)` RS coding, commitment/tag comparisons) must avoid secret-dependent branches and secret-indexed table lookups.
 
 ## 2. `pkg/db_crypto` (namespace `db_crypto`)
 
@@ -59,16 +59,18 @@ pub struct Digest32 {
 
 ### 2.2 Live Wrappers (`spine.blood`, locked)
 
+Everything `crypto.Crypto` covers (HMAC-SHA-256, HKDF-SHA-256 built on it, Ed25519, Argon2id) goes through the service, so these wrappers carry `needs { crypto.Crypto }`. There is no default layer: native roots (`deadbolt_cli.main`, `deadbolt_ui.main`, `db_ffi` exports) provide `crypto.awslc.Sys, crypto.awslc.Live`; wasm exports and package tests provide `crypto.Unaudited`. Hashing (SHA-2, BLAKE3), X25519, ChaCha20-Poly1305/XChaCha20-Poly1305 and TOTP's HMAC-SHA-1/SHA-256 stay pure Blood (`crypto.Crypto` has no X25519, ChaCha, BLAKE3 or SHA-1; TOTP stays capability-free so UI update code can call it). `kat.blood` (`crypto_kat`, `kat_*`) holds the shared known-answer vectors, run on both backends (`pkg/db_crypto/kat_tests.blood`, `apps/deadbolt-cli/crypto_awslc_tests.blood`, and `deadbolt selftest`).
+
 | Function | Contract |
 |---|---|
 | `sha256(data: [u8]) -> [u8; 32]` | FIPS 180-4 SHA-256 via `std.crypto.sha256`. |
 | `sha512(data: [u8]) -> [u8; 64]` | FIPS 180-4 SHA-512 via `std.crypto.sha512` (used by CPace §2.17). |
-| `hmac_sha256(key: [u8], data: [u8]) -> [u8; 32]` | RFC 2104 / RFC 4231 HMAC-SHA-256 via `tls.hmac_into(HashAlg.Sha256, ...)`. |
-| `hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32]` | RFC 5869 §2.2 via `tls.hkdf_extract`. Empty `salt` equals 32 zero bytes. |
-| `hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }` | RFC 5869 §2.3 via `tls.hkdf_expand`. Fails `.OutputTooLong` when `out_len > 255 * 32` (8160). `out_len == 0` returns empty `Vec`. |
-| `ed25519_public(seed: [u8; 32]) -> [u8; 32]` | RFC 8032 public key derivation via `std.crypto.ed25519_public`. |
-| `ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64]` | Deterministic RFC 8032 signing via `std.crypto.ed25519_sign_bytes`. |
-| `ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool` | Strict verification (see §2.3). |
+| `hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] needs { crypto.Crypto }` | RFC 2104 / RFC 4231 HMAC-SHA-256 via `crypto.Crypto.hmac_sha256`. |
+| `hkdf_sha256_extract(salt: [u8], ikm: [u8]) -> [u8; 32] needs { crypto.Crypto }` | RFC 5869 §2.2 = `hmac_sha256(salt, ikm)`. Empty `salt` equals 32 zero bytes. |
+| `hkdf_sha256_expand(prk: [u8; 32], info: [u8], out_len: u64) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError }` | RFC 5869 §2.3 over `hmac_sha256`. Fails `.OutputTooLong` when `out_len > 255 * 32` (8160). `out_len == 0` returns empty `Vec`. |
+| `ed25519_public(seed: [u8; 32]) -> [u8; 32] needs { crypto.Crypto }` | RFC 8032 public key derivation via `crypto.Crypto.ed25519_public_key`. |
+| `ed25519_sign(seed: [u8; 32], msg: [u8]) -> [u8; 64] needs { crypto.Crypto }` | Deterministic RFC 8032 signing via `crypto.Crypto.ed25519_sign`. |
+| `ed25519_verify(pub_key: [u8; 32], msg: [u8], sig: [u8; 64]) -> bool needs { crypto.Crypto }` | Strict verification (see §2.3). |
 | `x25519_public(secret: [u8; 32]) -> [u8; 32]` | RFC 7748 §6.1 `X25519(secret, 9)` via `tls.x25519_public`. |
 | `x25519_shared(secret: [u8; 32], peer: [u8; 32]) -> [u8; 32] fails { CryptoError }` | RFC 7748 §6.1 via `tls.x25519_shared`. Rejects all-zero (non-contributory) shared secrets with `.BadKeyShare`. |
 | `chacha20_poly1305_seal(key: [u8; 32], nonce: [u8; 12], aad: [u8], plain: [u8]) -> Vec<u8>` | RFC 8439 §2.8 via `tls.chacha20_poly1305_seal`. Returns `ciphertext \|\| tag[16]`. |
@@ -78,27 +80,12 @@ pub struct Digest32 {
 
 ### 2.3 Strict Ed25519 (`sig_id = 0x01`)
 
-`ed25519_verify` enforces RFC 8032 strict verification (per D1):
+`ed25519_verify` enforces RFC 8032 strict verification (per D1) identically on every backend. A pure pre-check (copied from blood-p2p's `mc_ed25519_verify`) runs before `crypto.Crypto.ed25519_verify`, because AWS-LC's `ED25519_verify` accepts small-order keys (it verifies the trivial `A = R = identity, S = 0` signature):
 
 1. Rejects non-canonical scalar `S >= L` (where `L = 2^252 + 27742317777372353535851937790883648493`).
-2. Rejects non-canonical public key encoding (`y >= p` or `x == 0` with sign bit `1`).
-3. Rejects identity, small-order, and mixed-order public keys (`std.crypto.ed25519_verify_bytes` checks `A` lies in the prime-order subgroup `E[L]`).
-4. Rejects non-canonical `R` because `[S]B - [k]A` is canonically encoded and compared byte-for-byte against `sig[0..32]`.
-5. Rejects identity `R = [1, 0, ..., 0]` explicitly before verification.
-
-### 2.4 BLAKE2b (`blake2b.blood`, prefix `b2b_`, RFC 7693 — Wave 1a, live)
-
-Used exclusively for Argon2id (per D1).
-
-- `Blake2bState`: opaque streaming state (`priv` fields, `@derive(Copy)`; pass by `mut`).
-- `blake2b_init(out_len: u64) -> Blake2bState fails { CryptoError }` (`out_len in 1..=64`, else `.BadParam`).
-- `blake2b_init_keyed(key: [u8], out_len: u64) -> Blake2bState fails { CryptoError }` (`out_len in 1..=64`, `key.len <= 64`, else `.BadParam`).
-- `blake2b_update(mut st: Blake2bState, data: [u8]) fails { CryptoError }` (fails `.BadParam` if finalized).
-- `blake2b_finish(mut st: Blake2bState) -> Vec<u8> fails { CryptoError }` (fails `.BadParam` if finalized; emits LE bytes and wipes state).
-- `blake2b_wipe(mut st: Blake2bState)`.
-- `blake2b_hash(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }`.
-- `blake2b_keyed(key: [u8], data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }`.
-- `blake2b_512(data: [u8]) -> [u8; 64] fails { CryptoError }`.
+2. Rejects non-canonical `y >= p` and both `-0` encodings, for `A` and for `R`.
+3. Rejects all 8 small-order points (identity, order 2, 4 and 8) as `A` or `R`.
+4. The backend then checks the cofactorless equation; `crypto.Unaudited` also rejects mixed-order `A`, AWS-LC does not (a mixed-order key cannot be produced by `ed25519_public`).
 
 ### 2.5 BLAKE3 (`blake3.blood`, prefix `b3_`, official spec — Wave 1a, live)
 
@@ -116,8 +103,9 @@ Used exclusively for Argon2id (per D1).
 
 ### 2.7 Argon2id (`argon2id.blood`, prefix `a2id_`, RFC 9106 v0x13 — Wave 1a, live)
 
-- `argon2id_derive(params: Argon2Params, password: [u8], salt: [u8], secret: [u8], ad: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }`.
-- 2SKD (D1) passes the device-local 256-bit `S_local` as `secret`. Wipes the entire block matrix, `H_0`, `C`, and scratch blocks on every exit.
+- `argon2id_derive(params: Argon2Params, password: [u8], salt: [u8], secret: [u8], ad: [u8], out_len: u64) -> Vec<u8> needs { crypto.Crypto } fails { CryptoError }` via `crypto.Crypto.argon2_hash_into` (no hand-written Argon2/BLAKE2b). With empty `secret` and `ad` the output is exactly RFC 9106 Argon2id. `crypto.Crypto` has no `secret`/`ad` inputs, so when either is non-empty the 32-byte tag is bound as `blake3_derive_key_xof("deadbolt.v1.argon2id-bind", u64le(|secret|) || secret || u64le(|ad|) || ad || tag, out_len)` (`A2ID_BIND_DOMAIN`). Salt must be `>= 8` bytes (`.BadParam`).
+- 2SKD (D1) passes the device-local 256-bit `S_local` as `secret`: without it an attacker faces a 256-bit search per password guess.
+- `argon2id_derive_checked` additionally enforces `argon2id_validate_params` floor/ceiling bounds for untrusted headers.
 
 ### 2.8 Linear Keys & Nonces (`linear.blood`, prefix `lin_` — Wave 1b)
 
@@ -236,55 +224,6 @@ Prime-order group of order `L = 2^252 + 27742317777372353535851937790883648493` 
 - `r255_mul_base(scalar: [u8; 32]) -> RistrettoPoint fails { CryptoError }` — constant-time basepoint multiplication.
 - `r255_from_uniform_bytes(bytes: [u8; 64]) -> RistrettoPoint fails { CryptoError }` — RFC 9496 §4.3.4 (`MAP(bytes[0..32]) + MAP(bytes[32..64])` via Elligator 2).
 
-
-### 2.13 SHA-3 & SHAKE (`sha3.blood`, prefix `s3_`, FIPS 202 — Wave 2a)
-
-Keccak-f[1600] sponge functions used by ML-KEM-768 (§2.14) and X-Wing (§2.15):
-
-- Constants: `SHA3_256_LEN = 32`, `SHA3_512_LEN = 64`, `SHA3_256_RATE = 136`, `SHA3_512_RATE = 72`, `SHAKE128_RATE = 168`, `SHAKE256_RATE = 136`, `SHA3_DOMAIN_SEP = 0x06`, `SHAKE_DOMAIN_SEP = 0x1f`.
-- `ShakeState`: opaque `@derive(Copy)` streaming sponge state (`lanes: [u64; 25]`, `buf: [u8; 200]`, `rate`, `pos`, `squeezing`). Pass by `mut` to `shake_absorb`, `shake_squeeze`, and `shake_wipe`.
-- `sha3_256(data: [u8]) -> [u8; 32] fails { CryptoError }` — FIPS 202 §6.1 (`c = 512`, rate 136, pad10*1 with `0x06..0x80`).
-- `sha3_512(data: [u8]) -> [u8; 64] fails { CryptoError }` — FIPS 202 §6.1 (`c = 1024`, rate 72, pad10*1 with `0x06..0x80`).
-- `shake128_init(data: [u8]) -> ShakeState fails { CryptoError }` — initializes SHAKE128 (rate 168) and absorbs `data` without finalizing.
-- `shake256_init(data: [u8]) -> ShakeState fails { CryptoError }` — initializes SHAKE256 (rate 136) and absorbs `data` without finalizing.
-- `shake_absorb(mut st: ShakeState, data: [u8]) fails { CryptoError }` — absorbs additional bytes before squeezing; fails `.InvalidState` if `squeezing == true` or `rate`/`pos` are invalid.
-- `shake_squeeze(mut st: ShakeState, mut out: [u8]) fails { CryptoError }` — on first call (`!squeezing`), applies FIPS 202 §6.2 pad10*1 with `0x1f` (XORing `0x80` at byte `rate - 1`), permutes, and sets `squeezing = true`; copies `out.len()` bytes across arbitrary block boundaries. Fails `.InvalidState` if `rate`/`pos` are invalid.
-- `shake_wipe(mut st: ShakeState)` — wipes all sponge lanes and staging buffer via volatile stores (also wipes counters).
-- `shake128(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }` — one-shot SHAKE128 (`out_len == 0` returns empty `Vec`; wipes sponge state before returning).
-- `shake256(data: [u8], out_len: u64) -> Vec<u8> fails { CryptoError }` — one-shot SHAKE256 (`out_len == 0` returns empty `Vec`; wipes sponge state before returning).
-- All one-shot functions wipe their sponge state before returning (including on error).
-
-### 2.14 ML-KEM-768 (`ml_kem_768.blood`, prefix `mlk_`, FIPS 203 — Wave 2a)
-
-NIST FIPS 203 final ML-KEM-768 (`n = 256`, `q = 3329`, `k = 3`, `eta_1 = 2`, `eta_2 = 2`, `d_u = 10`, `d_v = 4`), reusing `sha3_*` and `shake*` from §2.13:
-
-- Constants: `MLKEM768_K = 3`, `MLKEM768_EK_LEN = 1184`, `MLKEM768_DK_LEN = 2400`, `MLKEM768_CT_LEN = 1088`, `MLKEM768_SS_LEN = 32`, `MLKEM768_SEED_LEN = 32`.
-- `MlKem768Keypair { ek: Vec<u8>, dk: Vec<u8> }` (callers must wipe `dk` via `wipe_bytes`).
-- `MlKem768Encap { ct: Vec<u8>, ss: [u8; 32] }` (callers must wipe `ss` via `wipe_bytes`).
-- `mlkem768_keygen_internal(d: [u8; 32], z: [u8; 32]) -> MlKem768Keypair fails { CryptoError }`:
-  - FIPS 203 Algorithm 16 (`G(d || 3)` with final domain-separation byte `k = 3`). Returns `ek` (1,184 B) and `dk = dk_PKE || ek || H(ek) || z` (2,400 B).
-  - Wipes `(rho, sigma)`, secret polynomials `s`, `e`, and NTT scratch before returning.
-- `mlkem768_encaps_internal(ek: [u8], m: [u8; 32]) -> MlKem768Encap fails { CryptoError }`:
-  - FIPS 203 §7.2 encapsulation key check: rejects `ek.len() != 1184` with `.InvalidEncoding`; rejects any 12-bit decoded coefficient of `t_hat` `>= 3329` with `.NonCanonical`.
-  - FIPS 203 Algorithm 17: `(K, r) = G(m || H(ek))`, `ct = K-PKE.Encrypt(ek, m, r)`. Wipes `r`, noise polynomials, and scratch.
-- `mlkem768_decaps(dk: [u8], ct: [u8]) -> [u8; 32] fails { CryptoError }`:
-  - FIPS 203 §7.3 input checks: rejects `dk.len() != 2400` or `ct.len() != 1088` with `.InvalidEncoding`; rejects `ct_eq(H(dk[1152..2336]), dk[2336..2368]) == false` with `.InvalidEncoding`.
-  - FIPS 203 Algorithm 18: decrypts `m'`, computes `(K', r') = G(m' || h)`, `K_bar = J(z || ct)`, re-encrypts `ct' = K-PKE.Encrypt(ek, m', r')`, and selects `K'` iff `ct_eq(ct, ct')` else `K_bar` using **constant-time byte selection** (`std.crypto.ct_select_u8` — never branches or fails on ciphertext mismatch).
-  - Constant-time arithmetic throughout (Montgomery/Barrett reduction, no secret-dependent division or branches; `Compress`/`Decompress` use exact integer arithmetic with round-half-up via `((x << d) + 1664) * 80635 >> 28` or equivalent). Wipes all secret intermediates on every exit.
-
-### 2.15 X-Wing Hybrid KEM (`xwing.blood`, prefix `xw_`, ePrint 2024/039 — Wave 2a)
-
-Production v1 hybrid KEM (`kem_id = 0x01`, D1) combining FIPS 203 ML-KEM-768 and RFC 7748 X25519 per Barbosa et al. (IACR CiC 2024, ePrint 2024/039) and `draft-connolly-cfrg-xwing-kem`:
-
-- Constants: `XWING_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c]` (`\.//^\`), `XWING_PK_LEN = 1216`, `XWING_SK_LEN = 32` (compact seed), `XWING_ESEED_LEN = 64`, `XWING_CT_LEN = 1120`, `XWING_SS_LEN = 32`.
-- `XWingKeypair { pk: Vec<u8>, sk: [u8; 32] }` (callers must wipe `sk`).
-- `XWingEncap { ct: Vec<u8>, ss: [u8; 32] }` (callers must wipe `ss`).
-- `ExpandDecapsulationKey(seed[32])`: `expanded = shake256(seed, 96)`, `(pk_M, dk_M) = mlkem768_keygen_internal(expanded[0..32], expanded[32..64])`, `sk_X = expanded[64..96]`, `pk_X = x25519_public(sk_X)`.
-- `Combiner(ss_M, ss_X, ct_X, pk_X) = sha3_256(ss_M || ss_X || ct_X || pk_X || XWING_LABEL)` (134 bytes, verified against `draft-connolly-cfrg-xwing-kem` / ePrint 2024/039 test vectors).
-- Raw X25519 rule: per X-Wing's spec, `ss_X = X25519(sk, peer)` does **not** abort on all-zero outputs (catch `CryptoError.BadKeyShare` from `x25519_shared` and substitute `[0; 32]`) so `xwing_decaps` preserves IND-CCA2 implicit rejection even on low-order `ct_X`.
-- `xwing_keygen_derand(seed: [u8; 32]) -> XWingKeypair fails { CryptoError }`: expands `seed`, returns `pk = pk_M || pk_X` (1,216 B) and `sk = seed`, wiping `expanded`, `dk_M`, and `sk_X`.
-- `xwing_encaps_derand(pk: [u8], eseed: [u8; 64]) -> XWingEncap fails { CryptoError }`: rejects `pk.len() != 1216` with `.InvalidEncoding` (and non-canonical `pk_M` with `.NonCanonical`). Sets `ek_X = eseed[32..64]`, `ct_X = x25519_public(ek_X)`, `ss_X = raw_x25519(ek_X, pk[1184..1216])`, `(ct_M, ss_M) = mlkem768_encaps_internal(pk[0..1184], eseed[0..32])?`, `ct = ct_M || ct_X`, `ss = Combiner(ss_M, ss_X, ct_X, pk[1184..1216])`. Wipes `ek_X`, `ss_X`, `ss_M`, and combiner buffer.
-- `xwing_decaps(seed: [u8; 32], ct: [u8]) -> [u8; 32] fails { CryptoError }`: rejects `ct.len() != 1120` with `.InvalidEncoding`. Expands `seed`, computes `ss_M = mlkem768_decaps(dk_M, ct[0..1088])?`, `ss_X = raw_x25519(sk_X, ct[1088..1120])`, returns `Combiner(ss_M, ss_X, ct[1088..1120], pk_X)`. Wipes `expanded`, `dk_M`, `sk_X`, `ss_M`, `ss_X`, and combiner buffer on every exit.
 
 ### 2.16 Noise Protocol Framework rev 34 (`noise.blood`, prefix `ns_` — Wave 2a)
 
@@ -437,14 +376,6 @@ Implements D2/P5 delta-CRDT causal context, per-field Multi-Value Register, and 
 - `rec_rs_encode(data: [u16; 20]) -> [u16; 24] fails { VaultError }` (rejects any `data[i] >= 1024` with `.InvalidParam`)
 - `rec_rs_decode(codeword: [u16; 24], erasures: [bool; 24]) -> RsDecoded fails { VaultError }` (rejects any non-erased `codeword[i] >= 1024` with `.InvalidParam`; rejects `s > 4`, invalid/out-of-range/duplicate locator roots, or failed post-correction syndrome/range check with `.Uncorrectable`).
 
-#### Shamir Secret Sharing over `GF(2^8)`
-
-*Note:* D3 also describes optional flat 2-of-3 Shamir over `GF(2^10)` for 20-symbol roots (reusing the `GF(2^10)` code); in Wave 1b `rec_shamir_split` / `rec_shamir_combine` operate over `GF(2^8)` for 32-byte secrets using deterministic caller-supplied coefficients (pure `caps: []`).
-
-- **Field:** `GF(2^8)` modulo `x^8 + x^4 + x^3 + x + 1 = 0x011b` (`REC_GF256_POLY`, AES/SLIP-0039). Use branchless multiply and Fermat inversion `a^254`.
-- **Polynomial layout:** for byte `b in 0..32`, `f_b(x) = secret[b] + sum_{d=1}^{t-1} coeffs[(d - 1) * 32 + b] * x^d`. Shares evaluate at `x = 1, 2, ..., shares`.
-- `rec_shamir_split(secret: [u8; 32], threshold: u8, shares: u8, coeffs: [u8]) -> Vec<ShamirShare> fails { VaultError }`: requires `1 <= threshold <= shares` and `coeffs.len() == (threshold - 1) * 32`, else `.InvalidParam`.
-- `rec_shamir_combine(shares: [ShamirShare], threshold: u8) -> [u8; 32] fails { VaultError }`: requires `threshold >= 1`, `shares.len() >= threshold`, every `share.index in 1..=255`, and all provided indices distinct (else `.InvalidParam`). Interpolates at `x = 0` from the first `threshold` shares, and checks any additional provided shares match the interpolated polynomial (else `.BadChecksum`).
 ### 3.5 Signed `EpochManifest` DAG (`epoch.blood`, prefix `ep_`, D3 — Wave 2a)
 
 Signed membership/key-rotation manifest nodes and `O(N)` HPKE Base X25519 epoch-key wrapping (D3):

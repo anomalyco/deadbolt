@@ -139,15 +139,15 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
 
 | Package | `caps` | Role & Status |
 |---|---|---|
-| `tls` (`source: .Blood`) | `[.Fs]`\* | Locked from `anomalyco/blood` `v0.0.28` in `package.lock`; pure-Blood TLS 1.3 handshake/record engine, X.509/trust, and NIST P-256 ECDSA (SHA-256, HMAC, HKDF, Ed25519, X25519, and ChaCha20-Poly1305 come from `std.crypto`). |
-| `pkg/db_crypto` | `[.Fs]`\* | Pure-Blood primitives: BLAKE2b, BLAKE3, XChaCha20-Poly1305, Argon2id (RFC 9106), linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, HPKE Base, Ristretto255, Noise (sequential & `NoiseDatagram`), CPace, P-256 ECDSA. |
+| `tls` (`source: .Blood`) | `[.Fs]`\* | Locked from `anomalyco/blood` `v0.0.28` in `package.lock`; pure-Blood TLS 1.3 handshake/record engine, X.509/trust, and NIST P-256 ECDSA (SHA-256, X25519, and ChaCha20-Poly1305 come from `std.crypto`; HMAC, HKDF, Ed25519, and Argon2id go through `crypto.Crypto`). |
+| `pkg/db_crypto` | `[.Fs]`\* | Pure-Blood primitives plus `crypto.Crypto` wrappers (HMAC/HKDF-SHA-256, strict Ed25519, Argon2id 2SKD; shared KATs in `kat.blood`): BLAKE3, XChaCha20-Poly1305, linear `SecretKey`/`Nonce24`/`Nonce12`, CMT-4 AEAD (`HtE+UtC`), STREAM, HPKE Base, Ristretto255, Noise (sequential & `NoiseDatagram`), CPace, P-256 ECDSA. |
 | `pkg/db_vault` | `[.Fs]`\* | Vault/device/epoch IDs, Padmé padding, DVV/MVR/OR-Set CRDTs, `RS(24,20)` over `GF(2^10)`, signed `EpochManifest` hash-DAG, split `Overview`/`Detail` items, causal `LogIndex` with equivocation proofs. |
 | `pkg/db_store` | `[.Fs]` | Write-once ciphertext-addressed local store (`objects/`, `blobs/`), framed WAL (`wal/seg-<n>.log`), immutable compacted packs (`packs/gen-<n>.pack`), monotonic signed `LocalHead` (`heads/head-<seq>.signed`). |
 | `pkg/db_broker` | `[.Fs]`\* | Zero-reveal agent capability broker with policy checks, revocation, and audit drain (no raw-secret export surface). |
 | `pkg/db_sync` | `[.Fs]`\* | 16-ary RBSR, strict sync wire codec, Ed25519-authenticated blind node state machine, direct-only epoch handoff store, and `Noise_XXpsk0` + CPace device pairing. |
 | `pkg/db_mesh` | `[.Fs]`\* | Pure-Blood STUN, Disco path selection, AIMD chunk window/receiver, dual-path `MeshSession`, and RFC 6455 WebSocket framing. |
 | `apps/deadbolt` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Shared CLI/host-adapter library (zero C FFI, no `ffi:` block) with multi-epoch `DBBT` key ring, `pair`, `devices`, `revoke`, direct UDP + WS/TLS 1.3 relay `listen`/`sync`, `relay`, `node`, and direct-only epoch handoff serving. |
-| `apps/deadbolt-cli` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Leaf CLI binary root (`deadbolt_cli.main`, zero C FFI) wiring live host services into `apps/deadbolt`. |
+| `apps/deadbolt-cli` | `[.Stdio, .Env, .Fs, .Random, .Clock, .Net, .Process]` | Leaf CLI binary root (`deadbolt_cli.main`; links AWS-LC as the `crypto.awslc.Live` backend) wiring live host services into `apps/deadbolt`. |
 | `tools` | `[.Stdio, .Env, .Fs, .Process]` | `std`-only repo tooling (`tools.main`, zero C FFI): `hygiene`, `python-files`, `check-all`, `build-enclave`, `package-app`, and `deploy-relay`. |
 | `relay-cf/` | — | Optional TypeScript Cloudflare Worker + Durable Objects (`RelayRoomDO`, `BlindRouteDO`, and `SendDO` for zero-knowledge Send links; zero dependencies, zero vault secrets). |
 
@@ -158,10 +158,10 @@ For an optional, standalone Cloudflare Workers deployment (hibernating stateless
   - Background daemon and hardware-gated unlock are deferred beyond the CLI v1 binary (stdio `mcp` capability broker is wired).
   - Automatic zero-relay LAN mDNS discovery and IPv6 endpoints await upstream Blood stdlib networking primitives: `local_addrs`, `join_multicast_v4`, and `AF_INET6`. Explicit `--peer`, `--relay`, and `--node` over IPv4 work today.
 - **Pending v1 scope decisions** (tracked in `docs/ARCHITECTURE.md` §6):
-  1. Gating external vaults on hybrid `X-Wing` (`kem_id=0x01`) vs. internal-only dogfooding on `X25519` (`kem_id=0x00`) (current CLI wraps epoch keys with `kem_id=0x00`).
+  1. Post-quantum epoch wrapping: the hand-written X-Wing/ML-KEM-768 code was deleted (unused); epoch keys wrap with `kem_id=0x00` (X25519 HPKE) until a PQ KEM lands in `crypto.Crypto`.
   2. Hosted relay free-tier admission (PoW + rate limits vs. Privacy Pass VOPRF behind platform attestation).
   3. Day-1 mandatory 2SKD `S_local` backup UX vs. deferred prompt.
-- **Security gate:** Do **not** store real user passwords yet. External release is gated on an independent **binary-level constant-time (CT) audit** of compiled `db_crypto`/`tls`/`db_vault` code, compiler spill/zeroization review, and X-Wing epoch wrapping.
+- **Security gate:** Do **not** store real user passwords yet. External release is gated on an independent **binary-level constant-time (CT) audit** of compiled `db_crypto`/`tls`/`db_vault` code, compiler spill/zeroization review, and post-quantum epoch wrapping.
 
 ## Clients & WebAssembly
 

@@ -1,7 +1,8 @@
 /// Pure-Blood Base32 (RFC 4648), HOTP (RFC 4226), TOTP (RFC 6238), and
 /// `otpauth://totp/` URI parsing (prefix `totp_`).
 /// Zero host capabilities, zero C FFI, zero unsafe.
-/// Reuses `std.crypto.sha1` and `std.crypto.hmac_sha256_into` and wipes all HMAC
+/// Uses `std.crypto` (not `crypto.Crypto`, which has no SHA-1) so UI update code can compute
+/// codes without a crypto service. Wipes all HMAC
 /// key pads, intermediate digests, and scratch buffers on exit.
 namespace db_crypto
 
