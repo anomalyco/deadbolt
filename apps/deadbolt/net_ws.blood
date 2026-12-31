@@ -591,3 +591,38 @@ pub fn nws_close(move c: NwsConn) needs { std.sys.Clock, std.sys.Net } {
     }
     std.sys.Net.close_quiet(move fd)
 }
+
+pub struct nws_RelayAddr { pub host: str, pub port: u16, pub path: str, pub use_tls: bool }
+
+pub fn nws_find_byte(s: str, from: u64, want: u8) -> Option<u64> {
+    let i: u64 = from
+    while i < s.len() {
+        if s.byte(i) == want { return Option.Some { value: i } }
+        i += 1u64
+    }
+    Option.None
+}
+
+pub fn nws_parse_relay_addr(s: str) -> nws_RelayAddr fails { CliError } {
+    let use_tls: bool = false
+    let rest: str = ""
+    if s.starts_with("wss://") {
+        use_tls = true
+        rest = s[6u64..s.len()].clone()
+    } else if s.starts_with("ws://") {
+        rest = s[5u64..s.len()].clone()
+    } else {
+        fail .Usage
+    }
+    let slash = nws_find_byte(rest, 0u64, 47u8)
+    let authority: str = if slash is Option.Some { value: p } { rest[0u64..p].clone() } else { rest.clone() }
+    let path: str = if slash is Option.Some { value: p } { rest[p..rest.len()].clone() } else { "/ws" }
+    let colon = nws_find_byte(authority, 0u64, 58u8)
+    let host: str = if colon is Option.Some { value: p } { authority[0u64..p].clone() } else { authority.clone() }
+    if host.len() == 0u64 { fail .Usage }
+    let port64: u64 = if colon is Option.Some { value: p } {
+        hx_parse_u64(authority[p + 1u64..authority.len()])?
+    } else if use_tls { 443u64 } else { 80u64 }
+    if port64 == 0u64 || port64 > 65535u64 { fail .Usage }
+    nws_RelayAddr { host: host, port: port64.to_u16(), path: path, use_tls: use_tls }
+}

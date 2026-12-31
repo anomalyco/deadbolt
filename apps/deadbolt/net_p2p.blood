@@ -4,7 +4,6 @@
 namespace deadbolt
 
 pub const NH_RELAY_ENV: str = "DEADBOLT_RELAY"
-pub const NH_STUN_ENV: str = "DEADBOLT_STUN"
 priv const NH_PING_NS: u64 = 15_000_000_000u64
 priv const NH_STUN_TIMEOUT_MS: u64 = 1200u64
 priv const NH_MAX_EVENTS: u64 = 256u64
@@ -66,16 +65,15 @@ pub fn nh_relay_url(flag: Option<str>) -> str needs { std.sys.Env } {
     db_p2p.DP_RELAY_PROD
 }
 
-priv fn nh_expand_relay(v: str) -> str {
+pub fn nh_expand_relay(v: str) -> str {
     if v == "prod" { return db_p2p.DP_RELAY_PROD }
     if v == "dev" { return db_p2p.DP_RELAY_DEV }
     if v.starts_with("ws://") || v.starts_with("wss://") { return v.clone() }
     "wss://$v/ws"
 }
 
-/// STUN server: `DEADBOLT_STUN`, else the relay host on 3478.
-pub fn nh_stun_for(relay_url: str) -> str needs { std.sys.Env } {
-    if std.sys.Env.var(NH_STUN_ENV) is .Some(v) { return v.clone() }
+/// STUN server on the relay host, port 3478.
+pub fn nh_stun_for(relay_url: str) -> str {
     if relay_url == db_p2p.DP_RELAY_DEV { return db_p2p.DP_STUN_DEV }
     if relay_url == db_p2p.DP_RELAY_PROD { return db_p2p.DP_STUN_PROD }
     let rest: str = if relay_url.starts_with("wss://") { relay_url[6..].clone() } else if relay_url.starts_with("ws://") { relay_url[5..].clone() } else { relay_url.clone() }
@@ -95,7 +93,7 @@ priv fn nh_ws_text(mut ws: NwsConn, text: str) needs { std.sys.Net, std.sys.Cloc
 
 /// Connects and authenticates to the relay as `identity_seed`'s Ed25519 key.
 pub fn nh_open(relay_url: str, identity_seed: [u8; 32], use_udp: bool, quiet: bool) -> NhHost
-    needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto }
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto }
     fails { CliError } {
     let (rhost, rport, rpath, rtls) = np_parse_relay(relay_url)?
     let ws = try { nws_connect_ws(rhost, rport, rpath, rtls, 10000u64)? } catch {

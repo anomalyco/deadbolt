@@ -168,10 +168,6 @@ test "sp3cd_load_head_accepts_parent_epoch_after_bootstrap_crash" {
             assert try { let _ = nm_merge_deltas(sh, u0)?; false } catch { e => e == CliError.Exists }
             assert try { let _ = la_sync_once(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
             assert try { let _ = eb_sync_all(stale_sess, "not-a-url", 100u64)?; false } catch { e => e == CliError.Exists }
-            assert try {
-                let _ = nrw_sync_via_relay_unlocked(sh, u0, "not-a-url", Option.None, Option.None, true, 100u64)?
-                false
-            } catch { e => e == CliError.Exists }
             vo_wipe_unlocked(mut u0)
             let u1 = vo_unlock("/sp3cr", hx_str_to_vec("init-pass-1"), sk)?
             defer vo_wipe_unlocked(mut u1)

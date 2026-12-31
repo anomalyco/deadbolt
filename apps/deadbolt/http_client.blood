@@ -42,20 +42,20 @@ pub fn hc_parse_url(url: str) -> (bool, str, u16, str) fails { CliError } {
     if url.starts_with("https://") { use_tls = true; rest = url[8u64..url.len()].clone() }
     else if url.starts_with("http://") { rest = url[7u64..url.len()].clone() }
     else { fail .Usage }
-    if nrw_find_byte(rest, 0u64, 35u8) is Option.Some { value: fp } { rest = rest[0u64..fp].clone() }
+    if nws_find_byte(rest, 0u64, 35u8) is Option.Some { value: fp } { rest = rest[0u64..fp].clone() }
     let split: u64 = rest.len()
-    if nrw_find_byte(rest, 0u64, 47u8) is Option.Some { value: sp } { split = sp }
-    if nrw_find_byte(rest, 0u64, 63u8) is Option.Some { value: qp } && qp < split { split = qp }
+    if nws_find_byte(rest, 0u64, 47u8) is Option.Some { value: sp } { split = sp }
+    if nws_find_byte(rest, 0u64, 63u8) is Option.Some { value: qp } && qp < split { split = qp }
     let authority: str = rest[0u64..split].clone()
     let path: str = if split == rest.len() { "/" }
         else if rest.byte(split) == 47u8 { rest[split..rest.len()].clone() }
         else { let q: str = rest[split..rest.len()].clone(); "/$q" }
-    if nrw_find_byte(authority, 0u64, 64u8) is Option.Some { .. } { fail .Usage }
-    if nrw_find_byte(authority, 0u64, 91u8) is Option.Some { .. } { fail .Usage }
-    let colon = nrw_find_byte(authority, 0u64, 58u8)
+    if nws_find_byte(authority, 0u64, 64u8) is Option.Some { .. } { fail .Usage }
+    if nws_find_byte(authority, 0u64, 91u8) is Option.Some { .. } { fail .Usage }
+    let colon = nws_find_byte(authority, 0u64, 58u8)
     let host: str = if colon is Option.Some { value: cp } { authority[0u64..cp].clone() } else { authority.clone() }
     if host.len() == 0u64 || host.len() > HC_MAX_HOST_LEN { fail .Usage }
-    if nrw_find_byte(host, 0u64, 92u8) is Option.Some { .. } { fail .Usage }
+    if nws_find_byte(host, 0u64, 92u8) is Option.Some { .. } { fail .Usage }
     let port64: u64 = if colon is Option.Some { value: cp } {
         hx_parse_u64(authority[cp + 1u64..authority.len()].clone())?
     } else if use_tls { 443u64 } else { 80u64 }
@@ -144,7 +144,7 @@ priv fn hc_parse_headers(raw: [u8]) -> (u16, Option<u64>, bool, str) fails { Cli
         pos = next
         if line.len() == 0u64 { continue }
         if line.byte(0u64) == 32u8 || line.byte(0u64) == 9u8 || !hc_no_ctl(line, 32u8, true) { fail .Corrupt }
-        let Option.Some { value: col } = nrw_find_byte(line, 0u64, 58u8) else { fail .Corrupt }
+        let Option.Some { value: col } = nws_find_byte(line, 0u64, 58u8) else { fail .Corrupt }
         let name: str = line[0u64..col].clone()
         if name.len() == 0u64 || !hc_no_ctl(name, 33u8, false) { fail .Corrupt }
         let val: str = hc_trim_ows(line[col + 1u64..line.len()].clone())
@@ -291,7 +291,7 @@ priv fn hc_request_ex(
     hc_check_opt_hdr(content_type)?
     for hi in 0u64..extra_headers.len() {
         let (hn, hv) = extra_headers[hi]
-        if hn.len() == 0u64 || !hc_no_ctl(hn, 33u8, false) || nrw_find_byte(hn, 0u64, 58u8) is Option.Some { .. } { fail .Usage }
+        if hn.len() == 0u64 || !hc_no_ctl(hn, 33u8, false) || nws_find_byte(hn, 0u64, 58u8) is Option.Some { .. } { fail .Usage }
         if !hc_no_ctl(hv, 32u8, true) { fail .Usage }
     }
     let req = std.bytes.Bytes.with_capacity(256u64 + path.len() + body.len())

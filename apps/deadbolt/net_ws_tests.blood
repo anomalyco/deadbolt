@@ -520,30 +520,11 @@ test "nws_eof_marks_closed_immediately" {
     }
 }
 
-test "nrw_parse_addr_and_token_bucket" {
-    let a = nrw_parse_relay_addr("ws://127.0.0.1:8080/ws")?
+test "nws relay addr parsing" {
+    let a = nws_parse_relay_addr("ws://127.0.0.1:8080/ws")?
     assert a.host == "127.0.0.1" && a.port == 8080u16 && a.path == "/ws" && !a.use_tls
-    let b = nrw_parse_relay_addr("wss://relay.example.com")?
+    let b = nws_parse_relay_addr("wss://relay.example.com")?
     assert b.host == "relay.example.com" && b.port == 443u16 && b.path == "/ws" && b.use_tls
-    assert try { let _ = nrw_parse_relay_addr("127.0.0.1:8080")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = nrw_parse_relay_addr("http://127.0.0.1:8080")?; false } catch { e => e == CliError.Usage }
-    // 1 ms tick at 60 tok/s yields 0 whole tokens and 60 remainder milli-tokens (not 1 token/ms!).
-    let (t1, r1, m1) = nrw_refill_tokens(0u64, 0u64, 100u64, 101u64)
-    assert t1 == 0u64 && r1 == 60u64 && m1 == 101u64
-    // 1000 ms tick adds exactly 60 tokens (capped at NRW_RL_BURST = 64).
-    let (t2, r2, _) = nrw_refill_tokens(0u64, 0u64, 0u64, 1000u64)
-    assert t2 == 60u64 && r2 == 0u64
-    // Verify 41-byte RELAY_FWD src_id rewrite writes u32 LE at 37..41 without clobbering dst_id at 33..37.
-    let fwd = std.bytes.Bytes.with_capacity(44u64)
-    fwd.push_byte(NC_TAG_RELAY_FWD)
-    fwd.push_bytes([0xabu8; 32])
-    hx_push_u32_le(mut fwd, 0x0000_0002u32)
-    hx_push_u32_le(mut fwd, 0xdead_beefu32)
-    fwd.push_bytes(b"abc")
-    let rw = nrw_rewrite_fwd_src(fwd.view_of(), 0x1234_5678u64)
-    assert hx_read_u32_le(rw.view_of(), 33u64)? == 0x0000_0002u32
-    assert hx_read_u32_le(rw.view_of(), 37u64)? == 0x1234_5678u32
-    assert rw[41u64] == 97u8 && rw[42u64] == 98u8 && rw[43u64] == 99u8
-    let (t3, _, _) = nrw_refill_tokens(60u64, 0u64, 0u64, 5000u64)
-    assert t3 == 64u64
+    assert try { let _ = nws_parse_relay_addr("127.0.0.1:8080")?; false } catch { e => e == CliError.Usage }
+    assert try { let _ = nws_parse_relay_addr("http://127.0.0.1:8080")?; false } catch { e => e == CliError.Usage }
 }

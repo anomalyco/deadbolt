@@ -197,15 +197,3 @@ test "wa_t_live_private_dir_file_verbatim_and_junction_on_windows" {
     }
 }
 
-test "wa_t_pair_join_positional_uri_parses_and_rejects_bad_args" {
-    provide { std.sys.Env.Test } {
-        std.sys.Env.TestControl.unset("DEADBOLT_PAIR_CODE")
-        let cfg = po_parse_join_config(["--vault", "C:\\v\\joined", "dbpair1:AAAA"], ".")?
-        assert cfg.vault == "C:\\v\\joined" && cfg.uri == "dbpair1:AAAA"
-        let cfg_dd = po_parse_join_config(["--", "dbpair1:BBBB"], "C:\\v\\def")?
-        assert cfg_dd.vault == "C:\\v\\def" && cfg_dd.uri == "dbpair1:BBBB"
-        let cc = pc_parse_join_config(["--vault", "C:\\v\\code", "--code", "ABCD.one-two-three-four", "--peer", "127.0.0.1:9999"], ".")?
-        assert cc.vault == "C:\\v\\code" && cc.peer == "127.0.0.1:9999"
-        assert (try { let _ = pc_parse_join_config(["--code", "ABCD.one"], ".")?; false } catch { e => e == CliError.Usage })
-    }
-}

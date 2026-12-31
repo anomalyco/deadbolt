@@ -192,7 +192,7 @@ pub fn ao_ask(
     catch { err => fail aks_map_sync(err) }
     let pkt = aks_pack_sealed(NC_TAG_CRED_REQ, enc.view_of(), ct.view_of())?
 
-    let fd = po_bind_for_target(target)?
+    let fd = ao_bind_for_target(target)?
     defer std.sys.Net.close_quiet(move fd)
     let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
     let rx = std.bytes.Bytes.new()
@@ -633,4 +633,10 @@ pub fn ao_approve_cli(
     if (pick_opt is Option.Some { .. }) && (deny_opt is Option.Some { .. }) { fail .Usage }
     let timeout_ms: u64 = match timeout_opt { Option.Some { value } => value, Option.None => AO_DEFAULT_TTL_SECS * 1000u64 }
     ao_approve(vault, listen, pick_opt, deny_opt, allow_pk_opt, timeout_ms)?
+}
+
+priv fn ao_bind_for_target(target: db_mesh.Endpoint) -> std.os.Fd needs { std.sys.Net } fails { CliError } {
+    let bind_str: str = if ((target.ip >> 24u32) & 0xffu32) == 127u32 { "127.0.0.1:0" } else { "0.0.0.0:0" }
+    let (fd, _) = nc_bind_udp_quiet(bind_str)?
+    move fd
 }

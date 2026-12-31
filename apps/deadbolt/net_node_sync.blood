@@ -1,0 +1,33 @@
+/// `deadbolt sync --node`: sync this vault with a blind storage node (prefix `ns_`).
+namespace deadbolt
+
+/// Syncs this vault with a blind node reached over blood-p2p at `relay_url`.
+pub fn ns_sync_node(
+    vault_dir: str,
+    pw_flag: Option<str>,
+    relay_url: str,
+    node_pk: [u8; 32],
+    timeout_ms: u64,
+) needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, crypto.Crypto } fails { CliError } {
+    let sh = vo_store_handle(vault_dir)?
+    let pw_vec = hx_read_password(pw_flag, "DEADBOLT_PASSWORD")?
+    let pw_buf = std.bytes.Bytes.from_vec(move pw_vec)
+    defer pw_buf.zeroize()
+    let sk = hx_read_secret_key()?
+    defer db_crypto.wipe_bytes(mut sk)
+    let u = vo_unlock(sh.root, std.slice.to_vec(pw_buf.view_of()), sk)?
+    defer vo_wipe_unlocked(mut u)
+    let deadline = nc_sat_add(nc_now_ms(), timeout_ms)
+    let link = nl_p2p_link(relay_url, node_pk, timeout_ms)?
+    let r = try { nl_sync_vault(mut link, sh, u, deadline)? }
+    let _ = nl_close(move link)
+    let st = match r { Result.Ok { value: v } => v, Result.Err { error } => fail error }
+    if st.evgen > 0u64 {
+        let ev = st.evgen
+        std.sys.Stdio.eprintln("warning: blind node evicted older blobs (eviction_gen=$ev)")
+    }
+    let sent = st.sent
+    let recv = st.recv
+    let merged = st.merged
+    hx_write_out("synced (sent=$sent recv=$recv merged=$merged)\n")?
+}

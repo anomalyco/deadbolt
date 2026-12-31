@@ -189,12 +189,12 @@ pub fn nl_rbsr_diff(
         }
         rounds += 1u64
         if rounds > 4096u64 { fail .Corrupt }
-        let (lo, hi) = nw_range_bounds(local_sorted, range)
+        let (lo, hi) = db_p2p.dp_range_bounds(local_sorted, range)
         let fp = try { db_sync.rbsr_fingerprint(local_sorted[lo..hi])? } catch { _ => fail .Crypto }
-        let msg = nl_rpc_msg(mut link, nw_make_rbsr_req(range, hi - lo, fp), 0u64, CliError.Corrupt, deadline_ms)?
+        let msg = nl_rpc_msg(mut link, nl_make_rbsr_req(range, hi - lo, fp), 0u64, CliError.Corrupt, deadline_ms)?
         let db_sync.SyncMsg.RbsrResp { msg: rmsg } = msg else { fail .Corrupt }
-        if !nw_resp_fits(range, rmsg) { fail .Corrupt }
-        nw_rbsr_apply_resp(local_sorted, range, rmsg, mut pending, mut peer_missing, mut we_want)?
+        if !db_p2p.dp_resp_fits(range, rmsg) { fail .Corrupt }
+        try { db_p2p.dp_rbsr_apply(local_sorted, range, rmsg, mut pending, mut peer_missing, mut we_want)? } catch { _ => fail CliError.Corrupt }
     }
     (we_want, peer_missing)
 }
@@ -445,4 +445,12 @@ pub fn nl_pin_epoch(
     nl_push_sealed_pin(mut link, route, mut at, route.admin_sk, NM_META_AAD_MANIFEST, child_bytes, db_sync.PinKind.Manifest, child_seq, deadline_ms)?
     let hb = try { db_store.head_encode(head)? } catch { err => fail hx_map_store_err(err) }
     nl_push_sealed_pin(mut link, route, mut at, route.write_sk, NM_META_AAD_HEAD, hb.view_of(), db_sync.PinKind.Head, head.seq, deadline_ms)?
+}
+
+priv fn nl_make_rbsr_req(range: db_sync.RbsrRange, count: u64, fp: [u8; 32]) -> db_sync.SyncMsg {
+    db_sync.SyncMsg.RbsrReq {
+        msg: db_sync.RbsrMsg {
+            entries: [db_sync.RbsrEntry { range: range.clone(), payload: db_sync.RbsrPayload.Fingerprint { count: count, hash: fp } }],
+        },
+    }
 }

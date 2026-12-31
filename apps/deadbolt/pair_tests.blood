@@ -143,36 +143,6 @@ test "po_bundle_codec_roundtrip_and_strict" {
     assert po_test_sync_err(db_sync.SyncError.InvalidFormat)
 }
 
-test "po_parse_cli_args" {
-    let h0 = po_parse_host_config([], "/v")?
-    assert h0.vault == "/v" && h0.listen == "127.0.0.1:0"
-    assert h0.relay_hint == "" && !h0.auto_yes && h0.timeout_ms == 300_000u64
-    let h1 = po_parse_host_config(
-        ["--vault", "/w", "--listen", "127.0.0.1:4444", "--relay-hint", "10.0.0.1:5555", "--auto-yes", "--timeout-ms", "1234"], "/v",
-    )?
-    assert h1.vault == "/w" && h1.listen == "127.0.0.1:4444"
-    assert h1.relay_hint == "10.0.0.1:5555" && h1.auto_yes && h1.timeout_ms == 1234u64
-    let h2 = po_parse_host_config(["--udp-listen", "0.0.0.0:1", "--yes"], "/v")?
-    assert h2.listen == "0.0.0.0:1" && h2.auto_yes
-    assert try { let _ = po_parse_host_config(["--bogus"], "/v")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = po_parse_host_config(["--listen"], "/v")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = po_parse_host_config(["--timeout-ms", "x"], "/v")?; false } catch { e => e == CliError.Usage }
-
-    let j0 = po_parse_join_config(["dbpair1:AAAA", "--peer", "127.0.0.1:9", "--auto-yes"], "/v")?
-    assert j0.vault == "/v" && j0.uri == "dbpair1:AAAA"
-    assert j0.peer == "127.0.0.1:9" && j0.auto_yes && j0.timeout_ms == 300_000u64
-    let j1 = po_parse_join_config(["--uri", "dbpair1:BBBB", "--vault", "/z", "--timeout-ms", "77"], "/v")?
-    assert j1.vault == "/z" && j1.uri == "dbpair1:BBBB"
-    assert j1.peer == "" && !j1.auto_yes && j1.timeout_ms == 77u64
-    let j2 = po_parse_join_config(["--", "dbpair1:CCCC"], "/v")?
-    assert j2.uri == "dbpair1:CCCC"
-    assert try { let _ = po_parse_join_config([], "/v")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = po_parse_join_config(["notpair:AA"], "/v")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = po_parse_join_config(["dbpair1:"], "/v")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = po_parse_join_config(["dbpair1:AA", "dbpair1:BB"], "/v")?; false } catch { e => e == CliError.Usage }
-    assert try { let _ = po_parse_join_config(["--uri"], "/v")?; false } catch { e => e == CliError.Usage }
-}
-
 priv fn po_test_make_dev(seed: u8) -> (db_vault.DeviceRecord, [u8; 32], [u8; 32], [u8; 32]) needs { crypto.Crypto } fails { db_vault.VaultError } {
     let ed_seed: [u8; 32] = [seed; 32]
     let kem_sk: [u8; 32] = [seed + 1u8; 32]
@@ -286,16 +256,3 @@ test "po_host_joiner_multi_epoch_keyring" {
     }
 }
 
-test "po_confirm_sas_auto_yes" {
-    provide {
-        std.sys.Stdio.Capture,
-    } {
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        let sas: [u8; 6] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
-        po_confirm_sas(true, sas)?
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "sas: 012345\n"
-        std.sys.Stdio.CaptureControl.clear_stdout()
-        std.sys.Stdio.CaptureControl.feed_text("y\ntrailing-ignored")
-        po_confirm_sas(false, sas)?
-    }
-}

@@ -270,13 +270,10 @@ priv fn nps_sync_loop(
     sk: [u8; 32],
     peer_opt: Option<[u8; 32]>,
     timeout_ms: u64,
-) needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
+) -> NpsStats needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, crypto.Crypto, std.sys.Poll }
     fails { CliError } {
     let targets: Vec<[u8; 32]> = if peer_opt is .Some(p) { [p] } else { nps_member_keys(u) }
-    if targets.is_empty() {
-        hx_write_out("no other devices in this vault\n")?
-        return ()
-    }
+    if targets.is_empty() { return NpsStats { peers: 0u64, sent: 0u64, recv: 0u64, merged: 0u64, alone: true } }
     let reached: u64 = 0u64
     let sent_total: u64 = 0u64
     let recv_total: u64 = 0u64
@@ -318,6 +315,10 @@ priv fn nps_sync_loop(
             .Failed { why } => std.sys.Stdio.eprintln("link $who: $why"),
             .Handoff { next_epoch, sealed } => {
                 if hops >= NPS_MAX_HOPS { fail CliError.Vault }
+                if pw.len() == 0u64 {
+                    std.sys.Stdio.eprintln("link $who: this device missed a vault change; run `deadbolt sync` to catch up")
+                    continue
+                }
                 hops += 1u64
                 let next = try { dv_apply_handoff(vault_dir, u, next_epoch, sealed.view_of(), pw, sk)? } catch {
                     e => {
@@ -343,9 +344,17 @@ priv fn nps_sync_loop(
         nh_drop(mut h, pending[i])
     }
     let merged = nm_merge_deltas(sh, u)?
-    hx_write_out("synced (peers=$reached sent=$sent_total recv=$recv_total merged=$merged)\n")?
-    if reached == 0u64 { fail CliError.Net }
+    NpsStats { peers: reached, sent: sent_total, recv: recv_total, merged, alone: false }
 }
+
+pub struct NpsStats {
+    peers: u64
+    sent: u64
+    recv: u64
+    merged: u64
+    alone: bool
+}
+
 
 pub fn nps_sync(vault_dir: str, relay_flag: Option<str>, peer_opt: Option<[u8; 32]>, timeout_ms: u64, use_udp: bool)
     needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, crypto.Crypto, std.sys.Poll }
@@ -362,7 +371,14 @@ pub fn nps_sync(vault_dir: str, relay_flag: Option<str>, peer_opt: Option<[u8; 3
     let h = nh_open(relay, u.ed_seed, use_udp, false)?
     let res = try { nps_sync_loop(mut h, vault_dir, sh, mut u, pw_buf.view_of(), sk, peer_opt, timeout_ms)? }
     nh_close(move h)
-    if res is .Err(e) { fail e }
+    let st = match res { .Ok(v) => v, .Err(e) => fail e }
+    if st.alone {
+        hx_write_out("no other devices in this vault\n")?
+        return ()
+    }
+    let (p, sn, rc, mg) = (st.peers, st.sent, st.recv, st.merged)
+    hx_write_out("synced (peers=$p sent=$sn recv=$rc merged=$mg)\n")?
+    if p == 0u64 { fail CliError.Net }
 }
 
 pub fn nps_whoami(vault_dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { CliError } {

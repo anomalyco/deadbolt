@@ -50,8 +50,8 @@ priv fn la_normalize_send_base(relay_url: str) -> str fails { CliError } {
     } else {
         fail .Usage
     }
-    if nrw_find_byte(base, 8u64, 35u8) is Option.Some { value: fp } { base = base[0u64..fp].clone() }
-    if nrw_find_byte(base, 8u64, 63u8) is Option.Some { value: qp } { base = base[0u64..qp].clone() }
+    if nws_find_byte(base, 8u64, 35u8) is Option.Some { value: fp } { base = base[0u64..fp].clone() }
+    if nws_find_byte(base, 8u64, 63u8) is Option.Some { value: qp } { base = base[0u64..qp].clone() }
     base = hx_trim_url_slash(base)
     if la_find_substr(base, "/relay/", 8u64) is Option.Some { value: rp } {
         base = base[0u64..rp].clone()
