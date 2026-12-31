@@ -176,6 +176,33 @@ priv fn dbf_outbox_key(k_epoch: [u8; 32], vault_id: str) -> [u8; 32] fails { Dbf
     try { db_crypto.blake3_derive_key(DBF_OUTBOX_KDF, m.view_of())? } catch { _ => fail dbf_fail(.Corrupt, "key derivation failed") }
 }
 
+/// Outbox keys for every epoch this device holds, in `epoch_keys` order: the AutoFill extension
+/// seals with the key from its last bundle, which may predate a rotation.
+pub fn dbf_outbox_keys(epoch_keys: [(db_vault.EpochId, [u8; 32])], vault_id: str) -> Vec<[u8; 32]> fails { DbfFail } {
+    let out: Vec<[u8; 32]> = []
+    for i in 0u64..epoch_keys.len() { out.push(dbf_outbox_key(epoch_keys[i].1, vault_id)?) }
+    out
+}
+
+/// Opens one outbox entry with whichever of `keys` sealed it.
+pub fn dbf_outbox_read(keys: [[u8; 32]], vault: str, path: str) -> DbfOutboxLogin needs { crypto.Crypto, std.sys.Fs } fails { DbfFail } {
+    let raw = dbf_read(path, 65536u64)?
+    let v: [u8] = raw.view_of()
+    if v.len() < 29u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 79u8 || v[3u64] != 88u8 { fail dbf_fail(.Corrupt, "bad outbox entry") }
+    let aad = dbf_outbox_aad(vault)
+    let i: u64 = keys.len()
+    while i > 0u64 {
+        i -= 1u64
+        let got = try { dbf_open(keys[i], dbf_copy24(v, 5u64), aad.view_of(), v[29u64..v.len()], .Corrupt)? }
+        if got is .Ok(pt) {
+            let p = pt
+            defer db_crypto.wipe_bytes(mut p)
+            return try { std.json.decode_bytes<DbfOutboxLogin>(p)? } catch { _ => fail dbf_fail(.Corrupt, "bad outbox entry") }
+        }
+    }
+    fail dbf_fail(.Corrupt, "bad outbox entry")
+}
+
 priv fn dbf_pack_aad(vault_id: str, gen: u64) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_str(DBF_PACK_AAD)
@@ -209,16 +236,15 @@ priv fn dbf_entry(it: deadbolt.LaItemFull) -> DbfViewEntry {
     e
 }
 
-priv fn dbf_drain_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32]) -> (u32, u32) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn dbf_drain_outbox(mut s: DbfSession, vault: str, keys: [[u8; 32]]) -> (u32, u32) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let dir = dbf_path(dbf_view_dir(s.shared_dir, vault), "outbox")
     let entries = std.sys.Fs.list(dir) ?? []
     let drained: u32 = 0u32
     let rejected: u32 = 0u32
-    let aad = dbf_outbox_aad(vault)
     for ent in entries {
         if !ent.name.ends_with(".dbo") { continue }
         let path = dbf_path(dir, ent.name)
-        let ok = try { dbf_apply_outbox(mut s, vault, k_outbox, aad.view_of(), path)? }
+        let ok = try { dbf_apply_outbox(mut s, vault, keys, path)? }
         match ok {
             .Ok(_) => { drained += 1u32; dbf_remove(path) },
             .Err(e) => {
@@ -232,13 +258,8 @@ priv fn dbf_drain_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32]) -> (
     (drained, rejected)
 }
 
-priv fn dbf_apply_outbox(mut s: DbfSession, vault: str, k_outbox: [u8; 32], aad: [u8], path: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
-    let raw = dbf_read(path, 65536u64)?
-    let v: [u8] = raw.view_of()
-    if v.len() < 29u64 || v[0u64] != 68u8 || v[1u64] != 66u8 || v[2u64] != 79u8 || v[3u64] != 88u8 { fail dbf_fail(.Corrupt, "bad outbox entry") }
-    let pt = dbf_open(k_outbox, dbf_copy24(v, 5u64), aad, v[29u64..v.len()], .Corrupt)?
-    defer db_crypto.wipe_bytes(mut pt)
-    let login = try { std.json.decode_bytes<DbfOutboxLogin>(pt)? } catch { _ => fail dbf_fail(.Corrupt, "bad outbox entry") }
+priv fn dbf_apply_outbox(mut s: DbfSession, vault: str, keys: [[u8; 32]], path: str) needs { crypto.Crypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { DbfFail } {
+    let login = dbf_outbox_read(keys, vault, path)?
     if login.item_id.len() > 0u64 {
         let set: Vec<DbfFieldInput> = [DbfFieldInput { name: "password", value: login.password.clone() }]
         if login.username.len() > 0u64 { set.push(DbfFieldInput { name: "username", value: login.username.clone() }) }
@@ -266,7 +287,9 @@ pub fn dbf_repack(mut s: DbfSession, vault: str, now: u64) -> DbfRepack needs { 
     let oi = dbf_vault(mut s, vault)?
     let k_outbox = dbf_outbox_key(s.open[oi].sess.unlocked.k_epoch, vault)?
     defer db_crypto.wipe_bytes(mut k_outbox)
-    let (drained, rejected) = dbf_drain_outbox(mut s, vault, k_outbox)
+    let ob_keys = dbf_outbox_keys(s.open[oi].sess.unlocked.epoch_keys.view_of(), vault)?
+    let (drained, rejected) = dbf_drain_outbox(mut s, vault, ob_keys.view_of())
+    for i in 0u64..ob_keys.len() { db_crypto.wipe_bytes(mut ob_keys[i]) }
     let items = dbf_list_full(mut s, vault)?
     defer deadbolt.la_wipe_full(mut items)
     let pack = DbfViewPack { vault_id: vault.clone(), entries: [] }

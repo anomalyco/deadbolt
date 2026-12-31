@@ -55,3 +55,26 @@ test "viewer_lookup never matches sibling sites under a shared hosting suffix" {
     assert (try { dbf_viewer_hits(w, "https://bank.com/")? }) is .Ok(h3) && h3.len() == 1u64
     assert (try { dbf_viewer_hits(w, "https://evil-bank.com/")? }) is .Ok(h4) && h4.len() == 0u64
 }
+
+test "AutoFill logins queued before an epoch rotation still open after it" {
+    provide { crypto.Unaudited } {
+        provide { std.sys.Fs = std.sys.MemFs, std.sys.Random.Live } {
+            let e1 = db_vault.EpochId { bytes: [1u8; 32] }
+            let e2 = db_vault.EpochId { bytes: [2u8; 32] }
+            let before: Vec<(db_vault.EpochId, [u8; 32])> = [(e1, [11u8; 32])]
+            let after: Vec<(db_vault.EpochId, [u8; 32])> = [(e1, [11u8; 32]), (e2, [22u8; 32])]
+            let k_before = dbf_outbox_keys(before.view_of(), "v")?
+            let v = DbfViewer { vault_id: "v", vault_dir: "/ob", k_outbox: k_before[0], entries: [] }
+            dbf_viewer_queue(v, DbfOutboxLogin { url: "https://bank.com", username: "alice", password: "pw" })?
+            let names = std.sys.Fs.list("/ob/outbox") ?? []
+            assert names.len() == 1u64
+            let path = "/ob/outbox/${names[0].name}"
+            let k_after = dbf_outbox_keys(after.view_of(), "v")?
+            assert k_after.len() == 2u64
+            let got = dbf_outbox_read(k_after.view_of(), "v", path)?
+            assert got.password == "pw"
+            let only_new: Vec<[u8; 32]> = [k_after[1]]
+            assert (try { dbf_outbox_read(only_new.view_of(), "v", path)? }) is .Err(_)
+        }
+    }
+}
