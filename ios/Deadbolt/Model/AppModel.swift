@@ -646,7 +646,7 @@ final class AppModel {
         }
     }
 
-    /// Drops the session and zeroizes its keys in Rust inside a UIKit
+    /// Drops the session and zeroizes its keys in the core inside a UIKit
     /// background task, so the wipe finishes even if iOS suspends the app.
     /// Not `animated` (every automatic lock), the unlocked screen and its
     /// sheets go at once instead of fading or sliding away on screen.
@@ -1188,7 +1188,7 @@ final class AppModel {
     /// How often an open, unlocked app asks its other devices directly.
     static let peerCheckInterval: Duration = .seconds(15)
 
-    /// Pushes from other devices commit into Rust as they arrive, but only
+    /// Pushes from other devices commit into the core as they arrive, but only
     /// `syncPeers()` reports them (#455). While unlocked and active, run it
     /// quietly every `peerCheckInterval` (never alongside a sync, without a
     /// spinner or toast) so pushed items show up without a manual sync.
@@ -1399,7 +1399,7 @@ final class AppModel {
         show(verbatim: String(localized: message), symbol: symbol)
     }
 
-    /// A message that's already localized (or comes from Rust).
+    /// A message that's already localized (or comes from the core).
     func show(verbatim message: String, symbol: String = "checkmark.circle.fill") {
         let toast = Toast(message: message, symbol: symbol)
         self.toast = toast
@@ -1464,7 +1464,7 @@ enum ErrorText {
         case .WrongPassphrase: String(localized: "That passphrase isn't right.")
         case .InvalidBiometric: String(localized: "\(Biometrics.label) unlock needs to be turned on again.")
         case .VerificationRequired: String(localized: "\(Biometrics.label) is required to allow this request.")
-        // Rust's own words, as it wrote them.
+        // The core's own words, as it wrote them.
         case let .NotFound(message), let .InvalidInput(message), let .Forbidden(message),
              let .Conflict(message), let .Expired(message), let .Corrupt(message), let .Io(message):
             message

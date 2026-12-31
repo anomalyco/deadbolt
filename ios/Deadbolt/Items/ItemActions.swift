@@ -2,13 +2,13 @@ import SwiftUI
 
 /// What a row offers without opening the item: copy its secret, username or
 /// code, open its website, favorite it, delete it. Values are read from
-/// Rust only when asked for, one item at a time.
+/// The core only when asked for, one item at a time.
 @MainActor
 struct ItemCommands {
     let model: AppModel
     let openURL: OpenURLAction
 
-    /// The field a row's swipe copies: Rust's primary field for the kind.
+    /// The field a row's swipe copies: the core's primary field for the kind.
     static func primaryField(_ kind: String) -> String? {
         guard let field = ItemSchemas.schema(kind)?.primaryField, field != "file" else { return nil }
         return field

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Raw WebAuthn fields for `MobileSession.importPasskey`: Rust validates
+/// Raw WebAuthn fields for `MobileSession.importPasskey`: the core validates
 /// the relying party, identifier lengths, PKCS#8 P-256 key and duplicates.
 struct ImportPasskey: Sendable {
     var rpId: String
@@ -98,7 +98,7 @@ struct ImportItem: Identifiable, Sendable {
         return ItemFields.isSecret(field.kind) || field.multiline || field.kind == "note"
     }
 
-    /// A second try for an item Rust refused: values with a format (an
+    /// A second try for an item the core refused: values with a format (an
     /// email, a date, a card code, a one-time password) are kept as extra
     /// fields instead, so the item still comes in.
     func relaxed() -> ImportItem? {
@@ -275,7 +275,7 @@ struct ImportOutcome: Sendable, Equatable {
 }
 
 /// Creates the items, a few at a time so the screen can show progress, and
-/// gives an item Rust refuses one more try with its formatted values kept
+/// gives an item the core refuses one more try with its formatted values kept
 /// as plain fields. Deletes and changes nothing that's already there.
 enum ImportRunner {
     static let batch = 20
@@ -351,7 +351,7 @@ enum ImportRunner {
         )
     }
 
-    /// Maps Rust's `importPasskey` validation error onto an import skip reason.
+    /// Maps the core's `importPasskey` validation error onto an import skip reason.
     nonisolated private static func passkeySkipReason(_ message: String) -> ImportReason {
         let lower = message.lowercased()
         let hasDuplicate = lower.contains("duplicate")
@@ -386,7 +386,7 @@ enum ImportText {
         return name.isEmpty ? nil : name
     }
 
-    /// Tags as Rust takes them: no `#`, no direction controls, single
+    /// Tags as the core takes them: no `#`, no direction controls, single
     /// spaces, no empty segments.
     static func tags(_ raw: [String]) -> [String] {
         var seen = Set<String>()

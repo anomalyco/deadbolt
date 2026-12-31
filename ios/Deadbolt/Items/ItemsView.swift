@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Items tab: the selected vault's items, favorites first, then the
 /// rest alphabetically, the way Notes keeps pinned notes on top. One filter
-/// menu narrows by kind and tag (Rust filters); the title switches vaults.
+/// menu narrows by kind and tag (the core filters); the title switches vaults.
 /// On iPad the list sits beside the open item.
 struct ItemsView: View {
     @Environment(AppModel.self) private var model

@@ -98,7 +98,7 @@ struct FirstPassphraseView: View {
     @State private var busy = false
     @State private var faceIDAvailable = false
     @State private var enableFaceID = true
-    /// Rust's strength check, run off the main actor once typing pauses.
+    /// The core's strength check, run off the main actor once typing pauses.
     @State private var check: MobilePassphraseCheck?
     /// `check` is for an earlier passphrase: the button waits for the new one.
     @State private var checking = false

@@ -1,9 +1,9 @@
-# XcodeGen spec for Deadbolt on iOS. ios/scripts/build.sh builds the Rust
-# XCFrameworks and Swift bindings into Generated/ first, then runs xcodegen.
+# XcodeGen spec for Deadbolt on iOS. ios/scripts/build.sh builds the Blood mobile
+# core (pkg/db_mobile) into Generated/DeadboltCore.xcframework first, then runs xcodegen.
 #
-# Deadbolt.app links only DeadboltMobile.xcframework; DeadboltAutoFill.appex
-# links only DeadboltViewer.xcframework (zero KDF, no network, no K_e);
-# DeadboltControls.appex links no Rust at all.
+# Deadbolt.app, DeadboltAutoFill.appex and DeadboltSafari.appex each link
+# DeadboltCore.xcframework through the Swift layer in Shared/Core. The extensions only
+# use its viewer calls (zero KDF, no network); DeadboltControls.appex links no core.
 name: Deadbolt
 options:
   bundleIdPrefix: anomaly.deadbolt
@@ -22,7 +22,7 @@ settings:
     MARKETING_VERSION: "9.0.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
-    # The Rust XCFrameworks carry arm64 slices only (Apple silicon Simulator, devices).
+    # DeadboltCore.xcframework carries arm64 slices only (Apple silicon Simulator, devices).
     EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
     SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
     SUPPORTS_MACCATALYST: NO
@@ -43,10 +43,8 @@ targets:
     sources:
       - path: Deadbolt
       - path: Shared
-      - path: Generated/Mobile
-        createIntermediateGroups: false
     dependencies:
-      - framework: Generated/DeadboltMobile.xcframework
+      - framework: Generated/DeadboltCore.xcframework
         embed: false
       - target: DeadboltAutoFill
       - target: DeadboltSafari
@@ -54,9 +52,6 @@ targets:
       - sdk: LocalAuthentication.framework
       - sdk: AuthenticationServices.framework
       - sdk: AVFoundation.framework
-      # iroh (deadbolt-net) watches interfaces and reads DNS settings through it.
-      - sdk: SystemConfiguration.framework
-      - sdk: libresolv.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios
@@ -142,10 +137,8 @@ targets:
     sources:
       - path: DeadboltAutoFill
       - path: Shared
-      - path: Generated/Viewer
-        createIntermediateGroups: false
     dependencies:
-      - framework: Generated/DeadboltViewer.xcframework
+      - framework: Generated/DeadboltCore.xcframework
         embed: false
       - sdk: LocalAuthentication.framework
       - sdk: AuthenticationServices.framework
@@ -195,11 +188,9 @@ targets:
       - path: DeadboltSafari
       - path: Shared/AppGroup.swift
       - path: Shared/KeychainStore.swift
-      - path: Generated/Viewer
-        createIntermediateGroups: false
-      # Built into Generated/SafariExtension by ios/scripts/build.sh. Marked
-      # optional so a bare `xcodegen generate` on a fresh checkout succeeds;
-      # build.sh verifies manifest.json exists before running XcodeGen.
+      - path: Shared/Core
+      # The Safari web extension's resources. Optional: nothing builds them since the
+      # TypeScript extension became the Chrome-only Blood one (extension/).
       - path: Generated/SafariExtension/manifest.json
         buildPhase: resources
         optional: true
@@ -233,7 +224,7 @@ targets:
         buildPhase: resources
         optional: true
     dependencies:
-      - framework: Generated/DeadboltViewer.xcframework
+      - framework: Generated/DeadboltCore.xcframework
         embed: false
       - sdk: LocalAuthentication.framework
       - sdk: SafariServices.framework
@@ -293,15 +284,8 @@ targets:
     platform: iOS
     sources:
       - path: Tests
-      # The extension's bindings: the test bundle is its own Mach-O image, so
-      # its libdeadbolt_viewer.a never shares a binary with the host app's
-      # libdeadbolt_mobile.a.
-      - path: Generated/Viewer
-        createIntermediateGroups: false
     dependencies:
       - target: Deadbolt
-      - framework: Generated/DeadboltViewer.xcframework
-        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.deadbolt.ios.tests

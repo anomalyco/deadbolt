@@ -16,8 +16,15 @@ struct MainActions {
     var syncing: Bool
 }
 
+private struct MainActionsKey: FocusedValueKey {
+    typealias Value = MainActions
+}
+
 extension FocusedValues {
-    @Entry var mainActions: MainActions?
+    var mainActions: MainActions? {
+        get { self[MainActionsKey.self] }
+        set { self[MainActionsKey.self] = newValue }
+    }
 }
 
 /// The iPad menu bar and keyboard shortcuts: the desktop's `⌘N`, `⌘F`,

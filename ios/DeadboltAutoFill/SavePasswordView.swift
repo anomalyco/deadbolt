@@ -313,7 +313,7 @@ enum SavePasswordSessionCache {
 
 /// Model for iOS 26.2 system password-save requests (`ASSavePasswordRequest`).
 /// Unlocks behind Face ID. Overwriting a matched login always requires confirmation.
-/// Rust runs off the main actor; the request completes once.
+/// The core runs off the main actor; the request completes once.
 @available(iOS 26.2, *)
 @MainActor
 @Observable
@@ -586,7 +586,7 @@ final class SavePasswordModel {
         if hitHost == requestHost { return true }
         guard let suffix = commonDomainSuffix(hitHost, requestHost) else { return false }
         if let cached = validDomainCache[suffix] { return cached }
-        // `lookupSite` validates `suffix` against Rust's Public Suffix List and
+        // `lookupSite` validates `suffix` against the core's Public Suffix List and
         // throws `InvalidInput` for public suffixes like `com`, `co.uk`, or `com.br`.
         let valid: Bool
         do {

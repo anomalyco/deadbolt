@@ -3,7 +3,7 @@ import AppIntents
 /// Something the system asked Deadbolt to do from outside the app: Shortcuts
 /// and Siri, a Home Screen quick action, a control, or a notification.
 /// Compiled into the app and into the Controls extension, so it never
-/// touches the session, the Rust libraries or anything from the vault.
+/// touches the session, the core or anything from the vault.
 enum SystemAction: String, Sendable, Hashable {
     case lock
     case search

@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Model for the long-press AutoFill "Insert text" menu.
 /// Runs Face ID before opening any vault pack and reads secrets only when the
-/// user picks a field to insert. Rust runs off the main actor; `finish`
+/// user picks a field to insert. the core runs off the main actor; `finish`
 /// completes the request once.
 @MainActor
 @Observable

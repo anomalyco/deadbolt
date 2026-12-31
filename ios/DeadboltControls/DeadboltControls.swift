@@ -5,7 +5,7 @@ import WidgetKit
 // Controls for Control Center, the Lock Screen and the Action button. They
 // run without Face ID, so none of them shows anything from the vault: Lock
 // works in the background, and the others open Deadbolt, which waits for
-// unlock before acting. This extension links no Rust library.
+// unlock before acting. This extension links no Deadbolt core.
 
 @main
 struct DeadboltControlsBundle: WidgetBundle {

@@ -5,7 +5,7 @@ import SwiftUI
 // the vault: the generators need no session, and the rest open the app,
 // which waits for unlock before it acts (`AppModel.perform`).
 
-/// A new password from Rust's generator, returned to the shortcut.
+/// A new password from the core's generator, returned to the shortcut.
 struct GeneratePasswordIntent: AppIntent {
     static let title: LocalizedStringResource = "Generate Password"
     static let description: IntentDescription? = IntentDescription("Makes a random password. Nothing is saved.")

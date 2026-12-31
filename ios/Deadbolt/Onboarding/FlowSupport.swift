@@ -86,7 +86,7 @@ struct PendingPairingNote: View {
     }
 }
 
-/// Rust's messages are lowercase fragments ("a code has 4 words, like
+/// The core's messages are lowercase fragments ("a code has 4 words, like
 /// violin-garden-tiger-lamp"); shown on their own they read as sentences.
 enum Sentence {
     static func of(_ message: String) -> String {

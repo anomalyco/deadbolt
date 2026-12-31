@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The search tab: every item in the selected vault, matched by Rust as
+/// The search tab: every item in the selected vault, matched by the core as
 /// the desktop matches it, `#tag` and `is:favorite` included. With nothing
 /// typed it offers favorites and the vault's tags to tap. It is the search
 /// tab's root: `.searchable` on the tab's own root is what lets the tab bar
@@ -16,7 +16,7 @@ struct ItemSearchView: View {
     private var vault: MobileVaultInfo? { model.selectedVault }
     private var terms: [String] { Self.terms(query) }
 
-    /// Splits typed text into Rust's query words, keeping `#"tag with
+    /// Splits typed text into the core's query words, keeping `#"tag with
     /// spaces"` together.
     static func terms(_ text: String) -> [String] {
         var words: [String] = []

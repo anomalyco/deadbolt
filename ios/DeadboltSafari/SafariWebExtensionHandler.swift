@@ -13,7 +13,7 @@ private final class RequestContextBox: @unchecked Sendable {
 ///
 /// Receives `lookup_site` and `fill` dictionaries sent via
 /// `browser.runtime.sendNativeMessage`, authenticates with Face ID through
-/// `SafariVaultLoader`, reads only the viewer pack (`DeadboltViewer.xcframework`),
+/// `SafariVaultLoader`, reads only the viewer pack (DeadboltCore's viewer calls),
 /// and completes the request without holding any session state.
 final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private static let log = Logger(subsystem: "anomaly.deadbolt.ios.safari", category: "handler")

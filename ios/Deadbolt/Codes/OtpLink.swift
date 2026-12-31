@@ -4,11 +4,11 @@ import Foundation
 /// A verification-code setup link (`otpauth://totp/...`) from the Camera
 /// app, a website, a scanned QR code or the clipboard. It carries the code's
 /// secret, so it waits in memory only (never UserDefaults or disk) until the
-/// user picks the login it belongs to. Only the shape is checked here; Rust
+/// user picks the login it belongs to. Only the shape is checked here; the core
 /// judges the rest when the code is saved.
 struct OtpLink: Identifiable, Equatable, Sendable {
     let id: UUID
-    /// The link as Rust stores it: always `otpauth://totp/...`.
+    /// The link as the core stores it: always `otpauth://totp/...`.
     let uri: String
     let issuer: String?
     let account: String?

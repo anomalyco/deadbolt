@@ -12,7 +12,7 @@ struct PairingLink: Identifiable, Equatable, Sendable {
     }
 
     static let scheme = "dbjoin1"
-    /// Rust's `MAX_QR_PAYLOAD_BYTES`: far above any QR code's capacity
+    /// The core's `MAX_QR_PAYLOAD_BYTES`: far above any QR code's capacity
     /// (2,953 bytes at most), far below anything that could hurt to hold.
     static let maxLength = 8 * 1024
 
@@ -24,7 +24,7 @@ struct PairingLink: Identifiable, Equatable, Sendable {
         return normalize(url.absoluteString)
     }
 
-    /// A scanned, pasted or linked invite as Rust expects it: `dbjoin1:`
+    /// A scanned, pasted or linked invite as the core expects it: `dbjoin1:`
     /// (lowercase) and a non-empty base64url body, nothing else.
     /// Oversized input is refused before anything is copied.
     static func normalize(_ raw: String) -> String? {
@@ -46,9 +46,9 @@ struct PairingLink: Identifiable, Equatable, Sendable {
     }
 
     /// Whether the invite says to fetch over the local network (`lan-http`)
-    /// or a remote store (`remote`), read without Rust so a failed fetch can
+    /// or a remote store (`remote`), read without the core so a failed fetch can
     /// still say why. Nil when the payload doesn't decode or names another
-    /// transport; Rust stays the judge of everything else. The decoded bytes
+    /// transport; the core stays the judge of everything else. The decoded bytes
     /// hold the invite's key, so they're wiped before returning.
     static func isLocalNetwork(_ payload: String) -> Bool? {
         guard let body = normalize(payload)?.dropFirst(scheme.count + 1) else { return nil }

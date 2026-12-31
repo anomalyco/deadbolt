@@ -31,7 +31,7 @@ struct ApprovalDisplay: Equatable {
         ].filter { !$0.text.isEmpty }
     }
 
-    /// Defense in depth over Rust's own stripping: drops control characters
+    /// Defense in depth over the core's own stripping: drops control characters
     /// and bidi overrides, keeps newlines, and bounds the length.
     static func clean(_ text: String, limit: Int = 600) -> String {
         let bidi: ClosedRange<UInt32> = 0x202A...0x202E

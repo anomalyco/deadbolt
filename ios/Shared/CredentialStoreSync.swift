@@ -7,7 +7,7 @@ import os
 /// before the user picks it. Never a password, private key or code.
 struct CredentialRecord: Codable, Equatable, Sendable {
     enum Kind: Codable, Equatable, Sendable {
-        /// \`host\` is a bare domain from Rust's \`login_domains\`.
+        /// \`host\` is a bare domain from the core's \`login_domains\`.
         case password(host: String, user: String)
         case passkey(rpId: String, userName: String, credentialId: Data, userHandle: Data)
         case oneTimeCode(host: String, label: String)

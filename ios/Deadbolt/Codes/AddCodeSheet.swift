@@ -225,7 +225,7 @@ struct AddCodeSheet: View {
     }
 }
 
-/// Every login in a vault, searched by Rust, to pick the one a code belongs to.
+/// Every login in a vault, searched by the core, to pick the one a code belongs to.
 private struct LoginPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -282,7 +282,7 @@ private struct LoginPicker: View {
     }
 }
 
-/// Which logins a code is probably for: Rust's search for the issuer, and
+/// Which logins a code is probably for: the core's search for the issuer, and
 /// logins whose website is the issuer's (GitHub, github.com). The one with
 /// the link's account as its username comes first.
 enum CodeMatch {
@@ -298,7 +298,7 @@ enum CodeMatch {
             try session.listItems(vault: vault, query: query, kind: "login", tags: [], favoritesOnly: false, deleted: false)
         }
         // "Amazon Web Services" finds "Amazon" when the whole name finds
-        // nothing. Rust also matches usernames: only titles count here
+        // nothing. the core also matches usernames: only titles count here
         // ("Example" isn't every login at example.com).
         var hits = try search(words)
         if hits.isEmpty, words.count > 1 { hits = try search([first]) }
@@ -316,7 +316,7 @@ enum CodeMatch {
         return Array(rank(hits, account: account).prefix(limit))
     }
 
-    /// The account's own login first; otherwise Rust's order.
+    /// The account's own login first; otherwise the core's order.
     nonisolated static func rank(_ items: [MobileItemSummary], account: String?) -> [MobileItemSummary] {
         guard let account = account?.lowercased() else { return items }
         let same = items.filter { $0.detail?.lowercased() == account }

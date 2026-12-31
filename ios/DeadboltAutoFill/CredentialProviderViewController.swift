@@ -277,7 +277,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         action(extensionContext)
     }
 
-    /// The sites iOS named, as hosts or URLs Rust's site lookup accepts.
+    /// The sites iOS named, as hosts or URLs the core's site lookup accepts.
     static func sites(_ identifiers: [ASCredentialServiceIdentifier]) -> [String] {
         identifiers.map(\.identifier).filter { !$0.isEmpty }
     }

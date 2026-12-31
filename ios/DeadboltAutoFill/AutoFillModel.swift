@@ -39,9 +39,9 @@ struct AutoFillEntry: Identifiable, Hashable, Sendable {
 }
 
 /// The extension's model. Every request starts locked: one fresh Face ID
-/// check releases the vaults' `ViewerKeyBundle`s from the Keychain, and Rust
+/// check releases the vaults' `ViewerKeyBundle`s from the Keychain, and the core
 /// does the rest (no KDF, no network, and passkey keys never reach Swift).
-/// Every Rust call runs off the main actor; `finish` completes the request
+/// Every the core call runs off the main actor; `finish` completes the request
 /// once, whichever call gets there first.
 @MainActor
 @Observable
@@ -161,7 +161,7 @@ final class AutoFillModel {
                 try handles[vault.id].map { try body($0).map { AutoFillEntry(vaultId: vault.id, hit: $0) } } ?? []
             }
         }
-        /// One site iOS names that Rust won't look up (`http://` off
+        /// One site iOS names that the core won't look up (`http://` off
         /// localhost, not a URL) yields nothing rather than failing the list.
         func site(_ sites: [String]) throws -> [AutoFillEntry] {
             try each { handle in
@@ -224,7 +224,7 @@ final class AutoFillModel {
         fill(entry)
     }
 
-    /// What a fill hands back from Rust: values only, made into the
+    /// What a fill hands back from the core: values only, made into the
     /// system's credential types on the main actor.
     private enum Filled: Sendable {
         case password(user: String, password: String)
@@ -263,8 +263,8 @@ final class AutoFillModel {
     nonisolated private static var nowMs: UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }
 
     /// The password, the code, or a passkey signature, by what was asked.
-    /// Rust signs the client data hash with the passkey's private key; Swift
-    /// only ever sees the signature and authenticator data. Rust also queues
+    /// The core signs the client data hash with the passkey's private key; Swift
+    /// only ever sees the signature and authenticator data. the core also queues
     /// the use (`TouchUsed`), which confirms the passkey when the app merges
     /// it: its `unconfirmed` and `rp-unknown` flags clear.
     nonisolated private static func fill(_ entry: AutoFillEntry, request: AutoFillRequest, handle: ViewerHandle) throws -> Filled {
@@ -304,7 +304,7 @@ final class AutoFillModel {
         return .password(user: entry.hit.username ?? "", password: password)
     }
 
-    /// Rust makes the key pair, seals it into the vault's outbox for the app
+    /// The core makes the key pair, seals it into the vault's outbox for the app
     /// to merge, and returns only the credential id and attestation.
     func register() {
         guard !isCompleting, !isWorking,

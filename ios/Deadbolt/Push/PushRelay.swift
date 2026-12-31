@@ -7,7 +7,7 @@ import Security
 /// relay never learns which vaults or devices are behind a routing ID.
 enum PushRelay {
     /// A bare `https://` origin, or `http://` to a loopback address for a
-    /// relay on this Mac (the Simulator). The same rule Rust applies to the
+    /// relay on this Mac (the Simulator). The same rule the core applies to the
     /// address it publishes in each vault. Always ends in `/`.
     static func origin(_ raw: String) -> URL? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -88,8 +88,8 @@ final class DeadboltIOSTests: XCTestCase {
         }
     }
 
-    func testRustIdentitiesMapToRecordsByDomain() {
-        // Rust's login_domains already expanded twitter.com to x.com.
+    func testCoreIdentitiesMapToRecordsByDomain() {
+        // The core's login_domains already expanded twitter.com to x.com.
         let login = identity(
             kind: "login", urls: ["https://twitter.com/login"], hasTotp: true,
             domains: ["twitter.com", "x.com"]
@@ -110,7 +110,7 @@ final class DeadboltIOSTests: XCTestCase {
         nothing.hasTotp = false
         XCTAssertTrue(AutoFillPublisher.records(for: nothing).isEmpty)
 
-        // No domain Rust accepts (a public suffix, a bare label): no identity.
+        // No domain the core accepts (a public suffix, a bare label): no identity.
         XCTAssertTrue(AutoFillPublisher.records(for: identity(kind: "login", urls: ["https://co.uk"], domains: [])).isEmpty)
 
         let passkey = identity(

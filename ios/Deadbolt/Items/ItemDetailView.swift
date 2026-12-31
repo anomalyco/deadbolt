@@ -40,7 +40,7 @@ struct ItemDetailView: View {
         if let onGone { onGone() } else { dismiss() }
     }
 
-    /// Fields shown as rows. Left out: a passkey's private key (Rust no longer
+    /// Fields shown as rows. Left out: a passkey's private key (the core no longer
     /// sends it; this is defense in depth) and its state flags (shown as
     /// badges), the TOTP seed (the code row), files, and plain notes (the
     /// notes card). A secret note (`kind == "secret"`) stays a masked row.
@@ -401,7 +401,7 @@ private struct FieldRow: View {
     }
 }
 
-/// A health finding for this item, from Rust's report.
+/// A health finding for this item, from the core's report.
 private struct FindingRow: View {
     let finding: MobileHealthFinding
     @Environment(\.openURL) private var openURL
@@ -423,7 +423,7 @@ private struct FindingRow: View {
 }
 
 /// A live one-time code: tabular digits and a ring that drains with the
-/// period. Rust computes each code; the ring is local time. Tap copies.
+/// period. the core computes each code; the ring is local time. Tap copies.
 struct OneTimeCodeRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

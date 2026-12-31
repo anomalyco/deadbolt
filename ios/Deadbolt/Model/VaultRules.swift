@@ -1,7 +1,7 @@
 import Foundation
 
 /// Vault names are slugs: 1–64 lowercase letters, digits, `-` or `_`,
-/// starting with a letter (the Rust core's rule).
+/// starting with a letter (the core's rule).
 enum VaultName {
     static func normalize(_ typed: String) -> String {
         String(typed.lowercased().map { $0 == " " ? "-" : $0 }.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }.prefix(64))

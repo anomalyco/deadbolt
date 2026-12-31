@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Rust item schemas, read once.
+/// The the core item schemas, read once.
 enum ItemSchemas {
     static let all: [MobileItemSchema] = mobileItemSchemas()
 

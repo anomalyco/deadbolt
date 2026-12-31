@@ -243,7 +243,7 @@ final class PushRegistrar {
 
     /// After unlocking or a change to the vault list: every vault gets its
     /// own route (a new vault, or one whose new route failed before), a vault
-    /// no longer here loses its, and every vault carries its routing ID. Rust
+    /// no longer here loses its, and every vault carries its routing ID. the core
     /// writes nothing for a vault that already has it.
     func publish(to model: AppModel) async {
         _ = try? await serially { [self] in

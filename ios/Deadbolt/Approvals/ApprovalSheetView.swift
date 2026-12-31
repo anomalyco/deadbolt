@@ -270,7 +270,7 @@ struct ApprovalSheetView: View {
         }
     }
 
-    /// Rust refuses to allow a request whose targets changed since it was
+    /// The core refuses to allow a request whose targets changed since it was
     /// shown: fetch it again and show what it asks for now.
     private func refreshChanged(_ approval: MobilePendingApproval) async {
         await model.pollApprovals()

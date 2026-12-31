@@ -1,0 +1,59 @@
+name: iOS
+
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - "ios/**"
+      - "pkg/**"
+      - "apps/deadbolt/**"
+      - "tools/**"
+      - "workspace.blood"
+      - "package.lock"
+      - "scripts/blood-rev"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Blood toolchain (Linux)
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      - name: Mobile C ABI test
+        run: blood --no-color run tools.main -- ffi-test
+
+  ios-simulator:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: Install pinned Blood toolchain (macOS)
+        run: bash scripts/install-toolchain.sh >> "$GITHUB_PATH"
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Mobile C ABI test (macOS)
+        run: blood --no-color run tools.main -- ffi-test
+      - name: Build DeadboltCore.xcframework and every target for the Simulator
+        run: ios/scripts/build.sh --build
+      - name: Unit tests (Simulator)
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = [d for runtime in json.load(sys.stdin)["devices"].values() for d in runtime if "iPhone" in d["name"]]
+          print(devices[0]["udid"])')
+          xcrun simctl boot "$udid" || true
+          SIM_UDID="$udid" ios/scripts/build.sh --skip-core --test

@@ -112,11 +112,11 @@ enum AutoFillPublisher {
         return RefreshOutcome(status: status, records: records, complete: status.failures.isEmpty)
     }
 
-    /// The identities one item offers. A login gets one per domain Rust
+    /// The identities one item offers. A login gets one per domain the core
     /// derives from its URLs (\`login_domains\`: each URL's site plus the sites
     /// sharing its credentials, so \`twitter.com\` also covers \`x.com\`): a
     /// password identity only when it has a password, and a one-time code
-    /// when it has TOTP. A passkey gets one. Rust hands over names and ids
+    /// when it has TOTP. A passkey gets one. the core hands over names and ids
     /// only; no password, seed or key ever reaches Swift here.
     static func records(for identity: MobileAutofillIdentity) -> [CredentialRecord] {
         switch identity.kind {

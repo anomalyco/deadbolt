@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Password and passphrase generator, as a sheet just tall enough for its
 /// controls (or the whole screen when dragged up). Passwords come
-/// from Rust, following the site's own rules when it knows the website;
+/// from the core, following the site's own rules when it knows the website;
 /// passphrases are pronounceable words from the system CSPRNG. Remembers
 /// the last kind, length and symbols choice.
 struct GeneratorSheet: View {
